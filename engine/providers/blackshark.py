@@ -18,6 +18,7 @@ wakes it up, so a "sacrificial" remote-on is sent first.
 """
 from __future__ import annotations
 
+import math
 import time
 from typing import List, Optional, Tuple
 
@@ -39,8 +40,16 @@ REPLY_CMD_OFF = 12
 ATTEMPTS = 3
 WAKE_ATTEMPTS = 4
 REPLY_TIMEOUT_MS = 150
+MAX_READS = 256
 
 PA_PIDS = {0x0555, 0x0556}
+
+
+def _monotonic_now() -> float:
+    fn = getattr(time, "monotonic", None)
+    if fn is None:
+        return time.time()
+    return fn()
 
 
 def frame_query(cmd_id: int, cmd_type: int = TYPE_QUERY) -> bytes:
@@ -84,8 +93,11 @@ def parse_reply(data, cmd_id: int) -> Optional[List[int]]:
     return None
 
 
-def is_candidate(info: dict) -> bool:
-    return info.get("usage_page") in (0xFF00, 0xFF14)
+def is_candidate(info: object) -> bool:
+    if not isinstance(info, dict):
+        return False
+    upage = info.get("usage_page")
+    return type(upage) is int and upage in (0xFF00, 0xFF14)
 
 
 class PASession:
@@ -97,22 +109,23 @@ class PASession:
     def close(self):
         try:
             self.dev.close()
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError) as e:
+            self.diag.append(f"    close: {e}")
 
     def _write(self, frame: bytes) -> bool:
         try:
             n = self.dev.write(frame)
-            if n is None or n < 0:
+            if type(n) is not int or n <= 0 or n < len(frame):
                 err = ""
-                try:
-                    err = self.dev.error() or ""       # Windows error text from hidapi
-                except (OSError, ValueError, AttributeError):
-                    pass
-                self.diag.append(f"    write -> {n} {err}".rstrip())
+                if type(n) is int and n < 0:
+                    try:
+                        err = self.dev.error() or ""       # Windows error text from hidapi
+                    except (OSError, ValueError, AttributeError):
+                        pass
+                self.diag.append(f"    write -> {n!r} {err}".rstrip())
                 return False
             return True
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, hid_guard.HidWriteBlockedError) as e:
             self.diag.append(f"    write: {e}")
             return False
 
@@ -124,9 +137,11 @@ class PASession:
         except (OSError, ValueError):
             pass
 
-    def _remote(self, on: bool):
-        self._write(frame_remote(on))
-        time.sleep(0.035)
+    def _remote(self, on: bool) -> bool:
+        ok = self._write(frame_remote(on))
+        if ok:
+            time.sleep(0.035)
+        return ok
 
     def query(self, cmd_id: int) -> Optional[List[int]]:
         self._drain()
@@ -136,8 +151,14 @@ class PASession:
             self._remote(True)
             if not self._write(frame_query(cmd_id)):
                 break
-            deadline = time.time() + REPLY_TIMEOUT_MS / 1000
-            while time.time() < deadline:
+            start = _monotonic_now()
+            if not math.isfinite(start):
+                break
+            deadline = start + REPLY_TIMEOUT_MS / 1000
+            for _ in range(MAX_READS):
+                now = _monotonic_now()
+                if not math.isfinite(now) or now < start or now >= deadline:
+                    break
                 try:
                     data = self.dev.read(REPORT_LEN, 50)
                 except (OSError, ValueError) as e:
@@ -174,7 +195,7 @@ def read_battery(path: bytes, diag: List[str]) -> Tuple[str, Optional[int], bool
     """
     try:
         s = PASession(path, diag)
-    except (OSError, IOError) as e:
+    except (OSError, IOError, ValueError, hid_guard.HidWriteBlockedError) as e:
         diag.append(f"    open: {e}")
         return "fail", None, False
     try:
@@ -195,7 +216,7 @@ def read_battery(path: bytes, diag: List[str]) -> Tuple[str, Optional[int], bool
             time.sleep(0.3)
             try:
                 s = PASession(path, diag)
-            except (OSError, IOError) as e:
+            except (OSError, IOError, ValueError, hid_guard.HidWriteBlockedError) as e:
                 diag.append(f"    reopen: {e}")
                 return "nowake", None, False     # nothing was accepted: same as above
         if not woke:

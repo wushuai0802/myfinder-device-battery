@@ -150,5 +150,82 @@ class PollPaTest(unittest.TestCase):
         self.assertEqual(pa_calls, [])
 
 
+class PASessionGuardsTest(unittest.TestCase):
+    def test_short_write_rejection_bounded_query_and_candidate_guards(self):
+        from unittest.mock import patch
+        import hid_guard
+
+        # 1. is_candidate rejects non-dict and non-int usage_page
+        self.assertFalse(blackshark.is_candidate("bad"))
+        self.assertFalse(blackshark.is_candidate({"usage_page": float(0xFF00)}))
+        self.assertTrue(blackshark.is_candidate({"usage_page": 0xFF00}))
+
+        # 2. _write rejects None, -1, 0, False, short counts, and HidWriteBlockedError, and accepts padded lengths
+        class _Dev:
+            def __init__(self, writes_ret):
+                self._ret = list(writes_ret)
+                self.writes = []
+                self.reads = 0
+
+            def open_path(self, _p):
+                pass
+
+            def write(self, data):
+                self.writes.append(bytes(data))
+                item = self._ret.pop(0)
+                if isinstance(item, Exception):
+                    raise item
+                return item
+
+            def read(self, _n, _t=0):
+                self.reads += 1
+                return [0x00] * 64
+
+            def close(self):
+                raise OSError("close boom")
+
+        diag = []
+        dev = _Dev([None, -1, 0, False, 10, hid_guard.HidWriteBlockedError("blocked"), blackshark.REPORT_LEN - 1, blackshark.REPORT_LEN + 1])
+        with patch.object(blackshark.hid, "device", return_value=dev):
+            sess = blackshark.PASession(b"bs-1", diag)
+            frame = blackshark.frame_remote(True)
+            for _ in range(7):
+                self.assertFalse(sess._write(frame))
+            self.assertTrue(sess._write(frame))
+            sess.close()
+        self.assertTrue(any("close: close boom" in line for line in diag))
+
+        # 3. An unsuccessful wake write and a transient read error still allow the query to finish.
+        diag2 = []
+        dev2 = _Dev([64, 0, 64, 64])
+        reply = [0] * blackshark.REPORT_LEN
+        reply[0] = blackshark.REPORT_ID
+        offset = blackshark.REPLY_CMD_OFF
+        reply[offset:offset + 4] = [blackshark.CMD_BATTERY, 1, 1, 77]
+        with patch.object(blackshark.hid, "device", return_value=dev2), \
+                patch.object(blackshark.time, "sleep"), \
+                patch.object(blackshark, "_monotonic_now", return_value=0.0), \
+                patch.object(dev2, "read", side_effect=[[], OSError("transient"), reply]):
+            sess2 = blackshark.PASession(b"bs-2", diag2)
+            self.assertEqual(sess2.query(blackshark.CMD_BATTERY), [77])
+        self.assertEqual(dev2.writes, [blackshark.frame_remote(True), blackshark.frame_remote(True),
+                                       blackshark.frame_query(blackshark.CMD_BATTERY), blackshark.frame_remote(False)])
+        self.assertTrue(any("read: transient" in line for line in diag2))
+
+        noisy = _Dev([64, 64, 64, 64])
+        with patch.object(blackshark.hid, "device", return_value=noisy), \
+                patch.object(blackshark.time, "sleep"), \
+                patch.object(blackshark, "_monotonic_now", return_value=0.0), \
+                patch.object(blackshark, "ATTEMPTS", 1), \
+                patch.object(noisy, "read", side_effect=lambda n, t: [] if t == 5 else [0] * n) as reads:
+            self.assertIsNone(blackshark.PASession(b"bs-noise", []).query(blackshark.CMD_BATTERY))
+        self.assertEqual(reads.call_count, 1 + blackshark.MAX_READS)
+
+        # 4. read_battery maps HidWriteBlockedError from open_device to "fail"
+        diag3 = []
+        with patch.object(blackshark.hid_guard, "open_device", side_effect=hid_guard.HidWriteBlockedError("blocked")):
+            self.assertEqual(blackshark.read_battery(b"bs-3", diag3), ("fail", None, False))
+
+
 if __name__ == "__main__":
     unittest.main()
