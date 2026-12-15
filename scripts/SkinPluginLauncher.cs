@@ -11,6 +11,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using AtkBattery;
+using Microsoft.Win32.SafeHandles;
 
 namespace AtkBatteryTray {
     internal sealed class SkinPluginEntry {
@@ -55,7 +56,7 @@ namespace AtkBatteryTray {
             }
             if(running) {
                 armed=true;nextAttempt=null;
-                if(!healthySince.HasValue)healthySince=now;
+                if(!healthySince.HasValue||(healthySince.Value-now).TotalSeconds>5)healthySince=now;
                 if(now-healthySince.Value>=TimeSpan.FromSeconds(120)){restarts.Clear();backoff=0;CircuitOpen=false;}
                 Status="桌面插件运行正常";return false;
             }
@@ -64,9 +65,10 @@ namespace AtkBatteryTray {
             if(restarts.Count>=3) {
                 CircuitOpen=true;nextAttempt=null;Status="桌面插件 10 分钟内已自动重启 3 次，已停止自动重启；请点击恢复并重启";return false;
             }
-            if(!nextAttempt.HasValue) {
-                int delay=backoff==0?3:backoff==1?10:30;
-                nextAttempt=now.AddSeconds(delay);Status="桌面插件意外退出，"+delay+" 秒后自动重启";return false;
+            int delay=backoff==0?3:backoff==1?10:30;
+            if(!nextAttempt.HasValue||(nextAttempt.Value-now).TotalSeconds>delay+5) {
+                nextAttempt=(DateTime.MaxValue-now).TotalSeconds>=delay?now.AddSeconds(delay):DateTime.MaxValue;
+                Status="桌面插件意外退出，"+delay+" 秒后自动重启";return false;
             }
             if(now<nextAttempt.Value)return false;
             restarts.Enqueue(now);backoff=Math.Min(2,backoff+1);nextAttempt=null;
@@ -89,10 +91,11 @@ namespace AtkBatteryTray {
         internal static string ReadExitReason() {
             try {
                 string exitPath=ExitStatePath;
-                if (!IsLocalAbsolutePath(exitPath) || HasReparsePointInPath(exitPath) || !File.Exists(exitPath)) return null;
-                using(var stream=new FileStream(exitPath,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)) {
-                    if(stream.Length<=0||stream.Length>4096)throw new InvalidDataException("exit_state_size");
-                    var state=(ExitState)new DataContractJsonSerializer(typeof(ExitState)).ReadObject(stream);
+                byte[] raw;
+                if(!ReadBoundedLocalBytes(exitPath,4096,out raw))return null;
+                int start=raw.Length>=3&&raw[0]==0xEF&&raw[1]==0xBB&&raw[2]==0xBF?3:0;
+                using(var ms=new MemoryStream(raw,start,raw.Length-start,false)) {
+                    var state=(ExitState)new DataContractJsonSerializer(typeof(ExitState)).ReadObject(ms);
                     DateTime utc;
                     if(state!=null&&state.Pid>0&&DateTime.TryParse(state.Utc,System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.RoundtripKind,out utc)) {
                         DateTime stateUtc=utc.ToUniversalTime();
@@ -130,6 +133,10 @@ namespace AtkBatteryTray {
 
         [DllImport("user32.dll")]
         static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        const uint FileNameNormalized = 0x0;
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+        static extern uint GetFinalPathNameByHandleW(SafeFileHandle hFile, StringBuilder lpszFilePath, uint cchFilePath, uint dwFlags);
 
         static readonly uint ReloadMsg = RegisterWindowMessage("MyFinderSkinWidget_Reload");
         static readonly uint RescueMsg = RegisterWindowMessage("MyFinderSkinWidget_Rescue");
@@ -294,16 +301,27 @@ namespace AtkBatteryTray {
         }
 
         internal static bool HasReparsePointInPath(string path) {
-            if (String.IsNullOrWhiteSpace(path)) return false;
+            if (String.IsNullOrWhiteSpace(path)) return true;
             if (ReparsePointOverride != null && ReparsePointOverride(path)) return true;
             string full;
             try {
-                full = Path.GetFullPath(path);
+                full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             } catch (Exception ex) {
                 SafeDiagnostic.Transition("skin_plugin", "path_normalize_error:" + ex.GetType().Name);
                 return true;
             }
-            for (string part = full; !String.IsNullOrEmpty(part); part = Path.GetDirectoryName(part)) {
+            if (full.StartsWith(@"\\", StringComparison.Ordinal)) return true;
+            string root = (Path.GetPathRoot(full) ?? "").TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var segments = new List<string>();
+            string current = full;
+            while (!String.IsNullOrEmpty(current) && !String.Equals(current, root, StringComparison.OrdinalIgnoreCase)) {
+                segments.Add(current);
+                string parent = Path.GetDirectoryName(current);
+                if (String.IsNullOrEmpty(parent) || String.Equals(parent, current, StringComparison.OrdinalIgnoreCase)) break;
+                current = parent.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            }
+            for (int i = segments.Count - 1; i >= 0; i--) {
+                string part = segments[i];
                 try {
                     FileAttributes attrs = File.GetAttributes(part);
                     if ((attrs & FileAttributes.ReparsePoint) != 0 && !AtkBattery.AdaptationEvidence.IsCloudPlaceholderReparsePoint(part)) return true;
@@ -319,12 +337,50 @@ namespace AtkBatteryTray {
             return false;
         }
 
+        internal static bool TryVerifyOpenedLocalHandle(SafeFileHandle handle) {
+            if (handle == null || handle.IsInvalid || handle.IsClosed) return false;
+            int cap = 512;
+            for (int attempt = 0; attempt < 2; attempt++) {
+                var sb = new StringBuilder(cap);
+                uint len = GetFinalPathNameByHandleW(handle, sb, (uint)sb.Capacity, FileNameNormalized);
+                if (len == 0) return true;
+                if (len >= sb.Capacity) {
+                    if (attempt == 0 && len <= 4096) { cap = (int)len + 1; continue; }
+                    return false;
+                }
+                string finalPath = sb.ToString(0, (int)len);
+                if (finalPath.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return true;
+                if (finalPath.StartsWith(@"\\?\", StringComparison.Ordinal)) finalPath = finalPath.Substring(4);
+                if (!IsLocalAbsolutePath(finalPath)) return false;
+                return !HasReparsePointInPath(finalPath);
+            }
+            return false;
+        }
+
+        static bool ReadBoundedLocalBytes(string path, int maxBytes, out byte[] bytes) {
+            bytes = null;
+            if (maxBytes <= 0 || !IsLocalAbsolutePath(path) || HasReparsePointInPath(path) || !File.Exists(path)) return false;
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
+                if (!TryVerifyOpenedLocalHandle(fs.SafeFileHandle)) return false;
+                if (fs.CanSeek && (fs.Length <= 0 || fs.Length > maxBytes)) return false;
+                byte[] buf = new byte[maxBytes + 1];
+                int total = 0;
+                int read;
+                while (total < buf.Length && (read = fs.Read(buf, total, buf.Length - total)) > 0) {
+                    total += read;
+                }
+                if (total <= 0 || total > maxBytes) return false;
+                bytes = new byte[total];
+                Buffer.BlockCopy(buf, 0, bytes, 0, total);
+                return true;
+            }
+        }
+
         static PluginSettingsDto ReadSettingsDto() {
             string path = PluginSettingsPath;
-            if (String.IsNullOrWhiteSpace(path) || !File.Exists(path) || HasReparsePointInPath(path)) return new PluginSettingsDto();
             try {
-                byte[] raw = File.ReadAllBytes(path);
-                if (raw.Length == 0 || raw.Length > 32768) return new PluginSettingsDto();
+                byte[] raw;
+                if (!ReadBoundedLocalBytes(path, 32768, out raw)) return new PluginSettingsDto();
                 int start = raw.Length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF ? 3 : 0;
                 var ser = new DataContractJsonSerializer(typeof(PluginSettingsDto));
                 using (var ms = new MemoryStream(raw, start, raw.Length - start, false)) {
@@ -346,6 +402,10 @@ namespace AtkBatteryTray {
                 error = "未配置插件设置文件路径";
                 return false;
             }
+            if (!IsLocalAbsolutePath(path)) {
+                error = "拒绝写入非本地绝对路径设置文件";
+                return false;
+            }
             if (HasReparsePointInPath(path)) {
                 error = "拒绝写入符号链接设置文件";
                 return false;
@@ -360,9 +420,18 @@ namespace AtkBatteryTray {
                     return false;
                 }
                 var ser = new DataContractJsonSerializer(typeof(PluginSettingsDto));
+                byte[] payload;
                 using (var ms = new MemoryStream()) {
                     ser.WriteObject(ms, dto);
-                    File.WriteAllBytes(tmp, ms.ToArray());
+                    payload = ms.ToArray();
+                }
+                using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                    if (!TryVerifyOpenedLocalHandle(fs.SafeFileHandle)) {
+                        error = "拒绝写入符号链接设置文件";
+                        return false;
+                    }
+                    fs.Write(payload, 0, payload.Length);
+                    fs.Flush(true);
                 }
                 IOException lastIo = null;
                 bool replaced = false;
@@ -571,9 +640,8 @@ namespace AtkBatteryTray {
                 IsUserCustom = isUser
             };
             try {
-                var fi = new FileInfo(path);
-                if (!HasReparsePointInPath(path) && fi.Length > 0 && fi.Length <= 262144) {
-                    byte[] raw = File.ReadAllBytes(path);
+                byte[] raw;
+                if (ReadBoundedLocalBytes(path, 262144, out raw)) {
                     int start = raw.Length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF ? 3 : 0;
                     var ser = new DataContractJsonSerializer(typeof(SkinMetadataDto));
                     using (var ms = new MemoryStream(raw, start, raw.Length - start, false)) {
@@ -748,7 +816,7 @@ namespace AtkBatteryTray {
 
         internal static string OpenUserSkinsFolder(string executablePath) {
             string dir = UserSkinsDirectory;
-            if (HasReparsePointInPath(dir)) return dir;
+            if (!IsLocalAbsolutePath(dir) || HasReparsePointInPath(dir)) return dir;
             Directory.CreateDirectory(dir);
             if (HasReparsePointInPath(dir)) return dir;
             if (!String.IsNullOrWhiteSpace(executablePath)) {
@@ -756,19 +824,39 @@ namespace AtkBatteryTray {
                     string exeDir = Path.GetDirectoryName(executablePath);
                     string srcSchema = Path.Combine(Path.Combine(exeDir ?? "", "skins"), "skin.schema.json");
                     string dstSchema = Path.Combine(dir, "skin.schema.json");
-                    if (File.Exists(srcSchema) && !HasReparsePointInPath(srcSchema) && !HasReparsePointInPath(dstSchema)) {
+                    byte[] srcBytes;
+                    if (!HasReparsePointInPath(dstSchema) && ReadBoundedLocalBytes(srcSchema, 262144, out srcBytes)) {
                         bool shouldCopy = !File.Exists(dstSchema);
                         if (!shouldCopy) {
-                            var fi = new FileInfo(dstSchema);
-                            if (fi.Length > 0 && fi.Length <= 262144) {
-                                string existingHead = File.ReadAllText(dstSchema, Encoding.UTF8);
+                            byte[] existingBytes;
+                            if (ReadBoundedLocalBytes(dstSchema, 262144, out existingBytes)) {
+                                string existingHead = Encoding.UTF8.GetString(existingBytes);
                                 if (existingHead.IndexOf("MyFinder Transparent Skin Widget Schema", StringComparison.Ordinal) >= 0) {
                                     shouldCopy = true;
                                 }
                             }
                         }
                         if (shouldCopy && !HasReparsePointInPath(dstSchema)) {
-                            File.Copy(srcSchema, dstSchema, true);
+                            string tmpSchema = dstSchema + ".tmp." + Guid.NewGuid().ToString("N").Substring(0, 8);
+                            try {
+                                using (var fs = new FileStream(tmpSchema, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                                    if (TryVerifyOpenedLocalHandle(fs.SafeFileHandle)) {
+                                        fs.Write(srcBytes, 0, srcBytes.Length);
+                                        fs.Flush(true);
+                                    } else {
+                                        shouldCopy = false;
+                                    }
+                                }
+                                if (shouldCopy && !HasReparsePointInPath(dstSchema)) {
+                                    AtkBattery.AtomicText.ReplaceFile(tmpSchema, dstSchema);
+                                }
+                            } finally {
+                                try {
+                                    if (!HasReparsePointInPath(tmpSchema) && File.Exists(tmpSchema)) File.Delete(tmpSchema);
+                                } catch (Exception cleanupEx) {
+                                    SafeDiagnostic.Transition("skin_plugin", "copy_schema_cleanup_error:" + cleanupEx.GetType().Name);
+                                }
+                            }
                         }
                     }
                 } catch (Exception ex) {
@@ -780,9 +868,13 @@ namespace AtkBatteryTray {
                 return dir;
             }
             try {
-                string explorerExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
-                using (Process.Start(new ProcessStartInfo { FileName = explorerExe, Arguments = "\"" + dir + "\"", UseShellExecute = false })) {
-                    // Explorer opened
+                string safeArgDir = Path.GetFullPath(dir).TrimEnd('\\', '/');
+                if (safeArgDir.Length == 2 && safeArgDir[1] == ':') safeArgDir += "\\.";
+                if (safeArgDir.IndexOf('"') < 0) {
+                    string explorerExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+                    using (Process.Start(new ProcessStartInfo { FileName = explorerExe, Arguments = "\"" + safeArgDir + "\"", UseShellExecute = false })) {
+                        // Explorer opened
+                    }
                 }
             } catch (Exception ex) {
                 SafeDiagnostic.Transition("skin_plugin", "open_folder_error:" + ex.GetType().Name);
