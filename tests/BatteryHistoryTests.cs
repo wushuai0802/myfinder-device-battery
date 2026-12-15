@@ -47,6 +47,7 @@ static class BatteryHistoryTests {
             TestApproximateLowThresholdAndChargingBolts(outDir);
             TestBatteryNotifierLabelApproxAndBoundedTrack();
             TestHistoryFileHardeningAndCapacity(outDir);
+            TestHistoryOverflowBoundsSanitizationAndClockGuards();
 
             Console.WriteLine("BatteryHistoryTests passed (" + checks + " checks).");
             return 0;
@@ -1085,6 +1086,105 @@ static class BatteryHistoryTests {
             try { if (Directory.Exists(juncDir)) Directory.Delete(juncDir, false); }
             catch (IOException ex) { SafeDiagnostic.Transition("battery_history", "test_cleanup:" + ex.GetType().Name); }
         }
+    }
+
+    static void TestHistoryOverflowBoundsSanitizationAndClockGuards() {
+        var now = new DateTime(2026, 12, 10, 12, 0, 0, DateTimeKind.Utc);
+        long nowMs = BatteryHistoryStore.ToUnixMs(now);
+
+        // 1. LoadJson rejects TimestampSec values that would overflow long * 1000L and wrap into valid range.
+        long wrapSec = 18446744073709552L + (nowMs / 1000L) - 60L;
+        string wrappedJson = "{\"schema\":1,\"devices\":[{\"id\":\"wrap-dev\",\"points\":[{\"t\":0,\"c\":77,\"ts\":" + wrapSec + "}]}]}";
+        var wrapStore = new BatteryHistoryStore();
+        Check(wrapStore.LoadJson(wrappedJson, now) && wrapStore.Snapshot("wrap-dev", now).Count == 0,
+            "LoadJson rejects TimestampSec overflow wrapping into current epoch");
+
+        // 2. FromUnixMs clamps extreme timestamps without throwing ArgumentOutOfRangeException.
+        Check(BatteryHistoryStore.FromUnixMs(long.MinValue) == DateTime.SpecifyKind(DateTime.MinValue, DateTimeKind.Utc)
+            && BatteryHistoryStore.FromUnixMs(long.MaxValue) == DateTime.SpecifyKind(DateTime.MaxValue, DateTimeKind.Utc),
+            "FromUnixMs clamps out-of-range Unix milliseconds safely");
+
+        // 3. NormalizeKey & LoadFromFile reject Bidi controls, line separators, lone surrogates, and mixed-slash UNC.
+        Check(BatteryHistoryStore.NormalizeKey("dev\u202E1") == null
+            && BatteryHistoryStore.NormalizeKey("dev\u061C1") == null
+            && BatteryHistoryStore.NormalizeKey("dev\u20281") == null
+            && BatteryHistoryStore.NormalizeKey("dev\uD8001") == null,
+            "NormalizeKey rejects Bidi format chars, line separators, and lone surrogates");
+        Check(!wrapStore.LoadFromFile(@"\/192.0.2.1\share\history.json", now)
+            && !wrapStore.LoadFromFile(@"/\192.0.2.1/share/history.json", now)
+            && !wrapStore.LoadFromFile("C:\\temp\\h\u202E.json", now),
+            "LoadFromFile rejects mixed-slash UNC and Bidi-spoofed paths");
+
+        // 4. Record tolerates -5s NTP clock skew while rejecting >5s rollbacks, and preserves pendingSessionStart across deduped heartbeats.
+        var skewStore = new BatteryHistoryStore();
+        Check(skewStore.Record("skew-dev", 80, false, now), "initial skew point records");
+        Check(skewStore.Record("skew-dev", 79, false, now.AddSeconds(-3)), "minor -3s NTP backward skew is clamped and recorded");
+        Check(!skewStore.Record("skew-dev", 78, false, now.AddSeconds(-10)), "rollback beyond -5s is rejected");
+        var skewSnap = skewStore.Snapshot("skew-dev", now.AddMinutes(1));
+        Check(skewSnap.Count == 2 && skewSnap[1].TimestampMs == skewSnap[0].TimestampMs,
+            "NTP-clamped sample preserves monotonic timestamp order");
+
+        string restartJson = skewStore.EncodeJson(now.AddMinutes(1));
+        string unicodePath = Path.Combine(Path.GetTempPath(), "myfinder-history-\u200C\u200D-" + Guid.NewGuid().ToString("N") + ".json");
+        try {
+            File.WriteAllText(unicodePath, restartJson);
+            var unicodeStore = new BatteryHistoryStore();
+            Check(unicodeStore.LoadFromFile(unicodePath, now.AddMinutes(5))
+                && unicodeStore.Snapshot("skew-dev", now.AddMinutes(5)).Count == 2,
+                "LoadFromFile preserves history from paths containing ZWNJ and ZWJ");
+        } finally {
+            if (File.Exists(unicodePath)) File.Delete(unicodePath);
+        }
+        var restarted = new BatteryHistoryStore();
+        Check(restarted.LoadJson(restartJson, now.AddMinutes(5)), "restarted store loads persisted history");
+        Check(!restarted.Record("skew-dev", 79, false, now.AddMinutes(5)), "deduped heartbeat <15m after restart returns false");
+        Check(restarted.Record("skew-dev", 78, false, now.AddMinutes(20)), "first real post-restart point >=15m records");
+        var restartSnap = restarted.Snapshot("skew-dev", now.AddMinutes(21));
+        Check(restartSnap.Count == 3 && restartSnap[2].IsSegmentStart,
+            "deduped heartbeat does not prematurely consume pendingSessionStart");
+
+        // 5. DrainRatePerHour and LastChargedUtc ignore TimestampMs <= 0 corrupted points.
+        var badPts = new List<BatteryHistoryPoint> {
+            new BatteryHistoryPoint { TimestampMs = 0, Percent = 95, Charging = true },
+            new BatteryHistoryPoint { TimestampMs = -1000, Percent = 90, Charging = false }
+        };
+        Check(!BatteryEstimate.LastChargedUtc(badPts).HasValue && !BatteryEstimate.DrainRatePerHour(badPts).HasValue,
+            "LastChargedUtc and DrainRatePerHour ignore non-positive timestamps");
+
+        // 6. Duration & drain formatters guard NaN, Infinity, <=0, and huge double overflow; FormatLastCharged normalizes Local Kind.
+        Check(BatteryEstimate.FormatRemaining(double.NaN, false, 50) == "样本收集中"
+            && BatteryEstimate.FormatRemaining(double.PositiveInfinity, false, 50) == "样本收集中"
+            && BatteryEstimate.FormatRemaining(-5.0, false, 50) == "样本收集中"
+            && !BatteryEstimate.FormatRemaining(1e12, false, 50).Contains("-"),
+            "FormatRemaining handles NaN, Infinity, <=0, and huge values without overflow");
+        Check(BatteryEstimate.FormatShortRemaining(double.NaN, false, 50) == null
+            && BatteryEstimate.FormatShortRemaining(0.0, false, 50) == null
+            && !BatteryEstimate.FormatShortRemaining(1e12, false, 50).Contains("-"),
+            "FormatShortRemaining handles NaN, <=0, and huge values safely");
+        Check(!BatteryEstimate.FormatCompactRemaining(1e12).Contains("-")
+            && BatteryEstimate.FormatDrainRate(double.NaN) == "样本收集中"
+            && BatteryEstimate.FormatDrainRate(-1.0) == "样本收集中",
+            "FormatCompactRemaining and FormatDrainRate guard overflow and invalid numbers");
+        Check(BatteryEstimate.FormatLastCharged(now.AddMinutes(-2).ToLocalTime(), now) == "刚刚",
+            "FormatLastCharged normalizes Local DateTimeKind consistently against UTC now");
+
+        // 7. NotificationMuteTracker validates <=0 durations and clamps extreme durations safely.
+        var mute = new NotificationMuteTracker();
+        mute.Mute("mute-dev", TimeSpan.FromMinutes(30), now);
+        mute.Mute("mute-dev", TimeSpan.Zero, now);
+        Check(!mute.IsMuted("mute-dev", now), "Mute with zero/non-positive duration clears mute instead of leaving stale entry");
+        mute.Mute("mute-max", TimeSpan.MaxValue, now);
+        Check(mute.IsMuted("mute-max", now) && mute.StatusLabel("mute-max", now) == "本次会话已静音",
+            "Mute clamps TimeSpan.MaxValue safely to session mute without overflow");
+        mute.Mute("mute-long", TimeSpan.FromDays(365 * 5000), now);
+        string longLabel = mute.StatusLabel("mute-long", now);
+        Check(longLabel != null && !longLabel.Contains("-"), "StatusLabel clamps multi-millennium durations without int overflow");
+
+        var fn = typeof(BatteryHistoryStore).GetMethod("GetFinalPathNameByHandle", BindingFlags.NonPublic | BindingFlags.Static);
+        var dllAttr = (System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute)Attribute.GetCustomAttribute(
+            fn, typeof(System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute));
+        Check(dllAttr != null && dllAttr.Paths == System.Runtime.InteropServices.DllImportSearchPath.System32,
+            "BatteryHistoryStore kernel32 P/Invoke restricts DLL search order to System32");
     }
 
     static BatteryHistoryPoint PtSeg(DateTime utc, int pct, bool chg, bool segStart) {
