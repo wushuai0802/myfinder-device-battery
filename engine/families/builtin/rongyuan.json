@@ -10,7 +10,7 @@
     "revision": "f1510d0",
     "license": "Apache-2.0 (BrimDeck); protocol origins MIT (HaloBattery, mousedock, vigil-watt, YesCharge)",
     "origin": "HaloBattery monsgeek.py (MIT; 3151:5026 measured 54%/52%), mousedock (MIT; VGN V HUB RyServe.setStatus 391D:2A05 82%; MonsGeek V4 driver 3151:5038 user-tested), vigil-watt (MIT; AK870 3151:4011 41%), YesCharge (MIT; CAROTMAS 3151:502B); field layout corroborated by sharkfin notes (GPL, facts only)",
-    "evidence": "MonsGeek's and Akko's web-driver dongle filters (usage page FFFF, usage 2, interface 2) poll the bare F7; 3151:5038 user-tested upstream. Shared IDs: the product string names the device."
+    "evidence": "MonsGeek's and Akko's web-driver dongle filters (usage page FFFF, usage 2, interface 2) poll the bare F7; 3151:5038 user-tested upstream. Shared IDs: the product string names the device. Bare F7 unanswered or rejected: BrimDeck@8a7ba42 RongyuanStatus.cs L90-103 retries the checksummed F7 (byte 8 = 08) for gen2 receivers such as 4017 (#2858)."
   },
   "devices": [
     {
@@ -389,6 +389,107 @@
       "name": "status",
       "transport": "feature",
       "request": "00 F7",
+      "reply": {
+        "length": 65,
+        "match": [
+          {
+            "at": 0,
+            "eq": "00"
+          },
+          {
+            "at": 1,
+            "mask": "FE",
+            "eq": "00"
+          },
+          {
+            "at": 9,
+            "mask": "01",
+            "eq": "00"
+          }
+        ],
+        "variants": [
+          {
+            "when": [
+              {
+                "at": 7,
+                "eq": "01"
+              }
+            ],
+            "asleep": [
+              {
+                "at": 4,
+                "eq": "01"
+              }
+            ],
+            "require": [
+              {
+                "at": 4,
+                "eq": "00"
+              }
+            ],
+            "percent": {
+              "at": 2,
+              "min": 1,
+              "max": 100
+            }
+          },
+          {
+            "when": [
+              {
+                "at": 7,
+                "eq": "03"
+              }
+            ],
+            "asleep": [
+              {
+                "at": 4,
+                "eq": "01"
+              }
+            ],
+            "require": [
+              {
+                "at": 4,
+                "eq": "00"
+              }
+            ],
+            "percent": {
+              "at": 2,
+              "min": 1,
+              "max": 100
+            }
+          },
+          {
+            "when": [
+              {
+                "at": 7,
+                "eq": "02"
+              }
+            ],
+            "asleep": [
+              {
+                "at": 5,
+                "eq": "01"
+              }
+            ],
+            "require": [
+              {
+                "at": 5,
+                "eq": "00"
+              }
+            ],
+            "percent": {
+              "at": 3,
+              "min": 1,
+              "max": 100
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "status-sum",
+      "transport": "feature",
+      "request": "00 F7 00 00 00 00 00 00 08",
       "reply": {
         "length": 65,
         "match": [

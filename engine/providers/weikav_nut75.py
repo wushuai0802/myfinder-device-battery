@@ -14,7 +14,11 @@ import re
 from battery_hid import BatteryHidProvider
 
 VID = 0x0C45
-PIDS = {0xFEF9: "WEIKAV NUT75"}
+PIDS = {0xFEF9: "WEIKAV NUT75", 0xFEFA: "WEIKAV NUT21"}
+# 0C45:FEFA is enrolled only for the exact NUT21 product string (#3123): same MI_03 FF60:0061
+# 65/65 unnumbered layout as the hardware-verified FEF9 NUT75; BrimDeck SonixQuery.cs L62-82
+# lists FEFA among the same vendors' receivers (not measured). Grade C.
+NUT21_PRODUCT = "NUT21 2.4G Wireless"
 PRODUCT = "NUT75 2.4G"
 GENERIC_PRODUCT = "2.4G Dongle"
 # Verified by user hardware test (#1755): 0C45:FEF9 "JZ990 Pro" answers the exact
@@ -26,9 +30,10 @@ PRODUCTS = {
     "T87UItra-2.4G": "狼途 T87 Ultra",
     "T87Ultra-2.4G": "狼途 T87 Ultra",
     "VEGA108 2.4G": "VEGA108 2.4G",
+    NUT21_PRODUCT: "WEIKAV NUT21",
     GENERIC_PRODUCT: "2.4G 无线键盘（0C45:FEF9）",
 }
-_PARENT = re.compile(r"pnp:usb\\vid_0c45&pid_fef9(?:&rev_[0-9a-f]{4})?\\[^\\\s]+", re.I | re.ASCII)
+_PARENT = re.compile(r"pnp:usb\\vid_0c45&pid_fef[9a](?:&rev_[0-9a-f]{4})?\\[^\\\s]+", re.I | re.ASCII)
 REQUEST_65_PRIMARY = bytes.fromhex("00 AA 10 30 00 00 00 01").ljust(65, b"\x00")
 REQUEST_65_LONG = bytes.fromhex("00 AA 10 38 00 00 00 01").ljust(65, b"\x00")
 REQUESTS_33_INFO = (
@@ -62,7 +67,7 @@ class Nut75Provider(BatteryHidProvider):
         info = cands[0]
         product = info.get("product_string")
         parent = info.get("physical_id") or ""
-        if product not in PRODUCTS:
+        if product not in PRODUCTS or ((info.get("product_id") == 0xFEFA) != (product == NUT21_PRODUCT)):
             self._diag.append("Sonix 产品串不在白名单")
             return None
         if not isinstance(parent, str) or not _PARENT.fullmatch(parent):

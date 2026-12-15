@@ -439,13 +439,13 @@
     },
     {
       "provider": "weikav_nut75",
-      "name": "WEIKAV NUT75 / NUT87 / 京造 JZ990 Pro / VEGA108 2.4G",
+      "name": "WEIKAV NUT75 / NUT87 / NUT21 / 京造 JZ990 Pro / VEGA108 2.4G",
       "kinds": [
         "keyboard"
       ],
       "verificationLevel": "C",
       "source": "engine/providers/weikav_nut75.py",
-      "matchScope": "0C45:FEF9 精确产品名 NUT75 2.4G、NUT87 2.4G（#2288）、VEGA108 2.4G（#2561）或 JZ990 Pro（用户实机验证，#1755，payload[25]=87%），FF60:0061 双向无编号 65 字节报告（00 AA 10 30）；新增 0C45:FEF9 产品名 2.4G Dongle（#1780 前行者 X87 V2 等，用户实机验证，#2732 `AA 10 30/38` `payload[25]=0x3F -> 63%` 与厂商 HUB 一致，保持 C 级，MI_03 FF60:0061）：33 字节走只读 3 帧 Sonix 设备信息查询（AA 10 18 00 / 18 18 / 08 30 00 00 01），65 字节先查 AA 10 30 静默时回退 AA 10 38；充电未知",
+      "matchScope": "0C45:FEFA 仅限精确产品名 NUT21 2.4G Wireless（#3123，MI_03 FF60:0061 双向无编号 65 字节，与 FEF9 NUT75 相同的 00 AA 10 30 只读查询，BrimDeck SonixQuery.cs 列出 FEFA，未实测，C 级待实机验证）；0C45:FEF9 精确产品名 NUT75 2.4G、NUT87 2.4G（#2288）、VEGA108 2.4G（#2561）或 JZ990 Pro（用户实机验证，#1755，payload[25]=87%），FF60:0061 双向无编号 65 字节报告（00 AA 10 30）；新增 0C45:FEF9 产品名 2.4G Dongle（#1780 前行者 X87 V2 等，用户实机验证，#2732 `AA 10 30/38` `payload[25]=0x3F -> 63%` 与厂商 HUB 一致，保持 C 级，MI_03 FF60:0061）：33 字节走只读 3 帧 Sonix 设备信息查询（AA 10 18 00 / 18 18 / 08 30 00 00 01），65 字节先查 AA 10 30 静默时回退 AA 10 38；充电未知",
       "reference": "engine/upstream-protocols.md#weikav-nut75-24g"
     },
     {
@@ -1165,13 +1165,13 @@
     },
     {
       "provider": "atk_holtek",
-      "name": "ATK Holtek 平台鼠标/接收器（373B:10D8/10F0/10F1/1178）",
+      "name": "ATK Holtek 平台鼠标/接收器（373B:100F/10D8/10F0/10F1/1178）",
       "kinds": [
         "mouse"
       ],
       "verificationLevel": "C",
       "source": "engine/providers/atk_holtek.py",
-      "matchScope": "仅 373B:10D8（ATK X1，#1951）/10F0/10F1/1178（均已从 pulsar 373B 回退排除），要求匹配原生 USB 父设备、唯一 FF10:0001 集合及 Feature 00（9 字节）与 Input 00（≥10 字节）证明；发送一次只读 00 82 Feature 查询，检查 byte[9] 在线位（0 为休眠离线停止）并解析 byte[8] 低 7 位 1..100% 电量与最高位充电状态，C 级待实机验证",
+      "matchScope": "仅 373B:100F（MADLIONS MAD G 1K 接收器 MAG 1K DONGLE-PAW，#2879，同一 GetConfigData 协议见 ferloom mad_g.rs @48fbc822）/10D8（ATK X1，#1951）/10F0/10F1/1178（均已从 pulsar 373B 回退排除），要求匹配原生 USB 父设备、唯一 FF10:0001 集合及 Feature 00（9 字节）与 Input 00（≥10 字节）证明；发送一次只读 00 82 Feature 查询，检查 byte[9] 在线位（0 为休眠离线停止）并解析 byte[8] 低 7 位 1..100% 电量与最高位充电状态，C 级待实机验证",
       "reference": "engine/upstream-protocols.md#2026-12-03-evening-wave-2-device-batch-grade-c-offline-regressions"
     },
     {
