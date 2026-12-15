@@ -724,6 +724,27 @@ class RegistrationTests(unittest.TestCase):
         self.assertIn(("write", 65), calls)
         self.assertIn(("read", 65), calls)
 
+    def test_malformed_inventory_strict_int_control_chars_and_frame_guards(self):
+        self.assertFalse(A.matches_collection(None))
+        self.assertFalse(A.matches_collection(entry(usage=True)))
+        self.assertFalse(A.matches_collection(entry(path=PATH + b"\x1f")))
+        self.assertFalse(A.reports_proven(None))
+        self.assertFalse(A.is_ack(None))
+        self.assertFalse(A.is_ack(b"\x05"))
+        self.assertIsNone(A.parse_response(None))
+
+        bad_inv = [
+            None,
+            "not-a-dict",
+            entry(usage=True),
+            entry(path=["unhashable"]),
+            entry(physical_id=r"pnp:usb\vid_0e8d&pid_0703\bad" + "\x07"),
+        ]
+        with fixture([report(answer(80))], inventory=bad_inv) as bus:
+            self.assertEqual(P().poll(), [])
+            self.assertEqual(bus.opened, [])
+            self.assertEqual(bus.writes, [])
+
 
 if __name__ == "__main__":
     unittest.main()

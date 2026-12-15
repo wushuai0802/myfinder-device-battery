@@ -234,6 +234,39 @@ class InphicTests(unittest.TestCase):
         self.assertEqual({d["productId"] for d in rows}, {0x6426, 0x642C, 0x6D2C})
         self.assertEqual(catalog.validate_catalog()["errors"], [])
 
+    def test_malformed_inventory_strict_int_control_chars_and_close_diag(self):
+        self.assertFalse(I.matches_collection(None))
+        self.assertFalse(I.matches_collection(entry(usage=True)))
+        self.assertFalse(I.matches_collection(entry(path=RX_PATH + b"\r\n")))
+        self.assertFalse(I.aj159_windows_report_candidate(None))
+        self.assertFalse(I._valid_parent("COLLECTION:upper", 0x642C))
+        self.assertFalse(I._valid_parent(RX_PARENT + "\x07", 0x642C))
+
+        p = P()
+        bad_inv = [
+            None,
+            "not-a-dict",
+            entry(path=["unhashable"], physical_id="COLLECTION:upper"),
+            entry(usage=True),
+        ]
+        with patch.object(I.hidlist, "enumerate", return_value=bad_inv), \
+             patch.object(I.hid, "device") as factory:
+            self.assertEqual(p.poll(), [])
+            factory.assert_not_called()
+
+        class _FailingDev:
+            def open_path(self, _path):
+                raise OSError("open fail")
+
+            def close(self):
+                raise ValueError("close fail")
+
+        with patch.object(I.hidlist, "enumerate", return_value=[entry(0x642C)]), \
+             patch.object(I.hid, "device", return_value=_FailingDev()):
+            self.assertEqual(p.poll(), [])
+        self.assertIn("HID handle close failed", p.diagnostics())
+        p.close()
+
 
 if __name__ == "__main__":
     unittest.main()

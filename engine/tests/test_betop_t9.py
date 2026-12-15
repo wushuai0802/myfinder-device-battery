@@ -11,6 +11,7 @@ ENGINE_DIR = ROOT / "engine"
 if str(ENGINE_DIR) not in sys.path:
     sys.path.insert(0, str(ENGINE_DIR))
 
+import _hidstub  # noqa: F401
 import hid_guard as HG
 import known_ids
 import server
@@ -119,6 +120,57 @@ class BetopT9Tests(unittest.TestCase):
             cards = prov.poll()
         self.assertEqual(len(cards), 1)
         self.assertEqual(cards[0].level, 100)
+
+    def test_casefold_grouping_inventory_nonfinite_clock_and_guard_isolation(self):
+        def _mk(phys, path, **extra):
+            d = {
+                "vendor_id": 0x20BC, "product_id": 0x5073, "path": path,
+                "physical_id": phys, "usage_page": 0xFF00, "usage": 0x0002,
+            }
+            d.update(extra)
+            return d
+
+        # 1. Mixed-case dup physical_id, uppercase COLLECTION:, NUL/blank paths, and None enumerate fail closed.
+        for inv in (
+            [_mk(r"PNP:USB\VID_20BC&PID_5073\Z1", b"p1"), _mk(r"pnp:usb\vid_20bc&pid_5073\z1", b"p2")],
+            [_mk("COLLECTION:z1", b"p1")],
+            [_mk(r"pnp:usb\vid_20bc&pid_5073\z1", b"bad\x00p")],
+            [_mk(r"pnp:usb\vid_20bc&pid_5073\z1", b"   ")],
+            None,
+        ):
+            fake = _FakePassiveHid([])
+            with patch.object(T9.hidlist, "enumerate", return_value=inv), \
+                 patch.object(T9.hid, "device", lambda: fake):
+                self.assertEqual(T9.BetopT9Provider().poll(), [])
+            self.assertEqual(fake.opened, [])
+
+        # 2. HidWriteBlockedError isolation, non-dict/unhashable entries, non-finite clock, and close ValueError.
+        class _NoisyClose(_FakePassiveHid):
+            def close(self):
+                super().close()
+                raise ValueError("closed")
+
+        fake = _NoisyClose([bytes.fromhex("04 02 80 80") + bytes(20)])
+        orig_open = T9.hid_guard.open_device
+
+        def _guarded(name, allowed_paths=()):
+            if b"blocked-t9" in allowed_paths:
+                raise HG.HidWriteBlockedError("blocked")
+            return orig_open(name, allowed_paths=allowed_paths)
+
+        inv = [
+            None,
+            "junk",
+            {"vendor_id": 0x20BC, "product_id": [0x5073]},
+            _mk(r"pnp:usb\vid_20bc&pid_5073\z0", b"blocked-t9"),
+            _mk(r"pnp:usb\vid_20bc&pid_5073\z1", b"ok-t9"),
+        ]
+        with patch.object(T9.hidlist, "enumerate", return_value=inv), \
+             patch.object(T9.hid, "device", lambda: fake), \
+             patch.object(T9.hid_guard, "open_device", side_effect=_guarded), \
+             patch.object(T9.time, "monotonic", return_value=float("nan")):
+            cards = T9.BetopT9Provider().poll()
+        self.assertEqual([c.level for c in cards], [80])
 
 
 if __name__ == "__main__":

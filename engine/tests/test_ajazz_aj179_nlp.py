@@ -10,6 +10,7 @@ from unittest.mock import patch
 ENGINE = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ENGINE))
 import _hidstub  # noqa: E402,F401
+import hid_guard  # noqa: E402
 import known_ids  # noqa: E402
 from providers import ajazz_aj179_nlp as A  # noqa: E402
 
@@ -435,6 +436,57 @@ class AjazzAj179NlpTests(unittest.TestCase):
         }
         self.assertEqual(literals["VID"], 0x7768)
         self.assertEqual(literals["PIDS"], {0x642E: "AJAZZ AJ179 NLP 2.4G (NearLink)"})
+
+    def test_strict_types_parent_bounds_nonfinite_clock_and_guard_isolation(self):
+        # 1. Non-dict, unhashable fields, bool usage=True, control-char/overlong parent fail closed.
+        for bad in (
+            None,
+            "junk",
+            entry(product_id=[0x642E]),
+            entry(usage=True),
+        ):
+            self.assertFalse(A._target(bad))
+            self.assertFalse(A.matches_collection(bad))
+        self.assertFalse(A.reports_proven(None))
+        self.assertIsNone(A._PARENT.fullmatch(PHYSICAL + "\x07"))
+        self.assertIsNone(A._PARENT.fullmatch(r"pnp:usb\vid_7768&pid_642e\\" + "a" * 257))
+
+        # 2. None enumerate is handled cleanly.
+        with patch.object(A.hidlist, "enumerate", return_value=None):
+            self.assertEqual(P().poll(), [])
+
+        # 3. HidWriteBlockedError on one receiver isolates sibling; non-finite clock and close ValueError work.
+        e1 = entry(physical_id=r"pnp:usb\vid_7768&pid_642e\u1", path=rb"\\?\hid#vid_7768&pid_642e&mi_01&col01#u1")
+        e2 = entry(physical_id=r"pnp:usb\vid_7768&pid_642e\u2", path=rb"\\?\hid#vid_7768&pid_642e&mi_01&col01#u2")
+
+        class _Dev:
+            def open_path(self, _p):
+                pass
+
+            def write(self, data):
+                return len(data)
+
+            def read(self, _n, timeout=0):
+                if timeout == 1:
+                    return b""
+                return status(level=81, charging=1)
+
+            def close(self):
+                raise ValueError("closed")
+
+        orig_open = A.hid_guard.open_device
+
+        def _guarded(name, allowed_paths=()):
+            if e1["path"] in allowed_paths:
+                raise hid_guard.HidWriteBlockedError("blocked")
+            return orig_open(name, allowed_paths=allowed_paths)
+
+        with patch.object(A.hidlist, "enumerate", return_value=[None, "junk", e1, e2]), \
+             patch.object(A.hid, "device", _Dev), \
+             patch.object(A.hid_guard, "open_device", side_effect=_guarded), \
+             patch.object(A.time, "monotonic", return_value=float("nan")):
+            cards = P().poll()
+        self.assertEqual([(c.level, c.charging) for c in cards], [(81, True)])
 
 
 if __name__ == "__main__":

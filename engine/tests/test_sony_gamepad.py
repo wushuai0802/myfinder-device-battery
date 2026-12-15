@@ -255,6 +255,27 @@ class SonyGamepadTests(unittest.TestCase):
 
         self.assertEqual([d for d in dispatched if d[0] == "sony_gamepad"], [])
 
+    def test_guards_non_dict_entries_control_chars_float_sizes_crc_type_and_value_errors(self):
+        self.assertIsNone(S._transport_from_info(None))
+        self.assertIsNone(S._transport_from_info(entry(0x0CE6, "usb", physical_id="pnp:usb\\vid_054c&pid_0ce6\\bad\x00id")))
+        self.assertFalse(S.matches_collection(None))
+        self.assertFalse(S.reports_proven(None))
+        self.assertFalse(S.reports_proven(entry(0x0CE6, "usb", input_report_sizes={"1": 64.0})))
+        self.assertFalse(S.valid_bt_crc32("not-bytes"))
+        self.assertIsNone(S.parse_report(True, "usb", ds_usb_frame()))
+
+        with fixture([ds_usb_frame(cap=8, state=0)], [None, "junk", entry(0x0CE6, "usb")]):
+            statuses = S.SonyGamepadProvider().poll()
+        self.assertEqual([st.level for st in statuses], [85])
+
+        with fixture([ValueError("read_secret")]) as bus:
+            provider = S.SonyGamepadProvider()
+            self.assertEqual(provider.poll(), [])
+            self.assertNotIn("read_secret", " ".join(provider.diagnostics()))
+            self.assertEqual(bus.closed, bus.opened)
+
+        self.assertIsNone(S.SonyGamepadProvider()._listen(b"p", 0x0CE6, "usb", True))
+
 
 if __name__ == "__main__":
     unittest.main()

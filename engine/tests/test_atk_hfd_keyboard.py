@@ -166,6 +166,38 @@ class AtkHfdKeyboardTests(unittest.TestCase):
             self.assertNotIn("private_path_token", " ".join(provider.diagnostics()))
             self.assertEqual(bus.closed, bus.opened)
 
+    def test_guards_non_dict_float_sizes_malformed_list_frame_and_grace_eviction(self):
+        self.assertFalse(K.matches_collection(None))
+        self.assertFalse(K.reports_proven(None))
+        self.assertFalse(K.reports_proven(entry(input_report_sizes={"0": 33.0})))
+        self.assertFalse(K.reports_proven(entry(output_report_length=33.0)))
+        self.assertFalse(K._valid_parent("pnp:usb\\vid_373b&pid_111f\\abc\x00def", 0x111F))
+        self.assertFalse(K._valid_parent("pnp:usb\\vid_373b&pid_111f\\abc", True))
+
+        # Out-of-range int in list frame must not raise ValueError from bytes(raw)
+        corrupt_list = [0x02, 0x96, 0x24, 300, 0] + [0] * 27
+        with fixture([corrupt_list, hfd_reply(level=66, charge=0)], [None, "junk", entry()]) as bus:
+            statuses = K.AtkHfdKeyboardProvider().poll()
+        self.assertEqual([s.level for s in statuses], [66])
+
+        # ValueError during HID read is caught cleanly
+        with fixture([ValueError("bad_value_secret")]) as bus:
+            provider = K.AtkHfdKeyboardProvider()
+            self.assertEqual(provider.poll(), [])
+            self.assertNotIn("bad_value_secret", " ".join(provider.diagnostics()))
+            self.assertEqual(bus.closed, bus.opened)
+
+        # Transient miss grace evicts cached status once misses exceed TRANSIENT_MISS_GRACE
+        provider = K.AtkHfdKeyboardProvider()
+        with fixture([hfd_reply(level=58, charge=0)]):
+            self.assertEqual([s.level for s in provider.poll()], [58])
+        for _ in range(K.TRANSIENT_MISS_GRACE):
+            with fixture([]):
+                self.assertEqual([s.level for s in provider.poll()], [58])
+        with fixture([]):
+            self.assertEqual(provider.poll(), [])
+        self.assertEqual(provider._last, {})
+
 
 if __name__ == "__main__":
     unittest.main()

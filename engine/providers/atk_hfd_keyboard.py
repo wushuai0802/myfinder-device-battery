@@ -51,7 +51,11 @@ REQUEST = bytes((REPORT_ID, CMD_GET_KEYBOARD_VALUE, CUSTOM_ID, BATTERY_SUBCMD)) 
 
 
 def _valid_parent(physical: object, pid: int) -> bool:
-    if not isinstance(physical, str) or not physical or physical.casefold().startswith("collection:"):
+    if type(pid) is not int or not isinstance(physical, str) or not physical:
+        return False
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in physical):
+        return False
+    if physical.casefold().startswith("collection:"):
         return False
     return re.fullmatch(
         rf"pnp:usb\\vid_373b&pid_{pid:04x}(?:&rev_[0-9a-f]{{4}})?\\[^\\\s]+",
@@ -60,20 +64,40 @@ def _valid_parent(physical: object, pid: int) -> bool:
     ) is not None
 
 
-def matches_collection(info: dict) -> bool:
+def matches_collection(info: object) -> bool:
+    if not isinstance(info, dict):
+        return False
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
     return (
-        info.get("vendor_id") == VID
-        and info.get("product_id") in PIDS
+        type(vid) is int
+        and vid == VID
+        and type(pid) is int
+        and pid in PIDS
         and (info.get("usage_page"), info.get("usage")) == COLLECTION
     )
 
 
-def reports_proven(info: dict) -> bool:
+def reports_proven(info: object) -> bool:
+    if not isinstance(info, dict):
+        return False
+    inp = info.get("input_report_length")
+    out = info.get("output_report_length")
+    in_sizes = info.get("input_report_sizes")
+    out_sizes = info.get("output_report_sizes")
     return (
-        info.get("input_report_length") == REPORT_BYTES
-        and info.get("output_report_length") == REPORT_BYTES
-        and info.get("input_report_sizes") == {"0": REPORT_BYTES}
-        and info.get("output_report_sizes") == {"0": REPORT_BYTES}
+        type(inp) is int
+        and inp == REPORT_BYTES
+        and type(out) is int
+        and out == REPORT_BYTES
+        and isinstance(in_sizes, dict)
+        and isinstance(out_sizes, dict)
+        and set(in_sizes.keys()) == {"0"}
+        and set(out_sizes.keys()) == {"0"}
+        and type(in_sizes["0"]) is int
+        and in_sizes["0"] == REPORT_BYTES
+        and type(out_sizes["0"]) is int
+        and out_sizes["0"] == REPORT_BYTES
     )
 
 
@@ -81,13 +105,19 @@ def make_request() -> bytes:
     return REQUEST
 
 
-def parse_reply(raw: object) -> Optional[Tuple[Optional[int], bool]]:
+def _to_frame(raw: object) -> Optional[bytes]:
     if not isinstance(raw, (bytes, bytearray, list, tuple)) or len(raw) != INPUT_PAYLOAD_BYTES:
         return None
     if not isinstance(raw, (bytes, bytearray)):
         if any(type(b) is not int or not 0 <= b <= 255 for b in raw):
             return None
-    frame = bytes(raw)
+    return bytes(raw)
+
+
+def parse_reply(raw: object) -> Optional[Tuple[Optional[int], bool]]:
+    frame = _to_frame(raw)
+    if frame is None:
+        return None
     if frame == REQUEST[1:]:
         return None
     if frame[0] != CMD_GET_KEYBOARD_VALUE or frame[1] != CUSTOM_ID or frame[2] != BATTERY_SUBCMD:
@@ -117,9 +147,11 @@ class AtkHfdKeyboardProvider(Provider):
             return []
         try:
             inventory = hidlist.enumerate(VID)
-        except OSError:
+        except (OSError, ValueError):
             self._diag.append("ATK HFD keyboard enumeration failed: nothing sent")
             return []
+        if not inventory:
+            inventory = []
 
         groups = {}
         for info in inventory:
@@ -160,6 +192,8 @@ class AtkHfdKeyboardProvider(Provider):
                 if physical in self._last and misses <= TRANSIENT_MISS_GRACE:
                     self._diag.append(f"ATK HFD transient miss ({misses}/{TRANSIENT_MISS_GRACE}); keeping recent reading")
                     result.append(self._last[physical])
+                elif misses > TRANSIENT_MISS_GRACE:
+                    self._last.pop(physical, None)
                 continue
             self._misses[physical] = 0
             level, charging = reading
@@ -201,27 +235,27 @@ class AtkHfdKeyboardProvider(Provider):
                 parsed = parse_reply(raw)
                 if parsed is not None:
                     return parsed
-                if (isinstance(raw, (bytes, bytearray, list, tuple))
-                        and len(raw) == INPUT_PAYLOAD_BYTES
-                        and bytes(raw) != REQUEST[1:]
-                        and raw[0] == CMD_GET_KEYBOARD_VALUE
-                        and raw[1] == CUSTOM_ID
-                        and raw[2] == BATTERY_SUBCMD):
+                frame = _to_frame(raw)
+                if (frame is not None
+                        and frame != REQUEST[1:]
+                        and frame[0] == CMD_GET_KEYBOARD_VALUE
+                        and frame[1] == CUSTOM_ID
+                        and frame[2] == BATTERY_SUBCMD):
                     # Skip zero-level discharging placeholders or transient echoes;
                     # abort only on an explicitly malformed status byte.
-                    if raw[4] not in (0, 1):
+                    if frame[4] not in (0, 1):
                         self._diag.append("ATK HFD rejected battery reply")
                         return None
             self._diag.append("ATK HFD no valid battery reply within bounds")
             return None
-        except OSError:
+        except (OSError, ValueError):
             self._diag.append("ATK HFD battery I/O failed")
             return None
         finally:
             if dev is not None:
                 try:
                     dev.close()
-                except OSError:
+                except (OSError, ValueError):
                     self._diag.append("HID handle close failed")
 
     def diagnostics(self) -> List[str]:

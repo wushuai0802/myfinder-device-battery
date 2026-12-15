@@ -10,6 +10,7 @@ Protocol evidence: CHERRY official web driver https://utilitywebmw5500.cherry.cn
 """
 from __future__ import annotations
 
+import math
 import time
 from typing import List, Optional
 
@@ -18,7 +19,7 @@ try:
 except ImportError:  # pragma: no cover
     hid = None
 
-from battery_hid import report_proof_summary
+from battery_hid import clamp_timeout_ms, report_proof_summary
 import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider
@@ -62,6 +63,14 @@ def parse_reply(raw, expected_input_length: int) -> Optional[tuple]:
     return level, charging, ""
 
 
+def _valid_path(path) -> bool:
+    if isinstance(path, bytes):
+        return bool(path) and b"\x00" not in path and bool(path.strip())
+    if isinstance(path, str):
+        return bool(path) and "\x00" not in path and bool(path.strip())
+    return False
+
+
 class CherryMW5500Provider(Provider):
     name = "cherry_mw5500"
     vid = VID
@@ -74,28 +83,34 @@ class CherryMW5500Provider(Provider):
     def _pick(self, infos: List[dict]) -> Optional[dict]:
         candidates = [
             d for d in infos
-            if d.get("vendor_id") == self.vid
-            and d.get("product_id") in self.pids
-            and (d.get("usage_page"), d.get("usage")) == self.collection
+            if isinstance(d, dict)
+            and type(d.get("vendor_id")) is int and d["vendor_id"] == self.vid
+            and type(d.get("product_id")) is int and d["product_id"] in self.pids
+            and type(d.get("usage_page")) is int and type(d.get("usage")) is int
+            and (d["usage_page"], d["usage"]) == self.collection
         ]
-        if len(candidates) != 1 or not isinstance(candidates[0].get("path"), (bytes, str)) or not candidates[0].get("path"):
+        if len(candidates) != 1 or not _valid_path(candidates[0].get("path")):
             self._diag.append("MW5500 FF10:0001 collection missing or ambiguous: nothing sent")
             return None
         info = candidates[0]
         physical = info.get("physical_id")
-        if not isinstance(physical, str) or not physical or physical.startswith("collection:"):
+        if (not isinstance(physical, str) or not physical.strip() or "\x00" in physical
+                or physical.casefold().startswith("collection:")):
             self._diag.append("MW5500 physical parent unresolved: nothing sent")
             return None
         feat_max = info.get("feature_report_length")
         feat_sizes = info.get("feature_report_sizes")
-        if feat_max != FEATURE_BYTES or feat_sizes != {"0": FEATURE_BYTES}:
+        if (type(feat_max) is not int or feat_max != FEATURE_BYTES
+                or not isinstance(feat_sizes, dict) or feat_sizes != {"0": FEATURE_BYTES}
+                or type(feat_sizes.get("0")) is not int):
             self._diag.append("MW5500 feature 00/9 length unproven"
                               + report_proof_summary(info, "feature", include_declared=True) + ": nothing sent")
             return None
         in_max = info.get("input_report_length")
         in_sizes = info.get("input_report_sizes")
         if (type(in_max) is not int or not MIN_INPUT_BYTES <= in_max <= 4096
-                or in_sizes != {"0": in_max}):
+                or not isinstance(in_sizes, dict) or in_sizes != {"0": in_max}
+                or type(in_sizes.get("0")) is not int):
             self._diag.append("MW5500 input 00 length unproven"
                               + report_proof_summary(info, "input", include_declared=True) + ": nothing sent")
             return None
@@ -103,22 +118,33 @@ class CherryMW5500Provider(Provider):
 
     def _query(self, dev, info: dict) -> Optional[tuple]:
         request = make_request(info["feature_report_length"])
-        if dev.send_feature_report(request) != len(request):
+        written = dev.send_feature_report(request)
+        if type(written) is not int or written <= 0 or written < len(request):
             self._diag.append("MW5500 feature query short/failed; no retry")
             return None
         in_len = info["input_report_length"]
         read_len = in_len - 1
-        deadline = time.monotonic() + READ_TIMEOUT_MS / 1000
+        start = time.monotonic()
+        deadline = start + READ_TIMEOUT_MS / 1000 if math.isfinite(start) else None
         for _ in range(MAX_READS):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            raw = dev.read(read_len, max(1, int(remaining * 1000)))
+            if deadline is not None:
+                now = time.monotonic()
+                if not math.isfinite(now):
+                    break
+                remaining = deadline - now
+                if remaining <= 0:
+                    break
+                timeout_ms = clamp_timeout_ms(remaining, READ_TIMEOUT_MS)
+            else:
+                timeout_ms = READ_TIMEOUT_MS
+            raw = dev.read(read_len, timeout_ms)
             if not raw:
                 break
             parsed = parse_reply(raw, in_len)
             if parsed is not None:
                 return parsed
+            if deadline is None:
+                break
         self._diag.append("MW5500 no valid battery reply within timeout")
         return None
 
@@ -127,26 +153,30 @@ class CherryMW5500Provider(Provider):
         if hid is None:
             return []
         try:
-            inventory = hidlist.enumerate(self.vid)
+            inventory = hidlist.enumerate(self.vid) or ()
         except OSError:
             self._diag.append("MW5500 enumeration failed: nothing sent")
             return []
         groups = {}
         for info in inventory:
-            if info.get("vendor_id") != self.vid or info.get("product_id") not in self.pids:
+            if (not isinstance(info, dict)
+                    or type(info.get("vendor_id")) is not int or info["vendor_id"] != self.vid
+                    or type(info.get("product_id")) is not int or info["product_id"] not in self.pids):
                 continue
-            physical = info.get("physical_id", "")
-            if not isinstance(physical, str) or not physical or physical.startswith("collection:"):
+            physical = info.get("physical_id")
+            if (not isinstance(physical, str) or not physical.strip() or "\x00" in physical
+                    or physical.casefold().startswith("collection:")):
                 self._diag.append("MW5500 physical parent unresolved: nothing sent")
                 continue
-            groups.setdefault(physical, []).append(info)
+            groups.setdefault(physical.casefold(), []).append(info)
         result = []
-        for physical, infos in groups.items():
+        for physical, infos in sorted(groups.items()):
             info = self._pick(infos)
             if info is None:
                 continue
-            dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
+            dev = None
             try:
+                dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
                 dev.open_path(info["path"])
                 reading = self._query(dev, info)
                 if reading is not None:
@@ -158,13 +188,14 @@ class CherryMW5500Provider(Provider):
                         connection_known=True, charging_known=True,
                         verification_level="C",
                     ))
-            except (OSError, ValueError):
+            except (OSError, ValueError, hid_guard.HidWriteBlockedError):
                 self._diag.append("MW5500 battery I/O failed; connection unknown")
             finally:
-                try:
-                    dev.close()
-                except OSError:
-                    self._diag.append("HID handle close failed")
+                if dev is not None:
+                    try:
+                        dev.close()
+                    except (OSError, ValueError):
+                        self._diag.append("HID handle close failed")
         return result
 
     def diagnostics(self) -> List[str]:

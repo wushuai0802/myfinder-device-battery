@@ -15,6 +15,7 @@ real hardware captures on `20BC:5073`:
 """
 from __future__ import annotations
 
+import math
 import time
 from typing import Dict, List, Optional, Tuple
 
@@ -23,6 +24,7 @@ try:
 except ImportError:  # pragma: no cover
     hid = None
 
+from battery_hid import clamp_timeout_ms
 import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider
@@ -42,7 +44,17 @@ DEFAULT_READ_LEN = 24
 MAX_READ_LEN = 512
 
 
-def _read_length_for(info: dict) -> Optional[int]:
+def _valid_path(path: object) -> bool:
+    if isinstance(path, bytes):
+        return bool(path) and b"\x00" not in path and bool(path.strip())
+    if isinstance(path, str):
+        return bool(path) and "\x00" not in path and bool(path.strip())
+    return False
+
+
+def _read_length_for(info: object) -> Optional[int]:
+    if not isinstance(info, dict):
+        return None
     in_sizes = info.get("input_report_sizes")
     if isinstance(in_sizes, dict) and str(REPORT_ID) in in_sizes:
         size = in_sizes.get(str(REPORT_ID))
@@ -80,10 +92,13 @@ class BetopT9Provider(Provider):
     def _pick(self, mine: List[dict]) -> Optional[Tuple[dict, int]]:
         matched = []
         for info in mine:
-            if (info.get("usage_page"), info.get("usage")) not in COLLECTIONS:
+            if not isinstance(info, dict):
                 continue
-            path = info.get("path")
-            if not isinstance(path, (bytes, str)) or not path:
+            up = info.get("usage_page")
+            usage = info.get("usage")
+            if type(up) is not int or type(usage) is not int or (up, usage) not in COLLECTIONS:
+                continue
+            if not _valid_path(info.get("path")):
                 continue
             read_len = _read_length_for(info)
             if read_len is None:
@@ -95,51 +110,67 @@ class BetopT9Provider(Provider):
         return matched[0]
 
     def _listen(self, info: dict, read_len: int) -> Optional[Tuple[int, int]]:
-        dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
+        dev = None
         try:
+            dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
             dev.open_path(info["path"])
-            deadline = time.monotonic() + READ_WINDOW_S
+            start = time.monotonic()
+            deadline = start + READ_WINDOW_S if math.isfinite(start) else None
             for _ in range(MAX_READS):
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    break
-                timeout_ms = max(1, min(READ_SLICE_MS, int(remaining * 1000)))
+                if deadline is not None:
+                    now = time.monotonic()
+                    if not math.isfinite(now):
+                        break
+                    remaining = deadline - now
+                    if remaining <= 0:
+                        break
+                    timeout_ms = clamp_timeout_ms(remaining, READ_SLICE_MS)
+                else:
+                    timeout_ms = READ_SLICE_MS
                 raw = dev.read(read_len, timeout_ms)
                 if not raw:
+                    if deadline is None:
+                        break
                     continue
                 parsed = parse_report(raw)
                 if parsed is not None:
                     return parsed
+                if deadline is None:
+                    break
             self._diag.append("BETOP T9 no 0x04 battery report within passive window")
             return None
-        except OSError:
+        except (OSError, ValueError, hid_guard.HidWriteBlockedError):
             self._diag.append("BETOP T9 HID read failed")
             return None
         finally:
-            try:
-                dev.close()
-            except OSError:
-                self._diag.append("BETOP T9 HID handle close failed")
+            if dev is not None:
+                try:
+                    dev.close()
+                except (OSError, ValueError):
+                    self._diag.append("BETOP T9 HID handle close failed")
 
     def poll(self) -> List[DeviceStatus]:
         self._diag = []
         if hid is None:
             return []
         try:
-            infos = hidlist.enumerate(VID)
+            infos = hidlist.enumerate(VID) or ()
         except OSError:
             self._diag.append("BETOP T9 enumeration failed")
             return []
         matching = [
             info for info in infos
-            if info.get("vendor_id") == VID and info.get("product_id") in PIDS
+            if isinstance(info, dict)
+            and type(info.get("vendor_id")) is int and info["vendor_id"] == VID
+            and type(info.get("product_id")) is int and info["product_id"] in PIDS
         ]
         if not matching:
             return []
         if any(
             not isinstance(info.get("physical_id"), str)
-            or not info["physical_id"]
-            or info["physical_id"].startswith("collection:")
+            or not info["physical_id"].strip()
+            or "\x00" in info["physical_id"]
+            or info["physical_id"].casefold().startswith("collection:")
             for info in matching
         ):
             self._diag.append("BETOP T9 physical parent unresolved")
@@ -147,7 +178,7 @@ class BetopT9Provider(Provider):
 
         groups: Dict[str, List[dict]] = {}
         for info in matching:
-            groups.setdefault(info["physical_id"], []).append(info)
+            groups.setdefault(info["physical_id"].casefold(), []).append(info)
 
         out: List[DeviceStatus] = []
         for physical, mine in sorted(groups.items()):
