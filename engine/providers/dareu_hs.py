@@ -56,7 +56,10 @@ DEVICES = {
     0x1131: (1, 0x0A, TARGET_FIRST, "mouse", "Dareu A980 Pro"),
     0x1148: (None, 0x0A, 0x00, "mouse", "Dareu A980 Pro"),
     0x0037: (3, 0x00, TARGET_FIRST, "keyboard", "Dareu 2.4G Keyboard"),
-    0x0042: (None, 0x0A, TARGET_FIRST, "keyboard", "Dareu EK75 Pro"),
+    # EK75 2.4G receiver: official dr.dareu.com products/0042/0042.json is a "USB 2.4G Receiver"
+    # dongle with FwType 0 (TG), the same as 0037, so TgDongleHidDevice uses unnumbered report 0
+    # on MI_03 (#3110/#3114 descriptors: MI_03 000C:0001 Feature 65B, no report ID).
+    0x0042: (3, 0x00, TARGET_FIRST, "keyboard", "Dareu EK75 Pro"),
     0x0046: (None, 0x0A, 0x00, "keyboard", "Dareu EK75 Pro"),
     0x0211: (1, 0x0A, TARGET_FIRST, "keyboard", "Dareu Flex 87"),
 }

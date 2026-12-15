@@ -303,5 +303,65 @@ class DareuFlex87Tests(unittest.TestCase):
         self.assertIsNone(prov_p._pick(malformed))
 
 
+
+EK75_PATH_MI03 = rb"\\?\hid#vid_260d&pid_0042&mi_03#7&5678&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}"
+EK75_PATH_MI02_COL02 = rb"\\?\hid#vid_260d&pid_0042&mi_02&col02#7&5678&0&0001#{4d1e55b2-f16f-11cf-88cb-001111000030}"
+EK75_PHYS = r"pnp:usb\vid_260d&pid_0042\6&abcdef&0&2"
+
+
+def _ek75_inventory(**mi03_overrides):
+    # Mirrors #3110/#3114: MI_02 Col02 000C:0001 Input 0x02 24B (no Feature) and
+    # MI_03 000C:0001 with a lone unnumbered 65B Feature report (official 0042.json: FwType 0).
+    mi03 = {
+        "vendor_id": 0x260D, "product_id": 0x0042, "interface_number": 3,
+        "usage_page": 0x000C, "usage": 0x0001, "product_string": "USB 2.4G Receiver",
+        "path": EK75_PATH_MI03, "physical_id": EK75_PHYS,
+        "feature_report_length": 65, "feature_report_sizes": {"0": 65},
+    }
+    mi03.update(mi03_overrides)
+    return [
+        {"vendor_id": 0x260D, "product_id": 0x0042, "interface_number": 2,
+         "usage_page": 0x000C, "usage": 0x0001, "product_string": "USB 2.4G Receiver",
+         "path": EK75_PATH_MI02_COL02, "physical_id": EK75_PHYS,
+         "input_report_length": 24, "feature_report_length": 0},
+        mi03,
+    ]
+
+
+class DareuEk75DongleTests(unittest.TestCase):
+    def test_ek75_dongle_uses_tg_unnumbered_report_on_mi03(self):
+        self.assertEqual(dareu_hs.DEVICES[0x0042][:3], (3, 0x00, dareu_hs.TARGET_FIRST))
+        expected_req = bytes([0x00, 0x10, 0x03, 0x07, 0x80]) + bytes(60)
+        done_reply = bytearray(65)
+        done_reply[1:10] = bytes([0x12, 0x04, 0x07, 0x80, 0x00, 0x00, 0x00, 0x4B, 0x64])  # 75 / 100
+        raw_dev = _FakeRawHid([done_reply])
+        guarded = hid_guard.GuardedHidDevice(
+            raw_dev, hid_guard.policy_for("dareu_hs", allowed_paths=(EK75_PATH_MI03,)))
+        prov = dareu_hs.DareuHsProvider()
+        with patch("battery_hid.hidlist.enumerate", return_value=_ek75_inventory()), \
+             patch("battery_hid.hid.device", return_value=guarded), \
+             patch.object(dareu_hs.time, "sleep"):
+            statuses = prov.poll()
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual((statuses[0].name, statuses[0].level, statuses[0].kind),
+                         ("Dareu EK75 Pro", 75, "keyboard"))
+        self.assertEqual(raw_dev.opened, [EK75_PATH_MI03])
+        self.assertEqual(raw_dev.sent, [expected_req])
+
+    def test_ek75_dongle_fails_closed_without_unnumbered_proof(self):
+        bad = [
+            _ek75_inventory(feature_report_sizes={"10": 65}),
+            _ek75_inventory(feature_report_sizes={"0": 65, "7": 65}),
+            _ek75_inventory(interface_number=2),
+            _ek75_inventory(feature_report_sizes=None),
+        ]
+        for inv in bad:
+            prov = dareu_hs.DareuHsProvider()
+            with patch("battery_hid.hidlist.enumerate", return_value=inv), \
+                 patch("battery_hid.hid.device") as hid_cls:
+                self.assertEqual(prov.poll(), [])
+            hid_cls.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
