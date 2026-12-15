@@ -594,6 +594,34 @@ static class PopupStateRegressionTests {
                 var singleFresh=typeof(WirelessLayout).GetMethod("DpiFresh",BindingFlags.Static|BindingFlags.NonPublic);
                 var singleSub=typeof(WirelessLayout).GetMethod("DpiSubtitle",BindingFlags.Static|BindingFlags.NonPublic);
                 Check(singleFresh!=null&&singleSub!=null,"DpiFresh and DpiSubtitle remain unambiguous for GetMethod reflection");
+
+                // 4. DeviceMergeHelper SelectBestView Percent/QueriedAt priority & persistence alignment with DeviceSettings
+                var tBase=new DateTime(2026,12,15,10,0,0,DateTimeKind.Utc);
+                var freshNoPct=new BatteryView {Fresh=true,Percent=null,SystemProvided=false,ConfirmedAt=tBase};
+                var freshWithPct=new BatteryView {Fresh=true,Percent=62,SystemProvided=true,ConfirmedAt=tBase};
+                var pickedPct=DeviceMergeHelper.SelectBestView(freshNoPct,freshWithPct,"Merged");
+                Check(pickedPct.Percent==62,"SelectBestView prefers fresh view with Percent over fresh view missing Percent");
+
+                var sysOld=new BatteryView {Fresh=true,Percent=40,SystemProvided=true,ConfirmedAt=DateTime.MinValue,QueriedAt=tBase};
+                var sysNew=new BatteryView {Fresh=true,Percent=45,SystemProvided=true,ConfirmedAt=DateTime.MinValue,QueriedAt=tBase.AddSeconds(20)};
+                var pickedSys=DeviceMergeHelper.SelectBestView(sysOld,sysNew,"MergedSys");
+                Check(pickedSys.Percent==45,"SelectBestView breaks equal ConfirmedAt ties on SystemProvided views using QueriedAt");
+
+                var alignPref=new AudioBindings();
+                Check(!DeviceMergeHelper.MergeDevices(alignPref,new string('a',65),"dev-ok","A","B"),"MergeDevices rejects endpoint keys exceeding DeviceSettings 64-char limit");
+                Check(!DeviceMergeHelper.MergeDevices(alignPref,"dev\nbad","dev-ok","A","B"),"MergeDevices rejects endpoint keys with control characters");
+                Check(!DeviceMergeHelper.MergeDevices(alignPref,"dev\u202Ebad","dev-ok","A","B"),"MergeDevices rejects endpoint keys with Bidi characters");
+
+                string longModel=new string('x',120);
+                var dupCards=new[]{
+                    new WirelessCard {Id="dev-long-1",Name=longModel+" 2.4G",Kind="mouse",Battery=new BatteryView {Fresh=true,Percent=80,SystemProvided=false}},
+                    new WirelessCard {Id="dev-long-2",Name=longModel+" Bluetooth",Kind="mouse",Battery=new BatteryView {Fresh=true,Percent=78,SystemProvided=true}}
+                };
+                var longSug=DeviceMergeHelper.FindDuplicateOnlinePair(dupCards,alignPref);
+                Check(longSug!=null&&longSug.PromptKey.Length<=DeviceMergeHelper.MaxDismissedPromptKeyLength,"FindDuplicateOnlinePair bounds promptKey to DeviceSettings 96-char cap");
+                DeviceMergeHelper.DismissPrompt(alignPref,longSug.PromptKey);
+                Check(DeviceMergeHelper.FindDuplicateOnlinePair(dupCards,alignPref)==null,"dismissed long promptKey stays suppressed across 96-char normalization");
+                Check(DeviceMergeHelper.MaxDismissedPrompts==64,"MaxDismissedPrompts aligns with DeviceSettings 64-entry persistence cap");
             }
         } finally {
             DeviceSettings.UseTransientConfiguration(prev);
