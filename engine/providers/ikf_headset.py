@@ -63,7 +63,11 @@ REQUEST = bytes((
 
 
 def _valid_parent(physical: object, pid: int) -> bool:
-    if not isinstance(physical, str) or not physical or physical.casefold().startswith("collection:"):
+    if type(pid) is not int or not isinstance(physical, str) or not physical:
+        return False
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in physical):
+        return False
+    if physical.casefold().startswith("collection:"):
         return False
     return re.fullmatch(
         rf"pnp:usb\\vid_38b1&pid_{pid:04x}(?:&rev_[0-9a-f]{{4}})?(?:&mi_[0-9a-f]{{2}})?\\[^\\\s]+",
@@ -72,29 +76,39 @@ def _valid_parent(physical: object, pid: int) -> bool:
     ) is not None
 
 
-def matches_collection(info: dict) -> bool:
+def matches_collection(info: object) -> bool:
+    if not isinstance(info, dict):
+        return False
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
     return (
-        info.get("vendor_id") == VID
-        and info.get("product_id") in PIDS
+        type(vid) is int
+        and vid == VID
+        and type(pid) is int
+        and pid in PIDS
         and (info.get("usage_page"), info.get("usage")) == COLLECTION
     )
 
 
-def reports_proven(info: dict) -> bool:
+def reports_proven(info: object) -> bool:
+    if not isinstance(info, dict):
+        return False
     inp = info.get("input_report_length")
     out = info.get("output_report_length")
     in_sizes = info.get("input_report_sizes")
     out_sizes = info.get("output_report_sizes")
-    return (
+    if not (
         type(inp) is int
         and type(out) is int
         and REPORT_BYTES <= inp <= MAX_REPORT_BYTES
         and REPORT_BYTES <= out <= MAX_REPORT_BYTES
         and isinstance(in_sizes, dict)
         and isinstance(out_sizes, dict)
-        and in_sizes.get(str(REPORT_ID_IN)) == REPORT_BYTES
-        and out_sizes.get(str(REPORT_ID_OUT)) == REPORT_BYTES
-    )
+    ):
+        return False
+    in_id = in_sizes.get(str(REPORT_ID_IN))
+    out_id = out_sizes.get(str(REPORT_ID_OUT))
+    return type(in_id) is int and in_id == REPORT_BYTES and type(out_id) is int and out_id == REPORT_BYTES
 
 
 def make_request() -> bytes:
@@ -186,8 +200,10 @@ class IkfHeadsetProvider(Provider):
             return []
         try:
             inventory = hidlist.enumerate(VID)
-        except OSError:
+        except (OSError, ValueError):
             self._diag.append("iKF headset enumeration failed: nothing sent")
+            return []
+        if not inventory:
             return []
 
         groups = {}
@@ -220,7 +236,12 @@ class IkfHeadsetProvider(Provider):
             level = self._read(info["path"], info["input_report_length"])
             if level is None:
                 continue
-            product_name = str(info.get("product_string") or "").strip()
+            raw_product = info.get("product_string")
+            product_name = (
+                re.sub(r"[\x00-\x1f\x7f]+", " ", raw_product).strip()[:64]
+                if isinstance(raw_product, str)
+                else ""
+            )
             name = product_name if product_name else PIDS[pid]
             result.append(DeviceStatus(
                 f"{self.name}:{physical}",
@@ -238,6 +259,9 @@ class IkfHeadsetProvider(Provider):
         return result
 
     def _read(self, path, read_length: int) -> Optional[int]:
+        if type(read_length) is not int or not REPORT_BYTES <= read_length <= MAX_REPORT_BYTES:
+            self._diag.append("iKF invalid input report length: nothing sent")
+            return None
         dev = None
         try:
             dev = hid_guard.open_device(self.name, allowed_paths=(path,))
@@ -258,14 +282,14 @@ class IkfHeadsetProvider(Provider):
                     return level
             self._diag.append("iKF no valid battery reply within bounds")
             return None
-        except OSError:
+        except (OSError, ValueError):
             self._diag.append("iKF battery I/O failed")
             return None
         finally:
             if dev is not None:
                 try:
                     dev.close()
-                except OSError:
+                except (OSError, ValueError):
                     self._diag.append("HID handle close failed")
 
     def diagnostics(self) -> List[str]:
