@@ -180,6 +180,32 @@ static class NativeIdentityTests {
             catch(System.Reflection.TargetInvocationException tie) { ioNullRejected=tie.InnerException is ArgumentException; }
             Check(ioNullRejected,"MouseBattery.Io rejects null buffer cleanly before unmanaged allocation");
 
+            // HeadsetBattery bounded native string decoding, Io guard, and System32 P/Invoke pinning
+            var hsUni=Encoding.Unicode.GetBytes("hid\\vid_03f0\0tail");
+            var hsBuf=System.Runtime.InteropServices.Marshal.AllocHGlobal(hsUni.Length);
+            try {
+                System.Runtime.InteropServices.Marshal.Copy(hsUni,0,hsBuf,hsUni.Length);
+                Check(HeadsetBattery.ReadBoundedUniString(hsBuf,hsUni.Length)=="hid\\vid_03f0","HeadsetBattery.ReadBoundedUniString stops at first NUL");
+                Check(HeadsetBattery.ReadBoundedUniString(hsBuf,6)=="hid","HeadsetBattery.ReadBoundedUniString respects byteCapacity");
+                Check(HeadsetBattery.ReadBoundedUniString(IntPtr.Zero,16)==null&&HeadsetBattery.ReadBoundedUniString(hsBuf,1)==null,"HeadsetBattery.ReadBoundedUniString handles null and tiny capacity");
+            } finally { System.Runtime.InteropServices.Marshal.FreeHGlobal(hsBuf); }
+            var hsIoMethod=typeof(HeadsetBattery).GetMethod("Io",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic);
+            bool hsIoNullRejected=false, hsIoEmptyRejected=false;
+            try { hsIoMethod.Invoke(null,new object[]{null,null,false,10}); }
+            catch(System.Reflection.TargetInvocationException tie) { hsIoNullRejected=tie.InnerException is ArgumentException; }
+            try { hsIoMethod.Invoke(null,new object[]{null,new byte[0],false,10}); }
+            catch(System.Reflection.TargetInvocationException tie) { hsIoEmptyRejected=tie.InnerException is ArgumentException; }
+            Check(hsIoNullRejected&&hsIoEmptyRejected,"HeadsetBattery.Io rejects null and empty buffers before unmanaged allocation");
+            int hsDllCount=0; bool hsAllSys32=true;
+            foreach(var mi in typeof(HeadsetBattery).GetMethods(System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Public)) {
+                if(Attribute.IsDefined(mi,typeof(System.Runtime.InteropServices.DllImportAttribute))) {
+                    hsDllCount++;
+                    var sp=(System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute)Attribute.GetCustomAttribute(mi,typeof(System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute));
+                    if(sp==null||sp.Paths!=System.Runtime.InteropServices.DllImportSearchPath.System32) hsAllSys32=false;
+                }
+            }
+            Check(hsDllCount==12&&hsAllSys32,"HeadsetBattery pins all 12 setupapi/kernel32/hid P/Invokes to DllImportSearchPath.System32");
+
             Console.WriteLine("PASS "+checks+" native identity/generation/persistence-metadata/sync-text checks; all hardware and writes are fake");return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}
     }
