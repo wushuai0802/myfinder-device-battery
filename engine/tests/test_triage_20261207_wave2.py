@@ -420,6 +420,86 @@ class Wave2NewProvidersTests(unittest.TestCase):
         self.assertEqual(fk_spin.read_calls, razer_kraken_v3pro.MAX_READS)
         self.assertEqual(fk_spin.closed, 1)
 
+    def test_vgn_f1_compx_casefold_strict_types_nonfinite_clock_and_guard_isolation(self):
+        def _mk(col, path, parent, **extra):
+            d = {
+                "vendor_id": 0x25A7,
+                "product_id": 0xFA7C,
+                "manufacturer_string": "Compx",
+                "product_string": "VGN F1",
+                "usage_page": col[0],
+                "usage": col[1],
+                "physical_id": parent,
+                "path": path,
+                "feature_report_length": 17,
+                "feature_report_sizes": {"8": 17},
+                "input_report_length": 17,
+                "input_report_sizes": {"9": 17},
+            }
+            d.update(extra)
+            return d
+
+        # 1. Non-dict, bool usage=False spoofing RX (0xFF01, 0), control chars in parent, and NUL paths fail closed.
+        self.assertFalse(vgn_f1_compx.is_candidate_info(None))
+        self.assertIsNone(vgn_f1_compx._reported_sizes(None, "input"))
+        self.assertIsNone(vgn_f1_compx.PARENT_RE.fullmatch(r"pnp:usb\vid_25a7&pid_fa7c\1" + "\x07"))
+        parent1 = r"pnp:usb\vid_25a7&pid_fa7c\unit1"
+        tx1 = _mk((0xFF02, 0x0002), b"tx1", parent1)
+        rx_bool = _mk((0xFF01, False), b"rx-bool", parent1)
+        self.assertIsNone(vgn_f1_compx.VgnF1CompxProvider()._pick_pair([tx1, rx_bool]))
+        self.assertIsNone(vgn_f1_compx.VgnF1CompxProvider()._pick_pair([_mk((0xFF02, 2), b"tx\x001", parent1), _mk((0xFF01, 0), b"rx1", parent1)]))
+
+        # 2. Mixed-case sibling TX/RX parents group together and succeed even with non-finite monotonic clock;
+        # HidWriteBlockedError on unit 1 is isolated so unit 2 still reads, and close ValueError is handled.
+        reply = bytearray(17)
+        reply[0], reply[1], reply[2], reply[6], reply[7] = 0x09, 0x04, 0x00, 74, 1
+        reply[16] = (0x55 - sum(reply[:16])) & 0xFF
+
+        class _Dev:
+            def __init__(self):
+                self.path = None
+                self.sent = False
+
+            def open_path(self, path):
+                self.path = path
+
+            def send_feature_report(self, data):
+                self.sent = True
+                return len(data)
+
+            def read(self, n, timeout=0):
+                if timeout == 1:
+                    return b""
+                return bytes(reply)
+
+            def close(self):
+                raise ValueError("closed")
+
+        parent2_u = r"PNP:USB\VID_25A7&PID_FA7C\UNIT2"
+        parent2_l = r"pnp:usb\vid_25a7&pid_fa7c\unit2"
+        inv = [
+            None,
+            tx1,
+            _mk((0xFF01, 0x0000), b"rx1", parent1),
+            _mk((0xFF02, 0x0002), b"tx2", parent2_u),
+            _mk((0xFF01, 0x0000), b"rx2", parent2_l),
+        ]
+        orig_open = vgn_f1_compx.hid_guard.open_device
+
+        def _guarded(name, allowed_paths=()):
+            if b"tx1" in allowed_paths:
+                raise hid_guard.HidWriteBlockedError("blocked unit1")
+            return orig_open(name, allowed_paths=allowed_paths)
+
+        with patch.object(vgn_f1_compx.hidlist, "enumerate", return_value=None):
+            self.assertEqual(vgn_f1_compx.VgnF1CompxProvider().poll(), [])
+        with patch.object(vgn_f1_compx.hidlist, "enumerate", return_value=inv), \
+             patch.object(vgn_f1_compx.hid, "device", _Dev), \
+             patch.object(vgn_f1_compx.hid_guard, "open_device", side_effect=_guarded), \
+             patch.object(vgn_f1_compx.time, "monotonic", return_value=float("nan")):
+            statuses = vgn_f1_compx.VgnF1CompxProvider().poll()
+        self.assertEqual([(s.level, s.charging) for s in statuses], [(74, True)])
+
 
 if __name__ == "__main__":
     unittest.main()
