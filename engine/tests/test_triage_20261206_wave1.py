@@ -393,6 +393,51 @@ class Triage20261206Wave1Tests(unittest.TestCase):
             disk_store.save_cabled("mouse", rx_phys, now=1000.0)
             self.assertEqual(disk_store.load_units(rx_phys), {"8C38": "mouse", "962E": "keyboard"})
             self.assertEqual(disk_store.load_cabled(now=1005.0), ("mouse", rx_phys))
+            # NaN/bool timestamp in persisted cabled file is rejected cleanly on fresh load
+            Path(td, "acer-okr239-cabled.json").write_text('{"role":"mouse","receiver":"r","at":true}', encoding="utf-8")
+            self.assertEqual(acer_okr239._RoleStore(state_dir=td).load_cabled(now=1005.0), (None, ""))
+
+        # Malformed inventory, strict int caps/identity, bool frame elements, and stuck-clock read bound
+        self.assertFalse(acer_okr239.matches_identity(None))
+        self.assertFalse(acer_okr239.matches_identity(dict(inv_rx[0], interface_number=2.0)))
+        self.assertFalse(acer_okr239.matches_identity(dict(inv_rx[0], path=rx_path + b"\x7f")))
+        bool_frame = list(mouse_frame)
+        bool_frame[9] = True
+        self.assertIsNone(acer_okr239.parse_frame(bool_frame))
+
+        bad_inv = [
+            None,
+            "not-a-dict",
+            dict(inv_rx[0], input_report_length=65.0),
+            dict(inv_rx[0], physical_id="COLLECTION:upper"),
+        ]
+        with patch.object(acer_okr239.hidlist, "enumerate", return_value=bad_inv), \
+                patch.object(acer_okr239.hid_guard, "open_device") as mock_open:
+            self.assertEqual(prov.poll(), [])
+            mock_open.assert_not_called()
+
+        # Stuck monotonic clock with empty reads still terminates cleanly at MAX_READ_ATTEMPTS
+        reads = []
+
+        class _SilentDev:
+            def open_path(self, _p):
+                pass
+
+            def write(self, data):
+                return len(data)
+
+            def read(self, _n, _t):
+                reads.append(1)
+                return []
+
+            def close(self):
+                pass
+
+        with patch.object(acer_okr239.hidlist, "enumerate", return_value=inv_rx), \
+                patch.object(acer_okr239.hid_guard, "open_device", side_effect=lambda _n: _SilentDev()), \
+                patch.object(acer_okr239.time, "monotonic", return_value=10.0):
+            self.assertEqual(prov.poll(), [])
+        self.assertEqual(len(reads), acer_okr239.MAX_READ_ATTEMPTS * 2)
 
 
 if __name__ == "__main__":

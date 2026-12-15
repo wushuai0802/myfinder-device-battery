@@ -52,20 +52,23 @@ MAX_REMEMBERED_UNITS = 8
 READ_DEADLINE_S = 2.0
 QUIET_STOP_S = 0.95
 MAX_FRAMES = 8
+MAX_READ_ATTEMPTS = 32
 CABLED_ROLE_TTL_S = 120.0
 
 USB_PARENT_RE = re.compile(
-    r"pnp:usb\\vid_a8a6&pid_335[123](?:&rev_[0-9a-f]{4})?\\[^\\\s\x00-\x1f]{1,256}",
+    r"pnp:usb\\vid_a8a6&pid_335[123](?:&rev_[0-9a-f]{4})?\\[^\\\s\x00-\x1f\x7f]{1,256}",
     re.I | re.ASCII,
 )
 HID_PATH_RE = re.compile(
     r"\\\\\?\\hid#vid_a8a6&pid_335([123])(?:&rev_[0-9a-f]{4})?&mi_([0-9a-f]{2})(?:&col[0-9a-f]{2})?"
-    r"(?:#[^#\\\s\x00-\x1f]{1,256}){1,6}",
+    r"(?:#[^#\\\s\x00-\x1f\x7f]{1,256}){1,6}",
     re.I | re.ASCII,
 )
 
 
 def _path_text(info: dict) -> str:
+    if not isinstance(info, dict):
+        return ""
     path = info.get("path")
     if isinstance(path, bytes):
         try:
@@ -75,13 +78,24 @@ def _path_text(info: dict) -> str:
     return path if isinstance(path, str) else ""
 
 
+def _is_target_id(info: object) -> bool:
+    if not isinstance(info, dict):
+        return False
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
+    return type(vid) is int and vid == VID and type(pid) is int and pid in PIDS
+
+
 def matches_identity(info: dict) -> bool:
     """Exact receiver/wired identity: VID:PID, MI_02, FF01:0010, native USB parent, path match."""
-    if info.get("vendor_id") != VID or info.get("product_id") not in PIDS:
+    if not _is_target_id(info):
         return False
-    if (info.get("usage_page"), info.get("usage")) != COLLECTION:
-        return False
-    if info.get("interface_number") != INTERFACE_NUMBER:
+    up = info.get("usage_page")
+    usage = info.get("usage")
+    iface = info.get("interface_number")
+    if (type(up) is not int or type(usage) is not int
+            or (up, usage) != COLLECTION
+            or type(iface) is not int or iface != INTERFACE_NUMBER):
         return False
     physical = info.get("physical_id")
     if not isinstance(physical, str) or not USB_PARENT_RE.fullmatch(physical):
@@ -90,7 +104,7 @@ def matches_identity(info: dict) -> bool:
     match = HID_PATH_RE.fullmatch(path) if path and len(path) <= 1024 else None
     if not match:
         return False
-    if int("335" + match[1], 16) != info.get("product_id"):
+    if int("335" + match[1], 16) != info["product_id"]:
         return False
     return int(match[2], 16) == INTERFACE_NUMBER
 
@@ -99,10 +113,10 @@ def parse_frame(raw: object) -> Optional[Tuple[str, int, bool]]:
     """Return `(unit_id_hex, level 1..100, charging)` for one 64B battery frame, else None."""
     if not isinstance(raw, (bytes, bytearray, list, tuple)):
         return None
-    try:
-        frame = bytes(raw)
-    except (TypeError, ValueError):
-        return None
+    if isinstance(raw, (list, tuple)):
+        if any(type(b) is not int or not 0 <= b <= 255 for b in raw):
+            return None
+    frame = bytes(raw)
     if len(frame) != PAYLOAD_BYTES or frame[:3] != FRAME_HEADER:
         return None
     level = frame[8]
@@ -224,10 +238,12 @@ class _RoleStore:
                         with open(path, encoding="utf-8") as fh:
                             data = json.load(fh)
                         if isinstance(data, dict) and data.get("role") in ROLES:
-                            at = float(data.get("at") or 0.0)
-                            if 0.0 <= ts - at <= CABLED_ROLE_TTL_S:
-                                recv = data.get("receiver")
-                                return data["role"], recv if isinstance(recv, str) else ""
+                            raw_at = data.get("at")
+                            if isinstance(raw_at, (int, float)) and not isinstance(raw_at, bool):
+                                at = float(raw_at)
+                                if math.isfinite(at) and 0.0 <= ts - at <= CABLED_ROLE_TTL_S:
+                                    recv = data.get("receiver")
+                                    return data["role"], recv if isinstance(recv, str) else ""
                 except (OSError, ValueError, TypeError):
                     pass
             if self._cabled is not None:
@@ -285,20 +301,26 @@ class AcerOkr239Provider(Provider):
             self._diag.append("identity/path unproven or ambiguous: nothing sent")
             return None
         info = candidates[0]
-        if (info.get("input_report_length"), info.get("output_report_length")) != (REPORT_BYTES, REPORT_BYTES):
+        in_len = info.get("input_report_length")
+        out_len = info.get("output_report_length")
+        if (type(in_len) is not int or type(out_len) is not int
+                or (in_len, out_len) != (REPORT_BYTES, REPORT_BYTES)):
             self._diag.append("caps are not a single 65/65 report pair: nothing sent")
             return None
         return info
 
     def _query_and_collect(self, dev) -> List[Tuple[str, int, bool]]:
-        if dev.write(QUERY) != len(QUERY):
+        written = dev.write(QUERY)
+        if type(written) is not int or written != len(QUERY):
             self._diag.append("short/failed battery write; no retry")
             return []
         readings: Dict[str, Tuple[str, int, bool]] = {}
         rejected = 0
         deadline = time.monotonic() + READ_DEADLINE_S
         last_data: Optional[float] = None
-        while time.monotonic() < deadline and len(readings) + rejected < MAX_FRAMES:
+        for _ in range(MAX_READ_ATTEMPTS):
+            if time.monotonic() >= deadline or len(readings) + rejected >= MAX_FRAMES:
+                break
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
@@ -308,7 +330,7 @@ class AcerOkr239Provider(Provider):
                 if readings and last_data is not None and time.monotonic() - last_data >= QUIET_STOP_S:
                     break
                 continue
-            if len(raw) != PAYLOAD_BYTES:
+            if not isinstance(raw, (bytes, bytearray, list, tuple)) or len(raw) != PAYLOAD_BYTES:
                 rejected += 1
                 continue
             parsed = parse_frame(raw)
@@ -331,16 +353,16 @@ class AcerOkr239Provider(Provider):
         self._diag = []
         try:
             inventory = hidlist.enumerate(VID)
-        except OSError:
+        except (OSError, ValueError):
             self._diag.append("enumeration failed: nothing sent")
             return []
 
         groups: Dict[str, List[dict]] = {}
-        for info in inventory:
-            if info.get("vendor_id") != VID or info.get("product_id") not in PIDS:
+        for info in (inventory or ()):
+            if not _is_target_id(info):
                 continue
             physical = info.get("physical_id", "")
-            if not isinstance(physical, str) or not physical or physical.startswith("collection:"):
+            if not isinstance(physical, str) or not physical or physical.lower().startswith("collection:"):
                 continue
             groups.setdefault(physical, []).append(info)
 
@@ -423,6 +445,6 @@ class AcerOkr239Provider(Provider):
                 if dev is not None:
                     try:
                         dev.close()
-                    except OSError:
+                    except (OSError, ValueError):
                         self._diag.append("HID handle close failed")
         return result
