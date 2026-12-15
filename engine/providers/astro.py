@@ -97,23 +97,56 @@ def _valid_gen4_parent(physical: object) -> bool:
     ) is not None
 
 
-def gen4_matches_collection(info: dict) -> bool:
+def _valid_path(path: object):
+    if isinstance(path, (bytes, bytearray)):
+        raw = bytes(path)
+        return raw if raw and b"\x00" not in raw else None
+    if isinstance(path, str):
+        return path if path and "\x00" not in path else None
+    return None
+
+
+def _fmt_u16(val: object) -> str:
+    return f"{val:04x}" if type(val) is int else str(val)
+
+
+def gen4_matches_collection(info: object) -> bool:
+    if not isinstance(info, dict):
+        return False
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
+    upage = info.get("usage_page")
+    usage = info.get("usage")
     return (
-        info.get("vendor_id") == GEN4_VID
-        and info.get("product_id") == GEN4_PID_A50
-        and (info.get("usage_page"), info.get("usage")) == (USAGE_PAGE, USAGE)
+        type(vid) is int
+        and vid == GEN4_VID
+        and type(pid) is int
+        and pid == GEN4_PID_A50
+        and type(upage) is int
+        and type(usage) is int
+        and (upage, usage) == (USAGE_PAGE, USAGE)
     )
 
 
-def gen4_reports_proven(info: dict) -> bool:
+def gen4_reports_proven(info: object) -> bool:
+    if not isinstance(info, dict):
+        return False
     key = str(REPORT_ID)
+    in_len = info.get("input_report_length")
+    out_len = info.get("output_report_length")
     in_sizes = info.get("input_report_sizes")
     out_sizes = info.get("output_report_sizes")
+    in_size = in_sizes.get(key) if isinstance(in_sizes, dict) else None
+    out_size = out_sizes.get(key) if isinstance(out_sizes, dict) else None
     return (
-        info.get("input_report_length") == FRAME_SIZE
-        and info.get("output_report_length") == FRAME_SIZE
-        and isinstance(in_sizes, dict) and in_sizes.get(key) == FRAME_SIZE
-        and isinstance(out_sizes, dict) and out_sizes.get(key) == FRAME_SIZE
+        type(in_len) is int
+        and in_len == FRAME_SIZE
+        and type(out_len) is int
+        and out_len == FRAME_SIZE
+        and type(in_size) is int
+        and in_size == FRAME_SIZE
+        and type(out_size) is int
+        and out_size == FRAME_SIZE
     )
 
 
@@ -157,22 +190,32 @@ class AstroProvider(Provider):
     def _pick(self, infos: List[dict]) -> Optional[dict]:
         """The control collection by usage page/usage, falling back to the first
         entry so that a probe still shows what the station offers."""
-        for d in infos:
-            if (d.get("usage_page"), d.get("usage")) == (USAGE_PAGE, USAGE):
+        valid = [d for d in infos if isinstance(d, dict)]
+        for d in valid:
+            upage = d.get("usage_page")
+            usage = d.get("usage")
+            if type(upage) is int and type(usage) is int and (upage, usage) == (USAGE_PAGE, USAGE):
                 return d
         self._diag.append(f"  no usage {USAGE_PAGE:04x}:{USAGE:04x} collection; "
-                          f"falling back to the first of {len(infos)}")
-        return infos[0] if infos else None
+                          f"falling back to the first of {len(valid)}")
+        return valid[0] if valid else None
 
     def _query(self, path: bytes, cmd: int, handle: int) -> Optional[List[int]]:
-        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
-            dev.open_path(path)
-        except (OSError, IOError) as e:
+            dev = hid_guard.open_device(self.name, allowed_paths=(path,))
+        except (OSError, IOError, ValueError, hid_guard.HidWriteBlockedError) as e:
             self._diag.append(f"  open: {e}")
             return None
         try:
-            dev.write(make_request(cmd, handle))
+            dev.open_path(path)
+        except (OSError, IOError, ValueError) as e:
+            self._diag.append(f"  open: {e}")
+            return None
+        try:
+            req = make_request(cmd, handle)
+            written = dev.write(req)
+            if type(written) is not int or written <= 0 or written < len(req):
+                self._diag.append(f"  cmd {cmd:02x}: short write ({written!r}/{len(req)}); reading anyway")
             for _ in range(POLL_ATTEMPTS):
                 r = dev.read(FRAME_SIZE, READ_TIMEOUT_MS)
                 if not r:
@@ -183,14 +226,14 @@ class AstroProvider(Provider):
                     return reply
             self._diag.append(f"  cmd {cmd:02x}: no frame matching the command")
             return None
-        except (OSError, IOError, ValueError) as e:
+        except (OSError, IOError, ValueError, hid_guard.HidWriteBlockedError) as e:
             self._diag.append(f"  cmd {cmd:02x} error: {e}")
             return None
         finally:
             try:
                 dev.close()
-            except (OSError, ValueError):
-                pass
+            except (OSError, ValueError) as e:
+                self._diag.append(f"  close: {e}")
 
     def _query_gen4(self, path: bytes) -> Optional[Tuple[int, bool]]:
         dev = None
@@ -201,7 +244,8 @@ class AstroProvider(Provider):
                 if not dev.read(FRAME_SIZE, GEN4_DRAIN_TIMEOUT_MS):
                     break
             req_status = make_gen4_request(GEN4_CMD_STATUS)
-            if dev.write(req_status) != FRAME_SIZE:
+            written_status = dev.write(req_status)
+            if type(written_status) is not int or written_status != FRAME_SIZE:
                 self._diag.append("  gen4 status write failed or short")
                 return None
             raw_status = dev.read(FRAME_SIZE, GEN4_TIMEOUT_MS)
@@ -213,7 +257,8 @@ class AstroProvider(Provider):
                 self._diag.append("  gen4 headset not linked to base station")
                 return None
             req_bat = make_gen4_request(GEN4_CMD_BATTERY)
-            if dev.write(req_bat) != FRAME_SIZE:
+            written_bat = dev.write(req_bat)
+            if type(written_bat) is not int or written_bat != FRAME_SIZE:
                 self._diag.append("  gen4 battery write failed or short")
                 return None
             raw_bat = dev.read(FRAME_SIZE, GEN4_TIMEOUT_MS)
@@ -221,14 +266,14 @@ class AstroProvider(Provider):
             if parsed is None:
                 self._diag.append("  gen4 battery reply invalid")
             return parsed
-        except (OSError, IOError, ValueError) as e:
+        except (OSError, IOError, ValueError, hid_guard.HidWriteBlockedError) as e:
             self._diag.append(f"  gen4 I/O error: {e}")
             return None
         finally:
             if dev is not None:
                 try:
                     dev.close()
-                except OSError:
+                except (OSError, ValueError):
                     self._diag.append("  gen4 HID handle close failed")
 
     def poll(self) -> List[DeviceStatus]:
@@ -239,30 +284,41 @@ class AstroProvider(Provider):
 
         # Gen 5 (046D:0B1C)
         try:
-            gen5_infos = hidlist.enumerate(ASTRO_VID)
+            gen5_infos = hidlist.enumerate(ASTRO_VID) or []
         except Exception as e:  # pragma: no cover
             log.warning("hid.enumerate(astro): %s", e)
             gen5_infos = []
         seen = set()
-        mine = [d for d in gen5_infos if d["product_id"] == ASTRO_PID_A50_GEN5 and d["path"] not in seen]
+        mine = []
+        for d in gen5_infos:
+            if not isinstance(d, dict):
+                continue
+            if type(d.get("product_id")) is not int or d["product_id"] != ASTRO_PID_A50_GEN5:
+                continue
+            path = _valid_path(d.get("path"))
+            if path is None or path in seen:
+                continue
+            mine.append(d)
         if mine:
             d = self._pick(mine)
             if d is not None:
-                seen.add(d["path"])
-                name = PIDS[(ASTRO_VID, ASTRO_PID_A50_GEN5)]
-                self._diag.append(f"[Astro] pid={ASTRO_PID_A50_GEN5:04x} '{name}' "
-                                  f"iface={d.get('interface_number')} "
-                                  f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}")
-                reply = self._query(d["path"], CMD_BATTERY, HANDLE_BATTERY)
-                level = parse_battery(reply)
-                if level is not None:
-                    charging = parse_dock(reply) or False
-                    out.append(DeviceStatus(f"astro:{ASTRO_PID_A50_GEN5:04x}", name, level, charging, True,
-                                            "astro", kind="headset", charging_known=True))
+                path = _valid_path(d.get("path"))
+                if path is not None:
+                    seen.add(path)
+                    name = PIDS[(ASTRO_VID, ASTRO_PID_A50_GEN5)]
+                    self._diag.append(f"[Astro] pid={ASTRO_PID_A50_GEN5:04x} '{name}' "
+                                      f"iface={d.get('interface_number')} "
+                                      f"{_fmt_u16(d.get('usage_page'))}:{_fmt_u16(d.get('usage'))}")
+                    reply = self._query(path, CMD_BATTERY, HANDLE_BATTERY)
+                    level = parse_battery(reply)
+                    if level is not None:
+                        charging = parse_dock(reply) or False
+                        out.append(DeviceStatus(f"astro:{ASTRO_PID_A50_GEN5:04x}", name, level, charging, True,
+                                                "astro", kind="headset", charging_known=True))
 
         # Gen 4 (9886:002C)
         try:
-            gen4_infos = hidlist.enumerate(GEN4_VID)
+            gen4_infos = hidlist.enumerate(GEN4_VID) or []
         except OSError:
             self._diag.append("Astro Gen 4 enumeration failed: nothing sent")
             gen4_infos = []
@@ -274,19 +330,21 @@ class AstroProvider(Provider):
             if not _valid_gen4_parent(physical):
                 self._diag.append("Astro Gen 4 USB parent unresolved: nothing sent")
                 continue
-            gen4_groups.setdefault(physical, []).append(d)
-        for physical, candidates in sorted(gen4_groups.items()):
-            if len(candidates) != 1 or not candidates[0].get("path"):
+            gen4_groups.setdefault(physical.casefold(), []).append(d)
+        for _phys_key, candidates in sorted(gen4_groups.items()):
+            path = _valid_path(candidates[0].get("path")) if len(candidates) == 1 else None
+            if len(candidates) != 1 or path is None:
                 self._diag.append("Astro Gen 4 FF32:0074 collection missing or ambiguous: nothing sent")
                 continue
             d = candidates[0]
+            physical = d["physical_id"]
             if not gen4_reports_proven(d):
                 self._diag.append("Astro Gen 4 FF32:0074 report 0x02/64 unproven: nothing sent")
                 continue
             name = PIDS[(GEN4_VID, GEN4_PID_A50)]
             self._diag.append(f"[Astro Gen 4] pid={GEN4_PID_A50:04x} '{name}' "
                               f"iface={d.get('interface_number')} {USAGE_PAGE:04x}:{USAGE:04x}")
-            reading = self._query_gen4(d["path"])
+            reading = self._query_gen4(path)
             if reading is not None:
                 level, charging = reading
                 out.append(DeviceStatus(
