@@ -40,6 +40,9 @@ namespace MyFinderSkinWidget {
         const byte AC_SRC_ALPHA = 0x01;
         const int ULW_ALPHA = 0x02;
         const uint DIB_RGB_COLORS = 0;
+        const int GWL_EXSTYLE = -20;
+        const long WS_EX_LAYERED = 0x00080000L;
+        const int ERROR_INVALID_PARAMETER = 87;
 
         [StructLayout(LayoutKind.Sequential)]
         struct POINT { public int X; public int Y; }
@@ -93,6 +96,29 @@ namespace MyFinderSkinWidget {
 
         [DllImport("user32.dll", SetLastError = true)]
         static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref POINT pptDst, ref SIZE psize, IntPtr hdcSrc, ref POINT pptSrc, int crKey, ref BLENDFUNCTION pblend, int dwFlags);
+
+        [DllImport("user32.dll")]
+        static extern bool IsWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll", EntryPoint = "GetWindowLong", SetLastError = true)]
+        static extern int GetWindowLong32(IntPtr hWnd, int nIndex);
+
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongPtr", SetLastError = true)]
+        static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
+
+        [DllImport("user32.dll", EntryPoint = "SetWindowLong", SetLastError = true)]
+        static extern int SetWindowLong32(IntPtr hWnd, int nIndex, int dwNewLong);
+
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongPtr", SetLastError = true)]
+        static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
+
+        static IntPtr GetWindowLongPtrCompat(IntPtr hWnd, int nIndex) {
+            return IntPtr.Size == 8 ? GetWindowLongPtr64(hWnd, nIndex) : new IntPtr(GetWindowLong32(hWnd, nIndex));
+        }
+
+        static IntPtr SetWindowLongPtrCompat(IntPtr hWnd, int nIndex, IntPtr dwNewLong) {
+            return IntPtr.Size == 8 ? SetWindowLongPtr64(hWnd, nIndex, dwNewLong) : new IntPtr(SetWindowLong32(hWnd, nIndex, dwNewLong.ToInt32()));
+        }
 
         IntPtr memDc = IntPtr.Zero;
         IntPtr hBitmap = IntPtr.Zero;
@@ -163,7 +189,7 @@ namespace MyFinderSkinWidget {
         }
 
         internal bool Commit(IntPtr hWnd, Point physicalPos, Size logicalSize, float dpiScale, byte masterAlpha, Action<Graphics, SizeF> paint) {
-            if (disposed || hWnd == IntPtr.Zero) return false;
+            if (disposed || hWnd == IntPtr.Zero || !IsWindow(hWnd)) return false;
             float s = NormalizeDpiScale(dpiScale);
             Size phys = ComputePhysicalSize(logicalSize, s);
             IntPtr screenDc = GetDC(IntPtr.Zero);
@@ -188,7 +214,16 @@ namespace MyFinderSkinWidget {
                     SourceConstantAlpha = masterAlpha,
                     AlphaFormat = AC_SRC_ALPHA
                 };
-                return UpdateLayeredWindow(hWnd, screenDc, ref ptDst, ref sz, memDc, ref ptSrc, 0, ref blend, ULW_ALPHA);
+                bool ok = UpdateLayeredWindow(hWnd, screenDc, ref ptDst, ref sz, memDc, ref ptSrc, 0, ref blend, ULW_ALPHA);
+                if (!ok && Marshal.GetLastWin32Error() == ERROR_INVALID_PARAMETER) {
+                    // WinForms/Windows can leave a layered window in uniform-alpha mode;
+                    // toggling WS_EX_LAYERED resets layer state before retrying per-pixel ARGB.
+                    long style = GetWindowLongPtrCompat(hWnd, GWL_EXSTYLE).ToInt64();
+                    SetWindowLongPtrCompat(hWnd, GWL_EXSTYLE, new IntPtr(style & ~WS_EX_LAYERED));
+                    SetWindowLongPtrCompat(hWnd, GWL_EXSTYLE, new IntPtr(style | WS_EX_LAYERED));
+                    ok = UpdateLayeredWindow(hWnd, screenDc, ref ptDst, ref sz, memDc, ref ptSrc, 0, ref blend, ULW_ALPHA);
+                }
+                return ok;
             } finally {
                 ReleaseDC(IntPtr.Zero, screenDc);
             }
@@ -315,7 +350,10 @@ namespace MyFinderSkinWidget {
         bool dragging;
         bool dragMoved;
         bool wtsRegistered;
+        bool allowClose;
         bool disposed;
+
+        internal void AllowClose() { allowClose = true; }
         byte masterAlpha = 255;
 
         double anchorXRatio = 0.92;
@@ -400,6 +438,15 @@ namespace MyFinderSkinWidget {
             }
             SyncClickThroughStyle();
             SyncWatchTimer();
+            if (currentSkin != null) RenderNow();
+        }
+
+        protected override void OnFormClosing(FormClosingEventArgs e) {
+            if (!allowClose && e.CloseReason == CloseReason.UserClosing) {
+                e.Cancel = true;
+                return;
+            }
+            base.OnFormClosing(e);
         }
 
         protected override void OnHandleDestroyed(EventArgs e) {

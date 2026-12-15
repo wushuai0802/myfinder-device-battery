@@ -1245,6 +1245,68 @@ static class SkinWidgetTests {
         PluginExitState.Clear();
     }
 
+    static void SelfCloseAndLifecycleHardening() {
+        // 1. RequestExit releases the single-instance mutex immediately BEFORE Dispose() joins
+        //    and does not double-release on subsequent Dispose().
+        int releaseCount = 0;
+        string cfgPath = Path.Combine(outputDir, "lifecycle-settings.json");
+        string absentSession = Path.Combine(outputDir, "lifecycle-absent-session.json");
+        using (var context = new SkinPluginContext(skinsDir, null, cfgPath, absentSession, null, false, delegate { releaseCount++; })) {
+            Check(releaseCount == 0, "single-instance mutex stays held while plugin context is active");
+            context.RequestExit("host_exit");
+            Check(releaseCount == 1, "RequestExit releases single-instance mutex before blocking Dispose()");
+        }
+        Check(releaseCount == 1, "Dispose after RequestExit releases single-instance mutex at most once");
+        PluginExitState.Clear();
+
+        // 2. LayeredSkinWindow blocks unexpected CloseReason.UserClosing (Alt+F4 / external WM_CLOSE)
+        //    until AllowClose() is called explicitly.
+        using (var dummyMenu = new ContextMenuStrip())
+        using (var win = new LayeredSkinWindow(dummyMenu, false, false, 0.5, 0.5, "", 100)) {
+            win.Show();
+            Application.DoEvents();
+            win.Close();
+            Application.DoEvents();
+            Check(!win.IsDisposed && win.Visible, "LayeredSkinWindow cancels unexpected UserClosing instead of dying silently");
+            win.AllowClose();
+            win.Close();
+            Application.DoEvents();
+            Check(win.IsDisposed, "LayeredSkinWindow closes cleanly once AllowClose() is granted");
+        }
+
+        // 3. Startup constructor survives a transient settings.json sharing violation without crashing,
+        //    and PluginSettings.Load shares FileShare.ReadWrite | FileShare.Delete cleanly.
+        string lockedPath = Path.Combine(outputDir, "locked-settings.json");
+        PluginSettings.SaveAtomic(lockedPath, new PluginSettings { SkinName = "analog-rack.json", OpacityPercent = 77 });
+        using (var readerLock = new FileStream(lockedPath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete)) {
+            var loaded = PluginSettings.Load(lockedPath);
+            Check(loaded.SkinName == "analog-rack.json" && loaded.OpacityPercent == 77,
+                "PluginSettings.Load reads cleanly while another process holds ReadWrite|Delete share");
+        }
+        using (var writeBlocker = new FileStream(lockedPath, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+            using (var context = new SkinPluginContext(skinsDir, null, lockedPath, absentSession, "bento-glass.json", true)) {
+                Check(true, "SkinPluginContext constructor survives locked settings.json without uncaught startup crash");
+                context.RequestExit("host_exit");
+            }
+        }
+        PluginExitState.Clear();
+
+        // 4. LocalApiClient.RunLoop catches unexpected exceptions on its background thread and keeps running.
+        using (var secondHit = new ManualResetEventSlim(false))
+        using (var client = new LocalApiClient(absentSession)) {
+            int calls = 0;
+            client.StateChanged += delegate(ApiConnectionState st, string msg) {
+                int c = Interlocked.Increment(ref calls);
+                if (c == 1) throw new InvalidOperationException("simulated listener error");
+                if (c >= 2) secondHit.Set();
+            };
+            client.Start();
+            bool recovered = secondHit.Wait(4000);
+            client.Dispose();
+            Check(recovered && calls >= 2, "LocalApiClient.RunLoop survives unexpected background exception and stays alive");
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         outputDir = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-skin-widget-tests");
@@ -1254,6 +1316,7 @@ static class SkinWidgetTests {
         Application.EnableVisualStyles();
 
         Run("Wave 3A exit-state persistence and stale cleanup",ExitStatePersistence);
+        Run("Self-close hardening: early mutex release, close guard, locked settings, RunLoop catch", SelfCloseAndLifecycleHardening);
         Run("JSON skin schema, CSS colors, templates, and PNG/path security", SkinSchemaAndSecurity);
         Run("GetExtendedTcpTable PID port guard and live chunked SSE + 401 rotation", LoopbackPortGuardAndLiveSse);
         Run("LayeredSkinWindow click-through, Ctrl+LeftAlt unlock, WM_CANCELMODE, atomic settings", LayeredWindowClickThroughAndSettings);

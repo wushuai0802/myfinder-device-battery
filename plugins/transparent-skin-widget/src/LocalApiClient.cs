@@ -249,63 +249,75 @@ namespace MyFinderSkinWidget {
         void RunLoop() {
             int backoffMs = 1000;
             while (running && !disposed) {
-                if (powerResumePending) {
-                    powerResumePending = false;
-                    // Give OS network stack & host process ~2s after wake before reconnecting.
-                    WaitInterruptible(2000 + jitter.Next(0, 600));
-                    if (!running || disposed) break;
-                }
-
-                if (sessionWatcher == null) TryStartSessionWatcher();
-
-                ApiSessionInfo session;
-                string readErr;
-                if (!TryReadSessionFile(sessionFilePath, out session, out readErr)) {
-                    RaiseState(ApiConnectionState.WaitingForApi, readErr ?? "等待 MyFinder 开启本机只读接口");
-                    WaitInterruptible(3000);
-                    continue;
-                }
-
-                // Prevent 401 hot-loop when token has not rotated yet
-                if (!String.IsNullOrEmpty(lastUnauthorizedToken) && lastUnauthorizedToken == session.Token) {
-                    RaiseState(ApiConnectionState.Unauthorized, "本机接口令牌已失效，等待刷新");
-                    WaitInterruptible(10000);
-                    continue;
-                }
-
-                string ownerErr;
-                if (!LoopbackPortGuard.VerifyLoopbackPortOwner(session.Port, session.Pid, out ownerErr)) {
-                    RaiseState(ApiConnectionState.Offline, "主程序接口未就绪 (" + (ownerErr ?? "stale_session") + ")");
-                    WaitInterruptible(Math.Min(backoffMs, 5000));
-                    backoffMs = NextBackoff(backoffMs);
-                    continue;
-                }
-
-                RaiseState(ApiConnectionState.Connecting, "正在连接 MyFinder 本机接口…");
-                bool receivedValidSnapshot = false;
-                int httpStatus = 0;
-                string streamErr = null;
                 try {
-                    StreamEvents(session, ref receivedValidSnapshot, out httpStatus, out streamErr);
+                    if (powerResumePending) {
+                        powerResumePending = false;
+                        // Give OS network stack & host process ~2s after wake before reconnecting.
+                        WaitInterruptible(2000 + jitter.Next(0, 600));
+                        if (!running || disposed) break;
+                    }
+
+                    if (sessionWatcher == null) TryStartSessionWatcher();
+
+                    ApiSessionInfo session;
+                    string readErr;
+                    if (!TryReadSessionFile(sessionFilePath, out session, out readErr)) {
+                        RaiseState(ApiConnectionState.WaitingForApi, readErr ?? "等待 MyFinder 开启本机只读接口");
+                        WaitInterruptible(3000);
+                        continue;
+                    }
+
+                    // Prevent 401 hot-loop when token has not rotated yet
+                    if (!String.IsNullOrEmpty(lastUnauthorizedToken) && lastUnauthorizedToken == session.Token) {
+                        RaiseState(ApiConnectionState.Unauthorized, "本机接口令牌已失效，等待刷新");
+                        WaitInterruptible(10000);
+                        continue;
+                    }
+
+                    string ownerErr;
+                    if (!LoopbackPortGuard.VerifyLoopbackPortOwner(session.Port, session.Pid, out ownerErr)) {
+                        RaiseState(ApiConnectionState.Offline, "主程序接口未就绪 (" + (ownerErr ?? "stale_session") + ")");
+                        WaitInterruptible(Math.Min(backoffMs, 5000));
+                        backoffMs = NextBackoff(backoffMs);
+                        continue;
+                    }
+
+                    RaiseState(ApiConnectionState.Connecting, "正在连接 MyFinder 本机接口…");
+                    bool receivedValidSnapshot = false;
+                    int httpStatus = 0;
+                    string streamErr = null;
+                    try {
+                        StreamEvents(session, ref receivedValidSnapshot, out httpStatus, out streamErr);
+                    } catch (Exception ex) {
+                        streamErr = ex.GetType().Name;
+                    }
+
+                    if (!running || disposed) break;
+
+                    if (receivedValidSnapshot) {
+                        backoffMs = 1000;
+                    } else if (httpStatus == 401) {
+                        lastUnauthorizedToken = session.Token;
+                        RaiseState(ApiConnectionState.Unauthorized, "接口令牌认证失败 (401)，等待会话更新");
+                        WaitInterruptible(10000);
+                        continue;
+                    } else {
+                        backoffMs = NextBackoff(backoffMs);
+                    }
+
+                    RaiseState(ApiConnectionState.Offline, String.IsNullOrEmpty(streamErr) ? "连接已断开，准备重连" : "连接断开 (" + streamErr + ")");
+                    WaitInterruptible(backoffMs + jitter.Next(0, 350));
                 } catch (Exception ex) {
-                    streamErr = ex.GetType().Name;
-                }
-
-                if (!running || disposed) break;
-
-                if (receivedValidSnapshot) {
-                    backoffMs = 1000;
-                } else if (httpStatus == 401) {
-                    lastUnauthorizedToken = session.Token;
-                    RaiseState(ApiConnectionState.Unauthorized, "接口令牌认证失败 (401)，等待会话更新");
-                    WaitInterruptible(10000);
-                    continue;
-                } else {
+                    SkinPluginContext.LogPluginError("api_run_loop", ex);
+                    if (!running || disposed) break;
+                    try {
+                        RaiseState(ApiConnectionState.Offline, "接口轮询异常 (" + ex.GetType().Name + ")，准备重连");
+                    } catch (Exception stateEx) {
+                        SkinPluginContext.LogPluginError("api_state_callback", stateEx);
+                    }
                     backoffMs = NextBackoff(backoffMs);
+                    WaitInterruptible(Math.Min(backoffMs, 5000));
                 }
-
-                RaiseState(ApiConnectionState.Offline, String.IsNullOrEmpty(streamErr) ? "连接已断开，准备重连" : "连接断开 (" + streamErr + ")");
-                WaitInterruptible(backoffMs + jitter.Next(0, 350));
             }
         }
 

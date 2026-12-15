@@ -32,19 +32,30 @@ namespace AtkBatteryTray {
 
     // Clock-driven policy; never touches WinForms, processes, or disk.
     internal sealed class SkinPluginWatchdog {
+        internal const double DefaultStartupGraceSeconds = 10.0;
         readonly Queue<DateTime> restarts=new Queue<DateTime>();
-        DateTime? healthySince,nextAttempt;
+        DateTime? healthySince,nextAttempt,startupGraceUntil;
         bool armed,stopped;
         int backoff;
         internal bool CircuitOpen {get;private set;}
         internal int RestartCount {get{return restarts.Count;}}
         internal string Status {get;private set;}
         internal void ManualReset() {
-            restarts.Clear();healthySince=null;nextAttempt=null;backoff=0;
+            restarts.Clear();healthySince=null;nextAttempt=null;startupGraceUntil=null;backoff=0;
             armed=true;stopped=false;CircuitOpen=false;Status="看门狗已复位，正在等待插件运行";
         }
+        internal void NoteLaunch(DateTime launchUtc,double graceSeconds=DefaultStartupGraceSeconds) {
+            armed=true;stopped=false;nextAttempt=null;
+            if(graceSeconds>0&&!Double.IsNaN(graceSeconds)&&!Double.IsInfinity(graceSeconds)) {
+                double bounded=Math.Min(60.0,graceSeconds);
+                startupGraceUntil=(DateTime.MaxValue-launchUtc).TotalSeconds>=bounded?launchUtc.AddSeconds(bounded):DateTime.MaxValue;
+                Status="桌面插件正在启动…";
+            } else {
+                startupGraceUntil=null;
+            }
+        }
         internal void Stop(string reason) {
-            stopped=true;armed=false;healthySince=null;nextAttempt=null;
+            stopped=true;armed=false;healthySince=null;nextAttempt=null;startupGraceUntil=null;
             Status=reason=="user_exit"?"用户已退出桌面插件，自动重启已暂停":"宿主已停止桌面插件，自动重启已暂停";
         }
         internal bool Observe(DateTime now,bool running,string reason) {
@@ -55,13 +66,21 @@ namespace AtkBatteryTray {
                 stopped=false;
             }
             if(running) {
-                armed=true;nextAttempt=null;
+                armed=true;nextAttempt=null;startupGraceUntil=null;
                 if(!healthySince.HasValue||(healthySince.Value-now).TotalSeconds>5)healthySince=now;
                 if(now-healthySince.Value>=TimeSpan.FromSeconds(120)){restarts.Clear();backoff=0;CircuitOpen=false;}
                 Status="桌面插件运行正常";return false;
             }
             healthySince=null;
             if(!armed||CircuitOpen)return false;
+            if(startupGraceUntil.HasValue) {
+                double remaining=(startupGraceUntil.Value-now).TotalSeconds;
+                if(remaining>0&&remaining<=60.0) {
+                    Status="桌面插件正在启动…";
+                    return false;
+                }
+                startupGraceUntil=null;
+            }
             if(restarts.Count>=3) {
                 CircuitOpen=true;nextAttempt=null;Status="桌面插件 10 分钟内已自动重启 3 次，已停止自动重启；请点击恢复并重启";return false;
             }
@@ -81,6 +100,7 @@ namespace AtkBatteryTray {
     internal static class SkinPluginLauncher {
         internal static readonly SkinPluginWatchdog Watchdog=new SkinPluginWatchdog();
         internal static DateTime? LastLaunchUtc;
+        internal static DateTime HostStartUtc=DateTime.UtcNow;
         [DataContract]
         sealed class ExitState {
             [DataMember(Name="reason")] public string Reason;
@@ -99,7 +119,8 @@ namespace AtkBatteryTray {
                     DateTime utc;
                     if(state!=null&&state.Pid>0&&DateTime.TryParse(state.Utc,System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.RoundtripKind,out utc)) {
                         DateTime stateUtc=utc.ToUniversalTime();
-                        if(LastLaunchUtc.HasValue&&stateUtc<LastLaunchUtc.Value.AddSeconds(-2))return null;
+                        DateTime minValidUtc=LastLaunchUtc.HasValue?LastLaunchUtc.Value.AddSeconds(-2):HostStartUtc.AddSeconds(-2);
+                        if(stateUtc<minValidUtc)return null;
                         if(stateUtc<=DateTime.UtcNow.AddMinutes(1)&&(state.Reason=="user_exit"||state.Reason=="host_exit"))return state.Reason;
                     }
                 }
@@ -676,8 +697,10 @@ namespace AtkBatteryTray {
                     string persistErr;
                     UpdateOptions(delegate(SkinPluginOptions o) { o.SkinName = safeSkin; }, out persistErr);
                 }
-                LastLaunchUtc = DateTime.UtcNow;
+                DateTime launchedAt = DateTime.UtcNow;
+                LastLaunchUtc = launchedAt;
                 if(!automaticRestart)Watchdog.ManualReset();
+                Watchdog.NoteLaunch(launchedAt);
                 LaunchActionOverride(executablePath, safeSkin);
                 return true;
             }
@@ -709,8 +732,10 @@ namespace AtkBatteryTray {
             try {
                 string exitPath = ExitStatePath;
                 if (IsLocalAbsolutePath(exitPath) && !HasReparsePointInPath(exitPath) && File.Exists(exitPath)) File.Delete(exitPath);
-                LastLaunchUtc = DateTime.UtcNow;
+                DateTime launchedAt = DateTime.UtcNow;
+                LastLaunchUtc = launchedAt;
                 if(!automaticRestart)Watchdog.ManualReset();
+                Watchdog.NoteLaunch(launchedAt);
                 var psi = new ProcessStartInfo {
                     FileName = executablePath,
                     Arguments = safeSkin != null ? ("--skin \"" + safeSkin + "\"") : "",
