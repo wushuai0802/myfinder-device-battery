@@ -18,12 +18,15 @@ namespace AtkBatteryTray {
         }
 
         [DllImport("xinput1_4.dll", EntryPoint = "XInputSetState")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern uint XInputSetState14(uint dwUserIndex, ref XINPUT_VIBRATION pVibration);
 
         [DllImport("xinput9_1_0.dll", EntryPoint = "XInputSetState")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern uint XInputSetState910(uint dwUserIndex, ref XINPUT_VIBRATION pVibration);
 
         const uint ERROR_SUCCESS = 0;
+        const uint ERROR_DEVICE_NOT_CONNECTED = 1167;
 
         readonly object gate = new object();
         readonly object motorLock = new object();
@@ -31,7 +34,7 @@ namespace AtkBatteryTray {
         readonly Func<int, bool> customSlotConnected;
         CancellationTokenSource activeCts;
         long runGeneration;
-        bool disposed;
+        volatile bool disposed;
 
         internal GamepadVibrationEngine(Action<uint, ushort, ushort> motorWriter = null, Func<int, bool> slotConnected = null) {
             customWriter = motorWriter;
@@ -69,10 +72,12 @@ namespace AtkBatteryTray {
         }
 
         internal void ExecutePulsePatternSync(GamepadVibrationAlertSettings cfg, int pauseMs = 120) {
+            if (disposed) return;
             var safe = (cfg ?? new GamepadVibrationAlertSettings()).Clone();
             safe.Normalize();
+            int safePause = Math.Max(0, Math.Min(5000, pauseMs));
             ushort motor = ComputeMotorSpeed(safe.IntensityPercent);
-            RunPattern(safe.PulseCount, motor, safe.DurationMs, pauseMs, CancellationToken.None);
+            RunPattern(safe.PulseCount, motor, safe.DurationMs, safePause, CancellationToken.None);
         }
 
         bool StartPulseAsync(GamepadVibrationAlertSettings cfg) {
@@ -105,9 +110,11 @@ namespace AtkBatteryTray {
         }
 
         void RunPattern(int pulses, ushort motor, int durationMs, int pauseMs, CancellationToken token, long myGen = 0) {
+            if (token.IsCancellationRequested || IsSuperseded(myGen)) return;
             bool[] targets = new bool[4];
             bool anyTarget = false;
             for (uint slot = 0; slot < 4; slot++) {
+                if (token.IsCancellationRequested || IsSuperseded(myGen)) return;
                 bool connected = customSlotConnected != null ? customSlotConnected((int)slot) : ProbeXInputSlot(slot);
                 targets[slot] = connected;
                 if (connected) anyTarget = true;
@@ -124,17 +131,16 @@ namespace AtkBatteryTray {
                     }
                 }
             } finally {
-                // Guarantee motors always return to zero unless a newer generation already owns them.
-                if (!IsSuperseded(myGen)) {
+                // Guarantee motors always return to zero unless a newer active generation already owns them.
+                if (myGen == 0 || !IsSuperseded(myGen)) {
                     SetMotors(targets, 0, 0, myGen);
                 }
             }
         }
 
         bool IsSuperseded(long myGen) {
-            if (myGen == 0) return false;
             lock (gate) {
-                return disposed || myGen != runGeneration;
+                return disposed || (myGen != 0 && myGen != runGeneration);
             }
         }
 
@@ -149,7 +155,7 @@ namespace AtkBatteryTray {
 
         void SetMotors(bool[] targets, ushort left, ushort right, long myGen) {
             lock (motorLock) {
-                if (myGen != 0 && (left != 0 || right != 0) && IsSuperseded(myGen)) return;
+                if ((left != 0 || right != 0) && IsSuperseded(myGen)) return;
                 for (uint slot = 0; slot < 4; slot++) {
                     if (!targets[slot]) continue;
                     if (customWriter != null) {
@@ -171,26 +177,30 @@ namespace AtkBatteryTray {
             TryNativeCall(slot, ref v);
         }
 
+        static uint TryNativeFallback(uint slot, ref XINPUT_VIBRATION vibe) {
+            try {
+                return XInputSetState910(slot, ref vibe);
+            } catch (DllNotFoundException ex) {
+                SafeDiagnostic.Transition("gamepad_vibe", "xinput_missing:" + ex.GetType().Name);
+                return ERROR_DEVICE_NOT_CONNECTED;
+            } catch (EntryPointNotFoundException ex) {
+                SafeDiagnostic.Transition("gamepad_vibe", "xinput_entry:" + ex.GetType().Name);
+                return ERROR_DEVICE_NOT_CONNECTED;
+            } catch (BadImageFormatException ex) {
+                SafeDiagnostic.Transition("gamepad_vibe", "xinput_image:" + ex.GetType().Name);
+                return ERROR_DEVICE_NOT_CONNECTED;
+            }
+        }
+
         static uint TryNativeCall(uint slot, ref XINPUT_VIBRATION vibe) {
             try {
                 return XInputSetState14(slot, ref vibe);
             } catch (DllNotFoundException) {
-                try {
-                    return XInputSetState910(slot, ref vibe);
-                } catch (DllNotFoundException ex) {
-                    SafeDiagnostic.Transition("gamepad_vibe", "xinput_missing:" + ex.GetType().Name);
-                    return 1167; // ERROR_DEVICE_NOT_CONNECTED
-                } catch (EntryPointNotFoundException ex) {
-                    SafeDiagnostic.Transition("gamepad_vibe", "xinput_entry:" + ex.GetType().Name);
-                    return 1167;
-                }
+                return TryNativeFallback(slot, ref vibe);
             } catch (EntryPointNotFoundException) {
-                try {
-                    return XInputSetState910(slot, ref vibe);
-                } catch (Exception ex) {
-                    SafeDiagnostic.Transition("gamepad_vibe", "xinput_fallback:" + ex.GetType().Name);
-                    return 1167;
-                }
+                return TryNativeFallback(slot, ref vibe);
+            } catch (BadImageFormatException) {
+                return TryNativeFallback(slot, ref vibe);
             }
         }
 
@@ -210,23 +220,28 @@ namespace AtkBatteryTray {
             }
             if (!shouldStopMotors) return;
             // Ensure no connected XInput controller is left vibrating on app exit (both real XInput and test seams).
-            bool[] targets = new bool[4];
-            bool anyTarget = false;
-            for (uint slot = 0; slot < 4; slot++) {
-                bool connected = customSlotConnected != null ? customSlotConnected((int)slot) : ProbeXInputSlot(slot);
-                targets[slot] = connected;
-                if (connected) anyTarget = true;
+            lock (motorLock) {
+                for (uint slot = 0; slot < 4; slot++) {
+                    bool connected = customSlotConnected != null ? customSlotConnected((int)slot) : ProbeXInputSlot(slot);
+                    if (!connected) continue;
+                    if (customWriter != null) {
+                        customWriter(slot, 0, 0);
+                    } else {
+                        TryNativeSetState(slot, 0, 0);
+                    }
+                }
             }
-            if (anyTarget) SetMotors(targets, 0, 0, 0);
         }
     }
 
     internal sealed class LowBatterySoundEngine : IDisposable {
         internal const long MaxWavBytes = 4L * 1024 * 1024;
+        static readonly char[] ForbiddenWavPathChars = new[] { '<', '>', '"', '|', '?', '*' };
         readonly object playerGate = new object();
         readonly Action<string, BatteryAlertSeverity> customPlayer;
         SoundPlayer activePlayer;
-        bool disposed;
+        MemoryStream activeStream;
+        volatile bool disposed;
 
         internal LowBatterySoundEngine(Action<string, BatteryAlertSeverity> playerOverride = null) {
             customPlayer = playerOverride;
@@ -240,26 +255,97 @@ namespace AtkBatteryTray {
             return false;
         }
 
-        internal static bool IsValidWavFile(string path) {
+        static bool HasUnsafePathUnicode(string text) {
+            for (int i = 0; i < text.Length; i++) {
+                char c = text[i];
+                if (Char.IsControl(c) || c == '\u2028' || c == '\u2029') return true;
+                if (c == '\u061C' || c == '\u200E' || c == '\u200F' || (c >= '\u202A' && c <= '\u202E') || (c >= '\u2066' && c <= '\u2069')) return true;
+                if (Char.IsHighSurrogate(c)) {
+                    if (i + 1 >= text.Length || !Char.IsLowSurrogate(text[i + 1])) return true;
+                    i++;
+                } else if (Char.IsLowSurrogate(c)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        static bool IsLocalDriveRooted(string text) {
+            if (text == null || text.Length < 4) return false;
+            char drive = text[0];
+            bool isAsciiLetter = (drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z');
+            return isAsciiLetter && text[1] == ':' && (text[2] == '\\' || text[2] == '/');
+        }
+
+        static bool TryNormalizeLocalWavPath(string path, out string fullPath) {
+            fullPath = null;
             if (String.IsNullOrWhiteSpace(path)) return false;
             string trimmed = path.Trim();
-            if (trimmed.Length < 6 || trimmed.Length > 260) return false;
-            if (trimmed.StartsWith(@"\\", StringComparison.Ordinal) || trimmed.StartsWith("//", StringComparison.Ordinal)) return false;
-            for (int i = 0; i < trimmed.Length; i++) {
-                if (Char.IsControl(trimmed[i])) return false;
-            }
+            if (trimmed.Length < 8 || trimmed.Length > 260) return false;
+            if (!IsLocalDriveRooted(trimmed)) return false;
+            if (trimmed.IndexOf(':', 2) >= 0) return false;
+            if (HasUnsafePathUnicode(trimmed)) return false;
+            if (trimmed.IndexOfAny(Path.GetInvalidPathChars()) >= 0) return false;
+            if (trimmed.IndexOfAny(ForbiddenWavPathChars) >= 0) return false;
             if (!trimmed.EndsWith(".wav", StringComparison.OrdinalIgnoreCase)) return false;
             try {
-                var fi = new FileInfo(trimmed);
-                if (!fi.Exists || (fi.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) return false;
-                if (fi.Length < 44 || fi.Length > MaxWavBytes) return false;
-                byte[] header = new byte[12];
-                using (var fs = File.OpenRead(trimmed)) {
-                    int n = fs.Read(header, 0, header.Length);
-                    if (n < 12) return false;
+                string resolved = Path.GetFullPath(trimmed);
+                if (String.IsNullOrEmpty(resolved) || resolved.Length > 260) return false;
+                if (!IsLocalDriveRooted(resolved) || resolved.IndexOf(':', 2) >= 0) return false;
+                if (!resolved.EndsWith(".wav", StringComparison.OrdinalIgnoreCase)) return false;
+                fullPath = resolved;
+                return true;
+            } catch (ArgumentException ex) {
+                SafeDiagnostic.Transition("low_battery_sound", "wav_path:" + ex.GetType().Name);
+                return false;
+            } catch (NotSupportedException ex) {
+                SafeDiagnostic.Transition("low_battery_sound", "wav_path:" + ex.GetType().Name);
+                return false;
+            } catch (PathTooLongException ex) {
+                SafeDiagnostic.Transition("low_battery_sound", "wav_path:" + ex.GetType().Name);
+                return false;
+            }
+        }
+
+        static bool TryValidateAndOptionallyReadWav(string path, bool loadAllBytes, out string resolvedPath, out byte[] wavBytes) {
+            resolvedPath = null;
+            wavBytes = null;
+            string fullPath;
+            if (!TryNormalizeLocalWavPath(path, out fullPath)) return false;
+            try {
+                var fi = new FileInfo(fullPath);
+                if (!fi.Exists || (fi.Attributes & FileAttributes.Directory) != 0) return false;
+                if ((fi.Attributes & FileAttributes.ReparsePoint) != 0 && !AdaptationEvidence.IsCloudPlaceholderReparsePoint(fullPath)) {
+                    return false;
                 }
-                return header[0] == (byte)'R' && header[1] == (byte)'I' && header[2] == (byte)'F' && header[3] == (byte)'F'
-                    && header[8] == (byte)'W' && header[9] == (byte)'A' && header[10] == (byte)'V' && header[11] == (byte)'E';
+                if (fi.Length < 44 || fi.Length > MaxWavBytes) return false;
+                using (var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+                    if (fs.Length < 44 || fs.Length > MaxWavBytes) return false;
+                    if (!loadAllBytes) {
+                        byte[] header = new byte[12];
+                        int n = fs.Read(header, 0, header.Length);
+                        if (!HasRiffWaveHeader(header, n)) return false;
+                        resolvedPath = fullPath;
+                        return true;
+                    }
+                    int capacity = (int)fs.Length;
+                    using (var ms = new MemoryStream(capacity)) {
+                        byte[] buf = new byte[8192];
+                        int total = 0;
+                        int read;
+                        while ((read = fs.Read(buf, 0, buf.Length)) > 0) {
+                            total += read;
+                            if (total > MaxWavBytes) return false;
+                            ms.Write(buf, 0, read);
+                        }
+                        if (total < 44) return false;
+                        byte[] all = ms.ToArray();
+                        if (!HasRiffWaveHeader(all, all.Length)) return false;
+                        resolvedPath = fullPath;
+                        wavBytes = all;
+                        return true;
+                    }
+                }
             } catch (IOException ex) {
                 SafeDiagnostic.Transition("low_battery_sound", "wav_io:" + ex.GetType().Name);
                 return false;
@@ -275,8 +361,14 @@ namespace AtkBatteryTray {
             }
         }
 
+        internal static bool IsValidWavFile(string path) {
+            string ignoredPath;
+            byte[] ignoredBytes;
+            return TryValidateAndOptionallyReadWav(path, false, out ignoredPath, out ignoredBytes);
+        }
+
         internal bool TriggerForBatch(BatteryAlertBatch batch, LowBatterySoundAlertSettings cfg) {
-            if (batch == null || batch.Items == null || cfg == null || !cfg.Enabled) return false;
+            if (disposed || batch == null || batch.Items == null || cfg == null || !cfg.Enabled) return false;
             BatteryAlertSeverity highest = BatteryAlertSeverity.None;
             for (int i = 0; i < batch.Items.Count; i++) {
                 var it = batch.Items[i];
@@ -294,48 +386,80 @@ namespace AtkBatteryTray {
         }
 
         internal bool TestPlay(LowBatterySoundAlertSettings cfg) {
+            if (disposed) return false;
             var safe = (cfg ?? new LowBatterySoundAlertSettings()).Clone();
             safe.Normalize();
             return Play(safe, BatteryAlertSeverity.Warning);
         }
 
+        void DisposeActivePlayerLocked() {
+            if (activePlayer != null) {
+                try { activePlayer.Stop(); } catch (Exception ex) { SafeDiagnostic.Transition("low_battery_sound", "stop_prev:" + ex.GetType().Name); }
+                activePlayer.Dispose();
+                activePlayer = null;
+            }
+            if (activeStream != null) {
+                activeStream.Dispose();
+                activeStream = null;
+            }
+        }
+
         bool Play(LowBatterySoundAlertSettings cfg, BatteryAlertSeverity severity) {
-            if (disposed) return false;
+            if (disposed || cfg == null) return false;
             string mode = LowBatterySoundAlertSettings.NormalizeMode(cfg.Mode);
-            string wav = mode == "custom_wav" && IsValidWavFile(cfg.CustomWavPath) ? cfg.CustomWavPath.Trim() : null;
+            string rawPath = cfg.CustomWavPath;
             if (customPlayer != null) {
-                customPlayer(wav ?? "system", severity);
+                string validatedPath = null;
+                byte[] ignoredBytes;
+                if (mode == "custom_wav") {
+                    TryValidateAndOptionallyReadWav(rawPath, false, out validatedPath, out ignoredBytes);
+                }
+                if (disposed) return false;
+                customPlayer(validatedPath ?? "system", severity);
                 return true;
             }
+            byte[] wavBytes = null;
+            string ignoredResolved;
+            if (mode == "custom_wav") {
+                TryValidateAndOptionallyReadWav(rawPath, true, out ignoredResolved, out wavBytes);
+            }
             try {
-                if (wav != null) {
+                if (wavBytes != null) {
                     lock (playerGate) {
                         if (disposed) return false;
-                        if (activePlayer != null) {
-                            try { activePlayer.Stop(); } catch (Exception ex) { SafeDiagnostic.Transition("low_battery_sound", "stop_prev:" + ex.GetType().Name); }
-                            activePlayer.Dispose();
-                            activePlayer = null;
-                        }
-                        // Hold SoundPlayer alive while async Play() completes; disposed on next Play() or Dispose().
-                        var next = new SoundPlayer(wav);
+                        DisposeActivePlayerLocked();
+                        // Hold both SoundPlayer and backing MemoryStream alive while async Play() completes;
+                        // reading bytes once during validation eliminates the TOCTOU window on the file path.
+                        var stream = new MemoryStream(wavBytes, false);
+                        var next = new SoundPlayer(stream);
                         try {
                             next.Play();
                             activePlayer = next;
+                            activeStream = stream;
                         } catch {
                             next.Dispose();
+                            stream.Dispose();
                             throw;
                         }
                     }
-                } else if (severity == BatteryAlertSeverity.Critical) {
-                    SystemSounds.Hand.Play();
                 } else {
-                    SystemSounds.Exclamation.Play();
+                    lock (playerGate) {
+                        if (disposed) return false;
+                        if (severity == BatteryAlertSeverity.Critical) {
+                            SystemSounds.Hand.Play();
+                        } else {
+                            SystemSounds.Exclamation.Play();
+                        }
+                    }
                 }
                 return true;
             } catch (Exception ex) {
                 SafeDiagnostic.Transition("low_battery_sound", "play_err:" + ex.GetType().Name);
                 try {
-                    SystemSounds.Exclamation.Play();
+                    lock (playerGate) {
+                        if (disposed) return false;
+                        SystemSounds.Exclamation.Play();
+                    }
                     return true;
                 } catch (Exception ex2) {
                     SafeDiagnostic.Transition("low_battery_sound", "fallback_err:" + ex2.GetType().Name);
@@ -347,11 +471,7 @@ namespace AtkBatteryTray {
         public void Dispose() {
             lock (playerGate) {
                 disposed = true;
-                if (activePlayer != null) {
-                    try { activePlayer.Stop(); } catch (Exception ex) { SafeDiagnostic.Transition("low_battery_sound", "dispose_stop:" + ex.GetType().Name); }
-                    activePlayer.Dispose();
-                    activePlayer = null;
-                }
+                DisposeActivePlayerLocked();
             }
         }
     }
