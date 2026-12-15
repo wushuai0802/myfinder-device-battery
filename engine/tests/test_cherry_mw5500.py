@@ -13,6 +13,7 @@ if ENGINE_DIR not in sys.path:
 import _hidstub  # noqa: F401
 import battery_hid
 import catalog
+import hid_guard
 import known_ids
 import server
 from providers import cherry_mw5500 as MW
@@ -160,6 +161,73 @@ class CherryMW5500Tests(unittest.TestCase):
         self.assertEqual(catalog.validate_catalog()["errors"], [])
         devices = {(d["vendorId"], d["productId"]): d for d in known_ids.build_index()["devices"]}
         self.assertEqual(devices[(0x046A, 0x0133)]["provider"], "cherry_mw5500")
+
+    def test_casefold_grouping_strict_types_nonfinite_clock_and_guard_isolation(self):
+        def _mk(phys, path, **extra):
+            d = {
+                "vendor_id": 0x046A,
+                "product_id": 0x0133,
+                "usage_page": 0xFF10,
+                "usage": 0x0001,
+                "physical_id": phys,
+                "path": path,
+                "feature_report_length": 9,
+                "feature_report_sizes": {"0": 9},
+                "input_report_length": 65,
+                "input_report_sizes": {"0": 65},
+            }
+            d.update(extra)
+            return d
+
+        # 1. Mixed-case duplicate physical_id, uppercase COLLECTION:, bool usage=True, NUL/blank paths, None enumerate fail closed.
+        for inv in (
+            [_mk("USB:MW1", b"p1"), _mk("usb:mw1", b"p2")],
+            [_mk("COLLECTION:x", b"p1")],
+            [_mk("usb:mw1", b"p1", usage=True)],
+            [_mk("usb:mw1", b"bad\x00p")],
+            [_mk("usb:mw1", b"   ")],
+            None,
+        ):
+            bus = _FakeBus()
+            with patch.object(MW.hid, "device", bus), patch.object(MW.hidlist, "enumerate", return_value=inv):
+                self.assertEqual(MW.CherryMW5500Provider().poll(), [])
+            self.assertEqual(bus.opened, [])
+
+        # 2. HidWriteBlockedError isolation, non-dict entries, non-finite clock, and close ValueError.
+        reply = bytearray(64)
+        reply[8] = 0x80 | 82
+        bus = _FakeBus(replies=[bytes(reply)])
+        orig_open = MW.hid_guard.open_device
+
+        class _NoisyClose:
+            def __init__(self, inner):
+                self._inner = inner
+
+            def open_path(self, p):
+                return self._inner.open_path(p)
+
+            def send_feature_report(self, data):
+                return self._inner.send_feature_report(data)
+
+            def read(self, n, timeout=0):
+                return self._inner.read(n, timeout)
+
+            def close(self):
+                self._inner.close()
+                raise ValueError("closed")
+
+        def _guarded(name, allowed_paths=()):
+            if b"blocked-mw" in allowed_paths:
+                raise hid_guard.HidWriteBlockedError("blocked")
+            return _NoisyClose(orig_open(name, allowed_paths=allowed_paths))
+
+        inv = [None, "junk", _mk("usb:mw0", b"blocked-mw"), _mk("usb:mw1", b"ok-mw")]
+        with patch.object(MW.hid, "device", bus), \
+                patch.object(MW.hidlist, "enumerate", return_value=inv), \
+                patch.object(MW.hid_guard, "open_device", side_effect=_guarded), \
+                patch.object(MW.time, "monotonic", return_value=float("nan")):
+            statuses = MW.CherryMW5500Provider().poll()
+        self.assertEqual([(s.level, s.charging) for s in statuses], [(82, True)])
 
 
 if __name__ == "__main__":
