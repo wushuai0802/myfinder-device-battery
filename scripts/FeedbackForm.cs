@@ -138,14 +138,24 @@ namespace AtkBattery {
                 Stream stream;
                 if(connectTimeoutMilliseconds>0){
                     var asyncConnect=request.BeginGetRequestStream(null,null);
-                    int signaled=WaitHandle.WaitAny(new[]{asyncConnect.AsyncWaitHandle,token.WaitHandle},connectTimeoutMilliseconds);
+                    int signaled;
+                    if(token.CanBeCanceled){
+                        signaled=WaitHandle.WaitAny(new[]{asyncConnect.AsyncWaitHandle,token.WaitHandle},connectTimeoutMilliseconds);
+                    }else{
+                        signaled=asyncConnect.AsyncWaitHandle.WaitOne(connectTimeoutMilliseconds)?0:WaitHandle.WaitTimeout;
+                    }
                     if(signaled!=0){
                         request.Abort();
-                        ThreadPool.QueueUserWorkItem(delegate{try{using(request.EndGetRequestStream(asyncConnect)){}}catch(Exception ex){SafeDiagnostic.Transition("feedback_form","abort_stream:"+ex.GetType().Name);}});
+                        ThreadPool.QueueUserWorkItem(delegate{
+                            try{using(request.EndGetRequestStream(asyncConnect)){}}
+                            catch(Exception ex){SafeDiagnostic.Transition("feedback_form","abort_stream:"+ex.GetType().Name);}
+                            finally{try{asyncConnect.AsyncWaitHandle.Close();}catch(Exception ex){SafeDiagnostic.Transition("feedback_form","abort_wait:"+ex.GetType().Name);}}
+                        });
                         token.ThrowIfCancellationRequested();
                         throw new WebException("Feedback relay connect timed out.",WebExceptionStatus.Timeout);
                     }
-                    stream=request.EndGetRequestStream(asyncConnect);
+                    try{stream=request.EndGetRequestStream(asyncConnect);}
+                    finally{try{asyncConnect.AsyncWaitHandle.Close();}catch(Exception ex){SafeDiagnostic.Transition("feedback_form","connect_wait:"+ex.GetType().Name);}}
                 }else{
                     stream=request.GetRequestStream();
                 }
@@ -169,7 +179,7 @@ namespace AtkBattery {
         internal static readonly FeedbackSession Current=new FeedbackSession();
         readonly object gate=new object();readonly Func<DateTime> clock;DateTime? lastSuccess;
         internal FeedbackSession(Func<DateTime> now=null){clock=now??delegate{return DateTime.UtcNow;};}
-        internal bool NeedsConfirmation {get{lock(gate){if(!lastSuccess.HasValue)return false;DateTime now=clock();return now>=lastSuccess.Value&&now<lastSuccess.Value.AddMinutes(10);}}}
+        internal bool NeedsConfirmation {get{lock(gate){if(!lastSuccess.HasValue)return false;TimeSpan elapsed=clock()-lastSuccess.Value;return elapsed>=TimeSpan.FromSeconds(-5)&&elapsed<TimeSpan.FromMinutes(10);}}}
         internal void MarkSuccess(){lock(gate)lastSuccess=clock();}
     }
     internal enum FeedbackResultKind {Success,RateLimited,Unavailable,Browser}
@@ -187,7 +197,7 @@ namespace AtkBattery {
     }
     internal sealed class FeedbackClient {
         readonly string relay;readonly IFeedbackTransport http;readonly FeedbackSession session;readonly int timeoutMilliseconds;readonly FeedbackStore store;readonly Func<DateTime> clock;readonly Func<byte[],FeedbackReceipt> readReceipt;
-        internal FeedbackClient(string address,IFeedbackTransport transport,FeedbackSession history,int timeout=20000,FeedbackStore records=null,Func<DateTime> now=null,Func<byte[],FeedbackReceipt> receiptReader=null){relay=address;http=transport;session=history;timeoutMilliseconds=timeout;store=records??new FeedbackStore(null);clock=now??delegate{return DateTime.UtcNow;};readReceipt=receiptReader??delegate(byte[] bytes){return UpdateJson.Read<FeedbackReceipt>(bytes);};}
+        internal FeedbackClient(string address,IFeedbackTransport transport,FeedbackSession history,int timeout=20000,FeedbackStore records=null,Func<DateTime> now=null,Func<byte[],FeedbackReceipt> receiptReader=null){relay=address;http=transport;session=history??FeedbackSession.Current;timeoutMilliseconds=timeout;store=records??new FeedbackStore(null);clock=now??delegate{return DateTime.UtcNow;};readReceipt=receiptReader??delegate(byte[] bytes){return UpdateJson.Read<FeedbackReceipt>(bytes);};}
         internal static string IssueUrl(long number){if(number<=0||number>9007199254740991L)throw new ArgumentException("Invalid issue number.");return "https://github.com/wushuai0802/myfinder-device-battery/issues/"+number.ToString(CultureInfo.InvariantCulture);}
         internal static bool IsIssueUrl(long number,string url){return number>0&&number<=9007199254740991L&&String.Equals(url,IssueUrl(number),StringComparison.Ordinal);}
         internal FeedbackResult Submit(string category,string description,string diagnostics,CancellationToken token){
@@ -217,6 +227,7 @@ namespace AtkBattery {
                         cancel.ThrowIfCancellationRequested();
                         mayHaveCreated=true;
                         using(var response=FeedbackRelay.PostWithFailover(relay,subPath,hasImages,payload,http,cancel)){
+                            if(response==null)return new FeedbackResult(FeedbackResultKind.Unavailable,failure:FeedbackFailure.Connection);
                             int status=response.Status;
                             if(status==400||status==413||(hasImages&&status==404)||!production&&(status==429||status==503))mayHaveCreated=false;
                             if(status>=500&&status<600)failure=FeedbackFailure.Service;
@@ -229,7 +240,7 @@ namespace AtkBattery {
                                 // Only the relay's explicit pre-write rejection clears an uncertain creation.
                                 FeedbackError error=null;
                                 try{error=UpdateJson.Read<FeedbackError>(FeedbackProtocol.Read(response,16384,cancel));}
-                                catch(Exception){cancel.ThrowIfCancellationRequested();}
+                                catch(Exception ex){SafeDiagnostic.Transition("feedback_form","read_err_body:"+ex.GetType().Name);cancel.ThrowIfCancellationRequested();}
                                 if(error!=null){
                                     if(status==429&&error.Error=="rate_limited")mayHaveCreated=false;
                                     if(status==503&&error.Error=="disabled"){mayHaveCreated=false;failure=FeedbackFailure.Disabled;}
@@ -247,7 +258,7 @@ namespace AtkBattery {
                             session.MarkSuccess();
                             var result=new FeedbackResult(FeedbackResultKind.Success,receipt.Number,receipt.Url,attempt==0&&receipt.ReplyAccess);
                             try{store.CompleteCreation(creation,result,clock());}
-                            catch(Exception){return new FeedbackResult(FeedbackResultKind.Success,receipt.Number,receipt.Url,result.ReplyAccess,false);}
+                            catch(Exception ex){SafeDiagnostic.Transition("feedback_form","complete_creation:"+ex.GetType().Name);return new FeedbackResult(FeedbackResultKind.Success,receipt.Number,receipt.Url,result.ReplyAccess,false);}
                             return result;
                         }
                     }
@@ -264,7 +275,8 @@ namespace AtkBattery {
                 token.ThrowIfCancellationRequested();
                 if(failure==FeedbackFailure.Unspecified)failure=FeedbackFailure.Connection;
                 return new FeedbackResult(FeedbackResultKind.Unavailable,failure:failure);
-            }catch(Exception){
+            }catch(Exception ex){
+                SafeDiagnostic.Transition("feedback_form","submit_ex:"+ex.GetType().Name);
                 token.ThrowIfCancellationRequested();
                 return new FeedbackResult(FeedbackResultKind.Unavailable,failure:failure);
             }
@@ -279,7 +291,7 @@ namespace AtkBattery {
             string review=requiresAccount?"提交前可检查内容；提交需要 GitHub 账号。":"提交前可检查内容；网页端免 GitHub 账号。";bool copied=false;
             try{copy(Text);copied=true;}catch(Exception ex){SafeDiagnostic.Transition("feedback_form","copy_text:"+ex.GetType().Name);}
             try{open(Url);return (copied?"完整报告已复制。":"剪贴板不可用，请检查浏览器预填内容。")+review;}
-            catch(Exception){return (copied?"无法打开浏览器，完整报告已复制。":"无法打开浏览器或复制报告，请稍后重试。")+review;}
+            catch(Exception ex){SafeDiagnostic.Transition("feedback_form","open_browser:"+ex.GetType().Name);return (copied?"无法打开浏览器，完整报告已复制。":"无法打开浏览器或复制报告，请稍后重试。")+review;}
         }
     }
 }
@@ -413,15 +425,26 @@ namespace AtkBatteryTray {
         }
         internal static List<FeedbackImageAttachment> CloneImages(){
             var copy=new List<FeedbackImageAttachment>();
-            if(images!=null)for(int i=0;i<images.Count;i++)copy.Add(images[i].Clone());
-            return copy;
+            try{
+                if(images!=null)for(int i=0;i<images.Count;i++)copy.Add(images[i].Clone());
+                return copy;
+            }catch{
+                for(int i=0;i<copy.Count;i++)copy[i].Dispose();
+                throw;
+            }
         }
         internal static bool HasImages {get{return images!=null&&images.Count>0;}}
         static void ReplaceImages(IList<FeedbackImageAttachment> next){
             if(images!=null){for(int i=0;i<images.Count;i++)images[i].Dispose();images=null;}
             if(next!=null&&next.Count>0){
-                images=new List<FeedbackImageAttachment>(next.Count);
-                for(int i=0;i<next.Count;i++)if(next[i]!=null)images.Add(next[i].Clone());
+                var list=new List<FeedbackImageAttachment>(next.Count);
+                try{
+                    for(int i=0;i<next.Count;i++)if(next[i]!=null)list.Add(next[i].Clone());
+                    images=list;
+                }catch{
+                    for(int i=0;i<list.Count;i++)list[i].Dispose();
+                    throw;
+                }
             }
         }
         internal static void Clear(){
@@ -460,13 +483,14 @@ namespace AtkBatteryTray {
         readonly Label remaining=new Label(),status=new Label();
         readonly ThemedButton submit,cancel,fallback,copyReport,view,mine;
         readonly FeedbackActionBar actionBar;
+        readonly object pendingGate=new object();
         CancellationTokenSource pending;FeedbackResult receipt;bool busy,inputError,adaptationUserToggled,suppressAdaptationToggle,adaptationCollected;
         string cachedAdaptationJson;
         internal string SelectedCategory {get{return categories.SelectedValue??"other";}}
         internal FeedbackForm(FeedbackReport snapshot,bool deviceMissing,bool dark,Action<string> copyText=null,Action<string> openLink=null,string address=null,IFeedbackTransport transport=null,FeedbackSession history=null,Func<string,bool> confirmation=null,FeedbackReplies feedbackReplies=null,Action<long> openMyFeedback=null,Func<int,IList<string>,string> collectAdaptationEvidence=null):base(dark){
             report=snapshot;relay=address??FeedbackRelay.Url;session=history??FeedbackSession.Current;openHistory=openMyFeedback;
             adaptationCollector=collectAdaptationEvidence??AdaptationEvidence.CollectCompactForReport;
-            copy=copyText??Clipboard.SetText;open=openLink??delegate(string url){Process.Start(new ProcessStartInfo(url) {UseShellExecute=true});};
+            copy=copyText??Clipboard.SetText;open=openLink??delegate(string url){using(Process.Start(new ProcessStartInfo(url) {UseShellExecute=true})){}};
             confirm=confirmation??delegate(string question){return ThemedMessage.Show(this,"反馈问题",question,MessageBoxButtons.YesNo,MessageBoxDefaultButton.Button2)==DialogResult.Yes;};
             replies=feedbackReplies??new FeedbackReplies(new FeedbackStore(null),transport??new FeedbackHttp(),relay);
             client=new FeedbackClient(relay,transport??new FeedbackHttp(),session,20000,replies.Store);
@@ -871,35 +895,48 @@ namespace AtkBatteryTray {
             IList<string> unadapted=report!=null?report.UnadaptedVidPids:null;
             var attachedImages=imageStrip.CloneAttachments();
             busy=true;EnableInputs(false);fallback.Visible=copyReport.Visible=false;SetStatus(attachedImages.Count>0?"正在上传图片并提交…":"正在提交…");UpdateValidation();
-            var cancellation=new CancellationTokenSource();pending=cancellation;var token=cancellation.Token;
-            ThreadPool.QueueUserWorkItem(delegate{
-                try{
-                    string adaptJson=preCollectedAdapt;
-                    if(needsCollectAdapt){
-                        int budget=AdaptationEvidence.ComputeEmbeddedBudget(includeBase?reportText:null);
-                        string raw=budget>=AdaptationEvidence.MinEmbeddedChars?adaptationCollector(budget,unadapted):null;
-                        adaptJson=budget>=AdaptationEvidence.MinEmbeddedChars?AdaptationEvidence.BoundCompactJson(raw,budget):null;
+            var cancellation=new CancellationTokenSource();
+            lock(pendingGate){pending=cancellation;}
+            var token=cancellation.Token;
+            bool queued=false;
+            try{
+                queued=ThreadPool.QueueUserWorkItem(delegate{
+                    try{
+                        string adaptJson=preCollectedAdapt;
+                        if(needsCollectAdapt){
+                            int budget=AdaptationEvidence.ComputeEmbeddedBudget(includeBase?reportText:null);
+                            string raw=budget>=AdaptationEvidence.MinEmbeddedChars?adaptationCollector(budget,unadapted):null;
+                            adaptJson=budget>=AdaptationEvidence.MinEmbeddedChars?AdaptationEvidence.BoundCompactJson(raw,budget):null;
+                        }
+                        string diagnosticText=AdaptationEvidence.CombineDiagnostics(reportText,includeBase,adaptJson,includeAdapt);
+                        var result=client.Submit(category,text,diagnosticText,token,attachedImages);
+                        if(!token.IsCancellationRequested){
+                            PostUi(delegate{if(!token.IsCancellationRequested){if(needsCollectAdapt){cachedAdaptationJson=adaptJson;adaptationCollected=true;}Complete(result);}});
+                        }
+                    }catch(OperationCanceledException){
+                        SafeDiagnostic.Transition("feedback_form","submit_canceled");
+                        PostUi(delegate{lock(pendingGate){if(pending==cancellation)pending=null;}busy=false;EnableInputs(true);UpdateValidation();});
+                    }catch(Exception ex){
+                        SafeDiagnostic.Transition("feedback_form","submit_failed:"+ex.GetType().Name);
+                        PostUi(delegate{if(!token.IsCancellationRequested)Complete(new FeedbackResult(FeedbackResultKind.Unavailable));});
+                    }finally{
+                        for(int i=0;i<attachedImages.Count;i++)attachedImages[i].Dispose();
+                        lock(pendingGate){if(pending==cancellation)pending=null;}
+                        cancellation.Dispose();
                     }
-                    string diagnosticText=AdaptationEvidence.CombineDiagnostics(reportText,includeBase,adaptJson,includeAdapt);
-                    var result=client.Submit(category,text,diagnosticText,token,attachedImages);
-                    if(!token.IsCancellationRequested){
-                        PostUi(delegate{if(!token.IsCancellationRequested){if(needsCollectAdapt){cachedAdaptationJson=adaptJson;adaptationCollected=true;}Complete(result);}});
-                    }
-                }catch(OperationCanceledException){
-                    SafeDiagnostic.Transition("feedback_form","submit_canceled");
-                    PostUi(delegate{if(pending==cancellation)pending=null;busy=false;EnableInputs(true);UpdateValidation();});
-                }catch(Exception ex){
-                    SafeDiagnostic.Transition("feedback_form","submit_failed:"+ex.GetType().Name);
-                    PostUi(delegate{if(!token.IsCancellationRequested)Complete(new FeedbackResult(FeedbackResultKind.Unavailable));});
-                }finally{
+                });
+            }finally{
+                if(!queued){
                     for(int i=0;i<attachedImages.Count;i++)attachedImages[i].Dispose();
+                    lock(pendingGate){if(pending==cancellation)pending=null;}
                     cancellation.Dispose();
+                    busy=false;EnableInputs(true);SetStatus("无法启动提交任务，请稍后再试。");UpdateValidation();
                 }
-            });
+            }
         }
         void Complete(FeedbackResult result){
             result=result??new FeedbackResult(FeedbackResultKind.Unavailable);
-            pending=null;busy=false;
+            lock(pendingGate){pending=null;}busy=false;
             if(result.Kind==FeedbackResultKind.Success){
                 FeedbackDraft.Clear();receipt=result;
                 submit.Text="关闭";mine.Text="查看我的反馈";view.Visible=false;view.Enabled=false;cancel.Visible=false;CancelButton=submit;
@@ -922,6 +959,7 @@ namespace AtkBatteryTray {
         }
         void OpenBrowser(){
             if(busy||!InputValid)return;
+            if(report==null){SetStatus("诊断报告不可用，请关闭后重试。");return;}
             string extra=adaptationEvidence.Checked?ResolveAdaptationJson(false,diagnostics.Checked):null;
             var submission=String.IsNullOrEmpty(relay)
                 ?report.BrowserSubmission(SelectedCategory,SubmittedDescription,diagnostics.Checked,extra)
@@ -932,13 +970,14 @@ namespace AtkBatteryTray {
         }
         void CopyReport(){
             if(busy||!InputValid)return;
+            if(report==null){SetStatus("无法复制报告，请稍后再试。");return;}
             try{
                 string extra=adaptationEvidence.Checked?ResolveAdaptationJson(false,diagnostics.Checked):null;
                 copy(report.BrowserSubmission(SelectedCategory,SubmittedDescription,diagnostics.Checked,extra).Text);
                 SetStatus("已复制");
-            }catch(Exception){SetStatus("无法复制报告，请稍后再试。");}
+            }catch(Exception ex){SafeDiagnostic.Transition("feedback_form","copy_report:"+ex.GetType().Name);SetStatus("无法复制报告，请稍后再试。");}
         }
-        internal ThemedDialog CreateDiagnosticsDialog(){return CreateDiagnosticsDialog(Theme.Dark,report.FullText);}
+        internal ThemedDialog CreateDiagnosticsDialog(){return CreateDiagnosticsDialog(Theme.Dark,report!=null?report.FullText:"");}
         internal ThemedDialog CreateAdaptationEvidenceDialog(bool forceRefresh=true){
             string json=ResolveAdaptationJson(forceRefresh,diagnostics.Checked);
             string text=String.IsNullOrEmpty(json)?AdaptationEvidence.UnavailableNote:AdaptationEvidence.SectionHeader+"\r\n"+json;
@@ -962,7 +1001,12 @@ namespace AtkBatteryTray {
             try{draftTimer.Stop();}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("feedback_form","timer_stop:"+ex.GetType().Name);}
             try{draftTimer.Dispose();}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("feedback_form","timer_dispose:"+ex.GetType().Name);}
         }
-        void AbortSubmission(){var cancellation=pending;if(cancellation!=null)try{cancellation.Cancel();}catch(ObjectDisposedException){SafeDiagnostic.Transition("feedback_form","abort_disposed");}}
+        void AbortSubmission(){
+            lock(pendingGate){
+                var cancellation=pending;
+                if(cancellation!=null)try{cancellation.Cancel();}catch(ObjectDisposedException){SafeDiagnostic.Transition("feedback_form","abort_disposed");}
+            }
+        }
         protected override void Dispose(bool disposing){if(disposing){DisposeDraftTimer();AbortSubmission();}base.Dispose(disposing);}
     }
 }

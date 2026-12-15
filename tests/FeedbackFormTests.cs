@@ -562,13 +562,32 @@ static class FeedbackFormTests {
         Check(nullEndpointRejected,"FeedbackRelay.Endpoint throws ArgumentException on null address");
         Check(FeedbackInput.Prefix(null,5)==""&&FeedbackInput.Prefix("abc",0)==""&&FeedbackInput.Prefix("abc",10)=="abc","FeedbackInput.Prefix handles null, zero, and overlong lengths safely");
 
-        // 2. FeedbackSession.NeedsConfirmation recovers cleanly on backward clock jump
+        // 2. FeedbackSession.NeedsConfirmation honors -5s NTP jitter tolerance and recovers on backward rollback
         DateTime fakeNow=new DateTime(2026,12,11,8,0,0,DateTimeKind.Utc);
         var session=new FeedbackSession(delegate{return fakeNow;});
         session.MarkSuccess();
         Check(session.NeedsConfirmation,"NeedsConfirmation is true immediately after MarkSuccess");
+        fakeNow=fakeNow.AddSeconds(-3);
+        Check(session.NeedsConfirmation,"NeedsConfirmation tolerates small -3s NTP clock jitter");
         fakeNow=fakeNow.AddMinutes(-30);
         Check(!session.NeedsConfirmation,"NeedsConfirmation clears on backward clock rollback instead of sticking until clock catches up");
+
+        // 2b. FeedbackClient tolerates null FeedbackSession and null transport response without throwing NRE
+        var nullRespClient=new FeedbackClient(Relay,new FakeHttp {Reply=delegate{return null;}},null,20000);
+        var nullRespResult=nullRespClient.Submit("other","测试空响应与空会话的容错处理",null,CancellationToken.None);
+        Check(nullRespResult.Kind==FeedbackResultKind.Unavailable&&nullRespResult.Failure==FeedbackFailure.Connection,"FeedbackClient handles null session and null transport response cleanly");
+
+        // 2c. FeedbackForm guards null report across CreateDiagnosticsDialog, CopyReport, and OpenBrowser
+        using(var nullReportForm=new FeedbackForm(null,true,false,delegate{},delegate{},Relay,new FakeHttp(),new FeedbackSession())){
+            using(var diagDlg=nullReportForm.CreateDiagnosticsDialog()){
+                Check(diagDlg!=null,"CreateDiagnosticsDialog handles null report without throwing");
+            }
+            Find<TextBox>(nullReportForm,"Description").Text="测试空报告句柄下的复制和浏览器回退";
+            typeof(FeedbackForm).GetMethod("CopyReport",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(nullReportForm,null);
+            Check(Find<Label>(nullReportForm,"FeedbackStatus").Text.Contains("无法复制"),"CopyReport handles null report gracefully");
+            typeof(FeedbackForm).GetMethod("OpenBrowser",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(nullReportForm,null);
+            Check(Find<Label>(nullReportForm,"FeedbackStatus").Text.Contains("不可用"),"OpenBrowser handles null report gracefully");
+        }
 
         // 3. FeedbackForm.SetStatus(null) and Submit() unexpected collector exception recovery
         FeedbackDraft.Clear();

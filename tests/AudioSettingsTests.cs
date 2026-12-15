@@ -417,6 +417,42 @@ static class AudioSettingsTests {
                 Check(registerCalls==1&&!hotkeys.IsRegistered(GlobalHotkeyManager.IdToggleOutput),"disposed GlobalHotkeyManager ignores SetSuspended(false) and Apply without re-registering");
                 hotkeys.Dispose();
                 Check(unregisterCalls==1,"Dispose is idempotent");
+
+                Check(!GlobalHotkeySpec.TryParse("Ctrl\n+A",out parsedKey),"GlobalHotkeySpec.TryParse rejects embedded control characters");
+                int hkDllCount=0; bool hkAllSys32=true;
+                foreach(var mi in typeof(GlobalHotkeyManager).GetMethods(System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Public)) {
+                    if(Attribute.IsDefined(mi,typeof(System.Runtime.InteropServices.DllImportAttribute))) {
+                        hkDllCount++;
+                        var sp=(System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute)Attribute.GetCustomAttribute(mi,typeof(System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute));
+                        if(sp==null||sp.Paths!=System.Runtime.InteropServices.DllImportSearchPath.System32) hkAllSys32=false;
+                    }
+                }
+                Check(hkDllCount==2&&hkAllSys32,"GlobalHotkeyManager pins all user32.dll P/Invokes to DllImportSearchPath.System32");
+
+                var raceMgr=new GlobalHotkeyManager();
+                Exception raceErr=null;
+                var startRace=new System.Threading.ManualResetEventSlim(false);
+                var workers=new System.Threading.Thread[4];
+                for(int wi=0;wi<workers.Length;wi++) {
+                    int idx=wi;
+                    workers[wi]=new System.Threading.Thread(delegate() {
+                        startRace.Wait();
+                        try {
+                            for(int it=0;it<40;it++) {
+                                if(idx==0) raceMgr.Apply(new IntPtr(999),hkSettings);
+                                else if(idx==1) { raceMgr.IsRegistered(GlobalHotkeyManager.IdToggleOutput); raceMgr.ErrorFor("speaker"); }
+                                else if(idx==2) raceMgr.SetSuspended((it&1)==0);
+                                else if(it==20) raceMgr.Dispose();
+                            }
+                        } catch(Exception ex) { raceErr=ex; }
+                    });
+                    workers[wi].Start();
+                }
+                startRace.Set();
+                for(int wi=0;wi<workers.Length;wi++) workers[wi].Join();
+                raceMgr.Dispose();
+                startRace.Dispose();
+                Check(raceErr==null&&!raceMgr.IsRegistered(GlobalHotkeyManager.IdToggleOutput),"concurrent GlobalHotkeyManager Apply/Read/SetSuspended/Dispose never throws or leaves stale registrations");
             }finally{
                 GlobalHotkeyManager.RegisterOverride=prevReg;
                 GlobalHotkeyManager.UnregisterOverride=prevUnreg;

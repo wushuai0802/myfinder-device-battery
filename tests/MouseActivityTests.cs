@@ -203,6 +203,47 @@ static class MouseActivityTests {
         Check(!native.Register(new IntPtr(42)),"disposed MouseActivityNative refuses Register");
         var finalizer=typeof(MouseActivityNative).GetMethod("Finalize",BindingFlags.Instance|BindingFlags.NonPublic);
         Check(finalizer!=null&&finalizer.DeclaringType==typeof(MouseActivityNative),"MouseActivityNative defines a finalizer to release unmanaged header memory");
+
+        int maDllCount=0; bool maAllSys32=true;
+        foreach(var mi in typeof(MouseActivityNative).GetMethods(BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.Public)) {
+            if(Attribute.IsDefined(mi,typeof(System.Runtime.InteropServices.DllImportAttribute))) {
+                maDllCount++;
+                var sp=(System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute)Attribute.GetCustomAttribute(mi,typeof(System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute));
+                if(sp==null||sp.Paths!=System.Runtime.InteropServices.DllImportSearchPath.System32) maAllSys32=false;
+            }
+        }
+        Check(maDllCount==11&&maAllSys32,"MouseActivityNative pins all 11 user32/setupapi/cfgmgr32 P/Invokes to DllImportSearchPath.System32");
+
+        // Throwing queueWork must reset resolverRunning so subsequent packets recover cleanly
+        int queueAttempts=0;
+        var deliveredAfterRetry=new List<MouseActivitySource>();
+        var nativeStub=new FakeNative();
+        nativeStub.Headers[new IntPtr(1)]=new FakeNative.Header {Type=0,Device=new IntPtr(10)};
+        nativeStub.Sources[new IntPtr(10)]=Logitech();
+        nativeStub.Headers[new IntPtr(2)]=new FakeNative.Header {Type=0,Device=new IntPtr(11)};
+        nativeStub.Sources[new IntPtr(11)]=Atk();
+        var uiQueue=new Queue<Action>();
+        var workQueue=new Queue<Action>();
+        using(var listener=new MouseActivityListener(
+            delegate(MouseActivitySource s){deliveredAfterRetry.Add(s);},
+            delegate(Action a){uiQueue.Enqueue(a);},
+            nativeStub,
+            delegate{return 1000L;},
+            delegate(Action a){
+                queueAttempts++;
+                if(queueAttempts==1)throw new InvalidOperationException("scheduler busy");
+                workQueue.Enqueue(a);
+            },
+            IntPtr.Zero,
+            false)) {
+            var m1=Message.Create(IntPtr.Zero,MouseActivityListener.InputMessage,IntPtr.Zero,new IntPtr(1));
+            var m2=Message.Create(IntPtr.Zero,MouseActivityListener.InputMessage,IntPtr.Zero,new IntPtr(2));
+            listener.ProcessWindowMessage(ref m1,delegate(ref Message msg){});
+            listener.ProcessWindowMessage(ref m2,delegate(ref Message msg){});
+            while(workQueue.Count>0)workQueue.Dequeue()();
+            while(uiQueue.Count>0)uiQueue.Dequeue()();
+            Check(queueAttempts==2&&deliveredAfterRetry.Count==2,"Observe resets resolverRunning when queueWork throws so subsequent packets still resolve");
+        }
     }
     [STAThread] static int Main() {
         try {Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);PhysicalIdentity();NativeContract();CoalescingAndIsolation();EpochAndDisposal();FailureAndBounds();KeyboardHeaderAndSharedReceiverIsolation();DisposeSafetyAndNativeLifetime();HotPathBenchmark();Console.WriteLine("PASS "+checks+" mouse activity checks; injected raw headers, clock, metadata and dispatcher only, no native input registration or hardware access");return 0;}

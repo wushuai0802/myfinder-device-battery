@@ -76,6 +76,12 @@ namespace AtkBattery {
             return false;
         }
 
+        static bool IsDisallowedTargetFile(string fullPath){
+            FileAttributes attrs=File.GetAttributes(fullPath);
+            return (attrs&FileAttributes.Directory)!=0
+                ||((attrs&FileAttributes.ReparsePoint)!=0&&!AdaptationEvidence.IsCloudPlaceholderReparsePoint(fullPath));
+        }
+
         internal static FeedbackImageEncodeResult EncodeFile(string path){
             if(String.IsNullOrWhiteSpace(path))
                 return new FeedbackImageEncodeResult(null,"找不到指定的图片文件。");
@@ -85,17 +91,33 @@ namespace AtkBattery {
             for(int i=0;i<trimmed.Length;i++)if(Char.IsControl(trimmed[i]))
                 return new FeedbackImageEncodeResult(null,"图片文件路径无效。");
             try{
-                if(!File.Exists(trimmed))
+                string fullPath=Path.GetFullPath(trimmed);
+                if(!File.Exists(fullPath)){
+                    if(Directory.Exists(fullPath))
+                        return new FeedbackImageEncodeResult(null,"不支持读取符号链接或文件夹，请选择普通本地图片文件。");
                     return new FeedbackImageEncodeResult(null,"找不到指定的图片文件。");
-                var info=new FileInfo(trimmed);
-                if((info.Attributes&(FileAttributes.Directory|FileAttributes.ReparsePoint))!=0)
+                }
+                if(IsDisallowedTargetFile(fullPath))
                     return new FeedbackImageEncodeResult(null,"不支持读取符号链接或文件夹，请选择普通本地图片文件。");
-                if(info.Length<=0)return new FeedbackImageEncodeResult(null,"图片文件为空。");
-                if(info.Length>MaxInputFileBytes)return new FeedbackImageEncodeResult(null,"图片文件过大（不能超过 20 MB）。");
-                byte[] raw=File.ReadAllBytes(trimmed);
+                byte[] raw;
+                using(var fs=new FileStream(fullPath,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+                using(var buffer=new MemoryStream()){
+                    if(fs.Length<=0)return new FeedbackImageEncodeResult(null,"图片文件为空。");
+                    if(fs.Length>MaxInputFileBytes)return new FeedbackImageEncodeResult(null,"图片文件过大（不能超过 20 MB）。");
+                    byte[] chunk=new byte[8192];
+                    int read;
+                    while((read=fs.Read(chunk,0,chunk.Length))>0){
+                        if(buffer.Length+read>MaxInputFileBytes)return new FeedbackImageEncodeResult(null,"图片文件过大（不能超过 20 MB）。");
+                        buffer.Write(chunk,0,read);
+                    }
+                    if(buffer.Length<=0)return new FeedbackImageEncodeResult(null,"图片文件为空。");
+                    raw=buffer.ToArray();
+                }
+                if(IsDisallowedTargetFile(fullPath))
+                    return new FeedbackImageEncodeResult(null,"不支持读取符号链接或文件夹，请选择普通本地图片文件。");
                 using(var ms=new MemoryStream(raw,false))
                 using(var image=Image.FromStream(ms,false,true)){
-                    return EncodeImage(image,Path.GetFileName(trimmed));
+                    return EncodeImage(image,Path.GetFileName(fullPath));
                 }
             }catch(OutOfMemoryException){
                 return new FeedbackImageEncodeResult(null,"无法解析该图片文件，请换用常见 PNG/JPG 格式。");
@@ -114,9 +136,9 @@ namespace AtkBattery {
 
         internal static FeedbackImageEncodeResult EncodeImage(Image source,string name=null){
             if(source==null)return new FeedbackImageEncodeResult(null,"没有可添加的图片。");
-            if(source.Width<=0||source.Height<=0||source.Width>MaxDimension||source.Height>MaxDimension||(long)source.Width*source.Height>MaxInputPixels)
-                return new FeedbackImageEncodeResult(null,"图片分辨率过高或无效，请先裁剪后再添加。");
             try{
+                if(source.Width<=0||source.Height<=0||source.Width>MaxDimension||source.Height>MaxDimension||(long)source.Width*source.Height>MaxInputPixels)
+                    return new FeedbackImageEncodeResult(null,"图片分辨率过高或无效，请先裁剪后再添加。");
                 // Copying into a fresh Bitmap normalizes orientation and strips all EXIF/metadata.
                 using(var clean=NormalizeAndScale(source,MaxLongEdge)){
                     byte[] encoded=null;
@@ -158,10 +180,16 @@ namespace AtkBattery {
                         return new FeedbackImageEncodeResult(null,"图片压缩后仍超过 512 KB，请先裁剪后再添加。");
 
                     var thumb=CreateThumbnail(clean,96,72);
-                    var attachment=new FeedbackImageAttachment(mime,Convert.ToBase64String(encoded),encoded.Length,finalWidth,finalHeight,name??"截图",thumb);
-                    return new FeedbackImageEncodeResult(attachment,null);
+                    try{
+                        var attachment=new FeedbackImageAttachment(mime,Convert.ToBase64String(encoded),encoded.Length,finalWidth,finalHeight,name??"截图",thumb);
+                        thumb=null;
+                        return new FeedbackImageEncodeResult(attachment,null);
+                    }finally{
+                        if(thumb!=null)thumb.Dispose();
+                    }
                 }
-            }catch(Exception){
+            }catch(Exception ex){
+                SafeDiagnostic.Transition("feedback_images","encode:"+ex.GetType().Name);
                 return new FeedbackImageEncodeResult(null,"处理图片失败，请尝试换一张图片。");
             }
         }
@@ -172,6 +200,7 @@ namespace AtkBattery {
                 byte[] bytes=Convert.FromBase64String(attachment.Base64Data);
                 using(var ms=new MemoryStream(bytes,false))
                 using(var decoded=Image.FromStream(ms,false,true)){
+                    if(decoded.Width<=0||decoded.Height<=0||decoded.Width>MaxDimension||decoded.Height>MaxDimension||(long)decoded.Width*decoded.Height>MaxInputPixels)return null;
                     var copy=new Bitmap(decoded.Width,decoded.Height,PixelFormat.Format32bppArgb);
                     try{
                         using(var g=Graphics.FromImage(copy))g.DrawImage(decoded,0,0,decoded.Width,decoded.Height);
@@ -210,7 +239,8 @@ namespace AtkBattery {
                     case 8:return RotateFlipType.Rotate270FlipNone;
                     default:return RotateFlipType.RotateNoneFlipNone;
                 }
-            }catch(Exception){
+            }catch(Exception ex){
+                SafeDiagnostic.Transition("feedback_images","orientation:"+ex.GetType().Name);
                 return RotateFlipType.RotateNoneFlipNone;
             }
         }
@@ -364,9 +394,11 @@ namespace AtkBatteryTray {
                         }
                     }
                 }
-            }catch(ExternalException){
+            }catch(ExternalException ex){
+                SafeDiagnostic.Transition("feedback_images","clipboard_ext:"+ex.GetType().Name);
                 return false;
-            }catch(Exception){
+            }catch(Exception ex){
+                SafeDiagnostic.Transition("feedback_images","clipboard:"+ex.GetType().Name);
                 return false;
             }
             return false;
@@ -409,8 +441,13 @@ namespace AtkBatteryTray {
 
         internal List<FeedbackImageAttachment> CloneAttachments(){
             var list=new List<FeedbackImageAttachment>(items.Count);
-            for(int i=0;i<items.Count;i++)list.Add(items[i].Clone());
-            return list;
+            try{
+                for(int i=0;i<items.Count;i++)list.Add(items[i].Clone());
+                return list;
+            }catch{
+                for(int i=0;i<list.Count;i++)list[i].Dispose();
+                throw;
+            }
         }
 
         internal void SetAttachments(IEnumerable<FeedbackImageAttachment> attachments){
@@ -543,6 +580,7 @@ namespace AtkBatteryTray {
         }
 
         protected override void OnPaint(PaintEventArgs e){
+            if(ClientSize.Width<=0||ClientSize.Height<=0)return;
             UpdateLayoutGeometry();
             var g=e.Graphics;
             g.SmoothingMode=SmoothingMode.AntiAlias;
@@ -562,7 +600,7 @@ namespace AtkBatteryTray {
                     try{
                         g.SetClip(path,CombineMode.Intersect);
                         var bmp=items[i].Thumbnail;
-                        if(bmp!=null){
+                        if(bmp!=null&&bmp.Width>0&&bmp.Height>0){
                             float sx=rect.Width/bmp.Width,sy=rect.Height/bmp.Height;
                             float factor=Math.Max(sx,sy);
                             float dw=bmp.Width*factor,dh=bmp.Height*factor;
@@ -615,14 +653,23 @@ namespace AtkBatteryTray {
 
         static GraphicsPath RoundedPath(RectangleF rect,float radius){
             var path=new GraphicsPath();
-            float d=Math.Min(radius*2f,Math.Min(rect.Width,rect.Height));
-            if(d<=0.5f){path.AddRectangle(rect);return path;}
-            path.AddArc(rect.X,rect.Y,d,d,180,90);
-            path.AddArc(rect.Right-d,rect.Y,d,d,270,90);
-            path.AddArc(rect.Right-d,rect.Bottom-d,d,d,0,90);
-            path.AddArc(rect.X,rect.Bottom-d,d,d,90,90);
-            path.CloseFigure();
-            return path;
+            try{
+                if(Single.IsNaN(rect.X)||Single.IsNaN(rect.Y)||Single.IsNaN(rect.Width)||Single.IsNaN(rect.Height)
+                    ||Single.IsInfinity(rect.X)||Single.IsInfinity(rect.Y)||Single.IsInfinity(rect.Width)||Single.IsInfinity(rect.Height)
+                    ||rect.Width<=0f||rect.Height<=0f)return path;
+                float safeRadius=(Single.IsNaN(radius)||Single.IsInfinity(radius)||radius<0f)?0f:radius;
+                float d=Math.Min(safeRadius*2f,Math.Min(rect.Width,rect.Height));
+                if(d<=0.5f){path.AddRectangle(rect);return path;}
+                path.AddArc(rect.X,rect.Y,d,d,180,90);
+                path.AddArc(rect.Right-d,rect.Y,d,d,270,90);
+                path.AddArc(rect.Right-d,rect.Bottom-d,d,d,0,90);
+                path.AddArc(rect.X,rect.Bottom-d,d,d,90,90);
+                path.CloseFigure();
+                return path;
+            }catch{
+                path.Dispose();
+                throw;
+            }
         }
 
         void HitTestPoint(Point pt,out int target,out int index){

@@ -152,6 +152,9 @@ namespace AtkBatteryTray {
         internal static bool TryParse(string text, out ParsedHotkey parsed) {
             parsed = default(ParsedHotkey);
             if (String.IsNullOrWhiteSpace(text)) return false;
+            for (int i = 0; i < text.Length; i++) {
+                if (Char.IsControl(text[i])) return false;
+            }
             string trimmed = text.Trim();
             if (trimmed.Length > 48) return false;
             string[] tokens = trimmed.Split('+');
@@ -198,9 +201,11 @@ namespace AtkBatteryTray {
         internal const int IdSwitchHeadset = 0x4D03;
 
         [DllImport("user32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
 
         [DllImport("user32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool UnregisterHotKey(IntPtr hWnd, int id);
 
         internal static Func<IntPtr, int, uint, uint, bool> RegisterOverride = null;
@@ -211,6 +216,7 @@ namespace AtkBatteryTray {
                 : "热键注册失败（Win32 " + code + "），请检查权限或更换快捷键";
         }
 
+        readonly object gate = new object();
         IntPtr boundHwnd;
         readonly HashSet<int> registeredIds = new HashSet<int>();
         readonly Dictionary<string, string> slotErrors = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -231,16 +237,27 @@ namespace AtkBatteryTray {
         }
 
         internal string ErrorFor(string slot) {
-            string msg;
-            return slot != null && slotErrors.TryGetValue(slot, out msg) ? msg : null;
+            if (slot == null) return null;
+            lock (gate) {
+                string msg;
+                return slotErrors.TryGetValue(slot, out msg) ? msg : null;
+            }
         }
 
         internal bool IsRegistered(int id) {
-            return registeredIds.Contains(id);
+            lock (gate) {
+                return registeredIds.Contains(id);
+            }
         }
 
         internal void UnregisterAll() {
-            if (boundHwnd != IntPtr.Zero) {
+            lock (gate) {
+                UnregisterAllLocked();
+            }
+        }
+
+        void UnregisterAllLocked() {
+            if (boundHwnd != IntPtr.Zero && registeredIds.Count > 0) {
                 foreach (int id in registeredIds) {
                     try { DoUnregister(boundHwnd, id); }
                     catch (Exception ex) { SafeDiagnostic.Transition("global_hotkeys", "unregister:" + ex.GetType().Name); }
@@ -250,30 +267,38 @@ namespace AtkBatteryTray {
         }
 
         internal void SetSuspended(bool value) {
-            if (disposed || suspended == value) return;
-            suspended = value;
-            if (suspended) {
-                UnregisterAll();
-            } else if (boundHwnd != IntPtr.Zero && lastSettings != null) {
-                Apply(boundHwnd, lastSettings);
+            lock (gate) {
+                if (disposed || suspended == value) return;
+                suspended = value;
+                if (suspended) {
+                    UnregisterAllLocked();
+                } else if (boundHwnd != IntPtr.Zero && lastSettings != null) {
+                    ApplyLocked(boundHwnd, lastSettings);
+                }
             }
         }
 
         internal void Apply(IntPtr hwnd, AudioHotkeySettings settings) {
+            lock (gate) {
+                ApplyLocked(hwnd, settings);
+            }
+        }
+
+        void ApplyLocked(IntPtr hwnd, AudioHotkeySettings settings) {
             if (disposed) return;
-            UnregisterAll();
+            UnregisterAllLocked();
             slotErrors.Clear();
             boundHwnd = hwnd;
             lastSettings = settings != null ? settings.Clone() : new AudioHotkeySettings();
             if (suspended || hwnd == IntPtr.Zero) return;
 
             var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            RegisterSlot(hwnd, IdToggleOutput, "toggle", lastSettings.ToggleOutput, used);
-            RegisterSlot(hwnd, IdSwitchSpeaker, "speaker", lastSettings.SwitchSpeaker, used);
-            RegisterSlot(hwnd, IdSwitchHeadset, "headset", lastSettings.SwitchHeadset, used);
+            RegisterSlotLocked(hwnd, IdToggleOutput, "toggle", lastSettings.ToggleOutput, used);
+            RegisterSlotLocked(hwnd, IdSwitchSpeaker, "speaker", lastSettings.SwitchSpeaker, used);
+            RegisterSlotLocked(hwnd, IdSwitchHeadset, "headset", lastSettings.SwitchHeadset, used);
         }
 
-        void RegisterSlot(IntPtr hwnd, int id, string slot, string raw, HashSet<string> used) {
+        void RegisterSlotLocked(IntPtr hwnd, int id, string slot, string raw, HashSet<string> used) {
             if (String.IsNullOrWhiteSpace(raw)) return;
             ParsedHotkey parsed;
             if (!GlobalHotkeySpec.TryParse(raw, out parsed)) {
@@ -303,12 +328,14 @@ namespace AtkBatteryTray {
         }
 
         public void Dispose() {
-            if (disposed) return;
-            disposed = true;
-            UnregisterAll();
-            slotErrors.Clear();
-            boundHwnd = IntPtr.Zero;
-            lastSettings = null;
+            lock (gate) {
+                if (disposed) return;
+                disposed = true;
+                UnregisterAllLocked();
+                slotErrors.Clear();
+                boundHwnd = IntPtr.Zero;
+                lastSettings = null;
+            }
         }
     }
 }
