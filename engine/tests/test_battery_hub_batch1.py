@@ -2,7 +2,7 @@
 
 Covers:
 - crociris_x7 (36F9:AA20)
-- raigor_1ea7 (1EA7:0066/0064, passive-first B5 67 heartbeat + B5 05 fallback)
+- raigor_1ea7 (1EA7:0066/0064, 32C2:0066/0064, read-only B5 01 status command)
 - delux_m800_pro (248A:5B2F/5B2E, Feature 0C 33B with rolling sequenceAt & waitMs)
 - ninjutso_sora_v3 (093A:EB02/E010, Feature 06 16B disambiguating dual FF01:0001)
 - razer_blackshark_v3 (1532:0576/0579/057A, passive listen + 60s throttled 0x21)
@@ -97,7 +97,7 @@ class Batch1DeclarativeFamiliesTests(unittest.TestCase):
         statuses3, _ = poll([row], dev3)
         self.assertEqual(statuses3, [])
 
-    def test_raigor_1ea7_passive_first_zero_writes_and_register_fallback(self):
+    def test_raigor_1ea7_status_command_never_reads_link_byte(self):
         row = collection(
             vendor_id=0x1EA7, product_id=0x0066, product_string="2.4G Mouse",
             usage_page=0xFFB5, usage=1, path=b"1ea7-ffb5",
@@ -105,22 +105,19 @@ class Batch1DeclarativeFamiliesTests(unittest.TestCase):
             input_report_length=8, output_report_length=8,
             input_report_sizes={"181": 8}, output_report_sizes={"181": 8},
         )
-        # Passive heartbeat B5 67 -> zero writes!
-        hb = bytes([0xB5, 0x67, 0x00, 0x00, 0x00, 0x00, 0x01, 82])
-        dev = FakeDevice(replies=[hb])
-        statuses, _ = poll([row], dev)
-        self.assertEqual(len(statuses), 1)
-        self.assertEqual((statuses[0].level, statuses[0].charging_known), (82, False))
-        self.assertEqual(dev.writes, [])
+        # A heartbeat link byte (0x40) is not a level and must never become "64%".
+        link = bytes([0xB5, 0x67, 0x00, 0x00, 0x00, 0x00, 0x01, 0x40])
+        dev = FakeDevice(replies=[link])
+        self.assertEqual(poll([row], dev)[0], [])
+        status_req = bytes([0xB5, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+        self.assertEqual(dev.writes, [status_req])
 
-        # Quiet listen -> falls back to B5 05 register 0x94 dump
-        other_reg = bytes([0xB5, 0x05, 0x90, 0x04, 0x00, 0x00, 0x11, 0x00])
-        batt_reg = bytes([0xB5, 0x05, 0x94, 0x04, 0x00, 0x00, 65, 0x00])
-        dev2 = FakeDevice(replies=[b"", other_reg, batt_reg])
+        # Status reply B5 01 <flags> <percent>; mask 7F as in battery-hub hs6209.js.
+        dev2 = FakeDevice(replies=[bytes([0xB5, 0x01, 0x01, 0x80 | 65, 0, 0, 0, 0])])
         statuses2, _ = poll([row], dev2)
         self.assertEqual(len(statuses2), 1)
         self.assertEqual(statuses2[0].level, 65)
-        self.assertEqual(dev2.writes, [bytes([0xB5, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])])
+        self.assertEqual(dev2.writes, [status_req])
 
     def test_delux_m800_pro_feature_rolls_sequence_and_parses_level_and_charging(self):
         row = collection(

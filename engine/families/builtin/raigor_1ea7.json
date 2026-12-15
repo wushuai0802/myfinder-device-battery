@@ -6,17 +6,18 @@
   "verificationLevel": "C",
   "preferProductName": true,
   "source": {
-    "project": "battery-hub; TaskbarVitals",
-    "url": "https://github.com/battery-hub/battery-hub/blob/577c5991101add85d162b24fa1b899510589fc6e/src/main/hid/drivers/table.js",
-    "revision": "577c5991101add85d162b24fa1b899510589fc6e",
+    "project": "battery-hub; mouse-battery-tray; acer-popgo-companion; ferloom",
+    "url": "https://github.com/battery-hub/battery-hub/blob/679d47d18217f5e9306f1ff5043fd5089b1f4ce3/src/main/hid/drivers/hs6209.js#L1-L52",
+    "revision": "679d47d18217f5e9306f1ff5043fd5089b1f4ce3",
     "license": "MIT (battery-hub); independently restated protocol facts, no third-party code copied",
     "origin": "battery-hub@577c5991 (TaskbarVitals raigor.cpp, hardware-checked on 1EA7:0066, 0064 listed); MyFinder user diagnostics #224/#299/#620/#732/#787/#816/#1198/#1211 (1EA7:0066 FFB5:0001) and #2524/#2730 (32C2:0066 \"2.4G Wireless\" / \"M2 MAX-2.4G\" FFB5:0001 i/o:B5=8).",
-    "evidence": "1EA7:0066/0064 & 32C2:0066 FFB5:0001 report B5 (8B in/out). Passive listen first for unsolicited heartbeat B5 67 .. .. .. .. <state> <percent>; if quiet, read-only B5 05 register dump returning B5 05 94 04 .. <percent@6> (1..100). Charging unknown; Grade C pending MyFinder validation."
+    "evidence": "FFB5:0001 report B5 8B in/out. Read-only status B5 01 -> B5 01 <flags> <percent@3> (mask 7F), read on hardware by mouse-battery-tray@c94144b (1EA7:0064) and acer-popgo-companion@6a68a8d (32C2:0066). Heartbeat B5 67 byte 7 / register 0x94 byte 6 are a link flag (40 linked, 00 off), not a level (battery-hub hs6209.js; ferloom raigor.rs). Charging unknown. Grade C."
   },
   "devices": [
     {"vendorId": "1EA7", "productId": "0066", "name": "2.4G 无线鼠标（1EA7）"},
     {"vendorId": "1EA7", "productId": "0064", "name": "2.4G 无线鼠标（1EA7）"},
-    {"vendorId": "32C2", "productId": "0066", "name": "2.4G 无线鼠标（32C2）"}
+    {"vendorId": "32C2", "productId": "0066", "name": "2.4G 无线鼠标（32C2）"},
+    {"vendorId": "32C2", "productId": "0064", "name": "2.4G 无线鼠标（32C2）"}
   ],
   "collections": [{"usagePage": "FFB5", "usage": "0001"}],
   "reports": {
@@ -26,45 +27,18 @@
   "standAsideFor": [],
   "reads": [
     {
-      "name": "heartbeat-listen",
-      "transport": "listen",
-      "timeoutMs": 250,
-      "maxReads": 8,
-      "reply": {
-        "length": 8,
-        "match": [
-          {"at": 0, "eq": "B5"},
-          {"at": 1, "eq": "67"}
-        ],
-        "percent": {"at": 7, "min": 1, "max": 100}
-      }
-    },
-    {
-      "name": "register-query",
+      "name": "status-01",
       "transport": "output",
-      "request": "B5 05 00 00 00 00 00 00",
-      "timeoutMs": 400,
+      "request": "B5 01 00 00 00 00 00 00",
+      "timeoutMs": 1500,
       "maxReads": 16,
       "reply": {
         "length": 8,
         "match": [
-          {"at": 0, "eq": "B5"}
+          {"at": 0, "eq": "B5"},
+          {"at": 1, "eq": "01"}
         ],
-        "variants": [
-          {
-            "when": [
-              {"at": 1, "eq": "05"},
-              {"at": 2, "eq": "94"}
-            ],
-            "percent": {"at": 6, "min": 1, "max": 100}
-          },
-          {
-            "when": [
-              {"at": 1, "eq": "67"}
-            ],
-            "percent": {"at": 7, "min": 1, "max": 100}
-          }
-        ]
+        "percent": {"at": 3, "min": 1, "max": 100, "mask": "7F"}
       }
     }
   ]
