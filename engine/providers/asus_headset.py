@@ -27,6 +27,7 @@ try:
 except ImportError:  # pragma: no cover
     hid = None
 
+from battery_hid import clamp_timeout_ms
 import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider
@@ -55,11 +56,19 @@ QUERY_SECONDS = 2.0
 USB_PARENT = "pnp:usb\\vid_0b05&pid_1afa\\"
 
 
+def _valid_path(path):
+    if isinstance(path, bytes):
+        return bool(path) and b"\x00" not in path and bool(path.strip())
+    if isinstance(path, str):
+        return bool(path) and "\x00" not in path and bool(path.strip())
+    return False
+
+
 def _valid_usb_parent(physical, pid):
-    if not isinstance(physical, str):
+    if type(pid) is not int or not isinstance(physical, str):
         return False
     return re.fullmatch(
-        rf"pnp:usb\\vid_0b05&pid_{pid:04x}(?:&rev_[0-9a-f]{{4}})?\\[^\\\s]+",
+        rf"pnp:usb\\vid_0b05&pid_{pid:04x}(?:&rev_[0-9a-f]{{4}})?\\[^\\\x00-\x1f\s]{{1,256}}",
         physical,
         re.I | re.ASCII,
     ) is not None
@@ -99,6 +108,8 @@ def parse_charging(reply, length):
 
 def _reports(info):
     """Report CC, with a proven byte-array length in both directions."""
+    if not isinstance(info, dict):
+        return False
     for direction, minimum in (("input", MIN_INPUT_BYTES), ("output", MIN_OUTPUT_BYTES)):
         maximum = info.get(direction + "_report_length")
         sizes = info.get(direction + "_report_sizes")
@@ -116,9 +127,13 @@ def _reports(info):
 
 
 def _collection(info):
-    path = info.get("path")
-    return ((info.get("usage_page"), info.get("usage")) == COLLECTION
-            and isinstance(path, (bytes, str)) and bool(path))
+    if not isinstance(info, dict):
+        return False
+    up = info.get("usage_page")
+    usage = info.get("usage")
+    return (type(up) is int and type(usage) is int
+            and (up, usage) == COLLECTION
+            and _valid_path(info.get("path")))
 
 
 class AsusHeadsetProvider(Provider):
@@ -142,22 +157,33 @@ class AsusHeadsetProvider(Provider):
     def _read(self, dev, key, length, deadline):
         """One matching reply, skipping this dongle's other reports."""
         for _ in range(MAX_READS):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
+            if deadline is not None:
+                now = time.monotonic()
+                if not math.isfinite(now):
+                    break
+                remaining = deadline - now
+                if remaining <= 0:
+                    break
+                timeout_ms = clamp_timeout_ms(remaining, READ_TIMEOUT_MS)
+            else:
+                timeout_ms = READ_TIMEOUT_MS
             try:
-                raw = dev.read(length, max(1, min(READ_TIMEOUT_MS, math.ceil(remaining * 1000))))
+                raw = dev.read(length, timeout_ms)
             except Exception:
                 self._diag.append("DELTA II input read failed")
                 return None
             if raw is None or isinstance(raw, (bytes, bytearray, list, tuple)) and not raw:
                 break
             if not _frame(raw, length):
+                if deadline is None:
+                    break
                 continue
             if not any(raw):
                 self._diag.append("DELTA II empty reply or asleep; no new reading")
                 return None
             if raw[0] != REPORT_ID:
+                if deadline is None:
+                    break
                 continue
             if tuple(raw[1:3]) == (0xFF, 0xAA):
                 self._diag.append("DELTA II device error FF AA")
@@ -166,6 +192,8 @@ class AsusHeadsetProvider(Provider):
                 self._diag.append("DELTA II device error FF AA")
                 return None
             if raw[2] != key:
+                if deadline is None:
+                    break
                 continue                       # another GearLink report, e.g. 12 09
             return list(raw)
         self._diag.append("DELTA II no " + ("battery" if key == BATTERY_KEY else "charging")
@@ -213,7 +241,8 @@ class AsusHeadsetProvider(Provider):
         return self._read(dev, key, info["input_report_length"], deadline)
 
     def _query(self, dev, info):
-        deadline = time.monotonic() + QUERY_SECONDS
+        start = time.monotonic()
+        deadline = start + QUERY_SECONDS if math.isfinite(start) else None
         battery = self._ask(dev, info, BATTERY_KEY, deadline)
         if battery is None:
             return None
@@ -242,13 +271,15 @@ class AsusHeadsetProvider(Provider):
             self._diag.append("DELTA II HID backend unavailable")
             return []
         try:
-            inventory = hidlist.enumerate(VID)
+            inventory = hidlist.enumerate(VID) or ()
         except Exception:
             self._diag.append("DELTA II enumeration failed")
             return []
         groups = {}
+        group_physical = {}
         for info in inventory:
-            if (any(type(info.get(field)) is not int for field in ("vendor_id", "product_id"))
+            if (not isinstance(info, dict)
+                    or any(type(info.get(field)) is not int for field in ("vendor_id", "product_id"))
                     or info["vendor_id"] != VID or info["product_id"] not in PIDS):
                 continue                       # other ASUS collections are not this model
             pid = info["product_id"]
@@ -256,9 +287,13 @@ class AsusHeadsetProvider(Provider):
             if not _valid_usb_parent(physical, pid):
                 self._diag.append("DELTA II USB parent unproven; not opened")
                 continue
-            groups.setdefault((physical, pid), []).append(info)
+            key = (physical.casefold(), pid)
+            group_physical.setdefault(key, physical)
+            groups.setdefault(key, []).append(info)
         result = []
-        for (physical, pid), infos in groups.items():
+        for key, infos in groups.items():
+            physical = group_physical[key]
+            pid = key[1]
             info = self._pick(infos)
             if info is None:
                 continue

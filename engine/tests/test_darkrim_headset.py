@@ -158,6 +158,43 @@ class DarkrimHeadsetTests(unittest.TestCase):
         DP.apply_reader_diagnostics(entry, "darkrim_headset", False, provider.diagnostics(), [])
         self.assertEqual(entry.get("diagnosticSummary"), "DARKRIM headset asleep or unlinked")
 
+    def test_guards_non_dict_entries_float_sizes_open_failure_close_and_win_process_fail_closed(self):
+        self.assertFalse(darkrim.matches_collection(None))
+        self.assertFalse(darkrim.reports_proven(None))
+        self.assertFalse(darkrim.reports_proven(collection(input_report_sizes={"0": 65.0})))
+        self.assertFalse(darkrim._valid_parent("pnp:usb\\vid_3654&pid_6901\\bad\x00id", 0x6901))
+        self.assertFalse(darkrim._valid_parent("pnp:usb\\vid_3654&pid_6901\\ok", True))
+
+        # Non-str/bytes path must be rejected before opening
+        provider = darkrim.DarkrimHeadsetProvider()
+        with patch.object(provider, "_client_running", return_value=False), \
+             patch.object(darkrim.hidlist, "enumerate", return_value=[None, "junk", collection(path=12345)]), \
+             patch.object(darkrim.hid, "device") as factory:
+            self.assertEqual(provider.poll(), [])
+            factory.assert_not_called()
+
+        # open_path failure still closes the opened guard handle; open_device ValueError is caught cleanly
+        dev = MagicMock()
+        dev.open_path.side_effect = ValueError("bad_open")
+        provider2 = darkrim.DarkrimHeadsetProvider()
+        with patch.object(provider2, "_client_running", return_value=False), \
+             patch.object(darkrim.hidlist, "enumerate", return_value=[collection()]), \
+             patch.object(darkrim.hid, "device", return_value=dev):
+            self.assertEqual(provider2.poll(), [])
+        dev.close.assert_called_once()
+
+        provider3 = darkrim.DarkrimHeadsetProvider()
+        with patch.object(provider3, "_client_running", return_value=False), \
+             patch.object(darkrim.hidlist, "enumerate", return_value=[collection()]), \
+             patch.object(darkrim.hid_guard, "open_device", side_effect=ValueError("blocked_secret")):
+            self.assertEqual(provider3.poll(), [])
+        self.assertNotIn("blocked_secret", " ".join(provider3.diagnostics()))
+
+        # _windows_process_running fails closed on WinDLL ValueError/AttributeError (cross-platform create=True)
+        with patch.object(darkrim.sys, "platform", "win32"), \
+             patch.object(darkrim.ctypes, "WinDLL", side_effect=AttributeError("no_windll"), create=True):
+            self.assertTrue(darkrim._windows_process_running("darkrim.exe"))
+
 
 if __name__ == "__main__":
     unittest.main()

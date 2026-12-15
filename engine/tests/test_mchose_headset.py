@@ -621,6 +621,33 @@ class MchoseX9Tests(unittest.TestCase):
             self.assertEqual(bus.feature_reads, [])
             self.assertIn("  rejected battery state=0x04 level=100", self.provider.diagnostics())
 
+    def test_malformed_inventory_strict_types_parse_guards_and_open_device_error(self):
+        self.assertIsNone(M.parse_reply(None))
+        self.assertIsNone(M.parse_reply(64))
+        self.assertIsNone(M.parse_reply([0x55, 0x65, True, 0x02] + [0] * 60))
+        self.assertIsNone(M.parse_reply([0x55, 0x65, 50, 0x02, 300] + [0] * 59))
+        self.assertIsNone(M.parse_receiver_firmware(None))
+        self.assertIsNone(M.parse_receiver_firmware(64))
+        self.assertFalse(M._is_original_v9_pro(None))
+        self.assertFalse(M._is_g9_pro("bad"))
+        self.assertFalse(M._is_fixed_p1(None))
+
+        bad_inv = [
+            None,
+            "not-a-dict",
+            entry(input_report_length=64.0, output_report_length=64.0),
+            entry(usage=True),
+            entry(path=["unhashable"]),
+        ]
+        with fixture([reply(80)], bad_inv) as bus:
+            self.assertEqual(self.provider.poll(), [])
+            self.assertEqual(bus.opened, [])
+            self.assertEqual(bus.writes, [])
+
+        with patch.object(M.hid_guard, "open_device", side_effect=OSError("guard failed")):
+            self.assertIsNone(self.provider._query(b"path"))
+        self.assertTrue(any("guard failed" in d for d in self.provider.diagnostics()))
+
 
 if __name__ == "__main__":
     unittest.main()

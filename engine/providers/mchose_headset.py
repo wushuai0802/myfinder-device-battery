@@ -87,28 +87,54 @@ def make_request():
     return [0x55, 0x65, 0x01] + [0] * 61
 
 
+def _valid_path(path):
+    return isinstance(path, (bytes, str)) and bool(path)
+
+
+def _device_id(info):
+    if not isinstance(info, dict):
+        return None
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
+    if type(vid) is not int or type(pid) is not int:
+        return None
+    return (vid, pid)
+
+
+def _usage_pair(info):
+    if not isinstance(info, dict):
+        return None
+    up = info.get("usage_page")
+    usage = info.get("usage")
+    if type(up) is not int or type(usage) is not int:
+        return None
+    return (up, usage)
+
+
 def _normalized_product_name(info):
+    if not isinstance(info, dict):
+        return ""
     product_name = info.get("product_string")
     return product_name.strip().casefold() if isinstance(product_name, str) else ""
 
 
 def _is_original_v9_pro(info):
     return (
-        (info.get("vendor_id"), info.get("product_id")) == PRO_ID
+        _device_id(info) == PRO_ID
         and _normalized_product_name(info) == ORIGINAL_PRODUCT_NAME
     )
 
 
 def _is_g9_pro(info):
     return (
-        (info.get("vendor_id"), info.get("product_id")) == PRO_ID
+        _device_id(info) == PRO_ID
         and _normalized_product_name(info) == G9_PRO_PRODUCT_NAME
     )
 
 
 def _is_fixed_p1(info):
     return (
-        (info.get("vendor_id"), info.get("product_id")) == PRO_ID
+        _device_id(info) == PRO_ID
         and _normalized_product_name(info) in FIXED_P1_PRODUCT_NAMES
     )
 
@@ -127,7 +153,12 @@ def _device_name(info):
 
 def parse_reply(reply, *, allow_full=False):
     """Return (level, external power, online), or reject malformed evidence."""
-    if len(reply) != REPORT_LEN or list(reply[:2]) != [0x55, 0x65]:
+    if not isinstance(reply, (bytes, bytearray, list, tuple)) or len(reply) != REPORT_LEN:
+        return None
+    if not isinstance(reply, (bytes, bytearray)):
+        if any(type(value) is not int or not 0 <= value <= 255 for value in reply):
+            return None
+    if list(reply[:2]) != [0x55, 0x65]:
         return None
     level, state = reply[2:4]
     if state == 0x02 and 0 <= level <= 100:
@@ -145,9 +176,13 @@ def parse_reply(reply, *, allow_full=False):
 
 def parse_receiver_firmware(reply):
     """M HUB BLK's decimal concatenation of four version bytes, not hex/BCD."""
-    if (len(reply) != REPORT_LEN
-            or any(type(value) is not int or not 0 <= value <= 255 for value in reply)
-            or list(reply[:2]) != [0xAA, 0x01]
+    if (not isinstance(reply, (bytes, bytearray, list, tuple))
+            or len(reply) != REPORT_LEN):
+        return None
+    if not isinstance(reply, (bytes, bytearray)):
+        if any(type(value) is not int or not 0 <= value <= 255 for value in reply):
+            return None
+    if (list(reply[:2]) != [0xAA, 0x01]
             or list(reply) == FIRMWARE_REQUEST):
         return None
     return int("".join(str(value) for value in reply[2:6]), 10)
@@ -164,9 +199,9 @@ class MchoseHeadsetProvider(Provider):
     def _pick(self, infos):
         saw_battery_collection = False
         for info in infos:
-            device_id = (info.get("vendor_id"), info.get("product_id"))
+            device_id = _device_id(info)
             if (device_id not in PIDS
-                    or (info.get("usage_page"), info.get("usage")) != (USAGE_PAGE, USAGE)):
+                    or _usage_pair(info) != (USAGE_PAGE, USAGE)):
                 continue
             saw_battery_collection = True
             if device_id == X9_ID:
@@ -175,14 +210,18 @@ class MchoseHeadsetProvider(Provider):
                         or product_name.strip().casefold() != "mchose x9"):
                     self._diag.append("  MCHOSE X9 产品串不符，未发送查询")
                     continue
-                if sum((item.get("vendor_id"), item.get("product_id"),
-                        item.get("usage_page"), item.get("usage"))
-                       == (*X9_ID, USAGE_PAGE, USAGE) for item in infos) != 1:
+                if sum(_device_id(item) == X9_ID
+                       and _usage_pair(item) == (USAGE_PAGE, USAGE)
+                       for item in infos) != 1:
                     self._diag.append("  MCHOSE X9 电量集合不唯一，未发送查询")
                     continue
-            lengths = (info.get("input_report_length"), info.get("output_report_length"))
-            if lengths != (REPORT_LEN, REPORT_LEN):
+            inp = info.get("input_report_length")
+            out = info.get("output_report_length")
+            lengths = (inp, out)
+            if type(inp) is not int or type(out) is not int or lengths != (REPORT_LEN, REPORT_LEN):
                 self._diag.append(f"  input/output lengths {lengths}; require 64/64: nothing sent")
+                continue
+            if not _valid_path(info.get("path")):
                 continue
             return info
         if not saw_battery_collection and any(_is_original_v9_pro(item) for item in infos):
@@ -195,11 +234,11 @@ class MchoseHeadsetProvider(Provider):
         # M HUB addresses Feature AA. #305 supplies the FF22 feature-only
         # sibling; its maximum alone does not prove report AA exists.
         candidates = [info for info in infos
-                      if (info.get("vendor_id"), info.get("product_id")) == PRO_ID
-                      and (info.get("usage_page"), info.get("usage")) == FIRMWARE_COLLECTION]
+                      if _device_id(info) == PRO_ID
+                      and _usage_pair(info) == FIRMWARE_COLLECTION]
         if len(candidates) == 1:
             info = candidates[0]
-            if (info.get("path") and type(info.get("feature_report_length")) is int
+            if (_valid_path(info.get("path")) and type(info.get("feature_report_length")) is int
                     and info["feature_report_length"] == REPORT_LEN
                     and info.get("feature_report_sizes") == {"170": REPORT_LEN}
                     and type(info["feature_report_sizes"]["170"]) is int):
@@ -214,7 +253,8 @@ class MchoseHeadsetProvider(Provider):
             dev.open_path(path)
             # audio.blk.readFirmwareVersion, RECEIVER=1. This selects a read
             # target; it is distinct from BLK's OTA control/data reports.
-            if dev.send_feature_report(FIRMWARE_REQUEST) != REPORT_LEN:
+            written = dev.send_feature_report(FIRMWARE_REQUEST)
+            if type(written) is not int or written <= 0 or written < REPORT_LEN:
                 self._diag.append("  接收器固件版本读取失败：查询写入失败或不完整")
                 return None
             time.sleep(FIRMWARE_READ_DELAY_SECONDS)
@@ -229,14 +269,16 @@ class MchoseHeadsetProvider(Provider):
                 if dev is not None:
                     dev.close()
             except (OSError, ValueError):
-                pass
+                self._diag.append("  HID handle close failed")
         return None
 
     def _query(self, path, *, allow_full=False):
-        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
+        dev = None
         try:
+            dev = hid_guard.open_device(self.name, allowed_paths=(path,))
             dev.open_path(path)
-            if dev.write(make_request()) != REPORT_LEN:
+            written = dev.write(make_request())
+            if type(written) is not int or written <= 0 or written < REPORT_LEN:
                 self._diag.append("  battery query write failed or short; no retry")
                 return None
             deadline = time.monotonic() + READ_TIMEOUT_MS / 1000
@@ -247,6 +289,9 @@ class MchoseHeadsetProvider(Provider):
                 reply = dev.read(REPORT_LEN, max(1, min(READ_TIMEOUT_MS, math.ceil(remaining * 1000))))
                 if not reply:
                     break
+                if not isinstance(reply, (bytes, bytearray, list, tuple)):
+                    self._diag.append("  skipped malformed battery frame")
+                    continue
                 if list(reply[:2]) != [0x55, 0x65]:
                     self._diag.append(f"  skipped non-battery frame: {hexdump(reply, 4)}")
                     continue
@@ -255,7 +300,10 @@ class MchoseHeadsetProvider(Provider):
                     continue
                 parsed = parse_reply(reply, allow_full=allow_full)
                 if parsed is None:
-                    self._diag.append(f"  rejected battery state=0x{reply[3]:02x} level={reply[2]}")
+                    if type(reply[3]) is int and 0 <= reply[3] <= 255:
+                        self._diag.append(f"  rejected battery state=0x{reply[3]:02x} level={reply[2]}")
+                    else:
+                        self._diag.append("  rejected malformed battery frame bytes")
                     continue
                 self._diag.append(f"  battery reply: {hexdump(reply, 4)}")
                 return parsed
@@ -264,9 +312,10 @@ class MchoseHeadsetProvider(Provider):
             self._diag.append(f"  battery I/O: {error}")
         finally:
             try:
-                dev.close()
+                if dev is not None:
+                    dev.close()
             except (OSError, ValueError):
-                pass
+                self._diag.append("  HID handle close failed")
         return None
 
     def poll(self):
@@ -277,11 +326,11 @@ class MchoseHeadsetProvider(Provider):
         infos = []
         for vid in sorted({vid for vid, _ in PIDS}):
             try:
-                infos.extend(hidlist.enumerate(vid))
+                infos.extend(hidlist.enumerate(vid) or ())
             except Exception as error:  # pragma: no cover
                 log.warning("hid.enumerate(mchose_headset, %04x): %s", vid, error)
         matched = [info for info in infos
-                   if (info.get("vendor_id"), info.get("product_id")) in PIDS]
+                   if _device_id(info) in PIDS]
         out = []
         for physical, group in physical_groups(matched).items():
             # Official M HUB marks MCHOSE S9 PRO / G9 / V9 as BLK P1 without battery reads (#1766).
@@ -292,7 +341,7 @@ class MchoseHeadsetProvider(Provider):
             # Keep cached results while the receiver path is still present,
             # even if descriptor capabilities are temporarily unavailable.
             self._seen.update((physical, item.get("path")) for item in group
-                              if (item.get("vendor_id"), item.get("product_id")) == PRO_ID)
+                              if _device_id(item) == PRO_ID and _valid_path(item.get("path")))
             info = self._pick(group)
             if info is None:
                 continue

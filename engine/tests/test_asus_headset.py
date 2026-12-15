@@ -269,6 +269,38 @@ class PollTests(unittest.TestCase):
             self.assertEqual(P().poll(), [])
         self.assertEqual(bus.opened, [])
 
+    def test_casefold_grouping_strict_types_nonfinite_clock_and_bad_inventory(self):
+        # 1. Non-dict, bool usage=True, control-char parent, and NUL/blank paths fail closed.
+        self.assertFalse(A._reports(None))
+        self.assertFalse(A._collection(None))
+        self.assertFalse(A._collection(entry(usage=True)))
+        self.assertFalse(A._collection(entry(path=b"bad\x00path")))
+        self.assertFalse(A._collection(entry(path=b"   ")))
+        self.assertFalse(A._valid_usb_parent(A.USB_PARENT + "a\x07", 0x1AFA))
+        self.assertFalse(A._valid_usb_parent(A.USB_PARENT + "a" * 257, 0x1AFA))
+
+        # 2. Mixed-case duplicate physical_id collapses into one ambiguous group (zero I/O).
+        dup_u = entry(physical_id=r"PNP:USB\VID_0B05&PID_1AFA\DONGLE-A", path=b"p1")
+        dup_l = entry(physical_id=r"pnp:usb\vid_0b05&pid_1afa\dongle-a", path=b"p2")
+        with fixture([battery(80), charging(0)], [dup_u, dup_l]) as bus:
+            self.assertEqual(P().poll(), [])
+            self.assertEqual(bus.opened, [])
+
+        # 3. None enumerate and non-dict items are handled cleanly.
+        with fixture([], []):
+            with patch.object(A.hidlist, "enumerate", return_value=None):
+                self.assertEqual(P().poll(), [])
+
+        # 4. Non-finite monotonic clock, non-dict entries, and mixed-case physical_id preserve original identity case.
+        mixed_phys = r"pnp:USB\VID_0B05&PID_1AFA\Dongle-Mixed"
+        with fixture([battery(73), charging(1)], []):
+            with patch.object(A.hidlist, "enumerate", return_value=[None, "junk", entry(physical_id=mixed_phys)]), \
+                    patch.object(A, "time", SimpleNamespace(monotonic=lambda: float("nan"))):
+                status, = P().poll()
+        self.assertEqual((status.level, status.charging), (73, True))
+        self.assertEqual(status.physical_id, mixed_phys)
+        self.assertEqual(status.key, f"asus_headset:{mixed_phys}")
+
 
 if __name__ == "__main__":
     unittest.main()
