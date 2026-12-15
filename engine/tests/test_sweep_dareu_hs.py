@@ -353,7 +353,13 @@ class DareuEk75DongleTests(unittest.TestCase):
             _ek75_inventory(feature_report_sizes={"10": 65}),
             _ek75_inventory(feature_report_sizes={"0": 65, "7": 65}),
             _ek75_inventory(interface_number=2),
-            _ek75_inventory(feature_report_sizes=None),
+            _ek75_inventory(feature_report_sizes=None, feature_report_length=64),
+            _ek75_inventory(feature_report_sizes=None, physical_id=None),
+            _ek75_inventory(feature_report_sizes={"0": 64}),
+            # Two caps-less MI_03 candidates under one parent: ambiguous, nothing sent.
+            _ek75_inventory(feature_report_sizes=None) + [dict(
+                _ek75_inventory(feature_report_sizes=None)[1],
+                path=EK75_PATH_MI03.replace(b"0000#", b"0002#"))],
         ]
         for inv in bad:
             prov = dareu_hs.DareuHsProvider()
@@ -361,6 +367,37 @@ class DareuEk75DongleTests(unittest.TestCase):
                  patch("battery_hid.hid.device") as hid_cls:
                 self.assertEqual(prov.poll(), [])
             hid_cls.assert_not_called()
+
+    def test_ek75_replays_beta2_diagnostic_mi03_without_feature_caps(self):
+        # #3110/#3114 MI_03 row: {"mi":"03","up":"000C","u":"0001","len":[0,0,65]} and no
+        # "rep" entry; beta.2 logged "feature 65B collection not proven: nothing sent".
+        # Topology leaves feature_report_sizes None (no caps, descriptor rebuilt from caps).
+        expected_req = bytes([0x00, 0x10, 0x03, 0x07, 0x80]) + bytes(60)
+        for sizes in (None, {}):
+            done_reply = bytearray(65)
+            done_reply[1:10] = bytes([0x12, 0x04, 0x07, 0x80, 0, 0, 0, 0x4B, 0x64])
+            raw_dev = _FakeRawHid([done_reply])
+            guarded = hid_guard.GuardedHidDevice(
+                raw_dev, hid_guard.policy_for("dareu_hs", allowed_paths=(EK75_PATH_MI03,)))
+            prov = dareu_hs.DareuHsProvider()
+            inv = _ek75_inventory(feature_report_sizes=sizes)
+            with patch("battery_hid.hidlist.enumerate", return_value=inv), \
+                 patch("battery_hid.hid.device", return_value=guarded), \
+                 patch.object(dareu_hs.time, "sleep"):
+                statuses = prov.poll()
+            self.assertEqual([(s.name, s.level) for s in statuses], [("Dareu EK75 Pro", 75)])
+            self.assertEqual(raw_dev.sent, [expected_req])
+
+    def test_length_only_exception_is_ek75_only(self):
+        # The verified A98 dongle (0037) keeps the beta.1 gate: no sizes, nothing sent.
+        inv = [dict(_ek75_inventory(feature_report_sizes=None)[1], product_id=0x0037,
+                    path=EK75_PATH_MI03.replace(b"0042", b"0037"),
+                    physical_id=EK75_PHYS.replace("0042", "0037"))]
+        prov = dareu_hs.DareuHsProvider()
+        with patch("battery_hid.hidlist.enumerate", return_value=inv), \
+             patch("battery_hid.hid.device") as hid_cls:
+            self.assertEqual(prov.poll(), [])
+        hid_cls.assert_not_called()
 
 
 if __name__ == "__main__":

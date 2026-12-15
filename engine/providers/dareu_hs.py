@@ -35,6 +35,18 @@ def _valid_path(path: object) -> bool:
     return False
 
 
+EK75_PID = 0x0042
+
+
+def _sole_ek75_mi03(candidates, info) -> bool:
+    parent = info.get("physical_id")
+    if not isinstance(parent, str) or not parent:
+        return False
+    same = [c for c in candidates
+            if c.get("product_id") == EK75_PID and c.get("physical_id") == parent]
+    return len(same) == 1 and same[0] is info
+
+
 def _to_bytes_65(raw: object) -> Optional[bytes]:
     if not isinstance(raw, (bytes, bytearray, list, tuple)) or len(raw) != REPORT_LEN:
         return None
@@ -157,6 +169,15 @@ class DareuHsProvider(BatteryHidProvider):
                     and sizes.get(str(report_id)) == REPORT_LEN
                     and set(sizes.values()) == {REPORT_LEN}
                     and (report_id != 0 or set(sizes) == {"0"})):
+                proven.append(info)
+            elif (info["product_id"] == EK75_PID and report_id == 0
+                    and type(feat_len) is int and feat_len == REPORT_LEN
+                    and (sizes is None or sizes == {})
+                    and _sole_ek75_mi03(candidates, info)):
+                # #3110/#3114 (1.4.4-beta.2): EK75 MI_03 has HidP FeatureReportByteLength 65
+                # but no feature value/button caps, so neither caps nor the reconstructed
+                # descriptor yield sizes. Accept only the lone MI_03 000C:0001 per parent.
+                info["feature_report_proof"] = "ek75_mi03_length_only"
                 proven.append(info)
         if len(proven) != 1 or not _valid_path(proven[0].get("path")):
             suffix = report_proof_summary(candidates[0], "feature", include_declared=True) if len(candidates) == 1 else ""
