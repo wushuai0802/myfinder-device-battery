@@ -303,6 +303,9 @@ class DriverQueryTests(unittest.TestCase):
         self.assertEqual(dev.outputs, SAMPLES["g4"][0])
         self.assertEqual(len(statuses), 1)
         self.assertEqual(statuses[0].level, 74)
+        # The request read back without its ID byte is skipped, not parsed (DeepSeek review).
+        dev, statuses = poll(info, [SAMPLES["g4"][0][0][1:], good])
+        self.assertEqual([s.level for s in statuses], [74])
         # A 55 65 frame with an invalid state ends the round; nothing is resent.
         dev, statuses = poll(info, [frame("00 55 65 4A 09", 65), good])
         self.assertEqual((dev.outputs, statuses), (SAMPLES["g4"][0], []))
@@ -317,6 +320,9 @@ class DriverQueryTests(unittest.TestCase):
         self.assertEqual((statuses[0].level, statuses[0].charging), (74, True))
         dev, statuses = poll([info], [frame("ED 01")] * 6 + [good])
         self.assertEqual((dev.outputs, statuses), (SAMPLES["g2_max"][0], []))
+        # The D0 request read back (length byte 01) is skipped like Octans does.
+        dev, statuses = poll([info], [SAMPLES["g2_max"][0][0], good])
+        self.assertEqual([s.level for s in statuses], [74])
         # An explicit offline status reply ends the round without a reading or resend.
         dev, statuses = poll([info], [frame("D0 35 BB 04 00 00 4A 00"), good])
         self.assertEqual((dev.outputs, statuses), (SAMPLES["g2_max"][0], []))

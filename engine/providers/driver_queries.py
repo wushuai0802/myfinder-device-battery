@@ -630,8 +630,8 @@ def _g4_status(dev, query):
             break
         raw = _as_bytes(dev.read(len(query), 50))
         body = raw[1:] if raw[:1] == b"\0" else raw
-        if not raw or raw == query or body[:2] != b"\x55\x65":
-            continue
+        if not raw or query in (raw, b"\0" + raw) or body[:2] != b"\x55\x65":
+            continue  # empty, the request read back (with or without its ID byte) or unrelated
         return parse("g4", raw)
     return None
 
@@ -642,8 +642,8 @@ def _g2_max_status(dev, size):
     # existing hecate_g5max reader (#3105). The first status reply decides; no resend.
     for _ in range(6):
         raw = _as_bytes(dev.read(size, 220))
-        if len(raw) != size or raw[:3] != b"\xd0\x35\xbb" or raw[4] != 0:
-            continue
+        if len(raw) != size or raw[:3] != b"\xd0\x35\xbb" or raw[4] != 0 or raw[3] < 3:
+            continue  # not a status reply; the request read back has length byte 01
         return parse("g2_max", raw)
     return None
 
