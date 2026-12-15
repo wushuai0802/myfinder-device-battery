@@ -80,7 +80,8 @@ namespace AtkBattery {
         internal string ErrorCode;
         internal bool InFlight,Pending;
         internal string Describe(DateTime now){
-            if(InFlight&&LastAttemptUtc!=DateTime.MinValue&&(now-LastAttemptUtc).TotalSeconds>=5)return "写入响应较慢";
+            DateTime utcNow=now.Kind==DateTimeKind.Local?now.ToUniversalTime():DateTime.SpecifyKind(now,DateTimeKind.Utc);
+            if(InFlight&&LastAttemptUtc!=DateTime.MinValue&&(utcNow-LastAttemptUtc).TotalSeconds>=5)return "写入响应较慢";
             if(!String.IsNullOrEmpty(ErrorCode))return ErrorCode=="access_denied"?"保存失败：访问被拒绝":"保存失败：文件写入异常";
             return LastSuccessUtc!=DateTime.MinValue?"正常":InFlight||Pending?"正在保存":"尚未保存";
         }
@@ -147,8 +148,25 @@ namespace AtkBattery {
         const int MaxCategories=256;
         static readonly object gate=new object();static readonly Dictionary<string,string> last=new Dictionary<string,string>();
         static bool IsReparse(string filePath){try{return File.Exists(filePath)&&(File.GetAttributes(filePath)&FileAttributes.ReparsePoint)!=0;}catch(Exception){return true;}}
+        static bool IsBidiOrLineSeparator(char c){return c=='\u061C'||c=='\u200E'||c=='\u200F'||c=='\u2028'||c=='\u2029'||(c>='\u202A'&&c<='\u202E')||(c>='\u2066'&&c<='\u2069');}
         static string ClampMessage(string value,int maxLen){if(String.IsNullOrEmpty(value)||value.Length<=maxLen)return value??"";int cut=maxLen;if(cut>0&&Char.IsHighSurrogate(value[cut-1]))cut--;return value.Substring(0,cut);}
-        internal static string Clean(string value){value=Regex.Replace(value??"",@"(?i)(?:[a-z]:\\|\\\\\?\\)[^\r\n ]+","[path]");value=Regex.Replace(value,@"(?i)\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b","[device]");return value.Replace("\r"," ").Replace("\n"," ");}
+        internal static string Clean(string value){
+            value=Regex.Replace(value??"",@"(?i)(?:[a-z]:\\|\\\\\?\\)[^\r\n ]+","[path]");
+            value=Regex.Replace(value,@"(?i)\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b","[device]");
+            var sb=new StringBuilder(value.Length);
+            for(int i=0;i<value.Length;i++){
+                char c=value[i];
+                if(c=='\r'||c=='\n'||c=='\t'){sb.Append(' ');continue;}
+                if(Char.IsControl(c)||IsBidiOrLineSeparator(c))continue;
+                if(Char.IsHighSurrogate(c)){
+                    if(i+1<value.Length&&Char.IsLowSurrogate(value[i+1])){sb.Append(c);sb.Append(value[i+1]);i++;}
+                    continue;
+                }
+                if(Char.IsLowSurrogate(c))continue;
+                sb.Append(c);
+            }
+            return sb.ToString();
+        }
         internal static void Transition(string category,string state){category=String.IsNullOrWhiteSpace(category)?"general":Clean(category);state=Clean(state);lock(gate){string old;if(last.TryGetValue(category,out old)&&old==state)return;if(!last.ContainsKey(category)&&last.Count>=MaxCategories)last.Clear();last[category]=state;
             try{string path=Path.Combine(DeviceSettings.DataDirectory,"diagnostics.log");Directory.CreateDirectory(DeviceSettings.DataDirectory);if(IsReparse(path))return;if(File.Exists(path)&&new FileInfo(path).Length>1048576){string two=path+".2",one=path+".1";if(IsReparse(two)||IsReparse(one))return;if(File.Exists(two))File.Delete(two);if(File.Exists(one))File.Move(one,two);File.Move(path,one);}File.AppendAllText(path,DateTime.UtcNow.ToString("o")+" "+category+" "+ClampMessage(state,320)+Environment.NewLine,new UTF8Encoding(false));}catch(IOException ex){System.Diagnostics.Debug.WriteLine("SafeDiagnostic: "+ex.GetType().Name);}catch(UnauthorizedAccessException ex){System.Diagnostics.Debug.WriteLine("SafeDiagnostic: "+ex.GetType().Name);}
         }}
@@ -174,6 +192,7 @@ namespace AtkBattery {
             void SetPath([MarshalAs(UnmanagedType.LPWStr)] string value);
         }
         const string ShortcutFileName="MyFinder 设备电量.lnk";
+        const long MaxShortcutBytes=256*1024;
         const string ApprovalRegistryPath=@"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder";
         const string CompatLayersRegistryPath=@"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers";
         static readonly object CacheLock=new object();
@@ -185,15 +204,20 @@ namespace AtkBattery {
         internal static Func<string,byte[]> ApprovalReaderOverride {get;set;}
         internal static Action<string> ApprovalClearOverride {get;set;}
         internal static Func<string,string> CompatLayerReaderOverride {get;set;}
-        internal static void InvalidateCache(){lock(CacheLock){cached=null;}System.Threading.Interlocked.Increment(ref stateVersion);}
+        internal static void InvalidateCache(){lock(CacheLock){cached=null;System.Threading.Interlocked.Increment(ref stateVersion);}}
         internal static bool IsEnabled(){return Describe()=="已启用";}
         static string ResolveStartupDirectory(){return StartupDirectoryOverride!=null?StartupDirectoryOverride():Environment.GetFolderPath(Environment.SpecialFolder.Startup);}
         static string ResolveExecutablePath(){return ExecutablePathOverride!=null?ExecutablePathOverride():Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"AtkMouseBattery.exe");}
         static Exception Unwrap(Exception ex){var tie=ex as TargetInvocationException;return tie!=null&&tie.InnerException!=null?tie.InnerException:ex;}
         static void ReadShortcut(string path,out string target,out string args) {
+            string fullPath=Path.GetFullPath(path);
+            FileAttributes attributes=File.GetAttributes(fullPath);
+            if((attributes&FileAttributes.Directory)!=0||((attributes&FileAttributes.ReparsePoint)!=0&&!AdaptationEvidence.IsCloudPlaceholderReparsePoint(fullPath)))throw new IOException("Refusing to load reparse-point or directory shortcut.");
+            long len=new FileInfo(fullPath).Length;
+            if(len<=0||len>MaxShortcutBytes)throw new InvalidDataException("startup_shortcut_size");
             object native=new ShellLink();
             try {
-                ((IPersistFile)native).Load(Path.GetFullPath(path),0);
+                ((IPersistFile)native).Load(fullPath,0);
                 var link=(IShellLinkW)native;
                 var value=new StringBuilder(32768);
                 link.GetPath(value,value.Capacity,IntPtr.Zero,4);
@@ -234,7 +258,8 @@ namespace AtkBattery {
             }catch(Exception ex){SafeDiagnostic.Transition("startup","approval_clear_error:"+Unwrap(ex).GetType().Name);}
         }
         public static string Describe(){
-            lock(CacheLock){double age=(DateTime.UtcNow-checkedAt).TotalSeconds;if(cached!=null&&age>=0&&age<5)return cached;}
+            int version;
+            lock(CacheLock){version=stateVersion;double age=(DateTime.UtcNow-checkedAt).TotalSeconds;if(cached!=null&&age>=0&&age<5)return cached;}
             string result="无法确认";
             try{
                 string dir=ResolveStartupDirectory();if(String.IsNullOrWhiteSpace(dir))result="无法确认";
@@ -250,7 +275,7 @@ namespace AtkBattery {
                     }
                 }
             }catch(Exception ex){SafeDiagnostic.Transition("startup","describe_error:"+Unwrap(ex).GetType().Name);result="无法确认";}
-            lock(CacheLock){checkedAt=DateTime.UtcNow;cached=result;}
+            lock(CacheLock){if(stateVersion==version){checkedAt=DateTime.UtcNow;cached=result;}}
             return result;
         }
         internal static bool TrySetEnabled(bool enable,out string status,out string message) {
