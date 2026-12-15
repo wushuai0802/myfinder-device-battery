@@ -7,6 +7,7 @@ from the voltage threshold used by HeadsetControl.
 """
 from __future__ import annotations
 
+import math
 import time
 from typing import List, Optional, Tuple
 
@@ -15,6 +16,7 @@ try:
 except ImportError:  # pragma: no cover
     hid = None
 
+from battery_hid import clamp_timeout_ms
 import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider
@@ -63,6 +65,14 @@ def parse_reply(reply) -> Optional[Tuple[Optional[int], bool]]:
     return estimate_level(voltage), False
 
 
+def _valid_path(path) -> bool:
+    if isinstance(path, bytes):
+        return bool(path) and b"\x00" not in path and bool(path.strip())
+    if isinstance(path, str):
+        return bool(path) and "\x00" not in path and bool(path.strip())
+    return False
+
+
 class HyperXCloudFlightProvider(Provider):
     name = "hyperx_cloud_flight"
 
@@ -71,9 +81,10 @@ class HyperXCloudFlightProvider(Provider):
 
     def _pick(self, infos: List[dict]) -> Optional[dict]:
         candidates = [info for info in infos
-                      if info.get("usage") == USAGE
-                      and info.get("usage_page") in USAGE_PAGES]
-        if len(candidates) != 1 or not isinstance(candidates[0].get("path"), (bytes, str)) or not candidates[0].get("path"):
+                      if isinstance(info, dict)
+                      and type(info.get("usage")) is int and info["usage"] == USAGE
+                      and type(info.get("usage_page")) is int and info["usage_page"] in USAGE_PAGES]
+        if len(candidates) != 1 or not _valid_path(candidates[0].get("path")):
             self._diag.append("Cloud Flight battery collection missing or ambiguous: nothing sent")
             return None
         info = candidates[0]
@@ -92,30 +103,41 @@ class HyperXCloudFlightProvider(Provider):
         try:
             dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
             dev.open_path(info["path"])
-            if dev.write(REQUEST) != len(REQUEST):
+            written = dev.write(REQUEST)
+            if type(written) is not int or written != len(REQUEST):
                 self._diag.append("Cloud Flight battery write short/failed; no retry")
                 return None
-            deadline = time.monotonic() + READ_TIMEOUT_MS / 1000
+            start = time.monotonic()
+            deadline = start + READ_TIMEOUT_MS / 1000 if math.isfinite(start) else None
             for _ in range(MAX_READS):
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    break
-                reply = dev.read(20, max(1, int(remaining * 1000)))
+                if deadline is not None:
+                    now = time.monotonic()
+                    if not math.isfinite(now):
+                        break
+                    remaining = deadline - now
+                    if remaining <= 0:
+                        break
+                    timeout_ms = clamp_timeout_ms(remaining, READ_TIMEOUT_MS)
+                else:
+                    timeout_ms = READ_TIMEOUT_MS
+                reply = dev.read(20, timeout_ms)
                 if not reply:
                     break
                 parsed = parse_reply(reply)
                 if parsed is not None:
                     return parsed
+                if deadline is None:
+                    break
             self._diag.append("Cloud Flight no valid battery reply within timeout; connection unknown")
             return None
-        except (OSError, ValueError):
+        except (OSError, ValueError, hid_guard.HidWriteBlockedError):
             self._diag.append("Cloud Flight battery I/O failed; connection unknown")
             return None
         finally:
             if dev is not None:
                 try:
                     dev.close()
-                except OSError:
+                except (OSError, ValueError):
                     self._diag.append("Cloud Flight HID handle close failed")
 
     def poll(self) -> List[DeviceStatus]:
@@ -125,25 +147,27 @@ class HyperXCloudFlightProvider(Provider):
         try:
             infos = []
             for vendor_id in (VID, HP_VID):
-                for info in hidlist.enumerate(vendor_id):
-                    if info.get("vendor_id") == vendor_id:
+                for info in hidlist.enumerate(vendor_id) or ():
+                    if isinstance(info, dict) and type(info.get("vendor_id")) is int and info["vendor_id"] == vendor_id:
                         infos.append(info)
         except OSError:
             self._diag.append("Cloud Flight enumeration failed: nothing sent")
             return []
         matching = [info for info in infos
-                    if (info.get("vendor_id"), info.get("product_id")) in PIDS]
+                    if type(info.get("product_id")) is int
+                    and (info["vendor_id"], info["product_id"]) in PIDS]
         if any(not isinstance(info.get("physical_id"), str)
-               or not info["physical_id"]
-               or info["physical_id"].startswith("collection:")
+               or not info["physical_id"].strip()
+               or "\x00" in info["physical_id"]
+               or info["physical_id"].casefold().startswith("collection:")
                for info in matching):
             self._diag.append("Cloud Flight physical parent unresolved: nothing sent")
             return []
         groups = {}
         for info in matching:
-            groups.setdefault(info["physical_id"], []).append(info)
+            groups.setdefault(info["physical_id"].casefold(), []).append(info)
         out = []
-        for physical, mine in groups.items():
+        for physical, mine in sorted(groups.items()):
             info = self._pick(mine)
             if info is None:
                 continue
