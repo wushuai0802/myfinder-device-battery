@@ -9,6 +9,7 @@ ENGINE_DIR = Path(__file__).resolve().parents[1]
 if str(ENGINE_DIR) not in sys.path:
     sys.path.insert(0, str(ENGINE_DIR))
 
+import _hidstub  # noqa: F401
 from providers import hecate_g5max as HECATE
 
 
@@ -124,6 +125,38 @@ class HecateG5MaxReadOnlyTests(unittest.TestCase):
         self.assertEqual(router.opened, [b"col03-d0"])
         self.assertEqual(led_ep.writes, [])
         self.assertEqual(prov.diagnostics(), [])
+
+    def test_guards_non_dict_entries_parent_control_chars_open_errors_and_parse_types(self):
+        self.assertIsNone(HECATE.report_id_for_pid(True))
+        self.assertIsNone(HECATE.parse_reply(bytes([0xD0, 0x35, 0xBB, 0x04, 0x00, 0x01, 50, 0x00]), True, 8))
+        self.assertIsNone(HECATE.parse_reply(bytes([0xD0, 0x35, 0xBB, 0x04, 0x00, 0x01, 50, 0x00]), HECATE.REPORT_WIRELESS, True))
+        with self.assertRaises(ValueError):
+            HECATE.make_request(True, 64)
+
+        for bad_phys in ("COLLECTION:fallback", "pnp:usb\\vid_35bb&pid_a00b\\bad\x00id"):
+            descs = self._descriptors()
+            for item in descs:
+                item["physical_id"] = bad_phys
+            prov = HECATE.HecateG5MaxProvider()
+            with patch.object(HECATE.hidlist, "enumerate", return_value=descs):
+                self.assertEqual(prov.poll(), [])
+            self.assertIn("HECATE G5 Max physical parent unresolved", prov.diagnostics())
+
+        reply = bytes([0xD0, 0x35, 0xBB, 0x0A, 0x00, 0x01, 77, 0x00]) + bytes(56)
+        router = _RouterDevice({b"col03-d0": _Endpoint(reply_batches=[reply]), b"col04-ed": _Endpoint()})
+        prov = HECATE.HecateG5MaxProvider()
+        with patch.object(HECATE.hidlist, "enumerate", return_value=[None, "junk"] + self._descriptors()), \
+             patch.object(HECATE.hid, "device", lambda: router):
+            statuses = prov.poll()
+        self.assertEqual([s.level for s in statuses], [77])
+
+        # open_device ValueError is caught cleanly inside _exchange
+        prov2 = HECATE.HecateG5MaxProvider()
+        with patch.object(HECATE.hidlist, "enumerate", return_value=self._descriptors()), \
+             patch.object(HECATE.hid_guard, "open_device", side_effect=ValueError("blocked_secret")):
+            self.assertEqual(prov2.poll(), [])
+        self.assertIn("HECATE G5 Max HID I/O failed", prov2.diagnostics())
+        self.assertNotIn("blocked_secret", " ".join(prov2.diagnostics()))
 
 
 if __name__ == "__main__":
