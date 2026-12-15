@@ -6115,3 +6115,5 @@ For 342D:E554 (#2728), [NUT108 type check](https://github.com/lie-jiu/nut108-dri
 **#2578　AKG N9 Hybrid，0ECB:20D9。** beta.2 仍为 `No valid battery response`。上游 vigil-watt `docs/hardware/devices/akg.md` 第 2–3 节的实机日志显示首次认领需 13 个非空片段才读到 `len=0`，并在窗口内重试空读和其他报告编号。原实现只等 4 次空闲、查询后读 12 次，任何空读即结束。现改为发送前最多 20 次、查询后最多 60 次（间隔 50 ms），空读或其他编号继续等待，格式错误仍立即停止，长度 0 重置重复片段比较。仍只发一次查询。
 
 **#3105　HECATE G2 MAX 无线版，35BB:A239。** 查询已发出但单次 350 ms 读取未得到有效回复。Octans `engine/family_request.c` L9701–9731 在一次 `D0 35 BB 01 00` 后最多读 6 个 220 ms 输入报告并跳过无法解析的帧，现有 `hecate_g5max` 读取器同样跳过无关帧。现对 A239 采用相同的 6 次读取，只接受 `D0 35 BB .. 00` 状态帧，第一帧状态决定结果；离线状态不产生读数，不重发。
+
+**#3132/#3004　戴灵 G4，3654:4255。** beta.2 已发出 `00 55 65 01` 但单次 350 ms 读取未得到有效帧。MouseDock @ 16ae4a9e `src/MouseDock/Services/Detection/HeadsetExpansion.Dailing.cs` 以 2000 ms 预算调用 `ExpansionTransport.cs` 的 `Exchange`/`Wait`（L94–113、L128–134）：发送一次后按 50 ms 读取、最多 128 个报告，跳过空读、与请求相同的回显和不匹配 `55 65` 的帧。现对 G4 采用同样窗口，第一帧 `55 65` 决定结果，状态非 2/3/4 不产生读数，不重发。

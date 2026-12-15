@@ -613,9 +613,27 @@ def _query(dev, protocol, requests):
         return None
     if protocol == "g2_max":
         return _g2_max_status(dev, len(query))
+    if protocol == "g4":
+        return _g4_status(dev, query)
     # A stale notification, busy reply or an offline flag must not lead to
     # a retry or a second command. Defer to the next scheduled poll.
     return parse(protocol, _as_bytes(dev.read(len(query), 350)))
+
+
+def _g4_status(dev, query):
+    # MouseDock ExpansionWire.Exchange/Wait (HeadsetExpansion.Dailing.cs, budget 2000 ms): after the
+    # single 00 55 65 01 query, keep reading 50 ms reports and skip empty, echoed or non-55 65 frames
+    # until the first power frame; that frame alone decides (#3132/#3004).
+    deadline = time.monotonic() + 2.0
+    for _ in range(128):
+        if time.monotonic() >= deadline:
+            break
+        raw = _as_bytes(dev.read(len(query), 50))
+        body = raw[1:] if raw[:1] == b"\0" else raw
+        if not raw or raw == query or body[:2] != b"\x55\x65":
+            continue
+        return parse("g4", raw)
+    return None
 
 
 def _g2_max_status(dev, size):

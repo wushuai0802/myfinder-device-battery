@@ -294,6 +294,19 @@ class DriverQueryTests(unittest.TestCase):
         self.assertEqual(q.parse("g2_max", frame("D0 35 BB 03 00 01 28")), (40, None))
         self.assertEqual(q.parse("g2_max", frame("D0 35 BB 04 00 01 64 02")), (100, False))
 
+    def test_g4_waits_for_power_frame_like_mousedock(self):
+        # #3132: MouseDock waits up to 2 s after the single query and skips non-55 65 frames.
+        info = layout(sample((0x3654, 0x4255)))
+        good = SAMPLES["g4"][1][0]
+        noise = [b"", frame("00 AA 01", 65), SAMPLES["g4"][0][0]]
+        dev, statuses = poll(info, noise + [good])
+        self.assertEqual(dev.outputs, SAMPLES["g4"][0])
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual(statuses[0].level, 74)
+        # A 55 65 frame with an invalid state ends the round; nothing is resent.
+        dev, statuses = poll(info, [frame("00 55 65 4A 09", 65), good])
+        self.assertEqual((dev.outputs, statuses), (SAMPLES["g4"][0], []))
+
     def test_g2_max_skips_unrelated_frames_like_octans(self):
         # #3105: Octans reads up to six reports after the one D0 query and skips non-status frames.
         info = sample((0x35BB, 0xA239))
