@@ -61,14 +61,37 @@ answers.
 """
 from __future__ import annotations
 
+import math
 import time
 from typing import List, Optional, Tuple
 
 import hid
 
+from battery_hid import clamp_timeout_ms
 import hid_guard
+from hid_guard import HidWriteBlockedError
 from . import hidlist
 from .base import DeviceStatus, Provider, hexdump, log
+
+
+def _is_int(value: object) -> bool:
+    return type(value) is int
+
+
+def _valid_path(path: object) -> bool:
+    if isinstance(path, bytes):
+        return bool(path) and b"\x00" not in path
+    if isinstance(path, str):
+        return bool(path) and "\x00" not in path
+    return False
+
+
+def _fmt_u16(value: object) -> str:
+    return f"{value:04x}" if type(value) is int and 0 <= value <= 0xFFFF else "----"
+
+
+def _int_or(value: object, default: int) -> int:
+    return value if type(value) is int else default
 
 CORSAIR_VID = 0x1B1C
 
@@ -258,28 +281,30 @@ class CorsairProvider(Provider):
     def _pick(self, infos: List[dict]) -> Optional[dict]:
         # Prefer FF42:0001 on interface 4 (e.g. HS80 MAX 1B1C:0A97 exposes both
         # col01 FF42:0001 i:01/o:02=64 and input-only col02 FF42:0002 i:03=64, #2315).
-        on_iface = [d for d in infos if d.get("interface_number") == CONTROL_INTERFACE]
+        valid = [d for d in infos if isinstance(d, dict) and _valid_path(d.get("path"))]
+        on_iface = [d for d in valid if _is_int(d.get("interface_number")) and d.get("interface_number") == CONTROL_INTERFACE]
         if on_iface:
             for d in on_iface:
-                if (d.get("usage_page"), d.get("usage")) == (BRAGI_VENDOR_PAGE, BRAGI_USAGE):
+                page, usage = d.get("usage_page"), d.get("usage")
+                if _is_int(page) and _is_int(usage) and (page, usage) == (BRAGI_VENDOR_PAGE, BRAGI_USAGE):
                     return d
             for d in on_iface:
-                if (d.get("usage_page") or 0) >= 0xFF00 and int(d.get("output_report_length") or 0) > 0:
+                if _int_or(d.get("usage_page"), 0) >= 0xFF00 and _int_or(d.get("output_report_length"), 0) > 0:
                     return d
             for d in on_iface:
-                if (d.get("usage_page") or 0) >= 0xFF00:
+                if _int_or(d.get("usage_page"), 0) >= 0xFF00:
                     return d
             for d in on_iface:
-                if not d.get("usage_page") and int(d.get("output_report_length") or 0) > 0:
+                if _int_or(d.get("usage_page"), 0) == 0 and _int_or(d.get("output_report_length"), 0) > 0:
                     return d
             for d in on_iface:
-                if not d.get("usage_page"):
+                if _int_or(d.get("usage_page"), 0) == 0:
                     return d
             self._diag.append(f"  interface {CONTROL_INTERFACE} has no vendor collection; refusing write")
             return None
         self._diag.append(f"  no interface {CONTROL_INTERFACE} collection; "
-                          f"falling back to the first of {len(infos)}")
-        return infos[0] if infos else None
+                          f"falling back to the first of {len(valid)}")
+        return valid[0] if valid else None
 
     def _pick_bragi(self, infos: List[dict]) -> List[dict]:
         """The dongle's vendor collections, the one that answers first.
@@ -289,21 +314,33 @@ class CorsairProvider(Provider):
         is not asked. When 0xFF42 is missing, the remaining collections are tried,
         which then costs one read window.
         """
-        vend = [d for d in infos if d.get("usage_page") == BRAGI_VENDOR_PAGE]
+        valid = [d for d in infos if isinstance(d, dict) and _valid_path(d.get("path"))]
+        vend = [d for d in valid if _is_int(d.get("usage_page")) and d.get("usage_page") == BRAGI_VENDOR_PAGE]
         if not vend:
             self._diag.append(f"  no {BRAGI_VENDOR_PAGE:04x} collection; trying all "
-                              f"{len(infos)}")
-            vend = list(infos)
-        return sorted(vend, key=lambda d: (0 if d.get("usage") == BRAGI_USAGE else 1,
-                                           d.get("interface_number") or 99))
+                              f"{len(valid)}")
+            vend = list(valid)
+        return sorted(
+            vend,
+            key=lambda d: (
+                0 if _is_int(d.get("usage")) and d.get("usage") == BRAGI_USAGE else 1,
+                (d["interface_number"] if _is_int(d.get("interface_number")) else 0) or 99,
+            ),
+        )
 
     def _ask_bragi(self, dev, window: float, parse=parse_bragi) -> Optional[int]:
         """One ask's answer within a time window; the parsed value, or None."""
-        deadline = time.monotonic() + window
+        if not math.isfinite(window) or window <= 0:
+            return None
+        start = time.monotonic()
+        if not math.isfinite(start):
+            return None
+        deadline = start + window
         for _ in range(BRAGI_READ_ATTEMPTS):
-            if time.monotonic() >= deadline:
+            remaining = deadline - time.monotonic()
+            if not math.isfinite(remaining) or remaining <= 0:
                 return None
-            r = dev.read(BRAGI_MSG_SIZE + 1, READ_TIMEOUT_MS)
+            r = dev.read(BRAGI_MSG_SIZE + 1, clamp_timeout_ms(remaining, READ_TIMEOUT_MS))
             if not r:
                 continue
             self._diag.append(f"  reply: {hexdump(r)}")
@@ -330,10 +367,13 @@ class CorsairProvider(Provider):
         for buf in forms:
             try:
                 wrote = dev.write(buf)
+            except HidWriteBlockedError as e:
+                self._diag.append(f"  write blocked: {e}")
+                return False
             except (OSError, IOError, ValueError) as e:
                 self._diag.append(f"  write: {e}")
                 wrote = None
-            if isinstance(wrote, int) and wrote > 0:
+            if type(wrote) is int and wrote >= len(buf):
                 if not framed:
                     self._diag.append("  (the framed write was refused; "
                                       "the bare form took it)")
@@ -344,18 +384,24 @@ class CorsairProvider(Provider):
 
     def _read_window(self, dev, window: float, label: str) -> None:
         """Read and log whatever arrives in a short window (session replies)."""
-        deadline = time.monotonic() + window
+        if not math.isfinite(window) or window <= 0:
+            return
+        start = time.monotonic()
+        if not math.isfinite(start):
+            return
+        deadline = start + window
         for _ in range(BRAGI_READ_ATTEMPTS):
-            if time.monotonic() >= deadline:
+            remaining = deadline - time.monotonic()
+            if not math.isfinite(remaining) or remaining <= 0:
                 return
             try:
-                r = dev.read(BRAGI_MSG_SIZE + 1, READ_TIMEOUT_MS)
-            except (OSError, IOError, ValueError):
+                r = dev.read(BRAGI_MSG_SIZE + 1, clamp_timeout_ms(remaining, READ_TIMEOUT_MS))
+            except (OSError, IOError, ValueError, HidWriteBlockedError):
                 return
             if r:
                 self._diag.append(f"  {label}: {hexdump(r)}")
 
-    def _bragi_session(self, dev, deadline: float, pid: int) -> None:
+    def _bragi_session(self, dev, deadline: float, pid: int) -> bool:
         """The session the SE receiver was measured with (#204): firmware query,
         receiver heartbeat (route 0x08), headset heartbeat (route 0x09)."""
         for prop, route, label in ((BRAGI_PROP_FIRMWARE, BRAGI_ROUTE_DONGLE,
@@ -364,12 +410,14 @@ class CorsairProvider(Provider):
                                     "receiver heartbeat"),
                                    (BRAGI_PROP_HEARTBEAT, BRAGI_ROUTE_MOUSE,
                                     "headset heartbeat")):
-            if time.monotonic() >= deadline:
-                return
+            now = time.monotonic()
+            if not math.isfinite(now) or now >= deadline:
+                return False
             if not self._write_bragi(dev, prop, route, pid):
                 self._diag.append(f"  {label}: not sent")
-                return
+                return False
             self._read_window(dev, min(0.8, max(0.0, deadline - time.monotonic())), label)
+        return True
 
     @staticmethod
     def _routes(pid: int) -> Tuple[int, ...]:
@@ -384,12 +432,14 @@ class CorsairProvider(Provider):
                       route: int = BRAGI_ROUTE_MOUSE) -> Optional[bool]:
         """The charge state on the receivers that report one (property 0x10),
         or None."""
-        if pid not in BRAGI_BARE_PIDS or time.monotonic() >= deadline:
+        if pid not in BRAGI_BARE_PIDS:
+            return None
+        remaining = deadline - time.monotonic()
+        if not math.isfinite(remaining) or remaining <= 0:
             return None
         if not self._write_bragi(dev, BRAGI_PROP_CHARGE, route=route, pid=pid):
             return None
-        value = self._ask_bragi(dev, min(BRAGI_CONFIRM_WINDOW_S,
-                                         deadline - time.monotonic()),
+        value = self._ask_bragi(dev, min(BRAGI_CONFIRM_WINDOW_S, remaining),
                                 parse=parse_bragi_charge)
         if value is None:
             self._diag.append("  no charge-state answer")
@@ -413,20 +463,21 @@ class CorsairProvider(Provider):
         receivers run the measured session first and answer the charge property
         after the level (#204).
         """
-        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
+        dev = None
         try:
+            dev = hid_guard.open_device(self.name, allowed_paths=(path,))
             dev.open_path(path)
-        except (OSError, IOError) as e:
-            self._diag.append(f"  open: {e}")
-            return None
-        try:
             self._drain(dev)
             if pid in BRAGI_SESSION_PIDS:
-                self._bragi_session(dev, deadline, pid)
+                self._bragi_session(dev, deadline, pid)   # best effort, as on main
             routes = self._routes(pid)
             first = None
             route = routes[0]
             for i, route in enumerate(routes):
+                if i > 0:
+                    now = time.monotonic()
+                    if not math.isfinite(now) or now >= deadline:
+                        break
                 if not self._write_bragi(dev, route=route, pid=pid):
                     return None
                 first = self._ask_bragi(dev, min(BRAGI_WINDOW_S,
@@ -439,10 +490,14 @@ class CorsairProvider(Provider):
             if first is None:
                 self._diag.append("  no battery answer")
                 return None
+            confirm_remaining = deadline - time.monotonic()
+            if not math.isfinite(confirm_remaining) or confirm_remaining <= 0:
+                self._diag.append("  (budget spent before confirming ask; taking the "
+                                  "single reading)")
+                return first, None
             if not self._write_bragi(dev, route=route, pid=pid):
                 return None
-            second = self._ask_bragi(dev, min(BRAGI_CONFIRM_WINDOW_S,
-                                              deadline - time.monotonic()))
+            second = self._ask_bragi(dev, min(BRAGI_CONFIRM_WINDOW_S, confirm_remaining))
             if second is None:
                 self._diag.append("  (the confirming ask stayed silent; taking the "
                                   "single reading)")
@@ -451,14 +506,15 @@ class CorsairProvider(Provider):
                                   f"refused")
                 return None
             return first, self._bragi_charge(dev, deadline, pid, route)
-        except (OSError, IOError, ValueError) as e:
+        except (OSError, IOError, ValueError, HidWriteBlockedError) as e:
             self._diag.append(f"  query error: {e}")
             return None
         finally:
-            try:
-                dev.close()
-            except (OSError, ValueError):
-                pass
+            if dev is not None:
+                try:
+                    dev.close()
+                except (OSError, ValueError) as e:
+                    self._diag.append(f"  close error: {e}")
 
     def _write(self, dev, endpoint: int, sub: int, command: int, *, bare: bool = False) -> Optional[bool]:
         """Write one request; returns True if bare 64B Report-ID-02 form was used, False if 65B framed, None on failure."""
@@ -468,10 +524,13 @@ class CorsairProvider(Provider):
         for buf, is_bare in forms:
             try:
                 wrote = dev.write(buf)
+            except HidWriteBlockedError as e:
+                self._diag.append(f"  cmd {command:02x}: write blocked: {e}")
+                return None
             except (OSError, ValueError) as e:
                 last_error = e
                 continue
-            if wrote is None or (isinstance(wrote, int) and wrote > 0):
+            if type(wrote) is int and wrote >= len(buf):
                 if is_bare and not bare:
                     self._diag.append("  (65B framed write refused; fell back to bare 64B Report 02)")
                 return is_bare
@@ -488,13 +547,10 @@ class CorsairProvider(Provider):
                 return
 
     def _query(self, path: bytes) -> Optional[List[int]]:
-        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
+        dev = None
         try:
+            dev = hid_guard.open_device(self.name, allowed_paths=(path,))
             dev.open_path(path)
-        except (OSError, IOError) as e:
-            self._diag.append(f"  open: {e}")
-            return None
-        try:
             # The handshake that wakes a sleeping headset without an audible pop.
             bare = self._write(dev, RECEIVER_ENDPOINT, FW_SUB, CMD_FIRMWARE)
             if bare is None:
@@ -522,22 +578,27 @@ class CorsairProvider(Provider):
                     return list(r)
             self._diag.append("  no usable level in the replies")
             return None
-        except (OSError, IOError, ValueError) as e:
+        except (OSError, IOError, ValueError, HidWriteBlockedError) as e:
             self._diag.append(f"  query error: {e}")
             return None
         finally:
-            try:
-                dev.close()
-            except (OSError, ValueError):
-                pass
+            if dev is not None:
+                try:
+                    dev.close()
+                except (OSError, ValueError) as e:
+                    self._diag.append(f"  close error: {e}")
 
     def poll(self) -> List[DeviceStatus]:
         self._diag = []
         try:
-            infos = hidlist.enumerate(CORSAIR_VID)
+            raw_infos = hidlist.enumerate(CORSAIR_VID)
         except Exception as e:  # pragma: no cover
             log.warning("hid.enumerate(corsair): %s", e)
             return []
+        infos = [
+            d for d in (raw_infos or ())
+            if isinstance(d, dict) and _is_int(d.get("product_id")) and _valid_path(d.get("path"))
+        ]
         out = []
         seen = set()
         for pid in PIDS:
@@ -551,7 +612,7 @@ class CorsairProvider(Provider):
             name = PIDS[pid]
             self._diag.append(f"[Corsair] pid={pid:04x} '{name}' "
                               f"iface={d.get('interface_number')} "
-                              f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}")
+                              f"{_fmt_u16(d.get('usage_page'))}:{_fmt_u16(d.get('usage'))}")
             reply = self._query(d["path"])
             level = parse_level(reply)
             if level is None:
@@ -564,14 +625,18 @@ class CorsairProvider(Provider):
             if not mine:
                 continue
             self._diag.append(f"[Corsair bragi] pid={pid:04x} '{name}'")
-            deadline = time.monotonic() + BRAGI_POLL_BUDGET_S
+            start = time.monotonic()
+            if not math.isfinite(start):
+                continue
+            deadline = start + BRAGI_POLL_BUDGET_S
             for d in self._pick_bragi(mine):
-                if time.monotonic() >= deadline:
+                now = time.monotonic()
+                if not math.isfinite(now) or now >= deadline:
                     self._diag.append("  (the read budget is spent; the remaining "
                                       "collections are skipped)")
                     break
                 self._diag.append(f"  iface={d.get('interface_number')} "
-                                  f"usage={d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}")
+                                  f"usage={_fmt_u16(d.get('usage_page'))}:{_fmt_u16(d.get('usage'))}")
                 seen.add(d["path"])
                 got = self._query_bragi(d["path"], deadline, pid)
                 if got is None:
