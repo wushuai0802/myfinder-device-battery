@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import sys
 import types
+import pathlib
 import unittest
 from unittest.mock import patch
 
 from test_families import FakeDevice, collection, poll
 from test_evening_1205_hecate_g3max_atk_x1 import _FakeHidDev
 import hid_guard as HG
+
+ENGINE = pathlib.Path(__file__).resolve().parents[1]
 from providers import atk_holtek as HOLTEK
 from providers import pulsar as PULSAR
 
@@ -167,6 +170,88 @@ class NuphyIoEvo75sTests(unittest.TestCase):
         self.assertIsNotNone(nuphy_io.NuPhyIoProvider()._pick([self._info()]))
         for name in ("EVO75s", "EVO75s 2.4G ", "Other 2.4G", None):
             self.assertIsNone(nuphy_io.NuPhyIoProvider()._pick([self._info(product_string=name)]))
+
+
+
+class Raigor0064ControlTransferTests(unittest.TestCase):
+    STATUS = bytes([0xB5, 0x01, 0, 0, 0, 0, 0, 0])
+
+    def _row(self, pid):
+        from test_families import collection
+        return collection(
+            vendor_id=0x1EA7, product_id=pid, product_string="2.4G Mouse",
+            usage_page=0xFFB5, usage=1, path=b"1ea7-ffb5",
+            physical_id=r"pnp:usb\vid_1ea7&pid_%04x\rx1" % pid,
+            input_report_length=8, output_report_length=8,
+            input_report_sizes={"181": 8}, output_report_sizes={"181": 8},
+        )
+
+    def _device(self, after_control):
+        from test_families import FakeDevice
+
+        class ControlDevice(FakeDevice):
+            def __init__(self):
+                super().__init__()
+                self.controls = []
+
+            def set_output_report(self, data):
+                self.controls.append(bytes(data))
+                self.replies.extend(after_control)
+                return len(data)
+
+        return ControlDevice()
+
+    def test_1ea7_0064_resends_status_as_control_transfer_only_when_silent(self):
+        # #2974 (1.4.4-beta.2): "raigor_1ea7: reads exhausted" on 1EA7:0064; mouse-battery-tray
+        # c94144b reads this mouse only via HidD_SetOutputReport.
+        from test_families import poll
+        dev = self._device([bytes([0xB5, 0x01, 0x01, 0x80 | 72, 0, 0, 0, 0])])
+        statuses, _ = poll([self._row(0x0064)], dev)
+        self.assertEqual([s.level for s in statuses], [72])
+        self.assertEqual((dev.writes, dev.controls), ([self.STATUS], [self.STATUS]))
+
+        answered = self._device([])
+        answered.replies.append(bytes([0xB5, 0x01, 0x01, 50, 0, 0, 0, 0]))
+        statuses, _ = poll([self._row(0x0064)], answered)
+        self.assertEqual([s.level for s in statuses], [50])
+        self.assertEqual(answered.controls, [])
+
+    def test_other_raigor_pids_never_use_the_control_transfer(self):
+        from test_families import poll
+        for pid in (0x0066,):
+            dev = self._device([bytes([0xB5, 0x01, 0x01, 72, 0, 0, 0, 0])])
+            statuses, _ = poll([self._row(pid)], dev)
+            self.assertEqual(statuses, [])
+            self.assertEqual((dev.writes, dev.controls), ([self.STATUS], []))
+
+    def test_spec_rejects_unlisted_or_non_output_control_fallback(self):
+        import copy, json
+        from families import spec
+        base = json.loads((ENGINE / "families" / "builtin" / "raigor_1ea7.json").read_text(encoding="utf-8"))
+        bad = copy.deepcopy(base)
+        bad["reads"][0]["controlFallback"] = ["1EA7:9999"]
+        with self.assertRaises(spec.SpecError):
+            spec.parse_family(bad)
+        bad = copy.deepcopy(base)
+        bad["reads"][0]["controlFallback"] = True
+        with self.assertRaises(spec.SpecError):
+            spec.parse_family(bad)
+
+    def test_guard_validates_control_transfer_like_write(self):
+        import hid_guard as HG
+        from test_families import FakeDevice
+
+        class Raw(FakeDevice):
+            def set_output_report(self, data):
+                return len(data)
+
+        dev = HG.GuardedHidDevice(Raw(), HG.policy_for("hecate_g5max", allowed_paths=HG.UNRESTRICTED_PATHS))
+        with self.assertRaises(HG.HidWriteBlockedError):
+            dev.set_output_report([0xD0, 0x35, 0xBB, 0x01, 0x00])  # not opened yet
+        dev.open_path(b"x")
+        self.assertEqual(dev.set_output_report([0xD0, 0x35, 0xBB, 0x01, 0x00]), 5)
+        with self.assertRaises(HG.HidWriteBlockedError):
+            dev.set_output_report([0xD0, 0x35, 0xBB, 0x02, 0x00])
 
 
 if __name__ == "__main__":

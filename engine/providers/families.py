@@ -192,6 +192,8 @@ class FamiliesProvider(Provider):
                     min_gap = _PRELUDE_FORCE_MIN_SECONDS if force else _PRELUDE_COOLDOWN_SECONDS
                     allow_prelude = last_prelude is None or (now - last_prelude) >= min_gap
                     kwargs["allow_prelude"] = allow_prelude
+                if read_obj.control_fallback:
+                    kwargs["identity"] = (info.get("vendor_id"), info.get("product_id"))
                 outcome = runner.run(dev, family, read_obj, **kwargs)
                 if read_obj.prelude:
                     if outcome.kind == "reading":

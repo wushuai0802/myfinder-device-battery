@@ -941,7 +941,7 @@ class _WriteBudgetCounter:
 class GuardedHidDevice:
     """Explicit-whitelist proxy around a hidapi device enforcing WritePolicy."""
 
-    __slots__ = ("_inner", "_policy", "_budget", "blocked_events")
+    __slots__ = ("_inner", "_policy", "_budget", "blocked_events", "_opened_path")
 
     def __init__(
         self,
@@ -954,6 +954,7 @@ class GuardedHidDevice:
         self._policy = policy
         self._budget = budget_counter if budget_counter is not None else _WriteBudgetCounter()
         self.blocked_events: Deque[str] = deque(maxlen=64)
+        self._opened_path = None
 
     def _block(self, reason: str) -> None:
         tag = f"[{self._policy.provider or 'unknown'}] {reason}"
@@ -970,7 +971,9 @@ class GuardedHidDevice:
             norm = _normalize_path(exact_path)
             if not norm or norm not in self._policy.allowed_paths:
                 self._block("open_path outside scoped physical receiver inventory")
-        return self._inner.open_path(exact_path)
+        result = self._inner.open_path(exact_path)
+        self._opened_path = exact_path
+        return result
 
     def bind_driver_queries(self, info, *, peers=()):
         """Bind one ordered battery transaction, including any identity nonces."""
@@ -1034,6 +1037,35 @@ class GuardedHidDevice:
         self._consume_write_budget()
         # Forward immutable snapshot to prevent mutable-buffer / iterator TOCTOU.
         return self._inner.write(frame)
+
+    def _checked_output(self, data) -> bytes:
+        if self._policy.read_only:
+            self._block("write() forbidden on read-only/unregistered provider")
+        if not self._policy.allow_write:
+            self._block("write() forbidden by provider Output capability")
+        frame = _to_bytes(data)
+        for prefix in self._policy.blocked_writes:
+            if frame.startswith(prefix):
+                self._block(f"write prefix {prefix.hex()} forbidden")
+        if self._policy.write_validator is not None:
+            reason = self._policy.write_validator(frame)
+            if reason:
+                self._block(reason)
+        return frame
+
+    def set_output_report(self, data):
+        """Same Output frame as write(), sent as a control transfer (HidD_SetOutputReport)
+        on the already opened, scoped path. Identical validation and write budget."""
+        frame = self._checked_output(data)
+        path = self._opened_path
+        if path is None:
+            self._block("set_output_report() before open_path()")
+        self._consume_write_budget()
+        inner = getattr(self._inner, "set_output_report", None)
+        if callable(inner):
+            return inner(frame)
+        import hid_control
+        return len(frame) if hid_control.set_output_report(path, frame) else -1
 
     def send_feature_report(self, data):
         if self._policy.read_only:

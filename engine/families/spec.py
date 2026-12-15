@@ -178,6 +178,8 @@ class Read:
     sequence_at: Optional[int] = None
     prelude: Tuple[bytes, ...] = ()   # write-only warm-up, sent once when the reply says asleep
     prelude_delay_ms: int = 0         # settle time between the warm-up and the second question
+    # output only: the listed VID:PIDs resend this request once as HidD_SetOutputReport when silent
+    control_fallback: Tuple[Tuple[int, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -376,7 +378,8 @@ def _gate(obj, where, transport, reports):
 
 def _read(obj, where, reports):
     _fields(obj, ("name", "transport", "reply"),
-            ("request", "timeoutMs", "maxReads", "gate", "waitMs", "sequenceAt", "prelude", "preludeDelayMs"), where)
+            ("request", "timeoutMs", "maxReads", "gate", "waitMs", "sequenceAt", "prelude", "preludeDelayMs",
+             "controlFallback"), where)
     transport = obj["transport"]
     _check(transport in TRANSPORTS, f"{where}.transport: one of {TRANSPORTS}")
     request = _hex_bytes(obj["request"], where + ".request") if "request" in obj else b""
@@ -427,6 +430,18 @@ def _read(obj, where, reports):
         prelude_delay_ms = _int(obj.get("preludeDelayMs", 0), 0, 5000, where + ".preludeDelayMs")
     else:
         _check("preludeDelayMs" not in obj, f"{where}.preludeDelayMs: prelude required")
+    control_fallback = ()
+    if "controlFallback" in obj:
+        raw = obj["controlFallback"]
+        _check(isinstance(raw, list) and 1 <= len(raw) <= 8, f"{where}.controlFallback: 1..8 VID:PID expected")
+        _check(transport == "output" and gate is None and not prelude,
+               f"{where}.controlFallback: only for plain output reads")
+        ids = []
+        for i, item in enumerate(raw):
+            w = f"{where}.controlFallback[{i}]"
+            _check(isinstance(item, str) and len(item) == 9 and item[4] == ":", f"{w}: VVVV:PPPP expected")
+            ids.append((_word(item[:4], w), _word(item[5:], w)))
+        control_fallback = tuple(ids)
     return Read(
         name=_text(obj["name"], where + ".name", 64),
         transport=transport, request=request,
@@ -434,7 +449,7 @@ def _read(obj, where, reports):
         max_reads=_int(obj.get("maxReads", 32), 1, MAX_READS, where + ".maxReads"),
         reply=_reply(obj["reply"], where + ".reply"), gate=gate,
         wait_ms=wait_ms, sequence_at=sequence_at,
-        prelude=prelude, prelude_delay_ms=prelude_delay_ms)
+        prelude=prelude, prelude_delay_ms=prelude_delay_ms, control_fallback=control_fallback)
 
 
 MAX_DPI_STAGES = 8
@@ -565,6 +580,9 @@ def parse_family(document):
     _check(isinstance(reads, list) and 1 <= len(reads) <= 4, "family.reads: 1..4 expected")
     parsed_reads = tuple(_read(r, f"family.reads[{i}]", parsed_reports) for i, r in enumerate(reads))
     _check(len({r.name for r in parsed_reads}) == len(parsed_reads), "family.reads: duplicate name")
+    listed = {(d.vendor_id, d.product_id) for d in devices}
+    _check(all(ident in listed for r in parsed_reads for ident in r.control_fallback),
+           "family.reads: controlFallback must name listed devices")
 
     _check("dpi" not in document or kind == "mouse", "family.dpi: only mouse families")
     raw_stand = document.get("standAsideFor", [])

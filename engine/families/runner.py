@@ -13,10 +13,10 @@ from __future__ import annotations
 import math
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import reduce
 from operator import xor
-from typing import Optional
+from typing import Optional, Tuple
 
 from .spec import MAX_REPORT, DpiSpec, DpiValue, Family, Gate, Read, Reply
 
@@ -342,6 +342,29 @@ def _wake_and_retry(dev, family: Family, read: Read, outcome: Outcome, ask, slee
     return outcome
 
 
+def _control_retry(dev, family: Family, read: Read, first: Outcome, take, clock, output_length):
+    """The same validated request once more as a control transfer, only after a silent plain write.
+
+    Receivers such as 1EA7:0064 ignore interrupt-OUT writes (mouse-battery-tray c94144b
+    README.md:54); battery-hub 679d47d hs6209.js tries this only when the plain write got nothing.
+    """
+    sender = getattr(dev, "set_output_report", None)
+    if not callable(sender) or family.output_report is None:
+        return first
+    target_len = (
+        output_length
+        if type(output_length) is int and family.output_report.length < output_length <= MAX_REPORT
+        else family.output_report.length
+    )
+    padded = _padded(read.request, target_len)
+    if sender(list(padded)) != len(padded):
+        return Outcome("silent", note="no reply; control transfer not accepted")
+    again = _read_inputs(dev, family, read, clock, padded, take)
+    if again is not None:
+        return replace(again, note=(again.note + "; " if again.note else "") + "via control transfer")
+    return Outcome("silent", note="no reply to write or control transfer")
+
+
 def run(
     dev,
     family: Family,
@@ -350,6 +373,7 @@ def run(
     sleep=None,
     allow_prelude: bool = True,
     output_length: Optional[int] = None,
+    identity: Optional[Tuple[int, int]] = None,
 ) -> Outcome:
     try:
         def take(frame):
@@ -378,6 +402,8 @@ def run(
         if not sent:
             return Outcome("anomaly", note="short write")
         first = outcome or Outcome("silent", note="no reply within deadline")
+        if first.kind == "silent" and identity is not None and identity in getattr(read, "control_fallback", ()):
+            return _control_retry(dev, family, read, first, take, clock, output_length)
         if not allow_prelude:
             return first
         return _wake_and_retry(dev, family, read, first, ask, sleep)
