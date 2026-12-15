@@ -194,6 +194,50 @@ class HyperXFlightSTests(unittest.TestCase):
         devices = {(d["vendorId"], d["productId"]): d for d in known_ids.build_index()["devices"]}
         self.assertEqual(devices[(0x0951, 0x16EA)]["provider"], "hyperx_flight_s")
 
+    def test_guards_request_upper_bound_poweroff_bool_cloud2_0b_and_open_errors(self):
+        with self.assertRaises(ValueError):
+            FS.make_request(FS.MAX_REPORT_BYTES + 1)
+        self.assertFalse(FS.is_power_off_event([0x0B, 0, 0, True, 3]))
+        self.assertIsNone(FS.parse_reply(_battery_reply(60, 3850), {"11": 62}, pid=True))
+
+        # Uppercase COLLECTION: and control chars in physical_id must fail closed
+        for bad_phys in ("COLLECTION:1", "pnp:usb\\vid_0951&pid_16ea\\bad\x00id"):
+            bus = _FakeBus()
+            with patch.object(FS.hidlist, "enumerate", return_value=[_flight_s_info(physical_id=bad_phys)]), \
+                 patch.object(FS.hid, "device", bus):
+                self.assertEqual(FS.HyperXFlightSProvider().poll(), [])
+            self.assertEqual(bus.opened, [])
+
+        # Cloud II Kingston (0x1718) only accepts 0x0B input reports, so 0x06-only descriptor must not open
+        cloud2_only_06 = _flight_s_info(
+            product_id=FS.CLOUD2_KINGSTON_PID,
+            input_report_sizes={"6": 62},
+        )
+        bus = _FakeBus()
+        with patch.object(FS.hidlist, "enumerate", return_value=[cloud2_only_06]), \
+             patch.object(FS.hid, "device", bus):
+            self.assertEqual(FS.HyperXFlightSProvider().poll(), [])
+        self.assertEqual(bus.opened, [])
+
+        # Non-dict inventory entries and open_device ValueError do not abort remaining devices
+        info1 = _flight_s_info(physical_id="pnp:usb\\vid_0951&pid_16ea\\a", path="p1")
+        info2 = _flight_s_info(physical_id="pnp:usb\\vid_0951&pid_16ea\\b", path="p2")
+        bus2 = _FakeBus(replies=[_battery_reply(74, 3900)])
+        calls = {"n": 0}
+        orig_open = FS.hid_guard.open_device
+
+        def flaky_open(name, allowed_paths=()):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise ValueError("blocked_first_device")
+            return orig_open(name, allowed_paths=allowed_paths)
+
+        with patch.object(FS.hidlist, "enumerate", return_value=[None, "junk", info1, info2]), \
+             patch.object(FS.hid, "device", bus2), \
+             patch.object(FS.hid_guard, "open_device", side_effect=flaky_open):
+            statuses = FS.HyperXFlightSProvider().poll()
+        self.assertEqual([s.level for s in statuses], [74])
+
 
 if __name__ == "__main__":
     unittest.main()
