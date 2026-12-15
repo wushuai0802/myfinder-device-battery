@@ -9,26 +9,68 @@ namespace AtkBatteryTray {
     public static class NativeDisplay {
         [StructLayout(LayoutKind.Sequential)] struct NativePoint {public int X,Y;public NativePoint(Point point){X=point.X;Y=point.Y;}}
         [StructLayout(LayoutKind.Sequential)] struct NativeRect {public int Left,Top,Right,Bottom;}
-        [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr context);
-        [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
-        [DllImport("shcore.dll")] static extern int SetProcessDpiAwareness(int awareness);
-        [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(NativePoint point,uint flags);
-        [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr hwnd,uint flags);
-        [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
-        [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr monitor,int kind,out uint x,out uint y);
-        [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
-        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
-        [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
-        [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr window,out NativeRect rect);
-        [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
-        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
-        [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr hWnd);
-        [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool SetProcessDpiAwarenessContext(IntPtr context);
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool SetProcessDPIAware();
+        [DllImport("shcore.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern int SetProcessDpiAwareness(int awareness);
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern IntPtr MonitorFromPoint(NativePoint point,uint flags);
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern IntPtr MonitorFromWindow(IntPtr hwnd,uint flags);
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern uint GetDpiForWindow(IntPtr hwnd);
+        [DllImport("shcore.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern int GetDpiForMonitor(IntPtr monitor,int kind,out uint x,out uint y);
+        [DllImport("shell32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern int SHQueryUserNotificationState(out int state);
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern IntPtr GetShellWindow();
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool GetWindowRect(IntPtr window,out NativeRect rect);
+        [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool IsZoomed(IntPtr hWnd);
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern int GetWindowLong(IntPtr hWnd, int nIndex);
         const int GwlStyle = -16;
         const int WsCaption = 0x00C00000;
-        [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
-        [DllImport("user32.dll")] static extern short GetKeyState(int key);
-        [DllImport("user32.dll")] static extern IntPtr LoadCursor(IntPtr hInstance,IntPtr lpCursorName);
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern short GetAsyncKeyState(int key);
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern short GetKeyState(int key);
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern IntPtr LoadCursor(IntPtr hInstance,IntPtr lpCursorName);
+        static readonly uint CurrentProcessId = ResolveCurrentProcessId();
+        static uint ResolveCurrentProcessId() {
+            using (var proc = System.Diagnostics.Process.GetCurrentProcess()) {
+                return unchecked((uint)proc.Id);
+            }
+        }
         static readonly object handCursorGate=new object();
         static IntPtr cachedHandHandle;
         static Cursor cachedHandCursor;
@@ -36,7 +78,7 @@ namespace AtkBatteryTray {
             get {
                 IntPtr handle=IntPtr.Zero;
                 try{handle=LoadCursor(IntPtr.Zero,(IntPtr)32649);}
-                catch(Exception){handle=IntPtr.Zero;}
+                catch(Exception ex){AtkBattery.SafeDiagnostic.Transition("native_display","hand_cursor:"+ex.GetType().Name);handle=IntPtr.Zero;}
                 if(handle==IntPtr.Zero)return Cursors.Hand;
                 lock(handCursorGate){
                     if(cachedHandCursor!=null&&cachedHandHandle==handle)return cachedHandCursor;
@@ -55,24 +97,27 @@ namespace AtkBatteryTray {
         }
         public static int DpiAt(Point point) {
             try {IntPtr monitor=MonitorFromPoint(new NativePoint(point),2);if(monitor==IntPtr.Zero)return 0;uint x,y;if(GetDpiForMonitor(monitor,0,out x,out y)==0&&x>=96&&x<=Int32.MaxValue)return (int)x;}
-            catch(DllNotFoundException){return 0;}catch(EntryPointNotFoundException){return 0;}
+            catch(DllNotFoundException ex){AtkBattery.SafeDiagnostic.Transition("native_display","dpi_at:"+ex.GetType().Name);return 0;}
+            catch(EntryPointNotFoundException ex){AtkBattery.SafeDiagnostic.Transition("native_display","dpi_at:"+ex.GetType().Name);return 0;}
             return 0;
         }
         public static int DpiForWindow(IntPtr hwnd) {
             if(hwnd==IntPtr.Zero)return 0;
             uint dpi=0;
             try {dpi=GetDpiForWindow(hwnd);}
-            catch(DllNotFoundException){dpi=0;}catch(EntryPointNotFoundException){dpi=0;}
+            catch(DllNotFoundException ex){AtkBattery.SafeDiagnostic.Transition("native_display","dpi_win:"+ex.GetType().Name);dpi=0;}
+            catch(EntryPointNotFoundException ex){AtkBattery.SafeDiagnostic.Transition("native_display","dpi_win:"+ex.GetType().Name);dpi=0;}
             if(dpi>=96&&dpi<=Int32.MaxValue)return (int)dpi;
             try {IntPtr monitor=MonitorFromWindow(hwnd,2);if(monitor==IntPtr.Zero)return 0;uint x,y;if(GetDpiForMonitor(monitor,0,out x,out y)==0&&x>=96&&x<=Int32.MaxValue)return (int)x;}
-            catch(DllNotFoundException){return 0;}catch(EntryPointNotFoundException){return 0;}
+            catch(DllNotFoundException ex){AtkBattery.SafeDiagnostic.Transition("native_display","dpi_mon:"+ex.GetType().Name);return 0;}
+            catch(EntryPointNotFoundException ex){AtkBattery.SafeDiagnostic.Transition("native_display","dpi_mon:"+ex.GetType().Name);return 0;}
             return 0;
         }
         public static int DpiForControl(Control control) {
-            if(control!=null&&!control.IsDisposed) {
+            if(control!=null&&!control.IsDisposed&&!control.Disposing) {
                 Control top=control;
                 for(Control cur=control;cur!=null;cur=cur.Parent) {
-                    if(cur.IsDisposed)continue;
+                    if(cur.IsDisposed||cur.Disposing)continue;
                     top=cur;
                     if(cur.IsHandleCreated) {
                         int hwndDpi=DpiForWindow(cur.Handle);
@@ -80,7 +125,7 @@ namespace AtkBatteryTray {
                     }
                 }
                 var form=top as Form;
-                if(form!=null&&!form.IsDisposed&&form.Owner!=null&&!form.Owner.IsDisposed&&form.Owner.IsHandleCreated) {
+                if(form!=null&&!form.IsDisposed&&!form.Disposing&&form.Owner!=null&&!form.Owner.IsDisposed&&!form.Owner.Disposing&&form.Owner.IsHandleCreated) {
                     int ownerDpi=DpiForWindow(form.Owner.Handle);
                     if(ownerDpi>=96)return ownerDpi;
                 }
@@ -99,7 +144,7 @@ namespace AtkBatteryTray {
             try {
                 uint pid;
                 GetWindowThreadProcessId(window,out pid);
-                if(pid==(uint)System.Diagnostics.Process.GetCurrentProcess().Id)return false;
+                if(pid==CurrentProcessId)return false;
                 var cls=new System.Text.StringBuilder(64);
                 if(GetClassName(window,cls,cls.Capacity)>0){
                     string name=cls.ToString();
@@ -108,12 +153,15 @@ namespace AtkBatteryTray {
                 if(IsZoomed(window)&&(GetWindowLong(window,GwlStyle)&WsCaption)==WsCaption)return false;
             }catch(Exception ex){AtkBattery.SafeDiagnostic.Transition("fullscreen_probe",ex.GetType().Name);}
             NativeRect rect;if(!GetWindowRect(window,out rect))return false;
-            var bounds=Screen.FromHandle(window).Bounds;
+            var screen=Screen.FromHandle(window);
+            if(screen==null)return false;
+            var bounds=screen.Bounds;
             return rect.Left<=bounds.Left&&rect.Top<=bounds.Top&&rect.Right>=bounds.Right&&rect.Bottom>=bounds.Bottom;
         }
         public static bool MayNotify() {
             try{int state;if(SHQueryUserNotificationState(out state)!=0||state!=5)return false;}
-            catch(EntryPointNotFoundException){return false;}
+            catch(DllNotFoundException ex){AtkBattery.SafeDiagnostic.Transition("native_display","shquery:"+ex.GetType().Name);return false;}
+            catch(EntryPointNotFoundException ex){AtkBattery.SafeDiagnostic.Transition("native_display","shquery:"+ex.GetType().Name);return false;}
             return !IsFullscreenAppActive();
         }
     }
@@ -193,9 +241,17 @@ namespace AtkBatteryTray {
             internal short dbcc_name;
         }
         [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern IntPtr RegisterDeviceNotification(IntPtr hRecipient, ref DEV_BROADCAST_DEVICEINTERFACE notificationFilter, uint flags);
         [DllImport("user32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool UnregisterDeviceNotification(IntPtr handle);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool PostMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+        const int WM_CLOSE = 0x0010;
+        readonly object disposeGate = new object();
+        readonly int creatorThreadId;
         readonly Action changed;
         readonly Action hotplug;
         readonly Action appearance;readonly Action<bool> session;
@@ -205,12 +261,19 @@ namespace AtkBatteryTray {
         readonly List<IntPtr> deviceNotifications = new List<IntPtr>();
         int disposed;
         bool wtsRegistered;
-        [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int RegisterWindowMessage(string message);
+        [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern int RegisterWindowMessage(string message);
         internal static readonly int TaskbarCreated=RegisterWindowMessage("TaskbarCreated");
-        [DllImport("wtsapi32.dll")] static extern bool WTSRegisterSessionNotification(IntPtr hwnd,int flags);
-        [DllImport("wtsapi32.dll")] static extern bool WTSUnRegisterSessionNotification(IntPtr hwnd);
-        internal int RegisteredDeviceNotificationCount { get { return deviceNotifications.Count; } }
+        [DllImport("wtsapi32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool WTSRegisterSessionNotification(IntPtr hwnd,int flags);
+        [DllImport("wtsapi32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool WTSUnRegisterSessionNotification(IntPtr hwnd);
+        internal int RegisteredDeviceNotificationCount { get { lock (disposeGate) { return deviceNotifications.Count; } } }
         public DeviceEventsWindow(Action callback,Action appearanceChanged=null,Action<bool> sessionChanged=null,Action trayRecreated=null,Action onSessionEnding=null,Action<bool> onEndSession=null,Action<int> onHotKey=null,Action onHotplug=null) {
+            creatorThreadId = Thread.CurrentThread.ManagedThreadId;
             changed=callback;hotplug=onHotplug;appearance=appearanceChanged;session=sessionChanged;taskbarCreated=trayRecreated;sessionEnding=onSessionEnding;endSession=onEndSession;hotKey=onHotKey;
             try {
                 CreateHandle(new CreateParams {Caption="MyFinder Device Battery Events"});
@@ -253,8 +316,15 @@ namespace AtkBatteryTray {
             long spi=wParam.ToInt64();
             return spi==SPI_SETHIGHCONTRAST||spi==SPI_SETNONCLIENTMETRICS;
         }
+        internal static bool ShouldReadSettingChangeArea(IntPtr wParam, IntPtr lParam) {
+            return wParam == IntPtr.Zero && unchecked((ulong)lParam.ToInt64()) > 0xFFFFUL;
+        }
         protected override void WndProc(ref Message message) {
             if(Interlocked.CompareExchange(ref disposed,0,0)!=0){
+                if(message.Msg==WM_CLOSE&&Handle!=IntPtr.Zero){
+                    try{DestroyHandle();}catch(Exception ex){AtkBattery.SafeDiagnostic.Transition("device_events","destroy_handle_msg:"+ex.GetType().Name);}
+                    return;
+                }
                 base.WndProc(ref message);
                 return;
             }
@@ -280,38 +350,51 @@ namespace AtkBatteryTray {
             }else if(HotplugDebouncePolicy.IsPowerResume(message.Msg,value)){
                 if(changed!=null)changed();
             }
-            if(message.Msg==WM_SETTINGCHANGE&&appearance!=null){
-                string area=null;
-                if(message.LParam!=IntPtr.Zero){
+            if(Interlocked.CompareExchange(ref disposed,0,0)==0&&message.Msg==WM_SETTINGCHANGE&&appearance!=null){
+                if(IsAppearanceSettingChange(message.WParam,null)){
+                    appearance();
+                }else if(ShouldReadSettingChangeArea(message.WParam,message.LParam)){
+                    string area=null;
                     try{area=Marshal.PtrToStringUni(message.LParam);}
                     catch(Exception ex){AtkBattery.SafeDiagnostic.Transition("appearance_events","setting_change_lparam:"+ex.GetType().Name);}
+                    if(IsAppearanceSettingChange(message.WParam,area))appearance();
                 }
-                if(IsAppearanceSettingChange(message.WParam,area))appearance();
             }
-            if((message.Msg==WM_THEMECHANGED||message.Msg==BackdropColorSampler.WmDwmColorizationColorChanged)&&appearance!=null)appearance();
-            if(message.Msg==0x02B1&&session!=null&&(value==7||value==8))session(value==7);
-            if(TaskbarCreated!=0&&message.Msg==TaskbarCreated&&taskbarCreated!=null)taskbarCreated();
+            if(Interlocked.CompareExchange(ref disposed,0,0)==0&&(message.Msg==WM_THEMECHANGED||message.Msg==BackdropColorSampler.WmDwmColorizationColorChanged)&&appearance!=null)appearance();
+            if(Interlocked.CompareExchange(ref disposed,0,0)==0&&message.Msg==0x02B1&&session!=null&&(value==7||value==8))session(value==7);
+            if(Interlocked.CompareExchange(ref disposed,0,0)==0&&TaskbarCreated!=0&&message.Msg==TaskbarCreated&&taskbarCreated!=null)taskbarCreated();
             base.WndProc(ref message);
         }
         public void Dispose(){
             if(Interlocked.Exchange(ref disposed,1)!=0)return;
+            IntPtr[] tokens;
+            bool unregisterWts;
+            lock(disposeGate){
+                tokens=deviceNotifications.ToArray();
+                deviceNotifications.Clear();
+                unregisterWts=wtsRegistered;
+                wtsRegistered=false;
+            }
             try{
-                for(int i=0;i<deviceNotifications.Count;i++){
-                    IntPtr token=deviceNotifications[i];
+                for(int i=0;i<tokens.Length;i++){
+                    IntPtr token=tokens[i];
                     if(token==IntPtr.Zero)continue;
                     try{UnregisterDeviceNotification(token);}catch(DllNotFoundException){break;}catch(EntryPointNotFoundException){break;}catch(Exception ex){AtkBattery.SafeDiagnostic.Transition("device_events","unregister_dev:"+ex.GetType().Name);}
                 }
-                deviceNotifications.Clear();
-                if(wtsRegistered&&Handle!=IntPtr.Zero){
-                    wtsRegistered=false;
-                    try{WTSUnRegisterSessionNotification(Handle);}
+                IntPtr hwnd=Handle;
+                if(unregisterWts&&hwnd!=IntPtr.Zero){
+                    try{WTSUnRegisterSessionNotification(hwnd);}
                     catch(DllNotFoundException){AtkBattery.SafeDiagnostic.Transition("session_notifications","wts_unavailable");}
                     catch(EntryPointNotFoundException){AtkBattery.SafeDiagnostic.Transition("session_notifications","wts_unavailable");}
                     catch(Exception ex){AtkBattery.SafeDiagnostic.Transition("session_notifications","wts_unregister:"+ex.GetType().Name);}
                 }
             }finally{
-                if(Handle!=IntPtr.Zero){
-                    try{DestroyHandle();}
+                IntPtr hwnd=Handle;
+                if(hwnd!=IntPtr.Zero){
+                    try{
+                        if(Thread.CurrentThread.ManagedThreadId==creatorThreadId)DestroyHandle();
+                        else PostMessage(hwnd,WM_CLOSE,IntPtr.Zero,IntPtr.Zero);
+                    }
                     catch(Exception ex){AtkBattery.SafeDiagnostic.Transition("device_events","destroy_handle:"+ex.GetType().Name);}
                 }
             }
@@ -333,12 +416,16 @@ namespace AtkBatteryTray {
         public void Request(){lock(gate){if(disposed||signalDisposed)return;signal.Set();}}
         void UnregisterHandle(RegisteredWaitHandle handle) {
             if(handle==null)return;
-            if(ReferenceEquals(currentCallbackOwner,this)){
-                handle.Unregister(null);
-                return;
-            }
-            using(var done=new ManualResetEvent(false)){
-                if(handle.Unregister(done))done.WaitOne(2000);
+            try{handle.Unregister(null);}
+            catch(Exception ex){AtkBattery.SafeDiagnostic.Transition("show_panel_signal","unregister:"+ex.GetType().Name);}
+            if(ReferenceEquals(currentCallbackOwner,this))return;
+            var sw=System.Diagnostics.Stopwatch.StartNew();
+            lock(gate){
+                while(activeCallbacks>0){
+                    int remaining=2000-(int)sw.ElapsedMilliseconds;
+                    if(remaining<=0)break;
+                    Monitor.Wait(gate,remaining);
+                }
             }
         }
         public void Listen(Action callback) {
@@ -367,9 +454,12 @@ namespace AtkBatteryTray {
                         EventWaitHandle toDispose=null;
                         lock(gate){
                             activeCallbacks--;
-                            if(disposed&&activeCallbacks==0&&!signalDisposed){
-                                signalDisposed=true;
-                                toDispose=signal;
+                            if(activeCallbacks==0){
+                                Monitor.PulseAll(gate);
+                                if(disposed&&!signalDisposed){
+                                    signalDisposed=true;
+                                    toDispose=signal;
+                                }
                             }
                         }
                         if(toDispose!=null)toDispose.Dispose();

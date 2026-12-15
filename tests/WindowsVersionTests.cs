@@ -250,8 +250,53 @@ static class WindowsVersionTests {
             }
         }
     }
+    static void NativeSupportGuards(){
+        // 1. All P/Invokes in NativeDisplay and DeviceEventsWindow pin DllImportSearchPath.System32
+        int totalDll=0; bool allSys32=true;
+        foreach(Type t in new[]{typeof(NativeDisplay),typeof(DeviceEventsWindow)}){
+            foreach(var mi in t.GetMethods(BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.Public)){
+                if(Attribute.IsDefined(mi,typeof(System.Runtime.InteropServices.DllImportAttribute))){
+                    totalDll++;
+                    var sp=(System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute)Attribute.GetCustomAttribute(mi,typeof(System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute));
+                    if(sp==null||sp.Paths!=System.Runtime.InteropServices.DllImportSearchPath.System32) allSys32=false;
+                }
+            }
+        }
+        Check(totalDll>=24&&allSys32,"NativeDisplay and DeviceEventsWindow pin all Win32/shcore/shell32/wtsapi32 P/Invokes to System32");
+
+        // 2. WM_SETTINGCHANGE LParam pointer safety guard rejects non-zero WParam and small integer LParam
+        Check(!DeviceEventsWindow.ShouldReadSettingChangeArea(new IntPtr(0x002A),new IntPtr(0x100000)),"ShouldReadSettingChangeArea skips PtrToStringUni when WParam is SPI constant");
+        Check(!DeviceEventsWindow.ShouldReadSettingChangeArea(IntPtr.Zero,new IntPtr(42)),"ShouldReadSettingChangeArea rejects small non-pointer integer LParam");
+        Check(DeviceEventsWindow.ShouldReadSettingChangeArea(IntPtr.Zero,new IntPtr(0x20000)),"ShouldReadSettingChangeArea allows valid user-space pointer with WParam==0");
+
+        // 3. ShowPanelSignal safely waits for in-flight callback via Monitor.Wait without temporary wait-handle use-after-close
+        string sigName="Local\\MyFinderTest.ShowPanel."+Guid.NewGuid().ToString("N");
+        var entered=new ManualResetEventSlim(false);
+        var release=new ManualResetEventSlim(false);
+        int callbackCount=0;
+        var sig=new ShowPanelSignal(sigName);
+        sig.Listen(delegate{
+            Interlocked.Increment(ref callbackCount);
+            entered.Set();
+            release.Wait(2000);
+        });
+        sig.Request();
+        Check(entered.Wait(2000),"ShowPanelSignal delivers initial signal to listener");
+        var disposeDone=new ManualResetEventSlim(false);
+        var closer=new Thread((ThreadStart)delegate{sig.Dispose();disposeDone.Set();});
+        closer.Start();
+        Thread.Sleep(50);
+        Check(!disposeDone.IsSet,"ShowPanelSignal.Dispose waits cleanly while callback is active");
+        release.Set();
+        Check(disposeDone.Wait(2000),"ShowPanelSignal.Dispose finishes promptly once callback completes");
+        closer.Join(2000);
+        entered.Dispose();
+        release.Dispose();
+        disposeDone.Dispose();
+        Check(callbackCount==1,"ShowPanelSignal invoked callback once cleanly");
+    }
     [STAThread] static int Main(){
-        Run("native Windows version priority and revision format",NativePriority);Run("registry Windows version fallback",RegistryFallback);Run("environment Windows version fallback",EnvironmentFallback);Run("Windows version in reports",Reports);Run("AppRuntime bounded reader and ChildProcessJob lifetime",AppRuntimeGuards);Run("UpdateValidation null JSON/key and surrogate/bidi notes guards",UpdateValidationGuards);Run("Diagnostics junction, sanitization, clock, and startup cache race guards",DiagnosticsHardeningGuards);
+        Run("native Windows version priority and revision format",NativePriority);Run("registry Windows version fallback",RegistryFallback);Run("environment Windows version fallback",EnvironmentFallback);Run("Windows version in reports",Reports);Run("AppRuntime bounded reader and ChildProcessJob lifetime",AppRuntimeGuards);Run("UpdateValidation null JSON/key and surrogate/bidi notes guards",UpdateValidationGuards);Run("Diagnostics junction, sanitization, clock, and startup cache race guards",DiagnosticsHardeningGuards);Run("NativeSupport System32 P/Invokes, WM_SETTINGCHANGE LParam, and ShowPanelSignal drain",NativeSupportGuards);
         Console.WriteLine(checks+" checks, "+failures+" failed groups");return failures==0?0:1;
     }
 }
