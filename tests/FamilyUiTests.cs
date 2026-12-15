@@ -586,15 +586,27 @@ static class FamilyUiTests {
         var cleanStore=new FamilyMemoryStore(cleanPath);
         cleanStore.RecordDisable(null,KeyA,"Clean Device");
         Check(File.Exists(cleanPath)&&Directory.GetFiles(dir,"*.tmp").Length==0,"RecordDisable persists atomically with no temp files left behind");
-        var reloaded=new FamilyMemoryStore(cleanPath);
-        Check(reloaded.StoppedCount==1&&reloaded.GetStoppedDevices()[0].DisplayName=="Clean Device","reloaded store preserves stopped device");
+        using(var shared=new FileStream(cleanPath,FileMode.Open,FileAccess.ReadWrite,FileShare.ReadWrite|FileShare.Delete)){
+            var reloaded=new FamilyMemoryStore(cleanPath);
+            Check(reloaded.StoppedCount==1&&reloaded.GetStoppedDevices()[0].DisplayName=="Clean Device","reloaded store preserves stopped device while the file is open for writing");
+        }
 
-        // 5. Null helper guards in FamilyMemoryJson.CloneEntry and WriteString.
+        // 5. Null helper guards, unpaired surrogate / Bidi sanitization, and ParseText encoding guard.
         Check(FamilyMemoryJson.CloneEntry(null).Count==0,"CloneEntry(null) returns empty dictionary safely");
         var sbNull=new StringBuilder();
         FamilyMemoryJson.WriteString(null,"abc");
         FamilyMemoryJson.WriteString(sbNull,null);
         Check(sbNull.ToString()=="\"\"","WriteString guards null StringBuilder and null value safely");
+        var sbSur=new StringBuilder();
+        FamilyMemoryJson.WriteString(sbSur,"ok\uD83D\uDE00_\uD800_\uDC00_\u007F");
+        Check(sbSur.ToString()=="\"ok\uD83D\uDE00_\uFFFD_\uFFFD_\\u007f\"","WriteString replaces unpaired surrogates and escapes 0x7F while keeping valid surrogate pairs");
+        Check(FamilyMemoryJson.CleanDisplayName("  A\u202EB\u200EC\u061CD\uD800E\uDC00F\uD83D\uDE00  ")=="ABCDEF\uD83D\uDE00","CleanDisplayName strips Bidi controls and unpaired surrogates while keeping valid surrogate pairs");
+        Check(FamilyMemoryJson.CleanDisplayName(new string('x',31)+"\uD83D\uDE00")==new string('x',31),"CleanDisplayName does not split a surrogate pair at MaxDisplayNameLength boundary");
+        bool badEncMapped=false;
+        try{FamilyMemoryJson.ParseText("{\"a\":\"\uD800\"}");}
+        catch(InvalidDataException ex){badEncMapped=ex.Message=="family_memory_encoding";}
+        Check(badEncMapped,"ParseText maps EncoderFallbackException on unpaired surrogate to InvalidDataException");
+        Check(!cleanStore.MergeFromSnapshot("{\"a\":\"\uD800\"}"),"MergeFromSnapshot returns false instead of throwing on unpaired UTF-16 surrogate");
 
         // 6. Ancestor directory junction is rejected on load, corrupt-backup, and save.
         string realSub=Path.Combine(dir,"real-sub");

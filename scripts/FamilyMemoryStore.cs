@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
+using Microsoft.Win32.SafeHandles;
 
 namespace AtkBattery {
     internal sealed class StoppedFamilyDevice {
@@ -23,16 +25,30 @@ namespace AtkBattery {
             return !String.IsNullOrEmpty(key)&&MemoryKeyPattern.IsMatch(key);
         }
 
+        static bool IsBidiOrFormatControl(char c){
+            return c==0x061C||c==0x200E||c==0x200F||(c>=0x202A&&c<=0x202E)||(c>=0x2066&&c<=0x2069);
+        }
+
         internal static string CleanDisplayName(string value){
             if(String.IsNullOrWhiteSpace(value))return null;
+            string trimmed=value.Trim();
             var cleaned=new StringBuilder();
-            foreach(char c in value.Trim()){
-                if(Char.IsControl(c))continue;
+            for(int i=0;i<trimmed.Length;i++){
+                char c=trimmed[i];
+                if(Char.IsHighSurrogate(c)){
+                    if(i+1<trimmed.Length&&Char.IsLowSurrogate(trimmed[i+1])){
+                        if(cleaned.Length+2>MaxDisplayNameLength)break;
+                        cleaned.Append(c);
+                        cleaned.Append(trimmed[++i]);
+                    }
+                    continue;
+                }
+                if(Char.IsLowSurrogate(c)||Char.IsControl(c)||IsBidiOrFormatControl(c))continue;
                 if(cleaned.Length>=MaxDisplayNameLength)break;
                 cleaned.Append(c);
             }
-            if(cleaned.Length>0&&Char.IsHighSurrogate(cleaned[cleaned.Length-1]))cleaned.Length--;
             string text=cleaned.ToString().Trim();
+            if(text.Length>0&&Char.IsHighSurrogate(text[text.Length-1]))text=text.Substring(0,text.Length-1).Trim();
             return text.Length==0?null:text;
         }
 
@@ -49,7 +65,10 @@ namespace AtkBattery {
 
         internal static object ParseText(string json){
             if(String.IsNullOrEmpty(json))throw new InvalidDataException("family_memory_empty");
-            return ParseBytes(Utf8NoBom.GetBytes(json));
+            byte[] raw;
+            try{raw=Utf8NoBom.GetBytes(json);}
+            catch(EncoderFallbackException){throw new InvalidDataException("family_memory_encoding");}
+            return ParseBytes(raw);
         }
 
         internal static Dictionary<string,Dictionary<string,object>> ParseMemoryMapObject(object value){
@@ -160,7 +179,14 @@ namespace AtkBattery {
         internal static void WriteString(StringBuilder builder,string value){
             if(builder==null)return;
             builder.Append('"');
-            if(value!=null)foreach(char c in value){
+            if(value!=null)for(int i=0;i<value.Length;i++){
+                char c=value[i];
+                if(Char.IsHighSurrogate(c)){
+                    if(i+1<value.Length&&Char.IsLowSurrogate(value[i+1])){builder.Append(c);builder.Append(value[++i]);}
+                    else builder.Append('\uFFFD');
+                    continue;
+                }
+                if(Char.IsLowSurrogate(c)){builder.Append('\uFFFD');continue;}
                 switch(c){
                     case '"':builder.Append("\\\"");break;
                     case '\\':builder.Append("\\\\");break;
@@ -170,7 +196,7 @@ namespace AtkBattery {
                     case '\r':builder.Append("\\r");break;
                     case '\t':builder.Append("\\t");break;
                     default:
-                        if(c<0x20){builder.Append("\\u");builder.Append(((int)c).ToString("x4"));}
+                        if(c<0x20||c==0x7f){builder.Append("\\u");builder.Append(((int)c).ToString("x4",System.Globalization.CultureInfo.InvariantCulture));}
                         else builder.Append(c);
                         break;
                 }
@@ -344,6 +370,36 @@ namespace AtkBattery {
             catch(DirectoryNotFoundException){return false;}
         }
 
+        [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+        static extern uint GetFinalPathNameByHandleW(SafeFileHandle hFile,StringBuilder lpszFilePath,uint cchFilePath,uint dwFlags);
+
+        static bool TryVerifyOpenedLocalHandle(SafeFileHandle handle){
+            if(handle==null||handle.IsInvalid)return false;
+            try{
+                int cap=512;
+                var sb=new StringBuilder(cap);
+                uint len=GetFinalPathNameByHandleW(handle,sb,(uint)sb.Capacity,0);
+                if(len==0)return true;
+                if(len>=cap){
+                    if(len>4096)return false;
+                    sb=new StringBuilder((int)len+2);
+                    len=GetFinalPathNameByHandleW(handle,sb,(uint)sb.Capacity,0);
+                    if(len==0)return true;
+                    if(len>=sb.Capacity)return false;
+                }
+                string finalPath=sb.ToString(0,(int)len);
+                if(finalPath.StartsWith(@"\\?\UNC\",StringComparison.OrdinalIgnoreCase))return !HasReparsePointInPath(@"\\"+finalPath.Substring(8));
+                if(finalPath.StartsWith(@"\\",StringComparison.Ordinal)&&!finalPath.StartsWith(@"\\?\",StringComparison.Ordinal))return !HasReparsePointInPath(finalPath);
+                string normalized=finalPath.StartsWith(@"\\?\",StringComparison.Ordinal)?finalPath.Substring(4):finalPath;
+                if(normalized.Length<3||normalized[1]!=':'||normalized[2]!='\\')return false;
+                if(HasReparsePointInPath(normalized))return false;
+                return true;
+            }catch(Exception ex){
+                SafeDiagnostic.Transition("family_memory","handle_verify:"+ex.GetType().Name);
+                return false;
+            }
+        }
+
         static byte[] ReadBoundedBytes(string target,int maxBytes){
             if(IsReparseOrDirectory(target))throw new InvalidDataException("family_memory_reparse");
             var info=new FileInfo(target);
@@ -351,6 +407,7 @@ namespace AtkBattery {
             if(info.Length<=0||info.Length>maxBytes)throw new InvalidDataException("family_memory_oversize");
             using(var stream=new FileStream(target,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
             using(var ms=new MemoryStream((int)Math.Min(Math.Max(info.Length,256),maxBytes))){
+                if(!TryVerifyOpenedLocalHandle(stream.SafeFileHandle))throw new InvalidDataException("family_memory_reparse");
                 byte[] buffer=new byte[4096];
                 int read;
                 while((read=stream.Read(buffer,0,buffer.Length))>0){
@@ -417,7 +474,33 @@ namespace AtkBattery {
                     SafeDiagnostic.Transition("family_memory","skip_corrupt_backup");
                     return;
                 }
-                File.Copy(path,backup);
+                bool created=false;
+                bool copied=false;
+                try{
+                    using(var src=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete)){
+                        if(!TryVerifyOpenedLocalHandle(src.SafeFileHandle)){SafeDiagnostic.Transition("family_memory","skip_corrupt_backup");return;}
+                        using(var dst=new FileStream(backup,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+                            created=true;
+                            if(!TryVerifyOpenedLocalHandle(dst.SafeFileHandle)){SafeDiagnostic.Transition("family_memory","skip_corrupt_backup");return;}
+                            byte[] buffer=new byte[8192];
+                            long total=0;
+                            int read;
+                            while((read=src.Read(buffer,0,buffer.Length))>0){
+                                total+=read;
+                                if(total>FamilyMemoryJson.MaxCorruptBackupBytes){SafeDiagnostic.Transition("family_memory","skip_corrupt_backup");return;}
+                                dst.Write(buffer,0,read);
+                            }
+                            dst.Flush(true);
+                            copied=true;
+                        }
+                    }
+                }finally{
+                    if(created&&!copied){
+                        try{if(!HasReparsePointInPath(backup)&&File.Exists(backup))File.Delete(backup);}
+                        catch(IOException ex){SafeDiagnostic.Transition("family_memory","backup_cleanup:"+ex.GetType().Name);}
+                        catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("family_memory","backup_cleanup:"+ex.GetType().Name);}
+                    }
+                }
             }catch(IOException ex){SafeDiagnostic.Transition("family_memory","load:"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("family_memory","load:"+ex.GetType().Name);}
         }
 
@@ -547,6 +630,7 @@ namespace AtkBattery {
             string temporary=Path.Combine(stagingDir,".family-memory-"+Guid.NewGuid().ToString("N")+".tmp");
             try{
                 using(var stream=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+                    if(!TryVerifyOpenedLocalHandle(stream.SafeFileHandle))throw new InvalidDataException("family_memory_reparse");
                     stream.Write(bytes,0,bytes.Length);
                     stream.Flush(true);
                 }
