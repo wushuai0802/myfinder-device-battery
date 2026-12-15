@@ -36,6 +36,7 @@ A level above 100 is refused rather than shown as a made-up number.
 """
 from __future__ import annotations
 
+import math
 import time
 from typing import Dict, List, Optional, Tuple
 
@@ -66,8 +67,29 @@ NOTE_CHARGING = 10
 READ_LEN = 64
 READ_WINDOW = 1.0            # s: the reference waits up to 1 s for the reply
 READ_PAUSE = 0.01            # s between rounds of non-blocking reads
+MAX_READ_ROUNDS = 2000
 
 KIND_BATTERY, KIND_CHARGING = "battery", "charging"
+
+
+def _monotonic_now() -> float:
+    fn = getattr(time, "monotonic", None)
+    if fn is None:
+        return time.time()
+    return fn()
+
+
+def _valid_path(path: object):
+    if isinstance(path, (bytes, bytearray)):
+        raw = bytes(path)
+        return raw if raw and b"\x00" not in raw else None
+    if isinstance(path, str):
+        return path if path and "\x00" not in path else None
+    return None
+
+
+def _fmt_u16(val: object) -> str:
+    return f"{val:04x}" if type(val) is int else str(val)
 
 
 def make_request(cmd: int) -> List[int]:
@@ -102,7 +124,8 @@ def charging_flag(state: Optional[int]) -> Optional[bool]:
 
 
 def _order(d: dict) -> Tuple[int, int]:
-    page = d.get("usage_page") or 0
+    raw_page = d.get("usage_page") if isinstance(d, dict) else 0
+    page = raw_page if type(raw_page) is int else 0
     return (0 if page >= 0xFF00 else 1, page)
 
 
@@ -117,49 +140,69 @@ class HyperXCloud3SProvider(Provider):
     def _open(self, mine: List[dict]) -> List[Tuple[dict, object]]:
         handles = []
         for d in sorted(mine, key=_order):
-            dev = hid_guard.open_device(self.name, allowed_paths=(d["path"],))
+            path = _valid_path(d.get("path"))
+            if path is None:
+                continue
+            label = f"{_fmt_u16(d.get('usage_page'))}:{_fmt_u16(d.get('usage'))}"
             try:
-                dev.open_path(d["path"])
-            except (OSError, IOError) as e:
-                self._diag.append(f"  open {d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}: {e}")
+                dev = hid_guard.open_device(self.name, allowed_paths=(path,))
+                dev.open_path(path)
+            except (OSError, IOError, ValueError, hid_guard.HidWriteBlockedError) as e:
+                self._diag.append(f"  open {label}: {e}")
                 continue
             try:
-                dev.set_nonblocking(True)
-            except (OSError, ValueError, AttributeError):
-                pass
+                nb = dev.set_nonblocking(True)
+            except AttributeError:
+                nb = 0
+            except (OSError, ValueError) as e:
+                self._diag.append(f"  nonblocking {label}: {e}")
+                try:
+                    dev.close()
+                except (OSError, ValueError) as ce:
+                    self._diag.append(f"  close: {ce}")
+                continue
+            if nb is not None and (type(nb) is not int or nb < 0):
+                self._diag.append(f"  nonblocking {label}: failed ({nb!r})")
+                try:
+                    dev.close()
+                except (OSError, ValueError) as ce:
+                    self._diag.append(f"  close: {ce}")
+                continue
             handles.append((d, dev))
         return handles
 
-    @staticmethod
-    def _close(handles) -> None:
+    def _close(self, handles) -> None:
         for _, dev in handles:
             try:
                 dev.close()
-            except (OSError, ValueError):
-                pass
+            except (OSError, ValueError) as e:
+                self._diag.append(f"  close: {e}")
 
     def _write(self, dev, cmd: int) -> bool:
         try:
-            n = dev.write(make_request(cmd))
-        except (OSError, IOError, ValueError):
+            req = make_request(cmd)
+            n = dev.write(req)
+        except (OSError, IOError, ValueError, hid_guard.HidWriteBlockedError):
             return False
-        return n is None or n >= 0
+        return type(n) is int and n > 0 and n >= len(req)
 
     def _send(self, pid: int, handles, cmd: int) -> Optional[bytes]:
         """Send the request to the remembered collection, or find one that takes it."""
         cached = self._path.get(pid)
         for d, dev in handles:
-            if d["path"] == cached:
+            path = _valid_path(d.get("path"))
+            if path == cached:
                 if self._write(dev, cmd):
                     return cached
                 self._path.pop(pid, None)
                 break
         for d, dev in handles:
-            label = f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}"
+            path = _valid_path(d.get("path"))
+            label = f"{_fmt_u16(d.get('usage_page'))}:{_fmt_u16(d.get('usage'))}"
             if self._write(dev, cmd):
                 self._diag.append(f"  cmd {cmd:02x}: output report taken by {label}")
-                self._path[pid] = d["path"]
-                return d["path"]
+                self._path[pid] = path
+                return path
             self._diag.append(f"  cmd {cmd:02x}: refused by {label}")
         return None
 
@@ -167,8 +210,14 @@ class HyperXCloud3SProvider(Provider):
         """-> (a collection took the request, value or None)."""
         if self._send(pid, handles, cmd) is None:
             return False, None
-        end = time.time() + READ_WINDOW
-        while time.time() < end:
+        start = _monotonic_now()
+        if not math.isfinite(start):
+            return True, None
+        end = start + READ_WINDOW
+        for _ in range(MAX_READ_ROUNDS):
+            now = _monotonic_now()
+            if not math.isfinite(now) or now < start or now >= end:
+                break
             got = False
             for d, dev in handles:
                 try:
@@ -180,8 +229,8 @@ class HyperXCloud3SProvider(Provider):
                 got = True
                 res = parse(r)
                 if res is not None and res[0] == want:
-                    self._diag.append(f"  cmd {cmd:02x} reply on {d.get('usage_page', 0):04x}:"
-                                      f"{d.get('usage', 0):04x}: {hexdump(r, 8)}")
+                    self._diag.append(f"  cmd {cmd:02x} reply on {_fmt_u16(d.get('usage_page'))}:"
+                                      f"{_fmt_u16(d.get('usage'))}: {hexdump(r, 8)}")
                     return True, res[1]
                 self._diag.append(f"  cmd {cmd:02x} ignored: {hexdump(r, 8)}")
             if not got:
@@ -200,9 +249,17 @@ class HyperXCloud3SProvider(Provider):
         except Exception as e:  # pragma: no cover
             log.warning("hid.enumerate(hyperx cloud iii s): %s", e)
             return []
+        if not infos:
+            return []
         out = []
         for pid, name in PIDS.items():
-            mine = [d for d in infos if d["product_id"] == pid]
+            mine = [
+                d for d in infos
+                if isinstance(d, dict)
+                and type(d.get("product_id")) is int
+                and d["product_id"] == pid
+                and _valid_path(d.get("path")) is not None
+            ]
             if not mine:
                 continue
             self._diag.append(f"[HyperX] pid={pid:04x} '{name}', collections: {len(mine)}")
@@ -216,7 +273,7 @@ class HyperXCloud3SProvider(Provider):
                 self._close(handles)
             charging = charging_flag(state)
             out.append(DeviceStatus(f"hyperx:{pid:04x}", name, level, bool(charging), True,
-                                    "hyperx", kind="headset"))
+                                    "hyperx", kind="headset", charging_known=charging is not None))
         return out
 
     def diagnostics(self) -> List[str]:
