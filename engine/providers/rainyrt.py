@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime, timezone
+import math
 import re
 import time
 
@@ -50,20 +51,28 @@ DRAIN_BUDGET_MS = 500      # hard monotonic deadline even on coarse OS timer tic
 MAX_DRAIN = 256
 
 
+def _has_control(text: str) -> bool:
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text)
+
+
 def _valid_parent(physical, pid):
     """Require an exact Windows USB parent matching VID 36B0 and the candidate PID."""
-    if not isinstance(physical, str) or not physical or physical.startswith("collection:"):
+    if type(pid) is not int or not isinstance(physical, str) or not physical:
+        return False
+    if _has_control(physical) or physical.casefold().startswith("collection:"):
         return False
     expected = f"{pid:04x}"
     return re.fullmatch(
         r"pnp:usb\\vid_36b0&pid_" + expected + r"(?:&rev_[0-9a-f]{4})?\\[^\\\s]+",
         physical,
-        re.I,
+        re.I | re.ASCII,
     ) is not None
 
 
 def _valid_path(path, pid):
     """Require a non-empty HID path consistent with VID 36B0 and the candidate PID."""
+    if type(pid) is not int:
+        return False
     if isinstance(path, bytes):
         try:
             text = path.decode("utf-8")
@@ -73,13 +82,13 @@ def _valid_path(path, pid):
         text = path
     else:
         return False
-    if not text:
+    if not text or _has_control(text):
         return False
     expected = f"{pid:04x}"
     return re.match(
         r"\\\\\?\\hid#vid_36b0&pid_" + expected + r"(?:&|#)",
         text,
-        re.I,
+        re.I | re.ASCII,
     ) is not None
 
 
@@ -117,7 +126,10 @@ class RainyRTProvider(Provider):
     def _inventory_safe(self, inventory):
         paths = set()
         for info in inventory:
-            if (info.get("vendor_id") != VID
+            if (not isinstance(info, dict)
+                    or type(info.get("vendor_id")) is not int
+                    or info.get("vendor_id") != VID
+                    or type(info.get("product_id")) is not int
                     or info.get("product_id") not in PIDS
                     or (info.get("usage_page"), info.get("usage")) != COLLECTION):
                 continue
@@ -135,7 +147,11 @@ class RainyRTProvider(Provider):
 
     def _pick(self, physical, infos):
         candidates = [d for d in infos
-                      if d.get("vendor_id") == VID and d.get("product_id") in PIDS
+                      if isinstance(d, dict)
+                      and type(d.get("vendor_id")) is int
+                      and d.get("vendor_id") == VID
+                      and type(d.get("product_id")) is int
+                      and d.get("product_id") in PIDS
                       and (d.get("usage_page"), d.get("usage")) == COLLECTION]
         if len(candidates) != 1:
             self._diag.append("missing or ambiguous passive input collection; not opened")
@@ -148,7 +164,10 @@ class RainyRTProvider(Provider):
         maximum = info.get("input_report_length")
         sizes = info.get("input_report_sizes")
         if (type(maximum) is not int or maximum != REPORT_LENGTH
-                or not isinstance(sizes, dict) or sizes != {"0": REPORT_LENGTH}):
+                or not isinstance(sizes, dict)
+                or set(sizes.keys()) != {"0"}
+                or type(sizes["0"]) is not int
+                or sizes["0"] != REPORT_LENGTH):
             self._diag.append("input report 00/257 unproven"
                               + report_proof_summary(info, "input", include_declared=True)
                               + "; not opened")
@@ -159,9 +178,10 @@ class RainyRTProvider(Provider):
         """Bounded initial listen immediately after opening a collection handle."""
         deadline = time.monotonic() + READ_WINDOW_MS / 1000
         for _ in range(MAX_READS):
-            remaining_ms = min(READ_WINDOW_MS, int((deadline - time.monotonic()) * 1000))
-            if remaining_ms <= 0:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 break
+            remaining_ms = max(1, min(READ_WINDOW_MS, math.ceil(remaining * 1000)))
             raw = dev.read(PAYLOAD_LENGTH, remaining_ms)
             if not raw:
                 break
@@ -196,7 +216,7 @@ class RainyRTProvider(Provider):
             dev = entry[1]
             try:
                 dev.close()
-            except OSError:
+            except (OSError, ValueError):
                 self._diag.append("HID handle close failed")
 
     def close(self):
@@ -221,25 +241,36 @@ class RainyRTProvider(Provider):
             return []
         try:
             inventory = hidlist.enumerate(VID)
-        except OSError:
+        except (OSError, ValueError):
             self._diag.append("enumeration failed; retaining history")
             return [self._historical(s) for s in self._last.values()]
+        if not inventory:
+            inventory = []
         inventory_safe = self._inventory_safe(inventory)
         groups = {}
         present_paths = set()
         for info in inventory:
-            if info.get("vendor_id") != VID or info.get("product_id") not in PIDS:
+            if (not isinstance(info, dict)
+                    or type(info.get("vendor_id")) is not int
+                    or info.get("vendor_id") != VID
+                    or type(info.get("product_id")) is not int
+                    or info.get("product_id") not in PIDS):
                 continue
-            present_paths.add(info.get("path"))
+            raw_path = info.get("path")
+            if isinstance(raw_path, (bytes, str)) and raw_path:
+                present_paths.add(raw_path)
             physical = info.get("physical_id", "")
-            if not isinstance(physical, str) or not physical or physical.startswith("collection:"):
+            if not isinstance(physical, str) or not physical or _has_control(physical) or physical.casefold().startswith("collection:"):
                 self._diag.append("USB parent unproven; collection uniqueness unknown; not opened")
                 continue
             groups.setdefault(physical, []).append(info)
         result = []
         found = set()
         for physical, infos in groups.items():
-            self._paths[physical] = {d.get("path") for d in infos if d.get("path")}
+            self._paths[physical] = {
+                d.get("path") for d in infos
+                if isinstance(d.get("path"), (bytes, str)) and d.get("path")
+            }
             reading = None
             info = self._pick(physical, infos) if inventory_safe else None
             if info is None:
@@ -261,8 +292,8 @@ class RainyRTProvider(Provider):
                         except (OSError, ValueError):
                             try:
                                 dev.close()
-                            except OSError:
-                                pass
+                            except (OSError, ValueError):
+                                self._diag.append("HID handle close failed")
                             raise
                         self._handles[physical] = (identity, dev)
                         reading = self._listen(dev, info)
@@ -301,6 +332,8 @@ class RainyRTProvider(Provider):
         return list(self._diag)
 
     def device_name(self, info):
+        if not isinstance(info, dict):
+            return "WOB Rainy75 V2"
         product = info.get("product_string")
         if isinstance(product, str):
             cleaned = re.sub(r"[\x00-\x1f\x7f]+", " ", product).strip()[:64]
