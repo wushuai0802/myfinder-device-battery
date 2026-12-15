@@ -464,6 +464,56 @@ internal static class DevicePackTests {
         Reject(()=>DevicePackTrust.Verify(raw,new byte[]{0xFF,0xFE},keys),"DevicePackTrust.Verify maps non-UTF-8 signature to InvalidDataException");
         bool hashNullRejected=false;try{DevicePackTrust.Hash(null);}catch(ArgumentNullException){hashNullRejected=true;}
         Check(hashNullRejected,"DevicePackTrust.Hash rejects null input");
+
+        // Post-open handle verification guard
+        bool badHandleRejected=false;try{DevicePackFiles.VerifyOpenedHandle(null);}catch(InvalidDataException ex){badHandleRejected=ex.Message=="pack_linked_path";}
+        Check(badHandleRejected,"DevicePackFiles.VerifyOpenedHandle rejects null handle with pack_linked_path");
+
+        // LockTrial malformed path normalization to pack_trial_path
+        var trialMgr=Manager(Path.Combine(root,"lock-trial-bad-paths"),new Http(),new Activation(),keys);
+        foreach(string badTrial in new string[]{null,"","   ","bad|name?.json","C:\\a:b\\c.json"}){
+            bool trialPathRejected=false;
+            try{trialMgr.LockTrial(badTrial);}catch(InvalidDataException ex){trialPathRejected=ex.Message=="pack_trial_path";}
+            Check(trialPathRejected,"LockTrial maps malformed path to InvalidDataException(pack_trial_path)");
+        }
+
+        // EngineFailed DateTime.MaxValue overflow guard & -5s NTP rollback tolerance
+        {
+            var maxHttp=new Http();var maxAct=new Activation();
+            DateTime nearMax=DateTime.SpecifyKind(DateTime.MaxValue.AddMinutes(-2),DateTimeKind.Utc);
+            var maxMgr=DevicePackManager.ForTests(Path.Combine(root,"engine-failed-maxdate"),maxHttp,maxAct.Run,nearMax,keys);
+            Feed(maxHttp,key,1);
+            maxMgr.Check(false,nearMax,CancellationToken.None);
+            Check(!maxMgr.EngineFailed(1,DateTime.SpecifyKind(DateTime.MaxValue.AddMinutes(-1),DateTimeKind.Utc))&&maxMgr.StateForTests.Failures==1,"EngineFailed near DateTime.MaxValue does not overflow");
+            Check(!maxMgr.EngineFailed(1,nearMax.AddSeconds(-3))&&maxMgr.StateForTests.Failures==2,"EngineFailed tolerates minor <=5s backward NTP skew");
+            Check(!maxMgr.EngineFailed(1,nearMax.AddSeconds(-6))&&maxMgr.StateForTests.Failures==2,"EngineFailed ignores rollback beyond 5s tolerance");
+        }
+
+        // AutomaticCheckDue -5s NTP rollback tolerance (startup and post-check)
+        {
+            var skewHttp=new Http();var skewAct=new Activation();
+            var skewMgr=DevicePackManager.ForTests(Path.Combine(root,"auto-check-ntp-skew"),skewHttp,skewAct.Run,Now,keys,0);
+            skewMgr.Check(true,Now.AddSeconds(-3),CancellationToken.None);
+            Check(skewHttp.Requests.Count==0,"AutomaticCheckDue ignores minor <=5s startup clock rollback");
+            Feed(skewHttp,key,1);
+            skewMgr.Check(true,Now.AddSeconds(-6),CancellationToken.None);
+            Check(skewHttp.Requests.Count==3&&skewMgr.StateForTests.Current.Version==1,"AutomaticCheckDue allows check on >5s startup clock rollback");
+            int reqsAfterFirst=skewHttp.Requests.Count;
+            skewMgr.Check(true,Now.AddSeconds(-9),CancellationToken.None);
+            Check(skewHttp.Requests.Count==reqsAfterFirst,"AutomaticCheckDue ignores minor <=5s post-check clock rollback");
+            skewMgr.Check(true,Now.AddSeconds(-12),CancellationToken.None);
+            Check(skewHttp.Requests.Count>reqsAfterFirst,"AutomaticCheckDue triggers check on >5s post-check clock rollback");
+        }
+
+        // RejectionCodes includes pack_families_loader from DevicePackValidation
+        {
+            var famHttp=new Http();var famAct=new Activation();
+            var famMgr=Manager(Path.Combine(root,"families-loader-rejection"),famHttp,famAct,keys);
+            byte[] famRaw=Bytes(Pack(1).Replace("\"disabled\":[]","\"disabled\":[],\"families\":[]"));
+            foreach(string source in DevicePackTrust.Sources)Feed(famHttp,key,1,source,famRaw,Sign(famRaw,key));
+            famMgr.Check(false,Now,CancellationToken.None);
+            Check(famMgr.StateForTests.LastRejection=="pack_families_loader"&&famMgr.Diagnostic.Contains("上次拒绝：pack_families_loader"),"pack_families_loader is classified as a validation rejection");
+        }
     }
     [STAThread] static int Main(string[] args){
         if(args.Length>0&&args[0]=="-I")return FakeWorker(args);
