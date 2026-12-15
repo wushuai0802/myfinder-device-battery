@@ -164,6 +164,8 @@ namespace AtkBatteryTray {
                 Controls.Add(input);
                 Controls.Add(hint);
             } catch {
+                if (input != null && input.Parent == null) input.Dispose();
+                if (hint != null && hint.Parent == null) hint.Dispose();
                 if (!fontsDisposed) {
                     fontsDisposed = true;
                     if (inputFont != null) inputFont.Dispose();
@@ -173,6 +175,7 @@ namespace AtkBatteryTray {
             }
 
             input.TextChanged += delegate { RefreshValidation(); };
+            RefreshValidation();
             input.KeyDown += HandleKeyDown;
             KeyPreview = true;
             Deactivate += delegate { CancelAndClose(); };
@@ -293,6 +296,7 @@ namespace AtkBatteryTray {
         internal int[] ResultStages { get; private set; }
         internal bool ResetRequested { get; private set; }
         readonly int minDpi, maxDpi, stepDpi;
+        readonly bool canEditValue;
         readonly int[] fixedAllowed;
         readonly ThemedButton saveButton;
 
@@ -307,6 +311,7 @@ namespace AtkBatteryTray {
             this.minDpi = Math.Max(50, Math.Min(20000, minDpi));
             this.maxDpi = Math.Max(this.minDpi, Math.Min(65535, maxDpi));
             this.stepDpi = Math.Max(1, Math.Min(1000, stepDpi));
+            this.canEditValue = canEditValue;
             this.fixedAllowed = canEditValue ? null : hardwareStages;
 
             Text = "自定义快捷 DPI 档位";
@@ -329,7 +334,9 @@ namespace AtkBatteryTray {
             string descText = canEditValue
                 ? String.Format("为「{0}」设置 1–6 个快捷 DPI 档位（用逗号或空格分隔，范围 {1}–{2}），留空恢复默认。", safeName, this.minDpi, this.maxDpi)
                 : String.Format("从「{0}」板载档位（{1}）中选择 1–6 个展示，留空恢复全部档位。", safeName, hardwareStages != null ? String.Join(" / ", Array.ConvertAll(hardwareStages, delegate(int v) { return v.ToString(CultureInfo.InvariantCulture); })) : "");
+            int initialInnerW = Math.Max(120, ClientSize.Width - Padding.Horizontal - card.Padding.Horizontal);
             var descLabel = Caption(descText, false, false, false);
+            descLabel.MaximumSize = new Size(initialInnerW, 0);
             descLabel.Margin = new Padding(0, 0, 0, 8);
 
             string initial = currentStages != null && currentStages.Length > 0
@@ -338,8 +345,9 @@ namespace AtkBatteryTray {
             Input = new TextBox { Name = "CustomDpiStagesInput", AccessibleName = "自定义 DPI 档位列表", Text = initial, MaxLength = 64 };
             var inputBox = new ThemedTextBox(Theme, Input) { Dock = DockStyle.Top, Margin = new Padding(0, 0, 0, 6) };
 
-            HintLabel = Caption("", true, false, false);
+            HintLabel = Caption("", false, true, false);
             HintLabel.Name = "CustomDpiStagesHint";
+            HintLabel.MaximumSize = new Size(initialInnerW, 0);
             HintLabel.Margin = Padding.Empty;
 
             content.Controls.Add(descLabel, 0, 0);
@@ -360,6 +368,10 @@ namespace AtkBatteryTray {
                     ResultStages = null;
                     DialogResult = DialogResult.OK;
                     Close();
+                    return;
+                }
+                if (!this.canEditValue && (this.fixedAllowed == null || this.fixedAllowed.Length == 0)) {
+                    RefreshValidation();
                     return;
                 }
                 int[] parsed;
@@ -394,6 +406,8 @@ namespace AtkBatteryTray {
 
             ConfigureLayout(layout, buttons, delegate(int width) {
                 int innerW = Math.Max(120, width - card.Padding.Horizontal);
+                descLabel.MaximumSize = new Size(innerW, 0);
+                HintLabel.MaximumSize = new Size(innerW, 0);
                 int hDesc = descLabel.GetPreferredSize(new Size(innerW, 0)).Height;
                 int hHint = Math.Max(22, HintLabel.GetPreferredSize(new Size(innerW, 0)).Height);
                 return card.Padding.Vertical + card.Margin.Vertical + hDesc + inputBox.Height + hHint + 22;
@@ -407,6 +421,12 @@ namespace AtkBatteryTray {
                 HintLabel.ForeColor = Theme.Muted;
                 HintLabel.Text = "留空保存将恢复设备默认 DPI 档位";
                 saveButton.Enabled = true;
+                return;
+            }
+            if (!canEditValue && (fixedAllowed == null || fixedAllowed.Length == 0)) {
+                HintLabel.ForeColor = ThemePalette.LevelColor(10, Theme.Dark);
+                HintLabel.Text = "当前设备未提供可选板载档位，请留空恢复默认";
+                saveButton.Enabled = false;
                 return;
             }
             int[] parsed;
