@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import _hidstub  # noqa: F401
+import hid_guard
 from providers import sony_inzone as sony
 from server import normalise, recognized_candidate_count, utcnow
 
@@ -109,3 +110,55 @@ class SonyInzoneTests(unittest.TestCase):
             handle.write.assert_called_once()
             self.assertEqual(handle.read.call_count, 0 if short else 1)
             handle.close.assert_called_once()
+
+    def test_casefold_grouping_strict_types_nonfinite_clock_and_guard_isolation(self):
+        # 1. Non-dict, bool usage=True, unhashable fields, and invalid payload types fail closed.
+        for bad in (None, "junk", collection(sony.BUDS, usage=True), collection(0x0FA8, interface_number=True)):
+            self.assertFalse(sony.matches_collection(bad))
+        self.assertFalse(sony.reports_proven(None))
+        self.assertIsNone(sony.battery_payload(None, 1, 2))
+        self.assertIsNone(sony.battery_payload(64, 1, 2))
+        bool_report = list(for_transaction(H5_CHARGING, 7))
+        bool_report[13] = True
+        self.assertIsNone(sony.battery_payload(bool_report, 7, 2))
+
+        # 2. Mixed-case duplicate physical_id, uppercase COLLECTION:, NUL/blank path, and None enumerate fail closed.
+        dup_u = collection(0x0EBF, physical_id="USB:SONY-ONE", path=b"p1")
+        dup_l = collection(0x0EBF, physical_id="usb:sony-one", path=b"p2")
+        for inv in (
+            [dup_u, dup_l],
+            [collection(sony.BUDS, physical_id="COLLECTION:path")],
+            [collection(sony.BUDS, path=b"bad\x00path")],
+            [collection(sony.BUDS, path=b"   ")],
+            None,
+        ):
+            devices, handle = self.run_reader(inv)
+            self.assertEqual(devices, [])
+            handle.open_path.assert_not_called()
+
+        # 3. Non-finite monotonic clock still returns valid reading without ValueError.
+        with patch.object(sony.time, "monotonic", return_value=float("nan")):
+            devices, _ = self.run_reader([collection(0x0EBF)], frames=[for_transaction(H5_CHARGING, 7)])
+        self.assertEqual([d.level for d in devices], [100])
+
+        # 4. HidWriteBlockedError on one receiver is isolated so sibling reads; close ValueError is handled.
+        c1 = collection(0x0EBF, physical_id="usb:sony-1", path=b"blocked-sony")
+        c2 = collection(0x0EBF, physical_id="usb:sony-2", path=b"ok-sony")
+        reader = sony.SonyInzoneProvider()
+        reader.tid = 7
+        handle = MagicMock()
+        handle.write.return_value = 64
+        handle.read.side_effect = [for_transaction(H5_CHARGING, 7), []]
+        handle.close.side_effect = ValueError("closed")
+        orig_open = sony.hid_guard.open_device
+
+        def guarded_open(provider_name, allowed_paths=()):
+            if b"blocked-sony" in allowed_paths:
+                raise hid_guard.HidWriteBlockedError("blocked path")
+            return orig_open(provider_name, allowed_paths=allowed_paths)
+
+        with patch.object(sony.hidlist, "enumerate", return_value=[None, c1, c2]), \
+                patch.object(sony.hid, "device", return_value=handle), \
+                patch.object(sony.hid_guard, "open_device", side_effect=guarded_open):
+            devices = reader.poll()
+        self.assertEqual([d.level for d in devices], [100])
