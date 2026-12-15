@@ -53,6 +53,7 @@ headset gives no reading, as the other SteelSeries headsets do.
 """
 from __future__ import annotations
 
+import math
 import time
 from typing import Dict, List, Optional, Tuple
 
@@ -90,6 +91,27 @@ POWER_CABLE = 0x02           # 07 b5 byte 4: charging on the cable
 READ_LEN = 64
 READ_WINDOW = 1.0            # s to wait for the frames
 READ_PAUSE = 0.01            # s between rounds of non-blocking reads
+MAX_READ_ROUNDS = 2000
+
+
+def _monotonic_now() -> float:
+    fn = getattr(time, "monotonic", None)
+    if fn is None:
+        return time.time()
+    return fn()
+
+
+def _valid_path(path: object):
+    if isinstance(path, (bytes, bytearray)):
+        raw = bytes(path)
+        return raw if raw and b"\x00" not in raw else None
+    if isinstance(path, str):
+        return path if path and "\x00" not in path else None
+    return None
+
+
+def _fmt_u16(val: object) -> str:
+    return f"{val:04x}" if type(val) is int else str(val)
 
 
 def parse_reply(r) -> Optional[Tuple[Optional[int], bool, int]]:
@@ -116,7 +138,8 @@ def parse(r) -> Optional[Tuple[str, int, bool]]:
 def _order(d: dict) -> Tuple[int, int]:
     """0xFFC0 first (the configuration collection of the other SteelSeries headsets),
     then the other vendor pages, then the rest."""
-    page = d.get("usage_page") or 0
+    raw_page = d.get("usage_page") if isinstance(d, dict) else 0
+    page = raw_page if type(raw_page) is int else 0
     return (0 if page == VENDOR_USAGE_PAGE else 1 if page >= 0xFF00 else 2, page)
 
 
@@ -131,53 +154,75 @@ class SteelSeriesEliteProvider(Provider):
     def _open(self, mine: List[dict]) -> List[Tuple[dict, object]]:
         handles = []
         for d in sorted(mine, key=_order):
-            dev = hid_guard.open_device(self.name, allowed_paths=(d["path"],))
+            path = _valid_path(d.get("path"))
+            if path is None:
+                continue
+            label = f"{_fmt_u16(d.get('usage_page'))}:{_fmt_u16(d.get('usage'))}"
             try:
-                dev.open_path(d["path"])
-            except (OSError, IOError) as e:
-                self._diag.append(f"  open {d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}: {e}")
+                dev = hid_guard.open_device(self.name, allowed_paths=(path,))
+                dev.open_path(path)
+            except (OSError, IOError, ValueError, hid_guard.HidWriteBlockedError) as e:
+                self._diag.append(f"  open {label}: {e}")
                 continue
             try:
-                dev.set_nonblocking(True)
-            except (OSError, ValueError, AttributeError):
-                pass
+                nb = dev.set_nonblocking(True)
+            except AttributeError:
+                nb = 0
+            except (OSError, ValueError) as e:
+                self._diag.append(f"  nonblocking {label}: {e}")
+                try:
+                    dev.close()
+                except (OSError, ValueError) as ce:
+                    self._diag.append(f"  close: {ce}")
+                continue
+            if nb is not None and (type(nb) is not int or nb < 0):
+                self._diag.append(f"  nonblocking {label}: failed ({nb!r})")
+                try:
+                    dev.close()
+                except (OSError, ValueError) as ce:
+                    self._diag.append(f"  close: {ce}")
+                continue
             handles.append((d, dev))
         return handles
 
-    @staticmethod
-    def _close(handles) -> None:
+    def _close(self, handles) -> None:
         for _, dev in handles:
             try:
                 dev.close()
-            except (OSError, ValueError):
-                pass
+            except (OSError, ValueError) as e:
+                self._diag.append(f"  close: {e}")
 
     @staticmethod
     def _write(dev) -> bool:
         try:
             n = dev.write(REQUEST)
-        except (OSError, IOError, ValueError):
+        except (OSError, IOError, ValueError, hid_guard.HidWriteBlockedError):
             return False
-        return n is None or n >= 0
+        return type(n) is int and n > 0 and n >= len(REQUEST)
 
     def _send(self, pid: int, handles) -> Optional[bytes]:
         """Send 01 b0 to the remembered collection, or find a vendor one that takes it."""
-        vendor = [(d, dev) for d, dev in handles if (d.get("usage_page") or 0) >= 0xFF00]
+        vendor = [
+            (d, dev) for d, dev in handles
+            if type(d.get("usage_page")) is int and d["usage_page"] >= 0xFF00
+        ]
         cached = self._path.get(pid)
         for d, dev in vendor:
-            if d["path"] == cached:
+            path = _valid_path(d.get("path"))
+            if path == cached:
                 if self._write(dev):
                     return cached
                 self._path.pop(pid, None)
                 break
         for d, dev in vendor:
-            if d["path"] == cached:
+            path = _valid_path(d.get("path"))
+            if path == cached:
                 continue                  # it has just refused
-            label = f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}"
+            label = f"{_fmt_u16(d.get('usage_page'))}:{_fmt_u16(d.get('usage'))}"
             if self._write(dev):
                 self._diag.append(f"  01 b0: output report taken by {label}")
-                self._path[pid] = d["path"]
-                return d["path"]
+                self._path[pid] = path
+                return path
             self._diag.append(f"  01 b0: refused by {label}")
         self._diag.append("  01 b0: no collection took the request, listening only")
         return None
@@ -187,8 +232,16 @@ class SteelSeriesEliteProvider(Provider):
         reply has both, or the two frames) or the window ends.
         -> ((level, charging) or None, power state or None)."""
         level, power = None, None
-        end = time.time() + READ_WINDOW
-        while time.time() < end and (level is None or power is None):
+        start = _monotonic_now()
+        if not math.isfinite(start):
+            return level, power
+        end = start + READ_WINDOW
+        for _ in range(MAX_READ_ROUNDS):
+            if level is not None and power is not None:
+                break
+            now = _monotonic_now()
+            if not math.isfinite(now) or now < start or now >= end:
+                break
             got = False
             for d, dev in handles:
                 try:
@@ -198,7 +251,7 @@ class SteelSeriesEliteProvider(Provider):
                 if not r:
                     continue
                 got = True
-                label = f"{d.get('usage_page', 0):04x}:{d.get('usage', 0):04x}"
+                label = f"{_fmt_u16(d.get('usage_page'))}:{_fmt_u16(d.get('usage'))}"
                 reply = parse_reply(r)
                 if reply is not None:
                     self._diag.append(f"  01 b0 reply on {label}: {hexdump(r, 17)}")
@@ -231,10 +284,19 @@ class SteelSeriesEliteProvider(Provider):
         except Exception as e:  # pragma: no cover
             log.warning("hid.enumerate(steelseries elite): %s", e)
             return []
+        if not infos:
+            return []
         out = []
         for pid, name in PIDS.items():
-            mine = [d for d in infos
-                    if d["product_id"] == pid and d.get("interface_number") == INTERFACE]
+            mine = [
+                d for d in infos
+                if isinstance(d, dict)
+                and type(d.get("product_id")) is int
+                and d["product_id"] == pid
+                and type(d.get("interface_number")) is int
+                and d["interface_number"] == INTERFACE
+                and _valid_path(d.get("path")) is not None
+            ]
             if not mine:
                 continue
             self._diag.append(f"[SteelSeries] pid={pid:04x} '{name}', "
