@@ -1474,5 +1474,36 @@ static class VolumeMixerTests {
             }
         });
         Check(active.Length == 1 && active[0].Id == "ep-good", "ActiveRenderDevices filters out control-char, oversized, and capture endpoints");
+
+        Check(AppAudioPolicy.FormatRenderEndpointToken(AppAudioPolicy.MmDevApiPrefix) == "",
+            "FormatRenderEndpointToken rejects bare MMDEVAPI prefix without endpoint ID");
+        Check(AppAudioPolicy.FormatRenderEndpointToken(AppAudioPolicy.MmDevApiPrefix + AppAudioPolicy.RenderInterfaceSuffix) == "",
+            "FormatRenderEndpointToken rejects empty endpoint ID between prefix and suffix");
+        Check(AppAudioPolicy.FormatRenderEndpointToken(AppAudioPolicy.MmDevApiPrefix + "{0.0.0.00000000}.{abc}" + AppAudioPolicy.CaptureInterfaceSuffix) == "",
+            "FormatRenderEndpointToken rejects capture-interface tokens");
+        Check(AppAudioPolicy.FormatRenderEndpointToken(AppAudioPolicy.MmDevApiPrefix + "{0.0.0.00000000}.{abc}") ==
+            AppAudioPolicy.MmDevApiPrefix + "{0.0.0.00000000}.{abc}" + AppAudioPolicy.RenderInterfaceSuffix,
+            "FormatRenderEndpointToken appends missing render suffix to prefixed endpoint ID");
+
+        var routedReading = new AudioReading {
+            Devices = new[] {
+                new AudioDeviceChoice { Id = "ep-dac", Flow = 0, Name = "USB DAC (Desk)" },
+                new AudioDeviceChoice { Id = "ep-old", Flow = 0, Name = "Old Speaker (Realtek)" }
+            }
+        };
+        Check(AppAudioPolicy.ShortEndpointLabel("Old Speaker (Realtek)", "ep-dac", routedReading) == "USB DAC",
+            "ShortEndpointLabel prefers routed endpoint device name over stale session endpointName");
+
+        var methods = typeof(AppAudioPolicy).GetMethods(BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        int dllCount = 0;
+        bool allSys32 = true;
+        foreach (var mi in methods) {
+            if (Attribute.IsDefined(mi, typeof(System.Runtime.InteropServices.DllImportAttribute))) {
+                dllCount++;
+                var sp = (System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute)Attribute.GetCustomAttribute(mi, typeof(System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute));
+                if (sp == null || sp.Paths != System.Runtime.InteropServices.DllImportSearchPath.System32) allSys32 = false;
+            }
+        }
+        Check(dllCount == 4 && allSys32, "AppAudioPolicy pins all combase.dll P/Invokes to DllImportSearchPath.System32");
     }
 }
