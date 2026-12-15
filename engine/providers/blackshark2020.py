@@ -54,6 +54,7 @@ PIDS = {
 }
 REPORT_ID = 0xFF
 REPORT_LEN = 64
+MAX_READS = 20
 REQUEST = bytes.fromhex("ff 0a 00 fd 04 12 f1 02 05").ljust(REPORT_LEN, b"\x00")
 REPLY_PREFIX = bytes.fromhex("ff 0f 05 fe 12 04 1f 08 05")
 # With no new response from the headset, the receiver retains the old payload
@@ -70,25 +71,40 @@ _TOPOLOGY_KEYS = (
 )
 
 
+def _coerce_bytes(data) -> Optional[bytes]:
+    if isinstance(data, (bytes, bytearray)):
+        return bytes(data)
+    if isinstance(data, (list, tuple)):
+        if any(type(b) is not int or not 0 <= b <= 255 for b in data):
+            return None
+        return bytes(data)
+    return None
+
+
 def is_candidate(info: dict) -> bool:
-    if info.get("usage_page") != 0xFF00 or info.get("usage") != 0x01:
+    if not isinstance(info, dict):
+        return False
+    usage_page = info.get("usage_page")
+    usage = info.get("usage")
+    if (type(usage_page) is not int or usage_page != 0xFF00
+            or type(usage) is not int or usage != 0x01):
         return False
     vid = info.get("vendor_id")
-    if vid is not None and vid != 0x1532:
+    if vid is not None and (type(vid) is not int or vid != 0x1532):
         return False
     pid = info.get("product_id")
-    if pid is not None and pid not in PIDS:
+    if pid is not None and (type(pid) is not int or pid not in PIDS):
         return False
     require_proof = pid in NARI_PIDS or any(k in info for k in _TOPOLOGY_KEYS)
     feat_len = info.get("feature_report_length")
-    if feat_len is not None and feat_len != REPORT_LEN:
+    if feat_len is not None and (type(feat_len) is not int or feat_len != REPORT_LEN):
         return False
     feat_sizes = info.get("feature_report_sizes")
     if require_proof:
+        rid_size = feat_sizes.get(str(REPORT_ID)) if isinstance(feat_sizes, dict) else None
         return (
-            feat_len == REPORT_LEN
-            and isinstance(feat_sizes, dict)
-            and feat_sizes.get(str(REPORT_ID)) == REPORT_LEN
+            type(feat_len) is int and feat_len == REPORT_LEN
+            and type(rid_size) is int and rid_size == REPORT_LEN
         )
     return True
 
@@ -99,12 +115,12 @@ def parse_reply(data) -> Optional[Tuple[int, int, int]]:
     Keep the report ID: unlike the generic Razer protocol, it is part of the
     64-byte frame. Do not accept a request echo or an unrelated feature reply.
     """
-    data = bytes(data or [])
-    if len(data) != REPORT_LEN or not data.startswith(REPLY_PREFIX):
+    raw = _coerce_bytes(data)
+    if raw is None or len(raw) != REPORT_LEN or not raw.startswith(REPLY_PREFIX):
         return None
-    state = data[11]
-    voltage = int.from_bytes(data[12:14], "big")
-    return state, voltage, data[14]
+    state = raw[11]
+    voltage = int.from_bytes(raw[12:14], "big")
+    return state, voltage, raw[14]
 
 
 def read_battery(path: bytes, diag: List[str]) -> Tuple[str, Optional[int], Optional[bool]]:
@@ -120,8 +136,9 @@ def read_battery(path: bytes, diag: List[str]) -> Tuple[str, Optional[int], Opti
     0x09 indicates active charging, hide the unreliable level; retain its raw
     byte in diagnostics. Charge-complete state 0x06 uses the reported level.
     """
-    dev = hid_guard.open_device("razer", allowed_paths=(path,))
+    dev = None
     try:
+        dev = hid_guard.open_device("razer", allowed_paths=(path,))
         dev.open_path(path)
         written = dev.send_feature_report(REQUEST)
         if written != REPORT_LEN:
@@ -130,11 +147,12 @@ def read_battery(path: bytes, diag: List[str]) -> Tuple[str, Optional[int], Opti
         # Synapse waits about 100 ms between SET_REPORT and GET_REPORT.
         # A bounded retry also accommodates a reply that is not ready yet.
         deadline = time.monotonic() + 0.5
-        while True:
+        for attempt in range(MAX_READS):
             time.sleep(0.1)
             data = dev.get_feature_report(REPORT_ID, REPORT_LEN)
-            diag.append(f"    [2020] feature ff: {hexdump(data, 16)}")
-            result = parse_reply(data)
+            raw = _coerce_bytes(data)
+            diag.append(f"    [2020] feature ff: {hexdump(raw or b'', 16)}")
+            result = parse_reply(raw)
             if result is not None:
                 state, voltage, raw14 = result
                 diag.append(f"    [2020] power={state:02x} voltage={voltage}mV "
@@ -157,17 +175,20 @@ def read_battery(path: bytes, diag: List[str]) -> Tuple[str, Optional[int], Opti
                     diag.append("    [2020] level hidden: unreliable during charging")
                     level = None
                 return "ok", level, charging
-            if time.monotonic() >= deadline:
-                if len(data) == REPORT_LEN and bytes(data).startswith(NO_REPLY_PREFIX):
+            if time.monotonic() >= deadline or attempt == MAX_READS - 1:
+                if raw is not None and len(raw) == REPORT_LEN and raw.startswith(NO_REPLY_PREFIX):
                     diag.append("    [2020] no fresh headset reply (off / out of range)")
                     return "offline", None, False
                 diag.append("    [2020] no valid battery reply")
                 return "fail", None, False
+        diag.append("    [2020] no valid battery reply")
+        return "fail", None, False
     except (OSError, ValueError) as e:
         diag.append(f"    [2020] HID: {e}")
         return "fail", None, False
     finally:
-        try:
-            dev.close()
-        except OSError:
-            pass
+        if dev is not None:
+            try:
+                dev.close()
+            except (OSError, ValueError):
+                diag.append("    [2020] HID close failed")

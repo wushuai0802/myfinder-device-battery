@@ -234,6 +234,43 @@ class BatteryTests(unittest.TestCase):
                 (pa if expected == "pa" else generic).assert_called_once()
                 (generic if expected == "pa" else pa).assert_not_called()
 
+    def test_malformed_candidate_reply_none_feature_stuck_clock_and_open_errors(self):
+        self.assertFalse(blackshark2020.is_candidate(None))
+        self.assertFalse(blackshark2020.is_candidate("bad"))
+        self.assertFalse(blackshark2020.is_candidate(dict(usage_page=0xFF00, usage=True)))
+        self.assertFalse(blackshark2020.is_candidate(dict(usage_page=float(0xFF00), usage=1)))
+        self.assertFalse(blackshark2020.is_candidate(dict(
+            usage_page=0xFF00, usage=1, feature_report_length=64.0,
+            feature_report_sizes={"255": 64})))
+        self.assertFalse(blackshark2020.is_candidate(dict(
+            usage_page=0xFF00, usage=1, feature_report_length=64,
+            feature_report_sizes={"255": 64.0})))
+
+        self.assertIsNone(blackshark2020.parse_reply(64))
+        self.assertIsNone(blackshark2020.parse_reply([True] + list(BATTERY[1:])))
+        self.assertIsNone(blackshark2020.parse_reply([300] + list(BATTERY[1:])))
+
+        # None returned from get_feature_report on deadline does not crash with TypeError
+        with patch.object(blackshark2020.time, "monotonic", side_effect=[0, 1]):
+            self.assertEqual(self.read([None]), ("fail", None, False))
+
+        # Stuck monotonic clock still terminates cleanly at MAX_READS
+        dev = Mock()
+        dev.send_feature_report.return_value = 64
+        dev.get_feature_report.return_value = b""
+        with patch.object(blackshark2020.hid, "device", return_value=dev), \
+                patch.object(blackshark2020.time, "sleep"), \
+                patch.object(blackshark2020.time, "monotonic", return_value=10.0):
+            self.assertEqual(blackshark2020.read_battery(b"receiver", []), ("fail", None, False))
+        self.assertEqual(dev.get_feature_report.call_count, blackshark2020.MAX_READS)
+        dev.close.assert_called_once()
+
+        # open_device error handled safely without UnboundLocalError
+        diag = []
+        with patch.object(blackshark2020.hid_guard, "open_device", side_effect=OSError("no hid")):
+            self.assertEqual(blackshark2020.read_battery(b"receiver", diag), ("fail", None, False))
+        self.assertTrue(any("no hid" in d for d in diag))
+
 
 if __name__ == "__main__":
     unittest.main()
