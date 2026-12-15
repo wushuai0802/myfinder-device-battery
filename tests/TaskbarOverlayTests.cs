@@ -1814,6 +1814,35 @@ static class TaskbarOverlayTests {
                 new[] { @"\\.\DISPLAY1" }),
             "SecondaryTargetsMatch returns true when single monitor has zero secondary forms");
 
+        // 4. LayeredSurface overflow clamp, re-entrant paint disposal guard, and System32 P/Invoke pinning
+        Size clampedPhys = LayeredSurface.ComputePhysicalSize(new Size(Int32.MaxValue, Int32.MaxValue), 4f);
+        Check(clampedPhys.Width == LayeredSurface.MaxPhysicalDimension && clampedPhys.Height == LayeredSurface.MaxPhysicalDimension,
+            "LayeredSurface.ComputePhysicalSize saturates huge logical dimensions cleanly instead of overflowing to 1x1");
+        Size nanPhys = LayeredSurface.ComputePhysicalSize(new Size(120, 40), float.NaN);
+        Check(nanPhys.Width == 120 && nanPhys.Height == 40,
+            "LayeredSurface.ComputePhysicalSize normalizes NaN DPI scale to 1f");
+        using (var dummy = new Form { ShowInTaskbar = false, Opacity = 0, Size = new Size(16, 16) }) {
+            var hwnd = dummy.Handle;
+            var surface = new LayeredSurface();
+            bool reentrantOk = surface.Commit(hwnd, Point.Empty, new Size(24, 24), 1f, 255, delegate {
+                surface.Dispose();
+            });
+            Check(!reentrantOk && !surface.LastCommitSucceeded,
+                "LayeredSurface.Commit fails cleanly without throwing if paint disposes the surface");
+            surface.Dispose();
+        }
+        int lsDllCount = 0;
+        bool lsAllSys32 = true;
+        foreach (var mi in typeof(LayeredSurface).GetMethods(BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)) {
+            if (Attribute.IsDefined(mi, typeof(System.Runtime.InteropServices.DllImportAttribute))) {
+                lsDllCount++;
+                var sp = (System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute)Attribute.GetCustomAttribute(mi, typeof(System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute));
+                if (sp == null || sp.Paths != System.Runtime.InteropServices.DllImportSearchPath.System32) lsAllSys32 = false;
+            }
+        }
+        Check(lsDllCount >= 13 && lsAllSys32,
+            "LayeredSurface pins all Win32/GDI P/Invokes to DllImportSearchPath.System32");
+
         // 4. TaskbarOverlayRenderer.Paint safely no-ops on null Graphics, NaN/Infinity, and tiny/zero dimensions
         TaskbarOverlayRenderer.Paint(null, new SizeF(120, 32), sparseItems, true, palette, true, false);
         using (var tinyBmp = new Bitmap(32, 32))
