@@ -1592,7 +1592,8 @@
       "compatible": false,
       "match": {
         "vendorId": "10D6",
-        "productId": "4801"
+        "productId": "4801",
+        "productName": ["K02BS", "XIBERIA WG500S", "S21GS", "K01S"]
       },
       "transport": "2.4G 接收器（Actions 炬芯，FF90:0001 / FF82:0001）及蓝牙模式均未取得可用电量",
       "capabilities": [],

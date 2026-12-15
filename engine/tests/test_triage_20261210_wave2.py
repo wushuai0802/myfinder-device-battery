@@ -213,7 +213,9 @@ class Triage20261210Wave2Tests(unittest.TestCase):
         xib = loaded["xiberia_actions_4801"]
         self.assertIsNone(xib.device_for(0x10D6, 0x4801, "K01S"))
         self.assertIsNone(xib.device_for(0x10D6, 0x4801, "Baseus AeQur G10"))
-        self.assertNotIn(("xiberia_actions_4801", 0x10D6, 0x4801), families._RECEIVER_PARENTS)
+        # 2026-12-15: only the exact "XIBERIA K03S" row returns on 10D6:4801 (#2864).
+        self.assertIsNotNone(xib.device_for(0x10D6, 0x4801, "XIBERIA K03S"))
+        self.assertIn(("xiberia_actions_4801", 0x10D6, 0x4801), families._RECEIVER_PARENTS)
         self.assertIn(("xiberia_actions_4801", 0x36F9, 0xC009), families._RECEIVER_PARENTS)
 
 
