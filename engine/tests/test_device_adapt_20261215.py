@@ -149,5 +149,25 @@ class WeikavNut21Tests(unittest.TestCase):
         self.assertIsNone(nut.Nut75Provider()._pick([dict(base, output_report_sizes={"0": 33})]))
 
 
+
+class NuphyIoEvo75sTests(unittest.TestCase):
+    def _info(self, **kw):
+        # #3131 MI_01 row: 0001:0000 len [65,65,0], same as the hardware-confirmed 8F0B (#2680).
+        info = {
+            "vendor_id": 0x19F5, "product_id": 0x8F17, "usage_page": 0x0001, "usage": 0x0000,
+            "product_string": "EVO75s 2.4G", "physical_id": "pnp:usb\\vid_19f5&pid_8f17\\evo",
+            "path": b"evo75s-mi01", "input_report_length": 65, "output_report_length": 65,
+            "input_report_sizes": {"0": 65}, "output_report_sizes": {"0": 65},
+        }
+        info.update(kw)
+        return info
+
+    def test_evo75s_picked_only_with_exact_product_string(self):
+        from providers import nuphy_io
+        self.assertIsNotNone(nuphy_io.NuPhyIoProvider()._pick([self._info()]))
+        for name in ("EVO75s", "EVO75s 2.4G ", "Other 2.4G", None):
+            self.assertIsNone(nuphy_io.NuPhyIoProvider()._pick([self._info(product_string=name)]))
+
+
 if __name__ == "__main__":
     unittest.main()

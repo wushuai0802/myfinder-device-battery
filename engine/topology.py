@@ -1745,10 +1745,10 @@ def discover(paths, excluded=(), *, full=False):
                 caps_complete = bool(info.get("feature_report_sizes"))
             if (caps_complete and info.get("input_report_sizes") is None
                     and attrs.vendor == 0x19F5
-                    and attrs.product in (0x1037, 0x2620, 0x8F01, 0x8F0B, 0xA011)
+                    and attrs.product in (0x1037, 0x2620, 0x8F01, 0x8F0B, 0x8F17, 0xA011)
                     and (caps.page, caps.usage) == (0x0001, 0x0000)
                     and caps.input == 65 and caps.output == 65):
-                # NuPhy IO keyboards (#1489 Node 100 LP, #1512 WH80): prove unnumbered 65B in/out.
+                # NuPhy IO keyboards (#1489 Node 100 LP, #1512 WH80, #3131 EVO75s): prove unnumbered 65B in/out.
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
                 _descriptor_fallback(info, caps, ("input", "output"))
