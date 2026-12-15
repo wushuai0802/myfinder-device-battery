@@ -554,6 +554,7 @@ static class TrayGroupsTests {
             Run("device+number combo style and per-group tray styles (#1112)",DeviceNumberComboAndPerGroupStyles);
             Run("tray icons null safety, tooltip clamp and dispose guards",TrayIconsNullSafetyTooltipClampAndDispose);
             Run("TrayIcons tooltip sanitization, empty-group clamp, and dispose fault isolation",TrayIconsSanitizationAndLifecycleHardening);
+            Run("TrayGlyph taskbar theme consistency and 100% charging badge layout",TrayGlyphMixedThemeAndPixelShift);
             Run("DeviceSettings null guards, surrogate/bidi sanitization and atomic unread backup",DeviceSettingsHardeningGuards);
             foreach(int size in new[]{16,20,24,32}){int pixels=size;Run("battery bars at "+pixels+"px",delegate{BatteryBars(pixels);});}
             Console.WriteLine(checks+" checks, "+failures+" failures");return failures==0?0:1;
@@ -650,5 +651,35 @@ static class TrayGroupsTests {
         bool disposeThrew=false;
         try{set2.Dispose();}catch(InvalidOperationException){disposeThrew=true;}
         Check(disposeThrew&&firstIcon.DisposeCount==1&&extra3.DisposeCount==1&&set2.For("g4")==null,"TrayIconSet.Dispose still disposes all extra icons and clears map if First.Dispose throws");
+    }
+    static void TrayGlyphMixedThemeAndPixelShift(){
+        VisualDesign.HighContrastOverride=false;
+        // 1. UpdateBadgeBackground("device", ...) honors taskbarDark rather than app dark flag
+        Check(TrayGlyph.UpdateBadgeBackground("device",80,true,false,false)==TrayGlyph.LevelColor(80,false),"UpdateBadgeBackground device style uses taskbarDark=false on mixed dark app / light taskbar");
+        Check(TrayGlyph.UpdateBadgeBackground("device",80,false,false,true)==TrayGlyph.LevelColor(80,true),"UpdateBadgeBackground device style uses taskbarDark=true on mixed light app / dark taskbar");
+
+        // 2. RenderDevice follows taskbarDark when explicitly specified (mixed app dark / light taskbar)
+        using(var mixed=TrayGlyph.RenderDevice(46,false,true,false,24,"mouse",null,false))
+        using(var lightRef=TrayGlyph.RenderDevice(46,false,false,false,24,"mouse",null,false))
+        using(var darkRef=TrayGlyph.RenderDevice(46,false,true,false,24,"mouse",null,true)){
+            bool matchesLight=true,matchesDark=true;
+            for(int y=0;y<24;y++)for(int x=0;x<24;x++){
+                if(mixed.GetPixel(x,y)!=lightRef.GetPixel(x,y))matchesLight=false;
+                if(mixed.GetPixel(x,y)!=darkRef.GetPixel(x,y))matchesDark=false;
+            }
+            Check(matchesLight&&!matchesDark,"RenderDevice honors taskbarDark=false even when app theme is dark");
+        }
+
+        // 3. 100% charging + updateBadge at 16px shifts digits right away from the left-side charging bolt
+        using(var badgeNoCharge=TrayGlyph.RenderBadge(100,false,true,false,16,false,UpdateBadge.Blue,true))
+        using(var badgeCharge=TrayGlyph.RenderBadge(100,true,true,false,16,false,UpdateBadge.Blue,true))
+        using(var numCharge=TrayGlyph.Render(100,true,true,false,16,false,UpdateBadge.Blue,true)){
+            Check(badgeCharge.Width==16&&numCharge.Width==16,"16px 100% charging + updateBadge renders cleanly");
+            // With right shift (+1), x becomes 3, so col 14 is right edge of second '0' (while uncharged x=2 ends at col 13)
+            int whiteArgb=Color.White.ToArgb();
+            bool hasRightEdgeDigit=false;
+            for(int y=6;y<=11;y++)if(badgeCharge.GetPixel(14,y).ToArgb()==whiteArgb)hasRightEdgeDigit=true;
+            Check(hasRightEdgeDigit&&badgeNoCharge.GetPixel(14,7).ToArgb()!=whiteArgb,"100% charging + updateBadge shifts 16px pixel digits 1px right away from left bolt");
+        }
     }
 }

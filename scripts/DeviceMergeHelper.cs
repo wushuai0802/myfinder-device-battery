@@ -25,7 +25,9 @@ namespace AtkBatteryTray {
     // history streams, and detecting duplicate-name online pairs for a one-time gentle prompt.
     internal static class DeviceMergeHelper {
         internal const int MaxMergedPairs = 64;
-        internal const int MaxDismissedPrompts = 128;
+        internal const int MaxDismissedPrompts = 64;
+        internal const int MaxDismissedPromptKeyLength = 96;
+        internal const int MaxEndpointKeyLength = 64;
 
         static bool IsBidiOrSeparator(char c) {
             return c == '\u061C' || c == '\u200E' || c == '\u200F' || c == '\u2028' || c == '\u2029'
@@ -33,7 +35,19 @@ namespace AtkBatteryTray {
         }
 
         static bool IsValidMergeEndpointKey(string normalizedKey) {
-            return !String.IsNullOrEmpty(normalizedKey) && normalizedKey != "empty" && normalizedKey != "native:audio";
+            if (String.IsNullOrEmpty(normalizedKey) || normalizedKey.Length > MaxEndpointKeyLength) return false;
+            if (normalizedKey == "empty" || normalizedKey == "native:audio") return false;
+            for (int i = 0; i < normalizedKey.Length; i++) {
+                if (Char.IsControl(normalizedKey[i]) || IsBidiOrSeparator(normalizedKey[i])) return false;
+            }
+            return true;
+        }
+
+        static string TruncateSurrogateSafe(string value, int maxLen) {
+            if (String.IsNullOrEmpty(value) || value.Length <= maxLen) return value;
+            int take = maxLen;
+            if (take > 0 && Char.IsHighSurrogate(value[take - 1])) take--;
+            return value.Substring(0, take).TrimEnd();
         }
 
         static string CleanDisplayName(string value) {
@@ -144,8 +158,8 @@ namespace AtkBatteryTray {
             for (int i = 0; i < promptKey.Length; i++) {
                 if (Char.IsControl(promptKey[i]) || IsBidiOrSeparator(promptKey[i])) return;
             }
-            string key = promptKey.Trim();
-            if (key.Length == 0 || key.Length > 256) return;
+            string key = TruncateSurrogateSafe(promptKey.Trim(), MaxDismissedPromptKeyLength);
+            if (String.IsNullOrEmpty(key)) return;
             if (pref.DismissedMergePromptKeys == null) pref.DismissedMergePromptKeys = new List<string>();
             for (int i = 0; i < pref.DismissedMergePromptKeys.Count; i++) {
                 if (String.Equals(pref.DismissedMergePromptKeys[i], key, StringComparison.OrdinalIgnoreCase)) return;
@@ -169,17 +183,21 @@ namespace AtkBatteryTray {
             } else if (sFresh && !pFresh) {
                 chosen = secondary;
             } else if (pFresh && sFresh) {
-                // Prefer direct vendor/2.4G reading over OS-cached Bluetooth property; if tied, prefer charging or newer reading.
-                if (primary.SystemProvided && !secondary.SystemProvided) chosen = secondary;
+                // Prefer valid percentage, then direct vendor/2.4G reading over OS-cached Bluetooth, then charging, then newer confirmation/query timestamp.
+                if (!primary.Percent.HasValue && secondary.Percent.HasValue) chosen = secondary;
+                else if (primary.Percent.HasValue && !secondary.Percent.HasValue) chosen = primary;
+                else if (primary.SystemProvided && !secondary.SystemProvided) chosen = secondary;
                 else if (!primary.SystemProvided && secondary.SystemProvided) chosen = primary;
                 else if (secondary.Charging && !primary.Charging) chosen = secondary;
                 else if (primary.Charging && !secondary.Charging) chosen = primary;
-                else chosen = secondary.ConfirmedAt > primary.ConfirmedAt ? secondary : primary;
+                else if (secondary.ConfirmedAt != primary.ConfirmedAt) chosen = secondary.ConfirmedAt > primary.ConfirmedAt ? secondary : primary;
+                else chosen = secondary.QueriedAt > primary.QueriedAt ? secondary : primary;
             } else {
-                // Both offline/stale: prefer whichever carries a valid reading and newer confirmation timestamp.
+                // Both offline/stale: prefer whichever carries a valid reading and newer confirmation/query timestamp.
                 if (!primary.Percent.HasValue && secondary.Percent.HasValue) chosen = secondary;
                 else if (primary.Percent.HasValue && !secondary.Percent.HasValue) chosen = primary;
-                else chosen = secondary.ConfirmedAt > primary.ConfirmedAt ? secondary : primary;
+                else if (secondary.ConfirmedAt != primary.ConfirmedAt) chosen = secondary.ConfirmedAt > primary.ConfirmedAt ? secondary : primary;
+                else chosen = secondary.QueriedAt > primary.QueriedAt ? secondary : primary;
             }
             return CloneViewWithName(chosen, displayName);
         }
@@ -206,7 +224,9 @@ namespace AtkBatteryTray {
             var dismissed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             if (pref.DismissedMergePromptKeys != null) {
                 for (int i = 0; i < pref.DismissedMergePromptKeys.Count; i++) {
-                    if (!String.IsNullOrWhiteSpace(pref.DismissedMergePromptKeys[i])) dismissed.Add(pref.DismissedMergePromptKeys[i].Trim());
+                    if (!String.IsNullOrWhiteSpace(pref.DismissedMergePromptKeys[i])) {
+                        dismissed.Add(TruncateSurrogateSafe(pref.DismissedMergePromptKeys[i].Trim(), MaxDismissedPromptKeyLength));
+                    }
                 }
             }
             for (int i = 0; i < cards.Count; i++) {
@@ -222,7 +242,7 @@ namespace AtkBatteryTray {
                     if (String.Equals(normA, normB, StringComparison.Ordinal)) continue;
                     if (!String.Equals(a.Kind ?? "device", b.Kind ?? "device", StringComparison.OrdinalIgnoreCase)) continue;
                     if (WirelessLayout.NormalizeTwinStem(b.Name) != stemA) continue;
-                    string promptKey = (a.Kind ?? "device").ToLowerInvariant() + ":" + stemA;
+                    string promptKey = TruncateSurrogateSafe((a.Kind ?? "device").ToLowerInvariant() + ":" + stemA, MaxDismissedPromptKeyLength);
                     if (dismissed.Contains(promptKey)) continue;
                     // Prefer direct (non-SystemProvided) connection as PrimaryId.
                     bool swap = a.Battery != null && a.Battery.SystemProvided && (b.Battery == null || !b.Battery.SystemProvided);

@@ -51,21 +51,51 @@ namespace AtkBatteryTray {
         const uint MONITOR_DEFAULTTOPRIMARY = 1;
         const uint MONITOR_DEFAULTTONEAREST = 2;
 
-        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
-        [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
         const uint GA_ROOTOWNER = 3;
-        [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
-        [DllImport("user32.dll")] static extern IntPtr GetDesktopWindow();
-        [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
-        [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
-        [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr hwnd);
-        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
-        [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint desiredAccess, bool inheritHandle, uint processId);
-        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr hProcess, uint flags, StringBuilder exeName, ref uint size);
-        [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr hObject);
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern IntPtr GetShellWindow();
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern IntPtr GetDesktopWindow();
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool IsWindowVisible(IntPtr hwnd);
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool IsIconic(IntPtr hwnd);
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool IsZoomed(IntPtr hwnd);
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint processId);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern IntPtr OpenProcess(uint desiredAccess, bool inheritHandle, uint processId);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool GetProcessTimes(IntPtr hProcess, out long creationTime, out long exitTime, out long kernelTime, out long userTime);
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool QueryFullProcessImageName(IntPtr hProcess, uint flags, StringBuilder exeName, ref uint size);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool CloseHandle(IntPtr hObject);
         const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+        struct FlyoutPidCacheEntry {
+            internal long CachedAtMs;
+            internal long CreationTime;
+            internal bool Trusted;
+        }
         static readonly object FlyoutPidCacheGate = new object();
-        static readonly System.Collections.Generic.Dictionary<uint, long> FlyoutPidCache = new System.Collections.Generic.Dictionary<uint, long>();
+        static readonly System.Collections.Generic.Dictionary<uint, FlyoutPidCacheEntry> FlyoutPidCache = new System.Collections.Generic.Dictionary<uint, FlyoutPidCacheEntry>();
         static readonly string SystemWindowsRoot = ResolveWindowsRoot();
 
         static long MonotonicMilliseconds() {
@@ -82,13 +112,27 @@ namespace AtkBatteryTray {
             }
             return null;
         }
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder text, int maxCount);
-        [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hwnd, out NativeRect rect);
-        [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
-        [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(NativePoint pt, uint flags);
-        [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr hMonitor, ref MonitorInfo info);
-        [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out NativeRect rect, int size);
-        [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern int GetClassName(IntPtr hwnd, StringBuilder text, int maxCount);
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool GetWindowRect(IntPtr hwnd, out NativeRect rect);
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern IntPtr MonitorFromWindow(IntPtr hwnd, uint flags);
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern IntPtr MonitorFromPoint(NativePoint pt, uint flags);
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool GetMonitorInfo(IntPtr hMonitor, ref MonitorInfo info);
+        [DllImport("dwmapi.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern int DwmGetWindowAttribute(IntPtr hwnd, int attribute, out NativeRect rect, int size);
+        [DllImport("shell32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern int SHQueryUserNotificationState(out int state);
 
         internal static bool TryGetMonitorRects(IntPtr hwnd, out IntPtr hMonitor, out Rectangle monitorBounds, out Rectangle workArea) {
             hMonitor = IntPtr.Zero;
@@ -164,21 +208,47 @@ namespace AtkBatteryTray {
                 String.Equals(processName, "SearchHost.exe", StringComparison.OrdinalIgnoreCase);
         }
 
+        static bool IsAsciiDriveQualifiedPath(string path) {
+            if (String.IsNullOrEmpty(path) || path.Length < 3) return false;
+            char drive = path[0];
+            bool isAsciiLetter = (drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z');
+            return isAsciiLetter && path[1] == ':' && path[2] == '\\';
+        }
+
+        internal static bool IsFlyoutPidCacheHit(long cachedAtMs, long cachedCreationTime, long nowMs, long currentCreationTime) {
+            if (cachedCreationTime <= 0 || currentCreationTime <= 0) return false;
+            if (cachedCreationTime != currentCreationTime) return false;
+            long ageMs = nowMs - cachedAtMs;
+            return ageMs >= 0 && ageMs < 3000;
+        }
+
         internal static bool IsTrustedWindowsFlyoutImage(string fullPath, string windowsRoot) {
             if (String.IsNullOrWhiteSpace(fullPath) || String.IsNullOrWhiteSpace(windowsRoot)) return false;
             if (fullPath.IndexOf('/') >= 0 || windowsRoot.IndexOf('/') >= 0) return false;
             for (int i = 0; i < fullPath.Length; i++) if (fullPath[i] < 0x20) return false;
+            for (int i = 0; i < windowsRoot.Length; i++) if (windowsRoot[i] < 0x20) return false;
+            if (!IsAsciiDriveQualifiedPath(fullPath) || !IsAsciiDriveQualifiedPath(windowsRoot)) return false;
             string canonicalPath;
             string canonicalRoot;
             try {
-                if (!Path.IsPathRooted(fullPath) || !Path.IsPathRooted(windowsRoot)) return false;
                 canonicalPath = Path.GetFullPath(fullPath);
                 canonicalRoot = Path.GetFullPath(windowsRoot).TrimEnd('\\') + "\\";
             } catch (Exception ex) {
                 AtkBattery.SafeDiagnostic.Transition("display_watch", "flyout_path_norm:" + ex.GetType().Name);
                 return false;
             }
+            if (!IsAsciiDriveQualifiedPath(canonicalPath) || !IsAsciiDriveQualifiedPath(canonicalRoot)) return false;
             if (!canonicalPath.StartsWith(canonicalRoot, StringComparison.OrdinalIgnoreCase)) return false;
+            string relative = canonicalPath.Substring(canonicalRoot.Length);
+            bool inTrustedSubdir = false;
+            if (relative.StartsWith("SystemApps\\", StringComparison.OrdinalIgnoreCase)) {
+                inTrustedSubdir = relative.Length > "SystemApps\\".Length;
+            } else if (relative.StartsWith("System32\\", StringComparison.OrdinalIgnoreCase)) {
+                inTrustedSubdir = relative.IndexOf('\\', "System32\\".Length) < 0;
+            } else if (relative.StartsWith("SysWOW64\\", StringComparison.OrdinalIgnoreCase)) {
+                inTrustedSubdir = relative.IndexOf('\\', "SysWOW64\\".Length) < 0;
+            }
+            if (!inTrustedSubdir) return false;
             string fileName = Path.GetFileName(canonicalPath);
             return IsShellFlyoutProcessName(fileName);
         }
@@ -189,31 +259,43 @@ namespace AtkBatteryTray {
             GetWindowThreadProcessId(hwnd, out pid);
             if (pid == 0 || (int)pid == OwnProcessId) return false;
             long nowMs = MonotonicMilliseconds();
-            lock (FlyoutPidCacheGate) {
-                long cached;
-                if (FlyoutPidCache.TryGetValue(pid, out cached)) {
-                    long ageMs = nowMs - Math.Abs(cached);
-                    if (ageMs >= 0 && ageMs < 3000) {
-                        return cached > 0;
-                    }
-                }
-            }
             bool matched = false;
             IntPtr hProc = IntPtr.Zero;
             try {
                 hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
-                if (hProc != IntPtr.Zero) {
-                    var sb = new StringBuilder(1024);
-                    uint size = (uint)sb.Capacity;
-                    bool ok = QueryFullProcessImageName(hProc, 0, sb, ref size);
-                    if (!ok && Marshal.GetLastWin32Error() == 122) {
-                        sb = new StringBuilder(4096);
-                        size = (uint)sb.Capacity;
-                        ok = QueryFullProcessImageName(hProc, 0, sb, ref size);
+                if (hProc == IntPtr.Zero) return false;
+                long creationTime, exitTime, kernelTime, userTime;
+                bool hasCreationTime = GetProcessTimes(hProc, out creationTime, out exitTime, out kernelTime, out userTime) && creationTime > 0;
+                if (hasCreationTime) {
+                    lock (FlyoutPidCacheGate) {
+                        FlyoutPidCacheEntry cached;
+                        if (FlyoutPidCache.TryGetValue(pid, out cached) &&
+                            IsFlyoutPidCacheHit(cached.CachedAtMs, cached.CreationTime, nowMs, creationTime)) {
+                            return cached.Trusted;
+                        }
                     }
-                    if (ok && size > 0) {
-                        string fullPath = sb.ToString(0, (int)size);
-                        matched = IsTrustedWindowsFlyoutImage(fullPath, SystemWindowsRoot);
+                }
+                var sb = new StringBuilder(1024);
+                uint size = (uint)sb.Capacity;
+                bool ok = QueryFullProcessImageName(hProc, 0, sb, ref size);
+                if (!ok && Marshal.GetLastWin32Error() == 122) {
+                    sb = new StringBuilder(4096);
+                    size = (uint)sb.Capacity;
+                    ok = QueryFullProcessImageName(hProc, 0, sb, ref size);
+                }
+                if (ok && size > 0) {
+                    int safeLen = (int)Math.Min((uint)sb.Length, size);
+                    string fullPath = safeLen > 0 ? sb.ToString(0, safeLen) : "";
+                    matched = IsTrustedWindowsFlyoutImage(fullPath, SystemWindowsRoot);
+                }
+                if (hasCreationTime) {
+                    lock (FlyoutPidCacheGate) {
+                        if (FlyoutPidCache.Count >= 64) FlyoutPidCache.Clear();
+                        FlyoutPidCache[pid] = new FlyoutPidCacheEntry {
+                            CachedAtMs = nowMs,
+                            CreationTime = creationTime,
+                            Trusted = matched
+                        };
                     }
                 }
             } catch (Exception ex) {
@@ -221,10 +303,6 @@ namespace AtkBatteryTray {
                 matched = false;
             } finally {
                 if (hProc != IntPtr.Zero) CloseHandle(hProc);
-            }
-            lock (FlyoutPidCacheGate) {
-                if (FlyoutPidCache.Count >= 64) FlyoutPidCache.Clear();
-                FlyoutPidCache[pid] = matched ? nowMs : -nowMs;
             }
             return matched;
         }

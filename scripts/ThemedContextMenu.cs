@@ -41,18 +41,23 @@ namespace AtkBatteryTray {
         struct NativePoint { public int X, Y; }
 
         [DllImport("dwmapi.dll", PreserveSig = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
 
         [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
         [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern IntPtr WindowFromPoint(NativePoint point);
 
         [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
 
         [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool GetWindowRect(IntPtr hWnd, out NativeRect lpRect);
 
         static Font MenuFontFor(bool large) {
@@ -76,7 +81,7 @@ namespace AtkBatteryTray {
         }
 
         internal static void Apply(ContextMenuStrip menu) {
-            if (menu == null || menu.IsDisposed) return;
+            if (menu == null || menu.IsDisposed || menu.Disposing) return;
             menu.ShowImageMargin = false;
             menu.ShowCheckMargin = HasCheckableItems(menu.Items);
             menu.Padding = new Padding(0, 5, 0, 5);
@@ -146,7 +151,7 @@ namespace AtkBatteryTray {
 
         static void HandleTopLevelMenuOpened(object sender, EventArgs e) {
             var menu = sender as ContextMenuStrip;
-            if (menu == null || menu.IsDisposed || !menu.IsHandleCreated) return;
+            if (menu == null || menu.IsDisposed || menu.Disposing || !menu.IsHandleCreated) return;
             try {
                 Point cursor = Cursor.Position;
                 Rectangle menuBounds = menu.Bounds;
@@ -156,13 +161,14 @@ namespace AtkBatteryTray {
                 Screen screen = Screen.FromPoint(anchor);
                 if (screen == null) return;
                 Rectangle workArea = TrayPanelPlacement.WorkingArea(screen);
+                if (workArea.Width <= 0 || workArea.Height <= 0) return;
                 Rectangle? topBar = nearCursor ? TryDetectTopBarBounds(menu.Handle, cursor, screen.Bounds) : null;
                 Point safe = ComputeSafeTopLevelLocation(menuBounds, cursor, screen.Bounds, workArea, topBar, nearCursor);
                 uint flags = SwpNoSize | SwpNoActivate | SwpNoOwnerZOrder;
                 if (safe.X == menuBounds.Left && safe.Y == menuBounds.Top) flags |= SwpNoMove;
                 SetWindowPos(menu.Handle, HwndTopMost, safe.X, safe.Y, 0, 0, flags);
                 menu.BeginInvoke((MethodInvoker)delegate {
-                    if (!menu.IsDisposed && menu.Visible && menu.IsHandleCreated) {
+                    if (!menu.IsDisposed && !menu.Disposing && menu.Visible && menu.IsHandleCreated) {
                         try {
                             SetWindowPos(menu.Handle, HwndTopMost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpNoOwnerZOrder);
                         } catch (Exception ex) { SafeDiagnostic.Transition("context_menu", "topmost_reassert:" + ex.GetType().Name); }
@@ -172,8 +178,15 @@ namespace AtkBatteryTray {
         }
 
         static void ApplyWin11Corners(IntPtr hwnd) {
-            if (hwnd == IntPtr.Zero || VisualDesign.HighContrast) return;
+            if (hwnd == IntPtr.Zero) return;
             try {
+                if (VisualDesign.HighContrast) {
+                    int defaultCorner = 0; // DWMWCP_DEFAULT
+                    int defaultBorder = unchecked((int)0xFFFFFFFF); // DWMWA_COLOR_DEFAULT
+                    DwmSetWindowAttribute(hwnd, 33, ref defaultCorner, 4);
+                    DwmSetWindowAttribute(hwnd, 34, ref defaultBorder, 4);
+                    return;
+                }
                 int round = 2; // DWMWCP_ROUND
                 DwmSetWindowAttribute(hwnd, 33, ref round, 4);
                 var pal = ThemePalette.Current(Style.Dark);
@@ -183,7 +196,7 @@ namespace AtkBatteryTray {
         }
 
         internal static void SyncMenuTheme(ToolStripDropDown menu) {
-            if (menu == null || menu.IsDisposed) return;
+            if (menu == null || menu.IsDisposed || menu.Disposing) return;
             bool dark = Style.Dark;
             var pal = ThemePalette.Current(dark);
             var dropMenu = menu as ToolStripDropDownMenu;
@@ -286,26 +299,34 @@ namespace AtkBatteryTray {
                 if (e == null || e.Graphics == null || e.Item == null || !e.Item.Enabled) return;
                 bool active = e.Item.Selected || e.Item.Pressed;
                 if (!active) return;
+                int menuW = MenuClientWidth(e.Item);
+                if (menuW <= 0 || e.Item.Width <= 0 || e.Item.Height <= 0) return;
 
                 bool dark;
                 var pal = CurrentPalette(out dark);
                 var g = e.Graphics;
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                // Strictly symmetric [6px .. menuWidth - 6px] Fluent pill in menu coordinates regardless of item.Bounds.X
-                int menuW = MenuClientWidth(e.Item);
-                int itemX = e.Item.Bounds.X;
-                float left = Math.Max(1f, 6f - itemX);
-                float right = Math.Max(left + 12f, menuW - 6f - itemX);
-                var rect = new RectangleF(left, 1.5f, right - left, Math.Max(8f, e.Item.Height - 3f));
-                Color fill = VisualDesign.HighContrast
-                    ? SystemColors.Highlight
-                    : (dark ? Color.FromArgb(26, 255, 255, 255) : Color.FromArgb(18, 0, 0, 0));
-                CompactRenderer.Fill(g, rect, fill, 6f);
+                var state = g.Save();
+                try {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    // Strictly symmetric [6px .. menuWidth - 6px] Fluent pill in menu coordinates regardless of item.Bounds.X
+                    int itemX = e.Item.Bounds.X;
+                    float left = Math.Max(1f, 6f - itemX);
+                    float right = Math.Max(left + 12f, menuW - 6f - itemX);
+                    var rect = new RectangleF(left, 1.5f, right - left, Math.Max(8f, e.Item.Height - 3f));
+                    Color fill = VisualDesign.HighContrast
+                        ? SystemColors.Highlight
+                        : (dark ? Color.FromArgb(26, 255, 255, 255) : Color.FromArgb(18, 0, 0, 0));
+                    CompactRenderer.Fill(g, rect, fill, 6f);
+                } finally {
+                    g.Restore(state);
+                }
             }
 
             protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e) {
                 if (e == null || e.Graphics == null || e.Item == null) return;
+                int menuW = MenuClientWidth(e.Item);
+                if (menuW <= 0 || e.Item.Width <= 0 || e.Item.Height <= 0) return;
                 bool dark;
                 var pal = CurrentPalette(out dark);
                 bool active = e.Item.Enabled && (e.Item.Selected || e.Item.Pressed);
@@ -316,48 +337,55 @@ namespace AtkBatteryTray {
                 bool hasCheck = OwnerShowsCheckMargin(e.Item);
                 var mi = e.Item as ToolStripMenuItem;
                 bool hasArrow = mi != null && mi.HasDropDownItems;
-                int menuW = MenuClientWidth(e.Item);
                 int itemX = e.Item.Bounds.X;
                 int left = hasCheck ? Math.Max(28 - itemX, e.TextRectangle.X) : Math.Max(4, 14 - itemX);
                 int rightEdge = menuW - (hasArrow ? 26 : 14) - itemX;
                 int w = Math.Max(20, rightEdge - left);
+                bool rightAligned = (e.TextFormat & TextFormatFlags.Right) != 0;
                 // Align text vertically to exact item center so text and pill highlight share the exact midline
                 var centeredRect = new Rectangle(left, 0, w, e.Item.Height);
+                TextFormatFlags align = rightAligned ? TextFormatFlags.Right : TextFormatFlags.Left;
                 TextRenderer.DrawText(
                     e.Graphics,
                     e.Text,
                     e.TextFont,
                     centeredRect,
                     fg,
-                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
+                    align | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.PreserveGraphicsClipping);
             }
 
             protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e) {
-                if (e == null || e.Graphics == null || e.Item == null) return;
+                if (e == null || e.Graphics == null || e.Item == null || e.Item.Width <= 0 || e.Item.Height <= 0) return;
                 bool dark;
                 var pal = CurrentPalette(out dark);
                 var g = e.Graphics;
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                Color fg = VisualDesign.HighContrast
-                    ? ((e.Item.Selected || e.Item.Pressed) ? SystemColors.HighlightText : SystemColors.MenuText)
-                    : pal.Selected;
-                float cx = Math.Max(10f, 16f - e.Item.Bounds.X);
-                float cy = e.Item.Height / 2f;
-                using (var pen = new Pen(fg, 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) {
-                    g.DrawLines(pen, new[] {
-                        new PointF(cx - 4f, cy),
-                        new PointF(cx - 1.2f, cy + 3f),
-                        new PointF(cx + 4.5f, cy - 3.2f)
-                    });
+                var state = g.Save();
+                try {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    Color fg = VisualDesign.HighContrast
+                        ? ((e.Item.Selected || e.Item.Pressed) ? SystemColors.HighlightText : SystemColors.MenuText)
+                        : pal.Selected;
+                    float cx = Math.Max(10f, 16f - e.Item.Bounds.X);
+                    float cy = e.Item.Height / 2f;
+                    using (var pen = new Pen(fg, 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) {
+                        g.DrawLines(pen, new[] {
+                            new PointF(cx - 4f, cy),
+                            new PointF(cx - 1.2f, cy + 3f),
+                            new PointF(cx + 4.5f, cy - 3.2f)
+                        });
+                    }
+                } finally {
+                    g.Restore(state);
                 }
             }
 
             protected override void OnRenderSeparator(ToolStripSeparatorRenderEventArgs e) {
                 if (e == null || e.Graphics == null || e.Item == null) return;
+                int menuW = MenuClientWidth(e.Item);
+                if (menuW <= 0 || e.Item.Height <= 0) return;
                 bool dark;
                 var pal = CurrentPalette(out dark);
                 int y = e.Item.Height / 2;
-                int menuW = MenuClientWidth(e.Item);
                 int itemX = e.Item.Bounds.X;
                 int x1 = Math.Max(4, 12 - itemX);
                 int x2 = Math.Max(x1 + 8, menuW - 12 - itemX);
@@ -369,22 +397,28 @@ namespace AtkBatteryTray {
 
             protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e) {
                 if (e == null || e.Graphics == null || e.Item == null) return;
+                int menuW = MenuClientWidth(e.Item);
+                if (menuW <= 0 || e.Item.Width <= 0 || e.Item.Height <= 0) return;
                 bool dark;
                 var pal = CurrentPalette(out dark);
                 Color fg = VisualDesign.HighContrast
                     ? ((e.Item.Selected || e.Item.Pressed) ? SystemColors.HighlightText : SystemColors.MenuText)
                     : pal.Muted;
                 var g = e.Graphics;
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                int menuW = MenuClientWidth(e.Item);
-                float cx = Math.Max(16f, menuW - 16f - e.Item.Bounds.X);
-                float cy = e.Item.Height / 2f;
-                using (var pen = new Pen(fg, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) {
-                    g.DrawLines(pen, new[] {
-                        new PointF(cx - 2.2f, cy - 3.6f),
-                        new PointF(cx + 1.8f, cy),
-                        new PointF(cx - 2.2f, cy + 3.6f)
-                    });
+                var state = g.Save();
+                try {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    float cx = Math.Max(16f, menuW - 16f - e.Item.Bounds.X);
+                    float cy = e.Item.Height / 2f;
+                    using (var pen = new Pen(fg, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) {
+                        g.DrawLines(pen, new[] {
+                            new PointF(cx - 2.2f, cy - 3.6f),
+                            new PointF(cx + 1.8f, cy),
+                            new PointF(cx - 2.2f, cy + 3.6f)
+                        });
+                    }
+                } finally {
+                    g.Restore(state);
                 }
             }
         }

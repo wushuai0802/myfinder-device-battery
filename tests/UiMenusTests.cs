@@ -773,6 +773,40 @@ static class UiMenusTests {
         }
         var clamped=ThemedContextMenu.ComputeSafeTopLevelLocation(new Rectangle(5000,5000,-100,-200),new Point(100,100),new Rectangle(0,0,1920,1080),new Rectangle(0,0,1920,1040),null,false);
         Check(clamped.X<=1918&&clamped.Y<=1036,"ComputeSafeTopLevelLocation clamps negative menu dimensions inside work area");
+
+        // All ThemedContextMenu P/Invokes (including dwmapi.dll) pin DllImportSearchPath.System32
+        int cmDllCount=0; bool cmAllSys32=true;
+        foreach(var mi in typeof(ThemedContextMenu).GetMethods(BindingFlags.Static|BindingFlags.NonPublic|BindingFlags.Public)){
+            if(Attribute.IsDefined(mi,typeof(System.Runtime.InteropServices.DllImportAttribute))){
+                cmDllCount++;
+                var sp=(System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute)Attribute.GetCustomAttribute(mi,typeof(System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute));
+                if(sp==null||sp.Paths!=System.Runtime.InteropServices.DllImportSearchPath.System32) cmAllSys32=false;
+            }
+        }
+        Check(cmDllCount==5&&cmAllSys32,"ThemedContextMenu pins all dwmapi/user32 P/Invokes to DllImportSearchPath.System32");
+
+        // Renderer saves and restores Graphics state (no PixelOffsetMode/SmoothingMode leak) and skips zero-size items
+        using(var renderMenu=new ContextMenuStrip()){
+            var item=new ToolStripMenuItem("高亮项") { Size=new Size(140,28) };
+            item.Select();
+            renderMenu.Items.Add(item);
+            renderMenu.Size=new Size(160,40);
+            ThemedContextMenu.Apply(renderMenu);
+            var renderer=renderMenu.Renderer;
+            var invokeFlags=BindingFlags.Instance|BindingFlags.NonPublic;
+            using(var bmp=new Bitmap(160,40))using(var g=Graphics.FromImage(bmp)){
+                g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.None;
+                g.PixelOffsetMode=System.Drawing.Drawing2D.PixelOffsetMode.Default;
+                renderer.GetType().GetMethod("OnRenderMenuItemBackground",invokeFlags).Invoke(renderer,new object[]{new ToolStripItemRenderEventArgs(g,item)});
+                Check(g.SmoothingMode==System.Drawing.Drawing2D.SmoothingMode.None&&g.PixelOffsetMode==System.Drawing.Drawing2D.PixelOffsetMode.Default,"OnRenderMenuItemBackground restores Graphics SmoothingMode and PixelOffsetMode");
+                renderer.GetType().GetMethod("OnRenderItemCheck",invokeFlags).Invoke(renderer,new object[]{new ToolStripItemImageRenderEventArgs(g,item,Rectangle.Empty)});
+                renderer.GetType().GetMethod("OnRenderArrow",invokeFlags).Invoke(renderer,new object[]{new ToolStripArrowRenderEventArgs(g,item,Rectangle.Empty,Color.White,ArrowDirection.Right)});
+                Check(g.SmoothingMode==System.Drawing.Drawing2D.SmoothingMode.None,"OnRenderItemCheck and OnRenderArrow restore Graphics SmoothingMode");
+                var zeroItem=new ToolStripMenuItem("空尺寸") { AutoSize=false, Size=Size.Empty };
+                renderer.GetType().GetMethod("OnRenderItemText",invokeFlags).Invoke(renderer,new object[]{new ToolStripItemTextRenderEventArgs(g,zeroItem,"空尺寸",Rectangle.Empty,Color.White,renderMenu.Font,TextFormatFlags.Right)});
+                Check(true,"ThemedMenuRenderer safely skips zero-size items without throwing");
+            }
+        }
     }
     static void ThemedToastPopupScaleAndLifecycleGuards(){
         var req=new ThemedToastRequest {

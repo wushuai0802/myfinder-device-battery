@@ -108,30 +108,39 @@ namespace AtkBatteryTray {
         static DateTime cachedTaskbarSampleAtUtc = DateTime.MinValue;
 
         [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern IntPtr GetDC(IntPtr hWnd);
 
         [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
 
         [DllImport("gdi32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern IntPtr CreateCompatibleDC(IntPtr hDC);
 
         [DllImport("gdi32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool DeleteDC(IntPtr hDC);
 
         [DllImport("gdi32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern IntPtr CreateCompatibleBitmap(IntPtr hDC, int nWidth, int nHeight);
 
         [DllImport("gdi32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern IntPtr SelectObject(IntPtr hDC, IntPtr hgdiobj);
 
         [DllImport("gdi32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool DeleteObject(IntPtr hObject);
 
         [DllImport("gdi32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool BitBlt(IntPtr hdcDest, int nXDest, int nYDest, int nWidth, int nHeight, IntPtr hdcSrc, int nXSrc, int nYSrc, int dwRop);
 
         [DllImport("gdi32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern int GetDIBits(IntPtr hdc, IntPtr hbmp, uint uStartScan, uint cScanLines, byte[] lpvBits, ref BITMAPINFO lpbi, uint uUsage);
 
         const int SRCCOPY = 0x00CC0020;
@@ -397,11 +406,20 @@ namespace AtkBatteryTray {
             return FromSolidColor(fallback, false, false, previousIsDark);
         }
 
+        static bool TryMakeStripRect(long x, long y, int w, int h, long bLeft, long bTop, long bRight, long bBottom, out Rectangle rect) {
+            rect = Rectangle.Empty;
+            if (x < bLeft || x + w > bRight || y < bTop || y + h > bBottom) return false;
+            if (x < Int32.MinValue || x > Int32.MaxValue - w || y < Int32.MinValue || y > Int32.MaxValue - h) return false;
+            rect = new Rectangle((int)x, (int)y, w, h);
+            return true;
+        }
+
         // Computes a tiny adjacent clear strip strictly outside targetPhysicalRect so no window hiding is ever needed.
         internal static Rectangle ComputeAdjacentStripRect(Rectangle targetPhysicalRect, Rectangle bounds, bool taskbarMode) {
             int stripW = 16;
             int stripH = taskbarMode ? 8 : 16;
             int margin = 4;
+            if (targetPhysicalRect.Width <= 0 || targetPhysicalRect.Height <= 0) return Rectangle.Empty;
             if (bounds.Width < stripW || bounds.Height < stripH) return Rectangle.Empty;
 
             long bLeft = bounds.Left;
@@ -413,28 +431,21 @@ namespace AtkBatteryTray {
             long tRight = (long)targetPhysicalRect.Left + targetPhysicalRect.Width;
             long tBottom = (long)targetPhysicalRect.Top + targetPhysicalRect.Height;
 
+            Rectangle rect;
             // Try left of target first (ideal for bottom/top taskbar overlay sitting to left of tray)
             long leftX = tLeft - margin - stripW;
             long centerY = tTop + Math.Max(0L, ((long)targetPhysicalRect.Height - stripH) / 2L);
-            if (leftX >= bLeft && leftX + stripW <= bRight && centerY >= bTop && centerY + stripH <= bBottom) {
-                return new Rectangle((int)leftX, (int)centerY, stripW, stripH);
-            }
+            if (TryMakeStripRect(leftX, centerY, stripW, stripH, bLeft, bTop, bRight, bBottom, out rect)) return rect;
             // Try above target (vertical taskbar or bottom-docked widget)
             long topY = tTop - margin - stripH;
             long centerX = tLeft + Math.Max(0L, ((long)targetPhysicalRect.Width - stripW) / 2L);
-            if (topY >= bTop && topY + stripH <= bBottom && centerX >= bLeft && centerX + stripW <= bRight) {
-                return new Rectangle((int)centerX, (int)topY, stripW, stripH);
-            }
+            if (TryMakeStripRect(centerX, topY, stripW, stripH, bLeft, bTop, bRight, bBottom, out rect)) return rect;
             // Try below target (top-docked widget)
             long botY = tBottom + margin;
-            if (botY >= bTop && botY + stripH <= bBottom && centerX >= bLeft && centerX + stripW <= bRight) {
-                return new Rectangle((int)centerX, (int)botY, stripW, stripH);
-            }
+            if (TryMakeStripRect(centerX, botY, stripW, stripH, bLeft, bTop, bRight, bBottom, out rect)) return rect;
             // Try right of target (left-docked widget)
             long rightX = tRight + margin;
-            if (rightX >= bLeft && rightX + stripW <= bRight && centerY >= bTop && centerY + stripH <= bBottom) {
-                return new Rectangle((int)rightX, (int)centerY, stripW, stripH);
-            }
+            if (TryMakeStripRect(rightX, centerY, stripW, stripH, bLeft, bTop, bRight, bBottom, out rect)) return rect;
             return Rectangle.Empty;
         }
 

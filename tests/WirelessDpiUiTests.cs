@@ -259,8 +259,26 @@ static class WirelessDpiUiTests {
             // CustomDpiStagesDialog constructs and validates live
             using(var dlg=new CustomDpiStagesDialog("GPW4\r\n",new[]{800,1200,2400},editable.Dpi.Stages,true,100,20000,50)) {
                 Check(dlg.Input.Text=="800, 1200, 2400"&&dlg.HintLabel.Text.Contains("3 个档位"),"#1985: CustomDpiStagesDialog initializes with current custom stages");
+                Check(dlg.HintLabel.MaximumSize.Width>=120,"CustomDpiStagesDialog binds HintLabel MaximumSize for wrapping");
+                Check(dlg.HintLabel.Font!=null&&dlg.HintLabel.Font.SizeInPoints<11f,"CustomDpiStagesDialog renders HintLabel with description font rather than title font");
                 dlg.Input.Text="100,200,300,400,500,600,700";
                 Check(dlg.HintLabel.Text.Contains("最多支持设置 6 个"),"#1985: CustomDpiStagesDialog displays live validation error for >6 stages");
+            }
+            // CustomDpiStagesDialog rejects non-empty custom values when !canEditValue and hardwareStages is empty/null
+            using(var roDlg=new CustomDpiStagesDialog("ReadOnlyMouse",new[]{800},new int[0],false,100,20000,50)) {
+                Check(roDlg.HintLabel.Text.Contains("未提供可选板载档位"),"CustomDpiStagesDialog rejects custom stages when non-editable device has no hardware stages");
+                Control[] saveBtns=roDlg.Controls.Find("CustomDpiSaveButton",true);
+                Check(saveBtns.Length==1&&!saveBtns[0].Enabled,"CustomDpiStagesDialog disables Save when non-editable device has no hardware stages");
+                roDlg.Input.Text="";
+                Check(saveBtns[0].Enabled,"CustomDpiStagesDialog still allows blank reset when non-editable device has no hardware stages");
+            }
+            // InlineDpiEditPopup runs initial validation in constructor for out-of-range / off-step initialValue
+            using(var invalidInit=new InlineDpiEditPopup(new Rectangle(100,100,40,20),50,100,20000,50,true,1f,null,null)) {
+                Check(!invalidInit.IsInputValid,"InlineDpiEditPopup validates out-of-range initialValue in constructor");
+            }
+            using(var snappedInit=new InlineDpiEditPopup(new Rectangle(100,100,40,20),825,100,20000,50,true,1f,null,null)) {
+                Control[] hints=snappedInit.Controls.Find("InlineDpiHintLabel",true);
+                Check(snappedInit.IsInputValid&&hints.Length==1&&hints[0].Text.Contains("将对齐至 800"),"InlineDpiEditPopup displays step-snap hint immediately for off-step initialValue");
             }
             // InlineDpiEditPopup non-finite dpiScale clamping and post-Dispose callback suppression
             int cancelCalls=0;
