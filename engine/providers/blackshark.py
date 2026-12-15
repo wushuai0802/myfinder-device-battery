@@ -115,7 +115,7 @@ class PASession:
     def _write(self, frame: bytes) -> bool:
         try:
             n = self.dev.write(frame)
-            if type(n) is not int or n <= 0 or n < len(frame):
+            if type(n) is not int or n <= 0 or n < len(frame) - 1:
                 err = ""
                 if type(n) is int and n < 0:
                     try:

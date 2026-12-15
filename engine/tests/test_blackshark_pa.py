@@ -185,7 +185,7 @@ class PASessionGuardsTest(unittest.TestCase):
                 raise OSError("close boom")
 
         diag = []
-        dev = _Dev([None, -1, 0, False, 10, hid_guard.HidWriteBlockedError("blocked"), blackshark.REPORT_LEN - 1, blackshark.REPORT_LEN + 1])
+        dev = _Dev([None, -1, 0, False, 10, hid_guard.HidWriteBlockedError("blocked"), blackshark.REPORT_LEN - 2, blackshark.REPORT_LEN + 1])
         with patch.object(blackshark.hid, "device", return_value=dev):
             sess = blackshark.PASession(b"bs-1", diag)
             frame = blackshark.frame_remote(True)

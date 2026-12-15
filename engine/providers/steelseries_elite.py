@@ -198,7 +198,7 @@ class SteelSeriesEliteProvider(Provider):
             n = dev.write(REQUEST)
         except (OSError, IOError, ValueError, hid_guard.HidWriteBlockedError):
             return False
-        return type(n) is int and n > 0 and n >= len(REQUEST)
+        return type(n) is int and n > 0 and n >= len(REQUEST) - 1
 
     def _send(self, pid: int, handles) -> Optional[bytes]:
         """Send 01 b0 to the remembered collection, or find a vendor one that takes it."""

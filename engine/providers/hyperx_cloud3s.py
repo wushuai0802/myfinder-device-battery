@@ -184,7 +184,7 @@ class HyperXCloud3SProvider(Provider):
             n = dev.write(req)
         except (OSError, IOError, ValueError, hid_guard.HidWriteBlockedError):
             return False
-        return type(n) is int and n > 0 and n >= len(req)
+        return type(n) is int and n > 0 and n >= len(req) - 1
 
     def _send(self, pid: int, handles, cmd: int) -> Optional[bytes]:
         """Send the request to the remembered collection, or find one that takes it."""

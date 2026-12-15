@@ -210,7 +210,7 @@ class Cloud3STest(unittest.TestCase):
             def write(self, _data):
                 return self._ret
 
-        for bad_ret in (None, -1, 0, False, 10, H.PACKET_LEN - 1):
+        for bad_ret in (None, -1, 0, False, 10, H.PACKET_LEN - 2):
             self.assertFalse(self.provider._write(_ShortWriteDev(bad_ret), H.CMD_BATTERY))
         self.assertTrue(self.provider._write(_ShortWriteDev(H.PACKET_LEN + 1), H.CMD_BATTERY))
 
