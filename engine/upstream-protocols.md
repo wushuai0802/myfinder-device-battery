@@ -6105,3 +6105,13 @@ For 342D:E554 (#2728), [NUT108 type check](https://github.com/lie-jiu/nut108-dri
 - [youmikk/X-Battery @ 6477cead，src/backends/aula_sc580se.rs L9–25](https://github.com/youmikk/X-Battery/blob/6477cead2ee0bd44541103636f8b7973bb9ef108/src/backends/aula_sc580se.rs#L9-L25)、[L55–77](https://github.com/youmikk/X-Battery/blob/6477cead2ee0bd44541103636f8b7973bb9ef108/src/backends/aula_sc580se.rs#L55-L77)、[L141–165](https://github.com/youmikk/X-Battery/blob/6477cead2ee0bd44541103636f8b7973bb9ef108/src/backends/aula_sc580se.rs#L141-L165)、[L198–203](https://github.com/youmikk/X-Battery/blob/6477cead2ee0bd44541103636f8b7973bb9ef108/src/backends/aula_sc580se.rs#L198-L203) 对应查询、在线位和实测样本。[ferloom #1124](https://github.com/ferloom/Wireless-Device-Battery-Monitor/issues/1124) 明确同版本、接口、递增序号和 M057 的 76% 帧。[狼蛛官网下载目录](https://www.aulacn.com/index/index/driverdownload.html) 第 1482 行条目 218 区分 SC580SE 与条目 323 SC580，未下载或运行程序。
 
 本轮亦复核了 #2959 的 [vigil-watt @ c97adc38，docs/hardware/brands/inphic.md L30–69](https://github.com/evren-oct/vigil-watt/blob/c97adc389b60b0e945a62cddacbaaace39887723/docs/hardware/brands/inphic.md#L30-L69) 和 [SC360 公开样本 L24–47](https://github.com/user-attachments/files/35653610/issue-aula-sc360.md)。现有 248A 方案已按轮递增序号。样本型号字符串的文字释义与十六进制不符，插线时的 100% 也不能证明满电，保留中性名称，未加命令。
+
+## 2026-12-15 读取失败复核
+
+以下三项均为 **C 级待实机验证**，只调整已有读取器的报告编号或读取窗口，不新增写入命令。
+
+**#3110/#3114　达尔优 EK75 2.4G 接收器，260D:0042。** 两份 beta.2 诊断的 MI_03 000C:0001 只有 65 字节 Feature，没有编号报告，读取器因 0x0A 未证明而未发送。官方 `https://dr.dareu.com/products/0042/0042.json`（SHA-256 `e667942b5add9f220bc88ff7614c7d7bc7e019592202843898527805608f458f`）为 `USB 2.4G Receiver`、`Type=2`、`FwType=0`，与已实机验证的 `0037.json`（`e8ce18c1757be0e16f5754292ad3548eb1650f8faab05a0deceb206e790da30e`）相同；`js/device.js` 的 `HidUsbDeviceBase` 对 FwType 0 使用 `ReportId=0`（蓝牙为 7）。改为 MI_03、无编号 Feature 0x00、槽位 0x10，请求仍为 `00 10 03 07 80`。#3114 的 `260D:0045` 是 EK75 键盘蓝牙链路（`0045.json` `FwType=0`，Col07 推定报告 07），蓝牙电量已由系统读取，本轮不接入。
+
+**#2578　AKG N9 Hybrid，0ECB:20D9。** beta.2 仍为 `No valid battery response`。上游 vigil-watt `docs/hardware/devices/akg.md` 第 2–3 节的实机日志显示首次认领需 13 个非空片段才读到 `len=0`，并在窗口内重试空读和其他报告编号。原实现只等 4 次空闲、查询后读 12 次，任何空读即结束。现改为发送前最多 20 次、查询后最多 60 次（间隔 50 ms），空读或其他编号继续等待，格式错误仍立即停止，长度 0 重置重复片段比较。仍只发一次查询。
+
+**#3105　HECATE G2 MAX 无线版，35BB:A239。** 查询已发出但单次 350 ms 读取未得到有效回复。Octans `engine/family_request.c` L9701–9731 在一次 `D0 35 BB 01 00` 后最多读 6 个 220 ms 输入报告并跳过无法解析的帧，现有 `hecate_g5max` 读取器同样跳过无关帧。现对 A239 采用相同的 6 次读取，只接受 `D0 35 BB .. 00` 状态帧，第一帧状态决定结果；离线状态不产生读数，不重发。
