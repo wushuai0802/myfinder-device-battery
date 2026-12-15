@@ -142,6 +142,58 @@ class Polling(unittest.TestCase):
         self.assertEqual(P.HyperXAlpha2Provider().poll(), [])
         self.assertEqual(self.fake.written, [])
 
+    def test_reads_after_short_write_and_guards_malformed_inventory(self):
+        from unittest.mock import patch
+
+        for bad_written in (-1, 0, False, None, 10, len(P.make_request()) - 1):
+            read_after_write = [0]
+
+            class _ShortDev(FakeDevice):
+                def __init__(self):
+                    super().__init__([None, REPLY_51])
+                    self._wrote = False
+
+                def write(self, data):
+                    self._wrote = True
+                    return bad_written
+
+                def read(self, length, timeout_ms):
+                    if self._wrote:
+                        read_after_write[0] += 1
+                    return super().read(length, timeout_ms)
+
+                def close(self):
+                    raise OSError("close boom")
+
+            P.hid.device = _ShortDev
+            prov = P.HyperXAlpha2Provider()
+            [st] = prov.poll()
+            self.assertEqual((st.level, st.charging), (51, False))
+            self.assertGreater(read_after_write[0], 0)
+            diag = "\n".join(prov.diagnostics())
+            self.assertIn("short/failed write", diag)
+            self.assertIn("close: close boom", diag)
+
+        # Malformed inventory + None usage formatting + None enumerate + open_device error
+        prov = P.HyperXAlpha2Provider()
+        self.assertIsNone(prov._pick(["bad", {"usage_page": None, "usage": None}]))
+        self.assertTrue(any("None:None" in line for line in prov.diagnostics()))
+
+        P.hidlist.enumerate = lambda vid: [
+            "bad",
+            {"product_id": [P.PID], "usage_page": P.USAGE_PAGE, "usage": P.USAGE, "path": b"p1"},
+            {"product_id": P.PID, "usage_page": P.USAGE_PAGE, "usage": P.USAGE, "path": b"bad\x00p"},
+        ]
+        self.assertEqual(prov.poll(), [])
+
+        P.hidlist.enumerate = lambda vid: None
+        self.assertEqual(prov.poll(), [])
+
+        P.hidlist.enumerate = lambda vid: infos_for(SHAPE)
+        with patch.object(P.hid_guard, "open_device", side_effect=OSError("guard open fail")):
+            self.assertEqual(prov.poll(), [])
+            self.assertTrue(any("open: guard open fail" in line for line in prov.diagnostics()))
+
 
 if __name__ == "__main__":
     unittest.main()
