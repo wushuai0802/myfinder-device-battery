@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime, timezone
+import math
 import re
 import time
 
@@ -65,18 +66,30 @@ _HARDWARE_RE = re.compile(
 )
 
 
+def _has_control_chars(text):
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text)
+
+
+def _hashable_path(path):
+    return isinstance(path, (bytes, str)) and bool(path)
+
+
 def _valid_parent(physical, pid):
-    if not isinstance(physical, str) or not physical or physical.startswith("collection:"):
+    if (type(pid) is not int or pid not in PIDS
+            or not isinstance(physical, str) or not physical
+            or physical.lower().startswith("collection:")):
         return False
     expected = f"{pid:04x}"
     return re.fullmatch(
-        r"pnp:usb\\vid_7768&pid_" + expected + r"(?:&rev_[0-9a-f]{4})?\\[^\\\s]+",
+        r"pnp:usb\\vid_7768&pid_" + expected + r"(?:&rev_[0-9a-f]{4})?\\[^\\\s\x00-\x1f\x7f]+",
         physical,
         re.I,
     ) is not None
 
 
 def _valid_path(path, pid):
+    if type(pid) is not int or pid not in PIDS:
+        return False
     if isinstance(path, bytes):
         try:
             text = path.decode("utf-8")
@@ -89,7 +102,7 @@ def _valid_path(path, pid):
     parts = text.split("#")
     expected_prefix = f"vid_7768&pid_{pid:04x}"
     return (bool(text)
-            and "\0" not in text
+            and not _has_control_chars(text)
             and len(parts) in (3, 4)
             and parts[0].casefold() == "\\\\?\\hid"
             and parts[1].lower().startswith(expected_prefix)
@@ -98,13 +111,28 @@ def _valid_path(path, pid):
             and (len(parts) == 3 or bool(parts[3])))
 
 
+def _is_target_id(info):
+    if not isinstance(info, dict):
+        return False
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
+    return type(vid) is int and vid == VID and type(pid) is int and pid in PIDS
+
+
+def _is_target_collection(info):
+    if not _is_target_id(info):
+        return False
+    up = info.get("usage_page")
+    usage = info.get("usage")
+    return type(up) is int and type(usage) is int and (up, usage) == COLLECTION
+
+
 def matches_collection(info):
     """Exact IN9 SLE / AJ159 NearLink MI_01 FFB2:0001 identity/interface/path gate."""
-    pid = info.get("product_id")
-    return (info.get("vendor_id") == VID
-            and pid in PIDS
-            and (pid != AJ159_PID or info.get("product_string") == AJ159_PRODUCT)
-            and (info.get("usage_page"), info.get("usage")) == COLLECTION
+    if not _is_target_collection(info):
+        return False
+    pid = info["product_id"]
+    return ((pid != AJ159_PID or info.get("product_string") == AJ159_PRODUCT)
             and type(info.get("interface_number")) is int
             and info["interface_number"] == INTERFACE_NUMBER
             and _valid_path(info.get("path"), pid))
@@ -118,10 +146,14 @@ def aj159_windows_report_candidate(info):
     matching the ATK NANO / MCHOSE V3 collection-maximum-mismatch pattern. Strictly scoped
     to 7768:6426 ("AJAZZ NearLink"); 642C/6D2C remain strictly in==64.
     """
-    if (info.get("product_id") != AJ159_PID
+    if not isinstance(info, dict):
+        return False
+    in_len = info.get("input_report_length")
+    out_len = info.get("output_report_length")
+    if (type(info.get("product_id")) is not int or info["product_id"] != AJ159_PID
             or not matches_collection(info)
-            or (info.get("input_report_length"), info.get("output_report_length"))
-            != (REPORT_BYTES, REPORT_BYTES)
+            or type(in_len) is not int or type(out_len) is not int
+            or (in_len, out_len) != (REPORT_BYTES, REPORT_BYTES)
             or info.get("report_descriptor_error") != "collection maximum mismatch"
             or info.get("input_report_sizes") is not None):
         return False
@@ -129,9 +161,13 @@ def aj159_windows_report_candidate(info):
     if not isinstance(declared, dict):
         return False
     key = str(INPUT_ID)
+    in_map = declared.get("input")
+    out_map = declared.get("output")
     feature = declared.get("feature")
-    return (declared.get("input") == {key: 2 * REPORT_BYTES - 1}
-            and declared.get("output") == {key: REPORT_BYTES}
+    return (isinstance(in_map, dict) and list(in_map.keys()) == [key]
+            and type(in_map[key]) is int and in_map[key] == 2 * REPORT_BYTES - 1
+            and isinstance(out_map, dict) and list(out_map.keys()) == [key]
+            and type(out_map[key]) is int and out_map[key] == REPORT_BYTES
             and (feature is None or feature == {}))
 
 
@@ -175,10 +211,8 @@ class InphicProvider(Provider):
 
     def _inventory_safe(self, inventory):
         paths = set()
-        for info in inventory:
-            if (info.get("vendor_id") != VID
-                    or info.get("product_id") not in PIDS
-                    or (info.get("usage_page"), info.get("usage")) != COLLECTION):
+        for info in (inventory or ()):
+            if not _is_target_collection(info):
                 continue
             pid = info["product_id"]
             physical = info.get("physical_id")
@@ -193,9 +227,7 @@ class InphicProvider(Provider):
         return True
 
     def _pick(self, physical, infos):
-        candidates = [d for d in infos
-                      if d.get("vendor_id") == VID and d.get("product_id") in PIDS
-                      and (d.get("usage_page"), d.get("usage")) == COLLECTION]
+        candidates = [d for d in infos if _is_target_collection(d)]
         if len(candidates) != 1:
             self._diag.append("missing or ambiguous passive input collection; not opened")
             return None
@@ -227,9 +259,10 @@ class InphicProvider(Provider):
         saw_zero = False
         read_len = info["input_report_length"]
         for _ in range(MAX_READS):
-            remaining_ms = min(READ_WINDOW_MS, int((deadline - time.monotonic()) * 1000))
-            if remaining_ms <= 0:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 break
+            remaining_ms = max(1, min(READ_WINDOW_MS, math.ceil(remaining * 1000)))
             raw = dev.read(read_len, remaining_ms)
             if not raw:
                 break
@@ -277,7 +310,7 @@ class InphicProvider(Provider):
             dev = entry[1]
             try:
                 dev.close()
-            except OSError:
+            except (OSError, ValueError):
                 self._diag.append("HID handle close failed")
 
     def close(self):
@@ -302,25 +335,30 @@ class InphicProvider(Provider):
             return []
         try:
             inventory = hidlist.enumerate(VID)
-        except OSError:
+        except (OSError, ValueError):
             self._diag.append("enumeration failed; retaining history")
             return [self._historical(s) for s in self._last.values()]
+        inventory = [info for info in (inventory or ()) if isinstance(info, dict)]
         inventory_safe = self._inventory_safe(inventory)
         groups = {}
         present_paths = set()
         for info in inventory:
-            if info.get("vendor_id") != VID or info.get("product_id") not in PIDS:
+            if not _is_target_id(info):
                 continue
-            present_paths.add(info.get("path"))
+            path = info.get("path")
+            if _hashable_path(path):
+                present_paths.add(path)
             physical = info.get("physical_id", "")
-            if not isinstance(physical, str) or not physical or physical.startswith("collection:"):
+            if (not isinstance(physical, str) or not physical
+                    or physical.lower().startswith("collection:")
+                    or _has_control_chars(physical)):
                 self._diag.append("USB parent unproven; collection uniqueness unknown; not opened")
                 continue
             groups.setdefault(physical, []).append(info)
         result = []
         found = set()
         for physical, infos in groups.items():
-            self._paths[physical] = {d.get("path") for d in infos if d.get("path")}
+            self._paths[physical] = {d.get("path") for d in infos if _hashable_path(d.get("path"))}
             level = None
             info = self._pick(physical, infos) if inventory_safe else None
             if info is None:
@@ -344,8 +382,8 @@ class InphicProvider(Provider):
                         except (OSError, ValueError):
                             try:
                                 dev.close()
-                            except OSError:
-                                pass
+                            except (OSError, ValueError):
+                                self._diag.append("HID handle close failed")
                             raise
                         self._handles[physical] = (identity, dev)
                         level = self._listen(dev, info)
