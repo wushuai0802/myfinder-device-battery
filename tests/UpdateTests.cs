@@ -912,8 +912,21 @@ static class UpdateTests {
         Check(!UpdateSchedule.CanCheck(null,now,now.AddMinutes(-5),true,true),"UpdateSchedule.CanCheck tolerates null state");
         var rolledBack=new UpdateState {LastCheckUtc=now.AddHours(3)};
         Check(UpdateSchedule.CanCheck(rolledBack,now,now.AddMinutes(-5),true,true),"UpdateSchedule.CanCheck recovers when LastCheckUtc is in the future after clock rollback");
+        var smallJitter=new UpdateState {LastCheckUtc=now.AddSeconds(3)};
+        Check(!UpdateSchedule.CanCheck(smallJitter,now,now.AddMinutes(-5),true,true),"UpdateSchedule.CanCheck honors 5s NTP jitter tolerance on LastCheckUtc instead of bypassing interval");
         Check(UpdateSchedule.CanCheck(new UpdateState(),now,now.AddMinutes(10),true,true),"UpdateSchedule.CanCheck recovers when clock rolls backward past started timestamp");
         Check(!UpdateSchedule.CanCheck(new UpdateState(),now,now.AddSeconds(3),true,true),"UpdateSchedule.CanCheck preserves startup delay within 5s NTP clock jitter");
+        Check(!UpdateSchedule.CanCheck(new UpdateState(),DateTime.MaxValue,DateTime.MaxValue,true,true),"UpdateSchedule.CanCheck does not overflow near DateTime.MaxValue");
+
+        // 3b. ActiveCloudNotice sanitizes Bidi overrides, controls, and lone surrogates from cached state
+        string dirtyNoticePath=Path.Combine(root,"dirty-notice-state.json");
+        File.WriteAllText(dirtyNoticePath,UpdateJson.Text(new UpdateState {CloudNotice="公告\u202E\u0007\uD800安全提示\u2066"}));
+        var noticeChecker=new UpdateChecker(new Http(),dirtyNoticePath,"1.3.4",now.AddDays(-1));
+        Check(noticeChecker.ActiveCloudNotice=="公告安全提示","ActiveCloudNotice strips Bidi overrides, control chars, and lone surrogates");
+
+        // 3c. UpdateDownload rejects null/blank target directory and CleanStale handles DateTime.MinValue cleanly
+        Throws<ArgumentNullException>(()=>new UpdateDownload(new Http(),new Installer(),"1.3.4","",Path.Combine(root,"u-dir")),"UpdateDownload rejects empty target install directory");
+        UpdateDownload.CleanStale(Path.Combine(root,"missing-stale-dir"),DateTime.MinValue);
 
         // 4. CachedRelease validates CloudMirrors even when CloudMirrorOnly=false and Assets when CloudMirrorOnly&&SponsorDirectAvailable
         var tamperedMirrors=Release("1.3.9");
