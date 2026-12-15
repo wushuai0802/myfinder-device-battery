@@ -12,6 +12,13 @@ if str(ENGINE_DIR) not in sys.path:
 from providers import hecate_g5max as HECATE
 
 
+D0_PATH = b"\\\\?\\hid#vid_35bb&pid_a00b&mi_03&col03#x"
+ED_PATH = b"\\\\?\\hid#vid_35bb&pid_a00b&mi_03&col04#x"
+WAKE_FRAME = bytes([0xED, 0x01]) + bytes(62)
+QUERY = bytes([0xD0, 0x35, 0xBB, 0x01, 0x00]) + bytes(59)
+REPLY_68 = bytes([0xD0, 0x35, 0xBB, 0x0A, 0x00, 0x01, 0x44, 0x00]) + bytes(56)
+
+
 class _RouterDevice:
     def __init__(self, endpoints):
         self.endpoints = endpoints
@@ -55,8 +62,8 @@ class HecateG5MaxReadOnlyTests(unittest.TestCase):
         ctrl = {
             "vendor_id": 0x35BB,
             "product_id": pid,
-            "path": b"col03-d0",
-            "physical_id": self.PHYS,
+            "path": b"\\\\?\\hid#vid_35bb&pid_a00b&mi_03&col03#x",
+            "physical_id": self.PHYS, "interface_number": 3, "product_string": HECATE.WAKE_PRODUCT,
             "usage_page": 0xFF02,
             "usage": 0x0002,
             "input_report_sizes": {report_id: 64},
@@ -67,8 +74,8 @@ class HecateG5MaxReadOnlyTests(unittest.TestCase):
             items.append({
                 "vendor_id": 0x35BB,
                 "product_id": pid,
-                "path": b"col04-ed",
-                "physical_id": self.PHYS,
+                "path": b"\\\\?\\hid#vid_35bb&pid_a00b&mi_03&col04#x",
+                "physical_id": self.PHYS, "interface_number": 3, "product_string": HECATE.WAKE_PRODUCT,
                 "usage_page": 0xFF02,
                 "usage": 0x0002,
                 "input_report_sizes": {"237": 64},
@@ -80,7 +87,7 @@ class HecateG5MaxReadOnlyTests(unittest.TestCase):
         reply = bytes([0xD0, 0x35, 0xBB, 0x0A, 0x00, 0x01, 0x44, 0x00]) + bytes(56)
         ctrl_ep = _Endpoint(reply_batches=[reply])
         led_ep = _Endpoint()
-        router = _RouterDevice({b"col03-d0": ctrl_ep, b"col04-ed": led_ep})
+        router = _RouterDevice({D0_PATH: ctrl_ep, ED_PATH: led_ep})
 
         prov = HECATE.HecateG5MaxProvider()
         with patch.object(HECATE.hidlist, "enumerate", return_value=self._descriptors()), \
@@ -90,18 +97,17 @@ class HecateG5MaxReadOnlyTests(unittest.TestCase):
         self.assertEqual(len(statuses), 1)
         self.assertEqual((statuses[0].level, statuses[0].charging, statuses[0].charging_known), (68, False, True))
         self.assertEqual(ctrl_ep.writes, [bytes([0xD0, 0x35, 0xBB, 0x01, 0x00]) + bytes(59)])
-        self.assertEqual(router.opened, [b"col03-d0"])
+        self.assertEqual(router.opened, [D0_PATH])
         self.assertEqual(led_ep.writes, [])
-        self.assertFalse(hasattr(HECATE, "make_wake_request"))
 
-    def test_silent_wireless_all_pids_and_bad_frames_never_send_ed01_or_retry(self):
+    def test_silent_non_a00b_pids_never_send_ed01_or_retry(self):
         invalid_echo = bytes([0x02, 0x35, 0xBB, 0x0A, 0x00, 0x01, 0x50, 0x00]) + bytes(56)
-        for pid in sorted(HECATE.WIRELESS_PIDS | HECATE.WIRED_PIDS):
+        for pid in sorted((HECATE.WIRELESS_PIDS | HECATE.WIRED_PIDS) - {HECATE.WAKE_PID}):
             report_byte = HECATE.REPORT_WIRELESS if pid in HECATE.WIRELESS_PIDS else HECATE.REPORT_WIRED
             for batches in ([], [invalid_echo]):
                 ctrl_ep = _Endpoint(reply_batches=batches)
                 led_ep = _Endpoint()
-                router = _RouterDevice({b"col03-d0": ctrl_ep, b"col04-ed": led_ep})
+                router = _RouterDevice({D0_PATH: ctrl_ep, ED_PATH: led_ep})
                 prov = HECATE.HecateG5MaxProvider()
                 with self.subTest(pid=hex(pid), had_noise=bool(batches)), \
                      patch.object(HECATE.hidlist, "enumerate", return_value=self._descriptors(pid=pid)), \
@@ -109,21 +115,75 @@ class HecateG5MaxReadOnlyTests(unittest.TestCase):
                     self.assertEqual(prov.poll(), [])
                 self.assertEqual(len(ctrl_ep.writes), 1)
                 self.assertEqual(ctrl_ep.writes[0][:5], bytes([report_byte, 0x35, 0xBB, 0x01, 0x00]))
-                self.assertNotIn(b"col04-ed", router.opened)
+                self.assertNotIn(ED_PATH, router.opened)
                 self.assertEqual(led_ep.writes, [])
                 self.assertIn("HECATE G5Max no battery reply within timeout", prov.diagnostics())
 
     def test_linked_zero_off_never_opens_led_or_reports_silent_diag(self):
         off_reply = bytes([0xD0, 0x35, 0xBB, 0x04, 0x00, 0x00, 68, 0x00]) + bytes(56)
         led_ep = _Endpoint()
-        router = _RouterDevice({b"col03-d0": _Endpoint(reply_batches=[off_reply]), b"col04-ed": led_ep})
+        router = _RouterDevice({D0_PATH: _Endpoint(reply_batches=[off_reply]), ED_PATH: led_ep})
         prov = HECATE.HecateG5MaxProvider()
         with patch.object(HECATE.hidlist, "enumerate", return_value=self._descriptors()), \
              patch.object(HECATE.hid, "device", lambda: router):
             self.assertEqual(prov.poll(), [])
-        self.assertEqual(router.opened, [b"col03-d0"])
+        self.assertEqual(router.opened, [D0_PATH])
         self.assertEqual(led_ep.writes, [])
         self.assertEqual(prov.diagnostics(), [])
+
+
+class HecateG5MaxWakeFallbackTests(unittest.TestCase):
+    PHYS = HecateG5MaxReadOnlyTests.PHYS
+
+    def _run(self, prov, ctrl_batches, descriptors=None, now=1000.0):
+        ctrl_ep = _Endpoint(reply_batches=ctrl_batches)
+        led_ep = _Endpoint()
+        router = _RouterDevice({D0_PATH: ctrl_ep, ED_PATH: led_ep})
+        descriptors = descriptors or HecateG5MaxReadOnlyTests()._descriptors()
+        with patch.object(HECATE.hidlist, "enumerate", return_value=descriptors), \
+             patch.object(HECATE.hid, "device", lambda: router), \
+             patch.object(HECATE.time, "sleep") as sleep, \
+             patch.object(HECATE.time, "monotonic", return_value=now):
+            statuses = prov.poll()
+        return statuses, ctrl_ep, led_ep, sleep
+
+    def test_2886_silent_receiver_reads_after_one_ed01_wake(self):
+        # #2886 hardware: Col03 silent; ED 01 on Col04, then D0 35 BB 01 00 -> 68 %.
+        prov = HECATE.HecateG5MaxProvider()
+        statuses, ctrl_ep, led_ep, sleep = self._run(prov, [b"", REPLY_68])
+        self.assertEqual([(s.level, s.charging) for s in statuses], [(68, False)])
+        self.assertEqual(led_ep.writes, [WAKE_FRAME])
+        self.assertEqual(ctrl_ep.writes, [QUERY, QUERY])
+        sleep.assert_called_once_with(HECATE.WAKE_DELAY_S)
+        self.assertIn("HECATE G5Max silent: sent one ED 01 wake on MI_03 Col04", prov.diagnostics())
+
+    def test_wake_is_rate_limited_per_receiver(self):
+        prov = HECATE.HecateG5MaxProvider()
+        _, _, led1, _ = self._run(prov, [], now=1000.0)
+        _, _, led2, _ = self._run(prov, [], now=1000.0 + HECATE.WAKE_COOLDOWN_S - 1)
+        self.assertIn("HECATE G5Max ED 01 wake skipped: cooldown", prov.diagnostics())
+        _, _, led3, _ = self._run(prov, [], now=1000.0 + HECATE.WAKE_COOLDOWN_S)
+        self.assertEqual((led1.writes, led2.writes, led3.writes), ([WAKE_FRAME], [], [WAKE_FRAME]))
+
+    def test_no_wake_when_reply_arrives_or_identity_differs(self):
+        base = HecateG5MaxReadOnlyTests()._descriptors()
+        variants = [
+            [dict(d, product_string="HECATE G5 Max") for d in base],
+            [base[0], dict(base[1], interface_number=4)],
+            [base[0], dict(base[1], path=ED_PATH.replace(b"col04", b"col05"))],
+            [base[0], dict(base[1], output_report_sizes={"237": 32})],
+            [base[0], base[1], dict(base[1])],  # duplicate wake collection
+        ]
+        for descriptors in variants:
+            prov = HECATE.HecateG5MaxProvider()
+            with self.subTest(descriptors=descriptors):
+                statuses, _, led_ep, _ = self._run(prov, [], descriptors=descriptors)
+                self.assertEqual(statuses, [])
+                self.assertEqual(led_ep.writes, [])
+        prov = HECATE.HecateG5MaxProvider()
+        statuses, _, led_ep, _ = self._run(prov, [REPLY_68])
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual(led_ep.writes, [])
 
 
 if __name__ == "__main__":

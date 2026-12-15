@@ -620,7 +620,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/hecate_g5max.py",
-      "matchScope": "精确 35BB:A00B/A226/A228/A22B/A22C/A22D/A23F/A211/A229/A23E，FF02:0002 且描述符证明 Report 0xD0/0xE0",
+      "matchScope": "精确 35BB:A00B/A226/A228/A22B/A22C/A22D/A23F/A211/A229/A23E，FF02:0002 且描述符证明 Report 0xD0/0xE0；为用户测试放宽（#2850/#2886，待实机验证）：仅 35BB:A00B 且产品串为“HECATE G5 Max无线版”时，若 0xD0 查询完全无回包，才在 MI_03 Col04（Output 0xED/64）发一次官方 HECATE 1.2.0 同款 ED 01 唤醒帧并重查一次，每个接收器至少间隔 5 分钟，并写入诊断",
       "reference": "engine/upstream-protocols.md#batch-12-02-batch-2-clean-room-upstream-absorption-battery-hub577c5991-mit"
     },
     {

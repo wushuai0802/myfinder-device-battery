@@ -7,9 +7,16 @@ no third-party code copied) and MyFinder user diagnostics #201/#211/#221/#892/#8
 - Wireless receivers/docks expose 3-5 FF02:0002 collections; only the exact device
   control collection declares Report ID 0xD0 (208) on both input (>=8B) and output
   (>=5B). Wired cables declare Report ID 0xE0 (224).
-- Sends only one read-only battery query `[report, 0x35, 0xBB, 0x01, 0x00]` zero-padded
-  to the runtime descriptor-proven output report length; background poll NEVER sends
-  `ED 01` LED wake frames (preventing audio crackle/pop across wireless batches).
+- Sends one read-only battery query `[report, 0x35, 0xBB, 0x01, 0x00]` zero-padded
+  to the runtime descriptor-proven output report length.
+- Silent-receiver fallback (#2850/#2886, relaxed for user testing, Grade C): only for
+  35BB:A00B "HECATE G5 Max无线版", only when the 0xD0 query got no frame at all (not
+  "off", not an I/O error), at most once per WAKE_COOLDOWN_S per receiver, one 64-byte
+  `ED 01 00..` on the MI_03 Col04 collection proven as Output 0xED/64, then 250 ms and
+  one more 0xD0 query. Same frame/timing as HECATE 1.2.0 (battery-hub 679d47d
+  table.js L445-452 / tabled.js L149-165; ferloom 48fbc82 hecate.rs L44-60; Octans
+  a71ed0c family_request.c L3503, L8579-8680). Sending it on every poll made audio
+  crackle (battery-hub #929), hence the cooldown.
 - Reply layout: `[report, 0x35, 0xBB, payload_len (>=3), 0x00, linked, level_raw, charge_raw]`.
   For wireless `0xD0`, `linked != 1` indicates headset off/disconnected.
   `level` accepts raw `1..100` only (no modulo wrap); when `payload_len >= 4`,
@@ -53,6 +60,13 @@ MIN_INPUT_BYTES = 8
 MAX_REPORT_BYTES = 512
 READ_TIMEOUT_MS = 400
 MAX_READS = 8
+WAKE_PID = 0xA00B
+WAKE_PRODUCT = "HECATE G5 Max无线版"
+WAKE_INTERFACE = 3
+WAKE_REPORT_ID = 0xED
+WAKE_REPORT_BYTES = 64
+WAKE_DELAY_S = 0.25
+WAKE_COOLDOWN_S = 300.0
 
 
 def report_id_for_pid(pid: int) -> Optional[int]:
@@ -69,6 +83,10 @@ def make_request(report_id: int, out_length: int) -> List[int]:
     if type(out_length) is not int or not MIN_OUTPUT_BYTES <= out_length <= MAX_REPORT_BYTES:
         raise ValueError("unproven HECATE output report length")
     return [report_id, 0x35, 0xBB, 0x01, 0x00] + [0] * (out_length - MIN_OUTPUT_BYTES)
+
+
+def make_wake_request() -> List[int]:
+    return [WAKE_REPORT_ID, 0x01] + [0] * (WAKE_REPORT_BYTES - 2)
 
 
 def parse_reply(raw: object, report_id: int, expected_length: int) -> Optional[Tuple[Optional[int], bool, bool]]:
@@ -118,6 +136,7 @@ class HecateG5MaxProvider(Provider):
 
     def __init__(self):
         self._diag: List[str] = []
+        self._last_wake: Dict[str, float] = {}
 
     def _pick(self, mine: List[dict], report_id: int) -> Optional[Tuple[dict, int, int]]:
         matched = []
@@ -134,6 +153,46 @@ class HecateG5MaxProvider(Provider):
             self._diag.append("HECATE G5Max 0x%02X collection missing/ambiguous" % report_id)
             return None
         return matched[0]
+
+    @staticmethod
+    def _pick_wake(mine: List[dict], ctrl: dict) -> Optional[dict]:
+        if ctrl.get("product_id") != WAKE_PID or ctrl.get("product_string") != WAKE_PRODUCT:
+            return None
+        key = str(WAKE_REPORT_ID)
+        matched = []
+        for info in mine:
+            path = info.get("path")
+            if isinstance(path, bytes):
+                path_text = path.decode("ascii", "replace")
+            elif isinstance(path, str):
+                path_text = path
+            else:
+                continue
+            if (info is ctrl or not path_text
+                    or info.get("product_id") != WAKE_PID
+                    or info.get("product_string") != WAKE_PRODUCT
+                    or info.get("interface_number") != WAKE_INTERFACE
+                    or (info.get("usage_page"), info.get("usage")) != COLLECTION
+                    or "mi_03&col04" not in path_text.lower()):
+                continue
+            if (info.get("output_report_sizes") == {key: WAKE_REPORT_BYTES}
+                    and info.get("input_report_sizes") == {key: WAKE_REPORT_BYTES}):
+                matched.append(info)
+        return matched[0] if len(matched) == 1 else None
+
+    def _send_wake(self, wake_info: dict) -> bool:
+        dev = hid_guard.open_device(self.name, allowed_paths=(wake_info["path"],))
+        try:
+            dev.open_path(wake_info["path"])
+            req = make_wake_request()
+            return dev.write(req) == len(req)
+        except (OSError, ValueError):
+            return False
+        finally:
+            try:
+                dev.close()
+            except OSError:
+                self._diag.append("HECATE G5 Max HID handle close failed")
 
     def _exchange(self, info: dict, report_id: int, in_len: int, out_len: int) -> Tuple[str, Optional[Tuple[int, bool, bool]]]:
         dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
@@ -172,12 +231,36 @@ class HecateG5MaxProvider(Provider):
         report_id: int,
         in_len: int,
         out_len: int,
+        *,
+        mine: Optional[List[dict]] = None,
+        physical: Optional[str] = None,
     ) -> Optional[Tuple[int, bool, bool]]:
         state, parsed = self._exchange(info, report_id, in_len, out_len)
         if state == "ok":
             return parsed
-        if state == "silent":
-            self._diag.append("HECATE G5Max no battery reply within timeout")
+        if state != "silent":
+            return None
+        wake = (self._pick_wake(mine, info)
+                if report_id == REPORT_WIRELESS and mine is not None and physical else None)
+        if wake is not None:
+            now = time.monotonic()
+            last = self._last_wake.get(physical)
+            if last is not None and now - last < WAKE_COOLDOWN_S:
+                self._diag.append("HECATE G5Max ED 01 wake skipped: cooldown")
+            else:
+                self._last_wake[physical] = now
+                if self._send_wake(wake):
+                    self._diag.append("HECATE G5Max silent: sent one ED 01 wake on MI_03 Col04")
+                    time.sleep(WAKE_DELAY_S)
+                    state, parsed = self._exchange(info, report_id, in_len, out_len)
+                    if state == "ok":
+                        self._diag.append("HECATE G5Max replied after ED 01 wake")
+                        return parsed
+                    if state != "silent":
+                        return None
+                else:
+                    self._diag.append("HECATE G5Max ED 01 wake write failed")
+        self._diag.append("HECATE G5Max no battery reply within timeout")
         return None
 
     def poll(self) -> List[DeviceStatus]:
@@ -218,7 +301,7 @@ class HecateG5MaxProvider(Provider):
             if picked is None:
                 continue
             info, in_len, out_len = picked
-            reading = self._query(info, report_id, in_len, out_len)
+            reading = self._query(info, report_id, in_len, out_len, mine=mine, physical=physical)
             if reading is None:
                 continue
             level, charging, charging_known = reading

@@ -255,11 +255,13 @@ def _leobog_feature_validator(frame: bytes) -> Optional[str]:
 
 
 def _hecate_g5max_write_validator(frame: bytes) -> Optional[str]:
-    # Strict allowlist: read-only battery query [0xD0|0xE0, 0x35, 0xBB, 0x01, 0x00, ...] only.
-    # ED 01 LED wake frames are strictly forbidden in background poll to avoid wireless audio pop.
+    # Allowlist: read-only battery query [0xD0|0xE0, 0x35, 0xBB, 0x01, 0x00, ...], or the exact
+    # 64-byte HECATE 1.2.0 wake [0xED, 0x01, 0...] that the provider rate-limits (#2850/#2886).
     if len(frame) >= 5 and frame[0] in (0xD0, 0xE0) and frame[1:5] == b"\x35\xbb\x01\x00":
         return None
-    return "HECATE G5 Max non-battery command forbidden (allowlist: 0xD0/0xE0 35 BB 01 00)"
+    if len(frame) == 64 and frame[:2] == b"\xed\x01" and not any(frame[2:]):
+        return None
+    return "HECATE G5 Max non-battery command forbidden (allowlist: 0xD0/0xE0 35 BB 01 00 or 64B ED 01 00..)"
 
 
 def _hyperx_flight_s_write_validator(frame: bytes) -> Optional[str]:
