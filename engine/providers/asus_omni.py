@@ -55,13 +55,22 @@ def parse_reply(reply):
     return reply[5], reply[10] > 0, ""
 
 
+def _has_control_chars(text):
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text)
+
+
 def _receiver(info):
+    if not isinstance(info, dict):
+        return False
     return (type(info.get("vendor_id")) is int and info["vendor_id"] == VID
             and type(info.get("product_id")) is int and info["product_id"] in PIDS)
 
 
 def _collection(info):
-    expected_iface = INTERFACES.get(info.get("product_id"))
+    if not isinstance(info, dict):
+        return False
+    pid = info.get("product_id")
+    expected_iface = INTERFACES.get(pid) if type(pid) is int else None
     if (expected_iface is None
             or any(type(info.get(field)) is not int for field in (
                 "interface_number", "usage_page", "usage"))
@@ -77,11 +86,13 @@ def _collection(info):
     # The boundary excludes Col030 and arbitrary suffixes. No other collection
     # or a token in the instance/serial segment can substitute for this route.
     parts = text.split("#")
-    return (len(parts) >= 3 and "\0" not in text
+    return (len(parts) >= 3 and not _has_control_chars(text)
             and re.search(rf"&mi_{expected_iface:02x}&col03(?:&|$)", parts[1], re.I) is not None)
 
 
 def _reports(info):
+    if not isinstance(info, dict):
+        return False
     for direction in ("input", "output"):
         maximum = info.get(direction + "_report_length")
         sizes = info.get(direction + "_report_sizes")
@@ -180,12 +191,15 @@ class AsusOmniProvider(Provider):
             self._diag.append("OMNI enumeration failed")
             return []
         groups = {}
-        for info in inventory:
+        for info in (inventory or ()):
+            if not isinstance(info, dict):
+                continue
             if not _receiver(info):
                 self._diag.append("OMNI identity mismatch; not opened")
                 continue
             physical = info.get("physical_id")
             if (not isinstance(physical, str) or not physical.strip()
+                    or _has_control_chars(physical)
                     or physical.casefold().startswith("collection:")):
                 self._diag.append("OMNI USB parent unproven; not opened")
                 continue
@@ -193,7 +207,7 @@ class AsusOmniProvider(Provider):
         result = []
         now = time.monotonic()
         self._last = {key: sample for key, sample in self._last.items()
-                      if key in groups and now - sample[0] <= ASLEEP_KEEP}
+                      if key in groups and 0 <= now - sample[0] <= ASLEEP_KEEP}
         for physical, infos in groups.items():
             info = self._pick(infos)
             if info is None:
@@ -208,7 +222,8 @@ class AsusOmniProvider(Provider):
                 reading = self._query(dev)
                 if reading is _ASLEEP:
                     sample = self._last.get(physical)
-                    if sample and sample[1] == info["path"] and time.monotonic() - sample[0] <= ASLEEP_KEEP:
+                    if (sample and sample[1] == info["path"]
+                            and 0 <= time.monotonic() - sample[0] <= ASLEEP_KEEP):
                         result.append(replace(sample[2], online=False, cached=True, charging_known=False))
                 elif reading is not None:
                     status = DeviceStatus(

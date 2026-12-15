@@ -386,6 +386,29 @@ class AsusOmniTests(unittest.TestCase):
                 self.assertEqual(bus.opened, bus.closed)
                 self.assertEqual(bus.writes, [(i["path"], REQUEST) for i in infos])
 
+    def test_malformed_inventory_control_chars_and_negative_clock_skew_guards(self):
+        self.assertFalse(A._receiver(None))
+        self.assertFalse(A._collection(None))
+        self.assertFalse(A._reports(None))
+        self.assertFalse(A._collection(entry(path=entry()["path"] + b"\r\n")))
+        self.assertFalse(A._collection(entry(product_id=float(0x1ACE))))
+
+        self.rejected([entry(physical_id="receiver\na")], "OMNI USB parent unproven; not opened")
+
+        with fixture([reply(77)], [None, "bad", entry()]) as bus:
+            statuses = P().poll()
+            self.assertEqual([s.level for s in statuses], [77])
+            self.assertEqual(bus.opened, [entry()["path"]])
+
+        # Negative monotonic skew discards stale asleep cache rather than treating it as fresh
+        asleep = reply()
+        asleep[1:3] = [0xFF, 0xAA]
+        provider = P()
+        with fixture([reply(63)]), patch.object(A.time, "monotonic", return_value=100):
+            self.assertEqual([s.level for s in provider.poll()], [63])
+        with fixture([asleep]), patch.object(A.time, "monotonic", return_value=50):
+            self.assertEqual(provider.poll(), [])
+
 
 if __name__ == "__main__":
     unittest.main()
