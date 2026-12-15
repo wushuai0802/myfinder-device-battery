@@ -339,6 +339,91 @@ class AtkAxeGamepadTests(unittest.TestCase):
         self.assertTrue(out_mix[0].level_unavailable)
         self.assertTrue(any("inconsistent battery replies" in d for d in prov_mix.diagnostics()))
 
+    def test_casefold_grouping_strict_types_nonfinite_clock_and_guard_isolation(self):
+        # 1. Non-dict, unhashable fields, and bool usage=True fail closed without TypeError.
+        for bad in (
+            None,
+            "junk",
+            {"vendor_id": [0x413D], "product_id": 0x2131, "usage_page": 0xFF10, "usage": 1},
+            {"vendor_id": 0x413D, "product_id": 0x2131, "usage_page": 0xFF10, "usage": True},
+        ):
+            self.assertFalse(matches_collection(bad))
+        self.assertEqual(display_name(None), "2.4G 无线手柄（413D）")
+        self.assertEqual(display_name({"vendor_id": [0x413D], "product_id": 0x2131}), "2.4G 无线手柄（413D）")
+
+        base_info = {
+            "vendor_id": 0x413D,
+            "product_id": 0x2131,
+            "usage_page": 0xFF10,
+            "usage": 0x0001,
+            "input_report_length": 64,
+            "output_report_length": 64,
+            "input_report_sizes": {"129": 64},
+            "output_report_sizes": {"128": 64},
+            "physical_id": r"pnp:usb\vid_413d&pid_2131\pad1",
+            "path": b"axe-ok",
+            "product_string": "Controller",
+        }
+
+        # 2. Mixed-case duplicate physical_id collapses into ambiguous group; NUL/blank paths and None enumerate fail closed.
+        dup_u = dict(base_info, physical_id=r"PNP:USB\VID_413D&PID_2131\PAD1", path=b"p1")
+        dup_l = dict(base_info, physical_id=r"pnp:usb\vid_413d&pid_2131\pad1", path=b"p2")
+        with patch.object(atk_axe_gamepad, "hid", object()), \
+             patch.object(atk_axe_gamepad.hidlist, "enumerate", return_value=[dup_u, dup_l]), \
+             patch.object(atk_axe_gamepad.hid_guard, "open_device", side_effect=AssertionError("must not open")):
+            self.assertEqual(AtkAxeGamepadProvider().poll(), [])
+
+        with patch.object(atk_axe_gamepad, "hid", object()), \
+             patch.object(atk_axe_gamepad.hidlist, "enumerate", return_value=[
+                 dict(base_info, path=b"bad\x00p"), dict(base_info, physical_id="p2", path=b"   ")
+             ]), \
+             patch.object(atk_axe_gamepad.hid_guard, "open_device", side_effect=AssertionError("must not open")):
+            self.assertEqual(AtkAxeGamepadProvider().poll(), [])
+
+        with patch.object(atk_axe_gamepad, "hid", object()), \
+             patch.object(atk_axe_gamepad.hidlist, "enumerate", return_value=None):
+            self.assertEqual(AtkAxeGamepadProvider().poll(), [])
+
+        # 3. HidWriteBlockedError aborts immediately (no 4x retry) and isolates sibling; non-finite clock + noisy close work.
+        payload = bytes.fromhex("c503af98379a30d41718a25ff71039")  # bucket 7 -> 67%
+
+        class _OkDev:
+            def __init__(self):
+                self.last_seq = 0
+
+            def open_path(self, _p):
+                pass
+
+            def write(self, data):
+                self.last_seq = data[2]
+                return len(data)
+
+            def read(self, _n, timeout=0):
+                if timeout == 1:
+                    return b""
+                return bytes([0x81, 0xF9, self.last_seq, 0x00, len(payload)]) + payload + bytes(REPORT_BYTES - 20)
+
+            def close(self):
+                raise ValueError("closed")
+
+        blocked_calls = {"n": 0}
+        b_info = dict(base_info, physical_id=r"pnp:usb\vid_413d&pid_2131\pad0", path=b"axe-blocked")
+        ok_info = dict(base_info, physical_id=r"pnp:usb\vid_413d&pid_2131\pad1", path=b"axe-ok")
+
+        def _guarded(_name, allowed_paths=()):
+            if b"axe-blocked" in allowed_paths:
+                blocked_calls["n"] += 1
+                raise hid_guard.HidWriteBlockedError("blocked")
+            return _OkDev()
+
+        with patch.object(atk_axe_gamepad, "hid", object()), \
+             patch.object(atk_axe_gamepad.hidlist, "enumerate", side_effect=lambda v: [None, b_info, ok_info] if v == 0x413D else []), \
+             patch.object(atk_axe_gamepad.hid_guard, "open_device", side_effect=_guarded), \
+             patch.object(atk_axe_gamepad.time, "monotonic", return_value=float("nan")):
+            statuses = AtkAxeGamepadProvider().poll()
+        self.assertEqual(blocked_calls["n"], 1)
+        self.assertEqual([s.level for s in statuses], [None, 67])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -39,6 +39,7 @@ try:
 except ImportError:  # pragma: no cover
     hid = None
 
+from battery_hid import clamp_timeout_ms
 import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider
@@ -117,7 +118,15 @@ def decode_battery_level(payload: bytes) -> Optional[int]:
     return BATTERY_CODE_TO_LEVEL.get(code)
 
 
-def reports_proven(info: dict) -> bool:
+def _valid_path(path) -> bool:
+    if isinstance(path, bytes):
+        return bool(path) and b"\x00" not in path and bool(path.strip())
+    if isinstance(path, str):
+        return bool(path) and "\x00" not in path and bool(path.strip())
+    return False
+
+
+def reports_proven(info: object) -> bool:
     """Require the exact 64-byte Output 0x80 / Input 0x81 descriptor proof."""
     if not isinstance(info, dict):
         return False
@@ -125,11 +134,16 @@ def reports_proven(info: dict) -> bool:
     incoming = info.get("input_report_sizes")
     if not isinstance(output, dict) or not isinstance(incoming, dict):
         return False
+    out_val = output.get(str(REPORT_ID_OUT))
+    in_val = incoming.get(str(REPORT_ID_IN))
+    out_len = info.get("output_report_length")
+    in_len = info.get("input_report_length")
     return (
         output == {str(REPORT_ID_OUT): REPORT_BYTES}
         and incoming == {str(REPORT_ID_IN): REPORT_BYTES}
-        and info.get("output_report_length") == REPORT_BYTES
-        and info.get("input_report_length") == REPORT_BYTES
+        and type(out_val) is int and type(in_val) is int
+        and type(out_len) is int and out_len == REPORT_BYTES
+        and type(in_len) is int and in_len == REPORT_BYTES
     )
 
 
@@ -139,16 +153,26 @@ def _path_text(path) -> str:
     return path if isinstance(path, str) else ""
 
 
-def matches_collection(info: dict) -> bool:
+def matches_collection(info: object) -> bool:
+    if not isinstance(info, dict):
+        return False
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
+    up = info.get("usage_page")
+    usage = info.get("usage")
     return (
-        (info.get("vendor_id"), info.get("product_id")) in DEVICES
-        and (info.get("usage_page"), info.get("usage")) == COLLECTION
+        type(vid) is int and type(pid) is int and (vid, pid) in DEVICES
+        and type(up) is int and type(usage) is int and (up, usage) == COLLECTION
     )
 
 
-def display_name(info: dict) -> str:
+def display_name(info: object) -> str:
     """Use neutral naming on shared OEM 413D:2131; keep ATK name on ATK's 373B:10FC."""
-    identity = (info.get("vendor_id"), info.get("product_id"))
+    if not isinstance(info, dict):
+        return "2.4G 无线手柄（413D）"
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
+    identity = (vid, pid) if type(vid) is int and type(pid) is int else None
     if identity == (WIRED_VID, WIRED_PID):
         return "ATK 战斧手柄"
     raw_product = info.get("product_string")
@@ -180,7 +204,7 @@ class AtkAxeGamepadProvider(Provider):
         try:
             inventory = []
             for vendor in (VID, WIRED_VID):
-                inventory.extend(hidlist.enumerate(vendor))
+                inventory.extend(hidlist.enumerate(vendor) or ())
         except OSError:
             self._diag.append("ATK AXE gamepad enumeration failed")
             return []
@@ -189,14 +213,15 @@ class AtkAxeGamepadProvider(Provider):
         for info in inventory:
             if not matches_collection(info):
                 continue
-            physical = info.get("physical_id") or _path_text(info.get("path"))
-            if not physical:
+            raw_phys = info.get("physical_id")
+            physical = raw_phys if isinstance(raw_phys, str) and raw_phys.strip() and "\x00" not in raw_phys else _path_text(info.get("path"))
+            if not physical or not physical.strip() or "\x00" in physical:
                 self._diag.append("ATK AXE gamepad collection without identity: skipped")
                 continue
-            groups.setdefault(physical, []).append(info)
+            groups.setdefault(physical.casefold(), []).append(info)
 
         result = []
-        for physical, candidates in groups.items():
+        for physical, candidates in sorted(groups.items()):
             if len(candidates) != 1:
                 self._diag.append("ATK AXE gamepad FF10:0001 collection ambiguous: not opened")
                 continue
@@ -207,7 +232,7 @@ class AtkAxeGamepadProvider(Provider):
                 )
                 continue
             path = info.get("path")
-            if not isinstance(path, (bytes, str)) or not path:
+            if not _valid_path(path):
                 self._diag.append("ATK AXE gamepad collection without path: not opened")
                 continue
             name = display_name(info)
@@ -238,20 +263,47 @@ class AtkAxeGamepadProvider(Provider):
         sequence = _next_sequence()
         frame = bytes([REPORT_ID_OUT, 0xF9, sequence, 0x00, len(query)]) + query
         frame += bytes(REPORT_BYTES - len(frame))
-        if dev.write(list(frame)) != len(frame):
+        written = dev.write(list(frame))
+        if type(written) is not int or written != len(frame):
             return "write_failed", None
-        deadline = time.monotonic() + READ_WINDOW_MS / 1000
+        start = time.monotonic()
+        deadline = start + READ_WINDOW_MS / 1000 if math.isfinite(start) else None
         for _ in range(MAX_READS):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            raw = dev.read(REPORT_BYTES, max(1, min(READ_WINDOW_MS, int(math.ceil(remaining * 1000)))))
-            if not raw or len(raw) < REPLY_HEADER + REPLY_PAYLOAD:
+            if deadline is not None:
+                now = time.monotonic()
+                if not math.isfinite(now):
+                    break
+                remaining = deadline - now
+                if remaining <= 0:
+                    break
+                timeout_ms = clamp_timeout_ms(remaining, READ_WINDOW_MS)
+            else:
+                timeout_ms = READ_WINDOW_MS
+            raw = dev.read(REPORT_BYTES, timeout_ms)
+            if not raw:
+                if deadline is None:
+                    break
                 continue
-            reply = bytes(raw)
+            if isinstance(raw, (bytes, bytearray)):
+                reply = bytes(raw)
+            elif (isinstance(raw, (list, tuple))
+                  and all(type(b) is int and 0 <= b <= 255 for b in raw)):
+                reply = bytes(raw)
+            else:
+                if deadline is None:
+                    break
+                continue
+            if len(reply) < REPLY_HEADER + REPLY_PAYLOAD:
+                if deadline is None:
+                    break
+                continue
             if reply[0] != REPORT_ID_IN or reply[1] != 0xF9 or reply[2] != sequence:
+                if deadline is None:
+                    break
                 continue
             if reply[4] != REPLY_PAYLOAD:
+                if deadline is None:
+                    break
                 continue
             payload = reply[REPLY_HEADER:REPLY_HEADER + REPLY_PAYLOAD]
             # A device-info echo or clone noise frame can share 0x0F length;
@@ -305,13 +357,16 @@ class AtkAxeGamepadProvider(Provider):
                     break
                 if confirmed:
                     return first
-            except (OSError, RuntimeError):
+            except hid_guard.HidWriteBlockedError:
+                self._diag.append("ATK AXE gamepad HID guard blocked query")
+                return None
+            except (OSError, RuntimeError, ValueError):
                 self._diag.append("ATK AXE gamepad HID open/write/read failed")
             finally:
                 if dev is not None:
                     try:
                         dev.close()
-                    except OSError:
+                    except (OSError, ValueError):
                         self._diag.append("ATK AXE gamepad HID close failed")
         return None
 
