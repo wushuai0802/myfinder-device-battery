@@ -29,7 +29,8 @@ try:
 except ImportError:  # pragma: no cover
     hid = None
 
-from hid_guard import open_device as open_hid_device
+from battery_hid import clamp_timeout_ms
+from hid_guard import HidWriteBlockedError, open_device as open_hid_device
 from topology import physical_groups
 from . import hidlist
 from .base import DeviceStatus, Provider
@@ -67,9 +68,21 @@ def make_ec_request(cmd: int, out_len: int = EC_REPORT_LEN) -> bytes:
     return head + bytes((_ec_sum(head, 1, 6),)) + bytes(out_len - 7)
 
 
+def _valid_path(path: object):
+    if isinstance(path, (bytes, bytearray)):
+        raw = bytes(path)
+        return raw if raw and b"\x00" not in raw else None
+    if isinstance(path, str):
+        return path if path and "\x00" not in path else None
+    return None
+
+
 def parse_ec_enc_mode(raw: object) -> Optional[int]:
     if not isinstance(raw, (bytes, bytearray, list, tuple)) or len(raw) < 9:
         return None
+    if not isinstance(raw, (bytes, bytearray)):
+        if any(type(b) is not int or not 0 <= b <= 255 for b in raw):
+            return None
     buf = bytes(raw)
     if buf[0] != EC_REPORT_IN or buf[1] != 0xBB or buf[2] != 0xEC or buf[3] != 0x65:
         return None
@@ -170,8 +183,12 @@ def parse_tws_reply(raw: object) -> Optional[Tuple[Optional[int], bool, Optional
     return min(pcts), any(chgs), buds
 
 
-def _proven_ec(info: dict) -> Optional[Tuple[int, int]]:
-    if (info.get("usage_page"), info.get("usage")) != EC_COLLECTION:
+def _proven_ec(info: object) -> Optional[Tuple[int, int]]:
+    if not isinstance(info, dict):
+        return None
+    upage = info.get("usage_page")
+    usage = info.get("usage")
+    if type(upage) is not int or type(usage) is not int or (upage, usage) != EC_COLLECTION:
         return None
     in_sizes = info.get("input_report_sizes")
     out_sizes = info.get("output_report_sizes")
@@ -184,8 +201,12 @@ def _proven_ec(info: dict) -> Optional[Tuple[int, int]]:
     return None
 
 
-def _proven_tws(info: dict) -> Optional[Tuple[int, int]]:
-    if (info.get("usage_page"), info.get("usage")) != TWS_COLLECTION:
+def _proven_tws(info: object) -> Optional[Tuple[int, int]]:
+    if not isinstance(info, dict):
+        return None
+    upage = info.get("usage_page")
+    usage = info.get("usage")
+    if type(upage) is not int or type(usage) is not int or (upage, usage) != TWS_COLLECTION:
         return None
     in_sizes = info.get("input_report_sizes")
     out_sizes = info.get("output_report_sizes")
@@ -205,15 +226,22 @@ class EdifierAudioProvider(Provider):
         self._diag: List[str] = []
 
     def _poll_ec(self, physical: str, pid: int, info: dict, in_len: int, out_len: int) -> Optional[DeviceStatus]:
-        dev = open_hid_device(self.name, allowed_paths=(info["path"],))
+        path = _valid_path(info.get("path"))
+        if path is None:
+            return None
+        dev = None
         try:
-            dev.open_path(info["path"])
+            dev = open_hid_device(self.name, allowed_paths=(path,))
+            dev.open_path(path)
             for _ in range(4):
                 if not dev.read(in_len, 1):
                     break
             enc_mode = 0x10
             # Optional enc-mode probe (0x65)
-            dev.write(make_ec_request(0x65, out_len))
+            enc_req = make_ec_request(0x65, out_len)
+            written_enc = dev.write(enc_req)
+            if type(written_enc) is not int or written_enc <= 0 or written_enc < len(enc_req):
+                self._diag.append("edifier ec short/failed 0x65 write; reading with default enc mode")
             raw = dev.read(in_len, 150)
             if raw:
                 detected = parse_ec_enc_mode(raw)
@@ -222,14 +250,23 @@ class EdifierAudioProvider(Provider):
             for cmd in (0xF2, 0xD0):
                 req = make_ec_request(cmd, out_len)
                 written = dev.write(req)
-                if type(written) is int and written != len(req):
-                    continue
-                deadline = time.monotonic() + READ_TIMEOUT_MS / 1000
+                if type(written) is not int or written <= 0 or written < len(req):
+                    if type(written) is int:
+                        self._diag.append(f"edifier ec short/failed 0x{cmd:02X} write; trying next")
+                        continue
+                    self._diag.append(f"edifier ec unknown 0x{cmd:02X} write result; reading anyway")
+                start = time.monotonic()
+                if not math.isfinite(start):
+                    return None
+                deadline = start + READ_TIMEOUT_MS / 1000
                 for _ in range(MAX_READS):
-                    rem = deadline - time.monotonic()
+                    now = time.monotonic()
+                    if not math.isfinite(now):
+                        break
+                    rem = deadline - now
                     if rem <= 0:
                         break
-                    reply = dev.read(in_len, max(1, min(READ_TIMEOUT_MS, math.ceil(rem * 1000))))
+                    reply = dev.read(in_len, clamp_timeout_ms(rem, READ_TIMEOUT_MS))
                     if not reply:
                         break
                     parsed = parse_ec_battery(reply, enc_mode=enc_mode)
@@ -241,32 +278,44 @@ class EdifierAudioProvider(Provider):
                             connection_known=True, charging_known=chg_known,
                             physical_id=physical, verification_level="C",
                         )
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, HidWriteBlockedError) as error:
             self._diag.append(f"edifier ec error: {error}")
         finally:
-            try:
-                dev.close()
-            except OSError:
-                self._diag.append("close failed")
+            if dev is not None:
+                try:
+                    dev.close()
+                except (OSError, ValueError):
+                    self._diag.append("close failed")
         return None
 
     def _poll_tws(self, physical: str, info: dict, in_len: int, out_len: int) -> Optional[DeviceStatus]:
-        dev = open_hid_device(self.name, allowed_paths=(info["path"],))
+        path = _valid_path(info.get("path"))
+        if path is None:
+            return None
+        dev = None
         try:
-            dev.open_path(info["path"])
+            dev = open_hid_device(self.name, allowed_paths=(path,))
+            dev.open_path(path)
             for _ in range(4):
                 if not dev.read(in_len, 1):
                     break
             req = make_tws_request(out_len)
             written = dev.write(req)
-            if type(written) is int and written != len(req):
+            if type(written) is not int or written != len(req):
+                self._diag.append("hecate tws short/failed write; no retry")
                 return None
-            deadline = time.monotonic() + READ_TIMEOUT_MS / 1000
+            start = time.monotonic()
+            if not math.isfinite(start):
+                return None
+            deadline = start + READ_TIMEOUT_MS / 1000
             for _ in range(MAX_READS):
-                rem = deadline - time.monotonic()
+                now = time.monotonic()
+                if not math.isfinite(now):
+                    break
+                rem = deadline - now
                 if rem <= 0:
                     break
-                reply = dev.read(in_len, max(1, min(READ_TIMEOUT_MS, math.ceil(rem * 1000))))
+                reply = dev.read(in_len, clamp_timeout_ms(rem, READ_TIMEOUT_MS))
                 if not reply:
                     break
                 parsed = parse_tws_reply(reply)
@@ -287,13 +336,14 @@ class EdifierAudioProvider(Provider):
                     connection_known=True, charging_known=True,
                     physical_id=physical, buds=buds, verification_level="C",
                 )
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, HidWriteBlockedError) as error:
             self._diag.append(f"hecate tws error: {error}")
         finally:
-            try:
-                dev.close()
-            except OSError:
-                self._diag.append("close failed")
+            if dev is not None:
+                try:
+                    dev.close()
+                except (OSError, ValueError):
+                    self._diag.append("close failed")
         return None
 
     def poll(self) -> List[DeviceStatus]:
@@ -303,14 +353,26 @@ class EdifierAudioProvider(Provider):
         infos = []
         for vid in (EDIFIER_EC_VID, HECATE_VID):
             try:
-                infos.extend(d for d in hidlist.enumerate(vid) if (d.get("vendor_id"), d.get("product_id")) in PIDS)
+                rows = hidlist.enumerate(vid) or []
             except OSError as error:  # pragma: no cover
                 self._diag.append(f"enumerate {vid:04x} failed: {error}")
+                continue
+            for d in rows:
+                if not isinstance(d, dict):
+                    continue
+                v = d.get("vendor_id")
+                p = d.get("product_id")
+                if type(v) is int and type(p) is int and (v, p) in PIDS:
+                    infos.append(d)
         out: List[DeviceStatus] = []
         for physical, group in physical_groups(infos).items():
             pair = (group[0].get("vendor_id"), group[0].get("product_id"))
             if pair[0] == EDIFIER_EC_VID and pair[1] in EDIFIER_EC_PIDS:
-                proven = [(d, p) for d in group if d.get("path") for p in (_proven_ec(d),) if p is not None]
+                proven = [
+                    (d, p) for d in group
+                    if _valid_path(d.get("path")) is not None
+                    for p in (_proven_ec(d),) if p is not None
+                ]
                 if len(proven) != 1:
                     self._diag.append(f"2D99:{pair[1]:04X} FF14:0001 2E/2F unproven; nothing sent")
                     continue
@@ -318,7 +380,11 @@ class EdifierAudioProvider(Provider):
                 if st is not None:
                     out.append(st)
             elif pair == (HECATE_VID, 0xA217):
-                proven = [(d, p) for d in group if d.get("path") for p in (_proven_tws(d),) if p is not None]
+                proven = [
+                    (d, p) for d in group
+                    if _valid_path(d.get("path")) is not None
+                    for p in (_proven_tws(d),) if p is not None
+                ]
                 if len(proven) != 1:
                     self._diag.append("35BB:A217 FF02:0002 0xD0 unproven; nothing sent")
                     continue

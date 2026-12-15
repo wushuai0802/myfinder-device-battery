@@ -261,6 +261,59 @@ class Triage20261210Wave1Tests(unittest.TestCase):
              patch.object(EA, "open_hid_device", side_effect=AssertionError("ambiguous must not open")):
             self.assertEqual(prov3.poll(), [])
 
+        # A failed optional probe or first battery request must leave the 0xD0 fallback available.
+        for fail_on_cmd, bad_ret in ((0x65, -1), (0x65, None), (0xF2, 0), (0xF2, False), (0xF2, 10)):
+            with self.subTest(fail_on_cmd=hex(fail_on_cmd), bad_ret=bad_ret):
+                class _ShortEcDev(_FakeEcHeadsetDev):
+                    def write(self, data):
+                        buf = bytes(data)
+                        self.writes.append(buf)
+                        if buf[3] == fail_on_cmd:
+                            return bad_ret
+                        if buf[3] == 0xD0:
+                            reply = bytearray(64)
+                            reply[:7] = [0x2F, 0xBB, 0xEC, 0xD0, 0, 1, self.pct ^ 0xA5]
+                            reply[7] = sum(reply[1:7]) & 0xFF
+                            self.pending.append(bytes(reply))
+                        return len(buf)
+
+                short_dev = _ShortEcDev()
+                prov_short = EA.EdifierAudioProvider()
+                with patch.object(EA, "hid", object()), \
+                     patch.object(EA.hidlist, "enumerate", side_effect=lambda v: [info] if v == 0x2D99 else []), \
+                     patch.object(EA, "open_hid_device", return_value=short_dev):
+                    [st] = prov_short.poll()
+                self.assertEqual(st.level, short_dev.pct)
+                self.assertTrue(short_dev.closed)
+                self.assertEqual([w[3] for w in short_dev.writes], [0x65, 0xF2, 0xD0])
+
+        # Malformed inventory (None, non-dict, unhashable pid, bool usage=True, NUL path), open_device failure, non-finite clock
+        self.assertIsNone(EA.parse_ec_enc_mode([0x2F, 0xBB, 0xEC, 0x65, 0, 2, 0, True, 0]))
+        self.assertIsNone(EA._proven_ec(dict(info, usage=True)))
+        bad_rows = [
+            "not-a-dict",
+            dict(info, product_id=[0xE048]),
+            dict(info, usage=True),
+            dict(info, path=b"bad\x00path"),
+        ]
+        prov_bad = EA.EdifierAudioProvider()
+        with patch.object(EA, "hid", object()), \
+             patch.object(EA.hidlist, "enumerate", side_effect=lambda v: bad_rows if v == 0x2D99 else None):
+            self.assertEqual(prov_bad.poll(), [])
+
+        with patch.object(EA, "hid", object()), \
+             patch.object(EA.hidlist, "enumerate", side_effect=lambda v: [info] if v == 0x2D99 else []), \
+             patch.object(EA, "open_hid_device", side_effect=EA.HidWriteBlockedError("blocked")):
+            self.assertEqual(prov_bad.poll(), [])
+
+        inf_dev = _FakeEcHeadsetDev()
+        with patch.object(EA, "hid", object()), \
+             patch.object(EA.hidlist, "enumerate", side_effect=lambda v: [info] if v == 0x2D99 else []), \
+             patch.object(EA, "open_hid_device", return_value=inf_dev), \
+             patch.object(EA.time, "monotonic", return_value=float("inf")):
+            self.assertEqual(prov_bad.poll(), [])
+        self.assertTrue(inf_dev.closed)
+
     def test_vega108_0c45_fef9_enrolled_and_guarded(self):
         self.assertEqual(WN.PRODUCTS.get("VEGA108 2.4G"), "VEGA108 2.4G")
         info = {
