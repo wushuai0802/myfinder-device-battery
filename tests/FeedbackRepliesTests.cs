@@ -1084,6 +1084,57 @@ static class FeedbackRepliesTests {
             }finally{ctrl.Dispose();}
         }
     }
+    static void RepliesProtocolAndClockRollbackHardening(){
+        // 1. FeedbackProtocol.Read rejects null response and negative limit cleanly
+        bool nullRespRejected=false;
+        try{FeedbackProtocol.Read(null,16,CancellationToken.None);}catch(InvalidDataException){nullRespRejected=true;}
+        Check(nullRespRejected,"Read rejects null response cleanly");
+        bool negLimitRejected=false;
+        using(var smallResp=new UpdateResponse(200,new MemoryStream(Encoding.UTF8.GetBytes("ok")),2,null,null)){
+            try{FeedbackProtocol.Read(smallResp,-1,CancellationToken.None);}catch(InvalidDataException){negLimitRejected=true;}
+        }
+        Check(negLimitRejected,"Read rejects negative limit cleanly");
+
+        // 2. FeedbackProtocol.RetryAt trims whitespace, caps extreme values to 7 days, and tolerates DateTime.MaxValue
+        Check(FeedbackProtocol.RetryAt("  120  ",Start)==Start.AddSeconds(120),"RetryAt trims surrounding whitespace");
+        Check(FeedbackProtocol.RetryAt("999999999",Start)==Start.Add(FeedbackProtocol.MaxRetryHorizon),"RetryAt caps extreme Retry-After seconds to 7 days");
+        Check(FeedbackProtocol.RetryAt(Start.AddYears(5).ToString("R"),Start)==Start.Add(FeedbackProtocol.MaxRetryHorizon),"RetryAt caps far-future HTTP-date to 7 days");
+        Check(FeedbackProtocol.RetryAt("10",DateTime.MaxValue)==DateTime.MaxValue,"RetryAt handles DateTime.MaxValue without overflow");
+
+        // 3. FeedbackSchedule handles NaN/Infinity jitter safely and Due recovers from huge clock rollback
+        Check(FeedbackSchedule.First(Start,Double.NaN)==Start.AddMinutes(5.5),"First normalizes NaN jitter cleanly");
+        var rec=Record();rec.LastActivityAt=Start;rec.NextCheckAt=Start.AddDays(30);
+        Check(FeedbackSchedule.Next(rec,Start,Double.PositiveInfinity).HasValue,"Next normalizes Infinity jitter cleanly");
+        Check(FeedbackSchedule.Due(rec,Start),"Due recovers when NextCheckAt is >8 days in the future due to clock rollback");
+
+        // 4. MarkNotifications tolerates -3s NTP jitter, avoids DateTime.MaxValue overflow, and recovers on backward rollback
+        var balloonRec=Record();balloonRec.Comments.Add(Comment("901","maintainer","reply"));
+        var bData=new FeedbackData {Records=new List<FeedbackRecord>{balloonRec},LastBalloonAt=Start};
+        Check(FeedbackReplies.MarkNotifications(bData,Start.AddSeconds(-3))==null,"MarkNotifications honors -5s NTP jitter cooldown");
+        Check(FeedbackReplies.MarkNotifications(bData,Start.AddMinutes(-10))!=null,"MarkNotifications recovers after backward clock rollback");
+        bData.LastBalloonAt=DateTime.MaxValue;
+        Check(FeedbackReplies.MarkNotifications(bData,DateTime.MaxValue)==null,"MarkNotifications does not overflow near DateTime.MaxValue");
+
+        // 5. Supplement validates images BEFORE persisting Pending to store
+        var store=Store(Record(42));
+        var service=Service(store,new Http());
+        var badImages=new List<FeedbackImageAttachment>{null};
+        var badRes=service.Supplement(42,"合法补充说明内容",null,CancellationToken.None,badImages);
+        Check(badRes.Kind==SupplementKind.Invalid&&store.Find(42).Pending==null,"Supplement rejects invalid images before staging Pending record");
+
+        // 6. Automatic Poll recovers from backward clock rollback past startedAt (>5s)
+        DateTime clk=Start;
+        var rbRec=Record(42);rbRec.NextCheckAt=Start.AddMinutes(-10);
+        var rbStore=Store(rbRec);
+        var rbHttp=new Http {Reply=delegate{return Replies(Item(42,Comment("501")));}};
+        var rbSvc=new FeedbackReplies(rbStore,rbHttp,Relay,delegate{return clk;},delegate{return 0.5;},delegate{return true;});
+        clk=Start.AddSeconds(-3);
+        rbSvc.Poll(true,null,CancellationToken.None);
+        Check(rbHttp.Bodies.Count==0,"automatic Poll respects startup delay within -5s NTP jitter");
+        clk=Start.AddMinutes(-2);
+        rbSvc.Poll(true,null,CancellationToken.None);
+        Check(rbHttp.Bodies.Count==1,"automatic Poll recovers after backward clock rollback past startedAt");
+    }
     [STAThread] static int Main(string[] args){
         output=Path.GetFullPath(args[0]);Directory.CreateDirectory(output);Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);NativeDisplay.EnableDpiAwareness();Application.EnableVisualStyles();
         Run("store changes and no-op read persistence",StoreChanges);
@@ -1098,6 +1149,7 @@ static class FeedbackRepliesTests {
         Run("default jitter RNG thread safety across concurrent callers",DefaultRandomThreadSafety);
         Run("feedback store reparse path protection",ReparsePathProtection);
         Run("history UI worker exception recovery and null guards",HistoryUiExceptionAndNullGuards);
+        Run("protocol read limits, retry horizon, NaN jitter, clock rollback and supplement validation",RepliesProtocolAndClockRollbackHardening);
         Console.WriteLine(checks+" feedback reply checks, "+failures+" failed groups; fake transport only");return failures==0?0:1;
     }
 }
