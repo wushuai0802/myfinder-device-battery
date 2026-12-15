@@ -216,6 +216,92 @@ class DareuFlex87Tests(unittest.TestCase):
         self.assertIsNotNone(policy.feature_validator(bytes([0x0A, 0x10, 0x03, 0x07, 0x00]) + bytes(60)))
         self.assertIsNotNone(policy.write_validator(bytes([0x0A, 0x10, 0x03, 0x07, 0x80]) + bytes(60)))
 
+    def test_short_write_or_write_error_retries_and_inventory_guarded(self):
+        info = _flex87_col09()
+        # Tier-0: short write, None, bool True, <=0, OSError, ValueError on send_feature_report are retried (never read) until MAX_ATTEMPTS
+        for outcome in (None, True, 0, -1, 64, OSError("write failed"), ValueError("bad frame")):
+            with self.subTest(outcome=repr(outcome)):
+                class _BadWriteDev:
+                    def __init__(self, res=outcome):
+                        self.res = res
+                        self.sends = 0
+                        self.gets = 0
+
+                    def send_feature_report(self, _req):
+                        self.sends += 1
+                        if isinstance(self.res, Exception):
+                            raise self.res
+                        return self.res
+
+                    def get_feature_report(self, _rid, _n):
+                        self.gets += 1
+                        return []
+
+                dev = _BadWriteDev()
+                prov = dareu_hs.DareuHsProvider()
+                with patch.object(dareu_hs.time, "sleep"):
+                    self.assertIsNone(prov._query(dev, info))
+                # failed/short writes are retried (bounded by MAX_ATTEMPTS), never read
+                self.assertEqual(dev.sends, dareu_hs.MAX_ATTEMPTS)
+                self.assertEqual(dev.gets, 0)
+
+        # #2417: A980 Pro wired returns -1 intermittently; the retry must still read.
+        class _FlakyDev:
+            def __init__(self):
+                self.sends = 0
+
+            def send_feature_report(self, req):
+                self.sends += 1
+                return -1 if self.sends == 1 else len(req)
+
+            def get_feature_report(self, _rid, _n):
+                out = bytearray(65)
+                out[0] = 0x0A
+                out[1:10] = bytes([0x12, 0x04, 0x07, 0x80, 0x00, 0x00, 0x00, 0x50, 0x64])
+                return list(out)
+
+        with patch.object(dareu_hs.time, "sleep"):
+            self.assertEqual(dareu_hs.DareuHsProvider()._query(_FlakyDev(), info), (80, False, ""))
+
+        # Corrupt reply elements (e.g. non-int/out-of-range) and ValueError on get_feature_report do not crash _query
+        class _BadReplyDev:
+            def __init__(self):
+                self.calls = 0
+
+            def send_feature_report(self, req):
+                return len(req)
+
+            def get_feature_report(self, _rid, _n):
+                self.calls += 1
+                if self.calls == 1:
+                    raise ValueError("bad read")
+                if self.calls == 2:
+                    return [0x0A, 256] + [0] * 63
+                out = bytearray(65)
+                out[0] = 0x0A
+                out[1:10] = bytes([0x12, 0x04, 0x07, 0x80, 0x00, 0x00, 0x00, 0x50, 0x64])
+                return list(out)
+
+        prov_r = dareu_hs.DareuHsProvider()
+        with patch.object(dareu_hs.time, "sleep"):
+            self.assertEqual(prov_r._query(_BadReplyDev(), info), (80, False, ""))
+
+        # Malformed inventory items: None, non-dict, unhashable product_id, bool usage/iface, float feature_len, NUL path
+        prov_p = dareu_hs.DareuHsProvider()
+        self.assertIsNone(prov_p._pick(None))
+        self.assertEqual(prov_p.device_name(None), "Dareu 2.4G Device")
+        self.assertEqual(prov_p.device_name({"product_id": ["unhashable"]}), "Dareu 2.4G Device")
+        malformed = [
+            None,
+            "junk",
+            _flex87_col09(product_id=["unhashable"]),
+            _flex87_col09(usage=True),
+            _flex87_col09(interface_number=True),
+            _flex87_col09(feature_report_length=65.0),
+            _flex87_col09(path=b"bad\x00path"),
+        ]
+        self.assertIsNone(prov_p._pick(malformed))
+
 
 if __name__ == "__main__":
     unittest.main()
