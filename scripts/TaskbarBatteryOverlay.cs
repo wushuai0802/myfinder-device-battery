@@ -1391,6 +1391,7 @@ namespace AtkBatteryTray {
         const int WS_EX_TOOLWINDOW = 0x00000080;
         const int WS_EX_NOACTIVATE = 0x08000000;
         const int WS_EX_TOPMOST = 0x00000008;
+        const int WM_CANCELMODE = 0x001F;
         const int WM_MOUSEACTIVATE = 0x0021;
         const int MA_NOACTIVATE = 3;
         const int WM_DISPLAYCHANGE = 0x007E;
@@ -1776,6 +1777,11 @@ namespace AtkBatteryTray {
                 m.Result = (IntPtr)MA_NOACTIVATE;
                 return;
             }
+            if (m.Msg == WM_CANCELMODE) {
+                CancelPointerDrag(true);
+                base.WndProc(ref m);
+                return;
+            }
             base.WndProc(ref m);
             if (m.Msg == WM_DISPLAYCHANGE || m.Msg == WM_SETTINGCHANGE || m.Msg == WM_DPICHANGED || m.Msg == BackdropColorSampler.WmDwmColorizationColorChanged || m.Msg == BackdropColorSampler.WmThemeChanged) {
                 if (!IsDisposed) {
@@ -2108,11 +2114,18 @@ namespace AtkBatteryTray {
             }
         }
 
+        void CancelPointerDrag(bool refresh) {
+            bool hadPointer = pointerDown || dragging;
+            pointerDown = false;
+            dragging = false;
+            dragAllowed = false;
+            if (!IsDisposed && !Disposing && Capture) Capture = false;
+            if (refresh && hadPointer && !IsDisposed && !Disposing) RefreshNow(true);
+        }
+
         void HandleMouseCaptureChanged(object sender, EventArgs e) {
             if (!Capture && (pointerDown || dragging)) {
-                pointerDown = false;
-                dragging = false;
-                if (!IsDisposed) RefreshNow(true);
+                CancelPointerDrag(true);
             }
         }
 
@@ -2169,6 +2182,7 @@ namespace AtkBatteryTray {
         }
 
         void HideOverlayWindow() {
+            CancelPointerDrag(false);
             overlayVisible = false;
             fullscreenExitConfirmed = false;
             fullscreenExitPendingSinceMs = -1;
