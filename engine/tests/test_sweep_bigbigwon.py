@@ -285,8 +285,16 @@ class TestBigBigWonMojhonSweep(unittest.TestCase):
             ("mixed_report_ids", _issue_2461_inventory(ffab_in_sizes={"0": 65, "1": 65}, ffab_out_sizes={"0": 65})),
             ("duplicate_ffab_collections", _issue_2461_inventory() + [_e2b7_info(path=rb"\\?\hid#vid_e2b7&pid_122c&mi_03#dup")]),
             ("unresolved_collection_physical_id", [_e2b7_info(physical_id="collection:fake")]),
+            ("unresolved_collection_upper_physical_id", [_e2b7_info(physical_id="COLLECTION:fake")]),
+            ("case_variant_duplicate_physical_id", [
+                _e2b7_info(physical_id=r"pnp:usb\vid_e2b7&pid_122c\gale2_1"),
+                _e2b7_info(physical_id=r"pnp:usb\VID_E2B7&PID_122C\GALE2_1", path=rb"\\?\hid#vid_e2b7&pid_122c&mi_03#dup"),
+            ]),
             ("empty_physical_id", [_e2b7_info(physical_id="")]),
             ("missing_path", [_e2b7_info(path=b"")]),
+            ("nul_path", [_e2b7_info(path=b"bad\x00path")]),
+            ("bool_usage_true", [_e2b7_info(usage=True)]),
+            ("unhashable_product_id", [_e2b7_info(pid=[0x122C])]),
             ("wrong_collection_ff7a_on_e2b7", [_e2b7_info(usage_page=0xFF7A, usage=0x0001)]),
             ("wrong_collection_ffab_on_413d", [dict(_e2b7_info(), vendor_id=0x413D, product_id=0x2104,
                                                     physical_id=r"pnp:usb\vid_413d&pid_2104\1")]),
@@ -429,6 +437,45 @@ class TestBigBigWonMojhonSweep(unittest.TestCase):
             res_413d = prov_413d.poll()
         self.assertEqual(len(res_413d), 1)
         self.assertEqual((res_413d[0].name, res_413d[0].level, res_413d[0].charging), ("BIGBIG WON BLITZ2", 79, False))
+
+        # 5. A failed optional CMD_MODEL write must still allow the CMD_POWER reading.
+        for bad_ret in (-1, 0, False, None, 10):
+            with self.subTest(bad_ret=bad_ret):
+                class _ShortModelDev(_ScriptedHidDevice):
+                    def write(self, data):
+                        if bytes(data) == bigbigwon.make_frame(bigbigwon.CMD_MODEL, 65):
+                            self.writes.append(bytes(data))
+                            return bad_ret
+                        return super().write(data)
+
+                fake_short = _ShortModelDev(responder=responder_413d)
+                prov_short = bigbigwon.BigBigWonProvider()
+                with patch.object(bigbigwon.hidlist, "enumerate", side_effect=lambda vid=0: inv if vid == 0xE2B7 else None), \
+                     patch.object(hid, "device", return_value=fake_short):
+                    [st] = prov_short.poll()
+                self.assertEqual((st.level, st.charging), (79, False))
+                self.assertEqual(fake_short.writes, [
+                    bigbigwon.make_frame(bigbigwon.CMD_MODEL, 65),
+                    bigbigwon.make_frame(bigbigwon.CMD_POWER, 65),
+                ])
+                self.assertEqual(fake_short.closed, 1)
+
+        # 6. HidWriteBlockedError and non-finite monotonic clock fail closed cleanly
+        prov_err = bigbigwon.BigBigWonProvider()
+        with patch.object(bigbigwon.hidlist, "enumerate", side_effect=lambda vid=0: inv if vid == 0xE2B7 else []), \
+             patch.object(bigbigwon, "open_hid_device", side_effect=hid_guard.HidWriteBlockedError("blocked")):
+            self.assertEqual(prov_err.poll(), [])
+
+        fake_inf = _ScriptedHidDevice()
+        with patch.object(bigbigwon.hidlist, "enumerate", side_effect=lambda vid=0: inv if vid == 0xE2B7 else []), \
+             patch.object(hid, "device", return_value=fake_inf), \
+             patch.object(bigbigwon.time, "monotonic", return_value=float("inf")):
+            self.assertEqual(prov_err.poll(), [])
+        self.assertEqual(fake_inf.writes, [
+            bigbigwon.make_frame(bigbigwon.CMD_MODEL, 65),
+            bigbigwon.make_frame(bigbigwon.CMD_POWER, 65),
+        ])
+        self.assertEqual(fake_inf.closed, 1)
 
 
 if __name__ == "__main__":
