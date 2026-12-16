@@ -31,20 +31,19 @@ namespace AtkBattery {
                 SafeDiagnostic.Transition("reading_cache", "path_norm:" + ex.GetType().Name);
                 return true;
             }
-            for (string part = full; !String.IsNullOrEmpty(part); part = Path.GetDirectoryName(part)) {
-                try {
-                    FileAttributes attrs = File.GetAttributes(part);
-                    if ((attrs & FileAttributes.ReparsePoint) != 0 && !AdaptationEvidence.IsCloudPlaceholderReparsePoint(part)) return true;
-                } catch (FileNotFoundException) {
-                    continue;
-                } catch (DirectoryNotFoundException) {
-                    continue;
-                } catch (Exception ex) {
-                    SafeDiagnostic.Transition("reading_cache", "path_attrs:" + ex.GetType().Name);
-                    return true;
-                }
+            // Check only the target leaf itself (not ancestor directories) so users who moved
+            // AppData behind an NTFS junction keep cached readings, drafts, and logs working.
+            try {
+                FileAttributes attrs = File.GetAttributes(full);
+                return (attrs & FileAttributes.ReparsePoint) != 0 && !AdaptationEvidence.IsCloudPlaceholderReparsePoint(full);
+            } catch (FileNotFoundException) {
+                return false;
+            } catch (DirectoryNotFoundException) {
+                return false;
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("reading_cache", "path_attrs:" + ex.GetType().Name);
+                return true;
             }
-            return false;
         }
 
         static bool IsReparseOrDirectory(string path) {

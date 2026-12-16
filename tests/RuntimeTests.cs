@@ -236,7 +236,7 @@ static class RuntimeTests {
         string sigBounds=ReadingCache.WirelessCacheSignature(new[]{futureDev,skewDev,outOfRangeLow,outOfRangeHigh});
         Check(sigBounds.Contains(skewDev.Id)&&!sigBounds.Contains(futureDev.Id)&&!sigBounds.Contains(outOfRangeLow.Id)&&!sigBounds.Contains(outOfRangeHigh.Id),"WirelessCacheSignature applies identical Valid bounds filtering");
 
-        // 5. Ancestor directory junction fails closed cleanly on Load/LoadWireless/Save/SaveWireless without uncaught InvalidDataException.
+        // 5. Ancestor directory junction (e.g. moved AppData) still allows Load/LoadWireless/Save/SaveWireless and shared-open reads.
         string realSub=Path.Combine(dir,"real-target");
         string juncSub=Path.Combine(dir,"junc-target");
         Directory.CreateDirectory(realSub);
@@ -248,15 +248,17 @@ static class RuntimeTests {
         try{
             string linkedWireless=Path.Combine(juncSub,"wireless.json");
             string linkedNative=Path.Combine(juncSub,"native.json");
-            string linkedWriteWireless=Path.Combine(juncSub,"blocked-wireless.json");
-            string linkedWriteNative=Path.Combine(juncSub,"blocked-native.json");
-            Check(ReadingCache.HasReparsePointInPath(linkedWireless),"ReadingCache.HasReparsePointInPath detects ancestor directory junction");
-            Check(ReadingCache.LoadWireless(linkedWireless).Length==0,"LoadWireless fails closed cleanly on ancestor junction without throwing InvalidDataException");
+            string linkedWriteWireless=Path.Combine(juncSub,"junction-wireless.json");
+            string linkedWriteNative=Path.Combine(juncSub,"junction-native.json");
+            Check(!ReadingCache.HasReparsePointInPath(linkedWireless),"ReadingCache.HasReparsePointInPath allows regular file beneath ancestor directory junction");
+            using(var sharedHold=new FileStream(linkedWireless,FileMode.Open,FileAccess.ReadWrite,FileShare.ReadWrite|FileShare.Delete)){
+                Check(ReadingCache.LoadWireless(linkedWireless).Length==1,"LoadWireless succeeds through ancestor directory junction even while shared-open");
+            }
             ReadingCache.Load(linkedNative,out outM,out outH);
-            Check(outM==null&&outH==null,"native Load fails closed cleanly on ancestor junction without throwing InvalidDataException");
+            Check(outM!=null&&outH!=null,"native Load succeeds through ancestor directory junction");
             ReadingCache.SaveWireless(linkedWriteWireless,new[]{skewDev});
             ReadingCache.Save(linkedWriteNative,mouse,headset);
-            Check(!File.Exists(Path.Combine(realSub,"blocked-wireless.json"))&&!File.Exists(Path.Combine(realSub,"blocked-native.json")),"SaveWireless and Save refuse writing through ancestor directory junction");
+            Check(File.Exists(Path.Combine(realSub,"junction-wireless.json"))&&File.Exists(Path.Combine(realSub,"junction-native.json")),"SaveWireless and Save succeed through ancestor directory junction");
         }finally{
             try{if(Directory.Exists(juncSub))Directory.Delete(juncSub,false);}catch(IOException ex){SafeDiagnostic.Transition("reading_cache","test_cleanup:"+ex.GetType().Name);}
         }
@@ -382,21 +384,24 @@ static class RuntimeTests {
                 Environment.CurrentDirectory=savedCwd;
             }
 
-            // 3. HasReparsePointInPath detects ancestor directory junctions (blocking SaveSettingsDto and LaunchOrSwitchSkin).
+            // 3. Ancestor directory junctions (e.g. moved AppData) still allow ReadOptions/UpdateOptions and executable path validation.
             using(var mk=Process.Start(new ProcessStartInfo("cmd.exe","/c mklink /J \""+junctionDir+"\" \""+realTarget+"\"") {UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true})) {
                 mk.WaitForExit(5000);
                 junctionCreated=mk.ExitCode==0&&Directory.Exists(junctionDir);
             }
             if(junctionCreated) {
                 string linkedSettings=Path.Combine(junctionDir,"settings.json");
-                Check(AtkBatteryTray.SkinPluginLauncher.HasReparsePointInPath(linkedSettings),"HasReparsePointInPath detects ancestor directory junction");
+                Check(!AtkBatteryTray.SkinPluginLauncher.HasReparsePointInPath(linkedSettings),"HasReparsePointInPath allows normal settings file beneath ancestor directory junction");
                 AtkBatteryTray.SkinPluginLauncher.SettingsPathOverride=delegate{return linkedSettings;};
-                Check(!AtkBatteryTray.SkinPluginLauncher.UpdateOptions(delegate(AtkBatteryTray.SkinPluginOptions o){o.TopMost=true;},out err)&&err!=null&&err.Contains("符号链接"),"UpdateOptions refuses writing through ancestor directory junction");
-                Check(!File.Exists(Path.Combine(realTarget,"settings.json")),"no settings file created inside junction target");
+                Check(AtkBatteryTray.SkinPluginLauncher.UpdateOptions(delegate(AtkBatteryTray.SkinPluginOptions o){o.TopMost=true;},out err)&&err==null,"UpdateOptions succeeds through ancestor directory junction");
+                Check(File.Exists(Path.Combine(realTarget,"settings.json")),"settings file persisted inside junction target");
+                using(var sharedHold=new FileStream(linkedSettings,FileMode.Open,FileAccess.ReadWrite,FileShare.ReadWrite|FileShare.Delete)){
+                    Check(AtkBatteryTray.SkinPluginLauncher.ReadOptions().TopMost,"ReadOptions succeeds through ancestor directory junction even while shared-open");
+                }
 
                 string linkedExe=Path.Combine(junctionDir,"MyFinderSkinWidget.exe");
                 File.Copy(binary,Path.Combine(realTarget,"MyFinderSkinWidget.exe"),true);
-                Check(!AtkBatteryTray.SkinPluginLauncher.LaunchOrSwitchSkin(linkedExe,null,out err)&&err!=null&&err.Contains("符号链接"),"LaunchOrSwitchSkin refuses executable behind directory junction");
+                Check(!AtkBatteryTray.SkinPluginLauncher.HasReparsePointInPath(linkedExe),"HasReparsePointInPath allows normal executable beneath ancestor directory junction");
             }
 
             // 4. UpdateOptions fails closed when SettingsWriteMutexName is held by another thread (no lost-update write without lock).

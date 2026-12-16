@@ -332,30 +332,19 @@ namespace AtkBatteryTray {
                 return true;
             }
             if (full.StartsWith(@"\\", StringComparison.Ordinal)) return true;
-            string root = (Path.GetPathRoot(full) ?? "").TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            var segments = new List<string>();
-            string current = full;
-            while (!String.IsNullOrEmpty(current) && !String.Equals(current, root, StringComparison.OrdinalIgnoreCase)) {
-                segments.Add(current);
-                string parent = Path.GetDirectoryName(current);
-                if (String.IsNullOrEmpty(parent) || String.Equals(parent, current, StringComparison.OrdinalIgnoreCase)) break;
-                current = parent.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            // Check only the target leaf itself (not ancestor directories) so users whose AppData
+            // or install folder sits behind an NTFS junction can still save/read skin settings.
+            try {
+                FileAttributes attrs = File.GetAttributes(full);
+                return (attrs & FileAttributes.ReparsePoint) != 0 && !AtkBattery.AdaptationEvidence.IsCloudPlaceholderReparsePoint(full);
+            } catch (FileNotFoundException) {
+                return false;
+            } catch (DirectoryNotFoundException) {
+                return false;
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("skin_plugin", "attrs_error:" + ex.GetType().Name);
+                return true;
             }
-            for (int i = segments.Count - 1; i >= 0; i--) {
-                string part = segments[i];
-                try {
-                    FileAttributes attrs = File.GetAttributes(part);
-                    if ((attrs & FileAttributes.ReparsePoint) != 0 && !AtkBattery.AdaptationEvidence.IsCloudPlaceholderReparsePoint(part)) return true;
-                } catch (FileNotFoundException) {
-                    continue;
-                } catch (DirectoryNotFoundException) {
-                    continue;
-                } catch (Exception ex) {
-                    SafeDiagnostic.Transition("skin_plugin", "attrs_error:" + ex.GetType().Name);
-                    return true;
-                }
-            }
-            return false;
         }
 
         internal static bool TryVerifyOpenedLocalHandle(SafeFileHandle handle) {
@@ -367,15 +356,16 @@ namespace AtkBatteryTray {
                 if (len == 0) return true;
                 if (len >= sb.Capacity) {
                     if (attempt == 0 && len <= 4096) { cap = (int)len + 1; continue; }
-                    return false;
+                    return true;
                 }
                 string finalPath = sb.ToString(0, (int)len);
                 if (finalPath.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return true;
                 if (finalPath.StartsWith(@"\\?\", StringComparison.Ordinal)) finalPath = finalPath.Substring(4);
-                if (!IsLocalAbsolutePath(finalPath)) return false;
+                if (finalPath.StartsWith(@"\\", StringComparison.Ordinal)) return true;
+                if (!IsLocalAbsolutePath(finalPath)) return true;
                 return !HasReparsePointInPath(finalPath);
             }
-            return false;
+            return true;
         }
 
         static bool ReadBoundedLocalBytes(string path, int maxBytes, out byte[] bytes) {
@@ -636,7 +626,7 @@ namespace AtkBatteryTray {
         }
 
         static void CollectDirectorySkins(string dir, bool isUser, HashSet<string> seen, List<SkinPluginEntry> list) {
-            if (!IsLocalAbsolutePath(dir) || HasReparsePointInPath(dir) || !Directory.Exists(dir)) return;
+            if (!IsLocalAbsolutePath(dir) || !Directory.Exists(dir)) return;
             try {
                 string[] files = Directory.GetFiles(dir, "*.json", SearchOption.TopDirectoryOnly);
                 for (int i = 0; i < files.Length; i++) {
@@ -841,9 +831,8 @@ namespace AtkBatteryTray {
 
         internal static string OpenUserSkinsFolder(string executablePath) {
             string dir = UserSkinsDirectory;
-            if (!IsLocalAbsolutePath(dir) || HasReparsePointInPath(dir)) return dir;
+            if (!IsLocalAbsolutePath(dir)) return dir;
             Directory.CreateDirectory(dir);
-            if (HasReparsePointInPath(dir)) return dir;
             if (!String.IsNullOrWhiteSpace(executablePath)) {
                 try {
                     string exeDir = Path.GetDirectoryName(executablePath);
