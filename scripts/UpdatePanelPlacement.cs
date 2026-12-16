@@ -123,8 +123,12 @@ namespace AtkBatteryTray {
         [StructLayout(LayoutKind.Sequential)] struct NativeRect {internal int Left,Top,Right,Bottom;internal Rectangle Rectangle {get{return Rectangle.FromLTRB(Left,Top,Right,Bottom);}}}
         [StructLayout(LayoutKind.Sequential)] struct NotifyIconIdentifier {internal uint Size;internal IntPtr Window;internal uint Id;internal Guid Guid;}
         [StructLayout(LayoutKind.Sequential)] struct AppBarData {internal uint Size;internal IntPtr Window;internal uint CallbackMessage,Edge;internal NativeRect Rect;internal IntPtr Param;}
-        [DllImport("shell32.dll")] static extern int Shell_NotifyIconGetRect(ref NotifyIconIdentifier identifier,out NativeRect rect);
-        [DllImport("shell32.dll")] static extern UIntPtr SHAppBarMessage(uint message,ref AppBarData data);
+        [DllImport("shell32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern int Shell_NotifyIconGetRect(ref NotifyIconIdentifier identifier,out NativeRect rect);
+        [DllImport("shell32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern UIntPtr SHAppBarMessage(uint message,ref AppBarData data);
         internal static TrayPanelAnchor Anchor(Rectangle? icon,Rectangle workArea,TaskbarEdge edge) {
             var point=icon.HasValue?Center(icon.Value):new Point(edge==TaskbarEdge.Left?workArea.Left:workArea.Right-1,edge==TaskbarEdge.Top?workArea.Top:workArea.Bottom-1);
             return new TrayPanelAnchor(point,workArea,edge);

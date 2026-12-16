@@ -121,6 +121,7 @@ namespace AtkBatteryTray {
 
     internal static class ControlCenterIconLoader {
         [DllImport("user32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool DestroyIcon(IntPtr hIcon);
 
         internal static Icon LoadWindowIcon(out bool ownsIcon) {
@@ -800,6 +801,7 @@ namespace AtkBatteryTray {
         internal event EventHandler Committed;
 
         [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
         const int WM_LBUTTONDOWN = 0x0201;
         const int MK_LBUTTON = 0x0001;
@@ -865,9 +867,9 @@ namespace AtkBatteryTray {
 
         protected override void OnMouseDown(MouseEventArgs e) {
             base.OnMouseDown(e);
-            if (!inner.IsDisposed) {
+            if (!IsDisposed && !Disposing && !inner.IsDisposed && !inner.Disposing) {
                 inner.Focus();
-                if (e.Button == MouseButtons.Left && inner.IsHandleCreated) {
+                if (!IsDisposed && !Disposing && !inner.IsDisposed && !inner.Disposing && e.Button == MouseButtons.Left && inner.IsHandleCreated) {
                     int ix = Math.Max(0, Math.Min(Math.Max(0, inner.ClientSize.Width - 1), e.X - inner.Left));
                     int iy = Math.Max(0, Math.Min(Math.Max(0, inner.ClientSize.Height - 1), e.Y - inner.Top));
                     IntPtr lParam = (IntPtr)((iy << 16) | (ix & 0xFFFF));
