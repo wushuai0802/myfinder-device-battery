@@ -17,7 +17,12 @@ def make_request():
 
 
 def parse_reply(reply):
-    if (not 15 <= len(reply) <= 33 or list(reply[:2]) != [0x30, 0]
+    if not isinstance(reply, (bytes, bytearray, list, tuple)) or not 15 <= len(reply) <= 33:
+        return None
+    if not isinstance(reply, (bytes, bytearray)):
+        if any(type(b) is not int or not 0 <= b <= 255 for b in reply):
+            return None
+    if (list(reply[:2]) != [0x30, 0]
             or reply[3] < 11 or reply[3] > len(reply) - 4
             or list(reply[4:8]) != list(b"M156") or not 0 <= reply[13] <= 100
             or reply[14] != 1):

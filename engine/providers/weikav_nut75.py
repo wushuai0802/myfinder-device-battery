@@ -53,21 +53,33 @@ class Nut75Provider(BatteryHidProvider):
     kind = "keyboard"
 
     def device_name(self, info):
-        return PRODUCTS.get(info.get("product_string"), self.pids[info["product_id"]])
+        if not isinstance(info, dict):
+            return ""
+        product = info.get("product_string")
+        if isinstance(product, str) and product in PRODUCTS:
+            return PRODUCTS[product]
+        pid = info.get("product_id")
+        return self.pids.get(pid, "") if type(pid) is int else ""
 
     def _pick(self, infos):
         cands = [
             d for d in infos
-            if d.get("vendor_id") == self.vid and d.get("product_id") in self.pids
-            and (d.get("usage_page"), d.get("usage")) == self.collection
+            if isinstance(d, dict)
+            and type(d.get("vendor_id")) is int and d["vendor_id"] == self.vid
+            and type(d.get("product_id")) is int and d["product_id"] in self.pids
+            and type(d.get("usage_page")) is int and type(d.get("usage")) is int
+            and (d["usage_page"], d["usage"]) == self.collection
         ]
-        if len(cands) != 1 or not cands[0].get("path"):
+        path = cands[0].get("path") if len(cands) == 1 else None
+        if (len(cands) != 1 or not isinstance(path, (bytes, str)) or not path
+                or (b"\0" if isinstance(path, bytes) else "\0") in path):
             self._diag.append("Sonix FF60:0061 集合缺失、重复或路径为空")
             return None
         info = cands[0]
         product = info.get("product_string")
-        parent = info.get("physical_id") or ""
-        if product not in PRODUCTS or ((info.get("product_id") == 0xFEFA) != (product == NUT21_PRODUCT)):
+        parent = info.get("physical_id")
+        if (not isinstance(product, str) or product not in PRODUCTS
+                or ((info["product_id"] == 0xFEFA) != (product == NUT21_PRODUCT))):
             self._diag.append("Sonix 产品串不在白名单")
             return None
         if not isinstance(parent, str) or not _PARENT.fullmatch(parent):
@@ -75,17 +87,26 @@ class Nut75Provider(BatteryHidProvider):
             return None
         in_len = info.get("input_report_length")
         out_len = info.get("output_report_length")
+        in_sizes = info.get("input_report_sizes")
+        out_sizes = info.get("output_report_sizes")
         if product == GENERIC_PRODUCT:
-            if (info.get("interface_number") != 3
+            iface = info.get("interface_number")
+            if (type(iface) is not int or iface != 3
+                    or type(in_len) is not int or type(out_len) is not int
                     or in_len != out_len or out_len not in (33, 65)
-                    or info.get("input_report_sizes") != {"0": out_len}
-                    or info.get("output_report_sizes") != {"0": out_len}):
+                    or not isinstance(in_sizes, dict) or len(in_sizes) != 1
+                    or type(in_sizes.get("0")) is not int or in_sizes["0"] != out_len
+                    or not isinstance(out_sizes, dict) or len(out_sizes) != 1
+                    or type(out_sizes.get("0")) is not int or out_sizes["0"] != out_len):
                 self._diag.append("Sonix MI_03 的 33B/65B 无编号双向报告未证明")
                 return None
             return info
-        if (in_len != 65 or out_len != 65
-                or info.get("input_report_sizes") != {"0": 65}
-                or info.get("output_report_sizes") != {"0": 65}):
+        if (type(in_len) is not int or type(out_len) is not int
+                or in_len != 65 or out_len != 65
+                or not isinstance(in_sizes, dict) or len(in_sizes) != 1
+                or type(in_sizes.get("0")) is not int or in_sizes["0"] != 65
+                or not isinstance(out_sizes, dict) or len(out_sizes) != 1
+                or type(out_sizes.get("0")) is not int or out_sizes["0"] != 65):
             self._diag.append("Sonix 双向 65B 无编号报告未证明")
             return None
         return info
@@ -96,10 +117,12 @@ class Nut75Provider(BatteryHidProvider):
 
     @staticmethod
     def parse_reply(packet):
-        if (isinstance(packet, (bytes, bytearray, list, tuple))
-                and len(packet) in (32, 64)
-                and list(packet[:2]) == [0x55, 0x10]
-                and 1 <= packet[25] <= 100):
+        if not isinstance(packet, (bytes, bytearray, list, tuple)) or len(packet) not in (32, 64):
+            return None
+        if not isinstance(packet, (bytes, bytearray)):
+            if any(type(b) is not int or not 0 <= b <= 255 for b in packet[:26]):
+                return None
+        if list(packet[:2]) == [0x55, 0x10] and 1 <= packet[25] <= 100:
             return packet[25], False, ""
         return None
 
@@ -108,17 +131,25 @@ class Nut75Provider(BatteryHidProvider):
             raw = dev.read(reply_len, 600)
             if not raw:
                 return None
-            if len(raw) != reply_len or list(raw[:2]) != [0x55, 0x10]:
+            if (not isinstance(raw, (bytes, bytearray, list, tuple))
+                    or len(raw) != reply_len
+                    or (not isinstance(raw, (bytes, bytearray))
+                        and any(type(b) is not int or not 0 <= b <= 255 for b in raw[:4]))
+                    or list(raw[:2]) != [0x55, 0x10]):
                 continue
             if require_head18 and list(raw[2:4]) != [0x18, 0x00]:
                 continue
             return raw
         return None
 
+    @staticmethod
+    def _write_ok(written, expected):
+        return type(written) is int and written > 0 and written >= expected
+
     def _query(self, dev, info):
-        size = info.get("output_report_length", 65)
+        size = info.get("output_report_length", 65) if isinstance(info, dict) else 65
         if size == 33:
-            if dev.write(REQUESTS_33_INFO[0]) != 33:
+            if not self._write_ok(dev.write(REQUESTS_33_INFO[0]), 33):
                 self._diag.append("Sonix 33B 设备信息查询未完整发送")
                 return None
             head = self._read_matching(dev, 32, require_head18=True)
@@ -127,22 +158,22 @@ class Nut75Provider(BatteryHidProvider):
                 return None
             # Complete the remaining 2 chunks of the read-only 56-byte device-info transfer.
             for frame in REQUESTS_33_INFO[1:]:
-                if dev.write(frame) != 33:
+                if not self._write_ok(dev.write(frame), 33):
                     break
                 self._read_matching(dev, 32)
             return self.parse_reply(head)
         # 65-byte path: keep exact primary 00 AA 10 30 query first for NUT75 / JZ990 Pro.
-        if dev.write(REQUEST_65_PRIMARY) != 65:
+        if not self._write_ok(dev.write(REQUEST_65_PRIMARY), 65):
             self._diag.append("Sonix 65B 设备信息查询未完整发送")
             return None
         raw = self._read_matching(dev, 64)
         if raw is not None:
             return self.parse_reply(raw)
-        if info.get("product_string") != GENERIC_PRODUCT:
+        if not isinstance(info, dict) or info.get("product_string") != GENERIC_PRODUCT:
             self._diag.append("Sonix AA 10 30 无有效回复")
             return None
         # Fallback to AA 10 38 only when AA 10 30 timed out with no reply.
-        if dev.write(REQUEST_65_LONG) != 65:
+        if not self._write_ok(dev.write(REQUEST_65_LONG), 65):
             self._diag.append("Sonix 65B 回退查询未完整发送")
             return None
         raw2 = self._read_matching(dev, 64)

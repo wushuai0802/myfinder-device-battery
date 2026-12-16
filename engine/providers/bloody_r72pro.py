@@ -17,10 +17,12 @@ diagnostics. No configuration, pairing, reset, or firmware commands are ever sen
 """
 from __future__ import annotations
 
+import math
 import re
 import time
 from typing import Dict, List, Optional, Tuple
 
+from battery_hid import clamp_timeout_ms
 import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider
@@ -37,7 +39,7 @@ FEATURE_BYTES = 9
 MIN_INPUT_BYTES = 8
 READ_BUF_BYTES = 65
 MAX_DRAIN_READS = 32
-MAX_WAIT_READS = 64
+MAX_WAIT_READS = 2048
 CACHED_WAIT_S = 0.8
 DIRECT_WAIT_S = 0.6
 
@@ -85,8 +87,11 @@ def parse_cached_reply(raw: object) -> Optional[int]:
     """Parse FF01:0001 cached reply `06 56 <pct> ...` -> 1..100 (0 falls back to direct), else None."""
     if not isinstance(raw, (bytes, bytearray, list, tuple)) or len(raw) < 3:
         return None
+    if not isinstance(raw, (bytes, bytearray)):
+        if any(type(b) is not int or not 0 <= b <= 255 for b in raw[:3]):
+            return None
     try:
-        buf = bytes(raw)
+        buf = bytes(raw[:3])
     except (TypeError, ValueError):
         return None
     if buf[0] != 0x06 or buf[1] != 0x56:
@@ -99,8 +104,11 @@ def parse_direct_reply(raw: object) -> Optional[int]:
     """Parse FF02:0001 direct reply `8B <pct> ...` -> 0..100 (<=1 means unlinked), else None."""
     if not isinstance(raw, (bytes, bytearray, list, tuple)) or len(raw) < 2:
         return None
+    if not isinstance(raw, (bytes, bytearray)):
+        if any(type(b) is not int or not 0 <= b <= 255 for b in raw[:2]):
+            return None
     try:
-        buf = bytes(raw)
+        buf = bytes(raw[:2])
     except (TypeError, ValueError):
         return None
     if buf[0] != 0x8B:
@@ -142,8 +150,10 @@ class BloodyR72ProProvider(Provider):
     def _pick_pair(self, infos: List[dict]) -> Tuple[Optional[dict], Optional[dict]]:
         writers = [
             d for d in infos
-            if d.get("vendor_id") == VID
-            and d.get("product_id") in PIDS
+            if isinstance(d, dict)
+            and type(d.get("vendor_id")) is int and d["vendor_id"] == VID
+            and type(d.get("product_id")) is int and d["product_id"] in PIDS
+            and type(d.get("usage_page")) is int and type(d.get("usage")) is int
             and _usage(d) == WRITE_USAGE
             and _valid_path(d.get("path")) is not None
         ]
@@ -157,8 +167,10 @@ class BloodyR72ProProvider(Provider):
             return None, None
         readers = [
             d for d in infos
-            if d.get("vendor_id") == VID
-            and d.get("product_id") == writer.get("product_id")
+            if isinstance(d, dict)
+            and type(d.get("vendor_id")) is int and d["vendor_id"] == VID
+            and type(d.get("product_id")) is int and d["product_id"] == writer["product_id"]
+            and type(d.get("usage_page")) is int and type(d.get("usage")) is int
             and _usage(d) == READ_USAGE
             and _valid_path(d.get("path")) is not None
         ]
@@ -175,39 +187,53 @@ class BloodyR72ProProvider(Provider):
     def _query_pair(self, writer: dict, reader: Optional[dict]) -> Tuple[Optional[int], Optional[str]]:
         w_dev = None
         r_dev = None
+        w_path = _valid_path(writer["path"])
+        if w_path is None:
+            return None, None
+        r_path = _valid_path(reader["path"]) if reader is not None else None
         try:
             w_dev = hid_guard.open_device(self.name)
-            w_dev.open_path(_valid_path(writer["path"]))
-            if reader is not None:
+            w_dev.open_path(w_path)
+            if r_path is not None:
                 r_dev = hid_guard.open_device(self.name)
-                r_dev.open_path(_valid_path(reader["path"]))
+                r_dev.open_path(r_path)
                 _drain_nonblocking(r_dev)
                 w_dev.send_feature_report(CMD_CACHED)
-                deadline = time.monotonic() + CACHED_WAIT_S
-                for _ in range(MAX_WAIT_READS):
-                    remaining_ms = int((deadline - time.monotonic()) * 1000)
-                    if remaining_ms <= 0:
-                        break
-                    frame = r_dev.read(READ_BUF_BYTES, min(40, max(1, remaining_ms)))
-                    if not frame:
-                        continue
-                    level = parse_cached_reply(frame)
-                    if level is not None:
-                        return level, "cache"
+                start = time.monotonic()
+                if math.isfinite(start):
+                    deadline = start + CACHED_WAIT_S
+                    for _ in range(MAX_WAIT_READS):
+                        now = time.monotonic()
+                        if not math.isfinite(now):
+                            break
+                        rem = deadline - now
+                        if rem <= 0:
+                            break
+                        frame = r_dev.read(READ_BUF_BYTES, min(40, clamp_timeout_ms(rem, int(CACHED_WAIT_S * 1000))))
+                        if not frame:
+                            continue
+                        level = parse_cached_reply(frame)
+                        if level is not None:
+                            return level, "cache"
 
             _drain_nonblocking(w_dev)
             w_dev.send_feature_report(CMD_DIRECT)
-            deadline = time.monotonic() + DIRECT_WAIT_S
-            for _ in range(MAX_WAIT_READS):
-                remaining_ms = int((deadline - time.monotonic()) * 1000)
-                if remaining_ms <= 0:
-                    break
-                frame = w_dev.read(READ_BUF_BYTES, min(40, max(1, remaining_ms)))
-                if not frame:
-                    continue
-                level = parse_direct_reply(frame)
-                if level is not None:
-                    return level, "direct"
+            start = time.monotonic()
+            if math.isfinite(start):
+                deadline = start + DIRECT_WAIT_S
+                for _ in range(MAX_WAIT_READS):
+                    now = time.monotonic()
+                    if not math.isfinite(now):
+                        break
+                    rem = deadline - now
+                    if rem <= 0:
+                        break
+                    frame = w_dev.read(READ_BUF_BYTES, min(40, clamp_timeout_ms(rem, int(DIRECT_WAIT_S * 1000))))
+                    if not frame:
+                        continue
+                    level = parse_direct_reply(frame)
+                    if level is not None:
+                        return level, "direct"
             return None, None
         finally:
             _close_quietly(r_dev, self._diag)
@@ -217,22 +243,28 @@ class BloodyR72ProProvider(Provider):
         self._diag = []
         try:
             inventory = hidlist.enumerate(VID)
-        except OSError:
+        except (OSError, ValueError):
             self._diag.append("enumeration failed: nothing sent")
             return []
 
         groups: Dict[str, List[dict]] = {}
+        group_physical: Dict[str, str] = {}
         for info in inventory:
-            if info.get("vendor_id") != VID or info.get("product_id") not in PIDS:
+            if (not isinstance(info, dict)
+                    or type(info.get("vendor_id")) is not int or info["vendor_id"] != VID
+                    or type(info.get("product_id")) is not int or info["product_id"] not in PIDS):
                 continue
             physical = info.get("physical_id")
             if not _valid_parent(physical):
                 self._diag.append("Bloody R72 USB parent unresolved: nothing sent")
                 continue
-            groups.setdefault(physical, []).append(info)
+            key = physical.casefold()
+            group_physical.setdefault(key, physical)
+            groups.setdefault(key, []).append(info)
 
         statuses: List[DeviceStatus] = []
-        for physical, infos in groups.items():
+        for gkey, infos in groups.items():
+            physical = group_physical[gkey]
             writer, reader = self._pick_pair(infos)
             if writer is None:
                 continue

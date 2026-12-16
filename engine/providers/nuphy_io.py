@@ -16,6 +16,7 @@ Protocol evidence (clean-room restatement, no third-party code copied):
 """
 from __future__ import annotations
 
+import math
 import re
 import time
 from typing import Dict, List, Optional, Tuple
@@ -25,7 +26,7 @@ try:
 except ImportError:  # pragma: no cover
     hid = None
 
-from battery_hid import report_proof_summary
+from battery_hid import clamp_timeout_ms, report_proof_summary
 from hid_guard import open_device
 from . import hidlist
 from .base import DeviceStatus, Provider
@@ -45,7 +46,7 @@ COLLECTION = (0x0001, 0x0000)
 REPORT_BYTES = 65      # Windows Report ID 0 slot + 64-byte payload
 PAYLOAD_BYTES = 64
 READ_TIMEOUT_MS = 600
-MAX_READS = 8
+MAX_READS = 2048
 DRAIN_LIMIT = 16
 
 _PARENT = re.compile(
@@ -88,10 +89,13 @@ def parse_mode_reply(raw) -> Optional[int]:
 
 
 def parse_battery_reply(raw, offset: int) -> Optional[Tuple[int, bool]]:
-    if not isinstance(raw, (bytes, bytearray, list, tuple)) or len(raw) != PAYLOAD_BYTES:
+    if (type(offset) is not int or not 0 <= offset <= 0xFFFF
+            or not isinstance(raw, (bytes, bytearray, list, tuple))
+            or len(raw) != PAYLOAD_BYTES):
         return None
-    if any(type(b) is not int or not 0 <= b <= 255 for b in raw):
-        return None
+    if not isinstance(raw, (bytes, bytearray)):
+        if any(type(b) is not int or not 0 <= b <= 255 for b in raw):
+            return None
     lo = offset & 0xFF
     hi = (offset >> 8) & 0xFF
     if (raw[0] != 0xAA or raw[1] != 0x05
@@ -107,7 +111,13 @@ def parse_battery_reply(raw, offset: int) -> Optional[Tuple[int, bool]]:
 
 
 def _valid_parent(physical) -> bool:
-    return isinstance(physical, str) and not physical.startswith("collection:") and _PARENT.fullmatch(physical) is not None
+    return (isinstance(physical, str)
+            and not physical.casefold().startswith("collection:")
+            and _PARENT.fullmatch(physical) is not None)
+
+
+def _write_ok(written, expected: int) -> bool:
+    return type(written) is int and written > 0 and written >= expected
 
 
 class NuPhyIoProvider(Provider):
@@ -125,31 +135,38 @@ class NuPhyIoProvider(Provider):
     def _pick(self, infos: List[dict]) -> Optional[dict]:
         candidates = [
             d for d in infos
-            if d.get("vendor_id") == self.vid
-            and d.get("product_id") in self.pids
-            and (d.get("usage_page"), d.get("usage")) == COLLECTION
+            if isinstance(d, dict)
+            and type(d.get("vendor_id")) is int and d["vendor_id"] == self.vid
+            and type(d.get("product_id")) is int and d["product_id"] in self.pids
+            and type(d.get("usage_page")) is int and type(d.get("usage")) is int
+            and (d["usage_page"], d["usage"]) == COLLECTION
         ]
         if len(candidates) != 1:
             self._diag.append("NuPhy IO 0001:0000 collection missing/ambiguous: nothing sent")
             return None
         info = candidates[0]
         path = info.get("path")
-        if not isinstance(path, (bytes, str)) or not path:
+        if (not isinstance(path, (bytes, str)) or not path
+                or (b"\0" if isinstance(path, bytes) else "\0") in path):
             self._diag.append("NuPhy IO HID path missing: nothing sent")
             return None
         if not _valid_parent(info.get("physical_id")):
             self._diag.append("NuPhy IO physical parent unresolved: nothing sent")
             return None
-        gate = PRODUCT_GATES.get(info.get("product_id"))
-        if gate is not None and info.get("product_string") != gate:
+        gate = PRODUCT_GATES.get(info["product_id"])
+        if gate is not None and (not isinstance(info.get("product_string"), str) or info["product_string"] != gate):
             self._diag.append("NuPhy IO product string not allowlisted: nothing sent")
             return None
         in_len = info.get("input_report_length")
         out_len = info.get("output_report_length")
         in_sizes = info.get("input_report_sizes")
         out_sizes = info.get("output_report_sizes")
-        if (in_len != REPORT_BYTES or out_len != REPORT_BYTES
-                or in_sizes != {"0": REPORT_BYTES} or out_sizes != {"0": REPORT_BYTES}):
+        if (type(in_len) is not int or type(out_len) is not int
+                or in_len != REPORT_BYTES or out_len != REPORT_BYTES
+                or not isinstance(in_sizes, dict) or len(in_sizes) != 1
+                or type(in_sizes.get("0")) is not int or in_sizes["0"] != REPORT_BYTES
+                or not isinstance(out_sizes, dict) or len(out_sizes) != 1
+                or type(out_sizes.get("0")) is not int or out_sizes["0"] != REPORT_BYTES):
             self._diag.append("NuPhy IO unnumbered 65B reports unproven"
                               + report_proof_summary(info, "input", include_declared=True)
                               + report_proof_summary(info, "output", include_declared=True)
@@ -167,12 +184,18 @@ class NuPhyIoProvider(Provider):
             dev.set_nonblocking(0)
 
     def _read_matching(self, dev, parser, observed=None):
-        deadline = time.monotonic() + READ_TIMEOUT_MS / 1000.0
+        start = time.monotonic()
+        if not math.isfinite(start):
+            return None
+        deadline = start + READ_TIMEOUT_MS / 1000.0
         for _ in range(MAX_READS):
-            rem = deadline - time.monotonic()
+            now = time.monotonic()
+            if not math.isfinite(now):
+                break
+            rem = deadline - now
             if rem <= 0:
                 break
-            raw = dev.read(PAYLOAD_BYTES, max(1, int(rem * 1000)))
+            raw = dev.read(PAYLOAD_BYTES, clamp_timeout_ms(rem, READ_TIMEOUT_MS))
             if not raw:
                 break
             if observed is not None:
@@ -188,7 +211,8 @@ class NuPhyIoProvider(Provider):
         for raw in reversed(observed):
             if (isinstance(raw, (bytes, bytearray, list, tuple))
                     and len(raw) == PAYLOAD_BYTES
-                    and all(type(b) is int and 0 <= b <= 255 for b in raw)
+                    and (isinstance(raw, (bytes, bytearray))
+                         or all(type(b) is int and 0 <= b <= 255 for b in raw))
                     and raw[0] == 0xAA and raw[1] == 0x05):
                 if (sum(raw[4:]) & 0xFF) != raw[3]:
                     return "NuPhy IO 05 reply checksum mismatch"
@@ -197,18 +221,19 @@ class NuPhyIoProvider(Provider):
         return "NuPhy IO unexpected reply frame"
 
     def _query(self, info: dict) -> Optional[Tuple[int, bool]]:
-        dev = open_device(self.name, allowed_paths=(info["path"],))
+        dev = None
         try:
+            dev = open_device(self.name, allowed_paths=(info["path"],))
             dev.open_path(info["path"])
             self._drain(dev)
             mode_req = make_mode_request()
             offset = 0x20
-            if dev.write(mode_req) == len(mode_req):
+            if _write_ok(dev.write(mode_req), len(mode_req)):
                 mode = self._read_matching(dev, parse_mode_reply)
                 if mode is not None:
                     offset = mode * 64 + 32
             func_req = make_func_request(offset)
-            if dev.write(func_req) != len(func_req):
+            if not _write_ok(dev.write(func_req), len(func_req)):
                 self._diag.append("NuPhy IO GetFunc write short/failed")
                 return None
             observed: List[object] = []
@@ -216,7 +241,7 @@ class NuPhyIoProvider(Provider):
             used_offset = offset
             if ans is None and offset != 0x20:
                 fallback_req = make_func_request(0x20)
-                if dev.write(fallback_req) == len(fallback_req):
+                if _write_ok(dev.write(fallback_req), len(fallback_req)):
                     fallback_obs: List[object] = []
                     ans = self._read_matching(dev, lambda raw: parse_battery_reply(raw, 0x20), observed=fallback_obs)
                     if fallback_obs:
@@ -229,10 +254,11 @@ class NuPhyIoProvider(Provider):
             self._diag.append("NuPhy IO I/O failed")
             return None
         finally:
-            try:
-                dev.close()
-            except OSError:
-                self._diag.append("NuPhy IO HID handle close failed")
+            if dev is not None:
+                try:
+                    dev.close()
+                except (OSError, ValueError):
+                    self._diag.append("NuPhy IO HID handle close failed")
 
     def poll(self) -> List[DeviceStatus]:
         self._diag = []
@@ -240,20 +266,26 @@ class NuPhyIoProvider(Provider):
             return []
         try:
             inventory = hidlist.enumerate(self.vid)
-        except OSError:
+        except (OSError, ValueError):
             self._diag.append("NuPhy IO enumeration failed: nothing sent")
             return []
         groups: Dict[str, List[dict]] = {}
+        group_physical: Dict[str, str] = {}
         for info in inventory:
-            if info.get("vendor_id") != self.vid or info.get("product_id") not in self.pids:
+            if (not isinstance(info, dict)
+                    or type(info.get("vendor_id")) is not int or info["vendor_id"] != self.vid
+                    or type(info.get("product_id")) is not int or info["product_id"] not in self.pids):
                 continue
             physical = info.get("physical_id", "")
             if not _valid_parent(physical):
                 self._diag.append("NuPhy IO physical parent unresolved: nothing sent")
                 continue
-            groups.setdefault(physical, []).append(info)
+            key = physical.casefold()
+            group_physical.setdefault(key, physical)
+            groups.setdefault(key, []).append(info)
         out: List[DeviceStatus] = []
-        for physical, infos in groups.items():
+        for key, infos in groups.items():
+            physical = group_physical[key]
             info = self._pick(infos)
             if info is None:
                 continue
@@ -261,7 +293,8 @@ class NuPhyIoProvider(Provider):
             if reading is None:
                 continue
             level, charging = reading
-            product = (info.get("product_string") or "").strip()
+            raw_product = info.get("product_string")
+            product = raw_product.strip() if isinstance(raw_product, str) else ""
             name = product or self.pids[info["product_id"]]
             out.append(DeviceStatus(
                 f"{self.name}:{physical}", name, level, charging, True, self.name,
