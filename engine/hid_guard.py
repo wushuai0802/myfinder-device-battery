@@ -1056,10 +1056,10 @@ class GuardedHidDevice:
     def set_output_report(self, data):
         """Same Output frame as write(), sent as a control transfer (HidD_SetOutputReport)
         on the already opened, scoped path. Identical validation and write budget."""
-        frame = self._checked_output(data)
         path = self._opened_path
         if path is None:
             self._block("set_output_report() before open_path()")
+        frame = self._checked_output(data)
         self._consume_write_budget()
         inner = getattr(self._inner, "set_output_report", None)
         if callable(inner):
@@ -1115,6 +1115,7 @@ class GuardedHidDevice:
         return self._inner.error()
 
     def close(self):
+        self._opened_path = None
         return self._inner.close()
 
     def __enter__(self):

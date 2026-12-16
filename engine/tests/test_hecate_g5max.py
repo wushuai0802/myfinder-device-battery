@@ -180,6 +180,13 @@ class HecateG5MaxWakeFallbackTests(unittest.TestCase):
                 statuses, _, led_ep, _ = self._run(prov, [], descriptors=descriptors)
                 self.assertEqual(statuses, [])
                 self.assertEqual(led_ep.writes, [])
+        # Frames that arrive but do not parse (echo / other report) are not "silent": no wake.
+        echo = bytes([0x02, 0x35, 0xBB, 0x0A, 0x00, 0x01, 0x50, 0x00]) + bytes(56)
+        for frames in ([echo], [QUERY[:64]], [echo, echo]):
+            prov = HECATE.HecateG5MaxProvider()
+            statuses, _, led_ep, _ = self._run(prov, list(frames))
+            self.assertEqual((statuses, led_ep.writes), ([], []))
+            self.assertIn("HECATE G5Max no battery reply within timeout", prov.diagnostics())
         prov = HECATE.HecateG5MaxProvider()
         statuses, _, led_ep, _ = self._run(prov, [REPLY_68])
         self.assertEqual(len(statuses), 1)

@@ -203,6 +203,7 @@ class HecateG5MaxProvider(Provider):
                 self._diag.append("HECATE G5Max battery query write short/failed")
                 return "error", None
             deadline = time.monotonic() + READ_TIMEOUT_MS / 1000.0
+            got_frame = False
             for _ in range(MAX_READS):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
@@ -210,12 +211,14 @@ class HecateG5MaxProvider(Provider):
                 raw = dev.read(in_len, max(1, int(remaining * 1000)))
                 if not raw:
                     break
+                got_frame = True
                 parsed = parse_reply(raw, report_id, in_len)
                 if parsed is not None:
                     if parsed[0] is None:
                         return "off", None
                     return "ok", parsed
-            return "silent", None
+            # "silent" means no frame at all; unrelated/echoed frames never trigger the wake.
+            return ("noise" if got_frame else "silent"), None
         except (OSError, ValueError):
             self._diag.append("HECATE G5 Max HID I/O failed")
             return "error", None
@@ -238,6 +241,9 @@ class HecateG5MaxProvider(Provider):
         state, parsed = self._exchange(info, report_id, in_len, out_len)
         if state == "ok":
             return parsed
+        if state == "noise":
+            self._diag.append("HECATE G5Max no battery reply within timeout")
+            return None
         if state != "silent":
             return None
         wake = (self._pick_wake(mine, info)
@@ -256,7 +262,7 @@ class HecateG5MaxProvider(Provider):
                     if state == "ok":
                         self._diag.append("HECATE G5Max replied after ED 01 wake")
                         return parsed
-                    if state != "silent":
+                    if state not in ("silent", "noise"):
                         return None
                 else:
                     self._diag.append("HECATE G5Max ED 01 wake write failed")

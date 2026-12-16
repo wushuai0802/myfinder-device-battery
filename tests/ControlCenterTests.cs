@@ -1946,8 +1946,8 @@ static class ControlCenterTests {
         Check(hitXiberiaModel.Exists(delegate(CompatibilityCatalogEntry e) { return e.Id == "family:xiberia_actions_4801"; }),
             "CompatibilityCatalog indexes declarative family product names for xiberia_actions_4801");
         var idsFor10d6 = CompatibilityCatalog.FindEntryIdsForVidPid(0x10D6, 0x4801);
-        Check(!idsFor10d6.Contains("family:xiberia_actions_4801"),
-            "CompatibilityCatalog does not advertise retired 10D6:4801 under active xiberia_actions_4801");
+        Check(idsFor10d6.Contains("family:xiberia_actions_4801"),
+            "CompatibilityCatalog lists 10D6:4801 under xiberia_actions_4801 (XIBERIA K03S only, re-enabled 2026-12-15 #2864)");
 
         // 6. ControlCenter: Onboarding banner dismiss, PausePollingInFullscreen toggle, offline search UI, Toast mute action, and 100%/150%/200% DPI zero-overlap gate
         using (var f = new Fixture("v142-complete-ui")) {
