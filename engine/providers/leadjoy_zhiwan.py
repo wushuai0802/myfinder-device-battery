@@ -435,7 +435,7 @@ class LeadJoyZhiwanProvider(Provider):
                 if not dev.read(REPORT_BYTES, 1):
                     break
             written = dev.write(BATTERY_REQUEST)
-            if type(written) is not int or written != REPORT_BYTES:
+            if type(written) is not int or written <= 0 or written < REPORT_BYTES:
                 self._diag.append("LeadJoy 4131:830A query write failed")
                 return None
             start = time.monotonic()

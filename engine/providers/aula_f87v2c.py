@@ -222,7 +222,7 @@ class AulaF87V2CProvider(BatteryHidProvider):
         request = make_dongle_request()
         parser = parse_dongle_reply if mode == "B" else (lambda raw: parse_dongle_reply(raw, require_aula_id=False))
         written = dev.write(request)
-        if type(written) is not int or written != len(request):
+        if type(written) is not int or written <= 0 or written < len(request):
             self._diag.append("short/failed battery query write; no retry")
             return None
         length = info["input_report_length"] - 1

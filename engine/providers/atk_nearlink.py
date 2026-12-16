@@ -162,18 +162,14 @@ class AtkNearlinkProvider(Provider):
         path = info["path"]
         dev = None
         try:
-            dev = hid_guard.open_device(
-                path,
-                provider_name=self.name,
-                allowed_paths={path},
-                max_writes=1,
-            )
+            dev = hid_guard.open_device(self.name, allowed_paths=(path,))
+            dev.open_path(path)
             # Drain any stale buffered input frames before issuing our single query.
             for _ in range(4):
                 if not dev.read(REPORT_LEN, 1):
                     break
             written = dev.write(frame)
-            if type(written) is not int or written != len(frame):
+            if type(written) is not int or written <= 0 or written < len(frame):
                 self._diag.append(f"373B:{info['product_id']:04X} short write; no retry")
                 return None
             start = time.monotonic()

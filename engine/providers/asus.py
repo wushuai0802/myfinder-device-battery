@@ -223,7 +223,7 @@ def _asus_read_reply(dev, prefix: Tuple[int, ...]) -> Tuple[List[int], int]:
 def _asus_exchange(dev, request_head: List[int], echo_prefix: Tuple[int, ...]) -> Tuple[List[int], int]:
     frame = request_head + [0x00] * (PACKET_LENGTH - len(request_head))
     written = dev.write(frame)
-    if written not in (None, PACKET_LENGTH):
+    if written is not None and (type(written) is not int or written <= 0 or written < PACKET_LENGTH):
         raise ValueError("dpi_write_failed")
     return _asus_read_reply(dev, echo_prefix)
 
@@ -340,7 +340,7 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token):
         frame = [0x00, 0x51, 0x31, 0x09, 0x00, index + 1] + [0x00] * (PACKET_LENGTH - 6)
         attempted = True
         written = dev.write(frame)
-        if written not in (None, PACKET_LENGTH):
+        if written is not None and (type(written) is not int or written <= 0 or written < PACKET_LENGTH):
             return result("dpi_readback_unconfirmed", unknown=True)
         _asus_read_reply(dev, (0x51, 0x31, 0x09))
         after_view, after_target, after_active = _dpi_state(dev, info)
