@@ -151,17 +151,30 @@ namespace AtkBattery {
         void Quarantine(DevicePackRecord record,string reason){
             if(record!=null&&!Quarantined(record))state.Quarantine.Add(new DevicePackRecord {Version=record.Version,Sha256=record.Sha256,Source=record.Source,MirrorSource=record.MirrorSource,Disabled=record.Disabled,Reason=reason});
         }
-        void Rollback(string reason){
-            Quarantine(state.Current,reason);DevicePackRecord next=null;
+        void Rollback(string reason,bool quarantineCurrent=true){
+            if(quarantineCurrent)Quarantine(state.Current,reason);DevicePackRecord next=null;
             try{using(var previous=Open("previous",state.Previous)){if(previous!=null){Pair("current",previous.Record,previous.Raw,previous.Signature);next=previous.Record;}}}
             catch(Exception ex){SafeDiagnostic.Transition("device_pack","rollback_prev:"+ex.GetType().Name);Quarantine(state.Previous,"pack_previous_invalid");}
             state.Current=next;state.Previous=null;state.Failures=0;state.ActivatedUtc=DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);state.Result=reason;Save();
         }
+        bool LostCurrentFiles(DevicePackRecord record){try{return !File.Exists(Slot("current",record));}catch(Exception){return false;}}
+        // Earlier builds quarantined a signed version whose local files had vanished; release those entries once.
+        void ReleaseLostStartupQuarantine(){
+            if(state.Current!=null)return;
+            int removed=state.Quarantine.RemoveAll(delegate(DevicePackRecord record){return record.Reason=="pack_startup_rollback"&&LostCurrentFiles(record);});
+            if(removed>0){Save();SafeDiagnostic.Transition("device_pack","released_lost_quarantine");}
+        }
         internal DevicePackLease OpenForStart(){lock(gate){
             if(!valid)return null;
+            ReleaseLostStartupQuarantine();
+            bool missing=false;
             try{var lease=Open("current",state.Current);if(lease!=null)return lease;if(state.Current==null&&state.Previous==null)return null;}
+            // Lost local files (e.g. an emptied current folder) are not a rejected signed pack:
+            // do not quarantine the version, or the same signed pack can never be fetched again.
+            catch(FileNotFoundException){missing=true;}
+            catch(DirectoryNotFoundException){missing=true;}
             catch(Exception ex){SafeDiagnostic.Transition("device_pack","state_io:"+ex.GetType().Name);}
-            try{Rollback("pack_startup_rollback");return Open("current",state.Current);}catch(Exception ex){SafeDiagnostic.Transition("device_pack","rollback_start:"+ex.GetType().Name);valid=false;state.Result="pack_storage_failed";return null;}
+            try{Rollback(missing?"pack_current_missing":"pack_startup_rollback",!missing);return Open("current",state.Current);}catch(Exception ex){SafeDiagnostic.Transition("device_pack","rollback_start:"+ex.GetType().Name);valid=false;state.Result="pack_storage_failed";return null;}
         }}
         internal DevicePackLease LockTrial(string path){lock(gate){
             if(!valid||String.IsNullOrWhiteSpace(path))throw new InvalidDataException("pack_trial_path");
