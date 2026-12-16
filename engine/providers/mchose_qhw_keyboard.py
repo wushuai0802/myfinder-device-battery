@@ -16,9 +16,14 @@ def make_request(sequence):
 
 
 def parse_reply(payload, sequence):
-    if len(payload) < 10 or payload[:7] != [1, 3, 2, 4, 9, 0, sequence]:
+    if (not isinstance(payload, (bytes, bytearray, list, tuple))
+            or type(sequence) is not int or not 0 <= sequence <= 255
+            or len(payload) < 10
+            or (not isinstance(payload, (bytes, bytearray))
+                and any(type(b) is not int or not 0 <= b <= 255 for b in payload[:10]))
+            or list(payload[:7]) != [1, 3, 2, 4, 9, 0, sequence]):
         raise ValueError("rejected QHW length/version/flags/command/bizCode/sequence")
-    charge, level = payload[7:9]
+    charge, level = payload[7], payload[8]
     if charge not in (0, 1, 2) or not 0 <= level <= 100:
         raise ValueError("rejected QHW charging state or percentage")
     # The response checkCode algorithm has not been established. Do not invent

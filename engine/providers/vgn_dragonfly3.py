@@ -20,7 +20,12 @@ def make_request():
 def parse_reply(reply):
     # Unnumbered input has no ID slot. HUB only correlates the command byte;
     # it supplies no response header/checksum or charging-state validation.
-    if (len(reply) != 64 or reply[1] != 0x30 or reply[9] == 1
+    if not isinstance(reply, (bytes, bytearray, list, tuple)) or len(reply) != 64:
+        return None
+    if not isinstance(reply, (bytes, bytearray)):
+        if any(type(b) is not int or not 0 <= b <= 255 for b in reply):
+            return None
+    if (reply[1] != 0x30 or reply[9] == 1
             or not 0 <= reply[8] <= 100 or list(reply) == make_request()[1:]):
         return None
     return reply[8], False, ""

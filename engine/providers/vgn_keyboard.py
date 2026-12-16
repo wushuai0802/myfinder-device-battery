@@ -15,8 +15,16 @@ def make_request():
     return [0x04, 0x00, 0x00, 0x1A, 0x06] + [0] * 59
 
 
+def _valid_frame(reply):
+    if not isinstance(reply, (bytes, bytearray, list, tuple)) or len(reply) != 64:
+        return False
+    if isinstance(reply, (bytes, bytearray)):
+        return True
+    return all(type(b) is int and 0 <= b <= 255 for b in reply)
+
+
 def parse_reply(reply):
-    if (len(reply) != 64 or reply[0] != 0x04 or reply[3] != 0x1A
+    if (not _valid_frame(reply) or reply[0] != 0x04 or reply[3] != 0x1A
             or reply[4] != 0x06 or not 0 <= reply[8] <= 100
             or list(reply) == make_request()):
         return None
@@ -39,7 +47,10 @@ class VgnKeyboardProvider(BatteryHidProvider):
     parse_reply = staticmethod(parse_reply)
 
     def device_name(self, info):
-        return info.get("product_string") or super().device_name(info)
+        product = info.get("product_string") if isinstance(info, dict) else None
+        if isinstance(product, str) and product:
+            return product
+        return super().device_name(info)
 
     def no_reading_reply(self, reply):
-        return len(reply) == 64 and reply[0] == 0x04 and reply[3] == 0xFF
+        return _valid_frame(reply) and reply[0] == 0x04 and reply[3] == 0xFF

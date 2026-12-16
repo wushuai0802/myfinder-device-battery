@@ -91,20 +91,28 @@ class VgnKeyboardWiredProvider(BatteryHidProvider):
         if info is None:
             return None
         physical = info.get("physical_id")
+        path = info.get("path")
+        in_sizes = info.get("input_report_sizes")
+        out_sizes = info.get("output_report_sizes")
         if (not isinstance(physical, str) or _PARENT.fullmatch(physical) is None
-                or not isinstance(info.get("path"), (bytes, str)) or not info["path"]):
+                or not isinstance(path, (bytes, str)) or not path
+                or (b"\0" if isinstance(path, bytes) else "\0") in path):
             self._diag.append("physical parent unresolved; uniqueness unknown: nothing sent")
         elif not product_allowed(info.get("product_string")):
             self._diag.append("unlisted keyboard product name: nothing sent")
-        elif (info["input_report_sizes"] != {"4": REPORT_BYTES}
-              or info["output_report_sizes"] != {"4": REPORT_BYTES}):
+        elif (not isinstance(in_sizes, dict) or len(in_sizes) != 1
+              or type(in_sizes.get("4")) is not int or in_sizes["4"] != REPORT_BYTES
+              or not isinstance(out_sizes, dict) or len(out_sizes) != 1
+              or type(out_sizes.get("4")) is not int or out_sizes["4"] != REPORT_BYTES):
             self._diag.append("single report 04/64 not proven: nothing sent")
         else:
             return info
         return None
 
     def device_name(self, info):
-        return str(info.get("product_string") or "").strip() or super().device_name(info)
+        product = info.get("product_string") if isinstance(info, dict) else None
+        cleaned = product.strip() if isinstance(product, str) else ""
+        return cleaned or super().device_name(info)
 
     def no_reading_reply(self, reply):
         return no_reading(reply)

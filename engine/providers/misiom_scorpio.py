@@ -57,7 +57,10 @@ def _get_kernel32():
         return _KERNEL32
     if sys.platform != "win32":
         return None
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    try:
+        kernel = ctypes.WinDLL("kernel32", winmode=0x00000800, use_last_error=True)
+    except OSError:
+        return None
     kernel.CreateFileW.argtypes = [
         wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
         ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
@@ -88,6 +91,8 @@ def battery_level(reply):
 
 
 def _read_battery(path):
+    if not isinstance(path, str) or not path or "\0" in path:
+        return None
     kernel = _get_kernel32()
     if kernel is None:
         return None
@@ -113,12 +118,17 @@ def _read_battery(path):
 def _matches_identity(info):
     if not isinstance(info, dict):
         return None
-    identity = (info.get("vendor_id"), info.get("product_id"))
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
+    if type(vid) is not int or type(pid) is not int:
+        return None
+    identity = (vid, pid)
     if identity not in PIDS:
         return None
     required_product = _REQUIRED_PRODUCTS.get(identity)
     if required_product is not None:
-        if (info.get("product_string") or "").strip().casefold() != required_product:
+        product = info.get("product_string")
+        if not isinstance(product, str) or product.strip().casefold() != required_product:
             return None
     return identity
 
@@ -139,7 +149,13 @@ def _control_paths(targets):
         if not remaining:
             break
         suffix = "\\" + reference
-        for path in hidlist.windows_interface_paths(guid.bytes_le) or ():
+        try:
+            raw_paths = hidlist.windows_interface_paths(guid.bytes_le) or ()
+        except (OSError, ValueError):
+            continue
+        for path in raw_paths:
+            if not isinstance(path, str) or not path or "\0" in path:
+                continue
             lower = path.lower()
             if not lower.endswith(suffix) or not any(lower.startswith(p) for p in _ALL_USB_PREFIXES):
                 continue
@@ -161,10 +177,16 @@ class MisiomScorpioProvider(Provider):
     name = "misiom_scorpio"
 
     def poll(self):
-        devices = [
-            info for vid in VIDS for info in hidlist.enumerate(vid)
-            if info.get("vendor_id") == vid and _matches_identity(info) is not None
-        ]
+        devices = []
+        for vid in VIDS:
+            try:
+                rows = hidlist.enumerate(vid)
+            except (OSError, ValueError):
+                continue
+            for info in rows:
+                if (isinstance(info, dict) and type(info.get("vendor_id")) is int
+                        and info["vendor_id"] == vid and _matches_identity(info) is not None):
+                    devices.append(info)
         groups = {
             key: items for key, items in physical_groups(devices).items()
             if key.startswith("pnp:usb\\")
