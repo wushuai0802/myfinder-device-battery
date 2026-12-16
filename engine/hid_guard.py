@@ -683,6 +683,34 @@ def _ninjutso_battery_feature(frame: bytes) -> Optional[str]:
     return "unrecognized Ninjutso battery read"
 
 
+_VALKYRIE_BATTERY_REQUEST: bytes = bytes((0x03, 0x22, 0x50, 0x00, 0x02, 0x4F, 0x81)) + bytes(57)
+_VALKYRIE_DPI_READ_OFFSETS: FrozenSet[int] = frozenset((0x40, 0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x81))
+
+
+def _valkyrie_feature_validator(frame: bytes, allow_dpi_write: bool) -> Optional[str]:
+    # Battery block read, DPI table reads (4F:40 sensor info, 4F:41..4F:46 DPI
+    # pages, 4F:81 basics) and, only in the explicit user-control lane, the
+    # 3A:0 stage write with its 6 byte [gear<<4|maxGear, X low, X high, R, G, B].
+    if frame == _VALKYRIE_BATTERY_REQUEST:
+        return None
+    if (len(frame) == 64 and frame[0] == 0x03
+            and frame[1] == (sum(frame[2:]) & 0xFF) and frame[2] == 0x50):
+        if (frame[3] == 0 and frame[4] == 0 and frame[5] == 0x4F
+                and frame[6] in _VALKYRIE_DPI_READ_OFFSETS and not any(frame[7:])):
+            return None
+        if (allow_dpi_write and frame[3] == 6 and frame[4] == 0
+                and frame[5] == 0x3A and frame[6] == 0
+                and not any(frame[13:])
+                and 1 <= (frame[7] >> 4) <= 8 and 1 <= (frame[7] & 0x0F) <= 8
+                and (frame[7] >> 4) <= (frame[7] & 0x0F)):
+            return None
+    return "Valkyrie non-readonly feature command forbidden (allowlist: battery 03 22 50 00 02 4F 81, DPI 4F reads, 3A stage write under explicit user control)"
+
+
+def _valkyrie_poll_feature_validator(frame: bytes) -> Optional[str]:
+    return _valkyrie_feature_validator(frame, False)
+
+
 QUERY_OUTPUT = ProviderWriteCapability(WriteTier.TIER_1_BATTERY_QUERY, True, False, False)
 QUERY_FEATURE = ProviderWriteCapability(WriteTier.TIER_1_BATTERY_QUERY, False, True, False)
 QUERY_BOTH = ProviderWriteCapability(WriteTier.TIER_1_BATTERY_QUERY, True, True, False)
@@ -829,7 +857,8 @@ PROVIDER_WRITE_CAPABILITIES = MappingProxyType({
         feature_validator=_SONY_INZONE_MOUSE_FORBID_FEATURE),
     "steelseries": QUERY_OUTPUT,
     "steelseries_elite": QUERY_OUTPUT,
-    "valkyrie": QUERY_FEATURE,
+    "valkyrie": replace(CONTROL_FEATURE,
+        feature_validator=_valkyrie_poll_feature_validator),
     "vaxee": replace(QUERY_FEATURE,
         write_validator=_VAXEE_FORBID_WRITE,
         feature_validator=_vaxee_feature_validator),
@@ -948,6 +977,8 @@ def policy_for(
         write_validator, feature_validator = _POLL_CHECKS[name]
     if control and name == "mchose":
         feature_validator = lambda frame: _mchose_feature_validator(frame, True)
+    if control and name == "valkyrie":
+        feature_validator = lambda frame: _valkyrie_feature_validator(frame, True)
     return replace(base, read_only=False, allow_write=capability.allow_write,
                    allow_feature=capability.allow_feature, write_validator=write_validator,
                    feature_validator=feature_validator, explicit_user_control=control,

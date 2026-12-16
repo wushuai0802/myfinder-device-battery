@@ -304,6 +304,39 @@ class GuardedHidDeviceTests(unittest.TestCase):
         with self.assertRaises(HG.HidWriteBlockedError):
             dpi_dev.send_feature_report([0x11, 0x0B ^ 0xFF] + [0xFF] * 19)
 
+    def test_valkyrie_guard_allows_battery_and_dpi_reads_but_only_explicit_stage_writes(self):
+        raw = FakeRawHid()
+        battery = bytes((0x03, 0x22, 0x50, 0x00, 0x02, 0x4F, 0x81)) + bytes(57)
+
+        def dpi_read(offset):
+            body = bytes((0x50, 0x00, 0x00, 0x4F, offset)) + bytes(57)
+            return bytes((0x03, sum(body) & 0xFF)) + body
+
+        def stage_write(stage, max_stage=6):
+            body = bytes((0x50, 0x06, 0x00, 0x3A, 0x00, (stage << 4) | max_stage,
+                          0x90, 0x01, 0xFF, 0x00, 0x00)) + bytes(51)
+            return bytes((0x03, sum(body) & 0xFF)) + body
+
+        poll_dev = HG.GuardedHidDevice(raw, HG.policy_for(
+            "valkyrie", allowed_paths=HG.UNRESTRICTED_PATHS, allow_dpi_write=False))
+        for frame in (battery, dpi_read(0x40), dpi_read(0x41), dpi_read(0x46), dpi_read(0x81)):
+            self.assertEqual(poll_dev.send_feature_report(frame), len(frame))
+        for blocked in (stage_write(1), dpi_read(0x47),
+                        bytes((0x03, 0x00, 0x50, 0x00, 0x00, 0x06, 0xFF)) + bytes(57)):
+            with self.assertRaises(HG.HidWriteBlockedError):
+                poll_dev.send_feature_report(blocked)
+
+        control_dev = HG.GuardedHidDevice(raw, HG.policy_for(
+            "valkyrie", allowed_paths=HG.UNRESTRICTED_PATHS, allow_dpi_write=True))
+        self.assertEqual(control_dev.send_feature_report(stage_write(1)), 64)
+        with self.assertRaises(HG.HidWriteBlockedError):
+            control_dev.send_feature_report(stage_write(9))
+        with self.assertRaises(HG.HidWriteBlockedError):
+            control_dev.send_feature_report(stage_write(7, max_stage=6))
+        with self.assertRaises(HG.HidWriteBlockedError):
+            control_dev.send_feature_report(
+                bytes((0x03, 0x00, 0x50, 0x00, 0x00, 0x06, 0xFF)) + bytes(57))
+
     def test_leobog_hecate_and_hyperx_command_guards(self):
         raw = FakeRawHid()
         gm3_dev = HG.GuardedHidDevice(raw, HG.policy_for("leobog_gm3", allowed_paths=HG.UNRESTRICTED_PATHS))

@@ -25,6 +25,7 @@ class DpiExpansionServerTests(unittest.TestCase):
             "wlmouse": (0x36A7,),
             "lamzu": (0x373E,),
             "gwolves": (0x33E4,),
+            "valkyrie": (0x374A,),
             "families": (0x260D,),
         }
         self.assertEqual(server.DPI_PROVIDERS, expected)

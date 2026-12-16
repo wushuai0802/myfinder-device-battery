@@ -303,6 +303,7 @@ DPI_PROVIDERS = {
     "wlmouse": (0x36A7,),
     "lamzu": (0x373E,),
     "gwolves": (0x33E4,),
+    "valkyrie": (0x374A,),
 }
 # Architecture v2 (C4): families join only when a reviewed adapter is listed in
 # families.dpi.ADAPTERS; with none, the families write path does not exist.
