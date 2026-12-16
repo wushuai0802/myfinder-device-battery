@@ -216,7 +216,7 @@ class GameSirProvider(Provider):
                 if not dev.read(read_len, 1):
                     break
             written = dev.write(request)
-            if type(written) is int and written != len(request):
+            if written is not None and (type(written) is not int or written <= 0 or written < len(request)):
                 self._diag.append(f"short write ({written}/{len(request)})")
                 return None
             deadline = time.monotonic() + READ_TIMEOUT_MS / 1000

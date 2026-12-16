@@ -316,7 +316,7 @@ class BarracudaXProvider(Provider):
             if attempt:
                 time.sleep(ACK_RETRY_SLEEP_S)
             wrote = dev.write(frame)
-            if type(wrote) is not int or wrote != REPORT_BYTES:
+            if type(wrote) is not int or wrote <= 0 or wrote < REPORT_BYTES:
                 return False
             status = dev.get_input_report(REPORT_ID, REPORT_BYTES)
             if not isinstance(status, (bytes, bytearray, list, tuple)) or len(status) < 2:

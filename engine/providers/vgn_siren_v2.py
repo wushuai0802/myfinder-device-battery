@@ -178,7 +178,7 @@ class VgnSirenV2Provider(Provider):
                 if not dev.read(INPUT_REPORT_BYTES, 1):
                     break
             written = dev.write(BATTERY_REQUEST)
-            if type(written) is not int or written != OUTPUT_REPORT_BYTES:
+            if type(written) is not int or written <= 0 or written < OUTPUT_REPORT_BYTES:
                 self._diag.append("VGN Siren V2 short/failed battery query write; no retry")
                 return None
             start = time.monotonic()

@@ -456,7 +456,7 @@ class BetopTests(unittest.TestCase):
             self.assertEqual(env.bus.reads, [])
 
     def test_short_writes_and_io_failures_never_retry(self):
-        for result in (0, 63, 65, -1, None, True, "64"):
+        for result in (0, 63, -1, None, True, "64"):
             if result is None:
                 continue
             with self.subTest(result=result), fixture(
@@ -467,6 +467,10 @@ class BetopTests(unittest.TestCase):
                 self.assertEqual(len(env.bus.writes), 1)        # no retry, no plain fallback
                 self.assertEqual(env.bus.reads, [])
                 self.assertIn("short/failed", " ".join(provider.diagnostics()))
+        with fixture(plain_replies=[plain(73)], write_result=65, inventory=[entry(pid=0x5125)]):
+            statuses = P().poll()
+            self.assertEqual(len(statuses), 1)
+            self.assertEqual(statuses[0].level, 73)
         for phase in ("open", "write", "read"):
             with self.subTest(phase=phase), fixture([scrambled()], [plain()], fail=phase) as env:
                 provider = P()

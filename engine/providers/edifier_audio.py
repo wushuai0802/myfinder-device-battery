@@ -301,7 +301,7 @@ class EdifierAudioProvider(Provider):
                     break
             req = make_tws_request(out_len)
             written = dev.write(req)
-            if type(written) is not int or written != len(req):
+            if type(written) is not int or written <= 0 or written < len(req):
                 self._diag.append("hecate tws short/failed write; no retry")
                 return None
             start = time.monotonic()

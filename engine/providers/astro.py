@@ -245,7 +245,7 @@ class AstroProvider(Provider):
                     break
             req_status = make_gen4_request(GEN4_CMD_STATUS)
             written_status = dev.write(req_status)
-            if type(written_status) is not int or written_status != FRAME_SIZE:
+            if type(written_status) is not int or written_status <= 0 or written_status < FRAME_SIZE:
                 self._diag.append("  gen4 status write failed or short")
                 return None
             raw_status = dev.read(FRAME_SIZE, GEN4_TIMEOUT_MS)
@@ -258,7 +258,7 @@ class AstroProvider(Provider):
                 return None
             req_bat = make_gen4_request(GEN4_CMD_BATTERY)
             written_bat = dev.write(req_bat)
-            if type(written_bat) is not int or written_bat != FRAME_SIZE:
+            if type(written_bat) is not int or written_bat <= 0 or written_bat < FRAME_SIZE:
                 self._diag.append("  gen4 battery write failed or short")
                 return None
             raw_bat = dev.read(FRAME_SIZE, GEN4_TIMEOUT_MS)
