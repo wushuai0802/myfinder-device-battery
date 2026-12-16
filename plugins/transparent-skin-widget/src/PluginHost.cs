@@ -28,23 +28,13 @@ namespace MyFinderSkinWidget {
                         try {
                             if(System.Text.RegularExpressions.Regex.IsMatch(trimmed, @"\A[A-Za-z]:[\\/]")) {
                                 string full=Path.GetFullPath(trimmed);
-                                if(!HasReparsePoint(full))return full;
+                                if(!SkinSecurity.IsLeafReparsePoint(full))return full;
                             }
                         } catch(Exception ex){Debug.WriteLine("skin_data_root: "+ex);}
                     }
                 }
                 return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"MyFinderSkinWidget");
             }
-        }
-        static bool HasReparsePoint(string fullPath) {
-            for(string cur=fullPath;!String.IsNullOrEmpty(cur);cur=Path.GetDirectoryName(cur)) {
-                try {
-                    if((File.GetAttributes(cur)&FileAttributes.ReparsePoint)!=0)return true;
-                } catch(FileNotFoundException) {
-                } catch(DirectoryNotFoundException) {
-                }
-            }
-            return false;
         }
         internal static string PathName {get{return Path.Combine(DataRoot,"exit-state.json");}}
         internal static void Clear() {
@@ -224,6 +214,7 @@ namespace MyFinderSkinWidget {
         internal const string ExitEventName = @"Local\MyFinderSkinWidget_Cmd_Exit";
 
         [DllImport("user32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool DestroyIcon(IntPtr hIcon);
 
         readonly string builtInSkinsDir;
@@ -471,7 +462,7 @@ namespace MyFinderSkinWidget {
             string name = skinFileName ?? "glass-minimal.json";
             if (!String.IsNullOrEmpty(userSkinsDir)) {
                 string userPath = Path.Combine(userSkinsDir, name);
-                if (!SkinSecurity.HasReparseAncestor(userPath) && File.Exists(userPath)) return userPath;
+                if (!SkinSecurity.IsLeafReparsePoint(userPath) && File.Exists(userPath)) return userPath;
             }
             return Path.Combine(builtInSkinsDir, name);
         }
@@ -486,12 +477,12 @@ namespace MyFinderSkinWidget {
         }
 
         static void CollectSkinFiles(string dir, HashSet<string> seen, List<string> names) {
-            if (String.IsNullOrEmpty(dir) || SkinSecurity.HasReparseAncestor(dir) || !Directory.Exists(dir)) return;
+            if (String.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
             string[] files = Directory.GetFiles(dir, "*.json", SearchOption.TopDirectoryOnly);
             for (int i = 0; i < files.Length; i++) {
                 string name = Path.GetFileName(files[i]);
                 if (String.Equals(name, "skin.schema.json", StringComparison.OrdinalIgnoreCase)) continue;
-                if (!SkinSecurity.HasReparseAncestor(files[i]) && seen.Add(name)) names.Add(name);
+                if (!SkinSecurity.IsLeafReparsePoint(files[i]) && seen.Add(name)) names.Add(name);
             }
         }
 
@@ -863,12 +854,15 @@ namespace MyFinderSkinWidget {
         delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
         [DllImport("user32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
         [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
 
         [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
         static void SignalRunningInstance(string eventName, uint windowMessage) {
@@ -883,7 +877,10 @@ namespace MyFinderSkinWidget {
                 if (ev != null) ev.Dispose();
             }
             if (windowMessage == 0) return;
-            uint selfPid = (uint)Process.GetCurrentProcess().Id;
+            uint selfPid;
+            using (var selfProc = Process.GetCurrentProcess()) {
+                selfPid = (uint)selfProc.Id;
+            }
             var pids = new HashSet<uint>();
             Process[] procs = null;
             try {

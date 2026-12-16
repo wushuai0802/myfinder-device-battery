@@ -39,6 +39,7 @@ namespace MyFinderSkinWidget {
         const int ERROR_INSUFFICIENT_BUFFER = 122;
 
         [DllImport("iphlpapi.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern uint GetExtendedTcpTable(IntPtr pTcpTable, ref int dwOutBufLen, bool sort, int ipVersion, int tblClass, uint reserved);
 
         [StructLayout(LayoutKind.Sequential)]
@@ -118,6 +119,7 @@ namespace MyFinderSkinWidget {
         readonly ManualResetEventSlim wakeSignal = new ManualResetEventSlim(false);
         readonly object wakeGate = new object();
         readonly object socketGate = new object();
+        readonly object watcherGate = new object();
         readonly Random jitter = new Random();
 
         Thread workerThread;
@@ -172,19 +174,20 @@ namespace MyFinderSkinWidget {
                 fsw.Deleted += OnSessionDirEvent;
                 fsw.Error += delegate { if (disposed) return; lastUnauthorizedToken = null; SignalWake(); };
                 fsw.EnableRaisingEvents = true;
-                if (disposed) {
-                    try {
-                        fsw.EnableRaisingEvents = false;
-                        fsw.Dispose();
-                    } catch (Exception ex) { Debug.WriteLine("Dispose late watcher: " + ex.Message); }
-                    return;
+                FileSystemWatcher toDispose = null;
+                lock (watcherGate) {
+                    if (disposed) {
+                        toDispose = fsw;
+                    } else {
+                        toDispose = sessionWatcher;
+                        sessionWatcher = fsw;
+                    }
                 }
-                var prev = Interlocked.Exchange(ref sessionWatcher, fsw);
-                if (prev != null && !Object.ReferenceEquals(prev, fsw)) {
+                if (toDispose != null && (!Object.ReferenceEquals(toDispose, fsw) || disposed)) {
                     try {
-                        prev.EnableRaisingEvents = false;
-                        prev.Dispose();
-                    } catch (Exception ex) { Debug.WriteLine("Dispose previous watcher: " + ex.Message); }
+                        toDispose.EnableRaisingEvents = false;
+                        toDispose.Dispose();
+                    } catch (Exception ex) { Debug.WriteLine("Dispose watcher: " + ex.Message); }
                 }
             } catch (Exception ex) {
                 RaiseState(ApiConnectionState.WaitingForApi, "目录监听回退轮询: " + ex.GetType().Name);
@@ -354,7 +357,29 @@ namespace MyFinderSkinWidget {
                 }
                 try {
                     var ar = tcp.BeginConnect(IPAddress.Loopback, session.Port, null, null);
-                    if (!ar.AsyncWaitHandle.WaitOne(ConnectTimeoutMs)) {
+                    bool connected = false;
+                    using (var wh = ar.AsyncWaitHandle) {
+                        WaitHandle wakeHandle = null;
+                        lock (wakeGate) {
+                            if (!wakeDisposed && !disposed && running) {
+                                try {
+                                    wakeSignal.Reset();
+                                    wakeHandle = wakeSignal.WaitHandle;
+                                } catch (ObjectDisposedException) {
+                                    wakeHandle = null;
+                                }
+                            }
+                        }
+                        if (!running || disposed) return;
+                        if (wakeHandle != null) {
+                            int signaled = WaitHandle.WaitAny(new[] { wh, wakeHandle }, ConnectTimeoutMs);
+                            connected = signaled == 0;
+                        } else {
+                            connected = wh.WaitOne(ConnectTimeoutMs);
+                        }
+                    }
+                    if (!running || disposed) return;
+                    if (!connected) {
                         error = "connect_timeout";
                         return;
                     }
@@ -400,7 +425,12 @@ namespace MyFinderSkinWidget {
                             string eventName = null;
                             var dataBuf = new StringBuilder();
                             while (running && !disposed) {
-                                string line = reader.ReadLine();
+                                bool lineTooLong;
+                                string line = ReadLineBounded(reader, MaxEventBytes + 64, out lineTooLong);
+                                if (lineTooLong) {
+                                    error = "event_too_large";
+                                    break;
+                                }
                                 if (line == null) {
                                     error = "eof";
                                     break;
@@ -530,7 +560,7 @@ namespace MyFinderSkinWidget {
             for (int attempt = 0; attempt < 3; attempt++) {
                 try {
                     var attrs = File.GetAttributes(path);
-                    if ((attrs & FileAttributes.ReparsePoint) != 0) {
+                    if ((attrs & FileAttributes.ReparsePoint) != 0 && !SkinSecurity.IsCloudPlaceholderReparsePoint(path)) {
                         error = "拒绝符号链接会话文件";
                         return false;
                     }
@@ -626,6 +656,25 @@ namespace MyFinderSkinWidget {
             }
         }
 
+        internal static string ReadLineBounded(StreamReader reader, int maxChars, out bool tooLong) {
+            tooLong = false;
+            if (reader == null || maxChars <= 0) return null;
+            var sb = new StringBuilder(128);
+            while (true) {
+                int ch = reader.Read();
+                if (ch < 0) return sb.Length > 0 ? sb.ToString() : null;
+                if (ch == '\n') {
+                    if (sb.Length > 0 && sb[sb.Length - 1] == '\r') sb.Length--;
+                    return sb.ToString();
+                }
+                if (sb.Length >= maxChars) {
+                    tooLong = true;
+                    return null;
+                }
+                sb.Append((char)ch);
+            }
+        }
+
         void RaiseState(ApiConnectionState state, string message) {
             var handler = StateChanged;
             if (handler != null) handler(state, message);
@@ -638,7 +687,11 @@ namespace MyFinderSkinWidget {
             SystemEvents.PowerModeChanged -= OnPowerModeChanged;
             CloseActiveSocket();
             SignalWake();
-            var watcher = Interlocked.Exchange(ref sessionWatcher, null);
+            FileSystemWatcher watcher;
+            lock (watcherGate) {
+                watcher = sessionWatcher;
+                sessionWatcher = null;
+            }
             if (watcher != null) {
                 try {
                     watcher.EnableRaisingEvents = false;
@@ -726,17 +779,25 @@ namespace MyFinderSkinWidget {
                 remainingInChunk -= read;
                 if (remainingInChunk == 0) {
                     // Consume trailing CRLF after chunk payload
-                    ReadAsciiLine();
+                    string trailer = ReadAsciiLine();
+                    if (trailer == null || trailer.Length > 0) {
+                        finished = true;
+                    }
                 }
                 return read;
             }
 
+            const int MaxChunkLineBytes = 4096;
+
             string ReadAsciiLine() {
                 var sb = new StringBuilder(32);
-                while (sb.Length < 128) {
+                int count = 0;
+                while (true) {
                     int b = inner.ReadByte();
                     if (b < 0) return sb.Length > 0 ? sb.ToString() : null;
                     if (b == '\n') break;
+                    count++;
+                    if (count > MaxChunkLineBytes) return null;
                     if (b != '\r') sb.Append((char)b);
                 }
                 return sb.ToString();

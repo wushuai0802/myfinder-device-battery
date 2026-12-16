@@ -762,12 +762,26 @@ namespace MyFinderSkinWidget {
             return plan;
         }
 
+        internal static Font CreateFontSafe(string fontFamily, float px, bool bold) {
+            string fam = String.IsNullOrWhiteSpace(fontFamily) ? "Segoe UI" : fontFamily;
+            FontStyle style = bold ? FontStyle.Bold : FontStyle.Regular;
+            try {
+                return new Font(fam, px, style, GraphicsUnit.Pixel);
+            } catch (ArgumentException) {
+                if (style != FontStyle.Regular) {
+                    try { return new Font(fam, px, FontStyle.Regular, GraphicsUnit.Pixel); }
+                    catch (ArgumentException ex) { Debug.WriteLine("CreateFontSafe regular fallback: " + ex.Message); }
+                }
+                try { return new Font("Segoe UI", px, style, GraphicsUnit.Pixel); }
+                catch (ArgumentException) { return new Font("Segoe UI", px, FontStyle.Regular, GraphicsUnit.Pixel); }
+            }
+        }
+
         static float MeasureTextWidth(Graphics g, string text, string fontFamily, float fontSize, bool bold) {
             if (String.IsNullOrEmpty(text)) return 0f;
             float px = SanitizeFontSize(fontSize);
             if (g == null) return text.Length * px * 0.72f;
-            string fam = String.IsNullOrWhiteSpace(fontFamily) ? "Segoe UI" : fontFamily;
-            using (var font = new Font(fam, px, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var font = CreateFontSafe(fontFamily, px, bold))
             using (var sf = StringFormat.GenericTypographic) {
                 return g.MeasureString(text, font, 1000, sf).Width;
             }
@@ -1275,9 +1289,8 @@ namespace MyFinderSkinWidget {
             if (!SkinAnimationMath.IsFinite(rect.X) || !SkinAnimationMath.IsFinite(rect.Y)
                 || !SkinAnimationMath.IsFinite(rect.Width) || !SkinAnimationMath.IsFinite(rect.Height)
                 || rect.Width <= 0f || rect.Height <= 0f) return;
-            string fam = String.IsNullOrWhiteSpace(fontFamily) ? "Segoe UI" : fontFamily;
             float safeFontPx = SanitizeFontSize(fontSize);
-            using (var font = new Font(fam, safeFontPx, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var font = CreateFontSafe(fontFamily, safeFontPx, bold))
             using (var sf = new StringFormat { Alignment = align, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap }) {
                 if (halo.A > 0 && SkinAnimationMath.IsFinite(haloWidth) && haloWidth > 0.1f) {
                     float d = Math.Min(SkinSecurity.MaxHaloWidth, Math.Max(0.8f, haloWidth));
