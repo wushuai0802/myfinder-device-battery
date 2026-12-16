@@ -83,6 +83,7 @@ def fixture(frames=(), inventory=None, *, short=False, error_at=None):
 
     bus.device = Handle
     with patch.object(H, "hid", bus), \
+            patch.object(V, "_capture_dpi", return_value=(None, None)), \
             patch.object(H.hidlist, "enumerate", return_value=[entry()] if inventory is None else inventory), \
             patch.object(V, "time", SimpleNamespace(sleep=lambda delay: bus.events.append(delay))):
         yield bus
@@ -431,7 +432,7 @@ class RegistrationTests(unittest.TestCase):
         self.assertEqual(server.PROVIDER_VIDS["valkyrie"], (0x374A,))
         self.assertIn("valkyrie", server.READER_DIAGNOSTICS)
         self.assertNotIn("valkyrie", server.NO_CHARGING_EVIDENCE)
-        self.assertNotIn("valkyrie", server.DPI_PROVIDERS)
+        self.assertEqual(server.DPI_PROVIDERS["valkyrie"], (0x374A,))
         self.assertIs(server.provider_class("valkyrie"), P)
         self.assertIn("valkyrie", device_pack.BRAND_PROVIDERS)
 
@@ -514,6 +515,165 @@ class RegistrationTests(unittest.TestCase):
                          ("C", True, "Valkyrie M2"))
         self.assertTrue(device["chargingKnown"])
         self.assertEqual(device["measurementState"], "current")
+
+
+class DpiTests(unittest.TestCase):
+    """DPI read (sensor info, stage table, basics) and stage switch write."""
+
+    @staticmethod
+    def dpi_reply(data, encap=0, offset=0):
+        return [3, 0x50, 0, 11, encap, offset & 0x3F] + list(data)
+
+    @staticmethod
+    def pages(*, single_axis=False, count=6, max_dpi=30000, active=1):
+        vals = [400, 800, 1200, 1800, 2000, 3000, 4000, 5000]
+        block = bytearray(64)
+        for s in range(count):
+            raw = vals[s] // 50 - 1
+            block[1 + 2 * s] = raw & 0xFF
+            block[2 + 2 * s] = raw >> 8
+            block[17 + 3 * s: 20 + 3 * s] = bytes((s * 20 + 1, 100 + s * 10, 255 - s * 10))
+            if single_axis:
+                raw_y = raw + 1
+                block[41 + 2 * s] = raw_y & 0xFF
+                block[42 + 2 * s] = raw_y >> 8
+        sensor = [0x02, 0x44 | (0x80 if single_axis else 0),
+                  ((active & 0x0F) << 4) | (count & 0x0F),
+                  0x02, 0x05, 0x51, 0x20, 0x10, 0x02, 0x00]
+        basics = [0, 0, 0, 0, max_dpi & 0xFF, (max_dpi >> 8) & 0xFF, 0, 0, 0, 0]
+        out = {0x40: sensor, 0x81: basics}
+        needed = 17 + 3 * count
+        if single_axis:
+            needed = max(needed, 41 + 2 * count)
+        for index in range((needed + 9) // 10):
+            out[0x41 + index] = list(block[index * 10:(index + 1) * 10])
+        return out
+
+    def test_dpi_feature_request_and_frame_contract(self):
+        self.assertEqual(V._feature_request(0x4F, 0x81, encap=2), REQUEST)
+        self.assertEqual(V._feature_request(0x4F, 0x40),
+                         [3, (0x50 + 0x4F + 0x40) & 0xFF, 0x50, 0, 0, 0x4F, 0x40] + [0] * 57)
+        frame = self.dpi_reply([1] * 10, 0, 0x40)
+        self.assertEqual(V._parse_frame(frame, 0, 0x40), [1] * 10)
+        self.assertIsNone(V._parse_frame(frame, 1, 0x40))
+        self.assertIsNone(V._parse_frame(frame, 0, 0x41))
+        for index, value in ((0, 0), (1, 0x22), (2, 1), (3, 10), (4, 1), (5, 0x41)):
+            bad = self.dpi_reply([1] * 10, 0, 0x40)
+            bad[index] = value
+            self.assertIsNone(V._parse_frame(bad, 0, 0x40))
+
+    def test_dpi_encode_decode_roundtrip(self):
+        for raw in (0, 7, 45, 599):
+            value = V._dpi_decode(raw, 30000)
+            self.assertEqual(value, 50 * (raw + 1))
+            self.assertEqual(V._dpi_encode(value, 30000), (raw & 0xFF, raw >> 8))
+        self.assertEqual(V._dpi_decode(700, 30000), 700)
+        for value in (700, 1000, 30000, 30001, 65535):
+            low, high = V._dpi_encode(value, 30000)
+            self.assertEqual(V._dpi_decode(low | (high << 8), 30000), value)
+        self.assertEqual(V._dpi_write_data(3, 6, 1600, [0, 102, 255], 30000),
+                         [0x36, 31, 0, 0, 102, 255])
+
+    def test_dpi_state_decodes_and_reads_expected_offsets(self):
+        dev = DpiDevice(self.pages())
+        view, target, active = V.dpi_state(dev, entry())
+        self.assertEqual(view["stages"], [400, 800, 1200, 1800, 2000, 3000])
+        self.assertEqual(view["current"], 400)
+        self.assertTrue(view["canSet"])
+        self.assertEqual(view["stageSource"], "onboard")
+        self.assertIsNone(view["error"])
+        self.assertEqual(active, 0)
+        self.assertEqual(target["max_dpi"], 30000)
+        self.assertFalse(target["single_axis"])
+        self.assertEqual([w[6] for w in dev.writes], [0x40, 0x81, 0x41, 0x42, 0x43, 0x44])
+
+    def test_dpi_dual_axis_device_is_read_only(self):
+        view, target, active = V.dpi_state(DpiDevice(self.pages(single_axis=True)), entry())
+        self.assertFalse(view["canSet"])
+        self.assertIsNone(view["targetToken"])
+        self.assertEqual(view["error"], "dpi_dual_axis_unsupported")
+        self.assertTrue(target["single_axis"])
+
+    def test_capture_dpi_opens_identity_path_and_closes(self):
+        dev = DpiDevice(self.pages(active=5))
+        with patch.object(V.battery_hid, "hid", SimpleNamespace(device=lambda: dev)):
+            view, target = V._capture_dpi(entry())
+        self.assertEqual(view["current"], 2000)
+        self.assertEqual(dev.path, b"vk-ff00")
+        self.assertTrue(dev.closed)
+
+    def test_set_device_dpi_switches_stage_with_readback(self):
+        pages = self.pages()
+        calls = []
+
+        def on_write(dev, frame):
+            calls.append(frame)
+            payload = frame[7:7 + frame[3]]
+            gear = payload[0] >> 4
+            dev.pages[0x40][2] = ((gear & 0x0F) << 4) | (dev.pages[0x40][2] & 0x0F)
+
+        dev = DpiDevice(pages, on_write)
+        info = entry()
+        with patch.object(V.battery_hid, "hid", SimpleNamespace(device=lambda: dev)), \
+                patch.object(V, "time", SimpleNamespace(sleep=lambda delay: None)):
+            view, target, _ = V.dpi_state(dev, info)
+            result = V.set_device_dpi([info], target, 800, 400, view["targetToken"])
+        self.assertTrue(result["success"])
+        self.assertEqual(result["confirmedDpi"], 800)
+        self.assertEqual(result["dpi"]["current"], 800)
+        self.assertEqual(result["dpi"]["stages"], [400, 800, 1200, 1800, 2000, 3000])
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][5], 0x3A)
+        self.assertEqual(calls[0][3], 6)
+        self.assertEqual(calls[0][7:13], [0x26, 15, 0, 21, 110, 245])
+
+    def test_set_device_dpi_rejects_stale_target_and_noop(self):
+        dev = DpiDevice(self.pages())
+        info = entry()
+        with patch.object(V.battery_hid, "hid", SimpleNamespace(device=lambda: dev)), \
+                patch.object(V, "time", SimpleNamespace(sleep=lambda delay: None)):
+            view, target, _ = V.dpi_state(dev, info)
+            stale = V.set_device_dpi([info], target, 800, 400, "0" * 64)
+            wrong = V.set_device_dpi([info], target, 800, 800, view["targetToken"])
+            same = V.set_device_dpi([info], target, 400, 400, view["targetToken"])
+            unsupported = V.set_device_dpi([info], target, 1234, 400, view["targetToken"])
+        self.assertEqual(stale["error"], "dpi_stale_target")
+        self.assertEqual(wrong["error"], "dpi_current_changed")
+        self.assertEqual(unsupported["error"], "dpi_unsupported_value")
+        self.assertTrue(same["success"])
+        self.assertFalse(any(frame[5] == 0x3A for frame in dev.writes))
+
+
+class DpiDevice:
+    """Fake Feature 03 collection answering DPI read pages and one 3A write."""
+
+    def __init__(self, pages, on_write=None):
+        self.pages = {key: list(value) for key, value in pages.items()}
+        self.writes = []
+        self.on_write = on_write
+        self.offset = None
+        self.path = None
+        self.closed = False
+
+    def open_path(self, path):
+        self.path = path
+
+    def send_feature_report(self, frame):
+        values = list(frame)
+        assert len(values) == 64 and values[0] == 3
+        assert values[1] == sum(values[2:]) & 0xFF
+        self.writes.append(values)
+        if values[5] == 0x3A and self.on_write:
+            self.on_write(self, values)
+        self.offset = values[6]
+        return 64
+
+    def get_feature_report(self, report_id, length):
+        assert (report_id, length) == (3, 64)
+        return [3, 0x50, 0, 11, 0, self.offset & 0x3F] + list(self.pages[self.offset])
+
+    def close(self):
+        self.closed = True
 
 
 if __name__ == "__main__":
