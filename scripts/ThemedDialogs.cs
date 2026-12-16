@@ -9,9 +9,15 @@ using AtkBattery;
 namespace AtkBatteryTray {
     internal static class DialogVisibility {
         const int Hide=0,ShowNormal=1,Restore=9;
-        [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr window,int command);
-        [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
-        [DllImport("user32.dll")] static extern bool IsIconic(IntPtr window);
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool ShowWindow(IntPtr window,int command);
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool IsWindowVisible(IntPtr window);
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool IsIconic(IntPtr window);
         internal static void ConsumeStartupShowCommand(){
             // Older updaters launch us with STARTUPINFO/SW_HIDE. Windows applies that
             // startup command to the first ShowWindow call, hiding the first dialog.
@@ -101,12 +107,16 @@ namespace AtkBatteryTray {
     }
 
     internal static class ThemedTitleBar {
-        [DllImport("dwmapi.dll",PreserveSig=true)] static extern int DwmSetWindowAttribute(IntPtr window,int attribute,ref int value,int size);
+        [DllImport("dwmapi.dll",PreserveSig=true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern int DwmSetWindowAttribute(IntPtr window,int attribute,ref int value,int size);
         [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)] struct NativeVersion {
             internal uint Size,Major,Minor,Build,Platform;
             [MarshalAs(UnmanagedType.ByValTStr,SizeConst=128)] internal string ServicePack;
         }
-        [DllImport("ntdll.dll",CharSet=CharSet.Unicode,ExactSpelling=true)] static extern int RtlGetVersion(ref NativeVersion version);
+        [DllImport("ntdll.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern int RtlGetVersion(ref NativeVersion version);
         internal static void Apply(IntPtr window,DialogTheme theme){
             Apply(window,theme,theme==null?Color.Empty:theme.Card);
         }
@@ -130,9 +140,15 @@ namespace AtkBatteryTray {
     }
 
     internal static class DialogScrollbars {
-        [DllImport("uxtheme.dll",EntryPoint="SetWindowTheme",CharSet=CharSet.Unicode,ExactSpelling=true)] static extern int NativeSetWindowTheme(IntPtr window,string theme,string subId);
-        [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr window,int message,IntPtr wParam,IntPtr lParam);
-        [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr window,int message,IntPtr wParam,ref RectangleRect rect);
+        [DllImport("uxtheme.dll",EntryPoint="SetWindowTheme",CharSet=CharSet.Unicode,ExactSpelling=true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern int NativeSetWindowTheme(IntPtr window,string theme,string subId);
+        [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern IntPtr SendMessage(IntPtr window,int message,IntPtr wParam,IntPtr lParam);
+        [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern IntPtr SendMessage(IntPtr window,int message,IntPtr wParam,ref RectangleRect rect);
         [StructLayout(LayoutKind.Sequential)] struct RectangleRect {internal int Left,Top,Right,Bottom;}
         internal static Func<IntPtr,string,string,int> SetWindowTheme=NativeSetWindowTheme;
         internal static void Track(Control control,DialogTheme theme){
@@ -199,7 +215,9 @@ namespace AtkBatteryTray {
     }
 
     internal sealed class DialogCaret:NativeWindow {
-        [DllImport("user32.dll",EntryPoint="HideCaret")] static extern bool NativeHideCaret(IntPtr window);
+        [DllImport("user32.dll",EntryPoint="HideCaret")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool NativeHideCaret(IntPtr window);
         internal static Func<IntPtr,bool> HideCaret=NativeHideCaret;
         readonly TextBoxBase input;
         internal DialogCaret(TextBoxBase input){
@@ -740,7 +758,9 @@ namespace AtkBatteryTray {
             [MarshalAs(UnmanagedType.ByValArray,SizeConst=32)] internal int[] Tabs;
             internal int SpaceBefore,SpaceAfter,LineSpacing;internal short Style;internal byte LineRule,Outline;internal ushort ShadingWeight,ShadingStyle,NumberingStart,NumberingStyle,NumberingTab,BorderSpace,BorderWidth,Borders;
         }
-        [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern IntPtr SendMessage(IntPtr window,int message,IntPtr wParam,ref Paragraph paragraph);
+        [DllImport("user32.dll",CharSet=CharSet.Unicode)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern IntPtr SendMessage(IntPtr window,int message,IntPtr wParam,ref Paragraph paragraph);
         internal ThemedReleaseNotes(DialogTheme theme){
             this.theme=theme;ReadOnly=true;Multiline=true;WordWrap=true;DetectUrls=false;BorderStyle=theme.HighContrast?BorderStyle.Fixed3D:BorderStyle.None;
             BackColor=theme.HighContrast?SystemColors.Window:theme.Track;ForeColor=theme.Foreground;ScrollBars=RichTextBoxScrollBars.None;HideSelection=true;SelectionLength=0;
