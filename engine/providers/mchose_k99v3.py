@@ -70,7 +70,8 @@ class MchoseK99V3Provider(BatteryHidProvider):
 
     def _read_block(self, dev, info, command, offset, length, deadline):
         request = make_request(command, offset, length)
-        if dev.write(request) != len(request):
+        written = dev.write(request)
+        if type(written) is not int or written <= 0 or written < len(request):
             self._diag.append("short/failed battery query write; no retry")
             return None
         read_length = info["input_report_length"] - (self.input_id == 0)

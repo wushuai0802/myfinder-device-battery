@@ -138,7 +138,8 @@ class LangtuM8LedProvider(Provider):
                     self._diag.append("M8LED seed GetFeature failed; proceeding cautiously")
             seq = _next_seq()
             req = make_request(seq, pid=pid)
-            if dev.send_feature_report(req) != len(req):
+            written = dev.send_feature_report(req)
+            if type(written) is not int or written <= 0 or written < len(req):
                 self._diag.append("M8LED SetFeature query short/failed; no retry")
                 return None
             time.sleep(SETTLE_S if pid != SXS_W910_PID else RETRY_WAIT_S)

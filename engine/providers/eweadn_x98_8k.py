@@ -241,7 +241,8 @@ class EweadnX98Provider(Provider):
         self._drain(dev)
         sync = self._sync.get(physical, 0)
         for next_sync, _cur, packet in w8k_split(make_body(), sync):
-            if dev.write(packet) != len(packet):
+            written = dev.write(packet)
+            if type(written) is not int or written <= 0 or written < len(packet):
                 raise OSError("short X98 frame write")
             sync = next_sync
             self._sync[physical] = sync

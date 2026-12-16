@@ -83,7 +83,8 @@ class EweadnX87Provider(BatteryHidProvider):
         size = info["output_report_length"]
         # The vendor-compatible ping reads the first 24 bytes in one exchange.
         # The same page contains the exact keyboard identity and the battery.
-        if dev.write(INFO_REQUEST.ljust(size, b"\0")) != size:
+        written = dev.write(INFO_REQUEST.ljust(size, b"\0"))
+        if type(written) is not int or written <= 0 or written < size:
             return None
         reply = dev.read(size - 1, 600)
         if (len(reply) == size - 1 and tuple(reply[:2]) == (0x55, 0x10)
@@ -94,7 +95,8 @@ class EweadnX87Provider(BatteryHidProvider):
         if not _should_try_sonix_fallback(reply, size):
             return None
         # X87 Pro (#1514): one read-only Sonix 33B 20 01 query, exact dynamic checksum.
-        if dev.write(SONIX_REQUEST) != 33:
+        written = dev.write(SONIX_REQUEST)
+        if type(written) is not int or written <= 0 or written < 33:
             return None
         deadline = time.monotonic() + SONIX_WINDOW_MS / 1000.0
         for _ in range(SONIX_MAX_READS):
