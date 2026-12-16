@@ -18,7 +18,9 @@ namespace AtkBattery {
     }
     internal static class SystemShutdown {
         const int SmShuttingDown=0x2000;
-        [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern int GetSystemMetrics(int index);
         static volatile bool sessionEnding;
         internal static bool IsShuttingDown {
             get {
@@ -36,10 +38,18 @@ namespace AtkBattery {
         [StructLayout(LayoutKind.Sequential)] struct BasicLimits {public long ProcessTime,JobTime;public uint Flags;public UIntPtr MinWorking,MaxWorking;public uint ActiveLimit;public UIntPtr Affinity;public uint Priority,Scheduling;}
         [StructLayout(LayoutKind.Sequential)] struct Counters {public ulong Read,Write,Other,ReadBytes,WriteBytes,OtherBytes;}
         [StructLayout(LayoutKind.Sequential)] struct ExtendedLimits {public BasicLimits Basic;public Counters Io;public UIntPtr ProcessMemory,JobMemory,PeakProcess,PeakJob;}
-        [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern IntPtr CreateJobObject(IntPtr security,string name);
-        [DllImport("kernel32.dll",SetLastError=true)] static extern bool SetInformationJobObject(IntPtr job,int kind,ref ExtendedLimits limits,uint length);
-        [DllImport("kernel32.dll",SetLastError=true)] static extern bool AssignProcessToJobObject(IntPtr job,IntPtr process);
-        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+        [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern IntPtr CreateJobObject(IntPtr security,string name);
+        [DllImport("kernel32.dll",SetLastError=true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool SetInformationJobObject(IntPtr job,int kind,ref ExtendedLimits limits,uint length);
+        [DllImport("kernel32.dll",SetLastError=true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool AssignProcessToJobObject(IntPtr job,IntPtr process);
+        [DllImport("kernel32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool CloseHandle(IntPtr handle);
         internal ChildProcessJob(Process process){
             if(process==null)throw new ArgumentNullException("process");
             handle=CreateJobObject(IntPtr.Zero,null);

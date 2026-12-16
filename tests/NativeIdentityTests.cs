@@ -206,6 +206,39 @@ static class NativeIdentityTests {
             }
             Check(hsDllCount==12&&hsAllSys32,"HeadsetBattery pins all 12 setupapi/kernel32/hid P/Invokes to DllImportSearchPath.System32");
 
+            // Batch M2: System32 P/Invoke pinning & guard regression checks across core native host modules
+            Action<Type,int,string> checkAllSys32 = delegate(Type targetType,int expectedCount,string label) {
+                int count=0; bool allSys32=true;
+                foreach(var mi in targetType.GetMethods(System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Public)) {
+                    if(Attribute.IsDefined(mi,typeof(System.Runtime.InteropServices.DllImportAttribute))) {
+                        count++;
+                        var sp=(System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute)Attribute.GetCustomAttribute(mi,typeof(System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute));
+                        if(sp==null||sp.Paths!=System.Runtime.InteropServices.DllImportSearchPath.System32) allSys32=false;
+                    }
+                }
+                Check(count==expectedCount&&allSys32,label+" pins all "+expectedCount+" Win32 P/Invokes to DllImportSearchPath.System32");
+            };
+            checkAllSys32(typeof(MouseBattery),13,"MouseBattery");
+            checkAllSys32(typeof(SystemShutdown),1,"SystemShutdown");
+            checkAllSys32(typeof(ChildProcessJob),4,"ChildProcessJob");
+            checkAllSys32(typeof(WindowsVersion),1,"WindowsVersion");
+            checkAllSys32(typeof(AtomicText),1,"AtomicText");
+            checkAllSys32(typeof(AdaptationEvidence),2,"AdaptationEvidence");
+            checkAllSys32(typeof(GenericBatteryWorker),4,"GenericBatteryWorker");
+            checkAllSys32(typeof(AudioControl),6,"AudioControl+AudioSessions");
+            bool ioInvalidHandleRejected=false;
+            try { ioMethod.Invoke(null,new object[]{null,new byte[17],false,10}); }
+            catch(System.Reflection.TargetInvocationException tie) { ioInvalidHandleRejected=tie.InnerException is ArgumentException; }
+            Check(ioInvalidHandleRejected,"MouseBattery.Io rejects null/invalid HID handle before allocating overlapped structures");
+            var collectorType=typeof(AdaptationEvidence).GetNestedType("BoundedStreamCollector",System.Reflection.BindingFlags.NonPublic);
+            Check(collectorType!=null,"AdaptationEvidence.BoundedStreamCollector exists");
+            var collector=Activator.CreateInstance(collectorType,System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic,null,new object[]{128,false,"test"},null);
+            try {
+                collectorType.GetMethod("Start",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).Invoke(collector,new object[]{null});
+                bool completed=(bool)collectorType.GetMethod("Wait",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).Invoke(collector,new object[]{500});
+                Check(completed,"BoundedStreamCollector.Start(null) signals completion cleanly instead of hanging");
+            } finally { ((IDisposable)collector).Dispose(); }
+
             Console.WriteLine("PASS "+checks+" native identity/generation/persistence-metadata/sync-text checks; all hardware and writes are fake");return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}
     }

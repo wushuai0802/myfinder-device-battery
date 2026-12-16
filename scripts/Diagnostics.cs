@@ -17,7 +17,9 @@ namespace AtkBattery {
             internal uint Size,Major,Minor,Build,Platform;
             [MarshalAs(UnmanagedType.ByValTStr,SizeConst=128)] internal string ServicePack;
         }
-        [DllImport("ntdll.dll",CharSet=CharSet.Unicode,ExactSpelling=true)] static extern int RtlGetVersion(ref RtlVersionInfo version);
+        [DllImport("ntdll.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern int RtlGetVersion(ref RtlVersionInfo version);
         internal static string Read(){return Read(ReadNative,ReadRegistry,delegate{return Environment.OSVersion.Version;});}
         internal static string Read(Func<Version> native,Func<string,object> registry,Func<Version> fallback){
             Version version=null;
@@ -49,6 +51,7 @@ namespace AtkBattery {
     internal static class AtomicText {
         const uint MoveFileReplaceExisting=0x1;
         [DllImport("kernel32.dll",SetLastError=true,CharSet=CharSet.Unicode,ExactSpelling=true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool MoveFileExW(string existingFileName,string newFileName,uint flags);
         internal static void ReplaceFile(string sourcePath,string destinationPath){
             if(String.IsNullOrEmpty(sourcePath))throw new ArgumentNullException("sourcePath");
@@ -103,7 +106,12 @@ namespace AtkBattery {
             // A previous committed A cannot suppress a new A while B is in flight.
             if(!String.Equals(writingPath,path,StringComparison.OrdinalIgnoreCase)&&written.TryGetValue(path,out old)&&old==text&&!pending.ContainsKey(path)&&String.IsNullOrEmpty(health[path].ErrorCode))return;
             pending[path]=new Item(text);
-            if(!running){running=true;idle.Reset();ThreadPool.QueueUserWorkItem(delegate{Run();});}
+            if(!running){
+                running=true;
+                idle.Reset();
+                try{ThreadPool.QueueUserWorkItem(delegate{Run();});}
+                catch(Exception ex){running=false;idle.Set();SafeDiagnostic.Transition("snapshot_writer","queue_error:"+ex.GetType().Name);}
+            }
         }}
         internal SnapshotHealth GetHealth(string path){if(String.IsNullOrWhiteSpace(path))return new SnapshotHealth();lock(gate){
             SnapshotHealth value;if(!health.TryGetValue(path,out value))return new SnapshotHealth();
@@ -147,7 +155,7 @@ namespace AtkBattery {
     internal static class SafeDiagnostic {
         const int MaxCategories=256;
         static readonly object gate=new object();static readonly Dictionary<string,string> last=new Dictionary<string,string>();
-        static bool IsReparse(string filePath){try{return File.Exists(filePath)&&(File.GetAttributes(filePath)&FileAttributes.ReparsePoint)!=0;}catch(Exception){return true;}}
+        static bool IsReparse(string filePath){try{return File.Exists(filePath)&&(File.GetAttributes(filePath)&FileAttributes.ReparsePoint)!=0&&!AdaptationEvidence.IsCloudPlaceholderReparsePoint(filePath);}catch(Exception){return true;}}
         static bool IsBidiOrLineSeparator(char c){return c=='\u061C'||c=='\u200E'||c=='\u200F'||c=='\u2028'||c=='\u2029'||(c>='\u202A'&&c<='\u202E')||(c>='\u2066'&&c<='\u2069');}
         static string ClampMessage(string value,int maxLen){if(String.IsNullOrEmpty(value)||value.Length<=maxLen)return value??"";int cut=maxLen;if(cut>0&&Char.IsHighSurrogate(value[cut-1]))cut--;return value.Substring(0,cut);}
         internal static string Clean(string value){
