@@ -187,7 +187,7 @@ def parse_compx_reply(resp, page: int, command: int) -> Optional[bytes]:
 def _compx_exchange(dev, page: int, command: int, length: int, args: Tuple[int, ...] = ()) -> bytes:
     req = make_compx_request(page, command, length, args)
     written = dev.send_feature_report(req)
-    if type(written) is not int or written not in (64, 65):
+    if type(written) is not int or written <= 0 or written < 64:
         raise ValueError("dpi_write_failed")
     for _ in range(COMPX_DPI_TRIES):
         time.sleep(COMPX_DPI_PAUSE_S)
@@ -300,7 +300,7 @@ def compx_set_device_dpi(inventory, target, value, expected_dpi, target_token, *
         req = make_compx_request(COMPX_PAGE_PROFILE, COMPX_CMD_SET_ACTIVE_STAGE, 0x02, (profile, index + 1))
         attempted = True
         written = dev.send_feature_report(req)
-        if type(written) is not int or written not in (64, 65):
+        if type(written) is not int or written <= 0 or written < 64:
             return result("dpi_readback_unconfirmed", unknown=True)
         ack = None
         for _ in range(COMPX_DPI_TRIES):
@@ -460,7 +460,7 @@ class WLmouseProvider(Provider):
                     break
             req = make_w4k_battery_request()
             written = dev.write(req)
-            if type(written) is not int or written != W4K_REPORT_LEN:
+            if type(written) is not int or written <= 0 or written < W4K_REPORT_LEN:
                 self._diag.append(f"    4k write failed/short: {written}")
                 return None
             for _ in range(4):
@@ -502,7 +502,7 @@ class WLmouseProvider(Provider):
             except (OSError, ValueError, hid_guard.HidWriteBlockedError) as e:
                 self._diag.append(f"    send: {e}")
                 return None, None
-            if type(written) is not int or written not in (64, 65):
+            if type(written) is not int or written <= 0 or written < 64:
                 self._diag.append(f"    send short/failed: {written}")
                 return None, None
             for _ in range(15):

@@ -277,7 +277,7 @@ class ZowieProvider(Provider):
             if not in_dev.read(read_len, 1):
                 break
         written = out_dev.write(req)
-        if type(written) is not int or written != len(req):
+        if type(written) is not int or written <= 0 or written < len(req):
             self._diag.append(f"short write ({written}/{len(req)})")
             return None
         start = time.monotonic()

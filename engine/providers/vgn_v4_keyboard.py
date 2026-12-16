@@ -413,7 +413,7 @@ class VgnV4KeyboardProvider(Provider):
     def _read_wired(self, dev, report_id: int) -> Optional[Tuple[int, bool]]:
         req = make_request(report_id)
         wrote = dev.write(req)
-        if type(wrote) is not int or wrote != REPORT_BYTES:
+        if type(wrote) is not int or wrote <= 0 or wrote < REPORT_BYTES:
             self._diag.append("VGN V4 short/failed battery query write")
             return None
         start = time.monotonic()
@@ -452,7 +452,7 @@ class VgnV4KeyboardProvider(Provider):
         """
         req = make_request(report_id)
         wrote = dev.write(req)
-        if type(wrote) is not int or wrote != REPORT_BYTES:
+        if type(wrote) is not int or wrote <= 0 or wrote < REPORT_BYTES:
             self._diag.append("VGN V4 short/failed battery query write")
             return "write_error", None
         start = time.monotonic()
@@ -501,7 +501,7 @@ class VgnV4KeyboardProvider(Provider):
             if last_rx_sync == rx_sync:
                 if rx_cur != 1:
                     ack_wrote = dev.write(w8k_make_ack(report_id, header4, report_bytes))
-                    if type(ack_wrote) is not int or ack_wrote != report_bytes:
+                    if type(ack_wrote) is not int or ack_wrote <= 0 or ack_wrote < report_bytes:
                         raise OSError("Wireless8K ACK write failed")
                     return None
                 rx_chunks.clear()
@@ -511,7 +511,7 @@ class VgnV4KeyboardProvider(Provider):
                 # Out-of-order gap: withhold ACK so the dongle retransmits the missing frame.
                 return None
             ack_wrote = dev.write(w8k_make_ack(report_id, header4, report_bytes))
-            if type(ack_wrote) is not int or ack_wrote != report_bytes:
+            if type(ack_wrote) is not int or ack_wrote <= 0 or ack_wrote < report_bytes:
                 raise OSError("Wireless8K ACK write failed")
             last_rx_sync = rx_sync
             rx_chunks.append(chunk)
@@ -528,7 +528,7 @@ class VgnV4KeyboardProvider(Provider):
                 if not math.isfinite(now) or now >= overall_deadline:
                     break
                 pkt_wrote = dev.write(pkt)
-                if type(pkt_wrote) is not int or pkt_wrote != report_bytes:
+                if type(pkt_wrote) is not int or pkt_wrote <= 0 or pkt_wrote < report_bytes:
                     self._diag.append("VGN V4 short/failed battery query write")
                     return None
                 self._tx_sync[path] = tx_sync

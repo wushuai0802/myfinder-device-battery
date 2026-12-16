@@ -173,7 +173,8 @@ class VgnRyMsProvider(Provider):
         try:
             dev = hid_guard.open_device(self.name, allowed_paths=(path,))
             dev.open_path(path)
-            if dev.send_feature_report(make_request(wired=wired)) != REPORT_BYTES:
+            written = dev.send_feature_report(make_request(wired=wired))
+            if type(written) is not int or written <= 0 or written < REPORT_BYTES:
                 self._diag.append("short/failed battery query write; no retry")
                 return None
             time.sleep(REPLY_WAIT)

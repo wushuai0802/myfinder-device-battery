@@ -782,7 +782,7 @@ def _v2_read_config(dev, pid: int) -> Tuple[List[List[int]], int, bytes]:
     req = make_request(V2_CMD_CONFIG, report=LONG_REPORT, length=LONG_LEN)
     for _ in range(ATTEMPTS):
         written = dev.send_feature_report(req)
-        if written is not None and (type(written) is not int or written != V2_CONFIG_REPORT_LEN):
+        if written is not None and (type(written) is not int or written <= 0 or written < V2_CONFIG_REPORT_LEN):
             raise ValueError("dpi_write_failed")
         time.sleep(V2_POLL_DELAY_S)
         resp = dev.get_feature_report(LONG_REPORT, V2_CONFIG_REPORT_LEN)
@@ -812,7 +812,7 @@ def parse_a5_dpi_reply(resp, page: int, command: int) -> Optional[bytes]:
 def _a5_exchange(dev, length: int, page: int, command: int, data: Tuple[int, ...] = ()) -> bytes:
     req = make_a5_dpi_request(length, page, command, data)
     written = dev.send_feature_report(req)
-    if written is not None and (type(written) is not int or written not in (64, 65)):
+    if written is not None and (type(written) is not int or written <= 0 or written < 64):
         raise ValueError("dpi_write_failed")
     time.sleep(A5_WRITE_PAUSE)
     for _ in range(A5_READS):
@@ -947,7 +947,7 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token):
             frame = make_v2_config_write(payload63, info["product_id"], index)
             attempted = True
             written = dev.send_feature_report(frame)
-            if written not in (None, V2_CONFIG_REPORT_LEN):
+            if written is not None and (type(written) is not int or written <= 0 or written < V2_CONFIG_REPORT_LEN):
                 return result("dpi_readback_unconfirmed", unknown=True)
             time.sleep(V2_WRITE_SETTLE_S)
         elif fresh.get("protocol") == "a5_gen1":
@@ -955,7 +955,7 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token):
             req = make_a5_dpi_request(2, A5_PAGE_DPI, A5_CMD_SET_ACTIVE_STAGE, (profile, index + 1))
             attempted = True
             written = dev.send_feature_report(req)
-            if written not in (None, 64, 65):
+            if written is not None and (type(written) is not int or written <= 0 or written < 64):
                 return result("dpi_readback_unconfirmed", unknown=True)
             time.sleep(A5_WRITE_PAUSE)
             ack = None
@@ -1316,7 +1316,7 @@ class MchoseProvider(Provider):
                 if time.monotonic() >= deadline:
                     break
                 written = dev.send_feature_report(request)
-                if type(written) is not int or written != length:
+                if type(written) is not int or written <= 0 or written < length:
                     note_fn("set_failed")
                     return None
                 # Do not shorten the sourced 90 ms wait to fit another GET.
@@ -1557,7 +1557,8 @@ class MchoseProvider(Provider):
         dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
-            if dev.write(make_v3_request()) != V3_REPORT_LEN:
+            written = dev.write(make_v3_request())
+            if type(written) is not int or written <= 0 or written < V3_REPORT_LEN:
                 self._note_v3("V3 power query write failed or short; no retry")
                 return None
             deadline = time.monotonic() + V3_TIMEOUT_MS / 1000
@@ -1587,7 +1588,8 @@ class MchoseProvider(Provider):
                     time.sleep(V3_BUSY_RETRY_DELAY_S)
                     if time.monotonic() >= deadline:
                         break
-                    if dev.write(make_v3_request()) != V3_REPORT_LEN:
+                    written_retry = dev.write(make_v3_request())
+                    if type(written_retry) is not int or written_retry <= 0 or written_retry < V3_REPORT_LEN:
                         self._note_v3("V3 power query write failed or short; no retry")
                         return None
             detail = (last_0900_reason if last_0900_reason is not None

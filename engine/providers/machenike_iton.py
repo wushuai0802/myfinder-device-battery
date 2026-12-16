@@ -292,7 +292,7 @@ class MachenikeItonProvider(Provider):
     def _query_command(self, dev, read_length: int, cmd: int) -> Tuple[Optional[ItonReply], bool]:
         req = make_request(cmd)
         written = dev.write(req)
-        if type(written) is not int or written != REPORT_BYTES:
+        if type(written) is not int or written <= 0 or written < REPORT_BYTES:
             self._diag.append(f"ITON 0x{cmd:02X} short/failed battery query write; no retry")
             return None, False
         start = time.monotonic()
