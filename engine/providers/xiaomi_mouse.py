@@ -30,7 +30,7 @@ QUERY_PAYLOAD = QUERY[1:]
 
 
 def _valid_parent(physical):
-    if not isinstance(physical, str) or not physical or physical.startswith("collection:"):
+    if not isinstance(physical, str) or not physical or physical.casefold().startswith("collection:"):
         return False
     return re.fullmatch(
         r"pnp:usb\\vid_2717&pid_50fc(?:&rev_[0-9a-f]{4})?\\[^\\\s]+",
@@ -49,14 +49,22 @@ def _valid_path(path):
         text = path
     else:
         return False
-    return bool(text) and re.match(r"\\\\\?\\hid#vid_2717&pid_50fc(?:&|#)", text, re.I) is not None
+    return bool(text) and "\0" not in text and re.match(r"\\\\\?\\hid#vid_2717&pid_50fc(?:&|#)", text, re.I) is not None
 
 
 def matches_collection(info):
-    return (info.get("vendor_id") == VID
-            and info.get("product_id") in PIDS
-            and info.get("interface_number") == INTERFACE_NUMBER
-            and (info.get("usage_page"), info.get("usage")) == COLLECTION)
+    if not isinstance(info, dict):
+        return False
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
+    iface = info.get("interface_number")
+    up = info.get("usage_page")
+    usage = info.get("usage")
+    return (type(vid) is int and vid == VID
+            and type(pid) is int and pid in PIDS
+            and type(iface) is int and iface == INTERFACE_NUMBER
+            and type(up) is int and type(usage) is int
+            and (up, usage) == COLLECTION)
 
 
 def _valid_raw_payload(raw):
@@ -101,7 +109,8 @@ class XiaomiMouseProvider(BatteryHidProvider):
         info = super()._pick(infos)
         if info is None:
             return None
-        if info.get("interface_number") != INTERFACE_NUMBER:
+        iface = info.get("interface_number")
+        if type(iface) is not int or iface != INTERFACE_NUMBER:
             self._diag.append("unexpected interface number; expected MI_02: nothing sent")
             return None
         if not _valid_parent(info.get("physical_id")) or not _valid_path(info.get("path")):

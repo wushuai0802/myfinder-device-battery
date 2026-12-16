@@ -20,6 +20,7 @@ from __future__ import annotations
 import ctypes
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import math
 import os
 import re
 import sys
@@ -121,9 +122,15 @@ class AirPodsAdvert:
     observed_utc: Optional[str] = None
 
 
-def _utc_iso(ts: Optional[float] = None) -> str:
-    dt = datetime.now(timezone.utc) if ts is None else datetime.fromtimestamp(ts, tz=timezone.utc)
-    return dt.isoformat().replace("+00:00", "Z")
+def _utc_iso(ts: Optional[float] = None) -> Optional[str]:
+    if ts is None:
+        return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    if not isinstance(ts, (int, float)) or isinstance(ts, bool) or not math.isfinite(ts):
+        return None
+    try:
+        return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+    except (OSError, OverflowError, ValueError):
+        return None
 
 
 def _nibble_level(n: int) -> Optional[int]:
@@ -135,7 +142,7 @@ def _nibble_level(n: int) -> Optional[int]:
 def parse_proximity(data: bytes, *, rssi: int = -127, observed_at: float = 0.0,
                     observed_utc: Optional[str] = None) -> Optional[AirPodsAdvert]:
     """Decode one 27+ byte Apple Continuity Proximity Pairing TLV (0x07 0x19 0x01)."""
-    if len(data) < 27 or data[0] != 0x07 or data[1] != 0x19 or data[2] != 0x01:
+    if not isinstance(data, (bytes, bytearray)) or len(data) < 27 or data[0] != 0x07 or data[1] != 0x19 or data[2] != 0x01:
         return None
     model = data[3] | (data[4] << 8)
     if (model & 0xFF00) != 0x2000:
@@ -223,6 +230,8 @@ def parse_proximity(data: bytes, *, rssi: int = -127, observed_at: float = 0.0,
 def parse_apple_manufacturer_data(buf: bytes, *, rssi: int = -127, observed_at: float = 0.0,
                                   observed_utc: Optional[str] = None) -> Optional[AirPodsAdvert]:
     """Walk Apple Continuity TLVs (company 0x004C) to locate a Proximity Pairing payload."""
+    if not isinstance(buf, (bytes, bytearray)):
+        return None
     i = 0
     steps = 0
     total = len(buf)
@@ -245,7 +254,9 @@ def parse_apple_manufacturer_data(buf: bytes, *, rssi: int = -127, observed_at: 
 
 def combine_adverts(adverts: Iterable[AirPodsAdvert], now: float) -> Optional[AirPodsAdvert]:
     """Merge recent advertisements for one AirPods pair without mixing nearby pairs."""
-    items = list(adverts)
+    if not isinstance(now, (int, float)) or isinstance(now, bool) or not math.isfinite(now):
+        return None
+    items = [a for a in adverts if isinstance(a.observed_at, (int, float)) and math.isfinite(a.observed_at)]
     if not items:
         return None
     recent = [a for a in items if max(0.0, now - a.observed_at) <= SIDE_KEEP_SECONDS]
@@ -672,22 +683,27 @@ def _winrt_scan_apple_inproc(duration_s: float = BLE_SCAN_DURATION_SECONDS,
             return []
         _WINRT_WORKER_RUNNING = True
 
-    sysroot = os.environ.get("SystemRoot") or r"C:\Windows"
-    combase_path = os.path.join(sysroot, "System32", "combase.dll")
-    combase = ctypes.WinDLL(combase_path, winmode=_LOAD_LIBRARY_SEARCH_SYSTEM32)
-    combase.RoInitialize.argtypes = [ctypes.c_int]
-    combase.RoInitialize.restype = ctypes.c_long
-    combase.RoUninitialize.argtypes = []
-    combase.RoUninitialize.restype = None
-    combase.WindowsCreateString.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)]
-    combase.WindowsCreateString.restype = ctypes.c_long
-    combase.WindowsDeleteString.argtypes = [ctypes.c_void_p]
-    combase.WindowsDeleteString.restype = ctypes.c_long
-    combase.RoActivateInstance.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
-    combase.RoActivateInstance.restype = ctypes.c_long
+    try:
+        sysroot = os.environ.get("SystemRoot") or r"C:\Windows"
+        combase_path = os.path.join(sysroot, "System32", "combase.dll")
+        combase = ctypes.WinDLL(combase_path, winmode=_LOAD_LIBRARY_SEARCH_SYSTEM32)
+        combase.RoInitialize.argtypes = [ctypes.c_int]
+        combase.RoInitialize.restype = ctypes.c_long
+        combase.RoUninitialize.argtypes = []
+        combase.RoUninitialize.restype = None
+        combase.WindowsCreateString.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p)]
+        combase.WindowsCreateString.restype = ctypes.c_long
+        combase.WindowsDeleteString.argtypes = [ctypes.c_void_p]
+        combase.WindowsDeleteString.restype = ctypes.c_long
+        combase.RoActivateInstance.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        combase.RoActivateInstance.restype = ctypes.c_long
 
-    iid_iwatcher = _guid_from_str(_WINRT_IID_IWATCHER)
-    hobj = _get_winrt_handler_singleton()
+        iid_iwatcher = _guid_from_str(_WINRT_IID_IWATCHER)
+        hobj = _get_winrt_handler_singleton()
+    except Exception:
+        with _WINRT_ACTIVE_SCAN_LOCK:
+            _WINRT_WORKER_RUNNING = False
+        raise
 
     records: List[Tuple[int, int, bytes]] = []
     done_evt = threading.Event()
@@ -841,7 +857,11 @@ class AirPodsBleProvider(Provider):
 
     def on_advert(self, addr: int, rssi: int, data: bytes) -> Optional[AirPodsAdvert]:
         """Ingest one passive 0x004C manufacturer-data frame into the bounded cache."""
+        if type(addr) is not int or type(rssi) is not int:
+            return None
         now_mono = self._clock()
+        if not isinstance(now_mono, (int, float)) or isinstance(now_mono, bool) or not math.isfinite(now_mono):
+            return None
         now_utc = _utc_iso(self._wall_clock())
         parsed = parse_apple_manufacturer_data(
             data, rssi=rssi, observed_at=now_mono, observed_utc=now_utc
@@ -860,11 +880,14 @@ class AirPodsBleProvider(Provider):
         return parsed
 
     def _pick_for(self, dev: AppleAudioDevice, now_mono: float) -> Optional[AirPodsAdvert]:
+        if not isinstance(now_mono, (int, float)) or isinstance(now_mono, bool) or not math.isfinite(now_mono):
+            return None
         min_rssi = MIN_CONNECTED_RSSI if dev.pid != 0 else MIN_NAME_ONLY_RSSI
         with self._lock:
             candidates = [
                 adv for adv in self._adverts.values()
                 if (dev.pid == 0 or adv.model == dev.pid)
+                and math.isfinite(adv.observed_at)
                 and max(0.0, now_mono - adv.observed_at) <= CONNECTED_MAX_AGE_SECONDS
                 and adv.rssi >= min_rssi
             ]
@@ -882,6 +905,9 @@ class AirPodsBleProvider(Provider):
             return []
 
         now_mono = self._clock()
+        if not isinstance(now_mono, (int, float)) or isinstance(now_mono, bool) or not math.isfinite(now_mono):
+            self._diag.append("monotonic clock invalid")
+            return []
         packets: List[Tuple[int, int, bytes]] = []
         if now_mono >= self._scan_backoff_until:
             try:
@@ -893,10 +919,14 @@ class AirPodsBleProvider(Provider):
         else:
             self._diag.append("BLE passive scan in backoff; using recent cache")
 
-        for addr, rssi, raw in packets:
-            self.on_advert(addr, rssi, raw)
+        for item in packets:
+            if isinstance(item, (tuple, list)) and len(item) == 3:
+                self.on_advert(item[0], item[1], item[2])
 
         now_mono = self._clock()
+        if not isinstance(now_mono, (int, float)) or isinstance(now_mono, bool) or not math.isfinite(now_mono):
+            self._diag.append("monotonic clock invalid")
+            return []
         statuses: List[DeviceStatus] = []
         seen_pids = set()
         for dev in devices:
