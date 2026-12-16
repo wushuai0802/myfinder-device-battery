@@ -1529,7 +1529,7 @@ namespace AtkBatteryTray {
                 if(!d.Percent.HasValue||d.ConfirmedTime==DateTime.MinValue)continue;
                 if(maxSkipSeconds>0&&(now-d.ConfirmedTime).TotalSeconds>=maxSkipSeconds)continue;
                 DateTime lastInput=perDeviceInputUtc!=null?perDeviceInputUtc(d.PhysicalId):DateTime.MinValue;
-                if(lastInput==DateTime.MinValue&&wirelessKbCount==1)lastInput=lastGlobalKeyboardInputUtc;
+                if(wirelessKbCount==1&&lastGlobalKeyboardInputUtc>lastInput)lastInput=lastGlobalKeyboardInputUtc;
                 if(lastInput==DateTime.MinValue)lastInput=d.ConfirmedTime;
                 double idleSec=(now-lastInput).TotalSeconds;
                 if(idleSec>=idleThresholdSeconds) {
@@ -1584,14 +1584,19 @@ namespace AtkBatteryTray {
             }
             return count;
         }
+        DateTime EffectiveActiveInputUtc(WirelessDevice device) {
+            if(device==null)return DateTime.MinValue;
+            DateTime inputAt=LastActiveInputUtc(device.PhysicalId,device.Kind);
+            if(device.Kind=="keyboard"&&device.SourceQuality!="system_property"&&CountWirelessKeyboards()==1&&lastAnyKeyboardInputUtc>inputAt)
+                inputAt=lastAnyKeyboardInputUtc;
+            return inputAt;
+        }
         internal BatteryView ViewWirelessDevice(WirelessDevice device,DateTime? nowOverride=null) {
             if(device==null)return new BatteryView {Name="无线设备"};
             DateTime now=nowOverride??activityClock();
             if(nowOverride==null)SyncKeyboardActivityClock();
             bool confirmed=sessionConfirmedDevices.Contains(device.Id);
-            DateTime inputAt=LastActiveInputUtc(device.PhysicalId,device.Kind);
-            if(inputAt==DateTime.MinValue&&device.Kind=="keyboard"&&device.SourceQuality!="system_property"&&CountWirelessKeyboards()==1)
-                inputAt=lastAnyKeyboardInputUtc;
+            DateTime inputAt=EffectiveActiveInputUtc(device);
             bool skippedIdleKb=device.Kind=="keyboard"&&!String.IsNullOrEmpty(device.PhysicalId)&&idleSkippedKeyboardPhysicalIds.Contains(device.PhysicalId)&&UiState.Recent(idleSkippedStampUtc,now,UiState.FreshWindowSeconds()+30.0);
             return WirelessLayout.View(device,now,confirmed,inputAt,skippedIdleKb);
         }
@@ -2114,7 +2119,7 @@ namespace AtkBatteryTray {
                 if(device==null)continue;
                 if(device.Fresh||sessionConfirmedDevices.Contains(device.Id)){add(device.ConfirmedTime,batteryWindow);add(device.ConfirmedTime,holdCap);}
                 if(device.SourceQuality=="system_property"&&device.Online)add(device.QueryTime,batteryWindow);
-                if(sessionConfirmedDevices.Contains(device.Id))add(LastActiveInputUtc(device.PhysicalId,device.Kind),batteryWindow);
+                if(sessionConfirmedDevices.Contains(device.Id))add(EffectiveActiveInputUtc(device),batteryWindow);
                 if(device.Dpi!=null&&device.Dpi.Supported)add(device.Dpi.CheckedTime,90.1);
             }
             if(earliest!=DateTime.MaxValue){expiryTimer.Interval=Math.Max(250,Math.Min(720000,(int)Math.Min(720000,(earliest-now).TotalMilliseconds)));expiryTimer.Start();}
@@ -2486,12 +2491,23 @@ namespace AtkBatteryTray {
                 nativeMouseInputUtc=now;
                 revived=!before&&UiState.Mouse(Current,LastGood,now,nativeMouseInputUtc).Fresh;
             }else if(!String.IsNullOrEmpty(source.PhysicalId)){
+                bool singleWirelessKb=source.Kind=="keyboard"&&CountWirelessKeyboards()==1;
                 bool anyStaleBefore=false;
-                foreach(var d in WirelessDevices)if(d!=null&&d.PhysicalId==source.PhysicalId&&d.Kind==source.Kind&&!ViewWirelessDevice(d,now).Fresh){anyStaleBefore=true;break;}
+                foreach(var d in WirelessDevices){
+                    if(d==null)continue;
+                    bool match=(d.PhysicalId==source.PhysicalId&&d.Kind==source.Kind)
+                        ||(singleWirelessKb&&d.Kind=="keyboard"&&d.SourceQuality!="system_property");
+                    if(match&&!ViewWirelessDevice(d,now).Fresh){anyStaleBefore=true;break;}
+                }
                 activeInputUtc[source.PhysicalId+":"+source.Kind]=now;
                 if(source.Kind=="keyboard")lastAnyKeyboardInputUtc=now;
                 if(anyStaleBefore){
-                    foreach(var d in WirelessDevices)if(d!=null&&d.PhysicalId==source.PhysicalId&&d.Kind==source.Kind&&ViewWirelessDevice(d,now).Fresh){revived=true;break;}
+                    foreach(var d in WirelessDevices){
+                        if(d==null)continue;
+                        bool match=(d.PhysicalId==source.PhysicalId&&d.Kind==source.Kind)
+                            ||(singleWirelessKb&&d.Kind=="keyboard"&&d.SourceQuality!="system_property");
+                        if(match&&ViewWirelessDevice(d,now).Fresh){revived=true;break;}
+                    }
                 }
             }
             bool switchedIcon=false;

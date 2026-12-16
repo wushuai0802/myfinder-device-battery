@@ -3245,6 +3245,113 @@ static class ControlCenterTests {
         } finally {SkinPluginLauncher.ExecutableOverride=exe;SkinPluginLauncher.RunningStateOverride=running;SkinPluginLauncher.LaunchActionOverride=launch;SkinPluginLauncher.Watchdog.Stop("host_exit");DialogDpi.DeviceDpiReader=dpi;}
     }
 
+    static void KeyboardActiveWakeAndControlLifecycle() {
+        // 1. #2846: Single wireless keyboard with an older per-device timestamp still honors a newer
+        //    global keyboard input timestamp in CollectIdleKeyboardPhysicalIds (never skipped while typing).
+        DateTime now = new DateTime(2026, 12, 16, 12, 0, 0, DateTimeKind.Utc);
+        string kbPid = "device-aaaaaaaaaaaaaaaaaaaaaaaa";
+        string altKbPid = "device-bbbbbbbbbbbbbbbbbbbbbbbb";
+        var singleKb = new[] {
+            new WirelessDevice {
+                Id = "kb-a87", Name = "ATK A87 PRO", Kind = "keyboard", PhysicalId = kbPid,
+                Percent = 67, Online = false, Fresh = false,
+                ConnectionState = "unconfirmed", MeasurementState = "cached", SourceQuality = "device_reply",
+                ConfirmedAtUtc = now.AddMinutes(-5).ToString("o"), Charging = false
+            }
+        };
+        var skipWhileTyping = TrayContext.CollectIdleKeyboardPhysicalIds(singleKb, delegate(string pid) {
+            return now.AddMinutes(-4);
+        }, now.AddSeconds(-2), now);
+        Check(skipWhileTyping == null,
+            "#2846: single wireless keyboard with stale per-device timestamp is not idle-skipped when global keyboard input is recent");
+        var skipWhenIdle = TrayContext.CollectIdleKeyboardPhysicalIds(singleKb, delegate(string pid) {
+            return now.AddMinutes(-4);
+        }, now.AddMinutes(-3), now);
+        Check(skipWhenIdle != null && skipWhenIdle.Length == 1 && skipWhenIdle[0] == kbPid,
+            "#2846: single wireless keyboard is still idle-skipped when both per-device and global keyboard inputs are idle");
+
+        // 2. #2846: ViewWirelessDevice & HandleMouseActivity keep/revive single wireless keyboard
+        //    when global/alternate keyboard input arrives after an older per-device timestamp.
+        DateTime clock = now;
+        using (var tray = new TrayContext(false, null, null, null, null, false, null, null, null, null, null, null, delegate { return clock; })) {
+            tray.WirelessDevices = singleKb;
+            var confirmedField = typeof(TrayContext).GetField("sessionConfirmedDevices", Private);
+            ((HashSet<string>)confirmedField.GetValue(tray)).Add("kb-a87");
+            var activeField = typeof(TrayContext).GetField("activeInputUtc", Private);
+            ((Dictionary<string, DateTime>)activeField.GetValue(tray))[kbPid + ":keyboard"] = now.AddMinutes(-4);
+            Check(!tray.ViewWirelessDevice(singleKb[0], now).Fresh,
+                "#2846: stale keyboard without recent input starts non-fresh");
+
+            var altKeyboardSource = new MouseActivitySource(altKbPid, false, 0x373B, 0x111F, "keyboard");
+            tray.HandleMouseActivity(altKeyboardSource);
+            Check(tray.ViewWirelessDevice(singleKb[0], now).Fresh,
+                "#2846: keyboard input revives single wireless keyboard even when per-device entry had stale timestamp or alternate physicalId");
+            // ScheduleExpiry should arm expiryTimer from the newer keyboard activity timestamp (not stop it).
+            var expiryField = typeof(TrayContext).GetField("expiryTimer", Private);
+            var expiryTimer = (System.Windows.Forms.Timer)expiryField.GetValue(tray);
+            Check(expiryTimer.Enabled,
+                "#2846: HandleMouseActivity revives tray icon and arms expiry timer for global keyboard hold");
+        }
+
+        // 3. #3111 audit: ControlCenterSegments tolerates synchronous disposal inside onSelect during OnMouseDown / OnKeyDown.
+        using (var host = new Form { Size = new Size(320, 120), ShowInTaskbar = false, Opacity = 0 })
+        using (var fnt = new Font("Segoe UI", 9f))
+        using (var bold = new Font("Segoe UI", 9f, FontStyle.Bold)) {
+            host.Show();
+            ControlCenterSegments seg = null;
+            int clicks = 0;
+            seg = new ControlCenterSegments(new[] { "A", "B" }, 0, delegate(int idx) {
+                clicks++;
+                if (seg != null && !seg.IsDisposed) seg.Dispose();
+            }, ThemePalette.For("graphite", true), fnt, bold, 1f);
+            host.Controls.Add(seg);
+            seg.Location = new Point(8, 8);
+            Application.DoEvents();
+            var onDown = typeof(ControlCenterSegments).GetMethod("OnMouseDown", Private);
+            onDown.Invoke(seg, new object[] { new MouseEventArgs(MouseButtons.Left, 1, seg.Width - 10, seg.Height / 2, 0) });
+            Check(clicks == 1 && seg.IsDisposed,
+                "#3111: ControlCenterSegments.OnMouseDown skips base call cleanly when onSelect disposes control");
+
+            ControlCenterSegments segKey = null;
+            int keySelects = 0;
+            segKey = new ControlCenterSegments(new[] { "A", "B" }, 0, delegate(int idx) {
+                keySelects++;
+                if (segKey != null && !segKey.IsDisposed) segKey.Dispose();
+            }, ThemePalette.For("graphite", true), fnt, bold, 1f);
+            host.Controls.Add(segKey);
+            Application.DoEvents();
+            var onKey = typeof(ControlCenterSegments).GetMethod("OnKeyDown", Private);
+            onKey.Invoke(segKey, new object[] { new KeyEventArgs(Keys.Right) });
+            Check(keySelects == 1 && segKey.IsDisposed,
+                "#3111: ControlCenterSegments.OnKeyDown skips base call cleanly when onSelect disposes control");
+            host.Close();
+        }
+
+        // 4. #3111 audit: TaskbarBatteryOverlayForm clears pointerDown/dragging/Capture on WM_CANCELMODE and HideOverlayWindow.
+        using (var tray = new TrayContext(false, null, null))
+        using (var ov = new TaskbarBatteryOverlayForm(tray, delegate { return new TaskbarEnvironmentSnapshot(); })) {
+            var unusedHandle = ov.Handle;
+            var fDown = typeof(TaskbarBatteryOverlayForm).GetField("pointerDown", Private);
+            var fDrag = typeof(TaskbarBatteryOverlayForm).GetField("dragging", Private);
+            var wndProc = typeof(TaskbarBatteryOverlayForm).GetMethod("WndProc", Private);
+            var hideMethod = typeof(TaskbarBatteryOverlayForm).GetMethod("HideOverlayWindow", Private);
+
+            fDown.SetValue(ov, true);
+            fDrag.SetValue(ov, true);
+            var cancelMsg = Message.Create(ov.Handle, 0x001F, IntPtr.Zero, IntPtr.Zero);
+            object[] args = new object[] { cancelMsg };
+            wndProc.Invoke(ov, args);
+            Check(!(bool)fDown.GetValue(ov) && !(bool)fDrag.GetValue(ov) && !ov.Capture,
+                "#3111: TaskbarBatteryOverlayForm WM_CANCELMODE clears pointerDown, dragging, and Capture");
+
+            fDown.SetValue(ov, true);
+            fDrag.SetValue(ov, true);
+            hideMethod.Invoke(ov, null);
+            Check(!(bool)fDown.GetValue(ov) && !(bool)fDrag.GetValue(ov) && !ov.Capture,
+                "#3111: TaskbarBatteryOverlayForm HideOverlayWindow resets pointerDown, dragging, and Capture");
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -3256,6 +3363,7 @@ static class ControlCenterTests {
         VisualDesign.HighContrastOverride = false;
 
         Run("Wave 3A watchdog backoff, breaker and recovery UI",WatchdogPolicyAndRecovery);
+        Run("#2846 keyboard active wake and #3111 control lifecycle guards", KeyboardActiveWakeAndControlLifecycle);
         Run("single instance and dispose lifecycle", SingleInstanceAndLifecycle);
         Run("device capability grouping", DeviceCapabilityGrouping);
         Run("all 7 pages navigation and bounds clamp", AllPagesAndBoundsClamp);

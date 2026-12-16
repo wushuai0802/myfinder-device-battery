@@ -3472,7 +3472,7 @@ namespace AtkBatteryTray {
                     if (onSelect != null) onSelect(next);
                 }
             }
-            base.OnKeyDown(e);
+            if (!IsDisposed && !Disposing) base.OnKeyDown(e);
         }
 
         protected override void OnResize(EventArgs e) {
@@ -3520,7 +3520,7 @@ namespace AtkBatteryTray {
                     if (onSelect != null) onSelect(idx);
                 }
             }
-            base.OnMouseDown(e);
+            if (!IsDisposed && !Disposing) base.OnMouseDown(e);
         }
 
         protected override void OnPaint(PaintEventArgs e) {
