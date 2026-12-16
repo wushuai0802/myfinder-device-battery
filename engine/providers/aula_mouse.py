@@ -63,14 +63,21 @@ class AulaMouseProvider(BatteryHidProvider):
         if info is None:
             return None
         physical = info.get("physical_id")
-        if not isinstance(physical, str) or not physical or physical.startswith("collection:"):
+        product = info.get("product_string")
+        in_sizes = info.get("input_report_sizes")
+        out_sizes = info.get("output_report_sizes")
+        if (not isinstance(physical, str) or not physical.strip()
+                or physical.casefold().startswith("collection:")):
             self._diag.append("physical parent unresolved; uniqueness unknown: nothing sent")
         elif (type(info.get("interface_number")) is not int
               or info["interface_number"] != INTERFACE
-              or info.get("product_string") != PRODUCT):
+              or not isinstance(product, str)
+              or product != PRODUCT):
             self._diag.append("unverified AULA mouse interface/product: nothing sent")
-        elif (info["input_report_sizes"] != {"4": 64}
-              or info["output_report_sizes"] != {"4": 64}):
+        elif (not isinstance(in_sizes, dict) or len(in_sizes) != 1
+              or type(in_sizes.get("4")) is not int or in_sizes["4"] != 64
+              or not isinstance(out_sizes, dict) or len(out_sizes) != 1
+              or type(out_sizes.get("4")) is not int or out_sizes["4"] != 64):
             self._diag.append("single report 04/64 not proven: nothing sent")
         else:
             return info

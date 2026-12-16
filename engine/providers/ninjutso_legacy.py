@@ -36,13 +36,16 @@ FULL_REPORT_LEN = 704
 
 
 def _state_endpoint(info):
-    path = info["path"]
-    pid = info["product_id"]
+    if not isinstance(info, dict):
+        return False
+    path = info.get("path")
+    pid = info.get("product_id")
     if isinstance(path, bytes):
         path = path.decode("ascii", "replace")
     parent = info.get("physical_id")
+    sizes = info.get("feature_report_sizes")
     return (type(pid) is int and type(info.get("vendor_id")) is int
-            and isinstance(path, str) and "\0" not in path
+            and isinstance(path, str) and bool(path) and "\0" not in path
             and path.casefold().startswith(rf"\\?\hid#vid_1915&pid_{pid:04x}&mi_01&col04#")
             and isinstance(parent, str)
             and re.fullmatch(rf"pnp:usb\\vid_1915&pid_{pid:04x}(?:&rev_[0-9a-f]{{4}})?\\[^\\/\s\x00-\x1f]+",
@@ -52,7 +55,9 @@ def _state_endpoint(info):
                     for d in ("input_report_length", "output_report_length"))
             and not info.get("report_descriptor_error")
             and info.get("feature_report_proof") in ("caps", "descriptor")
-            and info.get("feature_report_sizes") == {"4": 704, "5": 32})
+            and isinstance(sizes, dict)
+            and sizes == {"4": 704, "5": 32}
+            and all(type(v) is int for v in sizes.values()))
 
 
 def parse_state(raw, *, cable):
@@ -81,8 +86,16 @@ def settings_request(profile, *, compact=False):
     return [4, 0x26, 0, 0, 1, 0, profile] + [0] * (total - 7)
 
 
+def _valid_frame(reply, expected_len):
+    if not isinstance(reply, (bytes, bytearray, list, tuple)) or len(reply) != expected_len:
+        return False
+    if isinstance(reply, (bytes, bytearray)):
+        return True
+    return all(type(b) is int and 0 <= b <= 255 for b in reply)
+
+
 def parse_profile(reply):
-    if len(reply) != 32 or reply[0] != 5 or not 1 <= reply[9] <= 255:
+    if not _valid_frame(reply, 32) or reply[0] != 5 or not 1 <= reply[9] <= 255:
         return None
     return reply[9]
 
@@ -91,13 +104,18 @@ def parse_reply(reply, *, compact=False):
     expected_len = COMPACT_REPORT_LEN if compact else FULL_REPORT_LEN
     sum_end = 71 if compact else 701
     csum_off = 72 if compact else 702
-    if (len(reply) != expected_len or reply[0] != 4 or not 0 <= reply[16] <= 100
+    if (not _valid_frame(reply, expected_len) or reply[0] != 4 or not 0 <= reply[16] <= 100
             or reply[17] not in (0, 1)):
         return None
     # Match the upstream algorithm exactly: offset 71/701 is excluded, no modulo.
     if sum(reply[:sum_end]) != reply[csum_off] | (reply[csum_off + 1] << 8):
         return None
     return reply[16], reply[17] == 1, ""
+
+
+def _valid_path(path):
+    return (isinstance(path, (bytes, str)) and bool(path)
+            and (b"\0" if isinstance(path, bytes) else "\0") not in path)
 
 
 class NinjutsoLegacyProvider(BatteryHidProvider):
@@ -109,20 +127,24 @@ class NinjutsoLegacyProvider(BatteryHidProvider):
 
     def _pick(self, infos):
         candidates = [info for info in infos
-                      if info.get("vendor_id") == VID and info.get("product_id") in PIDS
-                      and (info.get("usage_page"), info.get("usage")) == self.collection]
-        if len(candidates) != 1 or not candidates[0].get("path"):
+                      if isinstance(info, dict)
+                      and type(info.get("vendor_id")) is int and info["vendor_id"] == VID
+                      and type(info.get("product_id")) is int and info["product_id"] in PIDS
+                      and type(info.get("usage_page")) is int and type(info.get("usage")) is int
+                      and (info["usage_page"], info["usage"]) == self.collection]
+        if len(candidates) != 1 or not _valid_path(candidates[0].get("path")):
             self._diag.append("missing or ambiguous eligible collection: nothing sent")
             return None
         info = candidates[0]
-        pid = info.get("product_id")
+        pid = info["product_id"]
         product = info.get("product_string")
         sizes = info.get("feature_report_sizes")
         # AE1C/AE11 retain the full descriptor fingerprint but never read report 4.
-        if pid in COMPACT_PIDS and product == COMPACT_NAME:
+        if isinstance(product, str) and pid in COMPACT_PIDS and product == COMPACT_NAME:
             expected_len = COMPACT_REPORT_LEN
             compact = True
-        elif product == LEGACY_NAME and (pid in WIRED_PIDS or pid in (RECEIVER_PID, CABLE_PID)):
+        elif isinstance(product, str) and product == LEGACY_NAME and (
+                pid in WIRED_PIDS or pid in (RECEIVER_PID, CABLE_PID)):
             # #2904: the 05/15 status query needs its own endpoint proof. Without it,
             # keep the beta.1 profile/settings read instead of dropping the device.
             if pid in (RECEIVER_PID, CABLE_PID) and not _state_endpoint(info):
@@ -135,7 +157,8 @@ class NinjutsoLegacyProvider(BatteryHidProvider):
         if (type(info.get("feature_report_length")) is not int
                 or info["feature_report_length"] != expected_len
                 or not isinstance(sizes, dict) or not sizes
-                or any(type(n) is not int or not 2 <= n <= expected_len for n in sizes.values())
+                or any(not isinstance(k, str) or type(n) is not int or not 2 <= n <= expected_len
+                       for k, n in sizes.items())
                 or sizes.get("4") != expected_len or sizes.get("5") != 32):
             self._diag.append("legacy variant/report IDs/lengths unknown or incompatible: nothing sent")
             return None
@@ -144,7 +167,8 @@ class NinjutsoLegacyProvider(BatteryHidProvider):
 
     def _query(self, dev, info):
         if info.get("_ninjutso_state"):
-            if dev.send_feature_report(STATE_QUERY) != len(STATE_QUERY):
+            written = dev.send_feature_report(STATE_QUERY)
+            if type(written) is not int or written <= 0 or written < len(STATE_QUERY):
                 self._diag.append("short/failed status request; using legacy read")
             else:
                 time.sleep(0.015)
@@ -157,7 +181,8 @@ class NinjutsoLegacyProvider(BatteryHidProvider):
         profile = None
         for attempt in range(2):
             request = profile_request()
-            if dev.send_feature_report(request) != len(request):
+            written = dev.send_feature_report(request)
+            if type(written) is not int or written <= 0 or written < len(request):
                 self._diag.append("short/failed profile read request; no retry")
                 return None
             time.sleep(0.015)
@@ -167,11 +192,12 @@ class NinjutsoLegacyProvider(BatteryHidProvider):
                 break
             # Only a well-sized, ID-5 zero-profile response gets the upstream
             # single retry. Silence/malformed responses never cause more I/O.
-            if len(reply) != 32 or reply[0] != 5 or reply[9] != 0 or attempt == 1:
+            if not (_valid_frame(reply, 32) and reply[0] == 5 and reply[9] == 0) or attempt == 1:
                 self._diag.append("no valid legacy profile; connection unknown")
                 return None
         request = settings_request(profile, compact=compact)
-        if dev.send_feature_report(request) != len(request):
+        written = dev.send_feature_report(request)
+        if type(written) is not int or written <= 0 or written < len(request):
             self._diag.append("short/failed settings read request; no retry")
             return None
         time.sleep(0.090)

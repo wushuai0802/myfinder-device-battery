@@ -30,16 +30,23 @@ BATTERY_OFFSET = 20
 
 
 def _expected_interface(product_id):
-    return INTERFACES.get(product_id, 1)
+    return INTERFACES.get(product_id, 1) if type(product_id) is int else 1
 
 
 def matches_collection(info):
+    if not isinstance(info, dict):
+        return False
+    vid = info.get("vendor_id")
     pid = info.get("product_id")
+    usage_page = info.get("usage_page")
+    usage = info.get("usage")
+    iface = info.get("interface_number")
     return (
-        info.get("vendor_id") == VID
-        and pid in PIDS
-        and (info.get("usage_page"), info.get("usage")) == COLLECTION
-        and info.get("interface_number") == _expected_interface(pid)
+        type(vid) is int and vid == VID
+        and type(pid) is int and pid in PIDS
+        and type(usage_page) is int and type(usage) is int
+        and (usage_page, usage) == COLLECTION
+        and type(iface) is int and iface == _expected_interface(pid)
     )
 
 
@@ -91,7 +98,9 @@ class VgnKc2Provider(BatteryHidProvider):
 
     def _pick(self, infos):
         candidates = [info for info in infos if matches_collection(info)]
-        if len(candidates) != 1 or not candidates[0].get("path"):
+        path = candidates[0].get("path") if len(candidates) == 1 else None
+        if (len(candidates) != 1 or not isinstance(path, (bytes, str)) or not path
+                or (b"\0" if isinstance(path, bytes) else "\0") in path):
             self._diag.append("missing or ambiguous eligible collection: nothing sent")
             return None
         info = candidates[0]

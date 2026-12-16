@@ -16,9 +16,10 @@ PRODUCTS = {
 
 def make_request(command, offset, length):
     # An explicit read-only allowlist, including the exact documented ranges.
-    valid = ((command, offset, length) == (4, 0, 56)
-             or command == 5 and any((offset, length) in ((64 * p, 56), (64 * p + 56, 8))
-                                    for p in range(4)))
+    valid = (type(command) is int and type(offset) is int and type(length) is int
+             and ((command, offset, length) == (4, 0, 56)
+                  or command == 5 and any((offset, length) in ((64 * p, 56), (64 * p + 56, 8))
+                                          for p in range(4))))
     if not valid:
         raise ValueError("undocumented GLW request forbidden")
     payload = [0x55, command, 0, 0, length, offset & 255, offset >> 8, 0] + [0] * 56
@@ -27,18 +28,29 @@ def make_request(command, offset, length):
 
 
 def parse_reply(payload, command, offset, length):
-    if len(payload) < 64 or payload[0] != 0xAA or payload[1] != command:
+    if (not isinstance(payload, (bytes, bytearray, list, tuple))
+            or type(command) is not int or type(offset) is not int
+            or type(length) is not int or not 0 <= length <= 56
+            or len(payload) < 64):
         raise ValueError("rejected GLW marker/command or incomplete report")
-    if payload[4] != length or payload[5:7] != [offset & 255, offset >> 8]:
+    if not isinstance(payload, (bytes, bytearray)):
+        if any(type(b) is not int or not 0 <= b <= 255 for b in payload[:8 + length]):
+            raise ValueError("rejected GLW marker/command or incomplete report")
+    if payload[0] != 0xAA or payload[1] != command:
+        raise ValueError("rejected GLW marker/command or incomplete report")
+    if payload[4] != length or list(payload[5:7]) != [offset & 255, offset >> 8]:
         raise ValueError("rejected GLW declared length or offset echo")
     # Reply checksum and other header flags are unconfirmed; neither is guessed.
-    return payload[8:8 + length]
+    return list(payload[8:8 + length])
 
 
 def active_profile(data):
-    if len(data) != 56 or data[0] not in range(4):
+    if (not isinstance(data, (bytes, bytearray, list, tuple)) or len(data) != 56
+            or (not isinstance(data, (bytes, bytearray))
+                and any(type(b) is not int or not 0 <= b <= 255 for b in data))
+            or data[0] not in range(4)):
         raise ValueError("invalid GLW active profile; no automatic repair")
-    slots = data[2:6]
+    slots = list(data[2:6])
     return slots[data[0]] if sorted(slots) == [0, 1, 2, 3] else data[0]
 
 
@@ -73,7 +85,9 @@ class MchoseGlwKeyboardProvider(KeyboardProvider):
         tail = self._read(dev, info, 5, 64 * profile + 56, 8)
         if tail is None:
             return None
-        config = first + tail
+        config = list(first) + list(tail)
+        if len(config) < 33:
+            return None
         level = config[32] & 0x7F
         if level > 100:
             self._diag.append("rejected GLW percentage outside 0..100")
