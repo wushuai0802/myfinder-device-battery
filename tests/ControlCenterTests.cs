@@ -2787,6 +2787,9 @@ static class ControlCenterTests {
                     Check(FindByName(form, "SkinGalleryCard_bento-glass") != null, "unactivated DesktopPlugins shows regular built-in skin");
                     Check(FindByName(form, "SkinGalleryCard_supporter-amber-glass") == null && FindByName(form, "SkinGalleryCard_supporter-aurora-pulse") == null,
                         "unactivated DesktopPlugins hides collector supporter skins without lock placeholders");
+                    Check(SkinPluginLauncher.IsSupporterCollectorSkin("supporter-sakura-bloom.json") && SkinPluginLauncher.IsSupporterCollectorSkin("supporter-starlit-ink.json")
+                        && !SkinPluginLauncher.IsSupporterCollectorSkin("bento-glass.json"),
+                        "limited supporter skins are gated as collector skins; regular skins are not");
                     Check(rail.ActiveSupporterBadge == null, "unactivated ControlCenterRail displays no supporter badge");
 
                     form.SelectPage(ControlCenterPage.Diagnostics);

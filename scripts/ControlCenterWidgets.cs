@@ -2684,6 +2684,26 @@ namespace AtkBatteryTray {
                     using (var gp = VisualDesign.RoundRect(r.X + 6f, r.Y + 7f, r.Width - 12f, r.Height - 14f, 8f)) {
                         g.DrawPath(border, gp);
                     }
+                } else if (key == "supporter-sakura-bloom.json" || key == "supporter-starlit-ink.json") {
+                    bool sakura = key == "supporter-sakura-bloom.json";
+                    Color top = sakura ? Color.FromArgb(42, 21, 32) : Color.FromArgb(11, 16, 36);
+                    Color bottom = sakura ? Color.FromArgb(26, 20, 38) : Color.FromArgb(20, 26, 56);
+                    Color accent = sakura ? Color.FromArgb(244, 114, 182) : Color.FromArgb(252, 211, 77);
+                    Color soft = sakura ? Color.FromArgb(251, 207, 232) : Color.FromArgb(253, 230, 138);
+                    using (var bg = new LinearGradientBrush(r, top, bottom, 135f)) {
+                        g.FillRectangle(bg, r);
+                    }
+                    CompactRenderer.Fill(g, new RectangleF(r.X + 6f, r.Y + 7f, r.Width - 12f, r.Height - 14f), Color.FromArgb(34, 255, 255, 255), 8f);
+                    using (var border = new Pen(Color.FromArgb(110, accent), 1f))
+                    using (var gp = VisualDesign.RoundRect(r.X + 6f, r.Y + 7f, r.Width - 12f, r.Height - 14f, 8f)) {
+                        g.DrawPath(border, gp);
+                    }
+                    CompactRenderer.DrawLabel(g, sakura ? "❀ SAKURA" : "★ STARLIT", new RectangleF(r.X + 12f, r.Y + 13f, r.Width - 24f, 12f), 6.5f, true, soft, StringAlignment.Near);
+                    for (int i = 0; i < 3; i++) {
+                        float yy = r.Y + 30f + i * 13f;
+                        CompactRenderer.Fill(g, new RectangleF(r.X + 12f, yy, r.Width - 24f, 5f), Color.FromArgb(38, 255, 255, 255), 2.5f);
+                        CompactRenderer.Fill(g, new RectangleF(r.X + 12f, yy, (r.Width - 24f) * (0.8f - i * 0.2f), 5f), i == 0 ? accent : soft, 2.5f);
+                    }
                 } else {
                     using (var bg = new LinearGradientBrush(r, Color.FromArgb(24, 32, 48), Color.FromArgb(15, 23, 42), 135f)) {
                         g.FillRectangle(bg, r);

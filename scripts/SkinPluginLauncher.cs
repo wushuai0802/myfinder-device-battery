@@ -575,7 +575,9 @@ namespace AtkBatteryTray {
         internal static bool IsSupporterCollectorSkin(string fileName) {
             if (String.IsNullOrWhiteSpace(fileName)) return false;
             return String.Equals(fileName, "supporter-amber-glass.json", StringComparison.OrdinalIgnoreCase)
-                || String.Equals(fileName, "supporter-aurora-pulse.json", StringComparison.OrdinalIgnoreCase);
+                || String.Equals(fileName, "supporter-aurora-pulse.json", StringComparison.OrdinalIgnoreCase)
+                || String.Equals(fileName, "supporter-sakura-bloom.json", StringComparison.OrdinalIgnoreCase)
+                || String.Equals(fileName, "supporter-starlit-ink.json", StringComparison.OrdinalIgnoreCase);
         }
 
         static int BuiltInOrder(string fileName) {
@@ -594,6 +596,8 @@ namespace AtkBatteryTray {
             if (String.Equals(fileName, "obsidian-ultra-slim.json", StringComparison.OrdinalIgnoreCase)) return 12;
             if (String.Equals(fileName, "supporter-amber-glass.json", StringComparison.OrdinalIgnoreCase)) return 13;
             if (String.Equals(fileName, "supporter-aurora-pulse.json", StringComparison.OrdinalIgnoreCase)) return 14;
+            if (String.Equals(fileName, "supporter-sakura-bloom.json", StringComparison.OrdinalIgnoreCase)) return 15;
+            if (String.Equals(fileName, "supporter-starlit-ink.json", StringComparison.OrdinalIgnoreCase)) return 16;
             return 100;
         }
 
