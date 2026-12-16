@@ -1104,12 +1104,13 @@ static class BatteryHistoryTests {
             && BatteryHistoryStore.FromUnixMs(long.MaxValue) == DateTime.SpecifyKind(DateTime.MaxValue, DateTimeKind.Utc),
             "FromUnixMs clamps out-of-range Unix milliseconds safely");
 
-        // 3. NormalizeKey & LoadFromFile reject Bidi controls, line separators, lone surrogates, and mixed-slash UNC.
+        // 3. NormalizeKey & LoadFromFile reject Bidi controls, line separators, lone surrogates, and mixed-slash UNC while preserving ZWNJ/ZWJ.
         Check(BatteryHistoryStore.NormalizeKey("dev\u202E1") == null
             && BatteryHistoryStore.NormalizeKey("dev\u061C1") == null
             && BatteryHistoryStore.NormalizeKey("dev\u20281") == null
-            && BatteryHistoryStore.NormalizeKey("dev\uD8001") == null,
-            "NormalizeKey rejects Bidi format chars, line separators, and lone surrogates");
+            && BatteryHistoryStore.NormalizeKey("dev\uD8001") == null
+            && BatteryHistoryStore.NormalizeKey("dev\u200C\u200D1") == "dev\u200C\u200D1",
+            "NormalizeKey rejects Bidi controls, line separators, and lone surrogates while allowing ZWNJ/ZWJ");
         Check(!wrapStore.LoadFromFile(@"\/192.0.2.1\share\history.json", now)
             && !wrapStore.LoadFromFile(@"/\192.0.2.1/share/history.json", now)
             && !wrapStore.LoadFromFile("C:\\temp\\h\u202E.json", now),
@@ -1129,9 +1130,11 @@ static class BatteryHistoryTests {
         try {
             File.WriteAllText(unicodePath, restartJson);
             var unicodeStore = new BatteryHistoryStore();
-            Check(unicodeStore.LoadFromFile(unicodePath, now.AddMinutes(5))
-                && unicodeStore.Snapshot("skew-dev", now.AddMinutes(5)).Count == 2,
-                "LoadFromFile preserves history from paths containing ZWNJ and ZWJ");
+            using (var sharedHold = new FileStream(unicodePath, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete)) {
+                Check(unicodeStore.LoadFromFile(unicodePath, now.AddMinutes(5))
+                    && unicodeStore.Snapshot("skew-dev", now.AddMinutes(5)).Count == 2,
+                    "LoadFromFile preserves history from paths containing ZWNJ and ZWJ even while shared-open");
+            }
         } finally {
             if (File.Exists(unicodePath)) File.Delete(unicodePath);
         }

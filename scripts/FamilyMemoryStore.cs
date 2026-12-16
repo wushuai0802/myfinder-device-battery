@@ -349,25 +349,25 @@ namespace AtkBattery {
             string full;
             try{full=Path.GetFullPath(target);}
             catch(Exception ex){SafeDiagnostic.Transition("family_memory","path_norm:"+ex.GetType().Name);return true;}
-            for(string part=full;!String.IsNullOrEmpty(part);part=Path.GetDirectoryName(part)){
-                try{
-                    FileAttributes attrs=File.GetAttributes(part);
-                    if((attrs&FileAttributes.ReparsePoint)!=0&&!AdaptationEvidence.IsCloudPlaceholderReparsePoint(part))return true;
-                }catch(FileNotFoundException){continue;}
-                catch(DirectoryNotFoundException){continue;}
-                catch(Exception ex){SafeDiagnostic.Transition("family_memory","path_attrs:"+ex.GetType().Name);return true;}
-            }
-            return false;
+            // Check only the target leaf itself (not ancestor directories) so users who moved
+            // AppData behind an NTFS junction can still load and save family memory.
+            try{
+                FileAttributes attrs=File.GetAttributes(full);
+                return (attrs&FileAttributes.ReparsePoint)!=0&&!AdaptationEvidence.IsCloudPlaceholderReparsePoint(full);
+            }catch(FileNotFoundException){return false;}
+            catch(DirectoryNotFoundException){return false;}
+            catch(Exception ex){SafeDiagnostic.Transition("family_memory","path_attrs:"+ex.GetType().Name);return true;}
         }
 
         static bool IsReparseOrDirectory(string target){
             if(String.IsNullOrWhiteSpace(target))return false;
-            if(HasReparsePointInPath(target))return true;
             try{
-                FileAttributes attrs=File.GetAttributes(target);
-                return (attrs&FileAttributes.Directory)!=0||((attrs&FileAttributes.ReparsePoint)!=0&&!AdaptationEvidence.IsCloudPlaceholderReparsePoint(target));
+                string full=Path.GetFullPath(target);
+                FileAttributes attrs=File.GetAttributes(full);
+                return (attrs&FileAttributes.Directory)!=0||((attrs&FileAttributes.ReparsePoint)!=0&&!AdaptationEvidence.IsCloudPlaceholderReparsePoint(full));
             }catch(FileNotFoundException){return false;}
             catch(DirectoryNotFoundException){return false;}
+            catch(Exception ex){SafeDiagnostic.Transition("family_memory","path_attrs:"+ex.GetType().Name);return true;}
         }
 
         [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)]
@@ -381,22 +381,21 @@ namespace AtkBattery {
                 uint len=GetFinalPathNameByHandleW(handle,sb,(uint)sb.Capacity,0);
                 if(len==0)return true;
                 if(len>=cap){
-                    if(len>4096)return false;
+                    if(len>4096)return true;
                     sb=new StringBuilder((int)len+2);
                     len=GetFinalPathNameByHandleW(handle,sb,(uint)sb.Capacity,0);
-                    if(len==0)return true;
-                    if(len>=sb.Capacity)return false;
+                    if(len==0||len>=sb.Capacity)return true;
                 }
                 string finalPath=sb.ToString(0,(int)len);
                 if(finalPath.StartsWith(@"\\?\UNC\",StringComparison.OrdinalIgnoreCase))return !HasReparsePointInPath(@"\\"+finalPath.Substring(8));
                 if(finalPath.StartsWith(@"\\",StringComparison.Ordinal)&&!finalPath.StartsWith(@"\\?\",StringComparison.Ordinal))return !HasReparsePointInPath(finalPath);
                 string normalized=finalPath.StartsWith(@"\\?\",StringComparison.Ordinal)?finalPath.Substring(4):finalPath;
-                if(normalized.Length<3||normalized[1]!=':'||normalized[2]!='\\')return false;
+                if(normalized.Length<3||normalized[1]!=':'||normalized[2]!='\\')return true;
                 if(HasReparsePointInPath(normalized))return false;
                 return true;
             }catch(Exception ex){
                 SafeDiagnostic.Transition("family_memory","handle_verify:"+ex.GetType().Name);
-                return false;
+                return true;
             }
         }
 
@@ -626,7 +625,7 @@ namespace AtkBattery {
             string stagingDir=!String.IsNullOrEmpty(directory)?directory:Path.GetPathRoot(fullPath);
             if(String.IsNullOrEmpty(stagingDir))throw new InvalidDataException("family_memory_storage");
             if(!String.IsNullOrEmpty(directory))Directory.CreateDirectory(directory);
-            if(IsReparseOrDirectory(fullPath)||HasReparsePointInPath(stagingDir))throw new InvalidDataException("family_memory_reparse");
+            if(IsReparseOrDirectory(fullPath))throw new InvalidDataException("family_memory_reparse");
             string temporary=Path.Combine(stagingDir,".family-memory-"+Guid.NewGuid().ToString("N")+".tmp");
             try{
                 using(var stream=new FileStream(temporary,FileMode.CreateNew,FileAccess.Write,FileShare.None)){

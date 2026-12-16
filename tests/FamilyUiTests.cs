@@ -608,7 +608,7 @@ static class FamilyUiTests {
         Check(badEncMapped,"ParseText maps EncoderFallbackException on unpaired surrogate to InvalidDataException");
         Check(!cleanStore.MergeFromSnapshot("{\"a\":\"\uD800\"}"),"MergeFromSnapshot returns false instead of throwing on unpaired UTF-16 surrogate");
 
-        // 6. Ancestor directory junction is rejected on load, corrupt-backup, and save.
+        // 6. Ancestor directory junction (e.g. moved AppData) still allows load, corrupt-backup, and save; shared-open reads succeed.
         string realSub=Path.Combine(dir,"real-sub");
         string juncSub=Path.Combine(dir,"junc-sub");
         Directory.CreateDirectory(realSub);
@@ -621,13 +621,15 @@ static class FamilyUiTests {
             if(juncOk){
                 string linkedPath=Path.Combine(juncSub,"family-memory.json");
                 File.WriteAllText(Path.Combine(realSub,"family-memory.json"),"{broken-json");
-                Check(FamilyMemoryStore.HasReparsePointInPath(linkedPath),"HasReparsePointInPath detects ancestor directory junction");
+                Check(!FamilyMemoryStore.HasReparsePointInPath(linkedPath),"HasReparsePointInPath allows normal leaf file beneath an ancestor directory junction");
                 var linkedStore=new FamilyMemoryStore(linkedPath);
-                Check(!linkedStore.HasEntries&&!File.Exists(Path.Combine(realSub,"family-memory.json.corrupt")),"store resets cleanly and skips corrupt backup through ancestor junction");
-                bool blocked=false;
-                try{linkedStore.RecordDisable(null,KeyA,"Blocked Junction");}
-                catch(InvalidDataException){blocked=true;}
-                Check(blocked,"SaveLocked rejects writing through ancestor directory junction");
+                Check(!linkedStore.HasEntries&&File.Exists(Path.Combine(realSub,"family-memory.json.corrupt")),"corrupt file beneath ancestor junction still backs up and resets cleanly");
+                linkedStore.RecordDisable(null,KeyA,"Junction Device");
+                using(var sharedHold=new FileStream(linkedPath,FileMode.Open,FileAccess.ReadWrite,FileShare.ReadWrite|FileShare.Delete)){
+                    var reloadedViaJunction=new FamilyMemoryStore(linkedPath);
+                    var stoppedViaJunction=reloadedViaJunction.GetStoppedDevices();
+                    Check(reloadedViaJunction.HasEntries&&stoppedViaJunction.Count==1&&stoppedViaJunction[0].MemoryKey==KeyA,"SaveLocked and Load succeed through ancestor directory junction even while shared-open");
+                }
             }
         }finally{
             if(juncOk&&Directory.Exists(juncSub)){
