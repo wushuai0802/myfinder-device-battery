@@ -1,7 +1,7 @@
 # MyFinder Device Battery — GitHub 协助者工程交接与协作指南
 
 > **同步基线**：`2026-12-09` ｜ **仓库**：`wushuai0802/myfinder-device-battery`（AGPL-3.0）  
-> **当前版本**：正式版 **`v1.4.2`**（GitHub Latest）｜ 最新公开测试版 **`v1.4.3-beta.6`** ｜ 主干 `main` @ `5e866f2`（0 个开放 PR，下一测试版起跳 **`1.4.3-beta.7`**）
+> **当前版本**：正式版 **`v1.4.3`**（GitHub Latest）｜ 最新公开测试版 **`v1.4.4-beta.2`** ｜ 主干 `main` @ `5e866f2`（0 个开放 PR，下一测试版起跳 **`1.4.4-beta.3`**）
 
 欢迎加入 **MyFinder Device Battery** 项目协作！这份交接文档汇总了项目当前基线、**UI / Plugin / Devices / Release** 四条并行工作线的最新同步进度、技术执行方案、安全与质量红线、本地验证命令以及推荐上手切入点，帮助你快速对齐上下文并安全高效地提交 PR。
 
@@ -24,7 +24,7 @@ flowchart LR
         Srv["server.py 协议调度 & 状态投影"]
         Topo["topology.py + battery_hid.py 描述符证明"]
         HGuard["hid_guard.py 分级写门禁防火墙"]
-        Prov["providers/*.py (124 读取器) + families/builtin/*.json (49 方案族)"]
+        Prov["providers/*.py (132 读取器) + families/builtin/*.json (49 方案族)"]
     end
 
     subgraph Plugin["独立伴生进程 (plugins/transparent-skin-widget/)"]
@@ -129,7 +129,7 @@ flowchart LR
 ### 4. Release & CI 工作线（`.github/workflows/`、`release.json`）
 
 - **当前同步进度**：
-  - 正式版（GitHub Latest）：**`v1.4.2`**（保持稳定，不轻易覆盖）。
+  - 正式版（GitHub Latest）：**`v1.4.3`**（保持稳定，不轻易覆盖）。
   - 测试版（Prerelease）：已完成 `v1.4.3-beta.1` → **`v1.4.3-beta.6`** 共 6 轮高频测试版迭代；当前 `main@5e866f2` 已领先 `beta.6` 1 个设备 PR（`#2379`），下一测试版号为 **`1.4.3-beta.7`**。
   - 自动化工作流：
     - `ci.yml`：双轨强制校验（`protocols` Ubuntu 10 分钟 + `windows` Windows 全量构建/性能/打包/隔离冒烟 20 分钟）。
