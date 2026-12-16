@@ -72,14 +72,25 @@ def parse_reply(reply):
 
 
 def matches_collection(info):
-    return (info.get("vendor_id") == VID and info.get("product_id") in PIDS
-            and (info.get("usage_page"), info.get("usage")) in COLLECTIONS)
+    if not isinstance(info, dict):
+        return False
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
+    usage_page = info.get("usage_page")
+    usage = info.get("usage")
+    return (type(vid) is int and vid == VID
+            and type(pid) is int and pid in PIDS
+            and type(usage_page) is int and type(usage) is int
+            and (usage_page, usage) in COLLECTIONS)
 
 
 def _usb_parent(info):
+    if not isinstance(info, dict):
+        return False
+    pid = info.get("product_id")
     physical = info.get("physical_id")
     match = _PARENT.fullmatch(physical) if isinstance(physical, str) else None
-    return match is not None and int(match[1], 16) == info.get("product_id")
+    return type(pid) is int and match is not None and int(match[1], 16) == pid
 
 
 def _status_frame(reply):
@@ -118,7 +129,8 @@ class ValkyrieProvider(BatteryHidProvider):
             sizes = info.get("feature_report_sizes")
             if (type(maximum) is int and REPORT_BYTES <= maximum <= 4096
                     and isinstance(sizes, dict) and sizes
-                    and all(type(n) is int and 2 <= n <= maximum for n in sizes.values())
+                    and all(isinstance(k, str) and type(n) is int and 2 <= n <= maximum
+                            for k, n in sizes.items())
                     and max(sizes.values()) == maximum
                     and sizes.get(str(REPORT_ID)) == REPORT_BYTES):
                 candidates.append(info)
@@ -129,7 +141,10 @@ class ValkyrieProvider(BatteryHidProvider):
             self._diag.append("missing or ambiguous proven Feature 03 collection; not opened; nothing sent")
             return None
         info = candidates[0]
-        if not isinstance(info.get("path"), (bytes, str)) or not info["path"] or not _usb_parent(info):
+        path = info.get("path")
+        if (not isinstance(path, (bytes, str)) or not path
+                or (b"\0" if isinstance(path, bytes) else "\0") in path
+                or not _usb_parent(info)):
             self._diag.append("collection path/USB physical parent unresolved; not opened; nothing sent")
             return None
         self._diag.append("selected unique Feature 03/64 collection"
@@ -138,7 +153,8 @@ class ValkyrieProvider(BatteryHidProvider):
 
     def _query(self, dev, info):
         request = make_request()
-        if dev.send_feature_report(request) != len(request):
+        written = dev.send_feature_report(request)
+        if type(written) is not int or written <= 0 or written < len(request):
             self._diag.append("short/failed battery read request; no retry")
             return None
         time.sleep(0.100)  # vendor driver's receive delay, without a retry policy

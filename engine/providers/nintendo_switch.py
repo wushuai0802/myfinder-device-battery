@@ -13,6 +13,7 @@ Protocol evidence (clean-room restatement, no third-party code copied):
 """
 from __future__ import annotations
 
+import math
 import time
 from typing import Dict, List, Optional, Tuple
 
@@ -21,7 +22,7 @@ try:
 except ImportError:  # pragma: no cover
     hid = None
 
-from battery_hid import report_proof_summary
+from battery_hid import clamp_timeout_ms, report_proof_summary
 from hid_guard import open_device
 from . import hidlist
 from .base import DeviceStatus, Provider
@@ -37,11 +38,13 @@ LEVELS = (10, 25, 50, 75, 100)
 SUBCMD_DEVICE_INFO = 0x02
 MIN_OUTPUT_BYTES = 11
 READ_TIMEOUT_MS = 800
-MAX_READS = 16
+MAX_READS = 2048
 DRAIN_LIMIT = 16
 
 
 def make_request(seq: int, output_length: int) -> List[int]:
+    if type(seq) is not int:
+        raise ValueError("invalid Nintendo Switch sequence")
     if type(output_length) is not int or not MIN_OUTPUT_BYTES <= output_length <= 512:
         raise ValueError("invalid Nintendo Switch output report length")
     frame = [0x01, seq & 0x0F, 0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40, SUBCMD_DEVICE_INFO]
@@ -77,20 +80,24 @@ class NintendoSwitchProvider(Provider):
     def _pick(self, infos: List[dict]) -> Optional[Tuple[dict, int, int]]:
         candidates = [
             d for d in infos
-            if d.get("vendor_id") == self.vid
-            and d.get("product_id") in self.pids
-            and (d.get("usage_page"), d.get("usage")) in COLLECTIONS
+            if isinstance(d, dict)
+            and type(d.get("vendor_id")) is int and d["vendor_id"] == self.vid
+            and type(d.get("product_id")) is int and d["product_id"] in self.pids
+            and type(d.get("usage_page")) is int and type(d.get("usage")) is int
+            and (d["usage_page"], d["usage"]) in COLLECTIONS
         ]
         if len(candidates) != 1:
             self._diag.append("Nintendo Switch collection missing/ambiguous: nothing sent")
             return None
         info = candidates[0]
         path = info.get("path")
-        if not isinstance(path, (bytes, str)) or not path:
+        if (not isinstance(path, (bytes, str)) or not path
+                or (b"\0" if isinstance(path, bytes) else "\0") in path):
             self._diag.append("Nintendo Switch HID path missing: nothing sent")
             return None
         physical = info.get("physical_id")
-        if not isinstance(physical, str) or not physical or physical.startswith("collection:"):
+        if (not isinstance(physical, str) or not physical.strip()
+                or physical.casefold().startswith("collection:")):
             self._diag.append("Nintendo Switch physical parent unresolved: nothing sent")
             return None
         in_sizes = info.get("input_report_sizes")
@@ -103,8 +110,8 @@ class NintendoSwitchProvider(Provider):
                               + ": nothing sent")
             return None
         out_len = out_sizes.get("1")
-        has_in = (isinstance(in_sizes.get("33"), int) and in_sizes["33"] >= 3) or (
-            isinstance(in_sizes.get("48"), int) and in_sizes["48"] >= 3
+        has_in = (type(in_sizes.get("33")) is int and in_sizes["33"] >= 3) or (
+            type(in_sizes.get("48")) is int and in_sizes["48"] >= 3
         )
         if type(out_len) is not int or not MIN_OUTPUT_BYTES <= out_len <= 512 or not has_in:
             self._diag.append("Nintendo Switch report 01/21/30 unproven"
@@ -115,8 +122,9 @@ class NintendoSwitchProvider(Provider):
         return info, out_len, in_max
 
     def _query(self, info: dict, out_len: int, in_max: int) -> Optional[Tuple[int, bool]]:
-        dev = open_device(self.name, allowed_paths=(info["path"],))
+        dev = None
         try:
+            dev = open_device(self.name, allowed_paths=(info["path"],))
             dev.open_path(info["path"])
             # Passive-first drain: take latest already-queued 0x30/0x21 report with zero writes.
             latest = None
@@ -135,15 +143,23 @@ class NintendoSwitchProvider(Provider):
                 return latest
             self._seq = (self._seq + 1) & 0x0F
             req = make_request(self._seq, out_len)
-            if dev.write(req) != len(req):
+            written = dev.write(req)
+            if type(written) is not int or written <= 0 or written < len(req):
                 self._diag.append("Nintendo Switch subcommand write short/failed")
                 return None
-            deadline = time.monotonic() + READ_TIMEOUT_MS / 1000.0
+            start = time.monotonic()
+            if not math.isfinite(start):
+                self._diag.append("Nintendo Switch no valid battery report within timeout")
+                return None
+            deadline = start + READ_TIMEOUT_MS / 1000.0
             for _ in range(MAX_READS):
-                rem = deadline - time.monotonic()
+                now = time.monotonic()
+                if not math.isfinite(now):
+                    break
+                rem = deadline - now
                 if rem <= 0:
                     break
-                raw = dev.read(in_max, max(1, int(rem * 1000)))
+                raw = dev.read(in_max, clamp_timeout_ms(rem, READ_TIMEOUT_MS))
                 if not raw:
                     break
                 parsed = parse_report(raw)
@@ -155,10 +171,11 @@ class NintendoSwitchProvider(Provider):
             self._diag.append("Nintendo Switch I/O failed")
             return None
         finally:
-            try:
-                dev.close()
-            except OSError:
-                self._diag.append("Nintendo Switch HID handle close failed")
+            if dev is not None:
+                try:
+                    dev.close()
+                except (OSError, ValueError):
+                    self._diag.append("Nintendo Switch HID handle close failed")
 
     def poll(self) -> List[DeviceStatus]:
         self._diag = []
@@ -166,20 +183,27 @@ class NintendoSwitchProvider(Provider):
             return []
         try:
             inventory = hidlist.enumerate(self.vid)
-        except OSError:
+        except (OSError, ValueError):
             self._diag.append("Nintendo Switch enumeration failed: nothing sent")
             return []
         groups: Dict[str, List[dict]] = {}
+        group_physical: Dict[str, str] = {}
         for info in inventory:
-            if info.get("vendor_id") != self.vid or info.get("product_id") not in self.pids:
+            if (not isinstance(info, dict)
+                    or type(info.get("vendor_id")) is not int or info["vendor_id"] != self.vid
+                    or type(info.get("product_id")) is not int or info["product_id"] not in self.pids):
                 continue
             physical = info.get("physical_id", "")
-            if not isinstance(physical, str) or not physical or physical.startswith("collection:"):
+            if (not isinstance(physical, str) or not physical.strip()
+                    or physical.casefold().startswith("collection:")):
                 self._diag.append("Nintendo Switch physical parent unresolved: nothing sent")
                 continue
-            groups.setdefault(physical, []).append(info)
+            key = physical.casefold()
+            group_physical.setdefault(key, physical)
+            groups.setdefault(key, []).append(info)
         out: List[DeviceStatus] = []
-        for physical, infos in groups.items():
+        for key, infos in groups.items():
+            physical = group_physical[key]
             picked = self._pick(infos)
             if picked is None:
                 continue
@@ -188,7 +212,8 @@ class NintendoSwitchProvider(Provider):
             if reading is None:
                 continue
             level, charging = reading
-            product = (info.get("product_string") or "").strip()
+            raw_product = info.get("product_string")
+            product = raw_product.strip() if isinstance(raw_product, str) else ""
             name = product or self.pids[info["product_id"]]
             out.append(DeviceStatus(
                 f"{self.name}:{physical}", name, level, charging, True, self.name,

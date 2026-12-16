@@ -48,7 +48,7 @@ _PARENT = re.compile(
 
 
 def make_request(command: int, length: int = REPORT_BYTES) -> List[int]:
-    if command not in (CMD_BATTERY, CMD_CHARGING):
+    if type(command) is not int or command not in (CMD_BATTERY, CMD_CHARGING):
         raise ValueError("unsupported VAXEE read-only command")
     if type(length) is not int or length != REPORT_BYTES:
         raise ValueError("invalid VAXEE feature report length")
@@ -56,17 +56,20 @@ def make_request(command: int, length: int = REPORT_BYTES) -> List[int]:
 
 
 def parse_reply(raw, command: int) -> Optional[int]:
-    if not isinstance(raw, (bytes, bytearray, list, tuple)) or len(raw) < 6:
+    if type(command) is not int or not isinstance(raw, (bytes, bytearray, list, tuple)) or len(raw) < 6:
         return None
-    if any(type(b) is not int or not 0 <= b <= 255 for b in raw[:6]):
-        return None
+    if not isinstance(raw, (bytes, bytearray)):
+        if any(type(b) is not int or not 0 <= b <= 255 for b in raw[:6]):
+            return None
     if raw[0] != REPORT_ID or raw[1] != 0xA5 or raw[2] != command:
         return None
     return raw[5]
 
 
 def _valid_parent(physical) -> bool:
-    return isinstance(physical, str) and not physical.startswith("collection:") and _PARENT.fullmatch(physical) is not None
+    return (isinstance(physical, str)
+            and not physical.casefold().startswith("collection:")
+            and _PARENT.fullmatch(physical) is not None)
 
 
 class VaxeeProvider(Provider):
@@ -84,16 +87,19 @@ class VaxeeProvider(Provider):
     def _pick(self, infos: List[dict]) -> Optional[dict]:
         candidates = [
             d for d in infos
-            if d.get("vendor_id") == self.vid
-            and d.get("product_id") in self.pids
-            and (d.get("usage_page"), d.get("usage")) == COLLECTION
+            if isinstance(d, dict)
+            and type(d.get("vendor_id")) is int and d["vendor_id"] == self.vid
+            and type(d.get("product_id")) is int and d["product_id"] in self.pids
+            and type(d.get("usage_page")) is int and type(d.get("usage")) is int
+            and (d["usage_page"], d["usage"]) == COLLECTION
         ]
         if len(candidates) != 1:
             self._diag.append("VAXEE FF05:0001 collection missing or ambiguous: nothing sent")
             return None
         info = candidates[0]
         path = info.get("path")
-        if not isinstance(path, (bytes, str)) or not path:
+        if (not isinstance(path, (bytes, str)) or not path
+                or (b"\0" if isinstance(path, bytes) else "\0") in path):
             self._diag.append("VAXEE HID path missing: nothing sent")
             return None
         if not _valid_parent(info.get("physical_id")):
@@ -101,9 +107,9 @@ class VaxeeProvider(Provider):
             return None
         feat_max = info.get("feature_report_length")
         feat_sizes = info.get("feature_report_sizes")
+        rep_len = feat_sizes.get(str(REPORT_ID)) if isinstance(feat_sizes, dict) else None
         if (type(feat_max) is not int or feat_max != REPORT_BYTES
-                or not isinstance(feat_sizes, dict)
-                or feat_sizes.get(str(REPORT_ID)) != REPORT_BYTES):
+                or type(rep_len) is not int or rep_len != REPORT_BYTES):
             self._diag.append("VAXEE feature 0E/64 unproven"
                               + report_proof_summary(info, "feature", include_declared=True) + ": nothing sent")
             return None
@@ -111,7 +117,8 @@ class VaxeeProvider(Provider):
 
     def _exchange(self, dev, command: int) -> Optional[int]:
         req = make_request(command)
-        if dev.send_feature_report(req) != len(req):
+        written = dev.send_feature_report(req)
+        if type(written) is not int or written <= 0 or written < len(req):
             return None
         for _ in range(MAX_TRIES):
             time.sleep(SETTLE_S)
@@ -122,8 +129,9 @@ class VaxeeProvider(Provider):
         return None
 
     def _query(self, info: dict) -> Optional[Tuple[int, bool, bool]]:
-        dev = open_device(self.name, allowed_paths=(info["path"],))
+        dev = None
         try:
+            dev = open_device(self.name, allowed_paths=(info["path"],))
             dev.open_path(info["path"])
             step = self._exchange(dev, CMD_BATTERY)
             if step is None or not 1 <= step <= 20:
@@ -138,10 +146,11 @@ class VaxeeProvider(Provider):
             self._diag.append("VAXEE feature I/O failed")
             return None
         finally:
-            try:
-                dev.close()
-            except OSError:
-                self._diag.append("VAXEE HID handle close failed")
+            if dev is not None:
+                try:
+                    dev.close()
+                except (OSError, ValueError):
+                    self._diag.append("VAXEE HID handle close failed")
 
     def poll(self) -> List[DeviceStatus]:
         self._diag = []
@@ -149,20 +158,26 @@ class VaxeeProvider(Provider):
             return []
         try:
             inventory = hidlist.enumerate(self.vid)
-        except OSError:
+        except (OSError, ValueError):
             self._diag.append("VAXEE enumeration failed: nothing sent")
             return []
         groups: Dict[str, List[dict]] = {}
+        group_physical: Dict[str, str] = {}
         for info in inventory:
-            if info.get("vendor_id") != self.vid or info.get("product_id") not in self.pids:
+            if (not isinstance(info, dict)
+                    or type(info.get("vendor_id")) is not int or info["vendor_id"] != self.vid
+                    or type(info.get("product_id")) is not int or info["product_id"] not in self.pids):
                 continue
             physical = info.get("physical_id", "")
             if not _valid_parent(physical):
                 self._diag.append("VAXEE physical parent unresolved: nothing sent")
                 continue
-            groups.setdefault(physical, []).append(info)
+            key = physical.casefold()
+            group_physical.setdefault(key, physical)
+            groups.setdefault(key, []).append(info)
         out: List[DeviceStatus] = []
-        for physical, infos in groups.items():
+        for key, infos in groups.items():
+            physical = group_physical[key]
             info = self._pick(infos)
             if info is None:
                 continue
@@ -170,7 +185,8 @@ class VaxeeProvider(Provider):
             if reading is None:
                 continue
             level, charging, charging_known = reading
-            product = (info.get("product_string") or "").strip()
+            raw_product = info.get("product_string")
+            product = raw_product.strip() if isinstance(raw_product, str) else ""
             name = product or self.pids[info["product_id"]]
             out.append(DeviceStatus(
                 f"{self.name}:{physical}", name, level, charging, True, self.name,
