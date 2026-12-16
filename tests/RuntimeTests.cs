@@ -427,6 +427,41 @@ static class RuntimeTests {
                 heldReady.Dispose();
                 releaseLock.Dispose();
             }
+
+            // 5. Watchdog NoteLaunch startup grace prevents duplicate cold-boot spawns while honoring deliberate exits.
+            var wd=new AtkBatteryTray.SkinPluginWatchdog();
+            DateTime t0=new DateTime(2026,12,16,0,0,0,DateTimeKind.Utc);
+            wd.ManualReset();
+            wd.NoteLaunch(t0,10.0);
+            Check(!wd.Observe(t0.AddSeconds(1),false,null)&&wd.RestartCount==0&&wd.Status.Contains("正在启动"),"watchdog holds during startup grace at +1s");
+            Check(!wd.Observe(t0.AddSeconds(9),false,null)&&wd.RestartCount==0,"watchdog holds during startup grace at +9s");
+            Check(!wd.Observe(t0.AddSeconds(10),false,null)&&wd.Status.Contains("意外退出"),"watchdog enters normal crash backoff once startup grace expires");
+            Check(wd.Observe(t0.AddSeconds(13),false,null)&&wd.RestartCount==1,"watchdog restarts 3s after grace expiry");
+            wd.NoteLaunch(t0.AddSeconds(13),10.0);
+            Check(!wd.Observe(t0.AddSeconds(16),true,null)&&wd.Status.Contains("运行正常"),"running plugin clears startup grace immediately");
+            wd.NoteLaunch(t0.AddSeconds(20),10.0);
+            Check(!wd.Observe(t0.AddSeconds(22),false,"user_exit")&&!wd.Observe(t0.AddSeconds(40),false,null),"deliberate user_exit during startup grace stops watchdog immediately");
+
+            // 6. ReadExitReason ignores stale exit-state.json predating HostStartUtc when LastLaunchUtc is null.
+            var origLaunchUtc=AtkBatteryTray.SkinPluginLauncher.LastLaunchUtc;
+            var origHostStartUtc=AtkBatteryTray.SkinPluginLauncher.HostStartUtc;
+            string origSkinEnv=Environment.GetEnvironmentVariable("MYFINDER_SKIN_DATA_DIR");
+            string exitDir=Path.Combine(testDir,"stale-exit-check");
+            Directory.CreateDirectory(exitDir);
+            try {
+                Environment.SetEnvironmentVariable("MYFINDER_SKIN_DATA_DIR",exitDir);
+                DateTime hostNow=DateTime.UtcNow;
+                AtkBatteryTray.SkinPluginLauncher.LastLaunchUtc=null;
+                AtkBatteryTray.SkinPluginLauncher.HostStartUtc=hostNow;
+                File.WriteAllText(AtkBatteryTray.SkinPluginLauncher.ExitStatePath,"{\"reason\":\"host_exit\",\"pid\":4321,\"utc\":\""+hostNow.AddMinutes(-10).ToString("o")+"\"}");
+                Check(AtkBatteryTray.SkinPluginLauncher.ReadExitReason()==null,"ReadExitReason ignores stale exit-state predating HostStartUtc when LastLaunchUtc is null");
+                File.WriteAllText(AtkBatteryTray.SkinPluginLauncher.ExitStatePath,"{\"reason\":\"host_exit\",\"pid\":4321,\"utc\":\""+hostNow.AddSeconds(1).ToString("o")+"\"}");
+                Check(AtkBatteryTray.SkinPluginLauncher.ReadExitReason()=="host_exit","ReadExitReason honors fresh exit-state after HostStartUtc when LastLaunchUtc is null");
+            } finally {
+                AtkBatteryTray.SkinPluginLauncher.LastLaunchUtc=origLaunchUtc;
+                AtkBatteryTray.SkinPluginLauncher.HostStartUtc=origHostStartUtc;
+                Environment.SetEnvironmentVariable("MYFINDER_SKIN_DATA_DIR",origSkinEnv);
+            }
         } finally {
             AtkBatteryTray.SkinPluginLauncher.SettingsPathOverride=origSettings;
             AtkBatteryTray.SkinPluginLauncher.LaunchActionOverride=origLaunch;

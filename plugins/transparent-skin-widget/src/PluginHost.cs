@@ -117,21 +117,45 @@ namespace MyFinderSkinWidget {
 
         internal static PluginSettings Load(string path) {
             if (String.IsNullOrWhiteSpace(path) || !File.Exists(path)) return new PluginSettings();
-            try {
-                byte[] raw = File.ReadAllBytes(path);
-                if (raw.Length == 0 || raw.Length > 32768) return new PluginSettings();
-                int start = raw.Length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF ? 3 : 0;
-                var ser = new DataContractJsonSerializer(typeof(PluginSettings));
-                using (var ms = new MemoryStream(raw, start, raw.Length - start, false)) {
-                    var parsed = ser.ReadObject(ms) as PluginSettings;
-                    if (parsed == null) return new PluginSettings();
-                    parsed.Normalize();
-                    return parsed;
+            for (int attempt = 0; attempt < 3; attempt++) {
+                try {
+                    byte[] raw;
+                    using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
+                        if (fs.Length <= 0 || fs.Length > 32768) return new PluginSettings();
+                        raw = new byte[(int)fs.Length];
+                        int off = 0;
+                        while (off < raw.Length) {
+                            int r = fs.Read(raw, off, raw.Length - off);
+                            if (r <= 0) break;
+                            off += r;
+                        }
+                        if (off != raw.Length) {
+                            if (attempt < 2) { Thread.Sleep(20); continue; }
+                            return new PluginSettings();
+                        }
+                    }
+                    int start = raw.Length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF ? 3 : 0;
+                    var ser = new DataContractJsonSerializer(typeof(PluginSettings));
+                    using (var ms = new MemoryStream(raw, start, raw.Length - start, false)) {
+                        var parsed = ser.ReadObject(ms) as PluginSettings;
+                        if (parsed == null) return new PluginSettings();
+                        parsed.Normalize();
+                        return parsed;
+                    }
+                } catch (IOException ex) {
+                    if (attempt < 2) { Thread.Sleep(20); continue; }
+                    Debug.WriteLine("PluginSettings.Load: " + ex.Message);
+                    return new PluginSettings();
+                } catch (UnauthorizedAccessException ex) {
+                    if (attempt < 2) { Thread.Sleep(20); continue; }
+                    Debug.WriteLine("PluginSettings.Load: " + ex.Message);
+                    return new PluginSettings();
+                } catch (Exception ex) {
+                    Debug.WriteLine("PluginSettings.Load: " + ex.Message);
+                    return new PluginSettings();
                 }
-            } catch (Exception ex) {
-                Debug.WriteLine("PluginSettings.Load: " + ex.Message);
-                return new PluginSettings();
             }
+            return new PluginSettings();
         }
 
         internal const string SettingsWriteMutexName = @"Local\MyFinderSkinWidget_SettingsWrite";
@@ -160,17 +184,28 @@ namespace MyFinderSkinWidget {
                     ser.WriteObject(ms, settings);
                     File.WriteAllBytes(tmp, ms.ToArray());
                 }
-                if (File.Exists(path)) {
+                for (int attempt = 0; attempt < 3; attempt++) {
                     try {
-                        File.Replace(tmp, path, null, true);
+                        if (File.Exists(path)) {
+                            try {
+                                File.Replace(tmp, path, null, true);
+                                return;
+                            } catch (IOException) {
+                                File.Copy(tmp, path, true);
+                                File.Delete(tmp);
+                                return;
+                            }
+                        }
+                        File.Move(tmp, path);
                         return;
                     } catch (IOException) {
-                        File.Copy(tmp, path, true);
-                        File.Delete(tmp);
-                        return;
+                        if (attempt == 2) throw;
+                        Thread.Sleep(25);
+                    } catch (UnauthorizedAccessException) {
+                        if (attempt == 2) throw;
+                        Thread.Sleep(25);
                     }
                 }
-                File.Move(tmp, path);
             } finally {
                 if (File.Exists(tmp)) {
                     try { File.Delete(tmp); } catch (IOException) { /* best-effort cleanup */ }
@@ -241,24 +276,27 @@ namespace MyFinderSkinWidget {
         ApiConnectionState connectionState = ApiConnectionState.WaitingForApi;
         string statusHint = "正在检测 MyFinder 本机接口…";
         string reloadError = "";
+        Action releaseSingleInstanceAction;
+        bool exitRequested;
         bool disposed;
 
-        internal SkinPluginContext(string skinsDirectory, string userSkinsDirectory, string settingsFilePath, string sessionFilePath, string overrideSkinName, bool resetOnStart) {
+        internal SkinPluginContext(string skinsDirectory, string userSkinsDirectory, string settingsFilePath, string sessionFilePath, string overrideSkinName, bool resetOnStart, Action releaseSingleInstance = null) {
             PluginExitState.Clear();
+            releaseSingleInstanceAction = releaseSingleInstance;
             builtInSkinsDir = Path.GetFullPath(skinsDirectory);
             userSkinsDir = String.IsNullOrWhiteSpace(userSkinsDirectory) ? null : Path.GetFullPath(userSkinsDirectory);
             settingsPath = settingsFilePath;
             settings = PluginSettings.Load(settingsPath);
             if (!String.IsNullOrWhiteSpace(overrideSkinName) && SkinSecurity.IsSafeRelativeAssetPath(overrideSkinName)) {
                 settings.SkinName = overrideSkinName.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ? overrideSkinName : overrideSkinName + ".json";
-                PluginSettings.SaveAtomic(settingsPath, settings);
+                SaveSettingsSafe();
             }
             if (resetOnStart) {
                 settings.ClickThrough = false;
                 settings.AnchorXRatio = 0.5;
                 settings.AnchorYRatio = 0.2;
                 settings.MonitorDeviceName = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.DeviceName : "";
-                PluginSettings.SaveAtomic(settingsPath, settings);
+                SaveSettingsSafe();
             }
 
             BuildContextMenu();
@@ -269,6 +307,7 @@ namespace MyFinderSkinWidget {
             window.ExitRequested += delegate { RequestExit("host_exit"); };
             window.TaskbarRecreated += RecreateTrayIcon;
             window.SessionUnlocked += delegate { if (apiClient != null) apiClient.TriggerReconnect(); };
+            window.FormClosed += OnWindowFormClosed;
 
             reloadDebounceTimer.Tick += delegate {
                 reloadDebounceTimer.Stop();
@@ -284,8 +323,8 @@ namespace MyFinderSkinWidget {
             StartSettingsWatcher();
             RecreateTrayIcon();
 
-            window.Show();
             PushViewState();
+            window.Show();
             StartCommandListener();
 
             string appData=Environment.GetEnvironmentVariable("MYFINDER_DATA_DIR");
@@ -567,7 +606,7 @@ namespace MyFinderSkinWidget {
             try {
                 PluginSettings.SaveAtomic(settingsPath, settings);
             } catch (Exception ex) {
-                Debug.WriteLine("SaveSettingsSafe: " + ex.Message);
+                LogPluginError("settings_save", ex);
             }
         }
 
@@ -735,8 +774,34 @@ namespace MyFinderSkinWidget {
             }
         }
 
+        internal void ReleaseSingleInstance() {
+            var release = Interlocked.Exchange(ref releaseSingleInstanceAction, null);
+            if (release == null) return;
+            try {
+                release();
+            } catch (Exception ex) {
+                LogPluginError("mutex_release", ex);
+            }
+        }
+
+        void OnWindowFormClosed(object sender, FormClosedEventArgs e) {
+            if (disposed || exitRequested) return;
+            // Unexpected window destruction must exit the process without writing user_exit/host_exit
+            // so the host watchdog can detect and restart cleanly instead of seeing an invisible zombie.
+            ReleaseSingleInstance();
+            ExitThread();
+        }
+
         internal void RequestExit(string reason) {
+            exitRequested = true;
             PluginExitState.Write(reason);
+            // Release the single-instance mutex before blocking Dispose() joins (~1.7s) so host
+            // restart/--takeover or quick stop->relaunch never collides with a dying instance.
+            ReleaseSingleInstance();
+            if (window != null && !window.IsDisposed) {
+                window.AllowClose();
+                try { window.Hide(); } catch (Exception ex) { LogPluginError("window_hide", ex); }
+            }
             ExitThread();
         }
 
@@ -744,6 +809,7 @@ namespace MyFinderSkinWidget {
             if (disposed) return;
             disposed = true;
             if (disposing) {
+                ReleaseSingleInstance();
                 if (stopCmdWaiter != null) {
                     try { stopCmdWaiter.Set(); } catch (ObjectDisposedException ex) { Debug.WriteLine("stopCmdWaiter.Set: " + ex.Message); }
                 }
@@ -777,6 +843,8 @@ namespace MyFinderSkinWidget {
                 if (apiClient != null) apiClient.Dispose();
                 DisposeTrayIcon();
                 if (window != null && !window.IsDisposed) {
+                    window.FormClosed -= OnWindowFormClosed;
+                    window.AllowClose();
                     window.Close();
                     window.Dispose();
                 }
@@ -886,13 +954,26 @@ namespace MyFinderSkinWidget {
             }
 
             bool createdNew;
-            using (var mutex = new Mutex(true, @"Local\MyFinderSkinWidget_SingleInstance", out createdNew)) {
+            Mutex mutex = new Mutex(true, @"Local\MyFinderSkinWidget_SingleInstance", out createdNew);
+            Action releaseSingleInstance = delegate {
+                var owned = Interlocked.Exchange(ref mutex, null);
+                if (owned == null) return;
+                if (createdNew) {
+                    try { owned.ReleaseMutex(); } catch (ApplicationException) { /* not owned on caller thread */ }
+                }
+                try { owned.Dispose(); } catch (ObjectDisposedException) { /* already disposed */ }
+            };
+            try {
                 if (!createdNew) {
                     if (!String.IsNullOrWhiteSpace(skinName) && SkinSecurity.IsSafeRelativeAssetPath(skinName)) {
                         string normalized = skinName.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ? skinName : skinName + ".json";
-                        var cur = PluginSettings.Load(PluginSettings.DefaultPath);
-                        cur.SkinName = normalized;
-                        PluginSettings.SaveAtomic(PluginSettings.DefaultPath, cur);
+                        try {
+                            var cur = PluginSettings.Load(PluginSettings.DefaultPath);
+                            cur.SkinName = normalized;
+                            PluginSettings.SaveAtomic(PluginSettings.DefaultPath, cur);
+                        } catch (Exception ex) {
+                            SkinPluginContext.LogPluginError("second_instance_save", ex);
+                        }
                         SignalRunningInstance(SkinPluginContext.ReloadEventName, LayeredSkinWindow.ReloadMessageId);
                         return 0;
                     }
@@ -901,9 +982,11 @@ namespace MyFinderSkinWidget {
                     return 0;
                 }
                 string userSkinsDir = customSkinsDirSpecified ? null : PluginSettings.DefaultUserSkinsDir;
-                using (var ctx = new SkinPluginContext(skinsDir, userSkinsDir, PluginSettings.DefaultPath, sessionPath, skinName, resetOnStart)) {
+                using (var ctx = new SkinPluginContext(skinsDir, userSkinsDir, PluginSettings.DefaultPath, sessionPath, skinName, resetOnStart, releaseSingleInstance)) {
                     Application.Run(ctx);
                 }
+            } finally {
+                releaseSingleInstance();
             }
             return 0;
         }
