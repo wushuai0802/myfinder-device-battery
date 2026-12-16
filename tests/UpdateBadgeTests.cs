@@ -368,7 +368,7 @@ static class UpdateBadgeTests {
         Console.WriteLine("PASS UpdateUiGuards");
     }
     [STAThread] static int Main(string[] args){
-        bool render=args[0]=="--render";output=Path.Combine(Path.GetFullPath(args[render?1:0]),"update-badge");Directory.CreateDirectory(output);
+        bool render=args[0]=="--render";output=Path.Combine(Path.GetFullPath(args[render?1:0]),"update-badge");if(Directory.Exists(output))Directory.Delete(output,true);Directory.CreateDirectory(output);
         DeviceSettings.UseTransientConfiguration(new AudioBindings());var previous=DeviceSettings.Current;VisualDesign.HighContrastOverride=false;
         try{if(!render){CompletionStatus();State();AutomaticDiscovery();Tooltips();Ui();BoundaryGuards();UpdateUiGuards();}Drawings();Console.WriteLine("PASS "+checks+" update badge checks; fake HTTP/hardware and isolated state only");return 0;}
         catch(Exception error){Console.Error.WriteLine(error);return 1;}
