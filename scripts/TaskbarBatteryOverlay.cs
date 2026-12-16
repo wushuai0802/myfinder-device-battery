@@ -87,19 +87,15 @@ namespace AtkBatteryTray {
         }
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern IntPtr FindWindow(string className, string windowName);
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern IntPtr FindWindowEx(IntPtr parent, IntPtr childAfter, string className, string windowName);
 
         [DllImport("user32.dll")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool IsWindowVisible(IntPtr hwnd);
 
         [DllImport("user32.dll")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool GetWindowRect(IntPtr hwnd, out NativeRect rect);
 
         const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
@@ -112,51 +108,39 @@ namespace AtkBatteryTray {
         delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
 
         [DllImport("user32.dll")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
 
         [DllImport("user32.dll")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool EnumChildWindows(IntPtr hWndParent, EnumWindowsProc lpEnumFunc, IntPtr lParam);
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
 
         [DllImport("user32.dll")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
         [DllImport("user32.dll")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool IsIconic(IntPtr hWnd);
 
         [DllImport("user32.dll")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern int GetWindowLong(IntPtr hWnd, int nIndex);
 
         [DllImport("user32.dll")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern IntPtr GetShellWindow();
 
         [DllImport("user32.dll")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern IntPtr GetDesktopWindow();
 
         [DllImport("kernel32.dll")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern uint GetCurrentProcessId();
 
         [DllImport("dwmapi.dll", PreserveSig = true)]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
 
         [DllImport("dwmapi.dll", PreserveSig = true)]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out NativeRect pvAttribute, int cbAttribute);
 
         [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern UIntPtr SHAppBarMessage(uint dwMessage, ref APPBARDATA pData);
 
         static readonly HashSet<string> ShellWindowClasses = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
@@ -391,10 +375,8 @@ namespace AtkBatteryTray {
         }
 
         [DllImport("oleacc.dll",PreserveSig=true)]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern int AccessibleObjectFromWindow(IntPtr hwnd,uint objectId,ref Guid iid,[MarshalAs(UnmanagedType.Interface)] out Accessibility.IAccessible accessible);
         [DllImport("oleacc.dll",PreserveSig=true)]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern int AccessibleChildren(Accessibility.IAccessible container,int start,int count,[Out,MarshalAs(UnmanagedType.LPArray,SizeParamIndex=2)] object[] children,out int obtained);
         sealed class ButtonBounds {
             internal IntPtr Hwnd;internal Rectangle Bar;internal bool Centered;
@@ -1431,31 +1413,24 @@ namespace AtkBatteryTray {
         delegate void WinEventDelegate(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime);
 
         [DllImport("user32.dll")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
 
         [DllImport("user32.dll")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
         [DllImport("user32.dll")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool IsWindowVisible(IntPtr hWnd);
 
         [DllImport("user32.dll")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr hmodWinEventProc, WinEventDelegate lpfnWinEventProc, uint idProcess, uint idThread, uint dwFlags);
 
         [DllImport("user32.dll")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool UnhookWinEvent(IntPtr hWinEventHook);
 
         [DllImport("user32.dll")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder lpClassName, int nMaxCount);
 
         const int SW_HIDE = 0;
@@ -1600,7 +1575,6 @@ namespace AtkBatteryTray {
         }
         const uint SPI_GETCLIENTAREAANIMATION = 0x1042;
         [DllImport("user32.dll", SetLastError = true)]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool SystemParametersInfo(uint uiAction, uint uiParam, out bool pvParam, uint fWinIni);
 
         static bool IsSystemAnimationEnabled() {
@@ -1728,7 +1702,7 @@ namespace AtkBatteryTray {
         }
 
         bool IsTaskbarAboveSelf() {
-            if (!IsHandleCreated || IsDisposed || Disposing) return false;
+            if (!IsHandleCreated || IsDisposed) return false;
             IntPtr knownBar = lastKnownTaskbarHwnd;
             IntPtr cur = GetWindow(Handle, GW_HWNDPREV);
             // Walk up to 512 top-level windows: Win11 24H2/26H2 keeps 40+ cloaked XAML/InputSite windows
@@ -2092,7 +2066,7 @@ namespace AtkBatteryTray {
         }
 
         void HandleMouseMove(object sender, MouseEventArgs e) {
-            if (!pointerDown || !dragAllowed || IsDisposed || Disposing) return;
+            if (!pointerDown || !dragAllowed || IsDisposed) return;
             int delta = isVerticalLayout ? (Cursor.Position.Y - dragStartScreen.Y) : (Cursor.Position.X - dragStartScreen.X);
             if (!dragging && Math.Abs(delta) >= 6) dragging = true;
             if (!dragging) return;
@@ -2156,7 +2130,7 @@ namespace AtkBatteryTray {
         }
 
         internal void StartWatching() {
-            if (IsDisposed || Disposing) return;
+            if (IsDisposed) return;
             watching = true;
             var unused = Handle;
             InstallForegroundHook();
@@ -2190,7 +2164,7 @@ namespace AtkBatteryTray {
         }
 
         void PromoteAboveTaskbar(bool bounce, bool countPromotion = false) {
-            if (!IsHandleCreated || IsDisposed || Disposing) return;
+            if (!IsHandleCreated || IsDisposed) return;
             uint flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING;
             if (bounce) {
                 // Fallback only when a direct HWND_TOPMOST lift did not clear occlusion:
