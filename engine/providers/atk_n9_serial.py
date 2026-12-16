@@ -20,6 +20,7 @@ hardware capture on `USB\\VID_373B&PID_1204&MI_05` (COM4, matching ATK HUB 50%):
 from __future__ import annotations
 
 import ctypes
+import math
 import re
 import sys
 import time
@@ -146,7 +147,7 @@ class SerialPortConfigError(OSError):
 
 def build_request(subcmd: int) -> bytes:
     """Build one 64-byte read-only AUTH serial query (status=0x04 or battery=0x03 only)."""
-    if subcmd not in (SUBCMD_STATUS, SUBCMD_BATTERY):
+    if type(subcmd) is not int or subcmd not in (SUBCMD_STATUS, SUBCMD_BATTERY):
         raise ValueError("undocumented or write ATK N9 serial command forbidden")
     return bytes((0x02, CMD_AUTH, subcmd)) + bytes(FRAME_BYTES - 3)
 
@@ -184,6 +185,8 @@ def parse_battery_frame(raw: object) -> Optional[Tuple[int, bool]]:
 
 def extract_matching_frame(buf: bytearray, parser: Callable[[bytes], object]):
     """Consume aligned 64-byte frames from `buf` until `parser` returns a non-None match."""
+    if not isinstance(buf, bytearray) or not callable(parser):
+        return None
     while len(buf) >= FRAME_BYTES:
         frame = bytes(buf[:FRAME_BYTES])
         del buf[:FRAME_BYTES]
@@ -285,7 +288,7 @@ def _win32_enumerate_ports() -> List[Tuple[str, str]]:
             try:
                 val_type = ctypes.c_uint32(0)
                 val_buf = ctypes.create_unicode_buffer(64)
-                val_bytes = ctypes.c_uint32(ctypes.sizeof(val_buf))
+                val_bytes = ctypes.c_uint32(ctypes.sizeof(val_buf) - ctypes.sizeof(ctypes.c_wchar))
                 rc = advapi32.RegQueryValueExW(
                     hkey, "PortName", None, ctypes.byref(val_type), val_buf, ctypes.byref(val_bytes)
                 )
@@ -430,10 +433,13 @@ class AtkN9SerialProvider(Provider):
             hid_infos = []
         if hid_infos:
             for info in hid_infos:
+                if not isinstance(info, dict):
+                    continue
+                vid_val = info.get("vendor_id")
                 pid_val = info.get("product_id")
-                if info.get("vendor_id") == VID and pid_val in PIDS:
+                if type(vid_val) is int and vid_val == VID and type(pid_val) is int and pid_val in PIDS:
                     any_1204_hid = True
-                    matched_pids.add(int(pid_val))
+                    matched_pids.add(pid_val)
                     phys = info.get("physical_id")
                     if isinstance(phys, str) and phys.strip():
                         scoped_physicals.add(phys.strip().lower())
@@ -444,21 +450,27 @@ class AtkN9SerialProvider(Provider):
 
         try:
             ports = self._enumerate_ports()
-        except OSError:
+        except (OSError, ValueError):
             self._diag.append("N9 serial port enumeration failed")
             return []
 
+        valid_ports: List[Tuple[str, str]] = [
+            (entry[0], entry[1]) for entry in (ports or ())
+            if isinstance(entry, (tuple, list)) and len(entry) == 2
+            and isinstance(entry[0], str) and entry[0]
+            and isinstance(entry[1], str) and entry[1]
+        ]
         if scoped_physicals:
-            ports = [(physical, com) for physical, com in ports if physical.lower() in scoped_physicals]
+            valid_ports = [(physical, com) for physical, com in valid_ports if physical.lower() in scoped_physicals]
 
-        if not ports:
+        if not valid_ports:
             if any_1204_hid:
                 first_pid = sorted(matched_pids)[0] if matched_pids else PID
                 self._diag.append(f"N9 serial port missing for 373B:{first_pid:04X}")
             return []
 
         grouped: dict[str, List[str]] = {}
-        for physical, com_name in ports:
+        for physical, com_name in valid_ports:
             grouped.setdefault(physical, []).append(com_name)
 
         result: List[DeviceStatus] = []
@@ -490,16 +502,21 @@ class AtkN9SerialProvider(Provider):
 
     def _exchange(self, port, request: bytes, parser: Callable[[bytes], object]):
         port.purge(rx=True, tx=False)
-        if port.write(request) != FRAME_BYTES:
+        written = port.write(request)
+        if type(written) is not int or written <= 0 or written < FRAME_BYTES:
             self._diag.append("N9 serial write failed")
             return None
         buf = bytearray()
-        deadline = time.monotonic() + READ_TIMEOUT_S
+        now = time.monotonic()
+        if not math.isfinite(now):
+            return None
+        deadline = now + READ_TIMEOUT_S
         for _ in range(MAX_READ_CHUNKS):
-            if time.monotonic() >= deadline:
+            cur = time.monotonic()
+            if not math.isfinite(cur) or cur >= deadline:
                 break
             chunk = port.read(FRAME_BYTES)
-            if chunk:
+            if isinstance(chunk, (bytes, bytearray)) and chunk:
                 buf.extend(chunk)
                 if len(buf) > MAX_BUFFER_BYTES:
                     break
