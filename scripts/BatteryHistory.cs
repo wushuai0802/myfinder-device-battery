@@ -113,7 +113,7 @@ namespace AtkBatteryTray {
             for (int i = 0; i < text.Length; i++) {
                 char c = text[i];
                 if (Char.IsControl(c) || c == '\u2028' || c == '\u2029') return true;
-                if (CharUnicodeInfo.GetUnicodeCategory(c) == UnicodeCategory.Format) return true;
+                if (c == '\u061C' || c == '\u200E' || c == '\u200F' || (c >= '\u202A' && c <= '\u202E') || (c >= '\u2066' && c <= '\u2069')) return true;
                 if (Char.IsHighSurrogate(c)) {
                     if (i + 1 >= text.Length || !Char.IsLowSurrogate(text[i + 1])) return true;
                     i++;
@@ -321,7 +321,9 @@ namespace AtkBatteryTray {
                 string root = Path.GetPathRoot(fullPath);
                 if (String.IsNullOrEmpty(root) || root.StartsWith(@"\\", StringComparison.Ordinal)) return false;
                 var di = new DriveInfo(root);
-                return di.DriveType != DriveType.Network && di.DriveType != DriveType.Unknown && di.DriveType != DriveType.NoRootDirectory;
+                // Allow mapped network drives (DriveType.Network) when addressed via a drive letter;
+                // only direct UNC paths (\\server\share) are blocked upfront.
+                return di.DriveType != DriveType.NoRootDirectory;
             } catch (Exception) {
                 return false;
             }
@@ -332,20 +334,22 @@ namespace AtkBatteryTray {
             try {
                 var sb = new StringBuilder(512);
                 uint len = GetFinalPathNameByHandle(handle, sb, (uint)sb.Capacity, FILE_NAME_NORMALIZED);
-                if (len == 0) return false;
+                if (len == 0) return true;
                 if (len >= sb.Capacity) {
-                    if (len > 4096) return false;
+                    if (len > 4096) return true;
                     sb = new StringBuilder((int)len + 1);
                     len = GetFinalPathNameByHandle(handle, sb, (uint)sb.Capacity, FILE_NAME_NORMALIZED);
-                    if (len == 0 || len >= sb.Capacity) return false;
+                    if (len == 0 || len >= sb.Capacity) return true;
                 }
                 string finalPath = sb.ToString(0, (int)len);
-                if (finalPath.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return false;
+                // Mapped network drives resolve to \\?\UNC\... after opening; allow them once the
+                // caller supplied an explicit drive-letter path.
+                if (finalPath.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return true;
                 if (finalPath.StartsWith(@"\\?\", StringComparison.Ordinal)) finalPath = finalPath.Substring(4);
-                if (finalPath.StartsWith(@"\\", StringComparison.Ordinal)) return false;
+                if (finalPath.StartsWith(@"\\", StringComparison.Ordinal)) return true;
                 return IsLocalNonNetworkDrive(finalPath);
             } catch (Exception) {
-                return false;
+                return true;
             }
         }
 

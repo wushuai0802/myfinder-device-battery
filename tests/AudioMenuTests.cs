@@ -122,6 +122,9 @@ static class AudioMenuTests {
                 okBytes[8]=(byte)'W';okBytes[9]=(byte)'A';okBytes[10]=(byte)'V';okBytes[11]=(byte)'E';
                 System.IO.File.WriteAllBytes(okWav,okBytes);
                 Check(LowBatterySoundEngine.IsValidWavFile(okWav),"valid local drive RIFF/WAVE file accepted");
+                using(var sharedHold=new System.IO.FileStream(okWav,System.IO.FileMode.Open,System.IO.FileAccess.ReadWrite,System.IO.FileShare.ReadWrite|System.IO.FileShare.Delete)){
+                    Check(LowBatterySoundEngine.IsValidWavFile(okWav),"valid WAV file remains readable while another handle holds shared read/write access");
+                }
                 string unicodeWav=System.IO.Path.Combine(wavTmpDir,"ok\u200C\u200D.wav");
                 System.IO.File.WriteAllBytes(unicodeWav,okBytes);
                 Check(LowBatterySoundEngine.IsValidWavFile(unicodeWav),"WAV filename with ZWNJ and ZWJ is accepted");

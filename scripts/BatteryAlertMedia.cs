@@ -325,7 +325,7 @@ namespace AtkBatteryTray {
                     return false;
                 }
                 if (fi.Length < 44 || fi.Length > MaxWavBytes) return false;
-                using (var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+                using (var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
                     if (fs.Length < 44 || fs.Length > MaxWavBytes) return false;
                     if (!loadAllBytes) {
                         byte[] header = new byte[12];
