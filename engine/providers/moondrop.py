@@ -110,7 +110,8 @@ class MoondropProvider(BatteryHidProvider):
 
     def _query(self, dev, info):
         request = make_request(info["output_report_length"])
-        if dev.write(request) != len(request):
+        written = dev.write(request)
+        if type(written) is not int or written <= 0 or written < len(request):
             self._diag.append("short/failed battery query write; no retry")
             return None
         length = info["input_report_length"]

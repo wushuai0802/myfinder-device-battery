@@ -127,7 +127,8 @@ class FlydigiProvider(BatteryHidProvider):
         in_len = info["input_report_length"] - 1
         requests = make_unnumbered_requests(out_len)
         for req in requests:
-            if dev.write(req) != len(req):
+            written = dev.write(req)
+            if type(written) is not int or written <= 0 or written < len(req):
                 self._diag.append("short/failed battery query write; no retry")
                 return None
             deadline = time.monotonic() + 0.5

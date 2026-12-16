@@ -222,7 +222,8 @@ class MchoseByKeyboardProvider(H.BatteryHidProvider):
         return "MCHOSE " + self._model.replace("_", " ")
 
     def _exchange(self, dev, request, parse):
-        if dev.write(request) != len(request):
+        written = dev.write(request)
+        if type(written) is not int or written <= 0 or written < len(request):
             self._diag.append("short/failed read query write; no retry")
             return None
         deadline = H.time.monotonic() + self.read_timeout_ms / 1000

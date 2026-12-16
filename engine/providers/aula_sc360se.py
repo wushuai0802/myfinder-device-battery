@@ -207,7 +207,8 @@ class AulaSc360SeProvider(Provider):
                     return pushed
             # One read-only 00 10 status query; no write retry on failure.
             req = make_status_request()
-            if dev.write(req) != REPORT_LEN:
+            written = dev.write(req)
+            if type(written) is not int or written <= 0 or written < REPORT_LEN:
                 self._diag.append("249A/248A status query write short/failed; no retry")
                 return None
             deadline = time.monotonic() + QUERY_WINDOW_MS / 1000.0
