@@ -392,7 +392,30 @@ namespace MyFinderSkinWidget {
         const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
         const uint FILE_ATTRIBUTE_DIRECTORY = 0x00000010;
         const uint FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400;
+        // Exact Microsoft winnt.h IO_REPARSE_TAG_CLOUD* tags: 0x9000001A .. 0x9000F01A.
+        const uint IoReparseTagCloudMask = 0xFFFF0FFFu;
+        const uint IoReparseTagCloudExact = 0x9000001Au;
+        static readonly IntPtr InvalidFindHandle = new IntPtr(-1);
         internal const int MaxColorStops = 32;
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct Win32FindDataW {
+            public uint dwFileAttributes;
+            public uint ftCreationTimeLow;
+            public uint ftCreationTimeHigh;
+            public uint ftLastAccessTimeLow;
+            public uint ftLastAccessTimeHigh;
+            public uint ftLastWriteTimeLow;
+            public uint ftLastWriteTimeHigh;
+            public uint nFileSizeHigh;
+            public uint nFileSizeLow;
+            public uint dwReserved0;
+            public uint dwReserved1;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+            public string cFileName;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)]
+            public string cAlternateFileName;
+        }
 
         [StructLayout(LayoutKind.Sequential)]
         struct BY_HANDLE_FILE_INFORMATION {
@@ -409,16 +432,40 @@ namespace MyFinderSkinWidget {
         }
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern SafeFileHandle CreateFile(
             string lpFileName, uint dwDesiredAccess, uint dwShareMode,
             IntPtr lpSecurityAttributes, uint dwCreationDisposition,
             uint dwFlagsAndAttributes, IntPtr hTemplateFile);
 
         [DllImport("kernel32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool GetFileInformationByHandle(SafeFileHandle hFile, out BY_HANDLE_FILE_INFORMATION lpFileInformation);
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern uint GetFinalPathNameByHandle(SafeFileHandle hFile, StringBuilder lpszFilePath, uint cchFilePath, uint dwFlags);
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern IntPtr FindFirstFileW(string lpFileName, out Win32FindDataW lpFindFileData);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool FindClose(IntPtr hFindFile);
+
+        internal static bool IsCloudPlaceholderReparsePoint(string path) {
+            string trimmed = (path ?? "").TrimEnd('\\', '/');
+            if (trimmed.Length <= 2) return false;
+            Win32FindDataW data;
+            IntPtr handle = FindFirstFileW(trimmed, out data);
+            if (handle == IntPtr.Zero || handle == InvalidFindHandle) return false;
+            try {
+                return (data.dwReserved0 & IoReparseTagCloudMask) == IoReparseTagCloudExact;
+            } finally {
+                FindClose(handle);
+            }
+        }
 
         internal static bool IsFinite(float value) {
             return !Single.IsNaN(value) && !Single.IsInfinity(value);
@@ -444,27 +491,32 @@ namespace MyFinderSkinWidget {
             return true;
         }
 
-        internal static bool HasReparseAncestor(string path) {
+        internal static bool IsLeafReparsePoint(string path) {
             if (String.IsNullOrWhiteSpace(path)) return true;
-            string current;
+            string full;
             try {
-                current = Path.GetFullPath(path).TrimEnd('\\', '/');
+                full = Path.GetFullPath(path).TrimEnd('\\', '/');
             } catch (Exception) {
                 return true;
             }
-            string root = Path.GetPathRoot(current);
-            while (!String.IsNullOrEmpty(current) && !String.Equals(current, root, StringComparison.OrdinalIgnoreCase)) {
-                try {
-                    FileAttributes attr = File.GetAttributes(current);
-                    if ((attr & FileAttributes.ReparsePoint) != 0) return true;
-                } catch (FileNotFoundException) {
-                } catch (DirectoryNotFoundException) {
-                } catch (Exception) {
-                    return true;
-                }
-                string parent = Path.GetDirectoryName(current);
-                if (String.IsNullOrEmpty(parent) || String.Equals(parent, current, StringComparison.OrdinalIgnoreCase)) break;
-                current = parent;
+            try {
+                FileAttributes attr = File.GetAttributes(full);
+                return (attr & FileAttributes.ReparsePoint) != 0 && !IsCloudPlaceholderReparsePoint(full);
+            } catch (FileNotFoundException) {
+                return false;
+            } catch (DirectoryNotFoundException) {
+                return false;
+            } catch (Exception) {
+                return true;
+            }
+        }
+
+        static bool HasReparseSegmentInsideRoot(string fullRoot, string relativePath) {
+            string current = fullRoot;
+            string[] parts = relativePath.Replace('/', '\\').Split(new[] { '\\' }, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < parts.Length; i++) {
+                current = Path.Combine(current, parts[i]);
+                if (IsLeafReparsePoint(current)) return true;
             }
             return false;
         }
@@ -476,11 +528,13 @@ namespace MyFinderSkinWidget {
                 error = "文件路径或大小上限无效";
                 return false;
             }
-            if (HasReparseAncestor(path)) {
+            if (IsLeafReparsePoint(path)) {
                 error = "拒绝符号链接/重解析点路径";
                 return false;
             }
-            using (var handle = CreateFile(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero)) {
+            bool isCloud = IsCloudPlaceholderReparsePoint(path);
+            uint openFlags = isCloud ? 0u : FILE_FLAG_OPEN_REPARSE_POINT;
+            using (var handle = CreateFile(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, IntPtr.Zero, OPEN_EXISTING, openFlags, IntPtr.Zero)) {
                 if (handle.IsInvalid) {
                     error = "文件不存在或无法打开";
                     return false;
@@ -490,7 +544,8 @@ namespace MyFinderSkinWidget {
                     error = "无法读取文件属性";
                     return false;
                 }
-                if ((info.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+                if ((info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
+                    (!isCloud && (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)) {
                     error = "拒绝目录或符号链接/重解析点文件";
                     return false;
                 }
@@ -543,25 +598,21 @@ namespace MyFinderSkinWidget {
                 error = "图片路径越界逃逸皮肤目录: " + relativePath;
                 return false;
             }
-            if (HasReparseAncestor(combined)) {
+            if (HasReparseSegmentInsideRoot(fullRoot, relativePath)) {
                 error = "拒绝符号链接/重解析点路径: " + relativePath;
                 return false;
             }
 
-            string canonicalRoot;
-            using (var dirHandle = CreateFile(fullRoot, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero)) {
+            string canonicalRoot = null;
+            using (var dirHandle = CreateFile(fullRoot, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, IntPtr.Zero)) {
                 if (dirHandle.IsInvalid) { error = "无法打开皮肤目录句柄"; return false; }
-                BY_HANDLE_FILE_INFORMATION dirInfo;
-                if (!GetFileInformationByHandle(dirHandle, out dirInfo) || (dirInfo.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
-                    error = "拒绝符号链接/重解析点皮肤目录";
-                    return false;
-                }
                 canonicalRoot = ResolveFinalPath(dirHandle);
-                if (String.IsNullOrEmpty(canonicalRoot)) { error = "无法解析皮肤目录规范路径"; return false; }
             }
 
             byte[] bytes;
-            using (var handle = CreateFile(combined, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, IntPtr.Zero, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, IntPtr.Zero)) {
+            bool isCloud = IsCloudPlaceholderReparsePoint(combined);
+            uint openFlags = isCloud ? 0u : FILE_FLAG_OPEN_REPARSE_POINT;
+            using (var handle = CreateFile(combined, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, IntPtr.Zero, OPEN_EXISTING, openFlags, IntPtr.Zero)) {
                 if (handle.IsInvalid) {
                     error = "找不到皮肤图片: " + relativePath;
                     return false;
@@ -571,12 +622,14 @@ namespace MyFinderSkinWidget {
                     error = "无法读取图片属性: " + relativePath;
                     return false;
                 }
-                if ((info.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+                if ((info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
+                    (!isCloud && (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0)) {
                     error = "拒绝目录或符号链接/重解析点图片: " + relativePath;
                     return false;
                 }
                 string canonicalFile = ResolveFinalPath(handle);
-                if (String.IsNullOrEmpty(canonicalFile) || !canonicalFile.StartsWith(canonicalRoot.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)) {
+                if (!String.IsNullOrEmpty(canonicalRoot) && !String.IsNullOrEmpty(canonicalFile) &&
+                    !canonicalFile.StartsWith(canonicalRoot.TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)) {
                     error = "图片真实路径超出皮肤目录边界: " + relativePath;
                     return false;
                 }
@@ -803,9 +856,17 @@ namespace MyFinderSkinWidget {
                 error = "不支持的皮肤 Schema 版本（仅支持 schema: 1）";
                 return false;
             }
-            if (String.IsNullOrWhiteSpace(doc.Name)) doc.Name = Path.GetFileNameWithoutExtension(doc.Id ?? "custom-skin");
+            string cleanId = SkinSecurity.SanitizeUntrustedText(doc.Id ?? "", 48);
+            if (String.IsNullOrWhiteSpace(doc.Name)) {
+                string fallbackName = cleanId.Length > 0 ? cleanId : "custom-skin";
+                if (fallbackName.EndsWith(".json", StringComparison.OrdinalIgnoreCase) && fallbackName.Length > 5) {
+                    fallbackName = fallbackName.Substring(0, fallbackName.Length - 5);
+                }
+                doc.Name = fallbackName;
+            }
             doc.Name = SkinSecurity.SanitizeUntrustedText(doc.Name, 48);
-            doc.Id = SkinSecurity.SanitizeUntrustedText(String.IsNullOrWhiteSpace(doc.Id) ? doc.Name : doc.Id, 48);
+            if (doc.Name.Length == 0) doc.Name = "custom-skin";
+            doc.Id = cleanId.Length > 0 ? cleanId : doc.Name;
             doc.Category = SkinSecurity.SanitizeUntrustedText(String.IsNullOrWhiteSpace(doc.Category) ? "card" : doc.Category, 24).ToLowerInvariant();
             doc.Tag = SkinSecurity.SanitizeUntrustedText(doc.Tag ?? "", 32);
             doc.Author = SkinSecurity.SanitizeUntrustedText(doc.Author ?? "", 48);

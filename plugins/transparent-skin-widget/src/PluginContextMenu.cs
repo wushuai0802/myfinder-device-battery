@@ -52,6 +52,7 @@ namespace MyFinderSkinWidget {
         }
 
         [DllImport("dwmapi.dll", PreserveSig = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
 
         [DataContract]
@@ -82,12 +83,11 @@ namespace MyFinderSkinWidget {
                         if (String.IsNullOrWhiteSpace(localAppData)) return;
                         string dataDir = Path.Combine(localAppData, "MyFinderDeviceBattery");
                         if (!Directory.Exists(dataDir)) return;
-                        if ((File.GetAttributes(dataDir) & FileAttributes.ReparsePoint) != 0) return;
                         path = Path.Combine(dataDir, "audio-settings.json");
                     }
                     if (String.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
                     FileAttributes attrs = File.GetAttributes(path);
-                    if ((attrs & FileAttributes.Directory) != 0 || (attrs & FileAttributes.ReparsePoint) != 0) return;
+                    if ((attrs & FileAttributes.Directory) != 0 || ((attrs & FileAttributes.ReparsePoint) != 0 && !SkinSecurity.IsCloudPlaceholderReparsePoint(path))) return;
                     var info = new FileInfo(path);
                     if (info.Length <= 0 || info.Length > MaxSettingsFileBytes) return;
                     DateTime wt = info.LastWriteTimeUtc;

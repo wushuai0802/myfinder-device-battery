@@ -20,12 +20,15 @@ static class SkinWidgetTests {
     const long WS_EX_TRANSPARENT = 0x00000020L;
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLong", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     static extern int GetWindowLong32(IntPtr hWnd, int nIndex);
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtr", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
 
     [DllImport("user32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
     static long ReadNativeExStyle(IntPtr hWnd) {
@@ -188,17 +191,79 @@ static class SkinWidgetTests {
         Check(!SkinSecurity.TryLoadSafePng("", "badge.png", ref budget, out badBmp, out imgErr), "TryLoadSafePng rejects empty skinRootDir safely");
         string juncLink = Path.Combine(tmpSkinDir, "skin-junc");
         string juncTarget = Path.Combine(tmpSkinDir, "skin-real");
+        string innerEscapeLink = Path.Combine(tmpSkinDir, "inner-escape");
         Directory.CreateDirectory(juncTarget);
         File.Copy(Path.Combine(skinsDir, "bento-glass.json"), Path.Combine(juncTarget, "linked.json"), true);
+        using (var tinyJunc = new Bitmap(8, 8, PixelFormat.Format32bppPArgb)) tinyJunc.Save(Path.Combine(juncTarget, "icon.png"), ImageFormat.Png);
         var jpsi = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe")) {
-            Arguments = "-NoProfile -Command \"New-Item -ItemType Junction -Path '" + juncLink.Replace("'", "''") + "' -Target '" + juncTarget.Replace("'", "''") + "' -ErrorAction Stop | Out-Null\"",
+            Arguments = "-NoProfile -Command \"New-Item -ItemType Junction -Path '" + juncLink.Replace("'", "''") + "' -Target '" + juncTarget.Replace("'", "''") + "' -ErrorAction Stop | Out-Null; New-Item -ItemType Junction -Path '" + innerEscapeLink.Replace("'", "''") + "' -Target '" + juncTarget.Replace("'", "''") + "' -ErrorAction Stop | Out-Null\"",
             UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden
         };
-        using (var jp = Process.Start(jpsi)) { Check(jp != null && jp.WaitForExit(10000) && jp.ExitCode == 0, "create skin junction fixture"); }
+        using (var jp = Process.Start(jpsi)) { Check(jp != null && jp.WaitForExit(10000) && jp.ExitCode == 0, "create skin junction fixtures"); }
         try {
-            Check(!SkinLoader.TryLoadFromFile(Path.Combine(juncLink, "linked.json"), out invalidSkin, out parseErr), "TryLoadFromFile rejects skin JSON accessed through a directory junction");
+            // Red Line 2: ancestor directory junction (e.g. redirected %LocalAppData%) must still load legitimate skin JSON & PNG
+            LoadedSkin ancestorJuncSkin;
+            Check(SkinLoader.TryLoadFromFile(Path.Combine(juncLink, "linked.json"), out ancestorJuncSkin, out parseErr) && ancestorJuncSkin != null, "TryLoadFromFile allows skin JSON beneath an ancestor directory junction: " + parseErr);
+            if (ancestorJuncSkin != null) ancestorJuncSkin.Dispose();
+            long juncBudget = 0;
+            Bitmap juncPng;
+            Check(SkinSecurity.TryLoadSafePng(juncLink, "icon.png", ref juncBudget, out juncPng, out imgErr) && juncPng != null, "TryLoadSafePng allows PNG inside skin directory mounted via ancestor junction: " + imgErr);
+            if (juncPng != null) juncPng.Dispose();
+            // Anti-escape: an inner junction inside skinRootDir must still be rejected
+            long escBudget = 0;
+            Bitmap escPng;
+            Check(!SkinSecurity.TryLoadSafePng(tmpSkinDir, "inner-escape/icon.png", ref escBudget, out escPng, out imgErr) && escPng == null, "TryLoadSafePng rejects PNG traversed through an inner junction inside skin root");
         } finally {
-            try { if ((File.GetAttributes(juncLink) & FileAttributes.ReparsePoint) != 0) Directory.Delete(juncLink, false); } catch { }
+            try { if (Directory.Exists(juncLink) && (File.GetAttributes(juncLink) & FileAttributes.ReparsePoint) != 0) Directory.Delete(juncLink, false); } catch { }
+            try { if (Directory.Exists(innerEscapeLink) && (File.GetAttributes(innerEscapeLink) & FileAttributes.ReparsePoint) != 0) Directory.Delete(innerEscapeLink, false); } catch { }
+        }
+
+        // Untrusted doc.Id with invalid path chars and omitted doc.Name must not throw ArgumentException
+        byte[] dirtyIdJson = Encoding.UTF8.GetBytes("{\"schema\":1,\"id\":\"bad|name<>\\\"skin.json\",\"canvas\":{},\"layout\":{\"mode\":\"horizontal\"},\"elements\":[{\"type\":\"text\",\"text\":\"ok\"}]}");
+        LoadedSkin dirtyIdSkin;
+        Check(SkinLoader.TryLoadFromBytes(dirtyIdJson, "dirty-id.json", tmpSkinDir, out dirtyIdSkin, out parseErr) && dirtyIdSkin != null && !String.IsNullOrEmpty(dirtyIdSkin.Document.Name), "TryLoadFromBytes sanitizes invalid path characters in doc.Id without throwing ArgumentException");
+        if (dirtyIdSkin != null) dirtyIdSkin.Dispose();
+
+        // System32 P/Invoke pinning across all plugin modules
+        Action<Type, int, string> checkPluginSys32 = delegate(Type targetType, int expected, string label) {
+            int count = 0;
+            bool allSys32 = true;
+            foreach (var mi in targetType.GetMethods(BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)) {
+                if (Attribute.IsDefined(mi, typeof(DllImportAttribute))) {
+                    count++;
+                    var sp = (DefaultDllImportSearchPathsAttribute)Attribute.GetCustomAttribute(mi, typeof(DefaultDllImportSearchPathsAttribute));
+                    if (sp == null || sp.Paths != DllImportSearchPath.System32) allSys32 = false;
+                }
+            }
+            Check(count == expected && allSys32, label + " pins all " + expected + " Win32 P/Invokes to DllImportSearchPath.System32");
+        };
+        checkPluginSys32(typeof(NativeDpi), 2, "NativeDpi");
+        checkPluginSys32(typeof(DibLayeredSurface), 13, "DibLayeredSurface");
+        checkPluginSys32(typeof(LayeredSkinWindow), 10, "LayeredSkinWindow");
+        checkPluginSys32(typeof(LoopbackPortGuard), 1, "LoopbackPortGuard");
+        checkPluginSys32(typeof(PluginContextMenu), 1, "PluginContextMenu");
+        checkPluginSys32(typeof(SkinPluginContext), 1, "SkinPluginContext");
+        checkPluginSys32(typeof(Program), 3, "Program");
+        checkPluginSys32(typeof(SkinSecurity), 5, "SkinSecurity");
+
+        // Bounded SSE line reader & long chunk-extension framing checks
+        using (var sr = new StreamReader(new MemoryStream(Encoding.UTF8.GetBytes(new string('A', 200))), Encoding.UTF8)) {
+            bool tooLong;
+            string line = LocalApiClient.ReadLineBounded(sr, 64, out tooLong);
+            Check(tooLong && line == null, "LocalApiClient.ReadLineBounded rejects oversized unterminated SSE line before unbounded buffering");
+        }
+        var chunkedType = typeof(LocalApiClient).GetNestedType("ChunkedReadStream", BindingFlags.NonPublic);
+        Check(chunkedType != null, "LocalApiClient.ChunkedReadStream exists");
+        string longExtPayload = "5;" + new string('x', 180) + "\r\nhello\r\n0\r\n\r\n";
+        using (var rawMs = new MemoryStream(Encoding.ASCII.GetBytes(longExtPayload)))
+        using (var cs = (Stream)Activator.CreateInstance(chunkedType, BindingFlags.Instance | BindingFlags.NonPublic, null, new object[] { rawMs }, null))
+        using (var csr = new StreamReader(cs, Encoding.ASCII)) {
+            Check(csr.ReadToEnd() == "hello", "ChunkedReadStream drains >128-byte chunk extension headers cleanly without corrupting body");
+        }
+
+        // CreateFontSafe survives nonexistent / unsupported-style font families without throwing
+        using (var safeFont = SkinRenderer.CreateFontSafe("NoSuchFontFamily_12345", 12f, true)) {
+            Check(safeFont != null, "SkinRenderer.CreateFontSafe returns fallback font cleanly");
         }
     }
 
