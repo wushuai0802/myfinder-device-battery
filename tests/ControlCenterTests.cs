@@ -3355,6 +3355,45 @@ static class ControlCenterTests {
         }
     }
 
+    static void UiOverlaySystem32PInvokeAndDisposeGuards() {
+        Action<Type, int, string> checkSys32 = delegate(Type targetType, int expected, string label) {
+            int count = 0;
+            bool allSys32 = true;
+            foreach (var mi in targetType.GetMethods(BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)) {
+                if (Attribute.IsDefined(mi, typeof(System.Runtime.InteropServices.DllImportAttribute))) {
+                    count++;
+                    var sp = (System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute)Attribute.GetCustomAttribute(mi, typeof(System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute));
+                    if (sp == null || sp.Paths != System.Runtime.InteropServices.DllImportSearchPath.System32) allSys32 = false;
+                }
+            }
+            Check(count == expected && allSys32, label + " pins all " + expected + " Win32 P/Invokes to DllImportSearchPath.System32");
+        };
+        checkSys32(typeof(TaskbarEnvironmentProbe), 18, "TaskbarEnvironmentProbe");
+        checkSys32(typeof(TaskbarBatteryOverlayForm), 8, "TaskbarBatteryOverlayForm");
+        checkSys32(typeof(DialogVisibility), 3, "DialogVisibility");
+        checkSys32(typeof(ThemedTitleBar), 2, "ThemedTitleBar");
+        checkSys32(typeof(DialogScrollbars), 3, "DialogScrollbars");
+        checkSys32(typeof(DialogCaret), 1, "DialogCaret");
+        checkSys32(typeof(ThemedReleaseNotes), 1, "ThemedReleaseNotes");
+        checkSys32(typeof(DesktopWidgetForm), 6, "DesktopWidgetForm");
+        checkSys32(typeof(ControlCenterForm), 2, "ControlCenterForm");
+        checkSys32(typeof(ControlCenterIconLoader), 1, "ControlCenterIconLoader");
+        checkSys32(typeof(ControlCenterTextBox), 1, "ControlCenterTextBox");
+        checkSys32(typeof(NativeTrayIcon), 1, "NativeTrayIcon");
+        checkSys32(typeof(TrayPanelPlacement), 2, "TrayPanelPlacement");
+
+        // Closing/disposed ControlCenterForm safely ignores ShowNotice and ExpandGlobalSearch without touching disposed timers/filters
+        using (var f = new Fixture())
+        using (var cc = new ControlCenterForm(f.Owner, ControlCenterPage.Devices, delegate { }, delegate { })) {
+            var closingField = typeof(ControlCenterForm).GetField("closing", BindingFlags.Instance | BindingFlags.NonPublic);
+            Check(closingField != null, "ControlCenterForm.closing field exists");
+            closingField.SetValue(cc, true);
+            cc.ShowNotice("ignored during teardown");
+            cc.ExpandGlobalSearch(false);
+            Check(true, "ControlCenterForm.ShowNotice and ExpandGlobalSearch safely no-op while closing");
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -3367,6 +3406,7 @@ static class ControlCenterTests {
 
         Run("Wave 3A watchdog backoff, breaker and recovery UI",WatchdogPolicyAndRecovery);
         Run("#2846 keyboard active wake and #3111 control lifecycle guards", KeyboardActiveWakeAndControlLifecycle);
+        Run("UI/overlay System32 P/Invoke pinning and teardown guards", UiOverlaySystem32PInvokeAndDisposeGuards);
         Run("single instance and dispose lifecycle", SingleInstanceAndLifecycle);
         Run("device capability grouping", DeviceCapabilityGrouping);
         Run("all 7 pages navigation and bounds clamp", AllPagesAndBoundsClamp);

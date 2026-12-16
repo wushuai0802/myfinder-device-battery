@@ -388,7 +388,7 @@ namespace AtkBatteryTray {
         }
 
         internal void ExpandGlobalSearch(bool focusInput = true) {
-            if (globalSearchBar == null || globalSearchBar.IsDisposed) return;
+            if (IsDisposed || Disposing || closing || globalSearchBar == null || globalSearchBar.IsDisposed) return;
             globalSearchExpanded = true;
             globalSearchBar.Cursor = Cursors.IBeam;
             globalSearchInput.Visible = true;
@@ -1294,7 +1294,7 @@ namespace AtkBatteryTray {
         }
 
         internal void ShowNotice(string text) {
-            if (IsDisposed || String.IsNullOrEmpty(text)) return;
+            if (IsDisposed || Disposing || closing || String.IsNullOrEmpty(text)) return;
             noticeLabel.Text = text;
             noticeBar.Visible = true;
             noticeTimer.Stop();
@@ -1474,9 +1474,11 @@ namespace AtkBatteryTray {
         }
 
         [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
         [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
 
         const int WM_SETREDRAW = 0x000B;
@@ -1534,7 +1536,7 @@ namespace AtkBatteryTray {
         }
 
         void RebuildCurrentPage(bool resetScroll = false) {
-            if (IsDisposed || closing || rebuilding) return;
+            if (IsDisposed || Disposing || closing || rebuilding) return;
             CloseInlineDpiPopup();
             rebuilding = true;
             deferredDataRefresh = false;
@@ -1542,7 +1544,7 @@ namespace AtkBatteryTray {
             lastDataSignature = ComputeDataSignature();
 
             Point savedScroll = resetScroll ? Point.Empty : pageHost.AutoScrollPosition;
-            bool lockRedraw = pageHost.IsHandleCreated && pageHost.Visible;
+            bool lockRedraw = !pageHost.IsDisposed && !pageHost.Disposing && pageHost.IsHandleCreated && pageHost.Visible;
             if (lockRedraw) SendMessage(pageHost.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
             pageHost.SuspendLayout();
             bool layoutResumed = false;
