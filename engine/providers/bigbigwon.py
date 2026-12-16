@@ -301,7 +301,7 @@ class BigBigWonProvider(BatteryHidProvider):
                     break
         req = make_frame(CMD_POWER, out_len)
         written = dev.write(req)
-        if type(written) is not int or written != len(req):
+        if type(written) is not int or written <= 0 or written < len(req):
             self._diag.append(f"short write ({written!r}/{len(req)})")
             return None
         start = time.monotonic()

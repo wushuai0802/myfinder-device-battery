@@ -254,7 +254,7 @@ class HyperXStingerCoreProvider(Provider):
         if vid == KINGSTON_VID and pid in CLOUD_CORE_PIDS:
             batt_req = make_request(BATTERY_PREFIX, feat_len)
             wrote = dev.send_feature_report(batt_req)
-            if type(wrote) is not int or wrote != len(batt_req):
+            if type(wrote) is not int or wrote <= 0 or wrote < len(batt_req):
                 self._diag.append("Stinger Core battery query write short/failed; no retry")
                 return None
             saw_offline = False
@@ -278,7 +278,7 @@ class HyperXStingerCoreProvider(Provider):
 
         conn_req = make_request(CONNECTION_PREFIX, feat_len)
         wrote_conn = dev.send_feature_report(conn_req)
-        if type(wrote_conn) is not int or wrote_conn != len(conn_req):
+        if type(wrote_conn) is not int or wrote_conn <= 0 or wrote_conn < len(conn_req):
             self._diag.append("Stinger Core connection query write short/failed; no retry")
             return None
 
@@ -305,7 +305,7 @@ class HyperXStingerCoreProvider(Provider):
 
         batt_req = make_request(BATTERY_PREFIX, feat_len)
         wrote_batt = dev.send_feature_report(batt_req)
-        if type(wrote_batt) is not int or wrote_batt != len(batt_req):
+        if type(wrote_batt) is not int or wrote_batt <= 0 or wrote_batt < len(batt_req):
             self._diag.append("Stinger Core battery query write short/failed; no retry")
             return None
 

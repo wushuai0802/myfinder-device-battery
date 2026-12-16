@@ -266,7 +266,7 @@ class ZhuAudioProvider(BatteryHidProvider):
             deadline = time.monotonic() + QUERY_SECONDS
             request = status_request()
             written = dev.write(request)
-            if type(written) is not int or written != len(request):
+            if type(written) is not int or written <= 0 or written < len(request):
                 self._diag.append("ZG4 write short/failed; no retry")
                 return None
             online, assembler = False, _Assembler()
@@ -298,7 +298,7 @@ class ZhuAudioProvider(BatteryHidProvider):
                             return None
                         request = battery_request(sequence)
                         written = dev.write(request)
-                        if type(written) is not int or written != len(request):
+                        if type(written) is not int or written <= 0 or written < len(request):
                             self._diag.append("ZG4 write short/failed; no retry")
                             return None
                         online = True

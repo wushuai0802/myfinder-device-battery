@@ -387,7 +387,7 @@ class BetopProvider(Provider):
             return None, False
         request = make_request(mode, out_len)
         written = dev.write(request)
-        if type(written) is not int or written != len(request):
+        if type(written) is not int or written <= 0 or written < len(request):
             self._diag.append("short/failed battery query write; no retry")
             return None, True
         parse = PARSERS[mode]
