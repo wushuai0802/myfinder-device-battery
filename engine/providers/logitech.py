@@ -334,7 +334,7 @@ class _Channel:
         req = [0x11, idx, feat, fn] + list(params)
         frame = req + [0] * (20 - len(req))
         written = self.long.write(frame)
-        if written is not None and (type(written) is not int or written != len(frame)):
+        if written is not None and (type(written) is not int or written <= 0 or written < len(frame)):
             return None
         start = _monotonic_now()
         end = start + timeout
@@ -375,7 +375,7 @@ class _Channel:
         self.last_reply_length = 0
         frame = [0x10, idx, 0x81, reg, 0, 0, 0]
         written = self.devs[1].write(frame)
-        if written is not None and (type(written) is not int or written != len(frame)):
+        if written is not None and (type(written) is not int or written <= 0 or written < len(frame)):
             return None
         start = _monotonic_now()
         end = start + timeout

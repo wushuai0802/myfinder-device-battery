@@ -164,7 +164,7 @@ class AtkMercuryProvider(Provider):
 
     def _mailbox(self, dev, request: bytes) -> Optional[Tuple[int, ...]]:
         sent = dev.send_feature_report(request)
-        if type(sent) is not int or sent != REPORT_LENGTH:
+        if type(sent) is not int or sent <= 0 or sent < REPORT_LENGTH:
             return None
         self._sleep(MAILBOX_DELAY_SECONDS)
         return _valid_frame(dev.get_feature_report(REPORT_ID, REPORT_LENGTH))

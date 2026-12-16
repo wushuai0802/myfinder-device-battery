@@ -143,7 +143,7 @@ class LunafuryProvider(Provider):
     def _query(self, dev) -> Optional[Tuple[int, bool]]:
         req = make_request()
         written = dev.send_feature_report(req)
-        if type(written) is int and written != len(req):
+        if written is not None and (type(written) is not int or written <= 0 or written < len(req)):
             self._diag.append("short/failed battery query write; no retry")
             return None
         time.sleep(WRITE_PAUSE_S)
@@ -159,7 +159,7 @@ class LunafuryProvider(Provider):
             if not resent and attempt == RESEND_AT - 1 and _need_resend(raw):
                 resent = True
                 written = dev.send_feature_report(req)
-                if type(written) is int and written != len(req):
+                if written is not None and (type(written) is not int or written <= 0 or written < len(req)):
                     self._diag.append("short/failed battery query write; no retry")
                     return None
                 time.sleep(WRITE_PAUSE_S)

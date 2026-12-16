@@ -196,7 +196,7 @@ class LeobogGm3Provider(Provider):
     def _exchange(self, dev, command: int, argument: int, length: int):
         req = make_request(command, argument, length)
         sent = dev.send_feature_report(req)
-        if type(sent) is not int or sent != REPORT_LEN:
+        if type(sent) is not int or sent <= 0 or sent < REPORT_LEN:
             self._diag.append(f"258A:0138 cmd {command:02X} short/failed send; no retry")
             return None
         time.sleep(CMD_SETTLE_S)

@@ -216,7 +216,7 @@ class AkkoYzwProvider(Provider):
 
     def _send_and_poll_feature(self, dev, request: bytes, parser):
         written = dev.send_feature_report(request)
-        if type(written) is not int or written != FEATURE_BYTES:
+        if type(written) is not int or written <= 0 or written < FEATURE_BYTES:
             self._diag.append("Akko YZW short/failed feature query write; no retry")
             return "write_failed", None
         for _ in range(READ_ATTEMPTS):

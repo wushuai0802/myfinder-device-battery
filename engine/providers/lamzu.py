@@ -266,7 +266,7 @@ class LamzuProvider(Provider):
             except (OSError, ValueError, hid_guard.HidWriteBlockedError) as e:
                 self._diag.append(f"    send: {e}")
                 return None
-            if type(written) is not int or written not in (64, 65):
+            if type(written) is not int or written <= 0 or written < 64:
                 self._diag.append(f"    send short/failed: {written}")
                 return None
             for _ in range(REPLY_TRIES):
