@@ -111,11 +111,20 @@ namespace AtkBatteryTray {
             }catch{Dispose();throw;}
         }
         sealed class ActivityWindow:NativeWindow {
-            readonly MouseActivityListener owner;readonly MouseActivityDefaultProcedure forwardDefault;
-            internal ActivityWindow(MouseActivityListener owner){this.owner=owner;forwardDefault=ForwardDefault;CreateHandle(new CreateParams {Caption="MyFinder Mouse Activity",Parent=new IntPtr(-3)});}
+            readonly MouseActivityListener owner;readonly MouseActivityDefaultProcedure forwardDefault;readonly int creatorThreadId;
+            internal ActivityWindow(MouseActivityListener owner){this.owner=owner;forwardDefault=ForwardDefault;creatorThreadId=Thread.CurrentThread.ManagedThreadId;CreateHandle(new CreateParams {Caption="MyFinder Mouse Activity",Parent=new IntPtr(-3)});}
             void ForwardDefault(ref Message message){base.WndProc(ref message);}
             protected override void WndProc(ref Message message){owner.ProcessWindowMessage(ref message,forwardDefault);}
-            internal void Close(){DestroyHandle();}
+            internal void Close(Action<Action> dispatch){
+                if(Handle==IntPtr.Zero)return;
+                if(Thread.CurrentThread.ManagedThreadId==creatorThreadId){DestroyHandle();return;}
+                if(dispatch!=null){
+                    try{dispatch(DestroyHandle);return;}
+                    catch(ObjectDisposedException ex){AtkBattery.SafeDiagnostic.Transition("mouse_activity","close_dispatch:"+ex.GetType().Name);}
+                    catch(InvalidOperationException ex){AtkBattery.SafeDiagnostic.Transition("mouse_activity","close_dispatch:"+ex.GetType().Name);}
+                }
+                DestroyHandle();
+            }
         }
         internal void ProcessWindowMessage(ref Message message,MouseActivityDefaultProcedure defaultProcedure) {
             try {
@@ -143,7 +152,10 @@ namespace AtkBatteryTray {
                     if(!resolverRunning){resolverRunning=true;startResolver=true;}
                 }else if(entry.Physical!=null)notification=Prepare(entry.Physical);
             }
-            if(startResolver)queueWork(resolveLoop);
+            if(startResolver) {
+                try{queueWork(resolveLoop);}
+                catch(Exception ex){lock(gate){resolverRunning=false;}AtkBattery.SafeDiagnostic.Transition("mouse_activity","queue_work:"+ex.GetType().Name);}
+            }
             if(notification!=null)Post(notification);
         }
         Action Prepare(PhysicalEntry entry) {
@@ -152,7 +164,9 @@ namespace AtkBatteryTray {
         }
         void Post(Action action) {
             lock(gate)if(disposed)return;
-            try{dispatch(action);}catch(ObjectDisposedException){CancelPost(action);}catch(InvalidOperationException){CancelPost(action);}
+            try{dispatch(action);}
+            catch(ObjectDisposedException ex){AtkBattery.SafeDiagnostic.Transition("mouse_activity","post:"+ex.GetType().Name);CancelPost(action);}
+            catch(InvalidOperationException ex){AtkBattery.SafeDiagnostic.Transition("mouse_activity","post:"+ex.GetType().Name);CancelPost(action);}
         }
         void CancelPost(Action action){lock(gate)foreach(var entry in physical.Values)if(entry.Deliver==action){entry.Pending=false;break;}}
         void ResolveQueued() {
@@ -189,7 +203,7 @@ namespace AtkBatteryTray {
             bool wasRegistered;ActivityWindow activeWindow;
             lock(gate){if(disposed)return;disposed=true;epoch++;handles.Clear();physical.Clear();unresolved.Clear();wasRegistered=registered;registered=false;activeWindow=window;window=null;}
             try{if(wasRegistered)native.Unregister();}catch(Exception ex){AtkBattery.SafeDiagnostic.Transition("mouse_activity","unregister:"+ex.GetType().Name);}
-            try{if(activeWindow!=null)activeWindow.Close();}catch(Exception ex){AtkBattery.SafeDiagnostic.Transition("mouse_activity","close_window:"+ex.GetType().Name);}
+            try{if(activeWindow!=null)activeWindow.Close(dispatch);}catch(Exception ex){AtkBattery.SafeDiagnostic.Transition("mouse_activity","close_window:"+ex.GetType().Name);}
             try{native.Dispose();}catch(Exception ex){AtkBattery.SafeDiagnostic.Transition("mouse_activity","dispose_native:"+ex.GetType().Name);}
         }
     }
@@ -208,39 +222,64 @@ namespace AtkBatteryTray {
         IntPtr header=Marshal.AllocHGlobal((int)HeaderSize);
         internal MouseActivityNative(bool includeKeyboard=false){this.includeKeyboard=includeKeyboard;}
         ~MouseActivityNative(){Dispose(false);}
-        [DllImport("user32.dll",SetLastError=true)] static extern uint GetRawInputData(IntPtr input,uint command,IntPtr data,ref uint size,uint headerSize);
-        [DllImport("user32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)] static extern uint GetRawInputDeviceInfoW(IntPtr device,uint command,IntPtr data,ref uint size);
-        [DllImport("user32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)] static extern uint GetRawInputDeviceInfoW(IntPtr device,uint command,StringBuilder data,ref uint size);
-        [DllImport("user32.dll",SetLastError=true)] static extern bool RegisterRawInputDevices([In] Registration[] devices,uint count,uint size);
-        [DllImport("setupapi.dll",SetLastError=true)] static extern IntPtr SetupDiCreateDeviceInfoList(IntPtr guid,IntPtr window);
-        [DllImport("setupapi.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)] static extern bool SetupDiOpenDeviceInterfaceW(IntPtr set,string path,uint flags,ref InterfaceData data);
-        [DllImport("setupapi.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)] static extern bool SetupDiGetDeviceInterfaceDetailW(IntPtr set,ref InterfaceData data,IntPtr detail,uint size,out uint required,IntPtr device);
-        [DllImport("setupapi.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)] static extern bool SetupDiGetDeviceInterfaceDetailW(IntPtr set,ref InterfaceData data,IntPtr detail,uint size,out uint required,ref DeviceInfo device);
-        [DllImport("setupapi.dll")] static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
-        [DllImport("cfgmgr32.dll")] static extern uint CM_Get_Parent(out uint parent,uint instance,uint flags);
-        [DllImport("cfgmgr32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)] static extern uint CM_Get_Device_IDW(uint instance,StringBuilder buffer,uint count,uint flags);
+        [DllImport("user32.dll",SetLastError=true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern uint GetRawInputData(IntPtr input,uint command,IntPtr data,ref uint size,uint headerSize);
+        [DllImport("user32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern uint GetRawInputDeviceInfoW(IntPtr device,uint command,IntPtr data,ref uint size);
+        [DllImport("user32.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern uint GetRawInputDeviceInfoW(IntPtr device,uint command,StringBuilder data,ref uint size);
+        [DllImport("user32.dll",SetLastError=true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool RegisterRawInputDevices([In] Registration[] devices,uint count,uint size);
+        [DllImport("setupapi.dll",SetLastError=true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern IntPtr SetupDiCreateDeviceInfoList(IntPtr guid,IntPtr window);
+        [DllImport("setupapi.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool SetupDiOpenDeviceInterfaceW(IntPtr set,string path,uint flags,ref InterfaceData data);
+        [DllImport("setupapi.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool SetupDiGetDeviceInterfaceDetailW(IntPtr set,ref InterfaceData data,IntPtr detail,uint size,out uint required,IntPtr device);
+        [DllImport("setupapi.dll",CharSet=CharSet.Unicode,ExactSpelling=true,SetLastError=true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool SetupDiGetDeviceInterfaceDetailW(IntPtr set,ref InterfaceData data,IntPtr detail,uint size,out uint required,ref DeviceInfo device);
+        [DllImport("setupapi.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
+        [DllImport("cfgmgr32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern uint CM_Get_Parent(out uint parent,uint instance,uint flags);
+        [DllImport("cfgmgr32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern uint CM_Get_Device_IDW(uint instance,StringBuilder buffer,uint count,uint flags);
         internal static Registration RegistrationFor(IntPtr target,bool remove){return new Registration {UsagePage=1,Usage=2,Flags=remove?Remove:InputSink|DeviceNotify,Target=remove?IntPtr.Zero:target};}
         internal static Registration KeyboardRegistrationFor(IntPtr target,bool remove){return new Registration {UsagePage=1,Usage=6,Flags=remove?Remove:InputSink|DeviceNotify,Target=remove?IntPtr.Zero:target};}
         internal static Registration[] RegistrationsFor(IntPtr target,bool remove){return new[]{RegistrationFor(target,remove),KeyboardRegistrationFor(target,remove)};}
         public bool Register(IntPtr target) {
-            lock(headerGate){if(disposed)return false;}
             lock(registrationGate){
-                lock(headerGate){if(disposed)return false;}
-                if(registrationOwner!=null||target==IntPtr.Zero)return false;
-                uint sz=(uint)Marshal.SizeOf(typeof(Registration));
-                if(includeKeyboard&&RegisterRawInputDevices(RegistrationsFor(target,false),2,sz)){registeredKeyboard=true;registrationOwner=this;return true;}
-                var value=RegistrationFor(target,false);if(!RegisterRawInputDevices(new[]{value},1,sz))return false;
-                registeredKeyboard=false;registrationOwner=this;return true;
+                lock(headerGate){
+                    if(disposed||registrationOwner!=null||target==IntPtr.Zero)return false;
+                    uint sz=(uint)Marshal.SizeOf(typeof(Registration));
+                    if(includeKeyboard&&RegisterRawInputDevices(RegistrationsFor(target,false),2,sz)){registeredKeyboard=true;registrationOwner=this;return true;}
+                    var value=RegistrationFor(target,false);if(!RegisterRawInputDevices(new[]{value},1,sz))return false;
+                    registeredKeyboard=false;registrationOwner=this;return true;
+                }
             }
         }
         public void Unregister(){
             lock(registrationGate){
-                if(!Object.ReferenceEquals(registrationOwner,this))return;
-                uint sz=(uint)Marshal.SizeOf(typeof(Registration));
-                if(registeredKeyboard)RegisterRawInputDevices(RegistrationsFor(IntPtr.Zero,true),2,sz);
-                else{var value=RegistrationFor(IntPtr.Zero,true);RegisterRawInputDevices(new[]{value},1,sz);}
-                registeredKeyboard=false;registrationOwner=null;
+                UnregisterLocked();
             }
+        }
+        void UnregisterLocked(){
+            if(!Object.ReferenceEquals(registrationOwner,this))return;
+            uint sz=(uint)Marshal.SizeOf(typeof(Registration));
+            if(registeredKeyboard)RegisterRawInputDevices(RegistrationsFor(IntPtr.Zero,true),2,sz);
+            else{var value=RegistrationFor(IntPtr.Zero,true);RegisterRawInputDevices(new[]{value},1,sz);}
+            registeredKeyboard=false;registrationOwner=null;
         }
         public bool ReadHeader(IntPtr input,out uint type,out IntPtr device) {
             type=UInt32.MaxValue;device=IntPtr.Zero;if(input==IntPtr.Zero)return false;
@@ -264,11 +303,15 @@ namespace AtkBatteryTray {
             IntPtr set=SetupDiCreateDeviceInfoList(IntPtr.Zero,IntPtr.Zero);if(set==IntPtr.Zero||set==new IntPtr(-1))return null;
             try {
                 var data=new InterfaceData {Size=Marshal.SizeOf(typeof(InterfaceData))};if(!SetupDiOpenDeviceInterfaceW(set,path,0,ref data))return null;
-                uint required;SetupDiGetDeviceInterfaceDetailW(set,ref data,IntPtr.Zero,0,out required,IntPtr.Zero);if(required<8||required>65536)return null;
-                IntPtr detail=Marshal.AllocHGlobal((int)required);
+                uint required=0;
+                if(!SetupDiGetDeviceInterfaceDetailW(set,ref data,IntPtr.Zero,0,out required,IntPtr.Zero)&&Marshal.GetLastWin32Error()!=122)return null;
+                if(required<8||required>65536)return null;
+                uint allocSize=required;
+                IntPtr detail=Marshal.AllocHGlobal((int)allocSize);
                 try {
                     Marshal.WriteInt32(detail,IntPtr.Size==8?8:6);var info=new DeviceInfo {Size=Marshal.SizeOf(typeof(DeviceInfo))};
-                    if(!SetupDiGetDeviceInterfaceDetailW(set,ref data,detail,required,out required,ref info))return null;
+                    uint actual=0;
+                    if(!SetupDiGetDeviceInterfaceDetailW(set,ref data,detail,allocSize,out actual,ref info))return null;
                     uint node=info.Instance;
                     for(int i=0;i<12;i++) {
                         var text=new StringBuilder(4096);if(CM_Get_Device_IDW(node,text,(uint)text.Capacity,0)!=0)return null;
@@ -281,9 +324,15 @@ namespace AtkBatteryTray {
         }
         public void Dispose(){Dispose(true);GC.SuppressFinalize(this);}
         void Dispose(bool disposing){
-            IntPtr toFree;
-            lock(headerGate){disposed=true;toFree=header;header=IntPtr.Zero;}
-            if(disposing)Unregister();
+            IntPtr toFree=IntPtr.Zero;
+            if(disposing){
+                lock(registrationGate){
+                    lock(headerGate){disposed=true;toFree=header;header=IntPtr.Zero;}
+                    UnregisterLocked();
+                }
+            }else{
+                lock(headerGate){disposed=true;toFree=header;header=IntPtr.Zero;}
+            }
             if(toFree!=IntPtr.Zero)Marshal.FreeHGlobal(toFree);
         }
     }

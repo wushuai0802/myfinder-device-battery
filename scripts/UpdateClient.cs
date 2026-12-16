@@ -218,8 +218,8 @@ namespace AtkBattery {
             now=UpdateChecker.Utc(now);started=UpdateChecker.Utc(started);DateTime lastCheck=UpdateChecker.Utc(state.LastCheckUtc);
             if(now<UpdateChecker.EffectiveNotBefore(state,UpdateBackoffScope.Catalog))return false;if(!automatic)return true;
             var interval=state.CatalogRetryPending?RecoveryInterval:NormalInterval;
-            bool startupReady=now>=started.AddMinutes(2)||(started-now)>ClockRollbackTolerance;
-            return enabled&&startupReady&&(lastCheck==DateTime.MinValue||lastCheck>now||now-lastCheck>=interval);
+            bool startupReady=(now-started)>=TimeSpan.FromMinutes(2)||(started-now)>ClockRollbackTolerance;
+            return enabled&&startupReady&&(lastCheck==DateTime.MinValue||(lastCheck-now)>ClockRollbackTolerance||(now-lastCheck)>=interval);
         }
     }
     internal sealed class UpdateChecker {
@@ -244,7 +244,32 @@ namespace AtkBattery {
             }
             return UpdateCloudMirrors.All;
         }}}
-        internal string ActiveCloudNotice {get{lock(gate){return state.CloudNotice??"";}}}
+        static bool IsBidiControl(char c){
+            return c=='\u061C'||c=='\u200E'||c=='\u200F'||(c>='\u202A'&&c<='\u202E')||(c>='\u2066'&&c<='\u2069');
+        }
+        internal static string SanitizeCloudNotice(string value){
+            if(String.IsNullOrWhiteSpace(value))return "";
+            string notes=UpdateText.Notes(value);
+            if(String.IsNullOrWhiteSpace(notes))return "";
+            var sb=new StringBuilder(Math.Min(notes.Length,UpdateManifestV2Validator.MaxNoticeLength));
+            for(int i=0;i<notes.Length;i++){
+                char c=notes[i];
+                if(IsBidiControl(c))continue;
+                if(Char.IsControl(c)&&c!='\r'&&c!='\n'&&c!='\t')continue;
+                if(Char.IsHighSurrogate(c)){
+                    if(i+1<notes.Length&&Char.IsLowSurrogate(notes[i+1])){
+                        if(sb.Length+2>UpdateManifestV2Validator.MaxNoticeLength)break;
+                        sb.Append(c);sb.Append(notes[++i]);
+                    }
+                    continue;
+                }
+                if(Char.IsLowSurrogate(c))continue;
+                if(sb.Length+1>UpdateManifestV2Validator.MaxNoticeLength)break;
+                sb.Append(c);
+            }
+            return sb.ToString().Trim();
+        }
+        internal string ActiveCloudNotice {get{lock(gate){return SanitizeCloudNotice(state.CloudNotice);}}}
         internal UpdateChecker(IUpdateTransport http,string statePath,string version,DateTime startedAt){
             transport=http;path=statePath;current=version;started=Utc(startedAt);
             if(!String.IsNullOrWhiteSpace(path)&&File.Exists(path)){
@@ -260,7 +285,9 @@ namespace AtkBattery {
             DateTime catalog=ClampBackoff(started,Utc(state.CatalogNotBeforeUtc));
             DateTime asset=ClampBackoff(started,Utc(state.AssetNotBeforeUtc));
             DateTime api=Utc(state.ApiNotBeforeUtc);
-            if(api-started>TimeSpan.FromHours(2))api=started.AddHours(2);
+            if(api-started>TimeSpan.FromHours(2)){
+                try{api=started.AddHours(2);}catch(ArgumentOutOfRangeException){api=DateTime.MaxValue;}
+            }
             if(legacy==Utc(state.NotBeforeUtc)&&catalog==Utc(state.CatalogNotBeforeUtc)
                 &&asset==Utc(state.AssetNotBeforeUtc)&&api==Utc(state.ApiNotBeforeUtc))return;
             state.NotBeforeUtc=legacy;state.CatalogNotBeforeUtc=catalog;
@@ -319,9 +346,17 @@ namespace AtkBattery {
                 earlyRetry=automatic&&state.CatalogRetryPending&&now>=lastCheck&&now-lastCheck<UpdateSchedule.NormalInterval;
                 apiBackedOff=now<Utc(state.ApiNotBeforeUtc);
                 ErrorCode=null;
+                DateTime prevLastCheck=state.LastCheckUtc;
+                bool prevRetryPending=state.CatalogRetryPending;
                 state.LastCheckUtc=now;
                 state.CatalogRetryPending=false;
-                try{Save();}catch(Exception){ErrorCode="update_state_write_failed";return null;}
+                try{Save();}catch(Exception ex){
+                    state.LastCheckUtc=prevLastCheck;
+                    state.CatalogRetryPending=prevRetryPending;
+                    SafeDiagnostic.Transition("updates","check_state_save_failed:"+ex.GetType().Name);
+                    ErrorCode="update_state_write_failed";
+                    return null;
+                }
             }
             try {
                 bool? betas=Betas;
@@ -358,11 +393,23 @@ namespace AtkBattery {
                     candidate=new UpdateRelease {Tag=candidate.Tag,Prerelease=candidate.Prerelease,Body=UpdateText.Notes(candidate.Body),Assets=new List<UpdateAsset>(assets.Values).ToArray()};
                 }
                 lock(gate){
+                    if(candidate!=null&&String.Equals(candidate.Version,state.SkippedVersion,StringComparison.Ordinal)){
+                        candidate=UpdateCatalog.Select(releases,current,state.SkippedVersion,betas);
+                        if(candidate!=null){
+                            var assets=UpdateCatalog.ValidateAssets(candidate,candidate.Version);
+                            candidate=new UpdateRelease {Tag=candidate.Tag,Prerelease=candidate.Prerelease,Body=UpdateText.Notes(candidate.Body),Assets=new List<UpdateAsset>(assets.Values).ToArray()};
+                        }
+                    }
+                    var prevRelease=state.AvailableRelease;string prevEndpoint=state.CatalogEndpoint,prevETag=state.CatalogETag;DateTime prevApi=state.ApiNotBeforeUtc;
                     state.AvailableRelease=candidate;
                     state.CatalogEndpoint=endpoint;
                     state.CatalogETag=UpdateHttp.IsSafeETag(nextETag)?nextETag.Trim():null;
                     state.ApiNotBeforeUtc=DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);
-                    Clear(UpdateBackoffScope.Catalog);Save();
+                    Clear(UpdateBackoffScope.Catalog);
+                    try{Save();}catch{
+                        state.AvailableRelease=prevRelease;state.CatalogEndpoint=prevEndpoint;state.CatalogETag=prevETag;state.ApiNotBeforeUtc=prevApi;
+                        throw;
+                    }
                 }ErrorCode=null;return candidate;
             }catch(UpdateHttpFailure error){
                 if(!apiBackedOff&&(error.Status==403||error.Status==429)){
@@ -423,14 +470,24 @@ namespace AtkBattery {
                 if(globalMirrors.Length==0&&releases.Length>0){
                     globalMirrors=(candidate!=null&&candidate.CloudMirrors!=null&&candidate.CloudMirrors.Length>0)?candidate.CloudMirrors:releases[0].CloudMirrors;
                 }
+                string cleanNotice=SanitizeCloudNotice(manifest.Notice);
                 lock(gate){
+                    if(candidate!=null&&String.Equals(candidate.Version,state.SkippedVersion,StringComparison.Ordinal)){
+                        candidate=UpdateCatalog.Select(releases,current,state.SkippedVersion,betas);
+                    }
+                    var prevRelease=state.AvailableRelease;long prevSeq=state.ManifestSeq;string prevETag=state.ManifestETag;
+                    var prevMirrors=state.CloudMirrors;string prevNotice=state.CloudNotice;
                     state.AvailableRelease=candidate;
                     state.ManifestSeq=Math.Max(state.ManifestSeq,manifest.Seq);
                     state.ManifestETag=UpdateHttp.IsSafeETag(nextETag)?nextETag.Trim():null;
                     if(globalMirrors!=null&&globalMirrors.Length>0)state.CloudMirrors=globalMirrors;
-                    state.CloudNotice=manifest.Notice;
+                    state.CloudNotice=cleanNotice;
                     Clear(UpdateBackoffScope.Catalog);
-                    Save();
+                    try{Save();}catch{
+                        state.AvailableRelease=prevRelease;state.ManifestSeq=prevSeq;state.ManifestETag=prevETag;
+                        state.CloudMirrors=prevMirrors;state.CloudNotice=prevNotice;
+                        throw;
+                    }
                 }
                 ErrorCode=null;return candidate;
             }catch(UpdateHttpFailure error){
@@ -471,6 +528,7 @@ namespace AtkBattery {
                     candidate=new UpdateRelease {Tag=candidate.Tag,Prerelease=candidate.Prerelease,Body=UpdateText.Notes(candidate.Body),Assets=new List<UpdateAsset>(assets.Values).ToArray()};
                 }
                 lock(gate){
+                    if(candidate!=null&&String.Equals(candidate.Version,state.SkippedVersion,StringComparison.Ordinal))candidate=null;
                     state.AvailableRelease=candidate;
                     state.WebCatalogEndpoint=UpdateTrust.Repository+"/releases/latest";
                     state.WebCatalogETag=null;
@@ -502,6 +560,13 @@ namespace AtkBattery {
                 betaCandidate=new UpdateRelease {Tag=betaCandidate.Tag,Prerelease=betaCandidate.Prerelease,Body=UpdateText.Notes(betaCandidate.Body),Assets=new List<UpdateAsset>(assets.Values).ToArray()};
             }
             lock(gate){
+                if(betaCandidate!=null&&String.Equals(betaCandidate.Version,state.SkippedVersion,StringComparison.Ordinal)){
+                    betaCandidate=UpdateCatalog.Select(atomReleases,current,state.SkippedVersion,betas);
+                    if(betaCandidate!=null){
+                        var assets=UpdateCatalog.ValidateAssets(betaCandidate,betaCandidate.Version);
+                        betaCandidate=new UpdateRelease {Tag=betaCandidate.Tag,Prerelease=betaCandidate.Prerelease,Body=UpdateText.Notes(betaCandidate.Body),Assets=new List<UpdateAsset>(assets.Values).ToArray()};
+                    }
+                }
                 state.AvailableRelease=betaCandidate;
                 state.WebCatalogEndpoint=webEndpoint;
                 state.WebCatalogETag=UpdateHttp.IsSafeETag(nextETag)?nextETag.Trim():null;
@@ -616,7 +681,8 @@ namespace AtkBattery {
             if(!TryServerDeadline(now,error.RetryAfter,error.RateLimitRemaining,error.RateLimitReset,out deadline)){
                 deadline=FallbackDeadline(now,Math.Max(1,state.CatalogFailureCount+1));
             }
-            DateTime maxApiWait=now.AddHours(2);
+            DateTime maxApiWait;
+            try{maxApiWait=now.AddHours(2);}catch(ArgumentOutOfRangeException){maxApiWait=DateTime.MaxValue;}
             if(deadline>maxApiWait)deadline=maxApiWait;
             DateTime old=Utc(state.ApiNotBeforeUtc);
             if(old>maxApiWait)old=maxApiWait;
@@ -731,6 +797,7 @@ namespace AtkBattery {
         internal UpdateDownload(IUpdateTransport http,IUpdateInstaller runner,string version,string target,string updatesDirectory){
             if(http==null)throw new ArgumentNullException("http");
             if(runner==null)throw new ArgumentNullException("runner");
+            if(String.IsNullOrWhiteSpace(target))throw new ArgumentNullException("target");
             if(String.IsNullOrWhiteSpace(updatesDirectory))throw new ArgumentNullException("updatesDirectory");
             transport=http;installer=runner;current=version;installDirectory=target;UpdatesDirectory=Path.GetFullPath(updatesDirectory);
         }
@@ -802,16 +869,25 @@ namespace AtkBattery {
         internal static void CleanStale(string updatesDirectory,DateTime now){
             if(String.IsNullOrWhiteSpace(updatesDirectory))return;
             now=UpdateChecker.Utc(now);
+            DateTime cutoff=now>DateTime.MinValue.AddDays(1)?now.AddDays(-1):DateTime.MinValue;
             UpdatePaths.NoLinks(updatesDirectory);if(!Directory.Exists(updatesDirectory))return;
             foreach(string version in Directory.GetDirectories(updatesDirectory)){
-                UpdateVersion parsed;if(!UpdateVersion.TryParse(Path.GetFileName(version),out parsed))continue;UpdatePaths.NoLinks(version);
-                foreach(string run in Directory.GetDirectories(version)){
-                    if(System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(run),@"\Arun-[0-9a-f]{32}\z",RegexOptions.None,TimeSpan.FromSeconds(1))){
-                        UpdatePaths.NoLinks(run);
-                        if(Directory.GetLastWriteTimeUtc(run)<now.AddDays(-1))UpdatePaths.DeleteTree(run);
+                try{
+                    UpdateVersion parsed;if(!UpdateVersion.TryParse(Path.GetFileName(version),out parsed))continue;UpdatePaths.NoLinks(version);
+                    foreach(string run in Directory.GetDirectories(version)){
+                        try{
+                            if(System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(run),@"\Arun-[0-9a-f]{32}\z",RegexOptions.None,TimeSpan.FromSeconds(1))){
+                                UpdatePaths.NoLinks(run);
+                                if(Directory.GetLastWriteTimeUtc(run)<cutoff)UpdatePaths.DeleteTree(run);
+                            }
+                        }catch(Exception ex){
+                            SafeDiagnostic.Transition("updates","clean_stale_run:"+ex.GetType().Name);
+                        }
                     }
+                    if(Directory.GetFileSystemEntries(version).Length==0)Directory.Delete(version);
+                }catch(Exception ex){
+                    SafeDiagnostic.Transition("updates","clean_stale_ver:"+ex.GetType().Name);
                 }
-                if(Directory.GetFileSystemEntries(version).Length==0)Directory.Delete(version);
             }
         }
     }

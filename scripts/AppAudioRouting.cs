@@ -21,15 +21,19 @@ namespace AtkBattery {
         const int RoleMultimedia = 1;
 
         [DllImport("combase.dll", PreserveSig = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern int RoGetActivationFactory(IntPtr activatableClassId, ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object factory);
 
         [DllImport("combase.dll", PreserveSig = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern int WindowsCreateString([MarshalAs(UnmanagedType.LPWStr)] string sourceString, uint length, out IntPtr hstring);
 
         [DllImport("combase.dll", PreserveSig = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern int WindowsDeleteString(IntPtr hstring);
 
         [DllImport("combase.dll", PreserveSig = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern IntPtr WindowsGetStringRawBuffer(IntPtr hstring, out uint length);
 
         [ComImport, Guid("ab3d4648-e242-459f-b02f-541c70306324"), InterfaceType(ComInterfaceType.InterfaceIsIInspectable)]
@@ -54,13 +58,18 @@ namespace AtkBattery {
             [PreserveSig] int ClearAllPersistedApplicationDefaultEndpoints();
         }
 
+        readonly object gate = new object();
         object comFactory;
         IAudioPolicyConfig21H2 factory21H2;
         IAudioPolicyConfigDownlevel factoryDownlevel;
-        bool disposed;
+        volatile bool disposed;
 
         internal bool Available {
-            get { return !disposed && (factory21H2 != null || factoryDownlevel != null); }
+            get {
+                lock (gate) {
+                    return !disposed && (factory21H2 != null || factoryDownlevel != null);
+                }
+            }
         }
 
         internal static AppAudioPolicy TryCreate() {
@@ -85,16 +94,25 @@ namespace AtkBattery {
             IntPtr hClass = IntPtr.Zero;
             try {
                 int hrStr = WindowsCreateString(ActivatableClassId, (uint)ActivatableClassId.Length, out hClass);
-                if (hrStr < 0 || hClass == IntPtr.Zero) return false;
+                if (hrStr < 0 || hClass == IntPtr.Zero) {
+                    hClass = IntPtr.Zero;
+                    return false;
+                }
 
                 Guid iid21 = typeof(IAudioPolicyConfig21H2).GUID;
                 object obj;
                 if (RoGetActivationFactory(hClass, ref iid21, out obj) >= 0 && obj != null) {
                     var typed = obj as IAudioPolicyConfig21H2;
                     if (typed != null) {
-                        comFactory = obj;
-                        factory21H2 = typed;
-                        return true;
+                        bool stored = false;
+                        lock (gate) {
+                            if (!disposed) {
+                                comFactory = obj;
+                                factory21H2 = typed;
+                                stored = true;
+                            }
+                        }
+                        if (stored) return true;
                     }
                     ReleaseComObjectSafe(obj);
                 }
@@ -103,9 +121,15 @@ namespace AtkBattery {
                 if (RoGetActivationFactory(hClass, ref iidDown, out obj) >= 0 && obj != null) {
                     var typed = obj as IAudioPolicyConfigDownlevel;
                     if (typed != null) {
-                        comFactory = obj;
-                        factoryDownlevel = typed;
-                        return true;
+                        bool stored = false;
+                        lock (gate) {
+                            if (!disposed) {
+                                comFactory = obj;
+                                factoryDownlevel = typed;
+                                stored = true;
+                            }
+                        }
+                        if (stored) return true;
                     }
                     ReleaseComObjectSafe(obj);
                 }
@@ -133,7 +157,10 @@ namespace AtkBattery {
             IntPtr hResult = IntPtr.Zero;
             try {
                 int hr = CallGet(processId, DataFlowRender, role, out hResult);
-                if (hr < 0 || hResult == IntPtr.Zero) return false;
+                if (hr < 0 || hResult == IntPtr.Zero) {
+                    hResult = IntPtr.Zero;
+                    return false;
+                }
                 uint length;
                 IntPtr buffer = WindowsGetStringRawBuffer(hResult, out length);
                 if (buffer == IntPtr.Zero || length == 0 || length > 4096) return false;
@@ -194,6 +221,7 @@ namespace AtkBattery {
             try {
                 int hrStr = WindowsCreateString(token, (uint)token.Length, out hToken);
                 if (hrStr < 0 || hToken == IntPtr.Zero) {
+                    hToken = IntPtr.Zero;
                     lastHr = hrStr != 0 ? hrStr : HrProcessNoAudio;
                     return false;
                 }
@@ -223,26 +251,37 @@ namespace AtkBattery {
         }
 
         int CallGet(uint processId, int flow, int role, out IntPtr hstring) {
-            if (factory21H2 != null) return factory21H2.GetPersistedDefaultAudioEndpoint(processId, flow, role, out hstring);
-            if (factoryDownlevel != null) return factoryDownlevel.GetPersistedDefaultAudioEndpoint(processId, flow, role, out hstring);
             hstring = IntPtr.Zero;
-            return unchecked((int)0x80004001);
+            lock (gate) {
+                if (disposed) return unchecked((int)0x80004001);
+                int hr;
+                if (factory21H2 != null) hr = factory21H2.GetPersistedDefaultAudioEndpoint(processId, flow, role, out hstring);
+                else if (factoryDownlevel != null) hr = factoryDownlevel.GetPersistedDefaultAudioEndpoint(processId, flow, role, out hstring);
+                else return unchecked((int)0x80004001);
+                if (hr < 0) hstring = IntPtr.Zero;
+                return hr;
+            }
         }
 
         int CallSet(uint processId, int flow, int role, IntPtr hstring) {
-            if (factory21H2 != null) return factory21H2.SetPersistedDefaultAudioEndpoint(processId, flow, role, hstring);
-            if (factoryDownlevel != null) return factoryDownlevel.SetPersistedDefaultAudioEndpoint(processId, flow, role, hstring);
-            return unchecked((int)0x80004001);
+            lock (gate) {
+                if (disposed) return unchecked((int)0x80004001);
+                if (factory21H2 != null) return factory21H2.SetPersistedDefaultAudioEndpoint(processId, flow, role, hstring);
+                if (factoryDownlevel != null) return factoryDownlevel.SetPersistedDefaultAudioEndpoint(processId, flow, role, hstring);
+                return unchecked((int)0x80004001);
+            }
         }
 
         public void Dispose() {
-            if (disposed) return;
-            disposed = true;
-            factory21H2 = null;
-            factoryDownlevel = null;
-            if (comFactory != null) {
-                ReleaseComObjectSafe(comFactory);
-                comFactory = null;
+            lock (gate) {
+                if (disposed) return;
+                disposed = true;
+                factory21H2 = null;
+                factoryDownlevel = null;
+                if (comFactory != null) {
+                    ReleaseComObjectSafe(comFactory);
+                    comFactory = null;
+                }
             }
         }
 
@@ -253,11 +292,15 @@ namespace AtkBattery {
                 if (Char.IsControl(endpointId[i])) return "";
             }
             string clean = endpointId.Trim();
-            if (clean.Length > 512) return "";
-            if (clean.StartsWith(MmDevApiPrefix, StringComparison.OrdinalIgnoreCase)) {
-                return clean;
+            if (clean.Length > 1024) return "";
+            if (clean.EndsWith(CaptureInterfaceSuffix, StringComparison.OrdinalIgnoreCase)) return "";
+            string core = clean;
+            if (clean.StartsWith(MmDevApiPrefix, StringComparison.OrdinalIgnoreCase) ||
+                clean.EndsWith(RenderInterfaceSuffix, StringComparison.OrdinalIgnoreCase)) {
+                core = UnpackRenderEndpointToken(clean);
             }
-            return MmDevApiPrefix + clean + RenderInterfaceSuffix;
+            if (!IsValidEndpointId(core)) return "";
+            return MmDevApiPrefix + core + RenderInterfaceSuffix;
         }
 
         internal static string UnpackRenderEndpointToken(string rawToken) {
@@ -305,8 +348,8 @@ namespace AtkBattery {
                 if (!String.IsNullOrEmpty(reading.HeadsetId) && AudioControl.SameId(reading.HeadsetId, endpointId)) return "耳机";
                 if (!String.IsNullOrEmpty(reading.SpeakerId) && AudioControl.SameId(reading.SpeakerId, endpointId)) return "扬声器";
             }
-            string name = (endpointName ?? "").Trim();
-            if (name.Length == 0 && reading != null && reading.Devices != null) {
+            string name = "";
+            if (reading != null && reading.Devices != null) {
                 for (int i = 0; i < reading.Devices.Length; i++) {
                     var d = reading.Devices[i];
                     if (d != null && d.Flow == 0 && AudioControl.SameId(d.Id, endpointId)) {
@@ -315,6 +358,7 @@ namespace AtkBattery {
                     }
                 }
             }
+            if (name.Length == 0) name = (endpointName ?? "").Trim();
             if (name.Length == 0) return "指定设备";
             int paren = name.IndexOf('(');
             if (paren > 1) {

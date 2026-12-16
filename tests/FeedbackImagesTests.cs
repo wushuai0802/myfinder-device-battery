@@ -226,6 +226,44 @@ static class FeedbackImagesTests {
                 for(int i=0;i<60;i++)strip.DrawToBitmap(target,new Rectangle(0,0,420,56));
             }
             Check(strip.ImageCount==3,"60 consecutive strip repaints with clipped thumbnails succeed cleanly");
+            // Zero-size paint does not throw
+            strip.Size=new Size(0,0);
+            using(var tiny=new Bitmap(2,2))
+            using(var g=Graphics.FromImage(tiny)){
+                typeof(FeedbackImageStrip).GetMethod("OnPaint",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic).Invoke(strip,new object[]{new PaintEventArgs(g,Rectangle.Empty)});
+            }
+            Check(true,"FeedbackImageStrip.OnPaint guards zero ClientSize cleanly");
+        }
+
+        // 4. EncodeImage catches disposed source Image safely instead of throwing ArgumentException
+        var disposedImg=new Bitmap(16,16);
+        disposedImg.Dispose();
+        var disposedRes=FeedbackImageEncoder.EncodeImage(disposedImg,"disposed.png");
+        Check(disposedRes.Attachment==null&&disposedRes.Error!=null,"EncodeImage handles disposed Image gracefully");
+
+        // 5. EncodeFile allows regular image behind an NTFS junction ancestor and tolerates concurrent FileShare.ReadWrite|Delete holders
+        string jRoot=Path.Combine(output,"img-junction-"+Guid.NewGuid().ToString("N"));
+        string jReal=Path.Combine(jRoot,"real");
+        string jLink=Path.Combine(jRoot,"link");
+        try{
+            Directory.CreateDirectory(jReal);
+            string realImg=Path.Combine(jReal,"pic.png");
+            using(var b=new Bitmap(16,16))b.Save(realImg,ImageFormat.Png);
+            using(var holder=new FileStream(realImg,FileMode.Open,FileAccess.ReadWrite,FileShare.ReadWrite|FileShare.Delete)){
+                var sharedRes=FeedbackImageEncoder.EncodeFile(realImg);
+                Check(sharedRes.Attachment!=null&&sharedRes.Error==null,"EncodeFile reads cleanly while another process holds the image with ReadWrite|Delete sharing");
+                if(sharedRes.Attachment!=null)sharedRes.Attachment.Dispose();
+            }
+            var mk=new System.Diagnostics.ProcessStartInfo {FileName="cmd.exe",Arguments="/c mklink /J \""+jLink+"\" \""+jReal+"\"",UseShellExecute=false,CreateNoWindow=true};
+            using(var p=System.Diagnostics.Process.Start(mk))p.WaitForExit(5000);
+            if(Directory.Exists(jLink)){
+                var jRes=FeedbackImageEncoder.EncodeFile(Path.Combine(jLink,"pic.png"));
+                Check(jRes.Attachment!=null&&jRes.Error==null,"EncodeFile allows regular image located behind NTFS junction ancestor");
+                if(jRes.Attachment!=null)jRes.Attachment.Dispose();
+            }
+        }finally{
+            try{if(Directory.Exists(jLink))Directory.Delete(jLink,false);}catch(IOException ex){SafeDiagnostic.Transition("feedback_images_test","cleanup_link:"+ex.GetType().Name);}
+            try{if(Directory.Exists(jRoot))Directory.Delete(jRoot,true);}catch(IOException ex){SafeDiagnostic.Transition("feedback_images_test","cleanup_root:"+ex.GetType().Name);}
         }
     }
 

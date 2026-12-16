@@ -16,8 +16,10 @@ namespace AtkBattery {
         internal static bool ValidRequestId(string id){return id!=null&&Regex.IsMatch(id,@"\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z");}
         internal static bool ValidId(string id){return id!=null&&Regex.IsMatch(id,@"\A[1-9][0-9]{0,19}\z");}
         internal static byte[] Json<T>(T value){return Encoding.UTF8.GetBytes(UpdateJson.Text(value));}
+        internal static readonly TimeSpan MaxRetryHorizon=TimeSpan.FromDays(7);
+        internal static readonly TimeSpan ClockRollbackTolerance=TimeSpan.FromSeconds(5);
         internal static byte[] Read(UpdateResponse response,int limit,CancellationToken token){
-            if(response.Body==null||response.Length>limit)throw new InvalidDataException("Invalid feedback response.");
+            if(response==null||response.Body==null||limit<0||response.Length>limit)throw new InvalidDataException("Invalid feedback response.");
             using(var output=new MemoryStream()){
                 var buffer=new byte[4096];int total=0;
                 while(true){
@@ -28,10 +30,22 @@ namespace AtkBattery {
                 if(response.Length>=0&&response.Length!=total)throw new InvalidDataException("Truncated feedback response.");return output.ToArray();
             }
         }
+        static DateTime ClampRetry(DateTime now,DateTime candidate){
+            DateTime maxRetry;
+            try{maxRetry=now.Add(MaxRetryHorizon);}catch(ArgumentOutOfRangeException){maxRetry=DateTime.MaxValue;}
+            return candidate>maxRetry?maxRetry:candidate;
+        }
         internal static DateTime? RetryAt(string value,DateTime now){
+            if(String.IsNullOrWhiteSpace(value))return null;
+            string trimmed=value.Trim();
             long seconds;DateTimeOffset date;
-            if(Int64.TryParse(value,NumberStyles.None,CultureInfo.InvariantCulture,out seconds)&&seconds>=0)return now.AddSeconds(Math.Min(seconds,(long)(DateTime.MaxValue-now).TotalSeconds-1));
-            if(DateTimeOffset.TryParse(value,CultureInfo.InvariantCulture,DateTimeStyles.AssumeUniversal,out date)&&date.UtcDateTime>now)return date.UtcDateTime;
+            if(Int64.TryParse(trimmed,NumberStyles.None,CultureInfo.InvariantCulture,out seconds)&&seconds>=0){
+                double maxSeconds=(DateTime.MaxValue-now).TotalSeconds;
+                if(maxSeconds<=1)return DateTime.MaxValue;
+                long capped=Math.Min(seconds,Math.Min((long)MaxRetryHorizon.TotalSeconds,(long)maxSeconds-1));
+                return ClampRetry(now,now.AddSeconds(capped));
+            }
+            if(DateTimeOffset.TryParse(trimmed,CultureInfo.InvariantCulture,DateTimeStyles.AssumeUniversal,out date)&&date.UtcDateTime>now)return ClampRetry(now,date.UtcDateTime);
             return null;
         }
         internal static void ValidateComment(FeedbackComment comment){
@@ -100,12 +114,13 @@ namespace AtkBattery {
         }}
     }
     internal static class FeedbackSchedule {
-        internal static DateTime First(DateTime now,double random){return now.AddMinutes(1+9*Math.Max(0,Math.Min(1,random)));}
+        static double SafeUnit(double random){return (Double.IsNaN(random)||Double.IsInfinity(random))?0.5:Math.Max(0,Math.Min(1,random));}
+        internal static DateTime First(DateTime now,double random){return now.AddMinutes(1+9*SafeUnit(random));}
         internal static DateTime? Next(FeedbackRecord record,DateTime now,double random){
             double idle=(now-record.LastActivityAt).TotalDays;
             if(idle>=90)return null;
             if(record.State=="closed")return record.ClosedFollowupDone?(DateTime?)null:(record.ClosedAt??now).AddHours(24);
-            return now.AddHours(idle>=30?168:6*(0.8+0.4*Math.Max(0,Math.Min(1,random))));
+            return now.AddHours(idle>=30?168:6*(0.8+0.4*SafeUnit(random)));
         }
         internal static void Failed(FeedbackRecord record,DateTime now,DateTime? retry){
             record.Failures=Math.Min(3,record.Failures+1);record.LastCheckedAt=now;
@@ -116,7 +131,9 @@ namespace AtkBattery {
             record.NextCheckAt=retry.HasValue&&retry.Value>next?retry:next;
         }
         internal static bool Due(FeedbackRecord record,DateTime now){
-            if(record.Number<=0||!record.NextCheckAt.HasValue||record.NextCheckAt.Value>now||(now-record.LastActivityAt).TotalDays>=90)return false;
+            if(record==null||record.Number<=0||!record.NextCheckAt.HasValue||(now-record.LastActivityAt).TotalDays>=90)return false;
+            bool rolledBack=(record.NextCheckAt.Value-now)>TimeSpan.FromDays(8);
+            if(record.NextCheckAt.Value>now&&!rolledBack)return false;
             return record.State!="closed"||!record.ClosedFollowupDone;
         }
     }
@@ -133,12 +150,12 @@ namespace AtkBattery {
         internal readonly FeedbackStore Store;
         internal event Action<FeedbackBalloon> BalloonReady;
         readonly IFeedbackTransport http;readonly string relay;readonly Func<DateTime> clock;readonly Func<double> random;readonly Func<bool> enabled;
-        readonly DateTime firstCheck;readonly int timeoutMilliseconds;
+        readonly DateTime startedAt,firstCheck;readonly int timeoutMilliseconds;
         int polling,supplementing;
         internal FeedbackReplies(FeedbackStore store,IFeedbackTransport transport,string address=null,Func<DateTime> now=null,Func<double> jitter=null,Func<bool> checkEnabled=null,int timeout=20000){
             Store=store;http=transport;relay=address??FeedbackRelay.Url;clock=now??delegate{return DateTime.UtcNow;};
             if(jitter!=null){random=jitter;}else{var rng=new Random();var rngGate=new object();random=delegate{lock(rngGate)return rng.NextDouble();};}
-            enabled=checkEnabled??delegate{return DeviceSettings.Current.CheckFeedbackReplies&&!DeviceSettings.UsingDefaults;};firstCheck=FeedbackSchedule.First(clock(),random());timeoutMilliseconds=timeout;
+            enabled=checkEnabled??delegate{var current=DeviceSettings.Current;return current!=null&&current.CheckFeedbackReplies&&!DeviceSettings.UsingDefaults;};startedAt=clock();firstCheck=FeedbackSchedule.First(startedAt,random());timeoutMilliseconds=timeout;
         }
         internal static void Merge(FeedbackRecord record,FeedbackReplyItem item,DateTime now,double jitter){
             bool activity=false;var comments=new List<FeedbackComment>();
@@ -152,7 +169,10 @@ namespace AtkBattery {
             record.Failures=0;record.LastCheckedAt=now;record.NextCheckAt=FeedbackSchedule.Next(record,now,jitter);
         }
         internal static FeedbackBalloon MarkNotifications(FeedbackData data,DateTime now){
-            if(data.LastBalloonAt.HasValue&&now<data.LastBalloonAt.Value.AddHours(6))return null;
+            if(data.LastBalloonAt.HasValue){
+                TimeSpan since=now-data.LastBalloonAt.Value;
+                if(since>=-FeedbackProtocol.ClockRollbackTolerance&&since<TimeSpan.FromHours(6))return null;
+            }
             int count=0;long number=0;
             foreach(var record in data.Records){
                 bool changed=false;
@@ -163,10 +183,12 @@ namespace AtkBattery {
         }
         internal FeedbackPollResult Poll(bool automatic,long? number,CancellationToken token){
             var result=new FeedbackPollResult();var now=clock();
-            if(automatic&&(!enabled()||now<firstCheck))return result;
+            bool startupReady=now>=firstCheck||(startedAt-now)>FeedbackProtocol.ClockRollbackTolerance;
+            if(automatic&&(!enabled()||!startupReady))return result;
             if(Interlocked.CompareExchange(ref polling,1,0)!=0){result.Message="正在刷新，请稍候。";return result;}
             try{
-                var data=Store.Snapshot();if(data.PollNotBefore.HasValue&&now<data.PollNotBefore.Value){result.Message="检查暂缓，请稍后刷新。";return result;}
+                var data=Store.Snapshot();
+                if(data.PollNotBefore.HasValue&&now<data.PollNotBefore.Value&&(data.PollNotBefore.Value-now)<=FeedbackProtocol.MaxRetryHorizon){result.Message="检查暂缓，请稍后刷新。";return result;}
                 var due=data.Records.FindAll(delegate(FeedbackRecord r){return r.Number>0&&(!number.HasValue||r.Number==number.Value)&&(!automatic||FeedbackSchedule.Due(r,now));});
                 bool checkedAny=false,failedBatch=false;
                 // Each due record occurs once. Dates are advanced from completion, never replayed from an old deadline.
@@ -181,6 +203,7 @@ namespace AtkBattery {
                             timeout.CancelAfter(timeoutMilliseconds);
                             using(var response=FeedbackRelay.PostWithFailover(relay,"/replies",false,body,http,timeout.Token)){
                                 token.ThrowIfCancellationRequested();
+                                if(response==null)throw new InvalidDataException("Empty feedback replies response.");
                                 retry=FeedbackProtocol.RetryAt(response.RetryAfter,clock());
                                 pause=response.Status==429||response.Status==503;
                                 if(pause&&!retry.HasValue)retry=clock().AddMinutes(15);
@@ -192,7 +215,8 @@ namespace AtkBattery {
                                 }
                             }
                         }
-                    }catch(Exception){
+                    }catch(Exception ex){
+                        SafeDiagnostic.Transition("feedback_replies","poll_batch:"+ex.GetType().Name);
                         token.ThrowIfCancellationRequested();reply=null;
                     }
                     now=clock();checkedAny=true;
@@ -215,7 +239,7 @@ namespace AtkBattery {
                     var notify=BalloonReady;if(result.Balloon!=null&&notify!=null)notify(result.Balloon);
                 }
             }catch(OperationCanceledException){throw;}
-            catch(Exception){result.Message="无法读取或保存反馈记录，请稍后重试。";result.Balloon=null;}
+            catch(Exception ex){SafeDiagnostic.Transition("feedback_replies","poll_store:"+ex.GetType().Name);result.Message="无法读取或保存反馈记录，请稍后重试。";result.Balloon=null;}
             finally{Interlocked.Exchange(ref polling,0);}
             return result;
         }
@@ -226,17 +250,21 @@ namespace AtkBattery {
             if(Interlocked.CompareExchange(ref supplementing,1,0)!=0)return new SupplementResult(SupplementKind.Busy);
             try{
                 bool hasImages=images!=null&&images.Count>0;
+                FeedbackImageDto[] imageDtos;
+                try{imageDtos=FeedbackPayload.ToDtos(images);}
+                catch(ArgumentException ex){SafeDiagnostic.Transition("feedback_replies","supplement_images:"+ex.GetType().Name);return new SupplementResult(SupplementKind.Invalid);}
                 var record=Store.Find(number);if(record==null||!record.MaySupplement)return new SupplementResult(SupplementKind.Denied);
                 if(record.Pending==null){
                     if(!FeedbackInput.Valid(record.Category,description))return new SupplementResult(SupplementKind.Invalid);
                     var pending=new FeedbackSupplement {RequestId=Guid.NewGuid().ToString("D"),Description=description.Trim(),Diagnostics=FeedbackPayload.LimitDiagnostics(diagnostics),AppVersion=AppRuntime.Version};
                     try{Store.Change(delegate(FeedbackData data){var target=data.Records.Find(delegate(FeedbackRecord r){return r.Number==number;});if(target==null||!target.MaySupplement)throw new InvalidDataException("Feedback unavailable.");if(target.Pending==null)target.Pending=pending;});}
-                    catch(Exception){return new SupplementResult(SupplementKind.LocalFailure);}
+                    catch(Exception ex){SafeDiagnostic.Transition("feedback_replies","supplement_stage:"+ex.GetType().Name);return new SupplementResult(SupplementKind.LocalFailure);}
                     record=Store.Find(number);
                 }
                 if(record==null||record.Pending==null)return new SupplementResult(SupplementKind.LocalFailure);
-                var saved=record.Pending;var now=clock();if(saved.RetryAt.HasValue&&now<saved.RetryAt.Value)return new SupplementResult(SupplementKind.RateLimited,saved.RetryAt);
-                var request=new FeedbackSupplementRequest {Number=number,ReplyKey=record.ReplyKey,RequestId=saved.RequestId,Description=saved.Description,Diagnostics=saved.Diagnostics,AppVersion=saved.AppVersion,Images=FeedbackPayload.ToDtos(images)};
+                var saved=record.Pending;var now=clock();
+                if(saved.RetryAt.HasValue&&now<saved.RetryAt.Value&&(saved.RetryAt.Value-now)<=FeedbackProtocol.MaxRetryHorizon)return new SupplementResult(SupplementKind.RateLimited,saved.RetryAt);
+                var request=new FeedbackSupplementRequest {Number=number,ReplyKey=record.ReplyKey,RequestId=saved.RequestId,Description=saved.Description,Diagnostics=saved.Diagnostics,AppVersion=saved.AppVersion,Images=imageDtos};
                 var result=new SupplementResult(SupplementKind.Unknown);
                 byte[] body=FeedbackProtocol.Json(request);
                 int effectiveTimeout=hasImages&&timeoutMilliseconds==20000?45000:timeoutMilliseconds;
@@ -246,6 +274,7 @@ namespace AtkBattery {
                         timeout.CancelAfter(effectiveTimeout);
                         string subPath=hasImages?"/supplement/with-images":"/supplement";
                         using(var response=FeedbackRelay.PostWithFailover(relay,subPath,hasImages,body,http,timeout.Token)){
+                            if(response==null)throw new InvalidDataException("Empty supplement response.");
                             var retry=FeedbackProtocol.RetryAt(response.RetryAfter,clock());
                             if((response.Status==429||response.Status==503)&&!retry.HasValue)retry=clock().AddMinutes(15);
                             result=new SupplementResult(SupplementKind.Unknown,retry);
@@ -265,13 +294,13 @@ namespace AtkBattery {
                             }
                         }
                     }
-                }catch(Exception){token.ThrowIfCancellationRequested();}
+                }catch(Exception ex){SafeDiagnostic.Transition("feedback_replies","supplement_http:"+ex.GetType().Name);token.ThrowIfCancellationRequested();}
                 try{Store.Change(delegate(FeedbackData data){
                     var target=data.Records.Find(delegate(FeedbackRecord r){return r.Number==number;});if(target==null||target.Pending==null||target.Pending.RequestId!=saved.RequestId)return;
                     if(result.Kind==SupplementKind.Success){target.Pending=null;target.LastActivityAt=clock();target.NextCheckAt=FeedbackSchedule.Next(target,clock(),random());}
                     else if(result.Kind==SupplementKind.Invalid||result.Kind==SupplementKind.TooLarge||result.Kind==SupplementKind.Denied||result.Kind==SupplementKind.Closed||result.Kind==SupplementKind.ImagesUnavailable){target.Pending=null;if(result.Kind==SupplementKind.Denied||result.Kind==SupplementKind.Closed)target.CanSupplement=false;}
                     else target.Pending.RetryAt=result.RetryAt;
-                });}catch(Exception){return new SupplementResult(result.Kind==SupplementKind.Success?SupplementKind.Unknown:SupplementKind.LocalFailure);}
+                });}catch(Exception ex){SafeDiagnostic.Transition("feedback_replies","supplement_commit:"+ex.GetType().Name);return new SupplementResult(result.Kind==SupplementKind.Success?SupplementKind.Unknown:SupplementKind.LocalFailure);}
                 return result;
             }finally{Interlocked.Exchange(ref supplementing,0);}
         }
