@@ -65,10 +65,19 @@ class Match:
     usage: int | None = None
 
     def matches(self, info):
-        return all(value is None or info.get(field) == value for field, value in (
+        if not isinstance(info, dict):
+            return False
+        for field, value in (
             ("vendor_id", self.vendor_id), ("product_id", self.product_id),
             ("interface_number", self.interface_number), ("usage_page", self.usage_page),
-            ("usage", self.usage)))
+            ("usage", self.usage),
+        ):
+            if value is None:
+                continue
+            actual = info.get(field)
+            if type(actual) is not int or actual != value:
+                return False
+        return True
 
 
 @dataclass(frozen=True)
@@ -126,7 +135,13 @@ class DevicePack:
                    if d.provider == provider}
         selected = []
         for info in inventory:
-            pair = (info.get("vendor_id"), info.get("product_id"))
+            if not isinstance(info, dict):
+                continue
+            vid, pid = info.get("vendor_id"), info.get("product_id")
+            if type(vid) is not int or type(pid) is not int:
+                selected.append(info)
+                continue
+            pair = (vid, pid)
             if self.is_disabled(provider, *pair):
                 continue
             entry = entries.get(pair)

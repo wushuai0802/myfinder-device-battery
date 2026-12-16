@@ -49,6 +49,13 @@ class _GateSlot:
     shown: Optional[DeviceStatus] = None
 
 
+def _finite_nonneg(value: object, default: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    num = float(value)
+    return num if math.isfinite(num) and num >= 0.0 else default
+
+
 class ReceiverRateGate:
     """Thread-safe per-receiver query rate limiter and failure backoff gate."""
 
@@ -64,18 +71,21 @@ class ReceiverRateGate:
         gone_reset: float = GONE_RESET_SECONDS,
     ) -> None:
         self._clock = clock
-        self._min_interval = float(min_interval)
-        self._settle_seconds = float(settle_seconds)
-        self._startup_window = float(startup_window)
-        self._backoff_base = float(backoff_base)
-        self._backoff_max = float(backoff_max)
-        self._gone_reset = float(gone_reset)
+        self._min_interval = _finite_nonneg(min_interval, MIN_INTERVAL_SECONDS)
+        self._settle_seconds = _finite_nonneg(settle_seconds, HOTPLUG_SETTLE_SECONDS)
+        self._startup_window = _finite_nonneg(startup_window, STARTUP_WINDOW_SECONDS)
+        self._backoff_base = _finite_nonneg(backoff_base, BACKOFF_BASE_SECONDS)
+        self._backoff_max = max(self._backoff_base, _finite_nonneg(backoff_max, BACKOFF_MAX_SECONDS))
+        self._gone_reset = _finite_nonneg(gone_reset, GONE_RESET_SECONDS)
         self._lock = threading.Lock()
         self._started: Optional[float] = None
         self._slots: Dict[str, _GateSlot] = {}
 
     def _now(self, now: Optional[float]) -> float:
-        value = float(self._clock()) if now is None else float(now)
+        raw = self._clock() if now is None else now
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            return float(time.monotonic())
+        value = float(raw)
         return value if math.isfinite(value) else float(time.monotonic())
 
     def _prune_stale_locked(self, t: float, *, keep_key: Optional[str] = None) -> None:

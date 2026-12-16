@@ -37,6 +37,7 @@ This module owns every safety rule, so adapters cannot weaken them:
 from __future__ import annotations
 
 import hashlib
+import hmac
 import importlib
 import json
 from datetime import datetime, timezone
@@ -199,14 +200,17 @@ def select(dev, family, info, target, value, expected_dpi, target_token, clock=N
 
     state = {"view": None, "attempted": False, "target": None}
 
-    def result(error=None, success=False, unknown=False):
+    def result(error=None, success=False, unknown=False, confirmed_dpi=None):
         answer = dict(state["view"]) if state["view"] else None
         if answer and error and error != "dpi_step_adjusted":
             answer.update(canSet=False, canEditValue=False, targetToken=None, error=error)
         if answer and unknown:
             answer.update(current=None, checkedAtUtc=None)
+        confirmed = None
+        if answer and success:
+            confirmed = confirmed_dpi if confirmed_dpi is not None else answer["current"]
         payload = {"dpi": answer, "success": success, "outcomeUnknown": unknown, "error": error,
-                   "confirmedDpi": answer["current"] if answer and success else None}
+                   "confirmedDpi": confirmed}
         if success and isinstance(state["target"], dict):
             payload["target"] = state["target"]
         return payload
@@ -214,13 +218,19 @@ def select(dev, family, info, target, value, expected_dpi, target_token, clock=N
     adapter = adapter_for(family)
     if adapter is None or not isinstance(target, dict) or target.get("family") != family.id:
         return result("dpi_invalid_target")
-    if not isinstance(target_token, str) or token(target) != target_token:
+    try:
+        expected_token = token(target)
+    except (TypeError, ValueError):
+        return result("dpi_invalid_target")
+    if not isinstance(target_token, str) or not hmac.compare_digest(expected_token, target_token):
         return result("dpi_stale_target")
     if mode not in ("stage", "value"):
         return result("dpi_invalid_value")
     if type(value) is not int or type(expected_dpi) is not int:
         return result("dpi_invalid_value")
-    stages = target.get("stages") or []
+    stages = target.get("stages")
+    if not isinstance(stages, (list, tuple)) or not stages:
+        return result("dpi_invalid_target")
     if expected_dpi not in stages:
         return result("dpi_unsupported_value")
     if mode == "value":
@@ -247,7 +257,7 @@ def select(dev, family, info, target, value, expected_dpi, target_token, clock=N
     try:
         view, fresh, note = read(dev, family, info, clock)
         state["view"] = view
-        if view is None or fresh is None or token(fresh) != target_token:
+        if view is None or fresh is None or not hmac.compare_digest(token(fresh), target_token):
             return result("dpi_target_changed")
         if view["current"] != expected_dpi:
             return result("dpi_current_changed")
@@ -270,7 +280,10 @@ def select(dev, family, info, target, value, expected_dpi, target_token, clock=N
                 return result("dpi_readback_mismatch", unknown=True)
             return result(success=True)
         # mode == "value"
-        slot_idx = stage_index if stage_index is not None else view.get("activeStageIndex", 0)
+        raw_active = view.get("activeStageIndex")
+        slot_idx = stage_index if stage_index is not None else (raw_active if type(raw_active) is int else 0)
+        if not (0 <= slot_idx < len(fresh["stages"])):
+            return result("dpi_invalid_value")
         guarded, attempted = _budgeted(dev, getattr(adapter, "MAX_WRITES", 1))
         try:
             adapter.set_dpi_value(guarded, info, slot_idx, aligned)
@@ -286,7 +299,7 @@ def select(dev, family, info, target, value, expected_dpi, target_token, clock=N
             if after["stages"] == fresh["stages"]:
                 return result("dpi_device_readonly")
             return result("dpi_readback_mismatch", unknown=True)
-        return result("dpi_step_adjusted" if step_adjusted else None, success=True)
+        return result("dpi_step_adjusted" if step_adjusted else None, success=True, confirmed_dpi=aligned)
     except Exception:
         attempted = state["attempted"]
         return result("dpi_readback_unconfirmed" if attempted else "dpi_read_failed", unknown=attempted)

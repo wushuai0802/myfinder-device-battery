@@ -181,6 +181,9 @@ def listed_ids():
 
 def wants_caps(vendor_id: int, product_id: int, usage_page: int, usage: int) -> bool:
     """Whether topology should compute per-report byte sizes for this collection."""
+    if (type(vendor_id) is not int or type(product_id) is not int
+            or type(usage_page) is not int or type(usage) is not int):
+        return False
     for family in active():
         if (usage_page, usage) not in family.collections:
             continue
@@ -193,6 +196,9 @@ def wants_caps(vendor_id: int, product_id: int, usage_page: int, usage: int) -> 
 
 def listed_fallback_directions(vendor_id: int, product_id: int, usage_page: int, usage: int) -> Tuple[str, ...]:
     """Report directions required by explicitly listed (non-probe) families for this exact collection."""
+    if (type(vendor_id) is not int or type(product_id) is not int
+            or type(usage_page) is not int or type(usage) is not int):
+        return ()
     dirs = set()
     for family in active():
         if (usage_page, usage) not in family.collections:
@@ -285,6 +291,24 @@ def proven(family: Family, info: dict) -> bool:
             or _ajazz_aj200_input_0a_proven(family, info))
 
 
+def _valid_hid_path(value) -> bool:
+    if isinstance(value, bytes):
+        return bool(value) and b"\x00" not in value
+    if isinstance(value, str):
+        return bool(value.strip()) and "\x00" not in value
+    return False
+
+
+def _int_tuple(info: dict, *keys: str):
+    vals = []
+    for key in keys:
+        val = info.get(key)
+        if type(val) is not int:
+            return None
+        vals.append(val)
+    return tuple(vals)
+
+
 def select(infos: List[dict]):
     """Per physical device: [(family, device row, collection info)] that may be read.
 
@@ -302,10 +326,13 @@ def select(infos: List[dict]):
     for family in active():
         matches = []
         for info in rows:
-            if (info.get("usage_page"), info.get("usage")) not in family.collections:
+            col = _int_tuple(info, "usage_page", "usage")
+            if col is None or col not in family.collections:
                 continue
-            if family.interface is not None and info.get("interface_number") != family.interface:
-                continue
+            if family.interface is not None:
+                iface = info.get("interface_number")
+                if type(iface) is not int or iface != family.interface:
+                    continue
             device = family.device_for(info.get("vendor_id"), info.get("product_id"), info.get("product_string"))
             if device is None:
                 continue
@@ -322,8 +349,7 @@ def select(infos: List[dict]):
                 if target_key not in ff90_by_pid:
                     ff90_by_pid[target_key] = [
                         row for row in rows
-                        if (row.get("vendor_id"), row.get("product_id"),
-                            row.get("usage_page"), row.get("usage")) == (vid, pid, 0xFF90, 1)
+                        if _int_tuple(row, "vendor_id", "product_id", "usage_page", "usage") == (vid, pid, 0xFF90, 1)
                     ]
                     if len(ff90_by_pid[target_key]) != 1:
                         notes.append(f"xiberia: {len(ff90_by_pid[target_key])} {pid:04X} FF90 collections, expected one")
@@ -334,18 +360,17 @@ def select(infos: List[dict]):
             continue
         if family.id == "durgod_k330w_passive":
             # The USB identity is the hub, not a paired keyboard (#1840).
-            endpoints = [i for i in rows if (i.get("vendor_id"), i.get("product_id"),
-                         i.get("usage_page"), i.get("usage")) == (0x2F68, 0x8041, 0xFFC2, 2)]
+            endpoints = [i for i in rows if _int_tuple(i, "vendor_id", "product_id", "usage_page", "usage") == (0x2F68, 0x8041, 0xFFC2, 2)]
             if (len(endpoints) != 1 or endpoints[0].get("manufacturer_string") != "Hoksi Technology"
+                    or type(endpoints[0].get("release_number")) is not int
                     or endpoints[0].get("release_number") != 0x0111):
                 continue
-        proved = [(d, i) for d, i in matches if proven(family, i) and i.get("path")]
+        proved = [(d, i) for d, i in matches if proven(family, i) and _valid_hid_path(i.get("path"))]
         if (len(proved) == 1 and family.id in _XIBERIA_CONSTANT_OUTPUT_FAMILIES
                 and _xiberia_constant_output_proven(family, proved[0][1])):
             vid, pid = proved[0][0].vendor_id, proved[0][0].product_id
             ff90_rows = [row for row in rows
-                         if (row.get("vendor_id"), row.get("product_id"),
-                             row.get("usage_page"), row.get("usage")) == (vid, pid, 0xFF90, 1)]
+                         if _int_tuple(row, "vendor_id", "product_id", "usage_page", "usage") == (vid, pid, 0xFF90, 1)]
             if len(ff90_rows) != 1:
                 notes.append(f"xiberia: {len(ff90_rows)} {pid:04X} FF90 collections, expected one")
                 continue

@@ -7,6 +7,7 @@ The result is cached briefly; a poll must not walk the process list per device.
 from __future__ import annotations
 
 import ctypes as c
+import math
 import sys
 import threading
 import time
@@ -28,10 +29,12 @@ class _Entry(c.Structure):
 def _names() -> FrozenSet[str]:
     if sys.platform != "win32":
         return frozenset()
-    kernel = c.WinDLL("kernel32", use_last_error=True)
+    kernel = c.WinDLL("kernel32", use_last_error=True, winmode=0x00000800)
     kernel.CreateToolhelp32Snapshot.restype = c.c_void_p
     kernel.CreateToolhelp32Snapshot.argtypes = (c.c_uint32, c.c_uint32)
+    kernel.Process32FirstW.restype = kernel.Process32NextW.restype = c.c_int
     kernel.Process32FirstW.argtypes = kernel.Process32NextW.argtypes = (c.c_void_p, c.POINTER(_Entry))
+    kernel.CloseHandle.restype = c.c_int
     kernel.CloseHandle.argtypes = (c.c_void_p,)
     snapshot_handle = kernel.CreateToolhelp32Snapshot(0x2, 0)  # TH32CS_SNAPPROCESS
     if not snapshot_handle or snapshot_handle == c.c_void_p(-1).value:
@@ -41,7 +44,9 @@ def _names() -> FrozenSet[str]:
         entry = _Entry()
         entry.size = c.sizeof(_Entry)
         ok = kernel.Process32FirstW(snapshot_handle, c.byref(entry))
-        while ok and len(names) < 4096:
+        steps = 0
+        while ok and len(names) < 4096 and steps < 16384:
+            steps += 1
             names.add(entry.exe.casefold())
             ok = kernel.Process32NextW(snapshot_handle, c.byref(entry))
     finally:
@@ -59,7 +64,10 @@ def _reset_cache() -> None:
 def snapshot(clock=time.monotonic) -> FrozenSet[str]:
     global _cache_at, _cache_names
     with _lock:
-        now = clock()
+        raw_now = clock()
+        now = float(raw_now) if isinstance(raw_now, (int, float)) and not isinstance(raw_now, bool) else float("nan")
+        if not math.isfinite(now):
+            now = float(time.monotonic())
         if _cache_at is None or now < _cache_at or (now - _cache_at) >= _CACHE_SECONDS:
             try:
                 raw = _names()

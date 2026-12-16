@@ -247,6 +247,8 @@ class Family:
 
     def device_for(self, vendor_id, product_id, product_string):
         """The listed device this identity is, or None. Probe vendors return a generic row."""
+        if type(vendor_id) is not int or type(product_id) is not int:
+            return None
         text = product_string.strip() if isinstance(product_string, str) else ""
         actual = text.casefold()
         for device in self.devices:
@@ -538,6 +540,9 @@ def parse_family(document):
     _fields(source, ("project", "url", "revision", "license", "evidence"), ("file", "origin"), "family.source")
     for key in ("project", "url", "revision", "license", "evidence"):
         _text(source[key], f"family.source.{key}", 600)
+    for key in ("file", "origin"):
+        if key in source:
+            _text(source[key], f"family.source.{key}", 600)
 
     raw_devices = document.get("devices", [])
     _check(isinstance(raw_devices, list), "family.devices: list expected")

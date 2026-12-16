@@ -197,9 +197,15 @@ def _snapshot_path(path: object) -> object:
 def _normalize_path(path: object) -> str:
     snap = _snapshot_path(path)
     if type(snap) is bytes:
-        return snap.decode("utf-8", "replace").lower()
+        if b"\x00" in snap:
+            return ""
+        text = snap.decode("utf-8", "replace").lower()
+        return text if text.strip() else ""
     if type(snap) is str:
-        return snap.lower()
+        if "\x00" in snap:
+            return ""
+        text = snap.lower()
+        return text if text.strip() else ""
     return ""
 
 
@@ -215,12 +221,22 @@ def _resolve_allowed_paths(allowed_paths: AllowedPathsArg) -> Tuple[FrozenSet[st
     return normalized, False
 
 
+MAX_HID_PAYLOAD_BYTES = 4096
+
+
 def _to_bytes(data: object) -> bytes:
     if type(data) is bytes:
+        if len(data) > MAX_HID_PAYLOAD_BYTES:
+            raise ValueError(f"HID payload exceeds {MAX_HID_PAYLOAD_BYTES} bytes")
         return data
     if isinstance(data, (bytes, bytearray)):
-        return bytes(memoryview(data))
+        raw = bytes(memoryview(data))
+        if len(raw) > MAX_HID_PAYLOAD_BYTES:
+            raise ValueError(f"HID payload exceeds {MAX_HID_PAYLOAD_BYTES} bytes")
+        return raw
     if isinstance(data, memoryview):
+        if data.nbytes > MAX_HID_PAYLOAD_BYTES:
+            raise ValueError(f"HID payload exceeds {MAX_HID_PAYLOAD_BYTES} bytes")
         return data.tobytes()
     if isinstance(data, (str, dict)):
         raise TypeError("HID payload must be bytes or int iterable, not str/dict")
@@ -229,7 +245,11 @@ def _to_bytes(data: object) -> bytes:
         for b in data:
             if isinstance(b, bool) or not isinstance(b, int):
                 raise TypeError("HID payload elements must be ints")
-            out.append(b & 0xFF)
+            if not 0 <= b <= 255:
+                raise ValueError("HID payload byte out of range 0..255")
+            if len(out) >= MAX_HID_PAYLOAD_BYTES:
+                raise ValueError(f"HID payload exceeds {MAX_HID_PAYLOAD_BYTES} bytes")
+            out.append(b)
         return bytes(out)
     raise TypeError("HID payload must be bytes or int iterable")
 
@@ -905,7 +925,7 @@ def policy_for(
     allow_dpi_write: bool = False,
     max_writes_per_scope: Optional[int] = None,
 ) -> WritePolicy:
-    name = (provider or "").strip()
+    name = provider.strip() if isinstance(provider, str) else ""
     paths, allow_any = _resolve_allowed_paths(allowed_paths)
     capability = PROVIDER_WRITE_CAPABILITIES.get(name)
     base = WritePolicy(provider=name, allowed_paths=paths, allow_any_path=allow_any,
@@ -949,12 +969,13 @@ class GuardedHidDevice:
         policy: WritePolicy,
         *,
         budget_counter: Optional[_WriteBudgetCounter] = None,
+        opened_path: object = None,
     ):
         self._inner = inner
         self._policy = policy
         self._budget = budget_counter if budget_counter is not None else _WriteBudgetCounter()
         self.blocked_events: Deque[str] = deque(maxlen=64)
-        self._opened_path = None
+        self._opened_path = _snapshot_path(opened_path) if opened_path is not None else None
 
     def _block(self, reason: str) -> None:
         tag = f"[{self._policy.provider or 'unknown'}] {reason}"
@@ -967,9 +988,11 @@ class GuardedHidDevice:
 
     def open_path(self, path):
         exact_path = _snapshot_path(path)
+        norm = _normalize_path(exact_path)
+        if not norm:
+            self._block("open_path received empty or invalid HID path")
         if not self._policy.allow_any_path:
-            norm = _normalize_path(exact_path)
-            if not norm or norm not in self._policy.allowed_paths:
+            if norm not in self._policy.allowed_paths:
                 self._block("open_path outside scoped physical receiver inventory")
         result = self._inner.open_path(exact_path)
         self._opened_path = exact_path
@@ -979,6 +1002,8 @@ class GuardedHidDevice:
         """Bind one ordered battery transaction, including any identity nonces."""
         from providers import driver_queries as driver
         pol = self._policy
+        if not isinstance(info, dict):
+            self._block("invalid or repeated driver binding")
         path = _normalize_path(info.get("path"))
         if (pol.provider != "driver_queries" or pol.explicit_user_control
                 or pol.write_validator is not _unbound_driver or not path
@@ -1022,18 +1047,7 @@ class GuardedHidDevice:
             self._block(f"write budget exceeded ({limit} per scope)")
 
     def write(self, data):
-        if self._policy.read_only:
-            self._block("write() forbidden on read-only/unregistered provider")
-        if not self._policy.allow_write:
-            self._block("write() forbidden by provider Output capability")
-        frame = _to_bytes(data)
-        for prefix in self._policy.blocked_writes:
-            if frame.startswith(prefix):
-                self._block(f"write prefix {prefix.hex()} forbidden")
-        if self._policy.write_validator is not None:
-            reason = self._policy.write_validator(frame)
-            if reason:
-                self._block(reason)
+        frame = self._checked_output(data)
         self._consume_write_budget()
         # Forward immutable snapshot to prevent mutable-buffer / iterator TOCTOU.
         return self._inner.write(frame)
@@ -1189,21 +1203,24 @@ def _make_guarded_factory(raw_factory: Callable, *, is_device_cls: bool = False)
                 raise HidWriteBlockedError(tag)
             if "path" in kwargs:
                 kwargs["path"] = _snapshot_path(kwargs["path"])
-            if "path" not in kwargs:
-                if not pol.allow_any_path:
-                    tag = f"[{pol.provider or 'unknown'}] no-arg hid.Device() forbidden without scoped path"
+                norm = _normalize_path(kwargs["path"])
+                if not norm:
+                    tag = f"[{pol.provider or 'unknown'}] hid.Device(path=...) received empty or invalid HID path"
                     _LOG.warning("hid_guard blocked: %s", tag)
                     raise HidWriteBlockedError(tag)
-            elif not pol.allow_any_path:
-                norm = _normalize_path(kwargs["path"])
-                if not norm or norm not in pol.allowed_paths:
+                if not pol.allow_any_path and norm not in pol.allowed_paths:
                     tag = f"[{pol.provider or 'unknown'}] hid.Device(path=...) outside scoped physical receiver inventory"
                     _LOG.warning("hid_guard blocked: %s", tag)
                     raise HidWriteBlockedError(tag)
+            elif not pol.allow_any_path:
+                tag = f"[{pol.provider or 'unknown'}] no-arg hid.Device() forbidden without scoped path"
+                _LOG.warning("hid_guard blocked: %s", tag)
+                raise HidWriteBlockedError(tag)
         inner = raw_factory(*args, **kwargs)
         if isinstance(inner, GuardedHidDevice):
             return inner
-        return GuardedHidDevice(inner, pol, budget_counter=budget)
+        opened = kwargs.get("path") if is_device_cls and "path" in kwargs else None
+        return GuardedHidDevice(inner, pol, budget_counter=budget, opened_path=opened)
 
     _guarded_device._myfinder_hid_guard = True  # type: ignore[attr-defined]
     return _guarded_device
