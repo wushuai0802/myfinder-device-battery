@@ -1398,7 +1398,7 @@ namespace AtkBatteryTray {
         int genericBusy,familyEpoch;
         bool probeToggleBusy,familyOpBusy;
         string enablingMemoryKey;
-        bool genericQueued,genericQueuedHotplug;string genericQueuedTarget,genericTarget;
+        bool genericQueued,genericQueuedHotplug,genericQueuedBackground;string genericQueuedTarget,genericTarget;
         readonly Queue<WirelessDpiRequest> pendingWirelessDpi=new Queue<WirelessDpiRequest>();
         WirelessDpiRequest wirelessDpiInFlight;
         bool wirelessDpiNeedsReconcile;
@@ -1407,7 +1407,7 @@ namespace AtkBatteryTray {
         readonly Dictionary<string,DpiFailureState> wirelessDpiFailures=new Dictionary<string,DpiFailureState>(StringComparer.Ordinal);
         WirelessDpiResult lastWirelessDpiResult;
         int historyGeneration;bool clearingHistory;
-        DateTime genericChecked=DateTime.MinValue;
+        DateTime genericChecked=DateTime.MinValue,genericFullCompleted=DateTime.MinValue;
         readonly Dictionary<string,WirelessDevice> wirelessCache=new Dictionary<string,WirelessDevice>();
         public WirelessDevice[] WirelessDevices=new WirelessDevice[0];
         UnadaptedDevice[] unadaptedDevices=new UnadaptedDevice[0];
@@ -1892,7 +1892,7 @@ namespace AtkBatteryTray {
         }
         void TriggerPopupOpenDpiSync() {
             if(disposed||clearingHistory||!DeviceSettings.Current.DpiControlEnabled||genericWorker==null||!genericWorker.Available)return;
-            if(WithinCooldown(DateTime.UtcNow,genericChecked,3.0))return;
+            if(WithinCooldown(DateTime.UtcNow,genericFullCompleted,3.0)||WithinCooldown(DateTime.UtcNow,genericChecked,3.0))return;
             bool hasDpiMouse=false;
             for(int i=0;i<WirelessDevices.Length;i++) {
                 var d=WirelessDevices[i];
@@ -2369,7 +2369,7 @@ namespace AtkBatteryTray {
                 string percentJson=current!=null?current.Percent.ToString():(liveVerified&&fallbackView!=null&&fallbackView.Percent.HasValue?fallbackView.Percent.Value.ToString():"null");
                 string chargingJson=current!=null?current.Charging.ToString().ToLowerInvariant():(liveVerified&&fallbackDevice!=null&&fallbackDevice.Charging.HasValue?fallbackDevice.Charging.Value.ToString().ToLowerInvariant():"null");
                 string batteryCheckedJson=current!=null?"\""+current.TimestampUtc.ToString("o")+"\"":(fallbackDevice!=null&&fallbackDevice.ConfirmedTime!=DateTime.MinValue?"\""+fallbackDevice.ConfirmedTime.ToUniversalTime().ToString("o")+"\"":"null");
-                DateTime syncAt=lastSyncUtc!=DateTime.MinValue?lastSyncUtc:genericChecked;
+                DateTime syncAt=lastSyncUtc!=DateTime.MinValue?lastSyncUtc:(genericFullCompleted!=DateTime.MinValue?genericFullCompleted:genericChecked);
                 string detailRaw=!nativePresent&&current==null&&ErrorMessage=="Not yet read"?(GenericError??(GenericReady?"":ErrorMessage)):ErrorMessage;
                 string safe=Escape(SafeDiagnostic.Clean(detailRaw));
                 bool useNativeHeadset=headset!=null&&headset.ReceiverPresent;
@@ -2626,7 +2626,11 @@ namespace AtkBatteryTray {
         void ContinueWirelessQueue(){
             if(disposed||clearingHistory||genericBusy!=0)return;
             if(genericQueued){string target=genericQueuedTarget;bool hotplug=genericQueuedHotplug;genericQueued=false;genericQueuedTarget=null;genericQueuedHotplug=false;if(hotplug&&target==null)RequestWirelessHotplugSync();else RequestWirelessRead(true,target);}
-            else{RunPendingWirelessDpi();if(genericBusy==0)DrainActivityRefresh();}
+            else{
+                RunPendingWirelessDpi();
+                if(genericBusy==0&&genericQueuedBackground){genericQueuedBackground=false;RequestWirelessRead(false);}
+                if(genericBusy==0)DrainActivityRefresh();
+            }
         }
         void RunPendingWirelessDpi(){
             if(disposed||clearingHistory||genericBusy!=0||wirelessDpiNeedsReconcile||genericWorker==null)return;
@@ -2644,7 +2648,7 @@ namespace AtkBatteryTray {
                     catch(Exception){snapshot=new WirelessSnapshot {Error="DPI控制结果未确认。",DpiResult=new WirelessDpiResult {DeviceId=request.DeviceId,TargetToken=request.TargetToken,RequestedDpi=request.Dpi,OutcomeUnknown=true,Error="DPI控制结果未确认。"}};}
                     if(disposed)return;
                     try{dispatch.BeginInvoke((MethodInvoker)delegate{
-                        if(disposed)return;genericBusy=0;genericTarget=null;wirelessDpiInFlight=null;genericChecked=DateTime.UtcNow;
+                        if(disposed)return;genericBusy=0;genericTarget=null;wirelessDpiInFlight=null;
                         if(request.Epoch==wirelessDpiEpoch){
                             lastWirelessDpiResult=snapshot.DpiResult;
                             ApplyWireless(snapshot,true);
@@ -2765,7 +2769,7 @@ namespace AtkBatteryTray {
             if(clearingHistory){genericQueued=true;genericQueuedHotplug=true;genericQueuedTarget=null;return;}
             if(!genericWorker.Available){GenericError="请使用完整发行包以启用通用设备识别。";return;}
             if(genericBusy!=0){genericQueued=true;genericQueuedHotplug=true;genericQueuedTarget=null;return;}
-            genericBusy=1;genericTarget=null;genericPhysicalTarget=null;int epoch=historyGeneration;int currentFamilyEpoch=familyEpoch;bool parkEmptyReaders=!panelOpen;
+            genericBusy=1;genericQueuedBackground=false;genericChecked=DateTime.UtcNow;genericTarget=null;genericPhysicalTarget=null;int epoch=historyGeneration;int currentFamilyEpoch=familyEpoch;bool parkEmptyReaders=!panelOpen;
             ThreadPool.QueueUserWorkItem(delegate {
                 WirelessSnapshot snapshot;
                 try {
@@ -2777,7 +2781,7 @@ namespace AtkBatteryTray {
                 if(snapshot==null)snapshot=new WirelessSnapshot {Error="通用设备读取未返回结果。"};
                 if(disposed)return;
                 try{dispatch.BeginInvoke((MethodInvoker)delegate {
-                    if(disposed)return;genericBusy=0;genericTarget=null;genericPhysicalTarget=null;
+                    if(disposed)return;genericBusy=0;genericTarget=null;genericPhysicalTarget=null;genericFullCompleted=DateTime.UtcNow;
                     if(epoch==historyGeneration&&currentFamilyEpoch==familyEpoch)ApplyWirelessRead(snapshot,true,false);
                     UpdateIcon();ContinueWirelessQueue();
                 });}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("wireless_hotplug","complete_dispatch:"+ex.GetType().Name);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("wireless_hotplug","complete_dispatch:"+ex.GetType().Name);}
@@ -2787,15 +2791,23 @@ namespace AtkBatteryTray {
             if(disposed||systemShuttingDown||SystemShutdown.IsShuttingDown||genericWorker==null)return;
             if(clearingHistory){genericQueued=true;genericQueuedTarget=null;return;}
             if(!genericWorker.Available){GenericError="请使用完整发行包以启用通用设备识别。";return;}
-            if(genericBusy!=0){if(force){genericQueuedTarget=genericQueued&&genericQueuedTarget!=deviceId?null:deviceId;genericQueued=true;}return;}
-            double minWirelessInterval=panelOpen?7.5:Math.Max(15.0,DeviceSettings.Current.BackgroundSeconds-5.0);
-            if(!force&&WithinCooldown(DateTime.UtcNow,genericChecked,minWirelessInterval))return;
-            if(!force&&!panelOpen&&deviceId==null&&physicalId==null&&DeviceSettings.Current.PausePollingInFullscreen&&IsFullscreenBusy!=null&&IsFullscreenBusy()){wasFullscreenBusy=true;return;}
+            bool fullPoll=deviceId==null&&physicalId==null;
+            if(genericBusy!=0){
+                if(force){genericQueuedTarget=genericQueued&&genericQueuedTarget!=deviceId?null:deviceId;genericQueued=true;}
+                else if(fullPoll&&(genericTarget!=null||genericPhysicalTarget!=null||wirelessDpiInFlight!=null)){genericQueuedBackground=true;}
+                return;
+            }
+            double minWirelessInterval=panelOpen?7.5:Math.Max(5.0,DeviceSettings.Current.BackgroundSeconds-5.0);
+            DateTime cooldownRef=panelOpen?(genericFullCompleted!=DateTime.MinValue?genericFullCompleted:genericChecked):genericChecked;
+            if(!force&&WithinCooldown(DateTime.UtcNow,cooldownRef,minWirelessInterval))return;
+            if(!force&&!panelOpen&&fullPoll&&DeviceSettings.Current.PausePollingInFullscreen&&IsFullscreenBusy!=null&&IsFullscreenBusy()){wasFullscreenBusy=true;return;}
             SyncKeyboardActivityClock();
-            string[] skipIdle=(!force&&!panelOpen&&deviceId==null&&physicalId==null)
+            string[] skipIdle=(!force&&!panelOpen&&fullPoll)
                 ?CollectIdleKeyboardPhysicalIds(WirelessDevices,delegate(string pid){return LastActiveInputUtc(pid,"keyboard");},lastAnyKeyboardInputUtc,activityClock())
                 :null;
-            if(deviceId==null&&physicalId==null) {
+            if(fullPoll) {
+                genericQueuedBackground=false;
+                genericChecked=DateTime.UtcNow;
                 idleSkippedKeyboardPhysicalIds.Clear();
                 if(skipIdle!=null&&skipIdle.Length>0){
                     for(int i=0;i<skipIdle.Length;i++)if(!String.IsNullOrEmpty(skipIdle[i]))idleSkippedKeyboardPhysicalIds.Add(skipIdle[i]);
@@ -2818,7 +2830,8 @@ namespace AtkBatteryTray {
                 if(snapshot==null)snapshot=new WirelessSnapshot {Error="通用设备读取未返回结果。"};
                 if(disposed)return;
                 try{dispatch.BeginInvoke((MethodInvoker)delegate {
-                    if(disposed)return;genericBusy=0;genericTarget=null;genericPhysicalTarget=null;genericChecked=DateTime.UtcNow;
+                    if(disposed)return;genericBusy=0;genericTarget=null;genericPhysicalTarget=null;
+                    if(fullPoll)genericFullCompleted=DateTime.UtcNow;
                     if(epoch==historyGeneration&&currentFamilyEpoch==familyEpoch)ApplyWirelessRead(snapshot,true,physicalId!=null);
                     if(activity!=null){genericActivityInFlight=null;activityRefresh.Complete(activity,FreshActivitySource(activity.PhysicalId,false),epoch==historyGeneration&&currentFamilyEpoch==familyEpoch&&HealthyPhysicalWithoutMouse(snapshot,activity.PhysicalId),activityClock());}
                     UpdateIcon();ContinueWirelessQueue();
@@ -2990,7 +3003,7 @@ namespace AtkBatteryTray {
             foreach(var device in WirelessDevices)if(!device.Fresh){device.Percent=null;device.ConfirmedAtUtc=null;device.Charging=null;device.SourceQuality="unknown";}
             if(Headset!=null&&!UiState.Recent(Headset.BatteryTimestampUtc,DateTime.UtcNow,clearWindow))Headset.Percent=null;
             ThreadPool.QueueUserWorkItem(delegate{bool ok=fileWriter.Flush(5000);if(ok)foreach(string path in new[]{Path.Combine(DeviceSettings.DataDirectory,"readings-cache.json"),wirelessCachePath,batteryHistoryPath}){try{fileWriter.Forget(path);if(File.Exists(path))File.Delete(path);}catch(IOException){ok=false;}catch(UnauthorizedAccessException){ok=false;}catch(InvalidOperationException){ok=false;}}
-                if(genericWorker!=null)genericWorker.Reset();if(!disposed)try{dispatch.BeginInvoke((MethodInvoker)delegate{if(disposed)return;clearingHistory=false;genericQueued=false;genericQueuedHotplug=false;genericQueuedTarget=null;if(details!=null&&!details.Disposing&&!details.IsDisposed)details.Notice(ok?"历史读数已清除":"本地缓存仍被占用，请稍后重试");RefreshBattery(false);});}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("clear_history","dispatch:"+ex.GetType().Name);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("clear_history","dispatch:"+ex.GetType().Name);}});UpdateIcon();
+                if(genericWorker!=null)genericWorker.Reset();if(!disposed)try{dispatch.BeginInvoke((MethodInvoker)delegate{if(disposed)return;clearingHistory=false;genericQueued=false;genericQueuedHotplug=false;genericQueuedBackground=false;genericQueuedTarget=null;if(details!=null&&!details.Disposing&&!details.IsDisposed)details.Notice(ok?"历史读数已清除":"本地缓存仍被占用，请稍后重试");RefreshBattery(false);});}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("clear_history","dispatch:"+ex.GetType().Name);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("clear_history","dispatch:"+ex.GetType().Name);}});UpdateIcon();
         }
         public string DiagnosticSummary() {
             var now=DateTime.UtcNow;var mouse=UiState.Mouse(Current,LastGood,now,nativeMouseInputUtc);var headset=UiState.Headset(Headset,now);
@@ -3047,7 +3060,7 @@ namespace AtkBatteryTray {
         void RequestHeadsetRead(bool force) {
             if(disposed||readHeadset==null)return;
             if(headsetBusy!=0){if(force)pendingHeadsetRefresh=true;return;}
-            double bgHeadset=Math.Max(15.0,DeviceSettings.Current.BackgroundSeconds-5.0);
+            double bgHeadset=Math.Max(5.0,DeviceSettings.Current.BackgroundSeconds-5.0);
             double interval=panelOpen?(headsetFailures==0?5.5:Math.Min(60,10*Math.Pow(2,Math.Min(headsetFailures-1,3)))):bgHeadset;
             if(!force&&WithinCooldown(DateTime.UtcNow,headsetCheckedUtc,interval))return;
             headsetBusy=1;

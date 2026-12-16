@@ -229,7 +229,7 @@ static class ActivityRefreshTests {
         var cached=typeof(DeviceSettings).GetField("current",BindingFlags.NonPublic|BindingFlags.Static);object previous=cached.GetValue(null);
         try{
             DeviceSettings.UseTransientConfiguration(new AudioBindings {RememberReadings=false});string root=Path.Combine(Path.GetFullPath(args.Length>0?args[0]:"tmp"),"activity-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
-            Policy();ClockRollbackAndNullGuards();Transport(root);Controller(root);BoundedFailures(root);DpiBusy(root);PassiveHoldKeyboardRenewalAndIsolation(root);
+            Policy();ClockRollbackAndNullGuards();Transport(root);Controller(root);BoundedFailures(root);DpiBusy(root);PassiveHoldKeyboardRenewalAndIsolation(root);BackgroundFullPollNotStarved(root);
             Console.WriteLine("PASS "+checks+" activity refresh policy/physical IPC/deferred/DPI-safety checks; no live input or HID access");return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}
         finally{cached.SetValue(null,previous);}
@@ -290,5 +290,79 @@ static class ActivityRefreshTests {
             Call(nullOwner,"ApplyWireless",new WirelessSnapshot{Schema=2,Complete=true,Devices=new WirelessDevice[]{null},Health=new ReaderHealth[]{null}},true);
             Check(true,"ApplyWireless tolerates null snapshot and null elements in Devices/Health");
         }finally{nullOwner.ExitThread();}
+    }
+    static int FullPollRequests(string folder){
+        return Array.FindAll(Requests(folder),delegate(string line){
+            return line.Contains("\"command\":\"poll\"")&&!line.Contains("\"physicalId\":\"")&&!line.Contains("\"deviceId\":\"");
+        }).Length;
+    }
+    static void BackgroundFullPollNotStarved(string root){
+        // 1. #2675/#2206: Targeted physical poll (activityRefresh for mouse/keyboard) must NOT overwrite
+        //    genericChecked or starve the next background full poll for headsets and other devices.
+        string folder=MakeWorker(root,"stale-starve");
+        using(var worker=new GenericBatteryWorker(folder,false,2500)){
+            TrayContext context=null;DateTime now=DateTime.UtcNow;
+            try{
+                context=Context(worker,delegate{return new MouseSnapshot {Dpi=NativeDpi(),Battery=new BatteryReading {Percent=60,TimestampUtc=now}};},delegate{return now;});
+                context.IsFullscreenBusy=delegate{return false;};
+                Pump(delegate{return !context.GenericScanning&&!context.IsRefreshing&&context.WirelessDevices.Length==2;});
+                int fullBefore=FullPollRequests(folder);
+                DateTime oldFullStart=DateTime.UtcNow.AddSeconds(-58);
+                Set(context,"genericChecked",oldFullStart);
+                context.WirelessDevices[0].Fresh=false;
+                context.HandleMouseActivity(Source(PhysA));
+                Pump(delegate{return !context.GenericScanning&&Policy(context).Pending==0;});
+                Check(PhysicalRequests(folder,PhysA)==1,"targeted activity refresh ran for mouse");
+                Check((DateTime)Field(context,"genericChecked")==oldFullStart,"targeted physical poll leaves full-poll genericChecked untouched");
+                var timer=(System.Windows.Forms.Timer)Field(context,"refresh");
+                Call(timer,"OnTick",EventArgs.Empty);
+                Pump(delegate{return !context.GenericScanning&&!context.IsRefreshing;});
+                Check(FullPollRequests(folder)==fullBefore+1,"background refresh tick runs full poll right after targeted physical poll without starving headsets");
+
+                // 2. Slow full poll (e.g. 8s duration at BackgroundSeconds=60) never self-collides with refresh.Tick:
+                //    genericChecked is anchored to full-poll start (-57s >= 55s) even though genericFullCompleted was -49s (< 55s).
+                fullBefore=FullPollRequests(folder);
+                Set(context,"genericChecked",DateTime.UtcNow.AddSeconds(-57));
+                Set(context,"genericFullCompleted",DateTime.UtcNow.AddSeconds(-49));
+                Call(timer,"OnTick",EventArgs.Empty);
+                Pump(delegate{return !context.GenericScanning&&!context.IsRefreshing;});
+                Check(FullPollRequests(folder)==fullBefore+1,"slow full poll (completed 49s ago, started 57s ago) still dispatches on 60s background tick");
+
+                // While panelOpen=true, liveSync still respects 7.5s post-completion cooldown via genericFullCompleted.
+                fullBefore=FullPollRequests(folder);
+                Set(context,"panelOpen",true);
+                Set(context,"genericChecked",DateTime.UtcNow.AddSeconds(-12));
+                Set(context,"genericFullCompleted",DateTime.UtcNow.AddSeconds(-2));
+                Call(context,"RequestWirelessRead",false,null,null);
+                Check(!context.GenericScanning&&FullPollRequests(folder)==fullBefore,"open-panel cooldown still waits 7.5s after genericFullCompleted");
+                Set(context,"panelOpen",false);
+            }finally{if(context!=null)context.ExitThread();}
+        }
+
+        // 3. #2675: Single-mouse DPI write must NOT overwrite genericChecked, and a background refresh tick
+        //    arriving while a DPI write holds genericBusy queues a background full poll instead of dropping the round.
+        string dpiFolder=MakeWorker(root,"dpi");
+        using(var worker=new GenericBatteryWorker(dpiFolder,false,3000)){
+            TrayContext context=null;DateTime now=DateTime.UtcNow;
+            try{
+                context=Context(worker,delegate{return new MouseSnapshot {Dpi=NativeDpi(),Battery=new BatteryReading {Percent=60,TimestampUtc=now}};},delegate{return now;});
+                context.IsFullscreenBusy=delegate{return false;};
+                Pump(delegate{return !context.GenericScanning&&!context.IsRefreshing;});
+                int fullBefore=FullPollRequests(dpiFolder);
+                DateTime oldFullStart=DateTime.UtcNow.AddSeconds(-58);
+                Set(context,"genericChecked",oldFullStart);
+                context.SelectWirelessDpi(IdA,Token,800);
+                Pump(delegate{return File.Exists(Path.Combine(dpiFolder,"write-entered"));});
+                var timer=(System.Windows.Forms.Timer)Field(context,"refresh");
+                Call(timer,"OnTick",EventArgs.Empty);
+                Check((bool)Field(context,"genericQueuedBackground"),"background refresh tick during in-flight DPI write queues background full poll instead of dropping round");
+                File.WriteAllText(Path.Combine(dpiFolder,"release-write"),"go");
+                Pump(delegate{return !context.GenericScanning&&!(bool)Field(context,"genericQueuedBackground");});
+                Check(FullPollRequests(dpiFolder)==fullBefore+1,"queued background full poll runs immediately after DPI write completes without being starved");
+            }finally{
+                File.WriteAllText(Path.Combine(dpiFolder,"release-write"),"go");
+                if(context!=null)context.ExitThread();
+            }
+        }
     }
 }
