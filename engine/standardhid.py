@@ -27,7 +27,8 @@ class Values(c.Structure):
 
 
 def percent(value, low, high):
-    if low < 0 or high <= low or high > 65535 or not low <= value <= high:
+    if (type(value) is not int or type(low) is not int or type(high) is not int
+            or low < 0 or high <= low or high > 65535 or not low <= value <= high):
         return None
     return round((value - low) * 100 / (high - low))
 
@@ -44,26 +45,48 @@ class StandardHidProvider(Provider):
         self.candidate_count = 0
         if os.name != "nt":
             return []
-        kernel = c.WinDLL("kernel32", use_last_error=True)
-        hid = c.WinDLL("hid", use_last_error=True)
+        try:
+            kernel = c.WinDLL("kernel32", winmode=0x00000800, use_last_error=True)
+            hid = c.WinDLL("hid", winmode=0x00000800, use_last_error=True)
+        except OSError:
+            return []
         kernel.CreateFileW.argtypes = [c.c_wchar_p,c.c_uint32,c.c_uint32,c.c_void_p,c.c_uint32,c.c_uint32,c.c_void_p]
         kernel.CreateFileW.restype = c.c_void_p
         kernel.CloseHandle.argtypes = [c.c_void_p]
+        kernel.CloseHandle.restype = c.c_int
         hid.HidD_GetPreparsedData.argtypes = [c.c_void_p,c.POINTER(c.c_void_p)]
         hid.HidD_GetPreparsedData.restype = c.c_ubyte
         hid.HidD_FreePreparsedData.argtypes = [c.c_void_p]
+        hid.HidD_FreePreparsedData.restype = c.c_ubyte
         hid.HidP_GetCaps.argtypes = [c.c_void_p,c.POINTER(Caps)]
+        hid.HidP_GetCaps.restype = c.c_uint32
         hid.HidP_GetValueCaps.argtypes = [c.c_int,c.POINTER(Values),c.POINTER(c.c_ushort),c.c_void_p]
+        hid.HidP_GetValueCaps.restype = c.c_uint32
         hid.HidP_GetUsageValue.argtypes = [c.c_int,c.c_ushort,c.c_ushort,c.c_ushort,c.POINTER(c.c_uint32),c.c_void_p,c.c_void_p,c.c_uint32]
+        hid.HidP_GetUsageValue.restype = c.c_uint32
         hid.HidD_GetFeature.argtypes = [c.c_void_p,c.c_void_p,c.c_uint32]
         hid.HidD_GetFeature.restype = c.c_ubyte
-        current = hidlist.interface_paths()
-        if current != self._paths:
-            self._capabilities.clear()
-            self._paths = current
+        try:
+            current = hidlist.interface_paths()
+            if current != self._paths:
+                self._capabilities.clear()
+                self._paths = current
+            inventory = hidlist.enumerate()
+        except (OSError, ValueError):
+            return []
         results = []
-        for info in hidlist.enumerate():
-            path = info["path"].decode("utf-8", "replace") if isinstance(info["path"], bytes) else info["path"]
+        for info in inventory:
+            if not isinstance(info, dict):
+                continue
+            raw_path = info.get("path")
+            if isinstance(raw_path, bytes):
+                path = raw_path.decode("utf-8", "replace")
+            elif isinstance(raw_path, str):
+                path = raw_path
+            else:
+                continue
+            if not path or "\0" in path:
+                continue
             if self._capabilities.get(path) is False:
                 continue
             handle = kernel.CreateFileW(path, 0, 3, None, 3, 0, None)
@@ -104,7 +127,8 @@ class StandardHidProvider(Provider):
                     level = percent(value.value, field.logical_min, field.logical_max)
                     if level is None:
                         continue
-                    name = info.get("product_string") or "Wireless HID device"
+                    raw_name = info.get("product_string")
+                    name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else "Wireless HID device"
                     kind = "keyboard" if caps.page == 1 and caps.usage == 6 else "mouse" if caps.page == 1 and caps.usage == 2 else ""
                     results.append(DeviceStatus("standard:"+path, name, level, False, True, self.name,
                                                 approx="coarse" if field.logical_max-field.logical_min < 100 else "", kind=kind,

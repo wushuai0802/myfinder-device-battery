@@ -155,8 +155,8 @@ def _set_output_report(path: bytes, frame: bytes) -> bool:
     try:
         from ctypes import wintypes
 
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        hid_dll = ctypes.WinDLL("hid", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", winmode=0x00000800, use_last_error=True)
+        hid_dll = ctypes.WinDLL("hid", winmode=0x00000800, use_last_error=True)
 
         kernel32.CreateFileW.argtypes = (
             wintypes.LPCWSTR,
@@ -234,7 +234,7 @@ class VgnZhouProvider(Provider):
                     self._diag.append("VGN ZHOU battery query write failed")
                     return None
                 written = dev.write(BATTERY_REQUEST)
-                if type(written) is not int or written != OUTPUT_LENGTH:
+                if type(written) is not int or written <= 0 or written < OUTPUT_LENGTH:
                     self._diag.append("VGN ZHOU battery query write failed")
                     return None
             deadline = time.monotonic() + READ_TIMEOUT_MS / 1000.0

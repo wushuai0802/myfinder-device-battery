@@ -69,19 +69,32 @@ def _dpi_from_id(raw_id: int) -> int:
     return dpi
 
 
+def _write_ok(written) -> bool:
+    return written is None or (type(written) is int and written > 0 and written >= PACKET_LEN)
+
+
+def _as_packet(raw):
+    if not isinstance(raw, (bytes, bytearray, list, tuple)) or len(raw) != PACKET_LEN:
+        return None
+    if not isinstance(raw, (bytes, bytearray)):
+        if any(type(b) is not int or not 0 <= b <= 255 for b in raw):
+            return None
+    return list(raw)
+
+
 def _query(dev, address: int, count: int) -> list[int]:
-    if not 1 <= count <= MAX_BUFFER_CHUNK:
+    if type(count) is not int or not 1 <= count <= MAX_BUFFER_CHUNK:
         raise ValueError("dareu_invalid_chunk")
     req = _frame(CMD_READ_BUFFER, address, count)
     written = dev.write(req)
-    if written not in (None, PACKET_LEN):
+    if not _write_ok(written):
         raise ValueError("dareu_short_write")
     for _ in range(READ_ATTEMPTS):
         raw = dev.read(PACKET_LEN, READ_TIMEOUT_MS)
         if not raw:
             break
-        r = list(raw)
-        if (len(r) == PACKET_LEN
+        r = _as_packet(raw)
+        if (r is not None
                 and r[0] == REPORT_ID
                 and r[1] == CMD_READ_BUFFER
                 and (sum(r) & 0xFF) == CHECKSUM_TARGET
@@ -134,14 +147,14 @@ def select_stage(dev, info, index: int) -> None:
     pair = (index, (CHECKSUM_TARGET - index) & 0xFF)
     req = _frame(CMD_WRITE_BUFFER, ADDR_ACTIVE_STAGE, 2, pair)
     written = dev.write(req)
-    if written not in (None, PACKET_LEN):
+    if not _write_ok(written):
         raise ValueError("dareu_short_write")
     for _ in range(READ_ATTEMPTS):
         raw = dev.read(PACKET_LEN, READ_TIMEOUT_MS)
         if not raw:
             break
-        r = list(raw)
-        if (len(r) == PACKET_LEN
+        r = _as_packet(raw)
+        if (r is not None
                 and r[0] == REPORT_ID
                 and r[1] == CMD_WRITE_BUFFER
                 and (sum(r) & 0xFF) == CHECKSUM_TARGET

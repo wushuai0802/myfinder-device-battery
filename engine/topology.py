@@ -34,8 +34,8 @@ def usb_parent(path):
     """Exact Windows USB-parent PnP instance, or None; no handles to the HID."""
     if os.name != "nt":
         return None
-    setup = c.WinDLL("setupapi", use_last_error=True)
-    cfg = c.WinDLL("cfgmgr32", use_last_error=True)
+    setup = c.WinDLL("setupapi", winmode=0x00000800, use_last_error=True)
+    cfg = c.WinDLL("cfgmgr32", winmode=0x00000800, use_last_error=True)
     setup.SetupDiCreateDeviceInfoList.argtypes = [c.c_void_p, c.c_void_p]
     setup.SetupDiCreateDeviceInfoList.restype = c.c_void_p
     setup.SetupDiOpenDeviceInterfaceW.argtypes = [c.c_void_p, c.c_wchar_p, c.c_uint32, c.POINTER(_Interface)]
@@ -499,8 +499,8 @@ def discover(paths, excluded=(), *, full=False):
                 if path not in present:
                     _descriptor_cache.pop(path)
     from standardhid import Caps
-    kernel = c.WinDLL("kernel32", use_last_error=True)
-    hid = c.WinDLL("hid", use_last_error=True)
+    kernel = c.WinDLL("kernel32", winmode=0x00000800, use_last_error=True)
+    hid = c.WinDLL("hid", winmode=0x00000800, use_last_error=True)
     kernel.CreateFileW.argtypes = [c.c_wchar_p, c.c_uint32, c.c_uint32, c.c_void_p, c.c_uint32, c.c_uint32, c.c_void_p]
     kernel.CreateFileW.restype = c.c_void_p
     kernel.CloseHandle.argtypes = [c.c_void_p]
