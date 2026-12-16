@@ -31,8 +31,8 @@ def set_output_report(path, frame: bytes) -> bool:
     try:
         from ctypes import wintypes
 
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        hid_dll = ctypes.WinDLL("hid", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", winmode=0x00000800, use_last_error=True)
+        hid_dll = ctypes.WinDLL("hid", winmode=0x00000800, use_last_error=True)
         kernel32.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
                                          wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
         kernel32.CreateFileW.restype = wintypes.HANDLE

@@ -157,9 +157,9 @@ def report_lengths(kind, maximum, values, buttons, complete=True):
 
 class WindowsInventory:
     def __init__(self):
-        self.setup = c.WinDLL("setupapi", use_last_error=True)
-        self.kernel = c.WinDLL("kernel32", use_last_error=True)
-        self.hid = c.WinDLL("hid", use_last_error=True)
+        self.setup = c.WinDLL("setupapi", winmode=0x00000800, use_last_error=True)
+        self.kernel = c.WinDLL("kernel32", winmode=0x00000800, use_last_error=True)
+        self.hid = c.WinDLL("hid", winmode=0x00000800, use_last_error=True)
 
         def bind(library, name, returns, *args):
             function = getattr(library, name)

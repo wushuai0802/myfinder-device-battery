@@ -230,6 +230,10 @@ def _next_feature_seq() -> int:
         return _feature_seq
 
 
+def _write_ok(written, expected: int) -> bool:
+    return type(written) is int and written > 0 and written >= expected
+
+
 def _exchange(
     dev,
     family: Family,
@@ -250,7 +254,7 @@ def _exchange(
             else family.output_report.length
         )
         padded = _padded(request, target_len)
-        if dev.write(list(padded)) != len(padded):
+        if not _write_ok(dev.write(list(padded)), len(padded)):
             return None, False
         return _read_inputs(dev, family, read, clock, padded, accept), True
     if not request or read.transport not in ("feature", "featureGet") or family.feature_report is None:
@@ -261,7 +265,7 @@ def _exchange(
     if read.transport == "feature" and seq_at is not None and 1 <= seq_at < len(padded):
         padded[seq_at] = _next_feature_seq()
     sent_bytes = bytes(padded)
-    if read.transport == "feature" and dev.send_feature_report(list(padded)) != len(padded):
+    if read.transport == "feature" and not _write_ok(dev.send_feature_report(list(padded)), len(padded)):
         return None, False
     wait_ms = getattr(read, "wait_ms", 0) if read.transport == "feature" else 0
     if wait_ms > 0:
@@ -310,7 +314,7 @@ def _send_prelude(dev, family: Family, read: Read) -> bool:
             return False
         for item in read.prelude:
             padded = _padded(item, family.output_report.length)
-            if dev.write(list(padded)) != len(padded):
+            if not _write_ok(dev.write(list(padded)), len(padded)):
                 return False
         return True
     if read.transport == "feature":
@@ -318,7 +322,7 @@ def _send_prelude(dev, family: Family, read: Read) -> bool:
             return False
         for item in read.prelude:
             padded = _padded(item, family.feature_report.length)
-            if dev.send_feature_report(list(padded)) != len(padded):
+            if not _write_ok(dev.send_feature_report(list(padded)), len(padded)):
                 return False
         return True
     return False

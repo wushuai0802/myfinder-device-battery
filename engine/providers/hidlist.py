@@ -69,7 +69,7 @@ _PRESENT = 0x00              # CM_GET_DEVICE_INTERFACE_LIST_PRESENT
 _cfgmgr = None
 if sys.platform == "win32":
     try:
-        _cfgmgr = ctypes.WinDLL("cfgmgr32")
+        _cfgmgr = ctypes.WinDLL("cfgmgr32", winmode=0x00000800)
         _cfgmgr.CM_Get_Device_Interface_List_SizeW.argtypes = [
             ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(_GUID), ctypes.c_wchar_p, ctypes.c_ulong]
         _cfgmgr.CM_Get_Device_Interface_List_SizeW.restype = ctypes.c_ulong

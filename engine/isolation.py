@@ -62,7 +62,7 @@ class KillJob:
         self.handle = None
         if os.name != "nt":
             return
-        self.kernel = c.WinDLL("kernel32", use_last_error=True)
+        self.kernel = c.WinDLL("kernel32", winmode=0x00000800, use_last_error=True)
         self.kernel.CreateJobObjectW.argtypes = [c.c_void_p, c.c_wchar_p]
         self.kernel.CreateJobObjectW.restype = c.c_void_p
         self.kernel.SetInformationJobObject.argtypes = [c.c_void_p, c.c_int, c.c_void_p, c.c_uint32]
