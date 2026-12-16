@@ -341,8 +341,52 @@ static class LocalApiTests {
             int badIdStatus;
             string badIdResp = PostRpc(srv.Port, token, "{\"jsonrpc\":\"2.0\",\"id\":\"req-\\uD83D-test\",\"method\":\"ping\"}", out badIdStatus);
             Check(badIdStatus == 200 && (badIdResp.Contains("\"ok\":true") || badIdResp.Contains("-32700")), "JSON-RPC with unpaired surrogate id returns a valid HTTP 200 response without dropping the socket");
+
+            // 8. Reject invalid HTTP versions, control chars in target, and duplicate Authorization headers.
+            int badVerStatus;
+            SendRawHttp(srv.Port, "POST /rpc GARBAGE/9.9\r\nHost: 127.0.0.1:" + srv.Port + "\r\nAuthorization: Bearer " + token + "\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}", out badVerStatus);
+            Check(badVerStatus == 400, "invalid HTTP version in request line is rejected with 400");
+
+            int dupAuthStatus;
+            SendRawHttp(srv.Port, "POST /rpc HTTP/1.1\r\nHost: 127.0.0.1:" + srv.Port + "\r\nAuthorization: Bearer wrong\r\nAuthorization: Bearer " + token + "\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}", out dupAuthStatus);
+            Check(dupAuthStatus == 400, "duplicate Authorization header is rejected with 400");
+
+            // 9. Oversized numeric JSON-RPC id falls back to null cleanly (bounded like string id).
+            var bigNumId = (Dictionary<string, object>)PackJson.Parse(Encoding.UTF8.GetBytes("{\"id\":" + new string('9', 100) + "}"));
+            Check(LocalApiServer.FormatJsonRpcId(bigNumId) == "null", "FormatJsonRpcId bounds numeric id length to 64 chars");
+
             srv.Stop();
         }
+
+        // 10. Red Line 2: WriteProtectedSessionFile succeeds when an ancestor directory is an NTFS junction,
+        // while still rejecting a directory target leaf.
+        string jReal = Path.Combine(dir, "j-real");
+        string jLink = Path.Combine(dir, "j-link");
+        Directory.CreateDirectory(jReal);
+        var mk = new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c mklink /J \"" + jLink + "\" \"" + jReal + "\"") {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true
+        };
+        using (var proc = System.Diagnostics.Process.Start(mk)) {
+            proc.WaitForExit(5000);
+            if (proc.ExitCode == 0 && Directory.Exists(jLink)) {
+                try {
+                    string junctionSession = Path.Combine(jLink, "api-session.json");
+                    using (var jSrv = new LocalApiServer(junctionSession)) {
+                        jSrv.Start(0);
+                        Check(jSrv.IsRunning && File.Exists(junctionSession) && File.Exists(Path.Combine(jReal, "api-session.json")),
+                            "Red Line 2: LocalApiServer starts and writes api-session.json through an NTFS junction ancestor");
+                        jSrv.Stop();
+                        Check(!File.Exists(junctionSession), "Red Line 2: LocalApiServer Stop deletes api-session.json cleanly through junction ancestor");
+                    }
+                } finally {
+                    try { Directory.Delete(jLink); } catch (IOException ex) { Console.Error.WriteLine("junction cleanup: " + ex.Message); }
+                }
+            }
+        }
+        bool dirTargetRejected = false;
+        try { LocalApiServer.WriteProtectedSessionFile(jReal, 54321, "tok"); }
+        catch (InvalidDataException) { dirTargetRejected = true; }
+        Check(dirTargetRejected, "WriteProtectedSessionFile rejects directory leaf target");
     }
 
     [STAThread]

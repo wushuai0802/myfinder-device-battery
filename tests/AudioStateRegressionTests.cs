@@ -186,6 +186,7 @@ static class AudioStateRegressionTests {
             BrokerCapturesBeforeWaiting(false);BrokerCapturesBeforeWaiting(true);
             DeviceScopesStayIndependent();
             BrokerDecodeAndDisposeSafety();
+            NotificationListenerCoalescingSafety();
             AudioControlNanAndNullGuards();
             Console.WriteLine("PASS "+checks+" audio snapshot/target-generation regression checks; no live hardware/audio/settings accessed");return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}
@@ -241,5 +242,28 @@ static class AudioStateRegressionTests {
         client.Dispose();
         var afterDispose=client.Query(new AudioCommand {Operation="read"});
         Check(afterDispose!=null&&!afterDispose.OperationSucceeded&&afterDispose.Error.Contains("退出"),"disposed AudioBrokerClient returns clean error and stays idempotent");
+    }
+    static void NotificationListenerCoalescingSafety(){
+        var listenerType=typeof(AudioControl).GetNestedType("NotificationListener",BindingFlags.NonPublic);
+        Check(listenerType!=null,"NotificationListener type exists");
+        var listener=System.Runtime.Serialization.FormatterServices.GetUninitializedObject(listenerType);
+        int invocations=0;
+        using(var firstEntered=new ManualResetEvent(false))
+        using(var releaseFirst=new ManualResetEvent(false))
+        using(var secondDone=new ManualResetEvent(false)){
+            listenerType.GetField("gate",BindingFlags.NonPublic|BindingFlags.Instance).SetValue(listener,new object());
+            listenerType.GetField("changed",BindingFlags.NonPublic|BindingFlags.Instance).SetValue(listener,new Action(delegate{
+                int n=Interlocked.Increment(ref invocations);
+                if(n==1){firstEntered.Set();Wait(releaseFirst);}
+                else if(n==2){secondDone.Set();}
+            }));
+            var signal=listenerType.GetMethod("Signal",BindingFlags.NonPublic|BindingFlags.Instance);
+            signal.Invoke(listener,new object[]{false});
+            Check(firstEntered.WaitOne(3000),"first Signal(false) invokes changed callback");
+            // Trailing non-topology notification (e.g., WASAPI volume change) arriving while changed() is running must NOT be dropped.
+            signal.Invoke(listener,new object[]{false});
+            releaseFirst.Set();
+            Check(secondDone.WaitOne(3000)&&Volatile.Read(ref invocations)==2,"trailing Signal(false) during in-flight changed() re-runs callback instead of being dropped");
+        }
     }
 }

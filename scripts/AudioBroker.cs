@@ -50,7 +50,7 @@ namespace AtkBattery {
             // A settings change must never retarget an operation already submitted.
             if(command==null)return Unknown("无效的音频请求。",false);
             if(disposed||shuttingDown||isSystemShuttingDown())return Unknown("音频组件已退出。",false);
-            var bindings=command.Settings??DeviceSettings.Current;
+            var bindings=command.Settings??DeviceSettings.Current??new AudioBindings();
             var captured=new AudioBindings {SpeakerEndpointId=bindings.SpeakerEndpointId,HeadsetEndpointId=bindings.HeadsetEndpointId,MicrophoneEndpointId=bindings.MicrophoneEndpointId,ExplicitAudioBindingsOnly=bindings.ExplicitAudioBindingsOnly};
             command=new AudioCommand {Operation=command.Operation,Target=command.Target,Endpoint=command.Endpoint,Percent=command.Percent,Mute=command.Mute,SessionKey=command.SessionKey,TargetEndpoint=command.TargetEndpoint,IncludeSessions=command.IncludeSessions,Settings=captured};
             lock(gate){
@@ -64,7 +64,9 @@ namespace AtkBattery {
                     // ProcessStartInfo in .NET Framework has no StandardInputEncoding and defaults to OEM/ANSI (e.g. CP936 GBK on Chinese Windows).
                     // Wrap BaseStream in UTF-8 without BOM (leaveOpen: true) so non-ASCII SessionKey paths match RunServer's UTF-8 StreamReader.
                     inputWriter=new StreamWriter(process.StandardInput.BaseStream,new UTF8Encoding(false),1024,true) {AutoFlush=true};
-                    job=new ChildProcessJob(process);
+                    var prevJob=Interlocked.Exchange(ref job,new ChildProcessJob(process));
+                    if(prevJob!=null)prevJob.Dispose();
+                    if(disposed||shuttingDown||isSystemShuttingDown()){Stop();return Unknown("音频组件已退出。",false);}
                 }
                 command.Id=++sequence;inputWriter.WriteLine(Encode(command));
                 var input=process.StandardOutput;var line=Task.Factory.StartNew(delegate{try{return AppRuntime.ReadLineBounded(input,262144);}catch(Exception ex){SafeDiagnostic.Transition("audio_broker","read_line:"+ex.GetType().Name);return null;}});
@@ -82,7 +84,14 @@ namespace AtkBattery {
         bool Stop(){
             DisposeJob();
             if(process==null){DisposeInputWriter();quarantined=false;return true;}
-            try{if(!process.HasExited)process.Kill();if(!process.WaitForExit(2500)){DisposeInputWriter();quarantined=true;return false;}}catch(InvalidOperationException ex){SafeDiagnostic.Transition("audio_broker","kill:"+ex.GetType().Name);}catch(System.ComponentModel.Win32Exception ex){SafeDiagnostic.Transition("audio_broker","kill:"+ex.GetType().Name);DisposeInputWriter();quarantined=true;return false;}
+            try{if(!process.HasExited)process.Kill();if(!process.WaitForExit(2500)){DisposeInputWriter();quarantined=true;return false;}}
+            catch(InvalidOperationException ex){SafeDiagnostic.Transition("audio_broker","kill:"+ex.GetType().Name);}
+            catch(System.ComponentModel.Win32Exception ex){
+                SafeDiagnostic.Transition("audio_broker","kill:"+ex.GetType().Name);
+                bool alreadyExited=false;
+                try{alreadyExited=process.HasExited||process.WaitForExit(250);}catch(Exception exitEx){SafeDiagnostic.Transition("audio_broker","kill_check:"+exitEx.GetType().Name);}
+                if(!alreadyExited){DisposeInputWriter();quarantined=true;return false;}
+            }
             DisposeInputWriter();
             process.Dispose();process=null;quarantined=false;return true;
         }
