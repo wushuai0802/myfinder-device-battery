@@ -746,9 +746,10 @@ namespace AtkBattery {
             if(String.IsNullOrWhiteSpace(path)||!File.Exists(path))return;
             string backup=path+".unread.bak";
             if(File.Exists(backup))return;
-            if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)return;
+            FileAttributes attrs=File.GetAttributes(path);
+            if((attrs&FileAttributes.Directory)!=0||((attrs&FileAttributes.ReparsePoint)!=0&&!AdaptationEvidence.IsCloudPlaceholderReparsePoint(path)))return;
             byte[] raw;
-            using(var file=File.OpenRead(path))using(var buffer=new MemoryStream()){
+            using(var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))using(var buffer=new MemoryStream()){
                 byte[] chunk=new byte[8192];int read;
                 while((read=file.Read(chunk,0,chunk.Length))>0){
                     if(buffer.Length+read>65536)return;
@@ -762,7 +763,10 @@ namespace AtkBattery {
             try{
                 File.WriteAllBytes(temporary,raw);
                 AtomicText.ReplaceFile(temporary,backup);
-            }finally{if(File.Exists(temporary))File.Delete(temporary);}
+            }finally{
+                try{if(File.Exists(temporary))File.Delete(temporary);}
+                catch(Exception ex){SafeDiagnostic.Transition("settings","cleanup_unread_tmp:"+ex.GetType().Name);}
+            }
         }
         public static void SetEndpoint(string role,string id) {
             lock(Gate) {
@@ -1040,11 +1044,12 @@ namespace AtkBattery {
         internal static AudioBindings LoadBindings(string path) {
             if(String.IsNullOrWhiteSpace(path))throw new ArgumentException("Invalid settings path.");
             if(!File.Exists(path))return new AudioBindings();
-            if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)throw new InvalidDataException("Audio settings file cannot be a reparse point");
-            var info=new FileInfo(path);
-            if(info.Length>65536)throw new InvalidDataException("Audio settings file is too large");
+            FileAttributes attrs=File.GetAttributes(path);
+            if((attrs&FileAttributes.Directory)!=0)throw new InvalidDataException("Audio settings path cannot be a directory");
+            if((attrs&FileAttributes.ReparsePoint)!=0&&!AdaptationEvidence.IsCloudPlaceholderReparsePoint(path))throw new InvalidDataException("Audio settings file cannot be a reparse point");
             byte[] raw;
-            using(var file=File.OpenRead(path))using(var buffer=new MemoryStream()) {
+            using(var file=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))using(var buffer=new MemoryStream()) {
+                if(file.Length>65536)throw new InvalidDataException("Audio settings file is too large");
                 byte[] chunk=new byte[8192];int read;
                 while((read=file.Read(chunk,0,chunk.Length))>0) {
                     if(buffer.Length+read>65536)throw new InvalidDataException("Audio settings file is too large");
@@ -1126,7 +1131,11 @@ namespace AtkBattery {
         internal static void SaveBindings(string path,AudioBindings bindings) {
             if(String.IsNullOrWhiteSpace(path))throw new ArgumentException("Invalid settings path.");
             if(bindings==null)throw new InvalidDataException("Invalid audio settings");
-            if(File.Exists(path)&&(File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)throw new InvalidDataException("Audio settings file cannot be a reparse point");
+            if(File.Exists(path)) {
+                FileAttributes attrs=File.GetAttributes(path);
+                if((attrs&FileAttributes.Directory)!=0)throw new InvalidDataException("Audio settings path cannot be a directory");
+                if((attrs&FileAttributes.ReparsePoint)!=0&&!AdaptationEvidence.IsCloudPlaceholderReparsePoint(path))throw new InvalidDataException("Audio settings file cannot be a reparse point");
+            }
             bindings=bindings.Clone();Validate(bindings);
             string directory=Path.GetDirectoryName(Path.GetFullPath(path));
             Directory.CreateDirectory(directory);
@@ -1148,7 +1157,10 @@ namespace AtkBattery {
                         System.Threading.Thread.Sleep(attempt==0?25:60);
                     }
                 }
-            } finally {if(File.Exists(temporary))File.Delete(temporary);}
+            } finally {
+                try{if(File.Exists(temporary))File.Delete(temporary);}
+                catch(Exception ex){SafeDiagnostic.Transition("settings","cleanup_save_tmp:"+ex.GetType().Name);}
+            }
         }
     }
 }

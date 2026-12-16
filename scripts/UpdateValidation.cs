@@ -151,7 +151,7 @@ namespace AtkBattery {
         internal static byte[] ReadBytes(string path,int limit){
             if(limit<0)throw new ArgumentOutOfRangeException("limit");
             UpdatePaths.NoLinks(path);
-            using(var input=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read))using(var output=new MemoryStream()){
+            using(var input=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))using(var output=new MemoryStream()){
                 if(input.Length>limit)throw new InvalidDataException("Update metadata exceeds its limit.");byte[] buffer=new byte[8192];int count;
                 while((count=input.Read(buffer,0,buffer.Length))!=0){if(output.Length+count>limit)throw new InvalidDataException("Update metadata exceeds its limit.");output.Write(buffer,0,count);}return output.ToArray();
             }
@@ -226,7 +226,7 @@ namespace AtkBattery {
             }
             if(result==null)throw new InvalidDataException("The exact package filename is absent from signed checksums.");return result;
         }
-        internal static string HashFile(string file){using(var stream=File.OpenRead(file))using(var hash=SHA256.Create())return BitConverter.ToString(hash.ComputeHash(stream)).Replace("-","").ToLowerInvariant();}
+        internal static string HashFile(string file){using(var stream=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))using(var hash=SHA256.Create())return BitConverter.ToString(hash.ComputeHash(stream)).Replace("-","").ToLowerInvariant();}
         internal static void VerifyAndExtract(string zipPath,byte[] sums,byte[] signature,string publicKey,string directory,string version,CancellationToken token){
             if(sums==null||sums.Length>262144)throw new InvalidDataException("Release checksums are missing or too large.");
             VerifySignature(sums,signature,publicKey);string name=UpdateTrust.ZipName(version);
@@ -277,8 +277,9 @@ namespace AtkBattery {
         }
         static bool BytesEqual(byte[] a,byte[] b){
             if(a==null||b==null||a.Length!=b.Length)return false;
-            for(int i=0;i<a.Length;i++)if(a[i]!=b[i])return false;
-            return true;
+            int diff=0;
+            for(int i=0;i<a.Length;i++)diff|=a[i]^b[i];
+            return diff==0;
         }
         static void CollectFilesNoLinks(string root,string current,List<string> files){
             UpdatePaths.NoLinks(current);

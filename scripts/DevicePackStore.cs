@@ -85,7 +85,10 @@ namespace AtkBattery {
         DevicePackState state=new DevicePackState();bool valid=true;static int checking;
         internal static DateTime NormalizeUtc(DateTime value){
             if(value==DateTime.MinValue)return DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);
-            return value.Kind==DateTimeKind.Unspecified?DateTime.SpecifyKind(value,DateTimeKind.Utc):value.ToUniversalTime();
+            if(value.Kind==DateTimeKind.Utc)return value;
+            if(value.Kind==DateTimeKind.Unspecified)return DateTime.SpecifyKind(value,DateTimeKind.Utc);
+            if(value<=DateTime.MinValue.AddDays(1)||value>=DateTime.MaxValue.AddDays(-1))return DateTime.SpecifyKind(value,DateTimeKind.Utc);
+            return value.ToUniversalTime();
         }
         internal DevicePackManager(string directory,IUpdateTransport transport,Func<string,long,Func<string>,CancellationToken,bool> activation,DateTime start)
             :this(directory,transport,activation,start,DevicePackTrust.Keys(),new Random().Next(61)){}
@@ -297,7 +300,7 @@ namespace AtkBattery {
                 lock(gate){state.LastSuccessUtc=now;state.Result="pack_enabled";try{Save();}catch(Exception ex){SafeDiagnostic.Transition("device_pack","status_write:"+ex.GetType().Name);state.Result="pack_status_write_failed";}}
             }catch(Exception error){lock(gate){
                 string reason=FailureCode(error);RememberFailure(reason);
-                try{if(candidate!=null){if(promoted&&state.Current!=null&&state.Current.Version==candidate.Version)Rollback(reason);else Quarantine(candidate,reason);}state.Result=reason;Save();}
+                try{if(candidate!=null){if(promoted&&state.Current!=null&&state.Current.Version==candidate.Version)Rollback(reason);else if(reason!="pack_cancelled")Quarantine(candidate,reason);}state.Result=reason;Save();}
                 catch(Exception ex){SafeDiagnostic.Transition("device_pack","check_recover:"+ex.GetType().Name);valid=false;state.Result="pack_storage_failed";}
             }}finally{
                 if(stage!=null)try{foreach(string path in new[]{stage,stage+".sig"}){DevicePackFiles.NoLinks(path);if(File.Exists(path))File.Delete(path);}}catch(Exception ex){SafeDiagnostic.Transition("device_pack","cleanup_stage:"+ex.GetType().Name);}

@@ -148,7 +148,8 @@ namespace AtkBattery {
             var security=new DirectorySecurity();
             security.SetAccessRuleProtection(true,false);
             using(var identity=WindowsIdentity.GetCurrent()){
-                var user=identity.User;
+                var user=identity!=null?identity.User:null;
+                if(user==null)throw new InvalidOperationException("Cannot resolve current Windows user SID.");
                 security.AddAccessRule(new FileSystemAccessRule(user,FileSystemRights.FullControl,InheritanceFlags.ContainerInherit|InheritanceFlags.ObjectInherit,PropagationFlags.None,AccessControlType.Allow));
             }
             if(Directory.Exists(directory)){
@@ -170,33 +171,47 @@ namespace AtkBattery {
             // user-only ACL helper directory first, then verify hashes of the exact
             // copied scripts before launching PowerShell (eliminating copy->verify TOCTOU
             // and preventing retry collisions in an existing work directory).
-            foreach(string name in HelperScriptNames){
-                string source=Path.Combine(scriptsDir,name);
-                UpdatePaths.NoLinks(source);
-                File.Copy(source,Path.Combine(helper,name),false);
+            try{
+                foreach(string name in HelperScriptNames){
+                    string source=Path.Combine(scriptsDir,name);
+                    UpdatePaths.NoLinks(source);
+                    File.Copy(source,Path.Combine(helper,name),false);
+                }
+                VerifyInstalledHelperScripts(installRoot,helper);
+                return helper;
+            }catch{
+                try{UpdatePaths.DeleteTree(helper);}catch(Exception cleanupEx){SafeDiagnostic.Transition("update_process","cleanup_helper:"+cleanupEx.GetType().Name);}
+                throw;
             }
-            VerifyInstalledHelperScripts(installRoot,helper);
-            return helper;
         }
         public void Start(PreparedUpdate update){
             if(update==null)throw new ArgumentNullException("update");
             if(String.IsNullOrEmpty(root))throw new InvalidDataException("Install root directory is unavailable.");
+            UpdateVersion.Parse(update.Version);
             if(update.PortableInstall&&String.IsNullOrWhiteSpace(update.InstallDirectory))throw new InvalidDataException("Portable update installation requires an explicit target directory.");
             string target=String.IsNullOrWhiteSpace(update.InstallDirectory)?root:UpdateInstallPaths.ValidateTargetOrThrow(update.InstallDirectory,root,dataDirectory,true);
             if(update.PortableInstall&&UpdateInstallPaths.IsSameDirectory(target,root))throw new InvalidDataException("Portable copies cannot be updated in place.");
             string helper=StageHelperDirectory(root,update.WorkDirectory);
-            using(var parent=Process.GetCurrentProcess()){
-                var args=new List<string>{"-ExecutablePath",executable,"-DataDirectory",dataDirectory,"-Version",update.Version,"-WorkDirectory",update.WorkDirectory,"-ParentId",parent.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),"-ParentStartUtc",parent.StartTime.ToUniversalTime().ToString("o")};
-                if(update.PortableInstall){
-                    args.Add("-PortableInstall");
-                    args.Add("-TargetInstallDirectory");
-                    args.Add(target);
-                }else if(!UpdateInstallPaths.IsSameDirectory(target,root)){
-                    args.Add("-TargetInstallDirectory");
-                    args.Add(target);
+            bool started=false;
+            try{
+                using(var parent=Process.GetCurrentProcess()){
+                    var args=new List<string>{"-ExecutablePath",executable,"-DataDirectory",dataDirectory,"-Version",update.Version,"-WorkDirectory",update.WorkDirectory,"-ParentId",parent.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),"-ParentStartUtc",parent.StartTime.ToUniversalTime().ToString("o",System.Globalization.CultureInfo.InvariantCulture)};
+                    if(update.PortableInstall){
+                        args.Add("-PortableInstall");
+                        args.Add("-TargetInstallDirectory");
+                        args.Add(target);
+                    }else if(!UpdateInstallPaths.IsSameDirectory(target,root)){
+                        args.Add("-TargetInstallDirectory");
+                        args.Add(target);
+                    }
+                    var info=HelperStartInfo(Path.Combine(helper,"Apply-Update.ps1"),args);
+                    using(var process=Process.Start(info)){if(process==null)throw new IOException("Update helper could not start.");}
+                    started=true;
                 }
-                var info=HelperStartInfo(Path.Combine(helper,"Apply-Update.ps1"),args);
-                using(var process=Process.Start(info)){if(process==null)throw new IOException("Update helper could not start.");}
+            }finally{
+                if(!started){
+                    try{UpdatePaths.DeleteTree(helper);}catch(Exception cleanupEx){SafeDiagnostic.Transition("update_process","cleanup_start_helper:"+cleanupEx.GetType().Name);}
+                }
             }
         }
         internal void RequestExit(){
