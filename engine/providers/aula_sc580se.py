@@ -54,6 +54,8 @@ def make_request(sequence=1) -> bytes:
 def parse_reply(raw: object, *, sequence=None) -> Optional[Tuple[Optional[int], bool, str]]:
     """Decode one 33-byte Feature 0x0C reply into (percent, charging, approx) or None."""
     # beta.1 accepted any reply of at least 22 bytes; only the 0212 sequenced path is exact.
+    if sequence is not None and (type(sequence) is not int or not 1 <= sequence <= 255):
+        return None
     if (not isinstance(raw, (bytes, bytearray, list, tuple)) or len(raw) < 22
             or (sequence is not None and len(raw) != REPORT_LEN)):
         return None
@@ -94,6 +96,8 @@ class AulaSc580seProvider(BatteryHidProvider):
 
     @staticmethod
     def _device_key(info) -> str:
+        if not isinstance(info, dict):
+            return ""
         return str(info.get("physical_id") or repr(info.get("path")))
 
     def device_name(self, info):
@@ -107,9 +111,11 @@ class AulaSc580seProvider(BatteryHidProvider):
     def _pick(self, infos):
         candidates = [
             info for info in infos
-            if info.get("vendor_id") == VID
-            and info.get("product_id") in PIDS
-            and (info.get("usage_page"), info.get("usage")) == COLLECTION
+            if isinstance(info, dict)
+            and type(info.get("vendor_id")) is int and info["vendor_id"] == VID
+            and type(info.get("product_id")) is int and info["product_id"] in PIDS
+            and type(info.get("usage_page")) is int and type(info.get("usage")) is int
+            and (info["usage_page"], info["usage"]) == COLLECTION
         ]
         proven = []
         for info in candidates:
@@ -118,26 +124,30 @@ class AulaSc580seProvider(BatteryHidProvider):
                     and isinstance(sizes, dict)
                     and type(sizes.get(str(REPORT_ID))) is int and sizes[str(REPORT_ID)] == REPORT_LEN):
                 proven.append(info)
-        if len(proven) != 1 or not proven[0].get("path"):
+        path = proven[0].get("path") if len(proven) == 1 else None
+        if (len(proven) != 1 or not isinstance(path, (bytes, str)) or not path
+                or (b"\0" if isinstance(path, bytes) else "\0") in path):
             suffix = report_proof_summary(candidates[0], "feature", include_declared=True) if len(candidates) == 1 else ""
             self._diag.append("feature 0x0C/33B collection not proven: nothing sent" + suffix)
             return None
         return proven[0]
 
     def _query(self, dev, info):
+        if not isinstance(info, dict):
+            return None
         sequence = None
-        if info["product_id"] == 0x5B5F and info.get("release_number") == 0x0212:
+        if (type(info.get("product_id")) is int and info["product_id"] == 0x5B5F
+                and type(info.get("release_number")) is int and info["release_number"] == 0x0212):
             self._sequence = self._sequence % 255 + 1
             sequence = self._sequence
         request = make_request(sequence or 1)
         try:
             sent = dev.send_feature_report(request)
-            # Windows pads Feature writes and may report the padded length; only a
-            # non-positive count is a failure (beta.1 behaviour, wired reads work).
-            if type(sent) is int and sent <= 0:
+            # Windows pads Feature writes and may report the padded length; accept >= len(request).
+            if type(sent) is not int or sent <= 0 or sent < len(request):
                 self._diag.append("SC580 short or failed battery query")
                 return None
-        except OSError:
+        except (OSError, ValueError):
             self._diag.append("SC580 short or failed battery query")
             return None
         key = self._device_key(info)
@@ -145,7 +155,7 @@ class AulaSc580seProvider(BatteryHidProvider):
             time.sleep(0.02)
             try:
                 raw = dev.get_feature_report(REPORT_ID, REPORT_LEN)
-            except OSError:
+            except (OSError, ValueError):
                 continue
             parsed = parse_reply(raw, sequence=sequence)
             if parsed is not None:

@@ -63,8 +63,11 @@ def parse_reply(raw: object, *, cable: bool) -> Optional[Tuple[Optional[int], bo
     """Return `(level_or_none, charging, online)` for a Feature 0x51 reply, else None."""
     if not isinstance(raw, (bytes, bytearray, list, tuple)) or len(raw) < 13:
         return None
+    if not isinstance(raw, (bytes, bytearray)):
+        if any(type(b) is not int or not 0 <= b <= 255 for b in raw[:13]):
+            return None
     try:
-        buf = bytes(raw)
+        buf = bytes(raw[:13])
     except (TypeError, ValueError):
         return None
     if buf[0] != REPORT_ID or buf[1] != CMD_STATE:
@@ -93,6 +96,8 @@ def _valid_parent(physical: object) -> bool:
 
 
 def _proven_feature_len(info: dict) -> Optional[int]:
+    if not isinstance(info, dict):
+        return None
     feat_len = info.get("feature_report_length")
     sizes = info.get("feature_report_sizes")
     if (
@@ -107,6 +112,14 @@ def _proven_feature_len(info: dict) -> Optional[int]:
     return feat_len
 
 
+def _valid_path(path: object) -> bool:
+    return (
+        isinstance(path, (bytes, str))
+        and bool(path)
+        and (b"\0" if isinstance(path, bytes) else "\0") not in path
+    )
+
+
 class MachenikeL7MixProvider(Provider):
     """Machenike L7 Mix (248A:FF4C / FF4E) guarded battery reader."""
 
@@ -119,16 +132,20 @@ class MachenikeL7MixProvider(Provider):
         return list(self._diag[-6:])
 
     def _pick(self, infos: List[dict], pid: int) -> Optional[Tuple[dict, int]]:
+        if type(pid) is not int or pid not in IFACE_BY_PID:
+            return None
         want_iface = IFACE_BY_PID[pid]
         candidates = [
             d for d in infos
-            if d.get("vendor_id") == VID
-            and d.get("product_id") == pid
-            and d.get("interface_number") == want_iface
-            and (d.get("usage_page"), d.get("usage")) == COLLECTION
-            and "l7 mix" in str(d.get("product_string") or "").casefold()
-            and isinstance(d.get("path"), (bytes, str))
-            and bool(d.get("path"))
+            if isinstance(d, dict)
+            and type(d.get("vendor_id")) is int and d["vendor_id"] == VID
+            and type(d.get("product_id")) is int and d["product_id"] == pid
+            and type(d.get("interface_number")) is int and d["interface_number"] == want_iface
+            and type(d.get("usage_page")) is int and type(d.get("usage")) is int
+            and (d["usage_page"], d["usage"]) == COLLECTION
+            and isinstance(d.get("product_string"), str)
+            and "l7 mix" in d["product_string"].casefold()
+            and _valid_path(d.get("path"))
             and _valid_parent(d.get("physical_id"))
         ]
         if len(candidates) != 1:
@@ -143,10 +160,11 @@ class MachenikeL7MixProvider(Provider):
     def _query(self, info: dict, feat_len: int, *, cable: bool) -> Optional[Tuple[Optional[int], bool, bool]]:
         dev = None
         try:
-            dev = hid_guard.open_device(self.name)
+            dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
             dev.open_path(info["path"])
             req = make_request(feat_len)
-            if dev.send_feature_report(req) != len(req):
+            written = dev.send_feature_report(req)
+            if type(written) is not int or written <= 0 or written < len(req):
                 self._diag.append("short/failed Feature 0x51 write; no retry")
                 return None
             for _ in range(POLL_ATTEMPTS):
@@ -160,15 +178,17 @@ class MachenikeL7MixProvider(Provider):
             if dev is not None:
                 try:
                     dev.close()
-                except OSError:
+                except (OSError, ValueError):
                     self._diag.append("HID handle close failed")
 
     def poll(self) -> List[DeviceStatus]:
         self._diag = []
         try:
             inventory = hidlist.enumerate(VID)
-        except OSError:
+        except (OSError, ValueError):
             self._diag.append("enumeration failed: nothing sent")
+            return []
+        if not inventory:
             return []
 
         # Query USB cable first so one mouse stays one card even while plugged in.

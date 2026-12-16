@@ -56,7 +56,7 @@ class VgnBeiyingProvider(H.BatteryHidProvider):
 
     def poll(self):
         result, diagnostics = [], []
-        original = self.vid, self.pids
+        original = self.vid, self.pids, self.charging_known
         try:
             for vid in sorted({vid for vid, _ in PIDS}):
                 self.vid = vid
@@ -64,21 +64,28 @@ class VgnBeiyingProvider(H.BatteryHidProvider):
                 result.extend(super().poll())
                 diagnostics.extend(self._diag)
         finally:
-            self.vid, self.pids = original
+            self.vid, self.pids, self.charging_known = original
             self._diag = diagnostics
         return result
 
     def _pick(self, infos):
         info = super()._pick(infos)
-        if info is not None and any(info.get(direction + "_report_sizes") != {"19": 20}
-                                    for direction in ("input", "output")):
-            self._diag.append("single byte-array report not proven: nothing sent")
+        if info is None:
             return None
+        for direction in ("input", "output"):
+            sizes = info.get(direction + "_report_sizes")
+            if (not isinstance(sizes, dict) or len(sizes) != 1
+                    or type(sizes.get("19")) is not int or sizes["19"] != 20):
+                self._diag.append("single byte-array report not proven: nothing sent")
+                return None
         return info
 
     def _query(self, dev, info):
-        identity = (info["vendor_id"], info["product_id"])
+        if not isinstance(info, dict):
+            return None
+        identity = (info.get("vendor_id"), info.get("product_id"))
         # Only #190 supplies a controlled plugged/unplugged charging comparison.
+        # BatteryHidProvider.poll() reads self.charging_known after _query returns.
         self.charging_known = identity == (0x258A, 0x024F)
         original_parse = self.parse_reply
         if identity == (0x258A, 0x0150):

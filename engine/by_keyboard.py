@@ -15,7 +15,11 @@ def make_request():
 
 def payload(reply, command, *, check_checksum=False):
     """Accept one complete numbered packet; never accept a read-query echo."""
-    if (len(reply) != 20 or any(type(b) is not int or not 0 <= b <= 255 for b in reply)
+    if (not isinstance(reply, (bytes, bytearray, list, tuple))
+            or type(command) is not int or not 0 <= command <= 255
+            or len(reply) != 20
+            or (not isinstance(reply, (bytes, bytearray))
+                and any(type(b) is not int or not 0 <= b <= 255 for b in reply))
             or list(reply[:4]) != [0x13, command, 1, 0]
             or list(reply) in (identity_request(), make_request())):
         return None

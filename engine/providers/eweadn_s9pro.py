@@ -31,6 +31,8 @@ REPORT_BYTES = 64
 
 def make_request(seq: int = 0):
     # 63-byte WebHID payload; checksum at byte 1 is sum(frame[2:]) & 0xFF.
+    if type(seq) is not int:
+        raise ValueError("invalid sequence")
     seq_byte = seq & 0xFF
     checksum = (0x50 + seq_byte + 0x4F + 0x81) & 0xFF
     return [REPORT_ID, checksum, 0x50, 0x00, seq_byte, 0x4F, 0x81] + [0] * 57
@@ -39,8 +41,15 @@ def make_request(seq: int = 0):
 def parse_reply(reply, piao_subcmd: bool = False, expected_seq: int = 0):
     # Encapsulation index: firmware either echoes the request seq or answers 0 (the
     # v1.4.4-beta.1 behaviour for SEQ2 models). Accept both; never any other value.
+    if type(expected_seq) is not int or not isinstance(reply, (bytes, bytearray, list, tuple)):
+        return None
+    if len(reply) not in (16, REPORT_BYTES):
+        return None
+    if not isinstance(reply, (bytes, bytearray)):
+        if any(type(b) is not int or not 0 <= b <= 255 for b in reply):
+            return None
     seq_bytes = {0, expected_seq & 0xFF}
-    if reply and len(reply) == 16:
+    if len(reply) == 16:
         # #315: short replies despite a descriptor-proven Feature 03/64.
         # The short format never carried a checked seq byte before beta.2; keep it unchecked.
         if (reply[0] != REPORT_ID or reply[1] != 0x50 or reply[2] != 0
@@ -50,8 +59,7 @@ def parse_reply(reply, piao_subcmd: bool = False, expected_seq: int = 0):
         if not 1 <= level <= 100:
             return None
         return level, bool(reply[6] & 0x80), ""
-    if (not reply or len(reply) != REPORT_BYTES or reply[0] != REPORT_ID
-            or reply[2] != 0 or reply[4] not in seq_bytes):
+    if (reply[0] != REPORT_ID or reply[2] != 0 or reply[4] not in seq_bytes):
         return None
     # IPI PIAO / BY-tech command-echo format (ferloom piao.rs):
     # reply[1] == 0x50, 1 <= reply[3] <= 58 -> reply[7] when reply[5] == 0x4F;
@@ -101,26 +109,40 @@ class EweadnS9ProProvider(BatteryHidProvider):
         candidates = []
         unproven = []
         for info in infos:
-            if (info.get("vendor_id") != VID or info.get("product_id") not in PIDS
-                    or (info.get("usage_page"), info.get("usage")) not in COLLECTIONS):
+            if not isinstance(info, dict):
+                continue
+            vid = info.get("vendor_id")
+            pid = info.get("product_id")
+            usage_page = info.get("usage_page")
+            usage = info.get("usage")
+            if (type(vid) is not int or vid != VID
+                    or type(pid) is not int or pid not in PIDS
+                    or type(usage_page) is not int or type(usage) is not int
+                    or (usage_page, usage) not in COLLECTIONS):
                 continue
             maximum = info.get("feature_report_length")
             sizes = info.get("feature_report_sizes")
             if (type(maximum) is int and REPORT_BYTES <= maximum <= 4096
                     and isinstance(sizes, dict) and sizes
-                    and all(type(n) is int and 2 <= n <= maximum for n in sizes.values())
+                    and all(isinstance(k, str) and type(n) is int and 2 <= n <= maximum
+                            for k, n in sizes.items())
                     and max(sizes.values()) == maximum
                     and sizes.get(str(REPORT_ID)) == REPORT_BYTES):
                 candidates.append(info)
             else:
-                unproven.append(f"{info['usage_page']:04X}:0001 Feature 03 length unproven"
+                unproven.append(f"{usage_page:04X}:0001 Feature 03 length unproven"
                                 + report_proof_summary(info, "feature") + "; not opened; nothing sent")
         if len(candidates) != 1:
             self._diag.extend(unproven)
             self._diag.append("missing or ambiguous proven Feature 03 collection; not opened; nothing sent")
             return None
         info = candidates[0]
-        if not info.get("path") or not info.get("physical_id"):
+        path = info.get("path")
+        physical = info.get("physical_id")
+        if (not isinstance(path, (bytes, str)) or not path
+                or (b"\0" if isinstance(path, bytes) else "\0") in path
+                or not isinstance(physical, str) or not physical.strip()
+                or "\0" in physical or physical.casefold().startswith("collection:")):
             self._diag.append("collection path/physical parent unresolved; not opened; nothing sent")
             return None
         self._diag.append("selected unique Feature 03/64 collection"
@@ -129,7 +151,8 @@ class EweadnS9ProProvider(BatteryHidProvider):
 
     def _query_seq(self, dev, seq: int, piao_subcmd: bool = False, extra_reads: int = 0):
         request = make_request(seq)
-        if dev.send_feature_report(request) != len(request):
+        written = dev.send_feature_report(request)
+        if type(written) is not int or written <= 0 or written < len(request):
             self._diag.append("short/failed battery read request; no retry")
             return None, True
         for _ in range(1 + max(0, extra_reads)):
@@ -141,7 +164,9 @@ class EweadnS9ProProvider(BatteryHidProvider):
         return None, False
 
     def _query(self, dev, info):
-        pid = info.get("product_id")
+        pid = info.get("product_id") if isinstance(info, dict) else None
+        if type(pid) is not int:
+            return None
         piao_mode = pid in PIAO_PIDS
         first_seq = 2 if pid in SEQ2_PIDS else 0
         # IPI PIAO 0x1014 performs up to 4 read-only polls (receiveRetry=3 @ 100ms) on seq=0.
