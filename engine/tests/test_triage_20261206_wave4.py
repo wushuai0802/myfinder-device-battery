@@ -293,7 +293,8 @@ class Wave4XiberiaFamilyTests(unittest.TestCase):
                 self.assertEqual((chosen2[0][0].id, chosen2[0][1].name, chosen2[0][2]["path"]),
                                  ("xiberia_actions_4801", want_name, b"36f9-ff90"))
 
-        for prod in ("XIBERIA K03S", "K02BS", "XIBERIA WG500S", "S21GS", "K01S"):
+        # 2026-12-15: only "XIBERIA K03S" is re-enabled on 10D6:4801 (#2864).
+        for prod in ("K02BS", "XIBERIA WG500S", "S21GS", "K01S", "K03S", "XIBERIA K03S PRO"):
             retired_ff90 = {
                 "vendor_id": 0x10D6,
                 "product_id": 0x4801,
@@ -310,6 +311,11 @@ class Wave4XiberiaFamilyTests(unittest.TestCase):
             }
             chosen_retired, _ = families.select([retired_ff90])
             self.assertEqual(chosen_retired, [])
+        k03s_ff90 = dict(retired_ff90, product_string="XIBERIA K03S")
+        chosen_k03s, notes_k03s = families.select([k03s_ff90])
+        self.assertEqual(len(chosen_k03s), 1, notes_k03s)
+        self.assertEqual((chosen_k03s[0][0].id, chosen_k03s[0][1].name),
+                         ("xiberia_actions_4801", "XIBERIA K03S"))
 
 
 if __name__ == "__main__":

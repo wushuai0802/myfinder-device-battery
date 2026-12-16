@@ -294,6 +294,39 @@ class DriverQueryTests(unittest.TestCase):
         self.assertEqual(q.parse("g2_max", frame("D0 35 BB 03 00 01 28")), (40, None))
         self.assertEqual(q.parse("g2_max", frame("D0 35 BB 04 00 01 64 02")), (100, False))
 
+    def test_g4_waits_for_power_frame_like_mousedock(self):
+        # #3132: MouseDock waits up to 2 s after the single query and skips non-55 65 frames.
+        info = layout(sample((0x3654, 0x4255)))
+        good = SAMPLES["g4"][1][0]
+        noise = [b"", frame("00 AA 01", 65), SAMPLES["g4"][0][0]]
+        dev, statuses = poll(info, noise + [good])
+        self.assertEqual(dev.outputs, SAMPLES["g4"][0])
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual(statuses[0].level, 74)
+        # The request read back without its ID byte is skipped, not parsed (DeepSeek review).
+        dev, statuses = poll(info, [SAMPLES["g4"][0][0][1:], good])
+        self.assertEqual([s.level for s in statuses], [74])
+        # A 55 65 frame with an invalid state ends the round; nothing is resent.
+        dev, statuses = poll(info, [frame("00 55 65 4A 09", 65), good])
+        self.assertEqual((dev.outputs, statuses), (SAMPLES["g4"][0], []))
+
+    def test_g2_max_skips_unrelated_frames_like_octans(self):
+        # #3105: Octans reads up to six reports after the one D0 query and skips non-status frames.
+        info = sample((0x35BB, 0xA239))
+        good = frame("D0 35 BB 04 00 01 4A 01")
+        stale = [frame("D0 35 BB 02 01 4A"), frame("ED 01"), b""]
+        dev, statuses = poll([info], stale + [good])
+        self.assertEqual(dev.outputs, SAMPLES["g2_max"][0])
+        self.assertEqual((statuses[0].level, statuses[0].charging), (74, True))
+        dev, statuses = poll([info], [frame("ED 01")] * 6 + [good])
+        self.assertEqual((dev.outputs, statuses), (SAMPLES["g2_max"][0], []))
+        # The D0 request read back (length byte 01) is skipped like Octans does.
+        dev, statuses = poll([info], [SAMPLES["g2_max"][0][0], good])
+        self.assertEqual([s.level for s in statuses], [74])
+        # An explicit offline status reply ends the round without a reading or resend.
+        dev, statuses = poll([info], [frame("D0 35 BB 04 00 00 4A 00"), good])
+        self.assertEqual((dev.outputs, statuses), (SAMPLES["g2_max"][0], []))
+
     def test_n9_control_reports_ignore_cached_tail_and_require_this_ack(self):
         info = sample((0x0ECB, 0x20D9))
         ack = "05 5B 03 00 D6 0C 00"
@@ -318,6 +351,39 @@ class DriverQueryTests(unittest.TestCase):
         with patch.object(q.time, "sleep"):
             self.assertIsNone(q._akg_status(dev, SAMPLES["akg_n9"][0][0]))
         self.assertEqual(dev.outputs, [])
+
+    def test_n9_waits_through_backlog_and_empty_reads_like_upstream_hardware(self):
+        # vigil-watt akg.md section 3: the first claim needed 13 non-empty fragments before len=0,
+        # and empty or other-ID control reads must not end the round (#2578).
+        ack_result = frame("07 10 80 05 5B 03 00 D6 0C 00 05 5D 05 00 D6 0C 00 00 4B", 62)
+        backlog = [frame(f"07 3B 80 {i:02X}", 62) for i in range(13)] + [frame("07 00 80 6D", 62)]
+        after = [b"", frame("08 01", 62), frame("07 00 80", 62), ack_result]
+
+        class Backlog:
+            def __init__(self):
+                self.writes, self.reads = [], 0
+                self.before, self.after = list(backlog), list(after)
+
+            def get_input_report(self, rid, length):
+                self.reads += 1
+                queue = self.after if self.writes else self.before
+                return queue.pop(0) if queue else b""
+
+            def write(self, data):
+                self.writes.append(bytes(data))
+                return len(data)
+
+        query = SAMPLES["akg_n9"][0][0]
+        dev = Backlog()
+        with patch.object(q.time, "sleep"):
+            self.assertEqual(q._akg_status(dev, query), q._reading(75))
+        self.assertEqual((dev.writes, dev.reads), ([query], len(backlog) + len(after)))
+        # A receiver that never goes idle inside the window is never written to.
+        dev = Backlog()
+        dev.before = [frame("07 3B 80 01", 62)] * (q.AKG_IDLE_READS + 1)
+        with patch.object(q.time, "sleep"):
+            self.assertIsNone(q._akg_status(dev, query))
+        self.assertEqual(dev.writes, [])
 
     def test_nut108_no_stock_vendor_command_or_unknown_firmware_fallback(self):
         info = sample((0x342D, 0xE554))

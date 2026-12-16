@@ -36,8 +36,11 @@ PIDS: Dict[int, str] = {
     0x2620: "NuPhy Node 100 LP Dongle",
     0x8F01: "NuPhy WH80 Dongle",
     0x8F0B: "RK T98 2.4G",
+    0x8F17: "EVO75s 2.4G",
     0xA011: "NuPhy Keyboard",
 }
+# #3131: 8F17 shares the 19F5 PID space with other vendors; bind it to its exact name.
+PRODUCT_GATES: Dict[int, str] = {0x8F17: "EVO75s 2.4G"}
 COLLECTION = (0x0001, 0x0000)
 REPORT_BYTES = 65      # Windows Report ID 0 slot + 64-byte payload
 PAYLOAD_BYTES = 64
@@ -46,7 +49,7 @@ MAX_READS = 8
 DRAIN_LIMIT = 16
 
 _PARENT = re.compile(
-    r"pnp:usb\\vid_19f5&pid_(?:1037|2620|8f01|8f0b|a011)(?:&rev_[0-9a-f]{4})?\\[^\\\x00\s]+",
+    r"pnp:usb\\vid_19f5&pid_(?:1037|2620|8f01|8f0b|8f17|a011)(?:&rev_[0-9a-f]{4})?\\[^\\\x00\s]+",
     re.I,
 )
 
@@ -136,6 +139,10 @@ class NuPhyIoProvider(Provider):
             return None
         if not _valid_parent(info.get("physical_id")):
             self._diag.append("NuPhy IO physical parent unresolved: nothing sent")
+            return None
+        gate = PRODUCT_GATES.get(info.get("product_id"))
+        if gate is not None and info.get("product_string") != gate:
+            self._diag.append("NuPhy IO product string not allowlisted: nothing sent")
             return None
         in_len = info.get("input_report_length")
         out_len = info.get("output_report_length")

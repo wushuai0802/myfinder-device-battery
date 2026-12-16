@@ -255,11 +255,13 @@ def _leobog_feature_validator(frame: bytes) -> Optional[str]:
 
 
 def _hecate_g5max_write_validator(frame: bytes) -> Optional[str]:
-    # Strict allowlist: read-only battery query [0xD0|0xE0, 0x35, 0xBB, 0x01, 0x00, ...] only.
-    # ED 01 LED wake frames are strictly forbidden in background poll to avoid wireless audio pop.
+    # Allowlist: read-only battery query [0xD0|0xE0, 0x35, 0xBB, 0x01, 0x00, ...], or the exact
+    # 64-byte HECATE 1.2.0 wake [0xED, 0x01, 0...] that the provider rate-limits (#2850/#2886).
     if len(frame) >= 5 and frame[0] in (0xD0, 0xE0) and frame[1:5] == b"\x35\xbb\x01\x00":
         return None
-    return "HECATE G5 Max non-battery command forbidden (allowlist: 0xD0/0xE0 35 BB 01 00)"
+    if len(frame) == 64 and frame[:2] == b"\xed\x01" and not any(frame[2:]):
+        return None
+    return "HECATE G5 Max non-battery command forbidden (allowlist: 0xD0/0xE0 35 BB 01 00 or 64B ED 01 00..)"
 
 
 def _hyperx_flight_s_write_validator(frame: bytes) -> Optional[str]:
@@ -939,7 +941,7 @@ class _WriteBudgetCounter:
 class GuardedHidDevice:
     """Explicit-whitelist proxy around a hidapi device enforcing WritePolicy."""
 
-    __slots__ = ("_inner", "_policy", "_budget", "blocked_events")
+    __slots__ = ("_inner", "_policy", "_budget", "blocked_events", "_opened_path")
 
     def __init__(
         self,
@@ -952,6 +954,7 @@ class GuardedHidDevice:
         self._policy = policy
         self._budget = budget_counter if budget_counter is not None else _WriteBudgetCounter()
         self.blocked_events: Deque[str] = deque(maxlen=64)
+        self._opened_path = None
 
     def _block(self, reason: str) -> None:
         tag = f"[{self._policy.provider or 'unknown'}] {reason}"
@@ -968,7 +971,9 @@ class GuardedHidDevice:
             norm = _normalize_path(exact_path)
             if not norm or norm not in self._policy.allowed_paths:
                 self._block("open_path outside scoped physical receiver inventory")
-        return self._inner.open_path(exact_path)
+        result = self._inner.open_path(exact_path)
+        self._opened_path = exact_path
+        return result
 
     def bind_driver_queries(self, info, *, peers=()):
         """Bind one ordered battery transaction, including any identity nonces."""
@@ -1033,6 +1038,35 @@ class GuardedHidDevice:
         # Forward immutable snapshot to prevent mutable-buffer / iterator TOCTOU.
         return self._inner.write(frame)
 
+    def _checked_output(self, data) -> bytes:
+        if self._policy.read_only:
+            self._block("write() forbidden on read-only/unregistered provider")
+        if not self._policy.allow_write:
+            self._block("write() forbidden by provider Output capability")
+        frame = _to_bytes(data)
+        for prefix in self._policy.blocked_writes:
+            if frame.startswith(prefix):
+                self._block(f"write prefix {prefix.hex()} forbidden")
+        if self._policy.write_validator is not None:
+            reason = self._policy.write_validator(frame)
+            if reason:
+                self._block(reason)
+        return frame
+
+    def set_output_report(self, data):
+        """Same Output frame as write(), sent as a control transfer (HidD_SetOutputReport)
+        on the already opened, scoped path. Identical validation and write budget."""
+        path = self._opened_path
+        if path is None:
+            self._block("set_output_report() before open_path()")
+        frame = self._checked_output(data)
+        self._consume_write_budget()
+        inner = getattr(self._inner, "set_output_report", None)
+        if callable(inner):
+            return inner(frame)
+        import hid_control
+        return len(frame) if hid_control.set_output_report(path, frame) else -1
+
     def send_feature_report(self, data):
         if self._policy.read_only:
             self._block("send_feature_report() forbidden on read-only/unregistered provider")
@@ -1081,6 +1115,7 @@ class GuardedHidDevice:
         return self._inner.error()
 
     def close(self):
+        self._opened_path = None
         return self._inner.close()
 
     def __enter__(self):

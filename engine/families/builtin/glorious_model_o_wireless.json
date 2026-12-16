@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "id": "glorious_model_o_wireless",
+  "name": "Glorious Model O Wireless 2.4G 接收器",
+  "kind": "mouse",
+  "verificationLevel": "C",
+  "source": {
+    "project": "BrimDeck; Octans; HaloBattery",
+    "url": "https://github.com/MoFeng2223/BrimDeck/blob/8a7ba42969811cd3b396adb8bfaf60811fc19aa7/src/BrimDeck.Core/Brands/Glorious.cs",
+    "revision": "8a7ba42969811cd3b396adb8bfaf60811fc19aa7",
+    "license": "Apache-2.0 (BrimDeck); protocol origin MIT (HaloBattery glorious.py, GloriousBatteryMonitor-Go); facts only",
+    "origin": "BrimDeck Glorious.cs + MouseShapes.cs L22-28 (Request83/Battery83); HaloBattery glorious.py measured on a 2022 receiver (HaloBattery #281); MyFinder #3088 descriptor.",
+    "evidence": "258A:2022 \"Model O Wireless\" MI_02 FFFF:0000 lone unnumbered 65B Feature (#3088). Read-only 0x83 exchange 00 00 00 02 02 00 83, ~100 ms gap: A1 .. 00 83 <charging@7> <percent@8>; A4 = mouse asleep. Grade C."
+  },
+  "devices": [
+    {
+      "vendorId": "258A",
+      "productId": "2022",
+      "name": "Glorious Model O Wireless",
+      "productString": "Model O Wireless"
+    }
+  ],
+  "interface": 2,
+  "collections": [
+    {
+      "usagePage": "FFFF",
+      "usage": "0000"
+    }
+  ],
+  "reports": {
+    "feature": {
+      "id": "00",
+      "length": 65
+    }
+  },
+  "reads": [
+    {
+      "name": "status-83",
+      "transport": "feature",
+      "request": "00 00 00 02 02 00 83",
+      "waitMs": 100,
+      "reply": {
+        "length": 65,
+        "match": [
+          {"at": 0, "eq": "00"},
+          {"at": 5, "eq": "00"},
+          {"at": 6, "eq": "83"}
+        ],
+        "asleep": [
+          {"at": 1, "eq": "A4"}
+        ],
+        "variants": [
+          {
+            "when": [{"at": 1, "eq": "A1"}],
+            "percent": {"at": 8, "min": 1, "max": 100},
+            "charging": {"at": 7, "eq": "01"}
+          }
+        ]
+      }
+    }
+  ]
+}

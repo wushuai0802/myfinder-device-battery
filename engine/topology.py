@@ -1485,6 +1485,15 @@ def discover(paths, excluded=(), *, full=False):
                     _descriptor_fallback(info, caps, ("input",))
                     caps_complete = report_id(info) is not None
             if (caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage) ==
+                    (0x0C45, 0xFEFA, 0xFF60, 0x0061)
+                    and info["product_string"] == "NUT21 2.4G Wireless"
+                    and caps.input == caps.output == 65):
+                # WEIKAV NUT21 (#3123): same unnumbered 65B pair as the verified FEF9 NUT75.
+                from battery_hid import battery_caps
+                info.update(battery_caps(hid, data, caps))
+                _descriptor_fallback(info, caps, ("input", "output"))
+                caps_complete = all(info[key] is not None for key in ("input_report_sizes", "output_report_sizes"))
+            if (caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage) ==
                     (0x0C45, 0xFEF9, 0xFF60, 0x0061)
                     and ((info["product_string"] in ("NUT75 2.4G", "NUT87 2.4G", "JZ990 Pro", "T87UItra-2.4G", "T87Ultra-2.4G", "VEGA108 2.4G")
                           and caps.input == caps.output == 65)
@@ -1736,10 +1745,10 @@ def discover(paths, excluded=(), *, full=False):
                 caps_complete = bool(info.get("feature_report_sizes"))
             if (caps_complete and info.get("input_report_sizes") is None
                     and attrs.vendor == 0x19F5
-                    and attrs.product in (0x1037, 0x2620, 0x8F01, 0x8F0B, 0xA011)
+                    and attrs.product in (0x1037, 0x2620, 0x8F01, 0x8F0B, 0x8F17, 0xA011)
                     and (caps.page, caps.usage) == (0x0001, 0x0000)
                     and caps.input == 65 and caps.output == 65):
-                # NuPhy IO keyboards (#1489 Node 100 LP, #1512 WH80): prove unnumbered 65B in/out.
+                # NuPhy IO keyboards (#1489 Node 100 LP, #1512 WH80, #3131 EVO75s): prove unnumbered 65B in/out.
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
                 _descriptor_fallback(info, caps, ("input", "output"))
@@ -1747,7 +1756,7 @@ def discover(paths, excluded=(), *, full=False):
                                  and info.get("output_report_sizes") == {"0": 65})
             if (caps_complete and info.get("feature_report_sizes") is None
                     and attrs.vendor == 0x373B
-                    and attrs.product in (0x10D8, 0x10F0, 0x10F1, 0x1178)
+                    and attrs.product in (0x100F, 0x10D8, 0x10F0, 0x10F1, 0x1178)
                     and (caps.page, caps.usage) == (0xFF10, 0x0001)
                     and caps.feature == 9 and caps.input >= 10):
                 # ATK Holtek receivers: prove unnumbered Feature 0 (9B) + Input 0 (>=10B).

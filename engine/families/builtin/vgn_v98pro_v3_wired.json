@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "id": "vgn_v98pro_v3_wired",
+  "name": "VGN V98Pro V3 有线",
+  "kind": "keyboard",
+  "verificationLevel": "C",
+  "preferProductName": true,
+  "source": {
+    "project": "MoFeng2223/BrimDeck (Bytech916.Vgn); VGN HUB",
+    "url": "https://github.com/MoFeng2223/BrimDeck/blob/8a7ba42969811cd3b396adb8bfaf60811fc19aa7/src/BrimDeck.Core/Brands/Bytech916.cs#L1-L45",
+    "revision": "8a7ba42969811cd3b396adb8bfaf60811fc19aa7",
+    "license": "Apache-2.0 (BrimDeck); independently restated protocol facts, no third-party code copied",
+    "origin": "BrimDeck@8a7ba42 Bytech916.cs: measured on a VGN V98Pro V3 cable 258A:024E (BrimDeck PR #327: 09 87 00 00 01 00 02 00 64 11, 100% charging); VGN HUB isBeiyingWired table; MyFinder #3004 descriptor.",
+    "evidence": "258A:024E \"VGN V98Pro V3\" MI_01 Col09 FF02:0001 lone Feature 0x09 520B (#3004; Col04 FF02:0001 has only Input 04 and is never proven). Read-only SET_FEATURE 09 87 00 00 01 00 02 + zeros, GET_FEATURE 09: percent at 8, state high nibble 1 = charging. Grade C."
+  },
+  "devices": [
+    {
+      "vendorId": "258A",
+      "productId": "024E",
+      "name": "VGN V98Pro V3",
+      "productString": "VGN V98Pro V3"
+    }
+  ],
+  "interface": 1,
+  "collections": [
+    {
+      "usagePage": "FF02",
+      "usage": "0001"
+    }
+  ],
+  "reports": {
+    "feature": {
+      "id": "09",
+      "length": 520
+    }
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "battery-feature",
+      "transport": "feature",
+      "request": "09 87 00 00 01 00 02",
+      "waitMs": 25,
+      "maxReads": 3,
+      "reply": {
+        "match": [
+          {"at": 0, "eq": "09"},
+          {"at": 1, "eq": "87"},
+          {"at": 2, "eq": "00"},
+          {"at": 3, "eq": "00"},
+          {"at": 4, "eq": "01"},
+          {"at": 5, "eq": "00"},
+          {"at": 6, "eq": "02"}
+        ],
+        "spans": [
+          {"at": 9, "count": 1, "min": "00", "max": "FF"}
+        ],
+        "asleep": [
+          {"at": 8, "eq": "00"}
+        ],
+        "variants": [
+          {
+            "percent": {"at": 8, "min": 1, "max": 100},
+            "charging": {"at": 9, "mask": "F0", "eq": "10"}
+          }
+        ]
+      }
+    }
+  ]
+}

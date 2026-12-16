@@ -423,7 +423,7 @@ class Triage20261210Wave1Tests(unittest.TestCase):
         self.assertIn(("razer", 0x1532, 0x00F0), entries)
         self.assertIn(("edifier_audio", 0x2D99, 0xE048), entries)
         self.assertIn(("asus", 0x0B05, 0x1B16), entries)
-        self.assertNotIn(("families", 0x10D6, 0x4801), entries)
+        self.assertIn(("families", 0x10D6, 0x4801), entries)  # K03S only, #2864
         self.assertIn(("families", 0x36F9, 0xC009), entries)
         self.assertIn(("families", 0x374A, 0xA272), entries)
 

@@ -519,24 +519,33 @@ def _compx8k_status(dev, requests):
     return reading
 
 
+# Read windows follow the hardware-verified upstream loop (vigil-watt akg.md section 2-3): a
+# first claim needed 14 control reads before the receiver reported len=0, and empty or
+# other-ID reads are retried inside the window instead of ending the round (#2578).
+AKG_IDLE_READS = 20       # ~1 s before the single query
+AKG_RESULT_READS = 60     # ~3 s after it, 50 ms apart
+AKG_MALFORMED = object()
+
+
 def _akg_fragment(dev):
     raw = _as_bytes(dev.get_input_report(7, 62))
-    if (len(raw) != 62 or raw[0] != 7 or raw[1] > 59
-            or (raw[1] and raw[2] != 0x80)):
-        return None
+    if len(raw) != 62 or raw[0] != 7:
+        return None  # empty or other report: retry inside the window
+    if raw[1] > 59 or (raw[1] and raw[2] != 0x80):
+        return AKG_MALFORMED
     return raw[3:3 + raw[1]]  # The remaining bytes may contain old readings.
 
 
 def _akg_status(dev, query):
     # Only the control input carries RACE messages on the N9. Require an
     # idle snapshot before the one request and a fresh ACK before any result.
-    for _ in range(4):
+    for _ in range(AKG_IDLE_READS):
         fragment = _akg_fragment(dev)
-        if fragment is None:
+        if fragment is AKG_MALFORMED:
             return None
-        if not fragment:
+        if fragment is not None and not fragment:
             break
-        time.sleep(0.015)
+        time.sleep(0.05)
     else:
         return None
     if dev.write(query) != 62:
@@ -544,11 +553,16 @@ def _akg_status(dev, query):
     pending = bytearray()
     prior = None
     acknowledged = False
-    for _ in range(12):
-        time.sleep(0.015)
+    for _ in range(AKG_RESULT_READS):
+        time.sleep(0.05)
         fragment = _akg_fragment(dev)
-        if fragment is None:
+        if fragment is AKG_MALFORMED:
             return None
+        if fragment is None:
+            continue
+        if not fragment:
+            prior = None  # an idle snapshot resets the duplicate-fragment comparison
+            continue
         if fragment == prior:
             continue
         prior = fragment
@@ -597,9 +611,41 @@ def _query(dev, protocol, requests):
             return None
     if dev.write(query) != len(query):
         return None
+    if protocol == "g2_max":
+        return _g2_max_status(dev, len(query))
+    if protocol == "g4":
+        return _g4_status(dev, query)
     # A stale notification, busy reply or an offline flag must not lead to
     # a retry or a second command. Defer to the next scheduled poll.
     return parse(protocol, _as_bytes(dev.read(len(query), 350)))
+
+
+def _g4_status(dev, query):
+    # MouseDock ExpansionWire.Exchange/Wait (HeadsetExpansion.Dailing.cs, budget 2000 ms): after the
+    # single 00 55 65 01 query, keep reading 50 ms reports and skip empty, echoed or non-55 65 frames
+    # until the first power frame; that frame alone decides (#3132/#3004).
+    deadline = time.monotonic() + 2.0
+    for _ in range(128):
+        if time.monotonic() >= deadline:
+            break
+        raw = _as_bytes(dev.read(len(query), 50))
+        body = raw[1:] if raw[:1] == b"\0" else raw
+        if not raw or query in (raw, b"\0" + raw) or body[:2] != b"\x55\x65":
+            continue  # empty, the request read back (with or without its ID byte) or unrelated
+        return parse("g4", raw)
+    return None
+
+
+def _g2_max_status(dev, size):
+    # Octans (family_request.c L9701-9731) reads up to six 220 ms input reports after the
+    # single D0 query and skips frames that are not a D0 35 BB status reply, like the
+    # existing hecate_g5max reader (#3105). The first status reply decides; no resend.
+    for _ in range(6):
+        raw = _as_bytes(dev.read(size, 220))
+        if len(raw) != size or raw[:3] != b"\xd0\x35\xbb" or raw[4] != 0 or raw[3] < 3:
+            continue  # not a status reply; the request read back has length byte 01
+        return parse("g2_max", raw)
+    return None
 
 
 class DriverQueriesProvider(Provider):

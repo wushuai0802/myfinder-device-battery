@@ -80,7 +80,7 @@ class Triage20261211Wave2Tests(unittest.TestCase):
         self.assertEqual(statuses_bad, [])
         self.assertEqual(dev_bad.writes, [])
 
-    def test_onmicro_32c2_0066_passive_first_fallback_and_prefer_product_name(self):
+    def test_onmicro_32c2_0066_status_command_and_prefer_product_name(self):
         row = collection(
             vendor_id=0x32C2, product_id=0x0066, product_string="M2 MAX-2.4G",
             usage_page=0xFFB5, usage=1, path=b"32c2-0066-ffb5",
@@ -88,23 +88,22 @@ class Triage20261211Wave2Tests(unittest.TestCase):
             input_report_length=8, output_report_length=8,
             input_report_sizes={"181": 8}, output_report_sizes={"181": 8},
         )
-        hb = bytes([0xB5, 0x67, 0x00, 0x00, 0x00, 0x00, 0x01, 78])
-        dev = FakeDevice(replies=[hb])
+        # #2969: the heartbeat/register byte is a link flag (0x40), never a level; only the
+        # status command B5 01 answers with the percent at byte 3 (acer-popgo-companion, battery-hub).
+        link = bytes([0xB5, 0x67, 0x00, 0x00, 0x00, 0x00, 0x01, 0x40])
+        status = bytes([0xB5, 0x01, 0x01, 78, 0x00, 0x00, 0x00, 0x00])
+        dev = FakeDevice(replies=[link, status])
         statuses, _ = poll([row], dev)
         self.assertEqual(len(statuses), 1)
         self.assertEqual(
             (statuses[0].name, statuses[0].kind, statuses[0].level, statuses[0].charging_known),
             ("M2 MAX-2.4G", "mouse", 78, False),
         )
-        self.assertEqual(dev.writes, [])
+        self.assertEqual(dev.writes, [bytes([0xB5, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])])
+        batt_reg = status
 
-        other_reg = bytes([0xB5, 0x05, 0x90, 0x04, 0x00, 0x00, 0x11, 0x00])
-        batt_reg = bytes([0xB5, 0x05, 0x94, 0x04, 0x00, 0x00, 64, 0x00])
-        dev2 = FakeDevice(replies=[b"", other_reg, batt_reg])
-        statuses2, _ = poll([row], dev2)
-        self.assertEqual(len(statuses2), 1)
-        self.assertEqual((statuses2[0].name, statuses2[0].level), ("M2 MAX-2.4G", 64))
-        self.assertEqual(dev2.writes, [bytes([0xB5, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])])
+        dev2 = FakeDevice(replies=[link, bytes([0xB5, 0x05, 0x94, 0x04, 0x00, 0x00, 0x40, 0x00])])
+        self.assertEqual(poll([row], dev2)[0], [])
 
         # Unproven report ID or output length fails closed without writing.
         bad_id = dict(row, input_report_sizes={"99": 8}, output_report_sizes={"99": 8})
