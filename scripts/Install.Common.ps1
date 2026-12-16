@@ -77,6 +77,7 @@ using System;
 using System.Runtime.InteropServices;
 namespace DeviceBatterySetup {
     public static class ShellIconNotifications {
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [DllImport("shell32.dll",CharSet=CharSet.Unicode,ExactSpelling=true)]
         static extern void SHChangeNotify(int eventId,uint flags,[MarshalAs(UnmanagedType.LPWStr)] string item1,IntPtr item2);
         public static void Updated(string path) {
@@ -258,6 +259,8 @@ function Assert-DeviceBatteryInstallDirectory([string]$Path,[string]$SourceRoot,
             if(-not (Test-Path -LiteralPath $marker -PathType Leaf)){
                 throw ("安装已停止，文件已保留。目标目录「{0}」已有文件，缺少本程序的安装标记。请在解压目录打开 PowerShell，运行 .\一键安装自启.bat -InstallDirectory 'D:\MyFinderBattery-App'，将示例路径替换为一个新的空目录。临时使用可双击「启动.bat」。" -f $full)
             }
+            $markerItem=Get-Item -LiteralPath $marker -Force
+            if(($markerItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or $markerItem.Length -gt 2097152){throw 'The target ownership marker is invalid.'}
             $identity=Get-Content -LiteralPath $marker -Raw -Encoding UTF8 | ConvertFrom-Json
             if($identity.AppId -cne $script:DeviceBatteryAppId -or $identity.Schema -notin @(1,2) -or
                 [IO.Path]::GetFullPath($identity.InstallDirectory).TrimEnd([char]92) -ine $full){throw 'The target ownership marker is invalid.'}
@@ -440,6 +443,8 @@ function Install-DeviceBattery {
     $marker=Join-Path $target '.myfinder-device-battery-install.json'
     $previous=$null
     if(Test-Path -LiteralPath $marker -PathType Leaf) {
+        $markerItem=Get-Item -LiteralPath $marker -Force
+        if(($markerItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or $markerItem.Length -gt 2097152){throw 'The target ownership marker is invalid.'}
         $previous=Get-Content -LiteralPath $marker -Raw -Encoding UTF8 | ConvertFrom-Json
         if($previous.Schema -eq 2) {
             if(@($previous.Files).Count -eq 0 -or @($previous.Files).Count -gt 5001){throw 'Invalid previous ownership file count.'}
@@ -569,7 +574,7 @@ function Install-DeviceBattery {
         if($rollbackErrors -and $rollbackErrors.Count -gt 0){}else{
             $resolved=[IO.Path]::GetFullPath($temporary)
             if((Split-Path -Parent $resolved) -ieq ([IO.Path]::GetTempPath()).TrimEnd([char]92) -and (Split-Path -Leaf $resolved) -match '^myfinder-install-[0-9a-f]{32}$'){
-                Remove-Item -LiteralPath $resolved -Recurse -Force
+                try { Remove-Item -LiteralPath $resolved -Recurse -Force -ErrorAction Stop } catch {}
             }
         }
     }
@@ -603,6 +608,8 @@ function Uninstall-DeviceBatteryStartup {
         $target=Assert-DeviceBatteryInstallDirectory $receipt.InstallDirectory $SourceRoot $DataDirectory
         Assert-DeviceBatteryStopped $target @()
         $marker=Join-Path $target '.myfinder-device-battery-install.json'
+        $markerItem=Get-Item -LiteralPath $marker -Force
+        if(($markerItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or $markerItem.Length -gt 2097152){throw 'Installation ownership receipts do not agree.'}
         $identity=Get-Content -LiteralPath $marker -Raw -Encoding UTF8 | ConvertFrom-Json
         if($identity.Schema -ne 2 -or $identity.Version -cne $receipt.Version){throw 'Installation ownership receipts do not agree.'}
         foreach($entry in @($receipt.Files)) {

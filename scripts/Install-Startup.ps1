@@ -125,19 +125,26 @@ if($StopRunning) {
     $instanceStatePath=Join-Path $data 'running-instance.json'
     if(Test-Path -LiteralPath $instanceStatePath -PathType Leaf) {
         try {
+            $stateItem=Get-Item -LiteralPath $instanceStatePath -Force
+            if(($stateItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or $stateItem.Length -gt 65536){throw 'Invalid running instance state file.'}
             $instanceState=Get-Content -LiteralPath $instanceStatePath -Raw -Encoding UTF8 | ConvertFrom-Json
             if($instanceState -and $instanceState.schema -eq 1 -and [int]$instanceState.pid -gt 0 -and -not [string]::IsNullOrWhiteSpace([string]$instanceState.executablePath)) {
                 $candidateExe=[IO.Path]::GetFullPath([string]$instanceState.executablePath)
                 $underStopRoot=$candidateExe.StartsWith($stopDirectory+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)
                 $underOldRoot=(-not [string]::IsNullOrWhiteSpace($oldStopDirectory)) -and $candidateExe.StartsWith($oldStopDirectory+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)
                 if(-not $underStopRoot -and -not $underOldRoot -and [IO.Path]::GetFileName($candidateExe) -ieq 'AtkMouseBattery.exe' -and (Test-Path -LiteralPath $candidateExe -PathType Leaf)) {
-                    $proc=Get-Process -Id ([int]$instanceState.pid) -ErrorAction SilentlyContinue
-                    if($proc) {
-                        $actualPath=$null
-                        try { $actualPath=$proc.MainModule.FileName } catch { $actualPath=$candidateExe }
-                        if([string]::IsNullOrWhiteSpace($actualPath) -or [IO.Path]::GetFullPath($actualPath) -ieq $candidateExe) {
-                            $portableExeToStop=$candidateExe
-                            $portablePidToStop=[int]$instanceState.pid
+                    $exeItem=Get-Item -LiteralPath $candidateExe -Force
+                    if(($exeItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) {
+                        $proc=Get-Process -Id ([int]$instanceState.pid) -ErrorAction SilentlyContinue
+                        if($proc) {
+                            try {
+                                $actualPath=$null
+                                try { $actualPath=$proc.MainModule.FileName } catch { $actualPath=$null }
+                                if(-not [string]::IsNullOrWhiteSpace($actualPath) -and [IO.Path]::GetFullPath($actualPath) -ieq $candidateExe -and $proc.ProcessName -ieq 'AtkMouseBattery') {
+                                    $portableExeToStop=$candidateExe
+                                    $portablePidToStop=[int]$instanceState.pid
+                                }
+                            } finally { $proc.Dispose() }
                         }
                     }
                 }
@@ -176,7 +183,7 @@ if($StopRunning) {
 $installResult = Install-DeviceBattery -SourceRoot $source -InstallDirectory $InstallDirectory -DataDirectory $data `
     -StartupDirectory $StartupDirectory -ProgramsDirectory $ProgramsDirectory -PreserveStartup:$PreserveStartup
 if($migratingFromPrevious) {
-    Remove-DeviceBatteryMigratedInstallation $migratingFromPrevious.InstallDirectory $migratingFromPrevious $InstallDirectory
+    $null = Remove-DeviceBatteryMigratedInstallation $migratingFromPrevious.InstallDirectory $migratingFromPrevious $InstallDirectory
 }
 if($LaunchAfterInstall) {
     $null = & $StartInstalled $installResult.InstalledExecutable

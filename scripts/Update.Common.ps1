@@ -75,6 +75,7 @@ using System.Runtime.InteropServices;
 namespace DeviceBatteryUpdate {
     public static class AtomicFile {
         const uint MoveFileReplaceExisting = 0x1u;
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
         static extern bool MoveFileExW(string existingFileName, string newFileName, uint flags);
         public static void Replace(string sourcePath, string destinationPath) {
@@ -111,7 +112,11 @@ function Write-DeviceBatteryTextAtomic([string]$Path,[string]$Content) {
 function Write-DeviceBatteryUpdateLogLine([string]$DataDirectory,[string]$Kind,[string]$Version,[string]$Detail) {
     $utf8=New-Object Text.UTF8Encoding($false)
     $log=Join-Path $DataDirectory 'update.log'
-    if((Test-Path -LiteralPath $log -PathType Leaf) -and (Get-Item -LiteralPath $log).Length -gt 1048576){[IO.File]::WriteAllText($log,'',$utf8)}
+    if(Test-Path -LiteralPath $log -PathType Leaf){
+        $logItem=Get-Item -LiteralPath $log -Force
+        if(($logItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){return}
+        if($logItem.Length -gt 1048576){[IO.File]::WriteAllText($log,'',$utf8)}
+    }
     $safeDetail=if($null -eq $Detail){''}else{$Detail -replace '[\r\n]',' '}
     $line=[DateTime]::UtcNow.ToString('o')+' '+$Kind+' '+$Version+' '+$safeDetail+[Environment]::NewLine
     [IO.File]::AppendAllText($log,$line,$utf8)
@@ -174,7 +179,12 @@ function Invoke-DeviceBatteryUpdate {
             Test-DeviceBatteryDirectoryWritable $targetDirectory
             if(-not (Wait-DeviceBatteryUpdateParent $ParentId $ParentStartUtc $Executable)){throw 'Timed out waiting for the application to exit normally; no installation was attempted.'}
             $stopped=$true
-            if(Test-Path -LiteralPath $oldReceiptPath -PathType Leaf){$oldReceiptRaw=[IO.File]::ReadAllText($oldReceiptPath,(New-Object Text.UTF8Encoding($false)))}
+            if(Test-Path -LiteralPath $oldReceiptPath -PathType Leaf){
+                $oldReceiptItem=Get-Item -LiteralPath $oldReceiptPath -Force
+                if(($oldReceiptItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and $oldReceiptItem.Length -le 2097152){
+                    $oldReceiptRaw=[IO.File]::ReadAllText($oldReceiptPath,(New-Object Text.UTF8Encoding($false)))
+                }
+            }
             $targetDirectory=Assert-DeviceBatteryInstallDirectory $targetDirectory $installDirectory $DataDirectory -CurrentInstallDirectory $installDirectory
             Test-DeviceBatteryDirectoryWritable $targetDirectory
         } else {
@@ -183,7 +193,12 @@ function Invoke-DeviceBatteryUpdate {
             $stopped=$true
             if(-not (Test-DeviceBatteryUpdateInstallation $Executable $DataDirectory)){throw 'The stable installation changed while waiting.'}
             $oldReceipt=Read-DeviceBatteryReceipt $DataDirectory
-            if(Test-Path -LiteralPath $oldReceiptPath -PathType Leaf){$oldReceiptRaw=[IO.File]::ReadAllText($oldReceiptPath,(New-Object Text.UTF8Encoding($false)))}
+            if(Test-Path -LiteralPath $oldReceiptPath -PathType Leaf){
+                $oldReceiptItem=Get-Item -LiteralPath $oldReceiptPath -Force
+                if(($oldReceiptItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and $oldReceiptItem.Length -le 2097152){
+                    $oldReceiptRaw=[IO.File]::ReadAllText($oldReceiptPath,(New-Object Text.UTF8Encoding($false)))
+                }
+            }
             if(-not [string]::IsNullOrWhiteSpace($TargetInstallDirectory)) {
                 if(-not [IO.Path]::IsPathRooted($TargetInstallDirectory) -or $TargetInstallDirectory.StartsWith('\\') -or $TargetInstallDirectory -notmatch '^[A-Za-z]:[\\/]'){
                     throw 'The target installation directory must be a local drive path.'

@@ -632,6 +632,14 @@ function Install-DeviceBattery {
             Assert ($restoredReceipt -ceq $origReceipt) 'failed post-migration launch atomically restores exact prior install.json receipt'
             $rLeftovers=@(Get-ChildItem -LiteralPath $rData -Force | Where-Object { $_.Name -like '*.tmp' -or $_.Name -like '~RF*' })
             Assert ($rLeftovers.Count -eq 0) 'atomic receipt rollback leaves zero temp artifacts'
+
+            # Verify DeviceBatteryUpdate.AtomicFile pins kernel32.dll MoveFileExW to System32
+            $atomicType='DeviceBatteryUpdate.AtomicFile' -as [type]
+            Assert ($null -ne $atomicType) 'DeviceBatteryUpdate.AtomicFile type loaded'
+            $moveMethod=$atomicType.GetMethod('MoveFileExW',[Reflection.BindingFlags]::NonPublic -bor [Reflection.BindingFlags]::Static)
+            Assert ($null -ne $moveMethod) 'MoveFileExW P/Invoke exists'
+            $searchAttr=[Attribute]::GetCustomAttribute($moveMethod,[Runtime.InteropServices.DefaultDllImportSearchPathsAttribute])
+            Assert ($null -ne $searchAttr -and $searchAttr.Paths -eq [Runtime.InteropServices.DllImportSearchPath]::System32) 'Update.Common.ps1 pins MoveFileExW to System32'
         } finally {
             Set-Item Function:\Confirm-DeviceBatteryUpdatePackage $savedConfirm
             Set-Item Function:\Invoke-DeviceBatteryUpdateInstaller $savedInstaller

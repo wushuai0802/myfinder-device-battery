@@ -404,6 +404,13 @@ namespace InstallerTests {
         $portableStop=@{Prompts=0;Exits=0;LastExe=''}
         & (Join-Path $source 'scripts\Install-Startup.ps1') -DataDirectory $promptData -StartupDirectory $promptStartup -ProgramsDirectory $promptPrograms -StopRunning -CanPrompt {$true} -ConfirmStopRunning ({param($m) $portableStop.Prompts++; return 'Y'}.GetNewClosure()) -RequestExit ({param($exe) $portableStop.Exits++; $portableStop.LastExe=$exe; try{if(-not $portableProc.HasExited){$portableProc.Kill()}}catch{}}.GetNewClosure()) | Out-Null
         Assert ($portableStop.Prompts -eq 1 -and $portableStop.Exits -eq 1 -and ($portableStop.LastExe -ieq $portableExe)) 'Install-Startup -StopRunning detects and stops a portable instance tracked in running-instance.json'
+
+        # 3b) Stale running-instance.json pointing to a reused non-AtkMouseBattery PID (e.g. current PowerShell $PID) must NOT prompt or hang.
+        $staleJson=[ordered]@{schema=1;pid=$PID;executablePath=$portableExe;version='1.4.2';startedAtUtc=[DateTime]::UtcNow.ToString('o')} | ConvertTo-Json
+        [IO.File]::WriteAllText((Join-Path $promptData 'running-instance.json'),$staleJson,(New-Object Text.UTF8Encoding($false)))
+        $staleStop=@{Prompts=0;Exits=0}
+        & (Join-Path $source 'scripts\Install-Startup.ps1') -DataDirectory $promptData -StartupDirectory $promptStartup -ProgramsDirectory $promptPrograms -StopRunning -CanPrompt {$true} -ConfirmStopRunning ({param($m) $staleStop.Prompts++; return 'N'}.GetNewClosure()) -RequestExit ({param($exe) $staleStop.Exits++}.GetNewClosure()) | Out-Null
+        Assert ($staleStop.Prompts -eq 0 -and $staleStop.Exits -eq 0) 'Install-Startup -StopRunning ignores stale running-instance.json whose PID belongs to an unrelated process'
     } finally {
         Remove-Item -LiteralPath (Join-Path $promptData 'running-instance.json') -Force -ErrorAction SilentlyContinue
         try { if($portableProc -and -not $portableProc.HasExited){$portableProc.Kill()} } catch {}
@@ -432,7 +439,9 @@ namespace InstallerTests {
     [IO.File]::WriteAllText((Join-Path $migData 'audio-settings.json'),$settingsJson,(New-Object Text.UTF8Encoding($false)))
     $migOut=& (Join-Path $source 'scripts\Install-Startup.ps1') -DataDirectory $migData -StartupDirectory $migStartup -ProgramsDirectory $migPrograms -StopRunning -CanPrompt {$false}
     $migRes=@($migOut | Where-Object { $_ -is [pscustomobject] -and $_.PSObject.Properties['InstalledExecutable'] })[0]
-    Assert ($null -ne $migRes -and ($migRes.InstalledExecutable -ieq (Join-Path $migNewDir 'outputs\AtkMouseBattery.exe'))) 'Install-Startup migrates automatically to Control Center UpdateInstallDirectory'
+    Assert ($migRes.InstalledExecutable -ieq (Join-Path $migNewDir 'outputs\AtkMouseBattery.exe')) 'Install-Startup migrates automatically to Control Center UpdateInstallDirectory'
+    $migCleanupObjs=@($migOut | Where-Object { $_ -is [pscustomobject] -and $_.PSObject.Properties['RemovedCount'] })
+    Assert ($migCleanupObjs.Count -eq 0) 'Install-Startup suppresses Remove-DeviceBatteryMigratedInstallation object from stdout pipeline'
     Assert (-not (Test-Path -LiteralPath (Join-Path $migOldDir 'outputs\AtkMouseBattery.exe'))) 'migrated installation removes old install directory files cleanly'
 
     Assert-Rejected {Assert-DeviceBatteryInstallDirectory $source $source $data} 'unowned source is never an install target'
@@ -463,6 +472,9 @@ namespace InstallerTests {
     Assert (-not (Test-Path -LiteralPath $settings)) 'explicit data removal deletes known app setting files'
     foreach($leaf in $extraKnownData){Assert (-not (Test-Path -LiteralPath (Join-Path $data $leaf))) ('explicit data removal deletes known app leaf file '+$leaf)}
     Assert (Test-Path -LiteralPath $unknownData) 'explicit data removal never recursively clears user files'
+    # Verify ShellIconNotifications pins shell32.dll P/Invoke to System32
+    $installCommonText=[IO.File]::ReadAllText((Join-Path $project 'scripts\Install.Common.ps1'))
+    Assert ($installCommonText.Contains('[DefaultDllImportSearchPaths(DllImportSearchPath.System32)]')) 'Install.Common.ps1 pins shell32.dll P/Invoke to System32'
     Write-Output ('PASS '+$script:passed+' installer tests on PowerShell '+$PSVersionTable.PSVersion+'; real known folders and registry unchanged')
 } finally {
     Stop-Fixture $uiProcess
