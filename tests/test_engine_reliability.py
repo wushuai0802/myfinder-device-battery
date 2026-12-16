@@ -1255,6 +1255,12 @@ def wait_result(child, timeout=3):
     raise AssertionError("fixture child did not finish")
 
 
+def _embedded_runtime() -> bool:
+    # The shipped runtime is an embedded Python whose ._pth file adds the engine path.
+    # -I children on a regular install cannot import engine modules, so these tests only apply there.
+    return any(Path(sys.executable).parent.glob("*._pth"))
+
+
 class ProcessIsolationTests(unittest.TestCase):
     def test_termination_pending_slot_cannot_be_reused(self):
         child = ReaderProcess()
@@ -1322,7 +1328,7 @@ class ProcessIsolationTests(unittest.TestCase):
         finally:
             kernel.CloseHandle(handle)
 
-    @unittest.skipUnless(sys.platform == "win32", "Requires Windows portable runtime paths and hidapi in -I children")
+    @unittest.skipUnless(sys.platform == "win32" and _embedded_runtime(), "Requires the shipped embedded runtime (._pth beside python.exe): -I children cannot import engine modules otherwise")
     def test_private_package_smoke_accepts_windows_utf8_bom(self):
         command = [sys.executable, "-I", "-B", str(ENGINE / "server.py"), "--package-smoke"]
         request = b"\xef\xbb\xbf" + b'{"command":"poll","requestId":9,"generation":2,"force":true}\n'
@@ -1334,7 +1340,7 @@ class ProcessIsolationTests(unittest.TestCase):
         self.assertTrue(all(f["requestId"] == 9 and f["generation"] == 2 for f in frames))
         self.assertEqual(frames[-1]["errors"], [])
 
-    @unittest.skipUnless(sys.platform == "win32", "Requires Windows portable runtime paths and hidapi in -I children")
+    @unittest.skipUnless(sys.platform == "win32" and _embedded_runtime(), "Requires the shipped embedded runtime (._pth beside python.exe): -I children cannot import engine modules otherwise")
     def test_private_real_package_smoke_accepts_ids_and_eof(self):
         # Imports all shipped readers inside a controlled child but never
         # enumerates HID, reads Windows Bluetooth or sends vendor commands.
