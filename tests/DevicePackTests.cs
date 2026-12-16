@@ -173,6 +173,36 @@ internal static class DevicePackTests {
         http.Add(DevicePackTrust.CloudflareMirror+"device-pack-v1-latest.json",Bytes(Pointer(1,Bytes(Pack(1)+" "))));http.Add(DevicePackTrust.GitHub+"device-pack-v1-latest.json",Bytes(Pointer(1,Bytes(Pack(1)))));manager.Check(false,Now.AddMinutes(1),CancellationToken.None);
         Check(manager.StateForTests.Result=="pack_unchanged"&&manager.Diagnostic.Contains("pack_version_digest_conflict"),"mirror digest conflict stays in diagnostics after GitHub success");
     }
+    static void MissingCurrentFiles(string root,RSACryptoServiceProvider key,IDictionary<string,string> keys){
+        // Regression: an emptied current folder (state points at v1, files gone) used to quarantine v1 forever.
+        var http=new Http();var activation=new Activation();string directory=Path.Combine(root,"missing-current");
+        var manager=Manager(directory,http,activation,keys);Feed(http,key,1);manager.Check(true,Now.AddSeconds(20),CancellationToken.None);
+        Check(manager.StateForTests.Current.Version==1&&activation.Commits==1,"missing-current setup installs v1");
+        File.Delete(Path.Combine(directory,"current","device-pack-v1-1.json"));File.Delete(Path.Combine(directory,"current","device-pack-v1-1.json.sig"));
+        var reload=Manager(directory,new Http(),new Activation(),keys);
+        Check(reload.OpenForStart()==null,"missing current files fall back to builtin at startup");
+        var afterStart=reload.StateForTests;
+        Check(afterStart.Current==null&&afterStart.HighestAcceptedVersion==1&&!afterStart.Quarantine.Any(x=>x.Version==1)&&afterStart.Result=="pack_current_missing","missing current is not quarantined and keeps the rollback floor");
+        var retry=new Http();Feed(retry,key,1);var retryActivation=new Activation();var recovered=Manager(directory,retry,retryActivation,keys);
+        recovered.Check(true,Now.AddHours(13),CancellationToken.None);
+        Check(recovered.StateForTests.Current!=null&&recovered.StateForTests.Current.Version==1&&retryActivation.Commits==1&&recovered.StateForTests.Result!="pack_quarantined","same signed v1 is fetched again after missing local files");
+        using(var lease=recovered.OpenForStart())Check(lease!=null&&lease.Document.Version==1,"recovered v1 opens at startup");
+    }
+
+    static void LegacyLostQuarantine(string root,RSACryptoServiceProvider key,IDictionary<string,string> keys){
+        // Old builds quarantined v1 after its local files vanished; the state on such machines must recover.
+        var http=new Http();var activation=new Activation();string directory=Path.Combine(root,"legacy-lost-quarantine");
+        var manager=Manager(directory,http,activation,keys);Feed(http,key,1);manager.Check(true,Now.AddSeconds(20),CancellationToken.None);
+        var st=manager.StateForTests;var record=st.Versions.Find(x=>x.Version==1);
+        File.Delete(Path.Combine(directory,"current","device-pack-v1-1.json"));File.Delete(Path.Combine(directory,"current","device-pack-v1-1.json.sig"));
+        st.Current=null;st.Previous=null;st.Quarantine.Add(new DevicePackRecord {Version=1,Sha256=record.Sha256,Source=record.Source,MirrorSource=record.MirrorSource,Reason="pack_startup_rollback"});st.Result="pack_quarantined";
+        File.WriteAllText(Path.Combine(directory,"state.json"),UpdateJson.Text(st));
+        var reload=Manager(directory,new Http(),new Activation(),keys);Check(reload.OpenForStart()==null&&!reload.StateForTests.Quarantine.Any(x=>x.Version==1),"legacy lost-file quarantine is released");
+        var retry=new Http();Feed(retry,key,1);var retryActivation=new Activation();var recovered=Manager(directory,retry,retryActivation,keys);
+        recovered.Check(true,Now.AddHours(13),CancellationToken.None);
+        Check(recovered.StateForTests.Current!=null&&recovered.StateForTests.Current.Version==1&&retryActivation.Commits==1,"legacy machine reinstalls v1 from the same signed pack");
+    }
+
     static void SingleFlight(string root,RSACryptoServiceProvider key,IDictionary<string,string> keys){
         var http=new Http();var activation=new Activation();var first=Manager(Path.Combine(root,"single"),http,activation,keys);var secondHttp=new Http();var second=Manager(Path.Combine(root,"second"),secondHttp,new Activation(),keys);
         using(var entered=new ManualResetEvent(false))using(var release=new ManualResetEvent(false)){
@@ -527,7 +557,7 @@ internal static class DevicePackTests {
                 ScheduledChecksAcrossRestarts(root,key,keys);
                 MirrorFailover(root,key,keys);
                 BoundedLeaseReadAndCleanupSafety(root,key,keys);
-                Diagnostics(root,key,keys);SecurityAndLifecycle(root,key,keys);SingleFlight(root,key,keys);WorkerInputEncodings(root,key,keys);Workers(root,args[1],key,keys);LinkedPaths(root,key,keys);Signer(root,args[1],key);
+                Diagnostics(root,key,keys);SecurityAndLifecycle(root,key,keys);MissingCurrentFiles(root,key,keys);LegacyLostQuarantine(root,key,keys);SingleFlight(root,key,keys);WorkerInputEncodings(root,key,keys);Workers(root,args[1],key,keys);LinkedPaths(root,key,keys);Signer(root,args[1],key);
             }
             var card=new WirelessDevice {Name="Pack mouse",Kind="mouse",Provider="razer",ModelSource="pack"};var report=new FeedbackReport("1.3.6","Windows",new[]{card},new SuppressedDevice[0],new UnadaptedDevice[0],new ReaderHealth[0],new string[0],"型号数据包：1 | 来源：镜像");
             Check(report.FullText.Contains("型号数据包：1")&&report.FullText.Contains("来自数据包，待验证"),"feedback includes pack and card provenance");
