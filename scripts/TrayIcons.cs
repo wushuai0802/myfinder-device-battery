@@ -203,9 +203,7 @@ namespace AtkBatteryTray {
         readonly NotifyIcon tray;readonly bool hostAllowed;
         bool userVisible=true,disposed;
         Icon icon;string lastKey,lastTooltip;
-        [DllImport("user32.dll")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-        static extern bool DestroyIcon(IntPtr handle);
+        [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr handle);
         internal bool UserVisible {get{return userVisible;}}
         internal NativeTrayIcon(NotifyIcon tray,bool visible){this.tray=tray;this.hostAllowed=visible;}
         internal void SetUserVisible(bool show){

@@ -1483,27 +1483,21 @@ namespace AtkBatteryTray {
         const int HTTRANSPARENT = -1;
 
         [DllImport("user32.dll", EntryPoint = "GetWindowLong", SetLastError = true)]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern int GetWindowLong32(IntPtr hWnd, int nIndex);
 
         [DllImport("user32.dll", EntryPoint = "GetWindowLongPtr", SetLastError = true)]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
 
         [DllImport("user32.dll", EntryPoint = "SetWindowLong", SetLastError = true)]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern int SetWindowLong32(IntPtr hWnd, int nIndex, int dwNewLong);
 
         [DllImport("user32.dll", EntryPoint = "SetWindowLongPtr", SetLastError = true)]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr dwNewLong);
 
         [DllImport("user32.dll")]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern short GetAsyncKeyState(int vKey);
 
         [DllImport("user32.dll", SetLastError = true)]
-        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
 
         const uint SWP_NOSIZE = 0x0001;
