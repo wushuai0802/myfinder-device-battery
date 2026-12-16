@@ -82,11 +82,18 @@ class KeyboardProvider(Provider):
         allowed_products = self._allowed_products()
         candidates = []
         for info in infos:
-            if info.get("vendor_id") != self.vid or info.get("product_id") not in self.pids:
+            if not isinstance(info, dict):
+                continue
+            vid = info.get("vendor_id")
+            pid = info.get("product_id")
+            up = info.get("usage_page")
+            usage = info.get("usage")
+            product = info.get("product_string")
+            if type(vid) is not int or vid != self.vid or type(pid) is not int or pid not in self.pids:
                 self._diag.append("VID/PID mismatch or missing: nothing sent")
-            elif info.get("product_string") not in allowed_products:
+            elif not isinstance(product, str) or product not in allowed_products:
                 self._diag.append("exact product name mismatch or missing: nothing sent")
-            elif (info.get("usage_page"), info.get("usage")) != self.collection:
+            elif type(up) is not int or type(usage) is not int or (up, usage) != self.collection:
                 self._diag.append("collection mismatch or missing: nothing sent on this collection")
             else:
                 candidates.append(info)
@@ -94,7 +101,9 @@ class KeyboardProvider(Provider):
             self._diag.append("missing or ambiguous eligible collection: nothing sent")
             return None
         info = candidates[0]
-        if not info.get("path"):
+        path = info.get("path")
+        if (not isinstance(path, (bytes, str)) or not path
+                or (b"\0" if isinstance(path, bytes) else "\0") in path):
             self._diag.append("missing collection path: nothing sent")
             return None
         inp, out = info.get("input_report_length"), info.get("output_report_length")
@@ -119,7 +128,8 @@ class KeyboardProvider(Provider):
     def _exchange(self, dev, info, payload, parse):
         request = [self.output_id] + payload
         request += [0] * (info["output_report_length"] - len(request))
-        if dev.write(request) != len(request):
+        written = dev.write(request)
+        if type(written) is not int or written <= 0 or written < len(request):
             self._diag.append("short/failed output write; no retry")
             return None
         report_id = info["input_report_ids"][0]

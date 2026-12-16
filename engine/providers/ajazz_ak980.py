@@ -286,7 +286,8 @@ class AjazzAk980Provider(BatteryHidProvider):
     def _query_huafenda(self, dev, pid, report_bytes):
         payload_bytes = report_bytes - 1
         request = make_request(report_bytes)
-        if dev.write(request) != len(request):
+        written = dev.write(request)
+        if type(written) is not int or written <= 0 or written < len(request):
             self._diag.append("short/failed battery query write; no retry")
             return None
         deadline = time.monotonic() + self.read_timeout_ms / 1000
@@ -317,7 +318,8 @@ class AjazzAk980Provider(BatteryHidProvider):
         Returns ("ok", reading), ("asleep", None), ("write_error", None), or ("miss", None).
         """
         request = make_sonix_request()
-        if dev.write(request) != len(request):
+        written = dev.write(request)
+        if type(written) is not int or written <= 0 or written < len(request):
             self._diag.append("short/failed battery query write; no retry")
             return "write_error", None
         deadline = time.monotonic() + self.read_timeout_ms / 1000

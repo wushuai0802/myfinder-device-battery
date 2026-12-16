@@ -371,10 +371,13 @@ class BatteryHidProvider(Provider):
     def _pick(self, infos):
         candidates = [info for info in infos
                       if isinstance(info, dict)
-                      and info.get("vendor_id") == self.vid
-                      and info.get("product_id") in self.pids
-                      and (info.get("usage_page"), info.get("usage")) == self.collection]
-        if len(candidates) != 1 or not candidates[0].get("path"):
+                      and type(info.get("vendor_id")) is int and info["vendor_id"] == self.vid
+                      and type(info.get("product_id")) is int and info["product_id"] in self.pids
+                      and type(info.get("usage_page")) is int and type(info.get("usage")) is int
+                      and (info["usage_page"], info["usage"]) == self.collection]
+        path = candidates[0].get("path") if len(candidates) == 1 else None
+        if (len(candidates) != 1 or not isinstance(path, (bytes, str)) or not path
+                or (b"\0" if isinstance(path, bytes) else "\0") in path):
             self._diag.append("missing or ambiguous eligible collection: nothing sent")
             return None
         info = candidates[0]
@@ -395,7 +398,8 @@ class BatteryHidProvider(Provider):
 
     def _query(self, dev, info):
         request = self.make_request()
-        if dev.write(request) != len(request):
+        written = dev.write(request)
+        if type(written) is not int or written <= 0 or written < len(request):
             self._diag.append("short/failed battery query write; no retry")
             return None
         return self._read_query_reply(dev, info)

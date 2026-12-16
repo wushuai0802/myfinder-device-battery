@@ -508,7 +508,8 @@ class AtkNanoProvider(BatteryHidProvider):
         """Best-effort read-only 0x0F charging query; degrades to unknown on silence/error."""
         request = make_nano_charging_request()
         try:
-            if dev.write(request) != len(request):
+            written = dev.write(request)
+            if type(written) is not int or written <= 0 or written < len(request):
                 return None
             length = info["input_report_length"] - (self.input_id == 0)
             deadline = _battery_hid.time.monotonic() + NANO_CHARGING_TIMEOUT_MS / 1000
@@ -766,7 +767,8 @@ def _dpi_exchange(dev, command, address=0, length=2):
         if not dev.read(PAYLOAD_LEN, FLUSH_TIMEOUT_MS):
             break
     frame = _dpi_frame(command, address, length if command == 0x08 else 0)
-    if dev.write(frame) != PAYLOAD_LEN:
+    written = dev.write(frame)
+    if type(written) is not int or written <= 0 or written < PAYLOAD_LEN:
         raise ValueError("dpi_read_failed")
     deadline = time.monotonic() + .5
     for _ in range(16):
@@ -973,7 +975,8 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token):
             return result("dpi_current_changed")
         frame = _dpi_frame(0x07, 4, 2, [index, (0x55 - index) & 0xFF])
         attempted = True  # Even a driver error/short write may have reached hardware.
-        if dev.write(frame) != PAYLOAD_LEN:
+        written = dev.write(frame)
+        if type(written) is not int or written <= 0 or written < PAYLOAD_LEN:
             return result("dpi_readback_unconfirmed", unknown=True)
         time.sleep(.01)  # OpenMouse WRITE_SETTLE_MS, not a resend.
         confirmed = _dpi_exchange(dev, 0x08, 0, 6)

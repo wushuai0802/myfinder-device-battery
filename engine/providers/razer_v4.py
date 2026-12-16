@@ -63,12 +63,16 @@ def report_value(reply):
     return data[10]
 
 
+def _write_ok(written, expected=91):
+    return type(written) is int and written > 0 and written >= expected
+
+
 def battery_level(device, builder):
     try:
         request = bytes(builder(0x1F, 7, 0x80))
     except (OSError, ValueError):
         return None
-    if len(request) != 90 or device.send_feature_report(b"\x00" + request) != 91:
+    if len(request) != 90 or not _write_ok(device.send_feature_report(b"\x00" + request), 91):
         return None
     for attempt in range(3):
         time.sleep(0.065 if attempt == 0 else 0.01)
@@ -165,7 +169,7 @@ def _command(device, cls, cid, size, args=b"", resend=True):
     status None: I/O failure; 0x100: only foreign packets came back."""
     request = b"\x00" + _frame(cls, cid, size, bytes(args))
     sends, foreign = 1, 0
-    if device.send_feature_report(request) != 91:
+    if not _write_ok(device.send_feature_report(request), 91):
         return None, None
     for attempt in range(_REPLY_READS):
         time.sleep(0.065 if attempt == 0 else 0.035)
@@ -185,7 +189,7 @@ def _command(device, cls, cid, size, args=b"", resend=True):
         if not mine:
             foreign += 1
             if resend and foreign % 4 == 0 and sends < 3:
-                if device.send_feature_report(request) != 91:
+                if not _write_ok(device.send_feature_report(request), 91):
                     return None, None
                 sends += 1
             continue
