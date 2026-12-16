@@ -93,6 +93,31 @@ static class BackdropAndMicroAnimTests {
         var blendTransparent = BackdropColorSampler.ComputeBlendedPlate(darkSample, "transparent", 100, false);
         Check(blendTransparent.PlateFill.A == 0, "transparent mode hides plate background");
 
+        var stripBounds = new Rectangle(0, 0, 1920, 1080);
+        Check(BackdropColorSampler.ComputeAdjacentStripRect(Rectangle.Empty, stripBounds, false).IsEmpty,
+            "ComputeAdjacentStripRect returns Empty for empty target rect");
+        Check(BackdropColorSampler.ComputeAdjacentStripRect(new Rectangle(100, 100, -50, 40), stripBounds, false).IsEmpty,
+            "ComputeAdjacentStripRect returns Empty for negative target width");
+        Check(BackdropColorSampler.ComputeAdjacentStripRect(new Rectangle(100, 100, 50, 0), stripBounds, true).IsEmpty,
+            "ComputeAdjacentStripRect returns Empty for zero target height");
+        var hugeBounds = new Rectangle(Int32.MaxValue - 10, 0, 200, 200);
+        var hugeTarget = new Rectangle(Int32.MaxValue - 10, 50, 4, 40);
+        Check(BackdropColorSampler.ComputeAdjacentStripRect(hugeTarget, hugeBounds, false).IsEmpty,
+            "ComputeAdjacentStripRect avoids int overflow when candidate strip exceeds Int32.MaxValue");
+        var samplerPInvokes = typeof(BackdropColorSampler).GetMethods(
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        int checkedPInvokes = 0;
+        for (int i = 0; i < samplerPInvokes.Length; i++) {
+            var dllImp = Attribute.GetCustomAttribute(samplerPInvokes[i], typeof(System.Runtime.InteropServices.DllImportAttribute));
+            if (dllImp == null) continue;
+            checkedPInvokes++;
+            var sp = (System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute)Attribute.GetCustomAttribute(
+                samplerPInvokes[i], typeof(System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute));
+            Check(sp != null && sp.Paths == System.Runtime.InteropServices.DllImportSearchPath.System32,
+                "BackdropColorSampler P/Invoke " + samplerPInvokes[i].Name + " restricts DLL search order to System32");
+        }
+        Check(checkedPInvokes == 9, "BackdropColorSampler has all 9 expected Win32 P/Invokes hardened");
+
         var blendCard50 = BackdropColorSampler.ComputeBlendedPlate(darkSample, "card", 50, false);
         var blendCard100 = BackdropColorSampler.ComputeBlendedPlate(darkSample, "card", 100, false);
         Check(blendCard50.PlateFill.A > 0 && blendCard50.PlateFill.A < blendCard100.PlateFill.A, "card mode respects opacity percent");

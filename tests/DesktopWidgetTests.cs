@@ -397,6 +397,41 @@ static class DesktopWidgetTests {
             "IsTrustedWindowsFlyoutImage rejects forward-slash paths");
         Check(DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\Windows\System32\ShellHost.exe", @"C:\Windows"),
             "IsTrustedWindowsFlyoutImage accepts canonical Windows flyout image");
+        Check(DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\Windows\SysWOW64\ShellHost.exe", @"C:\Windows"),
+            "IsTrustedWindowsFlyoutImage accepts SysWOW64 flyout image");
+        Check(DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\Windows\SystemApps\ShellExperienceHost_cw5n1h2txyewy\ShellExperienceHost.exe", @"C:\Windows"),
+            "IsTrustedWindowsFlyoutImage accepts SystemApps flyout image");
+        Check(!DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\Windows\Temp\ShellHost.exe", @"C:\Windows"),
+            "IsTrustedWindowsFlyoutImage rejects user-writable Windows\\Temp subdirectory");
+        Check(!DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\Windows\Tasks\ShellHost.exe", @"C:\Windows"),
+            "IsTrustedWindowsFlyoutImage rejects Windows\\Tasks subdirectory");
+        Check(!DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\Windows\System32\spool\ShellHost.exe", @"C:\Windows"),
+            "IsTrustedWindowsFlyoutImage rejects nested subdirectory under System32");
+        Check(!DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"\Windows\System32\ShellHost.exe", @"C:\Windows"),
+            "IsTrustedWindowsFlyoutImage rejects drive-relative image path");
+        Check(!DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"\\server\Windows\System32\ShellHost.exe", @"\\server\Windows"),
+            "IsTrustedWindowsFlyoutImage rejects UNC paths");
+        Check(!DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\Windows\System32\ShellHost.exe", "C:\\Windows\n"),
+            "IsTrustedWindowsFlyoutImage rejects control characters in windowsRoot");
+        Check(DesktopDisplayWatch.IsFlyoutPidCacheHit(1000L, 5000L, 2500L, 5000L),
+            "IsFlyoutPidCacheHit accepts same process creation time within TTL");
+        Check(!DesktopDisplayWatch.IsFlyoutPidCacheHit(1000L, 5000L, 2500L, 5001L),
+            "IsFlyoutPidCacheHit rejects recycled PID with different creation time");
+        Check(!DesktopDisplayWatch.IsFlyoutPidCacheHit(1000L, 0L, 2500L, 0L),
+            "IsFlyoutPidCacheHit rejects missing creation time");
+        Check(!DesktopDisplayWatch.IsFlyoutPidCacheHit(1000L, 5000L, 4000L, 5000L),
+            "IsFlyoutPidCacheHit expires at 3000ms TTL");
+        var pinvokes = typeof(DesktopDisplayWatch).GetMethods(BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
+        int dllImportCount = 0;
+        bool allSystem32 = true;
+        foreach (var mi in pinvokes) {
+            if (Attribute.IsDefined(mi, typeof(System.Runtime.InteropServices.DllImportAttribute))) {
+                dllImportCount++;
+                var sp = (System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute)Attribute.GetCustomAttribute(mi, typeof(System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute));
+                if (sp == null || sp.Paths != System.Runtime.InteropServices.DllImportSearchPath.System32) allSystem32 = false;
+            }
+        }
+        Check(dllImportCount >= 18 && allSystem32, "DesktopDisplayWatch pins all P/Invokes to DllImportSearchPath.System32");
     }
 
     static void LiveWidgetLifecycleAndSurface() {
