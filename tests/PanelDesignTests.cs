@@ -791,11 +791,17 @@ static class PanelDesignTests {
             using(var proc=System.Diagnostics.Process.Start(info)){Check(proc.WaitForExit(10000)&&proc.ExitCode==0,"create icon junction fixture");}
             string linkedPng=Path.Combine(link,"sample.png");
             string err;
-            Check(CustomDeviceIconStore.HasReparsePointComponent(linkedPng),"detects ancestor junction in icon path");
-            Check(!CustomDeviceIconStore.ValidateIconFile(linkedPng,out err),"ValidateIconFile rejects PNG reached through an ancestor junction");
+            Check(!CustomDeviceIconStore.HasReparsePointComponent(linkedPng),"allows regular PNG beneath an ancestor directory junction");
+            using(var sharedHold=new FileStream(realPng,FileMode.Open,FileAccess.ReadWrite,FileShare.ReadWrite|FileShare.Delete)){
+                Check(CustomDeviceIconStore.ValidateIconFile(linkedPng,out err),"ValidateIconFile accepts PNG reached through an ancestor junction even while shared-open");
+            }
             Check(CustomDeviceIconStore.ValidateIconFile(realPng,out err),"ValidateIconFile accepts direct local PNG");
-            string managed;
-            Check(!CustomDeviceIconStore.ImportIconForDevice("dev-1",linkedPng,out managed,out err),"ImportIconForDevice refuses source beneath ancestor junction");
+            string managed=null;
+            try{
+                Check(CustomDeviceIconStore.ImportIconForDevice("dev-1",linkedPng,out managed,out err)&&!String.IsNullOrEmpty(managed)&&File.Exists(managed),"ImportIconForDevice accepts source beneath an ancestor junction");
+            }finally{
+                if(!String.IsNullOrEmpty(managed))CustomDeviceIconStore.DeleteManagedIconIfUnreferenced(managed,null);
+            }
         }finally{
             try{if((File.GetAttributes(link)&FileAttributes.ReparsePoint)!=0)Directory.Delete(link,false);}catch(Exception ex){SafeDiagnostic.Transition("custom_icon","test_cleanup:"+ex.GetType().Name);}
             try{if(Directory.Exists(area))Directory.Delete(area,true);}catch(Exception ex){SafeDiagnostic.Transition("custom_icon","test_cleanup_dir:"+ex.GetType().Name);}

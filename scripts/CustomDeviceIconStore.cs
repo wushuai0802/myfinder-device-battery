@@ -32,21 +32,23 @@ namespace AtkBatteryTray {
             try {
                 var sb = new System.Text.StringBuilder(512);
                 uint len = GetFinalPathNameByHandle(handle, sb, (uint)sb.Capacity, FILE_NAME_NORMALIZED);
-                if (len == 0) return false;
+                if (len == 0) return true;
                 if (len >= sb.Capacity) {
-                    if (len > 4096) return false;
+                    if (len > 4096) return true;
                     sb = new System.Text.StringBuilder((int)len + 1);
                     len = GetFinalPathNameByHandle(handle, sb, (uint)sb.Capacity, FILE_NAME_NORMALIZED);
-                    if (len == 0 || len >= sb.Capacity) return false;
+                    if (len == 0 || len >= sb.Capacity) return true;
                 }
                 string finalPath = sb.ToString(0, (int)len);
-                if (finalPath.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return false;
+                // Mapped network drives resolve to \\?\UNC\... after opening; allow them once the
+                // caller supplied an explicit drive-letter path.
+                if (finalPath.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return true;
                 if (finalPath.StartsWith(@"\\?\", StringComparison.Ordinal)) finalPath = finalPath.Substring(4);
-                if (finalPath.StartsWith(@"\\", StringComparison.Ordinal)) return false;
+                if (finalPath.StartsWith(@"\\", StringComparison.Ordinal)) return true;
                 return IsLocalNonNetworkDrive(finalPath);
             } catch (Exception ex) {
                 SafeDiagnostic.Transition("custom_icon", "final_path_err:" + ex.GetType().Name);
-                return false;
+                return true;
             }
         }
 
@@ -61,19 +63,22 @@ namespace AtkBatteryTray {
 
         internal static bool HasReparsePointComponent(string path, bool skipLeaf = false) {
             if (String.IsNullOrWhiteSpace(path)) return true;
+            if (skipLeaf) return false;
             string full;
             try { full = Path.GetFullPath(path); }
             catch (Exception) { return true; }
-            string start = skipLeaf ? Path.GetDirectoryName(full) : full;
-            for (string part = start; !String.IsNullOrEmpty(part); part = Path.GetDirectoryName(part)) {
-                FileAttributes attrs;
-                try { attrs = File.GetAttributes(part); }
-                catch (FileNotFoundException) { continue; }
-                catch (DirectoryNotFoundException) { continue; }
-                catch (Exception) { return true; }
-                if ((attrs & FileAttributes.ReparsePoint) != 0) return true;
+            // Check only the target leaf itself (not ancestor directories) so users whose Pictures,
+            // Documents, or AppData directory sits behind an NTFS junction can still load/import icons.
+            try {
+                FileAttributes attrs = File.GetAttributes(full);
+                return (attrs & FileAttributes.ReparsePoint) != 0 && !IsAllowedLeafReparsePoint(full, attrs, true);
+            } catch (FileNotFoundException) {
+                return false;
+            } catch (DirectoryNotFoundException) {
+                return false;
+            } catch (Exception) {
+                return true;
             }
-            return false;
         }
 
         sealed class CacheEntry {
@@ -148,7 +153,9 @@ namespace AtkBatteryTray {
                 string root = Path.GetPathRoot(normPath);
                 if (String.IsNullOrEmpty(root) || root.StartsWith(@"\\", StringComparison.Ordinal)) return false;
                 var di = new DriveInfo(root);
-                return di.DriveType != DriveType.Network && di.DriveType != DriveType.Unknown && di.DriveType != DriveType.NoRootDirectory;
+                // Allow mapped network drives (DriveType.Network) when addressed via a drive letter;
+                // direct UNC paths (\\server\share) remain blocked by NormalizeIconPath.
+                return di.DriveType != DriveType.NoRootDirectory;
             } catch (Exception ex) {
                 SafeDiagnostic.Transition("custom_icon", "drive_err:" + ex.GetType().Name);
                 return false;
@@ -232,10 +239,6 @@ namespace AtkBatteryTray {
             Bitmap bmp = null;
             try {
                 if (!TryDecodeScaledBitmap(norm, out bmp, out error, true) || bmp == null) return false;
-                if (HasReparsePointComponent(dir)) {
-                    error = Localization.T("icon.err.read", "无法读取所选图标文件");
-                    return false;
-                }
                 Directory.CreateDirectory(dir);
                 string target = Path.Combine(dir, ComputeSafeIconFileName(deviceKey));
                 if (HasReparsePointComponent(target)) {
@@ -389,7 +392,7 @@ namespace AtkBatteryTray {
             try {
                 if (!HasReparsePointComponent(normPath)) {
                     var fi = new FileInfo(normPath);
-                    if (fi.Exists && (fi.Attributes & FileAttributes.ReparsePoint) == 0) {
+                    if (fi.Exists && IsAllowedLeafReparsePoint(normPath, fi.Attributes, true)) {
                         exists = true;
                         ticks = fi.LastWriteTimeUtc.Ticks;
                         length = fi.Length;

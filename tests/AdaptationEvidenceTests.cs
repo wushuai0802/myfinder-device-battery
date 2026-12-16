@@ -153,7 +153,7 @@ static class AdaptationEvidenceTests {
         Check(CompatibilityCatalog.SafeTruncatePreview(null, 100) == "" && CompatibilityCatalog.SafeTruncatePreview("abc", 0) == "",
             "CompatibilityCatalog.SafeTruncatePreview handles null and non-positive limits");
 
-        // 2. HasReparsePointInPath & ReadBoundedBytes reject files beneath an ancestor directory junction.
+        // 2. HasReparsePointInPath & ReadBoundedBytes allow regular files reached through an ancestor directory junction and shared-open reads.
         string realDir = Path.Combine(root, "compat-real");
         string juncDir = Path.Combine(root, "compat-junc");
         Directory.CreateDirectory(realDir);
@@ -161,6 +161,10 @@ static class AdaptationEvidenceTests {
         File.WriteAllText(realFile, "{\"ok\":true}", Encoding.UTF8);
         Check(!CompatibilityCatalog.HasReparsePointInPath(realFile) && CompatibilityCatalog.ReadBoundedBytes(realFile, 4096) != null,
             "CompatibilityCatalog.ReadBoundedBytes reads normal local file cleanly");
+        using (var sharedHold = new FileStream(realFile, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete)) {
+            Check(CompatibilityCatalog.ReadBoundedBytes(realFile, 4096) != null,
+                "CompatibilityCatalog.ReadBoundedBytes succeeds while another handle holds shared read/write access");
+        }
         bool created = false;
         try {
             using (var mk = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe", "/c mklink /J \"" + juncDir + "\" \"" + realDir + "\"") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true })) {
@@ -169,10 +173,10 @@ static class AdaptationEvidenceTests {
             }
             if (created) {
                 string linkedFile = Path.Combine(juncDir, "sample.json");
-                Check(CompatibilityCatalog.HasReparsePointInPath(linkedFile),
-                    "CompatibilityCatalog.HasReparsePointInPath detects ancestor directory junction");
-                Check(CompatibilityCatalog.ReadBoundedBytes(linkedFile, 4096) == null,
-                    "CompatibilityCatalog.ReadBoundedBytes refuses reading file beneath directory junction");
+                Check(!CompatibilityCatalog.HasReparsePointInPath(linkedFile),
+                    "CompatibilityCatalog.HasReparsePointInPath allows normal leaf file beneath an ancestor directory junction");
+                Check(CompatibilityCatalog.ReadBoundedBytes(linkedFile, 4096) != null,
+                    "CompatibilityCatalog.ReadBoundedBytes reads regular file beneath an ancestor directory junction");
             }
         } finally {
             if (created && Directory.Exists(juncDir)) {
