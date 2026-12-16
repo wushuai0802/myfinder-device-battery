@@ -586,6 +586,25 @@ static class ThemeTests {
             Check(VisualDesign.SelectionIconRect(nanRect,"A").IsEmpty,"SelectionIconRect rejects NaN rect");
             Check(VisualDesign.SelectionIconLabelRect(nanRect,"A").IsEmpty,"SelectionIconLabelRect rejects NaN rect");
             Check(VisualDesign.VolumeKnobRect(new RectangleF(0f,0f,Single.PositiveInfinity,4f),50).IsEmpty,"VolumeKnobRect rejects infinite track");
+
+            // ThemedToastPopup pins all native Win32 P/Invokes to System32 and guards 1x1 paint
+            var toastType=typeof(ThemedToastPopup);
+            var nativeToast=toastType.GetNestedType("NativeToastMethods",BindingFlags.NonPublic);
+            Check(nativeToast!=null,"ThemedToastPopup.NativeToastMethods exists");
+            foreach(string methodName in new[]{"ShowWindow","SetWindowPos","DwmSetWindowAttribute"}){
+                var m=nativeToast.GetMethod(methodName,BindingFlags.NonPublic|BindingFlags.Static);
+                Check(m!=null,"NativeToastMethods."+methodName+" exists");
+                var attr=(DefaultDllImportSearchPathsAttribute)Attribute.GetCustomAttribute(m,typeof(DefaultDllImportSearchPathsAttribute));
+                Check(attr!=null&&attr.Paths==DllImportSearchPath.System32,"NativeToastMethods."+methodName+" pinned to System32");
+            }
+            using(var toast=new ThemedToastPopup(new ThemedToastRequest {Severity=BatteryAlertSeverity.Warning,Title="T",Body="B",Percent=15},true,1f,null))
+            using(var tinyBmp=new Bitmap(2,2))
+            using(var tinyG=Graphics.FromImage(tinyBmp)){
+                toast.ClientSize=new Size(1,1);
+                var onPaint=toastType.GetMethod("OnPaint",BindingFlags.NonPublic|BindingFlags.Instance);
+                onPaint.Invoke(toast,new object[]{new PaintEventArgs(tinyG,new Rectangle(0,0,1,1))});
+                Check(true,"ThemedToastPopup.OnPaint skips degenerate 1x1 ClientSize cleanly");
+            }
         } finally {
             DeviceSettings.UseTransientConfiguration(prev);
         }

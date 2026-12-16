@@ -32,22 +32,57 @@ namespace AtkBattery {
         public interface IVolumeNotifications {[PreserveSig] int OnNotify(IntPtr data);}
         [ComVisible(true),ClassInterface(ClassInterfaceType.None)]
         internal sealed class NotificationListener:IDisposable,IEndpointNotifications,IVolumeNotifications {
-            readonly object gate=new object();readonly Action changed;IMMDeviceEnumerator enumerator;IntPtr endpointPointer,volumePointer;
-            readonly List<object> volumes=new List<object>();volatile bool disposed;int queued,pendingTopology;string microphoneTarget;
+            readonly object gate=new object();readonly Action changed;IMMDeviceEnumerator enumerator;IntPtr endpointPointer,volumePointer;bool endpointRegistered;
+            readonly List<object> volumes=new List<object>();volatile bool disposed;int queued,pendingTopology,pendingNotify;string microphoneTarget;
             readonly PropertyChangeThrottle propertyThrottle=new PropertyChangeThrottle(1500);
             internal bool Ready {get;private set;}
             static long MonotonicMilliseconds(){return Stopwatch.GetTimestamp()/Math.Max(1L,Stopwatch.Frequency/1000L);}
             internal NotificationListener(Action callback){
                 if(callback==null)throw new ArgumentNullException("callback");
-                changed=callback;enumerator=(IMMDeviceEnumerator)new MMDeviceEnumerator();endpointPointer=Marshal.GetComInterfaceForObject(this,typeof(IEndpointNotifications));volumePointer=Marshal.GetComInterfaceForObject(this,typeof(IVolumeNotifications));
-                try{Check(enumerator.RegisterEndpointNotificationCallback(endpointPointer),"注册音频变化通知");Ready=true;Refresh();}catch{Dispose();throw;}}
-            void Signal(bool topology){if(disposed)return;if(topology)Interlocked.Exchange(ref pendingTopology,1);if(Interlocked.Exchange(ref queued,1)!=0)return;ThreadPool.QueueUserWorkItem(delegate{try{do{bool rebind=Interlocked.Exchange(ref pendingTopology,0)!=0;if(disposed)break;if(rebind)Refresh();if(disposed)break;changed();}while(!disposed&&Interlocked.CompareExchange(ref pendingTopology,0,0)!=0);}catch(Exception ex){SafeDiagnostic.Transition("audio_events","signal:"+ex.GetType().Name);}finally{Interlocked.Exchange(ref queued,0);if(!disposed&&Interlocked.CompareExchange(ref pendingTopology,0,0)!=0)Signal(false);}});}
+                changed=callback;
+                try{
+                    enumerator=(IMMDeviceEnumerator)new MMDeviceEnumerator();
+                    endpointPointer=Marshal.GetComInterfaceForObject(this,typeof(IEndpointNotifications));
+                    volumePointer=Marshal.GetComInterfaceForObject(this,typeof(IVolumeNotifications));
+                    Check(enumerator.RegisterEndpointNotificationCallback(endpointPointer),"注册音频变化通知");
+                    endpointRegistered=true;
+                    Ready=true;
+                    Refresh();
+                }catch{Dispose();throw;}}
+            void Signal(bool topology){
+                if(disposed)return;
+                Interlocked.Exchange(ref pendingNotify,1);
+                if(topology)Interlocked.Exchange(ref pendingTopology,1);
+                if(Interlocked.Exchange(ref queued,1)!=0)return;
+                try{
+                    ThreadPool.QueueUserWorkItem(delegate{
+                        try{
+                            do{
+                                bool rebind=Interlocked.Exchange(ref pendingTopology,0)!=0;
+                                Interlocked.Exchange(ref pendingNotify,0);
+                                if(disposed)break;
+                                if(rebind)Refresh();
+                                if(disposed)break;
+                                changed();
+                            }while(!disposed&&(Interlocked.CompareExchange(ref pendingTopology,0,0)!=0||Interlocked.CompareExchange(ref pendingNotify,0,0)!=0));
+                        }catch(Exception ex){SafeDiagnostic.Transition("audio_events","signal:"+ex.GetType().Name);}
+                        finally{
+                            Interlocked.Exchange(ref queued,0);
+                            if(!disposed&&(Interlocked.CompareExchange(ref pendingTopology,0,0)!=0||Interlocked.CompareExchange(ref pendingNotify,0,0)!=0))Signal(false);
+                        }
+                    });
+                }catch(Exception ex){
+                    Interlocked.Exchange(ref queued,0);
+                    SafeDiagnostic.Transition("audio_events","queue:"+ex.GetType().Name);
+                }
+            }
             internal void SetMicrophoneTarget(string id){string previous=Interlocked.Exchange(ref microphoneTarget,id);if(!String.Equals(previous,id,StringComparison.OrdinalIgnoreCase))Signal(true);}
             void Refresh(){lock(gate){
                 try{
                     if(disposed||enumerator==null)return;
                     ClearVolumes();
-                    foreach(int flow in new[]{0,1}){IMMDevice device=null;object volume=null;try{string selected=flow==1?(microphoneTarget??DeviceSettings.Current.MicrophoneEndpointId):null;int result=String.IsNullOrEmpty(selected)?enumerator.GetDefaultAudioEndpoint(flow,Role.Console,out device):enumerator.GetDevice(selected,out device);if(result<0||device==null)continue;Guid iid=VolumeInterfaceId;if(device.Activate(ref iid,23,IntPtr.Zero,out volume)<0||volume==null)continue;if(((IAudioEndpointVolume)volume).RegisterControlChangeNotify(volumePointer)>=0){volumes.Add(volume);volume=null;}}finally{ReleaseCom(volume);ReleaseCom(device);}}
+                    var settings=DeviceSettings.Current;
+                    foreach(int flow in new[]{0,1}){IMMDevice device=null;object volume=null;try{string selected=flow==1?(microphoneTarget??(settings!=null?settings.MicrophoneEndpointId:null)):null;int result=String.IsNullOrEmpty(selected)?enumerator.GetDefaultAudioEndpoint(flow,Role.Console,out device):enumerator.GetDevice(selected,out device);if(result<0||device==null)continue;Guid iid=VolumeInterfaceId;if(device.Activate(ref iid,23,IntPtr.Zero,out volume)<0||volume==null)continue;if(((IAudioEndpointVolume)volume).RegisterControlChangeNotify(volumePointer)>=0){volumes.Add(volume);volume=null;}}finally{ReleaseCom(volume);ReleaseCom(device);}}
                 }finally{
                     // If Dispose() could not acquire gate within its 20ms non-blocking wait while Refresh() ran,
                     // finalize COM unregistration and pointer release right here before releasing gate.
@@ -57,7 +92,7 @@ namespace AtkBattery {
             void ClearVolumes(){foreach(var value in volumes){try{((IAudioEndpointVolume)value).UnregisterControlChangeNotify(volumePointer);}catch(COMException ex){SafeDiagnostic.Transition("audio_events","unregister_volume:"+ex.GetType().Name);}catch(InvalidComObjectException ex){SafeDiagnostic.Transition("audio_events","unregister_volume:"+ex.GetType().Name);}ReleaseCom(value);}volumes.Clear();}
             void CleanupResourcesLocked(){
                 ClearVolumes();
-                if(enumerator!=null&&endpointPointer!=IntPtr.Zero)try{enumerator.UnregisterEndpointNotificationCallback(endpointPointer);}catch(COMException ex){SafeDiagnostic.Transition("audio_events","unregister_endpoint:"+ex.GetType().Name);}catch(InvalidComObjectException ex){SafeDiagnostic.Transition("audio_events","unregister_endpoint:"+ex.GetType().Name);}
+                if(endpointRegistered&&enumerator!=null&&endpointPointer!=IntPtr.Zero){endpointRegistered=false;try{enumerator.UnregisterEndpointNotificationCallback(endpointPointer);}catch(COMException ex){SafeDiagnostic.Transition("audio_events","unregister_endpoint:"+ex.GetType().Name);}catch(InvalidComObjectException ex){SafeDiagnostic.Transition("audio_events","unregister_endpoint:"+ex.GetType().Name);}}
                 ReleaseCom(enumerator);enumerator=null;
                 if(endpointPointer!=IntPtr.Zero){Marshal.Release(endpointPointer);endpointPointer=IntPtr.Zero;}
                 if(volumePointer!=IntPtr.Zero){Marshal.Release(volumePointer);volumePointer=IntPtr.Zero;}

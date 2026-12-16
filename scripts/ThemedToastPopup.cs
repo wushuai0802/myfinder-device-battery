@@ -488,7 +488,7 @@ namespace AtkBatteryTray {
         }
 
         protected override void OnPaint(PaintEventArgs e) {
-            if (disposed || IsDisposed || ClientSize.Width <= 0 || ClientSize.Height <= 0) return;
+            if (disposed || IsDisposed || ClientSize.Width <= 1 || ClientSize.Height <= 1) return;
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
@@ -726,12 +726,15 @@ namespace AtkBatteryTray {
             internal const uint SWP_SHOWWINDOW = 0x0040;
             internal static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
 
+            [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
             [System.Runtime.InteropServices.DllImport("user32.dll")]
             internal static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
+            [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
             [System.Runtime.InteropServices.DllImport("user32.dll")]
             internal static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
 
+            [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
             [System.Runtime.InteropServices.DllImport("dwmapi.dll", PreserveSig = true)]
             internal static extern int DwmSetWindowAttribute(IntPtr hWnd, int attribute, ref int value, int size);
         }

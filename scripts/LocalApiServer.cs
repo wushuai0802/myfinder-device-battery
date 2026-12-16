@@ -239,15 +239,34 @@ namespace AtkBatteryTray {
             return diff == 0;
         }
 
+        static void EnsureSafeSessionLeaf(string fullPath) {
+            // Check only the target leaf itself (not ancestor directories) so users who moved
+            // AppData behind an NTFS junction can still use the local API (Red Line 2).
+            FileAttributes attrs;
+            try {
+                attrs = File.GetAttributes(fullPath);
+            } catch (FileNotFoundException) {
+                return;
+            } catch (DirectoryNotFoundException) {
+                return;
+            }
+            if ((attrs & FileAttributes.Directory) != 0) {
+                throw new InvalidDataException("Session file path cannot be a directory.");
+            }
+            if ((attrs & FileAttributes.ReparsePoint) != 0 && !AdaptationEvidence.IsCloudPlaceholderReparsePoint(fullPath)) {
+                throw new InvalidDataException("Linked session file paths are not supported.");
+            }
+        }
+
         internal static void WriteProtectedSessionFile(string path, int port, string token) {
             if (String.IsNullOrWhiteSpace(path)) throw new ArgumentException("Session file path is required.", "path");
             string fullPath = Path.GetFullPath(path);
-            UpdatePaths.NoLinks(fullPath);
+            EnsureSafeSessionLeaf(fullPath);
             string dir = Path.GetDirectoryName(fullPath);
             string stagingDir = !String.IsNullOrEmpty(dir) ? dir : Path.GetPathRoot(fullPath);
             if (String.IsNullOrEmpty(stagingDir)) throw new InvalidDataException("Cannot resolve staging directory for session file.");
             if (!String.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-            UpdatePaths.NoLinks(fullPath);
+            EnsureSafeSessionLeaf(fullPath);
 
             var security = new FileSecurity();
             security.SetAccessRuleProtection(true, false);
@@ -263,7 +282,7 @@ namespace AtkBatteryTray {
                 + "\"port\":" + port.ToString(CultureInfo.InvariantCulture) + ","
                 + "\"rpcUrl\":\"http://127.0.0.1:" + port.ToString(CultureInfo.InvariantCulture) + "/rpc\","
                 + "\"eventsUrl\":\"http://127.0.0.1:" + port.ToString(CultureInfo.InvariantCulture) + "/events\","
-                + "\"token\":\"" + token + "\","
+                + "\"token\":\"" + EscapeJson(token) + "\","
                 + "\"pid\":" + Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture) + ","
                 + "\"startedAtUtc\":\"" + DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture) + "\""
                 + "}";
@@ -277,7 +296,7 @@ namespace AtkBatteryTray {
                     fs.Write(data, 0, data.Length);
                     fs.Flush(true);
                 }
-                UpdatePaths.NoLinks(fullPath);
+                EnsureSafeSessionLeaf(fullPath);
                 AtomicText.ReplaceFile(temp, fullPath);
             } finally {
                 try { if (File.Exists(temp)) File.Delete(temp); }
@@ -290,7 +309,8 @@ namespace AtkBatteryTray {
             try {
                 if (String.IsNullOrEmpty(path) || !File.Exists(path)) return;
                 FileAttributes attrs = File.GetAttributes(path);
-                if ((attrs & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0) return;
+                if ((attrs & FileAttributes.Directory) != 0) return;
+                if ((attrs & FileAttributes.ReparsePoint) != 0 && !AdaptationEvidence.IsCloudPlaceholderReparsePoint(path)) return;
                 File.Delete(path);
             }
             catch (IOException ex) { SafeDiagnostic.Transition("local_api", "remove_session:" + ex.GetType().Name); }
@@ -319,7 +339,13 @@ namespace AtkBatteryTray {
                 }
 
                 var captured = client;
-                ThreadPool.QueueUserWorkItem(delegate { HandleClient(captured); });
+                try {
+                    ThreadPool.QueueUserWorkItem(delegate { HandleClient(captured); });
+                } catch (Exception ex) {
+                    Interlocked.Decrement(ref activeConnections);
+                    SafeDiagnostic.Transition("local_api", "queue_client:" + ex.GetType().Name);
+                    try { captured.Close(); } catch (Exception closeEx) { SafeDiagnostic.Transition("local_api", "queue_close:" + closeEx.GetType().Name); }
+                }
             }
         }
 
@@ -336,7 +362,10 @@ namespace AtkBatteryTray {
                 byte[] body;
                 string parseError;
                 if (!ReadHttpRequest(stream, out method, out target, out headers, out body, out parseError)) {
-                    WriteHttpResponse(stream, parseError == "body_too_large" ? 413 : 400, "application/json; charset=utf-8", "{\"error\":\"" + (parseError ?? "bad_request") + "\"}");
+                    if (parseError != "eof") {
+                        int errCode = parseError == "body_too_large" ? 413 : parseError == "request_timeout" ? 408 : 400;
+                        WriteHttpResponse(stream, errCode, "application/json; charset=utf-8", "{\"error\":\"" + (parseError ?? "bad_request") + "\"}");
+                    }
                     return;
                 }
 
@@ -388,8 +417,9 @@ namespace AtkBatteryTray {
                 }
 
                 WriteHttpResponse(stream, 404, "application/json; charset=utf-8", "{\"error\":\"not_found\"}");
-            } catch (Exception) {
+            } catch (Exception ex) {
                 // Never leak internal exceptions or stack traces over the socket.
+                SafeDiagnostic.Transition("local_api", "client_error:" + ex.GetType().Name);
             } finally {
                 if (!keepOpenForSse) {
                     try { client.Client.Shutdown(SocketShutdown.Send); } catch (Exception ex) { SafeDiagnostic.Transition("local_api", "socket_shutdown:" + ex.GetType().Name); }
@@ -522,7 +552,7 @@ namespace AtkBatteryTray {
                 return "\"" + EscapeJson(trimmed) + "\"";
             }
             var num = idObj as PackJson.Number;
-            if (num != null && !String.IsNullOrEmpty(num.Text)) return num.Text;
+            if (num != null && !String.IsNullOrEmpty(num.Text) && num.Text.Length <= 64) return num.Text;
             return "null";
         }
 
@@ -585,7 +615,12 @@ namespace AtkBatteryTray {
                 string[] lines = headerText.Split(new[] { "\r\n" }, StringSplitOptions.None);
                 if (lines.Length == 0) { error = "empty_request"; return false; }
                 string[] req = lines[0].Split(' ');
-                if (req.Length != 3 || !req[1].StartsWith("/", StringComparison.Ordinal)) { error = "bad_request_line"; return false; }
+                if (req.Length != 3 || !req[1].StartsWith("/", StringComparison.Ordinal)
+                    || (req[2] != "HTTP/1.1" && req[2] != "HTTP/1.0")) { error = "bad_request_line"; return false; }
+                for (int i = 0; i < req[1].Length; i++) {
+                    char c = req[1][i];
+                    if (c < 0x21 || c == 0x7F) { error = "bad_request_line"; return false; }
+                }
                 method = req[0];
                 target = req[1];
                 for (int i = 1; i < lines.Length; i++) {
@@ -605,6 +640,7 @@ namespace AtkBatteryTray {
             if (headers.ContainsKey("transfer-encoding")) { error = "transfer_encoding_forbidden"; return false; }
             if (duplicates.Contains("host")) { error = "duplicate_host"; return false; }
             if (duplicates.Contains("content-length")) { error = "duplicate_content_length"; return false; }
+            if (duplicates.Contains("authorization")) { error = "duplicate_authorization"; return false; }
 
             int contentLength = 0;
             string cl;
@@ -642,7 +678,7 @@ namespace AtkBatteryTray {
         }
 
         static void WriteHttpResponse(NetworkStream stream, int statusCode, string contentType, string bodyText) {
-            string reason = statusCode == 200 ? "OK" : statusCode == 400 ? "Bad Request" : statusCode == 401 ? "Unauthorized" : statusCode == 403 ? "Forbidden" : statusCode == 404 ? "Not Found" : statusCode == 413 ? "Payload Too Large" : "Service Unavailable";
+            string reason = statusCode == 200 ? "OK" : statusCode == 400 ? "Bad Request" : statusCode == 401 ? "Unauthorized" : statusCode == 403 ? "Forbidden" : statusCode == 404 ? "Not Found" : statusCode == 408 ? "Request Timeout" : statusCode == 413 ? "Payload Too Large" : "Service Unavailable";
             byte[] body = Utf8NoBom.GetBytes(bodyText ?? "");
             string head = "HTTP/1.1 " + statusCode.ToString(CultureInfo.InvariantCulture) + " " + reason + "\r\n"
                 + "Content-Type: " + contentType + "\r\n"
@@ -712,7 +748,8 @@ namespace AtkBatteryTray {
 
         internal void ApplySettings() {
             if (disposed) return;
-            var cfg = DeviceSettings.Current.LocalApi;
+            var current = DeviceSettings.Current;
+            var cfg = current != null ? current.LocalApi : null;
             if (cfg == null || !cfg.Enabled) {
                 StopServer();
                 return;
@@ -779,8 +816,17 @@ namespace AtkBatteryTray {
             if (s != null) s.Dispose();
         }
 
+        static string FormatConfirmedUtc(DateTime value) {
+            if (value == DateTime.MinValue) return "null";
+            DateTime utc;
+            if (value.Kind == DateTimeKind.Utc) utc = value;
+            else if (value > DateTime.MinValue.AddDays(1) && value < DateTime.MaxValue.AddDays(-1)) utc = value.ToUniversalTime();
+            else utc = DateTime.SpecifyKind(value, DateTimeKind.Utc);
+            return "\"" + utc.ToString("o", CultureInfo.InvariantCulture) + "\"";
+        }
+
         void BuildSanitizedSnapshot(out string snapshotJson, out string devicesJson, out string visualPrefsJson, List<string> pendingEvents) {
-            var pref = DeviceSettings.Current;
+            var pref = DeviceSettings.Current ?? new AudioBindings();
             var layout = WirelessLayout.Build(owner, 0, 100000, false);
             var devSb = new StringBuilder("[");
             var currentStates = new Dictionary<string, DeviceEventState>(StringComparer.Ordinal);
@@ -838,7 +884,7 @@ namespace AtkBatteryTray {
                 devSb.Append("\"low\":").Append(low ? "true" : "false").Append(",");
                 devSb.Append("\"online\":").Append(online ? "true" : "false").Append(",");
                 devSb.Append("\"connectionState\":\"").Append(LocalApiServer.EscapeJson(connState)).Append("\",");
-                devSb.Append("\"confirmedAtUtc\":").Append(hasBattery && bv != null && bv.ConfirmedAt != DateTime.MinValue ? "\"" + bv.ConfirmedAt.ToUniversalTime().ToString("o", CultureInfo.InvariantCulture) + "\"" : "null");
+                devSb.Append("\"confirmedAtUtc\":").Append(hasBattery && bv != null ? FormatConfirmedUtc(bv.ConfirmedAt) : "null");
                 // Contract B: expose read-only buds triple battery for TWS earbuds.
                 var buds = card.Buds ?? (card.Device != null ? card.Device.Buds : null);
                 if (buds != null && buds.HasAnyReading) {
