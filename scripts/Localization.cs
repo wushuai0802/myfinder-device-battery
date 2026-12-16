@@ -72,13 +72,13 @@ namespace AtkBatteryTray {
 
             string resolvedAppDir = appLangDir ?? DefaultAppLangDirectory();
             string resolvedUserDir = userLangDir ?? DefaultUserLangDirectory();
-            if (!String.IsNullOrWhiteSpace(resolvedAppDir) && !HasReparsePointInPath(resolvedAppDir)) {
+            if (!IsUnsafeDirectoryPath(resolvedAppDir)) {
                 string appFile = Path.Combine(resolvedAppDir, norm + ".lang");
                 if (!HasReparsePointInPath(appFile) && File.Exists(appFile)) {
                     ApplyOverlay(merged, ParseFile(appFile));
                 }
             }
-            if (!String.IsNullOrWhiteSpace(resolvedUserDir) && !HasReparsePointInPath(resolvedUserDir)) {
+            if (!IsUnsafeDirectoryPath(resolvedUserDir)) {
                 string userFile = Path.Combine(resolvedUserDir, norm + ".lang");
                 if (!HasReparsePointInPath(userFile) && File.Exists(userFile)) {
                     ApplyOverlay(merged, ParseFile(userFile));
@@ -160,6 +160,18 @@ namespace AtkBatteryTray {
             return true;
         }
 
+        static bool IsUnsafeDirectoryPath(string path) {
+            if (String.IsNullOrWhiteSpace(path)) return true;
+            try {
+                string full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (String.IsNullOrWhiteSpace(full) || full.StartsWith(@"\\", StringComparison.Ordinal)) return true;
+                return false;
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("localization", "path_err:" + ex.GetType().Name);
+                return true;
+            }
+        }
+
         internal static bool HasReparsePointInPath(string path) {
             if (String.IsNullOrWhiteSpace(path)) return true;
             string full;
@@ -170,40 +182,20 @@ namespace AtkBatteryTray {
                 return true;
             }
             if (full.StartsWith(@"\\", StringComparison.Ordinal)) return true;
-            string root = (Path.GetPathRoot(full) ?? "").TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            if (root.Length >= 2 && root[1] == ':') {
-                try {
-                    if (new DriveInfo(root.Substring(0, 2)).DriveType == DriveType.Network) return true;
-                } catch (Exception ex) {
-                    SafeDiagnostic.Transition("localization", "drive_err:" + ex.GetType().Name);
-                    return true;
-                }
+            // Check only the target leaf itself (not ancestor directories or DriveType.Network)
+            // so users running from a mapped network drive or junctioned AppData still load packs.
+            try {
+                FileAttributes attrs = File.GetAttributes(full);
+                return (attrs & FileAttributes.ReparsePoint) != 0
+                    && !AdaptationEvidence.IsCloudPlaceholderReparsePoint(full);
+            } catch (FileNotFoundException) {
+                return false;
+            } catch (DirectoryNotFoundException) {
+                return false;
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("localization", "attr_err:" + ex.GetType().Name);
+                return true;
             }
-            var segments = new List<string>();
-            string current = full;
-            while (!String.IsNullOrEmpty(current) && !String.Equals(current, root, StringComparison.OrdinalIgnoreCase)) {
-                segments.Add(current);
-                string parent = Path.GetDirectoryName(current);
-                if (String.IsNullOrEmpty(parent) || String.Equals(parent, current, StringComparison.OrdinalIgnoreCase)) break;
-                current = parent.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            }
-            for (int i = segments.Count - 1; i >= 0; i--) {
-                string part = segments[i];
-                FileAttributes attrs;
-                try {
-                    attrs = File.GetAttributes(part);
-                } catch (FileNotFoundException) {
-                    continue;
-                } catch (DirectoryNotFoundException) {
-                    continue;
-                } catch (Exception ex) {
-                    SafeDiagnostic.Transition("localization", "attr_err:" + ex.GetType().Name);
-                    return true;
-                }
-                if ((attrs & FileAttributes.ReparsePoint) != 0
-                    && !AdaptationEvidence.IsCloudPlaceholderReparsePoint(part)) return true;
-            }
-            return false;
         }
 
         static bool HandleMatchesExpectedPath(SafeFileHandle handle, string expectedPath) {
@@ -211,23 +203,23 @@ namespace AtkBatteryTray {
             try {
                 var sb = new StringBuilder(1024);
                 uint len = GetFinalPathNameByHandleW(handle, sb, (uint)sb.Capacity, 0);
-                if (len == 0) return false;
+                if (len == 0) return true;
                 if (len >= sb.Capacity) {
-                    if (len > 4096) return false;
+                    if (len > 4096) return true;
                     sb = new StringBuilder((int)len + 2);
                     len = GetFinalPathNameByHandleW(handle, sb, (uint)sb.Capacity, 0);
-                    if (len == 0 || len >= sb.Capacity) return false;
+                    if (len == 0 || len >= sb.Capacity) return true;
                 }
                 string finalPath = sb.ToString(0, (int)len);
-                if (finalPath.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return false;
+                // Mapped network drives resolve to \\?\UNC\... and junction ancestors resolve to
+                // the physical target path; both are allowed as long as the leaf itself is regular.
+                if (finalPath.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return true;
                 if (finalPath.StartsWith(@"\\?\", StringComparison.Ordinal)) finalPath = finalPath.Substring(4);
-                if (finalPath.Length < 3 || finalPath[1] != ':' || (finalPath[2] != '\\' && finalPath[2] != '/')) return false;
-                if (HasReparsePointInPath(finalPath)) return false;
-                string expectedFull = Path.GetFullPath(expectedPath);
-                return String.Equals(finalPath, expectedFull, StringComparison.OrdinalIgnoreCase);
+                if (finalPath.StartsWith(@"\\", StringComparison.Ordinal)) return true;
+                return !HasReparsePointInPath(finalPath);
             } catch (Exception ex) {
                 SafeDiagnostic.Transition("localization", "handle_path_err:" + ex.GetType().Name);
-                return false;
+                return true;
             }
         }
 
@@ -240,7 +232,7 @@ namespace AtkBatteryTray {
             };
             for (int d = 0; d < dirs.Length; d++) {
                 string dir = dirs[d];
-                if (String.IsNullOrWhiteSpace(dir) || HasReparsePointInPath(dir) || !Directory.Exists(dir)) continue;
+                if (IsUnsafeDirectoryPath(dir) || !Directory.Exists(dir)) continue;
                 try {
                     string[] files = Directory.GetFiles(dir, "*.lang");
                     Array.Sort(files, StringComparer.OrdinalIgnoreCase);
@@ -282,13 +274,10 @@ namespace AtkBatteryTray {
             if (String.IsNullOrWhiteSpace(dir)) {
                 throw new InvalidOperationException("User language directory is unavailable.");
             }
-            if (HasReparsePointInPath(dir)) {
-                throw new IOException("Refusing to write language template into a reparse-point directory.");
+            if (IsUnsafeDirectoryPath(dir)) {
+                throw new IOException("Refusing to write language template into an unsafe or UNC directory.");
             }
             Directory.CreateDirectory(dir);
-            if (HasReparsePointInPath(dir)) {
-                throw new IOException("Refusing to write language template into a reparse-point directory.");
-            }
             string path = Path.Combine(dir, "custom-template.lang");
             if (HasReparsePointInPath(path)) {
                 throw new IOException("Refusing to overwrite a reparse-point language template.");
@@ -378,7 +367,7 @@ namespace AtkBatteryTray {
                     SafeDiagnostic.Transition("localization", "pack_size_rejected:" + fi.Length);
                     return new Dictionary<string, string>(StringComparer.Ordinal);
                 }
-                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+                using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
                     if (!HandleMatchesExpectedPath(fs.SafeFileHandle, path)) {
                         SafeDiagnostic.Transition("localization", "pack_handle_path_mismatch");
                         return new Dictionary<string, string>(StringComparer.Ordinal);

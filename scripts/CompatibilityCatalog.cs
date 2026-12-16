@@ -207,20 +207,19 @@ namespace AtkBatteryTray {
                 SafeDiagnostic.Transition("compat_catalog", "path_normalize:" + ex.GetType().Name);
                 return true;
             }
-            for (string part = full; !String.IsNullOrEmpty(part); part = Path.GetDirectoryName(part)) {
-                try {
-                    FileAttributes attrs = File.GetAttributes(part);
-                    if ((attrs & FileAttributes.ReparsePoint) != 0 && !AtkBattery.AdaptationEvidence.IsCloudPlaceholderReparsePoint(part)) return true;
-                } catch (FileNotFoundException) {
-                    continue;
-                } catch (DirectoryNotFoundException) {
-                    continue;
-                } catch (Exception ex) {
-                    SafeDiagnostic.Transition("compat_catalog", "attrs_error:" + ex.GetType().Name);
-                    return true;
-                }
+            // Check only the target leaf itself (not ancestor directories) so installs accessed
+            // through an NTFS junction or volume mount point still load the offline catalog.
+            try {
+                FileAttributes attrs = File.GetAttributes(full);
+                return (attrs & FileAttributes.ReparsePoint) != 0 && !AtkBattery.AdaptationEvidence.IsCloudPlaceholderReparsePoint(full);
+            } catch (FileNotFoundException) {
+                return false;
+            } catch (DirectoryNotFoundException) {
+                return false;
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("compat_catalog", "attrs_error:" + ex.GetType().Name);
+                return true;
             }
-            return false;
         }
 
         internal static string SafeTruncatePreview(string text, int maxLen) {
@@ -311,7 +310,7 @@ namespace AtkBatteryTray {
                 if ((attrs & FileAttributes.Directory) != 0 || ((attrs & FileAttributes.ReparsePoint) != 0 && !AtkBattery.AdaptationEvidence.IsCloudPlaceholderReparsePoint(full))) return null;
                 var info = new FileInfo(full);
                 if (info.Length <= 0 || info.Length > maxBytes) return null;
-                using (var fs = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var fs = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 using (var ms = new MemoryStream((int)Math.Min(info.Length, Math.Min((long)maxBytes, 1024L * 1024L)))) {
                     var buf = new byte[8192];
                     long total = 0;
@@ -430,7 +429,7 @@ namespace AtkBatteryTray {
                     }
 
                     string familiesDir = Path.Combine(Path.Combine(engineDir, "families"), "builtin");
-                    if (Directory.Exists(familiesDir) && !HasReparsePointInPath(familiesDir)) {
+                    if (Directory.Exists(familiesDir)) {
                         try {
                             string[] files = Directory.GetFiles(familiesDir, "*.json");
                             Array.Sort(files, StringComparer.OrdinalIgnoreCase);

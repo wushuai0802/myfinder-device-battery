@@ -476,7 +476,7 @@ static class TrayInteractionTests {
             catch(IOException){uncRejected=true;}
             Check(uncRejected,"ExportCustomTemplate refuses UNC/reparse directory");
 
-            // 4. Ancestor NTFS directory junctions (both live and dangling) remain blocked for Localization paths and ParseFile
+            // 4. Ancestor NTFS directory junctions (e.g. moved AppData) still allow ParseFile, shared-open reads, and ExportCustomTemplate
             string realLangDir=Path.Combine(tempRoot,"real-lang-target");
             string juncLangDir=Path.Combine(tempRoot,"junc-lang-dir");
             Directory.CreateDirectory(realLangDir);
@@ -489,12 +489,15 @@ static class TrayInteractionTests {
                 }
                 if(juncCreated){
                     string linkedPack=Path.Combine(juncLangDir,"fr-FR.lang");
-                    Check(Localization.HasReparsePointInPath(linkedPack),"HasReparsePointInPath blocks ancestor NTFS directory junction");
-                    Check(Localization.ParseFile(linkedPack).Count==0,"ParseFile refuses .lang file beneath NTFS directory junction");
-                    // Remove target so junction becomes dangling; HasReparsePointInPath must still reject it
-                    Directory.Delete(realLangDir,true);
-                    Check(Localization.HasReparsePointInPath(juncLangDir)&&Localization.HasReparsePointInPath(linkedPack),
-                        "HasReparsePointInPath blocks dangling NTFS directory junction and descendant paths");
+                    Check(!Localization.HasReparsePointInPath(linkedPack),"HasReparsePointInPath allows normal .lang file beneath an ancestor NTFS junction");
+                    using(var sharedHold=new FileStream(linkedPack,FileMode.Open,FileAccess.ReadWrite,FileShare.ReadWrite|FileShare.Delete)){
+                        var parsedLinked=Localization.ParseFile(linkedPack);
+                        Check(parsedLinked.ContainsKey("app.title")&&parsedLinked["app.title"]=="Junction",
+                            "ParseFile reads .lang file beneath ancestor NTFS junction even while shared-open");
+                    }
+                    string exportedViaJunc=Localization.ExportCustomTemplate(juncLangDir);
+                    Check(File.Exists(exportedViaJunc)&&Localization.ParseFile(exportedViaJunc).ContainsKey("app.title"),
+                        "ExportCustomTemplate succeeds through an ancestor NTFS directory junction");
                 }
             } finally {
                 if(juncCreated){
