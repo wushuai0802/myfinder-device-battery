@@ -514,7 +514,9 @@ namespace AtkBatteryTray {
                 try {
                     writeLock = new Mutex(false, SettingsWriteMutexName);
                     try {
-                        acquired = writeLock.WaitOne(1500);
+                        // Every caller runs on the UI thread (click/launch handlers). Keep the wait short so a busy
+                        // settings file cannot freeze the window; the existing retry notice covers the rest.
+                        acquired = writeLock.WaitOne(300);
                     } catch (AbandonedMutexException) {
                         acquired = true;
                     }
