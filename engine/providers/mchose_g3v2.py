@@ -78,7 +78,7 @@ class MchoseG3V2Provider(BatteryHidProvider):
 
     def _write_once(self, dev, request, label):
         written = dev.write(request)
-        if type(written) is not int or written != len(request):
+        if type(written) is not int or written <= 0 or written < len(request):
             self._diag.append('short/failed ' + label + ' write; no retry')
             return False
         return True

@@ -239,7 +239,7 @@ class SonyInzoneMouseProvider(Provider):
 
     def _exchange(self, dev, request: bytes, parser, label: str) -> Tuple[bool, object]:
         written = dev.write(request)
-        if type(written) is not int or written != REPORT_BYTES:
+        if type(written) is not int or written <= 0 or written < REPORT_BYTES:
             self._diag.append(f"Sony INZONE Mouse-A short/failed {label} write; no retry")
             return False, None
         start = time.monotonic()

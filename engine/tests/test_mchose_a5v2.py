@@ -170,12 +170,16 @@ class A5V2Tests(unittest.TestCase):
                 self.assertLessEqual(self.clock.now, 2.0)
 
     def test_set_failure_negative_or_short_write_stops_without_get_and_closes(self):
-        for result in (-1, 0, 20, 22, 21.0, OSError("private-path serial payload"), RuntimeError("private-path")):
+        for result in (-1, 0, 20, 21.0, OSError("private-path serial payload"), RuntimeError("private-path")):
             with self.subTest(result=type(result).__name__):
                 dev = Device([reply(), reply()], set_result=result)
                 self.assertEqual(self.poll(dev), [])
                 self.assertEqual((len(dev.sent), dev.gets, dev.closed), (1, [], 1))
                 self.assertNotIn("private-path", " ".join(self.provider.diagnostics()))
+        padded_dev = Device([reply(level=41), reply(level=41)], set_result=22)
+        statuses = self.poll(padded_dev)
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual(statuses[0].level, 41)
 
     def test_open_failure_closes_and_uses_fixed_diagnostics(self):
         dev = Device()

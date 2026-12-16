@@ -299,7 +299,7 @@ class PmoKeyboardProvider(Provider):
         payload_bytes = report_bytes - 1
         req = build_request(cmd, offset, length, report_bytes=report_bytes)
         written = dev.write(req)
-        if type(written) is not int or written != report_bytes:
+        if type(written) is not int or written <= 0 or written < report_bytes:
             return None
         start = time.monotonic()
         deadline = start + READ_TIMEOUT_MS / 1000 if math.isfinite(start) else None
