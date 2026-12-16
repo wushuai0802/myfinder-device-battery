@@ -11,6 +11,11 @@ if(-not $OutputDirectory){$OutputDirectory=Join-Path $root 'tmp\tests'}
 New-Item -ItemType Directory -Path $OutputDirectory -Force|Out-Null
 $isolatedAppData=Join-Path $OutputDirectory 'isolated-appdata'
 $isolatedSkinAppData=Join-Path $OutputDirectory 'isolated-skin-appdata'
+# Start every run from empty isolated app data. Persisted update state (manifest sequence) from an earlier run
+# otherwise trips rollback detection and silently suppresses automatic-check requests (UpdateBadgeTests).
+foreach($isolatedDir in @($isolatedAppData,$isolatedSkinAppData)){
+    if(Test-Path -LiteralPath $isolatedDir){Remove-Item -LiteralPath $isolatedDir -Recurse -Force}
+}
 New-Item -ItemType Directory -Path $isolatedAppData -Force|Out-Null
 New-Item -ItemType Directory -Path $isolatedSkinAppData -Force|Out-Null
 $previousMyFinderDataDir=$env:MYFINDER_DATA_DIR
