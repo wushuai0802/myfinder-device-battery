@@ -986,6 +986,52 @@ static class UpdateTests {
         UpdateDownload.CleanStale(null,now);
         UpdateDownload.CleanStale("   ",now);
         Check(true,"UpdateDownload.CleanStale ignores null/blank directory safely");
+
+        // 7. ReadBytes/HashFile use ReadWrite|Delete sharing; StageHelperDirectory & Start leave no orphan helper dirs; ManifestV2 maps invalid UTF-8 & rejects Bidi mirror URLs
+        string sharedPath=Path.Combine(root,"shared-read-hash.json");
+        byte[] sharedPayload=Encoding.UTF8.GetBytes("{\"ok\":true}");
+        File.WriteAllBytes(sharedPath,sharedPayload);
+        using(var heldWriter=new FileStream(sharedPath,FileMode.Open,FileAccess.ReadWrite,FileShare.ReadWrite|FileShare.Delete)){
+            byte[] readBack=UpdateJson.ReadBytes(sharedPath,1024);
+            Check(readBack.Length==sharedPayload.Length&&UpdatePackageVerifier.HashFile(sharedPath)==Hash(sharedPayload),"UpdateJson.ReadBytes and UpdatePackageVerifier.HashFile succeed under concurrent ReadWrite|Delete handle");
+        }
+
+        string stageInstall=Path.Combine(root,"stage-cleanup-install");
+        string stageScripts=Path.Combine(stageInstall,"scripts");
+        string stageWork=Path.Combine(root,"stage-cleanup-work");
+        Directory.CreateDirectory(stageScripts);
+        Directory.CreateDirectory(stageWork);
+        string[] helperNames={"Apply-Update.ps1","Update.Common.ps1","Install.Common.ps1","Manifest.Common.ps1"};
+        var badManifestEntries=new List<string>();
+        foreach(string name in helperNames){
+            string p=Path.Combine(stageScripts,name);
+            byte[] content=Encoding.UTF8.GetBytes("# fixture "+name+"\n");
+            File.WriteAllBytes(p,content);
+            string expectedHash=name=="Apply-Update.ps1"?new string('0',64):Hash(content);
+            badManifestEntries.Add("{\"path\":\"scripts/"+name+"\",\"length\":"+content.Length+",\"sha256\":\""+expectedHash+"\"}");
+        }
+        File.WriteAllText(Path.Combine(stageInstall,"package-manifest.json"),"{\"schema\":1,\"appId\":\"myfinder-device-battery\",\"version\":\"1.3.4\",\"configSchema\":1,\"engineSchema\":2,\"files\":["+String.Join(",",badManifestEntries)+"]}");
+        Throws<InvalidDataException>(()=>UpdateProcess.StageHelperDirectory(stageInstall,stageWork),"StageHelperDirectory rejects tampered helper script");
+        Check(Directory.GetDirectories(stageWork,"helper-*").Length==0,"StageHelperDirectory cleans up orphan helper directory on verification failure");
+        var badVerProc=new UpdateProcess(Path.Combine(stageInstall,"outputs","AtkMouseBattery.exe"),Path.Combine(root,"stage-cleanup-data"));
+        Throws<InvalidDataException>(()=>badVerProc.Start(new PreparedUpdate {Version="not-a-version",WorkDirectory=stageWork}),"UpdateProcess.Start validates version before staging helper");
+        Check(Directory.GetDirectories(stageWork,"helper-*").Length==0,"UpdateProcess.Start leaves no helper directory when version validation fails");
+
+        using(var manifestKey=new RSACryptoServiceProvider(2048)){
+            manifestKey.PersistKeyInCsp=false;
+            string pubXml=manifestKey.ToXmlString(false);
+            byte[] invalidUtf8=new byte[]{0x7B,0xFF,0xFE,0x7D};
+            Throws<InvalidDataException>(()=>UpdateManifestV2Validator.VerifyAndParse(invalidUtf8,manifestKey.SignData(invalidUtf8,CryptoConfig.MapNameToOID("SHA256")),0,pubXml,now),"VerifyAndParse maps invalid UTF-8 to InvalidDataException");
+            var bidiMan=new UpdateManifestV2 {
+                Schema=2,AppId=UpdateTrust.AppId,KeyId=UpdateTrust.PrimaryKeyId,Seq=1,
+                PublishedAtUtc=now.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'"),
+                ExpiresAtUtc=now.AddDays(30).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'"),
+                Mirrors=new[]{new UpdateMirrorEntry {Id="quark",Label="夸克网盘",Url="https://pan.quark.cn/s/abc\u202Edef"}},
+                Channels=new UpdateMirrorChannels {Stable=new UpdateMirrorChannel {Version="1.4.0"}}
+            };
+            byte[] bidiBytes=Encoding.UTF8.GetBytes(UpdateJson.Text(bidiMan));
+            Throws<InvalidDataException>(()=>UpdateManifestV2Validator.VerifyAndParse(bidiBytes,manifestKey.SignData(bidiBytes,CryptoConfig.MapNameToOID("SHA256")),0,pubXml,now),"VerifyAndParse rejects mirror URLs containing Unicode Bidi overrides");
+        }
         Console.WriteLine("PASS ClientLifecycleAndRollbackGuards: "+(passed-before)+" checks");
     }
     [STAThread] static int Main(string[] args){

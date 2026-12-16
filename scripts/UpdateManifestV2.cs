@@ -75,7 +75,12 @@ namespace AtkBattery {
             if(manifestBytes.Length>=3&&manifestBytes[0]==0xEF&&manifestBytes[1]==0xBB&&manifestBytes[2]==0xBF) {
                 throw new InvalidDataException("Signed manifest must not contain a UTF-8 BOM.");
             }
-            string rawText=new UTF8Encoding(false,true).GetString(manifestBytes);
+            string rawText;
+            try {
+                rawText=new UTF8Encoding(false,true).GetString(manifestBytes);
+            } catch(DecoderFallbackException ex) {
+                throw new InvalidDataException("Signed manifest contains invalid UTF-8.",ex);
+            }
             string preKeyId=null;
             bool useOverride=!String.IsNullOrWhiteSpace(publicKeyOverride);
             if(!useOverride)TryReadTopLevelJsonStringField(rawText,"key_id",out preKeyId);
@@ -108,7 +113,8 @@ namespace AtkBattery {
             }
             DateTime publishedAt=ParseUtcTimestamp(manifest.PublishedAtUtc,"published_at_utc");
             DateTime expiresAt=ParseUtcTimestamp(manifest.ExpiresAtUtc,"expires_at_utc");
-            if(expiresAt<=publishedAt||(expiresAt-publishedAt)>TimeSpan.FromDays(400)||expiresAt<=utcNow) {
+            DateTime nowUtc=utcNow.Kind==DateTimeKind.Utc?utcNow:utcNow.Kind==DateTimeKind.Unspecified?DateTime.SpecifyKind(utcNow,DateTimeKind.Utc):utcNow.ToUniversalTime();
+            if(expiresAt<=publishedAt||(expiresAt-publishedAt)>TimeSpan.FromDays(400)||expiresAt<=nowUtc) {
                 throw new InvalidDataException("Update manifest is expired or has invalid validity bounds.");
             }
             if(!String.IsNullOrWhiteSpace(manifest.MinSupportedVersion)) {
@@ -278,7 +284,7 @@ namespace AtkBattery {
         static bool ContainsUnsafeUrlChars(string url) {
             for(int i=0;i<url.Length;i++) {
                 char c=url[i];
-                if(c<=0x20||c=='\\'||Char.IsWhiteSpace(c)||Char.IsControl(c))return true;
+                if(c<=0x20||c=='\\'||Char.IsWhiteSpace(c)||Char.IsControl(c)||IsBidiFormatChar(c)||Char.IsSurrogate(c))return true;
             }
             return false;
         }
@@ -382,7 +388,7 @@ namespace AtkBattery {
                     else if(esc=='u') {
                         if(i+4>=len)return false;
                         int code;
-                        if(!Int32.TryParse(json.Substring(i+1,4),NumberStyles.HexNumber,CultureInfo.InvariantCulture,out code))return false;
+                        if(!Int32.TryParse(json.Substring(i+1,4),NumberStyles.AllowHexSpecifier,CultureInfo.InvariantCulture,out code))return false;
                         decoded=(char)code;
                         i+=4;
                     } else {

@@ -298,7 +298,13 @@ namespace AtkBattery {
         internal static DateTime EffectiveNotBefore(UpdateState value,UpdateBackoffScope scope){
             if(value==null)return DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);DateTime legacy=Utc(value.NotBeforeUtc);DateTime scoped=Utc(scope==UpdateBackoffScope.Catalog?value.CatalogNotBeforeUtc:value.AssetNotBeforeUtc);return legacy>scoped?legacy:scoped;
         }
-        internal static DateTime Utc(DateTime value){return value==DateTime.MinValue?DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc):value.Kind==DateTimeKind.Utc?value:value.Kind==DateTimeKind.Unspecified?DateTime.SpecifyKind(value,DateTimeKind.Utc):value.ToUniversalTime();}
+        internal static DateTime Utc(DateTime value){
+            if(value==DateTime.MinValue)return DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);
+            if(value.Kind==DateTimeKind.Utc)return value;
+            if(value.Kind==DateTimeKind.Unspecified)return DateTime.SpecifyKind(value,DateTimeKind.Utc);
+            if(value<=DateTime.MinValue.AddDays(1)||value>=DateTime.MaxValue.AddDays(-1))return DateTime.SpecifyKind(value,DateTimeKind.Utc);
+            return value.ToUniversalTime();
+        }
         internal UpdateBackoffInfo Backoff(UpdateBackoffScope scope,DateTime now){now=Utc(now);lock(gate){
             DateTime scoped=Utc(scope==UpdateBackoffScope.Catalog?state.CatalogNotBeforeUtc:state.AssetNotBeforeUtc);DateTime until=EffectiveNotBefore(state,scope);string source;
             if(until>now&&Utc(state.NotBeforeUtc)>=scoped&&Utc(state.NotBeforeUtc)>now)source="legacy";
@@ -529,12 +535,16 @@ namespace AtkBattery {
                 }
                 lock(gate){
                     if(candidate!=null&&String.Equals(candidate.Version,state.SkippedVersion,StringComparison.Ordinal))candidate=null;
+                    var prevRelease=state.AvailableRelease;string prevWebEndpoint=state.WebCatalogEndpoint,prevWebETag=state.WebCatalogETag;DateTime prevApi=state.ApiNotBeforeUtc;
                     state.AvailableRelease=candidate;
                     state.WebCatalogEndpoint=UpdateTrust.Repository+"/releases/latest";
                     state.WebCatalogETag=null;
                     if(!keepApiBackoff)state.ApiNotBeforeUtc=DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);
                     Clear(UpdateBackoffScope.Catalog);
-                    Save();
+                    try{Save();}catch{
+                        state.AvailableRelease=prevRelease;state.WebCatalogEndpoint=prevWebEndpoint;state.WebCatalogETag=prevWebETag;state.ApiNotBeforeUtc=prevApi;
+                        throw;
+                    }
                 }
                 ErrorCode=null;return candidate;
             }
@@ -567,12 +577,16 @@ namespace AtkBattery {
                         betaCandidate=new UpdateRelease {Tag=betaCandidate.Tag,Prerelease=betaCandidate.Prerelease,Body=UpdateText.Notes(betaCandidate.Body),Assets=new List<UpdateAsset>(assets.Values).ToArray()};
                     }
                 }
+                var prevRelease=state.AvailableRelease;string prevWebEndpoint=state.WebCatalogEndpoint,prevWebETag=state.WebCatalogETag;DateTime prevApi=state.ApiNotBeforeUtc;
                 state.AvailableRelease=betaCandidate;
                 state.WebCatalogEndpoint=webEndpoint;
                 state.WebCatalogETag=UpdateHttp.IsSafeETag(nextETag)?nextETag.Trim():null;
                 if(!keepApiBackoff)state.ApiNotBeforeUtc=DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);
                 Clear(UpdateBackoffScope.Catalog);
-                Save();
+                try{Save();}catch{
+                    state.AvailableRelease=prevRelease;state.WebCatalogEndpoint=prevWebEndpoint;state.WebCatalogETag=prevWebETag;state.ApiNotBeforeUtc=prevApi;
+                    throw;
+                }
             }
             ErrorCode=null;return betaCandidate;
         }
@@ -637,7 +651,7 @@ namespace AtkBattery {
                             string candidate=href.Substring(tagPrefix.Length);
                             int cut=candidate.IndexOfAny(new[]{'?','#','/'});
                             if(cut>=0)candidate=candidate.Substring(0,cut);
-                            tag=Uri.UnescapeDataString(candidate);
+                            try{tag=Uri.UnescapeDataString(candidate);}catch(UriFormatException){tag=null;}
                             break;
                         }
                     }

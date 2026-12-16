@@ -540,6 +540,22 @@ internal static class DevicePackTests {
             famMgr.Check(false,Now,CancellationToken.None);
             Check(famMgr.StateForTests.LastRejection=="pack_families_loader"&&famMgr.Diagnostic.Contains("上次拒绝：pack_families_loader"),"pack_families_loader is classified as a validation rejection");
         }
+
+        // Shutdown cancellation during trial activation must not permanently quarantine a verified pack
+        {
+            var cancelHttp=new Http();
+            bool cancelOnce=true;
+            var cancelMgr=DevicePackManager.ForTests(Path.Combine(root,"cancel-no-quarantine"),cancelHttp,delegate(string stage,long ver,Func<string> promote,CancellationToken token){
+                if(cancelOnce){cancelOnce=false;throw new OperationCanceledException("simulated app shutdown");}
+                promote();return true;
+            },Now,keys);
+            Feed(cancelHttp,key,1);
+            cancelMgr.Check(false,Now,CancellationToken.None);
+            Check(cancelMgr.StateForTests.Result=="pack_cancelled"&&cancelMgr.StateForTests.Quarantine.Count==0&&cancelMgr.StateForTests.Current==null,"cancelling trial activation records pack_cancelled without quarantining the verified version");
+            Feed(cancelHttp,key,1);
+            cancelMgr.Check(false,Now.AddMinutes(1),CancellationToken.None);
+            Check(cancelMgr.StateForTests.Result=="pack_enabled"&&cancelMgr.StateForTests.Current!=null&&cancelMgr.StateForTests.Current.Version==1,"verified pack can still activate cleanly on retry after prior cancellation");
+        }
     }
     [STAThread] static int Main(string[] args){
         if(args.Length>0&&args[0]=="-I")return FakeWorker(args);

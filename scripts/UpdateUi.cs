@@ -384,7 +384,7 @@ namespace AtkBatteryTray {
                 if(!TryParseSafeHttpsUri(url,out uri)||!UpdateManifestV2Validator.IsAllowedMirrorUri(uri)){
                     throw new InvalidOperationException("Mirror URL is not an allowed https mirror.");
                 }
-                Process.Start(new ProcessStartInfo(uri.AbsoluteUri) {UseShellExecute=true});
+                using(var proc=Process.Start(new ProcessStartInfo(uri.AbsoluteUri) {UseShellExecute=true})){}
             }catch(Exception ex){
                 SafeDiagnostic.Transition("updates","cloud_mirror_open_failed:"+ex.GetType().Name);
                 if(!IsDisposed){
@@ -530,7 +530,7 @@ namespace AtkBatteryTray {
             string path=Path.Combine(data,"update-result.json");
             try{
                 if(!File.Exists(path))return;var result=UpdateJson.ReadFile<UpdateResult>(path,16384);
-                if(result.Schema!=1||result.Status!="failed")return;
+                if(result==null||result.Schema!=1||result.Status!="failed")return;
                 string failure=InstallFailure(UpdateText.Notes(result.Reason));if(failure.Length>1500)failure=UpdateDialog.SafeTruncate(failure,1500);
                 bool notify=!result.Notified;result.Notified=true;AtomicText.Write(path,UpdateJson.Text(result));
                 Post(delegate{LastFailure=failure;changed();if(notify)balloon("上次更新失败",failure,false);});
@@ -660,7 +660,7 @@ namespace AtkBatteryTray {
                         if(!installed&&!canPortable){
                             Uri pageUri;
                             if(!UpdateDialog.TryParseSafeHttpsUri(release.PageUrl,out pageUri)){form.Finished("无法打开 GitHub 发布页面，可点击「网盘下载」获取。",true);return;}
-                            try{Process.Start(new ProcessStartInfo(pageUri.AbsoluteUri) {UseShellExecute=true});if(!form.IsDisposed)form.Close();}
+                            try{using(var proc=Process.Start(new ProcessStartInfo(pageUri.AbsoluteUri) {UseShellExecute=true})){}if(!form.IsDisposed)form.Close();}
                             catch(Exception){if(!form.IsDisposed)form.Finished("无法打开 GitHub 发布页面，可点击「网盘下载」获取。",true);}
                             return;
                         }

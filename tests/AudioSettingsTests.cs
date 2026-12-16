@@ -251,6 +251,13 @@ static class AudioSettingsTests {
             }
             Check(Convert.ToBase64String(old)==Convert.ToBase64String(File.ReadAllBytes(path)),"failed save preserves the old settings");
             Check(Directory.GetFiles(root,"*.tmp").Length==0,"temporary settings are cleaned up after failure");
+            using(var concurrentWriter=new FileStream(path,FileMode.Open,FileAccess.ReadWrite,FileShare.ReadWrite|FileShare.Delete)) {
+                var sharedRead=DeviceSettings.LoadBindings(path);
+                Check(sharedRead.HeadsetEndpointId==settings.HeadsetEndpointId,"LoadBindings opens settings with ReadWrite|Delete sharing while another handle is open");
+                DeviceSettings.PreserveUnreadSettingsFile(path);
+                Check(File.Exists(path+".unread.bak")&&Directory.GetFiles(root,".audio-unread-*.tmp").Length==0,"PreserveUnreadSettingsFile reads with ReadWrite|Delete sharing and cleans temporary files");
+            }
+            if(File.Exists(path+".unread.bak"))File.Delete(path+".unread.bak");
             File.WriteAllText(path,"{\"SchemaVersion\":2}");
             Reject(delegate {DeviceSettings.LoadBindings(path);},"unknown settings schema is rejected");
             File.WriteAllText(path,"{broken");
