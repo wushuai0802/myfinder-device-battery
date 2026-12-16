@@ -52,9 +52,11 @@ namespace AtkBattery {
         }
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern IntPtr FindFirstFileW(string lpFileName, out Win32FindDataW lpFindFileData);
 
         [DllImport("kernel32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool FindClose(IntPtr hFindFile);
 
         internal static bool IsCloudPlaceholderReparsePoint(string path) {
@@ -302,42 +304,59 @@ namespace AtkBattery {
             }
 
             internal void Start(StreamReader reader) {
-                ThreadPool.QueueUserWorkItem(delegate {
-                    try {
-                        var chunk = new char[maxChars > 0 ? Math.Min(4096, Math.Max(256, maxChars)) : 1024];
-                        int read;
-                        while ((read = reader.Read(chunk, 0, chunk.Length)) > 0) {
-                            if (maxChars <= 0) continue;
+                if (reader == null) {
+                    lock (gate) {
+                        if (!disposed) {
+                            try { done.Set(); } catch (ObjectDisposedException) { SafeDiagnostic.Transition("adaptation_export", "collector_set_disposed"); }
+                        }
+                    }
+                    return;
+                }
+                try {
+                    ThreadPool.QueueUserWorkItem(delegate {
+                        try {
+                            var chunk = new char[maxChars > 0 ? Math.Min(4096, Math.Max(256, maxChars)) : 1024];
+                            int read;
+                            while ((read = reader.Read(chunk, 0, chunk.Length)) > 0) {
+                                if (maxChars <= 0) continue;
+                                lock (gate) {
+                                    int rem = maxChars - buffer.Length;
+                                    if (read > rem) overflowed = true;
+                                    if (rem > 0) {
+                                        int take = Math.Min(read, rem);
+                                        if (read > rem && take > 0 && Char.IsHighSurrogate(chunk[take - 1])) take--;
+                                        if (take > 0) buffer.Append(chunk, 0, take);
+                                    }
+                                }
+                            }
+                        } catch (IOException) {
+                            if (clearOnError) {
+                                lock (gate) buffer.Length = 0;
+                            } else if (!String.IsNullOrEmpty(diagPrefix)) {
+                                SafeDiagnostic.Transition("adaptation_export", diagPrefix + "_io");
+                            }
+                        } catch (ObjectDisposedException) {
+                            if (clearOnError) {
+                                lock (gate) buffer.Length = 0;
+                            } else if (!String.IsNullOrEmpty(diagPrefix)) {
+                                SafeDiagnostic.Transition("adaptation_export", diagPrefix + "_disposed");
+                            }
+                        } finally {
                             lock (gate) {
-                                int rem = maxChars - buffer.Length;
-                                if (read > rem) overflowed = true;
-                                if (rem > 0) {
-                                    int take = Math.Min(read, rem);
-                                    if (read > rem && take > 0 && Char.IsHighSurrogate(chunk[take - 1])) take--;
-                                    if (take > 0) buffer.Append(chunk, 0, take);
+                                if (!disposed) {
+                                    try { done.Set(); } catch (ObjectDisposedException) { SafeDiagnostic.Transition("adaptation_export", "collector_set_disposed"); }
                                 }
                             }
                         }
-                    } catch (IOException) {
-                        if (clearOnError) {
-                            lock (gate) buffer.Length = 0;
-                        } else if (!String.IsNullOrEmpty(diagPrefix)) {
-                            SafeDiagnostic.Transition("adaptation_export", diagPrefix + "_io");
-                        }
-                    } catch (ObjectDisposedException) {
-                        if (clearOnError) {
-                            lock (gate) buffer.Length = 0;
-                        } else if (!String.IsNullOrEmpty(diagPrefix)) {
-                            SafeDiagnostic.Transition("adaptation_export", diagPrefix + "_disposed");
-                        }
-                    } finally {
-                        lock (gate) {
-                            if (!disposed) {
-                                try { done.Set(); } catch (ObjectDisposedException) { SafeDiagnostic.Transition("adaptation_export", "collector_set_disposed"); }
-                            }
+                    });
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("adaptation_export", "collector_queue_" + ex.GetType().Name);
+                    lock (gate) {
+                        if (!disposed) {
+                            try { done.Set(); } catch (ObjectDisposedException) { SafeDiagnostic.Transition("adaptation_export", "collector_set_disposed"); }
                         }
                     }
-                });
+                }
             }
 
             internal bool Wait(int timeoutMs) {

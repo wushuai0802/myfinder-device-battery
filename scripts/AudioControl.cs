@@ -720,17 +720,19 @@ namespace AtkBattery {
         }
 
         static string ReadString(IPropertyStore properties, PropertyKey key) {
-            PropVariant value;
+            PropVariant value = default(PropVariant);
             int hr = properties.GetValue(ref key, out value);
+            if (hr < 0) return null;
             try {
-                if (hr < 0 || value.VariantType != 31 || value.PointerValue == IntPtr.Zero) return null;
+                if (value.VariantType != 31 || value.PointerValue == IntPtr.Zero) return null;
                 return SanitizeEndpointText(Marshal.PtrToStringUni(value.PointerValue));
             } finally { PropVariantClear(ref value); }
         }
         static int? ReadNumber(IPropertyStore properties, PropertyKey key) {
-            PropVariant value;
+            PropVariant value = default(PropVariant);
             int hr = properties.GetValue(ref key, out value);
-            try { return hr >= 0 && value.VariantType == 19 ? (int?)value.UIntValue : null; }
+            if (hr < 0) return null;
+            try { return value.VariantType == 19 ? (int?)value.UIntValue : null; }
             finally { PropVariantClear(ref value); }
         }
 
@@ -745,7 +747,9 @@ namespace AtkBattery {
             [FieldOffset(8)] internal IntPtr PointerValue;
             [FieldOffset(8)] internal uint UIntValue;
         }
-        [DllImport("ole32.dll")] static extern int PropVariantClear(ref PropVariant value);
+        [DllImport("ole32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern int PropVariantClear(ref PropVariant value);
 
         [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumerator { }
         [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]

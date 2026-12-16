@@ -97,22 +97,47 @@ namespace AtkBattery {
             public IntPtr Internal, InternalHigh; public uint Offset, OffsetHigh; public IntPtr Event;
         }
         [DllImport("setupapi.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern IntPtr SetupDiGetClassDevs(ref Guid guid, IntPtr enumerator, IntPtr hwnd, uint flags);
         [DllImport("setupapi.dll", SetLastError=true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool SetupDiEnumDeviceInterfaces(IntPtr set, IntPtr device, ref Guid guid, uint index, ref InterfaceData data);
         [DllImport("setupapi.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool SetupDiGetDeviceInterfaceDetail(IntPtr set, ref InterfaceData data, IntPtr detail, uint size, out uint needed, IntPtr device);
-        [DllImport("setupapi.dll")] static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
+        [DllImport("setupapi.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
         [DllImport("kernel32.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
-        [DllImport("hid.dll")][return: MarshalAs(UnmanagedType.U1)] static extern bool HidD_GetPreparsedData(SafeFileHandle handle, out IntPtr data);
-        [DllImport("hid.dll")][return: MarshalAs(UnmanagedType.U1)] static extern bool HidD_FreePreparsedData(IntPtr data);
-        [DllImport("hid.dll")] static extern int HidP_GetCaps(IntPtr data, out Caps caps);
-        [DllImport("hid.dll")][return: MarshalAs(UnmanagedType.U1)] static extern bool HidD_GetProductString(SafeFileHandle handle, byte[] value, uint length);
-        [DllImport("kernel32.dll", SetLastError=true)] static extern bool ReadFile(SafeFileHandle handle, IntPtr buffer, uint count, IntPtr read, IntPtr overlap);
-        [DllImport("kernel32.dll", SetLastError=true)] static extern bool WriteFile(SafeFileHandle handle, IntPtr buffer, uint count, IntPtr written, IntPtr overlap);
-        [DllImport("kernel32.dll", SetLastError=true)] static extern bool GetOverlappedResult(SafeFileHandle handle, IntPtr overlap, out uint count, bool wait);
-        [DllImport("kernel32.dll", SetLastError=true)] static extern bool CancelIoEx(SafeFileHandle handle, IntPtr overlap);
+        [DllImport("hid.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        static extern bool HidD_GetPreparsedData(SafeFileHandle handle, out IntPtr data);
+        [DllImport("hid.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        static extern bool HidD_FreePreparsedData(IntPtr data);
+        [DllImport("hid.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern int HidP_GetCaps(IntPtr data, out Caps caps);
+        [DllImport("hid.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [return: MarshalAs(UnmanagedType.U1)]
+        static extern bool HidD_GetProductString(SafeFileHandle handle, byte[] value, uint length);
+        [DllImport("kernel32.dll", SetLastError=true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool ReadFile(SafeFileHandle handle, IntPtr buffer, uint count, IntPtr read, IntPtr overlap);
+        [DllImport("kernel32.dll", SetLastError=true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool WriteFile(SafeFileHandle handle, IntPtr buffer, uint count, IntPtr written, IntPtr overlap);
+        [DllImport("kernel32.dll", SetLastError=true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool GetOverlappedResult(SafeFileHandle handle, IntPtr overlap, out uint count, bool wait);
+        [DllImport("kernel32.dll", SetLastError=true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool CancelIoEx(SafeFileHandle handle, IntPtr overlap);
 
         public static string DeviceKey(string path) {
             if(String.IsNullOrWhiteSpace(path))return null;
@@ -123,25 +148,27 @@ namespace AtkBattery {
         public static List<HidDevice> Enumerate() {
             var result = new List<HidDevice>(); var guid = HidGuid;
             IntPtr set = SetupDiGetClassDevs(ref guid, IntPtr.Zero, IntPtr.Zero, 0x12);
-            if (set == new IntPtr(-1)) return result;
+            if (set == IntPtr.Zero || set == new IntPtr(-1)) return result;
             try {
                 for (uint index=0; ; index++) {
                     var data = new InterfaceData(); data.Size = Marshal.SizeOf(typeof(InterfaceData));
                     if (!SetupDiEnumDeviceInterfaces(set, IntPtr.Zero, ref guid, index, ref data)) break;
-                    uint needed; SetupDiGetDeviceInterfaceDetail(set, ref data, IntPtr.Zero, 0, out needed, IntPtr.Zero);
+                    uint needed = 0;
+                    if (!SetupDiGetDeviceInterfaceDetail(set, ref data, IntPtr.Zero, 0, out needed, IntPtr.Zero) &&
+                        Marshal.GetLastWin32Error() != 122) continue;
                     if (needed < 8 || needed > 65536) continue;
                     uint allocSize = needed;
                     IntPtr detail = Marshal.AllocHGlobal((int)allocSize);
                     try {
                         Marshal.WriteInt32(detail, IntPtr.Size == 8 ? 8 : 6);
-                        uint actual;
+                        uint actual = 0;
                         if (!SetupDiGetDeviceInterfaceDetail(set, ref data, detail, allocSize, out actual, IntPtr.Zero)) continue;
                         uint usableBytes = actual >= 4 && actual <= allocSize ? actual - 4 : allocSize - 4;
                         string path = ReadBoundedUniString(IntPtr.Add(detail, 4), (int)usableBytes);
                         if (path == null || path.IndexOf("vid_373b&pid_1278", StringComparison.OrdinalIgnoreCase) < 0) continue;
                         using (var file = CreateFile(path, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
                             if (file.IsInvalid) continue;
-                            IntPtr pp; if (!HidD_GetPreparsedData(file, out pp)) continue;
+                            IntPtr pp = IntPtr.Zero; if (!HidD_GetPreparsedData(file, out pp) || pp == IntPtr.Zero) continue;
                             try {
                                 Caps caps; if (HidP_GetCaps(pp, out caps) != 0x00110000) continue;
                                 var bytes = new byte[512]; string product = "ATK receiver";
@@ -220,11 +247,15 @@ namespace AtkBattery {
         const int MaxReadAttempts = 256;
         static int Io(SafeFileHandle handle, byte[] bytes, bool writing, int timeout) {
             if (bytes == null || bytes.Length == 0) throw new ArgumentException("HID buffer must not be empty.", "bytes");
+            if (handle == null || handle.IsInvalid) throw new ArgumentException("Invalid HID handle.", "handle");
+            if (timeout <= 0) throw new TimeoutException("HID " + (writing ? "write" : "read") + " timed out; mouse state is unknown");
             using (var signal = new ManualResetEvent(false)) {
-                var ov = new Ov(); ov.Event = signal.SafeWaitHandle.DangerousGetHandle();
                 IntPtr ptr = IntPtr.Zero;
                 GCHandle pin = default(GCHandle);
+                bool waitRefAdded = false;
                 try {
+                    signal.SafeWaitHandle.DangerousAddRef(ref waitRefAdded);
+                    var ov = new Ov(); ov.Event = signal.SafeWaitHandle.DangerousGetHandle();
                     ptr = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(Ov)));
                     pin = GCHandle.Alloc(bytes, GCHandleType.Pinned);
                     Marshal.StructureToPtr(ov, ptr, false);
@@ -247,6 +278,7 @@ namespace AtkBattery {
                 } finally {
                     if (pin.IsAllocated) pin.Free();
                     if (ptr != IntPtr.Zero) Marshal.FreeHGlobal(ptr);
+                    if (waitRefAdded) signal.SafeWaitHandle.DangerousRelease();
                 }
             }
         }
@@ -532,7 +564,8 @@ namespace AtkBattery {
             using(var file=CreateFile(devices[0].Path,READ|WRITE,3,IntPtr.Zero,3,OVERLAPPED,IntPtr.Zero)) {
                 if(file.IsInvalid)throw new IOException("Cannot open receiver");
                 var battery=Query(file,devices[0],4);
-                return "{\"percent\":"+battery[6]+",\"chargeFlag\":"+battery[7]+",\"millivolts\":"+((battery[8]<<8)|battery[9])+"}";
+                var inv=System.Globalization.CultureInfo.InvariantCulture;
+                return "{\"percent\":"+battery[6].ToString(inv)+",\"chargeFlag\":"+battery[7].ToString(inv)+",\"millivolts\":"+((battery[8]<<8)|battery[9]).ToString(inv)+"}";
             }
         }
     }
