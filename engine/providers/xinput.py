@@ -71,10 +71,20 @@ class XInputProvider(Provider):
         out = []
         for slot in range(4):
             state = XINPUT_STATE()
-            if get_state(slot, ctypes.byref(state)) != 0:
+            try:
+                state_rc = get_state(slot, ctypes.byref(state))
+            except (OSError, ValueError):
+                self._diag.append(f"slot {slot}: state query failed")
+                continue
+            if state_rc != 0:
                 continue
             battery = XINPUT_BATTERY_INFORMATION()
-            if get_battery(slot, BATTERY_DEVTYPE_GAMEPAD, ctypes.byref(battery)) != 0:
+            try:
+                bat_rc = get_battery(slot, BATTERY_DEVTYPE_GAMEPAD, ctypes.byref(battery))
+            except (OSError, ValueError):
+                self._diag.append(f"slot {slot}: battery query failed")
+                continue
+            if bat_rc != 0:
                 self._diag.append(f"slot {slot}: battery query failed")
                 continue
             if battery.BatteryType == BATTERY_TYPE_DISCONNECTED:

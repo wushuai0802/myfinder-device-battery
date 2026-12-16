@@ -17,8 +17,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
+import math
 import os
 from pathlib import Path
+import stat
 import sys
 import time
 from typing import Callable, List, Optional, Tuple
@@ -68,8 +70,13 @@ def default_card_path() -> Optional[Path]:
     return Path(local_app_data).joinpath(*_CARD_REL_PARTS)
 
 
-def _utc_iso(ts: float) -> str:
-    return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+def _utc_iso(ts: float) -> Optional[str]:
+    if not isinstance(ts, (int, float)) or isinstance(ts, bool) or not math.isfinite(ts):
+        return None
+    try:
+        return datetime.fromtimestamp(ts, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+    except (OSError, OverflowError, ValueError):
+        return None
 
 
 def parse_tooltip_status(tooltip: str) -> Optional[Tuple[int, bool, bool]]:
@@ -178,16 +185,14 @@ def read_phone_link_card(
     now: Optional[float] = None,
 ) -> Optional[PhoneLinkReading]:
     """Read and validate the local Phone Link Adaptive Card JSON (bounded, read-only)."""
-    if card_path is None:
+    if not isinstance(card_path, (Path, str)):
         return None
+    target = Path(card_path)
     try:
-        st = card_path.stat()
-    except OSError:
-        return None
-    if not card_path.is_file() or st.st_size <= 0 or st.st_size > MAX_CARD_BYTES:
-        return None
-    try:
-        with card_path.open("rb") as fh:
+        with target.open("rb") as fh:
+            st = os.fstat(fh.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size > MAX_CARD_BYTES:
+                return None
             raw_bytes = fh.read(MAX_CARD_BYTES + 1)
     except OSError:
         return None
@@ -205,8 +210,15 @@ def read_phone_link_card(
 
     now_ts = time.time() if now is None else now
     mtime = float(st.st_mtime)
-    raw_age = now_ts - mtime
+    if (not isinstance(now_ts, (int, float)) or isinstance(now_ts, bool)
+            or not math.isfinite(now_ts) or not math.isfinite(mtime)):
+        return None
     mtime_utc = _utc_iso(mtime)
+    if mtime_utc is None:
+        return None
+    raw_age = float(now_ts) - mtime
+    if not math.isfinite(raw_age):
+        return None
     if raw_age >= EXPIRY_SECONDS or raw_age < -MAX_FUTURE_SKEW_SECONDS:
         return PhoneLinkReading(
             name=name,

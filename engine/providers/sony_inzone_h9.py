@@ -22,6 +22,7 @@ No EQ, ANC, LED, pairing or firmware commands exist in this module.
 from __future__ import annotations
 
 import ctypes
+import math
 import re
 import sys
 import time
@@ -41,6 +42,7 @@ COM_NAME_RE = re.compile(r"^COM([1-9][0-9]{0,2})$")
 
 BAUD_RATE = 115200
 EXCHANGE_TIMEOUT_S = 0.65
+MAX_EXCHANGE_READS = 2048
 
 _LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800
 _DIGCF_PRESENT = 0x00000002
@@ -114,13 +116,16 @@ def _hci_sum(buf: bytes, start: int, end_excl: int) -> int:
 
 
 def make_hci_request(command: int, event_id: int) -> bytes:
-    if (command, event_id) not in ((0x42, 0x01), (0x44, 0x04)):
+    if (type(command) is not int or type(event_id) is not int
+            or (command, event_id) not in ((0x42, 0x01), (0x44, 0x04))):
         raise ValueError("unexpected Sony INZONE H9 HCI command")
     body = bytes((0x01, 0x00, 0xFC, 0x08, 0x96, 0xC3, command, event_id, 0x01, 0x01, 0x00))
     return body + bytes((_hci_sum(body, 4, 11),))
 
 
 def _find_event(data: bytes, ev_type: int, ev_id: int, length: int) -> Optional[bytes]:
+    if not isinstance(data, (bytes, bytearray)) or len(data) < length:
+        return None
     limit = len(data) - length + 1
     for i in range(max(0, limit)):
         p = data[i:i + length]
@@ -129,7 +134,7 @@ def _find_event(data: bytes, ev_type: int, ev_id: int, length: int) -> Optional[
                 and p[8] == 0x10 and p[9] == 0x01 and p[10] == 0x00 and p[11] <= 1
                 and (ev_id != 4 or p[12] <= 100)
                 and _hci_sum(p, 4, length - 1) == p[length - 1]):
-            return p
+            return bytes(p)
     return None
 
 
@@ -226,8 +231,8 @@ def _win32_enumerate_ports() -> List[Tuple[str, str]]:
                 continue
             try:
                 vtype = ctypes.c_uint32(0)
-                vsize = ctypes.c_uint32(128)
                 vbuf = ctypes.create_unicode_buffer(64)
+                vsize = ctypes.c_uint32(ctypes.sizeof(vbuf) - ctypes.sizeof(ctypes.c_wchar))
                 if advapi32.RegQueryValueExW(
                     hkey, "PortName", None, ctypes.byref(vtype), vbuf, ctypes.byref(vsize)
                 ) == 0 and vtype.value == _REG_SZ:
@@ -243,7 +248,7 @@ def _win32_enumerate_ports() -> List[Tuple[str, str]]:
 
 def _win32_query_port(com_port: str) -> Tuple[str, Optional[Tuple[int, bool]]]:
     """Query one verified 054C:0E53 COM port. Returns (status_tag, (pct, charging)|None)."""
-    if sys.platform != "win32" or COM_NAME_RE.fullmatch(com_port) is None:
+    if sys.platform != "win32" or not isinstance(com_port, str) or COM_NAME_RE.fullmatch(com_port) is None:
         return "unsupported", None
     k32 = ctypes.WinDLL("kernel32.dll", winmode=_LOAD_LIBRARY_SEARCH_SYSTEM32, use_last_error=True)
     k32.CreateFileW.argtypes = [
@@ -252,12 +257,19 @@ def _win32_query_port(com_port: str) -> Tuple[str, Optional[Tuple[int, bool]]]:
     ]
     k32.CreateFileW.restype = ctypes.c_void_p
     k32.CloseHandle.argtypes = [ctypes.c_void_p]
+    k32.CloseHandle.restype = ctypes.c_int
     k32.GetCommState.argtypes = [ctypes.c_void_p, ctypes.POINTER(_DCB)]
+    k32.GetCommState.restype = ctypes.c_int
     k32.SetCommState.argtypes = [ctypes.c_void_p, ctypes.POINTER(_DCB)]
+    k32.SetCommState.restype = ctypes.c_int
     k32.SetCommTimeouts.argtypes = [ctypes.c_void_p, ctypes.POINTER(_COMMTIMEOUTS)]
+    k32.SetCommTimeouts.restype = ctypes.c_int
     k32.PurgeComm.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    k32.PurgeComm.restype = ctypes.c_int
     k32.WriteFile.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p]
+    k32.WriteFile.restype = ctypes.c_int
     k32.ReadFile.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_uint32), ctypes.c_void_p]
+    k32.ReadFile.restype = ctypes.c_int
 
     handle = k32.CreateFileW(f"\\\\.\\{com_port}", _GENERIC_READ_WRITE, 0, None, _OPEN_EXISTING, 0, None)
     if not handle or handle == _INVALID_HANDLE_VALUE:
@@ -281,17 +293,23 @@ def _win32_query_port(com_port: str) -> Tuple[str, Optional[Tuple[int, bool]]]:
         def exchange(cmd: int, ev_id: int, parser: Callable[[bytes], object]):
             req = make_hci_request(cmd, ev_id)
             written = ctypes.c_uint32(0)
-            if not k32.WriteFile(handle, req, len(req), ctypes.byref(written), None) or written.value != len(req):
+            if not k32.WriteFile(handle, req, len(req), ctypes.byref(written), None) or written.value < len(req):
                 return None
             acc = bytearray()
             chunk = ctypes.create_string_buffer(128)
-            deadline = time.monotonic() + EXCHANGE_TIMEOUT_S
-            while time.monotonic() < deadline:
+            now = time.monotonic()
+            if not math.isfinite(now):
+                return None
+            deadline = now + EXCHANGE_TIMEOUT_S
+            for _ in range(MAX_EXCHANGE_READS):
+                cur = time.monotonic()
+                if not math.isfinite(cur) or cur >= deadline:
+                    break
                 got = ctypes.c_uint32(0)
                 if not k32.ReadFile(handle, chunk, 128, ctypes.byref(got), None):
                     break
                 if got.value > 0:
-                    acc.extend(chunk.raw[:got.value])
+                    acc.extend(chunk.raw[:min(got.value, 128)])
                     if len(acc) > 512:
                         del acc[:-64]
                     res = parser(bytes(acc))
@@ -324,16 +342,28 @@ class SonyInzoneH9Provider(Provider):
         self._diag = []
         try:
             ports = self._enumerate_ports()
-        except Exception as error:
-            self._diag.append(f"port enum error: {error}")
+        except (OSError, ValueError):
+            self._diag.append("INZONE H9/H7 port enumeration failed")
+            return []
+        if not ports:
             return []
         out: List[DeviceStatus] = []
         seen = set()
-        for physical, com_port in ports:
-            if physical in seen:
+        for entry in ports:
+            if not isinstance(entry, (tuple, list)) or len(entry) != 2:
                 continue
-            seen.add(physical)
-            tag, result = self._query_port(com_port)
+            physical, com_port = entry
+            if not isinstance(physical, str) or not physical or not isinstance(com_port, str):
+                continue
+            key_norm = physical.casefold()
+            if key_norm in seen:
+                continue
+            seen.add(key_norm)
+            try:
+                tag, result = self._query_port(com_port)
+            except (OSError, ValueError):
+                self._diag.append("INZONE H9/H7 serial I/O failed")
+                continue
             if tag == "busy":
                 self._diag.append("INZONE H9/H7 COM port busy (INZONE Hub open?)")
                 continue
@@ -344,8 +374,10 @@ class SonyInzoneH9Provider(Provider):
                     physical_id=physical, verification_level="C", level_unavailable=True,
                 ))
                 continue
-            if tag == "ok" and result is not None:
+            if tag == "ok" and isinstance(result, (tuple, list)) and len(result) == 2:
                 level, charging = result
+                if type(level) is not int or not 0 <= level <= 100 or not isinstance(charging, bool):
+                    continue
                 out.append(DeviceStatus(
                     f"sony_inzone_h9:{physical}", PIDS[PID], level, charging, True, self.name,
                     kind="headset", connection_known=True, charging_known=True,

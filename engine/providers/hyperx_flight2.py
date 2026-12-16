@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import math
 import threading
 import time
 from typing import Dict, List, Optional
@@ -126,27 +127,29 @@ class _ListenerSlot:
             dev.open_path(self.path)
             fast_fails = 0
             while not self.stop_event.is_set():
-                if (time.monotonic() - self.last_seen) >= STALE_SECONDS:
+                now = time.monotonic()
+                if not math.isfinite(now) or (now - self.last_seen) >= STALE_SECONDS:
                     break
-                started = time.monotonic()
+                started = now
                 try:
                     raw = dev.read(REPORT_LEN, READ_TIMEOUT_MS)
-                except Exception as error:
-                    self.error = f"read failed: {error}"
+                except (OSError, ValueError):
+                    self.error = "HyperX Flight 2 HID read failed"
                     break
-                if raw:
+                if isinstance(raw, (bytes, bytearray, list, tuple)) and raw:
                     fast_fails = 0
                     if raw[0] != 0x45:
                         try:
                             with self.lock:
                                 updated = apply_pushed_frame(self.state, raw)
-                        except Exception as error:
-                            self.error = f"frame parse error: {error}"
+                        except (OSError, ValueError, TypeError):
+                            self.error = "HyperX Flight 2 frame parse failed"
                             updated = False
                         if updated:
                             self.first_update.set()
                 else:
-                    elapsed_ms = (time.monotonic() - started) * 1000.0
+                    ended = time.monotonic()
+                    elapsed_ms = (ended - started) * 1000.0 if math.isfinite(ended) else 0.0
                     if elapsed_ms < READ_TIMEOUT_MS * 0.25:
                         fast_fails += 1
                         if fast_fails >= MAX_FAST_FAILS:
@@ -155,16 +158,16 @@ class _ListenerSlot:
                         self.stop_event.wait(0.05)
                     else:
                         fast_fails = 0
-        except Exception as error:
-            self.error = f"open failed: {error}"
+        except (OSError, ValueError):
+            self.error = "HyperX Flight 2 HID open failed"
         finally:
             self.alive = False
             self.first_update.set()
             if dev is not None:
                 try:
                     dev.close()
-                except Exception as error:
-                    self.error = self.error or f"close failed: {error}"
+                except (OSError, ValueError):
+                    self.error = self.error or "HyperX Flight 2 HID close failed"
 
 
 class HyperxFlight2Provider(Provider):
@@ -190,9 +193,14 @@ class HyperxFlight2Provider(Provider):
         if hid is None:
             return []
         try:
-            infos = [d for d in hidlist.enumerate(VID) if d.get("product_id") in PIDS]
-        except OSError as error:  # pragma: no cover
-            self._diag.append(f"enumerate failed: {error}")
+            infos = [
+                d for d in hidlist.enumerate(VID)
+                if isinstance(d, dict)
+                and type(d.get("product_id")) is int
+                and d["product_id"] in PIDS
+            ]
+        except (OSError, ValueError):  # pragma: no cover
+            self._diag.append("HyperX Flight 2 enumeration failed")
             return []
         groups = physical_groups(infos)
         for stale in list(self._slots):
@@ -205,9 +213,12 @@ class HyperxFlight2Provider(Provider):
         for physical, group in groups.items():
             candidates = [
                 d for d in group
-                if (d.get("usage_page"), d.get("usage")) == COLLECTION
-                and d.get("input_report_length") == REPORT_LEN
-                and d.get("path")
+                if isinstance(d, dict)
+                and type(d.get("usage_page")) is int and type(d.get("usage")) is int
+                and (d["usage_page"], d["usage"]) == COLLECTION
+                and type(d.get("input_report_length")) is int and d["input_report_length"] == REPORT_LEN
+                and isinstance(d.get("path"), (bytes, str)) and bool(d["path"])
+                and (b"\0" if isinstance(d["path"], bytes) else "\0") not in d["path"]
             ]
             if len(candidates) != 1:
                 self._diag.append("03F0:0AC1 FF90:FF00 64B collection not uniquely present")
