@@ -171,7 +171,7 @@ class EightBitDoProvider(Provider):
     def _read_dinput(self, path, read_len: int) -> Optional[Tuple[int, bool]]:
         dev = None
         try:
-            dev = hid_guard.open_device(hid)
+            dev = hid_guard.open_device(self.name, allowed_paths=(path,))
             dev.open_path(path)
             deadline = time.monotonic() + DINPUT_READ_TIMEOUT_MS / 1000
             for _ in range(MAX_READS):
@@ -199,10 +199,11 @@ class EightBitDoProvider(Provider):
     def _read_ultimate2_dongle(self, path, out_len: int, in_len: int) -> Optional[Tuple[int, bool]]:
         dev = None
         try:
-            dev = hid_guard.open_device(hid)
+            dev = hid_guard.open_device(self.name, allowed_paths=(path,))
             dev.open_path(path)
             req_type = make_device_type_request(out_len)
-            if dev.write(req_type) != len(req_type):
+            written = dev.write(req_type)
+            if type(written) is not int or written <= 0 or written < len(req_type):
                 self._diag.append("8BitDo identity query write failed")
                 return None
             dev_type = None
@@ -221,7 +222,8 @@ class EightBitDoProvider(Provider):
                 self._diag.append("8BitDo 310B is not Ultimate 2 dongle (0x6013): battery query skipped")
                 return None
             req_bat = make_battery_request(out_len)
-            if dev.write(req_bat) != len(req_bat):
+            written = dev.write(req_bat)
+            if type(written) is not int or written <= 0 or written < len(req_bat):
                 self._diag.append("8BitDo battery query write failed")
                 return None
             deadline = time.monotonic() + CONFIG_READ_TIMEOUT_MS / 1000

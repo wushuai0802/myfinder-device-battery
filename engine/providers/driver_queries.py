@@ -458,12 +458,16 @@ def _drain(dev, size):
     return False
 
 
+def _write_ok(written, expected):
+    return type(written) is int and written > 0 and written >= expected
+
+
 def _case_status(dev):
     # AM Master MusicSetting.refush: FACT-CMD 3 returns *case* level, not
     # earbud levels. No resends on busy, foreign replies or broken fragments.
     a, b, trigger = QUERIES["am_case"]
     for n, request in enumerate((a, b)):
-        if dev.write(request) != len(request):
+        if not _write_ok(dev.write(request), len(request)):
             return None
         ack = _as_bytes(dev.read(21, 100))
         if ack and (len(ack) != 21 or ack[:3] != b"\x02UU" or ack[3] != n or ack[-2:] != b"__"):
@@ -471,7 +475,7 @@ def _case_status(dev):
     if not _drain(dev, 21):
         return None
     time.sleep(1.0)
-    if dev.write(trigger) != len(trigger):
+    if not _write_ok(dev.write(trigger), len(trigger)):
         return None
     parts = []
     total = None
@@ -495,7 +499,7 @@ def _case_status(dev):
 def _compx8k_status(dev, requests):
     paired = reading = None
     for request in requests:
-        if dev.write(request) != 17:
+        if not _write_ok(dev.write(request), 17):
             return None
         reply = _as_bytes(dev.read(17, 250))
         if (len(reply) != 17 or reply[:3] != request[:3] or reply == request
@@ -548,7 +552,7 @@ def _akg_status(dev, query):
         time.sleep(0.05)
     else:
         return None
-    if dev.write(query) != 62:
+    if not _write_ok(dev.write(query), 62):
         return None
     pending = bytearray()
     prior = None
@@ -596,7 +600,7 @@ def _query(dev, protocol, requests):
     if protocol == "akg_n9":
         return _akg_status(dev, query)
     if protocol in FEATURE_PROTOCOLS:
-        if dev.send_feature_report(query) != len(query):
+        if not _write_ok(dev.send_feature_report(query), len(query)):
             return None
         return parse(protocol, _as_bytes(dev.get_feature_report(6, 520)))
     if not _drain(dev, len(query)):
@@ -607,9 +611,9 @@ def _query(dev, protocol, requests):
         return _case_status(dev)
     if len(requests) == 2:
         first = requests[0]
-        if dev.write(first) != len(first) or not _ready(protocol, _as_bytes(dev.read(len(first), 300))):
+        if not _write_ok(dev.write(first), len(first)) or not _ready(protocol, _as_bytes(dev.read(len(first), 300))):
             return None
-    if dev.write(query) != len(query):
+    if not _write_ok(dev.write(query), len(query)):
         return None
     if protocol == "g2_max":
         return _g2_max_status(dev, len(query))

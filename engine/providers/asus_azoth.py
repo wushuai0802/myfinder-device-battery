@@ -95,7 +95,8 @@ def proven(info, report_id, length):
 
 def read_echo(dev, packet, echo, *, timeout_ms=350):
     try:
-        if dev.write(packet) != len(packet):
+        written = dev.write(packet)
+        if type(written) is not int or written <= 0 or written < len(packet):
             return None
     except (OSError, TypeError, ValueError):
         return None

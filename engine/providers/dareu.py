@@ -123,7 +123,8 @@ class DareuProvider(BatteryHidProvider):
         # Reuse only the fixed CompX power frame/checksum, never its transport
         # or DPI/identity paths. A failed send is not retried.
         request = make_request()
-        if dev.send_feature_report(request) != len(request):
+        written = dev.send_feature_report(request)
+        if type(written) is not int or written <= 0 or written < len(request):
             self._diag.append("short/failed battery feature request; no retry")
             return None
         deadline = time.monotonic() + self.read_timeout_ms / 1000
