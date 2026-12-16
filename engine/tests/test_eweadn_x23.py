@@ -138,6 +138,39 @@ class X23Tests(unittest.TestCase):
                 self.assertLessEqual(len(summary), diagnostics_projection.READER_HEALTH_LIMIT)
                 self.assertNotIn("...", summary)
 
+    def test_malformed_inventory_strict_int_and_close_error_guards(self):
+        self.assertFalse(x23.matches_collection(None))
+        self.assertFalse(x23.matches_collection("bad"))
+        self.assertFalse(x23.matches_collection(row(interface_number=True)))
+        self.assertFalse(x23.matches_collection(row(usage=False)))
+        self.assertFalse(x23.matches_collection(row(vendor_id=float(x23.VID))))
+        self.assertFalse(x23.matches_collection(row(path=PATH + b"\x00bad")))
+        self.assertIsNone(x23.report_id(None))
+        self.assertIsNone(x23.report_id(row(input_report_length=32.0)))
+        self.assertIsNone(x23.parse_report(bytes(32), True))
+        self.assertIsNone(x23.parse_report(bytes(32), -1))
+
+        provider = x23.EweadnX23Provider()
+        bad_rows = [
+            None,
+            "not-a-dict",
+            row(path=["unhashable"], physical_id="COLLECTION:upper"),
+            row(physical_id="pnp:usb\\vid_04f3&pid_026f\\bad\nctl"),
+            row(physical_id=123),
+        ]
+        with patch.object(x23.hidlist, "enumerate", return_value=bad_rows), \
+             patch.object(x23.hid, "device") as factory:
+            self.assertEqual(provider.poll(), [])
+            factory.assert_not_called()
+
+        dev = MagicMock()
+        dev.open_path.side_effect = OSError("busy")
+        dev.close.side_effect = ValueError("already closed")
+        with patch.object(x23.hidlist, "enumerate", return_value=[row()]), \
+             patch.object(x23.hid, "device", return_value=dev):
+            self.assertEqual(provider.poll(), [])
+        self.assertIn("X23 Pro HID handle close failed", provider.diagnostics())
+
 
 if __name__ == "__main__":
     unittest.main()

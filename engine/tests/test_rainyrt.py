@@ -294,6 +294,33 @@ class RainyRTTests(unittest.TestCase):
         self.assertIsNone(info_fail["input_report_sizes"])
         self.assertEqual(info_fail["input_report_proof"], "failed")
 
+    def test_guards_non_dict_unhashable_path_float_sizes_and_control_chars(self):
+        self.assertFalse(R._valid_parent("COLLECTION:foo", 0x3071))
+        self.assertFalse(R._valid_parent("pnp:usb\\vid_36b0&pid_3071\\bad\x00id", 0x3071))
+        self.assertFalse(R._valid_parent(PHYSICAL_24G, True))
+        self.assertFalse(R._valid_path(PATH_24G + b"\x00", 0x3071))
+        self.assertFalse(R._valid_path(PATH_24G, True))
+
+        provider = P()
+        bad_unhashable = entry(path=["not-hashable"])
+        with fixture([frame(88, 0)], inventory=[None, "junk", bad_unhashable]) as (bus, _):
+            self.assertEqual(provider.poll(), [])
+            self.assertEqual(bus.opened, [])
+        provider.close()
+
+        provider2 = P()
+        with fixture([frame(88, 0)], inventory=[entry(input_report_sizes={"0": 257.0})]) as (bus, _):
+            self.assertEqual(provider2.poll(), [])
+            self.assertEqual(bus.opened, [])
+        provider2.close()
+
+        provider3 = P()
+        with fixture([frame(88, 0)], inventory=[None, "junk", entry()]) as (bus, _):
+            rows = provider3.poll()
+            self.assertEqual([r.level for r in rows], [88])
+        provider3.close()
+        self.assertEqual(provider3.device_name(None), "WOB Rainy75 V2")
+
 
 if __name__ == "__main__":
     unittest.main()

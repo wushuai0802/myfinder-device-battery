@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from datetime import datetime, timezone
+import math
 import re
 import time
 
@@ -47,16 +48,33 @@ DRAIN_TIMEOUT_MS = 1
 MAX_DRAIN = 64
 
 
+def _has_control_chars(text):
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text)
+
+
+def _valid_path(path):
+    return isinstance(path, (bytes, str)) and bool(path)
+
+
 def matches_collection(info):
+    if not isinstance(info, dict):
+        return False
     path = info.get("path")
     if isinstance(path, bytes):
         path = path.decode("utf-8", errors="replace")
-    if not isinstance(path, str):
+    if not isinstance(path, str) or not path or _has_control_chars(path):
         return False
     product = info.get("product_string")
-    if (info.get("vendor_id") != VID or info.get("product_id") not in PIDS
-            or info.get("interface_number") != 1
-            or (info.get("usage_page"), info.get("usage")) != (0x000A, 0)):
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
+    iface = info.get("interface_number")
+    up = info.get("usage_page")
+    usage = info.get("usage")
+    if (type(vid) is not int or vid != VID
+            or type(pid) is not int or pid not in PIDS
+            or type(iface) is not int or iface != 1
+            or type(up) is not int or up != 0x000A
+            or type(usage) is not int or usage != 0):
         return False
     lowered = path.lower()
     if product == PRODUCT:
@@ -67,8 +85,11 @@ def matches_collection(info):
 
 
 def report_id(info):
+    if not isinstance(info, dict):
+        return None
+    length = info.get("input_report_length")
     sizes = info.get("input_report_sizes")
-    if (info.get("input_report_length") != WINDOWS_LENGTH
+    if (type(length) is not int or length != WINDOWS_LENGTH
             or not isinstance(sizes, dict) or len(sizes) != 1):
         return None
     key, size = next(iter(sizes.items()))
@@ -81,7 +102,8 @@ def report_id(info):
 
 def parse_report(raw, identifier, *, allow_zero=True):
     """Validate one 32-byte native input (31 bytes when unnumbered) and return percent."""
-    if identifier is None or not isinstance(raw, (bytes, bytearray, list, tuple)):
+    if (type(identifier) is not int or not 0 <= identifier <= 255
+            or not isinstance(raw, (bytes, bytearray, list, tuple))):
         return None
     length = WINDOWS_LENGTH - (identifier == 0)
     if len(raw) != length:
@@ -149,8 +171,9 @@ class EweadnX23Provider(Provider):
             self._diag.append("X23 Pro MI_01 Col04 000A:0000 missing or ambiguous; not opened")
             return None
         info = matches[0]
-        physical = info.get("physical_id") or ""
-        if (not physical.lower().startswith(USB_PARENT) or not physical[len(USB_PARENT):]
+        physical = info.get("physical_id")
+        if (not isinstance(physical, str) or _has_control_chars(physical)
+                or not physical.lower().startswith(USB_PARENT) or not physical[len(USB_PARENT):]
                 or "\\" in physical[len(USB_PARENT):]):
             self._diag.append("X23 Pro USB parent unproven; not opened")
             return None
@@ -182,9 +205,10 @@ class EweadnX23Provider(Provider):
         allow_zero = info.get("product_string") != GENERIC_PRODUCT
         deadline = time.monotonic() + READ_WINDOW_MS / 1000.0
         for _ in range(MAX_READS):
-            remaining_ms = min(READ_WINDOW_MS, int((deadline - time.monotonic()) * 1000))
-            if remaining_ms <= 0:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 break
+            remaining_ms = max(1, min(READ_WINDOW_MS, math.ceil(remaining * 1000)))
             raw = dev.read(length, remaining_ms)
             if not raw:
                 break
@@ -219,7 +243,7 @@ class EweadnX23Provider(Provider):
         if entry is not None:
             try:
                 entry[1].close()
-            except OSError:
+            except (OSError, ValueError):
                 self._diag.append("X23 Pro HID handle close failed")
 
     def close(self):
@@ -243,18 +267,26 @@ class EweadnX23Provider(Provider):
             return []
         try:
             inventory = hidlist.enumerate(VID)
-        except OSError:
+        except (OSError, ValueError):
             self._diag.append("X23 Pro enumeration failed; retaining history")
             return [self._historical(s) for s in self._last.values()]
 
         groups = {}
         present_paths = set()
-        for info in inventory:
-            if info.get("vendor_id") != VID or info.get("product_id") not in PIDS:
+        for info in (inventory or ()):
+            if not isinstance(info, dict):
                 continue
-            present_paths.add(info.get("path"))
-            physical = info.get("physical_id") or ""
-            if not physical or physical.startswith("collection:"):
+            vid = info.get("vendor_id")
+            pid = info.get("product_id")
+            if type(vid) is not int or vid != VID or type(pid) is not int or pid not in PIDS:
+                continue
+            path = info.get("path")
+            if _valid_path(path):
+                present_paths.add(path)
+            physical = info.get("physical_id")
+            if (not isinstance(physical, str) or not physical
+                    or physical.lower().startswith("collection:")
+                    or _has_control_chars(physical)):
                 self._diag.append("X23 Pro USB parent unproven; not opened")
                 continue
             groups.setdefault(physical, []).append(info)
@@ -262,10 +294,10 @@ class EweadnX23Provider(Provider):
         result = []
         found = set()
         for physical, infos in sorted(groups.items()):
-            self._paths[physical] = {d.get("path") for d in infos if d.get("path")}
+            self._paths[physical] = {d.get("path") for d in infos if _valid_path(d.get("path"))}
             level = None
             info = self._pick(infos)
-            if info is None or not info.get("path"):
+            if info is None or not _valid_path(info.get("path")):
                 self._release(physical)
             else:
                 entry = self._handles.get(physical)
@@ -280,8 +312,8 @@ class EweadnX23Provider(Provider):
                         except (OSError, ValueError):
                             try:
                                 dev.close()
-                            except OSError:
-                                pass
+                            except (OSError, ValueError):
+                                self._diag.append("X23 Pro HID handle close failed")
                             raise
                         self._handles[physical] = (info["path"], dev)
                         level = self._listen(dev, info)

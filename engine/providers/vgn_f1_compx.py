@@ -27,7 +27,7 @@ except ImportError:  # pragma: no cover
     hid = None
 
 import hid_guard
-from battery_hid import MAX_READS, READ_TIMEOUT_MS
+from battery_hid import MAX_READS, READ_TIMEOUT_MS, clamp_timeout_ms
 from . import hidlist
 from .base import DeviceStatus, Provider
 
@@ -37,23 +37,37 @@ PIDS = {
     PID: "VGN F1",
 }
 IDENTITY = ("Compx", "VGN F1")
-PARENT_RE = re.compile(r"pnp:usb\\vid_25a7&pid_fa7c(?:&rev_[0-9a-f]{4})?\\[^\\\s]+", re.I | re.ASCII)
+PARENT_RE = re.compile(r"pnp:usb\\vid_25a7&pid_fa7c(?:&rev_[0-9a-f]{4})?\\[^\\\x00-\x1f\s]{1,256}", re.I | re.ASCII)
 TX_COLLECTION = (0xFF02, 0x0002)
 RX_COLLECTION = (0xFF01, 0x0000)
 REPORT_LEN = 17
 REQUEST_FRAME = bytes((0x08, 0x04)) + bytes(14) + bytes((0x49,))
 
 
-def is_candidate_info(info: dict) -> bool:
+def _valid_path(path: object) -> bool:
+    if isinstance(path, bytes):
+        return bool(path) and b"\x00" not in path and bool(path.strip())
+    if isinstance(path, str):
+        return bool(path) and "\x00" not in path and bool(path.strip())
+    return False
+
+
+def is_candidate_info(info: object) -> bool:
+    if not isinstance(info, dict):
+        return False
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
     return (
-        info.get("vendor_id") == VID
-        and info.get("product_id") == PID
-        and info.get("manufacturer_string") == IDENTITY[0]
-        and info.get("product_string") == IDENTITY[1]
+        type(vid) is int and vid == VID
+        and type(pid) is int and pid == PID
+        and type(info.get("manufacturer_string")) is str and info["manufacturer_string"] == IDENTITY[0]
+        and type(info.get("product_string")) is str and info["product_string"] == IDENTITY[1]
     )
 
 
-def _reported_sizes(info: dict, direction: str) -> Optional[dict]:
+def _reported_sizes(info: object, direction: str) -> Optional[dict]:
+    if not isinstance(info, dict):
+        return None
     maximum = info.get(direction + "_report_length")
     sizes = info.get(direction + "_report_sizes")
     if (type(maximum) is int and 0 <= maximum <= 4096 and isinstance(sizes, dict)
@@ -88,17 +102,27 @@ class VgnF1CompxProvider(Provider):
         self._diag: List[str] = []
 
     def _pick_pair(self, infos: List[dict]) -> Optional[Tuple[dict, dict]]:
-        txs = [i for i in infos if (i.get("usage_page"), i.get("usage")) == TX_COLLECTION]
-        rxs = [i for i in infos if (i.get("usage_page"), i.get("usage")) == RX_COLLECTION]
+        def _is_col(info, target):
+            if not isinstance(info, dict):
+                return False
+            up = info.get("usage_page")
+            usage = info.get("usage")
+            return type(up) is int and type(usage) is int and (up, usage) == target
+
+        txs = [i for i in infos if _is_col(i, TX_COLLECTION)]
+        rxs = [i for i in infos if _is_col(i, RX_COLLECTION)]
         if len(txs) != 1 or len(rxs) != 1:
             self._diag.append("VGN F1 split collections missing or ambiguous: nothing sent")
             return None
         tx, rx = txs[0], rxs[0]
-        parent = tx.get("physical_id") or ""
+        parent = tx.get("physical_id")
+        rx_parent = rx.get("physical_id")
+        tx_path = tx.get("path")
+        rx_path = rx.get("path")
         if (not is_candidate_info(tx) or not is_candidate_info(rx)
                 or not isinstance(parent, str) or PARENT_RE.fullmatch(parent) is None
-                or rx.get("physical_id") != parent
-                or not tx.get("path") or not rx.get("path") or tx["path"] == rx["path"]):
+                or not isinstance(rx_parent, str) or rx_parent.casefold() != parent.casefold()
+                or not _valid_path(tx_path) or not _valid_path(rx_path) or tx_path == rx_path):
             self._diag.append("VGN F1 receiver identity unproven: nothing sent")
             return None
         feat = _reported_sizes(tx, "feature")
@@ -111,9 +135,11 @@ class VgnF1CompxProvider(Provider):
 
     def _query_pair(self, tx_info: dict, rx_info: dict) -> Optional[Tuple[int, bool]]:
         allowed = (tx_info["path"], rx_info["path"])
-        tx = hid_guard.open_device(self.name, allowed_paths=allowed)
-        rx = hid_guard.open_device(self.name, allowed_paths=allowed)
+        tx = None
+        rx = None
         try:
+            tx = hid_guard.open_device(self.name, allowed_paths=allowed)
+            rx = hid_guard.open_device(self.name, allowed_paths=allowed)
             tx.open_path(tx_info["path"])
             rx.open_path(rx_info["path"])
             for _ in range(MAX_READS):
@@ -123,30 +149,43 @@ class VgnF1CompxProvider(Provider):
                 self._diag.append("VGN F1 receive queue busy: nothing sent")
                 return None
             request = make_request()
-            if tx.send_feature_report(request) != len(request):
+            written = tx.send_feature_report(request)
+            if type(written) is not int or written <= 0 or written < len(request):
                 self._diag.append("VGN F1 feature query failed; no retry")
                 return None
-            deadline = time.monotonic() + READ_TIMEOUT_MS / 1000.0
+            start = time.monotonic()
+            deadline = start + READ_TIMEOUT_MS / 1000.0 if math.isfinite(start) else None
             for _ in range(MAX_READS):
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    break
-                raw = rx.read(REPORT_LEN, max(1, min(READ_TIMEOUT_MS, math.ceil(remaining * 1000))))
+                if deadline is not None:
+                    now = time.monotonic()
+                    if not math.isfinite(now):
+                        break
+                    remaining = deadline - now
+                    if remaining <= 0:
+                        break
+                    timeout_ms = clamp_timeout_ms(remaining, READ_TIMEOUT_MS)
+                else:
+                    timeout_ms = READ_TIMEOUT_MS
+                raw = rx.read(REPORT_LEN, timeout_ms)
                 if not raw:
                     break
                 parsed = parse_reply(raw)
                 if parsed is not None:
                     return parsed
+                if deadline is None:
+                    break
             self._diag.append("VGN F1 no valid battery reply; connection unknown")
             return None
-        except (OSError, ValueError):
+        except (OSError, ValueError, hid_guard.HidWriteBlockedError):
             self._diag.append("VGN F1 HID I/O failed; connection unknown")
             return None
         finally:
             for handle in (rx, tx):
+                if handle is None:
+                    continue
                 try:
                     handle.close()
-                except OSError:
+                except (OSError, ValueError):
                     self._diag.append("HID handle close failed")
 
     def poll(self) -> List[DeviceStatus]:
@@ -154,7 +193,7 @@ class VgnF1CompxProvider(Provider):
         if hid is None:
             return []
         try:
-            inventory = hidlist.enumerate(VID)
+            inventory = hidlist.enumerate(VID) or ()
         except OSError:
             self._diag.append("VGN F1 enumeration failed: nothing sent")
             return []
@@ -162,11 +201,11 @@ class VgnF1CompxProvider(Provider):
         for info in inventory:
             if not is_candidate_info(info):
                 continue
-            parent = info.get("physical_id") or ""
+            parent = info.get("physical_id")
             if not isinstance(parent, str) or PARENT_RE.fullmatch(parent) is None:
                 self._diag.append("VGN F1 USB parent unresolved: nothing sent")
                 continue
-            groups.setdefault(parent, []).append(info)
+            groups.setdefault(parent.casefold(), []).append(info)
         result: List[DeviceStatus] = []
         for physical, infos in sorted(groups.items()):
             pair = self._pick_pair(infos)

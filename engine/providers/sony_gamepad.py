@@ -55,12 +55,16 @@ READ_WINDOW_MS = 250
 MAX_READS = 16
 
 
-def _transport_from_info(info: dict) -> Optional[str]:
+def _transport_from_info(info: object) -> Optional[str]:
+    if not isinstance(info, dict):
+        return None
     pid = info.get("product_id")
     physical = info.get("physical_id")
-    if not isinstance(pid, int) or pid not in PIDS:
+    if type(pid) is not int or pid not in PIDS:
         return None
     if not isinstance(physical, str) or not physical:
+        return None
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in physical):
         return None
     if re.fullmatch(
         rf"pnp:usb\\vid_054c&pid_{pid:04x}(?:&rev_[0-9a-f]{{4}})?(?:&mi_[0-9a-f]{{2}})?\\[^\\\s]+",
@@ -90,10 +94,16 @@ def _transport_from_info(info: dict) -> Optional[str]:
     return None
 
 
-def matches_collection(info: dict) -> bool:
+def matches_collection(info: object) -> bool:
+    if not isinstance(info, dict):
+        return False
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
     return (
-        info.get("vendor_id") == VID
-        and info.get("product_id") in PIDS
+        type(vid) is int
+        and vid == VID
+        and type(pid) is int
+        and pid in PIDS
         and (info.get("usage_page"), info.get("usage")) == COLLECTION
     )
 
@@ -106,7 +116,9 @@ def expected_report(pid: int, transport: str) -> Tuple[int, int]:
     return DS4_BT_REPORT_ID, BT_REPORT_BYTES
 
 
-def reports_proven(info: dict) -> bool:
+def reports_proven(info: object) -> bool:
+    if not isinstance(info, dict):
+        return False
     transport = _transport_from_info(info)
     if transport is None:
         return False
@@ -117,11 +129,12 @@ def reports_proven(info: dict) -> bool:
     if not isinstance(sizes, dict):
         return False
     report_id, report_bytes = expected_report(info["product_id"], transport)
-    return sizes.get(str(report_id)) == report_bytes and inp >= report_bytes
+    rid_len = sizes.get(str(report_id))
+    return type(rid_len) is int and rid_len == report_bytes and inp >= report_bytes
 
 
-def valid_bt_crc32(frame: bytes) -> bool:
-    if len(frame) != BT_REPORT_BYTES:
+def valid_bt_crc32(frame: object) -> bool:
+    if not isinstance(frame, (bytes, bytearray)) or len(frame) != BT_REPORT_BYTES:
         return False
     expected = int.from_bytes(frame[-4:], "little")
     actual = zlib.crc32(bytes((PS_INPUT_CRC32_SEED,)) + frame[:-4]) & 0xFFFFFFFF
@@ -129,7 +142,7 @@ def valid_bt_crc32(frame: bytes) -> bool:
 
 
 def parse_report(pid: int, transport: str, raw: object) -> Optional[Tuple[int, bool]]:
-    if pid not in PIDS or transport not in ("usb", "bluetooth"):
+    if type(pid) is not int or pid not in PIDS or transport not in ("usb", "bluetooth"):
         return None
     report_id, report_bytes = expected_report(pid, transport)
     if not isinstance(raw, (bytes, bytearray, list, tuple)):
@@ -197,8 +210,10 @@ class SonyGamepadProvider(Provider):
             return []
         try:
             inventory = hidlist.enumerate(VID)
-        except OSError:
+        except (OSError, ValueError):
             self._diag.append("Sony gamepad enumeration failed: nothing read")
+            return []
+        if not inventory:
             return []
 
         groups = {}
@@ -248,6 +263,9 @@ class SonyGamepadProvider(Provider):
         return result
 
     def _listen(self, path, pid: int, transport: str, read_length: int) -> Optional[Tuple[int, bool]]:
+        if type(read_length) is not int or not USB_REPORT_BYTES <= read_length <= MAX_REPORT_BYTES:
+            self._diag.append("Sony gamepad invalid input report length: not opened")
+            return None
         dev = None
         try:
             dev = hid_guard.open_device(self.name, allowed_paths=(path,))
@@ -265,14 +283,14 @@ class SonyGamepadProvider(Provider):
                     return parsed
             self._diag.append("Sony gamepad no full battery input report within window")
             return None
-        except OSError:
+        except (OSError, ValueError):
             self._diag.append("Sony gamepad passive input read failed")
             return None
         finally:
             if dev is not None:
                 try:
                     dev.close()
-                except OSError:
+                except (OSError, ValueError):
                     self._diag.append("HID handle close failed")
 
     def diagnostics(self) -> List[str]:

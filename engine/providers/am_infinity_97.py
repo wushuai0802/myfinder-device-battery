@@ -22,6 +22,7 @@ Grade C: implemented from the vendor software, not yet seen on hardware.
 """
 from __future__ import annotations
 
+import math
 import re
 import time
 from dataclasses import replace
@@ -56,10 +57,18 @@ COMMAND_ID = b"\xCF\x30"
 MIN_RESPONSE_BYTES = 11
 
 _PARENT = re.compile(
-    r"pnp:usb\\vid_0e8d&pid_0703(?:&rev_[0-9a-f]{4})?\\[^\\\x00\s]+",
+    r"pnp:usb\\vid_0e8d&pid_0703(?:&rev_[0-9a-f]{4})?\\[^\\\x00-\x1f\x7f\s]+",
     re.I,
 )
 _HARDWARE = re.compile(r"(?:^|[#\\&])vid_0e8d&pid_0703(?:$|[#\\&])", re.I)
+
+
+def _has_control_chars(text):
+    return any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text)
+
+
+def _hashable_path(path):
+    return isinstance(path, (bytes, str)) and bool(path)
 
 
 def make_request(output_length: int = REPORT_BYTES):
@@ -69,10 +78,20 @@ def make_request(output_length: int = REPORT_BYTES):
             + bytes(output_length - 9))
 
 
+def _is_target_id(info):
+    if not isinstance(info, dict):
+        return False
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
+    return type(vid) is int and vid == VID and type(pid) is int and pid in PIDS
+
+
 def _target(info):
-    return (info.get("vendor_id") == VID
-            and info.get("product_id") in PIDS
-            and (info.get("usage_page"), info.get("usage")) == COLLECTION)
+    if not _is_target_id(info):
+        return False
+    up = info.get("usage_page")
+    usage = info.get("usage")
+    return type(up) is int and type(usage) is int and (up, usage) == COLLECTION
 
 
 def matches_collection(info):
@@ -83,16 +102,18 @@ def matches_collection(info):
     if not isinstance(product, str) or product.strip() != PRODUCT_STRING:
         return False
     path = info.get("path")
-    if not isinstance(path, (str, bytes)):
+    if not isinstance(path, (str, bytes)) or not path:
         return False
     try:
         text = path.decode("utf-8") if isinstance(path, bytes) else path
     except UnicodeError:
         return False
-    return "\0" not in text and _HARDWARE.search(text) is not None
+    return not _has_control_chars(text) and _HARDWARE.search(text) is not None
 
 
 def reports_proven(info):
+    if not isinstance(info, dict):
+        return False
     for direction, report_id in (("output", OUTPUT_REPORT_ID), ("input", INPUT_REPORT_ID)):
         length = info.get(direction + "_report_length")
         sizes = info.get(direction + "_report_sizes")
@@ -151,7 +172,9 @@ def pop_frame(buffer):
 
 
 def is_ack(frame):
-    return (frame[1] == RACE_ACK_TYPE
+    return (isinstance(frame, (bytes, bytearray))
+            and len(frame) >= 4
+            and frame[1] == RACE_ACK_TYPE
             and (frame[2] | (frame[3] << 8)) == RACE_ACK_LENGTH)
 
 
@@ -160,7 +183,8 @@ def parse_response(frame):
 
     present False means the receiver sees no mouse: no level is carried over.
     """
-    if (len(frame) < MIN_RESPONSE_BYTES or frame[4:6] != COMMAND_ID
+    if (not isinstance(frame, (bytes, bytearray))
+            or len(frame) < MIN_RESPONSE_BYTES or frame[4:6] != COMMAND_ID
             or is_ack(frame)):
         return None
     if frame[10] == 0:
@@ -228,7 +252,7 @@ class AmInfinity97Provider(Provider):
                 try:
                     raw = dev.read(
                         in_len,
-                        min(READ_GAP_MS, max(1, int(remaining * 1000))),
+                        min(READ_GAP_MS, max(1, math.ceil(remaining * 1000))),
                     )
                 except (OSError, ValueError):
                     use_interrupt = False
@@ -305,24 +329,24 @@ class AmInfinity97Provider(Provider):
             return []
         try:
             inventory = hidlist.enumerate(VID)
-        except OSError:
+        except (OSError, ValueError):
             self._diag.append("enumeration failed; retaining history")
             return [self._historical(s) for s in self._last.values()]
 
         groups, targets = {}, {}
         present_paths = set()
         unresolved = False
-        for info in inventory:
-            if info.get("vendor_id") != VID or info.get("product_id") not in PIDS:
+        for info in (inventory or ()):
+            if not _is_target_id(info):
                 continue
             path = info.get("path")
             physical = info.get("physical_id")
             resolved = isinstance(physical, str) and _PARENT.fullmatch(physical) is not None
-            if path:
+            if _hashable_path(path):
                 present_paths.add(path)
             if resolved:
                 groups.setdefault(physical.casefold(), []).append(info)
-                if path:
+                if _hashable_path(path):
                     self._paths.setdefault(physical.casefold(), set()).add(path)
             if not _target(info):
                 continue
@@ -362,7 +386,7 @@ class AmInfinity97Provider(Provider):
                 if dev is not None:
                     try:
                         dev.close()
-                    except OSError:
+                    except (OSError, ValueError):
                         self._diag.append("HID handle close failed")
             if reading is None or not reading[2]:
                 continue

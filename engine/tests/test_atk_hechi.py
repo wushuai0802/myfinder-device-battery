@@ -176,6 +176,28 @@ class AtkHechiTests(unittest.TestCase):
             self.assertNotIn("secret_hid_path", " ".join(provider.diagnostics()))
             self.assertEqual(bus.closed, bus.opened)
 
+    def test_rejects_non_dict_entries_control_chars_float_sizes_and_value_errors(self):
+        self.assertFalse(H.matches_collection(None))
+        self.assertFalse(H.matches_collection("bad"))
+        self.assertFalse(H.reports_proven(None))
+        self.assertFalse(H.reports_proven(entry(input_report_sizes={"11": 64.0})))
+        self.assertFalse(H.reports_proven(entry(output_report_sizes={"11": 64.0})))
+        self.assertFalse(H._valid_parent("pnp:usb\\vid_373b&pid_1196\\abc\x00def", 0x1196))
+        self.assertFalse(H._valid_parent("pnp:usb\\vid_373b&pid_1196\\abc", True))
+
+        with fixture([hechi_reply(level=81, charge=0)], [None, "junk", entry()]) as bus:
+            statuses = H.AtkHechiProvider().poll()
+        self.assertEqual([s.level for s in statuses], [81])
+
+        with fixture([ValueError("bad_read_value")]) as bus:
+            provider = H.AtkHechiProvider()
+            self.assertEqual(provider.poll(), [])
+            self.assertNotIn("bad_read_value", " ".join(provider.diagnostics()))
+            self.assertEqual(bus.closed, bus.opened)
+
+        provider = H.AtkHechiProvider()
+        self.assertIsNone(provider._read(b"p", True))
+
 
 if __name__ == "__main__":
     unittest.main()
