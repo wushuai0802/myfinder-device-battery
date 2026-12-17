@@ -1290,5 +1290,25 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn(".remove_labels[] | @uri", text)
 
 
+    def test_maintainer_coordination_issues_are_not_triaged(self):
+        known = KNOWN
+        for author in ("OWNER", "MEMBER", "COLLABORATOR"):
+            coordination = dict(issue("## 协作者工作方向\n内容", title="协作者后续工作方向"), author_association=author)
+            result = triage.decide(coordination, known)
+            self.assertIsNone(result["label"])
+            self.assertIsNone(result["reply"])
+            self.assertIn("协调类", result["reason"])
+        rollup = dict(issue("## 设备汇总\n内容", labels=("device-rollup",)), author_association="NONE")
+        self.assertIsNone(triage.decide(rollup, known)["label"])
+
+    def test_relayed_in_app_feedback_from_maintainer_still_gets_triaged(self):
+        known = KNOWN
+        relayed = dict(issue(in_app(category="设备不识别", description="英菲克 in6 无线鼠标")),
+                       author_association="OWNER")
+        result = triage.decide(relayed, known)
+        self.assertNotIn("协调类", result["reason"])
+        self.assertIsNotNone(result["label"])
+
+
 if __name__ == "__main__":
     unittest.main()

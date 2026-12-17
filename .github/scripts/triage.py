@@ -17,6 +17,8 @@ MARKER = "<!-- myfinder-triage:v1 -->"
 # are user content. Any other maintainer comment must not start a triage pass.
 SUPPLEMENT_PREFIX = "<!-- myfinder-supplement:v1 "
 MAINTAINER_ASSOCIATIONS = frozenset(("OWNER", "MEMBER", "COLLABORATOR"))
+# In-app feedback is relayed under the maintainer account, so its issues look maintainer-authored.
+IN_APP_FEEDBACK_MARK = "来自程序内反馈"
 NEEDS_INFO = ("自动回复：这次反馈没有带上设备信息，我们没法判断是哪款设备。请在程序里打开‘反馈问题’，"
               "勾选‘附带诊断信息’后重新提交，并在描述里写上本条编号；也可以在这里粘贴完整的反馈报告。维护者会尽快查看。")
 SUPPLEMENT_GUIDANCE = "请在程序里打开‘我的反馈’，选中这条后点‘补充资料’，勾选‘附带诊断信息’提交即可，不需要重新提交，也不需要 GitHub 账号。"
@@ -213,6 +215,15 @@ def decide(issue, known, comments=None, known_next=None, device_status=None, tri
     result = {"label": None, "reply": None, "reason": "未命中设备或问题类型规则。", "remove_labels": []}
     if "triage:locked" in labels or "pull_request" in issue:
         result["reason"] = "维护者已锁定初筛。" if "triage:locked" in labels else "跳过 Pull Request。"
+        return result
+    body = issue.get("body") or ""
+    # Coordination issues opened by maintainers or collaborators are not user reports.
+    # Relayed in-app feedback is also opened by the maintainer account, so keep it.
+    if "device-rollup" in labels or (
+            issue.get("author_association") in MAINTAINER_ASSOCIATIONS
+            and "in-app-feedback" not in labels
+            and IN_APP_FEEDBACK_MARK not in body):
+        result["reason"] = "维护者或协作者创建的协调类 Issue 不做分诊。"
         return result
     comments = comments_list(issue.get("comments") if comments is None else comments)
     if trigger_comment_id is not None:
