@@ -14,6 +14,7 @@
 | `update-state.json` / `update-result.json` | 更新检查时间、限流等待、跳过的版本与更新结果 |
 | `updates\<版本>\` | 更新下载与校验的暂存目录，完成后自动清理 |
 | `status.json` | 本机运行状态快照与写盘健康状态 |
+| `device-pack\` | 已验签的设备包（型号数据）副本与检查状态 |
 | `feedback-v1.dat` | 「我的反馈」记录与补充凭证，使用 Windows DPAPI 加密，只能由当前 Windows 用户解开 |
 
 上面的文件不会作为附件随反馈发送。卸载时可以删除整个目录。
@@ -24,11 +25,13 @@
 | --- | --- | --- |
 | `https://api.github.com/repos/wushuai0802/myfinder-device-battery/releases` | 检查更新时 | 标准 HTTPS 请求，用于读取发布列表 |
 | `https://fb.ugnas.cc/update/v2/latest.json`（及对应的 `.sig` 签名文件） | 检查更新时 | 读取更新清单，清单由内置 RSA 公钥验签 |
+| `https://fb.ugnas.cc/device-pack/v1/`、`https://myfinder-fb.pages.dev/device-pack/v1/`、GitHub 发布资源 `device-pack` | 设备包检查：程序启动后约 20 秒起的自动检查（默认约每 12 小时一次）；手动“检查更新”时也会检查 | 依次请求指针文件 `device-pack-v1-latest.json`，再下载设备包及 `.sig`。请求只带 `MyFinderDeviceBattery/<版本>` User-Agent，不带支持者 Token，也不带设备数据 |
+| `https://fb.ugnas.cc/update/v2/sponsor/<版本>/<文件名>` | 仅当你是支持者、且该版本提供直接更新、并选择直接更新时：下载更新包与校验文件 | 请求头 `X-MyFinder-Supporter` 携带你本机保存的支持者 Token |
 | `https://fb.ugnas.cc`（反馈中转） | 你点击提交反馈或补充资料时 | 见第 3 节 |
 
-更新检查只访问上面列出的地址。请求的完整字段以源码 `scripts/UpdateClient.cs` 为准。
+更新检查只读取上表中的 GitHub 与 `latest.json` 地址。更新包的下载地址由清单给出，可能是镜像或 GitHub 发布资源。请求的完整字段以源码 `scripts/UpdateClient.cs`、`scripts/DevicePackStore.cs` 为准。
 
-程序不开启公网监听，也不常驻其他网络服务。本地 API 默认关闭，开启后只监听 `127.0.0.1`。
+程序不开启公网监听，也不常驻其他网络服务。本地 API 默认关闭，开启后只监听 `127.0.0.1`。以下操作会自动开启它：在控制中心启动桌面插件（透明皮肤小组件）时，以及开启其“随主程序自动启动”时（见 `scripts/ControlCenterForm.Plugins.cs`）。
 
 ## 3. 提交反馈时会发送什么
 
