@@ -668,17 +668,16 @@ static class FeedbackFormTests {
                 Check(proc.ExitCode==0&&Directory.Exists(junctionDir),"created NTFS junction for FeedbackDraft reparse test");
             }
 
-            // 1. Reparse point ancestor blocks LoadFromDisk, Persist, and Clear without touching target
+            // 1. Ancestor NTFS directory junction (e.g. moved AppData) still allows LoadFromDisk (including shared-open), Persist, and Clear
             Environment.SetEnvironmentVariable("MYFINDER_DATA_DIR",junctionDir);
+            using(var sharedHold=new FileStream(realDraftFile,FileMode.Open,FileAccess.ReadWrite,FileShare.ReadWrite|FileShare.Delete)) {
+                FeedbackDraft.LoadFromDisk();
+                Check(FeedbackDraft.Category=="other"&&FeedbackDraft.Description=="来自联接目标的哨兵草稿","LoadFromDisk reads draft through ancestor NTFS junction even while shared-open");
+            }
+            FeedbackDraft.SaveIfChanged("other","经联接目录更新后的草稿内容",true,"other");
+            Check(Directory.GetFiles(realDir,"*.tmp").Length==0,"Persist leaves no .tmp files inside junction target");
             FeedbackDraft.Clear();
-            Check(File.Exists(realDraftFile),"Clear refuses to delete draft through reparse point ancestor");
-            FeedbackDraft.LoadFromDisk();
-            Check(FeedbackDraft.Category==null,"LoadFromDisk refuses draft behind reparse point ancestor");
-            FeedbackDraft.SaveIfChanged("other","不应写入联接目标的草稿内容",true,"other");
-            Check(File.ReadAllText(realDraftFile)==sentinelDraft,"Persist refuses to overwrite draft through reparse point ancestor");
-            Check(Directory.GetFiles(realDir,"*.tmp").Length==0,"Persist leaves no .tmp files inside reparse target");
-            FeedbackDraft.Clear();
-            Check(File.Exists(realDraftFile),"Clear preserves target file behind reparse point");
+            Check(!File.Exists(realDraftFile),"Clear deletes regular draft file through ancestor NTFS junction");
 
             // 2. Directory at DraftPath is rejected safely on load/persist/clear
             Environment.SetEnvironmentVariable("MYFINDER_DATA_DIR",dirTargetDir);
