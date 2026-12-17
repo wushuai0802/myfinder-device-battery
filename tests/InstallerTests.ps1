@@ -411,6 +411,34 @@ namespace InstallerTests {
         $staleStop=@{Prompts=0;Exits=0}
         & (Join-Path $source 'scripts\Install-Startup.ps1') -DataDirectory $promptData -StartupDirectory $promptStartup -ProgramsDirectory $promptPrograms -StopRunning -CanPrompt {$true} -ConfirmStopRunning ({param($m) $staleStop.Prompts++; return 'N'}.GetNewClosure()) -RequestExit ({param($exe) $staleStop.Exits++}.GetNewClosure()) | Out-Null
         Assert ($staleStop.Prompts -eq 0 -and $staleStop.Exits -eq 0) 'Install-Startup -StopRunning ignores stale running-instance.json whose PID belongs to an unrelated process'
+
+        # 3c) Image path denied (typical when the portable instance runs elevated). Name and start time still decide.
+        $deniedProc=Start-Process -FilePath $portableExe -PassThru
+        try {
+            Start-Sleep -Milliseconds 500
+            $deniedJson=[ordered]@{schema=1;pid=$deniedProc.Id;executablePath=$portableExe;version='1.4.2';startedAtUtc=[DateTime]::UtcNow.ToString('o')} | ConvertTo-Json
+            $denyPath={throw 'Access is denied'}
+            # 3c-1) State file older than the process start: the PID was reused, so it must be ignored even though the path is denied.
+            [IO.File]::WriteAllText((Join-Path $promptData 'running-instance.json'),$deniedJson,(New-Object Text.UTF8Encoding($false)))
+            (Get-Item -LiteralPath (Join-Path $promptData 'running-instance.json')).LastWriteTimeUtc=[DateTime]::UtcNow.AddMinutes(-10)
+            $reusedStop=@{Prompts=0;Exits=0}
+            & (Join-Path $source 'scripts\Install-Startup.ps1') -DataDirectory $promptData -StartupDirectory $promptStartup -ProgramsDirectory $promptPrograms -StopRunning -CanPrompt {$true} -ConfirmStopRunning ({param($m) $reusedStop.Prompts++; return 'Y'}.GetNewClosure()) -RequestExit ({param($exe) $reusedStop.Exits++}.GetNewClosure()) -ReadProcessImagePath $denyPath | Out-Null
+            Assert ($reusedStop.Prompts -eq 0 -and $reusedStop.Exits -eq 0 -and -not $deniedProc.HasExited) 'denied image path does not stop a PID reused after the state file was written'
+            # 3c-2) State written after the process started: keep it as ours, but if it will not exit, say it may be elevated.
+            [IO.File]::WriteAllText((Join-Path $promptData 'running-instance.json'),$deniedJson,(New-Object Text.UTF8Encoding($false)))
+            $elevatedMessage=''
+            try {
+                & (Join-Path $source 'scripts\Install-Startup.ps1') -DataDirectory $promptData -StartupDirectory $promptStartup -ProgramsDirectory $promptPrograms -StopRunning -CanPrompt {$true} -ConfirmStopRunning {param($m) 'Y'} -RequestExit {param($exe)} -ReadProcessImagePath $denyPath -StopTimeoutMilliseconds 1500 | Out-Null
+            } catch { $elevatedMessage=$_.Exception.Message }
+            Assert ($elevatedMessage -like '*无法确认它的来源*' -and -not $deniedProc.HasExited) 'denied image path with a live unverified instance reports the elevated-instance error instead of a generic timeout'
+            # 3c-3) Same setup, but the instance exits when asked: the installer proceeds without error.
+            $exitStop=@{Prompts=0;Exits=0}
+            & (Join-Path $source 'scripts\Install-Startup.ps1') -DataDirectory $promptData -StartupDirectory $promptStartup -ProgramsDirectory $promptPrograms -StopRunning -CanPrompt {$true} -ConfirmStopRunning ({param($m) $exitStop.Prompts++; return 'Y'}.GetNewClosure()) -RequestExit ({param($exe) $exitStop.Exits++; try{if(-not $deniedProc.HasExited){$deniedProc.Kill()}}catch{}}.GetNewClosure()) -ReadProcessImagePath $denyPath | Out-Null
+            Assert ($exitStop.Prompts -eq 1 -and $exitStop.Exits -eq 1) 'denied image path still stops an unverified instance tracked by name and start time'
+        } finally {
+            try { if(-not $deniedProc.HasExited){$deniedProc.Kill()} } catch {}
+            $deniedProc.Dispose()
+        }
     } finally {
         Remove-Item -LiteralPath (Join-Path $promptData 'running-instance.json') -Force -ErrorAction SilentlyContinue
         try { if($portableProc -and -not $portableProc.HasExited){$portableProc.Kill()} } catch {}

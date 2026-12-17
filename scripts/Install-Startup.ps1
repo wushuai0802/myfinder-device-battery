@@ -17,6 +17,7 @@ param(
         param($Executable)
         Start-Process -FilePath $Executable -ArgumentList '--show-updated' -WorkingDirectory (Split-Path -Parent $Executable) -WindowStyle Normal
     },
+    [scriptblock]$ReadProcessImagePath={param($Process) $Process.MainModule.FileName},
     [ValidateRange(1,20000)][int]$StopTimeoutMilliseconds=20000
 )
 $ErrorActionPreference='Stop'
@@ -122,6 +123,7 @@ if($StopRunning) {
     $runningOldTarget=if(-not [string]::IsNullOrWhiteSpace($oldStopDirectory) -and $oldStopDirectory -ine $stopDirectory){Get-DeviceBatteryOwnedProcesses $oldStopDirectory}else{@()}
     $portableExeToStop=$null
     $portablePidToStop=0
+    $portableUnverified=$false
     $instanceStatePath=Join-Path $data 'running-instance.json'
     if(Test-Path -LiteralPath $instanceStatePath -PathType Leaf) {
         try {
@@ -139,10 +141,24 @@ if($StopRunning) {
                         if($proc) {
                             try {
                                 $actualPath=$null
-                                try { $actualPath=$proc.MainModule.FileName } catch { $actualPath=$null }
-                                if(-not [string]::IsNullOrWhiteSpace($actualPath) -and [IO.Path]::GetFullPath($actualPath) -ieq $candidateExe -and $proc.ProcessName -ieq 'AtkMouseBattery') {
-                                    $portableExeToStop=$candidateExe
-                                    $portablePidToStop=[int]$instanceState.pid
+                                $pathDenied=$false
+                                try { $actualPath=[string](& $ReadProcessImagePath $proc) } catch { $pathDenied=$true }
+                                if(-not $pathDenied -and -not [string]::IsNullOrWhiteSpace($actualPath)) {
+                                    if([IO.Path]::GetFullPath($actualPath) -ieq $candidateExe -and $proc.ProcessName -ieq 'AtkMouseBattery') {
+                                        $portableExeToStop=$candidateExe
+                                        $portablePidToStop=[int]$instanceState.pid
+                                    }
+                                } elseif($proc.ProcessName -ieq 'AtkMouseBattery') {
+                                    # The image path is denied, typically because the instance runs elevated. The name and
+                                    # a start time no later than the state file tie this PID to our instance. A PID reused
+                                    # by a later process fails the start-time check. Keep it, but report it as unverified.
+                                    $startedAt=$null
+                                    try { $startedAt=$proc.StartTime.ToUniversalTime() } catch { $startedAt=$null }
+                                    if($startedAt -and $startedAt -le $stateItem.LastWriteTimeUtc) {
+                                        $portableExeToStop=$candidateExe
+                                        $portablePidToStop=[int]$instanceState.pid
+                                        $portableUnverified=$true
+                                    }
                                 }
                             } finally { $proc.Dispose() }
                         }
@@ -152,6 +168,7 @@ if($StopRunning) {
         } catch {
             $portableExeToStop=$null
             $portablePidToStop=0
+            $portableUnverified=$false
         }
     }
     if(@($runningTarget).Count -gt 0 -or @($runningOldTarget).Count -gt 0 -or $portablePidToStop -gt 0) {
@@ -175,7 +192,10 @@ if($StopRunning) {
         }
         while(@(Get-DeviceBatteryOwnedProcesses $stopDirectory).Count -gt 0 -or (@($runningOldTarget).Count -gt 0 -and @(Get-DeviceBatteryOwnedProcesses $oldStopDirectory).Count -gt 0) -or ($portablePidToStop -gt 0 -and (Get-Process -Id $portablePidToStop -ErrorAction SilentlyContinue))) {
             $remaining=$StopTimeoutMilliseconds-$clock.ElapsedMilliseconds
-            if($remaining -le 0){throw "程序没有在 20 秒内退出。请在任务栏托盘图标上右键选择‘退出’，然后重新运行安装。"}
+            if($remaining -le 0){
+                if($portableUnverified -and (Get-Process -Id $portablePidToStop -ErrorAction SilentlyContinue)){throw "检测到旧版 MyFinder 仍在运行，但无法确认它的来源（它可能以管理员身份运行，安装程序无权关闭）。请先在托盘图标上右键选择‘退出’；若它是管理员模式运行，请以管理员身份重新运行安装。"}
+                throw "程序没有在 20 秒内退出。请在任务栏托盘图标上右键选择‘退出’，然后重新运行安装。"
+            }
             Start-Sleep -Milliseconds ([int][Math]::Min(250,$remaining))
         }
     }
