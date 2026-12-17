@@ -1974,6 +1974,23 @@ static class ControlCenterTests {
                   ccItems.Exists(delegate(ControlCenterDeviceItem it) { return it.Key == "ms-wl" && it.Battery != null && it.Battery.Percent == 68 && it.Battery.Charging; }),
                 "ControlCenterForm displays single folded wired-charging card with live 68% reading");
 
+            // Empty device state: guidance card offers adaptation export and compatibility list actions
+            using (var emptyF = new Fixture()) {
+                emptyF.Owner.WirelessDevices = new WirelessDevice[0];
+                emptyF.Owner.Audio = null;
+                emptyF.Owner.NativeMousePresent = false;
+                emptyF.Owner.GenericReady = false;
+                SetField(emptyF.Owner, "unadaptedDevices", new UnadaptedDevice[0]);
+                emptyF.Owner.ShowControlCenter(ControlCenterPage.Devices);
+                var emptyForm = emptyF.Owner.ActiveControlCenter;
+                emptyForm.Opacity = 0;
+                Application.DoEvents();
+                Check(emptyForm.BuildDeviceItems().Count == 0, "empty-state fixture has no devices");
+                Check(FindByName(emptyForm, "EmptyDevicesActions") != null &&
+                      FindByName(emptyForm, "EmptyDevicesExportButton") != null &&
+                      FindByName(emptyForm, "EmptyDevicesCompatButton") != null,
+                    "no-device guidance card offers export and compatibility-list actions");
+            }
             // Onboarding banner visible initially and dismissible
             var obBanner = FindByName(form, "OnboardingBannerCard");
             var obDismiss = FindByName(form, "DismissOnboardingButton");
