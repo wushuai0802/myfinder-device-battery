@@ -371,6 +371,19 @@ static class LocalApiTests {
             if (proc.ExitCode == 0 && Directory.Exists(jLink)) {
                 try {
                     string junctionSession = Path.Combine(jLink, "api-session.json");
+                    // Diagnostic only: the location is reported, never rejected (Red Line 2).
+                    Check(LocalApiServer.SessionLocationState(junctionSession) == "linked", "session diagnostic reports a junction ancestor as linked");
+                    Check(LocalApiServer.SessionLocationState(Path.Combine(jReal, "api-session.json")) == "plain", "session diagnostic reports a plain directory as plain");
+                    string oneDriveBefore = Environment.GetEnvironmentVariable("OneDrive");
+                    try {
+                        Environment.SetEnvironmentVariable("OneDrive", jReal);
+                        Check(LocalApiServer.SessionLocationState(Path.Combine(jReal, "api-session.json")) == "sync", "session diagnostic reports a file under OneDrive as sync");
+                        Check(LocalApiServer.SessionLocationState(junctionSession) == "linked_sync", "session diagnostic reports a junction into OneDrive as linked_sync");
+                        LocalApiServer.WriteProtectedSessionFile(junctionSession, 54398, "tok-sync");
+                        Check(File.Exists(Path.Combine(jReal, "api-session.json")), "session file is still written through a junction into OneDrive (not rejected)");
+                    } finally {
+                        Environment.SetEnvironmentVariable("OneDrive", oneDriveBefore);
+                    }
                     using (var jSrv = new LocalApiServer(junctionSession)) {
                         jSrv.Start(0);
                         Check(jSrv.IsRunning && File.Exists(junctionSession) && File.Exists(Path.Combine(jReal, "api-session.json")),

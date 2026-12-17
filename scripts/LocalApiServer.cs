@@ -9,6 +9,7 @@ using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
+using System.Runtime.InteropServices;
 using System.Threading;
 using AtkBattery;
 
@@ -24,6 +25,19 @@ namespace AtkBatteryTray {
     // - Never exposes HID writes, DPI writes, file paths, serial numbers, or stack traces
     internal sealed class LocalApiServer : IDisposable {
         const int MaxHeaderBytes = 8192;
+        const uint SessionFileShareAll = 0x7;
+        const uint SessionFileOpenExisting = 3;
+        const uint SessionFileBackupSemantics = 0x02000000;
+        static readonly IntPtr SessionInvalidHandle = new IntPtr(-1);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        static extern uint GetFinalPathNameByHandleW(IntPtr handle, StringBuilder path, uint size, uint flags);
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        [DllImport("kernel32.dll", SetLastError = true)]
+        static extern bool CloseHandle(IntPtr handle);
         const int MaxBodyBytes = 16384;
         const int MaxConcurrentConnections = 8;
         const int MaxSseClients = 4;
@@ -258,9 +272,61 @@ namespace AtkBatteryTray {
             }
         }
 
+        // Diagnostic only. Red Line 2 forbids rejecting a path because an ancestor is a junction, so this
+        // never blocks a write. It tells support where api-session.json (which holds the API token) lands.
+        // Returns plain, linked, sync, linked_sync, or unknown.
+        internal static string SessionLocationState(string fullPath) {
+            string dir = Path.GetDirectoryName(Path.GetFullPath(fullPath));
+            if (String.IsNullOrEmpty(dir)) return "unknown";
+            string final = FinalDirectoryPath(dir);
+            if (final == null) return "unknown";
+            bool linked = !String.Equals(TrimSessionSeparators(final), TrimSessionSeparators(dir), StringComparison.OrdinalIgnoreCase);
+            bool sync = IsUnderSyncRoot(final);
+            if (linked && sync) return "linked_sync";
+            if (sync) return "sync";
+            return linked ? "linked" : "plain";
+        }
+
+        static string TrimSessionSeparators(string path) {
+            return (path ?? "").TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        }
+
+        static bool IsUnderSyncRoot(string path) {
+            string target = TrimSessionSeparators(path);
+            foreach (string name in new[] { "OneDrive", "OneDriveConsumer", "OneDriveCommercial" }) {
+                string root = Environment.GetEnvironmentVariable(name);
+                if (String.IsNullOrWhiteSpace(root)) continue;
+                root = TrimSessionSeparators(Path.GetFullPath(root));
+                if (target.Equals(root, StringComparison.OrdinalIgnoreCase)) return true;
+                if (target.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            return false;
+        }
+
+        // Resolves the directory through junction or symlink ancestors. Returns null when it cannot be resolved.
+        static string FinalDirectoryPath(string dir) {
+            IntPtr handle = SessionInvalidHandle;
+            try {
+                handle = CreateFileW(dir, 0, SessionFileShareAll, IntPtr.Zero, SessionFileOpenExisting, SessionFileBackupSemantics, IntPtr.Zero);
+                if (handle == SessionInvalidHandle) return null;
+                var sb = new StringBuilder(1024);
+                uint len = GetFinalPathNameByHandleW(handle, sb, (uint)sb.Capacity, 0);
+                if (len == 0 || len >= sb.Capacity) return null;
+                string final = sb.ToString(0, (int)len);
+                if (final.StartsWith(@"\\?\", StringComparison.Ordinal)) final = final.Substring(4);
+                return final;
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("local_api", "session_location_err:" + ex.GetType().Name);
+                return null;
+            } finally {
+                if (handle != SessionInvalidHandle && handle != IntPtr.Zero) CloseHandle(handle);
+            }
+        }
+
         internal static void WriteProtectedSessionFile(string path, int port, string token) {
             if (String.IsNullOrWhiteSpace(path)) throw new ArgumentException("Session file path is required.", "path");
             string fullPath = Path.GetFullPath(path);
+            SafeDiagnostic.Transition("local_api", "session_location:" + SessionLocationState(fullPath));
             EnsureSafeSessionLeaf(fullPath);
             string dir = Path.GetDirectoryName(fullPath);
             string stagingDir = !String.IsNullOrEmpty(dir) ? dir : Path.GetPathRoot(fullPath);
