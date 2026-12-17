@@ -332,6 +332,20 @@ class DescriptorCacheTests(unittest.TestCase):
         self.kernel.WriteFile.assert_not_called()
         self.assertTrue(all(call.args[1] == 0 for call in self.kernel.CreateFileW.call_args_list))
 
+    def test_a5v2_accepts_a5_ultra_and_rejects_unrelated_names(self):
+        from providers.mchose import MchoseProvider
+        self.cache.clear()
+        paths = self.a5v2_descriptor({17: 21, 18: 65, 20: 21}, maximum=65, product="A5 ultra")
+        infos = self.scan(paths)
+        info = MchoseProvider()._pick_a5v2(infos)
+        self.assertIsNotNone(info)
+        self.assertEqual(info["a5v2_topology"]["collection"], self.a5_path)
+        for bad_name in ("A5 Pro", "MCHOSE A5 V2 Ultra+", "2.4G Wireless Receiver"):
+            with self.subTest(bad_name=bad_name):
+                self.cache.clear()
+                bad_paths = self.a5v2_descriptor({17: 21, 18: 65}, maximum=65, product=bad_name)
+                self.assert_a5v2_refused(bad_paths)
+
     def test_a5v2_accepts_windows_kbd_reference_string_and_rejects_traversal(self):
         from providers.mchose import MchoseProvider
         guid = "#{4d1e55b2-f16f-11cf-88cb-001111000030}"

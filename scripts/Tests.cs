@@ -168,11 +168,18 @@ static class Tests {
             var validId=new byte[17];validId[6]=1;validId[7]=54;
             MouseBattery.ValidateMouseIdentity(validId);
             Assert(true,"ValidateMouseIdentity accepts verified ATK A9 Air+ CID/MID");
+            foreach (var pair in new[] { new[] { (byte)1, (byte)62 }, new[] { (byte)1, (byte)58 }, new[] { (byte)1, (byte)60 }, new[] { (byte)1, (byte)90 }, new[] { (byte)2, (byte)129 } }) {
+                var altId = new byte[17]; altId[6] = pair[0]; altId[7] = pair[1];
+                MouseBattery.ValidateMouseIdentity(altId);
+            }
+            Assert(true,"ValidateMouseIdentity accepts verified ATK PAW3955MASTER CID/MID models including F1 V3 and A9 NB Ultra+");
             MustFail(delegate{MouseBattery.ValidateMouseIdentity(null);},"ValidateMouseIdentity rejects null frame");
             MustFail(delegate{MouseBattery.ValidateMouseIdentity(new byte[16]);},"ValidateMouseIdentity rejects truncated frame");
             var wrongCid=(byte[])validId.Clone();wrongCid[6]=2;
             MustFail(delegate{MouseBattery.ValidateMouseIdentity(wrongCid);},"ValidateMouseIdentity rejects unexpected CID");
-            var wrongMid=(byte[])validId.Clone();wrongMid[7]=55;
+            var paw3950Mid=(byte[])validId.Clone();paw3950Mid[7]=85;
+            MustFail(delegate{MouseBattery.ValidateMouseIdentity(paw3950Mid);},"ValidateMouseIdentity rejects non-PAW3955 (1,85) CID/MID");
+            var wrongMid=(byte[])validId.Clone();wrongMid[7]=255;
             MustFail(delegate{MouseBattery.ValidateMouseIdentity(wrongMid);},"ValidateMouseIdentity rejects unexpected MID");
             byte[] usbRaw=System.Text.Encoding.Unicode.GetBytes("ATK\u202e A9\r\nAir+\0TRAILING_GARBAGE");
             Assert(MouseBattery.DecodeUsbProductString(usbRaw)=="ATK A9Air+","DecodeUsbProductString truncates at first NUL and strips control/bidi chars");

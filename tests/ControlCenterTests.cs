@@ -3411,6 +3411,111 @@ static class ControlCenterTests {
         }
     }
 
+    static void ControlCenterRowSurfaceAndDpiAlignmentRegression() {
+        var origPref = DeviceSettings.Current.Clone();
+        try {
+            // 1. SurfacePanel + OpaqueHostColor resolves SurfaceColor for both direct children and nested FlowLayoutPanel children
+            Color expectedSurface = Color.FromArgb(44, 52, 66);
+            Color fallbackCard = Color.FromArgb(30, 32, 36);
+            using (var host = new SurfacePanel { BackColor = fallbackCard, SurfaceColor = expectedSurface }) {
+                var flow = new FlowLayoutPanel { BackColor = Color.Transparent };
+                var nestedChild = new Panel { BackColor = Color.Transparent };
+                var directChild = new Panel { BackColor = Color.Transparent };
+                flow.Controls.Add(nestedChild);
+                host.Controls.Add(flow);
+                host.Controls.Add(directChild);
+                Check(ControlCenterTokens.OpaqueHostColor(directChild, fallbackCard) == expectedSurface,
+                    "#3318: OpaqueHostColor resolves SurfacePanel.SurfaceColor for direct children");
+                Check(ControlCenterTokens.OpaqueHostColor(nestedChild, fallbackCard) == expectedSurface,
+                    "#3318: OpaqueHostColor resolves ancestor SurfacePanel.SurfaceColor across FlowLayoutPanel wrapper");
+            }
+
+            // 2. Devices detail page DPI row segments and action buttons are horizontally center-aligned & sync hover surface
+            foreach (string theme in new[] { "light", "dark" }) {
+                using (var f = new Fixture("graphite", theme)) {
+                    var pref = DeviceSettings.Current.Clone();
+                    pref.DpiControlEnabled = true;
+                    DeviceSettings.UseTransientConfiguration(pref);
+                    string mouseId = "device-dpi-align-" + theme;
+                    f.Owner.WirelessDevices = new[] {
+                        new WirelessDevice {
+                            Id = mouseId, Name = "DPI Align Fixture Mouse", Kind = "mouse", Provider = "logitech",
+                            Transport = "2.4 GHz", Percent = 88, Fresh = true, Online = true, ConnectionState = "connected",
+                            ConfirmedAtUtc = DateTime.UtcNow.ToString("o"),
+                            Dpi = new WirelessDpi {
+                                Supported = true, CanSet = true, CanEditValue = true, Current = 800,
+                                Stages = new[] { 400, 800, 1800, 3200, 6400 }, MinDpi = 100, MaxDpi = 20000, StepDpi = 50,
+                                StageSource = "onboard", CheckedAtUtc = DateTime.UtcNow.ToString("o"),
+                                TargetToken = new string('b', 64)
+                            }
+                        }
+                    };
+                    using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Devices, delegate { }, delegate { })) {
+                        form.Opacity = 0;
+                        form.Size = new Size(980, 760);
+                        SetField(form, "selectedDeviceKey", mouseId);
+                        form.SelectPage(ControlCenterPage.Devices);
+                        form.Show();
+                        form.PerformLayout();
+                        Application.DoEvents();
+
+                        var customBtn = FindByName(form, "CustomizeDpiStagesButton");
+                        var editBtn = FindByName(form, "EditCustomDpiButton");
+                        var syncBtn = FindByName(form, "SyncMouseDpiButton");
+                        Check(customBtn != null && editBtn != null && syncBtn != null,
+                            theme + ": #3318 Devices detail exposes DPI action buttons");
+                        var wrap = customBtn.Parent as FlowLayoutPanel;
+                        Check(wrap != null && wrap.Controls.Count == 4, theme + ": #3318 DPI row wraps 4 controls");
+                        ControlCenterSegments dpiSegs = null;
+                        for (int i = 0; i < wrap.Controls.Count; i++) {
+                            if (wrap.Controls[i] is ControlCenterSegments) dpiSegs = (ControlCenterSegments)wrap.Controls[i];
+                        }
+                        Check(dpiSegs != null, theme + ": #3318 DPI wrap contains ControlCenterSegments");
+
+                        Func<Control, double> centerY = delegate(Control c) { return c.Top + c.Height / 2.0; };
+                        double segCenter = centerY(dpiSegs);
+                        Check(Math.Abs(segCenter - centerY(customBtn)) <= 1.0
+                              && Math.Abs(segCenter - centerY(editBtn)) <= 1.0
+                              && Math.Abs(segCenter - centerY(syncBtn)) <= 1.0,
+                            theme + ": #3318 ControlCenterSegments and DPI action buttons share horizontal centerline");
+
+                        var dpiRow = wrap.Parent as SurfacePanel;
+                        Check(dpiRow != null, theme + ": #3318 CreateSettingRow builds a SurfacePanel");
+                        Color restSurface = dpiRow.SurfaceColor.Value;
+                        var onMouseEnter = typeof(Control).GetMethod("OnMouseEnter", Private);
+                        onMouseEnter.Invoke(customBtn, new object[] { EventArgs.Empty });
+                        Check(dpiRow.SurfaceColor.HasValue && dpiRow.SurfaceColor.Value != restSurface && wrap.BackColor == dpiRow.SurfaceColor.Value,
+                            theme + ": #3318 hovering nested DPI button syncs SurfacePanel hover surface and FlowLayoutPanel BackColor");
+
+                        // 3. UpdateInlineBanner exposes blended SurfaceColor to UpdateBannerLaterButton via OpaqueHostColor
+                        var paletteObj = (ThemePalette)Field(form, "palette");
+                        var bannerMethod = typeof(ControlCenterForm).GetMethod("CreateUpdateInlineBanner", Private);
+                        using (var banner = (Panel)bannerMethod.Invoke(form, null)) {
+                            banner.Size = new Size(680, 56);
+                            banner.PerformLayout();
+                            var surfaceBanner = banner as SurfacePanel;
+                            Check(surfaceBanner != null && surfaceBanner.SurfaceColor.HasValue,
+                                theme + ": #3318 CreateUpdateInlineBanner returns SurfacePanel with SurfaceColor");
+                            Control laterBtn = null;
+                            for (int i = 0; i < banner.Controls.Count; i++) {
+                                if (banner.Controls[i].Name == "UpdateBannerLaterButton") { laterBtn = banner.Controls[i]; break; }
+                            }
+                            Check(laterBtn != null, theme + ": #3318 UpdateInlineBanner contains UpdateBannerLaterButton");
+                            Color laterHost = ControlCenterTokens.OpaqueHostColor(laterBtn, paletteObj.Card);
+                            Check(laterHost == surfaceBanner.SurfaceColor.Value && laterHost != paletteObj.Card,
+                                theme + ": #3318 UpdateBannerLaterButton resolves banner SurfaceColor rather than palette.Card");
+                        }
+
+                        form.Close();
+                        Application.DoEvents();
+                    }
+                }
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(origPref);
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -3424,6 +3529,7 @@ static class ControlCenterTests {
         Run("Wave 3A watchdog backoff, breaker and recovery UI",WatchdogPolicyAndRecovery);
         Run("#2846 keyboard active wake and #3111 control lifecycle guards", KeyboardActiveWakeAndControlLifecycle);
         Run("UI/overlay System32 P/Invoke pinning and teardown guards", UiOverlaySystem32PInvokeAndDisposeGuards);
+        Run("#3318 Control Center SurfacePanel, banner host color and DPI row alignment", ControlCenterRowSurfaceAndDpiAlignmentRegression);
         Run("single instance and dispose lifecycle", SingleInstanceAndLifecycle);
         Run("device capability grouping", DeviceCapabilityGrouping);
         Run("all 7 pages navigation and bounds clamp", AllPagesAndBoundsClamp);

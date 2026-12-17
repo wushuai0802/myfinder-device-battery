@@ -44,7 +44,12 @@ def parse_reply(reply, report_length=17):
             or reply[0] != 0x09 or reply[1] != 0x04 or reply[2] != 0
             or not 0 <= reply[6] <= 100):
         return None
-    return reply[6], reply[7] != 0, ""
+    charging = reply[7] != 0
+    # Cold-boot / standby wireless receivers return 0% while not charging (#3307);
+    # treat as no fresh reading so cached battery is preserved (same policy as #2453).
+    if reply[6] == 0 and not charging:
+        return None
+    return reply[6], charging, ""
 
 
 class DareuProvider(BatteryHidProvider):

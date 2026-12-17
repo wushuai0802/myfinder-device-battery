@@ -159,7 +159,7 @@ class A5V2Tests(unittest.TestCase):
         good = reply()
         bad = [b"", None, bytes(21), b"\x11\xf9" + b"\xff" * 19,
                bytes([0x12]) + good[1:], good[:1] + b"\xf8" + good[2:],
-               reply(vid=0x5253), reply(vid=0x41E4), reply(pid=0), reply(level=101),
+               reply(vid=0x1234), reply(vid=0x0000), reply(pid=0), reply(level=101),
                good[:-1], good + b"\x00", reply(65), reply(66), [0x11, -1] + [0] * 19]
         for frame in bad:
             with self.subTest(frame=repr(frame)[:30]):
@@ -327,6 +327,46 @@ class A5V2Tests(unittest.TestCase):
         reader, = [r for r in catalog.load_catalog()["readers"] if r["provider"] == "mchose"]
         self.assertEqual(reader["verificationLevel"], "C")
         catalog.validate_catalog()
+
+    def test_a5_ultra_and_v2_ultra_accept_realtek_reply_headers_and_lengths(self):
+        # #3302: 3837:100C "A5 ultra" declares feat_len=65, sizes={"17":21,"18":65,"20":21}
+        infos_a5 = inventory(65)
+        infos_a5[0].update(
+            product_string="A5 ultra",
+            feature_report_length=65,
+            feature_report_sizes={"17": 21, "18": 65, "20": 21},
+        )
+        infos_a5[1].update(product_string="A5 ultra")
+        for rlen in (65, 21):
+            with self.subTest(reply_len=rlen):
+                self.clock.now = 0
+                dev = Device([reply(rlen, level=88, charge=0, vid=0x0001, pid=0x4762),
+                              reply(rlen, level=88, charge=0, vid=0x0001, pid=0x4762)])
+                status, = self.poll(dev, infos_a5)
+                self.assertEqual((status.key, status.name, status.level, status.charging),
+                                 (KEY, "MCHOSE A5 Ultra", 88, False))
+                self.assertEqual(dev.gets, [(0x11, 65), (0x11, 65)])
+
+        # #3315: 3837:100C "MCHOSE A5 V2 Ultra" accepts RealTek/MCHOSE VID reply headers
+        for vid in (0x0001, 0x5253, 0x41E4, 0x3837):
+            with self.subTest(vid=hex(vid)):
+                self.clock.now = 0
+                dev = Device([reply(65, level=63, charge=1, vid=vid, pid=0x100C),
+                              reply(65, level=63, charge=1, vid=vid, pid=0x100C)])
+                status, = self.poll(dev, inventory(65))
+                self.assertEqual((status.name, status.level, status.charging),
+                                 ("MCHOSE A5 V2 Ultra", 63, True))
+
+        # Unknown reply VID or non-allowlisted product names stay strictly rejected
+        self.clock.now = 0
+        dev_bad_vid = Device([reply(21, level=50, vid=0x1234)] * 25)
+        self.assertEqual(self.poll(dev_bad_vid), [])
+        for bad_name in ("A5 Pro", "MCHOSE A5 V2 Ultra+", "2.4G Wireless Receiver", ""):
+            with self.subTest(bad_name=bad_name):
+                bad_infos = inventory()
+                for item in bad_infos:
+                    item["product_string"] = bad_name
+                self.assert_no_io(bad_infos)
 
 
 if __name__ == "__main__":

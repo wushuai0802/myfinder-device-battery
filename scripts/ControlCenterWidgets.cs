@@ -112,6 +112,8 @@ namespace AtkBatteryTray {
         // Resolve the nearest opaque ancestor surface color so g.Clear() on rounded WinForms controls never paints black corners when a wrapper panel is Transparent.
         internal static Color OpaqueHostColor(Control control, Color fallback) {
             for (var p = control != null ? control.Parent : null; p != null; p = p.Parent) {
+                var host = p as SurfacePanel;
+                if (host != null && host.SurfaceColor.HasValue && host.SurfaceColor.Value.A == 255) return host.SurfaceColor.Value;
                 if (p.BackColor.A == 255) return p.BackColor;
             }
             if (control != null && control.BackColor.A == 255) return control.BackColor;
@@ -674,11 +676,15 @@ namespace AtkBatteryTray {
 
     internal enum ControlCenterBadgeTone { Muted, Positive, Accent }
 
-    internal sealed class BufferedPanel : Panel {
+    internal class BufferedPanel : Panel {
         internal BufferedPanel() {
             DoubleBuffered = true;
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw, true);
         }
+    }
+
+    internal sealed class SurfacePanel : BufferedPanel {
+        internal Color? SurfaceColor { get; set; }
     }
 
     internal sealed class ControlCenterBadge : Control {
