@@ -1277,7 +1277,8 @@ namespace AtkBatteryTray {
                     ? "点击切档，支持自定义 1–6 个快捷档位或「改值」(" + item.DpiMin + "–" + item.DpiMax + ")" + customSuffix
                     : (item.HasWritableDpi ? "点击切换档位；可自定义展示档位数量" + customSuffix : "当前仅支持读取 DPI" + customSuffix));
                 if (!item.IsNativeMouse) {
-                    var wrap = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty };
+                    var wrap = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty, Padding = Padding.Empty };
+                    dpiCtrl.Margin = Padding.Empty;
                     wrap.Controls.Add(dpiCtrl);
                     var customBtn = CreateActionButton("自定义档位", delegate {
                         using (var dlg = new CustomDpiStagesDialog(item.Name, item.DpiStages, item.HardwareDpiStages ?? item.DpiStages, item.CanEditDpiValue, item.DpiMin, item.DpiMax, item.DpiStep)) {
@@ -1290,7 +1291,6 @@ namespace AtkBatteryTray {
                         }
                     });
                     customBtn.Name = "CustomizeDpiStagesButton";
-                    customBtn.Margin = Sp(6, 0, 0, 0);
                     wrap.Controls.Add(customBtn);
                     if (item.CanEditDpiValue) {
                         var editBtn = CreateActionButton("改值", delegate {
@@ -1316,7 +1316,6 @@ namespace AtkBatteryTray {
                             pop.Show(this);
                         });
                         editBtn.Name = "EditCustomDpiButton";
-                        editBtn.Margin = Sp(6, 0, 0, 0);
                         wrap.Controls.Add(editBtn);
                     }
                     var syncDpiBtn = CreateActionButton("同步", delegate {
@@ -1324,8 +1323,17 @@ namespace AtkBatteryTray {
                         ShowNotice("正在同步当前鼠标 DPI…");
                     });
                     syncDpiBtn.Name = "SyncMouseDpiButton";
-                    syncDpiBtn.Margin = Sp(6, 0, 0, 0);
                     wrap.Controls.Add(syncDpiBtn);
+                    int maxCtrlH = 0;
+                    for (int ci = 0; ci < wrap.Controls.Count; ci++) {
+                        if (wrap.Controls[ci].Height > maxCtrlH) maxCtrlH = wrap.Controls[ci].Height;
+                    }
+                    for (int ci = 0; ci < wrap.Controls.Count; ci++) {
+                        var c = wrap.Controls[ci];
+                        int top = Math.Max(0, (maxCtrlH - c.Height) / 2);
+                        int bottom = Math.Max(0, maxCtrlH - c.Height - top);
+                        c.Margin = new Padding(ci == 0 ? 0 : S(6), top, 0, bottom);
+                    }
                     dpiRightCtrl = wrap;
                 }
                 rows.Add(CreateSettingRow("DPI 档位", dpiHint, dpiRightCtrl, true, false, 96));

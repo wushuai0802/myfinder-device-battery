@@ -267,6 +267,12 @@ def _run_bounded_probe(probe_fn, timeout_s: float = PATH_PROBE_TIMEOUT_S, on_aba
 _descriptor_paths = None
 
 
+_A5V2_3837_PRODUCT_NAMES = frozenset({
+    "mchose a5 v2 ultra",
+    "a5 ultra",
+})
+
+
 def _a5v2_path_identity(path):
     match = re.search(r"vid[_&]([0-9a-f]{4,8}).*?pid[_&]([0-9a-f]{4})", path, re.I)
     return (int(match[1][-4:], 16), int(match[2], 16)) if match else None
@@ -287,11 +293,12 @@ def _a5v2_snapshot(inventory, present_paths):
     valid = (bool(expected) and len(present_paths) <= 512
              and len(expected) == len(set(expected)) and sorted(actual) == sorted(expected)
              and all(d.get("a5v2_descriptor_complete") is True
-                     and d["product_string"].strip() == "MCHOSE A5 V2 Ultra"
+                     and d["product_string"].strip().casefold() in _A5V2_3837_PRODUCT_NAMES
                      and re.fullmatch(
                          r"\\\\\?\\hid#vid_3837&pid_100c(?:&[a-z0-9_]+)*#[^\\\s\x00]+(?:\\[a-z0-9_]+)?",
                          d["path"].decode("utf-8"), re.I | re.ASCII)
-                     for d in targets))
+                     for d in targets)
+             and len({d["product_string"].strip().casefold() for d in targets}) == 1)
     parents = {d["physical_id"] for d in targets}
     primary = [d for d in targets if (d["usage_page"], d["usage"]) == (0xFF01, 1)]
     valid = (valid and len(parents) == 1 and len(primary) == 1
@@ -647,7 +654,7 @@ def discover(paths, excluded=(), *, full=False):
                 info["feature_report_length"] = caps.feature
             if (caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage)
                     == (0x3837, 0x100C, 0xFF01, 0x0001)
-                    and info["product_string"].strip() == "MCHOSE A5 V2 Ultra"):
+                    and info["product_string"].strip().casefold() in _A5V2_3837_PRODUCT_NAMES):
                 # RealTek MCHOSE V2 FF01:0001 declares Report 0x11 (21B) alongside optional
                 # Report 0x12 (65B) with fixed Usage; match K7 Ultra / A5 Ultra / 41E4:1102 (#1766/#1790).
                 from battery_hid import byte_report_sizes

@@ -204,11 +204,25 @@ namespace AtkBattery {
             string clean=sb.ToString().Trim();
             return clean.Length>0?clean:"ATK receiver";
         }
+        internal static bool IsVerifiedPaw3955Identity(byte cid, byte mid) {
+            if (cid == 1) {
+                switch (mid) {
+                    case 31: case 39: case 40: case 42: case 45: case 46: case 47:
+                    case 48: case 49: case 50: case 51: case 52: case 53: case 54:
+                    case 55: case 58: case 59: case 60: case 61: case 62: case 63:
+                    case 64: case 66: case 67: case 71: case 75: case 76: case 90:
+                        return true;
+                    default:
+                        return false;
+                }
+            }
+            return cid == 2 && mid == 129;
+        }
         internal static void ValidateMouseIdentity(byte[] identity) {
             // RID is byte 0. The paired mouse CID/MID are bytes 6/7;
             // byte 5 describes the receiver and is not the mouse CID.
-            if(identity==null||identity.Length<17||identity[6]!=1||identity[7]!=54)
-                throw new IOException("Paired device is not the verified ATK A9 Air+");
+            if(identity==null||identity.Length<17||!IsVerifiedPaw3955Identity(identity[6],identity[7]))
+                throw new IOException("Paired device is not a verified ATK PAW3955 mouse");
         }
         internal static string EscapeJsonString(string value) {
             if(value==null)return "";

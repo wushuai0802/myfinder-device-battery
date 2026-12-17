@@ -1661,11 +1661,13 @@ namespace AtkBatteryTray {
 
         Panel CreateUpdateInlineBanner() {
             float bannerScale = uiScale;
-            var banner = new Panel {
+            Color bannerFill = VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(palette.Card, palette.Accent, dark ? 34 : 22);
+            var banner = new SurfacePanel {
                 Name = "UpdateInlineBanner",
                 Dock = DockStyle.Top,
                 Height = S(56),
                 BackColor = palette.WindowBackground,
+                SurfaceColor = bannerFill,
                 Padding = Sp(14, 8, 12, 8),
                 Margin = Sp(0, 0, 0, 12)
             };
@@ -1678,9 +1680,8 @@ namespace AtkBatteryTray {
                     g.SmoothingMode = SmoothingMode.AntiAlias;
                     float lw = banner.Width / bannerScale, lh = banner.Height / bannerScale;
                     var rect = new RectangleF(1f, 1f, Math.Max(10f, lw - 2f), Math.Max(10f, lh - 10f));
-                    Color fill = VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(palette.Card, palette.Accent, dark ? 34 : 22);
                     Color border = VisualDesign.HighContrast ? palette.Foreground : Color.FromArgb(dark ? 115 : 95, palette.Accent);
-                    CompactRenderer.Fill(g, rect, fill, 10f);
+                    CompactRenderer.Fill(g, rect, bannerFill, 10f);
                     using (var p = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, 10f))
                     using (var pen = new Pen(border, 1f)) g.DrawPath(pen, p);
                 } finally { g.Restore(st); }
@@ -1730,7 +1731,8 @@ namespace AtkBatteryTray {
         Panel CreateSettingRow(string title, string subtitle, Control rightControl, bool topBorder, bool preferStacked = false, int minTextWidth = 185) {
             bool hoveredRow = false;
             int singleRowH = S(String.IsNullOrEmpty(subtitle) ? 54 : 64);
-            var row = new Panel { Dock = DockStyle.Top, Height = singleRowH, BackColor = palette.Card, Padding = Sp(0, 6, 0, 6) };
+            Color hoverFill = VisualDesign.HighContrast ? palette.Card : ThemePalette.Blend(palette.Card, palette.Foreground, dark ? 10 : 8);
+            var row = new SurfacePanel { Dock = DockStyle.Top, Height = singleRowH, BackColor = palette.Card, SurfaceColor = palette.Card, Padding = Sp(0, 6, 0, 6) };
             float rowScale = uiScale;
             row.Paint += delegate(object sender, PaintEventArgs e) {
                 var g = e.Graphics;
@@ -1741,7 +1743,7 @@ namespace AtkBatteryTray {
                     g.SmoothingMode = SmoothingMode.AntiAlias;
                     float lw = row.Width / rowScale, lh = row.Height / rowScale;
                     if (hoveredRow && !VisualDesign.HighContrast) {
-                        CompactRenderer.Fill(g, new RectangleF(4, 2, Math.Max(10, lw - 8), Math.Max(10, lh - 4)), Color.FromArgb(dark ? 10 : 8, palette.Foreground), 6f);
+                        CompactRenderer.Fill(g, new RectangleF(4, 2, Math.Max(10, lw - 8), Math.Max(10, lh - 4)), hoverFill, 6f);
                     }
                     if (topBorder) {
                         // Hairline, inset 10px on both sides: visible enough to group rows, quiet enough not to box them.
@@ -1751,8 +1753,37 @@ namespace AtkBatteryTray {
                     }
                 } finally { g.Restore(st); }
             };
-            row.MouseEnter += delegate { hoveredRow = true; row.Invalidate(); };
-            row.MouseLeave += delegate { hoveredRow = false; row.Invalidate(); };
+
+            Action<Control, Color> syncSurfaceContainers = null;
+            syncSurfaceContainers = delegate(Control c, Color surface) {
+                if (c == null) return;
+                if (c is FlowLayoutPanel || (c is Panel && !(c is SurfacePanel) && (c.BackColor == palette.Card || c.BackColor == hoverFill))) {
+                    c.BackColor = surface;
+                }
+                for (int i = 0; i < c.Controls.Count; i++) syncSurfaceContainers(c.Controls[i], surface);
+            };
+            Action<bool> setRowHover = delegate(bool next) {
+                if (row.IsDisposed || hoveredRow == next) return;
+                hoveredRow = next;
+                Color activeSurface = (hoveredRow && !VisualDesign.HighContrast) ? hoverFill : palette.Card;
+                row.SurfaceColor = activeSurface;
+                if (rightControl != null) syncSurfaceContainers(rightControl, activeSurface);
+                row.Invalidate(true);
+            };
+            Action<Control> wireRowHover = null;
+            wireRowHover = delegate(Control c) {
+                if (c == null) return;
+                c.MouseEnter += delegate { setRowHover(true); };
+                c.MouseLeave += delegate {
+                    if (row.IsDisposed || !row.IsHandleCreated) {
+                        setRowHover(false);
+                        return;
+                    }
+                    Point clientPt = row.PointToClient(Control.MousePosition);
+                    setRowHover(row.ClientRectangle.Contains(clientPt));
+                };
+                for (int i = 0; i < c.Controls.Count; i++) wireRowHover(c.Controls[i]);
+            };
 
             var titleLbl = new Label { Text = title, Font = bodyFont, ForeColor = palette.Foreground, BackColor = Color.Transparent, AutoSize = true, Location = new Point(S(10), S(String.IsNullOrEmpty(subtitle) ? 17 : 11)) };
             row.Controls.Add(titleLbl);
@@ -1828,6 +1859,7 @@ namespace AtkBatteryTray {
                 rightControl.SizeChanged += delegate { position(); };
                 position();
             }
+            wireRowHover(row);
             return row;
         }
 

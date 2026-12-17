@@ -121,6 +121,13 @@ LEGACY_3837_PIDS = frozenset({
 # OpenMouse 30d6ad37 V2 codec/transport, not a 100C hardware capture.
 A5V2_VID, A5V2_PID = 0x3837, 0x100C
 A5V2_NAME = "MCHOSE A5 V2 Ultra"
+A5V2_PRODUCT_DISPLAY = {
+    "mchose a5 v2 ultra": "MCHOSE A5 V2 Ultra",
+    "a5 ultra": "MCHOSE A5 Ultra",
+}
+A5V2_PRODUCT_NAMES = frozenset(A5V2_PRODUCT_DISPLAY)
+# Aligned with #1186 RealTek A5 hardware capture (pay[0:2]=0x0001) and 41E4:1102 (#1693).
+A5V2_REPLY_HEADERS = (A5V2_VID, 0x5253, 0x41E4, 0x0001)
 A5V2_ATTEMPTS, A5V2_TIMEOUT, A5V2_GAP = 20, 2.0, 0.09
 # Official M HUB also maps 41E4:1102 ("MCHOSE A5 V2 Ultra", #1693) to the same
 # FF01:0001 V2 Feature 0x11/0x06 protocol (pids: ["4353", "4354", "4108"]).
@@ -615,7 +622,7 @@ def make_a5v2_request(length):
     return b"\x11\xf9" + b"\xff" * 19 + b"\x00" * (length - 21)
 
 
-def parse_a5v2(resp, length, *, valid_vids=(A5V2_VID,), expected_pid=None):
+def parse_a5v2(resp, length, *, valid_vids=(A5V2_VID,), expected_pid=None, allowed_lengths=None):
     """Only the 11 meaningful bytes, retaining firmware/flags for stability.
 
     The PID is the mouse's own, not necessarily the receiver's. flags=09 is
@@ -624,7 +631,8 @@ def parse_a5v2(resp, length, *, valid_vids=(A5V2_VID,), expected_pid=None):
     """
     if valid_vids is None and expected_pid is None:
         return None
-    if not isinstance(resp, (bytes, bytearray, list, tuple)) or len(resp) != length:
+    lengths = (length,) if allowed_lengths is None else tuple(allowed_lengths)
+    if not isinstance(resp, (bytes, bytearray, list, tuple)) or len(resp) not in lengths:
         return None
     try:
         raw = bytes(resp)
@@ -1219,7 +1227,7 @@ class MchoseProvider(Provider):
             return None
         info = cols[0]
         product = info.get("product_string")
-        if not isinstance(product, str) or product.strip() != A5V2_NAME:
+        if not isinstance(product, str) or product.strip().casefold() not in A5V2_PRODUCT_NAMES:
             self._note_a5v2("topology_unproven")
             return None
         if self._feature17_length(info) is None:
@@ -1303,7 +1311,7 @@ class MchoseProvider(Provider):
             return None
         return info, report_len
 
-    def _read_v2_feature(self, info, *, length, valid_vids, note_fn, expected_pid=None):
+    def _read_v2_feature(self, info, *, length, valid_vids, note_fn, expected_pid=None, allowed_reply_lengths=None):
         # A soft deadline cannot cancel a blocking native call. The existing
         # isolated worker's 7 s budget remains the hard containment boundary.
         deadline = time.monotonic() + A5V2_TIMEOUT
@@ -1332,7 +1340,9 @@ class MchoseProvider(Provider):
                     continue
                 if time.monotonic() >= deadline:
                     break
-                payload = parse_a5v2(response, length, valid_vids=valid_vids, expected_pid=expected_pid)
+                payload = parse_a5v2(
+                    response, length, valid_vids=valid_vids,
+                    expected_pid=expected_pid, allowed_lengths=allowed_reply_lengths)
                 if payload is None:
                     previous = None
                     continue
@@ -1352,12 +1362,15 @@ class MchoseProvider(Provider):
         return None
 
     def _read_a5v2(self, info):
-        if self._feature17_length(info) is None:
+        report_len = self._feature17_length(info)
+        if report_len is None:
             self._note_a5v2("feature_unproven")
             return None
+        max_len = info["feature_report_length"]
+        allowed = tuple(dict.fromkeys((max_len, report_len)))
         return self._read_v2_feature(
-            info, length=info["feature_report_length"],
-            valid_vids=(A5V2_VID,), note_fn=self._note_a5v2)
+            info, length=max_len, valid_vids=A5V2_REPLY_HEADERS,
+            note_fn=self._note_a5v2, allowed_reply_lengths=allowed)
 
     def _read_k7_ultra(self, info, report_len):
         return self._read_v2_feature(
@@ -1388,7 +1401,7 @@ class MchoseProvider(Provider):
             return None
         info = cols[0]
         product = info.get("product_string")
-        if not isinstance(product, str) or product.strip() != A5V2_NAME:
+        if not isinstance(product, str) or product.strip().casefold() not in A5V2_PRODUCT_NAMES:
             self._note_a5v2("topology_unproven")
             return None
         report_len = self._feature17_length(info)
@@ -1661,6 +1674,11 @@ class MchoseProvider(Provider):
                     self._a5v2_diag.append(message)
                     continue
                 info = self._pick_a5v2(ifaces)
+                if info is not None:
+                    self._names[key] = A5V2_PRODUCT_DISPLAY.get(
+                        str(info.get("product_string") or "").strip().casefold(),
+                        A5V2_NAME,
+                    )
                 got = self._read_a5v2(info) if info is not None else None
                 if got is not None:
                     found.setdefault(key, []).append((got[0], got[1], A5V2_PID, 0, None))

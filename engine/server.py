@@ -1430,7 +1430,8 @@ def recognized_candidate_count(name, inventory, device_pack=EMPTY_PACK):
                      | ({(module.A5V2_VID, module.A5V2_PID)}
                         if any(d.get("vendor_id") == module.A5V2_VID
                                and d.get("product_id") == module.A5V2_PID
-                               and str(d.get("product_string") or "").strip() == module.A5V2_NAME
+                               and str(d.get("product_string") or "").strip().casefold()
+                               in module.A5V2_PRODUCT_NAMES
                                for d in inventory)
                         else set())
                      | ({(module.A5V2_41E4_VID, module.A5V2_41E4_PID)}

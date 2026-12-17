@@ -86,7 +86,7 @@ class DareuTests(unittest.TestCase):
     def test_cm610_split_reads_only_sibling_and_displays_checksummed_level(self):
         corrupt = checked_reply(21)
         corrupt[-1] ^= 1
-        for level, flag in ((0, 0), (76, 0x80), (100, 0)):
+        for level, flag in ((0, 1), (76, 0x80), (100, 0)):
             frames = [checked_reply(5), [], corrupt, checked_reply(level, flag)]
             with self.subTest(level=level), fixture(frames, split_pair()) as bus:
                 status, = D.DareuProvider().poll()
@@ -151,6 +151,8 @@ class DareuTests(unittest.TestCase):
     def test_feature_send_then_input_09_with_raw_percent_and_nonzero_charging(self):
         for level in (0, 1, 73, 100):
             for flag in (0, 1, 2, 0x80, 0xFF):
+                if level == 0 and flag == 0:
+                    continue
                 with self.subTest(level=level, flag=flag), fixture([reply(level, flag)]) as bus:
                     status, = D.DareuProvider().poll()
                 self.assertEqual(bus.sent, [POWER_REQUEST])
@@ -164,6 +166,16 @@ class DareuTests(unittest.TestCase):
                 self.assertEqual((status.level, status.charging, status.charging_known),
                                  (level, flag != 0, True))
                 self.assertIsNone(status.dpi)
+
+    def test_unplugged_zero_standby_reply_is_ignored(self):
+        self.assertIsNone(D.parse_reply(reply(0, 0)))
+        self.assertEqual(D.parse_reply(reply(0, 1)), (0, True, ""))
+        with fixture([reply(0, 0)]) as bus:
+            self.assertEqual(D.DareuProvider().poll(), [])
+            self.assertEqual(bus.sent, [POWER_REQUEST])
+        with fixture([checked_reply(0, 0)], split_pair()) as bus:
+            self.assertEqual(D.DareuProvider().poll(), [])
+            self.assertEqual(bus.sent, [POWER_REQUEST])
 
     def test_reply_checksum_is_not_invented(self):
         # The inspected driver does not check byte 16. Exercise every value.
