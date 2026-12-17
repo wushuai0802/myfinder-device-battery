@@ -4,16 +4,16 @@
 
 Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量显示工具；原生适配 MyFinder / MyDockFinder，亦可作为独立系统托盘应用与桌面电量插件使用。
 
-> **快速下载（当前最新正式版 `v1.4.3` · 测试版 `v1.4.4-beta.2` · 开源免费无广告）**
-> - **版本更新说明**：[正式版 `v1.4.3`](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v1.4.3) ｜ [测试版 `v1.4.4-beta.2`](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v1.4.4-beta.2) ｜ [全部版本日志 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（GitHub 仅发布文字说明与源码，不附带 `.zip` 安装包）
-> - **国内高速网盘直下**（三大网盘目录均**同步保留最新打包文件夹（以发布公告为准，目标版本 `v1.4.4-beta.2`）**，直接下载完整文件夹即可，无需纠结选哪个）：
+> **快速下载（当前最新正式版 `v1.4.3` · 测试版 `v1.4.4-beta.3` · 开源免费无广告）**
+> - **版本更新说明**：[正式版 `v1.4.3`](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v1.4.3) ｜ [测试版 `v1.4.4-beta.3`](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v1.4.4-beta.3) ｜ [全部版本日志 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（GitHub 仅发布文字说明与源码，不附带 `.zip` 安装包）
+> - **国内高速网盘直下**（三大网盘目录均**同步保留最新打包文件夹（以发布公告为准，目标版本 `v1.4.4-beta.3`）**，直接下载完整文件夹即可，无需纠结选哪个）：
 >   - **UC 网盘**：[点击下载](https://drive.uc.cn/s/bb1c3997ffb14?public=1)
 >   - **夸克网盘**：[点击下载](https://pan.quark.cn/s/830cd77d3acc)
 >   - **百度网盘**：[点击下载](https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787)（提取码：`w787`）
 
-当前源码版本 **1.4.4-beta.2**（测试版；最新正式版仍为 **1.4.3**），适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装 Python、厂商驱动或填写 VID/PID。
+当前源码版本 **1.4.4-beta.3**（测试版；最新正式版仍为 **1.4.3**），适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装 Python、厂商驱动或填写 VID/PID。
 
-`1.4.4-beta.2` 新增 32 项夜间适配与 27 个厂商协议定向读取编号，另补杜伽 K330W 被动识别，改进罗技板载 DPI 挡位、更新退避和设置保存。兼容目录包含 **132 个读取器、60 个声明式方案族**；静态索引有 **1,220 条设备记录**。新增项均为 **C 级待实机验证**，请以具体接口和报告格式为准。详见[兼容清单](docs/compatibility.md)和[完整更新日志](CHANGELOG.md)。
+`1.4.4-beta.3` 在 beta.2 基础上调整多款接收器的读取方式，加固安装程序及 junction、OneDrive 占位文件下的文件读取，并新增隐私说明与杀毒软件误报常见问题（完整列表见 CHANGELOG「未发布」）。新增与调整的设备仍为 **C 级候选，待实机验证**；同名设备可能使用不同接收器或固件。
 
 ---
 
@@ -21,7 +21,7 @@ Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量�
 
 | 维度 | 能力概览 |
 | --- | --- |
-| **开箱即用设备覆盖** | 内置 **132 个读取器** 与 **60 个声明式方案族**（静态索引 **1,220 条**设备记录），叠加 AirPods BLE 原生 WinRT 三电量、Windows Phone Link 手机电量、蓝牙系统属性、XInput 手柄与标准 HID 电量字段；插入接收器或蓝牙配对即可识别，不虚报百分比。 |
+| **开箱即用设备覆盖** | 内置 **132 个读取器** 与 **62 个声明式方案族**，叠加 AirPods BLE 原生 WinRT 三电量、Windows Phone Link 手机电量、蓝牙系统属性、XInput 手柄与标准 HID 电量字段；插入接收器或蓝牙配对即可识别，不虚报百分比。 |
 | **安全只读防火墙（`P0-3`）** | `GuardedHidDevice` 运行时写防火墙 + 精确 VID/PID 与物理父设备隔离 + 运行时报告长度逐项证明；被动设备零写入，绝不发送配对、改键、灯效或固件指令。 |
 | **多形态桌面呈现** | 环形 / 电量条 / 网格 3 种主面板布局（浅/深双色、4 套配色、Per-Monitor V2 高 DPI）；最多 4 个托盘分组图标；1–6 台任务栏左/右/顶/底电量浮层；透明桌面小组件与 `MyFinderSkinWidget.exe`（15 套内置皮肤）。 |
 | **快捷音频与混音台** | 共用系统音量滑块、扬声器/耳机一键切换、麦克风静音、全局热键与 Per-App 应用级音量混音器，支持自定义绑定物理音频端点。 |
@@ -33,15 +33,15 @@ Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量�
 
 ### 1. 获取发行包
 
-- **GitHub 版本公告**：[正式版 `v1.4.3`](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v1.4.3) ｜ [测试版 `v1.4.4-beta.2`](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v1.4.4-beta.2) ｜ [历史版本 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（仅发布更新说明，不提供二进制包下载）
-- **国内网盘高速分发**（**仅保留最新版本（以发布公告为准，目标版本 `v1.4.4-beta.2`）**，请直接下载整个完整文件夹，内含最新版程序及《版本更新说明.txt》《使用教程.txt》）：
+- **GitHub 版本公告**：[正式版 `v1.4.3`](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v1.4.3) ｜ [测试版 `v1.4.4-beta.3`](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v1.4.4-beta.3) ｜ [历史版本 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（仅发布更新说明，不提供二进制包下载）
+- **国内网盘高速分发**（**仅保留最新版本（以发布公告为准，目标版本 `v1.4.4-beta.3`）**，请直接下载整个完整文件夹，内含最新版程序及《版本更新说明.txt》《使用教程.txt》）：
   - **UC 网盘**：[打开下载](https://drive.uc.cn/s/bb1c3997ffb14?public=1)
   - **夸克网盘**：[打开下载](https://pan.quark.cn/s/830cd77d3acc)
   - **百度网盘**：[打开下载](https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787)（提取码：`w787`）
 
 ### 2. 保存完整文件夹并选择运行方式
 
-从任意国内网盘将整个 **`myfinder-device-battery-v1.4.4-beta.2-windows-x64`（或当前最新版本号对应）完整文件夹**下载到本地（务必完整保留 `outputs/`、`engine/`、`lang/`、`plugins/` 等目录，切勿只单独下载或移动 `.exe` / `.bat`）：
+从任意国内网盘将整个 **`myfinder-device-battery-v1.4.4-beta.3-windows-x64`（或当前最新版本号对应）完整文件夹**下载到本地（务必完整保留 `outputs/`、`engine/`、`lang/`、`plugins/` 等目录，切勿只单独下载或移动 `.exe` / `.bat`）：
 
 | 使用方式 | 操作步骤 | 适用场景与更新体验 |
 | --- | --- | --- |
