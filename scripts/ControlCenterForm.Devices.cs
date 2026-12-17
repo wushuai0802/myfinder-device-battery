@@ -80,6 +80,29 @@ namespace AtkBatteryTray {
                     BackColor = palette.Card,
                     AutoSize = true
                 });
+                var emptyActions = new FlowLayoutPanel {
+                    Name = "EmptyDevicesActions",
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    WrapContents = true,
+                    BackColor = palette.Card,
+                    Dock = DockStyle.Top,
+                    Padding = Sp(0, 12, 0, 0)
+                };
+                var emptyExportBtn = CreateActionButton("导出适配资料", delegate {
+                    owner.ExportAdaptationEvidenceFromHost(this, delegate(string msg) {
+                        if (!IsDisposed) ShowNotice(msg);
+                    }, ChooseAdaptationExportPath, AdaptationExportRunner);
+                });
+                emptyExportBtn.Name = "EmptyDevicesExportButton";
+                emptyExportBtn.Enabled = !owner.IsAdaptationExportBusy;
+                var emptyCompatBtn = CreateActionButton("查看兼容设备清单", delegate {
+                    OpenDiagnosticLinkSafely("https://github.com/wushuai0802/myfinder-device-battery/blob/main/docs/compatibility.md");
+                });
+                emptyCompatBtn.Name = "EmptyDevicesCompatButton";
+                emptyActions.Controls.Add(emptyExportBtn);
+                emptyActions.Controls.Add(emptyCompatBtn);
+                emptyCard.Controls.Add(emptyActions);
                 root.Controls.Add(emptyCard);
                 root.Controls.SetChildIndex(emptyCard, 0);
                 return root;
