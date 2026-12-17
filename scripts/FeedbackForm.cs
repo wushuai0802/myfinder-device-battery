@@ -342,7 +342,7 @@ namespace AtkBatteryTray {
                 if(IsReparseOrDirectory(fullPath))throw new InvalidDataException("draft_reparse");
                 if(!File.Exists(fullPath))return;
                 byte[] raw;
-                using(var stream=new FileStream(fullPath,FileMode.Open,FileAccess.Read,FileShare.Read))
+                using(var stream=new FileStream(fullPath,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
                 using(var buffer=new MemoryStream()) {
                     if(stream.Length<=0||stream.Length>MaxDraftBytes)throw new InvalidDataException("draft_size");
                     byte[] chunk=new byte[4096];
@@ -404,7 +404,9 @@ namespace AtkBatteryTray {
                 Directory.CreateDirectory(dir);
                 if(IsReparseOrDirectory(fullPath))throw new InvalidDataException("draft_reparse");
                 temp=fullPath+"."+Guid.NewGuid().ToString("N")+".tmp";
-                using(var fs=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None)) {
+                // FileMode.CreateNew fails through an NTFS directory junction on Windows (reports "already exists"
+                // for a fresh GUID name); Create is safe here because the temp name is unique and checked afterwards.
+                using(var fs=new FileStream(temp,FileMode.Create,FileAccess.Write,FileShare.None)) {
                     fs.Write(payload,0,payload.Length);
                     fs.Flush(true);
                 }

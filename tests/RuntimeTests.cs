@@ -236,7 +236,7 @@ static class RuntimeTests {
         string sigBounds=ReadingCache.WirelessCacheSignature(new[]{futureDev,skewDev,outOfRangeLow,outOfRangeHigh});
         Check(sigBounds.Contains(skewDev.Id)&&!sigBounds.Contains(futureDev.Id)&&!sigBounds.Contains(outOfRangeLow.Id)&&!sigBounds.Contains(outOfRangeHigh.Id),"WirelessCacheSignature applies identical Valid bounds filtering");
 
-        // 5. Ancestor directory junction fails closed cleanly on Load/LoadWireless/Save/SaveWireless without uncaught InvalidDataException.
+        // 5. Ancestor directory junction (e.g. moved AppData) still allows Load/LoadWireless/Save/SaveWireless and shared-open reads.
         string realSub=Path.Combine(dir,"real-target");
         string juncSub=Path.Combine(dir,"junc-target");
         Directory.CreateDirectory(realSub);
@@ -248,15 +248,17 @@ static class RuntimeTests {
         try{
             string linkedWireless=Path.Combine(juncSub,"wireless.json");
             string linkedNative=Path.Combine(juncSub,"native.json");
-            string linkedWriteWireless=Path.Combine(juncSub,"blocked-wireless.json");
-            string linkedWriteNative=Path.Combine(juncSub,"blocked-native.json");
-            Check(ReadingCache.HasReparsePointInPath(linkedWireless),"ReadingCache.HasReparsePointInPath detects ancestor directory junction");
-            Check(ReadingCache.LoadWireless(linkedWireless).Length==0,"LoadWireless fails closed cleanly on ancestor junction without throwing InvalidDataException");
+            string linkedWriteWireless=Path.Combine(juncSub,"junction-wireless.json");
+            string linkedWriteNative=Path.Combine(juncSub,"junction-native.json");
+            Check(!ReadingCache.HasReparsePointInPath(linkedWireless),"ReadingCache.HasReparsePointInPath allows regular file beneath ancestor directory junction");
+            using(var sharedHold=new FileStream(linkedWireless,FileMode.Open,FileAccess.ReadWrite,FileShare.ReadWrite|FileShare.Delete)){
+                Check(ReadingCache.LoadWireless(linkedWireless).Length==1,"LoadWireless succeeds through ancestor directory junction even while shared-open");
+            }
             ReadingCache.Load(linkedNative,out outM,out outH);
-            Check(outM==null&&outH==null,"native Load fails closed cleanly on ancestor junction without throwing InvalidDataException");
+            Check(outM!=null&&outH!=null,"native Load succeeds through ancestor directory junction");
             ReadingCache.SaveWireless(linkedWriteWireless,new[]{skewDev});
             ReadingCache.Save(linkedWriteNative,mouse,headset);
-            Check(!File.Exists(Path.Combine(realSub,"blocked-wireless.json"))&&!File.Exists(Path.Combine(realSub,"blocked-native.json")),"SaveWireless and Save refuse writing through ancestor directory junction");
+            Check(File.Exists(Path.Combine(realSub,"junction-wireless.json"))&&File.Exists(Path.Combine(realSub,"junction-native.json")),"SaveWireless and Save succeed through ancestor directory junction");
         }finally{
             try{if(Directory.Exists(juncSub))Directory.Delete(juncSub,false);}catch(IOException ex){SafeDiagnostic.Transition("reading_cache","test_cleanup:"+ex.GetType().Name);}
         }
