@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes
 import hashlib
+import math
 import os
 import re
 import threading
@@ -12,7 +13,7 @@ from typing import Callable, Iterable, Mapping, Optional
 import hid
 
 import hid_guard
-from .base import DeviceStatus
+from .base import DeviceStatus, log
 from .razer_profiles import HYPERSPEED_RX_PID as PID, HYPERSPEED_RX_NAME as NAME
 
 VID = 0x1532
@@ -55,15 +56,17 @@ def build_request(sequence: int) -> bytes:
 
 
 def parse_reply(reply: Iterable[int], sequence: int) -> Optional[int]:
-    try:
-        frame = bytes(reply)
-    except (TypeError, ValueError):
+    if type(sequence) is not int or not isinstance(reply, (bytes, bytearray, list, tuple)):
         return None
+    if isinstance(reply, (list, tuple)):
+        if any(type(b) is not int or not 0 <= b <= 255 for b in reply):
+            return None
+    frame = bytes(reply)
     if len(frame) != REPORT_LENGTH:
         return None
     if frame[0] != REPORT_ID or frame[1] != 0x02:
         return None
-    if (frame[2] & 0x1F) != (int(sequence) & 0x1F):
+    if (frame[2] & 0x1F) != (sequence & 0x1F):
         return None
     if frame[8:12] != bytes((0x80, 0x80, 0x21, 0x01)):
         return None
@@ -96,35 +99,43 @@ def matches_collection(info: Mapping[str, object]) -> bool:
 
 
 def physical_id(info: Mapping[str, object]) -> Optional[str]:
+    if not isinstance(info, Mapping):
+        return None
     value = info.get("physical_id")
     if isinstance(value, str) and re.fullmatch(
-            r"pnp:usb\\vid_1532&pid_0565(?:&rev_[0-9a-f]{4})?\\[^\\\s]+", value, re.I):
+            r"pnp:usb\\vid_1532&pid_0565(?:&rev_[0-9a-f]{4})?\\[^\\\s\x00-\x1f\x7f]+", value, re.I):
         return value.lower()
     return None
 
 
 def usable(info: Mapping[str, object]) -> bool:
-    if info.get("report_descriptor_error"):
+    if not isinstance(info, Mapping) or info.get("report_descriptor_error"):
         return False
     for direction in ("input", "output"):
+        length = info.get(direction + "_report_length")
         sizes = info.get(direction + "_report_sizes")
-        if (info.get(direction + "_report_length") != REPORT_LENGTH
+        rid_size = sizes.get("2") if isinstance(sizes, dict) else None
+        if (type(length) is not int or length != REPORT_LENGTH
                 or info.get(direction + "_report_proof") not in ("caps", "descriptor")
-                or not isinstance(sizes, dict) or sizes.get("2") != REPORT_LENGTH):
+                or type(rid_size) is not int or rid_size != REPORT_LENGTH):
             return False
     return True
 
 
 def device_path(info: Mapping[str, object]) -> Optional[bytes]:
+    if not isinstance(info, Mapping):
+        return None
     path = info.get("path")
     if isinstance(path, bytes) and re.fullmatch(
-            rb"\\\\\?\\hid#vid_1532&pid_0565&mi_03(?:&[a-z0-9_]+)*#[^\\\s\x00]+", path, re.I):
+            rb"\\\\\?\\hid#vid_1532&pid_0565&mi_03(?:&[a-z0-9_]+)*#[^\\\s\x00-\x1f\x7f]+", path, re.I):
         return path
     return None
 
 
 def _set_output_report(path: bytes, frame: bytes) -> bool:
-    if os.name != "nt" or len(frame) != REPORT_LENGTH or frame != build_request(frame[2] & 0x1F):
+    if (os.name != "nt" or not isinstance(path, bytes)
+            or not isinstance(frame, (bytes, bytearray))
+            or len(frame) != REPORT_LENGTH or bytes(frame) != build_request(frame[2] & 0x1F)):
         return False
 
     try:
@@ -205,7 +216,7 @@ def _read_one(
             remaining = deadline - clock()
             if remaining <= 0:
                 break
-            timeout_ms = max(1, min(100, int(remaining * 1000)))
+            timeout_ms = max(1, min(100, math.ceil(remaining * 1000)))
             percent = parse_reply(reader.read(REPORT_LENGTH, timeout_ms), sequence)
             if percent is not None:
                 return percent
@@ -216,8 +227,8 @@ def _read_one(
         if reader is not None:
             try:
                 reader.close()
-            except (OSError, ValueError):
-                pass
+            except (OSError, ValueError) as exc:
+                log.debug("blackshark_hyperspeed close failed: %s", type(exc).__name__)
 
 
 def poll_devices(
@@ -232,14 +243,19 @@ def poll_devices(
         clock = time.monotonic
 
     groups: dict[str, list[Mapping[str, object]]] = {}
-    for info in infos:
+    for info in (infos or ()):
         if not isinstance(info, Mapping):
             continue
-        if info.get("vendor_id") != VID or info.get("product_id") != PID:
+        vid = info.get("vendor_id")
+        pid = info.get("product_id")
+        if type(vid) is not int or vid != VID or type(pid) is not int or pid != PID:
             continue
+        up = info.get("usage_page")
+        u = info.get("usage")
+        is_target_usage = type(up) is int and up == USAGE_PAGE and type(u) is int and u == USAGE
         parent = physical_id(info)
         if parent is None:
-            if (info.get("usage_page"), info.get("usage")) == (USAGE_PAGE, USAGE):
+            if is_target_usage:
                 return []  # Cannot establish which receiver owns this second collection.
             continue
         groups.setdefault(parent, []).append(info)
@@ -248,7 +264,8 @@ def poll_devices(
     for parent, candidates in groups.items():
         collections = [
             item for item in candidates
-            if item.get("usage_page") == USAGE_PAGE and item.get("usage") == USAGE
+            if type(item.get("usage_page")) is int and item["usage_page"] == USAGE_PAGE
+            and type(item.get("usage")) is int and item["usage"] == USAGE
         ]
         if len(collections) != 1:
             continue

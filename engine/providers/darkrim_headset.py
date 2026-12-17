@@ -62,7 +62,11 @@ def crc16_ccitt_false(data: bytes) -> int:
 
 
 def _valid_parent(physical: object, pid: int) -> bool:
-    if not isinstance(physical, str) or not physical or physical.casefold().startswith("collection:"):
+    if type(pid) is not int or not isinstance(physical, str) or not physical:
+        return False
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in physical):
+        return False
+    if physical.casefold().startswith("collection:"):
         return False
     return re.fullmatch(
         rf"pnp:usb\\vid_3654&pid_{pid:04x}(?:&rev_[0-9a-f]{{4}})?(?:&mi_[0-9a-f]{{2}})?\\[^\\\s]+",
@@ -71,21 +75,43 @@ def _valid_parent(physical: object, pid: int) -> bool:
     ) is not None
 
 
-def matches_collection(info: dict) -> bool:
+def matches_collection(info: object) -> bool:
+    if not isinstance(info, dict):
+        return False
+    vid = info.get("vendor_id")
+    pid = info.get("product_id")
+    iface = info.get("interface_number")
     return (
-        info.get("vendor_id") == VID
-        and info.get("product_id") in PIDS
+        type(vid) is int
+        and vid == VID
+        and type(pid) is int
+        and pid in PIDS
         and (info.get("usage_page"), info.get("usage")) == COLLECTION
-        and info.get("interface_number") == INTERFACE
+        and type(iface) is int
+        and iface == INTERFACE
     )
 
 
-def reports_proven(info: dict) -> bool:
+def reports_proven(info: object) -> bool:
+    if not isinstance(info, dict):
+        return False
+    inp = info.get("input_report_length")
+    out = info.get("output_report_length")
+    in_sizes = info.get("input_report_sizes")
+    out_sizes = info.get("output_report_sizes")
     return (
-        info.get("input_report_length") == REPORT_BYTES
-        and info.get("output_report_length") == REPORT_BYTES
-        and info.get("input_report_sizes") == {"0": REPORT_BYTES}
-        and info.get("output_report_sizes") == {"0": REPORT_BYTES}
+        type(inp) is int
+        and inp == REPORT_BYTES
+        and type(out) is int
+        and out == REPORT_BYTES
+        and isinstance(in_sizes, dict)
+        and isinstance(out_sizes, dict)
+        and set(in_sizes.keys()) == {"0"}
+        and set(out_sizes.keys()) == {"0"}
+        and type(in_sizes["0"]) is int
+        and in_sizes["0"] == REPORT_BYTES
+        and type(out_sizes["0"]) is int
+        and out_sizes["0"] == REPORT_BYTES
     )
 
 
@@ -142,6 +168,8 @@ def _windows_process_running(target_name: str) -> bool:
     """Read-only kernel32 snapshot check (no subprocess) for official client conflict guard."""
     if sys.platform != "win32":
         return False
+    if not isinstance(target_name, str) or not target_name:
+        return False
     TH32CS_SNAPPROCESS = 0x00000002
     INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
     MAX_PATH = 260
@@ -187,7 +215,7 @@ def _windows_process_running(target_name: str) -> bool:
             return False
         finally:
             kernel32.CloseHandle(snap)
-    except OSError:
+    except (OSError, ValueError, AttributeError):
         return True
 
 
@@ -206,8 +234,10 @@ class DarkrimHeadsetProvider(Provider):
             return []
         try:
             inventory = hidlist.enumerate(VID)
-        except OSError:
+        except (OSError, ValueError):
             self._diag.append("DARKRIM headset enumeration failed: nothing sent")
+            return []
+        if not inventory:
             return []
 
         groups = {}
@@ -230,7 +260,9 @@ class DarkrimHeadsetProvider(Provider):
 
         results: List[DeviceStatus] = []
         for (physical, pid), entries in sorted(groups.items()):
-            if len(entries) != 1 or not entries[0].get("path"):
+            if (len(entries) != 1
+                    or not isinstance(entries[0].get("path"), (bytes, str))
+                    or not entries[0].get("path")):
                 self._diag.append("DARKRIM headset FF02:0002 MI_03 collection ambiguous: nothing sent")
                 continue
             info = entries[0]
@@ -261,15 +293,17 @@ class DarkrimHeadsetProvider(Provider):
         return results
 
     def _query(self, path) -> Optional[Tuple[int, bool]]:
-        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
+        dev = None
         try:
-            dev.open_path(path)
-        except OSError:
-            self._diag.append("DARKRIM headset open failed: nothing sent")
-            return None
-        try:
+            dev = hid_guard.open_device(self.name, allowed_paths=(path,))
+            try:
+                dev.open_path(path)
+            except (OSError, ValueError):
+                self._diag.append("DARKRIM headset open failed: nothing sent")
+                return None
             req = build_request()
-            if dev.write(req) != len(req):
+            written = dev.write(req)
+            if type(written) is not int or written <= 0 or written < len(req):
                 self._diag.append("DARKRIM headset GetBasicInfo write failed")
                 return None
             deadline = time.monotonic() + READ_TIMEOUT_MS / 1000.0
@@ -295,10 +329,11 @@ class DarkrimHeadsetProvider(Provider):
             self._diag.append("DARKRIM headset I/O failed")
             return None
         finally:
-            try:
-                dev.close()
-            except OSError:
-                self._diag.append("DARKRIM headset handle close failed")
+            if dev is not None:
+                try:
+                    dev.close()
+                except (OSError, ValueError):
+                    self._diag.append("DARKRIM headset handle close failed")
 
     def diagnostics(self) -> List[str]:
         return list(self._diag)

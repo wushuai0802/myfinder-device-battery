@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import _hidstub  # noqa: F401
+import hid_guard
 from providers import hyperx_cloud_flight as P
 
 
@@ -134,6 +135,64 @@ class CloudFlightTests(unittest.TestCase):
                 patch.object(P.hidlist, "enumerate", return_value=[info]):
             self.assertEqual(P.HyperXCloudFlightProvider().poll(), [])
         self.assertEqual(device.writes, [])
+
+    def test_casefold_grouping_inventory_nonfinite_clock_and_guard_isolation(self):
+        # 1. Mixed-case duplicate physical_id, uppercase COLLECTION:, NUL/blank paths, and None enumerate fail closed.
+        dup_u = receiver(physical="RECEIVER")
+        dup_l = receiver(physical="receiver")
+        for inv in (
+            [dup_u, dup_l],
+            [receiver(physical="COLLECTION:x")],
+            [{**receiver(), "path": b"bad\x00p"}],
+            [{**receiver(), "path": b"   "}],
+            None,
+        ):
+            device = FakeDevice(response(3800))
+            with patch.object(P.hid, "device", return_value=device), \
+                    patch.object(P.hidlist, "enumerate", return_value=inv):
+                self.assertEqual(P.HyperXCloudFlightProvider().poll(), [])
+            self.assertEqual(device.opened, [])
+
+        # 2. Non-dict / unhashable inventory entries, non-finite clock, HidWriteBlockedError isolation, and close ValueError.
+        r1 = receiver(physical="rx1")
+        r2 = receiver(physical="rx2")
+
+        class NoisyCloseDev(FakeDevice):
+            def close(self):
+                super().close()
+                raise ValueError("closed")
+
+        dev = NoisyCloseDev(response(3850))
+        orig_open = P.hid_guard.open_device
+
+        def guarded(name, allowed_paths=()):
+            if b"rx1" in allowed_paths:
+                raise hid_guard.HidWriteBlockedError("blocked")
+            return orig_open(name, allowed_paths=allowed_paths)
+
+        with patch.object(P.hid, "device", return_value=dev), \
+                patch.object(P.hidlist, "enumerate", side_effect=lambda v: [None, "junk", {"vendor_id": P.VID, "product_id": [0x1723]}, r1, r2] if v == P.VID else []), \
+                patch.object(P.hid_guard, "open_device", side_effect=guarded), \
+                patch.object(P.time, "monotonic", return_value=float("nan")):
+            statuses = P.HyperXCloudFlightProvider().poll()
+        self.assertEqual(len(statuses), 1)
+        self.assertTrue(statuses[0].online)
+
+        # 3. Padded hidapi write return (> len(REQUEST)) still reads normally and preserves original physical_id case.
+        class PaddedWriteDev(FakeDevice):
+            def write(self, data):
+                self.writes.append(list(data))
+                return len(data) + 1
+
+        mixed_rx = receiver(physical="pnp:USB\\VID_0951\\MixedRx2")
+        padded_dev = PaddedWriteDev(response(3850))
+        with patch.object(P.hid, "device", return_value=padded_dev), \
+                patch.object(P.hidlist, "enumerate", side_effect=lambda v: [mixed_rx] if v == P.VID else []):
+            padded_statuses = P.HyperXCloudFlightProvider().poll()
+        self.assertEqual(len(padded_statuses), 1)
+        self.assertTrue(padded_statuses[0].online)
+        self.assertEqual(padded_statuses[0].physical_id, "pnp:USB\\VID_0951\\MixedRx2")
+        self.assertEqual(padded_statuses[0].key, "hyperx_cloud_flight:pnp:USB\\VID_0951\\MixedRx2")
 
 
 if __name__ == "__main__":

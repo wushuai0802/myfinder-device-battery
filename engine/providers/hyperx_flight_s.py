@@ -10,6 +10,7 @@ Never sends EQ, button remap, mic monitoring, or 7.1 DSP control packets.
 """
 from __future__ import annotations
 
+import math
 import time
 from typing import List, Optional
 
@@ -34,6 +35,7 @@ OUTPUT_ID = 0x06
 INPUT_IDS = (0x0B, 0x06)
 MIN_OUTPUT_LEN = 16
 MIN_INPUT_LEN = 8
+MAX_REPORT_BYTES = 4096
 READ_TIMEOUT_MS = 1000
 MAX_READS = 32
 BOOT_GLITCH_MV = 3500
@@ -44,8 +46,16 @@ REQUEST_PREFIX = (
 )
 
 
+def _valid_physical_id(physical: object) -> bool:
+    if not isinstance(physical, str) or not physical:
+        return False
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in physical):
+        return False
+    return not physical.casefold().startswith("collection:")
+
+
 def make_request(output_length: int = 62) -> List[int]:
-    if type(output_length) is not int or output_length < MIN_OUTPUT_LEN:
+    if type(output_length) is not int or not MIN_OUTPUT_LEN <= output_length <= MAX_REPORT_BYTES:
         raise ValueError("invalid Flight S output report length")
     return list(REQUEST_PREFIX) + [0x00] * (output_length - len(REQUEST_PREFIX))
 
@@ -54,6 +64,9 @@ def is_power_off_event(raw) -> bool:
     return (
         isinstance(raw, (bytes, bytearray, list, tuple))
         and len(raw) >= 5
+        and type(raw[0]) is int
+        and type(raw[3]) is int
+        and type(raw[4]) is int
         and raw[0] in INPUT_IDS
         and raw[3] == 0x01
         and raw[4] == 0x03
@@ -63,10 +76,12 @@ def is_power_off_event(raw) -> bool:
 def parse_reply(raw, input_sizes: dict, input_max: Optional[int] = None, pid: int = 0x16EA) -> Optional[tuple]:
     if (not isinstance(raw, (bytes, bytearray, list, tuple))
             or len(raw) < MIN_INPUT_LEN
-            or not isinstance(input_sizes, dict)):
+            or not isinstance(input_sizes, dict)
+            or type(pid) is not int):
         return None
-    if any(type(b) is not int or not 0 <= b <= 255 for b in raw):
-        return None
+    if not isinstance(raw, (bytes, bytearray)):
+        if any(type(b) is not int or not 0 <= b <= 255 for b in raw):
+            return None
     report_id = raw[0]
     if pid == CLOUD2_KINGSTON_PID:
         if report_id != 0x0B:
@@ -74,7 +89,7 @@ def parse_reply(raw, input_sizes: dict, input_max: Optional[int] = None, pid: in
     elif report_id not in INPUT_IDS:
         return None
     expected_len = input_sizes.get(str(report_id))
-    if type(expected_len) is not int or expected_len < MIN_INPUT_LEN:
+    if type(expected_len) is not int or not MIN_INPUT_LEN <= expected_len <= MAX_REPORT_BYTES:
         return None
     if len(raw) != expected_len and not (
             type(input_max) is int and input_max >= expected_len and len(raw) == input_max):
@@ -110,7 +125,10 @@ class HyperXFlightSProvider(Provider):
     def _pick(self, infos: List[dict]) -> Optional[dict]:
         candidates = [
             d for d in infos
-            if d.get("vendor_id") == self.vid
+            if isinstance(d, dict)
+            and type(d.get("vendor_id")) is int
+            and d.get("vendor_id") == self.vid
+            and type(d.get("product_id")) is int
             and d.get("product_id") in self.pids
             and (d.get("usage_page"), d.get("usage")) == self.collection
         ]
@@ -119,13 +137,13 @@ class HyperXFlightSProvider(Provider):
             return None
         info = candidates[0]
         physical = info.get("physical_id")
-        if not isinstance(physical, str) or not physical or physical.startswith("collection:"):
+        if not _valid_physical_id(physical):
             self._diag.append("Flight S physical parent unresolved: nothing sent")
             return None
         out_max = info.get("output_report_length")
         out_sizes = info.get("output_report_sizes")
         out_id_len = out_sizes.get(str(OUTPUT_ID)) if isinstance(out_sizes, dict) else None
-        if (type(out_max) is not int or not MIN_OUTPUT_LEN <= out_max <= 4096
+        if (type(out_max) is not int or not MIN_OUTPUT_LEN <= out_max <= MAX_REPORT_BYTES
                 or not isinstance(out_sizes, dict) or not out_sizes
                 or any(type(n) is not int or not 2 <= n <= out_max for n in out_sizes.values())
                 or max(out_sizes.values()) != out_max
@@ -136,11 +154,12 @@ class HyperXFlightSProvider(Provider):
             return None
         in_max = info.get("input_report_length")
         in_sizes = info.get("input_report_sizes")
-        if (type(in_max) is not int or not MIN_INPUT_LEN <= in_max <= 4096
+        required_in_ids = (0x0B,) if info["product_id"] == CLOUD2_KINGSTON_PID else INPUT_IDS
+        if (type(in_max) is not int or not MIN_INPUT_LEN <= in_max <= MAX_REPORT_BYTES
                 or not isinstance(in_sizes, dict) or not in_sizes
                 or any(type(n) is not int or not 2 <= n <= in_max for n in in_sizes.values())
                 or max(in_sizes.values()) != in_max
-                or not any(type(in_sizes.get(str(rid))) is int and MIN_INPUT_LEN <= in_sizes[str(rid)] <= in_max for rid in INPUT_IDS)):
+                or not any(type(in_sizes.get(str(rid))) is int and MIN_INPUT_LEN <= in_sizes[str(rid)] <= in_max for rid in required_in_ids)):
             self._diag.append("Flight S input report length unproven"
                               + report_proof_summary(info, "input", include_declared=True) + ": nothing sent")
             return None
@@ -148,7 +167,8 @@ class HyperXFlightSProvider(Provider):
 
     def _query(self, dev, info: dict) -> Optional[tuple]:
         request = make_request(info["output_report_length"])
-        if dev.write(request) != len(request):
+        written = dev.write(request)
+        if type(written) is not int or written <= 0 or written < len(request):
             self._diag.append("Flight S battery write short/failed; no retry")
             return None
         in_len = info["input_report_length"]
@@ -159,7 +179,7 @@ class HyperXFlightSProvider(Provider):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
-            raw = dev.read(in_len, max(1, int(remaining * 1000)))
+            raw = dev.read(in_len, max(1, min(READ_TIMEOUT_MS, math.ceil(remaining * 1000))))
             if not raw:
                 break
             if (isinstance(raw, (bytes, bytearray, list, tuple))
@@ -186,15 +206,21 @@ class HyperXFlightSProvider(Provider):
             return []
         try:
             inventory = hidlist.enumerate(self.vid)
-        except OSError:
+        except (OSError, ValueError):
             self._diag.append("Flight S enumeration failed: nothing sent")
+            return []
+        if not inventory:
             return []
         groups = {}
         for info in inventory:
-            if info.get("vendor_id") != self.vid or info.get("product_id") not in self.pids:
+            if (not isinstance(info, dict)
+                    or type(info.get("vendor_id")) is not int
+                    or info.get("vendor_id") != self.vid
+                    or type(info.get("product_id")) is not int
+                    or info.get("product_id") not in self.pids):
                 continue
             physical = info.get("physical_id", "")
-            if not isinstance(physical, str) or not physical or physical.startswith("collection:"):
+            if not _valid_physical_id(physical):
                 self._diag.append("Flight S physical parent unresolved: nothing sent")
                 continue
             groups.setdefault(physical, []).append(info)
@@ -203,8 +229,9 @@ class HyperXFlightSProvider(Provider):
             info = self._pick(infos)
             if info is None:
                 continue
-            dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
+            dev = None
             try:
+                dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
                 dev.open_path(info["path"])
                 reading = self._query(dev, info)
                 if reading is not None:
@@ -219,10 +246,11 @@ class HyperXFlightSProvider(Provider):
             except (OSError, ValueError):
                 self._diag.append("Flight S battery I/O failed; connection unknown")
             finally:
-                try:
-                    dev.close()
-                except OSError:
-                    self._diag.append("HID handle close failed")
+                if dev is not None:
+                    try:
+                        dev.close()
+                    except (OSError, ValueError):
+                        self._diag.append("HID handle close failed")
         return result
 
     def diagnostics(self) -> List[str]:

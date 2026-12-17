@@ -177,3 +177,26 @@ class BlackSharkHyperSpeedTests(unittest.TestCase):
         self.assertEqual(calls, [(123, frame, 64)])
         self.assertEqual(hid_dll.HidD_SetOutputReport.argtypes[-1], wintypes.ULONG)
         kernel.CloseHandle.assert_called_once_with(123)
+
+    def test_malformed_inputs_strict_int_and_control_char_guards(self):
+        self.assertIsNone(helper.parse_reply(64, 0))
+        self.assertIsNone(helper.parse_reply(list(reply(0, 50)), True))
+        bad_bool = list(reply(0, 50))
+        bad_bool[13] = True
+        self.assertIsNone(helper.parse_reply(bad_bool, 0))
+        self.assertIsNone(helper.physical_id(None))
+        self.assertIsNone(helper.physical_id(receiver(physical_id="pnp:usb\\vid_1532&pid_0565\\dev\x07")))
+        self.assertIsNone(helper.device_path(None))
+        self.assertIsNone(helper.device_path(receiver(path=receiver()["path"] + b"\x1f")))
+        self.assertFalse(helper.usable(None))
+        self.assertFalse(helper.usable(receiver(input_report_length=64.0)))
+        self.assertFalse(helper.usable(receiver(output_report_sizes={"2": 64.0})))
+        self.assertFalse(helper._set_output_report(None, helper.build_request(0)))
+        self.assertEqual(helper.poll_devices(None), [])
+        self.assertEqual(
+            helper.poll_devices(
+                [receiver(usage=True)],
+                device_factory=lambda: self.fail("bool usage must not open"),
+            ),
+            [],
+        )

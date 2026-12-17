@@ -24,6 +24,7 @@ no third-party code copied) and MyFinder user diagnostics #201/#211/#221/#892/#8
 """
 from __future__ import annotations
 
+import math
 import time
 from typing import Dict, List, Optional, Tuple
 
@@ -69,7 +70,17 @@ WAKE_DELAY_S = 0.25
 WAKE_COOLDOWN_S = 300.0
 
 
+def _valid_physical_id(physical: object) -> bool:
+    if not isinstance(physical, str) or not physical:
+        return False
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in physical):
+        return False
+    return not physical.casefold().startswith("collection:")
+
+
 def report_id_for_pid(pid: int) -> Optional[int]:
+    if type(pid) is not int:
+        return None
     if pid in WIRELESS_PIDS:
         return REPORT_WIRELESS
     if pid in WIRED_PIDS:
@@ -78,7 +89,7 @@ def report_id_for_pid(pid: int) -> Optional[int]:
 
 
 def make_request(report_id: int, out_length: int) -> List[int]:
-    if report_id not in (REPORT_WIRELESS, REPORT_WIRED):
+    if type(report_id) is not int or report_id not in (REPORT_WIRELESS, REPORT_WIRED):
         raise ValueError("unexpected HECATE report ID")
     if type(out_length) is not int or not MIN_OUTPUT_BYTES <= out_length <= MAX_REPORT_BYTES:
         raise ValueError("unproven HECATE output report length")
@@ -97,11 +108,16 @@ def parse_reply(raw: object, report_id: int, expected_length: int) -> Optional[T
       - (None, False, False) when wireless receiver explicitly reports headset off
       - None for unrelated / echoed / malformed frames
     """
-    if (not isinstance(raw, (bytes, bytearray, list, tuple))
-            or len(raw) < MIN_INPUT_BYTES
-            or len(raw) != expected_length
-            or any(type(b) is not int or not 0 <= b <= 255 for b in raw)):
+    if (type(report_id) is not int
+            or report_id not in (REPORT_WIRELESS, REPORT_WIRED)
+            or type(expected_length) is not int
+            or not MIN_INPUT_BYTES <= expected_length <= MAX_REPORT_BYTES
+            or not isinstance(raw, (bytes, bytearray, list, tuple))
+            or len(raw) != expected_length):
         return None
+    if not isinstance(raw, (bytes, bytearray)):
+        if any(type(b) is not int or not 0 <= b <= 255 for b in raw):
+            return None
     if raw[0] != report_id or raw[1] != 0x35 or raw[2] != 0xBB:
         return None
     payload_len = raw[3]
@@ -117,7 +133,9 @@ def parse_reply(raw: object, report_id: int, expected_length: int) -> Optional[T
     return level, False, False
 
 
-def _proven_lengths(info: dict, report_id: int) -> Optional[Tuple[int, int]]:
+def _proven_lengths(info: object, report_id: int) -> Optional[Tuple[int, int]]:
+    if not isinstance(info, dict) or type(report_id) is not int:
+        return None
     in_sizes = info.get("input_report_sizes")
     out_sizes = info.get("output_report_sizes")
     key = str(report_id)
@@ -181,34 +199,47 @@ class HecateG5MaxProvider(Provider):
         return matched[0] if len(matched) == 1 else None
 
     def _send_wake(self, wake_info: dict) -> bool:
-        dev = hid_guard.open_device(self.name, allowed_paths=(wake_info["path"],))
+        dev = None
         try:
+            dev = hid_guard.open_device(self.name, allowed_paths=(wake_info["path"],))
             dev.open_path(wake_info["path"])
             req = make_wake_request()
-            return dev.write(req) == len(req)
-        except (OSError, ValueError):
+            written = dev.write(req)
+            return type(written) is int and written >= len(req)
+        except (OSError, ValueError, hid_guard.HidWriteBlockedError):
             return False
         finally:
-            try:
-                dev.close()
-            except OSError:
-                self._diag.append("HECATE G5 Max HID handle close failed")
+            if dev is not None:
+                try:
+                    dev.close()
+                except (OSError, ValueError):
+                    self._diag.append("HECATE G5 Max HID handle close failed")
 
     def _exchange(self, info: dict, report_id: int, in_len: int, out_len: int) -> Tuple[str, Optional[Tuple[int, bool, bool]]]:
-        dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
+        dev = None
         try:
+            dev = hid_guard.open_device(self.name, allowed_paths=(info["path"],))
             dev.open_path(info["path"])
             req = make_request(report_id, out_len)
-            if dev.write(req) != len(req):
+            written = dev.write(req)
+            if type(written) is not int or written <= 0 or written < len(req):
                 self._diag.append("HECATE G5Max battery query write short/failed")
                 return "error", None
-            deadline = time.monotonic() + READ_TIMEOUT_MS / 1000.0
+            start = time.monotonic()
+            deadline = start + READ_TIMEOUT_MS / 1000.0 if math.isfinite(start) else None
             got_frame = False
             for _ in range(MAX_READS):
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    break
-                raw = dev.read(in_len, max(1, int(remaining * 1000)))
+                if deadline is not None:
+                    now = time.monotonic()
+                    if not math.isfinite(now):
+                        break
+                    remaining = deadline - now
+                    if remaining <= 0:
+                        break
+                    timeout_ms = max(1, min(READ_TIMEOUT_MS, math.ceil(remaining * 1000)))
+                else:
+                    timeout_ms = READ_TIMEOUT_MS
+                raw = dev.read(in_len, timeout_ms)
                 if not raw:
                     break
                 got_frame = True
@@ -217,16 +248,19 @@ class HecateG5MaxProvider(Provider):
                     if parsed[0] is None:
                         return "off", None
                     return "ok", parsed
+                if deadline is None:
+                    break
             # "silent" means no frame at all; unrelated/echoed frames never trigger the wake.
             return ("noise" if got_frame else "silent"), None
-        except (OSError, ValueError):
+        except (OSError, ValueError, hid_guard.HidWriteBlockedError):
             self._diag.append("HECATE G5 Max HID I/O failed")
             return "error", None
         finally:
-            try:
-                dev.close()
-            except OSError:
-                self._diag.append("HECATE G5 Max HID handle close failed")
+            if dev is not None:
+                try:
+                    dev.close()
+                except (OSError, ValueError):
+                    self._diag.append("HECATE G5 Max HID handle close failed")
 
     def _query(
         self,
@@ -275,21 +309,22 @@ class HecateG5MaxProvider(Provider):
             return []
         try:
             infos = hidlist.enumerate(VID)
-        except OSError:
+        except (OSError, ValueError):
             self._diag.append("HECATE G5 Max enumeration failed")
+            return []
+        if not infos:
             return []
         matching = [
             info for info in infos
-            if info.get("vendor_id") == VID and info.get("product_id") in PIDS
+            if isinstance(info, dict)
+            and type(info.get("vendor_id")) is int
+            and info.get("vendor_id") == VID
+            and type(info.get("product_id")) is int
+            and info.get("product_id") in PIDS
         ]
         if not matching:
             return []
-        if any(
-            not isinstance(info.get("physical_id"), str)
-            or not info["physical_id"]
-            or info["physical_id"].startswith("collection:")
-            for info in matching
-        ):
+        if any(not _valid_physical_id(info.get("physical_id")) for info in matching):
             self._diag.append("HECATE G5 Max physical parent unresolved")
             return []
 

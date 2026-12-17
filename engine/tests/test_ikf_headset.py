@@ -130,6 +130,34 @@ class IkfHeadsetTests(unittest.TestCase):
                 self.assertEqual(bus.opened, [])
                 self.assertEqual(bus.writes, [])
 
+    def test_guards_non_dict_entries_control_chars_product_sanitization_and_value_errors(self):
+        self.assertFalse(I.matches_collection(None))
+        self.assertFalse(I.reports_proven(None))
+        self.assertFalse(I.reports_proven(entry(input_report_sizes={"3": 64.0})))
+        self.assertFalse(I._valid_parent("pnp:usb\\vid_38b1&pid_3419\\abc\x00def", 0x3419))
+        self.assertFalse(I._valid_parent("pnp:usb\\vid_38b1&pid_3419\\abc", True))
+
+        noisy = entry(product_string="iKF\x00\nPro\x1f " + "X" * 100)
+        with fixture([ikf_battery_reply(left=70)], [None, "junk", noisy]):
+            statuses = I.IkfHeadsetProvider().poll()
+        self.assertEqual(len(statuses), 1)
+        self.assertLessEqual(len(statuses[0].name), 64)
+        self.assertTrue(statuses[0].name.startswith("iKF Pro "))
+        self.assertNotIn("\x00", statuses[0].name)
+
+        non_str = entry(product_string=12345)
+        with fixture([ikf_battery_reply(left=71)], [non_str]):
+            statuses2 = I.IkfHeadsetProvider().poll()
+        self.assertEqual(statuses2[0].name, I.PIDS[0x3419])
+
+        with fixture([ValueError("secret_err")]) as bus:
+            provider = I.IkfHeadsetProvider()
+            self.assertEqual(provider.poll(), [])
+            self.assertNotIn("secret_err", " ".join(provider.diagnostics()))
+            self.assertEqual(bus.closed, bus.opened)
+
+        self.assertIsNone(I.IkfHeadsetProvider()._read(b"p", True))
+
 
 if __name__ == "__main__":
     unittest.main()
