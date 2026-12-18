@@ -9,14 +9,20 @@
     "url": "https://dr.dareu.com/",
     "revision": "v1.3.26; index.html SHA256 456f65e7b6bad6e45b941a8b9e0bbb2327a5abe09db3288f4116e5b368f22f50; jmdevice.js SHA256 38e7374ae10107134000b12c455732ea4cbf804e2fe7f54cffadebbf04f400b8",
     "license": "Proprietary official web driver; protocol facts only; no code redistributed.",
-    "file": "js/device/jmdevice.js; products/1156/1156.json; pages/subpage/jm/energy.html",
-    "origin": "1156.json SHA256 a672665a188d60fc6c095805b3765676c86c69872e37e0a8f47e17fb31a90357; energy.html SHA256 1cfc577c3706f0138108e733e664d1d294e24d6a2b8df4ed12e1dd569c87adfe",
-    "evidence": "#1092: 260D:1156 (CM610 V2 MAX / CM610 MAX / A950 LCD), local Windows capture 260D:1175 \"DAREU Receiver\" (Dareu A950 Air, Compx, MI_01 FF02:0002, fixed-usage 17B Report 08: 08 03 online=01, 08 04 100%/4120mV & 95%/4106mV, onboard DPI [400..2000]), and #1858 user Windows capture 260D:1261 \"DAREU Receiver\" (Dareu TM290, Compx, MI_01&COL05 FF02:0002, 17B Report 08: 08 03 online=01 sum=55, 08 04 30%/0x1E discharging sum=55). JmHidDevice CheckActive 08 03 ... 4A, GetBatteryStatus 08 04 ... 49, CompX sum=55; charging raw[7] in {01,02}, 00 discharging. No config writes. Grade C."
+    "file": "js/device/jmdevice.js; products/1156/1156.json; products/1114/1114.json; pages/subpage/jm/energy.html",
+    "origin": "1156.json SHA256 a672665a188d60fc6c095805b3765676c86c69872e37e0a8f47e17fb31a90357; 1114.json SHA256 aa253133d113f38824c5e6c75b5ef7b37b517af515a9fa25a982298a9b281e9e; energy.html SHA256 1cfc577c3706f0138108e733e664d1d294e24d6a2b8df4ed12e1dd569c87adfe",
+    "evidence": "#1092 260D:1156 (CM610 V2 MAX), #3370 260D:1114 (TM265Dongle FwType=2 MI_01 Col05 FF02:0002 17B), local capture 260D:1175 \"DAREU Receiver\" (A950 Air, 08 03 online=01, 08 04 100%/4120mV & 95%/4106mV), and #1858 capture 260D:1261 \"DAREU Receiver\" (TM290, 08 04 30% sum=55). JmHidDevice CheckActive 08 03..4A, GetBatteryStatus 08 04..49; charging raw[7] in {01,02}, 00 discharging. No config writes. Grade C."
   },
   "devices": [
     {
       "vendorId": "260D",
       "productId": "1156",
+      "name": "Dareu 2.4G 鼠标",
+      "productString": "2.4G Wireless Receiver"
+    },
+    {
+      "vendorId": "260D",
+      "productId": "1114",
       "name": "Dareu 2.4G 鼠标",
       "productString": "2.4G Wireless Receiver"
     },

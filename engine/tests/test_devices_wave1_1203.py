@@ -260,6 +260,94 @@ class HyperXCloud2KingstonTests(unittest.TestCase):
         for raw in (bad_marker, bad_rid, zero_pct):
             self.assertIsNone(hxf.parse_reply(raw, sizes, input_max=64, pid=0x1718))
 
+    def test_kingston_1718_preread_and_set_output_report_fallback(self):
+        info = {
+            "vendor_id": 0x0951,
+            "product_id": 0x1718,
+            "usage_page": 0xFF13,
+            "usage": 0x0001,
+            "physical_id": r"pnp:usb\vid_0951&pid_1718\kingston",
+            "path": br"\\?\hid#vid_0951&pid_1718&mi_03#kingston",
+            "output_report_length": 62,
+            "output_report_sizes": {"6": 62},
+            "input_report_length": 64,
+            "input_report_sizes": {"11": 64, "6": 62},
+        }
+        reply = [0x0B, 0x00, 0xBB, 0x02, 0x00, 0x00, 0x00, 77] + [0] * 56
+
+        class _KingstonDev(FakeScDevice):
+            def __init__(self):
+                super().__init__(reads=[reply])
+                self.events = []
+
+            def get_input_report(self, report_id, length):
+                self.events.append(("get_input_report", report_id, length))
+                raise OSError("not ready")
+
+            def write(self, data):
+                self.events.append(("write", len(data)))
+                self.writes.append(bytes(data))
+                return -1
+
+            def set_output_report(self, data):
+                self.events.append(("set_output_report", bytes(data)))
+                return len(data)
+
+        dev = _KingstonDev()
+        with patch.object(hxf.hid, "device", return_value=dev), \
+             patch.object(hxf, "hidlist", types.SimpleNamespace(enumerate=lambda vid=0: [info] if vid == 0x0951 else [])):
+            provider = hxf.HyperXFlightSProvider()
+            statuses = provider.poll()
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual(statuses[0].level, 77)
+        self.assertEqual(dev.events[0], ("get_input_report", 6, 64))
+        self.assertEqual(dev.events[1], ("write", 62))
+        self.assertEqual(dev.events[2][0], "set_output_report")
+        self.assertEqual(list(dev.events[2][1][:16]), list(hxf.REQUEST_PREFIX))
+        self.assertEqual(len(dev.events[2][1]), 62)
+
+    def test_flight_s_16ea_keeps_no_preread_and_no_control_fallback(self):
+        info = {
+            "vendor_id": 0x0951,
+            "product_id": 0x16EA,
+            "usage_page": 0xFF13,
+            "usage": 0x0001,
+            "physical_id": r"pnp:usb\vid_0951&pid_16ea\flights",
+            "path": br"\\?\hid#vid_0951&pid_16ea&mi_03#flights",
+            "output_report_length": 62,
+            "output_report_sizes": {"6": 62},
+            "input_report_length": 64,
+            "input_report_sizes": {"11": 64, "6": 62},
+        }
+
+        class _FlightSDev(FakeScDevice):
+            def __init__(self):
+                super().__init__(reads=[])
+                self.prereads = 0
+                self.control_sends = 0
+
+            def get_input_report(self, report_id, length):
+                self.prereads += 1
+                return []
+
+            def write(self, data):
+                self.writes.append(bytes(data))
+                return -1
+
+            def set_output_report(self, data):
+                self.control_sends += 1
+                return len(data)
+
+        dev = _FlightSDev()
+        with patch.object(hxf.hid, "device", return_value=dev), \
+             patch.object(hxf, "hidlist", types.SimpleNamespace(enumerate=lambda vid=0: [info] if vid == 0x0951 else [])):
+            provider = hxf.HyperXFlightSProvider()
+            statuses = provider.poll()
+        self.assertEqual(statuses, [])
+        self.assertEqual(dev.prereads, 0)
+        self.assertEqual(dev.control_sends, 0)
+        self.assertEqual(len(dev.writes), 1)
+
 
 class ZhuAudioDescriptorFallbackTests(unittest.TestCase):
     def test_zg4_accepts_error_free_descriptor_proof_for_issue_1498(self):

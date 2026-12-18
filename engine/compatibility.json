@@ -673,7 +673,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/hyperx_flight_s.py",
-      "matchScope": "仅0951:16EA（Cloud Flight S）与0951:1718（#1500 Kingston 版 Cloud II Wireless，据 HeadsetControl 实证）/ 已解析USB父设备下唯一FF13:0001集合，运行时须证明Output 06与Input 0B/06字节数组报告长度；每轮仅发一条16字节前缀补零只读电量状态查询（06 00 02 00 9A 00 00 68 4A 8E 0A 00 00 00 BB 02），16EA校验电压非零、0..100百分比及开机≥3500mV防抖，1718校验0B .. BB 02头与1..100百分比，识别关机事件01 03；绝不发EQ/按键重映射/自动关机/侧音控制指令，充电未知，待实机验证",
+      "matchScope": "仅0951:16EA（Cloud Flight S）与0951:1718（#1500 Kingston 版 Cloud II Wireless，据 HeadsetControl 实证）/ 已解析USB父设备下唯一FF13:0001集合，运行时须证明Output 06与Input 0B/06字节数组报告长度；每轮仅发一条16字节前缀补零只读电量状态查询（06 00 02 00 9A 00 00 68 4A 8E 0A 00 00 00 BB 02），1718 写入前按 HeadsetControl 执行只读 Input 06 预读，中断写失败时回退一次受保护 HidD_SetOutputReport 控制传输；16EA校验电压非零、0..100百分比及开机≥3500mV防抖，1718校验0B .. BB 02头与1..100百分比，识别关机事件01 03；绝不发EQ/按键重映射/自动关机/侧音控制指令，充电未知，待实机验证",
       "reference": "engine/upstream-protocols.md#batch-12-03-wave-1-devices-aula-sc360se-249a5c2f-mpanda-p1-3554f5a2-hyperx-cloud-ii-kingston-09511718--zhuaudio-zg4-descriptor-fallback"
     },
     {
