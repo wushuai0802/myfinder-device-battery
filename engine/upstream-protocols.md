@@ -6188,3 +6188,15 @@ For 342D:E554 (#2728), [NUT108 type check](https://github.com/lie-jiu/nut108-dri
     3. `asus_omni.py` 在 `Col03` 电量查询成功且同接收器存在经 `01/64` 双向证明的 `MI_02&Col01` 集合时，发送 `01 A0` 查询 `PeripheralsProvider.MouseFromOmniPid` 列明的 12 个配对鼠标 PID（9 款型号，含 `#3108` `0x1C0E` ROG 月刃 2 RGB / `Keris II Origin`），命中时将卡片名称细化为具体型号，并在开启 `readDpi` 时从 `Col03` 读取 `03 12 00` / `03 12 04` 档位（切换仅写 `03 51 31 09 00 <1..n>`，不写闪存、不修改档位数值）；无 `Col01` `01/64` 证明时不发 `01 A0`。
     4. 在 `hid_guard.py` 中为 `asus`（65B）与 `asus_omni`（64B）新增精确命令白名单与只读/显式用户操控分层约束，禁止一切 Booster、配对写及档位/闪存覆写命令，并在 `asus.py` 与 `asus_omni.py` 对 `written <= 0` 强制区分 `dpi_write_failed (outcomeUnknown=False)` 与部分写入 `dpi_readback_unconfirmed (outcomeUnknown=True)`。
 - **#3379　`AUSDOM A87 2.4G`（`19F5:8F0D`）负向观测归档**：用户实测插线充电时状态字节由 `0x64` 跃迁至 `0xE4`（最高位充电 bit 已置位），但 20 小时 / 31 次轮询期间百分比读数始终停留在 `100`；目前无内置/在线规则或硬件抓包证实固件真实电量字节位置，暂记入观测档案待抓包证据。
+
+### 2026-12-19 实机验证修复与新设备接入（华为 CD28S / Moon75 2.4G / 小鸡风行者 2）
+
+- **华为星跃鼠标 GT 竞技版 / `HUAWEI Mouse CD28S`（`12D1:10DB`，`engine/topology.py` + `engine/families/builtin/huawei_cd28s.json`，Grade C，用户实机验证）**：
+  - 实机 Windows HID 描述符（`12D1:10DB` `ver=0152` `MI_01 Col05` `FFB3:0001`）显示输入/输出报告 `0x05` 均为 `single_id_caps_maximum`（`i:05=64/-`, `o:05=64/2`, `feature=0`），且同接口 `Col08`（`0001:0080` `i:03`）含 `inconsistent_caps`，导致 `_descriptor_fallback` 原始描述符解析失败并触发 `huawei_cd28s: proof unproven`。
+  - 在 `topology.py` 声明式证明分支中仅针对 `(0x12D1, 0x10DB, 0xFFB3, 0x0001)`、`interface_number == 1`、`caps.input == caps.output == 64`、`caps.feature == 0`，当普通 caps 与描述符回退仍未证明时，调用内存只读 `_windows_report_id_supported(hid, data, 0x05, 64)` 与 `_exact_caps_maximum(..., initialized_id=0x05)` 核实唯一报告 `0x05` 长度 `64B`（零设备 I/O），实机验证通过。
+- **Moon75 2.4G 键盘（`36B0:2003` `"Moon75 2.4G"` 及有线 `36B0:2018`，`engine/providers/pmo_keyboard.py` + `engine/known_ids.py`，Grade C，用户实机验证）**：
+  - 依据官方网页驱动 MR HUB（`https://mrhub.rdmctmzt.com/assets/index-D3uuiOjK.js`，SHA-256 `f6ecd70aaa51130509a7b555fd2a73014192979a1bbd634d851b0699e3586299`）与实机 WebHID 控制台抓包，确认 `36B0:2003`（`MI_01 FF60:0061` 无编号 `33B` 双向报告 `{"0": 33}`）采用与 `pmo_keyboard.py` 同源的 RDM91683 RDR 协议：`00 AA 10 00 00 00` 启动通讯（无需强制等待 `0x55` 应答）→ `00 AA 30 00 00 18` 查电量；实机抓包显示接收器对首包 `0x30` 常回复 `frame[7] == 0x0F`（要求先重发 `0x10` 再重发 `0x30`），随后返回 32 字节 `AA 30 00 00 18 00 00 55 64 00 ...`（`byte[8]=100%`, `byte[9]=0` 未充电），且 2.4G 模式不发 `CMD_STOP_COMM`。
+  - 在 `pmo_keyboard.py` 中接入 `0x2003`（严格门控 `product_string` 含 `moon75`，同步加入 `known_ids.SHARED_UNINDEXED` 防误触其他 `36B0:2003` 接收器）与 `0x2018`，实现 `0x10(len=0)` 与 `0x0F` 自动重试逻辑并上报充电态，实机验证通过。
+- **小鸡 风行者 2 / `GameSir-Cyclone 2`（`3537:0575` / `3537:100B`，`engine/providers/gamesir.py`，Grade C，用户实机验证）**：
+  - 实机 `3537:0575`（`"GameSir-Cyclone 2"`，`ver=0116`，`Col03 FFF0:0040` `i:10=64`, `i:12=64`, `o:0F=64`）此前上报 `gamesir: unavailable`。核对 `MoFeng2223/BrimDeck` (`Apache-2.0`, `src/BrimDeck.Core/Brands/GameSir.cs`) 确认 Cyclone 2 / 3 在 `FFF0:0040` 上响应 GameSir Connect 官方心跳 `0F F2 00`，且同集合并发的 `Input 0x10` 高频帧易在旧上限 `MAX_READS=10` 内截断 `Input 0x12`。
+  - 将 `MAX_READS` 放宽至 `1000`（仍受 `600ms` 单调时钟窗口约束）并扩大清缓存至 `32` 帧，且对 `0x0575`/`0x100B` 在 `0x0F 0x03` 无应答时自动回退只读心跳 `0x0F 0xF2` 与 `0x0F 0x0B`，实机验证通过。

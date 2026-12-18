@@ -2156,6 +2156,18 @@ def discover(paths, excluded=(), *, full=False):
                         )
                         if missing_dirs:
                             _descriptor_fallback(info, caps, missing_dirs)
+                        if ((attrs.vendor, attrs.product, caps.page, caps.usage) == (0x12D1, 0x10DB, 0xFFB3, 0x0001)
+                                and info.get("interface_number") == 1
+                                and caps.input == 64 and caps.output == 64 and not caps.feature
+                                and (info.get("input_report_sizes") is None or info.get("output_report_sizes") is None)
+                                and _windows_report_id_supported(hid, data, 0x05, 64)):
+                            for index, direction in ((0, "input"), (1, "output")):
+                                dkey = direction + "_report_sizes"
+                                if info.get(dkey) is None:
+                                    proved_sizes = _exact_caps_maximum(hid, data, caps, index, initialized_id=0x05)
+                                    if proved_sizes is not None:
+                                        info[dkey] = proved_sizes
+                                        info[direction + "_report_proof"] = "caps"
                     if (caps.output > 0 and caps.ob == 0 and caps.ov == 0
                             and info.get("output_report_sizes") is None):
                         info["output_constant_only"] = True

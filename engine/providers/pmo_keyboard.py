@@ -37,13 +37,18 @@ from .base import DeviceStatus, Provider
 
 VID = 0x36B0
 RECEIVER_PID = 0x3002
+MOON75_RECEIVER_PID = 0x2003
+MOON75_PIDS = frozenset({0x2003, 0x2018})
 USB_PIDS = {
+    0x2018: "Moon75",
     0x3004: "PMO Aurora 80",
     0x302B: "PMO P75",
     0x3009: "PMO Wave75",
     0x3012: "PMO 80",
 }
 PIDS = {
+    0x2003: "Moon75 2.4G",
+    0x2018: "Moon75",
     0x3002: "PMO 2.4G Keyboard",
     0x3004: "PMO Aurora 80",
     0x302B: "PMO P75",
@@ -94,6 +99,10 @@ def _valid_parent(physical: object, pid: int) -> bool:
     ) is not None
 
 
+def is_moon75_product(product: object) -> bool:
+    return isinstance(product, str) and "moon75" in product.casefold()
+
+
 def matches_collection(info: object) -> bool:
     if not isinstance(info, dict):
         return False
@@ -101,11 +110,15 @@ def matches_collection(info: object) -> bool:
     pid = info.get("product_id")
     up = info.get("usage_page")
     usage = info.get("usage")
-    return (
+    if not (
         type(vid) is int and vid == VID
         and type(pid) is int and pid in PIDS
         and type(up) is int and type(usage) is int and (up, usage) == COLLECTION
-    )
+    ):
+        return False
+    if pid == MOON75_RECEIVER_PID and not is_moon75_product(info.get("product_string")):
+        return False
+    return True
 
 
 def proven_report_bytes(info: object) -> Optional[int]:
@@ -279,7 +292,7 @@ class PmoKeyboardProvider(Provider):
                 kind="keyboard",
                 physical_id=physical,
                 connection_known=True,
-                charging_known=False,
+                charging_known=(pid in MOON75_PIDS),
                 verification_level="C",
             ))
 
@@ -324,6 +337,71 @@ class PmoKeyboardProvider(Provider):
                 break
         return None
 
+    def _moon75_start_comm(self, dev, report_bytes: int) -> None:
+        """Send MR HUB RDM91683 0x10 start-comm (len=0) and drain up to 3 ack/notify frames."""
+        payload_bytes = report_bytes - 1
+        req = build_request(CMD_START_COMM, offset=0, length=0, report_bytes=report_bytes)
+        written = dev.write(req)
+        if type(written) is not int or written <= 0 or written < report_bytes:
+            self._diag.append("Moon75 RDR start-comm write short/failed; continuing battery query")
+            return
+        for _ in range(3):
+            raw = dev.read(payload_bytes, 280)
+            if not raw:
+                break
+            if len(raw) >= 2 and raw[0] == RDR_MAGIC and raw[1] in (CMD_START_COMM, 0xD0):
+                break
+
+    def _moon75_query_battery(self, dev, report_bytes: int) -> Optional[bytes]:
+        """Query 0x30 battery with MR HUB 91683 0x0F -> re-send 0x10 -> retry handling."""
+        payload_bytes = report_bytes - 1
+        req = build_request(CMD_GET_BATTERY_STATUS, offset=0, length=BATTERY_LEN, report_bytes=report_bytes)
+        for attempt in range(2):
+            self._moon75_start_comm(dev, report_bytes)
+            written = dev.write(req)
+            if type(written) is not int or written <= 0 or written < report_bytes:
+                self._diag.append("Moon75 RDR battery write short/failed")
+                if attempt == 0:
+                    sleeper = getattr(time, "sleep", None)
+                    if callable(sleeper):
+                        sleeper(0.1)
+                    continue
+                return None
+            need_restart = False
+            start = time.monotonic()
+            deadline = start + READ_TIMEOUT_MS / 1000 if math.isfinite(start) else None
+            for _ in range(MAX_READS):
+                if deadline is not None:
+                    now = time.monotonic()
+                    if not math.isfinite(now):
+                        break
+                    remaining = deadline - now
+                    if remaining <= 0:
+                        break
+                    timeout_ms = clamp_timeout_ms(remaining, READ_TIMEOUT_MS)
+                else:
+                    timeout_ms = READ_TIMEOUT_MS
+                raw = dev.read(payload_bytes, timeout_ms)
+                if not raw:
+                    break
+                frame = _valid_rdr_reply(raw, CMD_GET_BATTERY_STATUS, 0, payload_bytes=payload_bytes)
+                if frame is not None:
+                    return frame
+                if (isinstance(raw, (bytes, bytearray, list, tuple))
+                        and len(raw) >= 8 and raw[0] == RDR_MAGIC
+                        and raw[1] == CMD_GET_BATTERY_STATUS and raw[7] == 0x0F):
+                    need_restart = True
+                    break
+                if deadline is None:
+                    break
+            if attempt == 0:
+                if not need_restart:
+                    sleeper = getattr(time, "sleep", None)
+                    if callable(sleeper):
+                        sleeper(0.1)
+                continue
+        return None
+
     def _query_device(
         self,
         path,
@@ -340,6 +418,20 @@ class PmoKeyboardProvider(Provider):
             for _ in range(MAX_DRAIN_READS):
                 if not dev.read(payload_bytes, DRAIN_TIMEOUT_MS):
                     break
+            if pid in MOON75_PIDS:
+                bat_frame = self._moon75_query_battery(dev, report_bytes)
+                if bat_frame is None:
+                    self._diag.append("Moon75 RDR battery query no valid reply")
+                    return None
+                parsed = parse_battery_reply(bat_frame, payload_bytes=payload_bytes)
+                if parsed is None:
+                    self._diag.append("Moon75 RDR rejected battery reply")
+                    return None
+                started = True
+                model_name = PIDS[pid]
+                self._models[key] = model_name
+                level, charging = parsed
+                return model_name, level, charging
             try:
                 start_reply = self._exchange(dev, CMD_START_COMM, report_bytes=report_bytes)
             except (OSError, ValueError, hid_guard.HidWriteBlockedError):
@@ -394,9 +486,10 @@ class PmoKeyboardProvider(Provider):
             return None
         finally:
             if dev is not None:
-                if started:
+                if started and pid != MOON75_RECEIVER_PID:
                     try:
-                        dev.write(build_request(CMD_STOP_COMM, report_bytes=report_bytes))
+                        stop_len = 0 if pid in MOON75_PIDS else BUFFER_SIZE
+                        dev.write(build_request(CMD_STOP_COMM, length=stop_len, report_bytes=report_bytes))
                     except (OSError, ValueError, hid_guard.HidWriteBlockedError):
                         self._diag.append("PMO RDR stop-comm write failed")
                 try:

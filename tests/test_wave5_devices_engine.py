@@ -21,7 +21,7 @@ class Wave5EngineTests(unittest.TestCase):
         index = known_ids.build_index()
         for name, vid, expected_indexed_pids, no_charge in (
             ("ikf_headset", 0x38B1, {0x3419, 0x341A, 0x3412}, True),
-            ("pmo_keyboard", 0x36B0, {0x3004, 0x302B, 0x3009, 0x3012}, True),
+            ("pmo_keyboard", 0x36B0, {0x2018, 0x3004, 0x302B, 0x3009, 0x3012}, True),
         ):
             with self.subTest(provider=name):
                 self.assertEqual(server.PROVIDER_VIDS[name], (vid,))
@@ -37,8 +37,8 @@ class Wave5EngineTests(unittest.TestCase):
                                  {(vid, pid) for pid in expected_indexed_pids})
                 for r in rows:
                     self.assertFalse(r.get("requiresModelMatch", False))
-        # Shared 36B0:3002 must never enter generic known_ids devices list.
-        self.assertFalse(any(r["vendorId"] == 0x36B0 and r["productId"] == 0x3002 for r in index["devices"]))
+        # Shared 36B0:3002 and 36B0:2003 must never enter generic known_ids devices list.
+        self.assertFalse(any(r["vendorId"] == 0x36B0 and r["productId"] in (0x3002, 0x2003) for r in index["devices"]))
 
     def test_thunderobot_ml6pro_uses_strict_report8_path(self):
         self.assertIn((0x3554, 0xF54F), pulsar.STRICT_REPORT8_PREFIXES)
