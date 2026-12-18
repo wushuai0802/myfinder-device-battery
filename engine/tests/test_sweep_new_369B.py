@@ -395,6 +395,17 @@ class SweepNew369BTests(unittest.TestCase):
             self.assertEqual(prov_inf.poll(), [])
         self.assertEqual(dev_inf.closed, 1)
 
+    def test_blackshark_0304_reads_battery(self):
+        inv_0304 = _iton_inventory(0x0304, "BlackShark Mouse 2.4G", physical=r"pnp:usb\vid_369b&pid_0304\5&bs_unit")
+        dev_0304 = _FakeItonDevice(reads_by_cmd={0x50: [REPLY_BRIMDECK_31]})
+        prov = MI.MachenikeItonProvider()
+        with patch.object(MI.hidlist, "enumerate", return_value=inv_0304), \
+             patch.object(MI.hid_guard, "open_device", return_value=dev_0304):
+            statuses = prov.poll()
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual((statuses[0].name, statuses[0].level, statuses[0].verification_level), ("黑鲨星闪鼠标", 31, "C"))
+        self.assertEqual(dev_0304.writes, [REQ_50])
+
 
 if __name__ == "__main__":
     unittest.main()

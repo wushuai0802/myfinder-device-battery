@@ -1893,7 +1893,7 @@ def discover(paths, excluded=(), *, full=False):
                     and isinstance(info.get("input_report_sizes"), dict)
                     and 3 <= (info["input_report_sizes"].get("85") or 0) <= caps.input
                 )
-            if (caps_complete and attrs.vendor == 0x391D and attrs.product == 0x0010
+            if (caps_complete and attrs.vendor == 0x391D and attrs.product in (0x0010, 0x0003)
                     and (caps.page, caps.usage) == (0x008C, 0x0001)
                     and info["interface_number"] == 3
                     and caps.input == 13 and caps.output == 65):

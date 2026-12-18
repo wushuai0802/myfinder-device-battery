@@ -3,21 +3,23 @@ name: Issue comment phishing guard
 on:
   issue_comment:
     types: [created, edited]
+  workflow_dispatch: {}
 
 permissions:
   contents: read
 
 concurrency:
-  group: issue-spam-guard-${{ github.repository }}-${{ github.event.comment.id }}
+  group: issue-spam-guard-${{ github.repository }}-${{ github.event.comment.id || github.run_id }}
   cancel-in-progress: false
 
 jobs:
   prepare:
     if: >-
-      github.event.comment.user.type != 'Bot' &&
-      github.event.comment.user.login != 'github-actions[bot]' &&
-      github.event.comment.user.login != 'wushuai0802' &&
-      !contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.comment.user.type != 'Bot' &&
+       github.event.comment.user.login != 'github-actions[bot]' &&
+       github.event.comment.user.login != 'wushuai0802' &&
+       !contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
     runs-on: ubuntu-latest
     timeout-minutes: 3
     permissions:
@@ -48,9 +50,11 @@ jobs:
     permissions:
       actions: read
       issues: write
+      pull-requests: write
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
+      EVENT_NAME: ${{ github.event_name }}
       ISSUE_NUMBER: ${{ github.event.issue.number }}
       COMMENT_ID: ${{ github.event.comment.id }}
       GUARD_LLM_API_KEY: ${{ secrets.GUARD_LLM_API_KEY }}
@@ -69,6 +73,26 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            set +e
+            python -I -B "$RUNNER_TEMP/spam-guard/spam_guard.py" --self-test > "$RUNNER_TEMP/selftest.json"
+            rc=$?
+            set -e
+            llm_cfg=$(jq -r '.llm_configured' "$RUNNER_TEMP/selftest.json")
+            ok=$(jq -r '.ok' "$RUNNER_TEMP/selftest.json")
+            base_url=$(jq -r '.base_url' "$RUNNER_TEMP/selftest.json")
+            model=$(jq -r '.model' "$RUNNER_TEMP/selftest.json")
+            reason=$(jq -r '.reason' "$RUNNER_TEMP/selftest.json")
+            {
+              echo "### Issue Comment Phishing Guard Self-Test"
+              echo "- LLM Configured (\`GUARD_LLM_API_KEY\`): \`$llm_cfg\`"
+              echo "- Base URL: \`$base_url\`"
+              echo "- Model: \`$model\`"
+              echo "- Result ok: \`$ok\`"
+              echo "- Detail: $reason"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit "$rc"
+          fi
           if ! gh api "repos/$GH_REPO/issues/comments/$COMMENT_ID" > "$RUNNER_TEMP/comment.json"; then
             echo "Comment #$COMMENT_ID no longer exists; skipping." >> "$GITHUB_STEP_SUMMARY"
             exit 0
