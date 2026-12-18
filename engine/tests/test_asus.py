@@ -280,5 +280,150 @@ class PollTest(ProviderTest):
         self.assertEqual([r.level for r in res], [61])
 
 
+class AsusDpiTests(unittest.TestCase):
+    def setUp(self):
+        self._saved = (A.hid.device, A.hidlist)
+
+    def tearDown(self):
+        A.hid.device, A.hidlist = self._saved
+
+    @staticmethod
+    def _entry(pid=0x1A72, path=b"if0-ff01", physical=r"pnp:usb\vid_0b05&pid_1a72\1"):
+        return {
+            "vendor_id": 0x0B05,
+            "product_id": pid,
+            "interface_number": 0,
+            "usage_page": 0xFF01,
+            "usage": 1,
+            "physical_id": physical,
+            "path": path,
+            "serial_number": "sn-asus",
+            "product_string": "ROG MOUSE",
+        }
+
+    @staticmethod
+    def _make_bus(frames_by_cmd, write_return=None):
+        writes = []
+
+        class DpiDev:
+            def open_path(self, path):
+                pass
+
+            def set_nonblocking(self, on):
+                pass
+
+            def write(self, data):
+                head = tuple(data[:4])
+                writes.append(bytes(data))
+                if write_return is not None and head[:3] == (0x00, 0x51, 0x31):
+                    return write_return
+                for key, payload in frames_by_cmd.items():
+                    if head[:len(key)] == key:
+                        self._next = list(payload)
+                        break
+                return len(data)
+
+            def read(self, n, timeout=None):
+                val = getattr(self, "_next", [])
+                self._next = []
+                return val
+
+            def close(self):
+                pass
+
+        return DpiDev, writes
+
+    def test_dpi_step_offset_formula_uses_step_not_min_dpi(self):
+        prof = [0x12, 0x00] + [0] * 62
+        prof[10] = 0
+        prof[11] = 1
+        # raw=15 with step=50 and min_dpi=100 -> 15*50 + 50 = 800 (not 850)
+        raw_vals = [15, 31, 63, 127]
+        dpi = [0x12, 0x04, 0x02, 0x00] + [0] * 60
+        for idx, raw in enumerate(raw_vals):
+            off = 4 + idx * 4
+            dpi[off], dpi[off + 1] = raw & 0xFF, raw >> 8
+            dpi[off + 2], dpi[off + 3] = raw & 0xFF, raw >> 8
+        bat = reply(82, 0)
+        dev_cls, _ = self._make_bus({
+            (0x00, 0x12, 0x07): bat,
+            (0x00, 0x12, 0x00): prof,
+            (0x00, 0x12, 0x04): dpi,
+        })
+        A.hid.device = lambda: dev_cls()
+        A.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: [self._entry(0x1A72)])
+        status, = A.AsusProvider().poll()
+        self.assertEqual(status.dpi["stages"], [800, 1600, 3200, 6400])
+        self.assertEqual(status.dpi["current"], 800)
+        self.assertEqual((status.dpi["minDpi"], status.dpi["maxDpi"], status.dpi["stepDpi"]), (100, 36000, 50))
+
+    def test_dynamic_dpi_stage_count_for_keris_ii_origin_wired(self):
+        prof = [0x12, 0x00] + [0] * 62
+        prof[10] = 0
+        prof[11] = 2
+        prof[18] = 3  # CanChangeDPICount: 3 active stages
+        dpi = [0x12, 0x04, 0x02, 0x00] + [0] * 60
+        for idx, raw in enumerate((7, 15, 31, 63)):
+            off = 4 + idx * 4
+            dpi[off], dpi[off + 1] = raw, 0
+            dpi[off + 2], dpi[off + 3] = raw, 0
+        bat = reply(90, 1)
+        info = self._entry(0x1C0C, physical=r"pnp:usb\vid_0b05&pid_1c0c\1")
+        dev_cls, _ = self._make_bus({
+            (0x00, 0x12, 0x07): bat,
+            (0x00, 0x12, 0x00): prof,
+            (0x00, 0x12, 0x04): dpi,
+        })
+        A.hid.device = lambda: dev_cls()
+        A.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: [info])
+        status, = A.AsusProvider().poll()
+        self.assertEqual(status.name, "ROG Keris II Origin")
+        self.assertEqual(status.dpi["stages"], [400, 800, 1600])
+        self.assertEqual(status.dpi["current"], 800)
+        self.assertEqual(status.dpi["maxDpi"], 42000)
+
+        prof_bad = list(prof)
+        prof_bad[11] = 4  # stage 4 invalid when count == 3
+        dev_bad, _ = self._make_bus({(0x00, 0x12, 0x00): prof_bad, (0x00, 0x12, 0x04): dpi})
+        with self.assertRaisesRegex(ValueError, "dpi_invalid_active_stage"):
+            A._dpi_state(dev_bad(), info)
+
+    def test_new_wired_pids_enrolled_and_legacy_steps_excluded(self):
+        self.assertEqual(len(A.ASUS_DPI_MODELS), 25)
+        for pid in (0x1C0C, 0x1D4C, 0x1B63, 0x1B67):
+            self.assertIn(pid, A.KNOWN)
+            self.assertIn(pid, A.ASUS_DPI_MODELS)
+        for legacy in (0x18E5, 0x1960, 0x1908, 0x1949):
+            self.assertIn(legacy, A.KNOWN)
+            self.assertNotIn(legacy, A.ASUS_DPI_MODELS)
+
+    def test_set_device_dpi_red_line_1_write_lengths(self):
+        prof = [0x12, 0x00] + [0] * 62
+        prof[10] = 0
+        prof[11] = 1
+        dpi = [0x12, 0x04, 0x02, 0x00] + [0] * 60
+        for idx, raw in enumerate((7, 15, 31, 63)):
+            off = 4 + idx * 4
+            dpi[off], dpi[off + 1] = raw, 0
+            dpi[off + 2], dpi[off + 3] = raw, 0
+        info = self._entry(0x1C0C, physical=r"pnp:usb\vid_0b05&pid_1c0c\1")
+        dev_read, _ = self._make_bus({(0x00, 0x12, 0x00): prof, (0x00, 0x12, 0x04): dpi})
+        _, target, _ = A._dpi_state(dev_read(), info)
+        token = A._dpi_token(target)
+
+        for zero_ret in (0, -1, False):
+            dev_fail, _ = self._make_bus({(0x00, 0x12, 0x00): prof, (0x00, 0x12, 0x04): dpi}, write_return=zero_ret)
+            A.hid.device = lambda cls=dev_fail: cls()
+            res = A.set_device_dpi([info], target, 800, 400, token)
+            self.assertEqual((res["success"], res["error"], res["outcomeUnknown"]),
+                             (False, "dpi_write_failed", False), zero_ret)
+
+        dev_short, _ = self._make_bus({(0x00, 0x12, 0x00): prof, (0x00, 0x12, 0x04): dpi}, write_return=10)
+        A.hid.device = lambda: dev_short()
+        res = A.set_device_dpi([info], target, 800, 400, token)
+        self.assertEqual((res["success"], res["error"], res["outcomeUnknown"]),
+                         (False, "dpi_readback_unconfirmed", True))
+
+
 if __name__ == "__main__":
     unittest.main()

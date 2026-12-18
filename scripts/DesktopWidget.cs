@@ -452,13 +452,13 @@ namespace AtkBatteryTray {
                 bool hadPrev = prevByDevice.TryGetValue(e.Id, out prev);
                 if (enabled && hasBaseline) {
                     if (online && pct >= 100 && (!hadPrev || prev.Percent < 100)) {
-                        Trigger(e.Id, DesktopWidgetMicroAnimKind.BatteryFull, nowMs, 1100);
+                        Trigger(e.Id, DesktopWidgetMicroAnimKind.BatteryFull, nowMs, 2000);
                         triggered = true;
                     } else if (online && charging && (!hadPrev || !prev.Charging)) {
-                        Trigger(e.Id, DesktopWidgetMicroAnimKind.ChargingStarted, nowMs, 900);
+                        Trigger(e.Id, DesktopWidgetMicroAnimKind.ChargingStarted, nowMs, 1800);
                         triggered = true;
                     } else if (online && (!hadPrev || !prev.Online)) {
-                        Trigger(e.Id, DesktopWidgetMicroAnimKind.DeviceConnected, nowMs, 360);
+                        Trigger(e.Id, DesktopWidgetMicroAnimKind.DeviceConnected, nowMs, 1200);
                         triggered = true;
                     }
                 }
@@ -480,7 +480,7 @@ namespace AtkBatteryTray {
 
         internal bool TriggerFirstAdapted(string deviceId, long nowMs, bool enabled) {
             if (!enabled || String.IsNullOrEmpty(deviceId)) return false;
-            Trigger(deviceId, DesktopWidgetMicroAnimKind.FirstAdapted, nowMs, 1300);
+            Trigger(deviceId, DesktopWidgetMicroAnimKind.FirstAdapted, nowMs, 2200);
             return true;
         }
 
@@ -1067,7 +1067,8 @@ namespace AtkBatteryTray {
             } else {
                 Color c = kind == DesktopWidgetMicroAnimKind.FirstAdapted ? accent : level;
                 int a = (int)Math.Round((dark ? 190 : 165) * fade);
-                var outer = RectangleF.Inflate(ring, 1.4f + progress * 1.4f, 1.4f + progress * 1.4f);
+                float ease = MicroAnimationEngine.EaseOutCubic(progress);
+                var outer = RectangleF.Inflate(ring, 1.2f + ease * 2.4f, 1.2f + ease * 2.4f);
                 using (var pen = new Pen(Color.FromArgb(a, c), 1.4f)) g.DrawEllipse(pen, outer);
             }
         }

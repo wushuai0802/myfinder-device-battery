@@ -64,13 +64,13 @@ class AsusOmniBridgeTests(unittest.TestCase):
         self.assertIsInstance(server.provider_class("asus_omni")(), F.P)
         self.assertIn("asus_omni", server.READER_DIAGNOSTICS)
         self.assertIn("asus_omni", BRAND_PROVIDERS)
-        self.assertNotIn("asus_omni", server.DPI_PROVIDERS)
+        self.assertIn("asus_omni", server.DPI_PROVIDERS)
         self.assertFalse(any(p.provider == "asus_omni" for p in profiles()))
         self.assertEqual(verification_for("asus_omni")[0], "C")
         row, = [r for r in load_catalog()["readers"] if r["provider"] == "asus_omni"]
         self.assertEqual((row["name"], row["verificationLevel"], row["kinds"]),
                          ("ROG OMNI 接收器（鼠标）", "C", ["mouse"]))
-        for boundary in ("仅鼠标", "键盘由独立的 asus_azoth 读取器处理", "型号名不区分", "待实机验证"):
+        for boundary in ("仅鼠标", "键盘由独立的 asus_azoth 读取器处理", "01 A0", "03 51 31 09", "待实机验证"):
             self.assertIn(boundary, row["matchScope"])
         for index in (build_index(), build_index(engine_root=ENGINE)):
             self.assertNotIn("asus_omni", index["unparsed"])
@@ -291,6 +291,36 @@ class AsusOmniBridgeTests(unittest.TestCase):
         self.assertNotIn(0x1ACE, asus.KNOWN)
         self.assertEqual(asus.REQUEST, [0, 0x12, 7])
         self.assertEqual(asus.PACKET_LENGTH, 65)
+
+    def test_child_set_dpi_switches_paired_omni_mouse_within_budget(self):
+        infos = [F.pair_entry(), F.entry()]
+        provider = F.P()
+        factory, state = F.AsusOmniDpiTests._omni_bus(
+            pair_pids=(0x1C0E,), stages=(400, 800, 1600), active_stage=2, stage_count_byte=3
+        )
+        with patch.object(F.A.hid, "device", factory), patch.object(F.A.hidlist, "enumerate", return_value=infos):
+            status, = provider.poll()
+        cmd = {
+            "action": "set_dpi",
+            "sequence": 1,
+            "provider": "asus_omni",
+            "physicalId": "receiver-a",
+            "inventory": infos,
+            "target": status.dpi_target,
+            "dpi": 1600,
+            "expectedDpi": 800,
+            "targetToken": status.dpi["targetToken"],
+        }
+        data = (json.dumps(cmd, default=wire_encode) + "\n").encode()
+        with patch.object(F.A.hid, "device", factory), \
+                patch.object(server.sys, "stdin", SimpleNamespace(buffer=io.BytesIO(data))), \
+                patch.object(server.sys, "stdout", new_callable=io.StringIO) as output:
+            server.reader_child()
+        response = json.loads(output.getvalue())
+        self.assertTrue(response["success"], response)
+        self.assertEqual(response["confirmedDpi"], 1600)
+        self.assertEqual(response["dpi"]["activeStageIndex"], 2)
+        self.assertLessEqual(len(state["writes"]), 10)
 
 
 if __name__ == "__main__":

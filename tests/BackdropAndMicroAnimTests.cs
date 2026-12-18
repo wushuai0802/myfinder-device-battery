@@ -299,6 +299,28 @@ static class BackdropAndMicroAnimTests {
         }
         Check(!ctrl.IsAnimating && ctrl.Slots.Count == 1, "disconnected slot pruned and animation settled");
 
+        // Sleep -> Wake transition triggers smooth visible wake pulse (~1.39s) instead of disappearing instantly
+        var asleepItems = new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "m1", Name = "ATK A9 Air+", Kind = "mouse", Percent = 85, Fresh = false, Charging = false }
+        };
+        ctrl.ResetImmediate(asleepItems, "native", true);
+        Check(!ctrl.IsAnimating && ctrl.Slots[0].Pulse == 0f, "asleep baseline starts settled");
+        var wokeItems = new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "m1", Name = "ATK A9 Air+", Kind = "mouse", Percent = 85, Fresh = true, Charging = false }
+        };
+        ctrl.SyncItems(wokeItems, "native", true, true, t);
+        Check(ctrl.Slots[0].Pulse == 1f && ctrl.IsAnimating, "sleep -> wake triggers Pulse highlight and starts animation");
+        for (int i = 0; i < 50; i++) {
+            t += 16.0;
+            ctrl.Step(0.016f, t, "native", true, out spotP, out evT);
+        }
+        Check(ctrl.IsAnimating && ctrl.Slots[0].Pulse > 0.25f, "sleep -> wake pulse stays visible after 800ms (" + ctrl.Slots[0].Pulse.ToString("F2") + ")");
+        for (int i = 0; i < 50; i++) {
+            t += 16.0;
+            ctrl.Step(0.016f, t, "native", true, out spotP, out evT);
+        }
+        Check(!ctrl.IsAnimating && ctrl.Slots[0].Pulse <= 0.01f, "sleep -> wake pulse settles to zero idle within 1600ms");
+
         Console.WriteLine("PASS MicroAnimationEngine SmoothDamp, continuous gap, 3x3x3 render matrix and idle settle");
     }
 

@@ -877,17 +877,26 @@ static class DesktopWidgetTests {
         };
         Check(state.RecordEntries(charging, 2000, true) && state.HasActive, "transition to charging triggers finite ChargingStarted micro-animation");
         DesktopWidgetMicroAnimKind kind; float prog;
-        Check(state.TryGet("m1", 2450, out kind, out prog) && kind == DesktopWidgetMicroAnimKind.ChargingStarted && prog > 0.45f && prog < 0.55f, "ChargingStarted reports live mid-progress");
-        Check(!state.Prune(3000) && !state.HasActive, "ChargingStarted expires after 900ms leaving zero idle load");
+        Check(state.TryGet("m1", 2900, out kind, out prog) && kind == DesktopWidgetMicroAnimKind.ChargingStarted && prog > 0.45f && prog < 0.55f, "ChargingStarted reports live mid-progress");
+        Check(!state.Prune(3850) && !state.HasActive, "ChargingStarted expires after 1800ms leaving zero idle load");
 
         var full = new List<DesktopWidgetEntry> {
             new DesktopWidgetEntry { Id = "m1", Name = "ATK A9 Air+", Kind = "mouse", Percent = 100, Fresh = true, Charging = true }
         };
-        Check(state.RecordEntries(full, 4000, true) && state.TryGet("m1", 4300, out kind, out prog) && kind == DesktopWidgetMicroAnimKind.BatteryFull, "reaching 100% triggers BatteryFull checkmark animation");
-        Check(!state.Prune(5200) && !state.HasActive, "BatteryFull expires cleanly after 1100ms");
+        Check(state.RecordEntries(full, 4000, true) && state.TryGet("m1", 4900, out kind, out prog) && kind == DesktopWidgetMicroAnimKind.BatteryFull, "reaching 100% triggers BatteryFull checkmark animation");
+        Check(!state.Prune(6050) && !state.HasActive, "BatteryFull expires cleanly after 2000ms");
 
-        Check(state.TriggerFirstAdapted("m2", 6000, true) && state.TryGet("m2", 6400, out kind, out prog) && kind == DesktopWidgetMicroAnimKind.FirstAdapted, "NotifyFirstAdapted triggers 1300ms FirstAdapted pulse");
-        Check(!state.Prune(7400) && !state.HasActive, "FirstAdapted expires cleanly after 1300ms");
+        Check(state.TriggerFirstAdapted("m2", 7000, true) && state.TryGet("m2", 7900, out kind, out prog) && kind == DesktopWidgetMicroAnimKind.FirstAdapted, "NotifyFirstAdapted triggers 2200ms FirstAdapted pulse");
+        Check(!state.Prune(9250) && !state.HasActive, "FirstAdapted expires cleanly after 2200ms");
+
+        // Sleep -> Wake transition triggers 1200ms DeviceConnected halo pulse
+        state.RecordEntries(new List<DesktopWidgetEntry> {
+            new DesktopWidgetEntry { Id = "m3", Name = "Sleep Mouse", Kind = "mouse", Percent = 70, Fresh = false, Charging = false }
+        }, 10000, true);
+        Check(state.RecordEntries(new List<DesktopWidgetEntry> {
+            new DesktopWidgetEntry { Id = "m3", Name = "Sleep Mouse", Kind = "mouse", Percent = 70, Fresh = true, Charging = false }
+        }, 11000, true) && state.TryGet("m3", 11600, out kind, out prog) && kind == DesktopWidgetMicroAnimKind.DeviceConnected, "sleep -> wake triggers 1200ms DeviceConnected animation");
+        Check(!state.Prune(12250) && !state.HasActive, "DeviceConnected expires cleanly after 1200ms");
 
         // Paint all 4 desktop widget styles with an active micro-animation without error
         state.TriggerFirstAdapted("m1", 8000, true);

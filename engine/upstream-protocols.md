@@ -6178,3 +6178,13 @@ For 342D:E554 (#2728), [NUT108 type check](https://github.com/lie-jiu/nut108-dri
 - **#3326　VGN Siren V2（`391D:0003` `"VGN Siren V2"`）**：实机诊断暴露 `MI_03 008C:0001`（`i:02=13/13`, `o:02=65/65`），同 `391D:0010` 完全一致。已接入 `vgn_siren_v2.py` 与 `topology.py` 并按 `pid_{pid:04x}` 校验物理父节点，保持 C 级待实机验证。
 - **#3334　iKF-V11 Turbo（`38B1:341A` `"iKF-V11 Turbo"`）**：实机诊断暴露 `MI_03 FF00:0001`（`o:02=64/64`, `i:03=64/64`）与独立 `FF02:0002`（不打开），与 `38B1:3419`/`3412` iKF LinkCodec 完全一致。已接入 `ikf_headset.py`，保持 C 级待实机验证。
 - **#3328　黑鲨星闪鼠标（`369B:0304` `"BlackShark Mouse 2.4G"`，`ITON Corp.`）**：实机诊断暴露 `MI_01 Col04 FFA0:0002`（`i:A1=64/2`, `o:A0=64/2`），与 `machenike_iton.py` 的 `369B:0043/0044/0054`（`FFA0:0002`, `A0 50` -> `A1 50` TLV）完全一致。已接入 `machenike_iton.py`，保持 C 级待实机验证。
+
+### 2026-12-18 ROG 月刃 2 RGB（OMNI）及 ASUS / OMNI DPI 扩展与负向取证（`#3108` / `#3379`）
+
+- **ASUS `MI_00` 与 `asus_omni` 板载 DPI 档位读取/切换（`#3108` / `#627`，`engine/providers/asus.py` + `asus_omni.py` + `hid_guard.py` + `server.py`，Grade C）**：
+  - 核对本地 G-Helper 证据（`.ai/evidence/g-helper/0bda6b55317f/app/Peripherals/Mouse/AsusMouse.cs`、`PeripheralsProvider.cs` 与 `Models/*.cs`）：
+    1. 修正 `asus.py` `_dpi_state()` 中长期隐藏的 DPI 步进编码公式偏差：G-Helper `ParseDPI()` 与 `GetUpdateDPIPacket()` 实际为 `raw * DPIIncrements() + DPIIncrements()`（`raw * step + step`），而非 `raw * step + min_dpi`（此前仅 `Harpe Ace Aim Lab` 的 `min_dpi == step == 50` 掩盖了差异）。
+    2. 按 G-Helper 支持 `CanChangeDPIProfile() == true` 的型号将 `ASUS_DPI_MODELS` 从 2 个 PID 扩充至 25 个 PID / 15 款非早期 ROG / TUF 鼠标，补充有线端 `0x1C0C`（`ROG Keris II Origin`）、`0x1D4C`（`ROG Keris II Origin KJP`）、`0x1B63`（`ROG Harpe Ace Mini`）、`0x1B67`（`ROG Harpe Ace Extreme`），并依据 `CanChangeDPICount()`（`r_prof[m_prof + 18]`，`2..max_stages`）支持动态活跃档位数；早期 25%-step 型号（`Chakram` / `Keris Wireless` / `Pugio II` / `Strix Impact II Wireless`）保持仅读电量。
+    3. `asus_omni.py` 在 `Col03` 电量查询成功且同接收器存在经 `01/64` 双向证明的 `MI_02&Col01` 集合时，发送 `01 A0` 查询 `PeripheralsProvider.MouseFromOmniPid` 列明的 12 个配对鼠标 PID（9 款型号，含 `#3108` `0x1C0E` ROG 月刃 2 RGB / `Keris II Origin`），命中时将卡片名称细化为具体型号，并在开启 `readDpi` 时从 `Col03` 读取 `03 12 00` / `03 12 04` 档位（切换仅写 `03 51 31 09 00 <1..n>`，不写闪存、不修改档位数值）；无 `Col01` `01/64` 证明时不发 `01 A0`。
+    4. 在 `hid_guard.py` 中为 `asus`（65B）与 `asus_omni`（64B）新增精确命令白名单与只读/显式用户操控分层约束，禁止一切 Booster、配对写及档位/闪存覆写命令，并在 `asus.py` 与 `asus_omni.py` 对 `written <= 0` 强制区分 `dpi_write_failed (outcomeUnknown=False)` 与部分写入 `dpi_readback_unconfirmed (outcomeUnknown=True)`。
+- **#3379　`AUSDOM A87 2.4G`（`19F5:8F0D`）负向观测归档**：用户实测插线充电时状态字节由 `0x64` 跃迁至 `0xE4`（最高位充电 bit 已置位），但 20 小时 / 31 次轮询期间百分比读数始终停留在 `100`；目前无内置/在线规则或硬件抓包证实固件真实电量字节位置，暂记入观测档案待抓包证据。

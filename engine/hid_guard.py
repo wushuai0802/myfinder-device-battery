@@ -711,6 +711,44 @@ def _valkyrie_poll_feature_validator(frame: bytes) -> Optional[str]:
     return _valkyrie_feature_validator(frame, False)
 
 
+_ASUS_FORBID_FEATURE = _forbid_feature_write("ASUS ROG")
+_ASUS_OMNI_FORBID_FEATURE = _forbid_feature_write("ASUS OMNI")
+
+
+def _asus_write_validator(frame: bytes, allow_dpi_write: bool) -> Optional[str]:
+    if len(frame) != 65 or frame[0] != 0x00:
+        return "ASUS ROG invalid 65B output report format"
+    if frame[:3] in (b"\x00\x12\x07", b"\x00\x12\x00") and not any(frame[3:]):
+        return None
+    if frame[:4] in (b"\x00\x12\x04\x00", b"\x00\x12\x04\x02") and not any(frame[4:]):
+        return None
+    if allow_dpi_write and frame[:5] == b"\x00\x51\x31\x09\x00" and 1 <= frame[5] <= 4 and not any(frame[6:]):
+        return None
+    return "ASUS ROG non-readonly output command forbidden (allowlist: 65B battery/DPI query or explicit stage)"
+
+
+def _asus_poll_write_validator(frame: bytes) -> Optional[str]:
+    return _asus_write_validator(frame, False)
+
+
+def _asus_omni_write_validator(frame: bytes, allow_dpi_write: bool) -> Optional[str]:
+    if len(frame) != 64:
+        return "ASUS OMNI invalid 64B output report format"
+    if frame[:2] == b"\x01\xA0" and not any(frame[2:]):
+        return None
+    if frame[:3] in (b"\x03\x12\x07", b"\x03\x12\x00") and not any(frame[3:]):
+        return None
+    if frame[:4] in (b"\x03\x12\x04\x00", b"\x03\x12\x04\x02") and not any(frame[4:]):
+        return None
+    if allow_dpi_write and frame[:5] == b"\x03\x51\x31\x09\x00" and 1 <= frame[5] <= 4 and not any(frame[6:]):
+        return None
+    return "ASUS OMNI non-readonly output command forbidden (allowlist: 64B battery/pair/DPI query or explicit stage)"
+
+
+def _asus_omni_poll_write_validator(frame: bytes) -> Optional[str]:
+    return _asus_omni_write_validator(frame, False)
+
+
 QUERY_OUTPUT = ProviderWriteCapability(WriteTier.TIER_1_BATTERY_QUERY, True, False, False)
 QUERY_FEATURE = ProviderWriteCapability(WriteTier.TIER_1_BATTERY_QUERY, False, True, False)
 QUERY_BOTH = ProviderWriteCapability(WriteTier.TIER_1_BATTERY_QUERY, True, True, False)
@@ -736,10 +774,14 @@ PROVIDER_WRITE_CAPABILITIES = MappingProxyType({
     "am_infinity": QUERY_FEATURE,
     "am_infinity_97": QUERY_OUTPUT,
     "astro": QUERY_OUTPUT,
-    "asus": CONTROL_OUTPUT,
+    "asus": replace(CONTROL_OUTPUT,
+        write_validator=_asus_poll_write_validator,
+        feature_validator=_ASUS_FORBID_FEATURE),
     "asus_azoth": QUERY_OUTPUT,
     "asus_headset": QUERY_OUTPUT,
-    "asus_omni": QUERY_OUTPUT,
+    "asus_omni": replace(CONTROL_OUTPUT,
+        write_validator=_asus_omni_poll_write_validator,
+        feature_validator=_ASUS_OMNI_FORBID_FEATURE),
     "atk_axe_gamepad": replace(QUERY_OUTPUT,
         write_validator=_atk_axe_gamepad_write_validator,
         feature_validator=_ATK_AXE_FORBID_FEATURE),
@@ -979,6 +1021,10 @@ def policy_for(
         feature_validator = lambda frame: _mchose_feature_validator(frame, True)
     if control and name == "valkyrie":
         feature_validator = lambda frame: _valkyrie_feature_validator(frame, True)
+    if control and name == "asus":
+        write_validator = lambda frame: _asus_write_validator(frame, True)
+    if control and name == "asus_omni":
+        write_validator = lambda frame: _asus_omni_write_validator(frame, True)
     return replace(base, read_only=False, allow_write=capability.allow_write,
                    allow_feature=capability.allow_feature, write_validator=write_validator,
                    feature_validator=feature_validator, explicit_user_control=control,

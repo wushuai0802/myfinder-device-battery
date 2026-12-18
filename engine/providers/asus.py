@@ -20,10 +20,12 @@ G-Helper takes a battery value of 0 without charging as "the mouse is in standby
 not as an empty battery. This provider does the same: no reading.
 
 Not included (they use a different collection, report id or byte position in
-G-Helper, and none was on hand to test): the OMNI receiver (0B05:1ACE, handled separately),
-the Harpe II Ace, Keris II Origin, Harpe Ace Mini / Extreme, Strix Carry,
-Gladius II Wireless and the MD200. ROG Keris II Ace wired (0B05:1B16) uses standard
-MI_00 `0x12 0x07` 65B per G-Helper `KerisIIAce.cs` (#2487, Grade C).
+G-Helper, and none was on hand to test): the OMNI receiver (0B05:1ACE/0B05:1AD0,
+handled separately with DPI support in asus_omni.py), Gladius IV Ace (0B05:1DBF),
+Harpe II Ace (0B05:1C69), Strix Carry, Gladius II Wireless and MD200. ROG Keris II
+Ace wired (0B05:1B16, #2487) and Keris II Origin / Harpe Ace Mini / Harpe Ace Extreme
+wired PIDs (0B05:1C0C, 0B05:1D4C, 0B05:1B63, 0B05:1B67) use standard MI_00 `0x12 0x07`
+65B per G-Helper model classes (Grade C, pending hardware verification).
 """
 from __future__ import annotations
 
@@ -74,6 +76,10 @@ KNOWN: Dict[int, Tuple[str, int]] = {
     0x1A68: ("ROG Keris Wireless Aimpoint", PERCENT),
     0x1A66: ("ROG Keris Wireless Aimpoint", PERCENT),
     0x1B16: ("ROG Keris II Ace", PERCENT),
+    0x1C0C: ("ROG Keris II Origin", PERCENT),
+    0x1D4C: ("ROG Keris II Origin KJP", PERCENT),
+    0x1B63: ("ROG Harpe Ace Mini", PERCENT),
+    0x1B67: ("ROG Harpe Ace Extreme", PERCENT),
     0x1979: ("ROG Spatha X", PERCENT),
     0x1977: ("ROG Spatha X", PERCENT),
     0x19F4: ("TUF Gaming M4 Wireless", PERCENT),
@@ -137,12 +143,34 @@ def parse_reply(r: List[int], scale: int) -> Optional[Reading]:
     return raw, charging, ""
 
 
-# OpenMouse mouse-protocol 93c4cc601d448ea481eb59d7b785eec75ae16ec2,
-# src/asus/devices.ts, src/asus/index.ts, and src/drivers/asus/hid.ts.
-# pid -> (stage_count, min_dpi, max_dpi, dpi_step, dpi_xy)
-ASUS_DPI_MODELS: Dict[int, Tuple[int, int, int, int, bool]] = {
-    0x1A92: (4, 50, 36000, 50, True),  # ROG Harpe Ace Aim Lab Edition (wired)
-    0x1A94: (4, 50, 36000, 50, True),  # ROG Harpe Ace Aim Lab Edition (wireless)
+# Protocol facts from G-Helper AsusMouse.cs and mouse model classes (0bda6b55317f).
+# pid -> (max_stages, min_dpi, max_dpi, dpi_step, dpi_xy, can_change_count)
+ASUS_DPI_MODELS: Dict[int, Tuple[int, int, int, int, bool, bool]] = {
+    0x1A72: (4, 100, 36000, 50, True, False),   # ROG Gladius III Aimpoint (wireless)
+    0x1A70: (4, 100, 36000, 50, True, False),   # ROG Gladius III Aimpoint (wired)
+    0x1B0C: (4, 100, 36000, 50, True, False),   # ROG Gladius III Eva 2 (wireless)
+    0x1B0A: (4, 100, 36000, 50, True, False),   # ROG Gladius III Eva 2 (wired)
+    0x197F: (4, 100, 26000, 50, False, False),  # ROG Gladius III Wireless (wireless)
+    0x197D: (4, 100, 26000, 50, False, False),  # ROG Gladius III Wireless (wired)
+    0x1A1A: (4, 100, 36000, 50, True, False),   # ROG Chakram X (wireless)
+    0x1A18: (4, 100, 36000, 50, True, False),   # ROG Chakram X (wired)
+    0x1A94: (4, 50, 36000, 50, True, False),    # ROG Harpe Ace Aim Lab Edition (wireless)
+    0x1A92: (4, 50, 36000, 50, True, False),    # ROG Harpe Ace Aim Lab Edition (wired)
+    0x1A68: (4, 100, 36000, 50, True, False),   # ROG Keris Wireless Aimpoint (wireless)
+    0x1A66: (4, 100, 36000, 50, True, False),   # ROG Keris Wireless Aimpoint (wired)
+    0x1B16: (4, 100, 42000, 50, True, False),   # ROG Keris II Ace (wired)
+    0x1C0C: (4, 100, 42000, 50, True, True),    # ROG Keris II Origin (wired)
+    0x1D4C: (4, 100, 42000, 50, True, True),    # ROG Keris II Origin KJP (wired)
+    0x1B63: (4, 100, 42000, 50, True, True),    # ROG Harpe Ace Mini (wired)
+    0x1B67: (4, 50, 42000, 50, True, False),    # ROG Harpe Ace Extreme (wired)
+    0x1979: (4, 100, 19000, 50, False, False),  # ROG Spatha X (wireless)
+    0x1977: (4, 100, 19000, 50, False, False),  # ROG Spatha X (wired)
+    0x19F4: (4, 100, 12000, 100, False, False), # TUF Gaming M4 Wireless
+    0x1A8D: (4, 100, 12000, 100, False, False), # TX Gaming Mouse
+    0x1AF5: (4, 100, 12000, 50, True, False),   # TX Gaming Mouse Mini (wireless)
+    0x1AF3: (4, 100, 12000, 50, True, False),   # TX Gaming Mouse Mini (wired)
+    0x1C57: (4, 100, 12000, 50, True, False),   # TUF Gaming Mini Miku Edition (wireless)
+    0x1C56: (4, 100, 12000, 50, True, False),   # TUF Gaming Mini Miku Edition (wired)
 }
 IDENTITY_KEYS = ("vendor_id", "product_id", "physical_id", "path", "serial_number")
 
@@ -171,7 +199,14 @@ def _dpi_token(target: dict) -> str:
     ).hexdigest()
 
 
-def _dpi_view(target: dict, active: int, error: Optional[str] = None) -> dict:
+def _dpi_view(
+    target: dict,
+    active: int,
+    min_dpi: int = 100,
+    max_dpi: int = 20000,
+    step_dpi: int = 50,
+    error: Optional[str] = None,
+) -> dict:
     axes = target["stages"]
     stages = [pair[0] for pair in axes]
     writable = (
@@ -188,9 +223,9 @@ def _dpi_view(target: dict, active: int, error: Optional[str] = None) -> dict:
         "current": stages[active],
         "stages": stages,
         "activeStageIndex": active if 0 <= active < len(stages) else None,
-        "minDpi": 100,
-        "maxDpi": 20000,
-        "stepDpi": 50,
+        "minDpi": min_dpi,
+        "maxDpi": max_dpi,
+        "stepDpi": step_dpi,
         "stageSource": "onboard",
         "checkedAtUtc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
         "targetToken": _dpi_token(target) if writable else None,
@@ -229,15 +264,21 @@ def _asus_exchange(dev, request_head: List[int], echo_prefix: Tuple[int, ...]) -
 
 
 def _dpi_state(dev, info: dict) -> Tuple[dict, dict, int]:
-    count, min_dpi, max_dpi, step, dpi_xy = ASUS_DPI_MODELS[info["product_id"]]
+    max_stages, min_dpi, max_dpi, step, dpi_xy, can_change_count = ASUS_DPI_MODELS[info["product_id"]]
     r_prof, m_prof = _asus_exchange(dev, [0x00, 0x12, 0x00], (0x12, 0x00, 0x00))
     if len(r_prof) < m_prof + 12:
         raise ValueError("dpi_invalid_profile")
+    count = max_stages
+    if can_change_count and len(r_prof) > m_prof + 18:
+        dyn_count = r_prof[m_prof + 18]
+        if 2 <= dyn_count <= max_stages:
+            count = dyn_count
     profile = r_prof[m_prof + 10] + 1
     stage_raw = r_prof[m_prof + 11]
     if not 1 <= stage_raw <= count:
         raise ValueError("dpi_invalid_active_stage")
     active = stage_raw - 1
+    floor_dpi = min(min_dpi, step)
     axes: List[List[int]] = []
     if dpi_xy:
         r_dpi, m_dpi = _asus_exchange(dev, [0x00, 0x12, 0x04, 0x02], (0x12, 0x04, 0x02))
@@ -247,9 +288,10 @@ def _dpi_state(dev, info: dict) -> Tuple[dict, dict, int]:
             base = m_dpi + 4 + i * 4
             x_raw = r_dpi[base] | (r_dpi[base + 1] << 8)
             y_raw = r_dpi[base + 2] | (r_dpi[base + 3] << 8)
-            x_dpi = x_raw * step + min_dpi
-            y_dpi = y_raw * step + min_dpi
-            if not (min_dpi <= x_dpi <= max_dpi and min_dpi <= y_dpi <= max_dpi):
+            # G-Helper AsusMouse.cs ParseDPI: (b2 << 8 | b1) * step + step
+            x_dpi = x_raw * step + step
+            y_dpi = y_raw * step + step
+            if not (floor_dpi <= x_dpi <= max_dpi and floor_dpi <= y_dpi <= max_dpi):
                 raise ValueError("dpi_invalid_stage")
             axes.append([x_dpi, y_dpi])
     else:
@@ -259,13 +301,13 @@ def _dpi_state(dev, info: dict) -> Tuple[dict, dict, int]:
         for i in range(count):
             base = m_dpi + 4 + i * 2
             raw_val = r_dpi[base] | (r_dpi[base + 1] << 8)
-            val = raw_val * step + min_dpi
-            if not (min_dpi <= val <= max_dpi):
+            val = raw_val * step + step
+            if not (floor_dpi <= val <= max_dpi):
                 raise ValueError("dpi_invalid_stage")
             axes.append([val, val])
     target = {key: info.get(key) for key in IDENTITY_KEYS}
     target.update(provider="asus", profile=profile, stages=axes)
-    return _dpi_view(target, active), target, active
+    return _dpi_view(target, active, min_dpi=min_dpi, max_dpi=max_dpi, step_dpi=step), target, active
 
 
 def _capture_dpi(info: Optional[dict]) -> Tuple[Optional[dict], Optional[dict]]:
@@ -340,8 +382,11 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token):
         frame = [0x00, 0x51, 0x31, 0x09, 0x00, index + 1] + [0x00] * (PACKET_LENGTH - 6)
         attempted = True
         written = dev.write(frame)
-        if written is not None and (type(written) is not int or written <= 0 or written < PACKET_LENGTH):
-            return result("dpi_readback_unconfirmed", unknown=True)
+        if written is not None:
+            if type(written) is not int or written <= 0:
+                return result("dpi_write_failed", unknown=False)
+            if written < PACKET_LENGTH:
+                return result("dpi_readback_unconfirmed", unknown=True)
         _asus_read_reply(dev, (0x51, 0x31, 0x09))
         after_view, after_target, after_active = _dpi_state(dev, info)
         if (after_target["stages"] != fresh["stages"]

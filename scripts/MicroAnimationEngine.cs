@@ -149,9 +149,9 @@ namespace AtkBatteryTray {
 
         internal static float SmoothTimeForStyle(string style) {
             string s = NormalizeStyle(style);
-            if (s == "matrix") return 0.12f;
-            if (s == "ring") return 0.165f;
-            return 0.145f;
+            if (s == "matrix") return 0.18f;
+            if (s == "ring") return 0.23f;
+            return 0.21f;
         }
 
         internal static float PillRadiusForStyle(string style) {
@@ -657,10 +657,11 @@ namespace AtkBatteryTray {
                 if (!incomingById.TryGetValue(s.Id, out next)) {
                     s.Present = false;
                 } else {
+                    bool wasFresh = s.Fresh;
                     bool wasCharging = s.Fresh && s.Charging;
                     int? prevPct = s.Percent;
                     bool nowCharging = next.Fresh && next.Charging;
-                    if (!s.Present) s.Pulse = 1f;
+                    if (!s.Present || (!wasFresh && prevPct.HasValue && next.Fresh)) s.Pulse = 1f;
                     s.Present = true;
                     s.Name = next.Name ?? s.Name;
                     s.ShortName = MicroAnimationEngine.ShortenName(s.Name);
@@ -743,7 +744,7 @@ namespace AtkBatteryTray {
                 }
             }
 
-            float alphaDecay = (float)(1.0 - Math.Exp(-dt * 14.0));
+            float alphaDecay = (float)(1.0 - Math.Exp(-dt * 7.5));
             for (int i = slots.Count - 1; i >= 0; i--) {
                 var s = slots[i];
                 if (s == null) {
@@ -755,7 +756,7 @@ namespace AtkBatteryTray {
                 float curAlpha = MicroAnimationEngine.IsFinite(s.Alpha) ? s.Alpha : targetW;
                 s.Alpha = MicroAnimationEngine.Clamp01(curAlpha + (targetW - curAlpha) * alphaDecay);
                 float curPulse = MicroAnimationEngine.IsFinite(s.Pulse) ? s.Pulse : 0f;
-                s.Pulse = Math.Max(0f, curPulse - dt * 1.5f);
+                s.Pulse = Math.Max(0f, curPulse - dt * 0.72f);
                 if (!s.Present && s.Weight <= 0.002f && s.Alpha <= 0.01f) {
                     if (String.Equals(s.Id, activeTargetId, StringComparison.Ordinal)) {
                         activeEvent = MicroAnimEventType.None;
@@ -873,8 +874,18 @@ namespace AtkBatteryTray {
                         int gaugePct = isSleeping ? 0 : (d.Percent ?? 0);
 
                         if (d.Pulse > 0.02f) {
-                            Color pCol = MicroAnimationEngine.WithAlpha(darkInk ? Color.FromArgb(18, 15, 23, 42) : Color.FromArgb(22, 255, 255, 255), d.Pulse * normalLayerAlpha);
-                            CompactRenderer.Fill(g, new RectangleF(cursorX, topY + 3f, Math.Max(4f, slotW), Math.Max(4f, bounds.Height - 6f)), pCol, Math.Max(2f, rad - 2f));
+                            float pulseEnv = (float)Math.Sin(MicroAnimationEngine.Clamp01(d.Pulse) * Math.PI);
+                            RectangleF pulseRect = new RectangleF(cursorX, topY + 3f, Math.Max(4f, slotW), Math.Max(4f, bounds.Height - 6f));
+                            float pulseRad = Math.Max(2f, rad - 2f);
+                            Color pCol = MicroAnimationEngine.WithAlpha(Color.FromArgb(darkInk ? 36 : 44, sem.Gauge), pulseEnv * normalLayerAlpha);
+                            CompactRenderer.Fill(g, pulseRect, pCol, pulseRad);
+                            Color pBorder = MicroAnimationEngine.WithAlpha(Color.FromArgb(darkInk ? 115 : 130, sem.Gauge), pulseEnv * normalLayerAlpha);
+                            if (pBorder.A > 0) {
+                                using (var path = VisualDesign.RoundRect(pulseRect.X, pulseRect.Y, pulseRect.Width, pulseRect.Height, pulseRad))
+                                using (var pen = new Pen(pBorder, 1f)) {
+                                    g.DrawPath(pen, path);
+                                }
+                            }
                         }
 
                         if (isTwsDual) {

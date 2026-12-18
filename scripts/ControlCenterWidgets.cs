@@ -1888,10 +1888,12 @@ namespace AtkBatteryTray {
         readonly long nowMs;
         readonly Action<ControlCenterDeviceItem> onOpenDetail;
         readonly Action<ControlCenterDeviceItem, Control, Point> onContextMenu;
+        readonly Action<ControlCenterDeviceItem> onToggleHidden;
         readonly bool isSelected;
         readonly SpringChannel hoverT = new SpringChannel(0f, SpringParams.Gentle);
         object motionHandle;
-        bool hovered, hoveredMenu;
+        bool hovered, hoveredMenu, hoveredEye, eyeTipShown;
+        ToolTip eyeTip;
         MouseButtons pressedButton;
 
         internal ControlCenterOverviewCard(
@@ -1906,7 +1908,8 @@ namespace AtkBatteryTray {
             DateTime nowUtc,
             Action<ControlCenterDeviceItem> onOpenDetail,
             Action<ControlCenterDeviceItem, Control, Point> onContextMenu,
-            bool isSelected = false) {
+            bool isSelected = false,
+            Action<ControlCenterDeviceItem> onToggleHidden = null) {
             this.item = item;
             this.palette = palette;
             this.dark = dark;
@@ -1918,7 +1921,9 @@ namespace AtkBatteryTray {
             this.nowMs = BatteryHistoryStore.ToUnixMs(nowUtc);
             this.onOpenDetail = onOpenDetail;
             this.onContextMenu = onContextMenu;
+            this.onToggleHidden = onToggleHidden;
             this.isSelected = isSelected;
+            this.eyeTip = new ToolTip { InitialDelay = 250, ReshowDelay = 120, AutoPopDelay = 3000 };
             Name = "OverviewCard-" + (item != null ? item.Key : "");
             TabStop = true;
             AccessibleRole = AccessibleRole.PushButton;
@@ -1930,8 +1935,26 @@ namespace AtkBatteryTray {
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
         }
 
+        internal RectangleF EyeButtonRect() {
+            return new RectangleF(8f, 8f, 26f, 26f);
+        }
+
         RectangleF MenuButtonRect(float lw) {
             return new RectangleF(lw - 34f, 8f, 26f, 26f);
+        }
+
+        void UpdateEyeTooltip(bool active) {
+            if (eyeTip == null || IsDisposed) return;
+            if (active && item != null && item.CanHide && IsHandleCreated && Visible) {
+                if (!eyeTipShown) {
+                    eyeTipShown = true;
+                    eyeTip.SetToolTip(this, item.Hidden ? "恢复在主面板显示" : "在主面板隐藏此设备");
+                }
+            } else if (eyeTipShown) {
+                eyeTipShown = false;
+                eyeTip.Hide(this);
+                eyeTip.SetToolTip(this, null);
+            }
         }
 
         void EnsureMotion() {
@@ -1948,10 +1971,13 @@ namespace AtkBatteryTray {
         protected override void OnMouseMove(MouseEventArgs e) {
             float scale = ControlCenterTokens.ScaleFor(this, dpi);
             var pt = new PointF(e.X / scale, e.Y / scale);
-            bool nextMenu = MenuButtonRect(Width / scale).Contains(pt);
-            if (!hovered || nextMenu != hoveredMenu) {
+            bool nextEye = onToggleHidden != null && item != null && item.CanHide && EyeButtonRect().Contains(pt);
+            bool nextMenu = !nextEye && MenuButtonRect(Width / scale).Contains(pt);
+            if (!hovered || nextMenu != hoveredMenu || nextEye != hoveredEye) {
                 hovered = true;
+                hoveredEye = nextEye;
                 hoveredMenu = nextMenu;
+                UpdateEyeTooltip(hoveredEye);
                 hoverT.SetTarget(1f, SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible);
                 if (!hoverT.Settled) EnsureMotion();
                 Invalidate();
@@ -1961,8 +1987,9 @@ namespace AtkBatteryTray {
 
         protected override void OnMouseLeave(EventArgs e) {
             pressedButton = MouseButtons.None;
-            if (hovered || hoveredMenu) {
-                hovered = false; hoveredMenu = false;
+            if (hovered || hoveredMenu || hoveredEye) {
+                hovered = false; hoveredMenu = false; hoveredEye = false;
+                UpdateEyeTooltip(false);
                 hoverT.SetTarget(0f, SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible);
                 if (!hoverT.Settled) EnsureMotion();
                 Invalidate();
@@ -1987,6 +2014,7 @@ namespace AtkBatteryTray {
 
         protected override void Dispose(bool disposing) {
             if (disposing && motionHandle != null) { SharedMotionDriver.Unsubscribe(motionHandle); motionHandle = null; }
+            if (disposing && eyeTip != null) { eyeTip.Dispose(); eyeTip = null; }
             base.Dispose(disposing);
         }
 
@@ -2006,7 +2034,10 @@ namespace AtkBatteryTray {
                 if (e.Button == MouseButtons.Right) {
                     if (onContextMenu != null) onContextMenu(item, this, e.Location);
                 } else if (e.Button == MouseButtons.Left) {
-                    if (MenuButtonRect(Width / scale).Contains(pt)) {
+                    if (onToggleHidden != null && item.CanHide && EyeButtonRect().Contains(pt)) {
+                        UpdateEyeTooltip(false);
+                        onToggleHidden(item);
+                    } else if (MenuButtonRect(Width / scale).Contains(pt)) {
                         if (onContextMenu != null) onContextMenu(item, this, new Point(e.X, e.Y + 4));
                     } else if (onOpenDetail != null) {
                         onOpenDetail(item);
@@ -2060,11 +2091,26 @@ namespace AtkBatteryTray {
                         Color topB = isCharging ? Color.FromArgb(dark ? 170 : 180, baseB) : (dark ? ThemePalette.Blend(baseB, Color.White, 34) : Color.FromArgb(165, baseB));
                         Color botB = isCharging ? Color.FromArgb(dark ? 98 : 112, baseB) : Color.FromArgb(dark ? 150 : 118, baseB);
                         using (var grad = new LinearGradientBrush(rect, topB, botB, LinearGradientMode.Vertical))
-                        using (var pen = new Pen(grad, 1f)) g.DrawPath(pen, path);
+                        using (var pen = new Pen(grad, 1f)) {
+                            if (item.Hidden) pen.DashStyle = DashStyle.Dash;
+                            g.DrawPath(pen, path);
+                        }
                     }
                     if (Focused && ShowFocusCues) {
                         using (var fp = new Pen(VisualDesign.HighContrast ? SystemColors.Highlight : palette.Accent, 1.5f)) g.DrawPath(fp, path);
                     }
+                }
+
+                // Top-left eye button: quick hide/show toggle
+                if (onToggleHidden != null && item.CanHide) {
+                    var eyeR = EyeButtonRect();
+                    if (hoveredEye && !VisualDesign.HighContrast) {
+                        CompactRenderer.Fill(g, eyeR, Color.FromArgb(dark ? 22 : 16, palette.Foreground), 6f);
+                    }
+                    Color eyeFg = item.Hidden
+                        ? (hoveredEye ? palette.Foreground : (VisualDesign.HighContrast ? palette.Accent : Color.FromArgb(220, palette.Accent)))
+                        : (hoveredEye ? palette.Foreground : Color.FromArgb(hovered ? 225 : 155, secondary));
+                    CompactRenderer.DrawSymbol(g, item.Hidden ? "eye-off" : "eye", new RectangleF(eyeR.X + 6f, eyeR.Y + 6f, 14f, 14f), eyeFg);
                 }
 
                 // Top-right "⋯" quick menu trigger

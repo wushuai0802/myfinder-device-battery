@@ -44,10 +44,10 @@ namespace MyFinderSkinWidget {
         internal float GetSlotOpacityScale(string deviceId) {
             float p;
             if (TryGetActive(deviceId, SkinMicroEventKind.DeviceConnected, out p)) {
-                return 0.15f + 0.85f * SkinAnimationMath.EaseOutCubic(p);
+                return 0.18f + 0.82f * SkinAnimationMath.EaseInOutSine(p);
             }
             if (TryGetActive(deviceId, SkinMicroEventKind.DeviceDisconnected, out p)) {
-                return 1.0f - 0.42f * SkinAnimationMath.EaseOutCubic(p);
+                return 1.0f - 0.42f * SkinAnimationMath.EaseInOutSine(p);
             }
             return 1.0f;
         }
@@ -130,11 +130,11 @@ namespace MyFinderSkinWidget {
 
         internal static double DurationMsFor(SkinMicroEventKind kind) {
             switch (kind) {
-                case SkinMicroEventKind.ChargingStarted: return 900.0;
-                case SkinMicroEventKind.BatteryFull: return 1100.0;
-                case SkinMicroEventKind.DeviceConnected:
-                case SkinMicroEventKind.DeviceDisconnected: return 360.0;
-                case SkinMicroEventKind.FirstAdapted: return 1300.0;
+                case SkinMicroEventKind.ChargingStarted: return 1800.0;
+                case SkinMicroEventKind.BatteryFull: return 2000.0;
+                case SkinMicroEventKind.DeviceConnected: return 1200.0;
+                case SkinMicroEventKind.DeviceDisconnected: return 900.0;
+                case SkinMicroEventKind.FirstAdapted: return 2200.0;
                 default: return 0.0;
             }
         }
@@ -206,6 +206,11 @@ namespace MyFinderSkinWidget {
                 if (hasBaseline) {
                     DeviceBaseline prev;
                     bool hadPrev = baseline.TryGetValue(d.Id, out prev);
+                    if (curr.Online && hadPrev && !prev.Online) {
+                        if (!WasRecentlyTriggered(d.Id, SkinMicroEventKind.DeviceConnected, nowUtc)) {
+                            TriggerInternal(SkinMicroEventKind.DeviceConnected, d.Id, nowUtc);
+                        }
+                    }
                     if (curr.Online && curr.Charging && (!hadPrev || !prev.Charging)) {
                         if (!WasRecentlyTriggered(d.Id, SkinMicroEventKind.ChargingStarted, nowUtc)) {
                             TriggerInternal(SkinMicroEventKind.ChargingStarted, d.Id, nowUtc);

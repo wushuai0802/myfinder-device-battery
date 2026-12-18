@@ -410,5 +410,211 @@ class AsusOmniTests(unittest.TestCase):
             self.assertEqual(provider.poll(), [])
 
 
+def pair_entry(physical="receiver-a", **changes):
+    info = dict(
+        vendor_id=0x0B05,
+        product_id=0x1ACE,
+        interface_number=2,
+        usage_page=0xFF02,
+        usage=1,
+        physical_id=physical,
+        path=(r"\\?\hid#vid_0b05&pid_1ace&mi_02&col01#" + physical).encode(),
+        input_report_length=64,
+        output_report_length=64,
+        input_report_sizes={"1": 64},
+        output_report_sizes={"1": 64},
+        input_report_proof="caps",
+        output_report_proof="caps",
+    )
+    info.update(changes)
+    return info
+
+
+def make_pair_reply(*pids):
+    frame = [0] * 64
+    frame[0], frame[1] = 0x01, 0xA0
+    for idx, pid in enumerate(pids):
+        off = 5 + idx * 4
+        frame[off], frame[off + 1] = pid & 0xFF, (pid >> 8) & 0xFF
+    return frame
+
+
+class AsusOmniDpiTests(unittest.TestCase):
+    @staticmethod
+    def _omni_bus(pair_pids=(0x1C0E,), level=86, charging=1, stages=(400, 800, 1600),
+                  active_stage=2, stage_count_byte=3, write_return_for_stage=None):
+        state = {
+            "pair_pids": list(pair_pids),
+            "active": active_stage,
+            "stages": list(stages),
+            "writes": [],
+            "opened": [],
+            "closed": [],
+        }
+
+        def factory():
+            class Dev:
+                path = None
+                queue = []
+
+                def open_path(self, path):
+                    self.path = path
+                    state["opened"].append(path)
+
+                def write(self, data):
+                    b = bytes(data)
+                    state["writes"].append((self.path, b))
+                    if len(b) == 64 and b[:2] == b"\x01\xA0":
+                        self.queue = [make_pair_reply(*state["pair_pids"])]
+                        return 64
+                    if len(b) == 64 and b[:3] == b"\x03\x12\x07":
+                        self.queue = [reply(level, charging)]
+                        return 64
+                    if len(b) == 64 and b[:3] == b"\x03\x12\x00":
+                        f = [0] * 64
+                        f[0], f[1], f[2] = 0x03, 0x12, 0x00
+                        f[11] = 0
+                        f[12] = state["active"]
+                        f[19] = stage_count_byte
+                        self.queue = [f]
+                        return 64
+                    if len(b) == 64 and b[:4] == b"\x03\x12\x04\x02":
+                        f = [0] * 64
+                        f[0], f[1], f[2], f[3] = 0x03, 0x12, 0x04, 0x02
+                        for i, dpi in enumerate(state["stages"]):
+                            raw = (dpi - 50) // 50
+                            off = 5 + i * 4
+                            f[off], f[off + 1] = raw & 0xFF, raw >> 8
+                            f[off + 2], f[off + 3] = raw & 0xFF, raw >> 8
+                        self.queue = [f]
+                        return 64
+                    if len(b) == 64 and b[:5] == b"\x03\x51\x31\x09\x00":
+                        if write_return_for_stage is not None:
+                            return write_return_for_stage
+                        state["active"] = b[5]
+                        f = [0] * 64
+                        f[0], f[1], f[2], f[3], f[4], f[5] = 0x03, 0x51, 0x31, 0x09, 0x00, b[5]
+                        self.queue = [f]
+                        return 64
+                    return 0
+
+                def read(self, length, timeout):
+                    return self.queue.pop(0) if self.queue else []
+
+                def close(self):
+                    state["closed"].append(self.path)
+
+            return Dev()
+
+        return factory, state
+
+    def test_pair_parser_handles_combo_duplicate_unknown_and_truncated(self):
+        self.assertEqual(A.parse_omni_mouse_pid(make_pair_reply(0x1C0E)), 0x1C0E)
+        # Keyboard (0x1C12) + paired OMNI mouse (0x1C0E) returns exact mouse PID
+        self.assertEqual(A.parse_omni_mouse_pid(make_pair_reply(0x1C12, 0x1C0E)), 0x1C0E)
+        self.assertIsNone(A.parse_omni_mouse_pid(make_pair_reply()))
+        self.assertIsNone(A.parse_omni_mouse_pid(make_pair_reply(0x1C6B)))
+        self.assertIsNone(A.parse_omni_mouse_pid(make_pair_reply(0x1C0E, 0x1C0E)))
+        non_zero_tail = [0xFF] * 64
+        non_zero_tail[0], non_zero_tail[1] = 0x01, 0xA0
+        self.assertIsNone(A.parse_omni_mouse_pid(non_zero_tail))
+
+    def test_paired_keris_ii_origin_upgrades_name_and_reads_dynamic_dpi_without_extra_diag(self):
+        inv = [pair_entry(), entry()]
+        factory, state = self._omni_bus(pair_pids=(0x1C0E,), level=86, charging=1,
+                                        stages=(400, 800, 1600), active_stage=2, stage_count_byte=3)
+        provider = P()
+        with patch.object(A.hid, "device", factory), patch.object(A.hidlist, "enumerate", return_value=inv):
+            status, = provider.poll()
+        self.assertEqual(status.name, "ROG Keris II Origin")
+        self.assertEqual((status.level, status.charging, status.verification_level), (86, True, "C"))
+        self.assertEqual(status.dpi["stages"], [400, 800, 1600])
+        self.assertEqual(status.dpi["current"], 800)
+        self.assertEqual(status.dpi["activeStageIndex"], 1)
+        self.assertEqual((status.dpi["minDpi"], status.dpi["maxDpi"], status.dpi["stepDpi"]), (100, 42000, 50))
+        self.assertTrue(status.dpi["canSet"] and not status.dpi["canEditValue"])
+        self.assertEqual(status.dpi_target["pair_pid"], 0x1C0E)
+        self.assertEqual(provider.diagnostics(), [])
+        self.assertEqual(state["opened"], state["closed"])
+
+    def test_missing_col01_proof_or_unknown_pair_falls_back_cleanly(self):
+        unproven = [pair_entry(input_report_sizes={"3": 64}, input_report_length=64), entry()]
+        factory1, state1 = self._omni_bus(pair_pids=(0x1C0E,))
+        prov1 = P()
+        with patch.object(A.hid, "device", factory1), patch.object(A.hidlist, "enumerate", return_value=unproven):
+            st1, = prov1.poll()
+        self.assertEqual(st1.name, "ROG OMNI 接收器（鼠标）")
+        self.assertIsNone(st1.dpi)
+        self.assertIsNone(st1.dpi_target)
+        self.assertEqual(prov1.diagnostics(), [])
+        self.assertEqual(len(state1["writes"]), 1)
+
+        unknown = [pair_entry(), entry()]
+        factory2, state2 = self._omni_bus(pair_pids=(0x1C6B,))
+        prov2 = P()
+        with patch.object(A.hid, "device", factory2), patch.object(A.hidlist, "enumerate", return_value=unknown):
+            st2, = prov2.poll()
+        self.assertEqual(st2.name, "ROG OMNI 接收器（鼠标）")
+        self.assertIsNone(st2.dpi)
+        self.assertEqual(prov2.diagnostics(), [])
+        self.assertEqual(len(state2["writes"]), 2)
+
+    def test_read_dpi_disabled_still_names_mouse_but_skips_dpi_queries(self):
+        inv = [pair_entry(), entry()]
+        factory, state = self._omni_bus(pair_pids=(0x1C0E,))
+        provider = P()
+        provider._read_dpi_enabled = False
+        with patch.object(A.hid, "device", factory), patch.object(A.hidlist, "enumerate", return_value=inv):
+            status, = provider.poll()
+        self.assertEqual(status.name, "ROG Keris II Origin")
+        self.assertIsNone(status.dpi)
+        self.assertEqual(len(state["writes"]), 2)
+
+    def test_set_device_dpi_stage_switch_mismatch_and_red_line_1(self):
+        inv = [pair_entry(), entry()]
+        factory, state = self._omni_bus(pair_pids=(0x1C0E,), stages=(400, 800, 1600),
+                                        active_stage=2, stage_count_byte=3)
+        provider = P()
+        with patch.object(A.hid, "device", factory), patch.object(A.hidlist, "enumerate", return_value=inv):
+            status, = provider.poll()
+        token = status.dpi["targetToken"]
+        target = status.dpi_target
+
+        # 1. Happy path stage switch 800 -> 1600 (stage 3)
+        with patch.object(A.hid, "device", factory):
+            res = provider.set_device_dpi(inv, target, 1600, 800, token)
+        self.assertEqual((res["success"], res["confirmedDpi"], res["outcomeUnknown"], res["error"]),
+                         (True, 1600, False, None))
+        self.assertEqual(res["dpi"]["activeStageIndex"], 2)
+        self.assertTrue(any(w[1][:6] == b"\x03\x51\x31\x09\x00\x03" for w in state["writes"]))
+
+        # 2. Live pair_pid mismatch blocks before touching Col03
+        factory_mismatch, state_mismatch = self._omni_bus(pair_pids=(0x1B65,), stages=(400, 800, 1600),
+                                                          active_stage=3, stage_count_byte=3)
+        with patch.object(A.hid, "device", factory_mismatch):
+            bad = provider.set_device_dpi(inv, target, 800, 1600, token)
+        self.assertEqual((bad["success"], bad["error"], bad["outcomeUnknown"]),
+                         (False, "dpi_target_changed", False))
+        self.assertEqual(len(state_mismatch["writes"]), 1)
+
+        # 3. Red-Line-1: zero/negative/bool write fails closed (outcomeUnknown=False); partial write stays unknown
+        next_token = res["dpi"]["targetToken"]
+        for zero_ret in (0, -1, False):
+            factory_zero, _ = self._omni_bus(pair_pids=(0x1C0E,), stages=(400, 800, 1600),
+                                             active_stage=3, stage_count_byte=3, write_return_for_stage=zero_ret)
+            with patch.object(A.hid, "device", factory_zero):
+                r_zero = provider.set_device_dpi(inv, res["dpi_target"] if "dpi_target" in res else target,
+                                                 800, 1600, next_token)
+            self.assertEqual((r_zero["success"], r_zero["error"], r_zero["outcomeUnknown"]),
+                             (False, "dpi_write_failed", False), zero_ret)
+
+        factory_part, _ = self._omni_bus(pair_pids=(0x1C0E,), stages=(400, 800, 1600),
+                                         active_stage=3, stage_count_byte=3, write_return_for_stage=12)
+        with patch.object(A.hid, "device", factory_part):
+            r_part = provider.set_device_dpi(inv, target, 800, 1600, next_token)
+        self.assertEqual((r_part["success"], r_part["error"], r_part["outcomeUnknown"]),
+                         (False, "dpi_readback_unconfirmed", True))
+
+
 if __name__ == "__main__":
     unittest.main()

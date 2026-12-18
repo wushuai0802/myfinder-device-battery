@@ -1007,11 +1007,11 @@ static class SkinWidgetTests {
 
                 // Verify all 5 micro_event finite durations & automatic timer stop
                 var cases = new[] {
-                    new { Type = "charging_started", MidMs = 450, EndMs = 920 },
-                    new { Type = "battery_full", MidMs = 550, EndMs = 1120 },
-                    new { Type = "device_connected", MidMs = 180, EndMs = 370 },
-                    new { Type = "device_disconnected", MidMs = 180, EndMs = 370 },
-                    new { Type = "first_adapted", MidMs = 650, EndMs = 1320 }
+                    new { Type = "charging_started", MidMs = 900, EndMs = 1820 },
+                    new { Type = "battery_full", MidMs = 1000, EndMs = 2020 },
+                    new { Type = "device_connected", MidMs = 600, EndMs = 1220 },
+                    new { Type = "device_disconnected", MidMs = 450, EndMs = 920 },
+                    new { Type = "first_adapted", MidMs = 1100, EndMs = 2220 }
                 };
                 for (int i = 0; i < cases.Length; i++) {
                     var c = cases[i];
@@ -1047,23 +1047,36 @@ static class SkinWidgetTests {
                     Check(borderActive.B > borderActive.R + 60 && borderActive.B != borderSettled.B, "first_adapted draws sky-blue (#7DD3FC) highlight border while active");
                 }
 
-                // Snapshot state transitions: charging=false -> true triggers finite animation, repeated charging=true does not re-trigger
+                // Re-establish an online non-charging baseline cleanly after synthetic micro_event tests
                 DateTime tSnap = t0.AddSeconds(200);
                 win.ApplyViewState(bento, buildSnap(true, false, 95), ApiConnectionState.Connected, "", "", tSnap);
+                win.StepAnimations(tSnap.AddMilliseconds(1250));
+                win.ApplyViewState(bento, buildSnap(true, false, 95), ApiConnectionState.Connected, "", "", tSnap.AddMilliseconds(1400));
                 Check(!win.HasActiveAnimations && !win.IsAnimationTimerEnabled, "baseline non-charging snapshot stays idle");
 
-                win.ApplyViewState(bento, buildSnap(true, true, 95), ApiConnectionState.Connected, "", "", tSnap.AddMilliseconds(100));
+                win.ApplyViewState(bento, buildSnap(true, true, 95), ApiConnectionState.Connected, "", "", tSnap.AddMilliseconds(1500));
                 Check(win.HasActiveAnimations && win.IsAnimationTimerEnabled, "snapshot transition to charging=true starts finite charging animation");
-                win.StepAnimations(tSnap.AddMilliseconds(1050));
+                win.StepAnimations(tSnap.AddMilliseconds(3350));
                 Check(!win.HasActiveAnimations && !win.IsAnimationTimerEnabled, "snapshot charging animation converges and stops timer");
 
-                win.ApplyViewState(bento, buildSnap(true, true, 96), ApiConnectionState.Connected, "", "", tSnap.AddMilliseconds(1100));
+                win.ApplyViewState(bento, buildSnap(true, true, 96), ApiConnectionState.Connected, "", "", tSnap.AddMilliseconds(3500));
                 Check(!win.HasActiveAnimations && !win.IsAnimationTimerEnabled, "subsequent snapshot while still charging does not re-trigger");
 
-                win.ApplyViewState(bento, buildSnap(true, true, 100), ApiConnectionState.Connected, "", "", tSnap.AddMilliseconds(1200));
+                win.ApplyViewState(bento, buildSnap(true, true, 100), ApiConnectionState.Connected, "", "", tSnap.AddMilliseconds(3600));
                 Check(win.HasActiveAnimations && win.IsAnimationTimerEnabled, "snapshot transition to 100% starts finite battery_full animation");
-                win.StepAnimations(tSnap.AddMilliseconds(2350));
+                win.StepAnimations(tSnap.AddMilliseconds(5650));
                 Check(!win.HasActiveAnimations && !win.IsAnimationTimerEnabled, "snapshot battery_full animation converges and stops timer");
+
+                // Sleep -> Wake snapshot transition (Online: false -> true) starts 1200ms DeviceConnected animation
+                var sleepSnap = buildSnap(true, false, 70);
+                sleepSnap.Devices[0].Online = false;
+                win.ApplyViewState(bento, sleepSnap, ApiConnectionState.Connected, "", "", tSnap.AddSeconds(6));
+                win.ApplyViewState(bento, buildSnap(true, false, 70), ApiConnectionState.Connected, "", "", tSnap.AddSeconds(7));
+                Check(win.HasActiveAnimations && win.IsAnimationTimerEnabled, "snapshot sleep -> wake starts finite DeviceConnected animation");
+                win.StepAnimations(tSnap.AddSeconds(7).AddMilliseconds(600));
+                Check(win.HasActiveAnimations && win.IsAnimationTimerEnabled, "sleep -> wake animation stays active mid-duration (600ms)");
+                win.StepAnimations(tSnap.AddSeconds(7).AddMilliseconds(1250));
+                Check(!win.HasActiveAnimations && !win.IsAnimationTimerEnabled, "sleep -> wake animation settles cleanly after 1200ms");
 
                 // Window Hide() immediately stops timer even if animation is in flight
                 win.ApplyMicroEvent(new ApiMicroEvent { Schema = 1, Type = "first_adapted", DeviceId = "m1" }, tSnap.AddSeconds(10));
@@ -1219,7 +1232,8 @@ static class SkinWidgetTests {
         Check(anim.TriggerFromEvent(new ApiMicroEvent { Schema = 1, Type = "device_connected", DeviceId = "m1" }, t0), "trigger animation");
         DateTime rolledBack = t0.AddHours(-2);
         Check(anim.Step(rolledBack) && anim.HasActiveAnimations, "Step rebases StartUtc on backward clock jump");
-        Check(!anim.Step(rolledBack.AddMilliseconds(400)) && !anim.HasActiveAnimations, "animation completes normally after clock rollback instead of freezing for 2 hours");
+        Check(anim.Step(rolledBack.AddMilliseconds(600)) && anim.HasActiveAnimations, "animation stays smoothly active mid-duration after clock rollback");
+        Check(!anim.Step(rolledBack.AddMilliseconds(1250)) && !anim.HasActiveAnimations, "animation completes normally after clock rollback instead of freezing for 2 hours");
 
         // 3. RoundRect rejects non-finite coordinates without leaking GraphicsPath
         using (var p1 = SkinRenderer.RoundRect(Single.NaN, 0f, 100f, 50f, 8f))
