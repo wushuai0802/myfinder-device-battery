@@ -148,7 +148,21 @@ class HyperXFlightSProvider(Provider):
 
     def _query(self, dev, info: dict) -> Optional[tuple]:
         request = make_request(info["output_report_length"])
-        if dev.write(request) != len(request):
+        if info["product_id"] == CLOUD2_KINGSTON_PID:
+            try:
+                # Kingston 0951:1718 needs a Windows HID input pre-read before writing Output 0x06.
+                dev.get_input_report(OUTPUT_ID, info["input_report_length"])
+            except (OSError, ValueError, AttributeError):
+                self._diag.append("Flight S Kingston pre-read unavailable; continuing")
+        written = dev.write(request)
+        if written != len(request) and info["product_id"] == CLOUD2_KINGSTON_PID:
+            sender = getattr(dev, "set_output_report", None)
+            if callable(sender):
+                try:
+                    written = sender(request)
+                except (OSError, ValueError):
+                    written = -1
+        if written != len(request):
             self._diag.append("Flight S battery write short/failed; no retry")
             return None
         in_len = info["input_report_length"]

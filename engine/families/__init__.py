@@ -37,6 +37,7 @@ _RECEIVER_PARENTS = {
     ("razer_blackshark_v3_pro_rx", 0x1532, 0x0577),
     ("razer_blackshark_v3_pro_xbox_rx", 0x1532, 0x0A55),
     ("razer_blackshark_v3", 0x1532, 0x101B),
+    ("dareu_jm_24g", 0x260D, 0x1114),
     ("dareu_jm_24g", 0x260D, 0x1156),
     ("dareu_jm_24g", 0x260D, 0x1175),
     ("dareu_jm_24g", 0x260D, 0x1257),

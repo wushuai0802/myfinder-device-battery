@@ -72,9 +72,11 @@ class DareuJm24gTests(unittest.TestCase):
         self.assertEqual(self.family.level, "C")
         self.assertEqual(self.family.kind, "mouse")
         self.assertFalse(self.family.probe)
-        self.assertEqual(len(self.family.devices), 4)
+        self.assertEqual(len(self.family.devices), 5)
         by_pid = {d.product_id: d for d in self.family.devices}
-        self.assertEqual(set(by_pid), {0x1156, 0x1175, 0x1257, 0x1261})
+        self.assertEqual(set(by_pid), {0x1114, 0x1156, 0x1175, 0x1257, 0x1261})
+        self.assertEqual((by_pid[0x1114].vendor_id, by_pid[0x1114].name, by_pid[0x1114].product_string),
+                         (0x260D, "Dareu 2.4G 鼠标", "2.4G Wireless Receiver"))
         self.assertEqual((by_pid[0x1156].vendor_id, by_pid[0x1156].product_string),
                          (0x260D, "2.4G Wireless Receiver"))
         self.assertEqual((by_pid[0x1175].vendor_id, by_pid[0x1175].name, by_pid[0x1175].product_string),
@@ -237,6 +239,25 @@ class DareuJm24gTests(unittest.TestCase):
                 out, _ = poll([mouse, bad], bad_dev)
             self.assertEqual(out, [])
             self.assertEqual(bad_dev.writes, [])
+
+    def test_260d_1114_tm265_receiver_reads_battery(self):
+        self.assertIn(("dareu_jm_24g", 0x260D, 0x1114), families._RECEIVER_PARENTS)
+        rx = receiver(
+            product_id=0x1114,
+            product_string="2.4G Wireless Receiver",
+            path=b"dareu-1114-ff02",
+            physical_id=r"pnp:usb\vid_260d&pid_1114\6&1114&0&5",
+        )
+        mouse = dict(rx, usage_page=1, usage=2, path=b"dareu-1114-mouse")
+        dev = FakeDevice([gate_reply(1), battery_reply(82, 1)])
+        with patch.object(families, "families", return_value={self.family.id: self.family}):
+            statuses, _ = poll([mouse, rx], dev)
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual(
+            (statuses[0].name, statuses[0].level, statuses[0].charging, statuses[0].charging_known),
+            ("Dareu 2.4G 鼠标", 82, True, True),
+        )
+        self.assertEqual(dev.writes, [GATE_REQUEST, BATTERY_REQUEST])
 
 
 if __name__ == "__main__":
