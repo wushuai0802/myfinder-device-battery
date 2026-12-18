@@ -218,11 +218,29 @@ class TestEdifierAudio(unittest.TestCase):
 
 class TestSonyInzoneH9(unittest.TestCase):
     def test_hci_frames_and_provider(self):
-        req_conn = sony_inzone_h9.make_hci_request(0x42, 0x01)
-        self.assertEqual(len(req_conn), 12)
-        self.assertEqual(req_conn[-1], sum(req_conn[4:11]) & 0xFF)
-        req_bat = sony_inzone_h9.make_hci_request(0x44, 0x04)
-        self.assertEqual(len(req_bat), 12)
+        # Frames mirrored from InZoneH9Tray / Octans / ferloom inzone.rs.
+        self.assertEqual(
+            sony_inzone_h9.make_hci_request(0x21, 0x01),
+            bytes.fromhex("01 00 FC 08 96 C3 21 01 01 01 00 7D"),
+        )
+        self.assertEqual(
+            sony_inzone_h9.make_hci_request(0x41, 0x02),
+            bytes.fromhex("01 00 FC 08 96 C3 41 02 01 01 00 9E"),
+        )
+        self.assertEqual(
+            sony_inzone_h9.make_hci_request(0x41, 0x04),
+            bytes.fromhex("01 00 FC 08 96 C3 41 04 01 01 00 A0"),
+        )
+        self.assertEqual(
+            sony_inzone_h9.make_hci_request(0x41, 0x04, 2),
+            bytes.fromhex("01 00 FC 08 96 C3 41 04 01 02 00 A1"),
+        )
+        # The mis-derived command pairs shipped before are refused outright.
+        for command, event_id in ((0x42, 0x01), (0x44, 0x04)):
+            with self.assertRaises(ValueError):
+                sony_inzone_h9.make_hci_request(command, event_id)
+        with self.assertRaises(ValueError):
+            sony_inzone_h9.make_hci_request(0x41, 0x04, 3)
 
         # Build connected event + battery event with garbage prefix
         conn_body = bytes([0x04, 0xFF, 0x0A, 0x00, 0x96, 0xC3, 0x12, 0x01, 0x10, 0x01, 0x00, 0x01])
@@ -232,6 +250,22 @@ class TestSonyInzoneH9(unittest.TestCase):
         bat_body = bytes([0x04, 0xFF, 0x0B, 0x00, 0x96, 0xC3, 0x14, 0x04, 0x10, 0x01, 0x00, 0x01, 88])
         bat_ev = bat_body + bytes([sum(bat_body[4:]) & 0xFF])
         self.assertEqual(sony_inzone_h9.parse_battery_event(bat_ev), (88, True))
+
+        # Unsolicited battery notifications (0xA0) are accepted too.
+        notify_body = bytes([0x04, 0xFF, 0x0B, 0x00, 0x96, 0xC3, 0x14, 0x04, 0xA0, 0x01, 0x00, 0x00, 64])
+        notify_ev = notify_body + bytes([sum(notify_body[4:]) & 0xFF])
+        self.assertEqual(sony_inzone_h9.parse_battery_event(notify_ev), (64, False))
+
+        # Transaction 2 replies only match the retry transaction.
+        txn2_body = bytes([0x04, 0xFF, 0x0B, 0x00, 0x96, 0xC3, 0x14, 0x04, 0x10, 0x02, 0x00, 0x00, 42])
+        txn2_ev = txn2_body + bytes([sum(txn2_body[4:]) & 0xFF])
+        self.assertIsNone(sony_inzone_h9.parse_battery_event(txn2_ev))
+        self.assertEqual(sony_inzone_h9.parse_battery_event(txn2_ev, 2), (42, False))
+
+        # Status init replies (0x14 0x02, 18 bytes) are recognized.
+        status_body = bytes([0x04, 0xFF, 0x0F, 0x00, 0x96, 0xC3, 0x14, 0x02, 0x10, 0x01, 0x00]) + bytes(6)
+        status_ev = status_body + bytes([sum(status_body[4:]) & 0xFF])
+        self.assertTrue(sony_inzone_h9.parse_status_event(status_ev))
 
         # Provider poll with mocked port enum & query
         prov = sony_inzone_h9.SonyInzoneH9Provider(
@@ -247,6 +281,46 @@ class TestSonyInzoneH9(unittest.TestCase):
             sony_inzone_h9.normalize_port_entry("USB\\VID_054C&PID_0E53&MI_03\\1234", "USB\\VID_054C&PID_0E53\\1234", "com5"),
             ("pnp:usb\\vid_054c&pid_0e53\\1234", "COM5"),
         )
+
+    def test_hci_sequence_order_and_transaction_retry(self):
+        calls = []
+
+        def fake_exchange(cmd, ev_id, parser, transaction=1):
+            calls.append((cmd, ev_id, transaction))
+            if (cmd, ev_id) == (0x21, 0x01):
+                return True
+            if (cmd, ev_id) == (0x41, 0x02):
+                return True
+            if (cmd, ev_id, transaction) == (0x41, 0x04, 1):
+                return None
+            return (51, False)
+
+        self.assertEqual(sony_inzone_h9.run_hci_sequence(fake_exchange), ("ok", (51, False)))
+        self.assertEqual(calls, [(0x21, 0x01, 1), (0x41, 0x02, 1), (0x41, 0x04, 1), (0x41, 0x04, 2)])
+
+        # Headset offline: link check answers 0 and no battery query is sent.
+        calls.clear()
+
+        def offline(cmd, ev_id, parser, transaction=1):
+            calls.append((cmd, ev_id, transaction))
+            return False if (cmd, ev_id) == (0x21, 0x01) else None
+
+        self.assertEqual(sony_inzone_h9.run_hci_sequence(offline), ("offline", None))
+        self.assertEqual(calls, [(0x21, 0x01, 1)])
+
+        # A missing status init reply must not stop the battery query.
+        calls.clear()
+
+        def no_init_reply(cmd, ev_id, parser, transaction=1):
+            calls.append((cmd, ev_id, transaction))
+            if (cmd, ev_id) == (0x21, 0x01):
+                return True
+            if (cmd, ev_id) == (0x41, 0x02):
+                return None
+            return (77, True)
+
+        self.assertEqual(sony_inzone_h9.run_hci_sequence(no_init_reply), ("ok", (77, True)))
+        self.assertEqual(calls, [(0x21, 0x01, 1), (0x41, 0x02, 1), (0x41, 0x04, 1)])
 
 
 if __name__ == "__main__":

@@ -1372,7 +1372,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/sony_inzone_h9.py",
-      "matchScope": "精确 USB\\VID_054C&PID_0E53 对应 Windows COM 虚拟串口（115200 8N1，不触碰其他串口）",
+      "matchScope": "精确 USB\\VID_054C&PID_0E53 对应 Windows COM 虚拟串口（115200 8N1，静默时回退 460800，DTR/RTS 置位，不触碰其他串口）；只读 Sony HCI GET：链路检查 0x21/0x01 → 状态初始化 0x41/0x02 → 电量查询 0x41/0x04（事务 2 重试）",
       "reference": "engine/upstream-protocols.md#oss-batch-v143b3"
     },
     {

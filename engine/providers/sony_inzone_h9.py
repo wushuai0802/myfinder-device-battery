@@ -1,22 +1,29 @@
 """Sony INZONE H9 / H7 (054C:0E53) read-only USB COM serial HCI battery reader (Grade C).
 
-Protocol facts referenced cleanly from InZoneH9Tray (inzone_tray.py),
+Protocol facts referenced cleanly from janit88/InZoneH9Tray (inzone_tray.py),
 s0ng1v/Octans (GPL-3.0, engine/sony_h9.c) and
 ferloom/Wireless-Device-Battery-Monitor (GPL-3.0, src/drivers/inzone.rs;
 no upstream code copied), corroborated by user diagnostics (#1439, #1594,
-#1767, #1769, #1776):
+#1767, #1769, #1776, #2357, #2468):
 - Enumerates present Windows COM ports strictly via SetupAPI
   (`GUID_DEVINTERFACE_COMPORT`), matching ONLY `USB\\VID_054C&PID_0E53` and
   resolving the composite USB parent via `CM_Get_Parent`. Never opens or writes
   any other COM port.
-- Opens the verified COM port at 115200 baud, 8N1 (fails gracefully if INZONE
-  Hub owns the port).
-- Sends read-only Sony vendor HCI GET commands with 8-bit payload checksum:
-  1. Connection query (`cmd=0x42, id=0x01`): `01 00 FC 08 96 C3 42 01 01 01 00 <sum>`
+- Opens the verified COM port at 115200 baud, 8N1, with DTR and RTS asserted
+  (fails gracefully if INZONE Hub owns the port). Several receivers only answer
+  at 115200 while INZONE Hub 1.0.20+ opens the port at 460800, so a silent
+  115200 attempt is retried once at 460800.
+- Sends read-only Sony vendor HCI GET commands with 8-bit payload checksum
+  (sum of bytes 4..10):
+  1. Link check (`cmd=0x21, id=0x01`): `01 00 FC 08 96 C3 21 01 01 01 00 <sum>`
      -> event `04 FF 0A 00 96 C3 12 01 10 01 00 <connected 0|1> <sum>`
-  2. Battery query (`cmd=0x44, id=0x04`, only when connected):
-     `01 00 FC 08 96 C3 44 04 01 01 00 <sum>`
-     -> event `04 FF 0B 00 96 C3 14 04 10 01 00 <charging 0|1> <percent 0..100> <sum>`
+  2. Status init (`cmd=0x41, id=0x02`, only when connected):
+     `01 00 FC 08 96 C3 41 02 01 01 00 <sum>`
+     -> event `04 FF 0F 00 96 C3 14 02 10 01 00 <payload> <sum>`
+  3. Battery query (`cmd=0x41, id=0x04`, after status init):
+     `01 00 FC 08 96 C3 41 04 01 01 00 <sum>` (retried with transaction 2)
+     -> event `04 FF 0B 00 96 C3 14 04 10 01 00 <charging 0|1> <percent> <sum>`
+     or an unsolicited `14 04 A0` battery notification.
 No EQ, ANC, LED, pairing or firmware commands exist in this module.
 """
 from __future__ import annotations
@@ -41,8 +48,10 @@ PARENT_ID_RE = re.compile(r"^USB\\VID_054C&PID_0E53\\[^\\\s]+$", re.I)
 COM_NAME_RE = re.compile(r"^COM([1-9][0-9]{0,2})$")
 
 BAUD_RATE = 115200
+FALLBACK_BAUD_RATE = 460800
 EXCHANGE_TIMEOUT_S = 0.65
 MAX_EXCHANGE_READS = 2048
+_SETTLE_SECONDS = 0.25
 
 _LOAD_LIBRARY_SEARCH_SYSTEM32 = 0x00000800
 _DIGCF_PRESENT = 0x00000002
@@ -55,6 +64,8 @@ _INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
 _GENERIC_READ_WRITE = 0xC0000000
 _OPEN_EXISTING = 3
 _PURGE_RX_TX = 0x000F
+# DCB fFlags: fBinary(bit0)=1, fDtrControl(bits4..5)=1(ENABLE), fRtsControl(bits12..13)=1(ENABLE)
+_DCB_FLAGS = 0x0001 | (1 << 4) | (1 << 12)
 
 
 class _GUID(ctypes.Structure):
@@ -115,15 +126,20 @@ def _hci_sum(buf: bytes, start: int, end_excl: int) -> int:
     return sum(buf[start:end_excl]) & 0xFF
 
 
-def make_hci_request(command: int, event_id: int) -> bytes:
+_HCI_COMMANDS = ((0x21, 0x01), (0x41, 0x02), (0x41, 0x04))
+
+
+def make_hci_request(command: int, event_id: int, transaction: int = 1) -> bytes:
     if (type(command) is not int or type(event_id) is not int
-            or (command, event_id) not in ((0x42, 0x01), (0x44, 0x04))):
+            or (command, event_id) not in _HCI_COMMANDS):
         raise ValueError("unexpected Sony INZONE H9 HCI command")
-    body = bytes((0x01, 0x00, 0xFC, 0x08, 0x96, 0xC3, command, event_id, 0x01, 0x01, 0x00))
+    if type(transaction) is not int or transaction not in (1, 2):
+        raise ValueError("invalid Sony INZONE H9 HCI transaction")
+    body = bytes((0x01, 0x00, 0xFC, 0x08, 0x96, 0xC3, command, event_id, 0x01, transaction, 0x00))
     return body + bytes((_hci_sum(body, 4, 11),))
 
 
-def _find_event(data: bytes, ev_type: int, ev_id: int, length: int) -> Optional[bytes]:
+def _find_event(data: bytes, ev_type: int, ev_id: int, length: int, transaction: int = 1) -> Optional[bytes]:
     if not isinstance(data, (bytes, bytearray)) or len(data) < length:
         return None
     limit = len(data) - length + 1
@@ -131,23 +147,49 @@ def _find_event(data: bytes, ev_type: int, ev_id: int, length: int) -> Optional[
         p = data[i:i + length]
         if (p[0] == 0x04 and p[1] == 0xFF and p[2] == length - 3 and p[3] == 0x00
                 and p[4] == 0x96 and p[5] == 0xC3 and p[6] == ev_type and p[7] == ev_id
-                and p[8] == 0x10 and p[9] == 0x01 and p[10] == 0x00 and p[11] <= 1
+                and ((p[8] == 0x10 and p[9] in (1, transaction) and p[10] == 0x00)
+                     or (ev_type == 0x14 and ev_id == 0x04 and p[8] == 0xA0))
+                and (ev_id == 2 or p[11] <= 1)
                 and (ev_id != 4 or p[12] <= 100)
                 and _hci_sum(p, 4, length - 1) == p[length - 1]):
             return bytes(p)
     return None
 
 
-def parse_connected_event(data: bytes) -> Optional[bool]:
-    ev = _find_event(data, 0x12, 0x01, 13)
+def parse_connected_event(data: bytes, transaction: int = 1) -> Optional[bool]:
+    ev = _find_event(data, 0x12, 0x01, 13, transaction)
     return (ev[11] == 1) if ev is not None else None
 
 
-def parse_battery_event(data: bytes) -> Optional[Tuple[int, bool]]:
-    ev = _find_event(data, 0x14, 0x04, 14)
+def parse_status_event(data: bytes, transaction: int = 1) -> Optional[bool]:
+    return True if _find_event(data, 0x14, 0x02, 18, transaction) is not None else None
+
+
+def parse_battery_event(data: bytes, transaction: int = 1) -> Optional[Tuple[int, bool]]:
+    ev = _find_event(data, 0x14, 0x04, 14, transaction)
     if ev is None:
         return None
     return ev[12], (ev[11] == 1)
+
+
+def run_hci_sequence(exchange: Callable[..., object]) -> Tuple[str, Optional[Tuple[int, bool]]]:
+    """Link check -> status init -> battery query, retrying with transaction 2."""
+    connected = exchange(0x21, 0x01, parse_connected_event, 1)
+    if connected is False:
+        return "offline", None
+    if connected is not True:
+        return "no_reply", None
+    # Status init is a prerequisite for battery replies; a missing answer is skipped.
+    exchange(0x41, 0x02, parse_status_event, 1)
+    bat = exchange(0x41, 0x04, parse_battery_event, 1)
+    if bat is None:
+        bat = exchange(0x41, 0x04, parse_battery_event, 2)
+    if not isinstance(bat, (tuple, list)) or len(bat) != 2:
+        return "no_reply", None
+    level, charging = bat
+    if type(level) is not int or not 0 <= level <= 100 or not isinstance(charging, bool):
+        return "no_reply", None
+    return "ok", (level, charging)
 
 
 def normalize_port_entry(device_id: object, parent_id: object, port_name: object) -> Optional[Tuple[str, str]]:
@@ -275,23 +317,25 @@ def _win32_query_port(com_port: str) -> Tuple[str, Optional[Tuple[int, bool]]]:
     if not handle or handle == _INVALID_HANDLE_VALUE:
         return "busy", None
     try:
-        dcb = _DCB()
-        dcb.DCBlength = ctypes.sizeof(_DCB)
-        if not k32.GetCommState(handle, ctypes.byref(dcb)):
-            return "io_error", None
-        dcb.BaudRate = BAUD_RATE
-        dcb.ByteSize = 8
-        dcb.Parity = 0
-        dcb.StopBits = 0
-        dcb.fFlags = 0x0001  # fBinary
-        if not k32.SetCommState(handle, ctypes.byref(dcb)):
-            return "io_error", None
-        timeouts = _COMMTIMEOUTS(20, 0, 80, 0, 150)
-        k32.SetCommTimeouts(handle, ctypes.byref(timeouts))
-        k32.PurgeComm(handle, _PURGE_RX_TX)
+        def configure(baud: int) -> bool:
+            dcb = _DCB()
+            dcb.DCBlength = ctypes.sizeof(_DCB)
+            if not k32.GetCommState(handle, ctypes.byref(dcb)):
+                return False
+            dcb.BaudRate = baud
+            dcb.ByteSize = 8
+            dcb.Parity = 0
+            dcb.StopBits = 0
+            dcb.fFlags = _DCB_FLAGS
+            if not k32.SetCommState(handle, ctypes.byref(dcb)):
+                return False
+            timeouts = _COMMTIMEOUTS(20, 0, 80, 0, 150)
+            k32.SetCommTimeouts(handle, ctypes.byref(timeouts))
+            k32.PurgeComm(handle, _PURGE_RX_TX)
+            return True
 
-        def exchange(cmd: int, ev_id: int, parser: Callable[[bytes], object]):
-            req = make_hci_request(cmd, ev_id)
+        def exchange(cmd: int, ev_id: int, parser: Callable[..., object], transaction: int = 1):
+            req = make_hci_request(cmd, ev_id, transaction)
             written = ctypes.c_uint32(0)
             if not k32.WriteFile(handle, req, len(req), ctypes.byref(written), None) or written.value < len(req):
                 return None
@@ -312,20 +356,20 @@ def _win32_query_port(com_port: str) -> Tuple[str, Optional[Tuple[int, bool]]]:
                     acc.extend(chunk.raw[:min(got.value, 128)])
                     if len(acc) > 512:
                         del acc[:-64]
-                    res = parser(bytes(acc))
+                    res = parser(bytes(acc), transaction)
                     if res is not None:
                         return res
             return None
 
-        connected = exchange(0x42, 0x01, parse_connected_event)
-        if connected is False:
-            return "offline", None
-        if connected is not True:
-            return "no_reply", None
-        bat = exchange(0x44, 0x04, parse_battery_event)
-        if bat is None:
-            return "no_reply", None
-        return "ok", bat
+        tag, result = "no_reply", None
+        for baud in (BAUD_RATE, FALLBACK_BAUD_RATE):
+            if not configure(baud):
+                return "io_error", None
+            time.sleep(_SETTLE_SECONDS)
+            tag, result = run_hci_sequence(exchange)
+            if tag != "no_reply":
+                return tag, result
+        return tag, result
     finally:
         k32.CloseHandle(handle)
 
