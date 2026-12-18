@@ -1,7 +1,7 @@
 # MyFinder Device Battery — GitHub 协助者工程交接与协作指南
 
 > **同步基线**：`2026-12-09` ｜ **仓库**：`wushuai0802/myfinder-device-battery`（AGPL-3.0）  
-> **当前版本**：正式版 **`v1.4.3`**（GitHub Latest）｜ 最新公开测试版 **`v1.4.4-beta.3`** ｜ 主干 `main` @ `3339f5ae`（下一测试版起跳 **`1.4.4-beta.4`**）
+> **当前版本**：正式版 **`v1.4.3`**（GitHub Latest）｜ 最新公开测试版 **`v1.4.4-beta.4`** ｜ 主干 `main` @ `f969d2fb`（下一测试版起跳 **`1.4.4-beta.5`**）
 
 欢迎加入 **MyFinder Device Battery** 项目协作！这份交接文档汇总了项目当前基线、**UI / Plugin / Devices / Release** 四条并行工作线的最新同步进度、技术执行方案、安全与质量红线、本地验证命令以及推荐上手切入点，帮助你快速对齐上下文并安全高效地提交 PR。
 
