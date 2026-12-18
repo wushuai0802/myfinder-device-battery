@@ -89,7 +89,9 @@ PIDS: Dict[int, str] = {
 }
 
 READ_TIMEOUT_MS = 600
-MAX_READS = 10
+MAX_READS = 1000
+MAX_DRAIN_READS = 32
+CYCLONE2_FALLBACK_CMDS = (0xF2, 0x0B)
 
 
 def is_cyclone_product(product: object) -> bool:
@@ -212,7 +214,7 @@ class GameSirProvider(Provider):
         dev = open_hid_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
-            for _ in range(4):
+            for _ in range(MAX_DRAIN_READS):
                 if not dev.read(read_len, 1):
                     break
             written = dev.write(request)
@@ -298,6 +300,13 @@ class GameSirProvider(Provider):
                     self._diag.append(f"3537:{pid:04X} FFF0:0040 0F/12 unproven; skipped")
                     continue
                 res = self._exchange(proven[0]["path"], make_report12_request(cmd), 64, parse_report12_reply)
+                if res is None and pid in (0x0575, 0x100B):
+                    for alt_cmd in CYCLONE2_FALLBACK_CMDS:
+                        if alt_cmd == cmd:
+                            continue
+                        res = self._exchange(proven[0]["path"], make_report12_request(alt_cmd), 64, parse_report12_reply)
+                        if res is not None:
+                            break
                 if res is None:
                     continue
                 level, charging = res
