@@ -178,7 +178,8 @@ def _parse_frame(reply, encap, offset):
 
 def _dpi_page(dev, offset):
     request = _feature_request(DPI_MAIN, offset)
-    if dev.send_feature_report(request) != len(request):
+    written = dev.send_feature_report(request)
+    if type(written) is not int or written <= 0 or written < len(request):
         raise ValueError("dpi_write_failed")
     time.sleep(DPI_PAUSE_S)
     reply = dev.get_feature_report(REPORT_ID, REPORT_BYTES)
@@ -381,7 +382,11 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token):
                                   fresh["stages"][index][0], color, fresh["max_dpi"])
         request = _feature_request(DPI_SET_MAIN, DPI_SET_OFFSET, payload)
         attempted = True
-        if dev.send_feature_report(request) != len(request):
+        written = dev.send_feature_report(request)
+        if type(written) is not int or written <= 0:
+            attempted = False
+            return result("dpi_write_failed", unknown=False)
+        if written < len(request):
             return result("dpi_readback_unconfirmed", unknown=True)
         time.sleep(DPI_WRITE_PAUSE_S)
         try:
@@ -390,11 +395,21 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token):
             dev.get_feature_report(REPORT_ID, REPORT_BYTES)
         except (OSError, ValueError, TypeError, AttributeError, KeyError, IndexError):
             pass
-        after_view, after_target, after_active = dpi_state(dev, info)
-        if after_target["stages"] != fresh["stages"] or after_active != index:
-            view = after_view
+        # Single 4F:40 page readback keeps a 6-stage switch within 8 writes (6 + 1 + 1).
+        after_sensor = _dpi_page(dev, DPI_SENSOR_OFFSET)
+        after_single_axis = bool(after_sensor[1] & 0x80)
+        after_active = ((after_sensor[2] >> 4) & 0x0F) - 1
+        after_declared = after_sensor[2] & 0x0F
+        after_count = after_declared if 1 <= after_declared <= DPI_MAX_STAGES else DPI_DEFAULT_STAGES
+        if after_single_axis or after_count != len(fresh["stages"]) or after_active != index:
+            if 0 <= after_active < len(fresh["stages"]):
+                view = _dpi_view(
+                    fresh,
+                    after_active,
+                    "dpi_dual_axis_unsupported" if after_single_axis else None,
+                )
             return result("dpi_readback_mismatch", unknown=True)
-        view = after_view
+        view = _dpi_view(fresh, after_active)
         return result(success=True)
     except Exception:
         return result("dpi_readback_unconfirmed" if attempted else "dpi_read_failed",

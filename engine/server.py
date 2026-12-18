@@ -1304,7 +1304,7 @@ def reader_child():
                         extra_kwargs["stage_index"] = stage_index
                     write_budget = (
                         LOGITECH_USER_CONTROL_WRITE_BUDGET if name == "logitech"
-                        else (16 if name in ("pulsar", "families") else DEFAULT_USER_CONTROL_WRITE_BUDGET)
+                        else (16 if name in ("pulsar", "families", "valkyrie") else DEFAULT_USER_CONTROL_WRITE_BUDGET)
                     )
                     ctx = (
                         explicit_user_control_context(

@@ -14,6 +14,7 @@ import _hidstub  # noqa: F401,E402
 import battery_hid as H  # noqa: E402
 import catalog  # noqa: E402
 import device_pack  # noqa: E402
+import hid_guard  # noqa: E402
 import known_ids  # noqa: E402
 import server  # noqa: E402
 from providers import valkyrie as V  # noqa: E402
@@ -643,14 +644,80 @@ class DpiTests(unittest.TestCase):
         self.assertTrue(same["success"])
         self.assertFalse(any(frame[5] == 0x3A for frame in dev.writes))
 
+    def test_set_device_dpi_guarded_6_and_8_stage_write_budgets_and_padded_returns(self):
+        for count, budget, expected_writes in ((6, hid_guard.DEFAULT_USER_CONTROL_WRITE_BUDGET, 8), (8, 16, 9)):
+            with self.subTest(count=count, budget=budget):
+                pages = self.pages(count=count)
+
+                def on_write(dev_obj, frame):
+                    payload = frame[7:7 + frame[3]]
+                    gear = payload[0] >> 4
+                    dev_obj.pages[0x40][2] = ((gear & 0x0F) << 4) | (dev_obj.pages[0x40][2] & 0x0F)
+
+                raw_dev = DpiDevice(pages, on_write=on_write, write_return=65)
+                info = entry()
+                with patch.object(V.battery_hid, "hid", SimpleNamespace(device=lambda: raw_dev)):
+                    view, target, _ = V.dpi_state(raw_dev, info)
+                raw_dev.writes.clear()
+
+                guarded_dev = DpiDevice(pages, on_write=on_write, write_return=65)
+                seen_guarded = []
+
+                def make_dev():
+                    return guarded_dev
+
+                fake_hid_mod = SimpleNamespace(device=make_dev)
+                with patch.dict(sys.modules, {"hid": fake_hid_mod}), \
+                        patch.object(V, "time", SimpleNamespace(sleep=lambda delay: None)), \
+                        hid_guard.explicit_user_control_context(
+                            "valkyrie",
+                            allowed_paths=frozenset({info["path"]}),
+                            max_writes_per_scope=budget,
+                        ), \
+                        patch.object(V.battery_hid, "hid", fake_hid_mod):
+                    seen_guarded.append(getattr(fake_hid_mod.device, "_myfinder_hid_guard", False))
+                    result = V.set_device_dpi([info], target, 800, 400, view["targetToken"])
+
+                self.assertEqual(seen_guarded, [True])
+                self.assertTrue(result["success"])
+                self.assertFalse(result["outcomeUnknown"])
+                self.assertEqual(result["confirmedDpi"], 800)
+                self.assertEqual(result["dpi"]["current"], 800)
+                self.assertEqual(len(guarded_dev.writes), expected_writes)
+        # Verify deterministic write failures vs short writes in set_device_dpi and padded dpi_state
+        padded_dev = DpiDevice(self.pages(), write_return=65)
+        p_view, _, _ = V.dpi_state(padded_dev, entry())
+        self.assertEqual(p_view["current"], 400)
+
+        for bad_return, expect_err, expect_unknown in ((0, "dpi_write_failed", False), (None, "dpi_write_failed", False), (16, "dpi_readback_unconfirmed", True)):
+            with self.subTest(bad_return=bad_return):
+                dev = DpiDevice(self.pages())
+                orig_send = dev.send_feature_report
+
+                def send_maybe_fail(frame, ret=bad_return, orig=orig_send):
+                    if list(frame)[5] == 0x3A:
+                        return ret
+                    return orig(frame)
+
+                dev.send_feature_report = send_maybe_fail
+                info = entry()
+                with patch.object(V.battery_hid, "hid", SimpleNamespace(device=lambda: dev)), \
+                        patch.object(V, "time", SimpleNamespace(sleep=lambda delay: None)):
+                    view, target, _ = V.dpi_state(dev, info)
+                    res = V.set_device_dpi([info], target, 800, 400, view["targetToken"])
+                self.assertFalse(res["success"])
+                self.assertEqual(res["error"], expect_err)
+                self.assertIs(res["outcomeUnknown"], expect_unknown)
+
 
 class DpiDevice:
     """Fake Feature 03 collection answering DPI read pages and one 3A write."""
 
-    def __init__(self, pages, on_write=None):
+    def __init__(self, pages, on_write=None, *, write_return=64):
         self.pages = {key: list(value) for key, value in pages.items()}
         self.writes = []
         self.on_write = on_write
+        self.write_return = write_return
         self.offset = None
         self.path = None
         self.closed = False
@@ -666,7 +733,7 @@ class DpiDevice:
         if values[5] == 0x3A and self.on_write:
             self.on_write(self, values)
         self.offset = values[6]
-        return 64
+        return self.write_return
 
     def get_feature_report(self, report_id, length):
         assert (report_id, length) == (3, 64)
