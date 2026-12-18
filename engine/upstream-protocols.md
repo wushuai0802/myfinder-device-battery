@@ -4641,7 +4641,21 @@ Reply: **the firmware answers with 16 bytes, not 64**; the earlier 64-byte readi
 
 `GET_FEATURE(03, 64)` still returns the short report as-is (hidapi hands back 16 bytes), so the reader sends and reads the proven 64-byte report length but validates the 16-byte frame. Two short status frames are also seen and are **not** readings: `03 50 02 00 0f` (command refused while the device is cold) and `03 00 02 00 0f` (idle register left after a completed exchange). Byte 6 low seven bits are the percentage, bit 7 is charging; percentages above 100 and `0%` while not charging (the offline/sleep placeholder) never produce a reading. No reply checksum is established, so none is imposed. A 64-byte frame with a consistent header (`payload byte count == length - 5`) is still accepted for the other, as yet unmeasured, PIDs.
 
-Never sent: configuration, DPI, lighting, macro, pairing, reset and firmware commands. Silence or an invalid reply keeps the engine's unconfirmed history behaviour. Cards are marked C and unconfirmed. Measured on hardware: the frame shape and length, the battery block, the percentage/charging bit and the two status frames, on `374A:A308` only. Still unverified: every other PID in the table (same protocol family, unmeasured), the `0%` placeholder wording, charging transitions, sleep/wake beyond the cold-start status frame, the meaning of payload bytes other than byte 6, and coexistence with the official driver while it is actually open (closing it was tested instead).
+Never sent by the battery path: configuration, lighting, macro, pairing, reset and firmware commands. Silence or an invalid reply keeps the engine's unconfirmed history behaviour. Cards are marked C and unconfirmed. Measured on hardware: the frame shape and length, the battery block, the percentage/charging bit and the two status frames, on `374A:A308` only. Still unverified: every other PID in the table (same protocol family, unmeasured), the `0%` placeholder wording, charging transitions, sleep/wake beyond the cold-start status frame, the meaning of payload bytes other than byte 6, and coexistence with the official driver while it is actually open (closing it was tested instead).
+
+#### DPI (same Feature 03 channel)
+
+Read (main command `4F`, encap 0, one 64-byte Feature 03 write and one read per page, no retry):
+
+- `4F:40` sensor info (10 data bytes): byte 0 sensor code, byte 1 bit 7 single-axis adjustment, byte 2 high nibble active DPI stage (1-based) and low nibble stored stage count (0 means 6 on this device).
+- `4F:41` onward, 10 data bytes per page, build the 64-byte DPI table: X raw uint16 LE at `1+2*s`, RGB at `17+3*s`, Y raw uint16 LE at `41+2*s` (single-axis only). A raw at or below `maxDpi/50 - 1` decodes to `50*(raw+1)`; a larger raw is the literal DPI.
+- `4F:81` bytes 4..5 hold max DPI (uint16 LE, 30000 here).
+
+Measured on `374A:A308` (firmware `v111`, same device as the battery frame): stages `400/800/1200/1800/2000/3000` (raw `7/15/23/35/39/59`), colors red/green/blue/cyan/yellow/magenta, active stage 5 (2000), max DPI 30000, sensor code 2, single-axis off. Stage count comes from the low nibble of `4F:40` byte 2 when it is 1..8, otherwise 6; the active stage is `(high nibble)-1` and must be inside the table.
+
+Switch (main command `3A`, offset 0, one 64-byte Feature 03 write, 100 ms, readback): 6-byte payload `[gear<<4 | maxGear, X low, X high, R, G, B]` with 1-based gear. Writing an existing stage with its own values switches the active stage; measured on hardware, a 6-byte write switched 2000 (stage 5) to 400 (stage 1) and a second write switched back to 2000, both confirmed by `4F:40`/`4F:41` readback. The vendor's `applyNow` flag is client-side only and is not on the wire. The 9-byte dual-axis form (single-axis devices) was not exercised; single-axis devices stay read-only (`dpi_dual_axis_unsupported`). The reader writes only stages the live device offered, re-checks identity/current/token before writing, reads back, and detaches the target on any mismatch; it never retries.
+
+Not verified: every other PID, DPI writes for other firmware versions, single-axis writes, the remaining payload bytes, and DPI coexistence while the official driver is actually open.
 
 ### ATK 8K dongle-M1 (373B:12F5)
 

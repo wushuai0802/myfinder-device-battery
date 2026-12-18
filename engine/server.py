@@ -303,6 +303,7 @@ DPI_PROVIDERS = {
     "wlmouse": (0x36A7,),
     "lamzu": (0x373E,),
     "gwolves": (0x33E4,),
+    "valkyrie": (0x374A,),
 }
 # Architecture v2 (C4): families join only when a reviewed adapter is listed in
 # families.dpi.ADAPTERS; with none, the families write path does not exist.
@@ -1303,7 +1304,7 @@ def reader_child():
                         extra_kwargs["stage_index"] = stage_index
                     write_budget = (
                         LOGITECH_USER_CONTROL_WRITE_BUDGET if name == "logitech"
-                        else (16 if name in ("pulsar", "families") else DEFAULT_USER_CONTROL_WRITE_BUDGET)
+                        else (16 if name in ("pulsar", "families", "valkyrie") else DEFAULT_USER_CONTROL_WRITE_BUDGET)
                     )
                     ctx = (
                         explicit_user_control_context(
