@@ -528,13 +528,13 @@
     },
     {
       "provider": "ikf_headset",
-      "name": "iKF-V11 Pro 2.0 / Pro+（LinkCodec 2.4G）",
+      "name": "iKF-V11 Pro 2.0 / Pro+ / Turbo（LinkCodec 2.4G）",
       "kinds": [
         "headset"
       ],
       "verificationLevel": "C",
       "source": "engine/providers/ikf_headset.py",
-      "matchScope": "仅38B1:3419（#1253/#1219/#1086，iKF-V11 Pro 2.0/Pro+）与38B1:3412，须解析匹配VID/PID的原生pnp:usb父设备与唯一FF00:0001集合（绝不打开FF02:0002），且运行时逐ID证明Output 02=64B与Input 03=64B；仅发送一次只读iKF Hub LinkCodec get_battery请求（02 55 80 00 06 00 FF 00 02 FA 0C AA补零至64B，不重试写），解析属性12（1..100%电量，拒绝回显与0占位）；充电态待实机对照确认暂标未知，待实机验证",
+      "matchScope": "仅38B1:3419（#1253/#1219/#1086，iKF-V11 Pro 2.0/Pro+）、38B1:341A（#3334 iKF-V11 Turbo）与38B1:3412，须解析匹配VID/PID的原生pnp:usb父设备与唯一FF00:0001集合（绝不打开FF02:0002），且运行时逐ID证明Output 02=64B与Input 03=64B；仅发送一次只读iKF Hub LinkCodec get_battery请求（02 55 80 00 06 00 FF 00 02 FA 0C AA补零至64B，不重试写），解析属性12（1..100%电量，拒绝回显与0占位）；充电态待实机对照确认暂标未知，待实机验证",
       "reference": "engine/upstream-protocols.md#batch-11-29-wave-5-ikf-v11-pro-20pro-pmo-aurora-80--p75--wave75--pmo-80-thunderobot-ml6pro-and-jbl-quantum-tws"
     },
     {
@@ -1468,24 +1468,24 @@
     },
     {
       "provider": "machenike_iton",
-      "name": "机械师 MACHENIKE L8 Max / L8 Air（369B:0043 / 0044 / 0054）",
+      "name": "机械师 MACHENIKE L8 Max / L8 Air / 黑鲨星闪鼠标（369B:0043 / 0044 / 0054 / 0304）",
       "kinds": [
         "mouse"
       ],
       "verificationLevel": "C",
       "source": "engine/providers/machenike_iton.py",
-      "matchScope": "机械师 MACHENIKE L8 Max / L8 Air（369B:0043 有线 / 0044 接收器、369B:0054 接收器，#852/#1462/#2390/#2558/#2644/#2645/#2646）：严格限定原生 pnp:usb 父设备下唯一 FFA0:0002 集合与描述符证明 Input 0xA1=64B / Output 0xA0=64B；经 hid_guard 仅发送 64B 只读 A0 50（仅无应答时回退只读 A0 02），按 TLV 02 25 解析 1..100% 电量及 0xBC（充电中无百分比）/0xBD（充满 100%），普通百分比充电位未知、0x00/全零视作离线；源自 BLPowerBattery / BrimDeck / Octans 协议事实与 #2558 驱动日志 Clean-Room 实现，保持 C 级待实机验证",
+      "matchScope": "机械师 MACHENIKE L8 Max / L8 Air（369B:0043 有线 / 0044 接收器、369B:0054 接收器，#852/#1462/#2390/#2558/#2644/#2645/#2646）及黑鲨星闪鼠标（369B:0304，#3328 ITON Corp. BlackShark Mouse 2.4G）：严格限定原生 pnp:usb 父设备下唯一 FFA0:0002 集合与描述符证明 Input 0xA1=64B / Output 0xA0=64B；经 hid_guard 仅发送 64B 只读 A0 50（仅无应答时回退只读 A0 02），按 TLV 02 25 解析 1..100% 电量及 0xBC（充电中无百分比）/0xBD（充满 100%），普通百分比充电位未知、0x00/全零视作离线；源自 BLPowerBattery / BrimDeck / Octans 协议事实与 #2558 驱动日志 Clean-Room 实现，保持 C 级待实机验证",
       "reference": "engine/upstream-protocols.md#2026-12-13-night-sweep-unadapted-device-sweep"
     },
     {
       "provider": "vgn_siren_v2",
-      "name": "VGN Siren V2 2.4G 无线耳机（391D:0010）",
+      "name": "VGN Siren V2 2.4G 无线耳机（391D:0010 / 0003）",
       "kinds": [
         "headset"
       ],
       "verificationLevel": "C",
       "source": "engine/providers/vgn_siren_v2.py",
-      "matchScope": "仅391D:0010（VGN Siren V2 Mixer，#1637）MI_03 唯一 008C:0001 集合；须解析 USB 物理父设备且运行时描述符证明 Input 0x02=13B、Output 0x02=65B（严禁触碰 000C:0001 与 FFAB:0000）；每轮先清空残留输入再发送一次只读 65B Output 0x02 0B 01 查询，校验回复 0B 01 并按 raw==0xFF->10%、0<=raw<=9->(raw+1)*10 解码 10%..100%（10% 步进估计值），充电未知；依据 Octans 498c9ba7 / Volti 868a7263 / V HUB 4.0.11 及 #1637 实机描述符接入，待实机验证",
+      "matchScope": "仅391D:0010（VGN Siren V2 Mixer，#1637）与391D:0003（#3326 VGN Siren V2）MI_03 唯一 008C:0001 集合；须解析对应 PID 的 USB 物理父设备且运行时描述符证明 Input 0x02=13B、Output 0x02=65B（严禁触碰 000C:0001 与 FFAB:0000）；每轮先清空残留输入再发送一次只读 65B Output 0x02 0B 01 查询，校验回复 0B 01 并按 raw==0xFF->10%、0<=raw<=9->(raw+1)*10 解码 10%..100%（10% 步进估计值），充电未知；依据 Octans 498c9ba7 / Volti 868a7263 / V HUB 4.0.11 及 #1637/#3326 实机描述符接入，待实机验证",
       "reference": "engine/upstream-protocols.md#2026-12-13-night-sweep-unadapted-device-sweep",
       "precision": "10% 步进估计值"
     },

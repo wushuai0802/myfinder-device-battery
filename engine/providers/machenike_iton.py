@@ -44,6 +44,7 @@ PIDS = {
     0x0043: "机械师 MACHENIKE L8 Max",
     0x0044: "机械师 MACHENIKE L8 Max",
     0x0054: "机械师 MACHENIKE L8 Air",
+    0x0304: "黑鲨星闪鼠标",
 }
 WIRED_PIDS = frozenset({0x0043})
 COLLECTION = (0xFFA0, 0x0002)
@@ -278,7 +279,7 @@ def parse_reply(raw: object) -> Optional[ItonReply]:
 
 
 class MachenikeItonProvider(Provider):
-    """Machenike ITON NearLink/USB mouse (369B:0043/0044/0054) guarded battery reader."""
+    """Machenike/BlackShark ITON NearLink/USB mouse (369B:0043/0044/0054/0304) guarded battery reader."""
 
     name = "machenike_iton"
 

@@ -176,7 +176,6 @@ class SweepNew391DTests(unittest.TestCase):
         # Non-matching, ambiguous, or unproven inventories must never open or write anything.
         bad_cases = [
             ("wrong_vid", _siren_inventory(vid=0x040B, pid=0x0010)),
-            ("other_siren_pid_0003", _siren_inventory(pid=0x0003)),
             ("other_siren_pid_0005", _siren_inventory(pid=0x0005)),
             ("other_siren_pid_0006", _siren_inventory(pid=0x0006)),
             ("wrong_interface_mi02", _siren_inventory(col02_iface=2)),
@@ -185,6 +184,7 @@ class SweepNew391DTests(unittest.TestCase):
             ("duplicate_008c", _siren_inventory(duplicate_008c=True)),
             ("unresolved_collection_parent", _siren_inventory(physical="collection:391d-0010")),
             ("mismatched_parent_pid", _siren_inventory(physical=r"pnp:usb\vid_391d&pid_0003\dev")),
+            ("mismatched_parent_pid_0003", _siren_inventory(pid=0x0003, physical=r"pnp:usb\vid_391d&pid_0010\dev")),
             ("missing_report_sizes", _siren_inventory(proof="missing_sizes")),
             ("wrong_input_length", _siren_inventory(proof="wrong_in_len")),
             ("wrong_output_length", _siren_inventory(proof="wrong_out_len")),
@@ -383,7 +383,7 @@ class SweepNew391DTests(unittest.TestCase):
         src = known_ids.StaticSource(ENGINE / "providers" / "vgn_siren_v2.py")
         self.assertEqual(src.get("VID"), 0x391D)
         rows = [(src.literal(k), src.name(v)) for k, v in src.table("PIDS")]
-        self.assertEqual(rows, [(0x0010, "VGN Siren V2")])
+        self.assertEqual(rows, [(0x0010, "VGN Siren V2"), (0x0003, "VGN Siren V2")])
 
     def test_malformed_inventory_strict_int_nonfinite_clock_and_close_value_error(self):
         col02 = _siren_inventory()[1]
@@ -433,6 +433,35 @@ class SweepNew391DTests(unittest.TestCase):
         self.assertEqual(statuses[0].level, 80)
         self.assertEqual(fake.closed, 1)
         self.assertTrue(any("close failed" in d for d in prov.diagnostics()))
+
+    def test_siren_v2_0003_live_descriptor_reads_battery(self):
+        inv = _siren_inventory(pid=0x0003)
+        col02_path = inv[1]["path"]
+        fake = _FakeSirenHid(post_write_frames=[_siren_reply(0x05)])
+        prov = VS.VgnSirenV2Provider()
+        with patch.object(VS.hidlist, "enumerate", return_value=inv), \
+             patch.object(VS, "hid", SimpleNamespace(device=lambda: fake)), \
+             patch.object(hid_guard, "_resolve_hid_module", return_value=SimpleNamespace(device=lambda: fake)), \
+             patch.object(VS, "time", SimpleNamespace(monotonic=lambda: fake.now)), \
+             patch.object(
+                 hid_guard,
+                 "open_device",
+                 side_effect=lambda name, allowed_paths=None: hid_guard.GuardedHidDevice(
+                     fake,
+                     hid_guard.WritePolicy(
+                         provider=name,
+                         read_only=False,
+                         allow_write=True,
+                         allow_feature=False,
+                         allowed_paths=hid_guard._resolve_allowed_paths(allowed_paths)[0],
+                     ),
+                 ),
+             ):
+            statuses = prov.poll()
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual((statuses[0].name, statuses[0].level, statuses[0].verification_level), ("VGN Siren V2", 60, "C"))
+        self.assertEqual(fake.opened, [col02_path])
+        self.assertEqual(fake.writes, [EXPECTED_REQ])
 
 
 if __name__ == "__main__":

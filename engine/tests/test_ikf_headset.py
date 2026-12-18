@@ -130,6 +130,17 @@ class IkfHeadsetTests(unittest.TestCase):
                 self.assertEqual(bus.opened, [])
                 self.assertEqual(bus.writes, [])
 
+    def test_ikf_v11_turbo_341a_reads_ff00_and_skips_ff02(self):
+        phys = r"pnp:usb\vid_38b1&pid_341a&mi_03\6&ikf_turbo&0&1"
+        sibling_ff02 = entry(pid=0x341A, product_string="iKF-V11 Turbo", usage_page=0xFF02, usage=0x0002, path=b"ikf-341a-ff02", physical=phys)
+        target_ff00 = entry(pid=0x341A, product_string="iKF-V11 Turbo", path=b"ikf-341a-ff00", physical=phys)
+        with fixture([ikf_battery_reply(left=73, right=0)], [sibling_ff02, target_ff00]) as bus:
+            statuses = I.IkfHeadsetProvider().poll()
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual((statuses[0].name, statuses[0].level, statuses[0].verification_level), ("iKF-V11 Turbo", 73, "C"))
+        self.assertEqual(bus.opened, [b"ikf-341a-ff00"])
+        self.assertEqual(bus.writes, [(b"ikf-341a-ff00", I.REQUEST)])
+
 
 if __name__ == "__main__":
     unittest.main()

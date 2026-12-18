@@ -42,6 +42,7 @@ from .base import DeviceStatus, Provider
 VID = 0x391D
 PIDS = {
     0x0010: "VGN Siren V2",
+    0x0003: "VGN Siren V2",
 }
 INTERFACE = 3
 COLLECTION = (0x008C, 0x0001)
@@ -58,14 +59,22 @@ MAX_DRAIN = 32
 BATTERY_REQUEST = bytes((REPORT_ID, CMD_BATTERY, SUBCMD_BATTERY)) + bytes(OUTPUT_REPORT_BYTES - 3)
 
 _USB_PARENT_RE = re.compile(
-    r"pnp:usb\\vid_391d&pid_0010(?:&rev_[0-9a-f]{4})?\\[^\\/\s\x00-\x1f]+",
+    r"pnp:usb\\vid_391d&pid_(?:0010|0003)(?:&rev_[0-9a-f]{4})?\\[^\\/\s\x00-\x1f]+",
     re.I | re.ASCII,
 )
 
 
-def _valid_parent(physical: object) -> bool:
+def _valid_parent(physical: object, pid: Optional[int] = None) -> bool:
     if not isinstance(physical, str) or not physical or physical.casefold().startswith("collection:"):
         return False
+    if pid is not None:
+        if type(pid) is not int or pid not in PIDS:
+            return False
+        return re.fullmatch(
+            rf"pnp:usb\\vid_391d&pid_{pid:04x}(?:&rev_[0-9a-f]{{4}})?\\[^\\/\s\x00-\x1f]+",
+            physical,
+            re.I | re.ASCII,
+        ) is not None
     return _USB_PARENT_RE.fullmatch(physical) is not None
 
 
@@ -227,7 +236,7 @@ class VgnSirenV2Provider(Provider):
             if not matches_collection(info):
                 continue
             physical = info.get("physical_id")
-            if not _valid_parent(physical):
+            if not _valid_parent(physical, info["product_id"]):
                 self._diag.append("VGN Siren V2 USB parent unresolved: nothing sent")
                 continue
             groups.setdefault((physical.casefold(), info["product_id"]), []).append(info)

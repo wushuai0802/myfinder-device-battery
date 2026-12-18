@@ -34,6 +34,7 @@ VID = 0x38B1
 PIDS = {
     0x3419: "iKF-V11 Pro 2.0",
     0x3412: "iKF Headset",
+    0x341A: "iKF-V11 Turbo",
 }
 COLLECTION = (0xFF00, 0x0001)
 REPORT_ID_OUT = 0x02

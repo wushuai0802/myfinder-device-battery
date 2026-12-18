@@ -172,12 +172,54 @@ class SpamGuardTests(unittest.TestCase):
         self.assertEqual(res_bad_json["action"], "allow")
         self.assertTrue(res_bad_json["reason"].startswith("llm_fail_open:"))
 
+    def test_self_test_handles_unconfigured_success_and_error_without_secret_leak(self):
+        secret_token = "sk-super-secret-do-not-leak-12345"
+        res_unconfigured = spam_guard.run_self_test(env={})
+        self.assertFalse(res_unconfigured["llm_configured"])
+        self.assertFalse(res_unconfigured["ok"])
+        self.assertEqual(res_unconfigured["reason"], "GUARD_LLM_API_KEY_not_set")
+
+        class FakeHttpResp:
+            def __init__(self, payload_obj):
+                self._raw = json.dumps(payload_obj).encode("utf-8")
+
+            def read(self):
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        def _ok_open(req, timeout=15):
+            return FakeHttpResp(
+                {"choices": [{"message": {"content": json.dumps({"verdict": "benign", "confidence": 0.99, "reason": "self-test ok"})}}]}
+            )
+
+        res_ok = spam_guard.run_self_test(env={"GUARD_LLM_API_KEY": secret_token}, urlopen_fn=_ok_open)
+        self.assertTrue(res_ok["llm_configured"])
+        self.assertTrue(res_ok["ok"])
+        self.assertEqual(res_ok["verdict"], "benign")
+        self.assertNotIn(secret_token, json.dumps(res_ok))
+
+        def _err_open(req, timeout=15):
+            raise URLError("connection refused")
+
+        res_err = spam_guard.run_self_test(env={"GUARD_LLM_API_KEY": secret_token}, urlopen_fn=_err_open)
+        self.assertTrue(res_err["llm_configured"])
+        self.assertFalse(res_err["ok"])
+        self.assertTrue(res_err["reason"].startswith("llm_error:URLError"))
+        self.assertNotIn(secret_token, json.dumps(res_err))
+
     def test_workflow_never_interpolates_untrusted_comment_body(self):
         yml = WORKFLOW_PATH.read_text(encoding="utf-8")
         self.assertNotIn("github.event.comment.body", yml)
         self.assertNotIn("github.event.issue.body", yml)
         self.assertNotIn("github.event.issue.title", yml)
         self.assertIn("secrets.GUARD_LLM_API_KEY", yml)
+        self.assertIn("pull-requests: write", yml)
+        self.assertIn("--self-test", yml)
 
 
 if __name__ == "__main__":

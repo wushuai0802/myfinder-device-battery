@@ -263,11 +263,76 @@ def evaluate_comment(
     }
 
 
+def run_self_test(
+    *,
+    env: Optional[Dict[str, str]] = None,
+    urlopen_fn=urllib.request.urlopen,
+) -> Dict[str, Any]:
+    """Run a synthetic benign classification check when GUARD_LLM_API_KEY is configured."""
+    cfg = env if env is not None else os.environ
+    api_key = str(cfg.get("GUARD_LLM_API_KEY") or "").strip()
+    base_url = str(cfg.get("GUARD_LLM_BASE_URL") or "").strip() or "https://api.deepseek.com/v1"
+    model = str(cfg.get("GUARD_LLM_MODEL") or "").strip() or "deepseek-chat"
+    if not api_key:
+        return {
+            "self_test": True,
+            "llm_configured": False,
+            "ok": False,
+            "base_url": base_url,
+            "model": model,
+            "reason": "GUARD_LLM_API_KEY_not_set",
+        }
+    sample_body = (
+        "Self-test: 感谢提供 USBPcap 抓包，请问官方软件里是否能看到电量？\n"
+        "See capture details at https://example.com/report"
+    )
+    try:
+        res = call_llm_classifier(
+            sample_body,
+            author_login="self-test-user",
+            issue_title="Self-test benign diagnostic check",
+            api_key=api_key,
+            base_url=base_url,
+            model=model,
+            urlopen_fn=urlopen_fn,
+        )
+    except (OSError, TimeoutError, urllib.error.URLError, ValueError, KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
+        code = getattr(exc, "code", None)
+        detail = f"llm_error:{type(exc).__name__}({code})" if code is not None else f"llm_error:{type(exc).__name__}"
+        return {
+            "self_test": True,
+            "llm_configured": True,
+            "ok": False,
+            "base_url": base_url,
+            "model": model,
+            "reason": detail,
+        }
+    return {
+        "self_test": True,
+        "llm_configured": True,
+        "ok": True,
+        "base_url": base_url,
+        "model": model,
+        "verdict": res["verdict"],
+        "confidence": res["confidence"],
+        "reason": res["reason"],
+    }
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Evaluate a GitHub issue/PR comment for phishing/dropper spam.")
-    parser.add_argument("--comment", required=True, help="Path to comment JSON fetched from GitHub API.")
+    parser.add_argument("--comment", required=False, help="Path to comment JSON fetched from GitHub API.")
     parser.add_argument("--issue", required=False, help="Optional path to parent issue/PR JSON.")
+    parser.add_argument("--self-test", action="store_true", help="Verify Layer 2 LLM configuration and connectivity.")
     args = parser.parse_args(argv)
+
+    if args.self_test:
+        result = run_self_test()
+        sys.stdout.write(json.dumps(result, ensure_ascii=False) + "\n")
+        return 1 if (result["llm_configured"] and not result["ok"]) else 0
+
+    if not args.comment:
+        parser.error("--comment is required unless --self-test is set")
 
     with open(args.comment, "r", encoding="utf-8") as f:
         comment = json.load(f)
