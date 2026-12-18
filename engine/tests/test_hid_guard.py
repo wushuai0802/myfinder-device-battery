@@ -741,6 +741,67 @@ class GuardedHidDeviceTests(unittest.TestCase):
         self.assertIs(type(raw_path.opened_paths[0]), bytes)
         self.assertEqual(raw_path.opened_paths[0], b"\\\\?\\hid#allowed")
 
+    def test_asus_and_asus_omni_command_guards(self):
+        raw = FakeRawHid()
+        # ASUS wired/2.4G (65B output reports, report_id=0x00)
+        asus_poll = HG.GuardedHidDevice(raw, HG.policy_for(
+            "asus", allowed_paths=HG.UNRESTRICTED_PATHS, allow_dpi_write=False))
+        for head in (b"\x00\x12\x07", b"\x00\x12\x00", b"\x00\x12\x04\x00", b"\x00\x12\x04\x02"):
+            frame = head + bytes(65 - len(head))
+            self.assertEqual(asus_poll.write(frame), 65)
+        for blocked in (
+            b"\x00\x51\x31\x09\x00\x02" + bytes(59),
+            b"\x00\x50\x03" + bytes(62),
+            b"\x00\x12\x07\x01" + bytes(61),
+            b"\x00\x12\x07" + bytes(61),
+        ):
+            with self.assertRaises(HG.HidWriteBlockedError):
+                asus_poll.write(blocked)
+        with self.assertRaises(HG.HidWriteBlockedError):
+            asus_poll.send_feature_report(b"\x00\x12\x07" + bytes(62))
+
+        asus_ctrl = HG.GuardedHidDevice(raw, HG.policy_for(
+            "asus", allowed_paths=HG.UNRESTRICTED_PATHS, allow_dpi_write=True))
+        self.assertEqual(asus_ctrl.write(b"\x00\x51\x31\x09\x00\x04" + bytes(59)), 65)
+        for blocked in (
+            b"\x00\x51\x31\x09\x00\x00" + bytes(59),
+            b"\x00\x51\x31\x09\x00\x05" + bytes(59),
+            b"\x00\x51\x31\x09\x00\x01\x01" + bytes(58),
+            b"\x00\x51\x31\x00\x00\x10" + bytes(59),
+            b"\x00\x50\x03" + bytes(62),
+        ):
+            with self.assertRaises(HG.HidWriteBlockedError):
+                asus_ctrl.write(blocked)
+
+        # ASUS OMNI (64B output reports: 01 A0 pair list + 03 xx commands)
+        omni_poll = HG.GuardedHidDevice(raw, HG.policy_for(
+            "asus_omni", allowed_paths=HG.UNRESTRICTED_PATHS, allow_dpi_write=False))
+        for head in (b"\x03\x12\x07", b"\x01\xA0", b"\x03\x12\x00", b"\x03\x12\x04\x00", b"\x03\x12\x04\x02"):
+            frame = head + bytes(64 - len(head))
+            self.assertEqual(omni_poll.write(frame), 64)
+        for blocked in (
+            b"\x03\x51\x31\x09\x00\x02" + bytes(58),
+            b"\x03\x7D\x20\x02" + bytes(60),
+            b"\x03\x50\x03" + bytes(61),
+            b"\x01\xA0\x01" + bytes(61),
+            b"\x03\x12\x07" + bytes(60),
+        ):
+            with self.assertRaises(HG.HidWriteBlockedError):
+                omni_poll.write(blocked)
+
+        omni_ctrl = HG.GuardedHidDevice(raw, HG.policy_for(
+            "asus_omni", allowed_paths=HG.UNRESTRICTED_PATHS, allow_dpi_write=True))
+        self.assertEqual(omni_ctrl.write(b"\x03\x51\x31\x09\x00\x01" + bytes(58)), 64)
+        for blocked in (
+            b"\x03\x51\x31\x09\x00\x00" + bytes(58),
+            b"\x03\x51\x31\x09\x00\x05" + bytes(58),
+            b"\x03\x51\x31\x00\x00\x10" + bytes(58),
+            b"\x03\x7D\x20\x02" + bytes(60),
+            b"\x03\x50\x02" + bytes(61),
+        ):
+            with self.assertRaises(HG.HidWriteBlockedError):
+                omni_ctrl.write(blocked)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -39,6 +39,7 @@ namespace AtkBatteryTray {
         int selectedPlacementCard;
         int selectedPlacementPreset = -1;
         bool showNoBatteryDevices;
+        bool showHiddenDevices;
         bool showHiddenNoBatteryDevices;
         bool loadingBounds, closing, rebuilding, deferredDataRefresh, inSizeMove;
         string lastDataSignature;
@@ -1282,6 +1283,7 @@ namespace AtkBatteryTray {
             if (pref.HiddenNoBatteryDeviceIds != null) {
                 foreach (string hnb in pref.HiddenNoBatteryDeviceIds) sb.Append("hnb:").Append(hnb).Append(';');
             }
+            sb.Append("shd:").Append(showHiddenDevices).Append('|');
             sb.Append("shnb:").Append(showHiddenNoBatteryDevices).Append('|');
             if (pref.DeviceOrder != null) {
                 foreach (string oid in pref.DeviceOrder) sb.Append("ord:").Append(oid).Append(';');
@@ -1789,7 +1791,7 @@ namespace AtkBatteryTray {
             row.Controls.Add(titleLbl);
             Label subLbl = null;
             if (!String.IsNullOrEmpty(subtitle)) {
-                subLbl = new Label { Text = subtitle, Font = subFont, ForeColor = secondary, BackColor = Color.Transparent, AutoSize = true, AutoEllipsis = true, Location = new Point(S(10), S(34)) };
+                subLbl = new Label { Text = subtitle, Font = subFont, ForeColor = secondary, BackColor = Color.Transparent, AutoSize = true, AutoEllipsis = false, Location = new Point(S(10), S(34)) };
                 row.Controls.Add(subLbl);
             }
             if (rightControl != null) {
@@ -1819,37 +1821,42 @@ namespace AtkBatteryTray {
                             if (segs != null) segs.FitMaxWidth(maxW);
                             else if (isAutoFlow) rightControl.Size = new Size(Math.Min(autoW, maxW), autoH);
                             else rightControl.Width = Math.Min(initialRightW, maxW);
-                            int ctrlTop = S(String.IsNullOrEmpty(subtitle) ? 40 : 58);
-                            int desiredH = ctrlTop + rightControl.Height + S(12);
-                            if (row.Height != desiredH) row.Height = desiredH;
                             titleLbl.Location = new Point(S(10), S(10));
                             titleLbl.MaximumSize = new Size(maxW, S(24));
+                            int subH = 0;
                             if (subLbl != null) {
                                 subLbl.Location = new Point(S(10), S(32));
-                                subLbl.MaximumSize = new Size(maxW, S(20));
+                                subLbl.MaximumSize = new Size(maxW, 0);
+                                subH = Math.Max(S(20), subLbl.GetPreferredSize(new Size(maxW, 0)).Height);
                             }
+                            int ctrlTop = subLbl != null ? Math.Max(S(58), S(32) + subH + S(6)) : S(40);
+                            int desiredH = ctrlTop + rightControl.Height + S(12);
+                            if (row.Height != desiredH) row.Height = desiredH;
                             rightControl.Location = new Point(S(10), ctrlTop);
                         } else {
                             if (segs != null) segs.FitMaxWidth(naturalW);
                             else if (isAutoFlow) { if (rightControl.Width != autoW || rightControl.Height != autoH) rightControl.Size = new Size(autoW, autoH); }
                             else if (rightControl.Width != initialRightW) rightControl.Width = initialRightW;
-                            int targetRowH = Math.Max(singleRowH, rightControl.Height + S(12));
-                            if (row.Height != targetRowH) row.Height = targetRowH;
-                            titleLbl.Location = new Point(S(10), S(String.IsNullOrEmpty(subtitle) ? 17 : 11));
                             int minRx = Math.Min(S(160), minTextPx + S(18));
                             int rx = Math.Max(minRx, cw - rightControl.Width - S(10));
                             if (segs != null && rx + rightControl.Width > cw - S(10)) {
                                 segs.FitMaxWidth(Math.Max(S(100), cw - rx - S(10)));
                                 rx = Math.Max(minRx, cw - rightControl.Width - S(10));
                             }
-                            int ry = Math.Max(S(4), (row.Height - rightControl.Height) / 2);
-                            rightControl.Location = new Point(rx, ry);
                             int maxTextW = Math.Max(S(92), rx - S(18));
+                            titleLbl.Location = new Point(S(10), S(String.IsNullOrEmpty(subtitle) ? 17 : 11));
                             titleLbl.MaximumSize = new Size(maxTextW, S(24));
+                            int textBottom = singleRowH;
                             if (subLbl != null) {
                                 subLbl.Location = new Point(S(10), S(34));
-                                subLbl.MaximumSize = new Size(maxTextW, S(20));
+                                subLbl.MaximumSize = new Size(maxTextW, 0);
+                                int subH = Math.Max(S(20), subLbl.GetPreferredSize(new Size(maxTextW, 0)).Height);
+                                textBottom = S(34) + subH + S(10);
                             }
+                            int targetRowH = Math.Max(Math.Max(singleRowH, rightControl.Height + S(12)), textBottom);
+                            if (row.Height != targetRowH) row.Height = targetRowH;
+                            int ry = Math.Max(S(4), (row.Height - rightControl.Height) / 2);
+                            rightControl.Location = new Point(rx, ry);
                         }
                     } finally {
                         inPosition = false;
@@ -1858,6 +1865,27 @@ namespace AtkBatteryTray {
                 row.Resize += delegate { position(); };
                 rightControl.SizeChanged += delegate { position(); };
                 position();
+            } else if (subLbl != null) {
+                bool inTextPosition = false;
+                Action positionText = delegate {
+                    if (inTextPosition) return;
+                    int cw = row.ClientSize.Width;
+                    if (cw <= 0) return;
+                    inTextPosition = true;
+                    try {
+                        int maxW = Math.Max(S(92), cw - S(20));
+                        titleLbl.MaximumSize = new Size(maxW, S(24));
+                        subLbl.Location = new Point(S(10), S(34));
+                        subLbl.MaximumSize = new Size(maxW, 0);
+                        int subH = Math.Max(S(20), subLbl.GetPreferredSize(new Size(maxW, 0)).Height);
+                        int targetRowH = Math.Max(singleRowH, S(34) + subH + S(10));
+                        if (row.Height != targetRowH) row.Height = targetRowH;
+                    } finally {
+                        inTextPosition = false;
+                    }
+                };
+                row.Resize += delegate { positionText(); };
+                positionText();
             }
             wireRowHover(row);
             return row;

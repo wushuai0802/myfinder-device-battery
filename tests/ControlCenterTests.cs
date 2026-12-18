@@ -3516,6 +3516,131 @@ static class ControlCenterTests {
         }
     }
 
+    static void ControlCenterSubtitleWrappingRegression() {
+        var origPref = DeviceSettings.Current.Clone();
+        try {
+            using (var f = new Fixture("graphite", "dark"))
+            using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Devices, delegate { }, delegate { })) {
+                form.Opacity = 0;
+                form.Size = new Size(980, 760);
+                form.Show();
+                Application.DoEvents();
+
+                var createRow = typeof(ControlCenterForm).GetMethod("CreateSettingRow", Private);
+                Check(createRow != null, "#3383 CreateSettingRow method exists");
+                string longSub = "较长的中文说明文案用于确认在窄屏或双栏右侧控件场景下会自动完整换行显示而不会出现省略号截断问题";
+
+                Action<Panel, string, bool> verifyRow = delegate(Panel host, string caseName, bool stacked) {
+                    host.PerformLayout();
+                    Application.DoEvents();
+                    Label sub = null;
+                    Control ctrl = null;
+                    for (int i = 0; i < host.Controls.Count; i++) {
+                        Control child = host.Controls[i];
+                        if (child is Label && child.Text == longSub) sub = (Label)child;
+                        else if (!(child is Label)) ctrl = child;
+                    }
+                    Check(sub != null, "#3383 " + caseName + ": subtitle label exists");
+                    Check(!sub.AutoEllipsis, "#3383 " + caseName + ": AutoEllipsis disabled");
+                    Check(sub.MaximumSize.Height == 0, "#3383 " + caseName + ": subtitle MaximumSize height uncapped for wrapping");
+                    Check(sub.Height > 22, "#3383 " + caseName + ": subtitle wrapped across multiple lines (" + sub.Height + ")");
+                    Check(host.Height >= sub.Bottom + 8, "#3383 " + caseName + ": row expanded to fit wrapped subtitle (" + host.Height + " >= " + sub.Bottom + ")");
+                    if (stacked && ctrl != null) {
+                        Check(ctrl.Top >= sub.Bottom, "#3383 " + caseName + ": stacked control starts below wrapped subtitle (" + ctrl.Top + " >= " + sub.Bottom + ")");
+                    }
+                };
+
+                using (var sideCtrl = new Panel { Size = new Size(140, 32) })
+                using (var sideHost = (Panel)createRow.Invoke(form, new object[] { "托盘图标样式", longSub, sideCtrl, false, false, 185 })) {
+                    sideHost.Dock = DockStyle.None;
+                    sideHost.Width = 370;
+                    verifyRow(sideHost, "side-by-side", false);
+                }
+
+                using (var stackCtrl = new Panel { Size = new Size(220, 32) })
+                using (var stackHost = (Panel)createRow.Invoke(form, new object[] { "附加托盘图标", longSub, stackCtrl, true, true, 185 })) {
+                    stackHost.Dock = DockStyle.None;
+                    stackHost.Width = 360;
+                    verifyRow(stackHost, "stacked", true);
+                }
+
+                using (var textOnlyHost = (Panel)createRow.Invoke(form, new object[] { "实机校验反馈", longSub, null, true, false, 185 })) {
+                    textOnlyHost.Dock = DockStyle.None;
+                    textOnlyHost.Width = 360;
+                    verifyRow(textOnlyHost, "text-only", false);
+                }
+
+                form.Close();
+                Application.DoEvents();
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(origPref);
+        }
+    }
+
+    static void ControlCenterDeviceCardEyeHideToggleRegression() {
+        var origPref = DeviceSettings.Current.Clone();
+        try {
+            using (var f = new Fixture("graphite", "dark")) {
+                var pref = DeviceSettings.Current.Clone();
+                pref.DevicesOverviewLayout = "grid";
+                pref.HiddenDeviceIds = new List<string> { "hidden-ghost" };
+                DeviceSettings.UseTransientConfiguration(pref);
+
+                using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Devices, delegate { }, delegate { })) {
+                    form.Opacity = 0;
+                    form.Size = new Size(980, 760);
+                    form.Show();
+                    form.PerformLayout();
+                    Application.DoEvents();
+
+                    // 1. Disconnected hidden device card is collapsed by default; summary excludes it
+                    Check(FindByName(form, "OverviewCard-native:mouse") != null, "#eye Visible device card renders in overview grid");
+                    Check(FindByName(form, "OverviewCard-hidden-ghost") == null, "#eye Disconnected hidden device card is collapsed by default");
+                    var summary = FindByName(form, "DevicesSummaryLabel") as Label;
+                    Check(summary != null && summary.Text.Contains("已隐藏 1 台"), "#eye DevicesSummaryLabel reports hidden count without counting ghost as active card (" + (summary != null ? summary.Text : "") + ")");
+                    var toggleHiddenBtn = FindByName(form, "ToggleHiddenDevicesButton");
+                    Check(toggleHiddenBtn != null && toggleHiddenBtn.Visible, "#eye ToggleHiddenDevicesButton appears when hidden devices exist");
+
+                    // 2. Clicking ToggleHiddenDevicesButton reveals the hidden card so it can be restored/removed
+                    InvokeClick(toggleHiddenBtn);
+                    Application.DoEvents();
+                    var ghostCard = FindByName(form, "OverviewCard-hidden-ghost") as ControlCenterOverviewCard;
+                    Check(ghostCard != null, "#eye Clicking ToggleHiddenDevicesButton reveals OverviewCard-hidden-ghost");
+
+                    // 3. Clicking top-left EyeButtonRect() on visible native:mouse hides it cleanly
+                    var mouseCard = FindByName(form, "OverviewCard-native:mouse") as ControlCenterOverviewCard;
+                    Check(mouseCard != null, "#eye OverviewCard-native:mouse remains available while hidden shown");
+                    float scale = form.CurrentDpiScale;
+                    var onDown = typeof(Control).GetMethod("OnMouseDown", Private);
+                    var onUp = typeof(Control).GetMethod("OnMouseUp", Private);
+                    var eyeR = mouseCard.EyeButtonRect();
+                    var eyePt = new Point((int)Math.Round((eyeR.X + eyeR.Width / 2f) * scale), (int)Math.Round((eyeR.Y + eyeR.Height / 2f) * scale));
+                    onDown.Invoke(mouseCard, new object[] { new MouseEventArgs(MouseButtons.Left, 1, eyePt.X, eyePt.Y, 0) });
+                    onUp.Invoke(mouseCard, new object[] { new MouseEventArgs(MouseButtons.Left, 1, eyePt.X, eyePt.Y, 0) });
+                    Application.DoEvents();
+                    Check(DeviceSettings.Current.HiddenDeviceIds.Contains("native:mouse"), "#eye Clicking top-left eye icon adds device to HiddenDeviceIds");
+
+                    // 4. Clicking top-left EyeButtonRect() on offline ghost card removes it from HiddenDeviceIds
+                    var ghostRevealed = FindByName(form, "OverviewCard-hidden-ghost") as ControlCenterOverviewCard;
+                    Check(ghostRevealed != null, "#eye Ghost card stays visible while showHiddenDevices=true");
+                    var gEyeR = ghostRevealed.EyeButtonRect();
+                    var gPt = new Point((int)Math.Round((gEyeR.X + gEyeR.Width / 2f) * scale), (int)Math.Round((gEyeR.Y + gEyeR.Height / 2f) * scale));
+                    onDown.Invoke(ghostRevealed, new object[] { new MouseEventArgs(MouseButtons.Left, 1, gPt.X, gPt.Y, 0) });
+                    onUp.Invoke(ghostRevealed, new object[] { new MouseEventArgs(MouseButtons.Left, 1, gPt.X, gPt.Y, 0) });
+                    Application.DoEvents();
+                    Check(!DeviceSettings.Current.HiddenDeviceIds.Contains("hidden-ghost"), "#eye Clicking eye icon on hidden offline device restores/removes ghost entry");
+                    Check(FindByName(form, "OverviewCard-hidden-ghost") == null, "#eye Restored synthetic ghost card is removed cleanly");
+
+                    form.Close();
+                    Application.DoEvents();
+                }
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(origPref);
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -3530,6 +3655,8 @@ static class ControlCenterTests {
         Run("#2846 keyboard active wake and #3111 control lifecycle guards", KeyboardActiveWakeAndControlLifecycle);
         Run("UI/overlay System32 P/Invoke pinning and teardown guards", UiOverlaySystem32PInvokeAndDisposeGuards);
         Run("#3318 Control Center SurfacePanel, banner host color and DPI row alignment", ControlCenterRowSurfaceAndDpiAlignmentRegression);
+        Run("#3383 Control Center subtitle wrapping without ellipsis truncation", ControlCenterSubtitleWrappingRegression);
+        Run("overview device card top-left eye hide toggle and collapsed hidden cards", ControlCenterDeviceCardEyeHideToggleRegression);
         Run("single instance and dispose lifecycle", SingleInstanceAndLifecycle);
         Run("device capability grouping", DeviceCapabilityGrouping);
         Run("all 7 pages navigation and bounds clamp", AllPagesAndBoundsClamp);

@@ -488,6 +488,16 @@ namespace AtkBatteryTray {
                     g.DrawLines(pen,name=="collapse"?new[]{new PointF(4.5f,12),new PointF(10,6.5f),new PointF(15.5f,12)}:new[]{new PointF(4.5f,7.5f),new PointF(10,13),new PointF(15.5f,7.5f)});
                 }else if(name=="more") {
                     using(var brush=new SolidBrush(color))for(int i=0;i<3;i++)g.FillEllipse(brush,3.5f+i*5.5f,9,2.1f,2.1f);
+                }else if(name=="eye"||name=="eye-off") {
+                    using(var eyePath=new GraphicsPath()) {
+                        eyePath.AddBezier(new PointF(2.2f,10f),new PointF(6f,4.6f),new PointF(14f,4.6f),new PointF(17.8f,10f));
+                        eyePath.AddBezier(new PointF(17.8f,10f),new PointF(14f,15.4f),new PointF(6f,15.4f),new PointF(2.2f,10f));
+                        g.DrawPath(pen,eyePath);
+                    }
+                    g.DrawEllipse(pen,7.6f,7.6f,4.8f,4.8f);
+                    if(name=="eye-off") {
+                        g.DrawLine(pen,3.2f,3.2f,16.8f,16.8f);
+                    }
                 }else if(name=="refresh") {
                     g.DrawArc(pen,3.5f,3.5f,13,13,40,290);g.DrawLines(pen,new[]{new PointF(16.2f,3.2f),new PointF(16.2f,7.2f),new PointF(12.2f,7.2f)});
                 }else if(name=="speaker"||name=="speaker-off") {

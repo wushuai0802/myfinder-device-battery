@@ -22,6 +22,7 @@ class DpiExpansionServerTests(unittest.TestCase):
             "razer": (0x1532,),
             "mchose": (0x2023,),
             "asus": (0x0B05,),
+            "asus_omni": (0x0B05,),
             "wlmouse": (0x36A7,),
             "lamzu": (0x373E,),
             "gwolves": (0x33E4,),
@@ -49,7 +50,7 @@ class DpiExpansionServerTests(unittest.TestCase):
 
         for source, stage_source in (
             ("razer", "quick"), ("razer", "onboard"),
-            ("mchose", "onboard"), ("asus", "onboard"),
+            ("mchose", "onboard"), ("asus", "onboard"), ("asus_omni", "onboard"),
             ("wlmouse", "onboard"), ("lamzu", "onboard"),
             ("gwolves", "onboard"), ("families", "onboard"),
         ):

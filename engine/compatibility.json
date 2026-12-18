@@ -840,7 +840,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/asus.py",
-      "matchScope": "在 MI_00（优先 FF01:0001）使用 65B 00 12 07 查询列明鼠标电量，待实机验证项目含 ROG Keris II Ace 有线（0B05:1B16，#2487，源自 G-Helper KerisIIAce.cs）"
+      "matchScope": "在 MI_00（优先 FF01:0001）使用 65B 00 12 07 查询列明鼠标电量（新增 ROG Keris II Origin 有线 0B05:1C0C/1D4C、ROG Harpe Ace Mini 0B05:1B63、ROG Harpe Ace Extreme 0B05:1B67，及 Keris II Ace 0B05:1B16）；同时为 25 个列明有线/2.4G PID（15 款非早期 ROG/TUF 鼠标）提供板载 DPI 读取与安全档位切换（00 12 00 / 00 12 04 / 00 51 31 09 00 <1..n>，不写闪存、不修改档位值，支持动态活跃档位数，C 级待实机验证；早期 25%-step 型号仅读电量）"
     },
     {
       "provider": "asus_headset",
@@ -872,7 +872,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/asus_omni.py",
-      "matchScope": "只读候选，待实机验证；仅鼠标；键盘由独立的 asus_azoth 读取器处理；型号名不区分；支持 0B05:1ACE（OMNI，MI_02&Col03）与 0B05:1AD0（SPEEDNOVA 8K，MI_02&Col03）以及 0B05:1DBF（ROG Gladius IV Ace #2825，MI_03&Col03），均要求 FF01:0001 同 USB parent 唯一目标路径且既有逐 ID 字节数组证明 Input 与 Output 报告 03 各 64 字节；最大长度不能代替逐 ID 证明，不回退其他集合；每轮仅写一次 03 12 07 加 61 个零，300ms 一次读取、最多 4 包，不重发；仅 64 字节 03 12 07 回显，byte5 为 1 至 100、byte10 大于 0 为充电；FF AA、空回复、0 及越界无新读数；不查配对表、不发 Booster 或其他命令，独立 parent 保留独立卡片；底层传输、冷启动独立查询、休眠/未配对真实回复及设备采样新鲜度未确认",
+      "matchScope": "仅鼠标，待实机验证；键盘由独立的 asus_azoth 读取器处理；支持 0B05:1ACE（OMNI，MI_02&Col03）与 0B05:1AD0（SPEEDNOVA 8K，MI_02&Col03）以及 0B05:1DBF（ROG Gladius IV Ace #2825，MI_03&Col03），均要求 FF01:0001 同 USB parent 唯一目标路径且既有逐 ID 字节数组证明 Input 与 Output 报告 03 各 64 字节；每轮先只写一次 03 12 07 读电量，在同接收器另存在经 01/64 双向证明的 MI_02&Col01 接口时通过 01 A0 识别已列明配对鼠标（覆盖 Keris II Origin 1C0E/1D4E、Harpe Ace Mini 1B65、Aim Lab 1A94、Extreme 1B68/1B69、Strix Impact III 1AD7、Gladius III Aimpoint 1A72、Keris Aimpoint 1A68/1A6A、Keris II Ace 1B18/1B1A）并展示精确型号名、读取板载 DPI（03 12 00 / 03 12 04）及经显式用户操控与 hid_guard 白名单安全切换活跃档位（03 51 31 09 00 <1..n>，不写闪存、不修改档位值、不发 Booster 或配对写命令）；无 proven Col01 或未列明配对鼠标时回退默认接收器名称且不发 DPI 命令，独立 parent 保留独立卡片",
       "reference": "docs/rog-omni-ghelper.md"
     },
     {

@@ -165,37 +165,64 @@ namespace AtkBatteryTray {
                 root.Controls.SetChildIndex(mbSpacer, 0);
             }
 
-            var supported = items.FindAll(delegate(ControlCenterDeviceItem it) { return it.Capability == DeviceBatteryCapability.Supported; });
-            if (urgentSort && supported.Count > 1) supported = SortDevicesByUrgency(supported);
+            var supportedAll = items.FindAll(delegate(ControlCenterDeviceItem it) { return it.Capability == DeviceBatteryCapability.Supported; });
+            if (urgentSort && supportedAll.Count > 1) supportedAll = SortDevicesByUrgency(supportedAll);
+            var visibleSupported = supportedAll.FindAll(delegate(ControlCenterDeviceItem it) { return !it.Hidden; });
+            var hiddenSupported = supportedAll.FindAll(delegate(ControlCenterDeviceItem it) { return it.Hidden; });
+            var displaySupported = showHiddenDevices ? supportedAll : visibleSupported;
             var audioCards = items.FindAll(delegate(ControlCenterDeviceItem it) { return it.IsAudioOnly; });
             var noBat = items.FindAll(delegate(ControlCenterDeviceItem it) { return it.Capability == DeviceBatteryCapability.NoBatteryPlaceholder && !it.IsAudioOnly; });
             var visibleNoBat = noBat.FindAll(delegate(ControlCenterDeviceItem it) { return !it.HiddenFromNoBatteryList; });
             var hiddenNoBat = noBat.FindAll(delegate(ControlCenterDeviceItem it) { return it.HiddenFromNoBatteryList; });
             var displayNoBat = showHiddenNoBatteryDevices ? noBat : visibleNoBat;
 
-            var visibleItems = new List<ControlCenterDeviceItem>(supported.Count + audioCards.Count + displayNoBat.Count);
-            visibleItems.AddRange(supported);
+            var visibleItems = new List<ControlCenterDeviceItem>(displaySupported.Count + audioCards.Count + displayNoBat.Count);
+            visibleItems.AddRange(displaySupported);
             visibleItems.AddRange(audioCards);
             visibleItems.AddRange(displayNoBat);
 
-            if (String.IsNullOrEmpty(selectedDeviceKey) || !visibleItems.Exists(delegate(ControlCenterDeviceItem it) { return it.Key == selectedDeviceKey; })) {
-                selectedDeviceKey = visibleItems.Count > 0 ? visibleItems[0].Key : items[0].Key;
+            if (visibleItems.Count > 0) {
+                if (String.IsNullOrEmpty(selectedDeviceKey) || !visibleItems.Exists(delegate(ControlCenterDeviceItem it) { return it.Key == selectedDeviceKey; })) {
+                    selectedDeviceKey = visibleItems[0].Key;
+                }
+            } else {
+                selectedDeviceKey = null;
             }
-            var selected = items.Find(delegate(ControlCenterDeviceItem it) { return it.Key == selectedDeviceKey; });
+            var selected = !String.IsNullOrEmpty(selectedDeviceKey)
+                ? visibleItems.Find(delegate(ControlCenterDeviceItem it) { return it.Key == selectedDeviceKey; })
+                : null;
 
             // Dedicated toolbar row cleanly separated from the page header (zero overlap at any width or DPI)
             int chargingCount = 0, lowCount = 0, onlineCount = 0;
-            foreach (var it in supported) {
+            foreach (var it in displaySupported) {
                 if (it.Battery != null && it.Battery.Fresh) {
                     onlineCount++;
                     if (it.Battery.Charging) chargingCount++;
                     else if (ThemePalette.IsLow(it.Battery, pref.EffectiveWarningThreshold(it.Key))) lowCount++;
                 }
             }
-            var summaryParts = new List<string> { supported.Count + " 台设备" };
+            var summaryParts = new List<string> { displaySupported.Count + " 台设备" };
             if (chargingCount > 0) summaryParts.Add(chargingCount + " 台充电中");
             if (lowCount > 0) summaryParts.Add(lowCount + " 台低电量");
-            else if (onlineCount > 0 && onlineCount < supported.Count) summaryParts.Add(onlineCount + " 台在线");
+            else if (onlineCount > 0 && onlineCount < displaySupported.Count) summaryParts.Add(onlineCount + " 台在线");
+            if (hiddenSupported.Count > 0 && !showHiddenDevices) summaryParts.Add("已隐藏 " + hiddenSupported.Count + " 台");
+
+            Action<ControlCenterDeviceItem> toggleOverviewHidden = delegate(ControlCenterDeviceItem toggled) {
+                if (toggled == null) return;
+                bool nextHidden = !toggled.Hidden;
+                string prevSelected = selectedDeviceKey;
+                if (nextHidden && selectedDeviceKey == toggled.Key && !showHiddenDevices) selectedDeviceKey = null;
+                bool isSyntheticGhost = toggled.Hidden && toggled.Card != null && toggled.Card.Device == null
+                    && !toggled.IsNativeMouse && !toggled.IsNativeHeadset && !toggled.IsAudioOnly;
+                if (UpdatePreference(delegate(AudioBindings p) { DeviceSettings.SetDeviceHidden(p, toggled.Key, nextHidden); })) {
+                    if (nextHidden) ShowNotice("已隐藏「" + toggled.Name + "」，可随时点击「显示已隐藏」恢复");
+                    else if (isSyntheticGhost) ShowNotice("已取消隐藏并移除离线记录「" + toggled.Name + "」");
+                    else ShowNotice("已恢复显示「" + toggled.Name + "」");
+                } else {
+                    selectedDeviceKey = prevSelected;
+                    RebuildCurrentPage();
+                }
+            };
 
             var toolbar = new Panel {
                 Name = "DevicesToolbar",
@@ -220,6 +247,19 @@ namespace AtkBatteryTray {
             sortSeg.Name = "DeviceSortModeSegments";
             sortSeg.Location = new Point(viewSeg.Right + S(10), S(1));
 
+            Label toggleHiddenDevBtn = null;
+            if (hiddenSupported.Count > 0) {
+                toggleHiddenDevBtn = CreateHiddenNoBatteryActionLink(
+                    "ToggleHiddenDevicesButton",
+                    showHiddenDevices ? ("收起已隐藏 (" + hiddenSupported.Count + ")") : ("显示已隐藏 (" + hiddenSupported.Count + ")"),
+                    palette.WindowBackground,
+                    delegate {
+                        showHiddenDevices = !showHiddenDevices;
+                        RebuildCurrentPage();
+                    });
+                toolbar.Controls.Add(toggleHiddenDevBtn);
+            }
+
             var summaryLbl = new Label {
                 Name = "DevicesSummaryLabel",
                 Text = String.Join(" · ", summaryParts.ToArray()),
@@ -236,10 +276,25 @@ namespace AtkBatteryTray {
                 int cw = toolbar.ClientSize.Width;
                 if (cw <= 0) return;
                 sortSeg.Location = new Point(viewSeg.Right + S(10), S(1));
-                int leftEnd = sortSeg.Right + S(14);
-                bool fitsRight = cw - leftEnd >= summaryLbl.Width;
-                summaryLbl.Visible = fitsRight;
-                if (fitsRight) summaryLbl.Location = new Point(cw - summaryLbl.Width, S(7));
+                int leftEnd = sortSeg.Right + S(12);
+                int sumW = Math.Max(summaryLbl.Width, summaryLbl.GetPreferredSize(Size.Empty).Width);
+                if (toggleHiddenDevBtn != null) {
+                    int togW = Math.Max(toggleHiddenDevBtn.Width, toggleHiddenDevBtn.GetPreferredSize(Size.Empty).Width);
+                    bool fitsBoth = cw - leftEnd >= togW + S(12) + sumW;
+                    bool fitsBtn = cw - leftEnd >= togW;
+                    toggleHiddenDevBtn.Visible = fitsBtn;
+                    summaryLbl.Visible = fitsBoth;
+                    if (fitsBoth) {
+                        summaryLbl.Location = new Point(cw - sumW, S(7));
+                        toggleHiddenDevBtn.Location = new Point(Math.Max(leftEnd, summaryLbl.Left - S(12) - togW), S(7));
+                    } else if (fitsBtn) {
+                        toggleHiddenDevBtn.Location = new Point(cw - togW, S(7));
+                    }
+                } else {
+                    bool fitsRight = cw - leftEnd >= sumW;
+                    summaryLbl.Visible = fitsRight;
+                    if (fitsRight) summaryLbl.Location = new Point(cw - sumW, S(7));
+                }
             };
             toolbar.Resize += delegate { layoutToolbar(); };
             root.Controls.Add(toolbar);
@@ -247,76 +302,115 @@ namespace AtkBatteryTray {
             layoutToolbar();
 
             if (overviewMode) {
-                var overviewWrap = new FlowLayoutPanel {
-                    Name = "DevicesOverviewGrid",
-                    Dock = DockStyle.Top,
-                    AutoSize = false,
-                    FlowDirection = FlowDirection.LeftToRight,
-                    WrapContents = true,
-                    BackColor = palette.WindowBackground,
-                    Padding = Sp(0, 2, 0, 8),
-                    Margin = Padding.Empty
-                };
-                var cards = new List<ControlCenterOverviewCard>();
-                DateTime nowUtc = owner.ClockNow;
-                foreach (var it in supported) {
-                    var spark = owner.GetDeviceHistory(it.Key, 24);
-                    string eta = owner.EstimatedRemainingText(it.Key, it.Battery, false);
-                    string muteLbl = owner.DeviceMuteLabel(it.Key);
-                    int devThresh = pref.EffectiveWarningThreshold(it.Key);
-                    var cardCtrl = new ControlCenterOverviewCard(it, palette, dark, uiScale, devThresh, eta, muteLbl, spark, nowUtc,
-                        delegate(ControlCenterDeviceItem clicked) {
-                            selectedDeviceKey = clicked.Key;
-                            RebuildCurrentPage();
-                        },
-                        ShowDeviceContextMenu,
-                        it.Key == selected.Key);
-                    cards.Add(cardCtrl);
-                    overviewWrap.Controls.Add(cardCtrl);
-                }
-                bool inOverviewLayout = false;
-                Action layoutOverview = delegate {
-                    if (inOverviewLayout || overviewWrap.IsDisposed || root.IsDisposed) return;
-                    inOverviewLayout = true;
-                    try {
-                        int availW = overviewWrap.ClientSize.Width > 0
-                            ? overviewWrap.ClientSize.Width
-                            : Math.Max(S(240), root.ClientSize.Width - root.Padding.Horizontal);
-                        int innerW = Math.Max(S(210), availW - overviewWrap.Padding.Horizontal);
-                        int gap = S(12);
-                        int minCardW = S(210);
-                        int cols = Math.Max(1, Math.Min(4, (innerW + gap) / Math.Max(1, minCardW + gap)));
-                        int cardW = Math.Max(minCardW, (innerW - (cols - 1) * gap) / cols);
-                        int cardH = S(222);
-                        overviewWrap.SuspendLayout();
-                        try {
-                            for (int i = 0; i < cards.Count; i++) {
-                                bool lastInRow = (i % cols) == (cols - 1);
-                                var desiredSize = new Size(cardW, cardH);
-                                if (cards[i].Size != desiredSize) cards[i].Size = desiredSize;
-                                var desiredMargin = new Padding(0, 0, lastInRow ? 0 : gap, gap);
-                                if (cards[i].Margin != desiredMargin) cards[i].Margin = desiredMargin;
-                            }
-                        } finally {
-                            overviewWrap.ResumeLayout(true);
-                        }
-                        int rowsCount = Math.Max(1, (cards.Count + cols - 1) / cols);
-                        int desiredH = overviewWrap.Padding.Vertical + rowsCount * (cardH + gap) + S(2);
-                        if (overviewWrap.Height != desiredH) overviewWrap.Height = desiredH;
-                    } finally {
-                        inOverviewLayout = false;
+                if (displaySupported.Count > 0) {
+                    var overviewWrap = new FlowLayoutPanel {
+                        Name = "DevicesOverviewGrid",
+                        Dock = DockStyle.Top,
+                        AutoSize = false,
+                        FlowDirection = FlowDirection.LeftToRight,
+                        WrapContents = true,
+                        BackColor = palette.WindowBackground,
+                        Padding = Sp(0, 2, 0, 8),
+                        Margin = Padding.Empty
+                    };
+                    var cards = new List<ControlCenterOverviewCard>();
+                    DateTime nowUtc = owner.ClockNow;
+                    foreach (var it in displaySupported) {
+                        var spark = owner.GetDeviceHistory(it.Key, 24);
+                        string eta = owner.EstimatedRemainingText(it.Key, it.Battery, false);
+                        string muteLbl = owner.DeviceMuteLabel(it.Key);
+                        int devThresh = pref.EffectiveWarningThreshold(it.Key);
+                        var cardCtrl = new ControlCenterOverviewCard(it, palette, dark, uiScale, devThresh, eta, muteLbl, spark, nowUtc,
+                            delegate(ControlCenterDeviceItem clicked) {
+                                selectedDeviceKey = clicked.Key;
+                                RebuildCurrentPage();
+                            },
+                            ShowDeviceContextMenu,
+                            selected != null && it.Key == selected.Key,
+                            toggleOverviewHidden);
+                        cards.Add(cardCtrl);
+                        overviewWrap.Controls.Add(cardCtrl);
                     }
-                };
-                overviewWrap.SizeChanged += delegate { layoutOverview(); };
-                root.Resize += delegate { layoutOverview(); };
-                root.Controls.Add(overviewWrap);
-                root.Controls.SetChildIndex(overviewWrap, 0);
-                layoutOverview();
+                    bool inOverviewLayout = false;
+                    Action layoutOverview = delegate {
+                        if (inOverviewLayout || overviewWrap.IsDisposed || root.IsDisposed) return;
+                        inOverviewLayout = true;
+                        try {
+                            int availW = overviewWrap.ClientSize.Width > 0
+                                ? overviewWrap.ClientSize.Width
+                                : Math.Max(S(240), root.ClientSize.Width - root.Padding.Horizontal);
+                            int innerW = Math.Max(S(210), availW - overviewWrap.Padding.Horizontal);
+                            int gap = S(12);
+                            int minCardW = S(210);
+                            int cols = Math.Max(1, Math.Min(4, (innerW + gap) / Math.Max(1, minCardW + gap)));
+                            int cardW = Math.Max(minCardW, (innerW - (cols - 1) * gap) / cols);
+                            int cardH = S(222);
+                            overviewWrap.SuspendLayout();
+                            try {
+                                for (int i = 0; i < cards.Count; i++) {
+                                    bool lastInRow = (i % cols) == (cols - 1);
+                                    var desiredSize = new Size(cardW, cardH);
+                                    if (cards[i].Size != desiredSize) cards[i].Size = desiredSize;
+                                    var desiredMargin = new Padding(0, 0, lastInRow ? 0 : gap, gap);
+                                    if (cards[i].Margin != desiredMargin) cards[i].Margin = desiredMargin;
+                                }
+                            } finally {
+                                overviewWrap.ResumeLayout(true);
+                            }
+                            int rowsCount = Math.Max(1, (cards.Count + cols - 1) / cols);
+                            int desiredH = overviewWrap.Padding.Vertical + rowsCount * (cardH + gap) + S(2);
+                            if (overviewWrap.Height != desiredH) overviewWrap.Height = desiredH;
+                        } finally {
+                            inOverviewLayout = false;
+                        }
+                    };
+                    overviewWrap.SizeChanged += delegate { layoutOverview(); };
+                    root.Resize += delegate { layoutOverview(); };
+                    root.Controls.Add(overviewWrap);
+                    root.Controls.SetChildIndex(overviewWrap, 0);
+                    layoutOverview();
+                } else if (hiddenSupported.Count > 0) {
+                    var hiddenHintCard = CreateCard(new Padding(16, 14, 16, 14));
+                    hiddenHintCard.Name = "AllDevicesHiddenHintCard";
+                    hiddenHintCard.Dock = DockStyle.Top;
+                    var hiddenRow = new Panel { Dock = DockStyle.Top, Height = S(32), BackColor = palette.Card, Margin = Padding.Empty };
+                    var hiddenLbl = new Label {
+                        Text = "当前已隐藏 " + hiddenSupported.Count + " 台设备卡片",
+                        Font = boldFont,
+                        ForeColor = palette.Foreground,
+                        BackColor = palette.Card,
+                        AutoSize = true,
+                        Location = new Point(0, S(5))
+                    };
+                    var showBtn = CreateActionButton("显示已隐藏", delegate {
+                        showHiddenDevices = true;
+                        RebuildCurrentPage();
+                    });
+                    showBtn.Name = "RevealHiddenDevicesCardButton";
+                    hiddenRow.Controls.Add(hiddenLbl);
+                    hiddenRow.Controls.Add(showBtn);
+                    Action layoutHiddenRow = delegate {
+                        int cw = hiddenRow.ClientSize.Width;
+                        if (cw <= 0) return;
+                        showBtn.Location = new Point(Math.Max(S(140), cw - showBtn.Width), Math.Max(0, (hiddenRow.Height - showBtn.Height) / 2));
+                        hiddenLbl.MaximumSize = new Size(Math.Max(S(100), showBtn.Left - S(12)), S(24));
+                    };
+                    hiddenRow.Resize += delegate { layoutHiddenRow(); };
+                    hiddenHintCard.Controls.Add(hiddenRow);
+                    root.Controls.Add(hiddenHintCard);
+                    root.Controls.SetChildIndex(hiddenHintCard, 0);
+                    layoutHiddenRow();
+                    var hiddenSpacer = CreateSpacer(10);
+                    root.Controls.Add(hiddenSpacer);
+                    root.Controls.SetChildIndex(hiddenSpacer, 0);
+                }
 
-                var detailBelow = BuildDeviceDetailCard(selected);
-                detailBelow.Dock = DockStyle.Top;
-                root.Controls.Add(detailBelow);
-                root.Controls.SetChildIndex(detailBelow, 0);
+                if (selected != null) {
+                    var detailBelow = BuildDeviceDetailCard(selected);
+                    detailBelow.Dock = DockStyle.Top;
+                    root.Controls.Add(detailBelow);
+                    root.Controls.SetChildIndex(detailBelow, 0);
+                }
 
                 if (audioCards.Count > 0 || noBat.Count > 0) {
                     var extraSpacer = CreateSpacer(12);
@@ -516,20 +610,36 @@ namespace AtkBatteryTray {
 
             var left = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, BackColor = palette.WindowBackground, Padding = Sp(0, 0, 12, 0) };
 
-            if (supported.Count > 0) {
-                string groupTitle = (urgentSort ? "按紧急度排序" : "在线 / 已识别设备") + " (" + supported.Count + ")";
+            if (displaySupported.Count > 0) {
+                string groupTitle = (urgentSort ? "按紧急度排序" : "在线 / 已识别设备") + " (" + displaySupported.Count + ")";
                 left.Controls.Add(CreateGroupHeading(groupTitle));
-                foreach (var it in supported) left.Controls.Add(CreateDeviceListButton(it, it.Key == selected.Key));
+                foreach (var it in displaySupported) left.Controls.Add(CreateDeviceListButton(it, selected != null && it.Key == selected.Key));
+            } else if (hiddenSupported.Count > 0) {
+                left.Controls.Add(CreateGroupHeading("在线 / 已识别设备（已隐藏 " + hiddenSupported.Count + " 台）"));
+            }
+            if (hiddenSupported.Count > 0) {
+                var splitHideRow = new Panel { Name = "SplitHiddenDevicesBar", Size = Sz(288, 22), BackColor = palette.WindowBackground, Margin = Sp(2, 0, 0, 4) };
+                var splitHideLink = CreateHiddenNoBatteryActionLink(
+                    "SplitToggleHiddenDevicesButton",
+                    showHiddenDevices ? ("收起已隐藏 (" + hiddenSupported.Count + ")") : ("显示已隐藏 (" + hiddenSupported.Count + ")"),
+                    palette.WindowBackground,
+                    delegate {
+                        showHiddenDevices = !showHiddenDevices;
+                        RebuildCurrentPage();
+                    });
+                splitHideLink.Location = new Point(S(4), S(1));
+                splitHideRow.Controls.Add(splitHideLink);
+                left.Controls.Add(splitHideRow);
             }
             if (audioCards.Count > 0) {
                 left.Controls.Add(CreateGroupHeading("有线 / 音频卡片 (" + audioCards.Count + ")"));
-                foreach (var it in audioCards) left.Controls.Add(CreateCompactNoBatteryItem(it, it.Key == selected.Key));
+                foreach (var it in audioCards) left.Controls.Add(CreateCompactNoBatteryItem(it, selected != null && it.Key == selected.Key));
             }
             if (noBat.Count > 0) {
-                if (selected.Capability == DeviceBatteryCapability.NoBatteryPlaceholder && !selected.IsAudioOnly) showNoBatteryDevices = true;
+                if (selected != null && selected.Capability == DeviceBatteryCapability.NoBatteryPlaceholder && !selected.IsAudioOnly) showNoBatteryDevices = true;
                 left.Controls.Add(CreateNoBatteryExpander(displayNoBat.Count, hiddenNoBat.Count, showNoBatteryDevices));
                 if (showNoBatteryDevices) {
-                    foreach (var it in displayNoBat) left.Controls.Add(CreateCompactNoBatteryItem(it, it.Key == selected.Key));
+                    foreach (var it in displayNoBat) left.Controls.Add(CreateCompactNoBatteryItem(it, selected != null && it.Key == selected.Key));
                 }
                 if (hiddenNoBat.Count > 0 && (showNoBatteryDevices || displayNoBat.Count == 0)) {
                     var splitHiddenBar = new Panel {
@@ -584,7 +694,22 @@ namespace AtkBatteryTray {
                 Margin = Sp(6, 10, 0, 4)
             });
 
-            var right = BuildDeviceDetailCard(selected);
+            Control right;
+            if (selected != null) {
+                right = BuildDeviceDetailCard(selected);
+            } else {
+                var emptyDetail = CreateCard(new Padding(16, 14, 16, 14));
+                emptyDetail.Name = "AllDevicesHiddenDetailCard";
+                emptyDetail.Controls.Add(new Label {
+                    Text = "当前所有设备均已隐藏，可在左侧或上方点击「显示已隐藏」查看或恢复。",
+                    Font = bodyFont,
+                    ForeColor = secondary,
+                    BackColor = palette.Card,
+                    AutoSize = true,
+                    MaximumSize = new Size(S(460), 0)
+                });
+                right = emptyDetail;
+            }
             right.Dock = DockStyle.Top;
 
             split.Controls.Add(left, 0, 0);
@@ -1107,13 +1232,21 @@ namespace AtkBatteryTray {
                 pickerMenu.Items.Add(pinItem);
             }
             if (item.CanHide) {
-                var hideItem = new ToolStripMenuItem(item.Hidden ? "恢复在主面板显示" : "在主面板隐藏");
+                bool isSyntheticGhost = item.Hidden && item.Card != null && item.Card.Device == null
+                    && !item.IsNativeMouse && !item.IsNativeHeadset && !item.IsAudioOnly;
+                var hideItem = new ToolStripMenuItem(isSyntheticGhost ? "取消隐藏并移除此离线记录" : (item.Hidden ? "恢复在主面板显示" : "在主面板隐藏"));
                 hideItem.Click += delegate {
+                    bool nextHidden = !item.Hidden;
+                    string prevSelected = selectedDeviceKey;
+                    if (nextHidden && selectedDeviceKey == item.Key && !showHiddenDevices) selectedDeviceKey = null;
                     if (UpdatePreference(delegate(AudioBindings p) {
                         if (item.Hidden) p.HiddenDeviceIds.Remove(item.Key);
                         else if (!p.HiddenDeviceIds.Contains(item.Key)) p.HiddenDeviceIds.Add(item.Key);
                     })) {
-                        ShowNotice(item.Hidden ? "已恢复显示「" + item.Name + "」" : "已在主面板隐藏「" + item.Name + "」");
+                        ShowNotice(nextHidden ? ("已隐藏「" + item.Name + "」，可随时点击「显示已隐藏」恢复") : (isSyntheticGhost ? ("已取消隐藏并移除离线记录「" + item.Name + "」") : ("已恢复显示「" + item.Name + "」")));
+                    } else {
+                        selectedDeviceKey = prevSelected;
+                        RebuildCurrentPage();
                     }
                 };
                 pickerMenu.Items.Add(hideItem);
