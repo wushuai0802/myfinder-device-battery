@@ -172,6 +172,36 @@ icon.err.read = Failed to read selected icon file
 icon.err.corrupt = Icon file is corrupt or invalid
 icon.err.dimensions = Icon dimensions exceed safety limit (max 2048x2048)
 
+menu.custom_card_image.pick = Custom device image...
+menu.custom_card_image.adjust = Adjust image fit...
+menu.custom_card_image.reset = Reset default card image
+menu.custom_card_image.applied = Custom card image applied for "{0}"
+menu.custom_card_image.reset_done = Restored default card style for "{0}"
+
+card_img.dialog.title = Choose custom device image (.png / .jpg / .bmp)
+card_img.dialog.filter = Images (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp
+card_img.preview.title = Preview Device Card Image
+card_img.preview.subtitle = Review how "{0}" looks in Control Center cards, switch fit mode, or pick another image
+card_img.preview.fit_label = Display Fit
+card_img.preview.fit_contain = Contain
+card_img.preview.fit_cover = Cover
+card_img.preview.fit_hint = "Contain" works best for transparent cutouts; "Cover" works best for photos
+card_img.preview.repick = Choose Another...
+card_img.preview.confirm = Apply
+card_img.preview.cancel = Cancel
+card_img.drop.hint = Drop to set device image
+card_img.hero.tip = Click to adjust fit or drop a new image to replace
+
+card_img.err.format = Only local PNG, JPG, or BMP images are supported
+card_img.err.webp = WebP is not supported; please convert to PNG or JPG first
+card_img.err.missing = Selected device image does not exist
+card_img.err.empty = Image file is empty or corrupt
+card_img.err.too_large = Device image is too large (max 10 MB)
+card_img.err.read = Failed to read selected device image
+card_img.err.corrupt = Image file is corrupt or invalid
+card_img.err.dimensions = Image dimensions exceed safety limit (max 4096px per side)
+card_img.err.blank = Selected image is completely transparent with no visible content
+
 popup.pinned_badge = Pinned · Press Esc to close
 
 popup.title.main = Device Battery

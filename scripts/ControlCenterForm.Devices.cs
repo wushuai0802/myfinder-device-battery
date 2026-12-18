@@ -214,7 +214,20 @@ namespace AtkBatteryTray {
                 if (nextHidden && selectedDeviceKey == toggled.Key && !showHiddenDevices) selectedDeviceKey = null;
                 bool isSyntheticGhost = toggled.Hidden && toggled.Card != null && toggled.Card.Device == null
                     && !toggled.IsNativeMouse && !toggled.IsNativeHeadset && !toggled.IsAudioOnly;
-                if (UpdatePreference(delegate(AudioBindings p) { DeviceSettings.SetDeviceHidden(p, toggled.Key, nextHidden); })) {
+                string prevGhostImg = (!nextHidden && isSyntheticGhost)
+                    ? CustomDeviceCardImageStore.ResolveCardImagePath(DeviceSettings.Current, toggled.Key)
+                    : null;
+                if (UpdatePreference(delegate(AudioBindings p) {
+                    DeviceSettings.SetDeviceHidden(p, toggled.Key, nextHidden);
+                    if (!nextHidden && isSyntheticGhost) {
+                        string ghostPartner = DeviceMergeHelper.PartnerId(p, toggled.Key);
+                        p.SetDeviceCustomCardImage(toggled.Key, null);
+                        if (!String.IsNullOrEmpty(ghostPartner)) p.SetDeviceCustomCardImage(ghostPartner, null);
+                    }
+                })) {
+                    if (!String.IsNullOrEmpty(prevGhostImg)) {
+                        CustomDeviceCardImageStore.DeleteManagedCardImageIfUnreferenced(prevGhostImg, DeviceSettings.Current);
+                    }
                     if (nextHidden) ShowNotice("已隐藏「" + toggled.Name + "」，可随时点击「显示已隐藏」恢复");
                     else if (isSyntheticGhost) ShowNotice("已取消隐藏并移除离线记录「" + toggled.Name + "」");
                     else ShowNotice("已恢复显示「" + toggled.Name + "」");
@@ -327,7 +340,10 @@ namespace AtkBatteryTray {
                             },
                             ShowDeviceContextMenu,
                             selected != null && it.Key == selected.Key,
-                            toggleOverviewHidden);
+                            toggleOverviewHidden,
+                            delegate(ControlCenterDeviceItem droppedItem, string droppedPath) {
+                                OpenCustomCardImageFlow(droppedItem, droppedPath, false);
+                            });
                         cards.Add(cardCtrl);
                         overviewWrap.Controls.Add(cardCtrl);
                     }
@@ -1220,6 +1236,40 @@ namespace AtkBatteryTray {
                 pickerMenu.Items.Add(resetIconItem);
             }
 
+            string existingCardImage = CustomDeviceCardImageStore.ResolveCardImagePath(DeviceSettings.Current, item.Key);
+            var pickCardImgItem = new ToolStripMenuItem(Localization.T("menu.custom_card_image.pick", "自定义设备图片…")) {
+                Name = "ContextCustomCardImageItem"
+            };
+            pickCardImgItem.Click += delegate {
+                OpenCustomCardImageFlow(item, null, false);
+            };
+            pickerMenu.Items.Add(pickCardImgItem);
+            if (!String.IsNullOrEmpty(existingCardImage)) {
+                var adjustCardImgItem = new ToolStripMenuItem(Localization.T("menu.custom_card_image.adjust", "调整图片显示方式…")) {
+                    Name = "ContextAdjustCardImageItem"
+                };
+                adjustCardImgItem.Click += delegate {
+                    OpenCustomCardImageFlow(item, null, true);
+                };
+                pickerMenu.Items.Add(adjustCardImgItem);
+
+                var resetCardImgItem = new ToolStripMenuItem(Localization.T("menu.custom_card_image.reset", "恢复默认卡片图片")) {
+                    Name = "ContextResetCardImageItem"
+                };
+                resetCardImgItem.Click += delegate {
+                    CustomDeviceCardImageStore.InvalidatePath(existingCardImage);
+                    if (UpdatePreference(delegate(AudioBindings p) {
+                        string partnerKey = DeviceMergeHelper.PartnerId(p, item.Key);
+                        p.SetDeviceCustomCardImage(item.Key, null);
+                        if (!String.IsNullOrEmpty(partnerKey)) p.SetDeviceCustomCardImage(partnerKey, null);
+                    })) {
+                        CustomDeviceCardImageStore.DeleteManagedCardImageIfUnreferenced(existingCardImage, DeviceSettings.Current);
+                        ShowNotice(Localization.Format("menu.custom_card_image.reset_done", "已恢复「{0}」的默认卡片样式", item.Name));
+                    }
+                };
+                pickerMenu.Items.Add(resetCardImgItem);
+            }
+
             bool hasNoBatHide = item.Unadapted != null && !String.IsNullOrEmpty(item.NoBatteryHideKey);
             if (item.CanPinTray || item.CanHide || hasNoBatHide) pickerMenu.Items.Add(new ToolStripSeparator());
             if (item.CanPinTray) {
@@ -1239,10 +1289,21 @@ namespace AtkBatteryTray {
                     bool nextHidden = !item.Hidden;
                     string prevSelected = selectedDeviceKey;
                     if (nextHidden && selectedDeviceKey == item.Key && !showHiddenDevices) selectedDeviceKey = null;
+                    string prevGhostImg = (!nextHidden && isSyntheticGhost)
+                        ? CustomDeviceCardImageStore.ResolveCardImagePath(DeviceSettings.Current, item.Key)
+                        : null;
                     if (UpdatePreference(delegate(AudioBindings p) {
                         if (item.Hidden) p.HiddenDeviceIds.Remove(item.Key);
                         else if (!p.HiddenDeviceIds.Contains(item.Key)) p.HiddenDeviceIds.Add(item.Key);
+                        if (!nextHidden && isSyntheticGhost) {
+                            string ghostPartner = DeviceMergeHelper.PartnerId(p, item.Key);
+                            p.SetDeviceCustomCardImage(item.Key, null);
+                            if (!String.IsNullOrEmpty(ghostPartner)) p.SetDeviceCustomCardImage(ghostPartner, null);
+                        }
                     })) {
+                        if (!String.IsNullOrEmpty(prevGhostImg)) {
+                            CustomDeviceCardImageStore.DeleteManagedCardImageIfUnreferenced(prevGhostImg, DeviceSettings.Current);
+                        }
                         ShowNotice(nextHidden ? ("已隐藏「" + item.Name + "」，可随时点击「显示已隐藏」恢复") : (isSyntheticGhost ? ("已取消隐藏并移除离线记录「" + item.Name + "」") : ("已恢复显示「" + item.Name + "」")));
                     } else {
                         selectedDeviceKey = prevSelected;
@@ -1342,6 +1403,20 @@ namespace AtkBatteryTray {
             heroMoreBtn.Name = "DeviceHeroActionsButton";
             heroMoreBtn.Size = ControlCenterTokens.Sz(32, 28, uiScale);
             heroMoreBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+            ControlCenterHeroImageShowcase heroShowcase = null;
+            if (CustomDeviceCardImageStore.HasCustomCardImage(item.Key)) {
+                bool dimmedHero = (!isFresh && item.Battery != null && item.Battery.Percent.HasValue) || item.Hidden;
+                heroShowcase = new ControlCenterHeroImageShowcase(
+                    item.Key,
+                    palette,
+                    dark,
+                    uiScale,
+                    isCharging,
+                    dimmedHero,
+                    delegate { OpenCustomCardImageFlow(item, null, true); },
+                    delegate(string droppedPath) { OpenCustomCardImageFlow(item, droppedPath, false); });
+                hero.Controls.Add(heroShowcase);
+            }
             hero.Controls.Add(hName);
             hero.Controls.Add(hMeta);
             hero.Controls.Add(badgeRow);
@@ -1351,10 +1426,20 @@ namespace AtkBatteryTray {
                 if (cw <= 0) return;
                 int bx = Math.Max(S(160), cw - heroMoreBtn.Width - S(4));
                 heroMoreBtn.Location = new Point(bx, S(10));
-                int maxHeaderW = Math.Max(S(110), bx - S(124));
+                int textRight = bx;
+                if (heroShowcase != null) {
+                    bool showThumb = cw >= S(460);
+                    heroShowcase.Visible = showThumb;
+                    if (showThumb) {
+                        int sx = Math.Max(S(260), bx - heroShowcase.Width - S(12));
+                        heroShowcase.Location = new Point(sx, Math.Max(S(6), (hero.Height - heroShowcase.Height) / 2));
+                        textRight = sx;
+                    }
+                }
+                int maxHeaderW = Math.Max(S(110), textRight - S(124));
                 hName.MaximumSize = new Size(maxHeaderW, S(28));
                 hMeta.MaximumSize = new Size(maxHeaderW, S(20));
-                badgeRow.MaximumSize = new Size(Math.Max(S(140), cw - S(124)), S(48));
+                badgeRow.MaximumSize = new Size(Math.Max(S(140), (heroShowcase != null && heroShowcase.Visible ? textRight : cw) - S(124)), S(48));
             };
             hero.Resize += delegate { layoutHero(); };
             layoutHero();
@@ -1769,6 +1854,98 @@ namespace AtkBatteryTray {
             section.Controls.Add(chart);
             section.Controls.Add(head);
             return section;
+        }
+
+        internal void OpenCustomCardImageFlow(ControlCenterDeviceItem item, string droppedSourcePath, bool adjustExisting) {
+            if (item == null || closing || IsDisposed) return;
+            var pref = DeviceSettings.Current;
+            string partnerKey = DeviceMergeHelper.PartnerId(pref, item.Key);
+            string existingPath = CustomDeviceCardImageStore.ResolveCardImagePath(pref, item.Key);
+            string existingOwnerKey = !String.IsNullOrEmpty(pref.CustomCardImageForDevice(item.Key))
+                ? item.Key
+                : (!String.IsNullOrEmpty(partnerKey) && !String.IsNullOrEmpty(pref.CustomCardImageForDevice(partnerKey)) ? partnerKey : item.Key);
+
+            string sourcePath = droppedSourcePath;
+            bool isAdjust = adjustExisting && !String.IsNullOrEmpty(existingPath) && String.IsNullOrEmpty(sourcePath);
+            if (!isAdjust && String.IsNullOrEmpty(sourcePath)) {
+                using (var dlgFile = new OpenFileDialog()) {
+                    dlgFile.Title = Localization.T("card_img.dialog.title", "选择设备卡片图片（.png / .jpg / .bmp）");
+                    dlgFile.Filter = Localization.T("card_img.dialog.filter", "图片文件 (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp");
+                    dlgFile.CheckFileExists = true;
+                    dlgFile.Multiselect = false;
+                    if (dlgFile.ShowDialog(this) != DialogResult.OK) return;
+                    if (closing || IsDisposed) return;
+                    sourcePath = dlgFile.FileName;
+                }
+            }
+
+            Bitmap initialBmp;
+            bool initialTrans;
+            string err;
+            bool ok = isAdjust
+                ? CustomDeviceCardImageStore.TryLoadManagedForPreview(existingPath, out initialBmp, out initialTrans, out err)
+                : CustomDeviceCardImageStore.TryPreparePreview(sourcePath, out initialBmp, out initialTrans, out err);
+            if (!ok || initialBmp == null) {
+                if (initialBmp != null) initialBmp.Dispose();
+                ShowNotice(err ?? Localization.T("card_img.err.corrupt", "图片文件已损坏或格式无效"));
+                return;
+            }
+
+            string initialFit = isAdjust
+                ? (CustomDeviceCardImageStore.ResolveCardImageFit(pref, item.Key) ?? (initialTrans ? "contain" : "cover"))
+                : (initialTrans ? "contain" : "cover");
+
+            using (var previewDlg = new CustomCardImagePreviewDialog(
+                item,
+                palette,
+                dark,
+                uiScale,
+                pref.EffectiveWarningThreshold(item.Key),
+                owner.EstimatedRemainingText(item.Key, item.Battery, false),
+                owner.DeviceMuteLabel(item.Key),
+                owner.GetDeviceHistory(item.Key, 24),
+                owner.ClockNow,
+                initialBmp,
+                initialTrans,
+                initialFit,
+                true)) {
+                if (previewDlg.ShowDialog(this) != DialogResult.OK) return;
+                if (closing || IsDisposed) return;
+                ApplyCustomCardImageResult(item, previewDlg.PreparedBitmap, previewDlg.SelectedFit, !isAdjust || previewDlg.ImageChanged, existingOwnerKey);
+            }
+        }
+
+        internal bool ApplyCustomCardImageResult(ControlCenterDeviceItem item, Bitmap preparedBitmap, string selectedFit, bool importBitmap, string existingOwnerKey) {
+            if (item == null) return false;
+            var pref = DeviceSettings.Current;
+            string partnerKey = DeviceMergeHelper.PartnerId(pref, item.Key);
+            string prevImg = CustomDeviceCardImageStore.ResolveCardImagePath(pref, item.Key);
+            if (importBitmap) {
+                string managedPath, importErr;
+                if (!CustomDeviceCardImageStore.ImportPreparedBitmapForDevice(item.Key, preparedBitmap, out managedPath, out importErr)) {
+                    ShowNotice(importErr ?? Localization.T("card_img.err.read", "无法读取所选设备图片"));
+                    return false;
+                }
+                if (UpdatePreference(delegate(AudioBindings p) {
+                    if (!String.IsNullOrEmpty(partnerKey)) p.SetDeviceCustomCardImage(partnerKey, null);
+                    p.SetDeviceCustomCardImage(item.Key, managedPath);
+                    p.SetDeviceCustomCardImageFit(item.Key, selectedFit);
+                })) {
+                    if (!String.IsNullOrEmpty(prevImg) && !String.Equals(prevImg, managedPath, StringComparison.OrdinalIgnoreCase)) {
+                        CustomDeviceCardImageStore.DeleteManagedCardImageIfUnreferenced(prevImg, DeviceSettings.Current);
+                    }
+                    ShowNotice(Localization.Format("menu.custom_card_image.applied", "已为「{0}」设置自定义设备图片", item.Name));
+                    return true;
+                }
+                CustomDeviceCardImageStore.DeleteManagedCardImageIfUnreferenced(managedPath, DeviceSettings.Current);
+                return false;
+            }
+            string targetOwner = !String.IsNullOrEmpty(existingOwnerKey) ? existingOwnerKey : item.Key;
+            if (UpdatePreference(delegate(AudioBindings p) { p.SetDeviceCustomCardImageFit(targetOwner, selectedFit); })) {
+                ShowNotice(Localization.Format("menu.custom_card_image.applied", "已为「{0}」设置自定义设备图片", item.Name));
+                return true;
+            }
+            return false;
         }
 
     }
