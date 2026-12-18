@@ -29,9 +29,12 @@ from providers import (
 
 
 class _RecordingPassiveDevice:
-    def __init__(self, reads=()):
+    def __init__(self, reads=(), feature_reports=None, on_get_feature=None):
         self._reads = list(reads)
+        self._feature_reports = dict(feature_reports or {})
+        self._on_get_feature = on_get_feature
         self.opened = []
+        self.feature_gets = []
         self.closed = 0
 
     def open_path(self, path):
@@ -39,6 +42,12 @@ class _RecordingPassiveDevice:
 
     def read(self, length, timeout_ms=0):
         return self._reads.pop(0) if self._reads else b""
+
+    def get_feature_report(self, report_id, length):
+        self.feature_gets.append((report_id, length))
+        if self._on_get_feature is not None:
+            self._on_get_feature(report_id, length, self._reads)
+        return self._feature_reports.get(report_id, bytes((report_id,)) + bytes(max(0, length - 1)))
 
     def write(self, data):
         raise AssertionError("underlying write() must never be reached on passive providers")
@@ -263,8 +272,58 @@ class GuardedHidPassiveProviderTests(unittest.TestCase):
             cards = prov.poll()
         self.assertEqual(len(cards), 1)
         self.assertEqual(cards[0].level, 75)
+        self.assertEqual(raw.feature_gets, [])
         self._assert_guarded_passive(captured, "sony_gamepad", path)
         self.assertEqual(raw.closed, 1)
+
+    def test_sony_gamepad_bt_dualsense_uses_readonly_feature05_when_only_01_received(self):
+        import zlib
+
+        body = bytearray(74)
+        body[0] = 0x31
+        body[54] = 0x06  # discharging step 6 -> 65%
+        crc = zlib.crc32(bytes((sony_gamepad.PS_INPUT_CRC32_SEED,)) + bytes(body)) & 0xFFFFFFFF
+        bt_31 = bytes(body) + crc.to_bytes(4, "little")
+
+        def unlock_extended(rid, length, reads_queue):
+            self.assertEqual((rid, length), (0x05, 41))
+            reads_queue.append(bt_31)
+
+        path = rb"\\?\hid#{00001124-0000-1000-8000-00805f9b34fb}_vid&0002054c_pid&0ce6#8&bt&0&0000"
+        info = {
+            "vendor_id": 0x054C,
+            "product_id": 0x0CE6,
+            "usage_page": 0x0001,
+            "usage": 0x0005,
+            "path": path,
+            "physical_id": r"pnp:bthenum\{00001124-0000-1000-8000-00805f9b34fb}\bt1",
+            "input_report_length": 78,
+            "input_report_sizes": {"1": 10, "49": 78},
+        }
+        raw = _RecordingPassiveDevice(
+            reads=[b"\x01" + bytes(77)],
+            on_get_feature=unlock_extended,
+        )
+        captured = []
+        prov = sony_gamepad.SonyGamepadProvider()
+        with patch.object(sony_gamepad.hid, "device", return_value=raw), \
+                patch.object(sony_gamepad.hid_guard, "open_device", side_effect=self._make_spy(captured)), \
+                patch.object(sony_gamepad.hidlist, "enumerate", return_value=[info]):
+            cards = prov.poll()
+        self.assertEqual(len(cards), 1)
+        self.assertEqual((cards[0].level, cards[0].via), (65, "bluetooth"))
+        self.assertEqual(raw.feature_gets, [(0x05, 41)])
+        self._assert_guarded_passive(captured, "sony_gamepad", path)
+        self.assertEqual(raw.closed, 1)
+
+        # Already receiving 0x31 directly must NOT call get_feature_report(0x05)
+        raw_direct = _RecordingPassiveDevice(reads=[bt_31])
+        with patch.object(sony_gamepad.hid, "device", return_value=raw_direct), \
+                patch.object(sony_gamepad.hid_guard, "open_device", side_effect=self._make_spy([])), \
+                patch.object(sony_gamepad.hidlist, "enumerate", return_value=[info]):
+            direct_cards = prov.poll()
+        self.assertEqual(len(direct_cards), 1)
+        self.assertEqual(raw_direct.feature_gets, [])
 
 
 if __name__ == "__main__":

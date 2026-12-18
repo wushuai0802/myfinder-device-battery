@@ -230,5 +230,141 @@ class TableTest(unittest.TestCase):
         self.assertEqual(G.RECEIVER, 0x3854)
 
 
+class CompXReceiverTests(unittest.TestCase):
+    def setUp(self):
+        self._saved = (G.hid.device, G.hidlist, G.feature_length, G.time)
+        self.now = [100.0]
+        G.time = types.SimpleNamespace(time=lambda: 0.0, monotonic=lambda: self.now[0], sleep=lambda s: None)
+        self.provider = G.GWolvesProvider()
+
+    def tearDown(self):
+        G.hid.device, G.hidlist, G.feature_length, G.time = self._saved
+
+    @staticmethod
+    def _rx_info(suffix, *, iface=1, up=0xFF02, u=0x0002, proven=True):
+        info = {
+            "vendor_id": G.GWOLVES_VID,
+            "product_id": G.RECEIVER,
+            "interface_number": iface,
+            "usage_page": up,
+            "usage": u,
+            "product_string": "G-Wolves Receiver RS",
+            "physical_id": rf"pnp:usb\vid_33e4&pid_3854\{suffix}",
+            "path": rf"\\?\hid#vid_33e4&pid_3854&mi_{iface:02x}#{suffix}".encode("ascii"),
+        }
+        if proven:
+            info.update(
+                input_report_length=17,
+                output_report_length=17,
+                input_report_sizes={"8": 17},
+                output_report_sizes={"8": 17},
+            )
+        return info
+
+    @staticmethod
+    def _reply(level, mv=4050):
+        frame = [0x08, 0x04, 0x00, 0x00, 0x00, 0x02, level, 0x00, (mv >> 8) & 0xFF, mv & 0xFF, 0, 0, 0, 0, 0, 0]
+        frame.append((0x55 - sum(frame)) & 0xFF)
+        return bytes(frame)
+
+    def test_two_compx_3854_receivers_poll_independently_and_sleep_per_parent(self):
+        rx1 = self._rx_info("unit1")
+        rx2 = self._rx_info("unit2")
+        replies = {rx1["path"]: [self._reply(74)], rx2["path"]: [self._reply(42)]}
+        writes = []
+
+        class CompxBusDev:
+            def __init__(self):
+                self.path = b""
+                self.wrote = False
+
+            def open_path(self, path):
+                self.path = path
+                self.wrote = False
+
+            def write(self, data):
+                writes.append((self.path, bytes(data)))
+                self.wrote = True
+                return len(data)
+
+            def read(self, n, timeout_ms=0):
+                if not self.wrote:
+                    return b""
+                q = replies.get(self.path, [])
+                return q.pop(0) if q else b""
+
+            def close(self):
+                pass
+
+        G.hid.device = CompxBusDev
+        G.hidlist = types.SimpleNamespace(enumerate=lambda vid=0: [rx1, rx2])
+        G.feature_length = lambda _path: 0
+
+        res = self.provider.poll()
+        self.assertEqual(len(res), 2)
+        by_key = {st.key: st for st in res}
+        self.assertEqual(by_key[r"gwolves:33e43854:pnp:usb\vid_33e4&pid_3854\unit1"].level, 74)
+        self.assertEqual(by_key[r"gwolves:33e43854:pnp:usb\vid_33e4&pid_3854\unit2"].level, 42)
+        self.assertTrue(all(not st.charging_known and st.online for st in res))
+        self.assertEqual(len(writes), 2)
+
+        # rx1 wakes with 76%, rx2 sleeps silently -> rx2 stays greyed out independently
+        replies[rx1["path"]] = [self._reply(76)]
+        replies[rx2["path"]] = []
+        self.now[0] = 150.0
+        res2 = {st.key: st for st in self.provider.poll()}
+        self.assertEqual(res2[r"gwolves:33e43854:pnp:usb\vid_33e4&pid_3854\unit1"].level, 76)
+        self.assertTrue(res2[r"gwolves:33e43854:pnp:usb\vid_33e4&pid_3854\unit1"].online)
+        self.assertEqual(res2[r"gwolves:33e43854:pnp:usb\vid_33e4&pid_3854\unit2"].level, 42)
+        self.assertFalse(res2[r"gwolves:33e43854:pnp:usb\vid_33e4&pid_3854\unit2"].online)
+
+    def test_duplicate_or_unproven_compx_collection_and_guard_block_non_query_writes(self):
+        import hid_guard
+
+        dup1 = self._rx_info("dup")
+        dup2 = dict(dup1, path=dup1["path"] + b"-b")
+        unproven = self._rx_info("unp", proven=False)
+        writes = []
+
+        class NoIoDev:
+            def open_path(self, path):
+                raise AssertionError("unproven or duplicate collection must not be opened")
+
+            def write(self, data):
+                writes.append(data)
+                return len(data)
+
+            def read(self, n, timeout_ms=0):
+                return b""
+
+            def close(self):
+                pass
+
+        G.hid.device = NoIoDev
+        G.feature_length = lambda _path: 0
+        for inv in ([dup1, dup2], [unproven]):
+            G.hidlist = types.SimpleNamespace(enumerate=lambda vid=0, items=inv: list(items))
+            self.assertEqual(self.provider.poll(), [])
+        self.assertEqual(writes, [])
+
+        class RawCheck:
+            def open_path(self, path):
+                pass
+
+            def write(self, data):
+                return len(data)
+
+            def send_feature_report(self, data):
+                return len(data)
+
+        dev = hid_guard.GuardedHidDevice(RawCheck(), hid_guard.policy_for("gwolves", allowed_paths=(b"p",)))
+        dev.open_path(b"p")
+        self.assertEqual(dev.write(bytes(G.compx_make_request())), 17)
+        with self.assertRaises(hid_guard.HidWriteBlockedError):
+            dev.write(b"\x08\x07" + bytes(15))
+        with self.assertRaises(hid_guard.HidWriteBlockedError):
+            dev.write(b"\x08\x04" + bytes(14) + b"\x00")
+
+
 if __name__ == "__main__":
     unittest.main()

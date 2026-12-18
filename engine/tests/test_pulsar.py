@@ -941,6 +941,55 @@ class PulsarTest(unittest.TestCase):
         self.assertEqual([], P.PulsarProvider().poll())
         self.assertEqual([], unproven.written())
 
+    def test_vgn_y2_voltage_curve_and_391d_1a05_regression(self):
+        # #3358: official VGN HUB vgn-y2 curve (Ki/ji) matches 3992 mV -> 73% while raw byte[6] is 55%.
+        self.assertEqual(P.vgn_y2_voltage_percent(3992, False), 73)
+        self.assertEqual(P.vgn_y2_voltage_percent(3040, False), 1)
+        self.assertEqual(P.vgn_y2_voltage_percent(3540, False), 16)
+        self.assertEqual(P.vgn_y2_voltage_percent(4150, False), 100)
+        self.assertEqual(P.vgn_y2_voltage_percent(4150, True), 99)
+        self.assertIsNone(P.vgn_y2_voltage_percent(0, False))
+        self.assertIsNone(P.vgn_y2_voltage_percent(9999, False))
+
+        # 391D:1A05 with raw=55% and mv=3992 (0x0F98) outputs 73%; mv=0 falls back to raw 55%.
+        frame_3992 = [0x08, 0x04, 0x00, 0x00, 0x00, 0x02, 55, 0, 0x0F, 0x98, 0, 0, 0, 0, 0, 0]
+        frame_3992.append(P.checksum(frame_3992))
+        frame_no_mv = [0x08, 0x04, 0x00, 0x00, 0x00, 0x02, 55, 0, 0x00, 0x00, 0, 0, 0, 0, 0, 0]
+        frame_no_mv.append(P.checksum(frame_no_mv))
+        for frame, expected in ((frame_3992, 73), (frame_no_mv, 55)):
+            bus = FakeBus(0x391D, 0x1A05, [frame])
+            for col in bus.cols:
+                col.info.update(
+                    product_string="Dragonfly 3 Master+",
+                    physical_id=r"pnp:usb\vid_391d&pid_1a05\fixture",
+                    input_report_length=17,
+                    output_report_length=17,
+                    input_report_sizes={"8": 17},
+                    output_report_sizes={"8": 17},
+                )
+            P.hidlist = types.SimpleNamespace(enumerate=bus.enumerate)
+            P.hid.device = bus.device_class()
+            found = P.PulsarProvider().poll()
+            self.assertEqual(len(found), 1)
+            self.assertEqual((found[0].name, found[0].level), ("Dragonfly 3 Master+", expected))
+
+        # Other models (e.g., 3554:F5D5) must NOT apply the vgn-y2 curve when raw disagrees with mv.
+        cap_f5d5 = list(bytes.fromhex("08 04 00 00 00 02 46 00 0f 8d 00 00 00 00 00 00 65"))
+        bus_other = FakeBus(0x3554, 0xF5D5, [cap_f5d5])
+        for col in bus_other.cols:
+            col.info.update(
+                product_string="2.4G Wireless Receiver",
+                physical_id=r"pnp:usb\vid_3554&pid_f5d5\fixture",
+                input_report_length=17,
+                output_report_length=17,
+                input_report_sizes={"8": 17},
+                output_report_sizes={"8": 17},
+            )
+        P.hidlist = types.SimpleNamespace(enumerate=bus_other.enumerate)
+        P.hid.device = bus_other.device_class()
+        other_found = P.PulsarProvider().poll()
+        self.assertEqual([(st.name, st.level) for st in other_found], [("AULA V3 SE", 70)])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -320,6 +320,15 @@ _ATK_AXE_ALLOWED_QUERIES = frozenset((
 _ATK_AXE_FORBID_FEATURE = _forbid_feature_write("ATK AXE gamepad")
 
 
+_GWOLVES_ALLOWED_QUERY = b"\x08\x04" + bytes(14) + b"\x49"
+
+
+def _gwolves_write_validator(frame: bytes) -> Optional[str]:
+    if frame != _GWOLVES_ALLOWED_QUERY:
+        return "G-Wolves only permits the 17B CompX battery query (08 04 ... 49)"
+    return None
+
+
 def _atk_axe_gamepad_write_validator(frame: bytes) -> Optional[str]:
     # Strict Tier-1 allowlist: only the two documented 64-byte read-only battery queries:
     # 80 F9 <seq> 00 0B <11-byte query> 00...
@@ -760,7 +769,7 @@ PROVIDER_WRITE_CAPABILITIES = MappingProxyType({
         feature_validator=_FLYDIGI_FORBID_FEATURE),
     "g3m": QUERY_OUTPUT,
     "gamesir": QUERY_OUTPUT,
-    "gwolves": CONTROL_FEATURE,
+    "gwolves": replace(CONTROL_BOTH, write_validator=_gwolves_write_validator),
     "hecate_g5max": replace(QUERY_OUTPUT,
         write_validator=_hecate_g5max_write_validator),
     "hyperx": QUERY_OUTPUT,
