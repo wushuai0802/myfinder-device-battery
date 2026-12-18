@@ -136,5 +136,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Sign-SupporterBadge.
 
 > 本地日常推荐使用交互式一键发码助手（仅本地运行，不入库）：`.ai\release\Issue-SupporterBadge.cmd`（输入昵称、档位与样式后自动签名、复制感谢码到剪贴板并追加本地脱敏台账）。
 >
+> 当前赞赏感谢码发放流程：由作者本地手动签发后，在**抖音私信**核对赞赏支付截图并直接私信发送给支持者（禁止引导用户在公开 GitHub Issue 上传包含完整交易单号或个人隐私的截图）。
+>
 > 若在爱发电或群内统一发放免客服通用感谢码，可将 `-Nickname` 设为通用称呼（如 `"感谢支持"`），用户随时可在控制中心关于页输入并切换勋章符号。
 

@@ -49,6 +49,15 @@ except ImportError:              # pragma: no cover
 import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider, hexdump, log
+from .pulsar import (
+    FLUSH_TIMEOUT_MS as COMPX_FLUSH_MS,
+    PAYLOAD_LEN as COMPX_PAYLOAD_LEN,
+    READ_ATTEMPTS as COMPX_READ_ATTEMPTS,
+    READ_TIMEOUT_MS as COMPX_READ_MS,
+    make_request as compx_make_request,
+    parse_fb49_power as parse_compx_power,
+    pick_strict_report8,
+)
 from .wlmouse import (
     QUERY,
     _dpi_token,
@@ -271,6 +280,7 @@ class GWolvesProvider(Provider):
         self._name: Optional[str] = None           # model, once seen on the cable
         self._last: Optional[Tuple[int, bool, float]] = None
         self._model_last: Dict[int, Tuple[int, bool, float]] = {}   # model -> last reading
+        self._compx_last: Dict[str, Tuple[str, int, bool, float]] = {}  # key -> (name, level, chg, ts)
 
     def _read(self, path: bytes, pid: Optional[int] = None) -> Tuple[Optional[Reading], bool]:
         """-> (reading or None, the collection accepted the request)."""
@@ -337,6 +347,80 @@ class GWolvesProvider(Provider):
         res, _ = self._read(path, pid)
         return res
 
+    def _read_compx(self, path: bytes) -> Optional[Reading]:
+        dev = hid_guard.open_device(self.name, allowed_paths=(path,))
+        try:
+            dev.open_path(path)
+        except (OSError, IOError) as e:
+            self._diag.append(f"    compx open: {e}")
+            return None
+        try:
+            for _ in range(4):
+                if not dev.read(COMPX_PAYLOAD_LEN, COMPX_FLUSH_MS):
+                    break
+            req = compx_make_request()
+            written = dev.write(req)
+            if type(written) is not int or written != COMPX_PAYLOAD_LEN:
+                self._diag.append(f"    compx write short ({written})")
+                return None
+            for _ in range(COMPX_READ_ATTEMPTS):
+                raw = dev.read(COMPX_PAYLOAD_LEN, COMPX_READ_MS)
+                if not raw:
+                    break
+                parsed = parse_compx_power(raw)
+                if parsed is not None:
+                    self._diag.append(f"    compx reply: {hexdump(raw, 12)}")
+                    return parsed
+                time.sleep(0.02)
+            self._diag.append("    compx no reply (mouse asleep or off)")
+            return None
+        except (OSError, IOError, ValueError) as e:
+            self._diag.append(f"    compx error: {e}")
+            return None
+        finally:
+            try:
+                dev.close()
+            except (OSError, ValueError) as e:
+                self._diag.append(f"    compx close: {e}")
+
+    def _poll_compx_receivers(self, rx_infos: List[dict], now: float) -> List[DeviceStatus]:
+        groups: Dict[str, List[dict]] = {}
+        for d in rx_infos:
+            parent = d.get("physical_id")
+            if isinstance(parent, str) and parent.strip():
+                groups.setdefault(parent.strip().casefold(), []).append(d)
+        present_keys = set()
+        out: List[DeviceStatus] = []
+        for parent_norm, entries in sorted(groups.items()):
+            info = pick_strict_report8(entries, (GWOLVES_VID, RECEIVER))
+            if info is None:
+                continue
+            parent = str(info["physical_id"])
+            key = f"gwolves:33e43854:{parent_norm}"
+            present_keys.add(key)
+            name = str(info.get("product_string") or "").strip() or DEFAULT_NAME
+            reading = self._read_compx(info["path"])
+            if reading is not None:
+                level, chg = reading
+                self._compx_last[key] = (name, level, chg, now)
+                out.append(DeviceStatus(
+                    key, name, level, chg, True, self.name,
+                    kind="mouse", physical_id=parent, charging_known=False,
+                ))
+            else:
+                cached = self._compx_last.get(key)
+                if cached and 0.0 <= now - cached[3] < ASLEEP_KEEP:
+                    out.append(DeviceStatus(
+                        key, cached[0], cached[1], cached[2], False, self.name,
+                        kind="mouse", wake_on_input=True, physical_id=parent, charging_known=False,
+                    ))
+                elif cached and now < cached[3]:
+                    del self._compx_last[key]
+        for key in list(self._compx_last):
+            if key not in present_keys:
+                del self._compx_last[key]
+        return out
+
     def poll(self) -> List[DeviceStatus]:
         self._diag = []
         if hid is None:
@@ -361,6 +445,7 @@ class GWolvesProvider(Provider):
         out = [self._poll_model(m, pids) for m, pids in sorted(models.items())]
         out = [st for st in out if st is not None]
         if not groups:
+            self._compx_last.clear()
             return out
 
         readings: List[Reading] = []
@@ -381,12 +466,17 @@ class GWolvesProvider(Provider):
         if readings:
             batt, chg = readings[0]                        # the cable's reading, if it answered
             self._last = (batt, chg, now)
+            self._compx_last.clear()
             return out + [DeviceStatus(key, name, batt, chg, True, "gwolves", kind="mouse")]
         # the receiver cannot tell a sleeping mouse from a switched-off one: keep the last
         # value greyed out for a while, as the WLmouse provider does
         if self._last and 0.0 <= now - self._last[2] < ASLEEP_KEEP:
+            self._compx_last.clear()
             return out + [DeviceStatus(key, name, self._last[0], self._last[1], False, "gwolves",
                                        kind="mouse")]
+        compx_statuses = self._poll_compx_receivers(groups.get(RECEIVER, []), now)
+        if compx_statuses:
+            return out + compx_statuses
         return out
 
     def _poll_model(self, model: int, pids: Dict[int, List[dict]]) -> Optional[DeviceStatus]:

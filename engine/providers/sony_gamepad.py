@@ -50,6 +50,8 @@ USB_REPORT_BYTES = 64
 DS_BT_REPORT_ID = 0x31
 DS4_BT_REPORT_ID = 0x11
 BT_REPORT_BYTES = 78
+DS_BT_CALIBRATION_REPORT_ID = 0x05
+DS_BT_CALIBRATION_BYTES = 41
 MAX_REPORT_BYTES = 4096
 READ_WINDOW_MS = 250
 MAX_READS = 16
@@ -281,6 +283,24 @@ class SonyGamepadProvider(Provider):
                 parsed = parse_report(pid, transport, raw)
                 if parsed is not None:
                     return parsed
+            if transport == "bluetooth" and pid in DUALSENSE_PIDS:
+                try:
+                    # Read-only Feature 0x05 calibration report switches Windows BT DualSense from 0x01 basic mode to 0x31 extended reports (#3360).
+                    dev.get_feature_report(DS_BT_CALIBRATION_REPORT_ID, DS_BT_CALIBRATION_BYTES)
+                except (OSError, ValueError, AttributeError):
+                    self._diag.append("Sony gamepad BT calibration read unavailable")
+                else:
+                    deadline = time.monotonic() + READ_WINDOW_MS / 1000
+                    for _ in range(MAX_READS):
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        raw = dev.read(read_length, max(1, min(READ_WINDOW_MS, math.ceil(remaining * 1000))))
+                        if not raw:
+                            break
+                        parsed = parse_report(pid, transport, raw)
+                        if parsed is not None:
+                            return parsed
             self._diag.append("Sony gamepad no full battery input report within window")
             return None
         except (OSError, ValueError):

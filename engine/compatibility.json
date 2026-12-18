@@ -522,7 +522,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/sony_gamepad.py",
-      "matchScope": "仅054C:0CE6（DualSense）、054C:0DF2（DualSense Edge）、054C:05C4与054C:09CC（DualShock 4）的唯一0001:0005集合；零写入、不发Feature也不切换蓝牙报告模式，每轮短暂打开并在250ms内读取完整Input报告即关闭（不占用游戏或Steam句柄）；USB须证明Input 01=64B（DualSense读raw[53]、DS4读raw[30]），蓝牙须证明完整报告Input 31=78B（DualSense读raw[54]）或Input 11=78B（DS4读raw[32]）并通过IEEE CRC32（seed 0xA1）校验；按Linux hid-playstation官方10%步进与充电/满电状态机解析，异常错误码与简化蓝牙报告一律拒绝，待实机验证",
+      "matchScope": "仅054C:0CE6（DualSense）、054C:0DF2（DualSense Edge）、054C:05C4与054C:09CC（DualShock 4）的唯一0001:0005集合；零写入、不发Output或SetFeature；USB/DS4与已处0x31模式的蓝牙手柄保持零Feature读取，蓝牙DualSense首轮仅收到0x01简化报告时执行一次只读get_feature_report(0x05, 41)触发0x31扩展报告；每轮短暂打开并在250ms内读取完整Input报告即关闭（不占用游戏或Steam句柄）；USB须证明Input 01=64B（DualSense读raw[53]、DS4读raw[30]），蓝牙须证明完整报告Input 31=78B（DualSense读raw[54]）或Input 11=78B（DS4读raw[32]）并通过IEEE CRC32（seed 0xA1）校验；按Linux hid-playstation官方10%步进与充电/满电状态机解析，异常错误码与简化蓝牙报告一律拒绝，待实机验证",
       "reference": "engine/upstream-protocols.md#sony-dualsense--dualshock-4-receive-only-gamepad-battery",
       "precision": "按官方固件10%档位（5%/15%/.../95%/100%）显示，对齐Linux hid-playstation"
     },
@@ -882,7 +882,8 @@
         "mouse"
       ],
       "verificationLevel": "C",
-      "source": "engine/providers/gwolves.py"
+      "source": "engine/providers/gwolves.py",
+      "matchScope": "精确匹配 G-Wolves 有线/专属接收器及共用 8K 接收器 33E4:3854：传统固件读取唯一 65B Feature 报告；CompX 17B 版 33E4:3854 严格要求同 pnp:usb 父设备下唯一 FF02:0002 且证明 Input/Output report 08 为 17B，仅通过 hid_guard 白名单发送只读查询 08 04 ... 49，多只 33E4:3854 接收器按物理父设备各自独立出卡与休眠保留（#3343），待实机验证"
     },
     {
       "provider": "lofree",
@@ -1372,7 +1373,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/sony_inzone_h9.py",
-      "matchScope": "精确 USB\\VID_054C&PID_0E53 对应 Windows COM 虚拟串口（115200 8N1，不触碰其他串口）",
+      "matchScope": "精确 USB\\VID_054C&PID_0E53 对应 Windows COM 虚拟串口（115200 8N1，仅当链路检查未应答时回退 460800，DTR/RTS 置位，不触碰其他串口）；只读 Sony HCI GET：链路检查 0x21/0x01 → 状态初始化 0x41/0x02 → 电量查询 0x41/0x04（事务 2 重试，支持 14 04 A0 主动通知）",
       "reference": "engine/upstream-protocols.md#oss-batch-v143b3"
     },
     {

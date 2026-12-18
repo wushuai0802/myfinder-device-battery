@@ -1,0 +1,102 @@
+name: Issue comment phishing guard
+
+on:
+  issue_comment:
+    types: [created, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: issue-spam-guard-${{ github.repository }}-${{ github.event.comment.id }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: >-
+      github.event.comment.user.type != 'Bot' &&
+      github.event.comment.user.login != 'github-actions[bot]' &&
+      github.event.comment.user.login != 'wushuai0802' &&
+      !contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Stage guard script
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/spam-guard"
+          cp .github/scripts/spam_guard.py "$RUNNER_TEMP/spam-guard/spam_guard.py"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: spam-guard-inputs
+          path: ${{ runner.temp }}/spam-guard/
+          if-no-files-found: error
+          retention-days: 1
+
+  guard:
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ISSUE_NUMBER: ${{ github.event.issue.number }}
+      COMMENT_ID: ${{ github.event.comment.id }}
+      GUARD_LLM_API_KEY: ${{ secrets.GUARD_LLM_API_KEY }}
+      GUARD_LLM_BASE_URL: ${{ vars.GUARD_LLM_BASE_URL }}
+      GUARD_LLM_MODEL: ${{ vars.GUARD_LLM_MODEL }}
+    steps:
+      # No repository checkout runs with issues:write permission; comment text is fetched via gh api.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: spam-guard-inputs
+          path: ${{ runner.temp }}/spam-guard/
+      - uses: actions/setup-python@e797f83bcb11b83ae66e0230d6156d7c80228e7c # v6.0.0
+        with:
+          python-version: '3.14'
+      - name: Inspect comment and enforce decision
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! gh api "repos/$GH_REPO/issues/comments/$COMMENT_ID" > "$RUNNER_TEMP/comment.json"; then
+            echo "Comment #$COMMENT_ID no longer exists; skipping." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh api "repos/$GH_REPO/issues/$ISSUE_NUMBER" > "$RUNNER_TEMP/issue.json" || echo '{}' > "$RUNNER_TEMP/issue.json"
+          python -I -B "$RUNNER_TEMP/spam-guard/spam_guard.py" \
+            --comment "$RUNNER_TEMP/comment.json" \
+            --issue "$RUNNER_TEMP/issue.json" > "$RUNNER_TEMP/decision.json"
+
+          action=$(jq -r '.action' "$RUNNER_TEMP/decision.json")
+          layer=$(jq -r '.layer' "$RUNNER_TEMP/decision.json")
+          confidence=$(jq -r '.confidence' "$RUNNER_TEMP/decision.json")
+          reason=$(jq -r '.reason' "$RUNNER_TEMP/decision.json")
+          author=$(jq -r '.user.login // "unknown"' "$RUNNER_TEMP/comment.json")
+          node_id=$(jq -r '.node_id // empty' "$RUNNER_TEMP/comment.json")
+
+          if [ "$action" = "delete" ]; then
+            gh api -X DELETE "repos/$GH_REPO/issues/comments/$COMMENT_ID" > /dev/null
+          elif [ "$action" = "minimize" ] && [ -n "$node_id" ]; then
+            gh api graphql -F id="$node_id" \
+              -f query='mutation($id:ID!){minimizeComment(input:{subjectId:$id,classifier:SPAM}){minimizedComment{isMinimized}}}' > /dev/null
+          fi
+
+          {
+            echo "### Issue Comment Phishing Guard"
+            echo "- Issue: #$ISSUE_NUMBER"
+            echo "- Comment ID: $COMMENT_ID"
+            echo "- Author: @$author"
+            echo "- Action: \`$action\` (layer=\`$layer\`, confidence=$confidence)"
+            echo "- Reason: $reason"
+          } >> "$GITHUB_STEP_SUMMARY"

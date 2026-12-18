@@ -1043,6 +1043,7 @@ def discover(paths, excluded=(), *, full=False):
                     (0x320F, 0x5088, 0xFF1C, 0x0092),
                     (0x391D, 0x1A01, 0xFF01, 0x0010),
                     (0x391D, 0x1A03, 0xFF01, 0x0010),
+                    (0x33E4, 0x3854, 0xFF02, 0x0002),
                     (0x089D, 0x062F, 0xFF01, 0x0010),
                     (0x37D7, 0x2501, 0xFFA0, 0x0001)):
                 from battery_hid import battery_caps
@@ -1078,7 +1079,8 @@ def discover(paths, excluded=(), *, full=False):
                         (0x35BB, 0xD3FB),
                         (0x35BB, 0xD017),
                         (0x391D, 0x1005), (0x391D, 0x102D), (0x391D, 0x1039), (0x391D, 0x1A03), (0x391D, 0x1A05), (0x391D, 0x1A1A),
-                        (0x391D, 0x1A2F), (0x391D, 0x1A30), (0x391D, 0x1A31), (0x391D, 0x1A32)):
+                        (0x391D, 0x1A2F), (0x391D, 0x1A30), (0x391D, 0x1A31), (0x391D, 0x1A32),
+                        (0x33E4, 0x3854)):
                     # The alternate 1018 collection is useful only at 4D/64.
                     # Do not repeatedly open a known 41-byte/zero-capacity TLC
                     # for raw metadata. Keep all prior primary/provider gates.

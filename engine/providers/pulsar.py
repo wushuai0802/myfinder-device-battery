@@ -90,6 +90,7 @@ from __future__ import annotations
 import ctypes
 import hashlib
 import json
+import math
 import re
 import sys
 import time
@@ -1142,6 +1143,36 @@ def voltage_mv(r) -> Optional[int]:
     return int.from_bytes(bytes(r[VOLTAGE_SLICE[0]:VOLTAGE_SLICE[1]]), "big")
 
 
+VGN_Y2_VOLTAGE_TABLE = (
+    3050, 3420, 3480, 3540, 3600, 3660, 3720, 3760, 3800, 3840, 3880,
+    3920, 3940, 3960, 3980, 4000, 4020, 4040, 4060, 4080, 4110,
+)
+VGN_Y2_VOLTAGE_CURVE_IDS = frozenset((
+    (0x391D, 0x1A05),  # #3358: VGN HUB displays 73% via ji(mv) while raw byte[6] is 55%
+    (0x391D, 0x1005),  # wired twin of 391D:1A05 in server.CHARGING_TWINS
+))
+
+
+def vgn_y2_voltage_percent(mv: int, charging: bool = False) -> Optional[int]:
+    """Official VGN HUB vgn-y2 voltage-to-percent curve (Ki/ji)."""
+    if type(mv) is not int or not 2500 <= mv <= 4500:
+        return None
+    if mv > VGN_Y2_VOLTAGE_TABLE[-1]:
+        return 99 if charging else 100
+    pct = 0.0
+    for idx, edge in enumerate(VGN_Y2_VOLTAGE_TABLE):
+        if mv < edge:
+            if idx == 0:
+                pct = 0.0
+            else:
+                prev = VGN_Y2_VOLTAGE_TABLE[idx - 1]
+                pct = (mv - prev) / ((edge - prev) / 5.0) + 5.0 * (idx - 1)
+            if pct == 0.0 or pct == 15.0:
+                pct += 1.0
+            break
+    return max(0, min(100, int(math.floor(pct + 0.5))))
+
+
 class PulsarProvider(Provider):
     name = "pulsar"
 
@@ -1425,6 +1456,12 @@ class PulsarProvider(Provider):
                 self._note_reader("valid battery reply")
                 level, on_cable = parsed
                 mv = voltage_mv(reply)
+                if (vid, pid) in VGN_Y2_VOLTAGE_CURVE_IDS and mv is not None and 2500 <= mv <= 4500:
+                    raw_charging = (reply[POWER_INDEX] == 1)
+                    if not (not raw_charging and level == 0) and not (raw_charging and level == 100):
+                        curved = vgn_y2_voltage_percent(mv, raw_charging)
+                        if curved is not None:
+                            level = curved
                 if mv:
                     self._diag.append(f"  {mv} mV")
                 self._last[key] = (name, level, on_cable, now)
