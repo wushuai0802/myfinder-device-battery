@@ -1889,10 +1889,15 @@ namespace AtkBatteryTray {
         readonly Action<ControlCenterDeviceItem> onOpenDetail;
         readonly Action<ControlCenterDeviceItem, Control, Point> onContextMenu;
         readonly Action<ControlCenterDeviceItem> onToggleHidden;
+        readonly Action<ControlCenterDeviceItem, string> onDropCardImage;
         readonly bool isSelected;
+        readonly bool suppressInteractiveChrome;
         readonly SpringChannel hoverT = new SpringChannel(0f, SpringParams.Gentle);
         object motionHandle;
-        bool hovered, hoveredMenu, hoveredEye, eyeTipShown;
+        bool hovered, hoveredMenu, hoveredEye, eyeTipShown, dragOverImage;
+        Bitmap previewCardBitmap;
+        bool previewCardHasTransparency;
+        string previewCardFitOverride;
         ToolTip eyeTip;
         MouseButtons pressedButton;
 
@@ -1909,7 +1914,12 @@ namespace AtkBatteryTray {
             Action<ControlCenterDeviceItem> onOpenDetail,
             Action<ControlCenterDeviceItem, Control, Point> onContextMenu,
             bool isSelected = false,
-            Action<ControlCenterDeviceItem> onToggleHidden = null) {
+            Action<ControlCenterDeviceItem> onToggleHidden = null,
+            Action<ControlCenterDeviceItem, string> onDropCardImage = null,
+            Bitmap previewCardBitmap = null,
+            bool previewCardHasTransparency = false,
+            string previewCardFitOverride = null,
+            bool suppressInteractiveChrome = false) {
             this.item = item;
             this.palette = palette;
             this.dark = dark;
@@ -1922,17 +1932,70 @@ namespace AtkBatteryTray {
             this.onOpenDetail = onOpenDetail;
             this.onContextMenu = onContextMenu;
             this.onToggleHidden = onToggleHidden;
+            this.onDropCardImage = onDropCardImage;
             this.isSelected = isSelected;
-            this.eyeTip = new ToolTip { InitialDelay = 250, ReshowDelay = 120, AutoPopDelay = 3000 };
+            this.previewCardBitmap = previewCardBitmap;
+            this.previewCardHasTransparency = previewCardHasTransparency;
+            this.previewCardFitOverride = previewCardFitOverride;
+            this.suppressInteractiveChrome = suppressInteractiveChrome;
+            this.eyeTip = suppressInteractiveChrome ? null : new ToolTip { InitialDelay = 250, ReshowDelay = 120, AutoPopDelay = 3000 };
             Name = "OverviewCard-" + (item != null ? item.Key : "");
-            TabStop = true;
+            TabStop = !suppressInteractiveChrome;
             AccessibleRole = AccessibleRole.PushButton;
             AccessibleName = item != null ? (item.Name ?? item.Key ?? "") : "";
             Size = ControlCenterTokens.Sz(216, 222, this.dpi);
             Margin = ControlCenterTokens.Pad(0, 0, 12, 12, this.dpi);
-            Cursor = NativeCursors.Hand;
+            Cursor = suppressInteractiveChrome ? Cursors.Default : NativeCursors.Hand;
+            AllowDrop = onDropCardImage != null && !suppressInteractiveChrome;
             BackColor = palette.WindowBackground;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        internal void SetPreviewCardImage(Bitmap bmp, bool hasTransparency, string fitOverride) {
+            previewCardBitmap = bmp;
+            previewCardHasTransparency = hasTransparency;
+            previewCardFitOverride = fitOverride;
+            Invalidate();
+        }
+
+        internal static string ExtractSupportedDroppedImagePath(IDataObject data) {
+            if (data == null || !data.GetDataPresent(DataFormats.FileDrop)) return null;
+            var files = data.GetData(DataFormats.FileDrop) as string[];
+            if (files == null || files.Length != 1) return null;
+            string norm = CustomDeviceCardImageStore.NormalizeCardImagePath(files[0], true);
+            if (norm == null) return null;
+            try {
+                return File.Exists(norm) ? norm : null;
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("control_center", "drop_stat_err:" + ex.GetType().Name);
+                return null;
+            }
+        }
+
+        protected override void OnDragEnter(DragEventArgs drgevent) {
+            if (AllowDrop && item != null && ExtractSupportedDroppedImagePath(drgevent != null ? drgevent.Data : null) != null) {
+                drgevent.Effect = DragDropEffects.Copy;
+                if (!dragOverImage) { dragOverImage = true; Invalidate(); }
+            } else if (drgevent != null) {
+                drgevent.Effect = DragDropEffects.None;
+            }
+            base.OnDragEnter(drgevent);
+        }
+
+        protected override void OnDragLeave(EventArgs e) {
+            if (dragOverImage) { dragOverImage = false; Invalidate(); }
+            base.OnDragLeave(e);
+        }
+
+        protected override void OnDragDrop(DragEventArgs drgevent) {
+            bool wasDrag = dragOverImage;
+            dragOverImage = false;
+            if (wasDrag) Invalidate();
+            string path = AllowDrop && item != null ? ExtractSupportedDroppedImagePath(drgevent != null ? drgevent.Data : null) : null;
+            if (path != null && onDropCardImage != null) {
+                onDropCardImage(item, path);
+            }
+            base.OnDragDrop(drgevent);
         }
 
         internal RectangleF EyeButtonRect() {
@@ -1969,6 +2032,7 @@ namespace AtkBatteryTray {
         }
 
         protected override void OnMouseMove(MouseEventArgs e) {
+            if (suppressInteractiveChrome) { base.OnMouseMove(e); return; }
             float scale = ControlCenterTokens.ScaleFor(this, dpi);
             var pt = new PointF(e.X / scale, e.Y / scale);
             bool nextEye = onToggleHidden != null && item != null && item.CanHide && EyeButtonRect().Contains(pt);
@@ -2019,7 +2083,7 @@ namespace AtkBatteryTray {
         }
 
         protected override void OnMouseDown(MouseEventArgs e) {
-            if (e.Button == MouseButtons.Left || e.Button == MouseButtons.Right) {
+            if (!suppressInteractiveChrome && (e.Button == MouseButtons.Left || e.Button == MouseButtons.Right)) {
                 pressedButton = e.Button;
             }
             base.OnMouseDown(e);
@@ -2028,7 +2092,7 @@ namespace AtkBatteryTray {
         protected override void OnMouseUp(MouseEventArgs e) {
             MouseButtons downBtn = pressedButton;
             pressedButton = MouseButtons.None;
-            if (downBtn == e.Button && ClientRectangle.Contains(e.Location) && item != null) {
+            if (!suppressInteractiveChrome && downBtn == e.Button && ClientRectangle.Contains(e.Location) && item != null) {
                 float scale = ControlCenterTokens.ScaleFor(this, dpi);
                 var pt = new PointF(e.X / scale, e.Y / scale);
                 if (e.Button == MouseButtons.Right) {
@@ -2101,74 +2165,98 @@ namespace AtkBatteryTray {
                     }
                 }
 
-                // Top-left eye button: quick hide/show toggle
-                if (onToggleHidden != null && item.CanHide) {
-                    var eyeR = EyeButtonRect();
-                    if (hoveredEye && !VisualDesign.HighContrast) {
-                        CompactRenderer.Fill(g, eyeR, Color.FromArgb(dark ? 22 : 16, palette.Foreground), 6f);
-                    }
-                    Color eyeFg = item.Hidden
-                        ? (hoveredEye ? palette.Foreground : (VisualDesign.HighContrast ? palette.Accent : Color.FromArgb(220, palette.Accent)))
-                        : (hoveredEye ? palette.Foreground : Color.FromArgb(hovered ? 225 : 155, secondary));
-                    CompactRenderer.DrawSymbol(g, item.Hidden ? "eye-off" : "eye", new RectangleF(eyeR.X + 6f, eyeR.Y + 6f, 14f, 14f), eyeFg);
-                }
-
-                // Top-right "⋯" quick menu trigger
-                var menuR = MenuButtonRect(lw);
-                if (hoveredMenu && !VisualDesign.HighContrast) {
-                    CompactRenderer.Fill(g, menuR, Color.FromArgb(dark ? 22 : 16, palette.Foreground), 6f);
-                }
-                Color menuFg = hoveredMenu ? palette.Foreground : Color.FromArgb(hovered ? 225 : 175, secondary);
-                CompactRenderer.DrawSymbol(g, "more", new RectangleF(menuR.X + 6f, menuR.Y + 6f, 14f, 14f), menuFg);
-
-                // Centered Hero Ring (88x88)
-                float ringSize = 88f;
-                var ringBox = new RectangleF((lw - ringSize) / 2f, 14f, ringSize, ringSize);
-                var ring = new RectangleF(ringBox.X + 7f, ringBox.Y + 7f, ringSize - 14f, ringSize - 14f);
-                using (var trackPen = new Pen(VisualDesign.HighContrast ? palette.Foreground : palette.Track, VisualDesign.HighContrast ? 2f : 5.6f)) {
-                    g.DrawEllipse(trackPen, ring);
-                }
+                // Top area: Dual-mode stage (Custom product image + floating high-contrast battery pill, OR default 88x88 Hero Ring)
                 int? pct = item.Battery != null ? item.Battery.Percent : (int?)null;
-                if (!VisualDesign.HighContrast && pct.HasValue && warningThreshold > 0 && warningThreshold < 100) {
-                    double rad = (-90.0 + 360.0 * warningThreshold / 100.0) * Math.PI / 180.0;
-                    float rcx = ring.X + ring.Width / 2f, rcy = ring.Y + ring.Height / 2f, radR = ring.Width / 2f;
-                    float cos = (float)Math.Cos(rad), sin = (float)Math.Sin(rad);
-                    using (var tickPen = new Pen(Color.FromArgb(dark ? 145 : 135, ThemePalette.LevelColor(10, dark)), 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
-                        g.DrawLine(tickPen, rcx + cos * (radR - 3.8f), rcy + sin * (radR - 3.8f), rcx + cos * (radR + 3.8f), rcy + sin * (radR + 3.8f));
-                    }
-                }
                 Color accent = pct.HasValue && isFresh ? (isCharging ? chargeCol : ThemePalette.LevelColor(pct, dark)) : palette.Muted;
-                if (pct.HasValue) {
-                    float sweep = 360f * Math.Max(0, Math.Min(100, pct.Value)) / 100f;
-                    if (sweep > 0.5f) {
-                        using (var arcPen = new Pen(accent, 6.4f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawArc(arcPen, ring, -90f, sweep);
+                var stageRect = new RectangleF(10f, 10f, Math.Max(40f, lw - 20f), 94f);
+                bool dimmedImage = isOffline || item.Hidden;
+                bool drewCardImage = previewCardBitmap != null
+                    ? CustomDeviceCardImageStore.TryDrawBitmapInStage(g, previewCardBitmap, previewCardHasTransparency, stageRect, 8f, previewCardFitOverride, dark, palette, isCharging, dimmedImage)
+                    : (!String.IsNullOrEmpty(item.Key) && CustomDeviceCardImageStore.TryDrawCardImage(g, item.Key, stageRect, 8f, null, dark, palette, isCharging, dimmedImage));
+
+                if (drewCardImage) {
+                    DrawFloatingBatteryPill(g, stageRect, pct, isFresh, isCharging, accent, secondary);
+                } else {
+                    // Centered Hero Ring (88x88)
+                    float ringSize = 88f;
+                    var ringBox = new RectangleF((lw - ringSize) / 2f, 14f, ringSize, ringSize);
+                    var ring = new RectangleF(ringBox.X + 7f, ringBox.Y + 7f, ringSize - 14f, ringSize - 14f);
+                    using (var trackPen = new Pen(VisualDesign.HighContrast ? palette.Foreground : palette.Track, VisualDesign.HighContrast ? 2f : 5.6f)) {
+                        g.DrawEllipse(trackPen, ring);
+                    }
+                    if (!VisualDesign.HighContrast && pct.HasValue && warningThreshold > 0 && warningThreshold < 100) {
+                        double rad = (-90.0 + 360.0 * warningThreshold / 100.0) * Math.PI / 180.0;
+                        float rcx = ring.X + ring.Width / 2f, rcy = ring.Y + ring.Height / 2f, radR = ring.Width / 2f;
+                        float cos = (float)Math.Cos(rad), sin = (float)Math.Sin(rad);
+                        using (var tickPen = new Pen(Color.FromArgb(dark ? 145 : 135, ThemePalette.LevelColor(10, dark)), 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
+                            g.DrawLine(tickPen, rcx + cos * (radR - 3.8f), rcy + sin * (radR - 3.8f), rcx + cos * (radR + 3.8f), rcy + sin * (radR + 3.8f));
+                        }
+                    }
+                    if (pct.HasValue) {
+                        float sweep = 360f * Math.Max(0, Math.Min(100, pct.Value)) / 100f;
+                        if (sweep > 0.5f) {
+                            using (var arcPen = new Pen(accent, 6.4f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawArc(arcPen, ring, -90f, sweep);
+                        }
+                    }
+                    string pctTxt = pct.HasValue ? pct.Value.ToString() : "—";
+                    float dSize = pct.HasValue ? (isCharging ? 19.5f : 22.5f) : 17f;
+                    using (var font = new Font("Segoe UI", dSize, FontStyle.Bold, GraphicsUnit.Pixel))
+                    using (var pctFont = new Font("Segoe UI", Math.Max(10f, dSize * 0.48f), FontStyle.Regular, GraphicsUnit.Pixel))
+                    using (var brush = new SolidBrush(pct.HasValue ? (isFresh ? accent : palette.Muted) : palette.Muted))
+                    using (var uBrush = new SolidBrush(isCharging ? accent : palette.Muted))
+                    using (var fmt = StringFormat.GenericTypographic) {
+                        var numSz = g.MeasureString(pctTxt, font, 160, fmt);
+                        if (pct.HasValue) {
+                            var unitSz = g.MeasureString("%", pctFont, 50, fmt);
+                            float boltW = isCharging ? 10.5f : 0f;
+                            float totalW = boltW + numSz.Width + 1.5f + unitSz.Width;
+                            float x = ringBox.X + (ringSize - totalW) / 2f;
+                            float y = ringBox.Y + (ringSize - numSz.Height) / 2f;
+                            if (isCharging) {
+                                CompactRenderer.DrawSymbol(g, "bolt", new RectangleF(x - 1f, ringBox.Y + (ringSize - 11.5f) / 2f, 10.5f, 11.5f), accent);
+                                x += boltW;
+                            }
+                            float numAsc = font.Size * font.FontFamily.GetCellAscent(font.Style) / font.FontFamily.GetEmHeight(font.Style);
+                            float pctAsc = pctFont.Size * pctFont.FontFamily.GetCellAscent(pctFont.Style) / pctFont.FontFamily.GetEmHeight(pctFont.Style);
+                            g.DrawString(pctTxt, font, brush, x, y, fmt);
+                            g.DrawString("%", pctFont, uBrush, x + numSz.Width + 1.5f, y + (numAsc - pctAsc), fmt);
+                        } else {
+                            g.DrawString(pctTxt, font, brush, ringBox.X + (ringSize - numSz.Width) / 2f, ringBox.Y + (ringSize - numSz.Height) / 2f, fmt);
+                        }
                     }
                 }
-                string pctTxt = pct.HasValue ? pct.Value.ToString() : "—";
-                float dSize = pct.HasValue ? (isCharging ? 19.5f : 22.5f) : 17f;
-                using (var font = new Font("Segoe UI", dSize, FontStyle.Bold, GraphicsUnit.Pixel))
-                using (var pctFont = new Font("Segoe UI", Math.Max(10f, dSize * 0.48f), FontStyle.Regular, GraphicsUnit.Pixel))
-                using (var brush = new SolidBrush(pct.HasValue ? (isFresh ? accent : palette.Muted) : palette.Muted))
-                using (var uBrush = new SolidBrush(isCharging ? accent : palette.Muted))
-                using (var fmt = StringFormat.GenericTypographic) {
-                    var numSz = g.MeasureString(pctTxt, font, 160, fmt);
-                    if (pct.HasValue) {
-                        var unitSz = g.MeasureString("%", pctFont, 50, fmt);
-                        float boltW = isCharging ? 10.5f : 0f;
-                        float totalW = boltW + numSz.Width + 1.5f + unitSz.Width;
-                        float x = ringBox.X + (ringSize - totalW) / 2f;
-                        float y = ringBox.Y + (ringSize - numSz.Height) / 2f;
-                        if (isCharging) {
-                            CompactRenderer.DrawSymbol(g, "bolt", new RectangleF(x - 1f, ringBox.Y + (ringSize - 11.5f) / 2f, 10.5f, 11.5f), accent);
-                            x += boltW;
+
+                // Draw top-left eye and top-right "⋯" after stage image so controls remain crisp above any custom image
+                if (!suppressInteractiveChrome) {
+                    if (onToggleHidden != null && item.CanHide) {
+                        var eyeR = EyeButtonRect();
+                        if (VisualDesign.HighContrast) {
+                            if (drewCardImage || hoveredEye) {
+                                CompactRenderer.Fill(g, eyeR, SystemColors.Window, 6f);
+                            }
+                        } else if (hoveredEye) {
+                            CompactRenderer.Fill(g, eyeR, Color.FromArgb(drewCardImage ? (dark ? 225 : 242) : (dark ? 22 : 16), drewCardImage ? palette.Card : palette.Foreground), 6f);
+                        } else if (drewCardImage) {
+                            CompactRenderer.Fill(g, eyeR, Color.FromArgb(dark ? 175 : 210, palette.Card), 6f);
                         }
-                        float numAsc = font.Size * font.FontFamily.GetCellAscent(font.Style) / font.FontFamily.GetEmHeight(font.Style);
-                        float pctAsc = pctFont.Size * pctFont.FontFamily.GetCellAscent(pctFont.Style) / pctFont.FontFamily.GetEmHeight(pctFont.Style);
-                        g.DrawString(pctTxt, font, brush, x, y, fmt);
-                        g.DrawString("%", pctFont, uBrush, x + numSz.Width + 1.5f, y + (numAsc - pctAsc), fmt);
-                    } else {
-                        g.DrawString(pctTxt, font, brush, ringBox.X + (ringSize - numSz.Width) / 2f, ringBox.Y + (ringSize - numSz.Height) / 2f, fmt);
+                        Color eyeFg = item.Hidden
+                            ? (hoveredEye ? palette.Foreground : (VisualDesign.HighContrast ? palette.Accent : Color.FromArgb(220, palette.Accent)))
+                            : (hoveredEye ? palette.Foreground : Color.FromArgb(hovered || drewCardImage ? 235 : 155, secondary));
+                        CompactRenderer.DrawSymbol(g, item.Hidden ? "eye-off" : "eye", new RectangleF(eyeR.X + 6f, eyeR.Y + 6f, 14f, 14f), eyeFg);
                     }
+
+                    var menuR = MenuButtonRect(lw);
+                    if (VisualDesign.HighContrast) {
+                        if (drewCardImage || hoveredMenu) {
+                            CompactRenderer.Fill(g, menuR, SystemColors.Window, 6f);
+                        }
+                    } else if (hoveredMenu) {
+                        CompactRenderer.Fill(g, menuR, Color.FromArgb(drewCardImage ? (dark ? 225 : 242) : (dark ? 22 : 16), drewCardImage ? palette.Card : palette.Foreground), 6f);
+                    } else if (drewCardImage) {
+                        CompactRenderer.Fill(g, menuR, Color.FromArgb(dark ? 175 : 210, palette.Card), 6f);
+                    }
+                    Color menuFg = hoveredMenu ? palette.Foreground : Color.FromArgb(hovered || drewCardImage ? 235 : 175, secondary);
+                    CompactRenderer.DrawSymbol(g, "more", new RectangleF(menuR.X + 6f, menuR.Y + 6f, 14f, 14f), menuFg);
                 }
 
                 // Centered Icon badge + Device Name (measured precisely so short and long names stay optically centered)
@@ -2272,7 +2360,398 @@ namespace AtkBatteryTray {
                         g.DrawLine(basePen, sparkR.Left, yLine, sparkR.Right, yLine);
                     }
                 }
+
+                if (dragOverImage) {
+                    using (var dropOverlay = VisualDesign.RoundRect(rect.X + 4f, rect.Y + 4f, rect.Width - 8f, rect.Height - 8f, 10f)) {
+                        Color wash = VisualDesign.HighContrast
+                            ? Color.FromArgb(200, SystemColors.Window)
+                            : Color.FromArgb(dark ? 190 : 210, palette.Card);
+                        using (var wb = new SolidBrush(wash)) g.FillPath(wb, dropOverlay);
+                        using (var dp = new Pen(VisualDesign.HighContrast ? SystemColors.Highlight : palette.Accent, 2f) { DashStyle = DashStyle.Dash }) {
+                            g.DrawPath(dp, dropOverlay);
+                        }
+                    }
+                    string dropText = Localization.T("card_img.drop.hint", "松开设为设备图片");
+                    var chipR = new RectangleF(rect.X + 18f, rect.Y + (rect.Height - 28f) / 2f, Math.Max(60f, rect.Width - 36f), 28f);
+                    CompactRenderer.Fill(g, chipR, VisualDesign.HighContrast ? SystemColors.Highlight : palette.Accent, 8f);
+                    CompactRenderer.DrawLabel(g, dropText, chipR, 12f, true, VisualDesign.HighContrast ? SystemColors.HighlightText : palette.SelectedForeground, StringAlignment.Center);
+                }
             } finally { g.Restore(st); }
+        }
+
+        void DrawFloatingBatteryPill(Graphics g, RectangleF stageRect, int? pct, bool isFresh, bool isCharging, Color accent, Color secondary) {
+            string txt = pct.HasValue ? (pct.Value.ToString() + "%") : "—";
+            float leadW = isCharging ? 10.5f : (pct.HasValue ? 6.5f : 0f);
+            float gapW = leadW > 0f ? 4f : 0f;
+            float txtW;
+            using (var pf = new Font("Segoe UI", 11.5f, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var pfmt = StringFormat.GenericTypographic) {
+                txtW = g.MeasureString(txt, pf, 80, pfmt).Width;
+            }
+            float pillW = Math.Min(stageRect.Width - 12f, Math.Max(34f, leadW + gapW + txtW + 14f));
+            float pillH = 22f;
+            float pillX = Math.Max(stageRect.Left + 6f, stageRect.Right - pillW - 6f);
+            float pillY = stageRect.Bottom - pillH - 6f;
+            var pillRect = new RectangleF(pillX, pillY, pillW, pillH);
+
+            Color pillFill = VisualDesign.HighContrast
+                ? SystemColors.Window
+                : Color.FromArgb(dark ? 222 : 238, dark ? Color.FromArgb(20, 22, 26) : Color.White);
+            CompactRenderer.Fill(g, pillRect, pillFill, 11f);
+            using (var pp = VisualDesign.RoundRect(pillRect.X, pillRect.Y, pillRect.Width, pillRect.Height, 11f))
+            using (var ppen = new Pen(VisualDesign.HighContrast ? palette.Foreground : Color.FromArgb(dark ? 185 : 165, accent), VisualDesign.HighContrast ? 1.5f : 1f)) {
+                g.DrawPath(ppen, pp);
+            }
+
+            float contentW = leadW + gapW + txtW;
+            float cx = pillRect.X + Math.Max(6f, (pillRect.Width - contentW) / 2f);
+            if (isCharging) {
+                CompactRenderer.DrawSymbol(g, "bolt", new RectangleF(cx, pillRect.Y + (pillH - 11f) / 2f, 10f, 11f), accent);
+                cx += leadW + gapW;
+            } else if (pct.HasValue) {
+                using (var dot = new SolidBrush(accent)) {
+                    g.FillEllipse(dot, cx, pillRect.Y + (pillH - 6f) / 2f, 6f, 6f);
+                }
+                cx += leadW + gapW;
+            }
+            Color txtCol = VisualDesign.HighContrast
+                ? palette.Foreground
+                : (isFresh ? (dark ? Color.White : Color.FromArgb(22, 24, 28)) : secondary);
+            using (var pf = new Font("Segoe UI", 11.5f, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var tb = new SolidBrush(txtCol))
+            using (var sfmt = new StringFormat(StringFormatFlags.NoWrap) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center }) {
+                g.DrawString(txt, pf, tb, new RectangleF(cx - 1f, pillRect.Y, Math.Max(10f, pillRect.Right - cx - 2f), pillH), sfmt);
+            }
+        }
+    }
+
+    // Detail hero banner product image thumbnail (synchronizes with custom overview card image).
+    internal sealed class ControlCenterHeroImageShowcase : Control {
+        readonly string deviceKey;
+        readonly ThemePalette palette;
+        readonly bool dark;
+        readonly float dpi;
+        readonly bool isCharging;
+        readonly bool dimmed;
+        readonly Action onClick;
+        readonly Action<string> onDropCardImage;
+        bool hovered, dragOverImage;
+        MouseButtons pressedButton;
+        ToolTip tip;
+
+        internal ControlCenterHeroImageShowcase(
+            string deviceKey,
+            ThemePalette palette,
+            bool dark,
+            float dpi,
+            bool isCharging,
+            bool dimmed,
+            Action onClick,
+            Action<string> onDropCardImage = null) {
+            this.deviceKey = deviceKey;
+            this.palette = palette;
+            this.dark = dark;
+            this.dpi = ControlCenterTokens.ScaleFor(null, dpi);
+            this.isCharging = isCharging;
+            this.dimmed = dimmed;
+            this.onClick = onClick;
+            this.onDropCardImage = onDropCardImage;
+            Name = "DeviceHeroCardImage";
+            TabStop = onClick != null;
+            AccessibleRole = AccessibleRole.PushButton;
+            AccessibleName = Localization.T("menu.custom_card_image.adjust", "调整图片显示方式");
+            Size = ControlCenterTokens.Sz(136, 96, this.dpi);
+            Cursor = onClick != null ? NativeCursors.Hand : Cursors.Default;
+            AllowDrop = onDropCardImage != null;
+            BackColor = palette.Card;
+            tip = new ToolTip { InitialDelay = 250, ReshowDelay = 120, AutoPopDelay = 3000 };
+            tip.SetToolTip(this, Localization.T("card_img.hero.tip", "点击调整显示方式或拖入新图片更换"));
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        protected override void Dispose(bool disposing) {
+            if (disposing && tip != null) { tip.Dispose(); tip = null; }
+            base.Dispose(disposing);
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { pressedButton = MouseButtons.None; hovered = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) pressedButton = MouseButtons.Left; base.OnMouseDown(e); }
+        protected override void OnMouseUp(MouseEventArgs e) {
+            MouseButtons b = pressedButton;
+            pressedButton = MouseButtons.None;
+            if (b == MouseButtons.Left && ClientRectangle.Contains(e.Location) && onClick != null) onClick();
+            base.OnMouseUp(e);
+        }
+        protected override void OnDragEnter(DragEventArgs drgevent) {
+            if (AllowDrop && ControlCenterOverviewCard.ExtractSupportedDroppedImagePath(drgevent != null ? drgevent.Data : null) != null) {
+                drgevent.Effect = DragDropEffects.Copy;
+                if (!dragOverImage) { dragOverImage = true; Invalidate(); }
+            } else if (drgevent != null) {
+                drgevent.Effect = DragDropEffects.None;
+            }
+            base.OnDragEnter(drgevent);
+        }
+        protected override void OnDragLeave(EventArgs e) { if (dragOverImage) { dragOverImage = false; Invalidate(); } base.OnDragLeave(e); }
+        protected override void OnDragDrop(DragEventArgs drgevent) {
+            bool wasDrag = dragOverImage;
+            dragOverImage = false;
+            if (wasDrag) Invalidate();
+            string path = AllowDrop ? ControlCenterOverviewCard.ExtractSupportedDroppedImagePath(drgevent != null ? drgevent.Data : null) : null;
+            if (path != null && onDropCardImage != null) onDropCardImage(path);
+            base.OnDragDrop(drgevent);
+        }
+
+        protected override void OnPaint(PaintEventArgs e) {
+            var g = e.Graphics;
+            g.Clear(ControlCenterTokens.OpaqueHostColor(this, palette.Card));
+            float scale = ControlCenterTokens.ScaleFor(this, dpi);
+            var st = g.Save();
+            g.ScaleTransform(scale, scale);
+            try {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                float lw = Width / scale, lh = Height / scale;
+                var rect = new RectangleF(1f, 1f, Math.Max(12f, lw - 2f), Math.Max(12f, lh - 2f));
+                Color fill = VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(palette.Card, palette.RaisedSurface, hovered ? 85 : 55);
+                CompactRenderer.Fill(g, rect, fill, 8f);
+                var imgRect = new RectangleF(4f, 4f, Math.Max(8f, lw - 8f), Math.Max(8f, lh - 8f));
+                CustomDeviceCardImageStore.TryDrawCardImage(g, deviceKey, imgRect, 6f, null, dark, palette, isCharging, dimmed);
+                using (var border = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, 8f))
+                using (var pen = new Pen(dragOverImage || hovered ? (VisualDesign.HighContrast ? SystemColors.Highlight : palette.Accent) : Color.FromArgb(dark ? 55 : 42, palette.Border), dragOverImage ? 1.8f : 1f)) {
+                    if (dragOverImage) pen.DashStyle = DashStyle.Dash;
+                    g.DrawPath(pen, border);
+                }
+            } finally { g.Restore(st); }
+        }
+    }
+
+    // Live interactive preview dialog for custom device card image import and fit selection.
+    internal sealed class CustomCardImagePreviewDialog : ThemedDialog {
+        readonly ControlCenterDeviceItem item;
+        readonly ThemePalette palette;
+        readonly float uiScale;
+        readonly int warningThreshold;
+        readonly Func<string> pickFileOverride;
+        readonly ControlCenterOverviewCard previewCard;
+        readonly ThemedSegments fitSeg;
+        readonly Label errorLabel;
+        readonly ThemedButton confirmBtn;
+        Bitmap preparedBitmap;
+        bool preparedHasTransparency;
+        bool ownsPreparedBitmap;
+        bool imageChanged;
+        bool updatingFitUi;
+        string selectedFit;
+
+        internal Bitmap PreparedBitmap { get { return preparedBitmap; } }
+        internal bool PreparedHasTransparency { get { return preparedHasTransparency; } }
+        internal string SelectedFit { get { return selectedFit; } }
+        internal bool ImageChanged { get { return imageChanged; } }
+
+        internal CustomCardImagePreviewDialog(
+            ControlCenterDeviceItem item,
+            ThemePalette palette,
+            bool dark,
+            float uiScale,
+            int warningThreshold,
+            string etaText,
+            string muteLabel,
+            List<BatteryHistoryPoint> sparkPoints,
+            DateTime nowUtc,
+            Bitmap initialBitmap,
+            bool initialHasTransparency,
+            string initialFit,
+            bool ownsInitialBitmap = true,
+            Func<string> pickFileOverride = null) : base(dark) {
+            this.item = item;
+            this.palette = palette ?? ThemePalette.For("ocean", dark);
+            this.uiScale = ControlCenterTokens.ScaleFor(null, uiScale);
+            this.warningThreshold = warningThreshold;
+            this.preparedBitmap = initialBitmap;
+            this.preparedHasTransparency = initialHasTransparency;
+            this.ownsPreparedBitmap = ownsInitialBitmap;
+            this.selectedFit = AudioBindings.NormalizeCardImageFit(initialFit) ?? (initialHasTransparency ? "contain" : "cover");
+            this.pickFileOverride = pickFileOverride;
+
+            Text = Localization.T("card_img.preview.title", "预览设备卡片图片");
+            ClientSize = new Size(550, 360);
+
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Margin = Padding.Empty };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            var sub = Caption(Localization.Format("card_img.preview.subtitle", "确认「{0}」在控制中心卡片中的展示效果，可切换适配方式或更换图片", item != null ? item.Name : ""), false, true);
+            sub.MaximumSize = new Size(500, 0);
+            sub.Margin = new Padding(0, 0, 0, 12);
+
+            var bodySplit = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new Padding(0, 0, 0, 10) };
+            bodySplit.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            bodySplit.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            bodySplit.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+            previewCard = new ControlCenterOverviewCard(
+                item,
+                this.palette,
+                dark,
+                this.uiScale,
+                this.warningThreshold,
+                etaText,
+                muteLabel,
+                sparkPoints,
+                nowUtc,
+                null,
+                null,
+                true,
+                null,
+                null,
+                this.preparedBitmap,
+                this.preparedHasTransparency,
+                this.selectedFit,
+                true);
+            previewCard.Name = "PreviewOverviewCard";
+            previewCard.Margin = new Padding(0, 0, 16, 0);
+
+            var rightCol = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, Margin = Padding.Empty };
+            rightCol.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            rightCol.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            rightCol.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            rightCol.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            rightCol.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            rightCol.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+
+            var fitLbl = Caption(Localization.T("card_img.preview.fit_label", "显示方式"), false, false, true);
+            fitSeg = new ThemedSegments(Theme) { Name = "PreviewFitSegments", Dock = DockStyle.Top, Margin = new Padding(0, 4, 0, 8) };
+            fitSeg.AddOption("contain", Localization.T("card_img.preview.fit_contain", "完整显示"), "contain");
+            fitSeg.AddOption("cover", Localization.T("card_img.preview.fit_cover", "铺满裁切"), "cover");
+            SyncFitSegmentSelection();
+            fitSeg.SelectedIndexChanged += delegate {
+                if (updatingFitUi) return;
+                string v = fitSeg.SelectedValue;
+                if (!String.IsNullOrEmpty(v)) {
+                    selectedFit = v;
+                    previewCard.SetPreviewCardImage(preparedBitmap, preparedHasTransparency, selectedFit);
+                }
+            };
+
+            var fitHint = Caption(Localization.T("card_img.preview.fit_hint", "透明抠图推荐「完整显示」，桌面实拍推荐「铺满裁切」"), false, true);
+            fitHint.MaximumSize = new Size(250, 0);
+            fitHint.Margin = new Padding(0, 0, 0, 10);
+
+            var repickBtn = new ThemedButton(Theme, ThemedButtonKind.Secondary) {
+                Name = "PreviewRepickButton",
+                Text = Localization.T("card_img.preview.repick", "重新选图…"),
+                AutoSize = true,
+                Margin = new Padding(0, 0, 0, 8)
+            };
+            repickBtn.Click += delegate { PickAnotherImage(); };
+
+            errorLabel = Caption("", false, true);
+            errorLabel.Name = "PreviewErrorLabel";
+            errorLabel.ForeColor = Theme.Error;
+            errorLabel.Visible = false;
+
+            rightCol.Controls.Add(fitLbl, 0, 0);
+            rightCol.Controls.Add(fitSeg, 0, 1);
+            rightCol.Controls.Add(fitHint, 0, 2);
+            rightCol.Controls.Add(repickBtn, 0, 3);
+            rightCol.Controls.Add(errorLabel, 0, 4);
+
+            bodySplit.Controls.Add(previewCard, 0, 0);
+            bodySplit.Controls.Add(rightCol, 1, 0);
+
+            var buttons = new FlowLayoutPanel {
+                AutoSize = true,
+                Dock = DockStyle.Fill,
+                FlowDirection = FlowDirection.RightToLeft,
+                WrapContents = false,
+                Margin = Padding.Empty
+            };
+            confirmBtn = new ThemedButton(Theme, ThemedButtonKind.Primary) {
+                Name = "PreviewConfirmButton",
+                Text = Localization.T("card_img.preview.confirm", "确认应用"),
+                DialogResult = DialogResult.OK,
+                AutoSize = true,
+                Enabled = this.preparedBitmap != null
+            };
+            var cancelBtn = new ThemedButton(Theme) {
+                Name = "PreviewCancelButton",
+                Text = Localization.T("card_img.preview.cancel", "取消"),
+                DialogResult = DialogResult.Cancel,
+                AutoSize = true
+            };
+            buttons.Controls.AddRange(new Control[] { confirmBtn, cancelBtn });
+
+            layout.Controls.Add(sub, 0, 0);
+            layout.Controls.Add(bodySplit, 0, 1);
+            layout.Controls.Add(buttons, 0, 2);
+            Controls.Add(layout);
+            AcceptButton = confirmBtn;
+            CancelButton = cancelBtn;
+            ConfigureLayout(layout, buttons, delegate(int w) {
+                int cardH = previewCard.Height + previewCard.Margin.Vertical;
+                return sub.GetPreferredSize(new Size(w, 0)).Height + sub.Margin.Vertical + Math.Max(228, cardH) + 18;
+            });
+        }
+
+        void SyncFitSegmentSelection() {
+            updatingFitUi = true;
+            try {
+                fitSeg.SelectedIndex = String.Equals(selectedFit, "cover", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+            } finally {
+                updatingFitUi = false;
+            }
+        }
+
+        void PickAnotherImage() {
+            string chosen = null;
+            if (pickFileOverride != null) {
+                chosen = pickFileOverride();
+            } else {
+                using (var dlg = new OpenFileDialog()) {
+                    dlg.Title = Localization.T("card_img.dialog.title", "选择设备卡片图片（.png / .jpg / .bmp）");
+                    dlg.Filter = Localization.T("card_img.dialog.filter", "图片文件 (*.png;*.jpg;*.jpeg;*.bmp)|*.png;*.jpg;*.jpeg;*.bmp");
+                    dlg.CheckFileExists = true;
+                    dlg.Multiselect = false;
+                    if (dlg.ShowDialog(this) == DialogResult.OK) chosen = dlg.FileName;
+                }
+            }
+            if (!String.IsNullOrWhiteSpace(chosen)) {
+                TryLoadPreviewFile(chosen);
+            }
+        }
+
+        internal bool TryLoadPreviewFile(string path) {
+            Bitmap nextBmp;
+            bool nextTrans;
+            string err;
+            if (!CustomDeviceCardImageStore.TryPreparePreview(path, out nextBmp, out nextTrans, out err) || nextBmp == null) {
+                errorLabel.Text = err ?? Localization.T("card_img.err.corrupt", "图片文件已损坏或格式无效");
+                errorLabel.Visible = true;
+                return false;
+            }
+            if (ownsPreparedBitmap && preparedBitmap != null && !ReferenceEquals(preparedBitmap, nextBmp)) {
+                preparedBitmap.Dispose();
+            }
+            preparedBitmap = nextBmp;
+            ownsPreparedBitmap = true;
+            preparedHasTransparency = nextTrans;
+            imageChanged = true;
+            selectedFit = nextTrans ? "contain" : "cover";
+            SyncFitSegmentSelection();
+            errorLabel.Visible = false;
+            confirmBtn.Enabled = true;
+            previewCard.SetPreviewCardImage(preparedBitmap, preparedHasTransparency, selectedFit);
+            return true;
+        }
+
+        protected override void Dispose(bool disposing) {
+            if (disposing && ownsPreparedBitmap && preparedBitmap != null) {
+                preparedBitmap.Dispose();
+                preparedBitmap = null;
+            }
+            base.Dispose(disposing);
         }
     }
 

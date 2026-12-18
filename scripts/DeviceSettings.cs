@@ -444,6 +444,8 @@ namespace AtkBattery {
         [DataMember(Order=73, EmitDefaultValue=false)] public List<string> HiddenNoBatteryDeviceIds = new List<string>();
         [DataMember(Order=74, EmitDefaultValue=false)] public bool AlwaysShowAudioSwitchCard;
         [DataMember(Order=75, EmitDefaultValue=false)] public bool HideMainPanelVolume;
+        [DataMember(Order=76, EmitDefaultValue=false)] public Dictionary<string,string> DeviceCustomCardImages = new Dictionary<string,string>();
+        [DataMember(Order=77, EmitDefaultValue=false)] public Dictionary<string,string> DeviceCustomCardImageFits = new Dictionary<string,string>();
         internal bool IsNoBatteryDeviceHidden(string hideKey) {
             return !String.IsNullOrEmpty(hideKey) && HiddenNoBatteryDeviceIds != null && HiddenNoBatteryDeviceIds.Contains(hideKey);
         }
@@ -465,7 +467,7 @@ namespace AtkBattery {
             PausePollingInFullscreen=true;OnboardingDismissed=false;AutoStartInitialized=false;AutoSwitchHeadsetAudio="off";
             SuggestDuplicateMerge=true;ManualMergedPairs=new List<DeviceMergePair>();DismissedMergePromptKeys=new List<string>();
             GamepadVibrationAlert=new GamepadVibrationAlertSettings();LowBatterySoundAlert=new LowBatterySoundAlertSettings();
-            DeviceCustomIcons=new Dictionary<string,string>();PinHoverCardOnClick=false;Language="zh-CN";
+            DeviceCustomIcons=new Dictionary<string,string>();DeviceCustomCardImages=new Dictionary<string,string>();DeviceCustomCardImageFits=new Dictionary<string,string>();PinHoverCardOnClick=false;Language="zh-CN";
             DeviceCustomDpiStages=new Dictionary<string,int[]>();AppAudioRoutes=new Dictionary<string,string>();
             BatteryEstimateMode="daily";InlineAppVolume=false;AlwaysShowAudioSwitchCard=false;HideMainPanelVolume=false;
             MouseAlias="ATK A9 Air+";HeadsetAlias="HyperX Cloud Alpha";BackgroundSeconds=60;
@@ -524,6 +526,8 @@ namespace AtkBattery {
             copy.GamepadVibrationAlert=GamepadVibrationAlert==null?new GamepadVibrationAlertSettings():GamepadVibrationAlert.Clone();
             copy.LowBatterySoundAlert=LowBatterySoundAlert==null?new LowBatterySoundAlertSettings():LowBatterySoundAlert.Clone();
             copy.DeviceCustomIcons=DeviceCustomIcons==null?new Dictionary<string,string>():new Dictionary<string,string>(DeviceCustomIcons);
+            copy.DeviceCustomCardImages=DeviceCustomCardImages==null?new Dictionary<string,string>():new Dictionary<string,string>(DeviceCustomCardImages);
+            copy.DeviceCustomCardImageFits=DeviceCustomCardImageFits==null?new Dictionary<string,string>():new Dictionary<string,string>(DeviceCustomCardImageFits);
             copy.PinHoverCardOnClick=PinHoverCardOnClick;
             copy.Language=Language;
             copy.DeviceCustomDpiStages=new Dictionary<string,int[]>();
@@ -628,6 +632,64 @@ namespace AtkBattery {
             string clean=AtkBatteryTray.CustomDeviceIconStore.NormalizeIconPath(iconPath);
             if(clean==null)throw new InvalidDataException("Invalid custom icon path");
             DeviceCustomIcons[normalized]=clean;
+        }
+        public static string NormalizeCardImageFit(string fit) {
+            if(String.IsNullOrWhiteSpace(fit))return null;
+            string trimmed=fit.Trim().ToLowerInvariant();
+            if(trimmed=="contain"||trimmed=="cover")return trimmed;
+            return null;
+        }
+        public string CustomCardImageForDevice(string deviceKey) {
+            if(DeviceCustomCardImages==null||DeviceCustomCardImages.Count==0)return null;
+            string normalized=NormalizeDevicePreferenceKey(deviceKey);
+            string value;
+            if(normalized!=null&&DeviceCustomCardImages.TryGetValue(normalized,out value)&&!String.IsNullOrWhiteSpace(value))return value;
+            if(!String.IsNullOrWhiteSpace(deviceKey)&&DeviceCustomCardImages.TryGetValue(deviceKey.Trim(),out value)&&!String.IsNullOrWhiteSpace(value))return value;
+            return null;
+        }
+        public void SetDeviceCustomCardImage(string deviceKey,string imagePath) {
+            string normalized=NormalizeDevicePreferenceKey(deviceKey);
+            if(normalized==null)return;
+            if(DeviceCustomCardImages==null)DeviceCustomCardImages=new Dictionary<string,string>();
+            if(String.IsNullOrWhiteSpace(imagePath)) {
+                DeviceCustomCardImages.Remove(normalized);
+                if(!String.IsNullOrWhiteSpace(deviceKey))DeviceCustomCardImages.Remove(deviceKey.Trim());
+                if(DeviceCustomCardImageFits!=null) {
+                    DeviceCustomCardImageFits.Remove(normalized);
+                    if(!String.IsNullOrWhiteSpace(deviceKey))DeviceCustomCardImageFits.Remove(deviceKey.Trim());
+                }
+                return;
+            }
+            string clean=AtkBatteryTray.CustomDeviceCardImageStore.NormalizeCardImagePath(imagePath);
+            if(clean==null)throw new InvalidDataException("Invalid custom card image path");
+            DeviceCustomCardImages[normalized]=clean;
+        }
+        public string CustomCardImageFitForDevice(string deviceKey) {
+            if(DeviceCustomCardImageFits==null||DeviceCustomCardImageFits.Count==0)return null;
+            string normalized=NormalizeDevicePreferenceKey(deviceKey);
+            string value;
+            if(normalized!=null&&DeviceCustomCardImageFits.TryGetValue(normalized,out value)) {
+                string clean=NormalizeCardImageFit(value);
+                if(clean!=null)return clean;
+            }
+            if(!String.IsNullOrWhiteSpace(deviceKey)&&DeviceCustomCardImageFits.TryGetValue(deviceKey.Trim(),out value)) {
+                string clean=NormalizeCardImageFit(value);
+                if(clean!=null)return clean;
+            }
+            return null;
+        }
+        public void SetDeviceCustomCardImageFit(string deviceKey,string fit) {
+            string normalized=NormalizeDevicePreferenceKey(deviceKey);
+            if(normalized==null)return;
+            if(DeviceCustomCardImageFits==null)DeviceCustomCardImageFits=new Dictionary<string,string>();
+            if(String.IsNullOrWhiteSpace(fit)) {
+                DeviceCustomCardImageFits.Remove(normalized);
+                if(!String.IsNullOrWhiteSpace(deviceKey))DeviceCustomCardImageFits.Remove(deviceKey.Trim());
+                return;
+            }
+            string clean=NormalizeCardImageFit(fit);
+            if(clean==null)throw new InvalidDataException("Invalid custom card image fit");
+            DeviceCustomCardImageFits[normalized]=clean;
         }
         public static int[] NormalizeCustomDpiStages(int[] raw) {
             if(raw==null||raw.Length==0)return null;
@@ -933,6 +995,32 @@ namespace AtkBattery {
                 if(normPath!=null)cleanIcons[normKey]=normPath;
             }
             settings.DeviceCustomIcons=cleanIcons;
+            if(settings.DeviceCustomCardImages==null)settings.DeviceCustomCardImages=new Dictionary<string,string>();
+            var cleanCardImages=new Dictionary<string,string>(StringComparer.Ordinal);
+            foreach(var kv in settings.DeviceCustomCardImages) {
+                if(cleanCardImages.Count>=64)break;
+                string normKey=AudioBindings.NormalizeDevicePreferenceKey(kv.Key);
+                if(normKey==null||normKey.Length>64)continue;
+                bool keyOk=true;
+                foreach(char c in normKey)if(Char.IsControl(c)){keyOk=false;break;}
+                if(!keyOk)continue;
+                string normPath=AtkBatteryTray.CustomDeviceCardImageStore.NormalizeCardImagePath(kv.Value);
+                if(normPath!=null)cleanCardImages[normKey]=normPath;
+            }
+            settings.DeviceCustomCardImages=cleanCardImages;
+            if(settings.DeviceCustomCardImageFits==null)settings.DeviceCustomCardImageFits=new Dictionary<string,string>();
+            var cleanCardFits=new Dictionary<string,string>(StringComparer.Ordinal);
+            foreach(var kv in settings.DeviceCustomCardImageFits) {
+                if(cleanCardFits.Count>=64)break;
+                string normKey=AudioBindings.NormalizeDevicePreferenceKey(kv.Key);
+                if(normKey==null||normKey.Length>64)continue;
+                bool keyOk=true;
+                foreach(char c in normKey)if(Char.IsControl(c)){keyOk=false;break;}
+                if(!keyOk)continue;
+                string normFit=AudioBindings.NormalizeCardImageFit(kv.Value);
+                if(normFit!=null)cleanCardFits[normKey]=normFit;
+            }
+            settings.DeviceCustomCardImageFits=cleanCardFits;
             if(settings.DeviceCustomDpiStages==null)settings.DeviceCustomDpiStages=new Dictionary<string,int[]>();
             var cleanDpiStages=new Dictionary<string,int[]>(StringComparer.Ordinal);
             foreach(var kv in settings.DeviceCustomDpiStages) {
@@ -1092,6 +1180,8 @@ namespace AtkBattery {
                 while(document.DocumentElement["GamepadVibrationAlert"]!=null&&document.DocumentElement["GamepadVibrationAlert"].GetAttribute("type")!="object")document.DocumentElement.RemoveChild(document.DocumentElement["GamepadVibrationAlert"]);
                 while(document.DocumentElement["LowBatterySoundAlert"]!=null&&document.DocumentElement["LowBatterySoundAlert"].GetAttribute("type")!="object")document.DocumentElement.RemoveChild(document.DocumentElement["LowBatterySoundAlert"]);
                 while(document.DocumentElement["DeviceCustomIcons"]!=null&&document.DocumentElement["DeviceCustomIcons"].GetAttribute("type")!="array"&&document.DocumentElement["DeviceCustomIcons"].GetAttribute("type")!="object")document.DocumentElement.RemoveChild(document.DocumentElement["DeviceCustomIcons"]);
+                while(document.DocumentElement["DeviceCustomCardImages"]!=null&&document.DocumentElement["DeviceCustomCardImages"].GetAttribute("type")!="array"&&document.DocumentElement["DeviceCustomCardImages"].GetAttribute("type")!="object")document.DocumentElement.RemoveChild(document.DocumentElement["DeviceCustomCardImages"]);
+                while(document.DocumentElement["DeviceCustomCardImageFits"]!=null&&document.DocumentElement["DeviceCustomCardImageFits"].GetAttribute("type")!="array"&&document.DocumentElement["DeviceCustomCardImageFits"].GetAttribute("type")!="object")document.DocumentElement.RemoveChild(document.DocumentElement["DeviceCustomCardImageFits"]);
                 while(document.DocumentElement["PinHoverCardOnClick"]!=null&&document.DocumentElement["PinHoverCardOnClick"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["PinHoverCardOnClick"]);
                 while(document.DocumentElement["Language"]!=null&&document.DocumentElement["Language"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["Language"]);
                 while(document.DocumentElement["DeviceCustomDpiStages"]!=null&&document.DocumentElement["DeviceCustomDpiStages"].GetAttribute("type")!="array"&&document.DocumentElement["DeviceCustomDpiStages"].GetAttribute("type")!="object")document.DocumentElement.RemoveChild(document.DocumentElement["DeviceCustomDpiStages"]);

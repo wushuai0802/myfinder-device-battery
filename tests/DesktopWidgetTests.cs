@@ -277,6 +277,8 @@ static class DesktopWidgetTests {
 
         // Live TrayContext click dispatch: DPI stage switch, Audio switch, Mic mute all fire WITHOUT collapsing expanded widget
         var pref = new AudioBindings { ThemeStyle = "graphite", Theme = "dark", RememberReadings = false, ReducedMotion = true };
+        pref.DesktopWidget.FullscreenPolicy = "ignore";
+        pref.DesktopWidget.CompactOnMaximized = false;
         DeviceSettings.UseTransientConfiguration(pref);
         int switchedDpiStage = -1;
         string switchedAudioTarget = null;
@@ -1173,6 +1175,8 @@ static class DesktopWidgetTests {
             pref.DesktopWidget.DockEdge = "right";
             pref.DesktopWidget.AutoHideOnEdge = true;
             pref.DesktopWidget.ClickThrough = false;
+            pref.DesktopWidget.FullscreenPolicy = "ignore";
+            pref.DesktopWidget.CompactOnMaximized = false;
             DeviceSettings.UseTransientConfiguration(pref);
             using (var owner = new TrayContext(false, delegate(bool b) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 80, TimestampUtc = DateTime.UtcNow } }; }, delegate(int s) { return null; })) {
                 using (var form = new DesktopWidgetForm(owner)) {

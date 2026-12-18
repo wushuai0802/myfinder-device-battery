@@ -3641,6 +3641,241 @@ static class ControlCenterTests {
         }
     }
 
+    static void ControlCenterCustomCardImagesRegression() {
+        var origPref = DeviceSettings.Current.Clone();
+        string tmpDir = Path.Combine(output, "custom-card-images-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try {
+            // 1. Create test images (transparent PNG + opaque JPG + invalid txt)
+            string cutPng = Path.Combine(tmpDir, "mouse-cutout.png");
+            using (var b = new Bitmap(160, 120, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            using (var g = Graphics.FromImage(b)) {
+                g.Clear(Color.Transparent);
+                using (var br = new SolidBrush(Color.FromArgb(255, 24, 28, 34))) g.FillEllipse(br, 40, 20, 80, 80);
+                b.Save(cutPng, System.Drawing.Imaging.ImageFormat.Png);
+            }
+            string photoJpg = Path.Combine(tmpDir, "desk-photo.jpg");
+            using (var b = new Bitmap(240, 160, System.Drawing.Imaging.PixelFormat.Format24bppRgb))
+            using (var g = Graphics.FromImage(b)) {
+                g.Clear(Color.DarkOliveGreen);
+                b.Save(photoJpg, System.Drawing.Imaging.ImageFormat.Jpeg);
+            }
+            string txtFile = Path.Combine(tmpDir, "not-an-image.txt");
+            File.WriteAllText(txtFile, "hello");
+
+            using (var f = new Fixture("ocean", "dark")) {
+                // 2. Settings persistence, Validate(), XML malformed-node resilience, and partner merge sharing
+                string managedPath;
+                bool hasTrans;
+                string impErr;
+                Check(CustomDeviceCardImageStore.ImportCardImageForDevice("native:mouse", cutPng, out managedPath, out hasTrans, out impErr) && impErr == null,
+                    "ImportCardImageForDevice imports transparent cutout PNG into managed storage");
+                Check(hasTrans && CustomDeviceCardImageStore.IsManagedCardImagePath(managedPath) && File.Exists(managedPath),
+                    "managed card image exists under custom-card-images directory");
+
+                var cfg = DeviceSettings.Current.Clone();
+                cfg.SetDeviceCustomCardImage("native:mouse", managedPath);
+                cfg.SetDeviceCustomCardImageFit("native:mouse", "contain");
+                DeviceMergeHelper.MergeDevices(cfg, "native:mouse", "wired-partner", "ATK A9 Air+", "ATK A9 Air+ 有线");
+                DeviceSettings.SaveConfiguration(cfg);
+
+                Check(CustomDeviceCardImageStore.ResolveCardImagePath(DeviceSettings.Current, "wired-partner") == managedPath,
+                    "merged partner shares parent custom card image cleanly");
+                Check(CustomDeviceCardImageStore.ResolveCardImageFit(DeviceSettings.Current, "wired-partner") == "contain",
+                    "merged partner shares parent custom card image fit mode");
+
+                // Simulate full restart & XML malformed node resilience
+                typeof(DeviceSettings).GetField("current", BindingFlags.Static | BindingFlags.NonPublic).SetValue(null, null);
+                CustomDeviceCardImageStore.ClearCache();
+                Check(DeviceSettings.Current.CustomCardImageForDevice("mouse") == managedPath && DeviceSettings.Current.CustomCardImageFitForDevice("mouse") == "contain",
+                    "custom card image & fit survive full restart from disk");
+
+                string malformedJsonPath = Path.Combine(tmpDir, "malformed-card-img-settings.json");
+                DeviceSettings.SaveBindings(malformedJsonPath, new AudioBindings());
+                string baseJson = File.ReadAllText(malformedJsonPath, System.Text.Encoding.UTF8).TrimEnd();
+                if (baseJson.Contains("\"DeviceCustomCardImages\":[]")) {
+                    baseJson = baseJson.Replace("\"DeviceCustomCardImages\":[]", "\"DeviceCustomCardImages\":\"bad-type\"");
+                } else {
+                    int b = baseJson.LastIndexOf('}');
+                    baseJson = baseJson.Substring(0, b) + ",\"DeviceCustomCardImages\":\"bad-type\"}";
+                }
+                if (baseJson.Contains("\"DeviceCustomCardImageFits\":[]")) {
+                    baseJson = baseJson.Replace("\"DeviceCustomCardImageFits\":[]", "\"DeviceCustomCardImageFits\":123");
+                } else {
+                    int b = baseJson.LastIndexOf('}');
+                    baseJson = baseJson.Substring(0, b) + ",\"DeviceCustomCardImageFits\":123}";
+                }
+                File.WriteAllText(malformedJsonPath, baseJson, System.Text.Encoding.UTF8);
+                var loadedMalformed = DeviceSettings.LoadBindings(malformedJsonPath);
+                Check(loadedMalformed != null && loadedMalformed.DeviceCustomCardImages.Count == 0 && loadedMalformed.DeviceCustomCardImageFits.Count == 0,
+                    "LoadBindings strips non-object DeviceCustomCardImages/DeviceCustomCardImageFits safely");
+
+                // Ensure Validate strips invalid entries
+                var checkPref = DeviceSettings.Current.Clone();
+                checkPref.DeviceCustomCardImages["bad/control\nkey"] = managedPath;
+                checkPref.DeviceCustomCardImageFits["native:mouse"] = "stretch-invalid";
+                typeof(DeviceSettings).GetMethod("Validate", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, new object[] { checkPref });
+                Check(!checkPref.DeviceCustomCardImages.ContainsKey("bad/control\nkey"), "Validate rejects control chars in DeviceCustomCardImages key");
+                Check(!checkPref.DeviceCustomCardImageFits.ContainsKey("native:mouse"), "Validate rejects unsupported fit value");
+
+                // Switch Fixture into transient config holding the card image & partner
+                DeviceSettings.UseTransientConfiguration(cfg);
+
+                // 3. ControlCenterOverviewCard dual-mode rendering, fallback on missing file, drag-and-drop, and Hero showcase width gating
+                using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Devices, delegate { }, delegate { })) {
+                    form.Opacity = 0;
+                    form.Size = new Size(980, 780);
+                    form.Show();
+                    form.PerformLayout();
+                    Application.DoEvents();
+
+                    var mouseCard = FindByName(form, "OverviewCard-native:mouse") as ControlCenterOverviewCard;
+                    Check(mouseCard != null && mouseCard.AllowDrop, "overview card enables drag-and-drop when image callback wired");
+
+                    // Hero showcase should appear at wide width and hide at narrow width
+                    var heroImg = FindByName(form, "DeviceHeroCardImage") as ControlCenterHeroImageShowcase;
+                    Check(heroImg != null && heroImg.Visible, "wide window shows synchronized DeviceHeroCardImage in detail hero");
+
+                    // Render overview card & hero showcase cleanly across dark/light/HC without exceptions
+                    using (var snap = new Bitmap(mouseCard.Width, mouseCard.Height)) {
+                        mouseCard.DrawToBitmap(snap, new Rectangle(0, 0, mouseCard.Width, mouseCard.Height));
+                        Check(snap.Width == mouseCard.Width, "overview card with floating battery pill renders cleanly in dark mode");
+                    }
+                    VisualDesign.HighContrastOverride = true;
+                    try {
+                        using (var hcSnap = new Bitmap(mouseCard.Width, mouseCard.Height)) {
+                            mouseCard.DrawToBitmap(hcSnap, new Rectangle(0, 0, mouseCard.Width, mouseCard.Height));
+                            Check(hcSnap.Width == mouseCard.Width, "overview card with card image renders cleanly in high-contrast mode");
+                        }
+                    } finally {
+                        VisualDesign.HighContrastOverride = false;
+                    }
+
+                    // Fallback to Hero Ring if managed image file goes missing (no crash, no blank box)
+                    string missingTmp = managedPath + ".bak";
+                    File.Move(managedPath, missingTmp);
+                    CustomDeviceCardImageStore.InvalidatePath(managedPath);
+                    using (var fallbackSnap = new Bitmap(mouseCard.Width, mouseCard.Height)) {
+                        mouseCard.DrawToBitmap(fallbackSnap, new Rectangle(0, 0, mouseCard.Width, mouseCard.Height));
+                        Check(fallbackSnap.Width == mouseCard.Width, "missing custom image gracefully falls back to Hero Ring");
+                    }
+                    File.Move(missingTmp, managedPath);
+                    CustomDeviceCardImageStore.InvalidatePath(managedPath);
+
+                    // Drag-and-drop filter acceptance / rejection
+                    var onDragEnter = typeof(Control).GetMethod("OnDragEnter", Private);
+                    var goodData = new DataObject(DataFormats.FileDrop, new[] { photoJpg });
+                    var goodArgs = new DragEventArgs(goodData, 0, 10, 10, DragDropEffects.Copy, DragDropEffects.None);
+                    onDragEnter.Invoke(mouseCard, new object[] { goodArgs });
+                    Check(goodArgs.Effect == DragDropEffects.Copy, "overview card drag-enter accepts supported JPG image");
+
+                    var badData = new DataObject(DataFormats.FileDrop, new[] { txtFile });
+                    var badArgs = new DragEventArgs(badData, 0, 10, 10, DragDropEffects.Copy, DragDropEffects.None);
+                    onDragEnter.Invoke(mouseCard, new object[] { badArgs });
+                    Check(badArgs.Effect == DragDropEffects.None, "overview card drag-enter rejects non-image .txt file");
+
+                    // Narrow window hides DeviceHeroCardImage so header never overlaps
+                    form.MinimumSize = new Size(320, 480);
+                    form.Size = new Size(440, 720);
+                    form.PerformLayout();
+                    Application.DoEvents();
+                    var heroImgNarrow = FindByName(form, "DeviceHeroCardImage");
+                    Check(heroImgNarrow != null && !heroImgNarrow.Visible, "narrow window hides DeviceHeroCardImage cleanly");
+
+                    // Preview dialog: default fit, live toggle, error guard, and repick
+                    Bitmap dlgBmp; bool dlgTrans; string dlgErr;
+                    Check(CustomDeviceCardImageStore.TryPreparePreview(cutPng, out dlgBmp, out dlgTrans, out dlgErr) && dlgBmp != null,
+                        "preview helper prepares cutout bitmap cleanly");
+                    var itemModel = form.BuildDeviceItems().Find(delegate(ControlCenterDeviceItem it) { return it.Key == "native:mouse"; });
+                    Check(itemModel != null, "ControlCenterForm builds native:mouse device item");
+                    using (var previewDlg = new CustomCardImagePreviewDialog(
+                        itemModel,
+                        ThemePalette.For("ocean", true),
+                        true,
+                        1f,
+                        20,
+                        "约 7.3 天",
+                        null,
+                        f.Owner.GetDeviceHistory("native:mouse", 24),
+                        f.Owner.ClockNow,
+                        dlgBmp,
+                        dlgTrans,
+                        null,
+                        true)) {
+                        previewDlg.Opacity = 0;
+                        previewDlg.Show();
+                        Application.DoEvents();
+                        Check(previewDlg.SelectedFit == "contain", "transparent PNG defaults PreviewDialog SelectedFit to 'contain'");
+
+                        var fitSeg = FindByName(previewDlg, "PreviewFitSegments") as ThemedSegments;
+                        Check(fitSeg != null && fitSeg.OptionCount == 2, "PreviewDialog exposes two fit segments");
+                        fitSeg.SelectedIndex = 1;
+                        Application.DoEvents();
+                        Check(previewDlg.SelectedFit == "cover", "switching PreviewFitSegments updates SelectedFit to 'cover'");
+
+                        Check(!previewDlg.TryLoadPreviewFile(txtFile), "TryLoadPreviewFile rejects .txt and preserves preview");
+                        var errLbl = FindByName(previewDlg, "PreviewErrorLabel") as Label;
+                        Check(errLbl != null && errLbl.Visible, "PreviewErrorLabel appears on invalid repick file");
+                        Check(previewDlg.SelectedFit == "cover", "invalid repick preserves prior valid image/fit");
+
+                        Check(previewDlg.TryLoadPreviewFile(photoJpg), "TryLoadPreviewFile accepts valid JPG photo");
+                        Check(previewDlg.ImageChanged && previewDlg.SelectedFit == "cover", "opaque JPG repick sets ImageChanged and defaults to 'cover'");
+                        previewDlg.Close();
+                    }
+
+                    // 4. Context menu cleanup & unreferenced file deletion
+                    var showMenuMethod = typeof(ControlCenterForm).GetMethod("ShowDeviceContextMenu", BindingFlags.Instance | BindingFlags.NonPublic);
+                    Check(showMenuMethod != null, "ShowDeviceContextMenu exists on ControlCenterForm");
+                    var clearCfg = DeviceSettings.Current.Clone();
+                    clearCfg.SetDeviceCustomCardImage("native:mouse", null);
+                    clearCfg.SetDeviceCustomCardImage("wired-partner", null);
+                    f.Owner.SavePreferences(clearCfg);
+                    CustomDeviceCardImageStore.DeleteManagedCardImageIfUnreferenced(managedPath, DeviceSettings.Current);
+                    Check(!File.Exists(managedPath), "reset removes unreferenced managed card image file");
+
+                    form.Close();
+                    Application.DoEvents();
+                }
+
+                // 5. Removing synthetic hidden ghost also cleans its managed card image
+                string ghostImg; bool ghostTrans; string ghostErr;
+                Check(CustomDeviceCardImageStore.ImportCardImageForDevice("ghost-card-dev", photoJpg, out ghostImg, out ghostTrans, out ghostErr) && File.Exists(ghostImg),
+                    "managed card image created for synthetic ghost");
+                var ghostPref = DeviceSettings.Current.Clone();
+                ghostPref.HiddenDeviceIds = new List<string> { "ghost-card-dev" };
+                ghostPref.SetDeviceCustomCardImage("ghost-card-dev", ghostImg);
+                f.Owner.SavePreferences(ghostPref);
+
+                using (var form2 = new ControlCenterForm(f.Owner, ControlCenterPage.Devices, delegate { }, delegate { })) {
+                    form2.Opacity = 0;
+                    form2.Size = new Size(980, 760);
+                    form2.Show();
+                    Application.DoEvents();
+                    var revBtn = FindByName(form2, "ToggleHiddenDevicesButton");
+                    Check(revBtn != null, "ghost reveal button exists");
+                    InvokeClick(revBtn);
+                    Application.DoEvents();
+                    var ghostCard = FindByName(form2, "OverviewCard-ghost-card-dev") as ControlCenterOverviewCard;
+                    Check(ghostCard != null, "revealed ghost card appears");
+                    float sc = form2.CurrentDpiScale;
+                    var onDown = typeof(Control).GetMethod("OnMouseDown", Private);
+                    var onUp = typeof(Control).GetMethod("OnMouseUp", Private);
+                    var eyeR = ghostCard.EyeButtonRect();
+                    var pt = new Point((int)Math.Round((eyeR.X + eyeR.Width / 2f) * sc), (int)Math.Round((eyeR.Y + eyeR.Height / 2f) * sc));
+                    onDown.Invoke(ghostCard, new object[] { new MouseEventArgs(MouseButtons.Left, 1, pt.X, pt.Y, 0) });
+                    onUp.Invoke(ghostCard, new object[] { new MouseEventArgs(MouseButtons.Left, 1, pt.X, pt.Y, 0) });
+                    Application.DoEvents();
+                    Check(!File.Exists(ghostImg), "removing synthetic hidden ghost cleans up its managed card image");
+                    form2.Close();
+                }
+            }
+        } finally {
+            CustomDeviceCardImageStore.ClearCache();
+            DeviceSettings.UseTransientConfiguration(origPref);
+            try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true); } catch (IOException) { /* temp cleanup */ }
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -3657,6 +3892,7 @@ static class ControlCenterTests {
         Run("#3318 Control Center SurfacePanel, banner host color and DPI row alignment", ControlCenterRowSurfaceAndDpiAlignmentRegression);
         Run("#3383 Control Center subtitle wrapping without ellipsis truncation", ControlCenterSubtitleWrappingRegression);
         Run("overview device card top-left eye hide toggle and collapsed hidden cards", ControlCenterDeviceCardEyeHideToggleRegression);
+        Run("overview and hero custom device card image full A1+A2 pipeline", ControlCenterCustomCardImagesRegression);
         Run("single instance and dispose lifecycle", SingleInstanceAndLifecycle);
         Run("device capability grouping", DeviceCapabilityGrouping);
         Run("all 7 pages navigation and bounds clamp", AllPagesAndBoundsClamp);

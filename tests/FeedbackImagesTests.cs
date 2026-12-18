@@ -333,6 +333,169 @@ static class FeedbackImagesTests {
         }
     }
 
+    static void WriteCraftedPngHeader(string path,int w,int h){
+        byte[] buf=new byte[]{
+            0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A,
+            0x00,0x00,0x00,0x0D,(byte)'I',(byte)'H',(byte)'D',(byte)'R',
+            (byte)((w>>24)&0xFF),(byte)((w>>16)&0xFF),(byte)((w>>8)&0xFF),(byte)(w&0xFF),
+            (byte)((h>>24)&0xFF),(byte)((h>>16)&0xFF),(byte)((h>>8)&0xFF),(byte)(h&0xFF),
+            0x08,0x06,0x00,0x00,0x00
+        };
+        File.WriteAllBytes(path,buf);
+    }
+
+    static void WriteCraftedJpegSofHeader(string path,int w,int h){
+        byte[] buf=new byte[]{
+            0xFF,0xD8,
+            0xFF,0xE0,0x00,0x10,0x4A,0x46,0x49,0x46,0x00,0x01,0x01,0x00,0x00,0x01,0x00,0x01,0x00,0x00,
+            0xFF,0xC0,0x00,0x11,0x08,
+            (byte)((h>>8)&0xFF),(byte)(h&0xFF),
+            (byte)((w>>8)&0xFF),(byte)(w&0xFF),
+            0x03,0x01,0x22,0x00,0x02,0x11,0x01,0x03,0x11,0x01,
+            0xFF,0xD9
+        };
+        File.WriteAllBytes(path,buf);
+    }
+
+    static void WriteCraftedBmpHeader(string path,int w,int h){
+        byte[] buf=new byte[54];
+        buf[0]=(byte)'B';buf[1]=(byte)'M';
+        buf[14]=40;
+        buf[18]=(byte)(w&0xFF);buf[19]=(byte)((w>>8)&0xFF);buf[20]=(byte)((w>>16)&0xFF);buf[21]=(byte)((w>>24)&0xFF);
+        buf[22]=(byte)(h&0xFF);buf[23]=(byte)((h>>8)&0xFF);buf[24]=(byte)((h>>16)&0xFF);buf[25]=(byte)((h>>24)&0xFF);
+        File.WriteAllBytes(path,buf);
+    }
+
+    static void CustomCardImageStoreChecks(string output){
+        string dir=Path.Combine(output,"custom-card-img-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var prevBindings=DeviceSettings.Current;
+        string prevDataDir=DeviceSettings.DataDirectoryOverride;
+        DeviceSettings.DataDirectoryOverride=Path.Combine(dir,"appdata");
+        try{
+            // 1. Transparent cutout auto-trim and opacity detection
+            string paddedPng=Path.Combine(dir,"padded-cutout.png");
+            using(var bmp=new Bitmap(200,200,PixelFormat.Format32bppArgb))
+            using(var g=Graphics.FromImage(bmp)){
+                g.Clear(Color.Transparent);
+                using(var b=new SolidBrush(Color.Black))g.FillRectangle(b,80,85,40,30);
+                bmp.Save(paddedPng,ImageFormat.Png);
+            }
+            Bitmap preparedTrim;bool hasTransTrim;string errTrim;
+            Check(AtkBatteryTray.CustomDeviceCardImageStore.TryPreparePreview(paddedPng,out preparedTrim,out hasTransTrim,out errTrim)&&preparedTrim!=null,
+                "TryPreparePreview accepts transparent padded PNG ("+(errTrim??"ok")+")");
+            Check(hasTransTrim,"transparent cutout reports hasTransparency=true");
+            Check(preparedTrim.Width<=44&&preparedTrim.Height<=34,"Auto-Trim crops excessive transparent margins ("+preparedTrim.Width+"x"+preparedTrim.Height+")");
+            if(preparedTrim!=null)preparedTrim.Dispose();
+
+            // 2. Completely transparent PNG is rejected cleanly
+            string blankPng=Path.Combine(dir,"blank.png");
+            using(var bmp=new Bitmap(64,64,PixelFormat.Format32bppArgb))
+            using(var g=Graphics.FromImage(bmp)){g.Clear(Color.Transparent);bmp.Save(blankPng,ImageFormat.Png);}
+            Bitmap blankOut;bool blankTrans;string blankErr;
+            Check(!AtkBatteryTray.CustomDeviceCardImageStore.TryPreparePreview(blankPng,out blankOut,out blankTrans,out blankErr)&&blankOut==null,
+                "completely transparent PNG is rejected");
+            Check(!String.IsNullOrEmpty(blankErr),"completely transparent PNG explains reason");
+
+            // 3. Opaque BMP/JPG + long-edge downscale to <=512 + EXIF orientation 6 rotation
+            string largeBmp=Path.Combine(dir,"large-photo.bmp");
+            using(var bmp=new Bitmap(900,600,PixelFormat.Format24bppRgb))
+            using(var g=Graphics.FromImage(bmp)){g.Clear(Color.SteelBlue);bmp.Save(largeBmp,ImageFormat.Bmp);}
+            Bitmap prepBmp;bool transBmp;string errBmp;
+            Check(AtkBatteryTray.CustomDeviceCardImageStore.TryPreparePreview(largeBmp,out prepBmp,out transBmp,out errBmp)&&prepBmp!=null,
+                "BMP card image prepares cleanly");
+            Check(!transBmp,"opaque BMP reports hasTransparency=false");
+            Check(prepBmp.Width==512&&prepBmp.Height<=512,"oversized card image downscales long edge to 512px ("+prepBmp.Width+"x"+prepBmp.Height+")");
+            if(prepBmp!=null)prepBmp.Dispose();
+
+            string rotJpg=Path.Combine(dir,"oriented.jpg");
+            using(var seed=new Bitmap(120,60,PixelFormat.Format24bppRgb))
+            using(var g=Graphics.FromImage(seed)){g.Clear(Color.DarkSlateGray);seed.Save(rotJpg,ImageFormat.Jpeg);}
+            string rotJpg2=Path.Combine(dir,"oriented6.jpg");
+            using(var img=Image.FromFile(rotJpg)){
+                var prop=img.PropertyItems.Length>0?img.PropertyItems[0]:(System.Drawing.Imaging.PropertyItem)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(System.Drawing.Imaging.PropertyItem));
+                prop.Id=0x0112;prop.Type=3;prop.Len=2;prop.Value=new byte[]{6,0};
+                img.SetPropertyItem(prop);
+                img.Save(rotJpg2,ImageFormat.Jpeg);
+            }
+            Bitmap prepRot;bool transRot;string errRot;
+            Check(AtkBatteryTray.CustomDeviceCardImageStore.TryPreparePreview(rotJpg2,out prepRot,out transRot,out errRot)&&prepRot!=null,
+                "JPEG with EXIF Orientation 6 prepares cleanly");
+            Check(prepRot.Height>prepRot.Width,"EXIF Orientation 6 rotates landscape 120x60 into portrait "+prepRot.Width+"x"+prepRot.Height);
+            Check(Array.IndexOf(prepRot.PropertyIdList,0x0112)<0,"EXIF metadata is stripped from normalized bitmap");
+            if(prepRot!=null)prepRot.Dispose();
+
+            // 4. Header pixel-bomb, format, UNC, and missing-file rejection before full decode
+            string bombPng=Path.Combine(dir,"bomb.png");
+            string bombJpg=Path.Combine(dir,"bomb.jpg");
+            string bombBmp=Path.Combine(dir,"bomb.bmp");
+            string webpPath=Path.Combine(dir,"sample.webp");
+            WriteCraftedPngHeader(bombPng,4097,64);
+            WriteCraftedJpegSofHeader(bombJpg,64,5000);
+            WriteCraftedBmpHeader(bombBmp,4500,4500);
+            File.WriteAllBytes(webpPath,new byte[]{82,73,70,70,12,0,0,0,87,69,66,80});
+            Bitmap bOut;bool bTrans;string bErr;
+            Check(!AtkBatteryTray.CustomDeviceCardImageStore.TryPreparePreview(bombPng,out bOut,out bTrans,out bErr)&&bErr.Contains("4096"),"PNG header >4096px rejected pre-decode");
+            Check(!AtkBatteryTray.CustomDeviceCardImageStore.TryPreparePreview(bombJpg,out bOut,out bTrans,out bErr)&&bErr.Contains("4096"),"JPEG SOF header >4096px rejected pre-decode");
+            Check(!AtkBatteryTray.CustomDeviceCardImageStore.TryPreparePreview(bombBmp,out bOut,out bTrans,out bErr)&&bErr.Contains("4096"),"BMP header >4096px rejected pre-decode");
+            Check(!AtkBatteryTray.CustomDeviceCardImageStore.TryPreparePreview(webpPath,out bOut,out bTrans,out bErr)&&bErr.Contains("WebP"),".webp returns explicit hint");
+            Check(AtkBatteryTray.CustomDeviceCardImageStore.NormalizeCardImagePath(@"\\server\share\pic.png",true)==null,"UNC path rejected");
+            Check(AtkBatteryTray.CustomDeviceCardImageStore.NormalizeCardImagePath("relative\\pic.png",true)==null,"relative path rejected");
+
+            // 5. Ancestor NTFS junction & shared-open allowed; LRU cache & zero GDI handle leak
+            string jRoot=Path.Combine(dir,"jroot");
+            string jReal=Path.Combine(jRoot,"real");
+            string jLink=Path.Combine(jRoot,"link");
+            Directory.CreateDirectory(jReal);
+            string jSrc=Path.Combine(jReal,"device.png");
+            File.Copy(paddedPng,jSrc,true);
+            var mk=new System.Diagnostics.ProcessStartInfo {FileName="cmd.exe",Arguments="/c mklink /J \""+jLink+"\" \""+jReal+"\"",UseShellExecute=false,CreateNoWindow=true};
+            using(var p=System.Diagnostics.Process.Start(mk))p.WaitForExit(5000);
+            if(Directory.Exists(jLink)){
+                string viaJunc=Path.Combine(jLink,"device.png");
+                using(var hold=new FileStream(viaJunc,FileMode.Open,FileAccess.ReadWrite,FileShare.ReadWrite|FileShare.Delete)){
+                    string mPath;bool mTrans;string mErr;
+                    Check(AtkBatteryTray.CustomDeviceCardImageStore.ImportCardImageForDevice("dev-junc",viaJunc,out mPath,out mTrans,out mErr)&&File.Exists(mPath),
+                        "ImportCardImageForDevice accepts ancestor NTFS junction while shared-open");
+                    AtkBatteryTray.CustomDeviceCardImageStore.DeleteManagedCardImageIfUnreferenced(mPath,new AudioBindings());
+                    Check(!File.Exists(mPath),"DeleteManagedCardImageIfUnreferenced cleans unreferenced file");
+                }
+            }
+
+            // Bounded LRU cache (24) & zero unbounded GDI handle leak across 60 renders
+            var palDark=AtkBatteryTray.ThemePalette.For("ocean",true);
+            var pref=new AudioBindings();
+            for(int i=0;i<30;i++){
+                string fImg=Path.Combine(dir,"cache-"+i+".png");
+                using(var b=new Bitmap(40,40,PixelFormat.Format32bppArgb))
+                using(var g=Graphics.FromImage(b)){g.Clear(Color.FromArgb(200,10+i*4,80,180));b.Save(fImg,ImageFormat.Png);}
+                pref.SetDeviceCustomCardImage("dev-lru-"+i,fImg);
+            }
+            DeviceSettings.UseTransientConfiguration(pref);
+            AtkBatteryTray.CustomDeviceCardImageStore.ClearCache();
+            uint gdiBefore=AtkBatteryTray.CustomDeviceCardImageStore.GetProcessGdiHandleCount();
+            using(var canvas=new Bitmap(220,120,PixelFormat.Format32bppArgb))
+            using(var g=Graphics.FromImage(canvas)){
+                for(int r=0;r<60;r++){
+                    int idx=r%30;
+                    Check(AtkBatteryTray.CustomDeviceCardImageStore.TryDrawCardImage(g,"dev-lru-"+idx,new RectangleF(10,10,196,94),8f,r%2==0?"contain":"cover",true,palDark,r%3==0,r%5==0),
+                        "LRU draw succeeds for dev-lru-"+idx);
+                }
+            }
+            Check(AtkBatteryTray.CustomDeviceCardImageStore.ActiveCacheCount<=AtkBatteryTray.CustomDeviceCardImageStore.MaxCacheEntries,
+                "LRU cache bounded <= 24 (actual="+AtkBatteryTray.CustomDeviceCardImageStore.ActiveCacheCount+")");
+            AtkBatteryTray.CustomDeviceCardImageStore.ClearCache();
+            uint gdiAfter=AtkBatteryTray.CustomDeviceCardImageStore.GetProcessGdiHandleCount();
+            Check(gdiBefore==0||gdiAfter<=gdiBefore+6,"GDI handles do not leak across repeated draws and cache eviction ("+gdiBefore+" -> "+gdiAfter+")");
+        }finally{
+            AtkBatteryTray.CustomDeviceCardImageStore.ClearCache();
+            DeviceSettings.DataDirectoryOverride=prevDataDir;
+            DeviceSettings.UseTransientConfiguration(prevBindings);
+            try{string jLinkClean=Path.Combine(dir,"jroot","link");if(Directory.Exists(jLinkClean))Directory.Delete(jLinkClean,false);}catch(Exception ex){SafeDiagnostic.Transition("feedback_images_test","cleanup_link:"+ex.GetType().Name);}
+            try{if(Directory.Exists(dir))Directory.Delete(dir,true);}catch(Exception ex){SafeDiagnostic.Transition("feedback_images_test","cleanup_dir:"+ex.GetType().Name);}
+        }
+    }
+
     [STAThread] static int Main(string[] args){
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
@@ -344,6 +507,7 @@ static class FeedbackImagesTests {
         Run("image strip cap, draft and form render",delegate{StripControlCapAndFormRender(output);});
         Run("file guards, corrupt preview safety, and clipped thumbnail repaints",delegate{HardeningFileGuardsAndPreviewSafety(output);});
         Run("CustomDeviceIconStore clock rollback and post-open handle guards",delegate{CustomIconStoreHardeningChecks(output);});
+        Run("CustomDeviceCardImageStore trim, EXIF, header guards, and GDI safety",delegate{CustomCardImageStoreChecks(output);});
         Console.WriteLine(checks+" feedback-image checks, "+failures+" failed groups");
         return failures==0?0:1;
     }
