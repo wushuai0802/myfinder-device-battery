@@ -13,6 +13,7 @@
   - 清单：`https://fb.ugnas.cc/update/v2/latest.json`
   - 签名：`https://fb.ugnas.cc/update/v2/latest.json.sig`
 - **应用内交互**：发现新版本后弹出**网盘直连更新窗口**，展示本次更新亮点与说明，并提供夸克（推荐主按钮）/ 百度（点击自动复制提取码）/ UC 三个直达按钮；控制中心「设置」页常驻「网盘下载」入口。
+- **外设卡片透明图片素材库（可选独立目录）**：仅通过 UC 网盘独立目录 `/UC/battery-images`（分享链接：`https://drive.uc.cn/s/dfac4eaa66bb4?public=1`）以品类 ZIP + 实装预览图 + 说明 TXT 形式分发，与主程序三网盘 `/<Cloud>/battery` 完全隔离，避免触及单目录文件数上限且不影响主程序转存归因。
 
 ---
 
