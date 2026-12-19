@@ -1878,8 +1878,8 @@ namespace AtkBatteryTray {
     // Multi-device overview grid card (MyFinder 5-theme native, Hero Ring + DPI chip + 24h mini sparkline + quick menu).
     internal sealed class ControlCenterOverviewCard : Control {
         readonly ControlCenterDeviceItem item;
-        readonly ThemePalette palette;
-        readonly bool dark;
+        ThemePalette palette;
+        bool dark;
         readonly float dpi;
         readonly int warningThreshold;
         readonly string etaText;
@@ -1955,6 +1955,14 @@ namespace AtkBatteryTray {
             previewCardBitmap = bmp;
             previewCardHasTransparency = hasTransparency;
             previewCardFitOverride = fitOverride;
+            Invalidate();
+        }
+
+        internal void SetPreviewTheme(ThemePalette nextPalette, bool nextDark) {
+            if (nextPalette == null) return;
+            palette = nextPalette;
+            dark = nextDark;
+            BackColor = palette.WindowBackground;
             Invalidate();
         }
 
@@ -2529,11 +2537,15 @@ namespace AtkBatteryTray {
     internal sealed class CustomCardImagePreviewDialog : ThemedDialog {
         readonly ControlCenterDeviceItem item;
         readonly ThemePalette palette;
+        readonly string themeStyleKey;
         readonly float uiScale;
         readonly int warningThreshold;
         readonly Func<string> pickFileOverride;
+        readonly Action<string> openLink;
+        readonly Panel previewStageFrame;
         readonly ControlCenterOverviewCard previewCard;
         readonly ThemedSegments fitSeg;
+        readonly ThemedSegments themeSeg;
         readonly Label errorLabel;
         readonly ThemedButton confirmBtn;
         Bitmap preparedBitmap;
@@ -2541,12 +2553,16 @@ namespace AtkBatteryTray {
         bool ownsPreparedBitmap;
         bool imageChanged;
         bool updatingFitUi;
+        bool updatingThemeUi;
+        bool previewDark;
         string selectedFit;
 
         internal Bitmap PreparedBitmap { get { return preparedBitmap; } }
         internal bool PreparedHasTransparency { get { return preparedHasTransparency; } }
         internal string SelectedFit { get { return selectedFit; } }
         internal bool ImageChanged { get { return imageChanged; } }
+        internal bool ResetRequested { get; private set; }
+        internal bool PreviewDark { get { return previewDark; } }
 
         internal CustomCardImagePreviewDialog(
             ControlCenterDeviceItem item,
@@ -2562,9 +2578,14 @@ namespace AtkBatteryTray {
             bool initialHasTransparency,
             string initialFit,
             bool ownsInitialBitmap = true,
-            Func<string> pickFileOverride = null) : base(dark) {
+            Func<string> pickFileOverride = null,
+            bool allowReset = false,
+            string themeStyleKey = "ocean",
+            Action<string> openLink = null) : base(dark) {
             this.item = item;
-            this.palette = palette ?? ThemePalette.For("ocean", dark);
+            this.themeStyleKey = String.IsNullOrWhiteSpace(themeStyleKey) ? "ocean" : themeStyleKey;
+            this.palette = palette ?? ThemePalette.For(this.themeStyleKey, dark);
+            this.previewDark = dark;
             this.uiScale = ControlCenterTokens.ScaleFor(null, uiScale);
             this.warningThreshold = warningThreshold;
             this.preparedBitmap = initialBitmap;
@@ -2572,21 +2593,23 @@ namespace AtkBatteryTray {
             this.ownsPreparedBitmap = ownsInitialBitmap;
             this.selectedFit = AudioBindings.NormalizeCardImageFit(initialFit) ?? (initialHasTransparency ? "contain" : "cover");
             this.pickFileOverride = pickFileOverride;
+            this.openLink = openLink;
 
             Text = Localization.T("card_img.preview.title", "预览设备卡片图片");
-            ClientSize = new Size(550, 360);
+            ClientSize = new Size(576, 424);
+            AllowDrop = true;
 
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Margin = Padding.Empty };
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Margin = Padding.Empty, AllowDrop = true };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
             var sub = Caption(Localization.Format("card_img.preview.subtitle", "确认「{0}」在控制中心卡片中的展示效果，可切换适配方式或更换图片", item != null ? item.Name : ""), false, true);
-            sub.MaximumSize = new Size(500, 0);
+            sub.MaximumSize = new Size(528, 0);
             sub.Margin = new Padding(0, 0, 0, 12);
 
-            var bodySplit = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new Padding(0, 0, 0, 10) };
+            var bodySplit = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new Padding(0, 0, 0, 10), AllowDrop = true };
             bodySplit.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             bodySplit.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             bodySplit.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -2611,10 +2634,25 @@ namespace AtkBatteryTray {
                 this.selectedFit,
                 true);
             previewCard.Name = "PreviewOverviewCard";
-            previewCard.Margin = new Padding(0, 0, 16, 0);
+            previewCard.Margin = Padding.Empty;
+            previewCard.AllowDrop = true;
 
-            var rightCol = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, Margin = Padding.Empty };
+            previewStageFrame = new Panel {
+                Name = "PreviewStageFrame",
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = new Padding(10),
+                Margin = new Padding(0, 0, 16, 0),
+                BackColor = this.palette.WindowBackground,
+                AllowDrop = true
+            };
+            previewStageFrame.Controls.Add(previewCard);
+
+            var rightCol = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 8, Margin = Padding.Empty, AllowDrop = true };
             rightCol.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            rightCol.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            rightCol.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            rightCol.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             rightCol.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             rightCol.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             rightCol.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -2622,7 +2660,7 @@ namespace AtkBatteryTray {
             rightCol.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
             var fitLbl = Caption(Localization.T("card_img.preview.fit_label", "显示方式"), false, false, true);
-            fitSeg = new ThemedSegments(Theme) { Name = "PreviewFitSegments", Dock = DockStyle.Top, Margin = new Padding(0, 4, 0, 8) };
+            fitSeg = new ThemedSegments(Theme) { Name = "PreviewFitSegments", Dock = DockStyle.Top, Margin = new Padding(0, 4, 0, 6) };
             fitSeg.AddOption("contain", Localization.T("card_img.preview.fit_contain", "完整显示"), "contain");
             fitSeg.AddOption("cover", Localization.T("card_img.preview.fit_cover", "铺满裁切"), "cover");
             SyncFitSegmentSelection();
@@ -2636,29 +2674,71 @@ namespace AtkBatteryTray {
             };
 
             var fitHint = Caption(Localization.T("card_img.preview.fit_hint", "透明抠图推荐「完整显示」，桌面实拍推荐「铺满裁切」"), false, true);
-            fitHint.MaximumSize = new Size(250, 0);
+            fitHint.MaximumSize = new Size(260, 0);
             fitHint.Margin = new Padding(0, 0, 0, 10);
 
+            var themeLbl = Caption(Localization.T("card_img.preview.theme_label", "预览背景"), false, false, true);
+            themeSeg = new ThemedSegments(Theme) { Name = "PreviewThemeSegments", Dock = DockStyle.Top, Margin = new Padding(0, 4, 0, 10) };
+            themeSeg.AddOption("light", Localization.T("card_img.preview.theme_light", "浅色"), "light");
+            themeSeg.AddOption("dark", Localization.T("card_img.preview.theme_dark", "深色"), "dark");
+            SyncThemeSegmentSelection();
+            themeSeg.SelectedIndexChanged += delegate {
+                if (updatingThemeUi) return;
+                string v = themeSeg.SelectedValue;
+                if (!String.IsNullOrEmpty(v)) {
+                    SetPreviewDark(String.Equals(v, "dark", StringComparison.OrdinalIgnoreCase));
+                }
+            };
+
+            var actionRow = new FlowLayoutPanel {
+                AutoSize = true,
+                Dock = DockStyle.Top,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
+                Margin = new Padding(0, 0, 0, 6)
+            };
             var repickBtn = new ThemedButton(Theme, ThemedButtonKind.Secondary) {
                 Name = "PreviewRepickButton",
                 Text = Localization.T("card_img.preview.repick", "重新选图…"),
                 AutoSize = true,
-                Margin = new Padding(0, 0, 0, 8)
+                Margin = new Padding(0, 0, 8, 6)
             };
             repickBtn.Click += delegate { PickAnotherImage(); };
+
+            var packBtn = new ThemedButton(Theme, ThemedButtonKind.Secondary) {
+                Name = "PreviewMaterialPackButton",
+                Text = Localization.T("card_img.preview.pack_btn", "获取官方素材包 ↗"),
+                AutoSize = true,
+                Margin = new Padding(0, 0, 0, 6)
+            };
+            packBtn.Click += delegate {
+                if (this.openLink != null) this.openLink(CustomDeviceCardImageStore.OfficialCardImagePackUrl);
+                else ControlCenterTokens.SafeOpenWebUrl(CustomDeviceCardImageStore.OfficialCardImagePackUrl);
+            };
+            actionRow.Controls.Add(repickBtn);
+            actionRow.Controls.Add(packBtn);
+
+            var dropHint = Caption(Localization.T("card_img.preview.drop_hint", "也可直接将新图片拖入此窗口替换预览"), false, true);
+            dropHint.Name = "PreviewDropHintLabel";
+            dropHint.MaximumSize = new Size(260, 0);
+            dropHint.Margin = new Padding(0, 0, 0, 6);
 
             errorLabel = Caption("", false, true);
             errorLabel.Name = "PreviewErrorLabel";
             errorLabel.ForeColor = Theme.Error;
+            errorLabel.MaximumSize = new Size(260, 0);
             errorLabel.Visible = false;
 
             rightCol.Controls.Add(fitLbl, 0, 0);
             rightCol.Controls.Add(fitSeg, 0, 1);
             rightCol.Controls.Add(fitHint, 0, 2);
-            rightCol.Controls.Add(repickBtn, 0, 3);
-            rightCol.Controls.Add(errorLabel, 0, 4);
+            rightCol.Controls.Add(themeLbl, 0, 3);
+            rightCol.Controls.Add(themeSeg, 0, 4);
+            rightCol.Controls.Add(actionRow, 0, 5);
+            rightCol.Controls.Add(dropHint, 0, 6);
+            rightCol.Controls.Add(errorLabel, 0, 7);
 
-            bodySplit.Controls.Add(previewCard, 0, 0);
+            bodySplit.Controls.Add(previewStageFrame, 0, 0);
             bodySplit.Controls.Add(rightCol, 1, 0);
 
             var buttons = new FlowLayoutPanel {
@@ -2682,17 +2762,77 @@ namespace AtkBatteryTray {
                 AutoSize = true
             };
             buttons.Controls.AddRange(new Control[] { confirmBtn, cancelBtn });
+            if (allowReset) {
+                var resetBtn = new ThemedButton(Theme, ThemedButtonKind.Secondary) {
+                    Name = "PreviewResetButton",
+                    Text = Localization.T("card_img.preview.reset", "恢复默认"),
+                    AutoSize = true,
+                    Margin = new Padding(0, 0, 8, 0)
+                };
+                resetBtn.Click += delegate {
+                    ResetRequested = true;
+                    DialogResult = DialogResult.OK;
+                    Close();
+                };
+                buttons.Controls.Add(resetBtn);
+            }
 
             layout.Controls.Add(sub, 0, 0);
             layout.Controls.Add(bodySplit, 0, 1);
             layout.Controls.Add(buttons, 0, 2);
             Controls.Add(layout);
+            WirePreviewDropHandlers(this);
+            WirePreviewDropHandlers(layout);
+            WirePreviewDropHandlers(bodySplit);
+            WirePreviewDropHandlers(previewStageFrame);
+            WirePreviewDropHandlers(previewCard);
+            WirePreviewDropHandlers(rightCol);
             AcceptButton = confirmBtn;
             CancelButton = cancelBtn;
             ConfigureLayout(layout, buttons, delegate(int w) {
-                int cardH = previewCard.Height + previewCard.Margin.Vertical;
-                return sub.GetPreferredSize(new Size(w, 0)).Height + sub.Margin.Vertical + Math.Max(228, cardH) + 18;
+                int cardH = previewCard.Height + previewStageFrame.Padding.Vertical + previewStageFrame.Margin.Vertical;
+                return sub.GetPreferredSize(new Size(w, 0)).Height + sub.Margin.Vertical + Math.Max(272, cardH) + 20;
             });
+        }
+
+        void WirePreviewDropHandlers(Control target) {
+            if (target == null) return;
+            target.DragEnter += OnPreviewDragEnter;
+            target.DragDrop += OnPreviewDragDrop;
+        }
+
+        void OnPreviewDragEnter(object sender, DragEventArgs e) {
+            e.Effect = ControlCenterOverviewCard.ExtractSupportedDroppedImagePath(e.Data) != null
+                ? DragDropEffects.Copy
+                : DragDropEffects.None;
+        }
+
+        void OnPreviewDragDrop(object sender, DragEventArgs e) {
+            TryHandleDroppedData(e.Data);
+        }
+
+        internal bool TryHandleDroppedData(IDataObject data) {
+            string path = ControlCenterOverviewCard.ExtractSupportedDroppedImagePath(data);
+            if (String.IsNullOrEmpty(path)) return false;
+            return TryLoadPreviewFile(path);
+        }
+
+        void SyncThemeSegmentSelection() {
+            if (themeSeg == null) return;
+            updatingThemeUi = true;
+            try {
+                themeSeg.SelectedIndex = previewDark ? 1 : 0;
+            } finally {
+                updatingThemeUi = false;
+            }
+        }
+
+        internal void SetPreviewDark(bool isDark) {
+            previewDark = isDark;
+            var nextPal = ThemePalette.For(themeStyleKey, isDark);
+            previewCard.SetPreviewTheme(nextPal, isDark);
+            if (previewStageFrame != null) previewStageFrame.BackColor = nextPal.WindowBackground;
+            SyncThemeSegmentSelection();
         }
 
         void SyncFitSegmentSelection() {

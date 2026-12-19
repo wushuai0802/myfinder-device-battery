@@ -795,7 +795,29 @@ namespace AtkBatteryTray {
                 { "plugins.opacity.desc", "实时调节桌面插件的整体显示强度，支持 60%–100% 快捷档位" },
                 { "plugins.folder.title", "自定义皮肤目录" },
                 { "plugins.folder.desc", "将 .json 皮肤放入该目录即可实时热重载，主程序升级不会覆盖" },
-                { "plugins.folder.open_btn", "打开目录" }
+                { "plugins.folder.open_btn", "打开目录" },
+                { "menu.custom_card_image.official_pack", "获取官方 120+ 透明素材包 ↗" },
+                { "card_img.preview.pack_btn", "获取官方素材包 ↗" },
+                { "card_img.preview.theme_label", "预览背景" },
+                { "card_img.preview.theme_light", "浅色" },
+                { "card_img.preview.theme_dark", "深色" },
+                { "card_img.preview.drop_hint", "也可直接将新图片拖入此窗口替换预览" },
+                { "card_img.preview.reset", "恢复默认" },
+                { "devices.view.grid", "总览卡片" },
+                { "devices.view.list", "分栏详情" },
+                { "devices.sort.manual", "手动顺序" },
+                { "devices.sort.urgent", "最紧急优先" },
+                { "devices.hidden.show", "显示已隐藏 ({0})" },
+                { "devices.hidden.hide", "收起已隐藏 ({0})" },
+                { "devices.step_aside.title", "已自动避让正在运行的官方驱动（{0}）" },
+                { "devices.step_aside.desc", "为避免与官方驱动同时读写 USB 接口引发冲突，相关设备暂不读取电量；完全退出官方驱动（含系统托盘）后点「刷新电量」即可自动恢复。" },
+                { "menu.tray_pin.set", "设为托盘主图标" },
+                { "menu.tray_pin.unset", "取消固定为托盘图标" },
+                { "menu.tray_pin.set_done", "已将「{0}」设为托盘主图标" },
+                { "menu.tray_pin.unset_done", "已恢复自动选择托盘图标" },
+                { "menu.device_hide.hide", "在主面板隐藏" },
+                { "menu.device_hide.show", "恢复在主面板显示" },
+                { "menu.device_hide.remove_ghost", "取消隐藏并移除此离线记录" }
             };
         }
 
@@ -1145,7 +1167,29 @@ namespace AtkBatteryTray {
                 { "plugins.opacity.desc", "Adjust overall plugin visibility in real time (60%–100% presets)" },
                 { "plugins.folder.title", "Custom skins folder" },
                 { "plugins.folder.desc", "Drop .json skins here for instant hot reload; preserved across app upgrades" },
-                { "plugins.folder.open_btn", "Open folder" }
+                { "plugins.folder.open_btn", "Open folder" },
+                { "menu.custom_card_image.official_pack", "Official 120+ Cutout Pack ↗" },
+                { "card_img.preview.pack_btn", "Get Official Pack ↗" },
+                { "card_img.preview.theme_label", "Preview Theme" },
+                { "card_img.preview.theme_light", "Light" },
+                { "card_img.preview.theme_dark", "Dark" },
+                { "card_img.preview.drop_hint", "You can also drag a new image here to replace" },
+                { "card_img.preview.reset", "Reset Default" },
+                { "devices.view.grid", "Overview Grid" },
+                { "devices.view.list", "Split Details" },
+                { "devices.sort.manual", "Manual Order" },
+                { "devices.sort.urgent", "Lowest First" },
+                { "devices.hidden.show", "Show Hidden ({0})" },
+                { "devices.hidden.hide", "Hide Hidden ({0})" },
+                { "devices.step_aside.title", "Stepped aside for running vendor software ({0})" },
+                { "devices.step_aside.desc", "Battery queries are paused to avoid USB conflicts with vendor software. Fully exit it (including system tray) and click Refresh to resume." },
+                { "menu.tray_pin.set", "Pin as Tray Primary" },
+                { "menu.tray_pin.unset", "Unpin Tray Primary" },
+                { "menu.tray_pin.set_done", "Pinned \"{0}\" as tray primary icon" },
+                { "menu.tray_pin.unset_done", "Restored automatic tray icon selection" },
+                { "menu.device_hide.hide", "Hide in Main Panel" },
+                { "menu.device_hide.show", "Show in Main Panel" },
+                { "menu.device_hide.remove_ghost", "Unhide and Remove Offline Record" }
             };
         }
     }

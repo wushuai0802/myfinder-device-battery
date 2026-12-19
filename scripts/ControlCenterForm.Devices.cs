@@ -43,7 +43,7 @@ namespace AtkBatteryTray {
                 string apps = VendorStepAsideHelper.JoinAppNames(activeStepAside);
                 var stepTitle = new Label {
                     Name = "VendorStepAsideTitle",
-                    Text = "已自动避让正在运行的官方驱动（" + apps + "）",
+                    Text = Localization.Format("devices.step_aside.title", "已自动避让正在运行的官方驱动（{0}）", apps),
                     Font = boldFont,
                     ForeColor = VisualDesign.HighContrast ? SystemColors.WindowText : ThemePalette.LevelColor(35, dark),
                     BackColor = palette.Card,
@@ -52,7 +52,7 @@ namespace AtkBatteryTray {
                 };
                 var stepSub = new Label {
                     Name = "VendorStepAsideDesc",
-                    Text = "为避免与官方驱动同时读写 USB 接口引发冲突，相关设备暂不读取电量；完全退出官方驱动（含系统托盘）后点「刷新电量」即可自动恢复。",
+                    Text = Localization.T("devices.step_aside.desc", "为避免与官方驱动同时读写 USB 接口引发冲突，相关设备暂不读取电量；完全退出官方驱动（含系统托盘）后点「刷新电量」即可自动恢复。"),
                     Font = subFont,
                     ForeColor = secondary,
                     BackColor = palette.Card,
@@ -60,6 +60,24 @@ namespace AtkBatteryTray {
                     AutoSize = true,
                     Padding = Sp(0, 4, 0, 0)
                 };
+                var stepActions = new FlowLayoutPanel {
+                    Name = "VendorStepAsideActions",
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    FlowDirection = FlowDirection.LeftToRight,
+                    WrapContents = true,
+                    BackColor = palette.Card,
+                    Dock = DockStyle.Top,
+                    Padding = Sp(0, 8, 0, 0),
+                    Margin = Padding.Empty
+                };
+                var stepRefreshBtn = CreateActionButton(Localization.T("devices.refresh_btn", "刷新电量"), delegate {
+                    owner.RefreshBattery(false);
+                    ShowNotice(Localization.T("devices.refresh_notice", "正在刷新全部设备电量…"));
+                }, false, false, "refresh");
+                stepRefreshBtn.Name = "VendorStepAsideRefreshButton";
+                stepActions.Controls.Add(stepRefreshBtn);
+                stepCard.Controls.Add(stepActions);
                 stepCard.Controls.Add(stepSub);
                 stepCard.Controls.Add(stepTitle);
                 root.Controls.Add(stepCard);
@@ -244,7 +262,10 @@ namespace AtkBatteryTray {
                 BackColor = palette.WindowBackground,
                 Padding = Sp(0, 0, 0, 10)
             };
-            var viewSeg = CreateSegmentedChoices(new[] { "总览卡片", "分栏详情" }, overviewMode ? 0 : 1, delegate(int idx) {
+            var viewSeg = CreateSegmentedChoices(new[] {
+                Localization.T("devices.view.grid", "总览卡片"),
+                Localization.T("devices.view.list", "分栏详情")
+            }, overviewMode ? 0 : 1, delegate(int idx) {
                 if (!UpdatePreference(delegate(AudioBindings p) { p.DevicesOverviewLayout = idx == 0 ? "grid" : "list"; })) {
                     RebuildCurrentPage();
                 }
@@ -252,7 +273,10 @@ namespace AtkBatteryTray {
             viewSeg.Name = "DeviceViewModeSegments";
             viewSeg.Location = new Point(0, S(1));
 
-            var sortSeg = CreateSegmentedChoices(new[] { "手动顺序", "最紧急优先" }, urgentSort ? 1 : 0, delegate(int idx) {
+            var sortSeg = CreateSegmentedChoices(new[] {
+                Localization.T("devices.sort.manual", "手动顺序"),
+                Localization.T("devices.sort.urgent", "最紧急优先")
+            }, urgentSort ? 1 : 0, delegate(int idx) {
                 if (!UpdatePreference(delegate(AudioBindings p) { p.DeviceSortMode = idx == 1 ? "urgent" : "manual"; })) {
                     RebuildCurrentPage();
                 }
@@ -264,7 +288,9 @@ namespace AtkBatteryTray {
             if (hiddenSupported.Count > 0) {
                 toggleHiddenDevBtn = CreateHiddenNoBatteryActionLink(
                     "ToggleHiddenDevicesButton",
-                    showHiddenDevices ? ("收起已隐藏 (" + hiddenSupported.Count + ")") : ("显示已隐藏 (" + hiddenSupported.Count + ")"),
+                    showHiddenDevices
+                        ? Localization.Format("devices.hidden.hide", "收起已隐藏 ({0})", hiddenSupported.Count)
+                        : Localization.Format("devices.hidden.show", "显示已隐藏 ({0})", hiddenSupported.Count),
                     palette.WindowBackground,
                     delegate {
                         showHiddenDevices = !showHiddenDevices;
@@ -1257,26 +1283,30 @@ namespace AtkBatteryTray {
                     Name = "ContextResetCardImageItem"
                 };
                 resetCardImgItem.Click += delegate {
-                    CustomDeviceCardImageStore.InvalidatePath(existingCardImage);
-                    if (UpdatePreference(delegate(AudioBindings p) {
-                        string partnerKey = DeviceMergeHelper.PartnerId(p, item.Key);
-                        p.SetDeviceCustomCardImage(item.Key, null);
-                        if (!String.IsNullOrEmpty(partnerKey)) p.SetDeviceCustomCardImage(partnerKey, null);
-                    })) {
-                        CustomDeviceCardImageStore.DeleteManagedCardImageIfUnreferenced(existingCardImage, DeviceSettings.Current);
-                        ShowNotice(Localization.Format("menu.custom_card_image.reset_done", "已恢复「{0}」的默认卡片样式", item.Name));
-                    }
+                    ResetCustomCardImageForDevice(item);
                 };
                 pickerMenu.Items.Add(resetCardImgItem);
             }
 
+            var officialPackItem = new ToolStripMenuItem(Localization.T("menu.custom_card_image.official_pack", "获取官方 120+ 透明素材包 ↗")) {
+                Name = "ContextOfficialCardImagePackItem"
+            };
+            officialPackItem.Click += delegate {
+                OpenDiagnosticLinkSafely(CustomDeviceCardImageStore.OfficialCardImagePackUrl);
+            };
+            pickerMenu.Items.Add(officialPackItem);
+
             bool hasNoBatHide = item.Unadapted != null && !String.IsNullOrEmpty(item.NoBatteryHideKey);
             if (item.CanPinTray || item.CanHide || hasNoBatHide) pickerMenu.Items.Add(new ToolStripSeparator());
             if (item.CanPinTray) {
-                var pinItem = new ToolStripMenuItem(item.PinnedTray ? "取消固定为托盘图标" : "设为托盘主图标");
+                var pinItem = new ToolStripMenuItem(item.PinnedTray
+                    ? Localization.T("menu.tray_pin.unset", "取消固定为托盘图标")
+                    : Localization.T("menu.tray_pin.set", "设为托盘主图标"));
                 pinItem.Click += delegate {
                     if (UpdatePreference(delegate(AudioBindings p) { p.TrayDeviceId = item.PinnedTray ? null : item.Key; })) {
-                        ShowNotice(item.PinnedTray ? "已恢复自动选择托盘图标" : "已将「" + item.Name + "」设为托盘主图标");
+                        ShowNotice(item.PinnedTray
+                            ? Localization.T("menu.tray_pin.unset_done", "已恢复自动选择托盘图标")
+                            : Localization.Format("menu.tray_pin.set_done", "已将「{0}」设为托盘主图标", item.Name));
                     }
                 };
                 pickerMenu.Items.Add(pinItem);
@@ -1284,7 +1314,11 @@ namespace AtkBatteryTray {
             if (item.CanHide) {
                 bool isSyntheticGhost = item.Hidden && item.Card != null && item.Card.Device == null
                     && !item.IsNativeMouse && !item.IsNativeHeadset && !item.IsAudioOnly;
-                var hideItem = new ToolStripMenuItem(isSyntheticGhost ? "取消隐藏并移除此离线记录" : (item.Hidden ? "恢复在主面板显示" : "在主面板隐藏"));
+                var hideItem = new ToolStripMenuItem(isSyntheticGhost
+                    ? Localization.T("menu.device_hide.remove_ghost", "取消隐藏并移除此离线记录")
+                    : (item.Hidden
+                        ? Localization.T("menu.device_hide.show", "恢复在主面板显示")
+                        : Localization.T("menu.device_hide.hide", "在主面板隐藏")));
                 hideItem.Click += delegate {
                     bool nextHidden = !item.Hidden;
                     string prevSelected = selectedDeviceKey;
@@ -1908,11 +1942,39 @@ namespace AtkBatteryTray {
                 initialBmp,
                 initialTrans,
                 initialFit,
-                true)) {
+                true,
+                null,
+                !String.IsNullOrEmpty(existingPath),
+                pref.ThemeStyle ?? "ocean",
+                OpenDiagnosticLinkSafely)) {
                 if (previewDlg.ShowDialog(this) != DialogResult.OK) return;
                 if (closing || IsDisposed) return;
+                if (previewDlg.ResetRequested) {
+                    ResetCustomCardImageForDevice(item);
+                    return;
+                }
                 ApplyCustomCardImageResult(item, previewDlg.PreparedBitmap, previewDlg.SelectedFit, !isAdjust || previewDlg.ImageChanged, existingOwnerKey);
             }
+        }
+
+        internal bool ResetCustomCardImageForDevice(ControlCenterDeviceItem item) {
+            if (item == null) return false;
+            string existingCardImage = CustomDeviceCardImageStore.ResolveCardImagePath(DeviceSettings.Current, item.Key);
+            if (!String.IsNullOrEmpty(existingCardImage)) {
+                CustomDeviceCardImageStore.InvalidatePath(existingCardImage);
+            }
+            if (!UpdatePreference(delegate(AudioBindings p) {
+                string partnerKey = DeviceMergeHelper.PartnerId(p, item.Key);
+                p.SetDeviceCustomCardImage(item.Key, null);
+                if (!String.IsNullOrEmpty(partnerKey)) p.SetDeviceCustomCardImage(partnerKey, null);
+            })) {
+                return false;
+            }
+            if (!String.IsNullOrEmpty(existingCardImage)) {
+                CustomDeviceCardImageStore.DeleteManagedCardImageIfUnreferenced(existingCardImage, DeviceSettings.Current);
+            }
+            ShowNotice(Localization.Format("menu.custom_card_image.reset_done", "已恢复「{0}」的默认卡片样式", item.Name));
+            return true;
         }
 
         internal bool ApplyCustomCardImageResult(ControlCenterDeviceItem item, Bitmap preparedBitmap, string selectedFit, bool importBitmap, string existingOwnerKey) {

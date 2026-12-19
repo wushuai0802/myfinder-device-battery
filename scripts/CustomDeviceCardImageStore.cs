@@ -12,6 +12,7 @@ namespace AtkBatteryTray {
     // (.png / .jpg / .jpeg / .bmp). Completely independent from CustomDeviceIconStore (64x64 small icons).
     internal static class CustomDeviceCardImageStore {
         internal const int MaxFileBytes = 10 * 1024 * 1024;
+        internal const string OfficialCardImagePackUrl = "https://drive.uc.cn/s/dfac4eaa66bb4?public=1";
         internal const int MaxDimensionPx = 4096;
         internal const long MaxInputPixels = 16L * 1024L * 1024L;
         internal const int MaxStoredLongEdgePx = 512;

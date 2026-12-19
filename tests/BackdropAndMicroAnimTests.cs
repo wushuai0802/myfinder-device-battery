@@ -835,6 +835,33 @@ static class BackdropAndMicroAnimTests {
         Check(policy.Evaluate("connect", true, true, true, true, false, "speaker", true, t0.AddSeconds(80), out missing) == null,
             "HeadsetAutoSwitch suppressed when user audio switch busy");
 
+        // #3061: Always-present 2.4G dongle audio endpoint must not pin baseline to connected while reader reports headset disconnected
+        var alwaysOnAudio = new AudioReading { HeadsetAvailable = true, HeadsetId = "zg4-ep", SpeakerAvailable = true, SpeakerId = "k20-ep", ActiveOutput = "speaker" };
+        var zg4DisconnectedHealth = new[] {
+            new ReaderHealth { Provider = "zhuaudio", State = "unavailable", ErrorCode = "ZG4 headset disconnected", DeviceCount = 1 }
+        };
+        Check(!TrayContext.IsTrackedHeadsetConnected(null, t0, new WirelessDevice[0], zg4DisconnectedHealth, alwaysOnAudio),
+            "#3061 disconnected wireless headset receiver health overrides always-present audio endpoint");
+        var zg4Policy = new HeadsetAutoSwitchPolicy();
+        Check(zg4Policy.Evaluate("connect_and_restore", false, true, true, true, false, "speaker", false, t0.AddSeconds(200), out missing) == null,
+            "#3061 startup baseline remains disconnected");
+        var zg4Online = new[] {
+            new WirelessDevice { Id = "zg4", Name = "ZhuAudio ZG4", Kind = "headset", Online = true, Fresh = true, ConnectionState = "connected" }
+        };
+        Check(TrayContext.IsTrackedHeadsetConnected(null, t0.AddSeconds(205), zg4Online, new ReaderHealth[0], alwaysOnAudio),
+            "#3061 online ZG4 headset reports connected");
+        Check(zg4Policy.Evaluate("connect_and_restore", true, true, true, true, false, "speaker", false, t0.AddSeconds(205), out missing) == "headset",
+            "#3061 ZG4 power-on triggers auto switch to headset");
+        var zg4Offline = new[] {
+            new WirelessDevice { Id = "zg4", Name = "ZhuAudio ZG4", Kind = "headset", Online = false, Fresh = false, ConnectionState = "unconfirmed" }
+        };
+        Check(!TrayContext.IsTrackedHeadsetConnected(null, t0.AddSeconds(210), zg4Offline, zg4DisconnectedHealth, alwaysOnAudio),
+            "#3061 ZG4 power-off reports disconnected");
+        Check(zg4Policy.Evaluate("connect_and_restore", false, true, true, true, false, "headset", false, t0.AddSeconds(210), out missing) == "speaker",
+            "#3061 ZG4 power-off restores speaker output");
+        Check(TrayContext.IsTrackedHeadsetConnected(null, t0.AddSeconds(215), new WirelessDevice[0], new ReaderHealth[0], alwaysOnAudio),
+            "#3061 falls back to Audio.HeadsetAvailable when no wireless headset or receiver health is tracked");
+
         // 2. Hex color normalization & custom blended plate (including HighContrast safety)
         Check(BackdropColorSampler.NormalizeHexColor(" #38bdf8 ") == "#38BDF8", "NormalizeHexColor trims & uppercases");
         Check(BackdropColorSampler.NormalizeHexColor("1e293b") == "#1E293B", "NormalizeHexColor accepts bare 6 hex");
@@ -1013,6 +1040,7 @@ static class BackdropAndMicroAnimTests {
             Application.DoEvents();
             try {
                 Check(FindByName(form, "VendorStepAsideBanner") != null, "#1742/#1830 ControlCenter Devices page renders VendorStepAsideBanner");
+                Check(FindByName(form, "VendorStepAsideRefreshButton") != null, "VendorStepAsideBanner exposes one-click VendorStepAsideRefreshButton");
                 var devItems = form.BuildDeviceItems();
                 var matchedA7 = devItems.Find(delegate(ControlCenterDeviceItem it) { return it.Unadapted == a7u; });
                 var matchedOther = devItems.Find(delegate(ControlCenterDeviceItem it) { return it.Unadapted == other; });

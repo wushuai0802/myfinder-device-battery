@@ -2925,26 +2925,61 @@ namespace AtkBatteryTray {
             pendingAutoAudioAtUtc=DateTime.MinValue;
             headsetAutoSwitch.Reset(IsHeadsetConnectedForAutoSwitch());
         }
-        bool IsHeadsetConnectedForAutoSwitch(){
-            bool hasTrackedWirelessHeadset=false;
-            bool wirelessHeadsetOnline=false;
-            if(Headset!=null&&Headset.ReceiverPresent){
-                hasTrackedWirelessHeadset=true;
-                var hv=UiState.Headset(Headset,activityClock());
-                if(hv!=null&&hv.Fresh)wirelessHeadsetOnline=true;
+        static readonly HashSet<string> WirelessHeadsetProviders = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+            "zhuaudio", "atk_headset", "mchose_headset", "hyperx_cloud3", "hyperx_cloud_flight",
+            "hyperx_flight2", "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max",
+            "darkrim_headset", "barracuda_x", "dareu_headset", "ikf_headset", "edifier_audio",
+            "sony_inzone", "sony_inzone_h9", "razer_kraken_v3pro", "vgn_siren_v2",
+            "moondrop", "asus_headset"
+        };
+        static bool IsWirelessHeadsetProviderHealth(ReaderHealth h) {
+            if (h == null) return false;
+            string provider = (h.Provider ?? "").Trim();
+            if (!String.IsNullOrEmpty(provider) && WirelessHeadsetProviders.Contains(provider)) return true;
+            string err = h.ErrorCode ?? "";
+            return err.IndexOf("headset", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                err.IndexOf("ZG4", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+        internal static bool IsTrackedHeadsetConnected(
+            HeadsetReading headset,
+            DateTime nowUtc,
+            WirelessDevice[] wirelessDevices,
+            ReaderHealth[] genericHealth,
+            AudioReading audio) {
+            bool hasTrackedWirelessHeadset = false;
+            bool wirelessHeadsetOnline = false;
+            if (headset != null && headset.ReceiverPresent) {
+                hasTrackedWirelessHeadset = true;
+                var hv = UiState.Headset(headset, nowUtc);
+                if (hv != null && hv.Fresh) wirelessHeadsetOnline = true;
             }
-            if(WirelessDevices!=null){
-                for(int i=0;i<WirelessDevices.Length;i++){
-                    var d=WirelessDevices[i];
-                    if(d==null||!String.Equals(d.Kind,"headset",StringComparison.OrdinalIgnoreCase))continue;
-                    hasTrackedWirelessHeadset=true;
-                    if(d.Online&&(d.Fresh||String.Equals(d.ConnectionState,"connected",StringComparison.OrdinalIgnoreCase))){
-                        wirelessHeadsetOnline=true;
+            if (wirelessDevices != null) {
+                for (int i = 0; i < wirelessDevices.Length; i++) {
+                    var d = wirelessDevices[i];
+                    if (d == null || !String.Equals(d.Kind, "headset", StringComparison.OrdinalIgnoreCase)) continue;
+                    hasTrackedWirelessHeadset = true;
+                    if (d.Online && (d.Fresh || String.Equals(d.ConnectionState, "connected", StringComparison.OrdinalIgnoreCase))) {
+                        wirelessHeadsetOnline = true;
                     }
                 }
             }
-            if(hasTrackedWirelessHeadset)return wirelessHeadsetOnline;
-            return Audio!=null&&Audio.HeadsetAvailable&&!String.IsNullOrEmpty(Audio.HeadsetId);
+            if (!hasTrackedWirelessHeadset && genericHealth != null) {
+                for (int i = 0; i < genericHealth.Length; i++) {
+                    var h = genericHealth[i];
+                    if (h == null || h.DeviceCount <= 0) continue;
+                    if (String.Equals(h.State, "ok", StringComparison.OrdinalIgnoreCase) ||
+                        String.Equals(h.State, "no_devices", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (IsWirelessHeadsetProviderHealth(h)) {
+                        hasTrackedWirelessHeadset = true;
+                        break;
+                    }
+                }
+            }
+            if (hasTrackedWirelessHeadset) return wirelessHeadsetOnline;
+            return audio != null && audio.HeadsetAvailable && !String.IsNullOrEmpty(audio.HeadsetId);
+        }
+        bool IsHeadsetConnectedForAutoSwitch(){
+            return IsTrackedHeadsetConnected(Headset, activityClock(), WirelessDevices, GenericHealth, Audio);
         }
         void EvaluateHeadsetAutoSwitch(){
             if(disposed||systemShuttingDown||sessionLocked||clearingHistory||writeOutput==null)return;

@@ -1552,7 +1552,7 @@ def discover(paths, excluded=(), *, full=False):
                     and (attrs.vendor, attrs.product, caps.page, caps.usage) == (
                         0x0C45, 0xFEFC, 0xFF80, 0x0001)
                     and caps.input == caps.output == 33
-                    and ((info.get("interface_number") == 2
+                    and ((info.get("interface_number") in (2, 3)
                           and str(info.get("product_string") or "").strip().casefold().startswith("aula f87prov2"))
                          or (info.get("interface_number") == 3
                              and str(info.get("product_string") or "").strip().casefold() in (

@@ -1,10 +1,10 @@
 """AULA / LANGTU HFD 2.4G dongle battery query (0C45:FEFC, FF80:0001).
 
 Supported 2.4G dongle modes on 0C45:FEFC (unnumbered 33-byte input/output report 0):
-- Mode B (MI_02, product "AULA F87ProV2* Dongle"):
+- Mode B (MI_02 or MI_03, product "AULA F87ProV2* Dongle"):
     request  00 AA 10 18 00 ...
-    reply    55 10 18 00 ... identity 38A6:2712 (#1325) or 38A6:2738 (#2478 rev 0113)
-             at reply[12..16], level reply[25]
+    reply    55 10 18 00 ... identity 38A6:2712 (#1325), 38A6:2738 (#2478 rev 0113),
+             or 38A6:2747 (#864/#3412) at reply[12..16], level reply[25]
 - Mode C (MI_03, LANGTU T87 Ultra / AULA MINI60HE MAX / AULA NOVA98 Dongle):
     request  00 AA 10 18 00 ...
     reply    55 10 18 00 ... level reply[25] (1..100%)
@@ -45,11 +45,13 @@ DONGLE_VENDOR = 0x0C45
 DONGLE_PIDS = {0xFEFC: NAME}
 DONGLE_COLLECTION = (0xFF80, 0x0001)
 DONGLE_INTERFACE = 2
+DONGLE_INTERFACES = (2, 3)
 DONGLE_INPUT_BOUNDS = (33, 33)
 DONGLE_OUTPUT_BYTES = 33
 DONGLE_AULA_IDENTITIES = (
     [0xA6, 0x38, 0x12, 0x27],  # 38A6:2712 (PR #1325 hardware capture)
     [0xA6, 0x38, 0x38, 0x27],  # 38A6:2738 (rev 0113, #2478 hardware capture)
+    [0xA6, 0x38, 0x47, 0x27],  # 38A6:2747 (#864 / #3412 AULA F87 Pro V2)
 )
 
 VID = DONGLE_VENDOR
@@ -183,10 +185,10 @@ class AulaF87V2CProvider(BatteryHidProvider):
             if not _valid_parent(info.get("physical_id"), DONGLE_VENDOR, 0xFEFC):
                 self._diag.append("AULA F87 Pro V2 C USB parent unresolved: nothing sent")
                 return None
-            interface = LANGTU_T87_INTERFACE if mode == "C" else DONGLE_INTERFACE
+            allowed_interfaces = (LANGTU_T87_INTERFACE,) if mode == "C" else DONGLE_INTERFACES
             want_in = DONGLE_INPUT_BOUNDS[0]
             want_out = DONGLE_OUTPUT_BYTES
-            if type(info.get("interface_number")) is not int or info["interface_number"] != interface:
+            if type(info.get("interface_number")) is not int or info["interface_number"] not in allowed_interfaces:
                 self._diag.append("HFD keyboard interface not proven: nothing sent")
                 return None
             if (type(info.get("input_report_length")) is not int

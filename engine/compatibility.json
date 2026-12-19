@@ -1116,7 +1116,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/aula_f87v2c.py",
-      "matchScope": "严格按物理 USB 父设备与精确产品名路由 0C45:FEFC（FF80:0001，双向无编号 33B，发 AA 10 18 00 收 55 10 18 00，reply[25] 为 1..100% 拒绝 0%）：1) AULA F87ProV2* Dongle（MI_02），严格校验回帧身份字节为 38A6:2712 或 #2478 rev 0113 的 38A6:2738；2) 模式 C（MI_03）：狼途 T87Ultra-2.4G / MINI60HE MAX Dongle / AULA NOVA98 Dongle；已下线 38A6:2712 / 38A6:273B 有线 AA 10 38 查询（#2738/#2763 确认有线回复第 22..25 字节为 0C 11 0A 10 固定字段而非真实电量，致误报 16%）。充电状态未知，C 级待实机验证（#2478 38A6:2738 已有用户实机验证 77%）",
+      "matchScope": "严格按物理 USB 父设备与精确产品名路由 0C45:FEFC（FF80:0001，双向无编号 33B，发 AA 10 18 00 收 55 10 18 00，reply[25] 为 1..100% 拒绝 0%）：1) AULA F87ProV2* Dongle（MI_02 或 #3279 rev 0116 的 MI_03，排除 MI_04 FF70:0071 65B 干扰集合），严格校验回帧身份字节为 38A6:2712、#2478 rev 0113 的 38A6:2738 或 #864/#3412 的 38A6:2747；2) 模式 C（MI_03）：狼途 T87Ultra-2.4G / MINI60HE MAX Dongle / AULA NOVA98 Dongle；已下线 38A6:2712 / 38A6:273B 有线 AA 10 38 查询（#2738/#2763 确认有线回复第 22..25 字节为 0C 11 0A 10 固定字段而非真实电量，致误报 16%）。充电状态未知，C 级待实机验证（#2478 38A6:2738 已有用户实机验证 77%）",
       "reference": "engine/upstream-protocols.md#aula-f87-pro-v2-c-38a62712--0c45fefc"
     },
     {

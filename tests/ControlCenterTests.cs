@@ -3788,6 +3788,7 @@ static class ControlCenterTests {
                         "preview helper prepares cutout bitmap cleanly");
                     var itemModel = form.BuildDeviceItems().Find(delegate(ControlCenterDeviceItem it) { return it.Key == "native:mouse"; });
                     Check(itemModel != null, "ControlCenterForm builds native:mouse device item");
+                    string clickedPackUrl = null;
                     using (var previewDlg = new CustomCardImagePreviewDialog(
                         itemModel,
                         ThemePalette.For("ocean", true),
@@ -3801,7 +3802,11 @@ static class ControlCenterTests {
                         dlgBmp,
                         dlgTrans,
                         null,
-                        true)) {
+                        true,
+                        null,
+                        true,
+                        "ocean",
+                        delegate(string url) { clickedPackUrl = url; })) {
                         previewDlg.Opacity = 0;
                         previewDlg.Show();
                         Application.DoEvents();
@@ -3813,19 +3818,66 @@ static class ControlCenterTests {
                         Application.DoEvents();
                         Check(previewDlg.SelectedFit == "cover", "switching PreviewFitSegments updates SelectedFit to 'cover'");
 
+                        var themeSeg = FindByName(previewDlg, "PreviewThemeSegments") as ThemedSegments;
+                        Check(themeSeg != null && themeSeg.OptionCount == 2 && previewDlg.PreviewDark, "PreviewDialog exposes light/dark preview theme segments defaulting to dark");
+                        themeSeg.SelectedIndex = 0;
+                        Application.DoEvents();
+                        Check(!previewDlg.PreviewDark, "switching PreviewThemeSegments toggles PreviewDark to light");
+                        themeSeg.SelectedIndex = 1;
+                        Application.DoEvents();
+                        Check(previewDlg.PreviewDark, "switching PreviewThemeSegments toggles PreviewDark back to dark");
+
+                        var packBtn = FindByName(previewDlg, "PreviewMaterialPackButton");
+                        Check(packBtn != null, "PreviewDialog exposes PreviewMaterialPackButton");
+                        InvokeClick(packBtn);
+                        Application.DoEvents();
+                        Check(clickedPackUrl == CustomDeviceCardImageStore.OfficialCardImagePackUrl,
+                            "PreviewMaterialPackButton opens exact official card image pack URL");
+
                         Check(!previewDlg.TryLoadPreviewFile(txtFile), "TryLoadPreviewFile rejects .txt and preserves preview");
                         var errLbl = FindByName(previewDlg, "PreviewErrorLabel") as Label;
                         Check(errLbl != null && errLbl.Visible, "PreviewErrorLabel appears on invalid repick file");
                         Check(previewDlg.SelectedFit == "cover", "invalid repick preserves prior valid image/fit");
 
-                        Check(previewDlg.TryLoadPreviewFile(photoJpg), "TryLoadPreviewFile accepts valid JPG photo");
-                        Check(previewDlg.ImageChanged && previewDlg.SelectedFit == "cover", "opaque JPG repick sets ImageChanged and defaults to 'cover'");
+                        Check(!previewDlg.TryHandleDroppedData(new DataObject(DataFormats.FileDrop, new[] { photoJpg, cutPng })),
+                            "TryHandleDroppedData rejects multi-file drop");
+                        Check(!previewDlg.TryHandleDroppedData(new DataObject(DataFormats.FileDrop, new[] { txtFile })),
+                            "TryHandleDroppedData rejects unsupported file drop");
+                        Check(previewDlg.TryHandleDroppedData(new DataObject(DataFormats.FileDrop, new[] { photoJpg })),
+                            "TryHandleDroppedData accepts valid dropped JPG photo");
+                        Check(previewDlg.ImageChanged && previewDlg.SelectedFit == "cover", "opaque JPG drop sets ImageChanged and defaults to 'cover'");
+
+                        var resetBtn = FindByName(previewDlg, "PreviewResetButton");
+                        Check(resetBtn != null, "PreviewDialog exposes PreviewResetButton when allowReset is true");
+                        InvokeClick(resetBtn);
+                        Application.DoEvents();
+                        Check(previewDlg.ResetRequested, "clicking PreviewResetButton sets ResetRequested");
                         previewDlg.Close();
                     }
 
-                    // 4. Context menu cleanup & unreferenced file deletion
+                    // 4. Context menu exposes official pack link + cleanup & unreferenced file deletion
                     var showMenuMethod = typeof(ControlCenterForm).GetMethod("ShowDeviceContextMenu", BindingFlags.Instance | BindingFlags.NonPublic);
                     Check(showMenuMethod != null, "ShowDeviceContextMenu exists on ControlCenterForm");
+                    string menuPackUrl = null;
+                    var openLinkField = typeof(ControlCenterForm).GetField("openLink", BindingFlags.Instance | BindingFlags.NonPublic);
+                    var prevOpenLink = openLinkField != null ? openLinkField.GetValue(form) : null;
+                    if (openLinkField != null) openLinkField.SetValue(form, (Action<string>)delegate(string url) { menuPackUrl = url; });
+                    try {
+                        showMenuMethod.Invoke(form, new object[] { itemModel, form, new Point(10, 10) });
+                        Application.DoEvents();
+                        var pickerMenuField = typeof(ControlCenterForm).GetField("pickerMenu", BindingFlags.Instance | BindingFlags.NonPublic);
+                        var menu = pickerMenuField != null ? pickerMenuField.GetValue(form) as ContextMenuStrip : null;
+                        Check(menu != null, "pickerMenu exists on ControlCenterForm");
+                        var foundPackItems = menu.Items.Find("ContextOfficialCardImagePackItem", false);
+                        Check(foundPackItems.Length == 1, "device context menu exposes ContextOfficialCardImagePackItem");
+                        foundPackItems[0].PerformClick();
+                        Application.DoEvents();
+                        menu.Close();
+                        Check(menuPackUrl == CustomDeviceCardImageStore.OfficialCardImagePackUrl,
+                            "context menu official pack item opens exact UC share URL");
+                    } finally {
+                        if (openLinkField != null) openLinkField.SetValue(form, prevOpenLink);
+                    }
                     var clearCfg = DeviceSettings.Current.Clone();
                     clearCfg.SetDeviceCustomCardImage("native:mouse", null);
                     clearCfg.SetDeviceCustomCardImage("wired-partner", null);

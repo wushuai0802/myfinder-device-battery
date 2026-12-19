@@ -171,7 +171,7 @@ class ProviderGateTests(unittest.TestCase):
             dongle_info(product_string="Generic 2.4G Receiver"),
             dongle_info(product_string=""),
             dongle_info(product_string="AULA F87ProV2C"),
-            dongle_info(interface_number=3),
+            dongle_info(interface_number=4),
             dongle_info(interface_number="2"),
             dongle_info(output_report_length=64),
             dongle_info(usage_page=0xFF68),
@@ -327,6 +327,42 @@ class ProviderGateTests(unittest.TestCase):
                 patch.object(A.hid_guard, "open_device", side_effect=guarded_open):
             statuses = AulaF87V2CProvider().poll()
         self.assertEqual([s.level for s in statuses], [74])
+
+    def test_issue3279_mi03_dongle_and_38a6_2747_identity(self):
+        # #3279: 0C45:FEFC rev 0116 exposes FF80:0001 on MI_03 alongside sibling MI_04 FF70:0071 65/65B.
+        mi03 = dongle_info(interface_number=3, path=b"dongle-mi03-ff80")
+        sibling_mi04 = dongle_info(
+            interface_number=4,
+            usage_page=0xFF70,
+            usage=0x0071,
+            input_report_length=65,
+            output_report_length=65,
+            input_report_sizes={"0": 65},
+            output_report_sizes={"0": 65},
+            path=b"dongle-mi04-ff70",
+        )
+        frame_2747 = bytearray(dongle_frame(83))
+        frame_2747[12:16] = bytes((0xA6, 0x38, 0x47, 0x27))  # 38A6:2747
+        self.assertEqual(parse_dongle_reply(bytes(frame_2747)), (83, False, ""))
+
+        dev = FakeDevice([bytes(frame_2747)])
+        with patch.object(hidlist, "enumerate", side_effect=lambda vid=0: [sibling_mi04, mi03] if vid == 0x0C45 else []), \
+                patch.object(battery_hid.hid, "device", return_value=dev):
+            statuses = AulaF87V2CProvider().poll()
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual(statuses[0].level, 83)
+        self.assertEqual(dev.opened, b"dongle-mi03-ff80")
+        self.assertEqual(dev.writes, [make_dongle_request()])
+
+        # Unlisted identity on MI_03 must still be rejected with diagnostic.
+        bad_id = bytearray(frame_2747)
+        bad_id[12:16] = bytes((0xA6, 0x38, 0x99, 0x27))
+        bad_dev = FakeDevice([bytes(bad_id)])
+        prov_bad = AulaF87V2CProvider()
+        with patch.object(hidlist, "enumerate", side_effect=lambda vid=0: [mi03] if vid == 0x0C45 else []), \
+                patch.object(battery_hid.hid, "device", return_value=bad_dev):
+            self.assertEqual(prov_bad.poll(), [])
+        self.assertTrue(any("unexpected device identity 38A6:2799" in d for d in prov_bad.diagnostics()))
 
 
 if __name__ == "__main__":
