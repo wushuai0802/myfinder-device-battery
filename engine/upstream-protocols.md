@@ -6204,3 +6204,7 @@ For 342D:E554 (#2728), [NUT108 type check](https://github.com/lie-jiu/nut108-dri
 - **小鸡 风行者 2 / `GameSir-Cyclone 2`（`3537:0575` / `3537:100B`，`engine/providers/gamesir.py`，Grade C，用户实机验证）**：
   - 实机 `3537:0575`（`"GameSir-Cyclone 2"`，`ver=0116`，`Col03 FFF0:0040` `i:10=64`, `i:12=64`, `o:0F=64`）此前上报 `gamesir: unavailable`。核对 `MoFeng2223/BrimDeck` (`Apache-2.0`, `src/BrimDeck.Core/Brands/GameSir.cs`) 确认 Cyclone 2 / 3 在 `FFF0:0040` 上响应 GameSir Connect 官方心跳 `0F F2 00`，且同集合并发的 `Input 0x10` 高频帧易在旧上限 `MAX_READS=10` 内截断 `Input 0x12`。
   - 将 `MAX_READS` 放宽至 `1000`（仍受 `600ms` 单调时钟窗口约束）并扩大清缓存至 `32` 帧，且对 `0x0575`/`0x100B` 在 `0x0F 0x03` 无应答时自动回退只读心跳 `0x0F 0xF2` 与 `0x0F 0x0B`，实机验证通过。
+- **#3241　雷蛇旋风黑鲨 V3 Xbox 版 / `BlackShark V3 Xbox HID`（`1532:0A58`，`engine/families/builtin/razer_blackshark_v3_pro_xbox_rx.json` + `engine/families/__init__.py` + `engine/providers/razer.py`，Grade C 待实机验证）**：
+  - 用户 `#3241` Windows 11 实机诊断明确暴露 `MI_05 Col04 FF14:0001` Report `02` 双向 64 字节（`i:02=64/64`, `o:02=64/64`），同 `1532:0A55` 完全一致。
+  - 经 `MoFeng2223/BrimDeck`（`Apache-2.0`, `RazerBlackSharkV3.cs`）、`A1mAssist/OpenSynapse`（`AGPL-3.0`, `HEADSET_TRANSPORT_MATRIX.md` & `RazerValkyrieHeadsetProtocol.cs`）与 `Couiz/rztray`（`MIT`, `audio.rs`）三方独立印证：`1532:0A58` 为 `Razer BlackShark V3 for Xbox` Dongle，同属 `AudioValkyrie` 家族，共用 `MI_05 FF14:0001` Report `02` 64B `0x60` 事务 `0x80 0x21` 电量查询帧。
+  - 复用 `razer_blackshark_v3_pro_xbox_rx`（200ms 被动监听优先 + `>=60s` 主动查询冷却防无线断连 + Xbox `data[6]` 宽容解析），同步将 `0x0A58` 加入 `_RECEIVER_PARENTS` 与 `razer.py` 跳过元组；不推断充电，保持 C 级待实机验证。

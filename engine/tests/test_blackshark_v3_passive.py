@@ -463,7 +463,7 @@ class BlackSharkXboxTests(unittest.TestCase):
         self.assertIn(XBOX_FAMILY_ID, families.load())
         self.assertEqual(
             [(d.vendor_id, d.product_id) for d in self.family.devices],
-            [(0x1532, 0x0A55)],
+            [(0x1532, 0x0A55), (0x1532, 0x0A58)],
         )
         self.assertEqual(self.family.interface, 5)
         self.assertEqual(self.family.collections, ((0xFF14, 1),))
@@ -534,6 +534,111 @@ class BlackSharkXboxTests(unittest.TestCase):
              "serial_number": "s1", "path": b"p1", "usage_page": 0xFF14, "usage": 1},
             {"vendor_id": 0x1532, "product_id": 0x0A55, "product_string": "BlackShark V3 Pro Xbox HID",
              "serial_number": "s2", "path": b"p2", "usage_page": 0xFF14, "usage": 1},
+        ]
+        with patch.object(razer_mod.hid, "device", ForbidOpen().device), \
+                patch.object(razer_mod.hidlist, "enumerate", return_value=infos):
+            rp = razer_mod.RazerProvider()
+            self.assertEqual(rp.poll(), [])
+            self.assertEqual(rp.failure_code(), "")
+
+    def test_issue3241_blackshark_v3_xbox_0a58_selection_cooldown_and_razer_skip(self):
+        phys = r"pnp:usb\vid_1532&pid_0a58\receiver"
+        col04 = collection(
+            vendor_id=0x1532,
+            product_id=0x0A58,
+            product_string="BlackShark V3 Xbox HID",
+            usage_page=0xFF14,
+            usage=1,
+            interface_number=5,
+            path=b"blackshark-v3-xbox-mi_05-col04-ff14",
+            physical_id=phys,
+            input_report_length=64,
+            output_report_length=64,
+            input_report_sizes={"2": 64},
+            output_report_sizes={"2": 64},
+        )
+        rows = [
+            collection(
+                vendor_id=0x1532,
+                product_id=0x0A58,
+                product_string="BlackShark V3 Xbox HID",
+                usage_page=0x000C,
+                usage=1,
+                interface_number=5,
+                path=b"blackshark-v3-xbox-mi_05-col01-000c",
+                physical_id=phys,
+                input_report_length=2,
+                output_report_length=0,
+            ),
+            collection(
+                vendor_id=0x1532,
+                product_id=0x0A58,
+                product_string="BlackShark V3 Xbox HID",
+                usage_page=0xFF13,
+                usage=1,
+                interface_number=5,
+                path=b"blackshark-v3-xbox-mi_05-col02-ff13",
+                physical_id=phys,
+                input_report_length=62,
+                output_report_length=62,
+                input_report_sizes={"7": 62},
+                output_report_sizes={"6": 62},
+            ),
+            collection(
+                vendor_id=0x1532,
+                product_id=0x0A58,
+                product_string="BlackShark V3 Xbox HID",
+                usage_page=0x000B,
+                usage=5,
+                interface_number=5,
+                path=b"blackshark-v3-xbox-mi_05-col03-000b",
+                physical_id=phys,
+                input_report_length=2,
+                output_report_length=2,
+            ),
+            col04,
+        ]
+        chosen, _ = families.select(rows)
+        self.assertEqual(len(chosen), 1)
+        self.assertEqual(chosen[0][0].id, XBOX_FAMILY_ID)
+        self.assertEqual(chosen[0][2]["path"], b"blackshark-v3-xbox-mi_05-col04-ff14")
+
+        # Non-MI_05 interface must be rejected.
+        wrong_mi = dict(col04, interface_number=4, path=b"blackshark-v3-xbox-mi_04-ff14")
+        chosen_wrong, _ = families.select([wrong_mi])
+        self.assertEqual(chosen_wrong, [])
+
+        # Silent passive listen -> single 64B query -> 60s cooldown cache -> asleep 0xFF.
+        now = [200.0]
+        device = ObservedDevice([b"", xbox_battery_frame(percent=72)])
+        provider = provider_module.FamiliesProvider(clock=lambda: now[0])
+        r1, _ = poll(rows, device, provider=provider)
+        self.assertEqual([(r.level, r.verification_level) for r in r1], [(72, "C")])
+        self.assertEqual(device.opened, [b"blackshark-v3-xbox-mi_05-col04-ff14"])
+        self.assertEqual(device.writes, [QUERY_REQUEST])
+
+        now[0] += 10.0
+        device2 = ObservedDevice([])
+        r2, _ = poll(rows, device2, provider=provider)
+        self.assertEqual([r.level for r in r2], [72])
+        self.assertEqual(device2.writes, [])
+
+        self.assertEqual(
+            runner.parse(self.family.reads[1].reply, xbox_battery_frame(percent=0xFF)).kind,
+            "asleep",
+        )
+
+        # Legacy razer provider must skip 1532:0A58 without opening any HID path.
+        from unittest.mock import patch
+        from providers import razer as razer_mod
+
+        class ForbidOpen:
+            def device(self):
+                raise AssertionError("legacy razer provider must not open BlackShark V3 Xbox")
+
+        infos = [
+            {"vendor_id": 0x1532, "product_id": 0x0A58, "product_string": "BlackShark V3 Xbox HID",
+             "serial_number": "s3", "path": b"p3", "usage_page": 0xFF14, "usage": 1},
         ]
         with patch.object(razer_mod.hid, "device", ForbidOpen().device), \
                 patch.object(razer_mod.hidlist, "enumerate", return_value=infos):
