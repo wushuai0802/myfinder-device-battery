@@ -39,6 +39,7 @@ VID = 0x36B0
 RECEIVER_PID = 0x3002
 MOON75_RECEIVER_PID = 0x2003
 MOON75_PIDS = frozenset({0x2003, 0x2018})
+EXCLUDED_RECEIVER_PRODUCTS = frozenset({"evo75 2.4g"})
 USB_PIDS = {
     0x2018: "Moon75",
     0x3004: "PMO Aurora 80",
@@ -117,6 +118,11 @@ def matches_collection(info: object) -> bool:
     ):
         return False
     if pid == MOON75_RECEIVER_PID and not is_moon75_product(info.get("product_string")):
+        return False
+    product = info.get("product_string")
+    if (pid == RECEIVER_PID
+            and isinstance(product, str)
+            and product.strip().casefold() in EXCLUDED_RECEIVER_PRODUCTS):
         return False
     return True
 

@@ -134,6 +134,20 @@ class Moon75RdrTests(unittest.TestCase):
         self.assertEqual((statuses[0].level, statuses[0].charging, statuses[0].charging_known), (88, True, True))
         self.assertEqual(writes, [0x10, 0x30, 0x10, 0x30])
 
+    def test_evo75_3002_is_excluded_without_opening_hid(self):
+        info = _moon75_info(
+            product_id=0x3002,
+            product_string="EVO75 2.4G",
+            path=rb"\\?\hid#vid_36b0&pid_3002&mi_01#evo75",
+            physical_id=r"pnp:usb\vid_36b0&pid_3002\evo75",
+        )
+        self.assertFalse(P.matches_collection(info))
+        prov = P.PmoKeyboardProvider()
+        with patch.object(P.hidlist, "enumerate", return_value=[info]), \
+             patch.object(P.hid_guard, "open_device") as open_mock:
+            self.assertEqual(prov.poll(), [])
+        open_mock.assert_not_called()
+
 
 class Cyclone2FallbackTests(unittest.TestCase):
     def test_cyclone2_0575_falls_back_to_f2_and_survives_high_rate_0x10_stream(self):

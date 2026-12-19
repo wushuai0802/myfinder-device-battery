@@ -3099,7 +3099,10 @@ namespace AtkBatteryTray {
                 privateValues.AddRange(new[]{Audio.SpeakerName,Audio.HeadsetName,Audio.MicrophoneName,Audio.SpeakerId,Audio.HeadsetId,Audio.MicrophoneId,Audio.ConsoleOutputId,Audio.MultimediaOutputId,Audio.CommunicationsOutputId,Audio.VolumeEndpointId});
                 foreach(var device in Audio.Devices??new AudioDeviceChoice[0])if(device!=null){privateValues.Add(device.Name);privateValues.Add(device.Id);}
             }
-            return new FeedbackReport(AppRuntime.Version,WindowsVersion.Read(),cards,suppressedDevices,unadaptedDevices,GenericHealth,privateValues,DevicePackDiagnostic);
+            string engineStatus=!String.IsNullOrWhiteSpace(GenericError)
+                ?GenericError
+                :(!GenericReady&&WirelessDevices.Length==0&&unadaptedDevices.Length==0?(GenericScanning?"识别中":"尚未就绪"):null);
+            return new FeedbackReport(AppRuntime.Version,WindowsVersion.Read(),cards,suppressedDevices,unadaptedDevices,GenericHealth,privateValues,DevicePackDiagnostic,engineStatus);
         }
         internal string OpenFeedback(Action<string> copy=null,Action<string> open=null){
             var report=CreateFeedbackReport();

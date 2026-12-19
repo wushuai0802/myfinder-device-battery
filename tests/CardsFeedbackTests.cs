@@ -224,6 +224,16 @@ static class CardsFeedbackTests {
             var a5v2Report=new FeedbackReport("1","10",new WirelessDevice[0],new SuppressedDevice[0],new UnadaptedDevice[0],a5v2Readers,new string[0]).FullText;
             Check(a5v2Report.Contains("mchose | unavailable | A5V2 no_stable_reply")&&a5v2Report.Contains("mchose | ok | A5V2 topology_unproven")&&a5v2Report.Contains("mchose | no_devices | A5V2 feature_unproven"),"FeedbackReport projects fixed A5V2 failure reasons across states");
             Check(!a5v2Report.Contains("stable_reply_C_pending_hardware")&&!a5v2Report.Contains("arbitrary_secret_reason")&&!a5v2Report.Contains("other | ok"),"FeedbackReport ignores non-whitelisted ok/no_devices reasons");
+            var enginePathReport=new FeedbackReport("1.4.4","10",new WirelessDevice[0],new SuppressedDevice[0],new UnadaptedDevice[0],new ReaderHealth[0],new string[0],DevicePackManager.NotUsedDiagnostic,@"C:\Users\alice\engine\python.exe missing").FullText;
+            Check(enginePathReport.Contains("通用读取状态：")&&enginePathReport.Contains("[path]")&&!enginePathReport.Contains(@"C:\Users\alice"),"FeedbackReport includes sanitized engineDiagnostic and strips local paths");
+            string prevErr=owner.GenericError;bool prevReady=owner.GenericReady;var prevCards=owner.WirelessDevices;
+            try{
+                owner.WirelessDevices=new WirelessDevice[0];owner.GenericReady=false;owner.GenericError="后台读取组件异常";
+                string ownerEngReport=owner.CreateFeedbackReport().FullText;
+                Check(ownerEngReport.Contains("通用读取状态：后台读取组件异常"),"CreateFeedbackReport projects GenericError when worker fails");
+            }finally{
+                owner.GenericError=prevErr;owner.GenericReady=prevReady;owner.WirelessDevices=prevCards;
+            }
             ReaderFooterActions(owner);
             GridLayoutGuards();
             ControlCenterDevicesGuards();

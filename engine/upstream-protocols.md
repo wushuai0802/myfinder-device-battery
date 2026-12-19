@@ -6218,3 +6218,7 @@ For 342D:E554 (#2728), [NUT108 type check](https://github.com/lie-jiu/nut108-dri
   - 用户 `#3308` Windows 诊断显示 `CORSAIR HS80 RGB Wireless Gaming Receiver`（`1B1C:0A6B`）暴露 `MI_03 Col04 FF42:0001`（`o:02=64`, `i:01=64`）与只读通知集合 `MI_03 Col05 FF42:0002`（`i:03=64`），且用户确认 iCUE 显示满/中/低/极低 4 档位电量。
   - 上游 `jurkovic-nikola/OpenLinkHub`（`GPL-3.0`，仅核对协议结构、未复制任何代码）`src/devices/devices.go` 中十进制 `2667`（`0x0A6B`）与 `2660`（`0x0A64`, Virtuoso XT）同属 `headsetdongle` Bragi/Slipstream 家族，查询属性 `0x0F`（电量，0.1% 单位）与 `0x10`（充电状态）。
   - 在 `corsair.py` 中将 `0x0A6B` 加入 `BRAGI_PIDS`、`BRAGI_KEYS`（`corsair:hs80-wireless`）、`BRAGI_BARE_PIDS`（64B 裸帧 `02 <route> 02 <prop>`）及 `_routes` 的 `(0x0A3E, 0x0A64, 0x0A6B)`（优先 `0x09`，无回包回退 `0x08`）；不启软件模式，保持 C 级待实机验证。
+
+### #3442 TickType EVO75 (`36B0:3002` / `36B0:30A9`)
+
+- **#3442　TickType EVO75 2.4G 接收器（`36B0:3002` `"EVO75 2.4G"`，显式排除零写入）**：用户实机排查确认 `36B0:3002` 的 `MI_01 FF60:0061`（33B 双向）对 PMO RDR（`0x10`/`0x12`/`0x30`）、MR HUB 91683 与 VIA `0x01`/`0x0102` 全部零回应，`MI_02 FF00:0001`（`0x3F` 64B）仅回固定帧从不上报 `AA D0`，7 个接口 `report id 0..255` 的 `get_feature_report` 全部报错且无 `0006:0002` Battery Strength；同时用户补充拔插重启复测推翻有线 `36B0:30A9` 的 `0x0102` 结论（重启后变为 `ff 01 02` 不存在，非实时电量）。已在 `pmo_keyboard.py` 的 `EXCLUDED_RECEIVER_PRODUCTS` 中显式排除 `36B0:3002` `"EVO75 2.4G"`，避免无谓 `CMD_START_COMM`/`CMD_STOP_COMM` 握手写入。
