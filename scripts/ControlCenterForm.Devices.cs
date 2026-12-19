@@ -1565,12 +1565,18 @@ namespace AtkBatteryTray {
                 pickerMenu.Items.Add(resetCardImgItem);
             }
 
-            var officialPackItem = new ToolStripMenuItem(Localization.T("menu.custom_card_image.official_pack", "获取官方 120+ 透明素材包 ↗")) {
+            var officialPackItem = new ToolStripMenuItem(Localization.T("menu.custom_card_image.official_pack", "获取官方 120+ 透明素材包")) {
                 Name = "ContextOfficialCardImagePackItem"
             };
-            officialPackItem.Click += delegate {
-                OpenDiagnosticLinkSafely(CustomDeviceCardImageStore.OfficialCardImagePackUrl);
-            };
+            UpdateCloudMirrorMenu.Populate(
+                officialPackItem.DropDownItems,
+                OpenDiagnosticLinkSafely,
+                CustomDeviceCardImageStore.OfficialCardImagePackMirrors,
+                delegate(string code) {
+                    CopySettingsTextSafely(
+                        code,
+                        Localization.Format("card_img.pack.extract_copied", "已复制素材库提取码（{0}），正在打开网盘…", code));
+                });
             pickerMenu.Items.Add(officialPackItem);
 
             bool hasNoBatHide = item.Unadapted != null && !String.IsNullOrEmpty(item.NoBatteryHideKey);

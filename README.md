@@ -11,7 +11,7 @@ Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量�
 >   - **百度网盘**：[点击下载](https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787)（提取码：`w787`）
 >   - **UC 网盘**：[点击下载](https://drive.uc.cn/s/bb1c3997ffb14?public=1)
 >   - **迅雷网盘**：[点击下载](https://pan.xunlei.com/s/VP9CvwNUiYxJtPMf2IFQ0f5YA1?pwd=uigr)（提取码：`uigr`）
-> - **外设卡片透明图片素材库（可选 · V1.0 · 120 张免水印透明 PNG）**：[UC 网盘获取](https://drive.uc.cn/s/dfac4eaa66bb4?public=1)（含 16 张原创 3D 极简/赛博通用模板 + 104 款热门鼠/键/耳/手柄透明图，适配 `v1.4.4` 及以上版本，解压后直接拖入控制中心设备卡片即可换图）
+> - **外设卡片透明图片素材库（可选 · V1.0 · 120 张免水印透明 PNG，四网盘同步）**：[夸克网盘](https://pan.quark.cn/s/018a9a78cdc8) ｜ [百度网盘](https://pan.baidu.com/s/1abpEt_Xmo9ompO5c0cfQpg?pwd=j358)（提取码：`j358`） ｜ [UC 网盘](https://drive.uc.cn/s/dfac4eaa66bb4?public=1) ｜ [迅雷网盘](https://pan.xunlei.com/s/VP9DghgphqGqpcv6IelIwHx9A1?pwd=8u8j)（提取码：`8u8j`）（含 16 张原创 3D 极简/赛博通用模板 + 104 款热门鼠/键/耳/手柄透明图，适配 `v1.4.4` 及以上版本，解压后直接拖入控制中心设备卡片即可换图）
 
 当前源码版本 **1.4.5-beta.1**（最新正式版 **1.4.4**），适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装 Python、厂商驱动或填写 VID/PID。
 
@@ -41,7 +41,7 @@ Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量�
   - **百度网盘**：[打开下载](https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787)（提取码：`w787`）
   - **UC 网盘**：[打开下载](https://drive.uc.cn/s/bb1c3997ffb14?public=1)
   - **迅雷网盘**：[打开下载](https://pan.xunlei.com/s/VP9CvwNUiYxJtPMf2IFQ0f5YA1?pwd=uigr)（提取码：`uigr`）
-- **外设卡片透明图片素材库（可选 · V1.0 · 120 张透明 PNG）**：[UC 网盘获取](https://drive.uc.cn/s/dfac4eaa66bb4?public=1)（按品类分包并提供一键全量包及深/浅控制中心实装预览，下载解压后拖入设备卡片即可一键换图）
+- **外设卡片透明图片素材库（可选 · V1.0 · 120 张透明 PNG，四网盘同步）**：[夸克网盘](https://pan.quark.cn/s/018a9a78cdc8) ｜ [百度网盘](https://pan.baidu.com/s/1abpEt_Xmo9ompO5c0cfQpg?pwd=j358)（提取码：`j358`） ｜ [UC 网盘](https://drive.uc.cn/s/dfac4eaa66bb4?public=1) ｜ [迅雷网盘](https://pan.xunlei.com/s/VP9DghgphqGqpcv6IelIwHx9A1?pwd=8u8j)（提取码：`8u8j`）（按品类分包并提供一键全量包及深/浅控制中心实装预览，下载解压后拖入设备卡片即可一键换图）
 
 ### 2. 保存完整文件夹并选择运行方式
 

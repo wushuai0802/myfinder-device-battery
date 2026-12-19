@@ -33,13 +33,17 @@ namespace AtkBatteryTray {
             };
             return menuItem;
         }
+        internal static void Populate(ToolStripItemCollection items,Action<string> openUrl,CloudMirrorLink[] mirrors=null,Action<string> copyText=null){
+            if(items==null)return;
+            CloudMirrorLink[] list=UpdateCloudMirrors.Resolve(mirrors);
+            foreach(var item in list){
+                items.Add(BuildMenuItem(item,openUrl,copyText));
+            }
+        }
         internal static ContextMenuStrip Create(Action<string> openUrl,CloudMirrorLink[] mirrors=null,Action<string> copyText=null){
             var menu=new ContextMenuStrip();
             ThemedContextMenu.Apply(menu);
-            CloudMirrorLink[] list=UpdateCloudMirrors.Resolve(mirrors);
-            foreach(var item in list){
-                menu.Items.Add(BuildMenuItem(item,openUrl,copyText));
-            }
+            Populate(menu.Items,openUrl,mirrors,copyText);
             return menu;
         }
         internal static void Show(Control anchor,Action<string> openUrl,CloudMirrorLink[] mirrors=null,Action<string> copyText=null){

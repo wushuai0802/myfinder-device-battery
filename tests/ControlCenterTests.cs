@@ -3938,10 +3938,41 @@ static class ControlCenterTests {
 
                         var packBtn = FindByName(previewDlg, "PreviewMaterialPackButton");
                         Check(packBtn != null, "PreviewDialog exposes PreviewMaterialPackButton");
-                        InvokeClick(packBtn);
-                        Application.DoEvents();
-                        Check(clickedPackUrl == CustomDeviceCardImageStore.OfficialCardImagePackUrl,
-                            "PreviewMaterialPackButton opens exact official card image pack URL");
+                        var copiedPackCodes = new List<string>();
+                        var openedPackUrls = new List<string>();
+                        previewDlg.CopyExtractCodeOverride = delegate(string code) { copiedPackCodes.Add(code); };
+                        using (var packMenu = previewDlg.CreatePackMirrorMenu()) {
+                            Check(packMenu.Items.Count == 4, "PreviewDialog pack menu lists all 4 cloud mirrors");
+                            string[] expectedIds = { "CloudMirror_quark", "CloudMirror_baidu", "CloudMirror_uc", "CloudMirror_xunlei" };
+                            string[] expectedUrls = {
+                                "https://pan.quark.cn/s/018a9a78cdc8",
+                                "https://pan.baidu.com/s/1abpEt_Xmo9ompO5c0cfQpg?pwd=j358",
+                                "https://drive.uc.cn/s/dfac4eaa66bb4?public=1",
+                                "https://pan.xunlei.com/s/VP9DghgphqGqpcv6IelIwHx9A1?pwd=8u8j"
+                            };
+                            string[] expectedCodes = { null, "j358", null, "8u8j" };
+                            var dropHintLbl = FindByName(previewDlg, "PreviewDropHintLabel") as Label;
+                            var previewErrLbl = FindByName(previewDlg, "PreviewErrorLabel") as Label;
+                            for (int mi = 0; mi < 4; mi++) {
+                                clickedPackUrl = null;
+                                copiedPackCodes.Clear();
+                                Check(packMenu.Items[mi].Name == expectedIds[mi], "PreviewDialog pack menu item order matches " + expectedIds[mi]);
+                                packMenu.Items[mi].PerformClick();
+                                Application.DoEvents();
+                                openedPackUrls.Add(clickedPackUrl);
+                                Check(clickedPackUrl == expectedUrls[mi], "PreviewDialog pack menu opens exact URL for " + expectedIds[mi]);
+                                if (expectedCodes[mi] == null) {
+                                    Check(copiedPackCodes.Count == 0, "PreviewDialog pack menu does not touch clipboard for " + expectedIds[mi]);
+                                } else {
+                                    Check(copiedPackCodes.Count == 1 && copiedPackCodes[0] == expectedCodes[mi],
+                                        "PreviewDialog pack menu copies extract code for " + expectedIds[mi]);
+                                    Check(dropHintLbl != null && dropHintLbl.Text.Contains(expectedCodes[mi]),
+                                        "PreviewDialog drop hint shows extract code for " + expectedIds[mi]);
+                                    Check(previewErrLbl == null || !previewErrLbl.Visible,
+                                        "PreviewDialog does not show error label on extract code copy");
+                                }
+                            }
+                        }
 
                         Check(!previewDlg.TryLoadPreviewFile(txtFile), "TryLoadPreviewFile rejects .txt and preserves preview");
                         var errLbl = FindByName(previewDlg, "PreviewErrorLabel") as Label;
@@ -3964,13 +3995,17 @@ static class ControlCenterTests {
                         previewDlg.Close();
                     }
 
-                    // 4. Context menu exposes official pack link + cleanup & unreferenced file deletion
+                    // 4. Context menu exposes 4-mirror official pack submenu + cleanup & unreferenced file deletion
                     var showMenuMethod = typeof(ControlCenterForm).GetMethod("ShowDeviceContextMenu", BindingFlags.Instance | BindingFlags.NonPublic);
                     Check(showMenuMethod != null, "ShowDeviceContextMenu exists on ControlCenterForm");
                     string menuPackUrl = null;
+                    var menuCopiedCodes = new List<string>();
                     var openLinkField = typeof(ControlCenterForm).GetField("openLink", BindingFlags.Instance | BindingFlags.NonPublic);
                     var prevOpenLink = openLinkField != null ? openLinkField.GetValue(form) : null;
+                    var copyTextField = typeof(ControlCenterForm).GetField("copyText", BindingFlags.Instance | BindingFlags.NonPublic);
+                    var prevCopyText = copyTextField != null ? copyTextField.GetValue(form) : null;
                     if (openLinkField != null) openLinkField.SetValue(form, (Action<string>)delegate(string url) { menuPackUrl = url; });
+                    if (copyTextField != null) copyTextField.SetValue(form, (Action<string>)delegate(string code) { menuCopiedCodes.Add(code); });
                     try {
                         showMenuMethod.Invoke(form, new object[] { itemModel, form, new Point(10, 10) });
                         Application.DoEvents();
@@ -3979,13 +4014,38 @@ static class ControlCenterTests {
                         Check(menu != null, "pickerMenu exists on ControlCenterForm");
                         var foundPackItems = menu.Items.Find("ContextOfficialCardImagePackItem", false);
                         Check(foundPackItems.Length == 1, "device context menu exposes ContextOfficialCardImagePackItem");
-                        foundPackItems[0].PerformClick();
-                        Application.DoEvents();
+                        var packMenuItem = foundPackItems[0] as ToolStripMenuItem;
+                        Check(packMenuItem != null && packMenuItem.DropDownItems.Count == 4,
+                            "context menu official pack item exposes 4 mirror submenu entries");
+                        string[] expectedIds = { "CloudMirror_quark", "CloudMirror_baidu", "CloudMirror_uc", "CloudMirror_xunlei" };
+                        string[] expectedUrls = {
+                            "https://pan.quark.cn/s/018a9a78cdc8",
+                            "https://pan.baidu.com/s/1abpEt_Xmo9ompO5c0cfQpg?pwd=j358",
+                            "https://drive.uc.cn/s/dfac4eaa66bb4?public=1",
+                            "https://pan.xunlei.com/s/VP9DghgphqGqpcv6IelIwHx9A1?pwd=8u8j"
+                        };
+                        string[] expectedCodes = { null, "j358", null, "8u8j" };
+                        for (int mi = 0; mi < 4; mi++) {
+                            menuPackUrl = null;
+                            menuCopiedCodes.Clear();
+                            Check(packMenuItem.DropDownItems[mi].Name == expectedIds[mi],
+                                "context menu submenu order matches " + expectedIds[mi]);
+                            packMenuItem.DropDownItems[mi].PerformClick();
+                            Application.DoEvents();
+                            Check(menuPackUrl == expectedUrls[mi],
+                                "context menu submenu opens exact URL for " + expectedIds[mi]);
+                            if (expectedCodes[mi] == null) {
+                                Check(menuCopiedCodes.Count == 0,
+                                    "context menu submenu does not touch clipboard for " + expectedIds[mi]);
+                            } else {
+                                Check(menuCopiedCodes.Count == 1 && menuCopiedCodes[0] == expectedCodes[mi],
+                                    "context menu submenu copies extract code for " + expectedIds[mi]);
+                            }
+                        }
                         menu.Close();
-                        Check(menuPackUrl == CustomDeviceCardImageStore.OfficialCardImagePackUrl,
-                            "context menu official pack item opens exact UC share URL");
                     } finally {
                         if (openLinkField != null) openLinkField.SetValue(form, prevOpenLink);
+                        if (copyTextField != null) copyTextField.SetValue(form, prevCopyText);
                     }
                     var clearCfg = DeviceSettings.Current.Clone();
                     clearCfg.SetDeviceCustomCardImage("native:mouse", null);

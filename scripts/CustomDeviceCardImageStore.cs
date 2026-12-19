@@ -12,7 +12,13 @@ namespace AtkBatteryTray {
     // (.png / .jpg / .jpeg / .bmp). Completely independent from CustomDeviceIconStore (64x64 small icons).
     internal static class CustomDeviceCardImageStore {
         internal const int MaxFileBytes = 10 * 1024 * 1024;
-        internal const string OfficialCardImagePackUrl = "https://drive.uc.cn/s/dfac4eaa66bb4?public=1";
+        internal const string OfficialCardImagePackUrl = "https://pan.quark.cn/s/018a9a78cdc8";
+        internal static readonly CloudMirrorLink[] OfficialCardImagePackMirrors = new[] {
+            new CloudMirrorLink("quark", "夸克网盘", "https://pan.quark.cn/s/018a9a78cdc8"),
+            new CloudMirrorLink("baidu", "百度网盘", "https://pan.baidu.com/s/1abpEt_Xmo9ompO5c0cfQpg?pwd=j358", "j358"),
+            new CloudMirrorLink("uc", "UC 网盘", "https://drive.uc.cn/s/dfac4eaa66bb4?public=1"),
+            new CloudMirrorLink("xunlei", "迅雷网盘", "https://pan.xunlei.com/s/VP9DghgphqGqpcv6IelIwHx9A1?pwd=8u8j", "8u8j"),
+        };
         internal const int MaxDimensionPx = 4096;
         internal const long MaxInputPixels = 16L * 1024L * 1024L;
         internal const int MaxStoredLongEdgePx = 512;

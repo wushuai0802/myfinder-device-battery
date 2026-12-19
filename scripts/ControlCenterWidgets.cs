@@ -2708,7 +2708,9 @@ namespace AtkBatteryTray {
         readonly ThemedSegments fitSeg;
         readonly ThemedSegments themeSeg;
         readonly Label errorLabel;
+        readonly Label dropHintLabel;
         readonly ThemedButton confirmBtn;
+        internal Action<string> CopyExtractCodeOverride { get; set; }
         Bitmap preparedBitmap;
         bool preparedHasTransparency;
         bool ownsPreparedBitmap;
@@ -2868,21 +2870,24 @@ namespace AtkBatteryTray {
 
             var packBtn = new ThemedButton(Theme, ThemedButtonKind.Secondary) {
                 Name = "PreviewMaterialPackButton",
-                Text = Localization.T("card_img.preview.pack_btn", "获取官方素材包 ↗"),
+                Text = Localization.T("card_img.preview.pack_btn", "获取官方素材包 ▾"),
                 AutoSize = true,
                 Margin = new Padding(0, 0, 0, 6)
             };
             packBtn.Click += delegate {
-                if (this.openLink != null) this.openLink(CustomDeviceCardImageStore.OfficialCardImagePackUrl);
-                else ControlCenterTokens.SafeOpenWebUrl(CustomDeviceCardImageStore.OfficialCardImagePackUrl);
+                UpdateCloudMirrorMenu.Show(
+                    packBtn,
+                    OpenOfficialPackUrl,
+                    CustomDeviceCardImageStore.OfficialCardImagePackMirrors,
+                    CopyOfficialPackExtractCode);
             };
             actionRow.Controls.Add(repickBtn);
             actionRow.Controls.Add(packBtn);
 
-            var dropHint = Caption(Localization.T("card_img.preview.drop_hint", "也可直接将新图片拖入此窗口替换预览"), false, true);
-            dropHint.Name = "PreviewDropHintLabel";
-            dropHint.MaximumSize = new Size(260, 0);
-            dropHint.Margin = new Padding(0, 0, 0, 6);
+            dropHintLabel = Caption(Localization.T("card_img.preview.drop_hint", "也可直接将新图片拖入此窗口替换预览"), false, true);
+            dropHintLabel.Name = "PreviewDropHintLabel";
+            dropHintLabel.MaximumSize = new Size(260, 0);
+            dropHintLabel.Margin = new Padding(0, 0, 0, 6);
 
             errorLabel = Caption("", false, true);
             errorLabel.Name = "PreviewErrorLabel";
@@ -2896,7 +2901,7 @@ namespace AtkBatteryTray {
             rightCol.Controls.Add(themeLbl, 0, 3);
             rightCol.Controls.Add(themeSeg, 0, 4);
             rightCol.Controls.Add(actionRow, 0, 5);
-            rightCol.Controls.Add(dropHint, 0, 6);
+            rightCol.Controls.Add(dropHintLabel, 0, 6);
             rightCol.Controls.Add(errorLabel, 0, 7);
 
             bodySplit.Controls.Add(previewStageFrame, 0, 0);
@@ -3003,6 +3008,27 @@ namespace AtkBatteryTray {
             } finally {
                 updatingFitUi = false;
             }
+        }
+
+        void OpenOfficialPackUrl(string url) {
+            if (this.openLink != null) this.openLink(url);
+            else ControlCenterTokens.SafeOpenWebUrl(url);
+        }
+
+        void CopyOfficialPackExtractCode(string code) {
+            if (String.IsNullOrEmpty(code)) return;
+            if (CopyExtractCodeOverride != null) CopyExtractCodeOverride(code);
+            else UpdateCloudMirrorMenu.CopyExtractCodeSafely(code);
+            if (dropHintLabel != null && !dropHintLabel.IsDisposed) {
+                dropHintLabel.Text = Localization.Format("card_img.pack.extract_copied", "已复制素材库提取码（{0}），正在打开网盘…", code);
+            }
+        }
+
+        internal ContextMenuStrip CreatePackMirrorMenu() {
+            return UpdateCloudMirrorMenu.Create(
+                OpenOfficialPackUrl,
+                CustomDeviceCardImageStore.OfficialCardImagePackMirrors,
+                CopyOfficialPackExtractCode);
         }
 
         void PickAnotherImage() {

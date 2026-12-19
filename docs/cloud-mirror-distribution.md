@@ -14,7 +14,11 @@
   - 清单：`https://fb.ugnas.cc/update/v2/latest.json`
   - 签名：`https://fb.ugnas.cc/update/v2/latest.json.sig`
 - **应用内交互**：发现新版本后弹出**网盘直连更新窗口**，展示本次更新亮点与说明，并提供夸克（推荐主按钮）/ 百度（点击自动复制提取码）/ UC / 迅雷（点击自动复制提取码）四个直达按钮；控制中心「设置」页常驻「网盘下载」入口。
-- **外设卡片透明图片素材库（可选独立目录）**：仅通过 UC 网盘独立目录 `/UC/battery-images`（分享链接：`https://drive.uc.cn/s/dfac4eaa66bb4?public=1`）以品类 ZIP + 实装预览图 + 说明 TXT 形式分发，与主程序四网盘 `/<Cloud>/battery` 完全隔离，避免触及单目录文件数上限且不影响主程序转存归因。
+- **外设卡片透明图片素材库（可选独立目录，四网盘同步）**：已同步至四家网盘的独立 `battery-images` 目录（`/Quark/battery-images`、`/Baidu/battery-images`、`/UC/battery-images`、CloudDrive2 `迅雷云盘/battery-images`），以品类 ZIP + 实装预览图 + 说明 TXT 形式分发，与主程序四网盘 `/<Cloud>/battery` 完全隔离，避免触及单目录文件数上限且不影响主程序转存归因：
+  1. 夸克网盘：`https://pan.quark.cn/s/018a9a78cdc8`
+  2. 百度网盘：`https://pan.baidu.com/s/1abpEt_Xmo9ompO5c0cfQpg?pwd=j358`（提取码：`j358`）
+  3. UC 网盘：`https://drive.uc.cn/s/dfac4eaa66bb4?public=1`
+  4. 迅雷网盘：`https://pan.xunlei.com/s/VP9DghgphqGqpcv6IelIwHx9A1?pwd=8u8j`（提取码：`8u8j`）
 
 ---
 
