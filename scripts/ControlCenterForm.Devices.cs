@@ -194,20 +194,44 @@ namespace AtkBatteryTray {
             var hiddenNoBat = noBat.FindAll(delegate(ControlCenterDeviceItem it) { return it.HiddenFromNoBatteryList; });
             var displayNoBat = showHiddenNoBatteryDevices ? noBat : visibleNoBat;
 
-            var visibleItems = new List<ControlCenterDeviceItem>(displaySupported.Count + audioCards.Count + displayNoBat.Count);
-            visibleItems.AddRange(displaySupported);
-            visibleItems.AddRange(audioCards);
+            var primaryItems = new List<ControlCenterDeviceItem>(displaySupported.Count + audioCards.Count);
+            primaryItems.AddRange(displaySupported);
+            primaryItems.AddRange(audioCards);
+            var visibleItems = new List<ControlCenterDeviceItem>(primaryItems.Count + displayNoBat.Count);
+            visibleItems.AddRange(primaryItems);
             visibleItems.AddRange(displayNoBat);
 
-            if (visibleItems.Count > 0) {
-                if (String.IsNullOrEmpty(selectedDeviceKey) || !visibleItems.Exists(delegate(ControlCenterDeviceItem it) { return it.Key == selectedDeviceKey; })) {
-                    selectedDeviceKey = visibleItems[0].Key;
+            ControlCenterDeviceItem inspectedNoBattery = null;
+            if (overviewMode) {
+                if (primaryItems.Count > 0) {
+                    if (String.IsNullOrEmpty(selectedDeviceKey) || !primaryItems.Exists(delegate(ControlCenterDeviceItem it) { return it.Key == selectedDeviceKey; })) {
+                        selectedDeviceKey = primaryItems[0].Key;
+                        userSelectedNoBattery = false;
+                    }
+                } else {
+                    selectedDeviceKey = null;
+                }
+                if (!String.IsNullOrEmpty(inspectedNoBatteryKey)) {
+                    inspectedNoBattery = displayNoBat.Find(delegate(ControlCenterDeviceItem it) { return it.Key == inspectedNoBatteryKey; });
+                    if (inspectedNoBattery == null) inspectedNoBatteryKey = null;
                 }
             } else {
-                selectedDeviceKey = null;
+                if (visibleItems.Count > 0) {
+                    bool selectedIsNoBat = !String.IsNullOrEmpty(selectedDeviceKey)
+                        && displayNoBat.Exists(delegate(ControlCenterDeviceItem it) { return it.Key == selectedDeviceKey; });
+                    if (String.IsNullOrEmpty(selectedDeviceKey)
+                        || !visibleItems.Exists(delegate(ControlCenterDeviceItem it) { return it.Key == selectedDeviceKey; })
+                        || (selectedIsNoBat && primaryItems.Count > 0 && !userSelectedNoBattery)) {
+                        selectedDeviceKey = primaryItems.Count > 0 ? primaryItems[0].Key : visibleItems[0].Key;
+                        userSelectedNoBattery = false;
+                    }
+                } else {
+                    selectedDeviceKey = null;
+                    userSelectedNoBattery = false;
+                }
             }
             var selected = !String.IsNullOrEmpty(selectedDeviceKey)
-                ? visibleItems.Find(delegate(ControlCenterDeviceItem it) { return it.Key == selectedDeviceKey; })
+                ? (overviewMode ? primaryItems : visibleItems).Find(delegate(ControlCenterDeviceItem it) { return it.Key == selectedDeviceKey; })
                 : null;
 
             // Dedicated toolbar row cleanly separated from the page header (zero overlap at any width or DPI)
@@ -362,6 +386,7 @@ namespace AtkBatteryTray {
                         var cardCtrl = new ControlCenterOverviewCard(it, palette, dark, uiScale, devThresh, eta, muteLbl, spark, nowUtc,
                             delegate(ControlCenterDeviceItem clicked) {
                                 selectedDeviceKey = clicked.Key;
+                                userSelectedNoBattery = false;
                                 RebuildCurrentPage();
                             },
                             ShowDeviceContextMenu,
@@ -369,6 +394,18 @@ namespace AtkBatteryTray {
                             toggleOverviewHidden,
                             delegate(ControlCenterDeviceItem droppedItem, string droppedPath) {
                                 OpenCustomCardImageFlow(droppedItem, droppedPath, false);
+                            },
+                            null,
+                            false,
+                            null,
+                            false,
+                            !it.Hidden && !showHiddenDevices,
+                            delegate(bool active) {
+                                cardHideAnimating = active;
+                                if (!active && deferredDataRefresh && !closing && !IsDisposed) {
+                                    deferredDataRefresh = false;
+                                    RefreshData();
+                                }
                             });
                         cards.Add(cardCtrl);
                         overviewWrap.Controls.Add(cardCtrl);
@@ -561,9 +598,24 @@ namespace AtkBatteryTray {
                     };
                     var extraCtrls = new List<Control>();
                     Label allHiddenHint = null;
+                    Action<ControlCenterDeviceItem> quickToggleNoBat = delegate(ControlCenterDeviceItem target) {
+                        if (target == null || target.Unadapted == null || String.IsNullOrEmpty(target.NoBatteryHideKey)) return;
+                        bool nextHidden = !target.HiddenFromNoBatteryList;
+                        string prevInspected = inspectedNoBatteryKey;
+                        if (nextHidden && inspectedNoBatteryKey == target.Key && !showHiddenNoBatteryDevices) inspectedNoBatteryKey = null;
+                        if (UpdatePreference(delegate(AudioBindings p) { DeviceSettings.SetNoBatteryDeviceHidden(p, target.NoBatteryHideKey, nextHidden); })) {
+                            ShowNotice(nextHidden ? ("已隐藏「" + target.Name + "」，可随时在未读电量设备区恢复") : ("已恢复显示「" + target.Name + "」"));
+                        } else {
+                            inspectedNoBatteryKey = prevInspected;
+                            RebuildCurrentPage();
+                        }
+                    };
                     if (extraItems.Count > 0) {
                         foreach (var it in extraItems) {
-                            var chip = CreateCompactNoBatteryItem(it, selected != null && it.Key == selected.Key, true);
+                            bool chipActive = it.IsAudioOnly
+                                ? (selected != null && it.Key == selected.Key)
+                                : (inspectedNoBattery != null && it.Key == inspectedNoBattery.Key);
+                            var chip = CreateCompactNoBatteryItem(it, chipActive, true, it.Unadapted != null ? quickToggleNoBat : null, true);
                             extraCtrls.Add(chip);
                             extraFlow.Controls.Add(chip);
                         }
@@ -578,6 +630,129 @@ namespace AtkBatteryTray {
                             Margin = Sp(2, 4, 2, 4)
                         };
                         extraFlow.Controls.Add(allHiddenHint);
+                    }
+                    Panel inlineDetailPanel = null;
+                    Action<int> layoutInlineDetail = null;
+                    if (inspectedNoBattery != null) {
+                        var detailTarget = inspectedNoBattery;
+                        inlineDetailPanel = new Panel {
+                            Name = "NoBatteryInlineDetailPanel",
+                            Dock = DockStyle.Top,
+                            Height = S(78),
+                            BackColor = palette.RaisedSurface,
+                            Margin = Padding.Empty
+                        };
+                        inlineDetailPanel.Paint += delegate(object sender, PaintEventArgs e) {
+                            var g = e.Graphics;
+                            g.Clear(palette.Card);
+                            var r = new RectangleF(0.5f, 0.5f, Math.Max(4f, inlineDetailPanel.Width - 1f), Math.Max(4f, inlineDetailPanel.Height - 1f));
+                            g.SmoothingMode = SmoothingMode.AntiAlias;
+                            CompactRenderer.Fill(g, r, palette.RaisedSurface, 8f);
+                            using (var path = VisualDesign.RoundRect(r.X, r.Y, r.Width, r.Height, 8f))
+                            using (var pen = new Pen(VisualDesign.HighContrast ? palette.Foreground : Color.FromArgb(dark ? 68 : 48, palette.Border), 1f)) {
+                                g.DrawPath(pen, path);
+                            }
+                        };
+                        var inName = new Label {
+                            Text = detailTarget.Name,
+                            Font = boldFont,
+                            ForeColor = palette.Foreground,
+                            BackColor = palette.RaisedSurface,
+                            AutoSize = true,
+                            AutoEllipsis = true
+                        };
+                        var inUsb = new ControlCenterBadge(detailTarget.Transport, palette, dark, subFont, ControlCenterBadgeTone.Muted, false, true, uiScale) {
+                            SurfaceColor = palette.RaisedSurface
+                        };
+                        var inDesc = new Label {
+                            Text = detailTarget.StateText + (String.IsNullOrEmpty(detailTarget.VerificationText) ? "" : (" · " + detailTarget.VerificationText)),
+                            Font = subFont,
+                            ForeColor = secondary,
+                            BackColor = palette.RaisedSurface,
+                            AutoSize = true
+                        };
+                        var inToggleLbl = new Label {
+                            Text = "在未读电量列表中显示",
+                            Font = subFont,
+                            ForeColor = palette.Foreground,
+                            BackColor = palette.RaisedSurface,
+                            AutoSize = true
+                        };
+                        var inToggle = new ControlCenterToggle(palette, dark, uiScale) {
+                            Name = "NoBatteryVisibilityToggle",
+                            Checked = !detailTarget.HiddenFromNoBatteryList
+                        };
+                        inToggle.Toggled += delegate {
+                            bool nextHidden = !inToggle.Checked;
+                            string prevInspected = inspectedNoBatteryKey;
+                            if (nextHidden && inspectedNoBatteryKey == detailTarget.Key && !showHiddenNoBatteryDevices) inspectedNoBatteryKey = null;
+                            if (UpdatePreference(delegate(AudioBindings p) { DeviceSettings.SetNoBatteryDeviceHidden(p, detailTarget.NoBatteryHideKey, nextHidden); })) {
+                                ShowNotice(nextHidden ? ("已隐藏「" + detailTarget.Name + "」，可随时在未读电量设备区恢复") : ("已恢复显示「" + detailTarget.Name + "」"));
+                            } else {
+                                inspectedNoBatteryKey = prevInspected;
+                                RebuildCurrentPage();
+                            }
+                        };
+                        var inCloseBtn = CreateActionButton("收起", delegate {
+                            inspectedNoBatteryKey = null;
+                            RebuildCurrentPage();
+                        });
+                        inCloseBtn.Name = "NoBatteryInlineCloseButton";
+                        var inMoreBtn = CreateActionButton("", delegate {
+                            ShowDeviceContextMenu(detailTarget, inlineDetailPanel, new Point(Math.Max(0, inlineDetailPanel.ClientSize.Width - S(160)), S(38)));
+                        }, false, false, "more");
+                        inMoreBtn.Name = "NoBatteryInlineMoreButton";
+                        inMoreBtn.Size = ControlCenterTokens.Sz(28, 26, uiScale);
+
+                        inlineDetailPanel.Controls.Add(inName);
+                        inlineDetailPanel.Controls.Add(inUsb);
+                        inlineDetailPanel.Controls.Add(inDesc);
+                        inlineDetailPanel.Controls.Add(inToggleLbl);
+                        inlineDetailPanel.Controls.Add(inToggle);
+                        inlineDetailPanel.Controls.Add(inCloseBtn);
+                        inlineDetailPanel.Controls.Add(inMoreBtn);
+
+                        layoutInlineDetail = delegate(int availWidth) {
+                            if (inlineDetailPanel == null || inlineDetailPanel.IsDisposed) return;
+                            int pw = Math.Max(S(240), availWidth);
+                            int padX = S(12), padY = S(10);
+                            bool wide = pw >= S(620);
+                            if (wide) {
+                                int rightW = inMoreBtn.Width + S(6) + inCloseBtn.Width + S(10) + inToggle.Width + S(8) + inToggleLbl.PreferredWidth;
+                                int leftMax = Math.Max(S(140), pw - padX * 2 - rightW - S(14));
+                                inName.MaximumSize = new Size(Math.Max(S(80), leftMax - inUsb.Width - S(10)), S(22));
+                                inName.Location = new Point(padX, padY);
+                                inUsb.Location = new Point(inName.Right + S(8), padY - S(1));
+                                int descMax = Math.Max(S(140), pw - padX * 2 - rightW - S(14));
+                                inDesc.MaximumSize = new Size(descMax, S(48));
+                                var descSz = inDesc.GetPreferredSize(new Size(descMax, 0));
+                                inDesc.Location = new Point(padX, inName.Bottom + S(6));
+                                int totalH = Math.Max(S(68), inDesc.Top + descSz.Height + padY + S(2));
+                                if (inlineDetailPanel.Height != totalH) inlineDetailPanel.Height = totalH;
+                                int midY = totalH / 2;
+                                inMoreBtn.Location = new Point(pw - padX - inMoreBtn.Width, midY - inMoreBtn.Height / 2);
+                                inCloseBtn.Location = new Point(inMoreBtn.Left - S(6) - inCloseBtn.Width, midY - inCloseBtn.Height / 2);
+                                inToggle.Location = new Point(inCloseBtn.Left - S(10) - inToggle.Width, midY - inToggle.Height / 2);
+                                inToggleLbl.Location = new Point(inToggle.Left - S(8) - inToggleLbl.PreferredWidth, midY - inToggleLbl.Height / 2);
+                            } else {
+                                inMoreBtn.Location = new Point(pw - padX - inMoreBtn.Width, padY - S(2));
+                                inCloseBtn.Location = new Point(inMoreBtn.Left - S(6) - inCloseBtn.Width, padY - S(2));
+                                int titleMax = Math.Max(S(80), inCloseBtn.Left - padX - S(8));
+                                inName.MaximumSize = new Size(titleMax, S(22));
+                                inName.Location = new Point(padX, padY);
+                                inUsb.Location = new Point(padX, inName.Bottom + S(5));
+                                int descMax = Math.Max(S(140), pw - padX * 2);
+                                inDesc.MaximumSize = new Size(descMax, S(54));
+                                var descSz = inDesc.GetPreferredSize(new Size(descMax, 0));
+                                inDesc.Location = new Point(padX, inUsb.Bottom + S(5));
+                                int rowY = inDesc.Top + descSz.Height + S(8);
+                                inToggleLbl.Location = new Point(padX, rowY + S(3));
+                                inToggle.Location = new Point(pw - padX - inToggle.Width, rowY);
+                                int totalH = Math.Max(rowY + inToggle.Height + padY, S(104));
+                                if (inlineDetailPanel.Height != totalH) inlineDetailPanel.Height = totalH;
+                            }
+                            inlineDetailPanel.Invalidate();
+                        };
                     }
                     bool inExtraLayout = false;
                     Action layoutExtra = delegate {
@@ -623,8 +798,9 @@ namespace AtkBatteryTray {
                             int desiredH = extraFlow.Padding.Vertical + rowsCount * itemH + Math.Max(0, rowsCount - 1) * gapY + S(2);
                             if (extraFlow.Height != desiredH) {
                                 extraFlow.Height = desiredH;
-                                extraCard.PerformLayout();
                             }
+                            if (layoutInlineDetail != null) layoutInlineDetail(availW);
+                            extraCard.PerformLayout();
                             layoutExtraHeader();
                         } finally {
                             inExtraLayout = false;
@@ -634,6 +810,10 @@ namespace AtkBatteryTray {
                     extraCard.SizeChanged += delegate { layoutExtra(); };
                     root.Resize += delegate { layoutExtra(); };
 
+                    if (inlineDetailPanel != null) {
+                        extraCard.Controls.Add(inlineDetailPanel);
+                        extraCard.Controls.Add(CreateSpacer(8, palette.Card));
+                    }
                     extraCard.Controls.Add(extraFlow);
                     extraCard.Controls.Add(extraHeader);
                     root.Controls.Add(extraSpacer);
@@ -881,10 +1061,17 @@ namespace AtkBatteryTray {
             return hdr;
         }
 
-        Control CreateCompactNoBatteryItem(ControlCenterDeviceItem item, bool isSelected, bool insideCard = false) {
+        Control CreateCompactNoBatteryItem(ControlCenterDeviceItem item, bool isSelected, bool insideCard = false, Action<ControlCenterDeviceItem> onQuickToggleHide = null, bool inlineToggleMode = false) {
             bool hoveredRow = false;
+            bool hoveredEye = false;
+            bool swallowClick = false;
+            bool fadingOut = false;
+            float fadeElapsed = 0f;
+            const float chipFadeDuration = 0.18f;
+            object chipMotion = null;
             float rowScale = uiScale;
             Color hostBg = insideCard ? palette.Card : palette.WindowBackground;
+            bool hasQuickEye = onQuickToggleHide != null && item.Unadapted != null && !String.IsNullOrEmpty(item.NoBatteryHideKey);
             var row = new Panel {
                 Name = "CompactNoBatteryItem-" + item.Key,
                 Width = S(278),
@@ -893,13 +1080,37 @@ namespace AtkBatteryTray {
                 Margin = Sp(0, 0, 0, 2),
                 Cursor = NativeCursors.Hand
             };
+            Func<float, float, RectangleF> quickEyeRect = delegate(float lw, float lh) {
+                return new RectangleF(Math.Max(4f, lw - 29f), (lh - 24f) / 2f, 24f, 24f);
+            };
             row.MouseEnter += delegate { hoveredRow = true; row.Invalidate(); };
-            row.MouseLeave += delegate { hoveredRow = false; row.Invalidate(); };
+            row.MouseLeave += delegate { hoveredRow = false; hoveredEye = false; row.Invalidate(); };
+            row.MouseMove += delegate(object sender, MouseEventArgs e) {
+                if (!hasQuickEye || fadingOut) return;
+                var pt = new PointF(e.X / rowScale, e.Y / rowScale);
+                bool nextEye = quickEyeRect(row.Width / rowScale, row.Height / rowScale).Contains(pt);
+                if (nextEye != hoveredEye) {
+                    hoveredEye = nextEye;
+                    row.Invalidate();
+                }
+            };
+            row.Disposed += delegate {
+                if (chipMotion != null) { SharedMotionDriver.Unsubscribe(chipMotion); chipMotion = null; }
+            };
             row.Paint += delegate(object sender, PaintEventArgs e) {
                 var g = e.Graphics;
                 g.Clear(hostBg);
                 var st = g.Save();
-                g.ScaleTransform(rowScale, rowScale);
+                if (fadingOut) {
+                    float t = Math.Max(0f, Math.Min(1f, fadeElapsed / chipFadeDuration));
+                    float inv = 1f - t;
+                    float ease = 1f - inv * inv * inv;
+                    float sc = 1f - 0.05f * ease;
+                    g.TranslateTransform(row.Width * (1f - sc) / 2f, row.Height * (1f - sc) / 2f - 4f * ease * rowScale);
+                    g.ScaleTransform(sc * rowScale, sc * rowScale);
+                } else {
+                    g.ScaleTransform(rowScale, rowScale);
+                }
                 try {
                     g.SmoothingMode = SmoothingMode.AntiAlias;
                     g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
@@ -943,22 +1154,88 @@ namespace AtkBatteryTray {
                     Color iconCol = hcSel ? SystemColors.HighlightText : (isSelected ? palette.Accent : mutedCol);
                     Color nameCol = hcSel ? SystemColors.HighlightText : (isSelected ? palette.Foreground : mutedCol);
                     Color reasonCol = hcSel ? SystemColors.HighlightText : secondary;
-                    float reasonW = Math.Min(76f, Math.Max(0f, lw - 48f));
-                    float reasonX = lw - reasonW - 10f;
+                    float rightReserve = hasQuickEye ? 32f : 10f;
+                    float reasonW = Math.Min(72f, Math.Max(0f, lw - 48f - (hasQuickEye ? 22f : 0f)));
+                    float reasonX = lw - reasonW - rightReserve;
                     float nameW = Math.Max(0f, reasonX - 32f - 6f);
                     CompactRenderer.DrawDeviceIcon(g, item.Key, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(12f, (lh - 14f) / 2f, 14f, 14f), iconCol, false);
                     if (nameW > 4f) CompactRenderer.DrawLabel(g, item.Name, new RectangleF(32f, 0f, nameW, lh), 12f, isSelected, nameCol, StringAlignment.Near);
-                    if (reasonW > 4f) CompactRenderer.DrawLabel(g, item.NoBatteryReason ?? "无电量", new RectangleF(reasonX, 0f, reasonW, lh), 12f, false, reasonCol, StringAlignment.Far);
+                    if (reasonW > 4f) CompactRenderer.DrawLabel(g, item.NoBatteryReason ?? "无电量", new RectangleF(reasonX, 0f, reasonW, lh), 11.5f, false, reasonCol, StringAlignment.Far);
+                    if (hasQuickEye) {
+                        var eyeR = quickEyeRect(lw, lh);
+                        bool eyeOff = item.HiddenFromNoBatteryList || fadingOut;
+                        if (hoveredEye && !VisualDesign.HighContrast) {
+                            CompactRenderer.Fill(g, eyeR, Color.FromArgb(dark ? 40 : 24, palette.Accent), 6f);
+                        } else if (eyeOff && !VisualDesign.HighContrast) {
+                            CompactRenderer.Fill(g, eyeR, Color.FromArgb(dark ? 32 : 20, palette.Accent), 6f);
+                        }
+                        Color eyeFg = hcSel
+                            ? SystemColors.HighlightText
+                            : (eyeOff || hoveredEye ? palette.Accent : Color.FromArgb(hoveredRow ? 225 : 120, secondary));
+                        CompactRenderer.DrawSymbol(g, eyeOff ? "eye-off" : "eye", new RectangleF(eyeR.X + 4.5f, eyeR.Y + 4.5f, 15f, 15f), eyeFg);
+                    }
+                    if (fadingOut) {
+                        float t = Math.Max(0f, Math.Min(1f, fadeElapsed / chipFadeDuration));
+                        int washA = (int)Math.Round(215f * t);
+                        CompactRenderer.Fill(g, rect, Color.FromArgb(washA, hostBg), radius);
+                    }
                 } finally { g.Restore(st); }
             };
             row.Click += delegate {
-                if (selectedDeviceKey != item.Key) {
+                if (swallowClick) { swallowClick = false; return; }
+                if (fadingOut) return;
+                if (inlineToggleMode && item.Unadapted != null) {
+                    inspectedNoBatteryKey = inspectedNoBatteryKey == item.Key ? null : item.Key;
+                    RebuildCurrentPage();
+                } else if (item.Unadapted != null) {
+                    userSelectedNoBattery = true;
+                    if (selectedDeviceKey != item.Key) {
+                        selectedDeviceKey = item.Key;
+                        RebuildCurrentPage();
+                    }
+                } else if (selectedDeviceKey != item.Key) {
+                    userSelectedNoBattery = false;
                     selectedDeviceKey = item.Key;
                     RebuildCurrentPage();
                 }
             };
             row.MouseUp += delegate(object sender, MouseEventArgs e) {
-                if (e.Button == MouseButtons.Right) ShowDeviceContextMenu(item, row, e.Location);
+                if (e.Button == MouseButtons.Right) {
+                    ShowDeviceContextMenu(item, row, e.Location);
+                    return;
+                }
+                if (e.Button == MouseButtons.Left && hasQuickEye && !fadingOut) {
+                    var pt = new PointF(e.X / rowScale, e.Y / rowScale);
+                    if (quickEyeRect(row.Width / rowScale, row.Height / rowScale).Contains(pt)) {
+                        swallowClick = true;
+                        var hostForm = row.FindForm();
+                        bool canAnim = !item.HiddenFromNoBatteryList && SharedMotionDriver.MotionEnabled && row.IsHandleCreated && row.Visible && (hostForm == null || hostForm.Opacity > 0.01);
+                        if (canAnim) {
+                            fadingOut = true;
+                            fadeElapsed = 0f;
+                            row.Invalidate();
+                            chipMotion = SharedMotionDriver.Subscribe(delegate(float dt) {
+                                if (row.IsDisposed || row.Disposing) { chipMotion = null; return false; }
+                                fadeElapsed += Math.Min(0.05f, Math.Max(0.001f, dt));
+                                if (fadeElapsed >= chipFadeDuration) {
+                                    chipMotion = null;
+                                    try {
+                                        row.BeginInvoke((MethodInvoker)delegate {
+                                            if (!row.IsDisposed) onQuickToggleHide(item);
+                                        });
+                                    } catch (InvalidOperationException ex) {
+                                        SafeDiagnostic.Transition("control_center", "chip_hide_invoke:" + ex.GetType().Name);
+                                    }
+                                    return false;
+                                }
+                                row.Invalidate();
+                                return true;
+                            });
+                        } else {
+                            onQuickToggleHide(item);
+                        }
+                    }
+                }
             };
             return row;
         }
@@ -1353,11 +1630,16 @@ namespace AtkBatteryTray {
                 hideNoBatItem.Click += delegate {
                     bool nextHidden = !item.HiddenFromNoBatteryList;
                     string prevSelected = selectedDeviceKey;
-                    if (nextHidden && selectedDeviceKey == item.Key && !showHiddenNoBatteryDevices) selectedDeviceKey = null;
+                    string prevInspected = inspectedNoBatteryKey;
+                    if (nextHidden && !showHiddenNoBatteryDevices) {
+                        if (selectedDeviceKey == item.Key) selectedDeviceKey = null;
+                        if (inspectedNoBatteryKey == item.Key) inspectedNoBatteryKey = null;
+                    }
                     if (UpdatePreference(delegate(AudioBindings p) { DeviceSettings.SetNoBatteryDeviceHidden(p, item.NoBatteryHideKey, nextHidden); })) {
                         ShowNotice(nextHidden ? ("已隐藏「" + item.Name + "」，可随时点击「显示已隐藏」恢复") : ("已恢复显示「" + item.Name + "」"));
                     } else {
                         selectedDeviceKey = prevSelected;
+                        inspectedNoBatteryKey = prevInspected;
                         RebuildCurrentPage();
                     }
                 };

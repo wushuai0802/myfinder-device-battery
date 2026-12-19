@@ -36,6 +36,9 @@ namespace AtkBatteryTray {
         bool dark;
         ControlCenterPage currentPage;
         string selectedDeviceKey;
+        string inspectedNoBatteryKey;
+        bool userSelectedNoBattery;
+        bool cardHideAnimating;
         int selectedPlacementCard;
         int selectedPlacementPreset = -1;
         bool showNoBatteryDevices;
@@ -779,7 +782,16 @@ namespace AtkBatteryTray {
         }
 
         internal void SelectDeviceKey(string key) {
-            if (!String.IsNullOrEmpty(key)) selectedDeviceKey = key;
+            if (!String.IsNullOrEmpty(key)) {
+                if (key.StartsWith("unadapted:", StringComparison.Ordinal)) {
+                    inspectedNoBatteryKey = key;
+                    userSelectedNoBattery = true;
+                    selectedDeviceKey = key;
+                } else {
+                    selectedDeviceKey = key;
+                    userSelectedNoBattery = false;
+                }
+            }
         }
 
         void LoadTheme() {
@@ -1118,6 +1130,10 @@ namespace AtkBatteryTray {
                 return;
             }
             if (rebuilding) return;
+            if (cardHideAnimating) {
+                deferredDataRefresh = true;
+                return;
+            }
             if (ShouldDeferDataRefresh()) {
                 deferredDataRefresh = true;
                 EnsureDeferredRefreshPoll();
@@ -1157,7 +1173,7 @@ namespace AtkBatteryTray {
             var pref = DeviceSettings.Current;
             if (pref == null) return "";
             var sb = new System.Text.StringBuilder();
-            sb.Append(currentPage).Append('|').Append(selectedDeviceKey ?? "").Append('|').Append(selectedPlacementCard).Append('|');
+            sb.Append(currentPage).Append('|').Append(selectedDeviceKey ?? "").Append('|').Append(inspectedNoBatteryKey ?? "").Append('|').Append(selectedPlacementCard).Append('|');
             sb.Append(pref.Theme).Append('|').Append(pref.ThemeStyle).Append('|').Append(pref.PanelLayout).Append('|').Append(pref.FontSize).Append('|');
             sb.Append(pref.ReducedMotion).Append('|').Append(pref.HideTrayIcon).Append('|').Append(pref.TrayIconStyle).Append('|').Append(pref.TraySource).Append('|').Append(pref.TrayDeviceId ?? "").Append('|');
             if (pref.TrayGroups != null) {

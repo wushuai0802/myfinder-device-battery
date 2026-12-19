@@ -488,15 +488,31 @@ namespace AtkBatteryTray {
                     g.DrawLines(pen,name=="collapse"?new[]{new PointF(4.5f,12),new PointF(10,6.5f),new PointF(15.5f,12)}:new[]{new PointF(4.5f,7.5f),new PointF(10,13),new PointF(15.5f,7.5f)});
                 }else if(name=="more") {
                     using(var brush=new SolidBrush(color))for(int i=0;i<3;i++)g.FillEllipse(brush,3.5f+i*5.5f,9,2.1f,2.1f);
-                }else if(name=="eye"||name=="eye-off") {
+                }else if(name=="eye") {
                     using(var eyePath=new GraphicsPath()) {
-                        eyePath.AddBezier(new PointF(2.2f,10f),new PointF(6f,4.6f),new PointF(14f,4.6f),new PointF(17.8f,10f));
-                        eyePath.AddBezier(new PointF(17.8f,10f),new PointF(14f,15.4f),new PointF(6f,15.4f),new PointF(2.2f,10f));
+                        eyePath.AddBezier(new PointF(1.4f,10f),new PointF(5.2f,3.8f),new PointF(14.8f,3.8f),new PointF(18.6f,10f));
+                        eyePath.AddBezier(new PointF(18.6f,10f),new PointF(14.8f,16.2f),new PointF(5.2f,16.2f),new PointF(1.4f,10f));
                         g.DrawPath(pen,eyePath);
                     }
-                    g.DrawEllipse(pen,7.6f,7.6f,4.8f,4.8f);
-                    if(name=="eye-off") {
-                        g.DrawLine(pen,3.2f,3.2f,16.8f,16.8f);
+                    g.DrawEllipse(pen,6.8f,6.8f,6.4f,6.4f);
+                    using(var pupil=new SolidBrush(color)) {
+                        g.FillEllipse(pupil,8.7f,8.7f,2.6f,2.6f);
+                    }
+                }else if(name=="eye-off") {
+                    using(var topArc=new GraphicsPath()) {
+                        topArc.AddBezier(new PointF(6.8f,5.5f),new PointF(12.6f,4.3f),new PointF(16.2f,6.8f),new PointF(18.6f,10f));
+                        topArc.AddBezier(new PointF(18.6f,10f),new PointF(17.6f,11.4f),new PointF(16.4f,12.6f),new PointF(15.0f,13.6f));
+                        g.DrawPath(pen,topArc);
+                    }
+                    using(var botArc=new GraphicsPath()) {
+                        botArc.AddBezier(new PointF(5.0f,6.4f),new PointF(3.6f,7.4f),new PointF(2.4f,8.6f),new PointF(1.4f,10f));
+                        botArc.AddBezier(new PointF(1.4f,10f),new PointF(4.6f,15.2f),new PointF(9.6f,16.2f),new PointF(13.2f,14.5f));
+                        g.DrawPath(pen,botArc);
+                    }
+                    g.DrawArc(pen,7.0f,7.0f,6.0f,6.0f,55f,135f);
+                    g.DrawArc(pen,7.0f,7.0f,6.0f,6.0f,235f,135f);
+                    using(var slash=new Pen(color,1.7f){StartCap=LineCap.Round,EndCap=LineCap.Round}) {
+                        g.DrawLine(slash,2.6f,2.6f,17.4f,17.4f);
                     }
                 }else if(name=="refresh") {
                     g.DrawArc(pen,3.5f,3.5f,13,13,40,290);g.DrawLines(pen,new[]{new PointF(16.2f,3.2f),new PointF(16.2f,7.2f),new PointF(12.2f,7.2f)});

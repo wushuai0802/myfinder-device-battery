@@ -193,6 +193,78 @@ class Batch1DeclarativeFamiliesTests(unittest.TestCase):
                 self.assertEqual((statuses[0].level, statuses[0].kind), (63, "headset"))
                 self.assertEqual(dev.writes, [])  # passive listen succeeded without active query
 
+    def test_issue3418_blackshark_v3_wired_prefers_transport_00_and_60s_cooldown(self):
+        from providers.families import _ACTIVE_COOLDOWN_SECONDS, FamiliesProvider
+        self.assertEqual(_ACTIVE_COOLDOWN_SECONDS.get(("razer_blackshark_v3_wired", "battery-query-wired")), 60.0)
+        self.assertEqual(_ACTIVE_COOLDOWN_SECONDS.get(("razer_blackshark_v3_wired", "battery-query-dongle")), 60.0)
+
+        def make_frame(transport, percent, xor_seed=0x00):
+            frame = bytearray(64)
+            frame[:3] = b"\x02\x02\x60"
+            frame[6], frame[9] = 0x05, transport
+            frame[10:14] = bytes([0x21, 0x01, 0x01, percent])
+            x = xor_seed
+            for b in frame[:62]:
+                x ^= b
+            frame[62] = x
+            return bytes(frame)
+
+        wired_req = bytearray(64)
+        wired_req[:3] = b"\x02\x00\x60"
+        wired_req[6], wired_req[9], wired_req[10], wired_req[62] = 0x04, 0x00, 0x21, 0x47
+        wired_req = bytes(wired_req)
+
+        dongle_req = bytearray(64)
+        dongle_req[:3] = b"\x02\x00\x60"
+        dongle_req[6], dongle_req[9], dongle_req[10], dongle_req[62] = 0x04, 0x80, 0x21, 0xC7
+        dongle_req = bytes(dongle_req)
+
+        for pid, prod, xor_seed in ((0x0576, "BlackShark V3 Pro USB HID", 0x00), (0x0579, "BlackShark V3 USB HID", 0x02)):
+            with self.subTest(pid=hex(pid), xor_seed=hex(xor_seed)):
+                row = collection(
+                    vendor_id=0x1532, product_id=pid, product_string=prod,
+                    usage_page=0xFF14, usage=1, interface_number=5,
+                    path=b"bsv3-wired-mi_05-col04",
+                    physical_id=rf"pnp:usb\vid_1532&pid_{pid:04x}\usb1",
+                    input_report_length=64, output_report_length=64,
+                    input_report_sizes={"2": 64}, output_report_sizes={"2": 64},
+                )
+                now = [100.0]
+                dev = FakeDevice(replies=[b"", make_frame(0x00, 81, xor_seed)])
+                prov = FamiliesProvider(clock=lambda: now[0])
+                statuses, _ = poll([row], dev, provider=prov)
+                self.assertEqual([(s.level, s.kind) for s in statuses], [(81, "headset")])
+                self.assertEqual(dev.writes, [wired_req])
+
+                # Cooldown blocks repeat active query within 60s
+                now[0] += 15.0
+                dev_cd = FakeDevice(replies=[])
+                statuses_cd, _ = poll([row], dev_cd, provider=prov)
+                self.assertEqual([s.level for s in statuses_cd], [81])
+                self.assertEqual(dev_cd.writes, [])
+
+        # Silent listen + silent wired query falls back once to transport 0x80
+        row_fb = collection(
+            vendor_id=0x1532, product_id=0x0576, product_string="BlackShark V3 Pro USB HID",
+            usage_page=0xFF14, usage=1, interface_number=5,
+            path=b"bsv3-wired-fb",
+            physical_id=r"pnp:usb\vid_1532&pid_0576\fb",
+            input_report_length=64, output_report_length=64,
+            input_report_sizes={"2": 64}, output_report_sizes={"2": 64},
+        )
+        dev_fb = FakeDevice(replies=[b"", b"", make_frame(0x80, 67)])
+        statuses_fb, _ = poll([row_fb], dev_fb, provider=FamiliesProvider(clock=lambda: 500.0))
+        self.assertEqual([s.level for s in statuses_fb], [67])
+        self.assertEqual(dev_fb.writes, [wired_req, dongle_req])
+
+        # Asleep values (0xFF / 0x00) produce no reading
+        for asleep_val in (0xFF, 0x00):
+            with self.subTest(asleep=hex(asleep_val)):
+                dev_slp = FakeDevice(replies=[b"", make_frame(0x00, asleep_val)])
+                statuses_slp, _ = poll([row_fb], dev_slp, provider=FamiliesProvider(clock=lambda: 900.0))
+                self.assertEqual(statuses_slp, [])
+                self.assertEqual(dev_slp.writes, [wired_req])
+
 
 class Batch1ProviderExtensionTests(unittest.TestCase):
     def test_hyperx_cloud_core_wireless_reads_voltage_and_handles_offline(self):

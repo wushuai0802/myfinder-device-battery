@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -1892,14 +1893,24 @@ namespace AtkBatteryTray {
         readonly Action<ControlCenterDeviceItem, string> onDropCardImage;
         readonly bool isSelected;
         readonly bool suppressInteractiveChrome;
+        readonly bool animateHideExit;
+        readonly Action<bool> onHideAnimStateChanged;
         readonly SpringChannel hoverT = new SpringChannel(0f, SpringParams.Gentle);
+        readonly SpringChannel eyeHoverT = new SpringChannel(0f, SpringParams.Snappy);
+        readonly SpringChannel menuHoverT = new SpringChannel(0f, SpringParams.Snappy);
+        const float HideExitDuration = 0.24f;
         object motionHandle;
         bool hovered, hoveredMenu, hoveredEye, eyeTipShown, dragOverImage;
+        bool hideAnimating;
+        float hideAnimElapsed;
         Bitmap previewCardBitmap;
         bool previewCardHasTransparency;
         string previewCardFitOverride;
         ToolTip eyeTip;
         MouseButtons pressedButton;
+
+        internal bool IsHideAnimating { get { return hideAnimating; } }
+        internal float HideAnimProgress { get { return hideAnimating ? Math.Max(0f, Math.Min(1f, hideAnimElapsed / HideExitDuration)) : 0f; } }
 
         internal ControlCenterOverviewCard(
             ControlCenterDeviceItem item,
@@ -1919,7 +1930,9 @@ namespace AtkBatteryTray {
             Bitmap previewCardBitmap = null,
             bool previewCardHasTransparency = false,
             string previewCardFitOverride = null,
-            bool suppressInteractiveChrome = false) {
+            bool suppressInteractiveChrome = false,
+            bool animateHideExit = false,
+            Action<bool> onHideAnimStateChanged = null) {
             this.item = item;
             this.palette = palette;
             this.dark = dark;
@@ -1938,6 +1951,8 @@ namespace AtkBatteryTray {
             this.previewCardHasTransparency = previewCardHasTransparency;
             this.previewCardFitOverride = previewCardFitOverride;
             this.suppressInteractiveChrome = suppressInteractiveChrome;
+            this.animateHideExit = animateHideExit;
+            this.onHideAnimStateChanged = onHideAnimStateChanged;
             this.eyeTip = suppressInteractiveChrome ? null : new ToolTip { InitialDelay = 250, ReshowDelay = 120, AutoPopDelay = 3000 };
             Name = "OverviewCard-" + (item != null ? item.Key : "");
             TabStop = !suppressInteractiveChrome;
@@ -2007,16 +2022,69 @@ namespace AtkBatteryTray {
         }
 
         internal RectangleF EyeButtonRect() {
-            return new RectangleF(8f, 8f, 26f, 26f);
+            return new RectangleF(8f, 8f, 30f, 30f);
         }
 
         RectangleF MenuButtonRect(float lw) {
-            return new RectangleF(lw - 34f, 8f, 26f, 26f);
+            return new RectangleF(lw - 38f, 8f, 30f, 30f);
+        }
+
+        bool CanPlayInteractiveExitAnimation() {
+            if (!animateHideExit || suppressInteractiveChrome || item == null || item.Hidden) return false;
+            if (!SharedMotionDriver.MotionEnabled || !IsHandleCreated || !Visible) return false;
+            var hostForm = FindForm();
+            return hostForm == null || hostForm.Opacity > 0.01;
+        }
+
+        void StartHideExitAnimation(bool invokeOnTimer) {
+            if (hideAnimating || item == null || onToggleHidden == null) return;
+            hideAnimating = true;
+            hideAnimElapsed = 0f;
+            hovered = false;
+            hoveredEye = false;
+            hoveredMenu = false;
+            UpdateEyeTooltip(false);
+            if (onHideAnimStateChanged != null) onHideAnimStateChanged(true);
+            if (invokeOnTimer) EnsureMotion();
+            Invalidate();
+        }
+
+        void FinishHideExitAnimation(bool synchronousCallback) {
+            bool wasAnimating = hideAnimating;
+            hideAnimating = false;
+            hideAnimElapsed = HideExitDuration;
+            if (wasAnimating && onHideAnimStateChanged != null) onHideAnimStateChanged(false);
+            var target = item;
+            var cb = onToggleHidden;
+            if (target == null || cb == null || IsDisposed) return;
+            if (synchronousCallback || !IsHandleCreated) {
+                cb(target);
+            } else {
+                try {
+                    BeginInvoke((MethodInvoker)delegate {
+                        if (!IsDisposed) cb(target);
+                    });
+                } catch (InvalidOperationException ex) {
+                    SafeDiagnostic.Transition("control_center", "hide_anim_invoke:" + ex.GetType().Name);
+                }
+            }
+        }
+
+        internal bool StepHideExitForTest(float dt) {
+            if (item == null || onToggleHidden == null) return false;
+            if (!hideAnimating) StartHideExitAnimation(false);
+            hideAnimElapsed += Math.Max(0.001f, Math.Min(0.08f, dt));
+            if (hideAnimElapsed >= HideExitDuration) {
+                FinishHideExitAnimation(true);
+                return false;
+            }
+            Invalidate();
+            return true;
         }
 
         void UpdateEyeTooltip(bool active) {
             if (eyeTip == null || IsDisposed) return;
-            if (active && item != null && item.CanHide && IsHandleCreated && Visible) {
+            if (active && item != null && item.CanHide && IsHandleCreated && Visible && !hideAnimating) {
                 if (!eyeTipShown) {
                     eyeTipShown = true;
                     eyeTip.SetToolTip(this, item.Hidden ? "恢复在主面板显示" : "在主面板隐藏此设备");
@@ -2032,7 +2100,17 @@ namespace AtkBatteryTray {
             if (motionHandle != null || IsDisposed) return;
             motionHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
                 if (IsDisposed || Disposing) { motionHandle = null; return false; }
-                bool active = hoverT.Step(dt);
+                bool active = hoverT.Step(dt) | eyeHoverT.Step(dt) | menuHoverT.Step(dt);
+                if (hideAnimating) {
+                    hideAnimElapsed += Math.Min(0.05f, Math.Max(0.001f, dt));
+                    if (hideAnimElapsed >= HideExitDuration) {
+                        motionHandle = null;
+                        Invalidate();
+                        FinishHideExitAnimation(false);
+                        return false;
+                    }
+                    active = true;
+                }
                 Invalidate();
                 if (!active) motionHandle = null;
                 return active;
@@ -2040,7 +2118,7 @@ namespace AtkBatteryTray {
         }
 
         protected override void OnMouseMove(MouseEventArgs e) {
-            if (suppressInteractiveChrome) { base.OnMouseMove(e); return; }
+            if (suppressInteractiveChrome || hideAnimating) { base.OnMouseMove(e); return; }
             float scale = ControlCenterTokens.ScaleFor(this, dpi);
             var pt = new PointF(e.X / scale, e.Y / scale);
             bool nextEye = onToggleHidden != null && item != null && item.CanHide && EyeButtonRect().Contains(pt);
@@ -2050,8 +2128,11 @@ namespace AtkBatteryTray {
                 hoveredEye = nextEye;
                 hoveredMenu = nextMenu;
                 UpdateEyeTooltip(hoveredEye);
-                hoverT.SetTarget(1f, SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible);
-                if (!hoverT.Settled) EnsureMotion();
+                bool anim = SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible;
+                hoverT.SetTarget(1f, anim);
+                eyeHoverT.SetTarget(nextEye ? 1f : 0f, anim);
+                menuHoverT.SetTarget(nextMenu ? 1f : 0f, anim);
+                if (!hoverT.Settled || !eyeHoverT.Settled || !menuHoverT.Settled) EnsureMotion();
                 Invalidate();
             }
             base.OnMouseMove(e);
@@ -2062,8 +2143,11 @@ namespace AtkBatteryTray {
             if (hovered || hoveredMenu || hoveredEye) {
                 hovered = false; hoveredMenu = false; hoveredEye = false;
                 UpdateEyeTooltip(false);
-                hoverT.SetTarget(0f, SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible);
-                if (!hoverT.Settled) EnsureMotion();
+                bool anim = SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible;
+                hoverT.SetTarget(0f, anim);
+                eyeHoverT.SetTarget(0f, anim);
+                menuHoverT.SetTarget(0f, anim);
+                if (!hoverT.Settled || !eyeHoverT.Settled || !menuHoverT.Settled) EnsureMotion();
                 Invalidate();
             }
             base.OnMouseLeave(e);
@@ -2077,7 +2161,7 @@ namespace AtkBatteryTray {
         }
 
         protected override void OnKeyDown(KeyEventArgs e) {
-            if ((e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space) && item != null && onOpenDetail != null) {
+            if (!hideAnimating && (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Space) && item != null && onOpenDetail != null) {
                 e.Handled = true;
                 onOpenDetail(item);
             }
@@ -2085,13 +2169,19 @@ namespace AtkBatteryTray {
         }
 
         protected override void Dispose(bool disposing) {
-            if (disposing && motionHandle != null) { SharedMotionDriver.Unsubscribe(motionHandle); motionHandle = null; }
-            if (disposing && eyeTip != null) { eyeTip.Dispose(); eyeTip = null; }
+            if (disposing) {
+                if (motionHandle != null) { SharedMotionDriver.Unsubscribe(motionHandle); motionHandle = null; }
+                if (hideAnimating) {
+                    hideAnimating = false;
+                    if (onHideAnimStateChanged != null) onHideAnimStateChanged(false);
+                }
+                if (eyeTip != null) { eyeTip.Dispose(); eyeTip = null; }
+            }
             base.Dispose(disposing);
         }
 
         protected override void OnMouseDown(MouseEventArgs e) {
-            if (!suppressInteractiveChrome && (e.Button == MouseButtons.Left || e.Button == MouseButtons.Right)) {
+            if (!suppressInteractiveChrome && !hideAnimating && (e.Button == MouseButtons.Left || e.Button == MouseButtons.Right)) {
                 pressedButton = e.Button;
             }
             base.OnMouseDown(e);
@@ -2100,7 +2190,7 @@ namespace AtkBatteryTray {
         protected override void OnMouseUp(MouseEventArgs e) {
             MouseButtons downBtn = pressedButton;
             pressedButton = MouseButtons.None;
-            if (!suppressInteractiveChrome && downBtn == e.Button && ClientRectangle.Contains(e.Location) && item != null) {
+            if (!suppressInteractiveChrome && !hideAnimating && downBtn == e.Button && ClientRectangle.Contains(e.Location) && item != null) {
                 float scale = ControlCenterTokens.ScaleFor(this, dpi);
                 var pt = new PointF(e.X / scale, e.Y / scale);
                 if (e.Button == MouseButtons.Right) {
@@ -2108,7 +2198,8 @@ namespace AtkBatteryTray {
                 } else if (e.Button == MouseButtons.Left) {
                     if (onToggleHidden != null && item.CanHide && EyeButtonRect().Contains(pt)) {
                         UpdateEyeTooltip(false);
-                        onToggleHidden(item);
+                        if (CanPlayInteractiveExitAnimation()) StartHideExitAnimation(true);
+                        else onToggleHidden(item);
                     } else if (MenuButtonRect(Width / scale).Contains(pt)) {
                         if (onContextMenu != null) onContextMenu(item, this, new Point(e.X, e.Y + 4));
                     } else if (onOpenDetail != null) {
@@ -2125,11 +2216,56 @@ namespace AtkBatteryTray {
             g.Clear(outerBg);
             if (item == null) return;
             float scale = ControlCenterTokens.ScaleFor(this, dpi);
+            if (!hideAnimating) {
+                PaintCardSurface(g, scale, false, false);
+                return;
+            }
+            float t = HideAnimProgress;
+            float inv = 1f - t;
+            float ease = 1f - inv * inv * inv; // CubicOut
+            float dy = -10f * ease * scale;
+            int bw = Math.Max(1, Width), bh = Math.Max(1, Height);
+            using (var offBmp = new Bitmap(bw, bh, PixelFormat.Format32bppArgb)) {
+                using (var bg = Graphics.FromImage(offBmp)) {
+                    bg.Clear(Color.Transparent);
+                    PaintCardSurface(bg, scale, true, true);
+                }
+                float s = 1f - 0.065f * ease;
+                float drawW = bw * s;
+                float drawH = bh * s;
+                float drawX = (bw - drawW) / 2f;
+                float drawY = (bh - drawH) / 2f + dy;
+                var dst = new RectangleF(drawX, drawY, drawW, drawH);
+                var prevInterp = g.InterpolationMode;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                using (var ia = new ImageAttributes()) {
+                    var cm = new ColorMatrix { Matrix33 = Math.Max(0f, Math.Min(1f, 1f - ease)) };
+                    ia.SetColorMatrix(cm, ColorMatrixFlag.Default, ColorAdjustType.Bitmap);
+                    g.DrawImage(offBmp, new[] { new PointF(dst.Left, dst.Top), new PointF(dst.Right, dst.Top), new PointF(dst.Left, dst.Bottom) },
+                        new RectangleF(0f, 0f, bw, bh), GraphicsUnit.Pixel, ia);
+                }
+                g.InterpolationMode = prevInterp;
+            }
+            // Subtle accent ripple expanding from the eye button center during hide exit
+            var eyeR = EyeButtonRect();
+            float rCx = (eyeR.X + eyeR.Width / 2f) * scale;
+            float rCy = (eyeR.Y + eyeR.Height / 2f) * scale + dy * 0.5f;
+            float radius = (11f + 12f * ease) * scale;
+            int rAlpha = Math.Max(0, Math.Min(255, (int)Math.Round(135f * (1f - ease))));
+            if (rAlpha > 2) {
+                using (var rPen = new Pen(Color.FromArgb(rAlpha, VisualDesign.HighContrast ? palette.Foreground : palette.Accent), Math.Max(1f, 1.8f * scale * (1f - 0.35f * ease)))) {
+                    g.DrawEllipse(rPen, rCx - radius, rCy - radius, radius * 2f, radius * 2f);
+                }
+            }
+        }
+
+        void PaintCardSurface(Graphics g, float scale, bool forceEyeOff, bool forOffscreenFade) {
             var st = g.Save();
             g.ScaleTransform(scale, scale);
             try {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                g.TextRenderingHint = forOffscreenFade ? TextRenderingHint.AntiAliasGridFit : TextRenderingHint.ClearTypeGridFit;
                 float lw = Width / scale, lh = Height / scale;
                 var rect = new RectangleF(1f, 1f, Math.Max(20f, lw - 2f), Math.Max(20f, lh - 2f));
                 bool isFresh = item.Battery != null && item.Battery.Fresh;
@@ -2238,33 +2374,58 @@ namespace AtkBatteryTray {
                 if (!suppressInteractiveChrome) {
                     if (onToggleHidden != null && item.CanHide) {
                         var eyeR = EyeButtonRect();
+                        bool eyeOff = item.Hidden || forceEyeOff;
+                        float et = Math.Max(0f, Math.Min(1f, eyeHoverT.Value));
                         if (VisualDesign.HighContrast) {
-                            if (drewCardImage || hoveredEye) {
-                                CompactRenderer.Fill(g, eyeR, SystemColors.Window, 6f);
-                            }
-                        } else if (hoveredEye) {
-                            CompactRenderer.Fill(g, eyeR, Color.FromArgb(drewCardImage ? (dark ? 225 : 242) : (dark ? 22 : 16), drewCardImage ? palette.Card : palette.Foreground), 6f);
+                            CompactRenderer.Fill(g, eyeR, SystemColors.Window, 9f);
+                            using (var ep = VisualDesign.RoundRect(eyeR.X, eyeR.Y, eyeR.Width, eyeR.Height, 9f))
+                            using (var epen = new Pen(eyeOff || hoveredEye ? palette.Accent : palette.Foreground, hoveredEye ? 1.5f : 1f)) g.DrawPath(epen, ep);
+                        } else if (eyeOff) {
+                            Color pillBg = Color.FromArgb(dark ? (48 + (int)(22 * et)) : (30 + (int)(18 * et)), palette.Accent);
+                            Color pillBorder = Color.FromArgb(dark ? (115 + (int)(45 * et)) : (88 + (int)(42 * et)), palette.Accent);
+                            CompactRenderer.Fill(g, eyeR, pillBg, 9f);
+                            using (var ep = VisualDesign.RoundRect(eyeR.X, eyeR.Y, eyeR.Width, eyeR.Height, 9f))
+                            using (var epen = new Pen(pillBorder, 1f)) g.DrawPath(epen, ep);
                         } else if (drewCardImage) {
-                            CompactRenderer.Fill(g, eyeR, Color.FromArgb(dark ? 175 : 210, palette.Card), 6f);
+                            Color imgBg = Color.FromArgb(dark ? (192 + (int)(32 * et)) : (216 + (int)(26 * et)), palette.Card);
+                            Color imgBorder = et > 0.05f
+                                ? Color.FromArgb((int)(110 * et), palette.Accent)
+                                : Color.FromArgb(dark ? 68 : 48, palette.Border);
+                            CompactRenderer.Fill(g, eyeR, imgBg, 9f);
+                            using (var ep = VisualDesign.RoundRect(eyeR.X, eyeR.Y, eyeR.Width, eyeR.Height, 9f))
+                            using (var epen = new Pen(imgBorder, 1f)) g.DrawPath(epen, ep);
+                        } else {
+                            int bgA = (dark ? 16 : 10) + (int)Math.Round((dark ? 20 : 16) * et);
+                            Color trayBg = Color.FromArgb(bgA, palette.Foreground);
+                            Color trayBorder = et > 0.05f
+                                ? SharedMotionDriver.LerpColor(Color.FromArgb(dark ? 42 : 28, palette.Border), Color.FromArgb(dark ? 120 : 95, palette.Accent), et)
+                                : Color.FromArgb(dark ? 42 : 28, palette.Border);
+                            CompactRenderer.Fill(g, eyeR, trayBg, 9f);
+                            using (var ep = VisualDesign.RoundRect(eyeR.X, eyeR.Y, eyeR.Width, eyeR.Height, 9f))
+                            using (var epen = new Pen(trayBorder, 1f)) g.DrawPath(epen, ep);
                         }
-                        Color eyeFg = item.Hidden
-                            ? (hoveredEye ? palette.Foreground : (VisualDesign.HighContrast ? palette.Accent : Color.FromArgb(220, palette.Accent)))
-                            : (hoveredEye ? palette.Foreground : Color.FromArgb(hovered || drewCardImage ? 235 : 155, secondary));
-                        CompactRenderer.DrawSymbol(g, item.Hidden ? "eye-off" : "eye", new RectangleF(eyeR.X + 6f, eyeR.Y + 6f, 14f, 14f), eyeFg);
+                        Color eyeFg = VisualDesign.HighContrast
+                            ? (eyeOff || hoveredEye ? palette.Accent : palette.Foreground)
+                            : (eyeOff
+                                ? palette.Accent
+                                : SharedMotionDriver.LerpColor(Color.FromArgb(hovered || drewCardImage ? 232 : 195, secondary), palette.Foreground, et));
+                        CompactRenderer.DrawSymbol(g, eyeOff ? "eye-off" : "eye", new RectangleF(eyeR.X + 6.5f, eyeR.Y + 6.5f, 17f, 17f), eyeFg);
                     }
 
                     var menuR = MenuButtonRect(lw);
+                    float mt = Math.Max(0f, Math.Min(1f, menuHoverT.Value));
                     if (VisualDesign.HighContrast) {
                         if (drewCardImage || hoveredMenu) {
-                            CompactRenderer.Fill(g, menuR, SystemColors.Window, 6f);
+                            CompactRenderer.Fill(g, menuR, SystemColors.Window, 9f);
                         }
-                    } else if (hoveredMenu) {
-                        CompactRenderer.Fill(g, menuR, Color.FromArgb(drewCardImage ? (dark ? 225 : 242) : (dark ? 22 : 16), drewCardImage ? palette.Card : palette.Foreground), 6f);
                     } else if (drewCardImage) {
-                        CompactRenderer.Fill(g, menuR, Color.FromArgb(dark ? 175 : 210, palette.Card), 6f);
+                        Color imgMenuBg = Color.FromArgb(dark ? (192 + (int)(32 * mt)) : (216 + (int)(26 * mt)), palette.Card);
+                        CompactRenderer.Fill(g, menuR, imgMenuBg, 9f);
+                    } else if (mt > 0.02f) {
+                        CompactRenderer.Fill(g, menuR, Color.FromArgb((int)Math.Round((dark ? 28 : 18) * mt), palette.Foreground), 9f);
                     }
-                    Color menuFg = hoveredMenu ? palette.Foreground : Color.FromArgb(hovered || drewCardImage ? 235 : 175, secondary);
-                    CompactRenderer.DrawSymbol(g, "more", new RectangleF(menuR.X + 6f, menuR.Y + 6f, 14f, 14f), menuFg);
+                    Color menuFg = SharedMotionDriver.LerpColor(Color.FromArgb(hovered || drewCardImage ? 230 : 185, secondary), palette.Foreground, mt);
+                    CompactRenderer.DrawSymbol(g, "more", new RectangleF(menuR.X + 7f, menuR.Y + 7f, 16f, 16f), menuFg);
                 }
 
                 // Centered Icon badge + Device Name (measured precisely so short and long names stay optically centered)

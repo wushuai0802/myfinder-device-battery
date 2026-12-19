@@ -3641,6 +3641,115 @@ static class ControlCenterTests {
         }
     }
 
+    static void ControlCenterEyeAnimAndNoBatteryDecouplingRegression() {
+        var origPref = DeviceSettings.Current.Clone();
+        try {
+            var infi = new UnadaptedDevice { VendorId = 0x05AC, ProductId = 0x024F, Product = "INFI75-1.1" };
+            string infiHideKey = ControlCenterForm.BuildNoBatteryHideKey(infi);
+
+            // 1. Standalone OverviewCard: 30x30 enlarged eye rect + hide-exit animation progress & callback
+            var pal = ThemePalette.For("ocean", false);
+            var dummyItem = new ControlCenterDeviceItem {
+                Key = "native:mouse", Name = "ATK A9 Air+", Kind = "mouse", CanHide = true,
+                Battery = new BatteryView { Percent = 70, Fresh = true },
+                Capability = DeviceBatteryCapability.Supported
+            };
+            int hideCallbackCount = 0;
+            bool lastAnimState = false;
+            using (var animCard = new ControlCenterOverviewCard(dummyItem, pal, false, 1f, 20, "约 12 天", null,
+                new List<BatteryHistoryPoint>(), DateTime.UtcNow, delegate { }, null, true,
+                delegate { hideCallbackCount++; }, null, null, false, null, false, true,
+                delegate(bool active) { lastAnimState = active; })) {
+                var eyeR = animCard.EyeButtonRect();
+                Check(Math.Abs(eyeR.Width - 30f) < 0.01f && Math.Abs(eyeR.Height - 30f) < 0.01f,
+                    "#ui Enlarged eye button hit rect is 30x30 logical px");
+                Check(!animCard.IsHideAnimating && animCard.HideAnimProgress == 0f,
+                    "#ui Hide exit animation starts idle");
+                bool stillRunning = animCard.StepHideExitForTest(0.08f);
+                Check(stillRunning && animCard.IsHideAnimating && lastAnimState && animCard.HideAnimProgress > 0.2f && animCard.HideAnimProgress < 0.5f,
+                    "#ui StepHideExitForTest advances hide animation midway");
+                using (var midBmp = new Bitmap(Math.Max(1, animCard.Width), Math.Max(1, animCard.Height))) {
+                    animCard.DrawToBitmap(midBmp, new Rectangle(0, 0, midBmp.Width, midBmp.Height));
+                }
+                while (animCard.StepHideExitForTest(0.06f)) { }
+                Check(!animCard.IsHideAnimating && !lastAnimState && hideCallbackCount == 1,
+                    "#ui Completing hide exit animation clears animating flag and fires callback once");
+            }
+
+            // 2. Overview mode: unadapted chip opens inline detail bar without displacing normal device trend/ETA card
+            using (var f = new Fixture("ocean", "light")) {
+                var pref = DeviceSettings.Current.Clone();
+                pref.DevicesOverviewLayout = "grid";
+                DeviceSettings.UseTransientConfiguration(pref);
+                SetField(f.Owner, "unadaptedDevices", new[] { infi });
+
+                using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Devices, delegate { }, delegate { })) {
+                    form.Opacity = 0;
+                    form.Size = new Size(980, 760);
+                    // Simulate cold start trapped on unadapted key -> Overview immediately snaps to supported device
+                    SetField(form, "selectedDeviceKey", "unadapted:05AC:024F:0");
+                    form.Show();
+                    Application.DoEvents();
+
+                    // Simulate cold start trapped on unadapted key -> Overview immediately snaps to supported device
+                    Check(FindByName(form, "DeviceBatteryHistorySection") != null,
+                        "#ui Overview mode keeps supported device trend & history section visible even if selectedDeviceKey started on unadapted");
+
+                    // Click INFI75-1.1 chip -> opens compact inline panel inside DevicesExtraCard, history section stays!
+                    var infiChip = FindByName(form, "CompactNoBatteryItem-unadapted:05AC:024F:0");
+                    Check(infiChip != null, "#ui INFI75-1.1 chip renders in DevicesExtraCard");
+                    InvokeClick(infiChip);
+                    Application.DoEvents();
+
+                    Check(FindByName(form, "DeviceBatteryHistorySection") != null,
+                        "#ui Clicking unadapted chip NEVER replaces supported device trend & ETA card");
+                    var extraCard = FindByName(form, "DevicesExtraCard");
+                    var extraHeader = FindByName(form, "DevicesExtraHeader");
+                    var extraFlow = FindByName(form, "DevicesExtraFlow");
+                    var inlinePanel = FindByName(form, "NoBatteryInlineDetailPanel");
+                    var inlineToggle = FindByName(form, "NoBatteryVisibilityToggle") as ControlCenterToggle;
+                    var inlineClose = FindByName(form, "NoBatteryInlineCloseButton");
+                    Check(inlinePanel != null && inlineToggle != null && inlineToggle.Checked && inlineClose != null,
+                        "#ui Clicking unadapted chip expands compact NoBatteryInlineDetailPanel with toggle and close button");
+                    Check(extraHeader.Bottom <= extraFlow.Top + 1 && extraFlow.Bottom <= inlinePanel.Top + 1 && inlinePanel.Bottom <= extraCard.ClientSize.Height,
+                        "#ui NoBatteryInlineDetailPanel fits cleanly inside DevicesExtraCard without clipping");
+
+                    // Narrow resize check (760px)
+                    form.Size = new Size(760, 720);
+                    Application.DoEvents();
+                    var extraCardN = FindByName(form, "DevicesExtraCard");
+                    var extraFlowN = FindByName(form, "DevicesExtraFlow");
+                    var inlinePanelN = FindByName(form, "NoBatteryInlineDetailPanel");
+                    Check(extraFlowN.Bottom <= inlinePanelN.Top + 1 && inlinePanelN.Bottom <= extraCardN.ClientSize.Height,
+                        "#ui NoBatteryInlineDetailPanel stays unclipped on narrow 760px layout");
+
+                    // Close inline panel via close button
+                    InvokeClick(inlineClose);
+                    Application.DoEvents();
+                    Check(FindByName(form, "NoBatteryInlineDetailPanel") == null,
+                        "#ui NoBatteryInlineCloseButton collapses inline panel");
+
+                    // Quick-hide eye hotspot on the right edge of the unadapted chip
+                    var infiChip2 = FindByName(form, "CompactNoBatteryItem-unadapted:05AC:024F:0");
+                    float sc = form.CurrentDpiScale;
+                    var qPt = new Point(infiChip2.Width - (int)Math.Round(17 * sc), infiChip2.Height / 2);
+                    typeof(Control).GetMethod("OnMouseDown", Private).Invoke(infiChip2, new object[] { new MouseEventArgs(MouseButtons.Left, 1, qPt.X, qPt.Y, 0) });
+                    typeof(Control).GetMethod("OnMouseUp", Private).Invoke(infiChip2, new object[] { new MouseEventArgs(MouseButtons.Left, 1, qPt.X, qPt.Y, 0) });
+                    Application.DoEvents();
+                    Check(DeviceSettings.Current.IsNoBatteryDeviceHidden(infiHideKey),
+                        "#ui Clicking quick-hide eye hotspot on unadapted chip hides it immediately");
+                    Check(FindByName(form, "CompactNoBatteryItem-unadapted:05AC:024F:0") == null,
+                        "#ui Hidden unadapted chip disappears from default list");
+
+                    form.Close();
+                    Application.DoEvents();
+                }
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(origPref);
+        }
+    }
+
     static void ControlCenterCustomCardImagesRegression() {
         var origPref = DeviceSettings.Current.Clone();
         string tmpDir = Path.Combine(output, "custom-card-images-" + Guid.NewGuid().ToString("N"));
@@ -3944,6 +4053,7 @@ static class ControlCenterTests {
         Run("#3318 Control Center SurfacePanel, banner host color and DPI row alignment", ControlCenterRowSurfaceAndDpiAlignmentRegression);
         Run("#3383 Control Center subtitle wrapping without ellipsis truncation", ControlCenterSubtitleWrappingRegression);
         Run("overview device card top-left eye hide toggle and collapsed hidden cards", ControlCenterDeviceCardEyeHideToggleRegression);
+        Run("enlarged eye icon, hide exit animation, and unadapted inline detail decoupling", ControlCenterEyeAnimAndNoBatteryDecouplingRegression);
         Run("overview and hero custom device card image full A1+A2 pipeline", ControlCenterCustomCardImagesRegression);
         Run("single instance and dispose lifecycle", SingleInstanceAndLifecycle);
         Run("device capability grouping", DeviceCapabilityGrouping);

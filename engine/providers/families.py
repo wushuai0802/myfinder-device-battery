@@ -32,6 +32,8 @@ _ACTIVE_COOLDOWN_SECONDS = {
     ("razer_blackshark_v3_pro_rx", "battery-query"): 60.0,
     ("razer_blackshark_v3_pro_xbox_rx", "battery-query"): 60.0,
     ("razer_blackshark_v3", "battery-query"): 60.0,
+    ("razer_blackshark_v3_wired", "battery-query-wired"): 60.0,
+    ("razer_blackshark_v3_wired", "battery-query-dongle"): 60.0,
     ("razer_blackshark_v2_hs_rx", "battery-query"): 60.0,
     ("razer_blackshark_v2_hs_wired", "battery-query"): 60.0,
 }
