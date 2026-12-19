@@ -568,6 +568,7 @@ def _flydigi_write_validator(frame: bytes) -> Optional[str]:
 
 _AKKO_YZW_FORBID_WRITE = _forbid_output_write("Akko YZW 2.4G")
 _AKKO_YZW_ALLOWED_FEATURES: FrozenSet[bytes] = frozenset({
+    bytes((0x00, 0x83, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x7C)) + bytes(56),
     bytes((0x00, 0xFD)) + bytes(63),
     bytes((0x00, 0xFB)) + bytes(63),
 })
@@ -575,7 +576,7 @@ _AKKO_YZW_ALLOWED_FEATURES: FrozenSet[bytes] = frozenset({
 
 def _akko_yzw_feature_validator(frame: bytes) -> Optional[str]:
     if frame not in _AKKO_YZW_ALLOWED_FEATURES:
-        return "Akko YZW 2.4G non-readonly feature command forbidden (allowlist: 65B 00 FD|FB 00...)"
+        return "Akko YZW 2.4G non-readonly feature command forbidden (allowlist: 65B 00 83..7C|FD|FB 00...)"
     return None
 
 

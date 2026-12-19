@@ -20,6 +20,7 @@ from providers import vgn_f1_compx as VF  # noqa: E402
 import server  # noqa: E402
 
 
+EXPECTED_ROYALAXE_REQ = bytes.fromhex("00 83 00 00 00 00 00 00 7C") + bytes(56)
 EXPECTED_MODE_REQ = bytes.fromhex("00 FD") + bytes(63)
 EXPECTED_BATTERY_REQ = bytes.fromhex("00 FB") + bytes(63)
 
@@ -37,8 +38,8 @@ def _pad64(prefix: str) -> bytes:
 
 
 def _akko_yzw_feature_validator(frame: bytes):
-    if frame not in (EXPECTED_MODE_REQ, EXPECTED_BATTERY_REQ):
-        return "Akko YZW 2.4G non-readonly feature command forbidden (allowlist: 65B 00 FD|FB 00...)"
+    if frame not in (EXPECTED_ROYALAXE_REQ, EXPECTED_MODE_REQ, EXPECTED_BATTERY_REQ):
+        return "Akko YZW 2.4G non-readonly feature command forbidden (allowlist: 65B 00 83..7C|FD|FB 00...)"
     return None
 
 
@@ -252,6 +253,88 @@ class SweepNew25A7Tests(unittest.TestCase):
                     self.assertEqual(prov.poll(), [])
                 mock_open.assert_not_called()
 
+    def test_royalaxe_request_reply_parsing_and_end_to_end_poll(self):
+        self.assertEqual(AY.make_royalaxe_battery_request(), EXPECTED_ROYALAXE_REQ)
+        self.assertEqual(len(AY.ROYALAXE_BATTERY_REQUEST), 65)
+
+        # Real capture frames (Octans #142): discharging, charging, full, and asleep.
+        self.assertEqual(AY.parse_royalaxe_battery_reply(_pad65("01 5A 00 01 00 01")), ("reading", 90, False))
+        self.assertEqual(AY.parse_royalaxe_battery_reply(_pad64("01 5A 00 01 00 01")), ("reading", 90, False))
+        self.assertEqual(AY.parse_royalaxe_battery_reply(_pad65("01 5F 01 01 00 01")), ("reading", 95, True))
+        self.assertEqual(AY.parse_royalaxe_battery_reply(_pad65("01 64 02 01 00 01")), ("reading", 100, True))
+        self.assertEqual(AY.parse_royalaxe_battery_reply(_pad65("00 55 00 00 00 00")), ("offline", None, False))
+
+        bad_royalaxe_frames = [
+            _pad65("00 00 00 00 00 00"),             # all zeros
+            EXPECTED_ROYALAXE_REQ,                   # echoed request
+            _pad65("01 00 00 01 00 01"),             # 0% out of range
+            _pad65("01 65 00 01 00 01"),             # 101% out of range
+            _pad65("01 5A 00 01 00 00"),             # missing d[5]==1 online anchor
+            _pad65("01 5A 00 00 00 01"),             # missing d[3]==1 online anchor
+            _pad65("01 5A 00 01 01 01"),             # d[4] != 0
+            _pad65("01 55 00 00 00 00"),             # d[0] != 0 for offline anchor
+            _pad65("01 5A 00 01 00 01", report_id=0x01),
+            _pad64("00 01 5A 00 01 00 01"),          # 64B must not double-strip leading 0x00
+            bytes(63),
+            bytes(66),
+            None,
+            [True, 90, 0, 1, 0, 1] + [0] * 58,
+            [1, 90, 0, 1, 0, 256] + [0] * 58,
+        ]
+        for bad in bad_royalaxe_frames:
+            with self.subTest(bad_royalaxe=repr(bad)[:40]):
+                self.assertIsNone(AY.parse_royalaxe_battery_reply(bad))
+
+        inv = _receiver_inventory()
+        mi00_path = inv[0]["path"]
+
+        for reply_hex, want_level, want_charging in (
+            ("01 5A 00 01 00 01", 90, False),
+            ("01 5F 01 01 00 01", 95, True),
+        ):
+            with self.subTest(reply=reply_hex):
+                fake = _FakeFeatureDevice([_pad65(reply_hex)])
+                prov = AY.AkkoYzwProvider()
+                with _with_akko_guard_capability(), \
+                        patch.object(AY.hidlist, "enumerate", return_value=inv), \
+                        patch.object(AY.hid, "device", return_value=fake), \
+                        patch.object(AY.time, "sleep"):
+                    statuses = prov.poll()
+
+                self.assertEqual(len(statuses), 1)
+                st = statuses[0]
+                self.assertEqual(fake.opened, [mi00_path])
+                self.assertEqual(fake.feature_writes, [EXPECTED_ROYALAXE_REQ])
+                self.assertEqual(fake.feature_gets, [(0x00, 65)])
+                self.assertEqual(fake.closed, 1)
+                self.assertEqual(st.source, "akko_yzw")
+                self.assertEqual(st.kind, "keyboard")
+                self.assertEqual(st.level, want_level)
+                self.assertEqual(st.charging, want_charging)
+                self.assertTrue(st.charging_known)
+                self.assertTrue(st.online)
+                self.assertTrue(st.connection_known)
+                self.assertEqual(st.verification_level, "C")
+                self.assertTrue(st.unconfirmed)
+
+                norm = server.normalise(st, None, server.utcnow())
+                self.assertEqual(norm["percent"], want_level)
+                self.assertEqual(norm["charging"], want_charging)
+                self.assertTrue(norm["chargingKnown"])
+
+        # Offline 0x83 reply must stop immediately without falling back to 0xFD/0xFB.
+        fake_sleep = _FakeFeatureDevice([_pad65("00 55 00 00 00 00")])
+        prov_sleep = AY.AkkoYzwProvider()
+        with _with_akko_guard_capability(), \
+                patch.object(AY.hidlist, "enumerate", return_value=inv), \
+                patch.object(AY.hid, "device", return_value=fake_sleep), \
+                patch.object(AY.time, "sleep"):
+            self.assertEqual(prov_sleep.poll(), [])
+        self.assertEqual(fake_sleep.feature_writes, [EXPECTED_ROYALAXE_REQ])
+        self.assertEqual(len(fake_sleep.feature_gets), 1)
+        self.assertEqual(fake_sleep.closed, 1)
+        self.assertTrue(any("offline/asleep" in d for d in prov_sleep.diagnostics()))
+
     def test_request_bytes_reply_parsing_and_end_to_end_poll(self):
         self.assertEqual(AY.make_mode_request(), EXPECTED_MODE_REQ)
         self.assertEqual(AY.make_battery_request(), EXPECTED_BATTERY_REQ)
@@ -262,50 +345,62 @@ class SweepNew25A7Tests(unittest.TestCase):
         self.assertTrue(AY.parse_mode_reply(_pad65("AA 55")))
         self.assertTrue(AY.parse_mode_reply(_pad64("AA 55")))
 
-        # Battery reply: 65B with leading 0x00 and stripped 64B payload, boundary levels 1 & 100, and offline.
+        # Battery reply: 65B with leading 0x00 and stripped 64B payload, boundary levels 1 & 100,
+        # DK67 read_ready=0/write_finished=1 form, and offline.
         self.assertEqual(AY.parse_battery_reply(_pad65("01 39 00 01")), ("reading", 57))
+        self.assertEqual(AY.parse_battery_reply(_pad65("00 39 00 01")), ("reading", 57))
+        self.assertEqual(AY.parse_battery_reply(_pad65("00 3D 00 01")), ("reading", 61))
         self.assertEqual(AY.parse_battery_reply(_pad64("01 64 00 00")), ("reading", 100))
         self.assertEqual(AY.parse_battery_reply(_pad65("01 01 00 00")), ("reading", 1))
         self.assertEqual(AY.parse_battery_reply(_pad65("01 39 01 00")), ("offline", None))
         self.assertEqual(AY.parse_battery_reply(_pad64("01 39 FF 00")), ("offline", None))
+        self.assertEqual(AY.parse_battery_reply(_pad65("00 3D 01 01")), ("offline", None))
 
-        # End-to-end poll: transient blank reply skipped before AA 55, then 0xFB returns 57%.
+        # End-to-end fallback after 4x all-zero or 4x echo replies to 0x83.
         inv = _receiver_inventory()
         mi00_path = inv[0]["path"]
-        fake = _FakeFeatureDevice([
-            _pad65("00 00"),        # mode check still pending
-            _pad65("AA 55"),        # mode check confirmed (keyboard on 2.4G)
-            _pad65("01 39 00 01"),  # 57%, online, can_write=1
-        ])
-        prov = AY.AkkoYzwProvider()
-        with _with_akko_guard_capability(), \
-                patch.object(AY.hidlist, "enumerate", return_value=inv), \
-                patch.object(AY.hid, "device", return_value=fake), \
-                patch.object(AY.time, "sleep"):
-            statuses = prov.poll()
+        for label, probe_replies, fb_reply, want_level in (
+            ("all_zero_akko", [_pad65("00 00")] * AY.READ_ATTEMPTS, _pad65("01 39 00 01"), 57),
+            ("echo_dk67", [EXPECTED_ROYALAXE_REQ] * AY.READ_ATTEMPTS, _pad65("00 3D 00 01"), 61),
+        ):
+            with self.subTest(fallback=label):
+                fake = _FakeFeatureDevice(probe_replies + [
+                    _pad65("00 00"),  # mode check still pending
+                    _pad65("AA 55"),  # mode check confirmed (keyboard on 2.4G)
+                    fb_reply,
+                ])
+                prov = AY.AkkoYzwProvider()
+                with _with_akko_guard_capability(), \
+                        patch.object(AY.hidlist, "enumerate", return_value=inv), \
+                        patch.object(AY.hid, "device", return_value=fake), \
+                        patch.object(AY.time, "sleep"):
+                    statuses = prov.poll()
 
-        self.assertEqual(len(statuses), 1)
-        st = statuses[0]
-        self.assertEqual(fake.opened, [mi00_path])
-        self.assertEqual(fake.feature_writes, [EXPECTED_MODE_REQ, EXPECTED_BATTERY_REQ])
-        self.assertEqual(fake.feature_gets, [(0x00, 65), (0x00, 65), (0x00, 65)])
-        self.assertEqual(fake.closed, 1)
-        self.assertEqual(st.source, "akko_yzw")
-        self.assertEqual(st.kind, "keyboard")
-        self.assertEqual(st.level, 57)
-        self.assertFalse(st.charging)
-        self.assertFalse(st.charging_known)
-        self.assertTrue(st.online)
-        self.assertTrue(st.connection_known)
-        self.assertEqual(st.verification_level, "C")
-        self.assertTrue(st.unconfirmed)
+                self.assertEqual(len(statuses), 1)
+                st = statuses[0]
+                self.assertEqual(fake.opened, [mi00_path])
+                self.assertEqual(
+                    fake.feature_writes,
+                    [EXPECTED_ROYALAXE_REQ, EXPECTED_MODE_REQ, EXPECTED_BATTERY_REQ],
+                )
+                self.assertEqual(len(fake.feature_gets), AY.READ_ATTEMPTS + 3)
+                self.assertEqual(fake.closed, 1)
+                self.assertEqual(st.source, "akko_yzw")
+                self.assertEqual(st.kind, "keyboard")
+                self.assertEqual(st.level, want_level)
+                self.assertFalse(st.charging)
+                self.assertFalse(st.charging_known)
+                self.assertTrue(st.online)
+                self.assertTrue(st.connection_known)
+                self.assertEqual(st.verification_level, "C")
+                self.assertTrue(st.unconfirmed)
 
-        norm = server.normalise(st, None, server.utcnow())
-        self.assertEqual(norm["percent"], 57)
-        self.assertEqual(norm["kind"], "keyboard")
-        self.assertIsNone(norm["charging"])
-        self.assertFalse(norm["chargingKnown"])
-        self.assertTrue(norm["unconfirmed"])
+                norm = server.normalise(st, None, server.utcnow())
+                self.assertEqual(norm["percent"], want_level)
+                self.assertEqual(norm["kind"], "keyboard")
+                self.assertIsNone(norm["charging"])
+                self.assertFalse(norm["chargingKnown"])
+                self.assertTrue(norm["unconfirmed"])
 
     def test_rejects_bad_frames_stops_after_failed_mode_check_and_handles_offline(self):
         bad_mode_frames = [
@@ -328,7 +423,9 @@ class SweepNew25A7Tests(unittest.TestCase):
 
         bad_battery_frames = [
             EXPECTED_BATTERY_REQ,                   # echoed request
-            _pad65("00 39 00 01"),                  # can_read != 1
+            _pad65("00 39 00 00"),                  # neither read_ready nor write_finished set
+            _pad65("01 39 00 02"),                  # invalid write_finished byte
+            _pad65("00 39 02 01"),                  # unexpected offline byte when read_ready=0
             _pad65("02 39 00 01"),                  # unexpected status byte
             _pad65("01 00 00 01"),                  # 0% out of range
             _pad65("01 65 00 01"),                  # 101% out of range
@@ -348,37 +445,57 @@ class SweepNew25A7Tests(unittest.TestCase):
 
         inv = _receiver_inventory()
 
-        # Mode handshake unanswered -> step 2 (0xFB) must NEVER be sent.
-        fake_no_mode = _FakeFeatureDevice([_pad65("00 00")] * 4)
+        # Unexpected non-zero 0x83 reply must NOT fall back to 0xFD/0xFB.
+        fake_unexpected = _FakeFeatureDevice([_pad65("99 55 00 00 00 00")] + [_pad65("00 00")] * 3)
+        prov_unexp = AY.AkkoYzwProvider()
+        with _with_akko_guard_capability(), \
+                patch.object(AY.hidlist, "enumerate", return_value=inv), \
+                patch.object(AY.hid, "device", return_value=fake_unexpected), \
+                patch.object(AY.time, "sleep"):
+            self.assertEqual(prov_unexp.poll(), [])
+        self.assertEqual(fake_unexpected.feature_writes, [EXPECTED_ROYALAXE_REQ])
+        self.assertEqual(fake_unexpected.closed, 1)
+        self.assertTrue(any("fallback skipped" in d for d in prov_unexp.diagnostics()))
+
+        # Mode handshake unanswered after 4x zero 0x83 replies -> step 2 (0xFB) must NEVER be sent.
+        fake_no_mode = _FakeFeatureDevice([_pad65("00 00")] * AY.READ_ATTEMPTS + [_pad65("00 00")] * AY.READ_ATTEMPTS)
         prov = AY.AkkoYzwProvider()
         with _with_akko_guard_capability(), \
                 patch.object(AY.hidlist, "enumerate", return_value=inv), \
                 patch.object(AY.hid, "device", return_value=fake_no_mode), \
                 patch.object(AY.time, "sleep"):
             self.assertEqual(prov.poll(), [])
-        self.assertEqual(fake_no_mode.feature_writes, [EXPECTED_MODE_REQ])
-        self.assertEqual(len(fake_no_mode.feature_gets), AY.READ_ATTEMPTS)
+        self.assertEqual(fake_no_mode.feature_writes, [EXPECTED_ROYALAXE_REQ, EXPECTED_MODE_REQ])
+        self.assertEqual(len(fake_no_mode.feature_gets), AY.READ_ATTEMPTS * 2)
         self.assertEqual(fake_no_mode.closed, 1)
         self.assertTrue(any("mode handshake unanswered" in d for d in prov.diagnostics()))
 
-        # Offline reply after 0xFB -> stop immediately without reporting stale percentage.
-        fake_offline = _FakeFeatureDevice([_pad64("AA 55"), _pad65("01 39 01 00")])
-        prov_off = AY.AkkoYzwProvider()
-        with _with_akko_guard_capability(), \
-                patch.object(AY.hidlist, "enumerate", return_value=inv), \
-                patch.object(AY.hid, "device", return_value=fake_offline), \
-                patch.object(AY.time, "sleep"):
-            self.assertEqual(prov_off.poll(), [])
-        self.assertEqual(fake_offline.feature_writes, [EXPECTED_MODE_REQ, EXPECTED_BATTERY_REQ])
-        self.assertEqual(len(fake_offline.feature_gets), 2)
-        self.assertEqual(fake_offline.closed, 1)
-        self.assertTrue(any("offline/asleep" in d for d in prov_off.diagnostics()))
+        # Offline reply after fallback 0xFB -> stop immediately without reporting stale percentage.
+        for off_hex in ("01 39 01 00", "00 3D 01 01"):
+            with self.subTest(offline_fb=off_hex):
+                fake_offline = _FakeFeatureDevice(
+                    [_pad65("00 00")] * AY.READ_ATTEMPTS + [_pad64("AA 55"), _pad65(off_hex)]
+                )
+                prov_off = AY.AkkoYzwProvider()
+                with _with_akko_guard_capability(), \
+                        patch.object(AY.hidlist, "enumerate", return_value=inv), \
+                        patch.object(AY.hid, "device", return_value=fake_offline), \
+                        patch.object(AY.time, "sleep"):
+                    self.assertEqual(prov_off.poll(), [])
+                self.assertEqual(
+                    fake_offline.feature_writes,
+                    [EXPECTED_ROYALAXE_REQ, EXPECTED_MODE_REQ, EXPECTED_BATTERY_REQ],
+                )
+                self.assertEqual(len(fake_offline.feature_gets), AY.READ_ATTEMPTS + 2)
+                self.assertEqual(fake_offline.closed, 1)
+                self.assertTrue(any("offline/asleep" in d for d in prov_off.diagnostics()))
 
-        # Short write, OSError on send, and OSError on get all fail closed and close handle.
+        # Short write, OSError on send, and OSError on get all fail closed without fallback and close handle.
         for kwargs in (
             {"short_write": True},
             {"io_error_on_send": True},
             {"feature_replies": [OSError("get failed")] * AY.READ_ATTEMPTS},
+            {"feature_replies": [OSError("get failed")] + [_pad65("00 00")] * (AY.READ_ATTEMPTS - 1)},
         ):
             with self.subTest(io_case=kwargs):
                 fake_err = _FakeFeatureDevice(**kwargs)
@@ -388,18 +505,13 @@ class SweepNew25A7Tests(unittest.TestCase):
                         patch.object(AY.hid, "device", return_value=fake_err), \
                         patch.object(AY.time, "sleep"):
                     self.assertEqual(prov_err.poll(), [])
+                self.assertEqual(len(fake_err.feature_writes), 1)
+                self.assertEqual(fake_err.feature_writes[0], EXPECTED_ROYALAXE_REQ)
                 self.assertEqual(fake_err.closed, 1)
 
     def test_proposed_hid_guard_allowlist_and_static_source_contract(self):
-        pol = replace(
-            hid_guard.policy_for("akko_yzw", allowed_paths=hid_guard.UNRESTRICTED_PATHS),
-            read_only=False,
-            allow_write=False,
-            allow_feature=True,
-            write_validator=hid_guard._forbid_output_write("Akko YZW 2.4G"),
-            feature_validator=_akko_yzw_feature_validator,
-            tier=hid_guard.WriteTier.TIER_1_BATTERY_QUERY,
-        )
+        self.assertNotIn("akko_yzw", server.NO_CHARGING_EVIDENCE)
+        pol = hid_guard.policy_for("akko_yzw", allowed_paths=hid_guard.UNRESTRICTED_PATHS)
 
         class _Sink:
             def __init__(self):
@@ -414,18 +526,21 @@ class SweepNew25A7Tests(unittest.TestCase):
 
         sink = _Sink()
         guarded = hid_guard.GuardedHidDevice(sink, pol)
+        self.assertEqual(guarded.send_feature_report(EXPECTED_ROYALAXE_REQ), 65)
         self.assertEqual(guarded.send_feature_report(EXPECTED_MODE_REQ), 65)
         self.assertEqual(guarded.send_feature_report(EXPECTED_BATTERY_REQ), 65)
-        self.assertEqual(sink.features, [EXPECTED_MODE_REQ, EXPECTED_BATTERY_REQ])
+        self.assertEqual(sink.features, [EXPECTED_ROYALAXE_REQ, EXPECTED_MODE_REQ, EXPECTED_BATTERY_REQ])
 
         for bad_feature in (
-            bytes((0x00, 0xFC)) + bytes(63),          # non-query opcode
-            bytes((0x00, 0xFD, 0x01)) + bytes(62),    # non-zero tail
-            bytes((0x01, 0xFD)) + bytes(63),          # wrong report ID
-            bytes((0x00, 0xFD)) + bytes(62),          # wrong length (64B)
-            bytes((0x00, 0xFA)) + bytes(63),          # write/config opcode
+            bytes((0x00, 0x83, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x7B)) + bytes(56),  # bad checksum
+            bytes((0x00, 0x83)) + bytes(63),                                             # missing checksum
+            bytes((0x00, 0xFC)) + bytes(63),                                             # non-query opcode
+            bytes((0x00, 0xFD, 0x01)) + bytes(62),                                       # non-zero tail
+            bytes((0x01, 0xFD)) + bytes(63),                                             # wrong report ID
+            bytes((0x00, 0xFD)) + bytes(62),                                             # wrong length (64B)
+            bytes((0x00, 0xFA)) + bytes(63),                                             # write/config opcode
         ):
-            with self.subTest(bad_feature=bad_feature[:4].hex()):
+            with self.subTest(bad_feature=bad_feature[:9].hex()):
                 with self.assertRaises(hid_guard.HidWriteBlockedError):
                     guarded.send_feature_report(bad_feature)
 
@@ -435,7 +550,7 @@ class SweepNew25A7Tests(unittest.TestCase):
         src = known_ids.StaticSource(ENGINE / "providers" / "akko_yzw.py")
         self.assertEqual(src.get("VID"), 0x25A7)
         rows = [(src.literal(k), src.name(v)) for k, v in src.table("PIDS")]
-        self.assertEqual(rows, [(0x2420, "Akko / 御斧 Y98 / 达摩鲨 K7 Pro 2.4G 键盘")])
+        self.assertEqual(rows, [(0x2420, "Akko / 御斧 R87 / R100 / Y98 / 达摩鲨 K7 Pro 2.4G 键盘")])
 
     def test_malformed_inventory_strict_int_and_close_value_error(self):
         base = _receiver_inventory()[0]
@@ -457,7 +572,7 @@ class SweepNew25A7Tests(unittest.TestCase):
 
         # ValueError during dev.close() must not discard a valid battery reading
         inv = [None, "junk", dict(base, product_id=["bad"])] + _receiver_inventory()
-        fake = _FakeFeatureDevice([_pad65("AA 55"), _pad65("01 39 00 01")])
+        fake = _FakeFeatureDevice([_pad65("01 5A 00 01 00 01")])
 
         def _bad_close():
             fake.closed += 1
@@ -471,7 +586,9 @@ class SweepNew25A7Tests(unittest.TestCase):
                 patch.object(AY.time, "sleep"):
             statuses = prov.poll()
         self.assertEqual(len(statuses), 1)
-        self.assertEqual(statuses[0].level, 57)
+        self.assertEqual(statuses[0].level, 90)
+        self.assertFalse(statuses[0].charging)
+        self.assertTrue(statuses[0].charging_known)
         self.assertEqual(fake.closed, 1)
         self.assertTrue(any("close failed" in d for d in prov.diagnostics()))
 
