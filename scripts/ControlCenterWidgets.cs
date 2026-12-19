@@ -265,7 +265,7 @@ namespace AtkBatteryTray {
             new ControlCenterSearchSettingItem { Title = "主面板常驻应用音量", Subtitle = "设置 · 在托盘主面板底部直接常驻最多 2 个发声应用滑块", Keywords = "常驻 应用音量 混音器 滑块 主面板 inline mixer volume yyyl", Page = ControlCenterPage.Settings },
             new ControlCenterSearchSettingItem { Title = "板载 DPI 档位快捷切换与自定义档位", Subtitle = "设置 / 设备 · 自定义 1–6 个快捷 DPI 档位与实时同步", Keywords = "dpi 灵敏度 档位 鼠标切换 自定义 3档 数量 同步 custom stages", Page = ControlCenterPage.Settings },
             new ControlCenterSearchSettingItem { Title = "记住上次电量与刷新频率", Subtitle = "设置 · 休眠缓存显示与后台轮询秒数", Keywords = "记住 缓存 休眠 离线 刷新 轮询 间隔 cache remember interval", Page = ControlCenterPage.Settings },
-            new ControlCenterSearchSettingItem { Title = "检查更新与包含测试版更新", Subtitle = "设置 · 在线检查更新、开启包含测试版更新与网盘下载", Keywords = "更新 版本 测试版 beta 包含测试版更新 提醒测试版更新 检查更新 正式版 网盘 夸克 百度 uc update download gx", Page = ControlCenterPage.Settings },
+            new ControlCenterSearchSettingItem { Title = "检查更新与包含测试版更新", Subtitle = "设置 · 在线检查更新、开启包含测试版更新与网盘下载", Keywords = "更新 版本 测试版 beta 包含测试版更新 提醒测试版更新 检查更新 正式版 网盘 夸克 百度 uc 迅雷 xunlei update download gx", Page = ControlCenterPage.Settings },
             new ControlCenterSearchSettingItem { Title = "托盘弹窗布局与字号", Subtitle = "外观 · 紧凑/网格布局与大字号辅助模式", Keywords = "布局 紧凑 网格 列表 字号 大字体 layout grid font", Page = ControlCenterPage.Appearance },
             new ControlCenterSearchSettingItem { Title = "设备总览与电量续航趋势", Subtitle = "设备 · 24 小时 / 7 天曲线与设备改名", Keywords = "设备 电量 趋势 续航 改名 名称 鼠标 键盘 耳机 手柄 device sb", Page = ControlCenterPage.Devices },
             new ControlCenterSearchSettingItem { Title = "诊断日志与外设适配资料导出", Subtitle = "诊断与反馈 · 脱敏 HID 报告与读取器健康状态", Keywords = "诊断 日志 导出 hid 适配资料 读取器 diagnostics zd", Page = ControlCenterPage.Diagnostics },

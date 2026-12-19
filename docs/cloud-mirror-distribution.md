@@ -1,19 +1,20 @@
-# 三网盘分发、Manifest v2 签名清单与反馈运维手册
+# 四网盘分发、Manifest v2 签名清单与反馈运维手册
 
 本文档说明从 GitHub Release 附件分发向**云网盘官方直连 + 签名 Manifest v2 清单 + 去 GitHub 外跳中继反馈**迁移后的架构约束、发版作业流程、链接活性巡检以及后续私有反馈仓库迁移步骤。
 
 ## 1. 分发模型总览
 
 - **主源码仓库**：保持公开并延续 `AGPL-3.0-only` 许可证与 GitHub Windows CI 构建（不产生私有仓 Windows Runner 计费）。
-- **软件本体下载渠道**：统一通过三家国内网盘（默认优先级与自动切换顺序）：
+- **软件本体下载渠道**：统一通过四家国内网盘（默认优先级与自动切换顺序）：
   1. **夸克网盘 (`quark`)**：首选主线路，默认免提取码或按链接指引下载完整文件夹。
   2. **百度网盘 (`baidu`)**：备用线路，点击客户端按钮时自动将提取码（`w787`）写入剪贴板。
   3. **UC 网盘 (`uc`)**：备用线路。
+  4. **迅雷网盘 (`xunlei`)**：备用线路，点击客户端按钮时自动将提取码（`uigr`）写入剪贴板（经 WS NAS CloudDrive2 FUSE `/volume3/docker/clouddrive2/CloudNAS/迅雷云盘/battery` 自动同步）。
 - **更新发现机制**：客户端不再向 `api.github.com` 发起在线更新查询或自动下载 `.zip`；改为定时或手动向中继请求轻量 HTTPS 清单：
   - 清单：`https://fb.ugnas.cc/update/v2/latest.json`
   - 签名：`https://fb.ugnas.cc/update/v2/latest.json.sig`
-- **应用内交互**：发现新版本后弹出**网盘直连更新窗口**，展示本次更新亮点与说明，并提供夸克（推荐主按钮）/ 百度（点击自动复制提取码）/ UC 三个直达按钮；控制中心「设置」页常驻「网盘下载」入口。
-- **外设卡片透明图片素材库（可选独立目录）**：仅通过 UC 网盘独立目录 `/UC/battery-images`（分享链接：`https://drive.uc.cn/s/dfac4eaa66bb4?public=1`）以品类 ZIP + 实装预览图 + 说明 TXT 形式分发，与主程序三网盘 `/<Cloud>/battery` 完全隔离，避免触及单目录文件数上限且不影响主程序转存归因。
+- **应用内交互**：发现新版本后弹出**网盘直连更新窗口**，展示本次更新亮点与说明，并提供夸克（推荐主按钮）/ 百度（点击自动复制提取码）/ UC / 迅雷（点击自动复制提取码）四个直达按钮；控制中心「设置」页常驻「网盘下载」入口。
+- **外设卡片透明图片素材库（可选独立目录）**：仅通过 UC 网盘独立目录 `/UC/battery-images`（分享链接：`https://drive.uc.cn/s/dfac4eaa66bb4?public=1`）以品类 ZIP + 实装预览图 + 说明 TXT 形式分发，与主程序四网盘 `/<Cloud>/battery` 完全隔离，避免触及单目录文件数上限且不影响主程序转存归因。
 
 ---
 
@@ -28,7 +29,7 @@
 | `schema` / `app_id` | `schema == 2`，`app_id == "myfinder-device-battery"` |
 | `seq` 防回滚 | 严格单调递增正整数（`>= 1` 且 `>= state.ManifestSeq`），拒绝回滚 |
 | `expires_at_utc` | 必须为合法 UTC ISO-8601 时间且大于 `published_at_utc` 与当前时间（最长有效期 <= 400 天） |
-| 域名白名单 | 网盘 URL 仅允许 HTTPS 默认端口（无凭据/片段/`..`），主机严格限定 `pan.quark.cn`、`pan.baidu.com`、`drive.uc.cn`、`yun.uc.cn` |
+| 域名白名单 | 网盘 URL 仅允许 HTTPS 默认端口（无凭据/片段/`..`），主机严格限定 `pan.quark.cn`、`pan.baidu.com`、`drive.uc.cn`、`yun.uc.cn`、`pan.xunlei.com`（旧版兼容红线：线上 `latest.json` 顶层 `mirrors` 仅放前 4 个旧主机，迅雷等新增主机通过可选 `extra_mirrors` 下发，旧版 `DataContractJsonSerializer` 自动忽略未知字段不断链，新版客户端自动合并校验并显示四网盘） |
 | `channels.stable` / `beta` | 校验语义化版本；`stable` 通道禁止出现 prerelease 后缀；清洗 `highlights` / `notes` / `notice` |
 
 > [!IMPORTANT]
@@ -45,11 +46,14 @@
   "published_at_utc": "2026-12-10T12:00:00Z",
   "expires_at_utc": "2027-03-10T12:00:00Z",
   "min_supported_version": "1.4.2",
-  "notice": "已启用三网盘直连分发，请下载完整文件夹（勿只下载单个 .bat/.exe）后运行安装或启动。",
+  "notice": "已启用国内四网盘直连分发，请下载完整文件夹（勿只下载单个 .bat/.exe）后运行安装或启动。",
   "mirrors": [
     { "id": "quark", "label": "夸克网盘", "url": "https://pan.quark.cn/s/830cd77d3acc" },
     { "id": "baidu", "label": "百度网盘", "url": "https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787", "extract_code": "w787" },
     { "id": "uc", "label": "UC 网盘", "url": "https://drive.uc.cn/s/bb1c3997ffb14?public=1" }
+  ],
+  "extra_mirrors": [
+    { "id": "xunlei", "label": "迅雷网盘", "url": "https://pan.xunlei.com/s/VP9CvwNUiYxJtPMf2IFQ0f5YA1?pwd=uigr", "extract_code": "uigr" }
   ],
   "channels": {
     "stable": {
@@ -72,7 +76,7 @@
 
 ## 3. 生成、签名与发布 Manifest v2 作业流
 
-1. 完成构建打包与全量测试，并将解压版文件夹 + `版本更新说明.txt` + `使用教程.txt` 同步到夸克 / 百度 / UC 三网盘（参考 `.ai/release/Sync-DomesticMirrors.ps1`）。
+1. 完成构建打包与全量测试，并将解压版文件夹 + `版本更新说明.txt` + `使用教程.txt` 同步到夸克 / 百度 / UC / 迅雷四网盘（参考 `.ai/release/Sync-DomesticMirrors.ps1`）。
 2. 使用离线签名脚本生成并发签 `latest.json` 与 `latest.json.sig`：
 
 ```powershell
@@ -80,7 +84,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Sign-UpdateManifest.
   -Version 1.4.3 `
   -BetaVersion 1.4.4-beta.1 `
   -Seq 10 `
-  -Highlights @('三网盘直连更新与 5 项安装体验优化') `
+  -Highlights @('四网盘直连更新与 5 项安装体验优化') `
   -NotesFile .ai\release\notes-1.4.3.md `
   -PrivateKeyPath C:\Users\Administrator\.myfinder-release\update-signing-private.xml `
   -OutputDirectory D:\AIWorkspace\ops\myfinder-update-stage
@@ -90,11 +94,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Sign-UpdateManifest.
 
 ---
 
-## 4. 三网盘分享链接每日活性巡检（Worker / NAS Cron 方案）
+## 4. 四网盘分享链接每日活性巡检（Worker / NAS Cron 方案）
 
 由于网盘分享链接偶发过期或提取码异常，建议在 NAS 或独立巡检脚本中每日执行一次只读 HTTP 探测（不下载包体、不改写分享页）：
 
-1. 拉取当前线上的 `https://fb.ugnas.cc/update/v2/latest.json`，解析 `mirrors` 数组（以及 `channels.*.mirrors`）。
+1. 拉取当前线上的 `https://fb.ugnas.cc/update/v2/latest.json`，解析 `mirrors` 与 `extra_mirrors` 数组（以及 `channels.*.mirrors` / `channels.*.extra_mirrors`）。
 2. 对每个镜像发送 `HEAD` 或轻量 `GET`（5–10 秒超时，禁止跟随危险跨站重定向至非白名单域名）：
    - HTTP 状态异常（404 / 410 / 5xx）或页面正文匹配“分享已取消”“链接不存在”“已失效”时标为告警；
    - 连续 2 次检测失败即通过 `ayugram` / Telegram 通知维护者及时补档并递增 `seq` 重新签发清单。

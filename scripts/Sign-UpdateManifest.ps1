@@ -10,7 +10,9 @@ param(
     [string]$BaiduUrl='https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787',
     [string]$BaiduExtractCode='w787',
     [string]$UcUrl='https://drive.uc.cn/s/bb1c3997ffb14?public=1',
-    [string]$Notice='已启用三网盘直连分发，请下载完整文件夹（勿只下载单个 .bat/.exe）后运行安装或启动。',
+    [string]$XunleiUrl='https://pan.xunlei.com/s/VP9CvwNUiYxJtPMf2IFQ0f5YA1?pwd=uigr',
+    [string]$XunleiExtractCode='uigr',
+    [string]$Notice='已启用国内四网盘直连分发，请下载完整文件夹（勿只下载单个 .bat/.exe）后运行安装或启动。',
     [string]$MinSupportedVersion='',
     [Parameter(Mandatory=$true)][long]$Seq,
     [int]$ValidDays=90,
@@ -59,12 +61,19 @@ if(-not (Test-Path -LiteralPath $PrivateKeyPath -PathType Leaf) -or (Get-Item -L
     throw 'A private key XML file is required.'
 }
 
-$allowedHosts=@('pan.quark.cn','pan.baidu.com','drive.uc.cn','yun.uc.cn')
-Assert-MirrorUrl $QuarkUrl $allowedHosts
-Assert-MirrorUrl $BaiduUrl $allowedHosts
-Assert-MirrorUrl $UcUrl $allowedHosts
+$legacyAllowedHosts=@('pan.quark.cn','pan.baidu.com','drive.uc.cn','yun.uc.cn')
+$extraAllowedHosts=@('pan.quark.cn','pan.baidu.com','drive.uc.cn','yun.uc.cn','pan.xunlei.com')
+Assert-MirrorUrl $QuarkUrl $legacyAllowedHosts
+Assert-MirrorUrl $BaiduUrl $legacyAllowedHosts
+Assert-MirrorUrl $UcUrl $legacyAllowedHosts
 if(-not [string]::IsNullOrEmpty($BaiduExtractCode) -and $BaiduExtractCode -notmatch '^[A-Za-z0-9_-]{1,32}$') {
     throw 'Invalid Baidu extract code.'
+}
+if(-not [string]::IsNullOrWhiteSpace($XunleiUrl)) {
+    Assert-MirrorUrl $XunleiUrl $extraAllowedHosts
+    if(-not [string]::IsNullOrEmpty($XunleiExtractCode) -and $XunleiExtractCode -notmatch '^[A-Za-z0-9_-]{1,32}$') {
+        throw 'Invalid Xunlei extract code.'
+    }
 }
 
 $publicKey=$ExpectedPublicKeyXml
@@ -95,6 +104,14 @@ $mirrors=@(
     [ordered]@{id='baidu';label='百度网盘';url=$BaiduUrl;extract_code=$BaiduExtractCode},
     [ordered]@{id='uc';label='UC 网盘';url=$UcUrl}
 )
+$extraMirrors=@()
+if(-not [string]::IsNullOrWhiteSpace($XunleiUrl)) {
+    $xunleiEntry=[ordered]@{id='xunlei';label='迅雷网盘';url=$XunleiUrl}
+    if(-not [string]::IsNullOrEmpty($XunleiExtractCode)) {
+        $xunleiEntry.extract_code=$XunleiExtractCode
+    }
+    $extraMirrors=@($xunleiEntry)
+}
 
 function Build-SponsorPackageMetadata([string]$Directory,[string]$TargetVersion,[string]$ExpectedPubKey) {
     $dirFull = [IO.Path]::GetFullPath($Directory)
@@ -194,6 +211,9 @@ if(-not [string]::IsNullOrWhiteSpace($Notice)) {
     $manifest.notice=$Notice
 }
 $manifest.mirrors=$mirrors
+if($extraMirrors.Count -gt 0) {
+    $manifest.extra_mirrors=$extraMirrors
+}
 $manifest.channels=$channels
 
 $utf8NoBom=New-Object System.Text.UTF8Encoding($false)

@@ -400,7 +400,7 @@ namespace AtkBatteryTray {
                 Name="CloudMirrorButton_"+entry.Id,
                 Text=buttonText,
                 AutoSize=true,
-                Margin=new Padding(0,0,8,0),
+                Margin=new Padding(0,0,8,6),
                 TabIndex=index+1
             };
             mirrorButton.Click+=delegate{OpenMirrorEntry(entry);};

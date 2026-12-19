@@ -625,7 +625,7 @@ namespace AtkBatteryTray {
                         }
                     }, owner.UpdateCloudMirrorsList, delegate(string code) {
                         UpdateCloudMirrorMenu.CopyExtractCodeSafely(code);
-                        ShowNotice("已复制百度网盘提取码（" + code + "），正在打开网盘…");
+                        ShowNotice("已复制网盘提取码（" + code + "），正在打开网盘…");
                     });
                 }, false, false);
                 cloudMirrorBtn.Name = "CloudMirrorDownloadButton";
@@ -643,7 +643,7 @@ namespace AtkBatteryTray {
             autoUpdate.Toggled += delegate { UpdatePreferenceInPlace(delegate(AudioBindings p) { p.AutoCheckUpdates = autoUpdate.Checked; }); };
             extRows.Add(CreateSettingRow(
                 Localization.T("settings.update.auto_title", "自动检查更新"),
-                Localization.T("settings.update.auto_desc", "定期检查签名版本清单（通过夸克 / 百度 / UC 网盘直连下载）"),
+                Localization.T("settings.update.auto_desc", "定期检查签名版本清单（通过夸克 / 百度 / UC / 迅雷网盘直连下载）"),
                 autoUpdate, true));
 
             var badgeToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.ShowUpdateBadge };

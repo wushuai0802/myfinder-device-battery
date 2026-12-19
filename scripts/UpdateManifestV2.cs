@@ -28,6 +28,7 @@ namespace AtkBattery {
         [DataMember(Name="notes",EmitDefaultValue=false)] public string Notes {get;set;}
         [DataMember(Name="notice",EmitDefaultValue=false)] public string Notice {get;set;}
         [DataMember(Name="mirrors",EmitDefaultValue=false)] public UpdateMirrorEntry[] Mirrors {get;set;}
+        [DataMember(Name="extra_mirrors",EmitDefaultValue=false)] public UpdateMirrorEntry[] ExtraMirrors {get;set;}
         [DataMember(Name="sponsor_package",EmitDefaultValue=false)] public UpdateSponsorPackage SponsorPackage {get;set;}
     }
 
@@ -46,6 +47,7 @@ namespace AtkBattery {
         [DataMember(Name="min_supported_version",EmitDefaultValue=false)] public string MinSupportedVersion {get;set;}
         [DataMember(Name="notice",EmitDefaultValue=false)] public string Notice {get;set;}
         [DataMember(Name="mirrors",EmitDefaultValue=false)] public UpdateMirrorEntry[] Mirrors {get;set;}
+        [DataMember(Name="extra_mirrors",EmitDefaultValue=false)] public UpdateMirrorEntry[] ExtraMirrors {get;set;}
         [DataMember(Name="channels")] public UpdateMirrorChannels Channels {get;set;}
     }
 
@@ -59,8 +61,36 @@ namespace AtkBattery {
             "pan.quark.cn",
             "pan.baidu.com",
             "drive.uc.cn",
-            "yun.uc.cn"
+            "yun.uc.cn",
+            "pan.xunlei.com"
         };
+
+        static UpdateMirrorEntry[] CombineMirrors(UpdateMirrorEntry[] primary,UpdateMirrorEntry[] extra) {
+            int pLen=primary==null?0:primary.Length;
+            int eLen=extra==null?0:extra.Length;
+            if(pLen==0&&eLen==0)return new UpdateMirrorEntry[0];
+            if(eLen==0)return primary;
+            if(pLen==0)return extra;
+            var merged=new UpdateMirrorEntry[pLen+eLen];
+            Array.Copy(primary,0,merged,0,pLen);
+            Array.Copy(extra,0,merged,pLen,eLen);
+            return merged;
+        }
+
+        static UpdateMirrorEntry[] ResolveEffectiveMirrors(UpdateMirrorChannel channel,UpdateManifestV2 manifest) {
+            if(channel!=null&&channel.Mirrors!=null&&channel.Mirrors.Length>0) {
+                return CombineMirrors(channel.Mirrors,channel.ExtraMirrors);
+            }
+            UpdateMirrorEntry[] extra=(channel!=null&&channel.ExtraMirrors!=null&&channel.ExtraMirrors.Length>0)
+                ?channel.ExtraMirrors
+                :(manifest==null?null:manifest.ExtraMirrors);
+            return CombineMirrors(manifest==null?null:manifest.Mirrors,extra);
+        }
+
+        internal static CloudMirrorLink[] ToEffectiveGlobalMirrors(UpdateManifestV2 manifest) {
+            if(manifest==null)return new CloudMirrorLink[0];
+            return ToCloudMirrors(CombineMirrors(manifest.Mirrors,manifest.ExtraMirrors));
+        }
 
         internal static bool IsAllowedMirrorUri(Uri uri) {
             if(uri==null||!uri.IsAbsoluteUri||uri.Scheme!=Uri.UriSchemeHttps||!uri.IsDefaultPort||uri.UserInfo.Length!=0||uri.Fragment.Length!=0)return false;
@@ -121,22 +151,22 @@ namespace AtkBattery {
                 UpdateVersion.Parse(manifest.MinSupportedVersion);
             }
             SanitizeText(manifest.Notice,MaxNoticeLength);
-            ValidateMirrorEntries(manifest.Mirrors,false);
+            ValidateMirrorEntries(CombineMirrors(manifest.Mirrors,manifest.ExtraMirrors),false);
             if(manifest.Channels==null||(manifest.Channels.Stable==null&&manifest.Channels.Beta==null)) {
                 throw new InvalidDataException("Update manifest contains no release channels.");
             }
-            if(manifest.Channels.Stable!=null)ValidateChannel(manifest.Channels.Stable,false,manifest.Mirrors);
-            if(manifest.Channels.Beta!=null)ValidateChannel(manifest.Channels.Beta,true,manifest.Mirrors);
+            if(manifest.Channels.Stable!=null)ValidateChannel(manifest.Channels.Stable,false,manifest);
+            if(manifest.Channels.Beta!=null)ValidateChannel(manifest.Channels.Beta,true,manifest);
         }
 
-        static void ValidateChannel(UpdateMirrorChannel channel,bool isBeta,UpdateMirrorEntry[] fallbackMirrors) {
+        static void ValidateChannel(UpdateMirrorChannel channel,bool isBeta,UpdateManifestV2 manifest) {
             UpdateVersion parsed=UpdateVersion.Parse(channel.Version);
             if(!isBeta&&parsed.IsBeta)throw new InvalidDataException("Stable channel cannot point to a prerelease version.");
             if(!String.IsNullOrWhiteSpace(channel.PublishedAtUtc))ParseUtcTimestamp(channel.PublishedAtUtc,"channel.published_at_utc");
             SanitizeText(channel.Notice,MaxNoticeLength);
             SanitizeHighlights(channel.Highlights);
             UpdateText.Notes(channel.Notes);
-            UpdateMirrorEntry[] effective=(channel.Mirrors!=null&&channel.Mirrors.Length>0)?channel.Mirrors:fallbackMirrors;
+            UpdateMirrorEntry[] effective=ResolveEffectiveMirrors(channel,manifest);
             ValidateMirrorEntries(effective,true);
             if(channel.SponsorPackage!=null) {
                 var pkg=channel.SponsorPackage;
@@ -214,7 +244,7 @@ namespace AtkBattery {
 
         static UpdateRelease BuildRelease(UpdateMirrorChannel channel,bool isBeta,UpdateManifestV2 manifest) {
             UpdateVersion parsed=UpdateVersion.Parse(channel.Version);
-            UpdateMirrorEntry[] entries=(channel.Mirrors!=null&&channel.Mirrors.Length>0)?channel.Mirrors:manifest.Mirrors;
+            UpdateMirrorEntry[] entries=ResolveEffectiveMirrors(channel,manifest);
             string[] highlights=SanitizeHighlights(channel.Highlights);
             string notes=UpdateText.Notes(channel.Notes);
             string notice=SanitizeText(!String.IsNullOrWhiteSpace(channel.Notice)?channel.Notice:manifest.Notice,MaxNoticeLength);

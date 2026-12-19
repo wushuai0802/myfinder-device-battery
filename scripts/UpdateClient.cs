@@ -78,7 +78,8 @@ namespace AtkBattery {
         internal static readonly CloudMirrorLink[] All=new[]{
             new CloudMirrorLink("quark","夸克网盘","https://pan.quark.cn/s/830cd77d3acc"),
             new CloudMirrorLink("baidu","百度网盘","https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787","w787"),
-            new CloudMirrorLink("uc","UC 网盘","https://drive.uc.cn/s/bb1c3997ffb14?public=1")
+            new CloudMirrorLink("uc","UC 网盘","https://drive.uc.cn/s/bb1c3997ffb14?public=1"),
+            new CloudMirrorLink("xunlei","迅雷网盘","https://pan.xunlei.com/s/VP9CvwNUiYxJtPMf2IFQ0f5YA1?pwd=uigr","uigr")
         };
         internal static CloudMirrorLink Find(string id){
             if(String.IsNullOrWhiteSpace(id))return null;
@@ -472,7 +473,7 @@ namespace AtkBattery {
                 var releases=UpdateManifestV2Validator.ToReleases(manifest);
                 UpdateRelease candidate;
                 lock(gate)candidate=UpdateCatalog.Select(releases,current,state.SkippedVersion,betas);
-                CloudMirrorLink[] globalMirrors=UpdateManifestV2Validator.ToCloudMirrors(manifest.Mirrors);
+                CloudMirrorLink[] globalMirrors=UpdateManifestV2Validator.ToEffectiveGlobalMirrors(manifest);
                 if(globalMirrors.Length==0&&releases.Length>0){
                     globalMirrors=(candidate!=null&&candidate.CloudMirrors!=null&&candidate.CloudMirrors.Length>0)?candidate.CloudMirrors:releases[0].CloudMirrors;
                 }

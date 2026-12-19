@@ -578,14 +578,16 @@ static class UpdateTests {
         Reject(()=>UpdateNetwork.ValidateUri(new Uri("https://dl.ugnas.cc/releases/download/v1.4.2/SHA256SUMS.txt"),false),"third-party mirror host is strictly rejected by UpdateNetwork");
         Reject(()=>UpdateNetwork.ValidateUri(new Uri("https://dl.ugnas.cc/releases/download/v1.4.2/SHA256SUMS.txt"),true),"third-party mirror redirect is strictly rejected by UpdateNetwork");
 
-        // 2) Curated official cloud drive share links (Quark / Baidu with extract code / UC).
-        Check(UpdateCloudMirrors.All.Length==3&&UpdateCloudMirrors.All[0].Id=="quark"&&UpdateCloudMirrors.All[1].Id=="baidu"&&UpdateCloudMirrors.All[2].Id=="uc","default cloud mirror order prioritizes Quark -> Baidu -> UC");
+        // 2) Curated official cloud drive share links (Quark / Baidu / UC / Xunlei).
+        Check(UpdateCloudMirrors.All.Length==4&&UpdateCloudMirrors.All[0].Id=="quark"&&UpdateCloudMirrors.All[1].Id=="baidu"&&UpdateCloudMirrors.All[2].Id=="uc"&&UpdateCloudMirrors.All[3].Id=="xunlei","default cloud mirror order prioritizes Quark -> Baidu -> UC -> Xunlei");
         var uc=UpdateCloudMirrors.Find("uc");
         var quark=UpdateCloudMirrors.Find("quark");
         var baidu=UpdateCloudMirrors.Find("baidu");
+        var xunlei=UpdateCloudMirrors.Find("xunlei");
         Check(uc!=null&&uc.Url=="https://drive.uc.cn/s/bb1c3997ffb14?public=1"&&uc.MenuLabel=="UC 网盘","UC cloud drive link exact");
         Check(quark!=null&&quark.Url=="https://pan.quark.cn/s/830cd77d3acc"&&quark.MenuLabel=="夸克网盘","Quark cloud drive link exact");
         Check(baidu!=null&&baidu.Url=="https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787"&&baidu.ExtractCode=="w787"&&baidu.MenuLabel=="百度网盘（提取码 w787）","Baidu cloud drive link and extract code exact");
+        Check(xunlei!=null&&xunlei.Url=="https://pan.xunlei.com/s/VP9CvwNUiYxJtPMf2IFQ0f5YA1?pwd=uigr"&&xunlei.ExtractCode=="uigr"&&xunlei.MenuLabel=="迅雷网盘（提取码 uigr）","Xunlei cloud drive link and extract code exact");
 
         // 3) GitHub check-failure and download-error classifiers.
         Check(UpdateCloudMirrors.IsGitHubCheckFailure("连接 GitHub 失败，可手动重试"),"network check failure offers cloud mirrors");
@@ -607,13 +609,15 @@ static class UpdateTests {
             Check(mirrorBtn!=null&&!dialog.CloudMirrorsVisible,"cloud mirror button starts hidden before any GitHub failure");
             dialog.Finished("更新未完成：无法连接 GitHub 下载更新附件。可点击「网盘下载」获取安装包。",true);
             Check(dialog.CloudMirrorsVisible&&mirrorBtn.Enabled,"cloud mirror button becomes visible and enabled on GitHub failure");
-            Check(dialog.OpenCloudMirror("uc")&&dialog.OpenCloudMirror("quark")&&dialog.OpenCloudMirror("baidu"),"all three cloud mirrors open via injected link handler");
-            Check(opened.Count==3&&opened[0]==uc.Url&&opened[1]==quark.Url&&opened[2]==baidu.Url,"opened URLs match exact curated UC/Quark/Baidu links");
+            Check(dialog.OpenCloudMirror("uc")&&dialog.OpenCloudMirror("quark")&&dialog.OpenCloudMirror("baidu")&&dialog.OpenCloudMirror("xunlei"),"all four cloud mirrors open via injected link handler");
+            Check(opened.Count==4&&opened[0]==uc.Url&&opened[1]==quark.Url&&opened[2]==baidu.Url&&opened[3]==xunlei.Url,"opened URLs match exact curated UC/Quark/Baidu/Xunlei links");
             var copied=new List<string>();
             using(var menu=UpdateCloudMirrorMenu.Create(delegate(string url){opened.Add(url);},null,delegate(string code){copied.Add(code);})){
-                Check(menu.Items.Count==3,"cloud mirror dropdown contains all 3 items");
+                Check(menu.Items.Count==4,"cloud mirror dropdown contains all 4 items");
                 menu.Items[1].PerformClick();
-                Check(opened.Count==4&&opened[3]==baidu.Url&&copied.Count==1&&copied[0]=="w787","clicking Baidu menu item copies extract code and opens exact URL");
+                Check(opened.Count==5&&opened[4]==baidu.Url&&copied.Count==1&&copied[0]=="w787","clicking Baidu menu item copies extract code and opens exact URL");
+                menu.Items[3].PerformClick();
+                Check(opened.Count==6&&opened[5]==xunlei.Url&&copied.Count==2&&copied[1]=="uigr","clicking Xunlei menu item copies extract code and opens exact URL");
             }
             dialog.Downloading();
             Check(!dialog.CloudMirrorsVisible,"retrying download hides cloud mirror button cleanly");
@@ -788,6 +792,63 @@ static class UpdateTests {
                 Check(opened.Count==3&&opened[2]=="https://drive.uc.cn/s/bb1c3997ffb14?public=1","clicking UC mirror button opens UC URL cleanly");
                 dialog.Close();
             }
+
+            // Backward-compatible extra_mirrors merges Xunlei after legacy 3 mirrors without breaking old clients.
+            var extraManifest=new UpdateManifestV2 {
+                Schema=2,AppId=UpdateTrust.AppId,KeyId=UpdateTrust.PrimaryKeyId,Seq=15,
+                PublishedAtUtc=manifest.PublishedAtUtc,ExpiresAtUtc=manifest.ExpiresAtUtc,
+                Mirrors=manifest.Mirrors,
+                ExtraMirrors=new[]{
+                    new UpdateMirrorEntry {Id="xunlei",Label="迅雷网盘",Url="https://pan.xunlei.com/s/VP9CvwNUiYxJtPMf2IFQ0f5YA1?pwd=uigr",ExtractCode="uigr"}
+                },
+                Channels=manifest.Channels
+            };
+            byte[] extraBytes=Encoding.UTF8.GetBytes(UpdateJson.Text(extraManifest));
+            var verifiedExtra=UpdateManifestV2Validator.VerifyAndParse(extraBytes,rsa.SignData(extraBytes,CryptoConfig.MapNameToOID("SHA256")),0,pubXml,now);
+            var globalMerged=UpdateManifestV2Validator.ToEffectiveGlobalMirrors(verifiedExtra);
+            Check(globalMerged.Length==4&&globalMerged[0].Id=="quark"&&globalMerged[1].Id=="baidu"&&globalMerged[2].Id=="uc"&&globalMerged[3].Id=="xunlei"&&globalMerged[3].ExtractCode=="uigr","ToEffectiveGlobalMirrors merges legacy mirrors + extra_mirrors in Quark->Baidu->UC->Xunlei order");
+            var extraReleases=UpdateManifestV2Validator.ToReleases(verifiedExtra);
+            Check(extraReleases.Length==2&&extraReleases[0].CloudMirrors.Length==4&&extraReleases[0].CloudMirrors[3].Id=="xunlei"&&extraReleases[1].CloudMirrors.Length==4,"ToReleases merges extra_mirrors for both stable and beta channels");
+            var extraOpened=new List<string>();
+            var extraCopied=new List<string>();
+            using(var dialog=new UpdateDialog(extraReleases[0],true,false,null,null,null,null,false,delegate(string u){extraOpened.Add(u);},true,delegate(string c){extraCopied.Add(c);})){
+                var xBtn=dialog.Controls.Find("CloudMirrorButton_xunlei",true).SingleOrDefault() as Button;
+                Check(xBtn!=null,"UpdateDialog renders CloudMirrorButton_xunlei from extra_mirrors");
+                dialog.Opacity=0;dialog.ShowInTaskbar=false;dialog.Show();Application.DoEvents();
+                xBtn.PerformClick();
+                Check(extraCopied.Count==1&&extraCopied[0]=="uigr"&&extraOpened.Count==1&&extraOpened[0]=="https://pan.xunlei.com/s/VP9CvwNUiYxJtPMf2IFQ0f5YA1?pwd=uigr","clicking Xunlei mirror button copies uigr and opens exact URL");
+                dialog.Close();
+            }
+
+            var badExtraHost=new UpdateManifestV2 {
+                Schema=2,AppId=UpdateTrust.AppId,KeyId=UpdateTrust.PrimaryKeyId,Seq=16,
+                PublishedAtUtc=manifest.PublishedAtUtc,ExpiresAtUtc=manifest.ExpiresAtUtc,
+                Mirrors=manifest.Mirrors,
+                ExtraMirrors=new[]{new UpdateMirrorEntry {Id="evil",Label="Evil",Url="https://evil.example/pkg"}},
+                Channels=manifest.Channels
+            };
+            byte[] badExtraHostBytes=Encoding.UTF8.GetBytes(UpdateJson.Text(badExtraHost));
+            Reject(()=>UpdateManifestV2Validator.VerifyAndParse(badExtraHostBytes,rsa.SignData(badExtraHostBytes,CryptoConfig.MapNameToOID("SHA256")),0,pubXml,now),"non-allowlisted host in extra_mirrors rejected");
+
+            var badExtraFragment=new UpdateManifestV2 {
+                Schema=2,AppId=UpdateTrust.AppId,KeyId=UpdateTrust.PrimaryKeyId,Seq=17,
+                PublishedAtUtc=manifest.PublishedAtUtc,ExpiresAtUtc=manifest.ExpiresAtUtc,
+                Mirrors=manifest.Mirrors,
+                ExtraMirrors=new[]{new UpdateMirrorEntry {Id="xunlei",Label="迅雷网盘",Url="https://pan.xunlei.com/s/VP9CvwNUiYxJtPMf2IFQ0f5YA1?pwd=uigr#",ExtractCode="uigr"}},
+                Channels=manifest.Channels
+            };
+            byte[] badExtraFragBytes=Encoding.UTF8.GetBytes(UpdateJson.Text(badExtraFragment));
+            Reject(()=>UpdateManifestV2Validator.VerifyAndParse(badExtraFragBytes,rsa.SignData(badExtraFragBytes,CryptoConfig.MapNameToOID("SHA256")),0,pubXml,now),"URL with trailing # fragment in extra_mirrors rejected");
+
+            var dupExtraId=new UpdateManifestV2 {
+                Schema=2,AppId=UpdateTrust.AppId,KeyId=UpdateTrust.PrimaryKeyId,Seq=18,
+                PublishedAtUtc=manifest.PublishedAtUtc,ExpiresAtUtc=manifest.ExpiresAtUtc,
+                Mirrors=manifest.Mirrors,
+                ExtraMirrors=new[]{new UpdateMirrorEntry {Id="quark",Label="重复夸克",Url="https://pan.quark.cn/s/830cd77d3acc"}},
+                Channels=manifest.Channels
+            };
+            byte[] dupExtraIdBytes=Encoding.UTF8.GetBytes(UpdateJson.Text(dupExtraId));
+            Reject(()=>UpdateManifestV2Validator.VerifyAndParse(dupExtraIdBytes,rsa.SignData(dupExtraIdBytes,CryptoConfig.MapNameToOID("SHA256")),0,pubXml,now),"duplicate mirror id across mirrors and extra_mirrors rejected");
         }
         Console.WriteLine("PASS CloudManifestV2AndUpgradeDialog: "+(passed-before)+" checks");
     }

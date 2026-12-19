@@ -6,10 +6,11 @@ Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量�
 
 > **快速下载（当前最新正式版 `v1.4.4` · 开源免费无广告）**
 > - **版本更新说明**：[正式版 `v1.4.4`](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v1.4.4) ｜ [全部版本日志 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（GitHub 仅发布文字说明与源码，不附带 `.zip` 安装包）
-> - **国内高速网盘直下**（三大网盘目录均**同步保留最新正式版文件夹（目标版本 `v1.4.4`）**，直接下载完整文件夹即可，无需纠结选哪个）：
->   - **UC 网盘**：[点击下载](https://drive.uc.cn/s/bb1c3997ffb14?public=1)
+> - **国内高速网盘直下**（四大网盘目录均**同步保留最新正式版文件夹（目标版本 `v1.4.4`）**，直接下载完整文件夹即可，无需纠结选哪个）：
 >   - **夸克网盘**：[点击下载](https://pan.quark.cn/s/830cd77d3acc)
 >   - **百度网盘**：[点击下载](https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787)（提取码：`w787`）
+>   - **UC 网盘**：[点击下载](https://drive.uc.cn/s/bb1c3997ffb14?public=1)
+>   - **迅雷网盘**：[点击下载](https://pan.xunlei.com/s/VP9CvwNUiYxJtPMf2IFQ0f5YA1?pwd=uigr)（提取码：`uigr`）
 > - **外设卡片透明图片素材库（可选 · V1.0 · 120 张免水印透明 PNG）**：[UC 网盘获取](https://drive.uc.cn/s/dfac4eaa66bb4?public=1)（含 16 张原创 3D 极简/赛博通用模板 + 104 款热门鼠/键/耳/手柄透明图，适配 `v1.4.4` 及以上版本，解压后直接拖入控制中心设备卡片即可换图）
 
 当前源码版本 **1.4.4**（正式版），适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装 Python、厂商驱动或填写 VID/PID。
@@ -26,7 +27,7 @@ Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量�
 | **安全只读防火墙（`P0-3`）** | `GuardedHidDevice` 运行时写防火墙 + 精确 VID/PID 与物理父设备隔离 + 运行时报告长度逐项证明；被动设备零写入，绝不发送配对、改键、灯效或固件指令。 |
 | **多形态桌面呈现** | 环形 / 电量条 / 网格 3 种主面板布局（浅/深双色、4 套配色、Per-Monitor V2 高 DPI）；最多 4 个托盘分组图标；1–6 台任务栏左/右/顶/底电量浮层；透明桌面小组件与 `MyFinderSkinWidget.exe`（15 套内置皮肤）。 |
 | **快捷音频与混音台** | 共用系统音量滑块、扬声器/耳机一键切换、麦克风静音、全局热键与 Per-App 应用级音量混音器，支持自定义绑定物理音频端点。 |
-| **免账号反馈与签名网盘更新** | 程序内加密提交反馈并在「我的反馈」追踪回复（无需 GitHub 账号，双线故障转移 + 自动去 EXIF 截图）；更新检查拉取离线 RSA-3072 防回滚签名的 Manifest v2 清单并直达夸克 / 百度 / UC 三网盘完整文件夹。 |
+| **免账号反馈与签名网盘更新** | 程序内加密提交反馈并在「我的反馈」追踪回复（无需 GitHub 账号，双线故障转移 + 自动去 EXIF 截图）；更新检查拉取离线 RSA-3072 防回滚签名的 Manifest v2 清单并直达夸克 / 百度 / UC / 迅雷四网盘完整文件夹。 |
 
 ---
 
@@ -36,9 +37,10 @@ Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量�
 
 - **GitHub 版本公告**：[正式版 `v1.4.4`](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v1.4.4) ｜ [历史版本 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（仅发布更新说明，不提供二进制包下载）
 - **国内网盘高速分发**（**仅保留最新版本（目标版本 `v1.4.4`）**，请直接下载整个完整文件夹，内含最新版程序及《版本更新说明.txt》《使用教程.txt》）：
-  - **UC 网盘**：[打开下载](https://drive.uc.cn/s/bb1c3997ffb14?public=1)
   - **夸克网盘**：[打开下载](https://pan.quark.cn/s/830cd77d3acc)
   - **百度网盘**：[打开下载](https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787)（提取码：`w787`）
+  - **UC 网盘**：[打开下载](https://drive.uc.cn/s/bb1c3997ffb14?public=1)
+  - **迅雷网盘**：[打开下载](https://pan.xunlei.com/s/VP9CvwNUiYxJtPMf2IFQ0f5YA1?pwd=uigr)（提取码：`uigr`）
 - **外设卡片透明图片素材库（可选 · V1.0 · 120 张透明 PNG）**：[UC 网盘获取](https://drive.uc.cn/s/dfac4eaa66bb4?public=1)（按品类分包并提供一键全量包及深/浅控制中心实装预览，下载解压后拖入设备卡片即可一键换图）
 
 ### 2. 保存完整文件夹并选择运行方式
@@ -47,7 +49,7 @@ Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量�
 
 | 使用方式 | 操作步骤 | 适用场景与更新体验 |
 | --- | --- | --- |
-| **绿色便携模式** | 双击目录内的 `启动.bat`（或运行 `outputs/AtkMouseBattery.exe --show`） | 免安装体验，不开启系统自启；新版更新弹窗支持直达三网盘下载新版文件夹直接覆盖，或用新版 `--show --takeover` 平滑接管。 |
+| **绿色便携模式** | 双击目录内的 `启动.bat`（或运行 `outputs/AtkMouseBattery.exe --show`） | 免安装体验，不开启系统自启；新版更新弹窗支持直达四网盘下载新版文件夹直接覆盖，或用新版 `--show --takeover` 平滑接管。 |
 | **稳定安装与开机自启** | 双击目录内的 `一键安装自启.bat` | 复制到 `%LOCALAPPDATA%\Programs\MyFinderDeviceBattery` 并创建开始菜单与当前用户自启快捷方式（免管理员权限），支持全自动一键更新与跨目录迁移。 |
 
 自定义稳定安装目录或卸载命令：
@@ -104,7 +106,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Uninstall-Star
 - **读取与写保护原则**：未知或休眠设备显示 `--` 或保留带原确认时间的历史缓存（90 秒新鲜度窗口，7 天重启缓存），不编造百分比、不用缓存声明设备在线。所有读取操作受 `GuardedHidDevice` 运行时写防火墙保护；DPI 仅面向明确支持且核对物理目标的鼠标开放易失性切换，不改写板载配置或固件。
 - **桌面插件与托盘避让**：支持最多 4 个托盘分组图标（「数字」「设备图标」「设备+数字」样式）、左/右/顶/底任务栏电量浮层、零锁死鼠标穿透桌面小组件（`Ctrl+左Alt` 临时解锁），以及顶部任务栏 / MyDockFinder 顶栏托盘右键菜单自动下移避让。
 - **音频与反馈隐私**：程序不读取账号、浏览器或密码管理器数据，不开启公网监听或额外常驻服务；仅在用户主动提交反馈时向反馈中转服务发送所填内容与脱敏诊断（无个人路径、序列号或设备别名）。 详见 [隐私说明](docs/privacy.md)。
-- **软件更新验签与三网盘直达**：更新检查拉取 Cloudflare CDN 分发的 Manifest v2 清单并执行内置 RSA-3072 防回滚公钥验签（正式版仅提示正式版，测试版可接收 `-beta.N`），确认有新版本后在更新窗口和控制中心直接跳转 UC / 夸克 / 百度网盘下载完整文件夹，不依赖 GitHub 二进制附件下载。
+- **软件更新验签与四网盘直达**：更新检查拉取 Cloudflare CDN 分发的 Manifest v2 清单并执行内置 RSA-3072 防回滚公钥验签（正式版仅提示正式版，测试版可接收 `-beta.N`），确认有新版本后在更新窗口和控制中心直接跳转夸克 / 百度 / UC / 迅雷网盘下载完整文件夹，不依赖 GitHub 二进制附件下载。
 
 ---
 
