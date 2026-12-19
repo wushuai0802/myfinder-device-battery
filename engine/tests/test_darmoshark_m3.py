@@ -223,6 +223,11 @@ class DarmosharkM3Tests(unittest.TestCase):
         self.assertEqual(server.recognized_candidate_count("mchose_glw_keyboard", [g87_info]), 1)
         self.assertEqual(server.recognized_candidate_count("mchose_k99v3", [g87_info]), 0)
 
+        # Issue #3354/#3447: MCHOSE K87S 2.4G (3837:3033) must match ONLY mchose_k99v3, NOT mchose_glw_keyboard
+        k87s_info = {"vendor_id": 0x3837, "product_id": 0x3033, "product_string": "MCHOSE K87S 2.4G"}
+        self.assertEqual(server.recognized_candidate_count("mchose_k99v3", [k87s_info]), 1)
+        self.assertEqual(server.recognized_candidate_count("mchose_glw_keyboard", [k87s_info]), 0)
+
         # Issue #966: AJAZZ AK980 PRO 2.4G (0C45:FEFE) must match ONLY ajazz_ak980, NOT aula_keyboard or eweadn_x87
         ak980_info = {
             "vendor_id": 0x0C45, "product_id": 0xFEFE, "product_string": "AJAZZ AK980 PRO 2.4G",

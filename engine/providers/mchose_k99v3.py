@@ -1,12 +1,16 @@
-"""MCHOSE K99 V3 2.4G GLW read-only configuration battery reader (3837:3033).
+"""MCHOSE K99 V3 / K87S 2.4G GLW read-only configuration battery reader (3837:3033).
 
-Official M HUB (cizhou CZ_SHARED_DATA) maps 3837:3033 "MCHOSE K99 V3 2.4G" on
-MI_01 Generic Desktop 0001:0000 (65-byte unnumbered reports) to the GLW keyboard
-protocol: read active profile via command 04 (offset 0, length 56), then read
-the 64-byte active profile block via command 05 (56 + 8 bytes), where config[32]
-carries percentage (low 7 bits, 0..100) and charging (bit 7). Command 03
-(getInfo) returns static board/firmware metadata (e.g. 0x34 = 52) at offset 8,
-not battery (#1050, #1220). No setBase or configuration writes are ever sent.
+Official M HUB (cizhou CZ_SHARED_DATA, main.3143c30ccb5015bf69ad.js) maps both
+3837:3033 "MCHOSE K99 V3 2.4G" and "MCHOSE K87S 2.4G" (same RF firmware
+e553557a_d8d9002e3131, #3354/#3447) on MI_01 Generic Desktop 0001:0000
+(65-byte unnumbered reports) to the GLW keyboard protocol: read active profile
+via command 04 (offset 0, length 56), then read the 64-byte active profile
+block via command 05 (56 + 8 bytes), where config[32] carries percentage (low
+7 bits, 0..100) and charging (bit 7). #3354 USBPcap confirms K87S 2.4G speaks
+GLW 55/AA frames (sum(payload[4:])&0xFF) on MI_01 ep 0x02/0x82 with zero traffic
+on MI_02/MI_03. Command 03 (getInfo) returns static board/firmware metadata
+(e.g. 0x34 = 52) at offset 8, not battery (#1050, #1220). No setBase or
+configuration writes are ever sent.
 """
 import math
 import time
@@ -20,6 +24,10 @@ from .mchose_glw_keyboard import (
 
 VID = 0x3837
 PRODUCT = "MCHOSE K99 V3 2.4G"
+PRODUCTS = {
+    "MCHOSE K99 V3 2.4G": "MCHOSE K99 V3 2.4G",
+    "MCHOSE K87S 2.4G": "MCHOSE K87S 2.4G",
+}
 PIDS = {0x3033: "MCHOSE K99 V3 2.4G"}
 _PNP = 'pnp:usb\\vid_3837&pid_3033\\'
 
@@ -52,12 +60,15 @@ class MchoseK99V3Provider(BatteryHidProvider):
     make_request = staticmethod(make_request)
     parse_reply = staticmethod(parse_reply)
 
+    def device_name(self, info):
+        return PRODUCTS.get(info.get("product_string"), self.pids[info["product_id"]])
+
     def _pick(self, infos):
         info = super()._pick(infos)
         if info is None:
             return None
         physical = info.get("physical_id")
-        if (info.get("product_string") != PRODUCT or info.get("interface_number") != 1
+        if (info.get("product_string") not in PRODUCTS or info.get("interface_number") != 1
                 or not isinstance(physical, str) or not physical.lower().startswith(_PNP)
                 or not physical[len(_PNP):] or "\\" in physical[len(_PNP):]):
             return None

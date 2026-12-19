@@ -1368,11 +1368,11 @@ def recognized_candidate_count(name, inventory, device_pack=EMPTY_PACK):
     if name in ("ajazz_ak980", "aula_f87v2c", "darmoshark_m3", "aula_keyboard", "misiom_scorpio"):
         return len(pack_matches | {(d.get("vendor_id"), d.get("product_id")) for d in inventory
                                    if module.is_candidate_info(d)})
-    if name in ("mchose_glw_keyboard", "weikav_nut75"):
+    if name in ("mchose_glw_keyboard", "weikav_nut75", "mchose_k99v3"):
         return len(pack_matches | {(d.get("vendor_id"), d.get("product_id")) for d in inventory
                                    if d.get("vendor_id") == module.VID and d.get("product_id") in module.PIDS
                                    and d.get("product_string") in module.PRODUCTS})
-    if name in ("mchose_k99v3", "eweadn_x87", "veekos_shine60"):
+    if name in ("eweadn_x87", "veekos_shine60"):
         return len(pack_matches | {(d.get("vendor_id"), d.get("product_id")) for d in inventory
                                    if d.get("vendor_id") == module.VID and d.get("product_id") in module.PIDS
                                    and d.get("product_string") == module.PRODUCT})

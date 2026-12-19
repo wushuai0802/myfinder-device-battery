@@ -191,7 +191,7 @@ class DriverQueryTests(unittest.TestCase):
             self.assertEqual(dev.opens, [info["path"]])
 
     def test_exact_transactions_and_charging(self):
-        self.assertEqual(len(q.IDENTITIES), 27)
+        self.assertEqual(len(q.IDENTITIES), 28)
         self.assertEqual(set(q.GATES), set(q.IDENTITIES))
         for key, (name, kind, protocol) in q.IDENTITIES.items():
             with self.subTest(key=key):
@@ -615,7 +615,7 @@ class DriverQueryTests(unittest.TestCase):
         self.assertEqual((inner.outputs, inner.features), ([frame("03 12 07")], []))
 
     def test_conflicting_sibling_never_yields_an_apparently_unique_target(self):
-        for key in ((0x0B05, 0x1DB0), (0x3554, 0xFB35), (0x3837, 0x2020), (0x395A, 0x000A)):
+        for key in ((0x0B05, 0x1DB0), (0x3554, 0xFB35), (0x3837, 0x200E), (0x3837, 0x2020), (0x395A, 0x000A)):
             info = sample(key)
             sibling = dict(info, path=info["path"] + b"2", product_string="")
             self.assertFalse(poll([info, sibling])[0].opens)
@@ -638,6 +638,33 @@ class DriverQueryTests(unittest.TestCase):
             bad[idx] = value
             if idx != 3:
                 bad[3] = sum(bad[4:]) & 255
+            self.assertEqual(poll([info], [bytes(bad)])[1], [])
+
+    def test_k87s_wired_single_checked_config_read(self):
+        info = sample((0x3837, 0x200E))
+        self.assertEqual((info["interface_number"], info["usage_page"], info["usage"], info["product_string"]),
+                         (1, 1, 0, "MCHOSE K87S"))
+        for change in (dict(interface_number=2), dict(usage_page=0xFF00), dict(usage=6),
+                       dict(product_id=0x3033), dict(product_string="MCHOSE K87S 2.4G"),
+                       dict(output_report_sizes={"0": 65, "3": 65})):
+            self.assertFalse(poll([dict(info, **change)])[0].opens)
+        for byte_val, expected_charging in ((0x28, False), (0xA8, True)):
+            with self.subTest(byte_val=byte_val):
+                reply = bytearray(frame("AA 05 00 00 38", 40) + bytes([byte_val]) + bytes(23))
+                reply[3] = sum(reply[4:]) & 255
+                dev, cards = poll([info], [bytes(reply)])
+                self.assertEqual(dev.outputs, [frame("00 55 05 00 38 38", 65)])
+                self.assertEqual(
+                    [(c.name, c.level, c.charging, c.unconfirmed) for c in cards],
+                    [("MCHOSE K87S 有线", 40, expected_charging, True)],
+                )
+        for idx, value in ((1, 3), (2, 1), (3, 0), (4, 55), (5, 64), (7, 1), (40, 0), (40, 101)):
+            bad = bytearray(frame("AA 05 00 00 38", 40) + b"\x28" + bytes(23))
+            bad[idx] = value
+            if idx != 3:
+                bad[3] = sum(bad[4:]) & 255
+            else:
+                bad[3] = (sum(bad[4:]) + 1) & 255
             self.assertEqual(poll([info], [bytes(bad)])[1], [])
 
     def test_no_second_write_after_failed_handshake(self):

@@ -1412,7 +1412,7 @@ def discover(paths, excluded=(), *, full=False):
                             feature_report_sizes=byte_report_sizes(hid, data, caps, 2))
                 caps_complete = info["feature_report_sizes"] is not None
             if (caps_complete and (attrs.vendor, attrs.product) == (0x3837, 0x3033)
-                    and info["product_string"] == "MCHOSE K99 V3 2.4G"
+                    and info["product_string"] in ("MCHOSE K99 V3 2.4G", "MCHOSE K87S 2.4G")
                     and (info["interface_number"], caps.page, caps.usage) == (1, 1, 0)):
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps))

@@ -461,13 +461,13 @@
     },
     {
       "provider": "mchose_k99v3",
-      "name": "MCHOSE K99 V3 2.4G",
+      "name": "MCHOSE K99 V3 2.4G / K87S 2.4G",
       "kinds": [
         "keyboard"
       ],
       "verificationLevel": "C",
       "source": "engine/providers/mchose_k99v3.py",
-      "matchScope": "仅 3837:3033，精确产品名 MCHOSE K99 V3 2.4G，接口 1、0001:0000、双向无编号 64 字节载荷（Windows 含 ID 槽 65 字节，支持严格原始描述符补证）；按官方 M HUB GLW 键盘协议只读活动配置槽位（命令 04）与 64 字节活动配置块（命令 05 分 56+8 字节两包），从 config[32] 低 7 位解析 0..100% 电量、最高位解析充电状态，不再使用返回静态固件字段 52 的 getInfo 命令 03（#1050, #1220），不发送 setBase 写入；待实机验证",
+      "matchScope": "仅 3837:3033，精确产品名 MCHOSE K99 V3 2.4G 或 MCHOSE K87S 2.4G（#3354、#3447，同源 RF 固件 e553557a_d8d9002e3131 与实机 MI_01 GLW 帧抓包），接口 1、0001:0000、双向无编号 64 字节载荷（Windows 含 ID 槽 65 字节，支持严格原始描述符补证）；按官方 M HUB GLW 键盘协议只读活动配置槽位（命令 04）与 64 字节活动配置块（命令 05 分 56+8 字节两包），从 config[32] 低 7 位解析 0..100% 电量、最高位解析充电状态，不再使用返回静态固件字段 52 的 getInfo 命令 03（#1050, #1220），不发送 setBase 写入，不触碰 MI_02/MI_03，与 G87 V2 / G75 V2 严格隔离；待实机验证",
       "reference": "engine/upstream-protocols.md#mchose-k99-v3-wireless"
     },
     {
@@ -1538,7 +1538,7 @@
     },
     {
       "provider": "driver_queries",
-      "name": "厂商协议定向读取（27 个编号，部分仅限特定固件或配对型号）",
+      "name": "厂商协议定向读取（28 个编号，部分仅限特定固件或配对型号）",
       "kinds": [
         "mouse",
         "keyboard",
@@ -1546,7 +1546,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/driver_queries.py",
-      "matchScope": "CHERRY 046A:00EC/01E8、狼蛛 F98Pro V3（05AC:024F 限产品串）/ V5Pro 0738:A0AF、ROG Gladius IV Ace 0B05:1DB0（USB）、钛度 0D8C:035B、怒喵 0E8D:0101（仅充电盒）、MicLink 248A:60AB、Hi87 Pro / X98 Pro 258A:02D7、雷魔人 2B0D:0168、iKF V11 Max 0D8C:0334（仅 55/64，不含实见 02）、NUT108 342D:E554（仅支持扩展的 SignalRGB 2.4G 固件）、3554:FB35（Reload 电压估算；8K 共用接收器另验配对型号，非红龙型号确认）、戴灵 G4 3654:4255（非 G3）、SAVAGE TR50 36EB:1074（正常模式）、迈从 K99 V3 3837:2020（有线）、VGN 391D:1A2E/1A37/2A06、Scyrox V12L 395A:0004 / V12M Ultra 395A:000A、迈从有线 G75 V2 3837:3016 / G87 41E4:2201、黑爵 997C:7003、VGN 蜻蜓王 372E:10AD（MI02 Col04 FF10:0010，20/64）、HECATE G2 MAX 无线版 35BB:A239（MI03 Col02 FF02:0002，仅 D0/64，排除 ED）、AKG N9 Hybrid 0ECB:20D9（MI03 Col02 FF13:0001，输出 06、输入 07，均 62 字节），后三项还须精确产品名且无 Feature，C 级待实机验证。须实机证明指定集合、报告编号和长度，缺证不发送",
+      "matchScope": "CHERRY 046A:00EC/01E8、狼蛛 F98Pro V3（05AC:024F 限产品串）/ V5Pro 0738:A0AF、ROG Gladius IV Ace 0B05:1DB0（USB）、钛度 0D8C:035B、怒喵 0E8D:0101（仅充电盒）、MicLink 248A:60AB、Hi87 Pro / X98 Pro 258A:02D7、雷魔人 2B0D:0168、iKF V11 Max 0D8C:0334（仅 55/64，不含实见 02）、NUT108 342D:E554（仅支持扩展的 SignalRGB 2.4G 固件）、3554:FB35（Reload 电压估算；8K 共用接收器另验配对型号，非红龙型号确认）、戴灵 G4 3654:4255（非 G3）、SAVAGE TR50 36EB:1074（正常模式）、迈从 K99 V3 3837:2020（有线）、迈从 K87S 3837:200E（有线，MI01）、VGN 391D:1A2E/1A37/2A06、Scyrox V12L 395A:0004 / V12M Ultra 395A:000A、迈从有线 G75 V2 3837:3016 / G87 41E4:2201、黑爵 997C:7003、VGN 蜻蜓王 372E:10AD（MI02 Col04 FF10:0010，20/64）、HECATE G2 MAX 无线版 35BB:A239（MI03 Col02 FF02:0002，仅 D0/64，排除 ED）、AKG N9 Hybrid 0ECB:20D9（MI03 Col02 FF13:0001，输出 06、输入 07，均 62 字节），后三项还须精确产品名且无 Feature，C 级待实机验证。须实机证明指定集合、报告编号和长度，缺证不发送",
       "reference": "engine/upstream-protocols.md#2026-12-14-static-driver-queries"
     }
   ],

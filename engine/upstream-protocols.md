@@ -6222,3 +6222,13 @@ For 342D:E554 (#2728), [NUT108 type check](https://github.com/lie-jiu/nut108-dri
 ### #3442 TickType EVO75 (`36B0:3002` / `36B0:30A9`)
 
 - **#3442　TickType EVO75 2.4G 接收器（`36B0:3002` `"EVO75 2.4G"`，显式排除零写入）**：用户实机排查确认 `36B0:3002` 的 `MI_01 FF60:0061`（33B 双向）对 PMO RDR（`0x10`/`0x12`/`0x30`）、MR HUB 91683 与 VIA `0x01`/`0x0102` 全部零回应，`MI_02 FF00:0001`（`0x3F` 64B）仅回固定帧从不上报 `AA D0`，7 个接口 `report id 0..255` 的 `get_feature_report` 全部报错且无 `0006:0002` Battery Strength；同时用户补充拔插重启复测推翻有线 `36B0:30A9` 的 `0x0102` 结论（重启后变为 `ff 01 02` 不存在，非实时电量）。已在 `pmo_keyboard.py` 的 `EXCLUDED_RECEIVER_PRODUCTS` 中显式排除 `36B0:3002` `"EVO75 2.4G"`，避免无谓 `CMD_START_COMM`/`CMD_STOP_COMM` 握手写入。
+
+### MCHOSE K87S wireless (3837:3033) & wired (3837:200E)
+
+**Verification C: pending real-hardware validation (#3354, #3447).**
+
+- **#3354 USBPcap 实机抓包修正旧假设**：用户提供的 `MCHOSE K87S 2.4G 显示电量40% 未充电.zip`（`1,218,022` B，SHA-256 `0ff549dd819529d8053e277a4e4e803f4dbc33f17a2fe92192bb3120dbdcbaf9`，`20,382` 包 / `26.318s`）证实 `3837:3033`（`bcd=0130`）**仅在 `MI_01`（`0001:0000`, `ep=0x02/0x82`, 64B 无编号 Interrupt）上运行 GLW `55/AA` 帧协议**（12/12 帧校验 `byte[3] == sum(byte[4:]) & 0xFF`），`MI_02`（`FF31:0074`）与 `MI_03`（`FF70:0071`）全程 0 流量，直接修正早期 `#2111` / `#2342` / `#2672` 对 `MI_03 FF70:0071` 非 GLW 的误判。注：本次 26.3s 窗口仅录得 M HUB 每 ~5–7s 的 `0xF1`/`0xF2` @ `0x0268` 会话时间戳同步心跳，未录到打开软件瞬间的初次电量查询帧（`cmd 04`/`05`）。
+- **官方现网 M HUB Cizhou JS 证据**：`https://www.mchose.com.cn/cizhou/CZ_SHARED_DATA/main.3143c30ccb5015bf69ad.js`（SHA-256 `acdfb7697217010a02899a0ae8297310b6f874d6799c45c9b4fb4e2186116546`）：
+  - `@140673`：`3837:3033` `"MCHOSE K87S 2.4G"` 与 `MCHOSE K99 V3 2.4G` 共用完全相同的 RF 固件 `update_K87S_RF.e553557a_d8d9002e3131.bin`、`hidFilters: [{usagePage: 1, usage: 0}]` 及 `@562726` 的 GLW 电量解析（`rf_battery = e[32] & 0x7F`, `isCharging = (e[32] >> 7) & 1`）；
+  - `@139636`：`3837:200E` `"MCHOSE K87S"` 有线（固件 `142`）与 `#3447` 实机描述符 `ver=0142`、`MI_01` `0001:0000` `65/2(single_id_caps_maximum)` 同源，复用 `driver_queries.py` 的 `k99_usb` 只读 `cmd 05`（偏移 `0`、长度 `56`）查询。
+- **实现与安全边界**：`mchose_k99v3.py` 与 `topology.py` 扩展精确产品名 `"MCHOSE K87S 2.4G"`（仍严格门控 `MI_01` `0001:0000` `65/65/0` + `pnp:usb\vid_3837&pid_3033\...` 物理父设备 + 原始描述符补证），`server.py` 将 `mchose_k99v3` 切换为 `PRODUCTS` 映射计数，与 `mchose_glw_keyboard`（`G87 V2` / `G75 V2`）严格隔离，零 `setBase` 写入、不触碰 `MI_02`/`MI_03`；`driver_queries.py` 新增 `(0x3837, 0x200E)`（`Gate((1, 0), 1, ("MCHOSE K87S",))`）。均保持 C 级待实机验证。

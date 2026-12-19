@@ -173,7 +173,10 @@ class K99V3Tests(unittest.TestCase):
 
     def test_shared_pid_and_unproven_collection_never_open(self):
         for rows in ([collection(product_string="MCHOSE G87 V2 2.4G")],
-                     [collection(product_string="MCHOSE K87S 2.4G")],
+                     [collection(product_string="MCHOSE G75 V2 2.4G")],
+                     [collection(product_string="MCHOSE Jet 75 2.4G")],
+                     [collection(product_string="MCHOSE K87S 2.4G", interface_number=2)],
+                     [collection(product_string="MCHOSE K87S 2.4G", interface_number=3)],
                      [collection(interface_number=2)], [collection(usage=2)],
                      [collection(physical_id="collection:fallback")],
                      [collection(input_report_sizes={})], [collection(output_report_sizes={"1": 65})],
@@ -182,6 +185,38 @@ class K99V3Tests(unittest.TestCase):
                     patch.object(battery_hid.hid, "device") as factory:
                 self.assertEqual(k99.MchoseK99V3Provider().poll(), [])
                 factory.assert_not_called()
+
+    def test_k87s_wireless_descriptor_fallback_drain_and_glw_battery(self):
+        # #3354/#3447: MCHOSE K87S 2.4G speaks GLW on MI_01 0001:0000 65B unnumbered.
+        info, calls = discover_receiver(name="MCHOSE K87S 2.4G")
+        self.assertEqual(calls, 1)
+        self.assertEqual((info["input_report_proof"], info["output_report_proof"]),
+                         ("descriptor", "descriptor"))
+        heartbeat = bytes.fromhex(
+            "AA F1 00 DF 38 68 02 00 "
+            "5B 31 37 38 35 39 33 39 31 36 34 30 33 32 2C "
+            "31 37 37 37 36 34 31 39 34 36 30 34 39 2C "
+            "22 61 7A 73 67 66 6F 31 74 5F 6D 78 74 32 7A 62 34 6C 22 5D "
+            "FF FF FF FF FF FF FF"
+        )
+        for charging in (False, True):
+            with self.subTest(charging=charging):
+                frames = glw_exchange_frames(40, charging=charging)
+                dev = MagicMock()
+                dev.write.return_value = 65
+                dev.read.side_effect = [heartbeat, b""] + frames[1:]
+                with patch.object(battery_hid.hidlist, "enumerate", return_value=[info]), \
+                     patch.object(battery_hid.hid, "device", return_value=dev):
+                    card, = k99.MchoseK99V3Provider().poll()
+                self.assertEqual(
+                    (card.name, card.level, card.charging, card.kind, card.charging_known),
+                    ("MCHOSE K87S 2.4G", 40, charging, "keyboard", True),
+                )
+                self.assertEqual([call.args[0] for call in dev.write.call_args_list], [
+                    k99.make_request(4, 0, 56),
+                    k99.make_request(5, 0, 56),
+                    k99.make_request(5, 56, 8),
+                ])
 
     def test_rejects_other_commands_or_invalid_glw_headers(self):
         for packet in (bytes(64), bytes.fromhex("aa 03 00 38 00 00 00 00 34").ljust(64, b"\0"),
