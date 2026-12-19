@@ -6211,3 +6211,10 @@ For 342D:E554 (#2728), [NUT108 type check](https://github.com/lie-jiu/nut108-dri
 - **#3418　雷蛇旋风黑鲨 V3 / V3 Pro USB 有线（`1532:0576` / `1532:0579`，`engine/families/builtin/razer_blackshark_v3_wired.json` + `razer_blackshark_v3.json` + `engine/providers/families.py`，Grade C 待实机验证）**：
   - 用户 `#3418` 报告 `1532:0576`（`"BlackShark V3 Pro USB HID"`，`MI_05 Col04 FF14:0001` Report `02` 64B）无线连接正常、有线充电时返回 `razer_blackshark_v3: silent`。核对 `OpenSynapse` 与 `BrimDeck`（`RazerBlackSharkV3.cs`）：有线直连查询帧应使用 `transport=0x00`（`XOR 0x47`）而非接收器转发位 `0x80`（`XOR 0xC7`）。
   - 拆分专用规格书 `razer_blackshark_v3_wired.json` 承载 `0576`/`0579`（`razer_blackshark_v3.json` 仅保留接收器 `057A`/`101B`）：依次执行 200ms 被动监听、`transport=0x00 (0x47)` 有线查询、`transport=0x80 (0xC7)` 回退查询，均配 `>=60s` 主动查询冷却并兼容 `XOR 00/02`，保持 C 级待实机验证。
+
+### #3308 Corsair HS80 RGB Wireless (`1B1C:0A6B`)
+
+- **#3308　Corsair HS80 RGB Wireless 接收器（`1B1C:0A6B`，`engine/providers/corsair.py`，Grade C 待实机验证）**：
+  - 用户 `#3308` Windows 诊断显示 `CORSAIR HS80 RGB Wireless Gaming Receiver`（`1B1C:0A6B`）暴露 `MI_03 Col04 FF42:0001`（`o:02=64`, `i:01=64`）与只读通知集合 `MI_03 Col05 FF42:0002`（`i:03=64`），且用户确认 iCUE 显示满/中/低/极低 4 档位电量。
+  - 上游 `jurkovic-nikola/OpenLinkHub`（`GPL-3.0`，仅核对协议结构、未复制任何代码）`src/devices/devices.go` 中十进制 `2667`（`0x0A6B`）与 `2660`（`0x0A64`, Virtuoso XT）同属 `headsetdongle` Bragi/Slipstream 家族，查询属性 `0x0F`（电量，0.1% 单位）与 `0x10`（充电状态）。
+  - 在 `corsair.py` 中将 `0x0A6B` 加入 `BRAGI_PIDS`、`BRAGI_KEYS`（`corsair:hs80-wireless`）、`BRAGI_BARE_PIDS`（64B 裸帧 `02 <route> 02 <prop>`）及 `_routes` 的 `(0x0A3E, 0x0A64, 0x0A6B)`（优先 `0x09`，无回包回退 `0x08`）；不启软件模式，保持 C 级待实机验证。

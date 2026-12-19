@@ -42,6 +42,7 @@ namespace AtkBatteryTray {
         internal bool SelfCloaked; // True when DWMWA_CLOAKED reports non-zero on selfHandle
         internal bool ShellFlyoutActive; // True when a transient Windows shell flyout (Quick Settings WiFi/Volume, Start, Overflow) owns foreground
         internal bool TaskbarForeground; // True when Shell_TrayWnd / Shell_SecondaryTrayWnd currently owns foreground focus (#1701)
+        internal bool AlignmentKnown;
         internal bool CenteredAlignment;
         internal bool HasAppButtonBounds;
         internal bool HasLeftReservedBounds;
@@ -164,7 +165,8 @@ namespace AtkBatteryTray {
             "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland",
             "Windows.UI.Core.CoreWindow", "ControlCenterWindow",
             "XamlExplorerHostIslandWindow", "Shell_InputSwitchTopLevelWindow",
-            "Shell_InputSwitchDismissOverlayWindow", "MultitaskingViewFrame"
+            "Shell_InputSwitchDismissOverlayWindow", "MultitaskingViewFrame",
+            "#32768", "Xaml_WindowedPopupClass", "Microsoft.UI.Content.PopupWindowSiteBridge"
         };
 
         static readonly HashSet<string> ExplorerNativeChildClasses = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
@@ -468,6 +470,7 @@ namespace AtkBatteryTray {
         }
         static void ProbeButtonBounds(TaskbarEnvironmentSnapshot snap) {
             snap.CenteredAlignment=ReadCenteredAlignment();
+            snap.AlignmentKnown=true;
             if(snap.TaskbarHwnd==IntPtr.Zero||!IsHorizontalEdge(snap.TaskbarEdge))return;
             ButtonBounds cached;
             long nowMs=buttonProbeClock.ElapsedMilliseconds;
@@ -622,6 +625,11 @@ namespace AtkBatteryTray {
         const int MinLeftGuardRatioDenominator = 3; // Reserve left/top 1/3 for Start/search/pinned apps
         const int LeftDockRightGuardRatioPercent = 42; // Reserve centered/right area when docking on the horizontal left edge
 
+        internal static bool ShouldFallbackLeftDockToRight(TaskbarEnvironmentSnapshot snap, string dockSide) {
+            return snap != null && snap.AlignmentKnown && !snap.CenteredAlignment &&
+                String.Equals(TaskbarOverlaySettings.NormalizeDockSide(dockSide), "left", StringComparison.Ordinal);
+        }
+
         internal static bool TryComputeHorizontalBounds(TaskbarEnvironmentSnapshot snap, Size overlayPhysicalSize, out int safeMinX, out int maxAllowedX, out int y, out TaskbarOverlayPlacement failure, string dockSide = "right") {
             bool isVertical;
             if (!TryComputeBounds(snap, overlayPhysicalSize, out isVertical, out safeMinX, out maxAllowedX, out y, out failure, dockSide)) {
@@ -674,8 +682,10 @@ namespace AtkBatteryTray {
                 }
             }
             bool globalFullscreenState = !snap.IsSecondaryTaskbar && (snap.NotificationState == 3 || snap.NotificationState == 4);
+            // Global QUNS_BUSY (2) fires on multi-monitor / animated wallpaper setups even for normal windows (#3432).
+            bool uncertainFullscreenHides = snap.Obstruction == DisplayObstruction.UncertainFullscreen && snap.NotificationState != 2;
             if (snap.Obstruction == DisplayObstruction.Fullscreen ||
-                snap.Obstruction == DisplayObstruction.UncertainFullscreen ||
+                uncertainFullscreenHides ||
                 snap.TaskbarCoveredByFullscreen ||
                 globalFullscreenState) {
                 failure = Fail("fullscreen_hidden", "检测到全屏应用或游戏，任务栏电量已自动隐藏。");
@@ -707,7 +717,8 @@ namespace AtkBatteryTray {
                 int rightAnchor = (snap.HasTrayNotifyRect && snap.TrayNotifyRect.Left > bar.Left + 80 && snap.TrayNotifyRect.Left < bar.Right)
                     ? snap.TrayNotifyRect.Left - GapBeforeNotifyPx
                     : bar.Right - Math.Max(140, bar.Width / 8);
-                bool dockLeft = String.Equals(TaskbarOverlaySettings.NormalizeDockSide(dockSide), "left", StringComparison.Ordinal);
+                bool fallbackLeftToRight = ShouldFallbackLeftDockToRight(snap, dockSide);
+                bool dockLeft = String.Equals(TaskbarOverlaySettings.NormalizeDockSide(dockSide), "left", StringComparison.Ordinal) && !fallbackLeftToRight;
                 if (dockLeft) {
                     int leftAnchor = bar.Left + GapBeforeNotifyPx;
                     if (snap.LeftReservedRightEdgePx.HasValue && snap.LeftReservedRightEdgePx.Value > leftAnchor && snap.LeftReservedRightEdgePx.Value < bar.Right) {
@@ -750,7 +761,8 @@ namespace AtkBatteryTray {
             }
 
             int span = Math.Max(1, isVertical ? overlayPhysicalSize.Height : overlayPhysicalSize.Width);
-            bool dockLeft = !isVertical && String.Equals(TaskbarOverlaySettings.NormalizeDockSide(dockSide), "left", StringComparison.Ordinal);
+            bool fallbackLeftToRight = !isVertical && ShouldFallbackLeftDockToRight(snap, dockSide);
+            bool dockLeft = !isVertical && String.Equals(TaskbarOverlaySettings.NormalizeDockSide(dockSide), "left", StringComparison.Ordinal) && !fallbackLeftToRight;
             int pos;
             if (dockLeft) {
                 int clampedOffset = Math.Max(0, Math.Min(MaxOffsetX, offsetX));
@@ -796,12 +808,21 @@ namespace AtkBatteryTray {
                 : snap.TaskbarEdge == TaskbarEnvironmentProbe.EdgeRight ? "右侧"
                 : "底部";
             string anchorText = isVertical ? "通知区上方" : (dockLeft ? "左侧边缘" : "通知区左侧");
+            string statusCode = (avoided || fallbackLeftToRight) ? "ready_avoided" : "ready";
+            string statusMessage;
+            if (fallbackLeftToRight) {
+                statusMessage = avoided
+                    ? "运行正常 · 当前任务栏为左对齐，已自动改在通知区左侧并避让其他插件"
+                    : "运行正常 · 当前任务栏为左对齐，已自动改在通知区左侧显示（任务栏左侧仅居中对齐适用）";
+            } else {
+                statusMessage = avoided
+                    ? "运行正常 · 已自动避让" + edgeText + "任务栏其他插件"
+                    : "运行正常 · 已贴合在主屏" + edgeText + "任务栏" + anchorText + "（独立无焦点层）";
+            }
             return new TaskbarOverlayPlacement {
                 CanDisplay = true,
-                StatusCode = avoided ? "ready_avoided" : "ready",
-                StatusMessage = avoided
-                    ? "运行正常 · 已自动避让" + edgeText + "任务栏其他插件"
-                    : "运行正常 · 已贴合在主屏" + edgeText + "任务栏" + anchorText + "（独立无焦点层）",
+                StatusCode = statusCode,
+                StatusMessage = statusMessage,
                 PhysicalLocation = isVertical ? new Point(crossPos, pos) : new Point(pos, crossPos)
             };
         }
@@ -1469,6 +1490,7 @@ namespace AtkBatteryTray {
         readonly System.Windows.Forms.Timer fullscreenSettleTimer = new System.Windows.Forms.Timer { Interval = 140 };
         readonly System.Windows.Forms.Timer animTimer = new System.Windows.Forms.Timer { Interval = 16 };
         static readonly int[] FlyoutSettleIntervalsMs = new int[] { 20, 70, 180, 380 };
+        static readonly int[] AppFocusSettleIntervalsMs = new int[] { 35, 110, 260 };
         static readonly int[] FullscreenSettleIntervalsMs = new int[] { 35, 110, 260, 500 };
         static readonly int[] StartupSettleIntervalsMs = new int[] { 1500, 4500, 10000 };
         internal const int FullscreenExitGraceMs = 1500;
@@ -1777,11 +1799,13 @@ namespace AtkBatteryTray {
                 string cls = ReadWindowClass(hwnd);
                 bool isTaskbar = DesktopDisplayWatch.IsTaskbarClassName(cls);
                 bool isFlyout = DesktopDisplayWatch.IsShellFlyoutClassName(cls) || DesktopDisplayWatch.IsShellFlyoutProcess(hwnd);
-                if (!isTaskbar && !isFlyout) {
+                if (!isTaskbar && !isFlyout && !DesktopDisplayWatch.IsShellClassName(cls)) {
                     // Win10/11 maximized-window focus transitions after clicking the taskbar can also bump
-                    // Shell_TrayWnd ahead of our overlay (#1815). Only lift when Shell_TrayWnd actually jumped
-                    // above us (0-cost no-op otherwise, and never lifts over exclusive fullscreen windows).
-                    if (!IsTaskbarAboveSelf()) return;
+                    // Shell_TrayWnd ahead of our overlay 20-100ms asynchronously (#1815, #3432).
+                    if (!IsTaskbarAboveSelf()) {
+                        ArmSettleTimer(AppFocusSettleIntervalsMs);
+                        return;
+                    }
                 }
                 TryImmediateLiftAboveTaskbar(true);
                 ArmSettleTimer(FlyoutSettleIntervalsMs);
@@ -2067,7 +2091,7 @@ namespace AtkBatteryTray {
             if (TaskbarOverlayEvaluator.TryComputeBounds(snap, physicalSize, out computedVertical, out safeMin, out maxAllowed, out unusedCross, out unusedFail, effectiveDockSide)) {
                 dragAllowed = true;
                 isVerticalLayout = computedVertical;
-                dragDockLeft = !computedVertical && effectiveDockSide == "left";
+                dragDockLeft = !computedVertical && effectiveDockSide == "left" && !TaskbarOverlayEvaluator.ShouldFallbackLeftDockToRight(snap, effectiveDockSide);
                 dragStartAxis = computedVertical ? physicalLocation.Y : physicalLocation.X;
                 if (dragDockLeft) {
                     dragMinAxis = safeMin;

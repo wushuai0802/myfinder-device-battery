@@ -197,7 +197,11 @@ namespace AtkBatteryTray {
                 className == "XamlExplorerHostIslandWindow" ||
                 className == "TopLevelWindowForOverflowXamlIsland" ||
                 className == "Shell_InputSwitchTopLevelWindow" ||
-                className == "Shell_InputSwitchDismissOverlayWindow";
+                className == "Shell_InputSwitchDismissOverlayWindow" ||
+                className == "MultitaskingViewFrame" ||
+                className == "#32768" ||
+                className == "Xaml_WindowedPopupClass" ||
+                className == "Microsoft.UI.Content.PopupWindowSiteBridge";
         }
 
         internal static bool IsShellFlyoutProcessName(string processName) {

@@ -416,6 +416,7 @@ class BragiPollTest(unittest.TestCase):
             0x0A3D: "Corsair Virtuoso RGB Wireless SE",
             0x0A64: "Corsair Virtuoso RGB Wireless XT",
             0x0A62: "Corsair Virtuoso RGB Wireless XT",
+            0x0A6B: "Corsair HS80 RGB Wireless",
         })
         # a headset's receiver and cable ids share one icon; the session the
         # 0A40 was measured with stays scoped to it
@@ -524,6 +525,66 @@ class VirtuosoFamilyTests(unittest.TestCase):
         out = self.poll([entry(0x0A64, b"xt", 3, 0xFF42, 0x0001)], {b"xt": One()})
         self.assertEqual([(s.key, s.name, s.level) for s in out],
                          [("corsair:virtuoso-xt", "Corsair Virtuoso RGB Wireless XT", 55)])
+
+    def test_hs80_rgb_wireless_bragi_bare_64b_and_charge(self):
+        # 1. Picks FF42:0001 over read-only FF42:0002, queries bare 64B 02 09 02 0F/10, confirms level & charging
+        class HS80Dongle(FakeDongle):
+            def __init__(self):
+                super().__init__(replies=[])
+                self.script = {
+                    1: [bragi_reply(735)],   # level 73%
+                    2: [bragi_reply(735)],   # confirming read
+                    3: [bragi_reply(1)],     # charge: 1 = charging
+                }
+
+            def read(self, size, timeout_ms):
+                self.reads += 1
+                q = self.script.get(len(self.writes)) or []
+                return list(q.pop(0)) if q else []
+
+        d = HS80Dongle()
+        notice = FakeDongle()
+        out = self.poll(
+            [
+                entry(0x0A6B, b"hs80-notice", 3, 0xFF42, 0x0002),
+                entry(0x0A6B, b"hs80-ctrl", 3, 0xFF42, 0x0001),
+            ],
+            {b"hs80-notice": notice, b"hs80-ctrl": d},
+        )
+        self.assertEqual(
+            [(s.key, s.name, s.level, s.charging, s.kind) for s in out],
+            [("corsair:hs80-wireless", "Corsair HS80 RGB Wireless", 73, True, "headset")],
+        )
+        self.assertEqual(notice.writes, [])
+        self.assertEqual(len(d.writes), 3)
+        self.assertEqual(d.writes[0], bytes([0x02, 0x09, 0x02, 0x0F]) + bytes(60))
+        self.assertEqual(d.writes[1], bytes([0x02, 0x09, 0x02, 0x0F]) + bytes(60))
+        self.assertEqual(d.writes[2], bytes([0x02, 0x09, 0x02, 0x10]) + bytes(60))
+
+        # 2. Falls back to route 0x08 when 0x09 stays silent
+        class AltHS80Dongle(FakeDongle):
+            def __init__(self):
+                super().__init__(replies=[])
+                self.answers = {
+                    (2, 0x08): bragi_reply(620),
+                    (3, 0x08): bragi_reply(620),
+                    (4, 0x08): bragi_reply(2),
+                }
+
+            def read(self, size, timeout_ms):
+                if not self.writes:
+                    return []
+                key = (len(self.writes), self.writes[-1][1])
+                r = self.answers.pop(key, None)
+                return list(r) if r else []
+
+        alt = AltHS80Dongle()
+        out_alt = self.poll([entry(0x0A6B, b"hs80-alt", 3, 0xFF42, 0x0001)], {b"hs80-alt": alt})
+        self.assertEqual(
+            [(s.key, s.level, s.charging) for s in out_alt],
+            [("corsair:hs80-wireless", 62, False)],
+        )
+        self.assertEqual([w[1] for w in alt.writes], [0x09, 0x08, 0x08, 0x08])
 
     def test_short_write_none_bool_aborts_and_malformed_inventory_guarded(self):
         # 1. Legacy _write and Bragi _write_bragi reject None, bool True, and short writes

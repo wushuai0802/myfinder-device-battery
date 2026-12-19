@@ -141,6 +141,7 @@ BRAGI_PIDS = {
     0x0A3D: "Corsair Virtuoso RGB Wireless SE",
     0x0A64: "Corsair Virtuoso RGB Wireless XT",
     0x0A62: "Corsair Virtuoso RGB Wireless XT",
+    0x0A6B: "Corsair HS80 RGB Wireless",
 }
 # one icon per product: a headset's receiver and cable ids share the key
 BRAGI_KEYS = {
@@ -151,6 +152,7 @@ BRAGI_KEYS = {
     0x0A3D: "corsair:virtuoso-se",
     0x0A64: "corsair:virtuoso-xt",
     0x0A62: "corsair:virtuoso-xt",
+    0x0A6B: "corsair:hs80-wireless",
 }
 BRAGI_KINDS = {
     0x1B7F: "mouse",
@@ -180,7 +182,7 @@ BRAGI_POLL_BUDGET_S = 7.0        # total per dongle, across its collections
 # (#204), and the same exchange on the four XT/SE ids from HeadsetControl's
 # reworked device (#570). The Dark Core takes the framed write and reports no
 # charge, so each stays scoped to the ids measured with it.
-BRAGI_BARE_PIDS = {0x0A40, 0x0A3E, 0x0A3D, 0x0A64, 0x0A62}
+BRAGI_BARE_PIDS = {0x0A40, 0x0A3E, 0x0A3D, 0x0A64, 0x0A62, 0x0A6B}
 # the session was measured on the 0A40 alone; HeadsetControl reads the family's
 # properties without one (#570), so the new ids mirror that
 BRAGI_SESSION_PIDS = {0x0A40}
@@ -424,7 +426,7 @@ class CorsairProvider(Provider):
         """The target order for a pid: the wired ids try themselves first (HSC #570)."""
         if pid in BRAGI_WIRED_PIDS:
             return (BRAGI_ROUTE_DONGLE, BRAGI_ROUTE_MOUSE)
-        if pid in (0x0A3E, 0x0A64):
+        if pid in (0x0A3E, 0x0A64, 0x0A6B):
             return (BRAGI_ROUTE_MOUSE, BRAGI_ROUTE_DONGLE)
         return (BRAGI_ROUTE_MOUSE,)
 

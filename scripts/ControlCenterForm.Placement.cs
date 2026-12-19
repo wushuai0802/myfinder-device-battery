@@ -220,7 +220,8 @@ namespace AtkBatteryTray {
                     }
                 };
                 string trayToggleDesc = trayFallbackVisible
-                    ? "任务栏电量当前处于降级隐藏状态，已临时恢复托盘图标以确保可随时打开控制中心"
+                    ? ("任务栏电量当前处于降级隐藏状态，已临时恢复托盘图标以确保可随时打开控制中心" +
+                        (!String.IsNullOrWhiteSpace(owner.TaskbarOverlayStatusMessage) ? "（" + owner.TaskbarOverlayStatusMessage + "）" : ""))
                     : "开启任务栏电量或桌面小组件后可独立关闭，避免与任务栏电量重复显示";
                 rows.Add(CreateSettingRow(Localization.T("placement.tray.show.title", "显示托盘图标"), trayToggleDesc, showTrayToggle, true));
 
@@ -634,7 +635,7 @@ namespace AtkBatteryTray {
                             RebuildCurrentPage();
                         }
                     };
-                    rows.Add(CreateSettingRow(Localization.T("placement.taskbar.mirror.title", "镜像其他屏幕"), "关闭后可在多块屏幕任务栏独立配置位置偏移、排版模式与风格", tbMirrorToggle, true));
+                    rows.Add(CreateSettingRow(Localization.T("placement.taskbar.mirror.title", "镜像其他屏幕"), "默认仅在上方所选单屏显示；关闭后可在所有已连接显示器的任务栏同时显示，并独立配置偏移、排版与风格", tbMirrorToggle, true));
 
                     if (!tb.MirrorOtherMonitors && screens.Length > 0) {
                         int secLayoutNum = 0;

@@ -1704,6 +1704,65 @@ static class TaskbarOverlayTests {
         Check(right.CanDisplay&&right.PhysicalLocation.X>1160&&right.PhysicalLocation.X+160<1680,"right overlay avoids central icons and notification tray");
         snap.LeftReservedRightEdgePx=740;
         Check(!TaskbarOverlayEvaluator.Evaluate(snap,new Size(160,32),0,"left").CanDisplay,"crowded Widgets gap degrades safely");
+
+        // #3433: left-aligned taskbar (Win10 / Win11 left) falls back from left dock to notification-area side instead of flashing hidden.
+        var leftAlignedSnap = MakeValidBottomBar();
+        leftAlignedSnap.AlignmentKnown = true;
+        leftAlignedSnap.CenteredAlignment = false;
+        leftAlignedSnap.AppButtonsLeftEdgePx = 8;
+        var resLeftFallback = TaskbarOverlayEvaluator.Evaluate(leftAlignedSnap, new Size(160, 28), 0, "left");
+        Check(resLeftFallback.CanDisplay && resLeftFallback.StatusCode == "ready_avoided" &&
+              resLeftFallback.PhysicalLocation.X == 1680 - 10 - 160 &&
+              resLeftFallback.StatusMessage.Contains("左对齐"),
+            "#3433: left-aligned taskbar falls back from left dock to notification area with ready_avoided and clear message");
+        var hideTrayPref = new AudioBindings { HideTrayIcon = true };
+        hideTrayPref.TaskbarOverlay.Enabled = true;
+        Check(!TrayVisibilityPolicy.ShouldShowTrayIcon(hideTrayPref, resLeftFallback.StatusCode),
+            "#3433: tray icon stays hidden when left-aligned fallback displays safely");
+        List<TaskbarOverlayRenderer.Item> fbFitted;
+        Size fbLog, fbPhys;
+        string fbEffLayout, fbEffStyle;
+        TaskbarCrowdTier fbTier;
+        var fbItems = new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "m1", Kind = "mouse", Percent = 50, Fresh = true }
+        };
+        var resCrowdFallback = TaskbarOverlayEvaluator.EvaluateWithCrowdFallback(
+            leftAlignedSnap, fbItems, true, false, 48f, 1f, 0, "standard", "native", true, TaskbarCrowdTier.Normal,
+            out fbFitted, out fbLog, out fbPhys, out fbEffLayout, out fbEffStyle, out fbTier, "left");
+        Check(resCrowdFallback.CanDisplay && resCrowdFallback.StatusCode == "ready_avoided" &&
+              resCrowdFallback.StatusMessage.Contains("左对齐") && fbTier == TaskbarCrowdTier.Normal,
+            "#3433: crowd fallback keeps left-aligned taskbar visible on notification side");
+        var centeredSnap = MakeValidBottomBar();
+        centeredSnap.AlignmentKnown = true;
+        centeredSnap.CenteredAlignment = true;
+        centeredSnap.AppButtonsLeftEdgePx = 680;
+        var resCenteredLeft = TaskbarOverlayEvaluator.Evaluate(centeredSnap, new Size(160, 28), 0, "left");
+        Check(resCenteredLeft.CanDisplay && resCenteredLeft.StatusCode == "ready" && resCenteredLeft.PhysicalLocation.X == 10,
+            "#3433: centered taskbar still honors left dock at X=10");
+
+        // #3432: global QUNS_BUSY (2) does not falsely hide taskbar overlay for normal windows; real fullscreen states still hide.
+        var busySnap = MakeValidBottomBar();
+        busySnap.Obstruction = DisplayObstruction.UncertainFullscreen;
+        busySnap.NotificationState = 2;
+        busySnap.TaskbarCoveredByFullscreen = false;
+        var resBusy = TaskbarOverlayEvaluator.Evaluate(busySnap, new Size(160, 28), 0);
+        Check(resBusy.CanDisplay, "#3432: QUNS_BUSY (2) alone does not hide taskbar overlay");
+        foreach (int fsState in new[] { 3, 4 }) {
+            var fsSnap = MakeValidBottomBar();
+            fsSnap.NotificationState = fsState;
+            var resFs = TaskbarOverlayEvaluator.Evaluate(fsSnap, new Size(160, 28), 0);
+            Check(!resFs.CanDisplay && resFs.StatusCode == "fullscreen_hidden",
+                "#3432: NotificationState=" + fsState + " still hides taskbar overlay");
+        }
+        var covSnap = MakeValidBottomBar();
+        covSnap.TaskbarCoveredByFullscreen = true;
+        var resCov = TaskbarOverlayEvaluator.Evaluate(covSnap, new Size(160, 28), 0);
+        Check(!resCov.CanDisplay && resCov.StatusCode == "fullscreen_hidden",
+            "#3432: TaskbarCoveredByFullscreen still hides taskbar overlay");
+        foreach (string shellCls in new[] { "MultitaskingViewFrame", "#32768", "Xaml_WindowedPopupClass", "Microsoft.UI.Content.PopupWindowSiteBridge" }) {
+            Check(DesktopDisplayWatch.IsShellFlyoutClassName(shellCls),
+                "#3432: recognizes shell flyout class " + shellCls);
+        }
     }
 
     [STAThread]

@@ -914,7 +914,9 @@
         "headset"
       ],
       "verificationLevel": "C",
-      "source": "engine/providers/corsair.py"
+      "source": "engine/providers/corsair.py",
+      "matchScope": "覆盖 Void v2 / Virtuoso Max / HS80 Max（legacy 0x0F 查询）与 Dark Core RGB Pro SE、K65 PLUS、Virtuoso SE/XT（Bragi/Slipstream）；新增 Corsair HS80 RGB Wireless 接收器（1B1C:0A6B，#3308，MI_03 Col04 FF42:0001 o:02=64 i:01=64，同源 OpenLinkHub headsetdongle 2667，发送 64B 裸帧 02 09/08 02 0F 与充电属性 0x10，C 级待实机验证）",
+      "reference": "engine/upstream-protocols.md#3308-corsair-hs80-rgb-wireless-1b1c0a6b"
     },
     {
       "provider": "lamzu",
