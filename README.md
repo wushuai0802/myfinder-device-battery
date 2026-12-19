@@ -4,18 +4,18 @@
 
 Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量显示工具；原生适配 MyFinder / MyDockFinder，亦可作为独立系统托盘应用与桌面电量插件使用。
 
-> **快速下载（当前最新正式版 `v1.4.4` · 开源免费无广告）**
-> - **版本更新说明**：[正式版 `v1.4.4`](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v1.4.4) ｜ [全部版本日志 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（GitHub 仅发布文字说明与源码，不附带 `.zip` 安装包）
-> - **国内高速网盘直下**（四大网盘目录均**同步保留最新正式版文件夹（目标版本 `v1.4.4`）**，直接下载完整文件夹即可，无需纠结选哪个）：
+> **快速下载（正式版 `v1.4.4` · 最新测试版 `v1.4.5-beta.1` · 开源免费无广告）**
+> - **版本更新说明**：[正式版 `v1.4.4`](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v1.4.4) ｜ [最新测试版 `v1.4.5-beta.1`](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v1.4.5-beta.1) ｜ [全部版本日志 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（GitHub 仅发布文字说明与源码，不附带 `.zip` 安装包）
+> - **国内高速网盘直下**（四大网盘目录均**同步保留最新版本文件夹（目标版本 `v1.4.5-beta.1`）**，直接下载完整文件夹即可，无需纠结选哪个）：
 >   - **夸克网盘**：[点击下载](https://pan.quark.cn/s/830cd77d3acc)
 >   - **百度网盘**：[点击下载](https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787)（提取码：`w787`）
 >   - **UC 网盘**：[点击下载](https://drive.uc.cn/s/bb1c3997ffb14?public=1)
 >   - **迅雷网盘**：[点击下载](https://pan.xunlei.com/s/VP9CvwNUiYxJtPMf2IFQ0f5YA1?pwd=uigr)（提取码：`uigr`）
 > - **外设卡片透明图片素材库（可选 · V1.0 · 120 张免水印透明 PNG）**：[UC 网盘获取](https://drive.uc.cn/s/dfac4eaa66bb4?public=1)（含 16 张原创 3D 极简/赛博通用模板 + 104 款热门鼠/键/耳/手柄透明图，适配 `v1.4.4` 及以上版本，解压后直接拖入控制中心设备卡片即可换图）
 
-当前源码版本 **1.4.4**（正式版），适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装 Python、厂商驱动或填写 VID/PID。
+当前源码版本 **1.4.5-beta.1**（最新正式版 **1.4.4**），适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装 Python、厂商驱动或填写 VID/PID。
 
-`1.4.4` 正式版完整合卷 `1.4.4-beta.1` ~ `beta.4` 及最新一批外设修复与体验打磨：新增**控制中心设备卡片自定义真机图片**（浅/深双主题实时预览弹窗、拖拽换图、恢复默认、右键与弹窗直达 120 张官方透明 PNG 素材库），重绘并放大**小眼睛隐藏图标与 240ms 退场动画**，将未读电量设备改为底部快捷隐藏与紧凑内联详情条（绝不顶掉正常设备趋势与续航卡片），并纳入华为 CD28S、Moon75 2.4G、小鸡风行者 2、御斧 R87/R100、狼蛛 F87ProV2C、雷蛇黑鲨 V3 Xbox/有线、竹林鸟 ZG4 自动切换及 ROG/ASUS/OMNI、Valkyrie DPI 等多项支持与修复（完整列表见 [CHANGELOG](CHANGELOG.md)）。新增与调整的设备及 DPI 支持仍为 **C 级（待实机验证）**；同名设备可能使用不同接收器或固件。
+`1.4.5-beta.1` 在正式版 `1.4.4` 基础上新增迈从 `MCHOSE K87S 2.4G` 与有线（`3837:3033` / `3837:200E`，#3354、#3447）GLW 只读电量支持、海盗船 `Corsair HS80 RGB Wireless`（`1B1C:0A6B`，#3308）接收器候选、`TickType EVO75 2.4G`（`36B0:3002`，#3442）显式零探查安全排除、迅雷云盘第 4 镜像兼容接入（`extra_mirrors`）、任务栏左对齐与 `QUNS_BUSY` 浮层加固（#3433、#3432）、`.bat` 纯 ASCII 修复以及反馈报告「通用读取状态」（#3448）；`1.4.4` 完整合卷 `1.4.4-beta.1` ~ `beta.4` 并带来自定义卡片真机图片、小眼睛 240ms 退场动画与未读设备解耦（完整列表见 [CHANGELOG](CHANGELOG.md)）。新增与调整的设备及 DPI 支持仍为 **C 级（待实机验证）**；同名设备可能使用不同接收器或固件。
 
 ---
 
@@ -35,8 +35,8 @@ Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量�
 
 ### 1. 获取发行包
 
-- **GitHub 版本公告**：[正式版 `v1.4.4`](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v1.4.4) ｜ [历史版本 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（仅发布更新说明，不提供二进制包下载）
-- **国内网盘高速分发**（**仅保留最新版本（目标版本 `v1.4.4`）**，请直接下载整个完整文件夹，内含最新版程序及《版本更新说明.txt》《使用教程.txt》）：
+- **GitHub 版本公告**：[正式版 `v1.4.4`](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v1.4.4) ｜ [最新测试版 `v1.4.5-beta.1`](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v1.4.5-beta.1) ｜ [历史版本 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（仅发布更新说明，不提供二进制包下载）
+- **国内网盘高速分发**（**仅保留最新版本（目标版本 `v1.4.5-beta.1`）**，请直接下载整个完整文件夹，内含最新版程序及《版本更新说明.txt》《使用教程.txt》）：
   - **夸克网盘**：[打开下载](https://pan.quark.cn/s/830cd77d3acc)
   - **百度网盘**：[打开下载](https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787)（提取码：`w787`）
   - **UC 网盘**：[打开下载](https://drive.uc.cn/s/bb1c3997ffb14?public=1)
@@ -45,7 +45,7 @@ Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量�
 
 ### 2. 保存完整文件夹并选择运行方式
 
-从任意国内网盘将整个 **`myfinder-device-battery-v1.4.4-windows-x64`（或当前最新版本号对应）完整文件夹**下载到本地（务必完整保留 `outputs/`、`engine/`、`lang/`、`plugins/` 等目录，切勿只单独下载或移动 `.exe` / `.bat`）：
+从任意国内网盘将整个 **`myfinder-device-battery-v1.4.5-beta.1-windows-x64`（或当前最新版本号对应）完整文件夹**下载到本地（务必完整保留 `outputs/`、`engine/`、`lang/`、`plugins/` 等目录，切勿只单独下载或移动 `.exe` / `.bat`）：
 
 | 使用方式 | 操作步骤 | 适用场景与更新体验 |
 | --- | --- | --- |
