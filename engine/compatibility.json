@@ -1537,6 +1537,28 @@
       "reference": "engine/upstream-protocols.md#2026-12-13-night-sweep-unadapted-device-sweep"
     },
     {
+      "provider": "blackshark_joybuds_ble",
+      "name": "黑鲨 JoyBuds Plus（3654:4255，BLE 广播纯被动三电量）",
+      "kinds": [
+        "earbuds"
+      ],
+      "verificationLevel": "C",
+      "source": "engine/providers/blackshark_joybuds_ble.py",
+      "matchScope": "仅在检测到 USB 3654:4255（黑鲨 JoyBuds Plus 2.4G 接收器）在位时，复用 airpods_ble 进程内 WinRT 被动 COM 监听器零写入监听 Company ID 0x05D6 广播（00 01 00 00 19 20 + 6B 标识 + 02 + L/R/C）；兼容旧固件明文百分比（5C 5E 4D）与新固件 bit7 充电位（E4 E4 2C = 100/100/44%），按 RSSI 近场与 6B 设备标识分组防误收邻居且不硬编码个人 ID，15s 最小扫描间隔、90s 在线/300s 撤卡缓存；登记在 PASSIVE_READ_ONLY_PROVIDERS，源自 #3493 双固件实机实测，C 级待更多实机验证",
+      "reference": "engine/upstream-protocols.md#2026-12-20-wave-3-3493-3347"
+    },
+    {
+      "provider": "saitek_rat9",
+      "name": "赛钛客 / 美加狮 Mad Catz R.A.T. 9（0738:1709，Saitek SST 原生只读 IOCTL）",
+      "kinds": [
+        "mouse"
+      ],
+      "verificationLevel": "C",
+      "source": "engine/providers/saitek_rat9.py",
+      "matchScope": "仅限 0738:1709（Mad Catz R.A.T. 9）且系统已安装 Saitek SST 驱动，零外部 DLL（不加载 Saitek.Devices.dll）；纯 Python ctypes 只读句柄（GENERIC_READ）枚举接口 GUID {3b0bc249-97f2-49c7-a5b4-8af34040e48d}，严格核对直接父节点 hid\\vid_0738&pid_1709\\ 与唯一匹配 usb\\vid_0738&pid_1709\\ 物理父设备后，发送一次缓冲只读 DeviceIoControl 0x00222BC8（90 00 00 BA 00 -> 2B LE u16，接受 1..100%）；首次返回 0 时等待 300ms 复读一次，连续两次 0 视为离线不显示伪 0%；充电未知，源自 #3347 实机验证，C 级待更广泛验证",
+      "reference": "engine/upstream-protocols.md#2026-12-20-wave-3-3493-3347"
+    },
+    {
       "provider": "driver_queries",
       "name": "厂商协议定向读取（28 个编号，部分仅限特定固件或配对型号）",
       "kinds": [

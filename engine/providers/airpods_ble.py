@@ -515,7 +515,7 @@ _WINRT_IID_IBUF_ACCESS = "{905A0FEF-BC53-11DF-8C49-001E4FC686DA}"
 # hit a garbage-collected ctypes thunk/vtbl after watcher.Stop()/remove_Received().
 _WINRT_HANDLER_LOCK = threading.Lock()
 _WINRT_ACTIVE_SCAN_LOCK = threading.Lock()
-_WINRT_ACTIVE_SESSION: Optional[Tuple[List[Tuple[int, int, bytes]], int, threading.Event]] = None
+_WINRT_ACTIVE_SESSION: Optional[Tuple[int, int, int, List[Tuple[int, int, bytes]], int, threading.Event]] = None
 _WINRT_WORKER_RUNNING = False
 _WINRT_SINGLETON_STATE: Dict[str, object] = {}
 
@@ -569,7 +569,7 @@ def _get_winrt_handler_singleton():
                 session = _WINRT_ACTIVE_SESSION
             if session is None:
                 return 0
-            records, max_records, done_evt = session
+            company_id, min_len, max_len, records, max_records, done_evt = session
             if done_evt.is_set():
                 return 0
             adv = ctypes.c_void_p()
@@ -601,7 +601,7 @@ def _get_winrt_handler_singleton():
                             cid = ctypes.c_uint16(0)
                             if _com_vcall(md.value, 6, ctypes.c_long, (ctypes.POINTER(ctypes.c_uint16), ctypes.byref(cid))) != 0:
                                 continue
-                            if cid.value != APPLE_COMPANY_ID:
+                            if cid.value != company_id:
                                 continue
                             ibuf = ctypes.c_void_p()
                             if _com_vcall(md.value, 8, ctypes.c_long, (ctypes.POINTER(ctypes.c_void_p), ctypes.byref(ibuf))) != 0 or not ibuf.value:
@@ -611,7 +611,7 @@ def _get_winrt_handler_singleton():
                                 blen = ctypes.c_uint32(0)
                                 if _com_vcall(ibuf.value, 7, ctypes.c_long, (ctypes.POINTER(ctypes.c_uint32), ctypes.byref(blen))) != 0:
                                     continue
-                                if not 27 <= blen.value <= 256:
+                                if not min_len <= blen.value <= max_len:
                                     continue
                                 bba = ctypes.c_void_p()
                                 if _com_vcall(
@@ -666,8 +666,13 @@ def _get_winrt_handler_singleton():
         return hobj
 
 
-def _winrt_scan_apple_inproc(duration_s: float = BLE_SCAN_DURATION_SECONDS,
-                             max_records: int = BLE_SCAN_MAX_RECORDS) -> List[Tuple[int, int, bytes]]:
+def _winrt_scan_manufacturer_inproc(
+    company_id: int,
+    min_len: int,
+    max_len: int = 256,
+    duration_s: float = BLE_SCAN_DURATION_SECONDS,
+    max_records: int = BLE_SCAN_MAX_RECORDS,
+) -> List[Tuple[int, int, bytes]]:
     """Run one bounded passive WinRT BLE advertisement scan in-process via combase.dll.
 
     Pure zero-subprocess WinRT COM activation of
@@ -708,7 +713,7 @@ def _winrt_scan_apple_inproc(duration_s: float = BLE_SCAN_DURATION_SECONDS,
     records: List[Tuple[int, int, bytes]] = []
     done_evt = threading.Event()
     err_holder: List[str] = []
-    session = (records, max_records, done_evt)
+    session = (int(company_id) & 0xFFFF, int(min_len), int(max_len), records, max_records, done_evt)
 
     def _worker() -> None:
         global _WINRT_ACTIVE_SESSION, _WINRT_WORKER_RUNNING
@@ -815,6 +820,44 @@ def _winrt_scan_apple_inproc(duration_s: float = BLE_SCAN_DURATION_SECONDS,
         raise RuntimeError(err_holder[0])
     with _WINRT_ACTIVE_SCAN_LOCK:
         return list(records)
+
+
+def _winrt_scan_apple_inproc(duration_s: float = BLE_SCAN_DURATION_SECONDS,
+                             max_records: int = BLE_SCAN_MAX_RECORDS) -> List[Tuple[int, int, bytes]]:
+    """Backward-compatible passive WinRT BLE capture helper for Apple (0x004C)."""
+    return _winrt_scan_manufacturer_inproc(
+        APPLE_COMPANY_ID,
+        27,
+        256,
+        duration_s=duration_s,
+        max_records=max_records,
+    )
+
+
+def scan_manufacturer_ble_adverts_windows(
+    company_id: int,
+    min_len: int,
+    max_len: int = 256,
+    timeout_s: float = 5.0,
+    duration_s: Optional[float] = None,
+) -> List[Tuple[int, int, bytes]]:
+    """Run a bounded single-flight passive WinRT BLE capture for one company ID."""
+    if sys.platform != "win32":
+        return []
+    if not _SCAN_SINGLE_FLIGHT.acquire(blocking=False):
+        return []
+    try:
+        cap = min(BLE_SCAN_DURATION_SECONDS, max(0.5, float(timeout_s) - 1.0))
+        effective_duration = cap if duration_s is None else max(0.2, min(float(duration_s), cap))
+        return _winrt_scan_manufacturer_inproc(
+            company_id,
+            min_len,
+            max_len,
+            duration_s=effective_duration,
+            max_records=BLE_SCAN_MAX_RECORDS,
+        )
+    finally:
+        _SCAN_SINGLE_FLIGHT.release()
 
 
 def scan_apple_ble_adverts_windows(timeout_s: float = 5.0) -> List[Tuple[int, int, bytes]]:

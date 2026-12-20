@@ -122,6 +122,8 @@ TABLES = {
     "akko_yzw": ("PIDS",),
     "ikbc_1a81": ("PIDS",),
     "leadjoy_zhiwan": ("PIDS",),
+    "blackshark_joybuds_ble": ("PIDS",),
+    "saitek_rat9": ("PIDS",),
     "driver_queries": ("IDENTITIES",),
 }
 SINGLE = {"am_infinity", "hyperx_alpha2"}

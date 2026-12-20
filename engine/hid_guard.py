@@ -66,6 +66,7 @@ PASSIVE_READ_ONLY_PROVIDERS: FrozenSet[str] = frozenset({
     "lingbao",
     "veekos_shine60",
     "ikbc_1a81",
+    "blackshark_joybuds_ble",
 })
 
 SYSTEM_NON_HID_PROVIDERS = frozenset({
@@ -73,6 +74,7 @@ SYSTEM_NON_HID_PROVIDERS = frozenset({
     "sony_inzone_h9",
     "razer_kraken_v3pro",
     "misiom_scorpio",
+    "saitek_rat9",
     "bluetooth",
     "xinput",
 })
