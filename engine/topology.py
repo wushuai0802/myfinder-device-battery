@@ -1723,6 +1723,24 @@ def discover(paths, excluded=(), *, full=False):
                     and caps.input == caps.output == 17):
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                missing_dirs = tuple(
+                    d for d in ("input", "output") if info.get(d + "_report_sizes") is None
+                )
+                if missing_dirs:
+                    _descriptor_fallback(info, caps, missing_dirs)
+                if (not caps.feature
+                        and (info.get("input_report_sizes") is None
+                             or info.get("output_report_sizes") is None)
+                        and _windows_report_id_supported(hid, data, 0x08, 17)):
+                    for index, direction in ((0, "input"), (1, "output")):
+                        dkey = direction + "_report_sizes"
+                        if info.get(dkey) is None:
+                            proved_sizes = _exact_caps_maximum(
+                                hid, data, caps, index, initialized_id=0x08
+                            )
+                            if proved_sizes is not None:
+                                info[dkey] = proved_sizes
+                                info[direction + "_report_proof"] = "caps"
                 caps_complete = (info.get("input_report_sizes") == {"8": 17}
                                  and info.get("output_report_sizes") == {"8": 17})
             if (caps_complete and info.get("input_report_sizes") is None

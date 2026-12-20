@@ -909,6 +909,37 @@ class Fa6xPassiveTests(unittest.TestCase):
                     )]) as (_, provider):
                 self.assertEqual(provider.poll(), [])
 
+    def test_3481_3460_sc680_double_8k_model_91_and_fa60_narrow_scope(self):
+        # FA65 SC680 Double 8K (0x91) reuses sc680_8k passive path and rejects synthetic states.
+        self.assertEqual(F.parse_sc680_8k_battery(bytes.fromhex("03 91 40 01 4b")), 75)
+        self.assertIsNone(F.parse_sc680_8k_battery(bytes.fromhex("03 91 40 02 64")))
+        self.assertIsNone(F.parse_sc680_8k_battery(bytes.fromhex("03 91 40 03 4b")))
+        self.assertIsNone(F.parse_sc680_8k_battery(bytes.fromhex("03 91 40 01 00")))
+
+        # FA60 "2.4G Wireless Device" accepts only 03 <10|91> 40 01 <1..100>.
+        info = descriptor(
+            0xFA60,
+            product_string=F.SC680_FA60_PRODUCT,
+            input_report_length=5,
+            input_report_sizes={"3": 5},
+        )
+        for model_hex, pct_hex, exp in (("10", "55", 85), ("91", "3a", 58)):
+            with self.subTest(model=model_hex), \
+                    fixture([bytes.fromhex(f"03 {model_hex} 40 01 {pct_hex}")], [info]) as (bus, provider):
+                st, = provider.poll()
+                self.assertEqual((st.level, st.charging_known, st.verification_level), (exp, False, "C"))
+                self.assertEqual(bus.opened, [info["path"]])
+
+        self.assertIsNone(F.parse_battery(bytes.fromhex("03 10 40 01 55"), 0xFA60))
+        self.assertIsNone(F.parse_battery(bytes.fromhex("03 91 40 01 3a"), 0xFA60))
+        self.assertIsNone(F.parse_sc680_fa60_battery(bytes.fromhex("03 91 40 02 64")))
+        self.assertIsNone(F.parse_sc680_fa60_battery(bytes.fromhex("03 10 40 03 55")))
+        with fixture([bytes.fromhex("03 91 40 01 3a")], [descriptor(
+            0xFA60, product_string="Other Wireless Device",
+            input_report_length=5, input_report_sizes={"3": 5},
+        )]) as (_, provider):
+            self.assertEqual(provider.poll(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

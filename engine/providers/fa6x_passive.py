@@ -33,6 +33,9 @@ IN9_PRO_FA60_PRODUCT = "2.4G Wireless Device"
 IN9_PRO_FA60_INTERFACE = 2
 SC680_8K_PRODUCT = "2.4G 8K HS Receiver"
 SC680_8K_MODEL = 0x10
+SC680_DOUBLE_8K_MODEL = 0x91
+SC680_FA60_PRODUCT = "2.4G Wireless Device"
+SC680_FA60_MODELS = frozenset((SC680_8K_MODEL, SC680_DOUBLE_8K_MODEL))
 KP_8K_PRODUCT = "Inphic KP 8K"
 INPHIC_8K_RECEIVER_PRODUCT = "Inphic 2.4G 8K Receiver"
 INPHIC_8K_LEGACY_PRODUCTS = frozenset((KP_8K_PRODUCT, INPHIC_8K_RECEIVER_PRODUCT))
@@ -45,7 +48,7 @@ INPHIC_8K_UNNUMBERED_MODELS = frozenset((0x71, 0x73, 0x74, 0x76, 0x77, 0x78, 0x7
 DELUX_8K_HS_MODELS = frozenset((
     0x21, 0x29, 0x30, 0x32, 0x34, 0x37, 0x38, 0x39, 0x3A, 0x3D, 0x3F, 0x50, 0x56,
 ))
-HS_8K_RECEIVER_MODELS = frozenset((SC680_8K_MODEL,)) | DELUX_8K_HS_MODELS
+HS_8K_RECEIVER_MODELS = frozenset((SC680_8K_MODEL, SC680_DOUBLE_8K_MODEL)) | DELUX_8K_HS_MODELS
 PIDS = {
     0xFA2A: M800_MINI_NAME,
     0xFA60: "2.4G 无线鼠标（1D57:FA60）",
@@ -157,16 +160,31 @@ def parse_in9_pro_fa60_battery(raw):
 
 
 def parse_sc680_8k_battery(raw):
-    """Exact 2.4G 8K HS Receiver OEM telemetry on 1D57:FA65 000A:0000 (#1619/#1531/#1963).
+    """Exact 2.4G 8K HS Receiver OEM telemetry on 1D57:FA65 000A:0000 (#1619/#1531/#1963/#3481).
 
     Verified in:
     - jinseob-dev/aula-sc680-mac docs/protocol.md (model `0x10`, capture `03 10 40 01 63` -> 99%)
+    - Official AULA SC680 8K driver `SOAI.exe` (`0x415fe3` Single 8K model `0x10`,
+      `0x423743` Double 8K model `0x91`, Report `0x03` event `0x40`, state `0x02`=full/`0x03`=charging)
     - Official DELUX Gaming Driver 20251112 (`DELUX.exe` static disassembly `0x41a160..0x41ad70`
       + `0x4cf05c..0x4cf3ad`, models `0x21, 0x29, 0x30, 0x32, 0x34, 0x37..0x3A, 0x3D, 0x3F, 0x50, 0x56`):
       Input 03, LE event `0x40<model>` (`<model> 40`), state `0x01` (normal), byte 4 = 1..100%.
       States `0x02` (synthetic 100%) and `0x03` (charging animation) are rejected.
     """
     if (len(raw) < 5 or raw[0] != INPUT_ID or raw[1] not in HS_8K_RECEIVER_MODELS
+            or (raw[2], raw[3]) != (0x40, 0x01) or not 1 <= raw[4] <= 100):
+        return None
+    return raw[4]
+
+
+def parse_sc680_fa60_battery(raw):
+    """Narrow AULA SC680 Single/Double 8K telemetry on shared 1D57:FA60 000A:0000 (#3460/#3481).
+
+    Backed by official `AULA SC680 8K 三模.exe` (`SOAI.exe` registers `1D57:FA60` and
+    `1D57:FA65` for both MS1 `0x10` and MS2 `0x91`). Rejects `0x02` (forced 100%) and
+    `0x03` (charging animation) so only live discharging readings are emitted.
+    """
+    if (len(raw) < 5 or raw[0] != INPUT_ID or raw[1] not in SC680_FA60_MODELS
             or (raw[2], raw[3]) != (0x40, 0x01) or not 1 <= raw[4] <= 100):
         return None
     return raw[4]
@@ -407,6 +425,11 @@ class Fa6xPassiveProvider(Provider):
                         and info.get("release_number") == IN9_PRO_FA60_RELEASE
                         and info.get("interface_number") == IN9_PRO_FA60_INTERFACE):
                     parsed = parse_in9_pro_fa60_battery(raw)
+                if (parsed is None and variant not in ("legacy_in10", "legacy_in10_unnumbered")
+                        and info.get("product_id") == 0xFA60
+                        and info.get("product_string") == SC680_FA60_PRODUCT
+                        and (info.get("usage_page"), info.get("usage")) == (0x000A, 0x0000)):
+                    parsed = parse_sc680_fa60_battery(raw)
             if parsed is not None:
                 readings.append((parsed, raw[1], False, False, raw[3]))
         physical = info.get("physical_id", "")

@@ -259,6 +259,126 @@ class DareuJm24gTests(unittest.TestCase):
         )
         self.assertEqual(dev.writes, [GATE_REQUEST, BATTERY_REQUEST])
 
+    def test_a950_air_1175_single_id_caps_fallback_proof(self):
+        """#3477 (Win10 ver=0300): when battery_caps and raw descriptor fail, read-only HidP init proof 0x08/17B selects dareu_jm_24g."""
+        import ctypes as c
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+        import standardhid
+        import topology
+
+        def _fake_discover_with_caps(feature_len=0, init_supported=True, exact_map=None):
+            fake_attrs = topology._Attributes(c.sizeof(topology._Attributes), 0x260D, 0x1175, 0x0300)
+            fake_caps = standardhid.Caps(
+                usage=0x0002, page=0xFF02, input=17, output=17, feature=feature_len,
+                reserved=(c.c_ushort * 17)(), links=0, ib=1, iv=0, id=0,
+                ob=1, ov=0, od=0, fb=0, fv=0, fd=0,
+            )
+            path = r"\\?\hid#vid_260d&pid_1175&mi_01&col05#7&12345&0&0000"
+            raw_row = {
+                "path": path.encode("ascii"),
+                "vendor_id": 0x260D,
+                "product_id": 0x1175,
+                "release_number": 0x0300,
+                "usage_page": 0xFF02,
+                "usage": 0x0002,
+                "interface_number": 1,
+                "product_string": "DAREU Receiver",
+                "manufacturer_string": "Compx",
+                "physical_id": r"pnp:usb\vid_260d&pid_1175\6&3477&0&1",
+                "input_report_length": 17,
+                "output_report_length": 17,
+                "feature_report_length": feature_len,
+            }
+
+            fake_kernel = MagicMock()
+            fake_kernel.CreateFileW.return_value = 123
+            fake_kernel.CloseHandle.return_value = 1
+            fake_hid = MagicMock()
+            def _get_attrs(h, ref):
+                c.memmove(ref, c.byref(fake_attrs), c.sizeof(fake_attrs))
+                return 1
+
+            def _get_caps(data_val, ref):
+                c.memmove(ref, c.byref(fake_caps), c.sizeof(fake_caps))
+                return 0x00110000
+
+            def _get_prod(h, buf, n):
+                raw_s = "DAREU Receiver".encode("utf-16le") + b"\x00\x00"
+                c.memmove(buf, raw_s, len(raw_s))
+                return 1
+
+            def _get_mfr(h, buf, n):
+                raw_s = "Compx".encode("utf-16le") + b"\x00\x00"
+                c.memmove(buf, raw_s, len(raw_s))
+                return 1
+
+            fake_hid.HidD_GetAttributes.side_effect = _get_attrs
+            fake_hid.HidD_GetPreparsedData.side_effect = lambda h, ref: (
+                setattr(ref._obj, "value", 456) or 1
+            )
+            fake_hid.HidD_FreePreparsedData.return_value = 1
+            fake_hid.HidP_GetCaps.side_effect = _get_caps
+            fake_hid.HidD_GetProductString.side_effect = _get_prod
+            fake_hid.HidD_GetManufacturerString.side_effect = _get_mfr
+            fake_hid.HidD_GetSerialNumberString.return_value = 0
+            init_calls = []
+
+            def _fake_init(hid_dll, data_val, report_id, length):
+                init_calls.append((report_id, length))
+                return init_supported
+
+            exact_calls = []
+
+            def _fake_exact(hid_dll, data_val, caps_val, direction, initialized_id=None):
+                exact_calls.append((direction, initialized_id))
+                if exact_map is None:
+                    return {"8": 17} if initialized_id == 0x08 else None
+                return exact_map.get((direction, initialized_id))
+
+            def _fake_windll(name, **kwargs):
+                return fake_kernel if name == "kernel32" else fake_hid
+
+            with patch.object(topology, "os", SimpleNamespace(name="nt")), \
+                 patch.object(topology.c, "WinDLL", side_effect=_fake_windll), \
+                 patch.object(topology, "enrich", side_effect=lambda inv, excl: [dict(inv[0], physical_id=raw_row["physical_id"])]), \
+                 patch.object(topology, "_descriptor_fallback") as mock_fb, \
+                 patch.object(topology, "_windows_report_id_supported", side_effect=_fake_init), \
+                 patch.object(topology, "_exact_caps_maximum", side_effect=_fake_exact), \
+                 patch("battery_hid.battery_caps", return_value={"input_report_sizes": None, "output_report_sizes": None}):
+                topology._descriptor_cache.clear()
+                topology._descriptor_paths = frozenset()
+                res = topology.discover([path], full=True)
+            return res, mock_fb, init_calls, exact_calls
+
+        rows, mock_fb, init_calls, exact_calls = _fake_discover_with_caps()
+        self.assertEqual(mock_fb.call_count, 1)
+        self.assertEqual(init_calls, [(0x08, 17)])
+        self.assertEqual(exact_calls, [(0, 0x08), (1, 0x08)])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["input_report_sizes"], {"8": 17})
+        self.assertEqual(rows[0]["output_report_sizes"], {"8": 17})
+        self.assertEqual(rows[0]["input_report_proof"], "caps")
+        self.assertEqual(rows[0]["output_report_proof"], "caps")
+        chosen, notes = families.select(rows)
+        self.assertEqual(len(chosen), 1, notes)
+        self.assertEqual(chosen[0][0].id, "dareu_jm_24g")
+
+        # Fail-closed: unsupported report ID 0x08 -> sizes stay None and not selected.
+        rows_no_id, _, _, exact_no_id = _fake_discover_with_caps(init_supported=False)
+        self.assertEqual(exact_no_id, [])
+        self.assertIsNone(rows_no_id[0].get("input_report_sizes"))
+        chosen_no_id, _ = families.select(rows_no_id)
+        self.assertEqual(chosen_no_id, [])
+
+        # Fail-closed: non-zero feature_report_length blocks single-id fallback.
+        rows_feat, _, init_feat, exact_feat = _fake_discover_with_caps(feature_len=8)
+        self.assertEqual(init_feat, [])
+        self.assertEqual(exact_feat, [])
+        self.assertIsNone(rows_feat[0].get("input_report_sizes"))
+        chosen_feat, _ = families.select(rows_feat)
+        self.assertEqual(chosen_feat, [])
+
 
 if __name__ == "__main__":
     unittest.main()
