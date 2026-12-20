@@ -1735,6 +1735,10 @@ class MchoseProvider(Provider):
             if (vid, pid) == (0x3837, 0x4245):
                 # The G-series receiver has its own reader, including when its report proof fails.
                 continue
+            if (vid, pid) == (0x3837, 0x1012):
+                # MCHOSE MagDock charging dock has no independent battery report (#3459/#3468).
+                self._diag.append("[MCHOSE] 3837:1012 MagDock charging dock; no battery reader")
+                continue
             if vid == 0x3837 and pid in (0x600A, 0x6008):
                 reason = ("V9 Turbo+ headset reserved for mchose_headset" if pid == 0x600A
                           else "V9 Turbo lighting device; no battery reader")

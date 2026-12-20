@@ -1219,9 +1219,9 @@ namespace AtkBatteryTray {
                 }
             }
         }
-        internal void OpenFeedbackFromHost(IWin32Window parent,bool missingDevice,Action<string> copyText,Action<string> openLink){
+        internal void OpenFeedbackFromHost(IWin32Window parent,bool missingDevice,Action<string> copyText,Action<string> openLink,string initialDescription=null){
             if(disposed)return;
-            using(var dialog=new FeedbackForm(CreateFeedbackReport(),missingDevice,Style.Dark,copyText,openLink,feedbackReplies:FeedbackReplies,openMyFeedback:OpenMyFeedback)){
+            using(var dialog=new FeedbackForm(CreateFeedbackReport(),missingDevice,Style.Dark,copyText,openLink,feedbackReplies:FeedbackReplies,openMyFeedback:OpenMyFeedback,initialDescription:initialDescription)){
                 dialog.ShowDialog(parent);
                 dialog.OpenRequestedHistory();
             }

@@ -43,6 +43,7 @@ _RECEIVER_PARENTS = {
     ("dareu_jm_24g", 0x260D, 0x1175),
     ("dareu_jm_24g", 0x260D, 0x1257),
     ("dareu_jm_24g", 0x260D, 0x1261),
+    ("misiom_aries_pro", 0x39A5, 0x3D21),
 }
 _XIBERIA_FF90_ONLY_TARGETS = frozenset({(0x36F9, 0xF002)})
 _XIBERIA_CONSTANT_OUTPUT_FAMILIES = frozenset({
@@ -50,6 +51,7 @@ _XIBERIA_CONSTANT_OUTPUT_FAMILIES = frozenset({
     "xiberia_k03s_c001",
     "xiberia_actions_4801",
     "aula_headset_38a6",
+    "misiom_aries_pro",
 })
 
 

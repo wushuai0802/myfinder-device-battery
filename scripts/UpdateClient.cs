@@ -809,6 +809,8 @@ namespace AtkBattery {
         internal bool? AllowBeta;
         internal bool AllowPortableInstall;
         internal string SupporterToken;
+        internal int TransientRetryCount = 2;
+        internal int TransientRetryDelayMs = 1500;
         internal UpdateDownload(IUpdateTransport http,IUpdateInstaller runner,string version,string target,string updatesDirectory){
             if(http==null)throw new ArgumentNullException("http");
             if(runner==null)throw new ArgumentNullException("runner");
@@ -845,6 +847,54 @@ namespace AtkBattery {
                 }
             }
         }
+        static bool IsTransientDownloadError(Exception error){
+            if(error==null)return false;
+            var cause=error.GetBaseException();
+            if(error is TimeoutException||cause is TimeoutException)return true;
+            var web=error as WebException??cause as WebException;
+            if(web!=null){
+                return web.Status==WebExceptionStatus.Timeout
+                    ||web.Status==WebExceptionStatus.ConnectionClosed
+                    ||web.Status==WebExceptionStatus.ReceiveFailure
+                    ||web.Status==WebExceptionStatus.KeepAliveFailure
+                    ||web.Status==WebExceptionStatus.SendFailure;
+            }
+            return error is InvalidDataException&&error.Message=="Truncated update download.";
+        }
+        static void WaitRetryDelay(int delayMs,CancellationToken token){
+            if(delayMs<=0){token.ThrowIfCancellationRequested();return;}
+            if(token.WaitHandle.WaitOne(delayMs))token.ThrowIfCancellationRequested();
+        }
+        byte[] FetchWithRetry(Uri uri,long limit,CancellationToken token,string supporterToken){
+            int maxRetries=Math.Max(0,TransientRetryCount);
+            for(int attempt=0;;attempt++){
+                try{
+                    return UpdateNetwork.Fetch(transport,uri,limit,token,null,null,supporterToken);
+                }catch(Exception ex){
+                    token.ThrowIfCancellationRequested();
+                    if(attempt>=maxRetries||!IsTransientDownloadError(ex))throw;
+                    SafeDiagnostic.Transition("updates","fetch_retry_"+(attempt+1)+":"+ex.GetType().Name);
+                    WaitRetryDelay(TransientRetryDelayMs*(attempt+1),token);
+                }
+            }
+        }
+        void DownloadWithRetry(Uri uri,string zipPath,long limit,CancellationToken token,Action<long,long> progress,string supporterToken){
+            int maxRetries=Math.Max(0,TransientRetryCount);
+            for(int attempt=0;;attempt++){
+                try{
+                    if(File.Exists(zipPath))File.Delete(zipPath);
+                    using(var output=new FileStream(zipPath,FileMode.CreateNew,FileAccess.Write,FileShare.None))
+                        UpdateNetwork.Download(transport,uri,output,limit,token,progress,null,supporterToken);
+                    return;
+                }catch(Exception ex){
+                    token.ThrowIfCancellationRequested();
+                    try{if(File.Exists(zipPath))File.Delete(zipPath);}catch(IOException cleanupEx){SafeDiagnostic.Transition("updates","zip_retry_cleanup:"+cleanupEx.GetType().Name);}catch(UnauthorizedAccessException cleanupEx){SafeDiagnostic.Transition("updates","zip_retry_cleanup:"+cleanupEx.GetType().Name);}
+                    if(attempt>=maxRetries||!IsTransientDownloadError(ex))throw;
+                    SafeDiagnostic.Transition("updates","download_retry_"+(attempt+1)+":"+ex.GetType().Name);
+                    WaitRetryDelay(TransientRetryDelayMs*(attempt+1),token);
+                }
+            }
+        }
         void InstallSigned(UpdateRelease release,CancellationToken token,Action<long,long> progress,string key,Action commit){
             if(release==null)throw new ArgumentNullException("release");
             token.ThrowIfCancellationRequested();
@@ -866,10 +916,10 @@ namespace AtkBattery {
             string versionDirectory=UpdatePaths.Resolve(UpdatesDirectory,version);UpdatePaths.NoLinks(versionDirectory);
             Directory.CreateDirectory(versionDirectory);string work=Path.Combine(versionDirectory,"run-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(work);bool handedOff=false;
             try {
-                byte[] sums=UpdateNetwork.Fetch(transport,new Uri(assets["SHA256SUMS.txt"].Url),262144,token,null,null,activeSupporterToken);
-                byte[] sig=UpdateNetwork.Fetch(transport,new Uri(assets["SHA256SUMS.txt.sig"].Url),16384,token,null,null,activeSupporterToken);
+                byte[] sums=FetchWithRetry(new Uri(assets["SHA256SUMS.txt"].Url),262144,token,activeSupporterToken);
+                byte[] sig=FetchWithRetry(new Uri(assets["SHA256SUMS.txt.sig"].Url),16384,token,activeSupporterToken);
                 UpdatePackageVerifier.VerifySignature(sums,sig,key);string name=UpdateTrust.ZipName(version);UpdatePackageVerifier.ExpectedHash(sums,name);
-                string zip=Path.Combine(work,name);using(var output=new FileStream(zip,FileMode.CreateNew,FileAccess.Write,FileShare.None))UpdateNetwork.Download(transport,new Uri(assets[name].Url),output,UpdateTrust.MaxDownloadBytes,token,progress,null,activeSupporterToken);
+                string zip=Path.Combine(work,name);DownloadWithRetry(new Uri(assets[name].Url),zip,UpdateTrust.MaxDownloadBytes,token,progress,activeSupporterToken);
                 string package=Path.Combine(work,"package");UpdatePackageVerifier.VerifyAndExtract(zip,sums,sig,key,package,version,token);
                 token.ThrowIfCancellationRequested();if(!portableInstall&&!installer.IsStable(token))throw new InvalidOperationException("The installation changed during download.");
                 // Retain signed input for an independent recheck by the helper after this process exits.

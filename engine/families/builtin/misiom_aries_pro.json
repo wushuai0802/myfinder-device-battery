@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "id": "misiom_aries_pro",
+  "name": "Misiom 觅声白羊座 Pro（39A5:3D21）",
+  "kind": "headset",
+  "verificationLevel": "C",
+  "source": {
+    "project": "Misiom O HUB 1.2.2 + MyFinder Issue #3464",
+    "url": "https://github.com/wushuai0802/myfinder-device-battery/issues/3464",
+    "revision": "ohub-1.2.2-issue-3464",
+    "license": "Protocol facts only (Clean-Room static analysis of official O HUB-win-1.2.2-x64.exe ariesProBattery.js)",
+    "origin": "Official Misiom O HUB 1.2.2 (public/electron/service/ariesProBattery.js) maps 39A5:3D21 FF90:0001 64-byte Report 0x55; live descriptor confirmed in MyFinder #3464 (\"Misiom-Aries Pro\", Input 0x55=64B, output_constant_only=True 64B).",
+    "evidence": "Single read-only Output query [0x55, 0x70, 0x00...] (64B) on unique FF90:0001 collection; accepts 64-byte reply with header 0x55 0x70 and byte 2 in 1..100. Charging state is unknown; Level C pending real-hardware verification."
+  },
+  "devices": [
+    {
+      "vendorId": "39A5",
+      "productId": "3D21",
+      "name": "Misiom-Aries Pro",
+      "productString": "Misiom-Aries Pro"
+    }
+  ],
+  "collections": [
+    {
+      "usagePage": "FF90",
+      "usage": "0001"
+    }
+  ],
+  "reports": {
+    "input": {
+      "id": "55",
+      "length": 64
+    },
+    "output": {
+      "id": "55",
+      "length": 64
+    }
+  },
+  "reads": [
+    {
+      "name": "battery",
+      "transport": "output",
+      "request": "55 70",
+      "timeoutMs": 1500,
+      "maxReads": 32,
+      "reply": {
+        "length": 64,
+        "match": [
+          {
+            "at": 0,
+            "eq": "55"
+          },
+          {
+            "at": 1,
+            "eq": "70"
+          }
+        ],
+        "percent": {
+          "at": 2,
+          "min": 1,
+          "max": 100
+        }
+      }
+    }
+  ],
+  "standAsideFor": [
+    "o hub.exe",
+    "ohub.exe"
+  ]
+}

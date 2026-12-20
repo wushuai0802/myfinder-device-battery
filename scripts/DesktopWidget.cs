@@ -238,6 +238,8 @@ namespace AtkBatteryTray {
         internal bool Charging;
         internal bool WiredCharging;
         internal bool Low;
+        internal int WarningThreshold = 20;
+        internal int CriticalThreshold = 15;
         internal int[] DpiStages;
         internal int ActiveDpiIndex = -1;
         internal int? PendingDpiIndex;
@@ -1110,7 +1112,7 @@ namespace AtkBatteryTray {
                     if (sepA > 0) using (var pen = new Pen(Color.FromArgb(sepA, palette.Border), 1f)) g.DrawLine(pen, x, 8f, x, Math.Max(9f, size.Height - 8f));
                 }
                 bool charging = e.Fresh && e.Charging;
-                var sem = MicroAnimationEngine.ResolveSemantics(e.Percent, e.Fresh, charging, semanticMode, flatPal, lightText);
+                var sem = MicroAnimationEngine.ResolveSemantics(e.Percent, e.Fresh, charging, semanticMode, flatPal, lightText, e.WarningThreshold, e.CriticalThreshold);
                 Color level = VisualDesign.HighContrast ? SystemColors.WindowText : sem.Gauge;
                 float ringSize = Math.Min(VisualDesign.LargeFont ? 22f : 20f, Math.Max(6f, size.Height - 8f));
                 var ring = new RectangleF(x + 4f, (size.Height - ringSize) / 2f, ringSize, ringSize);
@@ -1171,7 +1173,7 @@ namespace AtkBatteryTray {
                 float cy = (size.Height - ringSize) / 2f;
                 var ring = new RectangleF(cx, cy, ringSize, ringSize);
                 bool charging = e.Fresh && e.Charging;
-                var sem = MicroAnimationEngine.ResolveSemantics(e.Percent, e.Fresh, charging, semanticMode, flatPal, lightText);
+                var sem = MicroAnimationEngine.ResolveSemantics(e.Percent, e.Fresh, charging, semanticMode, flatPal, lightText, e.WarningThreshold, e.CriticalThreshold);
                 Color level = VisualDesign.HighContrast ? SystemColors.WindowText : sem.Gauge;
                 if (useHalo && halo.A > 0) {
                     using (var haloPen = new Pen(Color.FromArgb(Math.Max(60, halo.A / 2), halo), 4.4f)) g.DrawEllipse(haloPen, ring);
@@ -1235,7 +1237,7 @@ namespace AtkBatteryTray {
                 }
 
                 bool charging = e.Fresh && e.Charging;
-                var sem = MicroAnimationEngine.ResolveSemantics(e.Percent, e.Fresh, charging, semanticMode, flatPal, lightText);
+                var sem = MicroAnimationEngine.ResolveSemantics(e.Percent, e.Fresh, charging, semanticMode, flatPal, lightText, e.WarningThreshold, e.CriticalThreshold);
                 Color level = VisualDesign.HighContrast ? SystemColors.Highlight : sem.Gauge;
                 Color textCol = VisualDesign.HighContrast ? SystemColors.WindowText : (charging || sem.Low ? sem.Text : inkFg);
                 Color iconCol = VisualDesign.HighContrast ? SystemColors.WindowText : (charging || sem.Low ? level : inkFg);
@@ -1326,7 +1328,7 @@ namespace AtkBatteryTray {
                         CompactRenderer.Fill(g, rowRect, palette.RaisedSurface, 8f);
                     }
                     bool charging = e.Fresh && e.Charging;
-                    var sem = MicroAnimationEngine.ResolveSemantics(e.Percent, e.Fresh, charging, semanticMode, flatPal, dark);
+                    var sem = MicroAnimationEngine.ResolveSemantics(e.Percent, e.Fresh, charging, semanticMode, flatPal, dark, e.WarningThreshold, e.CriticalThreshold);
                     Color level = VisualDesign.HighContrast ? SystemColors.WindowText : sem.Gauge;
                     DesktopWidgetMicroAnimKind evKind = DesktopWidgetMicroAnimKind.None; float evProg = 0f;
                     bool hasMicroEv = microAnim != null && microAnim.TryGet(e.Id, animNowMs, out evKind, out evProg);
@@ -2022,6 +2024,9 @@ namespace AtkBatteryTray {
                 }
                 string eta = bv != null && bv.Fresh && bv.Charging ? null : owner.EstimatedRemainingText(card.Id, bv, true);
                 if (!String.IsNullOrEmpty(eta)) baseSub = String.IsNullOrEmpty(baseSub) ? eta : baseSub + " · " + eta;
+                int warnThresh = pref.EffectiveWarningThreshold(card.Id);
+                int critThresh = pref.EffectiveCriticalThreshold(card.Id);
+                if (bv != null && bv.Approximate && !bv.ExternalChargeSpike && warnThresh < 34) warnThresh = 34;
                 var entry = new DesktopWidgetEntry {
                     Id = card.Id,
                     Name = card.Name,
@@ -2031,7 +2036,9 @@ namespace AtkBatteryTray {
                     Fresh = bv != null && bv.Fresh,
                     Charging = bv != null && bv.Charging,
                     WiredCharging = bv != null && bv.Charging && bv.WiredCharging,
-                    Low = ThemePalette.IsLow(bv, pref.EffectiveWarningThreshold(card.Id))
+                    Low = ThemePalette.IsLow(bv, pref.EffectiveWarningThreshold(card.Id)),
+                    WarningThreshold = warnThresh,
+                    CriticalThreshold = critThresh
                 };
 
                 if (dpiEnabled && card.NativeMouse && card.Dpi != null && card.Dpi.Stages != null && card.Dpi.Stages.Count > 0) {

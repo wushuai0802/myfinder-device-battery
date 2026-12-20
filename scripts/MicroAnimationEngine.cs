@@ -21,6 +21,8 @@ namespace AtkBatteryTray {
         internal bool Charging;
         internal bool WiredCharging;
         internal bool Low;
+        internal int WarningThreshold = 20;
+        internal int CriticalThreshold = 15;
         internal AtkBattery.WirelessBudsInfo Buds;
         internal bool Present = true;
         internal float Weight = 1f;
@@ -256,7 +258,7 @@ namespace AtkBatteryTray {
             return pal.Charge;
         }
 
-        internal static SemanticDeviceColors ResolveSemantics(int? percent, bool fresh, bool charging, string semanticMode, MicroAnimPalette pal, bool dark) {
+        internal static SemanticDeviceColors ResolveSemantics(int? percent, bool fresh, bool charging, string semanticMode, MicroAnimPalette pal, bool dark, int warningThreshold = 20, int criticalThreshold = 15) {
             if (VisualDesign.HighContrast) {
                 return new SemanticDeviceColors {
                     Icon = SystemColors.WindowText,
@@ -282,8 +284,13 @@ namespace AtkBatteryTray {
                 return new SemanticDeviceColors { Icon = pal.Muted, Text = pal.Muted, Gauge = pal.Muted, Low = false };
             }
             int pct = percent.Value;
-            if (pct <= 15) {
+            int effWarn = Math.Max(1, Math.Min(99, warningThreshold));
+            int effCrit = Math.Max(1, Math.Min(effWarn, criticalThreshold));
+            if (pct <= effCrit) {
                 return new SemanticDeviceColors { Icon = pal.Critical, Text = pal.Critical, Gauge = pal.Critical, Low = true };
+            }
+            if (pct <= effWarn) {
+                return new SemanticDeviceColors { Icon = pal.Warn, Text = pal.Warn, Gauge = pal.Warn, Low = true };
             }
             if (mode == "mono") {
                 return new SemanticDeviceColors {
@@ -299,13 +306,10 @@ namespace AtkBatteryTray {
                     Icon = pal.ForegroundSoft,
                     Text = lvl,
                     Gauge = lvl,
-                    Low = pct < 20
+                    Low = false
                 };
             }
             // neutral (default)
-            if (pct <= 25) {
-                return new SemanticDeviceColors { Icon = pal.Warn, Text = pal.Warn, Gauge = pal.Warn, Low = true };
-            }
             return new SemanticDeviceColors {
                 Icon = pal.ForegroundSoft,
                 Text = pal.Foreground,
@@ -616,6 +620,8 @@ namespace AtkBatteryTray {
                         Charging = it.Charging,
                         WiredCharging = it.WiredCharging,
                         Low = it.Low,
+                        WarningThreshold = it.WarningThreshold,
+                        CriticalThreshold = it.CriticalThreshold,
                         Buds = it.Buds,
                         Present = true,
                         Weight = 1f,
@@ -671,6 +677,8 @@ namespace AtkBatteryTray {
                     s.Charging = next.Charging;
                     s.WiredCharging = next.WiredCharging;
                     s.Low = next.Low;
+                    s.WarningThreshold = next.WarningThreshold;
+                    s.CriticalThreshold = next.CriticalThreshold;
                     s.Buds = next.Buds;
 
                     if (nowCharging && !wasCharging) {
@@ -702,6 +710,8 @@ namespace AtkBatteryTray {
                             Charging = it.Charging,
                             WiredCharging = it.WiredCharging,
                             Low = it.Low,
+                            WarningThreshold = it.WarningThreshold,
+                            CriticalThreshold = it.CriticalThreshold,
                             Buds = it.Buds,
                             Present = true,
                             Weight = 0.001f,
@@ -862,7 +872,7 @@ namespace AtkBatteryTray {
                         float curItemBaseW = (isTwsDual && ebMode == "inline") ? Math.Max(itemBaseW, showIcons ? 84f : 66f) : itemBaseW;
                         float slotW = d.Weight * curItemBaseW;
                         float slotAlpha = MicroAnimationEngine.Clamp01(d.Alpha * normalLayerAlpha * Math.Min(1f, d.Weight * 1.45f));
-                        var sem = MicroAnimationEngine.ResolveSemantics(d.Percent, d.Fresh, d.Charging, semMode, pal, !darkInk);
+                        var sem = MicroAnimationEngine.ResolveSemantics(d.Percent, d.Fresh, d.Charging, semMode, pal, !darkInk, d.WarningThreshold, d.CriticalThreshold);
                         bool isCharging = d.Fresh && d.Charging;
                         bool isSleeping = !d.Fresh;
                         if (hasCustomFg) {
@@ -900,8 +910,8 @@ namespace AtkBatteryTray {
                             var buds = d.Buds;
                             bool leftActive = buds.Left.HasValue && !buds.LeftInCase;
                             bool rightActive = buds.Right.HasValue && !buds.RightInCase;
-                            Color leftCol = !leftActive ? pal.Muted : (buds.LeftCharging ? chInk : (hasCustomFg ? customFg : MicroAnimationEngine.ResolveSemantics(buds.Left, true, false, semMode, pal, !darkInk).Text));
-                            Color rightCol = !rightActive ? pal.Muted : (buds.RightCharging ? chInk : (hasCustomFg ? customFg : MicroAnimationEngine.ResolveSemantics(buds.Right, true, false, semMode, pal, !darkInk).Text));
+                            Color leftCol = !leftActive ? pal.Muted : (buds.LeftCharging ? chInk : (hasCustomFg ? customFg : MicroAnimationEngine.ResolveSemantics(buds.Left, true, false, semMode, pal, !darkInk, d.WarningThreshold, d.CriticalThreshold).Text));
+                            Color rightCol = !rightActive ? pal.Muted : (buds.RightCharging ? chInk : (hasCustomFg ? customFg : MicroAnimationEngine.ResolveSemantics(buds.Right, true, false, semMode, pal, !darkInk, d.WarningThreshold, d.CriticalThreshold).Text));
                             string lTxt = "L" + (buds.Left.HasValue ? buds.Left.Value.ToString() : "—");
                             string rTxt = "R" + (buds.Right.HasValue ? buds.Right.Value.ToString() : "—");
                             if (ebMode == "stacked") {
@@ -1091,7 +1101,7 @@ namespace AtkBatteryTray {
                             MicroAnimationEngine.DrawFlatBarWithMotes(g, bx - 2f, topY + 21.5f, bw + 2f, 2.2f, dispPctFloat, chInk, pal.Track, !isFullDone, nowMs, spotLayerAlpha, spotLayerAlpha);
                         }
                     } else if (activeEvent == MicroAnimEventType.FirstAdapt) {
-                        var devSem = MicroAnimationEngine.ResolveSemantics(targetDev.Percent, true, false, semMode, pal, !darkInk);
+                        var devSem = MicroAnimationEngine.ResolveSemantics(targetDev.Percent, true, false, semMode, pal, !darkInk, targetDev.WarningThreshold, targetDev.CriticalThreshold);
                         CompactRenderer.DrawDeviceIcon(g, targetDev.Id, ControlCenterTokens.SymbolForKind(targetDev.Kind), new RectangleF(leftX + 1f, topY + 8f, 14f, 14f), fgCol, false);
                         float bx = leftX + 21f;
                         float bw = Math.Max(40f, rightX - bx);

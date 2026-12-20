@@ -1763,6 +1763,34 @@ static class TaskbarOverlayTests {
             Check(DesktopDisplayWatch.IsShellFlyoutClassName(shellCls),
                 "#3432: recognizes shell flyout class " + shellCls);
         }
+
+        // #3462: Win10 left-aligned MSTaskListWClass container stretching to TrayNotifyWnd must not pollute button bounds.
+        var win10Bar = new Rectangle(0, 1032, 1920, 48);
+        var stretchedList = new Rectangle(144, 1032, 1266, 48); // Right=1410 == trayLeft
+        Check(!TaskbarEnvironmentProbe.ShouldUseTaskListContainerFallback(stretchedList, win10Bar, 1410, 0),
+            "#3462: stretched MSTaskListWClass touching TrayNotifyWnd is ignored when IAccessible adds 0 buttons");
+        var narrowList = new Rectangle(144, 1032, 600, 48); // Right=744 < trayLeft-24
+        Check(TaskbarEnvironmentProbe.ShouldUseTaskListContainerFallback(narrowList, win10Bar, 1410, 0),
+            "#3462: compact MSTaskListWClass with clear gap keeps fallback when IAccessible adds 0 buttons");
+        Check(!TaskbarEnvironmentProbe.ShouldUseTaskListContainerFallback(narrowList, win10Bar, 1410, 3),
+            "#3462: container fallback is skipped whenever IAccessible already reported buttons");
+
+        // #3474: ThemePalette.IsLow includes threshold boundary (<=) and ResolveSemantics honors warning/critical thresholds in all 3 modes.
+        var view20 = new BatteryView { Percent = 20, Fresh = true };
+        var view21 = new BatteryView { Percent = 21, Fresh = true };
+        Check(ThemePalette.IsLow(view20, 20) && !ThemePalette.IsLow(view21, 20),
+            "#3474: ThemePalette.IsLow triggers at exact 20% threshold and not at 21%");
+        var palDark = MicroAnimPalette.For(true);
+        foreach (string semMode in new[] { "neutral", "tricolor", "mono" }) {
+            var s20 = MicroAnimationEngine.ResolveSemantics(20, true, false, semMode, palDark, true, 20, 10);
+            var s21 = MicroAnimationEngine.ResolveSemantics(21, true, false, semMode, palDark, true, 20, 10);
+            Check(s20.Low && s20.Gauge.ToArgb() == palDark.Warn.ToArgb(),
+                "#3474: " + semMode + " mode highlights exact 20% warning threshold");
+            Check(!s21.Low, "#3474: " + semMode + " mode clears low flag at 21%");
+            var sCustom = MicroAnimationEngine.ResolveSemantics(28, true, false, semMode, palDark, true, 30, 15);
+            var sAbove = MicroAnimationEngine.ResolveSemantics(31, true, false, semMode, palDark, true, 30, 15);
+            Check(sCustom.Low && !sAbove.Low, "#3474: " + semMode + " mode honors custom 30% warning threshold");
+        }
     }
 
     [STAThread]

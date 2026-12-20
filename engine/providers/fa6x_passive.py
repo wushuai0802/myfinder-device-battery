@@ -27,6 +27,10 @@ M800_MINI_FA60_PRODUCT = "2.4G Wireless Device"
 M800_MINI_FA2A_RELEASE = 0x0104
 M800_MINI_FA2A_PRODUCT = "USB Gaming Mouse"
 M800_MINI_FA2A_INTERFACE = 2
+IN9_PRO_FA60_MODEL = 0x42
+IN9_PRO_FA60_RELEASE = 0x0112
+IN9_PRO_FA60_PRODUCT = "2.4G Wireless Device"
+IN9_PRO_FA60_INTERFACE = 2
 SC680_8K_PRODUCT = "2.4G 8K HS Receiver"
 SC680_8K_MODEL = 0x10
 KP_8K_PRODUCT = "Inphic KP 8K"
@@ -140,6 +144,14 @@ def parse_wired_fa2a_battery(raw):
     """Exact Delux M800 mini wired charging frame (`03 2A 40 03 <pct>`) on 1D57:FA2A (#1340)."""
     if (len(raw) != 5 or raw[0] != INPUT_ID or raw[1] != M800_MINI_MODEL
             or (raw[2], raw[3]) != (0x40, 0x03) or not 1 <= raw[4] <= 100):
+        return None
+    return raw[4]
+
+
+def parse_in9_pro_fa60_battery(raw):
+    """Exact Inphic IN9 PRO passive frame (`03 42 40 01 <pct>`) on 1D57:FA60 rev=0x0112 (#3456)."""
+    if (len(raw) < 5 or raw[0] != INPUT_ID or raw[1] != IN9_PRO_FA60_MODEL
+            or (raw[2], raw[3]) != (0x40, 0x01) or not 1 <= raw[4] <= 100):
         return None
     return raw[4]
 
@@ -389,6 +401,12 @@ class Fa6xPassiveProvider(Provider):
             else:
                 parsed = (parse_legacy_battery(raw) if variant in ("legacy_in10", "legacy_in10_unnumbered")
                           else parse_battery(raw, info["product_id"]))
+                if (parsed is None and variant not in ("legacy_in10", "legacy_in10_unnumbered")
+                        and info.get("product_id") == 0xFA60
+                        and info.get("product_string") == IN9_PRO_FA60_PRODUCT
+                        and info.get("release_number") == IN9_PRO_FA60_RELEASE
+                        and info.get("interface_number") == IN9_PRO_FA60_INTERFACE):
+                    parsed = parse_in9_pro_fa60_battery(raw)
             if parsed is not None:
                 readings.append((parsed, raw[1], False, False, raw[3]))
         physical = info.get("physical_id", "")

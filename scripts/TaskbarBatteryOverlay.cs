@@ -399,9 +399,16 @@ namespace AtkBatteryTray {
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern int AccessibleChildren(Accessibility.IAccessible container,int start,int count,[Out,MarshalAs(UnmanagedType.LPArray,SizeParamIndex=2)] object[] children,out int obtained);
         sealed class ButtonBounds {
-            internal IntPtr Hwnd;internal Rectangle Bar;internal bool Centered;
+            internal IntPtr Hwnd;internal Rectangle Bar;internal int TrayLeft;internal bool Centered;
             internal long CapturedMs;internal List<Rectangle> Buttons=new List<Rectangle>();
             internal List<Rectangle> Reserved=new List<Rectangle>();
+        }
+        internal static bool ShouldUseTaskListContainerFallback(Rectangle containerRect,Rectangle bar,int trayLeft,int accessibleButtonsAdded) {
+            if(accessibleButtonsAdded>0)return false;
+            if(containerRect.Width<=0||containerRect.Width>bar.Width*2/3)return false;
+            // On Win10 left-aligned bars, MSTaskListWClass stretches across empty space up to TrayNotifyWnd (#3462).
+            if(containerRect.Right>=trayLeft-24)return false;
+            return true;
         }
         static readonly object buttonProbeGate=new object();
         static readonly System.Diagnostics.Stopwatch buttonProbeClock=System.Diagnostics.Stopwatch.StartNew();
@@ -478,7 +485,7 @@ namespace AtkBatteryTray {
                 cached=buttonBounds;
                 if(!buttonProbeBusy&&nowMs-buttonProbeStartedMs>=2000) {
                     buttonProbeBusy=true;buttonProbeStartedMs=nowMs;
-                    var result=new ButtonBounds {Hwnd=snap.TaskbarHwnd,Bar=snap.TaskbarRect,Centered=snap.CenteredAlignment};
+                    var result=new ButtonBounds {Hwnd=snap.TaskbarHwnd,Bar=snap.TaskbarRect,TrayLeft=snap.HasTrayNotifyRect?snap.TrayNotifyRect.Left:snap.TaskbarRect.Right,Centered=snap.CenteredAlignment};
                     // A single background worker contains even a hung cross-process COM provider.
                     // UI never waits; native rectangles and the previous conservative guards remain available.
                     var worker=new System.Threading.Thread(delegate() {
@@ -493,7 +500,7 @@ namespace AtkBatteryTray {
                                     if(result.Centered&&rect.Right<=result.Bar.Left+result.Bar.Width/4)result.Reserved.Add(rect);else result.Buttons.Add(rect);
                                 }
                                 if(cls!="MSTaskListWClass"&&cls!="Windows.UI.Input.InputSite.WindowClass")return true;
-                                if(cls=="MSTaskListWClass"&&GetWindowRect(hwnd,out nr)&&nr.Right-nr.Left<=result.Bar.Width*2/3)result.Buttons.Add(nr.ToRectangle());
+                                int beforeCount=result.Buttons.Count;
                                 Accessibility.IAccessible acc=null;
                                 try {
                                     Guid iid=new Guid("618736e0-3c3d-11cf-810c-00aa00389b71");
@@ -502,6 +509,9 @@ namespace AtkBatteryTray {
                                     else SafeDiagnostic.Transition("taskbar_overlay","accessible_unavailable:"+hr);
                                 } catch(Exception ex){SafeDiagnostic.Transition("taskbar_overlay","accessible_probe:"+ex.GetType().Name);}
                                 finally {if(acc!=null&&Marshal.IsComObject(acc))Marshal.ReleaseComObject(acc);}
+                                int added=result.Buttons.Count-beforeCount;
+                                if(cls=="MSTaskListWClass"&&GetWindowRect(hwnd,out nr)&&ShouldUseTaskListContainerFallback(nr.ToRectangle(),result.Bar,result.TrayLeft,added))
+                                    result.Buttons.Add(nr.ToRectangle());
                                 return true;
                             },IntPtr.Zero);
                             result.CapturedMs=buttonProbeClock.ElapsedMilliseconds;
@@ -1042,6 +1052,8 @@ namespace AtkBatteryTray {
             internal bool Charging;
             internal bool WiredCharging;
             internal bool Low;
+            internal int WarningThreshold = 20;
+            internal int CriticalThreshold = 15;
             internal WirelessBudsInfo Buds;
         }
 
@@ -1079,6 +1091,9 @@ namespace AtkBatteryTray {
                 var bv = card.Battery;
                 bool fresh = bv != null && bv.Fresh;
                 if (hideOfflineDevices && !fresh) continue;
+                int warnThresh = pref != null ? pref.EffectiveWarningThreshold(card.Id) : 20;
+                int critThresh = pref != null ? pref.EffectiveCriticalThreshold(card.Id) : 10;
+                if (bv != null && bv.Approximate && !bv.ExternalChargeSpike && warnThresh < 34) warnThresh = 34;
                 list.Add(new Item {
                     Id = card.Id,
                     Name = card.Name ?? "设备",
@@ -1088,6 +1103,8 @@ namespace AtkBatteryTray {
                     Charging = fresh && bv.Charging,
                     WiredCharging = fresh && bv.Charging && bv.WiredCharging,
                     Low = ThemePalette.IsLow(bv, pref != null ? pref.EffectiveWarningThreshold(card.Id) : 20),
+                    WarningThreshold = warnThresh,
+                    CriticalThreshold = critThresh,
                     Buds = card.Buds ?? (card.Device != null ? card.Device.Buds : null)
                 });
                 if (!prioritizeLowest && list.Count >= limit) break;
@@ -1209,7 +1226,7 @@ namespace AtkBatteryTray {
                     var it = items[i];
                     if (it == null) continue;
                     bool charging = it.Fresh && it.Charging;
-                    var sem = MicroAnimationEngine.ResolveSemantics(it.Percent, it.Fresh, charging, semMode, flatPal, effectiveDark);
+                    var sem = MicroAnimationEngine.ResolveSemantics(it.Percent, it.Fresh, charging, semMode, flatPal, effectiveDark, it.WarningThreshold, it.CriticalThreshold);
                     Color fg = VisualDesign.HighContrast
                         ? SystemColors.WindowText
                         : (hasCustomFg ? (it.Fresh ? customFg : MicroAnimationEngine.WithAlpha(customFg, 0.58f)) : sem.Text);
@@ -1265,7 +1282,7 @@ namespace AtkBatteryTray {
                 var it = items[i];
                 if (it == null) continue;
                 bool charging = it.Fresh && it.Charging;
-                var sem = MicroAnimationEngine.ResolveSemantics(it.Percent, it.Fresh, charging, semMode, flatPal, effectiveDark);
+                var sem = MicroAnimationEngine.ResolveSemantics(it.Percent, it.Fresh, charging, semMode, flatPal, effectiveDark, it.WarningThreshold, it.CriticalThreshold);
                 Color fg = VisualDesign.HighContrast
                     ? SystemColors.WindowText
                     : (hasCustomFg ? (it.Fresh ? customFg : MicroAnimationEngine.WithAlpha(customFg, 0.58f)) : sem.Text);

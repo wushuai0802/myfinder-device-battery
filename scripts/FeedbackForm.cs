@@ -489,7 +489,7 @@ namespace AtkBatteryTray {
         CancellationTokenSource pending;FeedbackResult receipt;bool busy,inputError,adaptationUserToggled,suppressAdaptationToggle,adaptationCollected;
         string cachedAdaptationJson;
         internal string SelectedCategory {get{return categories.SelectedValue??"other";}}
-        internal FeedbackForm(FeedbackReport snapshot,bool deviceMissing,bool dark,Action<string> copyText=null,Action<string> openLink=null,string address=null,IFeedbackTransport transport=null,FeedbackSession history=null,Func<string,bool> confirmation=null,FeedbackReplies feedbackReplies=null,Action<long> openMyFeedback=null,Func<int,IList<string>,string> collectAdaptationEvidence=null):base(dark){
+        internal FeedbackForm(FeedbackReport snapshot,bool deviceMissing,bool dark,Action<string> copyText=null,Action<string> openLink=null,string address=null,IFeedbackTransport transport=null,FeedbackSession history=null,Func<string,bool> confirmation=null,FeedbackReplies feedbackReplies=null,Action<long> openMyFeedback=null,Func<int,IList<string>,string> collectAdaptationEvidence=null,string initialDescription=null):base(dark){
             report=snapshot;relay=address??FeedbackRelay.Url;session=history??FeedbackSession.Current;openHistory=openMyFeedback;
             adaptationCollector=collectAdaptationEvidence??AdaptationEvidence.CollectCompactForReport;
             copy=copyText??Clipboard.SetText;open=openLink??delegate(string url){using(Process.Start(new ProcessStartInfo(url) {UseShellExecute=true})){}};
@@ -525,7 +525,8 @@ namespace AtkBatteryTray {
             comparison.AddOption("Comparison-Agreement","一致","agreement");
             comparison.AddOption("Comparison-Difference","有差异","difference");
             comparison.AddOption("Comparison-Unavailable","官方读不到","unavailable");
-            bool restoreDraft=(FeedbackDraft.Description!=null||FeedbackDraft.HasImages)&&FeedbackDraft.EntryCategory==FeedbackInput.DefaultCategory(deviceMissing);
+            bool hasInitialDescription=!String.IsNullOrWhiteSpace(initialDescription);
+            bool restoreDraft=!hasInitialDescription&&(FeedbackDraft.Description!=null||FeedbackDraft.HasImages)&&FeedbackDraft.EntryCategory==FeedbackInput.DefaultCategory(deviceMissing);
             if(restoreDraft){
                 for(int i=0;i<categories.OptionCount;i++)if(FeedbackInput.CategoryAt(i)==FeedbackDraft.Category){categories.SelectedIndex=i;break;}
             }
@@ -549,7 +550,12 @@ namespace AtkBatteryTray {
             diagnosticRows.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             var diagnosticRow=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,Margin=Padding.Empty,WrapContents=true};
             diagnostics.Name="IncludeDiagnostics";diagnostics.Text="附带诊断信息（推荐）";diagnostics.AccessibleName=diagnostics.Text;diagnostics.Checked=true;diagnostics.Margin=new Padding(0,0,12,0);
-            if(restoreDraft){description.Text=FeedbackDraft.Description??"";diagnostics.Checked=FeedbackDraft.Diagnostics;}
+            if(hasInitialDescription){
+                string prefill=FeedbackInput.Prefix(initialDescription,2000);
+                description.Text=prefill;
+                description.SelectionStart=description.Text.Length;
+                description.SelectionLength=0;
+            }else if(restoreDraft){description.Text=FeedbackDraft.Description??"";diagnostics.Checked=FeedbackDraft.Diagnostics;}
             preview.Name="ViewDiagnostics";preview.Text="查看内容";preview.AutoSize=true;preview.BackColor=Theme.Card;preview.LinkColor=Theme.Accent;preview.ActiveLinkColor=preview.LinkColor;preview.VisitedLinkColor=preview.LinkColor;preview.DisabledLinkColor=Theme.Muted;preview.Margin=new Padding(0,4,0,3);preview.LinkClicked+=delegate{ShowDiagnostics();};
             diagnosticRow.Controls.Add(diagnostics);diagnosticRow.Controls.Add(preview);
             var adaptationRow=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,Margin=new Padding(0,4,0,0),WrapContents=true};

@@ -746,6 +746,22 @@ class V3ProtocolTests(unittest.TestCase):
     def test_v3_and_v2_have_separate_keys(self):
         self.assertEqual(len({M.device_key(0x3837, pid) for pid in (0x1018, 0x1014, 0x100B)}), 3)
 
+    def test_magdock_1012_skipped_without_opening_and_mhub_summary_preserved(self):
+        dock = {"vendor_id": 0x3837, "product_id": 0x1012, "usage_page": 0xFF00, "usage": 1,
+                "product_string": "MCHOSE MagDock", "path": b"magdock"}
+        with fixture([], [dock]) as bus:
+            provider = M.MchoseProvider()
+            self.assertEqual(provider.poll(), [])
+            self.assertEqual((bus.opened, bus.sent, bus.reads), ([], [], []))
+            self.assertIn("MagDock charging dock", " ".join(provider.diagnostics()))
+        from diagnostics_projection import apply_reader_diagnostics
+        health = {}
+        apply_reader_diagnostics(
+            health, "mchose", False,
+            ["M HUB running; stepping aside（本轮跳过 V3 电量查询）"], [],
+        )
+        self.assertEqual(health.get("diagnosticSummary"), "M HUB running; stepping aside")
+
 
 if __name__ == "__main__":
     unittest.main()

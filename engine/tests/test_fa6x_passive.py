@@ -873,6 +873,42 @@ class Fa6xPassiveTests(unittest.TestCase):
                 self.assertEqual(provider.poll(), [])
                 self.assertEqual(bus.opened, [])
 
+    def test_3456_in9_pro_fa60_model_42_narrow_scope(self):
+        info = descriptor(
+            0xFA60,
+            product_string=F.IN9_PRO_FA60_PRODUCT,
+            release_number=F.IN9_PRO_FA60_RELEASE,
+            interface_number=F.IN9_PRO_FA60_INTERFACE,
+            input_report_length=5,
+            input_report_sizes={"3": 5},
+        )
+        with fixture([bytes.fromhex("03 42 40 01 64")], [info]) as (bus, provider):
+            st, = provider.poll()
+            self.assertEqual((st.level, st.charging_known, st.verification_level), (100, False, "C"))
+            self.assertEqual(bus.opened, [info["path"]])
+
+        # Shared FA60 without exact identity or wrong state byte stays rejected.
+        self.assertIsNone(F.parse_battery(bytes.fromhex("03 42 40 01 64"), 0xFA60))
+        self.assertIsNone(F.parse_in9_pro_fa60_battery(bytes.fromhex("03 42 40 02 64")))
+        self.assertIsNone(F.parse_in9_pro_fa60_battery(bytes.fromhex("03 42 40 01 00")))
+        for bad_change in (
+            {"release_number": 0x0111},
+            {"product_string": "Other Wireless Device"},
+            {"interface_number": 1},
+        ):
+            with self.subTest(bad_change=bad_change), \
+                    fixture([bytes.fromhex("03 42 40 01 64")], [descriptor(
+                        0xFA60,
+                        **{**{
+                            "product_string": F.IN9_PRO_FA60_PRODUCT,
+                            "release_number": F.IN9_PRO_FA60_RELEASE,
+                            "interface_number": F.IN9_PRO_FA60_INTERFACE,
+                            "input_report_length": 5,
+                            "input_report_sizes": {"3": 5},
+                        }, **bad_change},
+                    )]) as (_, provider):
+                self.assertEqual(provider.poll(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

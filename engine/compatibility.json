@@ -511,7 +511,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/misiom_scorpio.py",
-      "matchScope": "仅限 3206:7015（Misiom-Scorpio，产品名须为 Misiom-Scorpio）与 39A5:3FF1（觅声阿尔法 Pro / Misiom Alpha Pro，#1201/#1202、battery-hub#421，HID 产品名为 \\\"USB Composite Device\\\"，限定 \\\\\\\\?\\\\usb#vid_39a5&pid_3ff1&mi_00# 唯一物理父设备路径）的 2.4G 接收器，须已安装觅声 Windows 音频驱动；只通过驱动的 xmosctl 或 Control 接口、按同一物理 USB 父设备且路径唯一时发送一次只读 IOCTL 0x2214D3 电量查询，未装驱动或路径不唯一时不发送任何命令（排除 39A5:3D21 等未验证型号）；3206:7015 贡献者实机对照 O HUB 89%，本项目复测出现 85%/89% 差异，充电状态未知，均待本项目实机验证。",
+      "matchScope": "仅限 3206:7015（Misiom-Scorpio，产品名须为 Misiom-Scorpio）与 39A5:3FF1（觅声阿尔法 Pro / Misiom Alpha Pro，#1201/#1202、battery-hub#421，HID 产品名为 \\\"USB Composite Device\\\"，限定 \\\\\\\\?\\\\usb#vid_39a5&pid_3ff1&mi_00# 唯一物理父设备路径）的 2.4G 接收器，须已安装觅声 Windows 音频驱动；只通过驱动的 xmosctl 或 Control 接口、按同一物理 USB 父设备且路径唯一时发送一次只读 IOCTL 0x2214D3 电量查询，未装驱动或路径不唯一时不发送任何命令（39A5:3D21 白羊座 Pro 已改由声明式家族 misiom_aries_pro 通过 FF90:0001 独立支持）；3206:7015 贡献者实机对照 O HUB 89%，本项目复测出现 85%/89% 差异，充电状态未知，均待本项目实机验证。",
       "reference": "engine/upstream-protocols.md#misiom-scorpio-24g-32067015"
     },
     {

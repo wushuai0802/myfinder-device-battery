@@ -693,6 +693,8 @@ namespace AtkBatteryTray {
                                 RebuildCurrentPage();
                             }
                         };
+                        var inFeedbackBtn = CreateActionButton("一键反馈", delegate { OpenDeviceQuickFeedback(detailTarget); });
+                        inFeedbackBtn.Name = "DeviceQuickFeedbackButton";
                         var inCloseBtn = CreateActionButton("收起", delegate {
                             inspectedNoBatteryKey = null;
                             RebuildCurrentPage();
@@ -709,6 +711,7 @@ namespace AtkBatteryTray {
                         inlineDetailPanel.Controls.Add(inDesc);
                         inlineDetailPanel.Controls.Add(inToggleLbl);
                         inlineDetailPanel.Controls.Add(inToggle);
+                        inlineDetailPanel.Controls.Add(inFeedbackBtn);
                         inlineDetailPanel.Controls.Add(inCloseBtn);
                         inlineDetailPanel.Controls.Add(inMoreBtn);
 
@@ -716,9 +719,9 @@ namespace AtkBatteryTray {
                             if (inlineDetailPanel == null || inlineDetailPanel.IsDisposed) return;
                             int pw = Math.Max(S(240), availWidth);
                             int padX = S(12), padY = S(10);
-                            bool wide = pw >= S(620);
+                            bool wide = pw >= S(720);
                             if (wide) {
-                                int rightW = inMoreBtn.Width + S(6) + inCloseBtn.Width + S(10) + inToggle.Width + S(8) + inToggleLbl.PreferredWidth;
+                                int rightW = inMoreBtn.Width + S(6) + inCloseBtn.Width + S(8) + inFeedbackBtn.Width + S(10) + inToggle.Width + S(8) + inToggleLbl.PreferredWidth;
                                 int leftMax = Math.Max(S(140), pw - padX * 2 - rightW - S(14));
                                 inName.MaximumSize = new Size(Math.Max(S(80), leftMax - inUsb.Width - S(10)), S(22));
                                 inName.Location = new Point(padX, padY);
@@ -732,7 +735,8 @@ namespace AtkBatteryTray {
                                 int midY = totalH / 2;
                                 inMoreBtn.Location = new Point(pw - padX - inMoreBtn.Width, midY - inMoreBtn.Height / 2);
                                 inCloseBtn.Location = new Point(inMoreBtn.Left - S(6) - inCloseBtn.Width, midY - inCloseBtn.Height / 2);
-                                inToggle.Location = new Point(inCloseBtn.Left - S(10) - inToggle.Width, midY - inToggle.Height / 2);
+                                inFeedbackBtn.Location = new Point(inCloseBtn.Left - S(8) - inFeedbackBtn.Width, midY - inFeedbackBtn.Height / 2);
+                                inToggle.Location = new Point(inFeedbackBtn.Left - S(10) - inToggle.Width, midY - inToggle.Height / 2);
                                 inToggleLbl.Location = new Point(inToggle.Left - S(8) - inToggleLbl.PreferredWidth, midY - inToggleLbl.Height / 2);
                             } else {
                                 inMoreBtn.Location = new Point(pw - padX - inMoreBtn.Width, padY - S(2));
@@ -748,7 +752,16 @@ namespace AtkBatteryTray {
                                 int rowY = inDesc.Top + descSz.Height + S(8);
                                 inToggleLbl.Location = new Point(padX, rowY + S(3));
                                 inToggle.Location = new Point(pw - padX - inToggle.Width, rowY);
-                                int totalH = Math.Max(rowY + inToggle.Height + padY, S(104));
+                                int bottomEdge;
+                                if (inToggle.Left - (inToggleLbl.Left + inToggleLbl.PreferredWidth) >= inFeedbackBtn.Width + S(16)) {
+                                    inFeedbackBtn.Location = new Point(inToggle.Left - S(10) - inFeedbackBtn.Width, rowY + (inToggle.Height - inFeedbackBtn.Height) / 2);
+                                    bottomEdge = Math.Max(rowY + inToggle.Height, inFeedbackBtn.Bottom);
+                                } else {
+                                    int rowY2 = rowY + inToggle.Height + S(8);
+                                    inFeedbackBtn.Location = new Point(padX, rowY2);
+                                    bottomEdge = inFeedbackBtn.Bottom;
+                                }
+                                int totalH = Math.Max(bottomEdge + padY, S(104));
                                 if (inlineDetailPanel.Height != totalH) inlineDetailPanel.Height = totalH;
                             }
                             inlineDetailPanel.Invalidate();
@@ -1397,15 +1410,31 @@ namespace AtkBatteryTray {
             return String.IsNullOrEmpty(text) ? "" : text.Replace("&", "&&");
         }
 
+        string BuildDeviceQuickSummary(ControlCenterDeviceItem item) {
+            if (item == null) return "";
+            string pctStr = item.Battery != null && item.Battery.Percent.HasValue ? item.Battery.Percent.Value + "%" : "无读数";
+            string etaStr = owner.EstimatedRemainingText(item.Key, item.Battery, false);
+            return item.Name + " | " + item.Transport + " | " + pctStr + " | " + (item.StateText ?? "") + (String.IsNullOrEmpty(etaStr) ? "" : " | " + etaStr);
+        }
+
+        void OpenDeviceQuickFeedback(ControlCenterDeviceItem item) {
+            if (item == null) return;
+            string prefill = "设备：" + BuildDeviceQuickSummary(item) + "\r\n问题/补充说明：";
+            owner.OpenFeedbackFromHost(
+                this,
+                item.Capability == DeviceBatteryCapability.NoBatteryPlaceholder,
+                copyText ?? ControlCenterTokens.SafeCopyToClipboard,
+                openLink ?? ControlCenterTokens.SafeOpenWebUrl,
+                prefill);
+        }
+
         void ShowDeviceContextMenu(ControlCenterDeviceItem item, Control anchor, Point location) {
             if (item == null || anchor == null || anchor.IsDisposed) return;
             ClearPickerMenu();
 
             var copyItem = new ToolStripMenuItem("复制设备信息");
             copyItem.Click += delegate {
-                string pctStr = item.Battery != null && item.Battery.Percent.HasValue ? item.Battery.Percent.Value + "%" : "无读数";
-                string etaStr = owner.EstimatedRemainingText(item.Key, item.Battery, false);
-                string summary = item.Name + " | " + item.Transport + " | " + pctStr + " | " + (item.StateText ?? "") + (String.IsNullOrEmpty(etaStr) ? "" : " | " + etaStr);
+                string summary = BuildDeviceQuickSummary(item);
                 try {
                     if (copyText != null) copyText(summary);
                     else ControlCenterTokens.SafeCopyToClipboard(summary);
@@ -1416,6 +1445,10 @@ namespace AtkBatteryTray {
                 }
             };
             pickerMenu.Items.Add(copyItem);
+
+            var quickFeedbackItem = new ToolStripMenuItem("一键反馈此设备");
+            quickFeedbackItem.Click += delegate { OpenDeviceQuickFeedback(item); };
+            pickerMenu.Items.Add(quickFeedbackItem);
 
             if (item.Capability == DeviceBatteryCapability.Supported) {
                 pickerMenu.Items.Add(new ToolStripSeparator());
@@ -2028,6 +2061,12 @@ namespace AtkBatteryTray {
             string verText = item.VerificationText ?? "";
             var verBadge = new ControlCenterBadge(verText, palette, dark, subFont, verText.Contains("A 级") ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Muted, false, true, uiScale);
             rows.Add(CreateSettingRow("适配验证", "设备电量协议的实机校验等级", verBadge, true));
+
+            if (item.Capability == DeviceBatteryCapability.NoBatteryPlaceholder) {
+                var quickFbBtn = CreateActionButton("一键反馈此设备", delegate { OpenDeviceQuickFeedback(item); });
+                quickFbBtn.Name = "DeviceQuickFeedbackButton";
+                rows.Add(CreateSettingRow("一键反馈此设备", "自动带入该设备型号、连接信息与脱敏适配资料，无需手动复制", quickFbBtn, true));
+            }
 
             if (item.Capability == DeviceBatteryCapability.Supported && item.Card != null && item.Card.Device != null && verText.Contains("C 级")) {
                 var fbBtn = CreateActionButton("一键带资料反馈", delegate {

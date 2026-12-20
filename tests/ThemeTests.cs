@@ -272,14 +272,14 @@ static class ThemeTests {
         VisualDesign.HighContrastOverride=false;
         foreach(string style in Styles)foreach(bool dark in new[]{true,false})foreach(int threshold in new[]{10,15,20})foreach(int kind in new[]{0,1,2}){
             bool wireless=kind==1,headset=kind==2;int y=headset?VisualDesign.MouseCardHeight(Dpi())+VisualDesign.CardGap:0;
-            using(var low=Card(threshold-1,true,dark,wireless,style,threshold,headset))using(var equal=Card(threshold,true,dark,wireless,style,threshold,headset))using(var history=Card(threshold-1,false,dark,wireless,style,threshold,headset)){
-                Check(low.GetPixel(20,y+48)!=equal.GetPixel(20,y+48),"fresh low battery tints "+style+" "+kind+" "+dark+" "+threshold);Check(history.GetPixel(20,y+48)==equal.GetPixel(20,y+48),"threshold equality and history do not tint");
+            using(var low=Card(threshold,true,dark,wireless,style,threshold,headset))using(var above=Card(threshold+1,true,dark,wireless,style,threshold,headset))using(var history=Card(threshold,false,dark,wireless,style,threshold,headset)){
+                Check(low.GetPixel(20,y+48)!=above.GetPixel(20,y+48),"fresh low battery tints "+style+" "+kind+" "+dark+" "+threshold);Check(history.GetPixel(20,y+48)==above.GetPixel(20,y+48),"above threshold and history do not tint");
                 // Thin 11px percent strokes are antialiased; test their red hue,
                 // independently of exact-color checks on the semantic palette.
                 bool digit=false,percent=false;for(int x=199;x<248;x++)for(int row=y+13;row<y+37;row++){var pixel=low.GetPixel(x,row);if(pixel.R>100&&pixel.R-pixel.G>40&&pixel.R-pixel.B>40){if(x<235)digit=true;else percent=true;}}
                 Check(digit&&!percent,"low digits use red while percent stays muted: "+style+" dark="+dark+" kind="+kind+" threshold="+threshold+" digits="+digit+" percent="+percent);
             }
-            VisualDesign.HighContrastOverride=true;using(var low=Card(threshold-1,true,dark,wireless,style,threshold,headset))using(var equal=Card(threshold,true,dark,wireless,style,threshold,headset))Check(low.GetPixel(20,y+48)==equal.GetPixel(20,y+48),"high contrast does not tint");VisualDesign.HighContrastOverride=false;
+            VisualDesign.HighContrastOverride=true;using(var low=Card(threshold,true,dark,wireless,style,threshold,headset))using(var above=Card(threshold+1,true,dark,wireless,style,threshold,headset))Check(low.GetPixel(20,y+48)==above.GetPixel(20,y+48),"high contrast does not tint");VisualDesign.HighContrastOverride=false;
         }
     }
     static bool SamePixels(Bitmap a,Bitmap b){

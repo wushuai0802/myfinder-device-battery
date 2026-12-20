@@ -511,8 +511,8 @@ def apply_reader_diagnostics(health_entry, name, measured, diagnostics, statuses
                     if not isinstance(line, str):
                         continue
                     stripped = line.strip()
-                    if stripped == "M HUB running; stepping aside":
-                        health_entry["diagnosticSummary"] = stripped
+                    if stripped.startswith("M HUB running; stepping aside"):
+                        health_entry["diagnosticSummary"] = "M HUB running; stepping aside"
                         break
                     if stripped == "open failed on report 0x11":
                         health_entry["diagnosticSummary"] = stripped

@@ -3015,6 +3015,7 @@ static class ControlCenterTests {
             Application.DoEvents();
             var visToggle = FindByName(form, "NoBatteryVisibilityToggle") as ControlCenterToggle;
             Check(visToggle != null && visToggle.Checked, "Selected unadapted device detail card exposes checked NoBatteryVisibilityToggle");
+            Check(FindByName(form, "DeviceQuickFeedbackButton") != null, "#3469: selected unadapted device detail card exposes DeviceQuickFeedbackButton");
             InvokeClick(visToggle);
             Application.DoEvents();
 

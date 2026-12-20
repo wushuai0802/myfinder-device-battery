@@ -1251,6 +1251,7 @@ static class UpdateTests {
             CloudManifestV2AndUpgradeDialog(root);
             SupporterBadgeOfflineVerification();
             SponsorDirectUpdateAndConfettiEgg(root);
+            TransientDownloadRetry(root);
             CustomInstallPathValidationAndUi(root);
             ConditionalCatalogAndDynamicSpace(root);
             DanglingJunctionAndReadBytesProtection(root);
@@ -1499,5 +1500,47 @@ static class UpdateTests {
             }
         }
         Console.WriteLine("PASS SponsorDirectUpdateAndConfettiEgg: "+(passed-before)+" checks");
+    }
+    sealed class FlakyHttp:IUpdateTransport {
+        readonly Http inner;
+        internal int Calls;
+        internal int FailFirstCount;
+        internal Exception FailWith;
+        internal FlakyHttp(Http inner){this.inner=inner;}
+        public UpdateResponse Get(Uri uri,CancellationToken token){
+            Calls++;
+            if(Calls<=FailFirstCount)throw FailWith??new TimeoutException("simulated transient timeout");
+            return inner.Get(uri,token);
+        }
+    }
+    static void TransientDownloadRetry(string root){
+        int before=passed;
+        using(var key=new RSACryptoServiceProvider(2048)){
+            string installDir=Path.Combine(root,"retry-install");Directory.CreateDirectory(installDir);
+            byte[] zip=Zip("1.3.6");
+            var release=Release("1.3.6");
+            // 1) First request times out, second succeeds via automatic retry.
+            var inner=new Http();Signed(inner,key,zip,"1.3.6");
+            var flaky=new FlakyHttp(inner){FailFirstCount=1,FailWith=new TimeoutException("timeout once")};
+            var installer=new Installer();
+            var pipe=new UpdateDownload(flaky,installer,"1.3.4",installDir,Path.Combine(root,"retry-ok")){TransientRetryCount=2,TransientRetryDelayMs=0};
+            pipe.InstallForTests(release,CancellationToken.None,null,key.ToXmlString(false));
+            Check(flaky.Calls==4&&installer.Starts==1,"#3466: transient timeout auto-retries and completes install");
+
+            // 2) Deterministic HTTP 401 does not retry.
+            var authHttp=new Http();authHttp.Reply("{\"error\":\"unauthorized\"}",401);
+            var noRetryInstaller=new Installer();
+            var authPipe=new UpdateDownload(authHttp,noRetryInstaller,"1.3.4",installDir,Path.Combine(root,"retry-401")){TransientRetryCount=2,TransientRetryDelayMs=0};
+            Throws<UpdateHttpFailure>(()=>authPipe.InstallForTests(release,CancellationToken.None,null,key.ToXmlString(false)),"#3466: HTTP 401 fails immediately without retry");
+            Check(authHttp.Requests.Count==1&&noRetryInstaller.Starts==0,"#3466: HTTP 401 issues exactly 1 request");
+
+            // 3) Exhausting retries throws TimeoutException after 1 + TransientRetryCount attempts.
+            var alwaysTimeout=new FlakyHttp(new Http()){FailFirstCount=10,FailWith=new TimeoutException("persistent timeout")};
+            var failInstaller=new Installer();
+            var failPipe=new UpdateDownload(alwaysTimeout,failInstaller,"1.3.4",installDir,Path.Combine(root,"retry-exhaust")){TransientRetryCount=2,TransientRetryDelayMs=0};
+            Throws<TimeoutException>(()=>failPipe.InstallForTests(release,CancellationToken.None,null,key.ToXmlString(false)),"#3466: repeated timeouts throw after retry budget exhausted");
+            Check(alwaysTimeout.Calls==3&&failInstaller.Starts==0,"#3466: repeated timeouts perform 1 initial + 2 retries");
+        }
+        Console.WriteLine("PASS TransientDownloadRetry: "+(passed-before)+" checks");
     }
 }

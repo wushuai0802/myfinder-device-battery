@@ -167,7 +167,7 @@ class PollTest(unittest.TestCase):
         self.assertTrue(any("no A1 answer" in line for line in diag))
 
     def test_legacy_3837_unlisted_pids_do_not_open_or_send(self):
-        for pid in (0x6011, 0x6013, 0x6045, 0x1012, 0x201B):
+        for pid in (0x6011, 0x6013, 0x6045, 0x201B):
             with self.subTest(pid=f"{pid:04x}"):
                 fake = FakeMchose()
                 entry = {"vendor_id": 0x3837, "product_id": pid, "path": b"legacy",

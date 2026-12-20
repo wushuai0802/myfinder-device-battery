@@ -62,7 +62,7 @@ namespace AtkBatteryTray {
         internal static bool IsLow(BatteryView reading,int threshold){
             if(reading==null||!reading.Fresh||!reading.Percent.HasValue)return false;
             int effective=reading.Approximate&&!reading.ExternalChargeSpike&&threshold<34?34:threshold;
-            return reading.Percent.Value<effective;
+            return reading.Percent.Value<=effective;
         }
         internal static Color WarningOverlay(bool dark){return VisualDesign.HighContrast?Color.Transparent:Color.FromArgb(dark?26:16,LevelColor(0,dark));}
         internal static Color Blend(Color background,Color foreground,int alpha) {
