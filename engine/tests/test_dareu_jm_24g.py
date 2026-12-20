@@ -340,7 +340,7 @@ class DareuJm24gTests(unittest.TestCase):
                 return fake_kernel if name == "kernel32" else fake_hid
 
             with patch.object(topology, "os", SimpleNamespace(name="nt")), \
-                 patch.object(topology.c, "WinDLL", side_effect=_fake_windll), \
+                 patch.object(topology.c, "WinDLL", side_effect=_fake_windll, create=True), \
                  patch.object(topology, "enrich", side_effect=lambda inv, excl: [dict(inv[0], physical_id=raw_row["physical_id"])]), \
                  patch.object(topology, "_descriptor_fallback") as mock_fb, \
                  patch.object(topology, "_windows_report_id_supported", side_effect=_fake_init), \
