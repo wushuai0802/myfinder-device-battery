@@ -6248,6 +6248,15 @@ For 342D:E554 (#2728), [NUT108 type check](https://github.com/lie-jiu/nut108-dri
   - 用户实机验证无需加载闭源 `Saitek.Devices.dll`，在已安装 Saitek SST 驱动的 Windows 上打开接口 GUID `{3b0bc249-97f2-49c7-a5b4-8af34040e48d}`（`GENERIC_READ`、`FILE_SHARE_READ | FILE_SHARE_WRITE`、`OPEN_EXISTING`），发送 buffered 只读 `DeviceIoControl` `0x00222BC8`（`CTL_CODE(0x22, 0xAF2, METHOD_BUFFERED, FILE_ANY_ACCESS)`）请求 `90 00 00 BA 00`，返回 2 字节小端 `u16`（`5C 00` = `92%`、`5B 00` = `91%`，与官方 DLL `GetBatteryChargeLevel()` 交叉核验一致；`> 100` 抛弃）。
   - **防抖与安全边界**：登记至 `SYSTEM_NON_HID_PROVIDERS` 与 `NO_CHARGING_EVIDENCE`；严格校验直接父节点 `hid\vid_0738&pid_1709\` 并唯一匹配 `usb\vid_0738&pid_1709\` 物理父设备；首次返回 `0` 时等待 `300 ms` 复读一次，连续两次 `0` 判为离线/休眠且绝不输出伪 `0%` 卡片。
 
+### 2026-12-20 wave 5 (#3557, #3558)
+
+- **#3557　华硕 `ROG Azoth 96 HE` USB 有线模式（`0B05:1C10`，`engine/families/builtin/asus_rog_keyboard.json`，Grade C 待实机验证）**：
+  - 用户 `#3557` Windows 11 实机描述符显示 `0B05:1C10` `"ROG AZOTH 96 HE"`（`ver=0801`，`ASUSTeK`）暴露 `MI_01 FF00:0001` 无编号双向 `65B` 报告（`i:00=65/65`, `o:00=65/65`），与既有 `asus_rog_keyboard.json` 家族（Claymore II / Azoth / Azoth X / Azoth Extreme）完全一致。
+  - 将 `0B05:1C10` 加入 `asus_rog_keyboard.json`（只读 `00 12 01` → 64B `12 01 .. percent@5` / `charging@8==01`，`00`/`FF` 视作休眠），与 OMNI 无线模式 `1C12`/`1EC3` 互补；保持 C 级待实机验证。
+- **#3558　`EXX Alpha 6`（`3554:FB63`，`engine/providers/pulsar.py` + `engine/topology.py`，Grade C 待实机验证）**：
+  - 用户 `#3558` Windows 11 实机描述符显示 `3554:FB63` `"EXX Alpha 6"`（`ver=0206`，`Compx`）暴露 `MI_01 Col05 FF02:0002`（`i:08=17`, `o:08=17`），`Col06 FF04:0002`（`f:06=8`），与已接入的 `3554:FB5F` `"EXX Alpha 6"` 同源。
+  - 将 `0xFB63` 并入 `pulsar.PIDS[0x3554]`、`pulsar.STRICT_COMPX_IDS` 与 `topology.py` 严格 17B Report `0x08` 描述符门控（未证明零发送、不开放 DPI、充电未知），保持 C 级待实机验证。
+
 ### 2026-12-20 wave 4 (#3523, #2863, #3504, #3506)
 
 - **#3523 / #2863　停用 EWEADN `freqLinkHint:"c"`（`A8A5:2255`）假 100% 电量查询（`engine/providers/mchose.py`）**：核对官方 `EWEADN Hub` WebHID JS 源码（`main.sdk-mouse-freq.9058b9e53e1fdb365a7f.js`、`main.sdk-api`、`main.5969`、`main.994` 四份 bundle 一致）确认存在 `if ("c" !== e.freqLinkScheme) try { await e.getBatteryInfo() ... }`，官方驱动主动跳过全部 `freqLinkHint:"c"` 鼠标的电量查询；实机反馈 `#2863`（EWEADN E9，4 天卡 100%）与 `#3523`（EWEADN E11，一直显示 100%、官方读不到）均证实固件 `F0 30` 仅回固定假值。现对 `A8A5:2255` 上匹配 `EWEADN_FREQ_C_PRODUCTS` 或 `_is_eweadn_freq_c_proven` 的设备直接跳过（零打开、零写入 `0xF0` 或 `0x00 0x55`），旧款 MCHOSE G7 `AA 30` 路径保持不变。

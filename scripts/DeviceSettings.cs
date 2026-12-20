@@ -216,10 +216,11 @@ namespace AtkBattery {
         [DataMember(Order=15)] public string EarbudsDisplayMode = "inline";
         [DataMember(Order=16)] public string DockSide = "right";
         [DataMember(Order=17, EmitDefaultValue=false)] public bool PrioritizeLowestBattery;
+        [DataMember(Order=18)] public string OfflineDisplayMode = "sleep_label";
         [OnDeserializing] void Defaults(StreamingContext context) {
             ShowIcons=true;MaxDevices=3;HideOfflineDevices=true;SurfaceMode="auto_blend";OpacityPercent=100;ScaleMode="standard";
             LayoutMode="standard";AutoCrowdFallback=true;MirrorOtherMonitors=true;MonitorOverrides=new List<TaskbarMonitorOverride>();EarbudsDisplayMode="inline";
-            DockSide="right";PrioritizeLowestBattery=false;
+            DockSide="right";PrioritizeLowestBattery=false;OfflineDisplayMode="sleep_label";
         }
         public TaskbarOverlaySettings Clone(){
             var copy=(TaskbarOverlaySettings)MemberwiseClone();
@@ -240,6 +241,9 @@ namespace AtkBattery {
         }
         internal static string NormalizeDockSide(string side) {
             return String.Equals(side, "left", StringComparison.OrdinalIgnoreCase) ? "left" : "right";
+        }
+        internal static string NormalizeOfflineDisplayMode(string mode) {
+            return String.Equals(mode, "dimmed_percent", StringComparison.OrdinalIgnoreCase) ? "dimmed_percent" : "sleep_label";
         }
         internal TaskbarMonitorOverride FindMonitorOverride(string monitorDeviceName) {
             if(String.IsNullOrWhiteSpace(monitorDeviceName)||MonitorOverrides==null)return null;
@@ -299,6 +303,7 @@ namespace AtkBattery {
             ScaleMode=NormalizeScaleMode(ScaleMode);
             LayoutMode=NormalizeLayoutMode(LayoutMode);
             EarbudsDisplayMode=NormalizeEarbudsDisplayMode(EarbudsDisplayMode);
+            OfflineDisplayMode=NormalizeOfflineDisplayMode(OfflineDisplayMode);
             CustomBackgroundColor=AtkBatteryTray.BackdropColorSampler.NormalizeHexColor(CustomBackgroundColor);
             CustomTextColor=AtkBatteryTray.BackdropColorSampler.NormalizeHexColor(CustomTextColor);
             MonitorDeviceName=DeviceSettings.CleanBoundedText(MonitorDeviceName,128);

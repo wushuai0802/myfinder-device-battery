@@ -587,6 +587,17 @@ namespace AtkBatteryTray {
                 };
                 rows.Add(CreateSettingRow(Localization.T("placement.taskbar.hide_offline.title", "设备休眠 / 离线时隐藏"), "开启后外设休眠或断开即自动隐藏；关闭后在任务栏常驻显示并标注「休眠」", tbHideOffline, true));
 
+                string[] tbOfflineKeys = { "sleep_label", "dimmed_percent" };
+                int tbOfflineIdx = String.Equals(TaskbarOverlaySettings.NormalizeOfflineDisplayMode(tb.OfflineDisplayMode), "dimmed_percent", StringComparison.Ordinal) ? 1 : 0;
+                var tbOfflineSeg = CreateSegmentedChoices(new[] { "显示「休眠」", "淡色上次电量" }, tbOfflineIdx, delegate(int idx) {
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.OfflineDisplayMode = tbOfflineKeys[idx]; }, refreshPreview);
+                });
+                tbOfflineSeg.Name = "TaskbarOfflineDisplaySegments";
+                rows.Add(CreateSettingRow(
+                    Localization.T("placement.taskbar.offline_display.title", "休眠 / 离线显示样式"),
+                    "关闭上方隐藏开关后生效：保留休眠或离线设备时，可显示「休眠」字样或淡色上次电量",
+                    tbOfflineSeg, true));
+
                 var tbLowest = new ControlCenterToggle(palette, dark, uiScale) { Name = "TaskbarOverlayPrioritizeLowestToggle", Checked = tb.PrioritizeLowestBattery };
                 tbLowest.Toggled += delegate {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.PrioritizeLowestBattery = tbLowest.Checked; }, refreshPreview);

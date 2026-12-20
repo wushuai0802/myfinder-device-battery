@@ -322,6 +322,7 @@ placement.taskbar.earbuds_mode.title = TWS earbuds layout
 placement.taskbar.scale.title = Display size
 placement.taskbar.max_devices.title = Max displayed devices
 placement.taskbar.hide_offline.title = Hide sleeping / offline devices
+placement.taskbar.offline_display.title = Sleeping / offline display style
 placement.taskbar.monitor.title = Display monitor
 placement.taskbar.mirror.title = Mirror across monitors
 placement.taskbar.dock_side.title = Horizontal Dock Side

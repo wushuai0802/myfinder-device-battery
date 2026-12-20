@@ -4089,7 +4089,9 @@ namespace AtkBatteryTray {
                             lastEventT,
                             tbCfg.CustomBackgroundColor,
                             tbCfg.CustomTextColor,
-                            layoutMode);
+                            layoutMode,
+                            TaskbarOverlaySettings.NormalizeEarbudsDisplayMode(tbCfg.EarbudsDisplayMode),
+                            TaskbarOverlaySettings.NormalizeOfflineDisplayMode(tbCfg.OfflineDisplayMode));
                         g.Restore(pState);
                     } else if (selectedMode == 0) {
                         // 5. Tray icon live preview (Tab 0) adapting to simulated taskbar backdrop

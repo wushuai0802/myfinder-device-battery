@@ -301,6 +301,7 @@ PIDS: Dict[int, Dict[int, str]] = {
         0xFB54: "VGN Y2 Pro Max",  # official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
         0xFB58: "VGN Dragonfly 3 Master",  # official VGN HUB vgn-y2 FF02/report-8 receiver; C / 待实机验证
         0xFB5F: "EXX Alpha 6",  # #1987 EXX/EWEADN CompX FF02/report-8 17B receiver; C / 待实机验证
+        0xFB63: "EXX Alpha 6",  # #3558 EXX Alpha 6 CompX FF02/report-8 17B; C / 待实机验证
     },
     0x35BB: {
         0xD3FB: "HECATE G3M PRO",  # #681/#925/#1872; strict FF02/report-8 17B; C / 待实机验证
@@ -547,7 +548,7 @@ class AtkNanoProvider(BatteryHidProvider):
 # Unlike legacy entries, never fall back to a sibling or unknown-length path.
 STRICT_COMPX_IDS = frozenset({(0x3554, 0xF517), (0x3554, 0xFB56), (0x3554, 0xF58E),
                              (0x3554, 0xF505), (0x3554, 0xF503), (0x3554, 0xF506),
-                             (0x3554, 0xFB5F)})
+                             (0x3554, 0xFB5F), (0x3554, 0xFB63)})
 
 # Exact USB + live CID/MID (or OpenMouse-verified USB layout) gates, never the broad battery protocol-family gate.
 # OpenMouse 93c4cc601d448ea481eb59d7b785eec75ae16ec2; see upstream-protocols.md.

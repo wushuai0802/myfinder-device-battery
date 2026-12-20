@@ -1302,7 +1302,7 @@ namespace AtkBatteryTray {
             Paint(g, size, items, showIcons, palette, dark, vertical, null, "card", 100, "tricolor");
         }
 
-        internal static void Paint(Graphics g, SizeF size, List<Item> items, bool showIcons, ThemePalette palette, bool dark, bool vertical, BackdropSample backdrop, string surfaceMode, int opacityPercent, string semanticColorMode, string customBgHex = null, string customTextHex = null) {
+        internal static void Paint(Graphics g, SizeF size, List<Item> items, bool showIcons, ThemePalette palette, bool dark, bool vertical, BackdropSample backdrop, string surfaceMode, int opacityPercent, string semanticColorMode, string customBgHex = null, string customTextHex = null, string offlineDisplayMode = "sleep_label") {
             if (g == null || Single.IsNaN(size.Width) || Single.IsNaN(size.Height) || Single.IsInfinity(size.Width) || Single.IsInfinity(size.Height) || size.Width < 10f || size.Height < 4f) return;
             var pill = new RectangleF(0.5f, 0.5f, size.Width - 1f, size.Height - 1f);
             BackdropSample effectiveBackdrop = backdrop ?? BackdropColorSampler.FromSolidColor(dark ? Color.FromArgb(24, 25, 29) : Color.FromArgb(246, 247, 249));
@@ -1330,16 +1330,23 @@ namespace AtkBatteryTray {
                     var it = items[i];
                     if (it == null) continue;
                     bool charging = it.Fresh && it.Charging;
+                    bool showDimmedPercent = !it.Fresh
+                        && String.Equals(TaskbarOverlaySettings.NormalizeOfflineDisplayMode(offlineDisplayMode), "dimmed_percent", StringComparison.Ordinal)
+                        && it.Percent.HasValue;
                     var sem = MicroAnimationEngine.ResolveSemantics(it.Percent, it.Fresh, charging, semMode, flatPal, effectiveDark, it.WarningThreshold, it.CriticalThreshold);
                     Color fg = VisualDesign.HighContrast
                         ? SystemColors.WindowText
-                        : (hasCustomFg ? (it.Fresh ? customFg : MicroAnimationEngine.WithAlpha(customFg, 0.58f)) : sem.Text);
+                        : (hasCustomFg
+                            ? (it.Fresh ? customFg : MicroAnimationEngine.WithAlpha(customFg, showDimmedPercent ? 0.46f : 0.58f))
+                            : (showDimmedPercent ? MicroAnimationEngine.WithAlpha(flatPal.Muted, effectiveDark ? 0.76f : 0.72f) : sem.Text));
 
                     float textTop = y;
                     if (showIcons) {
                         Color iconFg = VisualDesign.HighContrast
                             ? SystemColors.WindowText
-                            : (hasCustomFg ? (it.Fresh ? customFg : MicroAnimationEngine.WithAlpha(customFg, 0.58f)) : sem.Icon);
+                            : (hasCustomFg
+                                ? (it.Fresh ? customFg : MicroAnimationEngine.WithAlpha(customFg, showDimmedPercent ? 0.46f : 0.58f))
+                                : (showDimmedPercent ? MicroAnimationEngine.WithAlpha(flatPal.Muted, effectiveDark ? 0.72f : 0.68f) : sem.Icon));
                         float iconSize = size.Width < 40f ? 11.5f : 13f;
                         float iconX = (size.Width - iconSize) / 2f;
                         CompactRenderer.DrawDeviceIcon(g, it.Id, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF(iconX, y + 2f, iconSize, iconSize), iconFg, !it.Fresh);
@@ -1351,8 +1358,8 @@ namespace AtkBatteryTray {
                         textTop = y + 17f;
                     }
 
-                    string pct = !it.Fresh ? "休眠" : (it.Percent.HasValue ? (it.Percent.Value + "%") : "--");
-                    float itemFont = !it.Fresh ? Math.Max(8.5f, fontSize - 0.8f) : (pct.Length >= 4 && !showIcons && charging ? Math.Max(8.0f, fontSize - 1.2f) : fontSize);
+                    string pct = !it.Fresh ? (showDimmedPercent ? (it.Percent.Value + "%") : "休眠") : (it.Percent.HasValue ? (it.Percent.Value + "%") : "--");
+                    float itemFont = (!it.Fresh && !showDimmedPercent) ? Math.Max(8.5f, fontSize - 0.8f) : (pct.Length >= 4 && !showIcons && charging ? Math.Max(8.0f, fontSize - 1.2f) : fontSize);
                     if (!showIcons && charging) {
                         MicroAnimationEngine.DrawFlatBolt(g, 5.5f, textTop + 7.5f, 7.5f, VisualDesign.HighContrast ? SystemColors.WindowText : sem.Gauge);
                         CompactRenderer.DrawLabel(g, pct, new RectangleF(9f, textTop, Math.Max(1f, size.Width - 10f), 16f), itemFont, true, fg, StringAlignment.Center, StringTrimming.None);
@@ -1363,9 +1370,12 @@ namespace AtkBatteryTray {
                     float barY = showIcons ? (y + itemH - 5.5f) : (y + itemH - 5f);
                     var barRect = new RectangleF(sideMargin, barY, Math.Max(14f, size.Width - sideMargin * 2f), 2.5f);
                     CompactRenderer.Fill(g, barRect, VisualDesign.HighContrast ? SystemColors.ControlDark : flatPal.Track, 1.25f);
-                    if (it.Fresh && it.Percent.HasValue && it.Percent.Value > 0) {
+                    if ((it.Fresh || showDimmedPercent) && it.Percent.HasValue && it.Percent.Value > 0) {
                         float fillW = barRect.Width * Math.Max(0, Math.Min(100, it.Percent.Value)) / 100f;
-                        if (fillW > 0.5f) CompactRenderer.Fill(g, new RectangleF(barRect.X, barRect.Y, fillW, barRect.Height), VisualDesign.HighContrast ? SystemColors.WindowText : sem.Gauge, 1.25f);
+                        Color barColor = VisualDesign.HighContrast
+                            ? SystemColors.WindowText
+                            : (showDimmedPercent ? MicroAnimationEngine.WithAlpha(flatPal.Muted, effectiveDark ? 0.48f : 0.42f) : sem.Gauge);
+                        if (fillW > 0.5f) CompactRenderer.Fill(g, new RectangleF(barRect.X, barRect.Y, fillW, barRect.Height), barColor, 1.25f);
                     }
 
                     if (i < items.Count - 1 && size.Width > 14f) {
@@ -1386,24 +1396,31 @@ namespace AtkBatteryTray {
                 var it = items[i];
                 if (it == null) continue;
                 bool charging = it.Fresh && it.Charging;
+                bool showDimmedPercent = !it.Fresh
+                    && String.Equals(TaskbarOverlaySettings.NormalizeOfflineDisplayMode(offlineDisplayMode), "dimmed_percent", StringComparison.Ordinal)
+                    && it.Percent.HasValue;
                 var sem = MicroAnimationEngine.ResolveSemantics(it.Percent, it.Fresh, charging, semMode, flatPal, effectiveDark, it.WarningThreshold, it.CriticalThreshold);
                 Color fg = VisualDesign.HighContrast
                     ? SystemColors.WindowText
-                    : (hasCustomFg ? (it.Fresh ? customFg : MicroAnimationEngine.WithAlpha(customFg, 0.58f)) : sem.Text);
+                    : (hasCustomFg
+                        ? (it.Fresh ? customFg : MicroAnimationEngine.WithAlpha(customFg, showDimmedPercent ? 0.46f : 0.58f))
+                        : (showDimmedPercent ? MicroAnimationEngine.WithAlpha(flatPal.Muted, effectiveDark ? 0.76f : 0.72f) : sem.Text));
 
                 float textX = x;
                 float textW = itemW;
                 if (showIcons) {
                     Color iconFg = VisualDesign.HighContrast
                         ? SystemColors.WindowText
-                        : (hasCustomFg ? (it.Fresh ? customFg : MicroAnimationEngine.WithAlpha(customFg, 0.58f)) : sem.Icon);
+                        : (hasCustomFg
+                            ? (it.Fresh ? customFg : MicroAnimationEngine.WithAlpha(customFg, showDimmedPercent ? 0.46f : 0.58f))
+                            : (showDimmedPercent ? MicroAnimationEngine.WithAlpha(flatPal.Muted, effectiveDark ? 0.72f : 0.68f) : sem.Icon));
                     CompactRenderer.DrawDeviceIcon(g, it.Id, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF(x + 1f, 6.5f, 15f, 15f), iconFg, !it.Fresh);
                     textX = x + 21f;
                     textW = itemW - 21f;
                 }
 
-                string pct = !it.Fresh ? "休眠" : (it.Percent.HasValue ? (it.Percent.Value + "%") : "--");
-                float itemFont = !it.Fresh ? 10.5f : (charging && pct.Length >= 4 ? 10.8f : 11.5f);
+                string pct = !it.Fresh ? (showDimmedPercent ? (it.Percent.Value + "%") : "休眠") : (it.Percent.HasValue ? (it.Percent.Value + "%") : "--");
+                float itemFont = (!it.Fresh && !showDimmedPercent) ? 10.5f : (charging && pct.Length >= 4 ? 10.8f : 11.5f);
                 if (charging) {
                     float boltSize = 8.5f;
                     float boltX = showIcons ? (textX - 1f) : (textX + 1f);
@@ -1415,9 +1432,12 @@ namespace AtkBatteryTray {
 
                 var barRect = new RectangleF(textX + 4f, 22f, Math.Max(16f, textW - 8f), 2.5f);
                 CompactRenderer.Fill(g, barRect, VisualDesign.HighContrast ? SystemColors.ControlDark : flatPal.Track, 1.25f);
-                if (it.Fresh && it.Percent.HasValue && it.Percent.Value > 0) {
+                if ((it.Fresh || showDimmedPercent) && it.Percent.HasValue && it.Percent.Value > 0) {
                     float fillW = barRect.Width * Math.Max(0, Math.Min(100, it.Percent.Value)) / 100f;
-                    if (fillW > 0.5f) CompactRenderer.Fill(g, new RectangleF(barRect.X, barRect.Y, fillW, barRect.Height), VisualDesign.HighContrast ? SystemColors.WindowText : sem.Gauge, 1.25f);
+                    Color barColor = VisualDesign.HighContrast
+                        ? SystemColors.WindowText
+                        : (showDimmedPercent ? MicroAnimationEngine.WithAlpha(flatPal.Muted, effectiveDark ? 0.48f : 0.42f) : sem.Gauge);
+                    if (fillW > 0.5f) CompactRenderer.Fill(g, new RectangleF(barRect.X, barRect.Y, fillW, barRect.Height), barColor, 1.25f);
                 }
 
                 if (i < items.Count - 1 && size.Height > 12f) {
@@ -2100,6 +2120,19 @@ namespace AtkBatteryTray {
                     cfg.HideOfflineDevices = !cfg.HideOfflineDevices;
                     try { owner.SavePreferences(p); owner.ConfigurationChanged(false); } catch (Exception) { SafeDiagnostic.Transition("taskbar_overlay", "save_hide_offline_failed"); }
                 };
+                ToolStripMenuItem toggleOfflineDimmed = null;
+                if (pref.TaskbarOverlay != null && !pref.TaskbarOverlay.HideOfflineDevices) {
+                    bool dimmedOfflineChecked = TaskbarOverlaySettings.NormalizeOfflineDisplayMode(pref.TaskbarOverlay.OfflineDisplayMode) == "dimmed_percent";
+                    toggleOfflineDimmed = new ToolStripMenuItem("休眠时淡色显示上次电量") { Checked = dimmedOfflineChecked };
+                    toggleOfflineDimmed.Click += delegate {
+                        if (owner == null) return;
+                        var p = DeviceSettings.Current;
+                        if (p == null) return;
+                        var cfg = EnsureOverlaySettings(p);
+                        cfg.OfflineDisplayMode = dimmedOfflineChecked ? "sleep_label" : "dimmed_percent";
+                        try { owner.SavePreferences(p); owner.ConfigurationChanged(false); } catch (Exception) { SafeDiagnostic.Transition("taskbar_overlay", "save_offline_display_failed"); }
+                    };
+                }
                 ToolStripMenuItem hideDeviceMenu = null;
                 bool showHideDeviceSubmenu = items != null && items.Count > 0 &&
                     ((pref.TaskbarOverlay != null && !pref.TaskbarOverlay.HideOfflineDevices) || items.Exists(delegate(TaskbarOverlayRenderer.Item it) { return it != null && !it.Fresh; }));
@@ -2190,6 +2223,7 @@ namespace AtkBatteryTray {
                 contextMenu.Items.Add(toggleStacked);
                 contextMenu.Items.Add(toggleIcons);
                 contextMenu.Items.Add(toggleHideOffline);
+                if (toggleOfflineDimmed != null) contextMenu.Items.Add(toggleOfflineDimmed);
                 if (hideDeviceMenu != null) contextMenu.Items.Add(hideDeviceMenu);
                 contextMenu.Items.Add(toggleTray);
                 contextMenu.Items.Add(disableItem);
@@ -2431,14 +2465,14 @@ namespace AtkBatteryTray {
             return desired;
         }
 
-        static string BuildRenderKey(Point loc, Size logicalSize, float scale, bool dark, string themeStyle, bool showIcons, bool highContrast, bool vertical, string flatStyle, string semanticMode, string surfaceMode, int opacityPct, BackdropSample backdrop, string customBgHex, string customTextHex, string layoutMode, string earbudsMode, string dockSide, List<TaskbarOverlayRenderer.Item> list) {
+        static string BuildRenderKey(Point loc, Size logicalSize, float scale, bool dark, string themeStyle, bool showIcons, bool highContrast, bool vertical, string flatStyle, string semanticMode, string surfaceMode, int opacityPct, BackdropSample backdrop, string customBgHex, string customTextHex, string layoutMode, string earbudsMode, string dockSide, string offlineDisplayMode, List<TaskbarOverlayRenderer.Item> list) {
             var sb = new System.Text.StringBuilder();
             sb.Append(loc.X).Append(',').Append(loc.Y).Append('|')
               .Append(logicalSize.Width).Append('x').Append(logicalSize.Height).Append('|')
               .Append(Math.Round(scale * 100)).Append('|')
               .Append(dark).Append('|').Append(themeStyle ?? "").Append('|')
               .Append(showIcons).Append('|').Append(highContrast).Append('|').Append(vertical).Append('|').Append(dockSide ?? "").Append('|')
-              .Append(flatStyle ?? "").Append('|').Append(layoutMode ?? "").Append('|').Append(earbudsMode ?? "").Append('|').Append(semanticMode ?? "").Append('|')
+              .Append(flatStyle ?? "").Append('|').Append(layoutMode ?? "").Append('|').Append(earbudsMode ?? "").Append('|').Append(offlineDisplayMode ?? "").Append('|').Append(semanticMode ?? "").Append('|')
               .Append(surfaceMode ?? "").Append('|').Append(opacityPct).Append('|')
               .Append(customBgHex ?? "").Append('|').Append(customTextHex ?? "").Append('|')
               .Append(backdrop != null ? backdrop.AverageColor.ToArgb() : 0).Append(':').Append(backdrop != null && backdrop.IsHighVariance).Append('|')
@@ -2635,6 +2669,7 @@ namespace AtkBatteryTray {
             string firstId = pendingFirstAdaptedId;
             pendingFirstAdaptedId = null;
             string ebMode = TaskbarOverlaySettings.NormalizeEarbudsDisplayMode(cfg.EarbudsDisplayMode);
+            string offlineMode = TaskbarOverlaySettings.NormalizeOfflineDisplayMode(cfg.OfflineDisplayMode);
             if (!vertical) {
                 microAnim.SyncItems(items, flatStyle, cfg.ShowIcons, animateAllowed, nowMs, firstId, effectiveLayoutMode, ebMode);
                 if (animateAllowed && microAnim.IsAnimating) {
@@ -2663,7 +2698,7 @@ namespace AtkBatteryTray {
                 animTimer.Stop();
             }
 
-            string renderKey = BuildRenderKey(physicalLocation, logicalSize, dpiScale, dark, pref.ThemeStyle, cfg.ShowIcons, VisualDesign.HighContrast, vertical, flatStyle, semanticMode, surfaceMode, cfg.OpacityPercent, currentBackdrop, cfg.CustomBackgroundColor, cfg.CustomTextColor, effectiveLayoutMode, ebMode, effectiveDockSide, items);
+            string renderKey = BuildRenderKey(physicalLocation, logicalSize, dpiScale, dark, pref.ThemeStyle, cfg.ShowIcons, VisualDesign.HighContrast, vertical, flatStyle, semanticMode, surfaceMode, cfg.OpacityPercent, currentBackdrop, cfg.CustomBackgroundColor, cfg.CustomTextColor, effectiveLayoutMode, ebMode, effectiveDockSide, offlineMode, items);
             if (microAnim.IsAnimating) renderKey = null;
 
             IntPtr currentHandle = IsHandleCreated ? Handle : IntPtr.Zero;
@@ -2688,9 +2723,9 @@ namespace AtkBatteryTray {
             int commitErr;
             bool committed = CommitPixels(commitHandle, physicalLocation, logicalSize, dpiScale, 255, delegate(Graphics g, SizeF sz) {
                 if (!vertical) {
-                    microAnim.PaintHorizontalTaskbarPill(g, new RectangleF(0f, 0f, sz.Width, sz.Height), flatStyle, semanticMode, cfg.ShowIcons, currentBackdrop, surfaceMode, cfg.OpacityPercent, nowMs, lastSpotP, lastEventT, cfg.CustomBackgroundColor, cfg.CustomTextColor, effectiveLayoutMode, ebMode);
+                    microAnim.PaintHorizontalTaskbarPill(g, new RectangleF(0f, 0f, sz.Width, sz.Height), flatStyle, semanticMode, cfg.ShowIcons, currentBackdrop, surfaceMode, cfg.OpacityPercent, nowMs, lastSpotP, lastEventT, cfg.CustomBackgroundColor, cfg.CustomTextColor, effectiveLayoutMode, ebMode, offlineMode);
                 } else {
-                    TaskbarOverlayRenderer.Paint(g, sz, items, cfg.ShowIcons, palette, dark, true, currentBackdrop, surfaceMode, cfg.OpacityPercent, semanticMode, cfg.CustomBackgroundColor, cfg.CustomTextColor);
+                    TaskbarOverlayRenderer.Paint(g, sz, items, cfg.ShowIcons, palette, dark, true, currentBackdrop, surfaceMode, cfg.OpacityPercent, semanticMode, cfg.CustomBackgroundColor, cfg.CustomTextColor, offlineMode);
                 }
             }, out commitErr);
             if (IsDisposed || Disposing) return;
@@ -2721,9 +2756,9 @@ namespace AtkBatteryTray {
                 int retryErr;
                 bool retryCommitted = CommitPixels(commitHandle, physicalLocation, logicalSize, dpiScale, 255, delegate(Graphics g, SizeF sz) {
                     if (!vertical) {
-                        microAnim.PaintHorizontalTaskbarPill(g, new RectangleF(0f, 0f, sz.Width, sz.Height), flatStyle, semanticMode, cfg.ShowIcons, currentBackdrop, surfaceMode, cfg.OpacityPercent, nowMs, lastSpotP, lastEventT, cfg.CustomBackgroundColor, cfg.CustomTextColor, effectiveLayoutMode, ebMode);
+                        microAnim.PaintHorizontalTaskbarPill(g, new RectangleF(0f, 0f, sz.Width, sz.Height), flatStyle, semanticMode, cfg.ShowIcons, currentBackdrop, surfaceMode, cfg.OpacityPercent, nowMs, lastSpotP, lastEventT, cfg.CustomBackgroundColor, cfg.CustomTextColor, effectiveLayoutMode, ebMode, offlineMode);
                     } else {
-                        TaskbarOverlayRenderer.Paint(g, sz, items, cfg.ShowIcons, palette, dark, true, currentBackdrop, surfaceMode, cfg.OpacityPercent, semanticMode, cfg.CustomBackgroundColor, cfg.CustomTextColor);
+                        TaskbarOverlayRenderer.Paint(g, sz, items, cfg.ShowIcons, palette, dark, true, currentBackdrop, surfaceMode, cfg.OpacityPercent, semanticMode, cfg.CustomBackgroundColor, cfg.CustomTextColor, offlineMode);
                     }
                 }, out retryErr);
                 if (IsDisposed || Disposing) return;

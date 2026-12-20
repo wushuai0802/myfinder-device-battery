@@ -9,7 +9,7 @@
     "url": "https://github.com/battery-hub/battery-hub/blob/577c5991101add85d162b24fa1b899510589fc6e/src/main/hid/drivers/table.js",
     "revision": "577c5991101add85d162b24fa1b899510589fc6e",
     "license": "MIT (battery-hub); independently restated protocol facts, no third-party code copied",
-    "origin": "battery-hub@577c5991 (seerge/g-helper ClaymoreII/Azoth/StrixScope + HaloBattery hardware-verified on Azoth/Azoth X); MyFinder user diagnostic #1386 (0B05:1B3F ROG AZOTH EXTREME, FF00:0001).",
+    "origin": "battery-hub@577c5991 (seerge/g-helper ClaymoreII/Azoth/StrixScope + HaloBattery hardware-verified on Azoth/Azoth X); MyFinder user diagnostic #1386 (0B05:1B3F ROG AZOTH EXTREME, FF00:0001) and #3557 (0B05:1C10 ROG AZOTH 96 HE, FF00:0001 65B).",
     "evidence": "FF00:0001 unnumbered 65B in/out: read-only output 00 12 01 ONLY (never sends setting commands). Reply 64B 12 01 .. percent@5 (1..100, 00/FF asleep), charging@8==01. 0B05:1A85 stays in asus_azoth. Grade C pending MyFinder validation."
   },
   "devices": [
@@ -17,6 +17,7 @@
     {"vendorId": "0B05", "productId": "1A83", "name": "ROG Azoth"},
     {"vendorId": "0B05", "productId": "1C24", "name": "ROG Azoth X"},
     {"vendorId": "0B05", "productId": "1C25", "name": "ROG Azoth X"},
+    {"vendorId": "0B05", "productId": "1C10", "name": "ROG Azoth 96 HE"},
     {"vendorId": "0B05", "productId": "1B3F", "name": "ROG Azoth Extreme"},
     {"vendorId": "0B05", "productId": "1CEF", "name": "ROG Azoth Extreme SE"},
     {"vendorId": "0B05", "productId": "1AAE", "name": "ROG Strix Scope II 96 Wireless"},

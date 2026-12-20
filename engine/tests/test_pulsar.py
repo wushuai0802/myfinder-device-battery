@@ -669,7 +669,7 @@ class PulsarTest(unittest.TestCase):
                     strict = (vid, pid) in ((0x3554, 0xF54B), (0x3554, 0xF517), (0x3554, 0xFB56),
                                             (0x3554, 0xF58E), (0x3554, 0xF505),
                                             (0x3554, 0xF503), (0x3554, 0xF506),
-                                            (0x3554, 0xFB5F))
+                                            (0x3554, 0xFB5F), (0x3554, 0xFB63))
                     length = 17 if strict else None
                     P.output_length = lambda path: length
                     P.hidlist = types.SimpleNamespace(enumerate=bus.enumerate)

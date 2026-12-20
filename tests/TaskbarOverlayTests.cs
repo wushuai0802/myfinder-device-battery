@@ -1821,6 +1821,7 @@ static class TaskbarOverlayTests {
         Run("Taskbar overlay NaN scales, null items, and secondary monitor swap guards", TaskbarOverlayResilienceGuards);
         Run("#128 lowest battery sorting & #1701/#2759 flyout settle intervals", PrioritizeLowestAndFlyoutSettleRegression);
         Run("#3506 offline cached devices persist when HideOfflineDevices=false", OfflineCachedPersistenceRegression3506);
+        Run("#3541 offline dimmed percent display mode", OfflineDimmedPercentDisplay3541);
         Run("Control Center Placement null, save-failure, and monitor label guards", ControlCenterPlacementNullSaveAndMonitorGuards);
         Run("Taskbar overlay visual showcase render", RenderShowcasePng);
 
@@ -2207,6 +2208,84 @@ static class TaskbarOverlayTests {
                     form.Close();
                 }
                 owner.ExitThread();
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(prev);
+        }
+    }
+
+    static Bitmap RenderHorizontalMode(List<TaskbarOverlayRenderer.Item> items, string style, string layoutMode, string offlineMode) {
+        var ctrl = new MicroAnimationController();
+        ctrl.ResetImmediate(items, style, true, layoutMode);
+        var sample = BackdropColorSampler.FromSolidColor(Color.FromArgb(24, 26, 30));
+        int w = layoutMode == "ring_compact" ? 46 : (layoutMode == "stacked" ? 56 : 100);
+        int h = layoutMode == "stacked" ? 30 : 28;
+        var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(bmp)) {
+            g.Clear(Color.Transparent);
+            ctrl.PaintHorizontalTaskbarPill(g, new RectangleF(0, 0, w, h), style, "neutral", true, sample, "auto_blend", 100, 1000.0, 0f, 0f, null, null, layoutMode, "inline", offlineMode);
+        }
+        return bmp;
+    }
+
+    static Bitmap RenderVerticalMode(List<TaskbarOverlayRenderer.Item> items, string offlineMode) {
+        var sample = BackdropColorSampler.FromSolidColor(Color.FromArgb(24, 26, 30));
+        var bmp = new Bitmap(56, 60, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(bmp)) {
+            g.Clear(Color.Transparent);
+            TaskbarOverlayRenderer.Paint(g, new SizeF(56, 60), items, true, ThemePalette.Current(true), true, true, sample, "auto_blend", 100, "neutral", null, null, offlineMode);
+        }
+        return bmp;
+    }
+
+    static void OfflineDimmedPercentDisplay3541() {
+        var def = new TaskbarOverlaySettings();
+        Check(def.OfflineDisplayMode == "sleep_label", "OfflineDisplayMode defaults to sleep_label");
+        Check(TaskbarOverlaySettings.NormalizeOfflineDisplayMode(null) == "sleep_label", "null normalizes to sleep_label");
+        Check(TaskbarOverlaySettings.NormalizeOfflineDisplayMode("invalid") == "sleep_label", "invalid normalizes to sleep_label");
+        Check(TaskbarOverlaySettings.NormalizeOfflineDisplayMode("DIMMED_PERCENT") == "dimmed_percent", "DIMMED_PERCENT normalizes case-insensitively");
+
+        var prev = DeviceSettings.Current;
+        try {
+            var pref = new AudioBindings {
+                TaskbarOverlay = new TaskbarOverlaySettings { HideOfflineDevices = false, OfflineDisplayMode = "dimmed_percent" }
+            };
+            string tempFile = Path.Combine(Path.GetTempPath(), "myfinder-3541-" + Guid.NewGuid().ToString("N") + ".json");
+            try {
+                DeviceSettings.SaveBindings(tempFile, pref);
+                var loaded = DeviceSettings.LoadBindings(tempFile);
+                Check(loaded.TaskbarOverlay != null && loaded.TaskbarOverlay.OfflineDisplayMode == "dimmed_percent",
+                    "OfflineDisplayMode round-trips through DeviceSettings serialization");
+            } finally {
+                if (File.Exists(tempFile)) File.Delete(tempFile);
+            }
+
+            var sleepingWithPct = new List<TaskbarOverlayRenderer.Item> {
+                new TaskbarOverlayRenderer.Item { Id = "device-000000000000000000000041", Name = "ATK Mouse", Kind = "mouse", Percent = 42, Fresh = false }
+            };
+            foreach (var cfg in new[] {
+                new[] { "native", "standard" },
+                new[] { "matrix", "standard" },
+                new[] { "ring", "standard" },
+                new[] { "native", "stacked" },
+                new[] { "ring", "ring_compact" }
+            }) {
+                using (var a = RenderHorizontalMode(sleepingWithPct, cfg[0], cfg[1], "sleep_label"))
+                using (var b = RenderHorizontalMode(sleepingWithPct, cfg[0], cfg[1], "dimmed_percent")) {
+                    Check(BitmapsDiffer(a, b), "#3541 horizontal " + cfg[0] + "/" + cfg[1] + " differs between sleep_label and dimmed_percent");
+                }
+            }
+            using (var va = RenderVerticalMode(sleepingWithPct, "sleep_label"))
+            using (var vb = RenderVerticalMode(sleepingWithPct, "dimmed_percent")) {
+                Check(BitmapsDiffer(va, vb), "#3541 vertical renderer differs between sleep_label and dimmed_percent");
+            }
+
+            var sleepingNoPct = new List<TaskbarOverlayRenderer.Item> {
+                new TaskbarOverlayRenderer.Item { Id = "device-000000000000000000000042", Name = "NoPct", Kind = "mouse", Percent = null, Fresh = false }
+            };
+            using (var a = RenderHorizontalMode(sleepingNoPct, "native", "standard", "sleep_label"))
+            using (var b = RenderHorizontalMode(sleepingNoPct, "native", "standard", "dimmed_percent")) {
+                Check(!BitmapsDiffer(a, b), "#3541 sleeping item without percent falls back identically to sleep_label");
             }
         } finally {
             DeviceSettings.UseTransientConfiguration(prev);

@@ -800,7 +800,8 @@ namespace AtkBatteryTray {
             string customBgHex = null,
             string customTextHex = null,
             string layoutMode = "standard",
-            string earbudsMode = "inline") {
+            string earbudsMode = "inline",
+            string offlineDisplayMode = "sleep_label") {
             if (g == null || !MicroAnimationEngine.IsFinite(bounds.X) || !MicroAnimationEngine.IsFinite(bounds.Y)
                 || !MicroAnimationEngine.IsFinite(bounds.Width) || !MicroAnimationEngine.IsFinite(bounds.Height)
                 || bounds.Width <= 0f || bounds.Height <= 0f) return;
@@ -875,13 +876,22 @@ namespace AtkBatteryTray {
                         var sem = MicroAnimationEngine.ResolveSemantics(d.Percent, d.Fresh, d.Charging, semMode, pal, !darkInk, d.WarningThreshold, d.CriticalThreshold);
                         bool isCharging = d.Fresh && d.Charging;
                         bool isSleeping = !d.Fresh;
+                        bool showDimmedPercent = isSleeping
+                            && String.Equals(AtkBattery.TaskbarOverlaySettings.NormalizeOfflineDisplayMode(offlineDisplayMode), "dimmed_percent", StringComparison.Ordinal)
+                            && d.Percent.HasValue;
                         if (hasCustomFg) {
-                            sem.Text = isSleeping ? MicroAnimationEngine.WithAlpha(customFg, 0.58f) : customFg;
-                            sem.Icon = isSleeping ? MicroAnimationEngine.WithAlpha(customFg, 0.58f) : customFg;
+                            sem.Text = isSleeping ? MicroAnimationEngine.WithAlpha(customFg, showDimmedPercent ? 0.46f : 0.58f) : customFg;
+                            sem.Icon = isSleeping ? MicroAnimationEngine.WithAlpha(customFg, showDimmedPercent ? 0.46f : 0.58f) : customFg;
+                        } else if (showDimmedPercent && !VisualDesign.HighContrast) {
+                            sem.Text = MicroAnimationEngine.WithAlpha(pal.Muted, darkInk ? 0.72f : 0.76f);
+                            sem.Icon = MicroAnimationEngine.WithAlpha(pal.Muted, darkInk ? 0.68f : 0.72f);
                         }
-                        string pctStr = isSleeping ? "休眠" : (d.Percent.HasValue ? (d.Percent.Value + "%") : "--");
-                        float labelFontSize = isSleeping ? 10.5f : 11.5f;
-                        int gaugePct = isSleeping ? 0 : (d.Percent ?? 0);
+                        if (showDimmedPercent && !VisualDesign.HighContrast) {
+                            sem.Gauge = MicroAnimationEngine.WithAlpha(pal.Muted, darkInk ? 0.42f : 0.48f);
+                        }
+                        string pctStr = isSleeping ? (showDimmedPercent ? (d.Percent.Value + "%") : "休眠") : (d.Percent.HasValue ? (d.Percent.Value + "%") : "--");
+                        float labelFontSize = (isSleeping && !showDimmedPercent) ? 10.5f : 11.5f;
+                        int gaugePct = isSleeping ? (showDimmedPercent ? d.Percent.Value : 0) : (d.Percent ?? 0);
 
                         if (d.Pulse > 0.02f) {
                             float pulseEnv = (float)Math.Sin(MicroAnimationEngine.Clamp01(d.Pulse) * Math.PI);
@@ -936,7 +946,7 @@ namespace AtkBatteryTray {
                         } else if (isRingCompact) {
                             float rCx = cursorX + itemBaseW / 2f;
                             MicroAnimationEngine.DrawPrecisionRing(g, rCx, cy, 10.0f, gaugePct, sem.Gauge, pal.Track, false, nowMs, 1f, slotAlpha);
-                            string shortPct = isSleeping ? "—" : (d.Percent.HasValue ? d.Percent.Value.ToString() : "--");
+                            string shortPct = isSleeping ? (showDimmedPercent ? d.Percent.Value.ToString() : "—") : (d.Percent.HasValue ? d.Percent.Value.ToString() : "--");
                             if (isCharging) {
                                 MicroAnimationEngine.DrawFlatBolt(g, rCx, cy, 8.2f, chInk, slotAlpha);
                             } else {
@@ -961,7 +971,7 @@ namespace AtkBatteryTray {
                             }
                             float lblTop = showIcons ? (topY + 13f) : (topY + 8f);
                             float lblH = showIcons ? 13f : 15f;
-                            float stackedFont = isSleeping ? 8.8f : (pctStr.Length >= 4 ? 8.4f : 9.6f);
+                            float stackedFont = (isSleeping && !showDimmedPercent) ? 8.8f : (pctStr.Length >= 4 ? 8.4f : 9.6f);
                             var txtRect = new RectangleF(cursorX, lblTop, itemBaseW, lblH);
                             if (blend.NeedsTextScrim) {
                                 CompactRenderer.DrawLabel(g, pctStr, new RectangleF(txtRect.X, txtRect.Y + 0.8f, txtRect.Width, txtRect.Height), stackedFont, true, MicroAnimationEngine.WithAlpha(blend.ScrimColor, slotAlpha), StringAlignment.Center, StringTrimming.None);
@@ -974,7 +984,7 @@ namespace AtkBatteryTray {
                                 MicroAnimationEngine.DrawPrecisionRing(g, rCx, cy, 8.8f, gaugePct, sem.Gauge, pal.Track, false, nowMs, 1f, slotAlpha);
                                 if (isCharging) MicroAnimationEngine.DrawFlatBolt(g, rCx, cy, 7.6f, chInk, slotAlpha);
                                 else CompactRenderer.DrawDeviceIcon(g, d.Id, ControlCenterTokens.SymbolForKind(d.Kind), new RectangleF(rCx - 5f, cy - 5f, 10f, 10f), MicroAnimationEngine.WithAlpha(sem.Icon, slotAlpha), isSleeping);
-                                float ringFont = !isSleeping && pctStr.Length >= 4 ? 11.0f : labelFontSize;
+                                float ringFont = (!isSleeping || showDimmedPercent) && pctStr.Length >= 4 ? 11.0f : labelFontSize;
                                 var ringTxtRect = new RectangleF(cursorX + 24f, topY, Math.Max(18f, itemBaseW - 24f), bounds.Height);
                                 if (blend.NeedsTextScrim) {
                                     CompactRenderer.DrawLabel(g, pctStr, new RectangleF(ringTxtRect.X, ringTxtRect.Y + 1f, ringTxtRect.Width, ringTxtRect.Height), ringFont, true, MicroAnimationEngine.WithAlpha(blend.ScrimColor, slotAlpha), StringAlignment.Near, StringTrimming.None);
@@ -982,7 +992,7 @@ namespace AtkBatteryTray {
                                 CompactRenderer.DrawLabel(g, pctStr, ringTxtRect, ringFont, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), StringAlignment.Near, StringTrimming.None);
                             } else {
                                 if (isCharging) MicroAnimationEngine.DrawFlatBolt(g, cursorX + 5f, cy, 7.6f, chInk, slotAlpha);
-                                float ringFont = !isSleeping && isCharging && pctStr.Length >= 4 ? 10.8f : labelFontSize;
+                                float ringFont = (!isSleeping || showDimmedPercent) && isCharging && pctStr.Length >= 4 ? 10.8f : labelFontSize;
                                 var ringTxtRect = new RectangleF(cursorX + (isCharging ? 10f : 0f), topY, Math.Max(18f, itemBaseW - (isCharging ? 10f : 0f)), bounds.Height);
                                 if (blend.NeedsTextScrim) {
                                     CompactRenderer.DrawLabel(g, pctStr, new RectangleF(ringTxtRect.X, ringTxtRect.Y + 1f, ringTxtRect.Width, ringTxtRect.Height), ringFont, true, MicroAnimationEngine.WithAlpha(blend.ScrimColor, slotAlpha), StringAlignment.Center, StringTrimming.None);
@@ -1000,10 +1010,10 @@ namespace AtkBatteryTray {
                             if (isCharging) MicroAnimationEngine.DrawFlatBolt(g, tx + 4f, topY + 10.5f, 7.6f, chInk, slotAlpha);
                             var txtRect = new RectangleF(isCharging ? (tx + 9f) : tx, topY + 2f, Math.Max(18f, isCharging ? (tw - 9f) : tw), 17f);
                             if (blend.NeedsTextScrim) {
-                                if (isSleeping) CompactRenderer.DrawLabel(g, pctStr, new RectangleF(txtRect.X, txtRect.Y + 1f, txtRect.Width, txtRect.Height), labelFontSize, true, MicroAnimationEngine.WithAlpha(blend.ScrimColor, slotAlpha), StringAlignment.Center, StringTrimming.None);
+                                if (isSleeping && !showDimmedPercent) CompactRenderer.DrawLabel(g, pctStr, new RectangleF(txtRect.X, txtRect.Y + 1f, txtRect.Width, txtRect.Height), labelFontSize, true, MicroAnimationEngine.WithAlpha(blend.ScrimColor, slotAlpha), StringAlignment.Center, StringTrimming.None);
                                 else MicroAnimationEngine.DrawMonospaceLabel(g, pctStr, new RectangleF(txtRect.X, txtRect.Y + 1f, txtRect.Width, txtRect.Height), labelFontSize, true, MicroAnimationEngine.WithAlpha(blend.ScrimColor, slotAlpha), isCharging ? StringAlignment.Near : StringAlignment.Center, StringTrimming.None);
                             }
-                            if (isSleeping) CompactRenderer.DrawLabel(g, pctStr, txtRect, labelFontSize, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), StringAlignment.Center, StringTrimming.None);
+                            if (isSleeping && !showDimmedPercent) CompactRenderer.DrawLabel(g, pctStr, txtRect, labelFontSize, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), StringAlignment.Center, StringTrimming.None);
                             else MicroAnimationEngine.DrawMonospaceLabel(g, pctStr, txtRect, labelFontSize, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), isCharging ? StringAlignment.Near : StringAlignment.Center, StringTrimming.None);
                             MicroAnimationEngine.DrawPrecisionTicks(g, tx, topY + 21f, tw, 3.5f, gaugePct, 7, sem.Gauge, pal.Track, false, nowMs, 1f, slotAlpha);
                         } else {
