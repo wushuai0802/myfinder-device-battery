@@ -439,6 +439,49 @@ _NAME_GUARDED_CHARGING_TWINS = frozenset({
     (0x3837, 0x402A),
 })
 
+# Wired/receiver pairs whose wired protocol reports a live battery percent without
+# a verified charging flag (#3504). Fold only when the receiver reading is not
+# current, preserving charging/chargingKnown strictly without inventing charging.
+WIRED_RECEIVER_TWINS = {
+    (0x1532, 0x056E): (0x1532, 0x0565),   # Razer BlackShark V2 HyperSpeed: USB / 2.4G (#3504)
+}
+
+
+def fold_wired_receiver_twins(devices):
+    """Presentation only: fold a declared cable reading into its inactive receiver card."""
+    def model(d):
+        vid, pid = d.get("vendorId"), d.get("productId")
+        return (vid, pid) if type(vid) is int and type(pid) is int else None
+
+    folded, hidden = {}, set()
+    for cable_id, receiver_id in WIRED_RECEIVER_TWINS.items():
+        cables = [d for d in devices if model(d) == cable_id]
+        if len(cables) != 1:
+            continue
+        cable = cables[0]
+        receivers = [d for d in devices if model(d) == receiver_id]
+        if len(receivers) != 1:
+            continue
+        receiver = receivers[0]
+        if (cable.get("kind") != receiver.get("kind") or not cable.get("online")
+                or not cable.get("physicalId") or cable.get("physicalId") == receiver.get("physicalId")
+                or cable.get("measurementState") != "current"
+                or cable.get("percent") is None
+                or receiver.get("measurementState") == "current"):
+            continue
+        merged = dict(receiver)
+        merged.update({k: cable.get(k) for k in ("online", "connectionState", "percent", "charging",
+                                                "chargingKnown", "fresh", "approximate",
+                                                "confirmedAtUtc", "measuredAtUtc", "queriedAtUtc",
+                                                "chargingCheckedAtUtc", "measurementState", "sourceQuality")
+                       if k in cable})
+        merged.pop("externalChargeSpike", None)
+        merged["wiredTwinId"] = cable["id"]
+        folded[receiver["id"]] = merged
+        hidden.add(cable["id"])
+    return ([folded.get(d["id"], d) for d in devices if d["id"] not in hidden],
+            [{"name": d["name"], "kind": d["kind"]} for d in devices if d["id"] in hidden])
+
 
 def fold_charging_twins(devices):
     """Presentation only: fold a declared cable/receiver pair into the receiver card.
@@ -1689,10 +1732,11 @@ class BatteryEngine:
                     device.update(vendorId=vid, productId=pid)
             public_devices.append(device)
         public_devices, twins = fold_charging_twins(public_devices)
+        public_devices, wired_twins = fold_wired_receiver_twins(public_devices)
         public_devices, bt_dups = suppress_bluetooth_hidpp_duplicates(public_devices)
         public_devices, pl_dups = suppress_bluetooth_phone_link_duplicates(public_devices)
         devices, suppressed = suppress_old_connections(public_devices)
-        suppressed = (suppressed + twins + bt_dups + pl_dups)[:16]
+        suppressed = (suppressed + twins + wired_twins + bt_dups + pl_dups)[:16]
         health = [dict(value, physicalId=public_id(key.split("|", 1)[1]) if "|" in key else
                        key[len("topology:"):] if key.startswith("topology:device-")
                        and valid_public_target(key[len("topology:"):]) else None)

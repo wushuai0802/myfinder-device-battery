@@ -363,50 +363,55 @@ class AulaSc680PassiveTests(unittest.TestCase):
 
 
 class EweadnFreqCAndG9DiagTests(unittest.TestCase):
-    def test_eweadn_x23_pro_freq_c_sends_f0_frame_and_parses_f0_30_reply(self):
-        info = {
-            "vendor_id": 0xA8A5,
-            "product_id": 0x2255,
-            "product_string": "EWEADN X23 Pro",
-            "usage_page": 0xFF01,
-            "usage": 0x0010,
-            "path": br"\\?\hid#vid_a8a5&pid_2255&mi_01#x23pro",
-            "input_report_length": 64,
-            "output_report_length": 64,
-            "input_report_sizes": {"240": 64},
-            "output_report_sizes": {"240": 64},
-        }
-        self.assertTrue(mchose._is_eweadn_freq_c_proven(info))
-        reply = bytes([0xF0, 0x30, 0xA5, 0x0B, 0x0A, 0x01, 0x01, 0x01, 82, 1]).ljust(64, b"\x00")
-        self.assertEqual(mchose.parse_g7(reply, allow_f0=True), (82, True))
-        self.assertIsNone(mchose.parse_g7(reply, allow_f0=False))
-        # Exact outgoing request echo must never parse as 0% battery.
-        self.assertIsNone(mchose.parse_g7(mchose.G7_FREQ_C_REQUEST, allow_f0=True))
-        # Unproven AA 30 must not be accepted on the Report 0xF0 freq-c path.
-        aa_reply = bytes([0xAA, 0x30, 0xA5, 0x0B, 0x0A, 0x01, 0x01, 0x01, 82, 0]).ljust(64, b"\x00")
-        self.assertIsNone(mchose.parse_g7(aa_reply, allow_f0=True))
+    def test_eweadn_freq_c_models_disabled_without_opening_or_writing(self):
+        for prod in ("EWEADN E11", "EWEADN E9", "EWEADN X23 Pro", "V3Pro 2.4G"):
+            with self.subTest(product=prod):
+                info = {
+                    "vendor_id": 0xA8A5,
+                    "product_id": 0x2255,
+                    "product_string": prod,
+                    "usage_page": 0xFF01,
+                    "usage": 0x0010,
+                    "path": br"\\?\hid#vid_a8a5&pid_2255&mi_01#eweadn",
+                    "input_report_length": 64,
+                    "output_report_length": 64,
+                    "input_report_sizes": {"240": 64},
+                    "output_report_sizes": {"240": 64},
+                }
+                self.assertTrue(mchose._is_eweadn_freq_c_proven(info))
+                fake = _FakeHidDev(reads=[])
+                prov = mchose.MchoseProvider(running=lambda *_: False)
+                with mock.patch.object(mchose.hidlist, "enumerate", return_value=[info]), \
+                        mock.patch.object(mchose.hid, "device", side_effect=AssertionError("must not open EWEADN freq-c")):
+                    out = prov.poll()
+                self.assertEqual(out, [])
+                self.assertEqual(fake.writes, [])
+                self.assertTrue(any("disabled" in line and "100%" in line for line in prov.diagnostics()))
 
-        fake = _FakeHidDev(reads=[mchose.G7_FREQ_C_REQUEST, reply])
-        prov = mchose.MchoseProvider()
-        with mock.patch.object(mchose.hid, "device", return_value=fake), \
-                mock.patch.object(mchose.time, "sleep", return_value=None):
-            got = prov._read_g7(info["path"], freq_c=True)
-        self.assertEqual(got, (82, True))
-        self.assertEqual(fake.writes, [mchose.G7_FREQ_C_REQUEST])
-
-    def test_mchose_g7_never_classified_as_eweadn_freq_c(self):
+    def test_mchose_g7_aa30_path_remains_active(self):
         g7 = {
             "vendor_id": 0xA8A5,
             "product_id": 0x2255,
             "product_string": "MCHOSE G7",
             "usage_page": 0xFF01,
             "usage": 0x0010,
+            "path": br"\\?\hid#vid_a8a5&pid_2255&mi_01#g7",
             "input_report_length": 64,
             "output_report_length": 64,
             "input_report_sizes": {"240": 64},
             "output_report_sizes": {"240": 64},
         }
         self.assertFalse(mchose._is_eweadn_freq_c_proven(g7))
+        aa_reply = bytes([0xAA, 0x30, 0xA5, 0x0B, 0x0A, 0x01, 0x01, 0x01, 46, 0]).ljust(64, b"\x00")
+        fake = _FakeHidDev(reads=[aa_reply])
+        prov = mchose.MchoseProvider(running=lambda *_: False)
+        with mock.patch.object(mchose.hidlist, "enumerate", return_value=[g7]), \
+                mock.patch.object(mchose.hid, "device", return_value=fake), \
+                mock.patch.object(mchose.time, "sleep", return_value=None):
+            out = prov.poll()
+        self.assertEqual(len(out), 1)
+        self.assertEqual((out[0].level, out[0].charging), (46, False))
+        self.assertEqual(fake.writes, [mchose.G7_REQUEST])
 
     def test_g9_pro_firmware_0006_reason_projects_to_reader_health(self):
         reason = "接收器固件低于 0006，官方驱动也不支持电量"

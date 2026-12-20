@@ -6247,3 +6247,8 @@ For 342D:E554 (#2728), [NUT108 type check](https://github.com/lie-jiu/nut108-dri
 - **#3347　赛钛客 / 美加狮 `Mad Catz R.A.T. 9`（`0738:1709`，`engine/providers/saitek_rat9.py`，Grade C 待实机验证）**：
   - 用户实机验证无需加载闭源 `Saitek.Devices.dll`，在已安装 Saitek SST 驱动的 Windows 上打开接口 GUID `{3b0bc249-97f2-49c7-a5b4-8af34040e48d}`（`GENERIC_READ`、`FILE_SHARE_READ | FILE_SHARE_WRITE`、`OPEN_EXISTING`），发送 buffered 只读 `DeviceIoControl` `0x00222BC8`（`CTL_CODE(0x22, 0xAF2, METHOD_BUFFERED, FILE_ANY_ACCESS)`）请求 `90 00 00 BA 00`，返回 2 字节小端 `u16`（`5C 00` = `92%`、`5B 00` = `91%`，与官方 DLL `GetBatteryChargeLevel()` 交叉核验一致；`> 100` 抛弃）。
   - **防抖与安全边界**：登记至 `SYSTEM_NON_HID_PROVIDERS` 与 `NO_CHARGING_EVIDENCE`；严格校验直接父节点 `hid\vid_0738&pid_1709\` 并唯一匹配 `usb\vid_0738&pid_1709\` 物理父设备；首次返回 `0` 时等待 `300 ms` 复读一次，连续两次 `0` 判为离线/休眠且绝不输出伪 `0%` 卡片。
+
+### 2026-12-20 wave 4 (#3523, #2863, #3504, #3506)
+
+- **#3523 / #2863　停用 EWEADN `freqLinkHint:"c"`（`A8A5:2255`）假 100% 电量查询（`engine/providers/mchose.py`）**：核对官方 `EWEADN Hub` WebHID JS 源码（`main.sdk-mouse-freq.9058b9e53e1fdb365a7f.js`、`main.sdk-api`、`main.5969`、`main.994` 四份 bundle 一致）确认存在 `if ("c" !== e.freqLinkScheme) try { await e.getBatteryInfo() ... }`，官方驱动主动跳过全部 `freqLinkHint:"c"` 鼠标的电量查询；实机反馈 `#2863`（EWEADN E9，4 天卡 100%）与 `#3523`（EWEADN E11，一直显示 100%、官方读不到）均证实固件 `F0 30` 仅回固定假值。现对 `A8A5:2255` 上匹配 `EWEADN_FREQ_C_PRODUCTS` 或 `_is_eweadn_freq_c_proven` 的设备直接跳过（零打开、零写入 `0xF0` 或 `0x00 0x55`），旧款 MCHOSE G7 `AA 30` 路径保持不变。
+- **#3504　雷蛇 `BlackShark V2 HyperSpeed` 有线/无线双卡折叠（`1532:056E` → `1532:0565`，`engine/server.py`）**：新增窄边界 `WIRED_RECEIVER_TWINS` 与 `fold_wired_receiver_twins()`，仅在有线侧为唯一 `current` 在线读数且无线接收器侧非 `current`（避免合并两副耳机）时，将 `1532:056E` 的最新百分比与时间折入原 `1532:0565` 卡片，并严格保持 `charging` 与 `chargingKnown` 来自协议实证（不虚构充电状态）。

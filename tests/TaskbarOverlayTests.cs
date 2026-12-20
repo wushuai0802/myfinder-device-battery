@@ -1820,6 +1820,7 @@ static class TaskbarOverlayTests {
         Run("DesktopDisplayWatch trusted Windows flyout image fail-closed check", DisplayWatchFlyoutImageTrust);
         Run("Taskbar overlay NaN scales, null items, and secondary monitor swap guards", TaskbarOverlayResilienceGuards);
         Run("#128 lowest battery sorting & #1701/#2759 flyout settle intervals", PrioritizeLowestAndFlyoutSettleRegression);
+        Run("#3506 offline cached devices persist when HideOfflineDevices=false", OfflineCachedPersistenceRegression3506);
         Run("Control Center Placement null, save-failure, and monitor label guards", ControlCenterPlacementNullSaveAndMonitorGuards);
         Run("Taskbar overlay visual showcase render", RenderShowcasePng);
 
@@ -2015,6 +2016,91 @@ static class TaskbarOverlayTests {
                 var settleArr = typeof(TaskbarBatteryOverlayForm).GetField("FlyoutSettleIntervalsMs", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null) as int[];
                 Check(settleArr != null && settleArr.Length >= 4 && settleArr[settleArr.Length - 1] >= 350,
                     "FlyoutSettleIntervalsMs includes >=350ms settle pass for Win11 26H2 flyout dismissal animation (#2759/#1701)");
+
+                owner.ExitThread();
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(prev);
+        }
+    }
+
+    static void OfflineCachedPersistenceRegression3506() {
+        var prev = DeviceSettings.Current;
+        try {
+            var pref = new AudioBindings {
+                ThemeStyle = "graphite",
+                Theme = "dark",
+                DeviceSortMode = "manual",
+                RememberReadings = true,
+                ReducedMotion = true,
+                TaskbarOverlay = new TaskbarOverlaySettings { Enabled = true, HideOfflineDevices = false, MaxDevices = 3 }
+            };
+            DeviceSettings.UseTransientConfiguration(pref);
+            using (var owner = new TrayContext(false, delegate(bool b) { return new MouseSnapshot(); }, delegate(int s) { return null; })) {
+                ((System.Windows.Forms.Timer)Field(owner, "refresh")).Stop();
+                owner.NativeMousePresent = false;
+                owner.GenericReady = true;
+                string nowIso = DateTime.UtcNow.ToString("o");
+                string oldIso = DateTime.UtcNow.AddMinutes(-30).ToString("o");
+                var onlineMouse = new WirelessDevice {
+                    Id = "device-000000000000000000000001", Name = "ATK Mouse", Kind = "mouse", Percent = 80,
+                    Fresh = true, Online = true, ConnectionState = "connected", MeasurementState = "current", ConfirmedAtUtc = nowIso
+                };
+                var agedOutKb = new WirelessDevice {
+                    Id = "device-000000000000000000000002", Name = "AULA-F87 5.0", Kind = "keyboard", Percent = 30,
+                    Fresh = false, Online = false, ConnectionState = "disconnected", MeasurementState = "cached", ConfirmedAtUtc = oldIso
+                };
+                var mergedSec = new WirelessDevice {
+                    Id = "device-000000000000000000000003", Name = "Mouse Cable", Kind = "mouse", Percent = 79,
+                    Fresh = false, Online = false, ConnectionState = "disconnected", MeasurementState = "cached", ConfirmedAtUtc = oldIso
+                };
+                var agedOutMergedPri = new WirelessDevice {
+                    Id = "device-000000000000000000000004", Name = "Merged Pri", Kind = "headset", Percent = 55,
+                    Fresh = false, Online = false, ConnectionState = "disconnected", MeasurementState = "cached", ConfirmedAtUtc = oldIso
+                };
+                var agedOutMergedSec = new WirelessDevice {
+                    Id = "device-000000000000000000000005", Name = "Merged Sec", Kind = "headset", Percent = 54,
+                    Fresh = false, Online = false, ConnectionState = "disconnected", MeasurementState = "cached", ConfirmedAtUtc = oldIso
+                };
+                pref.ManualMergedPairs = new List<DeviceMergePair> {
+                    new DeviceMergePair { PrimaryId = "device-000000000000000000000001", SecondaryId = "device-000000000000000000000003", PrimaryName = "ATK Mouse", SecondaryName = "Mouse Cable" },
+                    new DeviceMergePair { PrimaryId = "device-000000000000000000000004", SecondaryId = "device-000000000000000000000005", PrimaryName = "Merged Pri", SecondaryName = "Merged Sec" }
+                };
+                DeviceSettings.UseTransientConfiguration(pref);
+                owner.WirelessDevices = new[] { onlineMouse };
+                var cacheDict = (Dictionary<string, WirelessDevice>)Field(owner, "wirelessCache");
+                cacheDict[agedOutKb.Id] = agedOutKb;
+                cacheDict[mergedSec.Id] = mergedSec;
+                cacheDict[agedOutMergedSec.Id] = agedOutMergedSec;
+
+                // HideOfflineDevices=true excludes aged-out cached devices
+                var hidden = TaskbarOverlayRenderer.CollectItems(owner, 5, true);
+                Check(hidden.Count == 1 && hidden[0].Id == onlineMouse.Id, "HideOfflineDevices=true excludes aged-out cached device");
+
+                // HideOfflineDevices=false retains cached-kb (30%, Fresh=false), suppresses merged-sec, and projects merged-sec-only under merged-pri
+                var shown = TaskbarOverlayRenderer.CollectItems(owner, 5, false);
+                Check(shown.Count == 3, "HideOfflineDevices=false backfills aged-out cached devices without duplicating merged partner (got " + shown.Count + ")");
+                Check(shown[0].Id == onlineMouse.Id && shown[0].Fresh, "Online device stays ahead of unordered cached offline devices");
+                var kbItem = shown.Find(delegate(TaskbarOverlayRenderer.Item i) { return i.Id == agedOutKb.Id; });
+                Check(kbItem != null && !kbItem.Fresh && kbItem.Percent == 30 && !kbItem.Charging, "Cached offline keyboard preserves 30% reading with Fresh=false");
+                Check(!shown.Exists(delegate(TaskbarOverlayRenderer.Item i) { return i.Id == mergedSec.Id; }), "Merged secondary partner of online device is not backfilled as duplicate");
+                var projected = shown.Find(delegate(TaskbarOverlayRenderer.Item i) { return i.Id == agedOutMergedPri.Id; });
+                Check(projected != null && !projected.Fresh && projected.Percent == 54, "Orphan merged secondary cached device projects under PrimaryId");
+
+                // When maxDevices=1, online device still wins over unordered cached offline device
+                var slot1 = TaskbarOverlayRenderer.CollectItems(owner, 1, false);
+                Check(slot1.Count == 1 && slot1[0].Id == onlineMouse.Id, "Unordered cached device never evicts online device from maxDevices slot");
+
+                // Adding cached-kb to HiddenDeviceIds hides it immediately even when HideOfflineDevices=false
+                pref.HiddenDeviceIds = new List<string> { agedOutKb.Id };
+                DeviceSettings.UseTransientConfiguration(pref);
+                var afterHide = TaskbarOverlayRenderer.CollectItems(owner, 5, false);
+                Check(!afterHide.Exists(delegate(TaskbarOverlayRenderer.Item i) { return i.Id == agedOutKb.Id; }), "HiddenDeviceIds hides cached offline device even when HideOfflineDevices=false");
+
+                // Both primary and secondary in cache produce only one merged card
+                cacheDict[agedOutMergedPri.Id] = agedOutMergedPri;
+                var afterBoth = TaskbarOverlayRenderer.CollectItems(owner, 5, false);
+                Check(afterBoth.FindAll(delegate(TaskbarOverlayRenderer.Item i) { return i.Id == agedOutMergedPri.Id; }).Count == 1, "Both primary and secondary in cache produce only one merged card");
 
                 owner.ExitThread();
             }

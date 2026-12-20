@@ -1801,6 +1801,16 @@ class MchoseProvider(Provider):
                 continue
             cols = [d for d in ifaces if (d.get("usage_page") or 0) >= 0xFF00]
             if vid == G7_VID:
+                # Official EWEADN Hub (main.sdk-mouse-freq: `if ("c" !== e.freqLinkScheme)`)
+                # skips battery polling for all freqLinkHint:"c" devices because firmware
+                # returns a static 100% (#2863, #3523). Never open or send 0xF0 / 0x00 0x55.
+                if (product.casefold() in EWEADN_FREQ_C_PRODUCTS
+                        or any(_is_eweadn_freq_c_proven(c) for c in cols)):
+                    self._diag.append(
+                        f"[MCHOSE] A8A5:2255 EWEADN freq-c product='{product}' disabled: "
+                        "official EWEADN Hub skips battery (static 100%)"
+                    )
+                    continue
                 # the G7 answers on 0xFF01 only; the other vendor collections are left
                 # alone (nothing off the documented path is written to)
                 cols = [d for d in cols if (d.get("usage_page") or 0) == CONFIG_PAGE]

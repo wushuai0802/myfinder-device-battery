@@ -1740,6 +1740,18 @@ namespace AtkBatteryTray {
             var age=nowUtc-confirmedUtc;
             return age.TotalSeconds>=-MaxCacheFutureSkewSeconds&&age.TotalDays<=7.0;
         }
+        internal List<WirelessDevice> SnapshotCachedWirelessDevices(){
+            DateTime nowUtc=DateTime.UtcNow;
+            var list=new List<WirelessDevice>();
+            foreach(var device in wirelessCache.Values){
+                if(device==null||String.IsNullOrEmpty(device.Id)||!device.Percent.HasValue)continue;
+                if(!IsFreshCachedWirelessAge(nowUtc,device.ConfirmedTime))continue;
+                var copy=device.BatteryCacheCopy();
+                if(copy!=null)list.Add(copy);
+            }
+            list.Sort(delegate(WirelessDevice a,WirelessDevice b){return b.ConfirmedTime.CompareTo(a.ConfirmedTime);});
+            return list;
+        }
         public TrayContext(bool showPanel=false) : this(showPanel,ReadWithRetry,MouseBattery.SetActiveDpiStage,HeadsetBattery.Read,AudioBrokerClient.Read,true,AudioBrokerClient.Switch,AudioBrokerClient.Mute,AudioBrokerClient.Volume,null,AudioBrokerClient.Execute,null,null,MouseBattery.SetActiveDpiStage,null,true) {
             updates=new UpdateController(dispatch,UpdateIcon,delegate(string title,string message,bool update){balloonRoute.Set(update?TrayBalloonKind.Update:TrayBalloonKind.LowBattery);ShowBalloonIfTrayVisible(5000,title,SafeTruncate(message,240),ToolTipIcon.Info);});
             // Program.Main already holds Local\ATK-A9-Air-Battery-Tray for this lifetime.

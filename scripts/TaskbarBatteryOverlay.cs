@@ -1086,6 +1086,110 @@ namespace AtkBatteryTray {
             }
             bool prioritizeLowest = (pref != null && pref.TaskbarOverlay != null && pref.TaskbarOverlay.PrioritizeLowestBattery) ||
                 ((customOrder == null || customOrder.Count == 0) && pref != null && String.Equals(pref.DeviceSortMode, "urgent", StringComparison.OrdinalIgnoreCase));
+            // When HideOfflineDevices is disabled (#3506), backfill recently cached devices
+            // that aged out of WirelessDevices (e.g. beyond backend ASLEEP_KEEP=300s) so
+            // they stay pinned on the taskbar labeled "休眠" until manually hidden.
+            if (!hideOfflineDevices) {
+                var hiddenSet = new HashSet<string>(
+                    pref != null && pref.HiddenDeviceIds != null ? pref.HiddenDeviceIds : new List<string>(),
+                    StringComparer.Ordinal);
+                var seenIds = new HashSet<string>(StringComparer.Ordinal);
+                var pairPrimaryBySecondary = new Dictionary<string, DeviceMergePair>(StringComparer.Ordinal);
+                if (pref != null && pref.ManualMergedPairs != null) {
+                    foreach (var pair in pref.ManualMergedPairs) {
+                        if (pair == null || String.IsNullOrEmpty(pair.PrimaryId) || String.IsNullOrEmpty(pair.SecondaryId) ||
+                            String.Equals(pair.PrimaryId, pair.SecondaryId, StringComparison.Ordinal)) continue;
+                        pairPrimaryBySecondary[pair.SecondaryId] = pair;
+                    }
+                }
+                foreach (var c in orderedCards) {
+                    if (c == null || c.Id == "empty" || c.AudioOnly) continue;
+                    if (!String.IsNullOrEmpty(c.Id)) seenIds.Add(c.Id);
+                    if (!String.IsNullOrEmpty(c.MergedPartnerId)) seenIds.Add(c.MergedPartnerId);
+                    if (pref != null && pref.ManualMergedPairs != null) {
+                        foreach (var pair in pref.ManualMergedPairs) {
+                            if (pair == null || String.IsNullOrEmpty(pair.PrimaryId) || String.IsNullOrEmpty(pair.SecondaryId)) continue;
+                            if (String.Equals(c.Id, pair.PrimaryId, StringComparison.Ordinal)) seenIds.Add(pair.SecondaryId);
+                            else if (String.Equals(c.Id, pair.SecondaryId, StringComparison.Ordinal)) seenIds.Add(pair.PrimaryId);
+                        }
+                    }
+                }
+                var cachedList = owner.SnapshotCachedWirelessDevices();
+                var backfilled = new List<WirelessCard>();
+                foreach (var cached in cachedList) {
+                    if (cached == null || String.IsNullOrEmpty(cached.Id) || !cached.Percent.HasValue) continue;
+                    string targetId = cached.Id;
+                    string displayName = !String.IsNullOrWhiteSpace(cached.Name) ? cached.Name : "无线设备";
+                    string alias;
+                    DeviceMergePair mergedPair;
+                    if (pairPrimaryBySecondary.TryGetValue(cached.Id, out mergedPair)) {
+                        targetId = mergedPair.PrimaryId;
+                        if (hiddenSet.Contains(cached.Id) || hiddenSet.Contains(targetId)) continue;
+                        if (seenIds.Contains(cached.Id) || seenIds.Contains(targetId)) continue;
+                        if (pref != null && pref.DeviceAliases != null && pref.DeviceAliases.TryGetValue(targetId, out alias) && !String.IsNullOrWhiteSpace(alias)) {
+                            displayName = alias;
+                        } else if (!String.IsNullOrWhiteSpace(mergedPair.PrimaryName)) {
+                            displayName = mergedPair.PrimaryName;
+                        }
+                        seenIds.Add(cached.Id);
+                        seenIds.Add(targetId);
+                    } else {
+                        if (hiddenSet.Contains(targetId) || seenIds.Contains(targetId)) continue;
+                        if (pref != null && pref.DeviceAliases != null && pref.DeviceAliases.TryGetValue(targetId, out alias) && !String.IsNullOrWhiteSpace(alias)) {
+                            displayName = alias;
+                        }
+                        seenIds.Add(targetId);
+                    }
+                    backfilled.Add(new WirelessCard {
+                        Id = targetId,
+                        Name = displayName,
+                        Kind = String.IsNullOrWhiteSpace(cached.Kind) ? "device" : cached.Kind,
+                        Device = cached,
+                        Buds = cached.Buds,
+                        Battery = new BatteryView {
+                            Name = displayName,
+                            Percent = cached.Percent,
+                            Fresh = false,
+                            Charging = false,
+                            WiredCharging = false,
+                            ConfirmedAt = cached.ConfirmedTime,
+                            Approximate = cached.Approximate,
+                            Unconfirmed = cached.Unconfirmed,
+                            SystemProvided = cached.SourceQuality == "system_property"
+                        }
+                    });
+                }
+                if (backfilled.Count > 0) {
+                    orderedCards.AddRange(backfilled);
+                    // Re-apply explicit customOrder or DeviceOrder only for backfilled cards,
+                    // keeping active layout.All cards ahead of unordered cached cards so
+                    // offline cached devices never evict online devices from maxDevices slots.
+                    IList<string> explicitOrder = (customOrder != null && customOrder.Count > 0)
+                        ? customOrder
+                        : (pref != null && pref.DeviceOrder != null && pref.DeviceOrder.Count > 0 ? (IList<string>)pref.DeviceOrder : null);
+                    if (explicitOrder != null) {
+                        var activeSet = new HashSet<string>(StringComparer.Ordinal);
+                        foreach (var c in layout.All) {
+                            if (c != null && !String.IsNullOrEmpty(c.Id)) activeSet.Add(c.Id);
+                        }
+                        var reordered = new List<WirelessCard>(orderedCards.Count);
+                        var used = new HashSet<string>(StringComparer.Ordinal);
+                        for (int i = 0; i < explicitOrder.Count; i++) {
+                            string cid = explicitOrder[i];
+                            var found = orderedCards.Find(delegate(WirelessCard c) { return c != null && String.Equals(c.Id, cid, StringComparison.Ordinal); });
+                            if (found != null && used.Add(found.Id)) reordered.Add(found);
+                        }
+                        // Unordered active cards before unordered cached cards
+                        foreach (var c in orderedCards) {
+                            if (c != null && activeSet.Contains(c.Id) && used.Add(c.Id)) reordered.Add(c);
+                        }
+                        foreach (var c in orderedCards) {
+                            if (c != null && used.Add(c.Id)) reordered.Add(c);
+                        }
+                        orderedCards = reordered;
+                    }
+                }
+            }
             foreach (var card in orderedCards) {
                 if (card == null || card.Id == "empty" || card.AudioOnly) continue;
                 var bv = card.Battery;
@@ -1996,6 +2100,30 @@ namespace AtkBatteryTray {
                     cfg.HideOfflineDevices = !cfg.HideOfflineDevices;
                     try { owner.SavePreferences(p); owner.ConfigurationChanged(false); } catch (Exception) { SafeDiagnostic.Transition("taskbar_overlay", "save_hide_offline_failed"); }
                 };
+                ToolStripMenuItem hideDeviceMenu = null;
+                bool showHideDeviceSubmenu = items != null && items.Count > 0 &&
+                    ((pref.TaskbarOverlay != null && !pref.TaskbarOverlay.HideOfflineDevices) || items.Exists(delegate(TaskbarOverlayRenderer.Item it) { return it != null && !it.Fresh; }));
+                if (showHideDeviceSubmenu) {
+                    hideDeviceMenu = new ToolStripMenuItem("隐藏任务栏设备");
+                    var addedIds = new HashSet<string>(StringComparer.Ordinal);
+                    foreach (var it in items) {
+                        if (it == null || String.IsNullOrEmpty(it.Id) || !addedIds.Add(it.Id)) continue;
+                        string hideId = it.Id;
+                        string label = (String.IsNullOrWhiteSpace(it.Name) ? "设备" : it.Name) + (it.Fresh ? "" : "（休眠）");
+                        var hideOne = new ToolStripMenuItem(label);
+                        hideOne.Click += delegate {
+                            if (owner == null) return;
+                            var p = DeviceSettings.Current;
+                            if (p == null) return;
+                            if (p.HiddenDeviceIds == null) p.HiddenDeviceIds = new List<string>();
+                            if (!p.HiddenDeviceIds.Contains(hideId)) p.HiddenDeviceIds.Add(hideId);
+                            try { owner.SavePreferences(p); owner.ConfigurationChanged(false); }
+                            catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "hide_device_failed:" + ex.GetType().Name); }
+                        };
+                        hideDeviceMenu.DropDownItems.Add(hideOne);
+                    }
+                    if (hideDeviceMenu.DropDownItems.Count == 0) hideDeviceMenu = null;
+                }
                 var toggleTray = new ToolStripMenuItem("显示托盘图标") { Checked = !pref.HideTrayIcon };
                 toggleTray.Click += delegate {
                     if (owner == null) return;
@@ -2062,6 +2190,7 @@ namespace AtkBatteryTray {
                 contextMenu.Items.Add(toggleStacked);
                 contextMenu.Items.Add(toggleIcons);
                 contextMenu.Items.Add(toggleHideOffline);
+                if (hideDeviceMenu != null) contextMenu.Items.Add(hideDeviceMenu);
                 contextMenu.Items.Add(toggleTray);
                 contextMenu.Items.Add(disableItem);
                 contextMenu.Items.Add(new ToolStripSeparator());
