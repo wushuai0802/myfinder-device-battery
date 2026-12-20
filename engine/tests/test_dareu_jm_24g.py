@@ -304,13 +304,11 @@ class DareuJm24gTests(unittest.TestCase):
                 return 0x00110000
 
             def _get_prod(h, buf, n):
-                raw_s = "DAREU Receiver".encode("utf-16le") + b"\x00\x00"
-                c.memmove(buf, raw_s, len(raw_s))
+                buf.value = "DAREU Receiver"
                 return 1
 
             def _get_mfr(h, buf, n):
-                raw_s = "Compx".encode("utf-16le") + b"\x00\x00"
-                c.memmove(buf, raw_s, len(raw_s))
+                buf.value = "Compx"
                 return 1
 
             fake_hid.HidD_GetAttributes.side_effect = _get_attrs
