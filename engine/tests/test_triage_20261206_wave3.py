@@ -417,6 +417,43 @@ class Wave3AtkNearlinkTests(unittest.TestCase):
         self.assertEqual(len(statuses), 1)
         self.assertEqual(statuses[0].level, 73)
 
+    def test_atk_nearlink_split_windows_collections_pick_ffb3_and_skip_ffb2_pairing(self):
+        # #3683 Windows layout: FFB2:0001 carries pairing report 0x09 (unproven),
+        # FFB3:0001 carries wireless battery report 0x05 (proven).
+        ffb2_pair = self._nearlink_info(pid=0x108C, rid="9", usage_page=0xFFB2, path=b"atk-nl-ffb2-09")
+        ffb3_batt = self._nearlink_info(pid=0x108C, rid="5", usage_page=0xFFB3, path=b"atk-nl-ffb3-05")
+        ok = bytearray(64)
+        ok[0], ok[1], ok[2], ok[3], ok[8], ok[9] = 0x05, 1, 0, 0x1A, 66, 0
+        fake = _FakeDev(reads=[[], bytes(ok)])
+        prov = atk_nearlink.AtkNearlinkProvider()
+        with patch.object(atk_nearlink.hidlist, "enumerate", return_value=[ffb2_pair, ffb3_batt]), \
+                patch.object(atk_nearlink.hid_guard, "open_device", return_value=fake):
+            statuses = prov.poll()
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual((statuses[0].level, statuses[0].charging, statuses[0].via), (66, False, "2.4g"))
+        self.assertEqual(fake.opened, b"atk-nl-ffb3-05")
+        self.assertEqual(fake.writes, [atk_nearlink.make_request(0x05, 1)])
+
+        # Wired 373B:108B picks FFB0:0001 Report 0x04 and skips FFB2/09.
+        w_pair = self._nearlink_info(pid=0x108B, rid="9", usage_page=0xFFB2, path=b"atk-nl-w-ffb2-09")
+        w_batt = self._nearlink_info(pid=0x108B, rid="4", usage_page=0xFFB0, path=b"atk-nl-w-ffb0-04")
+        ok_w = bytearray(64)
+        ok_w[0], ok_w[1], ok_w[2], ok_w[3], ok_w[8], ok_w[9] = 0x04, 2, 0, 0x1A, 91, 1
+        fake_w = _FakeDev(reads=[[], bytes(ok_w)])
+        with patch.object(atk_nearlink.hidlist, "enumerate", return_value=[w_pair, w_batt]), \
+                patch.object(atk_nearlink.hid_guard, "open_device", return_value=fake_w):
+            w_statuses = prov.poll()
+        self.assertEqual(len(w_statuses), 1)
+        self.assertEqual((w_statuses[0].level, w_statuses[0].charging, w_statuses[0].via), (91, True, "usb"))
+        self.assertEqual(fake_w.opened, b"atk-nl-w-ffb0-04")
+
+        # If BOTH FFB2 and FFB3 claim proven Report 0x05 on the same device, refuse as ambiguous.
+        ffb2_dup = self._nearlink_info(pid=0x108C, rid="5", usage_page=0xFFB2, path=b"atk-nl-ffb2-05")
+        with patch.object(atk_nearlink.hidlist, "enumerate", return_value=[ffb2_dup, ffb3_batt]), \
+                patch.object(atk_nearlink.hid_guard, "open_device") as mock_open:
+            self.assertEqual(prov.poll(), [])
+            mock_open.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -5,7 +5,7 @@
 Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量显示工具；原生适配 MyFinder / MyDockFinder，亦可作为独立系统托盘应用与桌面电量插件使用。
 
 > **快速下载（正式版 `v2.0.0` · 开源免费无广告）**
-> - **版本更新说明**：[正式版 `v2.0.0`（Latest）](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v2.0.0) ｜ [全部版本日志 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（GitHub 仅发布文字说明与源码，不附带 `.zip` 安装包）
+> - **版本更新说明**：[正式版 `v2.0.0`（Latest）](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v2.0.0) ｜ 最新测试版 [`v2.0.1-beta.1`](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v2.0.1-beta.1)（可在控制中心「设置 → 包含测试版更新」体验） ｜ [全部版本日志 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（GitHub 仅发布文字说明与源码，不附带 `.zip` 安装包）
 > - **国内高速网盘直下**（四大网盘目录均**同步保留最新版本文件夹（目标版本 `v2.0.0`）**，直接下载完整文件夹即可，无需纠结选哪个）：
 >   - **夸克网盘**：[点击下载](https://pan.quark.cn/s/830cd77d3acc)
 >   - **百度网盘**：[点击下载](https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787)（提取码：`w787`）

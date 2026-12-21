@@ -224,6 +224,27 @@ class DescriptorCacheTests(unittest.TestCase):
         calls = self.hid.HidP_InitializeReportForID.call_args_list[-2:]
         self.assertEqual([(c.args[0], c.args[1], c.args[4]) for c in calls], [(0, 208, 64), (1, 208, 64)])
 
+    def test_atk_nearlink_split_windows_proves_only_ffb3_05_never_ffb2_09(self):
+        from providers import atk_nearlink as nl
+        # #3683: Windows exposes FFB1/08, FFB2/09 (pairing), FFB0/04, FFB3/05 (battery), FFB4/06.
+        def init_report(kind, rid, _ppd, _buf, length):
+            if length != 64:
+                return 0
+            # Col03 (FFB2) has Report 0x09 only; Col05 (FFB3) has Report 0x05; simulate per-collection init check.
+            return 0x00110000 if (rid == 5 and kind in (0, 1)) else 0
+        self.hid.HidP_InitializeReportForID.side_effect = init_report
+        try:
+            rows = self.receiver_scan((0x373B, 0x108C), "ATK 8k Dongle Nearlink Version", "ATK X1", [
+                ("01&col03", 0xFFB2, 1, 64, 64, 0x09, ()),
+                ("01&col04", 0xFFB0, 1, 64, 64, 0x04, ()),
+                ("01&col05", 0xFFB3, 1, 64, 64, 0x05, ())], initialize=True)
+        finally:
+            self.hid.HidP_InitializeReportForID.side_effect = None
+        by_page = {r["usage_page"]: r for r in rows}
+        self.assertIsNone(nl._select_proven_report_id(by_page[0xFFB2], 0x108C))
+        self.assertIsNone(nl._select_proven_report_id(by_page[0xFFB0], 0x108C))
+        self.assertEqual(nl._select_proven_report_id(by_page[0xFFB3], 0x108C), 0x05)
+
     def test_tr50_split_fields_prove_all_bytes_or_nothing(self):
         from providers import driver_queries as q
         for widths, expected in (((31, 31), False), ((31, 32), True)):

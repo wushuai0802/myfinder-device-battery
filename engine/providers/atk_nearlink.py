@@ -39,6 +39,13 @@ from .base import DeviceStatus, Provider
 
 VID = 0x373B
 COLLECTION = (0xFFB2, 0x0001)
+COLLECTIONS_BY_PID: Dict[int, Tuple[Tuple[int, int], ...]] = {
+    0x108C: ((0xFFB3, 0x0001), (0xFFB2, 0x0001)),
+    0x1179: ((0xFFB3, 0x0001), (0xFFB2, 0x0001)),
+    0x108B: ((0xFFB0, 0x0001), (0xFFB2, 0x0001)),
+    0x1156: ((0xFFB0, 0x0001), (0xFFB2, 0x0001)),
+    0x11B5: ((0xFFB0, 0x0001), (0xFFB2, 0x0001)),
+}
 REPORT_LEN = 64
 CMD_POWER_INFO = 0x1A
 DATA_OFFSET = 7  # payload offset; with leading Report ID byte -> raw[8]=level, raw[9]=charging
@@ -227,7 +234,7 @@ class AtkNearlinkProvider(Provider):
                 or type(usage) is not int
             ):
                 continue
-            if vid != VID or pid not in PIDS or (up, usage) != COLLECTION:
+            if vid != VID or pid not in PIDS or (up, usage) not in COLLECTIONS_BY_PID.get(pid, (COLLECTION,)):
                 continue
             physical = info.get("physical_id")
             if not _valid_parent(physical, pid):
@@ -237,18 +244,22 @@ class AtkNearlinkProvider(Provider):
 
         results: List[DeviceStatus] = []
         for (pid, _physical_key), candidates in sorted(groups.items()):
-            if len(candidates) != 1:
-                self._diag.append(f"373B:{pid:04X} ambiguous FFB2:0001 collection: nothing sent")
+            proven: List[Tuple[dict, int]] = []
+            for cand in candidates:
+                rid = _select_proven_report_id(cand, pid)
+                if rid is not None:
+                    proven.append((cand, rid))
+            if not proven:
+                self._diag.append(f"373B:{pid:04X} 64B report 04/05 unproven: nothing sent")
                 continue
-            info = candidates[0]
+            if len(proven) > 1:
+                self._diag.append(f"373B:{pid:04X} ambiguous NearLink collection: nothing sent")
+                continue
+            info, report_id = proven[0]
             physical = info["physical_id"]
             path = info.get("path")
             if not _valid_path(path):
                 self._diag.append(f"373B:{pid:04X} path unresolved: nothing sent")
-                continue
-            report_id = _select_proven_report_id(info, pid)
-            if report_id is None:
-                self._diag.append(f"373B:{pid:04X} 64B report 04/05 unproven: nothing sent")
                 continue
             reading = self._query_one(info, report_id)
             if reading is None:

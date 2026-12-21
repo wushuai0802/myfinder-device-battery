@@ -1890,6 +1890,32 @@ def discover(paths, excluded=(), *, full=False):
                 info["feature_report_sizes"] = byte_report_sizes(hid, data, caps, 2, allow_fixed_usage=True)
                 _descriptor_fallback(info, caps, ("feature",))
                 caps_complete = bool(info.get("feature_report_sizes") and info["feature_report_sizes"].get("170") == 64)
+            if (caps_complete and attrs.vendor == 0x373B
+                    and caps.input == 64 and caps.output == 64 and not caps.feature
+                    and (info.get("input_report_sizes") is None or info.get("output_report_sizes") is None)):
+                # ATK NearLink EVISION (#3683): Windows splits 0x05 (wireless) to FFB3:0001
+                # and 0x04 (wired) to FFB0:0001 while FFB2:0001 may hold pairing report 0x09.
+                # Only prove exact expected battery Report ID; 0x09 stays unproven & untouched.
+                _nl_rid = None
+                if attrs.product in (0x108C, 0x1179) and (caps.page, caps.usage) in ((0xFFB3, 0x0001), (0xFFB2, 0x0001)):
+                    _nl_rid = 0x05
+                elif attrs.product in (0x108B, 0x1156, 0x11B5) and (caps.page, caps.usage) in ((0xFFB0, 0x0001), (0xFFB2, 0x0001)):
+                    _nl_rid = 0x04
+                if _nl_rid is not None:
+                    from battery_hid import battery_caps
+                    info["input_report_length"] = caps.input
+                    info["output_report_length"] = caps.output
+                    info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))
+                    _descriptor_fallback(info, caps, ("input", "output"))
+                    if ((info.get("input_report_sizes") is None or info.get("output_report_sizes") is None)
+                            and _windows_report_id_supported(hid, data, _nl_rid, 64)):
+                        for _nl_idx, _nl_dir in ((0, "input"), (1, "output")):
+                            _nl_key = _nl_dir + "_report_sizes"
+                            if info.get(_nl_key) is None:
+                                _nl_proved = _exact_caps_maximum(hid, data, caps, _nl_idx, initialized_id=_nl_rid)
+                                if _nl_proved is not None:
+                                    info[_nl_key] = _nl_proved
+                                    info[_nl_dir + "_report_proof"] = "caps"
             if (caps_complete and info.get("input_report_sizes") is None
                     and (attrs.vendor, attrs.product, caps.page, caps.usage) == (0x372E, 0x10BB, 0x000C, 0x0001)
                     and caps.output == 64 and 3 <= caps.input <= 64):

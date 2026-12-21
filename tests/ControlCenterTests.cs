@@ -5147,8 +5147,56 @@ static class ControlCenterTests {
                 form.SelectPage(ControlCenterPage.Diagnostics);
                 Check(FindByName(form, "ClaimSupporterTokenButton") != null && FindByName(form, "SupporterClaimCodeLabel") != null,
                     "Diagnostics page exposes ClaimSupporterTokenButton and claim code label");
+                // #3666: PlacementPreviewToolbar height & reset color button width
+                form.SelectPage(ControlCenterPage.Placement);
+                form.SelectPlacementCard(2);
+                var previewBar = FindByName(form, "PlacementPreviewToolbar");
+                var bgSeg = FindByName(form, "PlacementPreviewBackdropSegments");
+                var resetColorBtn = FindByName(form, "TaskbarCustomResetColorButton");
+                Check(previewBar != null && bgSeg != null && previewBar.Height >= bgSeg.Height + 6,
+                    "#3666 PlacementPreviewToolbar accommodates backdrop segments without clipping");
+                Check(resetColorBtn != null && resetColorBtn.Width >= 80,
+                    "#3666 TaskbarCustomResetColorButton wide enough for 恢复自动");
             }
         }
+
+        // 10. v2.0.1-beta.1 SupporterClaimDialog + #3688 sparkline gap bridges
+        using (var dlg = new SupporterClaimDialog(ThemePalette.Current(false), false, "MF-4321", null)) {
+            var chSeg = FindByName(dlg, "ClaimChannelSegments") as ThemedSegments;
+            var amtSeg = FindByName(dlg, "ClaimAmountSegments") as ThemedSegments;
+            var payerLbl = FindByName(dlg, "ClaimPayerNameLabel") as Label;
+            var guideLbl = FindByName(dlg, "ClaimChannelGuideLabel") as Label;
+            var imgStrip = FindByName(dlg, "ClaimImageStrip");
+            Check(chSeg != null && chSeg.SelectedIndex == -1, "SupporterClaimDialog starts with no default channel selected");
+            Check(amtSeg != null && amtSeg.SelectedIndex == -1, "SupporterClaimDialog starts with no default amount selected");
+            Check(imgStrip != null, "SupporterClaimDialog exposes optional ClaimImageStrip");
+            chSeg.SelectedIndex = 0;
+            Check(payerLbl != null && payerLbl.Text.Contains("微信") && guideLbl != null && guideLbl.Text.Contains("不支持付款备注"),
+                "Selecting WeChat switches payer label and explains no memo support");
+            chSeg.SelectedIndex = 1;
+            Check(payerLbl.Text.Contains("选填") && guideLbl.Text.Contains("MF-4321"),
+                "Selecting Alipay shows optional payer label and memo code hint");
+        }
+        string wxDesc = SupporterClaimDialog.BuildClaimDescription("mf-1234", "星辰", "微信", "微信老王", "¥9.9", "2026-12-21 18:08", "2.0.1-beta.1");
+        Check(wxDesc.Contains("[MF-1234]") && wxDesc.Contains("付款微信名：微信老王") && wxDesc.Contains("赞赏金额：¥9.9") && wxDesc.Contains("付款时间：2026-12-21 18:08"),
+            "BuildClaimDescription outputs structured WeChat reconciliation fields");
+        string aliDesc = SupporterClaimDialog.BuildClaimDescription("MF-5678", "小李", "支付宝", "", "¥19.9+", "2026-12-21 19:00", "2.0.1-beta.1");
+        Check(aliDesc.Contains("付款方：未填写") && aliDesc.Contains("渠道：支付宝") && aliDesc.Contains("赞赏金额：¥19.9+"),
+            "BuildClaimDescription outputs structured Alipay reconciliation fields");
+
+        var sparkPts = new[] {
+            new PointF(10, 20), new PointF(20, 22), new PointF(35, 24),
+            new PointF(90, 24), new PointF(105, 25),
+            new PointF(120, 25) // single-point segment (ignored)
+        };
+        var sparkSegs = new List<List<int>> {
+            new List<int> { 0, 1, 2 },
+            new List<int> { 3, 4 },
+            new List<int> { 5 }
+        };
+        var bridges = ControlCenterOverviewCard.ComputeSparklineGapBridges(sparkPts, sparkSegs, 4f);
+        Check(bridges.Count == 1 && bridges[0][0] == sparkPts[2] && bridges[0][1] == sparkPts[3],
+            "#3688 ComputeSparklineGapBridges bridges adjacent valid drawn segments only");
     }
 
     [STAThread]

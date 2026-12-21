@@ -205,7 +205,8 @@ class DriverQueryTests(unittest.TestCase):
                 status, = statuses
                 self.assertEqual((status.level, status.kind, status.charging_known, status.charging),
                                  (74, kind, charging is not None, bool(charging)))
-                self.assertEqual((status.verification_level, status.unconfirmed), ("C", True))
+                self.assertEqual((status.verification_level, status.unconfirmed),
+                                 ("C", protocol not in q.CONFIRMED_PROTOCOLS))
                 if protocol == "am_case":
                     self.assertIn("充电盒", status.name)
 
@@ -293,6 +294,21 @@ class DriverQueryTests(unittest.TestCase):
                 self.assertEqual((device.outputs, result), (requests, []))
         self.assertEqual(q.parse("g2_max", frame("D0 35 BB 03 00 01 28")), (40, None))
         self.assertEqual(q.parse("g2_max", frame("D0 35 BB 04 00 01 64 02")), (100, False))
+        # #3686 real hardware capture: payload_len=0x0A, 85% (0x55) and 100% (0x64)
+        self.assertEqual(q.parse("g2_max", frame("D0 35 BB 0A 00 01 55 00")), (85, False))
+        self.assertEqual(q.parse("g2_max", frame("D0 35 BB 0A 00 01 64 00")), (100, False))
+        self.assertEqual(q.parse("g2_max", frame("D0 35 BB 0A 00 01 55 01")), (85, True))
+        self.assertIsNone(q.parse("g2_max", frame("D0 35 BB 05 00 01 55 00")))
+        self.assertIsNone(q.parse("g2_max", frame("D0 35 BB 0B 00 01 55 00")))
+        self.assertIsNone(q.parse("g2_max", frame("D0 35 BB 0A 00 01 55 03")))
+        dev_g2, g2_statuses = poll([sample((0x35BB, 0xA239))], [frame("D0 35 BB 0A 00 01 55 00")])
+        self.assertEqual(dev_g2.outputs, SAMPLES["g2_max"][0])
+        self.assertEqual(len(g2_statuses), 1)
+        self.assertEqual((g2_statuses[0].level, g2_statuses[0].charging, g2_statuses[0].unconfirmed), (85, False, False))
+        # Non-confirmed protocols stay unconfirmed=True
+        _, g4_statuses = poll(layout(sample((0x3654, 0x4255))), SAMPLES["g4"][1])
+        self.assertEqual(len(g4_statuses), 1)
+        self.assertTrue(g4_statuses[0].unconfirmed)
 
     def test_g4_waits_for_power_frame_like_mousedock(self):
         # #3132: MouseDock waits up to 2 s after the single query and skips non-55 65 frames.

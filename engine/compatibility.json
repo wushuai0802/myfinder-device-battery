@@ -1421,7 +1421,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/atk_nearlink.py",
-      "matchScope": "基于官方 ATK HUB v3.2.35 WebHID 协议 Clean-Room 实现：严格限定 373B:108C（ATK X1 NearLink 8K 接收器，#1972）、1179（ATK F1 NearLink 8K 接收器）及 108B / 1156 / 11B5（有线 8K），要求原生 pnp:usb 父设备、唯一 FFB2:0001 集合及运行时描述符证明 64B 双向报告 0x05（无线）或 0x04（有线）；经 hid_guard 单帧白名单仅发 64B 只读 power_info（04|05 <seq> 00 1A，严禁 Feature 与配对/重置指令），严格匹配序列号回显、拒绝全零离线帧与 0xFF 错误帧，解析 raw[8]（1..100%）与 raw[9]（0/1 充电状态），已加入 pulsar.ATK_DEDICATED_PIDS 隔离，C 级待实机验证",
+      "matchScope": "基于官方 ATK HUB v3.2.35 WebHID 协议 Clean-Room 实现：严格限定 373B:108C（ATK X1 NearLink 8K 接收器，#1972/#3683）、1179（ATK F1 NearLink 8K 接收器）及 108B / 1156 / 11B5（有线 8K），要求原生 pnp:usb 父设备及运行时描述符唯一证明 64B 双向报告 0x05（无线 FFB3:0001 或兼容 FFB2:0001）或 0x04（有线 FFB0:0001 或兼容 FFB2:0001），严禁打开配对报告 0x09 集合；经 hid_guard 单帧白名单仅发 64B 只读 power_info（04|05 <seq> 00 1A，严禁 Feature 与配对/重置指令），严格匹配序列号回显、拒绝全零离线帧与 0xFF 错误帧，解析 raw[8]（1..100%）与 raw[9]（0/1 充电状态），已加入 pulsar.ATK_DEDICATED_PIDS 隔离，C 级待实机验证",
       "reference": "engine/upstream-protocols.md#2026-12-06-triage-wave-3"
     },
     {
@@ -1568,7 +1568,7 @@
       ],
       "verificationLevel": "C",
       "source": "engine/providers/driver_queries.py",
-      "matchScope": "CHERRY 046A:00EC/01E8、狼蛛 F98Pro V3（05AC:024F 限产品串）/ V5Pro 0738:A0AF、ROG Gladius IV Ace 0B05:1DB0（USB）、钛度 0D8C:035B、怒喵 0E8D:0101（仅充电盒）、MicLink 248A:60AB、Hi87 Pro / X98 Pro 258A:02D7、雷魔人 2B0D:0168、iKF V11 Max 0D8C:0334（仅 55/64，不含实见 02）、NUT108 342D:E554（仅支持扩展的 SignalRGB 2.4G 固件）、3554:FB35（Reload 电压估算；8K 共用接收器另验配对型号，非红龙型号确认）、戴灵 G4 3654:4255（非 G3）、SAVAGE TR50 36EB:1074（正常模式）、迈从 K99 V3 3837:2020（有线）、迈从 K87S 3837:200E（有线，MI01）、VGN 391D:1A2E/1A37/2A06、Scyrox V12L 395A:0004 / V12M Ultra 395A:000A、迈从有线 G75 V2 3837:3016 / G87 41E4:2201、黑爵 997C:7003、VGN 蜻蜓王 372E:10AD（MI02 Col04 FF10:0010，20/64）、HECATE G2 MAX 无线版 35BB:A239（MI03 Col02 FF02:0002，仅 D0/64，排除 ED）、AKG N9 Hybrid 0ECB:20D9（MI03 Col02 FF13:0001，输出 06、输入 07，均 62 字节），后三项还须精确产品名且无 Feature，C 级待实机验证。须实机证明指定集合、报告编号和长度，缺证不发送",
+      "matchScope": "CHERRY 046A:00EC/01E8、狼蛛 F98Pro V3（05AC:024F 限产品串）/ V5Pro 0738:A0AF、ROG Gladius IV Ace 0B05:1DB0（USB）、钛度 0D8C:035B、怒喵 0E8D:0101（仅充电盒）、MicLink 248A:60AB、Hi87 Pro / X98 Pro 258A:02D7、雷魔人 2B0D:0168、iKF V11 Max 0D8C:0334（仅 55/64，不含实见 02）、NUT108 342D:E554（仅支持扩展的 SignalRGB 2.4G 固件）、3554:FB35（Reload 电压估算；8K 共用接收器另验配对型号，非红龙型号确认）、戴灵 G4 3654:4255（非 G3）、SAVAGE TR50 36EB:1074（正常模式）、迈从 K99 V3 3837:2020（有线）、迈从 K87S 3837:200E（有线，MI01）、VGN 391D:1A2E/1A37/2A06、Scyrox V12L 395A:0004 / V12M Ultra 395A:000A、迈从有线 G75 V2 3837:3016 / G87 41E4:2201、黑爵 997C:7003、VGN 蜻蜓王 372E:10AD（MI02 Col04 FF10:0010，20/64）、HECATE G2 MAX 无线版 35BB:A239（MI03 Col02 FF02:0002，仅 D0/64，排除 ED；#3686 用户实机验证，支持负载长 3/4/10 并记录电量历史）、AKG N9 Hybrid 0ECB:20D9（MI03 Col02 FF13:0001，输出 06、输入 07，均 62 字节），后三项还须精确产品名且无 Feature。须实机证明指定集合、报告编号和长度，缺证不发送",
       "reference": "engine/upstream-protocols.md#2026-12-14-static-driver-queries"
     }
   ],

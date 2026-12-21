@@ -471,7 +471,7 @@ namespace AtkBatteryTray {
                 };
                 var claimLbl = new Label {
                     Name = "SupporterClaimCodeLabel",
-                    Text = "收款备注暗号（可选填）：" + claimCode,
+                    Text = "对账编号（支付宝可备注；微信赞赏码无需备注）：" + claimCode,
                     Font = subBoldFont,
                     ForeColor = palette.Foreground,
                     BackColor = Color.Transparent,
@@ -801,50 +801,82 @@ namespace AtkBatteryTray {
 
     }
 
-    // 赞赏感谢码免登录登记弹窗：复用现有加密反馈中继直达维护者，支持核对暗号后一键领取。
+    // 赞赏感谢码免登录登记弹窗：复用现有加密反馈中继直达维护者，分渠道引导并支持可选附带付款截图（去 EXIF）。
     internal sealed class SupporterClaimDialog : ThemedDialog {
+        static readonly string[] AmountLabels = { "¥1–9.8", "¥9.9", "¥19.9+", "其他金额" };
+
         readonly ThemePalette palette;
+        readonly bool dark;
         readonly string claimCode;
         readonly FeedbackStore feedbackStore;
         readonly TextBox nickBox;
         readonly ThemedSegments channelSegments;
+        readonly Label channelGuideLbl;
+        readonly Label payerLbl;
+        readonly TextBox payerBox;
+        readonly ThemedSegments amountSegments;
+        readonly TextBox payTimeBox;
         readonly TextBox codeBox;
-        readonly TextBox orderBox;
+        readonly FeedbackImageStrip imageStrip;
         readonly Label statusLbl;
         readonly ThemedButton submitBtn;
         bool submitting;
 
+        internal static string BuildClaimDescription(string code, string displayNick, string channel, string payerName, string amountTier, string payTime, string appVersion) {
+            string safeCode = (code ?? "").Trim().ToUpperInvariant();
+            string safeNick = (displayNick ?? "").Trim();
+            string safeChannel = (channel ?? "").Trim();
+            string safePayer = (payerName ?? "").Trim();
+            string safeAmount = (amountTier ?? "").Trim();
+            string safeTime = (payTime ?? "").Trim();
+            string safeVer = (appVersion ?? "").Trim();
+            string payerLine = safeChannel == "微信"
+                ? ("付款微信名：" + (safePayer.Length > 0 ? safePayer : "未填写"))
+                : ("付款方：" + (safePayer.Length > 0 ? safePayer : "未填写"));
+            return "[赞赏感谢码登记][" + safeCode + "]\r\n"
+                + "昵称：" + safeNick + "\r\n"
+                + payerLine + "\r\n"
+                + "渠道：" + safeChannel + "\r\n"
+                + "赞赏金额：" + (safeAmount.Length > 0 ? safeAmount : "未选择") + "\r\n"
+                + "暗号：" + safeCode + "\r\n"
+                + "付款时间：" + (safeTime.Length > 0 ? safeTime : "未填写") + "\r\n"
+                + "版本：" + safeVer;
+        }
+
         internal SupporterClaimDialog(ThemePalette palette, bool dark, string claimCode, FeedbackStore feedbackStore)
             : base(dark) {
             this.palette = palette ?? ThemePalette.Current(dark);
+            this.dark = dark;
             this.claimCode = String.IsNullOrWhiteSpace(claimCode) ? SupporterBadgeVerifier.GenerateClaimCode() : claimCode.Trim();
             this.feedbackStore = feedbackStore;
 
             Text = "登记领取支持者感谢码";
             Name = "SupporterClaimDialog";
-            ClientSize = new Size(460, 390);
+            ClientSize = new Size(520, 620);
             BackColor = this.palette.WindowBackground;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
             ShowInTaskbar = false;
+            AllowDrop = true;
             StartPosition = FormStartPosition.CenterParent;
             HandleCreated += delegate { ThemedTitleBar.Apply(Handle, Theme, this.palette.WindowBackground); };
 
             var root = new TableLayoutPanel {
                 Dock = DockStyle.Fill,
                 ColumnCount = 2,
-                RowCount = 7,
-                Padding = new Padding(22, 16, 22, 16),
+                RowCount = 10,
+                Padding = new Padding(22, 14, 22, 14),
                 BackColor = this.palette.WindowBackground
             };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 118f));
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            for (int r = 0; r < 10; r++) root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
             var intro = Caption("提交后将加密送达维护者核对收款记录，确认无误后感谢码会直接回复到「我的反馈」，点一下即可激活。", false, true);
             intro.BackColor = this.palette.WindowBackground;
             intro.ForeColor = ControlCenterTokens.SecondaryText(this.palette, dark);
-            intro.Margin = new Padding(0, 0, 0, 12);
+            intro.Margin = new Padding(0, 0, 0, 10);
             root.SetColumnSpan(intro, 2);
             root.Controls.Add(intro, 0, 0);
 
@@ -857,39 +889,112 @@ namespace AtkBatteryTray {
 
             var l2 = Caption("赞赏渠道", false, false);
             l2.BackColor = this.palette.WindowBackground;
-            l2.Margin = new Padding(0, 8, 8, 8);
+            l2.Margin = new Padding(0, 8, 8, 6);
             channelSegments = new ThemedSegments(Theme) {
                 Name = "ClaimChannelSegments",
                 Dock = DockStyle.Fill,
-                Height = 36,
-                Margin = new Padding(0, 2, 0, 8)
+                Height = 34,
+                Margin = new Padding(0, 2, 0, 6)
             };
             channelSegments.AddOption("ChannelWeChat", "微信赞赏", "微信");
             channelSegments.AddOption("ChannelAlipay", "支付宝赞赏", "支付宝");
-            channelSegments.SelectedIndex = 0;
+            channelSegments.ClearSelection();
             root.Controls.Add(l2, 0, 2);
             root.Controls.Add(channelSegments, 1, 2);
 
-            var l3 = Caption("收款备注暗号", false, false);
-            l3.BackColor = this.palette.WindowBackground;
-            l3.Margin = new Padding(0, 6, 8, 8);
+            channelGuideLbl = Caption("", false, true);
+            channelGuideLbl.Name = "ClaimChannelGuideLabel";
+            channelGuideLbl.BackColor = this.palette.RaisedSurface;
+            channelGuideLbl.ForeColor = ControlCenterTokens.SecondaryText(this.palette, dark);
+            channelGuideLbl.Padding = new Padding(10, 6, 10, 6);
+            channelGuideLbl.Margin = new Padding(0, 0, 0, 10);
+            channelGuideLbl.Dock = DockStyle.Fill;
+            root.SetColumnSpan(channelGuideLbl, 2);
+            root.Controls.Add(channelGuideLbl, 0, 3);
+
+            payerLbl = Caption("付款方昵称(选填)", false, false);
+            payerLbl.Name = "ClaimPayerNameLabel";
+            payerLbl.BackColor = this.palette.WindowBackground;
+            payerLbl.Margin = new Padding(0, 6, 8, 8);
+            payerBox = new TextBox { Name = "ClaimPayerNameBox", Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 8), BackColor = this.palette.Card, ForeColor = this.palette.Foreground };
+            root.Controls.Add(payerLbl, 0, 4);
+            root.Controls.Add(payerBox, 1, 4);
+
+            var lAmt = Caption("赞赏金额档位", false, false);
+            lAmt.BackColor = this.palette.WindowBackground;
+            lAmt.Margin = new Padding(0, 8, 8, 8);
+            amountSegments = new ThemedSegments(Theme) {
+                Name = "ClaimAmountSegments",
+                Dock = DockStyle.Fill,
+                Height = 34,
+                Margin = new Padding(0, 2, 0, 8)
+            };
+            amountSegments.AddOption("AmountLow", AmountLabels[0], AmountLabels[0]);
+            amountSegments.AddOption("AmountCoffee", AmountLabels[1], AmountLabels[1]);
+            amountSegments.AddOption("AmountFounder", AmountLabels[2], AmountLabels[2]);
+            amountSegments.AddOption("AmountOther", AmountLabels[3], AmountLabels[3]);
+            amountSegments.ClearSelection();
+            root.Controls.Add(lAmt, 0, 5);
+            root.Controls.Add(amountSegments, 1, 5);
+
+            var lTime = Caption("付款日期时间", false, false);
+            lTime.BackColor = this.palette.WindowBackground;
+            lTime.Margin = new Padding(0, 6, 8, 8);
+            payTimeBox = new TextBox {
+                Name = "ClaimPayTimeBox",
+                Dock = DockStyle.Fill,
+                Text = DateTime.Now.ToString("yyyy-MM-dd "),
+                Margin = new Padding(0, 2, 0, 8),
+                BackColor = this.palette.Card,
+                ForeColor = this.palette.Foreground
+            };
+            payTimeBox.SelectionStart = payTimeBox.Text.Length;
+            root.Controls.Add(lTime, 0, 6);
+            root.Controls.Add(payTimeBox, 1, 6);
+
+            var lCode = Caption("对账编号", false, false);
+            lCode.BackColor = this.palette.WindowBackground;
+            lCode.Margin = new Padding(0, 6, 8, 8);
             codeBox = new TextBox { Name = "ClaimCodeBox", Dock = DockStyle.Fill, Text = this.claimCode, Margin = new Padding(0, 2, 0, 8), BackColor = this.palette.Card, ForeColor = this.palette.Foreground };
-            root.Controls.Add(l3, 0, 3);
-            root.Controls.Add(codeBox, 1, 3);
+            root.Controls.Add(lCode, 0, 7);
+            root.Controls.Add(codeBox, 1, 7);
 
-            var l4 = Caption("订单后 6 位/时间", false, false);
-            l4.BackColor = this.palette.WindowBackground;
-            l4.Margin = new Padding(0, 6, 8, 8);
-            orderBox = new TextBox { Name = "ClaimOrderHintBox", Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 8), BackColor = this.palette.Card, ForeColor = this.palette.Foreground };
-            root.Controls.Add(l4, 0, 4);
-            root.Controls.Add(orderBox, 1, 4);
+            imageStrip = new FeedbackImageStrip(Theme) {
+                Name = "ClaimImageStrip",
+                Dock = DockStyle.Fill
+            };
+            var imgSection = new ThemedSection(Theme) {
+                Name = "ClaimImagesSection",
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Margin = new Padding(0, 0, 0, 8)
+            };
+            imgSection.Controls.Add(imageStrip);
+            imageStrip.StatusMessage += delegate(string message) {
+                if (!submitting && !IsDisposed) statusLbl.Text = message;
+            };
+            root.SetColumnSpan(imgSection, 2);
+            root.Controls.Add(imgSection, 0, 8);
 
-            statusLbl = Caption("提示：不需要填写完整订单号或任何个人隐私信息；不含 GitHub 账号也可提交。", false, true);
+            var footWrap = new TableLayoutPanel {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                ColumnCount = 1,
+                RowCount = 2,
+                BackColor = this.palette.WindowBackground,
+                Margin = Padding.Empty
+            };
+            footWrap.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            footWrap.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            footWrap.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            statusLbl = Caption("可选：拖拽或 Ctrl+V 粘贴付款截图（自动去 EXIF），不含 GitHub 账号也可提交。", false, true);
+            statusLbl.Name = "ClaimStatusLabel";
             statusLbl.BackColor = this.palette.WindowBackground;
             statusLbl.ForeColor = ControlCenterTokens.SecondaryText(this.palette, dark);
-            statusLbl.Margin = new Padding(0, 4, 0, 12);
-            root.SetColumnSpan(statusLbl, 2);
-            root.Controls.Add(statusLbl, 0, 5);
+            statusLbl.Margin = new Padding(0, 2, 0, 8);
+            footWrap.Controls.Add(statusLbl, 0, 0);
 
             var foot = new FlowLayoutPanel {
                 Dock = DockStyle.Fill,
@@ -903,12 +1008,56 @@ namespace AtkBatteryTray {
             submitBtn.Click += delegate { SubmitClaim(); };
             foot.Controls.Add(cancelBtn);
             foot.Controls.Add(submitBtn);
-            root.SetColumnSpan(foot, 2);
-            root.Controls.Add(foot, 0, 6);
+            footWrap.Controls.Add(foot, 0, 1);
+
+            root.SetColumnSpan(footWrap, 2);
+            root.Controls.Add(footWrap, 0, 9);
+
+            channelSegments.SelectedIndexChanged += delegate { UpdateChannelGuide(); };
+            UpdateChannelGuide();
+
+            DragEnter += delegate(object s, DragEventArgs e) {
+                if (!submitting && e.Data != null && e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy;
+                else e.Effect = DragDropEffects.None;
+            };
+            DragDrop += delegate(object s, DragEventArgs e) {
+                if (submitting || e.Data == null || !e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+                var files = e.Data.GetData(DataFormats.FileDrop) as string[];
+                string err;
+                imageStrip.TryAddFiles(files, out err);
+            };
 
             AcceptButton = submitBtn;
             CancelButton = cancelBtn;
             Controls.Add(root);
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData) {
+            if (keyData == (Keys.Control | Keys.V) && !submitting) {
+                if (FeedbackClipboardHelper.TryPasteInto(imageStrip)) return true;
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        void UpdateChannelGuide() {
+            if (channelSegments.SelectedIndex == 0) {
+                payerLbl.Text = "付款微信昵称";
+                channelGuideLbl.Text = "微信赞赏码不支持付款备注，且双方单号后 6 位不同；请填写「付款微信昵称 + 赞赏金额 + 付款日期时间」（或附付款截图），维护者可 1 秒核对。";
+            } else if (channelSegments.SelectedIndex == 1) {
+                payerLbl.Text = "付款方昵称(选填)";
+                channelGuideLbl.Text = "支付宝付款支持备注暗号 " + claimCode + "；如未备注，填「赞赏金额 + 付款日期时间」或附付款截图同样可快速核对。";
+            } else {
+                payerLbl.Text = "付款方昵称(选填)";
+                channelGuideLbl.Text = "请先点击上方选择你实际付款的渠道（微信赞赏 / 支付宝赞赏）。";
+            }
+        }
+
+        static bool HasTimeHint(string raw) {
+            if (String.IsNullOrWhiteSpace(raw)) return false;
+            string s = raw.Trim();
+            if (s.Length < 12) return false;
+            bool hasColon = s.IndexOf(':') >= 0 || s.IndexOf('：') >= 0;
+            return hasColon && System.Text.RegularExpressions.Regex.IsMatch(s, @"\d{1,2}\s*[:：]\s*\d{2}");
         }
 
         void SubmitClaim() {
@@ -920,18 +1069,42 @@ namespace AtkBatteryTray {
                 return;
             }
             if (nick.Length > 32) nick = nick.Substring(0, 32);
+
+            if (channelSegments.SelectedIndex != 0 && channelSegments.SelectedIndex != 1) {
+                statusLbl.Text = "请先选择你实际付款的赞赏渠道（微信赞赏 / 支付宝赞赏）。";
+                channelSegments.Focus();
+                return;
+            }
+            string channel = channelSegments.SelectedIndex == 1 ? "支付宝" : "微信";
+
+            string payerName = (payerBox.Text ?? "").Trim();
+            if (payerName.Length > 32) payerName = payerName.Substring(0, 32);
+            if (channel == "微信" && payerName.Length < 1) {
+                statusLbl.Text = "请填写微信账单「来自 XXX」处的付款微信昵称（与展示昵称相同时可填相同）。";
+                payerBox.Focus();
+                return;
+            }
+
+            if (amountSegments.SelectedIndex < 0 || amountSegments.SelectedIndex >= AmountLabels.Length) {
+                statusLbl.Text = "请选择你本次赞赏的金额档位。";
+                amountSegments.Focus();
+                return;
+            }
+            string amountTier = AmountLabels[amountSegments.SelectedIndex];
+
+            string payTime = (payTimeBox.Text ?? "").Trim();
+            if (payTime.Length > 64) payTime = payTime.Substring(0, 64);
+            if (!HasTimeHint(payTime)) {
+                statusLbl.Text = "请补全付款日期与具体时间（例如 2026-12-21 18:08）。";
+                payTimeBox.Focus();
+                return;
+            }
+
             string code = (codeBox.Text ?? "").Trim().ToUpperInvariant();
             if (String.IsNullOrEmpty(code)) code = claimCode;
-            string channel = channelSegments.SelectedIndex == 1 ? "支付宝" : "微信";
-            string orderHint = (orderBox.Text ?? "").Trim();
-            if (orderHint.Length > 64) orderHint = orderHint.Substring(0, 64);
 
-            string desc = "[赞赏感谢码登记][" + code + "]\r\n"
-                + "昵称：" + nick + "\r\n"
-                + "渠道：" + channel + "\r\n"
-                + "暗号：" + code + "\r\n"
-                + "时间/订单尾号：" + (orderHint.Length > 0 ? orderHint : "未填写") + "\r\n"
-                + "版本：" + AppRuntime.Version;
+            string desc = BuildClaimDescription(code, nick, channel, payerName, amountTier, payTime, AppRuntime.Version);
+            var attachments = imageStrip.SnapshotAttachments();
 
             submitting = true;
             submitBtn.Enabled = false;
@@ -941,10 +1114,16 @@ namespace AtkBatteryTray {
                 FeedbackResult res;
                 try {
                     var client = new FeedbackClient(FeedbackRelay.Url, new FeedbackHttp(), FeedbackSession.Current, 20000, store);
-                    res = client.Submit("other", desc, "", System.Threading.CancellationToken.None);
+                    res = client.Submit("other", desc, "", System.Threading.CancellationToken.None, attachments);
                 } catch (Exception ex) {
                     SafeDiagnostic.Transition("supporter_claim", ex.GetType().Name);
                     res = new FeedbackResult(FeedbackResultKind.Unavailable);
+                } finally {
+                    if (attachments != null) {
+                        for (int i = 0; i < attachments.Count; i++) {
+                            if (attachments[i] != null) attachments[i].Dispose();
+                        }
+                    }
                 }
                 try {
                     if (!IsDisposed && IsHandleCreated) {
@@ -957,6 +1136,8 @@ namespace AtkBatteryTray {
                                 Close();
                             } else if (res != null && res.Kind == FeedbackResultKind.RateLimited) {
                                 statusLbl.Text = "提交过于频繁，请稍后再试。";
+                            } else if (res != null && res.Failure == FeedbackFailure.ImagesUnavailable) {
+                                statusLbl.Text = "图片上传通道暂不可用，可移除截图后仅提交文字信息重试。";
                             } else {
                                 statusLbl.Text = "暂无法连接反馈通道，请检查网络后重试。";
                             }

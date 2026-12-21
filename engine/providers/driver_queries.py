@@ -347,6 +347,9 @@ def _reload_status(raw):
     return _reading(99 if charging else 100, charging)
 
 
+CONFIRMED_PROTOCOLS = frozenset({"g2_max"})
+
+
 def parse(protocol, raw):
     """Single-frame status only. Never infer charging from a wired path."""
     query = QUERIES[protocol][-1]
@@ -374,7 +377,7 @@ def parse(protocol, raw):
         if raw[:3] == b"\0\x55\x65" and raw[4] in (2, 3, 4):
             return _reading(raw[3], raw[4] == 3)
     elif protocol == "g2_max":
-        if raw[3] in (3, 4) and (raw[3] == 3 or raw[7] in (0, 1, 2)):
+        if raw[3] in (3, 4, 10) and (raw[3] == 3 or raw[7] in (0, 1, 2)):
             status = hecate_g5max.parse_reply(raw, 0xD0, 64)
             if status:
                 level, charging, known = status
@@ -728,5 +731,6 @@ class DriverQueriesProvider(Provider):
                 source=self.name, physical_id=physical, connection_known=True,
                 charging=bool(charging), charging_known=charging is not None,
                 approx="~" if protocol == "reload" else "",
-                verification_level="C", unconfirmed=True, measured_at_utc=now, queried_at_utc=now))
+                verification_level="C", unconfirmed=(protocol not in CONFIRMED_PROTOCOLS),
+                measured_at_utc=now, queried_at_utc=now))
         return out

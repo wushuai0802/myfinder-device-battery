@@ -2986,6 +2986,15 @@ namespace AtkBatteryTray {
                         using (var refPen = new Pen(Color.FromArgb(dark ? 28 : 22, palette.Border), 1f)) {
                             g.DrawLine(refPen, sparkR.Left, sparkR.Bottom - 1f, sparkR.Right, sparkR.Bottom - 1f);
                         }
+                        var gapBridges = ComputeSparklineGapBridges(pts, segIdxs, 4f);
+                        if (gapBridges.Count > 0) {
+                            Color bridgeCol = VisualDesign.HighContrast ? palette.Border : Color.FromArgb(dark ? 95 : 85, secondary);
+                            using (var gapPen = new Pen(bridgeCol, 1f) { DashPattern = new[] { 3f, 2.5f } }) {
+                                for (int b = 0; b < gapBridges.Count; b++) {
+                                    g.DrawLine(gapPen, gapBridges[b][0], gapBridges[b][1]);
+                                }
+                            }
+                        }
                         using (var spPen = new Pen(Color.FromArgb(isOffline ? 120 : 225, sparkCol), 1.8f) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round }) {
                             for (int s = 0; s < segIdxs.Count; s++) {
                                 var segIds = segIdxs[s];
@@ -3045,6 +3054,25 @@ namespace AtkBatteryTray {
                 }
                 }
             } finally { g.Restore(st); }
+        }
+
+        internal static List<PointF[]> ComputeSparklineGapBridges(PointF[] pts, IList<List<int>> segIdxs, float minSpanPx = 4f) {
+            var bridges = new List<PointF[]>();
+            if (pts == null || segIdxs == null || segIdxs.Count < 2) return bridges;
+            var drawn = new List<List<int>>();
+            for (int s = 0; s < segIdxs.Count; s++) {
+                var seg = segIdxs[s];
+                if (seg == null || seg.Count < 2) continue;
+                int first = seg[0], last = seg[seg.Count - 1];
+                if (first < 0 || last < 0 || first >= pts.Length || last >= pts.Length) continue;
+                if (pts[last].X - pts[first].X >= minSpanPx) drawn.Add(seg);
+            }
+            for (int s = 0; s + 1 < drawn.Count; s++) {
+                var prev = drawn[s];
+                var next = drawn[s + 1];
+                bridges.Add(new[] { pts[prev[prev.Count - 1]], pts[next[0]] });
+            }
+            return bridges;
         }
 
         void DrawAudioActionButtons(Graphics g, float lw, float lh) {
@@ -5275,9 +5303,23 @@ namespace AtkBatteryTray {
         const int WM_VSCROLL = 0x0115;
         const int WM_MOUSEWHEEL = 0x020A;
         const int WM_KEYUP = 0x0101;
+        readonly Timer scrollRepaintTimer = new Timer { Interval = 36 };
         internal event Action ViewportScrolled;
 
+        internal FluentScrollInnerPanel() {
+            scrollRepaintTimer.Tick += delegate {
+                scrollRepaintTimer.Stop();
+                if (!IsDisposed && !Disposing && IsHandleCreated && Visible) {
+                    Invalidate(true);
+                }
+            };
+        }
+
         void RaiseScrolled() {
+            if (!IsDisposed && !Disposing && IsHandleCreated) {
+                scrollRepaintTimer.Stop();
+                scrollRepaintTimer.Start();
+            }
             var handler = ViewportScrolled;
             if (handler != null) handler();
         }
@@ -5297,6 +5339,14 @@ namespace AtkBatteryTray {
             if (m.Msg == WM_VSCROLL || m.Msg == WM_MOUSEWHEEL || m.Msg == WM_SIZE || m.Msg == WM_KEYUP) {
                 RaiseScrolled();
             }
+        }
+
+        protected override void Dispose(bool disposing) {
+            if (disposing) {
+                scrollRepaintTimer.Stop();
+                scrollRepaintTimer.Dispose();
+            }
+            base.Dispose(disposing);
         }
     }
 

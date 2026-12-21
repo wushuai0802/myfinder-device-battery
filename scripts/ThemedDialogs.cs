@@ -582,6 +582,13 @@ namespace AtkBatteryTray {
             options.Add(new SegmentAccessibleObject(this,options.Count,name,text,value));
             if(selectedIndex<0)selectedIndex=0;PerformLayout();Invalidate();
         }
+        internal void ClearSelection(){
+            if(selectedIndex<0)return;
+            int previous=selectedIndex;selectedIndex=-1;Invalidate();
+            AccessibilityNotifyClients(AccessibleEvents.StateChange,previous);
+            var changed=SelectedIndexChanged;
+            if(changed!=null)changed(this,EventArgs.Empty);
+        }
         // Keep the existing Category-* identifiers independently of native child controls.
         internal AccessibleObject GetOption(string name){foreach(var option in options)if(option.ControlName==name)return option;throw new ArgumentException("Unknown segment: "+name);}
         protected override void OnParentChanged(EventArgs e){base.OnParentChanged(e);DialogPaint.InheritBackground(this);}

@@ -167,14 +167,12 @@ namespace AtkBatteryTray {
                 if (!preview.IsDisposed) preview.UpdateLiveState(palette, dark, selectedPlacementCard, DeviceSettings.Current);
             };
 
-            var previewBar = new Panel { Name = "PlacementPreviewToolbar", Dock = DockStyle.Top, Height = S(36), BackColor = palette.Card, Padding = Sp(2, 4, 2, 4) };
             var bgSeg = CreateSegmentedChoices(ControlCenterPlacementPreview.BackdropPresetLabels, selectedPlacementPreset, delegate(int idx) {
                 selectedPlacementPreset = idx;
                 preview.SetBackdropPreset(idx);
             });
             bgSeg.Name = "PlacementPreviewBackdropSegments";
             bgSeg.Location = new Point(S(2), S(3));
-            previewBar.Controls.Add(bgSeg);
 
             Control playAnimBtn = null;
             if (selectedPlacementCard == 1 || selectedPlacementCard == 2) {
@@ -184,10 +182,15 @@ namespace AtkBatteryTray {
                 });
                 btn.Name = "PlacementPreviewPlayAnimButton";
                 btn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-                previewBar.Controls.Add(btn);
                 playAnimBtn = btn;
             }
+            int initialBarH = Math.Max(S(40), Math.Max(bgSeg.Height, playAnimBtn != null ? playAnimBtn.Height : S(ControlCenterTokens.ButtonHeight)) + S(8));
+            var previewBar = new BufferedPanel { Name = "PlacementPreviewToolbar", Dock = DockStyle.Top, Height = initialBarH, BackColor = palette.Card, Padding = Sp(2, 4, 2, 4) };
+            previewBar.Controls.Add(bgSeg);
+            if (playAnimBtn != null) previewBar.Controls.Add(playAnimBtn);
             Action layoutPreviewBar = delegate {
+                int minBarH = Math.Max(S(40), Math.Max(bgSeg.Height, playAnimBtn != null ? playAnimBtn.Height : S(ControlCenterTokens.ButtonHeight)) + S(8));
+                if (previewBar.Height != minBarH) previewBar.Height = minBarH;
                 int cw = previewBar.ClientSize.Width;
                 if (cw <= 0) return;
                 bgSeg.Location = new Point(S(2), Math.Max(0, (previewBar.Height - bgSeg.Height) / 2));
@@ -195,6 +198,7 @@ namespace AtkBatteryTray {
                     int rx = Math.Max(bgSeg.Right + S(8), cw - playAnimBtn.Width - S(2));
                     playAnimBtn.Location = new Point(rx, Math.Max(0, (previewBar.Height - playAnimBtn.Height) / 2));
                 }
+                previewBar.Invalidate(true);
             };
             previewBar.Resize += delegate { layoutPreviewBar(); };
             layoutPreviewBar();
@@ -1075,9 +1079,12 @@ namespace AtkBatteryTray {
             string curText = BackdropColorSampler.NormalizeHexColor(initialText);
             int btnH = S(ControlCenterTokens.ButtonHeight);
             var panel = new Panel { Height = btnH, BackColor = palette.Card };
-            var bgBtn = new ControlCenterButton("", palette, dark, subFont, ControlCenterButtonVariant.Secondary, null, uiScale) { Name = namePrefix + "BgColorButton", Height = btnH, Width = S(104) };
-            var textBtn = new ControlCenterButton("", palette, dark, subFont, ControlCenterButtonVariant.Secondary, null, uiScale) { Name = namePrefix + "TextColorButton", Height = btnH, Width = S(104) };
-            var resetBtn = new ControlCenterButton("恢复自动", palette, dark, subFont, ControlCenterButtonVariant.Quiet, null, uiScale) { Name = namePrefix + "ResetColorButton", Height = btnH, Width = S(68) };
+            var bgBtn = new ControlCenterButton("背景 · 全透明", palette, dark, subFont, ControlCenterButtonVariant.Secondary, null, uiScale) { Name = namePrefix + "BgColorButton", Height = btnH };
+            var textBtn = new ControlCenterButton("文字 #FFFFFF", palette, dark, subFont, ControlCenterButtonVariant.Secondary, null, uiScale) { Name = namePrefix + "TextColorButton", Height = btnH };
+            var resetBtn = new ControlCenterButton("恢复自动", palette, dark, subFont, ControlCenterButtonVariant.Quiet, null, uiScale) { Name = namePrefix + "ResetColorButton", Height = btnH };
+            bgBtn.Width = Math.Max(S(112), bgBtn.Width);
+            textBtn.Width = Math.Max(S(112), textBtn.Width);
+            resetBtn.Width = Math.Max(S(84), resetBtn.Width);
 
             Action syncUi = delegate {
                 if (panel.IsDisposed) return;

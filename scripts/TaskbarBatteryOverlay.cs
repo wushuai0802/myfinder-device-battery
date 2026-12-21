@@ -2266,7 +2266,7 @@ namespace AtkBatteryTray {
             isVerticalLayout = vertical;
             float thickness = snap != null && snap.TaskbarRect.Width > 0 ? (snap.TaskbarRect.Width / baseDpi) : 56f;
             Size logicalSize = TaskbarOverlayRenderer.ComputeLogicalSize(items, cfg.ShowIcons, vertical, thickness, lastEffectiveLayoutMode, lastEffectiveStyle);
-            if (!vertical) {
+            if (!vertical && microAnim.IsAnimating) {
                 int pillW = Math.Max(logicalSize.Width, (int)Math.Ceiling(microAnim.CurrentPillWidth));
                 if (pillW > logicalSize.Width) logicalSize = new Size(pillW, logicalSize.Height);
             }
@@ -2698,7 +2698,9 @@ namespace AtkBatteryTray {
                     lastSpotP = 0f;
                     lastEventT = 0f;
                 }
-                int targetPillW = Math.Max(logicalSize.Width, (int)Math.Ceiling(microAnim.CurrentPillWidth));
+                int targetPillW = (animateAllowed && microAnim.IsAnimating)
+                    ? Math.Max(logicalSize.Width, (int)Math.Ceiling(microAnim.CurrentPillWidth))
+                    : logicalSize.Width;
                 if (targetPillW != logicalSize.Width) {
                     int targetPillH = (animateAllowed && microAnim.IsAnimating) ? Math.Max(30, logicalSize.Height) : logicalSize.Height;
                     Size pillLogical = new Size(targetPillW, targetPillH);

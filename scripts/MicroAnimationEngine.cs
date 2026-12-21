@@ -578,6 +578,7 @@ namespace AtkBatteryTray {
         double activeStartMs;
         double activeDurationMs;
         float pillWidthCur;
+        float targetPillWidth;
         float pillWidthVel;
         bool initialized;
 
@@ -591,6 +592,7 @@ namespace AtkBatteryTray {
             get {
                 if (activeEvent != MicroAnimEventType.None) return true;
                 if (MicroAnimationEngine.IsFinite(pillWidthVel) && Math.Abs(pillWidthVel) >= 0.05f) return true;
+                if (initialized && MicroAnimationEngine.IsFinite(pillWidthCur) && MicroAnimationEngine.IsFinite(targetPillWidth) && Math.Abs(pillWidthCur - targetPillWidth) >= 0.5f) return true;
                 for (int i = 0; i < slots.Count; i++) {
                     var s = slots[i];
                     if (s == null) continue;
@@ -632,6 +634,7 @@ namespace AtkBatteryTray {
                 }
             }
             pillWidthCur = MicroAnimationEngine.ComputeContinuousPillWidth(slots, style, showIcons, layoutMode, earbudsMode);
+            targetPillWidth = pillWidthCur;
             pillWidthVel = 0f;
             initialized = slots.Count > 0;
         }
@@ -725,6 +728,7 @@ namespace AtkBatteryTray {
                     }
                 }
             }
+            targetPillWidth = MicroAnimationEngine.ComputeContinuousPillWidth(slots, style, showIcons, layoutMode, earbudsMode);
         }
 
         internal void TriggerEvent(MicroAnimEventType type, string targetId, double nowMs) {
@@ -779,10 +783,15 @@ namespace AtkBatteryTray {
             }
 
             float normalW = MicroAnimationEngine.ComputeContinuousPillWidth(slots, style, showIcons, layoutMode, earbudsMode);
+            targetPillWidth = normalW;
             float spotW = activeEvent == MicroAnimEventType.FirstAdapt ? 236f : (activeEvent == MicroAnimEventType.FullCharge ? 210f : 216f);
             float targetW2 = activeEvent != MicroAnimEventType.None ? normalW + (spotW - normalW) * spotProgress : normalW;
             if (!MicroAnimationEngine.IsFinite(pillWidthCur) || pillWidthCur <= 0f) pillWidthCur = targetW2;
             pillWidthCur = MicroAnimationEngine.SmoothDamp(pillWidthCur, targetW2, ref pillWidthVel, smoothTime, dt);
+            if (activeEvent == MicroAnimEventType.None && Math.Abs(pillWidthCur - normalW) < 0.4f && Math.Abs(pillWidthVel) < 1.0f) {
+                pillWidthCur = normalW;
+                pillWidthVel = 0f;
+            }
         }
 
         internal void PaintHorizontalTaskbarPill(

@@ -321,6 +321,38 @@ static class BackdropAndMicroAnimTests {
         }
         Check(!ctrl.IsAnimating && ctrl.Slots[0].Pulse <= 0.01f, "sleep -> wake pulse settles to zero idle within 1600ms");
 
+        // #3667: switching layoutMode standard -> stacked and showIcons true -> false must shrink pill width smoothly to exact target.
+        var fourItems = new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "d1", Name = "Mouse", Kind = "mouse", Percent = 35, Fresh = true },
+            new TaskbarOverlayRenderer.Item { Id = "d2", Name = "Keyboard", Kind = "keyboard", Percent = 81, Fresh = true },
+            new TaskbarOverlayRenderer.Item { Id = "d3", Name = "Headset", Kind = "headset", Percent = 70, Fresh = true },
+            new TaskbarOverlayRenderer.Item { Id = "d4", Name = "Earbuds", Kind = "earbuds", Percent = 100, Fresh = true }
+        };
+        var layoutCtrl = new MicroAnimationController();
+        layoutCtrl.ResetImmediate(fourItems, "native", true, "standard");
+        float stdW = layoutCtrl.CurrentPillWidth;
+        float stackedTarget = TaskbarOverlayRenderer.ComputeLogicalSize(fourItems, true, false, 48f, "stacked", "native").Width;
+        layoutCtrl.SyncItems(fourItems, "native", true, true, 1000.0, null, "stacked");
+        Check(layoutCtrl.IsAnimating, "#3667 standard -> stacked marks controller animating");
+        double lt = 1000.0;
+        for (int i = 0; i < 80; i++) {
+            lt += 16.0;
+            layoutCtrl.Step(0.016f, lt, "native", true, out spotP, out evT, "stacked");
+        }
+        Check(!layoutCtrl.IsAnimating && Math.Abs(layoutCtrl.CurrentPillWidth - stackedTarget) <= 1f && layoutCtrl.CurrentPillWidth < stdW - 80f,
+            "#3667 stacked width converged cleanly: cur=" + layoutCtrl.CurrentPillWidth.ToString("F1") + " target=" + stackedTarget.ToString("F1"));
+
+        float noIconTarget = TaskbarOverlayRenderer.ComputeLogicalSize(fourItems, false, false, 48f, "standard", "native").Width;
+        layoutCtrl.ResetImmediate(fourItems, "native", true, "standard");
+        layoutCtrl.SyncItems(fourItems, "native", false, true, lt, null, "standard");
+        Check(layoutCtrl.IsAnimating, "#3667 showIcons true -> false marks controller animating");
+        for (int i = 0; i < 80; i++) {
+            lt += 16.0;
+            layoutCtrl.Step(0.016f, lt, "native", false, out spotP, out evT, "standard");
+        }
+        Check(!layoutCtrl.IsAnimating && Math.Abs(layoutCtrl.CurrentPillWidth - noIconTarget) <= 1f,
+            "#3667 showIcons false width converged cleanly: cur=" + layoutCtrl.CurrentPillWidth.ToString("F1") + " target=" + noIconTarget.ToString("F1"));
+
         Console.WriteLine("PASS MicroAnimationEngine SmoothDamp, continuous gap, 3x3x3 render matrix and idle settle");
     }
 
