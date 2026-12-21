@@ -112,6 +112,8 @@ namespace AtkBatteryTray {
         internal static Action<string,Graphics,string,RectangleF,Font,Color,StringFormat> TextRasterObserver=null;
         [ThreadStatic] static Bitmap activeClearTypeTarget;
         [ThreadStatic] static Graphics activeClearTypeGraphics;
+        [ThreadStatic] static Graphics activeControlTextGraphics;
+        [ThreadStatic] static int offscreenAlphaDepth;
         static readonly object clearTypeFontGate=new object();
         static readonly Dictionary<string,Font> clearTypeFonts=new Dictionary<string,Font>();
         static CompactRenderer() {
@@ -132,13 +134,74 @@ namespace AtkBatteryTray {
             string key=safeFamily+"|"+safePx.ToString("R",CultureInfo.InvariantCulture)+"|"+(bold?"B":"R");
             Font cached;
             if(clearTypeFonts.TryGetValue(key,out cached))return cached;
-            if(clearTypeFonts.Count>=48) {
+            if(clearTypeFonts.Count>=96) {
                 foreach(var kv in clearTypeFonts)kv.Value.Dispose();
                 clearTypeFonts.Clear();
             }
             var created=new Font(safeFamily,safePx,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel);
             clearTypeFonts[key]=created;
             return created;
+        }
+        sealed class ControlTextScope:IDisposable {
+            readonly Graphics previous;
+            bool disposed;
+            internal ControlTextScope(Graphics g) { previous=activeControlTextGraphics; activeControlTextGraphics=g; }
+            public void Dispose() { if(disposed)return; disposed=true; activeControlTextGraphics=previous; }
+        }
+        sealed class OffscreenAlphaScope:IDisposable {
+            bool disposed;
+            internal OffscreenAlphaScope() { offscreenAlphaDepth++; }
+            public void Dispose() { if(disposed)return; disposed=true; if(offscreenAlphaDepth>0)offscreenAlphaDepth--; }
+        }
+        internal static IDisposable BeginControlTextSurface(Graphics graphics) {
+            return new ControlTextScope(graphics);
+        }
+        internal static IDisposable BeginOffscreenAlphaText() {
+            return new OffscreenAlphaScope();
+        }
+        static bool TryPaintControlNativeClearType(Graphics g,string text,string family,RectangleF rect,float fontSize,bool bold,Color color,StringAlignment align,StringTrimming trimming,bool wrap) {
+            if(g==null||activeClearTypeTarget!=null||offscreenAlphaDepth>0)return false;
+            if(activeControlTextGraphics==null||!ReferenceEquals(g,activeControlTextGraphics))return false;
+            if(TextRasterObserver!=null)return false;
+            if(String.IsNullOrEmpty(text)||text.Length>4096||!IsFinitePositive(fontSize)||fontSize>28f||color.A!=255)return false;
+            if(!IsFinite(rect.X)||!IsFinite(rect.Y)||!IsFinitePositive(rect.Width)||!IsFinitePositive(rect.Height))return false;
+            if(wrap&&(align!=StringAlignment.Near||(trimming!=StringTrimming.None&&trimming!=StringTrimming.EllipsisWord&&trimming!=StringTrimming.EllipsisCharacter)))return false;
+            if(!wrap&&trimming!=StringTrimming.EllipsisCharacter&&trimming!=StringTrimming.None)return false;
+            if(g.PageScale!=1f||(g.PageUnit!=GraphicsUnit.Display&&g.PageUnit!=GraphicsUnit.Pixel))return false;
+            if(g.IsClipEmpty)return true;
+            float sx,sy,tx,ty;
+            using(var matrix=g.Transform){
+                var m=matrix.Elements;
+                sx=m[0];sy=m[3];tx=m[4];ty=m[5];
+                if(!IsFinitePositive(sx)||!IsFinitePositive(sy)||!IsFinite(tx)||!IsFinite(ty)||m[1]!=0||m[2]!=0||Math.Abs(sx-sy)>0.01f)return false;
+            }
+            int pxLeft=(int)Math.Round(rect.X*sx+tx,MidpointRounding.AwayFromZero);
+            int pxTop=(int)Math.Round(rect.Y*sy+ty,MidpointRounding.AwayFromZero);
+            int pxRight=(int)Math.Round(rect.Right*sx+tx,MidpointRounding.AwayFromZero);
+            int pxBottom=(int)Math.Round(rect.Bottom*sy+ty,MidpointRounding.AwayFromZero);
+            if(pxRight<=pxLeft||pxBottom<=pxTop)return true;
+            var devRect=new Rectangle(pxLeft,pxTop,Math.Max(1,pxRight-pxLeft),Math.Max(1,pxBottom-pxTop));
+            float scaledPx=(float)Math.Max(1,Math.Min(256,Math.Round(fontSize*sy,MidpointRounding.AwayFromZero)));
+            var flags=TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding|TextFormatFlags.PreserveGraphicsClipping;
+            if(wrap) {
+                flags|=TextFormatFlags.WordBreak|TextFormatFlags.Left|TextFormatFlags.Top;
+                if(trimming!=StringTrimming.None)flags|=TextFormatFlags.WordEllipsis;
+            } else {
+                flags|=TextFormatFlags.SingleLine|TextFormatFlags.VerticalCenter;
+                if(trimming==StringTrimming.EllipsisCharacter)flags|=TextFormatFlags.EndEllipsis;
+                if(align==StringAlignment.Far)flags|=TextFormatFlags.Right;
+                else if(align==StringAlignment.Center)flags|=TextFormatFlags.HorizontalCenter;
+                else flags|=TextFormatFlags.Left;
+            }
+            // TextRenderer.DrawText uses device coordinates for devRect when PreserveGraphicsTranslateTransform
+            // is omitted, while PreserveGraphicsClipping evaluates g.Clip.GetHrgn(g) under g's active Transform
+            // so scaled world-space clips (125%/150%/200% DPI, including inside nested g.Save() scopes) convert
+            // accurately into device-pixel clipping regions.
+            lock(clearTypeFontGate) {
+                var font=GetClearTypeFontLocked(family,scaledPx,bold);
+                TextRenderer.DrawText(g,text,font,devRect,color,flags);
+            }
+            return true;
         }
         sealed class ClearTypeScope:IDisposable {
             readonly Bitmap previousTarget;
@@ -374,6 +437,7 @@ namespace AtkBatteryTray {
                 LabelObserver(new DrawnLabel {Text=text??"",Family=family,LogicalRect=rect,DeviceRect=new RectangleF(rect.X*sx+tx,rect.Y*sy+ty,rect.Width*sx,rect.Height*sy),FontSize=fontSize,Bold=bold,Alignment=align});
             }
             if(TryPaintClearType(g,text??"",family,rect,fontSize,bold,color,align,trimming,false))return;
+            if(TryPaintControlNativeClearType(g,text??"",family,rect,fontSize,bold,color,align,trimming,false))return;
             var previousOffset=g.PixelOffsetMode;var previousHint=g.TextRenderingHint;int previousContrast=g.TextContrast;
             g.PixelOffsetMode=PixelOffsetMode.Default;
             if(previousHint==TextRenderingHint.SystemDefault)g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
@@ -392,14 +456,15 @@ namespace AtkBatteryTray {
             }
             } finally {g.PixelOffsetMode=previousOffset;g.TextRenderingHint=previousHint;g.TextContrast=previousContrast;}
         }
-        internal static void DrawWrappedLabel(Graphics g,string text,RectangleF rect,float fontSize,Color color) {
+        internal static void DrawWrappedLabel(Graphics g,string text,RectangleF rect,float fontSize,Color color,StringTrimming trimming=StringTrimming.None) {
             rect=VisualDesign.SnapTextRect(rect);fontSize=VisualDesign.SnapFontSize(fontSize);
-            if(InteractionLayout.Measuring){InteractionLayout.Include(InteractionLayout.LabelBounds(g,text,rect,fontSize,false,StringAlignment.Near,StringTrimming.None,true));return;}
+            if(InteractionLayout.Measuring){InteractionLayout.Include(InteractionLayout.LabelBounds(g,text,rect,fontSize,false,StringAlignment.Near,trimming,true));return;}
             if(LabelObserver!=null) {
                 float sx,sy,tx,ty;using(var matrix=g.Transform){var m=matrix.Elements;sx=m[0];sy=m[3];tx=m[4];ty=m[5];}
                 LabelObserver(new DrawnLabel {Text=text??"",Family="Microsoft YaHei UI",LogicalRect=rect,DeviceRect=new RectangleF(rect.X*sx+tx,rect.Y*sy+ty,rect.Width*sx,rect.Height*sy),FontSize=fontSize,Bold=false,Alignment=StringAlignment.Near});
             }
-            if(TryPaintClearType(g,text??"","Microsoft YaHei UI",rect,fontSize,false,color,StringAlignment.Near,StringTrimming.None,true))return;
+            if(TryPaintClearType(g,text??"","Microsoft YaHei UI",rect,fontSize,false,color,StringAlignment.Near,trimming,true))return;
+            if(TryPaintControlNativeClearType(g,text??"","Microsoft YaHei UI",rect,fontSize,false,color,StringAlignment.Near,trimming,true))return;
             var previousOffset=g.PixelOffsetMode;var previousHint=g.TextRenderingHint;int previousContrast=g.TextContrast;
             g.PixelOffsetMode=PixelOffsetMode.Default;
             if(previousHint==TextRenderingHint.SystemDefault)g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
@@ -410,7 +475,8 @@ namespace AtkBatteryTray {
             try {
                 using(var font=new Font("Microsoft YaHei UI",fontSize,FontStyle.Regular,GraphicsUnit.Pixel))
                 using(var brush=new SolidBrush(color))
-                using(var format=new StringFormat {LineAlignment=StringAlignment.Center}){
+                using(var format=new StringFormat {LineAlignment=trimming!=StringTrimming.None?StringAlignment.Near:StringAlignment.Center,Trimming=trimming}){
+                    if(trimming!=StringTrimming.None)format.FormatFlags=StringFormatFlags.LineLimit;
                     if(!LabelRasterCache.Paint("paint-wrapped-label",g,text??"",rect,font,color,format)){
                         if(TextRasterObserver!=null)TextRasterObserver("paint-wrapped-label",g,text??"",rect,font,color,format);
                         g.DrawString(text??"",font,brush,rect,format);
@@ -431,11 +497,25 @@ namespace AtkBatteryTray {
             return 1;
             }finally{g.PixelOffsetMode=previousOffset;}
         }
-        public static void DrawDeviceIcon(Graphics g,string deviceKey,string fallbackSymbol,RectangleF rect,Color color,bool dimmed=false) {
+        public static void DrawDeviceIcon(Graphics g,string deviceKey,string fallbackSymbol,RectangleF rect,Color color,bool dimmed=false,bool isTaskbarSurface=false,bool circularSlot=false) {
             if(InteractionLayout.Measuring){DrawSymbol(g,fallbackSymbol,rect,color);return;}
-            if(!String.IsNullOrEmpty(deviceKey)&&CustomDeviceIconStore.TryDrawCustomIcon(g,deviceKey,rect,dimmed)){
-                if(SymbolObserver!=null)SymbolObserver(fallbackSymbol,rect);
-                return;
+            if(!String.IsNullOrEmpty(deviceKey)){
+                var pref=DeviceSettings.Current;
+                string visualMode=AudioBindings.NormalizePopupDeviceVisualMode(pref!=null?pref.PopupDeviceVisualMode:"photo");
+                bool allowPhoto=visualMode=="photo_everywhere"||(visualMode=="photo"&&!isTaskbarSurface);
+                if(allowPhoto&&CustomDeviceCardImageStore.HasCustomCardImage(deviceKey)){
+                    float inflateX=circularSlot?Math.Min(6f,rect.Width*0.28f):Math.Min(4f,rect.Width*0.2f);
+                    float inflateY=circularSlot?Math.Min(6f,rect.Height*0.28f):Math.Min(4f,rect.Height*0.2f);
+                    var photoRect=RectangleF.Inflate(rect,inflateX,inflateY);
+                    if(CustomDeviceCardImageStore.TryDrawCompactThumbnail(g,deviceKey,photoRect,dimmed,circularSlot)){
+                        if(SymbolObserver!=null)SymbolObserver(fallbackSymbol,rect);
+                        return;
+                    }
+                }
+                if(CustomDeviceIconStore.TryDrawCustomIcon(g,deviceKey,rect,dimmed)){
+                    if(SymbolObserver!=null)SymbolObserver(fallbackSymbol,rect);
+                    return;
+                }
             }
             DrawSymbol(g,fallbackSymbol,rect,color);
         }
@@ -489,31 +569,150 @@ namespace AtkBatteryTray {
                 }else if(name=="more") {
                     using(var brush=new SolidBrush(color))for(int i=0;i<3;i++)g.FillEllipse(brush,3.5f+i*5.5f,9,2.1f,2.1f);
                 }else if(name=="eye") {
-                    using(var eyePath=new GraphicsPath()) {
-                        eyePath.AddBezier(new PointF(1.4f,10f),new PointF(5.2f,3.8f),new PointF(14.8f,3.8f),new PointF(18.6f,10f));
-                        eyePath.AddBezier(new PointF(18.6f,10f),new PointF(14.8f,16.2f),new PointF(5.2f,16.2f),new PointF(1.4f,10f));
-                        g.DrawPath(pen,eyePath);
-                    }
-                    g.DrawEllipse(pen,6.8f,6.8f,6.4f,6.4f);
-                    using(var pupil=new SolidBrush(color)) {
-                        g.FillEllipse(pupil,8.7f,8.7f,2.6f,2.6f);
+                    // Lucide 24x24 `eye` scaled cleanly to 20x20 canvas with uniform round stroke & single iris ring.
+                    using(var ep=new Pen(color,1.62f){StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round}) {
+                        using(var eyePath=new GraphicsPath()) {
+                            eyePath.AddBezier(new PointF(1.72f,10.0f),new PointF(4.65f,4.35f),new PointF(15.35f,4.35f),new PointF(18.28f,10.0f));
+                            eyePath.AddBezier(new PointF(18.28f,10.0f),new PointF(15.35f,15.65f),new PointF(4.65f,15.65f),new PointF(1.72f,10.0f));
+                            g.DrawPath(ep,eyePath);
+                        }
+                        g.DrawEllipse(ep,7.5f,7.5f,5.0f,5.0f);
                     }
                 }else if(name=="eye-off") {
-                    using(var topArc=new GraphicsPath()) {
-                        topArc.AddBezier(new PointF(6.8f,5.5f),new PointF(12.6f,4.3f),new PointF(16.2f,6.8f),new PointF(18.6f,10f));
-                        topArc.AddBezier(new PointF(18.6f,10f),new PointF(17.6f,11.4f),new PointF(16.4f,12.6f),new PointF(15.0f,13.6f));
-                        g.DrawPath(pen,topArc);
+                    // Lucide 24x24 `eye-off` scaled to 20x20 with clean gaps on either side of the diagonal slash.
+                    using(var ep=new Pen(color,1.62f){StartCap=LineCap.Round,EndCap=LineCap.Round,LineJoin=LineJoin.Round}) {
+                        using(var rightTop=new GraphicsPath()) {
+                            rightTop.AddBezier(new PointF(8.94f,5.12f),new PointF(12.88f,4.68f),new PointF(16.18f,6.78f),new PointF(18.28f,10.0f));
+                            rightTop.AddBezier(new PointF(18.28f,10.0f),new PointF(17.42f,11.35f),new PointF(16.25f,12.58f),new PointF(14.88f,13.52f));
+                            g.DrawPath(ep,rightTop);
+                        }
+                        using(var leftBot=new GraphicsPath()) {
+                            leftBot.AddBezier(new PointF(5.52f,6.12f),new PointF(3.92f,7.15f),new PointF(2.65f,8.48f),new PointF(1.72f,10.0f));
+                            leftBot.AddBezier(new PointF(1.72f,10.0f),new PointF(4.48f,14.95f),new PointF(9.35f,16.05f),new PointF(13.28f,14.42f));
+                            g.DrawPath(ep,leftBot);
+                        }
+                        g.DrawArc(ep,7.5f,7.5f,5.0f,5.0f,68f,122f);
+                        g.DrawArc(ep,7.5f,7.5f,5.0f,5.0f,248f,122f);
+                        g.DrawLine(ep,2.1f,2.1f,17.9f,17.9f);
                     }
-                    using(var botArc=new GraphicsPath()) {
-                        botArc.AddBezier(new PointF(5.0f,6.4f),new PointF(3.6f,7.4f),new PointF(2.4f,8.6f),new PointF(1.4f,10f));
-                        botArc.AddBezier(new PointF(1.4f,10f),new PointF(4.6f,15.2f),new PointF(9.6f,16.2f),new PointF(13.2f,14.5f));
-                        g.DrawPath(pen,botArc);
+                }else if(name=="plus") {
+                    g.DrawLine(pen,10f,4.2f,10f,15.8f);
+                    g.DrawLine(pen,4.2f,10f,15.8f,10f);
+                }else if(name=="grip") {
+                    using(var dot=new SolidBrush(color)) {
+                        float[] ys=new[]{5.2f,10.0f,14.8f};
+                        for(int i=0;i<ys.Length;i++) {
+                            g.FillEllipse(dot,6.4f,ys[i]-1.2f,2.4f,2.4f);
+                            g.FillEllipse(dot,11.2f,ys[i]-1.2f,2.4f,2.4f);
+                        }
                     }
-                    g.DrawArc(pen,7.0f,7.0f,6.0f,6.0f,55f,135f);
-                    g.DrawArc(pen,7.0f,7.0f,6.0f,6.0f,235f,135f);
-                    using(var slash=new Pen(color,1.7f){StartCap=LineCap.Round,EndCap=LineCap.Round}) {
-                        g.DrawLine(slash,2.6f,2.6f,17.4f,17.4f);
+                }else if(name=="star") {
+                    var pts=new PointF[10];
+                    for(int i=0;i<10;i++) {
+                        double a=(i*36-90)*Math.PI/180.0;
+                        float r=(i%2==0)?7.6f:3.3f;
+                        pts[i]=new PointF(10f+(float)(Math.Cos(a)*r),10.2f+(float)(Math.Sin(a)*r));
                     }
+                    using(var fill=new SolidBrush(color))g.FillPolygon(fill,pts);
+                    g.DrawPolygon(pen,pts);
+                }else if(name=="sparkles") {
+                    using(var main=new GraphicsPath()) {
+                        main.AddBezier(new PointF(9.0f,2.2f),new PointF(9.35f,6.8f),new PointF(11.2f,8.65f),new PointF(15.8f,9.0f));
+                        main.AddBezier(new PointF(15.8f,9.0f),new PointF(11.2f,9.35f),new PointF(9.35f,11.2f),new PointF(9.0f,15.8f));
+                        main.AddBezier(new PointF(9.0f,15.8f),new PointF(8.65f,11.2f),new PointF(6.8f,9.35f),new PointF(2.2f,9.0f));
+                        main.AddBezier(new PointF(2.2f,9.0f),new PointF(6.8f,8.65f),new PointF(8.65f,6.8f),new PointF(9.0f,2.2f));
+                        using(var fill=new SolidBrush(color))g.FillPath(fill,main);
+                    }
+                    g.DrawLine(pen,15.6f,13.0f,15.6f,17.2f);
+                    g.DrawLine(pen,13.5f,15.1f,17.7f,15.1f);
+                }else if(name=="crown") {
+                    var pts=new[] {
+                        new PointF(2.6f,14.8f),new PointF(3.6f,6.2f),new PointF(7.6f,10.0f),
+                        new PointF(10.0f,4.4f),new PointF(12.4f,10.0f),new PointF(16.4f,6.2f),
+                        new PointF(17.4f,14.8f)
+                    };
+                    using(var fill=new SolidBrush(Color.FromArgb(Math.Min(255,(int)Math.Round(color.A*0.24f)),color)))g.FillPolygon(fill,pts);
+                    g.DrawPolygon(pen,pts);
+                    g.DrawLine(pen,3.4f,16.8f,16.6f,16.8f);
+                }else if(name=="coffee") {
+                    g.DrawLine(pen,6.6f,2.6f,6.6f,4.6f);
+                    g.DrawLine(pen,10.0f,2.2f,10.0f,4.6f);
+                    g.DrawLine(pen,13.4f,2.6f,13.4f,4.6f);
+                    using(var cup=new GraphicsPath()) {
+                        cup.AddLine(3.2f,7.0f,13.8f,7.0f);
+                        cup.AddLine(13.8f,7.0f,13.8f,13.2f);
+                        cup.AddArc(3.2f,9.4f,10.6f,7.6f,0f,180f);
+                        cup.CloseFigure();
+                        g.DrawPath(pen,cup);
+                    }
+                    g.DrawArc(pen,12.2f,7.8f,4.8f,5.2f,-90f,180f);
+                }else if(name=="heart") {
+                    using(var hp=new GraphicsPath()) {
+                        hp.AddBezier(new PointF(10.0f,16.8f),new PointF(3.2f,12.4f),new PointF(1.8f,7.4f),new PointF(5.2f,4.6f));
+                        hp.AddBezier(new PointF(5.2f,4.6f),new PointF(7.4f,2.9f),new PointF(9.4f,4.4f),new PointF(10.0f,6.1f));
+                        hp.AddBezier(new PointF(10.0f,6.1f),new PointF(10.6f,4.4f),new PointF(12.6f,2.9f),new PointF(14.8f,4.6f));
+                        hp.AddBezier(new PointF(14.8f,4.6f),new PointF(18.2f,7.4f),new PointF(16.8f,12.4f),new PointF(10.0f,16.8f));
+                        using(var fill=new SolidBrush(color))g.FillPath(fill,hp);
+                    }
+                }else if(name=="diamond") {
+                    var outer=new[]{new PointF(5.6f,3.6f),new PointF(14.4f,3.6f),new PointF(18.0f,8.2f),new PointF(10.0f,17.2f),new PointF(2.0f,8.2f)};
+                    using(var fill=new SolidBrush(Color.FromArgb(Math.Min(255,(int)Math.Round(color.A*0.24f)),color)))g.FillPolygon(fill,outer);
+                    g.DrawPolygon(pen,outer);
+                    g.DrawLine(pen,2.0f,8.2f,18.0f,8.2f);
+                    g.DrawLine(pen,7.2f,8.2f,10.0f,17.2f);
+                    g.DrawLine(pen,12.8f,8.2f,10.0f,17.2f);
+                    g.DrawLine(pen,5.6f,3.6f,7.2f,8.2f);
+                    g.DrawLine(pen,14.4f,3.6f,12.8f,8.2f);
+                }else if(name=="flame") {
+                    using(var fp=new GraphicsPath()) {
+                        fp.AddBezier(new PointF(10.0f,2.0f),new PointF(13.8f,6.4f),new PointF(16.6f,8.8f),new PointF(16.2f,12.6f));
+                        fp.AddBezier(new PointF(16.2f,12.6f),new PointF(15.8f,15.8f),new PointF(13.2f,18.0f),new PointF(10.0f,18.0f));
+                        fp.AddBezier(new PointF(10.0f,18.0f),new PointF(6.8f,18.0f),new PointF(4.2f,15.8f),new PointF(3.8f,12.4f));
+                        fp.AddBezier(new PointF(3.8f,12.4f),new PointF(3.5f,9.6f),new PointF(5.4f,7.4f),new PointF(6.6f,6.0f));
+                        fp.AddBezier(new PointF(6.6f,6.0f),new PointF(6.8f,7.8f),new PointF(7.6f,8.6f),new PointF(8.2f,8.4f));
+                        fp.AddBezier(new PointF(8.2f,8.4f),new PointF(8.2f,5.6f),new PointF(9.0f,3.4f),new PointF(10.0f,2.0f));
+                        using(var fill=new SolidBrush(Color.FromArgb(Math.Min(255,(int)Math.Round(color.A*0.26f)),color)))g.FillPath(fill,fp);
+                        g.DrawPath(pen,fp);
+                    }
+                    using(var core=new GraphicsPath()) {
+                        core.AddBezier(new PointF(10.2f,10.6f),new PointF(12.2f,12.4f),new PointF(12.4f,15.4f),new PointF(10.0f,15.8f));
+                        core.AddBezier(new PointF(10.0f,15.8f),new PointF(7.8f,15.4f),new PointF(8.0f,12.6f),new PointF(10.2f,10.6f));
+                        using(var cFill=new SolidBrush(color))g.FillPath(cFill,core);
+                    }
+                }else if(name=="shield") {
+                    using(var sp=new GraphicsPath()) {
+                        sp.AddLine(10.0f,2.2f,16.8f,4.9f);
+                        sp.AddBezier(new PointF(16.8f,4.9f),new PointF(17.0f,10.6f),new PointF(14.6f,15.2f),new PointF(10.0f,17.8f));
+                        sp.AddBezier(new PointF(10.0f,17.8f),new PointF(5.4f,15.2f),new PointF(3.0f,10.6f),new PointF(3.2f,4.9f));
+                        sp.CloseFigure();
+                        using(var fill=new SolidBrush(Color.FromArgb(Math.Min(255,(int)Math.Round(color.A*0.24f)),color)))g.FillPath(fill,sp);
+                        g.DrawPath(pen,sp);
+                    }
+                    g.DrawLines(pen,new[]{new PointF(6.8f,10.1f),new PointF(9.1f,12.5f),new PointF(13.4f,7.8f)});
+                }else if(name=="rocket") {
+                    using(var body=new GraphicsPath()) {
+                        body.AddBezier(new PointF(16.8f,3.2f),new PointF(12.2f,3.6f),new PointF(8.2f,6.2f),new PointF(6.4f,10.6f));
+                        body.AddLine(6.4f,10.6f,9.4f,13.6f);
+                        body.AddBezier(new PointF(9.4f,13.6f),new PointF(13.8f,11.8f),new PointF(16.4f,7.8f),new PointF(16.8f,3.2f));
+                        body.CloseFigure();
+                        using(var fill=new SolidBrush(Color.FromArgb(Math.Min(255,(int)Math.Round(color.A*0.24f)),color)))g.FillPath(fill,body);
+                        g.DrawPath(pen,body);
+                    }
+                    g.DrawLines(pen,new[]{new PointF(7.2f,8.8f),new PointF(3.6f,9.6f),new PointF(6.2f,11.8f)});
+                    g.DrawLines(pen,new[]{new PointF(11.2f,12.8f),new PointF(10.4f,16.4f),new PointF(8.2f,13.8f)});
+                    using(var win=new SolidBrush(color))g.FillEllipse(win,11.4f,6.8f,2.6f,2.6f);
+                    g.DrawLine(pen,5.2f,14.8f,2.8f,17.2f);
+                }else if(name=="check-circle") {
+                    g.DrawEllipse(pen,2.4f,2.4f,15.2f,15.2f);
+                    g.DrawLines(pen,new[]{new PointF(6.5f,10.2f),new PointF(9.0f,12.7f),new PointF(13.8f,7.6f)});
+                }else if(name=="alert-circle") {
+                    g.DrawEllipse(pen,2.4f,2.4f,15.2f,15.2f);
+                    g.DrawLine(pen,10f,6.2f,10f,10.6f);
+                    using(var dot=new SolidBrush(color))g.FillEllipse(dot,9.1f,12.8f,1.8f,1.8f);
+                }else if(name=="info-circle") {
+                    g.DrawEllipse(pen,2.4f,2.4f,15.2f,15.2f);
+                    g.DrawLine(pen,10f,9.2f,10f,13.8f);
+                    using(var dot=new SolidBrush(color))g.FillEllipse(dot,9.1f,5.7f,1.8f,1.8f);
                 }else if(name=="refresh") {
                     g.DrawArc(pen,3.5f,3.5f,13,13,40,290);g.DrawLines(pen,new[]{new PointF(16.2f,3.2f),new PointF(16.2f,7.2f),new PointF(12.2f,7.2f)});
                 }else if(name=="speaker"||name=="speaker-off") {
@@ -721,7 +920,7 @@ namespace AtkBatteryTray {
             if(percent==100){using(var pen=new Pen(ink,width))g.DrawEllipse(pen,circle);}
             else if(percent>0&&percent<=3){using(var brush=new SolidBrush(ink))g.FillEllipse(brush,outer.X+outer.Width/2-width/2,outer.Y,width,width);}
             else if(percent>3)using(var pen=new Pen(ink,width) {StartCap=LineCap.Round,EndCap=LineCap.Round})g.DrawArc(pen,circle,-90,percent*3.6f);
-            DrawDeviceIcon(g,deviceKey,icon,VisualDesign.HeaderIconRect(top),reading?palette.Muted:palette.Tertiary,!reading);
+            DrawDeviceIcon(g,deviceKey,icon,VisualDesign.HeaderIconRect(top),reading?palette.Muted:palette.Tertiary,!reading,false,true);
             if(reading&&view.Charging){var badge=VisualDesign.RingChargeBadgeRect(top);using(var brush=new SolidBrush(palette.Card))g.FillEllipse(brush,badge);DrawSymbol(g,"bolt",VisualDesign.CenteredRect(badge,8,10),palette.Charging);}
         }
         static RectangleF RingNumber(Graphics g,BatteryView view,float top,bool dark,bool sleeping,bool draw) {
@@ -789,18 +988,78 @@ namespace AtkBatteryTray {
             if(reading){float percentSize=VisualDesign.LargeFont?13:12;var percent=new RectangleF(ink.Right+1,digits.Y,18,22);var percentInk=InteractionLayout.LabelBounds(g,"%",percent,percentSize,true,StringAlignment.Near,StringTrimming.None);percent.X+=ink.Right+1-percentInk.Left;percent.Y+=ink.Bottom-percentInk.Bottom;percent=VisualDesign.SnapTextRect(percent);if(draw)DrawLabel(g,"%",percent,percentSize,true,Muted(dark),StringAlignment.Near,StringTrimming.None);ink=RectangleF.Union(ink,InteractionLayout.LabelBounds(g,"%",percent,percentSize,true,StringAlignment.Near,StringTrimming.None));}
             return ink;
         }
+        static void ShowcaseAudioControls(Graphics g,TrayContext owner,WirelessLayout layout,WirelessCard card,bool dark,PanelFeedback feedback,GridControlGroup group=null,RectangleF? surface=null) {
+            if(card==null||card.Showcase==null||layout==null)return;
+            int sIdx=0;
+            for(int i=0;i<layout.All.Count;i++){
+                var c=layout.All[i];
+                if(c!=null&&c.ShowcaseAudio){if(c==card)break;sIdx++;}
+            }
+            var sd=card.Showcase;var audio=owner==null?null:owner.Audio;bool blocked=feedback!=null&&feedback.AudioBlocked;
+            string role=ShowcaseDeviceEntry.NormalizeAudioRole(sd.AudioRole);
+            var primaryRect=PopupPages.ShowcasePrimaryRect(card,group);
+            var container=surface??VisualDesign.PanelCardRect(card.Top,card.Height);
+            RectangleF? viewport=group==null?null:(RectangleF?)group.Viewport;
+            if(role=="output"||role=="combo"){
+                int actionId=PopupPages.ShowcaseOutputIdBase+sIdx;
+                var outDev=WirelessLayout.FindAudioEndpoint(audio,sd.OutputEndpointId,0);
+                bool outAvail=!blocked&&outDev!=null;
+                bool isDefOut=outAvail&&audio!=null&&AudioControl.SameId(audio.ConsoleOutputId,sd.OutputEndpointId);
+                Fill(g,primaryRect,Track(dark),9);
+                Selection(g,primaryRect,isDefOut?"当前默认输出":"设为默认输出","speaker",isDefOut,outAvail,feedback!=null&&feedback.HoverAction==actionId,feedback!=null&&feedback.PressedAction==actionId,false,dark,feedback!=null&&feedback.KeyboardFocus==actionId,container,actionId,null,viewport);
+            }else if(role=="input"){
+                int actionId=PopupPages.ShowcaseInputDefaultIdBase+sIdx;
+                var inDev=WirelessLayout.FindAudioEndpoint(audio,sd.InputEndpointId,1);
+                bool inAvail=!blocked&&inDev!=null;
+                bool isDefIn=inAvail&&audio!=null&&AudioControl.SameId(audio.ConsoleInputId,sd.InputEndpointId);
+                Fill(g,primaryRect,Track(dark),9);
+                Selection(g,primaryRect,isDefIn?"当前默认麦克风":"设为默认麦克风","mic",isDefIn,inAvail,feedback!=null&&feedback.HoverAction==actionId,feedback!=null&&feedback.PressedAction==actionId,false,dark,feedback!=null&&feedback.KeyboardFocus==actionId,container,actionId,null,viewport);
+            }
+            if(role=="input"||(role=="combo"&&!String.IsNullOrWhiteSpace(sd.InputEndpointId))){
+                int micId=PopupPages.ShowcaseMicMuteIdBase+sIdx;
+                var mic=PopupPages.ShowcaseMicRect(card,group);
+                var inDev=WirelessLayout.FindAudioEndpoint(audio,sd.InputEndpointId,1);
+                bool muted=inDev!=null&&inDev.Muted==true;
+                bool uncertain=blocked||inDev==null||!inDev.Muted.HasValue;
+                Color red=ThemePalette.LevelColor(10,dark);
+                Fill(g,mic,!uncertain&&muted?ThemePalette.Current(dark).MutedMicrophoneFill:Track(dark),VisualDesign.MicrophoneRadius);
+                var micFeedback=uncertain?null:feedback;
+                InteractionLayout.Paint(g,container,mic,micId,micFeedback,dark,false,delegate{DrawSymbol(g,muted?"mic-off":"mic",VisualDesign.CenteredRect(mic,14,16),uncertain?Muted(dark):muted?red:Fg(dark));},true,1,1,null,viewport);
+            }
+        }
         static void GridTile(Graphics g,WirelessLayout layout,WirelessCard card,bool dark,PanelFeedback feedback,float batteryProgress) {
-            var tile=card.Tile;var surface=VisualDesign.PanelCardSurface(tile);int action=GridLayout.DetailAction(layout,card);var view=card.Battery;bool sleeping=RingSleeping(card.Device);string status=GridLayout.Status(view,sleeping);var palette=ThemePalette.Current(dark);
-            DrawPanelSurface(g,surface,dark,sleeping?null:view);
+            var tile=card.Tile;var surface=VisualDesign.PanelCardSurface(tile);int action=GridLayout.DetailAction(layout,card);var view=card.Battery;bool sleeping=RingSleeping(card.Device);string status=card.ShowcaseAudio?null:GridLayout.Status(view,sleeping);var palette=ThemePalette.Current(dark);
+            DrawPanelSurface(g,surface,dark,sleeping||card.ShowcaseAudio?null:view);
             bool active=feedback.HoverAction==action||feedback.PressedAction==action,reveal=active||feedback.KeyboardFocus==action;
             if(active){if(VisualDesign.HighContrast)FocusRing(g,surface,palette.Accent,10,1);else Fill(g,surface,palette.SegmentHover,10);}
             var focus=surface;focus.Inflate(-2,-2);
             InteractionLayout.Paint(g,tile,tile,action,feedback,dark,false,delegate{
-                string icon=card.Kind=="keyboard"?"keyboard":card.Kind=="headset"?"headset":card.Kind=="earbuds"?"earbuds":card.Kind=="phone"?"phone":card.Kind=="speaker"?"speaker":card.Kind=="mouse"?"mouse":card.Kind=="gamepad"?"gamepad":"info";
+                string icon=card.Kind=="keyboard"?"keyboard":card.Kind=="headset"?"headset":card.Kind=="earbuds"?"earbuds":card.Kind=="mic"?"mic":card.Kind=="phone"?"phone":card.Kind=="speaker"?"speaker":card.Kind=="mouse"?"mouse":card.Kind=="gamepad"?"gamepad":"info";
                 string iconKey=card.NativeMouse?"native:mouse":card.NativeHeadset?"native:headset":card.AudioOnly?null:card.Id;
                 bool wide=tile.Width>GridLayout.TileWidth;
                 if(wide&&!VisualDesign.HighContrast){Fill(g,GridLayout.WideIconTile(tile),palette.RaisedSurface,8f);}
                 DrawDeviceIcon(g,iconKey,icon,GridLayout.Icon(tile),sleeping?palette.Tertiary:(wide?Fg(dark):Muted(dark)),sleeping);
+                if(card.ShowcaseAudio){
+                    string sLabel=WirelessLayout.ShowcaseAudioGridLabel(card.Showcase,null);
+                    if(card.Subtitle!=null){
+                        if(card.Subtitle.Contains("已静音"))sLabel="已静音";
+                        else if(card.Subtitle.Contains("当前默认输出")||card.Subtitle.Contains("默认输出"))sLabel="默认输出";
+                        else if(card.Subtitle.Contains("默认麦克风")||card.Subtitle.Contains("默认麦"))sLabel="默认麦";
+                        else if(card.Subtitle.Contains("开麦"))sLabel="开麦";
+                        else if(card.Subtitle.Contains("输出就绪"))sLabel="输出就绪";
+                        else if(card.Subtitle.Contains("未连接"))sLabel="未连接";
+                    }
+                    bool isMuted=sLabel=="已静音";
+                    Color sc=isMuted?ThemePalette.LevelColor(10,dark):palette.Accent;
+                    var numBox=GridLayout.Number(tile);
+                    DrawLabel(g,sLabel,numBox,VisualDesign.LargeFont?17:15,true,sLabel=="未连接"?Muted(dark):sc,wide?StringAlignment.Far:StringAlignment.Near);
+                    var nameRect=GridLayout.Name(tile);if(wide)nameRect.Width=Math.Max(1,Math.Min(nameRect.Right,numBox.Left-6)-nameRect.Left);
+                    DrawLabel(g,card.Name,nameRect,wide?(VisualDesign.LargeFont?15:13.5f):(VisualDesign.LargeFont?13:11),wide,wide?Fg(dark):Muted(dark),StringAlignment.Near);
+                    if(wide){var subRect=GridLayout.WideSubtitle(tile,numBox.Left-6);if(subRect.Width>20)DrawLabel(g,card.Subtitle??"音频控制",subRect,VisualDesign.LargeFont?12:11,false,Muted(dark),StringAlignment.Near);}
+                    var scBar=GridLayout.Bar(tile);Fill(g,scBar,sLabel=="未连接"?Track(dark):Color.FromArgb(dark?96:72,sc),2);
+                    if(reveal)DrawSymbol(g,"chevron",GridLayout.Chevron(tile,null),Muted(dark));
+                    return;
+                }
                 var number=GridNumber(g,card,dark,true);var name=GridLayout.Name(tile);if(wide)name.Width=Math.Max(1,Math.Min(name.Right,number.Left-6)-name.Left);
                 DrawLabel(g,card.Name,name,wide?(VisualDesign.LargeFont?15:13.5f):(VisualDesign.LargeFont?13:11),wide,wide?Fg(dark):Muted(dark),StringAlignment.Near);
                 if(wide){
@@ -836,8 +1095,9 @@ namespace AtkBatteryTray {
             var surface=VisualDesign.PanelCardSurface(layout.Grid.Controls);DrawPanelSurface(g,surface,dark,null);
             var saved=g.Save();g.SetClip(layout.Grid.Viewport,CombineMode.Intersect);
             try{
-            foreach(var group in layout.Grid.Groups){DrawLabel(g,group.Audio?"音源":group.Card.Name+" · DPI",group.Title,VisualDesign.SmallFontSize,false,Muted(dark),StringAlignment.Near);
+            foreach(var group in layout.Grid.Groups){DrawLabel(g,group.Audio?"音源":group.ShowcaseAudio?group.Card.Name:group.Card.Name+" · DPI",group.Title,VisualDesign.SmallFontSize,false,Muted(dark),StringAlignment.Near);
                 if(group.Audio)AudioControls(g,0,audio,audioCard,dark,feedback,-1,group,layout.Grid.GroupSurface);
+                else if(group.ShowcaseAudio)ShowcaseAudioControls(g,owner,layout,group.Card,dark,feedback,group,layout.Grid.GroupSurface);
                 else if(group.Card.NativeMouse)NativeDpiControls(g,dpi,0,dark,feedback,-1,group,layout.Grid.GroupSurface);
                 else WirelessDpiControls(g,owner,group.Card,layout.All.IndexOf(group.Card),dark,feedback,layout);
             }
@@ -861,6 +1121,11 @@ namespace AtkBatteryTray {
                 if(card.Top>0)RingSeparator(g,card.Top,dark);int index=layout.All.IndexOf(card);string subtitle=card.Subtitle;var view=card.Battery;
                 if(card.NativeMouse){subtitle=MouseSubtitle(view,owner.Dpi,owner.DpiError);RingHeader(g,card.Name,subtitle,"mouse",view,card.Top,dark,feedback,2,false,false,batteryProgress,"native:mouse");NativeDpiControls(g,owner.Dpi,card.Top,dark,feedback);}
                 else if(card.NativeHeadset||card.AudioOnly){RingHeader(g,card.Name,card.AudioOnly?card.Subtitle:HeadsetSubtitle(view),card.AudioOnly?(card.Kind??"headset"):"headset",view,card.Top,dark,feedback,card.AudioOnly?200:3,card.AudioOnly,false,batteryProgress,card.NativeHeadset?"native:headset":null);AudioControls(g,card.Top,owner.Audio,card.AudioOnly?UiState.AudioCard(owner.Audio,DeviceSettings.Current,owner.Headset,owner.WirelessDevices):null,dark,feedback);}
+                else if(card.ShowcaseAudio){
+                    string sIcon=card.Kind=="keyboard"?"keyboard":card.Kind=="headset"?"headset":card.Kind=="earbuds"?"earbuds":card.Kind=="mic"?"mic":card.Kind=="phone"?"phone":card.Kind=="speaker"?"speaker":card.Kind=="mouse"?"mouse":card.Kind=="gamepad"?"gamepad":"info";
+                    RingHeader(g,card.Name,card.Subtitle??"音频控制",sIcon,null,card.Top,dark,feedback,1000+index,true,false,batteryProgress,card.Id);
+                    ShowcaseAudioControls(g,owner,layout,card,dark,feedback);
+                }
                 else {
                     if(subtitle==null)subtitle=WirelessLayout.Subtitle(card.Device,view);
                     if(WirelessLayout.DpiStageCount(card.Device)>0)subtitle=WirelessLayout.DpiSubtitle(card.Device,owner.DesiredWirelessDpi(card.Id,card.Device.Dpi.TargetToken),owner.WirelessDpiFailure(card.Id,card.Device.Dpi.TargetToken)??card.Device.Dpi.Error);
@@ -998,6 +1263,12 @@ namespace AtkBatteryTray {
                 }else if(card.NativeHeadset||card.AudioOnly) {
                     g.TranslateTransform(0,card.Top-VisualDesign.MouseCardHeight(owner.Dpi)-8);
                     Paint(g,owner.Current,owner.LastGood,owner.ErrorMessage,owner.IsRefreshing,owner.Dpi,owner.DpiError,owner.IsDpiRefreshing,dark,owner.Headset,owner.Audio,1,-1,false,1,feedback.HoverAction>=100&&feedback.HoverAction<=102?feedback.HoverAction-100:-1,feedback,false,batteryProgress);
+                }else if(card.ShowcaseAudio) {
+                    int index=layout.All.IndexOf(card);
+                    DrawPanelCard(g,card.Top,card.Height,dark,null);
+                    string sIcon=card.Kind=="keyboard"?"keyboard":card.Kind=="headset"?"headset":card.Kind=="earbuds"?"earbuds":card.Kind=="mic"?"mic":card.Kind=="phone"?"phone":card.Kind=="speaker"?"speaker":card.Kind=="mouse"?"mouse":card.Kind=="gamepad"?"gamepad":"info";
+                    Header(g,card.Name,card.Subtitle??"音频控制",sIcon,card.Top,card.Height,dark,feedback,1000+index,true,card.Id);
+                    ShowcaseAudioControls(g,owner,layout,card,dark,feedback);
                 }else {
                     int index=layout.All.IndexOf(card);
                     DrawPanelCard(g,card.Top,card.Height,dark,card.Battery);

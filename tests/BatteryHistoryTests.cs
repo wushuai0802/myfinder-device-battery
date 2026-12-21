@@ -49,6 +49,8 @@ static class BatteryHistoryTests {
             TestHistoryFileHardeningAndCapacity(outDir);
             TestHistoryOverflowBoundsSanitizationAndClockGuards();
 
+            TestBatteryNotifierLabelApproxAndBoundedTrack();
+            TestBatteryHealthAnalyzerAndDailySummary();
             Console.WriteLine("BatteryHistoryTests passed (" + checks + " checks).");
             return 0;
         } catch (Exception ex) {
@@ -1198,6 +1200,45 @@ static class BatteryHistoryTests {
             Charging = chg,
             IsSegmentStart = segStart
         };
+    }
+
+    static void TestBatteryHealthAnalyzerAndDailySummary() {
+        var now = new DateTime(2026, 12, 21, 12, 0, 0, DateTimeKind.Utc);
+        var daily = new BatteryDailySummaryStore();
+        for (int d = 6; d >= 0; d--) {
+            DateTime day = now.AddDays(-d);
+            daily.RecordSample("dev-a", 90, false, day.AddHours(-2));
+            daily.RecordSample("dev-a", 84, false, day);
+            if (d == 3) daily.RecordSample("dev-a", 85, true, day.AddMinutes(30));
+        }
+        var recent7 = daily.GetRecentDays("dev-a", now, 7);
+        Check(recent7.Count == 7, "BatteryDailySummaryStore retains 7 daily rollup rows");
+
+        var hist = new BatteryHistoryStore();
+        hist.Record("dev-a", 90, false, now.AddHours(-6));
+        hist.Record("dev-a", 88, false, now.AddHours(-5));
+        hist.Record("dev-a", 86, false, now.AddHours(-4));
+        hist.Record("dev-a", 84, false, now.AddHours(-3));
+        hist.Record("dev-a", 50, false, now.AddHours(-2)); // abnormal 34%/h drop spike
+
+        var inputs = new List<DeviceHealthInput> {
+            new DeviceHealthInput { DeviceId = "dev-a", Name = "Pro Mouse", Kind = "mouse", CurrentPercent = 50, Online = true }
+        };
+        var report = BatteryHealthAnalyzer.Analyze(inputs, hist, daily, now, 7);
+        Check(report.Devices.Count == 1 && report.Devices[0].ChargeCount >= 1, "BatteryHealthAnalyzer counts charging events");
+        Check(report.Devices[0].HasAnomaly && report.AnomalyCount == 1, "BatteryHealthAnalyzer flags abnormal drain spike");
+        string summary = BatteryHealthAnalyzer.FormatTextSummary(report);
+        Check(summary.Contains("Pro Mouse") && summary.Contains("MyFinder"), "BatteryHealthAnalyzer formats readable text summary");
+
+        var roundtrip = new BatteryDailySummaryStore();
+        string tmpPath = Path.Combine(Path.GetTempPath(), "mf-daily-test-" + Guid.NewGuid().ToString("N") + ".json");
+        try {
+            File.WriteAllText(tmpPath, daily.EncodeJson());
+            roundtrip.LoadFromFile(tmpPath);
+            Check(roundtrip.GetRecentDays("dev-a", now, 30).Count == 7, "BatteryDailySummaryStore JSON roundtrips cleanly");
+        } finally {
+            try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch (IOException) { /* cleanup */ }
+        }
     }
 
     static BatteryHistoryPoint Pt(DateTime utc, int pct, bool chg) {

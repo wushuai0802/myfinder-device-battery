@@ -75,7 +75,7 @@ namespace AtkBatteryTray {
 
         readonly LayeredSurface surface = new LayeredSurface();
         readonly List<Particle> particles = new List<Particle>();
-        readonly Timer frameTimer = new Timer { Interval = 16 };
+        object motionHandle;
         readonly Stopwatch clock = new Stopwatch();
         readonly float durationSec;
         readonly float dpiScale;
@@ -107,7 +107,6 @@ namespace AtkBatteryTray {
                 boundOwner.FormClosed += OnOwnerClosed;
                 boundOwner.Disposed += OnOwnerDisposed;
             }
-            frameTimer.Tick += OnFrameTick;
         }
 
         protected override bool ShowWithoutActivation {
@@ -198,7 +197,9 @@ namespace AtkBatteryTray {
             NativeConfettiMethods.SetWindowPos(
                 Handle, insertAfter, Left, Top, Width, Height,
                 NativeConfettiMethods.SwpNoActivate | NativeConfettiMethods.SwpShowWindow);
-            frameTimer.Start();
+            motionHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
+                return OnFrameStep();
+            });
         }
 
         void BuildParticles(PointF origin, SupporterConfettiStyle style) {
@@ -247,17 +248,22 @@ namespace AtkBatteryTray {
             }
         }
 
-        void OnFrameTick(object sender, EventArgs e) {
-            if (closingStarted || IsDisposed || !IsHandleCreated) return;
+        bool OnFrameStep() {
+            if (closingStarted || IsDisposed || !IsHandleCreated) {
+                motionHandle = null;
+                return false;
+            }
             double elapsed = clock.Elapsed.TotalSeconds;
             if (elapsed >= durationSec || boundOwner == null || boundOwner.IsDisposed) {
+                motionHandle = null;
                 BeginShutdown();
-                return;
+                return false;
             }
             double dt = Math.Max(0.0, Math.Min(0.05, elapsed - lastElapsedSec));
             lastElapsedSec = elapsed;
             StepPhysics(elapsed, dt);
             CommitFrame(elapsed);
+            return true;
         }
 
         void StepPhysics(double elapsed, double dt) {
@@ -370,7 +376,9 @@ namespace AtkBatteryTray {
             if (closingStarted) return;
             closingStarted = true;
             if (ReferenceEquals(activeOverlay, this)) activeOverlay = null;
-            frameTimer.Stop();
+            var handle = motionHandle;
+            motionHandle = null;
+            if (handle != null) SharedMotionDriver.Unsubscribe(handle);
             if (!IsDisposed) {
                 try { Close(); } catch (ObjectDisposedException ex) { SafeDiagnostic.Transition("updates", "confetti_close:" + ex.GetType().Name); }
                 try { Dispose(); } catch (ObjectDisposedException ex) { SafeDiagnostic.Transition("updates", "confetti_dispose:" + ex.GetType().Name); }
@@ -381,8 +389,9 @@ namespace AtkBatteryTray {
             if (disposing) {
                 closingStarted = true;
                 if (ReferenceEquals(activeOverlay, this)) activeOverlay = null;
-                frameTimer.Stop();
-                frameTimer.Dispose();
+                var handle = motionHandle;
+                motionHandle = null;
+                if (handle != null) SharedMotionDriver.Unsubscribe(handle);
                 if (boundOwner != null) {
                     boundOwner.FormClosed -= OnOwnerClosed;
                     boundOwner.Disposed -= OnOwnerDisposed;
@@ -401,9 +410,11 @@ namespace AtkBatteryTray {
             internal static readonly IntPtr HwndTopMost = new IntPtr(-1);
 
             [System.Runtime.InteropServices.DllImport("user32.dll")]
+            [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
             internal static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
             [System.Runtime.InteropServices.DllImport("user32.dll")]
+            [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
             internal static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
         }
     }

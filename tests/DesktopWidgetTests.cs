@@ -518,6 +518,37 @@ static class DesktopWidgetTests {
         }
     }
 
+    static void ShowcaseIsolationFromDesktopWidgetAndMerge() {
+        var origPref = DeviceSettings.Current.Clone();
+        try {
+            var pref = origPref.Clone();
+            pref.DeviceOrder = new List<string> { "native:mouse", "showcase:audio:DWMIC001", "showcase:custom:DWKEY001" };
+            pref.ShowcaseDevices = new List<ShowcaseDeviceEntry> {
+                new ShowcaseDeviceEntry { Id = "showcase:custom:DWKEY001", Name = "Desk Key", Kind = "keyboard", AudioRole = "none", ShowInTrayPanel = false },
+                new ShowcaseDeviceEntry { Id = "showcase:audio:DWMIC001", Name = "Desk Mic", Kind = "mic", AudioRole = "input", InputEndpointId = "ep-mic-dw", ShowInTrayPanel = true }
+            };
+            DeviceSettings.UseTransientConfiguration(pref);
+            using (var owner = new TrayContext(false,
+                delegate(bool b) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 77, TimestampUtc = DateTime.UtcNow } }; },
+                null, null,
+                delegate { return new AudioReading { Devices = new[] { new AudioDeviceChoice { Id = "ep-mic-dw", Name = "Desk Mic", Flow = 1, Muted = false } } }; },
+                false, null, null, null, delegate { return false; }, null, null, null, null, null)) {
+                owner.NativeMousePresent = true;
+                owner.Current = new BatteryReading { Percent = 77, TimestampUtc = DateTime.UtcNow };
+                owner.Audio = new AudioReading { Devices = new[] { new AudioDeviceChoice { Id = "ep-mic-dw", Name = "Desk Mic", Flow = 1, Muted = false } } };
+                using (var widget = new DesktopWidgetForm(owner)) {
+                    var entries = widget.CollectEntries(6);
+                    Check(entries.Exists(delegate(DesktopWidgetEntry e) { return e.Id == "native:mouse"; }), "desktop widget keeps real battery device");
+                    Check(!entries.Exists(delegate(DesktopWidgetEntry e) { return AudioBindings.IsShowcaseDeviceKey(e.Id); }), "desktop widget strictly excludes showcase cards");
+                }
+                var mergeCands = owner.KnownMergeCandidates("native:mouse");
+                Check(!mergeCands.Exists(delegate(MergeCandidateInfo c) { return AudioBindings.IsShowcaseDeviceKey(c.DeviceId); }), "KnownMergeCandidates strictly excludes showcase keys");
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(origPref);
+        }
+    }
+
     static void RenderWidgetShowcase() {
         string dir = Path.Combine(output, "t50-screenshots");
         Directory.CreateDirectory(dir);
@@ -1099,6 +1130,7 @@ static class DesktopWidgetTests {
         Run("DesktopWidget NaN ratios, null entries, and clock rollback guards", DesktopWidgetResilienceGuards);
         Run("SkinPluginLauncher local path and reparse point security guards", SkinPluginLauncherSecurityGuards);
         Run("DesktopWidget threading, coalesced refresh, drag cancel, and failed save rollback guards", DesktopWidgetThreadingDragAndSaveGuards);
+        Run("Showcase devices excluded from desktop widget, tray candidates and merge list", ShowcaseIsolationFromDesktopWidgetAndMerge);
         Run("rendered widget showcase PNG", RenderWidgetShowcase);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

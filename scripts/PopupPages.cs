@@ -56,6 +56,7 @@ namespace AtkBatteryTray {
 
     internal static class PopupPages {
         internal const int VolumeMixerEntryId=242,VolumeMixerRefreshId=243,SessionSliderIdBase=400,SessionMuteIdBase=500,SessionRouteIdBase=600,InputDeviceIdBase=700;
+        internal const int ShowcaseOutputIdBase=800,ShowcaseMicMuteIdBase=840,ShowcaseInputDefaultIdBase=880;
         internal const int ControlCenterEntryId=208,DesktopPlacementEntryId=209;
         internal const int DismissReaderNotice=263;
         internal static Color Foreground(bool dark){return ThemePalette.Current(dark).Foreground;}
@@ -412,6 +413,11 @@ namespace AtkBatteryTray {
                         rows.Add(new PopupControl {Id=id,Text=id==100?"输出到扬声器":id==101?"输出到耳机":"Windows麦克风静音",Rect=hit,Enabled=enabled,DeviceKey=card.Id});
                     }
                     if(card.AudioOnly)QualifyAudioCard(rows,UiState.AudioCard(owner.Audio,DeviceSettings.Current,owner.Headset,owner.WirelessDevices));
+                }else if(card.ShowcaseAudio&&card.Showcase!=null) {
+                    int index=layout.All.IndexOf(card);
+                    int sIdx=ShowcaseActionIndex(layout,card);
+                    rows.Add(new PopupControl {Id=1000+index,Text=card.Name,Value=card.Subtitle,Rect=VisualDesign.HeaderNameHitRect(card.Top),DeviceKey=card.Id,AccessibleName=card.Name+"，"+card.Subtitle});
+                    AddShowcaseAudioButtons(rows,owner,card,sIdx,null,null);
                 }else {
                     int index=layout.All.IndexOf(card);
                     rows.Add(new PopupControl {Id=1000+index,Text=card.Name,Rect=VisualDesign.HeaderNameHitRect(card.Top),DeviceKey=card.Id,Enabled=card.Id!="empty"});
@@ -435,6 +441,86 @@ namespace AtkBatteryTray {
             if(layout.HasVolume)AddMainVolume(rows,owner,nav,layout.VolumeRect,layout.VolumeCollapsed);
             AddInlineAppRows(rows,owner,nav,layout);
             return rows;
+        }
+        static int ShowcaseActionIndex(WirelessLayout layout,WirelessCard card){
+            if(layout==null||card==null)return 0;
+            int idx=0;
+            for(int i=0;i<layout.All.Count;i++){
+                var c=layout.All[i];
+                if(c!=null&&c.ShowcaseAudio){
+                    if(c==card)return idx;
+                    idx++;
+                }
+            }
+            return idx;
+        }
+        internal static RectangleF ShowcasePrimaryRect(WirelessCard card,GridControlGroup group){
+            if(card==null||card.Showcase==null)return RectangleF.Empty;
+            string role=ShowcaseDeviceEntry.NormalizeAudioRole(card.Showcase.AudioRole);
+            bool hasMic=role=="input"||(role=="combo"&&!String.IsNullOrWhiteSpace(card.Showcase.InputEndpointId));
+            if(group!=null)return GridLayout.Segment(group,0);
+            float y=card.Top+VisualDesign.HeadsetCardHeight-VisualDesign.SelectionHeight-10f;
+            float w=hasMic?(VisualDesign.PanelWidth-VisualDesign.MicrophoneWidth-26f):(VisualDesign.PanelWidth-20f);
+            return new RectangleF(10f,y,w,VisualDesign.SelectionHeight);
+        }
+        internal static RectangleF ShowcaseMicRect(WirelessCard card,GridControlGroup group){
+            if(group!=null)return GridLayout.Microphone(group);
+            float y=card.Top+VisualDesign.HeadsetCardHeight-VisualDesign.SelectionHeight-10f;
+            return new RectangleF(VisualDesign.PanelWidth-VisualDesign.MicrophoneWidth-10f,y,VisualDesign.MicrophoneWidth,VisualDesign.SelectionHeight);
+        }
+        static void AddShowcaseAudioButtons(List<PopupControl> rows,TrayContext owner,WirelessCard card,int sIdx,GridControlGroup group,RectangleF? viewport){
+            if(sIdx<0||sIdx>=20||card==null||card.Showcase==null)return;
+            var sd=card.Showcase;var audio=owner.Audio;bool blocked=!owner.AudioControlsAvailable;
+            string role=ShowcaseDeviceEntry.NormalizeAudioRole(sd.AudioRole);
+            var primaryRect=ShowcasePrimaryRect(card,group);
+            if(role=="output"||role=="combo"){
+                var outDev=WirelessLayout.FindAudioEndpoint(audio,sd.OutputEndpointId,0);
+                bool outAvail=!blocked&&outDev!=null;
+                bool isDefOut=outAvail&&audio!=null&&AudioControl.SameId(audio.ConsoleOutputId,sd.OutputEndpointId);
+                rows.Add(new PopupControl {
+                    Id=ShowcaseOutputIdBase+sIdx,
+                    Text=isDefOut?"当前默认输出":"设为默认输出",
+                    Rect=primaryRect,
+                    Viewport=viewport,
+                    Enabled=outAvail,
+                    Selected=isDefOut,
+                    EndpointId=sd.OutputEndpointId,
+                    DeviceKey=card.Id,
+                    ActionKey="showcase:output:"+card.Id
+                });
+            } else if(role=="input"){
+                var inDev=WirelessLayout.FindAudioEndpoint(audio,sd.InputEndpointId,1);
+                bool inAvail=!blocked&&inDev!=null;
+                bool isDefIn=inAvail&&audio!=null&&AudioControl.SameId(audio.ConsoleInputId,sd.InputEndpointId);
+                rows.Add(new PopupControl {
+                    Id=ShowcaseInputDefaultIdBase+sIdx,
+                    Text=isDefIn?"当前默认麦克风":"设为默认麦克风",
+                    Rect=primaryRect,
+                    Viewport=viewport,
+                    Enabled=inAvail,
+                    Selected=isDefIn,
+                    EndpointId=sd.InputEndpointId,
+                    DeviceKey=card.Id,
+                    ActionKey="showcase:input:"+card.Id
+                });
+            }
+            if(role=="input"||(role=="combo"&&!String.IsNullOrWhiteSpace(sd.InputEndpointId))){
+                var inDev=WirelessLayout.FindAudioEndpoint(audio,sd.InputEndpointId,1);
+                bool micAvail=!blocked&&inDev!=null&&inDev.Muted.HasValue;
+                bool muted=inDev!=null&&inDev.Muted==true;
+                rows.Add(new PopupControl {
+                    Id=ShowcaseMicMuteIdBase+sIdx,
+                    Text=muted?"取消麦克风静音":"麦克风静音",
+                    Rect=ShowcaseMicRect(card,group),
+                    Viewport=viewport,
+                    Enabled=micAvail,
+                    Toggle=true,
+                    Checked=muted,
+                    EndpointId=sd.InputEndpointId,
+                    DeviceKey=card.Id,
+                    ActionKey="showcase:mic:"+card.Id
+                });
+            }
         }
         static void AddInlineAppRows(List<PopupControl> rows,TrayContext owner,PopupNavigation nav,WirelessLayout layout) {
             if(layout==null||!layout.InlineApps)return;
@@ -499,12 +585,15 @@ namespace AtkBatteryTray {
             if(layout.Grid.Groups!=null)foreach(var group in layout.Grid.Groups){
                 if(group==null||group.Card==null)continue;
                 int first=rows.Count;
-                var card=group.Card;rows.Add(new PopupControl {Id=-1,Text=group.Audio?"音源":card.Name+" · DPI",Rect=group.Title,Information=true,Section=true,DeviceKey=card.Id,ActionKey=group.Audio?"grid:audio-heading":"grid:dpi-heading"});
+                var card=group.Card;rows.Add(new PopupControl {Id=-1,Text=group.Audio?"音源":group.ShowcaseAudio?card.Name:card.Name+" · DPI",Rect=group.Title,Information=true,Section=true,DeviceKey=card.Id,ActionKey=group.Audio?"grid:audio-heading":group.ShowcaseAudio?"grid:showcase-audio-heading":"grid:dpi-heading"});
                 if(group.Audio){
                     foreach(int id in new[]{100,101,102}){var audio=owner.Audio;bool enabled=audio!=null&&(id==100?audio.SpeakerAvailable:id==101?audio.HeadsetAvailable:audio.MicrophoneAvailable&&audio.MicrophoneMuted.HasValue);
                         rows.Add(new PopupControl {Id=id,Text="音源，"+(id==100?"输出到扬声器":id==101?"输出到耳机":"Windows麦克风静音"),Rect=id==102?GridLayout.Microphone(group):GridLayout.Segment(group,id-100),Enabled=enabled,DeviceKey=card.Id});
                     }
                     if(card.AudioOnly)QualifyAudioCard(rows,UiState.AudioCard(owner.Audio,DeviceSettings.Current,owner.Headset,owner.WirelessDevices));
+                }else if(group.ShowcaseAudio&&card.Showcase!=null){
+                    int sIdx=ShowcaseActionIndex(layout,card);
+                    AddShowcaseAudioButtons(rows,owner,card,sIdx,group,layout.Grid.Viewport);
                 }else for(int i=0;i<group.Count;i++){
                     var hit=GridLayout.Segment(group,i);
                     if(card.NativeMouse){

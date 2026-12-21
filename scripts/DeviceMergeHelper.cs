@@ -18,6 +18,7 @@ namespace AtkBatteryTray {
         internal string SecondaryId;
         internal string SecondaryName;
         internal string Kind;
+        internal bool BothOnline = true;
     }
 
     // Pure logic for user-directed dual-connection merging (e.g. 2.4G receiver + Bluetooth).
@@ -259,6 +260,92 @@ namespace AtkBatteryTray {
                 }
             }
             return null;
+        }
+
+        static string StemForCrossTransport(string rawName) {
+            if (String.IsNullOrWhiteSpace(rawName)) return "";
+            string s = rawName.ToLowerInvariant();
+            s = System.Text.RegularExpressions.Regex.Replace(s, @"\([0-9a-f]{4}:[0-9a-f]{4}\)", " ");
+            s = System.Text.RegularExpressions.Regex.Replace(s, @"(?<![a-z0-9])(2\.4\s*ghz|2\.4g|bluetooth|ble|bt|wireless|wired|dongle|receiver|usb|无线|有线|蓝牙|接收器)(?![a-z0-9])", " ");
+            return WirelessLayout.NormalizeTwinStem(s);
+        }
+
+        internal static DuplicateOnlineMergeSuggestion FindDuplicateDevicePair(IList<WirelessCard> cards, AudioBindings pref) {
+            var bothOnline = FindDuplicateOnlinePair(cards, pref);
+            if (bothOnline != null) {
+                bothOnline.BothOnline = true;
+                return bothOnline;
+            }
+            if (cards == null || cards.Count < 2 || pref == null || !pref.SuggestDuplicateMerge) return null;
+            var dismissed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (pref.DismissedMergePromptKeys != null) {
+                for (int i = 0; i < pref.DismissedMergePromptKeys.Count; i++) {
+                    if (!String.IsNullOrWhiteSpace(pref.DismissedMergePromptKeys[i])) {
+                        dismissed.Add(TruncateSurrogateSafe(pref.DismissedMergePromptKeys[i].Trim(), MaxDismissedPromptKeyLength));
+                    }
+                }
+            }
+            for (int i = 0; i < cards.Count; i++) {
+                var a = cards[i];
+                if (!IsEligibleDuplicateCardAllowOffline(a, pref)) continue;
+                string normA = AudioBindings.NormalizeDevicePreferenceKey(a.Id);
+                string stemA = StemForCrossTransport(a.Name);
+                if (stemA.Length < 3) continue;
+                for (int j = i + 1; j < cards.Count; j++) {
+                    var b = cards[j];
+                    if (!IsEligibleDuplicateCardAllowOffline(b, pref)) continue;
+                    // Exactly one online and one offline cached card from distinct transports
+                    bool aFresh = a.Battery.Fresh;
+                    bool bFresh = b.Battery.Fresh;
+                    if (aFresh == bFresh) continue;
+                    string normB = AudioBindings.NormalizeDevicePreferenceKey(b.Id);
+                    if (String.Equals(normA, normB, StringComparison.Ordinal)) continue;
+                    if (!String.Equals(a.Kind ?? "device", b.Kind ?? "device", StringComparison.OrdinalIgnoreCase)) continue;
+                    if (StemForCrossTransport(b.Name) != stemA) continue;
+                    if (!HasDistinctTransportSource(a, b)) continue;
+                    string promptKey = TruncateSurrogateSafe((a.Kind ?? "device").ToLowerInvariant() + ":" + stemA, MaxDismissedPromptKeyLength);
+                    if (dismissed.Contains(promptKey)) continue;
+                    // Prefer the currently online card (and non-SystemProvided if ever equal) as PrimaryId
+                    bool swap = !aFresh && bFresh;
+                    var pri = swap ? b : a;
+                    var sec = swap ? a : b;
+                    return new DuplicateOnlineMergeSuggestion {
+                        PromptKey = promptKey,
+                        PrimaryId = swap ? normB : normA,
+                        PrimaryName = pri.Name,
+                        SecondaryId = swap ? normA : normB,
+                        SecondaryName = sec.Name,
+                        Kind = pri.Kind ?? "device",
+                        BothOnline = false
+                    };
+                }
+            }
+            return null;
+        }
+
+        static bool HasDistinctTransportSource(WirelessCard a, WirelessCard b) {
+            if (a == null || b == null || a.Battery == null || b.Battery == null) return false;
+            if (a.Battery.SystemProvided != b.Battery.SystemProvided) return true;
+            bool aNative = a.NativeMouse || a.NativeHeadset;
+            bool bNative = b.NativeMouse || b.NativeHeadset;
+            if (aNative != bNative) return true;
+            string pA = a.Device != null ? (a.Device.Provider ?? "") : "";
+            string pB = b.Device != null ? (b.Device.Provider ?? "") : "";
+            if (!String.Equals(pA, pB, StringComparison.OrdinalIgnoreCase)) return true;
+            string tA = a.Device != null ? (a.Device.Transport ?? "") : "";
+            string tB = b.Device != null ? (b.Device.Transport ?? "") : "";
+            return !String.IsNullOrEmpty(tA) && !String.IsNullOrEmpty(tB) && !String.Equals(tA, tB, StringComparison.OrdinalIgnoreCase);
+        }
+
+        static bool IsEligibleDuplicateCardAllowOffline(WirelessCard card, AudioBindings pref) {
+            if (card == null || card.AudioOnly || card.ShowcaseAudio || card.Hidden) return false;
+            string normId = AudioBindings.NormalizeDevicePreferenceKey(card.Id);
+            if (!IsValidMergeEndpointKey(normId)) return false;
+            if (AudioBindings.IsShowcaseDeviceKey(normId)) return false;
+            if (card.Battery == null) return false;
+            bool unused;
+            if (FindPairFor(pref, normId, out unused) != null) return false;
+            return true;
         }
 
         static bool IsEligibleDuplicateCard(WirelessCard card, AudioBindings pref) {

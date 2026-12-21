@@ -1,0 +1,437 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.IO.Compression;
+using System.Text;
+using System.Windows.Forms;
+using AtkBattery;
+
+namespace AtkBatteryTray {
+    internal sealed class CardImageMatchCandidate {
+        internal string DeviceKey;
+        internal string DeviceName;
+        internal string DeviceKind;
+        internal string MatchedSourcePath; // 磁盘绝对路径或 zip 条目名
+        internal string MatchedDisplayName;
+        internal bool FromZip;
+        internal int Score;
+        internal bool Selected;
+    }
+
+    // 纯本地外设透明素材包自动匹配器：
+    // 绝不内置任何素材图；仅扫描用户自行从网盘下载的 .zip 或已解压文件夹，防 ZipSlip / 路径穿越 / 超大炸弹。
+    internal static class CardImagePackMatcher {
+        const long MaxEntryBytes = 8L * 1024L * 1024L;
+        const int MaxScanEntries = 2500;
+
+        static readonly string[] SupportedExts = { ".png", ".jpg", ".jpeg", ".webp" };
+        static readonly string[] NoiseTokens = {
+            "wireless", "mouse", "keyboard", "headset", "earbuds", "gamepad", "gaming", "dongle",
+            "receiver", "usb", "24g", "2.4g", "ble", "bluetooth", "tri", "mode", "wired",
+            "无线", "有线", "三模", "双模", "鼠标", "键盘", "耳机", "手柄", "接收器", "机械键盘",
+            "透明", "抠图", "官方", "标准", "版本", "版", "白色", "黑色", "粉色", "蓝色", "灰色",
+            "white", "black", "pink", "blue", "gray", "grey", "red", "purple", "green", "silver",
+            "edition", "color", "light"
+        };
+
+        sealed class AssetRef {
+            internal string SourcePath;
+            internal string DisplayName;
+            internal string StemLower;
+            internal string Compact;
+            internal string[] Tokens;
+            internal string KindHint;
+            internal bool FromZip;
+        }
+
+        internal static bool IsSupportedImageName(string name) {
+            if (String.IsNullOrWhiteSpace(name)) return false;
+            string ext = Path.GetExtension(name).ToLowerInvariant();
+            for (int i = 0; i < SupportedExts.Length; i++) {
+                if (ext == SupportedExts[i]) return true;
+            }
+            return false;
+        }
+
+        internal static List<CardImageMatchCandidate> MatchFolder(string folderPath, IList<ControlCenterDeviceItem> devices) {
+            var assets = new List<AssetRef>();
+            if (!String.IsNullOrWhiteSpace(folderPath) && Directory.Exists(folderPath)) {
+                try {
+                    string[] files = Directory.GetFiles(folderPath, "*.*", SearchOption.AllDirectories);
+                    for (int i = 0; i < files.Length && assets.Count < MaxScanEntries; i++) {
+                        string fp = files[i];
+                        if (!IsSupportedImageName(fp)) continue;
+                        if (SkinPluginLauncher.HasReparsePointInPath(fp)) continue;
+                        long len = 0;
+                        try { len = new FileInfo(fp).Length; } catch (Exception) { continue; }
+                        if (len <= 0 || len > MaxEntryBytes) continue;
+                        string stem = Path.GetFileNameWithoutExtension(fp);
+                        if (stem.StartsWith("通用", StringComparison.OrdinalIgnoreCase)) continue;
+                        assets.Add(BuildAssetRef(fp, Path.GetFileName(fp), fp, false));
+                    }
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("card_match", "folder_scan:" + ex.GetType().Name);
+                }
+            }
+            return ScoreMatches(devices, assets);
+        }
+
+        internal static List<CardImageMatchCandidate> MatchZip(string zipPath, IList<ControlCenterDeviceItem> devices) {
+            var assets = new List<AssetRef>();
+            if (!String.IsNullOrWhiteSpace(zipPath) && File.Exists(zipPath) && !SkinPluginLauncher.HasReparsePointInPath(zipPath)) {
+                try {
+                    using (var archive = ZipFile.OpenRead(zipPath)) {
+                        for (int i = 0; i < archive.Entries.Count && assets.Count < MaxScanEntries; i++) {
+                            var entry = archive.Entries[i];
+                            if (entry == null || String.IsNullOrEmpty(entry.Name)) continue;
+                            if (!IsSafeZipEntryName(entry.FullName)) continue;
+                            if (!IsSupportedImageName(entry.Name)) continue;
+                            if (entry.Length <= 0 || entry.Length > MaxEntryBytes) continue;
+                            string stem = Path.GetFileNameWithoutExtension(entry.Name);
+                            if (stem.StartsWith("通用", StringComparison.OrdinalIgnoreCase)) continue;
+                            assets.Add(BuildAssetRef(entry.FullName, entry.Name, entry.FullName, true));
+                        }
+                    }
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("card_match", "zip_scan:" + ex.GetType().Name);
+                }
+            }
+            return ScoreMatches(devices, assets);
+        }
+
+        internal static bool IsSafeZipEntryName(string fullName) {
+            if (String.IsNullOrWhiteSpace(fullName)) return false;
+            if (fullName.StartsWith("/", StringComparison.Ordinal) || fullName.StartsWith("\\", StringComparison.Ordinal)) return false;
+            if (fullName.IndexOf(':') >= 0 || fullName.IndexOf('\0') >= 0) return false;
+            string[] parts = fullName.Split(new[] { '/', '\\' });
+            for (int i = 0; i < parts.Length; i++) {
+                if (parts[i] == "..") return false;
+            }
+            return true;
+        }
+
+        internal static int ComputeMatchScore(string deviceName, string deviceKind, string assetStem) {
+            if (String.IsNullOrWhiteSpace(deviceName) || String.IsNullOrWhiteSpace(assetStem)) return 0;
+            string dClean = NormalizeCompact(deviceName);
+            string aClean = NormalizeCompact(assetStem);
+            if (dClean.Length < 2 || aClean.Length < 2) return 0;
+
+            int score = 0;
+            if (String.Equals(dClean, aClean, StringComparison.Ordinal)) {
+                score = 100;
+            } else if (aClean.Contains(dClean) || dClean.Contains(aClean)) {
+                int minLen = Math.Min(dClean.Length, aClean.Length);
+                int maxLen = Math.Max(dClean.Length, aClean.Length);
+                if (minLen >= 4) {
+                    score = 62 + (int)Math.Round(30.0 * minLen / maxLen);
+                }
+            }
+
+            string[] dToks = ExtractCoreTokens(deviceName);
+            string[] aToks = ExtractCoreTokens(assetStem);
+            if (dToks.Length > 0 && aToks.Length > 0) {
+                int hits = 0;
+                for (int i = 0; i < dToks.Length; i++) {
+                    for (int j = 0; j < aToks.Length; j++) {
+                        if (String.Equals(dToks[i], aToks[j], StringComparison.Ordinal)) {
+                            hits++;
+                            break;
+                        }
+                        if (dToks[i].Length >= 3 && aToks[j].Length >= 3 &&
+                            (dToks[i].Contains(aToks[j]) || aToks[j].Contains(dToks[i]))) {
+                            hits++;
+                            break;
+                        }
+                    }
+                }
+                if (hits > 0) {
+                    int tokScore = (int)Math.Round(55.0 * hits / Math.Max(1, dToks.Length)) + Math.Min(28, hits * 10);
+                    if (tokScore > score) score = tokScore;
+                }
+            }
+
+            // 代差词一致性小幅加权/扣分（例如 A9 Air+ 与 A9 Pro 区分）
+            string[] tierWords = { "pro", "max", "ultra", "mini", "air", "se", "plus", "lite", "v2", "v3" };
+            for (int t = 0; t < tierWords.Length; t++) {
+                string w = tierWords[t];
+                bool dHas = ContainsWord(deviceName, w);
+                bool aHas = ContainsWord(assetStem, w);
+                if (dHas && aHas) score += 6;
+                else if (dHas != aHas && score >= 45) score -= 5;
+            }
+
+            string hintKind = InferKindFromPath(assetStem);
+            if (!String.IsNullOrEmpty(deviceKind) && !String.IsNullOrEmpty(hintKind)) {
+                if (String.Equals(deviceKind, hintKind, StringComparison.OrdinalIgnoreCase)) score += 6;
+                else if (score < 90) score -= 18;
+            }
+            return Math.Max(0, Math.Min(100, score));
+        }
+
+        internal static bool ApplySelectedMatches(
+            string sourcePath,
+            bool fromZip,
+            IList<CardImageMatchCandidate> selected,
+            AudioBindings targetPref,
+            out int appliedCount,
+            out string error) {
+            appliedCount = 0;
+            error = null;
+            if (selected == null || selected.Count == 0 || targetPref == null) return true;
+            if (targetPref.DeviceCustomCardImages == null) targetPref.DeviceCustomCardImages = new Dictionary<string, string>();
+            if (targetPref.DeviceCustomCardImageFits == null) targetPref.DeviceCustomCardImageFits = new Dictionary<string, string>();
+
+            ZipArchive zip = null;
+            string tempDir = null;
+            try {
+                if (fromZip) {
+                    if (String.IsNullOrWhiteSpace(sourcePath) || !File.Exists(sourcePath) || SkinPluginLauncher.HasReparsePointInPath(sourcePath)) {
+                        error = "素材包 ZIP 文件不存在或不可访问。";
+                        return false;
+                    }
+                    zip = ZipFile.OpenRead(sourcePath);
+                    tempDir = Path.Combine(Path.GetTempPath(), "myfinder-pack-match-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+                    Directory.CreateDirectory(tempDir);
+                }
+                for (int i = 0; i < selected.Count; i++) {
+                    var item = selected[i];
+                    if (item == null || !item.Selected || String.IsNullOrEmpty(item.DeviceKey) || String.IsNullOrEmpty(item.MatchedSourcePath)) continue;
+                    string fileToImport = item.MatchedSourcePath;
+                    if (fromZip && zip != null) {
+                        if (!IsSafeZipEntryName(item.MatchedSourcePath)) continue;
+                        var entry = zip.GetEntry(item.MatchedSourcePath);
+                        if (entry == null || entry.Length <= 0 || entry.Length > MaxEntryBytes) continue;
+                        string ext = Path.GetExtension(entry.Name);
+                        if (!IsSupportedImageName(entry.Name)) continue;
+                        fileToImport = Path.Combine(tempDir, "img-" + i + ext);
+                        entry.ExtractToFile(fileToImport, true);
+                    }
+                    string managed;
+                    bool hasAlpha;
+                    string impErr;
+                    if (CustomDeviceCardImageStore.ImportCardImageForDevice(item.DeviceKey, fileToImport, out managed, out hasAlpha, out impErr)) {
+                        targetPref.DeviceCustomCardImages[item.DeviceKey] = managed;
+                        targetPref.DeviceCustomCardImageFits[item.DeviceKey] = hasAlpha ? "contain" : "cover";
+                        appliedCount++;
+                    }
+                }
+                return true;
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("card_match", "apply:" + ex.GetType().Name);
+                error = "应用匹配图片失败：" + ex.Message;
+                return false;
+            } finally {
+                if (zip != null) zip.Dispose();
+                if (tempDir != null && Directory.Exists(tempDir)) {
+                    try { Directory.Delete(tempDir, true); } catch (Exception ex) { SafeDiagnostic.Transition("card_match", "tmp_del:" + ex.GetType().Name); }
+                }
+            }
+        }
+
+        static List<CardImageMatchCandidate> ScoreMatches(IList<ControlCenterDeviceItem> devices, List<AssetRef> assets) {
+            var results = new List<CardImageMatchCandidate>();
+            if (devices == null || assets.Count == 0) return results;
+            for (int i = 0; i < devices.Count; i++) {
+                var dev = devices[i];
+                if (dev == null || String.IsNullOrEmpty(dev.Key) || String.IsNullOrWhiteSpace(dev.Name)) continue;
+                AssetRef best = null;
+                int bestScore = 0;
+                for (int a = 0; a < assets.Count; a++) {
+                    var asset = assets[a];
+                    int s = ComputeMatchScore(dev.Name, dev.Kind, asset.StemLower);
+                    if (s > bestScore) {
+                        bestScore = s;
+                        best = asset;
+                    }
+                }
+                if (best != null && bestScore >= 48) {
+                    results.Add(new CardImageMatchCandidate {
+                        DeviceKey = dev.Key,
+                        DeviceName = dev.Name,
+                        DeviceKind = dev.Kind,
+                        MatchedSourcePath = best.SourcePath,
+                        MatchedDisplayName = best.DisplayName,
+                        FromZip = best.FromZip,
+                        Score = bestScore,
+                        Selected = bestScore >= 60
+                    });
+                }
+            }
+            return results;
+        }
+
+        static AssetRef BuildAssetRef(string sourcePath, string displayName, string fullHint, bool fromZip) {
+            string stem = Path.GetFileNameWithoutExtension(displayName ?? "");
+            return new AssetRef {
+                SourcePath = sourcePath,
+                DisplayName = displayName,
+                StemLower = stem.ToLowerInvariant(),
+                Compact = NormalizeCompact(stem),
+                Tokens = ExtractCoreTokens(stem),
+                KindHint = InferKindFromPath(fullHint),
+                FromZip = fromZip
+            };
+        }
+
+        static string InferKindFromPath(string text) {
+            if (String.IsNullOrEmpty(text)) return null;
+            string s = text.ToLowerInvariant();
+            if (s.Contains("mouse") || s.Contains("鼠标")) return "mouse";
+            if (s.Contains("keyboard") || s.Contains("键盘")) return "keyboard";
+            if (s.Contains("mic") || s.Contains("麦克风") || s.Contains("话筒")) return "mic";
+            if (s.Contains("speaker") || s.Contains("音箱") || s.Contains("音响")) return "speaker";
+            if (s.Contains("gamepad") || s.Contains("手柄") || s.Contains("controller")) return "gamepad";
+            if (s.Contains("headset") || s.Contains("earbud") || s.Contains("tws") || s.Contains("耳机")) return "headset";
+            return null;
+        }
+
+        static string NormalizeCompact(string raw) {
+            if (String.IsNullOrEmpty(raw)) return "";
+            var sb = new StringBuilder(raw.Length);
+            for (int i = 0; i < raw.Length; i++) {
+                char c = Char.ToLowerInvariant(raw[i]);
+                if (Char.IsLetterOrDigit(c)) sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
+        static string[] ExtractCoreTokens(string raw) {
+            var list = new List<string>();
+            if (String.IsNullOrEmpty(raw)) return list.ToArray();
+            string lower = raw.ToLowerInvariant();
+            char[] seps = { ' ', '\t', '-', '_', '/', '\\', '(', ')', '（', '）', '+', '·', ',', '.', '[', ']' };
+            string[] parts = lower.Split(seps, StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < parts.Length; i++) {
+                string p = parts[i].Trim();
+                if (p.Length < 2) continue;
+                bool noise = false;
+                for (int n = 0; n < NoiseTokens.Length; n++) {
+                    if (String.Equals(p, NoiseTokens[n], StringComparison.OrdinalIgnoreCase)) { noise = true; break; }
+                }
+                if (!noise) list.Add(p);
+            }
+            return list.ToArray();
+        }
+
+        static bool ContainsWord(string text, string word) {
+            if (String.IsNullOrEmpty(text) || String.IsNullOrEmpty(word)) return false;
+            string lower = text.ToLowerInvariant();
+            int idx = lower.IndexOf(word, StringComparison.Ordinal);
+            while (idx >= 0) {
+                bool leftOk = idx == 0 || !Char.IsLetterOrDigit(lower[idx - 1]);
+                bool rightOk = idx + word.Length >= lower.Length || !Char.IsLetterOrDigit(lower[idx + word.Length]);
+                if (leftOk && rightOk) return true;
+                idx = lower.IndexOf(word, idx + 1, StringComparison.Ordinal);
+            }
+            return false;
+        }
+    }
+
+    // 素材包一键批量匹配确认弹窗
+    internal sealed class CardImageBatchMatchDialog : ThemedDialog {
+        readonly ThemePalette palette;
+        readonly List<CheckBox> checks = new List<CheckBox>();
+        readonly List<CardImageMatchCandidate> candidates;
+
+        internal List<CardImageMatchCandidate> SelectedCandidates { get; private set; }
+
+        internal CardImageBatchMatchDialog(ThemePalette palette, bool dark, string sourceLabel, List<CardImageMatchCandidate> candidates)
+            : base(dark) {
+            this.palette = palette ?? ThemePalette.Current(dark);
+            this.candidates = candidates ?? new List<CardImageMatchCandidate>();
+            SelectedCandidates = new List<CardImageMatchCandidate>();
+
+            Text = "从素材包一键匹配真机图";
+            Name = "CardImageBatchMatchDialog";
+            ClientSize = new Size(620, 440);
+            BackColor = this.palette.WindowBackground;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.CenterParent;
+            HandleCreated += delegate { ThemedTitleBar.Apply(Handle, Theme, this.palette.WindowBackground); };
+
+            var root = new TableLayoutPanel {
+                Dock = DockStyle.Fill,
+                ColumnCount = 1,
+                RowCount = 3,
+                Padding = new Padding(20, 16, 20, 14),
+                BackColor = this.palette.WindowBackground
+            };
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            var hint = Caption("来源：" + (sourceLabel ?? "本地素材包") + " · 已为以下设备匹配到相似图片，确认勾选后批量应用：", false, true);
+            hint.BackColor = this.palette.WindowBackground;
+            hint.ForeColor = ControlCenterTokens.SecondaryText(this.palette, dark);
+            hint.Margin = new Padding(0, 0, 0, 10);
+            root.Controls.Add(hint, 0, 0);
+
+            var listPanel = new Panel {
+                Dock = DockStyle.Fill,
+                AutoScroll = true,
+                BackColor = this.palette.Card,
+                Padding = new Padding(12, 10, 12, 10),
+                Margin = new Padding(0, 0, 0, 12)
+            };
+            if (this.candidates.Count == 0) {
+                var empty = Caption("未在所选素材包中找到与当前设备型号高度匹配的图片。\n你可以手动选择对应设备单张换图，或等待后续素材包更新。", false, true);
+                empty.BackColor = this.palette.Card;
+                empty.Dock = DockStyle.Top;
+                empty.Margin = new Padding(4, 18, 4, 4);
+                listPanel.Controls.Add(empty);
+            } else {
+                for (int i = this.candidates.Count - 1; i >= 0; i--) {
+                    var c = this.candidates[i];
+                    var cb = new CheckBox {
+                        Dock = DockStyle.Top,
+                        Checked = c.Selected,
+                        Height = 34,
+                        Text = String.Format("{0}  →  {1}（匹配度 {2}%）", c.DeviceName, c.MatchedDisplayName, c.Score),
+                        ForeColor = this.palette.Foreground,
+                        BackColor = this.palette.Card,
+                        AutoEllipsis = true,
+                        Tag = c
+                    };
+                    checks.Add(cb);
+                    listPanel.Controls.Add(cb);
+                }
+            }
+            root.Controls.Add(listPanel, 0, 1);
+
+            var foot = new FlowLayoutPanel {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                FlowDirection = FlowDirection.RightToLeft,
+                BackColor = this.palette.WindowBackground,
+                Margin = Padding.Empty
+            };
+            var cancelBtn = new ThemedButton(Theme) { Text = "取消", DialogResult = DialogResult.Cancel, AutoSize = true };
+            var applyBtn = new ThemedButton(Theme, ThemedButtonKind.Primary) { Text = "批量应用选中项", Enabled = this.candidates.Count > 0, AutoSize = true };
+            applyBtn.Click += delegate {
+                var chosen = new List<CardImageMatchCandidate>();
+                for (int i = 0; i < checks.Count; i++) {
+                    var item = checks[i].Tag as CardImageMatchCandidate;
+                    if (item != null) {
+                        item.Selected = checks[i].Checked;
+                        if (item.Selected) chosen.Add(item);
+                    }
+                }
+                SelectedCandidates = chosen;
+                DialogResult = DialogResult.OK;
+                Close();
+            };
+            foot.Controls.Add(cancelBtn);
+            foot.Controls.Add(applyBtn);
+            root.Controls.Add(foot, 0, 2);
+
+            AcceptButton = applyBtn;
+            CancelButton = cancelBtn;
+            Controls.Add(root);
+        }
+    }
+}

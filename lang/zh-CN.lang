@@ -3,12 +3,20 @@
 
 app.title = MyFinder 控制中心
 nav.devices = 设备
+nav.scenes = 场景联动
+nav.studio = 桌搭与报告
 nav.appearance = 外观
 nav.placement = 显示位置
 nav.plugins = 桌面插件
 nav.alerts = 提醒
 nav.diagnostics = 诊断与反馈
 nav.settings = 设置
+
+scenes.title = 场景联动
+scenes.subtitle = 根据全屏应用、指定进程或一键开关，自动联动切换音频输出、鼠标 DPI 与免打扰
+
+studio.title = 桌搭与报告
+studio.subtitle = 一键生成高清桌搭电量海报、查看电池健康周期报告，或导出备份包跨设备迁移
 
 devices.title = 设备
 devices.subtitle = 查看外设电量、续航趋势与快捷设置
@@ -280,8 +288,8 @@ placement.tag.enabled = 已启用
 placement.tag.disabled = 未启用
 placement.tag.hidden = 已隐藏
 placement.tag.temp_restored = 临时恢复
-placement.tag.exp_enabled = 已启用 · 实验
-placement.tag.exp_disabled = 未启用 · 实验
+placement.tag.exp_enabled = 已启用
+placement.tag.exp_disabled = 未启用
 placement.preview_anim_btn = ▶ 试看动效
 placement.surface.auto_blend = 自动融合
 placement.surface.transparent = 全透明
@@ -312,7 +320,7 @@ placement.widget.topmost.title = 总在最前
 placement.widget.fullscreen.title = 全屏游戏 / 视频防打扰
 placement.widget.maximized.title = 窗口最大化时缩为指示条
 placement.widget.max_devices.title = 收起时最多显示设备数
-placement.taskbar.enable.title = 启用任务栏电量（实验）
+placement.taskbar.enable.title = 启用任务栏电量
 placement.taskbar.card_opacity.title = 卡片不透明度
 placement.taskbar.geo_style.title = 几何风格
 placement.taskbar.display_style.title = 显示样式
@@ -362,7 +370,7 @@ plugins.opacity.desc = 实时调节桌面插件的整体显示强度，支持 60
 plugins.folder.title = 自定义皮肤目录
 plugins.folder.desc = 将 .json 皮肤放入该目录即可实时热重载，主程序升级不会覆盖
 plugins.folder.open_btn = 打开目录
-menu.custom_card_image.official_pack = 获取官方 260+ 透明素材包
+menu.custom_card_image.official_pack = 获取官方 320+ 透明素材包
 card_img.preview.pack_btn = 获取官方素材包 ▾
 card_img.pack.extract_copied = 已复制素材库提取码（{0}），正在打开网盘…
 card_img.preview.theme_label = 预览背景
@@ -385,3 +393,4 @@ menu.tray_pin.unset_done = 已恢复自动选择托盘图标
 menu.device_hide.hide = 在主面板隐藏
 menu.device_hide.show = 恢复在主面板显示
 menu.device_hide.remove_ghost = 取消隐藏并移除此离线记录
+devices.showcase.add_btn = 添加展示卡

@@ -12,6 +12,7 @@ namespace AtkBattery {
         public int Flow;
         // Devices contains DEVICE_STATE_ACTIVE endpoints only, from EnumAudioEndpoints.
         public int? FormFactor;
+        public bool? Muted;
     }
     public sealed class AudioReading {
         public string ActiveOutput = "other";
@@ -170,6 +171,141 @@ namespace AtkBattery {
                             rollbackError);
                     } finally {
                         ReleaseCom(policyObject);
+                    }
+                }
+            });
+        }
+
+        // Switch the normal/media output to a specific active render endpoint ID.
+        // Communications default and recording endpoints are deliberately preserved.
+        internal static AudioReading SwitchOutputById(string targetEndpointId) {
+            string targetId = String.IsNullOrWhiteSpace(targetEndpointId) ? null : targetEndpointId.Trim();
+            if (String.IsNullOrEmpty(targetId))
+                return FailedReading("请选择要切换的输出设备。");
+            return OnAudioThread(delegate {
+                using (var session = new AudioSession()) {
+                    AudioReading before = ReadCore(session);
+                    bool found = false;
+                    if (before.Devices != null) {
+                        for (int i = 0; i < before.Devices.Length; i++) {
+                            var dev = before.Devices[i];
+                            if (dev != null && dev.Flow == 0 && SameId(dev.Id, targetId)) { found = true; break; }
+                        }
+                    }
+                    if (!found) {
+                        before.Error = AddError(before.Error, "未找到所选输出设备，未更改默认音源。");
+                        before.OperationSucceeded = false;
+                        return before;
+                    }
+                    if (String.IsNullOrEmpty(before.ConsoleOutputId) || String.IsNullOrEmpty(before.MultimediaOutputId)) {
+                        before.Error = AddError(before.Error, "无法读取原默认音源，未更改默认设备。");
+                        before.OperationSucceeded = false;
+                        return before;
+                    }
+                    object policyObject = null;
+                    bool attempted = false;
+                    try {
+                        policyObject = new PolicyConfigClient();
+                        var policy = (IPolicyConfig)policyObject;
+                        if (!SameId(before.ConsoleOutputId, targetId)) {
+                            attempted = true;
+                            Check(policy.SetDefaultEndpoint(targetId, Role.Console), "切换系统音源");
+                        }
+                        if (!SameId(before.MultimediaOutputId, targetId)) {
+                            attempted = true;
+                            Check(policy.SetDefaultEndpoint(targetId, Role.Multimedia), "切换媒体音源");
+                        }
+                        AudioReading after = ReadCore(session);
+                        if (!SameId(after.ConsoleOutputId, targetId) || !SameId(after.MultimediaOutputId, targetId))
+                            throw new InvalidOperationException("默认音源切换后核验不一致。");
+                        if (!SameId(before.CommunicationsOutputId, after.CommunicationsOutputId))
+                            throw new InvalidOperationException("通讯默认音源发生意外变化。");
+                        after.OperationSucceeded = true;
+                        return after;
+                    } catch (Exception ex) {
+                        string rollbackError = null;
+                        if (attempted && policyObject != null) {
+                            rollbackError = RestoreOutputs((IPolicyConfig)policyObject, session, before);
+                        }
+                        return ReadAfterFailure(
+                            delegate { return ReadCore(session); },
+                            Describe(ex),
+                            attempted,
+                            "已恢复原默认音源。",
+                            rollbackError);
+                    } finally {
+                        ReleaseCom(policyObject);
+                    }
+                }
+            });
+        }
+
+        // Mute or unmute a specific active audio endpoint by ID and verify readback.
+        internal static AudioReading SetEndpointMute(string targetEndpointId, bool mute) {
+            string targetId = String.IsNullOrWhiteSpace(targetEndpointId) ? null : targetEndpointId.Trim();
+            if (String.IsNullOrEmpty(targetId))
+                return FailedReading("请选择要静音的音频端点。");
+            return OnAudioThread(delegate {
+                using (var session = new AudioSession()) {
+                    AudioReading before = ReadCore(session);
+                    bool found = false;
+                    if (before.Devices != null) {
+                        for (int i = 0; i < before.Devices.Length; i++) {
+                            var dev = before.Devices[i];
+                            if (dev != null && SameId(dev.Id, targetId)) { found = true; break; }
+                        }
+                    }
+                    if (!found) {
+                        before.Error = AddError(before.Error, "未找到所选音频设备，未更改静音状态。");
+                        before.OperationSucceeded = false;
+                        return before;
+                    }
+                    IMMDevice device = null;
+                    object volumeObject = null;
+                    bool oldMute = false;
+                    bool oldMuteRead = false;
+                    bool attempted = false;
+                    try {
+                        Check(session.Enumerator.GetDevice(targetId, out device), "打开音频设备");
+                        Guid iid = VolumeInterfaceId;
+                        Check(device.Activate(ref iid, 23, IntPtr.Zero, out volumeObject), "读取音量接口");
+                        var volume = (IAudioEndpointVolume)volumeObject;
+                        Check(volume.GetMute(out oldMute), "读取静音状态");
+                        oldMuteRead = true;
+                        if (oldMute != mute) {
+                            attempted = true;
+                            Guid context = ChangeContext;
+                            Check(volume.SetMute(mute, ref context), "设置静音状态");
+                        }
+                        bool actualMute;
+                        Check(volume.GetMute(out actualMute), "核验静音状态");
+                        if (actualMute != mute) throw new InvalidOperationException("静音设置后核验不一致。");
+                        AudioReading after = ReadCore(session);
+                        after.OperationSucceeded = true;
+                        return after;
+                    } catch (Exception ex) {
+                        string rollbackError = null;
+                        if (attempted && oldMuteRead && volumeObject != null) {
+                            try {
+                                var volume = (IAudioEndpointVolume)volumeObject;
+                                Guid context = ChangeContext;
+                                Check(volume.SetMute(oldMute, ref context), "恢复原静音状态");
+                                bool actualMute;
+                                Check(volume.GetMute(out actualMute), "核验静音恢复");
+                                if (actualMute != oldMute) throw new InvalidOperationException("静音状态恢复核验失败。");
+                            } catch (Exception rollbackEx) {
+                                rollbackError = "恢复原静音状态失败：" + Describe(rollbackEx);
+                            }
+                        }
+                        return ReadAfterFailure(
+                            delegate { return ReadCore(session); },
+                            Describe(ex),
+                            attempted,
+                            "已恢复原静音状态。",
+                            rollbackError);
+                    } finally {
+                        ReleaseCom(volumeObject);
+                        ReleaseCom(device);
                     }
                 }
             });
@@ -418,9 +554,40 @@ namespace AtkBattery {
             else if (headset != null && SameId(result.ConsoleOutputId, headset.Id)) result.ActiveOutput = "headset";
             var descriptions = new List<string>();
             var choices = new List<AudioDeviceChoice>();
+            HashSet<string> showcaseEndpointIds = null;
+            if (bindings != null && bindings.ShowcaseDevices != null && bindings.ShowcaseDevices.Count > 0) {
+                showcaseEndpointIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                for (int si = 0; si < bindings.ShowcaseDevices.Count; si++) {
+                    var sd = bindings.ShowcaseDevices[si];
+                    if (sd == null) continue;
+                    if (!String.IsNullOrWhiteSpace(sd.OutputEndpointId)) showcaseEndpointIds.Add(sd.OutputEndpointId.Trim());
+                    if (!String.IsNullOrWhiteSpace(sd.InputEndpointId)) showcaseEndpointIds.Add(sd.InputEndpointId.Trim());
+                }
+            }
             foreach (var endpoint in endpoints) {
                 descriptions.Add((endpoint.Flow == 0 ? "render" : "capture") + " | " + endpoint.Name + " | " + endpoint.InterfaceName + " | " + endpoint.Id);
-                choices.Add(new AudioDeviceChoice { Id=endpoint.Id, Name=endpoint.Name, InterfaceName=endpoint.InterfaceName, Flow=endpoint.Flow, FormFactor=endpoint.FormFactor });
+                bool? epMuted = null;
+                bool readMute = endpoint.Flow == 1 || (showcaseEndpointIds != null && !String.IsNullOrEmpty(endpoint.Id) && showcaseEndpointIds.Contains(endpoint.Id));
+                if (readMute && !String.IsNullOrEmpty(endpoint.Id)) {
+                    IMMDevice epDev = null;
+                    object epVol = null;
+                    try {
+                        if (session.Enumerator.GetDevice(endpoint.Id, out epDev) >= 0 && epDev != null) {
+                            Guid iid = VolumeInterfaceId;
+                            if (epDev.Activate(ref iid, 23, IntPtr.Zero, out epVol) >= 0 && epVol != null) {
+                                bool m;
+                                if (((IAudioEndpointVolume)epVol).GetMute(out m) >= 0) epMuted = m;
+                            }
+                        }
+                    } catch (Exception ex) {
+                        SafeDiagnostic.Transition("audio", "choice_mute:" + ex.GetType().Name);
+                        epMuted = null;
+                    } finally {
+                        ReleaseCom(epVol);
+                        ReleaseCom(epDev);
+                    }
+                }
+                choices.Add(new AudioDeviceChoice { Id=endpoint.Id, Name=endpoint.Name, InterfaceName=endpoint.InterfaceName, Flow=endpoint.Flow, FormFactor=endpoint.FormFactor, Muted=epMuted });
             }
             result.Endpoints = descriptions.ToArray();
             result.Devices = choices.ToArray();

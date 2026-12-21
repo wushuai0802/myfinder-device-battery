@@ -264,6 +264,11 @@ namespace MyFinderSkinWidget {
 
         LoadedSkin activeSkin;
         ApiSnapshot latestSnapshot;
+        readonly Dictionary<string, Bitmap> devicePhotoCache = new Dictionary<string, Bitmap>(StringComparer.Ordinal);
+        readonly LinkedList<string> devicePhotoLru = new LinkedList<string>();
+        readonly HashSet<string> devicePhotoFetching = new HashSet<string>(StringComparer.Ordinal);
+        readonly Dictionary<string, DateTime> devicePhotoNegativeUtc = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        const int MaxDevicePhotoCache = 32;
         ApiConnectionState connectionState = ApiConnectionState.WaitingForApi;
         string statusHint = "正在检测 MyFinder 本机接口…";
         string reloadError = "";
@@ -547,9 +552,90 @@ namespace MyFinderSkinWidget {
                 latestSnapshot = snap;
                 connectionState = ApiConnectionState.Connected;
                 statusHint = "已连接";
+                SyncDevicePhotoCache(snap);
                 UpdateTrayTooltip();
                 PushViewState();
             });
+        }
+
+        void ClearDevicePhotoCache() {
+            foreach (var kv in devicePhotoCache) {
+                if (kv.Value != null) kv.Value.Dispose();
+            }
+            devicePhotoCache.Clear();
+            devicePhotoLru.Clear();
+            devicePhotoNegativeUtc.Clear();
+        }
+
+        void SyncDevicePhotoCache(ApiSnapshot snap) {
+            bool want = snap != null && snap.VisualPreferences != null && snap.VisualPreferences.ShowDevicePhotos && snap.Devices != null;
+            if (!want) {
+                if (devicePhotoCache.Count > 0 || devicePhotoNegativeUtc.Count > 0) ClearDevicePhotoCache();
+                return;
+            }
+            DateTime nowUtc = DateTime.UtcNow;
+            for (int i = 0; i < snap.Devices.Count; i++) {
+                var dev = snap.Devices[i];
+                if (dev == null || String.IsNullOrEmpty(dev.Id)) continue;
+                string id = dev.Id;
+                if (devicePhotoCache.ContainsKey(id)) {
+                    devicePhotoLru.Remove(id);
+                    devicePhotoLru.AddLast(id);
+                    continue;
+                }
+                DateTime negAt;
+                if (devicePhotoNegativeUtc.TryGetValue(id, out negAt) && (nowUtc - negAt).TotalSeconds < 30.0) continue;
+                if (!devicePhotoFetching.Add(id)) continue;
+                var client = apiClient;
+                if (client == null) { devicePhotoFetching.Remove(id); continue; }
+                ThreadPool.QueueUserWorkItem(delegate {
+                    Bitmap decoded = null;
+                    try {
+                        byte[] png = client.TryFetchDevicePhoto(id);
+                        if (png != null && png.Length >= 8) {
+                            using (var ms = new MemoryStream(png, false))
+                            using (var tmp = Image.FromStream(ms, false, true)) {
+                                if (tmp.Width > 0 && tmp.Width <= 256 && tmp.Height > 0 && tmp.Height <= 256) {
+                                    decoded = new Bitmap(tmp.Width, tmp.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                                    using (var gg = Graphics.FromImage(decoded)) {
+                                        gg.Clear(Color.Transparent);
+                                        gg.DrawImage(tmp, 0, 0, tmp.Width, tmp.Height);
+                                    }
+                                }
+                            }
+                        }
+                    } catch (Exception ex) {
+                        Debug.WriteLine("DevicePhotoDecode: " + ex.GetType().Name);
+                        if (decoded != null) { decoded.Dispose(); decoded = null; }
+                    }
+                    Bitmap ready = decoded;
+                    MarshalToUiThread(delegate {
+                        devicePhotoFetching.Remove(id);
+                        if (disposed) {
+                            if (ready != null) ready.Dispose();
+                            return;
+                        }
+                        if (ready == null) {
+                            devicePhotoNegativeUtc[id] = DateTime.UtcNow;
+                            return;
+                        }
+                        devicePhotoNegativeUtc.Remove(id);
+                        Bitmap old;
+                        if (devicePhotoCache.TryGetValue(id, out old) && old != null) old.Dispose();
+                        devicePhotoCache[id] = ready;
+                        devicePhotoLru.Remove(id);
+                        devicePhotoLru.AddLast(id);
+                        while (devicePhotoLru.Count > MaxDevicePhotoCache) {
+                            string evict = devicePhotoLru.First.Value;
+                            devicePhotoLru.RemoveFirst();
+                            Bitmap eb;
+                            if (devicePhotoCache.TryGetValue(evict, out eb) && eb != null) eb.Dispose();
+                            devicePhotoCache.Remove(evict);
+                        }
+                        PushViewState();
+                    });
+                });
+            }
         }
 
         void OnMicroEventReceived(ApiMicroEvent ev) {
@@ -589,7 +675,7 @@ namespace MyFinderSkinWidget {
 
         void PushViewState() {
             if (window != null && !window.IsDisposed) {
-                window.ApplyViewState(activeSkin, latestSnapshot, connectionState, statusHint, reloadError);
+                window.ApplyViewState(activeSkin, latestSnapshot, connectionState, statusHint, reloadError, DateTime.UtcNow, devicePhotoCache);
             }
         }
 
@@ -832,6 +918,7 @@ namespace MyFinderSkinWidget {
                     userSkinWatcher = null;
                 }
                 if (apiClient != null) apiClient.Dispose();
+                ClearDevicePhotoCache();
                 DisposeTrayIcon();
                 if (window != null && !window.IsDisposed) {
                     window.FormClosed -= OnWindowFormClosed;

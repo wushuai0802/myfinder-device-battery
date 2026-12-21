@@ -88,6 +88,7 @@ F108_REQUEST = [0x00, 0x20, 0x01] + [0] * 29 + [0x21]
 RK_SONIX_VID = 0x342D
 RK_SONIX_PID = 0xE487
 RK_SONIX_INTERFACE = 1
+RK_SONIX_INTERFACES = frozenset({1, 2})
 RK_SONIX_PRODUCT = "RK2.4G Dongle"
 RK_SONIX_NAME = "Royal Kludge R87 (2.4G)"
 
@@ -341,7 +342,7 @@ class AulaF108ProProvider(BatteryHidProvider):
 
 
 class RkSonix33Provider(BatteryHidProvider):
-    """Isolated 342D:E487 (RK R87 / RK2.4G Dongle) MI_01 FF60:0061 33-byte Sonix reader (Grade C)."""
+    """Isolated 342D:E487 (RK R87 / RK2.4G Dongle) MI_01/MI_02 FF60:0061 33-byte Sonix reader (Grade C)."""
     name = "aula_keyboard"
     vid, pids = RK_SONIX_VID, {RK_SONIX_PID: RK_SONIX_NAME}
     collection = (0xFF60, 0x0061)
@@ -369,7 +370,7 @@ class RkSonix33Provider(BatteryHidProvider):
                         and type(i.get("product_id")) is int and i["product_id"] == RK_SONIX_PID
                         and type(i.get("usage_page")) is int and type(i.get("usage")) is int
                         and (i["usage_page"], i["usage"]) == self.collection)
-                or (type(i.get("interface_number")) is int and i["interface_number"] == RK_SONIX_INTERFACE)
+                or (type(i.get("interface_number")) is int and i["interface_number"] in RK_SONIX_INTERFACES)
             ]
         info = super()._pick(dict_infos)
         if info is None:
@@ -379,7 +380,7 @@ class RkSonix33Provider(BatteryHidProvider):
             self._diag.append("physical parent unresolved; uniqueness unknown: nothing sent")
             return None
         if (type(info.get("interface_number")) is not int
-                or info["interface_number"] != RK_SONIX_INTERFACE
+                or info["interface_number"] not in RK_SONIX_INTERFACES
                 or info.get("product_string") != RK_SONIX_PRODUCT):
             self._diag.append("unverified AULA keyboard interface/product: nothing sent")
             return None

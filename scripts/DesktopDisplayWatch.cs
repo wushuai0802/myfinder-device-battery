@@ -453,5 +453,40 @@ namespace AtkBatteryTray {
             }
             return snap;
         }
+
+        internal static bool TryGetForegroundProcessInfo(out string processExeName, out bool isFullscreen) {
+            processExeName = null;
+            isFullscreen = false;
+            try {
+                IntPtr fg = GetForegroundWindow();
+                if (fg == IntPtr.Zero) return false;
+                if (fg == GetShellWindow() || fg == GetDesktopWindow()) return false;
+                uint pid = 0;
+                GetWindowThreadProcessId(fg, out pid);
+                if (pid == 0 || (int)pid == OwnProcessId) return false;
+                var snap = Capture(Screen.FromHandle(fg));
+                var obs = Evaluate(snap);
+                isFullscreen = obs == DisplayObstruction.Fullscreen || obs == DisplayObstruction.UncertainFullscreen;
+                IntPtr hProc = IntPtr.Zero;
+                try {
+                    hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+                    if (hProc != IntPtr.Zero) {
+                        var sb = new StringBuilder(512);
+                        uint size = (uint)sb.Capacity;
+                        if (QueryFullProcessImageName(hProc, 0, sb, ref size) && size > 0) {
+                            int safeLen = (int)Math.Min((uint)sb.Length, size);
+                            string fullPath = sb.ToString(0, safeLen);
+                            processExeName = Path.GetFileName(fullPath);
+                        }
+                    }
+                } finally {
+                    if (hProc != IntPtr.Zero) CloseHandle(hProc);
+                }
+                return !String.IsNullOrEmpty(processExeName) || isFullscreen;
+            } catch (Exception ex) {
+                AtkBattery.SafeDiagnostic.Transition("display_watch", "fg_proc:" + ex.GetType().Name);
+                return false;
+            }
+        }
     }
 }

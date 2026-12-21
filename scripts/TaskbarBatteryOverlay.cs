@@ -1103,7 +1103,7 @@ namespace AtkBatteryTray {
                     }
                 }
                 foreach (var c in orderedCards) {
-                    if (c == null || c.Id == "empty" || c.AudioOnly) continue;
+                    if (c == null || c.Id == "empty" || c.AudioOnly || c.ShowcaseAudio || AudioBindings.IsShowcaseDeviceKey(c.Id)) continue;
                     if (!String.IsNullOrEmpty(c.Id)) seenIds.Add(c.Id);
                     if (!String.IsNullOrEmpty(c.MergedPartnerId)) seenIds.Add(c.MergedPartnerId);
                     if (pref != null && pref.ManualMergedPairs != null) {
@@ -1191,7 +1191,7 @@ namespace AtkBatteryTray {
                 }
             }
             foreach (var card in orderedCards) {
-                if (card == null || card.Id == "empty" || card.AudioOnly) continue;
+                if (card == null || card.Id == "empty" || card.AudioOnly || card.ShowcaseAudio || AudioBindings.IsShowcaseDeviceKey(card.Id)) continue;
                 var bv = card.Battery;
                 bool fresh = bv != null && bv.Fresh;
                 if (hideOfflineDevices && !fresh) continue;
@@ -1349,7 +1349,7 @@ namespace AtkBatteryTray {
                                 : (showDimmedPercent ? MicroAnimationEngine.WithAlpha(flatPal.Muted, effectiveDark ? 0.72f : 0.68f) : sem.Icon));
                         float iconSize = size.Width < 40f ? 11.5f : 13f;
                         float iconX = (size.Width - iconSize) / 2f;
-                        CompactRenderer.DrawDeviceIcon(g, it.Id, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF(iconX, y + 2f, iconSize, iconSize), iconFg, !it.Fresh);
+                        CompactRenderer.DrawDeviceIcon(g, it.Id, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF(iconX, y + 2f, iconSize, iconSize), iconFg, !it.Fresh, true);
                         if (charging) {
                             float boltSize = 7.5f;
                             float boltX = Math.Min(size.Width - boltSize - 1.5f, iconX + iconSize - 0.5f);
@@ -1414,7 +1414,7 @@ namespace AtkBatteryTray {
                         : (hasCustomFg
                             ? (it.Fresh ? customFg : MicroAnimationEngine.WithAlpha(customFg, showDimmedPercent ? 0.46f : 0.58f))
                             : (showDimmedPercent ? MicroAnimationEngine.WithAlpha(flatPal.Muted, effectiveDark ? 0.72f : 0.68f) : sem.Icon));
-                    CompactRenderer.DrawDeviceIcon(g, it.Id, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF(x + 1f, 6.5f, 15f, 15f), iconFg, !it.Fresh);
+                    CompactRenderer.DrawDeviceIcon(g, it.Id, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF(x + 1f, 6.5f, 15f, 15f), iconFg, !it.Fresh, true);
                     textX = x + 21f;
                     textW = itemW - 21f;
                 }
@@ -1629,7 +1629,7 @@ namespace AtkBatteryTray {
         readonly System.Windows.Forms.Timer startupVerifyTimer = new System.Windows.Forms.Timer { Interval = 1500 };
         readonly System.Windows.Forms.Timer flyoutSettleTimer = new System.Windows.Forms.Timer { Interval = 25 };
         readonly System.Windows.Forms.Timer fullscreenSettleTimer = new System.Windows.Forms.Timer { Interval = 140 };
-        readonly System.Windows.Forms.Timer animTimer = new System.Windows.Forms.Timer { Interval = 16 };
+        object animMotionHandle;
         static readonly int[] FlyoutSettleIntervalsMs = new int[] { 20, 70, 180, 380 };
         static readonly int[] AppFocusSettleIntervalsMs = new int[] { 35, 110, 260 };
         static readonly int[] FullscreenSettleIntervalsMs = new int[] { 35, 110, 260, 500 };
@@ -1746,7 +1746,6 @@ namespace AtkBatteryTray {
                 fullscreenExitConfirmed = true;
                 EvaluateAndRender();
             };
-            animTimer.Tick += delegate { StepMicroAnimation(); };
             MouseDown += HandleMouseDown;
             MouseMove += HandleMouseMove;
             MouseUp += HandleMouseUp;
@@ -1755,7 +1754,20 @@ namespace AtkBatteryTray {
 
         internal TaskbarOverlayPlacement LastPlacement { get { return lastPlacement; } }
         internal bool OverlayVisible { get { return overlayVisible; } }
-        internal bool IsMicroAnimating { get { return animTimer.Enabled; } }
+        internal bool IsMicroAnimating { get { return animMotionHandle != null; } }
+
+        void StartMicroAnimMotion() {
+            if (animMotionHandle != null || IsDisposed || Disposing) return;
+            animMotionHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
+                return StepMicroAnimation();
+            });
+        }
+
+        void StopMicroAnimMotion() {
+            var handle = animMotionHandle;
+            animMotionHandle = null;
+            if (handle != null) SharedMotionDriver.Unsubscribe(handle);
+        }
         internal void NotifyFirstAdapted(string deviceId) {
             if (String.IsNullOrEmpty(deviceId)) return;
             pendingFirstAdaptedId = deviceId;
@@ -1780,15 +1792,15 @@ namespace AtkBatteryTray {
             return Screen.PrimaryScreen != null ? Screen.PrimaryScreen.DeviceName : null;
         }
 
-        void StepMicroAnimation() {
+        bool StepMicroAnimation() {
             if (IsDisposed || Disposing || !overlayVisible || isVerticalLayout || dragging) {
-                animTimer.Stop();
-                return;
+                animMotionHandle = null;
+                return false;
             }
             var pref = DeviceSettings.Current;
             if (!CanRunMicroAnimations(pref)) {
-                animTimer.Stop();
-                return;
+                animMotionHandle = null;
+                return false;
             }
             double nowMs = animClock.Elapsed.TotalMilliseconds;
             float dt = (float)((nowMs - lastAnimMs) / 1000.0);
@@ -1797,9 +1809,11 @@ namespace AtkBatteryTray {
             microAnim.Step(dt, nowMs, lastEffectiveStyle, cfg.ShowIcons, out lastSpotP, out lastEventT, lastEffectiveLayoutMode, cfg.EarbudsDisplayMode);
             lastRenderKey = null;
             EvaluateAndRender();
-            if (!microAnim.IsAnimating) {
-                animTimer.Stop();
+            bool keep = microAnim.IsAnimating;
+            if (!keep) {
+                animMotionHandle = null;
             }
+            return keep;
         }
         internal int LastCommitError { get { return lastCommitError; } }
         internal int ZPromoteCount { get { return zPromoteCount; } }
@@ -1819,7 +1833,7 @@ namespace AtkBatteryTray {
         }
 
         protected override void OnHandleDestroyed(EventArgs e) {
-            if (animTimer.Enabled) animTimer.Stop();
+            StopMicroAnimMotion();
             if (startupVerifyTimer.Enabled) startupVerifyTimer.Stop();
             if (flyoutSettleTimer.Enabled) flyoutSettleTimer.Stop();
             if (fullscreenSettleTimer.Enabled) fullscreenSettleTimer.Stop();
@@ -1837,7 +1851,7 @@ namespace AtkBatteryTray {
         protected override void OnVisibleChanged(EventArgs e) {
             base.OnVisibleChanged(e);
             if (!Visible) {
-                if (animTimer.Enabled) animTimer.Stop();
+                StopMicroAnimMotion();
                 if (flyoutSettleTimer.Enabled) flyoutSettleTimer.Stop();
                 backdropDebouncer.Cancel();
             }
@@ -2417,7 +2431,7 @@ namespace AtkBatteryTray {
             fullscreenExitConfirmed = false;
             fullscreenExitPendingSinceMs = -1;
             fullscreenExitGraceUntilMs = -1;
-            if (animTimer.Enabled) animTimer.Stop();
+            StopMicroAnimMotion();
             if (startupVerifyTimer.Enabled) startupVerifyTimer.Stop();
             if (flyoutSettleTimer.Enabled) flyoutSettleTimer.Stop();
             if (fullscreenSettleTimer.Enabled) fullscreenSettleTimer.Stop();
@@ -2476,8 +2490,10 @@ namespace AtkBatteryTray {
               .Append(surfaceMode ?? "").Append('|').Append(opacityPct).Append('|')
               .Append(customBgHex ?? "").Append('|').Append(customTextHex ?? "").Append('|')
               .Append(backdrop != null ? backdrop.AverageColor.ToArgb() : 0).Append(':').Append(backdrop != null && backdrop.IsHighVariance).Append('|')
-              .Append(CustomDeviceIconStore.CacheRevision).Append('|');
+              .Append(CustomDeviceIconStore.CacheRevision).Append('|')
+              .Append(CustomDeviceCardImageStore.CacheRevision).Append('|');
             var curPref = DeviceSettings.Current;
+            sb.Append(curPref != null ? (curPref.PopupDeviceVisualMode ?? "photo") : "photo").Append('|');
             if (list != null) {
                 for (int i = 0; i < list.Count; i++) {
                     var it = list[i];
@@ -2673,12 +2689,12 @@ namespace AtkBatteryTray {
             if (!vertical) {
                 microAnim.SyncItems(items, flatStyle, cfg.ShowIcons, animateAllowed, nowMs, firstId, effectiveLayoutMode, ebMode);
                 if (animateAllowed && microAnim.IsAnimating) {
-                    if (!animTimer.Enabled) {
+                    if (animMotionHandle == null) {
                         lastAnimMs = nowMs;
-                        animTimer.Start();
+                        StartMicroAnimMotion();
                     }
                 } else {
-                    if (animTimer.Enabled) animTimer.Stop();
+                    StopMicroAnimMotion();
                     lastSpotP = 0f;
                     lastEventT = 0f;
                 }
@@ -2694,8 +2710,8 @@ namespace AtkBatteryTray {
                         physicalLocation = pillPlace.PhysicalLocation;
                     }
                 }
-            } else if (animTimer.Enabled) {
-                animTimer.Stop();
+            } else {
+                StopMicroAnimMotion();
             }
 
             string renderKey = BuildRenderKey(physicalLocation, logicalSize, dpiScale, dark, pref.ThemeStyle, cfg.ShowIcons, VisualDesign.HighContrast, vertical, flatStyle, semanticMode, surfaceMode, cfg.OpacityPercent, currentBackdrop, cfg.CustomBackgroundColor, cfg.CustomTextColor, effectiveLayoutMode, ebMode, effectiveDockSide, offlineMode, items);
@@ -2812,7 +2828,7 @@ namespace AtkBatteryTray {
                 startupVerifyTimer.Stop();
                 flyoutSettleTimer.Stop();
                 fullscreenSettleTimer.Stop();
-                animTimer.Stop();
+                StopMicroAnimMotion();
             }
             base.Dispose(disposing);
             if (disposing) {
@@ -2820,7 +2836,6 @@ namespace AtkBatteryTray {
                 startupVerifyTimer.Dispose();
                 flyoutSettleTimer.Dispose();
                 fullscreenSettleTimer.Dispose();
-                animTimer.Dispose();
                 ClearAndDisposeMenuItems(contextMenu.Items);
                 contextMenu.Dispose();
                 surface.Dispose();

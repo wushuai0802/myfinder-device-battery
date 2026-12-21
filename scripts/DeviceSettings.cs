@@ -143,6 +143,178 @@ namespace AtkBattery {
         }
     }
     [DataContract]
+    public sealed class WebhookAlertSettings {
+        internal static readonly string[] AllTemplates = new[] {
+            "bark", "serverchan", "pushplus", "feishu", "dingtalk", "wecom", "telegram", "custom"
+        };
+        [DataMember(Order=0, EmitDefaultValue=false)] public bool Enabled;
+        [DataMember(Order=1)] public string Template = "bark";
+        [DataMember(Order=2, EmitDefaultValue=false)] public string Url;
+        [DataMember(Order=3)] public bool NotifyLow = true;
+        [DataMember(Order=4)] public bool NotifyCritical = true;
+        [DataMember(Order=5)] public bool NotifyFullCharge = true;
+        [DataMember(Order=6, EmitDefaultValue=false)] public bool NotifyCharging;
+        [OnDeserializing] void Defaults(StreamingContext context) {
+            Template = "bark";
+            NotifyLow = true;
+            NotifyCritical = true;
+            NotifyFullCharge = true;
+            NotifyCharging = false;
+        }
+        public WebhookAlertSettings Clone() { return (WebhookAlertSettings)MemberwiseClone(); }
+        internal static string NormalizeTemplate(string template) {
+            if (String.IsNullOrWhiteSpace(template)) return "bark";
+            string t = template.Trim().ToLowerInvariant();
+            for (int i = 0; i < AllTemplates.Length; i++) {
+                if (String.Equals(AllTemplates[i], t, StringComparison.Ordinal)) return AllTemplates[i];
+            }
+            return "custom";
+        }
+        internal static string LabelForTemplate(string template) {
+            switch (NormalizeTemplate(template)) {
+                case "bark": return "Bark (iOS)";
+                case "serverchan": return "Server酱";
+                case "pushplus": return "PushPlus";
+                case "feishu": return "飞书机器人";
+                case "dingtalk": return "钉钉机器人";
+                case "wecom": return "企业微信";
+                case "telegram": return "Telegram";
+                default: return "自定义 JSON";
+            }
+        }
+        internal void Normalize() {
+            Template = NormalizeTemplate(Template);
+            Url = String.IsNullOrWhiteSpace(Url) ? null : Url.Trim();
+            if (Url != null) {
+                if (Url.Length > 512) Url = null;
+                else {
+                    for (int i = 0; i < Url.Length; i++) {
+                        if (Char.IsControl(Url[i]) || DeviceSettings.IsBidiChar(Url[i])) { Url = null; break; }
+                    }
+                }
+            }
+        }
+    }
+
+    [DataContract]
+    public sealed class ScenePresetRule {
+        [DataMember(Order=0)] public string Id;
+        [DataMember(Order=1)] public string Name;
+        [DataMember(Order=2, EmitDefaultValue=false)] public bool Enabled;
+        [DataMember(Order=3, EmitDefaultValue=false)] public bool AutoTrigger;
+        [DataMember(Order=4, EmitDefaultValue=false)] public bool TriggerOnFullscreen;
+        [DataMember(Order=5, EmitDefaultValue=false)] public string ProcessNames;
+        [DataMember(Order=6, EmitDefaultValue=false)] public string TargetAudioOutput;
+        [DataMember(Order=7, EmitDefaultValue=false)] public int? TargetDpi;
+        [DataMember(Order=8, EmitDefaultValue=false)] public bool MuteBatteryPopups;
+        [DataMember(Order=9)] public bool RestoreOnExit = true;
+        [DataMember(Order=10, EmitDefaultValue=false)] public bool HideDesktopOverlays;
+        [OnDeserializing] void Defaults(StreamingContext context) {
+            RestoreOnExit = true;
+        }
+        public ScenePresetRule Clone() { return (ScenePresetRule)MemberwiseClone(); }
+        internal void Normalize() {
+            Id = DeviceSettings.CleanBoundedText(Id, 32) ?? ("scene-" + Guid.NewGuid().ToString("N").Substring(0, 6));
+            Name = DeviceSettings.CleanBoundedText(Name, 32) ?? "自定义场景";
+            ProcessNames = DeviceSettings.CleanBoundedText(ProcessNames, 240);
+            if (!String.IsNullOrWhiteSpace(TargetAudioOutput)) {
+                string ao = TargetAudioOutput.Trim().ToLowerInvariant();
+                TargetAudioOutput = (ao == "headset" || ao == "speaker") ? ao : null;
+            } else {
+                TargetAudioOutput = null;
+            }
+            if (TargetDpi.HasValue && (TargetDpi.Value < 100 || TargetDpi.Value > 65535)) {
+                TargetDpi = null;
+            }
+        }
+    }
+
+    [DataContract]
+    public sealed class SceneAutomationSettings {
+        internal const int MaxPresets = 8;
+        [DataMember(Order=0, EmitDefaultValue=false)] public bool Enabled;
+        [DataMember(Order=1, EmitDefaultValue=false)] public string ActiveManualSceneId;
+        [DataMember(Order=2, EmitDefaultValue=false)] public List<ScenePresetRule> Presets = new List<ScenePresetRule>();
+        [OnDeserializing] void Defaults(StreamingContext context) {
+            Presets = new List<ScenePresetRule>();
+        }
+        internal static List<ScenePresetRule> CreateDefaultPresets() {
+            return new List<ScenePresetRule> {
+                new ScenePresetRule {
+                    Id = "gaming",
+                    Name = "游戏模式",
+                    Enabled = true,
+                    AutoTrigger = true,
+                    TriggerOnFullscreen = true,
+                    ProcessNames = "cs2.exe,valorant.exe,leagueclient.exe",
+                    TargetAudioOutput = "headset",
+                    TargetDpi = 800,
+                    MuteBatteryPopups = true,
+                    RestoreOnExit = true,
+                    HideDesktopOverlays = true
+                },
+                new ScenePresetRule {
+                    Id = "meeting",
+                    Name = "会议专注",
+                    Enabled = true,
+                    AutoTrigger = false,
+                    TriggerOnFullscreen = false,
+                    ProcessNames = "teams.exe,zoom.exe,feishu.exe,wemeetapp.exe",
+                    TargetAudioOutput = "headset",
+                    TargetDpi = null,
+                    MuteBatteryPopups = true,
+                    RestoreOnExit = true
+                },
+                new ScenePresetRule {
+                    Id = "daily",
+                    Name = "日常影音",
+                    Enabled = true,
+                    AutoTrigger = false,
+                    TriggerOnFullscreen = false,
+                    ProcessNames = null,
+                    TargetAudioOutput = "speaker",
+                    TargetDpi = 1200,
+                    MuteBatteryPopups = false,
+                    RestoreOnExit = true
+                }
+            };
+        }
+        public SceneAutomationSettings Clone() {
+            var copy = new SceneAutomationSettings {
+                Enabled = Enabled,
+                ActiveManualSceneId = ActiveManualSceneId,
+                Presets = new List<ScenePresetRule>()
+            };
+            if (Presets != null) {
+                for (int i = 0; i < Presets.Count; i++) {
+                    if (Presets[i] != null) copy.Presets.Add(Presets[i].Clone());
+                }
+            }
+            return copy;
+        }
+        internal void EnsurePresets() {
+            if (Presets == null || Presets.Count == 0) Presets = CreateDefaultPresets();
+        }
+        internal void Normalize() {
+            ActiveManualSceneId = DeviceSettings.CleanBoundedText(ActiveManualSceneId, 32);
+            if (Presets == null) Presets = new List<ScenePresetRule>();
+            var clean = new List<ScenePresetRule>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < Presets.Count && clean.Count < MaxPresets; i++) {
+                var r = Presets[i];
+                if (r == null) continue;
+                var nr = r.Clone();
+                nr.Normalize();
+                if (seen.Add(nr.Id)) clean.Add(nr);
+            }
+            Presets = clean;
+            if (ActiveManualSceneId != null && !seen.Contains(ActiveManualSceneId)) {
+                ActiveManualSceneId = null;
+            }
+        }
+    }
+
+    [DataContract]
     public sealed class GamepadVibrationAlertSettings {
         [DataMember(Order=0, EmitDefaultValue=false)] public bool Enabled;
         [DataMember(Order=1)] public int PulseCount = 2;
@@ -372,6 +544,63 @@ namespace AtkBattery {
     }
 
     [DataContract]
+    public sealed class ShowcaseDeviceEntry {
+        [DataMember(Order=0)] public string Id;
+        [DataMember(Order=1)] public string Name;
+        [DataMember(Order=2, EmitDefaultValue=false)] public string Kind = "other";
+        [DataMember(Order=3, EmitDefaultValue=false)] public string Subtitle;
+        [DataMember(Order=4, EmitDefaultValue=false)] public string TransportLabel;
+        [DataMember(Order=5, EmitDefaultValue=false)] public int? VendorId;
+        [DataMember(Order=6, EmitDefaultValue=false)] public int? ProductId;
+        [DataMember(Order=7, EmitDefaultValue=false)] public string AudioRole = "none";
+        [DataMember(Order=8, EmitDefaultValue=false)] public string OutputEndpointId;
+        [DataMember(Order=9, EmitDefaultValue=false)] public string InputEndpointId;
+        [DataMember(Order=10, EmitDefaultValue=false)] public bool ShowInTrayPanel;
+        [DataMember(Order=11, EmitDefaultValue=false)] public bool Hidden;
+
+        internal bool HasAudioCapability {
+            get {
+                string role = NormalizeAudioRole(AudioRole);
+                if (role == "output") return !String.IsNullOrWhiteSpace(OutputEndpointId);
+                if (role == "input") return !String.IsNullOrWhiteSpace(InputEndpointId);
+                if (role == "combo") return !String.IsNullOrWhiteSpace(OutputEndpointId) || !String.IsNullOrWhiteSpace(InputEndpointId);
+                return false;
+            }
+        }
+
+        internal static string NormalizeKind(string kind) {
+            if (String.IsNullOrWhiteSpace(kind)) return "other";
+            string k = kind.Trim().ToLowerInvariant();
+            if (k == "mouse" || k == "keyboard" || k == "headset" || k == "earbuds" || k == "mic" || k == "speaker" || k == "gamepad") return k;
+            return "other";
+        }
+
+        internal static string NormalizeAudioRole(string role) {
+            if (String.IsNullOrWhiteSpace(role)) return "none";
+            string r = role.Trim().ToLowerInvariant();
+            if (r == "output" || r == "input" || r == "combo") return r;
+            return "none";
+        }
+
+        public ShowcaseDeviceEntry Clone() {
+            return new ShowcaseDeviceEntry {
+                Id = Id,
+                Name = Name,
+                Kind = Kind,
+                Subtitle = Subtitle,
+                TransportLabel = TransportLabel,
+                VendorId = VendorId,
+                ProductId = ProductId,
+                AudioRole = AudioRole,
+                OutputEndpointId = OutputEndpointId,
+                InputEndpointId = InputEndpointId,
+                ShowInTrayPanel = ShowInTrayPanel,
+                Hidden = Hidden
+            };
+        }
+    }
+
+    [DataContract]
     public sealed class AudioBindings {
         [DataMember(Order=0)] public int SchemaVersion = 1;
         [DataMember(Order=1, EmitDefaultValue=false)] public string SpeakerEndpointId;
@@ -451,6 +680,26 @@ namespace AtkBattery {
         [DataMember(Order=75, EmitDefaultValue=false)] public bool HideMainPanelVolume;
         [DataMember(Order=76, EmitDefaultValue=false)] public Dictionary<string,string> DeviceCustomCardImages = new Dictionary<string,string>();
         [DataMember(Order=77, EmitDefaultValue=false)] public Dictionary<string,string> DeviceCustomCardImageFits = new Dictionary<string,string>();
+        [DataMember(Order=78, EmitDefaultValue=false)] public List<ShowcaseDeviceEntry> ShowcaseDevices = new List<ShowcaseDeviceEntry>();
+        [DataMember(Order=79, EmitDefaultValue=false)] public string SupporterBadgeTheme;
+        [DataMember(Order=80, EmitDefaultValue=false)] public WebhookAlertSettings WebhookAlert = new WebhookAlertSettings();
+        [DataMember(Order=81, EmitDefaultValue=false)] public SceneAutomationSettings SceneAutomation = new SceneAutomationSettings();
+        [DataMember(Order=82, EmitDefaultValue=false)] public string PopupDeviceVisualMode = "photo";
+        [DataMember(Order=83, EmitDefaultValue=false)] public int ChargeGuardTargetPercent;
+        [DataMember(Order=86, EmitDefaultValue=false)] public bool SkinPluginShowDevicePhotos;
+        [DataMember(Order=87, EmitDefaultValue=false)] public bool KeepOfflineDevicesVisible;
+        internal static int NormalizeChargeGuardTargetPercent(int raw) {
+            if (raw == 80 || raw == 85 || raw == 90) return raw;
+            return 0;
+        }
+        internal static string NormalizePopupDeviceVisualMode(string mode) {
+            if (String.Equals(mode, "icon", StringComparison.OrdinalIgnoreCase)) return "icon";
+            if (String.Equals(mode, "photo_everywhere", StringComparison.OrdinalIgnoreCase)) return "photo_everywhere";
+            return "photo";
+        }
+        internal static bool IsShowcaseDeviceKey(string deviceId) {
+            return !String.IsNullOrWhiteSpace(deviceId) && deviceId.Trim().StartsWith("showcase:", StringComparison.OrdinalIgnoreCase);
+        }
         internal bool IsNoBatteryDeviceHidden(string hideKey) {
             return !String.IsNullOrEmpty(hideKey) && HiddenNoBatteryDeviceIds != null && HiddenNoBatteryDeviceIds.Contains(hideKey);
         }
@@ -472,12 +721,15 @@ namespace AtkBattery {
             PausePollingInFullscreen=true;OnboardingDismissed=false;AutoStartInitialized=false;AutoSwitchHeadsetAudio="off";
             SuggestDuplicateMerge=true;ManualMergedPairs=new List<DeviceMergePair>();DismissedMergePromptKeys=new List<string>();
             GamepadVibrationAlert=new GamepadVibrationAlertSettings();LowBatterySoundAlert=new LowBatterySoundAlertSettings();
+            WebhookAlert=new WebhookAlertSettings();SceneAutomation=new SceneAutomationSettings();PopupDeviceVisualMode="photo";
+            ChargeGuardTargetPercent=0;SkinPluginShowDevicePhotos=false;KeepOfflineDevicesVisible=false;
             DeviceCustomIcons=new Dictionary<string,string>();DeviceCustomCardImages=new Dictionary<string,string>();DeviceCustomCardImageFits=new Dictionary<string,string>();PinHoverCardOnClick=false;Language="zh-CN";
             DeviceCustomDpiStages=new Dictionary<string,int[]>();AppAudioRoutes=new Dictionary<string,string>();
             BatteryEstimateMode="daily";InlineAppVolume=false;AlwaysShowAudioSwitchCard=false;HideMainPanelVolume=false;
             MouseAlias="ATK A9 Air+";HeadsetAlias="HyperX Cloud Alpha";BackgroundSeconds=60;
             DeviceAliases=new Dictionary<string,string>();
             HiddenDeviceIds=new List<string>();HiddenNoBatteryDeviceIds=new List<string>();DeviceOrder=new List<string>();AudioDeviceBindings=new Dictionary<string,AudioEndpointBindings>();
+            ShowcaseDevices=new List<ShowcaseDeviceEntry>();
             MutedNotificationDeviceIds=new List<string>();DeviceThresholds=new Dictionary<string,int>();
             KnownAdaptedDeviceIds=new List<string>();
             TrayGroups=new List<TrayGroup>();TrayIconStyle="number";
@@ -530,6 +782,12 @@ namespace AtkBattery {
             copy.DismissedMergePromptKeys=DismissedMergePromptKeys==null?new List<string>():new List<string>(DismissedMergePromptKeys);
             copy.GamepadVibrationAlert=GamepadVibrationAlert==null?new GamepadVibrationAlertSettings():GamepadVibrationAlert.Clone();
             copy.LowBatterySoundAlert=LowBatterySoundAlert==null?new LowBatterySoundAlertSettings():LowBatterySoundAlert.Clone();
+            copy.WebhookAlert=WebhookAlert==null?new WebhookAlertSettings():WebhookAlert.Clone();
+            copy.SceneAutomation=SceneAutomation==null?new SceneAutomationSettings():SceneAutomation.Clone();
+            copy.PopupDeviceVisualMode=PopupDeviceVisualMode;
+            copy.ChargeGuardTargetPercent=ChargeGuardTargetPercent;
+            copy.SkinPluginShowDevicePhotos=SkinPluginShowDevicePhotos;
+            copy.KeepOfflineDevicesVisible=KeepOfflineDevicesVisible;
             copy.DeviceCustomIcons=DeviceCustomIcons==null?new Dictionary<string,string>():new Dictionary<string,string>(DeviceCustomIcons);
             copy.DeviceCustomCardImages=DeviceCustomCardImages==null?new Dictionary<string,string>():new Dictionary<string,string>(DeviceCustomCardImages);
             copy.DeviceCustomCardImageFits=DeviceCustomCardImageFits==null?new Dictionary<string,string>():new Dictionary<string,string>(DeviceCustomCardImageFits);
@@ -542,9 +800,12 @@ namespace AtkBattery {
             copy.InlineAppVolume=InlineAppVolume;
             copy.SupporterToken=SupporterToken;
             copy.SupporterBadgeStyle=SupporterBadgeStyle;
+            copy.SupporterBadgeTheme=SupporterBadgeTheme;
             copy.HideSupporterBadge=HideSupporterBadge;
             copy.AlwaysShowAudioSwitchCard=AlwaysShowAudioSwitchCard;
             copy.HideMainPanelVolume=HideMainPanelVolume;
+            copy.ShowcaseDevices=new List<ShowcaseDeviceEntry>();
+            if(ShowcaseDevices!=null)foreach(var sd in ShowcaseDevices)if(sd!=null)copy.ShowcaseDevices.Add(sd.Clone());
             if(TrayGroups!=null)foreach(var group in TrayGroups)copy.TrayGroups.Add(group==null?null:group.Clone());
             return copy;
         }
@@ -897,6 +1158,108 @@ namespace AtkBattery {
             if(settings.HiddenNoBatteryDeviceIds==null)settings.HiddenNoBatteryDeviceIds=new List<string>();
             else settings.HiddenNoBatteryDeviceIds.Clear();
         }
+        static uint Fnv1aHash(string text) {
+            uint hash = 2166136261u;
+            if (String.IsNullOrEmpty(text)) return hash;
+            byte[] utf8 = System.Text.Encoding.UTF8.GetBytes(text.ToLowerInvariant());
+            for (int i = 0; i < utf8.Length; i++) {
+                hash ^= utf8[i];
+                hash *= 16777619u;
+            }
+            return hash;
+        }
+        internal static string BuildUsbShowcaseKey(int vendorId, int productId, string product) {
+            string clean = UnadaptedDevice.CleanProduct(product);
+            string baseKey = String.Format("showcase:usb:{0:X4}:{1:X4}", vendorId & 0xFFFF, productId & 0xFFFF);
+            uint hash = Fnv1aHash(clean ?? "");
+            return baseKey + ":" + hash.ToString("X8");
+        }
+        internal static string BuildAudioShowcaseKey(string endpointId) {
+            uint hash = Fnv1aHash((endpointId ?? "").Trim());
+            return "showcase:audio:" + hash.ToString("X8");
+        }
+        internal static string BuildCustomShowcaseKey() {
+            return "showcase:custom:" + Guid.NewGuid().ToString("N").Substring(0, 8).ToUpperInvariant();
+        }
+        internal static ShowcaseDeviceEntry FindShowcaseDevice(AudioBindings settings, string id) {
+            if (settings == null || settings.ShowcaseDevices == null || String.IsNullOrWhiteSpace(id)) return null;
+            string trimmed = id.Trim();
+            for (int i = 0; i < settings.ShowcaseDevices.Count; i++) {
+                var e = settings.ShowcaseDevices[i];
+                if (e != null && String.Equals(e.Id, trimmed, StringComparison.OrdinalIgnoreCase)) return e;
+            }
+            return null;
+        }
+        internal static ShowcaseDeviceEntry FindShowcaseByVidPid(AudioBindings settings, int vendorId, int productId) {
+            if (settings == null || settings.ShowcaseDevices == null) return null;
+            for (int i = 0; i < settings.ShowcaseDevices.Count; i++) {
+                var e = settings.ShowcaseDevices[i];
+                if (e != null && e.VendorId.HasValue && e.ProductId.HasValue &&
+                    e.VendorId.Value == vendorId && e.ProductId.Value == productId) return e;
+            }
+            return null;
+        }
+        internal static void UpsertShowcaseDevice(AudioBindings settings, ShowcaseDeviceEntry entry, bool appendToOrderIfNew = true) {
+            if (settings == null) throw new ArgumentNullException("settings");
+            if (entry == null || String.IsNullOrWhiteSpace(entry.Id) || !AudioBindings.IsShowcaseDeviceKey(entry.Id)) return;
+            ValidateDeviceId(entry.Id.Trim());
+            if (settings.ShowcaseDevices == null) settings.ShowcaseDevices = new List<ShowcaseDeviceEntry>();
+            string id = entry.Id.Trim();
+            var existing = FindShowcaseDevice(settings, id);
+            var clean = entry.Clone();
+            clean.Id = id;
+            clean.Name = CleanBoundedText(clean.Name, 48) ?? "展示设备";
+            clean.Kind = ShowcaseDeviceEntry.NormalizeKind(clean.Kind);
+            clean.Subtitle = CleanBoundedText(clean.Subtitle, 64);
+            clean.TransportLabel = CleanBoundedText(clean.TransportLabel, 32);
+            clean.AudioRole = ShowcaseDeviceEntry.NormalizeAudioRole(clean.AudioRole);
+            clean.OutputEndpointId = AppAudioPolicy.IsValidEndpointId(clean.OutputEndpointId) ? clean.OutputEndpointId.Trim() : null;
+            clean.InputEndpointId = AppAudioPolicy.IsValidEndpointId(clean.InputEndpointId) ? clean.InputEndpointId.Trim() : null;
+            if (!clean.HasAudioCapability) {
+                clean.AudioRole = "none";
+                clean.ShowInTrayPanel = false;
+            }
+            if (existing != null) {
+                int idx = settings.ShowcaseDevices.IndexOf(existing);
+                if (idx >= 0) settings.ShowcaseDevices[idx] = clean;
+            } else {
+                if (settings.ShowcaseDevices.Count >= 48) throw new InvalidDataException("展示卡数量已达上限（48 张）");
+                settings.ShowcaseDevices.Add(clean);
+                if (appendToOrderIfNew) {
+                    if (settings.DeviceOrder == null) settings.DeviceOrder = new List<string>();
+                    if (!settings.DeviceOrder.Contains(id) && settings.DeviceOrder.Count < 128) settings.DeviceOrder.Add(id);
+                }
+            }
+        }
+        internal static bool RemoveShowcaseDevice(AudioBindings settings, string id) {
+            if (settings == null || String.IsNullOrWhiteSpace(id)) return false;
+            string trimmed = id.Trim();
+            bool removed = false;
+            if (settings.ShowcaseDevices != null) {
+                for (int i = settings.ShowcaseDevices.Count - 1; i >= 0; i--) {
+                    var e = settings.ShowcaseDevices[i];
+                    if (e != null && String.Equals(e.Id, trimmed, StringComparison.OrdinalIgnoreCase)) {
+                        settings.ShowcaseDevices.RemoveAt(i);
+                        removed = true;
+                    }
+                }
+            }
+            if (settings.DeviceOrder != null) settings.DeviceOrder.RemoveAll(delegate(string k) { return String.Equals(k, trimmed, StringComparison.OrdinalIgnoreCase); });
+            if (settings.HiddenDeviceIds != null) settings.HiddenDeviceIds.RemoveAll(delegate(string k) { return String.Equals(k, trimmed, StringComparison.OrdinalIgnoreCase); });
+            if (settings.DeviceCustomCardImages != null) settings.DeviceCustomCardImages.Remove(trimmed);
+            if (settings.DeviceCustomCardImageFits != null) settings.DeviceCustomCardImageFits.Remove(trimmed);
+            if (settings.DeviceCustomIcons != null) settings.DeviceCustomIcons.Remove(trimmed);
+            return removed;
+        }
+        internal static void SetShowcaseDeviceHidden(AudioBindings settings, string id, bool hidden) {
+            if (settings == null) throw new ArgumentNullException("settings");
+            var existing = FindShowcaseDevice(settings, id);
+            if (existing != null) existing.Hidden = hidden;
+            if (settings.HiddenDeviceIds != null && !String.IsNullOrWhiteSpace(id)) {
+                string trimmed = id.Trim();
+                settings.HiddenDeviceIds.RemoveAll(delegate(string k) { return String.Equals(k, trimmed, StringComparison.OrdinalIgnoreCase); });
+            }
+        }
         internal static void MoveDevice(AudioBindings settings,string deviceId,int newIndex,IEnumerable<string> currentOrder) {
             if(settings==null)throw new ArgumentNullException("settings");
             ValidateDeviceId(deviceId);var order=new List<string>();var seen=new HashSet<string>(StringComparer.Ordinal);
@@ -1097,6 +1460,55 @@ namespace AtkBattery {
             }
             string cleanStyle=SupporterBadgeVerifier.NormalizeBadgeStyle(settings.SupporterBadgeStyle);
             settings.SupporterBadgeStyle=String.IsNullOrEmpty(cleanStyle)?null:cleanStyle;
+            string cleanTheme=SupporterBadgeVerifier.NormalizeCardTheme(settings.SupporterBadgeTheme);
+            settings.SupporterBadgeTheme=String.IsNullOrEmpty(cleanTheme)?null:cleanTheme;
+            if(settings.ShowcaseDevices==null)settings.ShowcaseDevices=new List<ShowcaseDeviceEntry>();
+            var cleanShowcase=new List<ShowcaseDeviceEntry>();
+            var seenShowcase=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for(int i=0;i<settings.ShowcaseDevices.Count&&cleanShowcase.Count<48;i++) {
+                var sd=settings.ShowcaseDevices[i];
+                if(sd==null||String.IsNullOrWhiteSpace(sd.Id))continue;
+                string sid=sd.Id.Trim();
+                if(!AudioBindings.IsShowcaseDeviceKey(sid)||sid.Length>64)continue;
+                bool badId=false;
+                foreach(char c in sid)if(Char.IsControl(c)){badId=true;break;}
+                if(badId||!seenShowcase.Add(sid))continue;
+                string sName=CleanBoundedText(sd.Name,48);
+                if(sName==null)sName="展示设备";
+                string sRole=ShowcaseDeviceEntry.NormalizeAudioRole(sd.AudioRole);
+                string sOut=AppAudioPolicy.IsValidEndpointId(sd.OutputEndpointId)?sd.OutputEndpointId.Trim():null;
+                string sIn=AppAudioPolicy.IsValidEndpointId(sd.InputEndpointId)?sd.InputEndpointId.Trim():null;
+                int? sVid=sd.VendorId.HasValue&&sd.VendorId.Value>=0&&sd.VendorId.Value<=0xFFFF?sd.VendorId:null;
+                int? sPid=sd.ProductId.HasValue&&sd.ProductId.Value>=0&&sd.ProductId.Value<=0xFFFF?sd.ProductId:null;
+                var normEntry=new ShowcaseDeviceEntry {
+                    Id=sid,
+                    Name=sName,
+                    Kind=ShowcaseDeviceEntry.NormalizeKind(sd.Kind),
+                    Subtitle=CleanBoundedText(sd.Subtitle,64),
+                    TransportLabel=CleanBoundedText(sd.TransportLabel,32),
+                    VendorId=sVid,
+                    ProductId=sPid,
+                    AudioRole=sRole,
+                    OutputEndpointId=sOut,
+                    InputEndpointId=sIn,
+                    ShowInTrayPanel=sd.ShowInTrayPanel,
+                    Hidden=sd.Hidden
+                };
+                if(!normEntry.HasAudioCapability) {
+                    normEntry.AudioRole="none";
+                    normEntry.ShowInTrayPanel=false;
+                }
+                cleanShowcase.Add(normEntry);
+            }
+            settings.ShowcaseDevices=cleanShowcase;
+            if(settings.HiddenDeviceIds!=null) {
+                settings.HiddenDeviceIds.RemoveAll(delegate(string hid){return AudioBindings.IsShowcaseDeviceKey(hid);});
+            }
+            if(settings.WebhookAlert==null)settings.WebhookAlert=new WebhookAlertSettings();
+            settings.WebhookAlert.Normalize();
+            if(settings.SceneAutomation==null)settings.SceneAutomation=new SceneAutomationSettings();
+            settings.SceneAutomation.Normalize();
+            settings.PopupDeviceVisualMode=AudioBindings.NormalizePopupDeviceVisualMode(settings.PopupDeviceVisualMode);
         }
         static void ValidateDeviceIds(List<string> ids) {
             if(ids.Count>128)throw new InvalidDataException("Too many device identifiers");
@@ -1193,10 +1605,15 @@ namespace AtkBattery {
                 while(document.DocumentElement["AppAudioRoutes"]!=null&&document.DocumentElement["AppAudioRoutes"].GetAttribute("type")!="array"&&document.DocumentElement["AppAudioRoutes"].GetAttribute("type")!="object")document.DocumentElement.RemoveChild(document.DocumentElement["AppAudioRoutes"]);
                 while(document.DocumentElement["SupporterToken"]!=null&&document.DocumentElement["SupporterToken"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterToken"]);
                 while(document.DocumentElement["SupporterBadgeStyle"]!=null&&document.DocumentElement["SupporterBadgeStyle"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterBadgeStyle"]);
+                while(document.DocumentElement["SupporterBadgeTheme"]!=null&&document.DocumentElement["SupporterBadgeTheme"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterBadgeTheme"]);
                 while(document.DocumentElement["HideSupporterBadge"]!=null&&document.DocumentElement["HideSupporterBadge"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["HideSupporterBadge"]);
                 while(document.DocumentElement["HiddenNoBatteryDeviceIds"]!=null&&document.DocumentElement["HiddenNoBatteryDeviceIds"].GetAttribute("type")!="array")document.DocumentElement.RemoveChild(document.DocumentElement["HiddenNoBatteryDeviceIds"]);
                 while(document.DocumentElement["AlwaysShowAudioSwitchCard"]!=null&&document.DocumentElement["AlwaysShowAudioSwitchCard"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["AlwaysShowAudioSwitchCard"]);
                 while(document.DocumentElement["HideMainPanelVolume"]!=null&&document.DocumentElement["HideMainPanelVolume"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["HideMainPanelVolume"]);
+                while(document.DocumentElement["ShowcaseDevices"]!=null&&document.DocumentElement["ShowcaseDevices"].GetAttribute("type")!="array")document.DocumentElement.RemoveChild(document.DocumentElement["ShowcaseDevices"]);
+                while(document.DocumentElement["WebhookAlert"]!=null&&document.DocumentElement["WebhookAlert"].GetAttribute("type")!="object")document.DocumentElement.RemoveChild(document.DocumentElement["WebhookAlert"]);
+                while(document.DocumentElement["SceneAutomation"]!=null&&document.DocumentElement["SceneAutomation"].GetAttribute("type")!="object")document.DocumentElement.RemoveChild(document.DocumentElement["SceneAutomation"]);
+                while(document.DocumentElement["PopupDeviceVisualMode"]!=null&&document.DocumentElement["PopupDeviceVisualMode"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["PopupDeviceVisualMode"]);
                 var fields=new AudioBindings();TrayConfiguration.ReadFields(document.DocumentElement,fields);
                 AudioBindings settings;
                 using(var reader=new XmlNodeReader(document))settings=serializer.ReadObject(reader) as AudioBindings;

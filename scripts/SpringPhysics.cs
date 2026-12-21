@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Threading;
 using System.Windows.Forms;
 using AtkBattery;
 
@@ -214,18 +216,459 @@ namespace AtkBatteryTray {
         }
     }
 
-    // Single shared UI-thread 60fps animation driver.
-    // Starts only when >= 1 spring subscriber is active and stops immediately when all settle (0% idle CPU).
+    // Single shared UI-thread adaptive VSync animation driver (60Hz-540Hz+, 1080p-5K).
+    // Uses DwmFlush() + HWND_MESSAGE PostMessage coalescing while >= 1 subscriber is active,
+    // and blocks idle on AutoResetEvent with 0% CPU and zero global timeBeginPeriod changes.
     internal static class SharedMotionDriver {
+        const int WM_APP_MOTION_TICK = 0x8241;
+        static readonly IntPtr HWND_MESSAGE = new IntPtr(-3);
+
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        struct UnsignedRatio {
+            internal uint uiNumerator;
+            internal uint uiDenominator;
+        }
+
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        struct DwmTimingInfo {
+            internal uint cbSize;
+            internal UnsignedRatio rateRefresh;
+            internal ulong qpcRefreshPeriod;
+            internal UnsignedRatio rateCompose;
+            internal ulong qpcVBlank;
+            internal ulong cRefresh;
+            internal uint cDXRefresh;
+            internal ulong qpcCompose;
+            internal ulong cFrame;
+            internal uint cDXPresent;
+            internal ulong cRefreshFrame;
+            internal ulong cFrameSubmitted;
+            internal uint cDXPresentSubmitted;
+            internal ulong cFrameConfirmed;
+            internal uint cDXPresentConfirmed;
+            internal ulong cRefreshConfirmed;
+            internal uint cDXRefreshConfirmed;
+            internal ulong cFramesLate;
+            internal uint cFramesOutstanding;
+            internal ulong cFrameDisplayed;
+            internal ulong qpcFrameDisplayed;
+            internal ulong cRefreshFrameDisplayed;
+            internal ulong cFrameComplete;
+            internal ulong qpcFrameComplete;
+            internal ulong cFramePending;
+            internal ulong qpcFramePending;
+            internal ulong cFramesDisplayed;
+            internal ulong cFramesComplete;
+            internal ulong cFramesPending;
+            internal ulong cFramesAvailable;
+            internal ulong cFramesDropped;
+            internal ulong cFramesMissed;
+            internal ulong cRefreshNextDisplayed;
+            internal ulong cRefreshNextPresented;
+            internal ulong cRefreshesDisplayed;
+            internal ulong cRefreshesPresented;
+            internal ulong cRefreshStarted;
+            internal ulong cPixelsReceived;
+            internal ulong cPixelsDrawn;
+            internal ulong cBuffersEmpty;
+        }
+
+        [DllImport("dwmapi.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern int DwmFlush();
+
+        [DllImport("dwmapi.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern int DwmGetCompositionTimingInfo(IntPtr hwnd, ref DwmTimingInfo pTimingInfo);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool PostMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
         sealed class Entry {
             internal Func<float, bool> Step;
             internal bool Cancelled;
         }
 
-        [ThreadStatic] static Timer timer;
-        [ThreadStatic] static Stopwatch clock;
-        [ThreadStatic] static long lastTickMs;
+        sealed class FrameSignalWindow : NativeWindow, IDisposable {
+            readonly Action onTick;
+
+            internal FrameSignalWindow(Action onTick) {
+                this.onTick = onTick;
+                try {
+                    var cp = new CreateParams { Parent = HWND_MESSAGE };
+                    CreateHandle(cp);
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("motion_driver", "msgwnd_create_err:" + ex.GetType().Name);
+                }
+            }
+
+            protected override void WndProc(ref Message m) {
+                if (m.Msg == WM_APP_MOTION_TICK) {
+                    if (onTick != null) onTick();
+                    return;
+                }
+                base.WndProc(ref m);
+            }
+
+            public void Dispose() {
+                try {
+                    if (Handle != IntPtr.Zero) DestroyHandle();
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("motion_driver", "msgwnd_destroy_err:" + ex.GetType().Name);
+                }
+            }
+        }
+
+        sealed class DriverHost : IDisposable {
+            readonly Action dispatch;
+            readonly Stopwatch clock = Stopwatch.StartNew();
+            readonly AutoResetEvent wakeEvent = new AutoResetEvent(false);
+            FrameSignalWindow signalWindow;
+            IntPtr signalHwnd;
+            Thread pumpThread;
+            System.Windows.Forms.Timer fallbackTimer;
+            int active;
+            int framePending;
+            int disposed;
+            double detectedHz = 60.0;
+            int baseStride = 1;
+            int extraStride;
+            int overStreak;
+            int underStreak;
+            long lastQueryTicks;
+            long fallbackUntilTicks;
+            double flushEmaMs;
+            int badFlushStreak;
+            long lastTickTicks;
+            bool threadExitHooked;
+
+            internal bool IsActive {
+                get { return Volatile.Read(ref active) != 0 && Volatile.Read(ref disposed) == 0; }
+            }
+
+            internal double DetectedHz {
+                get { return Volatile.Read(ref detectedHz); }
+            }
+
+            internal int CurrentStride {
+                get { return Math.Max(1, Volatile.Read(ref baseStride) + Volatile.Read(ref extraStride)); }
+            }
+
+            internal DriverHost(Action dispatch) {
+                this.dispatch = dispatch;
+                detectedHz = QueryDwmRefreshHz(60.0);
+                baseStride = ComputeBaseStride(detectedHz);
+                lastQueryTicks = clock.ElapsedTicks;
+                signalWindow = new FrameSignalWindow(OnSignalTick);
+                signalHwnd = signalWindow.Handle;
+                if (signalHwnd == IntPtr.Zero) {
+                    fallbackTimer = new System.Windows.Forms.Timer { Interval = 16 };
+                    fallbackTimer.Tick += delegate { OnSignalTick(); };
+                } else {
+                    pumpThread = new Thread(PumpLoop);
+                    pumpThread.IsBackground = true;
+                    pumpThread.Name = "MyFinder.VSyncMotion";
+                    pumpThread.Start();
+                }
+                if (!threadExitHooked) {
+                    threadExitHooked = true;
+                    Application.ThreadExit += OnThreadExit;
+                }
+            }
+
+            void OnThreadExit(object sender, EventArgs e) {
+                if (ReferenceEquals(host, this)) {
+                    host = null;
+                }
+                Dispose();
+            }
+
+            internal void SetActive(bool enabled) {
+                if (Volatile.Read(ref disposed) != 0) return;
+                if (enabled) {
+                    if (Interlocked.Exchange(ref active, 1) == 0) {
+                        lastTickTicks = clock.ElapsedTicks;
+                        overStreak = 0;
+                        underStreak = 0;
+                        if (fallbackTimer != null) {
+                            if (!fallbackTimer.Enabled) fallbackTimer.Start();
+                        } else {
+                            wakeEvent.Set();
+                        }
+                    }
+                } else {
+                    Interlocked.Exchange(ref active, 0);
+                    Interlocked.Exchange(ref framePending, 0);
+                    extraStride = 0;
+                    overStreak = 0;
+                    underStreak = 0;
+                    if (fallbackTimer != null && fallbackTimer.Enabled) {
+                        fallbackTimer.Stop();
+                    }
+                }
+            }
+
+            internal float ConsumeDeltaSeconds() {
+                long now = clock.ElapsedTicks;
+                long prev = lastTickTicks;
+                lastTickTicks = now;
+                if (prev <= 0 || now <= prev) return 0.016f;
+                double dt = (now - prev) / (double)Stopwatch.Frequency;
+                if (double.IsNaN(dt) || double.IsInfinity(dt)) return 0.016f;
+                if (dt < 0.001) return 0.001f;
+                if (dt > 0.050) return 0.050f;
+                return (float)dt;
+            }
+
+            internal long NowTicks() {
+                return clock.ElapsedTicks;
+            }
+
+            internal void RecordWorkDuration(long startTicks) {
+                long endTicks = clock.ElapsedTicks;
+                if (endTicks <= startTicks) return;
+                double workMs = (endTicks - startTicks) * 1000.0 / Stopwatch.Frequency;
+                double hz = Volatile.Read(ref detectedHz);
+                int bStride = Volatile.Read(ref baseStride);
+                int nextExtra = UpdateAdaptiveExtraStride(hz, bStride, Volatile.Read(ref extraStride), workMs, ref overStreak, ref underStreak);
+                Volatile.Write(ref extraStride, nextExtra);
+            }
+
+            void OnSignalTick() {
+                Interlocked.Exchange(ref framePending, 0);
+                if (Volatile.Read(ref disposed) != 0 || Volatile.Read(ref active) == 0) return;
+                dispatch();
+            }
+
+            void RefreshDisplayTimingIfDue(bool force) {
+                long now = clock.ElapsedTicks;
+                if (!force && now - lastQueryTicks < 2L * Stopwatch.Frequency) return;
+                lastQueryTicks = now;
+                double qHz = QueryDwmRefreshHz(Volatile.Read(ref detectedHz));
+                if (qHz >= 24.0 && qHz <= 1000.0) {
+                    Volatile.Write(ref detectedHz, qHz);
+                    Volatile.Write(ref baseStride, ComputeBaseStride(qHz));
+                }
+            }
+
+            void PumpLoop() {
+                bool wasActive = false;
+                while (Volatile.Read(ref disposed) == 0) {
+                    if (Volatile.Read(ref active) == 0) {
+                        wasActive = false;
+                        try { wakeEvent.WaitOne(); }
+                        catch (ObjectDisposedException) { return; }
+                        continue;
+                    }
+                    if (!wasActive) {
+                        wasActive = true;
+                        flushEmaMs = 0.0;
+                        badFlushStreak = 0;
+                        RefreshDisplayTimingIfDue(true);
+                    } else {
+                        RefreshDisplayTimingIfDue(false);
+                    }
+
+                    int stride = CurrentStride;
+                    double hz = Volatile.Read(ref detectedHz);
+                    long nowTicks = clock.ElapsedTicks;
+                    bool inFallback = nowTicks < fallbackUntilTicks;
+
+                    if (inFallback) {
+                        double safeHz = (hz >= 24.0 && hz <= 1000.0) ? hz : 60.0;
+                        int sleepMs = (int)Math.Round(1000.0 / (safeHz / Math.Max(1, stride)));
+                        if (sleepMs < 4) sleepMs = 4;
+                        if (sleepMs > 34) sleepMs = 34;
+                        Thread.Sleep(sleepMs);
+                    } else {
+                        bool failedThisFrame = false;
+                        for (int s = 0; s < stride; s++) {
+                            if (Volatile.Read(ref active) == 0 || Volatile.Read(ref disposed) != 0) break;
+                            long fStart = clock.ElapsedTicks;
+                            int hr = -1;
+                            try {
+                                hr = DwmFlush();
+                            } catch (DllNotFoundException) {
+                                hr = -1;
+                            } catch (EntryPointNotFoundException) {
+                                hr = -1;
+                            }
+                            if (Volatile.Read(ref active) == 0 || Volatile.Read(ref disposed) != 0) break;
+                            double flushMs = (clock.ElapsedTicks - fStart) * 1000.0 / Stopwatch.Frequency;
+                            if (hr != 0 || flushMs < 1.2) {
+                                badFlushStreak++;
+                                if (hr != 0 || badFlushStreak >= 3) {
+                                    fallbackUntilTicks = clock.ElapsedTicks + 2L * Stopwatch.Frequency;
+                                    badFlushStreak = 0;
+                                    failedThisFrame = true;
+                                    break;
+                                }
+                            } else {
+                                badFlushStreak = 0;
+                                if (flushMs >= 1.5 && flushMs <= 50.0) {
+                                    flushEmaMs = flushEmaMs <= 0.0 ? flushMs : (flushEmaMs * 0.8 + flushMs * 0.2);
+                                    double measuredHz = 1000.0 / flushEmaMs;
+                                    double curHz = Volatile.Read(ref detectedHz);
+                                    if (measuredHz >= 24.0 && measuredHz <= 600.0 && Math.Abs(measuredHz - curHz) > curHz * 0.12) {
+                                        double blended = curHz * 0.5 + measuredHz * 0.5;
+                                        Volatile.Write(ref detectedHz, blended);
+                                        Volatile.Write(ref baseStride, ComputeBaseStride(blended));
+                                    }
+                                }
+                            }
+                        }
+                        if (failedThisFrame) {
+                            Thread.Sleep(8);
+                        }
+                    }
+
+                    if (Volatile.Read(ref active) == 0 || Volatile.Read(ref disposed) != 0) continue;
+                    IntPtr hwnd = signalHwnd;
+                    if (hwnd == IntPtr.Zero) continue;
+                    if (Interlocked.CompareExchange(ref framePending, 1, 0) == 0) {
+                        bool posted = false;
+                        try {
+                            posted = PostMessage(hwnd, WM_APP_MOTION_TICK, IntPtr.Zero, IntPtr.Zero);
+                        } catch (Exception ex) {
+                            SafeDiagnostic.Transition("motion_driver", "post_err:" + ex.GetType().Name);
+                            posted = false;
+                        }
+                        if (!posted) {
+                            Interlocked.Exchange(ref framePending, 0);
+                            Thread.Sleep(8);
+                        }
+                    }
+                }
+            }
+
+            public void Dispose() {
+                if (Interlocked.Exchange(ref disposed, 1) != 0) return;
+                Interlocked.Exchange(ref active, 0);
+                Interlocked.Exchange(ref framePending, 0);
+                signalHwnd = IntPtr.Zero;
+                if (threadExitHooked) {
+                    threadExitHooked = false;
+                    try { Application.ThreadExit -= OnThreadExit; }
+                    catch (Exception ex) { SafeDiagnostic.Transition("motion_driver", "thread_exit_unhook_err:" + ex.GetType().Name); }
+                }
+                if (fallbackTimer != null) {
+                    try { fallbackTimer.Stop(); fallbackTimer.Dispose(); }
+                    catch (Exception ex) { SafeDiagnostic.Transition("motion_driver", "fallback_dispose_err:" + ex.GetType().Name); }
+                    fallbackTimer = null;
+                }
+                try { wakeEvent.Set(); }
+                catch (ObjectDisposedException ex) { SafeDiagnostic.Transition("motion_driver", "wake_disposed:" + ex.GetType().Name); }
+                if (signalWindow != null) {
+                    signalWindow.Dispose();
+                    signalWindow = null;
+                }
+                if (pumpThread != null && !ReferenceEquals(Thread.CurrentThread, pumpThread)) {
+                    try { pumpThread.Join(200); }
+                    catch (Exception ex) { SafeDiagnostic.Transition("motion_driver", "pump_join_err:" + ex.GetType().Name); }
+                    pumpThread = null;
+                }
+                try { wakeEvent.Dispose(); }
+                catch (Exception ex) { SafeDiagnostic.Transition("motion_driver", "wake_dispose_err:" + ex.GetType().Name); }
+            }
+        }
+
+        [ThreadStatic] static DriverHost host;
         [ThreadStatic] static List<Entry> entries;
+
+        internal static int DwmTimingInfoSize {
+            get { return Marshal.SizeOf(typeof(DwmTimingInfo)); }
+        }
+
+        internal static double DetectedRefreshHz {
+            get {
+                var h = host;
+                return h != null ? h.DetectedHz : QueryDwmRefreshHz(60.0);
+            }
+        }
+
+        internal static int EffectiveStride {
+            get {
+                var h = host;
+                return h != null ? h.CurrentStride : ComputeBaseStride(QueryDwmRefreshHz(60.0));
+            }
+        }
+
+        internal static int ComputeBaseStride(double refreshHz) {
+            if (double.IsNaN(refreshHz) || double.IsInfinity(refreshHz) || refreshHz < 24.0 || refreshHz > 1000.0) {
+                return 1;
+            }
+            if (refreshHz <= 168.0) return 1;
+            return Math.Max(2, (int)Math.Ceiling(refreshHz / 150.0));
+        }
+
+        internal static int UpdateAdaptiveExtraStride(double refreshHz, int baseStride, int currentExtra, double workMs, ref int overStreak, ref int underStreak) {
+            double safeHz = (double.IsNaN(refreshHz) || double.IsInfinity(refreshHz) || refreshHz < 24.0 || refreshHz > 1000.0) ? 60.0 : refreshHz;
+            int safeBase = Math.Max(1, baseStride);
+            int safeExtra = Math.Max(0, currentExtra);
+            double safeWork = (double.IsNaN(workMs) || double.IsInfinity(workMs) || workMs < 0.0) ? 0.0 : workMs;
+
+            int effectiveStride = safeBase + safeExtra;
+            double budgetMs = 1000.0 / (safeHz / effectiveStride);
+            int maxTotal = Math.Max(safeBase, Math.Max(2, (int)Math.Floor(safeHz / 30.0)));
+
+            if (safeWork > budgetMs * 0.72) {
+                overStreak++;
+                underStreak = 0;
+                if (overStreak >= 4 && effectiveStride < maxTotal) {
+                    safeExtra++;
+                    overStreak = 0;
+                }
+            } else if (safeExtra > 0) {
+                int lowerStride = Math.Max(1, effectiveStride - 1);
+                double nextBudgetMs = 1000.0 / (safeHz / lowerStride);
+                if (safeWork < nextBudgetMs * 0.45) {
+                    underStreak++;
+                    overStreak = 0;
+                    if (underStreak >= 18) {
+                        safeExtra--;
+                        underStreak = 0;
+                    }
+                } else {
+                    overStreak = 0;
+                    underStreak = 0;
+                }
+            } else {
+                overStreak = 0;
+                underStreak = 0;
+            }
+            return safeExtra;
+        }
+
+        static double QueryDwmRefreshHz(double fallbackHz) {
+            double safeFallback = (double.IsNaN(fallbackHz) || double.IsInfinity(fallbackHz) || fallbackHz < 24.0 || fallbackHz > 1000.0) ? 60.0 : fallbackHz;
+            try {
+                var info = new DwmTimingInfo();
+                info.cbSize = (uint)Marshal.SizeOf(typeof(DwmTimingInfo));
+                int hr = DwmGetCompositionTimingInfo(IntPtr.Zero, ref info);
+                if (hr == 0) {
+                    if (info.rateRefresh.uiDenominator > 0 && info.rateRefresh.uiNumerator > 0) {
+                        double hz = info.rateRefresh.uiNumerator / (double)info.rateRefresh.uiDenominator;
+                        if (!double.IsNaN(hz) && !double.IsInfinity(hz) && hz >= 24.0 && hz <= 1000.0) {
+                            return hz;
+                        }
+                    }
+                    if (info.qpcRefreshPeriod > 0) {
+                        double hz = Stopwatch.Frequency / (double)info.qpcRefreshPeriod;
+                        if (!double.IsNaN(hz) && !double.IsInfinity(hz) && hz >= 24.0 && hz <= 1000.0) {
+                            return hz;
+                        }
+                    }
+                }
+            } catch (DllNotFoundException) {
+                return safeFallback;
+            } catch (EntryPointNotFoundException) {
+                return safeFallback;
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("motion_driver", "query_hz_err:" + ex.GetType().Name);
+            }
+            return safeFallback;
+        }
 
         internal static bool MotionEnabled {
             get {
@@ -235,7 +678,7 @@ namespace AtkBatteryTray {
         }
 
         internal static bool IsRunning {
-            get { return timer != null && timer.Enabled; }
+            get { return host != null && host.IsActive; }
         }
 
         internal static int ActiveCount {
@@ -261,31 +704,27 @@ namespace AtkBatteryTray {
                     break;
                 }
             }
-            if (entries.Count == 0 && timer != null && timer.Enabled) {
-                timer.Stop();
+            if (entries.Count == 0 && host != null) {
+                host.SetActive(false);
             }
         }
 
         static void EnsureRunning() {
-            if (clock == null) clock = Stopwatch.StartNew();
-            if (timer == null) {
-                timer = new Timer { Interval = 16 };
-                timer.Tick += OnTick;
+            if (host == null) {
+                host = new DriverHost(DispatchFrame);
             }
-            if (!timer.Enabled) {
-                lastTickMs = clock.ElapsedMilliseconds;
-                timer.Start();
-            }
+            host.SetActive(true);
         }
 
-        static void OnTick(object sender, EventArgs e) {
+        static void DispatchFrame() {
             if (entries == null || entries.Count == 0) {
-                if (timer != null && timer.Enabled) timer.Stop();
+                if (host != null) host.SetActive(false);
                 return;
             }
-            long now = clock.ElapsedMilliseconds;
-            float dt = Math.Max(0.004f, Math.Min(0.050f, (now - lastTickMs) / 1000f));
-            lastTickMs = now;
+            var h = host;
+            if (h == null) return;
+            float dt = h.ConsumeDeltaSeconds();
+            long workStart = h.NowTicks();
 
             // Snapshot list so callbacks may safely subscribe/unsubscribe during tick
             var snapshot = entries.ToArray();
@@ -304,8 +743,10 @@ namespace AtkBatteryTray {
                     entries.Remove(entry);
                 }
             }
-            if (entries.Count == 0 && timer != null && timer.Enabled) {
-                timer.Stop();
+            if (entries.Count == 0) {
+                h.SetActive(false);
+            } else {
+                h.RecordWorkDuration(workStart);
             }
         }
 

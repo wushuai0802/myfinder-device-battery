@@ -468,7 +468,7 @@ namespace MyFinderSkinWidget {
             return Math.Max(7f, Math.Min(256f, fontSize));
         }
 
-        internal static void Paint(Graphics g, SizeF size, LoadedSkin skin, ApiSnapshot snap, ApiConnectionState state, string statusHint, bool clickThrough, bool tempUnlocked, string reloadError, SkinAnimationFrame animationFrame = null) {
+        internal static void Paint(Graphics g, SizeF size, LoadedSkin skin, ApiSnapshot snap, ApiConnectionState state, string statusHint, bool clickThrough, bool tempUnlocked, string reloadError, SkinAnimationFrame animationFrame = null, IDictionary<string, Bitmap> devicePhotos = null) {
             if (g == null) return;
             float safeW = SkinAnimationMath.IsFinite(size.Width) ? Math.Max(4f, Math.Min(SkinSecurity.MaxCanvasDimension, size.Width)) : 240f;
             float safeH = SkinAnimationMath.IsFinite(size.Height) ? Math.Max(4f, Math.Min(SkinSecurity.MaxCanvasDimension, size.Height)) : 48f;
@@ -562,7 +562,7 @@ namespace MyFinderSkinWidget {
                 var rootPlan = ResolveRootElementLayout(g, doc.Elements, size, Math.Max(0, canvas.Padding), firstDev, snap);
                 for (int i = 0; i < doc.Elements.Count && primitivesDrawn < SkinSecurity.MaxExpandedPrimitives; i++) {
                     if (rootPlan[i].Skip) continue;
-                    DrawElementSafe(g, doc.Elements[i], 0f, 0f, size, true, firstDev, snap, 0, skin, staleOffline, semanticMode, theme, animationFrame, 1.0f, rootPlan[i].Rect);
+                    DrawElementSafe(g, doc.Elements[i], 0f, 0f, size, true, firstDev, snap, 0, skin, staleOffline, semanticMode, theme, animationFrame, 1.0f, rootPlan[i].Rect, devicePhotos);
                     primitivesDrawn++;
                 }
             }
@@ -609,7 +609,7 @@ namespace MyFinderSkinWidget {
                             : 1.0f;
 
                         for (int e = 0; e < doc.DeviceTemplate.Count && primitivesDrawn < SkinSecurity.MaxExpandedPrimitives; e++) {
-                            DrawElementSafe(g, doc.DeviceTemplate[e], ox, oy, tileSize, false, devices[d], snap, d, skin, staleOffline, semanticMode, theme, animationFrame, slotOpacity);
+                            DrawElementSafe(g, doc.DeviceTemplate[e], ox, oy, tileSize, false, devices[d], snap, d, skin, staleOffline, semanticMode, theme, animationFrame, slotOpacity, null, devicePhotos);
                             primitivesDrawn++;
                         }
 
@@ -792,10 +792,10 @@ namespace MyFinderSkinWidget {
             }
         }
 
-        static void DrawElementSafe(Graphics g, SkinElement el, float ox, float oy, SizeF containerSize, bool isRoot, ApiDeviceSnapshot dev, ApiSnapshot snap, int deviceIndex, LoadedSkin skin, bool staleOffline, string semanticMode, SkinThemeContext theme, SkinAnimationFrame animationFrame, float slotOpacity, RectangleF? rectOverride = null) {
+        static void DrawElementSafe(Graphics g, SkinElement el, float ox, float oy, SizeF containerSize, bool isRoot, ApiDeviceSnapshot dev, ApiSnapshot snap, int deviceIndex, LoadedSkin skin, bool staleOffline, string semanticMode, SkinThemeContext theme, SkinAnimationFrame animationFrame, float slotOpacity, RectangleF? rectOverride = null, IDictionary<string, Bitmap> devicePhotos = null) {
             if (el == null) return;
             try {
-                DrawElement(g, el, ox, oy, containerSize, isRoot, dev, snap, deviceIndex, skin, staleOffline, semanticMode, theme, animationFrame, slotOpacity, rectOverride);
+                DrawElement(g, el, ox, oy, containerSize, isRoot, dev, snap, deviceIndex, skin, staleOffline, semanticMode, theme, animationFrame, slotOpacity, rectOverride, devicePhotos);
             } catch (Exception ex) {
                 Debug.WriteLine("SkinRenderer.DrawElement skipped (" + (el.Type ?? "?") + "): " + ex.GetType().Name);
             }
@@ -826,7 +826,7 @@ namespace MyFinderSkinWidget {
             return new RectangleF(x, y, w, h);
         }
 
-        static void DrawElement(Graphics g, SkinElement el, float ox, float oy, SizeF containerSize, bool isRoot, ApiDeviceSnapshot dev, ApiSnapshot snap, int deviceIndex, LoadedSkin skin, bool staleOffline, string semanticMode, SkinThemeContext theme, SkinAnimationFrame animationFrame, float slotOpacity, RectangleF? rectOverride = null) {
+        static void DrawElement(Graphics g, SkinElement el, float ox, float oy, SizeF containerSize, bool isRoot, ApiDeviceSnapshot dev, ApiSnapshot snap, int deviceIndex, LoadedSkin skin, bool staleOffline, string semanticMode, SkinThemeContext theme, SkinAnimationFrame animationFrame, float slotOpacity, RectangleF? rectOverride = null, IDictionary<string, Bitmap> devicePhotos = null) {
             if (!SkinTemplateEngine.MatchesCondition(el.VisibleWhen, dev, deviceIndex)) return;
 
             var rect = rectOverride.HasValue ? rectOverride.Value : ResolveElementRect(el, ox, oy, containerSize, isRoot);
@@ -1025,6 +1025,24 @@ namespace MyFinderSkinWidget {
                     break;
                 }
                 case "icon": {
+                    bool showPhotos = snap != null && snap.VisualPreferences != null && snap.VisualPreferences.ShowDevicePhotos;
+                    Bitmap photoBmp = null;
+                    if (showPhotos && dev != null && !String.IsNullOrEmpty(dev.Id) && devicePhotos != null && devicePhotos.TryGetValue(dev.Id, out photoBmp) && photoBmp != null && rect.Width >= 8f && rect.Height >= 8f && photoBmp.Width > 0 && photoBmp.Height > 0) {
+                        double sc = Math.Min((double)rect.Width / photoBmp.Width, (double)rect.Height / photoBmp.Height);
+                        float dw = Math.Max(1f, (float)(photoBmp.Width * sc));
+                        float dh = Math.Max(1f, (float)(photoBmp.Height * sc));
+                        var dest = new RectangleF(rect.X + (rect.Width - dw) / 2f, rect.Y + (rect.Height - dh) / 2f, dw, dh);
+                        if (alphaMul >= 0.99f) {
+                            g.DrawImage(photoBmp, dest);
+                        } else {
+                            var cm = new System.Drawing.Imaging.ColorMatrix { Matrix33 = alphaMul };
+                            using (var ia = new System.Drawing.Imaging.ImageAttributes()) {
+                                ia.SetColorMatrix(cm);
+                                g.DrawImage(photoBmp, Rectangle.Round(dest), 0, 0, photoBmp.Width, photoBmp.Height, GraphicsUnit.Pixel, ia);
+                            }
+                        }
+                        break;
+                    }
                     string iconKind = !String.IsNullOrWhiteSpace(el.Icon) && !String.Equals(el.Icon, "auto", StringComparison.OrdinalIgnoreCase)
                         ? el.Icon.Trim().ToLowerInvariant()
                         : (dev != null ? (dev.Kind ?? "device").ToLowerInvariant() : "device");

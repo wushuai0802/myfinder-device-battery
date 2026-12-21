@@ -9,15 +9,15 @@ using AtkBattery;
 
 namespace AtkBatteryTray {
     internal sealed class MyFeedbackDialog:ThemedDialog {
-        readonly FeedbackReplies replies;readonly FeedbackReport report;readonly Action<string> open;readonly Func<string,bool> confirm;
+        readonly FeedbackReplies replies;readonly FeedbackReport report;readonly Action<string> open;readonly Func<string,bool> confirm;readonly Action<string> activateSupporter;
         const string EmptyText="还没有在程序里提交过反馈。通过浏览器提交的反馈不会出现在这里。";
         readonly RecordList records;readonly TextBox comments=new TextBox();readonly Label status,emptyRecords,warning;readonly ThemedSection listCard;
         readonly ToolTip recordTip=new ToolTip();
-        readonly ThemedButton refresh,web,supplement,delete;readonly object pendingGate=new object();CancellationTokenSource pending;bool busy,loading;
+        readonly ThemedButton refresh,web,supplement,delete,activateBadgeBtn;string detectedSupporterToken;readonly object pendingGate=new object();CancellationTokenSource pending;bool busy,loading;
         readonly object reloadGate=new object();bool watching,reloadRequested,reloadQueued;int reloadGeneration;
-        internal MyFeedbackDialog(FeedbackReplies service,FeedbackReport snapshot,bool dark,Action<string> openLink=null,long selected=0,Func<string,bool> confirmation=null):base(dark){
+        internal MyFeedbackDialog(FeedbackReplies service,FeedbackReport snapshot,bool dark,Action<string> openLink=null,long selected=0,Func<string,bool> confirmation=null,Action<string> activateSupporterToken=null):base(dark){
             if(service==null||service.Store==null)throw new ArgumentNullException("service");
-            replies=service;report=snapshot;open=openLink??OpenSafeExternalUrl;
+            replies=service;report=snapshot;open=openLink??OpenSafeExternalUrl;activateSupporter=activateSupporterToken;
             confirm=confirmation??delegate(string question){return ThemedMessage.Show(this,"删除本地记录",question,MessageBoxButtons.YesNo,MessageBoxDefaultButton.Button2)==DialogResult.Yes;};
             Text="我的反馈";ClientSize=new Size(600,580);ShowInTaskbar=false;FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;MinimizeBox=false;
             var layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=7,Margin=Padding.Empty};layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
@@ -41,7 +41,9 @@ namespace AtkBatteryTray {
             var close=Button("CloseFeedbackHistory","关闭",delegate{Close();});close.DialogResult=DialogResult.Cancel;
             refresh=Button("RefreshFeedbackReplies","刷新",RefreshReplies);web=Button("OpenFeedbackWeb","在网页查看",OpenWeb);web.Visible=false;web.Enabled=false;
             supplement=Button("SupplementFeedback","补充资料",Supplement,ThemedButtonKind.Primary);delete=Button("DeleteFeedbackRecord","删除本地记录",Delete,ThemedButtonKind.Text);
-            delete.Margin=new Padding(0,0,16,0);buttons.Controls.AddRange(new Control[]{close,refresh,web,supplement});
+            activateBadgeBtn=Button("ActivateSupporterFromReply","一键激活支持者勋章",ActivateDetectedSupporterToken,ThemedButtonKind.Primary);
+            activateBadgeBtn.Visible=false;activateBadgeBtn.Enabled=false;
+            delete.Margin=new Padding(0,0,16,0);buttons.Controls.AddRange(new Control[]{close,refresh,web,activateBadgeBtn,supplement});
             var buttonBar=new HistoryButtonBar(delete,buttons) {Dock=DockStyle.Fill,Margin=Padding.Empty};layout.Controls.Add(buttonBar,0,6);Controls.Add(layout);CancelButton=close;
             ConfigureLayout(layout,buttonBar,delegate(int width){return title.GetPreferredSize(new Size(width,0)).Height+title.Margin.Vertical+notice.GetPreferredSize(new Size(width,0)).Height+notice.Margin.Vertical+(warning.Text.Length==0?0:warning.GetPreferredSize(new Size(width,0)).Height+warning.Margin.Vertical)+listCard.Height+listCard.Margin.Vertical+commentCard.Padding.Vertical+commentCard.Margin.Vertical+5*comments.Font.Height+status.GetPreferredSize(new Size(width,0)).Height+status.Margin.Vertical;});
             StartPosition=FormStartPosition.CenterParent;records.FontChanged+=delegate{SizeRecords();};records.ClientSizeChanged+=delegate{SizeRecords();};
@@ -211,7 +213,28 @@ namespace AtkBatteryTray {
             }catch(Exception){status.Text="未能保存已读状态，请稍后重试。";}
             Buttons();
         }
-        void Buttons(){var record=Selected;refresh.Enabled=!busy&&records.Items.Count>0;web.Enabled=false;web.Visible=false;delete.Enabled=!busy&&record!=null;supplement.Enabled=!busy&&record!=null&&record.MaySupplement;}
+        void Buttons(){
+            var record=Selected;refresh.Enabled=!busy&&records.Items.Count>0;web.Enabled=false;web.Visible=false;delete.Enabled=!busy&&record!=null;supplement.Enabled=!busy&&record!=null&&record.MaySupplement;
+            detectedSupporterToken=null;
+            if(activateSupporter!=null&&record!=null){
+                string foundToken;SupporterBadgeInfo parsedBadge;
+                if(SupporterBadgeVerifier.TryExtractValidToken(comments.Text,out foundToken,out parsedBadge)){
+                    string curTok=DeviceSettings.Current.SupporterToken;
+                    if(!String.Equals(curTok,foundToken,StringComparison.Ordinal)){
+                        detectedSupporterToken=foundToken;
+                    }
+                }
+            }
+            activateBadgeBtn.Visible=!String.IsNullOrEmpty(detectedSupporterToken);
+            activateBadgeBtn.Enabled=!busy&&!String.IsNullOrEmpty(detectedSupporterToken);
+        }
+        void ActivateDetectedSupporterToken(){
+            string tok=detectedSupporterToken;
+            if(String.IsNullOrEmpty(tok)||activateSupporter==null)return;
+            activateSupporter(tok);
+            status.Text="已成功激活支持者勋章！";
+            Buttons();
+        }
         void OpenWeb(){return;}
         void Delete(){var record=Selected;if(record==null||busy||!confirm("仅删除此电脑上的反馈记录和补充凭证，不会撤销已提交给维护者的记录。确定删除吗？"))return;
             try{replies.Store.Delete(record.Number);status.Text="本地记录已删除。";Reload();}catch(Exception){status.Text="无法删除本地记录，请稍后重试。";}

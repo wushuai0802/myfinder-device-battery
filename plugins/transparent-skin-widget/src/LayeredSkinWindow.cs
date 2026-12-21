@@ -365,6 +365,7 @@ namespace MyFinderSkinWidget {
 
         LoadedSkin currentSkin;
         ApiSnapshot currentSnapshot;
+        System.Collections.Generic.IDictionary<string, Bitmap> currentDevicePhotos;
         ApiConnectionState connectionState = ApiConnectionState.WaitingForApi;
         string statusHint = "";
         string reloadError = "";
@@ -495,13 +496,14 @@ namespace MyFinderSkinWidget {
         }
 
         internal void ApplyViewState(LoadedSkin skin, ApiSnapshot snapshot, ApiConnectionState state, string hint, string errorText) {
-            ApplyViewState(skin, snapshot, state, hint, errorText, DateTime.UtcNow);
+            ApplyViewState(skin, snapshot, state, hint, errorText, DateTime.UtcNow, null);
         }
 
-        internal void ApplyViewState(LoadedSkin skin, ApiSnapshot snapshot, ApiConnectionState state, string hint, string errorText, DateTime nowUtc) {
+        internal void ApplyViewState(LoadedSkin skin, ApiSnapshot snapshot, ApiConnectionState state, string hint, string errorText, DateTime nowUtc, System.Collections.Generic.IDictionary<string, Bitmap> devicePhotos = null) {
             if (disposed || IsDisposed) return;
             currentSkin = skin;
             currentSnapshot = snapshot;
+            currentDevicePhotos = devicePhotos;
             connectionState = state;
             statusHint = hint ?? "";
             reloadError = errorText ?? "";
@@ -657,7 +659,7 @@ namespace MyFinderSkinWidget {
             var animFrame = IsMicroAnimationsEnabled() ? animController.CaptureFrame() : null;
             try {
                 surface.Commit(Handle, physPos, logicalSize, currentDpiScale, masterAlpha, delegate(Graphics g, SizeF sz) {
-                    SkinRenderer.Paint(g, sz, currentSkin, currentSnapshot, connectionState, statusHint, ctForPaint, tempUnlockActive, reloadError, animFrame);
+                    SkinRenderer.Paint(g, sz, currentSkin, currentSnapshot, connectionState, statusHint, ctForPaint, tempUnlockActive, reloadError, animFrame, currentDevicePhotos);
                 });
                 currentPhysicalBounds = new Rectangle(physPos, physSize);
             } catch (Exception ex) {

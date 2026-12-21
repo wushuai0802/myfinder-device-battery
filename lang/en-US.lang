@@ -3,12 +3,20 @@
 
 app.title = MyFinder Control Center
 nav.devices = Devices
+nav.scenes = Scenes
+nav.studio = Studio & Data
 nav.appearance = Appearance
 nav.placement = Placement
 nav.plugins = Widgets
 nav.alerts = Alerts
 nav.diagnostics = Diagnostics
 nav.settings = Settings
+
+scenes.title = Scenes
+scenes.subtitle = Automatically switch audio output, mouse DPI, and quiet mode by fullscreen, process, or one click
+
+studio.title = Studio & Data
+studio.subtitle = Create HD desk setup posters, inspect battery health reports, or export portable backups
 
 devices.title = Devices
 devices.subtitle = View device battery levels, runtime trends, and quick settings
@@ -280,8 +288,8 @@ placement.tag.enabled = Enabled
 placement.tag.disabled = Disabled
 placement.tag.hidden = Hidden
 placement.tag.temp_restored = Temp restored
-placement.tag.exp_enabled = Enabled · Beta
-placement.tag.exp_disabled = Disabled · Beta
+placement.tag.exp_enabled = Enabled
+placement.tag.exp_disabled = Disabled
 placement.preview_anim_btn = ▶ Preview animation
 placement.surface.auto_blend = Auto blend
 placement.surface.transparent = Transparent
@@ -312,7 +320,7 @@ placement.widget.topmost.title = Always on top
 placement.widget.fullscreen.title = Fullscreen game / video DND
 placement.widget.maximized.title = Collapse to bar when maximized
 placement.widget.max_devices.title = Max devices when collapsed
-placement.taskbar.enable.title = Enable taskbar battery (Beta)
+placement.taskbar.enable.title = Enable taskbar battery
 placement.taskbar.card_opacity.title = Card opacity
 placement.taskbar.geo_style.title = Visual style
 placement.taskbar.display_style.title = Display style
@@ -362,7 +370,7 @@ plugins.opacity.desc = Adjust overall plugin visibility in real time (60%–100%
 plugins.folder.title = Custom skins folder
 plugins.folder.desc = Drop .json skins here for instant hot reload; preserved across app upgrades
 plugins.folder.open_btn = Open folder
-menu.custom_card_image.official_pack = Official 260+ Cutout Pack
+menu.custom_card_image.official_pack = Official 320+ Cutout Pack
 card_img.preview.pack_btn = Official Pack ▾
 card_img.pack.extract_copied = Copied extract code ({0}), opening cloud drive…
 card_img.preview.theme_label = Preview Theme
@@ -385,3 +393,4 @@ menu.tray_pin.unset_done = Restored automatic tray icon selection
 menu.device_hide.hide = Hide in Main Panel
 menu.device_hide.show = Show in Main Panel
 menu.device_hide.remove_ghost = Unhide and Remove Offline Record
+devices.showcase.add_btn = Add Showcase Card

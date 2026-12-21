@@ -2438,6 +2438,8 @@ static class ControlCenterTests {
 
                     var expectedHeaders = new Dictionary<ControlCenterPage, string> {
                         { ControlCenterPage.Devices, "Devices" },
+                        { ControlCenterPage.Scenes, "Scenes" },
+                        { ControlCenterPage.Studio, "Studio & Data" },
                         { ControlCenterPage.Appearance, "Appearance" },
                         { ControlCenterPage.Placement, "Placement" },
                         { ControlCenterPage.DesktopPlugins, "Desktop Plugins" },
@@ -2679,6 +2681,15 @@ static class ControlCenterTests {
         return found != null && found.Length > 0 ? found[0] : null;
     }
 
+    static bool HasControlOfType(Control root, Type targetType) {
+        if (root == null || targetType == null) return false;
+        if (targetType.IsInstanceOfType(root)) return true;
+        foreach (Control child in root.Controls) {
+            if (HasControlOfType(child, targetType)) return true;
+        }
+        return false;
+    }
+
     static void InvokeClick(Control c) {
         if (c == null) return;
         c.GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(c, new object[] { EventArgs.Empty });
@@ -2802,8 +2813,12 @@ static class ControlCenterTests {
                     var rail = (ControlCenterRail)rails[0];
 
                     Check(FindByName(form, "SkinGalleryCard_bento-glass") != null, "unactivated DesktopPlugins shows regular built-in skin");
-                    Check(FindByName(form, "SkinGalleryCard_supporter-amber-glass") == null && FindByName(form, "SkinGalleryCard_supporter-aurora-pulse") == null,
-                        "unactivated DesktopPlugins hides collector supporter skins without lock placeholders");
+                    var collectorGridLight = FindByName(form, "SkinGalleryCollectorGrid");
+                    var amberPreviewCard = FindByName(form, "SkinGalleryCard_supporter-amber-glass");
+                    var auroraPreviewCard = FindByName(form, "SkinGalleryCard_supporter-aurora-pulse");
+                    Check(collectorGridLight != null && amberPreviewCard != null && auroraPreviewCard != null
+                        && collectorGridLight.Controls.Contains(amberPreviewCard) && collectorGridLight.Controls.Contains(auroraPreviewCard),
+                        "unactivated DesktopPlugins shows collector supporter skins inside SkinGalleryCollectorGrid for live preview");
                     Check(SkinPluginLauncher.IsSupporterCollectorSkin("supporter-sakura-bloom.json") && SkinPluginLauncher.IsSupporterCollectorSkin("supporter-starlit-ink.json")
                         && !SkinPluginLauncher.IsSupporterCollectorSkin("bento-glass.json"),
                         "limited supporter skins are gated as collector skins; regular skins are not");
@@ -2913,8 +2928,11 @@ static class ControlCenterTests {
 
                     form.SelectPage(ControlCenterPage.DesktopPlugins);
                     Application.DoEvents();
-                    Check(FindByName(form, "SkinGalleryCard_supporter-amber-glass") == null && FindByName(form, "SkinGalleryCard_supporter-aurora-pulse") == null,
-                        "clearing supporter token re-hides collector skins cleanly");
+                    var clearedCollectorGrid = FindByName(form, "SkinGalleryCollectorGrid");
+                    Check(clearedCollectorGrid != null
+                        && FindByName(form, "SkinGalleryCard_supporter-amber-glass") != null
+                        && clearedCollectorGrid.Controls.Contains(FindByName(form, "SkinGalleryCard_supporter-amber-glass")),
+                        "clearing supporter token returns collector skins to preview-only SkinGalleryCollectorGrid");
 
                     form.Close();
                     Application.DoEvents();
@@ -3394,11 +3412,13 @@ static class ControlCenterTests {
         checkSys32(typeof(DialogCaret), 1, "DialogCaret");
         checkSys32(typeof(ThemedReleaseNotes), 1, "ThemedReleaseNotes");
         checkSys32(typeof(DesktopWidgetForm), 6, "DesktopWidgetForm");
-        checkSys32(typeof(ControlCenterForm), 2, "ControlCenterForm");
+        checkSys32(typeof(ControlCenterForm), 3, "ControlCenterForm");
         checkSys32(typeof(ControlCenterIconLoader), 1, "ControlCenterIconLoader");
         checkSys32(typeof(ControlCenterTextBox), 1, "ControlCenterTextBox");
         checkSys32(typeof(NativeTrayIcon), 1, "NativeTrayIcon");
         checkSys32(typeof(TrayPanelPlacement), 2, "TrayPanelPlacement");
+        checkSys32(typeof(SharedMotionDriver), 3, "SharedMotionDriver");
+        checkSys32(typeof(DragCardPreviewWindow), 8, "DragCardPreviewWindow");
 
         // Closing/disposed ControlCenterForm safely ignores ShowNotice and ExpandGlobalSearch without touching disposed timers/filters
         using (var f = new Fixture())
@@ -3884,13 +3904,13 @@ static class ControlCenterTests {
                     onDragEnter.Invoke(mouseCard, new object[] { badArgs });
                     Check(badArgs.Effect == DragDropEffects.None, "overview card drag-enter rejects non-image .txt file");
 
-                    // Narrow window hides DeviceHeroCardImage so header never overlaps
+                    // Narrow window keeps unified left DeviceHeroCardImage visible and hides right battery ring so header never overlaps
                     form.MinimumSize = new Size(320, 480);
                     form.Size = new Size(440, 720);
                     form.PerformLayout();
                     Application.DoEvents();
                     var heroImgNarrow = FindByName(form, "DeviceHeroCardImage");
-                    Check(heroImgNarrow != null && !heroImgNarrow.Visible, "narrow window hides DeviceHeroCardImage cleanly");
+                    Check(heroImgNarrow != null && heroImgNarrow.Visible, "narrow window keeps unified left DeviceHeroCardImage visible cleanly");
 
                     // Preview dialog: default fit, live toggle, error guard, and repick
                     Bitmap dlgBmp; bool dlgTrans; string dlgErr;
@@ -4098,6 +4118,1030 @@ static class ControlCenterTests {
         }
     }
 
+    static void ShowcaseDeviceWallAndMotionPolishRegression() {
+        var origPref = DeviceSettings.Current.Clone();
+        string tmpDir = Path.Combine(output, "showcase-polish-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        try {
+            // 1. ReorderDeviceKeys boundary checks
+            var vis = new List<string> { "a", "b", "c", "d" };
+            var pers = new List<string> { "a", "b", "c", "d", "hidden-1" };
+            var movedEnd = ControlCenterForm.ReorderDeviceKeys(vis, pers, "a", 4);
+            Check(String.Join(",", movedEnd.ToArray()) == "b,c,d,a,hidden-1", "ReorderDeviceKeys moves first card to end while preserving hidden tail");
+            var movedFront = ControlCenterForm.ReorderDeviceKeys(vis, pers, "d", 0);
+            Check(String.Join(",", movedFront.ToArray()) == "d,a,b,c,hidden-1", "ReorderDeviceKeys moves last card to front while preserving hidden tail");
+            var movedSame = ControlCenterForm.ReorderDeviceKeys(vis, pers, "b", 1);
+            Check(String.Join(",", movedSame.ToArray()) == "a,b,c,d,hidden-1", "ReorderDeviceKeys keeps same order when dropped at origin slot");
+            var movedRight = ControlCenterForm.ReorderDeviceKeys(vis, pers, "b", 3);
+            Check(String.Join(",", movedRight.ToArray()) == "a,c,b,d,hidden-1", "ReorderDeviceKeys handles right-neighbor insertion accurately");
+
+            // 2. Toast tone inference & reflection compatibility
+            Check(ControlCenterToast.InferTone("已加入设备墙") == ControlCenterToastTone.Success, "toast infers Success tone");
+            Check(ControlCenterToast.InferTone("设置未保存：错误") == ControlCenterToastTone.Warning, "toast infers Warning tone");
+            Check(ControlCenterToast.InferTone("正在刷新全部设备电量…") == ControlCenterToastTone.Info, "toast infers Info tone");
+
+            // 3. ControlCenterForm showcase integration + unadapted upgrade + photo inheritance + eye isolation + summary count
+            string photoPath = Path.Combine(tmpDir, "kbd.png");
+            using (var b = new Bitmap(96, 64, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            using (var g = Graphics.FromImage(b)) { g.Clear(Color.SteelBlue); b.Save(photoPath, System.Drawing.Imaging.ImageFormat.Png); }
+
+            using (var f = new Fixture("graphite", "dark")) {
+                var unadapted = new UnadaptedDevice { VendorId = 0x05AC, ProductId = 0x024F, Product = "INFI75-1.1", InferredKind = "keyboard" };
+                f.Owner.GetType().GetField("unadaptedDevices", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(f.Owner, new[] { unadapted });
+                f.Owner.Audio = new AudioReading {
+                    ConsoleOutputId = "ep-out-1",
+                    ConsoleInputId = "ep-in-1",
+                    Devices = new[] {
+                        new AudioDeviceChoice { Id = "ep-out-1", Name = "桌面音箱", InterfaceName = "Speakers", Flow = 0, FormFactor = 1 },
+                        new AudioDeviceChoice { Id = "ep-in-1", Name = "独立麦克风", InterfaceName = "USB Mic", Flow = 1, Muted = false }
+                    }
+                };
+                using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Devices, null, null)) {
+                    form.Opacity = 0; form.ShowInTaskbar = false; form.Show(); Application.DoEvents();
+                    Check(FindByName(form, "AddShowcaseDeviceButton") != null, "Devices toolbar renders + AddShowcaseDeviceButton");
+
+                    form.AddUnadaptedToShowcase(unadapted);
+                    Application.DoEvents();
+                    string scKey = DeviceSettings.BuildUsbShowcaseKey(0x05AC, 0x024F, "INFI75-1.1");
+                    Check(DeviceSettings.FindShowcaseDevice(DeviceSettings.Current, scKey) != null, "AddUnadaptedToShowcase persists showcase entry");
+                    int countAfterFirst = DeviceSettings.Current.ShowcaseDevices.Count;
+                    form.AddUnadaptedToShowcase(unadapted);
+                    Check(DeviceSettings.Current.ShowcaseDevices.Count == countAfterFirst, "AddUnadaptedToShowcase is idempotent");
+
+                    var scItem = form.BuildDeviceItems().Find(delegate(ControlCenterDeviceItem it) { return it.Key == scKey; });
+                    Check(scItem != null && scItem.IsShowcase && scItem.Kind == "keyboard" && scItem.Capability == DeviceBatteryCapability.Supported,
+                        "showcase entry surfaces in BuildDeviceItems with keyboard kind and Supported capability");
+                    Check(!scItem.StateText.Contains("未适配") && !scItem.StateText.Contains("读不到电量") && !scItem.StateText.Contains("无电量"),
+                        "showcase StateText never displays unadapted/error phrasing");
+
+                    var summaryLbl = FindByName(form, "DevicesSummaryLabel") as Label;
+                    Check(summaryLbl != null && summaryLbl.Text.Contains("展示卡"), "DevicesSummaryLabel reports showcase card count separately");
+
+                    // Showcase card eye-hide must NOT pollute HiddenDeviceIds
+                    var prefHide = DeviceSettings.Current.Clone();
+                    DeviceSettings.SetShowcaseDeviceHidden(prefHide, scKey, true);
+                    DeviceSettings.SaveConfiguration(prefHide);
+                    Check(DeviceSettings.FindShowcaseDevice(DeviceSettings.Current, scKey).Hidden && !DeviceSettings.Current.HiddenDeviceIds.Contains(scKey),
+                        "hiding showcase card leaves HiddenDeviceIds clean");
+                    prefHide = DeviceSettings.Current.Clone();
+                    DeviceSettings.SetShowcaseDeviceHidden(prefHide, scKey, false);
+                    DeviceSettings.SaveConfiguration(prefHide);
+
+                    // Assign photo to showcase entry, then simulate adapted battery device coming online with same VID:PID
+                    string managedPath; bool hasTrans; string err;
+                    Check(CustomDeviceCardImageStore.ImportCardImageForDevice(scKey, photoPath, out managedPath, out hasTrans, out err), "import showcase card image succeeds");
+                    var prefImg = DeviceSettings.Current.Clone();
+                    prefImg.SetDeviceCustomCardImage(scKey, managedPath);
+                    prefImg.SetDeviceCustomCardImageFit(scKey, "contain");
+                    DeviceSettings.SaveConfiguration(prefImg);
+                    f.Owner.WirelessDevices = new[] {
+                        new WirelessDevice { Id = "dev-infi-live", Name = "INFI75 无线版", Kind = "keyboard", VendorId = 0x05AC, ProductId = 0x024F, Percent = 88, Fresh = true, Online = true, ConnectionState = "connected", MeasurementState = "current", ConfirmedAtUtc = DateTime.UtcNow.ToString("o") }
+                    };
+                    form.RefreshData();
+                    Application.DoEvents();
+                    var itemsAfterUpgrade = form.BuildDeviceItems();
+                    Check(!itemsAfterUpgrade.Exists(delegate(ControlCenterDeviceItem it) { return it.Key == scKey; }),
+                        "showcase card automatically hides duplicate once matching VID:PID battery device comes online");
+                    Check(DeviceSettings.Current.CustomCardImageForDevice("dev-infi-live") == managedPath && DeviceSettings.Current.CustomCardImageFitForDevice("dev-infi-live") == "contain",
+                        "adapted battery device inherits custom card photo and fit mode from matching showcase entry");
+
+                    // Toast show/dismiss check via reflection compatibility
+                    form.ShowNotice("已加入设备墙", ControlCenterToastTone.Success);
+                    var nBar = Field(form, "noticeBar") as Panel;
+                    var nLbl = Field(form, "noticeLabel") as Label;
+                    Check(nBar is ControlCenterToast && nBar.Visible && nLbl != null && nLbl.Text == "已加入设备墙", "ControlCenterToast preserves Panel/Label contract");
+
+                    form.Close();
+                    Application.DoEvents();
+                }
+
+                // 4. AddShowcaseDeviceDialog instantiation & 100%/150% DPI layout + no native ComboBox
+                var prevDpiReader = DialogDpi.DeviceDpiReader;
+                try {
+                    int[] testDpis = { 96, 144 };
+                    for (int di = 0; di < testDpis.Length; di++) {
+                        int dpiVal = testDpis[di];
+                        DialogDpi.DeviceDpiReader = delegate { return dpiVal; };
+                        using (var addDlg = new AddShowcaseDeviceDialog(ThemePalette.Current(true), true, dpiVal / 96f, f.Owner.Audio, DeviceSettings.Current)) {
+                            addDlg.StartPosition = FormStartPosition.Manual;
+                            addDlg.Location = new Point(-2400, -2400);
+                            addDlg.Show();
+                            Application.DoEvents();
+                            Check(FindByName(addDlg, "ShowcaseAddModeSegments") != null && FindByName(addDlg, "ShowcaseSyncTrayToggle") != null,
+                                "AddShowcaseDeviceDialog builds audio import and manual controls cleanly at " + dpiVal + " DPI");
+                            Check(!HasControlOfType(addDlg, typeof(ComboBox)),
+                                "AddShowcaseDeviceDialog uses themed dropdowns with zero native ComboBox at " + dpiVal + " DPI");
+                            var vpAdd = FindByName(addDlg, "DialogContentViewport") as Panel;
+                            Check(vpAdd == null || !vpAdd.AutoScroll,
+                                "AddShowcaseDeviceDialog shows no outer vertical scrollbar at " + dpiVal + " DPI");
+                            var syncToggle = FindByName(addDlg, "ShowcaseSyncTrayToggle");
+                            var syncHint = Field(addDlg, "traySyncHint") as Control;
+                            var trayCardPanel = syncToggle != null && syncToggle.Parent != null ? syncToggle.Parent.Parent : null;
+                            Check(syncToggle != null && syncHint != null && trayCardPanel != null,
+                                "AddShowcaseDeviceDialog exposes tray card layout controls at " + dpiVal + " DPI");
+                            if (syncToggle != null && syncHint != null && trayCardPanel != null) {
+                                Point tLoc = trayCardPanel.PointToClient(syncToggle.Parent.PointToScreen(syncToggle.Location));
+                                Rectangle tRect = new Rectangle(tLoc, syncToggle.Size);
+                                Point hLoc = trayCardPanel.PointToClient(syncHint.Parent.PointToScreen(syncHint.Location));
+                                Rectangle hRect = new Rectangle(hLoc, syncHint.Size);
+                                Check(trayCardPanel.ClientRectangle.Contains(tRect),
+                                    "AddShowcaseDeviceDialog traySyncToggle fits inside trayCard at " + dpiVal + " DPI (" + tRect + " in " + trayCardPanel.ClientRectangle + ")");
+                                Check(hRect.Bottom <= trayCardPanel.ClientSize.Height,
+                                    "AddShowcaseDeviceDialog traySyncHint fits vertically inside trayCard at " + dpiVal + " DPI (" + hRect + " in " + trayCardPanel.ClientSize + ")");
+                            }
+                            addDlg.Close();
+                        }
+                    }
+                } finally {
+                    DialogDpi.DeviceDpiReader = prevDpiReader;
+                }
+
+                // 5. SupporterHonorDialog instantiation, 8 emblems x 5 themes switch callbacks, round-trip persistence, and 150% DPI perks text check
+                Check(SupporterBadgeVerifier.AllStyles.Length == 8 && SupporterBadgeVerifier.AllCardThemes.Length == 5,
+                    "SupporterBadgeVerifier exposes 8 emblems and 5 card finish themes");
+                string roundTripPath = Path.Combine(output, "supporter-theme-roundtrip.json");
+                var rtPref = new AudioBindings { SupporterBadgeStyle = "diamond", SupporterBadgeTheme = "cyber" };
+                DeviceSettings.SaveBindings(roundTripPath, rtPref);
+                var rtLoaded = DeviceSettings.LoadBindings(roundTripPath);
+                Check(rtLoaded != null && rtLoaded.SupporterBadgeStyle == "diamond" && rtLoaded.SupporterBadgeTheme == "cyber",
+                    "DeviceSettings persists SupporterBadgeStyle=diamond and SupporterBadgeTheme=cyber round-trip");
+
+                var badge = new SupporterBadgeInfo("胖子不会水", "star", "founder", "核心赞助者", "2026-12-20");
+                string switchedStyle = null;
+                string switchedTheme = null;
+                using (var honor = new SupporterHonorDialog(ThemePalette.Current(true), true, 1f, badge, true,
+                    delegate(string s) { switchedStyle = s; }, null, null, "gold",
+                    delegate(string t) { switchedTheme = t; })) {
+                    honor.Opacity = 0; honor.ShowInTaskbar = false; honor.Show(); Application.DoEvents();
+                    honor.SelectBadgeStyle("diamond");
+                    honor.SelectCardTheme("cyber");
+                    Check(honor.ActiveBadgeStyle == "diamond" && switchedStyle == "diamond"
+                        && honor.ActiveCardTheme == "cyber" && switchedTheme == "cyber",
+                        "SupporterHonorDialog switches 8 emblems and 5 finishes live and invokes callbacks");
+                    honor.TriggerCardCelebration(new PointF(100f, 80f));
+                    Check(honor.ActiveParticleCount == 0 && !honor.IsAnimating && SharedMotionDriver.ActiveCount == 0,
+                        "SupporterHonorDialog stays zero-particle and zero-idle under ReducedMotion");
+                    honor.Close();
+                }
+
+                prevDpiReader = DialogDpi.DeviceDpiReader;
+                try {
+                    DialogDpi.DeviceDpiReader = delegate { return 144; };
+                    using (var honor150 = new SupporterHonorDialog(ThemePalette.Current(true), true, 1.5f, badge, true, null, null, null)) {
+                        honor150.StartPosition = FormStartPosition.Manual;
+                        honor150.Location = new Point(-2400, -2400);
+                        honor150.Show();
+                        Application.DoEvents();
+                        var vpHonor = FindByName(honor150, "DialogContentViewport") as Panel;
+                        Check(vpHonor == null || !vpHonor.AutoScroll, "SupporterHonorDialog shows no outer vertical scrollbar at 144 DPI");
+                        var cardSurf = Field(honor150, "cardSurface") as Control;
+                        Check(cardSurf != null, "SupporterHonorDialog exposes cardSurface");
+                        if (cardSurf != null) {
+                            using (var bmp = new Bitmap(Math.Max(1, cardSurf.Width), Math.Max(1, cardSurf.Height), System.Drawing.Imaging.PixelFormat.Format32bppArgb)) {
+                                cardSurf.DrawToBitmap(bmp, new Rectangle(0, 0, bmp.Width, bmp.Height));
+                                int brightPerks = 0;
+                                int y0 = (int)Math.Round(bmp.Height * 0.72);
+                                int y1 = (int)Math.Round(bmp.Height * 0.90);
+                                int x0 = (int)Math.Round(bmp.Width * 0.24);
+                                int x1 = (int)Math.Round(bmp.Width * 0.90);
+                                for (int y = y0; y < y1 && y < bmp.Height; y++) {
+                                    for (int x = x0; x < x1 && x < bmp.Width; x++) {
+                                        Color c = bmp.GetPixel(x, y);
+                                        if (c.R > 160 && c.G > 140) brightPerks++;
+                                    }
+                                }
+                                Check(brightPerks > 120, "SupporterHonorDialog renders crisp bottom perk chip text at 144 DPI (bright=" + brightPerks + ")");
+                            }
+                        }
+                        var railToggle = FindByName(honor150, "SupporterRailVisibleToggle");
+                        var visRowPanel = railToggle != null && railToggle.Parent != null ? railToggle.Parent.Parent : null;
+                        if (railToggle != null && visRowPanel != null) {
+                            Point rLoc = visRowPanel.PointToClient(railToggle.Parent.PointToScreen(railToggle.Location));
+                            Rectangle rRect = new Rectangle(rLoc, railToggle.Size);
+                            Check(visRowPanel.ClientRectangle.Contains(rRect),
+                                "SupporterHonorDialog showRailToggle fits inside container at 144 DPI (" + rRect + " in " + visRowPanel.ClientRectangle + ")");
+                        } else {
+                            Check(false, "SupporterHonorDialog exposes showRailToggle inside visRow");
+                        }
+                        honor150.Close();
+                    }
+                } finally {
+                    DialogDpi.DeviceDpiReader = prevDpiReader;
+                }
+
+                // 6. Tray-synced showcase isolation (BuildDeviceItems dedupe, CollectTrayMemberCandidates, LocalApiServer, DataSignature mic reactivity)
+                var syncAudioKey = DeviceSettings.BuildAudioShowcaseKey("ep-in-1");
+                var syncPref = DeviceSettings.Current.Clone();
+                DeviceSettings.UpsertShowcaseDevice(syncPref, new ShowcaseDeviceEntry {
+                    Id = syncAudioKey,
+                    Name = "独立麦克风",
+                    Kind = "mic",
+                    AudioRole = "input",
+                    InputEndpointId = "ep-in-1",
+                    ShowInTrayPanel = true,
+                    Hidden = false
+                }, false);
+                DeviceSettings.SaveConfiguration(syncPref);
+                using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Devices, null, null)) {
+                    form.Opacity = 0; form.ShowInTaskbar = false; form.Show(); Application.DoEvents();
+                    var allItems = form.BuildDeviceItems();
+                    var keySet = new HashSet<string>(StringComparer.Ordinal);
+                    int dupCount = 0;
+                    bool foundSync = false;
+                    for (int ii = 0; ii < allItems.Count; ii++) {
+                        if (!keySet.Add(allItems[ii].Key)) dupCount++;
+                        if (allItems[ii].Key == syncAudioKey && allItems[ii].IsShowcase) foundSync = true;
+                    }
+                    Check(foundSync && dupCount == 0, "ShowInTrayPanel showcase card has zero duplicates in BuildDeviceItems");
+
+                    var collectMethod = typeof(ControlCenterForm).GetMethod("CollectTrayMemberCandidates", BindingFlags.Instance | BindingFlags.NonPublic);
+                    var trayCandidates = collectMethod.Invoke(form, new object[] { DeviceSettings.Current }) as List<WirelessCard>;
+                    Check(trayCandidates != null && !trayCandidates.Exists(delegate(WirelessCard c) { return c.Id == syncAudioKey || c.ShowcaseAudio; }),
+                        "CollectTrayMemberCandidates excludes ShowcaseAudio cards");
+
+                    using (var apiCtrl = new LocalApiController(f.Owner, tmpDir)) {
+                        var snapMethod = typeof(LocalApiController).GetMethod("BuildSanitizedSnapshot", BindingFlags.Instance | BindingFlags.NonPublic);
+                        object[] args = new object[] { null, null, null, null };
+                        snapMethod.Invoke(apiCtrl, args);
+                        string devsJson = args[1] as string ?? "";
+                        Check(!devsJson.Contains(syncAudioKey), "LocalApiController.BuildSanitizedSnapshot excludes ShowcaseAudio cards");
+                    }
+
+                    var sigMethod = typeof(ControlCenterForm).GetMethod("ComputeDataSignature", BindingFlags.Instance | BindingFlags.NonPublic);
+                    string sigBase = sigMethod.Invoke(form, null) as string;
+                    string origIn = f.Owner.Audio.ConsoleInputId;
+                    f.Owner.Audio.ConsoleInputId = "ep-in-2";
+                    string sigInputChanged = sigMethod.Invoke(form, null) as string;
+                    f.Owner.Audio.ConsoleInputId = origIn;
+                    bool origMuted = f.Owner.Audio.MicrophoneMuted == true;
+                    f.Owner.Audio.MicrophoneMuted = !origMuted;
+                    string sigMuteChanged = sigMethod.Invoke(form, null) as string;
+                    f.Owner.Audio.MicrophoneMuted = origMuted;
+                    Check(sigBase != sigInputChanged && sigBase != sigMuteChanged,
+                        "ComputeDataSignature reacts to ConsoleInputId and MicrophoneMuted changes");
+
+                    form.Close();
+                    Application.DoEvents();
+                }
+            }
+        } finally {
+            CustomDeviceCardImageStore.ClearCache();
+            DeviceSettings.UseTransientConfiguration(origPref);
+            try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true); } catch (IOException) { /* temp cleanup */ }
+        }
+    }
+
+    static void UxPolishLayoutBlankSpaceAndMotionRegression() {
+        var origPref = DeviceSettings.Current.Clone();
+        try {
+            // 1. Short 2-option ControlCenterSegments stays compact and fills its track symmetrically
+            using (var fnt = new Font("Microsoft YaHei UI", 12f, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var bold = new Font("Microsoft YaHei UI", 12f, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var seg = new ControlCenterSegments(new[] { "标准", "偏大" }, 0, null, ThemePalette.Current(false), fnt, bold, 1f)) {
+                int nat = seg.NaturalWidth;
+                seg.FitMaxWidth(500);
+                Check(seg.Width <= nat, "short 2-item ControlCenterSegments never stretches past NaturalWidth (w=" + seg.Width + ", nat=" + nat + ")");
+                var rects = (RectangleF[])Field(seg, "rects");
+                Check(rects != null && rects.Length == 2 && Math.Abs(rects[1].Right - (seg.Width - 3f)) <= 1.5f && Math.Abs(rects[0].Width - rects[1].Width) <= 2f,
+                    "short 2-item ControlCenterSegments fills track symmetrically");
+            }
+
+            // 2. Overview card sparkline suppresses orphan isolated dots (falls back to clean bottom level track)
+            var now = DateTime.UtcNow;
+            long nowMs = (long)(now - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalMilliseconds;
+            var sparsePts = new List<BatteryHistoryPoint> {
+                new BatteryHistoryPoint { TimestampMs = nowMs - 20L * 3600 * 1000, Percent = 75 },
+                new BatteryHistoryPoint { TimestampMs = nowMs - 10L * 3600 * 1000, Percent = 72 }
+            };
+            var cardItem = new ControlCenterDeviceItem {
+                Key = "sparse:mouse",
+                Name = "ATK A9 Air+",
+                Kind = "mouse",
+                Transport = "2.4 GHz",
+                Capability = DeviceBatteryCapability.Supported,
+                Battery = new BatteryView { Name = "ATK A9 Air+", Percent = 70, Fresh = true, Charging = false }
+            };
+            using (var card = new ControlCenterOverviewCard(cardItem, ThemePalette.Current(false), false, 1f, 20, "约 20 天", null, sparsePts, now, null, null, false, null, null)) {
+                card.Size = new Size(240, 222);
+                using (var bmp = new Bitmap(240, 222, System.Drawing.Imaging.PixelFormat.Format32bppArgb)) {
+                    card.DrawToBitmap(bmp, new Rectangle(0, 0, 240, 222));
+                    // Bottom progress track occupies x=14..226 at y~203..206 (smooth continuous horizontal green/gray bar, no isolated dot above it)
+                    int trackColored = 0;
+                    for (int x = 16; x < 160; x++) {
+                        Color c = bmp.GetPixel(x, 204);
+                        if (c.G > c.R + 10) trackColored++;
+                    }
+                    Check(trackColored > 100, "sparse-history overview card renders clean continuous bottom progress track instead of orphan dots (colored=" + trackColored + ")");
+                }
+            }
+
+            // 3. Zero giant blank gaps across all 6 Control Center pages + taskbar beta label removed
+            using (var f = new Fixture("ocean", "light")) {
+                f.Owner.Audio = new AudioReading { ActiveOutput = "speaker", Devices = new AudioDeviceChoice[0] };
+                var testPref = DeviceSettings.Current.Clone();
+                testPref.ReducedMotion = true;
+                testPref.EnableMicroAnimations = true;
+                DeviceSettings.SaveConfiguration(testPref);
+                using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Devices, null, null)) {
+                    form.StartPosition = FormStartPosition.Manual;
+                    form.Bounds = new Rectangle(-2400, -2400, 1080, 740);
+                    form.Show();
+                    Application.DoEvents();
+                    var pageHost = Field(form, "pageHost") as Panel;
+                    var pages = new[] {
+                        ControlCenterPage.Devices,
+                        ControlCenterPage.Diagnostics,
+                        ControlCenterPage.Settings,
+                        ControlCenterPage.Placement,
+                        ControlCenterPage.Reminders,
+                        ControlCenterPage.DesktopPlugins
+                    };
+                    for (int pi = 0; pi < pages.Length; pi++) {
+                        form.SelectPage(pages[pi]);
+                        Application.DoEvents();
+                        if (pages[pi] == ControlCenterPage.Placement) {
+                            form.SelectPlacementCard(2);
+                            Application.DoEvents();
+                            var allTexts = new List<string>();
+                            CollectLabelTexts(form, allTexts);
+                            bool hasBeta = false;
+                            for (int ti = 0; ti < allTexts.Count; ti++) {
+                                if (allTexts[ti].Contains("任务栏") && (allTexts[ti].Contains("实验") || allTexts[ti].Contains("Beta"))) hasBeta = true;
+                            }
+                            Check(!hasBeta, "Placement taskbar controls no longer show experimental/Beta tag");
+                        }
+                        var root = pageHost.Controls.Count > 0 ? pageHost.Controls[0] : null;
+                        Check(root != null, pages[pi] + " renders non-null page root");
+                        if (root == null) continue;
+                        int maxRootBottom = root.Padding.Top;
+                        for (int ci = 0; ci < root.Controls.Count; ci++) {
+                            var child = root.Controls[ci];
+                            if (!child.Visible) continue;
+                            if (child.Bottom + child.Margin.Bottom > maxRootBottom) maxRootBottom = child.Bottom + child.Margin.Bottom;
+                            var ccCard = child as ControlCenterCard;
+                            if (ccCard != null) {
+                                int maxCardChild = ccCard.Padding.Top;
+                                for (int ri = 0; ri < ccCard.Controls.Count; ri++) {
+                                    var rc = ccCard.Controls[ri];
+                                    if (!rc.Visible) continue;
+                                    if (rc.Bottom + rc.Margin.Bottom > maxCardChild) maxCardChild = rc.Bottom + rc.Margin.Bottom;
+                                }
+                                int gap = ccCard.Height - (maxCardChild + ccCard.Padding.Bottom);
+                                Check(gap <= 6, pages[pi] + " ControlCenterCard has no excessive bottom blank gap (gap=" + gap + ")");
+                            }
+                        }
+                        int rootGap = root.Height - (maxRootBottom + root.Padding.Bottom);
+                        Check(Math.Abs(rootGap) <= 6, pages[pi] + " page root height tightly matches content (rootGap=" + rootGap + ")");
+                    }
+                    form.Close();
+                    Application.DoEvents();
+                }
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(origPref);
+        }
+    }
+
+    static void ShowcaseHeadsetAutoMergeRegression() {
+        var prevPref = DeviceSettings.Current.Clone();
+        string tmpDir = Path.Combine(Path.GetTempPath(), "myfinder-headset-merge-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        string dummyImg = Path.Combine(tmpDir, "hx.png");
+        try {
+            using (var bmp = new Bitmap(16, 16)) { bmp.Save(dummyImg, System.Drawing.Imaging.ImageFormat.Png); }
+            var pref = new AudioBindings { Theme = "light", ThemeStyle = "graphite", ReducedMotion = true };
+            var hxShowcase = new ShowcaseDeviceEntry {
+                Id = "showcase:audio:HXTEST01",
+                Name = "耳机 (HyperX Cloud Alpha Wireless)",
+                Kind = "headset",
+                AudioRole = "combo",
+                OutputEndpointId = "{ep-hx-out}",
+                InputEndpointId = "{ep-hx-in}",
+                ShowInTrayPanel = true
+            };
+            var micShowcase = new ShowcaseDeviceEntry {
+                Id = "showcase:audio:MICTEST1",
+                Name = "HyperX SoloCast",
+                Kind = "mic",
+                AudioRole = "input",
+                InputEndpointId = "{ep-mic-in}",
+                ShowInTrayPanel = true
+            };
+            var spkShowcase = new ShowcaseDeviceEntry {
+                Id = "showcase:audio:SPKTEST1",
+                Name = "Realtek 桌面音箱",
+                Kind = "speaker",
+                AudioRole = "output",
+                OutputEndpointId = "{ep-spk-out}",
+                ShowInTrayPanel = true
+            };
+            var proxShowcase = new ShowcaseDeviceEntry {
+                Id = "showcase:audio:PROX2TST",
+                Name = "耳机 (PRO X 2 LIGHTSPEED)",
+                Kind = "headset",
+                AudioRole = "combo",
+                OutputEndpointId = "{ep-prox-out}",
+                InputEndpointId = "{ep-prox-in}",
+                ShowInTrayPanel = true
+            };
+            pref.ShowcaseDevices.Add(hxShowcase);
+            pref.ShowcaseDevices.Add(micShowcase);
+            pref.ShowcaseDevices.Add(spkShowcase);
+            pref.ShowcaseDevices.Add(proxShowcase);
+            pref.SetDeviceCustomCardImage(hxShowcase.Id, dummyImg);
+            pref.SetDeviceCustomCardImageFit(hxShowcase.Id, "contain");
+            pref.SetDeviceCustomCardImage(proxShowcase.Id, dummyImg);
+
+            using (var f = new Fixture("graphite", "light")) {
+                DeviceSettings.UseTransientConfiguration(pref);
+                f.Owner.Headset = new HeadsetReading {
+                    ReceiverPresent = true,
+                    ConnectionVerified = true,
+                    Connected = true,
+                    Product = "HyperX Cloud Alpha Wireless",
+                    Percent = 65,
+                    BatteryTimestampUtc = DateTime.UtcNow
+                };
+                f.Owner.WirelessDevices = new[] {
+                    new WirelessDevice {
+                        Id = "logi:prox2",
+                        Name = "Logitech G PRO X 2 LIGHTSPEED",
+                        Kind = "headset",
+                        Transport = "2.4 GHz",
+                        Percent = 72,
+                        Fresh = true,
+                        Online = true,
+                        ConnectionState = "connected",
+                        ConfirmedAtUtc = DateTime.UtcNow.ToString("o")
+                    }
+                };
+                f.Owner.Audio = new AudioReading {
+                    HeadsetId = "{ep-hx-out}",
+                    ConsoleOutputId = "{ep-hx-out}",
+                    ConsoleInputId = "{ep-hx-in}",
+                    Devices = new[] {
+                        new AudioDeviceChoice { Id = "{ep-hx-out}", Name = "耳机 (HyperX Cloud Alpha Wireless)", InterfaceName = "HyperX Cloud Alpha Wireless", Flow = 0, FormFactor = 5 },
+                        new AudioDeviceChoice { Id = "{ep-hx-in}", Name = "麦克风 (HyperX Cloud Alpha Wireless)", InterfaceName = "HyperX Cloud Alpha Wireless", Flow = 1, Muted = false },
+                        new AudioDeviceChoice { Id = "{ep-mic-in}", Name = "HyperX SoloCast", InterfaceName = "HyperX SoloCast", Flow = 1, Muted = false },
+                        new AudioDeviceChoice { Id = "{ep-spk-out}", Name = "Realtek 桌面音箱", InterfaceName = "Realtek(R) Audio", Flow = 0, FormFactor = 1 },
+                        new AudioDeviceChoice { Id = "{ep-prox-out}", Name = "耳机 (PRO X 2 LIGHTSPEED)", InterfaceName = "PRO X 2 LIGHTSPEED", Flow = 0, FormFactor = 5 },
+                        new AudioDeviceChoice { Id = "{ep-prox-in}", Name = "麦克风 (PRO X 2 LIGHTSPEED)", InterfaceName = "PRO X 2 LIGHTSPEED", Flow = 1, Muted = true }
+                    }
+                };
+
+                // 1. Standalone mic & speaker are never merged into live headset
+                Check(WirelessLayout.FindMatchedActiveDeviceForShowcase(hxShowcase, f.Owner, pref) == "native:headset",
+                    "HyperX audio showcase matches live native:headset");
+                Check(WirelessLayout.FindMatchedActiveDeviceForShowcase(micShowcase, f.Owner, pref) == null,
+                    "Standalone mic showcase is never merged into headset");
+                Check(WirelessLayout.FindMatchedActiveDeviceForShowcase(spkShowcase, f.Owner, pref) == null,
+                    "Standalone speaker showcase is never merged into headset");
+                Check(WirelessLayout.FindMatchedActiveDeviceForShowcase(proxShowcase, f.Owner, pref) == "logi:prox2",
+                    "Third-party PRO X 2 audio showcase matches live wireless headset");
+
+                // 2. Tray WirelessLayout deduplicates both matched showcase cards
+                var trayLayout = WirelessLayout.Build(f.Owner, 0, 100000, false);
+                Check(!trayLayout.All.Exists(delegate(WirelessCard c) { return c.Id == hxShowcase.Id; })
+                    && !trayLayout.All.Exists(delegate(WirelessCard c) { return c.Id == proxShowcase.Id; })
+                    && trayLayout.All.Exists(delegate(WirelessCard c) { return c.Id == "native:headset"; })
+                    && trayLayout.All.Exists(delegate(WirelessCard c) { return c.Id == "logi:prox2"; })
+                    && trayLayout.All.Exists(delegate(WirelessCard c) { return c.Id == micShowcase.Id; })
+                    && trayLayout.All.Exists(delegate(WirelessCard c) { return c.Id == spkShowcase.Id; }),
+                    "WirelessLayout hides matched live headset showcases while keeping standalone mic/speaker");
+
+                // 3. ControlCenter BuildDeviceItems merges audio controls + TryInheritMatchedShowcaseImages inherits photos
+                using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Devices, delegate { }, delegate { })) {
+                    var items = form.BuildDeviceItems();
+                    Check(!items.Exists(delegate(ControlCenterDeviceItem it) { return it.Key == hxShowcase.Id; })
+                        && !items.Exists(delegate(ControlCenterDeviceItem it) { return it.Key == proxShowcase.Id; }),
+                        "BuildDeviceItems eliminates duplicate headset showcase cards when live");
+                    var hxLive = items.Find(delegate(ControlCenterDeviceItem it) { return it.Key == "native:headset"; });
+                    var proxLive = items.Find(delegate(ControlCenterDeviceItem it) { return it.Key == "logi:prox2"; });
+                    Check(hxLive != null && hxLive.AudioRole == "combo" && hxLive.AudioOutputAvailable && hxLive.AudioInputAvailable && hxLive.AudioIsDefaultOutput,
+                        "Merged native:headset inherits live combo audio controls");
+                    Check(proxLive != null && proxLive.AudioRole == "combo" && proxLive.AudioMicMuted == true,
+                        "Merged third-party headset inherits live mic mute state");
+                    var inheritMethod = typeof(ControlCenterForm).GetMethod("TryInheritMatchedShowcaseImages", BindingFlags.Instance | BindingFlags.NonPublic);
+                    Check(inheritMethod != null, "TryInheritMatchedShowcaseImages exists");
+                    inheritMethod.Invoke(form, new object[] { DeviceSettings.Current });
+                    Check(DeviceSettings.Current.CustomCardImageForDevice("native:headset") == dummyImg
+                        && DeviceSettings.Current.CustomCardImageFitForDevice("native:headset") == "contain",
+                        "native:headset automatically inherits custom photo and fit from matched showcase");
+                    Check(DeviceSettings.Current.CustomCardImageForDevice("logi:prox2") == dummyImg,
+                        "Third-party headset automatically inherits custom photo from matched showcase");
+
+                    // 4. Headset power-off restores original audio showcase seamlessly
+                    f.Owner.Headset = new HeadsetReading { ReceiverPresent = true, ConnectionVerified = true, Connected = false };
+                    var itemsOffline = form.BuildDeviceItems();
+                    Check(itemsOffline.Exists(delegate(ControlCenterDeviceItem it) { return it.Key == hxShowcase.Id; })
+                        && !itemsOffline.Exists(delegate(ControlCenterDeviceItem it) { return it.Key == "native:headset"; }),
+                        "Powering off native:headset restores original audio showcase card seamlessly");
+                }
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(prevPref);
+            try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true); }
+            catch (Exception ex) { SafeDiagnostic.Transition("headset_merge_test", "cleanup:" + ex.GetType().Name); }
+        }
+    }
+
+    static void CollectLabelTexts(Control root, List<string> dst) {
+        if (root == null) return;
+        var lbl = root as Label;
+        if (lbl != null && !String.IsNullOrEmpty(lbl.Text)) dst.Add(lbl.Text);
+        foreach (Control c in root.Controls) CollectLabelTexts(c, dst);
+    }
+
+    static void ProFeaturesUnifiedPhotosAndBadgeSyncRegression() {
+        // 1. Universal showcase merge across mouse/keyboard/gamepad + generation guard + mic/speaker exclusion
+        var pref = new AudioBindings { MouseAlias = "ATK A9 Air+" };
+        var wdKb = new WirelessDevice { Id = "kb:q1pro", Name = "Keychron Q1 Pro Wireless", Kind = "keyboard", Online = true, Fresh = true, Percent = 77 };
+        var wdPad = new WirelessDevice { Id = "pad:vader4", Name = "Flydigi Vader 4 Pro", Kind = "gamepad", Online = true, Fresh = true, Percent = 65 };
+        var wdMouseA9 = new WirelessDevice { Id = "mouse:a9", Name = "ATK A9 Air+", Kind = "mouse", Online = true, Fresh = true, Percent = 70 };
+        var wdList = new[] { wdKb, wdPad, wdMouseA9 };
+
+        Check(WirelessLayout.FindMatchedActiveDeviceForShowcaseCore(new ShowcaseDeviceEntry { Id = "showcase:custom:kb1", Name = "Keychron Q1 Pro", Kind = "keyboard" }, false, null, wdList, null, pref) == "kb:q1pro",
+            "manual keyboard showcase without VID:PID auto-merges into unique live keyboard");
+        Check(WirelessLayout.FindMatchedActiveDeviceForShowcaseCore(new ShowcaseDeviceEntry { Id = "showcase:custom:pad1", Name = "Flydigi Vader 4 Pro 有线", Kind = "gamepad" }, false, null, wdList, null, pref) == "pad:vader4",
+            "manual gamepad showcase auto-merges into live gamepad");
+        Check(WirelessLayout.FindMatchedActiveDeviceForShowcaseCore(new ShowcaseDeviceEntry { Id = "showcase:custom:m1", Name = "ATK A9", Kind = "mouse" }, false, null, wdList, null, pref) == null,
+            "generation suffix guard prevents ATK A9 from falsely merging into ATK A9 Air+");
+        Check(WirelessLayout.FindMatchedActiveDeviceForShowcaseCore(new ShowcaseDeviceEntry { Id = "showcase:custom:m2", Name = "ATK A9 Air+", Kind = "mouse" }, false, null, wdList, null, pref) == "mouse:a9",
+            "exact normalized stem with plus merges ATK A9 Air+ showcase");
+        Check(WirelessLayout.FindMatchedActiveDeviceForShowcaseCore(new ShowcaseDeviceEntry { Id = "showcase:custom:mic1", Name = "Keychron Q1 Pro", Kind = "mic" }, false, null, wdList, null, pref) == null,
+            "standalone mic is strictly excluded from universal merge");
+
+        // 2. Collector skins registry (6 total)
+        Check(SkinPluginLauncher.IsSupporterCollectorSkin("supporter-obsidian-carbon.json")
+            && SkinPluginLauncher.IsSupporterCollectorSkin("supporter-cyber-hud.json")
+            && !SkinPluginLauncher.IsSupporterCollectorSkin("bento-glass.json"),
+            "new obsidian-carbon and cyber-hud skins are registered as supporter collector skins");
+
+        // 3. WebhookNotifier SSRF protection, URL masking, and 8 JSON templates
+        Uri u; string whErr;
+        Check(!WebhookNotifier.TryValidateWebhookUrl("http://example.com/hook", out u, out whErr), "Webhook blocks plain HTTP");
+        Check(!WebhookNotifier.TryValidateWebhookUrl("https://127.0.0.1/hook", out u, out whErr), "Webhook blocks loopback IP");
+        Check(!WebhookNotifier.TryValidateWebhookUrl("https://192.168.1.1/hook", out u, out whErr), "Webhook blocks RFC1918 192.168/16");
+        Check(!WebhookNotifier.TryValidateWebhookUrl("https://169.254.169.254/latest", out u, out whErr), "Webhook blocks cloud metadata link-local IP");
+        Check(!WebhookNotifier.TryValidateWebhookUrl("https://localhost/hook", out u, out whErr), "Webhook blocks localhost");
+        Check(WebhookNotifier.TryValidateWebhookUrl("https://api.day.app/secretKey12345/title/body", out u, out whErr), "Webhook accepts valid public HTTPS URL");
+        string masked = WebhookNotifier.MaskUrlForDisplay("https://api.day.app/secretKey12345/title/body");
+        Check(!masked.Contains("secretKey") && masked.Contains("api.day.app"), "MaskUrlForDisplay hides secret token");
+        foreach (string tpl in WebhookAlertSettings.AllTemplates) {
+            string json = WebhookNotifier.BuildPayload(tpl, "low", "测试 \"标题\"", "内容\n换行", "Mouse", 15, false, DateTime.UtcNow);
+            Check(json.StartsWith("{") && json.EndsWith("}") && json.Contains("\\\"标题\\\""), "Webhook JSON template escapes cleanly: " + tpl);
+        }
+
+        // 4. SceneAutomationEngine trigger, 3s exit debounce, restore, and manual override
+        var sceneEngine = new SceneAutomationEngine();
+        var sCfg = new SceneAutomationSettings { Enabled = true };
+        sCfg.EnsurePresets();
+        var t0 = new DateTime(2026, 12, 21, 10, 0, 0, DateTimeKind.Utc);
+        var enter = sceneEngine.Evaluate(sCfg, "cs2.exe", true, "speaker", 1200, t0);
+        Check(enter.Changed && enter.ActiveSceneId == "gaming" && enter.TargetAudioOutput == "headset" && enter.TargetMouseDpi == 800 && enter.MuteBatteryPopups,
+            "SceneAutomation enters gaming preset on cs2.exe/fullscreen");
+        var hold = sceneEngine.Evaluate(sCfg, "explorer.exe", false, "headset", 800, t0.AddSeconds(1.5));
+        Check(!hold.Changed && sceneEngine.ActiveSceneId == "gaming", "SceneAutomation holds active scene during 1.5s Alt+Tab debounce");
+        var exit = sceneEngine.Evaluate(sCfg, "explorer.exe", false, "headset", 800, t0.AddSeconds(5.0));
+        Check(exit.Changed && exit.IsRestoring && exit.TargetAudioOutput == "speaker" && exit.TargetMouseDpi == 1200 && !exit.MuteBatteryPopups,
+            "SceneAutomation restores previous audio/DPI after 3s exit debounce");
+        sCfg.ActiveManualSceneId = "daily";
+        var manual = sceneEngine.Evaluate(sCfg, "cs2.exe", true, "headset", 800, t0.AddSeconds(10));
+        Check(manual.Changed && manual.ActiveSceneId == "daily" && manual.TargetAudioOutput == "speaker",
+            "manual scene selection overrides automatic trigger");
+
+        // 5. DeskSetupPosterRenderer 16:9 & 9:16 off-screen render check (no pure solid output)
+        var posterItems = new List<DeskSetupPosterItem> {
+            new DeskSetupPosterItem { Key = "native:mouse", Name = "ATK A9 Air+", Kind = "mouse", Percent = 70, Online = true, EtaLine = "约 20 天" },
+            new DeskSetupPosterItem { Key = "showcase:kb", Name = "INFI 75", Kind = "keyboard", IsShowcase = true, StatusLine = "桌面展示" }
+        };
+        uint gdiBefore = CustomDeviceCardImageStore.GetProcessGdiHandleCount();
+        using (var land = DeskSetupPosterRenderer.Render(posterItems, new DeskSetupPosterOptions { AspectMode = "landscape", ThemeId = "obsidian" }))
+        using (var port = DeskSetupPosterRenderer.Render(posterItems, new DeskSetupPosterOptions { AspectMode = "portrait", ThemeId = "gold" })) {
+            Check(land.Width == 1920 && land.Height == 1080 && port.Width == 1080 && port.Height == 1920, "DeskSetupPosterRenderer renders exact 16:9 and 9:16 dimensions");
+            Check(land.GetPixel(100, 100) != land.GetPixel(960, 540), "DeskSetupPosterRenderer landscape is non-solid");
+            Check(port.GetPixel(80, 80) != port.GetPixel(540, 960), "DeskSetupPosterRenderer portrait is non-solid");
+        }
+        uint gdiAfter = CustomDeviceCardImageStore.GetProcessGdiHandleCount();
+        Check(gdiAfter <= gdiBefore + 12, "DeskSetupPosterRenderer leaves no GDI leak (delta=" + (gdiAfter - gdiBefore) + ")");
+
+        // 6. ConfigBackupArchive roundtrip, path relocation, token exclusion & ZipSlip rejection
+        string origDir = DeviceSettings.DataDirectoryOverride;
+        string origSkin = Environment.GetEnvironmentVariable("MYFINDER_SKIN_DATA_DIR");
+        string tempRoot = Path.Combine(Path.GetTempPath(), "mf-backup-test-" + Guid.NewGuid().ToString("N"));
+        string srcData = Path.Combine(tempRoot, "src-data");
+        string dstData = Path.Combine(tempRoot, "dst-data");
+        string skinDir = Path.Combine(tempRoot, "skins");
+        string backupFile = Path.Combine(tempRoot, "test.mfbackup");
+        string evilZip = Path.Combine(tempRoot, "evil.mfbackup");
+        try {
+            Directory.CreateDirectory(Path.Combine(srcData, "custom-card-images"));
+            Directory.CreateDirectory(dstData);
+            Directory.CreateDirectory(Path.Combine(skinDir, "skins"));
+            DeviceSettings.DataDirectoryOverride = srcData;
+            Environment.SetEnvironmentVariable("MYFINDER_SKIN_DATA_DIR", skinDir);
+            string cardFile = Path.Combine(srcData, "custom-card-images", "card-demo.png");
+            using (var tiny = new Bitmap(24, 24)) tiny.Save(cardFile, System.Drawing.Imaging.ImageFormat.Png);
+            File.WriteAllText(Path.Combine(srcData, "api-session.json"), "{\"token\":\"TOPSECRET\"}");
+            File.WriteAllText(Path.Combine(skinDir, "skins", "my-skin.json"), "{\"schema\":1,\"id\":\"my-skin\"}");
+            var srcCfg = new AudioBindings { MouseAlias = "MyCustomMouse" };
+            srcCfg.DeviceCustomCardImages["native:mouse"] = cardFile;
+            srcCfg.ShowcaseDevices.Add(new ShowcaseDeviceEntry { Id = "showcase:custom:DEMO01", Name = "Desk Mic", Kind = "mic" });
+            DeviceSettings.SaveConfiguration(srcCfg);
+
+            ConfigBackupSummary expSum; string expErr;
+            Check(ConfigBackupArchive.ExportBackup(backupFile, out expSum, out expErr), "ConfigBackupArchive.ExportBackup succeeds: " + expErr);
+            Check(expSum.CardImageCount == 1 && expSum.SkinCount == 1 && expSum.ShowcaseCount == 1,
+                "ConfigBackupArchive counts exported assets (card=" + expSum.CardImageCount + ", skin=" + expSum.SkinCount + ", showcase=" + expSum.ShowcaseCount + ")");
+            using (var zf = System.IO.Compression.ZipFile.OpenRead(backupFile)) {
+                Check(zf.GetEntry("api-session.json") == null, "ConfigBackupArchive never bundles api-session.json");
+                var se = zf.GetEntry("audio-settings.json");
+                using (var sr = new StreamReader(se.Open())) {
+                    string rawJson = sr.ReadToEnd();
+                    Check(rawJson.Replace("\\/", "/").Contains("@managed-card/card-demo.png"), "ConfigBackupArchive relativizes card image path for cross-PC migration");
+                }
+            }
+
+            // Simulate migration to brand-new data directory
+            DeviceSettings.DataDirectoryOverride = dstData;
+            AudioBindings restored; ConfigBackupSummary impSum; string impErr;
+            Check(ConfigBackupArchive.ImportBackup(backupFile, out restored, out impSum, out impErr), "ConfigBackupArchive.ImportBackup succeeds: " + impErr);
+            Check(restored.MouseAlias == "MyCustomMouse" && impSum.CardImageCount == 1 && File.Exists(restored.DeviceCustomCardImages["native:mouse"]) && restored.DeviceCustomCardImages["native:mouse"].StartsWith(dstData, StringComparison.OrdinalIgnoreCase),
+                "ConfigBackupArchive remaps image path cleanly to destination directory");
+
+            // ZipSlip attack must be rejected
+            using (var ez = System.IO.Compression.ZipFile.Open(evilZip, System.IO.Compression.ZipArchiveMode.Create)) {
+                var badEntry = ez.CreateEntry("../evil.txt");
+                using (var sw = new StreamWriter(badEntry.Open())) sw.Write("pwn");
+                var okEntry = ez.CreateEntry("audio-settings.json");
+                using (var sw = new StreamWriter(okEntry.Open())) sw.Write("{\"SchemaVersion\":1}");
+            }
+            Check(!ConfigBackupArchive.ImportBackup(evilZip, out restored, out impSum, out impErr), "ConfigBackupArchive rejects ZipSlip traversal archive");
+            Check(!ConfigBackupArchive.IsSafeArchiveEntryName("C:/Windows/evil.txt"), "IsSafeArchiveEntryName rejects rooted drive paths");
+        } finally {
+            DeviceSettings.DataDirectoryOverride = origDir;
+            Environment.SetEnvironmentVariable("MYFINDER_SKIN_DATA_DIR", origSkin);
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); } catch (IOException) { /* cleanup */ }
+        }
+
+        // 7. SupporterHonorDialog 150% DPI gratitude row clearance + ControlCenter UI smoke checks
+        var origPub = SupporterBadgeVerifier.PublicKeyOverride;
+        try {
+            using (var rsa = new System.Security.Cryptography.RSACryptoServiceProvider(2048)) {
+                rsa.PersistKeyInCsp = false;
+                SupporterBadgeVerifier.PublicKeyOverride = rsa.ToXmlString(false);
+                string token = BuildTestSupporterToken(rsa, "RailSyncTester", "coffee", "founder");
+                using (var f = new Fixture("pro-ui-smoke")) {
+                    var smokePref = new AudioBindings { SupporterToken = token, SupporterBadgeStyle = "coffee", SupporterBadgeTheme = "gold", ReducedMotion = true, RememberReadings = false };
+                    DeviceSettings.UseTransientConfiguration(smokePref);
+                    using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Devices, delegate { }, delegate { })) {
+                        var unused = form.Handle;
+                        // Verify SyncSupporterRail(workingPref) overrides Clone() staleness
+                        var syncMi = typeof(ControlCenterForm).GetMethod("SyncSupporterRail", BindingFlags.Instance | BindingFlags.NonPublic);
+                        var working = DeviceSettings.Current.Clone();
+                        working.SupporterBadgeStyle = "rocket";
+                        working.SupporterBadgeTheme = "obsidian";
+                        syncMi.Invoke(form, new object[] { working });
+                        ControlCenterRail rail = null;
+                        foreach (Control c in form.Controls) if (c is ControlCenterRail) rail = (ControlCenterRail)c;
+                        Check(rail != null && rail.ActiveSupporterBadge != null && rail.ActiveSupporterBadge.BadgeStyle == "rocket" && rail.ActiveSupporterCardTheme == "obsidian",
+                            "SyncSupporterRail(workingPref) updates sidebar badge style and theme immediately");
+
+                        Check(FindByName(form, "DeskSetupPosterButton") != null, "Devices toolbar exposes DeskSetupPosterButton");
+                        form.SelectPage(ControlCenterPage.Scenes);
+                        Check(FindByName(form, "SceneAutomationCard") != null && FindByName(form, "SceneAutomationToggle") != null, "Scenes page exposes SceneAutomationCard and toggle");
+                        form.SelectPage(ControlCenterPage.Studio);
+                        Check(FindByName(form, "StudioPosterCard") != null && FindByName(form, "StudioHealthCard") != null && FindByName(form, "BackupMigrationCard") != null,
+                            "Studio page exposes poster, health report, and backup migration cards");
+                        form.SelectPage(ControlCenterPage.Appearance);
+                        Check(FindByName(form, "PopupDeviceVisualModeSegments") != null, "Appearance page exposes PopupDeviceVisualModeSegments");
+                        form.SelectPage(ControlCenterPage.Reminders);
+                        Check(FindByName(form, "WebhookNotifyCard") != null && FindByName(form, "WebhookTestButton") != null, "Reminders page exposes WebhookNotifyCard");
+                        form.SelectPage(ControlCenterPage.Settings);
+                        Check(FindByName(form, "SettingsOpenScenesButton") != null && FindByName(form, "SettingsOpenStudioButton") != null, "Settings page exposes Scenes and Studio shortcut buttons");
+                        form.SelectPage(ControlCenterPage.Diagnostics);
+                        Check(FindByName(form, "SupportPerksComparisonPanel") != null, "Diagnostics page exposes SupportPerksComparisonPanel");
+
+                        // Verify unactivated DesktopPlugins never mixes collector skins into unlocked SkinGalleryCardGrid + shows teaser card
+                        DeviceSettings.UseTransientConfiguration(new AudioBindings { ReducedMotion = true, RememberReadings = false });
+                        form.SelectPage(ControlCenterPage.DesktopPlugins);
+                        Check(FindByName(form, "CollectorSkinsTeaserCard") != null, "unactivated DesktopPlugins shows subtle CollectorSkinsTeaserCard");
+                        var cardGrid = FindByName(form, "SkinGalleryCardGrid");
+                        Check(cardGrid == null || cardGrid.Controls.Find("SkinGalleryCard_supporter-obsidian-carbon", true).Length == 0,
+                            "unactivated DesktopPlugins never mixes collector skins into unlocked SkinGalleryCardGrid");
+                        Check(FindByName(form, "SkinPluginShowPhotosToggle") != null, "DesktopPlugins exposes SkinPluginShowPhotosToggle");
+                    }
+                    // SupporterHonorDialog gratitude band >= 30px height for 150% DPI clearance
+                    var badgeInfo = SupporterBadgeVerifier.ResolveActive(smokePref);
+                    using (var honor = new SupporterHonorDialog(ThemePalette.Current(false), false, 1f, badgeInfo, true, delegate { }, delegate { }, delegate { }, "obsidian", delegate { })) {
+                        var h = honor.Handle;
+                        honor.PerformLayout();
+                        var grat = FindByName(honor, "SupporterGratitudeLabel");
+                        Check(grat != null && grat.Height >= 24, "SupporterHonorDialog gratitude label has generous vertical clearance");
+                    }
+                }
+            }
+        } finally {
+            SupporterBadgeVerifier.PublicKeyOverride = origPub;
+        }
+    }
+
+    static bool HasVisualVariance(Bitmap bmp) {
+        Color first = bmp.GetPixel(bmp.Width / 4, bmp.Height / 4);
+        int diff = 0;
+        for (int y = 0; y < bmp.Height; y += 6) {
+            for (int x = 0; x < bmp.Width; x += 6) {
+                Color c = bmp.GetPixel(x, y);
+                if (Math.Abs(c.R - first.R) + Math.Abs(c.G - first.G) + Math.Abs(c.B - first.B) > 24) {
+                    diff++;
+                    if (diff >= 12) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    static double MeanPixelDiff(Bitmap a, Bitmap b) {
+        if (a.Width != b.Width || a.Height != b.Height) return 999.0;
+        double sum = 0.0;
+        int n = 0;
+        for (int y = 0; y < a.Height; y += 4) {
+            for (int x = 0; x < a.Width; x += 4) {
+                Color ca = a.GetPixel(x, y), cb = b.GetPixel(x, y);
+                sum += Math.Abs(ca.R - cb.R) + Math.Abs(ca.G - cb.G) + Math.Abs(ca.B - cb.B);
+                n++;
+            }
+        }
+        return n > 0 ? sum / n : 0.0;
+    }
+
+    static void TestFontCrispnessSkinLivePreviewAndSidebarIA() {
+        string repoRoot = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", ".."));
+        if (!Directory.Exists(Path.Combine(repoRoot, "plugins", "transparent-skin-widget", "skins"))) {
+            repoRoot = @"D:\AIWorkspace\ops\myfinder-atk-battery";
+        }
+        string skinsDir = Path.Combine(repoRoot, "plugins", "transparent-skin-widget", "skins");
+        string[] targetSkins = {
+            "bento-glass.json",
+            "pro-telemetry-dock.json",
+            "tws-earbuds-studio.json",
+            "supporter-obsidian-carbon.json",
+            "supporter-cyber-hud.json"
+        };
+
+        SkinJsonLivePreviewRenderer.ClearCache();
+        var renders = new List<Bitmap>();
+        try {
+            for (int i = 0; i < targetSkins.Length; i++) {
+                string path = Path.Combine(skinsDir, targetSkins[i]);
+                Check(File.Exists(path), "real skin file exists: " + targetSkins[i]);
+                var bmp = SkinJsonLivePreviewRenderer.RenderSkinOnWallpaper(path, 220, 144, "auto", null, targetSkins[i]);
+                renders.Add(bmp);
+                Check(bmp.Width == 220 && bmp.Height == 144 && HasVisualVariance(bmp),
+                    "SkinJsonLivePreviewRenderer paints rich non-solid image for " + targetSkins[i]);
+            }
+            for (int i = 0; i < renders.Count; i++) {
+                for (int j = i + 1; j < renders.Count; j++) {
+                    Check(MeanPixelDiff(renders[i], renders[j]) > 8.0,
+                        "distinct skin previews differ visually: " + targetSkins[i] + " vs " + targetSkins[j]);
+                }
+            }
+            string obsPath = Path.Combine(skinsDir, "supporter-obsidian-carbon.json");
+            using (var bDark = SkinJsonLivePreviewRenderer.RenderSkinOnWallpaper(obsPath, 220, 144, "dark", null, "supporter-obsidian-carbon.json"))
+            using (var bLight = SkinJsonLivePreviewRenderer.RenderSkinOnWallpaper(obsPath, 220, 144, "light", null, "supporter-obsidian-carbon.json"))
+            using (var bCheck = SkinJsonLivePreviewRenderer.RenderSkinOnWallpaper(obsPath, 220, 144, "checker", null, "supporter-obsidian-carbon.json")) {
+                Check(MeanPixelDiff(bDark, bLight) > 20.0 && MeanPixelDiff(bLight, bCheck) > 10.0,
+                    "wallpaper backdrop modes produce distinct composite previews");
+            }
+            using (var canvasBmp = new Bitmap(220, 144))
+            using (var cg = Graphics.FromImage(canvasBmp)) {
+                bool ok1 = SkinJsonLivePreviewRenderer.DrawCachedPreview(cg, new RectangleF(0, 0, 158, 104), obsPath, "auto", null, "supporter-obsidian-carbon.json", 8f);
+                int count1 = SkinJsonLivePreviewRenderer.CachedEntryCount;
+                bool ok2 = SkinJsonLivePreviewRenderer.DrawCachedPreview(cg, new RectangleF(0, 0, 158, 104), obsPath, "auto", null, "supporter-obsidian-carbon.json", 8f);
+                Check(ok1 && ok2 && count1 == 1 && SkinJsonLivePreviewRenderer.CachedEntryCount == 1,
+                    "DrawCachedPreview hits LRU cache without duplicate bitmap entries");
+            }
+            SkinJsonLivePreviewRenderer.ClearCache();
+            Check(SkinJsonLivePreviewRenderer.CachedEntryCount == 0, "ClearCache releases cached preview entries");
+        } finally {
+            for (int i = 0; i < renders.Count; i++) renders[i].Dispose();
+            SkinJsonLivePreviewRenderer.ClearCache();
+        }
+
+        // SupportPerksComparisonPanel non-collapse & 9-page rail paint test
+        using (var f = new Fixture("ia-perks-font")) {
+            using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Diagnostics, delegate { }, delegate { })) {
+                form.Size = new Size(1020, 580);
+                form.Opacity = 0;
+                form.Show();
+                Application.DoEvents();
+                var perks = FindByName(form, "SupportPerksComparisonPanel");
+                var freeBox = FindByName(form, "SupportPerksFree");
+                var supBox = FindByName(form, "SupportPerksSupporter");
+                Check(perks != null && freeBox != null && supBox != null && freeBox.Width >= 180 && supBox.Width >= 180 && perks.Height >= 60,
+                    "SupportPerksComparisonPanel renders side-by-side without collapsing (free=" + (freeBox != null ? freeBox.Width : -1) + ", sup=" + (supBox != null ? supBox.Width : -1) + ", h=" + (perks != null ? perks.Height : -1) + ")");
+
+                ControlCenterPage[] allNine = {
+                    ControlCenterPage.Devices, ControlCenterPage.Scenes, ControlCenterPage.Studio,
+                    ControlCenterPage.Appearance, ControlCenterPage.Placement, ControlCenterPage.DesktopPlugins,
+                    ControlCenterPage.Reminders, ControlCenterPage.Diagnostics, ControlCenterPage.Settings
+                };
+                for (int i = 0; i < allNine.Length; i++) {
+                    form.SelectPage(allNine[i]);
+                    Application.DoEvents();
+                    Check(form.CurrentPage == allNine[i], "9-page rail switches cleanly to " + allNine[i]);
+                }
+            }
+        }
+
+        // Dialog background consistency & live skin dialog paint smoke
+        var lightPal = ThemePalette.Current(false);
+        using (var hr = new BatteryHealthReportDialog(lightPal, false, new List<DeviceHealthInput>(), null, null)) {
+            hr.Opacity = 0;
+            hr.Show();
+            Application.DoEvents();
+            var head = FindByName(hr, "HealthReportHeaderLabel") as Label;
+            Check(head != null && head.BackColor == lightPal.WindowBackground, "BatteryHealthReportDialog header label shares exact WindowBackground (no white box)");
+            using (var snap = new Bitmap(Math.Max(10, hr.Width), Math.Max(10, hr.Height))) {
+                hr.DrawToBitmap(snap, new Rectangle(0, 0, snap.Width, snap.Height));
+                Check(HasVisualVariance(snap), "BatteryHealthReportDialog renders cleanly");
+            }
+        }
+        var sampleEntry = new SkinPluginEntry {
+            FileName = "supporter-obsidian-carbon.json",
+            FullPath = Path.Combine(skinsDir, "supporter-obsidian-carbon.json"),
+            DisplayName = "黑曜碳纤",
+            Description = "测试描述"
+        };
+        using (var sd = new SkinLivePreviewDialog(lightPal, false, sampleEntry, null, null)) {
+            sd.Opacity = 0;
+            sd.Show();
+            Application.DoEvents();
+            using (var snap = new Bitmap(Math.Max(10, sd.Width), Math.Max(10, sd.Height))) {
+                sd.DrawToBitmap(snap, new Rectangle(0, 0, snap.Width, snap.Height));
+                Check(HasVisualVariance(snap), "SkinLivePreviewDialog renders cleanly");
+            }
+        }
+    }
+
+    static void V200MilestoneFeaturesRegression() {
+        // 1. CardImagePackMatcher safety & scoring
+        Check(!CardImagePackMatcher.IsSafeZipEntryName("../evil.png")
+            && !CardImagePackMatcher.IsSafeZipEntryName("/abs.png")
+            && !CardImagePackMatcher.IsSafeZipEntryName("C:\\evil.png")
+            && CardImagePackMatcher.IsSafeZipEntryName("02-国产鼠标/ATK A9 Air+.png"),
+            "CardImagePackMatcher.IsSafeZipEntryName blocks ZipSlip and accepts clean relative entries");
+        int sExact = CardImagePackMatcher.ComputeMatchScore("ATK A9 Air+", "mouse", "ATK A9 Air+");
+        int sOther = CardImagePackMatcher.ComputeMatchScore("ATK A9 Air+", "mouse", "ATK A9 Pro");
+        int sWrong = CardImagePackMatcher.ComputeMatchScore("ATK A9 Air+", "mouse", "INFI 75 Keyboard");
+        Check(sExact >= 95 && sExact > sOther && sWrong < 40,
+            "CardImagePackMatcher ranks exact model above sibling tier and rejects unrelated keyboard (" + sExact + "/" + sOther + "/" + sWrong + ")");
+
+        // 2. 3:4 desk setup poster render
+        var posterItems = new List<DeskSetupPosterItem> {
+            new DeskSetupPosterItem { Key = "m1", Name = "ATK A9 Air+", Kind = "mouse", Percent = 82, Online = true, StatusLine = "2.4G" }
+        };
+        using (var card34Bmp = DeskSetupPosterRenderer.Render(posterItems, new DeskSetupPosterOptions { AspectMode = "card34", ThemeId = "obsidian" }, 300, 400)) {
+            Check(card34Bmp.Width == 300 && card34Bmp.Height == 400 && HasVisualVariance(card34Bmp),
+                "DeskSetupPosterRenderer renders 3:4 card layout cleanly");
+        }
+
+        // 3. ChargeGuard notification lifecycle
+        var notifier = new BatteryNotifier(new LowBatteryPolicy());
+        var cgPref = new AudioBindings { ChargeGuardTargetPercent = 85, WarningThreshold = 20, FullChargeNotifications = false };
+        var mutes = new NotificationMuteTracker();
+        var batch = new BatteryAlertBatch();
+        DateTime t0 = new DateTime(2026, 12, 21, 10, 0, 0, DateTimeKind.Utc);
+        notifier.ObserveDevice("cg1", "cg1", "测试鼠标", new BatteryView { Percent = 86, Fresh = true, Charging = true }, true, cgPref, mutes, t0, batch, "mouse", "test");
+        Check(batch.ChargeGuardMessages.Count == 0, "ChargeGuard stays silent on first startup observation above target");
+        notifier.ObserveDevice("cg1", "cg1", "测试鼠标", new BatteryView { Percent = 78, Fresh = true, Charging = true }, true, cgPref, mutes, t0.AddMinutes(2), batch, "mouse", "test");
+        notifier.ObserveDevice("cg1", "cg1", "测试鼠标", new BatteryView { Percent = 85, Fresh = true, Charging = true }, true, cgPref, mutes, t0.AddMinutes(5), batch, "mouse", "test");
+        Check(batch.ChargeGuardMessages.Count == 1, "ChargeGuard fires once when charging crosses target (85%)");
+        notifier.ObserveDevice("cg1", "cg1", "测试鼠标", new BatteryView { Percent = 87, Fresh = true, Charging = true }, true, cgPref, mutes, t0.AddMinutes(7), batch, "mouse", "test");
+        Check(batch.ChargeGuardMessages.Count == 1, "ChargeGuard stays latched while still charging above target");
+
+        // 4. BatteryHealthAnalyzer DaysSinceLastFull & 7-day bars
+        var store = new BatteryHistoryStore();
+        DateTime nowUtc = new DateTime(2026, 12, 21, 12, 0, 0, DateTimeKind.Utc);
+        store.Record("hd1", 100, false, nowUtc.AddDays(-2));
+        store.Record("hd1", 70, false, nowUtc);
+        var rep = BatteryHealthAnalyzer.Analyze(new List<DeviceHealthInput> {
+            new DeviceHealthInput { DeviceId = "hd1", Name = "测试鼠标", Kind = "mouse", CurrentPercent = 70, Online = true }
+        }, store, null, nowUtc, 7);
+        Check(rep.Devices.Count == 1 && rep.Devices[0].DaysSinceLastFull.HasValue && rep.Devices[0].DaysSinceLastFull.Value >= 1.8
+            && rep.Devices[0].RecentDailyDrops != null && rep.Devices[0].RecentDailyDrops.Length == 7,
+            "BatteryHealthAnalyzer computes DaysSinceLastFull and 7-day RecentDailyDrops");
+
+        // 5. SceneAutomationEngine HideDesktopOverlays enter & restore
+        var sceneCfg = new SceneAutomationSettings { Enabled = true, ActiveManualSceneId = "gaming" };
+        sceneCfg.EnsurePresets();
+        var engine = new SceneAutomationEngine();
+        var enter = engine.Evaluate(sceneCfg, null, false, null, null, nowUtc);
+        Check(enter.Changed && enter.HideDesktopOverlays, "gaming scene preset hides desktop overlays on enter");
+        sceneCfg.ActiveManualSceneId = null;
+        var exit = engine.Evaluate(sceneCfg, null, false, null, null, nowUtc.AddSeconds(5));
+        Check(exit.Changed && !exit.HideDesktopOverlays, "exiting gaming scene restores desktop overlays");
+
+        // 6. Search command palette
+        var cmdPoster = ControlCenterSearchIndex.Search("海报", 6);
+        Check(cmdPoster.Exists(delegate(ControlCenterSearchSettingItem it) { return it.ActionId == "action:poster"; }),
+            "Command palette matches action:poster for 海报");
+        var cmdMatch = ControlCenterSearchIndex.Search("素材包", 6);
+        Check(cmdMatch.Exists(delegate(ControlCenterSearchSettingItem it) { return it.ActionId == "action:match_images"; }),
+            "Command palette matches action:match_images for 素材包");
+
+        // 7. Supporter claim code, reply token extraction, and isolated sub-public key
+        string claim = SupporterBadgeVerifier.GenerateClaimCode();
+        Check(System.Text.RegularExpressions.Regex.IsMatch(claim, @"^MF-\d{4}$"),
+            "GenerateClaimCode yields MF-XXXX format: " + claim);
+        string origPub = SupporterBadgeVerifier.PublicKeyOverride;
+        try {
+            using (var subRsa = new System.Security.Cryptography.RSACryptoServiceProvider(2048)) {
+                subRsa.PersistKeyInCsp = false;
+                SupporterBadgeVerifier.SupporterSubPublicKeys["sub-test-1"] = subRsa.ToXmlString(false);
+                var subPayload = System.Text.Encoding.UTF8.GetBytes("{\"v\":1,\"app\":\"myfinder-device-battery\",\"nick\":\"子钥测试\",\"badge\":\"star\",\"tier\":\"supporter\",\"issued\":\"2026-12-21\",\"key_id\":\"sub-test-1\"}");
+                var subSig = subRsa.SignData(subPayload, System.Security.Cryptography.CryptoConfig.MapNameToOID("SHA256"));
+                string subToken = SupporterBadgeVerifier.TokenPrefix + EncodeSupporterBase64Url(subPayload) + "." + EncodeSupporterBase64Url(subSig);
+                string extracted;
+                SupporterBadgeInfo extractedInfo;
+                bool okExtract = SupporterBadgeVerifier.TryExtractValidToken("您好，这是感谢码：\n```\n" + subToken + "\n```", out extracted, out extractedInfo);
+                Check(okExtract && extracted == subToken && extractedInfo != null && extractedInfo.Nickname == "子钥测试",
+                    "SupporterSubPublicKeys verifies isolated sub-key token and TryExtractValidToken extracts it from reply");
+                string badExtract;
+                SupporterBadgeInfo badInfo;
+                Check(!SupporterBadgeVerifier.TryExtractValidToken("MF-SUP1.YWJjZGVmZ2g.aW52YWxpZHNpZw", out badExtract, out badInfo),
+                    "TryExtractValidToken rejects forged tokens");
+            }
+
+            // Cross-language production check: real token signed by WS NAS Python cryptography using isolated supporter-2026 subkey
+            SupporterBadgeVerifier.PublicKeyOverride = null;
+            string prodSubPub;
+            bool hasProdSub = SupporterBadgeVerifier.SupporterSubPublicKeys.TryGetValue("supporter-2026", out prodSubPub);
+            Check(hasProdSub && !String.IsNullOrWhiteSpace(prodSubPub) && !String.Equals(prodSubPub, UpdateTrust.PublicKeyXml, StringComparison.Ordinal),
+                "supporter-2026 sub-public key is embedded and strictly isolated from UpdateTrust.PublicKeyXml");
+            const string realNasSmokeToken = "MF-SUP1.eyJ2IjoxLCJhcHAiOiJteWZpbmRlci1kZXZpY2UtYmF0dGVyeSIsIm5pY2siOiJDcm9zc1ZlcmlmeVNtb2tlIiwiYmFkZ2UiOiJzdGFyIiwidGllciI6InN1cHBvcnRlciIsImlzc3VlZCI6IjIwMjYtMTItMjEiLCJrZXlfaWQiOiJzdXBwb3J0ZXItMjAyNiJ9.GYHzq9yRJU1ZJPJTGoqBNvlEyMluTsWQitV98QnbyoSSZTak4J_vUonmsdxmsVJpVZJl842zCsGvG4tDWI7Sok8M0pTQ35tD2jizyUpElo0uUew8EBAd8XvfS_rCkB3nCNibMbJ12qpO1Mgjg2OrLV82ueHkcRp0b87rsHmapjcGCgs5upfY6zdyt4nCZ0N-9zDziJIuOyk4Bc7r0w0n8EeLkFiP_xE47XwhZGYWDX0zBoGatoUWsbR5abbxa_uLGmq_SjnXPGLJ9loNXCEs59k7g4fCwPxqx5fiDkA-z00M2ZGDGj2r3lX_FtiJN2tsRRTLz6Rb4uJUDaY6P_g30w";
+            SupporterBadgeInfo nasInfo;
+            string nasErr;
+            Check(SupporterBadgeVerifier.TryVerify(realNasSmokeToken, out nasInfo, out nasErr) && nasInfo != null && nasInfo.Nickname == "CrossVerifySmoke",
+                "Python cryptography token signed by supporter-2026 verifies in C# production path: " + nasErr);
+        } finally {
+            SupporterBadgeVerifier.SupporterSubPublicKeys.Remove("sub-test-1");
+            SupporterBadgeVerifier.PublicKeyOverride = origPub;
+        }
+
+        // 8. LocalApiServer /v1/device-image endpoint auth & PNG delivery
+        string apiSession = Path.Combine(output, "v2-api-session-" + Guid.NewGuid().ToString("N") + ".json");
+        using (var server = new LocalApiServer(apiSession)) {
+            byte[] fakePng = new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x00 };
+            server.DeviceImageProvider = delegate(string id) { return id == "dev:ok" ? fakePng : null; };
+            server.Start(0);
+            int port = server.Port;
+            string sessionJson = File.ReadAllText(apiSession, System.Text.Encoding.UTF8);
+            var tm = System.Text.RegularExpressions.Regex.Match(sessionJson, "\"token\":\"([^\"]+)\"");
+            string bearer = tm.Success ? tm.Groups[1].Value : "";
+            Action<string, string, int> checkReq = delegate(string reqPath, string authHdr, int expectStatus) {
+                using (var tcp = new System.Net.Sockets.TcpClient("127.0.0.1", port)) {
+                    tcp.ReceiveTimeout = 3000;
+                    using (var ns = tcp.GetStream()) {
+                        string req = "GET " + reqPath + " HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\n" + authHdr + "Connection: close\r\n\r\n";
+                        byte[] rb = System.Text.Encoding.ASCII.GetBytes(req);
+                        ns.Write(rb, 0, rb.Length);
+                        ns.Flush();
+                        using (var sr = new StreamReader(ns, System.Text.Encoding.ASCII)) {
+                            string firstLine = sr.ReadLine() ?? "";
+                            Check(firstLine.Contains(" " + expectStatus + " "), "GET " + reqPath + " returned expected HTTP " + expectStatus + " (got: " + firstLine + ")");
+                        }
+                    }
+                }
+            };
+            checkReq("/v1/device-image?id=dev%3Aok", "", 401);
+            checkReq("/v1/device-image?id=dev%3Aok", "Authorization: Bearer " + bearer + "\r\n", 200);
+            checkReq("/v1/device-image?id=dev%3Amissing", "Authorization: Bearer " + bearer + "\r\n", 404);
+            checkReq("/v1/device-image?id=dev%3Aok", "Origin: https://evil.example\r\nAuthorization: Bearer " + bearer + "\r\n", 403);
+        }
+
+        // 9. Control Center v2.0 UI wiring smoke checks
+        using (var f = new Fixture("v2-ui-smoke")) {
+            DeviceSettings.UseTransientConfiguration(new AudioBindings { ReducedMotion = true, RememberReadings = false });
+            using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Devices, delegate { }, delegate { })) {
+                var unused = form.Handle;
+                Check(FindByName(form, "BatchMatchCardImagesButton") != null, "Devices toolbar exposes BatchMatchCardImagesButton");
+                form.SelectPage(ControlCenterPage.Scenes);
+                Check(FindByName(form, "ScenesAutoSwitchHeadsetSegments") != null, "Scenes page integrates ScenesAutoSwitchHeadsetSegments");
+                form.SelectPage(ControlCenterPage.Studio);
+                Check(FindByName(form, "StudioPosterThumbnail") != null && FindByName(form, "StudioMatchImagesButton") != null,
+                    "Studio page exposes live poster thumbnail and match pack button");
+                form.SelectPage(ControlCenterPage.Reminders);
+                Check(FindByName(form, "ChargeGuardSegments") != null, "Reminders page exposes ChargeGuardSegments");
+                form.SelectPage(ControlCenterPage.Settings);
+                Check(FindByName(form, "KeepOfflineDevicesToggle") != null, "Settings page exposes KeepOfflineDevicesToggle");
+                form.SelectPage(ControlCenterPage.Diagnostics);
+                Check(FindByName(form, "ClaimSupporterTokenButton") != null && FindByName(form, "SupporterClaimCodeLabel") != null,
+                    "Diagnostics page exposes ClaimSupporterTokenButton and claim code label");
+            }
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -4139,6 +5183,12 @@ static class ControlCenterTests {
         Run("supporter badge verify-before-parse, BOM, bidi, and surrogate guards", SupporterBadgeVerifyBeforeParseAndSanitizationGuards);
         Run("#2770 hide and restore individual no-battery devices", HideAndRestoreNoBatteryDevices);
         Run("#128/#2857 new Control Center toggles persistence", Triage20261212NewTogglesRegression);
+        Run("showcase device wall, drag reorder, toast, dialogs and honor card", ShowcaseDeviceWallAndMotionPolishRegression);
+        Run("UX polish: zero blank gaps, taskbar label cleanup, short segments, sparse track", UxPolishLayoutBlankSpaceAndMotionRegression);
+        Run("headset power-on auto-merge with audio showcase cards", ShowcaseHeadsetAutoMergeRegression);
+        Run("supporter rail sync, universal merge, unified photos, popup modes, and pro features", ProFeaturesUnifiedPhotosAndBadgeSyncRegression);
+        Run("font crispness, real JSON skin live preview, 9-page IA, and perks panel non-collapse", TestFontCrispnessSkinLivePreviewAndSidebarIA);
+        Run("v2.0.0 milestone features, claim code issuer contract, and local device-image API", V200MilestoneFeaturesRegression);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

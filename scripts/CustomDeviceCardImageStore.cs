@@ -23,6 +23,7 @@ namespace AtkBatteryTray {
         internal const long MaxInputPixels = 16L * 1024L * 1024L;
         internal const int MaxStoredLongEdgePx = 512;
         internal const int MaxCacheEntries = 24;
+        internal const int MaxRenderCacheEntries = 24;
         static readonly TimeSpan NegativeCacheTtl = TimeSpan.FromSeconds(5);
         internal static TimeSpan StatRefreshTtl = TimeSpan.FromMilliseconds(1500);
 
@@ -50,9 +51,18 @@ namespace AtkBatteryTray {
             internal long LastUsedSeq;
         }
 
+        sealed class RenderCacheEntry {
+            internal string Key;
+            internal string SourcePathKey;
+            internal Bitmap Bitmap;
+            internal long LastUsedSeq;
+        }
+
         static readonly object Gate = new object();
         static readonly Dictionary<string, CacheEntry> Cache = new Dictionary<string, CacheEntry>(StringComparer.OrdinalIgnoreCase);
+        static readonly Dictionary<string, RenderCacheEntry> RenderCache = new Dictionary<string, RenderCacheEntry>(StringComparer.OrdinalIgnoreCase);
         static long usageCounter;
+        static long renderUsageCounter;
         static long cacheRevision;
 
         static CustomDeviceCardImageStore() {
@@ -66,6 +76,10 @@ namespace AtkBatteryTray {
 
         internal static int ActiveCacheCount {
             get { lock (Gate) { return Cache.Count; } }
+        }
+
+        internal static int ActiveRenderCacheCount {
+            get { lock (Gate) { return RenderCache.Count; } }
         }
 
         internal static uint GetProcessGdiHandleCount() {
@@ -198,6 +212,7 @@ namespace AtkBatteryTray {
                     }
                 }
                 Cache.Clear();
+                ClearRenderCacheLocked(null);
                 cacheRevision++;
             }
         }
@@ -215,6 +230,38 @@ namespace AtkBatteryTray {
                     Cache.Remove(norm);
                     cacheRevision++;
                 }
+                ClearRenderCacheLocked(norm);
+            }
+        }
+
+        static void ClearRenderCacheLocked(string sourcePathKey) {
+            if (RenderCache.Count == 0) return;
+            if (sourcePathKey == null) {
+                foreach (var rc in RenderCache.Values) {
+                    if (rc != null && rc.Bitmap != null) {
+                        rc.Bitmap.Dispose();
+                        rc.Bitmap = null;
+                    }
+                }
+                RenderCache.Clear();
+                return;
+            }
+            List<string> removeKeys = null;
+            foreach (var kv in RenderCache) {
+                if (kv.Value != null && String.Equals(kv.Value.SourcePathKey, sourcePathKey, StringComparison.OrdinalIgnoreCase)) {
+                    if (removeKeys == null) removeKeys = new List<string>();
+                    removeKeys.Add(kv.Key);
+                }
+            }
+            if (removeKeys == null) return;
+            for (int i = 0; i < removeKeys.Count; i++) {
+                string key = removeKeys[i];
+                RenderCacheEntry rc;
+                if (RenderCache.TryGetValue(key, out rc) && rc != null && rc.Bitmap != null) {
+                    rc.Bitmap.Dispose();
+                    rc.Bitmap = null;
+                }
+                RenderCache.Remove(key);
             }
         }
 
@@ -372,6 +419,114 @@ namespace AtkBatteryTray {
             }
         }
 
+        internal static bool TryDrawCompactThumbnail(Graphics g, string deviceKey, RectangleF rect, bool dimmed = false, bool circularClip = false) {
+            if (g == null || String.IsNullOrWhiteSpace(deviceKey) || rect.Width <= 2f || rect.Height <= 2f) return false;
+            AudioBindings pref;
+            try { pref = DeviceSettings.Current; }
+            catch (Exception ex) { SafeDiagnostic.Transition("custom_card_image", "thumb_pref_err:" + ex.GetType().Name); return false; }
+            string imagePath = ResolveCardImagePath(pref, deviceKey);
+            if (String.IsNullOrEmpty(imagePath)) return false;
+            string norm = NormalizeCardImagePath(imagePath);
+            if (norm == null) return false;
+            lock (Gate) {
+                bool hasTransparency;
+                Bitmap bmp = GetOrLoadLocked(norm, out hasTransparency);
+                if (bmp == null) return false;
+                CacheEntry entry;
+                string renderKeyPrefix = null;
+                if (Cache.TryGetValue(norm, out entry) && entry != null) {
+                    renderKeyPrefix = norm + "|" + entry.LastWriteTicks + "|" + entry.FileLength;
+                }
+                var prevInterp = g.InterpolationMode;
+                var prevPixel = g.PixelOffsetMode;
+                var prevSmooth = g.SmoothingMode;
+                var saved = g.Save();
+                try {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    if (!hasTransparency) {
+                        if (circularClip) {
+                            using (var clipPath = new GraphicsPath()) {
+                                clipPath.AddEllipse(rect);
+                                g.SetClip(clipPath, CombineMode.Intersect);
+                                float scale = Math.Max(rect.Width / Math.Max(1f, bmp.Width), rect.Height / Math.Max(1f, bmp.Height));
+                                float dw = bmp.Width * scale, dh = bmp.Height * scale;
+                                DrawBitmapWithOptionalDim(g, bmp, new RectangleF(rect.X + (rect.Width - dw) / 2f, rect.Y + (rect.Height - dh) / 2f, dw, dh), dimmed, renderKeyPrefix, norm);
+                            }
+                        } else {
+                            float r = Math.Min(6f, Math.Min(rect.Width, rect.Height) * 0.22f);
+                            using (var clipPath = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, r)) {
+                                g.SetClip(clipPath, CombineMode.Intersect);
+                                float scale = Math.Max(rect.Width / Math.Max(1f, bmp.Width), rect.Height / Math.Max(1f, bmp.Height));
+                                float dw = bmp.Width * scale, dh = bmp.Height * scale;
+                                DrawBitmapWithOptionalDim(g, bmp, new RectangleF(rect.X + (rect.Width - dw) / 2f, rect.Y + (rect.Height - dh) / 2f, dw, dh), dimmed, renderKeyPrefix, norm);
+                            }
+                        }
+                    } else {
+                        float pad = rect.Width <= 20f ? 0f : 1f;
+                        float aw = Math.Max(2f, rect.Width - pad * 2f);
+                        float ah = Math.Max(2f, rect.Height - pad * 2f);
+                        float scale = Math.Min(aw / Math.Max(1f, bmp.Width), ah / Math.Max(1f, bmp.Height));
+                        float dw = Math.Max(2f, bmp.Width * scale);
+                        float dh = Math.Max(2f, bmp.Height * scale);
+                        DrawBitmapWithOptionalDim(g, bmp, new RectangleF(rect.X + (rect.Width - dw) / 2f, rect.Y + (rect.Height - dh) / 2f, dw, dh), dimmed, renderKeyPrefix, norm);
+                    }
+                    return true;
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("custom_card_image", "thumb_draw_err:" + ex.GetType().Name);
+                    return false;
+                } finally {
+                    g.Restore(saved);
+                    g.InterpolationMode = prevInterp;
+                    g.PixelOffsetMode = prevPixel;
+                    g.SmoothingMode = prevSmooth;
+                }
+            }
+        }
+
+        internal static bool TryDrawImageFileForPoster(Graphics g, string imagePath, RectangleF stageRect, string fitMode, float cornerRadius) {
+            if (g == null || String.IsNullOrWhiteSpace(imagePath) || stageRect.Width <= 4f || stageRect.Height <= 4f) return false;
+            string norm = NormalizeCardImagePath(imagePath);
+            if (norm == null) return false;
+            lock (Gate) {
+                bool hasTransparency;
+                Bitmap bmp = GetOrLoadLocked(norm, out hasTransparency);
+                if (bmp == null) return false;
+                string normFit = AudioBindings.NormalizeCardImageFit(fitMode);
+                bool useCover = String.Equals(normFit, "cover", StringComparison.OrdinalIgnoreCase)
+                    || (normFit == null && !hasTransparency);
+                var saved = g.Save();
+                try {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    if (useCover) {
+                        using (var clipPath = VisualDesign.RoundRect(stageRect.X, stageRect.Y, stageRect.Width, stageRect.Height, cornerRadius)) {
+                            g.SetClip(clipPath, CombineMode.Intersect);
+                            float scale = Math.Max(stageRect.Width / Math.Max(1f, bmp.Width), stageRect.Height / Math.Max(1f, bmp.Height));
+                            float dw = bmp.Width * scale, dh = bmp.Height * scale;
+                            g.DrawImage(bmp, new RectangleF(stageRect.X + (stageRect.Width - dw) / 2f, stageRect.Y + (stageRect.Height - dh) / 2f, dw, dh));
+                        }
+                    } else {
+                        float pad = hasTransparency ? 6f : 2f;
+                        float aw = Math.Max(4f, stageRect.Width - pad * 2f);
+                        float ah = Math.Max(4f, stageRect.Height - pad * 2f);
+                        float scale = Math.Min(aw / Math.Max(1f, bmp.Width), ah / Math.Max(1f, bmp.Height));
+                        float dw = Math.Max(4f, bmp.Width * scale);
+                        float dh = Math.Max(4f, bmp.Height * scale);
+                        g.DrawImage(bmp, new RectangleF(stageRect.X + (stageRect.Width - dw) / 2f, stageRect.Y + (stageRect.Height - dh) / 2f, dw, dh));
+                    }
+                    return true;
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("custom_card_image", "poster_draw_err:" + ex.GetType().Name);
+                    return false;
+                } finally {
+                    g.Restore(saved);
+                }
+            }
+        }
+
         internal static bool TryDrawCardImage(Graphics g, string deviceKey, RectangleF stageRect, float cornerRadius, string fitOverride, bool dark, ThemePalette palette, bool isCharging, bool dimmed = false) {
             if (g == null || String.IsNullOrWhiteSpace(deviceKey) || stageRect.Width <= 2f || stageRect.Height <= 2f) return false;
             AudioBindings pref;
@@ -386,11 +541,20 @@ namespace AtkBatteryTray {
                 bool hasTransparency;
                 Bitmap bmp = GetOrLoadLocked(norm, out hasTransparency);
                 if (bmp == null) return false;
-                return TryDrawBitmapInStage(g, bmp, hasTransparency, stageRect, cornerRadius, effectiveFit, dark, palette, isCharging, dimmed);
+                CacheEntry entry;
+                string renderKeyPrefix = null;
+                if (Cache.TryGetValue(norm, out entry) && entry != null) {
+                    renderKeyPrefix = norm + "|" + entry.LastWriteTicks + "|" + entry.FileLength;
+                }
+                return TryDrawBitmapInStageLocked(g, bmp, hasTransparency, stageRect, cornerRadius, effectiveFit, dark, palette, isCharging, dimmed, renderKeyPrefix, norm);
             }
         }
 
         internal static bool TryDrawBitmapInStage(Graphics g, Bitmap bmp, bool hasTransparency, RectangleF stageRect, float cornerRadius, string fitMode, bool dark, ThemePalette palette, bool isCharging, bool dimmed = false) {
+            return TryDrawBitmapInStageLocked(g, bmp, hasTransparency, stageRect, cornerRadius, fitMode, dark, palette, isCharging, dimmed, null, null);
+        }
+
+        static bool TryDrawBitmapInStageLocked(Graphics g, Bitmap bmp, bool hasTransparency, RectangleF stageRect, float cornerRadius, string fitMode, bool dark, ThemePalette palette, bool isCharging, bool dimmed, string renderKeyPrefix, string sourcePathKey) {
             if (g == null || bmp == null || stageRect.Width <= 2f || stageRect.Height <= 2f) return false;
             if (palette == null) palette = ThemePalette.For("ocean", dark);
             string normFit = AudioBindings.NormalizeCardImageFit(fitMode);
@@ -414,7 +578,7 @@ namespace AtkBatteryTray {
                         float drawH = bmp.Height * scale;
                         float dx = stageRect.X + (stageRect.Width - drawW) / 2f;
                         float dy = stageRect.Y + (stageRect.Height - drawH) / 2f;
-                        DrawBitmapWithOptionalDim(g, bmp, new RectangleF(dx, dy, drawW, drawH), dimmed);
+                        DrawBitmapWithOptionalDim(g, bmp, new RectangleF(dx, dy, drawW, drawH), dimmed, renderKeyPrefix, sourcePathKey);
                         g.Restore(saved);
                         saved = g.Save();
                         g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -444,7 +608,7 @@ namespace AtkBatteryTray {
                         float subRadius = Math.Min(cornerRadius, Math.Min(drawW, drawH) * 0.25f);
                         using (var clipPath = VisualDesign.RoundRect(dest.X, dest.Y, dest.Width, dest.Height, subRadius)) {
                             g.SetClip(clipPath, CombineMode.Intersect);
-                            DrawBitmapWithOptionalDim(g, bmp, dest, dimmed);
+                            DrawBitmapWithOptionalDim(g, bmp, dest, dimmed, renderKeyPrefix, sourcePathKey);
                             g.Restore(saved);
                             saved = g.Save();
                             g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -453,7 +617,7 @@ namespace AtkBatteryTray {
                             return true;
                         }
                     }
-                    DrawBitmapWithOptionalDim(g, bmp, dest, dimmed);
+                    DrawBitmapWithOptionalDim(g, bmp, dest, dimmed, renderKeyPrefix, sourcePathKey);
                 }
                 return true;
             } catch (Exception ex) {
@@ -488,7 +652,116 @@ namespace AtkBatteryTray {
             }
         }
 
-        static void DrawBitmapWithOptionalDim(Graphics g, Bitmap bmp, RectangleF dest, bool dimmed) {
+        static Bitmap GetOrCreatePrescaledLocked(Bitmap src, string renderKeyPrefix, string sourcePathKey, int devW, int devH, bool dimmed) {
+            if (String.IsNullOrEmpty(renderKeyPrefix) || devW <= 0 || devH <= 0 || devW > 1024 || devH > 1024) {
+                return null;
+            }
+            string key = renderKeyPrefix + "|" + devW + "x" + devH + "|" + (dimmed ? "1" : "0");
+            RenderCacheEntry existing;
+            if (RenderCache.TryGetValue(key, out existing) && existing != null && existing.Bitmap != null) {
+                existing.LastUsedSeq = ++renderUsageCounter;
+                return existing.Bitmap;
+            }
+
+            Bitmap scaled = null;
+            try {
+                scaled = new Bitmap(devW, devH, PixelFormat.Format32bppPArgb);
+                scaled.SetResolution(96f, 96f);
+                using (var sg = Graphics.FromImage(scaled)) {
+                    sg.Clear(Color.Transparent);
+                    sg.CompositingQuality = CompositingQuality.HighQuality;
+                    sg.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    sg.SmoothingMode = SmoothingMode.HighQuality;
+                    sg.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    if (dimmed) {
+                        using (var attrs = new ImageAttributes()) {
+                            var cm = new ColorMatrix();
+                            cm.Matrix33 = 0.55f;
+                            attrs.SetColorMatrix(cm, ColorMatrixFlag.Default, ColorAdjustType.Bitmap);
+                            PointF[] destPoints = new PointF[] {
+                                new PointF(0f, 0f),
+                                new PointF(devW, 0f),
+                                new PointF(0f, devH)
+                            };
+                            sg.DrawImage(src, destPoints, new RectangleF(0f, 0f, src.Width, src.Height), GraphicsUnit.Pixel, attrs);
+                        }
+                    } else {
+                        sg.DrawImage(src, new RectangleF(0f, 0f, devW, devH), new RectangleF(0f, 0f, src.Width, src.Height), GraphicsUnit.Pixel);
+                    }
+                }
+            } catch (Exception ex) {
+                if (scaled != null) scaled.Dispose();
+                SafeDiagnostic.Transition("custom_card_image", "prescale_err:" + ex.GetType().Name);
+                return null;
+            }
+
+            RenderCacheEntry old;
+            if (RenderCache.TryGetValue(key, out old) && old != null && old.Bitmap != null) {
+                old.Bitmap.Dispose();
+                old.Bitmap = null;
+            }
+            RenderCache[key] = new RenderCacheEntry {
+                Key = key,
+                SourcePathKey = sourcePathKey,
+                Bitmap = scaled,
+                LastUsedSeq = ++renderUsageCounter
+            };
+            while (RenderCache.Count > MaxRenderCacheEntries) {
+                string victimKey = null;
+                long oldest = long.MaxValue;
+                foreach (var kv in RenderCache) {
+                    if (String.Equals(kv.Key, key, StringComparison.OrdinalIgnoreCase)) continue;
+                    long seq = kv.Value == null ? 0 : kv.Value.LastUsedSeq;
+                    if (seq < oldest) {
+                        oldest = seq;
+                        victimKey = kv.Key;
+                    }
+                }
+                if (victimKey == null) break;
+                RenderCacheEntry victim = RenderCache[victimKey];
+                if (victim != null && victim.Bitmap != null) {
+                    victim.Bitmap.Dispose();
+                    victim.Bitmap = null;
+                }
+                RenderCache.Remove(victimKey);
+            }
+            return scaled;
+        }
+
+        static void DrawBitmapWithOptionalDim(Graphics g, Bitmap bmp, RectangleF dest, bool dimmed, string renderKeyPrefix, string sourcePathKey) {
+            if (!String.IsNullOrEmpty(renderKeyPrefix)) {
+                try {
+                    using (var mat = g.Transform) {
+                        float[] el = mat.Elements;
+                        if (Math.Abs(el[1]) < 0.001f && Math.Abs(el[2]) < 0.001f && el[0] > 0.1f && el[3] > 0.1f) {
+                            int devW = Math.Max(1, (int)Math.Round(dest.Width * el[0]));
+                            int devH = Math.Max(1, (int)Math.Round(dest.Height * el[3]));
+                            if (devW <= 1024 && devH <= 1024) {
+                                Bitmap prescaled = GetOrCreatePrescaledLocked(bmp, renderKeyPrefix, sourcePathKey, devW, devH, dimmed);
+                                if (prescaled != null) {
+                                    var prevComp = g.CompositingQuality;
+                                    var prevInterp = g.InterpolationMode;
+                                    var prevPixel = g.PixelOffsetMode;
+                                    try {
+                                        g.CompositingQuality = CompositingQuality.HighSpeed;
+                                        g.InterpolationMode = InterpolationMode.Bilinear;
+                                        g.PixelOffsetMode = PixelOffsetMode.Default;
+                                        g.DrawImage(prescaled, dest);
+                                        return;
+                                    } finally {
+                                        g.CompositingQuality = prevComp;
+                                        g.InterpolationMode = prevInterp;
+                                        g.PixelOffsetMode = prevPixel;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("custom_card_image", "prescale_draw_err:" + ex.GetType().Name);
+                }
+            }
+
             if (dimmed) {
                 using (var attrs = new ImageAttributes()) {
                     var cm = new ColorMatrix();
@@ -619,6 +892,7 @@ namespace AtkBatteryTray {
                 old.ScaledBitmap.Dispose();
                 old.ScaledBitmap = null;
             }
+            ClearRenderCacheLocked(entry.PathKey);
             Cache[entry.PathKey] = entry;
             while (Cache.Count > MaxCacheEntries) {
                 string victimKey = null;
@@ -637,6 +911,7 @@ namespace AtkBatteryTray {
                     victim.ScaledBitmap.Dispose();
                     victim.ScaledBitmap = null;
                 }
+                ClearRenderCacheLocked(victimKey);
                 Cache.Remove(victimKey);
             }
             cacheRevision++;

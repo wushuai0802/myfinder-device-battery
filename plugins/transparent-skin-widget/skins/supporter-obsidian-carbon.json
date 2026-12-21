@@ -1,0 +1,158 @@
+{
+  "$schema": "./skin.schema.json",
+  "schema": 1,
+  "id": "supporter-obsidian-carbon",
+  "name": "黑曜碳纤",
+  "category": "card",
+  "tag": "支持者典藏 · 黑曜碳纤",
+  "author": "MyFinder",
+  "description": "支持者限定皮肤：深哑光黑曜碳纤渐变玻璃 + 香槟暗金边框 + 精密能量格，沉稳百搭的高质感桌搭卡片。",
+  "canvas": {
+    "padding": 12,
+    "cornerRadius": 20,
+    "background": "#121316E8",
+    "backgroundEnd": "#1E2026EC",
+    "gradientAngle": 140,
+    "innerHighlightColor": "#F5D08A2E",
+    "borderColor": "#D4AF3748",
+    "borderWidth": 1.0,
+    "shadowOpacity": 60
+  },
+  "layout": {
+    "mode": "vertical",
+    "itemWidth": 270,
+    "itemHeight": 58,
+    "gap": 8,
+    "headerHeight": 30,
+    "maxDevices": 5,
+    "emptyText": "暂无在线外设"
+  },
+  "elements": [
+    {
+      "type": "pill",
+      "x": 14,
+      "y": 18,
+      "width": 6,
+      "height": 6,
+      "fill": "#E5C158FF"
+    },
+    {
+      "type": "text",
+      "x": 25,
+      "y": 11,
+      "width": 124,
+      "height": 20,
+      "text": "◆ 黑曜电量舱",
+      "fontFamily": "Segoe UI",
+      "fontSize": 12.5,
+      "bold": true,
+      "align": "left",
+      "color": "#FAF3E0FF"
+    },
+    {
+      "type": "pill",
+      "anchor": "topRight",
+      "x": 12,
+      "y": 11,
+      "width": 114,
+      "height": 20,
+      "fill": "#D4AF3722",
+      "stroke": "#E5C1584A",
+      "strokeWidth": 1.0
+    },
+    {
+      "type": "text",
+      "anchor": "topRight",
+      "x": 12,
+      "y": 11,
+      "width": 114,
+      "height": 20,
+      "text": "{onlineCount} 台在线 · {minPercentText}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 10,
+      "bold": true,
+      "align": "center",
+      "color": "#F5D08AFF"
+    }
+  ],
+  "deviceTemplate": [
+    {
+      "type": "rect",
+      "x": 0,
+      "y": 0,
+      "width": 270,
+      "height": 58,
+      "cornerRadius": 13,
+      "fill": "#FFFFFF0E",
+      "fillEnd": "#D4AF370A",
+      "gradientAngle": 170,
+      "stroke": "#E5C15826",
+      "strokeWidth": 1.0
+    },
+    {
+      "type": "icon",
+      "icon": "auto",
+      "x": 11,
+      "y": 11,
+      "width": 18,
+      "height": 18,
+      "color": "#F5D08AFF"
+    },
+    {
+      "type": "text",
+      "x": 35,
+      "y": 9,
+      "width": 172,
+      "height": 18,
+      "text": "{name}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 11.5,
+      "bold": true,
+      "align": "left",
+      "color": "#F9FAFBFF"
+    },
+    {
+      "type": "text",
+      "x": 208,
+      "y": 8,
+      "width": 52,
+      "height": 19,
+      "text": "{chargingIcon}{percentText}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 12.5,
+      "bold": true,
+      "align": "right",
+      "color": "#F5D08AFF",
+      "colorStops": [
+        { "at": 15, "color": "#FB7185FF" }
+      ]
+    },
+    {
+      "type": "text",
+      "x": 35,
+      "y": 27,
+      "width": 225,
+      "height": 14,
+      "text": "{transportShort} · {detailLine}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 9.5,
+      "bold": false,
+      "align": "left",
+      "color": "#A1A1AAEE"
+    },
+    {
+      "type": "bar",
+      "x": 11,
+      "y": 46,
+      "width": 248,
+      "height": 5,
+      "cornerRadius": 2.5,
+      "segments": 12,
+      "segmentGap": 2.0,
+      "trackColor": "#FFFFFF1C",
+      "fill": "#E5C158FF",
+      "chargingColor": "#38BDF8FF",
+      "lowColor": "#FB7185FF"
+    }
+  ]
+}

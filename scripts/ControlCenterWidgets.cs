@@ -11,7 +11,7 @@ using System.Windows.Forms;
 using AtkBattery;
 
 namespace AtkBatteryTray {
-    public enum ControlCenterPage { Devices, Appearance, Placement, DesktopPlugins, Reminders, Diagnostics, Settings }
+    public enum ControlCenterPage { Devices, Scenes, Studio, Appearance, Placement, DesktopPlugins, Reminders, Diagnostics, Settings }
 
     internal enum DeviceBatteryCapability { Supported, NoBatteryPlaceholder }
 
@@ -106,7 +106,7 @@ namespace AtkBatteryTray {
         }
 
         internal static string SymbolForKind(string kind) {
-            if (kind == "mouse" || kind == "headset" || kind == "speaker" || kind == "keyboard" || kind == "gamepad" || kind == "earbuds" || kind == "phone") return kind;
+            if (kind == "mouse" || kind == "headset" || kind == "speaker" || kind == "keyboard" || kind == "gamepad" || kind == "earbuds" || kind == "phone" || kind == "mic") return kind;
             return "power";
         }
 
@@ -234,6 +234,16 @@ namespace AtkBatteryTray {
         internal bool IsNativeMouse;
         internal bool IsNativeHeadset;
         internal bool IsAudioOnly;
+        internal bool IsShowcase;
+        internal ShowcaseDeviceEntry ShowcaseEntry;
+        internal string AudioRole;
+        internal string AudioOutputEndpointId;
+        internal string AudioInputEndpointId;
+        internal bool AudioOutputAvailable;
+        internal bool AudioInputAvailable;
+        internal bool AudioIsDefaultOutput;
+        internal bool AudioIsDefaultInput;
+        internal bool? AudioMicMuted;
         internal DateTime LastReadingUtc;
     }
 
@@ -243,10 +253,25 @@ namespace AtkBatteryTray {
         internal string Keywords;
         internal ControlCenterPage Page;
         internal bool OpenFeedback;
+        internal string ActionId;
     }
 
     internal static class ControlCenterSearchIndex {
         static readonly ControlCenterSearchSettingItem[] Items = new[] {
+            new ControlCenterSearchSettingItem { Title = "一键生成桌搭电量海报", Subtitle = "快捷命令 · 支持 16:9 横版 / 9:16 竖版 / 3:4 图文分享", Keywords = "海报 生成 桌搭 分享 3:4 16:9 9:16 poster hb", Page = ControlCenterPage.Studio, ActionId = "action:poster" },
+            new ControlCenterSearchSettingItem { Title = "打开外设续航与电池健康报告", Subtitle = "快捷命令 · 对比近 7 / 30 天耗电与日耗电柱图", Keywords = "健康 报告 续航 柱图 充满 health report bg", Page = ControlCenterPage.Studio, ActionId = "action:health" },
+            new ControlCenterSearchSettingItem { Title = "从素材包批量匹配真机图", Subtitle = "快捷命令 · 扫描本地下载的 .zip 或文件夹自动匹配设备图", Keywords = "素材包 匹配 真机图 批量 换图 透明 pack image match scb", Page = ControlCenterPage.Devices, ActionId = "action:match_images" },
+            new ControlCenterSearchSettingItem { Title = "导出配置与设备墙备份", Subtitle = "快捷命令 · 打包偏好、展示卡、真机图与自制皮肤 (.mfbackup)", Keywords = "备份 导出 迁移 backup export bf", Page = ControlCenterPage.Studio, ActionId = "action:backup" },
+            new ControlCenterSearchSettingItem { Title = "立即刷新全部外设电量", Subtitle = "快捷命令 · 重新唤醒接收器并读取最新电量与 DPI", Keywords = "刷新 电量 重读 refresh reload sx", Page = ControlCenterPage.Devices, ActionId = "action:refresh" },
+            new ControlCenterSearchSettingItem { Title = "切换场景：游戏模式", Subtitle = "快捷命令 · 开启/退出游戏场景预设（可自动隐藏小组件）", Keywords = "场景 游戏 gaming mode cj", Page = ControlCenterPage.Scenes, ActionId = "action:scene_gaming" },
+            new ControlCenterSearchSettingItem { Title = "切换场景：会议模式", Subtitle = "快捷命令 · 开启/退出会议场景预设", Keywords = "场景 会议 meeting mode cj", Page = ControlCenterPage.Scenes, ActionId = "action:scene_meeting" },
+            new ControlCenterSearchSettingItem { Title = "切换场景：日常模式", Subtitle = "快捷命令 · 开启/退出日常场景预设", Keywords = "场景 日常 daily focus office cj", Page = ControlCenterPage.Scenes, ActionId = "action:scene_daily" },
+            new ControlCenterSearchSettingItem { Title = "场景联动（游戏 / 会议 / 专注）", Subtitle = "场景联动 · 全屏/进程自动切换音频输出、鼠标 DPI 与免打扰", Keywords = "场景 联动 自动 游戏 会议 专注 全屏 进程 dpi 音频 scene automation preset cj", Page = ControlCenterPage.Scenes },
+            new ControlCenterSearchSettingItem { Title = "桌搭电量分享海报", Subtitle = "桌搭与报告 · 一键生成 16:9 / 9:16 高清外设真机海报", Keywords = "桌搭 海报 分享 截图 16:9 9:16 poster share hb", Page = ControlCenterPage.Studio },
+            new ControlCenterSearchSettingItem { Title = "外设续航与电池健康报告", Subtitle = "桌搭与报告 · 近 7 / 30 天耗电趋势、充电频次与异常提醒", Keywords = "健康 报告 续航 耗电 充电频次 电池寿命 health report bg", Page = ControlCenterPage.Studio },
+            new ControlCenterSearchSettingItem { Title = "备份与跨设备迁移 (.mfbackup)", Subtitle = "桌搭与报告 · 打包导出或恢复偏好、设备墙、真机图与自制皮肤", Keywords = "备份 恢复 迁移 导出 导入 换机 backup restore export import bf", Page = ControlCenterPage.Studio },
+            new ControlCenterSearchSettingItem { Title = "手机推送提醒（Webhook）", Subtitle = "提醒 · 直连 Bark / Server酱 / 飞书 / 钉钉 / 企业微信 / Telegram", Keywords = "webhook 手机 推送 bark server酱 飞书 钉钉 企业微信 telegram ts", Page = ControlCenterPage.Reminders },
+            new ControlCenterSearchSettingItem { Title = "弹出卡片与浮层设备图标", Subtitle = "外观 · 选择托盘弹窗与任务栏显示简笔图标或真机缩略图", Keywords = "弹出卡片 浮层 真机图 缩略图 简笔图标 图标模式 popup photo icon tb", Page = ControlCenterPage.Appearance },
             new ControlCenterSearchSettingItem { Title = "开机自启", Subtitle = "设置 · 登录 Windows 时自动在托盘启动", Keywords = "开机自启 自启动 登录启动 startup autostart boot kzq", Page = ControlCenterPage.Settings },
             new ControlCenterSearchSettingItem { Title = "外观主题与深浅色", Subtitle = "外观 · 跟随系统 / 浅色 / 深色与视觉风格", Keywords = "外观 主题 深色 浅色 暗黑 跟随系统 配色 theme dark light appearance zt wg", Page = ControlCenterPage.Appearance },
             new ControlCenterSearchSettingItem { Title = "微动效与流畅度", Subtitle = "外观 · 充电流光、充满打勾与减少动态效果", Keywords = "微动效 动画 充电流光 流畅 减少动态效果 animation micro motion wdx dh", Page = ControlCenterPage.Appearance },
@@ -390,6 +415,7 @@ namespace AtkBatteryTray {
         readonly ThemePalette palette;
         readonly bool dark;
         readonly float dpi;
+        bool syncingCardLayout;
         internal Color? AccentBorderColor { get; set; }
 
         internal ControlCenterCard(ThemePalette palette, bool dark, Padding padding, float dpi = 1f) {
@@ -403,6 +429,42 @@ namespace AtkBatteryTray {
             BackColor = VisualDesign.HighContrast ? SystemColors.Window : palette.Card;
             ForeColor = palette.Foreground;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        protected override void OnLayout(LayoutEventArgs levent) {
+            base.OnLayout(levent);
+            if (syncingCardLayout || !AutoSize || AutoSizeMode != AutoSizeMode.GrowAndShrink || IsDisposed || Disposing || Controls.Count == 0) return;
+            syncingCardLayout = true;
+            try {
+                // Re-stack docked rows if a child shrank during WinForms' re-entrant layout pass
+                // (e.g. a setting row wrapping at 200px before widening to ~800px).
+                bool needsRestack = false;
+                int cursorTop = Padding.Top;
+                for (int i = Controls.Count - 1; i >= 0; i--) {
+                    var c = Controls[i];
+                    if (c == null || !c.Visible || c.Dock != DockStyle.Top) continue;
+                    int expectedTop = cursorTop + c.Margin.Top;
+                    if (Math.Abs(c.Top - expectedTop) > 1) {
+                        needsRestack = true;
+                        break;
+                    }
+                    cursorTop = expectedTop + c.Height + c.Margin.Bottom;
+                }
+                if (needsRestack) {
+                    base.OnLayout(levent);
+                }
+                int maxBottom = Padding.Top;
+                for (int i = 0; i < Controls.Count; i++) {
+                    var c = Controls[i];
+                    if (c == null || !c.Visible) continue;
+                    int b = c.Bottom + c.Margin.Bottom;
+                    if (b > maxBottom) maxBottom = b;
+                }
+                int exactH = Math.Max(Padding.Vertical + 4, maxBottom + Padding.Bottom);
+                if (Math.Abs(Height - exactH) >= 1) Height = exactH;
+            } finally {
+                syncingCardLayout = false;
+            }
         }
 
         protected override void OnPaintBackground(PaintEventArgs e) {
@@ -462,11 +524,12 @@ namespace AtkBatteryTray {
     internal sealed class ControlCenterButton : Control {
         readonly ThemePalette palette;
         readonly bool dark;
-        readonly ControlCenterButtonVariant variant;
+        ControlCenterButtonVariant variant;
         readonly string symbolName;
         readonly Font labelFont;
         readonly float dpi;
         readonly SpringChannel hoverT = new SpringChannel(0f, SpringParams.Gentle);
+        readonly SpringChannel pressT = new SpringChannel(0f, SpringParams.Snappy);
         object motionHandle;
         bool hovered, pressed;
         // Segment variant: the button paints its slice of a shared connected frame (see CreateTaskbarOffsetStepper).
@@ -502,6 +565,12 @@ namespace AtkBatteryTray {
             Size = new Size(Math.Max(ControlCenterTokens.Px(68, this.dpi), measured.Width + iconSpace + ControlCenterTokens.Px(24, this.dpi)), ControlCenterTokens.Px(ControlCenterTokens.ButtonHeight, this.dpi));
         }
 
+        internal void SetVariant(ControlCenterButtonVariant next) {
+            if (variant == next) return;
+            variant = next;
+            Invalidate();
+        }
+
         void Trigger() {
             if (!Enabled || StaticText || IsDisposed || Disposing) return;
             OnClick(EventArgs.Empty);
@@ -511,7 +580,7 @@ namespace AtkBatteryTray {
             if (motionHandle != null || IsDisposed) return;
             motionHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
                 if (IsDisposed || Disposing) { motionHandle = null; return false; }
-                bool active = hoverT.Step(dt);
+                bool active = hoverT.Step(dt) | pressT.Step(dt);
                 Invalidate();
                 if (!active) motionHandle = null;
                 return active;
@@ -527,23 +596,35 @@ namespace AtkBatteryTray {
         }
         protected override void OnMouseLeave(EventArgs e) {
             hovered = false; pressed = false;
-            hoverT.SetTarget(0f, SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible);
-            if (!hoverT.Settled) EnsureMotion();
+            bool anim = SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible;
+            hoverT.SetTarget(0f, anim);
+            pressT.SetTarget(0f, anim);
+            if (!hoverT.Settled || !pressT.Settled) EnsureMotion();
             Invalidate();
             base.OnMouseLeave(e);
         }
-        protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left && Enabled && !StaticText) { pressed = true; Invalidate(); } base.OnMouseDown(e); }
+        protected override void OnMouseDown(MouseEventArgs e) {
+            if (e.Button == MouseButtons.Left && Enabled && !StaticText) {
+                pressed = true;
+                pressT.SetTarget(1f, SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible);
+                if (!pressT.Settled) EnsureMotion();
+                Invalidate();
+            }
+            base.OnMouseDown(e);
+        }
         protected override void OnMouseUp(MouseEventArgs e) {
             bool fire = e.Button == MouseButtons.Left && pressed && Enabled && ClientRectangle.Contains(e.Location);
             if (e.Button == MouseButtons.Left) {
                 pressed = false;
+                pressT.SetTarget(0f, SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible);
+                if (!pressT.Settled) EnsureMotion();
                 Invalidate();
             }
             base.OnMouseUp(e);
             if (fire) Trigger();
         }
         protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
-        protected override void OnLostFocus(EventArgs e) { pressed = false; Invalidate(); base.OnLostFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { pressed = false; pressT.Snap(0f); Invalidate(); base.OnLostFocus(e); }
         protected override void Dispose(bool disposing) {
             if (disposing && motionHandle != null) { SharedMotionDriver.Unsubscribe(motionHandle); motionHandle = null; }
             base.Dispose(disposing);
@@ -568,6 +649,7 @@ namespace AtkBatteryTray {
             try {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                using (CompactRenderer.BeginControlTextSurface(g)) {
                 float lw = Width / scale, lh = Height / scale;
                 if (lw <= 4f || lh <= 4f) return;
                 float labelPx = LabelLogicalPx(scale);
@@ -575,8 +657,12 @@ namespace AtkBatteryTray {
                 if (variant == ControlCenterButtonVariant.Segment) { PaintSegment(g, scale, lw, lh, labelPx); return; }
                 if (variant == ControlCenterButtonVariant.Quiet) { PaintQuiet(g, hostBg, lw, lh, labelPx); return; }
                 var rect = new RectangleF(1f, 1f, lw - 2f, lh - 2f);
-                if (pressed && Enabled && !StaticText && SharedMotionDriver.MotionEnabled) {
-                    g.TranslateTransform(0f, 0.7f);
+                float ptVal = Math.Max(0f, Math.Min(1f, pressT.Value));
+                if (ptVal > 0.005f && Enabled && !StaticText && SharedMotionDriver.MotionEnabled) {
+                    float sc = 1f - 0.024f * ptVal;
+                    g.TranslateTransform(lw / 2f, lh / 2f);
+                    g.ScaleTransform(sc, sc);
+                    g.TranslateTransform(-lw / 2f, -lh / 2f);
                 }
                 float ht = pressed ? 1f : Math.Max(0f, Math.Min(1f, hoverT.Value));
                 Color fill, fg, border;
@@ -601,7 +687,9 @@ namespace AtkBatteryTray {
                 } else {
                     fill = !Enabled ? palette.Card : palette.RaisedSurface;
                     fg = !Enabled ? palette.Muted : palette.Foreground;
-                    border = palette.Border;
+                    border = (Enabled && !VisualDesign.HighContrast && ht > 0.01f)
+                        ? SharedMotionDriver.LerpColor(palette.Border, ThemePalette.Blend(palette.Border, palette.Foreground, dark ? 44 : 36), ht)
+                        : palette.Border;
                     if (Enabled && (hovered || pressed || ht > 0.01f)) {
                         var ov = palette.Interaction(pressed);
                         int a = (int)Math.Round(ov.A * ht);
@@ -625,6 +713,7 @@ namespace AtkBatteryTray {
 
                 if (Focused && ShowFocusCues) {
                     CompactRenderer.Outline(g, rect, palette.Accent, 1f);
+                }
                 }
             } finally { g.Restore(st); }
         }
@@ -766,10 +855,8 @@ namespace AtkBatteryTray {
                     // Pure typography: weight and colour carry the state, no pill and no dot.
                     if (!VisualDesign.HighContrast && tone == ControlCenterBadgeTone.Muted) fg = ControlCenterTokens.SecondaryText(palette, dark);
                     bool plainBold = tone != ControlCenterBadgeTone.Muted;
-                    using (var plainFont = new Font("Microsoft YaHei UI", fontPx, plainBold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
-                    using (var plainBrush = new SolidBrush(fg))
-                    using (var plainFormat = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap }) {
-                        g.DrawString(Text, plainFont, plainBrush, new RectangleF(0f, 0f, Math.Max(16f, lw), lh), plainFormat);
+                    using (CompactRenderer.BeginControlTextSurface(g)) {
+                        CompactRenderer.DrawLabel(g, Text, new RectangleF(0f, 0f, Math.Max(16f, lw), lh), fontPx, plainBold, fg, StringAlignment.Near, StringTrimming.None);
                     }
                     return;
                 }
@@ -788,10 +875,8 @@ namespace AtkBatteryTray {
                     using (var b = new SolidBrush(dotColor)) g.FillEllipse(b, startX, (lh - dotSize) / 2f, dotSize, dotSize);
                     startX += dotSize + gap;
                 }
-                using (var drawFont = new Font("Microsoft YaHei UI", fontPx, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
-                using (var brush = new SolidBrush(fg))
-                using (var sf = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap }) {
-                    g.DrawString(Text, drawFont, brush, new RectangleF(startX, 0f, Math.Max(16f, lw - startX - 4f), lh), sf);
+                using (CompactRenderer.BeginControlTextSurface(g)) {
+                    CompactRenderer.DrawLabel(g, Text, new RectangleF(startX, 0f, Math.Max(16f, lw - startX - 4f), lh), fontPx, bold, fg, StringAlignment.Near, StringTrimming.None);
                 }
             } finally { g.Restore(st); }
         }
@@ -1100,6 +1185,7 @@ namespace AtkBatteryTray {
             internal ControlCenterPage Page;
             internal string Label;
             internal string Icon;
+            internal int Group;
             internal bool Bottom;
             internal Rectangle Bounds;
         }
@@ -1111,9 +1197,20 @@ namespace AtkBatteryTray {
         ControlCenterPage selected = ControlCenterPage.Devices;
         int hovered = -1;
         readonly SpringChannel indicatorY = new SpringChannel(0f, SpringParams.Snappy);
+        readonly SpringChannel hoverPillY = new SpringChannel(0f, new SpringParams(420f, 0.92f, 0.25f, 0.5f));
+        readonly SpringChannel hoverPillAlpha = new SpringChannel(0f, new SpringParams(360f, 0.95f, 0.005f, 0.01f));
+        readonly SpringChannel badgeHoverT = new SpringChannel(0f, SpringParams.Gentle);
         bool indicatorSeeded;
+        bool hoverPillSeeded;
+        bool badgeHovered;
+        bool badgeShimmerActive;
+        float badgeShimmerT;
+        RectangleF supporterBadgeRect;
         object motionHandle;
         SupporterBadgeInfo activeSupporterBadge;
+        string activeSupporterCardTheme;
+
+        internal event EventHandler SupporterBadgeClicked;
 
         internal SupporterBadgeInfo ActiveSupporterBadge {
             get { return activeSupporterBadge; }
@@ -1125,6 +1222,16 @@ namespace AtkBatteryTray {
                         && activeSupporterBadge.TierCode == value.TierCode);
                 if (same) return;
                 activeSupporterBadge = value;
+                Invalidate();
+            }
+        }
+
+        internal string ActiveSupporterCardTheme {
+            get { return activeSupporterCardTheme; }
+            set {
+                string clean = SupporterBadgeVerifier.NormalizeCardTheme(value);
+                if (String.Equals(activeSupporterCardTheme ?? "", clean, StringComparison.OrdinalIgnoreCase)) return;
+                activeSupporterCardTheme = String.IsNullOrEmpty(clean) ? null : clean;
                 Invalidate();
             }
         }
@@ -1142,13 +1249,15 @@ namespace AtkBatteryTray {
             AccessibleRole = AccessibleRole.List;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
-            items.Add(new RailItem { Page = ControlCenterPage.Devices, Label = Localization.T("nav.devices", "设备"), Icon = "devices", Bottom = false });
-            items.Add(new RailItem { Page = ControlCenterPage.Appearance, Label = Localization.T("nav.appearance", "外观"), Icon = "look", Bottom = false });
-            items.Add(new RailItem { Page = ControlCenterPage.Placement, Label = Localization.T("nav.placement", "显示位置"), Icon = "place", Bottom = false });
-            items.Add(new RailItem { Page = ControlCenterPage.DesktopPlugins, Label = Localization.T("nav.plugins", "桌面插件"), Icon = "plugins", Bottom = false });
-            items.Add(new RailItem { Page = ControlCenterPage.Reminders, Label = Localization.T("nav.alerts", "提醒"), Icon = "remind", Bottom = false });
-            items.Add(new RailItem { Page = ControlCenterPage.Diagnostics, Label = Localization.T("nav.diagnostics", "诊断与反馈"), Icon = "diag", Bottom = true });
-            items.Add(new RailItem { Page = ControlCenterPage.Settings, Label = Localization.T("nav.settings", "设置"), Icon = "settings", Bottom = true });
+            items.Add(new RailItem { Page = ControlCenterPage.Devices, Label = Localization.T("nav.devices", "设备"), Icon = "devices", Group = 0, Bottom = false });
+            items.Add(new RailItem { Page = ControlCenterPage.Scenes, Label = Localization.T("nav.scenes", "场景联动"), Icon = "scenes", Group = 0, Bottom = false });
+            items.Add(new RailItem { Page = ControlCenterPage.Studio, Label = Localization.T("nav.studio", "桌搭与报告"), Icon = "studio", Group = 0, Bottom = false });
+            items.Add(new RailItem { Page = ControlCenterPage.Appearance, Label = Localization.T("nav.appearance", "外观"), Icon = "look", Group = 1, Bottom = false });
+            items.Add(new RailItem { Page = ControlCenterPage.Placement, Label = Localization.T("nav.placement", "显示位置"), Icon = "place", Group = 1, Bottom = false });
+            items.Add(new RailItem { Page = ControlCenterPage.DesktopPlugins, Label = Localization.T("nav.plugins", "桌面插件"), Icon = "plugins", Group = 1, Bottom = false });
+            items.Add(new RailItem { Page = ControlCenterPage.Reminders, Label = Localization.T("nav.alerts", "提醒"), Icon = "remind", Group = 1, Bottom = false });
+            items.Add(new RailItem { Page = ControlCenterPage.Diagnostics, Label = Localization.T("nav.diagnostics", "诊断与反馈"), Icon = "diag", Group = 2, Bottom = true });
+            items.Add(new RailItem { Page = ControlCenterPage.Settings, Label = Localization.T("nav.settings", "设置"), Icon = "settings", Group = 2, Bottom = true });
             BackColor = palette.RailBackground;
         }
 
@@ -1156,6 +1265,8 @@ namespace AtkBatteryTray {
             for (int i = 0; i < items.Count; i++) {
                 var it = items[i];
                 if (it.Page == ControlCenterPage.Devices) it.Label = Localization.T("nav.devices", "设备");
+                else if (it.Page == ControlCenterPage.Scenes) it.Label = Localization.T("nav.scenes", "场景联动");
+                else if (it.Page == ControlCenterPage.Studio) it.Label = Localization.T("nav.studio", "桌搭与报告");
                 else if (it.Page == ControlCenterPage.Appearance) it.Label = Localization.T("nav.appearance", "外观");
                 else if (it.Page == ControlCenterPage.Placement) it.Label = Localization.T("nav.placement", "显示位置");
                 else if (it.Page == ControlCenterPage.DesktopPlugins) it.Label = Localization.T("nav.plugins", "桌面插件");
@@ -1176,7 +1287,12 @@ namespace AtkBatteryTray {
             if (motionHandle != null || IsDisposed) return;
             motionHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
                 if (IsDisposed || Disposing) { motionHandle = null; return false; }
-                bool active = indicatorY.Step(dt);
+                bool active = indicatorY.Step(dt) | hoverPillY.Step(dt) | hoverPillAlpha.Step(dt) | badgeHoverT.Step(dt);
+                if (badgeShimmerActive) {
+                    badgeShimmerT += Math.Min(0.05f, Math.Max(0.001f, dt)) / 0.56f;
+                    if (badgeShimmerT >= 1f) { badgeShimmerT = 1f; badgeShimmerActive = false; }
+                    else active = true;
+                }
                 Invalidate();
                 if (!active) motionHandle = null;
                 return active;
@@ -1220,18 +1336,21 @@ namespace AtkBatteryTray {
             int lh = Math.Max(80, (int)Math.Round(Height / scale));
             int padX = 12;
             int itemW = Math.Max(40, lw - padX * 2);
-            int itemH = 38;
-            int gap = 4;
+            int itemH = 34;
+            int gap = 3;
             int yTop = 74;
+            int lastGroup = -1;
             for (int i = 0; i < items.Count; i++) {
                 if (!items[i].Bottom) {
+                    if (lastGroup >= 0 && items[i].Group != lastGroup) yTop += 12;
                     items[i].Bounds = new Rectangle(padX, yTop, itemW, itemH);
                     yTop += itemH + gap;
+                    lastGroup = items[i].Group;
                 }
             }
             int bottomCount = 0;
             for (int i = 0; i < items.Count; i++) if (items[i].Bottom) bottomCount++;
-            int yBot = Math.Max(yTop + 22, lh - 14 - bottomCount * itemH - Math.Max(0, bottomCount - 1) * gap);
+            int yBot = Math.Max(yTop + 20, lh - 14 - bottomCount * itemH - Math.Max(0, bottomCount - 1) * gap);
             for (int i = 0; i < items.Count; i++) {
                 if (items[i].Bottom) {
                     items[i].Bounds = new Rectangle(padX, yBot, itemW, itemH);
@@ -1278,10 +1397,39 @@ namespace AtkBatteryTray {
         }
 
         protected override void OnMouseMove(MouseEventArgs e) {
-            int next = HitIndex(e.Location);
+            float scale = ControlCenterTokens.ScaleFor(this, dpi);
+            var logical = new PointF(e.X / scale, e.Y / scale);
+            bool hitBadge = activeSupporterBadge != null && !supporterBadgeRect.IsEmpty && supporterBadgeRect.Contains(logical);
+            int next = hitBadge ? -1 : HitIndex(e.Location);
+            if (hitBadge != badgeHovered) {
+                badgeHovered = hitBadge;
+                bool anim = SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible;
+                badgeHoverT.SetTarget(badgeHovered ? 1f : 0f, anim);
+                if (badgeHovered && anim) {
+                    badgeShimmerT = 0f;
+                    badgeShimmerActive = true;
+                }
+                if (!badgeHoverT.Settled || badgeShimmerActive) EnsureMotion();
+                Cursor = (hitBadge || next >= 0) ? NativeCursors.Hand : Cursors.Default;
+                Invalidate();
+            }
             if (next != hovered) {
                 hovered = next;
-                Cursor = hovered >= 0 ? NativeCursors.Hand : Cursors.Default;
+                bool anim = SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible;
+                if (hovered >= 0 && hovered < items.Count) {
+                    float hy = items[hovered].Bounds.Y;
+                    if (!hoverPillSeeded || hoverPillAlpha.Value < 0.04f || !anim) {
+                        hoverPillY.Snap(hy);
+                        hoverPillSeeded = true;
+                    } else {
+                        hoverPillY.SetTarget(hy, true);
+                    }
+                    hoverPillAlpha.SetTarget(items[hovered].Page == selected ? 0f : 1f, anim);
+                } else {
+                    hoverPillAlpha.SetTarget(0f, anim);
+                }
+                if (!hoverPillY.Settled || !hoverPillAlpha.Settled) EnsureMotion();
+                Cursor = (hitBadge || hovered >= 0) ? NativeCursors.Hand : Cursors.Default;
                 Invalidate();
             }
             base.OnMouseMove(e);
@@ -1289,6 +1437,14 @@ namespace AtkBatteryTray {
 
         protected override void OnMouseLeave(EventArgs e) {
             hovered = -1;
+            bool leaveAnim = SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible;
+            hoverPillAlpha.SetTarget(0f, leaveAnim);
+            if (!hoverPillAlpha.Settled) EnsureMotion();
+            if (badgeHovered) {
+                badgeHovered = false;
+                badgeHoverT.SetTarget(0f, leaveAnim);
+                if (!badgeHoverT.Settled) EnsureMotion();
+            }
             Cursor = Cursors.Default;
             Invalidate();
             base.OnMouseLeave(e);
@@ -1297,6 +1453,13 @@ namespace AtkBatteryTray {
         protected override void OnMouseDown(MouseEventArgs e) {
             if (e.Button == MouseButtons.Left) {
                 Focus();
+                float scale = ControlCenterTokens.ScaleFor(this, dpi);
+                var logical = new PointF(e.X / scale, e.Y / scale);
+                if (activeSupporterBadge != null && !supporterBadgeRect.IsEmpty && supporterBadgeRect.Contains(logical)) {
+                    if (SupporterBadgeClicked != null) SupporterBadgeClicked(this, EventArgs.Empty);
+                    base.OnMouseDown(e);
+                    return;
+                }
                 int idx = HitIndex(e.Location);
                 if (idx >= 0) SelectIndex(idx);
             }
@@ -1316,6 +1479,7 @@ namespace AtkBatteryTray {
             try {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                using (CompactRenderer.BeginControlTextSurface(g)) {
                 float lw = Width / scale, lh = Height / scale;
 
                 // Subtle inset hairline divider (avoids harsh full-bleed seam against fused Win11 titlebar)
@@ -1332,6 +1496,21 @@ namespace AtkBatteryTray {
                     g.DrawLine(div, 16, 60, lw - 16, 60);
                 }
 
+                // Divider between top core/efficiency group and appearance/notification group
+                int prevGroup = -1;
+                int prevGroupBottom = -1;
+                for (int i = 0; i < items.Count; i++) {
+                    if (items[i].Bottom) continue;
+                    if (prevGroup >= 0 && items[i].Group != prevGroup) {
+                        float dy = (prevGroupBottom + items[i].Bounds.Top) / 2f;
+                        using (var gDiv = new Pen(VisualDesign.HighContrast ? palette.Border : Color.FromArgb(dark ? 22 : 18, palette.Foreground), 1f)) {
+                            g.DrawLine(gDiv, 20f, dy, lw - 20f, dy);
+                        }
+                    }
+                    prevGroup = items[i].Group;
+                    prevGroupBottom = items[i].Bounds.Bottom;
+                }
+
                 // Divider before bottom group
                 int lastTopBottom = 74;
                 int firstBottomY = -1;
@@ -1339,25 +1518,85 @@ namespace AtkBatteryTray {
                     if (!items[i].Bottom && items[i].Bounds.Bottom > lastTopBottom) lastTopBottom = items[i].Bounds.Bottom;
                     if (items[i].Bottom && firstBottomY < 0) { firstBottomY = items[i].Bounds.Top - 10; }
                 }
-                if (activeSupporterBadge != null && firstBottomY - lastTopBottom >= 40) {
-                    var badgeRect = new RectangleF(12f, firstBottomY - 32f, Math.Max(40f, lw - 24f), 24f);
+                supporterBadgeRect = RectangleF.Empty;
+                int availBadgeH = firstBottomY - lastTopBottom;
+                if (activeSupporterBadge != null && availBadgeH >= 40) {
+                    bool spacious = availBadgeH >= 52;
+                    float bh = spacious ? 38f : 26f;
+                    float bht = Math.Max(0f, Math.Min(1f, badgeHoverT.Value));
+                    var badgeRect = new RectangleF(12f, firstBottomY - bh - 8f - bht * 1.2f, Math.Max(40f, lw - 24f), bh);
+                    supporterBadgeRect = badgeRect;
                     Color accent = VisualDesign.HighContrast ? palette.SelectedForeground : activeSupporterBadge.AccentColor(dark);
-                    Color tone = (!VisualDesign.HighContrast && activeSupporterBadge.IsFounder)
-                        ? (dark ? Color.FromArgb(245, 196, 81) : Color.FromArgb(196, 132, 18))
-                        : accent;
-                    Color badgeFill = VisualDesign.HighContrast ? palette.Selected : ThemePalette.Blend(palette.RailBackground, tone, activeSupporterBadge.IsFounder ? (dark ? 30 : 20) : (dark ? 24 : 16));
-                    Color badgeBorder = VisualDesign.HighContrast ? palette.Foreground : Color.FromArgb(activeSupporterBadge.IsFounder ? (dark ? 165 : 135) : (dark ? 115 : 95), tone);
-                    CompactRenderer.Fill(g, badgeRect, badgeFill, 9f);
-                    using (var bp = VisualDesign.RoundRect(badgeRect.X + 0.5f, badgeRect.Y + 0.5f, badgeRect.Width - 1f, badgeRect.Height - 1f, 9f))
-                    using (var bpen = new Pen(badgeBorder, activeSupporterBadge.IsFounder && !VisualDesign.HighContrast ? 1.2f : 1f)) {
-                        g.DrawPath(bpen, bp);
+                    bool isFounder = activeSupporterBadge.IsFounder;
+                    string effTheme = SupporterBadgeVerifier.EffectiveCardTheme(activeSupporterCardTheme, activeSupporterBadge);
+                    bool darkBadge = dark || effTheme == "obsidian" || effTheme == "cyber";
+                    Color thA, thB, thC, tone, thFg, thSub;
+                    if (VisualDesign.HighContrast) {
+                        thA = palette.Selected; thB = palette.Selected; thC = palette.Selected;
+                        tone = palette.SelectedForeground; thFg = palette.SelectedForeground; thSub = palette.SelectedForeground;
+                    } else {
+                        SupporterBadgeVerifier.ResolveCardThemeColors(activeSupporterCardTheme, dark, activeSupporterBadge, accent,
+                            out thA, out thB, out thC, out tone, out thFg, out thSub);
                     }
-                    CompactRenderer.DrawLabel(g, activeSupporterBadge.Glyph, new RectangleF(badgeRect.X + 7f, badgeRect.Y, 16f, badgeRect.Height), 11.5f, true, activeSupporterBadge.IsFounder && !VisualDesign.HighContrast ? tone : accent, StringAlignment.Center);
-                    string labelText = activeSupporterBadge.RailText;
-                    using (var bf = new Font("Microsoft YaHei UI", 11f, FontStyle.Bold, GraphicsUnit.Pixel))
-                    using (var sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
-                    using (var tb = new SolidBrush(VisualDesign.HighContrast ? palette.SelectedForeground : palette.Foreground)) {
-                        g.DrawString(labelText, bf, tb, new RectangleF(badgeRect.X + 24f, badgeRect.Y, Math.Max(20f, badgeRect.Width - 30f), badgeRect.Height), sf);
+                    Color borderA = VisualDesign.HighContrast ? palette.Foreground : Color.FromArgb(Math.Min(255, (isFounder ? (darkBadge ? 205 : 165) : (darkBadge ? 155 : 120)) + (int)(45 * bht)), tone);
+                    Color borderB = VisualDesign.HighContrast ? palette.Foreground : Color.FromArgb(darkBadge ? 92 : 76, effTheme == "cyber" ? Color.FromArgb(192, 132, 252) : tone);
+                    using (var bp = VisualDesign.RoundRect(badgeRect.X, badgeRect.Y, badgeRect.Width, badgeRect.Height, spacious ? 10f : 8f)) {
+                        var bClip = g.Save();
+                        g.SetClip(bp, CombineMode.Intersect);
+                        using (var bg = new LinearGradientBrush(badgeRect, thA, thC, 135f)) {
+                            var cb = new ColorBlend(3);
+                            cb.Colors = new[] { thA, thB, thC };
+                            cb.Positions = new[] { 0f, 0.52f, 1f };
+                            bg.InterpolationColors = cb;
+                            g.FillRectangle(bg, badgeRect);
+                        }
+                        if (!VisualDesign.HighContrast && effTheme == "obsidian") {
+                            using (var wPen = new Pen(Color.FromArgb(16, 255, 255, 255), 1f)) {
+                                for (float wx = badgeRect.X - 40f; wx < badgeRect.Right + 40f; wx += 9f) {
+                                    g.DrawLine(wPen, wx, badgeRect.Top, wx + badgeRect.Height, badgeRect.Bottom);
+                                }
+                            }
+                        } else if (!VisualDesign.HighContrast && effTheme == "cyber") {
+                            using (var cPen = new Pen(Color.FromArgb(24, 56, 189, 248), 1f)) {
+                                g.DrawLine(cPen, badgeRect.Left, badgeRect.Top + badgeRect.Height * 0.5f, badgeRect.Right, badgeRect.Top + badgeRect.Height * 0.5f);
+                            }
+                        }
+                        if (!VisualDesign.HighContrast && badgeShimmerActive && badgeShimmerT > 0f && badgeShimmerT < 1f) {
+                            float sx = badgeRect.X - 50f + (badgeRect.Width + 100f) * badgeShimmerT;
+                            var sPts = new[] { new PointF(sx, badgeRect.Top), new PointF(sx + 36f, badgeRect.Top), new PointF(sx + 10f, badgeRect.Bottom), new PointF(sx - 26f, badgeRect.Bottom) };
+                            using (var sg = new LinearGradientBrush(new RectangleF(sx - 26f, badgeRect.Top, 62f, badgeRect.Height),
+                                Color.FromArgb(0, 255, 255, 255), Color.FromArgb(darkBadge ? 62 : 92, 255, 255, 255), 0f)) {
+                                sg.SetBlendTriangularShape(0.5f);
+                                g.FillPolygon(sg, sPts);
+                            }
+                        }
+                        g.Restore(bClip);
+                        if (!VisualDesign.HighContrast) {
+                            using (var rimPen = new Pen(Color.FromArgb(darkBadge ? 64 : 115, Color.White), 0.9f)) {
+                                g.DrawLine(rimPen, badgeRect.Left + 8f, badgeRect.Top + 1f, badgeRect.Right - 8f, badgeRect.Top + 1f);
+                            }
+                        }
+                        using (var bGrad = new LinearGradientBrush(badgeRect, borderA, borderB, LinearGradientMode.Vertical))
+                        using (var bpen = new Pen(bGrad, (isFounder || effTheme == "cyber" || effTheme == "obsidian") && !VisualDesign.HighContrast ? 1.25f : 1f)) {
+                            g.DrawPath(bpen, bp);
+                        }
+                    }
+                    string bSym = (activeSupporterBadge.BadgeStyle == "star" && isFounder) ? "crown" : activeSupporterBadge.BadgeStyle;
+                    if (spacious) {
+                        var med = new RectangleF(badgeRect.X + 8f, badgeRect.Y + (badgeRect.Height - 24f) / 2f, 24f, 24f);
+                        if (!VisualDesign.HighContrast) {
+                            using (var mb = new SolidBrush(Color.FromArgb(darkBadge ? 56 : 36, tone))) g.FillEllipse(mb, med);
+                            using (var mp = new Pen(Color.FromArgb(darkBadge ? 160 : 124, tone), 1f)) g.DrawEllipse(mp, med);
+                        }
+                        CompactRenderer.DrawSymbol(g, bSym, new RectangleF(med.X + 5f, med.Y + 5f, 14f, 14f), VisualDesign.HighContrast ? palette.SelectedForeground : (darkBadge ? Color.FromArgb(255, 244, 212) : thFg));
+                        float tx = med.Right + 7f;
+                        float tw = Math.Max(20f, badgeRect.Right - tx - 16f);
+                        CompactRenderer.DrawLabel(g, activeSupporterBadge.TierLabel, new RectangleF(tx, badgeRect.Y + 4f, tw, 13f), 10f, false, thSub, StringAlignment.Near);
+                        CompactRenderer.DrawLabel(g, activeSupporterBadge.Nickname, new RectangleF(tx, badgeRect.Y + 17f, tw, 16f), 12f, true, thFg, StringAlignment.Near);
+                        CompactRenderer.DrawSymbol(g, "chevron", new RectangleF(badgeRect.Right - 14f, badgeRect.Y + (badgeRect.Height - 10f) / 2f, 10f, 10f), VisualDesign.HighContrast ? palette.SelectedForeground : Color.FromArgb(145 + (int)(85 * bht), tone));
+                    } else {
+                        CompactRenderer.DrawSymbol(g, bSym, new RectangleF(badgeRect.X + 7f, badgeRect.Y + (badgeRect.Height - 13f) / 2f, 13f, 13f), VisualDesign.HighContrast ? palette.SelectedForeground : tone);
+                        CompactRenderer.DrawLabel(g, activeSupporterBadge.RailText, new RectangleF(badgeRect.X + 24f, badgeRect.Y, Math.Max(20f, badgeRect.Width - 30f), badgeRect.Height), 11f, true, thFg, StringAlignment.Near);
                     }
                 }
                 if (firstBottomY > 0) {
@@ -1368,26 +1607,43 @@ namespace AtkBatteryTray {
 
                 int selIdx = -1;
                 for (int i = 0; i < items.Count; i++) {
+                    if (items[i].Page == selected) { selIdx = i; break; }
+                }
+
+                // Sliding active background pill synced to indicatorY so switching pages flows cohesively
+                if (selIdx >= 0) {
+                    var selBounds = items[selIdx].Bounds;
+                    float targetCy = selBounds.Y + selBounds.Height / 2f;
+                    if (!indicatorSeeded) { indicatorY.Snap(targetCy); indicatorSeeded = true; }
+                    else if (indicatorY.Settled && Math.Abs(indicatorY.Target - targetCy) > 0.5f) { indicatorY.Snap(targetCy); }
+                    var activePill = new RectangleF(selBounds.X, indicatorY.Value - selBounds.Height / 2f, selBounds.Width, selBounds.Height);
+                    Color activeFill = VisualDesign.HighContrast ? palette.Selected : palette.RaisedSurface;
+                    CompactRenderer.Fill(g, activePill, activeFill, 7f);
+                    if (!VisualDesign.HighContrast) {
+                        using (var p = VisualDesign.RoundRect(activePill.X + 0.5f, activePill.Y + 0.5f, activePill.Width - 1f, activePill.Height - 1f, 7f))
+                        using (var pen = new Pen(Color.FromArgb(dark ? 32 : 42, palette.Border), 1f)) g.DrawPath(pen, p);
+                    }
+                    if (Focused && ShowFocusCues) {
+                        CompactRenderer.Outline(g, activePill, palette.Accent, 1f);
+                    }
+                }
+
+                // Smoothly gliding hover pill for non-selected items
+                float hpa = Math.Max(0f, Math.Min(1f, hoverPillAlpha.Value));
+                if (hpa > 0.02f && hoverPillSeeded && items.Count > 0) {
+                    var sample = items[0].Bounds;
+                    var hovRect = new RectangleF(sample.X, hoverPillY.Value, sample.Width, sample.Height);
+                    Color hovFill = VisualDesign.HighContrast
+                        ? SystemColors.Highlight
+                        : Color.FromArgb((int)Math.Round((dark ? 18 : 14) * hpa), palette.Foreground);
+                    CompactRenderer.Fill(g, hovRect, hovFill, 7f);
+                }
+
+                for (int i = 0; i < items.Count; i++) {
                     var item = items[i];
                     bool isSel = item.Page == selected;
-                    if (isSel) selIdx = i;
                     bool isHov = i == hovered;
                     var rect = new RectangleF(item.Bounds.X, item.Bounds.Y, item.Bounds.Width, item.Bounds.Height);
-                    if (isSel) {
-                        Color fill = VisualDesign.HighContrast ? palette.Selected : palette.RaisedSurface;
-                        CompactRenderer.Fill(g, rect, fill, 7f);
-                        if (!VisualDesign.HighContrast) {
-                            using (var p = VisualDesign.RoundRect(rect.X + 0.5f, rect.Y + 0.5f, rect.Width - 1f, rect.Height - 1f, 7f))
-                            using (var pen = new Pen(Color.FromArgb(dark ? 32 : 42, palette.Border), 1f)) g.DrawPath(pen, p);
-                        }
-                    } else if (isHov) {
-                        Color hovFill = VisualDesign.HighContrast ? SystemColors.Highlight : Color.FromArgb(dark ? 14 : 12, palette.Foreground);
-                        CompactRenderer.Fill(g, rect, hovFill, 7f);
-                    }
-                    if (isSel && Focused && ShowFocusCues) {
-                        CompactRenderer.Outline(g, rect, palette.Accent, 1f);
-                    }
-
                     Color fg = isSel
                         ? (VisualDesign.HighContrast ? palette.SelectedForeground : palette.Foreground)
                         : (isHov ? (VisualDesign.HighContrast ? SystemColors.HighlightText : palette.Foreground) : palette.Muted);
@@ -1398,14 +1654,12 @@ namespace AtkBatteryTray {
                 // WinUI 3 elastic sliding selection bar with subtle velocity-coupled vertical stretch
                 if (selIdx >= 0) {
                     var selBounds = items[selIdx].Bounds;
-                    float targetCy = selBounds.Y + selBounds.Height / 2f;
-                    if (!indicatorSeeded) { indicatorY.Snap(targetCy); indicatorSeeded = true; }
-                    else if (indicatorY.Settled && Math.Abs(indicatorY.Target - targetCy) > 0.5f) { indicatorY.Snap(targetCy); }
                     float cy = indicatorY.Value;
                     float stretch = SharedMotionDriver.MotionEnabled ? Math.Min(12f, Math.Abs(indicatorY.Velocity) * 0.011f) : 0f;
                     float barH = 16f + stretch;
                     var bar = new RectangleF(selBounds.X, cy - barH / 2f, 3f, barH);
                     CompactRenderer.Fill(g, bar, VisualDesign.HighContrast ? palette.SelectedForeground : palette.Accent, 1.5f);
+                }
                 }
             } finally { g.Restore(st); }
         }
@@ -1422,6 +1676,24 @@ namespace AtkBatteryTray {
                     using (var p = VisualDesign.RoundRect(x + 1, y + 2, w - 2, h - 6.5f, 2)) g.DrawPath(pen, p);
                     g.DrawLine(pen, x + w * 0.5f, y + h - 4.5f, x + w * 0.5f, y + h - 1.5f);
                     g.DrawLine(pen, x + 4.5f, y + h - 1.5f, x + w - 4.5f, y + h - 1.5f);
+                } else if (kind == "scenes") {
+                    // Interlocked scene lightning / switch icon
+                    PointF[] bolt = {
+                        new PointF(x + 9.2f, y + 1.5f),
+                        new PointF(x + 3.6f, y + 8.8f),
+                        new PointF(x + 8.0f, y + 8.8f),
+                        new PointF(x + 6.8f, y + 14.5f),
+                        new PointF(x + 12.4f, y + 7.2f),
+                        new PointF(x + 8.0f, y + 7.2f)
+                    };
+                    g.DrawPolygon(pen, bolt);
+                } else if (kind == "studio") {
+                    // Framed poster / report board icon
+                    using (var p = VisualDesign.RoundRect(x + 1.5f, y + 1.5f, w - 3f, h - 3f, 2.2f)) g.DrawPath(pen, p);
+                    g.DrawLine(pen, x + 4.2f, y + 10.6f, x + 7.0f, y + 7.4f);
+                    g.DrawLine(pen, x + 7.0f, y + 7.4f, x + 9.5f, y + 9.6f);
+                    g.DrawLine(pen, x + 9.5f, y + 9.6f, x + 12.0f, y + 6.2f);
+                    g.FillEllipse(brush, x + 4.0f, y + 4.0f, 2.2f, 2.2f);
                 } else if (kind == "look") {
                     g.DrawEllipse(pen, x + 1.5f, y + 1.5f, w - 3, h - 3);
                     g.FillEllipse(brush, x + 4.5f, y + 6.5f, 2.3f, 2.3f);
@@ -1495,7 +1767,9 @@ namespace AtkBatteryTray {
             g.ScaleTransform(scale, scale);
             try {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                g.PixelOffsetMode = PixelOffsetMode.Default;
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                g.TextContrast = 2;
                 float lw = Width / scale, lh = Height / scale;
                 float pad = 7.5f;
                 var ring = new RectangleF(pad, pad, Math.Max(20, lw - pad * 2), Math.Max(20, lh - pad * 2));
@@ -1745,6 +2019,7 @@ namespace AtkBatteryTray {
             try {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                using (CompactRenderer.BeginControlTextSurface(g)) {
                 float lw = Width / scale, lh = Height / scale;
                 if (lw < 48f || lh < 40f) return;
                 var plot = PlotRect(lw, lh);
@@ -1799,8 +2074,25 @@ namespace AtkBatteryTray {
                     CompactRenderer.DrawLabel(g, warningThreshold + "%", new RectangleF(plot.Right - 30f, ty - 13f, 28f, 12f), 8.5f, true, warnCol, StringAlignment.Far);
                 }
 
-                // 3. Contract C: split polyline strictly at IsSegmentStart (START) flags or offline gaps — NEVER draw lines across gaps.
+                // 3. Contract C: split polyline strictly at IsSegmentStart (START) flags or offline gaps.
+                // Visually hint continuity across offline gaps with a subtle 1px dashed gray line without altering segment splits or drain stats.
                 var segIndices = SplitSegmentIndices(points, gapBreakMs);
+
+                if (segIndices.Count > 1) {
+                    Color gapBridgeCol = VisualDesign.HighContrast
+                        ? palette.Border
+                        : Color.FromArgb(dark ? 82 : 70, muted);
+                    using (var gapPen = new Pen(gapBridgeCol, 1f) { DashStyle = DashStyle.Dash }) {
+                        for (int s = 0; s + 1 < segIndices.Count; s++) {
+                            var prevSeg = segIndices[s];
+                            var nextSeg = segIndices[s + 1];
+                            if (prevSeg.Count == 0 || nextSeg.Count == 0) continue;
+                            var pEnd = coords[prevSeg[prevSeg.Count - 1]];
+                            var pStart = coords[nextSeg[0]];
+                            g.DrawLine(gapPen, pEnd, pStart);
+                        }
+                    }
+                }
 
                 using (var linePen = new Pen(stroke, 2f) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
                 using (var startRingPen = new Pen(stroke, 1.5f))
@@ -1870,7 +2162,8 @@ namespace AtkBatteryTray {
                     CompactRenderer.Fill(g, tipRect, VisualDesign.HighContrast ? SystemColors.Highlight : palette.RaisedSurface, 6f);
                     using (var tp = VisualDesign.RoundRect(tipRect.X, tipRect.Y, tipRect.Width, tipRect.Height, 6f))
                     using (var border = new Pen(VisualDesign.HighContrast ? SystemColors.HighlightText : palette.Border, 1f)) g.DrawPath(border, tp);
-                    CompactRenderer.DrawLabel(g, tip, tipRect, 10.5f, true, VisualDesign.HighContrast ? SystemColors.HighlightText : palette.Foreground, StringAlignment.Center);
+                    CompactRenderer.DrawLabel(g, tip, tipRect, 11f, true, VisualDesign.HighContrast ? SystemColors.HighlightText : palette.Foreground, StringAlignment.Center);
+                }
                 }
             } finally { g.Restore(st); }
         }
@@ -1896,12 +2189,16 @@ namespace AtkBatteryTray {
         readonly bool animateHideExit;
         readonly Action<bool> onHideAnimStateChanged;
         readonly SpringChannel hoverT = new SpringChannel(0f, SpringParams.Gentle);
+        readonly SpringChannel pressT = new SpringChannel(0f, SpringParams.Snappy);
         readonly SpringChannel eyeHoverT = new SpringChannel(0f, SpringParams.Snappy);
         readonly SpringChannel menuHoverT = new SpringChannel(0f, SpringParams.Snappy);
-        const float HideExitDuration = 0.24f;
+        const float HideExitDuration = 0.21f;
         object motionHandle;
-        bool hovered, hoveredMenu, hoveredEye, eyeTipShown, dragOverImage;
+        bool hovered, hoveredMenu, hoveredEye, hoveredAudioPri, hoveredAudioSec, eyeTipShown, dragOverImage;
         bool hideAnimating;
+        bool dragSource;
+        bool dragTriggered;
+        Point dragStartClient;
         float hideAnimElapsed;
         Bitmap previewCardBitmap;
         bool previewCardHasTransparency;
@@ -1909,6 +2206,14 @@ namespace AtkBatteryTray {
         ToolTip eyeTip;
         MouseButtons pressedButton;
 
+        internal event EventHandler<MouseEventArgs> DragSortStarted;
+        internal event Action<ControlCenterDeviceItem> AudioPrimaryClicked;
+        internal event Action<ControlCenterDeviceItem> AudioSecondaryClicked;
+
+        internal bool IsDragSource {
+            get { return dragSource; }
+            set { if (dragSource != value) { dragSource = value; Invalidate(); } }
+        }
         internal bool IsHideAnimating { get { return hideAnimating; } }
         internal float HideAnimProgress { get { return hideAnimating ? Math.Max(0f, Math.Min(1f, hideAnimElapsed / HideExitDuration)) : 0f; } }
 
@@ -2022,11 +2327,34 @@ namespace AtkBatteryTray {
         }
 
         internal RectangleF EyeButtonRect() {
-            return new RectangleF(8f, 8f, 30f, 30f);
+            return new RectangleF(8f, 11f, 30f, 30f);
         }
 
         RectangleF MenuButtonRect(float lw) {
-            return new RectangleF(lw - 38f, 8f, 30f, 30f);
+            return new RectangleF(lw - 38f, 11f, 30f, 30f);
+        }
+
+        bool ShowcaseHasAudioControls() {
+            return item != null && !String.IsNullOrWhiteSpace(item.AudioRole)
+                && (!String.IsNullOrWhiteSpace(item.AudioOutputEndpointId) || !String.IsNullOrWhiteSpace(item.AudioInputEndpointId));
+        }
+
+        bool ShowcaseHasMicButton() {
+            if (!ShowcaseHasAudioControls()) return false;
+            string role = ShowcaseDeviceEntry.NormalizeAudioRole(item.AudioRole);
+            return role == "input" || (role == "combo" && !String.IsNullOrWhiteSpace(item.AudioInputEndpointId));
+        }
+
+        RectangleF ShowcasePrimaryButtonRect(float lw, float lh) {
+            if (!ShowcaseHasAudioControls()) return RectangleF.Empty;
+            float y = lh - 40f;
+            float w = ShowcaseHasMicButton() ? Math.Max(40f, lw - 62f) : Math.Max(40f, lw - 24f);
+            return new RectangleF(12f, y, w, 28f);
+        }
+
+        RectangleF ShowcaseMicButtonRect(float lw, float lh) {
+            if (!ShowcaseHasMicButton()) return RectangleF.Empty;
+            return new RectangleF(lw - 44f, lh - 40f, 32f, 28f);
         }
 
         bool CanPlayInteractiveExitAnimation() {
@@ -2100,7 +2428,7 @@ namespace AtkBatteryTray {
             if (motionHandle != null || IsDisposed) return;
             motionHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
                 if (IsDisposed || Disposing) { motionHandle = null; return false; }
-                bool active = hoverT.Step(dt) | eyeHoverT.Step(dt) | menuHoverT.Step(dt);
+                bool active = hoverT.Step(dt) | pressT.Step(dt) | eyeHoverT.Step(dt) | menuHoverT.Step(dt);
                 if (hideAnimating) {
                     hideAnimElapsed += Math.Min(0.05f, Math.Max(0.001f, dt));
                     if (hideAnimElapsed >= HideExitDuration) {
@@ -2120,13 +2448,43 @@ namespace AtkBatteryTray {
         protected override void OnMouseMove(MouseEventArgs e) {
             if (suppressInteractiveChrome || hideAnimating) { base.OnMouseMove(e); return; }
             float scale = ControlCenterTokens.ScaleFor(this, dpi);
+            float lw = Width / scale, lh = Height / scale;
             var pt = new PointF(e.X / scale, e.Y / scale);
+            if (pressedButton == MouseButtons.Left && !dragTriggered && DragSortStarted != null) {
+                int dx = e.X - dragStartClient.X;
+                int dy = e.Y - dragStartClient.Y;
+                float threshold = 8f * scale;
+                if (dx * dx + dy * dy >= threshold * threshold) {
+                    bool startedInButtons = (onToggleHidden != null && item != null && item.CanHide && EyeButtonRect().Contains(new PointF(dragStartClient.X / scale, dragStartClient.Y / scale)))
+                        || MenuButtonRect(lw).Contains(new PointF(dragStartClient.X / scale, dragStartClient.Y / scale))
+                        || ShowcasePrimaryButtonRect(lw, lh).Contains(new PointF(dragStartClient.X / scale, dragStartClient.Y / scale))
+                        || ShowcaseMicButtonRect(lw, lh).Contains(new PointF(dragStartClient.X / scale, dragStartClient.Y / scale));
+                    if (!startedInButtons) {
+                        dragTriggered = true;
+                        pressedButton = MouseButtons.None;
+                        pressT.Snap(0f);
+                        DragSortStarted(this, e);
+                        base.OnMouseMove(e);
+                        return;
+                    }
+                }
+            }
             bool nextEye = onToggleHidden != null && item != null && item.CanHide && EyeButtonRect().Contains(pt);
-            bool nextMenu = !nextEye && MenuButtonRect(Width / scale).Contains(pt);
-            if (!hovered || nextMenu != hoveredMenu || nextEye != hoveredEye) {
+            bool nextMenu = !nextEye && MenuButtonRect(lw).Contains(pt);
+            bool nextAudioPri = !nextEye && !nextMenu && ShowcasePrimaryButtonRect(lw, lh).Contains(pt);
+            bool nextAudioSec = !nextEye && !nextMenu && !nextAudioPri && ShowcaseMicButtonRect(lw, lh).Contains(pt);
+            if (!hovered || nextMenu != hoveredMenu || nextEye != hoveredEye || nextAudioPri != hoveredAudioPri || nextAudioSec != hoveredAudioSec) {
                 hovered = true;
                 hoveredEye = nextEye;
                 hoveredMenu = nextMenu;
+                hoveredAudioPri = nextAudioPri;
+                hoveredAudioSec = nextAudioSec;
+                if (!suppressInteractiveChrome && ShowcaseHasAudioControls()) {
+                    string roleNow = ShowcaseDeviceEntry.NormalizeAudioRole(item.AudioRole);
+                    bool priReady = (roleNow == "output" || roleNow == "combo") ? item.AudioOutputAvailable : item.AudioInputAvailable;
+                    bool secReady = item.AudioInputAvailable && item.AudioMicMuted.HasValue;
+                    Cursor = ((nextAudioPri && !priReady) || (nextAudioSec && !secReady)) ? Cursors.Default : NativeCursors.Hand;
+                }
                 UpdateEyeTooltip(hoveredEye);
                 bool anim = SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible;
                 hoverT.SetTarget(1f, anim);
@@ -2140,21 +2498,23 @@ namespace AtkBatteryTray {
 
         protected override void OnMouseLeave(EventArgs e) {
             pressedButton = MouseButtons.None;
-            if (hovered || hoveredMenu || hoveredEye) {
-                hovered = false; hoveredMenu = false; hoveredEye = false;
+            dragTriggered = false;
+            if (hovered || hoveredMenu || hoveredEye || hoveredAudioPri || hoveredAudioSec) {
+                hovered = false; hoveredMenu = false; hoveredEye = false; hoveredAudioPri = false; hoveredAudioSec = false;
                 UpdateEyeTooltip(false);
                 bool anim = SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible;
                 hoverT.SetTarget(0f, anim);
+                pressT.SetTarget(0f, anim);
                 eyeHoverT.SetTarget(0f, anim);
                 menuHoverT.SetTarget(0f, anim);
-                if (!hoverT.Settled || !eyeHoverT.Settled || !menuHoverT.Settled) EnsureMotion();
+                if (!hoverT.Settled || !pressT.Settled || !eyeHoverT.Settled || !menuHoverT.Settled) EnsureMotion();
                 Invalidate();
             }
             base.OnMouseLeave(e);
         }
 
         protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
-        protected override void OnLostFocus(EventArgs e) { pressedButton = MouseButtons.None; Invalidate(); base.OnLostFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { pressedButton = MouseButtons.None; dragTriggered = false; pressT.Snap(0f); Invalidate(); base.OnLostFocus(e); }
 
         protected override bool IsInputKey(Keys keyData) {
             return keyData == Keys.Enter || keyData == Keys.Space || base.IsInputKey(keyData);
@@ -2183,15 +2543,39 @@ namespace AtkBatteryTray {
         protected override void OnMouseDown(MouseEventArgs e) {
             if (!suppressInteractiveChrome && !hideAnimating && (e.Button == MouseButtons.Left || e.Button == MouseButtons.Right)) {
                 pressedButton = e.Button;
+                dragTriggered = false;
+                dragStartClient = e.Location;
+                if (e.Button == MouseButtons.Left) {
+                    float scale = ControlCenterTokens.ScaleFor(this, dpi);
+                    float lw = Width / scale, lh = Height / scale;
+                    var pt = new PointF(e.X / scale, e.Y / scale);
+                    bool inBtn = (onToggleHidden != null && item != null && item.CanHide && EyeButtonRect().Contains(pt))
+                        || MenuButtonRect(lw).Contains(pt)
+                        || ShowcasePrimaryButtonRect(lw, lh).Contains(pt)
+                        || ShowcaseMicButtonRect(lw, lh).Contains(pt);
+                    if (!inBtn && SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible) {
+                        pressT.SetTarget(1f, true);
+                        EnsureMotion();
+                    }
+                }
             }
             base.OnMouseDown(e);
         }
 
         protected override void OnMouseUp(MouseEventArgs e) {
             MouseButtons downBtn = pressedButton;
+            bool wasDragged = dragTriggered;
             pressedButton = MouseButtons.None;
-            if (!suppressInteractiveChrome && !hideAnimating && downBtn == e.Button && ClientRectangle.Contains(e.Location) && item != null) {
+            dragTriggered = false;
+            if (SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible) {
+                pressT.SetTarget(0f, true);
+                if (!pressT.Settled) EnsureMotion();
+            } else {
+                pressT.Snap(0f);
+            }
+            if (!suppressInteractiveChrome && !hideAnimating && !wasDragged && downBtn == e.Button && ClientRectangle.Contains(e.Location) && item != null) {
                 float scale = ControlCenterTokens.ScaleFor(this, dpi);
+                float lw = Width / scale, lh = Height / scale;
                 var pt = new PointF(e.X / scale, e.Y / scale);
                 if (e.Button == MouseButtons.Right) {
                     if (onContextMenu != null) onContextMenu(item, this, e.Location);
@@ -2200,8 +2584,12 @@ namespace AtkBatteryTray {
                         UpdateEyeTooltip(false);
                         if (CanPlayInteractiveExitAnimation()) StartHideExitAnimation(true);
                         else onToggleHidden(item);
-                    } else if (MenuButtonRect(Width / scale).Contains(pt)) {
+                    } else if (MenuButtonRect(lw).Contains(pt)) {
                         if (onContextMenu != null) onContextMenu(item, this, new Point(e.X, e.Y + 4));
+                    } else if (ShowcasePrimaryButtonRect(lw, lh).Contains(pt)) {
+                        if (AudioPrimaryClicked != null) AudioPrimaryClicked(item);
+                    } else if (ShowcaseMicButtonRect(lw, lh).Contains(pt)) {
+                        if (AudioSecondaryClicked != null) AudioSecondaryClicked(item);
                     } else if (onOpenDetail != null) {
                         onOpenDetail(item);
                     }
@@ -2230,7 +2618,7 @@ namespace AtkBatteryTray {
                     bg.Clear(Color.Transparent);
                     PaintCardSurface(bg, scale, true, true);
                 }
-                float s = 1f - 0.065f * ease;
+                float s = 1f - 0.12f * ease;
                 float drawW = bw * s;
                 float drawH = bh * s;
                 float drawX = (bw - drawW) / 2f;
@@ -2247,11 +2635,11 @@ namespace AtkBatteryTray {
                 }
                 g.InterpolationMode = prevInterp;
             }
-            // Subtle accent ripple expanding from the eye button center during hide exit
+            // Subtle accent ripple expanding from the eye button center during hide exit (tightened to stay inside card)
             var eyeR = EyeButtonRect();
             float rCx = (eyeR.X + eyeR.Width / 2f) * scale;
             float rCy = (eyeR.Y + eyeR.Height / 2f) * scale + dy * 0.5f;
-            float radius = (11f + 12f * ease) * scale;
+            float radius = (7f + 7.5f * ease) * scale;
             int rAlpha = Math.Max(0, Math.Min(255, (int)Math.Round(135f * (1f - ease))));
             if (rAlpha > 2) {
                 using (var rPen = new Pen(Color.FromArgb(rAlpha, VisualDesign.HighContrast ? palette.Foreground : palette.Accent), Math.Max(1f, 1.8f * scale * (1f - 0.35f * ease)))) {
@@ -2266,16 +2654,43 @@ namespace AtkBatteryTray {
             try {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = forOffscreenFade ? TextRenderingHint.AntiAliasGridFit : TextRenderingHint.ClearTypeGridFit;
+                using (forOffscreenFade ? CompactRenderer.BeginOffscreenAlphaText() : CompactRenderer.BeginControlTextSurface(g)) {
                 float lw = Width / scale, lh = Height / scale;
-                var rect = new RectangleF(1f, 1f, Math.Max(20f, lw - 2f), Math.Max(20f, lh - 2f));
-                bool isFresh = item.Battery != null && item.Battery.Fresh;
-                bool isCharging = isFresh && item.Battery.Charging;
-                bool isOffline = item.Battery != null && !isFresh && item.Battery.Percent.HasValue;
+                if (dragSource) {
+                    var ph = new RectangleF(2f, 2f, Math.Max(20f, lw - 4f), Math.Max(20f, lh - 4f));
+                    CompactRenderer.Fill(g, ph, Color.FromArgb(dark ? 22 : 14, palette.Accent), 12f);
+                    using (var php = VisualDesign.RoundRect(ph.X, ph.Y, ph.Width, ph.Height, 12f))
+                    using (var phPen = new Pen(Color.FromArgb(dark ? 150 : 125, palette.Accent), 1.5f) { DashStyle = DashStyle.Dash }) {
+                        g.DrawPath(phPen, php);
+                    }
+                    return;
+                }
+                float ht = Math.Max(0f, Math.Min(1f, hoverT.Value));
+                float ptScale = Math.Max(0f, Math.Min(1f, pressT.Value));
+                if (SharedMotionDriver.MotionEnabled && !forOffscreenFade) {
+                    if (ptScale > 0.005f) {
+                        float cs = 1f - 0.018f * ptScale;
+                        g.TranslateTransform(lw / 2f, lh / 2f);
+                        g.ScaleTransform(cs, cs);
+                        g.TranslateTransform(-lw / 2f, -lh / 2f);
+                    } else if (ht > 0.01f) {
+                        g.TranslateTransform(0f, -2.2f * ht);
+                    }
+                }
+                // Safe 4.5f top inset ensures -2.2f hover lift keeps top border fully inside bounds (y>=2.3f) at all DPIs
+                var rect = new RectangleF(1.5f, 4.5f, Math.Max(20f, lw - 3f), Math.Max(20f, lh - 7f));
+                if (!VisualDesign.HighContrast && ht > 0.04f && !forOffscreenFade) {
+                    var shR = new RectangleF(rect.X + 1.5f, rect.Y + 2.2f, rect.Width - 3f, rect.Height);
+                    CompactRenderer.Fill(g, shR, Color.FromArgb((int)Math.Round((dark ? 36 : 16) * ht), Color.Black), 12f);
+                }
+                bool isShowcase = item.IsShowcase;
+                bool isFresh = !isShowcase && item.Battery != null && item.Battery.Fresh;
+                bool isCharging = !isShowcase && isFresh && item.Battery.Charging;
+                bool isOffline = !isShowcase && item.Battery != null && !isFresh && item.Battery.Percent.HasValue;
                 Color chargeCol = ThemePalette.LevelColor(100, dark);
                 Color secondary = ControlCenterTokens.SecondaryText(palette, dark);
 
                 // Card surface + smooth spring hover tint
-                float ht = Math.Max(0f, Math.Min(1f, hoverT.Value));
                 Color hoverBlend = ThemePalette.Blend(palette.Card, palette.Foreground, dark ? 14 : 8);
                 Color fill = VisualDesign.HighContrast
                     ? SystemColors.Window
@@ -2296,8 +2711,13 @@ namespace AtkBatteryTray {
                         using (var pen = new Pen(Color.FromArgb(dark ? 210 : 195, selBorder), 1.5f)) g.DrawPath(pen, path);
                     } else {
                         Color baseB = isCharging ? chargeCol : palette.Border;
+                        Color hoverTintB = isCharging ? chargeCol : palette.Accent;
                         Color topB = isCharging ? Color.FromArgb(dark ? 170 : 180, baseB) : (dark ? ThemePalette.Blend(baseB, Color.White, 34) : Color.FromArgb(165, baseB));
                         Color botB = isCharging ? Color.FromArgb(dark ? 98 : 112, baseB) : Color.FromArgb(dark ? 150 : 118, baseB);
+                        if (ht > 0.01f) {
+                            topB = SharedMotionDriver.LerpColor(topB, Color.FromArgb(dark ? 165 : 155, hoverTintB), ht * 0.45f);
+                            botB = SharedMotionDriver.LerpColor(botB, Color.FromArgb(dark ? 130 : 120, hoverTintB), ht * 0.35f);
+                        }
                         using (var grad = new LinearGradientBrush(rect, topB, botB, LinearGradientMode.Vertical))
                         using (var pen = new Pen(grad, 1f)) {
                             if (item.Hidden) pen.DashStyle = DashStyle.Dash;
@@ -2312,18 +2732,47 @@ namespace AtkBatteryTray {
                 // Top area: Dual-mode stage (Custom product image + floating high-contrast battery pill, OR default 88x88 Hero Ring)
                 int? pct = item.Battery != null ? item.Battery.Percent : (int?)null;
                 Color accent = pct.HasValue && isFresh ? (isCharging ? chargeCol : ThemePalette.LevelColor(pct, dark)) : palette.Muted;
-                var stageRect = new RectangleF(10f, 10f, Math.Max(40f, lw - 20f), 94f);
+                var stageRect = new RectangleF(10f, 12f, Math.Max(40f, lw - 20f), 94f);
                 bool dimmedImage = isOffline || item.Hidden;
                 bool drewCardImage = previewCardBitmap != null
                     ? CustomDeviceCardImageStore.TryDrawBitmapInStage(g, previewCardBitmap, previewCardHasTransparency, stageRect, 8f, previewCardFitOverride, dark, palette, isCharging, dimmedImage)
                     : (!String.IsNullOrEmpty(item.Key) && CustomDeviceCardImageStore.TryDrawCardImage(g, item.Key, stageRect, 8f, null, dark, palette, isCharging, dimmedImage));
 
                 if (drewCardImage) {
-                    DrawFloatingBatteryPill(g, stageRect, pct, isFresh, isCharging, accent, secondary);
+                    if (!isShowcase) {
+                        DrawFloatingBatteryPill(g, stageRect, pct, isFresh, isCharging, accent, secondary);
+                    }
+                } else if (isShowcase) {
+                    // Pure Device Wall pedestal (no empty battery ring, no placeholder dash)
+                    float pedSize = 84f;
+                    var pedRect = new RectangleF((lw - pedSize) / 2f, 18f, pedSize, pedSize);
+                    Color pedTone = item.AudioMicMuted == true ? ThemePalette.LevelColor(10, dark) : palette.Accent;
+                    if (!VisualDesign.HighContrast) {
+                        using (var pPath = new GraphicsPath()) {
+                            pPath.AddEllipse(pedRect);
+                            using (var pgb = new PathGradientBrush(pPath)) {
+                                pgb.CenterColor = Color.FromArgb(dark ? 44 : 26, pedTone);
+                                pgb.SurroundColors = new[] { Color.FromArgb(dark ? 10 : 8, palette.Foreground) };
+                                g.FillPath(pgb, pPath);
+                            }
+                        }
+                        using (var rim = new Pen(Color.FromArgb(dark ? 58 : 42, pedTone), 1.2f)) {
+                            g.DrawEllipse(rim, pedRect);
+                        }
+                    } else {
+                        using (var rim = new Pen(palette.Foreground, 1.2f)) g.DrawEllipse(rim, pedRect);
+                    }
+                    CompactRenderer.DrawDeviceIcon(
+                        g,
+                        item.Key,
+                        ControlCenterTokens.SymbolForKind(item.Kind),
+                        new RectangleF(pedRect.X + 24f, pedRect.Y + 24f, 36f, 36f),
+                        VisualDesign.HighContrast ? palette.Foreground : (item.Hidden ? secondary : palette.Foreground),
+                        item.Hidden);
                 } else {
                     // Centered Hero Ring (88x88)
                     float ringSize = 88f;
-                    var ringBox = new RectangleF((lw - ringSize) / 2f, 14f, ringSize, ringSize);
+                    var ringBox = new RectangleF((lw - ringSize) / 2f, 16f, ringSize, ringSize);
                     var ring = new RectangleF(ringBox.X + 7f, ringBox.Y + 7f, ringSize - 14f, ringSize - 14f);
                     using (var trackPen = new Pen(VisualDesign.HighContrast ? palette.Foreground : palette.Track, VisualDesign.HighContrast ? 2f : 5.6f)) {
                         g.DrawEllipse(trackPen, ring);
@@ -2344,6 +2793,13 @@ namespace AtkBatteryTray {
                     }
                     string pctTxt = pct.HasValue ? pct.Value.ToString() : "—";
                     float dSize = pct.HasValue ? (isCharging ? 19.5f : 22.5f) : 17f;
+                    var prevHintNum = g.TextRenderingHint;
+                    int prevContrastNum = g.TextContrast;
+                    var prevOffsetNum = g.PixelOffsetMode;
+                    g.PixelOffsetMode = PixelOffsetMode.Default;
+                    g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                    g.TextContrast = 2;
+                    try {
                     using (var font = new Font("Segoe UI", dSize, FontStyle.Bold, GraphicsUnit.Pixel))
                     using (var pctFont = new Font("Segoe UI", Math.Max(10f, dSize * 0.48f), FontStyle.Regular, GraphicsUnit.Pixel))
                     using (var brush = new SolidBrush(pct.HasValue ? (isFresh ? accent : palette.Muted) : palette.Muted))
@@ -2367,6 +2823,11 @@ namespace AtkBatteryTray {
                         } else {
                             g.DrawString(pctTxt, font, brush, ringBox.X + (ringSize - numSz.Width) / 2f, ringBox.Y + (ringSize - numSz.Height) / 2f, fmt);
                         }
+                    }
+                    } finally {
+                        g.PixelOffsetMode = prevOffsetNum;
+                        g.TextRenderingHint = prevHintNum;
+                        g.TextContrast = prevContrastNum;
                     }
                 }
 
@@ -2429,14 +2890,10 @@ namespace AtkBatteryTray {
                 }
 
                 // Centered Icon badge + Device Name (measured precisely so short and long names stay optically centered)
-                float titleY = 109f;
+                float titleY = 112f;
                 float iconBoxSize = 24f;
                 float maxNameW = Math.Max(60f, lw - 52f);
-                float measuredNameW;
-                using (var nf = new Font("Segoe UI", 13.5f, FontStyle.Bold, GraphicsUnit.Pixel))
-                using (var nfmt = StringFormat.GenericTypographic) {
-                    measuredNameW = Math.Min(maxNameW, Math.Max(32f, g.MeasureString(item.Name ?? "", nf, (int)maxNameW, nfmt).Width + 4f));
-                }
+                float measuredNameW = Math.Min(maxNameW, Math.Max(32f, CompactRenderer.MeasureSingleLineWidth(g, item.Name ?? "", 13f, true) + 4f));
                 float rowW = iconBoxSize + 7f + measuredNameW;
                 float rowX = Math.Max(12f, (lw - rowW) / 2f);
                 var iconBox = new RectangleF(rowX, titleY, iconBoxSize, iconBoxSize);
@@ -2448,11 +2905,24 @@ namespace AtkBatteryTray {
                 }
                 Color symCol = isCharging ? chargeCol : (isFresh && ThemePalette.IsLow(item.Battery, warningThreshold) ? ThemePalette.LevelColor(10, dark) : (isOffline ? Color.FromArgb(160, secondary) : palette.Foreground));
                 CompactRenderer.DrawDeviceIcon(g, item.Key, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(iconBox.X + 4.5f, iconBox.Y + 4.5f, 15f, 15f), symCol, isOffline);
-                CompactRenderer.DrawLabel(g, item.Name, new RectangleF(iconBox.Right + 7f, titleY + 1f, Math.Max(40f, lw - iconBox.Right - 14f), 22f), 13.5f, true, isOffline ? secondary : palette.Foreground, StringAlignment.Near);
+                CompactRenderer.DrawLabel(g, item.Name, new RectangleF(iconBox.Right + 7f, titleY + 1f, Math.Max(40f, lw - iconBox.Right - 14f), 22f), 13f, true, isOffline ? secondary : palette.Foreground, StringAlignment.Near);
 
-                // Status pill / offline recency + MyFinder DPI badge
-                float metaY = 139f;
-                if (isCharging) {
+                // Status pill / offline recency + MyFinder DPI badge (or Showcase pure subtitle & audio micro-controls)
+                float metaY = 142f;
+                if (isShowcase) {
+                    string scStatus = !String.IsNullOrEmpty(item.StateText) ? item.StateText : (item.Transport ?? "桌面展示");
+                    Color scCol = (item.AudioMicMuted == true) ? ThemePalette.LevelColor(10, dark)
+                        : ((item.AudioIsDefaultOutput || item.AudioIsDefaultInput) ? palette.Accent : secondary);
+                    CompactRenderer.DrawLabel(g, scStatus, new RectangleF(12f, metaY, lw - 24f, 18f), 12f, item.AudioIsDefaultOutput || item.AudioIsDefaultInput || item.AudioMicMuted == true, scCol, StringAlignment.Center);
+
+                    if (ShowcaseHasAudioControls()) {
+                        DrawAudioActionButtons(g, lw, lh);
+                    } else {
+                        var tagR = new RectangleF((lw - 68f) / 2f, lh - 32f, 68f, 19f);
+                        CompactRenderer.Fill(g, tagR, Color.FromArgb(dark ? 22 : 14, palette.Foreground), 9.5f);
+                        CompactRenderer.DrawLabel(g, "设备展示", tagR, 10.5f, false, Color.FromArgb(dark ? 185 : 195, secondary), StringAlignment.Center);
+                    }
+                } else if (isCharging) {
                     bool wiredChg = item.Battery.WiredCharging;
                     string pillText = wiredChg ? "⚡ 已插线充电" : "⚡ 充电中";
                     float pw = wiredChg ? 86f : 66f;
@@ -2472,18 +2942,23 @@ namespace AtkBatteryTray {
                 }
 
                 // Secondary line: ETA / DPI / Mute state
+                if (!isShowcase) {
                 string sub2 = null;
                 if (!String.IsNullOrEmpty(muteLabel)) sub2 = muteLabel;
                 else if (!isCharging && !String.IsNullOrEmpty(etaText)) sub2 = etaText + (item.CurrentDpi.HasValue ? " · " + item.CurrentDpi.Value + " DPI" : "");
                 else if (item.CurrentDpi.HasValue) sub2 = item.CurrentDpi.Value + " DPI · " + item.Transport;
                 else if (isFresh) sub2 = item.Transport;
                 if (!String.IsNullOrEmpty(sub2)) {
-                    CompactRenderer.DrawLabel(g, sub2, new RectangleF(12f, 162f, lw - 24f, 16f), 10.5f, false, Color.FromArgb(dark ? 170 : 185, secondary), StringAlignment.Center);
+                    CompactRenderer.DrawLabel(g, sub2, new RectangleF(12f, 165f, lw - 24f, 16f), 10.5f, false, Color.FromArgb(dark ? 170 : 185, secondary), StringAlignment.Center);
                 }
 
-                // Bottom 24h mini sparkline with subtle area fill & dashed sleep-gap bridges
+                if (ShowcaseHasAudioControls()) {
+                    DrawAudioActionButtons(g, lw, lh);
+                } else {
+                // Bottom 24h mini sparkline (only when history spans >= 18% width); otherwise draw clean battery level track (no orphan dots)
                 var sparkR = new RectangleF(14f, lh - 36f, lw - 28f, 24f);
                 Color sparkCol = VisualDesign.HighContrast ? palette.Foreground : (isCharging ? chargeCol : (isFresh && pct.HasValue ? ThemePalette.LevelColor(pct, dark) : palette.Muted));
+                bool drewSparkline = false;
                 if (sparkPoints.Count >= 2 && sparkR.Width > 20f && sparkR.Height > 8f) {
                     long winMs = 24L * 3600 * 1000;
                     long startMs = nowMs - winMs;
@@ -2498,16 +2973,31 @@ namespace AtkBatteryTray {
                     }
                     const long SparkGapMs = 4L * 3600 * 1000;
                     var segIdxs = ControlCenterHistoryChart.SplitSegmentIndices(sparkPoints, SparkGapMs);
-                    using (var spPen = new Pen(Color.FromArgb(isOffline ? 120 : 225, sparkCol), 1.8f) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round }) {
-                        for (int s = 0; s < segIdxs.Count; s++) {
-                            var segIds = segIdxs[s];
-                            if (segIds.Count >= 2) {
+                    float validSpanPx = 0f;
+                    for (int s = 0; s < segIdxs.Count; s++) {
+                        var segIds = segIdxs[s];
+                        if (segIds.Count >= 2) {
+                            float segSpan = Math.Max(0f, pts[segIds[segIds.Count - 1]].X - pts[segIds[0]].X);
+                            if (segSpan >= 4f) validSpanPx += segSpan;
+                        }
+                    }
+                    if (validSpanPx >= sparkR.Width * 0.18f) {
+                        drewSparkline = true;
+                        using (var refPen = new Pen(Color.FromArgb(dark ? 28 : 22, palette.Border), 1f)) {
+                            g.DrawLine(refPen, sparkR.Left, sparkR.Bottom - 1f, sparkR.Right, sparkR.Bottom - 1f);
+                        }
+                        using (var spPen = new Pen(Color.FromArgb(isOffline ? 120 : 225, sparkCol), 1.8f) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round }) {
+                            for (int s = 0; s < segIdxs.Count; s++) {
+                                var segIds = segIdxs[s];
+                                if (segIds.Count < 2) continue;
+                                float segSpan = pts[segIds[segIds.Count - 1]].X - pts[segIds[0]].X;
+                                if (segSpan < 4f) continue;
                                 var arr = new PointF[segIds.Count];
                                 for (int k = 0; k < segIds.Count; k++) arr[k] = pts[segIds[k]];
                                 if (!VisualDesign.HighContrast) {
                                     using (var area = new GraphicsPath()) {
                                         area.AddLines(arr);
-                                        area.AddLine(arr[arr.Length - 1].X, sparkR.Bottom, arr[0].X, sparkR.Bottom);
+                                        area.AddLine(arr[arr.Length - 1].X, sparkR.Bottom - 1f, arr[0].X, sparkR.Bottom - 1f);
                                         area.CloseFigure();
                                         using (var grad = new LinearGradientBrush(sparkR, Color.FromArgb(dark ? 44 : 32, sparkCol), Color.FromArgb(0, sparkCol), LinearGradientMode.Vertical)) {
                                             g.FillPath(grad, area);
@@ -2515,20 +3005,28 @@ namespace AtkBatteryTray {
                                     }
                                 }
                                 g.DrawLines(spPen, arr);
-                            } else if (segIds.Count == 1) {
-                                var p0 = pts[segIds[0]];
-                                using (var dot = new SolidBrush(Color.FromArgb(isOffline ? 120 : 225, sparkCol))) {
-                                    g.FillEllipse(dot, p0.X - 2f, p0.Y - 2f, 4f, 4f);
-                                }
                             }
                         }
                     }
-                } else {
-                    using (var basePen = new Pen(Color.FromArgb(dark ? 55 : 48, sparkCol), 1.6f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
-                        float yLine = sparkR.Bottom - 5f;
-                        g.DrawLine(basePen, sparkR.Left, yLine, sparkR.Right, yLine);
+                }
+                if (!drewSparkline) {
+                    var trackR = new RectangleF(sparkR.Left, sparkR.Bottom - 7f, sparkR.Width, 3.5f);
+                    Color trackBg = VisualDesign.HighContrast
+                        ? SystemColors.ControlDark
+                        : Color.FromArgb(dark ? 40 : 28, palette.Border);
+                    CompactRenderer.Fill(g, trackR, trackBg, 1.75f);
+                    if (pct.HasValue) {
+                        float ratio = Math.Max(0.03f, Math.Min(1f, pct.Value / 100f));
+                        float fillW = Math.Max(3.5f, trackR.Width * ratio);
+                        var fillR = new RectangleF(trackR.X, trackR.Y, fillW, trackR.Height);
+                        Color fillCol = VisualDesign.HighContrast
+                            ? SystemColors.Highlight
+                            : Color.FromArgb(isOffline ? 110 : 210, sparkCol);
+                        CompactRenderer.Fill(g, fillR, fillCol, 1.75f);
                     }
                 }
+                }
+                } // end !isShowcase
 
                 if (dragOverImage) {
                     using (var dropOverlay = VisualDesign.RoundRect(rect.X + 4f, rect.Y + 4f, rect.Width - 8f, rect.Height - 8f, 10f)) {
@@ -2545,7 +3043,60 @@ namespace AtkBatteryTray {
                     CompactRenderer.Fill(g, chipR, VisualDesign.HighContrast ? SystemColors.Highlight : palette.Accent, 8f);
                     CompactRenderer.DrawLabel(g, dropText, chipR, 12f, true, VisualDesign.HighContrast ? SystemColors.HighlightText : palette.SelectedForeground, StringAlignment.Center);
                 }
+                }
             } finally { g.Restore(st); }
+        }
+
+        void DrawAudioActionButtons(Graphics g, float lw, float lh) {
+            var priR = ShowcasePrimaryButtonRect(lw, lh);
+            var secR = ShowcaseMicButtonRect(lw, lh);
+            string role = ShowcaseDeviceEntry.NormalizeAudioRole(item.AudioRole);
+            bool isOutRole = role == "output" || role == "combo";
+            bool priAvail = isOutRole ? item.AudioOutputAvailable : item.AudioInputAvailable;
+            bool priActive = isOutRole ? item.AudioIsDefaultOutput : item.AudioIsDefaultInput;
+            string priTxt = isOutRole
+                ? (priActive ? "默认输出" : (priAvail ? "设为默认输出" : "未连接"))
+                : (priActive ? "默认麦克风" : (priAvail ? "设为默认麦" : "未连接"));
+            string priSym = isOutRole ? "speaker" : "mic";
+            Color priBg = VisualDesign.HighContrast
+                ? (priActive ? SystemColors.Highlight : SystemColors.Window)
+                : (priActive
+                    ? Color.FromArgb(dark ? 52 : 32, palette.Accent)
+                    : (hoveredAudioPri && priAvail ? ThemePalette.Blend(palette.RaisedSurface, palette.Foreground, dark ? 22 : 14) : palette.RaisedSurface));
+            Color priBorder = VisualDesign.HighContrast
+                ? palette.Foreground
+                : (priActive ? Color.FromArgb(dark ? 150 : 125, palette.Accent) : Color.FromArgb(dark ? 62 : 46, palette.Border));
+            Color priFg = VisualDesign.HighContrast
+                ? (priActive ? SystemColors.HighlightText : SystemColors.WindowText)
+                : (!priAvail ? palette.Muted : (priActive ? palette.Accent : palette.Foreground));
+            CompactRenderer.Fill(g, priR, priBg, 8f);
+            using (var pp = VisualDesign.RoundRect(priR.X, priR.Y, priR.Width, priR.Height, 8f))
+            using (var ppen = new Pen(priBorder, 1f)) g.DrawPath(ppen, pp);
+            float txtWMeasure = Math.Min(Math.Max(20f, priR.Width - 28f), CompactRenderer.MeasureSingleLineWidth(g, priTxt, 11f, priActive));
+            float groupW = 13f + 5f + txtWMeasure;
+            float gx = priR.X + Math.Max(8f, (priR.Width - groupW) / 2f);
+            CompactRenderer.DrawSymbol(g, priSym, new RectangleF(gx, priR.Y + (priR.Height - 13f) / 2f, 13f, 13f), priFg);
+            CompactRenderer.DrawLabel(g, priTxt, new RectangleF(gx + 18f, priR.Y, Math.Max(20f, priR.Right - (gx + 18f) - 4f), priR.Height), 11f, priActive, priFg, StringAlignment.Near);
+
+            if (!secR.IsEmpty) {
+                bool micMuted = item.AudioMicMuted == true;
+                bool micAvail = item.AudioInputAvailable && item.AudioMicMuted.HasValue;
+                Color red = ThemePalette.LevelColor(10, dark);
+                Color secBg = VisualDesign.HighContrast
+                    ? (micMuted ? SystemColors.Highlight : SystemColors.Window)
+                    : (!micAvail ? palette.RaisedSurface
+                    : (micMuted ? Color.FromArgb(dark ? 58 : 34, red) : (hoveredAudioSec ? ThemePalette.Blend(palette.RaisedSurface, palette.Foreground, dark ? 22 : 14) : palette.RaisedSurface)));
+                Color secBorder = VisualDesign.HighContrast
+                    ? palette.Foreground
+                    : (micMuted ? Color.FromArgb(dark ? 155 : 130, red) : Color.FromArgb(dark ? 62 : 46, palette.Border));
+                Color secFg = VisualDesign.HighContrast
+                    ? (micMuted ? SystemColors.HighlightText : SystemColors.WindowText)
+                    : (!micAvail ? palette.Muted : (micMuted ? red : palette.Foreground));
+                CompactRenderer.Fill(g, secR, secBg, 8f);
+                using (var sp = VisualDesign.RoundRect(secR.X, secR.Y, secR.Width, secR.Height, 8f))
+                using (var spen = new Pen(secBorder, 1f)) g.DrawPath(spen, sp);
+                CompactRenderer.DrawSymbol(g, micMuted ? "mic-off" : "mic", new RectangleF(secR.X + (secR.Width - 14f) / 2f, secR.Y + (secR.Height - 14f) / 2f, 14f, 14f), secFg);
+            }
         }
 
         void DrawFloatingBatteryPill(Graphics g, RectangleF stageRect, int? pct, bool isFresh, bool isCharging, Color accent, Color secondary) {
@@ -2586,11 +3137,7 @@ namespace AtkBatteryTray {
             Color txtCol = VisualDesign.HighContrast
                 ? palette.Foreground
                 : (isFresh ? (dark ? Color.White : Color.FromArgb(22, 24, 28)) : secondary);
-            using (var pf = new Font("Segoe UI", 11.5f, FontStyle.Bold, GraphicsUnit.Pixel))
-            using (var tb = new SolidBrush(txtCol))
-            using (var sfmt = new StringFormat(StringFormatFlags.NoWrap) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center }) {
-                g.DrawString(txt, pf, tb, new RectangleF(cx - 1f, pillRect.Y, Math.Max(10f, pillRect.Right - cx - 2f), pillH), sfmt);
-            }
+            CompactRenderer.DrawLabel(g, txt, new RectangleF(cx - 1f, pillRect.Y, Math.Max(10f, pillRect.Right - cx - 2f), pillH), 12f, true, txtCol, StringAlignment.Near, StringTrimming.None);
         }
     }
 
@@ -3140,7 +3687,9 @@ namespace AtkBatteryTray {
             g.ScaleTransform(scale, scale);
             try {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.Default;
                 g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                using (CompactRenderer.BeginControlTextSurface(g)) {
                 float lw = Width / scale, lh = Height / scale;
                 if (lw <= 18f || lh <= 4f) return;
                 var card = new RectangleF(1f, 1f, lw - 2f, lh - 2f);
@@ -3173,6 +3722,7 @@ namespace AtkBatteryTray {
                 string caption = styleName;
                 CompactRenderer.DrawLabel(g, caption, new RectangleF(4, 46, lw - 8, 20), 12f, selected, selected ? hostPalette.Foreground : ControlCenterTokens.SecondaryText(hostPalette, dark), StringAlignment.Center);
                 if (Focused && ShowFocusCues) CompactRenderer.Outline(g, card, hostPalette.Accent, 1);
+                }
             } finally { g.Restore(st); }
         }
     }
@@ -3184,23 +3734,38 @@ namespace AtkBatteryTray {
         readonly bool selected;
         readonly bool pluginRunning;
         readonly float dpi;
+        readonly IList<SkinJsonLivePreviewRenderer.PreviewDeviceData> liveDevices;
+        readonly bool lockedCollector;
         bool hovered;
+        bool previewHovered;
+        RectangleF previewBtnRect;
 
         internal event EventHandler Chosen;
+        internal event EventHandler PreviewRequested;
 
-        internal ControlCenterSkinGalleryCard(SkinPluginEntry entry, ThemePalette palette, bool dark, bool selected, bool pluginRunning, float dpi = 1f) {
+        internal ControlCenterSkinGalleryCard(
+            SkinPluginEntry entry,
+            ThemePalette palette,
+            bool dark,
+            bool selected,
+            bool pluginRunning,
+            float dpi = 1f,
+            IList<SkinJsonLivePreviewRenderer.PreviewDeviceData> liveDevices = null,
+            bool lockedCollector = false) {
             this.entry = entry;
             this.palette = palette;
             this.dark = dark;
             this.selected = selected;
             this.pluginRunning = pluginRunning;
             this.dpi = ControlCenterTokens.ScaleFor(null, dpi);
+            this.liveDevices = liveDevices;
+            this.lockedCollector = lockedCollector;
             TabStop = true;
             Cursor = NativeCursors.Hand;
-            AccessibleName = (entry.DisplayName ?? entry.FileName) + "桌面插件皮肤";
+            AccessibleName = (entry.DisplayName ?? entry.FileName) + (lockedCollector ? "典藏桌面皮肤（可试看）" : "桌面插件皮肤");
             AccessibleRole = AccessibleRole.RadioButton;
             Name = "SkinGalleryCard_" + Path.GetFileNameWithoutExtension(entry.FileName ?? "skin");
-            Height = ControlCenterTokens.Px(106, this.dpi);
+            Height = ControlCenterTokens.Px(128, this.dpi);
             Dock = DockStyle.Fill;
             Margin = Padding.Empty;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
@@ -3210,11 +3775,62 @@ namespace AtkBatteryTray {
 
         internal string SkinFileName { get { return entry.FileName; } }
 
-        void Activate() { if (Chosen != null) Chosen(this, EventArgs.Empty); }
+        void Activate() {
+            if (lockedCollector) {
+                RequestPreview();
+                return;
+            }
+            if (Chosen != null) Chosen(this, EventArgs.Empty);
+        }
+        void RequestPreview() { if (PreviewRequested != null) PreviewRequested(this, EventArgs.Empty); }
 
-        protected override void OnClick(EventArgs e) { base.OnClick(e); Activate(); }
+        RectangleF ComputeThumbRect(float lh) {
+            return new RectangleF(12f, 12f, 158f, Math.Max(68f, lh - 24f));
+        }
+
+        RectangleF ComputePreviewBtnRect(RectangleF thumbRect) {
+            return new RectangleF(thumbRect.Right - 46f, thumbRect.Bottom - 26f, 40f, 20f);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e) {
+            float scale = ControlCenterTokens.ScaleFor(this, dpi);
+            float lh = Height / scale;
+            var pt = new PointF(e.X / scale, e.Y / scale);
+            var hit = ComputePreviewBtnRect(ComputeThumbRect(lh));
+            previewBtnRect = hit;
+            bool nextPrevHov = hovered && PreviewRequested != null && hit.Contains(pt);
+            if (nextPrevHov != previewHovered) {
+                previewHovered = nextPrevHov;
+                Invalidate();
+            }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseClick(MouseEventArgs e) {
+            if (e.Button == MouseButtons.Left && PreviewRequested != null && !previewBtnRect.IsEmpty) {
+                float scale = ControlCenterTokens.ScaleFor(this, dpi);
+                var pt = new PointF(e.X / scale, e.Y / scale);
+                if (previewBtnRect.Contains(pt)) {
+                    RequestPreview();
+                    return;
+                }
+            }
+            base.OnMouseClick(e);
+        }
+
+        protected override void OnClick(EventArgs e) {
+            base.OnClick(e);
+            var me = e as MouseEventArgs;
+            if (me != null && PreviewRequested != null && !previewBtnRect.IsEmpty) {
+                float scale = ControlCenterTokens.ScaleFor(this, dpi);
+                var pt = new PointF(me.X / scale, me.Y / scale);
+                if (previewBtnRect.Contains(pt)) return;
+            }
+            Activate();
+        }
+
         protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
-        protected override void OnMouseLeave(EventArgs e) { hovered = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseLeave(EventArgs e) { hovered = false; previewHovered = false; Invalidate(); base.OnMouseLeave(e); }
         protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
         protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
         protected override void OnKeyDown(KeyEventArgs e) {
@@ -3230,6 +3846,7 @@ namespace AtkBatteryTray {
             g.ScaleTransform(scale, scale);
             try {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.Default;
                 g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
                 float lw = Width / scale, lh = Height / scale;
 
@@ -3253,62 +3870,101 @@ namespace AtkBatteryTray {
                     g.DrawPath(borderPen, borderPath);
                 }
 
-                var thumbRect = new RectangleF(12f, 12f, 108f, Math.Max(48f, lh - 24f));
-                DrawMiniPreview(g, thumbRect, entry.FileName ?? "", dark, palette);
-
-                float textX = thumbRect.Right + 13f;
-                float textRight = lw - 12f;
-                float textW = Math.Max(40f, textRight - textX);
-
-                string badgeText = selected
-                    ? (pluginRunning ? "运行中" : "已选用")
-                    : (entry.IsUserCustom ? "自定义" : null);
-                float badgeW = 0f;
-                if (!String.IsNullOrEmpty(badgeText)) {
-                    bool showLiveDot = selected && pluginRunning && !VisualDesign.HighContrast;
-                    badgeW = showLiveDot ? 58f : 48f;
-                    var badgeRect = new RectangleF(textRight - badgeW, 12f, badgeW, 20f);
-                    Color badgeBg = selected
-                        ? (pluginRunning
-                            ? Color.FromArgb(dark ? 42 : 26, emerald)
-                            : Color.FromArgb(dark ? 34 : 18, palette.Accent))
-                        : Color.FromArgb(dark ? 32 : 18, palette.Foreground);
-                    Color badgeFg = selected
-                        ? (pluginRunning ? emerald : palette.Foreground)
-                        : ControlCenterTokens.SecondaryText(palette, dark);
-                    if (VisualDesign.HighContrast) {
-                        badgeBg = palette.Card;
-                        badgeFg = palette.Foreground;
+                var thumbRect = ComputeThumbRect(lh);
+                previewBtnRect = ComputePreviewBtnRect(thumbRect);
+                if (VisualDesign.HighContrast) {
+                    using (var p = VisualDesign.RoundRect(thumbRect.X, thumbRect.Y, thumbRect.Width, thumbRect.Height, 8f))
+                    using (var pen = new Pen(palette.Foreground, 1f)) {
+                        g.DrawPath(pen, p);
                     }
-                    CompactRenderer.Fill(g, badgeRect, badgeBg, 10f);
-                    if (!VisualDesign.HighContrast && selected) {
-                        using (var bp = VisualDesign.RoundRect(badgeRect.X, badgeRect.Y, badgeRect.Width, badgeRect.Height, 10f))
-                        using (var pen = new Pen(Color.FromArgb(dark ? 72 : 54, pluginRunning ? emerald : palette.Accent), 0.9f)) {
-                            g.DrawPath(pen, bp);
+                    using (CompactRenderer.BeginControlTextSurface(g)) {
+                        CompactRenderer.DrawLabel(g, "UI", thumbRect, 12f, true, palette.Foreground, StringAlignment.Center);
+                    }
+                } else {
+                    if (!SkinJsonLivePreviewRenderer.DrawCachedPreview(g, thumbRect, entry.FullPath, "auto", liveDevices, entry.FileName, 8f)) {
+                        using (var bg = new LinearGradientBrush(thumbRect, Color.FromArgb(24, 32, 48), Color.FromArgb(15, 23, 42), 135f)) {
+                            using (var clip = VisualDesign.RoundRect(thumbRect.X, thumbRect.Y, thumbRect.Width, thumbRect.Height, 8f)) {
+                                g.FillPath(bg, clip);
+                            }
                         }
                     }
-                    if (showLiveDot) {
-                        using (var dotB = new SolidBrush(emerald)) {
-                            g.FillEllipse(dotB, badgeRect.X + 8f, badgeRect.Y + 7f, 5.5f, 5.5f);
+                    using (var borderPath = VisualDesign.RoundRect(thumbRect.X, thumbRect.Y, thumbRect.Width, thumbRect.Height, 8f))
+                    using (var pen = new Pen(Color.FromArgb(dark ? 56 : 36, palette.Foreground), 1f)) {
+                        g.DrawPath(pen, borderPath);
+                    }
+                    if (hovered && PreviewRequested != null) {
+                        Color pFill = Color.FromArgb(previewHovered ? 235 : 196, 15, 23, 42);
+                        CompactRenderer.Fill(g, previewBtnRect, pFill, 6f);
+                        using (var pp = VisualDesign.RoundRect(previewBtnRect.X, previewBtnRect.Y, previewBtnRect.Width, previewBtnRect.Height, 6f))
+                        using (var ppen = new Pen(Color.FromArgb(previewHovered ? 160 : 85, 255, 255, 255), 0.8f)) {
+                            g.DrawPath(ppen, pp);
                         }
-                        CompactRenderer.DrawLabel(g, badgeText, new RectangleF(badgeRect.X + 15f, badgeRect.Y, badgeRect.Width - 19f, badgeRect.Height), 10.5f, true, badgeFg, StringAlignment.Center);
-                    } else {
-                        CompactRenderer.DrawLabel(g, badgeText, badgeRect, 10.5f, true, badgeFg, StringAlignment.Center);
                     }
                 }
 
-                Color titleColor = VisualDesign.HighContrast && selected ? palette.SelectedForeground : palette.Foreground;
-                Color secColor = VisualDesign.HighContrast && selected ? palette.SelectedForeground : ControlCenterTokens.SecondaryText(palette, dark);
-                string title = String.IsNullOrWhiteSpace(entry.DisplayName) ? Path.GetFileNameWithoutExtension(entry.FileName ?? "") : entry.DisplayName;
-                float titleW = Math.Max(30f, textW - (badgeW > 0f ? badgeW + 6f : 0f));
-                CompactRenderer.DrawLabel(g, title, new RectangleF(textX, 11f, titleW, 21f), 13.5f, true, titleColor, StringAlignment.Near);
+                float textX = thumbRect.Right + 14f;
+                float textRight = lw - 12f;
+                float textW = Math.Max(40f, textRight - textX);
 
-                // Subtle micro-pill tag chip
-                string tag = String.IsNullOrWhiteSpace(entry.Tag) ? (entry.IsUserCustom ? "自定义 JSON" : "内置皮肤") : entry.Tag;
-                using (var tagFont = new Font("Microsoft YaHei UI", 11f, FontStyle.Regular, GraphicsUnit.Pixel)) {
-                    SizeF tagSz = g.MeasureString(tag, tagFont);
-                    float chipW = Math.Min(textW, Math.Max(48f, tagSz.Width + 10f));
-                    var chipRect = new RectangleF(textX, 35f, chipW, 18f);
+                string badgeText = lockedCollector
+                    ? "典藏 · 试看"
+                    : (selected
+                        ? (pluginRunning ? "运行中" : "已选用")
+                        : (entry.IsUserCustom ? "自定义" : null));
+                float badgeW = 0f;
+                using (CompactRenderer.BeginControlTextSurface(g)) {
+                    if (hovered && !VisualDesign.HighContrast && PreviewRequested != null) {
+                        CompactRenderer.DrawLabel(g, lockedCollector ? "试看" : "预览", previewBtnRect, 10.5f, true, Color.FromArgb(248, 250, 252), StringAlignment.Center, StringTrimming.None);
+                    }
+
+                    if (!String.IsNullOrEmpty(badgeText)) {
+                        bool showLiveDot = !lockedCollector && selected && pluginRunning && !VisualDesign.HighContrast;
+                        badgeW = lockedCollector ? 74f : (showLiveDot ? 58f : 48f);
+                        var badgeRect = new RectangleF(textRight - badgeW, 13f, badgeW, 20f);
+                        Color goldTone = dark ? Color.FromArgb(245, 196, 81) : Color.FromArgb(176, 114, 14);
+                        Color badgeBg = lockedCollector
+                            ? Color.FromArgb(dark ? 36 : 22, goldTone)
+                            : (selected
+                                ? (pluginRunning
+                                    ? Color.FromArgb(dark ? 42 : 26, emerald)
+                                    : Color.FromArgb(dark ? 34 : 18, palette.Accent))
+                                : Color.FromArgb(dark ? 32 : 18, palette.Foreground));
+                        Color badgeFg = lockedCollector
+                            ? goldTone
+                            : (selected
+                                ? (pluginRunning ? emerald : palette.Foreground)
+                                : ControlCenterTokens.SecondaryText(palette, dark));
+                        if (VisualDesign.HighContrast) {
+                            badgeBg = palette.Card;
+                            badgeFg = palette.Foreground;
+                        }
+                        CompactRenderer.Fill(g, badgeRect, badgeBg, 10f);
+                        if (!VisualDesign.HighContrast && (selected || lockedCollector)) {
+                            using (var bp = VisualDesign.RoundRect(badgeRect.X, badgeRect.Y, badgeRect.Width, badgeRect.Height, 10f))
+                            using (var pen = new Pen(Color.FromArgb(dark ? 82 : 64, lockedCollector ? goldTone : (pluginRunning ? emerald : palette.Accent)), 0.9f)) {
+                                g.DrawPath(pen, bp);
+                            }
+                        }
+                        if (showLiveDot) {
+                            using (var dotB = new SolidBrush(emerald)) {
+                                g.FillEllipse(dotB, badgeRect.X + 8f, badgeRect.Y + 7f, 5.5f, 5.5f);
+                            }
+                            CompactRenderer.DrawLabel(g, badgeText, new RectangleF(badgeRect.X + 15f, badgeRect.Y, badgeRect.Width - 19f, badgeRect.Height), 10.5f, true, badgeFg, StringAlignment.Center, StringTrimming.None);
+                        } else {
+                            CompactRenderer.DrawLabel(g, badgeText, badgeRect, 10.5f, true, badgeFg, StringAlignment.Center, StringTrimming.None);
+                        }
+                    }
+
+                    Color titleColor = VisualDesign.HighContrast && selected ? palette.SelectedForeground : palette.Foreground;
+                    Color secColor = VisualDesign.HighContrast && selected ? palette.SelectedForeground : ControlCenterTokens.SecondaryText(palette, dark);
+                    string title = String.IsNullOrWhiteSpace(entry.DisplayName) ? Path.GetFileNameWithoutExtension(entry.FileName ?? "") : entry.DisplayName;
+                    float titleW = Math.Max(30f, textW - (badgeW > 0f ? badgeW + 6f : 0f));
+                    CompactRenderer.DrawLabel(g, title, new RectangleF(textX, 12f, titleW, 22f), 13.5f, true, titleColor, StringAlignment.Near);
+
+                    string tag = String.IsNullOrWhiteSpace(entry.Tag) ? (entry.IsUserCustom ? "自定义 JSON" : "内置皮肤") : entry.Tag;
+                    float tagW = CompactRenderer.MeasureSingleLineWidth(g, tag, 11f, false);
+                    float chipW = Math.Min(textW, Math.Max(48f, tagW + 12f));
+                    var chipRect = new RectangleF(textX, 37f, chipW, 19f);
                     if (!VisualDesign.HighContrast) {
                         CompactRenderer.Fill(g, chipRect, Color.FromArgb(dark ? 20 : 12, palette.Foreground), 5f);
                         using (var cp = VisualDesign.RoundRect(chipRect.X, chipRect.Y, chipRect.Width, chipRect.Height, 5f))
@@ -3316,266 +3972,16 @@ namespace AtkBatteryTray {
                             g.DrawPath(pen, cp);
                         }
                     }
-                    CompactRenderer.DrawLabel(g, tag, chipRect, 11f, false, secColor, StringAlignment.Center);
-                }
+                    CompactRenderer.DrawLabel(g, tag, chipRect, 11f, false, secColor, StringAlignment.Center, StringTrimming.EllipsisCharacter);
 
-                string desc = String.IsNullOrWhiteSpace(entry.Description) ? entry.FileName : entry.Description;
-                using (var descFont = new Font("Microsoft YaHei UI", 11.5f, FontStyle.Regular, GraphicsUnit.Pixel))
-                using (var descBrush = new SolidBrush(secColor))
-                using (var sf = new StringFormat(StringFormatFlags.LineLimit) { Trimming = StringTrimming.EllipsisWord }) {
-                    g.DrawString(desc, descFont, descBrush, new RectangleF(textX, 58f, textW, Math.Max(30f, lh - 66f)), sf);
+                    string desc = String.IsNullOrWhiteSpace(entry.Description) ? entry.FileName : entry.Description;
+                    CompactRenderer.DrawWrappedLabel(g, desc, new RectangleF(textX, 62f, textW, Math.Max(36f, lh - 72f)), 11.5f, secColor, StringTrimming.EllipsisWord);
                 }
 
                 if (Focused && ShowFocusCues) {
                     CompactRenderer.Outline(g, card, palette.Accent, 1f);
                 }
             } finally { g.Restore(st); }
-        }
-
-        static void DrawMiniPreview(Graphics g, RectangleF r, string fileName, bool dark, ThemePalette hostPalette) {
-            if (VisualDesign.HighContrast) {
-                using (var p = VisualDesign.RoundRect(r.X, r.Y, r.Width, r.Height, 8f))
-                using (var pen = new Pen(hostPalette.Foreground, 1f)) {
-                    g.DrawPath(pen, p);
-                }
-                CompactRenderer.DrawLabel(g, "UI", r, 12f, true, hostPalette.Foreground, StringAlignment.Center);
-                return;
-            }
-            string key = (fileName ?? "").ToLowerInvariant();
-            using (var clip = VisualDesign.RoundRect(r.X, r.Y, r.Width, r.Height, 8f)) {
-                var state = g.Save();
-                g.SetClip(clip);
-
-                if (key == "bento-glass.json") {
-                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(20, 32, 54), Color.FromArgb(10, 15, 28), 145f)) {
-                        g.FillRectangle(bg, r);
-                    }
-                    // Top header bar + mini status pill
-                    using (var dot = new SolidBrush(Color.FromArgb(52, 211, 153))) g.FillEllipse(dot, r.X + 7f, r.Y + 7f, 4f, 4f);
-                    CompactRenderer.Fill(g, new RectangleF(r.X + 14f, r.Y + 7.5f, 22f, 3f), Color.FromArgb(170, 241, 245, 249), 1.5f);
-                    CompactRenderer.Fill(g, new RectangleF(r.Right - 36f, r.Y + 5.5f, 29f, 7f), Color.FromArgb(54, 56, 189, 248), 3.5f);
-
-                    Color[] rings = { Color.FromArgb(52, 211, 153), Color.FromArgb(56, 189, 248), Color.FromArgb(251, 113, 133), Color.FromArgb(52, 211, 153) };
-                    float[] sweeps = { 320f, 210f, 55f, 270f };
-                    float tw = (r.Width - 18f) / 2f;
-                    float th = (r.Height - 25f) / 2f;
-                    for (int i = 0; i < 4; i++) {
-                        float cx = r.X + 6f + (i % 2) * (tw + 6f);
-                        float cy = r.Y + 16f + (i / 2) * (th + 4.5f);
-                        CompactRenderer.Fill(g, new RectangleF(cx, cy, tw, th), Color.FromArgb(26, 255, 255, 255), 5f);
-                        using (var tileBorder = VisualDesign.RoundRect(cx, cy, tw, th, 5f))
-                        using (var bp = new Pen(Color.FromArgb(30, 255, 255, 255), 0.7f)) g.DrawPath(bp, tileBorder);
-                        using (var pTrack = new Pen(Color.FromArgb(44, 255, 255, 255), 2.1f))
-                        using (var pArc = new Pen(rings[i], 2.1f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
-                            var rr = new RectangleF(cx + 5.5f, cy + (th - 14f) / 2f, 14f, 14f);
-                            g.DrawEllipse(pTrack, rr);
-                            g.DrawArc(pArc, rr, -90f, sweeps[i]);
-                        }
-                        CompactRenderer.Fill(g, new RectangleF(cx + 24f, cy + th * 0.34f, Math.Max(8f, tw - 30f), 3f), Color.FromArgb(195, 241, 245, 249), 1.5f);
-                        CompactRenderer.Fill(g, new RectangleF(cx + 24f, cy + th * 0.58f, Math.Max(6f, tw - 35f), 2.2f), Color.FromArgb(115, 148, 163, 184), 1f);
-                    }
-                } else if (key == "daylight-glass.json") {
-                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(212, 229, 248), Color.FromArgb(236, 244, 254), 145f)) {
-                        g.FillRectangle(bg, r);
-                    }
-                    var inner = new RectangleF(r.X + 6f, r.Y + 5f, r.Width - 12f, r.Height - 10f);
-                    CompactRenderer.Fill(g, inner, Color.FromArgb(238, 255, 255, 255), 7f);
-                    using (var ip = VisualDesign.RoundRect(inner.X, inner.Y, inner.Width, inner.Height, 7f))
-                    using (var pen = new Pen(Color.FromArgb(42, 100, 116, 139), 0.8f)) g.DrawPath(pen, ip);
-                    using (var dot = new SolidBrush(Color.FromArgb(16, 185, 129))) g.FillEllipse(dot, inner.X + 7f, inner.Y + 6.5f, 4f, 4f);
-                    CompactRenderer.Fill(g, new RectangleF(inner.X + 14f, inner.Y + 7f, 28f, 3f), Color.FromArgb(200, 15, 23, 42), 1.5f);
-                    Color[] bars = { Color.FromArgb(16, 185, 129), Color.FromArgb(2, 132, 199), Color.FromArgb(220, 38, 38) };
-                    float[] pcts = { 0.88f, 0.58f, 0.22f };
-                    for (int i = 0; i < 3; i++) {
-                        float y = inner.Y + 15f + i * 17f;
-                        CompactRenderer.Fill(g, new RectangleF(inner.X + 6f, y, inner.Width - 12f, 14f), Color.FromArgb(248, 250, 252), 4f);
-                        CompactRenderer.Fill(g, new RectangleF(inner.X + 9f, y + 3f, 8f, 8f), Color.FromArgb(226, 232, 240), 2.5f);
-                        CompactRenderer.Fill(g, new RectangleF(inner.X + 20f, y + 3.5f, 30f, 2.6f), Color.FromArgb(190, 15, 23, 42), 1.2f);
-                        CompactRenderer.Fill(g, new RectangleF(inner.X + 20f, y + 8.5f, inner.Width - 32f, 3f), Color.FromArgb(226, 232, 240), 1.5f);
-                        CompactRenderer.Fill(g, new RectangleF(inner.X + 20f, y + 8.5f, (inner.Width - 32f) * pcts[i], 3f), bars[i], 1.5f);
-                    }
-                } else if (key == "nothing-matrix.json") {
-                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(22, 23, 27), Color.FromArgb(13, 14, 17), 180f)) g.FillRectangle(bg, r);
-                    using (var red = new SolidBrush(Color.FromArgb(225, 29, 72))) g.FillEllipse(red, r.X + 8f, r.Y + 8f, 4.5f, 4.5f);
-                    CompactRenderer.Fill(g, new RectangleF(r.X + 16f, r.Y + 8.5f, 34f, 3f), Color.FromArgb(145, 161, 161, 170), 1.5f);
-                    using (var dotB = new SolidBrush(Color.FromArgb(90, 255, 255, 255))) {
-                        for (int dr = 0; dr < 2; dr++) for (int dc = 0; dc < 5; dc++) g.FillEllipse(dotB, r.Right - 28f + dc * 4.2f, r.Y + 7f + dr * 4.2f, 2f, 2f);
-                    }
-                    using (var div = new Pen(Color.FromArgb(28, 255, 255, 255), 0.8f)) g.DrawLine(div, r.X + 8f, r.Y + 18f, r.Right - 8f, r.Y + 18f);
-                    Color[] rowColors = { Color.FromArgb(248, 250, 252), Color.FromArgb(56, 189, 248) };
-                    int[] litCounts = { 9, 6 };
-                    for (int row = 0; row < 2; row++) {
-                        float ry = r.Y + 24f + row * 25f;
-                        CompactRenderer.Fill(g, new RectangleF(r.X + 7f, ry, r.Width - 14f, 21f), Color.FromArgb(16, 255, 255, 255), 5f);
-                        CompactRenderer.Fill(g, new RectangleF(r.X + 11f, ry + 4.5f, 36f, 2.8f), Color.FromArgb(190, 244, 244, 245), 1.2f);
-                        for (int col = 0; col < 10; col++) {
-                            Color segCol = col < litCounts[row] ? rowColors[row] : Color.FromArgb(34, 255, 255, 255);
-                            CompactRenderer.Fill(g, new RectangleF(r.X + 11f + col * 8.6f, ry + 11.5f, 6.2f, 5f), segCol, 2f);
-                        }
-                    }
-                } else if (key == "analog-rack.json") {
-                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(241, 239, 233), Color.FromArgb(224, 220, 210), 180f)) g.FillRectangle(bg, r);
-                    using (var orange = new SolidBrush(Color.FromArgb(234, 88, 12))) g.FillEllipse(orange, r.X + 7f, r.Y + 7f, 4f, 4f);
-                    CompactRenderer.Fill(g, new RectangleF(r.X + 14f, r.Y + 7.5f, 34f, 2.8f), Color.FromArgb(165, 68, 64, 60), 1f);
-                    CompactRenderer.Fill(g, new RectangleF(r.Right - 22f, r.Y + 5.5f, 15f, 7f), Color.FromArgb(234, 88, 12), 2f);
-                    using (var div = new Pen(Color.FromArgb(36, 28, 25, 23), 0.8f)) g.DrawLine(div, r.X + 7f, r.Y + 16f, r.Right - 7f, r.Y + 16f);
-                    Color[] dialCols = { Color.FromArgb(41, 37, 36), Color.FromArgb(234, 88, 12), Color.FromArgb(220, 38, 38) };
-                    float[] dialSw = { 200f, 130f, 45f };
-                    float cw = (r.Width - 20f) / 3f;
-                    for (int i = 0; i < 3; i++) {
-                        float cx = r.X + 6f + i * (cw + 4f);
-                        CompactRenderer.Fill(g, new RectangleF(cx, r.Y + 21f, cw, r.Height - 27f), Color.FromArgb(185, 255, 255, 255), 5f);
-                        float d = Math.Min(22f, cw - 6f);
-                        var dial = new RectangleF(cx + (cw - d) / 2f, r.Y + 28f, d, d);
-                        using (var track = new Pen(Color.FromArgb(44, 28, 25, 23), 2.4f))
-                        using (var arc = new Pen(dialCols[i], 2.4f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
-                            g.DrawArc(track, dial, 155f, 230f);
-                            g.DrawArc(arc, dial, 155f, dialSw[i]);
-                        }
-                        CompactRenderer.Fill(g, new RectangleF(cx + 4f, r.Bottom - 15f, cw - 8f, 3f), Color.FromArgb(110, 41, 37, 36), 1f);
-                    }
-                } else if (key == "cyber-telemetry.json") {
-                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(6, 20, 34), Color.FromArgb(3, 11, 20), 180f)) g.FillRectangle(bg, r);
-                    using (var cyanPen = new Pen(Color.FromArgb(34, 211, 238), 1.6f)) {
-                        float m = 5f, arm = 9f;
-                        g.DrawLine(cyanPen, r.X + m, r.Y + m, r.X + m + arm, r.Y + m);
-                        g.DrawLine(cyanPen, r.X + m, r.Y + m, r.X + m, r.Y + m + arm);
-                        g.DrawLine(cyanPen, r.Right - m - arm, r.Y + m, r.Right - m, r.Y + m);
-                        g.DrawLine(cyanPen, r.Right - m, r.Y + m, r.Right - m, r.Y + m + arm);
-                        g.DrawLine(cyanPen, r.X + m, r.Bottom - m, r.X + m + arm, r.Bottom - m);
-                        g.DrawLine(cyanPen, r.X + m, r.Bottom - m - arm, r.X + m, r.Bottom - m);
-                        g.DrawLine(cyanPen, r.Right - m - arm, r.Bottom - m, r.Right - m, r.Bottom - m);
-                        g.DrawLine(cyanPen, r.Right - m, r.Bottom - m - arm, r.Right - m, r.Bottom - m);
-                    }
-                    CompactRenderer.Fill(g, new RectangleF(r.X + 12f, r.Y + 11f, 36f, 2.5f), Color.FromArgb(200, 34, 211, 238), 1f);
-                    Color[] cCols = { Color.FromArgb(34, 211, 238), Color.FromArgb(251, 191, 36), Color.FromArgb(244, 63, 94) };
-                    int[] cLits = { 8, 5, 2 };
-                    for (int row = 0; row < 3; row++) {
-                        float ry = r.Y + 20f + row * 17.5f;
-                        CompactRenderer.Fill(g, new RectangleF(r.X + 11f, ry, r.Width - 22f, 14f), Color.FromArgb(115, 12, 35, 56), 2.5f);
-                        CompactRenderer.Fill(g, new RectangleF(r.X + 11f, ry + 2f, 2.2f, 10f), cCols[row], 1f);
-                        for (int s = 0; s < 8; s++) {
-                            Color sc = s < cLits[row] ? cCols[row] : Color.FromArgb(34, 34, 211, 238);
-                            CompactRenderer.Fill(g, new RectangleF(r.X + 17f + s * 9.5f, ry + 7.5f, 7f, 3.8f), sc, 1f);
-                        }
-                    }
-                } else if (key == "mond-minimal.json") {
-                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(34, 58, 86), Color.FromArgb(148, 112, 98), 145f)) {
-                        g.FillRectangle(bg, r);
-                    }
-                    float half = r.Width * 0.5f;
-                    CompactRenderer.DrawLabel(g, "94%", new RectangleF(r.X + 3f, r.Y + 14f, half - 5f, 26f), 17f, false, Color.White, StringAlignment.Center);
-                    CompactRenderer.Fill(g, new RectangleF(r.X + (half - 20f) / 2f, r.Y + 42f, 20f, 2f), Color.FromArgb(52, 211, 153), 1f);
-                    CompactRenderer.DrawLabel(g, "MOUSE", new RectangleF(r.X + 3f, r.Y + 48f, half - 5f, 14f), 8f, true, Color.FromArgb(230, 255, 255, 255), StringAlignment.Center);
-
-                    using (var div = new Pen(Color.FromArgb(125, 255, 255, 255), 0.9f)) {
-                        g.DrawLine(div, r.X + half, r.Y + 18f, r.X + half, r.Bottom - 18f);
-                    }
-
-                    CompactRenderer.DrawLabel(g, "58%", new RectangleF(r.X + half + 2f, r.Y + 14f, half - 5f, 26f), 17f, false, Color.White, StringAlignment.Center);
-                    CompactRenderer.Fill(g, new RectangleF(r.X + half + (half - 20f) / 2f, r.Y + 42f, 20f, 2f), Color.FromArgb(125, 211, 252), 1f);
-                    CompactRenderer.DrawLabel(g, "AUDIO", new RectangleF(r.X + half + 2f, r.Y + 48f, half - 5f, 14f), 8f, true, Color.FromArgb(230, 255, 255, 255), StringAlignment.Center);
-                } else if (key == "glass-minimal.json") {
-                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(32, 41, 58), Color.FromArgb(19, 25, 38), 135f)) {
-                        g.FillRectangle(bg, r);
-                    }
-                    CompactRenderer.Fill(g, new RectangleF(r.X + 8f, r.Y + 27f, r.Width - 16f, 26f), Color.FromArgb(175, 15, 23, 42), 13f);
-                    using (var dot1 = new SolidBrush(Color.FromArgb(52, 211, 153))) g.FillEllipse(dot1, r.X + 16f, r.Y + 37f, 6f, 6f);
-                    using (var dot2 = new SolidBrush(Color.FromArgb(56, 189, 248))) g.FillEllipse(dot2, r.X + 56f, r.Y + 37f, 6f, 6f);
-                    CompactRenderer.DrawLabel(g, "94%", new RectangleF(r.X + 24f, r.Y + 31f, 30f, 18f), 10f, true, Color.White, StringAlignment.Near);
-                    CompactRenderer.DrawLabel(g, "58%", new RectangleF(r.X + 64f, r.Y + 31f, 30f, 18f), 10f, true, Color.White, StringAlignment.Near);
-                } else if (key == "neon-hud-rings.json") {
-                    using (var bg = new SolidBrush(Color.FromArgb(12, 16, 28))) g.FillRectangle(bg, r);
-                    Color[] neon = { Color.FromArgb(52, 211, 153), Color.FromArgb(34, 211, 238), Color.FromArgb(245, 158, 11) };
-                    for (int i = 0; i < 3; i++) {
-                        var rr = new RectangleF(r.X + 12f + i * 30f, r.Y + 27f, 24f, 24f);
-                        using (var pt = new Pen(Color.FromArgb(38, 255, 255, 255), 2.4f)) g.DrawEllipse(pt, rr);
-                        using (var p = new Pen(neon[i], 2.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawArc(p, rr, -90f, 285f - i * 65f);
-                    }
-                } else if (key == "vertical-bars-card.json") {
-                    using (var bg = new SolidBrush(Color.FromArgb(20, 24, 34))) g.FillRectangle(bg, r);
-                    float[] hs = { 42f, 30f, 18f };
-                    Color[] cs = { Color.FromArgb(52, 211, 153), Color.FromArgb(96, 165, 250), Color.FromArgb(251, 191, 36) };
-                    for (int i = 0; i < 3; i++) {
-                        float x = r.X + 22f + i * 26f;
-                        CompactRenderer.Fill(g, new RectangleF(x, r.Y + 15f, 13f, 50f), Color.FromArgb(38, 255, 255, 255), 4f);
-                        CompactRenderer.Fill(g, new RectangleF(x, r.Y + 65f - hs[i], 13f, hs[i]), cs[i], 4f);
-                    }
-                } else if (key == "desktop-corner-grid.json") {
-                    using (var bg = new SolidBrush(Color.FromArgb(18, 22, 30))) g.FillRectangle(bg, r);
-                    for (int i = 0; i < 4; i++) {
-                        float x = r.X + 9f + (i % 2) * 47f;
-                        float y = r.Y + 13f + (i / 2) * 29f;
-                        CompactRenderer.Fill(g, new RectangleF(x, y, 42f, 23f), Color.FromArgb(32, 255, 255, 255), 5f);
-                        CompactRenderer.Fill(g, new RectangleF(x + 5f, y + 6f, 22f, 2.5f), Color.FromArgb(175, 226, 232, 240), 1f);
-                        CompactRenderer.Fill(g, new RectangleF(x + 5f, y + 15f, 29f - i * 4f, 3.2f), i == 3 ? Color.FromArgb(245, 158, 11) : Color.FromArgb(52, 211, 153), 1.5f);
-                    }
-                } else if (key == "supporter-amber-glass.json") {
-                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(44, 30, 16), Color.FromArgb(18, 13, 10), 135f)) {
-                        g.FillRectangle(bg, r);
-                    }
-                    CompactRenderer.Fill(g, new RectangleF(r.X + 6f, r.Y + 7f, r.Width - 12f, r.Height - 14f), Color.FromArgb(38, 254, 243, 199), 8f);
-                    using (var border = new Pen(Color.FromArgb(120, 245, 158, 11), 1f))
-                    using (var gp = VisualDesign.RoundRect(r.X + 6f, r.Y + 7f, r.Width - 12f, r.Height - 14f, 8f)) {
-                        g.DrawPath(border, gp);
-                    }
-                    CompactRenderer.DrawLabel(g, "✦ AMBER", new RectangleF(r.X + 12f, r.Y + 13f, r.Width - 24f, 12f), 6.5f, true, Color.FromArgb(252, 211, 77), StringAlignment.Near);
-                    CompactRenderer.Fill(g, new RectangleF(r.X + 12f, r.Y + 30f, r.Width - 24f, 5f), Color.FromArgb(42, 255, 255, 255), 2.5f);
-                    CompactRenderer.Fill(g, new RectangleF(r.X + 12f, r.Y + 30f, (r.Width - 24f) * 0.78f, 5f), Color.FromArgb(245, 158, 11), 2.5f);
-                    CompactRenderer.Fill(g, new RectangleF(r.X + 12f, r.Y + 42f, r.Width - 24f, 5f), Color.FromArgb(42, 255, 255, 255), 2.5f);
-                    CompactRenderer.Fill(g, new RectangleF(r.X + 12f, r.Y + 42f, (r.Width - 24f) * 0.56f, 5f), Color.FromArgb(251, 191, 36), 2.5f);
-                    CompactRenderer.DrawLabel(g, "92%  ·  64%", new RectangleF(r.X + 12f, r.Y + 54f, r.Width - 24f, 13f), 7f, true, Color.FromArgb(235, 254, 243, 199), StringAlignment.Near);
-                } else if (key == "supporter-aurora-pulse.json") {
-                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(14, 34, 44), Color.FromArgb(9, 17, 28), 135f)) {
-                        g.FillRectangle(bg, r);
-                    }
-                    CompactRenderer.Fill(g, new RectangleF(r.X + 6f, r.Y + 7f, r.Width - 12f, r.Height - 14f), Color.FromArgb(34, 255, 255, 255), 8f);
-                    using (var aurora = new LinearGradientBrush(new RectangleF(r.X + 10f, r.Y + 12f, r.Width - 20f, 4f), Color.FromArgb(52, 211, 153), Color.FromArgb(56, 189, 248), 0f)) {
-                        g.FillRectangle(aurora, r.X + 10f, r.Y + 12f, r.Width - 20f, 3.5f);
-                    }
-                    float[] widths = { 0.84f, 0.62f, 0.45f };
-                    Color[] segColors = { Color.FromArgb(52, 211, 153), Color.FromArgb(45, 212, 191), Color.FromArgb(56, 189, 248) };
-                    for (int i = 0; i < 3; i++) {
-                        float yy = r.Y + 24f + i * 15f;
-                        CompactRenderer.Fill(g, new RectangleF(r.X + 12f, yy, r.Width - 24f, 5.5f), Color.FromArgb(38, 255, 255, 255), 2.5f);
-                        CompactRenderer.Fill(g, new RectangleF(r.X + 12f, yy, (r.Width - 24f) * widths[i], 5.5f), segColors[i], 2.5f);
-                    }
-                    using (var border = new Pen(Color.FromArgb(95, 56, 189, 248), 1f))
-                    using (var gp = VisualDesign.RoundRect(r.X + 6f, r.Y + 7f, r.Width - 12f, r.Height - 14f, 8f)) {
-                        g.DrawPath(border, gp);
-                    }
-                } else if (key == "supporter-sakura-bloom.json" || key == "supporter-starlit-ink.json") {
-                    bool sakura = key == "supporter-sakura-bloom.json";
-                    Color top = sakura ? Color.FromArgb(42, 21, 32) : Color.FromArgb(11, 16, 36);
-                    Color bottom = sakura ? Color.FromArgb(26, 20, 38) : Color.FromArgb(20, 26, 56);
-                    Color accent = sakura ? Color.FromArgb(244, 114, 182) : Color.FromArgb(252, 211, 77);
-                    Color soft = sakura ? Color.FromArgb(251, 207, 232) : Color.FromArgb(253, 230, 138);
-                    using (var bg = new LinearGradientBrush(r, top, bottom, 135f)) {
-                        g.FillRectangle(bg, r);
-                    }
-                    CompactRenderer.Fill(g, new RectangleF(r.X + 6f, r.Y + 7f, r.Width - 12f, r.Height - 14f), Color.FromArgb(34, 255, 255, 255), 8f);
-                    using (var border = new Pen(Color.FromArgb(110, accent), 1f))
-                    using (var gp = VisualDesign.RoundRect(r.X + 6f, r.Y + 7f, r.Width - 12f, r.Height - 14f, 8f)) {
-                        g.DrawPath(border, gp);
-                    }
-                    CompactRenderer.DrawLabel(g, sakura ? "❀ SAKURA" : "★ STARLIT", new RectangleF(r.X + 12f, r.Y + 13f, r.Width - 24f, 12f), 6.5f, true, soft, StringAlignment.Near);
-                    for (int i = 0; i < 3; i++) {
-                        float yy = r.Y + 30f + i * 13f;
-                        CompactRenderer.Fill(g, new RectangleF(r.X + 12f, yy, r.Width - 24f, 5f), Color.FromArgb(38, 255, 255, 255), 2.5f);
-                        CompactRenderer.Fill(g, new RectangleF(r.X + 12f, yy, (r.Width - 24f) * (0.8f - i * 0.2f), 5f), i == 0 ? accent : soft, 2.5f);
-                    }
-                } else {
-                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(24, 32, 48), Color.FromArgb(15, 23, 42), 135f)) {
-                        g.FillRectangle(bg, r);
-                    }
-                    CompactRenderer.DrawLabel(g, "{ JSON }", r, 12f, true, Color.FromArgb(125, 211, 252), StringAlignment.Center);
-                }
-                g.Restore(state);
-            }
-            using (var borderPath = VisualDesign.RoundRect(r.X, r.Y, r.Width, r.Height, 8f))
-            using (var pen = new Pen(Color.FromArgb(dark ? 48 : 34, hostPalette.Foreground), 1f)) {
-                g.DrawPath(pen, borderPath);
-            }
         }
     }
 
@@ -3608,6 +4014,7 @@ namespace AtkBatteryTray {
             g.Clear(palette.WindowBackground);
             float dpiScale = ControlCenterTokens.ScaleFor(this, dpi);
             g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.Default;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
             var layout = WirelessLayout.Build(owner, 0, Math.Max(220, (int)Math.Round(Height / dpiScale) - 24));
             var size = layout.Size;
@@ -3633,7 +4040,9 @@ namespace AtkBatteryTray {
             g.TranslateTransform(ox, oy);
             g.ScaleTransform(scale, scale);
             try {
-                CompactRenderer.PaintWireless(g, owner, layout, dark, new PanelFeedback(), 1f);
+                using (CompactRenderer.BeginControlTextSurface(g)) {
+                    CompactRenderer.PaintWireless(g, owner, layout, dark, new PanelFeedback(), 1f);
+                }
             } catch (Exception) {
                 CompactRenderer.DrawLabel(g, "实时预览暂不可用", new RectangleF(0, 0, size.Width, 40), 12f, false, ControlCenterTokens.SecondaryText(palette, dark), StringAlignment.Center);
             }
@@ -3652,7 +4061,7 @@ namespace AtkBatteryTray {
         string trayIconStyle = "number";
         AudioBindings previewSettings;
         readonly MicroAnimationController previewAnim = new MicroAnimationController();
-        readonly Timer animTimer;
+        object animMotionHandle;
         readonly System.Diagnostics.Stopwatch animClock = new System.Diagnostics.Stopwatch();
         double lastAnimMs;
         float lastSpotP;
@@ -3671,14 +4080,26 @@ namespace AtkBatteryTray {
             SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
             BackColor = palette.Card;
             animClock.Start();
-            animTimer = new Timer { Interval = 16 };
-            animTimer.Tick += delegate { StepPreviewAnimation(); };
             SyncPreviewSlots(false);
         }
 
         internal int BackdropPreset { get { return backdropPreset; } }
-        internal bool IsPreviewAnimating { get { return animTimer != null && animTimer.Enabled; } }
+        internal bool IsPreviewAnimating { get { return animMotionHandle != null; } }
         internal string ActiveAnimCaption { get { return activeAnimCaption; } }
+
+        void StartPreviewMotion() {
+            if (animMotionHandle != null || IsDisposed || Disposing) return;
+            animMotionHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
+                return StepPreviewAnimation(dt);
+            });
+        }
+
+        void StopPreviewMotion() {
+            if (animMotionHandle == null) return;
+            var handle = animMotionHandle;
+            animMotionHandle = null;
+            SharedMotionDriver.Unsubscribe(handle);
+        }
 
         internal void UpdatePreview(ThemePalette next, bool isDark, int mode, string iconStyle = null) {
             palette = next;
@@ -3700,7 +4121,7 @@ namespace AtkBatteryTray {
                 trayIconStyle = TrayConfiguration.NormalizeTrayIconStyle(previewSettings.TrayIconStyle);
             }
             BackColor = palette.Card;
-            if (!animTimer.Enabled) {
+            if (animMotionHandle == null) {
                 SyncPreviewSlots(false);
             }
             Invalidate();
@@ -3760,7 +4181,7 @@ namespace AtkBatteryTray {
             lastSpotP = 0f;
             lastEventT = 0f;
             if (IsHandleCreated && !IsDisposed) {
-                animTimer.Start();
+                StartPreviewMotion();
             } else {
                 // Allow headless unit tests to advance a frame without a message loop.
                 previewAnim.Step(0.016f, nowMs + 16.0, style, tb.ShowIcons, out lastSpotP, out lastEventT, layoutMode);
@@ -3785,10 +4206,10 @@ namespace AtkBatteryTray {
             }
         }
 
-        void StepPreviewAnimation() {
+        bool StepPreviewAnimation(float driverDt) {
             if (IsDisposed || Disposing) {
-                animTimer.Stop();
-                return;
+                animMotionHandle = null;
+                return false;
             }
             var pref = previewSettings ?? new AudioBindings();
             var tb = pref.TaskbarOverlay ?? new TaskbarOverlaySettings();
@@ -3796,15 +4217,18 @@ namespace AtkBatteryTray {
             string layoutMode = TaskbarOverlaySettings.NormalizeLayoutMode(tb.LayoutMode);
             double nowMs = animClock.Elapsed.TotalMilliseconds;
             float dt = (float)((nowMs - lastAnimMs) / 1000.0);
+            if (dt <= 0f || Single.IsNaN(dt) || Single.IsInfinity(dt)) dt = driverDt;
             lastAnimMs = nowMs;
             previewAnim.Step(dt, nowMs, style, tb.ShowIcons, out lastSpotP, out lastEventT, layoutMode);
-            if (!previewAnim.IsAnimating) {
-                animTimer.Stop();
+            bool keep = previewAnim.IsAnimating;
+            if (!keep) {
+                animMotionHandle = null;
                 activeAnimCaption = null;
                 lastSpotP = 0f;
                 lastEventT = 0f;
             }
             Invalidate();
+            return keep;
         }
 
         static List<TaskbarOverlayRenderer.Item> BuildSampleTaskbarItems(int maxDevices, bool includeSecond, bool firstCharging, int firstPercent, bool showSleepingSample = false) {
@@ -3932,6 +4356,7 @@ namespace AtkBatteryTray {
             g.ScaleTransform(scale, scale);
             try {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.PixelOffsetMode = PixelOffsetMode.Default;
                 g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
                 float lw = Width / scale, lh = Height / scale;
                 if (lw <= 40f || lh <= 56f) return;
@@ -3970,7 +4395,7 @@ namespace AtkBatteryTray {
                     // 2. Desktop widget live preview (Tab 1)
                     if (selectedMode == 1) {
                         var dwCfg = pref.DesktopWidget != null ? pref.DesktopWidget.Clone() : new DesktopWidgetSettings();
-                        bool demoCharging = animTimer.Enabled && previewAnim.ActiveEvent == MicroAnimEventType.Charge;
+                        bool demoCharging = animMotionHandle != null && previewAnim.ActiveEvent == MicroAnimEventType.Charge;
                         var entries = BuildSampleWidgetEntries(dwCfg.MaxDevices, demoCharging);
                         string edge = DesktopWidgetGeometry.NormalizeEdge(dwCfg.DockEdge);
                         Size collapsed = DesktopWidgetGeometry.CollapsedLogicalSize(dwCfg.Style, entries.Count, false, "none", false, dwCfg.HiddenStyle);
@@ -4140,22 +4565,19 @@ namespace AtkBatteryTray {
 
         protected override void OnVisibleChanged(EventArgs e) {
             base.OnVisibleChanged(e);
-            if (!Visible && animTimer != null && animTimer.Enabled) {
-                animTimer.Stop();
+            if (!Visible) {
+                StopPreviewMotion();
             }
         }
 
         protected override void OnHandleDestroyed(EventArgs e) {
-            if (animTimer != null && animTimer.Enabled) {
-                animTimer.Stop();
-            }
+            StopPreviewMotion();
             base.OnHandleDestroyed(e);
         }
 
         protected override void Dispose(bool disposing) {
-            if (disposing && animTimer != null) {
-                animTimer.Stop();
-                animTimer.Dispose();
+            if (disposing) {
+                StopPreviewMotion();
             }
             base.Dispose(disposing);
         }
@@ -4205,7 +4627,7 @@ namespace AtkBatteryTray {
             float sum = 3f;
             for (int i = 0; i < this.labels.Length; i++) {
                 var sz = TextRenderer.MeasureText(this.labels[i] ?? "", boldFont, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
-                naturalWidths[i] = Math.Max(40f, sz.Width / this.dpi + 18f);
+                naturalWidths[i] = Math.Max(46f, sz.Width / this.dpi + 22f);
                 sum += naturalWidths[i] + 2f;
             }
             naturalTotalWidth = ControlCenterTokens.Px((int)Math.Ceiling(sum + 2f), this.dpi);
@@ -4281,7 +4703,8 @@ namespace AtkBatteryTray {
 
         internal void FitMaxWidth(int maxWidth) {
             float scale = EnsureSegmentScale();
-            int target = Math.Max(ControlCenterTokens.Px(120, scale), Math.Min(naturalTotalWidth, maxWidth));
+            int minAllowed = Math.Min(naturalTotalWidth, ControlCenterTokens.Px(88, scale));
+            int target = Math.Max(minAllowed, Math.Min(naturalTotalWidth, maxWidth));
             if (Width != target) {
                 Width = target;
                 LayoutSegments(SegmentScale());
@@ -4317,17 +4740,17 @@ namespace AtkBatteryTray {
             float avail = Math.Max(8f, lw - 6f - gapTotal);
             float totalNat = 0f;
             for (int i = 0; i < naturalWidths.Length; i++) totalNat += naturalWidths[i];
-            float shrink = totalNat > 0f && avail < totalNat ? (avail / totalNat) : 1f;
+            float ratio = totalNat > 0f ? (avail / totalNat) : 1f;
             float minSeg = Math.Min(22f, avail / labels.Length);
             float x = 3f;
             float segH = Math.Max(4f, lh - 6f);
             float rightLimit = lw - 3f;
             for (int i = 0; i < labels.Length; i++) {
-                float w = (float)Math.Floor(naturalWidths[i] * shrink);
-                if (i == labels.Length - 1 && shrink < 1f) w = rightLimit - x;
-                w = Math.Max(minSeg, w);
+                float w = (float)Math.Floor(naturalWidths[i] * ratio);
+                if (i == labels.Length - 1) w = Math.Max(minSeg, rightLimit - x);
+                else w = Math.Max(minSeg, w);
                 float remaining = Math.Max(1f, rightLimit - x - (labels.Length - 1 - i) * (minSeg + 2f));
-                if (shrink < 1f && w > remaining) w = remaining;
+                if (w > remaining) w = remaining;
                 rects[i] = new RectangleF(x, 3f, w, segH);
                 x += rects[i].Width + 2f;
             }
@@ -4431,23 +4854,36 @@ namespace AtkBatteryTray {
                 }
 
                 // Sliding elastic active thumb
+                RectangleF thumbRect = RectangleF.Empty;
                 if (selectedIndex >= 0 && selectedIndex < rects.Length && rects[selectedIndex].Width > 1f && rects[selectedIndex].Height > 1f) {
                     var targetR = rects[selectedIndex];
                     if (!thumbSeeded) { thumbX.Snap(targetR.X); thumbW.Snap(targetR.Width); thumbSeeded = true; }
                     float tx = Math.Max(2f, Math.Min(lw - 4f, thumbX.Value));
                     float tw = Math.Max(2f, Math.Min(lw - tx - 2f, thumbW.Value));
-                    var thumbRect = new RectangleF(tx, targetR.Y, tw, targetR.Height);
+                    thumbRect = new RectangleF(tx, targetR.Y, tw, targetR.Height);
                     Color selFill = Enabled ? palette.Selected : ThemePalette.Blend(palette.RaisedSurface, palette.Selected, 110);
                     CompactRenderer.Fill(g, thumbRect, selFill, 5f);
                 }
 
-                for (int i = 0; i < labels.Length; i++) {
-                    bool active = i == selectedIndex;
-                    bool hov = Enabled && i == hovered && !active;
-                    Color fg = !Enabled
-                        ? Color.FromArgb(135, palette.Muted)
-                        : (active ? palette.SelectedForeground : hov ? palette.Foreground : palette.Muted);
-                    CompactRenderer.DrawLabel(g, labels[i], rects[i], VisualDesign.LargeFont ? 13f : 12f, active, fg, StringAlignment.Center);
+                using (CompactRenderer.BeginControlTextSurface(g)) {
+                    for (int i = 0; i < labels.Length; i++) {
+                        bool active = i == selectedIndex;
+                        bool hov = Enabled && i == hovered && !active;
+                        Color normalFg = hov ? palette.Foreground : palette.Muted;
+                        Color fg;
+                        if (!Enabled) {
+                            fg = Color.FromArgb(135, palette.Muted);
+                        } else if (VisualDesign.HighContrast || thumbRect.IsEmpty || rects[i].Width <= 1f) {
+                            fg = active ? palette.SelectedForeground : normalFg;
+                        } else {
+                            // Continuous overlap-coupled ink transition prevents dark-on-dark flash mid-glide
+                            float ovL = Math.Max(thumbRect.Left, rects[i].Left);
+                            float ovR = Math.Min(thumbRect.Right, rects[i].Right);
+                            float overlap = Math.Max(0f, Math.Min(1f, (ovR - ovL) / Math.Max(1f, rects[i].Width)));
+                            fg = SharedMotionDriver.LerpColor(normalFg, palette.SelectedForeground, overlap);
+                        }
+                        CompactRenderer.DrawLabel(g, labels[i], rects[i], VisualDesign.LargeFont ? 13f : 12f, active, fg, StringAlignment.Center);
+                    }
                 }
                 if (Focused && ShowFocusCues) {
                     CompactRenderer.Outline(g, outer, VisualDesign.HighContrast ? SystemColors.Highlight : palette.Accent, 1f);
@@ -4456,6 +4892,294 @@ namespace AtkBatteryTray {
         }
     }
 
+
+    internal enum ControlCenterToastTone { Info, Success, Warning }
+
+    // Sonner-style floating toast bar with semantic icon, spring entrance/dismiss, hover-pause timer, and progress hairline.
+    // Inherits Panel so existing reflection checks on ControlCenterForm.noticeBar stay compatible.
+    internal sealed class ControlCenterToast : Panel {
+        ThemePalette palette;
+        bool dark;
+        float dpi;
+        string message = "";
+        ControlCenterToastTone tone = ControlCenterToastTone.Info;
+        bool hovered;
+        bool closeHovered;
+        bool dismissing;
+        readonly SpringChannel slideT = new SpringChannel(0f, SpringParams.Snappy);
+        readonly SpringChannel alphaT = new SpringChannel(0f, SpringParams.Gentle);
+        object motionHandle;
+        readonly Timer autoTimer = new Timer { Interval = 3600 };
+        float remainingMs = 3600f;
+        int durationMs = 3600;
+        float progress = 1f;
+        float lastRegionDy = float.NaN;
+        Size lastRegionSize = Size.Empty;
+        RectangleF closeRect;
+
+        internal string ToastText { get { return message; } }
+        internal ControlCenterToastTone ToastTone { get { return tone; } }
+        internal float ProgressValue { get { return progress; } }
+
+        internal ControlCenterToast(ThemePalette palette, bool dark, float dpi = 1f) {
+            this.palette = palette ?? ThemePalette.Current(dark);
+            this.dark = dark;
+            this.dpi = ControlCenterTokens.ScaleFor(null, dpi);
+            Name = "ControlCenterToast";
+            Visible = false;
+            Height = ControlCenterTokens.Px(38, this.dpi);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
+            BackColor = this.palette.WindowBackground;
+            Cursor = Cursors.Default;
+            autoTimer.Tick += delegate {
+                autoTimer.Stop();
+                BeginDismiss(true);
+            };
+        }
+
+        internal static ControlCenterToastTone InferTone(string text) {
+            if (String.IsNullOrEmpty(text)) return ControlCenterToastTone.Info;
+            if (text.Contains("失败") || text.Contains("未保存") || text.Contains("错误") || text.Contains("异常") || text.Contains("上限") || text.Contains("无效")) return ControlCenterToastTone.Warning;
+            if (text.Contains("已保存") || text.Contains("已激活") || text.Contains("已加入") || text.Contains("已合并") || text.Contains("已解除") || text.Contains("已恢复") || text.Contains("已隐藏") || text.Contains("已设置") || text.Contains("已复制") || text.Contains("已调整") || text.Contains("已切换") || text.Contains("已完成") || text.Contains("已移除")) return ControlCenterToastTone.Success;
+            return ControlCenterToastTone.Info;
+        }
+
+        internal void ApplyTheme(ThemePalette next, bool isDark, float scale) {
+            if (next != null) palette = next;
+            dark = isDark;
+            dpi = ControlCenterTokens.ScaleFor(null, scale);
+            BackColor = palette.WindowBackground;
+            Invalidate();
+        }
+
+        void UpdateToastRegion(bool force = false) {
+            if (IsDisposed || Disposing || Width < 20 || Height < 16) return;
+            float scale = ControlCenterTokens.ScaleFor(this, dpi);
+            float sVal = Math.Max(0f, Math.Min(1.06f, slideT.Value));
+            float dy = (1f - sVal) * 10f * scale;
+            if (!force && lastRegionSize == Size && !Single.IsNaN(lastRegionDy) && Math.Abs(dy - lastRegionDy) <= 0.4f) return;
+            lastRegionDy = dy;
+            lastRegionSize = Size;
+            var rr = new RectangleF(0f, Math.Max(0f, 1f * scale + dy), Width, Math.Max(14f * scale, Height - 4f * scale));
+            using (var gp = VisualDesign.RoundRect(rr.X, rr.Y, rr.Width, rr.Height, 10f * scale)) {
+                var next = new Region(gp);
+                var prev = Region;
+                Region = next;
+                if (prev != null) prev.Dispose();
+            }
+        }
+
+        protected override void OnResize(EventArgs e) {
+            base.OnResize(e);
+            UpdateToastRegion(true);
+        }
+
+        internal void ShowMessage(string text, ControlCenterToastTone nextTone, int autoCloseMs = 3600) {
+            if (IsDisposed || Disposing || String.IsNullOrEmpty(text)) return;
+            message = text;
+            tone = nextTone;
+            durationMs = Math.Max(1200, autoCloseMs);
+            remainingMs = durationMs;
+            progress = 1f;
+            dismissing = false;
+            bool wasVisible = Visible;
+            if (!wasVisible) Visible = true;
+            bool anim = SharedMotionDriver.MotionEnabled && IsHandleCreated;
+            if (!wasVisible) {
+                slideT.Snap(anim ? 0f : 1f);
+                alphaT.Snap(anim ? 0f : 1f);
+            } else if (anim) {
+                slideT.Snap(0.72f);
+            }
+            slideT.SetTarget(1f, anim);
+            alphaT.SetTarget(1f, anim);
+            UpdateToastRegion(true);
+            autoTimer.Stop();
+            if (anim) {
+                EnsureMotion();
+            } else {
+                autoTimer.Interval = durationMs;
+                if (!hovered) autoTimer.Start();
+            }
+            BringToFront();
+            Invalidate();
+        }
+
+        internal void BeginDismiss(bool animate) {
+            autoTimer.Stop();
+            if (!Visible) return;
+            if (animate && SharedMotionDriver.MotionEnabled && IsHandleCreated) {
+                dismissing = true;
+                slideT.SetTarget(0f, true);
+                alphaT.SetTarget(0f, true);
+                EnsureMotion();
+            } else {
+                dismissing = false;
+                slideT.Snap(0f);
+                alphaT.Snap(0f);
+                Visible = false;
+            }
+        }
+
+        void EnsureMotion() {
+            if (motionHandle != null || IsDisposed) return;
+            motionHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
+                if (IsDisposed || Disposing) { motionHandle = null; return false; }
+                bool a1 = slideT.Step(dt);
+                bool a2 = alphaT.Step(dt);
+                if (a1) UpdateToastRegion(false);
+                bool countdownActive = false;
+                if (Visible && !dismissing && SharedMotionDriver.MotionEnabled) {
+                    if (!hovered) {
+                        remainingMs -= Math.Min(0.05f, Math.Max(0.001f, dt)) * 1000f;
+                        if (remainingMs <= 0f) {
+                            remainingMs = 0f;
+                            progress = 0f;
+                            dismissing = true;
+                            slideT.SetTarget(0f, true);
+                            alphaT.SetTarget(0f, true);
+                            a1 = true;
+                            a2 = true;
+                        } else {
+                            progress = Math.Max(0f, Math.Min(1f, remainingMs / Math.Max(1, durationMs)));
+                            countdownActive = true;
+                        }
+                    }
+                }
+                Invalidate();
+                bool keep = a1 || a2 || countdownActive;
+                if (!keep) {
+                    motionHandle = null;
+                    if (dismissing) { dismissing = false; Visible = false; }
+                }
+                return keep;
+            });
+        }
+
+        protected override void OnMouseEnter(EventArgs e) {
+            hovered = true;
+            autoTimer.Stop();
+            Invalidate();
+            base.OnMouseEnter(e);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e) {
+            float scale = ControlCenterTokens.ScaleFor(this, dpi);
+            bool nextClose = !closeRect.IsEmpty && closeRect.Contains(new PointF(e.X / scale, e.Y / scale));
+            if (nextClose != closeHovered) {
+                closeHovered = nextClose;
+                Cursor = closeHovered ? NativeCursors.Hand : Cursors.Default;
+                Invalidate();
+            }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e) {
+            hovered = false;
+            closeHovered = false;
+            Cursor = Cursors.Default;
+            if (Visible && !dismissing) {
+                if (SharedMotionDriver.MotionEnabled && IsHandleCreated) {
+                    EnsureMotion();
+                } else {
+                    autoTimer.Interval = Math.Max(600, (int)Math.Ceiling(remainingMs));
+                    autoTimer.Start();
+                }
+            }
+            Invalidate();
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e) {
+            if (e.Button == MouseButtons.Left && !closeRect.IsEmpty) {
+                float scale = ControlCenterTokens.ScaleFor(this, dpi);
+                var pt = new PointF(e.X / scale, e.Y / scale);
+                if (closeRect.Contains(pt)) {
+                    BeginDismiss(true);
+                    return;
+                }
+            }
+            base.OnMouseUp(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e) {
+            var g = e.Graphics;
+            Color hostBg = ControlCenterTokens.OpaqueHostColor(this, palette.WindowBackground);
+            g.Clear(hostBg);
+            float scale = ControlCenterTokens.ScaleFor(this, dpi);
+            var st = g.Save();
+            g.ScaleTransform(scale, scale);
+            try {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                float lw = Width / scale, lh = Height / scale;
+                if (lw < 40f || lh < 18f) return;
+
+                float sVal = Math.Max(0f, Math.Min(1.06f, slideT.Value));
+                float aVal = Math.Max(0f, Math.Min(1f, alphaT.Value));
+                float dy = (1f - sVal) * 10f;
+                int fillAlpha = (int)Math.Round(255f * aVal);
+
+                Color accent = tone == ControlCenterToastTone.Success
+                    ? ThemePalette.LevelColor(90, dark)
+                    : (tone == ControlCenterToastTone.Warning ? ThemePalette.LevelColor(10, dark) : palette.Accent);
+
+                var rect = new RectangleF(1f, 2f + dy, Math.Max(20f, lw - 2f), Math.Max(14f, lh - 6f));
+                if (!VisualDesign.HighContrast) {
+                    using (var sh = VisualDesign.RoundRect(rect.X, rect.Y + 2f, rect.Width, rect.Height, 10f))
+                    using (var sb = new SolidBrush(Color.FromArgb((int)(28 * aVal), 0, 0, 0))) g.FillPath(sb, sh);
+                }
+
+                Color baseCard = VisualDesign.HighContrast ? SystemColors.Window : (dark ? ThemePalette.Blend(palette.Card, Color.White, 16) : Color.White);
+                Color cardFill = Color.FromArgb(fillAlpha, baseCard);
+                Color borderCol = VisualDesign.HighContrast
+                    ? SystemColors.WindowText
+                    : Color.FromArgb((int)((dark ? 115 : 90) * aVal), accent);
+                using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, 10f)) {
+                    using (var b = new SolidBrush(cardFill)) g.FillPath(b, path);
+                    if (!VisualDesign.HighContrast && progress > 0.01f && !dismissing) {
+                        var clip = g.Save();
+                        g.SetClip(path, CombineMode.Intersect);
+                        float pw = Math.Max(0f, rect.Width * progress);
+                        using (var pb = new SolidBrush(Color.FromArgb((int)((hovered ? 65 : 110) * aVal), accent))) {
+                            g.FillRectangle(pb, rect.X, rect.Bottom - 2f, pw, 2f);
+                        }
+                        g.Restore(clip);
+                    }
+                    using (var pen = new Pen(borderCol, 1f)) g.DrawPath(pen, path);
+                }
+
+                string icon = tone == ControlCenterToastTone.Success ? "check-circle"
+                    : (tone == ControlCenterToastTone.Warning ? "alert-circle" : "info-circle");
+                CompactRenderer.DrawSymbol(g, icon, new RectangleF(rect.X + 12f, rect.Y + (rect.Height - 16f) / 2f, 16f, 16f), Color.FromArgb(fillAlpha, VisualDesign.HighContrast ? SystemColors.WindowText : accent));
+
+                closeRect = new RectangleF(rect.Right - 28f, rect.Y + (rect.Height - 20f) / 2f, 20f, 20f);
+                if (closeHovered && !VisualDesign.HighContrast) {
+                    CompactRenderer.Fill(g, closeRect, Color.FromArgb((int)((dark ? 36 : 22) * aVal), palette.Foreground), 10f);
+                }
+                Color fg = Color.FromArgb(fillAlpha, VisualDesign.HighContrast ? SystemColors.WindowText : palette.Foreground);
+                Color xCol = Color.FromArgb((int)((closeHovered ? 245 : 185) * aVal), VisualDesign.HighContrast ? SystemColors.WindowText : (closeHovered ? palette.Foreground : palette.Muted));
+                using (var xp = new Pen(xCol, 1.4f) { StartCap = LineCap.Round }) {
+                    float cx = closeRect.X + closeRect.Width / 2f, cy = closeRect.Y + closeRect.Height / 2f;
+                    g.DrawLine(xp, cx - 3.2f, cy - 3.2f, cx + 3.2f, cy + 3.2f);
+                    g.DrawLine(xp, cx + 3.2f, cy - 3.2f, cx - 3.2f, cy + 3.2f);
+                }
+                using (aVal >= 0.99f ? CompactRenderer.BeginControlTextSurface(g) : CompactRenderer.BeginOffscreenAlphaText()) {
+                    CompactRenderer.DrawLabel(g, message, new RectangleF(rect.X + 35f, rect.Y, Math.Max(40f, closeRect.Left - rect.X - 40f), rect.Height), 12f, false, fg, StringAlignment.Near);
+                }
+            } finally { g.Restore(st); }
+        }
+
+        protected override void Dispose(bool disposing) {
+            if (disposing) {
+                autoTimer.Stop();
+                autoTimer.Dispose();
+                if (motionHandle != null) { SharedMotionDriver.Unsubscribe(motionHandle); motionHandle = null; }
+            }
+            base.Dispose(disposing);
+        }
+    }
 
     internal sealed class SupporterTokenDialog : ThemedDialog {
         internal readonly TextBox Input;
@@ -4542,6 +5266,410 @@ namespace AtkBatteryTray {
             CancelButton = cancel;
             ActiveControl = Input;
             ConfigureLayout(layout, buttons, delegate(int width) { return card.Padding.Vertical + card.Margin.Vertical + 120; });
+        }
+    }
+
+    // Inner AutoScroll host that reports wheel/thumb scroll changes to an overlay scrollbar (zero P/Invoke).
+    internal sealed class FluentScrollInnerPanel : BufferedPanel {
+        const int WM_SIZE = 0x0005;
+        const int WM_VSCROLL = 0x0115;
+        const int WM_MOUSEWHEEL = 0x020A;
+        const int WM_KEYUP = 0x0101;
+        internal event Action ViewportScrolled;
+
+        void RaiseScrolled() {
+            var handler = ViewportScrolled;
+            if (handler != null) handler();
+        }
+
+        protected override void OnScroll(ScrollEventArgs se) {
+            base.OnScroll(se);
+            RaiseScrolled();
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e) {
+            base.OnMouseWheel(e);
+            RaiseScrolled();
+        }
+
+        protected override void WndProc(ref Message m) {
+            base.WndProc(ref m);
+            if (m.Msg == WM_VSCROLL || m.Msg == WM_MOUSEWHEEL || m.Msg == WM_SIZE || m.Msg == WM_KEYUP) {
+                RaiseScrolled();
+            }
+        }
+    }
+
+    // Minimalist auto-hiding translucent capsule scrollbar with zero permanent background track.
+    internal sealed class FluentOverlayScrollBar : Control {
+        readonly FluentScrollInnerPanel target;
+        ThemePalette palette;
+        bool dark;
+        float dpiScale = 1f;
+        readonly SpringChannel opacityT = new SpringChannel(0f, new SpringParams(260f, 0.96f, 0.008f, 0.02f));
+        readonly SpringChannel widthT = new SpringChannel(0f, new SpringParams(380f, 0.88f, 0.005f, 0.02f));
+        object motionHandle;
+        bool hovered;
+        bool dragging;
+        int dragStartY;
+        int dragStartScrollY;
+        float idleSeconds;
+        bool alwaysShowScrollbar;
+        RectangleF lastThumbRect;
+
+        static bool ReadAlwaysShowScrollbars() {
+            try {
+                object val = Microsoft.Win32.Registry.GetValue(@"HKEY_CURRENT_USER\Control Panel\Accessibility", "DynamicScrollbars", 1);
+                return val is int && (int)val == 0;
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("overlay_scrollbar", "pref_read_err:" + ex.GetType().Name);
+                return false;
+            }
+        }
+
+        internal FluentOverlayScrollBar(FluentScrollInnerPanel target, ThemePalette palette, bool dark, float dpiScale) {
+            this.target = target;
+            this.palette = palette ?? ThemePalette.Current(dark);
+            this.dark = dark;
+            this.dpiScale = Math.Max(1f, dpiScale);
+            this.alwaysShowScrollbar = ReadAlwaysShowScrollbars();
+            TabStop = false;
+            Visible = false;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
+            BackColor = this.palette.WindowBackground;
+            Cursor = NativeCursors.Hand;
+        }
+
+        internal void ApplyTheme(ThemePalette nextPalette, bool isDark, float nextScale) {
+            palette = nextPalette ?? ThemePalette.Current(isDark);
+            dark = isDark;
+            dpiScale = Math.Max(1f, nextScale);
+            alwaysShowScrollbar = ReadAlwaysShowScrollbars();
+            BackColor = palette.WindowBackground;
+            if (alwaysShowScrollbar && Visible && opacityT.Target < 0.48f) {
+                opacityT.SetTarget(0.48f, false);
+            }
+            Invalidate();
+        }
+
+        internal void PokeVisible() {
+            idleSeconds = 0f;
+            if (!Visible || VisualDesign.HighContrast) return;
+            bool anim = SharedMotionDriver.MotionEnabled && IsHandleCreated;
+            opacityT.SetTarget(1f, anim);
+            if (!opacityT.Settled || idleSeconds < 1.1f) EnsureMotion();
+            Invalidate();
+        }
+
+        internal void SyncVisibility() {
+            if (IsDisposed || Disposing || target == null || target.IsDisposed) return;
+            if (VisualDesign.HighContrast) {
+                if (Visible) Visible = false;
+                return;
+            }
+            int contentH = GetContentHeight();
+            int viewH = Math.Max(1, Height);
+            bool need = contentH > viewH + 2;
+            if (Visible != need) {
+                Visible = need;
+                if (!need) {
+                    StopMotion();
+                    opacityT.Snap(0f);
+                } else if (alwaysShowScrollbar && opacityT.Value < 0.48f) {
+                    opacityT.Snap(0.48f);
+                }
+            }
+            if (need) Invalidate();
+        }
+
+        int GetContentHeight() {
+            if (target == null || target.IsDisposed) return 0;
+            return Math.Max(target.DisplayRectangle.Height, target.AutoScrollMinSize.Height);
+        }
+
+        int GetMaxScroll() {
+            return Math.Max(0, GetContentHeight() - Math.Max(1, target != null ? target.ClientSize.Height : Height));
+        }
+
+        int GetCurrentScrollY() {
+            if (target == null || target.IsDisposed) return 0;
+            int raw = -target.AutoScrollPosition.Y;
+            int max = GetMaxScroll();
+            return Math.Max(0, Math.Min(max, raw));
+        }
+
+        void SetScrollY(int nextY) {
+            if (target == null || target.IsDisposed) return;
+            int max = GetMaxScroll();
+            int clamped = Math.Max(0, Math.Min(max, nextY));
+            target.AutoScrollPosition = new Point(-target.AutoScrollPosition.X, clamped);
+            Invalidate();
+        }
+
+        RectangleF ComputeThumbRect(float lw, float lh) {
+            int contentH = Math.Max(1, GetContentHeight());
+            int viewH = Math.Max(1, target != null ? target.ClientSize.Height : Height);
+            if (contentH <= viewH + 1) return RectangleF.Empty;
+            float padY = 4f;
+            float trackH = Math.Max(16f, lh - padY * 2f);
+            float thumbH = Math.Max(30f, trackH * (viewH / (float)contentH));
+            if (thumbH > trackH) thumbH = trackH;
+            int maxScroll = Math.Max(1, contentH - viewH);
+            float frac = GetCurrentScrollY() / (float)maxScroll;
+            float thumbY = padY + frac * (trackH - thumbH);
+            float wt = Math.Max(0f, Math.Min(1f, widthT.Value));
+            float thick = 4f + 2.5f * wt;
+            float rightMargin = 2.5f;
+            return new RectangleF(Math.Max(0.5f, lw - rightMargin - thick), thumbY, thick, thumbH);
+        }
+
+        void EnsureMotion() {
+            if (motionHandle != null || IsDisposed) return;
+            motionHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
+                if (IsDisposed || Disposing || !Visible) {
+                    motionHandle = null;
+                    return false;
+                }
+                if (hovered || dragging) {
+                    idleSeconds = 0f;
+                    opacityT.SetTarget(1f, true);
+                } else {
+                    idleSeconds += Math.Min(0.05f, Math.Max(0.001f, dt));
+                    if (idleSeconds >= 1.15f) {
+                        opacityT.SetTarget(alwaysShowScrollbar ? 0.48f : 0f, true);
+                    }
+                }
+                bool a1 = opacityT.Step(dt);
+                bool a2 = widthT.Step(dt);
+                Invalidate();
+                bool keep = a1 || a2 || hovered || dragging || idleSeconds < 1.25f;
+                if (!keep) motionHandle = null;
+                return keep;
+            });
+        }
+
+        void StopMotion() {
+            if (motionHandle != null) {
+                SharedMotionDriver.Unsubscribe(motionHandle);
+                motionHandle = null;
+            }
+        }
+
+        protected override void OnMouseEnter(EventArgs e) {
+            base.OnMouseEnter(e);
+            hovered = true;
+            idleSeconds = 0f;
+            bool anim = SharedMotionDriver.MotionEnabled && IsHandleCreated;
+            opacityT.SetTarget(1f, anim);
+            widthT.SetTarget(1f, anim);
+            EnsureMotion();
+            Invalidate();
+        }
+
+        protected override void OnMouseLeave(EventArgs e) {
+            base.OnMouseLeave(e);
+            if (!dragging) {
+                hovered = false;
+                widthT.SetTarget(0f, SharedMotionDriver.MotionEnabled && IsHandleCreated);
+                EnsureMotion();
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e) {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            float sc = Math.Max(1f, dpiScale);
+            float py = e.Y / sc;
+            float lw = Width / sc, lh = Height / sc;
+            var thumb = ComputeThumbRect(lw, lh);
+            if (thumb.IsEmpty) return;
+            if (py >= thumb.Top - 4f && py <= thumb.Bottom + 4f) {
+                dragging = true;
+                dragStartY = e.Y;
+                dragStartScrollY = GetCurrentScrollY();
+                Capture = true;
+                PokeVisible();
+            } else {
+                float padY = 4f;
+                float trackH = Math.Max(16f, lh - padY * 2f);
+                float usable = Math.Max(1f, trackH - thumb.Height);
+                float frac = Math.Max(0f, Math.Min(1f, (py - padY - thumb.Height / 2f) / usable));
+                SetScrollY((int)Math.Round(frac * GetMaxScroll()));
+                PokeVisible();
+            }
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e) {
+            base.OnMouseMove(e);
+            if (!dragging) return;
+            float sc = Math.Max(1f, dpiScale);
+            float lh = Height / sc;
+            var thumb = ComputeThumbRect(Width / sc, lh);
+            float padY = 4f;
+            float usable = Math.Max(1f, (lh - padY * 2f) - thumb.Height);
+            float deltaLogical = (e.Y - dragStartY) / sc;
+            int nextScroll = dragStartScrollY + (int)Math.Round((deltaLogical / usable) * GetMaxScroll());
+            SetScrollY(nextScroll);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e) {
+            base.OnMouseUp(e);
+            if (dragging) {
+                dragging = false;
+                Capture = false;
+                if (!ClientRectangle.Contains(e.Location)) {
+                    hovered = false;
+                    widthT.SetTarget(0f, SharedMotionDriver.MotionEnabled && IsHandleCreated);
+                }
+                EnsureMotion();
+                Invalidate();
+            }
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs e) {
+            // Fully drawn inside OnPaint with parent window background — zero permanent white track.
+        }
+
+        protected override void OnPaint(PaintEventArgs e) {
+            var g = e.Graphics;
+            g.Clear(palette.WindowBackground);
+            float alphaT = Math.Max(0f, Math.Min(1f, opacityT.Value));
+            if (alphaT <= 0.01f || !Visible) return;
+            float sc = Math.Max(1f, dpiScale);
+            var st = g.Save();
+            g.ScaleTransform(sc, sc);
+            try {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                float lw = Width / sc, lh = Height / sc;
+                lastThumbRect = ComputeThumbRect(lw, lh);
+                if (lastThumbRect.IsEmpty) return;
+                float wt = Math.Max(0f, Math.Min(1f, widthT.Value));
+                int baseAlpha = dark ? 115 : 95;
+                int hovAlpha = dark ? 190 : 165;
+                int alpha = Math.Max(0, Math.Min(255, (int)Math.Round((baseAlpha + (hovAlpha - baseAlpha) * wt) * alphaT)));
+                Color thumbCol = Color.FromArgb(alpha, dark ? Color.FromArgb(220, 226, 238) : Color.FromArgb(90, 102, 120));
+                CompactRenderer.Fill(g, lastThumbRect, thumbCol, lastThumbRect.Width / 2f);
+            } finally {
+                g.Restore(st);
+            }
+        }
+
+        protected override void Dispose(bool disposing) {
+            if (disposing) StopMotion();
+            base.Dispose(disposing);
+        }
+    }
+
+    // Single-surface offscreen snapshot compositor for tear-free, ghost-free 144Hz page transitions.
+    internal sealed class PageTransitionOverlay : Control {
+        Bitmap oldFrame;
+        Bitmap newFrame;
+        Color bgColor;
+        float progress;
+        float slidePx;
+        internal event EventHandler InteractionInterrupted;
+
+        internal PageTransitionOverlay() {
+            TabStop = false;
+            Visible = false;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e) {
+            base.OnMouseDown(e);
+            var h = InteractionInterrupted;
+            if (h != null) h(this, EventArgs.Empty);
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e) {
+            base.OnMouseWheel(e);
+            var h = InteractionInterrupted;
+            if (h != null) h(this, EventArgs.Empty);
+        }
+
+        internal void BeginOldFrame(Bitmap snapshot, Color background) {
+            ClearFrames();
+            oldFrame = snapshot;
+            bgColor = background;
+            progress = 0f;
+            BackColor = background;
+        }
+
+        internal void SetNewFrame(Bitmap snapshot, float slideOffsetPx) {
+            if (newFrame != null) { newFrame.Dispose(); newFrame = null; }
+            newFrame = snapshot;
+            slidePx = slideOffsetPx;
+            progress = 0f;
+            Invalidate();
+        }
+
+        internal void SetProgress(float p) {
+            progress = Math.Max(0f, Math.Min(1f, p));
+            Invalidate();
+        }
+
+        internal void ClearFrames() {
+            if (oldFrame != null) { oldFrame.Dispose(); oldFrame = null; }
+            if (newFrame != null) { newFrame.Dispose(); newFrame = null; }
+            progress = 0f;
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs e) {
+            // Paint whole frame cleanly inside OnPaint.
+        }
+
+        protected override void OnPaint(PaintEventArgs e) {
+            var g = e.Graphics;
+            var prevComp = g.CompositingQuality;
+            var prevInterp = g.InterpolationMode;
+            var prevPix = g.PixelOffsetMode;
+            try {
+                g.CompositingQuality = CompositingQuality.HighSpeed;
+                g.InterpolationMode = InterpolationMode.Low;
+                g.PixelOffsetMode = PixelOffsetMode.HighSpeed;
+                g.Clear(bgColor);
+                float t = Math.Max(0f, Math.Min(1f, progress));
+                if (oldFrame != null && newFrame == null) {
+                    g.DrawImageUnscaled(oldFrame, 0, 0);
+                    return;
+                }
+                if (oldFrame != null) {
+                    float oldAlpha = 1f - Math.Min(1f, t * 1.35f);
+                    if (oldAlpha > 0.01f) {
+                        using (var ia = new System.Drawing.Imaging.ImageAttributes()) {
+                            var cm = new System.Drawing.Imaging.ColorMatrix();
+                            cm.Matrix33 = oldAlpha;
+                            ia.SetColorMatrix(cm, System.Drawing.Imaging.ColorMatrixFlag.Default, System.Drawing.Imaging.ColorAdjustType.Bitmap);
+                            int dyOld = -(int)Math.Round(t * slidePx * 0.45f);
+                            g.DrawImage(oldFrame, new Rectangle(0, dyOld, oldFrame.Width, oldFrame.Height), 0, 0, oldFrame.Width, oldFrame.Height, GraphicsUnit.Pixel, ia);
+                        }
+                    }
+                }
+                if (newFrame != null) {
+                    float newAlpha = Math.Max(0f, Math.Min(1f, (t - 0.08f) / 0.92f));
+                    if (newAlpha > 0.01f) {
+                        using (var ia = new System.Drawing.Imaging.ImageAttributes()) {
+                            var cm = new System.Drawing.Imaging.ColorMatrix();
+                            cm.Matrix33 = newAlpha;
+                            ia.SetColorMatrix(cm, System.Drawing.Imaging.ColorMatrixFlag.Default, System.Drawing.Imaging.ColorAdjustType.Bitmap);
+                            int dyNew = (int)Math.Round((1f - t) * slidePx);
+                            g.DrawImage(newFrame, new Rectangle(0, dyNew, newFrame.Width, newFrame.Height), 0, 0, newFrame.Width, newFrame.Height, GraphicsUnit.Pixel, ia);
+                        }
+                    }
+                }
+            } finally {
+                g.CompositingQuality = prevComp;
+                g.InterpolationMode = prevInterp;
+                g.PixelOffsetMode = prevPix;
+            }
+        }
+
+        protected override void Dispose(bool disposing) {
+            if (disposing) ClearFrames();
+            base.Dispose(disposing);
         }
     }
 }

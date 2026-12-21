@@ -121,6 +121,22 @@ namespace AtkBatteryTray {
                 Localization.T("alerts.charging.desc", "外设接入充电时弹出一次轻提示通知"),
                 chargeToggle, true);
 
+            int curGuard = AudioBindings.NormalizeChargeGuardTargetPercent(pref.ChargeGuardTargetPercent);
+            int guardIdx = curGuard == 80 ? 1 : (curGuard == 85 ? 2 : (curGuard == 90 ? 3 : 0));
+            var guardSeg = CreateSegmentedChoices(new[] { "关闭", "80%", "85%", "90%" }, guardIdx, delegate(int idx) {
+                int target = idx == 1 ? 80 : (idx == 2 ? 85 : (idx == 3 ? 90 : 0));
+                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.ChargeGuardTargetPercent = target; }, delegate {
+                    ShowNotice(target > 0 ? ("已开启护电池提醒：充至 " + target + "% 时提醒拔线") : "已关闭护电池目标电量提醒");
+                });
+            });
+            guardSeg.Name = "ChargeGuardSegments";
+            var rowGuard = CreateSettingRow(
+                "护电池充电目标提醒",
+                "充电至 80% / 85% / 90% 时提醒及时拔线，减缓锂电池长期满充老化（支持 Webhook 推送）",
+                guardSeg, true);
+            rowGuard.Name = "ChargeGuardSettingRow";
+
+            card.Controls.Add(rowGuard);
             card.Controls.Add(row4);
             card.Controls.Add(row3);
             card.Controls.Add(rowCritThresh);
@@ -257,6 +273,111 @@ namespace AtkBatteryTray {
             vibeCard.Controls.Add(vRow2);
             vibeCard.Controls.Add(vRow1);
 
+            // Generic HTTPS Webhook push alert card (Bark / ServerChan / PushPlus / Feishu / DingTalk / WeCom / Telegram / Custom)
+            var whCfg = pref.WebhookAlert ?? new WebhookAlertSettings();
+            var whCard = CreateCard(new Padding(16, 8, 16, 8));
+            whCard.Name = "WebhookNotifyCard";
+            whCard.Dock = DockStyle.Top;
+            var whToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "WebhookAlertToggle", Checked = whCfg.Enabled };
+            whToggle.Toggled += delegate {
+                bool next = whToggle.Checked;
+                if (next && String.IsNullOrWhiteSpace((DeviceSettings.Current.WebhookAlert ?? new WebhookAlertSettings()).Url)) {
+                    whToggle.Checked = false;
+                    ShowNotice("请先点击「配置地址」填入公网 HTTPS Webhook URL");
+                    return;
+                }
+                if (!UpdatePreference(delegate(AudioBindings p) { p.WebhookAlert.Enabled = next; })) {
+                    whToggle.Checked = !next;
+                } else {
+                    ShowNotice(next ? "已开启 Webhook 手机推送提醒" : "已关闭 Webhook 推送提醒");
+                }
+            };
+            var whRow1 = CreateSettingRow(
+                "手机推送提醒（Webhook）",
+                "全本地直连 HTTPS 推送（不经任何第三方中转），支持 Bark / Server酱 / 飞书 / 钉钉 / 企业微信 / Telegram 等",
+                whToggle, false);
+
+            ControlCenterButton whTplBtn = null;
+            whTplBtn = CreateActionButton(WebhookAlertSettings.LabelForTemplate(whCfg.Template) + " ▾", delegate {
+                var menu = new ContextMenuStrip();
+                string curTpl = WebhookAlertSettings.NormalizeTemplate((DeviceSettings.Current.WebhookAlert ?? new WebhookAlertSettings()).Template);
+                for (int ti = 0; ti < WebhookAlertSettings.AllTemplates.Length; ti++) {
+                    string tplId = WebhookAlertSettings.AllTemplates[ti];
+                    string tplLabel = WebhookAlertSettings.LabelForTemplate(tplId);
+                    var mi = new ToolStripMenuItem(tplLabel) { Checked = String.Equals(curTpl, tplId, StringComparison.OrdinalIgnoreCase) };
+                    mi.Click += delegate {
+                        if (UpdatePreference(delegate(AudioBindings p) { p.WebhookAlert.Template = tplId; })) {
+                            ShowNotice("已切换 Webhook 模板为：" + tplLabel);
+                        }
+                    };
+                    menu.Items.Add(mi);
+                }
+                ThemedContextMenu.Apply(menu);
+                menu.Closed += delegate {
+                    if (!IsDisposed && IsHandleCreated) {
+                        try { BeginInvoke((MethodInvoker)delegate { menu.Dispose(); }); return; }
+                        catch (Exception ex) { SafeDiagnostic.Transition("wh_menu", "close:" + ex.GetType().Name); }
+                    }
+                    try { menu.Dispose(); } catch (Exception ex) { SafeDiagnostic.Transition("wh_menu", "disp:" + ex.GetType().Name); }
+                };
+                if (whTplBtn != null && !whTplBtn.IsDisposed) menu.Show(whTplBtn, new Point(0, whTplBtn.Height + 2));
+                else menu.Dispose();
+            });
+            whTplBtn.Name = "WebhookTemplateButton";
+            var whRow2 = CreateSettingRow("推送平台模板", "自动匹配对应平台的 JSON 请求体格式", whTplBtn, true);
+
+            var whUrlActions = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty };
+            var configUrlBtn = CreateActionButton("配置地址", delegate {
+                OpenWebhookUrlDialog();
+            });
+            configUrlBtn.Name = "WebhookConfigureUrlButton";
+            configUrlBtn.Margin = Sp(0, 0, 6, 0);
+            var testWhBtn = CreateActionButton("发送测试推送", delegate {
+                var latest = (DeviceSettings.Current.WebhookAlert ?? new WebhookAlertSettings()).Clone();
+                Uri parsed;
+                string vErr;
+                if (!WebhookNotifier.TryValidateWebhookUrl(latest.Url, out parsed, out vErr)) {
+                    ShowNotice(vErr);
+                    return;
+                }
+                ShowNotice("正在发送 Webhook 测试推送…");
+                owner.TestWebhookAlert(latest, delegate(bool ok, string detail) {
+                    if (IsDisposed || Disposing || !IsHandleCreated) return;
+                    try {
+                        BeginInvoke((MethodInvoker)delegate {
+                            if (!IsDisposed && !closing) ShowNotice(ok ? ("Webhook 测试成功：" + detail) : ("Webhook 测试失败：" + detail));
+                        });
+                    } catch (Exception ex) {
+                        SafeDiagnostic.Transition("webhook_ui", "invoke:" + ex.GetType().Name);
+                    }
+                });
+            });
+            testWhBtn.Name = "WebhookTestButton";
+            testWhBtn.Margin = Padding.Empty;
+            whUrlActions.Controls.Add(configUrlBtn);
+            whUrlActions.Controls.Add(testWhBtn);
+            var whRow3 = CreateSettingRow("接口地址与测试", "当前地址（已脱敏）：" + WebhookNotifier.MaskUrlForDisplay(whCfg.Url), whUrlActions, true);
+
+            int evIdx = (whCfg.NotifyLow && whCfg.NotifyFullCharge) ? 0 : (whCfg.NotifyFullCharge ? 1 : 2);
+            var whEvSeg = CreateSegmentedChoices(new[] { "低电 + 充满", "仅充满 100%", "仅低电/严重" }, evIdx, delegate(int idx) {
+                UpdatePreferenceInPlace(delegate(AudioBindings p) {
+                    p.WebhookAlert.NotifyCritical = true;
+                    p.WebhookAlert.NotifyLow = idx == 0 || idx == 2;
+                    p.WebhookAlert.NotifyFullCharge = idx == 0 || idx == 1;
+                });
+            });
+            var whRow4 = CreateSettingRow("触发事件", "选择需要推送至手机的外设电量事件", whEvSeg, true);
+
+            whCard.Controls.Add(whRow4);
+            whCard.Controls.Add(whRow3);
+            whCard.Controls.Add(whRow2);
+            whCard.Controls.Add(whRow1);
+
+            root.Controls.Add(whCard);
+            root.Controls.SetChildIndex(whCard, 0);
+            var spWh = CreateSpacer(12);
+            root.Controls.Add(spWh);
+            root.Controls.SetChildIndex(spWh, 0);
             root.Controls.Add(vibeCard);
             root.Controls.SetChildIndex(vibeCard, 0);
             var spVibe = CreateSpacer(12);
@@ -270,6 +391,68 @@ namespace AtkBatteryTray {
             root.Controls.Add(card);
             root.Controls.SetChildIndex(card, 0);
             return root;
+        }
+
+        void OpenWebhookUrlDialog() {
+            var cur = DeviceSettings.Current.WebhookAlert ?? new WebhookAlertSettings();
+            using (var dlg = new ThemedDialog(dark)) {
+                dlg.Text = "配置 HTTPS Webhook 地址";
+                dlg.ClientSize = new Size(490, 176);
+                dlg.BackColor = palette.WindowBackground;
+                dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dlg.MaximizeBox = false;
+                dlg.MinimizeBox = false;
+                dlg.ShowInTaskbar = false;
+                dlg.StartPosition = FormStartPosition.CenterParent;
+                dlg.HandleCreated += delegate { ThemedTitleBar.Apply(dlg.Handle, dlg.Theme, palette.WindowBackground); };
+
+                var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = new Padding(18, 14, 18, 12), BackColor = palette.WindowBackground };
+                layout.Controls.Add(new Label { Text = "请输入公网 https:// Webhook 地址（仅保存在本机配置中，绝不上传）", Font = subFont, AutoSize = true, ForeColor = palette.Foreground, BackColor = palette.WindowBackground, Margin = new Padding(0, 0, 0, 8) }, 0, 0);
+                var box = new TextBox {
+                    Text = cur.Url ?? "",
+                    Font = bodyFont,
+                    MaxLength = 512,
+                    Dock = DockStyle.Top,
+                    BackColor = dark ? palette.Card : SystemColors.Window,
+                    ForeColor = palette.Foreground,
+                    BorderStyle = BorderStyle.FixedSingle
+                };
+                layout.Controls.Add(box, 0, 1);
+
+                var foot = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, AutoSize = true, BackColor = palette.WindowBackground, Margin = new Padding(0, 12, 0, 0) };
+                var saveBtn = new ThemedButton(dlg.Theme, ThemedButtonKind.Primary) { Text = "保存", DialogResult = DialogResult.OK, AutoSize = true };
+                var clearBtn = new ThemedButton(dlg.Theme) { Text = "清空地址", AutoSize = true };
+                var cancelBtn = new ThemedButton(dlg.Theme) { Text = "取消", DialogResult = DialogResult.Cancel, AutoSize = true };
+                clearBtn.Click += delegate { box.Text = ""; };
+                saveBtn.Click += delegate {
+                    string raw = (box.Text ?? "").Trim();
+                    if (raw.Length > 0) {
+                        Uri u;
+                        string err;
+                        if (!WebhookNotifier.TryValidateWebhookUrl(raw, out u, out err)) {
+                            MessageBox.Show(dlg, err, "地址校验未通过", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            dlg.DialogResult = DialogResult.None;
+                        }
+                    }
+                };
+                foot.Controls.Add(cancelBtn);
+                foot.Controls.Add(saveBtn);
+                foot.Controls.Add(clearBtn);
+                layout.Controls.Add(foot, 0, 2);
+                dlg.AcceptButton = saveBtn;
+                dlg.CancelButton = cancelBtn;
+                dlg.Controls.Add(layout);
+
+                if (dlg.ShowDialog(this) == DialogResult.OK) {
+                    string raw = (box.Text ?? "").Trim();
+                    if (UpdatePreference(delegate(AudioBindings p) {
+                        p.WebhookAlert.Url = raw.Length == 0 ? null : raw;
+                        if (raw.Length == 0) p.WebhookAlert.Enabled = false;
+                    })) {
+                        ShowNotice(raw.Length == 0 ? "已清空 Webhook 地址并关闭推送" : "Webhook 地址已安全保存");
+                    }
+                }
+            }
         }
 
     }

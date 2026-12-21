@@ -356,6 +356,16 @@ static class WirelessTests {
         var dupAudio=new WirelessCard {Id="native:audio",Name="GPW Audio",Kind="mouse",Battery=new BatteryView {Fresh=true,Percent=75}};
         var dupBlank=new WirelessCard {Id="   ",Name="GPW Blank",Kind="mouse",Battery=new BatteryView {Fresh=true,Percent=75}};
         Check(DeviceMergeHelper.FindDuplicateOnlinePair(new[]{dupNormA,dupNormB,dupAudio,dupBlank},new AudioBindings())==null,"FindDuplicateOnlinePair rejects invalid, native:audio, and normalized-duplicate IDs");
+
+        // Half-offline cross-transport duplicate pair detection via FindDuplicateDevicePair (preserving FindDuplicateOnlinePair strictness)
+        var cardOnline24g=new WirelessCard {Id="dev-24g",Name="Keychron Q1 Pro 2.4G",Kind="keyboard",Device=new WirelessDevice {Id="dev-24g",Provider="keychron",Transport="2.4G"},Battery=new BatteryView {Fresh=true,Percent=82,SystemProvided=false}};
+        var cardOfflineBt=new WirelessCard {Id="dev-bt",Name="Keychron Q1 Pro BT",Kind="keyboard",Device=new WirelessDevice {Id="dev-bt",Provider="ble",Transport="Bluetooth"},Battery=new BatteryView {Fresh=false,Percent=78,SystemProvided=true}};
+        var prefDup=new AudioBindings();
+        Check(DeviceMergeHelper.FindDuplicateOnlinePair(new[]{cardOnline24g,cardOfflineBt},prefDup)==null,"FindDuplicateOnlinePair stays strictly both-online");
+        var halfSug=DeviceMergeHelper.FindDuplicateDevicePair(new[]{cardOfflineBt,cardOnline24g},prefDup);
+        Check(halfSug!=null&&!halfSug.BothOnline&&halfSug.PrimaryId=="dev-24g"&&halfSug.SecondaryId=="dev-bt","FindDuplicateDevicePair detects 1-online + 1-offline cross-transport duplicate and prioritizes online card");
+        var sameTransportOffline=new WirelessCard {Id="dev-24g-b",Name="Keychron Q1 Pro 2.4G",Kind="keyboard",Device=new WirelessDevice {Id="dev-24g-b",Provider="keychron",Transport="2.4G"},Battery=new BatteryView {Fresh=false,Percent=60,SystemProvided=false}};
+        Check(DeviceMergeHelper.FindDuplicateDevicePair(new[]{cardOnline24g,sameTransportOffline},prefDup)==null,"FindDuplicateDevicePair does not falsely merge two identical-transport mice/keyboards");
     }
     static void WirelessLayoutGuards() {
         Check(WirelessLayout.Build(null,0,500).All.Count==0,"Build(null) returns empty layout safely");

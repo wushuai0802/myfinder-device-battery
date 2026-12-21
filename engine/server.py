@@ -758,7 +758,7 @@ def unadapted_devices(inventory, previous):
                  if (d["vendor_id"], d["product_id"]) not in UNADAPTED_NOISE_IDS
                  and not UNADAPTED_NOISE_NAME.search(str(d.get("product_string") or ""))]
         if not any((d.get("usage_page") if type(d.get("usage_page")) is int else 0) >= 0xFF00 or
-                   (d.get("usage_page"), d.get("usage")) == (1, 2) for d in infos):
+                   (d.get("usage_page"), d.get("usage")) in ((1, 2), (1, 4), (1, 5), (1, 6)) for d in infos):
             continue
         # Product strings are untrusted, too. Remove any private inventory
         # values before truncation, so a shortened serial cannot escape cleanup.
@@ -781,13 +781,58 @@ def unadapted_devices(inventory, previous):
                 names.append(name)
         models = sorted({(d["vendor_id"], d["product_id"]) for d in infos})
         vid, pid = models[0]
+        product_name = min(names) if names else ""
         # topology.discover currently supplies usage only, not report lengths.
         collections = sorted(
             (d.get("usage_page") if type(d.get("usage_page")) is int else 0,
              d.get("usage") if type(d.get("usage")) is int else 0)
             for d in infos
         )[:8]
-        out.append({"vendorId": vid, "productId": pid, "product": min(names) if names else "",
+        pair_set = {
+            (d.get("usage_page") if type(d.get("usage_page")) is int else 0,
+             d.get("usage") if type(d.get("usage")) is int else 0)
+            for d in infos
+        }
+        kbd_count = sum(
+            1 for d in infos
+            if (d.get("usage_page") if type(d.get("usage_page")) is int else 0) == 1
+            and (d.get("usage") if type(d.get("usage")) is int else 0) == 6
+        )
+        mouse_count = sum(
+            1 for d in infos
+            if (d.get("usage_page") if type(d.get("usage_page")) is int else 0) == 1
+            and (d.get("usage") if type(d.get("usage")) is int else 0) == 2
+        )
+        lower_name = product_name.lower()
+        has_kbd_kw = any(tok in lower_name for tok in ("keyboard", "kbd", "keypad", "keychron", "键盘"))
+        has_mouse_kw = any(tok in lower_name for tok in ("mouse", "mice", "鼠标"))
+        has_mic_kw = any(tok in lower_name for tok in ("microphone", "mic", "麦克风"))
+        has_headset_kw = any(tok in lower_name for tok in ("headset", "headphone", "audio", "earphone", "earbud", "耳机", "声卡"))
+        if (1, 2) in pair_set and (1, 6) in pair_set:
+            if has_kbd_kw and not has_mouse_kw:
+                inferred_kind = "keyboard"
+            elif has_mouse_kw and not has_kbd_kw:
+                inferred_kind = "mouse"
+            elif kbd_count > mouse_count or (vid, pid) == (0x05AC, 0x024F):
+                inferred_kind = "keyboard"
+            else:
+                inferred_kind = "mouse"
+        elif (1, 2) in pair_set:
+            inferred_kind = "mouse"
+        elif (1, 6) in pair_set:
+            inferred_kind = "keyboard"
+        elif (1, 4) in pair_set or (1, 5) in pair_set:
+            inferred_kind = "gamepad"
+        elif has_mic_kw and (any(page == 0x0C for page, _usage in pair_set) or not has_headset_kw):
+            inferred_kind = "mic"
+        elif any(page == 0x0C for page, _usage in pair_set) and has_headset_kw:
+            inferred_kind = "headset"
+        elif has_headset_kw:
+            inferred_kind = "headset"
+        else:
+            inferred_kind = "other"
+        out.append({"vendorId": vid, "productId": pid, "product": product_name,
+                    "inferredKind": inferred_kind,
                     "collections": [{"usagePage": page, "usage": usage} for page, usage in collections]})
     return sorted(out, key=lambda item: (item["vendorId"], item["productId"], item["product"],
                                         [(c["usagePage"], c["usage"]) for c in item["collections"]]))[:16]

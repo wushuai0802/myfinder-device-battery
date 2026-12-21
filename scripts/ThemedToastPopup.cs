@@ -163,6 +163,10 @@ namespace AtkBatteryTray {
                 if (req.Percent.HasValue) return Math.Max(0, Math.Min(100, req.Percent.Value)) + "%";
                 return "100%";
             }
+            if (req.Severity == BatteryAlertSeverity.ChargeGuardTarget) {
+                if (req.Percent.HasValue) return Math.Max(0, Math.Min(100, req.Percent.Value)) + "%";
+                return "护电";
+            }
             if (req.Percent.HasValue) {
                 int p = Math.Max(0, Math.Min(100, req.Percent.Value));
                 return (req.Approximate ? "≈" : "") + p + "%";
@@ -379,7 +383,7 @@ namespace AtkBatteryTray {
             if (VisualDesign.HighContrast) return palette.Accent;
             if (request.Severity == BatteryAlertSeverity.Critical) return ThemePalette.LevelColor(10, dark);
             if (request.Severity == BatteryAlertSeverity.Warning) return ThemePalette.LevelColor(20, dark);
-            if (request.Severity == BatteryAlertSeverity.FullCharge || request.Severity == BatteryAlertSeverity.StartedCharging) {
+            if (request.Severity == BatteryAlertSeverity.FullCharge || request.Severity == BatteryAlertSeverity.StartedCharging || request.Severity == BatteryAlertSeverity.ChargeGuardTarget) {
                 return ThemePalette.LevelColor(100, dark);
             }
             return palette.Accent;
@@ -401,7 +405,8 @@ namespace AtkBatteryTray {
             if (request.Severity == BatteryAlertSeverity.Critical
                 || request.Severity == BatteryAlertSeverity.Warning
                 || request.Severity == BatteryAlertSeverity.FullCharge
-                || request.Severity == BatteryAlertSeverity.StartedCharging) {
+                || request.Severity == BatteryAlertSeverity.StartedCharging
+                || request.Severity == BatteryAlertSeverity.ChargeGuardTarget) {
                 baseBg = accent;
             } else {
                 baseBg = palette.Accent;
@@ -447,7 +452,7 @@ namespace AtkBatteryTray {
                     ? palette.Foreground
                     : ThemePalette.Blend(palette.Foreground, palette.Muted, dark ? 42 : 48);
                 CompactRenderer.DrawDeviceIcon(g, request.PrimaryDeviceKey, kindSymbol, iconRect, iconColor);
-            } else if (request.Severity == BatteryAlertSeverity.FullCharge) {
+            } else if (request.Severity == BatteryAlertSeverity.FullCharge || request.Severity == BatteryAlertSeverity.ChargeGuardTarget) {
                 CompactRenderer.DrawSymbol(g, "check", VisualDesign.CenteredRect(ringRect, S(18), S(18)), accent);
             } else if (request.Severity == BatteryAlertSeverity.StartedCharging) {
                 CompactRenderer.DrawSymbol(g, "bolt", VisualDesign.CenteredRect(ringRect, S(14), S(18)), accent);
@@ -466,7 +471,7 @@ namespace AtkBatteryTray {
                 g.FillEllipse(badgeBrush, badgeRect);
             }
             Color badgeFg = ContrastInkOn(badgeFill);
-            if (request.Severity == BatteryAlertSeverity.FullCharge) {
+            if (request.Severity == BatteryAlertSeverity.FullCharge || request.Severity == BatteryAlertSeverity.ChargeGuardTarget) {
                 CompactRenderer.DrawSymbol(g, "check", VisualDesign.CenteredRect(badgeRect, S(10), S(10)), badgeFg);
             } else if (request.Severity == BatteryAlertSeverity.StartedCharging) {
                 CompactRenderer.DrawSymbol(g, "bolt", VisualDesign.CenteredRect(badgeRect, S(8), S(10)), badgeFg);
@@ -491,7 +496,7 @@ namespace AtkBatteryTray {
             if (disposed || IsDisposed || ClientSize.Width <= 1 || ClientSize.Height <= 1) return;
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.PixelOffsetMode = PixelOffsetMode.Default;
             g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
             var palette = ThemePalette.Current(dark);
             Color accent = SeverityColor(palette);
@@ -538,65 +543,52 @@ namespace AtkBatteryTray {
             int padX = S(16);
             float titleRight = !statusPillRect.IsEmpty ? statusPillRect.Left - S(8) : closeHitRect.Left - S(8);
             float titleW = Math.Max(S(64), titleRight - contentX);
-            using (var titleFont = new Font("Microsoft YaHei UI", 14f * uiScale, FontStyle.Bold, GraphicsUnit.Pixel))
-            using (var titleBrush = new SolidBrush(palette.Foreground))
-            using (var sf = new StringFormat(StringFormat.GenericTypographic) { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap }) {
-                g.DrawString(request.Title ?? "外设电量提醒", titleFont, titleBrush, new RectangleF(contentX, S(15), titleW, S(22)), sf);
-            }
+            using (CompactRenderer.BeginControlTextSurface(g)) {
+                CompactRenderer.DrawLabel(g, request.Title ?? "外设电量提醒", new RectangleF(contentX, S(14), titleW, S(24)), 14f * uiScale, true, palette.Foreground, StringAlignment.Near);
 
-            if (!statusPillRect.IsEmpty && !String.IsNullOrEmpty(statusPillText)) {
-                float pillRadius = S(9);
-                Color pillFill = palette.StatusFill(accent);
-                CompactRenderer.Fill(g, statusPillRect, pillFill, pillRadius);
-                Color pillBorder = VisualDesign.HighContrast
+                if (!statusPillRect.IsEmpty && !String.IsNullOrEmpty(statusPillText)) {
+                    float pillRadius = S(9);
+                    Color pillFill = palette.StatusFill(accent);
+                    CompactRenderer.Fill(g, statusPillRect, pillFill, pillRadius);
+                    Color pillBorder = VisualDesign.HighContrast
+                        ? palette.Foreground
+                        : Color.FromArgb(dark ? 78 : 55, accent);
+                    using (var pillPath = VisualDesign.RoundRect(statusPillRect.X, statusPillRect.Y, statusPillRect.Width, statusPillRect.Height, pillRadius))
+                    using (var pillPen = new Pen(pillBorder, 1f)) {
+                        g.DrawPath(pillPen, pillPath);
+                    }
+                    CompactRenderer.DrawLabel(g, statusPillText, statusPillRect, 11f * uiScale, true, AccessibleAccentText(palette, accent), StringAlignment.Center, StringTrimming.None);
+                }
+
+                // Close button with circular hover wash
+                bool closeHot = hoveredAction == 99;
+                if (closeHot) {
+                    using (var closeBg = new SolidBrush(palette.Interaction(false))) {
+                        g.FillEllipse(closeBg, closeHitRect);
+                    }
+                }
+                using (var closePen = new Pen(closeHot ? palette.Foreground : palette.Muted, 1.4f * uiScale) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
+                    float cx = closeHitRect.X + closeHitRect.Width / 2f;
+                    float cy = closeHitRect.Y + closeHitRect.Height / 2f;
+                    float r = S(4);
+                    g.DrawLine(closePen, cx - r, cy - r, cx + r, cy + r);
+                    g.DrawLine(closePen, cx + r, cy - r, cx - r, cy + r);
+                }
+
+                float bodyMaxH = Math.Max(S(18), dividerY - bodyY - S(8));
+                float bodyMaxW = Math.Max(S(120), ClientSize.Width - contentX - padX);
+                Color bodyInk = VisualDesign.HighContrast
                     ? palette.Foreground
-                    : Color.FromArgb(dark ? 78 : 55, accent);
-                using (var pillPath = VisualDesign.RoundRect(statusPillRect.X, statusPillRect.Y, statusPillRect.Width, statusPillRect.Height, pillRadius))
-                using (var pillPen = new Pen(pillBorder, 1f)) {
-                    g.DrawPath(pillPen, pillPath);
+                    : ThemePalette.Blend(palette.Foreground, palette.Muted, dark ? 95 : 110);
+                CompactRenderer.DrawWrappedLabel(g, request.Body ?? "", new RectangleF(contentX, bodyY, bodyMaxW, bodyMaxH), 12.5f * uiScale, bodyInk, StringTrimming.EllipsisWord);
+
+                Color lineCol = VisualDesign.HighContrast
+                    ? palette.Border
+                    : Color.FromArgb(dark ? 22 : 14, palette.Foreground);
+                using (var linePen = new Pen(lineCol, 1f)) {
+                    g.DrawLine(linePen, padX, dividerY, ClientSize.Width - padX, dividerY);
                 }
-                using (var pillFont = new Font("Microsoft YaHei UI", 11f * uiScale, FontStyle.Bold, GraphicsUnit.Pixel))
-                using (var pillBrush = new SolidBrush(AccessibleAccentText(palette, accent)))
-                using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap }) {
-                    g.DrawString(statusPillText, pillFont, pillBrush, statusPillRect, sf);
-                }
-            }
 
-            // Close button with circular hover wash
-            bool closeHot = hoveredAction == 99;
-            if (closeHot) {
-                using (var closeBg = new SolidBrush(palette.Interaction(false))) {
-                    g.FillEllipse(closeBg, closeHitRect);
-                }
-            }
-            using (var closePen = new Pen(closeHot ? palette.Foreground : palette.Muted, 1.4f * uiScale) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
-                float cx = closeHitRect.X + closeHitRect.Width / 2f;
-                float cy = closeHitRect.Y + closeHitRect.Height / 2f;
-                float r = S(4);
-                g.DrawLine(closePen, cx - r, cy - r, cx + r, cy + r);
-                g.DrawLine(closePen, cx + r, cy - r, cx - r, cy + r);
-            }
-
-            float bodyMaxH = Math.Max(S(18), dividerY - bodyY - S(8));
-            float bodyMaxW = Math.Max(S(120), ClientSize.Width - contentX - padX);
-            Color bodyInk = VisualDesign.HighContrast
-                ? palette.Foreground
-                : ThemePalette.Blend(palette.Foreground, palette.Muted, dark ? 95 : 110);
-            using (var bodyFont = new Font("Microsoft YaHei UI", 12.5f * uiScale, FontStyle.Regular, GraphicsUnit.Pixel))
-            using (var bodyBrush = new SolidBrush(bodyInk))
-            using (var sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter }) {
-                g.DrawString(request.Body ?? "", bodyFont, bodyBrush, new RectangleF(contentX, bodyY, bodyMaxW, bodyMaxH), sf);
-            }
-
-            Color lineCol = VisualDesign.HighContrast
-                ? palette.Border
-                : Color.FromArgb(dark ? 22 : 14, palette.Foreground);
-            using (var linePen = new Pen(lineCol, 1f)) {
-                g.DrawLine(linePen, padX, dividerY, ClientSize.Width - padX, dividerY);
-            }
-
-            using (var btnFont = new Font("Microsoft YaHei UI", 12f * uiScale, FontStyle.Regular, GraphicsUnit.Pixel))
-            using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap }) {
                 float btnRadius = S(8);
                 for (int i = 0; i < buttonHits.Count; i++) {
                     var btn = buttonHits[i];
@@ -618,9 +610,7 @@ namespace AtkBatteryTray {
                             g.DrawPath(pen, p);
                         }
                     }
-                    using (var b = new SolidBrush(fg)) {
-                        g.DrawString(btn.Label, btnFont, b, btn.Rect, sf);
-                    }
+                    CompactRenderer.DrawLabel(g, btn.Label, btn.Rect, 12f * uiScale, false, fg, StringAlignment.Center, StringTrimming.None);
                 }
             }
 

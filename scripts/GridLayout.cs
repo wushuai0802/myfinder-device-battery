@@ -10,6 +10,7 @@ namespace AtkBatteryTray {
         internal RectangleF Viewport;
         internal int Count;
         internal bool Audio;
+        internal bool ShowcaseAudio;
     }
     // One composition for native rendering, universal rendering, input and size.
     internal sealed class GridLayout {
@@ -39,8 +40,16 @@ namespace AtkBatteryTray {
             var mice=layout.All.FindAll(delegate(WirelessCard card){return card!=null&&!card.Hidden&&DpiCount(card)>0;});
             mice.Sort(delegate(WirelessCard a,WirelessCard b){return a.NativeMouse==b.NativeMouse?layout.All.IndexOf(a).CompareTo(layout.All.IndexOf(b)):a.NativeMouse?-1:1;});
             foreach(var card in mice){int count=DpiCount(card);grid.Groups.Add(new GridControlGroup {Card=card,Count=count,Title=new RectangleF(12,y,VisualDesign.PanelWidth-24,TitleHeight),Track=new RectangleF(10,y+TitleHeight,VisualDesign.PanelWidth-20,VisualDesign.SelectionTrackHeight(count))});y+=TitleHeight+VisualDesign.SelectionTrackHeight(count)+8;}
-            var audio=layout.All.Find(delegate(WirelessCard card){return card!=null&&!card.Hidden&&(card.NativeHeadset||card.AudioOnly);})??layout.All.Find(delegate(WirelessCard card){return card!=null&&!card.Hidden&&card.Kind=="headset";});
+            var audio=layout.All.Find(delegate(WirelessCard card){return card!=null&&!card.Hidden&&(card.NativeHeadset||card.AudioOnly);})??layout.All.Find(delegate(WirelessCard card){return card!=null&&!card.Hidden&&card.Kind=="headset"&&!card.ShowcaseAudio;});
             if(audio!=null){grid.Groups.Add(new GridControlGroup {Card=audio,Audio=true,Count=2,Title=new RectangleF(12,y,VisualDesign.PanelWidth-24,TitleHeight),Track=new RectangleF(10,y+TitleHeight,VisualDesign.PanelWidth-VisualDesign.MicrophoneWidth-26,VisualDesign.SelectionHeight)});y+=TitleHeight+VisualDesign.SelectionHeight+8;}
+            foreach(var sc in layout.All){
+                if(sc==null||sc.Hidden||!sc.ShowcaseAudio||sc.Showcase==null||!sc.Showcase.HasAudioCapability)continue;
+                string role=ShowcaseDeviceEntry.NormalizeAudioRole(sc.Showcase.AudioRole);
+                bool hasMic=role=="input"||(role=="combo"&&!String.IsNullOrWhiteSpace(sc.Showcase.InputEndpointId));
+                float trackW=hasMic?(VisualDesign.PanelWidth-VisualDesign.MicrophoneWidth-26):(VisualDesign.PanelWidth-20);
+                grid.Groups.Add(new GridControlGroup {Card=sc,ShowcaseAudio=true,Count=1,Title=new RectangleF(12,y,VisualDesign.PanelWidth-24,TitleHeight),Track=new RectangleF(10,y+TitleHeight,trackW,VisualDesign.SelectionHeight)});
+                y+=TitleHeight+VisualDesign.SelectionHeight+8;
+            }
             if(grid.Groups.Count==0)y=0;
             grid.ContentHeight=(int)y;
             int volumeHeight=layout.HasVolume?VisualDesign.SystemVolumeHeightFor(layout.VolumeCollapsed)+2:0;
@@ -112,7 +121,7 @@ namespace AtkBatteryTray {
             int threshold=settings!=null?settings.WarningThreshold:20;
             return sleeping?"休眠":view==null?null:view.Fresh&&view.ExternalChargeSpike?"外接充":view.Fresh&&view.Charging?(view.WiredCharging?"插线充":"充电"):ThemePalette.IsLow(view,threshold)?"电量低":view.Percent.HasValue&&!view.Fresh?"上次":null;
         }
-        internal static string KindName(string kind){return kind=="mouse"?"鼠标":kind=="keyboard"?"键盘":kind=="headset"?"耳机":kind=="earbuds"?"真无线耳机":kind=="phone"?"手机":kind=="speaker"?"扬声器":kind=="gamepad"?"手柄":"设备";}
+        internal static string KindName(string kind){return kind=="mouse"?"鼠标":kind=="keyboard"?"键盘":kind=="headset"?"耳机":kind=="earbuds"?"真无线耳机":kind=="mic"?"麦克风":kind=="phone"?"手机":kind=="speaker"?"扬声器":kind=="gamepad"?"手柄":"设备";}
         internal static PopupControl Spatial(List<PopupControl> tiles,PopupControl current,int dx,int dy){
             if(tiles==null||tiles.Count==0)return null;
             if(current==null){foreach(var t in tiles)if(t!=null)return t;return null;}

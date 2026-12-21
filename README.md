@@ -4,18 +4,18 @@
 
 Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量显示工具；原生适配 MyFinder / MyDockFinder，亦可作为独立系统托盘应用与桌面电量插件使用。
 
-> **快速下载（正式版 `v1.4.4` · 最新测试版 `v1.4.5-beta.4` · 开源免费无广告）**
-> - **版本更新说明**：[正式版 `v1.4.4`](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v1.4.4) ｜ [最新测试版 `v1.4.5-beta.4`](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v1.4.5-beta.4) ｜ [全部版本日志 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（GitHub 仅发布文字说明与源码，不附带 `.zip` 安装包）
-> - **国内高速网盘直下**（四大网盘目录均**同步保留最新版本文件夹（目标版本 `v1.4.5-beta.4`）**，直接下载完整文件夹即可，无需纠结选哪个）：
+> **快速下载（正式版 `v2.0.0` · 开源免费无广告）**
+> - **版本更新说明**：[正式版 `v2.0.0`（Latest）](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v2.0.0) ｜ [全部版本日志 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（GitHub 仅发布文字说明与源码，不附带 `.zip` 安装包）
+> - **国内高速网盘直下**（四大网盘目录均**同步保留最新版本文件夹（目标版本 `v2.0.0`）**，直接下载完整文件夹即可，无需纠结选哪个）：
 >   - **夸克网盘**：[点击下载](https://pan.quark.cn/s/830cd77d3acc)
 >   - **百度网盘**：[点击下载](https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787)（提取码：`w787`）
 >   - **UC 网盘**：[点击下载](https://drive.uc.cn/s/bb1c3997ffb14?public=1)
 >   - **迅雷网盘**：[点击下载](https://pan.xunlei.com/s/VP9CvwNUiYxJtPMf2IFQ0f5YA1?pwd=uigr)（提取码：`uigr`）
-> - **外设卡片透明图片素材库（可选 · V1.2 · 262 张免水印透明 PNG，四网盘同步）**：[夸克网盘](https://pan.quark.cn/s/018a9a78cdc8) ｜ [百度网盘](https://pan.baidu.com/s/1abpEt_Xmo9ompO5c0cfQpg?pwd=j358)（提取码：`j358`） ｜ [UC 网盘](https://drive.uc.cn/s/dfac4eaa66bb4?public=1) ｜ [迅雷网盘](https://pan.xunlei.com/s/VP9DghgphqGqpcv6IelIwHx9A1?pwd=8u8j)（提取码：`8u8j`）（含 16 张原创 3D 极简/赛博通用模板 + 246 款热门鼠/键/耳/手柄透明图，适配 `v1.4.4` 及以上版本，解压后直接拖入控制中心设备卡片即可换图）
+> - **外设卡片透明图片素材库（可选 · V1.3 · 322 张免水印透明 PNG，四网盘同步）**：[夸克网盘](https://pan.quark.cn/s/018a9a78cdc8) ｜ [百度网盘](https://pan.baidu.com/s/1abpEt_Xmo9ompO5c0cfQpg?pwd=j358)（提取码：`j358`） ｜ [UC 网盘](https://drive.uc.cn/s/dfac4eaa66bb4?public=1) ｜ [迅雷网盘](https://pan.xunlei.com/s/VP9DghgphqGqpcv6IelIwHx9A1?pwd=8u8j)（提取码：`8u8j`）（含 16 张原创 3D 极简/赛博通用模板 + 266 款热门鼠/键/耳/手柄 + 40 款独立麦克风与桌面音箱透明图，支持一键自动匹配，不占主程序体积）
 
-当前源码版本 **1.4.5-beta.4**（最新正式版 **1.4.4**），适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装 Python、厂商驱动或填写 VID/PID。
+当前源码版本 **2.0.0 正式版**，适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装 Python、厂商驱动或填写 VID/PID。
 
-`1.4.5-beta.4` 在 `1.4.5-beta.3` 基础上新增华硕 `ROG Azoth 96 HE` 有线模式（`0B05:1C10`，#3557）与 `EXX Alpha 6`（`3554:FB63`，#3558），修复雷蛇 `BlackShark V2 HyperSpeed` 有线+无线双卡折叠（`1532:056E` → `0565`，#3504）及停用前行者 `EWEADN` `A8A5:2255` 假 100% `freq-c` 分支（#3523/#2863），修复关闭「设备休眠 / 离线时隐藏」后超 300s 消失并新增右键隐藏设备子菜单（#3506），新增任务栏休眠 / 离线可选淡色显示上次电量（#3541），并同步升级外设卡片透明图片素材库至 **V1.2（262 张 / 246 款单品，界面文案 `260+`）**；`1.4.5-beta.3` 新增黑鲨 `Black Shark JoyBuds Plus`（`3654:4255`，#3493）纯 Python 进程内 WinRT 被动 BLE `0x05D6` 三电量读取（零外部 `.exe`、兼容 `bit7` 充电位）与赛钛客 / 美加狮 `Mad Catz R.A.T. 9`（`0738:1709`，#3347）原生 Saitek SST 只读 IOCTL 读取（零外部 DLL、`300ms` 双 `0` 防抖），并完善 `triage:awaiting-confirm` 14 天自动结案工作流；`1.4.5-beta.2` 新增觅声白羊座 Pro（`39A5:3D21`，#3464）声明式方案族、英菲克 `IN9 PRO`（`1D57:FA60` 型号 `0x42`，#3456）窄边界被动监听、达尔优 `A950 Air`（`260D:1175` `ver=0300`，#3477）内存只读 `HidP_InitializeReportForID` 报告证明、狼蛛 `SC680 Double 8K`（`0x91`）与 `FA60` 窄边界支持（#3481、#3460）、迈从 V3 退让诊断与 `MagDock`（`3837:1012`）静默忽略（#3459、#3468），并带来控制中心内置四网盘外设素材库入口（素材库同步扩充至 **V1.1 · 188 张**）、Win10 任务栏左侧防误判拥挤隐藏（#3462）、20% 低电量提醒边界与三模式联动（#3474）、支持者一键直连更新自动重试（#3466）及设备一键带信息反馈（#3469）；`1.4.4` 完整合卷 `1.4.4-beta.1` ~ `beta.4` 并带来自定义卡片真机图片、小眼睛 240ms 退场动画与未读设备解耦（完整列表见 [CHANGELOG](CHANGELOG.md)）。新增与调整的设备及 DPI 支持仍为 **C 级（待实机验证）**；同名设备可能使用不同接收器或固件。
+`2.0.0` 正式版是自 `1.4.4` 以来最重要的里程碑版本，完整合卷 `1.4.5-beta.1` ~ `beta.4` 全部新增设备与稳定性修复，并新增 **自由设备墙与有线/音频展示卡**、**卡片拖拽互斥排序与全界面高帧率动效**、**本地透明素材包一键匹配（配套 V1.3 · 322 张四网盘素材库）**、**桌面透明浮窗实景显示真机图片与 6 套典藏皮肤预览**、**3:4/9:16/16:9 桌搭海报工坊**、**护电池 80/85/90% 目标提醒与场景联动**、**续航健康报告** 与 **`Ctrl+K` 全局命令面板**；同时新增玄派玄熊猫 P1（`3554:F5A9`，#3606）、`CROCIRIS T7 GT`（`36F9:F009`，#3626）与 `RK2.4G Dongle`（`342D:E487` MI_02，#3626/#3627）三项 C 级适配（完整列表见 [CHANGELOG](CHANGELOG.md)）。新增与调整的设备及 DPI 支持仍为 **C 级（待实机验证）**；同名设备可能使用不同接收器或固件。
 
 ---
 
@@ -35,17 +35,17 @@ Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量�
 
 ### 1. 获取发行包
 
-- **GitHub 版本公告**：[正式版 `v1.4.4`](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v1.4.4) ｜ [最新测试版 `v1.4.5-beta.4`](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v1.4.5-beta.4) ｜ [历史版本 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（仅发布更新说明，不提供二进制包下载）
-- **国内网盘高速分发**（**仅保留最新版本（目标版本 `v1.4.5-beta.4`）**，请直接下载整个完整文件夹，内含最新版程序及《版本更新说明.txt》《使用教程.txt》）：
+- **GitHub 版本公告**：[正式版 `v2.0.0`（Latest）](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v2.0.0) ｜ [历史版本 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（仅发布更新说明，不提供二进制包下载）
+- **国内网盘高速分发**（**仅保留最新版本（目标版本 `v2.0.0`）**，请直接下载整个完整文件夹，内含最新版程序及《版本更新说明.txt》《使用教程.txt》）：
   - **夸克网盘**：[打开下载](https://pan.quark.cn/s/830cd77d3acc)
   - **百度网盘**：[打开下载](https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787)（提取码：`w787`）
   - **UC 网盘**：[打开下载](https://drive.uc.cn/s/bb1c3997ffb14?public=1)
   - **迅雷网盘**：[打开下载](https://pan.xunlei.com/s/VP9CvwNUiYxJtPMf2IFQ0f5YA1?pwd=uigr)（提取码：`uigr`）
-- **外设卡片透明图片素材库（可选 · V1.2 · 262 张透明 PNG，四网盘同步）**：[夸克网盘](https://pan.quark.cn/s/018a9a78cdc8) ｜ [百度网盘](https://pan.baidu.com/s/1abpEt_Xmo9ompO5c0cfQpg?pwd=j358)（提取码：`j358`） ｜ [UC 网盘](https://drive.uc.cn/s/dfac4eaa66bb4?public=1) ｜ [迅雷网盘](https://pan.xunlei.com/s/VP9DghgphqGqpcv6IelIwHx9A1?pwd=8u8j)（提取码：`8u8j`）（按品类分包并提供一键全量包及深/浅控制中心实装预览，下载解压后拖入设备卡片即可一键换图）
+- **外设卡片透明图片素材库（可选 · V1.3 · 322 张透明 PNG，四网盘同步）**：[夸克网盘](https://pan.quark.cn/s/018a9a78cdc8) ｜ [百度网盘](https://pan.baidu.com/s/1abpEt_Xmo9ompO5c0cfQpg?pwd=j358)（提取码：`j358`） ｜ [UC 网盘](https://drive.uc.cn/s/dfac4eaa66bb4?public=1) ｜ [迅雷网盘](https://pan.xunlei.com/s/VP9DghgphqGqpcv6IelIwHx9A1?pwd=8u8j)（提取码：`8u8j`）（按品类分包并提供一键全量包及深/浅控制中心实装预览，下载解压后拖入设备卡片或点击一键自动匹配）
 
 ### 2. 保存完整文件夹并选择运行方式
 
-从任意国内网盘将整个 **`myfinder-device-battery-v1.4.5-beta.3-windows-x64`（或当前最新版本号对应）完整文件夹**下载到本地（务必完整保留 `outputs/`、`engine/`、`lang/`、`plugins/` 等目录，切勿只单独下载或移动 `.exe` / `.bat`）：
+从任意国内网盘将整个 **`myfinder-device-battery-v2.0.0-windows-x64`（或当前最新版本号对应）完整文件夹**下载到本地（务必完整保留 `outputs/`、`engine/`、`lang/`、`plugins/` 等目录，切勿只单独下载或移动 `.exe` / `.bat`）：
 
 | 使用方式 | 操作步骤 | 适用场景与更新体验 |
 | --- | --- | --- |

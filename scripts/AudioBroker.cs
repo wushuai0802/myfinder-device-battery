@@ -52,6 +52,14 @@ namespace AtkBattery {
             if(disposed||shuttingDown||isSystemShuttingDown())return Unknown("音频组件已退出。",false);
             var bindings=command.Settings??DeviceSettings.Current??new AudioBindings();
             var captured=new AudioBindings {SpeakerEndpointId=bindings.SpeakerEndpointId,HeadsetEndpointId=bindings.HeadsetEndpointId,MicrophoneEndpointId=bindings.MicrophoneEndpointId,ExplicitAudioBindingsOnly=bindings.ExplicitAudioBindingsOnly};
+            if(bindings.ShowcaseDevices!=null&&bindings.ShowcaseDevices.Count>0) {
+                captured.ShowcaseDevices=new System.Collections.Generic.List<ShowcaseDeviceEntry>();
+                for(int si=0;si<bindings.ShowcaseDevices.Count;si++) {
+                    var sd=bindings.ShowcaseDevices[si];
+                    if(sd==null||!sd.HasAudioCapability)continue;
+                    captured.ShowcaseDevices.Add(new ShowcaseDeviceEntry { Id=sd.Id, Name=sd.Name, AudioRole=sd.AudioRole, OutputEndpointId=sd.OutputEndpointId, InputEndpointId=sd.InputEndpointId });
+                }
+            }
             command=new AudioCommand {Operation=command.Operation,Target=command.Target,Endpoint=command.Endpoint,Percent=command.Percent,Mute=command.Mute,SessionKey=command.SessionKey,TargetEndpoint=command.TargetEndpoint,IncludeSessions=command.IncludeSessions,Settings=captured};
             lock(gate){
             if(disposed||shuttingDown||isSystemShuttingDown())return Unknown("音频组件已退出。",false);
@@ -110,8 +118,10 @@ namespace AtkBattery {
                         DeviceSettings.UseTransientConfiguration(command.Settings??new AudioBindings());
                         if(command.Operation=="read")result=command.IncludeSessions?AudioControl.ReadWithSessions():AudioControl.Read();
                         else if(command.Operation=="output")result=AudioControl.SwitchOutput(command.Target,command.Endpoint);
+                        else if(command.Operation=="output-id")result=AudioControl.SwitchOutputById(command.Endpoint);
                         else if(command.Operation=="input")result=AudioControl.SwitchInput(command.Endpoint);
                         else if(command.Operation=="mute")result=AudioControl.SetHeadsetMicrophoneMute(command.Mute,command.Endpoint);
+                        else if(command.Operation=="endpoint-mute")result=AudioControl.SetEndpointMute(command.Endpoint,command.Mute);
                         else if(command.Operation=="volume")result=AudioControl.SetOutputVolume(command.Endpoint,command.Percent);
                         else if(command.Operation=="session-volume")result=AudioControl.SetAppSessionVolume(command.Endpoint,command.SessionKey,command.Percent);
                         else if(command.Operation=="session-mute")result=AudioControl.SetAppSessionMute(command.Endpoint,command.SessionKey,command.Mute);

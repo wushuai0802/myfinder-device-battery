@@ -388,6 +388,7 @@ namespace AtkBattery {
         [DataMember(Name="vendorId")] public int VendorId;
         [DataMember(Name="productId")] public int ProductId;
         [DataMember(Name="product")] public string Product;
+        [DataMember(Name="inferredKind",EmitDefaultValue=false)] public string InferredKind;
         [DataMember(Name="collections")] public UnadaptedCollection[] Collections;
         internal static bool Word(int value){return value>=0&&value<=65535;}
         internal static string CleanProduct(string value){

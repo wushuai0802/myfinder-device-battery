@@ -678,6 +678,39 @@ static class BackdropAndMicroAnimTests {
         Check(firstHandle != null && firstTickRuns == 1 && cancelledSiblingRuns == 0 && !SharedMotionDriver.IsRunning && SharedMotionDriver.ActiveCount == 0,
             "SharedMotionDriver skips sibling subscriber unsubscribed earlier in the same tick");
 
+        // 9. Adaptive high-refresh VSync timing layout, integer-divisor stride math and overload protection
+        Check(SharedMotionDriver.DwmTimingInfoSize == 292,
+            "SharedMotionDriver.DwmTimingInfo matches exact 292-byte Windows SDK layout: " + SharedMotionDriver.DwmTimingInfoSize);
+        Check(SharedMotionDriver.ComputeBaseStride(60) == 1
+            && SharedMotionDriver.ComputeBaseStride(75) == 1
+            && SharedMotionDriver.ComputeBaseStride(120) == 1
+            && SharedMotionDriver.ComputeBaseStride(144) == 1
+            && SharedMotionDriver.ComputeBaseStride(165) == 1,
+            "ComputeBaseStride keeps 60-165Hz at 1:1 native VSync");
+        Check(SharedMotionDriver.ComputeBaseStride(240) == 2
+            && SharedMotionDriver.ComputeBaseStride(280) == 2
+            && SharedMotionDriver.ComputeBaseStride(300) == 2
+            && SharedMotionDriver.ComputeBaseStride(360) == 3
+            && SharedMotionDriver.ComputeBaseStride(480) == 4
+            && SharedMotionDriver.ComputeBaseStride(540) == 4,
+            "ComputeBaseStride selects zero-judder integer divisors for 240-540Hz");
+        Check(SharedMotionDriver.ComputeBaseStride(0) == 1
+            && SharedMotionDriver.ComputeBaseStride(-120) == 1
+            && SharedMotionDriver.ComputeBaseStride(double.NaN) == 1
+            && SharedMotionDriver.ComputeBaseStride(9999) == 1,
+            "ComputeBaseStride guards invalid refresh rates safely");
+        int overStreak = 0, underStreak = 0, extra = 0;
+        for (int f = 0; f < 4; f++) {
+            extra = SharedMotionDriver.UpdateAdaptiveExtraStride(144.0, 1, extra, 6.2, ref overStreak, ref underStreak);
+        }
+        Check(extra == 1, "UpdateAdaptiveExtraStride raises stride after 4 frames >72% budget (144Hz -> 72fps protection)");
+        for (int f = 0; f < 18; f++) {
+            extra = SharedMotionDriver.UpdateAdaptiveExtraStride(144.0, 1, extra, 2.0, ref overStreak, ref underStreak);
+        }
+        Check(extra == 0, "UpdateAdaptiveExtraStride recovers to native VSync after 18 light frames <45% next budget");
+        Check(SharedMotionDriver.DetectedRefreshHz >= 24.0 && SharedMotionDriver.EffectiveStride >= 1,
+            "SharedMotionDriver exposes valid DetectedRefreshHz=" + SharedMotionDriver.DetectedRefreshHz + " stride=" + SharedMotionDriver.EffectiveStride);
+
         Console.WriteLine("PASS SpringPhysics closed-form ODE, retargeting and 0% idle SharedMotionDriver");
     }
 
@@ -1117,6 +1150,7 @@ static class BackdropAndMicroAnimTests {
             TestBackdropClockRollbackResilience();
             TestMicroAnimationSafetyGuards();
             TestTaskbarOverlayMultiMonitorAndRecoveryGuards();
+            TestShowcaseTrayLayoutsLucideIconsAndZeroIdleMotion();
         } catch (Exception ex) {
             failures++;
             Console.WriteLine("UNHANDLED EXCEPTION: " + ex);
@@ -1311,5 +1345,173 @@ static class BackdropAndMicroAnimTests {
         }
 
         Console.WriteLine("PASS taskbar overlay multi-monitor placement, per-monitor recovery budget, style sizing, and pending-flag guards");
+    }
+
+    static void TestShowcaseTrayLayoutsLucideIconsAndZeroIdleMotion() {
+        var prev = DeviceSettings.Current.Clone();
+        try {
+            // 1. Lucide vector icon draw smoke check
+            string[] icons = { "eye", "eye-off", "plus", "grip", "star", "sparkles", "crown", "coffee", "heart", "check-circle", "alert-circle", "info-circle", "mic", "mic-off", "speaker" };
+            using (var bmp = new Bitmap(64, 64, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            using (var g = Graphics.FromImage(bmp)) {
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                for (int i = 0; i < icons.Length; i++) {
+                    g.Clear(Color.Transparent);
+                    CompactRenderer.DrawSymbol(g, icons[i], new RectangleF(8f, 8f, 24f, 24f), Color.White);
+                }
+            }
+            Check(true, "all Lucide eye/badge/toast icons render cleanly without throwing");
+
+            // 2. WirelessLayout.Build includes only ShowInTrayPanel && HasAudioCapability && !Hidden showcase cards
+            var pref = new AudioBindings { Theme = "dark", ReducedMotion = true, RememberReadings = false, PanelLayout = "ring" };
+            pref.ShowcaseDevices = new List<ShowcaseDeviceEntry> {
+                new ShowcaseDeviceEntry { Id = "showcase:custom:HIDE001", Name = "Hidden Wall", Kind = "keyboard", AudioRole = "none", ShowInTrayPanel = false },
+                new ShowcaseDeviceEntry { Id = "showcase:audio:SYNC001", Name = "Studio Mic", Kind = "mic", AudioRole = "input", InputEndpointId = "ep-mic-1", ShowInTrayPanel = true, Hidden = false },
+                new ShowcaseDeviceEntry { Id = "showcase:audio:OFF001", Name = "Not Synced Out", Kind = "speaker", AudioRole = "output", OutputEndpointId = "ep-out-1", ShowInTrayPanel = false, Hidden = false },
+                new ShowcaseDeviceEntry { Id = "showcase:audio:HID001", Name = "Hidden Mic", Kind = "mic", AudioRole = "input", InputEndpointId = "ep-mic-2", ShowInTrayPanel = true, Hidden = true }
+            };
+            DeviceSettings.UseTransientConfiguration(pref);
+            using (var owner = new TrayContext(false,
+                delegate(bool b) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 70, TimestampUtc = DateTime.UtcNow } }; },
+                null, null,
+                delegate { return new AudioReading { ConsoleInputId = "ep-mic-1", Devices = new[] { new AudioDeviceChoice { Id = "ep-mic-1", Name = "Studio Mic", Flow = 1, Muted = true } } }; },
+                false, null, null, null, delegate { return false; }, null, null, null, null, null)) {
+                owner.NativeMousePresent = true;
+                owner.Current = new BatteryReading { Percent = 70, TimestampUtc = DateTime.UtcNow };
+                owner.Audio = new AudioReading { ConsoleInputId = "ep-mic-1", Devices = new[] { new AudioDeviceChoice { Id = "ep-mic-1", Name = "Studio Mic", Flow = 1, Muted = true } } };
+                Check(owner.UseWirelessLayout, "UseWirelessLayout activates when tray-synced showcase audio card exists");
+
+                string[] modes = { "ring", "bars", "grid" };
+                for (int m = 0; m < modes.Length; m++) {
+                    pref.PanelLayout = modes[m];
+                    DeviceSettings.UseTransientConfiguration(pref);
+                    var wl = WirelessLayout.Build(owner, 0, 100000, false);
+                    Check(wl.All.Exists(delegate(WirelessCard c) { return c.Id == "showcase:audio:SYNC001" && c.ShowcaseAudio; }), modes[m] + " layout includes tray-synced audio showcase card");
+                    Check(!wl.All.Exists(delegate(WirelessCard c) { return c.Id == "showcase:custom:HIDE001" || c.Id == "showcase:audio:OFF001" || c.Id == "showcase:audio:HID001"; }),
+                        modes[m] + " layout excludes non-synced, pure, and hidden showcase cards");
+                    var nav = new PopupNavigation();
+                    var ctrls = PopupPages.Build(owner, nav, false, wl);
+                    Check(ctrls.Exists(delegate(PopupControl c) { return c.Id == PopupPages.ShowcaseInputDefaultIdBase && c.EndpointId == "ep-mic-1"; }),
+                        modes[m] + " layout wires ShowcaseInputDefaultIdBase button");
+                    Check(ctrls.Exists(delegate(PopupControl c) { return c.Id == PopupPages.ShowcaseMicMuteIdBase && c.Checked && c.EndpointId == "ep-mic-1"; }),
+                        modes[m] + " layout wires ShowcaseMicMuteIdBase button with live muted state");
+                    using (var bmp = new Bitmap(VisualDesign.PanelWidth, Math.Max(120, wl.Size.Height), System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+                    using (var g = Graphics.FromImage(bmp)) {
+                        CompactRenderer.PaintWireless(g, owner, wl, true, new PanelFeedback());
+                    }
+                }
+            }
+
+            // 3. Zero idle driver count after creating/disposing button & toast in ReducedMotion
+            using (var font = new Font("Microsoft YaHei UI", 12f, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var btn = new ControlCenterButton("测试", ThemePalette.Current(true), true, font))
+            using (var toast = new ControlCenterToast(ThemePalette.Current(true), true, 1f)) {
+                toast.ShowMessage("已保存", ControlCenterToastTone.Success);
+                toast.BeginDismiss(false);
+            }
+            Check(SharedMotionDriver.ActiveCount == 0, "SharedMotionDriver stays at 0 active subscribers under ReducedMotion after button/toast use");
+
+            // 4. ControlCenterToast uses SharedMotionDriver (no progressTimer) and pauses countdown on hover when motion is enabled
+            Check(typeof(ControlCenterToast).GetField("progressTimer", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic) == null,
+                "ControlCenterToast has no separate 50ms progressTimer");
+            var motionPref = new AudioBindings { Theme = "dark", ReducedMotion = false, EnableMicroAnimations = true, RememberReadings = false };
+            DeviceSettings.UseTransientConfiguration(motionPref);
+            using (var hostForm = new Form { StartPosition = FormStartPosition.Manual, Location = new Point(-2400, -2400), ClientSize = new Size(420, 120), ShowInTaskbar = false })
+            using (var toast = new ControlCenterToast(ThemePalette.Current(true), true, 1f) { Width = 320 }) {
+                hostForm.Controls.Add(toast);
+                hostForm.Show();
+                toast.ShowMessage("已调整顺序", ControlCenterToastTone.Success, 2000);
+                var waitRun = System.Diagnostics.Stopwatch.StartNew();
+                while (toast.ProgressValue >= 0.99f && waitRun.ElapsedMilliseconds < 400) {
+                    Application.DoEvents();
+                    Thread.Sleep(10);
+                }
+                float progressRunning = toast.ProgressValue;
+                Check(progressRunning < 0.99f && SharedMotionDriver.ActiveCount >= 1,
+                    "ControlCenterToast advances progress via SharedMotionDriver (progress=" + progressRunning + ")");
+                var onEnter = typeof(ControlCenterToast).GetMethod("OnMouseEnter", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                onEnter.Invoke(toast, new object[] { EventArgs.Empty });
+                float progressAtHover = toast.ProgressValue;
+                var waitHover = System.Diagnostics.Stopwatch.StartNew();
+                while (waitHover.ElapsedMilliseconds < 180) {
+                    Application.DoEvents();
+                    Thread.Sleep(10);
+                }
+                Check(Math.Abs(toast.ProgressValue - progressAtHover) < 0.001f,
+                    "ControlCenterToast freezes countdown while hovered");
+                toast.BeginDismiss(false);
+                hostForm.Close();
+            }
+
+            // 5. SelectPage slide animation causes zero pageHost.Layout events during slide and restores DockStyle.Top
+            using (var owner = new TrayContext(false,
+                delegate(bool b) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 75, TimestampUtc = DateTime.UtcNow } }; },
+                null, null,
+                delegate { return new AudioReading { Devices = new AudioDeviceChoice[0] }; },
+                false, null, null, null, delegate { return false; }, null, null, null, null, null)) {
+                owner.NativeMousePresent = true;
+                owner.Current = new BatteryReading { Percent = 75, TimestampUtc = DateTime.UtcNow };
+                using (var form = new ControlCenterForm(owner, ControlCenterPage.Devices, null, null)) {
+                    form.StartPosition = FormStartPosition.Manual;
+                    form.Bounds = new Rectangle(-2400, -2400, 980, 680);
+                    form.Show();
+                    Application.DoEvents();
+                    var pageHost = typeof(ControlCenterForm).GetField("pageHost", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(form) as Panel;
+                    var slideField = typeof(ControlCenterForm).GetField("pageSlideContent", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                    int layoutDuringSlide = 0;
+                    pageHost.Layout += delegate {
+                        if (slideField.GetValue(form) != null) layoutDuringSlide++;
+                    };
+                    form.SelectPage(ControlCenterPage.Appearance);
+                    var swSlide = System.Diagnostics.Stopwatch.StartNew();
+                    while (slideField.GetValue(form) != null && swSlide.ElapsedMilliseconds < 600) {
+                        Application.DoEvents();
+                        Thread.Sleep(8);
+                    }
+                    Check(layoutDuringSlide == 0, "SelectPage triggers zero pageHost.Layout events during slide (got=" + layoutDuringSlide + ")");
+                    Check(slideField.GetValue(form) == null && pageHost.Controls.Count > 0 && pageHost.Controls[0].Dock == DockStyle.Top,
+                        "SelectPage restores DockStyle.Top and clears slide handle after convergence");
+                    form.Close();
+                    Application.DoEvents();
+                }
+            }
+
+            // 6. CompactRenderer control ClearType nesting isolation & 150% DPI SetClip accuracy (y > 184)
+            using (var bmp = new Bitmap(600, 300, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            using (var g = Graphics.FromImage(bmp)) {
+                g.Clear(Color.FromArgb(24, 20, 14));
+                var stOuter = g.Save();
+                g.ScaleTransform(1.5f, 1.5f);
+                using (var clip = VisualDesign.RoundRect(2f, 2f, 396f, 180f, 16f)) {
+                    var stInner = g.Save();
+                    g.SetClip(clip, System.Drawing.Drawing2D.CombineMode.Intersect);
+                    using (CompactRenderer.BeginControlTextSurface(g)) {
+                        // Draw well below logical y=184 in device space: logical y=138..160 => device y=207..240
+                        CompactRenderer.DrawLabel(g, "专属侧栏勋章", new RectangleF(108f, 138f, 96f, 22f), 11f, false, Color.FromArgb(228, 204, 152), StringAlignment.Center);
+                        // Draw past logical clip bottom (182): logical y=174..196 => device y=261..294 (clip bottom = 273)
+                        CompactRenderer.DrawLabel(g, "CLIPOUT", new RectangleF(108f, 174f, 96f, 22f), 11f, false, Color.FromArgb(228, 204, 152), StringAlignment.Center);
+                        // Nested alpha scope must bypass native GDI ClearType and keep working
+                        using (CompactRenderer.BeginOffscreenAlphaText()) {
+                            CompactRenderer.DrawLabel(g, "ALPHA", new RectangleF(240f, 138f, 80f, 22f), 11f, false, Color.FromArgb(228, 204, 152), StringAlignment.Center);
+                        }
+                    }
+                    g.Restore(stInner);
+                }
+                g.Restore(stOuter);
+                int inside = 0, outside = 0;
+                for (int y = 204; y < 244; y++) for (int x = 160; x < 310; x++) {
+                    Color c = bmp.GetPixel(x, y);
+                    if (c.R > 160 && c.G > 140) inside++;
+                }
+                for (int y = 274; y < 298; y++) for (int x = 160; x < 310; x++) {
+                    Color c = bmp.GetPixel(x, y);
+                    if (c.R > 160 && c.G > 140) outside++;
+                }
+                Check(inside > 120 && outside == 0,
+                    "BeginControlTextSurface preserves 150% DPI SetClip bounds without clipping lower text (inside=" + inside + ", outside=" + outside + ")");
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(prev);
+        }
     }
 }

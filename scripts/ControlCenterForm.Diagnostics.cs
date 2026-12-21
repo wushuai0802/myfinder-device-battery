@@ -11,6 +11,27 @@ using AtkBattery;
 
 namespace AtkBatteryTray {
     internal sealed partial class ControlCenterForm : Form {
+        string supporterClaimCode;
+
+        string CurrentSupporterClaimCode {
+            get {
+                if (String.IsNullOrEmpty(supporterClaimCode)) {
+                    supporterClaimCode = SupporterBadgeVerifier.GenerateClaimCode();
+                }
+                return supporterClaimCode;
+            }
+        }
+
+        void OpenSupporterClaimDialog() {
+            if (closing || IsDisposed) return;
+            string code = CurrentSupporterClaimCode;
+            using (var dlg = new SupporterClaimDialog(palette, dark, code, owner.FeedbackReplies.Store)) {
+                if (dlg.ShowDialog(this) == DialogResult.OK) {
+                    ShowNotice("登记已发送！维护者核对后将把感谢码直接回复到「我的反馈」");
+                }
+            }
+        }
+
         void CopyDiagnosticTextSafely(string text, string successNotice) {
             try {
                 if (copyText != null) copyText(text);
@@ -225,6 +246,11 @@ namespace AtkBatteryTray {
             inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             inner.Controls.Add(descLbl, 0, inner.RowCount - 1);
 
+            var perksPanel = BuildSupportPerksComparisonPanel();
+            inner.RowCount++;
+            inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            inner.Controls.Add(perksPanel, 0, inner.RowCount - 1);
+
             if (activeBadge != null) {
                 Color badgeAccent = VisualDesign.HighContrast ? palette.Accent : activeBadge.AccentColor(dark);
                 Color bannerTone = (!VisualDesign.HighContrast && activeBadge.IsFounder)
@@ -390,7 +416,7 @@ namespace AtkBatteryTray {
                 var showRailToggle = new ControlCenterToggle(palette, dark, uiScale) {
                     Name = "ShowSupporterBadgeToggle",
                     Checked = pref == null || !pref.HideSupporterBadge,
-                    Margin = Sp(0, 3, 6, 0)
+                    Margin = Sp(0, 3, 6, 4)
                 };
                 showRailToggle.Toggled += delegate {
                     bool nextHide = !showRailToggle.Checked;
@@ -404,15 +430,19 @@ namespace AtkBatteryTray {
                     ForeColor = palette.Foreground,
                     BackColor = Color.Transparent,
                     AutoSize = true,
-                    Margin = Sp(0, 6, 16, 0)
+                    Margin = Sp(0, 6, 16, 4)
                 };
+                var customizeHonorBtn = CreateActionButton("定制荣誉卡片与质感", delegate { OpenSupporterHonorDialog(); });
+                customizeHonorBtn.Name = "CustomizeSupporterHonorButton";
+                customizeHonorBtn.Margin = Sp(0, 0, 8, 4);
                 var changeTokenBtn = CreateActionButton("更换感谢码", delegate { OpenSupporterTokenDialog(); });
                 changeTokenBtn.Name = "ActivateSupporterTokenButton";
-                changeTokenBtn.Margin = Sp(0, 0, 8, 0);
+                changeTokenBtn.Margin = Sp(0, 0, 8, 4);
                 var clearTokenBtn = CreateActionButton("清除勋章", delegate {
                     if (UpdatePreference(delegate(AudioBindings p) {
                         p.SupporterToken = null;
                         p.SupporterBadgeStyle = null;
+                        p.SupporterBadgeTheme = null;
                         p.HideSupporterBadge = false;
                     })) {
                         SyncSupporterRail();
@@ -420,26 +450,61 @@ namespace AtkBatteryTray {
                     }
                 });
                 clearTokenBtn.Name = "ClearSupporterTokenButton";
-                clearTokenBtn.Margin = Padding.Empty;
-                actionRow.Controls.AddRange(new Control[] { showRailToggle, showRailLbl, changeTokenBtn, clearTokenBtn });
+                clearTokenBtn.Margin = Sp(0, 0, 0, 4);
+                actionRow.Controls.AddRange(new Control[] { showRailToggle, showRailLbl, customizeHonorBtn, changeTokenBtn, clearTokenBtn });
                 badgePanel.Controls.Add(actionRow, 0, 1);
 
                 inner.RowCount++;
                 inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 inner.Controls.Add(badgePanel, 0, inner.RowCount - 1);
             } else {
+                string claimCode = CurrentSupporterClaimCode;
+                var claimHintRow = new FlowLayoutPanel {
+                    Name = "SupporterClaimCodeRow",
+                    FlowDirection = FlowDirection.LeftToRight,
+                    WrapContents = true,
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    BackColor = Color.Transparent,
+                    Margin = Sp(0, 10, 0, 0),
+                    Padding = Padding.Empty
+                };
+                var claimLbl = new Label {
+                    Name = "SupporterClaimCodeLabel",
+                    Text = "收款备注暗号（可选填）：" + claimCode,
+                    Font = subBoldFont,
+                    ForeColor = palette.Foreground,
+                    BackColor = Color.Transparent,
+                    AutoSize = true,
+                    Margin = Sp(0, 6, 8, 4)
+                };
+                var copyClaimBtn = CreateActionButton("复制暗号", delegate {
+                    CopyDiagnosticTextSafely(claimCode, "已复制备注暗号：" + claimCode);
+                });
+                copyClaimBtn.Name = "CopySupporterClaimCodeButton";
+                copyClaimBtn.Margin = Sp(0, 0, 8, 4);
+                claimHintRow.Controls.Add(claimLbl);
+                claimHintRow.Controls.Add(copyClaimBtn);
+                inner.RowCount++;
+                inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                inner.Controls.Add(claimHintRow, 0, inner.RowCount - 1);
+
                 var activateRow = new FlowLayoutPanel {
                     FlowDirection = FlowDirection.LeftToRight,
                     WrapContents = true,
                     AutoSize = true,
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
                     BackColor = Color.Transparent,
-                    Margin = Sp(0, 12, 0, 0),
+                    Margin = Sp(0, 8, 0, 0),
                     Padding = Padding.Empty
                 };
-                var activateBtn = CreateActionButton("已有感谢码？点此激活支持者勋章", delegate { OpenSupporterTokenDialog(); });
+                var claimBtn = CreateActionButton("已赞赏？登记领取感谢码", delegate { OpenSupporterClaimDialog(); }, false, true, "sparkles");
+                claimBtn.Name = "ClaimSupporterTokenButton";
+                claimBtn.Margin = Sp(0, 0, 8, 4);
+                var activateBtn = CreateActionButton("已有感谢码？点此激活", delegate { OpenSupporterTokenDialog(); });
                 activateBtn.Name = "ActivateSupporterTokenButton";
-                activateBtn.Margin = Padding.Empty;
+                activateBtn.Margin = Sp(0, 0, 0, 4);
+                activateRow.Controls.Add(claimBtn);
                 activateRow.Controls.Add(activateBtn);
                 inner.RowCount++;
                 inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -448,6 +513,109 @@ namespace AtkBatteryTray {
 
             supportCard.Controls.Add(inner);
             return supportCard;
+        }
+
+        Control BuildSupportPerksComparisonPanel() {
+            var grid = new TableLayoutPanel {
+                Name = "SupportPerksComparisonPanel",
+                Dock = DockStyle.Top,
+                ColumnCount = 2,
+                RowCount = 1,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                BackColor = Color.Transparent,
+                Margin = new Padding(0, 0, 0, S(12)),
+                Padding = Padding.Empty
+            };
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+            grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            Color freeBg = VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(palette.Card, palette.Border, dark ? 22 : 14);
+            Color supAccent = VisualDesign.HighContrast ? palette.Accent : (dark ? Color.FromArgb(245, 196, 81) : Color.FromArgb(196, 132, 18));
+            Color supBg = VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(palette.Card, supAccent, dark ? 18 : 12);
+            Color freeBorder = VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(dark ? 110 : 88, palette.Border);
+            Color supBorder = VisualDesign.HighContrast ? palette.Accent : Color.FromArgb(dark ? 120 : 96, supAccent);
+
+            Func<string, string, string, Color, Color, Color, Control> makeCol = delegate(string name, string headText, string bodyText, Color bg, Color border, Color headColor) {
+                var box = new BufferedPanel {
+                    Name = name,
+                    Dock = DockStyle.Fill,
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    MinimumSize = new Size(S(200), S(82)),
+                    BackColor = bg,
+                    Padding = Sp(12, 9, 12, 9),
+                    Margin = Sp(name.EndsWith("Free") ? 0 : 6, 0, name.EndsWith("Free") ? 6 : 0, 0)
+                };
+                box.Paint += delegate(object sender, PaintEventArgs e) {
+                    var g = e.Graphics;
+                    g.Clear(VisualDesign.HighContrast ? SystemColors.Window : palette.Card);
+                    float cs = ControlCenterTokens.ScaleFor(box, uiScale);
+                    var st = g.Save();
+                    g.ScaleTransform(cs, cs);
+                    try {
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                        var rect = new RectangleF(1f, 1f, Math.Max(4f, box.Width / cs - 2f), Math.Max(4f, box.Height / cs - 2f));
+                        CompactRenderer.Fill(g, rect, bg, 8f);
+                        using (var p = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, 8f))
+                        using (var pen = new Pen(border, 1f)) g.DrawPath(pen, p);
+                    } finally { g.Restore(st); }
+                };
+                // 必须使用 DockStyle.Fill，防止 Panel.GetPreferredSize 忽略 DockTop 子控件宽度导致双栏塌陷成细条
+                var colTbl = new TableLayoutPanel {
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    Dock = DockStyle.Fill,
+                    ColumnCount = 1,
+                    RowCount = 2,
+                    BackColor = Color.Transparent,
+                    Margin = Padding.Empty,
+                    Padding = Padding.Empty
+                };
+                colTbl.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+                colTbl.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                colTbl.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                var headLbl = new Label {
+                    Text = headText,
+                    Font = subBoldFont,
+                    ForeColor = headColor,
+                    BackColor = Color.Transparent,
+                    AutoSize = true,
+                    Margin = new Padding(0, 0, 0, S(4))
+                };
+                var bodyLbl = new Label {
+                    Text = bodyText,
+                    Font = subFont,
+                    ForeColor = VisualDesign.HighContrast ? SystemColors.WindowText : secondary,
+                    BackColor = Color.Transparent,
+                    AutoSize = true,
+                    MaximumSize = new Size(S(280), 0),
+                    Margin = Padding.Empty
+                };
+                box.SizeChanged += delegate {
+                    int maxW = Math.Max(S(140), box.ClientSize.Width - box.Padding.Horizontal - S(4));
+                    if (bodyLbl.MaximumSize.Width != maxW) {
+                        bodyLbl.MaximumSize = new Size(maxW, 0);
+                    }
+                };
+                colTbl.Controls.Add(headLbl, 0, 0);
+                colTbl.Controls.Add(bodyLbl, 0, 1);
+                box.Controls.Add(colTbl);
+                return box;
+            };
+
+            grid.Controls.Add(makeCol(
+                "SupportPerksFree",
+                "✓ 永久免费核心功能",
+                "全品类外设电量读取 · 托盘/任务栏/桌面组件 · 自定义真机图墙 · DPI 与音源切换 · 备份迁移 · Webhook 手机推送 · 场景自动联动",
+                freeBg, freeBorder, palette.Foreground), 0, 0);
+            grid.Controls.Add(makeCol(
+                "SupportPerksSupporter",
+                "★ 支持者荣誉与典藏视觉",
+                "侧栏 8 款徽章 × 5 套质感金属荣誉卡片 · 6 套典藏透明桌面皮肤 · 桌搭海报 4 套典藏质感底纹与专属荣誉落款",
+                supBg, supBorder, VisualDesign.HighContrast ? palette.Accent : (dark ? Color.FromArgb(250, 214, 120) : Color.FromArgb(148, 92, 10))), 1, 0);
+            return grid;
         }
 
         Control CreateSupporterStyleButton(string styleId, bool selected) {
@@ -631,5 +799,173 @@ namespace AtkBatteryTray {
             return tileCard;
         }
 
+    }
+
+    // 赞赏感谢码免登录登记弹窗：复用现有加密反馈中继直达维护者，支持核对暗号后一键领取。
+    internal sealed class SupporterClaimDialog : ThemedDialog {
+        readonly ThemePalette palette;
+        readonly string claimCode;
+        readonly FeedbackStore feedbackStore;
+        readonly TextBox nickBox;
+        readonly ThemedSegments channelSegments;
+        readonly TextBox codeBox;
+        readonly TextBox orderBox;
+        readonly Label statusLbl;
+        readonly ThemedButton submitBtn;
+        bool submitting;
+
+        internal SupporterClaimDialog(ThemePalette palette, bool dark, string claimCode, FeedbackStore feedbackStore)
+            : base(dark) {
+            this.palette = palette ?? ThemePalette.Current(dark);
+            this.claimCode = String.IsNullOrWhiteSpace(claimCode) ? SupporterBadgeVerifier.GenerateClaimCode() : claimCode.Trim();
+            this.feedbackStore = feedbackStore;
+
+            Text = "登记领取支持者感谢码";
+            Name = "SupporterClaimDialog";
+            ClientSize = new Size(460, 390);
+            BackColor = this.palette.WindowBackground;
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.CenterParent;
+            HandleCreated += delegate { ThemedTitleBar.Apply(Handle, Theme, this.palette.WindowBackground); };
+
+            var root = new TableLayoutPanel {
+                Dock = DockStyle.Fill,
+                ColumnCount = 2,
+                RowCount = 7,
+                Padding = new Padding(22, 16, 22, 16),
+                BackColor = this.palette.WindowBackground
+            };
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 118f));
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+
+            var intro = Caption("提交后将加密送达维护者核对收款记录，确认无误后感谢码会直接回复到「我的反馈」，点一下即可激活。", false, true);
+            intro.BackColor = this.palette.WindowBackground;
+            intro.ForeColor = ControlCenterTokens.SecondaryText(this.palette, dark);
+            intro.Margin = new Padding(0, 0, 0, 12);
+            root.SetColumnSpan(intro, 2);
+            root.Controls.Add(intro, 0, 0);
+
+            var l1 = Caption("展示昵称", false, false);
+            l1.BackColor = this.palette.WindowBackground;
+            l1.Margin = new Padding(0, 6, 8, 8);
+            nickBox = new TextBox { Name = "ClaimNicknameBox", Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 8), BackColor = this.palette.Card, ForeColor = this.palette.Foreground };
+            root.Controls.Add(l1, 0, 1);
+            root.Controls.Add(nickBox, 1, 1);
+
+            var l2 = Caption("赞赏渠道", false, false);
+            l2.BackColor = this.palette.WindowBackground;
+            l2.Margin = new Padding(0, 8, 8, 8);
+            channelSegments = new ThemedSegments(Theme) {
+                Name = "ClaimChannelSegments",
+                Dock = DockStyle.Fill,
+                Height = 36,
+                Margin = new Padding(0, 2, 0, 8)
+            };
+            channelSegments.AddOption("ChannelWeChat", "微信赞赏", "微信");
+            channelSegments.AddOption("ChannelAlipay", "支付宝赞赏", "支付宝");
+            channelSegments.SelectedIndex = 0;
+            root.Controls.Add(l2, 0, 2);
+            root.Controls.Add(channelSegments, 1, 2);
+
+            var l3 = Caption("收款备注暗号", false, false);
+            l3.BackColor = this.palette.WindowBackground;
+            l3.Margin = new Padding(0, 6, 8, 8);
+            codeBox = new TextBox { Name = "ClaimCodeBox", Dock = DockStyle.Fill, Text = this.claimCode, Margin = new Padding(0, 2, 0, 8), BackColor = this.palette.Card, ForeColor = this.palette.Foreground };
+            root.Controls.Add(l3, 0, 3);
+            root.Controls.Add(codeBox, 1, 3);
+
+            var l4 = Caption("订单后 6 位/时间", false, false);
+            l4.BackColor = this.palette.WindowBackground;
+            l4.Margin = new Padding(0, 6, 8, 8);
+            orderBox = new TextBox { Name = "ClaimOrderHintBox", Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 8), BackColor = this.palette.Card, ForeColor = this.palette.Foreground };
+            root.Controls.Add(l4, 0, 4);
+            root.Controls.Add(orderBox, 1, 4);
+
+            statusLbl = Caption("提示：不需要填写完整订单号或任何个人隐私信息；不含 GitHub 账号也可提交。", false, true);
+            statusLbl.BackColor = this.palette.WindowBackground;
+            statusLbl.ForeColor = ControlCenterTokens.SecondaryText(this.palette, dark);
+            statusLbl.Margin = new Padding(0, 4, 0, 12);
+            root.SetColumnSpan(statusLbl, 2);
+            root.Controls.Add(statusLbl, 0, 5);
+
+            var foot = new FlowLayoutPanel {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                FlowDirection = FlowDirection.RightToLeft,
+                BackColor = this.palette.WindowBackground,
+                Margin = Padding.Empty
+            };
+            var cancelBtn = new ThemedButton(Theme) { Text = "取消", DialogResult = DialogResult.Cancel, AutoSize = true };
+            submitBtn = new ThemedButton(Theme, ThemedButtonKind.Primary) { Name = "SubmitSupporterClaimButton", Text = "提交登记", AutoSize = true };
+            submitBtn.Click += delegate { SubmitClaim(); };
+            foot.Controls.Add(cancelBtn);
+            foot.Controls.Add(submitBtn);
+            root.SetColumnSpan(foot, 2);
+            root.Controls.Add(foot, 0, 6);
+
+            AcceptButton = submitBtn;
+            CancelButton = cancelBtn;
+            Controls.Add(root);
+        }
+
+        void SubmitClaim() {
+            if (submitting) return;
+            string nick = (nickBox.Text ?? "").Trim();
+            if (nick.Length < 1) {
+                statusLbl.Text = "请填写你希望展示在勋章上的昵称。";
+                nickBox.Focus();
+                return;
+            }
+            if (nick.Length > 32) nick = nick.Substring(0, 32);
+            string code = (codeBox.Text ?? "").Trim().ToUpperInvariant();
+            if (String.IsNullOrEmpty(code)) code = claimCode;
+            string channel = channelSegments.SelectedIndex == 1 ? "支付宝" : "微信";
+            string orderHint = (orderBox.Text ?? "").Trim();
+            if (orderHint.Length > 64) orderHint = orderHint.Substring(0, 64);
+
+            string desc = "[赞赏感谢码登记][" + code + "]\r\n"
+                + "昵称：" + nick + "\r\n"
+                + "渠道：" + channel + "\r\n"
+                + "暗号：" + code + "\r\n"
+                + "时间/订单尾号：" + (orderHint.Length > 0 ? orderHint : "未填写") + "\r\n"
+                + "版本：" + AppRuntime.Version;
+
+            submitting = true;
+            submitBtn.Enabled = false;
+            statusLbl.Text = "正在安全提交登记…";
+            var store = feedbackStore ?? new FeedbackStore(null);
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate {
+                FeedbackResult res;
+                try {
+                    var client = new FeedbackClient(FeedbackRelay.Url, new FeedbackHttp(), FeedbackSession.Current, 20000, store);
+                    res = client.Submit("other", desc, "", System.Threading.CancellationToken.None);
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("supporter_claim", ex.GetType().Name);
+                    res = new FeedbackResult(FeedbackResultKind.Unavailable);
+                }
+                try {
+                    if (!IsDisposed && IsHandleCreated) {
+                        BeginInvoke((MethodInvoker)delegate {
+                            submitting = false;
+                            if (IsDisposed) return;
+                            submitBtn.Enabled = true;
+                            if (res != null && res.Kind == FeedbackResultKind.Success) {
+                                DialogResult = DialogResult.OK;
+                                Close();
+                            } else if (res != null && res.Kind == FeedbackResultKind.RateLimited) {
+                                statusLbl.Text = "提交过于频繁，请稍后再试。";
+                            } else {
+                                statusLbl.Text = "暂无法连接反馈通道，请检查网络后重试。";
+                            }
+                        });
+                    }
+                } catch (InvalidOperationException) {
+                    submitting = false;
+                }
+            });
+        }
     }
 }

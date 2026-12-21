@@ -15,10 +15,18 @@ namespace AtkBatteryTray {
         readonly Action<string> copyText;
         readonly Action<string> openLink;
         readonly ControlCenterRail rail;
+        readonly Panel pageViewport;
         readonly Panel pageHost;
-        readonly Panel noticeBar;
+        readonly FluentOverlayScrollBar overlayScrollBar;
+        readonly PageTransitionOverlay pageTransitionOverlay;
+        readonly ControlCenterToast noticeBar;
         readonly Label noticeLabel;
         readonly Timer noticeTimer = new Timer { Interval = 3600 };
+        readonly SpringChannel pageSlideT = new SpringChannel(0f, new SpringParams(460f, 0.96f, 0.008f, 0.05f));
+        object pageMotionHandle;
+        Control pageSlideContent;
+        bool cardDragActive;
+        Action cancelActiveCardDrag;
         readonly ContextMenuStrip pickerMenu = new ContextMenuStrip();
         readonly Timer skinStateTimer = new Timer { Interval = 650 };
         readonly Timer deferredRefreshTimer = new Timer { Interval = 120 };
@@ -87,12 +95,13 @@ namespace AtkBatteryTray {
             rail = new ControlCenterRail(palette, dark, uiScale);
             rail.SelectedPage = currentPage;
             rail.PageSelected += delegate(object sender, ControlCenterPage page) { SelectPage(page); };
+            rail.SupporterBadgeClicked += delegate { OpenSupporterHonorDialog(); };
 
-            noticeBar = new Panel { Dock = DockStyle.Bottom, Height = S(32), Visible = false, Padding = Sp(28, 5, 28, 5) };
+            noticeBar = new ControlCenterToast(palette, dark, uiScale);
             ThemedContextMenu.Apply(pickerMenu);
-            noticeLabel = new Label { Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
+            noticeLabel = new Label { AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft, Visible = false };
             noticeBar.Controls.Add(noticeLabel);
-            noticeTimer.Tick += delegate { noticeTimer.Stop(); if (!IsDisposed) noticeBar.Visible = false; };
+            noticeTimer.Tick += delegate { noticeTimer.Stop(); if (!IsDisposed) noticeBar.BeginDismiss(true); };
             skinStateTimer.Tick += delegate {
                 skinStateTimer.Stop();
                 if (!IsDisposed && !Disposing && !closing && (currentPage == ControlCenterPage.DesktopPlugins || currentPage == ControlCenterPage.Settings)) RebuildCurrentPage();
@@ -107,26 +116,58 @@ namespace AtkBatteryTray {
                 RefreshData();
             };
 
-            pageHost = new BufferedPanel { Dock = DockStyle.Fill, AutoScroll = true, Padding = Sp(30, 14, 30, 24) };
+            pageViewport = new Panel {
+                Name = "PageViewportHost",
+                Dock = DockStyle.Fill,
+                BackColor = palette.WindowBackground,
+                Padding = Padding.Empty,
+                Margin = Padding.Empty
+            };
+            var innerHost = new FluentScrollInnerPanel {
+                AutoScroll = true,
+                Padding = Sp(30, 14, 30, 24),
+                BackColor = palette.WindowBackground
+            };
+            pageHost = innerHost;
             DialogScrollbars.Track(pageHost, dialogTheme);
+            overlayScrollBar = new FluentOverlayScrollBar(innerHost, palette, dark, uiScale);
+            pageTransitionOverlay = new PageTransitionOverlay { Name = "PageTransitionOverlay" };
+            pageTransitionOverlay.InteractionInterrupted += delegate { EndPageSlideAnimation(); };
+            innerHost.ViewportScrolled += delegate {
+                if (IsDisposed || Disposing || closing) return;
+                SyncPageViewportLayout();
+                overlayScrollBar.PokeVisible();
+            };
+            pageViewport.Resize += delegate {
+                if (IsDisposed || Disposing || closing) return;
+                SyncPageViewportLayout();
+            };
             pageHost.MouseDown += delegate { if (globalSearchExpanded) CollapseGlobalSearch(); };
             rail.MouseDown += delegate { if (globalSearchExpanded) CollapseGlobalSearch(); };
+            pageViewport.Controls.Add(pageHost);
+            pageViewport.Controls.Add(overlayScrollBar);
+            pageViewport.Controls.Add(pageTransitionOverlay);
+            overlayScrollBar.BringToFront();
 
             InitializeGlobalSearch();
 
-            Controls.Add(pageHost);
+            Controls.Add(pageViewport);
             Controls.Add(globalSearchTopStrip);
-            Controls.Add(noticeBar);
             Controls.Add(rail);
+            Controls.Add(noticeBar);
             Controls.Add(globalSearchDropdown);
+            noticeBar.BringToFront();
             globalSearchDropdown.BringToFront();
 
             ApplyChromeColors();
             RebuildCurrentPage();
             LayoutGlobalSearch();
+            LayoutToast();
             Resize += delegate {
                 if (IsDisposed || Disposing || closing) return;
+                EndPageSlideAnimation();
                 LayoutGlobalSearch();
+                LayoutToast();
             };
             Deactivate += delegate {
                 if (IsDisposed || Disposing || closing) return;
@@ -189,11 +230,54 @@ namespace AtkBatteryTray {
         Label globalSearchCatalogBadge;
         Action layoutGlobalSearchHeader;
         GlobalSearchOutsideClickFilter globalSearchFilter;
-        readonly SpringChannel searchExpandT = new SpringChannel(0f, SpringParams.Smooth);
+        sealed class AutoHeightPagePanel : Panel {
+            bool syncingPageLayout;
+            internal AutoHeightPagePanel() {
+                AutoSize = true;
+                AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            }
+            protected override void OnLayout(LayoutEventArgs levent) {
+                base.OnLayout(levent);
+                if (syncingPageLayout || !AutoSize || AutoSizeMode != AutoSizeMode.GrowAndShrink || IsDisposed || Disposing || Controls.Count == 0) return;
+                syncingPageLayout = true;
+                try {
+                    bool needsRestack = false;
+                    int cursorTop = Padding.Top;
+                    for (int i = Controls.Count - 1; i >= 0; i--) {
+                        var c = Controls[i];
+                        if (c == null || !c.Visible || c.Dock != DockStyle.Top) continue;
+                        int expectedTop = cursorTop + c.Margin.Top;
+                        if (Math.Abs(c.Top - expectedTop) > 1) {
+                            needsRestack = true;
+                            break;
+                        }
+                        cursorTop = expectedTop + c.Height + c.Margin.Bottom;
+                    }
+                    if (needsRestack) {
+                        base.OnLayout(levent);
+                    }
+                    int maxBottom = Padding.Top;
+                    for (int i = 0; i < Controls.Count; i++) {
+                        var c = Controls[i];
+                        if (c == null || !c.Visible) continue;
+                        int b = c.Bottom + c.Margin.Bottom;
+                        if (b > maxBottom) maxBottom = b;
+                    }
+                    int exactH = Math.Max(Padding.Vertical, maxBottom + Padding.Bottom);
+                    if (Math.Abs(Height - exactH) >= 1) Height = exactH;
+                } finally {
+                    syncingPageLayout = false;
+                }
+            }
+        }
+
+        readonly SpringChannel searchExpandT = new SpringChannel(0f, new SpringParams(320f, 0.96f, 0.002f, 0.01f));
+        readonly SpringChannel searchDropT = new SpringChannel(0f, new SpringParams(340f, 0.94f, 0.002f, 0.01f));
         object searchMotionHandle;
         bool globalSearchExpanded;
         bool globalSearchHovered;
         bool globalSearchClearHovered;
+        int cachedSearchContentH = 116;
         Action globalSearchFirstAction;
 
         internal bool GlobalSearchExpanded { get { return globalSearchExpanded; } }
@@ -383,11 +467,16 @@ namespace AtkBatteryTray {
             if (searchMotionHandle != null || IsDisposed) return;
             searchMotionHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
                 if (IsDisposed || Disposing || closing) { searchMotionHandle = null; return false; }
-                bool active = searchExpandT.Step(dt);
+                bool a1 = searchExpandT.Step(dt);
+                bool a2 = searchDropT.Step(dt);
                 LayoutGlobalSearch();
                 if (globalSearchBar != null && !globalSearchBar.IsDisposed) globalSearchBar.Invalidate();
-                if (!active) searchMotionHandle = null;
-                return active;
+                if (!globalSearchExpanded && globalSearchDropdown != null && !globalSearchDropdown.IsDisposed && globalSearchDropdown.Visible && searchDropT.Value <= 0.02f) {
+                    globalSearchDropdown.Visible = false;
+                }
+                bool keep = a1 || a2;
+                if (!keep) searchMotionHandle = null;
+                return keep;
             });
         }
 
@@ -396,9 +485,14 @@ namespace AtkBatteryTray {
             globalSearchExpanded = true;
             globalSearchBar.Cursor = Cursors.IBeam;
             globalSearchInput.Visible = true;
+            if (globalSearchInput.IsHandleCreated) {
+                SendMessageCueBanner(globalSearchInput.Handle, EM_SETCUEBANNER, new IntPtr(1), "输入设备名、型号或设置项… 按 Esc 收起");
+            }
             EnsureSearchOutsideFilter(true);
-            searchExpandT.SetTarget(1f, SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible);
-            if (!searchExpandT.Settled) EnsureSearchMotion();
+            bool anim = SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible;
+            searchExpandT.SetTarget(1f, anim);
+            searchDropT.SetTarget(1f, anim);
+            if (!searchExpandT.Settled || !searchDropT.Settled) EnsureSearchMotion();
             LayoutGlobalSearch();
             RenderGlobalSearchResults(globalSearchInput.Text);
             globalSearchDropdown.Visible = true;
@@ -420,9 +514,13 @@ namespace AtkBatteryTray {
             globalSearchBar.Cursor = NativeCursors.Hand;
             if (globalSearchInput.Focused) pageHost.Focus();
             globalSearchInput.Visible = false;
-            globalSearchDropdown.Visible = false;
-            searchExpandT.SetTarget(0f, SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible);
-            if (!searchExpandT.Settled) EnsureSearchMotion();
+            bool anim = SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible;
+            searchExpandT.SetTarget(0f, anim);
+            searchDropT.SetTarget(0f, anim);
+            if (!anim || searchDropT.Value <= 0.02f) {
+                globalSearchDropdown.Visible = false;
+            }
+            if (!searchExpandT.Settled || !searchDropT.Settled) EnsureSearchMotion();
             LayoutGlobalSearch();
             globalSearchBar.Invalidate();
             if (wasExpanded && deferredDataRefresh) {
@@ -496,27 +594,41 @@ namespace AtkBatteryTray {
             int stripH = globalSearchTopStrip.Height > 0 ? globalSearchTopStrip.Height : S(48);
             int collapsedW = Math.Min(S(280), Math.Max(S(210), stripW - S(260)));
             int expandedW = Math.Min(S(480), Math.Max(S(320), stripW - S(64)));
-            float expandT = Math.Max(0f, Math.Min(1.04f, searchExpandT.Value));
+            float expandT = Math.Max(0f, Math.Min(1f, searchExpandT.Value));
+            float dropT = Math.Max(0f, Math.Min(1f, searchDropT.Value));
             int barW = Math.Max(S(180), Math.Min(stripW - S(32), (int)Math.Round(collapsedW + (expandedW - collapsedW) * expandT)));
-            int barH = S(globalSearchExpanded || expandT > 0.5f ? 34 : 32);
+            int barH = S(34);
             int barX = Math.Max(S(16), (stripW - barW) / 2);
             int barY = Math.Max(S(4), (stripH - barH) / 2);
-            globalSearchBar.SetBounds(barX, barY, barW, barH);
+            var targetBarBounds = new Rectangle(barX, barY, barW, barH);
+            if (globalSearchBar.Bounds != targetBarBounds) {
+                globalSearchBar.SetBounds(barX, barY, barW, barH);
+            }
 
-            int inputLeft = S(34);
-            int inputRightPad = S(32);
-            int ih = Math.Max(S(16), globalSearchInput.PreferredHeight);
-            int iy = Math.Max(S(5), (barH - ih) / 2);
-            globalSearchInput.SetBounds(inputLeft, iy, Math.Max(S(80), barW - inputLeft - inputRightPad), ih);
+            if (globalSearchInput.Visible) {
+                int inputLeft = S(34);
+                int inputRightPad = S(32);
+                int ih = Math.Max(S(16), globalSearchInput.PreferredHeight);
+                int iy = Math.Max(S(5), (barH - ih) / 2);
+                var targetInputBounds = new Rectangle(inputLeft, iy, Math.Max(S(80), barW - inputLeft - inputRightPad), ih);
+                if (globalSearchInput.Bounds != targetInputBounds) {
+                    globalSearchInput.SetBounds(targetInputBounds.X, targetInputBounds.Y, targetInputBounds.Width, targetInputBounds.Height);
+                }
+            }
 
-            if (globalSearchDropdown != null && !globalSearchDropdown.IsDisposed) {
+            if (globalSearchDropdown != null && !globalSearchDropdown.IsDisposed && globalSearchDropdown.Visible) {
                 int ddW = Math.Max(barW, Math.Min(S(500), contentW - S(48)));
                 int ddX = contentLeft + Math.Max(S(16), (contentW - ddW) / 2);
-                int ddY = globalSearchTopStrip.Bottom + S(4);
-                int maxH = Math.Max(S(180), Math.Min(S(400), ClientSize.Height - ddY - S(20)));
-                int contentH = globalSearchResults.PreferredSize.Height + S(52);
-                int ddH = Math.Max(S(116), Math.Min(maxH, contentH));
-                globalSearchDropdown.SetBounds(ddX, ddY, ddW, ddH);
+                int baseDdY = globalSearchTopStrip.Bottom + S(4);
+                int ddY = baseDdY - (int)Math.Round((1f - dropT) * S(8));
+                int maxH = Math.Max(S(180), Math.Min(S(400), ClientSize.Height - baseDdY - S(20)));
+                int contentH = Math.Max(S(116), cachedSearchContentH);
+                int targetDdH = Math.Max(S(116), Math.Min(maxH, contentH));
+                int ddH = Math.Max(S(24), (int)Math.Round(targetDdH * (0.25f + 0.75f * dropT)));
+                var targetDdBounds = new Rectangle(ddX, ddY, ddW, ddH);
+                if (globalSearchDropdown.Bounds != targetDdBounds) {
+                    globalSearchDropdown.SetBounds(targetDdBounds.X, targetDdBounds.Y, targetDdBounds.Width, targetDdBounds.Height);
+                }
             }
         }
 
@@ -528,54 +640,66 @@ namespace AtkBatteryTray {
             try {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                using (CompactRenderer.BeginControlTextSurface(g)) {
                 float lw = globalSearchBar.Width / scale;
                 float lh = globalSearchBar.Height / scale;
-                var rect = new RectangleF(1f, 1f, Math.Max(12f, lw - 2f), Math.Max(12f, lh - 2f));
-                float radius = lh / 2f - 1f;
+                float et = Math.Max(0f, Math.Min(1f, searchExpandT.Value));
+                var rect = new RectangleF(2.5f, 2.5f, Math.Max(12f, lw - 5f), Math.Max(12f, lh - 5f));
+                float radius = rect.Height / 2f;
 
                 Color fill;
                 Color border;
                 if (VisualDesign.HighContrast) {
                     fill = SystemColors.Window;
                     border = globalSearchExpanded ? SystemColors.Highlight : SystemColors.WindowText;
-                } else if (globalSearchExpanded) {
-                    fill = palette.Card;
-                    border = palette.Selected;
                 } else {
-                    int blendAmt = globalSearchHovered ? 255 : (dark ? 205 : 242);
-                    fill = ThemePalette.Blend(palette.WindowBackground, palette.Card, blendAmt);
-                    border = Color.FromArgb(globalSearchHovered ? (dark ? 190 : 175) : (dark ? 128 : 118), palette.Border);
+                    int baseAmt = globalSearchHovered ? 255 : (dark ? 205 : 242);
+                    Color collapsedFill = ThemePalette.Blend(palette.WindowBackground, palette.Card, baseAmt);
+                    Color collapsedBorder = Color.FromArgb(globalSearchHovered ? (dark ? 190 : 175) : (dark ? 128 : 118), palette.Border);
+                    fill = SharedMotionDriver.LerpColor(collapsedFill, palette.Card, et);
+                    Color focusBorder = Color.FromArgb(dark ? 195 : 175, palette.Accent);
+                    border = SharedMotionDriver.LerpColor(collapsedBorder, focusBorder, et);
+                }
+                if (!VisualDesign.HighContrast && et > 0.04f) {
+                    var halo = new RectangleF(rect.X - 1.5f, rect.Y - 1.5f, rect.Width + 3f, rect.Height + 3f);
+                    using (var hp = VisualDesign.RoundRect(halo.X, halo.Y, halo.Width, halo.Height, halo.Height / 2f))
+                    using (var hpen = new Pen(Color.FromArgb((int)Math.Round((dark ? 48 : 34) * et), palette.Accent), 2.5f)) {
+                        g.DrawPath(hpen, hp);
+                    }
                 }
                 CompactRenderer.Fill(g, rect, fill, radius);
                 using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius))
-                using (var pen = new Pen(border, globalSearchExpanded ? 1.5f : 1f)) g.DrawPath(pen, path);
+                using (var pen = new Pen(border, 1f + 0.35f * et)) g.DrawPath(pen, path);
 
-                // Crisp search magnifying glass icon
-                Color iconCol = VisualDesign.HighContrast
-                    ? SystemColors.WindowText
-                    : (globalSearchExpanded ? palette.Selected : Color.FromArgb(globalSearchHovered ? 245 : 205, secondary));
-                float cx = 15f, cy = lh / 2f - 1f, r = 4.8f;
+                // Crisp search magnifying glass icon with smooth focus tint
+                Color idleIconCol = VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(globalSearchHovered ? 245 : 205, secondary);
+                Color focusIconCol = VisualDesign.HighContrast ? SystemColors.Highlight : palette.Accent;
+                Color iconCol = SharedMotionDriver.LerpColor(idleIconCol, focusIconCol, et);
+                float cx = 16.5f, cy = lh / 2f - 0.5f, r = 4.6f;
                 using (var pen = new Pen(iconCol, 1.55f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
                     g.DrawEllipse(pen, cx - r, cy - r, r * 2f, r * 2f);
-                    g.DrawLine(pen, cx + r * 0.72f, cy + r * 0.72f, cx + r + 3.2f, cy + r + 3.2f);
+                    g.DrawLine(pen, cx + r * 0.72f, cy + r * 0.72f, cx + r + 3.0f, cy + r + 3.0f);
                 }
 
-                if (!globalSearchExpanded) {
-                    Color txtCol = VisualDesign.HighContrast
-                        ? SystemColors.WindowText
-                        : (globalSearchHovered ? palette.Foreground : Color.FromArgb(215, secondary));
-                    string hint = String.IsNullOrWhiteSpace(compatibilitySearchQuery) ? "搜索设备、型号或设置…" : compatibilitySearchQuery.Trim();
-                    CompactRenderer.DrawLabel(g, hint, new RectangleF(29f, 0f, Math.Max(40f, lw - 82f), lh), 12f, false, txtCol, StringAlignment.Near);
-                    // Clean keycap badge on the right
-                    var kbdRect = new RectangleF(lw - 48f, (lh - 18f) / 2f, 38f, 18f);
-                    if (!VisualDesign.HighContrast) {
-                        CompactRenderer.Fill(g, kbdRect, Color.FromArgb(dark ? 34 : 18, palette.Foreground), 4.5f);
-                        using (var kp = VisualDesign.RoundRect(kbdRect.X, kbdRect.Y, kbdRect.Width, kbdRect.Height, 4.5f))
-                        using (var kpen = new Pen(Color.FromArgb(dark ? 52 : 34, palette.Border), 0.9f)) g.DrawPath(kpen, kp);
+                if (!globalSearchExpanded && et < 0.7f) {
+                    float hintFade = Math.Max(0f, Math.Min(1f, 1f - et * 1.45f));
+                    int txtAlpha = (int)Math.Round((globalSearchHovered ? 255 : 215) * hintFade);
+                    if (txtAlpha > 8) {
+                        Color baseTxt = VisualDesign.HighContrast ? SystemColors.WindowText : (globalSearchHovered ? palette.Foreground : secondary);
+                        Color txtCol = Color.FromArgb(txtAlpha, baseTxt);
+                        string hint = String.IsNullOrWhiteSpace(compatibilitySearchQuery) ? "搜索设备、型号或设置…" : compatibilitySearchQuery.Trim();
+                        CompactRenderer.DrawLabel(g, hint, new RectangleF(30f, 0f, Math.Max(40f, lw - 84f), lh), 12f, false, txtCol, StringAlignment.Near);
+                        // Clean keycap badge fades smoothly as bar expands
+                        var kbdRect = new RectangleF(lw - 50f, (lh - 18f) / 2f, 38f, 18f);
+                        if (!VisualDesign.HighContrast) {
+                            CompactRenderer.Fill(g, kbdRect, Color.FromArgb((int)Math.Round((dark ? 34 : 18) * hintFade), palette.Foreground), 4.5f);
+                            using (var kp = VisualDesign.RoundRect(kbdRect.X, kbdRect.Y, kbdRect.Width, kbdRect.Height, 4.5f))
+                            using (var kpen = new Pen(Color.FromArgb((int)Math.Round((dark ? 52 : 34) * hintFade), palette.Border), 0.9f)) g.DrawPath(kpen, kp);
+                        }
+                        CompactRenderer.DrawLabel(g, "Ctrl+K", kbdRect, 10f, false, Color.FromArgb((int)Math.Round((globalSearchHovered ? 235 : 185) * hintFade), secondary), StringAlignment.Center);
                     }
-                    CompactRenderer.DrawLabel(g, "Ctrl+K", kbdRect, 10f, false, Color.FromArgb(globalSearchHovered ? 235 : 185, secondary), StringAlignment.Center);
-                } else if (!String.IsNullOrEmpty(globalSearchInput.Text)) {
-                    var clrRect = new RectangleF(lw - 28f, (lh - 20f) / 2f, 20f, 20f);
+                } else if (globalSearchExpanded && !String.IsNullOrEmpty(globalSearchInput.Text)) {
+                    var clrRect = new RectangleF(lw - 29f, (lh - 20f) / 2f, 20f, 20f);
                     if (globalSearchClearHovered && !VisualDesign.HighContrast) {
                         CompactRenderer.Fill(g, clrRect, Color.FromArgb(dark ? 32 : 20, palette.Foreground), 10f);
                     }
@@ -585,6 +709,7 @@ namespace AtkBatteryTray {
                         g.DrawLine(xp, mx - 3.5f, my - 3.5f, mx + 3.5f, my + 3.5f);
                         g.DrawLine(xp, mx + 3.5f, my - 3.5f, mx - 3.5f, my + 3.5f);
                     }
+                }
                 }
             } finally { g.Restore(st); }
         }
@@ -638,15 +763,18 @@ namespace AtkBatteryTray {
                     }
                 }
 
-                // 2. Fuzzy setting & feature recommendations
+                // 2. Fuzzy setting & feature recommendations + command palette actions
                 var settingMatches = ControlCenterSearchIndex.Search(trimmed, trimmed.Length == 0 ? 5 : 6);
                 if (settingMatches.Count > 0) {
-                    AddGlobalSearchSectionHeading(trimmed.Length == 0 ? "常用设置推荐" : "设置项与功能推荐");
+                    AddGlobalSearchSectionHeading(trimmed.Length == 0 ? "常用命令与设置推荐" : "命令、设置与功能推荐");
                     for (int i = 0; i < settingMatches.Count; i++) {
                         var sItem = settingMatches[i];
+                        bool isCmd = !String.IsNullOrEmpty(sItem.ActionId);
                         Action goSetting = delegate {
                             CollapseGlobalSearch();
-                            if (sItem.OpenFeedback) {
+                            if (!String.IsNullOrEmpty(sItem.ActionId)) {
+                                ExecuteSearchCommand(sItem.ActionId);
+                            } else if (sItem.OpenFeedback) {
                                 OpenDeviceSupportFeedback();
                             } else {
                                 SelectPage(sItem.Page);
@@ -654,7 +782,7 @@ namespace AtkBatteryTray {
                             }
                         };
                         if (globalSearchFirstAction == null) globalSearchFirstAction = goSetting;
-                        globalSearchResults.Controls.Add(CreateGlobalSearchRow(sItem.Title, sItem.Subtitle, "设置", rowW, goSetting));
+                        globalSearchResults.Controls.Add(CreateGlobalSearchRow(sItem.Title, sItem.Subtitle, isCmd ? "命令" : "设置", rowW, goSetting));
                     }
                 }
 
@@ -708,7 +836,56 @@ namespace AtkBatteryTray {
             } finally {
                 globalSearchResults.ResumeLayout(true);
             }
+            cachedSearchContentH = globalSearchResults.PreferredSize.Height + S(52);
             LayoutGlobalSearch();
+        }
+
+        void ExecuteSearchCommand(string actionId) {
+            if (String.IsNullOrEmpty(actionId) || closing || IsDisposed) return;
+            if (actionId == "action:poster") {
+                OpenDeskSetupPosterDialog(BuildVisiblePosterItems());
+            } else if (actionId == "action:health") {
+                OpenBatteryHealthReportDialog();
+            } else if (actionId == "action:backup") {
+                ExportConfigBackupFromHost();
+            } else if (actionId == "action:match_images") {
+                OpenCardImageBatchMatchFlow();
+            } else if (actionId == "action:refresh") {
+                owner.RefreshBattery(true);
+                ShowNotice("正在刷新全部设备电量…");
+            } else if (actionId == "action:scene_gaming" || actionId == "action:scene_meeting" || actionId == "action:scene_daily") {
+                string ruleId = actionId.Substring("action:scene_".Length);
+                string toggledName = ruleId;
+                bool turningOff = false;
+                if (UpdatePreference(delegate(AudioBindings p) {
+                    p.SceneAutomation.EnsurePresets();
+                    var rule = p.SceneAutomation.Presets.Find(delegate(ScenePresetRule r) {
+                        return r != null && String.Equals(r.Id, ruleId, StringComparison.OrdinalIgnoreCase);
+                    });
+                    if (rule != null) toggledName = rule.Name;
+                    turningOff = p.SceneAutomation.Enabled && String.Equals(p.SceneAutomation.ActiveManualSceneId, ruleId, StringComparison.OrdinalIgnoreCase);
+                    if (turningOff) {
+                        p.SceneAutomation.ActiveManualSceneId = null;
+                    } else {
+                        p.SceneAutomation.Enabled = true;
+                        p.SceneAutomation.ActiveManualSceneId = ruleId;
+                    }
+                })) {
+                    ShowNotice(turningOff ? ("已退出场景「" + toggledName + "」") : ("已开启场景「" + toggledName + "」"));
+                }
+            }
+        }
+
+        List<ControlCenterDeviceItem> BuildVisiblePosterItems() {
+            var allItems = BuildDeviceItems();
+            var list = new List<ControlCenterDeviceItem>();
+            for (int i = 0; i < allItems.Count; i++) {
+                var it = allItems[i];
+                if (it != null && !it.Hidden && (it.IsShowcase || it.Capability == DeviceBatteryCapability.Supported)) {
+                    list.Add(it);
+                }
+            }
+            return list;
         }
 
         internal static string TruncateWithEllipsis(string text, int maxChars) {
@@ -753,6 +930,7 @@ namespace AtkBatteryTray {
                 try {
                     g.SmoothingMode = SmoothingMode.AntiAlias;
                     g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                    using (CompactRenderer.BeginControlTextSurface(g)) {
                     float lw = row.Width / scale, lh = row.Height / scale;
                     if (rowHovered) {
                         Color hoverFill = VisualDesign.HighContrast ? SystemColors.Highlight : ThemePalette.Blend(palette.Card, palette.Foreground, dark ? 18 : 10);
@@ -775,7 +953,8 @@ namespace AtkBatteryTray {
                     }
                     float textW = Math.Max(40f, lw - 34f);
                     CompactRenderer.DrawLabel(g, title, new RectangleF(8f, 4f, textW, 18f), 12.5f, true, fg, StringAlignment.Near);
-                    CompactRenderer.DrawLabel(g, subtitle, new RectangleF(8f, 22f, textW, 16f), 10.5f, false, subFg, StringAlignment.Near);
+                    CompactRenderer.DrawLabel(g, subtitle, new RectangleF(8f, 22f, textW, 16f), 11f, false, subFg, StringAlignment.Near);
+                    }
                 } finally { g.Restore(st); }
             };
             return row;
@@ -815,13 +994,13 @@ namespace AtkBatteryTray {
             }
             var oldFonts = new[] { titleFont, headingFont, bodyFont, subFont, boldFont, subBoldFont };
             currentFontScale = scale;
-            titleFont = new Font("Microsoft YaHei UI", 20f * scale, FontStyle.Bold, GraphicsUnit.Pixel);
-            headingFont = new Font("Microsoft YaHei UI", 16f * scale, FontStyle.Bold, GraphicsUnit.Pixel);
-            bodyFont = new Font("Microsoft YaHei UI", 13.5f * scale, FontStyle.Regular, GraphicsUnit.Pixel);
-            // Three body tiers: heading 16 bold / body + label 13.5 (regular or bold) / caption 12 (regular or bold).
-            boldFont = new Font("Microsoft YaHei UI", 13.5f * scale, FontStyle.Bold, GraphicsUnit.Pixel);
-            subFont = new Font("Microsoft YaHei UI", 12f * scale, FontStyle.Regular, GraphicsUnit.Pixel);
-            subBoldFont = new Font("Microsoft YaHei UI", 12f * scale, FontStyle.Bold, GraphicsUnit.Pixel);
+            titleFont = new Font("Microsoft YaHei UI", (float)Math.Round(21f * scale), FontStyle.Bold, GraphicsUnit.Pixel);
+            headingFont = new Font("Microsoft YaHei UI", (float)Math.Round(16f * scale), FontStyle.Bold, GraphicsUnit.Pixel);
+            bodyFont = new Font("Microsoft YaHei UI", (float)Math.Round(13f * scale), FontStyle.Regular, GraphicsUnit.Pixel);
+            // Three body tiers: heading 16 bold / body + label 13 (regular or bold) / caption 12 (regular or bold).
+            boldFont = new Font("Microsoft YaHei UI", (float)Math.Round(13f * scale), FontStyle.Bold, GraphicsUnit.Pixel);
+            subFont = new Font("Microsoft YaHei UI", (float)Math.Round(12f * scale), FontStyle.Regular, GraphicsUnit.Pixel);
+            subBoldFont = new Font("Microsoft YaHei UI", (float)Math.Round(12f * scale), FontStyle.Bold, GraphicsUnit.Pixel);
             return oldFonts;
         }
 
@@ -832,20 +1011,69 @@ namespace AtkBatteryTray {
             }
         }
 
+        void SyncPageViewportLayout() {
+            if (pageViewport == null || pageViewport.IsDisposed || pageHost == null || pageHost.IsDisposed) return;
+            int vw = pageViewport.ClientSize.Width;
+            int vh = pageViewport.ClientSize.Height;
+            if (vw <= 0 || vh <= 0) return;
+            if (VisualDesign.HighContrast) {
+                var hcRect = new Rectangle(0, 0, vw, vh);
+                if (pageHost.Bounds != hcRect) pageHost.Bounds = hcRect;
+                if (overlayScrollBar != null && !overlayScrollBar.IsDisposed && overlayScrollBar.Visible) overlayScrollBar.Visible = false;
+                if (pageTransitionOverlay != null && !pageTransitionOverlay.IsDisposed && pageTransitionOverlay.Bounds != hcRect) pageTransitionOverlay.Bounds = hcRect;
+                return;
+            }
+            int contentH = Math.Max(pageHost.DisplayRectangle.Height, pageHost.AutoScrollMinSize.Height);
+            bool needV = pageHost.VerticalScroll.Visible || contentH > vh + 1;
+            int clipW = needV ? Math.Max(SystemInformation.VerticalScrollBarWidth, (int)Math.Ceiling(17.0 * uiScale)) : 0;
+            var hostRect = new Rectangle(0, 0, vw + clipW, vh);
+            if (pageHost.Bounds != hostRect) pageHost.Bounds = hostRect;
+            if (overlayScrollBar != null && !overlayScrollBar.IsDisposed) {
+                int barW = S(11);
+                var barRect = new Rectangle(Math.Max(0, vw - barW - S(2)), 0, barW, vh);
+                if (overlayScrollBar.Bounds != barRect) overlayScrollBar.Bounds = barRect;
+                overlayScrollBar.SyncVisibility();
+                if (overlayScrollBar.Visible && (pageTransitionOverlay == null || !pageTransitionOverlay.Visible)) overlayScrollBar.BringToFront();
+            }
+            if (pageTransitionOverlay != null && !pageTransitionOverlay.IsDisposed) {
+                var ovRect = new Rectangle(0, 0, vw, vh);
+                if (pageTransitionOverlay.Bounds != ovRect) pageTransitionOverlay.Bounds = ovRect;
+            }
+        }
+
         void ApplyChromeColors() {
             BackColor = palette.WindowBackground;
             ForeColor = palette.Foreground;
+            if (pageViewport != null && !pageViewport.IsDisposed) {
+                pageViewport.BackColor = palette.WindowBackground;
+                pageViewport.ForeColor = palette.Foreground;
+            }
             pageHost.BackColor = palette.WindowBackground;
             pageHost.ForeColor = palette.Foreground;
-            noticeBar.BackColor = palette.RaisedSurface;
-            noticeLabel.BackColor = palette.RaisedSurface;
-            noticeLabel.ForeColor = palette.Foreground;
+            if (overlayScrollBar != null && !overlayScrollBar.IsDisposed) {
+                overlayScrollBar.ApplyTheme(palette, dark, uiScale);
+            }
+            noticeBar.ApplyTheme(palette, dark, uiScale);
             AssignFont(noticeLabel, subFont);
             AssignFont(pickerMenu, subFont);
             rail.ApplyTheme(palette, dark);
             SyncSupporterRail();
             ApplyGlobalSearchTheme();
+            LayoutToast();
+            SyncPageViewportLayout();
             if (IsHandleCreated) ThemedTitleBar.Apply(Handle, dialogTheme, palette.WindowBackground);
+        }
+
+        void LayoutToast() {
+            if (noticeBar == null || noticeBar.IsDisposed || rail == null) return;
+            int contentLeft = rail.Right;
+            int contentW = Math.Max(S(260), ClientSize.Width - contentLeft);
+            int maxW = Math.Min(S(540), contentW - S(48));
+            int toastW = Math.Max(S(240), maxW);
+            int toastH = S(40);
+            int x = contentLeft + Math.Max(S(16), (contentW - toastW) / 2);
+            int y = Math.Max(S(60), ClientSize.Height - toastH - S(18));
+            noticeBar.SetBounds(x, y, toastW, toastH);
         }
 
         internal static Size ResolveMinimumSize(Rectangle workArea) {
@@ -940,8 +1168,8 @@ namespace AtkBatteryTray {
             try {
                 if (rail != null && !rail.IsDisposed) rail.ApplyDpi(uiScale);
                 if (noticeBar != null && !noticeBar.IsDisposed) {
-                    noticeBar.Height = S(32);
-                    noticeBar.Padding = Sp(28, 5, 28, 5);
+                    noticeBar.ApplyTheme(palette, dark, uiScale);
+                    LayoutToast();
                 }
                 if (pageHost != null && !pageHost.IsDisposed) {
                     pageHost.Padding = Sp(30, 14, 30, 24);
@@ -1052,6 +1280,7 @@ namespace AtkBatteryTray {
 
         protected override void OnFormClosing(FormClosingEventArgs e) {
             StopHotkeyCapture(false);
+            EndPageSlideAnimation();
             PersistBounds();
             closing = true;
             inSizeMove = false;
@@ -1068,6 +1297,10 @@ namespace AtkBatteryTray {
             if (keyData == (Keys.Control | Keys.K)) {
                 if (globalSearchExpanded) CollapseGlobalSearch();
                 else ExpandGlobalSearch(true);
+                return true;
+            }
+            if (keyData == Keys.Escape && cardDragActive && cancelActiveCardDrag != null) {
+                cancelActiveCardDrag();
                 return true;
             }
             if (keyData == Keys.Escape && globalSearchExpanded) {
@@ -1095,12 +1328,110 @@ namespace AtkBatteryTray {
             base.OnKeyDown(e);
         }
 
+        Bitmap CapturePageSnapshot(Control source) {
+            if (source == null || source.IsDisposed || pageViewport == null || pageViewport.IsDisposed) return null;
+            int w = pageViewport.ClientSize.Width;
+            int h = pageViewport.ClientSize.Height;
+            if (w <= 2 || h <= 2) return null;
+            var bmp = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            try {
+                using (var g = Graphics.FromImage(bmp)) {
+                    g.Clear(palette.WindowBackground);
+                }
+                int srcW = Math.Max(w, source.Width);
+                int srcH = Math.Max(h, source.Height);
+                if (ReferenceEquals(source, pageTransitionOverlay)) {
+                    source.DrawToBitmap(bmp, new Rectangle(0, 0, w, h));
+                } else {
+                    using (var full = new Bitmap(srcW, srcH, System.Drawing.Imaging.PixelFormat.Format32bppPArgb)) {
+                        source.DrawToBitmap(full, new Rectangle(0, 0, srcW, srcH));
+                        using (var g = Graphics.FromImage(bmp)) {
+                            g.DrawImage(full, new Rectangle(0, 0, w, h), new Rectangle(0, 0, w, h), GraphicsUnit.Pixel);
+                        }
+                    }
+                }
+                return bmp;
+            } catch (Exception ex) {
+                bmp.Dispose();
+                SafeDiagnostic.Transition("control_center", "page_snap_err:" + ex.GetType().Name);
+                return null;
+            }
+        }
+
         internal void SelectPage(ControlCenterPage page) {
+            bool changed = currentPage != page;
+            bool wasTransitioning = pageMotionHandle != null && pageTransitionOverlay != null && pageTransitionOverlay.Visible;
+            Bitmap oldSnap = null;
+            long viewPixels = (pageViewport != null && !pageViewport.IsDisposed)
+                ? (long)Math.Max(0, pageViewport.ClientSize.Width) * Math.Max(0, pageViewport.ClientSize.Height)
+                : 0L;
+            bool canTransition = changed && SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible && Opacity > 0.01
+                && pageViewport != null && !pageViewport.IsDisposed
+                && pageViewport.ClientSize.Width > 40 && pageViewport.ClientSize.Height > 40
+                && viewPixels <= 4200000L
+                && pageTransitionOverlay != null && !pageTransitionOverlay.IsDisposed;
+
+            if (canTransition) {
+                oldSnap = CapturePageSnapshot(wasTransitioning ? (Control)pageTransitionOverlay : (Control)pageHost);
+            }
             StopHotkeyCapture(false);
+            if (pageMotionHandle != null) {
+                SharedMotionDriver.Unsubscribe(pageMotionHandle);
+                pageMotionHandle = null;
+            }
             if (globalSearchExpanded) CollapseGlobalSearch();
             currentPage = page;
             rail.SelectedPage = page;
+
+            if (oldSnap != null) {
+                pageTransitionOverlay.Bounds = pageViewport.ClientRectangle;
+                pageTransitionOverlay.BeginOldFrame(oldSnap, palette.WindowBackground);
+                pageTransitionOverlay.Visible = true;
+                pageTransitionOverlay.BringToFront();
+                pageTransitionOverlay.Update();
+                RebuildCurrentPageCore(true, false);
+                Bitmap newSnap = CapturePageSnapshot(pageHost);
+                if (newSnap != null && pageHost.Controls.Count > 0) {
+                    pageSlideContent = pageHost.Controls[0];
+                    pageTransitionOverlay.SetNewFrame(newSnap, S(12));
+                    pageTransitionOverlay.BringToFront();
+                    pageSlideT.Snap(0f);
+                    pageSlideT.SetTarget(1f, true);
+                    pageMotionHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
+                        if (IsDisposed || Disposing || closing || pageTransitionOverlay == null || pageTransitionOverlay.IsDisposed) {
+                            EndPageSlideAnimation();
+                            return false;
+                        }
+                        bool active = pageSlideT.Step(dt);
+                        pageTransitionOverlay.SetProgress(pageSlideT.Value);
+                        if (!active) {
+                            EndPageSlideAnimation();
+                        }
+                        return active;
+                    });
+                    return;
+                }
+                if (newSnap != null) newSnap.Dispose();
+                EndPageSlideAnimation();
+                return;
+            }
+            EndPageSlideAnimation();
             RebuildCurrentPage(true);
+        }
+
+        void EndPageSlideAnimation() {
+            if (pageMotionHandle != null) {
+                SharedMotionDriver.Unsubscribe(pageMotionHandle);
+                pageMotionHandle = null;
+            }
+            pageSlideContent = null;
+            if (pageTransitionOverlay != null && !pageTransitionOverlay.IsDisposed) {
+                pageTransitionOverlay.Visible = false;
+                pageTransitionOverlay.ClearFrames();
+            }
+            if (overlayScrollBar != null && !overlayScrollBar.IsDisposed && overlayScrollBar.Visible) {
+                overlayScrollBar.BringToFront();
+            }
         }
 
         bool IsPointerButtonHeld() {
@@ -1109,7 +1440,7 @@ namespace AtkBatteryTray {
         }
 
         bool ShouldDeferDataRefresh() {
-            return inSizeMove || ActiveControl is TextBox || capturingHotkeySlot != null || IsPointerButtonHeld();
+            return cardDragActive || inSizeMove || ActiveControl is TextBox || capturingHotkeySlot != null || IsPointerButtonHeld();
         }
 
         void EnsureDeferredRefreshPoll() {
@@ -1204,7 +1535,7 @@ namespace AtkBatteryTray {
             sb.Append(pref.RememberReadings).Append('|').Append(pref.AutoDetectMoreDevices).Append('|').Append(pref.DpiControlEnabled).Append('|').Append(pref.AutoCheckUpdates).Append('|');
             sb.Append(pref.ShowUpdateBadge).Append('|').Append(pref.IncludeBetaUpdates).Append('|').Append(pref.CheckFeedbackReplies).Append('|');
             sb.Append(pref.SkinPluginAutoStart).Append('|').Append(StartupDiagnostics.StateVersion).Append('|');
-            sb.Append(pref.SupporterToken ?? "").Append('|').Append(pref.SupporterBadgeStyle ?? "").Append('|').Append(pref.HideSupporterBadge).Append('|');
+            sb.Append(pref.SupporterToken ?? "").Append('|').Append(pref.SupporterBadgeStyle ?? "").Append('|').Append(pref.SupporterBadgeTheme ?? "").Append('|').Append(pref.HideSupporterBadge).Append('|');
             sb.Append(owner.UpdateStatus ?? "").Append('|').Append(owner.UpdateAvailable).Append('|').Append(owner.ShouldOfferUpdateCloudMirrors).Append('|').Append(updateBannerDismissed).Append('|').Append(owner.UpdateFailure ?? "").Append('|').Append(owner.IsAdaptationExportBusy).Append('|');
             sb.Append(pref.SpeakerEndpointId ?? "").Append('|').Append(pref.HeadsetEndpointId ?? "").Append('|').Append(pref.MicrophoneEndpointId ?? "").Append('|').Append(pref.AutoSwitchHeadsetAudio ?? "").Append('|');
             if (pref.AudioHotkeys != null) {
@@ -1218,6 +1549,9 @@ namespace AtkBatteryTray {
             }
             if (owner.Audio != null) {
                 sb.Append("aout:").Append(owner.Audio.ActiveOutput ?? "").Append('|').Append(owner.Audio.ConsoleOutputId ?? "").Append('|')
+                  .Append(owner.Audio.MultimediaOutputId ?? "").Append('|')
+                  .Append(owner.Audio.ConsoleInputId ?? "").Append('|').Append(owner.Audio.MultimediaInputId ?? "").Append('|')
+                  .Append(owner.Audio.MicrophoneMuted.HasValue ? owner.Audio.MicrophoneMuted.Value.ToString() : "?").Append('|')
                   .Append(owner.Audio.SpeakerAvailable).Append('|').Append(owner.Audio.HeadsetAvailable).Append('|')
                   .Append(owner.Audio.SpeakerId ?? "").Append('|').Append(owner.Audio.SpeakerName ?? "").Append('|')
                   .Append(owner.Audio.HeadsetId ?? "").Append('|').Append(owner.Audio.HeadsetName ?? "").Append('|');
@@ -1226,7 +1560,14 @@ namespace AtkBatteryTray {
                 sb.Append("aud:").Append(owner.Audio.Devices.Length).Append(':');
                 foreach (var ad in owner.Audio.Devices) {
                     if (ad == null) continue;
-                    sb.Append(ad.Id ?? "").Append(':').Append(ad.Name ?? "").Append(':').Append(ad.Flow).Append(':').Append(ad.FormFactor).Append(';');
+                    sb.Append(ad.Id ?? "").Append(':').Append(ad.Name ?? "").Append(':').Append(ad.Flow).Append(':').Append(ad.FormFactor).Append(':').Append(ad.Muted.HasValue ? ad.Muted.Value.ToString() : "?").Append(';');
+                }
+            }
+            if (pref.ShowcaseDevices != null && pref.ShowcaseDevices.Count > 0) {
+                sb.Append("sc:").Append(pref.ShowcaseDevices.Count).Append(':');
+                foreach (var sd in pref.ShowcaseDevices) {
+                    if (sd == null) continue;
+                    sb.Append(sd.Id ?? "").Append(':').Append(sd.Name ?? "").Append(':').Append(sd.Kind ?? "").Append(':').Append(sd.Subtitle ?? "").Append(':').Append(sd.AudioRole ?? "").Append(':').Append(sd.OutputEndpointId ?? "").Append(':').Append(sd.InputEndpointId ?? "").Append(':').Append(sd.ShowInTrayPanel).Append(':').Append(sd.Hidden).Append(';');
                 }
             }
             if (currentPage == ControlCenterPage.Settings) {
@@ -1312,11 +1653,17 @@ namespace AtkBatteryTray {
         }
 
         internal void ShowNotice(string text) {
+            ShowNotice(text, ControlCenterToast.InferTone(text));
+        }
+
+        internal void ShowNotice(string text, ControlCenterToastTone tone) {
             if (IsDisposed || Disposing || closing || String.IsNullOrEmpty(text)) return;
             noticeLabel.Text = text;
-            noticeBar.Visible = true;
+            LayoutToast();
+            noticeBar.ShowMessage(text, tone, 3600);
+            noticeBar.BringToFront();
+            if (globalSearchDropdown != null && globalSearchDropdown.Visible) globalSearchDropdown.BringToFront();
             noticeTimer.Stop();
-            noticeTimer.Start();
         }
 
         internal static string BuildNoBatteryHideKey(UnadaptedDevice u) {
@@ -1351,7 +1698,7 @@ namespace AtkBatteryTray {
                 return null;
             };
             foreach (var card in layout.All) {
-                if (card == null || card.Id == "empty") continue;
+                if (card == null || card.Id == "empty" || card.ShowcaseAudio || AudioBindings.IsShowcaseDeviceKey(card.Id)) continue;
                 bool isNoBat = card.AudioOnly;
                 var item = new ControlCenterDeviceItem {
                     Key = card.Id,
@@ -1455,13 +1802,90 @@ namespace AtkBatteryTray {
                 }
                 list.Add(item);
             }
+            if (pref != null && pref.ShowcaseDevices != null && pref.ShowcaseDevices.Count > 0) {
+                for (int si = 0; si < pref.ShowcaseDevices.Count; si++) {
+                    var sd = pref.ShowcaseDevices[si];
+                    if (sd == null || String.IsNullOrEmpty(sd.Id)) continue;
+                    string role = ShowcaseDeviceEntry.NormalizeAudioRole(sd.AudioRole);
+                    var outDev = !String.IsNullOrWhiteSpace(sd.OutputEndpointId) ? WirelessLayout.FindAudioEndpoint(owner.Audio, sd.OutputEndpointId, 0) : null;
+                    var inDev = !String.IsNullOrWhiteSpace(sd.InputEndpointId) ? WirelessLayout.FindAudioEndpoint(owner.Audio, sd.InputEndpointId, 1) : null;
+                    bool isDefOut = outDev != null && owner.Audio != null && AudioControl.SameId(owner.Audio.ConsoleOutputId, sd.OutputEndpointId);
+                    bool isDefIn = inDev != null && owner.Audio != null && AudioControl.SameId(owner.Audio.ConsoleInputId, sd.InputEndpointId);
+                    string matchedKey = WirelessLayout.FindMatchedActiveDeviceForShowcase(sd, owner, pref);
+                    if (!String.IsNullOrEmpty(matchedKey)) {
+                        var activeTarget = list.Find(delegate(ControlCenterDeviceItem it) { return it != null && String.Equals(it.Key, matchedKey, StringComparison.Ordinal); });
+                        if (activeTarget != null && String.IsNullOrEmpty(activeTarget.AudioRole) && sd.HasAudioCapability) {
+                            activeTarget.AudioRole = role;
+                            activeTarget.AudioOutputEndpointId = sd.OutputEndpointId;
+                            activeTarget.AudioInputEndpointId = sd.InputEndpointId;
+                            activeTarget.AudioOutputAvailable = outDev != null;
+                            activeTarget.AudioInputAvailable = inDev != null;
+                            activeTarget.AudioIsDefaultOutput = isDefOut;
+                            activeTarget.AudioIsDefaultInput = isDefIn;
+                            activeTarget.AudioMicMuted = inDev != null ? inDev.Muted : (bool?)null;
+                        }
+                        continue;
+                    }
+                    list.Add(new ControlCenterDeviceItem {
+                        Key = sd.Id,
+                        Name = sd.Name ?? "展示设备",
+                        Kind = ShowcaseDeviceEntry.NormalizeKind(sd.Kind),
+                        Transport = !String.IsNullOrWhiteSpace(sd.TransportLabel) ? sd.TransportLabel : (sd.HasAudioCapability ? "音频外设" : "桌面展示"),
+                        StateText = WirelessLayout.ShowcaseAudioSubtitle(sd, owner.Audio),
+                        VerificationText = "设备墙展示",
+                        Capability = DeviceBatteryCapability.Supported,
+                        Hidden = sd.Hidden,
+                        CanRename = true,
+                        CanHide = true,
+                        CanPinTray = false,
+                        IsShowcase = true,
+                        ShowcaseEntry = sd.Clone(),
+                        AudioRole = role,
+                        AudioOutputEndpointId = sd.OutputEndpointId,
+                        AudioInputEndpointId = sd.InputEndpointId,
+                        AudioOutputAvailable = outDev != null,
+                        AudioInputAvailable = inDev != null,
+                        AudioIsDefaultOutput = isDefOut,
+                        AudioIsDefaultInput = isDefIn,
+                        AudioMicMuted = inDev != null ? inDev.Muted : (bool?)null
+                    });
+                }
+            }
             if (unadapted != null) {
                 var stepAsideEntries = VendorStepAsideHelper.Collect(owner.GenericHealth);
+                var showcaseVidPids = new HashSet<long>();
+                if (pref != null && pref.ShowcaseDevices != null) {
+                    for (int si = 0; si < pref.ShowcaseDevices.Count; si++) {
+                        var sd = pref.ShowcaseDevices[si];
+                        if (sd != null && sd.VendorId.HasValue && sd.ProductId.HasValue) {
+                            showcaseVidPids.Add(((long)(sd.VendorId.Value & 0xFFFF) << 16) | (uint)(sd.ProductId.Value & 0xFFFF));
+                        }
+                    }
+                }
                 for (int i = 0; i < unadapted.Length; i++) {
                     var u = unadapted[i];
                     if (u == null) continue;
+                    long uvp = ((long)(u.VendorId & 0xFFFF) << 16) | (uint)(u.ProductId & 0xFFFF);
+                    if (showcaseVidPids.Contains(uvp)) continue;
                     string clean = UnadaptedDevice.CleanProduct(u.Product);
                     if (String.IsNullOrEmpty(clean)) clean = String.Format("USB 设备 ({0:X4}:{1:X4})", u.VendorId, u.ProductId);
+                    string uKind = ShowcaseDeviceEntry.NormalizeKind(u.InferredKind);
+                    string uStem = WirelessLayout.ExtractUniversalModelStem(clean);
+                    bool shadowedByOnlineBattery = false;
+                    if (uStem.Length >= 6 && (uKind == "mouse" || uKind == "keyboard" || uKind == "gamepad" || uKind == "headset" || uKind == "earbuds")) {
+                        for (int li = 0; li < list.Count; li++) {
+                            var existing = list[li];
+                            if (existing == null || existing.IsShowcase || existing.IsAudioOnly) continue;
+                            if (existing.Battery == null || !existing.Battery.Fresh) continue;
+                            if (!String.Equals(ShowcaseDeviceEntry.NormalizeKind(existing.Kind), uKind, StringComparison.Ordinal)) continue;
+                            string exStem = WirelessLayout.ExtractUniversalModelStem(existing.Name);
+                            if (WirelessLayout.UniversalStemsMatch(uStem, exStem)) {
+                                shadowedByOnlineBattery = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (shadowedByOnlineBattery) continue;
                     var stepAside = stepAsideEntries.Count > 0
                         ? VendorStepAsideHelper.MatchUnadapted(u, stepAsideEntries, CompatibilityCatalog.FindEntryIdsForVidPid)
                         : null;
@@ -1470,7 +1894,7 @@ namespace AtkBatteryTray {
                     list.Add(new ControlCenterDeviceItem {
                         Key = String.Format("unadapted:{0:X4}:{1:X4}:{2}", u.VendorId, u.ProductId, i),
                         Name = clean,
-                        Kind = "other",
+                        Kind = uKind,
                         Transport = String.Format("USB ({0:X4}:{1:X4})", u.VendorId, u.ProductId),
                         StateText = isHiddenNoBat
                             ? "已从未读电量列表隐藏（不影响诊断导出与后续新协议适配）"
@@ -1495,20 +1919,26 @@ namespace AtkBatteryTray {
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
+        [DllImport("user32.dll", EntryPoint = "SendMessageW", CharSet = CharSet.Unicode)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern IntPtr SendMessageCueBanner(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
+
         [DllImport("user32.dll")]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
 
         const int WM_SETREDRAW = 0x000B;
+        const int EM_SETCUEBANNER = 0x1501;
         const uint RDW_ERASE = 0x0004;
         const uint RDW_FRAME = 0x0400;
         const uint RDW_INVALIDATE = 0x0001;
         const uint RDW_ALLCHILDREN = 0x0080;
 
-        void SyncSupporterRail() {
+        void SyncSupporterRail(AudioBindings prefOverride = null) {
             if (rail == null || rail.IsDisposed) return;
-            var pref = DeviceSettings.Current;
+            var pref = prefOverride ?? DeviceSettings.Current;
             rail.ActiveSupporterBadge = (pref != null && !pref.HideSupporterBadge) ? SupporterBadgeVerifier.ResolveActive(pref) : null;
+            rail.ActiveSupporterCardTheme = pref != null ? pref.SupporterBadgeTheme : null;
         }
 
         internal bool ApplySupporterToken(string rawToken, out string error) {
@@ -1526,6 +1956,74 @@ namespace AtkBatteryTray {
             SyncSupporterRail();
             ShowNotice("已激活支持者小勋章：" + badge.Glyph + " " + badge.Nickname + "（同步解锁典藏桌面皮肤）");
             return true;
+        }
+
+        void OpenSupporterHonorDialog() {
+            var pref = DeviceSettings.Current;
+            var badge = SupporterBadgeVerifier.ResolveActive(pref);
+            if (badge == null) {
+                OpenSupporterTokenDialog();
+                return;
+            }
+            // DeviceSettings.Current returns a fresh Clone() each call; keep a single mutable working copy for live rail sync and save.
+            var workingPref = pref != null ? pref.Clone() : new AudioBindings();
+            bool showInRail = !workingPref.HideSupporterBadge;
+            string currentTheme = workingPref.SupporterBadgeTheme;
+            bool dirty = false;
+            using (var dlg = new SupporterHonorDialog(
+                palette,
+                dark,
+                uiScale,
+                badge,
+                showInRail,
+                delegate(string nextStyle) {
+                    workingPref.SupporterBadgeStyle = nextStyle;
+                    dirty = true;
+                    SyncSupporterRail(workingPref);
+                    if (rail != null && !rail.IsDisposed) rail.Update();
+                },
+                delegate(bool nextVisible) {
+                    workingPref.HideSupporterBadge = !nextVisible;
+                    dirty = true;
+                    SyncSupporterRail(workingPref);
+                    if (rail != null && !rail.IsDisposed) rail.Update();
+                },
+                delegate {
+                    if (!closing && !IsDisposed) {
+                        string prevToken = workingPref.SupporterToken;
+                        OpenSupporterTokenDialog();
+                        var latest = DeviceSettings.Current;
+                        if (latest != null && !String.Equals(latest.SupporterToken, prevToken, StringComparison.Ordinal)) {
+                            string keptTheme = workingPref.SupporterBadgeTheme;
+                            bool keptHide = workingPref.HideSupporterBadge;
+                            workingPref = latest.Clone();
+                            workingPref.SupporterBadgeTheme = keptTheme;
+                            workingPref.HideSupporterBadge = keptHide;
+                            dirty = true;
+                            SyncSupporterRail(workingPref);
+                        }
+                    }
+                },
+                currentTheme,
+                delegate(string nextTheme) {
+                    workingPref.SupporterBadgeTheme = nextTheme;
+                    dirty = true;
+                    SyncSupporterRail(workingPref);
+                    if (rail != null && !rail.IsDisposed) rail.Update();
+                })) {
+                dlg.ShowDialog(this);
+            }
+            if (dirty && !IsDisposed && !closing) {
+                try {
+                    owner.SavePreferences(workingPref);
+                    owner.ConfigurationChanged(false);
+                    SyncSupporterRail();
+                    lastDataSignature = ComputeDataSignature();
+                    if (currentPage == ControlCenterPage.Diagnostics) RebuildCurrentPage();
+                } catch (Exception ex) {
+                    ShowNotice("徽章设置未保存：" + ex.Message);
+                }
+            }
         }
 
         void OpenSupporterTokenDialog() {
@@ -1554,7 +2052,12 @@ namespace AtkBatteryTray {
         }
 
         void RebuildCurrentPage(bool resetScroll = false) {
+            RebuildCurrentPageCore(resetScroll, true);
+        }
+
+        void RebuildCurrentPageCore(bool resetScroll, bool cancelSlide) {
             if (IsDisposed || Disposing || closing || rebuilding) return;
+            if (cancelSlide) EndPageSlideAnimation();
             CloseInlineDpiPopup();
             rebuilding = true;
             deferredDataRefresh = false;
@@ -1575,6 +2078,8 @@ namespace AtkBatteryTray {
                     }
                     Control content;
                     if (currentPage == ControlCenterPage.Devices) content = BuildDevicesPage();
+                    else if (currentPage == ControlCenterPage.Scenes) content = BuildScenesPage();
+                    else if (currentPage == ControlCenterPage.Studio) content = BuildStudioPage();
                     else if (currentPage == ControlCenterPage.Appearance) content = BuildAppearancePage();
                     else if (currentPage == ControlCenterPage.Placement) content = BuildPlacementPage();
                     else if (currentPage == ControlCenterPage.DesktopPlugins) content = BuildDesktopPluginsPage();
@@ -1586,6 +2091,9 @@ namespace AtkBatteryTray {
                 } finally {
                     pageHost.ResumeLayout(true);
                     layoutResumed = true;
+                    pageHost.AutoScrollMinSize = Size.Empty;
+                    if (pageHost.Controls.Count > 0) pageHost.Controls[0].PerformLayout();
+                    pageHost.PerformLayout();
                     if (resetScroll) {
                         pageHost.AutoScrollPosition = Point.Empty;
                     } else if (savedScroll.X != 0 || savedScroll.Y != 0) {
@@ -1599,6 +2107,7 @@ namespace AtkBatteryTray {
                     SendMessage(pageHost.Handle, WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
                     RedrawWindow(pageHost.Handle, IntPtr.Zero, IntPtr.Zero, RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN);
                 }
+                SyncPageViewportLayout();
             }
             FlushPendingDpiScale();
         }
@@ -1608,7 +2117,7 @@ namespace AtkBatteryTray {
         }
 
         Panel CreatePageRoot(string title, string subtitle = null, Control headerRight = null) {
-            var root = new Panel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, BackColor = palette.WindowBackground };
+            var root = new AutoHeightPagePanel { BackColor = palette.WindowBackground };
             int headH = S(String.IsNullOrEmpty(subtitle) ? 54 : 68);
             var head = new Panel { Dock = DockStyle.Top, Height = headH, BackColor = palette.WindowBackground };
             var lbl = new Label { Name = "PageHeaderTitle", Text = title, Font = titleFont, ForeColor = palette.Foreground, BackColor = palette.WindowBackground, AutoSize = true, Location = new Point(0, S(2)) };
@@ -1750,7 +2259,7 @@ namespace AtkBatteryTray {
             bool hoveredRow = false;
             int singleRowH = S(String.IsNullOrEmpty(subtitle) ? 54 : 64);
             Color hoverFill = VisualDesign.HighContrast ? palette.Card : ThemePalette.Blend(palette.Card, palette.Foreground, dark ? 10 : 8);
-            var row = new SurfacePanel { Dock = DockStyle.Top, Height = singleRowH, BackColor = palette.Card, SurfaceColor = palette.Card, Padding = Sp(0, 6, 0, 6) };
+            var row = new SurfacePanel { Dock = DockStyle.Top, Width = S(680), Height = singleRowH, BackColor = palette.Card, SurfaceColor = palette.Card, Padding = Sp(0, 6, 0, 6) };
             float rowScale = uiScale;
             row.Paint += delegate(object sender, PaintEventArgs e) {
                 var g = e.Graphics;
@@ -1823,7 +2332,8 @@ namespace AtkBatteryTray {
                 Action position = delegate {
                     if (inPosition) return;
                     int cw = row.ClientSize.Width;
-                    if (cw <= 0) return;
+                    if (cw < S(120)) return;
+                    if (row.Parent == null && cw <= S(220)) return;
                     inPosition = true;
                     try {
                         if (isAutoFlow) rightControl.PerformLayout();
@@ -1886,7 +2396,8 @@ namespace AtkBatteryTray {
                 Action positionText = delegate {
                     if (inTextPosition) return;
                     int cw = row.ClientSize.Width;
-                    if (cw <= 0) return;
+                    if (cw < S(120)) return;
+                    if (row.Parent == null && cw <= S(220)) return;
                     inTextPosition = true;
                     try {
                         int maxW = Math.Max(S(92), cw - S(20));
@@ -1924,6 +2435,8 @@ namespace AtkBatteryTray {
             if (pref.TaskbarOverlay == null) pref.TaskbarOverlay = new TaskbarOverlaySettings();
             if (pref.LowBatterySoundAlert == null) pref.LowBatterySoundAlert = new LowBatterySoundAlertSettings();
             if (pref.GamepadVibrationAlert == null) pref.GamepadVibrationAlert = new GamepadVibrationAlertSettings();
+            if (pref.WebhookAlert == null) pref.WebhookAlert = new WebhookAlertSettings();
+            if (pref.SceneAutomation == null) pref.SceneAutomation = new SceneAutomationSettings();
         }
 
         bool UpdatePreference(Action<AudioBindings> mutate, bool refreshAudio = false, bool refreshTheme = false) {
@@ -1975,6 +2488,7 @@ namespace AtkBatteryTray {
                 CloseInlineDpiPopup();
                 EnsureSearchOutsideFilter(false);
                 if (searchMotionHandle != null) { SharedMotionDriver.Unsubscribe(searchMotionHandle); searchMotionHandle = null; }
+                if (pageMotionHandle != null) { SharedMotionDriver.Unsubscribe(pageMotionHandle); pageMotionHandle = null; }
                 StopHotkeyCapture(false);
                 noticeTimer.Stop();
                 noticeTimer.Dispose();

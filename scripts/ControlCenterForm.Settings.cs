@@ -256,12 +256,34 @@ namespace AtkBatteryTray {
 
             var rememberToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.RememberReadings };
             rememberToggle.Toggled += delegate {
-                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.RememberReadings = rememberToggle.Checked; });
+                UpdatePreferenceInPlace(delegate(AudioBindings p) {
+                    p.RememberReadings = rememberToggle.Checked;
+                    if (!rememberToggle.Checked) p.KeepOfflineDevicesVisible = false;
+                });
             };
             genRows.Add(CreateSettingRow(
                 Localization.T("settings.remember.title", "跨重启保留读数"),
                 Localization.T("settings.remember.desc", "关闭保留不删除已有历史，需通过下方按钮单独清除"),
                 rememberToggle, true));
+
+            var keepOfflineToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "KeepOfflineDevicesToggle", Checked = pref.RememberReadings && pref.KeepOfflineDevicesVisible };
+            keepOfflineToggle.Toggled += delegate {
+                bool next = keepOfflineToggle.Checked;
+                if (!UpdatePreference(delegate(AudioBindings p) {
+                    p.KeepOfflineDevicesVisible = next;
+                    if (next) p.RememberReadings = true;
+                })) {
+                    keepOfflineToggle.Checked = !next;
+                } else {
+                    ShowNotice(next ? "已开启：休眠或断开的外设将继续保留在主面板显示" : "已关闭：长期离线的外设将从主面板自动收起");
+                }
+            };
+            var keepOfflineRow = CreateSettingRow(
+                "断连/休眠设备继续留在主面板",
+                "配合「跨重启保留读数」使用，无线外设关机或休眠后仍以柔和暗色常驻显示上次电量",
+                keepOfflineToggle, true);
+            keepOfflineRow.Name = "KeepOfflineDevicesRow";
+            genRows.Add(keepOfflineRow);
 
             genRows.Add(CreateSettingRow(
                 Localization.T("settings.clear_history.title", "清除历史读数"),
@@ -781,11 +803,30 @@ namespace AtkBatteryTray {
             pluginsLinkRow.Name = "SettingsDesktopPluginsLinkRow";
             extRows.Add(pluginsLinkRow);
 
+            var openScenesBtn = CreateActionButton("前往配置", delegate {
+                SelectPage(ControlCenterPage.Scenes);
+            });
+            openScenesBtn.Name = "SettingsOpenScenesButton";
+            string scenesLinkSub = (pref.SceneAutomation != null && pref.SceneAutomation.Enabled)
+                ? "已启用 · 可在左侧「场景联动」专页管理游戏 / 会议 / 专注自动切换规则"
+                : "已独立为左侧「场景联动」专页，支持全屏/进程自动切换音频与 DPI";
+            var scenesLinkRow = CreateSettingRow("场景自动联动（游戏 / 会议 / 专注）", scenesLinkSub, openScenesBtn, true);
+            scenesLinkRow.Name = "SettingsScenesLinkRow";
+            extRows.Add(scenesLinkRow);
+
+            var openStudioBtn = CreateActionButton("前往查看", delegate {
+                SelectPage(ControlCenterPage.Studio);
+            });
+            openStudioBtn.Name = "SettingsOpenStudioButton";
+            var studioLinkRow = CreateSettingRow("桌搭海报、健康报告与备份迁移", "已独立为左侧「桌搭与报告」专页，支持一键出图、周期健康分析与 .mfbackup 跨机备份", openStudioBtn, true);
+            studioLinkRow.Name = "SettingsStudioLinkRow";
+            extRows.Add(studioLinkRow);
+
             for (int i = extRows.Count - 1; i >= 0; i--) extCard.Controls.Add(extRows[i]);
 
             var h1 = CreateSectionHeading(Localization.T("settings.section.general", "设备与后台同步"), 2);
             var hAudio = CreateSectionHeading(Localization.T("settings.section.audio", "音源与麦克风绑定"), 16);
-            var h2 = CreateSectionHeading(Localization.T("settings.section.updates_api", "更新与开放接口"), 16);
+            var h2 = CreateSectionHeading(Localization.T("settings.section.updates_api", "更新与扩展功能"), 16);
 
             // DockStyle.Top stacks bottom-to-top in child order
             root.Controls.Add(extCard);

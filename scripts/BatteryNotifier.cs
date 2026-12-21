@@ -8,7 +8,8 @@ namespace AtkBatteryTray {
         Warning = 1,
         Critical = 2,
         FullCharge = 3,
-        StartedCharging = 4
+        StartedCharging = 4,
+        ChargeGuardTarget = 5
     }
 
     public sealed class BatteryAlertItem {
@@ -27,6 +28,7 @@ namespace AtkBatteryTray {
         public readonly List<string> WarningMessages = new List<string>();
         public readonly List<string> FullChargeMessages = new List<string>();
         public readonly List<string> ChargingStartedMessages = new List<string>();
+        public readonly List<string> ChargeGuardMessages = new List<string>();
         public readonly List<BatteryAlertItem> Items = new List<BatteryAlertItem>();
         public bool LowBatteryLatchChanged;
     }
@@ -43,6 +45,8 @@ namespace AtkBatteryTray {
         readonly LowBatteryPolicy criticalPolicy = new LowBatteryPolicy();
         readonly FullChargePolicy fullChargePolicy = new FullChargePolicy();
         readonly Dictionary<string, bool> lastChargingState = new Dictionary<string, bool>(StringComparer.Ordinal);
+        readonly Dictionary<string, bool> chargeGuardLatched = new Dictionary<string, bool>(StringComparer.Ordinal);
+        readonly HashSet<string> chargeGuardSeen = new HashSet<string>(StringComparer.Ordinal);
 
         public BatteryNotifier(LowBatteryPolicy sharedWarningPolicy) {
             warningPolicy = sharedWarningPolicy ?? new LowBatteryPolicy();
@@ -163,9 +167,64 @@ namespace AtkBatteryTray {
                     batch.ChargingStartedMessages.Add(displayLabel + " (" + pct + ")");
                     batch.Items.Add(new BatteryAlertItem { DeviceKey = prefKey, DisplayName = displayLabel, Severity = BatteryAlertSeverity.StartedCharging, Percent = view.Percent, Approximate = view.Approximate, Kind = deviceKind, Provider = deviceProvider, Charging = view.Charging });
                 }
+                ObserveChargeGuard(prefKey, displayLabel, view, allowed, pref, batch, deviceKind, deviceProvider);
                 return BatteryAlertSeverity.StartedCharging;
             }
+            if (ObserveChargeGuard(prefKey, displayLabel, view, allowed, pref, batch, deviceKind, deviceProvider)) {
+                return BatteryAlertSeverity.ChargeGuardTarget;
+            }
             return BatteryAlertSeverity.None;
+        }
+
+        bool ObserveChargeGuard(
+            string prefKey,
+            string displayLabel,
+            BatteryView view,
+            bool allowed,
+            AudioBindings pref,
+            BatteryAlertBatch batch,
+            string deviceKind,
+            string deviceProvider) {
+            int target = pref != null ? AudioBindings.NormalizeChargeGuardTargetPercent(pref.ChargeGuardTargetPercent) : 0;
+            if (target <= 0) {
+                chargeGuardLatched.Remove(prefKey);
+                return false;
+            }
+            if (view == null || view.Unconfirmed || view.SystemProvided || !view.Fresh || !view.Percent.HasValue) {
+                return false;
+            }
+            int pct = view.Percent.Value;
+            // 启动首帧静默记录基准状态，避免软件启动时对已在 85% 充电的设备误报
+            if (chargeGuardSeen.Add(prefKey)) {
+                if (view.Charging && pct >= target) chargeGuardLatched[prefKey] = true;
+                return false;
+            }
+            if (!view.Charging || pct <= target - 5) {
+                chargeGuardLatched.Remove(prefKey);
+                return false;
+            }
+            if (pct >= target && pct < 100) {
+                bool latched;
+                if (chargeGuardLatched.TryGetValue(prefKey, out latched) && latched) return false;
+                if (chargeGuardLatched.Count >= MaxTrackedChargingDevices) chargeGuardLatched.Clear();
+                chargeGuardLatched[prefKey] = true;
+                if (!allowed) return false;
+                if (batch != null) {
+                    batch.ChargeGuardMessages.Add(displayLabel + " (" + pct + "%)");
+                    batch.Items.Add(new BatteryAlertItem {
+                        DeviceKey = prefKey,
+                        DisplayName = displayLabel,
+                        Severity = BatteryAlertSeverity.ChargeGuardTarget,
+                        Percent = view.Percent,
+                        Approximate = view.Approximate,
+                        Kind = deviceKind,
+                        Provider = deviceProvider,
+                        Charging = view.Charging
+                    });
+                }
+                return true;
+            }
+            return false;
         }
 
         void SetChargingTrack(string prefKey, bool charging) {
@@ -200,6 +259,8 @@ namespace AtkBatteryTray {
         public void ClearTransient() {
             fullChargePolicy.Clear();
             lastChargingState.Clear();
+            chargeGuardLatched.Clear();
+            chargeGuardSeen.Clear();
         }
     }
 }

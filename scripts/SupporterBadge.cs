@@ -75,16 +75,130 @@ namespace AtkBattery {
         internal const int MaxTokenLength=2048;
         internal const int MaxPayloadBytes=1024;
         internal const int MaxSignatureBytes=1024;
-        internal static readonly string[] AllStyles={"star","coffee","bolt","heart"};
+        internal static readonly string[] AllStyles={"star","coffee","bolt","heart","diamond","flame","shield","rocket"};
+        internal static readonly string[] AllCardThemes={"gold","aurora","obsidian","sakura","cyber"};
 
         // Test seam for offline RSA keypairs. Production callers always leave this null.
         internal static string PublicKeyOverride {get;set;}
+        // 独立赞赏发码子公钥扩展位（按 key_id 匹配，与软件更新主密钥彻底隔离；现有主密钥签发的感谢码 100% 兼容）
+        internal static readonly System.Collections.Generic.Dictionary<string,string> SupporterSubPublicKeys=
+            new System.Collections.Generic.Dictionary<string,string>(StringComparer.OrdinalIgnoreCase) {
+                { "supporter-2026", @"<RSAKeyValue><Modulus>2S3HRrjaB72S/MIa+nmXtn5c9DsaIQy488hjA6j93cgD1IOQ9hoRsnHgCe5K3xzxhyfgSlgkUGk82yuv+sYw/i4jFbv/HC8Nicw5DhMRRIZTk6Rhw+fSdS4N9O+kfNRANCHw5fW1LCxik1S1cJHyxmL65Z+ANJ/vAUStDTxHygleIqTSZ8l/2me8WT+ICa7n+56jUjTt4ucjYD7hXJdGN8pIVoXSqIIyeLgc3hMqZhbd6UA1KDBBKt+ELKyvZzrJR+Ma6+DpZ9iWaxadI6dl0jacRlA5odvI3mP+Ox0Yi0LazJrpimpMLG3lOZXTRGBes1Nl9C2Y5AqKJ8VeGSdstQ==</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>" }
+            };
+
+        static string ResolveSupporterPublicKey(string keyId) {
+            string subKey;
+            if(!String.IsNullOrWhiteSpace(keyId)&&SupporterSubPublicKeys.TryGetValue(keyId.Trim(),out subKey)&&!String.IsNullOrWhiteSpace(subKey)) {
+                return subKey;
+            }
+            return UpdateTrust.ResolvePublicKey(keyId);
+        }
+
+        internal static string GenerateClaimCode() {
+            byte[] buf=new byte[2];
+            using(var rng=RandomNumberGenerator.Create()) { rng.GetBytes(buf); }
+            int num=1000+(((buf[0]<<8)|buf[1])%9000);
+            return "MF-"+num.ToString(CultureInfo.InvariantCulture);
+        }
+
+        internal static bool TryExtractValidToken(string text,out string normalizedToken,out SupporterBadgeInfo info) {
+            normalizedToken=null;
+            info=null;
+            if(String.IsNullOrWhiteSpace(text))return false;
+            MatchCollection matches=Regex.Matches(text,@"MF-SUP1\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}");
+            for(int i=0;i<matches.Count;i++) {
+                string cand=NormalizeTokenInput(matches[i].Value);
+                SupporterBadgeInfo parsed;
+                string err;
+                if(TryVerify(cand,out parsed,out err)) {
+                    normalizedToken=cand;
+                    info=parsed;
+                    return true;
+                }
+            }
+            return false;
+        }
 
         internal static string NormalizeBadgeStyle(string style) {
             if(String.IsNullOrWhiteSpace(style))return "";
             string clean=style.Trim().ToLowerInvariant();
             for(int i=0;i<AllStyles.Length;i++)if(AllStyles[i]==clean)return clean;
             return "";
+        }
+
+        internal static string NormalizeCardTheme(string theme) {
+            if(String.IsNullOrWhiteSpace(theme))return "";
+            string clean=theme.Trim().ToLowerInvariant();
+            for(int i=0;i<AllCardThemes.Length;i++)if(AllCardThemes[i]==clean)return clean;
+            return "";
+        }
+
+        internal static string EffectiveCardTheme(string preferredTheme,SupporterBadgeInfo badge) {
+            string clean=NormalizeCardTheme(preferredTheme);
+            if(!String.IsNullOrEmpty(clean))return clean;
+            if(badge!=null&&badge.IsFounder)return "gold";
+            if(badge!=null&&String.Equals(badge.TierCode,"coffee",StringComparison.OrdinalIgnoreCase))return "gold";
+            return "aurora";
+        }
+
+        internal static string LabelForCardTheme(string theme) {
+            string clean=NormalizeCardTheme(theme);
+            if(clean=="aurora")return "极光幻彩";
+            if(clean=="obsidian")return "黑曜碳纤";
+            if(clean=="sakura")return "樱霞柔璃";
+            if(clean=="cyber")return "赛博霓虹";
+            return "曜金流光";
+        }
+
+        internal static void ResolveCardThemeColors(string theme,bool dark,SupporterBadgeInfo badge,Color styleAccent,out Color bgA,out Color bgB,out Color bgC,out Color tone,out Color fgMain,out Color fgSub) {
+            string eff=EffectiveCardTheme(theme,badge);
+            if(eff=="aurora") {
+                tone=dark?Color.FromArgb(94,234,212):Color.FromArgb(13,148,136);
+                bgA=dark?Color.FromArgb(16,44,54):Color.FromArgb(236,253,249);
+                bgB=dark?Color.FromArgb(24,34,62):Color.FromArgb(219,238,254);
+                bgC=dark?Color.FromArgb(38,24,62):Color.FromArgb(228,220,255);
+                fgMain=dark?Color.FromArgb(236,254,255):Color.FromArgb(15,41,58);
+                fgSub=dark?Color.FromArgb(153,246,228):Color.FromArgb(17,94,89);
+            } else if(eff=="obsidian") {
+                tone=dark?Color.FromArgb(232,196,118):Color.FromArgb(168,118,32);
+                bgA=dark?Color.FromArgb(38,40,46):Color.FromArgb(56,58,66);
+                bgB=dark?Color.FromArgb(22,24,28):Color.FromArgb(36,38,44);
+                bgC=dark?Color.FromArgb(14,15,18):Color.FromArgb(24,25,30);
+                fgMain=Color.FromArgb(250,244,228);
+                fgSub=Color.FromArgb(214,190,138);
+            } else if(eff=="sakura") {
+                tone=dark?Color.FromArgb(251,146,184):Color.FromArgb(219,39,119);
+                bgA=dark?Color.FromArgb(56,28,44):Color.FromArgb(255,243,248);
+                bgB=dark?Color.FromArgb(44,26,52):Color.FromArgb(252,226,240);
+                bgC=dark?Color.FromArgb(32,20,46):Color.FromArgb(240,214,248);
+                fgMain=dark?Color.FromArgb(255,240,246):Color.FromArgb(80,22,48);
+                fgSub=dark?Color.FromArgb(249,168,212):Color.FromArgb(157,23,77);
+            } else if(eff=="cyber") {
+                tone=dark?Color.FromArgb(56,189,248):Color.FromArgb(2,132,199);
+                bgA=dark?Color.FromArgb(14,28,54):Color.FromArgb(22,36,68);
+                bgB=dark?Color.FromArgb(18,18,48):Color.FromArgb(26,22,60);
+                bgC=dark?Color.FromArgb(42,16,58):Color.FromArgb(52,20,72);
+                fgMain=Color.FromArgb(236,248,255);
+                fgSub=Color.FromArgb(165,243,252);
+            } else {
+                bool isCoffee=badge!=null&&String.Equals(badge.TierCode,"coffee",StringComparison.OrdinalIgnoreCase);
+                bool isFounder=badge!=null&&badge.IsFounder;
+                if(isCoffee&&!isFounder&&String.IsNullOrEmpty(NormalizeCardTheme(theme))) {
+                    tone=dark?Color.FromArgb(245,166,62):Color.FromArgb(182,94,16);
+                    bgA=dark?Color.FromArgb(54,34,22):Color.FromArgb(255,250,242);
+                    bgB=dark?Color.FromArgb(30,20,14):Color.FromArgb(246,220,190);
+                    bgC=dark?Color.FromArgb(22,15,11):Color.FromArgb(232,194,152);
+                    fgMain=dark?Color.FromArgb(255,242,224):Color.FromArgb(68,34,8);
+                    fgSub=dark?Color.FromArgb(232,194,150):Color.FromArgb(128,72,24);
+                } else {
+                    tone=dark?Color.FromArgb(245,200,92):Color.FromArgb(196,126,16);
+                    bgA=dark?Color.FromArgb(51,40,22):Color.FromArgb(255,253,245);
+                    bgB=dark?Color.FromArgb(27,22,14):Color.FromArgb(248,229,176);
+                    bgC=dark?Color.FromArgb(20,17,11):Color.FromArgb(235,208,138);
+                    fgMain=dark?Color.FromArgb(255,246,220):Color.FromArgb(62,36,4);
+                    fgSub=dark?Color.FromArgb(228,202,146):Color.FromArgb(124,84,18);
+                }
+            }
         }
 
         internal static string NormalizeTokenInput(string raw) {
@@ -103,6 +217,10 @@ namespace AtkBattery {
             if(clean=="coffee")return "☕";
             if(clean=="bolt")return "⚡";
             if(clean=="heart")return "♥";
+            if(clean=="diamond")return "◆";
+            if(clean=="flame")return "🔥";
+            if(clean=="shield")return "🛡";
+            if(clean=="rocket")return "🚀";
             return "✦";
         }
 
@@ -111,7 +229,23 @@ namespace AtkBattery {
             if(clean=="coffee")return "☕ 咖啡";
             if(clean=="bolt")return "⚡ 闪电";
             if(clean=="heart")return "♥ 爱心";
+            if(clean=="diamond")return "◆ 棱钻";
+            if(clean=="flame")return "🔥 炽焰";
+            if(clean=="shield")return "🛡 守护盾";
+            if(clean=="rocket")return "🚀 领航箭";
             return "✦ 星芒";
+        }
+
+        internal static string ShortNameForStyle(string style) {
+            string clean=NormalizeBadgeStyle(style);
+            if(clean=="coffee")return "咖啡";
+            if(clean=="bolt")return "闪电";
+            if(clean=="heart")return "爱心";
+            if(clean=="diamond")return "棱钻";
+            if(clean=="flame")return "炽焰";
+            if(clean=="shield")return "守护盾";
+            if(clean=="rocket")return "领航箭";
+            return "星芒";
         }
 
         internal static Color AccentColorForStyle(string style,bool dark) {
@@ -119,6 +253,10 @@ namespace AtkBattery {
             if(clean=="coffee")return dark?Color.FromArgb(245,158,11):Color.FromArgb(180,83,9);
             if(clean=="bolt")return dark?Color.FromArgb(56,189,248):Color.FromArgb(2,132,199);
             if(clean=="heart")return dark?Color.FromArgb(251,113,133):Color.FromArgb(225,29,72);
+            if(clean=="diamond")return dark?Color.FromArgb(129,140,248):Color.FromArgb(79,70,229);
+            if(clean=="flame")return dark?Color.FromArgb(251,146,60):Color.FromArgb(234,88,12);
+            if(clean=="shield")return dark?Color.FromArgb(52,211,153):Color.FromArgb(5,150,105);
+            if(clean=="rocket")return dark?Color.FromArgb(192,132,252):Color.FromArgb(126,34,206);
             return dark?Color.FromArgb(251,191,36):Color.FromArgb(217,119,6);
         }
 
@@ -173,7 +311,7 @@ namespace AtkBattery {
             if(!hasKeyOverride)TryReadTopLevelJsonStringField(rawPayload,"key_id",out preKeyId);
             string effectiveKey=!String.IsNullOrWhiteSpace(publicKeyOverride)
                 ?publicKeyOverride
-                :!String.IsNullOrWhiteSpace(PublicKeyOverride)?PublicKeyOverride:UpdateTrust.ResolvePublicKey(preKeyId);
+                :!String.IsNullOrWhiteSpace(PublicKeyOverride)?PublicKeyOverride:ResolveSupporterPublicKey(preKeyId);
             if(String.IsNullOrWhiteSpace(effectiveKey)) {
                 error="未识别的感谢码签名密钥标识。";
                 return false;
@@ -207,7 +345,7 @@ namespace AtkBattery {
                 error="感谢码版本或所属应用不匹配。";
                 return false;
             }
-            if(!hasKeyOverride&&!String.Equals(UpdateTrust.ResolvePublicKey(payload.KeyId),effectiveKey,StringComparison.Ordinal)) {
+            if(!hasKeyOverride&&!String.Equals(ResolveSupporterPublicKey(payload.KeyId),effectiveKey,StringComparison.Ordinal)) {
                 error="未识别的感谢码签名密钥标识。";
                 return false;
             }

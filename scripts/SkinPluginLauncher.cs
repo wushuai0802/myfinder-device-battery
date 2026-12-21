@@ -16,6 +16,7 @@ using Microsoft.Win32.SafeHandles;
 namespace AtkBatteryTray {
     internal sealed class SkinPluginEntry {
         internal string FileName;
+        internal string FullPath;
         internal string DisplayName;
         internal string Category;
         internal string Tag;
@@ -579,7 +580,9 @@ namespace AtkBatteryTray {
             return String.Equals(fileName, "supporter-amber-glass.json", StringComparison.OrdinalIgnoreCase)
                 || String.Equals(fileName, "supporter-aurora-pulse.json", StringComparison.OrdinalIgnoreCase)
                 || String.Equals(fileName, "supporter-sakura-bloom.json", StringComparison.OrdinalIgnoreCase)
-                || String.Equals(fileName, "supporter-starlit-ink.json", StringComparison.OrdinalIgnoreCase);
+                || String.Equals(fileName, "supporter-starlit-ink.json", StringComparison.OrdinalIgnoreCase)
+                || String.Equals(fileName, "supporter-obsidian-carbon.json", StringComparison.OrdinalIgnoreCase)
+                || String.Equals(fileName, "supporter-cyber-hud.json", StringComparison.OrdinalIgnoreCase);
         }
 
         static int BuiltInOrder(string fileName) {
@@ -600,6 +603,8 @@ namespace AtkBatteryTray {
             if (String.Equals(fileName, "supporter-aurora-pulse.json", StringComparison.OrdinalIgnoreCase)) return 14;
             if (String.Equals(fileName, "supporter-sakura-bloom.json", StringComparison.OrdinalIgnoreCase)) return 15;
             if (String.Equals(fileName, "supporter-starlit-ink.json", StringComparison.OrdinalIgnoreCase)) return 16;
+            if (String.Equals(fileName, "supporter-obsidian-carbon.json", StringComparison.OrdinalIgnoreCase)) return 17;
+            if (String.Equals(fileName, "supporter-cyber-hud.json", StringComparison.OrdinalIgnoreCase)) return 18;
             return 100;
         }
 
@@ -660,6 +665,7 @@ namespace AtkBatteryTray {
             string fallbackName = Path.GetFileNameWithoutExtension(fileName);
             var entry = new SkinPluginEntry {
                 FileName = fileName,
+                FullPath = path,
                 DisplayName = fallbackName,
                 Category = DefaultCategoryFor(fileName),
                 Tag = isUser ? "自定义皮肤" : "",

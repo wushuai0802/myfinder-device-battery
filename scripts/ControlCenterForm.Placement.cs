@@ -73,6 +73,19 @@ namespace AtkBatteryTray {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.PanelLayout = PanelLayouts.Keys[idx]; }, delegate { preview.Invalidate(); });
                 }), true);
 
+            string curVisualMode = AudioBindings.NormalizePopupDeviceVisualMode(pref.PopupDeviceVisualMode);
+            int visualModeIdx = curVisualMode == "icon" ? 0 : (curVisualMode == "photo_everywhere" ? 2 : 1);
+            var visualModeSeg = CreateSegmentedChoices(new[] { "简笔图标", "弹窗显示真机图", "全部显示真机图" }, visualModeIdx, delegate(int idx) {
+                string nextMode = idx == 0 ? "icon" : (idx == 2 ? "photo_everywhere" : "photo");
+                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.PopupDeviceVisualMode = nextMode; }, delegate { preview.Invalidate(); });
+            });
+            visualModeSeg.Name = "PopupDeviceVisualModeSegments";
+            var visualModeRow = CreateSettingRow(
+                "弹出卡片与浮层设备图标",
+                "已配置真机图时，可自由选择托盘弹出卡片与任务栏显示简笔图标还是真机缩略图（控制中心设备墙与左侧列表始终显示真机图）",
+                visualModeSeg, true);
+            visualModeRow.Name = "PopupDeviceVisualModeRow";
+
             int fontIdx = pref.FontSize == "large" ? 1 : 0;
             var fontRow = CreateSettingRow(
                 Localization.T("appearance.font.title", "字体大小"),
@@ -97,6 +110,7 @@ namespace AtkBatteryTray {
 
             leftCard.Controls.Add(motionRow);
             leftCard.Controls.Add(fontRow);
+            leftCard.Controls.Add(visualModeRow);
             leftCard.Controls.Add(layoutRow);
             leftCard.Controls.Add(themeRow);
             leftCard.Controls.Add(swatchSection);
@@ -138,7 +152,7 @@ namespace AtkBatteryTray {
             bool dwOn = pref.DesktopWidget != null && pref.DesktopWidget.Enabled;
             cardsGrid.Controls.Add(CreatePlacementOptionCard(1, Localization.T("placement.card.widget.title", "桌面小组件"), Localization.T("placement.card.widget.desc", "悬浮电量胶囊，支持贴边与防打扰"), dwOn ? Localization.T("placement.tag.enabled", "已启用") : Localization.T("placement.tag.disabled", "未启用"), dwOn ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Muted), 1, 0);
             bool tbOn = pref.TaskbarOverlay != null && pref.TaskbarOverlay.Enabled;
-            cardsGrid.Controls.Add(CreatePlacementOptionCard(2, Localization.T("placement.card.taskbar.title", "任务栏电量"), Localization.T("placement.card.taskbar.desc", "任务栏旁直接显示（顶/底/侧边）"), tbOn ? Localization.T("placement.tag.exp_enabled", "已启用 · 实验") : Localization.T("placement.tag.exp_disabled", "未启用 · 实验"), tbOn ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Accent), 2, 0);
+            cardsGrid.Controls.Add(CreatePlacementOptionCard(2, Localization.T("placement.card.taskbar.title", "任务栏电量"), Localization.T("placement.card.taskbar.desc", "任务栏旁直接显示（顶/底/侧边）"), tbOn ? Localization.T("placement.tag.exp_enabled", "已启用") : Localization.T("placement.tag.exp_disabled", "未启用"), tbOn ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Muted), 2, 0);
 
             var detailCard = CreateCard(new Padding(16, 14, 16, 16));
             detailCard.Dock = DockStyle.Top;
@@ -443,7 +457,7 @@ namespace AtkBatteryTray {
                         RebuildCurrentPage();
                     }
                 };
-                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.enable.title", "启用任务栏电量（实验）"), "采用独立无焦点贴合层，绝不注入 Explorer；不支持环境自动降级隐藏", tbEnable, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.enable.title", "启用任务栏电量"), "采用独立无焦点贴合层，绝不注入 Explorer；不支持环境自动降级隐藏", tbEnable, true));
 
                 string tbSurface = BackdropColorSampler.NormalizeSurfaceMode(tb.SurfaceMode);
                 int tbSurfaceIdx = Math.Max(0, Array.IndexOf(surfaceKeys, tbSurface));
@@ -752,7 +766,7 @@ namespace AtkBatteryTray {
 
         List<WirelessCard> CollectTrayMemberCandidates(AudioBindings pref) {
             var cards = WirelessLayout.Build(owner, 0, 100000, true).All.FindAll(delegate(WirelessCard card) {
-                return card != null && card.Id != "empty" && !card.AudioOnly && card.Id != "native:audio";
+                return card != null && card.Id != "empty" && !card.AudioOnly && card.Id != "native:audio" && !card.ShowcaseAudio && !AudioBindings.IsShowcaseDeviceKey(card.Id);
             });
             if (pref != null && pref.TrayGroups != null) {
                 foreach (var group in pref.TrayGroups) {

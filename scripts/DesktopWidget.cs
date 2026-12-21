@@ -613,8 +613,14 @@ namespace AtkBatteryTray {
         }
 
         static void DrawContrastSymbol(Graphics g, string symbol, RectangleF rect, Color fg, bool useHalo, Color halo, string deviceKey = null, bool dimmed = false) {
-            if (!String.IsNullOrEmpty(deviceKey) && CustomDeviceIconStore.TryDrawCustomIcon(g, deviceKey, rect, dimmed)) {
-                return;
+            if (!String.IsNullOrEmpty(deviceKey)) {
+                var pref = DeviceSettings.Current;
+                string vMode = AudioBindings.NormalizePopupDeviceVisualMode(pref != null ? pref.PopupDeviceVisualMode : "photo");
+                if ((vMode == "photo" || vMode == "photo_everywhere") && CustomDeviceCardImageStore.HasCustomCardImage(deviceKey)) {
+                    var photoRect = RectangleF.Inflate(rect, Math.Min(3f, rect.Width * 0.16f), Math.Min(3f, rect.Height * 0.16f));
+                    if (CustomDeviceCardImageStore.TryDrawCompactThumbnail(g, deviceKey, photoRect, dimmed, false)) return;
+                }
+                if (CustomDeviceIconStore.TryDrawCustomIcon(g, deviceKey, rect, dimmed)) return;
             }
             if (useHalo && halo.A > 0) {
                 var sr = new RectangleF(rect.X, rect.Y + 0.9f, rect.Width, rect.Height);
@@ -1536,9 +1542,9 @@ namespace AtkBatteryTray {
         readonly LayeredSurface surface = new LayeredSurface();
         readonly Timer watchTimer = new Timer { Interval = 650 };
         readonly Timer hoverWatchTimer = new Timer { Interval = 100 };
-        readonly Timer animTimer = new Timer { Interval = 15 };
+        object animMotionHandle;
         readonly Stopwatch animClock = new Stopwatch();
-        readonly Timer microAnimTimer = new Timer { Interval = 16 };
+        object microAnimMotionHandle;
         readonly Timer backdropSettleTimer = new Timer { Interval = BackdropSampleDebouncer.DefaultDebounceMs + 20 };
         readonly Timer startupSettleTimer = new Timer { Interval = StartupSettleIntervalsMs[0] };
         readonly Stopwatch microAnimClock = Stopwatch.StartNew();
@@ -1604,8 +1610,6 @@ namespace AtkBatteryTray {
                 EvaluateClickThroughTick(IsCtrlAltHeld() && IsPointNearWidget(Cursor.Position, 10));
                 EvaluateEdgeAutoHideTick(Cursor.Position, DateTime.UtcNow);
             };
-            animTimer.Tick += delegate { StepAnimation(); };
-            microAnimTimer.Tick += delegate { StepMicroAnimation(); };
             backdropSettleTimer.Tick += delegate {
                 backdropSettleTimer.Stop();
                 if (!disposed && !IsDisposed && Visible && !dragging && !animating) {
@@ -2016,7 +2020,7 @@ namespace AtkBatteryTray {
             var pref = DeviceSettings.Current;
             bool dpiEnabled = pref.DpiControlEnabled;
             foreach (var card in layout.All) {
-                if (card == null || card.Id == "empty" || card.AudioOnly) continue;
+                if (card == null || card.Id == "empty" || card.AudioOnly || card.ShowcaseAudio || AudioBindings.IsShowcaseDeviceKey(card.Id)) continue;
                 var bv = card.Battery;
                 string baseSub = card.Device != null ? WirelessLayout.Subtitle(card.Device, bv) : (bv != null && bv.Fresh ? "2.4 GHz · 在线" : "暂未取得读数");
                 if (bv != null && bv.Fresh && bv.Charging && (baseSub == null || !baseSub.Contains("充电"))) {
@@ -2154,10 +2158,32 @@ namespace AtkBatteryTray {
             }
         }
 
+        void StartAnimMotion() {
+            if (animMotionHandle != null || disposed || IsDisposed) return;
+            animMotionHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
+                return StepAnimation();
+            });
+        }
+
         void StopAnimation() {
             animating = false;
-            if (animTimer.Enabled) animTimer.Stop();
+            var handle = animMotionHandle;
+            animMotionHandle = null;
+            if (handle != null) SharedMotionDriver.Unsubscribe(handle);
             if (animClock.IsRunning) animClock.Stop();
+        }
+
+        void StartMicroAnimMotion() {
+            if (microAnimMotionHandle != null || disposed || IsDisposed) return;
+            microAnimMotionHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
+                return StepMicroAnimation();
+            });
+        }
+
+        void StopMicroAnimation() {
+            var handle = microAnimMotionHandle;
+            microAnimMotionHandle = null;
+            if (handle != null) SharedMotionDriver.Unsubscribe(handle);
         }
 
         bool MicroAnimationsEnabled {
@@ -2167,7 +2193,7 @@ namespace AtkBatteryTray {
             }
         }
 
-        internal bool MicroAnimTimerRunning { get { return microAnimTimer.Enabled; } }
+        internal bool MicroAnimTimerRunning { get { return microAnimMotionHandle != null; } }
 
         internal void NotifyFirstAdapted(string deviceId) {
             if (disposed || IsDisposed || String.IsNullOrEmpty(deviceId)) return;
@@ -2178,7 +2204,7 @@ namespace AtkBatteryTray {
                 return;
             }
             if (microAnim.TriggerFirstAdapted(deviceId, microAnimClock.ElapsedMilliseconds, MicroAnimationsEnabled)) {
-                if (!microAnimTimer.Enabled) microAnimTimer.Start();
+                StartMicroAnimMotion();
                 if (!animating) RenderNow(true);
             }
         }
@@ -2186,28 +2212,29 @@ namespace AtkBatteryTray {
         void SyncMicroAnimations(List<DesktopWidgetEntry> entries) {
             bool active = microAnim.RecordEntries(entries, microAnimClock.ElapsedMilliseconds, MicroAnimationsEnabled);
             if (active) {
-                if (!microAnimTimer.Enabled) microAnimTimer.Start();
-            } else if (microAnimTimer.Enabled) {
-                microAnimTimer.Stop();
+                StartMicroAnimMotion();
+            } else {
+                StopMicroAnimation();
             }
         }
 
-        void StepMicroAnimation() {
+        bool StepMicroAnimation() {
             if (disposed || IsDisposed || !IsHandleCreated) {
-                if (microAnimTimer.Enabled) microAnimTimer.Stop();
-                return;
+                microAnimMotionHandle = null;
+                return false;
             }
             if (!MicroAnimationsEnabled) {
                 microAnim.Clear();
-                if (microAnimTimer.Enabled) microAnimTimer.Stop();
+                microAnimMotionHandle = null;
                 RenderNow(true);
-                return;
+                return false;
             }
             bool stillActive = microAnim.Prune(microAnimClock.ElapsedMilliseconds);
-            if (!stillActive && microAnimTimer.Enabled) {
-                microAnimTimer.Stop();
+            if (!stillActive) {
+                microAnimMotionHandle = null;
             }
             if (!animating) RenderNow(true);
+            return stillActive;
         }
 
         void ComputeTargetState(out DesktopWidgetSettings cfg, out bool dark, out ThemePalette palette, out bool hiddenTab, out bool stripMode, out Rectangle workArea, out Size targetLogical, out Point targetPos, out byte targetAlpha) {
@@ -2269,21 +2296,21 @@ namespace AtkBatteryTray {
             lastRenderSignature = null;
             animClock.Reset();
             animClock.Start();
-            if (!animTimer.Enabled) animTimer.Start();
+            StartAnimMotion();
             StepAnimation();
         }
 
-        void StepAnimation() {
+        bool StepAnimation() {
             if (!animating || disposed || IsDisposed || !IsHandleCreated) {
                 StopAnimation();
-                return;
+                return false;
             }
-            double t = animDurationMs <= 0 ? 1.0 : animClock.ElapsedMilliseconds / (double)animDurationMs;
+            double t = animDurationMs <= 0 ? 1.0 : animClock.Elapsed.TotalMilliseconds / (double)animDurationMs;
             if (t >= 1.0) {
                 StopAnimation();
                 RenderNow(true);
                 SyncHoverWatch();
-                return;
+                return false;
             }
 
             Point framePos; Size frameLogical; byte frameAlpha;
@@ -2323,7 +2350,9 @@ namespace AtkBatteryTray {
                 } catch (Exception fallbackEx) {
                     SafeDiagnostic.Transition("desktop_widget", "anim_fallback_err:" + fallbackEx.GetType().Name);
                 }
+                return false;
             }
+            return true;
         }
 
         bool pendingSnapAnim;
@@ -2486,7 +2515,7 @@ namespace AtkBatteryTray {
         string BuildRenderSignature(DesktopWidgetSettings cfg, bool dark, bool hiddenTab, bool stripMode, Point pos, Size size) {
             var curPref = DeviceSettings.Current;
             var sb = new StringBuilder();
-            sb.Append(dark).Append('|').Append(curPref != null ? (curPref.Theme ?? "") : "").Append('|').Append(curPref != null ? (curPref.ThemeStyle ?? "") : "").Append('|').Append(curPref != null ? (curPref.TaskbarOverlayStyle ?? "") : "").Append('|').Append(curPref != null ? (curPref.BatterySemanticColorMode ?? "") : "").Append('|').Append(VisualDesign.LargeFont).Append('|').Append(VisualDesign.HighContrast).Append('|').Append(CustomDeviceIconStore.CacheRevision).Append('|');
+            sb.Append(dark).Append('|').Append(curPref != null ? (curPref.Theme ?? "") : "").Append('|').Append(curPref != null ? (curPref.ThemeStyle ?? "") : "").Append('|').Append(curPref != null ? (curPref.TaskbarOverlayStyle ?? "") : "").Append('|').Append(curPref != null ? (curPref.BatterySemanticColorMode ?? "") : "").Append('|').Append(curPref != null ? (curPref.PopupDeviceVisualMode ?? "photo") : "photo").Append('|').Append(VisualDesign.LargeFont).Append('|').Append(VisualDesign.HighContrast).Append('|').Append(CustomDeviceIconStore.CacheRevision).Append('|').Append(CustomDeviceCardImageStore.CacheRevision).Append('|');
             sb.Append(cfg.Style).Append('|').Append(cfg.SurfaceMode).Append('|').Append(cfg.DockEdge).Append('|').Append(cfg.HiddenStyle).Append('|').Append(cfg.OpacityPercent).Append('|').Append(cfg.BackgroundOpacityPercent).Append('|').Append(cfg.ClickThrough).Append('|').Append(cfg.TransparentTextTone ?? "").Append('|').Append(cfg.CustomBackgroundColor ?? "").Append('|').Append(cfg.CustomTextColor ?? "").Append('|').Append(currentBackdrop != null ? currentBackdrop.AverageColor.ToArgb() : 0).Append(':').Append(currentBackdrop != null && currentBackdrop.IsHighVariance).Append('|').Append(tempUnlockActive).Append('|').Append(expanded).Append('|').Append(hiddenTab).Append('|').Append(stripMode).Append('|');
             sb.Append((int)hoverHit.Kind).Append(':').Append(hoverHit.RowIndex).Append(':').Append(hoverHit.StageIndex).Append('|').Append(pos.X).Append(',').Append(pos.Y).Append('|').Append(size.Width).Append('x').Append(size.Height).Append('|');
             if (cachedEntries != null) {
@@ -2587,7 +2616,7 @@ namespace AtkBatteryTray {
             base.OnVisibleChanged(e);
             if (!Visible) {
                 StopAnimation();
-                if (microAnimTimer.Enabled) microAnimTimer.Stop();
+                StopMicroAnimation();
                 if (hoverWatchTimer.Enabled) hoverWatchTimer.Stop();
                 if (backdropSettleTimer.Enabled) backdropSettleTimer.Stop();
                 backdropDebouncer.Cancel();
@@ -2797,9 +2826,7 @@ namespace AtkBatteryTray {
                 watchTimer.Dispose();
                 hoverWatchTimer.Stop();
                 hoverWatchTimer.Dispose();
-                animTimer.Dispose();
-                microAnimTimer.Stop();
-                microAnimTimer.Dispose();
+                StopMicroAnimation();
                 backdropSettleTimer.Stop();
                 backdropSettleTimer.Dispose();
                 startupSettleTimer.Stop();
@@ -2815,6 +2842,7 @@ namespace AtkBatteryTray {
     internal sealed class DesktopWidgetController : IDisposable {
         readonly TrayContext owner;
         DesktopWidgetForm active;
+        bool sceneSuppressed;
         bool disposed;
 
         internal DesktopWidgetController(TrayContext owner) {
@@ -2823,12 +2851,33 @@ namespace AtkBatteryTray {
 
         internal bool IsRunning { get { return !disposed && active != null && !active.IsDisposed; } }
         internal DesktopWidgetForm ActiveForm { get { return IsRunning ? active : null; } }
+        internal bool IsSceneSuppressed { get { return sceneSuppressed; } }
+
+        internal void SetSceneSuppressed(bool suppressed) {
+            if (disposed || sceneSuppressed == suppressed) return;
+            sceneSuppressed = suppressed;
+            if (suppressed) {
+                if (active != null && !active.IsDisposed && active.Visible) {
+                    active.Hide();
+                }
+            } else {
+                ApplySettings();
+                if (active != null && !active.IsDisposed && active.CurrentVisibilityMode != WidgetVisibilityMode.Hidden && !active.Visible) {
+                    active.RenderNow(true);
+                    active.Show();
+                }
+            }
+        }
 
         internal void ApplySettings() {
             if (disposed) return;
             var cfg = DeviceSettings.Current.DesktopWidget;
             if (cfg == null || !cfg.Enabled) {
                 CloseAndDispose();
+                return;
+            }
+            if (sceneSuppressed) {
+                if (active != null && !active.IsDisposed && active.Visible) active.Hide();
                 return;
             }
             if (active == null || active.IsDisposed) {

@@ -88,11 +88,14 @@ namespace AtkBatteryTray {
             }
 
             var items = BuildDeviceItems();
+            // Seamless upgrade inheritance: if a Showcase USB device is now online as an adapted battery device,
+            // carry over its custom card photo and fit mode once so the user never loses their setup photo.
+            TryInheritMatchedShowcaseImages(pref);
             if (items.Count == 0) {
                 var emptyCard = CreateCard(new Padding(24));
                 emptyCard.Dock = DockStyle.Top;
                 emptyCard.Controls.Add(new Label {
-                    Text = "当前尚未检测到外设。连接无线接收器、蓝牙或有线设备后，点右上角“刷新电量”即可显示。",
+                    Text = "当前尚未检测到外设。连接无线接收器、蓝牙或有线设备后，点右上角“刷新电量”即可显示；也可以点击下方「添加展示卡」打造你的设备墙。",
                     Font = bodyFont,
                     ForeColor = secondary,
                     BackColor = palette.Card,
@@ -107,6 +110,8 @@ namespace AtkBatteryTray {
                     Dock = DockStyle.Top,
                     Padding = Sp(0, 12, 0, 0)
                 };
+                var emptyAddShowcaseBtn = CreateActionButton("添加展示卡", delegate { OpenAddShowcaseDialog(); }, true, false, "plus");
+                emptyAddShowcaseBtn.Name = "EmptyAddShowcaseButton";
                 var emptyExportBtn = CreateActionButton("导出适配资料", delegate {
                     owner.ExportAdaptationEvidenceFromHost(this, delegate(string msg) {
                         if (!IsDisposed) ShowNotice(msg);
@@ -118,6 +123,7 @@ namespace AtkBatteryTray {
                     OpenDiagnosticLinkSafely("https://github.com/wushuai0802/myfinder-device-battery/blob/main/docs/compatibility.md");
                 });
                 emptyCompatBtn.Name = "EmptyDevicesCompatButton";
+                emptyActions.Controls.Add(emptyAddShowcaseBtn);
                 emptyActions.Controls.Add(emptyExportBtn);
                 emptyActions.Controls.Add(emptyCompatBtn);
                 emptyCard.Controls.Add(emptyActions);
@@ -127,13 +133,19 @@ namespace AtkBatteryTray {
             }
 
             var liveLayoutForMerge = WirelessLayout.Build(owner, 0, 100000, false);
-            var dupSuggestion = DeviceMergeHelper.FindDuplicateOnlinePair(liveLayoutForMerge.All, pref);
+            var mergeCandidatesOnly = liveLayoutForMerge.All.FindAll(delegate(WirelessCard c) {
+                return c != null && !c.ShowcaseAudio && !AudioBindings.IsShowcaseDeviceKey(c.Id);
+            });
+            var dupSuggestion = DeviceMergeHelper.FindDuplicateDevicePair(mergeCandidatesOnly, pref);
             if (dupSuggestion != null) {
                 var mergeBanner = CreateCard(new Padding(14, 10, 14, 10));
                 mergeBanner.Name = "DuplicateMergeHintBanner";
                 mergeBanner.Dock = DockStyle.Top;
+                string mbHeadline = dupSuggestion.BothOnline
+                    ? ("检测到两个同名在线连接（" + dupSuggestion.PrimaryName + " / " + dupSuggestion.SecondaryName + "）")
+                    : ("检测到同一设备的双连接缓存（" + dupSuggestion.PrimaryName + " · 在线 / " + dupSuggestion.SecondaryName + " · 离线）");
                 var mbTitle = new Label {
-                    Text = "检测到两个同名在线连接（" + dupSuggestion.PrimaryName + " / " + dupSuggestion.SecondaryName + "）",
+                    Text = mbHeadline,
                     Font = boldFont,
                     ForeColor = palette.Foreground,
                     BackColor = palette.Card,
@@ -184,7 +196,17 @@ namespace AtkBatteryTray {
             }
 
             var supportedAll = items.FindAll(delegate(ControlCenterDeviceItem it) { return it.Capability == DeviceBatteryCapability.Supported; });
-            if (urgentSort && supportedAll.Count > 1) supportedAll = SortDevicesByUrgency(supportedAll);
+            if (urgentSort && supportedAll.Count > 1) {
+                var batteryPart = supportedAll.FindAll(delegate(ControlCenterDeviceItem it) { return !it.IsShowcase; });
+                var showcasePart = supportedAll.FindAll(delegate(ControlCenterDeviceItem it) { return it.IsShowcase; });
+                batteryPart = SortDevicesByUrgency(batteryPart);
+                showcasePart = ApplyManualDeviceOrder(showcasePart, pref.DeviceOrder);
+                supportedAll = new List<ControlCenterDeviceItem>(batteryPart.Count + showcasePart.Count);
+                supportedAll.AddRange(batteryPart);
+                supportedAll.AddRange(showcasePart);
+            } else if (supportedAll.Count > 1) {
+                supportedAll = ApplyManualDeviceOrder(supportedAll, pref.DeviceOrder);
+            }
             var visibleSupported = supportedAll.FindAll(delegate(ControlCenterDeviceItem it) { return !it.Hidden; });
             var hiddenSupported = supportedAll.FindAll(delegate(ControlCenterDeviceItem it) { return it.Hidden; });
             var displaySupported = showHiddenDevices ? supportedAll : visibleSupported;
@@ -235,18 +257,26 @@ namespace AtkBatteryTray {
                 : null;
 
             // Dedicated toolbar row cleanly separated from the page header (zero overlap at any width or DPI)
-            int chargingCount = 0, lowCount = 0, onlineCount = 0;
+            int batteryCount = 0, showcaseCount = 0, chargingCount = 0, lowCount = 0, onlineCount = 0;
             foreach (var it in displaySupported) {
+                if (it.IsShowcase) {
+                    showcaseCount++;
+                    continue;
+                }
+                batteryCount++;
                 if (it.Battery != null && it.Battery.Fresh) {
                     onlineCount++;
                     if (it.Battery.Charging) chargingCount++;
                     else if (ThemePalette.IsLow(it.Battery, pref.EffectiveWarningThreshold(it.Key))) lowCount++;
                 }
             }
-            var summaryParts = new List<string> { displaySupported.Count + " 台设备" };
+            var summaryParts = new List<string>();
+            if (batteryCount > 0) summaryParts.Add(batteryCount + " 台设备");
+            if (showcaseCount > 0) summaryParts.Add(showcaseCount + " 张展示卡");
+            if (batteryCount == 0 && showcaseCount == 0) summaryParts.Add("0 台设备");
             if (chargingCount > 0) summaryParts.Add(chargingCount + " 台充电中");
             if (lowCount > 0) summaryParts.Add(lowCount + " 台低电量");
-            else if (onlineCount > 0 && onlineCount < displaySupported.Count) summaryParts.Add(onlineCount + " 台在线");
+            else if (onlineCount > 0 && onlineCount < batteryCount) summaryParts.Add(onlineCount + " 台在线");
             if (hiddenSupported.Count > 0 && !showHiddenDevices) summaryParts.Add("已隐藏 " + hiddenSupported.Count + " 台");
 
             Action<ControlCenterDeviceItem> toggleOverviewHidden = delegate(ControlCenterDeviceItem toggled) {
@@ -260,7 +290,11 @@ namespace AtkBatteryTray {
                     ? CustomDeviceCardImageStore.ResolveCardImagePath(DeviceSettings.Current, toggled.Key)
                     : null;
                 if (UpdatePreference(delegate(AudioBindings p) {
-                    DeviceSettings.SetDeviceHidden(p, toggled.Key, nextHidden);
+                    if (toggled.IsShowcase) {
+                        DeviceSettings.SetShowcaseDeviceHidden(p, toggled.Key, nextHidden);
+                    } else {
+                        DeviceSettings.SetDeviceHidden(p, toggled.Key, nextHidden);
+                    }
                     if (!nextHidden && isSyntheticGhost) {
                         string ghostPartner = DeviceMergeHelper.PartnerId(p, toggled.Key);
                         p.SetDeviceCustomCardImage(toggled.Key, null);
@@ -308,6 +342,24 @@ namespace AtkBatteryTray {
             sortSeg.Name = "DeviceSortModeSegments";
             sortSeg.Location = new Point(viewSeg.Right + S(10), S(1));
 
+            var addShowcaseBtn = CreateActionButton(Localization.T("devices.showcase.add_btn", "添加展示卡"), delegate {
+                OpenAddShowcaseDialog();
+            }, false, false, "plus");
+            addShowcaseBtn.Name = "AddShowcaseDeviceButton";
+            addShowcaseBtn.Location = new Point(sortSeg.Right + S(10), S(1));
+
+            var posterBtn = CreateActionButton("桌搭海报", delegate {
+                OpenDeskSetupPosterDialog(displaySupported);
+            }, false, false, "sparkles");
+            posterBtn.Name = "DeskSetupPosterButton";
+            posterBtn.Location = new Point(addShowcaseBtn.Right + S(8), S(1));
+
+            var matchPackBtn = CreateActionButton("素材包匹配", delegate {
+                OpenCardImageBatchMatchFlow();
+            });
+            matchPackBtn.Name = "BatchMatchCardImagesButton";
+            matchPackBtn.Location = new Point(posterBtn.Right + S(8), S(1));
+
             Label toggleHiddenDevBtn = null;
             if (hiddenSupported.Count > 0) {
                 toggleHiddenDevBtn = CreateHiddenNoBatteryActionLink(
@@ -334,13 +386,28 @@ namespace AtkBatteryTray {
             };
             toolbar.Controls.Add(viewSeg);
             toolbar.Controls.Add(sortSeg);
+            toolbar.Controls.Add(addShowcaseBtn);
+            toolbar.Controls.Add(posterBtn);
+            toolbar.Controls.Add(matchPackBtn);
             toolbar.Controls.Add(summaryLbl);
             Action layoutToolbar = delegate {
                 int cw = toolbar.ClientSize.Width;
                 if (cw <= 0) return;
                 sortSeg.Location = new Point(viewSeg.Right + S(10), S(1));
-                int leftEnd = sortSeg.Right + S(12);
+                addShowcaseBtn.Location = new Point(sortSeg.Right + S(10), S(1));
                 int sumW = Math.Max(summaryLbl.Width, summaryLbl.GetPreferredSize(Size.Empty).Width);
+                int reservedRight = toggleHiddenDevBtn != null
+                    ? (Math.Max(toggleHiddenDevBtn.Width, toggleHiddenDevBtn.GetPreferredSize(Size.Empty).Width) + S(12))
+                    : 0;
+                int availForLeftOptional = Math.Max(0, cw - reservedRight);
+                bool showPosterBtn = availForLeftOptional >= addShowcaseBtn.Right + S(8) + posterBtn.Width;
+                posterBtn.Visible = showPosterBtn;
+                posterBtn.Location = new Point(addShowcaseBtn.Right + S(8), S(1));
+                int afterPoster = showPosterBtn ? posterBtn.Right : addShowcaseBtn.Right;
+                bool showMatchBtn = showPosterBtn && availForLeftOptional >= afterPoster + S(8) + matchPackBtn.Width;
+                matchPackBtn.Visible = showMatchBtn;
+                matchPackBtn.Location = new Point(afterPoster + S(8), S(1));
+                int leftEnd = (showMatchBtn ? matchPackBtn.Right : afterPoster) + S(12);
                 if (toggleHiddenDevBtn != null) {
                     int togW = Math.Max(toggleHiddenDevBtn.Width, toggleHiddenDevBtn.GetPreferredSize(Size.Empty).Width);
                     bool fitsBoth = cw - leftEnd >= togW + S(12) + sumW;
@@ -366,22 +433,245 @@ namespace AtkBatteryTray {
 
             if (overviewMode) {
                 if (displaySupported.Count > 0) {
-                    var overviewWrap = new FlowLayoutPanel {
+                    var overviewWrap = new BufferedPanel {
                         Name = "DevicesOverviewGrid",
                         Dock = DockStyle.Top,
                         AutoSize = false,
-                        FlowDirection = FlowDirection.LeftToRight,
-                        WrapContents = true,
                         BackColor = palette.WindowBackground,
                         Padding = Sp(0, 2, 0, 8),
                         Margin = Padding.Empty
                     };
                     var cards = new List<ControlCenterOverviewCard>();
+                    var cardSlots = new List<KeyValuePair<SpringChannel, SpringChannel>>();
+                    var slotSeeded = new List<bool>();
+                    var dragSpring = new SpringParams(340f, 0.86f, 0.35f, 0.5f);
+                    var dropSlotX = new SpringChannel(0f, dragSpring);
+                    var dropSlotY = new SpringChannel(0f, dragSpring);
+                    object dragAnimHandle = null;
+                    int gridCols = 1;
+                    int gridCardW = S(210);
+                    int gridCardH = S(228);
+                    int gridGap = S(12);
+                    int padLeftWrap = overviewWrap.Padding.Left;
+                    int padTopWrap = overviewWrap.Padding.Top;
+
+                    // Pointer-capture card drag-reorder state (never uses OLE DoDragDrop so FileDrop photo import stays 100% conflict-free)
+                    ControlCenterOverviewCard draggedCard = null;
+                    int dragOriginIdx = -1;
+                    DragCardPreviewWindow dragPreview = null;
+                    int dragTargetSlot = -1;
+                    bool dropSlotVisible = false;
+
+                    Func<int, Rectangle> slotRectAt = delegate(int slotIdx) {
+                        int safe = Math.Max(0, slotIdx);
+                        int row = safe / Math.Max(1, gridCols);
+                        int col = safe % Math.Max(1, gridCols);
+                        return new Rectangle(padLeftWrap + col * (gridCardW + gridGap), padTopWrap + row * (gridCardH + gridGap), gridCardW, gridCardH);
+                    };
+
+                    Action stopDragAnim = delegate {
+                        if (dragAnimHandle != null) {
+                            SharedMotionDriver.Unsubscribe(dragAnimHandle);
+                            dragAnimHandle = null;
+                        }
+                    };
+
+                    Action ensureDragAnim = delegate {
+                        if (dragAnimHandle != null || overviewWrap.IsDisposed) return;
+                        dragAnimHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
+                            if (IsDisposed || Disposing || closing || overviewWrap.IsDisposed) {
+                                dragAnimHandle = null;
+                                return false;
+                            }
+                            bool alive = dropSlotX.Step(dt) | dropSlotY.Step(dt);
+                            for (int i = 0; i < cards.Count; i++) {
+                                var c = cards[i];
+                                if (c == null || c.IsDisposed || c == draggedCard) continue;
+                                var sp = cardSlots[i];
+                                bool sx = sp.Key.Step(dt);
+                                bool sy = sp.Value.Step(dt);
+                                if (sx || sy) {
+                                    var nextLoc = new Point((int)Math.Round(sp.Key.Value), (int)Math.Round(sp.Value.Value));
+                                    if (c.Location != nextLoc) c.Location = nextLoc;
+                                    alive = true;
+                                }
+                            }
+                            if (dropSlotVisible) overviewWrap.Invalidate();
+                            if (!alive) dragAnimHandle = null;
+                            return alive;
+                        });
+                    };
+
+                    Action<int> applyDisplacement = delegate(int targetSlot) {
+                        bool anim = SharedMotionDriver.MotionEnabled && overviewWrap.IsHandleCreated && overviewWrap.Visible;
+                        int visIdx = 0;
+                        for (int i = 0; i < cards.Count; i++) {
+                            if (i == dragOriginIdx) continue;
+                            int destSlot = visIdx < targetSlot ? visIdx : (visIdx + 1);
+                            visIdx++;
+                            var r = slotRectAt(destSlot);
+                            var sp = cardSlots[i];
+                            if (!slotSeeded[i]) {
+                                sp.Key.Snap(cards[i].Left);
+                                sp.Value.Snap(cards[i].Top);
+                                slotSeeded[i] = true;
+                            }
+                            if (anim) {
+                                sp.Key.SetTarget(r.X, true);
+                                sp.Value.SetTarget(r.Y, true);
+                            } else {
+                                sp.Key.Snap(r.X);
+                                sp.Value.Snap(r.Y);
+                                cards[i].Location = r.Location;
+                            }
+                        }
+                        var tr = slotRectAt(targetSlot);
+                        if (anim) {
+                            dropSlotX.SetTarget(tr.X, true);
+                            dropSlotY.SetTarget(tr.Y, true);
+                            ensureDragAnim();
+                        } else {
+                            dropSlotX.Snap(tr.X);
+                            dropSlotY.Snap(tr.Y);
+                        }
+                        overviewWrap.Invalidate();
+                    };
+
+                    Action cleanupDrag = delegate {
+                        cardDragActive = false;
+                        cancelActiveCardDrag = null;
+                        stopDragAnim();
+                        dropSlotVisible = false;
+                        if (draggedCard != null) {
+                            if (!draggedCard.IsDisposed) {
+                                draggedCard.IsDragSource = false;
+                                draggedCard.Visible = true;
+                            }
+                            draggedCard = null;
+                        }
+                        for (int i = 0; i < cards.Count; i++) {
+                            if (cards[i] == null || cards[i].IsDisposed) continue;
+                            var r = slotRectAt(i);
+                            cardSlots[i].Key.Snap(r.X);
+                            cardSlots[i].Value.Snap(r.Y);
+                            slotSeeded[i] = true;
+                            if (cards[i].Bounds != r) cards[i].Bounds = r;
+                        }
+                        if (dragPreview != null) {
+                            try { dragPreview.Close(); } catch (Exception ex) { SafeDiagnostic.Transition("drag_sort", "close_preview:" + ex.GetType().Name); }
+                            try { dragPreview.Dispose(); } catch (Exception ex) { SafeDiagnostic.Transition("drag_sort", "dispose_preview:" + ex.GetType().Name); }
+                            dragPreview = null;
+                        }
+                        dragOriginIdx = -1;
+                        dragTargetSlot = -1;
+                        if (!overviewWrap.IsDisposed) {
+                            overviewWrap.Capture = false;
+                            overviewWrap.Invalidate();
+                        }
+                    };
+
+                    Func<Point, int> computeTargetSlot = delegate(Point gridPt) {
+                        if (cards.Count <= 1) return 0;
+                        int stepX = Math.Max(1, gridCardW + gridGap);
+                        int stepY = Math.Max(1, gridCardH + gridGap);
+                        int rowsTotal = Math.Max(1, (cards.Count + gridCols - 1) / gridCols);
+                        int relX = Math.Max(0, gridPt.X - padLeftWrap);
+                        int relY = Math.Max(0, gridPt.Y - padTopWrap);
+                        int col = Math.Max(0, Math.Min(gridCols - 1, relX / stepX));
+                        int row = Math.Max(0, Math.Min(rowsTotal - 1, relY / stepY));
+                        int candidate = Math.Max(0, Math.Min(cards.Count - 1, row * gridCols + col));
+                        if (dragTargetSlot >= 0 && candidate != dragTargetSlot) {
+                            // Subtle deadzone prevents rapid oscillation right on card boundaries
+                            var candRect = slotRectAt(candidate);
+                            int hx = Math.Min(S(14), gridCardW / 8);
+                            int hy = Math.Min(S(14), gridCardH / 8);
+                            if (gridPt.X >= candRect.Left - hx && gridPt.X <= candRect.Right + hx &&
+                                gridPt.Y >= candRect.Top - hy && gridPt.Y <= candRect.Bottom + hy) {
+                                int dx = Math.Abs(gridPt.X - (candRect.Left + candRect.Width / 2));
+                                int dy = Math.Abs(gridPt.Y - (candRect.Top + candRect.Height / 2));
+                                var curRect = slotRectAt(dragTargetSlot);
+                                int cdx = Math.Abs(gridPt.X - (curRect.Left + curRect.Width / 2));
+                                int cdy = Math.Abs(gridPt.Y - (curRect.Top + curRect.Height / 2));
+                                if (dx + dy > cdx + cdy - S(16)) return dragTargetSlot;
+                            }
+                        }
+                        return candidate;
+                    };
+
+                    overviewWrap.Paint += delegate(object sender, PaintEventArgs e) {
+                        if (!dropSlotVisible || draggedCard == null) return;
+                        var g = e.Graphics;
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                        g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                        var sr = new RectangleF(dropSlotX.Value + 2f, dropSlotY.Value + 2f, Math.Max(S(40), gridCardW - 4f), Math.Max(S(40), gridCardH - 4f));
+                        Color accentCol = VisualDesign.HighContrast ? SystemColors.Highlight : palette.Accent;
+                        Color slotFill = VisualDesign.HighContrast ? SystemColors.Window : Color.FromArgb(dark ? 24 : 15, accentCol);
+                        CompactRenderer.Fill(g, sr, slotFill, S(12));
+                        using (var path = VisualDesign.RoundRect(sr.X, sr.Y, sr.Width, sr.Height, S(12)))
+                        using (var pen = new Pen(Color.FromArgb(dark ? 150 : 120, accentCol), Math.Max(1.2f, 1.4f * uiScale)) { DashPattern = new[] { 5f, 4f } }) {
+                            g.DrawPath(pen, path);
+                        }
+                        using (CompactRenderer.BeginControlTextSurface(g)) {
+                            Color hintCol = VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(dark ? 190 : 170, accentCol);
+                            CompactRenderer.DrawLabel(g, "松开放置到此处", sr, 12f * uiScale, false, hintCol, StringAlignment.Center);
+                        }
+                    };
+                    overviewWrap.MouseMove += delegate(object sender, MouseEventArgs e) {
+                        if (draggedCard == null) return;
+                        Point screenPt = overviewWrap.PointToScreen(e.Location);
+                        if (dragPreview != null && !dragPreview.IsDisposed) dragPreview.MoveTo(screenPt);
+                        int nextSlot = computeTargetSlot(e.Location);
+                        if (nextSlot != dragTargetSlot) {
+                            dragTargetSlot = nextSlot;
+                            applyDisplacement(nextSlot);
+                        }
+                    };
+                    overviewWrap.MouseUp += delegate(object sender, MouseEventArgs e) {
+                        if (draggedCard == null) return;
+                        string draggedKey = draggedCard.Name.StartsWith("OverviewCard-", StringComparison.Ordinal)
+                            ? draggedCard.Name.Substring("OverviewCard-".Length)
+                            : null;
+                        int originIdx = dragOriginIdx;
+                        int slot = dragTargetSlot;
+                        cleanupDrag();
+                        if (e.Button != MouseButtons.Left || String.IsNullOrEmpty(draggedKey) || originIdx < 0 || slot < 0 || cards.Count < 2) {
+                            if (deferredDataRefresh && !closing && !IsDisposed) RefreshData();
+                            return;
+                        }
+                        var visibleKeys = new List<string>(cards.Count);
+                        for (int i = 0; i < displaySupported.Count; i++) visibleKeys.Add(displaySupported[i].Key);
+                        int insertSlot = slot > originIdx ? (slot + 1) : slot;
+                        bool wasUrgent = String.Equals(DeviceSettings.Current.DeviceSortMode, "urgent", StringComparison.OrdinalIgnoreCase);
+                        var nextOrder = ReorderDeviceKeys(visibleKeys, DeviceSettings.Current.DeviceOrder, draggedKey, insertSlot);
+                        bool orderChanged = !AreKeyListsEqual(visibleKeys, nextOrder.FindAll(delegate(string k) { return visibleKeys.Contains(k); }));
+                        if (!orderChanged && !wasUrgent) return;
+                        if (UpdatePreference(delegate(AudioBindings p) {
+                            p.DeviceOrder = nextOrder;
+                            p.DeviceSortMode = "manual";
+                        })) {
+                            ShowNotice(wasUrgent ? "已按拖拽顺序切换为手动排序" : "已调整设备卡片顺序", ControlCenterToastTone.Success);
+                        }
+                    };
+                    overviewWrap.MouseCaptureChanged += delegate {
+                        if (draggedCard != null) {
+                            cleanupDrag();
+                            if (deferredDataRefresh && !closing && !IsDisposed) RefreshData();
+                        }
+                    };
+                    overviewWrap.KeyDown += delegate(object sender, KeyEventArgs e) {
+                        if (e.KeyCode == Keys.Escape && draggedCard != null) {
+                            e.Handled = true;
+                            cleanupDrag();
+                            if (deferredDataRefresh && !closing && !IsDisposed) RefreshData();
+                        }
+                    };
+                    overviewWrap.Disposed += delegate { cleanupDrag(); };
+
                     DateTime nowUtc = owner.ClockNow;
                     foreach (var it in displaySupported) {
-                        var spark = owner.GetDeviceHistory(it.Key, 24);
-                        string eta = owner.EstimatedRemainingText(it.Key, it.Battery, false);
-                        string muteLbl = owner.DeviceMuteLabel(it.Key);
+                        var spark = it.IsShowcase ? null : owner.GetDeviceHistory(it.Key, 24);
+                        string eta = it.IsShowcase ? null : owner.EstimatedRemainingText(it.Key, it.Battery, false);
+                        string muteLbl = it.IsShowcase ? null : owner.DeviceMuteLabel(it.Key);
                         int devThresh = pref.EffectiveWarningThreshold(it.Key);
                         var cardCtrl = new ControlCenterOverviewCard(it, palette, dark, uiScale, devThresh, eta, muteLbl, spark, nowUtc,
                             delegate(ControlCenterDeviceItem clicked) {
@@ -407,7 +697,47 @@ namespace AtkBatteryTray {
                                     RefreshData();
                                 }
                             });
+                        cardCtrl.AudioPrimaryClicked += delegate(ControlCenterDeviceItem scItem) {
+                            TriggerShowcasePrimaryAudio(scItem);
+                        };
+                        cardCtrl.AudioSecondaryClicked += delegate(ControlCenterDeviceItem scItem) {
+                            TriggerShowcaseMicMute(scItem);
+                        };
+                        if (displaySupported.Count >= 2) {
+                            var capturedCard = cardCtrl;
+                            cardCtrl.DragSortStarted += delegate(object sender, MouseEventArgs e) {
+                                if (draggedCard != null || closing || IsDisposed || overviewWrap.IsDisposed) return;
+                                int idxFound = cards.IndexOf(capturedCard);
+                                if (idxFound < 0) return;
+                                cardDragActive = true;
+                                cancelActiveCardDrag = delegate {
+                                    cleanupDrag();
+                                    if (deferredDataRefresh && !closing && !IsDisposed) RefreshData();
+                                };
+                                draggedCard = capturedCard;
+                                dragOriginIdx = idxFound;
+                                dragTargetSlot = idxFound;
+                                try {
+                                    dragPreview = new DragCardPreviewWindow(capturedCard, e.Location);
+                                    dragPreview.ShowAt(capturedCard.PointToScreen(e.Location));
+                                } catch (Exception ex) {
+                                    SafeDiagnostic.Transition("drag_sort", "create_preview:" + ex.GetType().Name);
+                                    dragPreview = null;
+                                }
+                                var originRect = slotRectAt(idxFound);
+                                dropSlotX.Snap(originRect.X);
+                                dropSlotY.Snap(originRect.Y);
+                                dropSlotVisible = true;
+                                capturedCard.IsDragSource = true;
+                                capturedCard.Visible = false;
+                                applyDisplacement(idxFound);
+                                overviewWrap.Capture = true;
+                                overviewWrap.Invalidate();
+                            };
+                        }
                         cards.Add(cardCtrl);
+                        cardSlots.Add(new KeyValuePair<SpringChannel, SpringChannel>(new SpringChannel(0f, dragSpring), new SpringChannel(0f, dragSpring)));
+                        slotSeeded.Add(false);
                         overviewWrap.Controls.Add(cardCtrl);
                     }
                     bool inOverviewLayout = false;
@@ -419,25 +749,31 @@ namespace AtkBatteryTray {
                                 ? overviewWrap.ClientSize.Width
                                 : Math.Max(S(240), root.ClientSize.Width - root.Padding.Horizontal);
                             int innerW = Math.Max(S(210), availW - overviewWrap.Padding.Horizontal);
-                            int gap = S(12);
+                            gridGap = S(12);
                             int minCardW = S(210);
-                            int cols = Math.Max(1, Math.Min(4, (innerW + gap) / Math.Max(1, minCardW + gap)));
-                            int cardW = Math.Max(minCardW, (innerW - (cols - 1) * gap) / cols);
-                            int cardH = S(222);
+                            gridCols = Math.Max(1, Math.Min(4, (innerW + gridGap) / Math.Max(1, minCardW + gridGap)));
+                            gridCardW = Math.Max(minCardW, (innerW - (gridCols - 1) * gridGap) / gridCols);
+                            gridCardH = S(228);
+                            padLeftWrap = overviewWrap.Padding.Left;
+                            padTopWrap = overviewWrap.Padding.Top;
                             overviewWrap.SuspendLayout();
                             try {
                                 for (int i = 0; i < cards.Count; i++) {
-                                    bool lastInRow = (i % cols) == (cols - 1);
-                                    var desiredSize = new Size(cardW, cardH);
-                                    if (cards[i].Size != desiredSize) cards[i].Size = desiredSize;
-                                    var desiredMargin = new Padding(0, 0, lastInRow ? 0 : gap, gap);
-                                    if (cards[i].Margin != desiredMargin) cards[i].Margin = desiredMargin;
+                                    var r = slotRectAt(i);
+                                    if (draggedCard == null) {
+                                        if (cards[i].Bounds != r) cards[i].Bounds = r;
+                                        cardSlots[i].Key.Snap(r.X);
+                                        cardSlots[i].Value.Snap(r.Y);
+                                        slotSeeded[i] = true;
+                                    } else {
+                                        if (cards[i].Size != r.Size) cards[i].Size = r.Size;
+                                    }
                                 }
                             } finally {
-                                overviewWrap.ResumeLayout(true);
+                                overviewWrap.ResumeLayout(false);
                             }
-                            int rowsCount = Math.Max(1, (cards.Count + cols - 1) / cols);
-                            int desiredH = overviewWrap.Padding.Vertical + rowsCount * (cardH + gap) + S(2);
+                            int rowsCount = Math.Max(1, (cards.Count + gridCols - 1) / gridCols);
+                            int desiredH = overviewWrap.Padding.Vertical + rowsCount * gridCardH + Math.Max(0, rowsCount - 1) * gridGap + S(4);
                             if (overviewWrap.Height != desiredH) overviewWrap.Height = desiredH;
                         } finally {
                             inOverviewLayout = false;
@@ -693,6 +1029,13 @@ namespace AtkBatteryTray {
                                 RebuildCurrentPage();
                             }
                         };
+                        var alreadyShowcase = detailTarget.Unadapted != null
+                            ? DeviceSettings.FindShowcaseByVidPid(pref, detailTarget.Unadapted.VendorId, detailTarget.Unadapted.ProductId)
+                            : null;
+                        var inAddWallBtn = CreateActionButton(alreadyShowcase != null ? "已在设备墙" : "加入设备墙", delegate {
+                            if (detailTarget.Unadapted != null) AddUnadaptedToShowcase(detailTarget.Unadapted);
+                        }, alreadyShowcase == null, false, alreadyShowcase == null ? "plus" : "check");
+                        inAddWallBtn.Name = "AddToShowcaseButton";
                         var inFeedbackBtn = CreateActionButton("一键反馈", delegate { OpenDeviceQuickFeedback(detailTarget); });
                         inFeedbackBtn.Name = "DeviceQuickFeedbackButton";
                         var inCloseBtn = CreateActionButton("收起", delegate {
@@ -711,6 +1054,7 @@ namespace AtkBatteryTray {
                         inlineDetailPanel.Controls.Add(inDesc);
                         inlineDetailPanel.Controls.Add(inToggleLbl);
                         inlineDetailPanel.Controls.Add(inToggle);
+                        inlineDetailPanel.Controls.Add(inAddWallBtn);
                         inlineDetailPanel.Controls.Add(inFeedbackBtn);
                         inlineDetailPanel.Controls.Add(inCloseBtn);
                         inlineDetailPanel.Controls.Add(inMoreBtn);
@@ -719,9 +1063,9 @@ namespace AtkBatteryTray {
                             if (inlineDetailPanel == null || inlineDetailPanel.IsDisposed) return;
                             int pw = Math.Max(S(240), availWidth);
                             int padX = S(12), padY = S(10);
-                            bool wide = pw >= S(720);
+                            bool wide = pw >= S(820);
                             if (wide) {
-                                int rightW = inMoreBtn.Width + S(6) + inCloseBtn.Width + S(8) + inFeedbackBtn.Width + S(10) + inToggle.Width + S(8) + inToggleLbl.PreferredWidth;
+                                int rightW = inMoreBtn.Width + S(6) + inCloseBtn.Width + S(8) + inFeedbackBtn.Width + S(8) + inAddWallBtn.Width + S(10) + inToggle.Width + S(8) + inToggleLbl.PreferredWidth;
                                 int leftMax = Math.Max(S(140), pw - padX * 2 - rightW - S(14));
                                 inName.MaximumSize = new Size(Math.Max(S(80), leftMax - inUsb.Width - S(10)), S(22));
                                 inName.Location = new Point(padX, padY);
@@ -736,7 +1080,8 @@ namespace AtkBatteryTray {
                                 inMoreBtn.Location = new Point(pw - padX - inMoreBtn.Width, midY - inMoreBtn.Height / 2);
                                 inCloseBtn.Location = new Point(inMoreBtn.Left - S(6) - inCloseBtn.Width, midY - inCloseBtn.Height / 2);
                                 inFeedbackBtn.Location = new Point(inCloseBtn.Left - S(8) - inFeedbackBtn.Width, midY - inFeedbackBtn.Height / 2);
-                                inToggle.Location = new Point(inFeedbackBtn.Left - S(10) - inToggle.Width, midY - inToggle.Height / 2);
+                                inAddWallBtn.Location = new Point(inFeedbackBtn.Left - S(8) - inAddWallBtn.Width, midY - inAddWallBtn.Height / 2);
+                                inToggle.Location = new Point(inAddWallBtn.Left - S(10) - inToggle.Width, midY - inToggle.Height / 2);
                                 inToggleLbl.Location = new Point(inToggle.Left - S(8) - inToggleLbl.PreferredWidth, midY - inToggleLbl.Height / 2);
                             } else {
                                 inMoreBtn.Location = new Point(pw - padX - inMoreBtn.Width, padY - S(2));
@@ -752,16 +1097,11 @@ namespace AtkBatteryTray {
                                 int rowY = inDesc.Top + descSz.Height + S(8);
                                 inToggleLbl.Location = new Point(padX, rowY + S(3));
                                 inToggle.Location = new Point(pw - padX - inToggle.Width, rowY);
-                                int bottomEdge;
-                                if (inToggle.Left - (inToggleLbl.Left + inToggleLbl.PreferredWidth) >= inFeedbackBtn.Width + S(16)) {
-                                    inFeedbackBtn.Location = new Point(inToggle.Left - S(10) - inFeedbackBtn.Width, rowY + (inToggle.Height - inFeedbackBtn.Height) / 2);
-                                    bottomEdge = Math.Max(rowY + inToggle.Height, inFeedbackBtn.Bottom);
-                                } else {
-                                    int rowY2 = rowY + inToggle.Height + S(8);
-                                    inFeedbackBtn.Location = new Point(padX, rowY2);
-                                    bottomEdge = inFeedbackBtn.Bottom;
-                                }
-                                int totalH = Math.Max(bottomEdge + padY, S(104));
+                                int rowY2 = rowY + inToggle.Height + S(8);
+                                inAddWallBtn.Location = new Point(padX, rowY2);
+                                inFeedbackBtn.Location = new Point(inAddWallBtn.Right + S(8), rowY2);
+                                int bottomEdge = Math.Max(inAddWallBtn.Bottom, inFeedbackBtn.Bottom);
+                                int totalH = Math.Max(bottomEdge + padY, S(108));
                                 if (inlineDetailPanel.Height != totalH) inlineDetailPanel.Height = totalH;
                             }
                             inlineDetailPanel.Invalidate();
@@ -961,7 +1301,7 @@ namespace AtkBatteryTray {
 
             var header = new Panel { Dock = DockStyle.Top, Height = S(32), BackColor = palette.Card, Margin = Padding.Empty };
             var title = new Label {
-                Text = "欢迎使用 MyFinder 电量管家 · 3 步快速上手",
+                Text = "欢迎使用 MyFinder 2.0 · 3 步快速打造外设电量中心",
                 Font = boldFont,
                 ForeColor = palette.Foreground,
                 BackColor = palette.Card,
@@ -996,7 +1336,7 @@ namespace AtkBatteryTray {
                 Margin = Padding.Empty
             };
             var step1 = new Label {
-                Text = "① 连接接收器/蓝牙即可自动查看实时电量与休眠状态",
+                Text = "① 连接接收器/蓝牙即可自动显电，拖入透明素材图或一键匹配打造专属设备墙",
                 Font = subFont,
                 ForeColor = secondary,
                 BackColor = palette.Card,
@@ -1006,7 +1346,7 @@ namespace AtkBatteryTray {
             var step2Btn = CreateActionButton("② 开启任务栏/桌面常驻", delegate { SelectPage(ControlCenterPage.Placement); });
             step2Btn.Name = "OnboardingPlacementButton";
             step2Btn.Margin = Sp(0, 0, 8, 4);
-            var step3Btn = CreateActionButton("③ 自定义低电/充满提醒", delegate { SelectPage(ControlCenterPage.Reminders); });
+            var step3Btn = CreateActionButton("③ 设置低电/护电池提醒", delegate { SelectPage(ControlCenterPage.Reminders); });
             step3Btn.Name = "OnboardingNotificationsButton";
             step3Btn.Margin = Sp(0, 0, 0, 4);
             stepsFlow.Controls.Add(step1);
@@ -1058,6 +1398,7 @@ namespace AtkBatteryTray {
                 try {
                     g.SmoothingMode = SmoothingMode.AntiAlias;
                     g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                    using (CompactRenderer.BeginControlTextSurface(g)) {
                     float lw = hdr.Width / rowScale, lh = hdr.Height / rowScale;
                     if (hoveredExp && !VisualDesign.HighContrast) {
                         CompactRenderer.Fill(g, new RectangleF(1f, 2f, lw - 2f, lh - 4f), Color.FromArgb(dark ? 12 : 10, palette.Foreground), 6f);
@@ -1065,6 +1406,7 @@ namespace AtkBatteryTray {
                     string arrow = expanded ? "▾" : "▸";
                     string hiddenPart = hiddenCount > 0 && !showHiddenNoBatteryDevices ? (" · 已隐藏 " + hiddenCount) : "";
                     CompactRenderer.DrawLabel(g, arrow + "  其他未读到电量的设备 (" + visibleCount + ")" + hiddenPart, new RectangleF(8, 0, lw - 16, lh), 12f, false, hoveredExp ? palette.Foreground : secondary, StringAlignment.Near);
+                    }
                 } finally { g.Restore(st); }
             };
             hdr.Click += delegate {
@@ -1172,8 +1514,10 @@ namespace AtkBatteryTray {
                     float reasonX = lw - reasonW - rightReserve;
                     float nameW = Math.Max(0f, reasonX - 32f - 6f);
                     CompactRenderer.DrawDeviceIcon(g, item.Key, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(12f, (lh - 14f) / 2f, 14f, 14f), iconCol, false);
-                    if (nameW > 4f) CompactRenderer.DrawLabel(g, item.Name, new RectangleF(32f, 0f, nameW, lh), 12f, isSelected, nameCol, StringAlignment.Near);
-                    if (reasonW > 4f) CompactRenderer.DrawLabel(g, item.NoBatteryReason ?? "无电量", new RectangleF(reasonX, 0f, reasonW, lh), 11.5f, false, reasonCol, StringAlignment.Far);
+                    using (fadingOut ? CompactRenderer.BeginOffscreenAlphaText() : CompactRenderer.BeginControlTextSurface(g)) {
+                        if (nameW > 4f) CompactRenderer.DrawLabel(g, item.Name, new RectangleF(32f, 0f, nameW, lh), 12f, isSelected, nameCol, StringAlignment.Near);
+                        if (reasonW > 4f) CompactRenderer.DrawLabel(g, item.NoBatteryReason ?? "无电量", new RectangleF(reasonX, 0f, reasonW, lh), 12f, false, reasonCol, StringAlignment.Far);
+                    }
                     if (hasQuickEye) {
                         var eyeR = quickEyeRect(lw, lh);
                         bool eyeOff = item.HiddenFromNoBatteryList || fadingOut;
@@ -1288,6 +1632,7 @@ namespace AtkBatteryTray {
                 try {
                     g.SmoothingMode = SmoothingMode.AntiAlias;
                     g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                    using (CompactRenderer.BeginControlTextSurface(g)) {
                     float lw = row.Width / rowScale, lh = row.Height / rowScale;
                     var rect = new RectangleF(1f, 1f, lw - 2f, lh - 2f);
                     if (isSelected) {
@@ -1326,14 +1671,24 @@ namespace AtkBatteryTray {
                         : (isFresh && ThemePalette.IsLow(item.Battery, DeviceSettings.Current.EffectiveWarningThreshold(item.Key))
                             ? ThemePalette.LevelColor(10, dark)
                             : (isOffline ? Color.FromArgb(165, secondary) : (isSelected ? palette.Foreground : ThemePalette.Blend(secondary, palette.Foreground, 110))));
-                    CompactRenderer.DrawDeviceIcon(g, item.Key, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(tile.X + 9, tile.Y + 9, 18, 18), symColor, isOffline);
+                    bool drewListPhoto = false;
+                    if (CustomDeviceCardImageStore.HasCustomCardImage(item.Key)) {
+                        var thumbRect = new RectangleF(tile.X + 2f, tile.Y + 2f, tile.Width - 4f, tile.Height - 4f);
+                        drewListPhoto = CustomDeviceCardImageStore.TryDrawCompactThumbnail(g, item.Key, thumbRect, isOffline, false);
+                    }
+                    if (!drewListPhoto) {
+                        CompactRenderer.DrawDeviceIcon(g, item.Key, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(tile.X + 9, tile.Y + 9, 18, 18), symColor, isOffline);
+                    }
 
                     Color nameCol = isOffline && !isSelected ? ThemePalette.Blend(palette.Foreground, secondary, 130) : palette.Foreground;
-                    CompactRenderer.DrawLabel(g, item.Name, new RectangleF(58, 12, 148, 20), 13.5f, true, nameCol, StringAlignment.Near);
+                    CompactRenderer.DrawLabel(g, item.Name, new RectangleF(58, 12, 148, 20), 13f, true, nameCol, StringAlignment.Near);
                     string muteLbl = owner.DeviceMuteLabel(item.Key);
                     string subText;
                     Color subCol = secondary;
-                    if (!String.IsNullOrEmpty(muteLbl)) {
+                    if (item.IsShowcase) {
+                        subText = item.Hidden ? "已隐藏 · 展示卡" : (!String.IsNullOrEmpty(item.StateText) ? item.StateText : item.Transport);
+                        if (item.AudioMicMuted == true) subCol = ThemePalette.LevelColor(10, dark);
+                    } else if (!String.IsNullOrEmpty(muteLbl)) {
                         subText = "已静音 · " + item.Transport;
                     } else if (item.Hidden) {
                         subText = "已隐藏 · " + item.Transport;
@@ -1347,10 +1702,16 @@ namespace AtkBatteryTray {
                     } else {
                         subText = item.Transport;
                     }
-                    CompactRenderer.DrawLabel(g, subText, new RectangleF(58, 34, 148, 18), 11.5f, isCharging, subCol, StringAlignment.Near);
+                    CompactRenderer.DrawLabel(g, subText, new RectangleF(58, 34, 148, 18), 12f, isCharging, subCol, StringAlignment.Near);
 
                     if (item.Capability == DeviceBatteryCapability.NoBatteryPlaceholder) {
                         CompactRenderer.DrawLabel(g, item.NoBatteryReason ?? "无电量", new RectangleF(206, 21, 68, 20), 12f, false, secondary, StringAlignment.Far);
+                    } else if (item.IsShowcase) {
+                        Color scCol = item.AudioMicMuted == true ? ThemePalette.LevelColor(10, dark)
+                            : ((item.AudioIsDefaultOutput || item.AudioIsDefaultInput) ? palette.Accent : secondary);
+                        string scTag = item.AudioMicMuted == true ? "已静音"
+                            : (item.AudioIsDefaultOutput ? "默认输出" : (item.AudioIsDefaultInput ? "默认麦" : "展示卡"));
+                        CompactRenderer.DrawLabel(g, scTag, new RectangleF(202, 21, 72, 20), 12f, item.AudioIsDefaultOutput || item.AudioIsDefaultInput || item.AudioMicMuted == true, scCol, StringAlignment.Far);
                     } else if (item.Battery != null && item.Battery.Percent.HasValue) {
                         Color level = isCharging ? chargeCol : (isFresh ? ThemePalette.LevelColor(item.Battery.Percent, dark) : secondary);
                         string pctStr = item.Battery.Percent.Value + "%";
@@ -1365,6 +1726,7 @@ namespace AtkBatteryTray {
                         if (fw > 0) CompactRenderer.Fill(g, new RectangleF(bar.X, bar.Y, fw, bar.Height), level, 1.75f);
                     } else {
                         CompactRenderer.DrawLabel(g, "—", new RectangleF(206, 19, 68, 22), 16f, false, secondary, StringAlignment.Far);
+                    }
                     }
                 } finally { g.Restore(st); }
             };
@@ -1412,6 +1774,9 @@ namespace AtkBatteryTray {
 
         string BuildDeviceQuickSummary(ControlCenterDeviceItem item) {
             if (item == null) return "";
+            if (item.IsShowcase) {
+                return item.Name + " | " + item.Transport + " | " + (item.StateText ?? "设备墙展示");
+            }
             string pctStr = item.Battery != null && item.Battery.Percent.HasValue ? item.Battery.Percent.Value + "%" : "无读数";
             string etaStr = owner.EstimatedRemainingText(item.Key, item.Battery, false);
             return item.Name + " | " + item.Transport + " | " + pctStr + " | " + (item.StateText ?? "") + (String.IsNullOrEmpty(etaStr) ? "" : " | " + etaStr);
@@ -1450,7 +1815,39 @@ namespace AtkBatteryTray {
             quickFeedbackItem.Click += delegate { OpenDeviceQuickFeedback(item); };
             pickerMenu.Items.Add(quickFeedbackItem);
 
-            if (item.Capability == DeviceBatteryCapability.Supported) {
+            if (item.IsShowcase && item.ShowcaseEntry != null && item.ShowcaseEntry.HasAudioCapability) {
+                pickerMenu.Items.Add(new ToolStripSeparator());
+                string role = ShowcaseDeviceEntry.NormalizeAudioRole(item.AudioRole);
+                if (role == "output" || role == "combo") {
+                    var setOutItem = new ToolStripMenuItem(item.AudioIsDefaultOutput ? "当前默认输出" : "设为默认输出") {
+                        Name = "ContextShowcaseSetOutputItem",
+                        Enabled = item.AudioOutputAvailable && !item.AudioIsDefaultOutput,
+                        Checked = item.AudioIsDefaultOutput
+                    };
+                    setOutItem.Click += delegate { TriggerShowcasePrimaryAudio(item); };
+                    pickerMenu.Items.Add(setOutItem);
+                } else {
+                    var setInItem = new ToolStripMenuItem(item.AudioIsDefaultInput ? "当前默认麦克风" : "设为默认麦克风") {
+                        Name = "ContextShowcaseSetInputItem",
+                        Enabled = item.AudioInputAvailable && !item.AudioIsDefaultInput,
+                        Checked = item.AudioIsDefaultInput
+                    };
+                    setInItem.Click += delegate { TriggerShowcasePrimaryAudio(item); };
+                    pickerMenu.Items.Add(setInItem);
+                }
+                if (role == "input" || (role == "combo" && !String.IsNullOrWhiteSpace(item.AudioInputEndpointId))) {
+                    bool muted = item.AudioMicMuted == true;
+                    var muteMicItem = new ToolStripMenuItem(muted ? "取消麦克风静音" : "麦克风静音") {
+                        Name = "ContextShowcaseMicMuteItem",
+                        Enabled = item.AudioInputAvailable && item.AudioMicMuted.HasValue,
+                        Checked = muted
+                    };
+                    muteMicItem.Click += delegate { TriggerShowcaseMicMute(item); };
+                    pickerMenu.Items.Add(muteMicItem);
+                }
+            }
+
+            if (item.Capability == DeviceBatteryCapability.Supported && !item.IsShowcase) {
                 pickerMenu.Items.Add(new ToolStripSeparator());
                 string muteLbl = owner.DeviceMuteLabel(item.Key);
                 if (!String.IsNullOrEmpty(muteLbl)) {
@@ -1491,7 +1888,7 @@ namespace AtkBatteryTray {
                 }
             }
 
-            if (item.Capability == DeviceBatteryCapability.Supported) {
+            if (item.Capability == DeviceBatteryCapability.Supported && !item.IsShowcase) {
                 pickerMenu.Items.Add(new ToolStripSeparator());
                 var prefNow = DeviceSettings.Current;
                 bool isMergedPrimary;
@@ -1627,41 +2024,56 @@ namespace AtkBatteryTray {
                 };
                 pickerMenu.Items.Add(pinItem);
             }
-            if (item.CanHide) {
-                bool isSyntheticGhost = item.Hidden && item.Card != null && item.Card.Device == null
-                    && !item.IsNativeMouse && !item.IsNativeHeadset && !item.IsAudioOnly;
-                var hideItem = new ToolStripMenuItem(isSyntheticGhost
-                    ? Localization.T("menu.device_hide.remove_ghost", "取消隐藏并移除此离线记录")
-                    : (item.Hidden
-                        ? Localization.T("menu.device_hide.show", "恢复在主面板显示")
-                        : Localization.T("menu.device_hide.hide", "在主面板隐藏")));
-                hideItem.Click += delegate {
-                    bool nextHidden = !item.Hidden;
-                    string prevSelected = selectedDeviceKey;
-                    if (nextHidden && selectedDeviceKey == item.Key && !showHiddenDevices) selectedDeviceKey = null;
-                    string prevGhostImg = (!nextHidden && isSyntheticGhost)
-                        ? CustomDeviceCardImageStore.ResolveCardImagePath(DeviceSettings.Current, item.Key)
-                        : null;
-                    if (UpdatePreference(delegate(AudioBindings p) {
-                        if (item.Hidden) p.HiddenDeviceIds.Remove(item.Key);
-                        else if (!p.HiddenDeviceIds.Contains(item.Key)) p.HiddenDeviceIds.Add(item.Key);
-                        if (!nextHidden && isSyntheticGhost) {
-                            string ghostPartner = DeviceMergeHelper.PartnerId(p, item.Key);
-                            p.SetDeviceCustomCardImage(item.Key, null);
-                            if (!String.IsNullOrEmpty(ghostPartner)) p.SetDeviceCustomCardImage(ghostPartner, null);
-                        }
-                    })) {
-                        if (!String.IsNullOrEmpty(prevGhostImg)) {
-                            CustomDeviceCardImageStore.DeleteManagedCardImageIfUnreferenced(prevGhostImg, DeviceSettings.Current);
-                        }
-                        ShowNotice(nextHidden ? ("已隐藏「" + item.Name + "」，可随时点击「显示已隐藏」恢复") : (isSyntheticGhost ? ("已取消隐藏并移除离线记录「" + item.Name + "」") : ("已恢复显示「" + item.Name + "」")));
-                    } else {
-                        selectedDeviceKey = prevSelected;
-                        RebuildCurrentPage();
+                    if (item.CanHide) {
+                        bool isSyntheticGhost = !item.IsShowcase && item.Hidden && item.Card != null && item.Card.Device == null
+                            && !item.IsNativeMouse && !item.IsNativeHeadset && !item.IsAudioOnly;
+                        var hideItem = new ToolStripMenuItem(isSyntheticGhost
+                            ? Localization.T("menu.device_hide.remove_ghost", "取消隐藏并移除此离线记录")
+                            : (item.Hidden
+                                ? Localization.T("menu.device_hide.show", "恢复在主面板显示")
+                                : Localization.T("menu.device_hide.hide", "在主面板隐藏")));
+                        hideItem.Click += delegate {
+                            bool nextHidden = !item.Hidden;
+                            string prevSelected = selectedDeviceKey;
+                            if (nextHidden && selectedDeviceKey == item.Key && !showHiddenDevices) selectedDeviceKey = null;
+                            string prevGhostImg = (!nextHidden && isSyntheticGhost)
+                                ? CustomDeviceCardImageStore.ResolveCardImagePath(DeviceSettings.Current, item.Key)
+                                : null;
+                            if (UpdatePreference(delegate(AudioBindings p) {
+                                if (item.IsShowcase) {
+                                    DeviceSettings.SetShowcaseDeviceHidden(p, item.Key, nextHidden);
+                                } else {
+                                    if (item.Hidden) p.HiddenDeviceIds.Remove(item.Key);
+                                    else if (!p.HiddenDeviceIds.Contains(item.Key)) p.HiddenDeviceIds.Add(item.Key);
+                                }
+                                if (!nextHidden && isSyntheticGhost) {
+                                    string ghostPartner = DeviceMergeHelper.PartnerId(p, item.Key);
+                                    p.SetDeviceCustomCardImage(item.Key, null);
+                                    if (!String.IsNullOrEmpty(ghostPartner)) p.SetDeviceCustomCardImage(ghostPartner, null);
+                                }
+                            })) {
+                                if (!String.IsNullOrEmpty(prevGhostImg)) {
+                                    CustomDeviceCardImageStore.DeleteManagedCardImageIfUnreferenced(prevGhostImg, DeviceSettings.Current);
+                                }
+                                ShowNotice(nextHidden ? ("已隐藏「" + item.Name + "」，可随时点击「显示已隐藏」恢复") : (isSyntheticGhost ? ("已取消隐藏并移除离线记录「" + item.Name + "」") : ("已恢复显示「" + item.Name + "」")));
+                            } else {
+                                selectedDeviceKey = prevSelected;
+                                RebuildCurrentPage();
+                            }
+                        };
+                        pickerMenu.Items.Add(hideItem);
                     }
-                };
-                pickerMenu.Items.Add(hideItem);
-            }
+                    if (item.IsShowcase) {
+                        var rmShowcase = new ToolStripMenuItem("从设备墙移除") { Name = "ContextRemoveShowcaseItem" };
+                        rmShowcase.Click += delegate { RemoveShowcaseCard(item); };
+                        pickerMenu.Items.Add(rmShowcase);
+                    }
+                    if (item.Unadapted != null) {
+                        var existingSc = DeviceSettings.FindShowcaseByVidPid(DeviceSettings.Current, item.Unadapted.VendorId, item.Unadapted.ProductId);
+                        var addSc = new ToolStripMenuItem(existingSc != null ? "在设备墙中定位" : "加入设备墙") { Name = "ContextAddShowcaseItem" };
+                        addSc.Click += delegate { AddUnadaptedToShowcase(item.Unadapted); };
+                        pickerMenu.Items.Add(addSc);
+                    }
             if (hasNoBatHide) {
                 var hideNoBatItem = new ToolStripMenuItem(item.HiddenFromNoBatteryList ? "恢复在未读电量列表显示" : "在未读电量列表中隐藏") {
                     Name = "ContextHideNoBatteryItem"
@@ -1690,6 +2102,7 @@ namespace AtkBatteryTray {
         }
 
         Control BuildDeviceDetailCard(ControlCenterDeviceItem item) {
+            if (item != null && item.IsShowcase) return BuildShowcaseDetailCard(item);
             var card = CreateCard(new Padding(16, 16, 16, 14));
             var pref = DeviceSettings.Current;
             int effectiveThresh = pref.EffectiveWarningThreshold(item.Key);
@@ -1703,16 +2116,18 @@ namespace AtkBatteryTray {
             string remText = estimate.EstimatedHoursLeft.HasValue ? BatteryEstimate.FormatSummaryRemaining(estimate) : null;
 
             var hero = new Panel { Dock = DockStyle.Top, Height = S(116), BackColor = palette.Card, Padding = Sp(8, 4, 8, 8) };
+            bool hasCustomHeroImg = CustomDeviceCardImageStore.HasCustomCardImage(item.Key);
             var ring = new ControlCenterHeroRing(palette, dark, uiScale) { Location = new Point(S(8), S(6)) };
             ring.UpdateValue(palette, dark, item.Battery != null ? item.Battery.Percent : (int?)null, isFresh, isCharging, effectiveThresh);
             hero.Controls.Add(ring);
 
-            var hName = new Label { Text = item.Name, Font = headingFont, ForeColor = palette.Foreground, BackColor = palette.Card, AutoSize = true, Location = new Point(S(118), S(10)) };
+            int textStartX = hasCustomHeroImg ? S(138) : S(118);
+            var hName = new Label { Text = item.Name, Font = headingFont, ForeColor = palette.Foreground, BackColor = palette.Card, AutoSize = true, Location = new Point(textStartX, S(12)) };
             string kindCn = item.Kind == "mouse" ? "鼠标" : item.Kind == "headset" ? "耳机" : item.Kind == "speaker" ? "扬声器" : item.Kind == "keyboard" ? "键盘" : item.Kind == "gamepad" ? "手柄" : "外设";
-            var hMeta = new Label { Text = kindCn + " · " + item.Transport, Font = subFont, ForeColor = secondary, BackColor = palette.Card, AutoSize = true, Location = new Point(S(118), S(38)) };
+            var hMeta = new Label { Text = kindCn + " · " + item.Transport, Font = subFont, ForeColor = secondary, BackColor = palette.Card, AutoSize = true, Location = new Point(textStartX, S(40)) };
 
             var badgeRow = new FlowLayoutPanel {
-                Location = new Point(S(118), S(64)),
+                Location = new Point(textStartX, S(66)),
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 FlowDirection = FlowDirection.LeftToRight,
@@ -1759,7 +2174,7 @@ namespace AtkBatteryTray {
             heroMoreBtn.Size = ControlCenterTokens.Sz(32, 28, uiScale);
             heroMoreBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             ControlCenterHeroImageShowcase heroShowcase = null;
-            if (CustomDeviceCardImageStore.HasCustomCardImage(item.Key)) {
+            if (hasCustomHeroImg) {
                 bool dimmedHero = (!isFresh && item.Battery != null && item.Battery.Percent.HasValue) || item.Hidden;
                 heroShowcase = new ControlCenterHeroImageShowcase(
                     item.Key,
@@ -1770,6 +2185,8 @@ namespace AtkBatteryTray {
                     dimmedHero,
                     delegate { OpenCustomCardImageFlow(item, null, true); },
                     delegate(string droppedPath) { OpenCustomCardImageFlow(item, droppedPath, false); });
+                heroShowcase.Size = ControlCenterTokens.Sz(116, 88, uiScale);
+                heroShowcase.Location = new Point(S(8), S(10));
                 hero.Controls.Add(heroShowcase);
             }
             hero.Controls.Add(hName);
@@ -1783,18 +2200,24 @@ namespace AtkBatteryTray {
                 heroMoreBtn.Location = new Point(bx, S(10));
                 int textRight = bx;
                 if (heroShowcase != null) {
-                    bool showThumb = cw >= S(460);
-                    heroShowcase.Visible = showThumb;
-                    if (showThumb) {
-                        int sx = Math.Max(S(260), bx - heroShowcase.Width - S(12));
-                        heroShowcase.Location = new Point(sx, Math.Max(S(6), (hero.Height - heroShowcase.Height) / 2));
-                        textRight = sx;
+                    // Unified hero alignment: real device photo anchors left (116x88) just like Showcase cards; battery ring sits on the right.
+                    heroShowcase.Visible = true;
+                    heroShowcase.Location = new Point(S(8), S(10));
+                    bool showRightRing = cw >= S(470);
+                    ring.Visible = showRightRing;
+                    if (showRightRing) {
+                        int rx = Math.Max(S(280), bx - ring.Width - S(12));
+                        ring.Location = new Point(rx, Math.Max(S(6), (hero.Height - ring.Height) / 2));
+                        textRight = rx;
                     }
+                } else {
+                    ring.Visible = true;
+                    ring.Location = new Point(S(8), S(6));
                 }
-                int maxHeaderW = Math.Max(S(110), textRight - S(124));
+                int maxHeaderW = Math.Max(S(110), textRight - textStartX - S(8));
                 hName.MaximumSize = new Size(maxHeaderW, S(28));
                 hMeta.MaximumSize = new Size(maxHeaderW, S(20));
-                badgeRow.MaximumSize = new Size(Math.Max(S(140), (heroShowcase != null && heroShowcase.Visible ? textRight : cw) - S(124)), S(48));
+                badgeRow.MaximumSize = new Size(Math.Max(S(140), textRight - textStartX - S(8)), S(48));
             };
             hero.Resize += delegate { layoutHero(); };
             layoutHero();
@@ -2123,8 +2546,10 @@ namespace AtkBatteryTray {
                         Color fgCol = dimmed ? secondary : palette.Foreground;
                         Color accentCol = !pct.HasValue ? palette.Muted : (chg ? ThemePalette.LevelColor(100, dark) : (inCase ? secondary : ThemePalette.LevelColor(pct, dark)));
                         string stateTag = chg ? " ⚡充电" : (inCase ? " · 入盒" : (!pct.HasValue ? " · 离线" : ""));
-                        CompactRenderer.DrawLabel(g, label + stateTag, new RectangleF(8f, 6f, lw - 16f, 16f), 11f, false, dimmed ? secondary : palette.Muted, StringAlignment.Near);
-                        CompactRenderer.DrawLabel(g, pct.HasValue ? (pct.Value + "%") : "--", new RectangleF(8f, 22f, lw - 16f, 24f), 17f, true, fgCol, StringAlignment.Near);
+                        using (CompactRenderer.BeginControlTextSurface(g)) {
+                            CompactRenderer.DrawLabel(g, label + stateTag, new RectangleF(8f, 6f, lw - 16f, 16f), 11f, false, dimmed ? secondary : palette.Muted, StringAlignment.Near);
+                            CompactRenderer.DrawLabel(g, pct.HasValue ? (pct.Value + "%") : "--", new RectangleF(8f, 22f, lw - 16f, 24f), 17f, true, fgCol, StringAlignment.Near);
+                        }
                         var bar = new RectangleF(8f, lh - 10f, Math.Max(12f, lw - 16f), 3.5f);
                         CompactRenderer.Fill(g, bar, palette.Track, 1.75f);
                         if (pct.HasValue && pct.Value > 0) {
@@ -2176,6 +2601,11 @@ namespace AtkBatteryTray {
 
             var head = new Panel { Dock = DockStyle.Top, Height = S(32), BackColor = palette.Card };
             var titleLbl = new Label { Text = "电量趋势与续航", Font = boldFont, ForeColor = palette.Foreground, BackColor = palette.Card, AutoSize = true, Location = new Point(0, S(5)) };
+            var reportBtn = CreateActionButton("健康报告", delegate {
+                OpenBatteryHealthReportDialog();
+            });
+            reportBtn.Name = "BatteryHealthReportButton";
+            reportBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             var rangeSeg = CreateSegmentedChoices(new[] { "24 小时", "7 天" }, historyShowWeek ? 1 : 0, delegate(int idx) {
                 historyShowWeek = idx == 1;
                 int nextHours = historyShowWeek ? 168 : 24;
@@ -2186,17 +2616,27 @@ namespace AtkBatteryTray {
             rangeSeg.Name = "HistoryRangeSegments";
             rangeSeg.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             head.Controls.Add(titleLbl);
+            head.Controls.Add(reportBtn);
             head.Controls.Add(rangeSeg);
             Action placeHead = delegate {
-                if (head.ClientSize.Width > 0) rangeSeg.Location = new Point(Math.Max(S(120), head.ClientSize.Width - rangeSeg.Width), S(1));
+                if (head.ClientSize.Width > 0) {
+                    rangeSeg.Location = new Point(Math.Max(S(180), head.ClientSize.Width - rangeSeg.Width), S(1));
+                    reportBtn.Location = new Point(Math.Max(S(120), rangeSeg.Left - reportBtn.Width - S(8)), S(1));
+                }
             };
             head.Resize += delegate { placeHead(); };
             placeHead();
 
             bool dailyEffective = estimate.EffectiveMode == BatteryEstimate.ModeDaily;
-            string remPrefix = dailyEffective ? "日常续航：" : "连续续航：";
+            string remPrefix = dailyEffective ? "预计剩余（日常）：" : "连续续航：";
             string ratePrefix = dailyEffective ? "日均耗电：" : "耗电：";
             string remVal = isCharging ? "充电中" : BatteryEstimate.FormatSummaryRemaining(estimate);
+            if (dailyEffective && !isCharging && estimate.DrainPerDay.HasValue && estimate.DrainPerDay.Value >= 0.5 && curPct.HasValue && curPct.Value >= 10 && curPct.Value < 95 && estimate.EstimatedHoursLeft.HasValue && estimate.EstimatedHoursLeft.Value > 0) {
+                double fullDays = Math.Round((estimate.EstimatedHoursLeft.Value * 100.0 / curPct.Value) / 24.0, 1);
+                if (fullDays >= 0.5 && fullDays <= 365.0) {
+                    remVal = remVal + "（满电约 " + fullDays.ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + " 天）";
+                }
+            }
             string rateVal = BatteryEstimate.FormatSummaryDrainRate(estimate);
             string chgVal = estimate.LastChargedUtc.HasValue ? BatteryEstimate.FormatTimeAgo(estimate.LastChargedUtc.Value, nowUtc) : "暂无";
             var statsLbl = new Label {
@@ -2215,6 +2655,514 @@ namespace AtkBatteryTray {
             section.Controls.Add(chart);
             section.Controls.Add(head);
             return section;
+        }
+
+        internal static List<ControlCenterDeviceItem> ApplyManualDeviceOrder(List<ControlCenterDeviceItem> items, IList<string> persistedOrder) {
+            if (items == null || items.Count <= 1 || persistedOrder == null || persistedOrder.Count == 0) return items ?? new List<ControlCenterDeviceItem>();
+            var ordered = new List<ControlCenterDeviceItem>(items.Count);
+            var used = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < persistedOrder.Count; i++) {
+                string key = persistedOrder[i];
+                var found = items.Find(delegate(ControlCenterDeviceItem it) { return it != null && String.Equals(it.Key, key, StringComparison.Ordinal); });
+                if (found != null && used.Add(found.Key)) ordered.Add(found);
+            }
+            for (int i = 0; i < items.Count; i++) {
+                var it = items[i];
+                if (it != null && used.Add(it.Key)) ordered.Add(it);
+            }
+            return ordered;
+        }
+
+        internal static List<string> ReorderDeviceKeys(IList<string> currentVisibleKeys, IList<string> persistedOrder, string draggedKey, int targetSlotIndex) {
+            var result = new List<string>();
+            if (String.IsNullOrEmpty(draggedKey)) {
+                if (persistedOrder != null) result.AddRange(persistedOrder);
+                return result;
+            }
+            var visible = new List<string>();
+            if (currentVisibleKeys != null) {
+                var seenVis = new HashSet<string>(StringComparer.Ordinal);
+                for (int i = 0; i < currentVisibleKeys.Count; i++) {
+                    string k = currentVisibleKeys[i];
+                    if (!String.IsNullOrEmpty(k) && seenVis.Add(k)) visible.Add(k);
+                }
+            }
+            int oldIdx = visible.IndexOf(draggedKey);
+            if (oldIdx < 0) {
+                if (persistedOrder != null) result.AddRange(persistedOrder);
+                return result;
+            }
+            int clampedSlot = Math.Max(0, Math.Min(visible.Count, targetSlotIndex));
+            int insertIdx = clampedSlot > oldIdx ? clampedSlot - 1 : clampedSlot;
+            visible.RemoveAt(oldIdx);
+            visible.Insert(Math.Max(0, Math.Min(visible.Count, insertIdx)), draggedKey);
+
+            // Preserve non-visible persisted keys (e.g., hidden/offline devices) in their relative tail order
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = 0; i < visible.Count; i++) {
+                if (seen.Add(visible[i])) result.Add(visible[i]);
+            }
+            if (persistedOrder != null) {
+                for (int i = 0; i < persistedOrder.Count; i++) {
+                    string k = persistedOrder[i];
+                    if (!String.IsNullOrEmpty(k) && seen.Add(k)) result.Add(k);
+                }
+            }
+            return result;
+        }
+
+        static bool AreKeyListsEqual(IList<string> a, IList<string> b) {
+            if (a == null && b == null) return true;
+            if (a == null || b == null || a.Count != b.Count) return false;
+            for (int i = 0; i < a.Count; i++) {
+                if (!String.Equals(a[i], b[i], StringComparison.Ordinal)) return false;
+            }
+            return true;
+        }
+
+        void TryInheritMatchedShowcaseImages(AudioBindings pref) {
+            if (pref == null || pref.ShowcaseDevices == null || pref.ShowcaseDevices.Count == 0) return;
+            var copies = new List<KeyValuePair<string, string>>();
+            for (int i = 0; i < pref.ShowcaseDevices.Count; i++) {
+                var sd = pref.ShowcaseDevices[i];
+                if (sd == null || String.IsNullOrEmpty(sd.Id)) continue;
+                string targetKey = WirelessLayout.FindMatchedActiveDeviceForShowcase(sd, owner, pref);
+                if (String.IsNullOrEmpty(targetKey)) continue;
+                if (!String.IsNullOrEmpty(pref.CustomCardImageForDevice(targetKey))) continue;
+                string srcImg = pref.CustomCardImageForDevice(sd.Id);
+                if (!String.IsNullOrEmpty(srcImg)) copies.Add(new KeyValuePair<string, string>(sd.Id, targetKey));
+            }
+            if (copies.Count == 0) return;
+            UpdatePreferenceInPlace(delegate(AudioBindings p) {
+                for (int i = 0; i < copies.Count; i++) {
+                    string src = copies[i].Key;
+                    string dst = copies[i].Value;
+                    if (!String.IsNullOrEmpty(p.CustomCardImageForDevice(dst))) continue;
+                    string img = p.CustomCardImageForDevice(src);
+                    string fit = p.CustomCardImageFitForDevice(src);
+                    if (!String.IsNullOrEmpty(img)) p.SetDeviceCustomCardImage(dst, img);
+                    if (!String.IsNullOrEmpty(fit)) p.SetDeviceCustomCardImageFit(dst, fit);
+                }
+            });
+        }
+
+        internal void AddUnadaptedToShowcase(UnadaptedDevice u) {
+            if (u == null) return;
+            var pref = DeviceSettings.Current;
+            var existing = DeviceSettings.FindShowcaseByVidPid(pref, u.VendorId, u.ProductId);
+            if (existing != null) {
+                selectedDeviceKey = existing.Id;
+                userSelectedNoBattery = false;
+                if (existing.Hidden) showHiddenDevices = true;
+                RebuildCurrentPage();
+                ShowNotice("「" + existing.Name + "」已在设备墙中", ControlCenterToastTone.Info);
+                return;
+            }
+            string cleanName = UnadaptedDevice.CleanProduct(u.Product);
+            if (String.IsNullOrEmpty(cleanName)) cleanName = String.Format("USB 设备 ({0:X4}:{1:X4})", u.VendorId, u.ProductId);
+            string kind = ShowcaseDeviceEntry.NormalizeKind(u.InferredKind);
+            string key = DeviceSettings.BuildUsbShowcaseKey(u.VendorId, u.ProductId, u.Product);
+            var entry = new ShowcaseDeviceEntry {
+                Id = key,
+                Name = cleanName,
+                Kind = kind,
+                Subtitle = "USB 有线 · 桌面展示",
+                TransportLabel = "USB 有线",
+                VendorId = u.VendorId,
+                ProductId = u.ProductId,
+                AudioRole = "none",
+                ShowInTrayPanel = false,
+                Hidden = false
+            };
+            if (UpdatePreference(delegate(AudioBindings p) { DeviceSettings.UpsertShowcaseDevice(p, entry, true); })) {
+                selectedDeviceKey = entry.Id;
+                userSelectedNoBattery = false;
+                inspectedNoBatteryKey = null;
+                RebuildCurrentPage();
+                ShowNotice("已加入设备墙，支持直接拖入设备图片", ControlCenterToastTone.Success);
+            }
+        }
+
+        void OpenAddShowcaseDialog() {
+            if (closing || IsDisposed) return;
+            using (var dlg = new AddShowcaseDeviceDialog(palette, dark, uiScale, owner.Audio, DeviceSettings.Current)) {
+                if (dlg.ShowDialog(this) != DialogResult.OK || dlg.ResultEntry == null) return;
+                if (closing || IsDisposed) return;
+                var entry = dlg.ResultEntry;
+                bool pickImg = dlg.PickImageAfterAdd;
+                if (UpdatePreference(delegate(AudioBindings p) { DeviceSettings.UpsertShowcaseDevice(p, entry, true); })) {
+                    selectedDeviceKey = entry.Id;
+                    userSelectedNoBattery = false;
+                    if (pickImg) {
+                        var createdItem = BuildDeviceItems().Find(delegate(ControlCenterDeviceItem it) { return it.Key == entry.Id; });
+                        if (createdItem != null) OpenCustomCardImageFlow(createdItem, null, false);
+                    } else {
+                        ShowNotice("已添加展示卡「" + entry.Name + "」，可直接拖入设备图片", ControlCenterToastTone.Success);
+                    }
+                }
+            }
+        }
+
+        void RemoveShowcaseCard(ControlCenterDeviceItem item) {
+            if (item == null || !item.IsShowcase) return;
+            string prevImg = CustomDeviceCardImageStore.ResolveCardImagePath(DeviceSettings.Current, item.Key);
+            if (selectedDeviceKey == item.Key) selectedDeviceKey = null;
+            if (UpdatePreference(delegate(AudioBindings p) { DeviceSettings.RemoveShowcaseDevice(p, item.Key); })) {
+                if (!String.IsNullOrEmpty(prevImg)) {
+                    CustomDeviceCardImageStore.DeleteManagedCardImageIfUnreferenced(prevImg, DeviceSettings.Current);
+                }
+                ShowNotice("已从设备墙移除「" + item.Name + "」", ControlCenterToastTone.Success);
+            }
+        }
+
+        void TriggerShowcasePrimaryAudio(ControlCenterDeviceItem scItem) {
+            if (scItem == null || String.IsNullOrWhiteSpace(scItem.AudioRole)) return;
+            string role = ShowcaseDeviceEntry.NormalizeAudioRole(scItem.AudioRole);
+            if (role == "output" || role == "combo") {
+                if (!scItem.AudioOutputAvailable || String.IsNullOrWhiteSpace(scItem.AudioOutputEndpointId)) {
+                    ShowNotice("输出设备当前未连接", ControlCenterToastTone.Warning);
+                    return;
+                }
+                owner.SelectAudioOutputById(scItem.AudioOutputEndpointId);
+                ShowNotice("正在切换默认输出至「" + scItem.Name + "」…", ControlCenterToastTone.Info);
+            } else if (role == "input") {
+                if (!scItem.AudioInputAvailable || String.IsNullOrWhiteSpace(scItem.AudioInputEndpointId)) {
+                    ShowNotice("麦克风当前未连接", ControlCenterToastTone.Warning);
+                    return;
+                }
+                owner.SelectAudioInput(scItem.AudioInputEndpointId);
+                ShowNotice("正在切换默认麦克风至「" + scItem.Name + "」…", ControlCenterToastTone.Info);
+            }
+        }
+
+        void TriggerShowcaseMicMute(ControlCenterDeviceItem scItem) {
+            if (scItem == null || String.IsNullOrWhiteSpace(scItem.AudioInputEndpointId)) return;
+            if (!scItem.AudioInputAvailable || !scItem.AudioMicMuted.HasValue) {
+                ShowNotice("当前无法读取该麦克风静音状态", ControlCenterToastTone.Warning);
+                return;
+            }
+            bool nextMute = !scItem.AudioMicMuted.Value;
+            owner.ToggleAudioEndpointMute(scItem.AudioInputEndpointId, nextMute);
+            ShowNotice(nextMute ? "已请求静音麦克风…" : "已请求取消麦克风静音…", ControlCenterToastTone.Info);
+        }
+
+        Control BuildShowcaseDetailCard(ControlCenterDeviceItem item) {
+            var card = CreateCard(new Padding(16, 16, 16, 14));
+            card.Name = "ShowcaseDetailCard";
+            var pref = DeviceSettings.Current;
+            var entry = item.ShowcaseEntry ?? DeviceSettings.FindShowcaseDevice(pref, item.Key);
+            if (entry == null) return card;
+
+            var hero = new Panel { Dock = DockStyle.Top, Height = S(116), BackColor = palette.Card, Padding = Sp(8, 4, 8, 8) };
+            bool hasImg = CustomDeviceCardImageStore.HasCustomCardImage(item.Key);
+            Control thumbControl = null;
+            if (hasImg) {
+                var showcaseThumb = new ControlCenterHeroImageShowcase(
+                    item.Key, palette, dark, uiScale, false, item.Hidden,
+                    delegate { OpenCustomCardImageFlow(item, null, true); },
+                    delegate(string droppedPath) { OpenCustomCardImageFlow(item, droppedPath, false); });
+                showcaseThumb.Size = ControlCenterTokens.Sz(116, 88, uiScale);
+                showcaseThumb.Location = new Point(S(8), S(10));
+                hero.Controls.Add(showcaseThumb);
+                thumbControl = showcaseThumb;
+            } else {
+                var iconBox = new Panel { Size = Sz(116, 88), Location = new Point(S(8), S(10)), BackColor = palette.Card };
+                iconBox.Paint += delegate(object sender, PaintEventArgs e) {
+                    var g = e.Graphics;
+                    g.Clear(palette.Card);
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    var pr = new RectangleF(2f, 2f, iconBox.Width - 4f, iconBox.Height - 4f);
+                    Color tone = item.AudioMicMuted == true ? ThemePalette.LevelColor(10, dark) : palette.Accent;
+                    CompactRenderer.Fill(g, pr, Color.FromArgb(dark ? 34 : 22, tone), 14f);
+                    using (var p = VisualDesign.RoundRect(pr.X, pr.Y, pr.Width, pr.Height, 14f))
+                    using (var pen = new Pen(Color.FromArgb(dark ? 88 : 64, tone), 1f)) g.DrawPath(pen, p);
+                    float isz = S(34);
+                    CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF((iconBox.Width - isz) / 2f, (iconBox.Height - isz) / 2f, isz, isz), palette.Foreground);
+                };
+                hero.Controls.Add(iconBox);
+                thumbControl = iconBox;
+            }
+
+            int textX = thumbControl.Right + S(14);
+            var hName = new Label { Text = item.Name, Font = headingFont, ForeColor = palette.Foreground, BackColor = palette.Card, AutoSize = true, Location = new Point(textX, S(12)) };
+            var hSub = new Label { Text = item.StateText ?? "桌面展示", Font = subFont, ForeColor = secondary, BackColor = palette.Card, AutoSize = true, Location = new Point(textX, S(40)) };
+            var pickImgBtn = CreateActionButton(hasImg ? "更换展示图" : "设置展示图", delegate { OpenCustomCardImageFlow(item, null, false); }, false, false, "sparkles");
+            pickImgBtn.Name = "ShowcasePickImageButton";
+            pickImgBtn.Location = new Point(textX, S(68));
+            var removeBtn = CreateActionButton("从设备墙移除", delegate { RemoveShowcaseCard(item); }, false, true);
+            removeBtn.Name = "RemoveShowcaseButton";
+            removeBtn.Location = new Point(pickImgBtn.Right + S(8), S(68));
+            var moreBtn = CreateActionButton("", delegate { ShowDeviceContextMenu(item, hero, new Point(Math.Max(0, hero.ClientSize.Width - S(160)), S(42))); }, false, false, "more");
+            moreBtn.Size = ControlCenterTokens.Sz(32, 28, uiScale);
+            hero.Controls.Add(hName);
+            hero.Controls.Add(hSub);
+            hero.Controls.Add(pickImgBtn);
+            hero.Controls.Add(removeBtn);
+            hero.Controls.Add(moreBtn);
+            Action layoutHero = delegate {
+                int cw = hero.ClientSize.Width;
+                if (cw <= 0) return;
+                thumbControl.Size = ControlCenterTokens.Sz(116, 88, uiScale);
+                thumbControl.Location = new Point(S(8), S(10));
+                int tx = thumbControl.Right + S(14);
+                moreBtn.Location = new Point(Math.Max(tx + S(60), cw - moreBtn.Width - S(4)), S(12));
+                hName.Location = new Point(tx, S(12));
+                hSub.Location = new Point(tx, S(40));
+                hName.MaximumSize = new Size(Math.Max(S(100), moreBtn.Left - tx - S(10)), S(26));
+                hSub.MaximumSize = new Size(Math.Max(S(100), moreBtn.Left - tx - S(10)), S(20));
+                pickImgBtn.Location = new Point(tx, S(68));
+                removeBtn.Location = new Point(pickImgBtn.Right + S(8), S(68));
+            };
+            hero.Resize += delegate { layoutHero(); };
+            layoutHero();
+
+            var rows = new List<Control>();
+            // Rename
+            var nameInput = new ControlCenterTextBox(item.Name, palette, dark, subFont, 224, uiScale) { Name = "DeviceRenameTextBox" };
+            nameInput.Committed += delegate {
+                if (rebuilding || closing || IsDisposed) return;
+                string trimmed = DeviceSettings.CleanBoundedText(nameInput.ValueText, 48);
+                if (String.IsNullOrEmpty(trimmed) || trimmed == item.Name) return;
+                if (UpdatePreference(delegate(AudioBindings p) {
+                    var target = DeviceSettings.FindShowcaseDevice(p, item.Key);
+                    if (target != null) target.Name = trimmed;
+                })) ShowNotice("展示卡名称已保存", ControlCenterToastTone.Success);
+            };
+            rows.Add(CreateSettingRow("显示名称", "展示卡标题", nameInput, true, false, 110));
+
+            // Subtitle
+            var subInput = new ControlCenterTextBox(entry.Subtitle ?? "", palette, dark, subFont, 224, uiScale) { Name = "ShowcaseSubtitleTextBox" };
+            subInput.Committed += delegate {
+                if (rebuilding || closing || IsDisposed) return;
+                string trimmed = DeviceSettings.CleanBoundedText(subInput.ValueText, 64);
+                if (trimmed == entry.Subtitle) return;
+                if (UpdatePreference(delegate(AudioBindings p) {
+                    var target = DeviceSettings.FindShowcaseDevice(p, item.Key);
+                    if (target != null) target.Subtitle = trimmed;
+                })) ShowNotice("展示副标题已保存", ControlCenterToastTone.Success);
+            };
+            rows.Add(CreateSettingRow("展示副标题", "纯展示卡下方的自定义短句（如“USB 有线”“客制化”）", subInput, true, false, 110));
+
+            // Kind selector (dark-themed picker button + ThemedContextMenu; no native white ComboBox)
+            string[] kindCodes = { "keyboard", "mouse", "headset", "mic", "speaker", "gamepad", "earbuds", "other" };
+            string[] kindLabels = { "键盘", "鼠标", "头戴耳机", "独立麦克风", "音箱", "手柄", "真无线", "其他" };
+            int kSel = Array.IndexOf(kindCodes, ShowcaseDeviceEntry.NormalizeKind(entry.Kind));
+            if (kSel < 0) kSel = 7;
+            ControlCenterButton kindBtn = null;
+            kindBtn = new ControlCenterButton(kindLabels[kSel] + " ▾", palette, dark, subFont, ControlCenterButtonVariant.Secondary, null, uiScale) {
+                Name = "ShowcaseKindCombo",
+                Size = Sz(168, ControlCenterTokens.ButtonHeight)
+            };
+            kindBtn.Click += delegate {
+                if (rebuilding || closing || IsDisposed) return;
+                var menu = new ContextMenuStrip();
+                for (int ki = 0; ki < kindLabels.Length; ki++) {
+                    int idx = ki;
+                    var mi = new ToolStripMenuItem(kindLabels[ki]) { Checked = idx == kSel };
+                    mi.Click += delegate {
+                        string nextKind = kindCodes[idx];
+                        if (nextKind == entry.Kind) return;
+                        UpdatePreference(delegate(AudioBindings p) {
+                            var target = DeviceSettings.FindShowcaseDevice(p, item.Key);
+                            if (target != null) target.Kind = nextKind;
+                        });
+                    };
+                    menu.Items.Add(mi);
+                }
+                ThemedContextMenu.Apply(menu);
+                menu.Closed += delegate {
+                    if (!IsDisposed && IsHandleCreated) {
+                        try { BeginInvoke((MethodInvoker)delegate { menu.Dispose(); }); return; }
+                        catch (Exception ex) { SafeDiagnostic.Transition("showcase_kind_menu", "close_invoke:" + ex.GetType().Name); }
+                    }
+                    try { menu.Dispose(); } catch (Exception ex) { SafeDiagnostic.Transition("showcase_kind_menu", "dispose:" + ex.GetType().Name); }
+                };
+                try { menu.Show(kindBtn, new Point(0, kindBtn.Height + 2)); }
+                catch (Exception ex) {
+                    SafeDiagnostic.Transition("showcase_kind_menu", "show:" + ex.GetType().Name);
+                    try { menu.Dispose(); } catch (Exception dEx) { SafeDiagnostic.Transition("showcase_kind_menu", "show_dispose:" + dEx.GetType().Name); }
+                }
+            };
+            rows.Add(CreateSettingRow("设备品类图标", "无自定义图片时显示的矢量图标类型", kindBtn, true));
+
+            // Audio quick-control actions (if linked)
+            if (entry.HasAudioCapability) {
+                var actFlow = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty };
+                string role = ShowcaseDeviceEntry.NormalizeAudioRole(entry.AudioRole);
+                if (role == "output" || role == "combo") {
+                    var outBtn = CreateActionButton(item.AudioIsDefaultOutput ? "当前默认输出" : "设为默认输出", delegate { TriggerShowcasePrimaryAudio(item); }, item.AudioIsDefaultOutput, false, "speaker");
+                    outBtn.Enabled = item.AudioOutputAvailable;
+                    outBtn.Margin = Sp(0, 0, 8, 0);
+                    actFlow.Controls.Add(outBtn);
+                } else {
+                    var inBtn = CreateActionButton(item.AudioIsDefaultInput ? "当前默认麦克风" : "设为默认麦克风", delegate { TriggerShowcasePrimaryAudio(item); }, item.AudioIsDefaultInput, false, "mic");
+                    inBtn.Enabled = item.AudioInputAvailable;
+                    inBtn.Margin = Sp(0, 0, 8, 0);
+                    actFlow.Controls.Add(inBtn);
+                }
+                if (role == "input" || (role == "combo" && !String.IsNullOrWhiteSpace(entry.InputEndpointId))) {
+                    bool muted = item.AudioMicMuted == true;
+                    var micBtn = CreateActionButton(muted ? "取消静音" : "麦克风静音", delegate { TriggerShowcaseMicMute(item); }, false, muted, muted ? "mic-off" : "mic");
+                    micBtn.Enabled = item.AudioInputAvailable && item.AudioMicMuted.HasValue;
+                    actFlow.Controls.Add(micBtn);
+                }
+                rows.Add(CreateSettingRow("音频快捷控制", item.StateText, actFlow, true));
+
+                var trayToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "ShowcaseSyncTrayToggle", Checked = entry.ShowInTrayPanel };
+                trayToggle.Toggled += delegate {
+                    bool nextShow = trayToggle.Checked;
+                    if (UpdatePreference(delegate(AudioBindings p) {
+                        var target = DeviceSettings.FindShowcaseDevice(p, item.Key);
+                        if (target != null) target.ShowInTrayPanel = nextShow;
+                    })) {
+                        ShowNotice(nextShow ? "已同步到托盘主面板（不进入任务栏或小组件）" : "已取消托盘主面板同步", ControlCenterToastTone.Success);
+                    }
+                };
+                rows.Add(CreateSettingRow("同步显示到托盘主面板", "默认关闭；开启后点击托盘图标可一键切换音源或静音（绝不影响任务栏电量）", trayToggle, true));
+            }
+
+            // Re-bind audio endpoint selector (dark-themed picker button + ThemedContextMenu; preserves offline state clearly)
+            var bindLabels = new List<string>();
+            var bindTargets = new List<KeyValuePair<string, string>>(); // (role, endpointId)
+            bool isComboEntry = String.Equals(entry.AudioRole, "combo", StringComparison.OrdinalIgnoreCase);
+            bool hasBoundEndpoint = !String.IsNullOrWhiteSpace(entry.OutputEndpointId) || !String.IsNullOrWhiteSpace(entry.InputEndpointId);
+            if (isComboEntry) {
+                bindLabels.Add("双端点组合（输出 + 麦克风）");
+                bindTargets.Add(new KeyValuePair<string, string>("__keep_combo__", null));
+            }
+            bindLabels.Add("不绑定音频（纯展示）");
+            bindTargets.Add(new KeyValuePair<string, string>("none", null));
+            int selBindIdx = 0;
+            bool matchedLive = isComboEntry;
+            if (owner.Audio != null && owner.Audio.Devices != null) {
+                for (int i = 0; i < owner.Audio.Devices.Length; i++) {
+                    var ad = owner.Audio.Devices[i];
+                    if (ad == null || String.IsNullOrWhiteSpace(ad.Id)) continue;
+                    string rKey = ad.Flow == 0 ? "output" : "input";
+                    string prefix = ad.Flow == 0 ? "输出 · " : "麦克风 · ";
+                    bindLabels.Add(prefix + (ad.Name ?? ad.Id));
+                    bindTargets.Add(new KeyValuePair<string, string>(rKey, ad.Id));
+                    if (!isComboEntry &&
+                        ((rKey == "output" && AudioControl.SameId(entry.OutputEndpointId, ad.Id)) ||
+                         (rKey == "input" && AudioControl.SameId(entry.InputEndpointId, ad.Id) && entry.AudioRole == "input"))) {
+                        selBindIdx = bindTargets.Count - 1;
+                        matchedLive = true;
+                    }
+                }
+            }
+            string currentAudioBtnLabel = (!isComboEntry && hasBoundEndpoint && !matchedLive)
+                ? "已绑定（当前离线）"
+                : SafeEllipsis(bindLabels[Math.Max(0, Math.Min(bindLabels.Count - 1, selBindIdx))], 18);
+            ControlCenterButton audioBindBtn = null;
+            audioBindBtn = new ControlCenterButton(currentAudioBtnLabel + " ▾", palette, dark, subFont, ControlCenterButtonVariant.Secondary, null, uiScale) {
+                Name = "ShowcaseDetailAudioCombo",
+                Size = Sz(224, ControlCenterTokens.ButtonHeight)
+            };
+            audioBindBtn.Click += delegate {
+                if (rebuilding || closing || IsDisposed) return;
+                var menu = new ContextMenuStrip();
+                for (int bi = 0; bi < bindLabels.Count; bi++) {
+                    int idx = bi;
+                    var pick = bindTargets[bi];
+                    bool isChecked = matchedLive ? (bi == selBindIdx) : (pick.Key == "none" && !hasBoundEndpoint);
+                    var mi = new ToolStripMenuItem(EscapeMenuMnemonic(bindLabels[bi])) { Checked = isChecked };
+                    mi.Click += delegate {
+                        if (pick.Key == "__keep_combo__") return;
+                        UpdatePreference(delegate(AudioBindings p) {
+                            var target = DeviceSettings.FindShowcaseDevice(p, item.Key);
+                            if (target == null) return;
+                            target.AudioRole = pick.Key;
+                            target.OutputEndpointId = pick.Key == "output" ? pick.Value : null;
+                            target.InputEndpointId = pick.Key == "input" ? pick.Value : null;
+                            if (pick.Key == "none") target.ShowInTrayPanel = false;
+                        });
+                    };
+                    menu.Items.Add(mi);
+                }
+                ThemedContextMenu.Apply(menu);
+                menu.Closed += delegate {
+                    if (!IsDisposed && IsHandleCreated) {
+                        try { BeginInvoke((MethodInvoker)delegate { menu.Dispose(); }); return; }
+                        catch (Exception ex) { SafeDiagnostic.Transition("showcase_audio_menu", "close_invoke:" + ex.GetType().Name); }
+                    }
+                    try { menu.Dispose(); } catch (Exception ex) { SafeDiagnostic.Transition("showcase_audio_menu", "dispose:" + ex.GetType().Name); }
+                };
+                try { menu.Show(audioBindBtn, new Point(0, audioBindBtn.Height + 2)); }
+                catch (Exception ex) {
+                    SafeDiagnostic.Transition("showcase_audio_menu", "show:" + ex.GetType().Name);
+                    try { menu.Dispose(); } catch (Exception dEx) { SafeDiagnostic.Transition("showcase_audio_menu", "show_dispose:" + dEx.GetType().Name); }
+                }
+            };
+            rows.Add(CreateSettingRow("绑定音频端点", "可随时为展示卡关联独立麦克风、音箱或耳机端点", audioBindBtn, true));
+
+            // Order buttons (keeps split-details view and keyboard navigation able to reorder showcase cards)
+            var allSupportedForOrder = BuildDeviceItems().FindAll(delegate(ControlCenterDeviceItem it) { return it.Capability == DeviceBatteryCapability.Supported; });
+            allSupportedForOrder = ApplyManualDeviceOrder(allSupportedForOrder, pref.DeviceOrder);
+            var currentOrder = new List<string>(allSupportedForOrder.Count);
+            for (int oi = 0; oi < allSupportedForOrder.Count; oi++) currentOrder.Add(allSupportedForOrder[oi].Key);
+            int orderIdx = currentOrder.IndexOf(item.Key);
+            if (orderIdx >= 0 && currentOrder.Count > 1) {
+                var orderBtns = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty, Padding = Padding.Empty };
+                var topBtn = CreateActionButton("置顶", delegate {
+                    if (UpdatePreference(delegate(AudioBindings p) {
+                        DeviceSettings.MoveDevice(p, item.Key, 0, currentOrder);
+                        p.DeviceSortMode = "manual";
+                    })) {
+                        ShowNotice("已将「" + item.Name + "」置顶", ControlCenterToastTone.Success);
+                    }
+                });
+                topBtn.Name = "DeviceMoveTopButton";
+                topBtn.Enabled = orderIdx > 0;
+                topBtn.Margin = Sp(0, 0, 6, 0);
+
+                var upBtn = CreateActionButton("上移", delegate {
+                    if (UpdatePreference(delegate(AudioBindings p) {
+                        DeviceSettings.MoveDevice(p, item.Key, orderIdx - 1, currentOrder);
+                        p.DeviceSortMode = "manual";
+                    })) {
+                        ShowNotice("已将「" + item.Name + "」上移一位", ControlCenterToastTone.Success);
+                    }
+                });
+                upBtn.Name = "DeviceMoveUpButton";
+                upBtn.Enabled = orderIdx > 0;
+                upBtn.Margin = Sp(0, 0, 6, 0);
+
+                var downBtn = CreateActionButton("下移", delegate {
+                    if (UpdatePreference(delegate(AudioBindings p) {
+                        DeviceSettings.MoveDevice(p, item.Key, orderIdx + 1, currentOrder);
+                        p.DeviceSortMode = "manual";
+                    })) {
+                        ShowNotice("已将「" + item.Name + "」下移一位", ControlCenterToastTone.Success);
+                    }
+                });
+                downBtn.Name = "DeviceMoveDownButton";
+                downBtn.Enabled = orderIdx < currentOrder.Count - 1;
+                downBtn.Margin = Padding.Empty;
+
+                orderBtns.Controls.Add(topBtn);
+                orderBtns.Controls.Add(upBtn);
+                orderBtns.Controls.Add(downBtn);
+                orderBtns.PerformLayout();
+                var ordPrefSize = orderBtns.GetPreferredSize(Size.Empty);
+                orderBtns.Size = new Size(Math.Max(S(140), ordPrefSize.Width + S(4)), Math.Max(S(ControlCenterTokens.ButtonHeight), ordPrefSize.Height));
+                var orderRow = CreateSettingRow("设备墙排序", "当前第 " + (orderIdx + 1) + " / " + currentOrder.Count + " 位（总览视图也支持直接拖拽排序）", orderBtns, true);
+                orderRow.Name = "DeviceOrderRow";
+                rows.Add(orderRow);
+            }
+
+            // Visibility toggle
+            var showToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "DeviceShowInMainToggle", Checked = !item.Hidden };
+            showToggle.Toggled += delegate {
+                bool nextHidden = !showToggle.Checked;
+                if (!UpdatePreference(delegate(AudioBindings p) { DeviceSettings.SetShowcaseDeviceHidden(p, item.Key, nextHidden); })) {
+                    RebuildCurrentPage();
+                }
+            };
+            rows.Add(CreateSettingRow("在设备墙显示", "关闭后临时隐藏此展示卡，可随时点击「显示已隐藏」恢复", showToggle, true));
+
+            for (int i = rows.Count - 1; i >= 0; i--) card.Controls.Add(rows[i]);
+            card.Controls.Add(hero);
+            return card;
         }
 
         internal void OpenCustomCardImageFlow(ControlCenterDeviceItem item, string droppedSourcePath, bool adjustExisting) {
@@ -2335,6 +3283,64 @@ namespace AtkBatteryTray {
                 return true;
             }
             return false;
+        }
+
+        void OpenDeskSetupPosterDialog(IList<ControlCenterDeviceItem> displayItems) {
+            var pref = DeviceSettings.Current;
+            var posterItems = new List<DeskSetupPosterItem>();
+            if (displayItems != null) {
+                for (int i = 0; i < displayItems.Count && posterItems.Count < 8; i++) {
+                    var it = displayItems[i];
+                    if (it == null || it.Hidden) continue;
+                    bool online = it.Battery != null && it.Battery.Fresh;
+                    bool charging = online && it.Battery.Charging;
+                    string eta = null;
+                    if (!it.IsShowcase && online && !charging) {
+                        var hist = owner.GetDeviceHistory(it.Key, 168);
+                        var est = BatteryEstimate.Summarize(hist, it.Battery.Percent, false, pref.BatteryEstimateMode);
+                        if (est.EstimatedHoursLeft.HasValue) eta = BatteryEstimate.FormatSummaryRemaining(est);
+                    }
+                    posterItems.Add(new DeskSetupPosterItem {
+                        Key = it.Key,
+                        Name = it.Name,
+                        Kind = it.Kind,
+                        Percent = it.Battery != null ? it.Battery.Percent : (int?)null,
+                        Charging = charging,
+                        Online = online,
+                        IsShowcase = it.IsShowcase,
+                        StatusLine = it.StateText,
+                        EtaLine = eta,
+                        CustomImagePath = CustomDeviceCardImageStore.ResolveCardImagePath(pref, it.Key),
+                        CustomImageFit = CustomDeviceCardImageStore.ResolveCardImageFit(pref, it.Key)
+                    });
+                }
+            }
+            var badge = SupporterBadgeVerifier.ResolveActive(pref);
+            using (var dlg = new DeskSetupPosterDialog(palette, dark, posterItems, badge, delegate {
+                if (!closing && !IsDisposed) SelectPage(ControlCenterPage.Diagnostics);
+            })) {
+                dlg.ShowDialog(this);
+            }
+        }
+
+        void OpenBatteryHealthReportDialog() {
+            var all = BuildDeviceItems();
+            var inputs = new List<DeviceHealthInput>();
+            for (int i = 0; i < all.Count; i++) {
+                var it = all[i];
+                if (it == null || it.IsShowcase || it.IsAudioOnly || it.Capability != DeviceBatteryCapability.Supported) continue;
+                inputs.Add(new DeviceHealthInput {
+                    DeviceId = it.Key,
+                    Name = it.Name,
+                    Kind = it.Kind,
+                    CurrentPercent = it.Battery != null ? it.Battery.Percent : (int?)null,
+                    Charging = it.Battery != null && it.Battery.Fresh && it.Battery.Charging,
+                    Online = it.Battery != null && it.Battery.Fresh
+                });
+            }
+            using (var dlg = new BatteryHealthReportDialog(palette, dark, inputs, owner.BatteryHistory, owner.DailySummary)) {
+                dlg.ShowDialog(this);
+            }
         }
 
     }

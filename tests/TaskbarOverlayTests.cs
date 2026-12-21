@@ -694,6 +694,32 @@ static class TaskbarOverlayTests {
             "Taskbar unable to fit even 1 item still degrades with insufficient_space");
     }
 
+    static void ShowcaseIsolationFromTaskbarOverlay() {
+        var origPref = DeviceSettings.Current.Clone();
+        try {
+            var pref = origPref.Clone();
+            pref.ShowcaseDevices = new List<ShowcaseDeviceEntry> {
+                new ShowcaseDeviceEntry { Id = "showcase:custom:TBWALL01", Name = "Desk Keyboard", Kind = "keyboard", AudioRole = "none", ShowInTrayPanel = false },
+                new ShowcaseDeviceEntry { Id = "showcase:audio:TBMIC001", Name = "Desk USB Mic", Kind = "mic", AudioRole = "input", InputEndpointId = "ep-mic-tb", ShowInTrayPanel = true }
+            };
+            DeviceSettings.UseTransientConfiguration(pref);
+            using (var owner = new TrayContext(false,
+                delegate(bool b) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 80, TimestampUtc = DateTime.UtcNow } }; },
+                null, null,
+                delegate { return new AudioReading { Devices = new[] { new AudioDeviceChoice { Id = "ep-mic-tb", Name = "Desk USB Mic", Flow = 1, Muted = false } } }; },
+                false, null, null, null, delegate { return false; }, null, null, null, null, null)) {
+                owner.NativeMousePresent = true;
+                owner.Current = new BatteryReading { Percent = 80, TimestampUtc = DateTime.UtcNow };
+                var collected = TaskbarOverlayRenderer.CollectItems(owner, 6, false);
+                Check(collected.Exists(delegate(TaskbarOverlayRenderer.Item it) { return it.Id == "native:mouse"; }), "taskbar overlay keeps real battery mouse");
+                Check(!collected.Exists(delegate(TaskbarOverlayRenderer.Item it) { return AudioBindings.IsShowcaseDeviceKey(it.Id); }),
+                    "taskbar overlay strictly excludes both pure and tray-synced showcase cards");
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(origPref);
+        }
+    }
+
     static void RenderShowcasePng() {
         var items = new List<TaskbarOverlayRenderer.Item> {
             new TaskbarOverlayRenderer.Item { Id = "m1", Name = "ATK A9 Air+", Kind = "mouse", Percent = 84, Fresh = true },
@@ -1823,6 +1849,7 @@ static class TaskbarOverlayTests {
         Run("#3506 offline cached devices persist when HideOfflineDevices=false", OfflineCachedPersistenceRegression3506);
         Run("#3541 offline dimmed percent display mode", OfflineDimmedPercentDisplay3541);
         Run("Control Center Placement null, save-failure, and monitor label guards", ControlCenterPlacementNullSaveAndMonitorGuards);
+        Run("Showcase devices strictly excluded from taskbar overlay", ShowcaseIsolationFromTaskbarOverlay);
         Run("Taskbar overlay visual showcase render", RenderShowcasePng);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

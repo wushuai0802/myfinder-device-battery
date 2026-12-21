@@ -59,6 +59,7 @@ namespace MyFinderSkinWidget {
         [DataMember(Name = "enableMicroAnimations")] public bool EnableMicroAnimations = true;
         [DataMember(Name = "taskbarSurfaceMode")] public string TaskbarSurfaceMode = "auto";
         [DataMember(Name = "widgetSurfaceMode")] public string WidgetSurfaceMode = "auto";
+        [DataMember(Name = "showDevicePhotos")] public bool ShowDevicePhotos;
 
         [OnDeserializing]
         void OnDeserializing(StreamingContext context) {
@@ -67,6 +68,7 @@ namespace MyFinderSkinWidget {
             EnableMicroAnimations = true;
             TaskbarSurfaceMode = "auto";
             WidgetSurfaceMode = "auto";
+            ShowDevicePhotos = false;
         }
 
         [OnDeserialized]

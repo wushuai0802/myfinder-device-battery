@@ -71,9 +71,40 @@ namespace AtkBatteryTray {
             return true;
         }
 
-        Control CreateSkinGalleryGrid(string name, List<SkinPluginEntry> entries, string selectedSkin, bool skinRunning, string skinExe) {
+        List<SkinJsonLivePreviewRenderer.PreviewDeviceData> BuildSkinPreviewDevices() {
+            var list = new List<SkinJsonLivePreviewRenderer.PreviewDeviceData>();
+            var all = BuildDeviceItems();
+            for (int i = 0; i < all.Count && list.Count < 6; i++) {
+                var it = all[i];
+                if (it == null || it.IsShowcase || it.IsAudioOnly || it.Capability != DeviceBatteryCapability.Supported) continue;
+                bool online = it.Battery != null && it.Battery.Fresh;
+                bool charging = online && it.Battery.Charging;
+                int? pct = it.Battery != null ? it.Battery.Percent : (int?)null;
+                bool low = pct.HasValue && pct.Value <= DeviceSettings.Current.WarningThreshold && !charging;
+                list.Add(new SkinJsonLivePreviewRenderer.PreviewDeviceData {
+                    Id = it.Key,
+                    Name = it.Name,
+                    Kind = it.Kind,
+                    Transport = it.Transport,
+                    Percent = pct,
+                    Charging = charging,
+                    Low = low,
+                    Online = online,
+                    BudsLeft = it.Buds != null ? it.Buds.Left : (int?)null,
+                    BudsRight = it.Buds != null ? it.Buds.Right : (int?)null,
+                    BudsCase = it.Buds != null ? it.Buds.Case : (int?)null,
+                    BudsLeftCharging = it.Buds != null && it.Buds.LeftCharging,
+                    BudsRightCharging = it.Buds != null && it.Buds.RightCharging,
+                    BudsCaseCharging = it.Buds != null && it.Buds.CaseCharging,
+                    DpiCurrent = it.CurrentDpi
+                });
+            }
+            return list;
+        }
+
+        Control CreateSkinGalleryGrid(string name, List<SkinPluginEntry> entries, string selectedSkin, bool skinRunning, string skinExe, IList<SkinJsonLivePreviewRenderer.PreviewDeviceData> liveDevices, bool lockedCollector = false) {
             int rows = (entries.Count + 1) / 2;
-            int rowH = S(116);
+            int rowH = S(138);
             var grid = new TableLayoutPanel {
                 Name = name,
                 Dock = DockStyle.Top,
@@ -91,13 +122,33 @@ namespace AtkBatteryTray {
             }
             for (int i = 0; i < entries.Count; i++) {
                 var item = entries[i];
-                bool isSel = String.Equals(item.FileName, selectedSkin, StringComparison.OrdinalIgnoreCase);
-                var card = new ControlCenterSkinGalleryCard(item, palette, dark, isSel, skinRunning, uiScale);
+                bool isSel = !lockedCollector && String.Equals(item.FileName, selectedSkin, StringComparison.OrdinalIgnoreCase);
+                var card = new ControlCenterSkinGalleryCard(item, palette, dark, isSel, skinRunning, uiScale, liveDevices, lockedCollector);
                 int col = i % 2;
                 int row = i / 2;
                 card.Margin = Sp(col == 0 ? 0 : 6, 0, col == 0 ? 6 : 0, 10);
                 card.Chosen += delegate {
+                    if (lockedCollector) {
+                        using (var dlg = new SkinLivePreviewDialog(palette, dark, item, liveDevices, null, true, delegate {
+                            SelectPage(ControlCenterPage.Diagnostics);
+                        })) {
+                            dlg.ShowDialog(this);
+                        }
+                        return;
+                    }
                     LaunchOrSwitchSkinFromControlCenter(skinExe, item.FileName, item.DisplayName);
+                };
+                card.PreviewRequested += delegate {
+                    using (var dlg = new SkinLivePreviewDialog(
+                        palette,
+                        dark,
+                        item,
+                        liveDevices,
+                        lockedCollector ? (Action)null : delegate { LaunchOrSwitchSkinFromControlCenter(skinExe, item.FileName, item.DisplayName); },
+                        lockedCollector,
+                        lockedCollector ? delegate { SelectPage(ControlCenterPage.Diagnostics); } : (Action)null)) {
+                        dlg.ShowDialog(this);
+                    }
                 };
                 grid.Controls.Add(card, col, row);
             }
@@ -124,11 +175,14 @@ namespace AtkBatteryTray {
 
             var cardSkins = new List<SkinPluginEntry>();
             var compactSkins = new List<SkinPluginEntry>();
+            var collectorSkins = new List<SkinPluginEntry>();
             var customSkins = new List<SkinPluginEntry>();
             string activeDisplayName = SafeSkinBaseName(selectedSkin);
             for (int i = 0; i < discoveredSkins.Count; i++) {
                 var item = discoveredSkins[i];
-                if (!item.IsUserCustom && !supporterUnlocked && SkinPluginLauncher.IsSupporterCollectorSkin(item.FileName)) {
+                bool isCollector = !item.IsUserCustom && SkinPluginLauncher.IsSupporterCollectorSkin(item.FileName);
+                if (isCollector && !supporterUnlocked) {
+                    collectorSkins.Add(item);
                     continue;
                 }
                 if (String.Equals(item.FileName, selectedSkin, StringComparison.OrdinalIgnoreCase) && !String.IsNullOrWhiteSpace(item.DisplayName)) {
@@ -309,6 +363,19 @@ namespace AtkBatteryTray {
             opacityRow.Name = "SkinPluginOpacityRow";
             behaviorRows.Add(opacityRow);
 
+            var showPhotosToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.SkinPluginShowDevicePhotos };
+            showPhotosToggle.Name = "SkinPluginShowPhotosToggle";
+            showPhotosToggle.Toggled += delegate {
+                bool next = showPhotosToggle.Checked;
+                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.SkinPluginShowDevicePhotos = next; }, delegate {
+                    owner.NotifyLocalApiDataChanged();
+                    ShowNotice(next ? "桌面插件已优先显示自定义设备真机图（未配图回退矢量图标）" : "桌面插件已切回经典矢量设备图标");
+                });
+            };
+            var showPhotosRow = CreateSettingRow("优先显示设备真机图", "通过本机只读接口在桌面插件中安全绘制已配置的透明真机缩略图（不暴露本地路径，未配图自动回退矢量图标）", showPhotosToggle, true);
+            showPhotosRow.Name = "SkinPluginShowPhotosRow";
+            behaviorRows.Add(showPhotosRow);
+
             var openSkinDirBtn = CreateActionButton(Localization.T("plugins.folder.open_btn", "打开目录"), delegate {
                 try {
                     if (SkinPluginLauncher.HasReparsePointInPath(SkinPluginLauncher.UserSkinsDirectory)) {
@@ -331,20 +398,21 @@ namespace AtkBatteryTray {
 
             // Assemble sections top-to-bottom
             var sections = new List<Control>();
+            var livePreviewDevices = BuildSkinPreviewDevices();
             sections.Add(CreateSectionHeading(Localization.T("plugins.section.status", "运行状态与启动"), 2));
             sections.Add(statusCard);
 
             if (cardSkins.Count > 0) {
                 sections.Add(CreateSectionHeading(Localization.Format("plugins.section.card_skins", "常驻桌面卡片（{0} 套）", cardSkins.Count), 16));
-                sections.Add(CreateSkinGalleryGrid("SkinGalleryCardGrid", cardSkins, selectedSkin, skinRunning, skinExe));
+                sections.Add(CreateSkinGalleryGrid("SkinGalleryCardGrid", cardSkins, selectedSkin, skinRunning, skinExe, livePreviewDevices));
             }
             if (compactSkins.Count > 0) {
                 sections.Add(CreateSectionHeading(Localization.Format("plugins.section.compact_skins", "经典紧凑皮肤（{0} 套）", compactSkins.Count), 12));
-                sections.Add(CreateSkinGalleryGrid("SkinGalleryCompactGrid", compactSkins, selectedSkin, skinRunning, skinExe));
+                sections.Add(CreateSkinGalleryGrid("SkinGalleryCompactGrid", compactSkins, selectedSkin, skinRunning, skinExe, livePreviewDevices));
             }
             if (customSkins.Count > 0) {
                 sections.Add(CreateSectionHeading(Localization.Format("plugins.section.custom_skins", "我的自定义皮肤（{0} 套）", customSkins.Count), 12));
-                sections.Add(CreateSkinGalleryGrid("SkinGalleryCustomGrid", customSkins, selectedSkin, skinRunning, skinExe));
+                sections.Add(CreateSkinGalleryGrid("SkinGalleryCustomGrid", customSkins, selectedSkin, skinRunning, skinExe, livePreviewDevices));
             }
             if (cardSkins.Count == 0 && compactSkins.Count == 0 && customSkins.Count == 0) {
                 sections.Add(CreateSectionHeading(Localization.T("plugins.section.gallery", "皮肤画廊"), 16));
@@ -358,6 +426,28 @@ namespace AtkBatteryTray {
                     AutoSize = true
                 });
                 sections.Add(emptySkinsCard);
+            }
+
+            if (!supporterUnlocked) {
+                if (collectorSkins.Count > 0) {
+                    sections.Add(CreateSectionHeading(String.Format("典藏透明桌面皮肤（{0} 套 · 点击大图试看）", collectorSkins.Count), 14));
+                    sections.Add(CreateSkinGalleryGrid("SkinGalleryCollectorGrid", collectorSkins, selectedSkin, skinRunning, skinExe, livePreviewDevices, true));
+                }
+                var teaserCard = CreateCard(new Padding(16, 10, 16, 10));
+                teaserCard.Name = "CollectorSkinsTeaserCard";
+                teaserCard.Dock = DockStyle.Top;
+                var openSupportBtn = CreateActionButton("了解支持项目 →", delegate {
+                    SelectPage(ControlCenterPage.Diagnostics);
+                });
+                openSupportBtn.Name = "CollectorSkinsTeaserButton";
+                var teaserRow = CreateSettingRow(
+                    "典藏透明桌面皮肤（6 套可选）",
+                    "核心皮肤全部永久免费；支持项目后可额外解锁以上 6 套典藏卡片皮肤并在桌面常驻启用",
+                    openSupportBtn,
+                    false);
+                teaserCard.Controls.Add(teaserRow);
+                sections.Add(CreateSpacer(10));
+                sections.Add(teaserCard);
             }
 
             sections.Add(CreateSectionHeading(Localization.T("plugins.section.behavior", "窗口行为与自定义目录"), 12));

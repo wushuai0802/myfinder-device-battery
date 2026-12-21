@@ -10,8 +10,9 @@ namespace AtkBatteryTray {
         internal BatteryView Battery;
         internal WirelessDevice Device;
         internal WirelessBudsInfo Buds;
-        internal bool NativeMouse,NativeHeadset,AudioOnly,Hidden;
-        internal int Height {get{return VisualDesign.GridLayout?GridLayout.TileHeight:NativeMouse?VisualDesign.MouseCardHeight(Dpi):NativeHeadset||AudioOnly?VisualDesign.HeadsetCardHeight:WirelessLayout.DpiStageCount(Device)>0?WirelessLayout.DpiStageCount(Device)>4?VisualDesign.CardHeightExpanded:VisualDesign.CardHeightNormal:VisualDesign.GenericCardHeight;}}
+        internal bool NativeMouse,NativeHeadset,AudioOnly,ShowcaseAudio,Hidden;
+        internal ShowcaseDeviceEntry Showcase;
+        internal int Height {get{return VisualDesign.GridLayout?GridLayout.TileHeight:NativeMouse?VisualDesign.MouseCardHeight(Dpi):NativeHeadset||AudioOnly||ShowcaseAudio?VisualDesign.HeadsetCardHeight:WirelessLayout.DpiStageCount(Device)>0?WirelessLayout.DpiStageCount(Device)>4?VisualDesign.CardHeightExpanded:VisualDesign.CardHeightNormal:VisualDesign.GenericCardHeight;}}
         internal DpiConfig Dpi;
         internal float Top;
         internal RectangleF Tile;
@@ -226,6 +227,21 @@ namespace AtkBatteryTray {
                 var audio=UiState.AudioCard(owner.Audio,pref,owner.Headset,wirelessDevices);
                 if(audio!=null)layout.All.Add(new WirelessCard {Id="native:audio",Name=audio.Title??"耳机",Kind=audio.Kind??"headset",Subtitle=audio.Subtitle,AudioOnly=true});
             }
+            if(pref.ShowcaseDevices!=null&&pref.ShowcaseDevices.Count>0){
+                for(int si=0;si<pref.ShowcaseDevices.Count;si++){
+                    var sd=pref.ShowcaseDevices[si];
+                    if(sd==null||sd.Hidden||!sd.ShowInTrayPanel||!sd.HasAudioCapability||String.IsNullOrEmpty(sd.Id))continue;
+                    if(FindMatchedActiveDeviceForShowcaseCore(sd,owner.NativeMousePresent,owner.Headset,wirelessDevices,owner.Audio,pref)!=null)continue;
+                    layout.All.Add(new WirelessCard {
+                        Id=sd.Id,
+                        Name=sd.Name??"音频设备",
+                        Kind=ShowcaseDeviceEntry.NormalizeKind(sd.Kind),
+                        Subtitle=ShowcaseAudioSubtitle(sd,owner.Audio),
+                        ShowcaseAudio=true,
+                        Showcase=sd.Clone()
+                    });
+                }
+            }
             ApplyManualMerges(layout.All, pref);
             var hiddenIds=pref.HiddenDeviceIds??new List<string>();
             var hidden=new HashSet<string>(hiddenIds,StringComparer.Ordinal);
@@ -235,7 +251,7 @@ namespace AtkBatteryTray {
                 if(pair==null||String.IsNullOrEmpty(pair.PrimaryId)||String.IsNullOrEmpty(pair.SecondaryId)||String.Equals(pair.PrimaryId,pair.SecondaryId,StringComparison.Ordinal))continue;
                 if(hidden.Contains(pair.PrimaryId)&&hidden.Contains(pair.SecondaryId))suppressedHidden.Add(pair.SecondaryId);
             }
-            if(includeHidden)foreach(string id in hiddenIds)if(!String.IsNullOrEmpty(id)&&!suppressedHidden.Contains(id)&&!layout.All.Exists(delegate(WirelessCard card){return card.Id==id;})) {
+            if(includeHidden)foreach(string id in hiddenIds)if(!String.IsNullOrEmpty(id)&&!AudioBindings.IsShowcaseDeviceKey(id)&&!suppressedHidden.Contains(id)&&!layout.All.Exists(delegate(WirelessCard card){return card.Id==id;})) {
                 bool isAudio=id=="native:audio";
                 string alias;string name=id=="native:mouse"?(!String.IsNullOrWhiteSpace(pref.MouseAlias)?pref.MouseAlias:"ATK A9 Air+"):id=="native:headset"?(!String.IsNullOrWhiteSpace(pref.HeadsetAlias)?pref.HeadsetAlias:"HyperX Cloud Alpha"):isAudio?"耳机":(pref.DeviceAliases!=null&&pref.DeviceAliases.TryGetValue(id,out alias)&&!String.IsNullOrWhiteSpace(alias)?alias:"已隐藏设备");
                 var offlineCard=new WirelessCard {Id=id,Name=name,Kind=isAudio?"headset":"device",AudioOnly=isAudio,Battery=isAudio?null:new BatteryView {Name=name},Subtitle=isAudio?"音频设备未连接":"设备未连接"};
@@ -289,6 +305,326 @@ namespace AtkBatteryTray {
             }else layout.Footer=layout.VolumeRect.Bottom+VisualDesign.MainFooterGap;
             return layout;
         }
+        static readonly string[] AudioModelNoiseTokens = new[] {
+            "headphones","headphone","headset","earphones","earphone","earbuds","microphone","speakers","speaker",
+            "hands-free","ag audio","stereo","wireless","gaming","transceiver","edition","bluetooth","ble","adapter","rgb",
+            "2.4ghz","2.4g","dongle","receiver","usb audio",
+            "chat","game","audio","usb","蓝牙","无线","接收器","头戴式耳机","头戴耳机","耳机","麦克风","扬声器","音箱"
+        };
+
+        internal static string ExtractAudioModelStem(string rawName) {
+            if (String.IsNullOrWhiteSpace(rawName)) return "";
+            string candidate = rawName.Trim();
+            int openIdx = candidate.LastIndexOf('(');
+            int closeIdx = candidate.LastIndexOf(')');
+            if (openIdx >= 0 && closeIdx > openIdx + 2) {
+                string inside = candidate.Substring(openIdx + 1, closeIdx - openIdx - 1).Trim();
+                if (inside.Length >= 4) candidate = inside;
+            }
+            string s = candidate.ToLowerInvariant();
+            for (int i = 0; i < AudioModelNoiseTokens.Length; i++) {
+                s = s.Replace(AudioModelNoiseTokens[i], " ");
+            }
+            var sb = new System.Text.StringBuilder(s.Length);
+            for (int i = 0; i < s.Length; i++) {
+                char ch = s[i];
+                if (Char.IsLetterOrDigit(ch)) sb.Append(ch);
+            }
+            return sb.ToString();
+        }
+
+        static void AddAudioStemIfValid(List<string> dst, string raw) {
+            string stem = ExtractAudioModelStem(raw);
+            if (stem.Length >= 6 && !dst.Contains(stem)) dst.Add(stem);
+        }
+
+        static bool StemsMatch(string a, string b) {
+            if (String.IsNullOrEmpty(a) || String.IsNullOrEmpty(b)) return false;
+            if (a.Length < 6 || b.Length < 6) return false;
+            if (String.Equals(a, b, StringComparison.Ordinal)) return true;
+            string shorter = a.Length <= b.Length ? a : b;
+            string longer = a.Length <= b.Length ? b : a;
+            return shorter.Length >= 8 && longer.IndexOf(shorter, StringComparison.Ordinal) >= 0;
+        }
+
+        static readonly string[] UniversalTransportNoiseTokens = new[] {
+            "headphones","headphone","headset","earphones","earphone","earbuds","microphone","speakers","speaker",
+            "hands-free","ag audio","stereo","wireless","wired","gaming","transceiver","edition","bluetooth","ble",
+            "adapter","rgb","2.4ghz","2.4g","dongle","receiver","usb audio","keyboard","mouse","gamepad","controller",
+            "chat","game","audio","usb","蓝牙","无线","有线","接收器","头戴式耳机","头戴耳机","耳机","麦克风",
+            "扬声器","音箱","鼠标","键盘","手柄","桌面展示"
+        };
+
+        static readonly string[] ModelVariantSuffixTokens = new[] {
+            "ultra","plus","mini","lite","pro","max","air","se","v2","v3","v4","he","rt","gt","fe","xl","xs","x","2","3"
+        };
+
+        internal static string ExtractUniversalModelStem(string rawName) {
+            if (String.IsNullOrWhiteSpace(rawName)) return "";
+            string candidate = rawName.Trim();
+            int openIdx = candidate.LastIndexOf('(');
+            int closeIdx = candidate.LastIndexOf(')');
+            if (openIdx >= 0 && closeIdx > openIdx + 2) {
+                string inside = candidate.Substring(openIdx + 1, closeIdx - openIdx - 1).Trim();
+                if (inside.Length >= 4) candidate = inside;
+            }
+            string s = candidate.ToLowerInvariant().Replace("+", "plus");
+            for (int i = 0; i < UniversalTransportNoiseTokens.Length; i++) {
+                s = s.Replace(UniversalTransportNoiseTokens[i], " ");
+            }
+            var sb = new System.Text.StringBuilder(s.Length);
+            for (int i = 0; i < s.Length; i++) {
+                char ch = s[i];
+                if (Char.IsLetterOrDigit(ch)) sb.Append(ch);
+            }
+            return sb.ToString();
+        }
+
+        static bool HasVariantSuffixMarker(string leftover) {
+            if (String.IsNullOrEmpty(leftover)) return false;
+            string clean = leftover.ToLowerInvariant();
+            for (int i = 0; i < ModelVariantSuffixTokens.Length; i++) {
+                string tok = ModelVariantSuffixTokens[i];
+                if (String.Equals(clean, tok, StringComparison.Ordinal)) return true;
+                if (tok.Length >= 2 && clean.IndexOf(tok, StringComparison.Ordinal) >= 0) return true;
+            }
+            // Trailing digit(s) also distinguish model generations (e.g. X1 vs X12)
+            for (int i = 0; i < clean.Length; i++) {
+                if (Char.IsDigit(clean[i])) return true;
+            }
+            return false;
+        }
+
+        internal static bool UniversalStemsMatch(string a, string b) {
+            if (String.IsNullOrEmpty(a) || String.IsNullOrEmpty(b)) return false;
+            if (a.Length < 5 || b.Length < 5) return false;
+            if (String.Equals(a, b, StringComparison.Ordinal)) return true;
+            string shorter = a.Length <= b.Length ? a : b;
+            string longer = a.Length <= b.Length ? b : a;
+            if (shorter.Length < 8) return false;
+            int idx = longer.IndexOf(shorter, StringComparison.Ordinal);
+            if (idx < 0) return false;
+            string prefix = idx > 0 ? longer.Substring(0, idx) : "";
+            string suffix = idx + shorter.Length < longer.Length ? longer.Substring(idx + shorter.Length) : "";
+            if (HasVariantSuffixMarker(prefix) || HasVariantSuffixMarker(suffix)) return false;
+            return true;
+        }
+
+        static void AddUniversalStemIfValid(List<string> dst, string raw) {
+            string stem = ExtractUniversalModelStem(raw);
+            if (stem.Length >= 5 && !dst.Contains(stem)) dst.Add(stem);
+        }
+
+        internal static string FindMatchedActiveDeviceForShowcase(ShowcaseDeviceEntry sd, TrayContext owner, AudioBindings pref) {
+            if (sd == null || owner == null) return null;
+            return FindMatchedActiveDeviceForShowcaseCore(sd, owner.NativeMousePresent, owner.Headset, owner.WirelessDevices, owner.Audio, pref);
+        }
+
+        internal static string FindMatchedActiveDeviceForShowcaseCore(ShowcaseDeviceEntry sd, bool nativeMousePresent, HeadsetReading headset, WirelessDevice[] wirelessDevices, AudioReading audio, AudioBindings pref) {
+            if (sd == null) return null;
+            var activeByVidPid = new Dictionary<long, string>();
+            if (nativeMousePresent) activeByVidPid[((long)0x373B << 16) | 0x1278] = "native:mouse";
+            bool headsetLive = VisualDesign.ShouldShowHeadset(headset);
+            if (headsetLive) activeByVidPid[((long)0x03F0 << 16) | 0x098D] = "native:headset";
+            if (wirelessDevices != null) {
+                for (int wi = 0; wi < wirelessDevices.Length; wi++) {
+                    var wd = wirelessDevices[wi];
+                    if (wd != null && wd.VendorId.HasValue && wd.ProductId.HasValue && !String.IsNullOrEmpty(wd.Id)) {
+                        long vp = ((long)(wd.VendorId.Value & 0xFFFF) << 16) | (uint)(wd.ProductId.Value & 0xFFFF);
+                        if (!activeByVidPid.ContainsKey(vp)) activeByVidPid[vp] = wd.Id;
+                    }
+                }
+            }
+            // Rule 1: Exact VID:PID match across all device kinds
+            if (sd.VendorId.HasValue && sd.ProductId.HasValue) {
+                long vp = ((long)(sd.VendorId.Value & 0xFFFF) << 16) | (uint)(sd.ProductId.Value & 0xFFFF);
+                string vidPidTarget;
+                if (activeByVidPid.TryGetValue(vp, out vidPidTarget)) return vidPidTarget;
+            }
+
+            // Rule 2: Audio showcase card <-> live headset/earbuds (never merge standalone mic or speaker)
+            string normKind = ShowcaseDeviceEntry.NormalizeKind(sd.Kind);
+            string normRole = ShowcaseDeviceEntry.NormalizeAudioRole(sd.AudioRole);
+            if (sd.HasAudioCapability && (normKind == "headset" || normKind == "earbuds") && normRole != "input") {
+                AudioDeviceChoice outEp = !String.IsNullOrWhiteSpace(sd.OutputEndpointId) ? FindAudioEndpoint(audio, sd.OutputEndpointId, 0) : null;
+                AudioDeviceChoice inEp = !String.IsNullOrWhiteSpace(sd.InputEndpointId) ? FindAudioEndpoint(audio, sd.InputEndpointId, 1) : null;
+
+                // 2A: Native HyperX headset strong match
+                if (headsetLive) {
+                    if (!String.IsNullOrWhiteSpace(sd.OutputEndpointId)) {
+                        if (audio != null && !String.IsNullOrWhiteSpace(audio.HeadsetId) && AudioControl.SameId(sd.OutputEndpointId, audio.HeadsetId)) return "native:headset";
+                        if (pref != null && !String.IsNullOrWhiteSpace(pref.HeadsetEndpointId) && AudioControl.SameId(sd.OutputEndpointId, pref.HeadsetEndpointId)) return "native:headset";
+                    }
+                    if (outEp != null && AudioControl.IsHyperXEndpoint(outEp.InterfaceName, outEp.Name, outEp.Flow)) return "native:headset";
+                    if (inEp != null && AudioControl.IsHyperXEndpoint(inEp.InterfaceName, inEp.Name, inEp.Flow)) return "native:headset";
+                    string nameStem = ExtractAudioModelStem(sd.Name);
+                    if (nameStem.IndexOf("hyperxcloudalpha", StringComparison.Ordinal) >= 0) return "native:headset";
+                }
+
+                // 2B: Generic wireless headset/earbuds model stem match (unique match only)
+                var showcaseAudioStems = new List<string>();
+                AddAudioStemIfValid(showcaseAudioStems, sd.Name);
+                if (outEp != null) {
+                    AddAudioStemIfValid(showcaseAudioStems, outEp.InterfaceName);
+                    AddAudioStemIfValid(showcaseAudioStems, outEp.Name);
+                }
+                if (inEp != null) {
+                    AddAudioStemIfValid(showcaseAudioStems, inEp.InterfaceName);
+                }
+                if (showcaseAudioStems.Count > 0) {
+                    string uniqueAudioHit = null;
+                    Action<string, List<string>> testAudioCandidate = delegate(string candId, List<string> candStems) {
+                        if (String.IsNullOrEmpty(candId) || candStems.Count == 0) return;
+                        bool hit = false;
+                        for (int i = 0; i < showcaseAudioStems.Count && !hit; i++) {
+                            for (int j = 0; j < candStems.Count; j++) {
+                                if (StemsMatch(showcaseAudioStems[i], candStems[j])) {
+                                    hit = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!hit) return;
+                        if (uniqueAudioHit == null) uniqueAudioHit = candId;
+                        else if (!String.Equals(uniqueAudioHit, candId, StringComparison.Ordinal)) uniqueAudioHit = "__AMBIGUOUS__";
+                    };
+
+                    if (headsetLive) {
+                        var hxStems = new List<string>();
+                        if (headset != null) AddAudioStemIfValid(hxStems, headset.Product);
+                        AddAudioStemIfValid(hxStems, "HyperX Cloud Alpha");
+                        testAudioCandidate("native:headset", hxStems);
+                    }
+                    if (wirelessDevices != null) {
+                        for (int wi = 0; wi < wirelessDevices.Length; wi++) {
+                            var wd = wirelessDevices[wi];
+                            if (wd == null || String.IsNullOrEmpty(wd.Id)) continue;
+                            if (wd.Kind != "headset" && wd.Kind != "earbuds") continue;
+                            var wdStems = new List<string>();
+                            AddAudioStemIfValid(wdStems, wd.Name);
+                            testAudioCandidate(wd.Id, wdStems);
+                        }
+                    }
+                    if (uniqueAudioHit != null && uniqueAudioHit != "__AMBIGUOUS__") return uniqueAudioHit;
+                }
+            }
+
+            // Rule 3: Universal kind + normalized model stem unique match for all peripheral kinds
+            // (mouse, keyboard, gamepad, headset, earbuds). Strictly excludes standalone mic/speaker/other & pure inputs.
+            if (normKind != "mouse" && normKind != "keyboard" && normKind != "gamepad" && normKind != "headset" && normKind != "earbuds") return null;
+            if (normRole == "input") return null;
+            string showcaseStem = ExtractUniversalModelStem(sd.Name);
+            if (showcaseStem.Length < 5) return null;
+
+            string uniqueHit = null;
+            Action<string, List<string>> testUniversal = delegate(string candId, List<string> candStems) {
+                if (String.IsNullOrEmpty(candId) || candStems.Count == 0) return;
+                bool hit = false;
+                for (int i = 0; i < candStems.Count; i++) {
+                    if (UniversalStemsMatch(showcaseStem, candStems[i])) {
+                        hit = true;
+                        break;
+                    }
+                }
+                if (!hit) return;
+                if (uniqueHit == null) uniqueHit = candId;
+                else if (!String.Equals(uniqueHit, candId, StringComparison.Ordinal)) uniqueHit = "__AMBIGUOUS__";
+            };
+
+            if (nativeMousePresent && normKind == "mouse") {
+                var mStems = new List<string>();
+                AddUniversalStemIfValid(mStems, "ATK A9 Air+");
+                if (pref != null && !String.IsNullOrWhiteSpace(pref.MouseAlias)) AddUniversalStemIfValid(mStems, pref.MouseAlias);
+                testUniversal("native:mouse", mStems);
+            }
+            if (headsetLive && normKind == "headset") {
+                var hStems = new List<string>();
+                if (headset != null) AddUniversalStemIfValid(hStems, headset.Product);
+                AddUniversalStemIfValid(hStems, "HyperX Cloud Alpha");
+                if (pref != null && !String.IsNullOrWhiteSpace(pref.HeadsetAlias)) AddUniversalStemIfValid(hStems, pref.HeadsetAlias);
+                testUniversal("native:headset", hStems);
+            }
+            if (wirelessDevices != null) {
+                for (int wi = 0; wi < wirelessDevices.Length; wi++) {
+                    var wd = wirelessDevices[wi];
+                    if (wd == null || String.IsNullOrEmpty(wd.Id)) continue;
+                    string wdKind = ShowcaseDeviceEntry.NormalizeKind(wd.Kind);
+                    if (!String.Equals(wdKind, normKind, StringComparison.Ordinal)) continue;
+                    var wdStems = new List<string>();
+                    AddUniversalStemIfValid(wdStems, wd.Name);
+                    string alias;
+                    if (pref != null && pref.DeviceAliases != null && pref.DeviceAliases.TryGetValue(wd.Id, out alias) && !String.IsNullOrWhiteSpace(alias)) {
+                        AddUniversalStemIfValid(wdStems, alias);
+                    }
+                    testUniversal(wd.Id, wdStems);
+                }
+            }
+            return (uniqueHit != null && uniqueHit != "__AMBIGUOUS__") ? uniqueHit : null;
+        }
+
+        internal static AudioDeviceChoice FindAudioEndpoint(AudioReading audio, string endpointId, int flow) {
+            if (audio == null || audio.Devices == null || String.IsNullOrWhiteSpace(endpointId)) return null;
+            for (int i = 0; i < audio.Devices.Length; i++) {
+                var d = audio.Devices[i];
+                if (d != null && d.Flow == flow && AudioControl.SameId(d.Id, endpointId)) return d;
+            }
+            return null;
+        }
+        internal static bool HasTrayShowcaseAudioCards(AudioBindings pref) {
+            if (pref == null || pref.ShowcaseDevices == null) return false;
+            for (int i = 0; i < pref.ShowcaseDevices.Count; i++) {
+                var sd = pref.ShowcaseDevices[i];
+                if (sd != null && !sd.Hidden && sd.ShowInTrayPanel && sd.HasAudioCapability) return true;
+            }
+            return false;
+        }
+        internal static string ShowcaseAudioSubtitle(ShowcaseDeviceEntry entry, AudioReading audio) {
+            if (entry == null) return "桌面展示";
+            string role = ShowcaseDeviceEntry.NormalizeAudioRole(entry.AudioRole);
+            if (role == "none" || !entry.HasAudioCapability) {
+                return !String.IsNullOrWhiteSpace(entry.Subtitle) ? entry.Subtitle : (!String.IsNullOrWhiteSpace(entry.TransportLabel) ? entry.TransportLabel : "桌面展示");
+            }
+            bool outAvail = !String.IsNullOrWhiteSpace(entry.OutputEndpointId) && FindAudioEndpoint(audio, entry.OutputEndpointId, 0) != null;
+            var inDev = !String.IsNullOrWhiteSpace(entry.InputEndpointId) ? FindAudioEndpoint(audio, entry.InputEndpointId, 1) : null;
+            bool inAvail = inDev != null;
+            bool isDefOut = outAvail && audio != null && AudioControl.SameId(audio.ConsoleOutputId, entry.OutputEndpointId);
+            bool isDefIn = inAvail && audio != null && AudioControl.SameId(audio.ConsoleInputId, entry.InputEndpointId);
+            bool micMuted = inDev != null && inDev.Muted == true;
+            if (role == "output") {
+                if (!outAvail) return "输出设备未连接";
+                return isDefOut ? "当前默认输出" : "输出就绪";
+            }
+            if (role == "input") {
+                if (!inAvail) return "麦克风未连接";
+                if (micMuted) return isDefIn ? "默认麦克风 · 已静音" : "麦克风已静音";
+                return isDefIn ? "当前默认麦克风 · 开麦中" : "麦克风就绪";
+            }
+            // combo
+            if (!outAvail && !inAvail) return "音频设备未连接";
+            var parts = new List<string>();
+            if (outAvail) parts.Add(isDefOut ? "默认输出" : "输出就绪");
+            if (inAvail) parts.Add(micMuted ? "已静音" : (isDefIn ? "默认麦" : "开麦"));
+            return String.Join(" · ", parts.ToArray());
+        }
+        internal static string ShowcaseAudioGridLabel(ShowcaseDeviceEntry entry, AudioReading audio) {
+            if (entry == null) return "展示";
+            string role = ShowcaseDeviceEntry.NormalizeAudioRole(entry.AudioRole);
+            if (role == "output") {
+                bool outAvail = !String.IsNullOrWhiteSpace(entry.OutputEndpointId) && FindAudioEndpoint(audio, entry.OutputEndpointId, 0) != null;
+                if (!outAvail) return "未连接";
+                return audio != null && AudioControl.SameId(audio.ConsoleOutputId, entry.OutputEndpointId) ? "默认输出" : "输出就绪";
+            }
+            var inDev = !String.IsNullOrWhiteSpace(entry.InputEndpointId) ? FindAudioEndpoint(audio, entry.InputEndpointId, 1) : null;
+            if (inDev != null) {
+                if (inDev.Muted == true) return "已静音";
+                if (audio != null && AudioControl.SameId(audio.ConsoleInputId, entry.InputEndpointId)) return "默认麦";
+                return "开麦";
+            }
+            if (role == "combo" && !String.IsNullOrWhiteSpace(entry.OutputEndpointId) && FindAudioEndpoint(audio, entry.OutputEndpointId, 0) != null) {
+                return audio != null && AudioControl.SameId(audio.ConsoleOutputId, entry.OutputEndpointId) ? "默认输出" : "输出就绪";
+            }
+            return "未连接";
+        }
         internal static void ApplyManualMerges(List<WirelessCard> cards, AudioBindings pref) {
             if(cards==null||cards.Count==0||pref==null||pref.ManualMergedPairs==null||pref.ManualMergedPairs.Count==0)return;
             for(int p=0;p<pref.ManualMergedPairs.Count;p++) {
@@ -297,7 +633,7 @@ namespace AtkBatteryTray {
                 int priIdx=-1, secIdx=-1;
                 for(int i=0;i<cards.Count;i++) {
                     var c=cards[i];
-                    if(c==null||c.AudioOnly)continue;
+                    if(c==null||c.AudioOnly||c.ShowcaseAudio||AudioBindings.IsShowcaseDeviceKey(c.Id))continue;
                     if(priIdx<0&&String.Equals(c.Id,pair.PrimaryId,StringComparison.Ordinal))priIdx=i;
                     else if(secIdx<0&&String.Equals(c.Id,pair.SecondaryId,StringComparison.Ordinal))secIdx=i;
                 }

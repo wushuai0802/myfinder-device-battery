@@ -484,7 +484,10 @@ static class FeedbackImagesTests {
             }
             Check(AtkBatteryTray.CustomDeviceCardImageStore.ActiveCacheCount<=AtkBatteryTray.CustomDeviceCardImageStore.MaxCacheEntries,
                 "LRU cache bounded <= 24 (actual="+AtkBatteryTray.CustomDeviceCardImageStore.ActiveCacheCount+")");
+            Check(AtkBatteryTray.CustomDeviceCardImageStore.ActiveRenderCacheCount>0&&AtkBatteryTray.CustomDeviceCardImageStore.ActiveRenderCacheCount<=AtkBatteryTray.CustomDeviceCardImageStore.MaxRenderCacheEntries,
+                "Prescaled render cache active and bounded <= 24 (actual="+AtkBatteryTray.CustomDeviceCardImageStore.ActiveRenderCacheCount+")");
             AtkBatteryTray.CustomDeviceCardImageStore.ClearCache();
+            Check(AtkBatteryTray.CustomDeviceCardImageStore.ActiveRenderCacheCount==0,"ClearCache releases all prescaled render cache entries");
             uint gdiAfter=AtkBatteryTray.CustomDeviceCardImageStore.GetProcessGdiHandleCount();
             Check(gdiBefore==0||gdiAfter<=gdiBefore+6,"GDI handles do not leak across repeated draws and cache eviction ("+gdiBefore+" -> "+gdiAfter+")");
         }finally{

@@ -131,6 +131,7 @@ namespace MyFinderSkinWidget {
         bool wakeDisposed;
         int disposeFlag;
         string lastUnauthorizedToken;
+        volatile ApiSessionInfo activeSession;
 
         internal event Action<ApiSnapshot> SnapshotReceived;
         internal event Action<ApiMicroEvent> MicroEventReceived;
@@ -220,6 +221,62 @@ namespace MyFinderSkinWidget {
             }
         }
 
+        internal byte[] TryFetchDevicePhoto(string deviceId) {
+            if (disposed || String.IsNullOrWhiteSpace(deviceId) || deviceId.Length > 256) return null;
+            var session = activeSession;
+            if (session == null || String.IsNullOrEmpty(session.Token) || session.Port < 1024 || session.Port > 65535) return null;
+            try {
+                using (var tcp = new TcpClient()) {
+                    var ar = tcp.BeginConnect(IPAddress.Loopback, session.Port, null, null);
+                    using (var wh = ar.AsyncWaitHandle) {
+                        if (!wh.WaitOne(1200)) return null;
+                    }
+                    tcp.EndConnect(ar);
+                    tcp.NoDelay = true;
+                    using (var stream = tcp.GetStream()) {
+                        stream.ReadTimeout = 1500;
+                        stream.WriteTimeout = 1500;
+                        string req = "GET /v1/device-image?id=" + Uri.EscapeDataString(deviceId) + " HTTP/1.1\r\n"
+                            + "Host: 127.0.0.1:" + session.Port.ToString(CultureInfo.InvariantCulture) + "\r\n"
+                            + "Authorization: Bearer " + session.Token + "\r\n"
+                            + "Connection: close\r\n\r\n";
+                        byte[] reqBytes = Encoding.ASCII.GetBytes(req);
+                        stream.Write(reqBytes, 0, reqBytes.Length);
+                        stream.Flush();
+
+                        int status;
+                        Dictionary<string, string> headers;
+                        byte[] leftover;
+                        string err;
+                        if (!ReadResponseHeaders(stream, out status, out headers, out leftover, out err)) return null;
+                        if (status != 200) return null;
+                        string ct;
+                        if (!headers.TryGetValue("content-type", out ct) || ct.IndexOf("image/png", StringComparison.OrdinalIgnoreCase) < 0) return null;
+                        const int MaxPhotoBytes = 262144;
+                        using (var ms = new MemoryStream()) {
+                            if (leftover != null && leftover.Length > 0) {
+                                if (leftover.Length > MaxPhotoBytes) return null;
+                                ms.Write(leftover, 0, leftover.Length);
+                            }
+                            byte[] buf = new byte[8192];
+                            while (ms.Length <= MaxPhotoBytes) {
+                                int n = stream.Read(buf, 0, buf.Length);
+                                if (n <= 0) break;
+                                if (ms.Length + n > MaxPhotoBytes) return null;
+                                ms.Write(buf, 0, n);
+                            }
+                            byte[] bytes = ms.ToArray();
+                            if (bytes.Length < 8 || bytes[0] != 0x89 || bytes[1] != 0x50 || bytes[2] != 0x4E || bytes[3] != 0x47) return null;
+                            return bytes;
+                        }
+                    }
+                }
+            } catch (Exception ex) {
+                Debug.WriteLine("TryFetchDevicePhoto: " + ex.GetType().Name);
+                return null;
+            }
+        }
+
         internal void TriggerReconnect() {
             if (disposed) return;
             lastUnauthorizedToken = null;
@@ -279,12 +336,14 @@ namespace MyFinderSkinWidget {
 
                     string ownerErr;
                     if (!LoopbackPortGuard.VerifyLoopbackPortOwner(session.Port, session.Pid, out ownerErr)) {
+                        activeSession = null;
                         RaiseState(ApiConnectionState.Offline, "主程序接口未就绪 (" + (ownerErr ?? "stale_session") + ")");
                         WaitInterruptible(Math.Min(backoffMs, 5000));
                         backoffMs = NextBackoff(backoffMs);
                         continue;
                     }
 
+                    activeSession = session;
                     RaiseState(ApiConnectionState.Connecting, "正在连接 MyFinder 本机接口…");
                     bool receivedValidSnapshot = false;
                     int httpStatus = 0;
@@ -300,6 +359,7 @@ namespace MyFinderSkinWidget {
                     if (receivedValidSnapshot) {
                         backoffMs = 1000;
                     } else if (httpStatus == 401) {
+                        activeSession = null;
                         lastUnauthorizedToken = session.Token;
                         RaiseState(ApiConnectionState.Unauthorized, "接口令牌认证失败 (401)，等待会话更新");
                         WaitInterruptible(10000);

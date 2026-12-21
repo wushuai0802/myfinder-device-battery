@@ -107,6 +107,7 @@ namespace AtkBatteryTray {
         readonly object stateGate = new object();
         readonly string sessionFilePath;
         readonly List<SseClient> sseClients = new List<SseClient>();
+        internal Func<string, byte[]> DeviceImageProvider;
         volatile TcpListener listener;
         Thread acceptThread;
         string sessionToken;
@@ -482,6 +483,22 @@ namespace AtkBatteryTray {
                     return;
                 }
 
+                if (method == "GET" && pathOnly == "/v1/device-image") {
+                    byte[] pngBytes = null;
+                    string idParam = ExtractQueryParam(target, "id");
+                    var provider = DeviceImageProvider;
+                    if (provider != null && !String.IsNullOrEmpty(idParam) && idParam.Length <= 256) {
+                        try { pngBytes = provider(idParam); }
+                        catch (Exception ex) { SafeDiagnostic.Transition("local_api", "device_img_err:" + ex.GetType().Name); pngBytes = null; }
+                    }
+                    if (pngBytes == null || pngBytes.Length == 0 || pngBytes.Length > 262144) {
+                        WriteHttpResponse(stream, 404, "application/json; charset=utf-8", "{\"error\":\"not_found\"}");
+                    } else {
+                        WriteHttpBinaryResponse(stream, 200, "image/png", pngBytes);
+                    }
+                    return;
+                }
+
                 WriteHttpResponse(stream, 404, "application/json; charset=utf-8", "{\"error\":\"not_found\"}");
             } catch (Exception ex) {
                 // Never leak internal exceptions or stack traces over the socket.
@@ -743,6 +760,38 @@ namespace AtkBatteryTray {
             return true;
         }
 
+        static string ExtractQueryParam(string target, string key) {
+            if (String.IsNullOrEmpty(target) || String.IsNullOrEmpty(key)) return null;
+            int q = target.IndexOf('?');
+            if (q < 0 || q + 1 >= target.Length) return null;
+            string[] pairs = target.Substring(q + 1).Split('&');
+            for (int i = 0; i < pairs.Length; i++) {
+                string p = pairs[i];
+                int eq = p.IndexOf('=');
+                if (eq <= 0) continue;
+                if (String.Equals(p.Substring(0, eq), key, StringComparison.Ordinal)) {
+                    try { return Uri.UnescapeDataString(p.Substring(eq + 1).Replace('+', ' ')); }
+                    catch (UriFormatException) { return null; }
+                }
+            }
+            return null;
+        }
+
+        static void WriteHttpBinaryResponse(NetworkStream stream, int statusCode, string contentType, byte[] body) {
+            string reason = statusCode == 200 ? "OK" : "Not Found";
+            int len = body != null ? body.Length : 0;
+            string head = "HTTP/1.1 " + statusCode.ToString(CultureInfo.InvariantCulture) + " " + reason + "\r\n"
+                + "Content-Type: " + contentType + "\r\n"
+                + "Content-Length: " + len.ToString(CultureInfo.InvariantCulture) + "\r\n"
+                + "Cache-Control: private, max-age=30\r\n"
+                + "X-Content-Type-Options: nosniff\r\n"
+                + "Connection: close\r\n\r\n";
+            byte[] headBytes = Encoding.ASCII.GetBytes(head);
+            stream.Write(headBytes, 0, headBytes.Length);
+            if (len > 0) stream.Write(body, 0, len);
+            stream.Flush();
+        }
+
         static void WriteHttpResponse(NetworkStream stream, int statusCode, string contentType, string bodyText) {
             string reason = statusCode == 200 ? "OK" : statusCode == 400 ? "Bad Request" : statusCode == 401 ? "Unauthorized" : statusCode == 403 ? "Forbidden" : statusCode == 404 ? "Not Found" : statusCode == 408 ? "Request Timeout" : statusCode == 413 ? "Payload Too Large" : "Service Unavailable";
             byte[] body = Utf8NoBom.GetBytes(bodyText ?? "");
@@ -828,6 +877,7 @@ namespace AtkBatteryTray {
             LocalApiServer next = null;
             try {
                 next = new LocalApiServer(sessionFilePath);
+                next.DeviceImageProvider = ResolveDeviceImagePngBytes;
                 string snap, devs, visualPrefs;
                 BuildSanitizedSnapshot(out snap, out devs, out visualPrefs, null);
                 next.UpdateSnapshot(snap, devs, visualPrefs);
@@ -852,6 +902,46 @@ namespace AtkBatteryTray {
             server.UpdateSnapshot(snap, devs, visualPrefs);
             for (int i = 0; i < events.Count; i++) {
                 server.BroadcastMicroEvent(events[i]);
+            }
+        }
+
+        static byte[] ResolveDeviceImagePngBytes(string deviceId) {
+            if (String.IsNullOrWhiteSpace(deviceId)) return null;
+            var pref = DeviceSettings.Current;
+            if (pref == null || !pref.SkinPluginShowDevicePhotos) return null;
+            string path = CustomDeviceCardImageStore.ResolveCardImagePath(pref, deviceId);
+            if (String.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
+            if (SkinPluginLauncher.HasReparsePointInPath(path)) return null;
+            try {
+                var fi = new FileInfo(path);
+                if (fi.Length <= 0 || fi.Length > 8L * 1024L * 1024L) return null;
+                byte[] rawBytes = File.ReadAllBytes(path);
+                if (rawBytes == null || rawBytes.Length == 0 || rawBytes.Length > 8 * 1024 * 1024) return null;
+                using (var srcMs = new MemoryStream(rawBytes, false))
+                using (var raw = System.Drawing.Image.FromStream(srcMs, false, true)) {
+                    const int maxSide = 128;
+                    int sw = raw.Width, sh = raw.Height;
+                    if (sw <= 0 || sh <= 0) return null;
+                    double scale = Math.Min(1.0, Math.Min((double)maxSide / sw, (double)maxSide / sh));
+                    int dw = Math.Max(1, (int)Math.Round(sw * scale));
+                    int dh = Math.Max(1, (int)Math.Round(sh * scale));
+                    using (var thumb = new System.Drawing.Bitmap(dw, dh, System.Drawing.Imaging.PixelFormat.Format32bppArgb)) {
+                        using (var g = System.Drawing.Graphics.FromImage(thumb)) {
+                            g.Clear(System.Drawing.Color.Transparent);
+                            g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.HighQuality;
+                            g.DrawImage(raw, new System.Drawing.Rectangle(0, 0, dw, dh));
+                        }
+                        using (var ms = new MemoryStream()) {
+                            thumb.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+                            byte[] bytes = ms.ToArray();
+                            return bytes.Length <= 262144 ? bytes : null;
+                        }
+                    }
+                }
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("local_api", "img_scale_err:" + ex.GetType().Name);
+                return null;
             }
         }
 
@@ -898,7 +988,7 @@ namespace AtkBatteryTray {
             var currentStates = new Dictionary<string, DeviceEventState>(StringComparer.Ordinal);
             int count = 0;
             foreach (var card in layout.All) {
-                if (card == null || card.Id == "empty") continue;
+                if (card == null || card.Id == "empty" || card.ShowcaseAudio || AudioBindings.IsShowcaseDeviceKey(card.Id)) continue;
                 if (count > 0) devSb.Append(',');
                 count++;
                 var bv = card.Battery;
@@ -1005,7 +1095,8 @@ namespace AtkBatteryTray {
                 + "\"taskbarSurfaceMode\":\"" + LocalApiServer.EscapeJson(tbSurface) + "\","
                 + "\"widgetSurfaceMode\":\"" + LocalApiServer.EscapeJson(dwSurface) + "\","
                 + "\"hideOfflineDevices\":" + (hideOffline ? "true" : "false") + ","
-                + "\"taskbarScaleMode\":\"" + LocalApiServer.EscapeJson(tbScale) + "\""
+                + "\"taskbarScaleMode\":\"" + LocalApiServer.EscapeJson(tbScale) + "\","
+                + "\"showDevicePhotos\":" + (pref.SkinPluginShowDevicePhotos ? "true" : "false")
                 + "}";
 
             devicesJson = devSb.ToString();

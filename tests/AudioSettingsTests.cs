@@ -598,6 +598,74 @@ static class AudioSettingsTests {
                         cc.Close();
                     }
                 }
+
+                // ShowcaseDeviceEntry persistence, Clone, Validate sanitization, and XML non-array resilience
+                string scPath=Path.Combine(root,"showcase-settings.json");
+                var scPref=new AudioBindings();
+                var usbEntry=new ShowcaseDeviceEntry {
+                    Id=DeviceSettings.BuildUsbShowcaseKey(0x05AC,0x024F,"INFI75-1.1"),
+                    Name="INFI75-1.1",Kind="keyboard",Subtitle="USB 有线 · 桌面展示",TransportLabel="USB 有线",
+                    VendorId=0x05AC,ProductId=0x024F,AudioRole="none",ShowInTrayPanel=true,Hidden=false
+                };
+                var micEntry=new ShowcaseDeviceEntry {
+                    Id=DeviceSettings.BuildAudioShowcaseKey("ep-mic-1"),
+                    Name="桌面独立麦克风",Kind="mic",Subtitle="独立麦克风",TransportLabel="音频外设",
+                    AudioRole="input",InputEndpointId="ep-mic-1",ShowInTrayPanel=true,Hidden=false
+                };
+                DeviceSettings.UpsertShowcaseDevice(scPref,usbEntry,true);
+                DeviceSettings.UpsertShowcaseDevice(scPref,micEntry,true);
+                Check(!DeviceSettings.FindShowcaseDevice(scPref,usbEntry.Id).ShowInTrayPanel,"non-audio showcase entry forces ShowInTrayPanel=false");
+                Check(DeviceSettings.FindShowcaseDevice(scPref,micEntry.Id).ShowInTrayPanel,"audio showcase entry preserves ShowInTrayPanel=true");
+                DeviceSettings.SetShowcaseDeviceHidden(scPref,usbEntry.Id,true);
+                Check(DeviceSettings.FindShowcaseDevice(scPref,usbEntry.Id).Hidden&&!scPref.HiddenDeviceIds.Contains(usbEntry.Id),"showcase eye hide stores on entry without polluting HiddenDeviceIds");
+                scPref.HiddenDeviceIds.Add(usbEntry.Id);
+                DeviceSettings.SaveBindings(scPath,scPref);
+                var scLoaded=DeviceSettings.LoadBindings(scPath);
+                Check(scLoaded.ShowcaseDevices.Count==2&&!scLoaded.HiddenDeviceIds.Contains(usbEntry.Id),"showcase roundtrip saves entries and strips showcase keys from HiddenDeviceIds");
+                var scClone=scLoaded.Clone();scClone.ShowcaseDevices[0].Name="Modified";
+                Check(scLoaded.ShowcaseDevices[0].Name=="INFI75-1.1","Clone deep-copies ShowcaseDevices");
+                // Malformed non-array ShowcaseDevices node must not discard other settings
+                File.WriteAllText(scPath,"{\"SchemaVersion\":1,\"MouseAlias\":\"KeepMe\",\"ShowcaseDevices\":\"oops\"}");
+                var scRepaired=DeviceSettings.LoadBindings(scPath);
+                Check(scRepaired.MouseAlias=="KeepMe"&&scRepaired.ShowcaseDevices.Count==0,"malformed ShowcaseDevices XML node is safely dropped without discarding settings");
+                // Cap at 48, reject invalid prefix & duplicate IDs
+                var capPref=new AudioBindings();
+                capPref.ShowcaseDevices.Add(new ShowcaseDeviceEntry {Id="not-showcase:1",Name="BadPrefix"});
+                for(int i=0;i<52;i++)capPref.ShowcaseDevices.Add(new ShowcaseDeviceEntry {Id="showcase:custom:ITEM"+i.ToString("D4"),Name="Item "+i});
+                capPref.ShowcaseDevices.Add(new ShowcaseDeviceEntry {Id="showcase:custom:ITEM0000",Name="Duplicate"});
+                DeviceSettings.SaveBindings(scPath,capPref);
+                var capLoaded=DeviceSettings.LoadBindings(scPath);
+                Check(capLoaded.ShowcaseDevices.Count==48&&capLoaded.ShowcaseDevices[0].Id=="showcase:custom:ITEM0000","Validate enforces showcase: prefix, dedup, and 48-card cap");
+                Check(DeviceSettings.RemoveShowcaseDevice(capLoaded,"showcase:custom:ITEM0000")&&DeviceSettings.FindShowcaseDevice(capLoaded,"showcase:custom:ITEM0000")==null,"RemoveShowcaseDevice removes entry cleanly");
+
+                // Order 80/81/82: WebhookAlert, SceneAutomation, and PopupDeviceVisualMode
+                var proCfg=new AudioBindings();
+                Check(proCfg.PopupDeviceVisualMode=="photo","PopupDeviceVisualMode defaults to photo");
+                proCfg.PopupDeviceVisualMode="photo_everywhere";
+                proCfg.WebhookAlert=new WebhookAlertSettings {
+                    Enabled=true,
+                    Template="feishu",
+                    Url="https://open.feishu.cn/open-apis/bot/v2/hook/test-1234",
+                    NotifyLow=true,
+                    NotifyCritical=true,
+                    NotifyFullCharge=false,
+                    NotifyCharging=true
+                };
+                proCfg.SceneAutomation=new SceneAutomationSettings { Enabled=true, ActiveManualSceneId="gaming" };
+                proCfg.SceneAutomation.EnsurePresets();
+                DeviceSettings.SaveBindings(scPath,proCfg);
+                var proLoaded=DeviceSettings.LoadBindings(scPath);
+                Check(proLoaded.PopupDeviceVisualMode=="photo_everywhere","PopupDeviceVisualMode roundtrips");
+                Check(proLoaded.WebhookAlert!=null&&proLoaded.WebhookAlert.Enabled&&proLoaded.WebhookAlert.Template=="feishu"&&proLoaded.WebhookAlert.NotifyCharging&&!proLoaded.WebhookAlert.NotifyFullCharge,"WebhookAlert roundtrips");
+                Check(proLoaded.SceneAutomation!=null&&proLoaded.SceneAutomation.Enabled&&proLoaded.SceneAutomation.ActiveManualSceneId=="gaming"&&proLoaded.SceneAutomation.Presets.Count==3,"SceneAutomation roundtrips");
+                var proClone=proLoaded.Clone();
+                proClone.WebhookAlert.Template="bark";
+                proClone.SceneAutomation.Presets[0].Name="Mutated";
+                proClone.PopupDeviceVisualMode="icon";
+                Check(proLoaded.WebhookAlert.Template=="feishu"&&proLoaded.SceneAutomation.Presets[0].Name=="游戏模式"&&proLoaded.PopupDeviceVisualMode=="photo_everywhere","Clone isolates WebhookAlert, SceneAutomation, and PopupDeviceVisualMode");
+                File.WriteAllText(scPath,"{\"SchemaVersion\":1,\"MouseAlias\":\"Safe\",\"WebhookAlert\":\"bad\",\"SceneAutomation\":123,\"PopupDeviceVisualMode\":\"unknown_mode\"}");
+                var proRepaired=DeviceSettings.LoadBindings(scPath);
+                Check(proRepaired.MouseAlias=="Safe"&&proRepaired.WebhookAlert!=null&&!proRepaired.WebhookAlert.Enabled&&proRepaired.SceneAutomation!=null&&!proRepaired.SceneAutomation.Enabled&&proRepaired.PopupDeviceVisualMode=="photo","malformed WebhookAlert/SceneAutomation/PopupDeviceVisualMode fall back cleanly");
             }finally{DeviceSettings.UseTransientConfiguration(prevTransient);}
 
             Console.WriteLine("PASS "+passed+" audio/settings tests; no audio endpoint opened or changed");

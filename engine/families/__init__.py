@@ -32,6 +32,7 @@ _RECEIVER_PARENTS = {
     ("xiberia_k03s_c001", 0x36F9, 0xC001),
     ("xiberia_actions_4801", 0x36F9, 0xF039),
     ("xiberia_actions_4801", 0x36F9, 0xC009),
+    ("xiberia_actions_4801", 0x36F9, 0xF009),  # CROCIRIS T7 GT (#3626)
     ("xiberia_actions_4801", 0x10D6, 0x4801),  # K03S only (productString gate), #2864
     ("machenike_l7_air", 0x320F, 0x226F),
     ("razer_blackshark_v3_pro_rx", 0x1532, 0x0577),
