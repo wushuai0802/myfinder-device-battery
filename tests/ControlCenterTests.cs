@@ -4875,12 +4875,21 @@ static class ControlCenterTests {
         return n > 0 ? sum / n : 0.0;
     }
 
-    static void TestFontCrispnessSkinLivePreviewAndSidebarIA() {
-        string repoRoot = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", ".."));
-        if (!Directory.Exists(Path.Combine(repoRoot, "plugins", "transparent-skin-widget", "skins"))) {
-            repoRoot = @"D:\AIWorkspace\ops\myfinder-atk-battery";
+    static string FindSkinsDirectory() {
+        string[] seeds = { Environment.CurrentDirectory, AppDomain.CurrentDomain.BaseDirectory };
+        for (int i = 0; i < seeds.Length; i++) {
+            if (String.IsNullOrEmpty(seeds[i])) continue;
+            var dir = new DirectoryInfo(Path.GetFullPath(seeds[i]));
+            for (int depth = 0; dir != null && depth < 8; depth++, dir = dir.Parent) {
+                string candidate = Path.Combine(dir.FullName, "plugins", "transparent-skin-widget", "skins");
+                if (Directory.Exists(candidate)) return candidate;
+            }
         }
-        string skinsDir = Path.Combine(repoRoot, "plugins", "transparent-skin-widget", "skins");
+        return Path.GetFullPath(Path.Combine(Environment.CurrentDirectory, "plugins", "transparent-skin-widget", "skins"));
+    }
+
+    static void TestFontCrispnessSkinLivePreviewAndSidebarIA() {
+        string skinsDir = FindSkinsDirectory();
         string[] targetSkins = {
             "bento-glass.json",
             "pro-telemetry-dock.json",

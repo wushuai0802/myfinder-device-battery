@@ -46,16 +46,19 @@ class UnadaptedTests(unittest.TestCase):
             self.assertNotIn(secret, encoded)
         self.assertTrue(all(name in ("topology", "bluetooth") for name, _ in pool.calls))
 
-    def test_cards_and_native_and_plain_keyboards_are_excluded(self):
+    def test_cards_and_native_and_consumer_only_are_excluded(self):
         infos = [collection("card"), collection("native", pid=0x1278),
                  collection("headset", vid=0x03F0, pid=0x098D),
+                 collection("consumer", page=0x0C, usage=1),
                  collection("keyboard", page=1, usage=6), collection("mouse", page=1, usage=2)]
         pool, engine = self.engine(infos, {("pulsar", "private-card"):
                                   (0, [DeviceStatus("card", "Card", 70, source="pulsar")])}, ("pulsar",))
         result = engine.poll(force=True)
         self.assertEqual(len(result["devices"]), 1)
-        self.assertEqual(len(result["unadapted"]), 1)
-        self.assertEqual(result["unadapted"][0]["collections"], [{"usagePage": 1, "usage": 2}])
+        self.assertEqual(len(result["unadapted"]), 2)
+        actual = {(tuple((c["usagePage"], c["usage"]) for c in item["collections"]), item["inferredKind"])
+                  for item in result["unadapted"]}
+        self.assertEqual(actual, {(((1, 2),), "mouse"), (((1, 6),), "keyboard")})
         self.assertNotIn(("pulsar", "private-native"), pool.calls)
 
     def test_limits_and_stable_order_include_all_collections(self):

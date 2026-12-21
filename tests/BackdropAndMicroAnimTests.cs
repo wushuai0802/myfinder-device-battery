@@ -1421,24 +1421,34 @@ static class BackdropAndMicroAnimTests {
                 hostForm.Controls.Add(toast);
                 hostForm.Show();
                 toast.ShowMessage("已调整顺序", ControlCenterToastTone.Success, 2000);
-                var waitRun = System.Diagnostics.Stopwatch.StartNew();
-                while (toast.ProgressValue >= 0.99f && waitRun.ElapsedMilliseconds < 400) {
-                    Application.DoEvents();
-                    Thread.Sleep(10);
+                if (SharedMotionDriver.MotionEnabled) {
+                    var waitRun = System.Diagnostics.Stopwatch.StartNew();
+                    while (toast.ProgressValue >= 0.99f && waitRun.ElapsedMilliseconds < 400) {
+                        Application.DoEvents();
+                        Thread.Sleep(10);
+                    }
+                    float progressRunning = toast.ProgressValue;
+                    Check(progressRunning < 0.99f && SharedMotionDriver.ActiveCount >= 1,
+                        "ControlCenterToast advances progress via SharedMotionDriver (progress=" + progressRunning + ")");
+                    var onEnter = typeof(ControlCenterToast).GetMethod("OnMouseEnter", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                    onEnter.Invoke(toast, new object[] { EventArgs.Empty });
+                    float progressAtHover = toast.ProgressValue;
+                    var waitHover = System.Diagnostics.Stopwatch.StartNew();
+                    while (waitHover.ElapsedMilliseconds < 180) {
+                        Application.DoEvents();
+                        Thread.Sleep(10);
+                    }
+                    Check(Math.Abs(toast.ProgressValue - progressAtHover) < 0.001f,
+                        "ControlCenterToast freezes countdown while hovered");
+                } else {
+                    Check(Math.Abs(toast.ProgressValue - 1f) < 0.001f && SharedMotionDriver.ActiveCount == 0,
+                        "ControlCenterToast stays static without SharedMotionDriver when system animations are disabled");
+                    var onEnter = typeof(ControlCenterToast).GetMethod("OnMouseEnter", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                    onEnter.Invoke(toast, new object[] { EventArgs.Empty });
+                    var autoTimer = typeof(ControlCenterToast).GetField("autoTimer", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(toast) as System.Windows.Forms.Timer;
+                    Check(autoTimer != null && !autoTimer.Enabled,
+                        "ControlCenterToast stops autoTimer on hover when system animations are disabled");
                 }
-                float progressRunning = toast.ProgressValue;
-                Check(progressRunning < 0.99f && SharedMotionDriver.ActiveCount >= 1,
-                    "ControlCenterToast advances progress via SharedMotionDriver (progress=" + progressRunning + ")");
-                var onEnter = typeof(ControlCenterToast).GetMethod("OnMouseEnter", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
-                onEnter.Invoke(toast, new object[] { EventArgs.Empty });
-                float progressAtHover = toast.ProgressValue;
-                var waitHover = System.Diagnostics.Stopwatch.StartNew();
-                while (waitHover.ElapsedMilliseconds < 180) {
-                    Application.DoEvents();
-                    Thread.Sleep(10);
-                }
-                Check(Math.Abs(toast.ProgressValue - progressAtHover) < 0.001f,
-                    "ControlCenterToast freezes countdown while hovered");
                 toast.BeginDismiss(false);
                 hostForm.Close();
             }
