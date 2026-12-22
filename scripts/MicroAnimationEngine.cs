@@ -1027,7 +1027,7 @@ namespace AtkBatteryTray {
                                 float rCx = cursorX + 11.5f;
                                 MicroAnimationEngine.DrawPrecisionRing(g, rCx, cy, 8.8f, gaugePct, sem.Gauge, pal.Track, false, nowMs, 1f, slotAlpha);
                                 if (isCharging) MicroAnimationEngine.DrawFlatBolt(g, rCx, cy, 7.6f, chInk, slotAlpha);
-                                else CompactRenderer.DrawDeviceIcon(g, d.Id, ControlCenterTokens.SymbolForKind(d.Kind), new RectangleF(rCx - 5f, cy - 5f, 10f, 10f), MicroAnimationEngine.WithAlpha(sem.Icon, slotAlpha), isSleeping, true);
+                                else CompactRenderer.DrawDeviceIcon(g, d.Id, ControlCenterTokens.SymbolForKind(d.Kind), new RectangleF(rCx - 5f, cy - 5f, 10f, 10f), MicroAnimationEngine.WithAlpha(sem.Icon, slotAlpha), isSleeping, true, true);
                                 float ringFont = (!isSleeping || showDimmedPercent) && pctStr.Length >= 4 ? 11.0f : labelFontSize;
                                 var ringTxtRect = new RectangleF(cursorX + 24f, topY, Math.Max(18f, itemBaseW - 24f), bounds.Height);
                                 if (blend.NeedsTextScrim) {

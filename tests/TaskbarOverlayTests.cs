@@ -1850,6 +1850,7 @@ static class TaskbarOverlayTests {
         Run("#3541 offline dimmed percent display mode", OfflineDimmedPercentDisplay3541);
         Run("System monitor network speed and disk read items and formatting", SystemMonitorItemsAndFormatting);
         Run("#3745 taskbar overlay context menu includes refresh action", ContextMenuRefreshItem3745);
+        Run("#3815 left-aligned taskbar isolates detached right-side cluster", Issue3815DetachedRightCluster);
         Run("#3735 third-party vertical secondary taskbar probe and placement", ThirdPartyVerticalSecondaryTaskbar3735);
         Run("Control Center Placement null, save-failure, and monitor label guards", ControlCenterPlacementNullSaveAndMonitorGuards);
         Run("Showcase devices strictly excluded from taskbar overlay", ShowcaseIsolationFromTaskbarOverlay);
@@ -1857,6 +1858,43 @@ static class TaskbarOverlayTests {
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
         return failures == 0 ? 0 : 1;
+    }
+
+    static void Issue3815DetachedRightCluster() {
+        var snap = MakeValidBottomBar();
+        snap.CenteredAlignment = false;
+        snap.AlignmentKnown = true;
+        snap.TaskbarRect = new Rectangle(0, 1032, 1920, 48);
+        snap.HasTrayNotifyRect = true;
+        snap.TrayNotifyRect = new Rectangle(1680, 1032, 240, 48);
+        snap.OccupiedRects = new List<Rectangle>();
+        // Left app buttons (0..420) plus a detached right-side XAML / lyric button (1620..1660)
+        var buttons = new[] {
+            new Rectangle(4, 1032, 44, 48),
+            new Rectangle(52, 1032, 120, 48),
+            new Rectangle(180, 1032, 240, 48),
+            new Rectangle(1620, 1032, 40, 48)
+        };
+        TaskbarEnvironmentProbe.ApplyButtonBounds(snap, buttons, null);
+        Check(snap.HasAppButtonBounds && snap.AppButtonsLeftEdgePx == 4 && snap.AppButtonsRightEdgePx == 420,
+            "#3815 left-aligned main app cluster stays at 4..420 without stretching to detached right button");
+        Check(snap.OccupiedRects.Count == 1 && snap.OccupiedRects[0].Left == 1620 && snap.OccupiedRects[0].Right == 1660,
+            "#3815 detached right button is moved to OccupiedRects for avoidance");
+        var items = new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "m1", Name = "Mouse", Kind = "mouse", Percent = 48, Fresh = true },
+            new TaskbarOverlayRenderer.Item { Id = "k1", Name = "Keyboard", Kind = "keyboard", Percent = 80, Fresh = true }
+        };
+        List<TaskbarOverlayRenderer.Item> fitted;
+        Size logSz, physSz;
+        string effLayout, effStyle;
+        TaskbarCrowdTier tier;
+        var res = TaskbarOverlayEvaluator.EvaluateWithCrowdFallback(
+            snap, items, true, false, 48f, 1f, 0, "standard", "native", true, TaskbarCrowdTier.Normal,
+            out fitted, out logSz, out physSz, out effLayout, out effStyle, out tier, "right");
+        Check(res.CanDisplay && tier == TaskbarCrowdTier.Normal,
+            "#3815 overlay displays in Normal tier instead of crowded_hidden (status=" + res.StatusCode + ")");
+        Check(res.PhysicalLocation.X + physSz.Width <= 1620,
+            "#3815 overlay sits cleanly to the left of the detached right button (right=" + (res.PhysicalLocation.X + physSz.Width) + ")");
     }
 
     static void DisplayWatchFlyoutImageTrust() {

@@ -5031,6 +5031,10 @@ static class ControlCenterTests {
         var sceneEngine = new SceneAutomationEngine();
         var sCfg = new SceneAutomationSettings { Enabled = true };
         sCfg.EnsurePresets();
+        for (int pi = 0; pi < sCfg.Presets.Count; pi++) {
+            Check(!sCfg.Presets[pi].TargetDpi.HasValue, "#3800/#3801 default scene preset must not override mouse DPI: " + sCfg.Presets[pi].Id);
+        }
+        sCfg.Presets[0].TargetDpi = 800;
         var t0 = new DateTime(2026, 12, 21, 10, 0, 0, DateTimeKind.Utc);
         var enter = sceneEngine.Evaluate(sCfg, "cs2.exe", true, "speaker", 1200, t0);
         Check(enter.Changed && enter.ActiveSceneId == "gaming" && enter.TargetAudioOutput == "headset" && enter.TargetMouseDpi == 800 && enter.MuteBatteryPopups,
@@ -5768,6 +5772,65 @@ static class ControlCenterTests {
         }
     }
 
+    static void Issue3819And3853Regressions() {
+        using (var f = new Fixture("ocean", "dark")) {
+            var pref = DeviceSettings.Current;
+            pref.PopupDeviceVisualMode = "photo";
+            pref.TaskbarOverlay.PreferDevicePhoto = null;
+            using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Scenes, delegate { }, delegate { })) {
+                form.Opacity = 0;
+                form.ShowInTaskbar = false;
+                form.Size = new Size(1060, 620);
+                form.Show();
+                Application.DoEvents();
+
+                var viewport = FindByName(form, "PageViewportHost");
+                var bottomCard = FindByName(form, "ScenesShortcutsCard");
+                var barField = typeof(ControlCenterForm).GetField("overlayScrollBar",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                var bar = barField != null ? barField.GetValue(form) as FluentOverlayScrollBar : null;
+                Check(viewport != null && bottomCard != null && bar != null, "#3819 Scenes page exposes viewport, bottom card, and overlay scrollbar");
+                var getMax = typeof(FluentOverlayScrollBar).GetMethod("GetMaxScroll",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                var setScroll = typeof(FluentOverlayScrollBar).GetMethod("SetScrollY",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                int maxScroll = (int)getMax.Invoke(bar, null);
+                Check(maxScroll > 0, "#3819 Scenes page requires scrolling at 620px height");
+                setScroll.Invoke(bar, new object[] { maxScroll });
+                Application.DoEvents();
+                int bottomInViewport = viewport.PointToClient(bottomCard.PointToScreen(new Point(0, bottomCard.Height))).Y;
+                Check(bottomInViewport <= viewport.ClientSize.Height + 1,
+                    "#3819 bottom card fully visible at max scroll (bottom=" + bottomInViewport + ", vh=" + viewport.ClientSize.Height + ")");
+
+                // #3853 Taskbar independent PreferDevicePhoto toggle on Placement page
+                form.SelectPage(ControlCenterPage.Placement);
+                Application.DoEvents();
+                var tbTabField = typeof(ControlCenterForm).GetField("selectedPlacementCard",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                if (tbTabField != null) tbTabField.SetValue(form, 2);
+                var rebuildMethod = typeof(ControlCenterForm).GetMethod("RebuildCurrentPage",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                rebuildMethod.Invoke(form, new object[] { true });
+                Application.DoEvents();
+
+                var photoToggle = FindByName(form, "TaskbarPreferDevicePhotoToggle") as ControlCenterToggle;
+                Check(photoToggle != null, "#3853 Placement taskbar tab exposes TaskbarPreferDevicePhotoToggle");
+                Check(!photoToggle.Checked, "#3853 TaskbarPreferDevicePhotoToggle reflects photo mode default (false)");
+                photoToggle.Checked = true;
+                var evField = typeof(ControlCenterToggle).GetField("Toggled",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                var del = evField != null ? evField.GetValue(photoToggle) as Delegate : null;
+                if (del != null) del.DynamicInvoke(photoToggle, EventArgs.Empty);
+                Application.DoEvents();
+                Check(DeviceSettings.Current.TaskbarOverlay.PreferDevicePhoto == true,
+                    "#3853 toggling TaskbarPreferDevicePhotoToggle writes true");
+
+                form.Close();
+                Application.DoEvents();
+            }
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -5818,6 +5881,7 @@ static class ControlCenterTests {
         Run("v2.0.0 milestone features, claim code issuer contract, and local device-image API", V200MilestoneFeaturesRegression);
         Run("UX polish: dropdown guard, DPAPI daily trial, popup supporter modes, frameless honor dialog, layered toast", UxPolishHonorTrialAndPopupModesRegression);
         Run("#3760 Devices toolbar BufferedPanel bounds and FluentOverlayScrollBar repaint trigger", DevicesToolbarAndScrollRepaintRegression);
+        Run("#3819 Scenes bottom scroll visibility and #3853 taskbar PreferDevicePhoto toggle", Issue3819And3853Regressions);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

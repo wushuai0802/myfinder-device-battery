@@ -248,7 +248,7 @@ namespace AtkBattery {
                     TriggerOnFullscreen = true,
                     ProcessNames = "cs2.exe,valorant.exe,leagueclient.exe",
                     TargetAudioOutput = "headset",
-                    TargetDpi = 800,
+                    TargetDpi = null,
                     MuteBatteryPopups = true,
                     RestoreOnExit = true,
                     HideDesktopOverlays = true
@@ -273,7 +273,7 @@ namespace AtkBattery {
                     TriggerOnFullscreen = false,
                     ProcessNames = null,
                     TargetAudioOutput = "speaker",
-                    TargetDpi = 1200,
+                    TargetDpi = null,
                     MuteBatteryPopups = false,
                     RestoreOnExit = true
                 }
@@ -391,11 +391,12 @@ namespace AtkBattery {
         [DataMember(Order=18)] public string OfflineDisplayMode = "sleep_label";
         [DataMember(Order=19, EmitDefaultValue=false)] public bool ShowNetworkSpeed;
         [DataMember(Order=20, EmitDefaultValue=false)] public bool ShowDiskRead;
+        [DataMember(Order=21, EmitDefaultValue=false)] public bool? PreferDevicePhoto;
         [OnDeserializing] void Defaults(StreamingContext context) {
             ShowIcons=true;MaxDevices=3;HideOfflineDevices=true;SurfaceMode="auto_blend";OpacityPercent=100;ScaleMode="standard";
             LayoutMode="standard";AutoCrowdFallback=true;MirrorOtherMonitors=true;MonitorOverrides=new List<TaskbarMonitorOverride>();EarbudsDisplayMode="inline";
             DockSide="right";PrioritizeLowestBattery=false;OfflineDisplayMode="sleep_label";
-            ShowNetworkSpeed=false;ShowDiskRead=false;
+            ShowNetworkSpeed=false;ShowDiskRead=false;PreferDevicePhoto=null;
         }
         public TaskbarOverlaySettings Clone(){
             var copy=(TaskbarOverlaySettings)MemberwiseClone();

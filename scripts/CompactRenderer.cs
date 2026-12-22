@@ -505,17 +505,24 @@ namespace AtkBatteryTray {
             if(!String.IsNullOrEmpty(deviceKey)){
                 var pref=DeviceSettings.Current;
                 string visualMode=AudioBindings.NormalizePopupDeviceVisualMode(pref!=null?pref.PopupDeviceVisualMode:"photo");
-                bool allowPhoto=visualMode=="photo_everywhere"||(visualMode=="photo"&&!isTaskbarSurface);
+                bool allowPhoto=isTaskbarSurface
+                    ? ((pref!=null&&pref.TaskbarOverlay!=null&&pref.TaskbarOverlay.PreferDevicePhoto.HasValue)?pref.TaskbarOverlay.PreferDevicePhoto.Value:(visualMode=="photo_everywhere"))
+                    : (visualMode!="icon");
                 if(allowPhoto&&CustomDeviceCardImageStore.HasCustomCardImage(deviceKey)){
-                    float inflateX=circularSlot?Math.Min(6f,rect.Width*0.28f):Math.Min(4f,rect.Width*0.2f);
-                    float inflateY=circularSlot?Math.Min(6f,rect.Height*0.28f):Math.Min(4f,rect.Height*0.2f);
-                    var photoRect=RectangleF.Inflate(rect,inflateX,inflateY);
+                    RectangleF photoRect;
+                    if(isTaskbarSurface&&circularSlot){
+                        photoRect=rect;
+                    }else{
+                        float inflateX=circularSlot?Math.Min(6f,rect.Width*0.28f):Math.Min(4f,rect.Width*0.2f);
+                        float inflateY=circularSlot?Math.Min(6f,rect.Height*0.28f):Math.Min(4f,rect.Height*0.2f);
+                        photoRect=RectangleF.Inflate(rect,inflateX,inflateY);
+                    }
                     if(CustomDeviceCardImageStore.TryDrawCompactThumbnail(g,deviceKey,photoRect,dimmed,circularSlot)){
                         if(SymbolObserver!=null)SymbolObserver(fallbackSymbol,rect);
                         return;
                     }
                 }
-                if(CustomDeviceIconStore.TryDrawCustomIcon(g,deviceKey,rect,dimmed)){
+                if(CustomDeviceIconStore.TryDrawCustomIcon(g,deviceKey,rect,dimmed,circularSlot)){
                     if(SymbolObserver!=null)SymbolObserver(fallbackSymbol,rect);
                     return;
                 }

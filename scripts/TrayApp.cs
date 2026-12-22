@@ -2513,6 +2513,15 @@ namespace AtkBatteryTray {
             string curOut=Audio==null?null:Audio.ActiveOutput;
             int? curDpi=null;
             if(Dpi!=null&&Dpi.Stages!=null&&Dpi.ActiveStage>=0&&Dpi.ActiveStage<Dpi.Stages.Count)curDpi=Dpi.Stages[Dpi.ActiveStage].XDpi;
+            else if(WirelessDevices!=null){
+                for(int wi=0;wi<WirelessDevices.Length;wi++){
+                    var wd=WirelessDevices[wi];
+                    if(wd!=null&&wd.Kind=="mouse"&&wd.Dpi!=null&&wd.Dpi.Current.HasValue&&CanSetWirelessDpi(wd.Id,wd.Dpi.TargetToken)){
+                        curDpi=wd.Dpi.Current.Value;
+                        break;
+                    }
+                }
+            }
             var action=sceneEngine.Evaluate(cfg,fgExe,isFs,curOut,curDpi,DateTime.UtcNow);
             if(action.Changed){
                 ApplySceneAction(action);
@@ -2536,7 +2545,7 @@ namespace AtkBatteryTray {
                     if(WirelessDevices!=null){
                         for(int wi=0;wi<WirelessDevices.Length;wi++){
                             var wd=WirelessDevices[wi];
-                            if(wd!=null&&wd.Kind=="mouse"&&wd.Dpi!=null&&CanSetWirelessDpi(wd.Id,wd.Dpi.TargetToken)){
+                            if(wd!=null&&wd.Kind=="mouse"&&wd.Dpi!=null&&CanSetWirelessDpi(wd.Id,wd.Dpi.TargetToken)&&wd.Dpi.HasStage(targetDpi)){
                                 SelectWirelessDpi(wd.Id,wd.Dpi.TargetToken,targetDpi);
                                 return;
                             }

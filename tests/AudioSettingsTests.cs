@@ -701,18 +701,27 @@ static class AudioSettingsTests {
                     NotifyFullCharge=false,
                     NotifyCharging=true
                 };
+                proCfg.TaskbarOverlay=new TaskbarOverlaySettings { Enabled=true, PreferDevicePhoto=true };
                 proCfg.SceneAutomation=new SceneAutomationSettings { Enabled=true, ActiveManualSceneId="gaming" };
                 proCfg.SceneAutomation.EnsurePresets();
                 DeviceSettings.SaveBindings(scPath,proCfg);
                 var proLoaded=DeviceSettings.LoadBindings(scPath);
                 Check(proLoaded.PopupDeviceVisualMode=="photo_everywhere","PopupDeviceVisualMode roundtrips");
+                Check(proLoaded.TaskbarOverlay!=null&&proLoaded.TaskbarOverlay.PreferDevicePhoto==true,"#3853 TaskbarOverlay.PreferDevicePhoto=true roundtrips");
                 Check(proLoaded.WebhookAlert!=null&&proLoaded.WebhookAlert.Enabled&&proLoaded.WebhookAlert.Template=="feishu"&&proLoaded.WebhookAlert.NotifyCharging&&!proLoaded.WebhookAlert.NotifyFullCharge,"WebhookAlert roundtrips");
                 Check(proLoaded.SceneAutomation!=null&&proLoaded.SceneAutomation.Enabled&&proLoaded.SceneAutomation.ActiveManualSceneId=="gaming"&&proLoaded.SceneAutomation.Presets.Count==3,"SceneAutomation roundtrips");
                 var proClone=proLoaded.Clone();
                 proClone.WebhookAlert.Template="bark";
                 proClone.SceneAutomation.Presets[0].Name="Mutated";
                 proClone.PopupDeviceVisualMode="icon";
-                Check(proLoaded.WebhookAlert.Template=="feishu"&&proLoaded.SceneAutomation.Presets[0].Name=="游戏模式"&&proLoaded.PopupDeviceVisualMode=="photo_everywhere","Clone isolates WebhookAlert, SceneAutomation, and PopupDeviceVisualMode");
+                proClone.TaskbarOverlay.PreferDevicePhoto=false;
+                Check(proLoaded.WebhookAlert.Template=="feishu"&&proLoaded.SceneAutomation.Presets[0].Name=="游戏模式"&&proLoaded.PopupDeviceVisualMode=="photo_everywhere"&&proLoaded.TaskbarOverlay.PreferDevicePhoto==true,"Clone isolates WebhookAlert, SceneAutomation, PopupDeviceVisualMode, and PreferDevicePhoto");
+                proCfg.TaskbarOverlay.PreferDevicePhoto=false;
+                DeviceSettings.SaveBindings(scPath,proCfg);
+                Check(DeviceSettings.LoadBindings(scPath).TaskbarOverlay.PreferDevicePhoto==false,"#3853 TaskbarOverlay.PreferDevicePhoto=false roundtrips");
+                proCfg.TaskbarOverlay.PreferDevicePhoto=null;
+                DeviceSettings.SaveBindings(scPath,proCfg);
+                Check(DeviceSettings.LoadBindings(scPath).TaskbarOverlay.PreferDevicePhoto==null,"#3853 TaskbarOverlay.PreferDevicePhoto=null roundtrips");
                 File.WriteAllText(scPath,"{\"SchemaVersion\":1,\"MouseAlias\":\"Safe\",\"WebhookAlert\":\"bad\",\"SceneAutomation\":123,\"PopupDeviceVisualMode\":\"unknown_mode\"}");
                 var proRepaired=DeviceSettings.LoadBindings(scPath);
                 Check(proRepaired.MouseAlias=="Safe"&&proRepaired.WebhookAlert!=null&&!proRepaired.WebhookAlert.Enabled&&proRepaired.SceneAutomation!=null&&!proRepaired.SceneAutomation.Enabled&&proRepaired.PopupDeviceVisualMode=="photo","malformed WebhookAlert/SceneAutomation/PopupDeviceVisualMode fall back cleanly");

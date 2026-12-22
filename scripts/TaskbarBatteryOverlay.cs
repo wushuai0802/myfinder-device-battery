@@ -599,15 +599,66 @@ namespace AtkBatteryTray {
         }
         internal static void ApplyButtonBounds(TaskbarEnvironmentSnapshot snap,IList<Rectangle> buttons,IList<Rectangle> reserved) {
             Rectangle bar=snap.TaskbarRect;int trayLeft=snap.HasTrayNotifyRect?snap.TrayNotifyRect.Left:bar.Right;
-            int left=Int32.MaxValue,right=Int32.MinValue;
+            var valid=new List<Rectangle>();
             if(buttons!=null)foreach(var r in buttons) {
                 if(r.Width<=0||r.Height<=0||r.Left<bar.Left||r.Right>trayLeft||r.Top<bar.Top||r.Bottom>bar.Bottom||r.Width>bar.Width*2/3)continue;
-                left=Math.Min(left,r.Left);right=Math.Max(right,r.Right);
+                valid.Add(r);
             }
-            if(right>left) {snap.AppButtonsLeftEdgePx=left;snap.AppButtonsRightEdgePx=right;snap.HasAppButtonBounds=true;}
+            if(valid.Count>0) {
+                valid.Sort(delegate(Rectangle a,Rectangle b){int cmp=a.Left.CompareTo(b.Left);return cmp!=0?cmp:a.Right.CompareTo(b.Right);});
+                int gapThreshold=Math.Max(140,bar.Width/8);
+                var clusters=new List<Rectangle>();
+                Rectangle cur=valid[0];
+                for(int i=1;i<valid.Count;i++) {
+                    Rectangle next=valid[i];
+                    if(next.Left-cur.Right<=gapThreshold) {
+                        cur=Rectangle.Union(cur,next);
+                    } else {
+                        clusters.Add(cur);
+                        cur=next;
+                    }
+                }
+                clusters.Add(cur);
+
+                int mainIndex=-1;
+                if(snap.CenteredAlignment) {
+                    int centerX=bar.Left+bar.Width/2;
+                    int bestDist=Int32.MaxValue;
+                    for(int i=0;i<clusters.Count;i++) {
+                        Rectangle c=clusters[i];
+                        int dist=(centerX>=c.Left&&centerX<=c.Right)?0:Math.Min(Math.Abs(centerX-c.Left),Math.Abs(centerX-c.Right));
+                        if(dist<bestDist){bestDist=dist;mainIndex=i;}
+                    }
+                } else {
+                    if(clusters[0].Left<=bar.Left+bar.Width/3)mainIndex=0;
+                }
+
+                if(mainIndex>=0) {
+                    Rectangle main=clusters[mainIndex];
+                    snap.AppButtonsLeftEdgePx=main.Left;
+                    snap.AppButtonsRightEdgePx=main.Right;
+                    snap.HasAppButtonBounds=true;
+                    for(int i=0;i<clusters.Count;i++) {
+                        if(i==mainIndex)continue;
+                        Rectangle c=clusters[i];
+                        if(snap.CenteredAlignment) {
+                            if(c.Left>main.Right+gapThreshold) {
+                                if(snap.OccupiedRects==null)snap.OccupiedRects=new List<Rectangle>();
+                                snap.OccupiedRects.Add(c);
+                            }
+                        } else if(i>mainIndex) {
+                            if(snap.OccupiedRects==null)snap.OccupiedRects=new List<Rectangle>();
+                            snap.OccupiedRects.Add(c);
+                        }
+                    }
+                } else {
+                    if(snap.OccupiedRects==null)snap.OccupiedRects=new List<Rectangle>();
+                    for(int i=0;i<clusters.Count;i++)snap.OccupiedRects.Add(clusters[i]);
+                }
+            }
             if(reserved!=null)foreach(var r in reserved) {
                 if(r.Width<=0||r.Height<=0||r.Left<bar.Left||r.Right>bar.Left+bar.Width/3||r.Top<bar.Top||r.Bottom>bar.Bottom)continue;
-                if(snap.HasAppButtonBounds&&r.Right>left)continue;
+                if(snap.HasAppButtonBounds&&r.Right>snap.AppButtonsLeftEdgePx.Value)continue;
                 snap.LeftReservedRightEdgePx=Math.Max(snap.LeftReservedRightEdgePx??bar.Left,r.Right);snap.HasLeftReservedBounds=true;
             }
         }
@@ -2832,6 +2883,7 @@ namespace AtkBatteryTray {
               .Append(CustomDeviceCardImageStore.CacheRevision).Append('|');
             var curPref = DeviceSettings.Current;
             sb.Append(curPref != null ? (curPref.PopupDeviceVisualMode ?? "photo") : "photo").Append('|');
+            sb.Append(curPref != null && curPref.TaskbarOverlay != null ? (curPref.TaskbarOverlay.PreferDevicePhoto.HasValue ? (curPref.TaskbarOverlay.PreferDevicePhoto.Value ? "1" : "0") : "f") : "f").Append('|');
             if (list != null) {
                 for (int i = 0; i < list.Count; i++) {
                     var it = list[i];

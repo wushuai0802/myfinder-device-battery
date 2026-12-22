@@ -1021,6 +1021,23 @@ namespace AtkBatteryTray {
             int vw = pageViewport.ClientSize.Width;
             int vh = pageViewport.ClientSize.Height;
             if (vw <= 0 || vh <= 0) return;
+            if (pageHost.Controls.Count > 0) {
+                var pageContent = pageHost.Controls[0];
+                if (pageContent != null && !pageContent.IsDisposed) {
+                    int maxInnerBottom = 0;
+                    for (int i = 0; i < pageContent.Controls.Count; i++) {
+                        var child = pageContent.Controls[i];
+                        if (child == null || !child.Visible) continue;
+                        int b = child.Bottom + child.Margin.Bottom;
+                        if (b > maxInnerBottom) maxInnerBottom = b;
+                    }
+                    int innerH = Math.Max(pageContent.Height, maxInnerBottom + pageContent.Padding.Bottom);
+                    if (pageContent.Height < innerH) pageContent.Height = innerH;
+                    int requiredScrollH = pageHost.Padding.Top + pageContent.Height + Math.Max(pageHost.Padding.Bottom, S(24));
+                    var desiredMin = requiredScrollH > vh ? new Size(0, requiredScrollH) : Size.Empty;
+                    if (pageHost.AutoScrollMinSize != desiredMin) pageHost.AutoScrollMinSize = desiredMin;
+                }
+            }
             if (VisualDesign.HighContrast) {
                 var hcRect = new Rectangle(0, 0, vw, vh);
                 if (pageHost.Bounds != hcRect) pageHost.Bounds = hcRect;
@@ -2179,6 +2196,10 @@ namespace AtkBatteryTray {
                     else if (currentPage == ControlCenterPage.Diagnostics) content = BuildDiagnosticsPage();
                     else content = BuildSettingsPage();
                     content.Dock = DockStyle.Top;
+                    content.SizeChanged += delegate {
+                        if (IsDisposed || Disposing || closing || rebuilding) return;
+                        SyncPageViewportLayout();
+                    };
                     pageHost.Controls.Add(content);
                 } finally {
                     pageHost.ResumeLayout(true);
