@@ -347,20 +347,7 @@ namespace AtkBatteryTray {
         }
 
         void ShowThemedDropdown(Control anchor, ContextMenuStrip menu) {
-            if (anchor == null || anchor.IsDisposed || menu == null) return;
-            ThemedContextMenu.Apply(menu);
-            menu.Closed += delegate {
-                if (!IsDisposed && IsHandleCreated) {
-                    try { BeginInvoke((MethodInvoker)delegate { menu.Dispose(); }); return; }
-                    catch (Exception ex) { SafeDiagnostic.Transition("showcase_dlg_menu", "close_invoke:" + ex.GetType().Name); }
-                }
-                try { menu.Dispose(); } catch (Exception ex) { SafeDiagnostic.Transition("showcase_dlg_menu", "dispose:" + ex.GetType().Name); }
-            };
-            try { menu.Show(anchor, new Point(0, anchor.Height + 2)); }
-            catch (Exception ex) {
-                SafeDiagnostic.Transition("showcase_dlg_menu", "show:" + ex.GetType().Name);
-                try { menu.Dispose(); } catch (Exception dEx) { SafeDiagnostic.Transition("showcase_dlg_menu", "show_dispose:" + dEx.GetType().Name); }
-            }
+            ThemedDropdownHelper.ShowToggleMenu(this, anchor, menu, "showcase_dlg_menu");
         }
 
         Label MakeFieldLabel(string text, Color bg) {
@@ -545,14 +532,8 @@ namespace AtkBatteryTray {
         }
 
         void SyncTrayToggleEnabled() {
-            bool hasAudio = activeMode == 0
-                ? (selectedAudioIndex >= 0 && selectedAudioIndex < audioChoices.Count)
-                : (selectedAudioBindIndex > 0);
-            traySyncToggle.Enabled = hasAudio;
-            if (!hasAudio) traySyncToggle.Checked = false;
-            traySyncHint.Text = hasAudio
-                ? "开启后同步至托盘弹出主面板（绝不进入任务栏电量或小组件）"
-                : "请先选择或绑定音频端点后开启托盘快捷控制";
+            traySyncToggle.Enabled = true;
+            traySyncHint.Text = "同步至托盘弹出面板（绝不进入任务栏电量或小组件）";
             bool updatingExisting = activeMode == 0
                 && selectedAudioIndex >= 0 && selectedAudioIndex < audioChoices.Count
                 && audioChoices[selectedAudioIndex].AlreadyAdded;
@@ -615,7 +596,7 @@ namespace AtkBatteryTray {
                     AudioRole = role,
                     OutputEndpointId = outId,
                     InputEndpointId = inId,
-                    ShowInTrayPanel = role != "none" && traySyncToggle.Checked,
+                    ShowInTrayPanel = traySyncToggle.Checked,
                     Hidden = false
                 };
             }
@@ -773,6 +754,130 @@ namespace AtkBatteryTray {
         protected override void Dispose(bool disposing) {
             if (disposing && snapshot != null) snapshot.Dispose();
             base.Dispose(disposing);
+        }
+    }
+
+    // High-resolution collector showcase inspector opened from popup "photo" action or Control Center.
+    internal sealed class ShowcaseInspectorDialog : ThemedDialog {
+        readonly ShowcaseDeviceEntry entry;
+        readonly string imagePath;
+        readonly string imageFit;
+        readonly SupporterBadgeInfo badge;
+        readonly ThemePalette palette;
+        readonly bool dark;
+
+        internal ShowcaseInspectorDialog(ShowcaseDeviceEntry entry, string imagePath, string imageFit, SupporterBadgeInfo badge, bool dark, Action openSupportRequested = null)
+            : base(dark) {
+            this.entry = entry ?? new ShowcaseDeviceEntry { Name = "展示设备" };
+            this.imagePath = imagePath;
+            this.imageFit = imageFit;
+            this.badge = badge;
+            this.dark = dark;
+            this.palette = ThemePalette.Current(dark);
+
+            Text = (this.entry.Name ?? "设备铭牌") + " · 收藏铭牌";
+            Name = "ShowcaseInspectorDialog";
+            ClientSize = new Size(460, 440);
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.CenterParent;
+
+            string effStyle = this.entry.EffectiveAmbientStyle(badge);
+            bool previewCollector = badge == null && ShowcaseDeviceEntry.IsSupporterOnlyAmbientStyle(this.entry.AmbientStyle);
+            Color accent = effStyle == "gold" ? Color.FromArgb(245, 196, 81)
+                : effStyle == "aurora" ? Color.FromArgb(45, 212, 191)
+                : effStyle == "sakura" ? Color.FromArgb(244, 114, 182)
+                : effStyle == "cyber" ? Color.FromArgb(34, 211, 238)
+                : this.palette.Accent;
+
+            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Margin = Padding.Empty, BackColor = Theme.Card };
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            var hero = new BufferedPanel { Dock = DockStyle.Fill, BackColor = Theme.Card, Margin = new Padding(0, 0, 0, 10) };
+            hero.Paint += delegate(object sender, PaintEventArgs e) {
+                var g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                var rect = new RectangleF(4f, 4f, Math.Max(20f, hero.Width - 8f), Math.Max(20f, hero.Height - 8f));
+                using (var bg = new LinearGradientBrush(rect,
+                    Color.FromArgb(dark ? 42 : 24, accent),
+                    dark ? Color.FromArgb(22, 26, 36) : Color.FromArgb(246, 248, 252), 135f))
+                using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, 14f))
+                using (var pen = new Pen(Color.FromArgb(dark ? 130 : 95, accent), 1.6f)) {
+                    g.FillPath(bg, path);
+                    g.DrawPath(pen, path);
+                }
+                var imgRect = new RectangleF(rect.X + 20f, rect.Y + 18f, rect.Width - 40f, rect.Height - 36f);
+                bool drew = !String.IsNullOrEmpty(this.imagePath) && CustomDeviceCardImageStore.TryDrawImageFileForPoster(g, this.imagePath, imgRect, this.imageFit, 12f);
+                if (!drew) {
+                    string kind = ShowcaseDeviceEntry.NormalizeKind(this.entry.Kind);
+                    string sym = kind == "other" ? "info" : kind;
+                    float sz = Math.Min(92f, Math.Min(imgRect.Width, imgRect.Height) * 0.52f);
+                    CompactRenderer.DrawSymbol(g, sym, new RectangleF(imgRect.X + (imgRect.Width - sz) / 2f, imgRect.Y + (imgRect.Height - sz) / 2f, sz, sz), accent);
+                }
+            };
+
+            var infoPanel = new FlowLayoutPanel {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                FlowDirection = FlowDirection.TopDown,
+                WrapContents = false,
+                BackColor = Theme.Card,
+                Margin = new Padding(4, 0, 4, 8)
+            };
+            var titleLbl = new Label {
+                Text = this.entry.Name + (!String.IsNullOrWhiteSpace(this.entry.BadgeTag) ? "  [" + this.entry.BadgeTag.Trim() + "]" : ""),
+                Font = new Font(Font.FontFamily, Font.Size + 3f, FontStyle.Bold),
+                ForeColor = this.palette.Foreground,
+                BackColor = Theme.Card,
+                AutoSize = true,
+                Margin = new Padding(0, 0, 0, 4)
+            };
+            infoPanel.Controls.Add(titleLbl);
+            string specsLine = !String.IsNullOrWhiteSpace(this.entry.SpecsText) ? this.entry.SpecsText.Trim() : (this.entry.Subtitle ?? "桌面外设收藏");
+            infoPanel.Controls.Add(Caption(specsLine, false, true));
+            string daysText = this.entry.FormatCompanionDays(DateTime.Now);
+            string acq = ShowcaseDeviceEntry.CleanIsoDate(this.entry.AcquiredDate);
+            if (!String.IsNullOrEmpty(daysText) || acq != null) {
+                var meta = Caption((daysText + (acq != null ? (" · 入手于 " + acq) : "")).Trim(' ', '·'), false, true);
+                meta.ForeColor = accent;
+                infoPanel.Controls.Add(meta);
+            }
+
+            var hintLbl = Caption("该卡片所选「" + this.entry.AmbientStyle + "」为支持者典藏流光质感，赞赏后解锁全套典藏主题、荣誉徽章与一键直连更新。", false, true);
+            hintLbl.Visible = previewCollector;
+            hintLbl.ForeColor = dark ? Color.FromArgb(245, 196, 81) : Color.FromArgb(148, 92, 10);
+            hintLbl.Margin = new Padding(4, 0, 4, 6);
+
+            var buttons = new FlowLayoutPanel {
+                AutoSize = true,
+                Dock = DockStyle.Fill,
+                FlowDirection = FlowDirection.RightToLeft,
+                WrapContents = false,
+                BackColor = Theme.Card,
+                Margin = Padding.Empty
+            };
+            var closeBtn = new ThemedButton(Theme, ThemedButtonKind.Primary) { Text = "关闭", DialogResult = DialogResult.Cancel, AutoSize = true };
+            buttons.Controls.Add(closeBtn);
+            if (previewCollector && openSupportRequested != null) {
+                var unlockBtn = new ThemedButton(Theme) { Text = "了解支持者权益", AutoSize = true };
+                unlockBtn.Click += delegate { Close(); openSupportRequested(); };
+                buttons.Controls.Add(unlockBtn);
+            }
+
+            root.Controls.Add(hero, 0, 0);
+            root.Controls.Add(infoPanel, 0, 1);
+            root.Controls.Add(hintLbl, 0, 2);
+            root.Controls.Add(buttons, 0, 3);
+            Controls.Add(root);
+            CancelButton = closeBtn;
+            ConfigureLayout(root, buttons, delegate(int w) { return 360; });
         }
     }
 }

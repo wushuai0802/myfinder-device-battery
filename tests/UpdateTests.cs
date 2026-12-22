@@ -145,10 +145,10 @@ static class UpdateTests {
             Check(clock.Seconds==160&&output.Length==8&&reports==8,"continuous slow download survives more than 120 seconds");
         }
         foreach(bool eof in new[]{false,true}){
-            clock=new Clock();body=new SlowStream(clock,eof?1:2,1,30);http=SlowHttp(body,-1);
+            clock=new Clock();body=new SlowStream(clock,eof?1:2,1,45);http=SlowHttp(body,-1);
             using(var output=new MemoryStream()){
-                Throws<TimeoutException>(()=>UpdateNetwork.Download(http,uri,output,100,CancellationToken.None,null,clock.Now),"30 second stall fails, including EOF="+eof);
-                Check(output.Length==1&&clock.Seconds==31,"stalled transfer stops before writing late data");
+                Throws<TimeoutException>(()=>UpdateNetwork.Download(http,uri,output,100,CancellationToken.None,null,clock.Now),"45 second stall fails, including EOF="+eof);
+                Check(output.Length==1&&clock.Seconds==46,"stalled transfer stops before writing late data");
             }
         }
         clock=new Clock();body=new SlowStream(clock,90,Enumerable.Repeat(20.0,90).ToArray());http=SlowHttp(body,90);
@@ -1540,7 +1540,144 @@ static class UpdateTests {
             var failPipe=new UpdateDownload(alwaysTimeout,failInstaller,"1.3.4",installDir,Path.Combine(root,"retry-exhaust")){TransientRetryCount=2,TransientRetryDelayMs=0};
             Throws<TimeoutException>(()=>failPipe.InstallForTests(release,CancellationToken.None,null,key.ToXmlString(false)),"#3466: repeated timeouts throw after retry budget exhausted");
             Check(alwaysTimeout.Calls==3&&failInstaller.Starts==0,"#3466: repeated timeouts perform 1 initial + 2 retries");
+
+            // 4) Resumable HTTP 206 stitched after mid-stream IOException with If-Range + disableKeepAlive.
+            byte[] zip202=Zip("2.0.2");
+            var resumeTransport=new ResumableFixture(zip202,key,"2.0.2","\"etag-202\"");
+            var resumeInstaller=new Installer();
+            string resumeRoot=Path.Combine(root,"retry-resume-206");
+            var resumePipe=new UpdateDownload(resumeTransport,resumeInstaller,"2.0.0",installDir,resumeRoot){TransientRetryCount=3,TransientRetryDelayMs=0};
+            var resumeNotices=new List<string>();
+            resumePipe.StatusNotice=delegate(string s){resumeNotices.Add(s);};
+            var resumeRel=Release("2.0.2");
+            resumeTransport.FailZipAtByte=(zip202.Length*2)/5;
+            resumePipe.InstallForTests(resumeRel,CancellationToken.None,null,key.ToXmlString(false));
+            Check(resumeInstaller.Starts==1,"resumable 206 completes verification and starts installer");
+            Check(resumeTransport.RangeOffsets.Count==1&&resumeTransport.RangeOffsets[0]==(zip202.Length*2)/5,"resumable 206 requests exact byte offset");
+            Check(resumeTransport.RangeIfRanges[0]=="\"etag-202\""&&resumeTransport.RangeDisableKeepAlive[0],"resumable 206 sends If-Range and disables keep-alive on retry");
+            Check(resumeNotices.Count>=1&&resumeNotices[0].Contains("断点续传"),"resumable 206 reports resume notice");
+            Check(!UpdateDownload.HasPartialDownload(resumeRoot,"2.0.2"),"resumable 206 cleans up .part after handoff");
+
+            // 5) Server ignores Range and replies 200 -> cleanly overwrites from byte 0.
+            byte[] zip203=Zip("2.0.3");
+            var fullFallback=new ResumableFixture(zip203,key,"2.0.3","\"etag-203\""){IgnoreRange=true,FailZipAtByte=Math.Max(1,zip203.Length/3)};
+            var fallbackInstaller=new Installer();
+            var fallbackPipe=new UpdateDownload(fullFallback,fallbackInstaller,"2.0.0",installDir,Path.Combine(root,"retry-resume-200")){TransientRetryCount=3,TransientRetryDelayMs=0};
+            fallbackPipe.InstallForTests(Release("2.0.3"),CancellationToken.None,null,key.ToXmlString(false));
+            Check(fallbackInstaller.Starts==1,"resumable 200 fallback completes cleanly");
+
+            // 6) HTTP 416 resets stale .part and restarts from 0.
+            byte[] zip204=Zip("2.0.4");
+            var reset416=new ResumableFixture(zip204,key,"2.0.4","\"etag-204\""){Return416OnFirstRange=true,FailZipAtByte=Math.Max(1,zip204.Length/3)};
+            var resetInstaller=new Installer();
+            var resetPipe=new UpdateDownload(reset416,resetInstaller,"2.0.0",installDir,Path.Combine(root,"retry-resume-416")){TransientRetryCount=3,TransientRetryDelayMs=0};
+            resetPipe.InstallForTests(Release("2.0.4"),CancellationToken.None,null,key.ToXmlString(false));
+            Check(resetInstaller.Starts==1&&reset416.Saw416,"HTTP 416 resets .part and succeeds on restart");
+
+            // 7) HTTP 502 / 524 transient gateway errors auto-retry and succeed.
+            Check(UpdateDownload.IsTransientDownloadError(new UpdateHttpFailure(502,null)),"HTTP 502 is transient");
+            Check(UpdateDownload.IsTransientDownloadError(new UpdateHttpFailure(524,null)),"HTTP 524 is transient");
+            Check(UpdateDownload.IsTransientDownloadError(new IOException("transport dropped")),"transport IOException is transient");
+            Check(!UpdateDownload.IsTransientDownloadError(new UpdateHttpFailure(401,null)),"HTTP 401 is not transient");
+            byte[] zip205=Zip("2.0.5");
+            var gwInner=new Http();Signed(gwInner,key,zip205,"2.0.5");
+            var gwFlaky=new FlakyHttp(gwInner){FailFirstCount=2,FailWith=new UpdateHttpFailure(502,null)};
+            var gwInstaller=new Installer();
+            var gwPipe=new UpdateDownload(gwFlaky,gwInstaller,"2.0.0",installDir,Path.Combine(root,"retry-502")){TransientRetryCount=3,TransientRetryDelayMs=0};
+            gwPipe.InstallForTests(Release("2.0.5"),CancellationToken.None,null,key.ToXmlString(false));
+            Check(gwInstaller.Starts==1&&gwFlaky.Calls==5,"HTTP 502 auto-retries twice and completes install");
+
+            // 8) Cross-call persisted .part reuse + CleanStale expiration.
+            byte[] zip206=Zip("2.0.6");
+            string persistRoot=Path.Combine(root,"retry-persist-part");
+            var persistFirst=new ResumableFixture(zip206,key,"2.0.6","\"etag-206\""){FailZipAtByte=Math.Max(1,zip206.Length/2),FailOnEveryRange=true};
+            var persistPipe1=new UpdateDownload(persistFirst,new Installer(),"2.0.0",installDir,persistRoot){TransientRetryCount=0,TransientRetryDelayMs=0};
+            Throws<IOException>(()=>persistPipe1.InstallForTests(Release("2.0.6"),CancellationToken.None,null,key.ToXmlString(false)),"first attempt leaves .part behind after IOException");
+            Check(UpdateDownload.HasPartialDownload(persistRoot,"2.0.6"),"persisted .part remains after failed Install call");
+            var persistSecond=new ResumableFixture(zip206,key,"2.0.6","\"etag-206\"");
+            var persistInst=new Installer();
+            var persistPipe2=new UpdateDownload(persistSecond,persistInst,"2.0.0",installDir,persistRoot){TransientRetryCount=1,TransientRetryDelayMs=0};
+            persistPipe2.InstallForTests(Release("2.0.6"),CancellationToken.None,null,key.ToXmlString(false));
+            Check(persistInst.Starts==1&&persistSecond.RangeOffsets.Count==1&&persistSecond.RangeOffsets[0]==Math.Max(1,zip206.Length/2),"second Install call resumes from persisted .part offset");
+
+            string staleVer=Path.Combine(persistRoot,"2.0.7");Directory.CreateDirectory(staleVer);
+            string stalePart=Path.Combine(staleVer,UpdateTrust.ZipName("2.0.7")+".part");
+            string staleMeta=stalePart+".meta";
+            File.WriteAllBytes(stalePart,new byte[]{1,2,3});
+            File.WriteAllText(staleMeta,"deadbeef|\"e\"");
+            File.SetLastWriteTimeUtc(stalePart,DateTime.UtcNow.AddDays(-2));
+            File.SetLastWriteTimeUtc(staleMeta,DateTime.UtcNow.AddDays(-2));
+            UpdateDownload.CleanStale(persistRoot,DateTime.UtcNow);
+            Check(!File.Exists(stalePart)&&!File.Exists(staleMeta),"CleanStale removes expired .part and .part.meta");
         }
         Console.WriteLine("PASS TransientDownloadRetry: "+(passed-before)+" checks");
+    }
+    sealed class ThrowingReadStream:Stream {
+        readonly byte[] data;
+        readonly int failAfter;
+        int pos;
+        internal ThrowingReadStream(byte[] data,int failAfter){this.data=data;this.failAfter=failAfter;}
+        public override bool CanRead {get{return true;}}
+        public override bool CanSeek {get{return false;}}
+        public override bool CanWrite {get{return false;}}
+        public override long Length {get{return data.Length;}}
+        public override long Position {get{return pos;} set{throw new NotSupportedException();}}
+        public override void Flush(){}
+        public override int Read(byte[] buffer,int offset,int count){
+            if(pos>=failAfter)throw new IOException("simulated transport drop");
+            int take=Math.Min(count,failAfter-pos);
+            Buffer.BlockCopy(data,pos,buffer,offset,take);
+            pos+=take;
+            return take;
+        }
+        public override long Seek(long offset,SeekOrigin origin){throw new NotSupportedException();}
+        public override void SetLength(long value){throw new NotSupportedException();}
+        public override void Write(byte[] buffer,int offset,int count){throw new NotSupportedException();}
+    }
+    sealed class ResumableFixture:IResumableUpdateTransport {
+        readonly byte[] zip,sums,sig;
+        readonly string zipName,etag;
+        internal int FailZipAtByte;
+        internal bool IgnoreRange,Return416OnFirstRange,FailOnEveryRange,Saw416;
+        internal readonly List<long> RangeOffsets=new List<long>();
+        internal readonly List<string> RangeIfRanges=new List<string>();
+        internal readonly List<bool> RangeDisableKeepAlive=new List<bool>();
+        internal ResumableFixture(byte[] zip,RSACryptoServiceProvider key,string version,string etag){
+            this.zip=zip;this.etag=etag;this.zipName=UpdateTrust.ZipName(version);
+            string hash;using(var sha=SHA256.Create())hash=BitConverter.ToString(sha.ComputeHash(zip)).Replace("-","").ToLowerInvariant();
+            sums=Encoding.UTF8.GetBytes(hash+"  "+zipName+"\r\n");
+            sig=key.SignData(sums,CryptoConfig.MapNameToOID("SHA256"));
+        }
+        public UpdateResponse Get(Uri uri,CancellationToken token){return GetRange(uri,0,null,null,false,token);}
+        public UpdateResponse Get(Uri uri,string ifNoneMatch,bool acceptCompressed,CancellationToken token){return GetRange(uri,0,null,null,false,token);}
+        public UpdateResponse Get(Uri uri,string ifNoneMatch,bool acceptCompressed,string supporterToken,CancellationToken token){return GetRange(uri,0,null,supporterToken,false,token);}
+        public UpdateResponse GetRange(Uri uri,long rangeFrom,string ifRange,string supporterToken,bool disableKeepAlive,CancellationToken token){
+            string path=uri.AbsolutePath;
+            if(path.EndsWith("/SHA256SUMS.txt",StringComparison.Ordinal))return new UpdateResponse(200,new MemoryStream(sums),sums.Length,null,null);
+            if(path.EndsWith("/SHA256SUMS.txt.sig",StringComparison.Ordinal))return new UpdateResponse(200,new MemoryStream(sig),sig.Length,null,null);
+            if(rangeFrom>0){
+                RangeOffsets.Add(rangeFrom);
+                RangeIfRanges.Add(ifRange);
+                RangeDisableKeepAlive.Add(disableKeepAlive);
+                if(Return416OnFirstRange&&!Saw416){
+                    Saw416=true;
+                    return new UpdateResponse(416,new MemoryStream(new byte[0]),0,null,null,null,null,etag,"bytes */"+zip.Length);
+                }
+                if(!IgnoreRange){
+                    int offset=(int)rangeFrom;
+                    int len=zip.Length-offset;
+                    byte[] slice=new byte[len];
+                    Buffer.BlockCopy(zip,offset,slice,0,len);
+                    Stream body=FailOnEveryRange?(Stream)new ThrowingReadStream(slice,0):new MemoryStream(slice);
+                    return new UpdateResponse(206,body,len,null,null,null,null,etag,"bytes "+offset+"-"+(zip.Length-1)+"/"+zip.Length);
+                }
+            }
+            if(FailZipAtByte>0&&rangeFrom==0){
+                int cut=FailZipAtByte;
+                FailZipAtByte=0;
+                return new UpdateResponse(200,new ThrowingReadStream(zip,cut),zip.Length,null,null,null,null,etag,null);
+            }
+            return new UpdateResponse(200,new MemoryStream(zip),zip.Length,null,null,null,null,etag,null);
+        }
     }
 }

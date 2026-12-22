@@ -6267,3 +6267,19 @@ For 342D:E554 (#2728), [NUT108 type check](https://github.com/lie-jiu/nut108-dri
 - **#3606　玄派玄熊猫 P1（`3554:F5A9`，`engine/providers/pulsar.py` + `engine/topology.py`，Grade C 待实机验证）**：用户诊断显示 `"MpandaMouse"`（`ver=0120`，`Compx`）暴露 `MI_01 Col05 FF02:0002`（`i:08=17`, `o:08=17`），与已实证 `3554:F5A2` / `3554:F5AC` 同源。纳入 `MPANDA_STRICT_IDS` 与 `topology.py` 严格 17B Report `0x08` 描述符门控（未证明零发送、不开放 DPI、充电未知）。
 - **#3627 / #3626　`RK2.4G Dongle`（`342D:E487` MI_02，`engine/providers/aula_keyboard.py`，Grade C 待实机验证）**：用户诊断显示 `342D:E487` `"RK2.4G Dongle"`（`Hangsheng`，`ver=2004`）的 `FF60:0061` 无编号 `33/33B` 报告位于 `MI_02`。保留 `RK_SONIX_INTERFACE = 1` 常量兼容旧单测并新增 `RK_SONIX_INTERFACES = frozenset({1, 2})`，仍严格门控精确产品名、有效 `physical_id` 与双方向 `33/33B` 报告证明。
 - **#3626　`CROCIRIS T7 GT`（`36F9:F009`，`engine/families/builtin/xiberia_actions_4801.json` + `engine/families/__init__.py`，Grade C 待实机验证）**：用户诊断显示 `"crociris T7 GT"`（`Actions`）暴露 `MI_00 Col03 FF90:0001`（`i:55=64`, Constant-only `o:55=64`）与伴生 `FF82:0001`（忽略），与 `36F9:F039` / `36F9:C009` 完全同源。纳入 `xiberia_actions_4801` 并登记 `_RECEIVER_PARENTS`；保留 `10D6:4801` 仅限 `"XIBERIA K03S"` 的红线（`10D6:4801 S21GS` 仍严格排除）。
+
+### HECATE G5 Wireless (`35BB:A008`, Grade D `observedUnsupported`)
+
+- Real-hardware test reported in `#3716` (2026-12-21, Windows 11, same PID as `#3723`) confirms `35BB:A008` (`"HECATE G5无线版"`, Jieli Technology) matches the Grade D `35BB:A209` (`hecate_g2_35bb_a209_observed`) fingerprint with no readable 2.4G battery channel:
+  - `MI_03` exposes `000C:0001` (In=3 consumer keys, verified active on 2.4G link), `FF02:0002` (In=64 / Out=64 / Feature=0, Report ID `0x02`), and `000C:0001` (In=2 / Out=2 / Feature=16, Report ID `0xED`).
+  - Writing `02 35 BB 01 00` (+ 59 zero bytes) on `FF02:0002` yields 0 replies across 3 attempts (600 ms and 1500 ms windows); 300 s passive listen yields 0 frames.
+  - Read-only `Feature 0xED` returns the identical static frame observed on `35BB:A209`: `ED 07 00 05 00 01 02 0A 0D 00 00 00 00 00 00 00`.
+  - Vendor software (`HECATE Gaming Center`) exposes no battery page; only Bluetooth HFP (`DEVPKEY_Bluetooth_Battery`) exposes battery on this headset. Recorded in `engine/compatibility.json` `observedUnsupported` (Grade D, zero writes) to avoid duplicate effort unless official firmware adds 2.4G reporting. [Issue #3716](https://github.com/wushuai0802/myfinder-device-battery/issues/3716), [Issue #3723](https://github.com/wushuai0802/myfinder-device-battery/issues/3723)
+
+### 2026-12-22 (#3314, #3627/#3651)
+
+- **#3314　高斯 `GANSS GS3075T`（`05AC:024F` `"GS3075T 2.4G"`，`engine/providers/aula_keyboard.py` + `engine/topology.py`，Grade C 待实机验证）**：
+  - 用户 `#3314` 诊断显示 `05AC:024F` `"GS3075T 2.4G"`（`ver=0138`）暴露 `MI_03 FF60:0061` 无编号双向 `33/33B`（`i:00=33/33`, `o:00=33/33`）与 `MI_04 FF59:0061` `65/65B`，并补充官方网页驱动入口 `https://ganss.driveall.cn/custom-keys`，与既有 `GS3104T-PRO` / `GS3108T-PRO` 完全同源。
+  - 将 `"GS3075T 2.4G": "GANSS GS3075T"` 加入 `GANSS_PRODUCTS`（自动纳入 `F108_PRODUCTS` 与 `SONIX_AA1018_FALLBACK_PRODUCTS`，支持 `20 01` 与 `AA 10 18` 只读查询）及 `topology.py` `MI_03` 33B 描述符证明白名单；严禁打开 `MI_04 FF59:0061` `65B`。
+- **#3627 / #3651　`RK2.4G Dongle`（`342D:E487`）`topology.py` `MI_02` 证明补漏**：
+  - 对齐 `aula_keyboard.py` 的 `RK_SONIX_INTERFACES = frozenset({1, 2})`，将 `engine/topology.py` 中 `0x342D:0xE487` 的 `battery_caps` 描述符证明条件从 `interface_number == 1` 放宽为 `interface_number in (1, 2)`，防止 Windows 上 `MI_02` 漏走双向 `33/33B` 证明。

@@ -605,7 +605,13 @@ static class AudioSettingsTests {
                 var usbEntry=new ShowcaseDeviceEntry {
                     Id=DeviceSettings.BuildUsbShowcaseKey(0x05AC,0x024F,"INFI75-1.1"),
                     Name="INFI75-1.1",Kind="keyboard",Subtitle="USB 有线 · 桌面展示",TransportLabel="USB 有线",
-                    VendorId=0x05AC,ProductId=0x024F,AudioRole="none",ShowInTrayPanel=true,Hidden=false
+                    VendorId=0x05AC,ProductId=0x024F,AudioRole="none",ShowInTrayPanel=true,Hidden=false,
+                    ActionType="url",ActionTarget="https://example.com/driver",BadgeTag="磁轴 · 8K",SpecsText="佳达隆磁玉轴",AcquiredDate="2026-10-01",AmbientStyle="gold"
+                };
+                var badUrlEntry=new ShowcaseDeviceEntry {
+                    Id=DeviceSettings.BuildCustomShowcaseKey(),
+                    Name="Unsafe Url Card",Kind="other",AudioRole="none",ShowInTrayPanel=true,
+                    ActionType="url",ActionTarget="javascript:alert(1)",AmbientStyle="aurora"
                 };
                 var micEntry=new ShowcaseDeviceEntry {
                     Id=DeviceSettings.BuildAudioShowcaseKey("ep-mic-1"),
@@ -613,9 +619,14 @@ static class AudioSettingsTests {
                     AudioRole="input",InputEndpointId="ep-mic-1",ShowInTrayPanel=true,Hidden=false
                 };
                 DeviceSettings.UpsertShowcaseDevice(scPref,usbEntry,true);
+                DeviceSettings.UpsertShowcaseDevice(scPref,badUrlEntry,true);
                 DeviceSettings.UpsertShowcaseDevice(scPref,micEntry,true);
-                Check(!DeviceSettings.FindShowcaseDevice(scPref,usbEntry.Id).ShowInTrayPanel,"non-audio showcase entry forces ShowInTrayPanel=false");
+                Check(DeviceSettings.FindShowcaseDevice(scPref,usbEntry.Id).ShowInTrayPanel,"non-audio showcase entry preserves ShowInTrayPanel=true (#3710)");
+                Check(DeviceSettings.FindShowcaseDevice(scPref,usbEntry.Id).ActionTarget=="https://example.com/driver","safe https url persists");
+                Check(DeviceSettings.FindShowcaseDevice(scPref,badUrlEntry.Id).ActionTarget==null,"unsafe javascript url is stripped");
+                Check(DeviceSettings.FindShowcaseDevice(scPref,usbEntry.Id).EffectiveAmbientStyle(null)=="subtle","collector ambient style degrades to subtle without supporter badge");
                 Check(DeviceSettings.FindShowcaseDevice(scPref,micEntry.Id).ShowInTrayPanel,"audio showcase entry preserves ShowInTrayPanel=true");
+                DeviceSettings.RemoveShowcaseDevice(scPref,badUrlEntry.Id);
                 DeviceSettings.SetShowcaseDeviceHidden(scPref,usbEntry.Id,true);
                 Check(DeviceSettings.FindShowcaseDevice(scPref,usbEntry.Id).Hidden&&!scPref.HiddenDeviceIds.Contains(usbEntry.Id),"showcase eye hide stores on entry without polluting HiddenDeviceIds");
                 scPref.HiddenDeviceIds.Add(usbEntry.Id);

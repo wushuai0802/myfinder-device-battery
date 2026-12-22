@@ -30,6 +30,13 @@ namespace AtkBatteryTray {
             if(card==null)return -1;
             if(card.NativeMouse)return 2;if(card.NativeHeadset)return 3;if(card.AudioOnly)return 200;
             if(layout==null)return -1;
+            if(card.ShowcaseDisplay){
+                int dIdx=0;
+                for(int i=0;i<layout.All.Count;i++){
+                    var c=layout.All[i];
+                    if(c!=null&&c.ShowcaseDisplay){if(c==card)return PopupPages.ShowcaseActionIdBase+dIdx;dIdx++;}
+                }
+            }
             int index=layout.All.IndexOf(card);return index>=0?1000+index:-1;
         }
         internal static void Arrange(WirelessLayout layout,int offset,int maximumHeight,int controlOffset=0) {
@@ -40,7 +47,7 @@ namespace AtkBatteryTray {
             var mice=layout.All.FindAll(delegate(WirelessCard card){return card!=null&&!card.Hidden&&DpiCount(card)>0;});
             mice.Sort(delegate(WirelessCard a,WirelessCard b){return a.NativeMouse==b.NativeMouse?layout.All.IndexOf(a).CompareTo(layout.All.IndexOf(b)):a.NativeMouse?-1:1;});
             foreach(var card in mice){int count=DpiCount(card);grid.Groups.Add(new GridControlGroup {Card=card,Count=count,Title=new RectangleF(12,y,VisualDesign.PanelWidth-24,TitleHeight),Track=new RectangleF(10,y+TitleHeight,VisualDesign.PanelWidth-20,VisualDesign.SelectionTrackHeight(count))});y+=TitleHeight+VisualDesign.SelectionTrackHeight(count)+8;}
-            var audio=layout.All.Find(delegate(WirelessCard card){return card!=null&&!card.Hidden&&(card.NativeHeadset||card.AudioOnly);})??layout.All.Find(delegate(WirelessCard card){return card!=null&&!card.Hidden&&card.Kind=="headset"&&!card.ShowcaseAudio;});
+            var audio=layout.All.Find(delegate(WirelessCard card){return card!=null&&!card.Hidden&&(card.NativeHeadset||card.AudioOnly);})??layout.All.Find(delegate(WirelessCard card){return card!=null&&!card.Hidden&&card.Kind=="headset"&&!card.IsShowcase;});
             if(audio!=null){grid.Groups.Add(new GridControlGroup {Card=audio,Audio=true,Count=2,Title=new RectangleF(12,y,VisualDesign.PanelWidth-24,TitleHeight),Track=new RectangleF(10,y+TitleHeight,VisualDesign.PanelWidth-VisualDesign.MicrophoneWidth-26,VisualDesign.SelectionHeight)});y+=TitleHeight+VisualDesign.SelectionHeight+8;}
             foreach(var sc in layout.All){
                 if(sc==null||sc.Hidden||!sc.ShowcaseAudio||sc.Showcase==null||!sc.Showcase.HasAudioCapability)continue;
@@ -53,10 +60,11 @@ namespace AtkBatteryTray {
             if(grid.Groups.Count==0)y=0;
             grid.ContentHeight=(int)y;
             int volumeHeight=layout.HasVolume?VisualDesign.SystemVolumeHeightFor(layout.VolumeCollapsed)+2:0;
-            int groupHeight=Math.Min(grid.ContentHeight,Math.Max(0,safeMaxHeight-(TileHeight+8)-VisualDesign.FooterHeight-volumeHeight));
+            float stripReserve=layout.HasSupporterStrip?(WirelessLayout.SupporterStripHeight+WirelessLayout.SupporterStripGap):0f;
+            int groupHeight=Math.Min(grid.ContentHeight,Math.Max(0,safeMaxHeight-(TileHeight+8)-VisualDesign.FooterHeight-volumeHeight-(int)stripReserve));
             int controlsHeight=groupHeight+volumeHeight;
             grid.MaximumScroll=grid.ContentHeight-groupHeight;
-            int rows=Math.Max(1,(layout.All.Count+1)/2),available=safeMaxHeight-controlsHeight-8-VisualDesign.FooterHeight;
+            int rows=Math.Max(1,(layout.All.Count+1)/2),available=safeMaxHeight-controlsHeight-8-VisualDesign.FooterHeight-(int)stripReserve;
             long visibleCapacity=((long)available+8)/(TileHeight+8);
             grid.VisibleRows=Math.Min(rows,(int)Math.Max(1L,Math.Min((long)rows,visibleCapacity)));
             layout.Start=Math.Max(0,Math.Min(offset/2,rows-grid.VisibleRows))*2;
@@ -71,7 +79,20 @@ namespace AtkBatteryTray {
             int topInset=grid.Overflow?8:0;
             grid.Viewport=new RectangleF(0,controlsTop+topInset,VisualDesign.PanelWidth,Math.Max(0,groupHeight-topInset));
             foreach(var group in grid.Groups){group.Viewport=grid.Viewport;group.Title.Offset(0,controlsTop);group.Track.Offset(0,controlsTop);if(!group.Audio)group.Card.DpiTrack=group.Track;}
-            layout.VolumeTop=controlsTop+groupHeight;layout.Footer=grid.Controls.Bottom;grid.ScrollTo(controlOffset);
+            layout.VolumeTop=controlsTop+groupHeight;
+            if(layout.HasSupporterStrip){
+                layout.SupporterStripTop=grid.Controls.Bottom+WirelessLayout.SupporterStripGap;
+                layout.SupporterStripRect=new RectangleF(0f,layout.SupporterStripTop,VisualDesign.PanelWidth,WirelessLayout.SupporterStripHeight);
+                layout.Footer=layout.SupporterStripRect.Bottom+VisualDesign.MainFooterGap;
+            }else{
+                layout.Footer=grid.Controls.Bottom;
+            }
+            if(layout.HasCompactSupporterBadge){
+                var moreRect=VisualDesign.FooterMoreRect(layout.Footer);
+                float rightEdge=(layout.Paged?VisualDesign.FooterPageRect(layout.Footer,false).Left:moreRect.Left)-5f;
+                layout.CompactSupporterRect=new RectangleF(rightEdge-WirelessLayout.CompactSupporterWidth,moreRect.Y,WirelessLayout.CompactSupporterWidth,moreRect.Height);
+            }
+            grid.ScrollTo(controlOffset);
         }
         internal void ScrollTo(int offset){
             int maxScroll=Math.Max(0,MaximumScroll);

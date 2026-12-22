@@ -23,6 +23,7 @@ static class TrayInteractionTests {
     static readonly MethodInfo FormDeactivate=typeof(Form).GetMethod("OnDeactivate",PrivateInstance);
     static readonly MethodInfo ShowDetails=typeof(TrayContext).GetMethod("ShowDetails",PrivateInstance);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll",EntryPoint="GetWindowLongPtrW")] static extern IntPtr GetWindowLongPtr(IntPtr hwnd,int index);
     sealed class ActivationProbe:NativeWindow,IDisposable {
         readonly Details popup;
         internal bool NativeFocusLoss;
@@ -423,6 +424,57 @@ static class TrayInteractionTests {
         }
     }
 
+    static void TopMostAndConsoleCoexistence() {
+        const int WM_ACTIVATE=0x0006;
+        const int WS_EX_TOPMOST=0x00000008;
+        using(var f=new Fixture()) {
+            var details=f.Open();
+            Check(details.TopMost,"Details popup sets TopMost=true");
+            long exStyle=GetWindowLongPtr(details.Handle,-20).ToInt64();
+            Check((exStyle&WS_EX_TOPMOST)!=0,"Details live HWND includes WS_EX_TOPMOST");
+
+            // Simulate native WM_ACTIVATE(WA_INACTIVE, peer=same-process console) inside 600ms open guard window
+            using(var fakeCc=new Form {StartPosition=FormStartPosition.Manual,Left=200,Top=200,Width=400,Height=300,ShowInTaskbar=false}) {
+                var ccHandle=fakeCc.Handle;
+                var wndProc=typeof(Control).GetMethod("WndProc",PrivateInstance);
+                var msg=Message.Create(details.Handle,WM_ACTIVATE,IntPtr.Zero,ccHandle);
+                // Re-open to get fresh 600ms guard window
+                details.Reveal();
+                PumpFor(30);
+                wndProc.Invoke(details,new object[]{msg});
+                Deactivate(details);
+                PumpFor(80);
+                Check(!details.IsDisposed&&!details.IsClosing&&!details.DeferredDeactivationPending,"native WM_ACTIVATE(WA_INACTIVE) to same-process window near tray anchor is suppressed inside open guard");
+
+                // After guard window expires (>600ms), native deactivation must close normally
+                PumpFor(620);
+                var msgLate=Message.Create(details.Handle,WM_ACTIVATE,IntPtr.Zero,ccHandle);
+                wndProc.Invoke(details,new object[]{msgLate});
+                Deactivate(details);
+                Until(delegate{return details.IsDisposed;},"native WM_ACTIVATE(WA_INACTIVE) after open guard closes popup normally");
+            }
+        }
+        // Moving pointer onto an open ControlCenterForm with LeftDown=true must close even inside the guard window
+        using(var f=new Fixture()) {
+            f.Context.ShowControlCenter();
+            var cc=f.Context.ActiveControlCenter;
+            Check(cc!=null&&!cc.IsDisposed,"test fixture opened real ControlCenterForm");
+            cc.StartPosition=FormStartPosition.Manual;
+            cc.Bounds=new System.Drawing.Rectangle(300,300,860,580);
+            Application.DoEvents();
+            var details=f.Open();
+            var wndProc=typeof(Control).GetMethod("WndProc",PrivateInstance);
+            f.Context.CursorPosition=delegate{return new System.Drawing.Point(500,500);};
+            f.LeftDown=true;
+            var msgClickCc=Message.Create(details.Handle,WM_ACTIVATE,IntPtr.Zero,cc.Handle);
+            wndProc.Invoke(details,new object[]{msgClickCc});
+            Deactivate(details);
+            Check(details.DeferredDeactivationPending,"clicking onto ControlCenterForm inside guard window is NOT suppressed");
+            f.LeftDown=false;
+            Until(delegate{return details.IsDisposed;},"releasing click on ControlCenterForm closes popup normally");
+        }
+    }
+
     static void LocalizationSecurityAndFormatGuards() {
         // 1. ParseContent strips Bidi/control/lone-surrogate chars, preserves \n/\t and valid pairs, and caps value length
         string pair="\uD83D\uDDB1";
@@ -544,6 +596,7 @@ static class TrayInteractionTests {
             Run("queued deferred close cancellation",StaleDeferredClose);
             Run("drag out without tray mouse-up",DragOutWithoutMouseUp);
             Run("pin hover card on click lifecycle",PinHoverCardOnClickLifecycle);
+            Run("TopMost popup and ControlCenterForm deactivation coexistence",TopMostAndConsoleCoexistence);
             Run("PopupAccessibility stale navigate, scale, null and disposed guards",PopupAccessibilityGuards);
             Run("Localization reparse, atomic export, Bidi/surrogate, and format width guards",LocalizationSecurityAndFormatGuards);
             Console.WriteLine("PASS "+checks+" tray interaction checks across "+cases+" scenarios; real NotifyIcon callbacks and owned test forms, fake hardware/audio/physical-button readers, no settings writes");

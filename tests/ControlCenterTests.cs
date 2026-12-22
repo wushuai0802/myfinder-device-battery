@@ -5197,6 +5197,154 @@ static class ControlCenterTests {
         var bridges = ControlCenterOverviewCard.ComputeSparklineGapBridges(sparkPts, sparkSegs, 4f);
         Check(bridges.Count == 1 && bridges[0][0] == sparkPts[2] && bridges[0][1] == sparkPts[3],
             "#3688 ComputeSparklineGapBridges bridges adjacent valid drawn segments only");
+
+        // 11. #3717 Ctrl+K search alignment + #3752 SupporterClaimDialog local claim dedup
+        var searchHits = ControlCenterSearchIndex.Search("记住上次电量", 6);
+        Check(searchHits.Exists(it => it.Page == ControlCenterPage.Settings && it.Title.Contains("跨重启保留读数") && it.Title.Contains("后台同步间隔")),
+            "#3717 searching 记住上次电量 hits aligned settings item");
+        var dedupStore = new FeedbackStore(null);
+        dedupStore.Change(d => {
+            var now = DateTime.UtcNow;
+            d.Records.Add(new FeedbackRecord {
+                Number = 3752,
+                Url = "https://github.com/wushuai0802/myfinder-device-battery/issues/3752",
+                Category = "other",
+                State = "open",
+                Summary = "[赞赏感谢码登记][MF-5663]",
+                CreatedAt = now,
+                LastActivityAt = now
+            });
+            d.Records.Add(new FeedbackRecord {
+                Number = 3691,
+                Url = "https://github.com/wushuai0802/myfinder-device-battery/issues/3691",
+                Category = "other",
+                State = "closed",
+                Summary = "[赞赏感谢码登记][MF-9758]",
+                CreatedAt = now,
+                LastActivityAt = now
+            });
+        });
+        var hitOpen = SupporterClaimDialog.FindExistingOpenClaim(dedupStore, "mf-5663");
+        Check(hitOpen != null && hitOpen.Number == 3752, "#3752 FindExistingOpenClaim matches open duplicate claim case-insensitively");
+        Check(SupporterClaimDialog.FindExistingOpenClaim(dedupStore, "MF-9758") == null, "#3752 FindExistingOpenClaim ignores closed claim");
+        Check(SupporterClaimDialog.FindExistingOpenClaim(dedupStore, "MF-1111") == null, "#3752 FindExistingOpenClaim ignores unrelated claim");
+    }
+
+    static void UxPolishHonorTrialAndPopupModesRegression() {
+        // 1. ThemedDropdownHelper toggle / reopen suppression
+        using (var host = new Form())
+        using (var anchor = new Button { Text = "Pick" }) {
+            host.Controls.Add(anchor);
+            Check(!ThemedDropdownHelper.ShouldSuppressReopen(anchor), "dropdown helper does not suppress untouched anchor");
+        }
+
+        // 2. SupporterTrialManager DPAPI daily limit, stop guard, expiry, and rollback guard
+        string trialFile = Path.Combine(output, "supporter-trial-test.dat");
+        if (File.Exists(trialFile)) File.Delete(trialFile);
+        var prevOverride = SupporterTrialManager.TrialFilePathOverride;
+        var prevClock = SupporterTrialManager.UtcNowProvider;
+        DateTime fakeUtc = new DateTime(2026, 12, 22, 2, 0, 0, DateTimeKind.Utc);
+        try {
+            SupporterTrialManager.TrialFilePathOverride = trialFile;
+            SupporterTrialManager.UtcNowProvider = delegate { return fakeUtc; };
+            SupporterTrialManager.ResetCacheForTests();
+            Check(!SupporterTrialManager.IsTrialActive && SupporterTrialManager.CanStartTodayTrial, "trial starts inactive and eligible today");
+
+            var showcaseGold = new ShowcaseDeviceEntry { Id = "showcase:custom:GOLD", Name = "KB", Kind = "keyboard", AmbientStyle = "gold", ShowInTrayPanel = true };
+            Check(SupporterTrialManager.EffectiveAmbientStyleForUser(showcaseGold, null) == "subtle", "free user without trial downgrades gold ambient to subtle");
+
+            string msg;
+            Check(SupporterTrialManager.TryStartTrial("obsidian", out msg) && SupporterTrialManager.IsTrialActive, "TryStartTrial enables today's 3-minute trial");
+            Check(SupporterTrialManager.ActiveTrialStyle == "obsidian" && SupporterTrialManager.RemainingSeconds >= 179 && SupporterTrialManager.RemainingSeconds <= 180, "trial stores obsidian style and 180s window");
+            Check(SupporterTrialManager.EffectiveAmbientStyleForUser(showcaseGold, null) == "gold", "free user inside active trial renders gold collector ambient");
+            Check(File.Exists(trialFile) && File.ReadAllBytes(trialFile).Length > 16, "trial state persists DPAPI blob on disk");
+
+            // Switching style inside active trial keeps same window
+            SupporterTrialManager.SwitchTrialStyleIfActive("cyber");
+            Check(SupporterTrialManager.ActiveTrialStyle == "cyber", "SwitchTrialStyleIfActive updates active style");
+
+            // Clock rollback cannot extend remaining seconds beyond TrialDurationSeconds + 5
+            fakeUtc = fakeUtc.AddHours(-2);
+            SupporterTrialManager.ResetCacheForTests();
+            Check(!SupporterTrialManager.IsTrialActive, "clock rollback invalidates tampered trial window");
+
+            // Normal advance + StopTrial does not allow re-starting same local day
+            fakeUtc = new DateTime(2026, 12, 22, 2, 1, 0, DateTimeKind.Utc);
+            SupporterTrialManager.ResetCacheForTests();
+            Check(SupporterTrialManager.IsTrialActive, "trial remains valid when clock is back within window");
+            SupporterTrialManager.StopTrial();
+            Check(!SupporterTrialManager.IsTrialActive && !SupporterTrialManager.CanStartTodayTrial, "StopTrial prevents re-triggering trial on same day");
+            Check(!SupporterTrialManager.TryStartTrial("aurora", out msg), "second trial attempt on same day is rejected");
+
+            // Next day unlocks fresh trial
+            fakeUtc = fakeUtc.AddDays(1);
+            Check(SupporterTrialManager.CanStartTodayTrial, "next local day resets daily trial eligibility");
+            Check(SupporterTrialManager.TryStartTrial("sakura", out msg) && SupporterTrialManager.IsTrialActive, "next local day allows starting new trial");
+            fakeUtc = fakeUtc.AddSeconds(185);
+            Check(!SupporterTrialManager.IsTrialActive, "trial expires automatically after 180 seconds");
+            Check(SupporterTrialManager.EffectiveAmbientStyleForUser(showcaseGold, null) == "subtle", "expired trial downgrades collector ambient back to subtle");
+
+            // 3. PopupSupporterMode zero-banner contract for free users (even with showcase cards)
+            var prefFree = new AudioBindings { ReducedMotion = true, RememberReadings = false, PopupSupporterMode = "card" };
+            DeviceSettings.UpsertShowcaseDevice(prefFree, new ShowcaseDeviceEntry { Id = "showcase:custom:DISP", Name = "Desk", Kind = "keyboard", ShowInTrayPanel = true });
+            DeviceSettings.UseTransientConfiguration(prefFree);
+            using (var ctxFree = new TrayContext(false, delegate(bool b) { return new MouseSnapshot(); }, null, null, null, false, null, null, null, delegate { return false; })) {
+                var layoutFree = WirelessLayout.Build(ctxFree, 0, 1000, false, 0, false);
+                Check(!layoutFree.HasSupporterStrip && !layoutFree.HasCompactSupporterBadge, "free user outside trial shows zero supporter banner even with showcase card");
+
+                // Free user inside active trial shows lightweight trial strip
+                fakeUtc = fakeUtc.AddDays(1);
+                SupporterTrialManager.TryStartTrial("gold", out msg);
+                var layoutTrial = WirelessLayout.Build(ctxFree, 0, 1000, false, 0, false);
+                Check(layoutTrial.HasSupporterStrip && !layoutTrial.HasCompactSupporterBadge, "free user inside trial shows trial strip in tray popup");
+                SupporterTrialManager.StopTrial();
+            }
+
+            // 4. SupporterPopupMode round-trip & frameless SupporterHonorDialog preview mode
+            var prefMode = new AudioBindings { ReducedMotion = true, RememberReadings = false, PopupSupporterMode = "compact" };
+            string modePath = Path.Combine(output, "popup-supporter-mode.json");
+            DeviceSettings.SaveBindings(modePath, prefMode);
+            var loadedMode = DeviceSettings.LoadBindings(modePath);
+            Check(loadedMode != null && loadedMode.PopupSupporterMode == "compact", "DeviceSettings persists PopupSupporterMode=compact");
+            Check(AudioBindings.NormalizePopupSupporterMode("OFF") == "off" && AudioBindings.NormalizePopupSupporterMode("bad") == "card", "NormalizePopupSupporterMode clamps invalid values to card");
+
+            bool openedSponsor = false;
+            using (var preview = new SupporterHonorDialog(ThemePalette.Current(true), true, 1f, null, false, null, null, null, "obsidian", null, "card", null, delegate { openedSponsor = true; })) {
+                Check(preview.FormBorderStyle == FormBorderStyle.None, "SupporterHonorDialog uses frameless FormBorderStyle.None");
+                preview.Opacity = 0; preview.ShowInTaskbar = false; preview.Show(); Application.DoEvents();
+                Check(FindByName(preview, "SupporterHonorHeaderBar") != null, "SupporterHonorDialog includes frameless draggable header bar");
+                Check(FindByName(preview, "SupporterPopupModeSegments") != null, "SupporterHonorDialog includes PopupSupporterMode segmented switcher");
+                Check(FindByName(preview, "SupporterHonorSponsorPageButton") != null, "preview mode includes sponsor page button");
+                preview.SelectCardTheme("cyber");
+                Check(preview.ActiveCardTheme == "cyber", "preview mode allows live switching all 5 card finishes");
+                preview.Close();
+            }
+            Check(!openedSponsor, "preview dialog does not open sponsor page without click");
+
+            // Active supporter dialog switches PopupSupporterMode callback
+            var supBadge = new SupporterBadgeInfo("Tester", "rocket", "founder", "核心赞助者", "2026-12-22");
+            string pickedMode = null;
+            using (var honor = new SupporterHonorDialog(ThemePalette.Current(true), true, 1f, supBadge, true, null, null, null, "obsidian", null, "card", delegate(string m) { pickedMode = m; })) {
+                honor.Opacity = 0; honor.ShowInTaskbar = false; honor.Show(); Application.DoEvents();
+                var offSeg = FindByName(honor, "SupporterPopupMode-off");
+                Check(offSeg != null && honor.ActivePopupMode == "card", "honor dialog initializes ActivePopupMode=card");
+                honor.Close();
+            }
+            Check(pickedMode == null, "closing dialog without clicking mode segment leaves callback silent");
+
+            // 5. ControlCenterToast compatibility without per-frame SetWindowRgn
+            using (var toast = new ControlCenterToast(ThemePalette.Current(false), false, 1f)) {
+                toast.ShowMessage("已保存", ControlCenterToastTone.Success, 2000);
+                Check(toast.Visible && toast.ToastText == "已保存" && toast.ToastTone == ControlCenterToastTone.Success, "ControlCenterToast preserves Visible/ToastText/ToastTone contract");
+                toast.BeginDismiss(false);
+                Check(!toast.Visible, "ControlCenterToast immediate dismiss hides toast cleanly");
+            }
+        } finally {
+            SupporterTrialManager.TrialFilePathOverride = prevOverride;
+            SupporterTrialManager.UtcNowProvider = prevClock;
+            SupporterTrialManager.ResetCacheForTests();
+            try { if (File.Exists(trialFile)) File.Delete(trialFile); } catch (Exception ex) { SafeDiagnostic.Transition("test_cleanup", "trial:" + ex.GetType().Name); }
+        }
     }
 
     [STAThread]
@@ -5246,6 +5394,7 @@ static class ControlCenterTests {
         Run("supporter rail sync, universal merge, unified photos, popup modes, and pro features", ProFeaturesUnifiedPhotosAndBadgeSyncRegression);
         Run("font crispness, real JSON skin live preview, 9-page IA, and perks panel non-collapse", TestFontCrispnessSkinLivePreviewAndSidebarIA);
         Run("v2.0.0 milestone features, claim code issuer contract, and local device-image API", V200MilestoneFeaturesRegression);
+        Run("UX polish: dropdown guard, DPAPI daily trial, popup supporter modes, frameless honor dialog, layered toast", UxPolishHonorTrialAndPopupModesRegression);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

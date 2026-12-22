@@ -454,6 +454,11 @@ namespace AtkBatteryTray {
                                 float dw = bmp.Width * scale, dh = bmp.Height * scale;
                                 DrawBitmapWithOptionalDim(g, bmp, new RectangleF(rect.X + (rect.Width - dw) / 2f, rect.Y + (rect.Height - dh) / 2f, dw, dh), dimmed, renderKeyPrefix, norm);
                             }
+                            g.Restore(saved);
+                            saved = g.Save();
+                            using (var rimPen = new Pen(Color.FromArgb(30, 128, 128, 128), 1.0f)) {
+                                g.DrawEllipse(rimPen, rect);
+                            }
                         } else {
                             float r = Math.Min(6f, Math.Min(rect.Width, rect.Height) * 0.22f);
                             using (var clipPath = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, r)) {
@@ -461,6 +466,12 @@ namespace AtkBatteryTray {
                                 float scale = Math.Max(rect.Width / Math.Max(1f, bmp.Width), rect.Height / Math.Max(1f, bmp.Height));
                                 float dw = bmp.Width * scale, dh = bmp.Height * scale;
                                 DrawBitmapWithOptionalDim(g, bmp, new RectangleF(rect.X + (rect.Width - dw) / 2f, rect.Y + (rect.Height - dh) / 2f, dw, dh), dimmed, renderKeyPrefix, norm);
+                            }
+                            g.Restore(saved);
+                            saved = g.Save();
+                            using (var rimPath = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, r))
+                            using (var rimPen = new Pen(Color.FromArgb(30, 128, 128, 128), 1.0f)) {
+                                g.DrawPath(rimPen, rimPath);
                             }
                         }
                     } else {

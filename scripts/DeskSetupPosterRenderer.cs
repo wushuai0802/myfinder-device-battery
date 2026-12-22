@@ -17,6 +17,10 @@ namespace AtkBatteryTray {
         internal bool IsShowcase;
         internal string StatusLine;
         internal string EtaLine;
+        internal string BadgeTag;
+        internal string SpecsText;
+        internal string CompanionText;
+        internal string AmbientStyle;
         internal string CustomImagePath;
         internal string CustomImageFit;
     }
@@ -427,9 +431,18 @@ namespace AtkBatteryTray {
             using (var sf = new StringFormat { Alignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap }) {
                 g.DrawString(item.Name ?? "外设", nameFont, nameBrush, new RectangleF(rect.X + innerPad, textY, textW, 42f), sf);
                 if (showBatteryDetails) {
-                    string line = !String.IsNullOrWhiteSpace(item.EtaLine)
-                        ? item.EtaLine
-                        : (!String.IsNullOrWhiteSpace(item.StatusLine) ? item.StatusLine : (item.IsShowcase ? "桌面展示" : (item.Online ? "在线" : "离线缓存")));
+                    string line;
+                    if (item.IsShowcase) {
+                        var parts = new List<string>();
+                        if (!String.IsNullOrWhiteSpace(item.BadgeTag)) parts.Add(item.BadgeTag.Trim());
+                        if (!String.IsNullOrWhiteSpace(item.SpecsText)) parts.Add(item.SpecsText.Trim());
+                        if (!String.IsNullOrWhiteSpace(item.CompanionText)) parts.Add(item.CompanionText.Trim());
+                        line = parts.Count > 0 ? String.Join(" · ", parts.ToArray()) : (!String.IsNullOrWhiteSpace(item.StatusLine) ? item.StatusLine : "桌面展示");
+                    } else {
+                        line = !String.IsNullOrWhiteSpace(item.EtaLine)
+                            ? item.EtaLine
+                            : (!String.IsNullOrWhiteSpace(item.StatusLine) ? item.StatusLine : (item.Online ? "在线" : "离线缓存"));
+                    }
                     g.DrawString(line, subFont, subBrush, new RectangleF(rect.X + innerPad, textY + 42f, textW, 32f), sf);
                 }
             }

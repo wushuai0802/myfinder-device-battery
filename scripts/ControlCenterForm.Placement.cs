@@ -939,8 +939,7 @@ namespace AtkBatteryTray {
                         pickerMenu.Items.Add(new ToolStripSeparator());
                         pickerMenu.Items.Add(new ToolStripMenuItem("请先在下方为分组添加成员设备") { Enabled = false });
                     }
-                    ThemedContextMenu.Apply(pickerMenu);
-                    pickerMenu.Show(pinBtn, new Point(0, pinBtn.Height + 2));
+                    ThemedDropdownHelper.ShowSharedToggleMenu(pinBtn, pickerMenu, null, "placement_pin_menu");
                 });
                 pinBtn.Name = "PinTrayGroupDeviceButton_" + gid;
                 pinBtn.Margin = Padding.Empty;
@@ -992,8 +991,7 @@ namespace AtkBatteryTray {
                             pickerMenu.Items.Add(item);
                         }
                     }
-                    ThemedContextMenu.Apply(pickerMenu);
-                    pickerMenu.Show(membersBtn, new Point(0, membersBtn.Height + 2));
+                    ThemedDropdownHelper.ShowSharedToggleMenu(membersBtn, pickerMenu, null, "placement_members_menu");
                 });
                 membersBtn.Name = "PickTrayGroupMembersButton_" + gid;
                 groupRows.Add(CreateSettingRow("包含设备 · " + gName, memberDesc, membersBtn, true));

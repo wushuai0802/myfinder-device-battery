@@ -312,16 +312,7 @@ namespace AtkBatteryTray {
                     };
                     menu.Items.Add(mi);
                 }
-                ThemedContextMenu.Apply(menu);
-                menu.Closed += delegate {
-                    if (!IsDisposed && IsHandleCreated) {
-                        try { BeginInvoke((MethodInvoker)delegate { menu.Dispose(); }); return; }
-                        catch (Exception ex) { SafeDiagnostic.Transition("wh_menu", "close:" + ex.GetType().Name); }
-                    }
-                    try { menu.Dispose(); } catch (Exception ex) { SafeDiagnostic.Transition("wh_menu", "disp:" + ex.GetType().Name); }
-                };
-                if (whTplBtn != null && !whTplBtn.IsDisposed) menu.Show(whTplBtn, new Point(0, whTplBtn.Height + 2));
-                else menu.Dispose();
+                ThemedDropdownHelper.ShowToggleMenu(this, whTplBtn, menu, "wh_menu");
             });
             whTplBtn.Name = "WebhookTemplateButton";
             var whRow2 = CreateSettingRow("推送平台模板", "自动匹配对应平台的 JSON 请求体格式", whTplBtn, true);

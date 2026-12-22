@@ -699,7 +699,7 @@ static class TaskbarOverlayTests {
         try {
             var pref = origPref.Clone();
             pref.ShowcaseDevices = new List<ShowcaseDeviceEntry> {
-                new ShowcaseDeviceEntry { Id = "showcase:custom:TBWALL01", Name = "Desk Keyboard", Kind = "keyboard", AudioRole = "none", ShowInTrayPanel = false },
+                new ShowcaseDeviceEntry { Id = "showcase:custom:TBWALL01", Name = "Desk Keyboard", Kind = "keyboard", AudioRole = "none", ShowInTrayPanel = true },
                 new ShowcaseDeviceEntry { Id = "showcase:audio:TBMIC001", Name = "Desk USB Mic", Kind = "mic", AudioRole = "input", InputEndpointId = "ep-mic-tb", ShowInTrayPanel = true }
             };
             DeviceSettings.UseTransientConfiguration(pref);
@@ -1848,6 +1848,8 @@ static class TaskbarOverlayTests {
         Run("#128 lowest battery sorting & #1701/#2759 flyout settle intervals", PrioritizeLowestAndFlyoutSettleRegression);
         Run("#3506 offline cached devices persist when HideOfflineDevices=false", OfflineCachedPersistenceRegression3506);
         Run("#3541 offline dimmed percent display mode", OfflineDimmedPercentDisplay3541);
+        Run("#3745 taskbar overlay context menu includes refresh action", ContextMenuRefreshItem3745);
+        Run("#3735 third-party vertical secondary taskbar probe and placement", ThirdPartyVerticalSecondaryTaskbar3735);
         Run("Control Center Placement null, save-failure, and monitor label guards", ControlCenterPlacementNullSaveAndMonitorGuards);
         Run("Showcase devices strictly excluded from taskbar overlay", ShowcaseIsolationFromTaskbarOverlay);
         Run("Taskbar overlay visual showcase render", RenderShowcasePng);
@@ -2316,6 +2318,93 @@ static class TaskbarOverlayTests {
             }
         } finally {
             DeviceSettings.UseTransientConfiguration(prev);
+        }
+    }
+
+    static void ContextMenuRefreshItem3745() {
+        using (var form = new TaskbarBatteryOverlayForm(null, MakeValidBottomBar, null, null, null, null)) {
+            var menu = (ContextMenuStrip)Field(form, "contextMenu");
+            var onOpening = typeof(ToolStripDropDown).GetMethod("OnOpening", BindingFlags.Instance | BindingFlags.NonPublic);
+            onOpening.Invoke(menu, new object[] { new System.ComponentModel.CancelEventArgs() });
+            bool found = false;
+            foreach (ToolStripItem item in menu.Items) {
+                if (item != null && item.Text == "立即刷新电量") { found = true; break; }
+            }
+            Check(found, "#3745 context menu includes 立即刷新电量");
+        }
+    }
+
+    static void ThirdPartyVerticalSecondaryTaskbar3735() {
+        Rectangle mon = new Rectangle(1920, 0, 1080, 1920);
+        Rectangle strip;
+        int edge;
+
+        Check(TaskbarEnvironmentProbe.InferWorkAreaReservedStrip(mon, new Rectangle(1982, 0, 1018, 1920), out strip, out edge) &&
+            edge == TaskbarEnvironmentProbe.EdgeLeft && strip == new Rectangle(1920, 0, 62, 1920),
+            "#3735 infers left vertical strip");
+        Check(TaskbarEnvironmentProbe.InferWorkAreaReservedStrip(mon, new Rectangle(1920, 0, 1018, 1920), out strip, out edge) &&
+            edge == TaskbarEnvironmentProbe.EdgeRight && strip == new Rectangle(2938, 0, 62, 1920),
+            "#3735 infers right vertical strip");
+        Check(TaskbarEnvironmentProbe.InferWorkAreaReservedStrip(mon, new Rectangle(1920, 48, 1080, 1872), out strip, out edge) &&
+            edge == TaskbarEnvironmentProbe.EdgeTop,
+            "#3735 infers top strip");
+        Check(TaskbarEnvironmentProbe.InferWorkAreaReservedStrip(mon, new Rectangle(1920, 0, 1080, 1872), out strip, out edge) &&
+            edge == TaskbarEnvironmentProbe.EdgeBottom,
+            "#3735 infers bottom strip");
+        Check(!TaskbarEnvironmentProbe.InferWorkAreaReservedStrip(mon, mon, out strip, out edge),
+            "#3735 returns false when no reserved strip exists");
+
+        int matched;
+        Check(TaskbarEnvironmentProbe.MatchThirdPartyTaskbarCandidate(
+            mon, mon, "DFTaskbarWindowClass", new Rectangle(1920, 0, 62, 1920), true, false, out matched) &&
+            matched == TaskbarEnvironmentProbe.EdgeLeft,
+            "#3735 recognizes DisplayFusion left vertical taskbar even with auto-hide work area");
+        Check(TaskbarEnvironmentProbe.MatchThirdPartyTaskbarCandidate(
+            mon, new Rectangle(1920, 0, 1020, 1920), "CustomAppBarClass", new Rectangle(2940, 0, 60, 1920), true, false, out matched) &&
+            matched == TaskbarEnvironmentProbe.EdgeRight,
+            "#3735 recognizes unknown-class AppBar right vertical taskbar matching work area strip");
+        Check(!TaskbarEnvironmentProbe.MatchThirdPartyTaskbarCandidate(
+            mon, new Rectangle(1920, 0, 1020, 1920), "Chrome_WidgetWin_1", new Rectangle(1920, 0, 1080, 1920), true, false, out matched),
+            "#3735 rejects maximized browser window");
+        Check(!TaskbarEnvironmentProbe.MatchThirdPartyTaskbarCandidate(
+            mon, new Rectangle(1920, 0, 1020, 1920), "Chrome_WidgetWin_1", new Rectangle(1920, 0, 500, 1920), true, false, out matched),
+            "#3735 rejects half-screen side-snapped window");
+        Check(!TaskbarEnvironmentProbe.MatchThirdPartyTaskbarCandidate(
+            mon, mon, "DFTaskbarWindowClass", new Rectangle(1920, 0, 62, 1920), false, false, out matched),
+            "#3735 rejects invisible taskbar window");
+        Check(!TaskbarEnvironmentProbe.MatchThirdPartyTaskbarCandidate(
+            mon, mon, "DFTaskbarWindowClass", new Rectangle(1920, 0, 62, 1920), true, true, out matched),
+            "#3735 rejects cloaked taskbar window");
+
+        foreach (int testEdge in new[] { TaskbarEnvironmentProbe.EdgeLeft, TaskbarEnvironmentProbe.EdgeRight }) {
+            foreach (int barW in new[] { 62, 48 }) {
+                int barX = testEdge == TaskbarEnvironmentProbe.EdgeLeft ? mon.Left : (mon.Right - barW);
+                var snap = new TaskbarEnvironmentSnapshot {
+                    HasTaskbarWindow = true,
+                    IsSecondaryTaskbar = true,
+                    IsThirdPartyTaskbar = true,
+                    TaskbarVisible = true,
+                    TaskbarEdge = testEdge,
+                    TaskbarRect = new Rectangle(barX, 0, barW, 1920),
+                    PrimaryMonitorBounds = mon,
+                    HasTrayNotifyRect = false,
+                    NotificationState = 5,
+                    Obstruction = DisplayObstruction.None,
+                    OccupiedRects = new List<Rectangle>()
+                };
+                var items = new List<TaskbarOverlayRenderer.Item> {
+                    new TaskbarOverlayRenderer.Item { Id = "m1", Name = "Mouse", Kind = "mouse", Percent = 80, Fresh = true }
+                };
+                List<TaskbarOverlayRenderer.Item> fitted;
+                Size logicalSz, physSz;
+                var place = TaskbarOverlayEvaluator.EvaluateFittingItems(snap, items, true, true, barW, 1f, 0, "standard", out fitted, out logicalSz, out physSz);
+                Check(place.CanDisplay, "#3735 places overlay on third-party vertical secondary bar edge=" + testEdge + " w=" + barW);
+                Check(place.StatusMessage != null && place.StatusMessage.Contains("第三方"), "#3735 status identifies third-party taskbar");
+                Check(place.PhysicalLocation.X >= barX && place.PhysicalLocation.X + physSz.Width <= barX + barW, "#3735 keeps X strictly inside vertical bar");
+                Check(place.PhysicalLocation.Y >= 0 && place.PhysicalLocation.Y + physSz.Height <= 1920 - 56, "#3735 keeps Y above default bottom clock guard");
+                var dragged = TaskbarOverlayEvaluator.Evaluate(snap, physSz, -1200);
+                Check(dragged.CanDisplay && dragged.PhysicalLocation.Y >= 0 && dragged.PhysicalLocation.Y + physSz.Height <= 1920, "#3735 clamps extreme drag offset inside vertical bar");
+            }
         }
     }
 }

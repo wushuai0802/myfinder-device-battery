@@ -524,7 +524,7 @@ static class DesktopWidgetTests {
             var pref = origPref.Clone();
             pref.DeviceOrder = new List<string> { "native:mouse", "showcase:audio:DWMIC001", "showcase:custom:DWKEY001" };
             pref.ShowcaseDevices = new List<ShowcaseDeviceEntry> {
-                new ShowcaseDeviceEntry { Id = "showcase:custom:DWKEY001", Name = "Desk Key", Kind = "keyboard", AudioRole = "none", ShowInTrayPanel = false },
+                new ShowcaseDeviceEntry { Id = "showcase:custom:DWKEY001", Name = "Desk Key", Kind = "keyboard", AudioRole = "none", ShowInTrayPanel = true },
                 new ShowcaseDeviceEntry { Id = "showcase:audio:DWMIC001", Name = "Desk Mic", Kind = "mic", AudioRole = "input", InputEndpointId = "ep-mic-dw", ShowInTrayPanel = true }
             };
             DeviceSettings.UseTransientConfiguration(pref);

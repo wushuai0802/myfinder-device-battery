@@ -45,6 +45,7 @@ F108_GENERIC = "2.4G Dongle"
 GANSS_PRODUCTS = {
     "GS3104T-PRO 2.4G": "GANSS GS3104T-PRO",
     "GS3108T-PRO 2.4G": "GANSS GS3108T-PRO",
+    "GS3075T 2.4G": "GANSS GS3075T",
 }
 # VALKYRIE VK99 / VK99 Pro (05AC:024F). Same Sonix/HFD 33-byte 20 01 query and
 # 20 01 00 <pct> reply as the F108 family; hardware-verified 2026-12-05 by @unmmx

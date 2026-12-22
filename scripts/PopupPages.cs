@@ -56,9 +56,9 @@ namespace AtkBatteryTray {
 
     internal static class PopupPages {
         internal const int VolumeMixerEntryId=242,VolumeMixerRefreshId=243,SessionSliderIdBase=400,SessionMuteIdBase=500,SessionRouteIdBase=600,InputDeviceIdBase=700;
-        internal const int ShowcaseOutputIdBase=800,ShowcaseMicMuteIdBase=840,ShowcaseInputDefaultIdBase=880;
+        internal const int ShowcaseOutputIdBase=800,ShowcaseMicMuteIdBase=840,ShowcaseInputDefaultIdBase=880,ShowcaseActionIdBase=920;
         internal const int ControlCenterEntryId=208,DesktopPlacementEntryId=209;
-        internal const int DismissReaderNotice=263;
+        internal const int DismissReaderNotice=263,SupporterBannerActionId=264;
         internal static Color Foreground(bool dark){return ThemePalette.Current(dark).Foreground;}
         internal static Color Muted(bool dark){return ThemePalette.Current(dark).Muted;}
         internal static Color Track(bool dark){return ThemePalette.Current(dark).Track;}
@@ -416,8 +416,22 @@ namespace AtkBatteryTray {
                 }else if(card.ShowcaseAudio&&card.Showcase!=null) {
                     int index=layout.All.IndexOf(card);
                     int sIdx=ShowcaseActionIndex(layout,card);
-                    rows.Add(new PopupControl {Id=1000+index,Text=card.Name,Value=card.Subtitle,Rect=VisualDesign.HeaderNameHitRect(card.Top),DeviceKey=card.Id,AccessibleName=card.Name+"，"+card.Subtitle});
+                    string tip=card.Showcase.FormatInspectorTooltip(DateTime.Now);
+                    rows.Add(new PopupControl {Id=1000+index,Text=card.Name,Value=card.Subtitle,Detail=tip,Rect=VisualDesign.HeaderNameHitRect(card.Top),DeviceKey=card.Id,AccessibleName=card.Name+"，"+card.Subtitle});
                     AddShowcaseAudioButtons(rows,owner,card,sIdx,null,null);
+                }else if(card.ShowcaseDisplay&&card.Showcase!=null) {
+                    int dIdx=ShowcaseDisplayIndex(layout,card);
+                    string tip=card.Showcase.FormatInspectorTooltip(DateTime.Now);
+                    rows.Add(new PopupControl {
+                        Id=ShowcaseActionIdBase+dIdx,
+                        Text=card.Name,
+                        Value=card.Subtitle,
+                        Detail=tip,
+                        Rect=new RectangleF(0,card.Top,VisualDesign.PanelWidth,card.Height),
+                        DeviceKey=card.Id,
+                        ActionKey="showcase:display:"+card.Id,
+                        AccessibleName=card.Name+"，"+card.Subtitle
+                    });
                 }else {
                     int index=layout.All.IndexOf(card);
                     rows.Add(new PopupControl {Id=1000+index,Text=card.Name,Rect=VisualDesign.HeaderNameHitRect(card.Top),DeviceKey=card.Id,Enabled=card.Id!="empty"});
@@ -440,7 +454,45 @@ namespace AtkBatteryTray {
             if(layout.Paged){rows.Add(new PopupControl {Id=902,Text=Localization.T("popup.prev_devices","上一组设备"),Rect=VisualDesign.FooterPageRect(layout.Footer,false),Enabled=layout.Start>0});rows.Add(new PopupControl {Id=903,Text=Localization.T("popup.next_devices","下一组设备"),Rect=VisualDesign.FooterPageRect(layout.Footer,true),Enabled=layout.End<layout.All.Count});}
             if(layout.HasVolume)AddMainVolume(rows,owner,nav,layout.VolumeRect,layout.VolumeCollapsed);
             AddInlineAppRows(rows,owner,nav,layout);
+            AddSupporterStripControl(rows,layout);
             return rows;
+        }
+        static int ShowcaseDisplayIndex(WirelessLayout layout,WirelessCard card){
+            if(layout==null||card==null)return 0;
+            int idx=0;
+            for(int i=0;i<layout.All.Count;i++){
+                var c=layout.All[i];
+                if(c!=null&&c.ShowcaseDisplay){
+                    if(c==card)return idx;
+                    idx++;
+                }
+            }
+            return idx;
+        }
+        static void AddSupporterStripControl(List<PopupControl> rows,WirelessLayout layout){
+            if(layout==null)return;
+            if(layout.HasSupporterStrip&&layout.SupporterStripRect.Height>0f){
+                var badge=SupporterBadgeVerifier.ResolveActive(DeviceSettings.Current);
+                int rem=badge==null?SupporterTrialManager.RemainingSeconds:0;
+                rows.Add(new PopupControl {
+                    Id=SupporterBannerActionId,
+                    Text=badge!=null?(badge.Nickname+" · "+badge.TierLabel):(rem>0?("典藏质感体验中 · 剩余 "+rem+" 秒"):"支持者典藏权益"),
+                    Detail=badge!=null?"左键打开荣誉卡片 · 右键快切质感或隐藏":"左键了解赞赏权益 · 右键退出今日体验",
+                    Rect=layout.SupporterStripRect,
+                    ActionKey="supporter:strip"
+                });
+            }else if(layout.HasCompactSupporterBadge&&layout.CompactSupporterRect.Width>0f){
+                var badge=SupporterBadgeVerifier.ResolveActive(DeviceSettings.Current);
+                if(badge!=null){
+                    rows.Add(new PopupControl {
+                        Id=SupporterBannerActionId,
+                        Text=badge.Nickname+" · "+badge.TierLabel,
+                        Detail="左键打开荣誉卡片 · 右键快切质感或隐藏",
+                        Rect=layout.CompactSupporterRect,
+                        ActionKey="supporter:compact"
+                    });
+                }
+            }
         }
         static int ShowcaseActionIndex(WirelessLayout layout,WirelessCard card){
             if(layout==null||card==null)return 0;
@@ -571,7 +623,13 @@ namespace AtkBatteryTray {
                 rows.Add(new PopupControl {Id=VolumeMixerEntryId,Text=Localization.T("popup.mixer.more_apps","更多应用"),Rect=layout.InlineMoreRect,ActionKey="volume:mixer",Enabled=owner.AudioScopeDeviceId==null&&owner.AudioControlsAvailable});
             }
         }
-        internal static float WirelessFooterWidth(WirelessLayout layout){return VisualDesign.FooterTextRight(layout.Paged);}
+        internal static float WirelessFooterWidth(WirelessLayout layout){
+            float baseRight=VisualDesign.FooterTextRight(layout!=null&&layout.Paged);
+            if(layout!=null&&layout.HasCompactSupporterBadge&&layout.CompactSupporterRect.Width>0f){
+                return Math.Max(48f,layout.CompactSupporterRect.Left-5f);
+            }
+            return baseRight;
+        }
         internal static RectangleF ReaderNoticeLink(WirelessLayout layout){return VisualDesign.FooterTextRect(layout.Footer,WirelessFooterWidth(layout));}
         internal static RectangleF ReaderNoticeButton(WirelessLayout layout){return new RectangleF(VisualDesign.PanelWidth-66,layout.Footer+VisualDesign.FooterHeight,58,WirelessLayout.ReaderNoticeHeight);}
         static void AddReaderNotice(List<PopupControl> rows,TrayContext owner,WirelessLayout layout){
@@ -581,7 +639,8 @@ namespace AtkBatteryTray {
         }
         static List<PopupControl> BuildGrid(TrayContext owner,WirelessLayout layout,PopupNavigation nav) {
             var rows=new List<PopupControl>();
-            foreach(var card in layout.Cards)rows.Add(new PopupControl {Id=GridLayout.DetailAction(layout,card),Text=card.Id=="empty"?layout.AllHidden?Localization.T("popup.empty.restore","打开控制中心恢复设备"):Localization.T("popup.empty.compat","在控制中心查看兼容表"):card.AudioOnly?Localization.T("popup.more.audio","音源与麦克风"):card.Name,Value=card.AudioOnly?card.Subtitle:null,Detail=card.Subtitle,DeviceKey=card.Id,Rect=card.Tile,ActionKey=card.Id=="empty"?layout.AllHidden?"devices":"device-missing":null,Enabled=card.Id!="empty"||!owner.GenericScanning});
+            DateTime todayLocal=DateTime.Now;
+            foreach(var card in layout.Cards)rows.Add(new PopupControl {Id=GridLayout.DetailAction(layout,card),Text=card.Id=="empty"?layout.AllHidden?Localization.T("popup.empty.restore","打开控制中心恢复设备"):Localization.T("popup.empty.compat","在控制中心查看兼容表"):card.AudioOnly?Localization.T("popup.more.audio","音源与麦克风"):card.Name,Value=card.AudioOnly?card.Subtitle:null,Detail=(card.IsShowcase&&card.Showcase!=null)?card.Showcase.FormatInspectorTooltip(todayLocal):card.Subtitle,DeviceKey=card.Id,Rect=card.Tile,ActionKey=card.Id=="empty"?layout.AllHidden?"devices":"device-missing":(card.ShowcaseDisplay?"showcase:display:"+card.Id:null),Enabled=card.Id!="empty"||!owner.GenericScanning});
             if(layout.Grid.Groups!=null)foreach(var group in layout.Grid.Groups){
                 if(group==null||group.Card==null)continue;
                 int first=rows.Count;
@@ -606,6 +665,7 @@ namespace AtkBatteryTray {
                 for(int i=first;i<rows.Count;i++)rows[i].Viewport=layout.Grid.Viewport;
             }
             if(layout.HasVolume)AddMainVolume(rows,owner,nav,layout.VolumeRect,layout.VolumeCollapsed);
+            AddSupporterStripControl(rows,layout);
             rows.Add(new PopupControl {Id=0,Text=Localization.T("popup.refresh_all","立即同步全部设备"),Rect=VisualDesign.FooterRefreshRect(layout.Footer)});rows.Add(new PopupControl {Id=1,Text=Localization.T("popup.more_options","更多选项"),Rect=VisualDesign.FooterMoreRect(layout.Footer)});
             AddReaderNotice(rows,owner,layout);
             if(layout.Paged){rows.Add(new PopupControl {Id=902,Text=Localization.T("popup.prev_devices","上一组设备"),Rect=VisualDesign.FooterPageRect(layout.Footer,false),Enabled=layout.Start>0});rows.Add(new PopupControl {Id=903,Text=Localization.T("popup.next_devices","下一组设备"),Rect=VisualDesign.FooterPageRect(layout.Footer,true),Enabled=layout.End<layout.All.Count});}

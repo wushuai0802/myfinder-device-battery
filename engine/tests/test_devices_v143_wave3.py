@@ -107,6 +107,7 @@ class GanssKeyboardWave3Tests(unittest.TestCase):
         for product, expected_name, pct in (
             ("GS3104T-PRO 2.4G", "GANSS GS3104T-PRO", 85),
             ("GS3108T-PRO 2.4G", "GANSS GS3108T-PRO", 62),
+            ("GS3075T 2.4G", "GANSS GS3075T", 73),
         ):
             with self.subTest(product=product):
                 fake = _FakeHidDevice(reads=[_make_f108_reply(pct)])

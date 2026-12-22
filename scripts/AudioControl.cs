@@ -94,6 +94,7 @@ namespace AtkBattery {
         static readonly object OperationLock = new object();
         static readonly SpeakerEndpointMemory SpeakerMemory = new SpeakerEndpointMemory();
         static readonly Guid VolumeInterfaceId = new Guid("5CDF2C82-841E-4546-9722-0CF74078229A");
+        static readonly Guid MeterInterfaceId = new Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064");
         static readonly Guid ChangeContext = new Guid("7495D5A5-5C95-47C4-8D95-0A9A1E5A4B11");
         static readonly PropertyKey FriendlyNameKey = new PropertyKey("A45C254E-DF1C-4EFD-8020-67D146A850E0", 14);
         static readonly PropertyKey InterfaceNameKey = new PropertyKey("026E516E-B814-414B-83CD-856D6FEF4822", 2);
@@ -917,6 +918,62 @@ namespace AtkBattery {
         [DllImport("ole32.dll")]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern int PropVariantClear(ref PropVariant value);
+
+        // Read-only WASAPI peak meter sampling for popup showcase waveform feedback.
+        // Always called on a background thread only while the tray popup is visible; releases all COM objects deterministically.
+        internal static Dictionary<string, float> TryReadEndpointPeaks(IEnumerable<string> endpointIds) {
+            var result = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+            if (endpointIds == null) return result;
+            var ids = new List<string>();
+            foreach (string raw in endpointIds) {
+                if (!String.IsNullOrWhiteSpace(raw) && !result.ContainsKey(raw.Trim())) {
+                    string id = raw.Trim();
+                    result[id] = 0f;
+                    ids.Add(id);
+                }
+            }
+            if (ids.Count == 0) return result;
+            OnAudioThread(delegate {
+                IMMDeviceEnumerator enumerator = null;
+                try {
+                    enumerator = (IMMDeviceEnumerator)new MMDeviceEnumerator();
+                    Guid meterIid = MeterInterfaceId;
+                    for (int i = 0; i < ids.Count; i++) {
+                        string id = ids[i];
+                        IMMDevice dev = null;
+                        object meterObj = null;
+                        try {
+                            if (enumerator.GetDevice(id, out dev) != 0 || dev == null) continue;
+                            if (dev.Activate(ref meterIid, 23, IntPtr.Zero, out meterObj) != 0 || meterObj == null) continue;
+                            var meter = meterObj as IAudioMeterInformation;
+                            if (meter == null) continue;
+                            float peak = 0f;
+                            if (meter.GetPeakValue(out peak) == 0 && !Single.IsNaN(peak) && !Single.IsInfinity(peak)) {
+                                if (peak < 0f) peak = 0f;
+                                else if (peak > 1f) peak = 1f;
+                                result[id] = peak;
+                            }
+                        } catch (Exception) {
+                            result[id] = 0f;
+                        } finally {
+                            if (meterObj != null && Marshal.IsComObject(meterObj)) Marshal.ReleaseComObject(meterObj);
+                            if (dev != null && Marshal.IsComObject(dev)) Marshal.ReleaseComObject(dev);
+                        }
+                    }
+                } catch (Exception) {
+                    // Silent fallback: waveform simply rests at idle.
+                } finally {
+                    if (enumerator != null && Marshal.IsComObject(enumerator)) Marshal.ReleaseComObject(enumerator);
+                }
+                return null;
+            });
+            return result;
+        }
+
+        [ComImport, Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IAudioMeterInformation {
+            [PreserveSig] int GetPeakValue(out float pfPeak);
+        }
 
         [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumerator { }
         [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]

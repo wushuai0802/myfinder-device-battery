@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Net;
+using System.Net.Sockets;
 using System.Runtime.Serialization;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -13,6 +14,7 @@ namespace AtkBattery {
     internal interface IUpdateTransport {UpdateResponse Get(Uri uri,CancellationToken token);}
     internal interface IConditionalUpdateTransport:IUpdateTransport {UpdateResponse Get(Uri uri,string ifNoneMatch,bool acceptCompressed,CancellationToken token);}
     internal interface IAuthorizedUpdateTransport:IConditionalUpdateTransport {UpdateResponse Get(Uri uri,string ifNoneMatch,bool acceptCompressed,string supporterToken,CancellationToken token);}
+    internal interface IResumableUpdateTransport:IAuthorizedUpdateTransport {UpdateResponse GetRange(Uri uri,long rangeFrom,string ifRange,string supporterToken,bool disableKeepAlive,CancellationToken token);}
     internal enum UpdateBackoffScope {Catalog,Asset}
     internal sealed class UpdateBackoffInfo {
         internal readonly DateTime UntilUtc;internal readonly string Source;internal readonly int FailureCount;
@@ -20,16 +22,17 @@ namespace AtkBattery {
         internal bool Waiting(DateTime now){return UntilUtc>now;}
     }
     internal sealed class UpdateResponse:IDisposable {
-        internal readonly int Status;internal readonly Stream Body;internal readonly long Length;internal readonly string Location,RetryAfter,RateLimitRemaining,RateLimitReset,ETag;
+        internal readonly int Status;internal readonly Stream Body;internal readonly long Length;internal readonly string Location,RetryAfter,RateLimitRemaining,RateLimitReset,ETag,ContentRange;
         readonly Action close;int disposed;
-        internal UpdateResponse(int status,Stream body,long length,string location,string retryAfter,Action dispose=null):this(status,body,length,location,retryAfter,null,null,null,dispose){}
-        internal UpdateResponse(int status,Stream body,long length,string location,string retryAfter,string remaining,string reset,Action dispose=null):this(status,body,length,location,retryAfter,remaining,reset,null,dispose){}
-        internal UpdateResponse(int status,Stream body,long length,string location,string retryAfter,string remaining,string reset,string etag,Action dispose=null){Status=status;Body=body;Length=length;Location=location;RetryAfter=retryAfter;RateLimitRemaining=remaining;RateLimitReset=reset;ETag=etag;close=dispose;}
+        internal UpdateResponse(int status,Stream body,long length,string location,string retryAfter,Action dispose=null):this(status,body,length,location,retryAfter,null,null,null,null,dispose){}
+        internal UpdateResponse(int status,Stream body,long length,string location,string retryAfter,string remaining,string reset,Action dispose=null):this(status,body,length,location,retryAfter,remaining,reset,null,null,dispose){}
+        internal UpdateResponse(int status,Stream body,long length,string location,string retryAfter,string remaining,string reset,string etag,Action dispose=null):this(status,body,length,location,retryAfter,remaining,reset,etag,null,dispose){}
+        internal UpdateResponse(int status,Stream body,long length,string location,string retryAfter,string remaining,string reset,string etag,string contentRange,Action dispose=null){Status=status;Body=body;Length=length;Location=location;RetryAfter=retryAfter;RateLimitRemaining=remaining;RateLimitReset=reset;ETag=etag;ContentRange=contentRange;close=dispose;}
         public void Dispose(){if(Interlocked.Exchange(ref disposed,1)!=0)return;try{if(Body!=null)Body.Dispose();}finally{if(close!=null)close();}}
     }
-    internal sealed class UpdateHttp:IAuthorizedUpdateTransport {
+    internal sealed class UpdateHttp:IResumableUpdateTransport {
         readonly string userAgent;readonly int timeout;
-        internal UpdateHttp(string version,int timeoutMilliseconds=30000){userAgent="MyFinderDeviceBattery/"+UpdateVersion.Parse(version);timeout=timeoutMilliseconds>0?timeoutMilliseconds:30000;}
+        internal UpdateHttp(string version,int timeoutMilliseconds=45000){userAgent="MyFinderDeviceBattery/"+UpdateVersion.Parse(version);timeout=timeoutMilliseconds>0?timeoutMilliseconds:45000;}
         internal static bool IsSafeETag(string value){
             if(String.IsNullOrWhiteSpace(value))return false;
             string trimmed=value.Trim();
@@ -46,15 +49,22 @@ namespace AtkBattery {
             // and avoids process-wide ServicePointManager races with FeedbackHttp.
             ServicePointManager.CheckCertificateRevocationList=false;
         }
-        public UpdateResponse Get(Uri uri,CancellationToken token){return Get(uri,null,false,null,token);}
-        public UpdateResponse Get(Uri uri,string ifNoneMatch,bool acceptCompressed,CancellationToken token){return Get(uri,ifNoneMatch,acceptCompressed,null,token);}
-        public UpdateResponse Get(Uri uri,string ifNoneMatch,bool acceptCompressed,string supporterToken,CancellationToken token){
+        public UpdateResponse Get(Uri uri,CancellationToken token){return Send(uri,null,false,null,0,null,false,token);}
+        public UpdateResponse Get(Uri uri,string ifNoneMatch,bool acceptCompressed,CancellationToken token){return Send(uri,ifNoneMatch,acceptCompressed,null,0,null,false,token);}
+        public UpdateResponse Get(Uri uri,string ifNoneMatch,bool acceptCompressed,string supporterToken,CancellationToken token){return Send(uri,ifNoneMatch,acceptCompressed,supporterToken,0,null,false,token);}
+        public UpdateResponse GetRange(Uri uri,long rangeFrom,string ifRange,string supporterToken,bool disableKeepAlive,CancellationToken token){return Send(uri,null,false,supporterToken,rangeFrom,ifRange,disableKeepAlive,token);}
+        UpdateResponse Send(Uri uri,string ifNoneMatch,bool acceptCompressed,string supporterToken,long rangeFrom,string ifRange,bool disableKeepAlive,CancellationToken token){
             if(uri==null||!uri.IsAbsoluteUri||!String.Equals(uri.Scheme,Uri.UriSchemeHttps,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Update HTTP transport requires an HTTPS URI.");
             ConfigureTls();
             var request=(HttpWebRequest)WebRequest.Create(uri);request.Method="GET";request.UserAgent=userAgent;
             request.AllowAutoRedirect=false;request.Timeout=timeout;request.ReadWriteTimeout=timeout;request.UseDefaultCredentials=false;request.Credentials=null;
+            request.KeepAlive=!disableKeepAlive;
             request.AutomaticDecompression=acceptCompressed?(DecompressionMethods.GZip|DecompressionMethods.Deflate):DecompressionMethods.None;
             if(IsSafeETag(ifNoneMatch))request.Headers[HttpRequestHeader.IfNoneMatch]=ifNoneMatch.Trim();
+            if(rangeFrom>0){
+                request.AddRange(rangeFrom);
+                if(IsSafeETag(ifRange))request.Headers[HttpRequestHeader.IfRange]=ifRange.Trim();
+            }
             if(!String.IsNullOrWhiteSpace(supporterToken)&&UpdateNetwork.IsAllowedSponsorEndpoint(uri,false)){
                 string cleanToken=SupporterBadgeVerifier.NormalizeTokenInput(supporterToken);
                 if(!String.IsNullOrEmpty(cleanToken))request.Headers[UpdateTrust.SupporterTokenHeader]=cleanToken;
@@ -64,7 +74,7 @@ namespace AtkBattery {
                 token.ThrowIfCancellationRequested();HttpWebResponse response;
                 try{response=(HttpWebResponse)request.GetResponse();}catch(WebException error){response=error.Response as HttpWebResponse;if(response==null)throw;}
                 try{
-                    return new UpdateResponse((int)response.StatusCode,response.GetResponseStream(),response.ContentLength,response.Headers["Location"],response.Headers["Retry-After"],response.Headers["X-RateLimit-Remaining"],response.Headers["X-RateLimit-Reset"],response.Headers["ETag"],delegate{response.Dispose();registration.Dispose();});
+                    return new UpdateResponse((int)response.StatusCode,response.GetResponseStream(),response.ContentLength,response.Headers["Location"],response.Headers["Retry-After"],response.Headers["X-RateLimit-Remaining"],response.Headers["X-RateLimit-Reset"],response.Headers["ETag"],response.Headers["Content-Range"],delegate{response.Dispose();registration.Dispose();});
                 }catch{response.Dispose();throw;}
             }catch{registration.Dispose();throw;}
         }
@@ -134,12 +144,171 @@ namespace AtkBattery {
             bool unusedNotModified;string unusedEtag;
             Transfer(transport,uri,output,limit,token,progress,true,clock,null,false,supporterToken,out unusedNotModified,out unusedEtag);
         }
+        internal static bool TryParseContentRange(string header,out long start,out long end,out long total){
+            start=0;end=0;total=0;
+            if(String.IsNullOrWhiteSpace(header))return false;
+            var m=Regex.Match(header.Trim(),@"\Abytes\s+(\d+)-(\d+)/(\d+)\z",RegexOptions.IgnoreCase,TimeSpan.FromSeconds(1));
+            if(!m.Success)return false;
+            if(!Int64.TryParse(m.Groups[1].Value,NumberStyles.None,CultureInfo.InvariantCulture,out start))return false;
+            if(!Int64.TryParse(m.Groups[2].Value,NumberStyles.None,CultureInfo.InvariantCulture,out end))return false;
+            if(!Int64.TryParse(m.Groups[3].Value,NumberStyles.None,CultureInfo.InvariantCulture,out total))return false;
+            return start>=0&&end>=start&&total>end;
+        }
+        static string ReadPartMetaEtag(string metaPath,string expectedHashTag){
+            if(String.IsNullOrEmpty(metaPath)||!File.Exists(metaPath))return null;
+            try{
+                string raw=File.ReadAllText(metaPath,Encoding.UTF8).Trim();
+                int sep=raw.IndexOf('|');
+                if(sep<=0)return null;
+                string tag=raw.Substring(0,sep);
+                if(!String.Equals(tag,expectedHashTag??"",StringComparison.OrdinalIgnoreCase))return null;
+                string etag=raw.Substring(sep+1).Trim();
+                return UpdateHttp.IsSafeETag(etag)?etag:null;
+            }catch(IOException){return null;}
+            catch(UnauthorizedAccessException){return null;}
+        }
+        static bool MetaMatchesHash(string metaPath,string expectedHashTag){
+            if(String.IsNullOrEmpty(metaPath)||!File.Exists(metaPath))return false;
+            try{
+                string raw=File.ReadAllText(metaPath,Encoding.UTF8).Trim();
+                int sep=raw.IndexOf('|');
+                string tag=sep>=0?raw.Substring(0,sep):raw;
+                return String.Equals(tag,expectedHashTag??"",StringComparison.OrdinalIgnoreCase);
+            }catch(IOException){return false;}
+            catch(UnauthorizedAccessException){return false;}
+        }
+        static void WritePartMeta(string metaPath,string expectedHashTag,string etag){
+            if(String.IsNullOrEmpty(metaPath))return;
+            string safeEtag=UpdateHttp.IsSafeETag(etag)?etag.Trim():"";
+            try{AtomicText.Write(metaPath,(expectedHashTag??"")+"|"+safeEtag);}
+            catch(IOException ex){SafeDiagnostic.Transition("updates","part_meta_write:"+ex.GetType().Name);}
+            catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("updates","part_meta_write:"+ex.GetType().Name);}
+        }
+        internal static void DeletePartFiles(string partFilePath,string metaPath){
+            try{if(!String.IsNullOrEmpty(partFilePath)&&File.Exists(partFilePath))File.Delete(partFilePath);}catch(IOException ex){SafeDiagnostic.Transition("updates","part_delete:"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("updates","part_delete:"+ex.GetType().Name);}
+            try{if(!String.IsNullOrEmpty(metaPath)&&File.Exists(metaPath))File.Delete(metaPath);}catch(IOException ex){SafeDiagnostic.Transition("updates","part_meta_delete:"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("updates","part_meta_delete:"+ex.GetType().Name);}
+        }
+        internal static void DownloadResumable(IUpdateTransport transport,Uri uri,string partFilePath,string metaPath,string expectedHashTag,long limit,bool disableKeepAlive,CancellationToken token,Action<long,long> progress,Func<TimeSpan> clock=null,string supporterToken=null){
+            if(transport==null)throw new ArgumentNullException("transport");
+            if(String.IsNullOrEmpty(partFilePath))throw new ArgumentNullException("partFilePath");
+            if(limit<0)throw new ArgumentOutOfRangeException("limit");
+            var resumable=transport as IResumableUpdateTransport;
+            var conditional=transport as IConditionalUpdateTransport;
+            var authorized=transport as IAuthorizedUpdateTransport;
+            bool resetDone=false;
+            while(true){
+                token.ThrowIfCancellationRequested();
+                long existingBytes=0;
+                string savedEtag=null;
+                if(File.Exists(partFilePath)){
+                    if(!MetaMatchesHash(metaPath,expectedHashTag)){
+                        DeletePartFiles(partFilePath,metaPath);
+                    }else{
+                        try{existingBytes=new FileInfo(partFilePath).Length;}catch(IOException){existingBytes=0;}
+                        if(existingBytes<0||existingBytes>=limit){
+                            DeletePartFiles(partFilePath,metaPath);
+                            existingBytes=0;
+                        }else if(existingBytes>0){
+                            savedEtag=ReadPartMetaEtag(metaPath,expectedHashTag);
+                        }
+                    }
+                }
+                if(existingBytes>0&&resumable==null){
+                    DeletePartFiles(partFilePath,metaPath);
+                    existingBytes=0;
+                }
+
+                var stopwatch=Stopwatch.StartNew();if(clock==null)clock=delegate{return stopwatch.Elapsed;};
+                var started=clock();var lastData=started;
+                Action checkTimeout=delegate{var now=clock();CheckTimeout(now-started,now-lastData,true);};
+                Uri currentUri=uri;
+                bool restartFromZero=false;
+                for(int redirects=0;;redirects++){
+                    token.ThrowIfCancellationRequested();ValidateUri(currentUri,redirects!=0);checkTimeout();
+                    bool sendAuth=redirects==0&&!String.IsNullOrWhiteSpace(supporterToken)&&IsAllowedSponsorEndpoint(currentUri,false);
+                    UpdateResponse response;
+                    if(resumable!=null&&(existingBytes>0||disableKeepAlive)){
+                        response=resumable.GetRange(currentUri,existingBytes,savedEtag,sendAuth?supporterToken:null,disableKeepAlive,token);
+                    }else{
+                        response=SendRequest(transport,conditional,authorized,currentUri,redirects,null,false,true,supporterToken,token);
+                    }
+                    using(response){
+                        token.ThrowIfCancellationRequested();checkTimeout();
+                        if(response==null)throw new InvalidDataException("Empty update response.");
+                        if(response.Status==301||response.Status==302||response.Status==303||response.Status==307||response.Status==308){
+                            Uri next;if(redirects>=5||String.IsNullOrEmpty(response.Location)||!Uri.TryCreate(currentUri,response.Location,out next))throw new InvalidDataException("Invalid update redirect.");ValidateUri(next,true);currentUri=next;continue;
+                        }
+                        if(response.Status==416){
+                            DeletePartFiles(partFilePath,metaPath);
+                            if(!resetDone){resetDone=true;restartFromZero=true;break;}
+                            throw new UpdateHttpFailure(response.Status,response.RetryAfter,response.RateLimitRemaining,response.RateLimitReset);
+                        }
+                        if(response.Status==206){
+                            long rangeStart,rangeEnd,rangeTotal;
+                            if(existingBytes<=0||!TryParseContentRange(response.ContentRange,out rangeStart,out rangeEnd,out rangeTotal)||rangeStart!=existingBytes||rangeTotal>limit){
+                                DeletePartFiles(partFilePath,metaPath);
+                                if(!resetDone){resetDone=true;restartFromZero=true;break;}
+                                throw new InvalidDataException("Invalid partial content range.");
+                            }
+                            if(response.Body==null)throw new InvalidDataException("Empty update response body.");
+                            if(UpdateHttp.IsSafeETag(response.ETag))WritePartMeta(metaPath,expectedHashTag,response.ETag);
+                            long expectedChunk=rangeEnd-rangeStart+1;
+                            byte[] buffer=new byte[65536];long count=0;
+                            using(var output=new FileStream(partFilePath,FileMode.Open,FileAccess.Write,FileShare.None)){
+                                output.Seek(existingBytes,SeekOrigin.Begin);
+                                try{
+                                    while(true){
+                                        token.ThrowIfCancellationRequested();checkTimeout();
+                                        int read=response.Body.Read(buffer,0,buffer.Length);
+                                        token.ThrowIfCancellationRequested();checkTimeout();if(read==0)break;lastData=clock();
+                                        count+=read;
+                                        if(existingBytes+count>limit)throw new InvalidDataException("Update download exceeds its limit.");
+                                        output.Write(buffer,0,read);
+                                        if(progress!=null)progress(existingBytes+count,rangeTotal);
+                                    }
+                                }finally{
+                                    try{output.Flush();}catch(IOException ex){SafeDiagnostic.Transition("updates","part_flush:"+ex.GetType().Name);}
+                                }
+                            }
+                            token.ThrowIfCancellationRequested();
+                            if(count!=expectedChunk)throw new InvalidDataException("Truncated update download.");
+                            if(rangeEnd+1<rangeTotal)throw new InvalidDataException("Truncated update download.");
+                            return;
+                        }
+                        if(response.Status!=200)throw new UpdateHttpFailure(response.Status,response.RetryAfter,response.RateLimitRemaining,response.RateLimitReset);
+                        if(response.Length>limit)throw new InvalidDataException("Update download exceeds its limit.");
+                        if(response.Body==null)throw new InvalidDataException("Empty update response body.");
+                        WritePartMeta(metaPath,expectedHashTag,response.ETag);
+                        byte[] fullBuf=new byte[65536];long fullCount=0;
+                        using(var output=new FileStream(partFilePath,FileMode.Create,FileAccess.Write,FileShare.None)){
+                            try{
+                                while(true){
+                                    token.ThrowIfCancellationRequested();checkTimeout();
+                                    int read=response.Body.Read(fullBuf,0,fullBuf.Length);
+                                    token.ThrowIfCancellationRequested();checkTimeout();if(read==0)break;lastData=clock();
+                                    fullCount+=read;
+                                    if(fullCount>limit)throw new InvalidDataException("Update download exceeds its limit.");
+                                    output.Write(fullBuf,0,read);
+                                    if(progress!=null)progress(fullCount,response.Length);
+                                }
+                            }finally{
+                                try{output.Flush();}catch(IOException ex){SafeDiagnostic.Transition("updates","part_flush:"+ex.GetType().Name);}
+                            }
+                        }
+                        token.ThrowIfCancellationRequested();
+                        if(response.Length>=0&&response.Length!=fullCount)throw new InvalidDataException("Truncated update download.");
+                        return;
+                    }
+                }
+                if(!restartFromZero)return;
+            }
+        }
         static void Transfer(IUpdateTransport transport,Uri uri,Stream output,long limit,CancellationToken token,Action<long,long> progress,bool download,Func<TimeSpan> clock,string ifNoneMatch,bool acceptCompressed,string supporterToken,out bool notModified,out string etag){
             try{DownloadCore(transport,uri,output,limit,token,progress,download,clock,ifNoneMatch,acceptCompressed,supporterToken,out notModified,out etag);}catch(Exception){token.ThrowIfCancellationRequested();throw;}
         }
         static void CheckTimeout(TimeSpan elapsed,TimeSpan idle,bool download){
             if(download?elapsed.TotalMinutes>=30:elapsed.TotalSeconds>120)throw new TimeoutException("Update download timed out.");
-            if(download&&idle.TotalSeconds>=30)throw new TimeoutException("Update download stalled.");
+            if(download&&idle.TotalSeconds>=45)throw new TimeoutException("Update download stalled.");
         }
         static UpdateResponse SendRequest(IUpdateTransport transport,IConditionalUpdateTransport conditional,IAuthorizedUpdateTransport authorized,Uri uri,int redirects,string ifNoneMatch,bool acceptCompressed,bool download,string supporterToken,CancellationToken token){
             bool sendAuth=redirects==0&&!String.IsNullOrWhiteSpace(supporterToken)&&IsAllowedSponsorEndpoint(uri,false);
@@ -809,8 +978,9 @@ namespace AtkBattery {
         internal bool? AllowBeta;
         internal bool AllowPortableInstall;
         internal string SupporterToken;
-        internal int TransientRetryCount = 2;
-        internal int TransientRetryDelayMs = 1500;
+        internal int TransientRetryCount = 5;
+        internal int TransientRetryDelayMs = 1200;
+        internal Action<string> StatusNotice;
         internal UpdateDownload(IUpdateTransport http,IUpdateInstaller runner,string version,string target,string updatesDirectory){
             if(http==null)throw new ArgumentNullException("http");
             if(runner==null)throw new ArgumentNullException("runner");
@@ -847,23 +1017,48 @@ namespace AtkBattery {
                 }
             }
         }
-        static bool IsTransientDownloadError(Exception error){
+        internal static bool IsTransientHttpStatus(int status){
+            return status==500||status==502||status==503||status==504||status==520||status==521||status==522||status==523||status==524;
+        }
+        internal static bool IsLocalFileIoError(IOException error){
             if(error==null)return false;
+            uint code=unchecked((uint)error.HResult);
+            return code==0x80070020||code==0x80070021||code==0x80070005||code==0x80070070||code==0x80070027;
+        }
+        internal static bool IsTransientDownloadError(Exception error){
+            if(error==null)return false;
+            var httpErr=error as UpdateHttpFailure;
+            if(httpErr!=null)return IsTransientHttpStatus(httpErr.Status);
             var cause=error.GetBaseException();
             if(error is TimeoutException||cause is TimeoutException)return true;
+            if(error is SocketException||cause is SocketException)return true;
             var web=error as WebException??cause as WebException;
             if(web!=null){
                 return web.Status==WebExceptionStatus.Timeout
                     ||web.Status==WebExceptionStatus.ConnectionClosed
                     ||web.Status==WebExceptionStatus.ReceiveFailure
                     ||web.Status==WebExceptionStatus.KeepAliveFailure
-                    ||web.Status==WebExceptionStatus.SendFailure;
+                    ||web.Status==WebExceptionStatus.SendFailure
+                    ||web.Status==WebExceptionStatus.ConnectFailure
+                    ||web.Status==WebExceptionStatus.NameResolutionFailure
+                    ||web.Status==WebExceptionStatus.SecureChannelFailure
+                    ||web.Status==WebExceptionStatus.PipelineFailure
+                    ||web.Status==WebExceptionStatus.ServerProtocolViolation
+                    ||web.Status==WebExceptionStatus.UnknownError;
             }
+            var io=error as IOException;
+            if(io!=null&&!IsLocalFileIoError(io))return true;
+            var baseIo=cause as IOException;
+            if(baseIo!=null&&!(baseIo is UpdateHttpFailure)&&!IsLocalFileIoError(baseIo))return true;
             return error is InvalidDataException&&error.Message=="Truncated update download.";
         }
         static void WaitRetryDelay(int delayMs,CancellationToken token){
             if(delayMs<=0){token.ThrowIfCancellationRequested();return;}
             if(token.WaitHandle.WaitOne(delayMs))token.ThrowIfCancellationRequested();
+        }
+        static int RetryBackoffMs(int baseMs,int attempt){
+            if(baseMs<=0)return 0;
+            return Math.Min(6500,baseMs*(attempt+1));
         }
         byte[] FetchWithRetry(Uri uri,long limit,CancellationToken token,string supporterToken){
             int maxRetries=Math.Max(0,TransientRetryCount);
@@ -874,24 +1069,40 @@ namespace AtkBattery {
                     token.ThrowIfCancellationRequested();
                     if(attempt>=maxRetries||!IsTransientDownloadError(ex))throw;
                     SafeDiagnostic.Transition("updates","fetch_retry_"+(attempt+1)+":"+ex.GetType().Name);
-                    WaitRetryDelay(TransientRetryDelayMs*(attempt+1),token);
+                    WaitRetryDelay(RetryBackoffMs(TransientRetryDelayMs,attempt),token);
                 }
             }
         }
-        void DownloadWithRetry(Uri uri,string zipPath,long limit,CancellationToken token,Action<long,long> progress,string supporterToken){
+        internal static bool HasPartialDownload(string updatesDirectory,string version){
+            if(String.IsNullOrWhiteSpace(updatesDirectory)||String.IsNullOrWhiteSpace(version))return false;
+            try{
+                string name=UpdateTrust.ZipName(version);
+                string versionDir=UpdatePaths.Resolve(Path.GetFullPath(updatesDirectory),version);
+                string partPath=Path.Combine(versionDir,name+".part");
+                return File.Exists(partPath)&&new FileInfo(partPath).Length>0;
+            }catch(Exception){return false;}
+        }
+        void DownloadWithRetry(Uri uri,string partPath,string metaPath,string expectedHashTag,string zipPath,long limit,CancellationToken token,Action<long,long> progress,string supporterToken){
             int maxRetries=Math.Max(0,TransientRetryCount);
             for(int attempt=0;;attempt++){
                 try{
+                    if(attempt>0&&File.Exists(partPath)){
+                        long keptBytes=0;
+                        try{keptBytes=new FileInfo(partPath).Length;}catch(IOException ex){SafeDiagnostic.Transition("updates","part_len:"+ex.GetType().Name);}
+                        if(keptBytes>0&&StatusNotice!=null){
+                            string mb=(keptBytes/1048576.0).ToString("F1",CultureInfo.InvariantCulture);
+                            StatusNotice("网络波动，已保留 "+mb+" MB，正切换连接断点续传（第 "+attempt.ToString(CultureInfo.InvariantCulture)+"/"+maxRetries.ToString(CultureInfo.InvariantCulture)+" 次）…");
+                        }
+                    }
+                    UpdateNetwork.DownloadResumable(transport,uri,partPath,metaPath,expectedHashTag,limit,attempt>0,token,progress,null,supporterToken);
                     if(File.Exists(zipPath))File.Delete(zipPath);
-                    using(var output=new FileStream(zipPath,FileMode.CreateNew,FileAccess.Write,FileShare.None))
-                        UpdateNetwork.Download(transport,uri,output,limit,token,progress,null,supporterToken);
+                    File.Copy(partPath,zipPath,true);
                     return;
                 }catch(Exception ex){
                     token.ThrowIfCancellationRequested();
-                    try{if(File.Exists(zipPath))File.Delete(zipPath);}catch(IOException cleanupEx){SafeDiagnostic.Transition("updates","zip_retry_cleanup:"+cleanupEx.GetType().Name);}catch(UnauthorizedAccessException cleanupEx){SafeDiagnostic.Transition("updates","zip_retry_cleanup:"+cleanupEx.GetType().Name);}
                     if(attempt>=maxRetries||!IsTransientDownloadError(ex))throw;
                     SafeDiagnostic.Transition("updates","download_retry_"+(attempt+1)+":"+ex.GetType().Name);
-                    WaitRetryDelay(TransientRetryDelayMs*(attempt+1),token);
+                    WaitRetryDelay(RetryBackoffMs(TransientRetryDelayMs,attempt),token);
                 }
             }
         }
@@ -918,14 +1129,31 @@ namespace AtkBattery {
             try {
                 byte[] sums=FetchWithRetry(new Uri(assets["SHA256SUMS.txt"].Url),262144,token,activeSupporterToken);
                 byte[] sig=FetchWithRetry(new Uri(assets["SHA256SUMS.txt.sig"].Url),16384,token,activeSupporterToken);
-                UpdatePackageVerifier.VerifySignature(sums,sig,key);string name=UpdateTrust.ZipName(version);UpdatePackageVerifier.ExpectedHash(sums,name);
-                string zip=Path.Combine(work,name);DownloadWithRetry(new Uri(assets[name].Url),zip,UpdateTrust.MaxDownloadBytes,token,progress,activeSupporterToken);
-                string package=Path.Combine(work,"package");UpdatePackageVerifier.VerifyAndExtract(zip,sums,sig,key,package,version,token);
+                UpdatePackageVerifier.VerifySignature(sums,sig,key);string name=UpdateTrust.ZipName(version);string expectedHash=UpdatePackageVerifier.ExpectedHash(sums,name);
+                string expectedHashTag=expectedHash.Length>=16?expectedHash.Substring(0,16):expectedHash;
+                string partPath=Path.Combine(versionDirectory,name+".part");
+                string metaPath=partPath+".meta";
+                string zip=Path.Combine(work,name);string package=Path.Combine(work,"package");
+                Uri zipUri=new Uri(assets[name].Url);
+                DownloadWithRetry(zipUri,partPath,metaPath,expectedHashTag,zip,UpdateTrust.MaxDownloadBytes,token,progress,activeSupporterToken);
+                try{
+                    UpdatePackageVerifier.VerifyAndExtract(zip,sums,sig,key,package,version,token);
+                }catch(InvalidDataException verifyEx){
+                    // Guard against rare corrupted resumed bytes: wipe .part once and retry cleanly from 0.
+                    UpdateNetwork.DeletePartFiles(partPath,metaPath);
+                    if(StatusNotice!=null)StatusNotice("分片校验未通过，正在重新完整下载…");
+                    SafeDiagnostic.Transition("updates","part_verify_reset:"+verifyEx.Message);
+                    if(Directory.Exists(package))UpdatePaths.DeleteTree(package);
+                    DownloadWithRetry(zipUri,partPath,metaPath,expectedHashTag,zip,UpdateTrust.MaxDownloadBytes,token,progress,activeSupporterToken);
+                    UpdatePackageVerifier.VerifyAndExtract(zip,sums,sig,key,package,version,token);
+                }
                 token.ThrowIfCancellationRequested();if(!portableInstall&&!installer.IsStable(token))throw new InvalidOperationException("The installation changed during download.");
                 // Retain signed input for an independent recheck by the helper after this process exits.
                 File.WriteAllBytes(Path.Combine(work,"SHA256SUMS.txt"),sums);File.WriteAllBytes(Path.Combine(work,"SHA256SUMS.txt.sig"),sig);
                 if(commit!=null)commit();token.ThrowIfCancellationRequested();
-                installer.Start(new PreparedUpdate {WorkDirectory=work,PackageDirectory=package,InstallDirectory=installDirectory,Version=version,PortableInstall=portableInstall});handedOff=true;
+                installer.Start(new PreparedUpdate {WorkDirectory=work,PackageDirectory=package,InstallDirectory=installDirectory,Version=version,PortableInstall=portableInstall});
+                handedOff=true;
+                UpdateNetwork.DeletePartFiles(partPath,metaPath);
             }finally{if(!handedOff){
                 try{UpdatePaths.DeleteTree(work);}catch(Exception ex){SafeDiagnostic.Transition("updates","install_work_cleanup:"+ex.GetType().Name);}
                 try{if(Directory.Exists(versionDirectory)&&Directory.GetFileSystemEntries(versionDirectory).Length==0)Directory.Delete(versionDirectory);}catch(Exception ex){SafeDiagnostic.Transition("updates","install_dir_cleanup:"+ex.GetType().Name);}
@@ -947,6 +1175,17 @@ namespace AtkBattery {
                             }
                         }catch(Exception ex){
                             SafeDiagnostic.Transition("updates","clean_stale_run:"+ex.GetType().Name);
+                        }
+                    }
+                    foreach(string file in Directory.GetFiles(version)){
+                        try{
+                            string fn=Path.GetFileName(file);
+                            if(fn.EndsWith(".part",StringComparison.OrdinalIgnoreCase)||fn.EndsWith(".part.meta",StringComparison.OrdinalIgnoreCase)){
+                                UpdatePaths.NoLinks(file);
+                                if(File.GetLastWriteTimeUtc(file)<cutoff)File.Delete(file);
+                            }
+                        }catch(Exception ex){
+                            SafeDiagnostic.Transition("updates","clean_stale_part:"+ex.GetType().Name);
                         }
                     }
                     if(Directory.GetFileSystemEntries(version).Length==0)Directory.Delete(version);

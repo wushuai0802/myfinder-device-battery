@@ -337,23 +337,7 @@ namespace AtkBatteryTray {
                     };
                     menu.Items.Add(mi);
                 }
-                ThemedContextMenu.Apply(menu);
-                menu.Closed += delegate {
-                    if (!IsDisposed && IsHandleCreated) {
-                        try { BeginInvoke((MethodInvoker)delegate { menu.Dispose(); }); return; }
-                        catch (Exception ex) { SafeDiagnostic.Transition("cc_input_menu", "close_invoke:" + ex.GetType().Name); }
-                    }
-                    try { menu.Dispose(); } catch (Exception ex) { SafeDiagnostic.Transition("cc_input_menu", "dispose:" + ex.GetType().Name); }
-                };
-                if (inputPickBtn != null && !inputPickBtn.IsDisposed) {
-                    try { menu.Show(inputPickBtn, new Point(0, inputPickBtn.Height + 2)); }
-                    catch (Exception ex) {
-                        SafeDiagnostic.Transition("cc_input_menu", "show:" + ex.GetType().Name);
-                        try { menu.Dispose(); } catch (Exception dEx) { SafeDiagnostic.Transition("cc_input_menu", "show_dispose:" + dEx.GetType().Name); }
-                    }
-                } else {
-                    menu.Dispose();
-                }
+                ThemedDropdownHelper.ShowToggleMenu(this, inputPickBtn, menu, "cc_input_menu");
             });
             inputPickBtn.Name = "AudioDefaultInputButton";
             var defaultInputRow = CreateSettingRow(
@@ -477,23 +461,7 @@ namespace AtkBatteryTray {
                             };
                             menu.Items.Add(mi);
                         }
-                        ThemedContextMenu.Apply(menu);
-                        menu.Closed += delegate {
-                            if (!IsDisposed && IsHandleCreated) {
-                                try { BeginInvoke((MethodInvoker)delegate { menu.Dispose(); }); return; }
-                                catch (Exception ex) { SafeDiagnostic.Transition("cc_route_menu", "close_invoke:" + ex.GetType().Name); }
-                            }
-                            try { menu.Dispose(); } catch (Exception ex) { SafeDiagnostic.Transition("cc_route_menu", "dispose:" + ex.GetType().Name); }
-                        };
-                        if (pickBtn != null && !pickBtn.IsDisposed) {
-                            try { menu.Show(pickBtn, new Point(0, pickBtn.Height + 2)); }
-                            catch (Exception ex) {
-                                SafeDiagnostic.Transition("cc_route_menu", "show:" + ex.GetType().Name);
-                                try { menu.Dispose(); } catch (Exception dex) { SafeDiagnostic.Transition("cc_route_menu", "dispose_err:" + dex.GetType().Name); }
-                            }
-                        } else {
-                            menu.Dispose();
-                        }
+                        ThemedDropdownHelper.ShowToggleMenu(this, pickBtn, menu, "cc_route_menu");
                     });
                     pickBtn.Name = "AudioAppRoutePickButton_" + sIdx;
                     var appRouteRow = CreateSettingRow("  " + capturedName, subText, pickBtn, true);
@@ -894,8 +862,7 @@ namespace AtkBatteryTray {
                 if (!String.IsNullOrEmpty(latestSelected) && !selectedFound) {
                     pickerMenu.Items.Add(new ToolStripMenuItem("当前绑定设备未连接") { Enabled = false, Checked = true });
                 }
-                ThemedContextMenu.Apply(pickerMenu);
-                pickerMenu.Show(pickBtn, new Point(0, pickBtn.Height + 2));
+                ThemedDropdownHelper.ShowSharedToggleMenu(pickBtn, pickerMenu, null, "settings_audio_bind_menu");
             });
             pickBtn.Name = btnName;
             var row = CreateSettingRow(title, currentText, pickBtn, topBorder);

@@ -85,13 +85,13 @@
     },
     {
       "provider": "aula_keyboard",
-      "name": "狼蛛 AULA F87ProV2 / MINI 60 HE PRO / F99 MAX / F108 Pro / F-NB98 / 瓦尔基里 VK99 Pro & VK75 & VK-87 / 狼途 LT95 Pro & LT75 Pro & T88 / 高斯 GANSS GS3104T-PRO & GS3108T-PRO / RK R87 / 05AC:024F 通用 2.4G 键盘接收器",
+      "name": "狼蛛 AULA F87ProV2 / MINI 60 HE PRO / F99 MAX / F108 Pro / F-NB98 / 瓦尔基里 VK99 Pro & VK75 & VK-87 / 狼途 LT95 Pro & LT75 Pro & T88 / 高斯 GANSS GS3104T-PRO & GS3108T-PRO & GS3075T / RK R87 / 05AC:024F 通用 2.4G 键盘接收器",
       "kinds": [
         "keyboard"
       ],
       "verificationLevel": "C",
       "source": "engine/providers/aula_keyboard.py",
-      "matchScope": "F87ProV2 与 MINI 60 HE PRO：仅0C45:FEFE / FF60:0061，精确产品名AULA F87ProV2D Dongle或MINI 60 HE PRO Dongle（忽略大小写以兼容MINI 60 HE Pro Dongle；与前行者X87的2.4G Dongle严格互斥）、先筛接口3排除同级MI_04 65字节集合、无编号报告33字节，读取AA 10 18 00状态页；MINI 60 HE PRO（PR #901，贡献者实机76%）仅单发一次0x10、不发0xA0双栈探测，且0%全零休眠帧不输出电量，充电未知。F99 MAX：仅05AC:024F / FF60:0061，产品名F99 MAX Dongle、唯一物理父设备、先筛接口3排除同级MI_04 65字节集合、输入输出report 0均为33字节；仅先后发送两包32字节GET_DEVICE_INFO，回复须完整，第二包回显结束标志/地址，首包自报固件0C45:800A后才取payload[17]电量与payload[18] chargeStatus；电量仅1..100，错误帧、全零、错误回显、未知身份、短帧、静默、重复集合或未证明报告均拒绝；不复用F87读取器，不发送危险命令；F99充电语义未作跨状态硬件验证。F108 Pro / GANSS GS3104T-PRO & GS3108T-PRO / 瓦尔基里 VK99 Pro & VK75 & VK-87（含 VK-87 Wireless Receiver，用户实机验证，#2717，2026-12-11 beta.9 正常读数 50%，保持 C 级）/ INFI100 等 05AC:024F 通用接收器：使用 05AC:024F 与 FF60:0061，产品名须精确为 F108Pro Dongle 或 MI_03 的白名单产品名（其中 2.4G Wireless Keyboard 如 #2895 INFI100 额外要求同一物理父设备同时存在 MI_04 FF60:0061 65/65B 兄弟集合以严格隔离 INFI75 与纯 QMK/VIA 键盘），排除 MI_04 65 字节集合后使用报告 0 双向 33 字节发送 20 01（部分型号含 AA 10 18 00 只读回退），回复校验和正确时显示 1–100%（C 级待本项目实机验证）。Royal Kludge RK R87 2.4G（342D:E487，#2935/#3626/#3627 + ferloom sonix.rs，C 级待实机验证）：匹配 MI_01/MI_02 FF60:0061 双向 33B 且精确产品名 RK2.4G Dongle（严禁打开 MI_04 Dongle DFU Interface），只读查询 00 20 01 校验和电量，充电未知。",
+      "matchScope": "F87ProV2 与 MINI 60 HE PRO：仅0C45:FEFE / FF60:0061，精确产品名AULA F87ProV2D Dongle或MINI 60 HE PRO Dongle（忽略大小写以兼容MINI 60 HE Pro Dongle；与前行者X87的2.4G Dongle严格互斥）、先筛接口3排除同级MI_04 65字节集合、无编号报告33字节，读取AA 10 18 00状态页；MINI 60 HE PRO（PR #901，贡献者实机76%）仅单发一次0x10、不发0xA0双栈探测，且0%全零休眠帧不输出电量，充电未知。F99 MAX：仅05AC:024F / FF60:0061，产品名F99 MAX Dongle、唯一物理父设备、先筛接口3排除同级MI_04 65字节集合、输入输出report 0均为33字节；仅先后发送两包32字节GET_DEVICE_INFO，回复须完整，第二包回显结束标志/地址，首包自报固件0C45:800A后才取payload[17]电量与payload[18] chargeStatus；电量仅1..100，错误帧、全零、错误回显、未知身份、短帧、静默、重复集合或未证明报告均拒绝；不复用F87读取器，不发送危险命令；F99充电语义未作跨状态硬件验证。F108 Pro / GANSS GS3104T-PRO & GS3108T-PRO & GS3075T（#3314，C 级待实机验证）/ 瓦尔基里 VK99 Pro & VK75 & VK-87（含 VK-87 Wireless Receiver，用户实机验证，#2717，2026-12-11 beta.9 正常读数 50%，保持 C 级）/ INFI100 等 05AC:024F 通用接收器：使用 05AC:024F 与 FF60:0061，产品名须精确为 F108Pro Dongle 或 MI_03 的白名单产品名（其中 2.4G Wireless Keyboard 如 #2895 INFI100 额外要求同一物理父设备同时存在 MI_04 FF60:0061 65/65B 兄弟集合以严格隔离 INFI75 与纯 QMK/VIA 键盘），排除 MI_04 65 字节集合后使用报告 0 双向 33 字节发送 20 01（部分型号含 AA 10 18 00 只读回退），回复校验和正确时显示 1–100%（C 级待本项目实机验证）。Royal Kludge RK R87 2.4G（342D:E487，#2935/#3626/#3627 + ferloom sonix.rs，C 级待实机验证）：匹配 MI_01/MI_02 FF60:0061 双向 33B 且精确产品名 RK2.4G Dongle（严禁打开 MI_04 Dongle DFU Interface），只读查询 00 20 01 校验和电量，充电未知。",
       "reference": "engine/upstream-protocols.md#aula-f99-max-05ac024f-24-ghz-receiver"
     },
     {
@@ -1714,6 +1714,48 @@
       ],
       "reference": "engine/upstream-protocols.md#hecate-g2-wireless-35bba209-grade-d-observed-unsupported",
       "notes": "#1648 楼主与独立实机复测（2026-12-09，Windows 10/11 + hidapi 0.15.0）交叉证实：35BB:A209 的 FF02:0002 仅接受 Report ID 0x02（不接受 hecate_g5max 的 0xD0/0xE0），被动监听 8–10 秒均 0 帧，以 0x02 封装 35 BB 01 00 等只读探测亦无回包且无可用 Input 通道；000C:0001 的 Feature 0xED 仅返回固定版本/状态字节（不发送会引起爆音的 ED 01 LED 唤醒帧）；官方软件不显示电量且蓝牙侧无 Battery 类属性（#857）。维持 D 级且零发送，避免重复适配投入，待有官方新协议或确凿抓包后再评估。"
+    },
+    {
+      "id": "hecate_g5_35bb_a008_observed",
+      "name": "漫步者 HECATE G5 无线版（35BB:A008）",
+      "kind": "headset",
+      "verificationLevel": "D",
+      "compatible": false,
+      "match": {
+        "vendorId": "35BB",
+        "productId": "A008",
+        "productName": "HECATE G5无线版"
+      },
+      "transport": "2.4G 接收器（MI_03 FF02:0002 Report 0x02 与 000C:0001）未暴露可读电量通道；蓝牙 HFP 节点可读",
+      "capabilities": [],
+      "observations": [
+        {
+          "connection": "2.4G",
+          "productName": "HECATE G5无线版",
+          "usagePage": "FF02",
+          "usage": "0002",
+          "inputBytes": 64,
+          "outputBytes": 64,
+          "featureBytes": 0,
+          "reportId": "0x02",
+          "standardBatteryCandidates": 0,
+          "checkedOn": "2026-12-21"
+        },
+        {
+          "connection": "2.4G",
+          "productName": "HECATE G5无线版",
+          "usagePage": "000C",
+          "usage": "0001",
+          "inputBytes": 2,
+          "outputBytes": 2,
+          "featureBytes": 16,
+          "reportId": "0xED",
+          "standardBatteryCandidates": 0,
+          "checkedOn": "2026-12-21"
+        }
+      ],
+      "reference": "engine/upstream-protocols.md#hecate-g5-wireless-35bba008-grade-d-observed-unsupported",
+      "notes": "#3716 实机复测（2026-12-21，Windows 11，#3723 同款）：MI_03 FF02:0002 仅接受 Report ID 0x02（in=64/out=64/feat=0），发送 02 35 BB 01 00 连续 3 次零回复，300 秒纯被动监听零帧；000C:0001 Feature 0xED 返回与 35BB:A209 逐字节一致的静态帧 ED 07 00 05 00 01 02 0A 0D 00...；官方 HECATE Gaming Center 无电量页，仅蓝牙模式 HFP 节点可读（DEVPKEY_Bluetooth_Battery）。登记为 D 级且零发送，避免重复排查。"
     },
     {
       "id": "zhuaudio_zg2_4c4a_4155_observed",

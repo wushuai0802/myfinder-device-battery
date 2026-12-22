@@ -10,9 +10,10 @@ namespace AtkBatteryTray {
         internal BatteryView Battery;
         internal WirelessDevice Device;
         internal WirelessBudsInfo Buds;
-        internal bool NativeMouse,NativeHeadset,AudioOnly,ShowcaseAudio,Hidden;
+        internal bool NativeMouse,NativeHeadset,AudioOnly,ShowcaseAudio,ShowcaseDisplay,Hidden;
+        internal bool IsShowcase {get{return ShowcaseAudio||ShowcaseDisplay;}}
         internal ShowcaseDeviceEntry Showcase;
-        internal int Height {get{return VisualDesign.GridLayout?GridLayout.TileHeight:NativeMouse?VisualDesign.MouseCardHeight(Dpi):NativeHeadset||AudioOnly||ShowcaseAudio?VisualDesign.HeadsetCardHeight:WirelessLayout.DpiStageCount(Device)>0?WirelessLayout.DpiStageCount(Device)>4?VisualDesign.CardHeightExpanded:VisualDesign.CardHeightNormal:VisualDesign.GenericCardHeight;}}
+        internal int Height {get{return VisualDesign.GridLayout?GridLayout.TileHeight:NativeMouse?VisualDesign.MouseCardHeight(Dpi):NativeHeadset||AudioOnly||ShowcaseAudio?VisualDesign.HeadsetCardHeight:ShowcaseDisplay?VisualDesign.GenericCardHeight:WirelessLayout.DpiStageCount(Device)>0?WirelessLayout.DpiStageCount(Device)>4?VisualDesign.CardHeightExpanded:VisualDesign.CardHeightNormal:VisualDesign.GenericCardHeight;}}
         internal DpiConfig Dpi;
         internal float Top;
         internal RectangleF Tile;
@@ -130,6 +131,14 @@ namespace AtkBatteryTray {
         internal bool HasVolume=true;
         internal bool VolumeCollapsed;
         internal bool AllHidden;
+        internal bool HasSupporterStrip;
+        internal bool HasCompactSupporterBadge;
+        internal float SupporterStripTop;
+        internal RectangleF SupporterStripRect;
+        internal RectangleF CompactSupporterRect;
+        internal const float SupporterStripHeight=28f;
+        internal const float SupporterStripGap=6f;
+        internal const float CompactSupporterWidth=78f;
         internal bool InlineApps;
         internal bool InlineLoaded;
         internal int InlineTotal;
@@ -228,18 +237,30 @@ namespace AtkBatteryTray {
                 if(audio!=null)layout.All.Add(new WirelessCard {Id="native:audio",Name=audio.Title??"耳机",Kind=audio.Kind??"headset",Subtitle=audio.Subtitle,AudioOnly=true});
             }
             if(pref.ShowcaseDevices!=null&&pref.ShowcaseDevices.Count>0){
+                DateTime todayLocal=DateTime.Now;
                 for(int si=0;si<pref.ShowcaseDevices.Count;si++){
                     var sd=pref.ShowcaseDevices[si];
-                    if(sd==null||sd.Hidden||!sd.ShowInTrayPanel||!sd.HasAudioCapability||String.IsNullOrEmpty(sd.Id))continue;
+                    if(sd==null||sd.Hidden||!sd.ShowInTrayPanel||String.IsNullOrEmpty(sd.Id))continue;
                     if(FindMatchedActiveDeviceForShowcaseCore(sd,owner.NativeMousePresent,owner.Headset,wirelessDevices,owner.Audio,pref)!=null)continue;
-                    layout.All.Add(new WirelessCard {
-                        Id=sd.Id,
-                        Name=sd.Name??"音频设备",
-                        Kind=ShowcaseDeviceEntry.NormalizeKind(sd.Kind),
-                        Subtitle=ShowcaseAudioSubtitle(sd,owner.Audio),
-                        ShowcaseAudio=true,
-                        Showcase=sd.Clone()
-                    });
+                    if(sd.HasAudioCapability){
+                        layout.All.Add(new WirelessCard {
+                            Id=sd.Id,
+                            Name=sd.Name??"音频设备",
+                            Kind=ShowcaseDeviceEntry.NormalizeKind(sd.Kind),
+                            Subtitle=ShowcaseAudioSubtitle(sd,owner.Audio),
+                            ShowcaseAudio=true,
+                            Showcase=sd.Clone()
+                        });
+                    }else{
+                        layout.All.Add(new WirelessCard {
+                            Id=sd.Id,
+                            Name=sd.Name??"桌面设备",
+                            Kind=ShowcaseDeviceEntry.NormalizeKind(sd.Kind),
+                            Subtitle=sd.FormatCardSubtitle(todayLocal,false),
+                            ShowcaseDisplay=true,
+                            Showcase=sd.Clone()
+                        });
+                    }
                 }
             }
             ApplyManualMerges(layout.All, pref);
@@ -270,14 +291,21 @@ namespace AtkBatteryTray {
             foreach(var card in discovered)add(card);
             layout.AllHidden=layout.All.Count==0&&discovered.Count>0;
             if(layout.All.Count==0)layout.All.Add(new WirelessCard {Id="empty",Name="无线设备",Kind="device",Battery=new BatteryView {Name="无线设备"},Subtitle=owner.GenericScanning?"正在识别设备…":layout.AllHidden?EmptyReason(owner,true):"点这里查看原因"});
+            var activeSupporter=SupporterBadgeVerifier.ResolveActive(pref);
+            bool trialActive=activeSupporter==null&&SupporterTrialManager.IsTrialActive;
+            string supMode=AudioBindings.NormalizePopupSupporterMode(pref.PopupSupporterMode);
+            layout.HasSupporterStrip=(activeSupporter!=null&&supMode=="card")||trialActive;
+            layout.HasCompactSupporterBadge=activeSupporter!=null&&supMode=="compact";
+            float stripReserve=layout.HasSupporterStrip?(SupporterStripHeight+SupporterStripGap):0f;
             if(VisualDesign.GridLayout){GridLayout.Arrange(layout,offset,maximumHeight,controlOffset);return layout;}
             layout.Start=Math.Max(0,Math.Min(offset,layout.All.Count-1));
             float y=0;int end=layout.Start;
             foreach(var card in layout.All.GetRange(layout.Start,layout.All.Count-layout.Start)) {
-                if(layout.Cards.Count>0&&y+card.Height+VisualDesign.DeviceGap+layout.VolumeRect.Height+inlineReserve+VisualDesign.MainFooterGap+VisualDesign.FooterHeight>maximumHeight)break;
+                if(layout.Cards.Count>0&&y+card.Height+VisualDesign.DeviceGap+layout.VolumeRect.Height+inlineReserve+stripReserve+VisualDesign.MainFooterGap+VisualDesign.FooterHeight>maximumHeight)break;
                 card.Top=y;layout.Cards.Add(card);y+=card.Height+VisualDesign.DeviceGap;end++;
             }
             layout.End=end;layout.VolumeTop=Math.Max(0,y-(!layout.HasVolume&&layout.Cards.Count>0?VisualDesign.DeviceGap:0));
+            float afterMainBottom=layout.VolumeRect.Bottom;
             if(layout.InlineApps) {
                 layout.InlineAppsTop=layout.VolumeRect.Bottom;
                 layout.InlineAppsBottom=layout.InlineAppsTop+InlineAppSectionHeight(layout.InlineTotal);
@@ -301,8 +329,20 @@ namespace AtkBatteryTray {
                 }else if(layout.InlineTotal>2) {
                     layout.InlineMoreRect=new RectangleF(8f,rowTop,VisualDesign.PanelWidth-16f,InlineAppMoreHeight);
                 }
-                layout.Footer=layout.InlineAppsBottom+VisualDesign.MainFooterGap;
-            }else layout.Footer=layout.VolumeRect.Bottom+VisualDesign.MainFooterGap;
+                afterMainBottom=layout.InlineAppsBottom;
+            }
+            if(layout.HasSupporterStrip){
+                layout.SupporterStripTop=afterMainBottom+SupporterStripGap;
+                layout.SupporterStripRect=new RectangleF(0f,layout.SupporterStripTop,VisualDesign.PanelWidth,SupporterStripHeight);
+                layout.Footer=layout.SupporterStripRect.Bottom+VisualDesign.MainFooterGap;
+            }else{
+                layout.Footer=afterMainBottom+VisualDesign.MainFooterGap;
+            }
+            if(layout.HasCompactSupporterBadge){
+                var moreRect=VisualDesign.FooterMoreRect(layout.Footer);
+                float rightEdge=(layout.Paged?VisualDesign.FooterPageRect(layout.Footer,false).Left:moreRect.Left)-5f;
+                layout.CompactSupporterRect=new RectangleF(rightEdge-CompactSupporterWidth,moreRect.Y,CompactSupporterWidth,moreRect.Height);
+            }
             return layout;
         }
         static readonly string[] AudioModelNoiseTokens = new[] {
@@ -575,6 +615,14 @@ namespace AtkBatteryTray {
             for (int i = 0; i < pref.ShowcaseDevices.Count; i++) {
                 var sd = pref.ShowcaseDevices[i];
                 if (sd != null && !sd.Hidden && sd.ShowInTrayPanel && sd.HasAudioCapability) return true;
+            }
+            return false;
+        }
+        internal static bool HasTrayShowcaseCards(AudioBindings pref) {
+            if (pref == null || pref.ShowcaseDevices == null) return false;
+            for (int i = 0; i < pref.ShowcaseDevices.Count; i++) {
+                var sd = pref.ShowcaseDevices[i];
+                if (sd != null && !sd.Hidden && sd.ShowInTrayPanel && !String.IsNullOrEmpty(sd.Id)) return true;
             }
             return false;
         }

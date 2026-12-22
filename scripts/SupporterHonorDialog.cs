@@ -3,13 +3,25 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using AtkBattery;
 
 namespace AtkBatteryTray {
-    // Craft-grade interactive metallic honor card dialog opened when clicking the sidebar Supporter badge.
-    // Supports 8 custom vector badge emblems x 5 distinct card finishes (40 combinations) with zero-lag 144Hz morphing.
+    // Craft-grade frameless interactive metallic honor card dialog opened when clicking the sidebar Supporter badge.
+    // Supports 8 custom vector badge emblems x 5 distinct card finishes (40 combinations) with zero-lag 144Hz morphing,
+    // tray popup display-mode switcher (card / compact / off), and preview mode when badge == null.
     internal sealed class SupporterHonorDialog : ThemedDialog {
+        const int WM_NCLBUTTONDOWN = 0x00A1;
+        const int HTCAPTION = 2;
+        const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+        const int DWMWCP_ROUND = 2;
+        const int DWMWA_BORDER_COLOR = 34;
+
+        [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+        [DllImport("user32.dll")] static extern bool ReleaseCapture();
+        [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
         sealed class SparkParticle {
             internal float X, Y, Vx, Vy, Size, Life, MaxLife;
             internal Color Tint;
@@ -32,11 +44,16 @@ namespace AtkBatteryTray {
         readonly Action<string> onStyleSelected;
         readonly Action<string> onThemeSelected;
         readonly Action<bool> onVisibilityChanged;
+        readonly Action<string> onPopupModeSelected;
         readonly Action onReplaceToken;
+        readonly Action onOpenSponsorPage;
+        readonly bool isPreviewMode;
 
+        readonly BufferedPanel headerBar;
         readonly BufferedPanel cardSurface;
         readonly Label gratitudeLabel;
         readonly ControlCenterToggle showRailToggle;
+        readonly List<Panel> popupModeSegs = new List<Panel>();
         readonly List<Panel> styleTiles = new List<Panel>();
         readonly List<SpringChannel> tileHoverTs = new List<SpringChannel>();
         readonly List<Panel> themeTiles = new List<Panel>();
@@ -48,6 +65,7 @@ namespace AtkBatteryTray {
 
         string activeStyle;
         string activeCardTheme;
+        string activePopupMode;
         Color prevBgA, prevBgB, prevBgC, prevTone, prevFgMain, prevFgSub;
         bool hasPrevPalette;
         int noteIndex;
@@ -58,9 +76,11 @@ namespace AtkBatteryTray {
         float rippleProgress;
         bool rippleActive;
         object motionHandle;
+        bool closeBtnHovered;
 
         internal string ActiveBadgeStyle { get { return activeStyle; } }
         internal string ActiveCardTheme { get { return activeCardTheme; } }
+        internal string ActivePopupMode { get { return activePopupMode; } }
         internal int ActiveParticleCount { get { return particles.Count; } }
         internal bool IsAnimating { get { return motionHandle != null; } }
 
@@ -74,49 +94,134 @@ namespace AtkBatteryTray {
             Action<bool> onVisibilityChanged,
             Action onReplaceToken,
             string initialCardTheme = null,
-            Action<string> onThemeSelected = null)
+            Action<string> onThemeSelected = null,
+            string initialPopupMode = "card",
+            Action<string> onPopupModeSelected = null,
+            Action onOpenSponsorPage = null)
             : base(dark) {
             this.palette = palette ?? ThemePalette.Current(dark);
             this.dark = dark;
             this.uiScale = 1f;
             this.badge = badge;
+            this.isPreviewMode = badge == null;
             this.activeStyle = SupporterBadgeVerifier.NormalizeBadgeStyle(badge != null ? badge.BadgeStyle : "star");
             if (String.IsNullOrEmpty(this.activeStyle)) this.activeStyle = "star";
             this.activeCardTheme = SupporterBadgeVerifier.EffectiveCardTheme(initialCardTheme, badge);
+            this.activePopupMode = AudioBindings.NormalizePopupSupporterMode(initialPopupMode);
             this.onStyleSelected = onStyleSelected;
             this.onThemeSelected = onThemeSelected;
             this.onVisibilityChanged = onVisibilityChanged;
+            this.onPopupModeSelected = onPopupModeSelected;
             this.onReplaceToken = onReplaceToken;
+            this.onOpenSponsorPage = onOpenSponsorPage;
 
             canvasBg = VisualDesign.HighContrast ? SystemColors.Window : this.palette.WindowBackground;
             panelSurface = VisualDesign.HighContrast
                 ? SystemColors.Window
                 : (dark ? ThemePalette.Blend(this.palette.Card, Color.White, 12) : Color.White);
 
-            Text = "支持者荣誉卡片";
+            Text = isPreviewMode ? "典藏质感预览" : "支持者荣誉卡片";
             Name = "SupporterHonorDialog";
-            ClientSize = new Size(504, 542);
+            ClientSize = new Size(504, 570);
+            Padding = new Padding(16, 10, 16, 14);
             BackColor = canvasBg;
-            FormBorderStyle = FormBorderStyle.FixedDialog;
+            FormBorderStyle = FormBorderStyle.None;
             MaximizeBox = false;
             MinimizeBox = false;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
 
             HandleCreated += delegate {
-                ThemedTitleBar.Apply(Handle, Theme, canvasBg);
+                ApplyFramelessChrome();
             };
 
-            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 8, Margin = Padding.Empty, BackColor = canvasBg };
+            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 9, Margin = Padding.Empty, BackColor = canvasBg };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 186)); // collector metallic honor card
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));  // gratitude quote band
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 20));  // section label ("徽章图标")
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 102)); // 2x4 craft badge style tiles
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 20));  // section label ("卡片质感")
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 48));  // 1x5 card finish tiles
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));  // rail visibility toggle card
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));  // frameless drag header + circular close button
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 168)); // collector metallic honor card
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));  // gratitude quote band (>=24px)
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 18));  // section label ("徽章图标")
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 90));  // 2x4 craft badge style tiles
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 18));  // section label ("卡片质感")
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));  // 1x5 card finish tiles
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 76));  // rail visibility toggle + tray popup display mode
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));      // footer buttons
+
+            // Frameless draggable header bar with circular subtle close button
+            headerBar = new BufferedPanel {
+                Name = "SupporterHonorHeaderBar",
+                Dock = DockStyle.Fill,
+                Margin = Padding.Empty,
+                BackColor = canvasBg,
+                Cursor = Cursors.SizeAll
+            };
+            headerBar.MouseDown += delegate(object sender, MouseEventArgs e) {
+                if (e.Button == MouseButtons.Left && e.X < headerBar.Width - (int)Math.Round(36 * ControlCenterTokens.ScaleFor(headerBar, 1f))) {
+                    ReleaseCapture();
+                    SendMessage(Handle, WM_NCLBUTTONDOWN, new IntPtr(HTCAPTION), IntPtr.Zero);
+                }
+            };
+            headerBar.MouseMove += delegate(object sender, MouseEventArgs e) {
+                float sc = ControlCenterTokens.ScaleFor(headerBar, 1f);
+                float lw = headerBar.Width / sc, lh = headerBar.Height / sc;
+                var cr = new RectangleF(lw - 28f, (lh - 26f) / 2f, 26f, 26f);
+                bool nextHov = cr.Contains(new PointF(e.X / sc, e.Y / sc));
+                if (nextHov != closeBtnHovered) {
+                    closeBtnHovered = nextHov;
+                    headerBar.Cursor = closeBtnHovered ? NativeCursors.Hand : Cursors.SizeAll;
+                    headerBar.Invalidate();
+                }
+            };
+            headerBar.MouseLeave += delegate {
+                if (closeBtnHovered) {
+                    closeBtnHovered = false;
+                    headerBar.Cursor = Cursors.SizeAll;
+                    headerBar.Invalidate();
+                }
+            };
+            headerBar.MouseUp += delegate(object sender, MouseEventArgs e) {
+                if (e.Button == MouseButtons.Left && closeBtnHovered) {
+                    Close();
+                }
+            };
+            headerBar.Paint += delegate(object sender, PaintEventArgs e) {
+                var g = e.Graphics;
+                g.Clear(canvasBg);
+                float sc = ControlCenterTokens.ScaleFor(headerBar, 1f);
+                var st = g.Save();
+                g.ScaleTransform(sc, sc);
+                try {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                    float lw = headerBar.Width / sc, lh = headerBar.Height / sc;
+                    Color accent = HonorAccentColor();
+                    if (!VisualDesign.HighContrast && lw > 4f && lh > 4f) {
+                        using (var hGlow = new LinearGradientBrush(new RectangleF(0f, 0f, lw, lh),
+                            Color.FromArgb(dark ? 42 : 24, accent), canvasBg, 90f)) {
+                            g.FillRectangle(hGlow, 0f, 0f, lw, lh);
+                        }
+                    }
+                    CompactRenderer.DrawSymbol(g, isPreviewMode ? "star" : activeStyle, new RectangleF(2f, (lh - 15f) / 2f, 15f, 15f), accent);
+                    using (CompactRenderer.BeginControlTextSurface(g)) {
+                        CompactRenderer.DrawLabel(g, isPreviewMode ? "支持者典藏质感预览" : "支持者荣誉卡片", new RectangleF(22f, 0f, Math.Max(80f, lw - 60f), lh), 13f, true, this.palette.Foreground, StringAlignment.Near);
+                    }
+                    var cr = new RectangleF(lw - 28f, (lh - 26f) / 2f, 26f, 26f);
+                    Color circleBg = VisualDesign.HighContrast
+                        ? (closeBtnHovered ? SystemColors.Highlight : SystemColors.Window)
+                        : Color.FromArgb(closeBtnHovered ? (dark ? 48 : 30) : (dark ? 22 : 12), this.palette.Foreground);
+                    using (var cb = new SolidBrush(circleBg)) g.FillEllipse(cb, cr);
+                    if (VisualDesign.HighContrast) {
+                        using (var cp = new Pen(SystemColors.WindowText, 1f)) g.DrawEllipse(cp, cr);
+                    }
+                    Color xCol = VisualDesign.HighContrast && closeBtnHovered ? SystemColors.HighlightText : (closeBtnHovered ? this.palette.Foreground : this.palette.Muted);
+                    using (var xp = new Pen(xCol, 1.5f) { StartCap = LineCap.Round }) {
+                        float cx = cr.X + cr.Width / 2f, cy = cr.Y + cr.Height / 2f;
+                        g.DrawLine(xp, cx - 4f, cy - 4f, cx + 4f, cy + 4f);
+                        g.DrawLine(xp, cx + 4f, cy - 4f, cx - 4f, cy + 4f);
+                    }
+                } finally { g.Restore(st); }
+            };
 
             cardSurface = new BufferedPanel {
                 Name = "SupporterHonorCardSurface",
@@ -360,8 +465,8 @@ namespace AtkBatteryTray {
                 themesRow.Controls.Add(tile, i, 0);
             }
 
-            // Sidebar visibility toggle row (1f inset border avoids DPI edge clipping)
-            var visRow = new Panel { Dock = DockStyle.Fill, BackColor = panelSurface, Margin = new Padding(0, 0, 0, 6), Padding = new Padding(14, 0, 14, 0) };
+            // Dual-row visibility preferences card (keeps SupporterRailVisibleToggle.Parent.Parent == visRow for test contract)
+            var visRow = new Panel { Dock = DockStyle.Fill, BackColor = panelSurface, Margin = new Padding(0, 0, 0, 4), Padding = new Padding(12, 2, 12, 2) };
             visRow.Paint += delegate(object sender, PaintEventArgs e) {
                 var g = e.Graphics;
                 g.Clear(canvasBg);
@@ -376,9 +481,11 @@ namespace AtkBatteryTray {
                     Color bCol = VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(dark ? 115 : 88, this.palette.Border);
                     using (var p = VisualDesign.RoundRect(r.X, r.Y, r.Width, r.Height, 10f))
                     using (var pen = new Pen(bCol, 1f)) g.DrawPath(pen, p);
+                    Color divCol = VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(dark ? 32 : 20, this.palette.Border);
+                    using (var dpen = new Pen(divCol, 1f)) g.DrawLine(dpen, 12f, lh / 2f, Math.Max(14f, lw - 12f), lh / 2f);
                 } finally { g.Restore(st); }
             };
-            var visLbl = Caption("在左侧导航栏显示支持者勋章", false, false);
+            var visLbl = Caption(isPreviewMode ? "赞赏激活后可常驻侧栏支持者勋章" : "在左侧导航栏显示支持者勋章", false, false);
             visLbl.BackColor = panelSurface;
             visLbl.Dock = DockStyle.Fill;
             visLbl.TextAlign = ContentAlignment.MiddleLeft;
@@ -386,26 +493,98 @@ namespace AtkBatteryTray {
             showRailToggle = new ControlCenterToggle(this.palette, dark, this.uiScale) {
                 Name = "SupporterRailVisibleToggle",
                 Checked = visibleInRail,
+                Enabled = !isPreviewMode,
                 BackColor = panelSurface,
                 Anchor = AnchorStyles.None,
                 Margin = Padding.Empty
             };
             showRailToggle.Toggled += delegate {
-                if (this.onVisibilityChanged != null) this.onVisibilityChanged(showRailToggle.Checked);
+                if (!isPreviewMode && this.onVisibilityChanged != null) this.onVisibilityChanged(showRailToggle.Checked);
             };
+            var popupLbl = Caption("托盘面板展示形态", false, false);
+            popupLbl.BackColor = panelSurface;
+            popupLbl.Dock = DockStyle.Fill;
+            popupLbl.TextAlign = ContentAlignment.MiddleLeft;
+            popupLbl.Margin = Padding.Empty;
+
+            var modeGroup = new FlowLayoutPanel {
+                Name = "SupporterPopupModeSegments",
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                BackColor = panelSurface,
+                Anchor = AnchorStyles.Right,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty
+            };
+            string[] modeCodes = { "card", "compact", "off" };
+            string[] modeLabels = { "迷你卡", "轻徽标", "关闭" };
+            for (int mi = 0; mi < modeCodes.Length; mi++) {
+                string mc = modeCodes[mi];
+                string ml = modeLabels[mi];
+                var seg = new BufferedPanel {
+                    Name = "SupporterPopupMode-" + mc,
+                    Size = new Size(mi == 2 ? 48 : 56, 24),
+                    Margin = new Padding(mi == 0 ? 0 : 4, 0, 0, 0),
+                    Cursor = isPreviewMode ? Cursors.Default : NativeCursors.Hand,
+                    BackColor = panelSurface
+                };
+                seg.MouseUp += delegate(object sender, MouseEventArgs e) {
+                    if (isPreviewMode || e.Button != MouseButtons.Left) return;
+                    if (activePopupMode == mc) return;
+                    activePopupMode = mc;
+                    for (int k = 0; k < popupModeSegs.Count; k++) popupModeSegs[k].Invalidate();
+                    if (this.onPopupModeSelected != null) this.onPopupModeSelected(mc);
+                };
+                seg.Paint += delegate(object sender, PaintEventArgs e) {
+                    var g = e.Graphics;
+                    g.Clear(panelSurface);
+                    float sc = ControlCenterTokens.ScaleFor(seg, 1f);
+                    var st = g.Save();
+                    g.ScaleTransform(sc, sc);
+                    try {
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                        g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                        float sw = seg.Width / sc, sh = seg.Height / sc;
+                        bool sel = String.Equals(activePopupMode, mc, StringComparison.OrdinalIgnoreCase);
+                        Color accent = HonorAccentColor();
+                        var sr = new RectangleF(0.5f, 0.5f, Math.Max(4f, sw - 1f), Math.Max(4f, sh - 1f));
+                        Color fill = sel
+                            ? (VisualDesign.HighContrast ? SystemColors.Highlight : Color.FromArgb(dark ? 54 : 30, accent))
+                            : (VisualDesign.HighContrast ? SystemColors.Window : Color.FromArgb(dark ? 16 : 10, this.palette.Foreground));
+                        CompactRenderer.Fill(g, sr, fill, 6f);
+                        Color brd = sel
+                            ? (VisualDesign.HighContrast ? SystemColors.HighlightText : Color.FromArgb(dark ? 200 : 165, accent))
+                            : Color.FromArgb(dark ? 56 : 36, this.palette.Border);
+                        using (var sp = VisualDesign.RoundRect(sr.X, sr.Y, sr.Width, sr.Height, 6f))
+                        using (var spen = new Pen(brd, sel ? 1.2f : 1f)) g.DrawPath(spen, sp);
+                        using (CompactRenderer.BeginControlTextSurface(g)) {
+                            Color tfg = sel ? (VisualDesign.HighContrast ? SystemColors.HighlightText : (dark ? Color.FromArgb(255, 248, 224) : this.palette.Foreground)) : (isPreviewMode ? this.palette.Muted : this.palette.Foreground);
+                            CompactRenderer.DrawLabel(g, ml, sr, 11f, sel, tfg, StringAlignment.Center);
+                        }
+                    } finally { g.Restore(st); }
+                };
+                popupModeSegs.Add(seg);
+                modeGroup.Controls.Add(seg);
+            }
+
             var visLayout = new TableLayoutPanel {
                 Dock = DockStyle.Fill,
                 ColumnCount = 2,
-                RowCount = 1,
+                RowCount = 2,
                 BackColor = panelSurface,
                 Margin = Padding.Empty,
                 Padding = Padding.Empty
             };
             visLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             visLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            visLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            visLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
+            visLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 50f));
             visLayout.Controls.Add(visLbl, 0, 0);
             visLayout.Controls.Add(showRailToggle, 1, 0);
+            visLayout.Controls.Add(popupLbl, 0, 1);
+            visLayout.Controls.Add(modeGroup, 1, 1);
             visRow.Controls.Add(visLayout);
 
             var buttons = new FlowLayoutPanel {
@@ -416,24 +595,34 @@ namespace AtkBatteryTray {
                 Margin = new Padding(0, 6, 0, 0),
                 BackColor = canvasBg
             };
-            var closeBtn = new ThemedButton(Theme, ThemedButtonKind.Primary) { Name = "SupporterHonorCloseButton", Text = "完成", DialogResult = DialogResult.OK, AutoSize = true };
-            var replaceBtn = new ThemedButton(Theme) { Name = "SupporterHonorReplaceTokenButton", Text = "更换感谢码", AutoSize = true };
+            var closeBtn = new ThemedButton(Theme, isPreviewMode ? ThemedButtonKind.Secondary : ThemedButtonKind.Primary) { Name = "SupporterHonorCloseButton", Text = isPreviewMode ? "关闭" : "完成", DialogResult = DialogResult.OK, AutoSize = true };
+            var replaceBtn = new ThemedButton(Theme, isPreviewMode ? ThemedButtonKind.Primary : ThemedButtonKind.Secondary) { Name = "SupporterHonorReplaceTokenButton", Text = isPreviewMode ? "激活感谢码" : "更换感谢码", AutoSize = true };
             replaceBtn.Click += delegate {
                 if (this.onReplaceToken != null) {
                     Close();
                     this.onReplaceToken();
                 }
             };
-            buttons.Controls.AddRange(new Control[] { closeBtn, replaceBtn });
+            if (isPreviewMode && this.onOpenSponsorPage != null) {
+                var sponsorBtn = new ThemedButton(Theme) { Name = "SupporterHonorSponsorPageButton", Text = "去赞赏支持", AutoSize = true };
+                sponsorBtn.Click += delegate {
+                    Close();
+                    this.onOpenSponsorPage();
+                };
+                buttons.Controls.AddRange(new Control[] { replaceBtn, sponsorBtn, closeBtn });
+            } else {
+                buttons.Controls.AddRange(new Control[] { closeBtn, replaceBtn });
+            }
 
-            root.Controls.Add(cardSurface, 0, 0);
-            root.Controls.Add(gratitudeLabel, 0, 1);
-            root.Controls.Add(sectionLbl, 0, 2);
-            root.Controls.Add(stylesRow, 0, 3);
-            root.Controls.Add(themeLbl, 0, 4);
-            root.Controls.Add(themesRow, 0, 5);
-            root.Controls.Add(visRow, 0, 6);
-            root.Controls.Add(buttons, 0, 7);
+            root.Controls.Add(headerBar, 0, 0);
+            root.Controls.Add(cardSurface, 0, 1);
+            root.Controls.Add(gratitudeLabel, 0, 2);
+            root.Controls.Add(sectionLbl, 0, 3);
+            root.Controls.Add(stylesRow, 0, 4);
+            root.Controls.Add(themeLbl, 0, 5);
+            root.Controls.Add(themesRow, 0, 6);
+            root.Controls.Add(visRow, 0, 7);
+            root.Controls.Add(buttons, 0, 8);
             Controls.Add(root);
             AcceptButton = closeBtn;
             CancelButton = closeBtn;
@@ -453,6 +642,69 @@ namespace AtkBatteryTray {
             ConfigureLayout(root, buttons, delegate(int width) { return 432; });
         }
 
+        void ApplyFramelessChrome() {
+            if (!IsHandleCreated || IsDisposed) return;
+            try {
+                int roundPref = DWMWCP_ROUND;
+                DwmSetWindowAttribute(Handle, DWMWA_WINDOW_CORNER_PREFERENCE, ref roundPref, sizeof(int));
+            } catch (Exception ex) { SafeDiagnostic.Transition("honor_dlg", "dwm_corner:" + ex.GetType().Name); }
+            ApplyThemeBorderColor();
+            UpdateStaticCornerRegion();
+        }
+
+        void ApplyThemeBorderColor() {
+            if (!IsHandleCreated || IsDisposed || VisualDesign.HighContrast) return;
+            try {
+                Color t = HonorAccentColor();
+                int colorRef = t.R | (t.G << 8) | (t.B << 16);
+                DwmSetWindowAttribute(Handle, DWMWA_BORDER_COLOR, ref colorRef, sizeof(int));
+            } catch (Exception ex) { SafeDiagnostic.Transition("honor_dlg", "dwm_border:" + ex.GetType().Name); }
+        }
+
+        void UpdateStaticCornerRegion() {
+            if (IsDisposed || Disposing || Width < 24 || Height < 24) return;
+            float sc = ControlCenterTokens.ScaleFor(this, 1f);
+            bool isWin11 = Environment.OSVersion.Version.Major >= 10 && Environment.OSVersion.Version.Build >= 22000;
+            if (isWin11) {
+                if (Region != null) { var prev = Region; Region = null; prev.Dispose(); }
+                return;
+            }
+            using (var gp = VisualDesign.RoundRect(0f, 0f, Width, Height, 14f * sc)) {
+                var prev = Region;
+                Region = new Region(gp);
+                if (prev != null) prev.Dispose();
+            }
+        }
+
+        protected override void OnResize(EventArgs e) {
+            base.OnResize(e);
+            UpdateStaticCornerRegion();
+        }
+
+        protected override void OnPaint(PaintEventArgs e) {
+            base.OnPaint(e);
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            float sc = ControlCenterTokens.ScaleFor(this, 1f);
+            var r = new RectangleF(0.75f, 0.75f, Math.Max(4f, ClientSize.Width - 1.5f), Math.Max(4f, ClientSize.Height - 1.5f));
+            bool isWin11 = Environment.OSVersion.Version.Major >= 10 && Environment.OSVersion.Version.Build >= 22000;
+            float rad = isWin11 ? 8f * sc : 14f * sc;
+            Color accent = HonorAccentColor();
+            if (!VisualDesign.HighContrast) {
+                using (var topGlow = new LinearGradientBrush(new RectangleF(0f, 0f, ClientSize.Width, 64f * sc),
+                    Color.FromArgb(dark ? 36 : 20, accent), Color.Transparent, 90f)) {
+                    g.FillRectangle(topGlow, 0f, 0f, ClientSize.Width, 64f * sc);
+                }
+            }
+            using (var gp = VisualDesign.RoundRect(r.X, r.Y, r.Width, r.Height, rad))
+            using (var br = new LinearGradientBrush(r,
+                VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(dark ? 165 : 135, accent),
+                VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(dark ? 65 : 45, this.palette.Border), 135f))
+            using (var pen = new Pen(br, 1.5f)) {
+                g.DrawPath(pen, gp);
+            }
+        }
+
         void SnapshotCurrentColors() {
             SupporterBadgeVerifier.ResolveCardThemeColors(activeCardTheme, dark, badge, HonorAccentColor(),
                 out prevBgA, out prevBgB, out prevBgC, out prevTone, out prevFgMain, out prevFgSub);
@@ -469,6 +721,7 @@ namespace AtkBatteryTray {
             if (anim) { colorMorphT.Snap(0f); colorMorphT.SetTarget(1f, true); }
             else { colorMorphT.Snap(1f); }
             TriggerCardCelebration(new PointF(60f, 94f));
+            if (headerBar != null && !headerBar.IsDisposed) headerBar.Invalidate();
             if (cardSurface.IsHandleCreated && !cardSurface.IsDisposed) cardSurface.Update();
             if (onStyleSelected != null) onStyleSelected(clean);
         }
@@ -483,6 +736,10 @@ namespace AtkBatteryTray {
             if (anim) { colorMorphT.Snap(0f); colorMorphT.SetTarget(1f, true); }
             else { colorMorphT.Snap(1f); }
             TriggerCardCelebration(new PointF(240f, 94f));
+            ApplyThemeBorderColor();
+            if (headerBar != null && !headerBar.IsDisposed) headerBar.Invalidate();
+            Invalidate();
+            for (int k = 0; k < popupModeSegs.Count; k++) popupModeSegs[k].Invalidate();
             if (cardSurface.IsHandleCreated && !cardSurface.IsDisposed) cardSurface.Update();
             if (onThemeSelected != null) onThemeSelected(clean);
         }
@@ -751,16 +1008,30 @@ namespace AtkBatteryTray {
                         }
                     }
                     if (shimmerActive && shimmerProgress > 0f && shimmerProgress < 1f) {
-                        float bandX = -150f + (w + 300f) * shimmerProgress;
+                        float easeT = shimmerProgress < 0.5f
+                            ? 4f * shimmerProgress * shimmerProgress * shimmerProgress
+                            : 1f - (float)Math.Pow(-2f * shimmerProgress + 2f, 3) / 2f;
+                        float bandX = -150f + (w + 300f) * easeT;
                         var pts = new[] {
                             new PointF(bandX, 0f),
                             new PointF(bandX + 94f, 0f),
                             new PointF(bandX + 12f, h),
                             new PointF(bandX - 82f, h)
                         };
+                        int coreA = darkCard ? 62 : 102;
+                        int shoulderA = (int)Math.Round(coreA * 0.34f);
                         using (var sg = new LinearGradientBrush(new RectangleF(bandX - 82f, 0f, 176f, h),
-                            Color.FromArgb(0, 255, 255, 255), Color.FromArgb(darkCard ? 58 : 96, 255, 255, 255), 0f)) {
-                            sg.SetBlendTriangularShape(0.5f);
+                            Color.FromArgb(0, 255, 255, 255), Color.FromArgb(coreA, 255, 255, 255), 0f)) {
+                            var scb = new ColorBlend(5);
+                            scb.Positions = new[] { 0f, 0.28f, 0.50f, 0.72f, 1f };
+                            scb.Colors = new[] {
+                                Color.FromArgb(0, 255, 255, 255),
+                                Color.FromArgb(shoulderA, 255, 255, 255),
+                                Color.FromArgb(coreA, 255, 255, 255),
+                                Color.FromArgb(shoulderA, 255, 255, 255),
+                                Color.FromArgb(0, 255, 255, 255)
+                            };
+                            sg.InterpolationColors = scb;
                             g.FillPolygon(sg, pts);
                         }
                     }
@@ -807,30 +1078,31 @@ namespace AtkBatteryTray {
 
                 float tx = 114f;
                 float tw = Math.Max(80f, w - tx - 22f);
-                string tierText = badge != null ? badge.TierLabel : "支持者";
+                string tierText = badge != null ? badge.TierLabel : "典藏预览";
                 float tierW = Math.Max(60f, Math.Min(164f, CompactRenderer.MeasureSingleLineWidth(g, tierText, 11f, true) + 26f));
-                var tierPill = new RectangleF(tx, 28f, tierW, 22f);
+                var tierPill = new RectangleF(tx, 22f, tierW, 22f);
                 CompactRenderer.Fill(g, tierPill, Color.FromArgb(darkCard ? 56 : 38, tone), 11f);
                 using (var tp = VisualDesign.RoundRect(tierPill.X, tierPill.Y, tierPill.Width, tierPill.Height, 11f))
                 using (var tpen = new Pen(Color.FromArgb(darkCard ? 152 : 128, tone), 1f)) g.DrawPath(tpen, tp);
 
-                string nick = badge != null ? badge.Nickname : "支持者";
+                string nick = badge != null ? badge.Nickname : "你的专属昵称";
                 string issuedLine = (badge != null && !String.IsNullOrEmpty(badge.IssuedDate))
                     ? ("签发日期 · " + badge.IssuedDate)
-                    : "感谢支持开源维护";
+                    : (isPreviewMode ? "赞赏后解锁全套 5 款质感 · 8 款徽章 · 直连更新" : "感谢支持开源维护");
 
                 using (CompactRenderer.BeginControlTextSurface(g)) {
                     if (!VisualDesign.HighContrast) {
                         CompactRenderer.DrawLabel(g, "MYFINDER · HONOR", new RectangleF(w - 150f, 14f, 130f, 14f), 9f, true, Color.FromArgb(darkCard ? 96 : 92, tone), StringAlignment.Far);
                     }
                     CompactRenderer.DrawLabel(g, tierText, tierPill, 11f, true, VisualDesign.HighContrast ? fgMain : (darkCard ? Color.FromArgb(255, 244, 210) : fgSub), StringAlignment.Center);
-                    CompactRenderer.DrawLabel(g, nick, new RectangleF(tx, 56f, tw, 34f), 22f, true, fgMain, StringAlignment.Near);
-                    CompactRenderer.DrawLabel(g, issuedLine, new RectangleF(tx, 92f, tw, 18f), 11f, false, fgSub, StringAlignment.Near);
+                    CompactRenderer.DrawLabel(g, nick, new RectangleF(tx, 48f, tw, 32f), 21f, true, fgMain, StringAlignment.Near);
+                    CompactRenderer.DrawLabel(g, issuedLine, new RectangleF(tx, 82f, tw, 18f), 11f, false, fgSub, StringAlignment.Near);
 
                     var perks = new List<string> { "专属侧栏勋章", "典藏皮肤" };
                     if (badge != null && badge.CanDirectUpdate) perks.Add("直连更新");
+                    else if (isPreviewMode) perks.Add("直连更新");
                     float px = tx;
-                    float chipY = cardRect.Bottom - 40f;
+                    float chipY = cardRect.Bottom - 36f;
                     for (int i = 0; i < perks.Count; i++) {
                         string pk = perks[i];
                         float pw = Math.Max(48f, CompactRenderer.MeasureSingleLineWidth(g, pk, 11f, false) + 26f);

@@ -1060,6 +1060,20 @@ namespace AtkBatteryTray {
             return hasColon && System.Text.RegularExpressions.Regex.IsMatch(s, @"\d{1,2}\s*[:：]\s*\d{2}");
         }
 
+        internal static FeedbackRecord FindExistingOpenClaim(FeedbackStore store, string claimCode) {
+            if (store == null || String.IsNullOrWhiteSpace(claimCode)) return null;
+            string token = "[" + claimCode.Trim().ToUpperInvariant() + "]";
+            var snap = store.Snapshot();
+            if (snap == null || snap.Records == null) return null;
+            for (int i = 0; i < snap.Records.Count; i++) {
+                var r = snap.Records[i];
+                if (r == null || r.Number <= 0) continue;
+                if (String.Equals(r.State, "closed", StringComparison.OrdinalIgnoreCase)) continue;
+                if ((r.Summary ?? "").IndexOf(token, StringComparison.OrdinalIgnoreCase) >= 0) return r;
+            }
+            return null;
+        }
+
         void SubmitClaim() {
             if (submitting) return;
             string nick = (nickBox.Text ?? "").Trim();
@@ -1106,10 +1120,16 @@ namespace AtkBatteryTray {
             string desc = BuildClaimDescription(code, nick, channel, payerName, amountTier, payTime, AppRuntime.Version);
             var attachments = imageStrip.SnapshotAttachments();
 
+            var store = feedbackStore ?? new FeedbackStore(null);
+            var existing = FindExistingOpenClaim(store, code);
+            if (existing != null) {
+                statusLbl.Text = "暗号 " + code + " 已提交登记（#" + existing.Number + "），如需补发付款截图请到「我的反馈」选中 #" + existing.Number + " 点「补充资料」，无需重复提交。";
+                return;
+            }
+
             submitting = true;
             submitBtn.Enabled = false;
             statusLbl.Text = "正在安全提交登记…";
-            var store = feedbackStore ?? new FeedbackStore(null);
             System.Threading.ThreadPool.QueueUserWorkItem(delegate {
                 FeedbackResult res;
                 try {

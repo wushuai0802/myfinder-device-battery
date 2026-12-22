@@ -1183,6 +1183,7 @@ static class BackdropAndMicroAnimTests {
             TestMicroAnimationSafetyGuards();
             TestTaskbarOverlayMultiMonitorAndRecoveryGuards();
             TestShowcaseTrayLayoutsLucideIconsAndZeroIdleMotion();
+            ShowcaseAmbientGlowAndFinishBoundsRegression();
         } catch (Exception ex) {
             failures++;
             Console.WriteLine("UNHANDLED EXCEPTION: " + ex);
@@ -1394,10 +1395,11 @@ static class BackdropAndMicroAnimTests {
             }
             Check(true, "all Lucide eye/badge/toast icons render cleanly without throwing");
 
-            // 2. WirelessLayout.Build includes only ShowInTrayPanel && HasAudioCapability && !Hidden showcase cards
+            // 2. WirelessLayout.Build includes tray-synced audio AND non-audio showcase cards (#3710)
             var pref = new AudioBindings { Theme = "dark", ReducedMotion = true, RememberReadings = false, PanelLayout = "ring" };
             pref.ShowcaseDevices = new List<ShowcaseDeviceEntry> {
                 new ShowcaseDeviceEntry { Id = "showcase:custom:HIDE001", Name = "Hidden Wall", Kind = "keyboard", AudioRole = "none", ShowInTrayPanel = false },
+                new ShowcaseDeviceEntry { Id = "showcase:custom:DISP001", Name = "Custom Board", Kind = "keyboard", AudioRole = "none", ShowInTrayPanel = true, ActionType = "photo", BadgeTag = "磁轴 8K", SpecsText = "磁玉轴", AcquiredDate = "2026-11-01", AmbientStyle = "gold" },
                 new ShowcaseDeviceEntry { Id = "showcase:audio:SYNC001", Name = "Studio Mic", Kind = "mic", AudioRole = "input", InputEndpointId = "ep-mic-1", ShowInTrayPanel = true, Hidden = false },
                 new ShowcaseDeviceEntry { Id = "showcase:audio:OFF001", Name = "Not Synced Out", Kind = "speaker", AudioRole = "output", OutputEndpointId = "ep-out-1", ShowInTrayPanel = false, Hidden = false },
                 new ShowcaseDeviceEntry { Id = "showcase:audio:HID001", Name = "Hidden Mic", Kind = "mic", AudioRole = "input", InputEndpointId = "ep-mic-2", ShowInTrayPanel = true, Hidden = true }
@@ -1411,26 +1413,67 @@ static class BackdropAndMicroAnimTests {
                 owner.NativeMousePresent = true;
                 owner.Current = new BatteryReading { Percent = 70, TimestampUtc = DateTime.UtcNow };
                 owner.Audio = new AudioReading { ConsoleInputId = "ep-mic-1", Devices = new[] { new AudioDeviceChoice { Id = "ep-mic-1", Name = "Studio Mic", Flow = 1, Muted = true } } };
-                Check(owner.UseWirelessLayout, "UseWirelessLayout activates when tray-synced showcase audio card exists");
+                Check(owner.UseWirelessLayout, "UseWirelessLayout activates when tray-synced showcase card exists");
 
                 string[] modes = { "ring", "bars", "grid" };
-                for (int m = 0; m < modes.Length; m++) {
-                    pref.PanelLayout = modes[m];
-                    DeviceSettings.UseTransientConfiguration(pref);
-                    var wl = WirelessLayout.Build(owner, 0, 100000, false);
-                    Check(wl.All.Exists(delegate(WirelessCard c) { return c.Id == "showcase:audio:SYNC001" && c.ShowcaseAudio; }), modes[m] + " layout includes tray-synced audio showcase card");
-                    Check(!wl.All.Exists(delegate(WirelessCard c) { return c.Id == "showcase:custom:HIDE001" || c.Id == "showcase:audio:OFF001" || c.Id == "showcase:audio:HID001"; }),
-                        modes[m] + " layout excludes non-synced, pure, and hidden showcase cards");
-                    var nav = new PopupNavigation();
-                    var ctrls = PopupPages.Build(owner, nav, false, wl);
-                    Check(ctrls.Exists(delegate(PopupControl c) { return c.Id == PopupPages.ShowcaseInputDefaultIdBase && c.EndpointId == "ep-mic-1"; }),
-                        modes[m] + " layout wires ShowcaseInputDefaultIdBase button");
-                    Check(ctrls.Exists(delegate(PopupControl c) { return c.Id == PopupPages.ShowcaseMicMuteIdBase && c.Checked && c.EndpointId == "ep-mic-1"; }),
-                        modes[m] + " layout wires ShowcaseMicMuteIdBase button with live muted state");
-                    using (var bmp = new Bitmap(VisualDesign.PanelWidth, Math.Max(120, wl.Size.Height), System.Drawing.Imaging.PixelFormat.Format32bppArgb))
-                    using (var g = Graphics.FromImage(bmp)) {
-                        CompactRenderer.PaintWireless(g, owner, wl, true, new PanelFeedback());
+                string trialPath = Path.Combine(Path.GetTempPath(), "myfinder-backdrop-trial-" + Guid.NewGuid().ToString("N") + ".dat");
+                var prevTrialPath = SupporterTrialManager.TrialFilePathOverride;
+                var prevTrialClock = SupporterTrialManager.UtcNowProvider;
+                try {
+                    SupporterTrialManager.TrialFilePathOverride = trialPath;
+                    SupporterTrialManager.UtcNowProvider = delegate { return new DateTime(2026, 12, 22, 4, 0, 0, DateTimeKind.Utc); };
+                    SupporterTrialManager.ResetCacheForTests();
+
+                    // Free user outside trial sees ZERO bottom supporter banner even when showcase card is present
+                    for (int m = 0; m < modes.Length; m++) {
+                        pref.PanelLayout = modes[m];
+                        DeviceSettings.UseTransientConfiguration(pref);
+                        var wlFree = WirelessLayout.Build(owner, 0, 100000, false);
+                        Check(wlFree.All.Exists(delegate(WirelessCard c) { return c.Id == "showcase:audio:SYNC001" && c.ShowcaseAudio; }), modes[m] + " layout includes tray-synced audio showcase card");
+                        Check(wlFree.All.Exists(delegate(WirelessCard c) { return c.Id == "showcase:custom:DISP001" && c.ShowcaseDisplay; }), modes[m] + " layout includes tray-synced display showcase card");
+                        Check(!wlFree.HasSupporterStrip && !wlFree.HasCompactSupporterBadge, modes[m] + " layout hides supporter strip for free users outside trial");
+                        Check(!wlFree.All.Exists(delegate(WirelessCard c) { return c.Id == "showcase:custom:HIDE001" || c.Id == "showcase:audio:OFF001" || c.Id == "showcase:audio:HID001"; }),
+                            modes[m] + " layout excludes non-synced and hidden showcase cards");
+                        var navFree = new PopupNavigation();
+                        var ctrlsFree = PopupPages.Build(owner, navFree, false, wlFree);
+                        Check(ctrlsFree.Exists(delegate(PopupControl c) { return c.Id == PopupPages.ShowcaseInputDefaultIdBase && c.EndpointId == "ep-mic-1"; }),
+                            modes[m] + " layout wires ShowcaseInputDefaultIdBase button");
+                        Check(ctrlsFree.Exists(delegate(PopupControl c) { return c.Id == PopupPages.ShowcaseMicMuteIdBase && c.Checked && c.EndpointId == "ep-mic-1"; }),
+                            modes[m] + " layout wires ShowcaseMicMuteIdBase button with live muted state");
+                        Check(ctrlsFree.Exists(delegate(PopupControl c) { return c.Id == PopupPages.ShowcaseActionIdBase && c.DeviceKey == "showcase:custom:DISP001"; }),
+                            modes[m] + " layout wires ShowcaseActionIdBase for non-audio display card");
+                        Check(!ctrlsFree.Exists(delegate(PopupControl c) { return c.Id == PopupPages.SupporterBannerActionId; }),
+                            modes[m] + " layout omits SupporterBannerActionId outside trial");
                     }
+
+                    // Active 3-minute trial surfaces the lightweight supporter trial strip across ring/bars/grid
+                    string trialMsg;
+                    Check(SupporterTrialManager.TryStartTrial("gold", out trialMsg), "TryStartTrial succeeds for backdrop layout verification");
+                    for (int m = 0; m < modes.Length; m++) {
+                        pref.PanelLayout = modes[m];
+                        DeviceSettings.UseTransientConfiguration(pref);
+                        var wl = WirelessLayout.Build(owner, 0, 100000, false);
+                        Check(wl.HasSupporterStrip && !wl.HasCompactSupporterBadge, modes[m] + " layout displays trial strip when daily trial is active");
+                        var nav = new PopupNavigation();
+                        var ctrls = PopupPages.Build(owner, nav, false, wl);
+                        Check(ctrls.Exists(delegate(PopupControl c) { return c.Id == PopupPages.SupporterBannerActionId; }),
+                            modes[m] + " layout wires SupporterBannerActionId during active trial");
+                        using (var bmp = new Bitmap(VisualDesign.PanelWidth, Math.Max(120, wl.Size.Height), System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+                        using (var g = Graphics.FromImage(bmp)) {
+                            CompactRenderer.PaintWireless(g, owner, wl, true, new PanelFeedback());
+                        }
+                    }
+                    SupporterTrialManager.StopTrial();
+                    // Verify zero-regression: no showcase cards and no active supporter/trial => HasSupporterStrip == false
+                    pref.ShowcaseDevices.Clear();
+                    DeviceSettings.UseTransientConfiguration(pref);
+                    var plainWl = WirelessLayout.Build(owner, 0, 100000, false);
+                    Check(!plainWl.HasSupporterStrip && !plainWl.HasCompactSupporterBadge, "default layout without showcase cards or supporter hides supporter strip");
+                } finally {
+                    SupporterTrialManager.TrialFilePathOverride = prevTrialPath;
+                    SupporterTrialManager.UtcNowProvider = prevTrialClock;
+                    SupporterTrialManager.ResetCacheForTests();
+                    try { if (File.Exists(trialPath)) File.Delete(trialPath); } catch (Exception ex) { SafeDiagnostic.Transition("test_cleanup", "backdrop_trial:" + ex.GetType().Name); }
                 }
             }
 
@@ -1553,6 +1596,61 @@ static class BackdropAndMicroAnimTests {
                     "BeginControlTextSurface preserves 150% DPI SetClip bounds without clipping lower text (inside=" + inside + ", outside=" + outside + ")");
             }
         } finally {
+            DeviceSettings.UseTransientConfiguration(prev);
+        }
+    }
+
+    static void ShowcaseAmbientGlowAndFinishBoundsRegression() {
+        var prev = DeviceSettings.Current;
+        bool prevHc = VisualDesign.HighContrastOverride ?? false;
+        bool hasHcOverride = VisualDesign.HighContrastOverride.HasValue;
+        try {
+            var pref = new AudioBindings { ReducedMotion = false };
+            DeviceSettings.UseTransientConfiguration(pref);
+            VisualDesign.HighContrastOverride = false;
+
+            string[] styles = new[] { "subtle", "gold", "aurora", "obsidian", "sakura", "cyber" };
+            float[] phases = new[] { 0.05f, 0.26f, 0.72f };
+            var surface = new RectangleF(10f, 10f, 250f, 54f);
+            var dummySd = new ShowcaseDeviceEntry { Id = "showcase:test:GLOW", Name = "Glow Test", Kind = "keyboard", ShowInTrayPanel = true };
+            var fb = new PanelFeedback();
+
+            foreach (bool dark in new[] { false, true }) {
+                foreach (string st in styles) {
+                    Bitmap[] frames = new Bitmap[phases.Length];
+                    try {
+                        for (int p = 0; p < phases.Length; p++) {
+                            var bmp = new Bitmap(280, 80, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                            frames[p] = bmp;
+                            using (var g = Graphics.FromImage(bmp)) {
+                                g.Clear(Color.Transparent);
+                                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                                CompactRenderer.DrawShowcaseAmbientBorder(g, surface, dummySd, fb, dark, false, false, 10f, phases[p], st, true);
+                            }
+                            int leaked = 0;
+                            for (int y = 0; y < bmp.Height; y++) {
+                                for (int x = 0; x < bmp.Width; x++) {
+                                    bool farOutside = x <= 7 || x >= 262 || y <= 7 || y >= 66;
+                                    if (farOutside && bmp.GetPixel(x, y).A > 0) leaked++;
+                                }
+                            }
+                            Check(leaked == 0, "ambient glow stays inside bounds for " + st + " dark=" + dark + " phase=" + phases[p] + " (leaked=" + leaked + ")");
+                        }
+                        int diff01 = 0, diff12 = 0;
+                        for (int y = 10; y < 64; y += 2) {
+                            for (int x = 10; x < 260; x += 2) {
+                                if (frames[0].GetPixel(x, y).ToArgb() != frames[1].GetPixel(x, y).ToArgb()) diff01++;
+                                if (frames[1].GetPixel(x, y).ToArgb() != frames[2].GetPixel(x, y).ToArgb()) diff12++;
+                            }
+                        }
+                        Check(diff01 > 0 && diff12 > 0, "ambient glow animates visibly across phases for " + st + " dark=" + dark + " (d01=" + diff01 + ", d12=" + diff12 + ")");
+                    } finally {
+                        for (int p = 0; p < frames.Length; p++) if (frames[p] != null) frames[p].Dispose();
+                    }
+                }
+            }
+        } finally {
+            VisualDesign.HighContrastOverride = hasHcOverride ? (bool?)prevHc : null;
             DeviceSettings.UseTransientConfiguration(prev);
         }
     }

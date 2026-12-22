@@ -289,7 +289,7 @@ namespace AtkBatteryTray {
             new ControlCenterSearchSettingItem { Title = "切换默认音频输入 / 麦克风", Subtitle = "设置 · 在耳机麦、桌面麦等音频输入设备间一键切换", Keywords = "音频输入 麦克风 切换 输入设备 麦 语音 input microphone mic qh", Page = ControlCenterPage.Settings },
             new ControlCenterSearchSettingItem { Title = "主面板常驻应用音量", Subtitle = "设置 · 在托盘主面板底部直接常驻最多 2 个发声应用滑块", Keywords = "常驻 应用音量 混音器 滑块 主面板 inline mixer volume yyyl", Page = ControlCenterPage.Settings },
             new ControlCenterSearchSettingItem { Title = "板载 DPI 档位快捷切换与自定义档位", Subtitle = "设置 / 设备 · 自定义 1–6 个快捷 DPI 档位与实时同步", Keywords = "dpi 灵敏度 档位 鼠标切换 自定义 3档 数量 同步 custom stages", Page = ControlCenterPage.Settings },
-            new ControlCenterSearchSettingItem { Title = "记住上次电量与刷新频率", Subtitle = "设置 · 休眠缓存显示与后台轮询秒数", Keywords = "记住 缓存 休眠 离线 刷新 轮询 间隔 cache remember interval", Page = ControlCenterPage.Settings },
+            new ControlCenterSearchSettingItem { Title = "跨重启保留读数、断连留卡片与后台同步间隔", Subtitle = "设置 · 断连/休眠设备继续留在主面板、后台同步间隔与清除历史读数", Keywords = "记住上次电量 记住 缓存 休眠 离线 断连 保留 刷新 轮询 间隔 清除历史 cache remember offline interval", Page = ControlCenterPage.Settings },
             new ControlCenterSearchSettingItem { Title = "检查更新与包含测试版更新", Subtitle = "设置 · 在线检查更新、开启包含测试版更新与网盘下载", Keywords = "更新 版本 测试版 beta 包含测试版更新 提醒测试版更新 检查更新 正式版 网盘 夸克 百度 uc 迅雷 xunlei update download gx", Page = ControlCenterPage.Settings },
             new ControlCenterSearchSettingItem { Title = "托盘弹窗布局与字号", Subtitle = "外观 · 紧凑/网格布局与大字号辅助模式", Keywords = "布局 紧凑 网格 列表 字号 大字体 layout grid font", Page = ControlCenterPage.Appearance },
             new ControlCenterSearchSettingItem { Title = "设备总览与电量续航趋势", Subtitle = "设备 · 24 小时 / 7 天曲线与设备改名", Keywords = "设备 电量 趋势 续航 改名 名称 鼠标 键盘 耳机 手柄 device sb", Page = ControlCenterPage.Devices },
@@ -2200,6 +2200,8 @@ namespace AtkBatteryTray {
         bool dragTriggered;
         Point dragStartClient;
         float hideAnimElapsed;
+        float ambientPhase;
+        object ambientMotionHandle;
         Bitmap previewCardBitmap;
         bool previewCardHasTransparency;
         string previewCardFitOverride;
@@ -2269,6 +2271,14 @@ namespace AtkBatteryTray {
             AllowDrop = onDropCardImage != null && !suppressInteractiveChrome;
             BackColor = palette.WindowBackground;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+
+        internal void RefreshShowcaseAmbient(string ambientStyle) {
+            if (item != null && item.Card != null && item.Card.Showcase != null) {
+                item.Card.Showcase.AmbientStyle = ShowcaseDeviceEntry.NormalizeAmbientStyle(ambientStyle);
+            }
+            SyncAmbientMotion();
+            Invalidate();
         }
 
         internal void SetPreviewCardImage(Bitmap bmp, bool hasTransparency, string fitOverride) {
@@ -2528,8 +2538,50 @@ namespace AtkBatteryTray {
             base.OnKeyDown(e);
         }
 
+        void SyncAmbientMotion() {
+            bool need = !IsDisposed && !Disposing && Visible && IsHandleCreated && !suppressInteractiveChrome && !hideAnimating && !dragSource && !PopupPages.Reduced && item != null && item.IsShowcase && item.Card != null && item.Card.Showcase != null;
+            if (need) {
+                var badge = SupporterBadgeVerifier.ResolveActive(DeviceSettings.Current);
+                string eff = SupporterTrialManager.EffectiveAmbientStyleForUser(item.Card.Showcase, badge);
+                need = eff != "none";
+            }
+            if (need) {
+                if (ambientMotionHandle == null) {
+                    ambientMotionHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
+                        if (IsDisposed || Disposing || !Visible || hideAnimating || PopupPages.Reduced) {
+                            ambientMotionHandle = null;
+                            return false;
+                        }
+                        var badgeNow = SupporterBadgeVerifier.ResolveActive(DeviceSettings.Current);
+                        string effNow = (item != null && item.Card != null && item.Card.Showcase != null)
+                            ? SupporterTrialManager.EffectiveAmbientStyleForUser(item.Card.Showcase, badgeNow)
+                            : "none";
+                        if (effNow == "none") {
+                            ambientMotionHandle = null;
+                            return false;
+                        }
+                        float clamped = Math.Min(0.05f, Math.Max(0.001f, dt));
+                        ambientPhase = (ambientPhase + clamped / 4.4f) % 1f;
+                        Invalidate();
+                        return true;
+                    });
+                }
+            } else if (ambientMotionHandle != null) {
+                SharedMotionDriver.Unsubscribe(ambientMotionHandle);
+                ambientMotionHandle = null;
+            }
+        }
+        protected override void OnVisibleChanged(EventArgs e) {
+            base.OnVisibleChanged(e);
+            SyncAmbientMotion();
+        }
+        protected override void OnHandleCreated(EventArgs e) {
+            base.OnHandleCreated(e);
+            SyncAmbientMotion();
+        }
         protected override void Dispose(bool disposing) {
             if (disposing) {
+                if (ambientMotionHandle != null) { SharedMotionDriver.Unsubscribe(ambientMotionHandle); ambientMotionHandle = null; }
                 if (motionHandle != null) { SharedMotionDriver.Unsubscribe(motionHandle); motionHandle = null; }
                 if (hideAnimating) {
                     hideAnimating = false;
@@ -2698,10 +2750,22 @@ namespace AtkBatteryTray {
                 if (isCharging && !VisualDesign.HighContrast) {
                     fill = ThemePalette.Blend(fill, chargeCol, dark ? 14 : 9);
                 }
+                SupporterBadgeInfo badgeNow = null;
+                string effAmb = "none";
+                bool hasShowcaseAmbient = false;
+                if (isShowcase && item.Card != null && item.Card.Showcase != null && !VisualDesign.HighContrast && !forOffscreenFade) {
+                    badgeNow = SupporterBadgeVerifier.ResolveActive(DeviceSettings.Current);
+                    effAmb = SupporterTrialManager.EffectiveAmbientStyleForUser(item.Card.Showcase, badgeNow);
+                    hasShowcaseAmbient = effAmb != "none";
+                }
                 CompactRenderer.Fill(g, rect, fill, 12f);
-                if (!VisualDesign.HighContrast) {
+                if (!VisualDesign.HighContrast && !(hasShowcaseAmbient && !isSelected && !item.Hidden)) {
                     Color rim = isCharging ? Color.FromArgb(dark ? 68 : 46, chargeCol) : Color.FromArgb(dark ? 22 : 12, Color.White);
                     using (var rimPen = new Pen(rim, 1f)) g.DrawLine(rimPen, rect.Left + 12f, rect.Top + 1f, rect.Right - 12f, rect.Top + 1f);
+                }
+                if (hasShowcaseAmbient) {
+                    var fbAmb = new PanelFeedback { ActiveSupporterBadge = badgeNow, AmbientPhase = ambientPhase };
+                    CompactRenderer.DrawShowcaseAmbientBorder(g, rect, item.Card.Showcase, fbAmb, dark, hovered, ptScale > 0.1f, 12f, ambientPhase, effAmb, false);
                 }
                 using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, 12f)) {
                     if (VisualDesign.HighContrast) {
@@ -2709,7 +2773,7 @@ namespace AtkBatteryTray {
                     } else if (isSelected) {
                         Color selBorder = isCharging ? chargeCol : palette.Accent;
                         using (var pen = new Pen(Color.FromArgb(dark ? 210 : 195, selBorder), 1.5f)) g.DrawPath(pen, path);
-                    } else {
+                    } else if (!hasShowcaseAmbient || item.Hidden) {
                         Color baseB = isCharging ? chargeCol : palette.Border;
                         Color hoverTintB = isCharging ? chargeCol : palette.Accent;
                         Color topB = isCharging ? Color.FromArgb(dark ? 170 : 180, baseB) : (dark ? ThemePalette.Blend(baseB, Color.White, 34) : Color.FromArgb(165, baseB));
@@ -4921,11 +4985,225 @@ namespace AtkBatteryTray {
     }
 
 
+    internal static class ThemedDropdownHelper {
+        static readonly object Gate = new object();
+        static Control activeAnchor;
+        static ContextMenuStrip activeMenu;
+        static Control lastClosedAnchor;
+        static long lastClosedMs = -10000;
+
+        static long NowMs() {
+            return System.Diagnostics.Stopwatch.GetTimestamp() * 1000L / Math.Max(1L, System.Diagnostics.Stopwatch.Frequency);
+        }
+
+        internal static bool ShouldSuppressReopen(Control anchor, int windowMs = 240) {
+            if (anchor == null) return false;
+            lock (Gate) {
+                if (activeMenu != null && !activeMenu.IsDisposed && activeMenu.Visible && ReferenceEquals(activeAnchor, anchor)) {
+                    return true;
+                }
+                if (ReferenceEquals(lastClosedAnchor, anchor) && (NowMs() - lastClosedMs) <= windowMs) {
+                    lastClosedAnchor = null;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        static readonly HashSet<ContextMenuStrip> hookedSharedMenus = new HashSet<ContextMenuStrip>();
+
+        internal static void ShowSharedToggleMenu(Control anchor, ContextMenuStrip menu, Point? location = null, string diagTag = null) {
+            if (anchor == null || anchor.IsDisposed || menu == null || menu.IsDisposed) return;
+            bool closeExisting = false;
+            lock (Gate) {
+                if (activeMenu != null && !activeMenu.IsDisposed && activeMenu.Visible && ReferenceEquals(activeAnchor, anchor)) {
+                    closeExisting = true;
+                } else if (ReferenceEquals(lastClosedAnchor, anchor) && (NowMs() - lastClosedMs) <= 240) {
+                    lastClosedAnchor = null;
+                    return;
+                }
+            }
+            if (closeExisting) {
+                try { menu.Close(); } catch (Exception ex) { SafeDiagnostic.Transition(diagTag ?? "shared_dropdown", "toggle_close:" + ex.GetType().Name); }
+                return;
+            }
+            ThemedContextMenu.Apply(menu);
+            lock (Gate) {
+                if (hookedSharedMenus.Add(menu)) {
+                    menu.Closed += delegate {
+                        lock (Gate) {
+                            if (ReferenceEquals(activeMenu, menu)) {
+                                lastClosedAnchor = activeAnchor;
+                                lastClosedMs = NowMs();
+                                activeMenu = null;
+                                activeAnchor = null;
+                            }
+                        }
+                    };
+                    menu.Disposed += delegate {
+                        lock (Gate) {
+                            hookedSharedMenus.Remove(menu);
+                            if (ReferenceEquals(activeMenu, menu)) { activeMenu = null; activeAnchor = null; }
+                            if (ReferenceEquals(lastClosedAnchor, anchor)) lastClosedAnchor = null;
+                        }
+                    };
+                }
+                activeAnchor = anchor;
+                activeMenu = menu;
+            }
+            Point pt = location.HasValue ? location.Value : new Point(0, anchor.Height + 2);
+            try {
+                menu.Show(anchor, pt);
+            } catch (Exception ex) {
+                lock (Gate) {
+                    if (ReferenceEquals(activeMenu, menu)) { activeMenu = null; activeAnchor = null; }
+                }
+                SafeDiagnostic.Transition(diagTag ?? "shared_dropdown", "show:" + ex.GetType().Name);
+            }
+        }
+
+        internal static void ShowToggleMenu(Control host, Control anchor, ContextMenuStrip menu, string diagTag) {
+            if (anchor == null || anchor.IsDisposed || menu == null) return;
+            ContextMenuStrip prevToClose = null;
+            lock (Gate) {
+                if (activeMenu != null && !activeMenu.IsDisposed && activeMenu.Visible && ReferenceEquals(activeAnchor, anchor)) {
+                    prevToClose = activeMenu;
+                } else if (ReferenceEquals(lastClosedAnchor, anchor) && (NowMs() - lastClosedMs) <= 240) {
+                    lastClosedAnchor = null;
+                    try { menu.Dispose(); } catch (Exception ex) { SafeDiagnostic.Transition(diagTag ?? "dropdown", "suppress_dispose:" + ex.GetType().Name); }
+                    return;
+                }
+            }
+            if (prevToClose != null) {
+                try { prevToClose.Close(); } catch (Exception ex) { SafeDiagnostic.Transition(diagTag ?? "dropdown", "toggle_close:" + ex.GetType().Name); }
+                try { menu.Dispose(); } catch (Exception ex) { SafeDiagnostic.Transition(diagTag ?? "dropdown", "toggle_dispose:" + ex.GetType().Name); }
+                return;
+            }
+            ThemedContextMenu.Apply(menu);
+            lock (Gate) {
+                activeAnchor = anchor;
+                activeMenu = menu;
+            }
+            menu.Closed += delegate {
+                lock (Gate) {
+                    if (ReferenceEquals(activeMenu, menu)) {
+                        activeMenu = null;
+                        activeAnchor = null;
+                        lastClosedAnchor = anchor;
+                        lastClosedMs = NowMs();
+                    }
+                }
+                if (host != null && !host.IsDisposed && host.IsHandleCreated) {
+                    try { host.BeginInvoke((MethodInvoker)delegate { menu.Dispose(); }); return; }
+                    catch (Exception ex) { SafeDiagnostic.Transition(diagTag ?? "dropdown", "close_invoke:" + ex.GetType().Name); }
+                }
+                try { menu.Dispose(); } catch (Exception ex) { SafeDiagnostic.Transition(diagTag ?? "dropdown", "dispose:" + ex.GetType().Name); }
+            };
+            try {
+                menu.Show(anchor, new Point(0, anchor.Height + 2));
+            } catch (Exception ex) {
+                lock (Gate) {
+                    if (ReferenceEquals(activeMenu, menu)) { activeMenu = null; activeAnchor = null; }
+                }
+                SafeDiagnostic.Transition(diagTag ?? "dropdown", "show:" + ex.GetType().Name);
+                try { menu.Dispose(); } catch (Exception dEx) { SafeDiagnostic.Transition(diagTag ?? "dropdown", "show_dispose:" + dEx.GetType().Name); }
+            }
+        }
+    }
+
     internal enum ControlCenterToastTone { Info, Success, Warning }
 
-    // Sonner-style floating toast bar with semantic icon, spring entrance/dismiss, hover-pause timer, and progress hairline.
-    // Inherits Panel so existing reflection checks on ControlCenterForm.noticeBar stay compatible.
+    // Sonner-style floating toast bar rendered via a per-pixel alpha UpdateLayeredWindow popup
+    // (zero per-frame SetWindowRgn jitter) while inheriting Panel for noticeBar reflection compatibility.
     internal sealed class ControlCenterToast : Panel {
+        sealed class LayeredToastPopup : Form {
+            [StructLayout(LayoutKind.Sequential)] struct NativePoint { public int X, Y; public NativePoint(int x, int y) { X = x; Y = y; } }
+            [StructLayout(LayoutKind.Sequential)] struct NativeSize { public int Width, Height; public NativeSize(int w, int h) { Width = w; Height = h; } }
+            [StructLayout(LayoutKind.Sequential, Pack = 1)] struct NativeBlend { public byte Operation, Flags, Alpha, Format; }
+            [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr hwnd);
+            [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
+            [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
+            [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+            [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
+            [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
+            [DllImport("user32.dll", SetLastError = true)] static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr destination, ref NativePoint position, ref NativeSize size, IntPtr source, ref NativePoint origin, int colorKey, ref NativeBlend blend, int flags);
+
+            readonly ControlCenterToast ownerToast;
+            internal bool IsShown;
+
+            internal LayeredToastPopup(ControlCenterToast ownerToast) {
+                this.ownerToast = ownerToast;
+                FormBorderStyle = FormBorderStyle.None;
+                ShowInTaskbar = false;
+                StartPosition = FormStartPosition.Manual;
+                AutoScaleMode = AutoScaleMode.None;
+                TopMost = false;
+                SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint, true);
+            }
+
+            protected override bool ShowWithoutActivation { get { return true; } }
+
+            protected override CreateParams CreateParams {
+                get {
+                    var cp = base.CreateParams;
+                    // WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE
+                    cp.ExStyle |= 0x00000080 | 0x00080000 | 0x08000000;
+                    return cp;
+                }
+            }
+
+            protected override void OnMouseEnter(EventArgs e) { ownerToast.HandlePopupMouseEnter(); base.OnMouseEnter(e); }
+            protected override void OnMouseMove(MouseEventArgs e) { ownerToast.HandlePopupMouseMove(e.Location); base.OnMouseMove(e); }
+            protected override void OnMouseLeave(EventArgs e) { ownerToast.HandlePopupMouseLeave(); base.OnMouseLeave(e); }
+            protected override void OnMouseUp(MouseEventArgs e) { ownerToast.HandlePopupMouseUp(e); base.OnMouseUp(e); }
+
+            internal bool Present(Point screenTopLeft, int width, int height, Action<Graphics, float, float> paintAction) {
+                if (IsDisposed || Disposing || width < 24 || height < 20) return false;
+                if (!IsHandleCreated) CreateHandle();
+                if (!IsShown) {
+                    Bounds = new Rectangle(screenTopLeft.X, screenTopLeft.Y, width, height);
+                    var hostForm = ownerToast.FindForm();
+                    if (hostForm != null && !hostForm.IsDisposed && hostForm.IsHandleCreated) {
+                        try { Show(hostForm); }
+                        catch (Exception ex) { SafeDiagnostic.Transition("toast_popup", "show:" + ex.GetType().Name); return false; }
+                    } else {
+                        try { Show(); }
+                        catch (Exception ex) { SafeDiagnostic.Transition("toast_popup", "show_nohost:" + ex.GetType().Name); return false; }
+                    }
+                    IsShown = true;
+                }
+                using (var bmp = new Bitmap(width, height, PixelFormat.Format32bppPArgb)) {
+                    using (var g = Graphics.FromImage(bmp)) {
+                        g.Clear(Color.Transparent);
+                        paintAction(g, width, height);
+                    }
+                    IntPtr screen = GetDC(IntPtr.Zero), memory = IntPtr.Zero, hBmp = IntPtr.Zero, prev = IntPtr.Zero;
+                    try {
+                        memory = CreateCompatibleDC(screen);
+                        hBmp = bmp.GetHbitmap(Color.FromArgb(0));
+                        prev = SelectObject(memory, hBmp);
+                        var pos = new NativePoint(screenTopLeft.X, screenTopLeft.Y);
+                        var sz = new NativeSize(width, height);
+                        var origin = new NativePoint(0, 0);
+                        var blend = new NativeBlend { Operation = 0, Flags = 0, Alpha = 255, Format = 1 };
+                        return UpdateLayeredWindow(Handle, screen, ref pos, ref sz, memory, ref origin, 0, ref blend, 2);
+                    } finally {
+                        if (prev != IntPtr.Zero && memory != IntPtr.Zero) SelectObject(memory, prev);
+                        if (hBmp != IntPtr.Zero) DeleteObject(hBmp);
+                        if (memory != IntPtr.Zero) DeleteDC(memory);
+                        if (screen != IntPtr.Zero) ReleaseDC(IntPtr.Zero, screen);
+                    }
+                }
+            }
+
+            internal void HidePopup() {
+                if (IsShown && !IsDisposed) {
+                    IsShown = false;
+                    try { Hide(); } catch (Exception ex) { SafeDiagnostic.Transition("toast_popup", "hide:" + ex.GetType().Name); }
+                }
+            }
+        }
+
         ThemePalette palette;
         bool dark;
         float dpi;
@@ -4941,9 +5219,11 @@ namespace AtkBatteryTray {
         float remainingMs = 3600f;
         int durationMs = 3600;
         float progress = 1f;
-        float lastRegionDy = float.NaN;
-        Size lastRegionSize = Size.Empty;
         RectangleF closeRect;
+        LayeredToastPopup layeredPopup;
+        Form trackedHostForm;
+        bool emptyRegionApplied;
+        const int PadOut = 8;
 
         internal string ToastText { get { return message; } }
         internal ControlCenterToastTone ToastTone { get { return tone; } }
@@ -4978,29 +5258,101 @@ namespace AtkBatteryTray {
             dark = isDark;
             dpi = ControlCenterTokens.ScaleFor(null, scale);
             BackColor = palette.WindowBackground;
-            Invalidate();
+            if (CanShowLayeredPopup() && Visible) PresentLayered();
+            else Invalidate();
         }
 
-        void UpdateToastRegion(bool force = false) {
-            if (IsDisposed || Disposing || Width < 20 || Height < 16) return;
-            float scale = ControlCenterTokens.ScaleFor(this, dpi);
-            float sVal = Math.Max(0f, Math.Min(1.06f, slideT.Value));
-            float dy = (1f - sVal) * 10f * scale;
-            if (!force && lastRegionSize == Size && !Single.IsNaN(lastRegionDy) && Math.Abs(dy - lastRegionDy) <= 0.4f) return;
-            lastRegionDy = dy;
-            lastRegionSize = Size;
-            var rr = new RectangleF(0f, Math.Max(0f, 1f * scale + dy), Width, Math.Max(14f * scale, Height - 4f * scale));
-            using (var gp = VisualDesign.RoundRect(rr.X, rr.Y, rr.Width, rr.Height, 10f * scale)) {
-                var next = new Region(gp);
+        bool CanShowLayeredPopup() {
+            if (IsDisposed || Disposing || !IsHandleCreated || Width < 24 || Height < 18) return false;
+            var host = FindForm();
+            return host != null && !host.IsDisposed && host.IsHandleCreated && host.Visible && host.WindowState != FormWindowState.Minimized;
+        }
+
+        void EnsureHostTracking() {
+            var host = FindForm();
+            if (ReferenceEquals(host, trackedHostForm)) return;
+            DetachHostTracking();
+            trackedHostForm = host;
+            if (trackedHostForm != null) {
+                trackedHostForm.LocationChanged += HostGeometryChanged;
+                trackedHostForm.SizeChanged += HostGeometryChanged;
+                trackedHostForm.VisibleChanged += HostVisibilityChanged;
+            }
+        }
+
+        void DetachHostTracking() {
+            if (trackedHostForm != null) {
+                try {
+                    trackedHostForm.LocationChanged -= HostGeometryChanged;
+                    trackedHostForm.SizeChanged -= HostGeometryChanged;
+                    trackedHostForm.VisibleChanged -= HostVisibilityChanged;
+                } catch (Exception ex) { SafeDiagnostic.Transition("toast_popup", "detach_host:" + ex.GetType().Name); }
+                trackedHostForm = null;
+            }
+        }
+
+        void HostGeometryChanged(object sender, EventArgs e) {
+            if (!Visible) return;
+            if (CanShowLayeredPopup()) PresentLayered();
+            else if (layeredPopup != null) layeredPopup.HidePopup();
+        }
+
+        void HostVisibilityChanged(object sender, EventArgs e) {
+            if (!CanShowLayeredPopup() && layeredPopup != null) layeredPopup.HidePopup();
+            else if (Visible && CanShowLayeredPopup()) PresentLayered();
+        }
+
+        void SyncPlaceholderRegion(bool usePopup) {
+            if (usePopup) {
+                if (!emptyRegionApplied) {
+                    var prev = Region;
+                    Region = new Region(Rectangle.Empty);
+                    if (prev != null) prev.Dispose();
+                    emptyRegionApplied = true;
+                }
+            } else if (emptyRegionApplied) {
                 var prev = Region;
-                Region = next;
+                Region = null;
                 if (prev != null) prev.Dispose();
+                emptyRegionApplied = false;
             }
         }
 
         protected override void OnResize(EventArgs e) {
             base.OnResize(e);
-            UpdateToastRegion(true);
+            if (Visible && CanShowLayeredPopup()) PresentLayered();
+        }
+
+        protected override void OnLocationChanged(EventArgs e) {
+            base.OnLocationChanged(e);
+            if (Visible && CanShowLayeredPopup()) PresentLayered();
+        }
+
+        protected override void OnVisibleChanged(EventArgs e) {
+            base.OnVisibleChanged(e);
+            if (!Visible && layeredPopup != null) layeredPopup.HidePopup();
+        }
+
+        void PresentLayered() {
+            if (!CanShowLayeredPopup() || Parent == null) {
+                if (layeredPopup != null) layeredPopup.HidePopup();
+                SyncPlaceholderRegion(false);
+                Invalidate();
+                return;
+            }
+            EnsureHostTracking();
+            if (layeredPopup == null || layeredPopup.IsDisposed) {
+                layeredPopup = new LayeredToastPopup(this);
+            }
+            float scale = ControlCenterTokens.ScaleFor(this, dpi);
+            int padPx = (int)Math.Ceiling(PadOut * scale);
+            Point screen = Parent.PointToScreen(Location);
+            int popW = Math.Max(32, Width + padPx * 2);
+            int popH = Math.Max(28, Height + padPx * 2);
+            SyncPlaceholderRegion(true);
+            layeredPopup.Present(new Point(screen.X - padPx, screen.Y - padPx), popW, popH, delegate(Graphics g, float pw, float ph) {
+                PaintToastContent(g, scale, padPx, padPx, Width / scale, Height / scale, true);
+            });
         }
 
         internal void ShowMessage(string text, ControlCenterToastTone nextTone, int autoCloseMs = 3600) {
@@ -5022,8 +5374,9 @@ namespace AtkBatteryTray {
             }
             slideT.SetTarget(1f, anim);
             alphaT.SetTarget(1f, anim);
-            UpdateToastRegion(true);
             autoTimer.Stop();
+            if (CanShowLayeredPopup()) PresentLayered();
+            else { SyncPlaceholderRegion(false); Invalidate(); }
             if (anim) {
                 EnsureMotion();
             } else {
@@ -5031,7 +5384,6 @@ namespace AtkBatteryTray {
                 if (!hovered) autoTimer.Start();
             }
             BringToFront();
-            Invalidate();
         }
 
         internal void BeginDismiss(bool animate) {
@@ -5046,6 +5398,7 @@ namespace AtkBatteryTray {
                 dismissing = false;
                 slideT.Snap(0f);
                 alphaT.Snap(0f);
+                if (layeredPopup != null) layeredPopup.HidePopup();
                 Visible = false;
             }
         }
@@ -5056,7 +5409,6 @@ namespace AtkBatteryTray {
                 if (IsDisposed || Disposing) { motionHandle = null; return false; }
                 bool a1 = slideT.Step(dt);
                 bool a2 = alphaT.Step(dt);
-                if (a1) UpdateToastRegion(false);
                 bool countdownActive = false;
                 if (Visible && !dismissing && SharedMotionDriver.MotionEnabled) {
                     if (!hovered) {
@@ -5075,23 +5427,64 @@ namespace AtkBatteryTray {
                         }
                     }
                 }
-                Invalidate();
+                if (CanShowLayeredPopup()) PresentLayered();
+                else Invalidate();
                 bool keep = a1 || a2 || countdownActive;
                 if (!keep) {
                     motionHandle = null;
-                    if (dismissing) { dismissing = false; Visible = false; }
+                    if (dismissing) {
+                        dismissing = false;
+                        if (layeredPopup != null) layeredPopup.HidePopup();
+                        Visible = false;
+                    }
                 }
                 return keep;
             });
         }
 
-        protected override void OnMouseEnter(EventArgs e) {
+        void HandlePopupMouseEnter() {
             hovered = true;
             autoTimer.Stop();
-            Invalidate();
-            base.OnMouseEnter(e);
+            if (CanShowLayeredPopup()) PresentLayered();
         }
 
+        void HandlePopupMouseMove(Point popupClient) {
+            float scale = ControlCenterTokens.ScaleFor(this, dpi);
+            int padPx = (int)Math.Ceiling(PadOut * scale);
+            float lx = (popupClient.X - padPx) / scale;
+            float ly = (popupClient.Y - padPx) / scale;
+            bool nextClose = !closeRect.IsEmpty && closeRect.Contains(new PointF(lx, ly));
+            if (nextClose != closeHovered) {
+                closeHovered = nextClose;
+                if (layeredPopup != null && !layeredPopup.IsDisposed) layeredPopup.Cursor = closeHovered ? NativeCursors.Hand : Cursors.Default;
+                if (CanShowLayeredPopup()) PresentLayered();
+            }
+        }
+
+        void HandlePopupMouseLeave() {
+            hovered = false;
+            closeHovered = false;
+            if (layeredPopup != null && !layeredPopup.IsDisposed) layeredPopup.Cursor = Cursors.Default;
+            if (Visible && !dismissing) {
+                if (SharedMotionDriver.MotionEnabled && IsHandleCreated) EnsureMotion();
+                else {
+                    autoTimer.Interval = Math.Max(600, (int)Math.Ceiling(remainingMs));
+                    autoTimer.Start();
+                }
+            }
+            if (CanShowLayeredPopup()) PresentLayered();
+        }
+
+        void HandlePopupMouseUp(MouseEventArgs e) {
+            if (e.Button == MouseButtons.Left && !closeRect.IsEmpty) {
+                float scale = ControlCenterTokens.ScaleFor(this, dpi);
+                int padPx = (int)Math.Ceiling(PadOut * scale);
+                var pt = new PointF((e.X - padPx) / scale, (e.Y - padPx) / scale);
+                if (closeRect.Contains(pt)) BeginDismiss(true);
+            }
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { HandlePopupMouseEnter(); base.OnMouseEnter(e); }
         protected override void OnMouseMove(MouseEventArgs e) {
             float scale = ControlCenterTokens.ScaleFor(this, dpi);
             bool nextClose = !closeRect.IsEmpty && closeRect.Contains(new PointF(e.X / scale, e.Y / scale));
@@ -5102,76 +5495,62 @@ namespace AtkBatteryTray {
             }
             base.OnMouseMove(e);
         }
-
         protected override void OnMouseLeave(EventArgs e) {
-            hovered = false;
-            closeHovered = false;
-            Cursor = Cursors.Default;
+            hovered = false; closeHovered = false; Cursor = Cursors.Default;
             if (Visible && !dismissing) {
-                if (SharedMotionDriver.MotionEnabled && IsHandleCreated) {
-                    EnsureMotion();
-                } else {
-                    autoTimer.Interval = Math.Max(600, (int)Math.Ceiling(remainingMs));
-                    autoTimer.Start();
-                }
+                if (SharedMotionDriver.MotionEnabled && IsHandleCreated) EnsureMotion();
+                else { autoTimer.Interval = Math.Max(600, (int)Math.Ceiling(remainingMs)); autoTimer.Start(); }
             }
             Invalidate();
             base.OnMouseLeave(e);
         }
-
         protected override void OnMouseUp(MouseEventArgs e) {
             if (e.Button == MouseButtons.Left && !closeRect.IsEmpty) {
                 float scale = ControlCenterTokens.ScaleFor(this, dpi);
-                var pt = new PointF(e.X / scale, e.Y / scale);
-                if (closeRect.Contains(pt)) {
-                    BeginDismiss(true);
-                    return;
-                }
+                if (closeRect.Contains(new PointF(e.X / scale, e.Y / scale))) { BeginDismiss(true); return; }
             }
             base.OnMouseUp(e);
         }
 
-        protected override void OnPaint(PaintEventArgs e) {
-            var g = e.Graphics;
-            Color hostBg = ControlCenterTokens.OpaqueHostColor(this, palette.WindowBackground);
-            g.Clear(hostBg);
-            float scale = ControlCenterTokens.ScaleFor(this, dpi);
+        void PaintToastContent(Graphics g, float scale, float offsetX, float offsetY, float lw, float lh, bool transparentBackdrop) {
             var st = g.Save();
+            g.TranslateTransform(offsetX, offsetY);
             g.ScaleTransform(scale, scale);
             try {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-                float lw = Width / scale, lh = Height / scale;
+                g.TextRenderingHint = transparentBackdrop ? TextRenderingHint.AntiAliasGridFit : TextRenderingHint.ClearTypeGridFit;
                 if (lw < 40f || lh < 18f) return;
 
                 float sVal = Math.Max(0f, Math.Min(1.06f, slideT.Value));
                 float aVal = Math.Max(0f, Math.Min(1f, alphaT.Value));
-                float dy = (1f - sVal) * 10f;
-                int fillAlpha = (int)Math.Round(255f * aVal);
+                float dy = (1f - sVal) * 8f;
+                int fillAlpha = Math.Max(0, Math.Min(255, (int)Math.Round(250f * aVal)));
 
                 Color accent = tone == ControlCenterToastTone.Success
                     ? ThemePalette.LevelColor(90, dark)
                     : (tone == ControlCenterToastTone.Warning ? ThemePalette.LevelColor(10, dark) : palette.Accent);
 
-                var rect = new RectangleF(1f, 2f + dy, Math.Max(20f, lw - 2f), Math.Max(14f, lh - 6f));
-                if (!VisualDesign.HighContrast) {
-                    using (var sh = VisualDesign.RoundRect(rect.X, rect.Y + 2f, rect.Width, rect.Height, 10f))
-                    using (var sb = new SolidBrush(Color.FromArgb((int)(28 * aVal), 0, 0, 0))) g.FillPath(sb, sh);
+                var rect = new RectangleF(1f, 2f + dy, Math.Max(20f, lw - 2f), Math.Max(14f, lh - 5f));
+                if (!VisualDesign.HighContrast && aVal > 0.05f) {
+                    using (var sh2 = VisualDesign.RoundRect(rect.X - 1f, rect.Y + 3f, rect.Width + 2f, rect.Height + 1f, 11f))
+                    using (var sb2 = new SolidBrush(Color.FromArgb((int)((dark ? 44 : 18) * aVal), 0, 0, 0))) g.FillPath(sb2, sh2);
+                    using (var sh1 = VisualDesign.RoundRect(rect.X, rect.Y + 1.5f, rect.Width, rect.Height, 10f))
+                    using (var sb1 = new SolidBrush(Color.FromArgb((int)((dark ? 52 : 24) * aVal), 0, 0, 0))) g.FillPath(sb1, sh1);
                 }
 
                 Color baseCard = VisualDesign.HighContrast ? SystemColors.Window : (dark ? ThemePalette.Blend(palette.Card, Color.White, 16) : Color.White);
                 Color cardFill = Color.FromArgb(fillAlpha, baseCard);
                 Color borderCol = VisualDesign.HighContrast
                     ? SystemColors.WindowText
-                    : Color.FromArgb((int)((dark ? 115 : 90) * aVal), accent);
+                    : Color.FromArgb((int)((dark ? 128 : 96) * aVal), accent);
                 using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, 10f)) {
                     using (var b = new SolidBrush(cardFill)) g.FillPath(b, path);
                     if (!VisualDesign.HighContrast && progress > 0.01f && !dismissing) {
                         var clip = g.Save();
                         g.SetClip(path, CombineMode.Intersect);
                         float pw = Math.Max(0f, rect.Width * progress);
-                        using (var pb = new SolidBrush(Color.FromArgb((int)((hovered ? 65 : 110) * aVal), accent))) {
-                            g.FillRectangle(pb, rect.X, rect.Bottom - 2f, pw, 2f);
+                        using (var pb = new SolidBrush(Color.FromArgb((int)((hovered ? 75 : 125) * aVal), accent))) {
+                            g.FillRectangle(pb, rect.X, rect.Bottom - 2.2f, pw, 2.2f);
                         }
                         g.Restore(clip);
                     }
@@ -5193,17 +5572,28 @@ namespace AtkBatteryTray {
                     g.DrawLine(xp, cx - 3.2f, cy - 3.2f, cx + 3.2f, cy + 3.2f);
                     g.DrawLine(xp, cx + 3.2f, cy - 3.2f, cx - 3.2f, cy + 3.2f);
                 }
-                using (aVal >= 0.99f ? CompactRenderer.BeginControlTextSurface(g) : CompactRenderer.BeginOffscreenAlphaText()) {
+                using ((transparentBackdrop || aVal < 0.99f) ? CompactRenderer.BeginOffscreenAlphaText() : CompactRenderer.BeginControlTextSurface(g)) {
                     CompactRenderer.DrawLabel(g, message, new RectangleF(rect.X + 35f, rect.Y, Math.Max(40f, closeRect.Left - rect.X - 40f), rect.Height), 12f, false, fg, StringAlignment.Near);
                 }
             } finally { g.Restore(st); }
         }
 
+        protected override void OnPaint(PaintEventArgs e) {
+            if (emptyRegionApplied) return;
+            var g = e.Graphics;
+            Color hostBg = ControlCenterTokens.OpaqueHostColor(this, palette.WindowBackground);
+            g.Clear(hostBg);
+            float scale = ControlCenterTokens.ScaleFor(this, dpi);
+            PaintToastContent(g, scale, 0f, 0f, Width / scale, Height / scale, false);
+        }
+
         protected override void Dispose(bool disposing) {
             if (disposing) {
+                DetachHostTracking();
                 autoTimer.Stop();
                 autoTimer.Dispose();
                 if (motionHandle != null) { SharedMotionDriver.Unsubscribe(motionHandle); motionHandle = null; }
+                if (layeredPopup != null) { layeredPopup.Dispose(); layeredPopup = null; }
             }
             base.Dispose(disposing);
         }

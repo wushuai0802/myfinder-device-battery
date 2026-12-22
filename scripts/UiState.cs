@@ -46,7 +46,10 @@ namespace AtkBatteryTray {
         public int VolumePreview=-1;
         public string SessionVolumePreviewKey;
         public int SessionVolumePreviewValue=-1;
-        public string Key {get {return PendingStage+"|"+PendingOutput+"|"+MicrophonePending+"|"+ManualRefreshing+"|"+AudioBlocked+"|"+DpiFailure+"|"+AudioFailure+"|"+SessionNotice+"|"+KeyboardFocus+"|"+ShowPendingHints+"|"+HoverAction+"|"+PressedAction+"|"+VolumePreview+"|"+SessionVolumePreviewKey+"|"+SessionVolumePreviewValue+"|"+UpdatedNotice;}}
+        internal System.Collections.Generic.Dictionary<string,float> AudioEndpointPeaks;
+        internal float AmbientPhase;
+        internal SupporterBadgeInfo ActiveSupporterBadge;
+        public string Key {get {return PendingStage+"|"+PendingOutput+"|"+MicrophonePending+"|"+ManualRefreshing+"|"+AudioBlocked+"|"+DpiFailure+"|"+AudioFailure+"|"+SessionNotice+"|"+KeyboardFocus+"|"+ShowPendingHints+"|"+HoverAction+"|"+PressedAction+"|"+VolumePreview+"|"+SessionVolumePreviewKey+"|"+SessionVolumePreviewValue+"|"+UpdatedNotice+"|"+(ActiveSupporterBadge==null?"":(ActiveSupporterBadge.Nickname+":"+ActiveSupporterBadge.TierCode+":"+ActiveSupporterBadge.BadgeStyle));}}
     }
     public static class UiState {
         // Receiver audio endpoints can remain active after the wireless headset disconnects.

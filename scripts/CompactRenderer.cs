@@ -933,11 +933,11 @@ namespace AtkBatteryTray {
             if(draw){DrawLabel(g,text,digits,size,true,!reading?ThemePalette.Current(dark).Tertiary:!view.Fresh?Muted(dark):ThemePalette.IsLow(view,DeviceSettings.Current.WarningThreshold)?ThemePalette.LevelColor(0,dark):Fg(dark),StringAlignment.Far,StringTrimming.None);if(reading)DrawLabel(g,"%",VisualDesign.BatteryPercentRect(top),VisualDesign.BatteryPercentSize,true,Muted(dark),StringAlignment.Near,StringTrimming.None);}
             return number;
         }
-        static void RingHeader(Graphics g,string name,string subtitle,string icon,BatteryView view,float top,bool dark,PanelFeedback feedback,int action,bool audioOnly=false,bool sleeping=false,float batteryProgress=1,string deviceKey=null) {
+        static void RingHeader(Graphics g,string name,string subtitle,string icon,BatteryView view,float top,bool dark,PanelFeedback feedback,int action,bool audioOnly=false,bool sleeping=false,float batteryProgress=1,string deviceKey=null,bool suppressHoverFill=false,float rightReserve=0f) {
             var row=VisualDesign.HeaderRowRect(top);bool hover=feedback!=null&&(feedback.HoverAction==action||feedback.PressedAction==action),reveal=hover||feedback!=null&&feedback.KeyboardFocus==action;
-            if(hover){if(VisualDesign.HighContrast)FocusRing(g,row,Blue(dark),6,1);else Fill(g,row,ThemePalette.Current(dark).SegmentHover,0);}
+            if(hover&&!suppressHoverFill){if(VisualDesign.HighContrast)FocusRing(g,row,Blue(dark),6,1);else Fill(g,row,ThemePalette.Current(dark).SegmentHover,0);}
             RingGauge(g,view,icon,top,dark,sleeping,batteryProgress,deviceKey);
-            var number=audioOnly?new RectangleF(VisualDesign.PanelWidth-12,top,0,0):RingNumber(g,view,top,dark,sleeping,false);
+            var number=audioOnly?new RectangleF(VisualDesign.PanelWidth-12-rightReserve,top,0,0):RingNumber(g,view,top,dark,sleeping,false);
             var focus=row;focus.Inflate(-2,-2);
             InteractionLayout.Paint(g,row,row,action,feedback,dark,false,delegate{
                 var title=VisualDesign.HeaderTextRect(top,false,audioOnly,reveal);title.Width=Math.Max(1,Math.Min(title.Right,number.Left-(reveal?19:6))-title.Left);
@@ -948,7 +948,7 @@ namespace AtkBatteryTray {
                 InteractionLayout.Include(dot);using(var brush=new SolidBrush(color))g.FillEllipse(brush,dot);statusRect.X+=dot.Width+4;statusRect.Width=Math.Max(1,statusRect.Width-dot.Width-4);
                 DrawLabel(g,status,statusRect,VisualDesign.SubtitleFontSize,false,Muted(dark),StringAlignment.Near);
                 if(!audioOnly)RingNumber(g,view,top,dark,sleeping,true);
-                if(reveal)DrawSymbol(g,"chevron",VisualDesign.RingChevronRect(top,number),Muted(dark));
+                if(reveal&&rightReserve<=0f)DrawSymbol(g,"chevron",VisualDesign.RingChevronRect(top,number),Muted(dark));
             },false,0,2,focus);
         }
         static void RingSeparator(Graphics g,float top,bool dark){using(var pen=new Pen(ThemePalette.Current(dark).PanelBorder,1))g.DrawLine(pen,12,top-.5f,VisualDesign.PanelWidth-12,top-.5f);}
@@ -988,6 +988,450 @@ namespace AtkBatteryTray {
             if(reading){float percentSize=VisualDesign.LargeFont?13:12;var percent=new RectangleF(ink.Right+1,digits.Y,18,22);var percentInk=InteractionLayout.LabelBounds(g,"%",percent,percentSize,true,StringAlignment.Near,StringTrimming.None);percent.X+=ink.Right+1-percentInk.Left;percent.Y+=ink.Bottom-percentInk.Bottom;percent=VisualDesign.SnapTextRect(percent);if(draw)DrawLabel(g,"%",percent,percentSize,true,Muted(dark),StringAlignment.Near,StringTrimming.None);ink=RectangleF.Union(ink,InteractionLayout.LabelBounds(g,"%",percent,percentSize,true,StringAlignment.Near,StringTrimming.None));}
             return ink;
         }
+        static void ResolveAmbientColors(string style, bool dark, out Color c1, out Color c2, out Color bgTint) {
+            string s = ShowcaseDeviceEntry.NormalizeAmbientStyle(style);
+            if (s == "gold") {
+                c1 = Color.FromArgb(245, 196, 81); c2 = Color.FromArgb(217, 119, 6);
+                bgTint = dark ? Color.FromArgb(28, 245, 196, 81) : Color.FromArgb(18, 217, 119, 6);
+                return;
+            }
+            if (s == "aurora") {
+                c1 = Color.FromArgb(45, 212, 191); c2 = Color.FromArgb(56, 189, 248);
+                bgTint = dark ? Color.FromArgb(26, 45, 212, 191) : Color.FromArgb(16, 14, 165, 233);
+                return;
+            }
+            if (s == "obsidian") {
+                c1 = dark ? Color.FromArgb(148, 163, 184) : Color.FromArgb(71, 85, 105);
+                c2 = dark ? Color.FromArgb(56, 189, 248) : Color.FromArgb(30, 41, 59);
+                bgTint = dark ? Color.FromArgb(24, 148, 163, 184) : Color.FromArgb(14, 51, 65, 85);
+                return;
+            }
+            if (s == "sakura") {
+                c1 = Color.FromArgb(244, 114, 182); c2 = Color.FromArgb(192, 132, 252);
+                bgTint = dark ? Color.FromArgb(28, 244, 114, 182) : Color.FromArgb(18, 219, 39, 119);
+                return;
+            }
+            if (s == "cyber") {
+                c1 = Color.FromArgb(34, 211, 238); c2 = Color.FromArgb(168, 85, 247);
+                bgTint = dark ? Color.FromArgb(30, 34, 211, 238) : Color.FromArgb(16, 124, 58, 237);
+                return;
+            }
+            c1 = ThemePalette.Current(dark).Accent;
+            c2 = dark ? Color.FromArgb(56, 189, 248) : Color.FromArgb(14, 165, 233);
+            bgTint = dark ? Color.FromArgb(30, c1) : Color.FromArgb(20, c1);
+        }
+        static void ResolveShowcaseCardPalette(string effStyle, bool dark, SupporterBadgeInfo badge, out bool richFinish, out bool darkSurface, out Color tone, out Color fgMain, out Color fgSub) {
+            string s = ShowcaseDeviceEntry.NormalizeAmbientStyle(effStyle);
+            richFinish = s == "gold" || s == "aurora" || s == "obsidian" || s == "sakura" || s == "cyber";
+            if (!richFinish) {
+                darkSurface = dark;
+                tone = ThemePalette.Current(dark).Accent;
+                fgMain = Fg(dark);
+                fgSub = Muted(dark);
+                return;
+            }
+            darkSurface = dark || s == "obsidian" || s == "cyber";
+            Color bgA, bgB, bgC, c1, c2, bgTint;
+            ResolveAmbientColors(s, darkSurface, out c1, out c2, out bgTint);
+            SupporterBadgeVerifier.ResolveCardThemeColors(s, darkSurface, badge, c1, out bgA, out bgB, out bgC, out tone, out fgMain, out fgSub);
+        }
+        static float EaseInOutCubic(float t) {
+            if (t <= 0f) return 0f;
+            if (t >= 1f) return 1f;
+            return t < 0.5f ? 4f * t * t * t : 1f - (float)Math.Pow(-2f * t + 2f, 3) / 2f;
+        }
+        static int ClampAlpha(int a) {
+            return a < 0 ? 0 : (a > 255 ? 255 : a);
+        }
+        static bool HasFramedShowcaseBorder(WirelessCard card, SupporterBadgeInfo badge) {
+            if (card == null || VisualDesign.HighContrast) return false;
+            if (card.ShowcaseDisplay) return true;
+            if (card.ShowcaseAudio && card.Showcase != null) {
+                return SupporterTrialManager.EffectiveAmbientStyleForUser(card.Showcase, badge) != "none";
+            }
+            return false;
+        }
+        static void DrawPanelShadowOnly(Graphics g, RectangleF rect, bool dark, float radius) {
+            if (VisualDesign.HighContrast) return;
+            var palette = ThemePalette.Current(dark);
+            Fill(g, VisualDesign.PanelShadowRect(rect, 2), palette.PanelShadowFar, radius);
+            Fill(g, VisualDesign.PanelShadowRect(rect, 1), palette.PanelShadowNear, radius);
+        }
+        internal static void DrawShowcaseAmbientBorder(Graphics g, RectangleF surface, ShowcaseDeviceEntry sd, PanelFeedback feedback, bool dark, bool hovered, bool pressed, float radius, float? explicitPhase = null, string explicitStyle = null, bool paintRichBackdrop = false) {
+            if (sd == null && String.IsNullOrEmpty(explicitStyle)) return;
+            if (VisualDesign.HighContrast) return;
+            if (surface.Width <= 4f || surface.Height <= 4f) return;
+            var badge = feedback != null ? feedback.ActiveSupporterBadge : null;
+            string eff = !String.IsNullOrEmpty(explicitStyle)
+                ? ShowcaseDeviceEntry.NormalizeAmbientStyle(explicitStyle)
+                : SupporterTrialManager.EffectiveAmbientStyleForUser(sd, badge);
+            if (eff == "none" && !hovered) return;
+            string drawStyle = eff == "none" ? "subtle" : eff;
+            bool richStyle = drawStyle != "subtle";
+            bool darkSurface = dark || (richStyle && (drawStyle == "obsidian" || drawStyle == "cyber"));
+            Color c1, c2, bgTint;
+            ResolveAmbientColors(drawStyle, richStyle ? darkSurface : dark, out c1, out c2, out bgTint);
+            float phase = explicitPhase.HasValue ? explicitPhase.Value : (feedback != null ? feedback.AmbientPhase : 0f);
+            phase = phase - (float)Math.Floor(phase);
+            float angle = PopupPages.Reduced ? 135f : (phase * 360f) % 360f;
+            var outer = new RectangleF(surface.X + 0.5f, surface.Y + 0.5f, Math.Max(2f, surface.Width - 1f), Math.Max(2f, surface.Height - 1f));
+            float outerR = Math.Max(1f, radius);
+            using (var outerPath = VisualDesign.RoundRect(outer.X, outer.Y, outer.Width, outer.Height, outerR)) {
+                var saved = g.Save();
+                try {
+                    g.SetClip(outerPath, CombineMode.Intersect);
+                    // 1. Rich supporter 3-stop material backdrop or subtle diagonal two-tone wash
+                    if (paintRichBackdrop && richStyle) {
+                        Color bgA, bgB, bgC, tone, fgMain, fgSub;
+                        SupporterBadgeVerifier.ResolveCardThemeColors(drawStyle, darkSurface, badge, c1, out bgA, out bgB, out bgC, out tone, out fgMain, out fgSub);
+                        if (hovered && !pressed) {
+                            bgA = ThemePalette.Blend(bgA, Color.White, darkSurface ? 16 : 10);
+                            bgC = ThemePalette.Blend(bgC, tone, darkSurface ? 18 : 10);
+                        } else if (pressed) {
+                            bgA = ThemePalette.Blend(bgA, Color.Black, darkSurface ? 18 : 8);
+                            bgC = ThemePalette.Blend(bgC, tone, darkSurface ? 12 : 8);
+                        }
+                        using (var grad = new LinearGradientBrush(outer, bgA, bgC, 125f)) {
+                            var cb = new ColorBlend(3);
+                            cb.Colors = new[] { bgA, bgB, bgC };
+                            cb.Positions = new[] { 0f, 0.52f, 1f };
+                            grad.InterpolationColors = cb;
+                            g.FillRectangle(grad, outer);
+                        }
+                        PaintCardFinishTexture(g, outer, drawStyle, tone, darkSurface);
+                    } else if (!pressed && (hovered || eff != "none")) {
+                        int washA = dark ? (hovered ? 44 : (richStyle ? 32 : 20)) : (hovered ? 32 : (richStyle ? 22 : 15));
+                        using (var washBrush = new LinearGradientBrush(outer, Color.FromArgb(ClampAlpha(washA), c1), Color.FromArgb(ClampAlpha((int)(washA * 0.45f)), c2), (angle + 25f) % 360f)) {
+                            g.FillRectangle(washBrush, outer);
+                        }
+                    }
+                    // 2. Soft inner bloom clipped strictly inside outerPath so zero glow spills outward
+                    if (!PopupPages.Reduced) {
+                        int bloomA1 = ClampAlpha(hovered ? (richStyle ? 94 : 66) : (richStyle ? 60 : 36));
+                        int bloomA2 = ClampAlpha(hovered ? (richStyle ? 68 : 44) : (richStyle ? 38 : 22));
+                        using (var gb = new LinearGradientBrush(outer, Color.FromArgb(bloomA1, c1), Color.FromArgb(bloomA2, c2), (angle + 90f) % 360f))
+                        using (var gpen = new Pen(gb, richStyle ? 3.4f : 2.4f)) {
+                            g.DrawPath(gpen, outerPath);
+                        }
+                    }
+                    // 3. 5-stop Gaussian breathing specular glint (active during first 52% of cycle, rests for 48%)
+                    if (!PopupPages.Reduced && outer.Width > 32f && outer.Height > 24f && phase < 0.52f) {
+                        float sweepT = EaseInOutCubic(phase / 0.52f);
+                        float sweepSpan = Math.Max(56f, outer.Width * (richStyle ? 0.44f : 0.36f));
+                        float sweepX = outer.X - sweepSpan + (outer.Width + sweepSpan * 2f) * sweepT;
+                        var bandRect = new RectangleF(sweepX, outer.Y, sweepSpan, outer.Height);
+                        Color coreRgb = darkSurface
+                            ? ThemePalette.Blend(c1, Color.White, 210)
+                            : ThemePalette.Blend(c1, Color.White, richStyle ? 55 : 25);
+                        int coreA = ClampAlpha(darkSurface ? (richStyle ? 56 : 36) : (richStyle ? 50 : 34));
+                        int shoulderA = ClampAlpha((int)Math.Round(coreA * 0.34f));
+                        using (var sb = new LinearGradientBrush(bandRect, Color.FromArgb(0, coreRgb), Color.FromArgb(coreA, coreRgb), 18f)) {
+                            var scb = new ColorBlend(5);
+                            scb.Positions = new[] { 0f, 0.28f, 0.50f, 0.72f, 1f };
+                            scb.Colors = new[] {
+                                Color.FromArgb(0, coreRgb),
+                                Color.FromArgb(shoulderA, coreRgb),
+                                Color.FromArgb(coreA, coreRgb),
+                                Color.FromArgb(shoulderA, coreRgb),
+                                Color.FromArgb(0, coreRgb)
+                            };
+                            sb.InterpolationColors = scb;
+                            g.FillRectangle(sb, bandRect);
+                        }
+                    }
+                    // 4. 1px glass/metallic bevel inner rim
+                    var bevelRect = new RectangleF(outer.X + 1.0f, outer.Y + 1.0f, Math.Max(2f, outer.Width - 2.0f), Math.Max(2f, outer.Height - 2.0f));
+                    float bevelR = Math.Max(1f, outerR - 1.0f);
+                    using (var bevelPath = VisualDesign.RoundRect(bevelRect.X, bevelRect.Y, bevelRect.Width, bevelRect.Height, bevelR))
+                    using (var bevelBrush = new LinearGradientBrush(bevelRect, Color.FromArgb(darkSurface ? 54 : 150, Color.White), Color.FromArgb(darkSurface ? 22 : 42, c2), LinearGradientMode.Vertical)) {
+                        var bcb = new ColorBlend(3);
+                        bcb.Positions = new[] { 0f, 0.35f, 1f };
+                        bcb.Colors = new[] {
+                            Color.FromArgb(darkSurface ? 54 : 150, Color.White),
+                            Color.FromArgb(0, Color.White),
+                            Color.FromArgb(darkSurface ? 22 : 42, c2)
+                        };
+                        bevelBrush.InterpolationColors = bcb;
+                        using (var bevelPen = new Pen(bevelBrush, 1.0f)) {
+                            g.DrawPath(bevelPen, bevelPath);
+                        }
+                    }
+                } finally { g.Restore(saved); }
+                // 5. Closed seamless 5-stop rotating ambient outer border (0f == 1f for zero seam)
+                int baseA = pressed ? 245 : (hovered ? 235 : (richStyle ? 215 : 158));
+                Color edgeLow = Color.FromArgb(ClampAlpha((int)(baseA * 0.38f)), c2);
+                Color peakMain = darkSurface
+                    ? Color.FromArgb(ClampAlpha(baseA + 28), ThemePalette.Blend(c1, Color.White, richStyle ? 185 : 145))
+                    : Color.FromArgb(ClampAlpha(baseA + 32), richStyle ? c1 : ThemePalette.Blend(c1, c2, 95));
+                Color peakSub = Color.FromArgb(ClampAlpha((int)(baseA * 0.82f)), c1);
+                using (var brush = new LinearGradientBrush(outer, edgeLow, edgeLow, angle)) {
+                    var cb = new ColorBlend(5);
+                    cb.Positions = new[] { 0f, 0.22f, 0.50f, 0.78f, 1f };
+                    cb.Colors = new[] {
+                        edgeLow,
+                        peakMain,
+                        Color.FromArgb(ClampAlpha((int)(baseA * 0.52f)), c2),
+                        peakSub,
+                        edgeLow
+                    };
+                    brush.InterpolationColors = cb;
+                    using (var pen = new Pen(brush, hovered ? 1.85f : (richStyle ? 1.65f : 1.35f))) {
+                        g.DrawPath(pen, outerPath);
+                    }
+                }
+            }
+        }
+        static float LookupShowcasePeak(WirelessCard card, PanelFeedback feedback) {
+            if (card == null || card.Showcase == null || feedback == null || feedback.AudioEndpointPeaks == null) return 0f;
+            float p1 = 0f, p2 = 0f;
+            if (!String.IsNullOrEmpty(card.Showcase.InputEndpointId)) feedback.AudioEndpointPeaks.TryGetValue(card.Showcase.InputEndpointId, out p1);
+            if (!String.IsNullOrEmpty(card.Showcase.OutputEndpointId)) feedback.AudioEndpointPeaks.TryGetValue(card.Showcase.OutputEndpointId, out p2);
+            return Math.Max(0f, Math.Min(1f, Math.Max(p1, p2)));
+        }
+        static void DrawMiniAudioWaveform(Graphics g, RectangleF rect, float peak, bool muted, Color accent, bool dark, float phase) {
+            int bars = 5;
+            float barW = 2.6f;
+            float gap = (rect.Width - bars * barW) / (bars - 1);
+            float[] weights = { 0.55f, 0.92f, 1.0f, 0.84f, 0.48f };
+            Color ink = muted ? ThemePalette.LevelColor(10, dark) : (peak > 0.03f ? accent : Muted(dark));
+            using (var brush = new SolidBrush(Color.FromArgb(muted ? 175 : (peak > 0.03f ? 235 : 105), ink))) {
+                for (int i = 0; i < bars; i++) {
+                    float h;
+                    if (muted || peak <= 0.02f) {
+                        h = 3f;
+                    } else {
+                        float wave = 0.78f + 0.22f * (float)Math.Sin((phase * Math.PI * 2.0) + i * 1.15);
+                        h = Math.Max(3f, Math.Min(rect.Height, rect.Height * Math.Min(1f, peak * 1.55f * weights[i] * wave)));
+                    }
+                    float x = rect.X + i * (barW + gap);
+                    float y = rect.Y + (rect.Height - h) / 2f;
+                    using (var rp = VisualDesign.RoundRect(x, y, barW, h, barW / 2f)) g.FillPath(brush, rp);
+                }
+            }
+            if (muted) {
+                using (var slash = new Pen(ThemePalette.LevelColor(10, dark), 1.3f)) {
+                    slash.StartCap = LineCap.Round; slash.EndCap = LineCap.Round;
+                    g.DrawLine(slash, rect.X, rect.Bottom - 1f, rect.Right, rect.Y + 1f);
+                }
+            }
+        }
+        static string ShowcaseActionPillText(ShowcaseDeviceEntry sd, TrayContext owner, out bool isActiveScene) {
+            isActiveScene = false;
+            if (sd == null) return "展示";
+            string act = ShowcaseDeviceEntry.NormalizeActionType(sd.ActionType);
+            if (act == "url" && ShowcaseDeviceEntry.IsSafeActionUrl(sd.ActionTarget)) return "驱动 ↗";
+            if (act == "photo") return "铭牌 ✦";
+            if (act == "scene" && !String.IsNullOrWhiteSpace(sd.ActionTarget)) {
+                string label = sd.ActionTarget.Trim();
+                var pref = DeviceSettings.Current;
+                if (pref != null && pref.SceneAutomation != null && pref.SceneAutomation.Presets != null) {
+                    var found = pref.SceneAutomation.Presets.Find(delegate(ScenePresetRule r) {
+                        return r != null && String.Equals(r.Id, label, StringComparison.OrdinalIgnoreCase);
+                    });
+                    if (found != null && !String.IsNullOrWhiteSpace(found.Name)) label = found.Name;
+                }
+                if (owner != null && !String.IsNullOrEmpty(owner.ActiveSceneName) && String.Equals(owner.ActiveSceneName, label, StringComparison.OrdinalIgnoreCase)) {
+                    isActiveScene = true;
+                    return "● " + label;
+                }
+                return label.Length > 6 ? label.Substring(0, 6) : label;
+            }
+            if (!String.IsNullOrWhiteSpace(sd.BadgeTag)) {
+                string t = sd.BadgeTag.Trim();
+                return t.Length > 7 ? t.Substring(0, 7) : t;
+            }
+            int days = sd.CompanionDays(DateTime.Now);
+            return days > 0 ? (days + "天") : "展示";
+        }
+        static void ShowcaseDisplayCard(Graphics g, TrayContext owner, WirelessLayout layout, WirelessCard card, bool dark, PanelFeedback feedback, bool ringStyle) {
+            int dIdx = 0;
+            for (int i = 0; i < layout.All.Count; i++) {
+                var c = layout.All[i];
+                if (c != null && c.ShowcaseDisplay) { if (c == card) break; dIdx++; }
+            }
+            int actionId = PopupPages.ShowcaseActionIdBase + dIdx;
+            bool hovered = feedback != null && (feedback.HoverAction == actionId || feedback.KeyboardFocus == actionId);
+            bool pressed = feedback != null && feedback.PressedAction == actionId;
+            var palette = ThemePalette.Current(dark);
+            var badge = feedback != null ? feedback.ActiveSupporterBadge : null;
+            string effStyle = card.Showcase != null ? SupporterTrialManager.EffectiveAmbientStyleForUser(card.Showcase, badge) : "none";
+            bool richFinish, darkSurface;
+            Color tone, fgMain, fgSub;
+            ResolveShowcaseCardPalette(effStyle, dark, badge, out richFinish, out darkSurface, out tone, out fgMain, out fgSub);
+            Color c1, c2, bgTint;
+            ResolveAmbientColors(effStyle == "none" ? "subtle" : effStyle, richFinish ? darkSurface : dark, out c1, out c2, out bgTint);
+
+            var surface = ringStyle ? new RectangleF(5f, card.Top + 3f, VisualDesign.PanelWidth - 10f, card.Height - 6f) : VisualDesign.PanelCardRect(card.Top, card.Height);
+            if (!ringStyle) {
+                if (richFinish && !VisualDesign.HighContrast) DrawPanelShadowOnly(g, surface, dark, VisualDesign.MainCardRadius);
+                else DrawPanelCard(g, card.Top, card.Height, dark, null);
+            }
+            else if (hovered && VisualDesign.HighContrast) FocusRing(g, surface, Blue(dark), 10, 1);
+            else if (hovered && !richFinish) Fill(g, surface, palette.SegmentHover, 10f);
+            DrawShowcaseAmbientBorder(g, surface, card.Showcase, feedback, dark, hovered, pressed, ringStyle ? 10f : VisualDesign.MainCardRadius, null, null, true);
+
+            Color ringAccent = richFinish ? tone : (effStyle == "none" ? palette.Accent : c1);
+            Color titleFg = richFinish ? fgMain : Fg(dark);
+            Color subFg = richFinish ? fgSub : Muted(dark);
+            string icon = card.Kind == "keyboard" ? "keyboard" : card.Kind == "headset" ? "headset" : card.Kind == "earbuds" ? "earbuds" : card.Kind == "mic" ? "mic" : card.Kind == "phone" ? "phone" : card.Kind == "speaker" ? "speaker" : card.Kind == "mouse" ? "mouse" : card.Kind == "gamepad" ? "gamepad" : "info";
+            if (ringStyle) {
+                var outer = VisualDesign.BatteryRingRect(card.Top);
+                if (!VisualDesign.HighContrast) {
+                    var halo = outer; halo.Inflate(-0.4f, -0.4f);
+                    using (var haloPen = new Pen(Color.FromArgb(richFinish ? 48 : 28, ringAccent), 2.6f)) g.DrawEllipse(haloPen, halo);
+                }
+                var circle = outer; circle.Inflate(-1.5f, -1.5f);
+                if (richFinish && !VisualDesign.HighContrast) {
+                    using (var disc = new SolidBrush(Color.FromArgb(darkSurface ? 44 : 132, Color.White))) g.FillEllipse(disc, circle);
+                }
+                using (var pen = new Pen(Color.FromArgb(richFinish ? (darkSurface ? 175 : 155) : (effStyle == "none" ? (dark ? 62 : 46) : 124), ringAccent), richFinish ? 1.7f : 1.5f)) g.DrawEllipse(pen, circle);
+                DrawDeviceIcon(g, card.Id, icon, VisualDesign.HeaderIconRect(card.Top), titleFg, false, false, true);
+            } else {
+                Color tileBg = (richFinish && !VisualDesign.HighContrast) ? Color.FromArgb(darkSurface ? 40 : 124, Color.White) : Track(dark);
+                Fill(g, VisualDesign.IconTileRect(card.Top), tileBg, VisualDesign.IconTileRadius);
+                DrawDeviceIcon(g, card.Id, icon, VisualDesign.HeaderIconRect(card.Top), titleFg);
+            }
+            bool activeScene;
+            string pillText = ShowcaseActionPillText(card.Showcase, owner, out activeScene);
+            float pillW = Math.Max(42f, Math.Min(74f, pillText.Length * (VisualDesign.LargeFont ? 12.5f : 11f) + 16f));
+            float pillH = VisualDesign.LargeFont ? 24f : 22f;
+            var pillRect = new RectangleF(VisualDesign.PanelWidth - pillW - 11f, card.Top + (ringStyle ? (card.Height - pillH) / 2f : (VisualDesign.HeaderHeight - pillH) / 2f), pillW, pillH);
+            Color pillAccent = activeScene ? (richFinish && darkSurface ? tone : palette.Accent) : ringAccent;
+            int pillFillA = activeScene ? (darkSurface ? (hovered ? 136 : 116) : (hovered ? 72 : 56)) : (richFinish && darkSurface ? (hovered ? 76 : 54) : (dark ? (hovered ? 54 : 36) : (hovered ? 40 : 24)));
+            Color pillFill = Color.FromArgb(ClampAlpha(pillFillA), pillAccent);
+            Color pillFillTop = Color.FromArgb(ClampAlpha(pillFillA + (hovered ? 26 : 16)), ThemePalette.Blend(pillAccent, Color.White, darkSurface ? 90 : 120));
+            Color pillBorder = Color.FromArgb(ClampAlpha(activeScene ? (darkSurface ? 235 : 205) : (richFinish && darkSurface ? (hovered ? 210 : 165) : (hovered ? 165 : 115))), pillAccent);
+            Color pillTextColor = activeScene
+                ? (darkSurface ? Color.White : pillAccent)
+                : (richFinish ? (darkSurface ? ThemePalette.Blend(tone, Color.White, 125) : fgMain) : pillAccent);
+            using (var pillPath = VisualDesign.RoundRect(pillRect.X, pillRect.Y, pillRect.Width, pillRect.Height, pillH / 2f)) {
+                using (var pgb = new LinearGradientBrush(pillRect, pillFillTop, pillFill, LinearGradientMode.Vertical)) g.FillPath(pgb, pillPath);
+                if (!VisualDesign.HighContrast && pillRect.Width > pillH + 6f) {
+                    using (var pTop = new Pen(Color.FromArgb(darkSurface ? 56 : 118, Color.White), 1f)) {
+                        g.DrawLine(pTop, pillRect.X + pillH / 2f, pillRect.Y + 1.2f, pillRect.Right - pillH / 2f, pillRect.Y + 1.2f);
+                    }
+                }
+            }
+            using (var pp = VisualDesign.RoundRect(pillRect.X + 0.5f, pillRect.Y + 0.5f, pillRect.Width - 1f, pillRect.Height - 1f, pillH / 2f))
+            using (var ppen = new Pen(pillBorder, 1f)) g.DrawPath(ppen, pp);
+            DrawLabel(g, pillText, pillRect, VisualDesign.LargeFont ? 11.5f : 10.5f, activeScene || richFinish, pillTextColor, StringAlignment.Center);
+
+            var title = VisualDesign.HeaderTextRect(card.Top, false, true, false);
+            title.Width = Math.Max(20f, pillRect.Left - 8f - title.Left);
+            DrawLabel(g, card.Name, title, VisualDesign.DeviceNameFontSize, true, titleFg, StringAlignment.Near);
+            var sub = VisualDesign.HeaderTextRect(card.Top, true, true, false);
+            sub.Width = title.Width;
+            DrawLabel(g, card.Subtitle ?? "桌面展示", sub, VisualDesign.SubtitleFontSize, false, subFg, StringAlignment.Near);
+
+            if (!ringStyle) {
+                var accentBar = new RectangleF(12f, card.Top + card.Height - 8f, VisualDesign.PanelWidth - 24f, 2.5f);
+                using (var ab = new LinearGradientBrush(accentBar, Color.FromArgb(richFinish ? 195 : 165, c1), Color.FromArgb(richFinish ? 95 : 70, c2), 0f))
+                using (var rp = VisualDesign.RoundRect(accentBar.X, accentBar.Y, accentBar.Width, accentBar.Height, 1.25f)) g.FillPath(ab, rp);
+            }
+            if (feedback != null && feedback.KeyboardFocus == actionId) {
+                var fr = new RectangleF(2f, card.Top + 2f, VisualDesign.PanelWidth - 4f, card.Height - 4f);
+                FocusRing(g, fr, Blue(dark), ringStyle ? 10f : 8f, 1.5f);
+            }
+        }
+        static void PaintCornerAura(Graphics g, float cx, float cy, float rx, float ry, Color centerColor) {
+            using (var ep = new GraphicsPath()) {
+                ep.AddEllipse(cx - rx, cy - ry, rx * 2f, ry * 2f);
+                using (var pgb = new PathGradientBrush(ep)) {
+                    pgb.CenterColor = centerColor;
+                    pgb.SurroundColors = new[] { Color.Transparent };
+                    g.FillPath(pgb, ep);
+                }
+            }
+        }
+        static void PaintCardFinishTexture(Graphics g, RectangleF surface, string effTheme, Color tone, bool darkCard) {
+            if (effTheme == "obsidian") {
+                using (var p1 = new Pen(Color.FromArgb(18, 255, 255, 255), 1f))
+                using (var p2 = new Pen(Color.FromArgb(18, 0, 0, 0), 1f)) {
+                    for (float x = surface.X - surface.Height; x < surface.Right + surface.Height; x += 8f) {
+                        g.DrawLine(p1, x, surface.Top, x + surface.Height, surface.Bottom);
+                        g.DrawLine(p2, x, surface.Bottom, x + surface.Height, surface.Top);
+                    }
+                }
+            } else if (effTheme == "cyber") {
+                using (var gridPen = new Pen(Color.FromArgb(26, 56, 189, 248), 1f)) {
+                    for (float x = surface.X + 16f; x < surface.Right; x += 22f) g.DrawLine(gridPen, x, surface.Top, x, surface.Bottom);
+                    for (float y = surface.Y + 14f; y < surface.Bottom; y += 16f) g.DrawLine(gridPen, surface.Left, y, surface.Right, y);
+                }
+            } else if (effTheme == "gold") {
+                using (var p = new Pen(Color.FromArgb(darkCard ? 18 : 24, tone), 1f)) {
+                    for (float x = surface.X - surface.Height; x < surface.Right + surface.Height; x += 18f) {
+                        g.DrawLine(p, x, surface.Top, x + surface.Height * 0.7f, surface.Bottom);
+                    }
+                }
+            } else if (effTheme == "aurora") {
+                PaintCornerAura(g, surface.Right - surface.Width * 0.14f, surface.Top + surface.Height * 0.22f, surface.Width * 0.42f, surface.Height * 0.92f, Color.FromArgb(darkCard ? 66 : 52, 45, 212, 191));
+                PaintCornerAura(g, surface.Left + surface.Width * 0.16f, surface.Bottom - surface.Height * 0.15f, surface.Width * 0.40f, surface.Height * 0.85f, Color.FromArgb(darkCard ? 58 : 44, 129, 140, 248));
+            } else if (effTheme == "sakura") {
+                PaintCornerAura(g, surface.Right - surface.Width * 0.12f, surface.Top + surface.Height * 0.20f, surface.Width * 0.42f, surface.Height * 0.92f, Color.FromArgb(darkCard ? 68 : 54, 244, 114, 182));
+                PaintCornerAura(g, surface.Left + surface.Width * 0.18f, surface.Bottom - surface.Height * 0.18f, surface.Width * 0.38f, surface.Height * 0.85f, Color.FromArgb(darkCard ? 54 : 42, 192, 132, 252));
+            }
+        }
+        static void DrawSupporterStrip(Graphics g, WirelessLayout layout, bool dark, PanelFeedback feedback) {
+            if (layout == null || !layout.HasSupporterStrip || layout.SupporterStripRect.Height <= 0f) return;
+            var rect = layout.SupporterStripRect;
+            var badge = feedback != null ? feedback.ActiveSupporterBadge : null;
+            bool hovered = feedback != null && (feedback.HoverAction == PopupPages.SupporterBannerActionId || feedback.PressedAction == PopupPages.SupporterBannerActionId);
+            bool focused = feedback != null && feedback.KeyboardFocus == PopupPages.SupporterBannerActionId;
+            var surface = new RectangleF(rect.X + 0.5f, rect.Y + 0.5f, rect.Width - 1f, rect.Height - 1f);
+            // Draw opaque panel backing first so WS_EX_LAYERED never leaks desktop wallpaper through the strip.
+            DrawPanelSurface(g, surface, dark, null, 9f);
+            if (badge != null) {
+                string cardTheme = DeviceSettings.Current != null ? DeviceSettings.Current.SupporterBadgeTheme : "gold";
+                string effTheme = SupporterBadgeVerifier.EffectiveCardTheme(cardTheme, badge);
+                bool darkCard = dark || effTheme == "obsidian" || effTheme == "cyber";
+                Color bgA, bgB, bgC, tone, fgMain, fgSub;
+                SupporterBadgeVerifier.ResolveCardThemeColors(effTheme, darkCard, badge, badge.AccentColor(darkCard), out bgA, out bgB, out bgC, out tone, out fgMain, out fgSub);
+                if (hovered) {
+                    bgA = ThemePalette.Blend(bgA, Color.White, darkCard ? 16 : 10);
+                    bgC = ThemePalette.Blend(bgC, tone, darkCard ? 18 : 10);
+                }
+                using (var path = VisualDesign.RoundRect(surface.X, surface.Y, surface.Width, surface.Height, 9f)) {
+                    if (!VisualDesign.HighContrast) {
+                        var saved = g.Save();
+                        g.SetClip(path, CombineMode.Intersect);
+                        using (var grad = new LinearGradientBrush(surface, bgA, bgC, 125f)) {
+                            var cb = new ColorBlend(3);
+                            cb.Colors = new[] { bgA, bgB, bgC };
+                            cb.Positions = new[] { 0f, 0.52f, 1f };
+                            grad.InterpolationColors = cb;
+                            g.FillRectangle(grad, surface);
+                        }
+                        PaintCardFinishTexture(g, surface, effTheme, tone, darkCard);
+                        using (var topLine = new Pen(Color.FromArgb(darkCard ? 54 : 135, Color.White), 1f)) {
+                            g.DrawLine(topLine, surface.X + 9f, surface.Y + 1f, surface.Right - 9f, surface.Y + 1f);
+                        }
+                        g.Restore(saved);
+                    } else {
+                        Fill(g, surface, SystemColors.Window, 9f);
+                    }
+                    using (var pen = new Pen(VisualDesign.HighContrast ? SystemColors.Highlight : Color.FromArgb(hovered ? 235 : 175, tone), hovered ? 1.4f : 1.1f)) g.DrawPath(pen, path);
+                }
+                string sym = (badge.BadgeStyle == "star" && badge.IsFounder) ? "crown" : badge.BadgeStyle;
+                DrawSymbol(g, sym, new RectangleF(surface.X + 9f, surface.Y + (surface.Height - 13f) / 2f, 13f, 13f), VisualDesign.HighContrast ? SystemColors.WindowText : tone);
+                DrawLabel(g, badge.Nickname + " · " + badge.TierLabel, new RectangleF(surface.X + 27f, surface.Y, surface.Width - 82f, surface.Height), VisualDesign.LargeFont ? 11.5f : 10.5f, true, VisualDesign.HighContrast ? SystemColors.WindowText : fgMain, StringAlignment.Near);
+                DrawLabel(g, "荣誉卡 ›", new RectangleF(surface.Right - 55f, surface.Y, 46f, surface.Height), VisualDesign.LargeFont ? 11f : 10f, true, VisualDesign.HighContrast ? SystemColors.Highlight : fgSub, StringAlignment.Far);
+            } else {
+                int rem = SupporterTrialManager.RemainingSeconds;
+                string trialStyle = SupporterTrialManager.ActiveTrialStyle;
+                Color c1, c2, bgTint;
+                ResolveAmbientColors(String.IsNullOrEmpty(trialStyle) ? "gold" : trialStyle, dark, out c1, out c2, out bgTint);
+                using (var path = VisualDesign.RoundRect(surface.X, surface.Y, surface.Width, surface.Height, 9f)) {
+                    Color baseBg = dark ? ThemePalette.Blend(ThemePalette.Current(dark).Card, c1, hovered ? 42 : 28) : ThemePalette.Blend(Color.White, c1, hovered ? 32 : 20);
+                    Fill(g, surface, VisualDesign.HighContrast ? SystemColors.Window : baseBg, 9f);
+                    using (var pen = new Pen(VisualDesign.HighContrast ? SystemColors.Highlight : Color.FromArgb(hovered ? 210 : 140, c1), 1.1f)) g.DrawPath(pen, path);
+                }
+                DrawSymbol(g, "star", new RectangleF(surface.X + 9f, surface.Y + (surface.Height - 12f) / 2f, 12f, 12f), c1);
+                string trialText = rem > 0 ? ("典藏质感体验中 · 剩余 " + rem + " 秒") : "解锁典藏流光铭牌与直连更新";
+                DrawLabel(g, trialText, new RectangleF(surface.X + 25f, surface.Y, surface.Width - 78f, surface.Height), VisualDesign.LargeFont ? 11f : 10f, false, Fg(dark), StringAlignment.Near);
+                DrawLabel(g, rem > 0 ? "赞赏 ›" : "了解 ›", new RectangleF(surface.Right - 50f, surface.Y, 41f, surface.Height), VisualDesign.LargeFont ? 11f : 10f, true, c1, StringAlignment.Far);
+            }
+            if (focused) FocusRing(g, surface, Blue(dark), 9f, 1.5f);
+        }
         static void ShowcaseAudioControls(Graphics g,TrayContext owner,WirelessLayout layout,WirelessCard card,bool dark,PanelFeedback feedback,GridControlGroup group=null,RectangleF? surface=null) {
             if(card==null||card.Showcase==null||layout==null)return;
             int sIdx=0;
@@ -1000,19 +1444,24 @@ namespace AtkBatteryTray {
             var primaryRect=PopupPages.ShowcasePrimaryRect(card,group);
             var container=surface??VisualDesign.PanelCardRect(card.Top,card.Height);
             RectangleF? viewport=group==null?null:(RectangleF?)group.Viewport;
+            var palette=ThemePalette.Current(dark);
+            Color btnFill=VisualDesign.HighContrast?SystemColors.Window:(dark?ThemePalette.Blend(palette.Track,Color.White,14):Color.FromArgb(236,240,245));
+            Color btnBorder=VisualDesign.HighContrast?SystemColors.WindowText:Color.FromArgb(dark?48:34,palette.Border);
             if(role=="output"||role=="combo"){
                 int actionId=PopupPages.ShowcaseOutputIdBase+sIdx;
                 var outDev=WirelessLayout.FindAudioEndpoint(audio,sd.OutputEndpointId,0);
                 bool outAvail=!blocked&&outDev!=null;
                 bool isDefOut=outAvail&&audio!=null&&AudioControl.SameId(audio.ConsoleOutputId,sd.OutputEndpointId);
-                Fill(g,primaryRect,Track(dark),9);
+                Fill(g,primaryRect,isDefOut?palette.SegmentFill:btnFill,9);
+                if(!isDefOut){using(var bp=VisualDesign.RoundRect(primaryRect.X+.5f,primaryRect.Y+.5f,primaryRect.Width-1f,primaryRect.Height-1f,9f))using(var bpen=new Pen(btnBorder,1f))g.DrawPath(bpen,bp);}
                 Selection(g,primaryRect,isDefOut?"当前默认输出":"设为默认输出","speaker",isDefOut,outAvail,feedback!=null&&feedback.HoverAction==actionId,feedback!=null&&feedback.PressedAction==actionId,false,dark,feedback!=null&&feedback.KeyboardFocus==actionId,container,actionId,null,viewport);
             }else if(role=="input"){
                 int actionId=PopupPages.ShowcaseInputDefaultIdBase+sIdx;
                 var inDev=WirelessLayout.FindAudioEndpoint(audio,sd.InputEndpointId,1);
                 bool inAvail=!blocked&&inDev!=null;
                 bool isDefIn=inAvail&&audio!=null&&AudioControl.SameId(audio.ConsoleInputId,sd.InputEndpointId);
-                Fill(g,primaryRect,Track(dark),9);
+                Fill(g,primaryRect,isDefIn?palette.SegmentFill:btnFill,9);
+                if(!isDefIn){using(var bp=VisualDesign.RoundRect(primaryRect.X+.5f,primaryRect.Y+.5f,primaryRect.Width-1f,primaryRect.Height-1f,9f))using(var bpen=new Pen(btnBorder,1f))g.DrawPath(bpen,bp);}
                 Selection(g,primaryRect,isDefIn?"当前默认麦克风":"设为默认麦克风","mic",isDefIn,inAvail,feedback!=null&&feedback.HoverAction==actionId,feedback!=null&&feedback.PressedAction==actionId,false,dark,feedback!=null&&feedback.KeyboardFocus==actionId,container,actionId,null,viewport);
             }
             if(role=="input"||(role=="combo"&&!String.IsNullOrWhiteSpace(sd.InputEndpointId))){
@@ -1022,21 +1471,51 @@ namespace AtkBatteryTray {
                 bool muted=inDev!=null&&inDev.Muted==true;
                 bool uncertain=blocked||inDev==null||!inDev.Muted.HasValue;
                 Color red=ThemePalette.LevelColor(10,dark);
-                Fill(g,mic,!uncertain&&muted?ThemePalette.Current(dark).MutedMicrophoneFill:Track(dark),VisualDesign.MicrophoneRadius);
+                Fill(g,mic,!uncertain&&muted?palette.MutedMicrophoneFill:btnFill,VisualDesign.MicrophoneRadius);
+                using(var mp=VisualDesign.RoundRect(mic.X+.5f,mic.Y+.5f,mic.Width-1f,mic.Height-1f,VisualDesign.MicrophoneRadius))
+                using(var mpen=new Pen(!uncertain&&muted?Color.FromArgb(145,red):btnBorder,1f))g.DrawPath(mpen,mp);
                 var micFeedback=uncertain?null:feedback;
                 InteractionLayout.Paint(g,container,mic,micId,micFeedback,dark,false,delegate{DrawSymbol(g,muted?"mic-off":"mic",VisualDesign.CenteredRect(mic,14,16),uncertain?Muted(dark):muted?red:Fg(dark));},true,1,1,null,viewport);
             }
         }
-        static void GridTile(Graphics g,WirelessLayout layout,WirelessCard card,bool dark,PanelFeedback feedback,float batteryProgress) {
-            var tile=card.Tile;var surface=VisualDesign.PanelCardSurface(tile);int action=GridLayout.DetailAction(layout,card);var view=card.Battery;bool sleeping=RingSleeping(card.Device);string status=card.ShowcaseAudio?null:GridLayout.Status(view,sleeping);var palette=ThemePalette.Current(dark);
-            DrawPanelSurface(g,surface,dark,sleeping||card.ShowcaseAudio?null:view);
+        static void GridTile(Graphics g,WirelessLayout layout,WirelessCard card,bool dark,PanelFeedback feedback,float batteryProgress,TrayContext owner=null) {
+            var tile=card.Tile;var surface=VisualDesign.PanelCardSurface(tile);int action=GridLayout.DetailAction(layout,card);var view=card.Battery;bool sleeping=RingSleeping(card.Device);string status=card.IsShowcase?null:GridLayout.Status(view,sleeping);var palette=ThemePalette.Current(dark);
+            string preEffStyle=card.ShowcaseDisplay&&card.Showcase!=null?SupporterTrialManager.EffectiveAmbientStyleForUser(card.Showcase,feedback.ActiveSupporterBadge):"none";
+            bool preRich=false,preDark=dark;Color preTone=Color.Empty,preFgMain=Color.Empty,preFgSub=Color.Empty;
+            if(card.ShowcaseDisplay)ResolveShowcaseCardPalette(preEffStyle,dark,feedback.ActiveSupporterBadge,out preRich,out preDark,out preTone,out preFgMain,out preFgSub);
+            if(card.ShowcaseDisplay&&preRich&&!VisualDesign.HighContrast)DrawPanelShadowOnly(g,surface,dark,10f);
+            else DrawPanelSurface(g,surface,dark,sleeping||card.IsShowcase?null:view);
             bool active=feedback.HoverAction==action||feedback.PressedAction==action,reveal=active||feedback.KeyboardFocus==action;
-            if(active){if(VisualDesign.HighContrast)FocusRing(g,surface,palette.Accent,10,1);else Fill(g,surface,palette.SegmentHover,10);}
+            if(active){if(VisualDesign.HighContrast)FocusRing(g,surface,palette.Accent,10,1);else if(!(card.ShowcaseDisplay&&preRich))Fill(g,surface,palette.SegmentHover,10);}
+            if(card.IsShowcase&&card.Showcase!=null)DrawShowcaseAmbientBorder(g,surface,card.Showcase,feedback,dark,active,feedback.PressedAction==action,10f,null,null,card.ShowcaseDisplay);
             var focus=surface;focus.Inflate(-2,-2);
             InteractionLayout.Paint(g,tile,tile,action,feedback,dark,false,delegate{
                 string icon=card.Kind=="keyboard"?"keyboard":card.Kind=="headset"?"headset":card.Kind=="earbuds"?"earbuds":card.Kind=="mic"?"mic":card.Kind=="phone"?"phone":card.Kind=="speaker"?"speaker":card.Kind=="mouse"?"mouse":card.Kind=="gamepad"?"gamepad":"info";
                 string iconKey=card.NativeMouse?"native:mouse":card.NativeHeadset?"native:headset":card.AudioOnly?null:card.Id;
                 bool wide=tile.Width>GridLayout.TileWidth;
+                if(card.ShowcaseDisplay){
+                    bool isActiveScene;
+                    string pillText=ShowcaseActionPillText(card.Showcase,owner,out isActiveScene);
+                    string effStyle=card.Showcase!=null?SupporterTrialManager.EffectiveAmbientStyleForUser(card.Showcase,feedback.ActiveSupporterBadge):"none";
+                    bool richFinish,darkSurface;
+                    Color tone,fgMain,fgSub;
+                    ResolveShowcaseCardPalette(effStyle,dark,feedback.ActiveSupporterBadge,out richFinish,out darkSurface,out tone,out fgMain,out fgSub);
+                    Color c1,c2,bgTint;
+                    ResolveAmbientColors(effStyle=="none"?"subtle":effStyle,richFinish?darkSurface:dark,out c1,out c2,out bgTint);
+                    if(wide&&!VisualDesign.HighContrast){Fill(g,GridLayout.WideIconTile(tile),richFinish?Color.FromArgb(darkSurface?38:118,Color.White):palette.RaisedSurface,8f);}
+                    DrawDeviceIcon(g,iconKey,icon,GridLayout.Icon(tile),richFinish?fgMain:(wide?Fg(dark):Muted(dark)),false);
+                    var numBox=GridLayout.Number(tile);
+                    Color pillInk=isActiveScene?(richFinish&&darkSurface?ThemePalette.Blend(tone,Color.White,110):palette.Accent):(richFinish?(darkSurface?ThemePalette.Blend(tone,Color.White,125):fgMain):c1);
+                    DrawLabel(g,pillText,numBox,VisualDesign.LargeFont?16:14,true,pillInk,wide?StringAlignment.Far:StringAlignment.Near);
+                    var nameRect=GridLayout.Name(tile);if(wide)nameRect.Width=Math.Max(1,Math.Min(nameRect.Right,numBox.Left-6)-nameRect.Left);
+                    DrawLabel(g,card.Name,nameRect,wide?(VisualDesign.LargeFont?15:13.5f):(VisualDesign.LargeFont?13:11),wide,richFinish?fgMain:(wide?Fg(dark):Muted(dark)),StringAlignment.Near);
+                    if(wide){var subRect=GridLayout.WideSubtitle(tile,numBox.Left-6);if(subRect.Width>20)DrawLabel(g,card.Subtitle??"桌面展示",subRect,VisualDesign.LargeFont?12:11,false,richFinish?fgSub:Muted(dark),StringAlignment.Near);}
+                    var scBar=GridLayout.Bar(tile);
+                    using(var ab=new LinearGradientBrush(scBar,Color.FromArgb(richFinish?195:165,c1),Color.FromArgb(richFinish?95:70,c2),0f))
+                    using(var rp=VisualDesign.RoundRect(scBar.X,scBar.Y,scBar.Width,scBar.Height,2f))g.FillPath(ab,rp);
+                    if(reveal)DrawSymbol(g,"chevron",GridLayout.Chevron(tile,null),richFinish?fgSub:Muted(dark));
+                    return;
+                }
                 if(wide&&!VisualDesign.HighContrast){Fill(g,GridLayout.WideIconTile(tile),palette.RaisedSurface,8f);}
                 DrawDeviceIcon(g,iconKey,icon,GridLayout.Icon(tile),sleeping?palette.Tertiary:(wide?Fg(dark):Muted(dark)),sleeping);
                 if(card.ShowcaseAudio){
@@ -1051,6 +1530,7 @@ namespace AtkBatteryTray {
                     }
                     bool isMuted=sLabel=="已静音";
                     Color sc=isMuted?ThemePalette.LevelColor(10,dark):palette.Accent;
+                    DrawMiniAudioWaveform(g,new RectangleF(tile.Right-GridLayout.Inset-24f,tile.Y+GridLayout.Inset+2f,22f,12f),LookupShowcasePeak(card,feedback),isMuted,palette.Accent,dark,feedback.AmbientPhase);
                     var numBox=GridLayout.Number(tile);
                     DrawLabel(g,sLabel,numBox,VisualDesign.LargeFont?17:15,true,sLabel=="未连接"?Muted(dark):sc,wide?StringAlignment.Far:StringAlignment.Near);
                     var nameRect=GridLayout.Name(tile);if(wide)nameRect.Width=Math.Max(1,Math.Min(nameRect.Right,numBox.Left-6)-nameRect.Left);
@@ -1091,7 +1571,7 @@ namespace AtkBatteryTray {
         }
         static void PaintGridContent(Graphics g,WirelessLayout layout,DpiConfig dpi,AudioReading audio,AudioCardView audioCard,bool dark,PanelFeedback feedback,TrayContext owner=null,float batteryProgress=1) {
             g.SmoothingMode=SmoothingMode.AntiAlias;g.PixelOffsetMode=PixelOffsetMode.HighQuality;g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit;
-            foreach(var card in layout.Cards)GridTile(g,layout,card,dark,feedback,batteryProgress);
+            foreach(var card in layout.Cards)GridTile(g,layout,card,dark,feedback,batteryProgress,owner);
             var surface=VisualDesign.PanelCardSurface(layout.Grid.Controls);DrawPanelSurface(g,surface,dark,null);
             var saved=g.Save();g.SetClip(layout.Grid.Viewport,CombineMode.Intersect);
             try{
@@ -1108,6 +1588,7 @@ namespace AtkBatteryTray {
                 Fill(g,new RectangleF(VisualDesign.PanelWidth-5,top+2,2,Math.Max(1,height-4)),Muted(dark),1);
             }
             if(layout.HasVolume){if(layout.Grid.Groups.Count>0)RingSeparator(g,layout.VolumeTop,dark);SystemVolume(g,layout.VolumeRect,audio,dark,feedback,false);}
+            if(layout.HasSupporterStrip)DrawSupporterStrip(g,layout,dark,feedback);
         }
         static void PaintGrid(Graphics g,BatteryReading current,BatteryReading lastGood,DpiConfig dpi,string dpiError,HeadsetReading headset,AudioReading audio,bool dark,PanelFeedback feedback,float batteryProgress) {
             var layout=GridLayout.Native(current,lastGood,dpi,headset,audio);PaintGridContent(g,layout,dpi,audio,VisualDesign.AudioCardFor(headset,audio),dark,feedback,null,batteryProgress);
@@ -1117,14 +1598,23 @@ namespace AtkBatteryTray {
         }
         static void PaintRingWireless(Graphics g,TrayContext owner,WirelessLayout layout,bool dark,PanelFeedback feedback,float batteryProgress) {
             feedback=feedback??new PanelFeedback();var saved=BeginRingPanel(g,layout.InlineApps?layout.InlineAppsBottom:layout.VolumeRect.Bottom,dark);
-            foreach(var card in layout.Cards){
-                if(card.Top>0)RingSeparator(g,card.Top,dark);int index=layout.All.IndexOf(card);string subtitle=card.Subtitle;var view=card.Battery;
+            for(int ci=0;ci<layout.Cards.Count;ci++){
+                var card=layout.Cards[ci];
+                if(ci>0&&!HasFramedShowcaseBorder(card,feedback.ActiveSupporterBadge)&&!HasFramedShowcaseBorder(layout.Cards[ci-1],feedback.ActiveSupporterBadge))RingSeparator(g,card.Top,dark);
+                int index=layout.All.IndexOf(card);string subtitle=card.Subtitle;var view=card.Battery;
                 if(card.NativeMouse){subtitle=MouseSubtitle(view,owner.Dpi,owner.DpiError);RingHeader(g,card.Name,subtitle,"mouse",view,card.Top,dark,feedback,2,false,false,batteryProgress,"native:mouse");NativeDpiControls(g,owner.Dpi,card.Top,dark,feedback);}
                 else if(card.NativeHeadset||card.AudioOnly){RingHeader(g,card.Name,card.AudioOnly?card.Subtitle:HeadsetSubtitle(view),card.AudioOnly?(card.Kind??"headset"):"headset",view,card.Top,dark,feedback,card.AudioOnly?200:3,card.AudioOnly,false,batteryProgress,card.NativeHeadset?"native:headset":null);AudioControls(g,card.Top,owner.Audio,card.AudioOnly?UiState.AudioCard(owner.Audio,DeviceSettings.Current,owner.Headset,owner.WirelessDevices):null,dark,feedback);}
                 else if(card.ShowcaseAudio){
                     string sIcon=card.Kind=="keyboard"?"keyboard":card.Kind=="headset"?"headset":card.Kind=="earbuds"?"earbuds":card.Kind=="mic"?"mic":card.Kind=="phone"?"phone":card.Kind=="speaker"?"speaker":card.Kind=="mouse"?"mouse":card.Kind=="gamepad"?"gamepad":"info";
-                    RingHeader(g,card.Name,card.Subtitle??"音频控制",sIcon,null,card.Top,dark,feedback,1000+index,true,false,batteryProgress,card.Id);
+                    var cardBox=new RectangleF(5f,card.Top+3f,VisualDesign.PanelWidth-10f,card.Height-6f);
+                    DrawShowcaseAmbientBorder(g,cardBox,card.Showcase,feedback,dark,feedback.HoverAction==1000+index,feedback.PressedAction==1000+index,10f);
+                    RingHeader(g,card.Name,card.Subtitle??"音频控制",sIcon,null,card.Top,dark,feedback,1000+index,true,false,batteryProgress,card.Id,true,28f);
+                    bool sMuted=card.Subtitle!=null&&card.Subtitle.Contains("已静音");
+                    DrawMiniAudioWaveform(g,new RectangleF(VisualDesign.PanelWidth-36f,card.Top+VisualDesign.HeaderHeight/2f-7f,22f,14f),LookupShowcasePeak(card,feedback),sMuted,ThemePalette.Current(dark).Accent,dark,feedback.AmbientPhase);
                     ShowcaseAudioControls(g,owner,layout,card,dark,feedback);
+                }
+                else if(card.ShowcaseDisplay){
+                    ShowcaseDisplayCard(g,owner,layout,card,dark,feedback,true);
                 }
                 else {
                     if(subtitle==null)subtitle=WirelessLayout.Subtitle(card.Device,view);
@@ -1133,9 +1623,10 @@ namespace AtkBatteryTray {
                     RingHeader(g,card.Name,subtitle,icon,view,card.Top,dark,feedback,1000+index,false,RingSleeping(card.Device),batteryProgress,card.Id);WirelessDpiControls(g,owner,card,index,dark,feedback);
                 }
             }
-            if(layout.HasVolume){RingSeparator(g,layout.VolumeTop,dark);SystemVolume(g,layout.VolumeRect,owner.Audio,dark,feedback,false);}
+            if(layout.HasVolume){if(layout.Cards.Count==0||!HasFramedShowcaseBorder(layout.Cards[layout.Cards.Count-1],feedback.ActiveSupporterBadge))RingSeparator(g,layout.VolumeTop,dark);SystemVolume(g,layout.VolumeRect,owner.Audio,dark,feedback,false);}
             if(layout.InlineApps){RingSeparator(g,layout.InlineAppsTop,dark);InlineAppVolume(g,owner,layout,dark,feedback);}
             g.Restore(saved);
+            if(layout.HasSupporterStrip)DrawSupporterStrip(g,layout,dark,feedback);
             WirelessFooter(g,owner,layout,dark,feedback);
         }
         static void InlineAppVolume(Graphics g,TrayContext owner,WirelessLayout layout,bool dark,PanelFeedback feedback) {
@@ -1268,7 +1759,12 @@ namespace AtkBatteryTray {
                     DrawPanelCard(g,card.Top,card.Height,dark,null);
                     string sIcon=card.Kind=="keyboard"?"keyboard":card.Kind=="headset"?"headset":card.Kind=="earbuds"?"earbuds":card.Kind=="mic"?"mic":card.Kind=="phone"?"phone":card.Kind=="speaker"?"speaker":card.Kind=="mouse"?"mouse":card.Kind=="gamepad"?"gamepad":"info";
                     Header(g,card.Name,card.Subtitle??"音频控制",sIcon,card.Top,card.Height,dark,feedback,1000+index,true,card.Id);
+                    bool sMuted=card.Subtitle!=null&&card.Subtitle.Contains("已静音");
+                    DrawMiniAudioWaveform(g,new RectangleF(VisualDesign.PanelWidth-34f,card.Top+VisualDesign.HeaderHeight/2f-7f,22f,14f),LookupShowcasePeak(card,feedback),sMuted,ThemePalette.Current(dark).Accent,dark,feedback.AmbientPhase);
+                    DrawShowcaseAmbientBorder(g,VisualDesign.PanelCardRect(card.Top,card.Height),card.Showcase,feedback,dark,feedback.HoverAction==1000+index,feedback.PressedAction==1000+index,VisualDesign.MainCardRadius);
                     ShowcaseAudioControls(g,owner,layout,card,dark,feedback);
+                }else if(card.ShowcaseDisplay) {
+                    ShowcaseDisplayCard(g,owner,layout,card,dark,feedback,false);
                 }else {
                     int index=layout.All.IndexOf(card);
                     DrawPanelCard(g,card.Top,card.Height,dark,card.Battery);
@@ -1291,6 +1787,7 @@ namespace AtkBatteryTray {
                 g.Restore(saved);
             }
             if(layout.HasVolume)SystemVolume(g,layout.VolumeRect,owner.Audio,dark,feedback);
+            if(layout.HasSupporterStrip)DrawSupporterStrip(g,layout,dark,feedback);
             WirelessFooter(g,owner,layout,dark,feedback);
         }
         static void DrawFooterCard(Graphics g,float top,bool dark,bool includeReaderNotice=false) {
@@ -1323,6 +1820,48 @@ namespace AtkBatteryTray {
             if(layout.Paged) {
                 FooterButton(g,VisualDesign.FooterPageRect(top,false),top,"back",902,layout.Start>0?feedback:null,dark,layout.Start>0?Fg(dark):Muted(dark));
                 FooterButton(g,VisualDesign.FooterPageRect(top,true),top,"chevron",903,layout.End<layout.All.Count?feedback:null,dark,layout.End<layout.All.Count?Fg(dark):Muted(dark));
+            }
+            if(layout.HasCompactSupporterBadge&&layout.CompactSupporterRect.Width>0f){
+                var badge=feedback.ActiveSupporterBadge;
+                if(badge!=null){
+                    var cr=layout.CompactSupporterRect;
+                    bool chov=feedback.HoverAction==PopupPages.SupporterBannerActionId||feedback.PressedAction==PopupPages.SupporterBannerActionId;
+                    string cardTheme=DeviceSettings.Current!=null?DeviceSettings.Current.SupporterBadgeTheme:"gold";
+                    string effTheme=SupporterBadgeVerifier.EffectiveCardTheme(cardTheme,badge);
+                    bool darkCard=dark||effTheme=="obsidian"||effTheme=="cyber";
+                    Color bgA,bgB,bgC,tone,fgMain,fgSub;
+                    SupporterBadgeVerifier.ResolveCardThemeColors(effTheme,darkCard,badge,badge.AccentColor(darkCard),out bgA,out bgB,out bgC,out tone,out fgMain,out fgSub);
+                    if(chov){
+                        bgA=ThemePalette.Blend(bgA,Color.White,darkCard?18:10);
+                        bgC=ThemePalette.Blend(bgC,tone,darkCard?20:12);
+                    }
+                    using(var cp=VisualDesign.RoundRect(cr.X+.5f,cr.Y+.5f,cr.Width-1f,cr.Height-1f,7f)){
+                        if(!VisualDesign.HighContrast){
+                            var savedC=g.Save();
+                            try{
+                                g.SetClip(cp,CombineMode.Intersect);
+                                using(var grad=new LinearGradientBrush(cr,bgA,bgC,125f)){
+                                    var cb=new ColorBlend(3);
+                                    cb.Colors=new[]{bgA,bgB,bgC};
+                                    cb.Positions=new[]{0f,0.52f,1f};
+                                    grad.InterpolationColors=cb;
+                                    g.FillRectangle(grad,cr);
+                                }
+                                PaintCardFinishTexture(g,cr,effTheme,tone,darkCard);
+                                using(var topLine=new Pen(Color.FromArgb(darkCard?50:120,Color.White),1f)){
+                                    g.DrawLine(topLine,cr.X+6f,cr.Y+1.2f,cr.Right-6f,cr.Y+1.2f);
+                                }
+                            }finally{g.Restore(savedC);}
+                        }else{
+                            Fill(g,cr,SystemColors.Window,7f);
+                        }
+                        using(var cpen=new Pen(VisualDesign.HighContrast?SystemColors.Highlight:Color.FromArgb(chov?235:175,tone),1f))g.DrawPath(cpen,cp);
+                    }
+                    string sym=(badge.BadgeStyle=="star"&&badge.IsFounder)?"crown":badge.BadgeStyle;
+                    DrawSymbol(g,sym,new RectangleF(cr.X+6f,cr.Y+(cr.Height-11f)/2f,11f,11f),VisualDesign.HighContrast?SystemColors.WindowText:tone);
+                    DrawLabel(g,badge.Nickname,new RectangleF(cr.X+20f,cr.Y,Math.Max(10f,cr.Width-24f),cr.Height),VisualDesign.LargeFont?11f:10f,true,VisualDesign.HighContrast?SystemColors.WindowText:fgMain,StringAlignment.Near);
+                    if(feedback.KeyboardFocus==PopupPages.SupporterBannerActionId)FocusRing(g,cr,Blue(dark),7f,1.5f);
+                }
             }
             DrawMore(g,top,dark,feedback);
         }

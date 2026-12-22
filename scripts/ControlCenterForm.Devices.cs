@@ -2097,8 +2097,7 @@ namespace AtkBatteryTray {
                 pickerMenu.Items.Add(hideNoBatItem);
             }
 
-            ThemedContextMenu.Apply(pickerMenu);
-            pickerMenu.Show(anchor, location);
+            ThemedDropdownHelper.ShowSharedToggleMenu(anchor, pickerMenu, location, "device_picker_menu");
         }
 
         Control BuildDeviceDetailCard(ControlCenterDeviceItem item) {
@@ -2969,19 +2968,7 @@ namespace AtkBatteryTray {
                     };
                     menu.Items.Add(mi);
                 }
-                ThemedContextMenu.Apply(menu);
-                menu.Closed += delegate {
-                    if (!IsDisposed && IsHandleCreated) {
-                        try { BeginInvoke((MethodInvoker)delegate { menu.Dispose(); }); return; }
-                        catch (Exception ex) { SafeDiagnostic.Transition("showcase_kind_menu", "close_invoke:" + ex.GetType().Name); }
-                    }
-                    try { menu.Dispose(); } catch (Exception ex) { SafeDiagnostic.Transition("showcase_kind_menu", "dispose:" + ex.GetType().Name); }
-                };
-                try { menu.Show(kindBtn, new Point(0, kindBtn.Height + 2)); }
-                catch (Exception ex) {
-                    SafeDiagnostic.Transition("showcase_kind_menu", "show:" + ex.GetType().Name);
-                    try { menu.Dispose(); } catch (Exception dEx) { SafeDiagnostic.Transition("showcase_kind_menu", "show_dispose:" + dEx.GetType().Name); }
-                }
+                ThemedDropdownHelper.ShowToggleMenu(this, kindBtn, menu, "showcase_kind_menu");
             };
             rows.Add(CreateSettingRow("设备品类图标", "无自定义图片时显示的矢量图标类型", kindBtn, true));
 
@@ -3007,19 +2994,220 @@ namespace AtkBatteryTray {
                     actFlow.Controls.Add(micBtn);
                 }
                 rows.Add(CreateSettingRow("音频快捷控制", item.StateText, actFlow, true));
+            }
 
-                var trayToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "ShowcaseSyncTrayToggle", Checked = entry.ShowInTrayPanel };
-                trayToggle.Toggled += delegate {
-                    bool nextShow = trayToggle.Checked;
-                    if (UpdatePreference(delegate(AudioBindings p) {
-                        var target = DeviceSettings.FindShowcaseDevice(p, item.Key);
-                        if (target != null) target.ShowInTrayPanel = nextShow;
-                    })) {
-                        ShowNotice(nextShow ? "已同步到托盘主面板（不进入任务栏或小组件）" : "已取消托盘主面板同步", ControlCenterToastTone.Success);
+            // Tray popup sync is now available for ALL showcase cards (audio & non-audio display cards).
+            var trayToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "ShowcaseSyncTrayToggle", Checked = entry.ShowInTrayPanel };
+            trayToggle.Toggled += delegate {
+                bool nextShow = trayToggle.Checked;
+                UpdatePreferenceInPlace(delegate(AudioBindings p) {
+                    var target = DeviceSettings.FindShowcaseDevice(p, item.Key);
+                    if (target != null) target.ShowInTrayPanel = nextShow;
+                }, delegate {
+                    entry.ShowInTrayPanel = nextShow;
+                    ShowNotice(nextShow ? "已同步到托盘主面板（绝不进入任务栏电量或小组件）" : "已取消托盘主面板同步", ControlCenterToastTone.Success);
+                });
+            };
+            rows.Add(CreateSettingRow("同步显示到托盘主面板", "默认关闭；开启后在环形/电量条/网格三种布局均展示该卡（支持铭牌、快捷动作与声波律动；绝不进入任务栏电量）", trayToggle, true));
+
+            // Fun Showcase Playground (A: quick action, C: collector tag/specs/companion days, D: ambient glow & supporter finishes)
+            var activeSupporter = SupporterBadgeVerifier.ResolveActive(pref);
+            string curActType = ShowcaseDeviceEntry.NormalizeActionType(entry.ActionType);
+            string[] actCodes = { "none", "photo", "url", "scene" };
+            string[] actLabels = { "打开设备详情", "查看高清铭牌", "打开网页/驱动", "切换联动场景" };
+            int curActIdx = Math.Max(0, Array.IndexOf(actCodes, curActType));
+            ControlCenterButton actTypeBtn = null;
+            actTypeBtn = new ControlCenterButton(actLabels[curActIdx] + " ▾", palette, dark, subFont, ControlCenterButtonVariant.Secondary, null, uiScale) {
+                Name = "ShowcaseActionTypeCombo",
+                Size = Sz(168, ControlCenterTokens.ButtonHeight)
+            };
+            actTypeBtn.Click += delegate {
+                if (rebuilding || closing || IsDisposed) return;
+                var menu = new ContextMenuStrip();
+                for (int ai = 0; ai < actCodes.Length; ai++) {
+                    string aCode = actCodes[ai];
+                    var mi = new ToolStripMenuItem(actLabels[ai]) { Checked = aCode == curActType };
+                    mi.Click += delegate {
+                        UpdatePreference(delegate(AudioBindings p) {
+                            var target = DeviceSettings.FindShowcaseDevice(p, item.Key);
+                            if (target == null) return;
+                            target.ActionType = aCode;
+                            if (aCode == "scene" && String.IsNullOrWhiteSpace(target.ActionTarget)) {
+                                if (p.SceneAutomation == null) p.SceneAutomation = new SceneAutomationSettings();
+                                p.SceneAutomation.EnsurePresets();
+                                if (p.SceneAutomation.Presets.Count > 0) target.ActionTarget = p.SceneAutomation.Presets[0].Id;
+                            } else if (aCode != "url" && aCode != "scene") {
+                                target.ActionTarget = null;
+                            }
+                        });
+                    };
+                    menu.Items.Add(mi);
+                }
+                ThemedDropdownHelper.ShowToggleMenu(this, actTypeBtn, menu, "showcase_act_menu");
+            };
+            rows.Add(CreateSettingRow("点击卡片动作", "设置托盘面板中点击该展示卡时执行的趣味快捷动作（无硬件写入）", actTypeBtn, true));
+
+            if (curActType == "url") {
+                var urlBox = new ControlCenterTextBox(entry.ActionTarget ?? "", palette, dark, subFont, 210, uiScale) { Name = "ShowcaseActionUrlInput" };
+                urlBox.InnerBox.Leave += delegate {
+                    string val = (urlBox.ValueText ?? "").Trim();
+                    if (val.Length > 0 && !ShowcaseDeviceEntry.IsSafeActionUrl(val)) {
+                        ShowNotice("请输入以 https:// 或 http:// 开头的有效链接");
+                        return;
+                    }
+                    if (!String.Equals(val, entry.ActionTarget ?? "", StringComparison.Ordinal)) {
+                        UpdatePreference(delegate(AudioBindings p) {
+                            var target = DeviceSettings.FindShowcaseDevice(p, item.Key);
+                            if (target != null) target.ActionTarget = val.Length == 0 ? null : val;
+                        });
                     }
                 };
-                rows.Add(CreateSettingRow("同步显示到托盘主面板", "默认关闭；开启后点击托盘图标可一键切换音源或静音（绝不影响任务栏电量）", trayToggle, true));
+                rows.Add(CreateSettingRow("驱动/网页链接", "填写官网驱动、网页驱动或社区链接（仅支持 http/https）", urlBox, true));
+            } else if (curActType == "scene") {
+                var scCfg = (pref.SceneAutomation ?? new SceneAutomationSettings()).Clone();
+                scCfg.EnsurePresets();
+                string curSceneId = entry.ActionTarget ?? "";
+                var matchedRule = scCfg.Presets.Find(delegate(ScenePresetRule r) { return r != null && String.Equals(r.Id, curSceneId, StringComparison.OrdinalIgnoreCase); });
+                string scBtnLabel = matchedRule != null ? matchedRule.Name : (scCfg.Presets.Count > 0 ? scCfg.Presets[0].Name : "选择场景");
+                ControlCenterButton sceneBtn = null;
+                sceneBtn = new ControlCenterButton(scBtnLabel + " ▾", palette, dark, subFont, ControlCenterButtonVariant.Secondary, null, uiScale) {
+                    Name = "ShowcaseActionSceneCombo",
+                    Size = Sz(168, ControlCenterTokens.ButtonHeight)
+                };
+                sceneBtn.Click += delegate {
+                    if (rebuilding || closing || IsDisposed) return;
+                    var menu = new ContextMenuStrip();
+                    for (int si = 0; si < scCfg.Presets.Count; si++) {
+                        var r = scCfg.Presets[si];
+                        if (r == null) continue;
+                        string rid = r.Id;
+                        var mi = new ToolStripMenuItem(EscapeMenuMnemonic(r.Name)) { Checked = String.Equals(rid, curSceneId, StringComparison.OrdinalIgnoreCase) };
+                        mi.Click += delegate {
+                            UpdatePreference(delegate(AudioBindings p) {
+                                var target = DeviceSettings.FindShowcaseDevice(p, item.Key);
+                                if (target != null) target.ActionTarget = rid;
+                            });
+                        };
+                        menu.Items.Add(mi);
+                    }
+                    ThemedDropdownHelper.ShowToggleMenu(this, sceneBtn, menu, "showcase_scene_menu");
+                };
+                rows.Add(CreateSettingRow("绑定场景预设", "点卡即可一键切换/退出对应游戏、会议或专注场景", sceneBtn, true));
             }
+
+            var tagBox = new ControlCenterTextBox(entry.BadgeTag ?? "", palette, dark, subFont, 160, uiScale) { Name = "ShowcaseBadgeTagInput" };
+            tagBox.InnerBox.Leave += delegate {
+                string clean = DeviceSettings.CleanBoundedText(tagBox.ValueText, 16);
+                if (!String.Equals(clean ?? "", entry.BadgeTag ?? "", StringComparison.Ordinal)) {
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) {
+                        var target = DeviceSettings.FindShowcaseDevice(p, item.Key);
+                        if (target != null) target.BadgeTag = clean;
+                    }, delegate { entry.BadgeTag = clean; ShowNotice("个性铭牌短签已保存", ControlCenterToastTone.Success); });
+                }
+            };
+            rows.Add(CreateSettingRow("个性铭牌短签", "最多 16 字，如“磁轴 · 8K”“客制化铝坨坨”，同步展示在卡片与海报", tagBox, true));
+
+            var specsBox = new ControlCenterTextBox(entry.SpecsText ?? "", palette, dark, subFont, 210, uiScale) { Name = "ShowcaseSpecsInput" };
+            specsBox.InnerBox.Leave += delegate {
+                string clean = DeviceSettings.CleanBoundedText(specsBox.ValueText, 64);
+                if (!String.Equals(clean ?? "", entry.SpecsText ?? "", StringComparison.Ordinal)) {
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) {
+                        var target = DeviceSettings.FindShowcaseDevice(p, item.Key);
+                        if (target != null) target.SpecsText = clean;
+                    }, delegate { entry.SpecsText = clean; ShowNotice("参数档案备注已保存", ControlCenterToastTone.Success); });
+                }
+            };
+            rows.Add(CreateSettingRow("参数档案备注", "最多 64 字，如“佳达隆磁玉轴 · 49g · 三模”，悬停铭牌与大图可见", specsBox, true));
+
+            var acqBox = new ControlCenterTextBox(entry.AcquiredDate ?? "", palette, dark, subFont, 140, uiScale) { Name = "ShowcaseAcquiredDateInput" };
+            acqBox.InnerBox.Leave += delegate {
+                string raw = (acqBox.ValueText ?? "").Trim();
+                if (raw.Length > 0 && ShowcaseDeviceEntry.CleanIsoDate(raw) == null) {
+                    ShowNotice("入手日期请使用 yyyy-MM-dd 格式（如 2026-08-18）");
+                    return;
+                }
+                string clean = ShowcaseDeviceEntry.CleanIsoDate(raw);
+                if (!String.Equals(clean ?? "", entry.AcquiredDate ?? "", StringComparison.Ordinal)) {
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) {
+                        var target = DeviceSettings.FindShowcaseDevice(p, item.Key);
+                        if (target != null) target.AcquiredDate = clean;
+                    }, delegate { entry.AcquiredDate = clean; ShowNotice("入手日期已保存", ControlCenterToastTone.Success); });
+                }
+            };
+            string daysSub = entry.FormatCompanionDays(DateTime.Now);
+            rows.Add(CreateSettingRow("入手日期", (String.IsNullOrEmpty(daysSub) ? "格式 yyyy-MM-dd，纯本地计算陪伴天数" : ("当前" + daysSub + " · 格式 yyyy-MM-dd")), acqBox, true));
+
+            string curAmb = ShowcaseDeviceEntry.NormalizeAmbientStyle(entry.AmbientStyle);
+            string[] ambCodes = { "none", "subtle", "gold", "aurora", "obsidian", "sakura", "cyber" };
+            string[] ambLabels = { "无", "柔光", "曜金", "极光", "黑曜", "樱霞", "赛博" };
+            var ambFlow = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = true, BackColor = palette.Card, Margin = Padding.Empty };
+            var ambBtns = new List<ControlCenterButton>();
+            for (int mi = 0; mi < ambCodes.Length; mi++) {
+                string aCode = ambCodes[mi];
+                string aLabel = ambLabels[mi];
+                bool isPaid = ShowcaseDeviceEntry.IsSupporterOnlyAmbientStyle(aCode);
+                string btnText = aLabel + (isPaid && activeSupporter == null ? " ★" : "");
+                var ambBtn = CreateActionButton(btnText, null, curAmb == aCode, false);
+                ambBtn.Click += delegate {
+                    if (isPaid && activeSupporter == null) {
+                        if (SupporterTrialManager.IsTrialActive || SupporterTrialManager.CanStartTodayTrial) {
+                            string msg;
+                            if (SupporterTrialManager.TryStartTrial(aCode, out msg)) {
+                                curAmb = aCode;
+                                UpdatePreferenceInPlace(delegate(AudioBindings p) {
+                                    var target = DeviceSettings.FindShowcaseDevice(p, item.Key);
+                                    if (target != null) target.AmbientStyle = aCode;
+                                }, delegate {
+                                    entry.AmbientStyle = aCode;
+                                    for (int j = 0; j < ambBtns.Count; j++) ambBtns[j].SetVariant(ambCodes[j] == curAmb ? ControlCenterButtonVariant.Primary : ControlCenterButtonVariant.Secondary);
+                                    var matchCards = pageHost != null ? pageHost.Controls.Find("OverviewCard-" + item.Key, true) : null;
+                                    if (matchCards != null) {
+                                        for (int ci = 0; ci < matchCards.Length; ci++) {
+                                            var oc = matchCards[ci] as ControlCenterOverviewCard;
+                                            if (oc != null) oc.RefreshShowcaseAmbient(aCode);
+                                        }
+                                    }
+                                    ShowNotice(msg, ControlCenterToastTone.Success);
+                                });
+                                return;
+                            }
+                            ShowNotice(msg, ControlCenterToastTone.Info);
+                            OpenSupporterHonorDialog();
+                            return;
+                        }
+                        ShowNotice("今日 3 分钟典藏流光体验已使用，赞赏即可永久常驻全部 5 套质感", ControlCenterToastTone.Info);
+                        OpenSupporterHonorDialog();
+                        return;
+                    }
+                    curAmb = aCode;
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) {
+                        var target = DeviceSettings.FindShowcaseDevice(p, item.Key);
+                        if (target != null) target.AmbientStyle = aCode;
+                    }, delegate {
+                        entry.AmbientStyle = aCode;
+                        for (int j = 0; j < ambBtns.Count; j++) ambBtns[j].SetVariant(ambCodes[j] == curAmb ? ControlCenterButtonVariant.Primary : ControlCenterButtonVariant.Secondary);
+                        var matchCards = pageHost != null ? pageHost.Controls.Find("OverviewCard-" + item.Key, true) : null;
+                        if (matchCards != null) {
+                            for (int ci = 0; ci < matchCards.Length; ci++) {
+                                var oc = matchCards[ci] as ControlCenterOverviewCard;
+                                if (oc != null) oc.RefreshShowcaseAmbient(aCode);
+                            }
+                        }
+                        ShowNotice("已切换卡片流光：" + aLabel, ControlCenterToastTone.Success);
+                    });
+                };
+                ambBtn.Margin = Sp(0, 0, 4, 4);
+                ambBtns.Add(ambBtn);
+                ambFlow.Controls.Add(ambBtn);
+            }
+            string ambSub = activeSupporter != null
+                ? "已激活支持者权益，可自由切换全部 7 款卡片流光质感"
+                : (SupporterTrialManager.IsTrialActive
+                    ? ("典藏体验中（剩余 " + SupporterTrialManager.RemainingSeconds + " 秒），体验期内可任意切换全部 5 款典藏质感")
+                    : (SupporterTrialManager.CanStartTodayTrial
+                        ? "「无 / 柔光」免费使用；每日可点击任意 ★ 典藏质感免费体验 3 分钟（赞赏永久解锁）"
+                        : "今日 3 分钟典藏体验已用完，明日刷新；赞赏可永久解锁全部质感与荣誉徽章"));
+            rows.Add(CreateSettingRow("卡片氛围流光", ambSub, ambFlow, true));
 
             // Re-bind audio endpoint selector (dark-themed picker button + ThemedContextMenu; preserves offline state clearly)
             var bindLabels = new List<string>();
@@ -3074,24 +3262,11 @@ namespace AtkBatteryTray {
                             target.AudioRole = pick.Key;
                             target.OutputEndpointId = pick.Key == "output" ? pick.Value : null;
                             target.InputEndpointId = pick.Key == "input" ? pick.Value : null;
-                            if (pick.Key == "none") target.ShowInTrayPanel = false;
                         });
                     };
                     menu.Items.Add(mi);
                 }
-                ThemedContextMenu.Apply(menu);
-                menu.Closed += delegate {
-                    if (!IsDisposed && IsHandleCreated) {
-                        try { BeginInvoke((MethodInvoker)delegate { menu.Dispose(); }); return; }
-                        catch (Exception ex) { SafeDiagnostic.Transition("showcase_audio_menu", "close_invoke:" + ex.GetType().Name); }
-                    }
-                    try { menu.Dispose(); } catch (Exception ex) { SafeDiagnostic.Transition("showcase_audio_menu", "dispose:" + ex.GetType().Name); }
-                };
-                try { menu.Show(audioBindBtn, new Point(0, audioBindBtn.Height + 2)); }
-                catch (Exception ex) {
-                    SafeDiagnostic.Transition("showcase_audio_menu", "show:" + ex.GetType().Name);
-                    try { menu.Dispose(); } catch (Exception dEx) { SafeDiagnostic.Transition("showcase_audio_menu", "show_dispose:" + dEx.GetType().Name); }
-                }
+                ThemedDropdownHelper.ShowToggleMenu(this, audioBindBtn, menu, "showcase_audio_menu");
             };
             rows.Add(CreateSettingRow("绑定音频端点", "可随时为展示卡关联独立麦克风、音箱或耳机端点", audioBindBtn, true));
 
@@ -3300,6 +3475,7 @@ namespace AtkBatteryTray {
                         var est = BatteryEstimate.Summarize(hist, it.Battery.Percent, false, pref.BatteryEstimateMode);
                         if (est.EstimatedHoursLeft.HasValue) eta = BatteryEstimate.FormatSummaryRemaining(est);
                     }
+                    var scEntry = it.IsShowcase ? DeviceSettings.FindShowcaseDevice(pref, it.Key) : null;
                     posterItems.Add(new DeskSetupPosterItem {
                         Key = it.Key,
                         Name = it.Name,
@@ -3310,6 +3486,10 @@ namespace AtkBatteryTray {
                         IsShowcase = it.IsShowcase,
                         StatusLine = it.StateText,
                         EtaLine = eta,
+                        BadgeTag = scEntry != null ? scEntry.BadgeTag : null,
+                        SpecsText = scEntry != null ? scEntry.SpecsText : null,
+                        CompanionText = scEntry != null ? scEntry.FormatCompanionDays(DateTime.Now) : null,
+                        AmbientStyle = scEntry != null ? scEntry.AmbientStyle : null,
                         CustomImagePath = CustomDeviceCardImageStore.ResolveCardImagePath(pref, it.Key),
                         CustomImageFit = CustomDeviceCardImageStore.ResolveCardImageFit(pref, it.Key)
                     });

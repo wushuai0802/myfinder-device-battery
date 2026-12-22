@@ -211,6 +211,7 @@ namespace AtkBatteryTray {
             for (int ti = 0; ti < displaySupported.Count && thumbItems.Count < 6; ti++) {
                 var di = displaySupported[ti];
                 bool online = di.Battery != null && di.Battery.Fresh;
+                var scThumb = di.IsShowcase ? DeviceSettings.FindShowcaseDevice(thumbPref, di.Key) : null;
                 thumbItems.Add(new DeskSetupPosterItem {
                     Key = di.Key,
                     Name = di.Name,
@@ -220,6 +221,10 @@ namespace AtkBatteryTray {
                     Online = online,
                     IsShowcase = di.IsShowcase,
                     StatusLine = di.StateText,
+                    BadgeTag = scThumb != null ? scThumb.BadgeTag : null,
+                    SpecsText = scThumb != null ? scThumb.SpecsText : null,
+                    CompanionText = scThumb != null ? scThumb.FormatCompanionDays(DateTime.Now) : null,
+                    AmbientStyle = scThumb != null ? scThumb.AmbientStyle : null,
                     CustomImagePath = CustomDeviceCardImageStore.ResolveCardImagePath(thumbPref, di.Key),
                     CustomImageFit = CustomDeviceCardImageStore.ResolveCardImageFit(thumbPref, di.Key)
                 });

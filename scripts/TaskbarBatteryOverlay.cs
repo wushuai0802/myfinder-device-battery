@@ -26,6 +26,7 @@ namespace AtkBatteryTray {
         internal bool HasTaskbarWindow;
         internal IntPtr TaskbarHwnd;
         internal bool IsSecondaryTaskbar;
+        internal bool IsThirdPartyTaskbar;
         internal string MonitorDeviceName;
         internal bool TaskbarVisible;
         internal bool AutoHideEnabled;
@@ -392,6 +393,176 @@ namespace AtkBatteryTray {
             return FindWindow("Shell_TrayWnd", null);
         }
 
+        static readonly string[] KnownThirdPartyTaskbarMarkers = new[] {
+            "dftaskbar", "displayfusion", "startallback", "explorerpatcher", "retrobar", "nexus"
+        };
+
+        internal static bool IsKnownThirdPartyTaskbarClass(string className) {
+            if (String.IsNullOrWhiteSpace(className)) return false;
+            string lower = className.Trim().ToLowerInvariant();
+            if (lower == "shell_traywnd" || lower == "shell_secondarytraywnd" || lower == "progman" || lower == "workerw") return false;
+            for (int i = 0; i < KnownThirdPartyTaskbarMarkers.Length; i++) {
+                if (lower.IndexOf(KnownThirdPartyTaskbarMarkers[i], StringComparison.Ordinal) >= 0) return true;
+            }
+            return false;
+        }
+
+        internal static bool InferWorkAreaReservedStrip(Rectangle monitorBounds, Rectangle workingArea, out Rectangle strip, out int edge) {
+            strip = Rectangle.Empty;
+            edge = -1;
+            if (monitorBounds.Width < 320 || monitorBounds.Height < 320) return false;
+            Rectangle work = Rectangle.Intersect(monitorBounds, workingArea);
+            if (work.Width <= 0 || work.Height <= 0) return false;
+            int left = work.Left - monitorBounds.Left;
+            int top = work.Top - monitorBounds.Top;
+            int right = monitorBounds.Right - work.Right;
+            int bottom = monitorBounds.Bottom - work.Bottom;
+            int maxVert = Math.Min(220, (monitorBounds.Width * 35) / 100);
+            int maxHorz = Math.Min(220, (monitorBounds.Height * 35) / 100);
+            int count = 0;
+            Rectangle candidate = Rectangle.Empty;
+            int candidateEdge = -1;
+            if (left >= 24 && left <= maxVert) { count++; candidateEdge = EdgeLeft; candidate = new Rectangle(monitorBounds.Left, monitorBounds.Top, left, monitorBounds.Height); }
+            if (right >= 24 && right <= maxVert) { count++; candidateEdge = EdgeRight; candidate = new Rectangle(work.Right, monitorBounds.Top, right, monitorBounds.Height); }
+            if (top >= 24 && top <= maxHorz) { count++; candidateEdge = EdgeTop; candidate = new Rectangle(monitorBounds.Left, monitorBounds.Top, monitorBounds.Width, top); }
+            if (bottom >= 24 && bottom <= maxHorz) { count++; candidateEdge = EdgeBottom; candidate = new Rectangle(monitorBounds.Left, work.Bottom, monitorBounds.Width, bottom); }
+            if (count == 1) {
+                strip = candidate;
+                edge = candidateEdge;
+                return true;
+            }
+            return false;
+        }
+
+        static bool RectNearEdge(Rectangle a, Rectangle b, int tol) {
+            return Math.Abs(a.Left - b.Left) <= tol && Math.Abs(a.Top - b.Top) <= tol &&
+                   Math.Abs(a.Right - b.Right) <= tol && Math.Abs(a.Bottom - b.Bottom) <= tol;
+        }
+
+        internal static bool MatchThirdPartyTaskbarCandidate(Rectangle monitorBounds, Rectangle workingArea, string className, Rectangle windowRect, bool isVisible, bool isCloaked, out int matchedEdge) {
+            matchedEdge = -1;
+            if (!isVisible || isCloaked) return false;
+            if (monitorBounds.Width < 320 || monitorBounds.Height < 320) return false;
+            if (windowRect.Width <= 0 || windowRect.Height <= 0) return false;
+            Rectangle inter = Rectangle.Intersect(monitorBounds, windowRect);
+            long winArea = (long)windowRect.Width * windowRect.Height;
+            long monArea = (long)monitorBounds.Width * monitorBounds.Height;
+            long interArea = (long)Math.Max(0, inter.Width) * Math.Max(0, inter.Height);
+            if (winArea <= 0 || monArea <= 0 || interArea * 100 < winArea * 85) return false;
+            if (interArea * 100 > monArea * 45) return false;
+
+            string cls = (className ?? "").Trim();
+            if (ShellWindowClasses.Contains(cls) || DesktopDisplayWatch.IsShellClassName(cls)) return false;
+
+            bool isHorzStrip = windowRect.Width >= (monitorBounds.Width * 55) / 100 &&
+                               windowRect.Height >= 24 && windowRect.Height <= 220 &&
+                               (Math.Abs(windowRect.Top - monitorBounds.Top) <= 8 || Math.Abs(windowRect.Bottom - monitorBounds.Bottom) <= 8);
+            bool isVertStrip = windowRect.Height >= (monitorBounds.Height * 55) / 100 &&
+                               windowRect.Width >= 24 && windowRect.Width <= 220 &&
+                               (Math.Abs(windowRect.Left - monitorBounds.Left) <= 8 || Math.Abs(windowRect.Right - monitorBounds.Right) <= 8);
+            if (!isHorzStrip && !isVertStrip) return false;
+
+            if (IsKnownThirdPartyTaskbarClass(cls)) {
+                int edge = ResolveTaskbarEdge(-1, windowRect, monitorBounds);
+                if (IsHorizontalEdge(edge) || IsVerticalEdge(edge)) {
+                    matchedEdge = edge;
+                    return true;
+                }
+                return false;
+            }
+
+            Rectangle reservedStrip;
+            int reservedEdge;
+            if (InferWorkAreaReservedStrip(monitorBounds, workingArea, out reservedStrip, out reservedEdge) &&
+                RectNearEdge(windowRect, reservedStrip, 8)) {
+                matchedEdge = reservedEdge;
+                return true;
+            }
+            // Multi-edge reserved working area fallback (e.g. dock + vertical taskbar on same monitor)
+            Rectangle work = Rectangle.Intersect(monitorBounds, workingArea);
+            if (work.Width > 0 && work.Height > 0) {
+                int left = work.Left - monitorBounds.Left;
+                int right = monitorBounds.Right - work.Right;
+                int top = work.Top - monitorBounds.Top;
+                int bottom = monitorBounds.Bottom - work.Bottom;
+                if (isVertStrip && left >= 24 && left <= 220 && RectNearEdge(windowRect, new Rectangle(monitorBounds.Left, monitorBounds.Top, left, monitorBounds.Height), 8)) { matchedEdge = EdgeLeft; return true; }
+                if (isVertStrip && right >= 24 && right <= 220 && RectNearEdge(windowRect, new Rectangle(work.Right, monitorBounds.Top, right, monitorBounds.Height), 8)) { matchedEdge = EdgeRight; return true; }
+                if (isHorzStrip && top >= 24 && top <= 220 && RectNearEdge(windowRect, new Rectangle(monitorBounds.Left, monitorBounds.Top, monitorBounds.Width, top), 8)) { matchedEdge = EdgeTop; return true; }
+                if (isHorzStrip && bottom >= 24 && bottom <= 220 && RectNearEdge(windowRect, new Rectangle(monitorBounds.Left, work.Bottom, monitorBounds.Width, bottom), 8)) { matchedEdge = EdgeBottom; return true; }
+            }
+            return false;
+        }
+
+        internal static IntPtr FindThirdPartyTaskbarWindow(string monitorDeviceName, IntPtr selfHandle, out bool isSecondaryTaskbar, out int detectedEdge) {
+            isSecondaryTaskbar = false;
+            detectedEdge = -1;
+            Screen target = null;
+            string requested = String.IsNullOrWhiteSpace(monitorDeviceName) ? null : monitorDeviceName.Trim();
+            Screen[] allScreens = Screen.AllScreens;
+            if (!String.IsNullOrEmpty(requested)) {
+                for (int i = 0; i < allScreens.Length; i++) {
+                    if (String.Equals(allScreens[i].DeviceName, requested, StringComparison.OrdinalIgnoreCase)) {
+                        target = allScreens[i];
+                        break;
+                    }
+                }
+                if (target == null) return IntPtr.Zero;
+            } else {
+                target = Screen.PrimaryScreen;
+                if (target == null) return IntPtr.Zero;
+            }
+
+            bool targetIsSecondary = Screen.PrimaryScreen != null &&
+                !String.Equals(target.DeviceName, Screen.PrimaryScreen.DeviceName, StringComparison.OrdinalIgnoreCase);
+            Rectangle monBounds = target.Bounds;
+            Rectangle workArea = target.WorkingArea;
+            uint currentPid = GetCurrentProcessId();
+            IntPtr shellWnd = GetShellWindow();
+            IntPtr desktopWnd = GetDesktopWindow();
+
+            IntPtr knownMatch = IntPtr.Zero;
+            int knownEdge = -1;
+            IntPtr stripMatch = IntPtr.Zero;
+            int stripEdge = -1;
+
+            try {
+                EnumWindows(delegate(IntPtr hwnd, IntPtr lParam) {
+                    if (hwnd == IntPtr.Zero || hwnd == selfHandle || hwnd == shellWnd || hwnd == desktopWnd) return true;
+                    uint pid = 0;
+                    GetWindowThreadProcessId(hwnd, out pid);
+                    if (pid == currentPid) return true;
+                    bool vis = IsWindowVisible(hwnd);
+                    if (!vis || IsIconic(hwnd)) return true;
+                    bool cloaked = IsWindowCloaked(hwnd);
+                    if (cloaked) return true;
+                    NativeRect nr;
+                    if (!GetWindowRect(hwnd, out nr)) return true;
+                    string cls = ReadClassName(hwnd);
+                    int edge;
+                    if (!MatchThirdPartyTaskbarCandidate(monBounds, workArea, cls, nr.ToRectangle(), vis, cloaked, out edge)) return true;
+                    if (IsKnownThirdPartyTaskbarClass(cls)) {
+                        knownMatch = hwnd;
+                        knownEdge = edge;
+                        return false;
+                    }
+                    if (stripMatch == IntPtr.Zero) {
+                        stripMatch = hwnd;
+                        stripEdge = edge;
+                    }
+                    return true;
+                }, IntPtr.Zero);
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("taskbar_probe", "third_party_enum_err:" + ex.GetType().Name);
+            }
+
+            IntPtr picked = knownMatch != IntPtr.Zero ? knownMatch : stripMatch;
+            if (picked != IntPtr.Zero) {
+                isSecondaryTaskbar = targetIsSecondary;
+                detectedEdge = knownMatch != IntPtr.Zero ? knownEdge : stripEdge;
+            }
+            return picked;
+        }
+
         [DllImport("oleacc.dll",PreserveSig=true)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern int AccessibleObjectFromWindow(IntPtr hwnd,uint objectId,ref Guid iid,[MarshalAs(UnmanagedType.Interface)] out Accessibility.IAccessible accessible);
@@ -544,11 +715,18 @@ namespace AtkBatteryTray {
             };
 
             bool isSecondary;
+            bool isThirdParty = false;
+            int thirdPartyEdge = -1;
             IntPtr trayWnd = FindTaskbarWindow(monitorDeviceName, out isSecondary);
+            if (trayWnd == IntPtr.Zero) {
+                trayWnd = FindThirdPartyTaskbarWindow(monitorDeviceName, selfHandle, out isSecondary, out thirdPartyEdge);
+                if (trayWnd != IntPtr.Zero) isThirdParty = true;
+            }
             if (trayWnd == IntPtr.Zero) return snap;
             snap.HasTaskbarWindow = true;
             snap.TaskbarHwnd = trayWnd;
             snap.IsSecondaryTaskbar = isSecondary;
+            snap.IsThirdPartyTaskbar = isThirdParty;
             snap.TaskbarVisible = IsWindowVisible(trayWnd);
 
             Screen taskbarScreen = Screen.FromHandle(trayWnd) ?? Screen.PrimaryScreen;
@@ -566,35 +744,39 @@ namespace AtkBatteryTray {
                 snap.TaskbarRect = barRect.ToRectangle();
             }
 
-            IntPtr notifyWnd = isSecondary
-                ? FindWindowEx(trayWnd, IntPtr.Zero, "ClockButton", null)
-                : FindWindowEx(trayWnd, IntPtr.Zero, "TrayNotifyWnd", null);
-            if (isSecondary && notifyWnd == IntPtr.Zero) {
-                notifyWnd = FindWindowEx(trayWnd, IntPtr.Zero, "TrayClockWClass", null);
-            }
-            if (notifyWnd != IntPtr.Zero) {
-                NativeRect notifyRect = new NativeRect();
-                if (GetWindowRect(notifyWnd, out notifyRect)) {
-                    snap.HasTrayNotifyRect = true;
-                    snap.TrayNotifyRect = notifyRect.ToRectangle();
+            if (!isThirdParty) {
+                IntPtr notifyWnd = isSecondary
+                    ? FindWindowEx(trayWnd, IntPtr.Zero, "ClockButton", null)
+                    : FindWindowEx(trayWnd, IntPtr.Zero, "TrayNotifyWnd", null);
+                if (isSecondary && notifyWnd == IntPtr.Zero) {
+                    notifyWnd = FindWindowEx(trayWnd, IntPtr.Zero, "TrayClockWClass", null);
                 }
-            }
-
-            var abd = new APPBARDATA { cbSize = Marshal.SizeOf(typeof(APPBARDATA)), hWnd = trayWnd };
-            try {
-                ulong state = SHAppBarMessage(ABM_GETSTATE, ref abd).ToUInt64();
-                snap.AutoHideEnabled = (state & ABS_AUTOHIDE) != 0;
-            } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_probe", "appbar_state_err:" + ex.GetType().Name); }
-
-            var posData = new APPBARDATA { cbSize = Marshal.SizeOf(typeof(APPBARDATA)), hWnd = trayWnd };
-            try {
-                if (SHAppBarMessage(ABM_GETTASKBARPOS, ref posData) != UIntPtr.Zero) {
-                    snap.TaskbarEdge = (int)posData.uEdge;
-                    if (!isSecondary && (snap.TaskbarRect.Width <= 0 || snap.TaskbarRect.Height <= 0)) {
-                        snap.TaskbarRect = posData.rc.ToRectangle();
+                if (notifyWnd != IntPtr.Zero) {
+                    NativeRect notifyRect = new NativeRect();
+                    if (GetWindowRect(notifyWnd, out notifyRect)) {
+                        snap.HasTrayNotifyRect = true;
+                        snap.TrayNotifyRect = notifyRect.ToRectangle();
                     }
                 }
-            } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_probe", "appbar_pos_err:" + ex.GetType().Name); }
+
+                var abd = new APPBARDATA { cbSize = Marshal.SizeOf(typeof(APPBARDATA)), hWnd = trayWnd };
+                try {
+                    ulong state = SHAppBarMessage(ABM_GETSTATE, ref abd).ToUInt64();
+                    snap.AutoHideEnabled = (state & ABS_AUTOHIDE) != 0;
+                } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_probe", "appbar_state_err:" + ex.GetType().Name); }
+
+                var posData = new APPBARDATA { cbSize = Marshal.SizeOf(typeof(APPBARDATA)), hWnd = trayWnd };
+                try {
+                    if (SHAppBarMessage(ABM_GETTASKBARPOS, ref posData) != UIntPtr.Zero) {
+                        snap.TaskbarEdge = (int)posData.uEdge;
+                        if (!isSecondary && (snap.TaskbarRect.Width <= 0 || snap.TaskbarRect.Height <= 0)) {
+                            snap.TaskbarRect = posData.rc.ToRectangle();
+                        }
+                    }
+                } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_probe", "appbar_pos_err:" + ex.GetType().Name); }
+            } else {
+                snap.TaskbarEdge = thirdPartyEdge;
+            }
 
             if (snap.TaskbarRect.Width > 0 && snap.TaskbarRect.Height > 0) {
                 snap.TaskbarEdge = ResolveTaskbarEdge(snap.TaskbarEdge, snap.TaskbarRect, snap.PrimaryMonitorBounds);
@@ -620,8 +802,10 @@ namespace AtkBatteryTray {
             snap.ShellFlyoutActive = DesktopDisplayWatch.IsShellFlyoutForeground();
             snap.TaskbarForeground = DesktopDisplayWatch.IsTaskbarForeground();
 
-            try {ProbeButtonBounds(snap);}
-            catch(Exception ex){SafeDiagnostic.Transition("taskbar_overlay","buttons_fallback:"+ex.GetType().Name);}
+            if (!isThirdParty) {
+                try {ProbeButtonBounds(snap);}
+                catch(Exception ex){SafeDiagnostic.Transition("taskbar_overlay","buttons_fallback:"+ex.GetType().Name);}
+            }
             return snap;
         }
     }
@@ -681,12 +865,12 @@ namespace AtkBatteryTray {
             isVertical = vertical;
             Rectangle bar = snap.TaskbarRect;
             if (vertical) {
-                if (bar.Height < 320 || bar.Width < 40 || bar.Width > 160) {
+                if (bar.Height < 320 || bar.Width < 40 || bar.Width > 220) {
                     failure = Fail("invalid_taskbar_bounds", "当前侧边任务栏尺寸异常，已自动隐藏以防止错位。");
                     return false;
                 }
             } else {
-                if (bar.Width < 320 || bar.Height < 24 || bar.Height > 120) {
+                if (bar.Width < 320 || bar.Height < 24 || bar.Height > 220) {
                     failure = Fail("invalid_taskbar_bounds", "当前任务栏尺寸异常，已自动隐藏以防止错位。");
                     return false;
                 }
@@ -711,7 +895,9 @@ namespace AtkBatteryTray {
                 }
                 int bottomAnchor = (snap.HasTrayNotifyRect && snap.TrayNotifyRect.Top > bar.Top + 80 && snap.TrayNotifyRect.Top < bar.Bottom)
                     ? snap.TrayNotifyRect.Top - GapBeforeNotifyPx
-                    : bar.Bottom - Math.Max(120, bar.Height / 6);
+                    : (snap.IsThirdPartyTaskbar
+                        ? bar.Bottom - Math.Max(56, Math.Min(120, bar.Height / 10))
+                        : bar.Bottom - Math.Max(120, bar.Height / 6));
                 safeMinAxis = bar.Top + Math.Max(120, bar.Height / MinLeftGuardRatioDenominator);
                 maxAllowedAxis = bottomAnchor - h;
                 if (maxAllowedAxis < safeMinAxis) {
@@ -824,6 +1010,11 @@ namespace AtkBatteryTray {
                 statusMessage = avoided
                     ? "运行正常 · 当前任务栏为左对齐，已自动改在通知区左侧并避让其他插件"
                     : "运行正常 · 当前任务栏为左对齐，已自动改在通知区左侧显示（任务栏左侧仅居中对齐适用）";
+            } else if (snap.IsThirdPartyTaskbar) {
+                string screenLabel = snap.IsSecondaryTaskbar ? "副屏" : "主屏";
+                statusMessage = avoided
+                    ? "运行正常 · 已适配" + screenLabel + "第三方" + edgeText + "任务栏并避让其他插件"
+                    : "运行正常 · 已适配" + screenLabel + "第三方" + edgeText + "任务栏（独立无焦点层）";
             } else {
                 statusMessage = avoided
                     ? "运行正常 · 已自动避让" + edgeText + "任务栏其他插件"
@@ -2041,6 +2232,8 @@ namespace AtkBatteryTray {
                 var pref = DeviceSettings.Current ?? new AudioBindings();
                 var openPanel = new ToolStripMenuItem("打开设备电量面板");
                 openPanel.Click += delegate { if (owner != null) owner.ShowDetailsFromOverlay(); };
+                var refreshNow = new ToolStripMenuItem("立即刷新电量");
+                refreshNow.Click += delegate { if (owner != null) owner.RefreshBattery(true); };
                 var openCc = new ToolStripMenuItem("打开控制中心 → 显示位置");
                 openCc.Click += delegate { if (owner != null) owner.ShowControlCenter(ControlCenterPage.Placement); };
                 string curMonForMenu = ActiveMonitorKey(pref.TaskbarOverlay);
@@ -2193,6 +2386,7 @@ namespace AtkBatteryTray {
                 exitItem.Click += delegate { if (owner != null) owner.ExitThread(); };
 
                 contextMenu.Items.Add(openPanel);
+                contextMenu.Items.Add(refreshNow);
                 contextMenu.Items.Add(openCc);
                 contextMenu.Items.Add(new ToolStripSeparator());
                 if (!isVerticalLayout) contextMenu.Items.Add(toggleDockLeft);

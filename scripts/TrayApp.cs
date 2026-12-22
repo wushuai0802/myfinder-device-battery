@@ -104,6 +104,15 @@ namespace AtkBatteryTray {
         readonly System.Windows.Forms.Timer deactivateRelease=new System.Windows.Forms.Timer();
         bool deferredDeactivation;
         int deactivationEpoch;
+        long trayOpenGuardUntilMs;
+        bool lastTrialActiveInPopup;
+        IntPtr lastNativeDeactivatePeer;
+        long lastNativeDeactivateMs=-10000;
+        long trayOpenedAtMs;
+        int openRefocusRetries;
+        static readonly IntPtr HWND_TOPMOST=new IntPtr(-1);
+        const uint SWP_NOMOVE=0x0002,SWP_NOSIZE=0x0001,SWP_SHOWWINDOW=0x0040;
+        [DllImport("user32.dll",SetLastError=true)] static extern bool SetWindowPos(IntPtr hWnd,IntPtr hWndInsertAfter,int x,int y,int cx,int cy,uint flags);
         int hoverStage=-1;
         bool hoverRefresh;
         bool hoverSettings;
@@ -131,6 +140,13 @@ namespace AtkBatteryTray {
         string lastHoverTip;
         readonly System.Windows.Forms.Timer feedbackTimer=new System.Windows.Forms.Timer();
         readonly System.Windows.Forms.Timer pageAnimation=new System.Windows.Forms.Timer();
+        readonly System.Windows.Forms.Timer showcaseAnimTimer=new System.Windows.Forms.Timer {Interval=100};
+        readonly Dictionary<string,float> showcasePeaks=new Dictionary<string,float>(StringComparer.OrdinalIgnoreCase);
+        float showcaseAmbientPhase;
+        int showcasePeakBusy;
+        int showcasePeakTick;
+        object showcaseMotionHandle;
+        float showcaseFrameAccum;
         object pageMotionHandle;
         readonly Stopwatch pageClock=new Stopwatch();
         float pageProgress=1f;
@@ -151,6 +167,8 @@ namespace AtkBatteryTray {
         [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
         [DllImport("user32.dll",SetLastError=true)] static extern bool UpdateLayeredWindow(IntPtr hwnd,IntPtr destination,ref NativePoint position,ref NativeSize size,IntPtr source,ref NativePoint origin,int colorKey,ref NativeBlend blend,int flags);
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
+        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint processId);
         [DllImport("user32.dll",EntryPoint="GetWindowLongPtrW")] static extern IntPtr GetWindowLongPtr(IntPtr hwnd,int index);
         [DllImport("user32.dll",EntryPoint="SetWindowLongPtrW")] static extern IntPtr SetWindowLongPtr(IntPtr hwnd,int index,IntPtr value);
         readonly Action<string> copyText,openLink;
@@ -173,9 +191,11 @@ namespace AtkBatteryTray {
             feedbackTimer.Interval=285;feedbackTimer.Tick+=delegate {if(disposingPopup||Disposing||IsDisposed)return;feedbackTimer.Stop();Invalidate();};
             updatedNoticeTimer.Tick+=delegate{if(disposingPopup||Disposing||IsDisposed)return;updatedNoticeTimer.Stop();updatedNotice=null;Invalidate();};
             pageAnimation.Interval=50;pageAnimation.Tick+=delegate {AdvancePage();};
+            showcaseAnimTimer.Tick+=delegate {TickShowcaseAnimation();};
+            VisibleChanged+=delegate {SyncShowcaseAnimTimer();};
             deactivateRelease.Interval=16;deactivateRelease.Tick+=delegate {CheckDeferredDeactivation();};
             Activated+=delegate {CancelDeferredDeactivation();};
-            Deactivate+=delegate {HandleDeactivation();};
+            Deactivate+=delegate {HandleNativeDeactivate();};
             MouseCaptureChanged+=delegate {if(!Capture){CancelPointerInteraction();Invalidate();}};
             MouseDown+=delegate(object sender,MouseEventArgs e) {
                 if(e.Button!=MouseButtons.Left||closing)return;
@@ -202,7 +222,9 @@ namespace AtkBatteryTray {
             MouseUp+=delegate(object sender,MouseEventArgs e) {
                 if(e.Button==MouseButtons.Right&&!closing){
                     var rightTarget=PopupPages.Hit(ControlsForPage(),PanelPoint(e.Location));
-                    if(rightTarget!=null&&rightTarget.Id>=3000&&rightTarget.DpiValue>0){
+                    if(rightTarget!=null&&rightTarget.Id==PopupPages.SupporterBannerActionId){
+                        TryOpenSupporterStripMenu(PointToScreen(e.Location));
+                    }else if(rightTarget!=null&&rightTarget.Id>=3000&&rightTarget.DpiValue>0){
                         TryOpenInlineDpiEditor(rightTarget);
                     }else if((navigation.Page==PopupPage.VolumeMixer||IsInlineAppVolumeOpen)&&rightTarget!=null&&!String.IsNullOrEmpty(rightTarget.SessionKey)){
                         TryOpenAppSessionRouteMenu(rightTarget,PointToScreen(e.Location));
@@ -393,7 +415,7 @@ namespace AtkBatteryTray {
             return controls;
         }
         void Go(PopupPage page) {
-            pageStartHeight=targetSize.Height;string stable=keyboardFocusKey;int focus=keyboardFocus>=0?keyboardFocus:hoverAction;if(stable==null){var hovered=ControlsForPage().Find(delegate(PopupControl c){return c.Id==focus;});if(hovered!=null)stable=hovered.StableKey;}navigation.Go(page,focus,stable);SyncAudioScope();keyboardFocus=-1;keyboardFocusKey=null;StartPageMotion();
+            pageStartHeight=targetSize.Height;string stable=keyboardFocusKey;int focus=keyboardFocus>=0?keyboardFocus:hoverAction;if(stable==null){var hovered=ControlsForPage().Find(delegate(PopupControl c){return c.Id==focus;});if(hovered!=null)stable=hovered.StableKey;}navigation.Go(page,focus,stable);SyncAudioScope();keyboardFocus=-1;keyboardFocusKey=null;SyncShowcaseAnimTimer();StartPageMotion();
         }
         void OpenControlCenterAndClose(ControlCenterPage page,string deviceKey=null) {
             if(!disposingPopup&&!Disposing&&!IsDisposed&&Visible)CloseAnimated();
@@ -406,7 +428,7 @@ namespace AtkBatteryTray {
         internal bool IsDraggingSessionVolume {get{return !IsDisposed&&draggingSessionVolume;}}
         internal void ClearSessionPreview(){if(draggingSessionVolume)CancelPointerInteraction();else{navigation.SessionVolumePreviewKey=null;navigation.SessionVolumePreviewValue=-1;}}
         internal string CurrentPage {get{return navigation.Page.ToString();}}
-        void Back() {pageStartHeight=targetSize.Height;int returnedFocus=navigation.Back();string returnedKey=navigation.ReturnedFocusKey;SyncAudioScope();StartPageMotion();var controls=ControlsForPage();if(keyboardFocusVisible){keyboardFocus=returnedFocus;keyboardFocusKey=returnedKey;ReconcileKeyboardFocus(controls);if(navigation.Page==PopupPage.Main&&VisualDesign.GridLayout&&keyboardFocusKey!=null)FocusControl(PopupPages.FindStable(controls,keyboardFocusKey));}else{keyboardFocus=-1;keyboardFocusKey=null;}}
+        void Back() {pageStartHeight=targetSize.Height;int returnedFocus=navigation.Back();string returnedKey=navigation.ReturnedFocusKey;SyncAudioScope();SyncShowcaseAnimTimer();StartPageMotion();var controls=ControlsForPage();if(keyboardFocusVisible){keyboardFocus=returnedFocus;keyboardFocusKey=returnedKey;ReconcileKeyboardFocus(controls);if(navigation.Page==PopupPage.Main&&VisualDesign.GridLayout&&keyboardFocusKey!=null)FocusControl(PopupPages.FindStable(controls,keyboardFocusKey));}else{keyboardFocus=-1;keyboardFocusKey=null;}}
         void EnsurePopupMotion(){
             if(popupMotionHandle!=null||disposingPopup||Disposing||IsDisposed)return;
             popupMotionHandle=SharedMotionDriver.Subscribe(delegate(float dt){
@@ -495,6 +517,34 @@ namespace AtkBatteryTray {
             if(id>=PopupPages.ShowcaseOutputIdBase&&id<PopupPages.ShowcaseOutputIdBase+20&&!String.IsNullOrEmpty(control.EndpointId)){owner.SelectAudioOutputById(control.EndpointId);SchedulePendingHint();return;}
             if(id>=PopupPages.ShowcaseMicMuteIdBase&&id<PopupPages.ShowcaseMicMuteIdBase+20&&!String.IsNullOrEmpty(control.EndpointId)){owner.ToggleAudioEndpointMute(control.EndpointId,!control.Checked);SchedulePendingHint();return;}
             if(id>=PopupPages.ShowcaseInputDefaultIdBase&&id<PopupPages.ShowcaseInputDefaultIdBase+20&&!String.IsNullOrEmpty(control.EndpointId)){owner.SelectAudioInput(control.EndpointId);SchedulePendingHint();return;}
+            if(id==PopupPages.SupporterBannerActionId){owner.OpenSupporterHonorFromPopup();Close();return;}
+            if(id>=PopupPages.ShowcaseActionIdBase&&id<PopupPages.ShowcaseActionIdBase+40&&!String.IsNullOrEmpty(control.DeviceKey)){
+                var sc=DeviceSettings.FindShowcaseDevice(DeviceSettings.Current,control.DeviceKey);
+                if(sc!=null){
+                    string act=ShowcaseDeviceEntry.NormalizeActionType(sc.ActionType);
+                    if(act=="url"&&ShowcaseDeviceEntry.IsSafeActionUrl(sc.ActionTarget)){
+                        try{openLink(sc.ActionTarget.Trim());Close();}catch(Exception ex){SafeDiagnostic.Transition("showcase_action","url_err:"+ex.GetType().Name);Notice("无法打开链接");}
+                        return;
+                    }
+                    if(act=="scene"&&!String.IsNullOrWhiteSpace(sc.ActionTarget)){
+                        string msg=owner.ToggleManualScene(sc.ActionTarget.Trim());
+                        if(!String.IsNullOrEmpty(msg))Notice(msg);
+                        Invalidate();
+                        return;
+                    }
+                    if(act=="photo"){
+                        string imgPath=CustomDeviceCardImageStore.ResolveCardImagePath(DeviceSettings.Current,sc.Id);
+                        string imgFit=CustomDeviceCardImageStore.ResolveCardImageFit(DeviceSettings.Current,sc.Id);
+                        var badge=SupporterBadgeVerifier.ResolveActive(DeviceSettings.Current);
+                        ignoreDeactivate=true;CancelDeferredDeactivation();
+                        try{
+                            using(var insp=new ShowcaseInspectorDialog(sc.Clone(),imgPath,imgFit,badge,Style.Dark,delegate{owner.OpenSupporterHonorFromPopup();})){insp.ShowDialog(this);}
+                        }finally{ignoreDeactivate=false;}
+                        return;
+                    }
+                }
+                OpenControlCenterAndClose(ControlCenterPage.Devices,control.DeviceKey);return;
+            }
             if(id==2){OpenControlCenterAndClose(ControlCenterPage.Devices,"native:mouse");return;}
             if(id==3){OpenControlCenterAndClose(ControlCenterPage.Devices,"native:headset");return;}
             if(id==200){navigation.AudioDeviceKey=null;navigation.AudioDeviceName=null;Go(PopupPage.Audio);owner.RefreshAudioDevices();return;}
@@ -721,6 +771,14 @@ namespace AtkBatteryTray {
             var next=navigation.Page==PopupPage.Main&&VisualDesign.GridLayout?PopupPages.FindStable(controls,keyboardFocusKey):PopupPages.ReconcileFocus(controls,keyboardFocusKey,keyboardFocusIndex);keyboardFocus=next==null?-1:next.Id;keyboardFocusKey=next==null?null:next.StableKey;}
         protected override AccessibleObject CreateAccessibilityInstance(){return new PopupAccessibility(this,ControlsForPage,delegate{return keyboardFocus;},PerformAction,delegate{return dpiScale;},FocusControl,SetSliderValue);}
         protected override void WndProc(ref Message message) {
+            if(message.Msg==0x0006){
+                if((message.WParam.ToInt64()&0xFFFF)==0){
+                    lastNativeDeactivatePeer=message.LParam;
+                    lastNativeDeactivateMs=NowMonotonicMs();
+                }else{
+                    lastNativeDeactivatePeer=IntPtr.Zero;
+                }
+            }
             if(message.Msg==0x001F){CancelPointerInteraction();Invalidate();}
             if(message.Msg==0x02E0){dpiScale=Math.Max(1f,(message.WParam.ToInt64()&0xffff)/96f);UpdateLayoutSize();Invalidate();}
             base.WndProc(ref message);
@@ -754,6 +812,7 @@ namespace AtkBatteryTray {
             if(gridFocusNeedsReveal){gridFocusNeedsReveal=false;if(keyboardFocusVisible&&keyboardFocusKey!=null)FocusControl(PopupPages.FindStable(controls,keyboardFocusKey));}
             AccessibilityNotifyClients(AccessibleEvents.Reorder,-1);
             if(layoutChanged&&!layeredRendering)UpdateFallbackRegion();
+            SyncShowcaseAnimTimer();
             Invalidate();
         }
         void UpdateLayoutSize() {
@@ -819,7 +878,74 @@ namespace AtkBatteryTray {
         protected override CreateParams CreateParams {
             get {var p=base.CreateParams;p.ExStyle|=0x80|0x80000;return p;}
         }
-        bool LivePopupHandle {get{return !disposingPopup&&!Disposing&&!IsDisposed&&IsHandleCreated&&owner!=null&&owner.OwnsDetails(this);}}
+        void TryOpenSupporterStripMenu(Point screenPoint){
+            if(disposingPopup||Disposing||IsDisposed||closing)return;
+            CloseAppSessionRouteMenu();
+            var pref=DeviceSettings.Current;
+            var badge=SupporterBadgeVerifier.ResolveActive(pref);
+            var menu=new ContextMenuStrip();
+            if(badge!=null){
+                var openItem=new ToolStripMenuItem("打开支持者荣誉卡片");
+                openItem.Click+=delegate{owner.OpenSupporterHonorFromPopup();Close();};
+                menu.Items.Add(openItem);
+                menu.Items.Add(new ToolStripSeparator());
+                string curTheme=SupporterBadgeVerifier.EffectiveCardTheme(pref!=null?pref.SupporterBadgeTheme:null,badge);
+                string[] themeCodes=SupporterBadgeVerifier.AllCardThemes;
+                var themeMenu=new ToolStripMenuItem("切换卡片质感");
+                for(int i=0;i<themeCodes.Length;i++){
+                    string tc=themeCodes[i];
+                    var ti=new ToolStripMenuItem(SupporterBadgeVerifier.LabelForCardTheme(tc)){Checked=String.Equals(curTheme,tc,StringComparison.OrdinalIgnoreCase)};
+                    ti.Click+=delegate{
+                        var next=DeviceSettings.Current;
+                        next.SupporterBadgeTheme=tc;
+                        owner.SavePreferences(next);
+                        owner.ConfigurationChanged(false);
+                        Invalidate();
+                    };
+                    themeMenu.DropDownItems.Add(ti);
+                }
+                menu.Items.Add(themeMenu);
+                string curMode=AudioBindings.NormalizePopupSupporterMode(pref!=null?pref.PopupSupporterMode:null);
+                var modeCard=new ToolStripMenuItem("展示形态：迷你典藏卡"){Checked=curMode=="card"};
+                modeCard.Click+=delegate{var next=DeviceSettings.Current;next.PopupSupporterMode="card";owner.SavePreferences(next);owner.ConfigurationChanged(false);UpdateLayoutSize();Invalidate();};
+                var modeCompact=new ToolStripMenuItem("展示形态：底栏轻徽标"){Checked=curMode=="compact"};
+                modeCompact.Click+=delegate{var next=DeviceSettings.Current;next.PopupSupporterMode="compact";owner.SavePreferences(next);owner.ConfigurationChanged(false);UpdateLayoutSize();Invalidate();};
+                var modeOff=new ToolStripMenuItem("隐藏托盘荣誉条"){Checked=curMode=="off"};
+                modeOff.Click+=delegate{var next=DeviceSettings.Current;next.PopupSupporterMode="off";owner.SavePreferences(next);owner.ConfigurationChanged(false);UpdateLayoutSize();Invalidate();};
+                menu.Items.Add(new ToolStripSeparator());
+                menu.Items.Add(modeCard);menu.Items.Add(modeCompact);menu.Items.Add(modeOff);
+            }else{
+                var infoItem=new ToolStripMenuItem("了解支持者典藏权益");
+                infoItem.Click+=delegate{owner.OpenSupporterHonorFromPopup();Close();};
+                menu.Items.Add(infoItem);
+                if(SupporterTrialManager.IsTrialActive){
+                    var stopItem=new ToolStripMenuItem("退出今日典藏体验");
+                    stopItem.Click+=delegate{SupporterTrialManager.StopTrial();UpdateLayoutSize();Invalidate();};
+                    menu.Items.Add(stopItem);
+                }
+            }
+            ThemedContextMenu.Apply(menu);
+            activeRouteMenu=menu;
+            ignoreDeactivate=true;
+            CancelDeferredDeactivation();
+            menu.Closed+=delegate{
+                if(activeRouteMenu==menu)activeRouteMenu=null;
+                if(!disposingPopup&&!Disposing&&!IsDisposed){
+                    try{BeginInvoke((MethodInvoker)delegate{if(!feedbackModal)ignoreDeactivate=false;menu.Dispose();});return;}
+                    catch(Exception ex){SafeDiagnostic.Transition("supporter_menu","close_invoke:"+ex.GetType().Name);}
+                }
+                if(!feedbackModal)ignoreDeactivate=false;
+                menu.Dispose();
+            };
+            try{menu.Show(screenPoint);}
+            catch(Exception ex){
+                SafeDiagnostic.Transition("supporter_menu","show:"+ex.GetType().Name);
+                if(activeRouteMenu==menu)activeRouteMenu=null;
+                if(!feedbackModal)ignoreDeactivate=false;
+                menu.Dispose();
+            }
+        }
+        internal bool LivePopupHandle {get{return !disposingPopup&&!Disposing&&!IsDisposed&&IsHandleCreated&&owner!=null&&owner.OwnsDetails(this);}}
         int BeginPresentation(){presentationEpoch++;ignoreDeactivate=true;CancelDeferredDeactivation();return presentationEpoch;}
         void QueueOpeningGuardRelease(int epoch) {
             if(presentationDepth!=0||!LivePopupHandle||epoch!=presentationEpoch)return;IntPtr handle=Handle;
@@ -839,10 +965,10 @@ namespace AtkBatteryTray {
             if(disposingPopup||Disposing||IsDisposed)return;
             presentationDepth++;
             try {
-                BeginPresentation();updatedAnchor=placement;anchor=placement.HasValue?placement.Value.Point:click??owner.CursorPosition();
+                BeginPresentation();trayOpenedAtMs=NowMonotonicMs();trayOpenGuardUntilMs=trayOpenedAtMs+600;openRefocusRetries=0;lastNativeDeactivatePeer=IntPtr.Zero;lastNativeDeactivateMs=-10000;lastTrialActiveInPopup=SupporterTrialManager.IsTrialActive;updatedAnchor=placement;anchor=placement.HasValue?placement.Value.Point:click??owner.CursorPosition();
                 if(!placement.HasValue&&fromLauncher){var screen=PanelWorkArea;anchor=new Point(screen.Right-24,screen.Top+16);}
-                dpiScale=NativeDisplay.ScaleAt(anchor);ResetPage();UpdateLayoutSize();closing=false;ignoreDeactivate=true;pinnedOpen=DeviceSettings.Current.PinHoverCardOnClick;animationProgress=0;BeginBatteryOpening();
-                frameAlpha=3;PositionForSize(6);Show();Activate();if(IsHandleCreated)SetForegroundWindow(Handle);owner.PanelOpened();AnimateTo(1f,190f);
+                dpiScale=NativeDisplay.ScaleAt(anchor);ResetPage();UpdateLayoutSize();closing=false;ignoreDeactivate=true;TopMost=true;pinnedOpen=DeviceSettings.Current.PinHoverCardOnClick;animationProgress=0;BeginBatteryOpening();
+                frameAlpha=3;PositionForSize(6);Show();Activate();if(IsHandleCreated){SetWindowPos(Handle,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);SetForegroundWindow(Handle);}if(owner.DiagnosticsEnabled)SafeDiagnostic.Transition("tray_popup","open ccOpen="+owner.ControlCenterOpen+" pinned="+pinnedOpen);owner.PanelOpened();AnimateTo(1f,190f);
             } finally {
                 // Native Show/Activate can pump HandleCreated callbacks before setup finishes.
                 // Keep deactivation guarded until the outermost presentation has returned.
@@ -865,10 +991,10 @@ namespace AtkBatteryTray {
             if(disposingPopup||Disposing||IsDisposed)return;
             presentationDepth++;
             try {
-                BeginPresentation();ResetPage();
+                BeginPresentation();trayOpenedAtMs=NowMonotonicMs();trayOpenGuardUntilMs=trayOpenedAtMs+600;openRefocusRetries=0;lastNativeDeactivatePeer=IntPtr.Zero;lastNativeDeactivateMs=-10000;lastTrialActiveInPopup=SupporterTrialManager.IsTrialActive;ResetPage();TopMost=true;
                 pinnedOpen=DeviceSettings.Current.PinHoverCardOnClick;
                 if(closing){closing=false;BeginBatteryOpening();owner.PanelOpened();AnimateTo(1f,190f);}
-                Show();Activate();if(IsHandleCreated)SetForegroundWindow(Handle);
+                Show();Activate();if(IsHandleCreated){SetWindowPos(Handle,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);SetForegroundWindow(Handle);}if(owner.DiagnosticsEnabled)SafeDiagnostic.Transition("tray_popup","reveal ccOpen="+owner.ControlCenterOpen+" pinned="+pinnedOpen);
             } finally {presentationDepth--;if(presentationDepth==0)QueueOpeningGuardRelease(presentationEpoch);}
         }
         internal bool IsClosing {get{return closing;}}
@@ -880,6 +1006,79 @@ namespace AtkBatteryTray {
         }
         internal void TogglePinnedOpen() {SetPinnedOpen(!pinnedOpen);}
         internal bool DeferredDeactivationPending {get{return deferredDeactivation;}}
+        static long NowMonotonicMs(){return Stopwatch.GetTimestamp()*1000L/Math.Max(1L,Stopwatch.Frequency);}
+        bool IsOwnProcessOrShellWindow(IntPtr hwnd,out string classTag){
+            if(hwnd==IntPtr.Zero){classTag="zero";return true;}
+            uint pid=0;
+            GetWindowThreadProcessId(hwnd,out pid);
+            string cls="";
+            try{
+                var sb=new StringBuilder(64);
+                GetClassName(hwnd,sb,sb.Capacity);
+                cls=sb.ToString();
+            }catch(Exception ex){SafeDiagnostic.Transition("tray_deactivate","cls_check:"+ex.GetType().Name);}
+            try{
+                if(pid==(uint)Process.GetCurrentProcess().Id){classTag="own:"+cls;return true;}
+                if(cls=="Shell_TrayWnd"||cls=="Shell_SecondaryTrayWnd"||cls=="NotifyIconOverflowWindow"||cls=="TopLevelWindowForOverflowXamlIsland"||cls=="XamlExplorerHostIslandWindow_WASDK"||cls=="Windows.UI.Core.CoreWindow"||cls=="TrayNotifyWnd"||cls=="MyFinderApp"||cls=="MyDockAPP"||cls=="MyDockFinderCaptureHwnd"){
+                    classTag="shell:"+cls;
+                    return true;
+                }
+                if(pid!=0){
+                    using(var proc=Process.GetProcessById((int)pid)){
+                        string pname=proc.ProcessName??"";
+                        if(String.Equals(pname,"Dock_64",StringComparison.OrdinalIgnoreCase)||String.Equals(pname,"Mydock",StringComparison.OrdinalIgnoreCase)||String.Equals(pname,"MyFinder",StringComparison.OrdinalIgnoreCase)){
+                            classTag="dock:"+cls;
+                            return true;
+                        }
+                    }
+                }
+            }catch(Exception ex){SafeDiagnostic.Transition("tray_deactivate","fg_check:"+ex.GetType().Name);}
+            classTag=String.IsNullOrEmpty(cls)?"other":"other:"+cls;
+            return false;
+        }
+        [DllImport("user32.dll",CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd,StringBuilder className,int maxCount);
+        internal void HandleNativeDeactivate(){
+            if(pinnedOpen||ignoreDeactivate||closing||!LivePopupHandle)return;
+            long nowMs=NowMonotonicMs();
+            bool isNativeWmActivate=(nowMs-lastNativeDeactivateMs)<=50;
+            string peerTag="na",fgTag="na";
+            if(isNativeWmActivate&&nowMs<trayOpenGuardUntilMs){
+                IntPtr peer=lastNativeDeactivatePeer;
+                IntPtr fg=GetForegroundWindow();
+                bool peerAllowed=IsOwnProcessOrShellWindow(peer,out peerTag);
+                bool fgAllowed=IsOwnProcessOrShellWindow(fg,out fgTag);
+                bool peerOrFgAllowed=peerAllowed||fgAllowed;
+                Point cur=owner.CursorPosition();
+                bool nearAnchor=Math.Abs(cur.X-anchor.X)<=56&&Math.Abs(cur.Y-anchor.Y)<=56;
+                var cc=owner.ActiveControlCenter;
+                bool userClickedCc=!nearAnchor&&owner.LeftButtonPressed&&cc!=null&&!cc.IsDisposed&&cc.Visible&&cc.Bounds.Contains(cur);
+                if(peerOrFgAllowed&&!userClickedCc){
+                    if(owner.DiagnosticsEnabled)SafeDiagnostic.Transition("tray_popup","deact_suppress dt="+(nowMs-trayOpenedAtMs)+" peer="+peerTag+" fg="+fgTag+" retry="+openRefocusRetries);
+                    if(openRefocusRetries<3){
+                        openRefocusRetries++;
+                        IntPtr h=Handle;
+                        int epoch=presentationEpoch;
+                        try{
+                            BeginInvoke((MethodInvoker)delegate{
+                                if(LivePopupHandle&&!closing&&Handle==h&&epoch==presentationEpoch&&!feedbackModal){
+                                    Activate();
+                                    SetWindowPos(h,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);
+                                    SetForegroundWindow(h);
+                                }
+                            });
+                        }catch(Exception ex){SafeDiagnostic.Transition("tray_deactivate","refocus:"+ex.GetType().Name);}
+                    }
+                    return;
+                }
+            }else if(isNativeWmActivate&&owner.DiagnosticsEnabled){
+                IsOwnProcessOrShellWindow(lastNativeDeactivatePeer,out peerTag);
+                IsOwnProcessOrShellWindow(GetForegroundWindow(),out fgTag);
+            }
+            if(owner.DiagnosticsEnabled&&isNativeWmActivate){
+                SafeDiagnostic.Transition("tray_popup","deact_pass dt="+(nowMs-trayOpenedAtMs)+" peer="+peerTag+" fg="+fgTag+" left="+owner.LeftButtonPressed);
+            }
+            HandleDeactivation();
+        }
         internal void HandleDeactivation() {
             if(pinnedOpen||ignoreDeactivate||closing||!LivePopupHandle)return;
             CancelPointerInteraction();
@@ -899,7 +1098,7 @@ namespace AtkBatteryTray {
             if(!deferredDeactivation||owner.LeftButtonPressed)return;
             deactivateRelease.Stop();int epoch=deactivationEpoch,shown=presentationEpoch;IntPtr handle=Handle;
             BeginInvoke((MethodInvoker)delegate {
-                if(LivePopupHandle&&Handle==handle&&shown==presentationEpoch&&deferredDeactivation&&epoch==deactivationEpoch)CloseAnimated();
+                if(LivePopupHandle&&Handle==handle&&shown==presentationEpoch&&deferredDeactivation&&epoch==deactivationEpoch){owner.RecordDetailsDeactivateClose();CloseAnimated();}
             });
         }
         public void CloseAnimated() {
@@ -937,14 +1136,119 @@ namespace AtkBatteryTray {
             if(batteryOpening){batteryProgress=VisualDesign.BatteryOpeningProgress(elapsedMs,reduced);if(batteryProgress>=1)batteryOpening=false;}
             if(progress>=1f){animationProgress=motionTarget;if(!batteryOpening){StopPopupMotion();motionClock.Stop();}}
             if(animationProgress<=0f&&closing){Hide();Dispose();return;}
-            float alphaT=Math.Max(0f,Math.Min(1f,animationProgress));
-            PositionForSize((int)Math.Round((1-animationProgress)*6));frameAlpha=(byte)Math.Round(3+252*alphaT);
+            float rawAlpha=Math.Max(0f,Math.Min(1f,animationProgress));
+            float alphaT=motionTarget>motionStart?(1f-(1f-rawAlpha)*(1f-rawAlpha)):rawAlpha;
+            PositionForSize((int)Math.Round((1-animationProgress)*8));frameAlpha=(byte)Math.Round(3+252*alphaT);
             if(!layeredRendering)Opacity=.01+.99*alphaT;
             Invalidate();
         }
+        void StartShowcaseMotion(){
+            if(showcaseMotionHandle!=null||disposingPopup||Disposing||IsDisposed)return;
+            showcaseFrameAccum=0f;
+            showcaseMotionHandle=SharedMotionDriver.Subscribe(delegate(float dt){
+                if(disposingPopup||Disposing||IsDisposed||!Visible||closing||navigation.Page!=PopupPage.Main||PopupPages.Reduced||!SharedMotionDriver.MotionEnabled){
+                    showcaseMotionHandle=null;
+                    showcaseFrameAccum=0f;
+                    return false;
+                }
+                float clamped=Math.Min(0.05f,Math.Max(0.001f,dt));
+                showcaseAmbientPhase=(showcaseAmbientPhase+clamped/4.4f)%1f;
+                showcaseFrameAccum+=clamped;
+                if(showcaseFrameAccum>=0.0155f){
+                    showcaseFrameAccum=0f;
+                    Invalidate();
+                }
+                return true;
+            });
+        }
+        void StopShowcaseMotion(){
+            showcaseFrameAccum=0f;
+            var h=showcaseMotionHandle;showcaseMotionHandle=null;
+            if(h!=null)SharedMotionDriver.Unsubscribe(h);
+        }
+        void SyncShowcaseAnimTimer(){
+            if(disposingPopup||Disposing||IsDisposed){showcaseAnimTimer.Stop();StopShowcaseMotion();return;}
+            bool pageEligible=Visible&&!closing&&navigation.Page==PopupPage.Main&&MainUsesDeviceLayout;
+            bool needTimer=false;
+            bool needGlow=false;
+            if(pageEligible){
+                var pref=DeviceSettings.Current;
+                var badge=SupporterBadgeVerifier.ResolveActive(pref);
+                bool hasAmbientOrTrial=false;
+                bool hasAudio=false;
+                if(pref!=null&&pref.ShowcaseDevices!=null){
+                    for(int i=0;i<pref.ShowcaseDevices.Count;i++){
+                        var sd=pref.ShowcaseDevices[i];
+                        if(sd==null||sd.Hidden||!sd.ShowInTrayPanel)continue;
+                        if(sd.HasAudioCapability)hasAudio=true;
+                        if(!PopupPages.Reduced&&SupporterTrialManager.EffectiveAmbientStyleForUser(sd,badge)!="none")hasAmbientOrTrial=true;
+                    }
+                }
+                if(!hasAmbientOrTrial&&badge==null&&SupporterTrialManager.IsTrialActive)hasAmbientOrTrial=true;
+                needTimer=hasAudio||hasAmbientOrTrial;
+                needGlow=hasAmbientOrTrial&&!PopupPages.Reduced&&SharedMotionDriver.MotionEnabled;
+            }
+            if(needGlow)StartShowcaseMotion();
+            else StopShowcaseMotion();
+            if(needTimer){if(!showcaseAnimTimer.Enabled)showcaseAnimTimer.Start();}
+            else showcaseAnimTimer.Stop();
+        }
+        void TickShowcaseAnimation(){
+            if(disposingPopup||Disposing||IsDisposed||!Visible||closing||navigation.Page!=PopupPage.Main){showcaseAnimTimer.Stop();StopShowcaseMotion();return;}
+            bool changed=false;
+            bool trialNow=SupporterTrialManager.IsTrialActive;
+            if(trialNow!=lastTrialActiveInPopup){
+                lastTrialActiveInPopup=trialNow;
+                UpdateLayoutSize();
+                changed=true;
+            }
+            if(showcaseMotionHandle==null&&!PopupPages.Reduced&&!SharedMotionDriver.MotionEnabled){
+                showcaseAmbientPhase=(showcaseAmbientPhase+0.022f)%1f;
+                changed=true;
+            }
+            showcasePeakTick++;
+            if(showcasePeakTick>=1&&Interlocked.CompareExchange(ref showcasePeakBusy,1,0)==0){
+                showcasePeakTick=0;
+                var pref=DeviceSettings.Current;
+                var ids=new List<string>();
+                if(pref!=null&&pref.ShowcaseDevices!=null){
+                    for(int i=0;i<pref.ShowcaseDevices.Count;i++){
+                        var sd=pref.ShowcaseDevices[i];
+                        if(sd==null||sd.Hidden||!sd.ShowInTrayPanel||!sd.HasAudioCapability)continue;
+                        if(!String.IsNullOrWhiteSpace(sd.InputEndpointId))ids.Add(sd.InputEndpointId.Trim());
+                        if(!String.IsNullOrWhiteSpace(sd.OutputEndpointId))ids.Add(sd.OutputEndpointId.Trim());
+                    }
+                }
+                if(ids.Count>0){
+                    ThreadPool.QueueUserWorkItem(delegate{
+                        Dictionary<string,float> raw=null;
+                        try{raw=AudioControl.TryReadEndpointPeaks(ids);}
+                        catch(Exception){raw=null;}
+                        finally{Interlocked.Exchange(ref showcasePeakBusy,0);}
+                        if(raw==null||disposingPopup||Disposing||IsDisposed)return;
+                        try{
+                            BeginInvoke((MethodInvoker)delegate{
+                                if(disposingPopup||Disposing||IsDisposed||!Visible)return;
+                                foreach(var kv in raw){
+                                    float prev;
+                                    showcasePeaks.TryGetValue(kv.Key,out prev);
+                                    float smoothed=Math.Max(kv.Value,prev*0.72f);
+                                    if(smoothed<0.01f)smoothed=0f;
+                                    showcasePeaks[kv.Key]=smoothed;
+                                }
+                                Invalidate();
+                            });
+                        }catch(Exception ex){SafeDiagnostic.Transition("showcase_peak","invoke:"+ex.GetType().Name);}
+                    });
+                }else{
+                    Interlocked.Exchange(ref showcasePeakBusy,0);
+                }
+            }
+            if(changed)Invalidate();
+        }
         protected override void Dispose(bool disposing) {
             bool ownedCleanup=disposing&&!disposingPopup;
-            if(ownedCleanup){disposingPopup=true;CloseAppSessionRouteMenu();CloseInlineDpiEditor();updatedNoticeTimer.Stop();updatedNoticeTimer.Dispose();batteryOpening=false;batteryProgress=1;motionClock.Stop();presentationEpoch++;ignoreDeactivate=true;CancelPointerInteraction();lastHoverTip=null;owner.SetAudioScope(null);CancelDeferredDeactivation();deactivateRelease.Stop();deactivateRelease.Dispose();owner.PanelClosed();StopPopupMotion();animation.Dispose();StopLayoutMotion();layoutAnimation.Dispose();feedbackTimer.Stop();feedbackTimer.Dispose();StopPageMotion();pageAnimation.Dispose();controlTip.Dispose();}
+            if(ownedCleanup){disposingPopup=true;StopShowcaseMotion();showcaseAnimTimer.Stop();showcaseAnimTimer.Dispose();CloseAppSessionRouteMenu();CloseInlineDpiEditor();updatedNoticeTimer.Stop();updatedNoticeTimer.Dispose();batteryOpening=false;batteryProgress=1;motionClock.Stop();presentationEpoch++;ignoreDeactivate=true;CancelPointerInteraction();lastHoverTip=null;owner.SetAudioScope(null);CancelDeferredDeactivation();deactivateRelease.Stop();deactivateRelease.Dispose();owner.PanelClosed();StopPopupMotion();animation.Dispose();StopLayoutMotion();layoutAnimation.Dispose();feedbackTimer.Stop();feedbackTimer.Dispose();StopPageMotion();pageAnimation.Dispose();controlTip.Dispose();}
             base.Dispose(disposing);
             if(ownedCleanup)popupFont.Dispose();
         }
@@ -1014,7 +1318,11 @@ namespace AtkBatteryTray {
                 if(owner.Audio.AppSessions!=null)foreach(var s in owner.Audio.AppSessions)if(s!=null)visible.Append('|').Append(s.Key).Append(':').Append(s.DisplayName).Append(':').Append(s.ExecutablePath).Append(':').Append(s.EndpointId).Append(':').Append(s.RoutedEndpointId).Append(':').Append(owner.DesiredSessionVolume(s.Key)??s.VolumePercent).Append(':').Append(owner.DesiredSessionMute(s.Key)??s.Muted).Append(':').Append(s.SessionCount);
             }
             if(owner.Audio!=null&&owner.Audio.Devices!=null)foreach(var device in owner.Audio.Devices)if(device!=null)visible.Append('|').Append(device.Id).Append('|').Append(device.Name).Append('|').Append(device.FormFactor).Append('|').Append(device.Muted.HasValue?device.Muted.Value.ToString():"?");
-            if(preferences.ShowcaseDevices!=null)foreach(var sd in preferences.ShowcaseDevices)if(sd!=null)visible.Append("|sc:").Append(sd.Id).Append(':').Append(sd.Name).Append(':').Append(sd.Kind).Append(':').Append(sd.AudioRole).Append(':').Append(sd.OutputEndpointId).Append(':').Append(sd.InputEndpointId).Append(':').Append(sd.ShowInTrayPanel).Append(':').Append(sd.Hidden);
+            if(preferences.ShowcaseDevices!=null)foreach(var sd in preferences.ShowcaseDevices)if(sd!=null)visible.Append("|sc:").Append(sd.Id).Append(':').Append(sd.Name).Append(':').Append(sd.Kind).Append(':').Append(sd.AudioRole).Append(':').Append(sd.OutputEndpointId).Append(':').Append(sd.InputEndpointId).Append(':').Append(sd.ShowInTrayPanel).Append(':').Append(sd.Hidden).Append(':').Append(sd.ActionType).Append(':').Append(sd.ActionTarget).Append(':').Append(sd.BadgeTag).Append(':').Append(sd.AmbientStyle).Append(':').Append(sd.AcquiredDate);
+            visible.Append("|scph:").Append((int)(showcaseAmbientPhase*360f)).Append("|scpk:");
+            foreach(var kv in showcasePeaks)visible.Append(kv.Key.GetHashCode()).Append('=').Append((int)(kv.Value*20f)).Append(',');
+            visible.Append("|actsc:").Append(owner.ActiveSceneName??"");
+            visible.Append("|sup:").Append(preferences.HideSupporterBadge?"H":"S").Append(':').Append(preferences.SupporterBadgeTheme??"").Append(':').Append(preferences.SupporterBadgeStyle??"").Append(':').Append(preferences.PopupSupporterMode??"card").Append(':').Append(SupporterTrialManager.RemainingSeconds);
             visible.Append('|').Append(owner.DesiredVolume).Append('|').Append(hoverAction).Append('|').Append(pressedAction);
             visible.Append('|').Append(owner.NativeMousePresent).Append('|').Append(owner.GenericReady).Append('|').Append(owner.GenericScanning).Append('|').Append(navigation.DeviceScroll);
             visible.Append('|').Append(owner.WirelessDpiPresentationKey);
@@ -1074,7 +1382,7 @@ namespace AtkBatteryTray {
                 }
             }
         }
-        PanelFeedback Feedback(){var value=owner.GetFeedback();value.UpdatedNotice=updatedNotice;value.KeyboardFocus=keyboardFocusVisible?keyboardFocus:-1;value.HoverAction=hoverAction;value.PressedAction=pressedAction;value.VolumePreview=navigation.VolumePreview>=0?navigation.VolumePreview:owner.DesiredVolume??-1;value.SessionVolumePreviewKey=navigation.SessionVolumePreviewKey;value.SessionVolumePreviewValue=navigation.SessionVolumePreviewValue;return value;}
+        PanelFeedback Feedback(){var value=owner.GetFeedback();value.UpdatedNotice=updatedNotice;value.KeyboardFocus=keyboardFocusVisible?keyboardFocus:-1;value.HoverAction=hoverAction;value.PressedAction=pressedAction;value.VolumePreview=navigation.VolumePreview>=0?navigation.VolumePreview:owner.DesiredVolume??-1;value.SessionVolumePreviewKey=navigation.SessionVolumePreviewKey;value.SessionVolumePreviewValue=navigation.SessionVolumePreviewValue;value.AudioEndpointPeaks=showcasePeaks.Count>0?new Dictionary<string,float>(showcasePeaks,StringComparer.OrdinalIgnoreCase):null;value.AmbientPhase=showcaseAmbientPhase;value.ActiveSupporterBadge=SupporterBadgeVerifier.ResolveActive(DeviceSettings.Current);return value;}
         static RectangleF StageRect(int index,int count) {
             return VisualDesign.StageRect(index,count);
         }
@@ -1101,6 +1409,26 @@ namespace AtkBatteryTray {
         readonly TaskbarBatteryOverlayController taskbarOverlay;
         internal UnadaptedDevice[] UnadaptedDevicesSnapshot {get{return unadaptedDevices??new UnadaptedDevice[0];}}
         public void ShowControlCenter(ControlCenterPage page=ControlCenterPage.Devices){if(!disposed&&controlCenter!=null)controlCenter.Show(page);}
+        internal string ToggleManualScene(string sceneId){
+            if(disposed||String.IsNullOrWhiteSpace(sceneId))return null;
+            var p=DeviceSettings.Current;
+            if(p.SceneAutomation==null)p.SceneAutomation=new SceneAutomationSettings();
+            p.SceneAutomation.EnsurePresets();
+            var rule=p.SceneAutomation.Presets.Find(delegate(ScenePresetRule r){return r!=null&&String.Equals(r.Id,sceneId.Trim(),StringComparison.OrdinalIgnoreCase);});
+            if(rule==null)return "未找到该场景预设";
+            bool activeManual=p.SceneAutomation.Enabled&&String.Equals(p.SceneAutomation.ActiveManualSceneId,rule.Id,StringComparison.OrdinalIgnoreCase);
+            if(activeManual){p.SceneAutomation.ActiveManualSceneId=null;}
+            else{p.SceneAutomation.Enabled=true;p.SceneAutomation.ActiveManualSceneId=rule.Id;}
+            try{saveConfiguration(p);ConfigurationChanged(false);return activeManual?("已退出场景「"+rule.Name+"」"):("已切换至「"+rule.Name+"」");}
+            catch(Exception ex){SafeDiagnostic.Transition("scene_popup","save_err:"+ex.GetType().Name);return "场景切换未保存";}
+        }
+        internal void OpenSupporterHonorFromPopup(){
+            if(disposed||controlCenter==null)return;
+            controlCenter.Show(ControlCenterPage.Diagnostics);
+            if(controlCenter.ActiveForm!=null&&!controlCenter.ActiveForm.IsDisposed){
+                controlCenter.ActiveForm.OpenSupporterEntry();
+            }
+        }
         public void ShowControlCenterForDevice(ControlCenterPage page,string deviceKey=null){
             if(disposed||controlCenter==null)return;
             bool alreadyOpen=controlCenter.IsOpen;
@@ -1182,10 +1510,11 @@ namespace AtkBatteryTray {
         internal TaskbarBatteryOverlayForm ActiveTaskbarOverlay {get{return taskbarOverlay==null?null:taskbarOverlay.ActiveForm;}}
         internal void ShowDetailsFromOverlay(){
             if(disposed)return;
-            if(details!=null&&!details.IsDisposed&&!details.IsClosing&&details.IsPinnedOpen){
+            if(details!=null&&!details.IsDisposed&&!details.IsClosing&&details.Visible){
                 details.CloseAnimated();
                 return;
             }
+            if(NowMonotonicMs()-lastDetailsDeactivateCloseMs<=220)return;
             ShowDetails(false);
         }
         bool adaptationExportBusy;
@@ -1451,6 +1780,9 @@ namespace AtkBatteryTray {
         readonly Func<bool> readLeftButton;
         bool trayPressPending,trayPressCloses;
         Details trayPressTarget;
+        long lastDetailsDeactivateCloseMs=-10000;
+        static long NowMonotonicMs(){return Stopwatch.GetTimestamp()*1000L/Math.Max(1L,Stopwatch.Frequency);}
+        internal void RecordDetailsDeactivateClose(){lastDetailsDeactivateCloseMs=NowMonotonicMs();}
         readonly ToolStripMenuItem audioSettingsMenu=new ToolStripMenuItem("音源设置");
         readonly System.Windows.Forms.Timer deviceDebounce=new System.Windows.Forms.Timer();
         readonly System.Windows.Forms.Timer hotplugDebounce=new System.Windows.Forms.Timer();
@@ -1523,7 +1855,7 @@ namespace AtkBatteryTray {
         internal int StoppedFamilyDeviceCount {get{return familyMemory.StoppedCount;}}
         internal List<StoppedFamilyDevice> StoppedFamilyDevices {get{return familyMemory.GetStoppedDevices();}}
         internal bool IsEnablingFamilyKey(string memoryKey){return familyOpBusy&&enablingMemoryKey==memoryKey;}
-        public bool UseWirelessLayout {get{var pref=DeviceSettings.Current;return GenericReady||!NativeMousePresent||WirelessDevices.Length>0||pref.HiddenDeviceIds.Count>0||pref.DeviceOrder.Count>0||WirelessLayout.HasTrayShowcaseAudioCards(pref);}}
+        public bool UseWirelessLayout {get{var pref=DeviceSettings.Current;return GenericReady||!NativeMousePresent||WirelessDevices.Length>0||pref.HiddenDeviceIds.Count>0||pref.DeviceOrder.Count>0||WirelessLayout.HasTrayShowcaseCards(pref);}}
         DeviceEventsWindow deviceEvents;
         bool? lastAppearanceTaskbarDark,lastAppearanceDark,lastAppearanceHighContrast;
         int lastAppearanceHcWindowArgb,lastAppearanceHcTextArgb;
@@ -2063,6 +2395,7 @@ namespace AtkBatteryTray {
             trayPressPending=true;trayPressTarget=details!=null&&!details.IsDisposed?details:null;
             trayPressCloses=trayPressTarget!=null&&!trayPressTarget.IsClosing;
             if(!trayPressCloses&&trayPressTarget!=null)trayPressTarget.CancelDeferredDeactivation();
+            if(DiagnosticsEnabled)SafeDiagnostic.Transition("tray_popup","down closes="+trayPressCloses+" hasTarget="+(trayPressTarget!=null));
         }
         internal void HandleTrayMouseUp(MouseButtons button) {
             if(button!=MouseButtons.Left||disposed)return;
@@ -2072,9 +2405,14 @@ namespace AtkBatteryTray {
             var target=trayPressPending?trayPressTarget:details;
             // Up-only tray mirrors should also close a surviving popup, never reverse
             // a dismissal. With paired notifications the down-time intent wins.
+            bool hadPendingPress=trayPressPending;
             bool close=trayPressPending?trayPressCloses:target!=null&&!target.IsDisposed;
             trayPressPending=false;trayPressCloses=false;trayPressTarget=null;
+            if(DiagnosticsEnabled)SafeDiagnostic.Transition("tray_popup","up close="+close+" hadPending="+hadPendingPress+" dtClose="+(NowMonotonicMs()-lastDetailsDeactivateCloseMs));
             if(close){if(target!=null&&!target.IsDisposed&&OwnsDetails(target))target.CloseAnimated();return;}
+            // Swallow only an unpaired trailing MouseUp immediately after deactivation close;
+            // a fresh paired Down+Up (e.g. deliberate reopen after drag-out) must open normally.
+            if(!hadPendingPress&&NowMonotonicMs()-lastDetailsDeactivateCloseMs<=220)return;
             var point=CursorPosition();bool defaults;var preferences=DeviceSettings.ReadSnapshot(out defaults);
             if(!defaults){
                 preferences.LastTrayIconPosition=TrayIconPosition.Capture(point,Screen.FromPoint(point).Bounds);

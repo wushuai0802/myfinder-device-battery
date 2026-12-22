@@ -25,6 +25,7 @@ namespace AtkBatteryTray {
         readonly SpringChannel pageSlideT = new SpringChannel(0f, new SpringParams(460f, 0.96f, 0.008f, 0.05f));
         object pageMotionHandle;
         Control pageSlideContent;
+        int pendingPageSwitchEpoch;
         bool cardDragActive;
         Action cancelActiveCardDrag;
         readonly ContextMenuStrip pickerMenu = new ContextMenuStrip();
@@ -361,6 +362,10 @@ namespace AtkBatteryTray {
                     globalSearchInput.Focus();
                     return;
                 }
+                if (e.X <= S(34)) {
+                    CollapseGlobalSearch();
+                    return;
+                }
                 globalSearchInput.Focus();
             };
             globalSearchBar.Paint += delegate(object sender, PaintEventArgs e) { PaintGlobalSearchBar(e.Graphics); };
@@ -512,7 +517,7 @@ namespace AtkBatteryTray {
             globalSearchClearHovered = false;
             EnsureSearchOutsideFilter(false);
             globalSearchBar.Cursor = NativeCursors.Hand;
-            if (globalSearchInput.Focused) pageHost.Focus();
+            if (globalSearchInput.Focused && ContainsFocus && Form.ActiveForm == this) pageHost.Focus();
             globalSearchInput.Visible = false;
             bool anim = SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible;
             searchExpandT.SetTarget(0f, anim);
@@ -1360,63 +1365,36 @@ namespace AtkBatteryTray {
 
         internal void SelectPage(ControlCenterPage page) {
             bool changed = currentPage != page;
-            bool wasTransitioning = pageMotionHandle != null && pageTransitionOverlay != null && pageTransitionOverlay.Visible;
-            Bitmap oldSnap = null;
-            long viewPixels = (pageViewport != null && !pageViewport.IsDisposed)
-                ? (long)Math.Max(0, pageViewport.ClientSize.Width) * Math.Max(0, pageViewport.ClientSize.Height)
-                : 0L;
-            bool canTransition = changed && SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible && Opacity > 0.01
-                && pageViewport != null && !pageViewport.IsDisposed
-                && pageViewport.ClientSize.Width > 40 && pageViewport.ClientSize.Height > 40
-                && viewPixels <= 4200000L
-                && pageTransitionOverlay != null && !pageTransitionOverlay.IsDisposed;
-
-            if (canTransition) {
-                oldSnap = CapturePageSnapshot(wasTransitioning ? (Control)pageTransitionOverlay : (Control)pageHost);
-            }
+            pendingPageSwitchEpoch++;
+            int switchEpoch = pendingPageSwitchEpoch;
             StopHotkeyCapture(false);
             if (pageMotionHandle != null) {
                 SharedMotionDriver.Unsubscribe(pageMotionHandle);
                 pageMotionHandle = null;
             }
+            EndPageSlideAnimation();
             if (globalSearchExpanded) CollapseGlobalSearch();
             currentPage = page;
             rail.SelectedPage = page;
 
-            if (oldSnap != null) {
-                pageTransitionOverlay.Bounds = pageViewport.ClientRectangle;
-                pageTransitionOverlay.BeginOldFrame(oldSnap, palette.WindowBackground);
-                pageTransitionOverlay.Visible = true;
-                pageTransitionOverlay.BringToFront();
-                pageTransitionOverlay.Update();
-                RebuildCurrentPageCore(true, false);
-                Bitmap newSnap = CapturePageSnapshot(pageHost);
-                if (newSnap != null && pageHost.Controls.Count > 0) {
-                    pageSlideContent = pageHost.Controls[0];
-                    pageTransitionOverlay.SetNewFrame(newSnap, S(12));
-                    pageTransitionOverlay.BringToFront();
-                    pageSlideT.Snap(0f);
-                    pageSlideT.SetTarget(1f, true);
-                    pageMotionHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
-                        if (IsDisposed || Disposing || closing || pageTransitionOverlay == null || pageTransitionOverlay.IsDisposed) {
-                            EndPageSlideAnimation();
-                            return false;
-                        }
-                        bool active = pageSlideT.Step(dt);
-                        pageTransitionOverlay.SetProgress(pageSlideT.Value);
-                        if (!active) {
-                            EndPageSlideAnimation();
-                        }
-                        return active;
-                    });
-                    return;
-                }
-                if (newSnap != null) newSnap.Dispose();
-                EndPageSlideAnimation();
+            bool asyncDefer = changed && IsHandleCreated && Visible && Opacity > 0.01 && SharedMotionDriver.MotionEnabled
+                && pageViewport != null && !pageViewport.IsDisposed;
+            if (!asyncDefer) {
+                RebuildCurrentPage(true);
                 return;
             }
-            EndPageSlideAnimation();
-            RebuildCurrentPage(true);
+            // Flush the sidebar spring immediately so click feedback starts at 0ms,
+            // then build the target page on the next message-loop frame under WM_SETREDRAW.
+            if (!rail.IsDisposed) rail.Update();
+            try {
+                BeginInvoke((MethodInvoker)delegate {
+                    if (IsDisposed || Disposing || closing || switchEpoch != pendingPageSwitchEpoch) return;
+                    RebuildCurrentPage(true);
+                });
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("control_center", "page_defer_err:" + ex.GetType().Name);
+                RebuildCurrentPage(true);
+            }
         }
 
         void EndPageSlideAnimation() {
@@ -1535,7 +1513,7 @@ namespace AtkBatteryTray {
             sb.Append(pref.RememberReadings).Append('|').Append(pref.AutoDetectMoreDevices).Append('|').Append(pref.DpiControlEnabled).Append('|').Append(pref.AutoCheckUpdates).Append('|');
             sb.Append(pref.ShowUpdateBadge).Append('|').Append(pref.IncludeBetaUpdates).Append('|').Append(pref.CheckFeedbackReplies).Append('|');
             sb.Append(pref.SkinPluginAutoStart).Append('|').Append(StartupDiagnostics.StateVersion).Append('|');
-            sb.Append(pref.SupporterToken ?? "").Append('|').Append(pref.SupporterBadgeStyle ?? "").Append('|').Append(pref.SupporterBadgeTheme ?? "").Append('|').Append(pref.HideSupporterBadge).Append('|');
+            sb.Append(pref.SupporterToken ?? "").Append('|').Append(pref.SupporterBadgeStyle ?? "").Append('|').Append(pref.SupporterBadgeTheme ?? "").Append('|').Append(pref.HideSupporterBadge).Append('|').Append(pref.PopupSupporterMode ?? "card").Append('|');
             sb.Append(owner.UpdateStatus ?? "").Append('|').Append(owner.UpdateAvailable).Append('|').Append(owner.ShouldOfferUpdateCloudMirrors).Append('|').Append(updateBannerDismissed).Append('|').Append(owner.UpdateFailure ?? "").Append('|').Append(owner.IsAdaptationExportBusy).Append('|');
             sb.Append(pref.SpeakerEndpointId ?? "").Append('|').Append(pref.HeadsetEndpointId ?? "").Append('|').Append(pref.MicrophoneEndpointId ?? "").Append('|').Append(pref.AutoSwitchHeadsetAudio ?? "").Append('|');
             if (pref.AudioHotkeys != null) {
@@ -1958,17 +1936,18 @@ namespace AtkBatteryTray {
             return true;
         }
 
+        internal void OpenSupporterEntry() {
+            OpenSupporterHonorDialog();
+        }
+
         void OpenSupporterHonorDialog() {
             var pref = DeviceSettings.Current;
             var badge = SupporterBadgeVerifier.ResolveActive(pref);
-            if (badge == null) {
-                OpenSupporterTokenDialog();
-                return;
-            }
             // DeviceSettings.Current returns a fresh Clone() each call; keep a single mutable working copy for live rail sync and save.
             var workingPref = pref != null ? pref.Clone() : new AudioBindings();
             bool showInRail = !workingPref.HideSupporterBadge;
             string currentTheme = workingPref.SupporterBadgeTheme;
+            string currentPopupMode = AudioBindings.NormalizePopupSupporterMode(workingPref.PopupSupporterMode);
             bool dirty = false;
             using (var dlg = new SupporterHonorDialog(
                 palette,
@@ -1977,12 +1956,14 @@ namespace AtkBatteryTray {
                 badge,
                 showInRail,
                 delegate(string nextStyle) {
+                    if (badge == null) return;
                     workingPref.SupporterBadgeStyle = nextStyle;
                     dirty = true;
                     SyncSupporterRail(workingPref);
                     if (rail != null && !rail.IsDisposed) rail.Update();
                 },
                 delegate(bool nextVisible) {
+                    if (badge == null) return;
                     workingPref.HideSupporterBadge = !nextVisible;
                     dirty = true;
                     SyncSupporterRail(workingPref);
@@ -1996,9 +1977,11 @@ namespace AtkBatteryTray {
                         if (latest != null && !String.Equals(latest.SupporterToken, prevToken, StringComparison.Ordinal)) {
                             string keptTheme = workingPref.SupporterBadgeTheme;
                             bool keptHide = workingPref.HideSupporterBadge;
+                            string keptMode = workingPref.PopupSupporterMode;
                             workingPref = latest.Clone();
                             workingPref.SupporterBadgeTheme = keptTheme;
                             workingPref.HideSupporterBadge = keptHide;
+                            workingPref.PopupSupporterMode = keptMode;
                             dirty = true;
                             SyncSupporterRail(workingPref);
                         }
@@ -2006,10 +1989,20 @@ namespace AtkBatteryTray {
                 },
                 currentTheme,
                 delegate(string nextTheme) {
+                    if (badge == null) return;
                     workingPref.SupporterBadgeTheme = nextTheme;
                     dirty = true;
                     SyncSupporterRail(workingPref);
                     if (rail != null && !rail.IsDisposed) rail.Update();
+                },
+                currentPopupMode,
+                delegate(string nextPopupMode) {
+                    if (badge == null) return;
+                    workingPref.PopupSupporterMode = AudioBindings.NormalizePopupSupporterMode(nextPopupMode);
+                    dirty = true;
+                },
+                delegate {
+                    if (!closing && !IsDisposed) SelectPage(ControlCenterPage.Diagnostics);
                 })) {
                 dlg.ShowDialog(this);
             }

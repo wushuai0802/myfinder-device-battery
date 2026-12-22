@@ -557,6 +557,13 @@ namespace AtkBattery {
         [DataMember(Order=9, EmitDefaultValue=false)] public string InputEndpointId;
         [DataMember(Order=10, EmitDefaultValue=false)] public bool ShowInTrayPanel;
         [DataMember(Order=11, EmitDefaultValue=false)] public bool Hidden;
+        [DataMember(Order=12, EmitDefaultValue=false)] public string ActionType = "none"; // "none" | "url" | "scene" | "photo"
+        [DataMember(Order=13, EmitDefaultValue=false)] public string ActionTarget;
+        [DataMember(Order=14, EmitDefaultValue=false)] public string BadgeTag;
+        [DataMember(Order=15, EmitDefaultValue=false)] public string SpecsText;
+        [DataMember(Order=16, EmitDefaultValue=false)] public string AcquiredDate;
+        [DataMember(Order=17, EmitDefaultValue=false)] public string CreatedUtc;
+        [DataMember(Order=18, EmitDefaultValue=false)] public string AmbientStyle = "none"; // "none" | "subtle" | "gold" | "aurora" | "obsidian" | "sakura" | "cyber"
 
         internal bool HasAudioCapability {
             get {
@@ -582,6 +589,98 @@ namespace AtkBattery {
             return "none";
         }
 
+        internal static string NormalizeActionType(string type) {
+            if (String.IsNullOrWhiteSpace(type)) return "none";
+            string t = type.Trim().ToLowerInvariant();
+            if (t == "url" || t == "scene" || t == "photo") return t;
+            return "none";
+        }
+
+        internal static string NormalizeAmbientStyle(string style) {
+            if (String.IsNullOrWhiteSpace(style)) return "none";
+            string s = style.Trim().ToLowerInvariant();
+            if (s == "subtle" || s == "gold" || s == "aurora" || s == "obsidian" || s == "sakura" || s == "cyber") return s;
+            return "none";
+        }
+
+        internal static bool IsSupporterOnlyAmbientStyle(string style) {
+            string s = NormalizeAmbientStyle(style);
+            return s == "gold" || s == "aurora" || s == "obsidian" || s == "sakura" || s == "cyber";
+        }
+
+        internal string EffectiveAmbientStyle(SupporterBadgeInfo badge) {
+            string s = NormalizeAmbientStyle(AmbientStyle);
+            if (IsSupporterOnlyAmbientStyle(s) && badge == null) return "subtle";
+            return s;
+        }
+
+        internal static bool IsSafeActionUrl(string url) {
+            if (String.IsNullOrWhiteSpace(url)) return false;
+            string trimmed = url.Trim();
+            if (trimmed.Length == 0 || trimmed.Length > 256) return false;
+            for (int i = 0; i < trimmed.Length; i++) {
+                char c = trimmed[i];
+                if (Char.IsControl(c) || Char.IsWhiteSpace(c) || c == '\\') return false;
+            }
+            Uri parsed;
+            if (!Uri.TryCreate(trimmed, UriKind.Absolute, out parsed)) return false;
+            if (!String.Equals(parsed.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) &&
+                !String.Equals(parsed.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)) return false;
+            return !String.IsNullOrEmpty(parsed.Host) && parsed.UserInfo.Length == 0;
+        }
+
+        internal static string CleanIsoDate(string raw) {
+            if (String.IsNullOrWhiteSpace(raw)) return null;
+            DateTime dt;
+            if (!DateTime.TryParseExact(raw.Trim(), "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out dt)) return null;
+            if (dt.Year < 2000 || dt.Year > 2100) return null;
+            return dt.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        internal int CompanionDays(DateTime todayLocal) {
+            string anchor = CleanIsoDate(AcquiredDate) ?? CleanIsoDate(CreatedUtc);
+            if (String.IsNullOrEmpty(anchor)) return 0;
+            DateTime start;
+            if (!DateTime.TryParseExact(anchor, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out start)) return 0;
+            int days = (todayLocal.Date - start.Date).Days + 1;
+            return days < 1 ? 1 : (days > 99999 ? 99999 : days);
+        }
+
+        internal string FormatCompanionDays(DateTime todayLocal) {
+            int days = CompanionDays(todayLocal);
+            return days > 0 ? ("相伴 " + days.ToString(System.Globalization.CultureInfo.InvariantCulture) + " 天") : "";
+        }
+
+        internal string FormatCardSubtitle(DateTime todayLocal, bool compact = false) {
+            string tag = DeviceSettings.CleanBoundedText(BadgeTag, 16);
+            string daysText = FormatCompanionDays(todayLocal);
+            if (!String.IsNullOrEmpty(tag) && !String.IsNullOrEmpty(daysText)) return tag + " · " + daysText;
+            if (!String.IsNullOrEmpty(tag)) return tag;
+            if (!compact && !String.IsNullOrEmpty(SpecsText) && !String.IsNullOrEmpty(daysText)) return DeviceSettings.CleanBoundedText(SpecsText, 32) + " · " + daysText;
+            if (!String.IsNullOrEmpty(daysText)) return String.IsNullOrWhiteSpace(Subtitle) ? daysText : (Subtitle.Trim() + " · " + daysText);
+            return String.IsNullOrWhiteSpace(Subtitle) ? "桌面展示" : Subtitle.Trim();
+        }
+
+        internal string FormatInspectorTooltip(DateTime todayLocal) {
+            var parts = new List<string>();
+            if (!String.IsNullOrWhiteSpace(Name)) parts.Add(Name.Trim());
+            if (!String.IsNullOrWhiteSpace(BadgeTag)) parts.Add("[" + BadgeTag.Trim() + "]");
+            string head = String.Join(" ", parts.ToArray());
+            var lines = new List<string>();
+            if (!String.IsNullOrEmpty(head)) lines.Add(head);
+            if (!String.IsNullOrWhiteSpace(SpecsText)) lines.Add(SpecsText.Trim());
+            string daysText = FormatCompanionDays(todayLocal);
+            if (!String.IsNullOrEmpty(daysText)) {
+                string acq = CleanIsoDate(AcquiredDate);
+                lines.Add(daysText + (acq != null ? "（入手 " + acq + "）" : ""));
+            }
+            string act = NormalizeActionType(ActionType);
+            if (act == "url" && IsSafeActionUrl(ActionTarget)) lines.Add("点击打开网页/驱动链接");
+            else if (act == "scene" && !String.IsNullOrWhiteSpace(ActionTarget)) lines.Add("点击切换场景联动");
+            else if (act == "photo") lines.Add("点击查看高清铭牌大图");
+            return String.Join("\n", lines.ToArray());
+        }
+
         public ShowcaseDeviceEntry Clone() {
             return new ShowcaseDeviceEntry {
                 Id = Id,
@@ -595,7 +694,14 @@ namespace AtkBattery {
                 OutputEndpointId = OutputEndpointId,
                 InputEndpointId = InputEndpointId,
                 ShowInTrayPanel = ShowInTrayPanel,
-                Hidden = Hidden
+                Hidden = Hidden,
+                ActionType = ActionType,
+                ActionTarget = ActionTarget,
+                BadgeTag = BadgeTag,
+                SpecsText = SpecsText,
+                AcquiredDate = AcquiredDate,
+                CreatedUtc = CreatedUtc,
+                AmbientStyle = AmbientStyle
             };
         }
     }
@@ -688,6 +794,12 @@ namespace AtkBattery {
         [DataMember(Order=83, EmitDefaultValue=false)] public int ChargeGuardTargetPercent;
         [DataMember(Order=86, EmitDefaultValue=false)] public bool SkinPluginShowDevicePhotos;
         [DataMember(Order=87, EmitDefaultValue=false)] public bool KeepOfflineDevicesVisible;
+        [DataMember(Order=88, EmitDefaultValue=false)] public string PopupSupporterMode = "card";
+        internal static string NormalizePopupSupporterMode(string mode) {
+            if (String.Equals(mode, "compact", StringComparison.OrdinalIgnoreCase)) return "compact";
+            if (String.Equals(mode, "off", StringComparison.OrdinalIgnoreCase)) return "off";
+            return "card";
+        }
         internal static int NormalizeChargeGuardTargetPercent(int raw) {
             if (raw == 80 || raw == 85 || raw == 90) return raw;
             return 0;
@@ -722,7 +834,7 @@ namespace AtkBattery {
             SuggestDuplicateMerge=true;ManualMergedPairs=new List<DeviceMergePair>();DismissedMergePromptKeys=new List<string>();
             GamepadVibrationAlert=new GamepadVibrationAlertSettings();LowBatterySoundAlert=new LowBatterySoundAlertSettings();
             WebhookAlert=new WebhookAlertSettings();SceneAutomation=new SceneAutomationSettings();PopupDeviceVisualMode="photo";
-            ChargeGuardTargetPercent=0;SkinPluginShowDevicePhotos=false;KeepOfflineDevicesVisible=false;
+            ChargeGuardTargetPercent=0;SkinPluginShowDevicePhotos=false;KeepOfflineDevicesVisible=false;PopupSupporterMode="card";
             DeviceCustomIcons=new Dictionary<string,string>();DeviceCustomCardImages=new Dictionary<string,string>();DeviceCustomCardImageFits=new Dictionary<string,string>();PinHoverCardOnClick=false;Language="zh-CN";
             DeviceCustomDpiStages=new Dictionary<string,int[]>();AppAudioRoutes=new Dictionary<string,string>();
             BatteryEstimateMode="daily";InlineAppVolume=false;AlwaysShowAudioSwitchCard=false;HideMainPanelVolume=false;
@@ -788,6 +900,7 @@ namespace AtkBattery {
             copy.ChargeGuardTargetPercent=ChargeGuardTargetPercent;
             copy.SkinPluginShowDevicePhotos=SkinPluginShowDevicePhotos;
             copy.KeepOfflineDevicesVisible=KeepOfflineDevicesVisible;
+            copy.PopupSupporterMode=PopupSupporterMode;
             copy.DeviceCustomIcons=DeviceCustomIcons==null?new Dictionary<string,string>():new Dictionary<string,string>(DeviceCustomIcons);
             copy.DeviceCustomCardImages=DeviceCustomCardImages==null?new Dictionary<string,string>():new Dictionary<string,string>(DeviceCustomCardImages);
             copy.DeviceCustomCardImageFits=DeviceCustomCardImageFits==null?new Dictionary<string,string>():new Dictionary<string,string>(DeviceCustomCardImageFits);
@@ -1215,9 +1328,18 @@ namespace AtkBattery {
             clean.AudioRole = ShowcaseDeviceEntry.NormalizeAudioRole(clean.AudioRole);
             clean.OutputEndpointId = AppAudioPolicy.IsValidEndpointId(clean.OutputEndpointId) ? clean.OutputEndpointId.Trim() : null;
             clean.InputEndpointId = AppAudioPolicy.IsValidEndpointId(clean.InputEndpointId) ? clean.InputEndpointId.Trim() : null;
+            clean.ActionType = ShowcaseDeviceEntry.NormalizeActionType(clean.ActionType);
+            string rawTarget = CleanBoundedText(clean.ActionTarget, 256);
+            if (clean.ActionType == "url") clean.ActionTarget = ShowcaseDeviceEntry.IsSafeActionUrl(rawTarget) ? rawTarget : null;
+            else if (clean.ActionType == "scene") clean.ActionTarget = CleanBoundedText(rawTarget, 48);
+            else clean.ActionTarget = null;
+            clean.BadgeTag = CleanBoundedText(clean.BadgeTag, 16);
+            clean.SpecsText = CleanBoundedText(clean.SpecsText, 64);
+            clean.AcquiredDate = ShowcaseDeviceEntry.CleanIsoDate(clean.AcquiredDate);
+            clean.CreatedUtc = ShowcaseDeviceEntry.CleanIsoDate(clean.CreatedUtc) ?? (existing != null ? ShowcaseDeviceEntry.CleanIsoDate(existing.CreatedUtc) : null) ?? DateTime.UtcNow.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+            clean.AmbientStyle = ShowcaseDeviceEntry.NormalizeAmbientStyle(clean.AmbientStyle);
             if (!clean.HasAudioCapability) {
                 clean.AudioRole = "none";
-                clean.ShowInTrayPanel = false;
             }
             if (existing != null) {
                 int idx = settings.ShowcaseDevices.IndexOf(existing);
@@ -1480,6 +1602,11 @@ namespace AtkBattery {
                 string sIn=AppAudioPolicy.IsValidEndpointId(sd.InputEndpointId)?sd.InputEndpointId.Trim():null;
                 int? sVid=sd.VendorId.HasValue&&sd.VendorId.Value>=0&&sd.VendorId.Value<=0xFFFF?sd.VendorId:null;
                 int? sPid=sd.ProductId.HasValue&&sd.ProductId.Value>=0&&sd.ProductId.Value<=0xFFFF?sd.ProductId:null;
+                string sActType = ShowcaseDeviceEntry.NormalizeActionType(sd.ActionType);
+                string sRawTarget = CleanBoundedText(sd.ActionTarget, 256);
+                string sActTarget = sActType == "url"
+                    ? (ShowcaseDeviceEntry.IsSafeActionUrl(sRawTarget) ? sRawTarget : null)
+                    : (sActType == "scene" ? CleanBoundedText(sRawTarget, 48) : null);
                 var normEntry=new ShowcaseDeviceEntry {
                     Id=sid,
                     Name=sName,
@@ -1492,11 +1619,17 @@ namespace AtkBattery {
                     OutputEndpointId=sOut,
                     InputEndpointId=sIn,
                     ShowInTrayPanel=sd.ShowInTrayPanel,
-                    Hidden=sd.Hidden
+                    Hidden=sd.Hidden,
+                    ActionType=sActType,
+                    ActionTarget=sActTarget,
+                    BadgeTag=CleanBoundedText(sd.BadgeTag,16),
+                    SpecsText=CleanBoundedText(sd.SpecsText,64),
+                    AcquiredDate=ShowcaseDeviceEntry.CleanIsoDate(sd.AcquiredDate),
+                    CreatedUtc=ShowcaseDeviceEntry.CleanIsoDate(sd.CreatedUtc),
+                    AmbientStyle=ShowcaseDeviceEntry.NormalizeAmbientStyle(sd.AmbientStyle)
                 };
                 if(!normEntry.HasAudioCapability) {
                     normEntry.AudioRole="none";
-                    normEntry.ShowInTrayPanel=false;
                 }
                 cleanShowcase.Add(normEntry);
             }
@@ -1509,6 +1642,7 @@ namespace AtkBattery {
             if(settings.SceneAutomation==null)settings.SceneAutomation=new SceneAutomationSettings();
             settings.SceneAutomation.Normalize();
             settings.PopupDeviceVisualMode=AudioBindings.NormalizePopupDeviceVisualMode(settings.PopupDeviceVisualMode);
+            settings.PopupSupporterMode=AudioBindings.NormalizePopupSupporterMode(settings.PopupSupporterMode);
         }
         static void ValidateDeviceIds(List<string> ids) {
             if(ids.Count>128)throw new InvalidDataException("Too many device identifiers");
@@ -1614,6 +1748,7 @@ namespace AtkBattery {
                 while(document.DocumentElement["WebhookAlert"]!=null&&document.DocumentElement["WebhookAlert"].GetAttribute("type")!="object")document.DocumentElement.RemoveChild(document.DocumentElement["WebhookAlert"]);
                 while(document.DocumentElement["SceneAutomation"]!=null&&document.DocumentElement["SceneAutomation"].GetAttribute("type")!="object")document.DocumentElement.RemoveChild(document.DocumentElement["SceneAutomation"]);
                 while(document.DocumentElement["PopupDeviceVisualMode"]!=null&&document.DocumentElement["PopupDeviceVisualMode"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["PopupDeviceVisualMode"]);
+                while(document.DocumentElement["PopupSupporterMode"]!=null&&document.DocumentElement["PopupSupporterMode"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["PopupSupporterMode"]);
                 var fields=new AudioBindings();TrayConfiguration.ReadFields(document.DocumentElement,fields);
                 AudioBindings settings;
                 using(var reader=new XmlNodeReader(document))settings=serializer.ReadObject(reader) as AudioBindings;

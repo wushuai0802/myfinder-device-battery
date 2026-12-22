@@ -338,7 +338,7 @@ namespace AtkBatteryTray {
         }
 
         static bool IsEligibleDuplicateCardAllowOffline(WirelessCard card, AudioBindings pref) {
-            if (card == null || card.AudioOnly || card.ShowcaseAudio || card.Hidden) return false;
+            if (card == null || card.AudioOnly || card.IsShowcase || card.Hidden) return false;
             string normId = AudioBindings.NormalizeDevicePreferenceKey(card.Id);
             if (!IsValidMergeEndpointKey(normId)) return false;
             if (AudioBindings.IsShowcaseDeviceKey(normId)) return false;

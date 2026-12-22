@@ -534,4 +534,228 @@ namespace AtkBattery {
             }
         }
     }
+
+    // 免费用户每日 3 分钟实景典藏流光体验管理器（DPAPI 加密本地防篡改；严格不解锁海报高清导出、直连更新或常驻侧栏徽章）
+    internal static class SupporterTrialManager {
+        internal const int TrialDurationSeconds=180;
+        static readonly object Gate=new object();
+        static string activePreviewStyle;
+        static long trialEndTicksUtc;
+        static string lastLoadedPath;
+        static bool stateLoaded;
+        static readonly byte[] Entropy=Encoding.UTF8.GetBytes("MyFinderDeviceBattery.SupporterTrial.v1|"+Environment.MachineName+"|"+Environment.UserName);
+
+        internal static string TrialFilePathOverride {get;set;}
+        internal static Func<DateTime> UtcNowProvider {get;set;}
+
+        static DateTime NowUtc {
+            get { return UtcNowProvider!=null?UtcNowProvider():DateTime.UtcNow; }
+        }
+
+        static string DefaultFilePath() {
+            if(!String.IsNullOrEmpty(TrialFilePathOverride))return TrialFilePathOverride;
+            string dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"MyFinderDeviceBattery");
+            return Path.Combine(dir,"supporter-trial.dat");
+        }
+
+        static string TodayLocalKey() {
+            return NowUtc.ToLocalTime().ToString("yyyy-MM-dd",CultureInfo.InvariantCulture);
+        }
+
+        static void EnsureLoadedLocked(string path) {
+            if(stateLoaded&&String.Equals(lastLoadedPath,path,StringComparison.OrdinalIgnoreCase))return;
+            lastLoadedPath=path;
+            stateLoaded=true;
+            activePreviewStyle=null;
+            trialEndTicksUtc=0;
+            try {
+                if(!File.Exists(path))return;
+                byte[] enc=File.ReadAllBytes(path);
+                if(enc.Length<4||enc.Length>4096)return;
+                byte[] raw=ProtectedData.Unprotect(enc,Entropy,DataProtectionScope.CurrentUser);
+                string text=Encoding.UTF8.GetString(raw);
+                string[] parts=text.Split('|');
+                if(parts.Length>=3&&parts[0]=="v1") {
+                    long endTicks;
+                    if(Int64.TryParse(parts[2],NumberStyles.Integer,CultureInfo.InvariantCulture,out endTicks)) {
+                        long nowTicks=NowUtc.Ticks;
+                        // 防时钟回拨：剩余时间不得超过单次 180 秒上限
+                        long maxEnd=nowTicks+TimeSpan.FromSeconds(TrialDurationSeconds+5).Ticks;
+                        if(endTicks>nowTicks&&endTicks<=maxEnd&&String.Equals(parts[1],TodayLocalKey(),StringComparison.Ordinal)) {
+                            trialEndTicksUtc=endTicks;
+                            string st=parts.Length>=4?SupporterBadgeVerifier.NormalizeCardTheme(parts[3]):"";
+                            activePreviewStyle=String.IsNullOrEmpty(st)?"gold":st;
+                        }
+                    }
+                }
+            }catch(Exception ex) {
+                SafeDiagnostic.Transition("supporter_trial","load_failed:"+ex.GetType().Name);
+            }
+        }
+
+        static bool TryReadRecordLocked(string path,out string lastDate,out long endTicks,out string style) {
+            lastDate=null;endTicks=0;style="gold";
+            try {
+                if(!File.Exists(path))return false;
+                byte[] enc=File.ReadAllBytes(path);
+                if(enc.Length<4||enc.Length>4096)return false;
+                byte[] raw=ProtectedData.Unprotect(enc,Entropy,DataProtectionScope.CurrentUser);
+                string[] parts=Encoding.UTF8.GetString(raw).Split('|');
+                if(parts.Length<3||parts[0]!="v1")return false;
+                lastDate=parts[1];
+                if(!Int64.TryParse(parts[2],NumberStyles.Integer,CultureInfo.InvariantCulture,out endTicks))return false;
+                string st=parts.Length>=4?SupporterBadgeVerifier.NormalizeCardTheme(parts[3]):"";
+                if(!String.IsNullOrEmpty(st))style=st;
+                return true;
+            }catch(Exception ex) {
+                SafeDiagnostic.Transition("supporter_trial","read_failed:"+ex.GetType().Name);
+                return false;
+            }
+        }
+
+        static bool WriteRecordLocked(string path,string dateKey,long endTicks,string style) {
+            try {
+                string dir=Path.GetDirectoryName(path);
+                if(!String.IsNullOrEmpty(dir)&&!Directory.Exists(dir))Directory.CreateDirectory(dir);
+                string cleanStyle=SupporterBadgeVerifier.NormalizeCardTheme(style);
+                if(String.IsNullOrEmpty(cleanStyle))cleanStyle="gold";
+                string payload="v1|"+dateKey+"|"+endTicks.ToString(CultureInfo.InvariantCulture)+"|"+cleanStyle;
+                byte[] raw=Encoding.UTF8.GetBytes(payload);
+                byte[] enc=ProtectedData.Protect(raw,Entropy,DataProtectionScope.CurrentUser);
+                string tmp=path+".tmp";
+                File.WriteAllBytes(tmp,enc);
+                if(File.Exists(path))File.Replace(tmp,path,null);
+                else File.Move(tmp,path);
+                return true;
+            }catch(Exception ex) {
+                SafeDiagnostic.Transition("supporter_trial","write_failed:"+ex.GetType().Name);
+                return false;
+            }
+        }
+
+        internal static void ResetCacheForTests() {
+            lock(Gate) {
+                stateLoaded=false;
+                lastLoadedPath=null;
+                activePreviewStyle=null;
+                trialEndTicksUtc=0;
+            }
+        }
+
+        internal static bool IsTrialActive {
+            get { return RemainingSeconds>0; }
+        }
+
+        internal static int RemainingSeconds {
+            get {
+                lock(Gate) {
+                    string path=DefaultFilePath();
+                    EnsureLoadedLocked(path);
+                    if(trialEndTicksUtc<=0)return 0;
+                    long nowTicks=NowUtc.Ticks;
+                    if(trialEndTicksUtc<=nowTicks) {
+                        trialEndTicksUtc=0;
+                        activePreviewStyle=null;
+                        return 0;
+                    }
+                    double rem=(trialEndTicksUtc-nowTicks)/(double)TimeSpan.TicksPerSecond;
+                    if(rem>TrialDurationSeconds+5) {
+                        trialEndTicksUtc=0;
+                        activePreviewStyle=null;
+                        return 0;
+                    }
+                    return Math.Max(0,(int)Math.Ceiling(rem));
+                }
+            }
+        }
+
+        internal static string ActiveTrialStyle {
+            get {
+                lock(Gate) {
+                    if(RemainingSeconds<=0)return "";
+                    return String.IsNullOrEmpty(activePreviewStyle)?"gold":activePreviewStyle;
+                }
+            }
+        }
+
+        internal static bool CanStartTodayTrial {
+            get {
+                lock(Gate) {
+                    string path=DefaultFilePath();
+                    EnsureLoadedLocked(path);
+                    if(trialEndTicksUtc>NowUtc.Ticks)return false;
+                    string lastDate;long endTicks;string style;
+                    if(!TryReadRecordLocked(path,out lastDate,out endTicks,out style))return true;
+                    return !String.Equals(lastDate,TodayLocalKey(),StringComparison.Ordinal);
+                }
+            }
+        }
+
+        internal static bool TryStartTrial(string style,out string message) {
+            string clean=SupporterBadgeVerifier.NormalizeCardTheme(style);
+            if(String.IsNullOrEmpty(clean))clean="gold";
+            lock(Gate) {
+                string path=DefaultFilePath();
+                EnsureLoadedLocked(path);
+                long nowTicks=NowUtc.Ticks;
+                string today=TodayLocalKey();
+                if(trialEndTicksUtc>nowTicks) {
+                    activePreviewStyle=clean;
+                    WriteRecordLocked(path,today,trialEndTicksUtc,clean);
+                    int rem=Math.Max(1,(int)Math.Ceiling((trialEndTicksUtc-nowTicks)/(double)TimeSpan.TicksPerSecond));
+                    message="已切换典藏流光体验质感，剩余 "+rem+" 秒";
+                    return true;
+                }
+                string lastDate;long prevEnd;string prevStyle;
+                if(TryReadRecordLocked(path,out lastDate,out prevEnd,out prevStyle)&&String.Equals(lastDate,today,StringComparison.Ordinal)) {
+                    message="今日 3 分钟典藏流光体验已使用，赞赏即可永久常驻全部 5 套质感";
+                    return false;
+                }
+                long nextEnd=nowTicks+TimeSpan.FromSeconds(TrialDurationSeconds).Ticks;
+                if(!WriteRecordLocked(path,today,nextEnd,clean)) {
+                    message="无法保存体验状态，请稍后重试";
+                    return false;
+                }
+                trialEndTicksUtc=nextEnd;
+                activePreviewStyle=clean;
+                message="已开启今日 3 分钟典藏质感体验（"+SupporterBadgeVerifier.LabelForCardTheme(clean)+"）";
+                return true;
+            }
+        }
+
+        internal static void SwitchTrialStyleIfActive(string style) {
+            string clean=SupporterBadgeVerifier.NormalizeCardTheme(style);
+            if(String.IsNullOrEmpty(clean))return;
+            lock(Gate) {
+                string path=DefaultFilePath();
+                EnsureLoadedLocked(path);
+                if(trialEndTicksUtc<=NowUtc.Ticks)return;
+                activePreviewStyle=clean;
+                WriteRecordLocked(path,TodayLocalKey(),trialEndTicksUtc,clean);
+            }
+        }
+
+        internal static void StopTrial() {
+            lock(Gate) {
+                string path=DefaultFilePath();
+                EnsureLoadedLocked(path);
+                if(trialEndTicksUtc<=0)return;
+                trialEndTicksUtc=0;
+                activePreviewStyle=null;
+                // 写回今日日期但截止时间设为过去，防止通过关闭体验重复白嫖今日次数
+                WriteRecordLocked(path,TodayLocalKey(),NowUtc.Ticks-TimeSpan.TicksPerSecond,"gold");
+            }
+        }
+
+        internal static string EffectiveAmbientStyleForUser(ShowcaseDeviceEntry entry,SupporterBadgeInfo badge) {
+            if(entry==null)return "none";
+            if(badge!=null)return entry.EffectiveAmbientStyle(badge);
+            string requested=ShowcaseDeviceEntry.NormalizeAmbientStyle(entry.AmbientStyle);
+            if(ShowcaseDeviceEntry.IsSupporterOnlyAmbientStyle(requested)) {
+                return IsTrialActive?requested:"subtle";
+            }
+            if(IsTrialActive&&requested=="none")return "none";
+            return requested;
+        }
+    }
 }
