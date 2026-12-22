@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -598,6 +598,18 @@ namespace AtkBatteryTray {
                 });
                 tbMaxSeg.Name = "TaskbarOverlayMaxDevicesSegments";
                 rows.Add(CreateSettingRow(Localization.T("placement.taskbar.max_devices.title", "最多显示设备数"), "默认 3 台，可按外设数量调整至 1–6 台；空间不足时自动缩减显示", tbMaxSeg, true));
+
+                var tbNetToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "TaskbarOverlayNetworkSpeedToggle", Checked = tb.ShowNetworkSpeed };
+                tbNetToggle.Toggled += delegate {
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.ShowNetworkSpeed = tbNetToggle.Checked; }, refreshPreview);
+                };
+                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.network_speed.title", "显示实时网速"), "在任务栏浮层末尾显示当前上传 / 下载速率（每秒刷新，读取 Windows 性能计数器，不占用显著资源）", tbNetToggle, true));
+
+                var tbDiskToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "TaskbarOverlayDiskReadToggle", Checked = tb.ShowDiskRead };
+                tbDiskToggle.Toggled += delegate {
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.ShowDiskRead = tbDiskToggle.Checked; }, refreshPreview);
+                };
+                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.disk_read.title", "显示硬盘实时读取"), "在任务栏浮层末尾显示当前所有物理磁盘的实时读取速率（每秒刷新）", tbDiskToggle, true));
 
                 var tbHideOffline = new ControlCenterToggle(palette, dark, uiScale) { Name = "TaskbarOverlayHideOfflineToggle", Checked = tb.HideOfflineDevices };
                 tbHideOffline.Toggled += delegate {
