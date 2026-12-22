@@ -400,7 +400,7 @@ namespace AtkBatteryTray {
                 };
                 var amountsHintLbl = new Label {
                     Name = "SupportAmountsSummary",
-                    Text = "微信固定档位：¥1 · ¥5 · ¥6.60 · ¥9.90 · ¥9.99 · ¥50",
+                    Text = "微信固定档位：¥1 · ¥5 · ¥6.60 · ¥9.90 · ¥19.90 · ¥50",
                     Font = subFont,
                     ForeColor = ControlCenterTokens.SecondaryText(palette, dark),
                     BackColor = Color.Transparent,
@@ -777,7 +777,7 @@ namespace AtkBatteryTray {
             supWrap.Controls.Add(makeTierBox(
                 "SupportTierCoffee",
                 "☕ 咖啡支持者（推荐）",
-                "¥9.90 / ¥9.99",
+                "¥9.90",
                 "最多绑定 3 台设备",
                 "含支持者全部权益 + 程序内一键高速直连更新通道（断点续传免网盘）",
                 coffeeAccent,
@@ -788,7 +788,7 @@ namespace AtkBatteryTray {
             supWrap.Controls.Add(makeTierBox(
                 "SupportTierFounder",
                 "★ 核心赞助者（曜金尊享）",
-                "¥50",
+                "¥19.90 / ¥50",
                 "最多绑定 5 台设备",
                 "含咖啡支持者全部权益 + 曜金皇冠专属荣誉铭牌 · 更高直连速率配额",
                 founderAccent,
@@ -1003,8 +1003,8 @@ namespace AtkBatteryTray {
 
     // 赞赏感谢码免登录登记弹窗：仅微信赞赏通道，匹配 6 挡固定金额与实时权益预览，支持拖拽或 Ctrl+V 附付款截图（去 EXIF）。
     internal sealed class SupporterClaimDialog : ThemedDialog {
-        static readonly string[] AmountLabels = { "¥1", "¥5", "¥6.60", "¥9.90", "¥9.99", "¥50", "其他金额" };
-        static readonly string[] AmountIds = { "1", "5", "660", "990", "999", "50", "other" };
+        static readonly string[] AmountLabels = { "¥1", "¥5", "¥6.60", "¥9.90", "¥19.90", "¥50", "其他金额" };
+        static readonly string[] AmountIds = { "1", "5", "660", "990", "1990", "50", "other" };
 
         sealed class AmountPill : Control {
             readonly ThemePalette pal;
@@ -1362,7 +1362,7 @@ namespace AtkBatteryTray {
             Color coffeeAccent = dark ? Color.FromArgb(245, 166, 62) : Color.FromArgb(196, 104, 16);
             Color founderAccent = dark ? Color.FromArgb(245, 196, 81) : Color.FromArgb(186, 126, 16);
             Color otherAccent = this.palette.Accent;
-            Color[] pillAccents = { supAccent, supAccent, supAccent, coffeeAccent, coffeeAccent, founderAccent, otherAccent };
+            Color[] pillAccents = { supAccent, supAccent, supAccent, coffeeAccent, founderAccent, founderAccent, otherAccent };
 
             amountPills = new AmountPill[AmountLabels.Length];
             for (int i = 0; i < AmountLabels.Length; i++) {
@@ -1560,10 +1560,10 @@ namespace AtkBatteryTray {
             if (selectedAmount == "¥1" || selectedAmount == "¥5" || selectedAmount == "¥6.60") {
                 previewAccent = dark ? Color.FromArgb(94, 234, 212) : Color.FromArgb(13, 148, 136);
                 tierPreviewLbl.Text = "匹配档位：✦ 支持者 · 8 款徽章 × 5 套金属荣誉卡 · 6 套典藏皮肤 · 展示卡流光常驻 · 海报底纹 · 最多绑定 3 台设备";
-            } else if (selectedAmount == "¥9.90" || selectedAmount == "¥9.99") {
+            } else if (selectedAmount == "¥9.90") {
                 previewAccent = dark ? Color.FromArgb(245, 166, 62) : Color.FromArgb(196, 104, 16);
                 tierPreviewLbl.Text = "匹配档位：☕ 咖啡支持者（推荐） · 含支持者全部权益 + 一键高速直连更新通道 · 最多绑定 3 台设备";
-            } else if (selectedAmount == "¥50") {
+            } else if (selectedAmount == "¥19.90" || selectedAmount == "¥50") {
                 previewAccent = dark ? Color.FromArgb(245, 196, 81) : Color.FromArgb(186, 126, 16);
                 tierPreviewLbl.Text = "匹配档位：★ 核心赞助者（曜金尊享） · 含咖啡全部权益 + 曜金皇冠专属铭牌 · 更高直连配额 · 最多绑定 5 台设备";
             } else if (selectedAmount == "其他金额") {

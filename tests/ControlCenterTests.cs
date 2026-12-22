@@ -2760,7 +2760,7 @@ static class ControlCenterTests {
                 Check(wxBox != null && wxBox.Image != null && wxBox.Parent != null && wxBox.Parent.BackColor == Color.White, theme + ": WeChat QR uses white rounded container");
                 Check(aliBox == null, theme + ": Alipay QR tile is completely removed");
                 string tiersText = CollectAllText(tSup) + " | " + CollectAllText(tCof) + " | " + CollectAllText(tFnd);
-                Check(tSup != null && tCof != null && tFnd != null && tiersText.Contains("¥1") && tiersText.Contains("¥6.60") && tiersText.Contains("¥9.90") && tiersText.Contains("¥9.99") && tiersText.Contains("¥50") && tiersText.Contains("3 台") && tiersText.Contains("5 台"),
+                Check(tSup != null && tCof != null && tFnd != null && tiersText.Contains("¥1") && tiersText.Contains("¥6.60") && tiersText.Contains("¥9.90") && tiersText.Contains("¥19.90") && tiersText.Contains("¥50") && tiersText.Contains("3 台") && tiersText.Contains("5 台"),
                     theme + ": 3-tier perks ladder matches all 6 WeChat fixed amounts and device limits");
                 Check(FindByName(form, "SupportDonationPending") == null, theme + ": pending placeholder hidden when WeChat QR is configured");
                 Check(card.Width > 300 && card.Height > 240, theme + ": support card renders with readable dimensions");
@@ -5307,7 +5307,7 @@ static class ControlCenterTests {
                     "SupporterClaimDialog shows WeChat-only guidance without Alipay");
                 Check(dlg.SelectedAmountLabel == "", "SupporterClaimDialog starts with no default amount selected");
                 Check(imgStrip != null, "SupporterClaimDialog exposes optional ClaimImageStrip");
-                foreach (string aid in new[] { "1", "5", "660", "990", "999", "50", "other" }) {
+                foreach (string aid in new[] { "1", "5", "660", "990", "1990", "50", "other" }) {
                     Check(FindByName(dlg, "ClaimAmount_" + aid) != null, "SupporterClaimDialog exposes ClaimAmount_" + aid);
                 }
                 dlg.SelectAmount("¥1");
@@ -5316,6 +5316,8 @@ static class ControlCenterTests {
                 Check(tierPreview.Text.Contains("支持者") && tierPreview.Text.Contains("3 台"), "¥6.60 links to supporter tier (3 devices)");
                 dlg.SelectAmount("¥9.90");
                 Check(tierPreview.Text.Contains("咖啡支持者") && tierPreview.Text.Contains("直连更新") && tierPreview.Text.Contains("3 台"), "¥9.90 links to coffee tier (3 devices)");
+                dlg.SelectAmount("¥19.90");
+                Check(tierPreview.Text.Contains("核心赞助者") && tierPreview.Text.Contains("5 台"), "¥19.90 links to founder tier (5 devices)");
                 dlg.SelectAmount("¥50");
                 Check(tierPreview.Text.Contains("核心赞助者") && tierPreview.Text.Contains("5 台"), "¥50 links to founder tier (5 devices)");
                 if (nickBox != null && payerBox != null && sameBtn != null) {
@@ -5327,7 +5329,7 @@ static class ControlCenterTests {
                     InvokeClick(nowBtn);
                     Check(System.Text.RegularExpressions.Regex.IsMatch(timeBox.Text, @"\d{4}-\d{2}-\d{2} \d{2}:\d{2}"), "ClaimNowTimeButton fills yyyy-MM-dd HH:mm");
                 }
-                dlg.SelectAmount("¥9.99");
+                dlg.SelectAmount("¥19.90");
                 Application.DoEvents();
                 using (var shot = new Bitmap(dlg.Width, dlg.Height)) {
                     dlg.DrawToBitmap(shot, new Rectangle(Point.Empty, shot.Size));
