@@ -536,6 +536,7 @@ namespace AtkBatteryTray {
             audioRows.Add(CreateAudioHotkeyRow("切换扬声器 / 耳机快捷键", "在扬声器与耳机之间来回切换默认音频输出", "toggle", hotkeys.ToggleOutput, "AudioHotkeyToggleRow", "AudioHotkeyToggleButton", true));
             audioRows.Add(CreateAudioHotkeyRow("切换至扬声器快捷键", "单独一键将默认音频输出切换至扬声器", "speaker", hotkeys.SwitchSpeaker, "AudioHotkeySpeakerRow", "AudioHotkeySpeakerButton", true));
             audioRows.Add(CreateAudioHotkeyRow("切换至耳机快捷键", "单独一键将默认音频输出切换至耳机", "headset", hotkeys.SwitchHeadset, "AudioHotkeyHeadsetRow", "AudioHotkeyHeadsetButton", true));
+            audioRows.Add(CreateAudioHotkeyRow("麦克风一键静音快捷键", "随时一键静音或取消静音默认麦克风（游戏 / 全屏无需切出）", "mic_mute", hotkeys.ToggleMicMute, "AudioHotkeyMicMuteRow", "AudioHotkeyMicMuteButton", true));
 
             var audioActBtns = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty, Padding = Padding.Empty };
             var refreshAudioBtn = CreateActionButton("刷新列表", delegate {
@@ -931,7 +932,7 @@ namespace AtkBatteryTray {
                 return true;
             }
             var cur = DeviceSettings.Current.AudioHotkeys ?? new AudioHotkeySettings();
-            foreach (string other in new[] { "toggle", "speaker", "headset" }) {
+            foreach (string other in new[] { "toggle", "speaker", "headset", "mic_mute" }) {
                 if (other == slot) continue;
                 string existing = cur.ForSlot(other);
                 if (!String.IsNullOrEmpty(existing) && String.Equals(existing, parsed.Canonical, StringComparison.OrdinalIgnoreCase)) {

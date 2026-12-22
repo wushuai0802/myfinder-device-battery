@@ -3896,9 +3896,14 @@ namespace AtkBatteryTray {
             }
             if(id==GlobalHotkeyManager.IdSwitchSpeaker)return spk;
             if(id==GlobalHotkeyManager.IdSwitchHeadset)return hst;
+            if(id==GlobalHotkeyManager.IdToggleMicMute)return writeMute!=null&&Audio.MicrophoneAvailable&&!String.IsNullOrEmpty(Audio.MicrophoneId)&&Audio.MicrophoneMuted.HasValue;
             return false;
         }
         internal string AudioHotkeyReadinessWarning(string slot) {
+            if(slot=="mic_mute") {
+                if(Audio==null||!Audio.MicrophoneAvailable||String.IsNullOrEmpty(Audio.MicrophoneId)||!Audio.MicrophoneMuted.HasValue)return "当前未检测到可静音的默认麦克风";
+                return null;
+            }
             if(Audio==null)return "无可用输出设备，音频状态尚未就绪";
             if(!String.IsNullOrEmpty(audioActionFailure)&&WithinCooldown(DateTime.UtcNow,audioFailureAt,10))return audioActionFailure;
             if(audioNeedsReconcile)return "音频状态尚未确认，请稍后重试";
@@ -3916,7 +3921,7 @@ namespace AtkBatteryTray {
             return null;
         }
         void NotifyAudioHotkeyUnavailable(int id) {
-            string slot=id==GlobalHotkeyManager.IdSwitchSpeaker?"speaker":id==GlobalHotkeyManager.IdSwitchHeadset?"headset":"toggle";
+            string slot=id==GlobalHotkeyManager.IdToggleMicMute?"mic_mute":id==GlobalHotkeyManager.IdSwitchSpeaker?"speaker":id==GlobalHotkeyManager.IdSwitchHeadset?"headset":"toggle";
             string reason=AudioHotkeyReadinessWarning(slot)??"当前音频端点不可用，请先在控制中心「设置 → 音频设备」中检查绑定";
             SafeDiagnostic.Transition("global_hotkeys","dispatch_failed:id="+id+":reason="+reason);
             audioActionFailure=reason;
@@ -3924,7 +3929,8 @@ namespace AtkBatteryTray {
             if(persistStatus&&!WithinCooldown(DateTime.UtcNow,lastAudioHotkeyNoticeUtc,3.0)) {
                 lastAudioHotkeyNoticeUtc=DateTime.UtcNow;
                 balloonRoute.Set(TrayBalloonKind.LowBattery);
-                ShowBalloonIfTrayVisible(4500,"无法切换默认音频输出",reason,ToolTipIcon.Info);
+                string title=id==GlobalHotkeyManager.IdToggleMicMute?"无法切换麦克风静音":"无法切换默认音频输出";
+                ShowBalloonIfTrayVisible(4500,title,reason,ToolTipIcon.Info);
             }
         }
         void DispatchAudioHotkey(int id) {
@@ -3932,6 +3938,7 @@ namespace AtkBatteryTray {
             if(id==GlobalHotkeyManager.IdToggleOutput)dispatched=ToggleAudioOutput();
             else if(id==GlobalHotkeyManager.IdSwitchSpeaker){if(CanDispatchAudioHotkey(id)){SelectAudioOutput("speaker");dispatched=true;}}
             else if(id==GlobalHotkeyManager.IdSwitchHeadset){if(CanDispatchAudioHotkey(id)){SelectAudioOutput("headset");dispatched=true;}}
+            else if(id==GlobalHotkeyManager.IdToggleMicMute){if(CanDispatchAudioHotkey(id)){ToggleMicrophoneMute();dispatched=true;}}
             if(!dispatched)NotifyAudioHotkeyUnavailable(id);
             if(desktopWidget!=null)desktopWidget.NotifyDataChanged();
         }
@@ -4185,7 +4192,7 @@ namespace AtkBatteryTray {
             if(updatedPanelRequest!=null)updatedPanelRequest.Dispose();
             IDisposable audioListenerToDispose;
             lock(audioEventsGate){disposed=true;audioListenerToDispose=audioEvents;audioEvents=null;}
-            audioHotkeys.Dispose();if(mouseActivity!=null)mouseActivity.Dispose();activityTimer.Stop();activityTimer.Dispose();activityRefresh.Dispose();refresh.Stop();refresh.Dispose();liveSync.Stop();liveSync.Dispose();deviceDebounce.Stop();deviceDebounce.Dispose();hotplugDebounce.Stop();hotplugDebounce.Dispose();expiryTimer.Stop();expiryTimer.Dispose();audioDebounce.Stop();audioDebounce.Dispose();operationTimer.Stop();operationTimer.Dispose();audioOperationClock.Stop();if(deviceEvents!=null)deviceEvents.Dispose();if(audioListenerToDispose!=null){var listener=audioListenerToDispose;ThreadPool.QueueUserWorkItem(delegate{listener.Dispose();});}tray.Visible=false;
+            audioHotkeys.Dispose();SystemMonitorSampler.Shutdown();if(mouseActivity!=null)mouseActivity.Dispose();activityTimer.Stop();activityTimer.Dispose();activityRefresh.Dispose();refresh.Stop();refresh.Dispose();liveSync.Stop();liveSync.Dispose();deviceDebounce.Stop();deviceDebounce.Dispose();hotplugDebounce.Stop();hotplugDebounce.Dispose();expiryTimer.Stop();expiryTimer.Dispose();audioDebounce.Stop();audioDebounce.Dispose();operationTimer.Stop();operationTimer.Dispose();audioOperationClock.Stop();if(deviceEvents!=null)deviceEvents.Dispose();if(audioListenerToDispose!=null){var listener=audioListenerToDispose;ThreadPool.QueueUserWorkItem(delegate{listener.Dispose();});}tray.Visible=false;
             if(genericWorker!=null)genericWorker.Dispose();
             if(skinWatchdogTimer!=null){skinWatchdogTimer.Stop();skinWatchdogTimer.Dispose();skinWatchdogTimer=null;}
             if(sceneWatchTimer!=null){sceneWatchTimer.Stop();sceneWatchTimer.Dispose();sceneWatchTimer=null;}

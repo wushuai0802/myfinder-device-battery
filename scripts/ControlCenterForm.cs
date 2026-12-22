@@ -1520,9 +1520,11 @@ namespace AtkBatteryTray {
                 sb.Append("hk:").Append(pref.AudioHotkeys.ToggleOutput ?? "").Append('|')
                   .Append(pref.AudioHotkeys.SwitchSpeaker ?? "").Append('|')
                   .Append(pref.AudioHotkeys.SwitchHeadset ?? "").Append('|')
+                  .Append(pref.AudioHotkeys.ToggleMicMute ?? "").Append('|')
                   .Append(owner.AudioHotkeyError("toggle") ?? "").Append('|')
                   .Append(owner.AudioHotkeyError("speaker") ?? "").Append('|')
                   .Append(owner.AudioHotkeyError("headset") ?? "").Append('|')
+                  .Append(owner.AudioHotkeyError("mic_mute") ?? "").Append('|')
                   .Append(owner.AudioHotkeyReadinessWarning("toggle") ?? "").Append('|');
             }
             if (owner.Audio != null) {
@@ -1583,7 +1585,7 @@ namespace AtkBatteryTray {
             }
             if (pref.TaskbarOverlay != null) {
                 var tb = pref.TaskbarOverlay;
-                sb.Append(tb.Enabled).Append('|').Append(tb.ShowIcons).Append('|').Append(tb.MaxDevices).Append('|').Append(tb.PrioritizeLowestBattery).Append('|').Append(tb.DockSide ?? "").Append('|').Append(tb.OffsetX).Append('|').Append(tb.HideOfflineDevices).Append('|').Append(tb.OfflineDisplayMode ?? "").Append('|').Append(tb.SurfaceMode ?? "").Append('|').Append(tb.OpacityPercent).Append('|').Append(tb.ScaleMode ?? "").Append('|').Append(tb.LayoutMode ?? "").Append('|').Append(tb.EarbudsDisplayMode ?? "").Append('|').Append(tb.AutoCrowdFallback).Append('|').Append(tb.MirrorOtherMonitors).Append('|').Append(tb.MonitorOverrides != null ? tb.MonitorOverrides.Count : 0).Append('|').Append(tb.MonitorDeviceName ?? "").Append('|').Append(tb.CustomBackgroundColor ?? "").Append('|').Append(tb.CustomTextColor ?? "").Append('|');
+                sb.Append(tb.Enabled).Append('|').Append(tb.ShowIcons).Append('|').Append(tb.MaxDevices).Append('|').Append(tb.PrioritizeLowestBattery).Append('|').Append(tb.DockSide ?? "").Append('|').Append(tb.OffsetX).Append('|').Append(tb.HideOfflineDevices).Append('|').Append(tb.OfflineDisplayMode ?? "").Append('|').Append(tb.SurfaceMode ?? "").Append('|').Append(tb.OpacityPercent).Append('|').Append(tb.ScaleMode ?? "").Append('|').Append(tb.LayoutMode ?? "").Append('|').Append(tb.EarbudsDisplayMode ?? "").Append('|').Append(tb.AutoCrowdFallback).Append('|').Append(tb.MirrorOtherMonitors).Append('|').Append(tb.MonitorOverrides != null ? tb.MonitorOverrides.Count : 0).Append('|').Append(tb.MonitorDeviceName ?? "").Append('|').Append(tb.CustomBackgroundColor ?? "").Append('|').Append(tb.CustomTextColor ?? "").Append('|').Append(tb.ShowNetworkSpeed).Append('|').Append(tb.ShowDiskRead).Append('|');
             }
             sb.Append(pref.AlwaysShowAudioSwitchCard).Append('|').Append(pref.HideMainPanelVolume).Append('|');
             sb.Append(pref.SuggestDuplicateMerge).Append('|').Append(pref.ManualMergedPairs != null ? pref.ManualMergedPairs.Count : 0).Append('|').Append(pref.DismissedMergePromptKeys != null ? pref.DismissedMergePromptKeys.Count : 0).Append('|');

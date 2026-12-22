@@ -952,7 +952,7 @@ namespace AtkBatteryTray {
                 }
                 string digits = primaryPct.HasValue ? primaryPct.Value.ToString() : "--";
                 float digitPx = digits.Length >= 3 ? (VisualDesign.LargeFont ? 8.5f : 8f) : (VisualDesign.LargeFont ? 10.5f : 9.5f);
-                CompactRenderer.DrawLabel(g, digits, ring, digitPx, true, fgColor, StringAlignment.Center);
+                CompactRenderer.DrawLabel(g, digits, ring, digitPx, true, fgColor, StringAlignment.Center, StringTrimming.None);
                 if (anyCharging) {
                     CompactRenderer.DrawSymbol(g, "bolt", new RectangleF(ring.X + (ring.Width - 6.5f) / 2f, ring.Bottom + 1.5f, 6.5f, 7.5f), accent);
                 }
@@ -975,7 +975,8 @@ namespace AtkBatteryTray {
                 string label = primaryPct.HasValue ? primaryPct.Value + "%" : "--";
                 float textX = ring.Right + 4f;
                 float textW = Math.Max(20f, notchBounds.Right - flare - textX);
-                CompactRenderer.DrawLabel(g, label, new RectangleF(textX, notchBounds.Top + (edge == "top" ? -0.5f : 0.5f), textW, notchBounds.Height), VisualDesign.LargeFont ? 11.5f : 10.5f, true, fgColor, StringAlignment.Near);
+                float notchFont = label.Length >= 4 ? (VisualDesign.LargeFont ? 10.8f : 9.8f) : (VisualDesign.LargeFont ? 11.5f : 10.5f);
+                CompactRenderer.DrawLabel(g, label, new RectangleF(textX, notchBounds.Top + (edge == "top" ? -0.5f : 0.5f), textW, notchBounds.Height), notchFont, true, fgColor, StringAlignment.Near, StringTrimming.None);
             }
         }
 

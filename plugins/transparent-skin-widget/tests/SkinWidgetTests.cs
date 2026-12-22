@@ -1386,6 +1386,55 @@ static class SkinWidgetTests {
         }
     }
 
+    static void AllSkinsFit100PercentWithoutEllipsis() {
+        string[] skinFiles = Directory.GetFiles(skinsDir, "*.json");
+        int tested = 0;
+        foreach (string sf in skinFiles) {
+            if (String.Equals(Path.GetFileName(sf), "skin.schema.json", StringComparison.OrdinalIgnoreCase)) continue;
+            LoadedSkin sk;
+            string err;
+            Check(SkinLoader.TryLoadFromFile(sf, out sk, out err) && sk != null, "#3793 loads skin " + Path.GetFileName(sf) + ": " + err);
+            if (sk == null) continue;
+            tested++;
+            foreach (bool charging in new[] { false, true }) {
+                var snap = new ApiSnapshot {
+                    Schema = 1,
+                    DeviceCount = 2,
+                    Devices = new List<ApiDeviceSnapshot> {
+                        new ApiDeviceSnapshot { Id = "m1", Name = "ATK A9", Kind = "mouse", Capability = "battery", Online = true, Percent = 100, Charging = charging, Transport = "2.4G" },
+                        new ApiDeviceSnapshot { Id = "k1", Name = "INFI 75", Kind = "keyboard", Capability = "battery", Online = true, Percent = 100, Charging = charging, Transport = "2.4G" }
+                    }
+                };
+                Size lsz = SkinRenderer.ComputeLogicalSize(sk.Document, snap, ApiConnectionState.Connected);
+                using (var bmp = DibLayeredSurface.RenderToBitmap(lsz, 1.0f, delegate(Graphics rg, SizeF sz) {
+                    SkinRenderer.Paint(rg, sz, sk, snap, ApiConnectionState.Connected, "", false, false, "");
+                })) {
+                    Check(bmp != null && bmp.Width > 0 && bmp.Height > 0, "#3793 renders " + Path.GetFileName(sf) + " charging=" + charging);
+                }
+                using (var measBmp = new Bitmap(16, 16))
+                using (var g = Graphics.FromImage(measBmp))
+                using (var fmt = (StringFormat)StringFormat.GenericTypographic.Clone()) {
+                    fmt.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces;
+                    var all = new List<SkinElement>();
+                    if (sk.Document.Elements != null) all.AddRange(sk.Document.Elements);
+                    if (sk.Document.DeviceTemplate != null) all.AddRange(sk.Document.DeviceTemplate);
+                    foreach (var el in all) {
+                        if (el == null || !String.Equals(el.Type, "text", StringComparison.OrdinalIgnoreCase)) continue;
+                        string expanded = SkinTemplateEngine.Expand(el.Text, snap.Devices[0], snap, 0);
+                        if (!SkinRenderer.ShouldFitWithoutEllipsis(el, expanded)) continue;
+                        if (el.Width <= 2f) continue;
+                        float fitted = SkinRenderer.ComputeFittedFontPx(g, expanded, el.FontFamily, el.FontSize, el.Bold, el.Width);
+                        using (var font = SkinRenderer.CreateFontSafe(el.FontFamily, fitted, el.Bold)) {
+                            float w = g.MeasureString(expanded, font, 2000, fmt).Width;
+                            Check(w <= el.Width + 0.5f, "#3793 skin " + Path.GetFileName(sf) + " '" + expanded + "' fits width " + el.Width + " (fitted=" + fitted + "px, w=" + w.ToString("0.0") + ")");
+                        }
+                    }
+                }
+            }
+        }
+        Check(tested >= 19, "#3793 audited all built-in skins (count=" + tested + ")");
+    }
+
     [STAThread]
     static int Main(string[] args) {
         outputDir = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-skin-widget-tests");
@@ -1408,6 +1457,7 @@ static class SkinWidgetTests {
         Run("TWS buds triple battery and read-only dpi.current skin tokens", TwsBudsAndReadOnlyDpiSkinTokens);
         Run("session file validation, LocalApiClient disposal safety, and menu handle cleanup", SessionHardeningAndClientLifecycle);
         Run("SkinRenderer non-finite float, overflow, clock-rollback, and RoundRect guards", SkinRendererHardeningGuards);
+        Run("#3793 all 20 skins fit 100% and charging 100% without ellipsis", AllSkinsFit100PercentWithoutEllipsis);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
         return failures == 0 ? 0 : 1;

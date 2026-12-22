@@ -389,10 +389,13 @@ namespace AtkBattery {
         [DataMember(Order=16)] public string DockSide = "right";
         [DataMember(Order=17, EmitDefaultValue=false)] public bool PrioritizeLowestBattery;
         [DataMember(Order=18)] public string OfflineDisplayMode = "sleep_label";
+        [DataMember(Order=19, EmitDefaultValue=false)] public bool ShowNetworkSpeed;
+        [DataMember(Order=20, EmitDefaultValue=false)] public bool ShowDiskRead;
         [OnDeserializing] void Defaults(StreamingContext context) {
             ShowIcons=true;MaxDevices=3;HideOfflineDevices=true;SurfaceMode="auto_blend";OpacityPercent=100;ScaleMode="standard";
             LayoutMode="standard";AutoCrowdFallback=true;MirrorOtherMonitors=true;MonitorOverrides=new List<TaskbarMonitorOverride>();EarbudsDisplayMode="inline";
             DockSide="right";PrioritizeLowestBattery=false;OfflineDisplayMode="sleep_label";
+            ShowNetworkSpeed=false;ShowDiskRead=false;
         }
         public TaskbarOverlaySettings Clone(){
             var copy=(TaskbarOverlaySettings)MemberwiseClone();
@@ -514,17 +517,20 @@ namespace AtkBattery {
         [DataMember(Order=0, EmitDefaultValue=false)] public string ToggleOutput;
         [DataMember(Order=1, EmitDefaultValue=false)] public string SwitchSpeaker;
         [DataMember(Order=2, EmitDefaultValue=false)] public string SwitchHeadset;
+        [DataMember(Order=3, EmitDefaultValue=false)] public string ToggleMicMute;
         public AudioHotkeySettings Clone() {
             return new AudioHotkeySettings {
                 ToggleOutput = ToggleOutput,
                 SwitchSpeaker = SwitchSpeaker,
-                SwitchHeadset = SwitchHeadset
+                SwitchHeadset = SwitchHeadset,
+                ToggleMicMute = ToggleMicMute
             };
         }
         public string ForSlot(string slot) {
             if(slot=="toggle")return ToggleOutput;
             if(slot=="speaker")return SwitchSpeaker;
             if(slot=="headset")return SwitchHeadset;
+            if(slot=="mic_mute")return ToggleMicMute;
             throw new ArgumentException("Unknown audio hotkey slot", "slot");
         }
         public void SetSlot(string slot, string value) {
@@ -532,14 +538,17 @@ namespace AtkBattery {
             if(slot=="toggle")ToggleOutput=normalized;
             else if(slot=="speaker")SwitchSpeaker=normalized;
             else if(slot=="headset")SwitchHeadset=normalized;
+            else if(slot=="mic_mute")ToggleMicMute=normalized;
             else throw new ArgumentException("Unknown audio hotkey slot", "slot");
         }
         public void Normalize() {
             ToggleOutput = AtkBatteryTray.GlobalHotkeySpec.Normalize(ToggleOutput);
             SwitchSpeaker = AtkBatteryTray.GlobalHotkeySpec.Normalize(SwitchSpeaker);
             SwitchHeadset = AtkBatteryTray.GlobalHotkeySpec.Normalize(SwitchHeadset);
+            ToggleMicMute = AtkBatteryTray.GlobalHotkeySpec.Normalize(ToggleMicMute);
             if(SwitchSpeaker!=null&&String.Equals(SwitchSpeaker,ToggleOutput,StringComparison.OrdinalIgnoreCase))SwitchSpeaker=null;
             if(SwitchHeadset!=null&&(String.Equals(SwitchHeadset,ToggleOutput,StringComparison.OrdinalIgnoreCase)||String.Equals(SwitchHeadset,SwitchSpeaker,StringComparison.OrdinalIgnoreCase)))SwitchHeadset=null;
+            if(ToggleMicMute!=null&&(String.Equals(ToggleMicMute,ToggleOutput,StringComparison.OrdinalIgnoreCase)||String.Equals(ToggleMicMute,SwitchSpeaker,StringComparison.OrdinalIgnoreCase)||String.Equals(ToggleMicMute,SwitchHeadset,StringComparison.OrdinalIgnoreCase)))ToggleMicMute=null;
         }
     }
 

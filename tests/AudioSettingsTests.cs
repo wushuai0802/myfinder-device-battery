@@ -143,6 +143,41 @@ static class AudioSettingsTests {
                 typeof(TrayContext).GetField("audioNeedsReconcile",flags).SetValue(owner,false);
                 owner.HandleAudioHotkey(GlobalHotkeyManager.IdSwitchSpeaker);
                 Check(!String.IsNullOrEmpty(owner.GetFeedback().AudioFailure),"hotkey dispatch without an output surfaces failure");
+                owner.Audio=new AudioReading {OperationSucceeded=true,MicrophoneAvailable=false};
+                Check(!String.IsNullOrEmpty(owner.AudioHotkeyReadinessWarning("mic_mute")),"mic mute hotkey warns when no microphone is available");
+                int muteCalls=0;bool? lastMuteArg=null;
+                typeof(TrayContext).GetField("writeMute",flags).SetValue(owner,(Func<bool,AudioReading>)delegate(bool mute){muteCalls++;lastMuteArg=mute;return new AudioReading {OperationSucceeded=true,MicrophoneAvailable=true,MicrophoneId="mic-1",MicrophoneMuted=mute,TimestampUtc=DateTime.UtcNow};});
+                owner.Audio=new AudioReading {OperationSucceeded=true,MicrophoneAvailable=true,MicrophoneId="mic-1",MicrophoneMuted=false,TimestampUtc=DateTime.UtcNow};
+                typeof(TrayContext).GetField("audioCheckedUtc",flags).SetValue(owner,DateTime.UtcNow);
+                typeof(TrayContext).GetField("audioNeedsReconcile",flags).SetValue(owner,false);
+                Check(String.IsNullOrEmpty(owner.AudioHotkeyReadinessWarning("mic_mute")),"mic mute hotkey ready when default mic is present");
+                owner.HandleAudioHotkey(GlobalHotkeyManager.IdToggleMicMute);
+                var waitMute=DateTime.UtcNow.AddSeconds(3);
+                while(muteCalls==0&&DateTime.UtcNow<waitMute){System.Windows.Forms.Application.DoEvents();System.Threading.Thread.Sleep(5);}
+                Check(muteCalls==1&&lastMuteArg==true,"#3780 mic mute hotkey dispatches ToggleMicrophoneMute (calls="+muteCalls+", mute="+lastMuteArg+")");
+                var hkDup=new AudioHotkeySettings {ToggleOutput="Ctrl+Alt+M",SwitchSpeaker="Ctrl+Alt+S",SwitchHeadset="Ctrl+Alt+H",ToggleMicMute="ctrl+alt+m"};
+                hkDup.Normalize();
+                Check(hkDup.ToggleMicMute==null,"#3780 ToggleMicMute deduplicates against ToggleOutput");
+                hkDup.ToggleMicMute="Ctrl+Alt+K";
+                string rtPath=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"mf-mic-hk-rt-"+Guid.NewGuid().ToString("N")+".json");
+                try {
+                    var prefRt=new AudioBindings {AudioHotkeys=hkDup};
+                    DeviceSettings.SaveBindings(rtPath,prefRt);
+                    var loadedRt=DeviceSettings.LoadBindings(rtPath);
+                    Check(loadedRt.AudioHotkeys!=null&&loadedRt.AudioHotkeys.ToggleMicMute=="Ctrl+Alt+K","#3780 ToggleMicMute persists round-trip");
+                } finally { if(System.IO.File.Exists(rtPath))System.IO.File.Delete(rtPath); }
+                var prevRegMic=GlobalHotkeyManager.RegisterOverride;var prevUnregMic=GlobalHotkeyManager.UnregisterOverride;
+                try {
+                    int regMic=0,unregMic=0;
+                    GlobalHotkeyManager.RegisterOverride=delegate(IntPtr h,int id,uint m,uint v){if(id==GlobalHotkeyManager.IdToggleMicMute)regMic++;return true;};
+                    GlobalHotkeyManager.UnregisterOverride=delegate(IntPtr h,int id){if(id==GlobalHotkeyManager.IdToggleMicMute)unregMic++;return true;};
+                    using(var mgr=new GlobalHotkeyManager()) {
+                        mgr.Apply(new IntPtr(321),new AudioHotkeySettings {ToggleMicMute="Ctrl+Alt+K"});
+                        Check(regMic==1&&mgr.IsRegistered(GlobalHotkeyManager.IdToggleMicMute),"#3780 GlobalHotkeyManager registers IdToggleMicMute");
+                    }
+                    Check(unregMic==1,"#3780 GlobalHotkeyManager unregisters IdToggleMicMute on dispose");
+                } finally { GlobalHotkeyManager.RegisterOverride=prevRegMic;GlobalHotkeyManager.UnregisterOverride=prevUnregMic; }
+                owner.Audio=new AudioReading {OperationSucceeded=true};
                 typeof(TrayContext).GetField("audioActionFailure",flags).SetValue(owner,"权限不足（Win32 5）");
                 typeof(TrayContext).GetField("audioFailureAt",flags).SetValue(owner,DateTime.UtcNow);
                 typeof(TrayContext).GetField("audioNeedsReconcile",flags).SetValue(owner,true);

@@ -24,6 +24,8 @@ namespace AtkBatteryTray {
         internal int WarningThreshold = 20;
         internal int CriticalThreshold = 15;
         internal AtkBattery.WirelessBudsInfo Buds;
+        internal bool IsMonitor;
+        internal string ValueText;
         internal bool Present = true;
         internal float Weight = 1f;
         internal float WeightVel;
@@ -342,6 +344,9 @@ namespace AtkBatteryTray {
                         if (!ringCompact && !stacked && sl.Kind == "earbuds" && sl.Buds != null && sl.Buds.HasAnyReading && ebMode == "inline") {
                             slotBaseW = Math.Max(itemBaseW, showIcons ? 84f : 66f);
                         }
+                        if (sl.IsMonitor || TaskbarOverlayRenderer.IsNetworkMonitor(sl.Id)) {
+                            slotBaseW = TaskbarOverlayRenderer.MonitorItemWidth(sl.Id, itemBaseW, showIcons, stacked, ringCompact);
+                        }
                         widthSum += sl.Weight * slotBaseW;
                     }
                 }
@@ -625,6 +630,8 @@ namespace AtkBatteryTray {
                         WarningThreshold = it.WarningThreshold,
                         CriticalThreshold = it.CriticalThreshold,
                         Buds = it.Buds,
+                        IsMonitor = it.IsMonitor,
+                        ValueText = it.ValueText,
                         Present = true,
                         Weight = 1f,
                         WeightVel = 0f,
@@ -683,6 +690,8 @@ namespace AtkBatteryTray {
                     s.WarningThreshold = next.WarningThreshold;
                     s.CriticalThreshold = next.CriticalThreshold;
                     s.Buds = next.Buds;
+                    s.IsMonitor = next.IsMonitor;
+                    s.ValueText = next.ValueText;
 
                     if (nowCharging && !wasCharging) {
                         TriggerEvent(MicroAnimEventType.Charge, s.Id, nowMs);
@@ -716,6 +725,8 @@ namespace AtkBatteryTray {
                             WarningThreshold = it.WarningThreshold,
                             CriticalThreshold = it.CriticalThreshold,
                             Buds = it.Buds,
+                            IsMonitor = it.IsMonitor,
+                            ValueText = it.ValueText,
                             Present = true,
                             Weight = 0.001f,
                             WeightVel = 0f,
@@ -880,6 +891,9 @@ namespace AtkBatteryTray {
                         var d = activeSlots[i];
                         bool isTwsDual = !isRingCompact && !isStacked && d.Fresh && d.Kind == "earbuds" && d.Buds != null && d.Buds.HasAnyReading && ebMode != "lowest";
                         float curItemBaseW = (isTwsDual && ebMode == "inline") ? Math.Max(itemBaseW, showIcons ? 84f : 66f) : itemBaseW;
+                        if (d.IsMonitor || TaskbarOverlayRenderer.IsNetworkMonitor(d.Id)) {
+                            curItemBaseW = TaskbarOverlayRenderer.MonitorItemWidth(d.Id, itemBaseW, showIcons, isStacked, isRingCompact);
+                        }
                         float slotW = d.Weight * curItemBaseW;
                         float slotAlpha = MicroAnimationEngine.Clamp01(d.Alpha * normalLayerAlpha * Math.Min(1f, d.Weight * 1.45f));
                         var sem = MicroAnimationEngine.ResolveSemantics(d.Percent, d.Fresh, d.Charging, semMode, pal, !darkInk, d.WarningThreshold, d.CriticalThreshold);
@@ -917,7 +931,28 @@ namespace AtkBatteryTray {
                             }
                         }
 
-                        if (isTwsDual) {
+                        if (d.IsMonitor) {
+                            Color mValFg = hasCustomFg ? customFg : pal.Foreground;
+                            Color mLblFg = hasCustomFg ? MicroAnimationEngine.WithAlpha(customFg, 0.72f) : pal.Muted;
+                            if (isRingCompact) {
+                                string shortV = TaskbarOverlayRenderer.MonitorValueCompact(d.ValueText);
+                                float shortFont = shortV.Length >= 9 ? 6.2f : (shortV.Length >= 6 ? 6.8f : (shortV.Length >= 5 ? 7.2f : 8.4f));
+                                CompactRenderer.DrawLabel(g, shortV, new RectangleF(cursorX, topY, curItemBaseW, bounds.Height), shortFont, true, MicroAnimationEngine.WithAlpha(mValFg, slotAlpha), StringAlignment.Center, StringTrimming.None);
+                            } else if (isStacked) {
+                                CompactRenderer.DrawLabel(g, d.Name ?? "", new RectangleF(cursorX, topY + 1.5f, curItemBaseW, 11.5f), 7.2f, false, MicroAnimationEngine.WithAlpha(mLblFg, slotAlpha), StringAlignment.Center, StringTrimming.None);
+                                string stackedVal = TaskbarOverlayRenderer.MonitorValueCompact(d.ValueText);
+                                float stackedFont = stackedVal.Length >= 9 ? 6.6f : (stackedVal.Length >= 6 ? 7.4f : 8.4f);
+                                CompactRenderer.DrawLabel(g, stackedVal, new RectangleF(cursorX, topY + 13.5f, curItemBaseW, 13f), stackedFont, true, MicroAnimationEngine.WithAlpha(mValFg, slotAlpha), StringAlignment.Center, StringTrimming.None);
+                            } else {
+                                TaskbarOverlayRenderer.PaintMonitorStandard(
+                                    g, d.Name, d.ValueText,
+                                    new RectangleF(cursorX, topY, curItemBaseW, bounds.Height),
+                                    MicroAnimationEngine.WithAlpha(mLblFg, slotAlpha),
+                                    MicroAnimationEngine.WithAlpha(mValFg, slotAlpha),
+                                    MicroAnimationEngine.WithAlpha(blend.ScrimColor, slotAlpha),
+                                    blend.NeedsTextScrim);
+                            }
+                        } else if (isTwsDual) {
                             // Contract B: TWS dual earbud readout (inline L80 R75 or stacked two-row L / R, dimming in-case/offline buds).
                             float tx = cursorX;
                             float tw = curItemBaseW;

@@ -113,7 +113,7 @@
     },
     {
       "type": "pill",
-      "x": 172,
+      "x": 164,
       "y": 10,
       "width": 44,
       "height": 16,
@@ -124,7 +124,7 @@
     },
     {
       "type": "text",
-      "x": 172,
+      "x": 164,
       "y": 10,
       "width": 44,
       "height": 16,
@@ -138,9 +138,9 @@
     },
     {
       "type": "text",
-      "x": 212,
+      "x": 208,
       "y": 8,
-      "width": 44,
+      "width": 48,
       "height": 19,
       "text": "{chargingIcon}{percentText}",
       "fontFamily": "Segoe UI",

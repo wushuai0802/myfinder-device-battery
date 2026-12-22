@@ -1246,6 +1246,8 @@ namespace AtkBatteryTray {
             internal int WarningThreshold = 20;
             internal int CriticalThreshold = 15;
             internal WirelessBudsInfo Buds;
+            internal bool IsMonitor;
+            internal string ValueText;
         }
 
         internal static List<Item> CollectItems(TrayContext owner, int maxDevices) {
@@ -1254,7 +1256,7 @@ namespace AtkBatteryTray {
             return CollectItems(owner, maxDevices, hideOffline);
         }
 
-        internal static List<Item> CollectItems(TrayContext owner, int maxDevices, bool hideOfflineDevices, IList<string> customOrder = null) {
+        internal static List<Item> CollectItems(TrayContext owner, int maxDevices, bool hideOfflineDevices, IList<string> customOrder = null, bool includeMonitors = false) {
             var list = new List<Item>();
             if (owner == null) return list;
             int limit = Math.Max(1, Math.Min(TaskbarOverlaySettings.MaxAllowedDevices, maxDevices));
@@ -1424,7 +1426,96 @@ namespace AtkBatteryTray {
             } else if (list.Count > limit) {
                 list.RemoveRange(limit, list.Count - limit);
             }
+            if (includeMonitors) {
+                AppendMonitorItems(list, pref != null ? pref.TaskbarOverlay : null);
+            }
             return list;
+        }
+
+        // 在设备条目末尾追加只读系统监控条目（不计入 MaxDevices，空间拥挤时优先被裁减）。
+        internal static void AppendMonitorItems(List<Item> list, TaskbarOverlaySettings cfg) {
+            if (list == null) return;
+            bool showNet = cfg != null && cfg.ShowNetworkSpeed;
+            bool showDisk = cfg != null && cfg.ShowDiskRead;
+            SystemMonitorSampler.SetEnabled(showNet, showDisk);
+            if (!showNet && !showDisk) return;
+            if (showNet && SystemMonitorSampler.NetworkAvailable) {
+                list.Add(new Item {
+                    Id = "monitor_net",
+                    Name = "网速",
+                    Kind = "monitor",
+                    ValueText = "↓" + SystemMonitorSampler.FormatRate(SystemMonitorSampler.NetworkDownBytesPerSecond)
+                        + "\n↑" + SystemMonitorSampler.FormatRate(SystemMonitorSampler.NetworkUpBytesPerSecond),
+                    IsMonitor = true,
+                    Fresh = true
+                });
+            }
+            if (showDisk && SystemMonitorSampler.DiskAvailable) {
+                list.Add(new Item {
+                    Id = "monitor_disk_read",
+                    Name = "硬盘读",
+                    Kind = "monitor",
+                    ValueText = SystemMonitorSampler.FormatRate(SystemMonitorSampler.DiskReadBytesPerSecond),
+                    IsMonitor = true,
+                    Fresh = true
+                });
+            }
+        }
+
+        internal static bool IsNetworkMonitor(string id) {
+            return String.Equals(id, "monitor_net", StringComparison.Ordinal);
+        }
+
+        internal static float NetworkMonitorWidth(float itemBaseW, bool showIcons, bool stacked, bool ringCompact) {
+            float w = ringCompact ? 46f : (stacked ? 52f : (showIcons ? 96f : 90f));
+            return Math.Max(itemBaseW, w);
+        }
+
+        internal static float MonitorItemWidth(string id, float itemBaseW, bool showIcons, bool stacked, bool ringCompact) {
+            if (IsNetworkMonitor(id)) return NetworkMonitorWidth(itemBaseW, showIcons, stacked, ringCompact);
+            if (ringCompact || stacked) return itemBaseW;
+            return Math.Max(itemBaseW, showIcons ? 84f : 80f);
+        }
+
+        internal static string[] MonitorValueLines(string valueText) {
+            string raw = valueText ?? "--";
+            if (raw.Length == 0) return new[] { "--" };
+            return raw.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+        }
+
+        internal static string MonitorValueCompact(string valueText) {
+            string raw = (valueText ?? "--").Replace("\r", "").Replace("\n", " ");
+            return raw.Replace("/s", "");
+        }
+
+        internal static void PaintMonitorStandard(Graphics g, string name, string valueText, RectangleF rect, Color lblFg, Color valFg, Color scrimColor, bool needsScrim) {
+            if (g == null || rect.Width < 4f || rect.Height < 4f) return;
+            string title = name ?? "";
+            string[] lines = MonitorValueLines(valueText);
+            float titleW = title.Length >= 3 ? 29f : 20f;
+            titleW = Math.Min(titleW, Math.Max(8f, rect.Width * 0.45f));
+            float valX = rect.X + titleW + 2f;
+            float valW = Math.Max(6f, rect.Width - titleW - 2f);
+            var lblRect = new RectangleF(rect.X, rect.Y, titleW, rect.Height);
+            if (needsScrim) CompactRenderer.DrawLabel(g, title, new RectangleF(lblRect.X, lblRect.Y + 0.7f, lblRect.Width, lblRect.Height), 8.4f, false, scrimColor, StringAlignment.Near, StringTrimming.None);
+            CompactRenderer.DrawLabel(g, title, lblRect, 8.4f, false, lblFg, StringAlignment.Near, StringTrimming.None);
+            if (lines.Length <= 1) {
+                string v = lines.Length == 0 ? "--" : lines[0];
+                float vf = v.Length >= 9 ? 8.8f : (v.Length >= 6 ? 9.6f : 10.4f);
+                var vr = new RectangleF(valX, rect.Y, valW, rect.Height);
+                if (needsScrim) CompactRenderer.DrawLabel(g, v, new RectangleF(vr.X, vr.Y + 0.7f, vr.Width, vr.Height), vf, true, scrimColor, StringAlignment.Center, StringTrimming.None);
+                CompactRenderer.DrawLabel(g, v, vr, vf, true, valFg, StringAlignment.Center, StringTrimming.None);
+            } else {
+                float lineH = (rect.Height - 4f) / lines.Length;
+                for (int i = 0; i < lines.Length; i++) {
+                    string v = lines[i];
+                    if (String.IsNullOrEmpty(v)) continue;
+                    float vf = v.Length >= 9 ? 7.4f : (v.Length >= 6 ? 8.0f : 8.6f);
+                    var vr = new RectangleF(valX, rect.Y + 2f + i * lineH, valW, lineH);
+                    if (needsScrim) CompactRenderer.DrawLabel(g, v, new RectangleF(vr.X, vr.Y + 0.6f, vr.Width, vr.Height), vf, true, scrimColor, StringAlignment.Center, StringTrimming.None);
+                    CompactRenderer.DrawLabel(g, v, vr, vf, true, valFg, StringAlignment.Center, StringTrimming.None);
+                }
+            }
         }
 
         internal static Size ComputeLogicalSize(List<Item> items, bool showIcons) {
@@ -1448,14 +1539,32 @@ namespace AtkBatteryTray {
                 int itemW = 28;
                 int padX = 5;
                 int hGap = 3;
-                int totalW = padX * 2 + count * itemW + Math.Max(0, count - 1) * hGap;
+                int ringSumW = 0;
+                if (items != null && items.Count > 0) {
+                    for (int i = 0; i < items.Count; i++) {
+                        int w = items[i] != null && items[i].IsMonitor
+                            ? (int)Math.Ceiling(MonitorItemWidth(items[i].Id, itemW, showIcons, false, true))
+                            : itemW;
+                        ringSumW += w;
+                    }
+                } else ringSumW = itemW;
+                int totalW = padX * 2 + ringSumW + Math.Max(0, count - 1) * hGap;
                 return new Size(totalW, 28);
             }
             if (String.Equals(layoutMode, "stacked", StringComparison.OrdinalIgnoreCase)) {
                 int itemW = 34;
                 int padX = 6;
                 int hGap = 4;
-                int totalW = padX * 2 + count * itemW + Math.Max(0, count - 1) * hGap;
+                int stackedSumW = 0;
+                if (items != null && items.Count > 0) {
+                    for (int i = 0; i < items.Count; i++) {
+                        int w = items[i] != null && items[i].IsMonitor
+                            ? (int)Math.Ceiling(MonitorItemWidth(items[i].Id, itemW, showIcons, true, false))
+                            : itemW;
+                        stackedSumW += w;
+                    }
+                } else stackedSumW = itemW;
+                int totalW = padX * 2 + stackedSumW + Math.Max(0, count - 1) * hGap;
                 return new Size(totalW, 30);
             }
             int stdItemW = showIcons ? 66 : 46;
@@ -1476,7 +1585,9 @@ namespace AtkBatteryTray {
                 for (int i = 0; i < items.Count; i++) {
                     var it = items[i];
                     bool isInlineBuds = it != null && it.Kind == "earbuds" && it.Buds != null && it.Buds.HasAnyReading && ebMode == "inline";
-                    sumW += isInlineBuds ? (showIcons ? 84 : 66) : stdItemW;
+                    sumW += it != null && it.IsMonitor
+                        ? (int)Math.Ceiling(MonitorItemWidth(it.Id, stdItemW, showIcons, false, false))
+                        : (isInlineBuds ? (showIcons ? 84 : 66) : stdItemW);
                 }
             } else {
                 sumW = stdItemW;
@@ -1520,6 +1631,22 @@ namespace AtkBatteryTray {
                 for (int i = 0; i < items.Count; i++) {
                     var it = items[i];
                     if (it == null) continue;
+                    if (it.IsMonitor) {
+                        Color monValFg = VisualDesign.HighContrast ? SystemColors.WindowText : (hasCustomFg ? customFg : flatPal.Foreground);
+                        Color monLblFg = VisualDesign.HighContrast ? SystemColors.WindowText : (hasCustomFg ? MicroAnimationEngine.WithAlpha(customFg, 0.72f) : flatPal.Muted);
+                        CompactRenderer.DrawLabel(g, it.Name ?? "", new RectangleF(1f, y, Math.Max(1f, size.Width - 2f), 12f), Math.Max(7.2f, fontSize - 2.6f), false, monLblFg, StringAlignment.Center, StringTrimming.None);
+                        string monText = MonitorValueCompact(it.ValueText);
+                        float monFont = Math.Max(6.2f, Math.Min(fontSize - 0.8f, (size.Width - 4f) / Math.Max(1f, monText.Length) * 1.55f));
+                        CompactRenderer.DrawLabel(g, monText, new RectangleF(1f, y + (showIcons ? 15f : 12f), Math.Max(1f, size.Width - 2f), 14f), monFont, true, monValFg, StringAlignment.Center, StringTrimming.None);
+                        if (i < items.Count - 1 && size.Width > 14f) {
+                            float monSepY = y + itemH + gap / 2f;
+                            using (var pen = new Pen(flatPal.Divider, 1f)) {
+                                g.DrawLine(pen, 7f, monSepY, size.Width - 7f, monSepY);
+                            }
+                        }
+                        y += itemH + gap;
+                        continue;
+                    }
                     bool charging = it.Fresh && it.Charging;
                     bool showDimmedPercent = !it.Fresh
                         && String.Equals(TaskbarOverlaySettings.NormalizeOfflineDisplayMode(offlineDisplayMode), "dimmed_percent", StringComparison.Ordinal)
@@ -1551,6 +1678,9 @@ namespace AtkBatteryTray {
 
                     string pct = !it.Fresh ? (showDimmedPercent ? (it.Percent.Value + "%") : "休眠") : (it.Percent.HasValue ? (it.Percent.Value + "%") : "--");
                     float itemFont = (!it.Fresh && !showDimmedPercent) ? Math.Max(8.5f, fontSize - 0.8f) : (pct.Length >= 4 && !showIcons && charging ? Math.Max(8.0f, fontSize - 1.2f) : fontSize);
+                    if (pct.Length >= 4 && size.Width <= 46f) {
+                        itemFont = (charging && !showIcons) ? Math.Min(itemFont, 9.5f) : Math.Min(itemFont, 10.5f);
+                    }
                     if (!showIcons && charging) {
                         MicroAnimationEngine.DrawFlatBolt(g, 5.5f, textTop + 7.5f, 7.5f, VisualDesign.HighContrast ? SystemColors.WindowText : sem.Gauge);
                         CompactRenderer.DrawLabel(g, pct, new RectangleF(9f, textTop, Math.Max(1f, size.Width - 10f), 16f), itemFont, true, fg, StringAlignment.Center, StringTrimming.None);
@@ -1586,6 +1716,20 @@ namespace AtkBatteryTray {
             for (int i = 0; i < items.Count; i++) {
                 var it = items[i];
                 if (it == null) continue;
+                if (it.IsMonitor) {
+                    float monW = MonitorItemWidth(it.Id, itemW, showIcons, false, false);
+                    Color monValFg = VisualDesign.HighContrast ? SystemColors.WindowText : (hasCustomFg ? customFg : flatPal.Foreground);
+                    Color monLblFg = VisualDesign.HighContrast ? SystemColors.WindowText : (hasCustomFg ? MicroAnimationEngine.WithAlpha(customFg, 0.72f) : flatPal.Muted);
+                    PaintMonitorStandard(g, it.Name, it.ValueText, new RectangleF(x, 0f, monW, size.Height), monLblFg, monValFg, Color.Empty, false);
+                    if (i < items.Count - 1 && size.Height > 12f) {
+                        float monSepX = x + monW + hGap / 2f;
+                        using (var pen = new Pen(flatPal.Divider, 1f)) {
+                            g.DrawLine(pen, monSepX, 6f, monSepX, size.Height - 6f);
+                        }
+                    }
+                    x += monW + hGap;
+                    continue;
+                }
                 bool charging = it.Fresh && it.Charging;
                 bool showDimmedPercent = !it.Fresh
                     && String.Equals(TaskbarOverlaySettings.NormalizeOfflineDisplayMode(offlineDisplayMode), "dimmed_percent", StringComparison.Ordinal)
@@ -1611,7 +1755,7 @@ namespace AtkBatteryTray {
                 }
 
                 string pct = !it.Fresh ? (showDimmedPercent ? (it.Percent.Value + "%") : "休眠") : (it.Percent.HasValue ? (it.Percent.Value + "%") : "--");
-                float itemFont = (!it.Fresh && !showDimmedPercent) ? 10.5f : (charging && pct.Length >= 4 ? 10.8f : 11.5f);
+                float itemFont = (!it.Fresh && !showDimmedPercent) ? 10.5f : (charging && pct.Length >= 4 ? 10.4f : 11.5f);
                 if (charging) {
                     float boltSize = 8.5f;
                     float boltX = showIcons ? (textX - 1f) : (textX + 1f);
@@ -2347,7 +2491,7 @@ namespace AtkBatteryTray {
                     hideDeviceMenu = new ToolStripMenuItem("隐藏任务栏设备");
                     var addedIds = new HashSet<string>(StringComparer.Ordinal);
                     foreach (var it in items) {
-                        if (it == null || String.IsNullOrEmpty(it.Id) || !addedIds.Add(it.Id)) continue;
+                        if (it == null || it.IsMonitor || String.IsNullOrEmpty(it.Id) || !addedIds.Add(it.Id)) continue;
                         string hideId = it.Id;
                         string label = (String.IsNullOrWhiteSpace(it.Name) ? "设备" : it.Name) + (it.Fresh ? "" : "（休眠）");
                         var hideOne = new ToolStripMenuItem(label);
@@ -2693,7 +2837,7 @@ namespace AtkBatteryTray {
                     var it = list[i];
                     if (it == null) continue;
                     string iconPath = curPref == null ? null : curPref.CustomIconForDevice(it.Id);
-                    sb.Append(it.Id ?? "").Append(':').Append(it.Kind).Append(':').Append(it.Percent.HasValue ? it.Percent.Value.ToString() : "-").Append(':').Append(it.Fresh).Append(':').Append(it.Charging).Append(':').Append(it.Buds != null ? it.Buds.Key : "").Append(':').Append(iconPath ?? "").Append(';');
+                    sb.Append(it.Id ?? "").Append(':').Append(it.Kind).Append(':').Append(it.Percent.HasValue ? it.Percent.Value.ToString() : "-").Append(':').Append(it.Fresh).Append(':').Append(it.Charging).Append(':').Append(it.Buds != null ? it.Buds.Key : "").Append(':').Append(iconPath ?? "").Append(':').Append(it.ValueText ?? "").Append(';');
                 }
             }
             return sb.ToString();
@@ -2720,7 +2864,10 @@ namespace AtkBatteryTray {
             string effectiveDockSide = cfg.EffectiveDockSide(monKey);
             string desiredLayout = cfg.EffectiveLayoutMode(monKey);
             string desiredStyle = cfg.EffectiveOverlayStyle(monKey, pref.TaskbarOverlayStyle);
-            var collected = TaskbarOverlayRenderer.CollectItems(owner, cfg.MaxDevices, cfg.HideOfflineDevices, monOrder);
+            if (!cfg.Enabled || (!cfg.ShowNetworkSpeed && !cfg.ShowDiskRead)) {
+                SystemMonitorSampler.SetEnabled(false, false);
+            }
+            var collected = TaskbarOverlayRenderer.CollectItems(owner, cfg.MaxDevices, cfg.HideOfflineDevices, monOrder, cfg.Enabled && (cfg.ShowNetworkSpeed || cfg.ShowDiskRead));
 
             TaskbarEnvironmentSnapshot snap = probeFunc();
             int desiredWatchMs = (snap != null && snap.AutoHideEnabled && snap.AutoHideRevealed) ? 160 : 400;

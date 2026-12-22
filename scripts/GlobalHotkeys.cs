@@ -199,6 +199,7 @@ namespace AtkBatteryTray {
         internal const int IdToggleOutput = 0x4D01;
         internal const int IdSwitchSpeaker = 0x4D02;
         internal const int IdSwitchHeadset = 0x4D03;
+        internal const int IdToggleMicMute = 0x4D04;
 
         [DllImport("user32.dll", SetLastError = true)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
@@ -296,6 +297,7 @@ namespace AtkBatteryTray {
             RegisterSlotLocked(hwnd, IdToggleOutput, "toggle", lastSettings.ToggleOutput, used);
             RegisterSlotLocked(hwnd, IdSwitchSpeaker, "speaker", lastSettings.SwitchSpeaker, used);
             RegisterSlotLocked(hwnd, IdSwitchHeadset, "headset", lastSettings.SwitchHeadset, used);
+            RegisterSlotLocked(hwnd, IdToggleMicMute, "mic_mute", lastSettings.ToggleMicMute, used);
         }
 
         void RegisterSlotLocked(IntPtr hwnd, int id, string slot, string raw, HashSet<string> used) {
@@ -306,7 +308,7 @@ namespace AtkBatteryTray {
                 return;
             }
             if (!used.Add(parsed.Canonical)) {
-                slotErrors[slot] = "与另一项音源快捷键冲突";
+                slotErrors[slot] = "与另一项音频快捷键冲突";
                 return;
             }
             bool ok = false;

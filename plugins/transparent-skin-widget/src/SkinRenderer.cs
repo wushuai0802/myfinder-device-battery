@@ -930,7 +930,7 @@ namespace MyFinderSkinWidget {
                         : StringAlignment.Near;
                     if (rect.Width < 1f) rect.Width = 120f;
                     if (rect.Height < 1f) rect.Height = el.FontSize + 6f;
-                    DrawContrastText(g, text, rect, el.FontFamily, el.FontSize, el.Bold, fg, align, halo, el.HaloWidth);
+                    DrawContrastText(g, text, rect, el.FontFamily, el.FontSize, el.Bold, fg, align, halo, el.HaloWidth, ShouldFitWithoutEllipsis(el, text));
                     break;
                 }
                 case "bar": {
@@ -1307,14 +1307,51 @@ namespace MyFinderSkinWidget {
             DrawContrastText(g, text, rect, "Consolas", 8.5f, true, fg, StringAlignment.Center, Color.Transparent, 0f);
         }
 
-        static void DrawContrastText(Graphics g, string text, RectangleF rect, string fontFamily, float fontSize, bool bold, Color fg, StringAlignment align, Color halo, float haloWidth) {
+        internal static bool ShouldFitWithoutEllipsis(SkinElement el, string expandedText) {
+            if (String.IsNullOrEmpty(expandedText)) return false;
+            if (el != null && IsBatteryTextElement(el)) return true;
+            if (expandedText.IndexOf('%') >= 0 && expandedText.Length <= 22) return true;
+            return false;
+        }
+
+        internal static float ComputeFittedFontPx(Graphics g, string text, string fontFamily, float fontSize, bool bold, float maxWidth) {
+            float safeFontPx = SanitizeFontSize(fontSize);
+            if (g == null || String.IsNullOrEmpty(text) || !SkinAnimationMath.IsFinite(maxWidth) || maxWidth <= 2f) return safeFontPx;
+            using (var sf = (StringFormat)StringFormat.GenericTypographic.Clone()) {
+                sf.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces;
+                using (var font = CreateFontSafe(fontFamily, safeFontPx, bold)) {
+                    float measured = g.MeasureString(text, font, 2000, sf).Width;
+                    if (measured <= maxWidth - 0.5f || measured <= 0.1f) return safeFontPx;
+                    float ratio = Math.Max(0.45f, (maxWidth - 1.0f) / measured);
+                    float candidate = Math.Max(7f, (float)Math.Floor(safeFontPx * ratio * 10f) / 10f);
+                    using (var checkFont = CreateFontSafe(fontFamily, candidate, bold)) {
+                        float reMeasured = g.MeasureString(text, checkFont, 2000, sf).Width;
+                        if (reMeasured > maxWidth - 0.5f && candidate > 7f) {
+                            candidate = Math.Max(7f, candidate * ((maxWidth - 1.0f) / reMeasured));
+                        }
+                    }
+                    return candidate;
+                }
+            }
+        }
+
+        static void DrawContrastText(Graphics g, string text, RectangleF rect, string fontFamily, float fontSize, bool bold, Color fg, StringAlignment align, Color halo, float haloWidth, bool fitWithoutEllipsis = false) {
             if (g == null || String.IsNullOrEmpty(text)) return;
             if (!SkinAnimationMath.IsFinite(rect.X) || !SkinAnimationMath.IsFinite(rect.Y)
                 || !SkinAnimationMath.IsFinite(rect.Width) || !SkinAnimationMath.IsFinite(rect.Height)
                 || rect.Width <= 0f || rect.Height <= 0f) return;
-            float safeFontPx = SanitizeFontSize(fontSize);
+            float safeFontPx = fitWithoutEllipsis ? ComputeFittedFontPx(g, text, fontFamily, fontSize, bold, rect.Width) : SanitizeFontSize(fontSize);
+            StringFormat sf = fitWithoutEllipsis
+                ? (StringFormat)StringFormat.GenericTypographic.Clone()
+                : new StringFormat { Alignment = align, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap };
+            if (fitWithoutEllipsis) {
+                sf.Alignment = align;
+                sf.LineAlignment = StringAlignment.Center;
+                sf.Trimming = StringTrimming.None;
+                sf.FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces;
+            }
             using (var font = CreateFontSafe(fontFamily, safeFontPx, bold))
-            using (var sf = new StringFormat { Alignment = align, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap }) {
+            using (sf) {
                 if (halo.A > 0 && SkinAnimationMath.IsFinite(haloWidth) && haloWidth > 0.1f) {
                     float d = Math.Min(SkinSecurity.MaxHaloWidth, Math.Max(0.8f, haloWidth));
                     float[] ox = { -d, d, 0f, 0f, 0f };

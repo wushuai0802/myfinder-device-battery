@@ -17,7 +17,7 @@
   },
   "layout": {
     "mode": "horizontal",
-    "itemWidth": 82,
+    "itemWidth": 90,
     "itemHeight": 30,
     "gap": 10,
     "maxDevices": 4,
@@ -49,7 +49,7 @@
       "type": "text",
       "x": 30,
       "y": 2,
-      "width": 44,
+      "width": 50,
       "height": 26,
       "text": "{percentText}",
       "fontFamily": "Segoe UI",
@@ -66,7 +66,7 @@
     {
       "type": "icon",
       "icon": "bolt",
-      "x": 70,
+      "x": 78,
       "y": 9,
       "width": 11,
       "height": 11,
