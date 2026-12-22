@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "id": "jamesdonkey_a3",
+  "name": "贱驴 A3 三模无线键盘（A3-U 2.4G 接收器）",
+  "kind": "keyboard",
+  "verificationLevel": "C",
+  "source": {
+    "project": "MyFinder user hardware capture; battery-hub HS6209 status command",
+    "url": "https://github.com/battery-hub/battery-hub/blob/679d47d18217f5e9306f1ff5043fd5089b1f4ce3/src/main/hid/drivers/hs6209.js",
+    "revision": "2026-12-22-a3u-capture",
+    "license": "MIT (battery-hub HS6209 framing); independently captured and restated read-only protocol facts, no third-party code copied",
+    "origin": "Live capture 2026-12-22: 05AC:024F product string \"A3-U\" (JamesDonkey A3 2.4G receiver) exposes MI_02 Col01 FFB5:0001 with Report 0xB5 8-byte in/out; the same read-only B5 01 status query used by raigor_1ea7.json (battery-hub hs6209.js).",
+    "evidence": "05AC:024F \"A3-U\" MI_02 FFB5:0001 (i/o B5=8/8). Read-only query B5 01 00 00 00 00 00 00 -> B5 01 01 38 00 00 00 00, percent byte 3 masked 0x7F = 56%. Byte 2 flags and charging are not interpreted; charging unknown. Grade C pending broader user validation."
+  },
+  "devices": [
+    {"vendorId": "05AC", "productId": "024F", "name": "贱驴 A3 无线键盘（A3-U）", "productString": "A3-U"}
+  ],
+  "collections": [{"usagePage": "FFB5", "usage": "0001"}],
+  "reports": {
+    "input": {"id": "B5", "length": 8},
+    "output": {"id": "B5", "length": 8}
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "status-01",
+      "transport": "output",
+      "request": "B5 01 00 00 00 00 00 00",
+      "timeoutMs": 1500,
+      "maxReads": 16,
+      "reply": {
+        "length": 8,
+        "match": [
+          {"at": 0, "eq": "B5"},
+          {"at": 1, "eq": "01"}
+        ],
+        "percent": {"at": 3, "min": 1, "max": 100, "mask": "7F"}
+      }
+    }
+  ]
+}
