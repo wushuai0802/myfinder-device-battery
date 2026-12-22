@@ -1,1926 +1,65 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows.Forms;
 using AtkBattery;
 
 namespace AtkBatteryTray {
-    public enum ControlCenterPage { Devices, Appearance, Placement, DesktopPlugins, Reminders, Diagnostics, Settings }
-
-    internal enum DeviceBatteryCapability { Supported, NoBatteryPlaceholder }
-
-    internal static class ControlCenterTokens {
-        internal const float RadiusCard = 10f;
-        internal const float RadiusControl = 6f;
-        internal const float RadiusBadge = 10f;
-        internal const int SidebarWidth = 188;
-        internal const int ButtonHeight = 30;
-        internal const int InputHeight = 30;
-        internal const int DividerInset = 20;
-
-        internal static float ScaleFor(Control control, float fallback = 1f) {
-            float s = control != null ? DialogDpi.Scale(control) : fallback;
-            if (s < 1f) s = Math.Max(1f, fallback);
-            return s;
-        }
-        internal static int Px(int logical, float scale) { return (int)Math.Round(logical * scale); }
-        internal static float Pxf(float logical, float scale) { return logical * scale; }
-        internal static Size Sz(int w, int h, float scale) { return new Size(Px(w, scale), Px(h, scale)); }
-        internal static Padding Pad(int all, float scale) { int v = Px(all, scale); return new Padding(v); }
-        internal static Padding Pad(int l, int t, int r, int b, float scale) { return new Padding(Px(l, scale), Px(t, scale), Px(r, scale), Px(b, scale)); }
-
-        static double Luma(Color c) {
-            Func<int, double> f = delegate(int v) { double x = v / 255.0; return x <= 0.03928 ? x / 12.92 : Math.Pow((x + 0.055) / 1.055, 2.4); };
-            return 0.2126 * f(c.R) + 0.7152 * f(c.G) + 0.0722 * f(c.B);
-        }
-
-        internal static double Contrast(Color a, Color b) {
-            double x = Luma(a), y = Luma(b);
-            if (x < y) { double t = x; x = y; y = t; }
-            return (x + 0.05) / (y + 0.05);
-        }
-
-        // Secondary (caption) text: slightly lifted in dark mode and guaranteed >= 4.5:1 (WCAG AA) on every control-center surface.
-        internal static Color SecondaryText(ThemePalette p, bool dark) {
-            if (VisualDesign.HighContrast) return p.Muted;
-            Color c = dark ? ThemePalette.Blend(p.Muted, p.Foreground, 38) : p.Muted;
-            for (int i = 0; i < 14; i++) {
-                if (Contrast(c, p.Card) >= 4.6 && Contrast(c, p.WindowBackground) >= 4.6 && Contrast(c, p.RaisedSurface) >= 4.6) break;
-                c = ThemePalette.Blend(c, dark ? Color.White : Color.Black, 22);
-            }
-            return c;
-        }
-
-        internal static string SymbolForKind(string kind) {
-            if (kind == "mouse" || kind == "headset" || kind == "speaker" || kind == "keyboard" || kind == "gamepad") return kind;
-            return "power";
-        }
-    }
-
-    internal static class ControlCenterIconLoader {
-        [DllImport("user32.dll", SetLastError = true)]
-        static extern bool DestroyIcon(IntPtr hIcon);
-
-        internal static Icon LoadWindowIcon(out bool ownsIcon) {
-            ownsIcon = false;
-            try {
-                string exe = Application.ExecutablePath;
-                if (!String.IsNullOrEmpty(exe) && File.Exists(exe)) {
-                    string baseName = Path.GetFileName(exe);
-                    if (String.Equals(baseName, "AtkMouseBattery.exe", StringComparison.OrdinalIgnoreCase)) {
-                        var extracted = Icon.ExtractAssociatedIcon(exe);
-                        if (extracted != null) { ownsIcon = true; return extracted; }
-                    }
-                }
-            } catch (Exception) { }
-
-            try {
-                string dir = AppDomain.CurrentDomain.BaseDirectory;
-                for (int i = 0; i < 4 && !String.IsNullOrEmpty(dir); i++) {
-                    string candidate = Path.Combine(dir, @"assets\app-icon.ico");
-                    if (File.Exists(candidate)) {
-                        ownsIcon = true;
-                        return new Icon(candidate, new Size(32, 32));
-                    }
-                    dir = Path.GetDirectoryName(dir);
-                }
-            } catch (Exception) { }
-
-            // Crisp vector fallback matching assets/app-icon.ico when running inside standalone test EXEs
-            ownsIcon = true;
-            return RenderBrandIcon(32);
-        }
-
-        internal static Icon RenderBrandIcon(int size) {
-            using (var bmp = new Bitmap(size, size)) {
-                using (var g = Graphics.FromImage(bmp)) {
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    g.Clear(Color.Transparent);
-                    DrawBrandGlyph(g, new RectangleF(1, 1, size - 2, size - 2), true);
-                }
-                IntPtr hIcon = bmp.GetHicon();
-                try {
-                    using (var temp = Icon.FromHandle(hIcon)) return (Icon)temp.Clone();
-                } finally {
-                    DestroyIcon(hIcon);
-                }
-            }
-        }
-
-        internal static void DrawBrandGlyph(Graphics g, RectangleF r, bool darkSurface) {
-            float rad = Math.Max(4f, r.Width * 0.24f);
-            Color bg = darkSurface ? Color.FromArgb(28, 33, 41) : Color.FromArgb(24, 30, 38);
-            CompactRenderer.Fill(g, r, bg, rad);
-            using (var borderPath = VisualDesign.RoundRect(r.X + 0.5f, r.Y + 0.5f, r.Width - 1f, r.Height - 1f, rad))
-            using (var borderPen = new Pen(Color.FromArgb(90, 255, 255, 255), 1f)) {
-                g.DrawPath(borderPen, borderPath);
-            }
-            float pad = r.Width * 0.22f;
-            var ring = new RectangleF(r.X + pad, r.Y + pad, r.Width - pad * 2f, r.Height - pad * 2f);
-            float stroke = Math.Max(2f, r.Width * 0.11f);
-            using (var trackPen = new Pen(Color.FromArgb(70, 255, 255, 255), stroke)) g.DrawEllipse(trackPen, ring);
-            using (var arcPen = new Pen(Color.FromArgb(74, 214, 146), stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
-                g.DrawArc(arcPen, ring, -90f, 285f);
-            }
-            float dot = Math.Max(2.5f, r.Width * 0.14f);
-            using (var dotBrush = new SolidBrush(Color.FromArgb(238, 244, 248))) {
-                g.FillEllipse(dotBrush, r.X + (r.Width - dot) / 2f, r.Y + (r.Height - dot) / 2f, dot, dot);
-            }
-        }
-    }
-
-    internal sealed class ControlCenterDeviceItem {
-        internal string Key;
-        internal string Name;
-        internal string Kind;
-        internal string Transport;
-        internal string StateText;
-        internal string VerificationText;
-        internal string NoBatteryReason;
-        internal DeviceBatteryCapability Capability;
-        internal BatteryView Battery;
-        internal WirelessCard Card;
-        internal UnadaptedDevice Unadapted;
-        internal bool CanRename;
-        internal bool CanHide;
-        internal bool Hidden;
-        internal bool CanPinTray;
-        internal bool PinnedTray;
-        internal bool CanStopFamily;
-        internal bool HasWritableDpi;
-        internal int[] DpiStages;
-        internal int ActiveDpiIndex;
-        internal int? CurrentDpi;
-        internal string DpiTargetToken;
-        internal bool IsNativeMouse;
-        internal bool IsNativeHeadset;
-        internal bool IsAudioOnly;
-    }
-
-    internal sealed class ControlCenterController : IDisposable {
-        readonly TrayContext owner;
-        readonly Action<string> copyText;
-        readonly Action<string> openLink;
-        ControlCenterForm active;
-        bool disposed;
-
-        internal ControlCenterController(TrayContext owner, Action<string> copyText = null, Action<string> openLink = null) {
-            this.owner = owner;
-            this.copyText = copyText ?? delegate(string text) { Clipboard.SetText(text); };
-            this.openLink = openLink ?? delegate(string url) { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true }); };
-        }
-
-        internal bool IsOpen { get { return !disposed && active != null && !active.IsDisposed; } }
-        internal ControlCenterForm ActiveForm { get { return IsOpen ? active : null; } }
-
-        internal void Show(ControlCenterPage page = ControlCenterPage.Devices) {
-            if (disposed) return;
-            if (active != null && !active.IsDisposed) {
-                active.SelectPage(page);
-                DialogVisibility.RestoreAndActivate(active);
-                return;
-            }
-            var form = new ControlCenterForm(owner, page, copyText, openLink);
-            form.FormClosed += delegate {
-                if (active == form) active = null;
-            };
-            active = form;
-            form.Show();
-            DialogVisibility.RestoreAndActivate(form);
-        }
-
-        internal void Activate() {
-            if (IsOpen) DialogVisibility.RestoreAndActivate(active);
-        }
-
-        internal void NotifyDataChanged() {
-            if (IsOpen) active.RefreshData();
-        }
-
-        internal void NotifyThemeChanged() {
-            if (IsOpen) active.RefreshTheme();
-        }
-
-        internal void CloseAndDispose() {
-            var form = active;
-            active = null;
-            if (form != null && !form.IsDisposed) {
-                form.Close();
-                if (!form.IsDisposed) form.Dispose();
-            }
-        }
-
-        public void Dispose() {
-            if (disposed) return;
-            disposed = true;
-            CloseAndDispose();
-        }
-    }
-
-    // Rounded Fluent/Linear surface card without jagged Region clipping or AntiAlias edge artifacts.
-    internal sealed class ControlCenterCard : Panel {
-        readonly ThemePalette palette;
-        readonly bool dark;
-        readonly float dpi;
-
-        internal ControlCenterCard(ThemePalette palette, bool dark, Padding padding, float dpi = 1f) {
-            this.palette = palette;
-            this.dark = dark;
-            this.dpi = Math.Max(1f, dpi);
-            AutoSize = true;
-            AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            int rim = ControlCenterTokens.Px(2, this.dpi);
-            Padding = new Padding(padding.Left + rim, padding.Top + rim, padding.Right + rim, padding.Bottom + rim);
-            BackColor = VisualDesign.HighContrast ? SystemColors.Window : palette.Card;
-            ForeColor = palette.Foreground;
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-        }
-
-        protected override void OnPaintBackground(PaintEventArgs e) {
-            // Paint entire background cleanly inside OnPaint using g.Clear() first to avoid GDI+ AntiAlias edge bleed.
-        }
-
-        protected override void OnPaint(PaintEventArgs e) {
-            var g = e.Graphics;
-            Color outerBg = Parent != null ? Parent.BackColor : palette.WindowBackground;
-            g.Clear(outerBg);
-            float scale = ControlCenterTokens.ScaleFor(this, dpi);
-            var st = g.Save();
-            g.ScaleTransform(scale, scale);
-            try {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                float lw = Width / scale, lh = Height / scale;
-
-                var rect = new RectangleF(1f, 1f, Math.Max(4f, lw - 2f), Math.Max(4f, lh - 2f));
-                Color fill = VisualDesign.HighContrast ? SystemColors.Window : palette.Card;
-                CompactRenderer.Fill(g, rect, fill, ControlCenterTokens.RadiusCard);
-
-                if (!VisualDesign.HighContrast && dark) {
-                    using (var rimPen = new Pen(Color.FromArgb(18, 255, 255, 255), 1f)) {
-                        g.DrawLine(rimPen, rect.Left + ControlCenterTokens.RadiusCard, rect.Top + 1f, rect.Right - ControlCenterTokens.RadiusCard, rect.Top + 1f);
-                    }
-                }
-
-                Color border = VisualDesign.HighContrast ? palette.Foreground : Color.FromArgb(dark ? 185 : 140, palette.Border);
-                using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, ControlCenterTokens.RadiusCard))
-                using (var pen = new Pen(border, 1f)) {
-                    g.DrawPath(pen, path);
-                }
-            } finally { g.Restore(st); }
-        }
-    }
-
-    internal enum ControlCenterButtonVariant { Secondary, Primary, Danger, Quiet, Segment }
-
-    internal sealed class ControlCenterButton : Control {
-        readonly ThemePalette palette;
-        readonly bool dark;
-        readonly ControlCenterButtonVariant variant;
-        readonly string symbolName;
-        readonly Font labelFont;
-        readonly float dpi;
-        bool hovered, pressed;
-        // Segment variant: the button paints its slice of a shared connected frame (see CreateTaskbarOffsetStepper).
-        internal Control FrameOwner;
-        internal bool SegmentLast;
-        internal bool StaticText;
-
-        internal void MakeStatic() {
-            StaticText = true;
-            TabStop = false;
-            Cursor = Cursors.Default;
-            AccessibleRole = AccessibleRole.StaticText;
-        }
-
-        internal ControlCenterButton(string text, ThemePalette palette, bool dark, Font font, ControlCenterButtonVariant variant = ControlCenterButtonVariant.Secondary, string symbolName = null, float dpi = 1f) {
-            Text = text ?? "";
-            this.palette = palette;
-            this.dark = dark;
-            this.variant = variant;
-            this.symbolName = symbolName;
-            this.labelFont = font;
-            this.dpi = Math.Max(1f, dpi);
-            TabStop = true;
-            Cursor = Cursors.Hand;
-            AccessibleName = Text;
-            AccessibleRole = AccessibleRole.PushButton;
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
-            BackColor = VisualDesign.HighContrast ? SystemColors.Window : palette.Card;
-
-            var measured = TextRenderer.MeasureText(Text, font, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
-            int iconSpace = String.IsNullOrEmpty(symbolName) ? 0 : ControlCenterTokens.Px(18, this.dpi);
-            Size = new Size(Math.Max(ControlCenterTokens.Px(68, this.dpi), measured.Width + iconSpace + ControlCenterTokens.Px(24, this.dpi)), ControlCenterTokens.Px(ControlCenterTokens.ButtonHeight, this.dpi));
-        }
-
-        void Trigger() {
-            if (!Enabled || StaticText) return;
-            OnClick(EventArgs.Empty);
-        }
-
-        protected override void OnMouseEnter(EventArgs e) { hovered = !StaticText; Invalidate(); base.OnMouseEnter(e); }
-        protected override void OnMouseLeave(EventArgs e) { hovered = false; pressed = false; Invalidate(); base.OnMouseLeave(e); }
-        protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left && Enabled && !StaticText) { pressed = true; Invalidate(); } base.OnMouseDown(e); }
-        protected override void OnMouseUp(MouseEventArgs e) {
-            bool fire = pressed && Enabled && ClientRectangle.Contains(e.Location);
-            pressed = false;
-            Invalidate();
-            base.OnMouseUp(e);
-            if (fire) Trigger();
-        }
-        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
-        protected override void OnLostFocus(EventArgs e) { pressed = false; Invalidate(); base.OnLostFocus(e); }
-        protected override void OnKeyDown(KeyEventArgs e) {
-            if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) { e.Handled = true; Trigger(); }
-            base.OnKeyDown(e);
-        }
-
-        float LabelLogicalPx(float scale) {
-            if (labelFont.Unit == GraphicsUnit.Pixel) return labelFont.Size / scale;
-            return labelFont.SizeInPoints * 1.33f;
-        }
-
-        protected override void OnPaint(PaintEventArgs e) {
-            var g = e.Graphics;
-            Color hostBg = Parent != null ? Parent.BackColor : BackColor;
-            g.Clear(hostBg);
-            float scale = ControlCenterTokens.ScaleFor(this, dpi);
-            var st = g.Save();
-            g.ScaleTransform(scale, scale);
-            try {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-                float lw = Width / scale, lh = Height / scale;
-                float labelPx = LabelLogicalPx(scale);
-
-                if (variant == ControlCenterButtonVariant.Segment) { PaintSegment(g, scale, lw, lh, labelPx); return; }
-                if (variant == ControlCenterButtonVariant.Quiet) { PaintQuiet(g, hostBg, lw, lh, labelPx); return; }
-                var rect = new RectangleF(1f, 1f, lw - 2f, lh - 2f);
-                Color fill, fg, border;
-                if (VisualDesign.HighContrast) {
-                    fill = pressed || hovered ? SystemColors.Highlight : SystemColors.Window;
-                    fg = !Enabled ? SystemColors.GrayText : (pressed || hovered ? SystemColors.HighlightText : SystemColors.WindowText);
-                    border = SystemColors.WindowText;
-                } else if (variant == ControlCenterButtonVariant.Primary) {
-                    fill = !Enabled ? palette.Track : palette.Selected;
-                    fg = !Enabled ? palette.Muted : palette.SelectedForeground;
-                    border = fill;
-                    if (Enabled && (hovered || pressed)) {
-                        var ov = palette.Interaction(pressed);
-                        fill = ThemePalette.Blend(fill, ov, ov.A);
-                    }
-                } else if (variant == ControlCenterButtonVariant.Danger) {
-                    Color red = ThemePalette.LevelColor(10, dark);
-                    fill = !Enabled ? palette.Card : (pressed ? Color.FromArgb(dark ? 42 : 28, red) : hovered ? Color.FromArgb(dark ? 28 : 18, red) : palette.Card);
-                    fg = !Enabled ? palette.Muted : red;
-                    border = !Enabled ? palette.Border : Color.FromArgb(dark ? 95 : 85, red);
-                } else {
-                    fill = !Enabled ? palette.Card : palette.RaisedSurface;
-                    fg = !Enabled ? palette.Muted : palette.Foreground;
-                    border = palette.Border;
-                    if (Enabled && (hovered || pressed)) {
-                        var ov = palette.Interaction(pressed);
-                        fill = ThemePalette.Blend(fill, ov, ov.A);
-                    }
-                }
-
-                CompactRenderer.Fill(g, rect, fill, ControlCenterTokens.RadiusControl);
-                using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, ControlCenterTokens.RadiusControl))
-                using (var pen = new Pen(border, 1f)) g.DrawPath(pen, path);
-
-                if (!String.IsNullOrEmpty(symbolName)) {
-                    var textSize = TextRenderer.MeasureText(Text, labelFont, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
-                    float totalW = 13f + 6f + textSize.Width / scale;
-                    float sx = Math.Max(8f, (lw - totalW) / 2f);
-                    CompactRenderer.DrawSymbol(g, symbolName, new RectangleF(sx, (lh - 13f) / 2f, 13f, 13f), fg);
-                    CompactRenderer.DrawLabel(g, Text, new RectangleF(sx + 18f, 0, Math.Max(20f, lw - sx - 24f), lh), labelPx, variant == ControlCenterButtonVariant.Primary, fg, StringAlignment.Near);
-                } else {
-                    CompactRenderer.DrawLabel(g, Text, new RectangleF(6, 0, lw - 12, lh), labelPx, variant == ControlCenterButtonVariant.Primary, fg, StringAlignment.Center);
-                }
-
-                if (Focused && ShowFocusCues) {
-                    CompactRenderer.Outline(g, rect, palette.Accent, 1f);
-                }
-            } finally { g.Restore(st); }
-        }
-
-        void PaintSegment(Graphics g, float scale, float lw, float lh, float labelPx) {
-            Control frame = FrameOwner ?? Parent;
-            Color outer = frame != null && frame.Parent != null ? frame.Parent.BackColor : BackColor;
-            g.Clear(outer);
-            bool hc = VisualDesign.HighContrast;
-            bool active = Enabled && !StaticText && (hovered || pressed);
-            Color fill = hc ? SystemColors.Window : palette.RaisedSurface;
-            Color border = hc ? SystemColors.WindowText : palette.Border;
-            var shape = new RectangleF(-Left / scale + 0.5f, -Top / scale + 0.5f, (frame == null ? Width : frame.Width) / scale - 1f, (frame == null ? Height : frame.Height) / scale - 1f);
-            using (var path = VisualDesign.RoundRect(shape.X, shape.Y, shape.Width, shape.Height, ControlCenterTokens.RadiusControl)) {
-                using (var b = new SolidBrush(fill)) g.FillPath(b, path);
-                if (active) {
-                    var state = g.Save();
-                    g.SetClip(path, CombineMode.Intersect);
-                    Color ov = hc ? SystemColors.Highlight : ThemePalette.Blend(fill, palette.Interaction(pressed), palette.Interaction(pressed).A);
-                    using (var b = new SolidBrush(ov)) g.FillRectangle(b, 0, 0, lw, lh);
-                    g.Restore(state);
-                }
-                using (var pen = new Pen(border, 1f)) g.DrawPath(pen, path);
-            }
-            if (!SegmentLast) {
-                using (var pen = new Pen(hc ? SystemColors.WindowText : Color.FromArgb(150, palette.Border), 1f)) g.DrawLine(pen, lw - 0.5f, 6f, lw - 0.5f, lh - 6f);
-            }
-            Color fg = hc ? (!Enabled ? SystemColors.GrayText : (active ? SystemColors.HighlightText : SystemColors.WindowText))
-                : (!Enabled ? Color.FromArgb(125, palette.Muted) : palette.Foreground);
-            CompactRenderer.DrawLabel(g, Text, new RectangleF(4, 0, Math.Max(10f, lw - 8f), lh), labelPx, false, fg, StringAlignment.Center);
-            if (Focused && ShowFocusCues && !StaticText) CompactRenderer.Outline(g, new RectangleF(2.5f, 2.5f, lw - 5f, lh - 5f), hc ? SystemColors.Highlight : palette.Accent, 1f);
-        }
-
-        void PaintQuiet(Graphics g, Color hostBg, float lw, float lh, float labelPx) {
-            bool hc = VisualDesign.HighContrast;
-            bool active = Enabled && (hovered || pressed);
-            var rect = new RectangleF(1f, 3f, lw - 2f, lh - 6f);
-            if (active) {
-                if (hc) CompactRenderer.Fill(g, rect, SystemColors.Highlight, ControlCenterTokens.RadiusControl);
-                else CompactRenderer.Fill(g, rect, palette.Interaction(pressed), ControlCenterTokens.RadiusControl);
-            }
-            Color fg = hc ? (!Enabled ? SystemColors.GrayText : (active ? SystemColors.HighlightText : SystemColors.WindowText))
-                : (!Enabled ? Color.FromArgb(125, palette.Muted) : palette.Foreground);
-            CompactRenderer.DrawLabel(g, Text, new RectangleF(4, 0, Math.Max(10f, lw - 8f), lh), labelPx, false, fg, StringAlignment.Center);
-            if (Focused && ShowFocusCues) CompactRenderer.Outline(g, rect, hc ? SystemColors.Highlight : palette.Accent, 1f);
-        }
-    }
-
-    internal enum ControlCenterBadgeTone { Muted, Positive, Accent }
-
-    internal sealed class BufferedPanel : Panel {
-        internal BufferedPanel() {
-            DoubleBuffered = true;
-            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw, true);
-        }
-    }
-
-    internal sealed class ControlCenterBadge : Control {
-        readonly ThemePalette palette;
-        readonly bool dark;
-        readonly ControlCenterBadgeTone tone;
-        readonly bool showDot;
-        readonly bool plain;
-        readonly float fontPx;
-        readonly float measuredTextWidth;
-        readonly float dpi;
-        internal Color? SurfaceColor;
-
-        internal ControlCenterBadge(string text, ThemePalette palette, bool dark, Font font, ControlCenterBadgeTone tone, bool showDot = false, bool plain = false, float dpi = 1f) {
-            Text = text ?? "";
-            this.palette = palette;
-            this.dark = dark;
-            this.tone = tone;
-            this.plain = plain;
-            this.showDot = showDot && !plain;
-            this.dpi = Math.Max(1f, dpi);
-            this.fontPx = plain ? (VisualDesign.LargeFont ? 13f : 12f) : (VisualDesign.LargeFont ? 12f : 11f);
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
-            BackColor = palette.Card;
-
-            bool bold = tone != ControlCenterBadgeTone.Muted;
-            using (var bmp = new Bitmap(1, 1))
-            using (var g = Graphics.FromImage(bmp))
-            using (var measureFont = new Font("Microsoft YaHei UI", fontPx, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
-            using (var sf = new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces }) {
-                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-                measuredTextWidth = (float)Math.Ceiling(g.MeasureString(Text, measureFont, Int32.MaxValue, sf).Width) + 2f;
-            }
-            float dotBlock = this.showDot ? 11f : 0f;
-            int padX = 11;
-            int logicalH = VisualDesign.LargeFont ? 24 : 22;
-            int logicalW = plain
-                ? (int)Math.Ceiling(measuredTextWidth) + 2
-                : Math.Max(52, (int)Math.Ceiling(measuredTextWidth + dotBlock) + padX * 2);
-            Size = ControlCenterTokens.Sz(logicalW, logicalH, this.dpi);
-        }
-
-        protected override void OnPaint(PaintEventArgs e) {
-            var g = e.Graphics;
-            Color hostBg = SurfaceColor.HasValue ? SurfaceColor.Value : (Parent != null ? Parent.BackColor : BackColor);
-            g.Clear(hostBg);
-            float scale = ControlCenterTokens.ScaleFor(this, dpi);
-            var st = g.Save();
-            g.ScaleTransform(scale, scale);
-            try {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-                float lw = Width / scale, lh = Height / scale;
-
-                var rect = new RectangleF(1f, 1f, lw - 2f, lh - 2f);
-                Color fill, fg, dotColor;
-                if (VisualDesign.HighContrast) {
-                    fill = SystemColors.Window;
-                    fg = SystemColors.WindowText;
-                    dotColor = SystemColors.Highlight;
-                } else if (tone == ControlCenterBadgeTone.Positive) {
-                    dotColor = ThemePalette.LevelColor(90, dark);
-                    fill = Color.FromArgb(dark ? 34 : 26, dotColor);
-                    fg = dark ? Color.FromArgb(148, 232, 184) : Color.FromArgb(20, 118, 68);
-                } else if (tone == ControlCenterBadgeTone.Accent) {
-                    dotColor = ThemePalette.LevelColor(40, dark);
-                    fill = Color.FromArgb(dark ? 32 : 24, dotColor);
-                    fg = dark ? Color.FromArgb(245, 206, 128) : Color.FromArgb(148, 92, 12);
-                } else {
-                    dotColor = palette.Muted;
-                    fill = palette.RaisedSurface;
-                    fg = palette.Muted;
-                }
-
-                if (plain) {
-                    // Pure typography: weight and colour carry the state, no pill and no dot.
-                    if (!VisualDesign.HighContrast && tone == ControlCenterBadgeTone.Muted) fg = ControlCenterTokens.SecondaryText(palette, dark);
-                    bool plainBold = tone != ControlCenterBadgeTone.Muted;
-                    using (var plainFont = new Font("Microsoft YaHei UI", fontPx, plainBold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
-                    using (var plainBrush = new SolidBrush(fg))
-                    using (var plainFormat = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap }) {
-                        g.DrawString(Text, plainFont, plainBrush, new RectangleF(0f, 0f, Math.Max(16f, lw), lh), plainFormat);
-                    }
-                    return;
-                }
-                CompactRenderer.Fill(g, rect, fill, rect.Height / 2f);
-                if (VisualDesign.HighContrast) {
-                    using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, rect.Height / 2f))
-                    using (var pen = new Pen(SystemColors.WindowText, 1f)) g.DrawPath(pen, path);
-                }
-
-                bool bold = tone != ControlCenterBadgeTone.Muted;
-                float dotSize = 6f;
-                float gap = 5f;
-                float contentW = (showDot ? dotSize + gap : 0f) + measuredTextWidth;
-                float startX = Math.Max(6f, (lw - contentW) / 2f);
-                if (showDot) {
-                    using (var b = new SolidBrush(dotColor)) g.FillEllipse(b, startX, (lh - dotSize) / 2f, dotSize, dotSize);
-                    startX += dotSize + gap;
-                }
-                using (var drawFont = new Font("Microsoft YaHei UI", fontPx, bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel))
-                using (var brush = new SolidBrush(fg))
-                using (var sf = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap }) {
-                    g.DrawString(Text, drawFont, brush, new RectangleF(startX, 0f, Math.Max(16f, lw - startX - 4f), lh), sf);
-                }
-            } finally { g.Restore(st); }
-        }
-    }
-
-    // Hybrid Fluent owner-drawn rounded TextBox container wrapping a borderless native TextBox for full IME/accessibility.
-    internal sealed class ControlCenterTextBox : Panel {
-        readonly ThemePalette palette;
-        readonly bool dark;
-        readonly TextBox inner;
-        readonly float dpi;
-        bool hovered, focused;
-
-        internal event EventHandler Committed;
-
-        internal ControlCenterTextBox(string initialText, ThemePalette palette, bool dark, Font font, int width = 196, float dpi = 1f) {
-            this.palette = palette;
-            this.dark = dark;
-            this.dpi = Math.Max(1f, dpi);
-            Size = ControlCenterTokens.Sz(width, 32, this.dpi);
-            BackColor = palette.Card;
-            Cursor = Cursors.IBeam;
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-
-            inner = new TextBox {
-                BorderStyle = BorderStyle.None,
-                Text = initialText ?? "",
-                Font = font,
-                BackColor = FieldFill(false),
-                ForeColor = VisualDesign.HighContrast ? SystemColors.WindowText : palette.Foreground,
-                Location = new Point(ControlCenterTokens.Px(10, this.dpi), ControlCenterTokens.Px(7, this.dpi)),
-                Width = Math.Max(ControlCenterTokens.Px(40, this.dpi), Width - ControlCenterTokens.Px(20, this.dpi))
-            };
-            inner.GotFocus += delegate { focused = true; SyncInnerBack(); Invalidate(); };
-            inner.LostFocus += delegate { focused = false; SyncInnerBack(); Invalidate(); if (Committed != null) Committed(this, EventArgs.Empty); };
-            inner.MouseEnter += delegate { hovered = true; Invalidate(); };
-            inner.MouseLeave += delegate { hovered = false; Invalidate(); };
-            inner.KeyDown += delegate(object sender, KeyEventArgs e) {
-                if (e.KeyCode == Keys.Enter) {
-                    e.Handled = true;
-                    e.SuppressKeyPress = true;
-                    if (Committed != null) Committed(this, EventArgs.Empty);
-                }
-            };
-            Controls.Add(inner);
-            Resize += delegate { PositionInner(); };
-            Click += delegate { inner.Focus(); };
-            MouseEnter += delegate { hovered = true; Invalidate(); };
-            MouseLeave += delegate { hovered = false; Invalidate(); };
-            PositionInner();
-        }
-
-        Color FieldFill(bool isFocused) {
-            if (VisualDesign.HighContrast) return SystemColors.Window;
-            if (dark) return isFocused ? ThemePalette.Blend(palette.RaisedSurface, Color.White, 8) : palette.RaisedSurface;
-            return isFocused ? Color.White : palette.WindowBackground;
-        }
-
-        void SyncInnerBack() {
-            Color c = FieldFill(focused);
-            if (inner.BackColor != c) inner.BackColor = c;
-        }
-
-        internal string ValueText { get { return inner.Text; } }
-        internal TextBox InnerBox { get { return inner; } }
-
-        void PositionInner() {
-            float scale = ControlCenterTokens.ScaleFor(this, dpi);
-            int padX = ControlCenterTokens.Px(11, scale);
-            int ih = Math.Max(ControlCenterTokens.Px(14, scale), inner.PreferredHeight);
-            int y = Math.Max(ControlCenterTokens.Px(4, scale), (Height - ih) / 2);
-            inner.SetBounds(padX, y, Math.Max(ControlCenterTokens.Px(40, scale), Width - padX * 2), ih);
-        }
-
-        protected override void OnPaintBackground(PaintEventArgs e) { }
-
-        protected override void OnPaint(PaintEventArgs e) {
-            var g = e.Graphics;
-            Color hostBg = Parent != null ? Parent.BackColor : palette.Card;
-            g.Clear(hostBg);
-            float scale = ControlCenterTokens.ScaleFor(this, dpi);
-            var st = g.Save();
-            g.ScaleTransform(scale, scale);
-            try {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                float lw = Width / scale, lh = Height / scale;
-
-                var rect = new RectangleF(1f, 1f, lw - 2f, lh - 2f);
-                Color fill = FieldFill(focused);
-                CompactRenderer.Fill(g, rect, fill, ControlCenterTokens.RadiusControl);
-
-                Color border = VisualDesign.HighContrast
-                    ? (focused ? SystemColors.Highlight : SystemColors.WindowText)
-                    : (focused ? palette.Selected : hovered ? palette.Muted : Color.FromArgb(dark ? 165 : 140, palette.Border));
-                using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, ControlCenterTokens.RadiusControl))
-                using (var pen = new Pen(border, focused ? 1.4f : 1f)) g.DrawPath(pen, path);
-
-                // Fluent bottom accent bar when focused
-                if (focused && !VisualDesign.HighContrast) {
-                    using (var accentPen = new Pen(palette.Selected, 2f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
-                        g.DrawLine(accentPen, rect.Left + 5f, rect.Bottom - 0.5f, rect.Right - 5f, rect.Bottom - 0.5f);
-                    }
-                }
-            } finally { g.Restore(st); }
-        }
-    }
-
-    internal sealed class ControlCenterToggle : Control {
-        bool isChecked, hovered, pressed;
-        ThemePalette palette;
-        bool dark;
-        readonly float dpi;
-
-        internal event EventHandler Toggled;
-
-        internal ControlCenterToggle(ThemePalette palette, bool dark, float dpi = 1f) {
-            this.palette = palette;
-            this.dark = dark;
-            this.dpi = Math.Max(1f, dpi);
-            TabStop = true;
-            Cursor = Cursors.Hand;
-            AccessibleRole = AccessibleRole.CheckButton;
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
-            Size = ControlCenterTokens.Sz(40, 22, this.dpi);
-            BackColor = VisualDesign.HighContrast ? SystemColors.Window : palette.Card;
-        }
-
-        internal bool Checked {
-            get { return isChecked; }
-            set {
-                if (isChecked == value) return;
-                isChecked = value;
-                Invalidate();
-            }
-        }
-
-        internal void ApplyTheme(ThemePalette next, bool isDark, Color surface) {
-            palette = next;
-            dark = isDark;
-            BackColor = VisualDesign.HighContrast ? SystemColors.Window : surface;
-            Invalidate();
-        }
-
-        void Flip() {
-            if (!Enabled) return;
-            isChecked = !isChecked;
-            Invalidate();
-            if (Toggled != null) Toggled(this, EventArgs.Empty);
-        }
-
-        protected override void OnClick(EventArgs e) { base.OnClick(e); Flip(); }
-        protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
-        protected override void OnMouseLeave(EventArgs e) { hovered = false; pressed = false; Invalidate(); base.OnMouseLeave(e); }
-        protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { pressed = true; Invalidate(); } base.OnMouseDown(e); }
-        protected override void OnMouseUp(MouseEventArgs e) { pressed = false; Invalidate(); base.OnMouseUp(e); }
-        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
-        protected override void OnLostFocus(EventArgs e) { pressed = false; Invalidate(); base.OnLostFocus(e); }
-        protected override void OnKeyDown(KeyEventArgs e) {
-            if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) { e.Handled = true; Flip(); }
-            base.OnKeyDown(e);
-        }
-
-        protected override void OnPaint(PaintEventArgs e) {
-            var g = e.Graphics;
-            Color hostBg = Parent != null ? Parent.BackColor : BackColor;
-            g.Clear(hostBg);
-            float scale = ControlCenterTokens.ScaleFor(this, dpi);
-            var st = g.Save();
-            g.ScaleTransform(scale, scale);
-            try {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                float lw = Width / scale, lh = Height / scale;
-                var rect = new RectangleF(1, 1, Math.Max(12, lw - 2), Math.Max(12, lh - 2));
-                float radius = rect.Height / 2f;
-                Color track = !Enabled ? palette.Track : isChecked ? palette.Selected : palette.Track;
-                if (Enabled && (hovered || pressed) && !VisualDesign.HighContrast) {
-                    var overlay = palette.Interaction(pressed);
-                    track = ThemePalette.Blend(track, overlay, overlay.A);
-                }
-                CompactRenderer.Fill(g, rect, track, radius);
-                if (VisualDesign.HighContrast) {
-                    using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius))
-                    using (var pen = new Pen(palette.Foreground, 1)) g.DrawPath(pen, path);
-                }
-                float inset = 3f;
-                float knobSize = Math.Max(6f, rect.Height - inset * 2f);
-                float knobX = isChecked ? rect.Right - knobSize - inset : rect.X + inset;
-                var knob = new RectangleF(knobX, rect.Y + inset, knobSize, knobSize);
-                Color knobColor = !Enabled ? palette.Muted : isChecked ? palette.SelectedForeground : VisualDesign.HighContrast ? palette.Foreground : dark ? palette.Muted : Color.White;
-                using (var brush = new SolidBrush(knobColor)) g.FillEllipse(brush, knob);
-                if (Enabled && !isChecked && !dark && !VisualDesign.HighContrast) {
-                    using (var pen = new Pen(palette.Border, 1)) g.DrawEllipse(pen, knob);
-                }
-                if (Focused && ShowFocusCues) {
-                    var focusRect = new RectangleF(0.5f, 0.5f, lw - 1, lh - 1);
-                    CompactRenderer.Outline(g, focusRect, palette.Accent, 1);
-                }
-            } finally { g.Restore(st); }
-        }
-    }
-
-    // Semantic Fluent/Linear navigation sidebar (188px wide) with brand header, icon+label rows, and live status dots.
-    internal sealed class ControlCenterRail : Control {
-        sealed class RailItem {
-            internal ControlCenterPage Page;
-            internal string Label;
-            internal string Icon;
-            internal bool Bottom;
-            internal Rectangle Bounds;
-        }
-
-        readonly List<RailItem> items = new List<RailItem>();
-        ThemePalette palette;
-        bool dark;
-        float dpi = 1f;
-        bool placementActiveDot, desktopPluginActiveDot, settingsActiveDot;
-        ControlCenterPage selected = ControlCenterPage.Devices;
-        int hovered = -1;
-
-        internal event EventHandler<ControlCenterPage> PageSelected;
-
-        internal ControlCenterRail(ThemePalette palette, bool dark, float dpi = 1f) {
-            this.palette = palette;
-            this.dark = dark;
-            this.dpi = Math.Max(1f, dpi);
-            TabStop = true;
-            Width = ControlCenterTokens.Px(ControlCenterTokens.SidebarWidth, this.dpi);
-            Dock = DockStyle.Left;
-            AccessibleName = "控制中心导航";
-            AccessibleRole = AccessibleRole.List;
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
-            items.Add(new RailItem { Page = ControlCenterPage.Devices, Label = "设备", Icon = "devices", Bottom = false });
-            items.Add(new RailItem { Page = ControlCenterPage.Appearance, Label = "外观", Icon = "look", Bottom = false });
-            items.Add(new RailItem { Page = ControlCenterPage.Placement, Label = "显示位置", Icon = "place", Bottom = false });
-            items.Add(new RailItem { Page = ControlCenterPage.DesktopPlugins, Label = "桌面插件", Icon = "plugins", Bottom = false });
-            items.Add(new RailItem { Page = ControlCenterPage.Reminders, Label = "提醒", Icon = "remind", Bottom = false });
-            items.Add(new RailItem { Page = ControlCenterPage.Diagnostics, Label = "诊断与反馈", Icon = "diag", Bottom = true });
-            items.Add(new RailItem { Page = ControlCenterPage.Settings, Label = "设置", Icon = "settings", Bottom = true });
-            BackColor = palette.RailBackground;
-        }
-
-        internal void ApplyDpi(float scale) {
-            dpi = Math.Max(1f, scale);
-            Width = ControlCenterTokens.Px(ControlCenterTokens.SidebarWidth, dpi);
-            Invalidate();
-        }
-
-        internal ControlCenterPage SelectedPage {
-            get { return selected; }
-            set {
-                if (selected == value) return;
-                selected = value;
-                Invalidate();
-            }
-        }
-
-        internal void UpdateIndicators(bool placementActive, bool desktopPluginActive, bool apiRunning) {
-            if (placementActiveDot == placementActive && desktopPluginActiveDot == desktopPluginActive && settingsActiveDot == apiRunning) return;
-            placementActiveDot = placementActive;
-            desktopPluginActiveDot = desktopPluginActive;
-            settingsActiveDot = apiRunning;
-            Invalidate();
-        }
-
-        internal void ApplyTheme(ThemePalette next, bool isDark) {
-            palette = next;
-            dark = isDark;
-            BackColor = palette.RailBackground;
-            Invalidate();
-        }
-
-        void LayoutItems(float scale) {
-            int lw = Math.Max(60, (int)Math.Round(Width / scale));
-            int lh = Math.Max(80, (int)Math.Round(Height / scale));
-            int padX = 12;
-            int itemW = Math.Max(40, lw - padX * 2);
-            int itemH = 38;
-            int gap = 4;
-            int yTop = 74;
-            for (int i = 0; i < items.Count; i++) {
-                if (!items[i].Bottom) {
-                    items[i].Bounds = new Rectangle(padX, yTop, itemW, itemH);
-                    yTop += itemH + gap;
-                }
-            }
-            int bottomCount = 0;
-            for (int i = 0; i < items.Count; i++) if (items[i].Bottom) bottomCount++;
-            int yBot = Math.Max(yTop + 22, lh - 14 - bottomCount * itemH - Math.Max(0, bottomCount - 1) * gap);
-            for (int i = 0; i < items.Count; i++) {
-                if (items[i].Bottom) {
-                    items[i].Bounds = new Rectangle(padX, yBot, itemW, itemH);
-                    yBot += itemH + gap;
-                }
-            }
-        }
-
-        int HitIndex(Point p) {
-            float scale = ControlCenterTokens.ScaleFor(this, dpi);
-            LayoutItems(scale);
-            var logical = new Point((int)Math.Round(p.X / scale), (int)Math.Round(p.Y / scale));
-            for (int i = 0; i < items.Count; i++) if (items[i].Bounds.Contains(logical)) return i;
-            return -1;
-        }
-
-        void SelectIndex(int index) {
-            if (index < 0 || index >= items.Count) return;
-            var next = items[index].Page;
-            if (selected == next) return;
-            selected = next;
-            Invalidate();
-            if (PageSelected != null) PageSelected(this, next);
-        }
-
-        protected override bool IsInputKey(Keys keyData) {
-            if (keyData == Keys.Up || keyData == Keys.Down || keyData == Keys.Home || keyData == Keys.End) return true;
-            return base.IsInputKey(keyData);
-        }
-
-        protected override void OnKeyDown(KeyEventArgs e) {
-            int current = items.FindIndex(delegate(RailItem item) { return item.Page == selected; });
-            if (e.KeyCode == Keys.Down) { e.Handled = true; SelectIndex((current + 1) % items.Count); }
-            else if (e.KeyCode == Keys.Up) { e.Handled = true; SelectIndex((current - 1 + items.Count) % items.Count); }
-            else if (e.KeyCode == Keys.Home) { e.Handled = true; SelectIndex(0); }
-            else if (e.KeyCode == Keys.End) { e.Handled = true; SelectIndex(items.Count - 1); }
-            base.OnKeyDown(e);
-        }
-
-        protected override void OnMouseMove(MouseEventArgs e) {
-            int next = HitIndex(e.Location);
-            if (next != hovered) {
-                hovered = next;
-                Cursor = hovered >= 0 ? Cursors.Hand : Cursors.Default;
-                Invalidate();
-            }
-            base.OnMouseMove(e);
-        }
-
-        protected override void OnMouseLeave(EventArgs e) {
-            hovered = -1;
-            Cursor = Cursors.Default;
-            Invalidate();
-            base.OnMouseLeave(e);
-        }
-
-        protected override void OnMouseDown(MouseEventArgs e) {
-            if (e.Button == MouseButtons.Left) {
-                Focus();
-                int idx = HitIndex(e.Location);
-                if (idx >= 0) SelectIndex(idx);
-            }
-            base.OnMouseDown(e);
-        }
-
-        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
-        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
-
-        protected override void OnPaint(PaintEventArgs e) {
-            float scale = ControlCenterTokens.ScaleFor(this, dpi);
-            LayoutItems(scale);
-            var g = e.Graphics;
-            g.Clear(palette.RailBackground);
-            var st = g.Save();
-            g.ScaleTransform(scale, scale);
-            try {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-                float lw = Width / scale, lh = Height / scale;
-
-                // Subtle inset hairline divider (avoids harsh full-bleed seam against fused Win11 titlebar)
-                Color seamColor = VisualDesign.HighContrast ? palette.Foreground : Color.FromArgb(dark ? 22 : 16, palette.Foreground);
-                using (var pen = new Pen(seamColor, 1f)) g.DrawLine(pen, lw - 1, 14, lw - 1, Math.Max(14, lh - 14));
-
-                // Brand header (top-left logo + title + version chip)
-                ControlCenterIconLoader.DrawBrandGlyph(g, new RectangleF(16, 18, 28, 28), dark);
-                CompactRenderer.DrawLabel(g, "MyFinder", new RectangleF(52, 16, lw - 64, 18), 14f, true, palette.Foreground, StringAlignment.Near);
-                string ver = AppRuntime.Version ?? "1.4";
-                if (ver.Length > 14) ver = ver.Substring(0, 14);
-                CompactRenderer.DrawLabel(g, "v" + ver, new RectangleF(52, 34, lw - 64, 14), 10.5f, false, palette.Muted, StringAlignment.Near);
-                using (var div = new Pen(Color.FromArgb(dark ? 28 : 22, palette.Foreground), 1)) {
-                    g.DrawLine(div, 16, 60, lw - 16, 60);
-                }
-
-                // Divider before bottom group
-                int firstBottomY = -1;
-                for (int i = 0; i < items.Count; i++) {
-                    if (items[i].Bottom) { firstBottomY = items[i].Bounds.Top - 10; break; }
-                }
-                if (firstBottomY > 0) {
-                    using (var div = new Pen(Color.FromArgb(dark ? 28 : 22, palette.Foreground), 1)) {
-                        g.DrawLine(div, 16, firstBottomY, lw - 16, firstBottomY);
-                    }
-                }
-
-                for (int i = 0; i < items.Count; i++) {
-                    var item = items[i];
-                    bool isSel = item.Page == selected;
-                    bool isHov = i == hovered;
-                    var rect = new RectangleF(item.Bounds.X, item.Bounds.Y, item.Bounds.Width, item.Bounds.Height);
-                    if (isSel) {
-                        Color fill = VisualDesign.HighContrast ? palette.Selected : palette.RaisedSurface;
-                        CompactRenderer.Fill(g, rect, fill, 7f);
-                        if (!VisualDesign.HighContrast) {
-                            using (var p = VisualDesign.RoundRect(rect.X + 0.5f, rect.Y + 0.5f, rect.Width - 1f, rect.Height - 1f, 7f))
-                            using (var pen = new Pen(Color.FromArgb(dark ? 32 : 42, palette.Border), 1f)) g.DrawPath(pen, p);
-                        }
-                        var bar = new RectangleF(rect.X, rect.Y + (rect.Height - 16) / 2f, 3f, 16f);
-                        CompactRenderer.Fill(g, bar, VisualDesign.HighContrast ? palette.SelectedForeground : palette.Foreground, 1.5f);
-                    } else if (isHov) {
-                        Color hovFill = VisualDesign.HighContrast ? SystemColors.Highlight : Color.FromArgb(dark ? 14 : 12, palette.Foreground);
-                        CompactRenderer.Fill(g, rect, hovFill, 7f);
-                    }
-                    if (isSel && Focused && ShowFocusCues) {
-                        CompactRenderer.Outline(g, rect, palette.Accent, 1f);
-                    }
-
-                    Color fg = isSel
-                        ? (VisualDesign.HighContrast ? palette.SelectedForeground : palette.Foreground)
-                        : (isHov ? (VisualDesign.HighContrast ? SystemColors.HighlightText : palette.Foreground) : palette.Muted);
-                    DrawRailIcon(g, item.Icon, new RectangleF(rect.X + 12f, rect.Y + (rect.Height - 16f) / 2f, 16f, 16f), fg);
-                    CompactRenderer.DrawLabel(g, item.Label, new RectangleF(rect.X + 36f, rect.Y, rect.Width - 52f, rect.Height), 13f, isSel, fg, StringAlignment.Near);
-
-                    bool showDot = (item.Page == ControlCenterPage.Placement && placementActiveDot)
-                        || (item.Page == ControlCenterPage.DesktopPlugins && desktopPluginActiveDot)
-                        || (item.Page == ControlCenterPage.Settings && settingsActiveDot);
-                    if (showDot) {
-                        using (var db = new SolidBrush(ThemePalette.LevelColor(90, dark))) {
-                            g.FillEllipse(db, rect.Right - 14f, rect.Y + (rect.Height - 6f) / 2f, 6f, 6f);
-                        }
-                    }
-                }
-            } finally { g.Restore(st); }
-        }
-
-        static void DrawRailIcon(Graphics g, string kind, RectangleF r, Color color) {
-            if (kind == "settings") {
-                CompactRenderer.DrawSymbol(g, "settings", r, color);
-                return;
-            }
-            using (var pen = new Pen(color, 1.5f) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
-            using (var brush = new SolidBrush(color)) {
-                float x = r.X, y = r.Y, w = r.Width, h = r.Height;
-                if (kind == "devices") {
-                    using (var p = VisualDesign.RoundRect(x + 1, y + 2, w - 2, h - 6.5f, 2)) g.DrawPath(pen, p);
-                    g.DrawLine(pen, x + w * 0.5f, y + h - 4.5f, x + w * 0.5f, y + h - 1.5f);
-                    g.DrawLine(pen, x + 4.5f, y + h - 1.5f, x + w - 4.5f, y + h - 1.5f);
-                } else if (kind == "look") {
-                    g.DrawEllipse(pen, x + 1.5f, y + 1.5f, w - 3, h - 3);
-                    g.FillEllipse(brush, x + 4.5f, y + 6.5f, 2.3f, 2.3f);
-                    g.FillEllipse(brush, x + 7.5f, y + 4.2f, 2.3f, 2.3f);
-                    g.FillEllipse(brush, x + 10.2f, y + 7.2f, 2.3f, 2.3f);
-                } else if (kind == "place") {
-                    using (var p = VisualDesign.RoundRect(x + 1, y + 2, w - 2, h - 4, 2)) g.DrawPath(pen, p);
-                    g.DrawLine(pen, x + 1, y + h - 5.5f, x + w - 1, y + h - 5.5f);
-                    g.DrawLine(pen, x + w - 6.5f, y + h - 3.5f, x + w - 3, y + h - 3.5f);
-                } else if (kind == "plugins") {
-                    using (var p1 = VisualDesign.RoundRect(x + 1.5f, y + 1.5f, 5.5f, 5.5f, 1.5f)) g.DrawPath(pen, p1);
-                    using (var p2 = VisualDesign.RoundRect(x + 9f, y + 1.5f, 5.5f, 5.5f, 1.5f)) g.DrawPath(pen, p2);
-                    using (var p3 = VisualDesign.RoundRect(x + 1.5f, y + 9f, 5.5f, 5.5f, 1.5f)) g.DrawPath(pen, p3);
-                    using (var p4 = VisualDesign.RoundRect(x + 9f, y + 9f, 5.5f, 5.5f, 1.5f)) g.DrawPath(pen, p4);
-                } else if (kind == "remind") {
-                    g.DrawArc(pen, x + 3.5f, y + 2f, w - 7, 8, 180, 180);
-                    g.DrawLine(pen, x + 3.5f, y + 6f, x + 3.5f, y + 11.5f);
-                    g.DrawLine(pen, x + w - 3.5f, y + 6f, x + w - 3.5f, y + 11.5f);
-                    g.DrawLine(pen, x + 2f, y + 12f, x + w - 2f, y + 12f);
-                    g.DrawArc(pen, x + w * 0.5f - 2, y + 12f, 4, 2.8f, 0, 180);
-                } else {
-                    g.DrawLines(pen, new[] {
-                        new PointF(x + 1, y + h * 0.55f),
-                        new PointF(x + 4f, y + h * 0.55f),
-                        new PointF(x + 6.5f, y + 3.5f),
-                        new PointF(x + 9.5f, y + h - 3.5f),
-                        new PointF(x + 12f, y + h * 0.55f),
-                        new PointF(x + w - 1, y + h * 0.55f)
-                    });
-                }
-            }
-        }
-    }
-
-    internal sealed class ControlCenterHeroRing : Control {
-        ThemePalette palette;
-        bool dark;
-        int? percent;
-        bool fresh;
-        readonly float dpi;
-
-        internal ControlCenterHeroRing(ThemePalette palette, bool dark, float dpi = 1f) {
-            this.palette = palette;
-            this.dark = dark;
-            this.dpi = Math.Max(1f, dpi);
-            Size = ControlCenterTokens.Sz(92, 92, this.dpi);
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
-            BackColor = palette.Card;
-        }
-
-        internal void UpdateValue(ThemePalette next, bool isDark, int? pct, bool isFresh) {
-            palette = next;
-            dark = isDark;
-            percent = pct;
-            fresh = isFresh;
-            BackColor = palette.Card;
-            Invalidate();
-        }
-
-        protected override void OnPaint(PaintEventArgs e) {
-            var g = e.Graphics;
-            Color hostBg = Parent != null ? Parent.BackColor : BackColor;
-            DialogPaint.Background(this, e, hostBg);
-            float scale = ControlCenterTokens.ScaleFor(this, dpi);
-            var st = g.Save();
-            g.ScaleTransform(scale, scale);
-            try {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-                float lw = Width / scale, lh = Height / scale;
-                float pad = 7f;
-                var ring = new RectangleF(pad, pad, Math.Max(20, lw - pad * 2), Math.Max(20, lh - pad * 2));
-                using (var trackPen = new Pen(VisualDesign.HighContrast ? palette.Foreground : palette.Track, VisualDesign.HighContrast ? 2f : 6.5f)) {
-                    g.DrawEllipse(trackPen, ring);
-                }
-                Color accent = percent.HasValue && fresh ? ThemePalette.LevelColor(percent, dark) : palette.Muted;
-                if (percent.HasValue) {
-                    float sweep = 360f * Math.Max(0, Math.Min(100, percent.Value)) / 100f;
-                    if (sweep > 0.5f) {
-                        using (var arcPen = new Pen(accent, 6.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
-                            g.DrawArc(arcPen, ring, -90f, sweep);
-                        }
-                    }
-                }
-                string text = percent.HasValue ? percent.Value.ToString() : "—";
-                float digitSize = percent.HasValue ? (VisualDesign.LargeFont ? 25f : 23f) : 18f;
-                using (var font = new Font("Segoe UI", digitSize, FontStyle.Bold, GraphicsUnit.Pixel))
-                using (var pctFont = new Font("Segoe UI", 11.5f, FontStyle.Regular, GraphicsUnit.Pixel))
-                using (var brush = new SolidBrush(percent.HasValue ? (fresh ? accent : palette.Muted) : palette.Muted))
-                using (var mutedBrush = new SolidBrush(palette.Muted)) {
-                    var numSize = g.MeasureString(text, font);
-                    if (percent.HasValue) {
-                        var unitSize = g.MeasureString("%", pctFont);
-                        float totalW = numSize.Width + unitSize.Width - 6f;
-                        float x = (lw - totalW) / 2f;
-                        float y = (lh - numSize.Height) / 2f;
-                        g.DrawString(text, font, brush, x, y);
-                        g.DrawString("%", pctFont, mutedBrush, x + numSize.Width - 6f, y + numSize.Height - unitSize.Height - 4f);
-                    } else {
-                        g.DrawString(text, font, brush, (lw - numSize.Width) / 2f, (lh - numSize.Height) / 2f);
-                    }
-                }
-            } finally { g.Restore(st); }
-        }
-    }
-
-    internal sealed class ControlCenterSwatchCard : Control {
-        readonly string styleKey;
-        readonly string styleName;
-        readonly bool isNew;
-        readonly float dpi;
-        ThemePalette hostPalette;
-        bool dark;
-        bool selected, hovered;
-
-        internal event EventHandler Chosen;
-
-        internal ControlCenterSwatchCard(string styleKey, string styleName, bool isNew, ThemePalette hostPalette, bool dark, float dpi = 1f) {
-            this.styleKey = styleKey;
-            this.styleName = styleName;
-            this.isNew = isNew;
-            this.hostPalette = hostPalette;
-            this.dark = dark;
-            this.dpi = Math.Max(1f, dpi);
-            TabStop = true;
-            Cursor = Cursors.Hand;
-            AccessibleName = styleName + "配色";
-            AccessibleRole = AccessibleRole.RadioButton;
-            Size = ControlCenterTokens.Sz(92, 76, this.dpi);
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
-            BackColor = hostPalette.Card;
-        }
-
-        internal string StyleKey { get { return styleKey; } }
-
-        internal void UpdateState(ThemePalette nextHost, bool isDark, bool isSelected) {
-            hostPalette = nextHost;
-            dark = isDark;
-            selected = isSelected;
-            BackColor = hostPalette.Card;
-            Invalidate();
-        }
-
-        void Activate() { if (Chosen != null) Chosen(this, EventArgs.Empty); }
-
-        protected override void OnClick(EventArgs e) { base.OnClick(e); Activate(); }
-        protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
-        protected override void OnMouseLeave(EventArgs e) { hovered = false; Invalidate(); base.OnMouseLeave(e); }
-        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
-        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
-        protected override void OnKeyDown(KeyEventArgs e) {
-            if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) { e.Handled = true; Activate(); }
-            base.OnKeyDown(e);
-        }
-
-        protected override void OnPaint(PaintEventArgs e) {
-            var g = e.Graphics;
-            g.Clear(BackColor);
-            float scale = ControlCenterTokens.ScaleFor(this, dpi);
-            var st = g.Save();
-            g.ScaleTransform(scale, scale);
-            try {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-                float lw = Width / scale, lh = Height / scale;
-                var card = new RectangleF(1f, 1f, lw - 2f, lh - 2f);
-                Color fill = hovered && !VisualDesign.HighContrast ? hostPalette.RaisedSurface : hostPalette.Card;
-                CompactRenderer.Fill(g, card, fill, 8f);
-                // Only the chosen swatch keeps a crisp outline; the others fade to a hairline so five cards do not read as five boxes.
-                Color border = selected || VisualDesign.HighContrast ? hostPalette.Foreground : Color.FromArgb(dark ? 70 : 90, hostPalette.Border);
-                using (var path = VisualDesign.RoundRect(card.X, card.Y, card.Width, card.Height, 8f))
-                using (var pen = new Pen(border, selected ? 1.5f : 1f)) g.DrawPath(pen, path);
-
-                var preview = ThemePalette.For(styleKey, dark);
-                var chips = new RectangleF(8, 8, lw - 16, 34);
-                if (!VisualDesign.HighContrast) {
-                    float third = chips.Width / 3f;
-                    using (var clip = VisualDesign.RoundRect(chips.X, chips.Y, chips.Width, chips.Height, 5f)) {
-                        var state = g.Save();
-                        g.SetClip(clip);
-                        using (var b1 = new SolidBrush(preview.WindowBackground)) g.FillRectangle(b1, chips.X, chips.Y, third + 1, chips.Height);
-                        using (var b2 = new SolidBrush(preview.Track)) g.FillRectangle(b2, chips.X + third, chips.Y, third + 1, chips.Height);
-                        Color c3 = styleKey == "graphite" ? ThemePalette.LevelColorFor("graphite", 90, dark) : preview.Accent;
-                        using (var b3 = new SolidBrush(c3)) g.FillRectangle(b3, chips.X + third * 2, chips.Y, third + 2, chips.Height);
-                        g.Restore(state);
-                    }
-                    using (var borderPath = VisualDesign.RoundRect(chips.X, chips.Y, chips.Width, chips.Height, 5f))
-                    using (var pen = new Pen(Color.FromArgb(40, hostPalette.Border), 1f)) g.DrawPath(pen, borderPath);
-                } else {
-                    using (var pen = new Pen(hostPalette.Foreground, 1))
-                    using (var path = VisualDesign.RoundRect(chips.X, chips.Y, chips.Width, chips.Height, 5f)) g.DrawPath(pen, path);
-                }
-                string caption = styleName;
-                CompactRenderer.DrawLabel(g, caption, new RectangleF(4, 46, lw - 8, 20), 12f, selected, selected ? hostPalette.Foreground : ControlCenterTokens.SecondaryText(hostPalette, dark), StringAlignment.Center);
-                if (Focused && ShowFocusCues) CompactRenderer.Outline(g, card, hostPalette.Accent, 1);
-            } finally { g.Restore(st); }
-        }
-    }
-
-    internal sealed class ControlCenterSkinGalleryCard : Control {
-        readonly SkinPluginEntry entry;
-        readonly ThemePalette palette;
-        readonly bool dark;
-        readonly bool selected;
-        readonly bool pluginRunning;
-        readonly float dpi;
-        bool hovered;
-
-        internal event EventHandler Chosen;
-
-        internal ControlCenterSkinGalleryCard(SkinPluginEntry entry, ThemePalette palette, bool dark, bool selected, bool pluginRunning, float dpi = 1f) {
-            this.entry = entry;
-            this.palette = palette;
-            this.dark = dark;
-            this.selected = selected;
-            this.pluginRunning = pluginRunning;
-            this.dpi = Math.Max(1f, dpi);
-            TabStop = true;
-            Cursor = Cursors.Hand;
-            AccessibleName = (entry.DisplayName ?? entry.FileName) + "桌面插件皮肤";
-            AccessibleRole = AccessibleRole.RadioButton;
-            Name = "SkinGalleryCard_" + Path.GetFileNameWithoutExtension(entry.FileName ?? "skin");
-            Height = ControlCenterTokens.Px(106, this.dpi);
-            Dock = DockStyle.Fill;
-            Margin = Padding.Empty;
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
-            BackColor = palette.WindowBackground;
-        }
-
-        internal string SkinFileName { get { return entry.FileName; } }
-
-        void Activate() { if (Chosen != null) Chosen(this, EventArgs.Empty); }
-
-        protected override void OnClick(EventArgs e) { base.OnClick(e); Activate(); }
-        protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
-        protected override void OnMouseLeave(EventArgs e) { hovered = false; Invalidate(); base.OnMouseLeave(e); }
-        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
-        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
-        protected override void OnKeyDown(KeyEventArgs e) {
-            if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) { e.Handled = true; Activate(); }
-            base.OnKeyDown(e);
-        }
-
-        protected override void OnPaint(PaintEventArgs e) {
-            var g = e.Graphics;
-            g.Clear(palette.WindowBackground);
-            float scale = ControlCenterTokens.ScaleFor(this, dpi);
-            var st = g.Save();
-            g.ScaleTransform(scale, scale);
-            try {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-                float lw = Width / scale, lh = Height / scale;
-
-                var card = new RectangleF(1f, 1f, Math.Max(20f, lw - 2f), Math.Max(20f, lh - 2f));
-                Color surface = VisualDesign.HighContrast
-                    ? (selected ? palette.Selected : palette.Card)
-                    : (hovered ? palette.RaisedSurface : palette.Card);
-                CompactRenderer.Fill(g, card, surface, 11f);
-
-                Color emerald = ThemePalette.LevelColor(90, dark);
-                if (selected && !VisualDesign.HighContrast) {
-                    Color tint = pluginRunning ? emerald : palette.Accent;
-                    CompactRenderer.Fill(g, card, Color.FromArgb(dark ? 20 : 12, tint), 11f);
-                }
-
-                Color borderColor = selected
-                    ? (VisualDesign.HighContrast ? palette.SelectedForeground : (pluginRunning ? Color.FromArgb(dark ? 195 : 210, emerald) : Color.FromArgb(dark ? 175 : 190, palette.Accent)))
-                    : (VisualDesign.HighContrast ? palette.Foreground : Color.FromArgb(hovered ? (dark ? 96 : 112) : (dark ? 54 : 68), palette.Border));
-                using (var borderPath = VisualDesign.RoundRect(card.X, card.Y, card.Width, card.Height, 11f))
-                using (var borderPen = new Pen(borderColor, selected ? 1.6f : 1f)) {
-                    g.DrawPath(borderPen, borderPath);
-                }
-
-                var thumbRect = new RectangleF(12f, 12f, 108f, Math.Max(48f, lh - 24f));
-                DrawMiniPreview(g, thumbRect, entry.FileName ?? "", dark, palette);
-
-                float textX = thumbRect.Right + 13f;
-                float textRight = lw - 12f;
-                float textW = Math.Max(40f, textRight - textX);
-
-                string badgeText = selected
-                    ? (pluginRunning ? "运行中" : "已选用")
-                    : (entry.IsUserCustom ? "自定义" : null);
-                float badgeW = 0f;
-                if (!String.IsNullOrEmpty(badgeText)) {
-                    bool showLiveDot = selected && pluginRunning && !VisualDesign.HighContrast;
-                    badgeW = showLiveDot ? 58f : 48f;
-                    var badgeRect = new RectangleF(textRight - badgeW, 12f, badgeW, 20f);
-                    Color badgeBg = selected
-                        ? (pluginRunning
-                            ? Color.FromArgb(dark ? 42 : 26, emerald)
-                            : Color.FromArgb(dark ? 34 : 18, palette.Accent))
-                        : Color.FromArgb(dark ? 32 : 18, palette.Foreground);
-                    Color badgeFg = selected
-                        ? (pluginRunning ? emerald : palette.Foreground)
-                        : ControlCenterTokens.SecondaryText(palette, dark);
-                    if (VisualDesign.HighContrast) {
-                        badgeBg = palette.Card;
-                        badgeFg = palette.Foreground;
-                    }
-                    CompactRenderer.Fill(g, badgeRect, badgeBg, 10f);
-                    if (!VisualDesign.HighContrast && selected) {
-                        using (var bp = VisualDesign.RoundRect(badgeRect.X, badgeRect.Y, badgeRect.Width, badgeRect.Height, 10f))
-                        using (var pen = new Pen(Color.FromArgb(dark ? 72 : 54, pluginRunning ? emerald : palette.Accent), 0.9f)) {
-                            g.DrawPath(pen, bp);
-                        }
-                    }
-                    if (showLiveDot) {
-                        using (var dotB = new SolidBrush(emerald)) {
-                            g.FillEllipse(dotB, badgeRect.X + 8f, badgeRect.Y + 7f, 5.5f, 5.5f);
-                        }
-                        CompactRenderer.DrawLabel(g, badgeText, new RectangleF(badgeRect.X + 15f, badgeRect.Y, badgeRect.Width - 19f, badgeRect.Height), 10.5f, true, badgeFg, StringAlignment.Center);
-                    } else {
-                        CompactRenderer.DrawLabel(g, badgeText, badgeRect, 10.5f, true, badgeFg, StringAlignment.Center);
-                    }
-                }
-
-                Color titleColor = VisualDesign.HighContrast && selected ? palette.SelectedForeground : palette.Foreground;
-                Color secColor = VisualDesign.HighContrast && selected ? palette.SelectedForeground : ControlCenterTokens.SecondaryText(palette, dark);
-                string title = String.IsNullOrWhiteSpace(entry.DisplayName) ? Path.GetFileNameWithoutExtension(entry.FileName ?? "") : entry.DisplayName;
-                float titleW = Math.Max(30f, textW - (badgeW > 0f ? badgeW + 6f : 0f));
-                CompactRenderer.DrawLabel(g, title, new RectangleF(textX, 11f, titleW, 21f), 13.5f, true, titleColor, StringAlignment.Near);
-
-                // Subtle micro-pill tag chip
-                string tag = String.IsNullOrWhiteSpace(entry.Tag) ? (entry.IsUserCustom ? "自定义 JSON" : "内置皮肤") : entry.Tag;
-                using (var tagFont = new Font("Microsoft YaHei UI", 11f, FontStyle.Regular, GraphicsUnit.Pixel)) {
-                    SizeF tagSz = g.MeasureString(tag, tagFont);
-                    float chipW = Math.Min(textW, Math.Max(48f, tagSz.Width + 10f));
-                    var chipRect = new RectangleF(textX, 35f, chipW, 18f);
-                    if (!VisualDesign.HighContrast) {
-                        CompactRenderer.Fill(g, chipRect, Color.FromArgb(dark ? 20 : 12, palette.Foreground), 5f);
-                        using (var cp = VisualDesign.RoundRect(chipRect.X, chipRect.Y, chipRect.Width, chipRect.Height, 5f))
-                        using (var pen = new Pen(Color.FromArgb(dark ? 28 : 20, palette.Foreground), 0.8f)) {
-                            g.DrawPath(pen, cp);
-                        }
-                    }
-                    CompactRenderer.DrawLabel(g, tag, chipRect, 11f, false, secColor, StringAlignment.Center);
-                }
-
-                string desc = String.IsNullOrWhiteSpace(entry.Description) ? entry.FileName : entry.Description;
-                using (var descFont = new Font("Microsoft YaHei UI", 11.5f, FontStyle.Regular, GraphicsUnit.Pixel))
-                using (var descBrush = new SolidBrush(secColor))
-                using (var sf = new StringFormat(StringFormatFlags.LineLimit) { Trimming = StringTrimming.EllipsisWord }) {
-                    g.DrawString(desc, descFont, descBrush, new RectangleF(textX, 58f, textW, Math.Max(30f, lh - 66f)), sf);
-                }
-
-                if (Focused && ShowFocusCues) {
-                    CompactRenderer.Outline(g, card, palette.Accent, 1f);
-                }
-            } finally { g.Restore(st); }
-        }
-
-        static void DrawMiniPreview(Graphics g, RectangleF r, string fileName, bool dark, ThemePalette hostPalette) {
-            if (VisualDesign.HighContrast) {
-                using (var p = VisualDesign.RoundRect(r.X, r.Y, r.Width, r.Height, 8f))
-                using (var pen = new Pen(hostPalette.Foreground, 1f)) {
-                    g.DrawPath(pen, p);
-                }
-                CompactRenderer.DrawLabel(g, "UI", r, 12f, true, hostPalette.Foreground, StringAlignment.Center);
-                return;
-            }
-            string key = (fileName ?? "").ToLowerInvariant();
-            using (var clip = VisualDesign.RoundRect(r.X, r.Y, r.Width, r.Height, 8f)) {
-                var state = g.Save();
-                g.SetClip(clip);
-
-                if (key == "bento-glass.json") {
-                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(20, 32, 54), Color.FromArgb(10, 15, 28), 145f)) {
-                        g.FillRectangle(bg, r);
-                    }
-                    // Top header bar + mini status pill
-                    using (var dot = new SolidBrush(Color.FromArgb(52, 211, 153))) g.FillEllipse(dot, r.X + 7f, r.Y + 7f, 4f, 4f);
-                    CompactRenderer.Fill(g, new RectangleF(r.X + 14f, r.Y + 7.5f, 22f, 3f), Color.FromArgb(170, 241, 245, 249), 1.5f);
-                    CompactRenderer.Fill(g, new RectangleF(r.Right - 36f, r.Y + 5.5f, 29f, 7f), Color.FromArgb(54, 56, 189, 248), 3.5f);
-
-                    Color[] rings = { Color.FromArgb(52, 211, 153), Color.FromArgb(56, 189, 248), Color.FromArgb(251, 113, 133), Color.FromArgb(52, 211, 153) };
-                    float[] sweeps = { 320f, 210f, 55f, 270f };
-                    float tw = (r.Width - 18f) / 2f;
-                    float th = (r.Height - 25f) / 2f;
-                    for (int i = 0; i < 4; i++) {
-                        float cx = r.X + 6f + (i % 2) * (tw + 6f);
-                        float cy = r.Y + 16f + (i / 2) * (th + 4.5f);
-                        CompactRenderer.Fill(g, new RectangleF(cx, cy, tw, th), Color.FromArgb(26, 255, 255, 255), 5f);
-                        using (var tileBorder = VisualDesign.RoundRect(cx, cy, tw, th, 5f))
-                        using (var bp = new Pen(Color.FromArgb(30, 255, 255, 255), 0.7f)) g.DrawPath(bp, tileBorder);
-                        using (var pTrack = new Pen(Color.FromArgb(44, 255, 255, 255), 2.1f))
-                        using (var pArc = new Pen(rings[i], 2.1f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
-                            var rr = new RectangleF(cx + 5.5f, cy + (th - 14f) / 2f, 14f, 14f);
-                            g.DrawEllipse(pTrack, rr);
-                            g.DrawArc(pArc, rr, -90f, sweeps[i]);
-                        }
-                        CompactRenderer.Fill(g, new RectangleF(cx + 24f, cy + th * 0.34f, Math.Max(8f, tw - 30f), 3f), Color.FromArgb(195, 241, 245, 249), 1.5f);
-                        CompactRenderer.Fill(g, new RectangleF(cx + 24f, cy + th * 0.58f, Math.Max(6f, tw - 35f), 2.2f), Color.FromArgb(115, 148, 163, 184), 1f);
-                    }
-                } else if (key == "daylight-glass.json") {
-                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(212, 229, 248), Color.FromArgb(236, 244, 254), 145f)) {
-                        g.FillRectangle(bg, r);
-                    }
-                    var inner = new RectangleF(r.X + 6f, r.Y + 5f, r.Width - 12f, r.Height - 10f);
-                    CompactRenderer.Fill(g, inner, Color.FromArgb(238, 255, 255, 255), 7f);
-                    using (var ip = VisualDesign.RoundRect(inner.X, inner.Y, inner.Width, inner.Height, 7f))
-                    using (var pen = new Pen(Color.FromArgb(42, 100, 116, 139), 0.8f)) g.DrawPath(pen, ip);
-                    using (var dot = new SolidBrush(Color.FromArgb(16, 185, 129))) g.FillEllipse(dot, inner.X + 7f, inner.Y + 6.5f, 4f, 4f);
-                    CompactRenderer.Fill(g, new RectangleF(inner.X + 14f, inner.Y + 7f, 28f, 3f), Color.FromArgb(200, 15, 23, 42), 1.5f);
-                    Color[] bars = { Color.FromArgb(16, 185, 129), Color.FromArgb(2, 132, 199), Color.FromArgb(220, 38, 38) };
-                    float[] pcts = { 0.88f, 0.58f, 0.22f };
-                    for (int i = 0; i < 3; i++) {
-                        float y = inner.Y + 15f + i * 17f;
-                        CompactRenderer.Fill(g, new RectangleF(inner.X + 6f, y, inner.Width - 12f, 14f), Color.FromArgb(248, 250, 252), 4f);
-                        CompactRenderer.Fill(g, new RectangleF(inner.X + 9f, y + 3f, 8f, 8f), Color.FromArgb(226, 232, 240), 2.5f);
-                        CompactRenderer.Fill(g, new RectangleF(inner.X + 20f, y + 3.5f, 30f, 2.6f), Color.FromArgb(190, 15, 23, 42), 1.2f);
-                        CompactRenderer.Fill(g, new RectangleF(inner.X + 20f, y + 8.5f, inner.Width - 32f, 3f), Color.FromArgb(226, 232, 240), 1.5f);
-                        CompactRenderer.Fill(g, new RectangleF(inner.X + 20f, y + 8.5f, (inner.Width - 32f) * pcts[i], 3f), bars[i], 1.5f);
-                    }
-                } else if (key == "nothing-matrix.json") {
-                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(22, 23, 27), Color.FromArgb(13, 14, 17), 180f)) g.FillRectangle(bg, r);
-                    using (var red = new SolidBrush(Color.FromArgb(225, 29, 72))) g.FillEllipse(red, r.X + 8f, r.Y + 8f, 4.5f, 4.5f);
-                    CompactRenderer.Fill(g, new RectangleF(r.X + 16f, r.Y + 8.5f, 34f, 3f), Color.FromArgb(145, 161, 161, 170), 1.5f);
-                    using (var dotB = new SolidBrush(Color.FromArgb(90, 255, 255, 255))) {
-                        for (int dr = 0; dr < 2; dr++) for (int dc = 0; dc < 5; dc++) g.FillEllipse(dotB, r.Right - 28f + dc * 4.2f, r.Y + 7f + dr * 4.2f, 2f, 2f);
-                    }
-                    using (var div = new Pen(Color.FromArgb(28, 255, 255, 255), 0.8f)) g.DrawLine(div, r.X + 8f, r.Y + 18f, r.Right - 8f, r.Y + 18f);
-                    Color[] rowColors = { Color.FromArgb(248, 250, 252), Color.FromArgb(56, 189, 248) };
-                    int[] litCounts = { 9, 6 };
-                    for (int row = 0; row < 2; row++) {
-                        float ry = r.Y + 24f + row * 25f;
-                        CompactRenderer.Fill(g, new RectangleF(r.X + 7f, ry, r.Width - 14f, 21f), Color.FromArgb(16, 255, 255, 255), 5f);
-                        CompactRenderer.Fill(g, new RectangleF(r.X + 11f, ry + 4.5f, 36f, 2.8f), Color.FromArgb(190, 244, 244, 245), 1.2f);
-                        for (int col = 0; col < 10; col++) {
-                            Color segCol = col < litCounts[row] ? rowColors[row] : Color.FromArgb(34, 255, 255, 255);
-                            CompactRenderer.Fill(g, new RectangleF(r.X + 11f + col * 8.6f, ry + 11.5f, 6.2f, 5f), segCol, 2f);
-                        }
-                    }
-                } else if (key == "analog-rack.json") {
-                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(241, 239, 233), Color.FromArgb(224, 220, 210), 180f)) g.FillRectangle(bg, r);
-                    using (var orange = new SolidBrush(Color.FromArgb(234, 88, 12))) g.FillEllipse(orange, r.X + 7f, r.Y + 7f, 4f, 4f);
-                    CompactRenderer.Fill(g, new RectangleF(r.X + 14f, r.Y + 7.5f, 34f, 2.8f), Color.FromArgb(165, 68, 64, 60), 1f);
-                    CompactRenderer.Fill(g, new RectangleF(r.Right - 22f, r.Y + 5.5f, 15f, 7f), Color.FromArgb(234, 88, 12), 2f);
-                    using (var div = new Pen(Color.FromArgb(36, 28, 25, 23), 0.8f)) g.DrawLine(div, r.X + 7f, r.Y + 16f, r.Right - 7f, r.Y + 16f);
-                    Color[] dialCols = { Color.FromArgb(41, 37, 36), Color.FromArgb(234, 88, 12), Color.FromArgb(220, 38, 38) };
-                    float[] dialSw = { 200f, 130f, 45f };
-                    float cw = (r.Width - 20f) / 3f;
-                    for (int i = 0; i < 3; i++) {
-                        float cx = r.X + 6f + i * (cw + 4f);
-                        CompactRenderer.Fill(g, new RectangleF(cx, r.Y + 21f, cw, r.Height - 27f), Color.FromArgb(185, 255, 255, 255), 5f);
-                        float d = Math.Min(22f, cw - 6f);
-                        var dial = new RectangleF(cx + (cw - d) / 2f, r.Y + 28f, d, d);
-                        using (var track = new Pen(Color.FromArgb(44, 28, 25, 23), 2.4f))
-                        using (var arc = new Pen(dialCols[i], 2.4f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
-                            g.DrawArc(track, dial, 155f, 230f);
-                            g.DrawArc(arc, dial, 155f, dialSw[i]);
-                        }
-                        CompactRenderer.Fill(g, new RectangleF(cx + 4f, r.Bottom - 15f, cw - 8f, 3f), Color.FromArgb(110, 41, 37, 36), 1f);
-                    }
-                } else if (key == "cyber-telemetry.json") {
-                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(6, 20, 34), Color.FromArgb(3, 11, 20), 180f)) g.FillRectangle(bg, r);
-                    using (var cyanPen = new Pen(Color.FromArgb(34, 211, 238), 1.6f)) {
-                        float m = 5f, arm = 9f;
-                        g.DrawLine(cyanPen, r.X + m, r.Y + m, r.X + m + arm, r.Y + m);
-                        g.DrawLine(cyanPen, r.X + m, r.Y + m, r.X + m, r.Y + m + arm);
-                        g.DrawLine(cyanPen, r.Right - m - arm, r.Y + m, r.Right - m, r.Y + m);
-                        g.DrawLine(cyanPen, r.Right - m, r.Y + m, r.Right - m, r.Y + m + arm);
-                        g.DrawLine(cyanPen, r.X + m, r.Bottom - m, r.X + m + arm, r.Bottom - m);
-                        g.DrawLine(cyanPen, r.X + m, r.Bottom - m - arm, r.X + m, r.Bottom - m);
-                        g.DrawLine(cyanPen, r.Right - m - arm, r.Bottom - m, r.Right - m, r.Bottom - m);
-                        g.DrawLine(cyanPen, r.Right - m, r.Bottom - m - arm, r.Right - m, r.Bottom - m);
-                    }
-                    CompactRenderer.Fill(g, new RectangleF(r.X + 12f, r.Y + 11f, 36f, 2.5f), Color.FromArgb(200, 34, 211, 238), 1f);
-                    Color[] cCols = { Color.FromArgb(34, 211, 238), Color.FromArgb(251, 191, 36), Color.FromArgb(244, 63, 94) };
-                    int[] cLits = { 8, 5, 2 };
-                    for (int row = 0; row < 3; row++) {
-                        float ry = r.Y + 20f + row * 17.5f;
-                        CompactRenderer.Fill(g, new RectangleF(r.X + 11f, ry, r.Width - 22f, 14f), Color.FromArgb(115, 12, 35, 56), 2.5f);
-                        CompactRenderer.Fill(g, new RectangleF(r.X + 11f, ry + 2f, 2.2f, 10f), cCols[row], 1f);
-                        for (int s = 0; s < 8; s++) {
-                            Color sc = s < cLits[row] ? cCols[row] : Color.FromArgb(34, 34, 211, 238);
-                            CompactRenderer.Fill(g, new RectangleF(r.X + 17f + s * 9.5f, ry + 7.5f, 7f, 3.8f), sc, 1f);
-                        }
-                    }
-                } else if (key == "mond-minimal.json") {
-                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(34, 58, 86), Color.FromArgb(148, 112, 98), 145f)) {
-                        g.FillRectangle(bg, r);
-                    }
-                    float half = r.Width * 0.5f;
-                    CompactRenderer.DrawLabel(g, "94%", new RectangleF(r.X + 3f, r.Y + 14f, half - 5f, 26f), 17f, false, Color.White, StringAlignment.Center);
-                    CompactRenderer.Fill(g, new RectangleF(r.X + (half - 20f) / 2f, r.Y + 42f, 20f, 2f), Color.FromArgb(52, 211, 153), 1f);
-                    CompactRenderer.DrawLabel(g, "MOUSE", new RectangleF(r.X + 3f, r.Y + 48f, half - 5f, 14f), 8f, true, Color.FromArgb(230, 255, 255, 255), StringAlignment.Center);
-
-                    using (var div = new Pen(Color.FromArgb(125, 255, 255, 255), 0.9f)) {
-                        g.DrawLine(div, r.X + half, r.Y + 18f, r.X + half, r.Bottom - 18f);
-                    }
-
-                    CompactRenderer.DrawLabel(g, "58%", new RectangleF(r.X + half + 2f, r.Y + 14f, half - 5f, 26f), 17f, false, Color.White, StringAlignment.Center);
-                    CompactRenderer.Fill(g, new RectangleF(r.X + half + (half - 20f) / 2f, r.Y + 42f, 20f, 2f), Color.FromArgb(125, 211, 252), 1f);
-                    CompactRenderer.DrawLabel(g, "AUDIO", new RectangleF(r.X + half + 2f, r.Y + 48f, half - 5f, 14f), 8f, true, Color.FromArgb(230, 255, 255, 255), StringAlignment.Center);
-                } else if (key == "glass-minimal.json") {
-                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(32, 41, 58), Color.FromArgb(19, 25, 38), 135f)) {
-                        g.FillRectangle(bg, r);
-                    }
-                    CompactRenderer.Fill(g, new RectangleF(r.X + 8f, r.Y + 27f, r.Width - 16f, 26f), Color.FromArgb(175, 15, 23, 42), 13f);
-                    using (var dot1 = new SolidBrush(Color.FromArgb(52, 211, 153))) g.FillEllipse(dot1, r.X + 16f, r.Y + 37f, 6f, 6f);
-                    using (var dot2 = new SolidBrush(Color.FromArgb(56, 189, 248))) g.FillEllipse(dot2, r.X + 56f, r.Y + 37f, 6f, 6f);
-                    CompactRenderer.DrawLabel(g, "94%", new RectangleF(r.X + 24f, r.Y + 31f, 30f, 18f), 10f, true, Color.White, StringAlignment.Near);
-                    CompactRenderer.DrawLabel(g, "58%", new RectangleF(r.X + 64f, r.Y + 31f, 30f, 18f), 10f, true, Color.White, StringAlignment.Near);
-                } else if (key == "neon-hud-rings.json") {
-                    using (var bg = new SolidBrush(Color.FromArgb(12, 16, 28))) g.FillRectangle(bg, r);
-                    Color[] neon = { Color.FromArgb(52, 211, 153), Color.FromArgb(34, 211, 238), Color.FromArgb(245, 158, 11) };
-                    for (int i = 0; i < 3; i++) {
-                        var rr = new RectangleF(r.X + 12f + i * 30f, r.Y + 27f, 24f, 24f);
-                        using (var pt = new Pen(Color.FromArgb(38, 255, 255, 255), 2.4f)) g.DrawEllipse(pt, rr);
-                        using (var p = new Pen(neon[i], 2.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) g.DrawArc(p, rr, -90f, 285f - i * 65f);
-                    }
-                } else if (key == "vertical-bars-card.json") {
-                    using (var bg = new SolidBrush(Color.FromArgb(20, 24, 34))) g.FillRectangle(bg, r);
-                    float[] hs = { 42f, 30f, 18f };
-                    Color[] cs = { Color.FromArgb(52, 211, 153), Color.FromArgb(96, 165, 250), Color.FromArgb(251, 191, 36) };
-                    for (int i = 0; i < 3; i++) {
-                        float x = r.X + 22f + i * 26f;
-                        CompactRenderer.Fill(g, new RectangleF(x, r.Y + 15f, 13f, 50f), Color.FromArgb(38, 255, 255, 255), 4f);
-                        CompactRenderer.Fill(g, new RectangleF(x, r.Y + 65f - hs[i], 13f, hs[i]), cs[i], 4f);
-                    }
-                } else if (key == "desktop-corner-grid.json") {
-                    using (var bg = new SolidBrush(Color.FromArgb(18, 22, 30))) g.FillRectangle(bg, r);
-                    for (int i = 0; i < 4; i++) {
-                        float x = r.X + 9f + (i % 2) * 47f;
-                        float y = r.Y + 13f + (i / 2) * 29f;
-                        CompactRenderer.Fill(g, new RectangleF(x, y, 42f, 23f), Color.FromArgb(32, 255, 255, 255), 5f);
-                        CompactRenderer.Fill(g, new RectangleF(x + 5f, y + 6f, 22f, 2.5f), Color.FromArgb(175, 226, 232, 240), 1f);
-                        CompactRenderer.Fill(g, new RectangleF(x + 5f, y + 15f, 29f - i * 4f, 3.2f), i == 3 ? Color.FromArgb(245, 158, 11) : Color.FromArgb(52, 211, 153), 1.5f);
-                    }
-                } else {
-                    using (var bg = new LinearGradientBrush(r, Color.FromArgb(24, 32, 48), Color.FromArgb(15, 23, 42), 135f)) {
-                        g.FillRectangle(bg, r);
-                    }
-                    CompactRenderer.DrawLabel(g, "{ JSON }", r, 12f, true, Color.FromArgb(125, 211, 252), StringAlignment.Center);
-                }
-                g.Restore(state);
-            }
-            using (var borderPath = VisualDesign.RoundRect(r.X, r.Y, r.Width, r.Height, 8f))
-            using (var pen = new Pen(Color.FromArgb(dark ? 48 : 34, hostPalette.Foreground), 1f)) {
-                g.DrawPath(pen, borderPath);
-            }
-        }
-    }
-
-    internal sealed class ControlCenterLivePreview : Control {
-        readonly TrayContext owner;
-        readonly float dpi;
-        ThemePalette palette;
-        bool dark;
-
-        internal ControlCenterLivePreview(TrayContext owner, ThemePalette palette, bool dark, float dpi = 1f) {
-            this.owner = owner;
-            this.palette = palette;
-            this.dark = dark;
-            this.dpi = Math.Max(1f, dpi);
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
-            Size = ControlCenterTokens.Sz(300, 340, this.dpi);
-            BackColor = palette.WindowBackground;
-        }
-
-        internal void ApplyTheme(ThemePalette next, bool isDark) {
-            palette = next;
-            dark = isDark;
-            BackColor = palette.WindowBackground;
-            Invalidate();
-        }
-
-        protected override void OnPaint(PaintEventArgs e) {
-            var g = e.Graphics;
-            g.Clear(palette.WindowBackground);
-            float dpiScale = ControlCenterTokens.ScaleFor(this, dpi);
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-            var layout = WirelessLayout.Build(owner, 0, Math.Max(220, (int)Math.Round(Height / dpiScale) - 24));
-            var size = layout.Size;
-            float availW = Math.Max(100f * dpiScale, Width - 18f * dpiScale);
-            float availH = Math.Max(100f * dpiScale, Height - 18f * dpiScale);
-            float scale = Math.Min(dpiScale, Math.Min(availW / Math.Max(1, size.Width), availH / Math.Max(1, size.Height)));
-            float drawW = size.Width * scale;
-            float drawH = size.Height * scale;
-            float ox = Math.Max(8f * dpiScale, (Width - drawW) / 2f);
-            float oy = 8f * dpiScale;
-            float pad = 5f * dpiScale;
-            var frame = new RectangleF(ox - pad, oy - pad, drawW + pad * 2f, drawH + pad * 2f);
-            float radius = ControlCenterTokens.RadiusCard * dpiScale;
-            // Frameless stage: a faint surface tint carries the real panel card, so the preview shows one outline instead of nested strokes.
-            if (VisualDesign.HighContrast) {
-                CompactRenderer.Fill(g, frame, palette.WindowBackground, radius);
-                using (var border = VisualDesign.RoundRect(frame.X, frame.Y, frame.Width, frame.Height, radius))
-                using (var pen = new Pen(palette.Border, Math.Max(1f, dpiScale))) g.DrawPath(pen, border);
-            } else {
-                CompactRenderer.Fill(g, frame, ThemePalette.Blend(palette.WindowBackground, palette.Foreground, dark ? 16 : 13), radius);
-            }
-            var state = g.Save();
-            g.TranslateTransform(ox, oy);
-            g.ScaleTransform(scale, scale);
-            try {
-                CompactRenderer.PaintWireless(g, owner, layout, dark, new PanelFeedback(), 1f);
-            } catch (Exception) {
-                CompactRenderer.DrawLabel(g, "实时预览暂不可用", new RectangleF(0, 0, size.Width, 40), 12f, false, ControlCenterTokens.SecondaryText(palette, dark), StringAlignment.Center);
-            }
-            g.Restore(state);
-        }
-    }
-
-    internal sealed class ControlCenterPlacementPreview : Control {
-        readonly float dpi;
-        ThemePalette palette;
-        bool dark;
-        int selectedMode;
-        string trayIconStyle = "number";
-
-        internal ControlCenterPlacementPreview(ThemePalette palette, bool dark, float dpi = 1f) {
-            this.palette = palette;
-            this.dark = dark;
-            this.dpi = Math.Max(1f, dpi);
-            Size = ControlCenterTokens.Sz(600, 148, this.dpi);
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
-            BackColor = palette.Card;
-        }
-
-        internal void UpdatePreview(ThemePalette next, bool isDark, int mode, string iconStyle = null) {
-            palette = next;
-            dark = isDark;
-            selectedMode = mode;
-            if (!String.IsNullOrEmpty(iconStyle)) trayIconStyle = TrayConfiguration.NormalizeTrayIconStyle(iconStyle);
-            BackColor = palette.Card;
-            Invalidate();
-        }
-
-        protected override void OnPaint(PaintEventArgs e) {
-            var g = e.Graphics;
-            g.Clear(palette.Card);
-            float scale = ControlCenterTokens.ScaleFor(this, dpi);
-            var st = g.Save();
-            g.ScaleTransform(scale, scale);
-            try {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-                float lw = Width / scale, lh = Height / scale;
-                var box = new RectangleF(1f, 1f, lw - 2f, lh - 2f);
-                using (var clip = VisualDesign.RoundRect(box.X, box.Y, box.Width, box.Height, ControlCenterTokens.RadiusCard)) {
-                    var state = g.Save();
-                    g.SetClip(clip);
-                    Color top = dark ? Color.FromArgb(42, 54, 70) : Color.FromArgb(204, 218, 232);
-                    Color bottom = dark ? Color.FromArgb(24, 30, 39) : Color.FromArgb(176, 194, 214);
-                    using (var bg = new LinearGradientBrush(box, top, bottom, 145f)) g.FillRectangle(bg, box);
-
-                    // Subtle abstract wallpaper glow for depth
-                    using (var glow = new SolidBrush(Color.FromArgb(dark ? 18 : 36, 110, 170, 235))) {
-                        g.FillEllipse(glow, lw * 0.12f, -30f, 220f, 150f);
-                    }
-
-                    // Desktop widget illustration (floating capsule + high-contrast edge handle preview)
-                    if (selectedMode == 1) {
-                        var pill = new RectangleF(lw - 208, 18, 184, 36);
-                        CompactRenderer.Fill(g, new RectangleF(pill.X, pill.Y + 2, pill.Width, pill.Height), Color.FromArgb(90, 0, 0, 0), 18f);
-                        CompactRenderer.Fill(g, pill, palette.Card, 18f);
-                        using (var pp = VisualDesign.RoundRect(pill.X, pill.Y, pill.Width, pill.Height, 18f))
-                        using (var pen = new Pen(palette.Border, 1f)) g.DrawPath(pen, pp);
-                        CompactRenderer.DrawSymbol(g, "mouse", new RectangleF(pill.X + 12, pill.Y + 11, 14, 14), ThemePalette.LevelColor(100, dark));
-                        CompactRenderer.DrawLabel(g, "100%", new RectangleF(pill.X + 28, pill.Y, 44, pill.Height), 12f, true, palette.Foreground, StringAlignment.Near);
-                        using (var sep = new Pen(palette.Border, 1f)) g.DrawLine(sep, pill.X + 86, pill.Y + 9, pill.X + 86, pill.Bottom - 9);
-                        CompactRenderer.DrawSymbol(g, "headset", new RectangleF(pill.X + 98, pill.Y + 11, 14, 14), ThemePalette.LevelColor(39, dark));
-                        CompactRenderer.DrawLabel(g, "39%", new RectangleF(pill.X + 115, pill.Y, 44, pill.Height), 12f, true, palette.Foreground, StringAlignment.Near);
-
-                        // Wallpaper-proof edge handle preview on right screen edge
-                        var edgeTab = new RectangleF(lw - 10, 62, 10, 38);
-                        CompactRenderer.Fill(g, edgeTab, Color.FromArgb(238, 24, 27, 34), 5f);
-                        using (var rim = new Pen(Color.FromArgb(90, 255, 255, 255), 1f)) g.DrawLine(rim, edgeTab.X + 1, edgeTab.Y + 4, edgeTab.X + 1, edgeTab.Bottom - 4);
-                        CompactRenderer.Fill(g, new RectangleF(edgeTab.X + 4, edgeTab.Y + 8, 3, 22), ThemePalette.LevelColor(90, true), 1.5f);
-                    }
-
-                    // Taskbar strip
-                    var tb = new RectangleF(0, lh - 40, lw, 40);
-                    using (var tbBrush = new SolidBrush(dark ? Color.FromArgb(238, 26, 28, 32) : Color.FromArgb(244, 246, 249))) {
-                        g.FillRectangle(tbBrush, tb);
-                    }
-                    using (var topLine = new Pen(Color.FromArgb(dark ? 28 : 22, dark ? Color.White : Color.Black), 1f)) {
-                        g.DrawLine(topLine, 0, lh - 40, lw, lh - 40);
-                    }
-                    // Center Win11 placeholder app icons
-                    float cx = lw / 2f - 42f;
-                    for (int i = 0; i < 4; i++) {
-                        CompactRenderer.Fill(g, new RectangleF(cx + i * 22f, lh - 28f, 16f, 16f), Color.FromArgb(dark ? 45 : 32, dark ? Color.White : Color.Black), 4f);
-                    }
-                    Color tbFg = dark ? Color.FromArgb(238, 240, 244) : Color.FromArgb(28, 32, 38);
-                    CompactRenderer.DrawLabel(g, "11:58\n2026/11/25", new RectangleF(lw - 82, lh - 38, 72, 36), 10.5f, false, tbFg, StringAlignment.Far);
-
-                    if (selectedMode == 2) {
-                        var bat = new RectangleF(lw - 252, lh - 33, 152, 26);
-                        CompactRenderer.Fill(g, bat, dark ? Color.FromArgb(220, 36, 39, 46) : Color.FromArgb(235, 255, 255, 255), 6.5f);
-                        using (var bp = VisualDesign.RoundRect(bat.X, bat.Y, bat.Width, bat.Height, 6.5f))
-                        using (var pen = new Pen(Color.FromArgb(dark ? 70 : 45, palette.Border), 1f)) g.DrawPath(pen, bp);
-                        CompactRenderer.DrawSymbol(g, "mouse", new RectangleF(bat.X + 8, bat.Y + 6, 13, 13), ThemePalette.LevelColor(100, dark));
-                        CompactRenderer.DrawLabel(g, "100%", new RectangleF(bat.X + 24, bat.Y, 42, bat.Height), 11f, true, ThemePalette.LevelColor(100, dark), StringAlignment.Near);
-                        CompactRenderer.DrawSymbol(g, "headset", new RectangleF(bat.X + 76, bat.Y + 6, 13, 13), ThemePalette.LevelColor(39, dark));
-                        CompactRenderer.DrawLabel(g, "39%", new RectangleF(bat.X + 92, bat.Y, 42, bat.Height), 11f, true, ThemePalette.LevelColor(39, dark), StringAlignment.Near);
-                    } else if (selectedMode == 0) {
-                        string style = TrayConfiguration.NormalizeTrayIconStyle(trayIconStyle);
-                        if (style == "badge") {
-                            var badge = new RectangleF(lw - 118, lh - 30, 22, 20);
-                            CompactRenderer.Fill(g, badge, TrayGlyph.BadgeFill(85, false), 5f);
-                            CompactRenderer.DrawLabel(g, "85", badge, 11f, true, Color.White, StringAlignment.Center);
-                        } else if (style == "minimal") {
-                            var rect = new RectangleF(lw - 120, lh - 30, 26, 20);
-                            CompactRenderer.DrawLabel(g, "85", rect, 12.5f, true, TrayGlyph.LevelColor(85, dark), StringAlignment.Center);
-                        } else if (style == "device_number") {
-                            var iconBox = new RectangleF(lw - 115, lh - 34, 14, 10);
-                            CompactRenderer.DrawSymbol(g, "mouse", iconBox, tbFg);
-                            var pill = new RectangleF(lw - 119, lh - 22, 22, 13);
-                            CompactRenderer.Fill(g, pill, TrayGlyph.BadgeFill(85, false), 3.5f);
-                            CompactRenderer.DrawLabel(g, "85", pill, 9.5f, true, Color.White, StringAlignment.Center);
-                        } else if (style == "device") {
-                            var iconBox = new RectangleF(lw - 117, lh - 31, 18, 13);
-                            CompactRenderer.DrawSymbol(g, "mouse", iconBox, tbFg);
-                            var track = new RectangleF(lw - 118, lh - 15, 20, 4);
-                            CompactRenderer.Fill(g, track, Color.FromArgb(90, TrayGlyph.LevelColor(null, dark)), 1.5f);
-                            CompactRenderer.Fill(g, new RectangleF(track.X, track.Y, track.Width * 0.85f, track.Height), TrayGlyph.LevelColor(85, dark), 1.5f);
-                        } else {
-                            var circle = new RectangleF(lw - 118, lh - 30, 20, 20);
-                            using (var fill = new SolidBrush(TrayGlyph.NumberFill(85, false))) g.FillEllipse(fill, circle);
-                            CompactRenderer.DrawLabel(g, "85", circle, 10.5f, true, Color.FromArgb(12, 17, 21), StringAlignment.Center);
-                        }
-                    }
-                    g.Restore(state);
-                }
-                using (var pen = new Pen(palette.Border, 1))
-                using (var path = VisualDesign.RoundRect(box.X, box.Y, box.Width, box.Height, ControlCenterTokens.RadiusCard)) g.DrawPath(pen, path);
-            } finally { g.Restore(st); }
-        }
-    }
-
-    internal sealed class ControlCenterSegments : Control {
-        readonly string[] labels;
-        int selectedIndex;
-        readonly Action<int> onSelect;
-        readonly ThemePalette palette;
-        readonly Font font, boldFont;
-        readonly float dpi;
-        readonly RectangleF[] rects;
-        readonly float[] naturalWidths;
-        readonly int naturalTotalWidth;
-        int hovered = -1;
-
-        internal ControlCenterSegments(string[] labels, int selectedIndex, Action<int> onSelect, ThemePalette palette, Font font, Font boldFont, float dpi = 1f) {
-            this.labels = labels;
-            this.selectedIndex = selectedIndex;
-            this.onSelect = onSelect;
-            this.palette = palette;
-            this.font = font;
-            this.boldFont = boldFont;
-            this.dpi = Math.Max(1f, dpi);
-            this.rects = new RectangleF[labels.Length];
-            this.naturalWidths = new float[labels.Length];
-            TabStop = true;
-            Cursor = Cursors.Hand;
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
-            SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
-            BackColor = palette.Card;
-
-            int h = ControlCenterTokens.Px(VisualDesign.LargeFont ? 34 : ControlCenterTokens.ButtonHeight, this.dpi);
-            float sum = 3f;
-            for (int i = 0; i < labels.Length; i++) {
-                var sz = TextRenderer.MeasureText(labels[i], boldFont, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
-                naturalWidths[i] = Math.Max(40f, sz.Width / this.dpi + 18f);
-                sum += naturalWidths[i] + 2f;
-            }
-            naturalTotalWidth = ControlCenterTokens.Px((int)Math.Ceiling(sum + 2f), this.dpi);
-            Size = new Size(naturalTotalWidth, h);
-            LayoutSegments();
-        }
-
-        internal int SelectedIndex { get { return selectedIndex; } }
-
-        internal void SetSelectedIndex(int idx) {
-            if (selectedIndex == idx) return;
-            selectedIndex = idx;
-            Invalidate();
-        }
-
-        internal int NaturalWidth { get { return naturalTotalWidth; } }
-
-        internal void FitMaxWidth(int maxWidth) {
-            int target = Math.Max(ControlCenterTokens.Px(120, dpi), Math.Min(naturalTotalWidth, maxWidth));
-            if (Width != target) {
-                Width = target;
-                LayoutSegments();
-                Invalidate();
-            }
-        }
-
-        void LayoutSegments() {
-            float lw = Width / dpi, lh = Height / dpi;
-            float avail = Math.Max(40f, lw - 6f - Math.Max(0, labels.Length - 1) * 2f);
-            float totalNat = 0f;
-            for (int i = 0; i < naturalWidths.Length; i++) totalNat += naturalWidths[i];
-            float shrink = totalNat > 0f && avail < totalNat ? (avail / totalNat) : 1f;
-            float x = 3f;
-            float segH = Math.Max(18f, lh - 6f);
-            for (int i = 0; i < labels.Length; i++) {
-                float w = (float)Math.Floor(naturalWidths[i] * shrink);
-                if (i == labels.Length - 1 && shrink < 1f) w = Math.Max(22f, lw - 3f - x);
-                rects[i] = new RectangleF(x, 3f, Math.Max(22f, w), segH);
-                x += rects[i].Width + 2f;
-            }
-        }
-
-        protected override void OnResize(EventArgs e) {
-            base.OnResize(e);
-            LayoutSegments();
-        }
-
-        int Hit(Point p) {
-            float lx = p.X / dpi, ly = p.Y / dpi;
-            for (int i = 0; i < rects.Length; i++) if (rects[i].Contains(lx, ly)) return i;
-            return -1;
-        }
-
-        protected override void OnMouseMove(MouseEventArgs e) {
-            int next = Hit(e.Location);
-            if (next != hovered) { hovered = next; Invalidate(); }
-            base.OnMouseMove(e);
-        }
-
-        protected override void OnMouseLeave(EventArgs e) { hovered = -1; Invalidate(); base.OnMouseLeave(e); }
-
-        protected override void OnMouseDown(MouseEventArgs e) {
-            if (e.Button == MouseButtons.Left) {
-                int idx = Hit(e.Location);
-                if (idx >= 0) {
-                    SetSelectedIndex(idx);
-                    if (onSelect != null) onSelect(idx);
-                }
-            }
-            base.OnMouseDown(e);
-        }
-
-        protected override void OnPaint(PaintEventArgs e) {
-            var g = e.Graphics;
-            Color hostBg = Parent != null ? Parent.BackColor : BackColor;
-            g.Clear(hostBg);
-            float scale = ControlCenterTokens.ScaleFor(this, dpi);
-            var st = g.Save();
-            g.ScaleTransform(scale, scale);
-            try {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-                float lw = Width / scale, lh = Height / scale;
-                var outer = new RectangleF(1f, 1f, lw - 2f, lh - 2f);
-                CompactRenderer.Fill(g, outer, palette.RaisedSurface, 7f);
-                using (var path = VisualDesign.RoundRect(outer.X, outer.Y, outer.Width, outer.Height, 7f))
-                using (var pen = new Pen(palette.Border, 1)) g.DrawPath(pen, path);
-
-                for (int i = 0; i < labels.Length; i++) {
-                    bool active = i == selectedIndex;
-                    bool hov = i == hovered && !active;
-                    var r = rects[i];
-                    if (active) {
-                        CompactRenderer.Fill(g, r, palette.Selected, 5f);
-                    } else if (hov) {
-                        var overlay = palette.Interaction(false);
-                        CompactRenderer.Fill(g, r, ThemePalette.Blend(palette.RaisedSurface, overlay, overlay.A), 5f);
-                    }
-                    Color fg = active ? palette.SelectedForeground : hov ? palette.Foreground : palette.Muted;
-                    CompactRenderer.DrawLabel(g, labels[i], r, VisualDesign.LargeFont ? 13f : 12f, active, fg, StringAlignment.Center);
-                }
-            } finally { g.Restore(st); }
-        }
-    }
-
-    internal sealed class ControlCenterForm : Form {
+    internal sealed partial class ControlCenterForm : Form {
         readonly TrayContext owner;
         readonly Action<string> copyText;
         readonly Action<string> openLink;
         readonly ControlCenterRail rail;
+        readonly Panel pageViewport;
         readonly Panel pageHost;
-        readonly Panel noticeBar;
+        readonly FluentOverlayScrollBar overlayScrollBar;
+        readonly PageTransitionOverlay pageTransitionOverlay;
+        readonly ControlCenterToast noticeBar;
         readonly Label noticeLabel;
         readonly Timer noticeTimer = new Timer { Interval = 3600 };
+        readonly SpringChannel pageSlideT = new SpringChannel(0f, new SpringParams(460f, 0.96f, 0.008f, 0.05f));
+        object pageMotionHandle;
+        Control pageSlideContent;
+        int pendingPageSwitchEpoch;
+        bool cardDragActive;
+        Action cancelActiveCardDrag;
         readonly ContextMenuStrip pickerMenu = new ContextMenuStrip();
         readonly Timer skinStateTimer = new Timer { Interval = 650 };
+        readonly Timer deferredRefreshTimer = new Timer { Interval = 120 };
         readonly bool ownsWindowIcon;
         readonly Icon windowIcon;
+        bool windowIconDisposed;
+        InlineDpiEditPopup activeInlineDpiPopup;
 
         internal Func<string> ChooseAdaptationExportPath { get; set; }
         internal Func<System.Diagnostics.ProcessStartInfo, bool> AdaptationExportRunner { get; set; }
+        internal Func<bool> PointerPressedReader { get; set; }
 
         ThemePalette palette;
         DialogTheme dialogTheme;
         bool dark;
         ControlCenterPage currentPage;
         string selectedDeviceKey;
+        string inspectedNoBatteryKey;
+        bool userSelectedNoBattery;
+        bool cardHideAnimating;
         int selectedPlacementCard;
+        int selectedPlacementPreset = -1;
         bool showNoBatteryDevices;
-        bool loadingBounds, closing, rebuilding, deferredDataRefresh;
+        bool showHiddenDevices;
+        bool showHiddenNoBatteryDevices;
+        bool loadingBounds, closing, rebuilding, deferredDataRefresh, inSizeMove;
         string lastDataSignature;
 
         Font titleFont, headingFont, bodyFont, subFont, boldFont, subBoldFont;
         Color secondary;
         float uiScale = 1f;
+        float currentFontScale;
 
         internal float CurrentDpiScale { get { return uiScale; } }
         int S(int px) { return ControlCenterTokens.Px(px, uiScale); }
@@ -1934,7 +73,7 @@ namespace AtkBatteryTray {
             this.openLink = openLink;
             currentPage = initialPage;
 
-            Text = "MyFinder 控制中心";
+            Text = Localization.T("app.title", "MyFinder 控制中心");
             Name = "MyFinderControlCenterForm";
             StartPosition = FormStartPosition.Manual;
             FormBorderStyle = FormBorderStyle.Sizable;
@@ -1957,44 +96,887 @@ namespace AtkBatteryTray {
             rail = new ControlCenterRail(palette, dark, uiScale);
             rail.SelectedPage = currentPage;
             rail.PageSelected += delegate(object sender, ControlCenterPage page) { SelectPage(page); };
+            rail.SupporterBadgeClicked += delegate { OpenSupporterHonorDialog(); };
 
-            noticeBar = new Panel { Dock = DockStyle.Bottom, Height = S(32), Visible = false, Padding = Sp(28, 5, 28, 5) };
+            noticeBar = new ControlCenterToast(palette, dark, uiScale);
             ThemedContextMenu.Apply(pickerMenu);
-            noticeLabel = new Label { Dock = DockStyle.Fill, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft };
+            noticeLabel = new Label { AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft, Visible = false };
             noticeBar.Controls.Add(noticeLabel);
-            noticeTimer.Tick += delegate { noticeTimer.Stop(); if (!IsDisposed) noticeBar.Visible = false; };
+            noticeTimer.Tick += delegate { noticeTimer.Stop(); if (!IsDisposed) noticeBar.BeginDismiss(true); };
             skinStateTimer.Tick += delegate {
                 skinStateTimer.Stop();
-                if (!IsDisposed && (currentPage == ControlCenterPage.DesktopPlugins || currentPage == ControlCenterPage.Settings)) RebuildCurrentPage();
+                if (!IsDisposed && !Disposing && !closing && (currentPage == ControlCenterPage.DesktopPlugins || currentPage == ControlCenterPage.Settings)) RebuildCurrentPage();
+            };
+            deferredRefreshTimer.Tick += delegate {
+                if (IsDisposed || Disposing || closing || !deferredDataRefresh) {
+                    deferredRefreshTimer.Stop();
+                    return;
+                }
+                if (ShouldDeferDataRefresh()) return;
+                deferredRefreshTimer.Stop();
+                RefreshData();
             };
 
-            pageHost = new BufferedPanel { Dock = DockStyle.Fill, AutoScroll = true, Padding = Sp(30, 22, 30, 24) };
+            pageViewport = new Panel {
+                Name = "PageViewportHost",
+                Dock = DockStyle.Fill,
+                BackColor = palette.WindowBackground,
+                Padding = Padding.Empty,
+                Margin = Padding.Empty
+            };
+            var innerHost = new FluentScrollInnerPanel {
+                AutoScroll = true,
+                Padding = Sp(30, 14, 30, 24),
+                BackColor = palette.WindowBackground
+            };
+            pageHost = innerHost;
             DialogScrollbars.Track(pageHost, dialogTheme);
+            overlayScrollBar = new FluentOverlayScrollBar(innerHost, palette, dark, uiScale);
+            pageTransitionOverlay = new PageTransitionOverlay { Name = "PageTransitionOverlay" };
+            pageTransitionOverlay.InteractionInterrupted += delegate { EndPageSlideAnimation(); };
+            innerHost.ViewportScrolled += delegate {
+                if (IsDisposed || Disposing || closing) return;
+                SyncPageViewportLayout();
+                overlayScrollBar.PokeVisible();
+            };
+            pageViewport.Resize += delegate {
+                if (IsDisposed || Disposing || closing) return;
+                SyncPageViewportLayout();
+            };
+            pageHost.MouseDown += delegate { if (globalSearchExpanded) CollapseGlobalSearch(); };
+            rail.MouseDown += delegate { if (globalSearchExpanded) CollapseGlobalSearch(); };
+            pageViewport.Controls.Add(pageHost);
+            pageViewport.Controls.Add(overlayScrollBar);
+            pageViewport.Controls.Add(pageTransitionOverlay);
+            overlayScrollBar.BringToFront();
 
-            Controls.Add(pageHost);
-            Controls.Add(noticeBar);
+            InitializeGlobalSearch();
+
+            Controls.Add(pageViewport);
+            Controls.Add(globalSearchTopStrip);
             Controls.Add(rail);
+            Controls.Add(noticeBar);
+            Controls.Add(globalSearchDropdown);
+            noticeBar.BringToFront();
+            globalSearchDropdown.BringToFront();
 
             ApplyChromeColors();
             RebuildCurrentPage();
-            Deactivate += delegate { if (capturingHotkeySlot != null) StopHotkeyCapture(true); };
+            LayoutGlobalSearch();
+            LayoutToast();
+            Resize += delegate {
+                if (IsDisposed || Disposing || closing) return;
+                EndPageSlideAnimation();
+                LayoutGlobalSearch();
+                LayoutToast();
+            };
+            Deactivate += delegate {
+                if (IsDisposed || Disposing || closing) return;
+                if (capturingHotkeySlot != null) StopHotkeyCapture(true);
+                if (globalSearchExpanded) CollapseGlobalSearch();
+            };
+        }
+
+        internal static float NormalizeDpiScale(float scale) {
+            if (Single.IsNaN(scale) || Single.IsInfinity(scale) || scale < 1f) return 1f;
+            return scale > 5f ? 5f : scale;
         }
 
         float ResolveInitialDpiScale() {
             var saved = DeviceSettings.Current.ControlCenterBounds;
             if (DialogDpi.DeviceDpiReader == DialogDpi.DefaultDeviceDpi && saved != null && saved.HasPosition && saved.Width >= 600 && saved.Height >= 420) {
                 int dpi = NativeDisplay.DpiAt(new Point(saved.X + saved.Width / 2, saved.Y + saved.Height / 2));
-                if (dpi >= 96) return dpi / 96f;
+                if (dpi >= 96) return NormalizeDpiScale(dpi / 96f);
             }
-            return Math.Max(1f, DialogDpi.Scale(this));
+            return NormalizeDpiScale(DialogDpi.Scale(this));
         }
 
         internal ControlCenterPage CurrentPage { get { return currentPage; } }
         internal string SelectedDeviceKey { get { return selectedDeviceKey; } }
         internal Func<string, string> BrowseInstallDirectory { get; set; }
+        internal static Func<SupportDonationAssets> SupportAssetsLoaderOverride { get; set; }
+        SupportDonationAssets supportAssets;
         readonly ToolTip installTip = new ToolTip();
         string capturingHotkeySlot;
         ControlCenterButton capturingHotkeyButton;
+        bool historyShowWeek;
+        bool updateBannerDismissed;
+        string compatibilitySearchQuery = "";
+        string audioBindingScopeKey;
+
+        // Global top-pinned smart search strip & floating results dropdown
+        sealed class GlobalSearchOutsideClickFilter : IMessageFilter {
+            readonly ControlCenterForm owner;
+            internal GlobalSearchOutsideClickFilter(ControlCenterForm owner) { this.owner = owner; }
+            public bool PreFilterMessage(ref Message m) {
+                if ((m.Msg == 0x0201 || m.Msg == 0x0204) && owner != null && !owner.IsDisposed && owner.globalSearchExpanded) {
+                    Point pt = Cursor.Position;
+                    bool inBar = owner.globalSearchBar != null && !owner.globalSearchBar.IsDisposed && owner.globalSearchBar.RectangleToScreen(owner.globalSearchBar.ClientRectangle).Contains(pt);
+                    bool inDd = owner.globalSearchDropdown != null && !owner.globalSearchDropdown.IsDisposed && owner.globalSearchDropdown.Visible && owner.globalSearchDropdown.RectangleToScreen(owner.globalSearchDropdown.ClientRectangle).Contains(pt);
+                    if (!inBar && !inDd) {
+                        owner.CollapseGlobalSearch();
+                    }
+                }
+                return false;
+            }
+        }
+
+        BufferedPanel globalSearchTopStrip;
+        BufferedPanel globalSearchBar;
+        TextBox globalSearchInput;
+        Panel globalSearchDropdown;
+        Panel globalSearchHeader;
+        BufferedPanel globalSearchScrollHost;
+        FlowLayoutPanel globalSearchResults;
+        Label globalSearchCatalogBadge;
+        Action layoutGlobalSearchHeader;
+        GlobalSearchOutsideClickFilter globalSearchFilter;
+        sealed class AutoHeightPagePanel : BufferedPanel {
+            bool syncingPageLayout;
+            internal AutoHeightPagePanel() {
+                AutoSize = true;
+                AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            }
+            protected override void OnLayout(LayoutEventArgs levent) {
+                base.OnLayout(levent);
+                if (syncingPageLayout || !AutoSize || AutoSizeMode != AutoSizeMode.GrowAndShrink || IsDisposed || Disposing || Controls.Count == 0) return;
+                syncingPageLayout = true;
+                try {
+                    bool needsRestack = false;
+                    int cursorTop = Padding.Top;
+                    for (int i = Controls.Count - 1; i >= 0; i--) {
+                        var c = Controls[i];
+                        if (c == null || !c.Visible || c.Dock != DockStyle.Top) continue;
+                        int expectedTop = cursorTop + c.Margin.Top;
+                        if (Math.Abs(c.Top - expectedTop) > 1) {
+                            needsRestack = true;
+                            break;
+                        }
+                        cursorTop = expectedTop + c.Height + c.Margin.Bottom;
+                    }
+                    if (needsRestack) {
+                        base.OnLayout(levent);
+                    }
+                    int maxBottom = Padding.Top;
+                    for (int i = 0; i < Controls.Count; i++) {
+                        var c = Controls[i];
+                        if (c == null || !c.Visible) continue;
+                        int b = c.Bottom + c.Margin.Bottom;
+                        if (b > maxBottom) maxBottom = b;
+                    }
+                    int exactH = Math.Max(Padding.Vertical, maxBottom + Padding.Bottom);
+                    if (Math.Abs(Height - exactH) >= 1) Height = exactH;
+                } finally {
+                    syncingPageLayout = false;
+                }
+            }
+        }
+
+        readonly SpringChannel searchExpandT = new SpringChannel(0f, new SpringParams(320f, 0.96f, 0.002f, 0.01f));
+        readonly SpringChannel searchDropT = new SpringChannel(0f, new SpringParams(340f, 0.94f, 0.002f, 0.01f));
+        object searchMotionHandle;
+        bool globalSearchExpanded;
+        bool globalSearchHovered;
+        bool globalSearchClearHovered;
+        int cachedSearchContentH = 116;
+        Action globalSearchFirstAction;
+
+        internal bool GlobalSearchExpanded { get { return globalSearchExpanded; } }
+
+        void InitializeGlobalSearch() {
+            globalSearchTopStrip = new BufferedPanel {
+                Name = "GlobalSearchTopStrip",
+                Dock = DockStyle.Top,
+                Height = S(48),
+                BackColor = palette.WindowBackground
+            };
+            globalSearchTopStrip.Paint += delegate(object sender, PaintEventArgs e) {
+                var g = e.Graphics;
+                g.Clear(palette.WindowBackground);
+                Color div = VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(dark ? 28 : 22, palette.Border);
+                using (var pen = new Pen(div, 1f)) {
+                    g.DrawLine(pen, 0, globalSearchTopStrip.Height - 1, globalSearchTopStrip.Width, globalSearchTopStrip.Height - 1);
+                }
+            };
+            globalSearchTopStrip.MouseDown += delegate { if (globalSearchExpanded) CollapseGlobalSearch(); };
+
+            globalSearchBar = new BufferedPanel {
+                Name = "GlobalSearchBar",
+                Cursor = NativeCursors.Hand
+            };
+            globalSearchInput = new TextBox {
+                Name = "CompatibilitySearchTextBox",
+                BorderStyle = BorderStyle.None,
+                ShortcutsEnabled = true,
+                Visible = false
+            };
+            globalSearchInput.KeyDown += delegate(object sender, KeyEventArgs e) {
+                if (e.Control && e.KeyCode == Keys.A) {
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                    globalSearchInput.SelectAll();
+                    return;
+                }
+                if (e.KeyCode == Keys.Escape) {
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                    CollapseGlobalSearch();
+                    return;
+                }
+                if (e.KeyCode == Keys.Enter) {
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                    if (globalSearchFirstAction != null) {
+                        var act = globalSearchFirstAction;
+                        act();
+                    }
+                }
+            };
+            globalSearchInput.TextChanged += delegate {
+                compatibilitySearchQuery = globalSearchInput.Text ?? "";
+                if (!globalSearchExpanded && compatibilitySearchQuery.Length > 0) {
+                    ExpandGlobalSearch(false);
+                }
+                RenderGlobalSearchResults(compatibilitySearchQuery);
+                globalSearchBar.Invalidate();
+            };
+            globalSearchBar.Controls.Add(globalSearchInput);
+
+            globalSearchBar.MouseEnter += delegate { globalSearchHovered = true; globalSearchBar.Invalidate(); };
+            globalSearchBar.MouseLeave += delegate { globalSearchHovered = false; globalSearchClearHovered = false; globalSearchBar.Invalidate(); };
+            globalSearchBar.MouseMove += delegate(object sender, MouseEventArgs e) {
+                bool overClear = globalSearchExpanded && !String.IsNullOrEmpty(globalSearchInput.Text) && e.X >= globalSearchBar.Width - S(34);
+                if (overClear != globalSearchClearHovered) {
+                    globalSearchClearHovered = overClear;
+                    globalSearchBar.Invalidate();
+                }
+            };
+            globalSearchBar.MouseDown += delegate(object sender, MouseEventArgs e) {
+                if (e.Button != MouseButtons.Left) return;
+                if (!globalSearchExpanded) {
+                    ExpandGlobalSearch(true);
+                    return;
+                }
+                if (!String.IsNullOrEmpty(globalSearchInput.Text) && e.X >= globalSearchBar.Width - S(34)) {
+                    globalSearchInput.Text = "";
+                    globalSearchInput.Focus();
+                    return;
+                }
+                if (e.X <= S(34)) {
+                    CollapseGlobalSearch();
+                    return;
+                }
+                globalSearchInput.Focus();
+            };
+            globalSearchBar.Paint += delegate(object sender, PaintEventArgs e) { PaintGlobalSearchBar(e.Graphics); };
+            globalSearchTopStrip.Controls.Add(globalSearchBar);
+
+            globalSearchDropdown = new BufferedPanel {
+                Name = "GlobalSearchDropdown",
+                Visible = false,
+                Padding = Sp(10, 8, 10, 10)
+            };
+            globalSearchDropdown.Paint += delegate(object sender, PaintEventArgs e) {
+                var g = e.Graphics;
+                g.Clear(palette.WindowBackground);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                var rect = new RectangleF(1f, 1f, Math.Max(10f, globalSearchDropdown.Width - 2f), Math.Max(10f, globalSearchDropdown.Height - 2f));
+                CompactRenderer.Fill(g, rect, palette.Card, S(12));
+                Color border = VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(dark ? 160 : 120, palette.Border);
+                using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, S(12)))
+                using (var pen = new Pen(border, 1f)) g.DrawPath(pen, path);
+            };
+
+            globalSearchHeader = new Panel { Name = "GlobalSearchHeader", Dock = DockStyle.Top, Height = S(30), BackColor = palette.Card, Margin = Padding.Empty };
+            int readerCount = CompatibilityCatalog.ReaderCount;
+            int familyCount = CompatibilityCatalog.FamilyCount;
+            globalSearchCatalogBadge = new Label {
+                Name = "GlobalSearchCatalogBadge",
+                Text = readerCount > 0
+                    ? ("已内置 " + readerCount + " 个读取器 · " + familyCount + " 个方案族（断网可用）")
+                    : "全局智能检索（设备 · 设置 · 离线兼容库）",
+                Font = subFont,
+                ForeColor = secondary,
+                BackColor = palette.Card,
+                AutoSize = true,
+                Location = new Point(S(4), S(6))
+            };
+            var reqBtn = new ThemedLinkLabel {
+                Name = "RequestDeviceSupportButton",
+                Text = "申请新设备适配 →",
+                Font = subFont,
+                AutoSize = true,
+                BackColor = palette.Card,
+                LinkBehavior = LinkBehavior.HoverUnderline
+            };
+            reqBtn.Click += delegate {
+                CollapseGlobalSearch();
+                OpenDeviceSupportFeedback();
+            };
+            globalSearchHeader.Controls.Add(globalSearchCatalogBadge);
+            globalSearchHeader.Controls.Add(reqBtn);
+            layoutGlobalSearchHeader = delegate {
+                if (globalSearchHeader == null || globalSearchHeader.IsDisposed) return;
+                int cw = globalSearchHeader.ClientSize.Width;
+                if (cw <= 0) return;
+                globalSearchCatalogBadge.Location = new Point(S(4), S(6));
+                reqBtn.Location = new Point(Math.Max(S(140), cw - reqBtn.Width - S(4)), S(6));
+                globalSearchCatalogBadge.MaximumSize = new Size(Math.Max(S(120), reqBtn.Left - S(12)), S(20));
+            };
+            globalSearchHeader.Resize += delegate { layoutGlobalSearchHeader(); };
+            layoutGlobalSearchHeader();
+
+            globalSearchScrollHost = new BufferedPanel {
+                Name = "GlobalSearchScrollHost",
+                Dock = DockStyle.Fill,
+                AutoScroll = true,
+                BackColor = palette.Card,
+                Padding = Sp(0, 4, 0, 0)
+            };
+            DialogScrollbars.Track(globalSearchScrollHost, dialogTheme);
+
+            globalSearchResults = new FlowLayoutPanel {
+                Name = "CompatibilityResultsPanel",
+                Dock = DockStyle.Top,
+                FlowDirection = FlowDirection.TopDown,
+                WrapContents = false,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                BackColor = palette.Card,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty
+            };
+            globalSearchScrollHost.Controls.Add(globalSearchResults);
+
+            globalSearchDropdown.Controls.Add(globalSearchScrollHost);
+            globalSearchDropdown.Controls.Add(globalSearchHeader);
+        }
+
+        void EnsureSearchOutsideFilter(bool active) {
+            if (active) {
+                if (globalSearchFilter == null) {
+                    globalSearchFilter = new GlobalSearchOutsideClickFilter(this);
+                    Application.AddMessageFilter(globalSearchFilter);
+                }
+            } else if (globalSearchFilter != null) {
+                Application.RemoveMessageFilter(globalSearchFilter);
+                globalSearchFilter = null;
+            }
+        }
+
+        void OpenDeviceSupportFeedback() {
+            owner.OpenFeedbackFromHost(this, true, ControlCenterTokens.SafeCopyToClipboard, ControlCenterTokens.SafeOpenWebUrl);
+        }
+
+        void EnsureSearchMotion() {
+            if (searchMotionHandle != null || IsDisposed) return;
+            searchMotionHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
+                if (IsDisposed || Disposing || closing) { searchMotionHandle = null; return false; }
+                bool a1 = searchExpandT.Step(dt);
+                bool a2 = searchDropT.Step(dt);
+                LayoutGlobalSearch();
+                if (globalSearchBar != null && !globalSearchBar.IsDisposed) globalSearchBar.Invalidate();
+                if (!globalSearchExpanded && globalSearchDropdown != null && !globalSearchDropdown.IsDisposed && globalSearchDropdown.Visible && searchDropT.Value <= 0.02f) {
+                    globalSearchDropdown.Visible = false;
+                }
+                bool keep = a1 || a2;
+                if (!keep) searchMotionHandle = null;
+                return keep;
+            });
+        }
+
+        internal void ExpandGlobalSearch(bool focusInput = true) {
+            if (IsDisposed || Disposing || closing || globalSearchBar == null || globalSearchBar.IsDisposed) return;
+            globalSearchExpanded = true;
+            globalSearchBar.Cursor = Cursors.IBeam;
+            globalSearchInput.Visible = true;
+            if (globalSearchInput.IsHandleCreated) {
+                SendMessageCueBanner(globalSearchInput.Handle, EM_SETCUEBANNER, new IntPtr(1), "输入设备名、型号或设置项… 按 Esc 收起");
+            }
+            EnsureSearchOutsideFilter(true);
+            bool anim = SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible;
+            searchExpandT.SetTarget(1f, anim);
+            searchDropT.SetTarget(1f, anim);
+            if (!searchExpandT.Settled || !searchDropT.Settled) EnsureSearchMotion();
+            LayoutGlobalSearch();
+            RenderGlobalSearchResults(globalSearchInput.Text);
+            globalSearchDropdown.Visible = true;
+            globalSearchDropdown.BringToFront();
+            globalSearchBar.Invalidate();
+            if (focusInput && globalSearchInput.CanFocus) {
+                globalSearchInput.Focus();
+                globalSearchInput.SelectionStart = globalSearchInput.Text.Length;
+                globalSearchInput.SelectionLength = 0;
+            }
+        }
+
+        internal void CollapseGlobalSearch() {
+            if (IsDisposed || Disposing || closing || globalSearchBar == null || globalSearchBar.IsDisposed) return;
+            bool wasExpanded = globalSearchExpanded;
+            globalSearchExpanded = false;
+            globalSearchClearHovered = false;
+            EnsureSearchOutsideFilter(false);
+            globalSearchBar.Cursor = NativeCursors.Hand;
+            if (globalSearchInput.Focused && ContainsFocus && Form.ActiveForm == this) pageHost.Focus();
+            globalSearchInput.Visible = false;
+            bool anim = SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible;
+            searchExpandT.SetTarget(0f, anim);
+            searchDropT.SetTarget(0f, anim);
+            if (!anim || searchDropT.Value <= 0.02f) {
+                globalSearchDropdown.Visible = false;
+            }
+            if (!searchExpandT.Settled || !searchDropT.Settled) EnsureSearchMotion();
+            LayoutGlobalSearch();
+            globalSearchBar.Invalidate();
+            if (wasExpanded && deferredDataRefresh) {
+                if (!ShouldDeferDataRefresh()) {
+                    deferredRefreshTimer.Stop();
+                    RefreshData();
+                } else {
+                    EnsureDeferredRefreshPoll();
+                }
+            }
+        }
+
+        void ApplyGlobalSearchTheme() {
+            if (globalSearchBar == null || globalSearchBar.IsDisposed) return;
+            if (globalSearchTopStrip != null && !globalSearchTopStrip.IsDisposed) {
+                globalSearchTopStrip.BackColor = palette.WindowBackground;
+                globalSearchTopStrip.Height = S(48);
+                globalSearchTopStrip.Invalidate();
+            }
+            globalSearchBar.BackColor = palette.WindowBackground;
+            AssignFont(globalSearchInput, subFont);
+            globalSearchInput.BackColor = palette.Card;
+            globalSearchInput.ForeColor = VisualDesign.HighContrast ? SystemColors.WindowText : palette.Foreground;
+            globalSearchDropdown.BackColor = palette.Card;
+            globalSearchDropdown.Padding = Sp(10, 8, 10, 10);
+            if (globalSearchHeader != null && !globalSearchHeader.IsDisposed) {
+                globalSearchHeader.BackColor = palette.Card;
+                globalSearchHeader.Height = S(30);
+                globalSearchHeader.Invalidate();
+            }
+            if (globalSearchScrollHost != null && !globalSearchScrollHost.IsDisposed) {
+                globalSearchScrollHost.BackColor = palette.Card;
+                globalSearchScrollHost.Padding = Sp(0, 4, 0, 0);
+                globalSearchScrollHost.Invalidate();
+            }
+            globalSearchResults.BackColor = palette.Card;
+            if (globalSearchCatalogBadge != null) {
+                AssignFont(globalSearchCatalogBadge, subFont);
+                globalSearchCatalogBadge.ForeColor = secondary;
+                globalSearchCatalogBadge.BackColor = palette.Card;
+            }
+            var reqControls = globalSearchDropdown.Controls.Find("RequestDeviceSupportButton", true);
+            if (reqControls != null && reqControls.Length > 0 && reqControls[0] is LinkLabel) {
+                var lnk = (LinkLabel)reqControls[0];
+                AssignFont(lnk, subFont);
+                lnk.BackColor = palette.Card;
+                lnk.LinkColor = VisualDesign.HighContrast ? SystemColors.HotTrack : palette.Accent;
+                lnk.ActiveLinkColor = palette.Selected;
+                lnk.VisitedLinkColor = lnk.LinkColor;
+            }
+            if (layoutGlobalSearchHeader != null) layoutGlobalSearchHeader();
+            LayoutGlobalSearch();
+            if (globalSearchDropdown.Visible) {
+                RenderGlobalSearchResults(globalSearchInput.Text);
+            } else if (globalSearchResults != null && !globalSearchResults.IsDisposed) {
+                while (globalSearchResults.Controls.Count > 0) {
+                    var old = globalSearchResults.Controls[0];
+                    globalSearchResults.Controls.RemoveAt(0);
+                    old.Dispose();
+                }
+            }
+            globalSearchBar.Invalidate();
+            globalSearchDropdown.Invalidate();
+        }
+
+        void LayoutGlobalSearch() {
+            if (globalSearchBar == null || globalSearchBar.IsDisposed || rail == null || globalSearchTopStrip == null) return;
+            int contentLeft = rail.Right;
+            int contentW = Math.Max(S(320), ClientSize.Width - contentLeft);
+            int stripW = Math.Max(S(320), globalSearchTopStrip.ClientSize.Width > 0 ? globalSearchTopStrip.ClientSize.Width : contentW);
+            int stripH = globalSearchTopStrip.Height > 0 ? globalSearchTopStrip.Height : S(48);
+            int collapsedW = Math.Min(S(280), Math.Max(S(210), stripW - S(260)));
+            int expandedW = Math.Min(S(480), Math.Max(S(320), stripW - S(64)));
+            float expandT = Math.Max(0f, Math.Min(1f, searchExpandT.Value));
+            float dropT = Math.Max(0f, Math.Min(1f, searchDropT.Value));
+            int barW = Math.Max(S(180), Math.Min(stripW - S(32), (int)Math.Round(collapsedW + (expandedW - collapsedW) * expandT)));
+            int barH = S(34);
+            int barX = Math.Max(S(16), (stripW - barW) / 2);
+            int barY = Math.Max(S(4), (stripH - barH) / 2);
+            var targetBarBounds = new Rectangle(barX, barY, barW, barH);
+            if (globalSearchBar.Bounds != targetBarBounds) {
+                globalSearchBar.SetBounds(barX, barY, barW, barH);
+            }
+
+            if (globalSearchInput.Visible) {
+                int inputLeft = S(34);
+                int inputRightPad = S(32);
+                int ih = Math.Max(S(16), globalSearchInput.PreferredHeight);
+                int iy = Math.Max(S(5), (barH - ih) / 2);
+                var targetInputBounds = new Rectangle(inputLeft, iy, Math.Max(S(80), barW - inputLeft - inputRightPad), ih);
+                if (globalSearchInput.Bounds != targetInputBounds) {
+                    globalSearchInput.SetBounds(targetInputBounds.X, targetInputBounds.Y, targetInputBounds.Width, targetInputBounds.Height);
+                }
+            }
+
+            if (globalSearchDropdown != null && !globalSearchDropdown.IsDisposed && globalSearchDropdown.Visible) {
+                int ddW = Math.Max(barW, Math.Min(S(500), contentW - S(48)));
+                int ddX = contentLeft + Math.Max(S(16), (contentW - ddW) / 2);
+                int baseDdY = globalSearchTopStrip.Bottom + S(4);
+                int ddY = baseDdY - (int)Math.Round((1f - dropT) * S(8));
+                int maxH = Math.Max(S(180), Math.Min(S(400), ClientSize.Height - baseDdY - S(20)));
+                int contentH = Math.Max(S(116), cachedSearchContentH);
+                int targetDdH = Math.Max(S(116), Math.Min(maxH, contentH));
+                int ddH = Math.Max(S(24), (int)Math.Round(targetDdH * (0.25f + 0.75f * dropT)));
+                var targetDdBounds = new Rectangle(ddX, ddY, ddW, ddH);
+                if (globalSearchDropdown.Bounds != targetDdBounds) {
+                    globalSearchDropdown.SetBounds(targetDdBounds.X, targetDdBounds.Y, targetDdBounds.Width, targetDdBounds.Height);
+                }
+            }
+        }
+
+        void PaintGlobalSearchBar(Graphics g) {
+            g.Clear(palette.WindowBackground);
+            float scale = Math.Max(1f, uiScale);
+            var st = g.Save();
+            g.ScaleTransform(scale, scale);
+            try {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                using (CompactRenderer.BeginControlTextSurface(g)) {
+                float lw = globalSearchBar.Width / scale;
+                float lh = globalSearchBar.Height / scale;
+                float et = Math.Max(0f, Math.Min(1f, searchExpandT.Value));
+                var rect = new RectangleF(2.5f, 2.5f, Math.Max(12f, lw - 5f), Math.Max(12f, lh - 5f));
+                float radius = rect.Height / 2f;
+
+                Color fill;
+                Color border;
+                if (VisualDesign.HighContrast) {
+                    fill = SystemColors.Window;
+                    border = globalSearchExpanded ? SystemColors.Highlight : SystemColors.WindowText;
+                } else {
+                    int baseAmt = globalSearchHovered ? 255 : (dark ? 205 : 242);
+                    Color collapsedFill = ThemePalette.Blend(palette.WindowBackground, palette.Card, baseAmt);
+                    Color collapsedBorder = Color.FromArgb(globalSearchHovered ? (dark ? 190 : 175) : (dark ? 128 : 118), palette.Border);
+                    fill = SharedMotionDriver.LerpColor(collapsedFill, palette.Card, et);
+                    Color focusBorder = Color.FromArgb(dark ? 195 : 175, palette.Accent);
+                    border = SharedMotionDriver.LerpColor(collapsedBorder, focusBorder, et);
+                }
+                if (!VisualDesign.HighContrast && et > 0.04f) {
+                    var halo = new RectangleF(rect.X - 1.5f, rect.Y - 1.5f, rect.Width + 3f, rect.Height + 3f);
+                    using (var hp = VisualDesign.RoundRect(halo.X, halo.Y, halo.Width, halo.Height, halo.Height / 2f))
+                    using (var hpen = new Pen(Color.FromArgb((int)Math.Round((dark ? 48 : 34) * et), palette.Accent), 2.5f)) {
+                        g.DrawPath(hpen, hp);
+                    }
+                }
+                CompactRenderer.Fill(g, rect, fill, radius);
+                using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius))
+                using (var pen = new Pen(border, 1f + 0.35f * et)) g.DrawPath(pen, path);
+
+                // Crisp search magnifying glass icon with smooth focus tint
+                Color idleIconCol = VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(globalSearchHovered ? 245 : 205, secondary);
+                Color focusIconCol = VisualDesign.HighContrast ? SystemColors.Highlight : palette.Accent;
+                Color iconCol = SharedMotionDriver.LerpColor(idleIconCol, focusIconCol, et);
+                float cx = 16.5f, cy = lh / 2f - 0.5f, r = 4.6f;
+                using (var pen = new Pen(iconCol, 1.55f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
+                    g.DrawEllipse(pen, cx - r, cy - r, r * 2f, r * 2f);
+                    g.DrawLine(pen, cx + r * 0.72f, cy + r * 0.72f, cx + r + 3.0f, cy + r + 3.0f);
+                }
+
+                if (!globalSearchExpanded && et < 0.7f) {
+                    float hintFade = Math.Max(0f, Math.Min(1f, 1f - et * 1.45f));
+                    int txtAlpha = (int)Math.Round((globalSearchHovered ? 255 : 215) * hintFade);
+                    if (txtAlpha > 8) {
+                        Color baseTxt = VisualDesign.HighContrast ? SystemColors.WindowText : (globalSearchHovered ? palette.Foreground : secondary);
+                        Color txtCol = Color.FromArgb(txtAlpha, baseTxt);
+                        string hint = String.IsNullOrWhiteSpace(compatibilitySearchQuery) ? "搜索设备、型号或设置…" : compatibilitySearchQuery.Trim();
+                        CompactRenderer.DrawLabel(g, hint, new RectangleF(30f, 0f, Math.Max(40f, lw - 84f), lh), 12f, false, txtCol, StringAlignment.Near);
+                        // Clean keycap badge fades smoothly as bar expands
+                        var kbdRect = new RectangleF(lw - 50f, (lh - 18f) / 2f, 38f, 18f);
+                        if (!VisualDesign.HighContrast) {
+                            CompactRenderer.Fill(g, kbdRect, Color.FromArgb((int)Math.Round((dark ? 34 : 18) * hintFade), palette.Foreground), 4.5f);
+                            using (var kp = VisualDesign.RoundRect(kbdRect.X, kbdRect.Y, kbdRect.Width, kbdRect.Height, 4.5f))
+                            using (var kpen = new Pen(Color.FromArgb((int)Math.Round((dark ? 52 : 34) * hintFade), palette.Border), 0.9f)) g.DrawPath(kpen, kp);
+                        }
+                        CompactRenderer.DrawLabel(g, "Ctrl+K", kbdRect, 10f, false, Color.FromArgb((int)Math.Round((globalSearchHovered ? 235 : 185) * hintFade), secondary), StringAlignment.Center);
+                    }
+                } else if (globalSearchExpanded && !String.IsNullOrEmpty(globalSearchInput.Text)) {
+                    var clrRect = new RectangleF(lw - 29f, (lh - 20f) / 2f, 20f, 20f);
+                    if (globalSearchClearHovered && !VisualDesign.HighContrast) {
+                        CompactRenderer.Fill(g, clrRect, Color.FromArgb(dark ? 32 : 20, palette.Foreground), 10f);
+                    }
+                    Color xCol = globalSearchClearHovered ? palette.Foreground : secondary;
+                    using (var xp = new Pen(xCol, 1.4f) { StartCap = LineCap.Round }) {
+                        float mx = clrRect.X + clrRect.Width / 2f, my = clrRect.Y + clrRect.Height / 2f;
+                        g.DrawLine(xp, mx - 3.5f, my - 3.5f, mx + 3.5f, my + 3.5f);
+                        g.DrawLine(xp, mx + 3.5f, my - 3.5f, mx - 3.5f, my + 3.5f);
+                    }
+                }
+                }
+            } finally { g.Restore(st); }
+        }
+
+        void RenderGlobalSearchResults(string query) {
+            if (globalSearchResults == null || globalSearchResults.IsDisposed) return;
+            globalSearchFirstAction = null;
+            string trimmed = (query ?? "").Trim();
+            int rowW = Math.Max(S(260), (globalSearchDropdown != null && globalSearchDropdown.Width > S(120) ? globalSearchDropdown.Width : S(440)) - S(40));
+
+            globalSearchResults.SuspendLayout();
+            try {
+                while (globalSearchResults.Controls.Count > 0) {
+                    var old = globalSearchResults.Controls[0];
+                    globalSearchResults.Controls.RemoveAt(0);
+                    old.Dispose();
+                }
+
+                // 1. Live local devices matching query
+                var liveItems = BuildDeviceItems();
+                if (trimmed.Length > 0 && liveItems.Count > 0) {
+                    string lower = trimmed.ToLowerInvariant();
+                    var matchedDevices = new List<ControlCenterDeviceItem>();
+                    for (int i = 0; i < liveItems.Count && matchedDevices.Count < 4; i++) {
+                        var it = liveItems[i];
+                        string devDesc = String.Join(" · ", new[] { it.Transport, it.StateText, it.VerificationText }).Trim(' ', '·');
+                        string hay = ((it.Name ?? "") + " " + devDesc + " " + (it.Kind ?? "") + " " + (it.Key ?? "")).ToLowerInvariant();
+                        if (hay.IndexOf(lower, StringComparison.Ordinal) >= 0) matchedDevices.Add(it);
+                    }
+                    if (matchedDevices.Count > 0) {
+                        AddGlobalSearchSectionHeading("本机已识别设备");
+                        for (int i = 0; i < matchedDevices.Count; i++) {
+                            var dev = matchedDevices[i];
+                            string pct = dev.Battery != null && dev.Battery.Percent.HasValue ? (" · " + dev.Battery.Percent.Value + "%") : "";
+                            string sub = !String.IsNullOrEmpty(dev.StateText)
+                                ? ((String.IsNullOrEmpty(dev.Transport) ? "" : dev.Transport + " · ") + dev.StateText)
+                                : (dev.NoBatteryReason ?? dev.Transport ?? "设备详情");
+                            Action goDev = delegate {
+                                CollapseGlobalSearch();
+                                if (dev.HiddenFromNoBatteryList) {
+                                    showHiddenNoBatteryDevices = true;
+                                    showNoBatteryDevices = true;
+                                }
+                                SelectDeviceKey(dev.Key);
+                                SelectPage(ControlCenterPage.Devices);
+                                ShowNotice("已定位到设备：" + dev.Name);
+                            };
+                            if (globalSearchFirstAction == null) globalSearchFirstAction = goDev;
+                            globalSearchResults.Controls.Add(CreateGlobalSearchRow(dev.Name + pct, sub, "设备", rowW, goDev));
+                        }
+                    }
+                }
+
+                // 2. Fuzzy setting & feature recommendations + command palette actions
+                var settingMatches = ControlCenterSearchIndex.Search(trimmed, trimmed.Length == 0 ? 5 : 6);
+                if (settingMatches.Count > 0) {
+                    AddGlobalSearchSectionHeading(trimmed.Length == 0 ? "常用命令与设置推荐" : "命令、设置与功能推荐");
+                    for (int i = 0; i < settingMatches.Count; i++) {
+                        var sItem = settingMatches[i];
+                        bool isCmd = !String.IsNullOrEmpty(sItem.ActionId);
+                        Action goSetting = delegate {
+                            CollapseGlobalSearch();
+                            if (!String.IsNullOrEmpty(sItem.ActionId)) {
+                                ExecuteSearchCommand(sItem.ActionId);
+                            } else if (sItem.OpenFeedback) {
+                                OpenDeviceSupportFeedback();
+                            } else {
+                                SelectPage(sItem.Page);
+                                ShowNotice("已定位到设置：" + sItem.Title);
+                            }
+                        };
+                        if (globalSearchFirstAction == null) globalSearchFirstAction = goSetting;
+                        globalSearchResults.Controls.Add(CreateGlobalSearchRow(sItem.Title, sItem.Subtitle, isCmd ? "命令" : "设置", rowW, goSetting));
+                    }
+                }
+
+                // 3. Offline hardware compatibility catalog search
+                if (trimmed.Length > 0) {
+                    var compatMatches = CompatibilityCatalog.Search(trimmed, 6);
+                    if (compatMatches.Count > 0) {
+                        AddGlobalSearchSectionHeading("离线硬件兼容库（断网可用）");
+                        for (int i = 0; i < compatMatches.Count; i++) {
+                            var m = compatMatches[i];
+                            string subLine = m.Kind + " · " + m.TransportSummary + " · " + m.VerificationText +
+                                (!String.IsNullOrEmpty(m.MatchSummary) ? " · " + TruncateWithEllipsis(m.MatchSummary, 42) : "");
+                            Action showCompat = delegate {
+                                CollapseGlobalSearch();
+                                ShowNotice("已支持硬件：" + m.Name + "（" + m.VerificationText + "）");
+                            };
+                            if (globalSearchFirstAction == null) globalSearchFirstAction = showCompat;
+                            globalSearchResults.Controls.Add(CreateGlobalSearchRow(m.Name, subLine, "兼容库", rowW, showCompat));
+                        }
+                    } else if (globalSearchResults.Controls.Count == 0) {
+                        var noneLbl = new Label {
+                            Name = "CompatibilityNoMatchLabel",
+                            Text = "未找到「" + trimmed + "」相关的设置或已适配硬件 — 点击右上角「申请新设备适配」可一键附带脱敏 VID:PID 提交支持请求。",
+                            Font = subFont,
+                            ForeColor = secondary,
+                            BackColor = palette.Card,
+                            AutoSize = true,
+                            MaximumSize = new Size(rowW - S(8), S(52)),
+                            Margin = Sp(4, 8, 4, 6)
+                        };
+                        globalSearchResults.Controls.Add(noneLbl);
+                    }
+                } else {
+                    int noBatCount = 0;
+                    for (int i = 0; i < liveItems.Count; i++) {
+                        if (liveItems[i].Capability == DeviceBatteryCapability.NoBatteryPlaceholder && !liveItems[i].IsAudioOnly) noBatCount++;
+                    }
+                    string tip = noBatCount > 0
+                        ? ("提示：可输入品牌/型号/VID:PID（如 迈从、ATK、258A:002F）或设置关键词（如 开机自启、微动效、任务栏）。检测到 " + noBatCount + " 台未读到电量外设。")
+                        : "提示：可输入品牌/型号/VID:PID（如 迈从、ATK、罗技、258A:002F）或设置关键词（如 开机自启、微动效、任务栏、提醒）。";
+                    globalSearchResults.Controls.Add(new Label {
+                        Text = tip,
+                        Font = subFont,
+                        ForeColor = secondary,
+                        BackColor = palette.Card,
+                        AutoSize = true,
+                        MaximumSize = new Size(rowW - S(8), S(48)),
+                        Margin = Sp(4, 6, 4, 4)
+                    });
+                }
+            } finally {
+                globalSearchResults.ResumeLayout(true);
+            }
+            cachedSearchContentH = globalSearchResults.PreferredSize.Height + S(52);
+            LayoutGlobalSearch();
+        }
+
+        void ExecuteSearchCommand(string actionId) {
+            if (String.IsNullOrEmpty(actionId) || closing || IsDisposed) return;
+            if (actionId == "action:poster") {
+                OpenDeskSetupPosterDialog(BuildVisiblePosterItems());
+            } else if (actionId == "action:health") {
+                OpenBatteryHealthReportDialog();
+            } else if (actionId == "action:backup") {
+                ExportConfigBackupFromHost();
+            } else if (actionId == "action:match_images") {
+                OpenCardImageBatchMatchFlow();
+            } else if (actionId == "action:refresh") {
+                owner.RefreshBattery(true);
+                ShowNotice("正在刷新全部设备电量…");
+            } else if (actionId == "action:scene_gaming" || actionId == "action:scene_meeting" || actionId == "action:scene_daily") {
+                string ruleId = actionId.Substring("action:scene_".Length);
+                string toggledName = ruleId;
+                bool turningOff = false;
+                if (UpdatePreference(delegate(AudioBindings p) {
+                    p.SceneAutomation.EnsurePresets();
+                    var rule = p.SceneAutomation.Presets.Find(delegate(ScenePresetRule r) {
+                        return r != null && String.Equals(r.Id, ruleId, StringComparison.OrdinalIgnoreCase);
+                    });
+                    if (rule != null) toggledName = rule.Name;
+                    turningOff = p.SceneAutomation.Enabled && String.Equals(p.SceneAutomation.ActiveManualSceneId, ruleId, StringComparison.OrdinalIgnoreCase);
+                    if (turningOff) {
+                        p.SceneAutomation.ActiveManualSceneId = null;
+                    } else {
+                        p.SceneAutomation.Enabled = true;
+                        p.SceneAutomation.ActiveManualSceneId = ruleId;
+                    }
+                })) {
+                    ShowNotice(turningOff ? ("已退出场景「" + toggledName + "」") : ("已开启场景「" + toggledName + "」"));
+                }
+            }
+        }
+
+        List<ControlCenterDeviceItem> BuildVisiblePosterItems() {
+            var allItems = BuildDeviceItems();
+            var list = new List<ControlCenterDeviceItem>();
+            for (int i = 0; i < allItems.Count; i++) {
+                var it = allItems[i];
+                if (it != null && !it.Hidden && (it.IsShowcase || it.Capability == DeviceBatteryCapability.Supported)) {
+                    list.Add(it);
+                }
+            }
+            return list;
+        }
+
+        internal static string TruncateWithEllipsis(string text, int maxChars) {
+            if (String.IsNullOrEmpty(text) || maxChars <= 0) return "";
+            if (text.Length <= maxChars) return text;
+            int cut = maxChars;
+            if (cut > 0 && Char.IsHighSurrogate(text[cut - 1])) cut--;
+            return cut > 0 ? text.Substring(0, cut) + "…" : "…";
+        }
+
+        void AddGlobalSearchSectionHeading(string text) {
+            globalSearchResults.Controls.Add(new Label {
+                Text = text,
+                Font = subBoldFont,
+                ForeColor = secondary,
+                BackColor = palette.Card,
+                AutoSize = true,
+                Margin = Sp(4, 6, 4, 2)
+            });
+        }
+
+        Control CreateGlobalSearchRow(string title, string subtitle, string tagText, int rowW, Action onClick) {
+            bool rowHovered = false;
+            var row = new BufferedPanel {
+                Width = rowW,
+                Height = S(44),
+                BackColor = palette.Card,
+                Margin = Sp(0, 1, 0, 1),
+                Cursor = NativeCursors.Hand
+            };
+            row.MouseEnter += delegate { rowHovered = true; row.Invalidate(); };
+            row.MouseLeave += delegate { rowHovered = false; row.Invalidate(); };
+            row.MouseUp += delegate(object sender, MouseEventArgs e) {
+                if (e.Button == MouseButtons.Left && onClick != null) onClick();
+            };
+            row.Paint += delegate(object sender, PaintEventArgs e) {
+                var g = e.Graphics;
+                g.Clear(palette.Card);
+                float scale = Math.Max(1f, uiScale);
+                var st = g.Save();
+                g.ScaleTransform(scale, scale);
+                try {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                    using (CompactRenderer.BeginControlTextSurface(g)) {
+                    float lw = row.Width / scale, lh = row.Height / scale;
+                    if (rowHovered) {
+                        Color hoverFill = VisualDesign.HighContrast ? SystemColors.Highlight : ThemePalette.Blend(palette.Card, palette.Foreground, dark ? 18 : 10);
+                        CompactRenderer.Fill(g, new RectangleF(1f, 1f, lw - 2f, lh - 2f), hoverFill, 7f);
+                    }
+                    Color fg = VisualDesign.HighContrast && rowHovered ? SystemColors.HighlightText : palette.Foreground;
+                    Color subFg = VisualDesign.HighContrast && rowHovered ? SystemColors.HighlightText : secondary;
+                    // Crisp vector right-arrow chevron instead of squished tiny text tag
+                    float arrowCx = lw - 14f;
+                    float arrowCy = lh / 2f;
+                    Color arrowCol = VisualDesign.HighContrast && rowHovered
+                        ? SystemColors.HighlightText
+                        : (rowHovered ? palette.Selected : Color.FromArgb(dark ? 150 : 135, secondary));
+                    using (var ap = new Pen(arrowCol, 1.55f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) {
+                        g.DrawLines(ap, new[] {
+                            new PointF(arrowCx - 2.6f, arrowCy - 4.4f),
+                            new PointF(arrowCx + 2.0f, arrowCy),
+                            new PointF(arrowCx - 2.6f, arrowCy + 4.4f)
+                        });
+                    }
+                    float textW = Math.Max(40f, lw - 34f);
+                    CompactRenderer.DrawLabel(g, title, new RectangleF(8f, 4f, textW, 18f), 12.5f, true, fg, StringAlignment.Near);
+                    CompactRenderer.DrawLabel(g, subtitle, new RectangleF(8f, 22f, textW, 16f), 11f, false, subFg, StringAlignment.Near);
+                    }
+                } finally { g.Restore(st); }
+            };
+            return row;
+        }
+
+        internal void SelectDeviceKey(string key) {
+            if (!String.IsNullOrEmpty(key)) {
+                if (key.StartsWith("unadapted:", StringComparison.Ordinal)) {
+                    inspectedNoBatteryKey = key;
+                    userSelectedNoBattery = true;
+                    selectedDeviceKey = key;
+                } else {
+                    selectedDeviceKey = key;
+                    userSelectedNoBattery = false;
+                }
+            }
+        }
 
         void LoadTheme() {
             dark = Style.Dark;
@@ -2003,16 +985,27 @@ namespace AtkBatteryTray {
             secondary = ControlCenterTokens.SecondaryText(palette, dark);
         }
 
+        static void AssignFont(Control control, Font font) {
+            if (control == null || control.IsDisposed || font == null) return;
+            if (ReferenceEquals(control.Font, font)) return;
+            if (control.Font != null && control.Font.Equals(font)) control.Font = null;
+            control.Font = font;
+        }
+
         Font[] RebuildFonts() {
-            var oldFonts = new[] { titleFont, headingFont, bodyFont, subFont, boldFont, subBoldFont };
             float scale = uiScale * (VisualDesign.LargeFont ? 1.12f : 1f);
-            titleFont = new Font("Microsoft YaHei UI", 20f * scale, FontStyle.Bold, GraphicsUnit.Pixel);
-            headingFont = new Font("Microsoft YaHei UI", 16f * scale, FontStyle.Bold, GraphicsUnit.Pixel);
-            bodyFont = new Font("Microsoft YaHei UI", 13.5f * scale, FontStyle.Regular, GraphicsUnit.Pixel);
-            // Three body tiers: heading 16 bold / body + label 13.5 (regular or bold) / caption 12 (regular or bold).
-            boldFont = new Font("Microsoft YaHei UI", 13.5f * scale, FontStyle.Bold, GraphicsUnit.Pixel);
-            subFont = new Font("Microsoft YaHei UI", 12f * scale, FontStyle.Regular, GraphicsUnit.Pixel);
-            subBoldFont = new Font("Microsoft YaHei UI", 12f * scale, FontStyle.Bold, GraphicsUnit.Pixel);
+            if (titleFont != null && Math.Abs(scale - currentFontScale) < 0.0001f) {
+                return null;
+            }
+            var oldFonts = new[] { titleFont, headingFont, bodyFont, subFont, boldFont, subBoldFont };
+            currentFontScale = scale;
+            titleFont = new Font("Microsoft YaHei UI", (float)Math.Round(21f * scale), FontStyle.Bold, GraphicsUnit.Pixel);
+            headingFont = new Font("Microsoft YaHei UI", (float)Math.Round(16f * scale), FontStyle.Bold, GraphicsUnit.Pixel);
+            bodyFont = new Font("Microsoft YaHei UI", (float)Math.Round(13f * scale), FontStyle.Regular, GraphicsUnit.Pixel);
+            // Three body tiers: heading 16 bold / body + label 13 (regular or bold) / caption 12 (regular or bold).
+            boldFont = new Font("Microsoft YaHei UI", (float)Math.Round(13f * scale), FontStyle.Bold, GraphicsUnit.Pixel);
+            subFont = new Font("Microsoft YaHei UI", (float)Math.Round(12f * scale), FontStyle.Regular, GraphicsUnit.Pixel);
+            subBoldFont = new Font("Microsoft YaHei UI", (float)Math.Round(12f * scale), FontStyle.Bold, GraphicsUnit.Pixel);
             return oldFonts;
         }
 
@@ -2023,18 +1016,69 @@ namespace AtkBatteryTray {
             }
         }
 
+        void SyncPageViewportLayout() {
+            if (pageViewport == null || pageViewport.IsDisposed || pageHost == null || pageHost.IsDisposed) return;
+            int vw = pageViewport.ClientSize.Width;
+            int vh = pageViewport.ClientSize.Height;
+            if (vw <= 0 || vh <= 0) return;
+            if (VisualDesign.HighContrast) {
+                var hcRect = new Rectangle(0, 0, vw, vh);
+                if (pageHost.Bounds != hcRect) pageHost.Bounds = hcRect;
+                if (overlayScrollBar != null && !overlayScrollBar.IsDisposed && overlayScrollBar.Visible) overlayScrollBar.Visible = false;
+                if (pageTransitionOverlay != null && !pageTransitionOverlay.IsDisposed && pageTransitionOverlay.Bounds != hcRect) pageTransitionOverlay.Bounds = hcRect;
+                return;
+            }
+            int contentH = Math.Max(pageHost.DisplayRectangle.Height, pageHost.AutoScrollMinSize.Height);
+            bool needV = pageHost.VerticalScroll.Visible || contentH > vh + 1;
+            int clipW = needV ? Math.Max(SystemInformation.VerticalScrollBarWidth, (int)Math.Ceiling(17.0 * uiScale)) : 0;
+            var hostRect = new Rectangle(0, 0, vw + clipW, vh);
+            if (pageHost.Bounds != hostRect) pageHost.Bounds = hostRect;
+            if (overlayScrollBar != null && !overlayScrollBar.IsDisposed) {
+                int barW = S(11);
+                var barRect = new Rectangle(Math.Max(0, vw - barW - S(2)), 0, barW, vh);
+                if (overlayScrollBar.Bounds != barRect) overlayScrollBar.Bounds = barRect;
+                overlayScrollBar.SyncVisibility();
+                if (overlayScrollBar.Visible && (pageTransitionOverlay == null || !pageTransitionOverlay.Visible)) overlayScrollBar.BringToFront();
+            }
+            if (pageTransitionOverlay != null && !pageTransitionOverlay.IsDisposed) {
+                var ovRect = new Rectangle(0, 0, vw, vh);
+                if (pageTransitionOverlay.Bounds != ovRect) pageTransitionOverlay.Bounds = ovRect;
+            }
+        }
+
         void ApplyChromeColors() {
             BackColor = palette.WindowBackground;
             ForeColor = palette.Foreground;
+            if (pageViewport != null && !pageViewport.IsDisposed) {
+                pageViewport.BackColor = palette.WindowBackground;
+                pageViewport.ForeColor = palette.Foreground;
+            }
             pageHost.BackColor = palette.WindowBackground;
             pageHost.ForeColor = palette.Foreground;
-            noticeBar.BackColor = palette.RaisedSurface;
-            noticeLabel.BackColor = palette.RaisedSurface;
-            noticeLabel.ForeColor = palette.Foreground;
-            noticeLabel.Font = subFont;
-            pickerMenu.Font = subFont;
+            if (overlayScrollBar != null && !overlayScrollBar.IsDisposed) {
+                overlayScrollBar.ApplyTheme(palette, dark, uiScale);
+            }
+            noticeBar.ApplyTheme(palette, dark, uiScale);
+            AssignFont(noticeLabel, subFont);
+            AssignFont(pickerMenu, subFont);
             rail.ApplyTheme(palette, dark);
+            SyncSupporterRail();
+            ApplyGlobalSearchTheme();
+            LayoutToast();
+            SyncPageViewportLayout();
             if (IsHandleCreated) ThemedTitleBar.Apply(Handle, dialogTheme, palette.WindowBackground);
+        }
+
+        void LayoutToast() {
+            if (noticeBar == null || noticeBar.IsDisposed || rail == null) return;
+            int contentLeft = rail.Right;
+            int contentW = Math.Max(S(260), ClientSize.Width - contentLeft);
+            int maxW = Math.Min(S(540), contentW - S(48));
+            int toastW = Math.Max(S(240), maxW);
+            int toastH = S(40);
+            int x = contentLeft + Math.Max(S(16), (contentW - toastW) / 2);
+            int y = Math.Max(S(60), ClientSize.Height - toastH - S(18));
+            noticeBar.SetBounds(x, y, toastW, toastH);
         }
 
         internal static Size ResolveMinimumSize(Rectangle workArea) {
@@ -2042,10 +1086,15 @@ namespace AtkBatteryTray {
         }
 
         internal static Size ResolveMinimumSize(Rectangle workArea, float dpiScale) {
-            float s = Math.Max(1f, dpiScale);
+            float s = NormalizeDpiScale(dpiScale);
             int maxW = Math.Min(Math.Max(ControlCenterTokens.Px(480, s), workArea.Width - ControlCenterTokens.Px(24, s)), Math.Max(320, workArea.Width - 24));
             int maxH = Math.Min(Math.Max(ControlCenterTokens.Px(360, s), workArea.Height - ControlCenterTokens.Px(24, s)), Math.Max(240, workArea.Height - 24));
             return new Size(Math.Min(ControlCenterTokens.Px(860, s), maxW), Math.Min(ControlCenterTokens.Px(580, s), maxH));
+        }
+
+        internal static Rectangle ResolveDpiChangedSuggestedBounds(Rectangle suggested, Rectangle targetWorkArea, float dpiScale, out Size minSize) {
+            minSize = ResolveMinimumSize(targetWorkArea, dpiScale);
+            return ClampToWorkArea(suggested, targetWorkArea, minSize);
         }
 
         internal static Rectangle ClampToWorkArea(Rectangle requested, Rectangle workArea, Size minSize) {
@@ -2060,11 +1109,13 @@ namespace AtkBatteryTray {
             loadingBounds = true;
             try {
                 var saved = DeviceSettings.Current.ControlCenterBounds;
-                Rectangle area = Screen.FromPoint(Cursor.Position).WorkingArea;
+                var initialScreen = Screen.FromPoint(Cursor.Position) ?? Screen.PrimaryScreen;
+                Rectangle area = initialScreen != null ? initialScreen.WorkingArea : new Rectangle(0, 0, 1280, 720);
                 Rectangle target;
                 if (saved != null && saved.HasPosition && saved.Width >= 600 && saved.Height >= 420) {
                     var savedRect = new Rectangle(saved.X, saved.Y, saved.Width, saved.Height);
-                    area = Screen.FromRectangle(savedRect).WorkingArea;
+                    var savedScreen = Screen.FromRectangle(savedRect) ?? initialScreen;
+                    if (savedScreen != null) area = savedScreen.WorkingArea;
                     MinimumSize = ResolveMinimumSize(area, uiScale);
                     target = ClampToWorkArea(savedRect, area, MinimumSize);
                 } else {
@@ -2092,28 +1143,53 @@ namespace AtkBatteryTray {
             owner.SavePreferencesIfLoaded(pref);
         }
 
+        // A DPI change that lands while the page is rebuilding must not dispose live fonts,
+        // but it must not be lost either: keep the latest request and apply it afterwards.
+        float? pendingDpiScale;
+        bool pendingDpiRescaleBounds;
+
+        void FlushPendingDpiScale() {
+            if (rebuilding || !pendingDpiScale.HasValue) return;
+            float scale = pendingDpiScale.Value;
+            bool rescale = pendingDpiRescaleBounds;
+            pendingDpiScale = null;
+            ApplyDpiScale(scale, rescale);
+        }
+
         internal void ApplyDpiScale(float nextScale, bool rescaleBounds) {
-            nextScale = Math.Max(1f, nextScale);
+            if (IsDisposed || Disposing || closing) return;
+            nextScale = NormalizeDpiScale(nextScale);
+            if (rebuilding) {
+                pendingDpiScale = nextScale;
+                pendingDpiRescaleBounds = rescaleBounds;
+                return;
+            }
+            pendingDpiScale = null;
             if (Math.Abs(nextScale - uiScale) < 0.01f) return;
             StopHotkeyCapture(false);
             float ratio = nextScale / uiScale;
             uiScale = nextScale;
             Font[] oldFonts = RebuildFonts();
             try {
-                if (rail != null) rail.ApplyDpi(uiScale);
-                if (noticeBar != null) {
-                    noticeBar.Height = S(32);
-                    noticeBar.Padding = Sp(28, 5, 28, 5);
+                if (rail != null && !rail.IsDisposed) rail.ApplyDpi(uiScale);
+                if (noticeBar != null && !noticeBar.IsDisposed) {
+                    noticeBar.ApplyTheme(palette, dark, uiScale);
+                    LayoutToast();
                 }
-                if (pageHost != null) {
-                    pageHost.Padding = Sp(30, 22, 30, 24);
+                if (pageHost != null && !pageHost.IsDisposed) {
+                    pageHost.Padding = Sp(30, 14, 30, 24);
                 }
                 if (IsHandleCreated) {
-                    var area = Screen.FromHandle(Handle).WorkingArea;
-                    MinimumSize = ResolveMinimumSize(area, uiScale);
-                    if (rescaleBounds && WindowState == FormWindowState.Normal) {
-                        var scaled = new Rectangle(Left, Top, (int)Math.Round(Width * ratio), (int)Math.Round(Height * ratio));
-                        Bounds = ClampToWorkArea(scaled, area, MinimumSize);
+                    var curScreen = Screen.FromHandle(Handle) ?? Screen.PrimaryScreen;
+                    if (curScreen != null) {
+                        var area = curScreen.WorkingArea;
+                        MinimumSize = ResolveMinimumSize(area, uiScale);
+                        if (rescaleBounds && WindowState == FormWindowState.Normal) {
+                            var scaled = new Rectangle(Left, Top, (int)Math.Round(Width * ratio), (int)Math.Round(Height * ratio));
+                            Bounds = ClampToWorkArea(scaled, area, MinimumSize);
+                        }
+                    } else {
+                        MinimumSize = Sz(860, 580);
                     }
                 } else {
                     MinimumSize = Sz(860, 580);
@@ -2121,6 +1197,7 @@ namespace AtkBatteryTray {
                 ApplyChromeColors();
                 lastDataSignature = null;
                 RebuildCurrentPage();
+                LayoutGlobalSearch();
             } finally {
                 DisposeFonts(oldFonts);
             }
@@ -2129,7 +1206,7 @@ namespace AtkBatteryTray {
         protected override void OnHandleCreated(EventArgs e) {
             base.OnHandleCreated(e);
             ThemedTitleBar.Apply(Handle, dialogTheme, palette.WindowBackground);
-            float actual = Math.Max(1f, DialogDpi.Scale(this));
+            float actual = NormalizeDpiScale(DialogDpi.Scale(this));
             if (Math.Abs(actual - uiScale) >= 0.01f) {
                 ApplyDpiScale(actual, true);
             }
@@ -2140,50 +1217,100 @@ namespace AtkBatteryTray {
 
         protected override void WndProc(ref Message m) {
             base.WndProc(ref m);
-            if (m.Msg == 0x02E0 && IsHandleCreated) {
+            if (m.Msg == 0x02E0 && IsHandleCreated && !IsDisposed && !Disposing && !closing) {
                 int msgDpi = (int)(m.WParam.ToInt64() & 0xFFFF);
                 float nextScale = (DialogDpi.DeviceDpiReader == DialogDpi.DefaultDeviceDpi && msgDpi >= 96)
-                    ? (msgDpi / 96f)
-                    : Math.Max(1f, DialogDpi.Scale(this));
+                    ? NormalizeDpiScale(msgDpi / 96f)
+                    : NormalizeDpiScale(DialogDpi.Scale(this));
                 bool hasSuggested = m.LParam != IntPtr.Zero && WindowState == FormWindowState.Normal;
                 ApplyDpiScale(nextScale, !hasSuggested);
-                var area = Screen.FromHandle(Handle).WorkingArea;
-                MinimumSize = ResolveMinimumSize(area, uiScale);
+                bool appliedSuggested = false;
                 if (hasSuggested) {
                     var sr = (NativeSuggestedRect)Marshal.PtrToStructure(m.LParam, typeof(NativeSuggestedRect));
                     int sw = sr.Right - sr.Left, sh = sr.Bottom - sr.Top;
                     if (sw > 0 && sh > 0) {
-                        Bounds = ClampToWorkArea(new Rectangle(sr.Left, sr.Top, sw, sh), area, MinimumSize);
+                        var req = new Rectangle(sr.Left, sr.Top, sw, sh);
+                        var targetScreen = Screen.FromRectangle(req) ?? Screen.FromHandle(Handle) ?? Screen.PrimaryScreen;
+                        if (targetScreen != null) {
+                            Size nextMin;
+                            Rectangle nextBounds = ResolveDpiChangedSuggestedBounds(req, targetScreen.WorkingArea, nextScale, out nextMin);
+                            MinimumSize = nextMin;
+                            Bounds = nextBounds;
+                            appliedSuggested = true;
+                        }
                     }
-                } else if (WindowState == FormWindowState.Normal && (Width > area.Width || Height > area.Height || Width < MinimumSize.Width || Height < MinimumSize.Height)) {
-                    Bounds = ClampToWorkArea(Bounds, area, MinimumSize);
+                }
+                if (!appliedSuggested) {
+                    var curScreen = Screen.FromHandle(Handle) ?? Screen.PrimaryScreen;
+                    if (curScreen != null) {
+                        var area = curScreen.WorkingArea;
+                        MinimumSize = ResolveMinimumSize(area, nextScale);
+                        if (WindowState == FormWindowState.Normal && (Width > area.Width || Height > area.Height || Width < MinimumSize.Width || Height < MinimumSize.Height)) {
+                            Bounds = ClampToWorkArea(Bounds, area, MinimumSize);
+                        }
+                    }
                 }
             }
+            if (m.Msg == 0x001F && inSizeMove) { // WM_CANCELMODE
+                inSizeMove = false;
+                if (deferredDataRefresh && !ShouldDeferDataRefresh()) {
+                    deferredRefreshTimer.Stop();
+                    RefreshData();
+                }
+            }
+            if (m.Msg == 0x0231) {
+                inSizeMove = true;
+            }
             if (m.Msg == 0x0232) {
-                if (IsHandleCreated) {
-                    float actual = Math.Max(1f, DialogDpi.Scale(this));
+                inSizeMove = false;
+                if (IsHandleCreated && !IsDisposed && !Disposing && !closing) {
+                    float actual = NormalizeDpiScale(DialogDpi.Scale(this));
                     if (Math.Abs(actual - uiScale) >= 0.01f) ApplyDpiScale(actual, true);
-                    var area = Screen.FromHandle(Handle).WorkingArea;
-                    MinimumSize = ResolveMinimumSize(area, uiScale);
-                    if (WindowState == FormWindowState.Normal && (Width > area.Width || Height > area.Height)) {
-                        Bounds = ClampToWorkArea(Bounds, area, MinimumSize);
+                    var curScreen = Screen.FromHandle(Handle) ?? Screen.PrimaryScreen;
+                    if (curScreen != null) {
+                        var area = curScreen.WorkingArea;
+                        MinimumSize = ResolveMinimumSize(area, uiScale);
+                        if (WindowState == FormWindowState.Normal && (Width > area.Width || Height > area.Height)) {
+                            Bounds = ClampToWorkArea(Bounds, area, MinimumSize);
+                        }
                     }
                 }
                 PersistBounds();
+                if (deferredDataRefresh && !ShouldDeferDataRefresh()) {
+                    deferredRefreshTimer.Stop();
+                    RefreshData();
+                }
             }
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e) {
             StopHotkeyCapture(false);
+            EndPageSlideAnimation();
             PersistBounds();
             closing = true;
+            inSizeMove = false;
             noticeTimer.Stop();
+            skinStateTimer.Stop();
+            deferredRefreshTimer.Stop();
             base.OnFormClosing(e);
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData) {
             if (capturingHotkeySlot != null) {
                 return HandleHotkeyCaptureKey(keyData, NativeDisplay.IsWinKeyPressed());
+            }
+            if (keyData == (Keys.Control | Keys.K)) {
+                if (globalSearchExpanded) CollapseGlobalSearch();
+                else ExpandGlobalSearch(true);
+                return true;
+            }
+            if (keyData == Keys.Escape && cardDragActive && cancelActiveCardDrag != null) {
+                cancelActiveCardDrag();
+                return true;
+            }
+            if (keyData == Keys.Escape && globalSearchExpanded) {
+                CollapseGlobalSearch();
+                return true;
             }
             return base.ProcessCmdKey(ref msg, keyData);
         }
@@ -2194,6 +1321,11 @@ namespace AtkBatteryTray {
                 return;
             }
             if (e.KeyCode == Keys.Escape) {
+                if (globalSearchExpanded) {
+                    e.Handled = true;
+                    CollapseGlobalSearch();
+                    return;
+                }
                 e.Handled = true;
                 Close();
                 return;
@@ -2201,28 +1333,126 @@ namespace AtkBatteryTray {
             base.OnKeyDown(e);
         }
 
+        Bitmap CapturePageSnapshot(Control source) {
+            if (source == null || source.IsDisposed || pageViewport == null || pageViewport.IsDisposed) return null;
+            int w = pageViewport.ClientSize.Width;
+            int h = pageViewport.ClientSize.Height;
+            if (w <= 2 || h <= 2) return null;
+            var bmp = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            try {
+                using (var g = Graphics.FromImage(bmp)) {
+                    g.Clear(palette.WindowBackground);
+                }
+                int srcW = Math.Max(w, source.Width);
+                int srcH = Math.Max(h, source.Height);
+                if (ReferenceEquals(source, pageTransitionOverlay)) {
+                    source.DrawToBitmap(bmp, new Rectangle(0, 0, w, h));
+                } else {
+                    using (var full = new Bitmap(srcW, srcH, System.Drawing.Imaging.PixelFormat.Format32bppPArgb)) {
+                        source.DrawToBitmap(full, new Rectangle(0, 0, srcW, srcH));
+                        using (var g = Graphics.FromImage(bmp)) {
+                            g.DrawImage(full, new Rectangle(0, 0, w, h), new Rectangle(0, 0, w, h), GraphicsUnit.Pixel);
+                        }
+                    }
+                }
+                return bmp;
+            } catch (Exception ex) {
+                bmp.Dispose();
+                SafeDiagnostic.Transition("control_center", "page_snap_err:" + ex.GetType().Name);
+                return null;
+            }
+        }
+
         internal void SelectPage(ControlCenterPage page) {
+            bool changed = currentPage != page;
+            pendingPageSwitchEpoch++;
+            int switchEpoch = pendingPageSwitchEpoch;
             StopHotkeyCapture(false);
+            if (pageMotionHandle != null) {
+                SharedMotionDriver.Unsubscribe(pageMotionHandle);
+                pageMotionHandle = null;
+            }
+            EndPageSlideAnimation();
+            if (globalSearchExpanded) CollapseGlobalSearch();
             currentPage = page;
             rail.SelectedPage = page;
-            RebuildCurrentPage(true);
+
+            bool asyncDefer = changed && IsHandleCreated && Visible && Opacity > 0.01 && SharedMotionDriver.MotionEnabled
+                && pageViewport != null && !pageViewport.IsDisposed;
+            if (!asyncDefer) {
+                RebuildCurrentPage(true);
+                return;
+            }
+            // Flush the sidebar spring immediately so click feedback starts at 0ms,
+            // then build the target page on the next message-loop frame under WM_SETREDRAW.
+            if (!rail.IsDisposed) rail.Update();
+            try {
+                BeginInvoke((MethodInvoker)delegate {
+                    if (IsDisposed || Disposing || closing || switchEpoch != pendingPageSwitchEpoch) return;
+                    RebuildCurrentPage(true);
+                });
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("control_center", "page_defer_err:" + ex.GetType().Name);
+                RebuildCurrentPage(true);
+            }
         }
+
+        void EndPageSlideAnimation() {
+            if (pageMotionHandle != null) {
+                SharedMotionDriver.Unsubscribe(pageMotionHandle);
+                pageMotionHandle = null;
+            }
+            pageSlideContent = null;
+            if (pageTransitionOverlay != null && !pageTransitionOverlay.IsDisposed) {
+                pageTransitionOverlay.Visible = false;
+                pageTransitionOverlay.ClearFrames();
+            }
+            if (overlayScrollBar != null && !overlayScrollBar.IsDisposed && overlayScrollBar.Visible) {
+                overlayScrollBar.BringToFront();
+            }
+        }
+
+        bool IsPointerButtonHeld() {
+            if (PointerPressedReader != null) return PointerPressedReader();
+            return Visible && IsHandleCreated && ContainsFocus && ((Control.MouseButtons & MouseButtons.Left) != 0);
+        }
+
+        bool ShouldDeferDataRefresh() {
+            return cardDragActive || inSizeMove || ActiveControl is TextBox || capturingHotkeySlot != null || IsPointerButtonHeld();
+        }
+
+        void EnsureDeferredRefreshPoll() {
+            if (IsDisposed || Disposing || closing) return;
+            // Only poll for pointer/size-move release; TextBox and hotkey capture flush on their own exit events.
+            bool needsReleasePoll = (IsPointerButtonHeld() || inSizeMove) && !(ActiveControl is TextBox) && capturingHotkeySlot == null;
+            if (needsReleasePoll && !deferredRefreshTimer.Enabled) deferredRefreshTimer.Start();
+        }
+
+        internal bool HasDeferredDataRefresh { get { return deferredDataRefresh; } }
 
         internal void RefreshData() {
             if (IsDisposed || Disposing || closing) return;
             if (InvokeRequired) {
                 if (!IsHandleCreated) return;
                 try { BeginInvoke((MethodInvoker)RefreshData); }
-                catch (InvalidOperationException) {}
+                catch (InvalidOperationException ex) { SafeDiagnostic.Transition("control_center", "invoke_data_err:" + ex.GetType().Name); }
                 return;
             }
             if (rebuilding) return;
-            if (ActiveControl is TextBox || capturingHotkeySlot != null) {
+            if (cardHideAnimating) {
                 deferredDataRefresh = true;
                 return;
             }
+            if (ShouldDeferDataRefresh()) {
+                deferredDataRefresh = true;
+                EnsureDeferredRefreshPoll();
+                return;
+            }
             string sig = ComputeDataSignature();
-            if (sig == lastDataSignature) return;
+            if (sig == lastDataSignature) {
+                deferredDataRefresh = false;
+                return;
+            }
             RebuildCurrentPage();
         }
 
@@ -2231,7 +1461,7 @@ namespace AtkBatteryTray {
             if (InvokeRequired) {
                 if (!IsHandleCreated) return;
                 try { BeginInvoke((MethodInvoker)RefreshTheme); }
-                catch (InvalidOperationException) {}
+                catch (InvalidOperationException ex) { SafeDiagnostic.Transition("control_center", "invoke_theme_err:" + ex.GetType().Name); }
                 return;
             }
             if (rebuilding) return;
@@ -2242,6 +1472,7 @@ namespace AtkBatteryTray {
                 ApplyChromeColors();
                 lastDataSignature = null;
                 RebuildCurrentPage();
+                LayoutGlobalSearch();
             } finally {
                 DisposeFonts(oldFonts);
             }
@@ -2249,8 +1480,9 @@ namespace AtkBatteryTray {
 
         string ComputeDataSignature() {
             var pref = DeviceSettings.Current;
+            if (pref == null) return "";
             var sb = new System.Text.StringBuilder();
-            sb.Append(currentPage).Append('|').Append(selectedDeviceKey ?? "").Append('|').Append(selectedPlacementCard).Append('|');
+            sb.Append(currentPage).Append('|').Append(selectedDeviceKey ?? "").Append('|').Append(inspectedNoBatteryKey ?? "").Append('|').Append(selectedPlacementCard).Append('|');
             sb.Append(pref.Theme).Append('|').Append(pref.ThemeStyle).Append('|').Append(pref.PanelLayout).Append('|').Append(pref.FontSize).Append('|');
             sb.Append(pref.ReducedMotion).Append('|').Append(pref.HideTrayIcon).Append('|').Append(pref.TrayIconStyle).Append('|').Append(pref.TraySource).Append('|').Append(pref.TrayDeviceId ?? "").Append('|');
             if (pref.TrayGroups != null) {
@@ -2263,22 +1495,42 @@ namespace AtkBatteryTray {
                     sb.Append(';');
                 }
             }
-            sb.Append(pref.LowBatteryNotifications).Append('|').Append(pref.WarningThreshold).Append('|').Append(pref.BackgroundSeconds).Append('|');
+            sb.Append(pref.LowBatteryNotifications).Append('|').Append(pref.WarningThreshold).Append('|')
+              .Append(pref.CriticalBatteryNotifications).Append('|').Append(pref.CriticalThreshold).Append('|')
+              .Append(pref.ChargingNotifications).Append('|').Append(pref.FullChargeNotifications).Append('|')
+              .Append(pref.DeviceSortMode ?? "manual").Append('|').Append(pref.DevicesOverviewLayout ?? "grid").Append('|');
+            if (pref.DeviceThresholds != null && pref.DeviceThresholds.Count > 0) {
+                var thKeys = new List<string>(pref.DeviceThresholds.Keys);
+                thKeys.Sort(StringComparer.OrdinalIgnoreCase);
+                foreach (string tk in thKeys) sb.Append("th:").Append(tk).Append('=').Append(pref.DeviceThresholds[tk]).Append(';');
+            }
+            if (pref.MutedNotificationDeviceIds != null && pref.MutedNotificationDeviceIds.Count > 0) {
+                var muteKeys = new List<string>(pref.MutedNotificationDeviceIds);
+                muteKeys.Sort(StringComparer.OrdinalIgnoreCase);
+                foreach (string mk in muteKeys) sb.Append("pm:").Append(mk).Append(';');
+            }
+            sb.Append('|').Append(owner.MuteStateSignature()).Append('|').Append(owner.BatteryHistoryVersion).Append('|').Append(pref.BackgroundSeconds).Append('|').Append(pref.BatteryEstimateMode ?? "").Append('|');
             sb.Append(pref.RememberReadings).Append('|').Append(pref.AutoDetectMoreDevices).Append('|').Append(pref.DpiControlEnabled).Append('|').Append(pref.AutoCheckUpdates).Append('|');
             sb.Append(pref.ShowUpdateBadge).Append('|').Append(pref.IncludeBetaUpdates).Append('|').Append(pref.CheckFeedbackReplies).Append('|');
             sb.Append(pref.SkinPluginAutoStart).Append('|').Append(StartupDiagnostics.StateVersion).Append('|');
-            sb.Append(owner.UpdateStatus ?? "").Append('|').Append(owner.UpdateAvailable).Append('|').Append(owner.UpdateFailure ?? "").Append('|').Append(owner.IsAdaptationExportBusy).Append('|');
-            sb.Append(pref.SpeakerEndpointId ?? "").Append('|').Append(pref.HeadsetEndpointId ?? "").Append('|').Append(pref.MicrophoneEndpointId ?? "").Append('|');
+            sb.Append(pref.SupporterToken ?? "").Append('|').Append(pref.SupporterBadgeStyle ?? "").Append('|').Append(pref.SupporterBadgeTheme ?? "").Append('|').Append(pref.HideSupporterBadge).Append('|').Append(pref.PopupSupporterMode ?? "card").Append('|');
+            sb.Append(owner.UpdateStatus ?? "").Append('|').Append(owner.UpdateAvailable).Append('|').Append(owner.ShouldOfferUpdateCloudMirrors).Append('|').Append(updateBannerDismissed).Append('|').Append(owner.UpdateFailure ?? "").Append('|').Append(owner.IsAdaptationExportBusy).Append('|');
+            sb.Append(pref.SpeakerEndpointId ?? "").Append('|').Append(pref.HeadsetEndpointId ?? "").Append('|').Append(pref.MicrophoneEndpointId ?? "").Append('|').Append(pref.AutoSwitchHeadsetAudio ?? "").Append('|');
             if (pref.AudioHotkeys != null) {
                 sb.Append("hk:").Append(pref.AudioHotkeys.ToggleOutput ?? "").Append('|')
                   .Append(pref.AudioHotkeys.SwitchSpeaker ?? "").Append('|')
                   .Append(pref.AudioHotkeys.SwitchHeadset ?? "").Append('|')
                   .Append(owner.AudioHotkeyError("toggle") ?? "").Append('|')
                   .Append(owner.AudioHotkeyError("speaker") ?? "").Append('|')
-                  .Append(owner.AudioHotkeyError("headset") ?? "").Append('|');
+                  .Append(owner.AudioHotkeyError("headset") ?? "").Append('|')
+                  .Append(owner.AudioHotkeyReadinessWarning("toggle") ?? "").Append('|');
             }
             if (owner.Audio != null) {
                 sb.Append("aout:").Append(owner.Audio.ActiveOutput ?? "").Append('|').Append(owner.Audio.ConsoleOutputId ?? "").Append('|')
+                  .Append(owner.Audio.MultimediaOutputId ?? "").Append('|')
+                  .Append(owner.Audio.ConsoleInputId ?? "").Append('|').Append(owner.Audio.MultimediaInputId ?? "").Append('|')
+                  .Append(owner.Audio.MicrophoneMuted.HasValue ? owner.Audio.MicrophoneMuted.Value.ToString() : "?").Append('|')
+                  .Append(owner.Audio.SpeakerAvailable).Append('|').Append(owner.Audio.HeadsetAvailable).Append('|')
                   .Append(owner.Audio.SpeakerId ?? "").Append('|').Append(owner.Audio.SpeakerName ?? "").Append('|')
                   .Append(owner.Audio.HeadsetId ?? "").Append('|').Append(owner.Audio.HeadsetName ?? "").Append('|');
             }
@@ -2286,23 +1538,69 @@ namespace AtkBatteryTray {
                 sb.Append("aud:").Append(owner.Audio.Devices.Length).Append(':');
                 foreach (var ad in owner.Audio.Devices) {
                     if (ad == null) continue;
-                    sb.Append(ad.Id ?? "").Append(':').Append(ad.Name ?? "").Append(':').Append(ad.Flow).Append(':').Append(ad.FormFactor).Append(';');
+                    sb.Append(ad.Id ?? "").Append(':').Append(ad.Name ?? "").Append(':').Append(ad.Flow).Append(':').Append(ad.FormFactor).Append(':').Append(ad.Muted.HasValue ? ad.Muted.Value.ToString() : "?").Append(';');
+                }
+            }
+            if (pref.ShowcaseDevices != null && pref.ShowcaseDevices.Count > 0) {
+                sb.Append("sc:").Append(pref.ShowcaseDevices.Count).Append(':');
+                foreach (var sd in pref.ShowcaseDevices) {
+                    if (sd == null) continue;
+                    sb.Append(sd.Id ?? "").Append(':').Append(sd.Name ?? "").Append(':').Append(sd.Kind ?? "").Append(':').Append(sd.Subtitle ?? "").Append(':').Append(sd.AudioRole ?? "").Append(':').Append(sd.OutputEndpointId ?? "").Append(':').Append(sd.InputEndpointId ?? "").Append(':').Append(sd.ShowInTrayPanel).Append(':').Append(sd.Hidden).Append(';');
+                }
+            }
+            if (currentPage == ControlCenterPage.Settings) {
+                if (pref.AppAudioRoutes != null && pref.AppAudioRoutes.Count > 0) {
+                    var rKeys = new List<string>(pref.AppAudioRoutes.Keys);
+                    rKeys.Sort(StringComparer.OrdinalIgnoreCase);
+                    foreach (string rk in rKeys) sb.Append("ar:").Append(rk).Append('=').Append(pref.AppAudioRoutes[rk] ?? "").Append(';');
+                }
+                if (owner.Audio != null && owner.Audio.AppSessions != null) {
+                    sb.Append("asess:").Append(owner.Audio.AppSessionsLoaded).Append(':').Append(owner.Audio.AppSessions.Length).Append(':');
+                    foreach (var s in owner.Audio.AppSessions) {
+                        if (s == null) continue;
+                        sb.Append(s.Key ?? "").Append('=').Append(s.EndpointId ?? "").Append('/').Append(s.RoutedEndpointId ?? "").Append(';');
+                    }
+                }
+            }
+            if (pref.DeviceCustomDpiStages != null && pref.DeviceCustomDpiStages.Count > 0) {
+                var dKeys = new List<string>(pref.DeviceCustomDpiStages.Keys);
+                dKeys.Sort(StringComparer.OrdinalIgnoreCase);
+                foreach (string dk in dKeys) {
+                    int[] arr = pref.DeviceCustomDpiStages[dk];
+                    sb.Append("cdpi:").Append(dk).Append('=').Append(arr == null ? "" : String.Join(",", Array.ConvertAll(arr, delegate(int v) { return v.ToString(); }))).Append(';');
                 }
             }
             sb.Append(pref.UpdateInstallDirectory ?? "").Append('|').Append(owner.IsStableInstalled).Append('|');
             if (pref.DesktopWidget != null) {
                 var w = pref.DesktopWidget;
-                sb.Append(w.Enabled).Append('|').Append(w.Style).Append('|').Append(w.DockEdge).Append('|').Append(w.AutoHideOnEdge).Append('|').Append(w.TopMost).Append('|').Append(w.FullscreenPolicy).Append('|').Append(w.CompactOnMaximized).Append('|').Append(w.MaxDevices).Append('|').Append(w.BackgroundOpacityPercent).Append('|').Append(w.ClickThrough).Append('|').Append(w.TransparentTextTone ?? "").Append('|');
+                sb.Append(w.Enabled).Append('|').Append(w.Style).Append('|').Append(w.DockEdge).Append('|').Append(w.AutoHideOnEdge).Append('|').Append(w.HiddenStyle ?? "").Append('|').Append(w.TopMost).Append('|').Append(w.FullscreenPolicy).Append('|').Append(w.CompactOnMaximized).Append('|').Append(w.MaxDevices).Append('|').Append(w.BackgroundOpacityPercent).Append('|').Append(w.ClickThrough).Append('|').Append(w.TransparentTextTone ?? "").Append('|').Append(w.SurfaceMode ?? "").Append('|').Append(w.CustomBackgroundColor ?? "").Append('|').Append(w.CustomTextColor ?? "").Append('|');
             }
             sb.Append(pref.LocalApi != null && pref.LocalApi.Enabled).Append('|').Append(owner.LocalApiRunning).Append('|').Append(owner.LocalApiPort).Append('|');
-            sb.Append(SkinPluginLauncher.IsRunning()).Append('|').Append(SkinPluginLauncher.ReadOptionsSignature()).Append('|');
+            if (currentPage == ControlCenterPage.DesktopPlugins) {
+                sb.Append(owner.SkinWatchdogStatus).Append('|').Append(SkinPluginLauncher.IsRunning()).Append('|').Append(SkinPluginLauncher.ReadOptionsSignature()).Append('|');
+            } else if (currentPage == ControlCenterPage.Settings) {
+                sb.Append(SkinPluginLauncher.IsRunning()).Append('|');
+            }
             if (pref.TaskbarOverlay != null) {
                 var tb = pref.TaskbarOverlay;
-                sb.Append(tb.Enabled).Append('|').Append(tb.ShowIcons).Append('|').Append(tb.MaxDevices).Append('|').Append(tb.OffsetX).Append('|');
+                sb.Append(tb.Enabled).Append('|').Append(tb.ShowIcons).Append('|').Append(tb.MaxDevices).Append('|').Append(tb.PrioritizeLowestBattery).Append('|').Append(tb.DockSide ?? "").Append('|').Append(tb.OffsetX).Append('|').Append(tb.HideOfflineDevices).Append('|').Append(tb.OfflineDisplayMode ?? "").Append('|').Append(tb.SurfaceMode ?? "").Append('|').Append(tb.OpacityPercent).Append('|').Append(tb.ScaleMode ?? "").Append('|').Append(tb.LayoutMode ?? "").Append('|').Append(tb.EarbudsDisplayMode ?? "").Append('|').Append(tb.AutoCrowdFallback).Append('|').Append(tb.MirrorOtherMonitors).Append('|').Append(tb.MonitorOverrides != null ? tb.MonitorOverrides.Count : 0).Append('|').Append(tb.MonitorDeviceName ?? "").Append('|').Append(tb.CustomBackgroundColor ?? "").Append('|').Append(tb.CustomTextColor ?? "").Append('|').Append(tb.ShowNetworkSpeed).Append('|').Append(tb.ShowDiskRead).Append('|');
             }
+            sb.Append(pref.AlwaysShowAudioSwitchCard).Append('|').Append(pref.HideMainPanelVolume).Append('|');
+            sb.Append(pref.SuggestDuplicateMerge).Append('|').Append(pref.ManualMergedPairs != null ? pref.ManualMergedPairs.Count : 0).Append('|').Append(pref.DismissedMergePromptKeys != null ? pref.DismissedMergePromptKeys.Count : 0).Append('|');
+            if (pref.GamepadVibrationAlert != null) {
+                var gv = pref.GamepadVibrationAlert;
+                sb.Append("gv:").Append(gv.Enabled).Append(':').Append(gv.PulseCount).Append(':').Append(gv.IntensityPercent).Append(':').Append(gv.DurationMs).Append('|');
+            }
+            if (pref.LowBatterySoundAlert != null) {
+                var ls = pref.LowBatterySoundAlert;
+                sb.Append("ls:").Append(ls.Enabled).Append(':').Append(ls.Mode ?? "").Append(':').Append(ls.CustomWavPath ?? "").Append(':').Append(ls.TriggerAtWarning).Append(':').Append(ls.TriggerAtCritical).Append('|');
+            }
+            sb.Append(pref.PrimaryTrayGroupName ?? "").Append('|');
+            sb.Append(pref.TaskbarOverlayStyle ?? "").Append('|').Append(pref.BatterySemanticColorMode ?? "").Append('|').Append(pref.EnableMicroAnimations).Append('|');
+            sb.Append(pref.PausePollingInFullscreen).Append('|').Append(pref.OnboardingDismissed).Append('|').Append(audioBindingScopeKey ?? "").Append('|');
             sb.Append(owner.TaskbarOverlayStatusCode).Append('|').Append(owner.TaskbarOverlayStatusMessage ?? "").Append('|').Append(owner.TaskbarOverlayDiagnostic ?? "").Append('|');
             sb.Append(owner.StoppedFamilyDeviceCount).Append('|').Append(owner.IsProbeToggleBusy).Append('|').Append(owner.IsFamilyOpBusy).Append('|');
-            sb.Append(owner.GenericReady).Append('|').Append(owner.GenericError ?? "").Append('|').Append(owner.GenericHealthSummary ?? "").Append('|');
+            sb.Append(owner.GenericReady).Append('|').Append(owner.GenericError ?? "").Append('|').Append(owner.GenericHealthSummary ?? "").Append('|').Append(VendorStepAsideHelper.BuildSignature(VendorStepAsideHelper.Collect(owner.GenericHealth))).Append('|');
             sb.Append(owner.Current != null ? owner.Current.Percent.ToString() + ":" + owner.Current.Charging : "-").Append('|');
             sb.Append(owner.Dpi != null ? owner.Dpi.ActiveStage.ToString() + ":" + (owner.Dpi.Stages != null ? owner.Dpi.Stages.Count : 0) : "-").Append('|');
             sb.Append(owner.IsDpiRefreshing).Append('|').Append(owner.DpiError ?? "").Append('|');
@@ -2317,26 +1615,68 @@ namespace AtkBatteryTray {
             if (pref.HiddenDeviceIds != null) {
                 foreach (string hid in pref.HiddenDeviceIds) sb.Append("hid:").Append(hid).Append(';');
             }
+            if (pref.HiddenNoBatteryDeviceIds != null) {
+                foreach (string hnb in pref.HiddenNoBatteryDeviceIds) sb.Append("hnb:").Append(hnb).Append(';');
+            }
+            sb.Append("shd:").Append(showHiddenDevices).Append('|');
+            sb.Append("shnb:").Append(showHiddenNoBatteryDevices).Append('|');
             if (pref.DeviceOrder != null) {
                 foreach (string oid in pref.DeviceOrder) sb.Append("ord:").Append(oid).Append(';');
             }
             return sb.ToString();
         }
 
-        void ShowNotice(string text) {
-            if (IsDisposed || String.IsNullOrEmpty(text)) return;
+        internal void ShowExternalNotice(string text) {
+            ShowNotice(text);
+        }
+
+        internal void ShowNotice(string text) {
+            ShowNotice(text, ControlCenterToast.InferTone(text));
+        }
+
+        internal void ShowNotice(string text, ControlCenterToastTone tone) {
+            if (IsDisposed || Disposing || closing || String.IsNullOrEmpty(text)) return;
             noticeLabel.Text = text;
-            noticeBar.Visible = true;
+            LayoutToast();
+            noticeBar.ShowMessage(text, tone, 3600);
+            noticeBar.BringToFront();
+            if (globalSearchDropdown != null && globalSearchDropdown.Visible) globalSearchDropdown.BringToFront();
             noticeTimer.Stop();
-            noticeTimer.Start();
+        }
+
+        internal static string BuildNoBatteryHideKey(UnadaptedDevice u) {
+            if (u == null) return null;
+            string baseKey = String.Format("unadapted:{0:X4}:{1:X4}", u.VendorId & 0xFFFF, u.ProductId & 0xFFFF);
+            string clean = UnadaptedDevice.CleanProduct(u.Product);
+            if (String.IsNullOrEmpty(clean)) return baseKey;
+            uint hash = 2166136261u;
+            byte[] utf8 = Encoding.UTF8.GetBytes(clean.ToLowerInvariant());
+            for (int i = 0; i < utf8.Length; i++) {
+                hash ^= utf8[i];
+                hash *= 16777619u;
+            }
+            return baseKey + ":" + hash.ToString("X8");
         }
 
         internal List<ControlCenterDeviceItem> BuildDeviceItems() {
             var list = new List<ControlCenterDeviceItem>();
             var pref = DeviceSettings.Current;
             var layout = WirelessLayout.Build(owner, 0, 100000, true);
+            var unadapted = owner.UnadaptedDevicesSnapshot;
+            Func<int?, int?, UnadaptedDevice> findSameVendorUnadapted = delegate(int? vid, int? excludePid) {
+                if (!vid.HasValue || unadapted == null) return null;
+                for (int ui = 0; ui < unadapted.Length; ui++) {
+                    var u = unadapted[ui];
+                    if (u == null || u.VendorId != vid.Value) continue;
+                    if (excludePid.HasValue && u.ProductId == excludePid.Value) continue;
+                    string prod = (u.Product ?? "").ToLowerInvariant();
+                    if (prod.Contains("receiver") || prod.Contains("dongle") || prod.Contains("接收器") || prod.Contains("2.4g") || prod.Contains("wireless")) continue;
+                    return u;
+                }
+                return null;
+            };
             foreach (var card in layout.All) {
-                if (card == null || card.Id == "empty") continue;
+                if (card == null || card.Id == "empty" || card.ShowcaseAudio || AudioBindings.IsShowcaseDeviceKey(card.Id)) continue;
                 bool isNoBat = card.AudioOnly;
                 var item = new ControlCenterDeviceItem {
                     Key = card.Id,
@@ -2347,8 +1687,8 @@ namespace AtkBatteryTray {
                     IsNativeMouse = card.NativeMouse,
                     IsNativeHeadset = card.NativeHeadset,
                     IsAudioOnly = card.AudioOnly,
-                    Hidden = pref.HiddenDeviceIds.Contains(card.Id),
-                    PinnedTray = pref.TrayDeviceId == card.Id,
+                    Hidden = pref != null && pref.HiddenDeviceIds != null && pref.HiddenDeviceIds.Contains(card.Id),
+                    PinnedTray = pref != null && pref.TrayDeviceId == card.Id,
                     CanRename = !card.AudioOnly && (card.NativeMouse || card.NativeHeadset || card.Device != null),
                     CanHide = true,
                     CanPinTray = !card.AudioOnly,
@@ -2362,9 +1702,21 @@ namespace AtkBatteryTray {
                     item.VerificationText = "系统音频通道";
                 } else if (card.NativeMouse) {
                     item.Transport = "2.4 GHz 接收器";
-                    item.StateText = card.Battery != null && card.Battery.Fresh ? "在线 · " + card.Battery.TimeText : "暂未取得读数";
+                    var reading = owner.Current ?? owner.LastGood;
+                    if (reading != null) item.LastReadingUtc = reading.TimestampUtc;
+                    if (card.Battery != null && card.Battery.Fresh) {
+                        item.StateText = card.Battery.ExternalChargeSpike
+                            ? "外接充电中 · 电压虚高（拔线后更新真实电量）"
+                            : (card.Battery.Charging ? card.Battery.ChargingLabel + " · " + card.Battery.TimeText : "在线 · " + card.Battery.TimeText);
+                    } else {
+                        string offlineText = FormatOfflineState("mouse", item.LastReadingUtc, "暂未取得读数");
+                        var wiredCandidate = findSameVendorUnadapted(0x373B, 0x1278);
+                        item.StateText = wiredCandidate != null
+                            ? offlineText + String.Format(" · 检测到同品牌有线接入 ({0:X4}:{1:X4})，暂未适配有线协议", wiredCandidate.VendorId, wiredCandidate.ProductId)
+                            : offlineText;
+                    }
                     item.VerificationText = "本项目已实机验证（A 级）";
-                    if (pref.DpiControlEnabled && owner.Dpi != null && owner.Dpi.Stages != null && owner.Dpi.Stages.Count > 0) {
+                    if (pref != null && pref.DpiControlEnabled && owner.Dpi != null && owner.Dpi.Stages != null && owner.Dpi.Stages.Count > 0) {
                         var arr = new int[owner.Dpi.Stages.Count];
                         for (int i = 0; i < owner.Dpi.Stages.Count; i++) arr[i] = owner.Dpi.Stages[i].XDpi;
                         item.DpiStages = arr;
@@ -2375,21 +1727,50 @@ namespace AtkBatteryTray {
                     }
                 } else if (card.NativeHeadset) {
                     item.Transport = "2.4 GHz 接收器";
-                    item.StateText = card.Battery != null && card.Battery.Fresh ? "在线 · " + card.Battery.TimeText : "暂未取得读数";
+                    if (owner.Headset != null) item.LastReadingUtc = owner.Headset.BatteryTimestampUtc;
+                    item.StateText = card.Battery != null && card.Battery.Fresh
+                        ? (card.Battery.Charging ? "充电中 · " + card.Battery.TimeText : "在线 · " + card.Battery.TimeText)
+                        : FormatOfflineState("headset", item.LastReadingUtc, "暂未取得读数");
                     item.VerificationText = "本项目已实机验证（A 级）";
                 } else if (card.Device != null) {
                     var dev = card.Device;
                     item.Transport = String.IsNullOrEmpty(dev.Transport) ? "无线设备" : dev.Transport;
-                    item.StateText = WirelessLayout.Subtitle(dev, card.Battery);
+                    if (dev.ConfirmedTime != DateTime.MinValue) item.LastReadingUtc = dev.ConfirmedTime;
+                    if (card.Battery != null && card.Battery.Fresh && card.Battery.ExternalChargeSpike) {
+                        item.StateText = "外接充电中 · 电压虚高（拔线后更新真实电量）";
+                    } else if (card.Battery != null && !card.Battery.Fresh && card.Battery.Percent.HasValue) {
+                        string offlineText = FormatOfflineState(item.Kind, item.LastReadingUtc, WirelessLayout.Subtitle(dev, card.Battery));
+                        var wiredCandidate = (item.Kind == "mouse" || item.Kind == "keyboard") ? findSameVendorUnadapted(dev.VendorId, dev.ProductId) : null;
+                        item.StateText = wiredCandidate != null
+                            ? offlineText + String.Format(" · 检测到同品牌有线接入 ({0:X4}:{1:X4})，暂未适配有线协议", wiredCandidate.VendorId, wiredCandidate.ProductId)
+                            : offlineText;
+                    } else {
+                        item.StateText = WirelessLayout.Subtitle(dev, card.Battery);
+                    }
                     item.VerificationText = dev.FamilyProbe ? "自动识别（实验），待确认" :
                         dev.VerificationLevel == "A" ? "本项目已实机验证（A 级）" :
                         dev.VerificationLevel == "B" ? "多方验证（B 级）" : "C 级，待实机验证";
+                    if (card.Battery != null && card.Battery.Approximate && !card.Battery.ExternalChargeSpike) {
+                        item.VerificationText += " · 硬件按档位/电压估算";
+                    }
                     item.CanStopFamily = dev.CanDisable;
-                    if (pref.DpiControlEnabled && dev.Dpi != null && dev.Dpi.Supported && dev.Dpi.Stages != null && dev.Dpi.Stages.Length > 0) {
-                        item.DpiStages = dev.Dpi.Stages;
+                    item.Buds = dev.Buds;
+                    if (pref != null && pref.DpiControlEnabled && dev.Dpi != null && dev.Dpi.Supported && dev.Dpi.Stages != null && dev.Dpi.Stages.Length > 0) {
+                        int[] effectiveStages = WirelessLayout.EffectiveDpiStages(dev, pref);
+                        item.DpiStages = effectiveStages.Length > 0 ? effectiveStages : dev.Dpi.Stages;
+                        item.HardwareDpiStages = dev.Dpi.Stages;
+                        item.HasCustomDpiStages = WirelessLayout.HasCustomDpiStages(dev, pref);
                         item.CurrentDpi = dev.Dpi.Current;
-                        item.ActiveDpiIndex = dev.Dpi.Current.HasValue ? Array.IndexOf(dev.Dpi.Stages, dev.Dpi.Current.Value) : -1;
+                        item.ActiveDpiIndex = item.HasCustomDpiStages
+                            ? (dev.Dpi.Current.HasValue ? Array.IndexOf(item.DpiStages, dev.Dpi.Current.Value) : -1)
+                            : ((dev.Dpi.ActiveStageIndex.HasValue && dev.Dpi.ActiveStageIndex.Value >= 0 && dev.Dpi.ActiveStageIndex.Value < item.DpiStages.Length)
+                                ? dev.Dpi.ActiveStageIndex.Value
+                                : (dev.Dpi.Current.HasValue ? Array.IndexOf(item.DpiStages, dev.Dpi.Current.Value) : -1));
                         item.HasWritableDpi = owner.CanSetWirelessDpi(dev.Id, dev.Dpi.TargetToken);
+                        item.CanEditDpiValue = owner.CanEditWirelessDpiValue(dev.Id, dev.Dpi.TargetToken);
+                        item.DpiMin = dev.Dpi.EffectiveMinDpi;
+                        item.DpiMax = dev.Dpi.EffectiveMaxDpi;
+                        item.DpiStep = dev.Dpi.EffectiveStepDpi;
                         item.DpiTargetToken = dev.Dpi.TargetToken;
                     }
                 } else {
@@ -2399,23 +1780,113 @@ namespace AtkBatteryTray {
                 }
                 list.Add(item);
             }
-            var unadapted = owner.UnadaptedDevicesSnapshot;
+            if (pref != null && pref.ShowcaseDevices != null && pref.ShowcaseDevices.Count > 0) {
+                for (int si = 0; si < pref.ShowcaseDevices.Count; si++) {
+                    var sd = pref.ShowcaseDevices[si];
+                    if (sd == null || String.IsNullOrEmpty(sd.Id)) continue;
+                    string role = ShowcaseDeviceEntry.NormalizeAudioRole(sd.AudioRole);
+                    var outDev = !String.IsNullOrWhiteSpace(sd.OutputEndpointId) ? WirelessLayout.FindAudioEndpoint(owner.Audio, sd.OutputEndpointId, 0) : null;
+                    var inDev = !String.IsNullOrWhiteSpace(sd.InputEndpointId) ? WirelessLayout.FindAudioEndpoint(owner.Audio, sd.InputEndpointId, 1) : null;
+                    bool isDefOut = outDev != null && owner.Audio != null && AudioControl.SameId(owner.Audio.ConsoleOutputId, sd.OutputEndpointId);
+                    bool isDefIn = inDev != null && owner.Audio != null && AudioControl.SameId(owner.Audio.ConsoleInputId, sd.InputEndpointId);
+                    string matchedKey = WirelessLayout.FindMatchedActiveDeviceForShowcase(sd, owner, pref);
+                    if (!String.IsNullOrEmpty(matchedKey)) {
+                        var activeTarget = list.Find(delegate(ControlCenterDeviceItem it) { return it != null && String.Equals(it.Key, matchedKey, StringComparison.Ordinal); });
+                        if (activeTarget != null && String.IsNullOrEmpty(activeTarget.AudioRole) && sd.HasAudioCapability) {
+                            activeTarget.AudioRole = role;
+                            activeTarget.AudioOutputEndpointId = sd.OutputEndpointId;
+                            activeTarget.AudioInputEndpointId = sd.InputEndpointId;
+                            activeTarget.AudioOutputAvailable = outDev != null;
+                            activeTarget.AudioInputAvailable = inDev != null;
+                            activeTarget.AudioIsDefaultOutput = isDefOut;
+                            activeTarget.AudioIsDefaultInput = isDefIn;
+                            activeTarget.AudioMicMuted = inDev != null ? inDev.Muted : (bool?)null;
+                        }
+                        continue;
+                    }
+                    list.Add(new ControlCenterDeviceItem {
+                        Key = sd.Id,
+                        Name = sd.Name ?? "展示设备",
+                        Kind = ShowcaseDeviceEntry.NormalizeKind(sd.Kind),
+                        Transport = !String.IsNullOrWhiteSpace(sd.TransportLabel) ? sd.TransportLabel : (sd.HasAudioCapability ? "音频外设" : "桌面展示"),
+                        StateText = WirelessLayout.ShowcaseAudioSubtitle(sd, owner.Audio),
+                        VerificationText = "设备墙展示",
+                        Capability = DeviceBatteryCapability.Supported,
+                        Hidden = sd.Hidden,
+                        CanRename = true,
+                        CanHide = true,
+                        CanPinTray = false,
+                        IsShowcase = true,
+                        ShowcaseEntry = sd.Clone(),
+                        AudioRole = role,
+                        AudioOutputEndpointId = sd.OutputEndpointId,
+                        AudioInputEndpointId = sd.InputEndpointId,
+                        AudioOutputAvailable = outDev != null,
+                        AudioInputAvailable = inDev != null,
+                        AudioIsDefaultOutput = isDefOut,
+                        AudioIsDefaultInput = isDefIn,
+                        AudioMicMuted = inDev != null ? inDev.Muted : (bool?)null
+                    });
+                }
+            }
             if (unadapted != null) {
+                var stepAsideEntries = VendorStepAsideHelper.Collect(owner.GenericHealth);
+                var showcaseVidPids = new HashSet<long>();
+                if (pref != null && pref.ShowcaseDevices != null) {
+                    for (int si = 0; si < pref.ShowcaseDevices.Count; si++) {
+                        var sd = pref.ShowcaseDevices[si];
+                        if (sd != null && sd.VendorId.HasValue && sd.ProductId.HasValue) {
+                            showcaseVidPids.Add(((long)(sd.VendorId.Value & 0xFFFF) << 16) | (uint)(sd.ProductId.Value & 0xFFFF));
+                        }
+                    }
+                }
                 for (int i = 0; i < unadapted.Length; i++) {
                     var u = unadapted[i];
                     if (u == null) continue;
+                    long uvp = ((long)(u.VendorId & 0xFFFF) << 16) | (uint)(u.ProductId & 0xFFFF);
+                    if (showcaseVidPids.Contains(uvp)) continue;
                     string clean = UnadaptedDevice.CleanProduct(u.Product);
                     if (String.IsNullOrEmpty(clean)) clean = String.Format("USB 设备 ({0:X4}:{1:X4})", u.VendorId, u.ProductId);
+                    string uKind = ShowcaseDeviceEntry.NormalizeKind(u.InferredKind);
+                    string uStem = WirelessLayout.ExtractUniversalModelStem(clean);
+                    bool shadowedByOnlineBattery = false;
+                    if (uStem.Length >= 6 && (uKind == "mouse" || uKind == "keyboard" || uKind == "gamepad" || uKind == "headset" || uKind == "earbuds")) {
+                        for (int li = 0; li < list.Count; li++) {
+                            var existing = list[li];
+                            if (existing == null || existing.IsShowcase || existing.IsAudioOnly) continue;
+                            if (existing.Battery == null || !existing.Battery.Fresh) continue;
+                            if (!String.Equals(ShowcaseDeviceEntry.NormalizeKind(existing.Kind), uKind, StringComparison.Ordinal)) continue;
+                            string exStem = WirelessLayout.ExtractUniversalModelStem(existing.Name);
+                            if (WirelessLayout.UniversalStemsMatch(uStem, exStem)) {
+                                shadowedByOnlineBattery = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (shadowedByOnlineBattery) continue;
+                    var stepAside = stepAsideEntries.Count > 0
+                        ? VendorStepAsideHelper.MatchUnadapted(u, stepAsideEntries, CompatibilityCatalog.FindEntryIdsForVidPid)
+                        : null;
+                    string hideKey = BuildNoBatteryHideKey(u);
+                    bool isHiddenNoBat = pref != null && pref.IsNoBatteryDeviceHidden(hideKey);
                     list.Add(new ControlCenterDeviceItem {
                         Key = String.Format("unadapted:{0:X4}:{1:X4}:{2}", u.VendorId, u.ProductId, i),
                         Name = clean,
-                        Kind = "other",
+                        Kind = uKind,
                         Transport = String.Format("USB ({0:X4}:{1:X4})", u.VendorId, u.ProductId),
-                        StateText = "已连接（未适配或无电量接口）",
-                        NoBatteryReason = "读不到电量",
-                        VerificationText = "尚未适配，可在「诊断与反馈」提交资料",
+                        StateText = isHiddenNoBat
+                            ? "已从未读电量列表隐藏（不影响诊断导出与后续新协议适配）"
+                            : (stepAside != null
+                                ? ("检测到 " + stepAside.AppName + " 正在运行，已自动避让（退出后自动显示）")
+                                : "已连接（未适配或无电量接口）"),
+                        NoBatteryReason = isHiddenNoBat ? "已隐藏" : (stepAside != null ? "官方驱动避让" : "读不到电量"),
+                        VerificationText = stepAside != null
+                            ? ("已适配设备 · 为避免与官方驱动冲突已自动避让，完全退出 " + stepAside.AppName + " 后自动恢复")
+                            : "尚未适配，可在「诊断与反馈」提交资料",
                         Capability = DeviceBatteryCapability.NoBatteryPlaceholder,
-                        Unadapted = u
+                        Unadapted = u,
+                        NoBatteryHideKey = hideKey,
+                        HiddenFromNoBatteryList = isHiddenNoBat
                     });
                 }
             }
@@ -2423,61 +1894,215 @@ namespace AtkBatteryTray {
         }
 
         [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
+        [DllImport("user32.dll", EntryPoint = "SendMessageW", CharSet = CharSet.Unicode)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern IntPtr SendMessageCueBanner(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
+
         [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
 
         const int WM_SETREDRAW = 0x000B;
+        const int EM_SETCUEBANNER = 0x1501;
         const uint RDW_ERASE = 0x0004;
         const uint RDW_FRAME = 0x0400;
         const uint RDW_INVALIDATE = 0x0001;
         const uint RDW_ALLCHILDREN = 0x0080;
 
+        void SyncSupporterRail(AudioBindings prefOverride = null) {
+            if (rail == null || rail.IsDisposed) return;
+            var pref = prefOverride ?? DeviceSettings.Current;
+            rail.ActiveSupporterBadge = (pref != null && !pref.HideSupporterBadge) ? SupporterBadgeVerifier.ResolveActive(pref) : null;
+            rail.ActiveSupporterCardTheme = pref != null ? pref.SupporterBadgeTheme : null;
+        }
+
+        internal bool ApplySupporterToken(string rawToken, out string error) {
+            SupporterBadgeInfo badge;
+            if (!SupporterBadgeVerifier.TryVerify(rawToken, out badge, out error)) return false;
+            string cleanToken = SupporterBadgeVerifier.NormalizeTokenInput(rawToken);
+            if (!UpdatePreference(delegate(AudioBindings p) {
+                p.SupporterToken = cleanToken;
+                p.SupporterBadgeStyle = badge.BadgeStyle;
+                p.HideSupporterBadge = false;
+            })) {
+                error = "设置未保存，请稍后重试。";
+                return false;
+            }
+            SyncSupporterRail();
+            ShowNotice("已激活支持者小勋章：" + badge.Glyph + " " + badge.Nickname + "（同步解锁典藏桌面皮肤）");
+            return true;
+        }
+
+        internal void OpenSupporterEntry() {
+            OpenSupporterHonorDialog();
+        }
+
+        void OpenSupporterHonorDialog() {
+            var pref = DeviceSettings.Current;
+            var badge = SupporterBadgeVerifier.ResolveActive(pref);
+            // DeviceSettings.Current returns a fresh Clone() each call; keep a single mutable working copy for live rail sync and save.
+            var workingPref = pref != null ? pref.Clone() : new AudioBindings();
+            bool showInRail = !workingPref.HideSupporterBadge;
+            string currentTheme = workingPref.SupporterBadgeTheme;
+            string currentPopupMode = AudioBindings.NormalizePopupSupporterMode(workingPref.PopupSupporterMode);
+            bool dirty = false;
+            using (var dlg = new SupporterHonorDialog(
+                palette,
+                dark,
+                uiScale,
+                badge,
+                showInRail,
+                delegate(string nextStyle) {
+                    if (badge == null) return;
+                    workingPref.SupporterBadgeStyle = nextStyle;
+                    dirty = true;
+                    SyncSupporterRail(workingPref);
+                    if (rail != null && !rail.IsDisposed) rail.Update();
+                },
+                delegate(bool nextVisible) {
+                    if (badge == null) return;
+                    workingPref.HideSupporterBadge = !nextVisible;
+                    dirty = true;
+                    SyncSupporterRail(workingPref);
+                    if (rail != null && !rail.IsDisposed) rail.Update();
+                },
+                delegate {
+                    if (!closing && !IsDisposed) {
+                        string prevToken = workingPref.SupporterToken;
+                        OpenSupporterTokenDialog();
+                        var latest = DeviceSettings.Current;
+                        if (latest != null && !String.Equals(latest.SupporterToken, prevToken, StringComparison.Ordinal)) {
+                            string keptTheme = workingPref.SupporterBadgeTheme;
+                            bool keptHide = workingPref.HideSupporterBadge;
+                            string keptMode = workingPref.PopupSupporterMode;
+                            workingPref = latest.Clone();
+                            workingPref.SupporterBadgeTheme = keptTheme;
+                            workingPref.HideSupporterBadge = keptHide;
+                            workingPref.PopupSupporterMode = keptMode;
+                            dirty = true;
+                            SyncSupporterRail(workingPref);
+                        }
+                    }
+                },
+                currentTheme,
+                delegate(string nextTheme) {
+                    if (badge == null) return;
+                    workingPref.SupporterBadgeTheme = nextTheme;
+                    dirty = true;
+                    SyncSupporterRail(workingPref);
+                    if (rail != null && !rail.IsDisposed) rail.Update();
+                },
+                currentPopupMode,
+                delegate(string nextPopupMode) {
+                    if (badge == null) return;
+                    workingPref.PopupSupporterMode = AudioBindings.NormalizePopupSupporterMode(nextPopupMode);
+                    dirty = true;
+                },
+                delegate {
+                    if (!closing && !IsDisposed) SelectPage(ControlCenterPage.Diagnostics);
+                })) {
+                dlg.ShowDialog(this);
+            }
+            if (dirty && !IsDisposed && !closing) {
+                try {
+                    owner.SavePreferences(workingPref);
+                    owner.ConfigurationChanged(false);
+                    SyncSupporterRail();
+                    lastDataSignature = ComputeDataSignature();
+                    if (currentPage == ControlCenterPage.Diagnostics) RebuildCurrentPage();
+                } catch (Exception ex) {
+                    ShowNotice("徽章设置未保存：" + ex.Message);
+                }
+            }
+        }
+
+        void OpenSupporterTokenDialog() {
+            var pref = DeviceSettings.Current;
+            using (var dlg = new SupporterTokenDialog(dark, pref != null ? pref.SupporterToken : null)) {
+                if (dlg.ShowDialog(this) == DialogResult.OK && dlg.VerifiedBadge != null) {
+                    if (closing || IsDisposed) return;
+                    if (!UpdatePreference(delegate(AudioBindings p) {
+                        p.SupporterToken = dlg.NormalizedToken;
+                        p.SupporterBadgeStyle = dlg.VerifiedBadge.BadgeStyle;
+                        p.HideSupporterBadge = false;
+                    })) return;
+                    SyncSupporterRail();
+                    ShowNotice("已激活支持者小勋章：" + dlg.VerifiedBadge.Glyph + " " + dlg.VerifiedBadge.Nickname + "（同步解锁典藏桌面皮肤）");
+                }
+            }
+        }
+
+        void CloseInlineDpiPopup() {
+            var pop = activeInlineDpiPopup;
+            activeInlineDpiPopup = null;
+            if (pop != null && !pop.IsDisposed) {
+                try { pop.Close(); } catch (Exception ex) { SafeDiagnostic.Transition("control_center", "close_dpi_popup:" + ex.GetType().Name); }
+                try { pop.Dispose(); } catch (Exception ex) { SafeDiagnostic.Transition("control_center", "dispose_dpi_popup:" + ex.GetType().Name); }
+            }
+        }
+
         void RebuildCurrentPage(bool resetScroll = false) {
-            if (IsDisposed || closing || rebuilding) return;
+            RebuildCurrentPageCore(resetScroll, true);
+        }
+
+        void RebuildCurrentPageCore(bool resetScroll, bool cancelSlide) {
+            if (IsDisposed || Disposing || closing || rebuilding) return;
+            if (cancelSlide) EndPageSlideAnimation();
+            CloseInlineDpiPopup();
             rebuilding = true;
             deferredDataRefresh = false;
+            SyncSupporterRail();
             lastDataSignature = ComputeDataSignature();
-            var pref = DeviceSettings.Current;
-            rail.UpdateIndicators(
-                (pref.DesktopWidget != null && pref.DesktopWidget.Enabled) || (pref.TaskbarOverlay != null && pref.TaskbarOverlay.Enabled),
-                SkinPluginLauncher.IsRunning(),
-                owner.LocalApiRunning);
 
             Point savedScroll = resetScroll ? Point.Empty : pageHost.AutoScrollPosition;
-            bool lockRedraw = pageHost.IsHandleCreated && pageHost.Visible;
+            bool lockRedraw = !pageHost.IsDisposed && !pageHost.Disposing && pageHost.IsHandleCreated && pageHost.Visible;
             if (lockRedraw) SendMessage(pageHost.Handle, WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
             pageHost.SuspendLayout();
+            bool layoutResumed = false;
             try {
-                while (pageHost.Controls.Count > 0) {
-                    var old = pageHost.Controls[0];
-                    pageHost.Controls.RemoveAt(0);
-                    old.Dispose();
+                try {
+                    while (pageHost.Controls.Count > 0) {
+                        var old = pageHost.Controls[0];
+                        pageHost.Controls.RemoveAt(0);
+                        old.Dispose();
+                    }
+                    Control content;
+                    if (currentPage == ControlCenterPage.Devices) content = BuildDevicesPage();
+                    else if (currentPage == ControlCenterPage.Scenes) content = BuildScenesPage();
+                    else if (currentPage == ControlCenterPage.Studio) content = BuildStudioPage();
+                    else if (currentPage == ControlCenterPage.Appearance) content = BuildAppearancePage();
+                    else if (currentPage == ControlCenterPage.Placement) content = BuildPlacementPage();
+                    else if (currentPage == ControlCenterPage.DesktopPlugins) content = BuildDesktopPluginsPage();
+                    else if (currentPage == ControlCenterPage.Reminders) content = BuildRemindersPage();
+                    else if (currentPage == ControlCenterPage.Diagnostics) content = BuildDiagnosticsPage();
+                    else content = BuildSettingsPage();
+                    content.Dock = DockStyle.Top;
+                    pageHost.Controls.Add(content);
+                } finally {
+                    pageHost.ResumeLayout(true);
+                    layoutResumed = true;
+                    pageHost.AutoScrollMinSize = Size.Empty;
+                    if (pageHost.Controls.Count > 0) pageHost.Controls[0].PerformLayout();
+                    pageHost.PerformLayout();
+                    if (resetScroll) {
+                        pageHost.AutoScrollPosition = Point.Empty;
+                    } else if (savedScroll.X != 0 || savedScroll.Y != 0) {
+                        pageHost.AutoScrollPosition = new Point(-savedScroll.X, -savedScroll.Y);
+                    }
                 }
-                Control content;
-                if (currentPage == ControlCenterPage.Devices) content = BuildDevicesPage();
-                else if (currentPage == ControlCenterPage.Appearance) content = BuildAppearancePage();
-                else if (currentPage == ControlCenterPage.Placement) content = BuildPlacementPage();
-                else if (currentPage == ControlCenterPage.DesktopPlugins) content = BuildDesktopPluginsPage();
-                else if (currentPage == ControlCenterPage.Reminders) content = BuildRemindersPage();
-                else if (currentPage == ControlCenterPage.Diagnostics) content = BuildDiagnosticsPage();
-                else content = BuildSettingsPage();
-                content.Dock = DockStyle.Top;
-                pageHost.Controls.Add(content);
             } finally {
-                pageHost.ResumeLayout(true);
-                if (resetScroll) {
-                    pageHost.AutoScrollPosition = Point.Empty;
-                } else if (savedScroll.X != 0 || savedScroll.Y != 0) {
-                    pageHost.AutoScrollPosition = new Point(-savedScroll.X, -savedScroll.Y);
-                }
+                if (!layoutResumed && !pageHost.IsDisposed) pageHost.ResumeLayout(false);
                 rebuilding = false;
-                if (lockRedraw && !pageHost.IsDisposed) {
+                if (lockRedraw && !pageHost.IsDisposed && pageHost.IsHandleCreated) {
                     SendMessage(pageHost.Handle, WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
                     RedrawWindow(pageHost.Handle, IntPtr.Zero, IntPtr.Zero, RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN);
                 }
+                SyncPageViewportLayout();
             }
+            FlushPendingDpiScale();
         }
 
         Panel CreateSpacer(int height, Color? backColor = null) {
@@ -2485,24 +2110,126 @@ namespace AtkBatteryTray {
         }
 
         Panel CreatePageRoot(string title, string subtitle = null, Control headerRight = null) {
-            var root = new Panel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, BackColor = palette.WindowBackground };
-            int headH = S(String.IsNullOrEmpty(subtitle) ? 54 : 72);
-            var head = new Panel { Dock = DockStyle.Top, Height = headH, BackColor = palette.WindowBackground };
-            var lbl = new Label { Text = title, Font = titleFont, ForeColor = palette.Foreground, BackColor = palette.WindowBackground, AutoSize = true, Location = new Point(0, S(2)) };
+            var root = new AutoHeightPagePanel { BackColor = palette.WindowBackground };
+            int headH = Math.Max(S(String.IsNullOrEmpty(subtitle) ? 54 : 68), headerRight != null ? headerRight.Height + S(16) : 0);
+            var head = new BufferedPanel { Dock = DockStyle.Top, Height = headH, BackColor = palette.WindowBackground };
+            var lbl = new Label { Name = "PageHeaderTitle", Text = title, Font = titleFont, ForeColor = palette.Foreground, BackColor = palette.WindowBackground, AutoSize = true, Location = new Point(0, S(2)) };
             head.Controls.Add(lbl);
+            Label sub = null;
             if (!String.IsNullOrEmpty(subtitle)) {
-                var sub = new Label { Text = subtitle, Font = subFont, ForeColor = secondary, BackColor = palette.WindowBackground, AutoSize = true, Location = new Point(S(1), S(34)) };
+                sub = new Label { Name = "PageHeaderSubtitle", Text = subtitle, Font = subFont, ForeColor = secondary, BackColor = palette.WindowBackground, AutoSize = true, AutoEllipsis = true, Location = new Point(S(1), S(34)) };
                 head.Controls.Add(sub);
             }
             if (headerRight != null) {
                 headerRight.Anchor = AnchorStyles.Top | AnchorStyles.Right;
                 head.Controls.Add(headerRight);
-                Action place = delegate { headerRight.Location = new Point(Math.Max(0, head.ClientSize.Width - headerRight.Width), S(6)); };
+                Action place = delegate {
+                    int cw = head.ClientSize.Width;
+                    if (cw <= 0) return;
+                    int rx = Math.Max(0, cw - headerRight.Width);
+                    headerRight.Location = new Point(rx, S(6));
+                    if (sub != null) {
+                        sub.MaximumSize = new Size(Math.Max(S(140), rx - S(16)), S(22));
+                    }
+                };
                 head.Resize += delegate { place(); };
                 place();
+            } else if (sub != null) {
+                Action clampSub = delegate {
+                    if (head.ClientSize.Width > S(80)) sub.MaximumSize = new Size(head.ClientSize.Width - S(4), S(24));
+                };
+                head.Resize += delegate { clampSub(); };
+                clampSub();
             }
             root.Controls.Add(head);
+            if (owner.UpdateAvailable && !updateBannerDismissed) {
+                var banner = CreateUpdateInlineBanner();
+                root.Controls.Add(banner);
+                root.Controls.SetChildIndex(banner, 0);
+            }
             return root;
+        }
+
+        static string FormatOfflineState(string kind, DateTime lastReadingUtc, string fallback) {
+            string baseLabel = kind == "headset" ? "耳机已关机" : (kind == "mouse" || kind == "keyboard" || kind == "gamepad") ? "休眠或已关机" : "未连接";
+            string ago = BatteryEstimate.FormatTimeAgo(lastReadingUtc, DateTime.UtcNow);
+            if (!String.IsNullOrEmpty(ago)) return baseLabel + " · 上次读数 " + ago;
+            return !String.IsNullOrEmpty(fallback) ? fallback : baseLabel;
+        }
+
+        internal static List<ControlCenterDeviceItem> SortDevicesByUrgency(List<ControlCenterDeviceItem> items) {
+            if (items == null) return new List<ControlCenterDeviceItem>();
+            var indexed = new List<KeyValuePair<int, ControlCenterDeviceItem>>(items.Count);
+            for (int i = 0; i < items.Count; i++) indexed.Add(new KeyValuePair<int, ControlCenterDeviceItem>(i, items[i]));
+            indexed.Sort(delegate(KeyValuePair<int, ControlCenterDeviceItem> a, KeyValuePair<int, ControlCenterDeviceItem> b) {
+                int ra = UrgencyRank(a.Value), rb = UrgencyRank(b.Value);
+                if (ra != rb) return ra.CompareTo(rb);
+                int pa = a.Value != null && a.Value.Battery != null && a.Value.Battery.Percent.HasValue ? a.Value.Battery.Percent.Value : 101;
+                int pb = b.Value != null && b.Value.Battery != null && b.Value.Battery.Percent.HasValue ? b.Value.Battery.Percent.Value : 101;
+                if (pa != pb) return pa.CompareTo(pb);
+                return a.Key.CompareTo(b.Key);
+            });
+            var sorted = new List<ControlCenterDeviceItem>(items.Count);
+            for (int i = 0; i < indexed.Count; i++) sorted.Add(indexed[i].Value);
+            return sorted;
+        }
+
+        static int UrgencyRank(ControlCenterDeviceItem item) {
+            if (item == null || item.Battery == null || !item.Battery.Fresh || !item.Battery.Percent.HasValue) return 2;
+            return item.Battery.Charging ? 1 : 0;
+        }
+
+        Panel CreateUpdateInlineBanner() {
+            float bannerScale = uiScale;
+            Color bannerFill = VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(palette.Card, palette.Accent, dark ? 34 : 22);
+            var banner = new SurfacePanel {
+                Name = "UpdateInlineBanner",
+                Dock = DockStyle.Top,
+                Height = S(56),
+                BackColor = palette.WindowBackground,
+                SurfaceColor = bannerFill,
+                Padding = Sp(14, 8, 12, 8),
+                Margin = Sp(0, 0, 0, 12)
+            };
+            banner.Paint += delegate(object sender, PaintEventArgs e) {
+                var g = e.Graphics;
+                g.Clear(palette.WindowBackground);
+                var st = g.Save();
+                g.ScaleTransform(bannerScale, bannerScale);
+                try {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    float lw = banner.Width / bannerScale, lh = banner.Height / bannerScale;
+                    var rect = new RectangleF(1f, 1f, Math.Max(10f, lw - 2f), Math.Max(10f, lh - 10f));
+                    Color border = VisualDesign.HighContrast ? palette.Foreground : Color.FromArgb(dark ? 115 : 95, palette.Accent);
+                    CompactRenderer.Fill(g, rect, bannerFill, 10f);
+                    using (var p = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, 10f))
+                    using (var pen = new Pen(border, 1f)) g.DrawPath(pen, p);
+                } finally { g.Restore(st); }
+            };
+            string ver = String.IsNullOrEmpty(owner.UpdateVersion) ? "新版本" : "v" + owner.UpdateVersion;
+            var titleLbl = new Label { Text = "发现新版本 " + ver, Font = boldFont, ForeColor = palette.Foreground, BackColor = Color.Transparent, AutoSize = true, Location = new Point(S(14), S(7)) };
+            var hintLbl = new Label { Text = "包含最新设备协议与体验优化，可立即查看并安装", Font = subFont, ForeColor = secondary, BackColor = Color.Transparent, AutoSize = true, AutoEllipsis = true, Location = new Point(S(14), S(26)) };
+            var laterBtn = new ControlCenterButton("稍后", palette, dark, subFont, ControlCenterButtonVariant.Quiet, null, uiScale) { Name = "UpdateBannerLaterButton" };
+            laterBtn.Click += delegate { updateBannerDismissed = true; RebuildCurrentPage(); };
+            var openBtn = new ControlCenterButton("查看更新", palette, dark, subFont, ControlCenterButtonVariant.Primary, null, uiScale) { Name = "UpdateBannerOpenButton" };
+            openBtn.Click += delegate { owner.OpenUpdate(); };
+            banner.Controls.Add(titleLbl);
+            banner.Controls.Add(hintLbl);
+            banner.Controls.Add(laterBtn);
+            banner.Controls.Add(openBtn);
+            Action layout = delegate {
+                int cw = banner.ClientSize.Width;
+                if (cw <= 0) return;
+                int cy = (S(46) - openBtn.Height) / 2;
+                openBtn.Location = new Point(Math.Max(S(180), cw - openBtn.Width - S(12)), cy);
+                laterBtn.Location = new Point(Math.Max(S(110), openBtn.Left - laterBtn.Width - S(6)), cy);
+                int maxW = Math.Max(S(100), laterBtn.Left - S(24));
+                titleLbl.MaximumSize = new Size(maxW, S(20));
+                hintLbl.MaximumSize = new Size(maxW, S(18));
+            };
+            banner.Resize += delegate { layout(); };
+            layout();
+            return banner;
         }
 
         Label CreateSectionHeading(string text, int topSpace = 14) {
@@ -2524,7 +2251,8 @@ namespace AtkBatteryTray {
         Panel CreateSettingRow(string title, string subtitle, Control rightControl, bool topBorder, bool preferStacked = false, int minTextWidth = 185) {
             bool hoveredRow = false;
             int singleRowH = S(String.IsNullOrEmpty(subtitle) ? 54 : 64);
-            var row = new Panel { Dock = DockStyle.Top, Height = singleRowH, BackColor = palette.Card, Padding = Sp(0, 6, 0, 6) };
+            Color hoverFill = VisualDesign.HighContrast ? palette.Card : ThemePalette.Blend(palette.Card, palette.Foreground, dark ? 10 : 8);
+            var row = new SurfacePanel { Dock = DockStyle.Top, Width = S(680), Height = singleRowH, BackColor = palette.Card, SurfaceColor = palette.Card, Padding = Sp(0, 6, 0, 6) };
             float rowScale = uiScale;
             row.Paint += delegate(object sender, PaintEventArgs e) {
                 var g = e.Graphics;
@@ -2535,7 +2263,7 @@ namespace AtkBatteryTray {
                     g.SmoothingMode = SmoothingMode.AntiAlias;
                     float lw = row.Width / rowScale, lh = row.Height / rowScale;
                     if (hoveredRow && !VisualDesign.HighContrast) {
-                        CompactRenderer.Fill(g, new RectangleF(4, 2, Math.Max(10, lw - 8), Math.Max(10, lh - 4)), Color.FromArgb(dark ? 10 : 8, palette.Foreground), 6f);
+                        CompactRenderer.Fill(g, new RectangleF(4, 2, Math.Max(10, lw - 8), Math.Max(10, lh - 4)), hoverFill, 6f);
                     }
                     if (topBorder) {
                         // Hairline, inset 10px on both sides: visible enough to group rows, quiet enough not to box them.
@@ -2545,58 +2273,141 @@ namespace AtkBatteryTray {
                     }
                 } finally { g.Restore(st); }
             };
-            row.MouseEnter += delegate { hoveredRow = true; row.Invalidate(); };
-            row.MouseLeave += delegate { hoveredRow = false; row.Invalidate(); };
+
+            Action<Control, Color> syncSurfaceContainers = null;
+            syncSurfaceContainers = delegate(Control c, Color surface) {
+                if (c == null) return;
+                if (c is FlowLayoutPanel || (c is Panel && !(c is SurfacePanel) && (c.BackColor == palette.Card || c.BackColor == hoverFill))) {
+                    c.BackColor = surface;
+                }
+                for (int i = 0; i < c.Controls.Count; i++) syncSurfaceContainers(c.Controls[i], surface);
+            };
+            Action<bool> setRowHover = delegate(bool next) {
+                if (row.IsDisposed || hoveredRow == next) return;
+                hoveredRow = next;
+                Color activeSurface = (hoveredRow && !VisualDesign.HighContrast) ? hoverFill : palette.Card;
+                row.SurfaceColor = activeSurface;
+                if (rightControl != null) syncSurfaceContainers(rightControl, activeSurface);
+                row.Invalidate(true);
+            };
+            Action<Control> wireRowHover = null;
+            wireRowHover = delegate(Control c) {
+                if (c == null) return;
+                c.MouseEnter += delegate { setRowHover(true); };
+                c.MouseLeave += delegate {
+                    if (row.IsDisposed || !row.IsHandleCreated) {
+                        setRowHover(false);
+                        return;
+                    }
+                    Point clientPt = row.PointToClient(Control.MousePosition);
+                    setRowHover(row.ClientRectangle.Contains(clientPt));
+                };
+                for (int i = 0; i < c.Controls.Count; i++) wireRowHover(c.Controls[i]);
+            };
 
             var titleLbl = new Label { Text = title, Font = bodyFont, ForeColor = palette.Foreground, BackColor = Color.Transparent, AutoSize = true, Location = new Point(S(10), S(String.IsNullOrEmpty(subtitle) ? 17 : 11)) };
             row.Controls.Add(titleLbl);
             Label subLbl = null;
             if (!String.IsNullOrEmpty(subtitle)) {
-                subLbl = new Label { Text = subtitle, Font = subFont, ForeColor = secondary, BackColor = Color.Transparent, AutoSize = true, AutoEllipsis = true, Location = new Point(S(10), S(34)) };
+                subLbl = new Label { Text = subtitle, Font = subFont, ForeColor = secondary, BackColor = Color.Transparent, AutoSize = true, AutoEllipsis = false, Location = new Point(S(10), S(34)) };
                 row.Controls.Add(subLbl);
             }
             if (rightControl != null) {
                 row.Controls.Add(rightControl);
                 var segs = rightControl as ControlCenterSegments;
-                int initialRightW = rightControl.Width;
+                bool isAutoFlow = rightControl is FlowLayoutPanel && rightControl.AutoSize;
+                if (isAutoFlow) rightControl.PerformLayout();
+                Size initialPref = isAutoFlow ? rightControl.GetPreferredSize(Size.Empty) : rightControl.Size;
+                int initialRightW = initialPref.Width > 0 ? initialPref.Width : rightControl.Width;
+                if (isAutoFlow && initialPref.Width > 0 && initialPref.Height > 0) rightControl.Size = initialPref;
                 int minTextPx = S(minTextWidth);
+                bool inPosition = false;
                 Action position = delegate {
+                    if (inPosition) return;
                     int cw = row.ClientSize.Width;
-                    if (cw <= 0) return;
-                    int naturalW = segs != null ? segs.NaturalWidth : initialRightW;
-                    bool shouldStack = preferStacked || (cw - naturalW - S(28) < minTextPx && naturalW > S(130));
-                    if (shouldStack) {
-                        int maxW = Math.Max(S(120), cw - S(20));
-                        if (segs != null) segs.FitMaxWidth(maxW);
-                        else rightControl.Width = Math.Min(initialRightW, maxW);
-                        int ctrlTop = S(String.IsNullOrEmpty(subtitle) ? 40 : 58);
-                        int desiredH = ctrlTop + rightControl.Height + S(12);
-                        if (row.Height != desiredH) row.Height = desiredH;
-                        titleLbl.Location = new Point(S(10), S(10));
-                        titleLbl.MaximumSize = new Size(maxW, S(24));
-                        if (subLbl != null) {
-                            subLbl.Location = new Point(S(10), S(32));
-                            subLbl.MaximumSize = new Size(maxW, S(20));
+                    if (cw < S(120)) return;
+                    if (row.Parent == null && cw <= S(220)) return;
+                    inPosition = true;
+                    try {
+                        if (isAutoFlow) rightControl.PerformLayout();
+                        Size curPref = isAutoFlow ? rightControl.GetPreferredSize(Size.Empty) : rightControl.Size;
+                        int autoW = curPref.Width > 0 ? curPref.Width : initialRightW;
+                        int autoH = curPref.Height > 0 ? curPref.Height : rightControl.Height;
+                        int naturalW = segs != null ? segs.NaturalWidth : (isAutoFlow ? autoW : initialRightW);
+                        bool shouldStack = preferStacked || (cw - naturalW - S(28) < minTextPx && naturalW > S(130));
+                        if (shouldStack) {
+                            int maxW = Math.Max(S(120), cw - S(20));
+                            if (segs != null) segs.FitMaxWidth(maxW);
+                            else if (isAutoFlow) rightControl.Size = new Size(Math.Min(autoW, maxW), autoH);
+                            else rightControl.Width = Math.Min(initialRightW, maxW);
+                            titleLbl.Location = new Point(S(10), S(10));
+                            titleLbl.MaximumSize = new Size(maxW, S(24));
+                            int subH = 0;
+                            if (subLbl != null) {
+                                subLbl.Location = new Point(S(10), S(32));
+                                subLbl.MaximumSize = new Size(maxW, 0);
+                                subH = Math.Max(S(20), subLbl.GetPreferredSize(new Size(maxW, 0)).Height);
+                            }
+                            int ctrlTop = subLbl != null ? Math.Max(S(58), S(32) + subH + S(6)) : S(40);
+                            int desiredH = ctrlTop + rightControl.Height + S(12);
+                            if (row.Height != desiredH) row.Height = desiredH;
+                            rightControl.Location = new Point(S(10), ctrlTop);
+                        } else {
+                            if (segs != null) segs.FitMaxWidth(naturalW);
+                            else if (isAutoFlow) { if (rightControl.Width != autoW || rightControl.Height != autoH) rightControl.Size = new Size(autoW, autoH); }
+                            else if (rightControl.Width != initialRightW) rightControl.Width = initialRightW;
+                            int minRx = Math.Min(S(160), minTextPx + S(18));
+                            int rx = Math.Max(minRx, cw - rightControl.Width - S(10));
+                            if (segs != null && rx + rightControl.Width > cw - S(10)) {
+                                segs.FitMaxWidth(Math.Max(S(100), cw - rx - S(10)));
+                                rx = Math.Max(minRx, cw - rightControl.Width - S(10));
+                            }
+                            int maxTextW = Math.Max(S(92), rx - S(18));
+                            titleLbl.Location = new Point(S(10), S(String.IsNullOrEmpty(subtitle) ? 17 : 11));
+                            titleLbl.MaximumSize = new Size(maxTextW, S(24));
+                            int textBottom = singleRowH;
+                            if (subLbl != null) {
+                                subLbl.Location = new Point(S(10), S(34));
+                                subLbl.MaximumSize = new Size(maxTextW, 0);
+                                int subH = Math.Max(S(20), subLbl.GetPreferredSize(new Size(maxTextW, 0)).Height);
+                                textBottom = S(34) + subH + S(10);
+                            }
+                            int targetRowH = Math.Max(Math.Max(singleRowH, rightControl.Height + S(12)), textBottom);
+                            if (row.Height != targetRowH) row.Height = targetRowH;
+                            int ry = Math.Max(S(4), (row.Height - rightControl.Height) / 2);
+                            rightControl.Location = new Point(rx, ry);
                         }
-                        rightControl.Location = new Point(S(10), ctrlTop);
-                    } else {
-                        if (segs != null) segs.FitMaxWidth(naturalW);
-                        else if (rightControl.Width != initialRightW) rightControl.Width = initialRightW;
-                        if (row.Height != singleRowH) row.Height = singleRowH;
-                        titleLbl.Location = new Point(S(10), S(String.IsNullOrEmpty(subtitle) ? 17 : 11));
-                        int rx = Math.Max(S(160), cw - rightControl.Width - S(10));
-                        rightControl.Location = new Point(rx, (row.Height - rightControl.Height) / 2);
-                        int maxTextW = Math.Max(S(110), rx - S(22));
-                        titleLbl.MaximumSize = new Size(maxTextW, S(24));
-                        if (subLbl != null) {
-                            subLbl.Location = new Point(S(10), S(34));
-                            subLbl.MaximumSize = new Size(maxTextW, S(20));
-                        }
+                    } finally {
+                        inPosition = false;
                     }
                 };
                 row.Resize += delegate { position(); };
+                rightControl.SizeChanged += delegate { position(); };
                 position();
+            } else if (subLbl != null) {
+                bool inTextPosition = false;
+                Action positionText = delegate {
+                    if (inTextPosition) return;
+                    int cw = row.ClientSize.Width;
+                    if (cw < S(120)) return;
+                    if (row.Parent == null && cw <= S(220)) return;
+                    inTextPosition = true;
+                    try {
+                        int maxW = Math.Max(S(92), cw - S(20));
+                        titleLbl.MaximumSize = new Size(maxW, S(24));
+                        subLbl.Location = new Point(S(10), S(34));
+                        subLbl.MaximumSize = new Size(maxW, 0);
+                        int subH = Math.Max(S(20), subLbl.GetPreferredSize(new Size(maxW, 0)).Height);
+                        int targetRowH = Math.Max(singleRowH, S(34) + subH + S(10));
+                        if (row.Height != targetRowH) row.Height = targetRowH;
+                    } finally {
+                        inTextPosition = false;
+                    }
+                };
+                row.Resize += delegate { positionText(); };
+                positionText();
             }
+            wireRowHover(row);
             return row;
         }
 
@@ -2611,22 +2422,36 @@ namespace AtkBatteryTray {
             return btn;
         }
 
-        void UpdatePreference(Action<AudioBindings> mutate, bool refreshAudio = false, bool refreshTheme = false) {
+        static void EnsureSettingsSubObjects(AudioBindings pref) {
+            if (pref == null) return;
+            if (pref.DesktopWidget == null) pref.DesktopWidget = new DesktopWidgetSettings();
+            if (pref.TaskbarOverlay == null) pref.TaskbarOverlay = new TaskbarOverlaySettings();
+            if (pref.LowBatterySoundAlert == null) pref.LowBatterySoundAlert = new LowBatterySoundAlertSettings();
+            if (pref.GamepadVibrationAlert == null) pref.GamepadVibrationAlert = new GamepadVibrationAlertSettings();
+            if (pref.WebhookAlert == null) pref.WebhookAlert = new WebhookAlertSettings();
+            if (pref.SceneAutomation == null) pref.SceneAutomation = new SceneAutomationSettings();
+        }
+
+        bool UpdatePreference(Action<AudioBindings> mutate, bool refreshAudio = false, bool refreshTheme = false) {
             var pref = DeviceSettings.Current;
+            EnsureSettingsSubObjects(pref);
             mutate(pref);
             try {
                 owner.SavePreferences(pref);
                 owner.ConfigurationChanged(refreshAudio);
                 if (refreshTheme) RefreshTheme();
                 else RebuildCurrentPage();
+                return true;
             } catch (Exception ex) {
                 ShowNotice("设置未保存：" + ex.Message);
+                return false;
             }
         }
 
         // Flicker-free in-place update for controls that do not add/remove page rows.
         void UpdatePreferenceInPlace(Action<AudioBindings> mutate, Action afterSave = null) {
             var pref = DeviceSettings.Current;
+            EnsureSettingsSubObjects(pref);
             mutate(pref);
             try {
                 bool prevRebuilding = rebuilding;
@@ -2638,1921 +2463,50 @@ namespace AtkBatteryTray {
                     rebuilding = prevRebuilding;
                 }
                 lastDataSignature = ComputeDataSignature();
-                var latest = DeviceSettings.Current;
-                rail.UpdateIndicators(
-                    (latest.DesktopWidget != null && latest.DesktopWidget.Enabled) || (latest.TaskbarOverlay != null && latest.TaskbarOverlay.Enabled),
-                    SkinPluginLauncher.IsRunning(),
-                    owner.LocalApiRunning);
                 if (afterSave != null) afterSave();
             } catch (Exception ex) {
                 ShowNotice("设置未保存：" + ex.Message);
                 RebuildCurrentPage();
+            } finally {
+                FlushPendingDpiScale();
             }
         }
 
-        // ==================== PAGE 1: DEVICES ====================
-        Control BuildDevicesPage() {
-            var refreshBtn = CreateActionButton("刷新电量", delegate {
-                owner.RefreshBattery(true);
-                ShowNotice("正在刷新全部设备电量…");
-            }, false, false, "refresh");
-            var root = CreatePageRoot("设备", "查看无线外设实时电量，管理显示名称、板载 DPI 与托盘固定", refreshBtn);
-
-            var items = BuildDeviceItems();
-            if (items.Count == 0) {
-                var emptyCard = CreateCard(new Padding(24));
-                emptyCard.Dock = DockStyle.Top;
-                emptyCard.Controls.Add(new Label {
-                    Text = "当前尚未检测到外设。连接无线接收器、蓝牙或有线设备后，点右上角“刷新电量”即可显示。",
-                    Font = bodyFont,
-                    ForeColor = secondary,
-                    BackColor = palette.Card,
-                    AutoSize = true
-                });
-                root.Controls.Add(emptyCard);
-                root.Controls.SetChildIndex(emptyCard, 0);
-                return root;
-            }
-
-            if (String.IsNullOrEmpty(selectedDeviceKey) || !items.Exists(delegate(ControlCenterDeviceItem it) { return it.Key == selectedDeviceKey; })) {
-                selectedDeviceKey = items[0].Key;
-            }
-            var selected = items.Find(delegate(ControlCenterDeviceItem it) { return it.Key == selectedDeviceKey; });
-
-            var split = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 2, RowCount = 1, AutoSize = true, BackColor = palette.WindowBackground, Margin = Padding.Empty };
-            split.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(296)));
-            split.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            split.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-
-            var left = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoSize = true, BackColor = palette.WindowBackground, Padding = Sp(0, 0, 14, 0) };
-            var supported = items.FindAll(delegate(ControlCenterDeviceItem it) { return it.Capability == DeviceBatteryCapability.Supported; });
-            var audioCards = items.FindAll(delegate(ControlCenterDeviceItem it) { return it.IsAudioOnly; });
-            var noBat = items.FindAll(delegate(ControlCenterDeviceItem it) { return it.Capability == DeviceBatteryCapability.NoBatteryPlaceholder && !it.IsAudioOnly; });
-
-            if (supported.Count > 0) {
-                left.Controls.Add(CreateGroupHeading("在线 / 已识别设备 (" + supported.Count + ")"));
-                foreach (var it in supported) left.Controls.Add(CreateDeviceListButton(it, it.Key == selected.Key));
-            }
-            if (audioCards.Count > 0) {
-                left.Controls.Add(CreateGroupHeading("有线 / 音频卡片 (" + audioCards.Count + ")"));
-                foreach (var it in audioCards) left.Controls.Add(CreateCompactNoBatteryItem(it, it.Key == selected.Key));
-            }
-            if (noBat.Count > 0) {
-                if (selected.Capability == DeviceBatteryCapability.NoBatteryPlaceholder && !selected.IsAudioOnly) showNoBatteryDevices = true;
-                left.Controls.Add(CreateNoBatteryExpander(noBat.Count, showNoBatteryDevices));
-                if (showNoBatteryDevices) {
-                    foreach (var it in noBat) left.Controls.Add(CreateCompactNoBatteryItem(it, it.Key == selected.Key));
-                }
-            }
-
-            var right = BuildDeviceDetailCard(selected);
-            right.Dock = DockStyle.Top;
-
-            split.Controls.Add(left, 0, 0);
-            split.Controls.Add(right, 1, 0);
-            root.Controls.Add(split);
-            root.Controls.SetChildIndex(split, 0);
-            return root;
-        }
-
-        Control CreateNoBatteryExpander(int count, bool expanded) {
-            bool hoveredExp = false;
-            float rowScale = uiScale;
-            var hdr = new Panel {
-                Width = S(278),
-                Height = S(32),
-                BackColor = palette.WindowBackground,
-                Margin = Sp(0, 10, 0, 2),
-                Cursor = Cursors.Hand
-            };
-            hdr.MouseEnter += delegate { hoveredExp = true; hdr.Invalidate(); };
-            hdr.MouseLeave += delegate { hoveredExp = false; hdr.Invalidate(); };
-            hdr.Paint += delegate(object sender, PaintEventArgs e) {
-                var g = e.Graphics;
-                g.Clear(palette.WindowBackground);
-                var st = g.Save();
-                g.ScaleTransform(rowScale, rowScale);
-                try {
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-                    float lw = hdr.Width / rowScale, lh = hdr.Height / rowScale;
-                    if (hoveredExp && !VisualDesign.HighContrast) {
-                        CompactRenderer.Fill(g, new RectangleF(1f, 2f, lw - 2f, lh - 4f), Color.FromArgb(dark ? 12 : 10, palette.Foreground), 6f);
-                    }
-                    string arrow = expanded ? "▾" : "▸";
-                    CompactRenderer.DrawLabel(g, arrow + "  其他未读到电量的设备 (" + count + ")", new RectangleF(8, 0, lw - 16, lh), 12f, false, hoveredExp ? palette.Foreground : secondary, StringAlignment.Near);
-                } finally { g.Restore(st); }
-            };
-            hdr.Click += delegate {
-                showNoBatteryDevices = !showNoBatteryDevices;
-                RebuildCurrentPage();
-            };
-            return hdr;
-        }
-
-        Control CreateCompactNoBatteryItem(ControlCenterDeviceItem item, bool isSelected) {
-            bool hoveredRow = false;
-            float rowScale = uiScale;
-            var row = new Panel {
-                Width = S(278),
-                Height = S(34),
-                BackColor = palette.WindowBackground,
-                Margin = Sp(0, 0, 0, 2),
-                Cursor = Cursors.Hand
-            };
-            row.MouseEnter += delegate { hoveredRow = true; row.Invalidate(); };
-            row.MouseLeave += delegate { hoveredRow = false; row.Invalidate(); };
-            row.Paint += delegate(object sender, PaintEventArgs e) {
-                var g = e.Graphics;
-                g.Clear(palette.WindowBackground);
-                var st = g.Save();
-                g.ScaleTransform(rowScale, rowScale);
-                try {
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-                    float lw = row.Width / rowScale, lh = row.Height / rowScale;
-                    var rect = new RectangleF(1f, 1f, lw - 2f, lh - 2f);
-                    if (isSelected) {
-                        CompactRenderer.Fill(g, rect, palette.Card, 6f);
-                        using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, 6f))
-                        using (var pen = new Pen(palette.Border, 1f)) g.DrawPath(pen, path);
-                    } else if (hoveredRow && !VisualDesign.HighContrast) {
-                        CompactRenderer.Fill(g, rect, Color.FromArgb(dark ? 12 : 10, palette.Foreground), 6f);
-                    }
-                    CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(12, 10, 14, 14), secondary);
-                    CompactRenderer.DrawLabel(g, item.Name, new RectangleF(32, 0, 154, lh), 12f, isSelected, isSelected ? palette.Foreground : secondary, StringAlignment.Near);
-                    CompactRenderer.DrawLabel(g, item.NoBatteryReason ?? "无电量", new RectangleF(190, 0, 78, lh), 12f, false, secondary, StringAlignment.Far);
-                } finally { g.Restore(st); }
-            };
-            row.Click += delegate {
-                if (selectedDeviceKey != item.Key) {
-                    selectedDeviceKey = item.Key;
-                    RebuildCurrentPage();
-                }
-            };
-            return row;
-        }
-
-        Label CreateGroupHeading(string text) {
-            return new Label {
-                Text = text,
-                Font = subBoldFont,
-                ForeColor = secondary,
-                BackColor = palette.WindowBackground,
-                AutoSize = true,
-                Margin = Sp(6, 6, 0, 6)
-            };
-        }
-
-        Control CreateDeviceListButton(ControlCenterDeviceItem item, bool isSelected) {
-            bool hoveredRow = false;
-            float rowScale = uiScale;
-            var row = new Panel {
-                Width = S(278),
-                Height = S(60),
-                BackColor = palette.WindowBackground,
-                Margin = Sp(0, 0, 0, 4),
-                Cursor = Cursors.Hand
-            };
-            row.MouseEnter += delegate { hoveredRow = true; row.Invalidate(); };
-            row.MouseLeave += delegate { hoveredRow = false; row.Invalidate(); };
-            row.Paint += delegate(object sender, PaintEventArgs e) {
-                var g = e.Graphics;
-                g.Clear(palette.WindowBackground);
-                var st = g.Save();
-                g.ScaleTransform(rowScale, rowScale);
-                try {
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-                    float lw = row.Width / rowScale, lh = row.Height / rowScale;
-                    var rect = new RectangleF(1f, 1f, lw - 2f, lh - 2f);
-                    if (isSelected) {
-                        CompactRenderer.Fill(g, rect, palette.Card, 8f);
-                        using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, 8f))
-                        using (var pen = new Pen(palette.Border, 1f)) g.DrawPath(pen, path);
-                        CompactRenderer.Fill(g, new RectangleF(1f, rect.Y + 14f, 3f, rect.Height - 28f), palette.Foreground, 1.5f);
-                    } else if (hoveredRow && !VisualDesign.HighContrast) {
-                        CompactRenderer.Fill(g, rect, Color.FromArgb(dark ? 14 : 12, palette.Foreground), 8f);
-                    }
-
-                    var tile = new RectangleF(12, 12, 36, 36);
-                    // Light theme, unselected: no grey icon box, the line icon sits directly on the list surface.
-                    bool frameless = !dark && !isSelected && !VisualDesign.HighContrast;
-                    if (!frameless) CompactRenderer.Fill(g, tile, palette.RaisedSurface, 8f);
-                    Color symColor = item.Battery != null && item.Battery.Fresh && ThemePalette.IsLow(item.Battery, DeviceSettings.Current.WarningThreshold)
-                        ? ThemePalette.LevelColor(10, dark)
-                        : (isSelected ? palette.Foreground : (frameless ? ThemePalette.Blend(secondary, palette.Foreground, 110) : secondary));
-                    CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(tile.X + 9, tile.Y + 9, 18, 18), symColor);
-
-                    CompactRenderer.DrawLabel(g, item.Name, new RectangleF(58, 11, 134, 20), 13.5f, true, palette.Foreground, StringAlignment.Near);
-                    string subTransport = item.Hidden ? "已隐藏 · " + item.Transport : item.Transport;
-                    CompactRenderer.DrawLabel(g, subTransport, new RectangleF(58, 32, 134, 18), 12f, false, secondary, StringAlignment.Near);
-
-                    if (item.Capability == DeviceBatteryCapability.NoBatteryPlaceholder) {
-                        CompactRenderer.DrawLabel(g, item.NoBatteryReason ?? "无电量", new RectangleF(192, 19, 76, 20), 12f, false, secondary, StringAlignment.Far);
-                    } else if (item.Battery != null && item.Battery.Percent.HasValue) {
-                        Color level = item.Battery.Fresh ? ThemePalette.LevelColor(item.Battery.Percent, dark) : secondary;
-                        CompactRenderer.DrawLabel(g, item.Battery.Percent.Value + "%", new RectangleF(196, 10, 70, 22), 16f, true, level, StringAlignment.Far);
-                        var bar = new RectangleF(206, 38, 60, 3.5f);
-                        CompactRenderer.Fill(g, bar, palette.Track, 1.75f);
-                        float fw = bar.Width * Math.Max(0, Math.Min(100, item.Battery.Percent.Value)) / 100f;
-                        if (fw > 0) CompactRenderer.Fill(g, new RectangleF(bar.X, bar.Y, fw, bar.Height), level, 1.75f);
-                    } else {
-                        CompactRenderer.DrawLabel(g, "—", new RectangleF(196, 17, 70, 22), 16f, false, secondary, StringAlignment.Far);
-                    }
-                } finally { g.Restore(st); }
-            };
-            row.Click += delegate {
-                if (selectedDeviceKey != item.Key) {
-                    selectedDeviceKey = item.Key;
-                    RebuildCurrentPage();
-                }
-            };
-            return row;
-        }
-
-        Control BuildDeviceDetailCard(ControlCenterDeviceItem item) {
-            var card = CreateCard(new Padding(16, 16, 16, 14));
-
-            var hero = new Panel { Dock = DockStyle.Top, Height = S(112), BackColor = palette.Card, Padding = Sp(8, 4, 8, 8) };
-            var ring = new ControlCenterHeroRing(palette, dark, uiScale) { Location = new Point(S(8), S(6)) };
-            ring.UpdateValue(palette, dark, item.Battery != null ? item.Battery.Percent : (int?)null, item.Battery != null && item.Battery.Fresh);
-            hero.Controls.Add(ring);
-
-            var hName = new Label { Text = item.Name, Font = headingFont, ForeColor = palette.Foreground, BackColor = palette.Card, AutoSize = true, Location = new Point(S(116), S(12)) };
-            string kindCn = item.Kind == "mouse" ? "鼠标" : item.Kind == "headset" ? "耳机" : item.Kind == "speaker" ? "扬声器" : item.Kind == "keyboard" ? "键盘" : item.Kind == "gamepad" ? "手柄" : "外设";
-            var hMeta = new Label { Text = kindCn + " · " + item.Transport, Font = subFont, ForeColor = secondary, BackColor = palette.Card, AutoSize = true, Location = new Point(S(116), S(40)) };
-
-            bool isFresh = item.Battery != null && item.Battery.Fresh;
-            bool isLow = isFresh && ThemePalette.IsLow(item.Battery, DeviceSettings.Current.WarningThreshold);
-            var badgeTone = isLow ? ControlCenterBadgeTone.Accent : isFresh ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Muted;
-            var stateBadge = new ControlCenterBadge(item.StateText, palette, dark, subFont, badgeTone, false, true, uiScale) { Location = new Point(S(116), S(66)) };
-
-            hero.Controls.Add(hName);
-            hero.Controls.Add(hMeta);
-            hero.Controls.Add(stateBadge);
-
-            var rows = new List<Control>();
-            if (item.CanRename) {
-                var input = new ControlCenterTextBox(item.Name, palette, dark, subFont, 196, uiScale);
-                input.Committed += delegate {
-                    if (rebuilding || closing || IsDisposed) return;
-                    string trimmed = (input.ValueText ?? "").Trim();
-                    if (trimmed == item.Name) {
-                        if (deferredDataRefresh) RefreshData();
-                        return;
-                    }
-                    UpdatePreference(delegate(AudioBindings p) {
-                        if (item.IsNativeMouse) p.MouseAlias = trimmed;
-                        else if (item.IsNativeHeadset) p.HeadsetAlias = trimmed;
-                        else if (String.IsNullOrEmpty(trimmed)) p.DeviceAliases.Remove(item.Key);
-                        else p.DeviceAliases[item.Key] = trimmed;
-                    });
-                    ShowNotice("显示名称已保存");
-                };
-                rows.Add(CreateSettingRow("显示名称", "留空恢复默认名，回车或失焦保存", input, true));
-            }
-
-            if (item.DpiStages != null && item.DpiStages.Length > 0) {
-                string[] labels = new string[item.DpiStages.Length];
-                for (int i = 0; i < item.DpiStages.Length; i++) labels[i] = item.DpiStages[i].ToString();
-                ControlCenterSegments dpiCtrl = null;
-                dpiCtrl = (ControlCenterSegments)CreateSegmentedChoices(labels, item.ActiveDpiIndex, delegate(int idx) {
-                    if (!item.HasWritableDpi) {
-                        if (dpiCtrl != null) dpiCtrl.SetSelectedIndex(item.ActiveDpiIndex);
-                        ShowNotice("此设备当前为只读 DPI 或状态待确认");
-                        return;
-                    }
-                    if (item.IsNativeMouse) owner.SelectDpiStage(idx, item.DpiTargetToken);
-                    else owner.SelectWirelessDpi(item.Key, item.DpiTargetToken, item.DpiStages[idx]);
-                    ShowNotice("已请求切换 DPI 至 " + item.DpiStages[idx]);
-                });
-                rows.Add(CreateSettingRow("DPI 档位", item.HasWritableDpi ? "设备板载档位，点击即时切换" : "当前仅支持读取 DPI", dpiCtrl, true));
-            }
-
-            if (item.CanHide) {
-                var showToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = !item.Hidden };
-                showToggle.Toggled += delegate {
-                    UpdatePreference(delegate(AudioBindings p) { DeviceSettings.SetDeviceHidden(p, item.Key, !showToggle.Checked); });
-                };
-                string hideDesc = item.IsAudioOnly
-                    ? "关闭后不在托盘弹出面板显示此有线/音源卡片，仍可在音源设置中控制"
-                    : "关闭后不在托盘弹出面板展示，后台仍继续读取电量";
-                rows.Add(CreateSettingRow("在主面板显示", hideDesc, showToggle, true));
-            }
-
-            if (item.Unadapted == null) {
-                var layoutCards = WirelessLayout.Build(owner, 0, 100000, true).All;
-                var currentOrder = new List<string>();
-                foreach (var c in layoutCards) {
-                    if (c != null && c.Id != "empty") currentOrder.Add(c.Id);
-                }
-                int orderIdx = currentOrder.IndexOf(item.Key);
-                if (orderIdx >= 0 && currentOrder.Count > 1) {
-                    var orderBtns = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty, Padding = Padding.Empty };
-                    var topBtn = CreateActionButton("置顶", delegate {
-                        UpdatePreference(delegate(AudioBindings p) { DeviceSettings.MoveDevice(p, item.Key, 0, currentOrder); });
-                        ShowNotice("已将「" + item.Name + "」置顶");
-                    });
-                    topBtn.Name = "DeviceMoveTopButton";
-                    topBtn.Enabled = orderIdx > 0;
-                    topBtn.Margin = Sp(0, 0, 6, 0);
-
-                    var upBtn = CreateActionButton("上移", delegate {
-                        UpdatePreference(delegate(AudioBindings p) { DeviceSettings.MoveDevice(p, item.Key, orderIdx - 1, currentOrder); });
-                        ShowNotice("已将「" + item.Name + "」上移一位");
-                    });
-                    upBtn.Name = "DeviceMoveUpButton";
-                    upBtn.Enabled = orderIdx > 0;
-                    upBtn.Margin = Sp(0, 0, 6, 0);
-
-                    var downBtn = CreateActionButton("下移", delegate {
-                        UpdatePreference(delegate(AudioBindings p) { DeviceSettings.MoveDevice(p, item.Key, orderIdx + 1, currentOrder); });
-                        ShowNotice("已将「" + item.Name + "」下移一位");
-                    });
-                    downBtn.Name = "DeviceMoveDownButton";
-                    downBtn.Enabled = orderIdx < currentOrder.Count - 1;
-                    downBtn.Margin = Padding.Empty;
-
-                    orderBtns.Controls.Add(topBtn);
-                    orderBtns.Controls.Add(upBtn);
-                    orderBtns.Controls.Add(downBtn);
-                    orderBtns.PerformLayout();
-                    var ordPrefSize = orderBtns.GetPreferredSize(Size.Empty);
-                    orderBtns.Size = new Size(Math.Max(S(140), ordPrefSize.Width + S(4)), Math.Max(S(ControlCenterTokens.ButtonHeight), ordPrefSize.Height));
-                    var orderRow = CreateSettingRow("主面板排序", "当前第 " + (orderIdx + 1) + " / " + currentOrder.Count + " 位，决定托盘弹出面板中的显示顺序", orderBtns, true);
-                    orderRow.Name = "DeviceOrderRow";
-                    rows.Add(orderRow);
-                }
-            }
-
-            if (item.CanPinTray) {
-                var pinToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = item.PinnedTray };
-                pinToggle.Toggled += delegate {
-                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TrayDeviceId = pinToggle.Checked ? item.Key : null; });
-                };
-                rows.Add(CreateSettingRow("固定为托盘图标", "主托盘图标始终显示这台设备的电量", pinToggle, true));
-            }
-
-            var verBadge = new ControlCenterBadge(item.VerificationText, palette, dark, subFont, item.VerificationText.Contains("A 级") ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Muted, false, true, uiScale);
-            rows.Add(CreateSettingRow("适配验证", "设备电量协议的实机校验等级", verBadge, true));
-
-            if (item.CanStopFamily) {
-                var stopBtn = CreateActionButton("停止读取…", delegate {
-                    var confirm = MessageBox.Show(this, "停止读取后将不再向「" + item.Name + "」发送查询。\n之后可随时在「设置 → 已停止读取的设备」中恢复。", "停止读取此设备", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning);
-                    if (confirm != DialogResult.OK) return;
-                    owner.StopFamilyDevice(item.Key, item.Name, delegate(bool ok, string msg) {
-                        if (!IsDisposed) { ShowNotice(msg); RebuildCurrentPage(); }
-                    });
-                }, true);
-                rows.Add(CreateSettingRow("停止读取此设备", "不再向它发送查询，可在「设置」里随时恢复", stopBtn, true));
-            }
-
-            for (int i = rows.Count - 1; i >= 0; i--) card.Controls.Add(rows[i]);
-            card.Controls.Add(hero);
-            return card;
-        }
-
-        // ==================== PAGE 2: APPEARANCE ====================
-        Control BuildAppearancePage() {
-            var root = CreatePageRoot("外观", "自定义配色主题、深浅模式、面板布局与字体大小，右侧实时预览");
-            var pref = DeviceSettings.Current;
-            string currentStyle = ThemePalette.Normalize(pref.ThemeStyle);
-
-            var grid = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 2, RowCount = 1, AutoSize = true, BackColor = palette.WindowBackground };
-            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(294)));
-            grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-
-            var leftCard = CreateCard(new Padding(14, 14, 14, 10));
-            leftCard.Dock = DockStyle.Top;
-            leftCard.Margin = Sp(0, 0, 14, 0);
-
-            var swatchSection = new Panel { Dock = DockStyle.Top, Height = S(112), BackColor = palette.Card, Padding = Sp(10, 4, 10, 6) };
-            var swatchTitle = new Label { Text = "主题配色", Font = bodyFont, ForeColor = palette.Foreground, BackColor = palette.Card, AutoSize = true, Dock = DockStyle.Top, Padding = Sp(0, 0, 0, 8) };
-            var swatchGrid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 5, RowCount = 1, BackColor = palette.Card, Margin = Padding.Empty };
-            for (int c = 0; c < 5; c++) swatchGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 20f));
-            swatchGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
-            string[] displayOrder = { "graphite", "ocean", "native", "amber", "mist" };
-            for (int i = 0; i < displayOrder.Length; i++) {
-                string k = displayOrder[i];
-                var card = new ControlCenterSwatchCard(k, ThemePalette.Name(k), k == "graphite", palette, dark, uiScale);
-                card.Dock = DockStyle.Fill;
-                card.UpdateState(palette, dark, currentStyle == k);
-                card.Margin = Sp(0, 0, i < 4 ? 6 : 0, 0);
-                card.Chosen += delegate {
-                    UpdatePreference(delegate(AudioBindings p) { p.ThemeStyle = k; }, false, true);
-                };
-                swatchGrid.Controls.Add(card, i, 0);
-            }
-            swatchSection.Controls.Add(swatchGrid);
-            swatchSection.Controls.Add(swatchTitle);
-
-            int themeIdx = pref.Theme == "light" ? 1 : pref.Theme == "dark" ? 2 : 0;
-            var themeRow = CreateSettingRow("明暗模式", "跟随系统深浅色或手动锁定", CreateSegmentedChoices(new[] { "跟随系统", "浅色", "深色" }, themeIdx, delegate(int idx) {
-                UpdatePreference(delegate(AudioBindings p) { p.Theme = idx == 1 ? "light" : idx == 2 ? "dark" : "auto"; }, false, true);
-            }), true);
-
-            var preview = new ControlCenterLivePreview(owner, palette, dark, uiScale) { Dock = DockStyle.Top, Height = S(360) };
-
-            int layoutIdx = Array.IndexOf(PanelLayouts.Keys, PanelLayouts.Normalize(pref.PanelLayout));
-            if (layoutIdx < 0) layoutIdx = 0;
-            var layoutRow = CreateSettingRow("主面板布局", "环形、电量条或网格三种样式", CreateSegmentedChoices(PanelLayouts.Names, layoutIdx, delegate(int idx) {
-                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.PanelLayout = PanelLayouts.Keys[idx]; }, delegate { preview.Invalidate(); });
-            }), true);
-
-            int fontIdx = pref.FontSize == "large" ? 1 : 0;
-            var fontRow = CreateSettingRow("字体大小", "同步缩放托盘弹出面板与控制中心文字", CreateSegmentedChoices(new[] { "标准", "偏大" }, fontIdx, delegate(int idx) {
-                UpdatePreference(delegate(AudioBindings p) { p.FontSize = idx == 1 ? "large" : "normal"; }, false, true);
-            }), true);
-
-            var motionToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.ReducedMotion };
-            motionToggle.Toggled += delegate {
-                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.ReducedMotion = motionToggle.Checked; });
-            };
-            var motionRow = CreateSettingRow("减弱动画效果", "减少面板展开、切换与进度条过渡动画", motionToggle, true);
-
-            leftCard.Controls.Add(motionRow);
-            leftCard.Controls.Add(fontRow);
-            leftCard.Controls.Add(layoutRow);
-            leftCard.Controls.Add(themeRow);
-            leftCard.Controls.Add(swatchSection);
-
-            var rightWrap = new Panel { Dock = DockStyle.Top, AutoSize = true, BackColor = palette.WindowBackground };
-            var previewLbl = new Label { Text = "实时预览（当前主面板）", Font = subFont, ForeColor = secondary, BackColor = palette.WindowBackground, AutoSize = true, Dock = DockStyle.Top, Padding = Sp(4, 0, 0, 8) };
-            rightWrap.Controls.Add(preview);
-            rightWrap.Controls.Add(previewLbl);
-
-            grid.Controls.Add(leftCard, 0, 0);
-            grid.Controls.Add(rightWrap, 1, 0);
-            root.Controls.Add(grid);
-            root.Controls.SetChildIndex(grid, 0);
-            return root;
-        }
-
-        // ==================== PAGE 3: PLACEMENT ====================
-        Control BuildPlacementPage() {
-            var pluginsJumpBtn = CreateActionButton("常驻桌面插件", delegate {
-                SelectPage(ControlCenterPage.DesktopPlugins);
-            });
-            pluginsJumpBtn.Name = "PlacementOpenDesktopPluginsButton";
-            var root = CreatePageRoot("显示位置", "选择在系统托盘、桌面悬浮胶囊或任务栏旁查看外设电量", pluginsJumpBtn);
-            var pref = DeviceSettings.Current;
-
-            var cardsGrid = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 3, RowCount = 1, Height = S(124), BackColor = palette.WindowBackground, Margin = Sp(0, 0, 0, 14) };
-            cardsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
-            cardsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
-            cardsGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.34f));
-
-            bool trayHidden = pref.HideTrayIcon;
-            bool trayFallbackVisible = trayHidden && TrayVisibilityPolicy.ShouldShowTrayIcon(pref, owner.TaskbarOverlayStatusCode);
-            string trayTag = !trayHidden ? "已启用" : (trayFallbackVisible ? "临时恢复" : "已隐藏");
-            var trayTone = !trayHidden ? ControlCenterBadgeTone.Positive : (trayFallbackVisible ? ControlCenterBadgeTone.Accent : ControlCenterBadgeTone.Muted);
-            cardsGrid.Controls.Add(CreatePlacementOptionCard(0, "托盘图标", "通知区域显示电量数字，点击打开主面板", trayTag, trayTone), 0, 0);
-            cardsGrid.Controls.Add(CreatePlacementOptionCard(1, "桌面小组件", "悬浮电量胶囊、全壁纸贴边隐藏与全屏防打扰", pref.DesktopWidget.Enabled ? "已启用" : "未启用", pref.DesktopWidget.Enabled ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Muted), 1, 0);
-            bool tbOn = pref.TaskbarOverlay != null && pref.TaskbarOverlay.Enabled;
-            cardsGrid.Controls.Add(CreatePlacementOptionCard(2, "任务栏电量", "在任务栏通知区旁以无焦点层直接显示电量（支持顶/底/侧边）", tbOn ? "已启用 · 实验" : "未启用 · 实验", tbOn ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Accent), 2, 0);
-
-            var detailCard = CreateCard(new Padding(16, 14, 16, 16));
-            detailCard.Dock = DockStyle.Top;
-
-            var preview = new ControlCenterPlacementPreview(palette, dark, uiScale) { Dock = DockStyle.Top, Height = S(148), Margin = Sp(8, 12, 8, 2) };
-            preview.UpdatePreview(palette, dark, selectedPlacementCard, pref.TrayIconStyle);
-
-            var rows = new List<Control>();
-            if (selectedPlacementCard == 0) {
-                var showTrayToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = !pref.HideTrayIcon };
-                showTrayToggle.Toggled += delegate {
-                    if (!showTrayToggle.Checked && !TrayVisibilityPolicy.HasAlternativeSurface(DeviceSettings.Current)) {
-                        showTrayToggle.Checked = true;
-                        showTrayToggle.Invalidate();
-                        ShowNotice("请先开启「任务栏电量」或「桌面小组件」，再隐藏托盘图标");
-                        return;
-                    }
-                    UpdatePreference(delegate(AudioBindings p) { p.HideTrayIcon = !showTrayToggle.Checked; });
-                };
-                string trayToggleDesc = trayFallbackVisible
-                    ? "任务栏电量当前处于降级隐藏状态，已临时恢复托盘图标以确保可随时打开控制中心"
-                    : "开启任务栏电量或桌面小组件后可独立关闭，避免与任务栏电量重复显示";
-                rows.Add(CreateSettingRow("显示托盘图标", trayToggleDesc, showTrayToggle, false));
-
-                int iconStyleIdx = Math.Max(0, Array.IndexOf(TrayConfiguration.TrayIconStyleKeys, TrayConfiguration.NormalizeTrayIconStyle(pref.TrayIconStyle)));
-                rows.Add(CreateSettingRow("托盘图标样式", "选择圆形数字、圆角白字、纯数字、设备+数字或设备图标，上方示意图实时预览", CreateSegmentedChoices(TrayConfiguration.TrayIconStyleNames, iconStyleIdx, delegate(int idx) {
-                    string nextStyle = TrayConfiguration.TrayIconStyleKeys[idx];
-                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TrayIconStyle = nextStyle; }, delegate {
-                        preview.UpdatePreview(palette, dark, selectedPlacementCard, nextStyle);
-                    });
-                }), true));
-                string[] ruleKeys = { "active", "lowest", "auto", "mouse", "headset", "keyboard" };
-                string[] ruleLabels = { "当前使用", "最低电量", "自动", "鼠标优先", "耳机优先", "键盘优先" };
-                int ruleIdx = Array.IndexOf(ruleKeys, pref.TraySource);
-                rows.Add(CreateSettingRow("主托盘显示规则", String.IsNullOrEmpty(pref.TrayDeviceId) ? "当未固定单台设备时生效" : "当前已固定单台设备，点击任意规则可解除固定", CreateSegmentedChoices(ruleLabels, String.IsNullOrEmpty(pref.TrayDeviceId) ? ruleIdx : -1, delegate(int idx) {
-                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TraySource = ruleKeys[idx]; p.TrayDeviceId = null; });
-                }), true));
-                if (pref.TrayGroups != null && pref.TrayGroups.Count > 0) {
-                    foreach (var grp in pref.TrayGroups) {
-                        string groupId = grp.Id;
-                        string normalizedGroupStyle = TrayConfiguration.NormalizeGroupTrayIconStyle(grp.IconStyle);
-                        int grpStyleIdx = Math.Max(0, Array.IndexOf(TrayConfiguration.GroupTrayIconStyleKeys, normalizedGroupStyle ?? ""));
-                        string grpSub = "此托盘分组的独立图标样式，设为「跟随全局」则与上方默认样式保持一致";
-                        rows.Add(CreateSettingRow("分组样式 · " + grp.Name, grpSub, CreateSegmentedChoices(TrayConfiguration.GroupTrayIconStyleNames, grpStyleIdx, delegate(int idx) {
-                            string nextGroupKey = TrayConfiguration.GroupTrayIconStyleKeys[idx];
-                            UpdatePreferenceInPlace(delegate(AudioBindings p) {
-                                var target = TrayConfiguration.Find(p, groupId);
-                                if (target != null) target.IconStyle = TrayConfiguration.NormalizeGroupTrayIconStyle(nextGroupKey);
-                            }, delegate {
-                                string previewStyle = String.IsNullOrEmpty(nextGroupKey) ? DeviceSettings.Current.TrayIconStyle : nextGroupKey;
-                                preview.UpdatePreview(palette, dark, selectedPlacementCard, previewStyle);
-                            });
-                        }), true));
-                    }
-                }
-            } else if (selectedPlacementCard == 1) {
-                var w = pref.DesktopWidget;
-                var enableToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = w.Enabled };
-                enableToggle.Toggled += delegate {
-                    bool wasHidden = DeviceSettings.Current.HideTrayIcon;
-                    UpdatePreference(delegate(AudioBindings p) { p.DesktopWidget.Enabled = enableToggle.Checked; });
-                    if (wasHidden && !DeviceSettings.Current.HideTrayIcon) ShowNotice("已自动恢复托盘图标，确保可随时打开控制中心");
-                };
-                rows.Add(CreateSettingRow("启用桌面小组件", "在桌面显示独立悬浮电量胶囊，左键按住可自由拖动，单击展开、右键可调样式与重置位置", enableToggle, false));
-
-                int styleIdx = Array.IndexOf(DesktopWidgetGeometry.StyleKeys, DesktopWidgetGeometry.NormalizeStyle(w.Style));
-                rows.Add(CreateSettingRow("收起形态", "平时停靠在桌面上的紧凑外观", CreateSegmentedChoices(DesktopWidgetGeometry.StyleNames, styleIdx, delegate(int idx) {
-                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.Style = DesktopWidgetGeometry.StyleKeys[idx]; });
-                }), true));
-
-                int bgOpIdx = DesktopWidgetGeometry.NearestBackgroundOpacityIndex(w.BackgroundOpacityPercent);
-                var bgOpRow = CreateSettingRow("背景不透明度", "调节底板透明度；全透明时隐藏卡片并自动加文字反差描边", CreateSegmentedChoices(DesktopWidgetGeometry.BackgroundOpacityNames, bgOpIdx, delegate(int idx) {
-                    UpdatePreference(delegate(AudioBindings p) { p.DesktopWidget.BackgroundOpacityPercent = DesktopWidgetGeometry.BackgroundOpacitySteps[idx]; });
-                }), true);
-                bgOpRow.Name = "WidgetBackgroundOpacityRow";
-                rows.Add(bgOpRow);
-
-                if (w.BackgroundOpacityPercent <= 50) {
-                    int toneIdx = Math.Max(0, Array.IndexOf(DesktopWidgetGeometry.TextToneKeys, DesktopWidgetGeometry.NormalizeTextTone(w.TransparentTextTone)));
-                    var toneRow = CreateSettingRow("透明文字反差", "低底板透明度下可手动指定浅色或深色文字，适配深浅壁纸", CreateSegmentedChoices(DesktopWidgetGeometry.TextToneNames, toneIdx, delegate(int idx) {
-                        UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.TransparentTextTone = DesktopWidgetGeometry.TextToneKeys[idx]; });
-                    }), true);
-                    toneRow.Name = "WidgetTextToneRow";
-                    rows.Add(toneRow);
-                }
-
-                var clickThroughToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = w.ClickThrough };
-                clickThroughToggle.Toggled += delegate {
-                    bool wasHidden = DeviceSettings.Current.HideTrayIcon;
-                    UpdatePreference(delegate(AudioBindings p) { p.DesktopWidget.ClickThrough = clickThroughToggle.Checked; });
-                    if (clickThroughToggle.Checked && wasHidden && !DeviceSettings.Current.HideTrayIcon) {
-                        ShowNotice("已开启鼠标穿透并自动恢复托盘图标，确保可随时解锁");
-                    } else if (clickThroughToggle.Checked) {
-                        ShowNotice("已开启鼠标穿透 · 按住 Ctrl+Alt 悬停小组件可临时拖动或右键解锁");
-                    }
-                };
-                var ctRow = CreateSettingRow("锁定位置（鼠标穿透）", "点击直接穿透不挡桌面操作；按住 Ctrl+Alt 悬停可临时拖动，或在托盘右键/此处关闭", clickThroughToggle, true);
-                ctRow.Name = "WidgetClickThroughRow";
-                rows.Add(ctRow);
-
-                int edgeIdx = Array.IndexOf(DesktopWidgetGeometry.EdgeKeys, DesktopWidgetGeometry.NormalizeEdge(w.DockEdge));
-                rows.Add(CreateSettingRow("贴边停靠", "拖近或推到屏幕四边会自动吸附并记住所在显示器", CreateSegmentedChoices(DesktopWidgetGeometry.EdgeNames, edgeIdx, delegate(int idx) {
-                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.DockEdge = DesktopWidgetGeometry.EdgeKeys[idx]; });
-                }), true));
-
-                var autoHideToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = w.AutoHideOnEdge };
-                autoHideToggle.Toggled += delegate {
-                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.AutoHideOnEdge = autoHideToggle.Checked; });
-                };
-                rows.Add(CreateSettingRow("贴边自动隐藏", "缩为全壁纸高反差边缘样式，鼠标移近弹性滑出", autoHideToggle, true));
-
-                int hiddenStyleIdx = Array.IndexOf(DesktopWidgetGeometry.HiddenStyleKeys, DesktopWidgetGeometry.NormalizeHiddenStyle(w.HiddenStyle));
-                rows.Add(CreateSettingRow("贴边隐藏样式", "贴边缩起后的现代琉璃外观：琉璃丝带、凹角灵动耳翼或微光露珠", CreateSegmentedChoices(DesktopWidgetGeometry.HiddenStyleNames, hiddenStyleIdx, delegate(int idx) {
-                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.HiddenStyle = DesktopWidgetGeometry.HiddenStyleKeys[idx]; });
-                }), true));
-
-                var topToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = w.TopMost };
-                topToggle.Toggled += delegate {
-                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.TopMost = topToggle.Checked; });
-                };
-                rows.Add(CreateSettingRow("总在最前", "关闭后小组件像普通窗口一样可被其他应用遮挡", topToggle, true));
-
-                string[] fsKeys = { "hide", "edge", "ignore" };
-                string[] fsLabels = { "全屏隐藏", "缩为指示条", "不处理" };
-                int fsIdx = Array.IndexOf(fsKeys, DesktopDisplayWatch.NormalizePolicy(w.FullscreenPolicy));
-                rows.Add(CreateSettingRow("全屏游戏 / 视频防打扰", "不确定全屏信号时不会永久消失，仅缩为指示条", CreateSegmentedChoices(fsLabels, fsIdx, delegate(int idx) {
-                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.FullscreenPolicy = fsKeys[idx]; });
-                }), true));
-
-                var maxToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = w.CompactOnMaximized };
-                maxToggle.Toggled += delegate {
-                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.CompactOnMaximized = maxToggle.Checked; });
-                };
-                rows.Add(CreateSettingRow("窗口最大化时缩为指示条", "当前屏幕有窗口最大化时自动收窄，减少遮挡", maxToggle, true));
-
-                int[] maxOpts = { 2, 3, 4 };
-                int maxIdx = Array.IndexOf(maxOpts, w.MaxDevices);
-                if (maxIdx < 0) maxIdx = 1;
-                rows.Add(CreateSettingRow("收起时最多显示设备数", null, CreateSegmentedChoices(new[] { "2 台", "3 台", "4 台" }, maxIdx, delegate(int idx) {
-                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.DesktopWidget.MaxDevices = maxOpts[idx]; });
-                }), true));
-            } else {
-                var tb = pref.TaskbarOverlay ?? new TaskbarOverlaySettings();
-                var tbEnable = new ControlCenterToggle(palette, dark, uiScale) { Checked = tb.Enabled };
-                tbEnable.Toggled += delegate {
-                    bool wasHidden = DeviceSettings.Current.HideTrayIcon;
-                    UpdatePreference(delegate(AudioBindings p) { p.TaskbarOverlay.Enabled = tbEnable.Checked; });
-                    if (wasHidden && !DeviceSettings.Current.HideTrayIcon) ShowNotice("已自动恢复托盘图标，确保可随时打开控制中心");
-                };
-                rows.Add(CreateSettingRow("启用任务栏电量（实验）", "采用独立无焦点贴合层，绝不注入 Explorer；不支持环境自动降级隐藏", tbEnable, false));
-
-                rows.Add(CreateSettingRow("显示样式", "水平任务栏横向排布，左/右侧边任务栏自动切换纵向紧凑排布", CreateSegmentedChoices(new[] { "图标 + 数字", "仅数字" }, tb.ShowIcons ? 0 : 1, delegate(int idx) {
-                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.ShowIcons = idx == 0; });
-                }), true));
-
-                int[] tbMaxOpts = { 1, 2, 3 };
-                int tbMaxIdx = Array.IndexOf(tbMaxOpts, tb.MaxDevices);
-                if (tbMaxIdx < 0) tbMaxIdx = 2;
-                rows.Add(CreateSettingRow("最多显示设备数", null, CreateSegmentedChoices(new[] { "1 台", "2 台", "3 台" }, tbMaxIdx, delegate(int idx) {
-                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.MaxDevices = tbMaxOpts[idx]; });
-                }), true));
-
-                rows.Add(CreateSettingRow("位置偏移微调", "默认紧贴通知区边缘（水平向左 / 侧边向上），也可直接沿任务栏拖动微调", CreateTaskbarOffsetStepper(tb.OffsetX), true, false, 300));
-
-                bool tbReady = owner.TaskbarOverlayStatusCode == "ready" || owner.TaskbarOverlayStatusCode == "ready_avoided";
-                var statusTone = tbReady ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Muted;
-                var diagBadge = new ControlCenterBadge(tbReady ? "环境就绪" : (tb.Enabled ? owner.TaskbarOverlayShortStatus : "未开启"), palette, dark, subFont, statusTone, false, true, uiScale);
-                rows.Add(CreateSettingRow("当前环境状态", owner.TaskbarOverlayStatusMessage, diagBadge, true));
-            }
-
-            detailCard.Controls.Add(preview);
-            detailCard.Controls.Add(CreateSpacer(12, palette.Card));
-            for (int i = rows.Count - 1; i >= 0; i--) {
-                rows[i].Dock = DockStyle.Top;
-                detailCard.Controls.Add(rows[i]);
-            }
-
-            Control trayGroupsHeading = null;
-            Control trayGroupsCard = null;
-            if (selectedPlacementCard == 0) {
-                trayGroupsHeading = CreateSectionHeading("多托盘图标分组", 16);
-                trayGroupsCard = BuildTrayGroupsCard(pref);
-            }
-
-            var gap = CreateSpacer(16);
-            int childIdx = 0;
-            if (trayGroupsCard != null) {
-                root.Controls.Add(trayGroupsCard);
-                root.Controls.Add(trayGroupsHeading);
-                root.Controls.SetChildIndex(trayGroupsCard, childIdx++);
-                root.Controls.SetChildIndex(trayGroupsHeading, childIdx++);
-            }
-            root.Controls.Add(detailCard);
-            root.Controls.Add(gap);
-            root.Controls.Add(cardsGrid);
-            root.Controls.SetChildIndex(detailCard, childIdx++);
-            root.Controls.SetChildIndex(gap, childIdx++);
-            root.Controls.SetChildIndex(cardsGrid, childIdx++);
-            return root;
-        }
-
-        // ==================== PAGE 4: DESKTOP PLUGINS ====================
-        void LaunchOrSwitchSkinFromControlCenter(string skinExe, string skinFileName, string displayName) {
-            if (skinExe == null) {
-                ShowNotice("请先运行 plugins\\transparent-skin-widget\\build.ps1 构建插件");
-                return;
-            }
-            bool autoEnabledApi = false;
-            var curPref = DeviceSettings.Current;
-            if (curPref.LocalApi == null || !curPref.LocalApi.Enabled) {
-                UpdatePreference(delegate(AudioBindings p) {
-                    if (p.LocalApi == null) p.LocalApi = new LocalApiSettings();
-                    p.LocalApi.Enabled = true;
-                });
-                autoEnabledApi = true;
-                if (!owner.LocalApiRunning) {
-                    ShowNotice("无法启动本机只读开放接口：" + (owner.LocalApiError ?? "请检查端口占用后重试"));
-                    return;
-                }
-            }
-            string launchErr;
-            if (SkinPluginLauncher.LaunchOrSwitchSkin(skinExe, skinFileName, out launchErr)) {
-                string label = String.IsNullOrWhiteSpace(displayName) ? (skinFileName ?? "默认皮肤") : displayName;
-                ShowNotice(autoEnabledApi
-                    ? "已自动开启本机只读开放接口并启用皮肤：" + label
-                    : (SkinPluginLauncher.IsRunning() ? "已切换桌面插件皮肤：" + label : "已启动桌面插件：" + label));
-                RebuildCurrentPage();
-                skinStateTimer.Stop();
-                skinStateTimer.Start();
-            } else {
-                ShowNotice(launchErr ?? "启动或切换桌面插件失败");
-            }
-        }
-
-        bool UpdateSkinPluginOption(Action<SkinPluginOptions> mutate, string successNotice) {
-            string err;
-            if (!SkinPluginLauncher.UpdateOptions(mutate, out err)) {
-                ShowNotice(err ?? "保存桌面插件设置失败");
-                return false;
-            }
-            if (SkinPluginLauncher.IsRunning()) {
-                SkinPluginLauncher.SendReload();
-            }
-            lastDataSignature = ComputeDataSignature();
-            if (!String.IsNullOrEmpty(successNotice)) ShowNotice(successNotice);
-            return true;
-        }
-
-        Control CreateSkinGalleryGrid(string name, List<SkinPluginEntry> entries, string selectedSkin, bool skinRunning, string skinExe) {
-            int rows = (entries.Count + 1) / 2;
-            int rowH = S(116);
-            var grid = new TableLayoutPanel {
-                Name = name,
-                Dock = DockStyle.Top,
-                ColumnCount = 2,
-                RowCount = Math.Max(1, rows),
-                Height = Math.Max(1, rows) * rowH,
-                BackColor = palette.WindowBackground,
-                Margin = Padding.Empty,
-                Padding = Padding.Empty
-            };
-            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
-            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
-            for (int r = 0; r < rows; r++) {
-                grid.RowStyles.Add(new RowStyle(SizeType.Absolute, rowH));
-            }
-            for (int i = 0; i < entries.Count; i++) {
-                var item = entries[i];
-                bool isSel = String.Equals(item.FileName, selectedSkin, StringComparison.OrdinalIgnoreCase);
-                var card = new ControlCenterSkinGalleryCard(item, palette, dark, isSel, skinRunning, uiScale);
-                int col = i % 2;
-                int row = i / 2;
-                card.Margin = Sp(col == 0 ? 0 : 6, 0, col == 0 ? 6 : 0, 10);
-                card.Chosen += delegate {
-                    LaunchOrSwitchSkinFromControlCenter(skinExe, item.FileName, item.DisplayName);
-                };
-                grid.Controls.Add(card, col, row);
-            }
-            return grid;
-        }
-
-        Control BuildDesktopPluginsPage() {
-            var widgetJumpBtn = CreateActionButton("内置悬浮小组件", delegate {
-                selectedPlacementCard = 1;
-                SelectPage(ControlCenterPage.Placement);
-            });
-            widgetJumpBtn.Name = "DesktopPluginsOpenWidgetButton";
-            var root = CreatePageRoot("桌面插件", "常驻桌面的独立声明式 JSON 透明卡片插件，与内置悬浮小组件互不干扰，支持一键切换与热重载", widgetJumpBtn);
-            var pref = DeviceSettings.Current;
-            string skinExe = SkinPluginLauncher.FindExecutable();
-            bool skinRunning = SkinPluginLauncher.IsRunning();
-            var pluginOpts = SkinPluginLauncher.ReadOptions();
-            string selectedSkin = pluginOpts.SkinName ?? SkinPluginLauncher.DefaultSkinFileName;
-            var discoveredSkins = SkinPluginLauncher.DiscoverSkins(skinExe);
-
-            var cardSkins = new List<SkinPluginEntry>();
-            var compactSkins = new List<SkinPluginEntry>();
-            var customSkins = new List<SkinPluginEntry>();
-            string activeDisplayName = Path.GetFileNameWithoutExtension(selectedSkin);
-            for (int i = 0; i < discoveredSkins.Count; i++) {
-                var item = discoveredSkins[i];
-                if (String.Equals(item.FileName, selectedSkin, StringComparison.OrdinalIgnoreCase) && !String.IsNullOrWhiteSpace(item.DisplayName)) {
-                    activeDisplayName = item.DisplayName;
-                }
-                if (item.IsUserCustom) customSkins.Add(item);
-                else if (String.Equals(item.Category, "card", StringComparison.OrdinalIgnoreCase)) cardSkins.Add(item);
-                else compactSkins.Add(item);
-            }
-
-            // 1. Status & Auto-start card
-            var statusCard = CreateCard(new Padding(16, 8, 16, 8));
-            statusCard.Dock = DockStyle.Top;
-            statusCard.Name = "SkinPluginCard";
-            var statusRows = new List<Control>();
-
-            var statusBtns = new FlowLayoutPanel {
-                AutoSize = false,
-                WrapContents = false,
-                FlowDirection = FlowDirection.LeftToRight,
-                BackColor = palette.Card,
-                Margin = Padding.Empty,
-                Padding = Padding.Empty
-            };
-            var statusBadge = new ControlCenterBadge(
-                skinRunning ? "运行中" : (skinExe != null ? "未运行" : "未构建"),
-                palette,
-                dark,
-                subFont,
-                skinRunning ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Muted,
-                skinRunning,
-                true,
-                uiScale);
-            statusBadge.Margin = Sp(0, 4, 10, 0);
-            statusBtns.Controls.Add(statusBadge);
-
-            if (skinRunning) {
-                var rescueBtn = CreateActionButton("归位解锁", delegate {
-                    SkinPluginLauncher.SendRescue();
-                    ShowNotice("已向桌面插件发送归位与解除穿透指令");
-                });
-                rescueBtn.Name = "SkinPluginRescueButton";
-                rescueBtn.Margin = Sp(0, 0, 8, 0);
-                statusBtns.Controls.Add(rescueBtn);
-
-                var stopBtn = CreateActionButton("停止插件", delegate {
-                    SkinPluginLauncher.SendExit();
-                    ShowNotice("已发送停止信号，桌面插件即将优雅退出");
-                    RebuildCurrentPage();
-                    skinStateTimer.Stop();
-                    skinStateTimer.Start();
-                });
-                stopBtn.Name = "SkinPluginStopButton";
-                stopBtn.Margin = Padding.Empty;
-                statusBtns.Controls.Add(stopBtn);
-            } else {
-                var launchBtn = CreateActionButton(skinExe != null ? "一键启动" : "未构建", delegate {
-                    LaunchOrSwitchSkinFromControlCenter(skinExe, selectedSkin, activeDisplayName);
-                }, false, skinExe != null);
-                launchBtn.Name = "SkinPluginLaunchButton";
-                launchBtn.Enabled = skinExe != null;
-                launchBtn.Margin = Padding.Empty;
-                statusBtns.Controls.Add(launchBtn);
-            }
-            statusBtns.PerformLayout();
-            var skinBtnPref = statusBtns.GetPreferredSize(Size.Empty);
-            statusBtns.Size = new Size(Math.Max(S(148), skinBtnPref.Width + S(6)), Math.Max(S(30), skinBtnPref.Height));
-
-            string skinStatusSub = skinRunning
-                ? "运行中 · 当前皮肤：" + activeDisplayName + "（按住 Ctrl+左Alt 可临时解锁拖动）"
-                : skinExe != null
-                    ? "未运行 · 点击右侧「一键启动」或下方任意卡片即可拉起（自动开启本机只读接口）"
-                    : "未找到 MyFinderSkinWidget.exe（运行 plugins\\transparent-skin-widget\\build.ps1 生成）";
-            var skinStatusRow = CreateSettingRow("透明桌面插件进程", skinStatusSub, statusBtns, false);
-            skinStatusRow.Name = "SkinPluginStatusRow";
-            statusRows.Add(skinStatusRow);
-
-            var skinAutoToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.SkinPluginAutoStart, Enabled = skinExe != null || pref.SkinPluginAutoStart };
-            skinAutoToggle.Name = "SkinPluginAutoStartToggle";
-            skinAutoToggle.Toggled += delegate {
-                if (skinAutoToggle.Checked) {
-                    if (SkinPluginLauncher.FindExecutable() == null) {
-                        skinAutoToggle.Checked = false;
-                        ShowNotice("未找到桌面插件程序，无法开启随主程序自动启动");
-                        return;
-                    }
-                    UpdatePreference(delegate(AudioBindings p) {
-                        p.SkinPluginAutoStart = true;
-                        if (p.LocalApi == null) p.LocalApi = new LocalApiSettings();
-                        p.LocalApi.Enabled = true;
-                    });
-                    ShowNotice(owner.LocalApiRunning
-                        ? "已开启桌面插件随主程序自动启动（已同步启用本机只读接口）"
-                        : "已开启随主程序自启，但本机只读接口未就绪：" + (owner.LocalApiError ?? "请检查端口占用"));
-                } else {
-                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.SkinPluginAutoStart = false; });
-                    ShowNotice("已关闭桌面插件随主程序自动启动（本机只读接口保持现状）");
-                }
-            };
-            var skinAutoRow = CreateSettingRow("随主程序自动启动", "主程序启动且本机只读接口就绪时，自动拉起上次选定的桌面插件皮肤", skinAutoToggle, true);
-            skinAutoRow.Name = "SkinPluginAutoStartRow";
-            statusRows.Add(skinAutoRow);
-
-            for (int i = statusRows.Count - 1; i >= 0; i--) statusCard.Controls.Add(statusRows[i]);
-
-            // 2. Bidirectional plugin window options & custom folder card
-            var behaviorCard = CreateCard(new Padding(16, 8, 16, 8));
-            behaviorCard.Dock = DockStyle.Top;
-            behaviorCard.Name = "SkinPluginBehaviorCard";
-            var behaviorRows = new List<Control>();
-
-            var clickThroughToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pluginOpts.ClickThrough };
-            clickThroughToggle.Name = "SkinPluginClickThroughToggle";
-            clickThroughToggle.Toggled += delegate {
-                bool next = clickThroughToggle.Checked;
-                if (!UpdateSkinPluginOption(delegate(SkinPluginOptions o) { o.ClickThrough = next; },
-                    next ? "已开启桌面插件鼠标穿透（按住 Ctrl+左Alt 可临时解锁拖动）" : "已关闭桌面插件鼠标穿透，可直接拖动卡片")) {
-                    clickThroughToggle.Checked = !next;
-                }
-            };
-            var clickThroughRow = CreateSettingRow("锁定位置（鼠标穿透）", "开启后点击直接穿透到底层窗口；按住 Ctrl+左Alt 可临时恢复拖动", clickThroughToggle, false);
-            clickThroughRow.Name = "SkinPluginClickThroughRow";
-            behaviorRows.Add(clickThroughRow);
-
-            var topMostToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pluginOpts.TopMost };
-            topMostToggle.Name = "SkinPluginTopMostToggle";
-            topMostToggle.Toggled += delegate {
-                bool next = topMostToggle.Checked;
-                if (!UpdateSkinPluginOption(delegate(SkinPluginOptions o) { o.TopMost = next; },
-                    next ? "已开启桌面插件窗口置顶（总在最前）" : "已取消桌面插件置顶，适合常驻桌面壁纸")) {
-                    topMostToggle.Checked = !next;
-                }
-            };
-            var topMostRow = CreateSettingRow("总在最前（窗口置顶）", "开启后悬浮于普通窗口之上；关闭时更适合作为常驻桌面壁纸卡片", topMostToggle, true);
-            topMostRow.Name = "SkinPluginTopMostRow";
-            behaviorRows.Add(topMostRow);
-
-            int[] opacityValues = { 60, 75, 90, 100 };
-            string[] opacityLabels = { "60%", "75%", "90%", "100%" };
-            int opacityIdx = 3;
-            int minOpacityDiff = int.MaxValue;
-            for (int i = 0; i < opacityValues.Length; i++) {
-                int diff = Math.Abs(pluginOpts.OpacityPercent - opacityValues[i]);
-                if (diff < minOpacityDiff) { minOpacityDiff = diff; opacityIdx = i; }
-            }
-            var opacitySeg = CreateSegmentedChoices(opacityLabels, opacityIdx, delegate(int idx) {
-                int targetOpacity = opacityValues[idx];
-                UpdateSkinPluginOption(delegate(SkinPluginOptions o) { o.OpacityPercent = targetOpacity; },
-                    "桌面插件整体不透明度已调整为 " + targetOpacity + "%");
-            });
-            opacitySeg.Name = "SkinPluginOpacitySegments";
-            var opacityRow = CreateSettingRow("整体不透明度", "实时调节桌面插件的整体显示强度，支持 60%–100% 快捷档位", opacitySeg, true);
-            opacityRow.Name = "SkinPluginOpacityRow";
-            behaviorRows.Add(opacityRow);
-
-            var openSkinDirBtn = CreateActionButton("打开目录", delegate {
-                string dir = SkinPluginLauncher.OpenUserSkinsFolder(skinExe);
-                ShowNotice("已打开自定义皮肤目录（升级主程序不覆盖）：" + dir);
-            });
-            openSkinDirBtn.Name = "SkinPluginOpenFolderButton";
-            var skinFolderRow = CreateSettingRow("自定义皮肤目录", "将 .json 皮肤放入该目录即可实时热重载，主程序升级不会覆盖", openSkinDirBtn, true);
-            skinFolderRow.Name = "SkinPluginFolderRow";
-            behaviorRows.Add(skinFolderRow);
-
-            for (int i = behaviorRows.Count - 1; i >= 0; i--) behaviorCard.Controls.Add(behaviorRows[i]);
-
-            // Assemble sections top-to-bottom
-            var sections = new List<Control>();
-            sections.Add(CreateSectionHeading("运行状态与启动", 2));
-            sections.Add(statusCard);
-
-            if (cardSkins.Count > 0) {
-                sections.Add(CreateSectionHeading("常驻桌面卡片（" + cardSkins.Count + " 套）", 16));
-                sections.Add(CreateSkinGalleryGrid("SkinGalleryCardGrid", cardSkins, selectedSkin, skinRunning, skinExe));
-            }
-            if (compactSkins.Count > 0) {
-                sections.Add(CreateSectionHeading("经典紧凑皮肤（" + compactSkins.Count + " 套）", 12));
-                sections.Add(CreateSkinGalleryGrid("SkinGalleryCompactGrid", compactSkins, selectedSkin, skinRunning, skinExe));
-            }
-            if (customSkins.Count > 0) {
-                sections.Add(CreateSectionHeading("我的自定义皮肤（" + customSkins.Count + " 套）", 12));
-                sections.Add(CreateSkinGalleryGrid("SkinGalleryCustomGrid", customSkins, selectedSkin, skinRunning, skinExe));
-            }
-            if (cardSkins.Count == 0 && compactSkins.Count == 0 && customSkins.Count == 0) {
-                sections.Add(CreateSectionHeading("皮肤画廊", 16));
-                var emptySkinsCard = CreateCard(new Padding(16));
-                emptySkinsCard.Dock = DockStyle.Top;
-                emptySkinsCard.Controls.Add(new Label {
-                    Text = "未发现可用皮肤文件。请先构建桌面插件或在下方自定义目录中放入 .json 皮肤。",
-                    Font = subFont,
-                    ForeColor = secondary,
-                    BackColor = palette.Card,
-                    AutoSize = true
-                });
-                sections.Add(emptySkinsCard);
-            }
-
-            sections.Add(CreateSectionHeading("窗口行为与自定义目录", 12));
-            sections.Add(behaviorCard);
-            sections.Add(CreateSpacer(18));
-
-            // DockStyle.Top stacks bottom-to-top in child index order; assign TabIndex top-to-bottom so initial focus stays at top
-            int z = 0;
-            for (int i = sections.Count - 1; i >= 0; i--) {
-                sections[i].TabIndex = i;
-                root.Controls.Add(sections[i]);
-                root.Controls.SetChildIndex(sections[i], z++);
-            }
-            return root;
-        }
-
-        void ClearPickerMenu() {
-            if (pickerMenu.Visible) pickerMenu.Close();
-            while (pickerMenu.Items.Count > 0) {
-                var item = pickerMenu.Items[0];
-                pickerMenu.Items.RemoveAt(0);
-                item.Dispose();
-            }
-        }
-
-        List<WirelessCard> CollectTrayMemberCandidates(AudioBindings pref) {
-            var cards = WirelessLayout.Build(owner, 0, 100000, true).All.FindAll(delegate(WirelessCard card) {
-                return card != null && card.Id != "empty" && !card.AudioOnly && card.Id != "native:audio";
-            });
-            if (pref != null && pref.TrayGroups != null) {
-                foreach (var group in pref.TrayGroups) {
-                    if (group == null || group.Members == null) continue;
-                    foreach (string id in group.Members) {
-                        if (!cards.Exists(delegate(WirelessCard c) { return c.Id == id; })) {
-                            string alias;
-                            string name = id == "native:mouse" ? pref.MouseAlias :
-                                id == "native:headset" ? pref.HeadsetAlias :
-                                pref.DeviceAliases.TryGetValue(id, out alias) ? alias : "已断开的设备";
-                            cards.Add(new WirelessCard { Id = id, Name = name, Kind = "device" });
-                        }
-                    }
-                }
-            }
-            return cards;
-        }
-
-        Control BuildTrayGroupsCard(AudioBindings pref) {
-            var card = CreateCard(new Padding(16, 8, 16, 8));
-            card.Dock = DockStyle.Top;
-            card.Name = "TrayGroupsCard";
-            var groupRows = new List<Control>();
-            var groups = pref.TrayGroups ?? new List<TrayGroup>();
-
-            var addBtn = CreateActionButton("添加托盘图标", delegate {
-                UpdatePreference(delegate(AudioBindings p) {
-                    TrayConfiguration.Add(p);
-                    p.TrayGroupHintShown = true;
-                });
-                ShowNotice("已添加附加托盘图标（若被收纳，请在任务栏设置中展开）");
-            }, false, false);
-            addBtn.Name = "AddTrayGroupButton";
-            addBtn.Enabled = groups.Count < 3;
-            var hdrRow = CreateSettingRow(
-                "附加托盘图标（" + (groups.Count + 1) + " / 4）",
-                "主托盘图标 1 自动包含未分组设备；" + TrayConfiguration.HiddenIconHint,
-                addBtn,
-                false);
-            hdrRow.Name = "TrayGroupsHeaderRow";
-            groupRows.Add(hdrRow);
-
-            var candidates = CollectTrayMemberCandidates(pref);
-            for (int gIdx = 0; gIdx < groups.Count; gIdx++) {
-                var grp = groups[gIdx];
-                if (grp == null) continue;
-                string gid = grp.Id;
-                string gName = grp.Name;
-
-                var nameAndDel = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty, Padding = Padding.Empty };
-                var nameInput = new ControlCenterTextBox(gName, palette, dark, subFont, 150, uiScale);
-                nameInput.Name = "TrayGroupNameInput_" + gid;
-                nameInput.Margin = Sp(0, 0, 8, 0);
-                nameInput.Committed += delegate {
-                    if (rebuilding || closing || IsDisposed) return;
-                    string nextName = TrayConfiguration.CleanName(nameInput.ValueText, gName);
-                    if (nextName == gName) {
-                        if (deferredDataRefresh) RefreshData();
-                        return;
-                    }
-                    UpdatePreference(delegate(AudioBindings p) {
-                        if (TrayConfiguration.Find(p, gid) != null) TrayConfiguration.Rename(p, gid, nextName);
-                    });
-                    ShowNotice("分组名称已保存");
-                };
-                var delBtn = CreateActionButton("删除", delegate {
-                    UpdatePreference(delegate(AudioBindings p) {
-                        if (TrayConfiguration.Find(p, gid) != null) TrayConfiguration.Remove(p, gid);
-                    });
-                    ShowNotice("已删除「" + gName + "」，成员已回到主托盘图标");
-                }, true);
-                delBtn.Name = "DeleteTrayGroupButton_" + gid;
-                delBtn.Margin = Padding.Empty;
-                nameAndDel.Controls.Add(nameInput);
-                nameAndDel.Controls.Add(delBtn);
-                nameAndDel.PerformLayout();
-                var ndSize = nameAndDel.GetPreferredSize(Size.Empty);
-                nameAndDel.Size = new Size(Math.Max(S(180), ndSize.Width + S(4)), Math.Max(S(ControlCenterTokens.ButtonHeight), ndSize.Height));
-                var nameRow = CreateSettingRow("分组名称 · " + gName, "最多 12 个字符，回车或失焦保存；删除后设备自动回归主托盘", nameAndDel, true);
-                nameRow.Name = "TrayGroupRow_" + gid;
-                groupRows.Add(nameRow);
-
-                var ruleAndPin = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty, Padding = Padding.Empty };
-                int grpRuleIdx = !String.IsNullOrEmpty(grp.DeviceId) ? -1 : (grp.Source == "active" ? 1 : 0);
-                var ruleSeg = CreateSegmentedChoices(new[] { "最低电量", "当前使用" }, grpRuleIdx, delegate(int idx) {
-                    UpdatePreference(delegate(AudioBindings p) {
-                        var target = TrayConfiguration.Find(p, gid);
-                        if (target != null) {
-                            target.Source = idx == 1 ? "active" : "lowest";
-                            target.DeviceId = null;
-                        }
-                    });
-                });
-                ruleSeg.Margin = Sp(0, 0, 8, 0);
-                ruleAndPin.Controls.Add(ruleSeg);
-
-                string pinnedLabel = "固定设备";
-                if (!String.IsNullOrEmpty(grp.DeviceId)) {
-                    var pinnedCard = candidates.Find(delegate(WirelessCard c) { return c.Id == grp.DeviceId; });
-                    pinnedLabel = "固定：" + (pinnedCard != null ? pinnedCard.Name : "已断开设备");
-                }
-                ControlCenterButton pinBtn = null;
-                pinBtn = CreateActionButton(pinnedLabel, delegate {
-                    ClearPickerMenu();
-                    var latestPref = DeviceSettings.Current;
-                    var latestGroup = TrayConfiguration.Find(latestPref, gid);
-                    if (latestGroup == null) return;
-                    var autoItem = new ToolStripMenuItem("按规则自动（不固定）") { Checked = String.IsNullOrEmpty(latestGroup.DeviceId) };
-                    autoItem.Click += delegate {
-                        UpdatePreference(delegate(AudioBindings p) {
-                            var target = TrayConfiguration.Find(p, gid);
-                            if (target != null) target.DeviceId = null;
-                        });
-                    };
-                    pickerMenu.Items.Add(autoItem);
-                    if (latestGroup.Members != null && latestGroup.Members.Count > 0) {
-                        pickerMenu.Items.Add(new ToolStripSeparator());
-                        var latestCandidates = CollectTrayMemberCandidates(latestPref);
-                        foreach (string memberId in latestGroup.Members) {
-                            string mid = memberId;
-                            var cardInfo = latestCandidates.Find(delegate(WirelessCard c) { return c.Id == mid; });
-                            string mName = cardInfo != null ? cardInfo.Name : "已断开设备";
-                            var mItem = new ToolStripMenuItem(mName.Replace("&", "&&")) { Checked = latestGroup.DeviceId == mid };
-                            mItem.Click += delegate {
-                                UpdatePreference(delegate(AudioBindings p) {
-                                    var target = TrayConfiguration.Find(p, gid);
-                                    if (target != null && target.Members.Contains(mid)) target.DeviceId = mid;
-                                });
-                            };
-                            pickerMenu.Items.Add(mItem);
-                        }
-                    } else {
-                        pickerMenu.Items.Add(new ToolStripSeparator());
-                        pickerMenu.Items.Add(new ToolStripMenuItem("请先在下方为分组添加成员设备") { Enabled = false });
-                    }
-                    ThemedContextMenu.Apply(pickerMenu);
-                    pickerMenu.Show(pinBtn, new Point(0, pinBtn.Height + 2));
-                });
-                pinBtn.Name = "PinTrayGroupDeviceButton_" + gid;
-                pinBtn.Margin = Padding.Empty;
-                ruleAndPin.Controls.Add(pinBtn);
-                ruleAndPin.PerformLayout();
-                var rpSize = ruleAndPin.GetPreferredSize(Size.Empty);
-                ruleAndPin.Size = new Size(Math.Max(S(200), rpSize.Width + S(4)), Math.Max(S(ControlCenterTokens.ButtonHeight), rpSize.Height));
-                groupRows.Add(CreateSettingRow("显示规则 · " + gName, "选择此托盘图标的展示策略，或固定为组内某台设备", ruleAndPin, true, false, 220));
-
-                var memberNames = new List<string>();
-                if (grp.Members != null) {
-                    foreach (string mid in grp.Members) {
-                        var cardInfo = candidates.Find(delegate(WirelessCard c) { return c.Id == mid; });
-                        memberNames.Add(cardInfo != null ? cardInfo.Name : "已断开设备");
-                    }
-                }
-                string memberDesc = memberNames.Count > 0
-                    ? "已包含：" + String.Join("、", memberNames.ToArray())
-                    : "尚未分配设备，点击右侧选择归入此托盘图标的设备";
-                ControlCenterButton membersBtn = null;
-                membersBtn = CreateActionButton("选择设备 (" + memberNames.Count + " 台)", delegate {
-                    ClearPickerMenu();
-                    var latestPref = DeviceSettings.Current;
-                    var latestGroup = TrayConfiguration.Find(latestPref, gid);
-                    if (latestGroup == null) return;
-                    var latestCandidates = CollectTrayMemberCandidates(latestPref);
-                    if (latestCandidates.Count == 0) {
-                        pickerMenu.Items.Add(new ToolStripMenuItem("当前暂无可分配设备") { Enabled = false });
-                    } else {
-                        foreach (var c in latestCandidates) {
-                            string cid = c.Id;
-                            bool inThis = latestGroup.Members.Contains(cid);
-                            string ownerGroupId = TrayConfiguration.Owner(latestPref, cid);
-                            string suffix = (!inThis && ownerGroupId != TrayConfiguration.FirstId)
-                                ? "（当前在 " + TrayConfiguration.Name(latestPref, ownerGroupId) + "）"
-                                : "";
-                            var item = new ToolStripMenuItem((c.Name + suffix).Replace("&", "&&")) { Checked = inThis };
-                            item.Click += delegate {
-                                UpdatePreference(delegate(AudioBindings p) {
-                                    var target = TrayConfiguration.Find(p, gid);
-                                    if (target != null) {
-                                        TrayConfiguration.Move(p, cid, target.Members.Contains(cid) ? TrayConfiguration.FirstId : gid);
-                                    }
-                                });
-                            };
-                            pickerMenu.Items.Add(item);
-                        }
-                    }
-                    ThemedContextMenu.Apply(pickerMenu);
-                    pickerMenu.Show(membersBtn, new Point(0, membersBtn.Height + 2));
-                });
-                membersBtn.Name = "PickTrayGroupMembersButton_" + gid;
-                groupRows.Add(CreateSettingRow("包含设备 · " + gName, memberDesc, membersBtn, true));
-            }
-
-            for (int i = groupRows.Count - 1; i >= 0; i--) card.Controls.Add(groupRows[i]);
-            return card;
-        }
-
-        Control CreateTaskbarOffsetStepper(int initialOffset) {
-            int current = Math.Max(-1200, Math.Min(0, initialOffset));
-            int btnH = S(ControlCenterTokens.ButtonHeight);
-            // One connected control: shared rounded frame with inner dividers (each segment paints its own slice of the frame).
-            var frame = new Panel { Height = btnH, BackColor = palette.Card };
-            var panel = new Panel { Height = btnH, BackColor = palette.Card };
-            ControlCenterButton leftBtn = null, rightBtn = null, valBtn = null, resetBtn = null;
-
-            Action syncUi = delegate {
-                if (valBtn != null) {
-                    valBtn.Text = current == 0 ? "0 px (默认)" : ("左移 " + Math.Abs(current) + " px");
-                    valBtn.AccessibleName = valBtn.Text;
-                    valBtn.Invalidate();
-                }
-                if (leftBtn != null) { leftBtn.Enabled = current > -1200; leftBtn.Invalidate(); }
-                if (rightBtn != null) { rightBtn.Enabled = current < 0; rightBtn.Invalidate(); }
-                if (resetBtn != null) { resetBtn.Enabled = current != 0; resetBtn.Invalidate(); }
-            };
-            Action<int> applyOffset = delegate(int next) {
-                int clamped = Math.Max(-1200, Math.Min(0, next));
-                if (clamped == current) return;
-                current = clamped;
-                syncUi();
-                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.OffsetX = current; });
-            };
-
-            leftBtn = new ControlCenterButton("← 20px", palette, dark, subFont, ControlCenterButtonVariant.Segment, null, uiScale);
-            valBtn = new ControlCenterButton("0 px (默认)", palette, dark, subFont, ControlCenterButtonVariant.Segment, null, uiScale);
-            rightBtn = new ControlCenterButton("20px →", palette, dark, subFont, ControlCenterButtonVariant.Segment, null, uiScale);
-            resetBtn = new ControlCenterButton("重置", palette, dark, subFont, ControlCenterButtonVariant.Quiet, null, uiScale);
-            leftBtn.Click += delegate { applyOffset(current - 20); };
-            rightBtn.Click += delegate { applyOffset(current + 20); };
-            resetBtn.Click += delegate { applyOffset(0); };
-            valBtn.MakeStatic();
-            leftBtn.Width = S(74); valBtn.Width = S(100); rightBtn.Width = S(74); resetBtn.Width = S(48);
-            foreach (var seg in new[] { leftBtn, valBtn, rightBtn }) { seg.Height = btnH; seg.FrameOwner = frame; }
-            rightBtn.SegmentLast = true;
-            leftBtn.Location = new Point(0, 0);
-            valBtn.Location = new Point(leftBtn.Right, 0);
-            rightBtn.Location = new Point(valBtn.Right, 0);
-            frame.Width = rightBtn.Right;
-            frame.Controls.Add(leftBtn);
-            frame.Controls.Add(valBtn);
-            frame.Controls.Add(rightBtn);
-            frame.Location = new Point(0, 0);
-            resetBtn.Location = new Point(frame.Right + S(6), 0);
-            panel.Width = resetBtn.Right;
-            panel.Controls.Add(frame);
-            panel.Controls.Add(resetBtn);
-            syncUi();
-            return panel;
-        }
-
-        Control CreatePlacementOptionCard(int mode, string title, string desc, string tag, ControlCenterBadgeTone tone) {
-            bool active = selectedPlacementCard == mode;
-            bool hoveredCard = false;
-            float cardScale = uiScale;
-            var card = new Panel {
-                Dock = DockStyle.Fill,
-                Margin = Sp(mode == 0 ? 0 : 6, 0, mode == 2 ? 0 : 6, 0),
-                BackColor = palette.WindowBackground,
-                Cursor = Cursors.Hand
-            };
-            card.MouseEnter += delegate { hoveredCard = true; card.Invalidate(); };
-            card.MouseLeave += delegate { hoveredCard = false; card.Invalidate(); };
-            card.Paint += delegate(object sender, PaintEventArgs e) {
-                var g = e.Graphics;
-                g.Clear(palette.WindowBackground);
-                var st = g.Save();
-                g.ScaleTransform(cardScale, cardScale);
-                try {
-                    g.SmoothingMode = SmoothingMode.AntiAlias;
-                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                    float lw = card.Width / cardScale, lh = card.Height / cardScale;
-                    var r = new RectangleF(1f, 1f, lw - 2f, lh - 2f);
-                    Color fill = hoveredCard && !active && !VisualDesign.HighContrast ? palette.RaisedSurface : palette.Card;
-                    CompactRenderer.Fill(g, r, fill, ControlCenterTokens.RadiusCard);
-                    if (!VisualDesign.HighContrast && dark && active) {
-                        using (var rim = new Pen(Color.FromArgb(24, 255, 255, 255), 1f)) g.DrawLine(rim, r.Left + 10, r.Top + 1, r.Right - 10, r.Top + 1);
-                    }
-                    using (var p = VisualDesign.RoundRect(r.X, r.Y, r.Width, r.Height, ControlCenterTokens.RadiusCard))
-                    using (var pen = new Pen(active ? palette.Foreground : palette.Border, active ? 1.5f : 1f)) g.DrawPath(pen, p);
-                } finally { g.Restore(st); }
-            };
-            var lblT = new Label { Text = title, Font = boldFont, ForeColor = palette.Foreground, BackColor = Color.Transparent, AutoSize = true, Location = new Point(S(16), S(14)), Cursor = Cursors.Hand };
-            var lblD = new Label { Text = desc, Font = subFont, ForeColor = secondary, BackColor = Color.Transparent, MaximumSize = Sz(216, 42), AutoSize = true, Location = new Point(S(16), S(38)), Cursor = Cursors.Hand };
-            var badge = new ControlCenterBadge(tag, palette, dark, subFont, tone, false, true, uiScale) { Location = new Point(S(16), S(86)), Cursor = Cursors.Hand, SurfaceColor = palette.Card };
-            card.MouseEnter += delegate { badge.SurfaceColor = !active && !VisualDesign.HighContrast ? palette.RaisedSurface : palette.Card; badge.Invalidate(); };
-            card.MouseLeave += delegate { badge.SurfaceColor = palette.Card; badge.Invalidate(); };
-            EventHandler click = delegate {
-                if (selectedPlacementCard != mode) { selectedPlacementCard = mode; RebuildCurrentPage(); }
-            };
-            card.Click += click; lblT.Click += click; lblD.Click += click; badge.Click += click;
-            card.Controls.Add(lblT); card.Controls.Add(lblD); card.Controls.Add(badge);
-            return card;
-        }
-
-        public void SelectPlacementCard(int mode) {
-            int clamped = mode < 0 ? 0 : (mode > 2 ? 2 : mode);
-            if (currentPage != ControlCenterPage.Placement) {
-                selectedPlacementCard = clamped;
-                SelectPage(ControlCenterPage.Placement);
-                return;
-            }
-            if (selectedPlacementCard != clamped) {
-                selectedPlacementCard = clamped;
-                RebuildCurrentPage(true);
-            }
-        }
-
-        // ==================== PAGE 4: REMINDERS ====================
-        Control BuildRemindersPage() {
-            var root = CreatePageRoot("提醒", "配置低电量系统通知与全设备统一的提醒阈值");
-            var pref = DeviceSettings.Current;
-            var card = CreateCard(new Padding(16, 8, 16, 8));
-            card.Dock = DockStyle.Top;
-
-            var lowToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.LowBatteryNotifications };
-            lowToggle.Toggled += delegate {
-                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.LowBatteryNotifications = lowToggle.Checked; });
-            };
-            var row1 = CreateSettingRow("低电量提醒", "任意外设电量低于阈值时弹出一次系统通知", lowToggle, false);
-
-            int threshIdx = pref.WarningThreshold == 10 ? 0 : pref.WarningThreshold == 15 ? 1 : 2;
-            var row2 = CreateSettingRow("提醒阈值", "所有无线外设共用此低电量提醒与警示色门槛", CreateSegmentedChoices(new[] { "10%", "15%", "20%" }, threshIdx, delegate(int idx) {
-                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.WarningThreshold = idx == 0 ? 10 : idx == 1 ? 15 : 20; });
-            }), true);
-
-            card.Controls.Add(row2);
-            card.Controls.Add(row1);
-            root.Controls.Add(card);
-            root.Controls.SetChildIndex(card, 0);
-            return root;
-        }
-
-        // ==================== PAGE 5: DIAGNOSTICS & FEEDBACK ====================
-        Control BuildDiagnosticsPage() {
-            var root = CreatePageRoot("诊断与反馈", "查看读取组件运行健康度、提交设备适配请求或追踪回复");
-            var card = CreateCard(new Padding(16, 8, 16, 8));
-            card.Dock = DockStyle.Top;
-
-            string healthText = !String.IsNullOrEmpty(owner.GenericError) ? owner.GenericError :
-                !String.IsNullOrEmpty(owner.GenericHealthSummary) ? owner.GenericHealthSummary :
-                owner.GenericReady ? "读取组件运行正常" : "读取组件初始化中";
-
-            var r1 = CreateSettingRow("读取组件状态", healthText + " · 型号数据包：" + owner.DevicePackDiagnostic, CreateActionButton("重新刷新", delegate {
-                owner.RefreshBattery(true);
-                ShowNotice("已触发设备与组件刷新");
-            }, false, false, "refresh"), false);
-
-            var pref = DeviceSettings.Current;
-            Control rTaskbar = null;
-            if (pref.TaskbarOverlay != null && pref.TaskbarOverlay.Enabled) {
-                rTaskbar = CreateSettingRow("任务栏浮层状态", owner.TaskbarOverlayShortStatus + " · " + owner.TaskbarOverlayStatusMessage, CreateActionButton("重建浮层", delegate {
-                    if (owner.RecreateTaskbarOverlay("manual")) {
-                        ShowNotice("已重建任务栏电量浮层");
-                        RebuildCurrentPage();
-                    } else {
-                        ShowNotice("任务栏电量浮层未启用");
-                    }
-                }, false, false, "refresh"), true);
-            }
-
-            var r2 = CreateSettingRow("反馈问题", "在程序内提交新设备请求或异常，不需要 GitHub 账号", CreateActionButton("写反馈", delegate {
-                owner.OpenFeedbackFromHost(this, false, copyText, openLink);
-            }, false, true), true);
-
-            var r3 = CreateSettingRow("我的反馈", owner.FeedbackReplies.Store.MenuText, CreateActionButton("查看", delegate {
-                owner.OpenMyFeedback();
-            }), true);
-
-            var r4 = CreateSettingRow("复制诊断摘要", "已自动脱敏，不含设备序列号与本机路径", CreateActionButton("复制", delegate {
-                copyText(owner.DiagnosticSummary());
-                ShowNotice("已复制诊断摘要（不含序列号和路径）");
-            }), true);
-
-            var exportBtn = CreateActionButton(owner.IsAdaptationExportBusy ? "导出中…" : "导出资料", delegate {
-                owner.ExportAdaptationEvidenceFromHost(this, delegate(string msg) {
-                    if (!IsDisposed) ShowNotice(msg);
-                }, ChooseAdaptationExportPath, AdaptationExportRunner);
-            });
-            exportBtn.Name = "ExportAdaptationEvidenceButton";
-            exportBtn.Enabled = !owner.IsAdaptationExportBusy;
-            var rExport = CreateSettingRow("导出适配资料", "采集外设 HID 接口元数据（脱敏），用于提交未适配设备排障分析", exportBtn, true);
-            rExport.Name = "ExportAdaptationEvidenceRow";
-
-            var r5 = CreateSettingRow("查看兼容设备清单", "在浏览器打开项目支持的全部设备与验证等级说明", CreateActionButton("打开清单", delegate {
-                openLink("https://github.com/wushuai0802/myfinder-device-battery/blob/main/docs/compatibility.md");
-            }), true);
-
-            card.Controls.Add(r5);
-            card.Controls.Add(rExport);
-            card.Controls.Add(r4);
-            card.Controls.Add(r3);
-            card.Controls.Add(r2);
-            if (rTaskbar != null) card.Controls.Add(rTaskbar);
-            card.Controls.Add(r1);
-
-            var envHeading = CreateSectionHeading("运行环境与开源许可", 16);
-            var envCard = CreateCard(new Padding(16, 8, 16, 8));
-            envCard.Dock = DockStyle.Top;
-            string envSub = "版本 " + AppRuntime.Version +
-                " · 开机启动：" + PopupPages.StartupState() +
-                " · 配置：" + (DeviceSettings.UsingDefaults ? "读取失败（使用默认）" : "正常") +
-                " · 诊断写入：" + owner.StorageHealthText;
-            var verBadge = new ControlCenterBadge(AppRuntime.Version, palette, dark, subFont, ControlCenterBadgeTone.Muted, false, true, uiScale);
-            var e1 = CreateSettingRow("运行环境", envSub, verBadge, false);
-            e1.Name = "DiagnosticsEnvRow";
-
-            var sourceBtn = CreateActionButton("查看源码", delegate {
-                openLink("https://github.com/wushuai0802/myfinder-device-battery");
-            });
-            sourceBtn.Name = "DiagnosticsSourceButton";
-            var e2 = CreateSettingRow("开源许可与源码", "AGPL-3.0-only · 按现状提供（无担保）· github.com/wushuai0802/myfinder-device-battery", sourceBtn, true);
-            e2.Name = "DiagnosticsLicenseRow";
-
-            envCard.Controls.Add(e2);
-            envCard.Controls.Add(e1);
-
-            root.Controls.Add(envCard);
-            root.Controls.Add(envHeading);
-            root.Controls.Add(card);
-            root.Controls.SetChildIndex(envCard, 0);
-            root.Controls.SetChildIndex(envHeading, 1);
-            root.Controls.SetChildIndex(card, 2);
-            return root;
-        }
-
-        // ==================== PAGE 6: SETTINGS ====================
-        Control BuildSettingsPage() {
-            var root = CreatePageRoot("设置", "管理后台同步节奏、自动识别与更新策略，以及本机只读开放接口");
-            var pref = DeviceSettings.Current;
-
-            // Group 1: General & Devices
-            var generalCard = CreateCard(new Padding(16, 8, 16, 8));
-            generalCard.Dock = DockStyle.Top;
-            var genRows = new List<Control>();
-
-            string startupState = StartupDiagnostics.Describe();
-            bool startupEnabled = startupState == "已启用";
-            string startupSub = startupState == "已启用"
-                ? "当前：已启用 · 开机后自动在托盘静默运行"
-                : startupState == "Windows 已禁用"
-                    ? "当前：Windows 已禁用 · 请在任务管理器「启动应用」中重新启用"
-                    : startupState == "目标失效"
-                        ? "当前：目标失效（路径已变更）· 重新开启可自动修复指向当前程序"
-                        : startupState == "未设置"
-                            ? "当前：未设置 · 开启后将在 Windows 启动目录创建快捷方式"
-                            : "当前：无法确认 · 点击切换可尝试重新写入启动快捷方式";
-            var autoStartToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = startupEnabled };
-            autoStartToggle.Name = "AutoStartToggle";
-            autoStartToggle.Toggled += delegate {
-                string nextState, msg;
-                StartupDiagnostics.TrySetEnabled(autoStartToggle.Checked, out nextState, out msg);
-                ShowNotice(msg);
-                RebuildCurrentPage();
-            };
-            var autoStartRow = CreateSettingRow("开机自启", startupSub, autoStartToggle, false);
-            autoStartRow.Name = "AutoStartSettingRow";
-            genRows.Add(autoStartRow);
-
-            var probeToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.AutoDetectMoreDevices, Enabled = !owner.IsProbeToggleBusy };
-            probeToggle.Toggled += delegate {
-                if (owner.IsProbeToggleBusy) return;
-                bool next = probeToggle.Checked;
-                var p = DeviceSettings.Current;
-                p.AutoDetectMoreDevices = next;
-                try { owner.SavePreferences(p); }
-                catch (Exception) { probeToggle.Checked = !next; ShowNotice("设置未保存"); return; }
-                owner.ConfigurationChanged(false);
-                ShowNotice("正在重启读取组件…");
-                owner.RestartGenericForProbeFamilies(next, delegate(bool ok, string notice) {
-                    if (IsDisposed) return;
-                    ShowNotice(ok ? (next ? "已开启，正在重新识别设备" : "已关闭，正在重新识别设备") : (notice ?? "已保存，读取组件暂未就绪"));
-                    RebuildCurrentPage();
-                });
-            };
-            genRows.Add(CreateSettingRow("自动识别更多设备", "实验功能 · 只发送读取电量的查询；更改后将重启读取组件", probeToggle, true));
-
-            var dpiControlToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.DpiControlEnabled };
-            dpiControlToggle.Name = "DpiControlToggle";
-            dpiControlToggle.Toggled += delegate {
-                bool next = dpiControlToggle.Checked;
-                UpdatePreference(delegate(AudioBindings p) { p.DpiControlEnabled = next; });
-                ShowNotice(next ? "已开启鼠标 DPI 切换" : "已关闭鼠标 DPI 切换，不再发送 DPI 修改指令");
-            };
-            var dpiControlRow = CreateSettingRow("鼠标 DPI 切换", "关闭后隐藏主面板、控制中心与桌面小组件中的 DPI 档位条，且不发送任何 DPI 修改指令", dpiControlToggle, true);
-            dpiControlRow.Name = "DpiControlSettingRow";
-            genRows.Add(dpiControlRow);
-
-            var stopped = owner.StoppedFamilyDevices;
-            if (stopped.Count > 0) {
-                foreach (var item in stopped) {
-                    var target = item;
-                    bool busy = owner.IsEnablingFamilyKey(target.MemoryKey);
-                    var btn = CreateActionButton(busy ? "恢复中…" : "恢复读取", delegate {
-                        owner.EnableFamilyDevice(target.MemoryKey, delegate(bool ok, string msg, bool empty) {
-                            if (!IsDisposed) { ShowNotice(msg); RebuildCurrentPage(); }
-                        });
-                    });
-                    btn.Enabled = !owner.IsFamilyOpBusy;
-                    genRows.Add(CreateSettingRow("已停止读取：" + target.DisplayName, "点击右侧按钮恢复对此设备的电量查询", btn, true));
-                }
-            }
-
-            int bgIdx = pref.BackgroundSeconds == 60 ? 0 : pref.BackgroundSeconds == 120 ? 1 : 2;
-            genRows.Add(CreateSettingRow("后台同步间隔", "托盘面板收起时的后台轮询频率", CreateSegmentedChoices(new[] { "1 分钟", "2 分钟", "5 分钟" }, bgIdx, delegate(int idx) {
-                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.BackgroundSeconds = idx == 0 ? 60 : idx == 1 ? 120 : 300; });
-            }), true));
-
-            var rememberToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.RememberReadings };
-            rememberToggle.Toggled += delegate {
-                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.RememberReadings = rememberToggle.Checked; });
-            };
-            genRows.Add(CreateSettingRow("跨重启保留读数", "关闭保留不删除已有历史，需通过下方按钮单独清除", rememberToggle, true));
-
-            genRows.Add(CreateSettingRow("清除历史读数", "清空本地缓存的上次电量记录", CreateActionButton("清除", delegate {
-                owner.ClearReadingHistory();
-                ShowNotice("正在清除历史读数…");
-            }), true));
-            for (int i = genRows.Count - 1; i >= 0; i--) generalCard.Controls.Add(genRows[i]);
-
-            // Group 2: Audio & Volume Mixer
-            var audioCard = CreateCard(new Padding(16, 8, 16, 8));
-            audioCard.Dock = DockStyle.Top;
-            audioCard.Name = "AudioBindingsCard";
-            var audioRows = new List<Control>();
-            var openMixerBtn = CreateActionButton("打开混音器", delegate {
-                owner.ShowVolumeMixerFromWidget();
-            });
-            openMixerBtn.Name = "AudioOpenVolumeMixerButton";
-            var openMixerRow = CreateSettingRow("应用音量混音器", "单独调节或静音当前输出设备上正在发声的应用", openMixerBtn, false);
-            openMixerRow.Name = "AudioVolumeMixerRow";
-            audioRows.Add(openMixerRow);
-            audioRows.Add(CreateAudioBindingRow("扬声器按钮", "speaker", pref.SpeakerEndpointId, "AudioBindSpeakerRow", "AudioBindSpeakerButton", true));
-            audioRows.Add(CreateAudioBindingRow("耳机按钮", "headset", pref.HeadsetEndpointId, "AudioBindHeadsetRow", "AudioBindHeadsetButton", true));
-            audioRows.Add(CreateAudioBindingRow("麦克风按钮", "microphone", pref.MicrophoneEndpointId, "AudioBindMicrophoneRow", "AudioBindMicrophoneButton", true));
-            var hotkeys = pref.AudioHotkeys ?? new AudioHotkeySettings();
-            audioRows.Add(CreateAudioHotkeyRow("切换扬声器 / 耳机快捷键", "在扬声器与耳机之间来回切换默认音频输出", "toggle", hotkeys.ToggleOutput, "AudioHotkeyToggleRow", "AudioHotkeyToggleButton", true));
-            audioRows.Add(CreateAudioHotkeyRow("切换至扬声器快捷键", "单独一键将默认音频输出切换至扬声器", "speaker", hotkeys.SwitchSpeaker, "AudioHotkeySpeakerRow", "AudioHotkeySpeakerButton", true));
-            audioRows.Add(CreateAudioHotkeyRow("切换至耳机快捷键", "单独一键将默认音频输出切换至耳机", "headset", hotkeys.SwitchHeadset, "AudioHotkeyHeadsetRow", "AudioHotkeyHeadsetButton", true));
-
-            var audioActBtns = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty, Padding = Padding.Empty };
-            var refreshAudioBtn = CreateActionButton("刷新列表", delegate {
-                owner.RefreshAudioDevices();
-                ShowNotice("正在刷新系统音频设备列表…");
-            }, false, false, "refresh");
-            refreshAudioBtn.Name = "AudioRefreshButton";
-            refreshAudioBtn.Margin = Sp(0, 0, 8, 0);
-            var resetAudioBtn = CreateActionButton("恢复自动识别", delegate {
-                UpdatePreference(delegate(AudioBindings p) {
-                    p.SpeakerEndpointId = null;
-                    p.HeadsetEndpointId = null;
-                    p.MicrophoneEndpointId = null;
-                }, true);
-                ShowNotice("已恢复默认音源自动识别");
-            });
-            resetAudioBtn.Name = "AudioResetBindingsButton";
-            resetAudioBtn.Margin = Padding.Empty;
-            audioActBtns.Controls.Add(refreshAudioBtn);
-            audioActBtns.Controls.Add(resetAudioBtn);
-            audioActBtns.PerformLayout();
-            var abSize = audioActBtns.GetPreferredSize(Size.Empty);
-            audioActBtns.Size = new Size(Math.Max(S(160), abSize.Width + S(4)), Math.Max(S(ControlCenterTokens.ButtonHeight), abSize.Height));
-            var audioActRow = CreateSettingRow("音频设备列表与默认绑定", "插拔声卡或耳机后可刷新列表，或一键清除手动绑定", audioActBtns, true);
-            audioActRow.Name = "AudioBindActionsRow";
-            audioRows.Add(audioActRow);
-            for (int i = audioRows.Count - 1; i >= 0; i--) audioCard.Controls.Add(audioRows[i]);
-
-            // Group 3: Updates & Local API
-            var extCard = CreateCard(new Padding(16, 8, 16, 8));
-            extCard.Dock = DockStyle.Top;
-            var extRows = new List<Control>();
-
-            string updateSub = "当前版本 " + AppRuntime.Version + " · " + owner.UpdateStatus +
-                (!String.IsNullOrEmpty(owner.UpdateFailure) ? "（上次失败：" + owner.UpdateFailure + "）" : "");
-            var checkUpdateBtn = CreateActionButton(owner.UpdateAvailable ? "查看新版本" : "检查更新", delegate {
-                if (owner.UpdateAvailable) {
-                    owner.OpenUpdate();
-                } else {
-                    owner.CheckUpdates();
-                    ShowNotice("正在检查软件更新…");
-                }
-            }, false, owner.UpdateAvailable);
-            checkUpdateBtn.Name = "CheckUpdatesButton";
-            var updateStatusRow = CreateSettingRow("软件版本与更新", updateSub, checkUpdateBtn, false);
-            updateStatusRow.Name = "SoftwareUpdateStatusRow";
-            extRows.Add(updateStatusRow);
-
-            var autoUpdate = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.AutoCheckUpdates };
-            autoUpdate.Toggled += delegate { UpdatePreferenceInPlace(delegate(AudioBindings p) { p.AutoCheckUpdates = autoUpdate.Checked; }); };
-            extRows.Add(CreateSettingRow("自动检查更新", "定期检查 GitHub 签名版本更新", autoUpdate, true));
-
-            var badgeToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.ShowUpdateBadge };
-            badgeToggle.Toggled += delegate { UpdatePreferenceInPlace(delegate(AudioBindings p) { p.ShowUpdateBadge = badgeToggle.Checked; }); };
-            extRows.Add(CreateSettingRow("托盘图标显示更新角标", null, badgeToggle, true));
-
-            var betaToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.IncludeBetaUpdates };
-            betaToggle.Toggled += delegate { UpdatePreferenceInPlace(delegate(AudioBindings p) { p.IncludeBetaUpdates = betaToggle.Checked; }); };
-            extRows.Add(CreateSettingRow("提醒测试版更新", "接收 1.4 测试版新设备与功能更新通知", betaToggle, true));
-
-            string currentInstallDir = owner.CurrentInstallDirectory ?? "";
-            bool stableInstall = owner.IsStableInstalled;
-            string pendingInstallDir = pref.UpdateInstallDirectory;
-            bool hasPendingMigration = stableInstall && !String.IsNullOrWhiteSpace(pendingInstallDir) && !UpdateInstallPaths.IsSameDirectory(pendingInstallDir, currentInstallDir);
-            string installSubtitle = hasPendingMigration
-                ? "下次自动更新迁移至：" + pendingInstallDir + "（当前：" + currentInstallDir + "）"
-                : stableInstall
-                    ? "当前：" + currentInstallDir + "（自动更新默认沿用此目录）"
-                    : "当前：" + currentInstallDir + "（绿色模式 · 自动更新将打开发布页）";
-            var installBtns = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = Color.Transparent, Margin = Padding.Empty, Padding = Padding.Empty };
-            var openDirBtn = CreateActionButton("打开目录", delegate {
-                try {
-                    if (!String.IsNullOrWhiteSpace(currentInstallDir) && Directory.Exists(currentInstallDir)) {
-                        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(currentInstallDir) { UseShellExecute = true });
-                    } else {
-                        ShowNotice("当前安装目录不存在");
-                    }
-                } catch (Exception) {
-                    ShowNotice("无法打开安装目录");
-                }
-            });
-            openDirBtn.Name = "OpenInstallDirectoryButton";
-            openDirBtn.Margin = Sp(0, 0, 8, 0);
-            installBtns.Controls.Add(openDirBtn);
-            if (stableInstall) {
-                var changeDirBtn = CreateActionButton("更改目录", delegate {
-                    string initial = hasPendingMigration ? pendingInstallDir : currentInstallDir;
-                    string chosen = null;
-                    if (BrowseInstallDirectory != null) {
-                        chosen = BrowseInstallDirectory(initial);
-                    } else {
-                        using (var browser = new FolderBrowserDialog { Description = "选择下次自动更新的安装目录（请选择空目录或新建独立文件夹）", ShowNewFolderButton = true }) {
-                            if (!String.IsNullOrWhiteSpace(initial) && Directory.Exists(initial)) browser.SelectedPath = initial;
-                            else if (!String.IsNullOrWhiteSpace(currentInstallDir) && Directory.Exists(currentInstallDir)) browser.SelectedPath = currentInstallDir;
-                            if (browser.ShowDialog(this) == DialogResult.OK) chosen = browser.SelectedPath;
-                        }
-                    }
-                    if (String.IsNullOrWhiteSpace(chosen)) return;
-                    string normalized, err;
-                    if (!owner.TryValidateInstallDirectory(chosen, out normalized, out err)) {
-                        ShowNotice(err);
-                        return;
-                    }
-                    bool sameAsCurrent = UpdateInstallPaths.IsSameDirectory(normalized, currentInstallDir);
-                    UpdatePreference(delegate(AudioBindings p) { p.UpdateInstallDirectory = sameAsCurrent ? null : normalized; });
-                    ShowNotice(sameAsCurrent ? "已恢复沿用当前安装目录" : "已保存，下次自动更新将迁移至：" + normalized);
-                });
-                changeDirBtn.Name = "ChangeInstallDirectoryButton";
-                changeDirBtn.Margin = Sp(0, 0, hasPendingMigration ? 8 : 0, 0);
-                installBtns.Controls.Add(changeDirBtn);
-                if (hasPendingMigration) {
-                    var resetDirBtn = CreateActionButton("恢复当前", delegate {
-                        UpdatePreference(delegate(AudioBindings p) { p.UpdateInstallDirectory = null; });
-                        ShowNotice("已取消迁移，将继续沿用当前安装目录");
-                    });
-                    resetDirBtn.Name = "ResetInstallDirectoryButton";
-                    resetDirBtn.Margin = Padding.Empty;
-                    installBtns.Controls.Add(resetDirBtn);
-                }
-            }
-            installBtns.PerformLayout();
-            var prefSize = installBtns.GetPreferredSize(Size.Empty);
-            installBtns.Size = new Size(Math.Max(S(100), prefSize.Width + S(4)), Math.Max(S(30), prefSize.Height));
-            var installRow = CreateSettingRow("安装位置", installSubtitle, installBtns, true, true);
-            installRow.Name = "InstallLocationSettingRow";
-            string tipText = hasPendingMigration
-                ? "当前安装目录：" + currentInstallDir + "\r\n下次自动更新迁移目标：" + pendingInstallDir
-                : "当前安装目录：" + currentInstallDir;
-            installTip.SetToolTip(installRow, tipText);
-            foreach (Control child in installRow.Controls) {
-                if (child is Label) installTip.SetToolTip(child, tipText);
-            }
-            extRows.Add(installRow);
-
-            var replyToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.CheckFeedbackReplies };
-            replyToggle.Toggled += delegate { UpdatePreferenceInPlace(delegate(AudioBindings p) { p.CheckFeedbackReplies = replyToggle.Checked; }); };
-            extRows.Add(CreateSettingRow("自动检查反馈回复", null, replyToggle, true));
-
-            var apiToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.LocalApi != null && pref.LocalApi.Enabled };
-            apiToggle.Toggled += delegate { UpdatePreference(delegate(AudioBindings p) { p.LocalApi.Enabled = apiToggle.Checked; }); };
-            string apiSub = owner.LocalApiRunning
-                ? "已监听 127.0.0.1:" + owner.LocalApiPort + "（仅本机只读 JSON-RPC 2.0 / SSE，凭据仅当前用户可读）"
-                : !String.IsNullOrEmpty(owner.LocalApiError) ? "启动失败：" + owner.LocalApiError : "默认关闭 · 开启后供 MyDockFinder / Rainmeter / OBS 等读取电量";
-            extRows.Add(CreateSettingRow("本机只读开放接口（JSON-RPC 2.0）", apiSub, apiToggle, true));
-
-            if (owner.LocalApiRunning) {
-                extRows.Add(CreateSettingRow("接口连接信息", "凭据文件仅当前 Windows 用户可读，不含写入权限", CreateActionButton("复制文件路径", delegate {
-                    copyText(owner.LocalApiSessionPath);
-                    ShowNotice("已复制 api-session.json 路径（令牌请从受保护文件读取）");
-                }), true));
-            }
-
-            bool skinRunningLink = SkinPluginLauncher.IsRunning();
-            var openPluginsBtn = CreateActionButton("前往管理", delegate {
-                SelectPage(ControlCenterPage.DesktopPlugins);
-            });
-            openPluginsBtn.Name = "SettingsOpenDesktopPluginsButton";
-            string pluginsLinkSub = skinRunningLink
-                ? "运行中 · 前往左侧「桌面插件」专页切换 10 套皮肤或调节穿透与透明度"
-                : "已独立为左侧「桌面插件」专页，支持 6 套桌面卡片与 4 套经典紧凑皮肤";
-            var pluginsLinkRow = CreateSettingRow("常驻桌面插件（透明 JSON 皮肤）", pluginsLinkSub, openPluginsBtn, true);
-            pluginsLinkRow.Name = "SettingsDesktopPluginsLinkRow";
-            extRows.Add(pluginsLinkRow);
-
-            for (int i = extRows.Count - 1; i >= 0; i--) extCard.Controls.Add(extRows[i]);
-
-            var h1 = CreateSectionHeading("设备与后台同步", 2);
-            var hAudio = CreateSectionHeading("音源与麦克风绑定", 16);
-            var h2 = CreateSectionHeading("更新与开放接口", 16);
-
-            // DockStyle.Top stacks bottom-to-top in child order
-            root.Controls.Add(extCard);
-            root.Controls.Add(h2);
-            root.Controls.Add(audioCard);
-            root.Controls.Add(hAudio);
-            root.Controls.Add(generalCard);
-            root.Controls.Add(h1);
-            root.Controls.SetChildIndex(extCard, 0);
-            root.Controls.SetChildIndex(h2, 1);
-            root.Controls.SetChildIndex(audioCard, 2);
-            root.Controls.SetChildIndex(hAudio, 3);
-            root.Controls.SetChildIndex(generalCard, 4);
-            root.Controls.SetChildIndex(h1, 5);
-            return root;
-        }
-
-        Control CreateAudioBindingRow(string title, string role, string selectedId, string rowName, string btnName, bool topBorder) {
-            string currentText = String.IsNullOrEmpty(selectedId)
-                ? "当前：自动识别（默认）"
-                : "当前绑定：" + UiState.EndpointName(owner.Audio, selectedId);
-            ControlCenterButton pickBtn = null;
-            pickBtn = CreateActionButton("选择设备", delegate {
-                ClearPickerMenu();
-                var latestPref = DeviceSettings.Current;
-                string latestSelected = latestPref.EndpointFor(role);
-                var autoItem = new ToolStripMenuItem("自动识别（默认）") { Checked = String.IsNullOrEmpty(latestSelected) };
-                autoItem.Click += delegate {
-                    UpdatePreference(delegate(AudioBindings p) { p.SetEndpoint(role, null); }, true);
-                    ShowNotice("已将" + title + "恢复为自动识别");
-                };
-                pickerMenu.Items.Add(autoItem);
-                pickerMenu.Items.Add(new ToolStripSeparator());
-                int flow = role == "microphone" ? 1 : 0;
-                int count = 0;
-                bool selectedFound = false;
-                if (owner.Audio != null && owner.Audio.Devices != null) {
-                    foreach (var dev in owner.Audio.Devices) {
-                        if (dev == null || dev.Flow != flow) continue;
-                        string devId = dev.Id;
-                        string label = String.IsNullOrWhiteSpace(dev.Name) ? "未命名设备" : dev.Name;
-                        bool isSel = AudioControl.SameId(devId, latestSelected);
-                        var item = new ToolStripMenuItem(label.Replace("&", "&&")) { Checked = isSel };
-                        item.Click += delegate {
-                            UpdatePreference(delegate(AudioBindings p) { p.SetEndpoint(role, devId); }, true);
-                            ShowNotice(title + "已绑定至「" + label + "」");
-                        };
-                        pickerMenu.Items.Add(item);
-                        count++;
-                        selectedFound |= isSel;
-                    }
-                }
-                if (count == 0) {
-                    pickerMenu.Items.Add(new ToolStripMenuItem("未发现设备，请先点击刷新列表") { Enabled = false });
-                }
-                if (!String.IsNullOrEmpty(latestSelected) && !selectedFound) {
-                    pickerMenu.Items.Add(new ToolStripMenuItem("当前绑定设备未连接") { Enabled = false, Checked = true });
-                }
-                ThemedContextMenu.Apply(pickerMenu);
-                pickerMenu.Show(pickBtn, new Point(0, pickBtn.Height + 2));
-            });
-            pickBtn.Name = btnName;
-            var row = CreateSettingRow(title, currentText, pickBtn, topBorder);
-            row.Name = rowName;
-            return row;
-        }
-
-        void BeginHotkeyCapture(string slot, ControlCenterButton btn) {
-            if (capturingHotkeySlot == slot) {
-                StopHotkeyCapture(true);
-                return;
-            }
-            StopHotkeyCapture(false);
-            capturingHotkeySlot = slot;
-            capturingHotkeyButton = btn;
-            owner.SetAudioHotkeysSuspended(true);
-            if (btn != null && !btn.IsDisposed) {
-                btn.Text = "按下快捷键…";
-                btn.AccessibleName = "按下快捷键，按 Esc 取消";
-                btn.Focus();
-                btn.Invalidate();
-            }
-            ShowNotice("请按下全局快捷键组合（如 Ctrl+Alt+S 或 F9；Esc 取消，Backspace 清除）");
-        }
-
-        void StopHotkeyCapture(bool restoreUi) {
-            string prevSlot = capturingHotkeySlot;
-            var prevBtn = capturingHotkeyButton;
-            capturingHotkeySlot = null;
-            capturingHotkeyButton = null;
-            if (prevSlot != null) {
-                owner.SetAudioHotkeysSuspended(false);
-                if (restoreUi && prevBtn != null && !prevBtn.IsDisposed) {
-                    var hk = DeviceSettings.Current.AudioHotkeys ?? new AudioHotkeySettings();
-                    string current = hk.ForSlot(prevSlot);
-                    prevBtn.Text = String.IsNullOrEmpty(current) ? "未设置" : current;
-                    prevBtn.AccessibleName = prevBtn.Text;
-                    prevBtn.Invalidate();
-                }
-                if (deferredDataRefresh && !closing && !IsDisposed) RefreshData();
-            }
-        }
-
-        internal bool HandleHotkeyCaptureKey(Keys keyData, bool winDown) {
-            string slot = capturingHotkeySlot;
-            if (slot == null) return false;
-            Keys keyCode = keyData & Keys.KeyCode;
-            if (keyCode == Keys.Escape) {
-                StopHotkeyCapture(true);
-                ShowNotice("已取消快捷键录制");
-                return true;
-            }
-            bool noMods = (keyData & (Keys.Control | Keys.Alt | Keys.Shift)) == Keys.None && !winDown;
-            if (noMods && (keyCode == Keys.Back || keyCode == Keys.Delete)) {
-                StopHotkeyCapture(false);
-                SaveAudioHotkey(slot, null);
-                return true;
-            }
-            if (GlobalHotkeySpec.IsModifierOnly(keyCode)) {
-                return true;
-            }
-            ParsedHotkey parsed;
-            string err;
-            if (!GlobalHotkeySpec.TryFromKeyEvent(keyData, winDown, out parsed, out err)) {
-                ShowNotice(err);
-                return true;
-            }
-            var cur = DeviceSettings.Current.AudioHotkeys ?? new AudioHotkeySettings();
-            foreach (string other in new[] { "toggle", "speaker", "headset" }) {
-                if (other == slot) continue;
-                string existing = cur.ForSlot(other);
-                if (!String.IsNullOrEmpty(existing) && String.Equals(existing, parsed.Canonical, StringComparison.OrdinalIgnoreCase)) {
-                    ShowNotice("快捷键 " + parsed.Canonical + " 已用于另一项音源切换，请更换组合");
-                    return true;
-                }
-            }
-            StopHotkeyCapture(false);
-            SaveAudioHotkey(slot, parsed.Canonical);
-            return true;
-        }
-
-        void SaveAudioHotkey(string slot, string canonical) {
-            UpdatePreference(delegate(AudioBindings p) {
-                if (p.AudioHotkeys == null) p.AudioHotkeys = new AudioHotkeySettings();
-                p.AudioHotkeys.SetSlot(slot, canonical);
-            });
-            if (String.IsNullOrEmpty(canonical)) {
-                ShowNotice("已清除该项音源切换快捷键");
-            } else {
-                string regErr = owner.AudioHotkeyError(slot);
-                ShowNotice(String.IsNullOrEmpty(regErr)
-                    ? "已设置全局快捷键：" + canonical
-                    : "已保存 " + canonical + "，但" + regErr);
-            }
-        }
-
-        Control CreateAudioHotkeyRow(string title, string defaultDesc, string slot, string currentKey, string rowName, string btnName, bool topBorder) {
-            string regErr = owner.AudioHotkeyError(slot);
-            string subtitle = !String.IsNullOrEmpty(regErr)
-                ? "注册失败：" + regErr + " · 点击右侧重新录入"
-                : !String.IsNullOrEmpty(currentKey)
-                    ? defaultDesc + "（当前：" + currentKey + "）"
-                    : defaultDesc + " · 点击右侧录入";
-
-            var box = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty, Padding = Padding.Empty };
-            ControlCenterButton captureBtn = null;
-            string btnLabel = String.IsNullOrEmpty(currentKey) ? "未设置" : currentKey;
-            captureBtn = new ControlCenterButton(btnLabel, palette, dark, subFont, String.IsNullOrEmpty(currentKey) ? ControlCenterButtonVariant.Secondary : ControlCenterButtonVariant.Primary, null, uiScale);
-            captureBtn.Name = btnName;
-            captureBtn.Width = Math.Max(S(118), captureBtn.Width);
-            captureBtn.Margin = new Padding(0, 0, String.IsNullOrEmpty(currentKey) ? 0 : S(6), 0);
-            captureBtn.Click += delegate { BeginHotkeyCapture(slot, captureBtn); };
-            captureBtn.LostFocus += delegate {
-                if (capturingHotkeySlot == slot) StopHotkeyCapture(true);
-            };
-            box.Controls.Add(captureBtn);
-
-            if (!String.IsNullOrEmpty(currentKey)) {
-                var clearBtn = CreateActionButton("清除", delegate {
-                    StopHotkeyCapture(false);
-                    SaveAudioHotkey(slot, null);
-                });
-                clearBtn.Name = btnName + "Clear";
-                clearBtn.Margin = Padding.Empty;
-                box.Controls.Add(clearBtn);
-            }
-            box.PerformLayout();
-            var sz = box.GetPreferredSize(Size.Empty);
-            box.Size = new Size(Math.Max(S(120), sz.Width + S(4)), Math.Max(S(ControlCenterTokens.ButtonHeight), sz.Height));
-
-            var row = CreateSettingRow(title, subtitle, box, topBorder);
-            row.Name = rowName;
-            return row;
-        }
 
         protected override void Dispose(bool disposing) {
             if (disposing) {
+                closing = true;
+                globalSearchExpanded = false;
+                inSizeMove = false;
+                CloseInlineDpiPopup();
+                EnsureSearchOutsideFilter(false);
+                if (searchMotionHandle != null) { SharedMotionDriver.Unsubscribe(searchMotionHandle); searchMotionHandle = null; }
+                if (pageMotionHandle != null) { SharedMotionDriver.Unsubscribe(pageMotionHandle); pageMotionHandle = null; }
                 StopHotkeyCapture(false);
+                noticeTimer.Stop();
                 noticeTimer.Dispose();
                 ClearPickerMenu();
                 pickerMenu.Dispose();
                 skinStateTimer.Stop();
                 skinStateTimer.Dispose();
+                deferredRefreshTimer.Stop();
+                deferredRefreshTimer.Dispose();
                 installTip.Dispose();
-                if (titleFont != null) titleFont.Dispose();
-                if (headingFont != null) headingFont.Dispose();
-                if (bodyFont != null) bodyFont.Dispose();
-                if (subFont != null) subFont.Dispose();
-                if (boldFont != null) boldFont.Dispose();
-                if (subBoldFont != null) subBoldFont.Dispose();
-                if (ownsWindowIcon && windowIcon != null) windowIcon.Dispose();
+                if (supportAssets != null) { supportAssets.Dispose(); supportAssets = null; }
             }
-            base.Dispose(disposing);
+            try {
+                base.Dispose(disposing);
+            } finally {
+                if (disposing) {
+                    if (titleFont != null) { titleFont.Dispose(); titleFont = null; }
+                    if (headingFont != null) { headingFont.Dispose(); headingFont = null; }
+                    if (bodyFont != null) { bodyFont.Dispose(); bodyFont = null; }
+                    if (subFont != null) { subFont.Dispose(); subFont = null; }
+                    if (boldFont != null) { boldFont.Dispose(); boldFont = null; }
+                    if (subBoldFont != null) { subBoldFont.Dispose(); subBoldFont = null; }
+                    if (ownsWindowIcon && !windowIconDisposed && windowIcon != null) { windowIconDisposed = true; windowIcon.Dispose(); }
+                }
+            }
         }
     }
 }
