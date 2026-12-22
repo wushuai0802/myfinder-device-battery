@@ -1164,4 +1164,304 @@ namespace AtkBattery {
             }
         }
     }
+
+    [DataContract] internal sealed class SupporterQqJoinCodeRequestDto {
+        [DataMember(Name="schema")] public int Schema {get;set;}
+        [DataMember(Name="token")] public string Token {get;set;}
+        [DataMember(Name="deviceId")] public string DeviceId {get;set;}
+        [DataMember(Name="qqNumber")] public string QqNumber {get;set;}
+    }
+
+    [DataContract] internal sealed class SupporterQqJoinCodeResponseDto {
+        [DataMember(Name="schema",EmitDefaultValue=false)] public int Schema {get;set;}
+        [DataMember(Name="groupId",EmitDefaultValue=false)] public string GroupId {get;set;}
+        [DataMember(Name="groupName",EmitDefaultValue=false)] public string GroupName {get;set;}
+        [DataMember(Name="joinCode",EmitDefaultValue=false)] public string JoinCode {get;set;}
+        [DataMember(Name="qqNumber",EmitDefaultValue=false)] public string QqNumber {get;set;}
+        [DataMember(Name="tier",EmitDefaultValue=false)] public string Tier {get;set;}
+        [DataMember(Name="tierLabel",EmitDefaultValue=false)] public string TierLabel {get;set;}
+        [DataMember(Name="nick",EmitDefaultValue=false)] public string Nickname {get;set;}
+        [DataMember(Name="expiresAt",EmitDefaultValue=false)] public string ExpiresAt {get;set;}
+        [DataMember(Name="ttlSeconds",EmitDefaultValue=false)] public int TtlSeconds {get;set;}
+        [DataMember(Name="alreadyBound",EmitDefaultValue=false)] public bool AlreadyBound {get;set;}
+        [DataMember(Name="reboundBeforeJoin",EmitDefaultValue=false)] public bool ReboundBeforeJoin {get;set;}
+        [DataMember(Name="error",EmitDefaultValue=false)] public string Error {get;set;}
+        [DataMember(Name="maskedQq",EmitDefaultValue=false)] public string MaskedQq {get;set;}
+    }
+
+    internal sealed class SupporterQqJoinCodeResult {
+        internal readonly bool Success;
+        internal readonly string GroupId;
+        internal readonly string GroupName;
+        internal readonly string JoinCode;
+        internal readonly string QqNumber;
+        internal readonly string TierLabel;
+        internal readonly string ExpiresAt;
+        internal readonly int TtlSeconds;
+        internal readonly bool AlreadyBound;
+        internal readonly bool ReboundBeforeJoin;
+        internal readonly string ErrorCode;
+        internal readonly string Message;
+        internal SupporterQqJoinCodeResult(bool success,string groupId,string groupName,string joinCode,string qqNumber,string tierLabel,string expiresAt,int ttlSeconds,bool alreadyBound,string errorCode,string message,bool reboundBeforeJoin=false) {
+            Success=success;
+            GroupId=groupId??"";
+            GroupName=groupName??"";
+            JoinCode=joinCode??"";
+            QqNumber=qqNumber??"";
+            TierLabel=tierLabel??"";
+            ExpiresAt=expiresAt??"";
+            TtlSeconds=ttlSeconds;
+            AlreadyBound=alreadyBound;
+            ReboundBeforeJoin=reboundBeforeJoin;
+            ErrorCode=errorCode??"";
+            Message=message??"";
+        }
+    }
+
+    // 支持者 VIP QQ 群一次性进群口令客户端（服务端验签支持者感谢码后返回群号与预绑 QQ 的短口令）。
+    internal static class SupporterQqJoinClient {
+        internal const int TimeoutMs=15000;
+        internal const int MaxResponseBytes=16384;
+        internal static Func<string,string,SupporterActivationHttpResponse> TransportOverride {get;set;}
+
+        internal static bool IsValidQqNumber(string raw) {
+            if(String.IsNullOrWhiteSpace(raw))return false;
+            return Regex.IsMatch(raw.Trim(),@"\A[1-9][0-9]{4,11}\z");
+        }
+
+        internal static SupporterQqJoinCodeResult RequestJoinCode(string normalizedToken,string qqNumber,string deviceId=null) {
+            string cleanToken=SupporterBadgeVerifier.NormalizeTokenInput(normalizedToken);
+            string cleanQq=(qqNumber??"").Trim();
+            if(String.IsNullOrEmpty(cleanToken)) {
+                return new SupporterQqJoinCodeResult(false,"","","","","","",0,false,"invalid_token","感谢码无效，请重新激活后再试。");
+            }
+            if(!IsValidQqNumber(cleanQq)) {
+                return new SupporterQqJoinCodeResult(false,"","","","","","",0,false,"invalid_qq","请输入正确的 QQ 号（5–12 位纯数字，不以 0 开头）。");
+            }
+            string devId=deviceId!=null?deviceId.Trim().ToLowerInvariant():SupporterDeviceIdentity.CurrentDeviceId;
+            var reqDto=new SupporterQqJoinCodeRequestDto {Schema=1,Token=cleanToken,DeviceId=devId??"",QqNumber=cleanQq};
+            string bodyJson=SerializeRequest(reqDto);
+            var resp=SendPost(UpdateTrust.SupporterQqJoinCodeUrl,bodyJson);
+            if(resp==null) {
+                return new SupporterQqJoinCodeResult(false,"","","","","","",0,false,"network","无法连接支持者验证服务（fb.ugnas.cc），请检查网络后重试。");
+            }
+            var dto=ParseResponse(resp.Body);
+            if(resp.StatusCode==200&&dto!=null&&!String.IsNullOrWhiteSpace(dto.GroupId)&&!String.IsNullOrWhiteSpace(dto.JoinCode)) {
+                int mins=dto.TtlSeconds>0?Math.Max(1,(int)Math.Ceiling(dto.TtlSeconds/60.0)):30;
+                string msg=dto.ReboundBeforeJoin
+                    ?("已将绑定 QQ 更正为 "+cleanQq+"（旧口令已作废），请在 "+mins+" 分钟内用该 QQ 申请加群。")
+                    :(dto.AlreadyBound
+                        ?("已为你重新签发进群口令（旧口令已作废），请在 "+mins+" 分钟内申请加群。")
+                        :("已获取 VIP 群号与一次性进群口令，请在 "+mins+" 分钟内申请加群。"));
+                return new SupporterQqJoinCodeResult(true,dto.GroupId.Trim(),(dto.GroupName??"").Trim(),dto.JoinCode.Trim(),cleanQq,(dto.TierLabel??"").Trim(),(dto.ExpiresAt??"").Trim(),dto.TtlSeconds,dto.AlreadyBound,"",msg,dto.ReboundBeforeJoin);
+            }
+            return MapError(resp.StatusCode,dto);
+        }
+
+        static SupporterQqJoinCodeResult MapError(int statusCode,SupporterQqJoinCodeResponseDto dto) {
+            string code=dto!=null?(dto.Error??"").Trim().ToLowerInvariant():"";
+            if(code=="tier_required") {
+                return new SupporterQqJoinCodeResult(false,"","","","","","",0,false,code,"当前感谢码档位暂不支持加入 VIP 支持者群，请检查感谢码状态或联系维护者。");
+            }
+            if(code=="qq_already_bound") {
+                string masked=dto!=null&&!String.IsNullOrWhiteSpace(dto.MaskedQq)?("（"+dto.MaskedQq.Trim()+"）"):"";
+                return new SupporterQqJoinCodeResult(false,"","","","","","",0,false,code,"该感谢码已关联 QQ 号"+masked+"。若该 QQ 尚未入群但刚提交过申请，请等待 5 分钟后再更正；如已入群，退群重进请使用原绑定 QQ 号重新取码；确需人工换绑请联系维护者。");
+            }
+            if(code=="device_not_bound") {
+                return new SupporterQqJoinCodeResult(false,"","","","","","",0,false,code,"当前设备尚未完成感谢码激活绑定，请先在客户端完成激活后再获取进群口令。");
+            }
+            if(code=="revoked") {
+                return new SupporterQqJoinCodeResult(false,"","","","","","",0,false,code,"该感谢码已被停用，如有疑问请联系维护者核实。");
+            }
+            if(code=="invalid_qq") {
+                return new SupporterQqJoinCodeResult(false,"","","","","","",0,false,code,"请输入正确的 QQ 号（5–12 位纯数字，不以 0 开头）。");
+            }
+            if(code=="rate_limited"||statusCode==429) {
+                return new SupporterQqJoinCodeResult(false,"","","","","","",0,false,"rate_limited","获取进群口令过于频繁，请稍后再试。");
+            }
+            if(code=="qq_vip_unavailable"||statusCode==503) {
+                return new SupporterQqJoinCodeResult(false,"","","","","","",0,false,"qq_vip_unavailable","VIP 群验证服务暂不可用，请稍后重试。");
+            }
+            if(statusCode==401||code=="invalid_token"||code=="unauthorized") {
+                return new SupporterQqJoinCodeResult(false,"","","","","","",0,false,"invalid_token","感谢码校验未通过，请核对是否原样完整复制。");
+            }
+            return new SupporterQqJoinCodeResult(false,"","","","","","",0,false,String.IsNullOrEmpty(code)?"http_"+statusCode:code,"获取进群口令未通过（HTTP "+statusCode+"），请稍后重试。");
+        }
+
+        static string SerializeRequest(SupporterQqJoinCodeRequestDto dto) {
+            using(var ms=new MemoryStream()) {
+                var ser=new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(SupporterQqJoinCodeRequestDto));
+                ser.WriteObject(ms,dto);
+                return Encoding.UTF8.GetString(ms.ToArray());
+            }
+        }
+
+        static SupporterQqJoinCodeResponseDto ParseResponse(string body) {
+            if(String.IsNullOrWhiteSpace(body))return null;
+            try {
+                return UpdateJson.Read<SupporterQqJoinCodeResponseDto>(Encoding.UTF8.GetBytes(body));
+            }catch(Exception ex) {
+                SafeDiagnostic.Transition("supporter_qq","parse_err:"+ex.GetType().Name);
+                return null;
+            }
+        }
+
+        static SupporterActivationHttpResponse SendPost(string url,string jsonBody) {
+            var overrideFn=TransportOverride;
+            if(overrideFn!=null)return overrideFn(url,jsonBody);
+            try {
+                var req=(System.Net.HttpWebRequest)System.Net.WebRequest.Create(url);
+                req.Method="POST";
+                req.Timeout=TimeoutMs;
+                req.ReadWriteTimeout=TimeoutMs;
+                req.AllowAutoRedirect=false;
+                req.ContentType="application/json; charset=utf-8";
+                req.Accept="application/json";
+                byte[] payload=Encoding.UTF8.GetBytes(jsonBody??"{}");
+                req.ContentLength=payload.Length;
+                using(var reqStream=req.GetRequestStream()) {
+                    reqStream.Write(payload,0,payload.Length);
+                }
+                using(var resp=(System.Net.HttpWebResponse)req.GetResponse()) {
+                    return new SupporterActivationHttpResponse((int)resp.StatusCode,ReadBoundedText(resp.GetResponseStream()));
+                }
+            }catch(System.Net.WebException wex) {
+                var errResp=wex.Response as System.Net.HttpWebResponse;
+                if(errResp!=null) {
+                    using(errResp) {
+                        return new SupporterActivationHttpResponse((int)errResp.StatusCode,ReadBoundedText(errResp.GetResponseStream()));
+                    }
+                }
+                SafeDiagnostic.Transition("supporter_qq","net_err:"+wex.Status);
+                return null;
+            }catch(Exception ex) {
+                SafeDiagnostic.Transition("supporter_qq","http_err:"+ex.GetType().Name);
+                return null;
+            }
+        }
+
+        static string ReadBoundedText(Stream stream) {
+            if(stream==null)return "";
+            using(var ms=new MemoryStream()) {
+                byte[] buf=new byte[2048];
+                int read;
+                while((read=stream.Read(buf,0,buf.Length))>0) {
+                    if(ms.Length+read>MaxResponseBytes)break;
+                    ms.Write(buf,0,read);
+                }
+                return Encoding.UTF8.GetString(ms.ToArray());
+            }
+        }
+    }
+
+    [DataContract] internal sealed class SupporterClaimVaultRequestDto {
+        [DataMember(Name="schema")] public int Schema=1;
+        [DataMember(Name="number")] public long Number;
+        [DataMember(Name="replyKey")] public string ReplyKey;
+    }
+
+    [DataContract] internal sealed class SupporterClaimVaultResponseDto {
+        [DataMember(Name="schema")] public int Schema;
+        [DataMember(Name="number")] public long Number;
+        [DataMember(Name="token")] public string Token;
+        [DataMember(Name="tier")] public string Tier;
+        [DataMember(Name="nick")] public string Nick;
+        [DataMember(Name="error")] public string Error;
+    }
+
+    internal sealed class SupporterClaimVaultResult {
+        internal readonly bool Success;
+        internal readonly string Token;
+        internal readonly string Tier;
+        internal readonly string Nick;
+        internal readonly string ErrorCode;
+        internal readonly string Message;
+        internal SupporterClaimVaultResult(bool success,string token,string tier,string nick,string errorCode,string message) {
+            Success=success;Token=token??"";Tier=tier??"";Nick=nick??"";ErrorCode=errorCode??"";Message=message??"";
+        }
+    }
+
+    // 私密感谢码领取保险库客户端（P0-1：仅凭本机专属 replyKey 取回令牌，公开 GitHub Issue 不再出现明文）。
+    internal static class SupporterClaimVaultClient {
+        internal const int TimeoutMs=15000;
+        internal const int MaxResponseBytes=16384;
+        internal static Func<string,string,SupporterActivationHttpResponse> TransportOverride {get;set;}
+
+        internal static SupporterClaimVaultResult FetchToken(long issueNumber,string replyKey) {
+            if(issueNumber<=0||String.IsNullOrWhiteSpace(replyKey)) {
+                return new SupporterClaimVaultResult(false,"","","","invalid","缺少本地反馈凭证，无法私密领取感谢码。");
+            }
+            string jsonBody;
+            using(var ms=new MemoryStream()) {
+                var ser=new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(SupporterClaimVaultRequestDto));
+                ser.WriteObject(ms,new SupporterClaimVaultRequestDto {Schema=1,Number=issueNumber,ReplyKey=replyKey.Trim()});
+                jsonBody=Encoding.UTF8.GetString(ms.ToArray());
+            }
+            SupporterActivationHttpResponse resp=null;
+            var overrideFn=TransportOverride;
+            if(overrideFn!=null) {
+                resp=overrideFn(UpdateTrust.SupporterClaimVaultFetchUrl,jsonBody);
+            } else {
+                try {
+                    var req=(System.Net.HttpWebRequest)System.Net.WebRequest.Create(UpdateTrust.SupporterClaimVaultFetchUrl);
+                    req.Method="POST";
+                    req.Timeout=TimeoutMs;
+                    req.ReadWriteTimeout=TimeoutMs;
+                    req.AllowAutoRedirect=false;
+                    req.ContentType="application/json; charset=utf-8";
+                    req.Accept="application/json";
+                    byte[] payload=Encoding.UTF8.GetBytes(jsonBody);
+                    req.ContentLength=payload.Length;
+                    using(var s=req.GetRequestStream())s.Write(payload,0,payload.Length);
+                    using(var r=(System.Net.HttpWebResponse)req.GetResponse()) {
+                        resp=new SupporterActivationHttpResponse((int)r.StatusCode,ReadBoundedText(r.GetResponseStream()));
+                    }
+                }catch(System.Net.WebException wex) {
+                    var er=wex.Response as System.Net.HttpWebResponse;
+                    if(er!=null)using(er)resp=new SupporterActivationHttpResponse((int)er.StatusCode,ReadBoundedText(er.GetResponseStream()));
+                    else SafeDiagnostic.Transition("claim_vault","net_err:"+wex.Status);
+                }catch(Exception ex) {
+                    SafeDiagnostic.Transition("claim_vault","http_err:"+ex.GetType().Name);
+                }
+            }
+            if(resp==null) {
+                return new SupporterClaimVaultResult(false,"","","","network","无法连接支持者领取服务（fb.ugnas.cc），请稍后重试。");
+            }
+            SupporterClaimVaultResponseDto dto=null;
+            if(!String.IsNullOrWhiteSpace(resp.Body)) {
+                try { dto=UpdateJson.Read<SupporterClaimVaultResponseDto>(Encoding.UTF8.GetBytes(resp.Body)); }
+                catch(Exception ex) { SafeDiagnostic.Transition("claim_vault","parse_err:"+ex.GetType().Name); }
+            }
+            if(resp.StatusCode==200&&dto!=null&&!String.IsNullOrWhiteSpace(dto.Token)) {
+                return new SupporterClaimVaultResult(true,dto.Token.Trim(),(dto.Tier??"").Trim(),(dto.Nick??"").Trim(),"","已安全取回专属感谢码。");
+            }
+            string code=dto!=null?(dto.Error??"").Trim().ToLowerInvariant():"";
+            if(code=="not_found"||resp.StatusCode==404) {
+                return new SupporterClaimVaultResult(false,"","","","not_found","尚未检测到可私密领取的感谢码，请确认维护者已完成核对。");
+            }
+            if(code=="denied"||resp.StatusCode==403) {
+                return new SupporterClaimVaultResult(false,"","","","denied","本地反馈凭证不匹配，无法领取此工单的感谢码。");
+            }
+            if(code=="revoked") {
+                return new SupporterClaimVaultResult(false,"","","","revoked","该感谢码已被停用，如有疑问请联系维护者。");
+            }
+            if(resp.StatusCode==429||code=="rate_limited") {
+                return new SupporterClaimVaultResult(false,"","","","rate_limited","领取尝试过于频繁，请稍后再试。");
+            }
+            return new SupporterClaimVaultResult(false,"","","",String.IsNullOrEmpty(code)?"http_"+resp.StatusCode:code,"私密领取感谢码未通过（HTTP "+resp.StatusCode+"），请稍后重试。");
+        }
+
+        static string ReadBoundedText(Stream stream) {
+            if(stream==null)return "";
+            using(var ms=new MemoryStream()) {
+                byte[] buf=new byte[2048];
+                int read;
+                while((read=stream.Read(buf,0,buf.Length))>0) {
+                    if(ms.Length+read>MaxResponseBytes)break;
+                    ms.Write(buf,0,read);
+                }
+                return Encoding.UTF8.GetString(ms.ToArray());
+            }
+        }
+    }
 }

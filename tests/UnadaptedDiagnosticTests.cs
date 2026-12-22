@@ -123,9 +123,10 @@ static class UnadaptedDiagnosticTests {
                     Check(ReadNoticeText(ccErr).Contains("设置未保存")&&!ReadNoticeText(ccErr).Contains("已切换支持者勋章样式"),
                         "style button failure does not overwrite save-error notice with success text");
 
+                    ccErr.ConfirmationOverride=delegate{return true;};
                     InvokeControlClick(ccErr.Controls.Find("ClearSupporterTokenButton",true)[0]);
                     Application.DoEvents();
-                    Check(ReadNoticeText(ccErr).Contains("设置未保存")&&!ReadNoticeText(ccErr).Contains("已清除支持者感谢码"),
+                    Check(ReadNoticeText(ccErr).Contains("设置未保存")&&!ReadNoticeText(ccErr).Contains("已清除支持者感谢码")&&!ReadNoticeText(ccErr).Contains("已清除本机支持者记录"),
                         "clear supporter token failure does not overwrite save-error notice");
                     Check(ccErr.Controls.Find("ClearSupporterTokenButton",true).Length==1,"supporter controls remain intact after failed clear");
 

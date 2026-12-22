@@ -805,6 +805,7 @@ namespace AtkBattery {
         [DataMember(Order=87, EmitDefaultValue=false)] public bool KeepOfflineDevicesVisible;
         [DataMember(Order=88, EmitDefaultValue=false)] public string PopupSupporterMode = "card";
         [DataMember(Order=89, EmitDefaultValue=false)] public string SupporterActivationLease;
+        [DataMember(Order=90, EmitDefaultValue=false)] public string SupporterLastQqNumber;
         internal static string NormalizePopupSupporterMode(string mode) {
             if (String.Equals(mode, "compact", StringComparison.OrdinalIgnoreCase)) return "compact";
             if (String.Equals(mode, "off", StringComparison.OrdinalIgnoreCase)) return "off";
@@ -923,6 +924,7 @@ namespace AtkBattery {
             copy.InlineAppVolume=InlineAppVolume;
             copy.SupporterToken=SupporterToken;
             copy.SupporterActivationLease=SupporterActivationLease;
+            copy.SupporterLastQqNumber=SupporterLastQqNumber;
             copy.SupporterBadgeStyle=SupporterBadgeStyle;
             copy.SupporterBadgeTheme=SupporterBadgeTheme;
             copy.HideSupporterBadge=HideSupporterBadge;
@@ -1603,6 +1605,8 @@ namespace AtkBattery {
                 }
                 settings.SupporterActivationLease=sbLease.Length==0?null:sbLease.ToString();
             }
+            string cleanQq=settings.SupporterLastQqNumber==null?"":settings.SupporterLastQqNumber.Trim();
+            settings.SupporterLastQqNumber=SupporterQqJoinClient.IsValidQqNumber(cleanQq)?cleanQq:null;
             string cleanStyle=SupporterBadgeVerifier.NormalizeBadgeStyle(settings.SupporterBadgeStyle);
             settings.SupporterBadgeStyle=String.IsNullOrEmpty(cleanStyle)?null:cleanStyle;
             string cleanTheme=SupporterBadgeVerifier.NormalizeCardTheme(settings.SupporterBadgeTheme);
@@ -1762,6 +1766,7 @@ namespace AtkBattery {
                 while(document.DocumentElement["AppAudioRoutes"]!=null&&document.DocumentElement["AppAudioRoutes"].GetAttribute("type")!="array"&&document.DocumentElement["AppAudioRoutes"].GetAttribute("type")!="object")document.DocumentElement.RemoveChild(document.DocumentElement["AppAudioRoutes"]);
                 while(document.DocumentElement["SupporterToken"]!=null&&document.DocumentElement["SupporterToken"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterToken"]);
                 while(document.DocumentElement["SupporterActivationLease"]!=null&&document.DocumentElement["SupporterActivationLease"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterActivationLease"]);
+                while(document.DocumentElement["SupporterLastQqNumber"]!=null&&document.DocumentElement["SupporterLastQqNumber"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterLastQqNumber"]);
                 while(document.DocumentElement["SupporterBadgeStyle"]!=null&&document.DocumentElement["SupporterBadgeStyle"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterBadgeStyle"]);
                 while(document.DocumentElement["SupporterBadgeTheme"]!=null&&document.DocumentElement["SupporterBadgeTheme"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterBadgeTheme"]);
                 while(document.DocumentElement["HideSupporterBadge"]!=null&&document.DocumentElement["HideSupporterBadge"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["HideSupporterBadge"]);
@@ -1781,8 +1786,38 @@ namespace AtkBattery {
                 settings.HiddenDeviceIds=SanitizeLoadedDeviceIds(settings.HiddenDeviceIds);
                 settings.HiddenNoBatteryDeviceIds=SanitizeLoadedDeviceIds(settings.HiddenNoBatteryDeviceIds);
                 settings.DeviceOrder=SanitizeLoadedDeviceIds(settings.DeviceOrder);
+                settings.SupporterToken=UnprotectSupporterSecret(settings.SupporterToken);
+                settings.SupporterActivationLease=UnprotectSupporterSecret(settings.SupporterActivationLease);
                 Validate(settings);
                 return settings;
+            }
+        }
+        const string SupporterDpapiPrefix="dpapi:v1:";
+        static readonly byte[] SupporterDpapiEntropy=System.Text.Encoding.UTF8.GetBytes("MyFinderDeviceBattery.SupporterSecret.v1");
+        internal static string ProtectSupporterSecret(string plain) {
+            if(String.IsNullOrEmpty(plain))return null;
+            if(plain.StartsWith(SupporterDpapiPrefix,StringComparison.Ordinal))return plain;
+            try {
+                byte[] raw=System.Text.Encoding.UTF8.GetBytes(plain);
+                byte[] enc=System.Security.Cryptography.ProtectedData.Protect(raw,SupporterDpapiEntropy,System.Security.Cryptography.DataProtectionScope.CurrentUser);
+                return SupporterDpapiPrefix+Convert.ToBase64String(enc);
+            }catch(Exception ex) {
+                SafeDiagnostic.Transition("settings","dpapi_protect_err:"+ex.GetType().Name);
+                return plain;
+            }
+        }
+        internal static string UnprotectSupporterSecret(string stored) {
+            if(String.IsNullOrWhiteSpace(stored))return null;
+            string trimmed=stored.Trim();
+            if(!trimmed.StartsWith(SupporterDpapiPrefix,StringComparison.Ordinal))return trimmed;
+            try {
+                string b64=trimmed.Substring(SupporterDpapiPrefix.Length);
+                byte[] enc=Convert.FromBase64String(b64);
+                byte[] raw=System.Security.Cryptography.ProtectedData.Unprotect(enc,SupporterDpapiEntropy,System.Security.Cryptography.DataProtectionScope.CurrentUser);
+                return System.Text.Encoding.UTF8.GetString(raw);
+            }catch(Exception ex) {
+                SafeDiagnostic.Transition("settings","dpapi_unprotect_err:"+ex.GetType().Name);
+                return null;
             }
         }
         static List<string> SanitizeLoadedDeviceIds(List<string> raw) {
@@ -1808,12 +1843,15 @@ namespace AtkBattery {
                 if((attrs&FileAttributes.ReparsePoint)!=0&&!AdaptationEvidence.IsCloudPlaceholderReparsePoint(path))throw new InvalidDataException("Audio settings file cannot be a reparse point");
             }
             bindings=bindings.Clone();Validate(bindings);
+            var diskBindings=bindings.Clone();
+            diskBindings.SupporterToken=ProtectSupporterSecret(diskBindings.SupporterToken);
+            diskBindings.SupporterActivationLease=ProtectSupporterSecret(diskBindings.SupporterActivationLease);
             string directory=Path.GetDirectoryName(Path.GetFullPath(path));
             Directory.CreateDirectory(directory);
             string temporary=Path.Combine(directory,".audio-"+Guid.NewGuid().ToString("N")+".tmp");
             try {
                 using(var output=File.Create(temporary)) {
-                    new DataContractJsonSerializer(typeof(AudioBindings)).WriteObject(output,bindings);
+                    new DataContractJsonSerializer(typeof(AudioBindings)).WriteObject(output,diskBindings);
                     if(output.Length>65536)throw new InvalidDataException("Audio settings file is too large");
                 }
                 for(int attempt=0;attempt<3;attempt++) {

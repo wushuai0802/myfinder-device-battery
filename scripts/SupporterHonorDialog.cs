@@ -47,6 +47,7 @@ namespace AtkBatteryTray {
         readonly Action<string> onPopupModeSelected;
         readonly Action onReplaceToken;
         readonly Action onOpenSponsorPage;
+        readonly Action onOpenVipQqGroup;
         readonly bool isPreviewMode;
 
         readonly BufferedPanel headerBar;
@@ -97,7 +98,8 @@ namespace AtkBatteryTray {
             Action<string> onThemeSelected = null,
             string initialPopupMode = "card",
             Action<string> onPopupModeSelected = null,
-            Action onOpenSponsorPage = null)
+            Action onOpenSponsorPage = null,
+            Action onOpenVipQqGroup = null)
             : base(dark) {
             this.palette = palette ?? ThemePalette.Current(dark);
             this.dark = dark;
@@ -114,6 +116,7 @@ namespace AtkBatteryTray {
             this.onPopupModeSelected = onPopupModeSelected;
             this.onReplaceToken = onReplaceToken;
             this.onOpenSponsorPage = onOpenSponsorPage;
+            this.onOpenVipQqGroup = onOpenVipQqGroup;
 
             canvasBg = VisualDesign.HighContrast ? SystemColors.Window : this.palette.WindowBackground;
             panelSurface = VisualDesign.HighContrast
@@ -610,6 +613,13 @@ namespace AtkBatteryTray {
                     this.onOpenSponsorPage();
                 };
                 buttons.Controls.AddRange(new Control[] { replaceBtn, sponsorBtn, closeBtn });
+            } else if (!isPreviewMode && badge != null && this.onOpenVipQqGroup != null) {
+                var vipQqBtn = new ThemedButton(Theme) { Name = "SupporterHonorVipQqButton", Text = "VIP QQ 群", AutoSize = true };
+                vipQqBtn.Click += delegate {
+                    Close();
+                    this.onOpenVipQqGroup();
+                };
+                buttons.Controls.AddRange(new Control[] { closeBtn, vipQqBtn, replaceBtn });
             } else {
                 buttons.Controls.AddRange(new Control[] { closeBtn, replaceBtn });
             }

@@ -107,17 +107,184 @@ static class ControlCenterTests {
                     Check(!cdRes.Success && cdRes.ErrorCode == "unbind_cooldown" && cdRes.Message.Contains("42 天"),
                         "403 unbind_cooldown maps to friendly remaining days message");
 
-                    // 7) Clearing badge clears SupporterActivationLease too
+                    // 7) Clearing badge asks confirmation; cancel keeps token, confirm clears token, lease, and last QQ
                     currentDev = devA;
                     form.SelectPage(ControlCenterPage.Diagnostics);
                     Application.DoEvents();
                     var clearBtn = FindByName(form, "ClearSupporterTokenButton");
-                    Check(clearBtn != null, "ClearSupporterTokenButton exists for limited token");
+                    Check(clearBtn != null && clearBtn.Text == "仅清除本地记录", "ClearSupporterTokenButton exists with safe label");
+                    form.ConfirmationOverride = delegate { return false; };
                     InvokeClick(clearBtn);
                     Application.DoEvents();
-                    Check(DeviceSettings.Current.SupporterToken == null && DeviceSettings.Current.SupporterActivationLease == null,
-                        "ClearSupporterTokenButton clears both token and activation lease");
+                    Check(DeviceSettings.Current.SupporterToken == limitedTok,
+                        "canceling ClearSupporterTokenButton preserves token");
+                    form.ConfirmationOverride = delegate { return true; };
+                    InvokeClick(clearBtn);
+                    Application.DoEvents();
+                    Check(DeviceSettings.Current.SupporterToken == null && DeviceSettings.Current.SupporterActivationLease == null && DeviceSettings.Current.SupporterLastQqNumber == null,
+                        "confirming ClearSupporterTokenButton clears token, lease, and last QQ");
+
+                    // 8) SupporterQqJoinClient offline checks (no real network)
+                    var origQqTx = SupporterQqJoinClient.TransportOverride;
+                    try {
+                        Check(!SupporterQqJoinClient.IsValidQqNumber("012345") && !SupporterQqJoinClient.IsValidQqNumber("1234") && SupporterQqJoinClient.IsValidQqNumber("591459380"),
+                            "IsValidQqNumber enforces 5-12 digits without leading zero");
+                        var badQq = SupporterQqJoinClient.RequestJoinCode(limitedTok, "abc", devA);
+                        Check(!badQq.Success && badQq.ErrorCode == "invalid_qq", "invalid QQ short-circuits before transport");
+
+                        SupporterQqJoinClient.TransportOverride = delegate(string url, string body) {
+                            Check(url == UpdateTrust.SupporterQqJoinCodeUrl, "QQ join request targets exact relay endpoint");
+                            return new SupporterActivationHttpResponse(200, "{\"schema\":1,\"groupId\":\"1141321904\",\"groupName\":\"My Devices Battery VIP\",\"joinCode\":\"MFQQ-ABCDEFGHJK\",\"qqNumber\":\"591459380\",\"tier\":\"coffee\",\"tierLabel\":\"咖啡支持者\",\"ttlSeconds\":1800,\"alreadyBound\":false,\"reboundBeforeJoin\":true}");
+                        };
+                        var qqRebound = SupporterQqJoinClient.RequestJoinCode(limitedTok, "591459380", devA);
+                        Check(qqRebound.Success && qqRebound.ReboundBeforeJoin && qqRebound.Message.Contains("更正为 591459380"),
+                            "SupporterQqJoinClient surfaces reboundBeforeJoin confirmation copy");
+
+                        SupporterQqJoinClient.TransportOverride = delegate(string url, string body) {
+                            Check(url == UpdateTrust.SupporterQqJoinCodeUrl, "QQ join request targets exact relay endpoint");
+                            return new SupporterActivationHttpResponse(200, "{\"schema\":1,\"groupId\":\"1141321904\",\"groupName\":\"My Devices Battery VIP\",\"joinCode\":\"MFQQ-ABCDEFGHJK\",\"qqNumber\":\"591459380\",\"tier\":\"coffee\",\"tierLabel\":\"咖啡支持者\",\"ttlSeconds\":1800,\"alreadyBound\":false}");
+                        };
+                        var qqOk = SupporterQqJoinClient.RequestJoinCode(limitedTok, "591459380", devA);
+                        Check(qqOk.Success && qqOk.GroupId == "1141321904" && qqOk.JoinCode == "MFQQ-ABCDEFGHJK" && qqOk.TierLabel == "咖啡支持者",
+                            "SupporterQqJoinClient parses valid join code response");
+
+                        SupporterQqJoinClient.TransportOverride = delegate {
+                            return new SupporterActivationHttpResponse(403, "{\"error\":\"tier_required\"}");
+                        };
+                        var qqLow = SupporterQqJoinClient.RequestJoinCode(limitedTok, "591459380", devA);
+                        Check(!qqLow.Success && qqLow.ErrorCode == "tier_required" && qqLow.Message.Contains("档位"),
+                            "tier_required maps to friendly copy");
+
+                        SupporterQqJoinClient.TransportOverride = delegate {
+                            return new SupporterActivationHttpResponse(403, "{\"error\":\"qq_already_bound\",\"maskedQq\":\"591****80\"}");
+                        };
+                        var qqBound = SupporterQqJoinClient.RequestJoinCode(limitedTok, "100001", devA);
+                        Check(!qqBound.Success && qqBound.ErrorCode == "qq_already_bound" && qqBound.Message.Contains("591****80"),
+                            "qq_already_bound preserves maskedQq hint");
+
+                        SupporterQqJoinClient.TransportOverride = delegate {
+                            return new SupporterActivationHttpResponse(403, "{\"error\":\"device_not_bound\"}");
+                        };
+                        Check(SupporterQqJoinClient.RequestJoinCode(limitedTok, "591459380", devA).ErrorCode == "device_not_bound",
+                            "device_not_bound error mapped");
+
+                        SupporterQqJoinClient.TransportOverride = delegate {
+                            return new SupporterActivationHttpResponse(403, "{\"error\":\"revoked\"}");
+                        };
+                        Check(SupporterQqJoinClient.RequestJoinCode(limitedTok, "591459380", devA).ErrorCode == "revoked",
+                            "revoked error mapped");
+
+                        SupporterQqJoinClient.TransportOverride = delegate { return null; };
+                        Check(SupporterQqJoinClient.RequestJoinCode(limitedTok, "591459380", devA).ErrorCode == "network",
+                            "network failure error mapped");
+
+                        using (var qqDlg = new SupporterQqGroupDialog(ThemePalette.Current(true), true, 1f, resolved, limitedTok, "591459380")) {
+                            var qqTb = FindByName(qqDlg, "SupporterQqNumberInput") as TextBox;
+                            var resCard = FindByName(qqDlg, "SupporterQqResultCard");
+                            qqDlg.Opacity = 0;
+                            qqDlg.Show();
+                            Application.DoEvents();
+                            Check(qqDlg.Controls.Count > 0 && qqDlg.FormBorderStyle == FormBorderStyle.None
+                                && qqTb != null && qqTb.Text == "591459380" && qqTb.MaxLength == 24
+                                && qqTb.Parent != null && qqTb.Parent.Name == "SupporterQqInputSurface"
+                                && qqTb.BorderStyle == BorderStyle.None
+                                && FindByName(qqDlg, "SupporterQqHeaderBar") != null
+                                && FindByName(qqDlg, "SupporterQqHeaderCard") != null
+                                && FindByName(qqDlg, "SupporterQqFormCard") != null
+                                && FindByName(qqDlg, "SupporterQqGuideCard") != null
+                                && FindByName(qqDlg, "SupporterQqFetchButton") != null
+                                && FindByName(qqDlg, "SupporterQqCopyGroupButton") != null
+                                && FindByName(qqDlg, "SupporterQqCopyCodeButton") != null
+                                && FindByName(qqDlg, "SupporterQqCopyAllButton") == null
+                                && resCard != null && !resCard.Visible,
+                                "SupporterQqGroupDialog uses frameless chrome, custom QQ input surface, ControlCenterButton, split copy buttons, and MaxLength 24");
+                            qqDlg.ApplyJoinCodeResult(qqOk);
+                            Application.DoEvents();
+                            Check(resCard.Visible
+                                && ((Label)FindByName(qqDlg, "SupporterQqGroupIdValue")).Text.Contains("1141321904")
+                                && ((Label)FindByName(qqDlg, "SupporterQqJoinCodeValue")).Text.Contains("MFQQ-ABCDEFGHJK"),
+                                "SupporterQqGroupDialog ApplyJoinCodeResult expands result card with group ID and join code");
+                            qqDlg.Close();
+                        }
+                        var dirtyQqPref = new AudioBindings { SupporterLastQqNumber = "012bad" };
+                        DeviceSettings.UseTransientConfiguration(dirtyQqPref);
+                        Check(DeviceSettings.Current.SupporterLastQqNumber == null,
+                            "invalid SupporterLastQqNumber is sanitized to null");
+                        var validQqPref = new AudioBindings { SupporterLastQqNumber = "591459380" };
+                        DeviceSettings.UseTransientConfiguration(validQqPref);
+                        Check(DeviceSettings.Current.SupporterLastQqNumber == "591459380",
+                            "valid SupporterLastQqNumber round-trips through DeviceSettings");
+
+                        // P0-1: SupporterClaimVaultClient offline contract checks
+                        var origVaultTx = SupporterClaimVaultClient.TransportOverride;
+                        try {
+                            SupporterClaimVaultClient.TransportOverride = delegate(string url, string body) {
+                                Check(url == UpdateTrust.SupporterClaimVaultFetchUrl && body.Contains("\"number\":123"), "claim vault client targets exact URL and issue number");
+                                return new SupporterActivationHttpResponse(200, "{\"schema\":1,\"number\":123,\"token\":\"" + limitedTok + "\",\"tier\":\"coffee\",\"nick\":\"限次用户\"}");
+                            };
+                            var vaultOk = SupporterClaimVaultClient.FetchToken(123, "test-reply-key");
+                            Check(vaultOk.Success && vaultOk.Token == limitedTok && vaultOk.Tier == "coffee", "claim vault client returns token on 200");
+                            SupporterClaimVaultClient.TransportOverride = delegate { return new SupporterActivationHttpResponse(403, "{\"error\":\"denied\"}"); };
+                            Check(SupporterClaimVaultClient.FetchToken(123, "wrong-key").ErrorCode == "denied", "claim vault client maps 403 denied");
+                            SupporterClaimVaultClient.TransportOverride = delegate { return new SupporterActivationHttpResponse(404, "{\"error\":\"not_found\"}"); };
+                            Check(SupporterClaimVaultClient.FetchToken(123, "key").ErrorCode == "not_found", "claim vault client maps 404 not_found");
+                        } finally {
+                            SupporterClaimVaultClient.TransportOverride = origVaultTx;
+                        }
+
+                        // P1-11: DPAPI persistence hides plaintext token/lease on disk, round-trips cleanly, and keeps legacy plaintext readable
+                        string dpapiFile = Path.Combine(output, "dpapi-settings-test.json");
+                        var secPref = new AudioBindings { SupporterToken = limitedTok, SupporterActivationLease = leaseA, SupporterLastQqNumber = "591459380" };
+                        DeviceSettings.SaveBindings(dpapiFile, secPref);
+                        string rawDisk = File.ReadAllText(dpapiFile);
+                        Check(!rawDisk.Contains("MF-SUP1.") && !rawDisk.Contains("MF-LEASE1.") && rawDisk.Contains("dpapi:v1:"),
+                            "SaveBindings encrypts SupporterToken and SupporterActivationLease with DPAPI");
+                        var reloaded = DeviceSettings.LoadBindings(dpapiFile);
+                        Check(reloaded.SupporterToken == limitedTok && reloaded.SupporterActivationLease == leaseA && reloaded.SupporterLastQqNumber == "591459380",
+                            "LoadBindings decrypts DPAPI SupporterToken and lease losslessly");
+                        File.WriteAllText(dpapiFile, rawDisk.Replace(DeviceSettings.ProtectSupporterSecret(limitedTok), limitedTok).Replace(DeviceSettings.ProtectSupporterSecret(leaseA), leaseA));
+                        var legacyPlain = DeviceSettings.LoadBindings(dpapiFile);
+                        Check(legacyPlain.SupporterToken == limitedTok && legacyPlain.SupporterActivationLease == leaseA,
+                            "LoadBindings stays backward compatible with legacy plaintext token/lease");
+                        if (File.Exists(dpapiFile)) File.Delete(dpapiFile);
+                    } finally {
+                        SupporterQqJoinClient.TransportOverride = origQqTx;
+                    }
                     form.Close();
+                }
+
+                // 9) supporter tier (¥1+) also exposes VIP QQ group entry in Diagnostics, HonorDialog, and QqGroupDialog
+                currentDev = devA;
+                string supLimitedTok = BuildTestLimitedSupporterToken(tokenRsa, "普通支持者", "star", "supporter", "sup-20261222-sup01", 3);
+                string supLeaseA = BuildTestLease(leaseRsa, supLimitedTok, devA, "supporter", 1, 3);
+                SupporterActivationClient.TransportOverride = delegate(string url, string body) {
+                    return new SupporterActivationHttpResponse(200, "{\"schema\":1,\"lease\":\"" + supLeaseA + "\",\"usedDevices\":1,\"maxDevices\":3,\"alreadyBound\":false}");
+                };
+                using (var supFix = new Fixture("supporter-tier-qq-test", "dark")) {
+                    supFix.Owner.ShowControlCenter(ControlCenterPage.Diagnostics);
+                    var supForm = supFix.Owner.ActiveControlCenter;
+                    Application.DoEvents();
+                    string supErr;
+                    Check(supForm.ApplySupporterToken(supLimitedTok, out supErr) && supErr == null, "ApplySupporterToken activates supporter tier: " + supErr);
+                    Application.DoEvents();
+                    var supResolved = SupporterBadgeVerifier.ResolveActive(DeviceSettings.Current);
+                    Check(supResolved != null && !supResolved.IsCoffeeOrHigher && supResolved.TierLabel == "支持者",
+                        "supporter tier stays distinct from coffee/founder direct update tier");
+                    Check(FindByName(supForm, "OpenSupporterQqGroupButton") != null,
+                        "supporter tier exposes OpenSupporterQqGroupButton in Diagnostics");
+                    using (var honorDlg = new SupporterHonorDialog(ThemePalette.Current(true), true, 1f, supResolved, true, null, null, null, null, null, "card", null, null, delegate { })) {
+                        Check(FindByName(honorDlg, "SupporterHonorVipQqButton") != null,
+                            "supporter tier exposes SupporterHonorVipQqButton in SupporterHonorDialog");
+                    }
+                    using (var supQqDlg = new SupporterQqGroupDialog(ThemePalette.Current(true), true, 1f, supResolved, supLimitedTok, "100001")) {
+                        var headerTitle = FindByName(supQqDlg, "SupporterQqHeaderTitleLabel") as Label;
+                        var intro = FindByName(supQqDlg, "SupporterQqGroupIntroLabel") as Label;
+                        Check(supQqDlg.Controls.Count > 0 && headerTitle != null && headerTitle.Text.Contains("支持者")
+                            && intro != null && !String.IsNullOrWhiteSpace(intro.Text)
+                            && FindByName(supQqDlg, "SupporterQqFetchButton") != null,
+                            "supporter tier can instantiate SupporterQqGroupDialog");
+                    }
+                    supForm.Close();
                 }
             }
         } finally {
@@ -645,6 +812,47 @@ static class ControlCenterTests {
                 }
                 menu.Close();
                 menu.Dispose();
+                Application.DoEvents();
+            }
+        }
+        // Render SupporterQqGroupDialog dark/light initial and expanded result screenshots (synthetic demo data only)
+        var demoBadge = new SupporterBadgeInfo("咖啡体验官", "star", "coffee", "咖啡支持者", "2026-12-22", "demo", 3, 1, 3);
+        var demoResult = new SupporterQqJoinCodeResult(
+            true,
+            "1141321904",
+            "My Devices Battery VIP",
+            "MFQQ-DEMO234567",
+            "100012345",
+            "咖啡支持者",
+            "2026-12-22T23:59:00+08:00",
+            1800,
+            false,
+            "",
+            "已获取 VIP 群号与一次性进群口令，请在 30 分钟内申请加群。");
+        foreach (string theme in themes) {
+            bool isDark = theme == "dark";
+            using (var qqDlg = new SupporterQqGroupDialog(ThemePalette.Current(isDark), isDark, 1f, demoBadge, "MF-SUP1.DEMO.DEMO", "100012345")) {
+                qqDlg.Show();
+                Application.DoEvents();
+                qqDlg.PerformLayout();
+                Application.DoEvents();
+                using (var bmp = new Bitmap(qqDlg.Width, qqDlg.Height)) {
+                    qqDlg.DrawToBitmap(bmp, new Rectangle(0, 0, qqDlg.Width, qqDlg.Height));
+                    string fileInit = Path.Combine(shotDir, "qq-vip-dialog-" + theme + "-initial.png");
+                    bmp.Save(fileInit, ImageFormat.Png);
+                    Check(File.Exists(fileInit) && new FileInfo(fileInit).Length > 1000, "rendered screenshot saved: " + Path.GetFileName(fileInit));
+                }
+                qqDlg.ApplyJoinCodeResult(demoResult);
+                Application.DoEvents();
+                qqDlg.PerformLayout();
+                Application.DoEvents();
+                using (var bmp2 = new Bitmap(qqDlg.Width, qqDlg.Height)) {
+                    qqDlg.DrawToBitmap(bmp2, new Rectangle(0, 0, qqDlg.Width, qqDlg.Height));
+                    string fileRes = Path.Combine(shotDir, "qq-vip-dialog-" + theme + "-result.png");
+                    bmp2.Save(fileRes, ImageFormat.Png);
+                    Check(File.Exists(fileRes) && new FileInfo(fileRes).Length > 1000, "rendered screenshot saved: " + Path.GetFileName(fileRes));
+                }
+                qqDlg.Close();
                 Application.DoEvents();
             }
         }
@@ -3045,6 +3253,7 @@ static class ControlCenterTests {
                     Application.DoEvents();
                     var clearBtn = FindByName(form, "ClearSupporterTokenButton");
                     Check(clearBtn != null, "activated card exposes ClearSupporterTokenButton");
+                    form.ConfirmationOverride = delegate { return true; };
                     InvokeClick(clearBtn);
                     Application.DoEvents();
                     Check(DeviceSettings.Current.SupporterToken == null && DeviceSettings.Current.SupporterBadgeStyle == null && !DeviceSettings.Current.HideSupporterBadge,

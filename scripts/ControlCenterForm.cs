@@ -1921,6 +1921,13 @@ namespace AtkBatteryTray {
             rail.ActiveSupporterCardTheme = pref != null ? pref.SupporterBadgeTheme : null;
         }
 
+        internal Func<string, string, bool> ConfirmationOverride;
+
+        bool ConfirmAction(string title, string message) {
+            if (ConfirmationOverride != null) return ConfirmationOverride(title, message);
+            return ThemedMessage.Show(this, title, message, MessageBoxButtons.YesNo, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+        }
+
         internal bool ApplySupporterToken(string rawToken, out string error) {
             SupporterBadgeInfo badge;
             if (!SupporterBadgeVerifier.TryVerify(rawToken, out badge, out error)) return false;
@@ -1936,6 +1943,7 @@ namespace AtkBatteryTray {
                 badge = badge.WithBinding(res.UsedDevices, res.MaxDevices);
             }
             if (!UpdatePreference(delegate(AudioBindings p) {
+                if (!String.Equals(p.SupporterToken, cleanToken, StringComparison.Ordinal)) p.SupporterLastQqNumber = null;
                 p.SupporterToken = cleanToken;
                 p.SupporterActivationLease = lease;
                 p.SupporterBadgeStyle = badge.BadgeStyle;
@@ -1948,7 +1956,7 @@ namespace AtkBatteryTray {
             string suffix = badge.RequiresDeviceActivation
                 ? ("（已绑定 " + badge.BoundUsedDevices + "/" + badge.BoundMaxDevices + " 台，同步解锁典藏桌面皮肤）")
                 : "（同步解锁典藏桌面皮肤）";
-            ShowNotice("已激活支持者小勋章：" + badge.Glyph + " " + badge.Nickname + suffix);
+            ShowNotice("已激活「" + badge.TierLabel + "」：" + badge.Glyph + " " + badge.Nickname + suffix + "。若你已在 VIP QQ 群，打开「VIP QQ 群」用原 QQ 点一次获取口令关联新档位（无需退群），再回群发 /同步名片 立即升级。");
             return true;
         }
 
@@ -1957,12 +1965,9 @@ namespace AtkBatteryTray {
             var pref = DeviceSettings.Current;
             var active = SupporterBadgeVerifier.ResolveActive(pref);
             if (active == null || !active.RequiresDeviceActivation) return;
-            if (ThemedMessage.Show(
-                this,
+            if (!ConfirmAction(
                 "解绑本机名额",
-                "解绑后将释放此感谢码的 1 个设备名额，本机将恢复为未激活状态。\r\n提示：每 90 天仅可自助换机解绑 1 次，确定解绑吗？",
-                MessageBoxButtons.YesNo,
-                MessageBoxDefaultButton.Button2) != DialogResult.Yes) {
+                "解绑后将释放此感谢码的 1 个设备名额，本机将恢复为未激活状态。\r\n提示：每 90 天仅可自助换机解绑 1 次，且解绑不影响你已加入的 VIP QQ 群身份。确定解绑吗？")) {
                 return;
             }
             string cleanToken = SupporterBadgeVerifier.NormalizeTokenInput(pref.SupporterToken);
@@ -1979,6 +1984,7 @@ namespace AtkBatteryTray {
                                 if (UpdatePreference(delegate(AudioBindings p) {
                                     p.SupporterToken = null;
                                     p.SupporterActivationLease = null;
+                                    p.SupporterLastQqNumber = null;
                                     p.SupporterBadgeStyle = null;
                                     p.SupporterBadgeTheme = null;
                                     p.HideSupporterBadge = false;
@@ -2065,6 +2071,9 @@ namespace AtkBatteryTray {
                 },
                 delegate {
                     if (!closing && !IsDisposed) SelectPage(ControlCenterPage.Diagnostics);
+                },
+                delegate {
+                    if (!closing && !IsDisposed) OpenSupporterQqGroupDialog();
                 })) {
                 dlg.ShowDialog(this);
             }
@@ -2081,12 +2090,36 @@ namespace AtkBatteryTray {
             }
         }
 
+        void OpenSupporterQqGroupDialog() {
+            var pref = DeviceSettings.Current;
+            var badge = SupporterBadgeVerifier.ResolveActive(pref);
+            if (badge == null) {
+                ShowNotice("请先激活支持者感谢码后再加入 VIP 支持者群。");
+                return;
+            }
+            using (var dlg = new SupporterQqGroupDialog(
+                palette,
+                dark,
+                uiScale,
+                badge,
+                pref != null ? pref.SupporterToken : null,
+                pref != null ? pref.SupporterLastQqNumber : null,
+                delegate(string acceptedQq) {
+                    if (!closing && !IsDisposed && SupporterQqJoinClient.IsValidQqNumber(acceptedQq)) {
+                        UpdatePreference(delegate(AudioBindings p) { p.SupporterLastQqNumber = acceptedQq.Trim(); });
+                    }
+                })) {
+                dlg.ShowDialog(this);
+            }
+        }
+
         void OpenSupporterTokenDialog() {
             var pref = DeviceSettings.Current;
             using (var dlg = new SupporterTokenDialog(dark, pref != null ? pref.SupporterToken : null)) {
                 if (dlg.ShowDialog(this) == DialogResult.OK && dlg.VerifiedBadge != null) {
                     if (closing || IsDisposed) return;
                     if (!UpdatePreference(delegate(AudioBindings p) {
+                        if (!String.Equals(p.SupporterToken, dlg.NormalizedToken, StringComparison.Ordinal)) p.SupporterLastQqNumber = null;
                         p.SupporterToken = dlg.NormalizedToken;
                         p.SupporterActivationLease = dlg.ActivatedLease;
                         p.SupporterBadgeStyle = dlg.VerifiedBadge.BadgeStyle;
@@ -2096,7 +2129,7 @@ namespace AtkBatteryTray {
                     string suffix = dlg.VerifiedBadge.RequiresDeviceActivation
                         ? ("（已绑定 " + dlg.VerifiedBadge.BoundUsedDevices + "/" + dlg.VerifiedBadge.BoundMaxDevices + " 台，同步解锁典藏桌面皮肤）")
                         : "（同步解锁典藏桌面皮肤）";
-                    ShowNotice("已激活支持者小勋章：" + dlg.VerifiedBadge.Glyph + " " + dlg.VerifiedBadge.Nickname + suffix);
+                    ShowNotice("已激活「" + dlg.VerifiedBadge.TierLabel + "」：" + dlg.VerifiedBadge.Glyph + " " + dlg.VerifiedBadge.Nickname + suffix + "。若你已在 VIP QQ 群，打开「VIP QQ 群」用原 QQ 点一次获取口令关联新档位（无需退群），再回群发 /同步名片 立即升级。");
                 }
             }
         }

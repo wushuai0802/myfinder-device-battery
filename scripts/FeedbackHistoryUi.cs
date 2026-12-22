@@ -13,7 +13,7 @@ namespace AtkBatteryTray {
         const string EmptyText="还没有在程序里提交过反馈。通过浏览器提交的反馈不会出现在这里。";
         readonly RecordList records;readonly TextBox comments=new TextBox();readonly Label status,emptyRecords,warning;readonly ThemedSection listCard;
         readonly ToolTip recordTip=new ToolTip();
-        readonly ThemedButton refresh,web,supplement,delete,activateBadgeBtn;string detectedSupporterToken;readonly object pendingGate=new object();CancellationTokenSource pending;bool busy,loading;
+        readonly ThemedButton refresh,web,supplement,delete,activateBadgeBtn;string detectedSupporterToken;bool canClaimVault;readonly object pendingGate=new object();CancellationTokenSource pending;bool busy,loading;
         readonly object reloadGate=new object();bool watching,reloadRequested,reloadQueued;int reloadGeneration;
         internal MyFeedbackDialog(FeedbackReplies service,FeedbackReport snapshot,bool dark,Action<string> openLink=null,long selected=0,Func<string,bool> confirmation=null,Action<string> activateSupporterToken=null,Action<string,string> activateSupporterWithLease=null):base(dark){
             if(service==null||service.Store==null)throw new ArgumentNullException("service");
@@ -216,6 +216,7 @@ namespace AtkBatteryTray {
         void Buttons(){
             var record=Selected;refresh.Enabled=!busy&&records.Items.Count>0;web.Enabled=false;web.Visible=false;delete.Enabled=!busy&&record!=null;supplement.Enabled=!busy&&record!=null&&record.MaySupplement;
             detectedSupporterToken=null;
+            canClaimVault=false;
             if((activateSupporter!=null||activateSupporterLease!=null)&&record!=null){
                 string foundToken;SupporterBadgeInfo parsedBadge;
                 if(SupporterBadgeVerifier.TryExtractValidToken(comments.Text,out foundToken,out parsedBadge)){
@@ -223,14 +224,72 @@ namespace AtkBatteryTray {
                     if(!String.Equals(curTok,foundToken,StringComparison.Ordinal)){
                         detectedSupporterToken=foundToken;
                     }
+                } else if(record.ReplyKey!=null&&record.Number>0&&!String.IsNullOrEmpty(comments.Text)
+                    &&(comments.Text.Contains("私密领取")||comments.Text.Contains("一键领取")||comments.Text.Contains("已核对你的赞赏记录")||comments.Text.Contains("感谢码已隐藏"))) {
+                    canClaimVault=true;
                 }
             }
-            activateBadgeBtn.Visible=!String.IsNullOrEmpty(detectedSupporterToken);
-            activateBadgeBtn.Enabled=!busy&&!String.IsNullOrEmpty(detectedSupporterToken);
+            activateBadgeBtn.Text=canClaimVault?"一键领取并激活支持者勋章":"一键激活支持者勋章";
+            activateBadgeBtn.Visible=!String.IsNullOrEmpty(detectedSupporterToken)||canClaimVault;
+            activateBadgeBtn.Enabled=!busy&&(!String.IsNullOrEmpty(detectedSupporterToken)||canClaimVault);
         }
         void ActivateDetectedSupporterToken(){
+            if((activateSupporter==null&&activateSupporterLease==null)||busy)return;
+            if(canClaimVault&&String.IsNullOrEmpty(detectedSupporterToken)) {
+                var sel=Selected;
+                if(sel==null||sel.Number<=0||String.IsNullOrEmpty(sel.ReplyKey))return;
+                long issueNum=sel.Number;
+                string rk=sel.ReplyKey;
+                busy=true;
+                Buttons();
+                status.Text="正在凭本机凭证私密领取感谢码…";
+                ThreadPool.QueueUserWorkItem(delegate {
+                    var fetched=SupporterClaimVaultClient.FetchToken(issueNum,rk);
+                    if(fetched==null||!fetched.Success||String.IsNullOrEmpty(fetched.Token)) {
+                        PostUi(delegate {
+                            busy=false;
+                            status.Text=fetched!=null?fetched.Message:"私密领取失败，请稍后重试。";
+                            Buttons();
+                        });
+                        return;
+                    }
+                    SupporterBadgeInfo parsedVault;string verifyErr;
+                    if(!SupporterBadgeVerifier.TryVerify(fetched.Token,out parsedVault,out verifyErr)) {
+                        PostUi(delegate {
+                            busy=false;
+                            status.Text=verifyErr??"领取到的感谢码校验未通过。";
+                            Buttons();
+                        });
+                        return;
+                    }
+                    string cleanTok=SupporterBadgeVerifier.NormalizeTokenInput(fetched.Token);
+                    if(!parsedVault.RequiresDeviceActivation) {
+                        PostUi(delegate {
+                            busy=false;
+                            if(activateSupporterLease!=null)activateSupporterLease(cleanTok,null);
+                            else activateSupporter(cleanTok);
+                            status.Text="已私密领取并激活支持者勋章！";
+                            Buttons();
+                        });
+                        return;
+                    }
+                    SupporterActivationResult actRes=SupporterActivationClient.Activate(cleanTok);
+                    PostUi(delegate {
+                        busy=false;
+                        if(actRes!=null&&actRes.Success) {
+                            if(activateSupporterLease!=null)activateSupporterLease(cleanTok,actRes.Lease);
+                            else activateSupporter(cleanTok);
+                            status.Text=actRes.Message;
+                        } else {
+                            status.Text=actRes!=null?actRes.Message:"激活失败，请稍后重试。";
+                        }
+                        Buttons();
+                    });
+                });
+                return;
+            }
             string tok=detectedSupporterToken;
-            if(String.IsNullOrEmpty(tok)||(activateSupporter==null&&activateSupporterLease==null)||busy)return;
+            if(String.IsNullOrEmpty(tok))return;
             SupporterBadgeInfo parsed;string err;
             if(!SupporterBadgeVerifier.TryVerify(tok,out parsed,out err)){
                 status.Text=err??"感谢码校验未通过。";

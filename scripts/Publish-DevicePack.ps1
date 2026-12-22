@@ -1,6 +1,7 @@
 ﻿param(
     [Parameter(Mandatory=$true)][string]$PrivateKeyPath,
     [switch]$DryRun,
+    [switch]$NotifyQqVip,
     [ValidatePattern('^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$')]
     [string]$Repository='wushuai0802/myfinder-device-battery'
 )
@@ -107,6 +108,16 @@ try {
         }
     }
     Write-Output "Published and downloaded/verified device pack $version; sha256=$hash"
+    if($NotifyQqVip) {
+        $notifyScript=Join-Path $root '.ai\release\Notify-QqVipDevicePack.ps1'
+        if(Test-Path -LiteralPath $notifyScript -PathType Leaf) {
+            try {
+                & $notifyScript -PackVersion ([string]$version) -Sha256 $hash
+            } catch {
+                Write-Warning ('VIP QQ 群热更新播报未成功（主数据包已正常发布）：'+$_.Exception.Message)
+            }
+        }
+    }
 } finally {
     # Only this invocation's uniquely named TEMP directory is removed.
     if(Test-Path -LiteralPath $work){Remove-Item -LiteralPath $work -Recurse -Force}

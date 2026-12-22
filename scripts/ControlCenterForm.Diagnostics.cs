@@ -28,7 +28,7 @@ namespace AtkBatteryTray {
             string code = CurrentSupporterClaimCode;
             using (var dlg = new SupporterClaimDialog(palette, dark, code, owner.FeedbackReplies.Store)) {
                 if (dlg.ShowDialog(this) == DialogResult.OK) {
-                    ShowNotice("登记已发送！维护者核对后将把感谢码直接回复到「我的反馈」");
+                    ShowNotice("登记已发送！维护者通常当日内完成核对，核对后将存入私密领取通道并通知到「我的反馈」");
                 }
             }
         }
@@ -513,6 +513,10 @@ namespace AtkBatteryTray {
                 changeTokenBtn.Name = "ActivateSupporterTokenButton";
                 changeTokenBtn.Margin = Sp(0, 0, 8, 4);
                 actionRow.Controls.AddRange(new Control[] { showRailToggle, showRailLbl, customizeHonorBtn, changeTokenBtn });
+                var qqGroupBtn = CreateActionButton("VIP QQ 群", delegate { OpenSupporterQqGroupDialog(); });
+                qqGroupBtn.Name = "OpenSupporterQqGroupButton";
+                qqGroupBtn.Margin = Sp(0, 0, 8, 4);
+                actionRow.Controls.Add(qqGroupBtn);
                 if (activeBadge.RequiresDeviceActivation) {
                     var unbindBtn = CreateActionButton(unbindingSupporter ? "解绑中…" : "解绑本机名额", delegate { UnbindCurrentSupporterDevice(); });
                     unbindBtn.Name = "UnbindSupporterDeviceButton";
@@ -520,16 +524,22 @@ namespace AtkBatteryTray {
                     unbindBtn.Margin = Sp(0, 0, 8, 4);
                     actionRow.Controls.Add(unbindBtn);
                 }
-                var clearTokenBtn = CreateActionButton("清除勋章", delegate {
+                var clearTokenBtn = CreateActionButton("仅清除本地记录", delegate {
+                    if (!ConfirmAction(
+                        "仅清除本地记录",
+                        "清除前请确认已备份感谢码；此操作仅删除本机记录，不会释放电脑绑定名额（换电脑请用「解绑本机名额」）。确定清除吗？")) {
+                        return;
+                    }
                     if (UpdatePreference(delegate(AudioBindings p) {
                         p.SupporterToken = null;
                         p.SupporterActivationLease = null;
+                        p.SupporterLastQqNumber = null;
                         p.SupporterBadgeStyle = null;
                         p.SupporterBadgeTheme = null;
                         p.HideSupporterBadge = false;
                     })) {
                         SyncSupporterRail();
-                        ShowNotice("已清除支持者感谢码");
+                        ShowNotice("已清除本机支持者记录");
                     }
                 });
                 clearTokenBtn.Name = "ClearSupporterTokenButton";
@@ -768,7 +778,7 @@ namespace AtkBatteryTray {
                 "✦ 支持者",
                 "¥1 / ¥5 / ¥6.60",
                 "最多绑定 3 台设备",
-                "全套 8 款徽章 × 5 套金属质感荣誉卡 · 6 套典藏透明桌面皮肤 · 展示卡流光常驻 · 桌搭海报 4 套典藏底纹与专属落款",
+                "全套 8 款徽章 × 5 套金属质感荣誉卡 · 6 套典藏透明桌面皮肤 · 展示卡流光常驻 · 桌搭海报 4 套典藏底纹与专属落款 · 专属 VIP QQ 群（同步正式/测试版压缩包，群内「项目支持者」称号）",
                 supAccent,
                 VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(palette.Card, supAccent, dark ? 15 : 9),
                 VisualDesign.HighContrast ? palette.Accent : Color.FromArgb(dark ? 95 : 75, supAccent),
@@ -779,7 +789,7 @@ namespace AtkBatteryTray {
                 "☕ 咖啡支持者（推荐）",
                 "¥9.90",
                 "最多绑定 3 台设备",
-                "含支持者全部权益 + 程序内一键高速直连更新通道（断点续传免网盘）",
+                "含支持者全部权益 + 程序内一键高速直连更新通道（断点续传免网盘免手动解压） · 群内「咖啡支持者」称号与双倍许愿票权",
                 coffeeAccent,
                 VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(palette.Card, coffeeAccent, dark ? 18 : 11),
                 VisualDesign.HighContrast ? palette.Accent : Color.FromArgb(dark ? 115 : 92, coffeeAccent),
@@ -790,7 +800,7 @@ namespace AtkBatteryTray {
                 "★ 核心赞助者（曜金尊享）",
                 "¥19.90 / ¥50",
                 "最多绑定 5 台设备",
-                "含咖啡支持者全部权益 + 曜金皇冠专属荣誉铭牌 · 更高直连速率配额",
+                "含咖啡支持者全部权益 + 曜金皇冠专属荣誉铭牌 · 更高直连速率配额 · 群内「核心赞助者」称号与三倍许愿票权",
                 founderAccent,
                 VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(palette.Card, founderAccent, dark ? 22 : 14),
                 VisualDesign.HighContrast ? palette.Accent : Color.FromArgb(dark ? 140 : 110, founderAccent),
