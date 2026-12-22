@@ -24,7 +24,10 @@ namespace AtkBattery {
         internal const string MirrorManifestUrl="https://fb.ugnas.cc/update/v2/latest.json";
         internal const string MirrorManifestSigUrl="https://fb.ugnas.cc/update/v2/latest.json.sig";
         internal const string SponsorDownloadPrefix="https://fb.ugnas.cc/update/v2/sponsor/";
+        internal const string SupporterActivateUrl="https://fb.ugnas.cc/supporter/v1/activate";
+        internal const string SupporterDeactivateUrl="https://fb.ugnas.cc/supporter/v1/deactivate";
         internal const string SupporterTokenHeader="X-MyFinder-Supporter";
+        internal const string SupporterDeviceHeader="X-MyFinder-Device";
         internal const long MaxDownloadBytes=100L*1024*1024;
         internal const long MaxExpandedBytes=512L*1024*1024;
         internal static string ZipName(string version){return "myfinder-device-battery-v"+UpdateVersion.Parse(version)+"-windows-x64.zip";}

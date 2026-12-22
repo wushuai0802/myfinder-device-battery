@@ -19,6 +19,116 @@ static class ControlCenterTests {
         checks++;
     }
 
+    static string BuildTestLimitedSupporterToken(System.Security.Cryptography.RSACryptoServiceProvider rsa, string nickname, string badge, string tier, string tokenId, int maxDevices) {
+        string json = "{\"v\":1,\"app\":\"myfinder-device-battery\",\"nick\":\"" + nickname + "\",\"badge\":\"" + badge + "\",\"tier\":\"" + tier + "\",\"issued\":\"2026-12-22\",\"key_id\":\"primary\",\"jti\":\"" + tokenId + "\",\"max_dev\":" + maxDevices + "}";
+        byte[] payload = System.Text.Encoding.UTF8.GetBytes(json);
+        byte[] sig = rsa.SignData(payload, System.Security.Cryptography.CryptoConfig.MapNameToOID("SHA256"));
+        return SupporterBadgeVerifier.TokenPrefix + EncodeSupporterBase64Url(payload) + "." + EncodeSupporterBase64Url(sig);
+    }
+
+    static string BuildTestLease(System.Security.Cryptography.RSACryptoServiceProvider leaseRsa, string normalizedToken, string deviceId, string tier, int used, int max) {
+        string th = SupporterBadgeVerifier.ComputeTokenSha256Hex(normalizedToken);
+        string json = "{\"v\":1,\"app\":\"myfinder-device-battery\",\"token_hash\":\"" + th + "\",\"device_id\":\"" + deviceId + "\",\"tier\":\"" + tier + "\",\"max_dev\":" + max + ",\"used_dev\":" + used + ",\"bound_at\":\"2026-12-22T08:00:00Z\",\"key_id\":\"lease-2026\"}";
+        byte[] payload = System.Text.Encoding.UTF8.GetBytes(json);
+        byte[] sig = leaseRsa.SignData(payload, System.Security.Cryptography.CryptoConfig.MapNameToOID("SHA256"));
+        return SupporterActivationLeaseVerifier.LeasePrefix + EncodeSupporterBase64Url(payload) + "." + EncodeSupporterBase64Url(sig);
+    }
+
+    static void SupporterActivationSchemeALifecycleRegression() {
+        var origPref = DeviceSettings.Current.Clone();
+        var origPub = SupporterBadgeVerifier.PublicKeyOverride;
+        var origLeasePub = SupporterActivationLeaseVerifier.LeasePublicKeyOverride;
+        var origDev = SupporterDeviceIdentity.DeviceIdProviderOverride;
+        var origTx = SupporterActivationClient.TransportOverride;
+        string devA = new string('a', 64);
+        string devB = new string('b', 64);
+        string currentDev = devA;
+        try {
+            using (var tokenRsa = new System.Security.Cryptography.RSACryptoServiceProvider(2048))
+            using (var leaseRsa = new System.Security.Cryptography.RSACryptoServiceProvider(2048)) {
+                tokenRsa.PersistKeyInCsp = false;
+                leaseRsa.PersistKeyInCsp = false;
+                SupporterBadgeVerifier.PublicKeyOverride = tokenRsa.ToXmlString(false);
+                SupporterActivationLeaseVerifier.LeasePublicKeyOverride = leaseRsa.ToXmlString(false);
+                SupporterDeviceIdentity.DeviceIdProviderOverride = delegate { return currentDev; };
+
+                string legacyTok = BuildTestSupporterToken(tokenRsa, "老码用户", "star", "supporter");
+                string limitedTok = BuildTestLimitedSupporterToken(tokenRsa, "限次用户", "coffee", "coffee", "sup-20261222-test01", 3);
+                string leaseA = BuildTestLease(leaseRsa, limitedTok, devA, "coffee", 1, 3);
+
+                // 1) Legacy token stays purely offline
+                var legacyActive = SupporterBadgeVerifier.ResolveActive(new AudioBindings { SupporterToken = legacyTok });
+                Check(legacyActive != null && !legacyActive.RequiresDeviceActivation && legacyActive.Nickname == "老码用户",
+                    "legacy token without max_dev remains purely offline");
+
+                // 2) Limited token without lease is rejected by ResolveActive
+                Check(SupporterBadgeVerifier.ResolveActive(new AudioBindings { SupporterToken = limitedTok }) == null,
+                    "limited token without local lease does not activate");
+
+                // 3) Activate via TransportOverride -> stores valid lease and resolves offline as 1/3
+                SupporterActivationClient.TransportOverride = delegate(string url, string body) {
+                    if (url == UpdateTrust.SupporterActivateUrl && body.Contains(devA)) {
+                        return new SupporterActivationHttpResponse(200, "{\"schema\":1,\"lease\":\"" + leaseA + "\",\"usedDevices\":1,\"maxDevices\":3,\"alreadyBound\":false}");
+                    }
+                    return new SupporterActivationHttpResponse(403, "{\"error\":\"device_limit_reached\",\"usedDevices\":3,\"maxDevices\":3}");
+                };
+                using (var f = new Fixture("scheme-a-test", "dark")) {
+                    f.Owner.ShowControlCenter(ControlCenterPage.Diagnostics);
+                    var form = f.Owner.ActiveControlCenter;
+                    Application.DoEvents();
+                    string err;
+                    Check(form.ApplySupporterToken(limitedTok, out err) && err == null, "ApplySupporterToken binds limited token and stores lease: " + err);
+                    Application.DoEvents();
+                    var savedPref = DeviceSettings.Current;
+                    var resolved = SupporterBadgeVerifier.ResolveActive(savedPref);
+                    Check(resolved != null && resolved.RequiresDeviceActivation && resolved.BoundUsedDevices == 1 && resolved.BoundMaxDevices == 3,
+                        "ResolveActive verifies stored lease offline with 1/3 binding");
+                    var bannerLbl = FindByName(form, "SupportSupporterBannerLabel") as Label;
+                    Check(bannerLbl != null && bannerLbl.Text.Contains("1/3 台"), "activated banner displays 1/3 binding count");
+                    Check(FindByName(form, "UnbindSupporterDeviceButton") != null, "limited token exposes UnbindSupporterDeviceButton");
+
+                    // 4) Copying token+lease to another device invalidates offline lease
+                    currentDev = devB;
+                    Check(SupporterBadgeVerifier.ResolveActive(savedPref) == null,
+                        "copied token+lease fails offline check on a different device fingerprint");
+
+                    // 5) 403 device_limit_reached surfaces clear Chinese copy without overwriting existing config
+                    string beforeTok = DeviceSettings.Current.SupporterToken;
+                    string errLimit;
+                    bool okLimit = form.ApplySupporterToken(limitedTok, out errLimit);
+                    Check(!okLimit && errLimit != null && errLimit.Contains("3/3 台") && DeviceSettings.Current.SupporterToken == beforeTok,
+                        "403 device_limit_reached returns clear message and preserves stored config");
+
+                    // 6) 403 unbind_cooldown mapping
+                    SupporterActivationClient.TransportOverride = delegate {
+                        return new SupporterActivationHttpResponse(403, "{\"error\":\"unbind_cooldown\",\"retryAfterDays\":42}");
+                    };
+                    var cdRes = SupporterActivationClient.Deactivate(limitedTok, devB);
+                    Check(!cdRes.Success && cdRes.ErrorCode == "unbind_cooldown" && cdRes.Message.Contains("42 天"),
+                        "403 unbind_cooldown maps to friendly remaining days message");
+
+                    // 7) Clearing badge clears SupporterActivationLease too
+                    currentDev = devA;
+                    form.SelectPage(ControlCenterPage.Diagnostics);
+                    Application.DoEvents();
+                    var clearBtn = FindByName(form, "ClearSupporterTokenButton");
+                    Check(clearBtn != null, "ClearSupporterTokenButton exists for limited token");
+                    InvokeClick(clearBtn);
+                    Application.DoEvents();
+                    Check(DeviceSettings.Current.SupporterToken == null && DeviceSettings.Current.SupporterActivationLease == null,
+                        "ClearSupporterTokenButton clears both token and activation lease");
+                    form.Close();
+                }
+            }
+        } finally {
+            SupporterBadgeVerifier.PublicKeyOverride = origPub;
+            SupporterActivationLeaseVerifier.LeasePublicKeyOverride = origLeasePub;
+            SupporterDeviceIdentity.DeviceIdProviderOverride = origDev;
+            SupporterActivationClient.TransportOverride = origTx;
+            DeviceSettings.UseTransientConfiguration(origPref);
+        }
+    }
+
     static void Run(string name, Action action) {
         try {
             action();
@@ -334,8 +444,8 @@ static class ControlCenterTests {
             var supportHint = form.Controls.Find("SupportDonationPayeeHint", true);
             var supportWx = form.Controls.Find("SupportWeChatQrBox", true);
             var supportAli = form.Controls.Find("SupportAlipayQrBox", true);
-            Check(supportCard.Length == 1 && supportHint.Length == 1 && supportWx.Length == 1 && supportAli.Length == 1 && form.Controls.Find("SupportDonationPending", true).Length == 0,
-                "Diagnostics page exposes SupportDonationCard with configured WeChat and Alipay QR codes");
+            Check(supportCard.Length == 1 && supportHint.Length == 1 && supportWx.Length == 1 && supportAli.Length == 0 && form.Controls.Find("SupportDonationPending", true).Length == 0,
+                "Diagnostics page exposes SupportDonationCard with configured WeChat QR only (Alipay closed)");
 
             // Reject invalid target inside DataDirectory safely without leaving busy flag stuck
             form.ChooseAdaptationExportPath = delegate { return Path.Combine(DeviceSettings.DataDirectory, "blocked.txt"); };
@@ -2624,9 +2734,9 @@ static class ControlCenterTests {
         DeviceSettings.UseTransientConfiguration(pref);
         var ctx = new TrayContext(false, delegate(bool b) { return new MouseSnapshot(); }, delegate(int s) { return new DpiConfig(); }, null, null, false, null, null, null, delegate { return false; });
         try {
-            // 1) Real embedded QR assets load cleanly and render dual rounded tiles in light & dark themes
+            // 1) Real embedded QR assets load cleanly and render WeChat-only tile + 3-tier ladder in light & dark themes
             using (var embedded = SupportDonationAssets.LoadEmbedded()) {
-                Check(embedded != null && embedded.IsConfigured && embedded.WeChatQr != null && embedded.AlipayQr != null, "embedded support assets load WeChat & Alipay QRs with configured payeeHint");
+                Check(embedded != null && embedded.IsConfigured && embedded.WeChatQr != null && embedded.AlipayQr == null, "embedded support assets load WeChat QR only with Alipay closed");
             }
             ControlCenterForm.SupportAssetsLoaderOverride = null;
             foreach (string theme in new[] { "light", "dark" }) {
@@ -2636,15 +2746,23 @@ static class ControlCenterTests {
                 ctx.ShowControlCenter(ControlCenterPage.Diagnostics);
                 Application.DoEvents();
                 var form = ctx.ActiveControlCenter;
+                form.Size = new Size(1060, 760);
+                Application.DoEvents();
                 Check(form != null, theme + ": Control Center opened for Diagnostics");
                 var card = FindByName(form, "SupportDonationCard");
                 var hint = FindByName(form, "SupportDonationPayeeHint") as Label;
                 var wxBox = FindByName(form, "SupportWeChatQrBox") as PictureBox;
                 var aliBox = FindByName(form, "SupportAlipayQrBox") as PictureBox;
-                Check(card != null && hint != null && hint.Text.Contains("胖子不会水") && hint.Text.Contains("*帅"), theme + ": configured support card shows embedded payee hint");
+                var tSup = FindByName(form, "SupportTierSupporter");
+                var tCof = FindByName(form, "SupportTierCoffee");
+                var tFnd = FindByName(form, "SupportTierFounder");
+                Check(card != null && hint != null && hint.Text.Contains("胖子不会水") && !hint.Text.Contains("*帅") && !hint.Text.Contains("支付宝"), theme + ": configured support card shows WeChat-only payee hint");
                 Check(wxBox != null && wxBox.Image != null && wxBox.Parent != null && wxBox.Parent.BackColor == Color.White, theme + ": WeChat QR uses white rounded container");
-                Check(aliBox != null && aliBox.Image != null && aliBox.Parent != null && aliBox.Parent.BackColor == Color.White, theme + ": Alipay QR uses white rounded container");
-                Check(FindByName(form, "SupportDonationPending") == null, theme + ": pending placeholder hidden when QRs are configured");
+                Check(aliBox == null, theme + ": Alipay QR tile is completely removed");
+                string tiersText = CollectAllText(tSup) + " | " + CollectAllText(tCof) + " | " + CollectAllText(tFnd);
+                Check(tSup != null && tCof != null && tFnd != null && tiersText.Contains("¥1") && tiersText.Contains("¥6.60") && tiersText.Contains("¥9.90") && tiersText.Contains("¥9.99") && tiersText.Contains("¥50") && tiersText.Contains("3 台") && tiersText.Contains("5 台"),
+                    theme + ": 3-tier perks ladder matches all 6 WeChat fixed amounts and device limits");
+                Check(FindByName(form, "SupportDonationPending") == null, theme + ": pending placeholder hidden when WeChat QR is configured");
                 Check(card.Width > 300 && card.Height > 240, theme + ": support card renders with readable dimensions");
                 Application.DoEvents();
                 using (var shot = new Bitmap(card.Width, card.Height)) {
@@ -2673,6 +2791,14 @@ static class ControlCenterTests {
             ctx.Dispose();
             DeviceSettings.UseTransientConfiguration(origPref);
         }
+    }
+
+    static string CollectAllText(Control root) {
+        if (root == null) return "";
+        var sb = new System.Text.StringBuilder();
+        if (!String.IsNullOrEmpty(root.Text)) sb.Append(root.Text).Append(' ');
+        foreach (Control child in root.Controls) sb.Append(CollectAllText(child));
+        return sb.ToString();
     }
 
     static Control FindByName(Control root, string name) {
@@ -5160,29 +5286,62 @@ static class ControlCenterTests {
             }
         }
 
-        // 10. v2.0.1-beta.1 SupporterClaimDialog + #3688 sparkline gap bridges
-        using (var dlg = new SupporterClaimDialog(ThemePalette.Current(false), false, "MF-4321", null)) {
-            var chSeg = FindByName(dlg, "ClaimChannelSegments") as ThemedSegments;
-            var amtSeg = FindByName(dlg, "ClaimAmountSegments") as ThemedSegments;
-            var payerLbl = FindByName(dlg, "ClaimPayerNameLabel") as Label;
-            var guideLbl = FindByName(dlg, "ClaimChannelGuideLabel") as Label;
-            var imgStrip = FindByName(dlg, "ClaimImageStrip");
-            Check(chSeg != null && chSeg.SelectedIndex == -1, "SupporterClaimDialog starts with no default channel selected");
-            Check(amtSeg != null && amtSeg.SelectedIndex == -1, "SupporterClaimDialog starts with no default amount selected");
-            Check(imgStrip != null, "SupporterClaimDialog exposes optional ClaimImageStrip");
-            chSeg.SelectedIndex = 0;
-            Check(payerLbl != null && payerLbl.Text.Contains("微信") && guideLbl != null && guideLbl.Text.Contains("不支持付款备注"),
-                "Selecting WeChat switches payer label and explains no memo support");
-            chSeg.SelectedIndex = 1;
-            Check(payerLbl.Text.Contains("选填") && guideLbl.Text.Contains("MF-4321"),
-                "Selecting Alipay shows optional payer label and memo code hint");
+        // 10. WeChat-only SupporterClaimDialog (6 fixed amounts + real-time tier preview) + #3688 sparkline gap bridges
+        foreach (bool isDark in new[] { false, true }) {
+            using (var dlg = new SupporterClaimDialog(ThemePalette.Current(isDark), isDark, "MF-4321", null)) {
+                dlg.Opacity = 0;
+                dlg.ShowInTaskbar = false;
+                dlg.Show();
+                Application.DoEvents();
+                Check(FindByName(dlg, "ClaimChannelSegments") == null, "SupporterClaimDialog removes Alipay/channel selector");
+                var guideLbl = FindByName(dlg, "ClaimChannelGuideLabel") as Label;
+                var payerLbl = FindByName(dlg, "ClaimPayerNameLabel") as Label;
+                var tierPreview = FindByName(dlg, "ClaimTierPreviewLabel") as Label;
+                var imgStrip = FindByName(dlg, "ClaimImageStrip");
+                var nickBox = FindByName(dlg, "ClaimNicknameBox") as TextBox;
+                var payerBox = FindByName(dlg, "ClaimPayerNameBox") as TextBox;
+                var sameBtn = FindByName(dlg, "ClaimSameNickButton");
+                var nowBtn = FindByName(dlg, "ClaimNowTimeButton");
+                var timeBox = FindByName(dlg, "ClaimPayTimeBox") as TextBox;
+                Check(payerLbl != null && payerLbl.Text.Contains("微信") && guideLbl != null && guideLbl.Text.Contains("不支持付款备注") && !guideLbl.Text.Contains("支付宝"),
+                    "SupporterClaimDialog shows WeChat-only guidance without Alipay");
+                Check(dlg.SelectedAmountLabel == "", "SupporterClaimDialog starts with no default amount selected");
+                Check(imgStrip != null, "SupporterClaimDialog exposes optional ClaimImageStrip");
+                foreach (string aid in new[] { "1", "5", "660", "990", "999", "50", "other" }) {
+                    Check(FindByName(dlg, "ClaimAmount_" + aid) != null, "SupporterClaimDialog exposes ClaimAmount_" + aid);
+                }
+                dlg.SelectAmount("¥1");
+                Check(dlg.SelectedAmountLabel == "¥1" && tierPreview.Text.Contains("支持者") && tierPreview.Text.Contains("3 台"), "¥1 links to supporter tier (3 devices)");
+                dlg.SelectAmount("¥6.60");
+                Check(tierPreview.Text.Contains("支持者") && tierPreview.Text.Contains("3 台"), "¥6.60 links to supporter tier (3 devices)");
+                dlg.SelectAmount("¥9.90");
+                Check(tierPreview.Text.Contains("咖啡支持者") && tierPreview.Text.Contains("直连更新") && tierPreview.Text.Contains("3 台"), "¥9.90 links to coffee tier (3 devices)");
+                dlg.SelectAmount("¥50");
+                Check(tierPreview.Text.Contains("核心赞助者") && tierPreview.Text.Contains("5 台"), "¥50 links to founder tier (5 devices)");
+                if (nickBox != null && payerBox != null && sameBtn != null) {
+                    nickBox.Text = "测试星辰";
+                    InvokeClick(sameBtn);
+                    Check(payerBox.Text == "测试星辰", "ClaimSameNickButton copies display nick into WeChat payer name");
+                }
+                if (timeBox != null && nowBtn != null) {
+                    InvokeClick(nowBtn);
+                    Check(System.Text.RegularExpressions.Regex.IsMatch(timeBox.Text, @"\d{4}-\d{2}-\d{2} \d{2}:\d{2}"), "ClaimNowTimeButton fills yyyy-MM-dd HH:mm");
+                }
+                dlg.SelectAmount("¥9.99");
+                Application.DoEvents();
+                using (var shot = new Bitmap(dlg.Width, dlg.Height)) {
+                    dlg.DrawToBitmap(shot, new Rectangle(Point.Empty, shot.Size));
+                    shot.Save(Path.Combine(output, "supporter-claim-" + (isDark ? "dark" : "light") + ".png"), ImageFormat.Png);
+                }
+                dlg.Close();
+            }
         }
-        string wxDesc = SupporterClaimDialog.BuildClaimDescription("mf-1234", "星辰", "微信", "微信老王", "¥9.9", "2026-12-21 18:08", "2.0.1-beta.1");
-        Check(wxDesc.Contains("[MF-1234]") && wxDesc.Contains("付款微信名：微信老王") && wxDesc.Contains("赞赏金额：¥9.9") && wxDesc.Contains("付款时间：2026-12-21 18:08"),
+        string wxDesc = SupporterClaimDialog.BuildClaimDescription("mf-1234", "星辰", "微信", "微信老王", "¥9.90", "2026-12-21 18:08", "2.0.1-beta.2");
+        Check(wxDesc.Contains("[MF-1234]") && wxDesc.Contains("付款微信名：微信老王") && wxDesc.Contains("渠道：微信") && wxDesc.Contains("赞赏金额：¥9.90") && wxDesc.Contains("付款时间：2026-12-21 18:08"),
             "BuildClaimDescription outputs structured WeChat reconciliation fields");
-        string aliDesc = SupporterClaimDialog.BuildClaimDescription("MF-5678", "小李", "支付宝", "", "¥19.9+", "2026-12-21 19:00", "2.0.1-beta.1");
-        Check(aliDesc.Contains("付款方：未填写") && aliDesc.Contains("渠道：支付宝") && aliDesc.Contains("赞赏金额：¥19.9+"),
-            "BuildClaimDescription outputs structured Alipay reconciliation fields");
+        string fallbackDesc = SupporterClaimDialog.BuildClaimDescription("MF-5678", "小李", "", "李某", "¥50", "2026-12-21 19:00", "2.0.1-beta.2");
+        Check(fallbackDesc.Contains("渠道：微信") && fallbackDesc.Contains("付款微信名：李某") && fallbackDesc.Contains("赞赏金额：¥50"),
+            "BuildClaimDescription defaults blank channel to WeChat");
 
         var sparkPts = new[] {
             new PointF(10, 20), new PointF(20, 22), new PointF(35, 24),
@@ -5435,6 +5594,7 @@ static class ControlCenterTests {
         Run("i18n language pack parity and live Control Center / Tray UI switch", LanguagePackParityAndLiveUiSwitch);
         Run("#1985 custom DPI stages & #1984 per-app audio routing Control Center controls", CustomDpiStagesAndAppAudioRoutesControlCenter);
         Run("diagnostics voluntary support donation card and QR rendering", SupportDonationCardAndQrRendering);
+        Run("supporter activation scheme A device binding and offline lease lifecycle", SupporterActivationSchemeALifecycleRegression);
         Run("supporter badge activation, style switching, rail visibility, and collector skins", SupporterBadgeActivationAndCollectorSkins);
         Run("supporter badge verify-before-parse, BOM, bidi, and surrogate guards", SupporterBadgeVerifyBeforeParseAndSanitizationGuards);
         Run("#2770 hide and restore individual no-battery devices", HideAndRestoreNoBatteryDevices);

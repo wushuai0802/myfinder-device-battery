@@ -1,10 +1,12 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory=$true)][string]$Nickname,
-    [ValidateSet('star','coffee','bolt','heart')][string]$Badge='star',
+    [ValidateSet('star','coffee','bolt','heart','diamond','flame','shield','rocket')][string]$Badge='star',
     [string]$Tier='supporter',
     [string]$Issued='',
     [string]$KeyId='primary',
+    [int]$MaxDevices=-1,
+    [string]$TokenId='',
     [Parameter(Mandatory=$true)][string]$PrivateKeyPath,
     [string]$ExpectedPublicKeyXml=''
 )
@@ -41,6 +43,15 @@ if([string]::IsNullOrWhiteSpace($publicKey)) {
     $publicKey = $match.Groups[1].Value
 }
 
+$effectiveMaxDevices = if($MaxDevices -lt 0) {
+    if($cleanTier -eq 'founder') { 5 } else { 3 }
+} else {
+    $MaxDevices
+}
+if($effectiveMaxDevices -gt 20) {
+    throw 'MaxDevices must be between 0 and 20.'
+}
+
 $payload = [ordered]@{
     v = 1
     app = 'myfinder-device-battery'
@@ -49,6 +60,18 @@ $payload = [ordered]@{
     tier = $cleanTier
     issued = $issuedValue
     key_id = $KeyId
+}
+if($effectiveMaxDevices -gt 0) {
+    $jtiValue = if([string]::IsNullOrWhiteSpace($TokenId)) {
+        $randBytes = New-Object byte[] 6
+        $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+        try { $rng.GetBytes($randBytes) } finally { $rng.Dispose() }
+        'sup-' + [DateTime]::UtcNow.ToString('yyyyMMdd',[Globalization.CultureInfo]::InvariantCulture) + '-' + ([BitConverter]::ToString($randBytes).Replace('-','').ToLowerInvariant())
+    } else {
+        $TokenId.Trim()
+    }
+    $payload['jti'] = $jtiValue
+    $payload['max_dev'] = $effectiveMaxDevices
 }
 
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)

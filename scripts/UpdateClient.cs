@@ -67,7 +67,11 @@ namespace AtkBattery {
             }
             if(!String.IsNullOrWhiteSpace(supporterToken)&&UpdateNetwork.IsAllowedSponsorEndpoint(uri,false)){
                 string cleanToken=SupporterBadgeVerifier.NormalizeTokenInput(supporterToken);
-                if(!String.IsNullOrEmpty(cleanToken))request.Headers[UpdateTrust.SupporterTokenHeader]=cleanToken;
+                if(!String.IsNullOrEmpty(cleanToken)){
+                    request.Headers[UpdateTrust.SupporterTokenHeader]=cleanToken;
+                    string devId=SupporterDeviceIdentity.CurrentDeviceId;
+                    if(!String.IsNullOrEmpty(devId))request.Headers[UpdateTrust.SupporterDeviceHeader]=devId;
+                }
             }
             var registration=token.Register(request.Abort);
             try {

@@ -5602,12 +5602,14 @@ namespace AtkBatteryTray {
     internal sealed class SupporterTokenDialog : ThemedDialog {
         internal readonly TextBox Input;
         readonly Label statusLabel;
+        bool activating;
         internal SupporterBadgeInfo VerifiedBadge { get; private set; }
         internal string NormalizedToken { get; private set; }
+        internal string ActivatedLease { get; private set; }
 
         internal SupporterTokenDialog(bool dark, string existingToken = null) : base(dark) {
             Text = "激活支持者小勋章";
-            ClientSize = new Size(440, 236);
+            ClientSize = new Size(468, 264);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
@@ -5626,7 +5628,7 @@ namespace AtkBatteryTray {
             content.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             content.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
-            var hint = Caption("请粘贴 MF-SUP1. 开头的离线感谢码（纯本地验签，不联网、可跨设备使用）：", false, true);
+            var hint = Caption("请粘贴 MF-SUP1. 开头的感谢码（支持者/咖啡 3 台、核心赞助者 5 台；新码首次激活需联网绑定本机名额，绑定后纯离线生效；已发放的老码继续纯离线兼容）：", false, true);
             hint.Margin = new Padding(0, 0, 0, 8);
             Input = new TextBox {
                 Name = "SupporterTokenInput",
@@ -5659,20 +5661,61 @@ namespace AtkBatteryTray {
             var confirm = new ThemedButton(Theme, ThemedButtonKind.Primary) { Name = "SupporterTokenConfirm", Text = "验证并激活", AutoSize = true, TabIndex = 2 };
             var cancel = new ThemedButton(Theme) { Name = "SupporterTokenCancel", Text = "取消", DialogResult = DialogResult.Cancel, AutoSize = true, TabIndex = 3 };
             confirm.Click += delegate {
+                if (activating) return;
                 SupporterBadgeInfo badge;
                 string err;
                 if (!SupporterBadgeVerifier.TryVerify(Input.Text, out badge, out err)) {
+                    statusLabel.ForeColor = Theme.Error;
                     statusLabel.Text = err;
                     statusLabel.Visible = true;
                     return;
                 }
-                VerifiedBadge = badge;
-                NormalizedToken = SupporterBadgeVerifier.NormalizeTokenInput(Input.Text);
-                DialogResult = DialogResult.OK;
-                Close();
+                string norm = SupporterBadgeVerifier.NormalizeTokenInput(Input.Text);
+                if (!badge.RequiresDeviceActivation) {
+                    VerifiedBadge = badge;
+                    NormalizedToken = norm;
+                    ActivatedLease = null;
+                    DialogResult = DialogResult.OK;
+                    Close();
+                    return;
+                }
+                activating = true;
+                Input.Enabled = false;
+                confirm.Enabled = false;
+                cancel.Enabled = false;
+                statusLabel.ForeColor = Theme.Muted;
+                statusLabel.Text = "正在联网绑定本机设备名额…";
+                statusLabel.Visible = true;
+                System.Threading.ThreadPool.QueueUserWorkItem(delegate {
+                    SupporterActivationResult res = SupporterActivationClient.Activate(norm);
+                    try {
+                        if (!IsDisposed && IsHandleCreated) {
+                            BeginInvoke((MethodInvoker)delegate {
+                                activating = false;
+                                if (IsDisposed) return;
+                                Input.Enabled = true;
+                                confirm.Enabled = true;
+                                cancel.Enabled = true;
+                                if (res != null && res.Success) {
+                                    VerifiedBadge = badge.WithBinding(res.UsedDevices, res.MaxDevices);
+                                    NormalizedToken = norm;
+                                    ActivatedLease = res.Lease;
+                                    DialogResult = DialogResult.OK;
+                                    Close();
+                                } else {
+                                    statusLabel.ForeColor = Theme.Error;
+                                    statusLabel.Text = res != null ? res.Message : "激活失败，请稍后重试。";
+                                    statusLabel.Visible = true;
+                                }
+                            });
+                        }
+                    } catch (InvalidOperationException) {
+                        activating = false;
+                    }
+                });
             };
             Input.TextChanged += delegate {
-                if (statusLabel.Visible) statusLabel.Visible = false;
+                if (!activating && statusLabel.Visible) statusLabel.Visible = false;
             };
             buttons.Controls.AddRange(new Control[] { confirm, cancel });
 
@@ -5683,7 +5726,7 @@ namespace AtkBatteryTray {
             AcceptButton = confirm;
             CancelButton = cancel;
             ActiveControl = Input;
-            ConfigureLayout(layout, buttons, delegate(int width) { return card.Padding.Vertical + card.Margin.Vertical + 120; });
+            ConfigureLayout(layout, buttons, delegate(int width) { return card.Padding.Vertical + card.Margin.Vertical + 136; });
         }
     }
 

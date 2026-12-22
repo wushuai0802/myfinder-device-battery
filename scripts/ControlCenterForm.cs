@@ -1513,7 +1513,7 @@ namespace AtkBatteryTray {
             sb.Append(pref.RememberReadings).Append('|').Append(pref.AutoDetectMoreDevices).Append('|').Append(pref.DpiControlEnabled).Append('|').Append(pref.AutoCheckUpdates).Append('|');
             sb.Append(pref.ShowUpdateBadge).Append('|').Append(pref.IncludeBetaUpdates).Append('|').Append(pref.CheckFeedbackReplies).Append('|');
             sb.Append(pref.SkinPluginAutoStart).Append('|').Append(StartupDiagnostics.StateVersion).Append('|');
-            sb.Append(pref.SupporterToken ?? "").Append('|').Append(pref.SupporterBadgeStyle ?? "").Append('|').Append(pref.SupporterBadgeTheme ?? "").Append('|').Append(pref.HideSupporterBadge).Append('|').Append(pref.PopupSupporterMode ?? "card").Append('|');
+            sb.Append(pref.SupporterToken ?? "").Append('|').Append(pref.SupporterActivationLease ?? "").Append('|').Append(pref.SupporterBadgeStyle ?? "").Append('|').Append(pref.SupporterBadgeTheme ?? "").Append('|').Append(pref.HideSupporterBadge).Append('|').Append(pref.PopupSupporterMode ?? "card").Append('|');
             sb.Append(owner.UpdateStatus ?? "").Append('|').Append(owner.UpdateAvailable).Append('|').Append(owner.ShouldOfferUpdateCloudMirrors).Append('|').Append(updateBannerDismissed).Append('|').Append(owner.UpdateFailure ?? "").Append('|').Append(owner.IsAdaptationExportBusy).Append('|');
             sb.Append(pref.SpeakerEndpointId ?? "").Append('|').Append(pref.HeadsetEndpointId ?? "").Append('|').Append(pref.MicrophoneEndpointId ?? "").Append('|').Append(pref.AutoSwitchHeadsetAudio ?? "").Append('|');
             if (pref.AudioHotkeys != null) {
@@ -1925,8 +1925,19 @@ namespace AtkBatteryTray {
             SupporterBadgeInfo badge;
             if (!SupporterBadgeVerifier.TryVerify(rawToken, out badge, out error)) return false;
             string cleanToken = SupporterBadgeVerifier.NormalizeTokenInput(rawToken);
+            string lease = null;
+            if (badge.RequiresDeviceActivation) {
+                SupporterActivationResult res = SupporterActivationClient.Activate(cleanToken);
+                if (res == null || !res.Success) {
+                    error = res != null ? res.Message : "联网激活失败，请稍后重试。";
+                    return false;
+                }
+                lease = res.Lease;
+                badge = badge.WithBinding(res.UsedDevices, res.MaxDevices);
+            }
             if (!UpdatePreference(delegate(AudioBindings p) {
                 p.SupporterToken = cleanToken;
+                p.SupporterActivationLease = lease;
                 p.SupporterBadgeStyle = badge.BadgeStyle;
                 p.HideSupporterBadge = false;
             })) {
@@ -1934,8 +1945,57 @@ namespace AtkBatteryTray {
                 return false;
             }
             SyncSupporterRail();
-            ShowNotice("已激活支持者小勋章：" + badge.Glyph + " " + badge.Nickname + "（同步解锁典藏桌面皮肤）");
+            string suffix = badge.RequiresDeviceActivation
+                ? ("（已绑定 " + badge.BoundUsedDevices + "/" + badge.BoundMaxDevices + " 台，同步解锁典藏桌面皮肤）")
+                : "（同步解锁典藏桌面皮肤）";
+            ShowNotice("已激活支持者小勋章：" + badge.Glyph + " " + badge.Nickname + suffix);
             return true;
+        }
+
+        void UnbindCurrentSupporterDevice() {
+            if (unbindingSupporter || closing || IsDisposed) return;
+            var pref = DeviceSettings.Current;
+            var active = SupporterBadgeVerifier.ResolveActive(pref);
+            if (active == null || !active.RequiresDeviceActivation) return;
+            if (ThemedMessage.Show(
+                this,
+                "解绑本机名额",
+                "解绑后将释放此感谢码的 1 个设备名额，本机将恢复为未激活状态。\r\n提示：每 90 天仅可自助换机解绑 1 次，确定解绑吗？",
+                MessageBoxButtons.YesNo,
+                MessageBoxDefaultButton.Button2) != DialogResult.Yes) {
+                return;
+            }
+            string cleanToken = SupporterBadgeVerifier.NormalizeTokenInput(pref.SupporterToken);
+            unbindingSupporter = true;
+            if (currentPage == ControlCenterPage.Diagnostics) RebuildCurrentPage();
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate {
+                SupporterActivationResult res = SupporterActivationClient.Deactivate(cleanToken);
+                try {
+                    if (!IsDisposed && IsHandleCreated) {
+                        BeginInvoke((MethodInvoker)delegate {
+                            unbindingSupporter = false;
+                            if (IsDisposed || closing) return;
+                            if (res != null && res.Success) {
+                                if (UpdatePreference(delegate(AudioBindings p) {
+                                    p.SupporterToken = null;
+                                    p.SupporterActivationLease = null;
+                                    p.SupporterBadgeStyle = null;
+                                    p.SupporterBadgeTheme = null;
+                                    p.HideSupporterBadge = false;
+                                })) {
+                                    SyncSupporterRail();
+                                    ShowNotice(res.Message);
+                                }
+                            } else {
+                                ShowNotice(res != null ? res.Message : "解绑失败，请稍后重试。");
+                            }
+                            if (currentPage == ControlCenterPage.Diagnostics) RebuildCurrentPage();
+                        });
+                    }
+                } catch (InvalidOperationException) {
+                    unbindingSupporter = false;
+                }
+            });
         }
 
         internal void OpenSupporterEntry() {
@@ -2028,11 +2088,15 @@ namespace AtkBatteryTray {
                     if (closing || IsDisposed) return;
                     if (!UpdatePreference(delegate(AudioBindings p) {
                         p.SupporterToken = dlg.NormalizedToken;
+                        p.SupporterActivationLease = dlg.ActivatedLease;
                         p.SupporterBadgeStyle = dlg.VerifiedBadge.BadgeStyle;
                         p.HideSupporterBadge = false;
                     })) return;
                     SyncSupporterRail();
-                    ShowNotice("已激活支持者小勋章：" + dlg.VerifiedBadge.Glyph + " " + dlg.VerifiedBadge.Nickname + "（同步解锁典藏桌面皮肤）");
+                    string suffix = dlg.VerifiedBadge.RequiresDeviceActivation
+                        ? ("（已绑定 " + dlg.VerifiedBadge.BoundUsedDevices + "/" + dlg.VerifiedBadge.BoundMaxDevices + " 台，同步解锁典藏桌面皮肤）")
+                        : "（同步解锁典藏桌面皮肤）";
+                    ShowNotice("已激活支持者小勋章：" + dlg.VerifiedBadge.Glyph + " " + dlg.VerifiedBadge.Nickname + suffix);
                 }
             }
         }

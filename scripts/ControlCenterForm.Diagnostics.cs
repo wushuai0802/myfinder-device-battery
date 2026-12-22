@@ -12,6 +12,7 @@ using AtkBattery;
 namespace AtkBatteryTray {
     internal sealed partial class ControlCenterForm : Form {
         string supporterClaimCode;
+        bool unbindingSupporter;
 
         string CurrentSupporterClaimCode {
             get {
@@ -194,11 +195,10 @@ namespace AtkBatteryTray {
                     Schema = 1,
                     Title = SupportDonationAssets.DefaultTitle,
                     Description = SupportDonationAssets.DefaultDescription,
-                    WeChatLabel = SupportDonationAssets.DefaultWeChatLabel,
-                    AlipayLabel = SupportDonationAssets.DefaultAlipayLabel
+                    WeChatLabel = SupportDonationAssets.DefaultWeChatLabel
                 };
 
-            var supportCard = CreateCard(new Padding(16, 14, 16, 14));
+            var supportCard = CreateCard(new Padding(18, 16, 18, 16));
             supportCard.Name = "SupportDonationCard";
             supportCard.Dock = DockStyle.Top;
             supportCard.AutoSize = true;
@@ -216,6 +216,16 @@ namespace AtkBatteryTray {
             };
             inner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 
+            // Header row: title + "核心功能永久免费" pill
+            var headerRow = new FlowLayoutPanel {
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = true,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                BackColor = Color.Transparent,
+                Margin = new Padding(0, 0, 0, S(4)),
+                Padding = Padding.Empty
+            };
             var titleLbl = new Label {
                 Name = "SupportDonationTitle",
                 Text = String.IsNullOrWhiteSpace(cfg.Title) ? SupportDonationAssets.DefaultTitle : cfg.Title,
@@ -223,11 +233,16 @@ namespace AtkBatteryTray {
                 ForeColor = palette.Foreground,
                 BackColor = Color.Transparent,
                 AutoSize = true,
-                Margin = new Padding(0, 0, 0, S(4))
+                Margin = new Padding(0, S(1), S(8), 0)
             };
+            var freePill = new ControlCenterBadge("核心功能永久免费", palette, dark, subFont, ControlCenterBadgeTone.Positive, false, false, uiScale);
+            freePill.Name = "SupportFreeForeverBadge";
+            freePill.Margin = new Padding(0, 0, 0, 0);
+            headerRow.Controls.Add(titleLbl);
+            headerRow.Controls.Add(freePill);
             inner.RowCount++;
             inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            inner.Controls.Add(titleLbl, 0, inner.RowCount - 1);
+            inner.Controls.Add(headerRow, 0, inner.RowCount - 1);
 
             var pref = DeviceSettings.Current;
             var activeBadge = SupporterBadgeVerifier.ResolveActive(pref);
@@ -236,38 +251,37 @@ namespace AtkBatteryTray {
                 Name = "SupportDonationDesc",
                 Text = String.IsNullOrWhiteSpace(cfg.Description) ? SupportDonationAssets.DefaultDescription : cfg.Description,
                 Font = subFont,
-                ForeColor = palette.Muted,
+                ForeColor = ControlCenterTokens.SecondaryText(palette, dark),
                 BackColor = Color.Transparent,
                 AutoSize = true,
-                MaximumSize = new Size(S(680), 0),
-                Margin = new Padding(0, 0, 0, S(10))
+                MaximumSize = new Size(S(700), 0),
+                Margin = new Padding(0, 0, 0, S(12))
+            };
+            supportCard.SizeChanged += delegate {
+                int w = Math.Max(S(240), supportCard.ClientSize.Width - supportCard.Padding.Horizontal - S(8));
+                if (descLbl.MaximumSize.Width != w) descLbl.MaximumSize = new Size(w, 0);
             };
             inner.RowCount++;
             inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             inner.Controls.Add(descLbl, 0, inner.RowCount - 1);
-
-            var perksPanel = BuildSupportPerksComparisonPanel();
-            inner.RowCount++;
-            inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            inner.Controls.Add(perksPanel, 0, inner.RowCount - 1);
 
             if (activeBadge != null) {
                 Color badgeAccent = VisualDesign.HighContrast ? palette.Accent : activeBadge.AccentColor(dark);
                 Color bannerTone = (!VisualDesign.HighContrast && activeBadge.IsFounder)
                     ? (dark ? Color.FromArgb(245, 196, 81) : Color.FromArgb(196, 132, 18))
                     : badgeAccent;
-                Color bannerFill = VisualDesign.HighContrast ? palette.Selected : ThemePalette.Blend(palette.Card, bannerTone, activeBadge.IsFounder ? (dark ? 26 : 18) : (dark ? 22 : 14));
-                Color bannerBorder = VisualDesign.HighContrast ? palette.Foreground : Color.FromArgb(activeBadge.IsFounder ? (dark ? 155 : 125) : (dark ? 110 : 88), bannerTone);
-                float bannerBorderWidth = (!VisualDesign.HighContrast && activeBadge.IsFounder) ? 1.2f : 1f;
+                Color bannerFill = VisualDesign.HighContrast ? palette.Selected : ThemePalette.Blend(palette.Card, bannerTone, activeBadge.IsFounder ? (dark ? 28 : 18) : (dark ? 22 : 14));
+                Color bannerBorder = VisualDesign.HighContrast ? palette.Foreground : Color.FromArgb(activeBadge.IsFounder ? (dark ? 160 : 128) : (dark ? 115 : 90), bannerTone);
+                float bannerBorderWidth = (!VisualDesign.HighContrast && activeBadge.IsFounder) ? 1.25f : 1f;
                 Color bannerCardHost = VisualDesign.HighContrast ? SystemColors.Window : palette.Card;
-                bool bannerDark = dark;
                 var banner = new BufferedPanel {
                     Name = "SupportSupporterBanner",
                     BackColor = bannerFill,
                     AutoSize = true,
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    Dock = DockStyle.Fill,
                     Margin = new Padding(0, 0, 0, S(12)),
-                    Padding = Sp(12, 8, 12, 8)
+                    Padding = Sp(14, 10, 14, 10)
                 };
                 banner.Paint += delegate(object sender, PaintEventArgs e) {
                     var g = e.Graphics;
@@ -279,8 +293,13 @@ namespace AtkBatteryTray {
                         g.SmoothingMode = SmoothingMode.AntiAlias;
                         g.PixelOffsetMode = PixelOffsetMode.HighQuality;
                         var rect = new RectangleF(0.5f, 0.5f, Math.Max(4f, banner.Width / cs - 1f), Math.Max(4f, banner.Height / cs - 1f));
-                        CompactRenderer.Fill(g, rect, bannerFill, 8f);
-                        using (var p = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, 8f))
+                        CompactRenderer.Fill(g, rect, bannerFill, 10f);
+                        if (!VisualDesign.HighContrast) {
+                            using (var sheen = new Pen(Color.FromArgb(dark ? 55 : 42, bannerTone), 1.5f)) {
+                                g.DrawLine(sheen, rect.Left + 10f, rect.Top + 1f, rect.Right - 10f, rect.Top + 1f);
+                            }
+                        }
+                        using (var p = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, 10f))
                         using (var pen = new Pen(bannerBorder, bannerBorderWidth)) {
                             g.DrawPath(pen, p);
                         }
@@ -288,16 +307,23 @@ namespace AtkBatteryTray {
                         g.Restore(st);
                     }
                 };
+                string bindingSuffix = activeBadge.RequiresDeviceActivation
+                    ? (" · 本机已绑定 " + activeBadge.BoundUsedDevices + "/" + activeBadge.BoundMaxDevices + " 台")
+                    : " · 离线兼容生效";
                 var bannerLbl = new Label {
                     Name = "SupportSupporterBannerLabel",
-                    Location = new Point(S(12), S(8)),
-                    Text = activeBadge.BannerText,
+                    Dock = DockStyle.Fill,
+                    Text = activeBadge.BannerText + bindingSuffix,
                     Font = subBoldFont,
                     ForeColor = VisualDesign.HighContrast ? palette.SelectedForeground : palette.Foreground,
                     BackColor = Color.Transparent,
                     AutoSize = true,
-                    MaximumSize = new Size(S(640), 0),
+                    MaximumSize = new Size(S(680), 0),
                     Margin = Padding.Empty
+                };
+                banner.SizeChanged += delegate {
+                    int maxW = Math.Max(S(200), banner.ClientSize.Width - banner.Padding.Horizontal - S(4));
+                    if (bannerLbl.MaximumSize.Width != maxW) bannerLbl.MaximumSize = new Size(maxW, 0);
                 };
                 banner.Controls.Add(bannerLbl);
                 inner.RowCount++;
@@ -305,7 +331,63 @@ namespace AtkBatteryTray {
                 inner.Controls.Add(banner, 0, inner.RowCount - 1);
             }
 
-            if (supportAssets != null && supportAssets.IsConfigured) {
+            // Main body: left single WeChat QR tile + right free & 3-tier perks ladder
+            var perksPanel = BuildSupportPerksComparisonPanel();
+            if (supportAssets != null && supportAssets.IsConfigured && supportAssets.WeChatQr != null) {
+                var mainSplit = new TableLayoutPanel {
+                    Name = "SupportMainSplit",
+                    Dock = DockStyle.Top,
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    ColumnCount = 2,
+                    RowCount = 1,
+                    BackColor = Color.Transparent,
+                    Margin = new Padding(0, 0, 0, S(10)),
+                    Padding = Padding.Empty
+                };
+                mainSplit.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, S(244)));
+                mainSplit.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+                mainSplit.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+                var qrCol = new TableLayoutPanel {
+                    Name = "SupportQrRow",
+                    Dock = DockStyle.Top,
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    ColumnCount = 1,
+                    RowCount = 2,
+                    BackColor = Color.Transparent,
+                    Margin = new Padding(0, 0, S(14), 0),
+                    Padding = Padding.Empty
+                };
+                qrCol.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+                qrCol.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                qrCol.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+                var weChatTile = CreateSupportQrTile(
+                    "SupportWeChatQrBox",
+                    String.IsNullOrWhiteSpace(cfg.WeChatLabel) ? SupportDonationAssets.DefaultWeChatLabel : cfg.WeChatLabel,
+                    "微信扫一扫 · 无需填写备注",
+                    Color.FromArgb(7, 193, 96),
+                    supportAssets.WeChatQr);
+                weChatTile.Margin = Padding.Empty;
+                weChatTile.Dock = DockStyle.Top;
+                qrCol.Controls.Add(weChatTile, 0, 0);
+
+                var payeeWrap = new TableLayoutPanel {
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    Dock = DockStyle.Top,
+                    ColumnCount = 1,
+                    RowCount = 2,
+                    BackColor = Color.Transparent,
+                    Margin = new Padding(0, S(8), 0, 0),
+                    Padding = Padding.Empty
+                };
+                payeeWrap.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+                payeeWrap.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                payeeWrap.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
                 var payeeLbl = new Label {
                     Name = "SupportDonationPayeeHint",
                     Text = cfg.PayeeHint,
@@ -313,56 +395,48 @@ namespace AtkBatteryTray {
                     ForeColor = palette.Foreground,
                     BackColor = Color.Transparent,
                     AutoSize = true,
-                    MaximumSize = new Size(S(680), 0),
-                    Margin = new Padding(0, 0, 0, S(12))
+                    MaximumSize = new Size(S(226), 0),
+                    Margin = new Padding(0, 0, 0, S(3))
                 };
-                inner.RowCount++;
-                inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-                inner.Controls.Add(payeeLbl, 0, inner.RowCount - 1);
-
-                var qrRow = new FlowLayoutPanel {
-                    Name = "SupportQrRow",
-                    FlowDirection = FlowDirection.LeftToRight,
-                    WrapContents = true,
-                    AutoSize = true,
-                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                var amountsHintLbl = new Label {
+                    Name = "SupportAmountsSummary",
+                    Text = "微信固定档位：¥1 · ¥5 · ¥6.60 · ¥9.90 · ¥9.99 · ¥50",
+                    Font = subFont,
+                    ForeColor = ControlCenterTokens.SecondaryText(palette, dark),
                     BackColor = Color.Transparent,
-                    Margin = Padding.Empty,
-                    Padding = Padding.Empty
+                    AutoSize = true,
+                    MaximumSize = new Size(S(226), 0),
+                    Margin = Padding.Empty
                 };
-                if (supportAssets.WeChatQr != null) {
-                    qrRow.Controls.Add(CreateSupportQrTile(
-                        "SupportWeChatQrBox",
-                        String.IsNullOrWhiteSpace(cfg.WeChatLabel) ? SupportDonationAssets.DefaultWeChatLabel : cfg.WeChatLabel,
-                        "微信扫一扫",
-                        Color.FromArgb(7, 193, 96),
-                        supportAssets.WeChatQr));
-                }
-                if (supportAssets.AlipayQr != null) {
-                    qrRow.Controls.Add(CreateSupportQrTile(
-                        "SupportAlipayQrBox",
-                        String.IsNullOrWhiteSpace(cfg.AlipayLabel) ? SupportDonationAssets.DefaultAlipayLabel : cfg.AlipayLabel,
-                        "支付宝扫一扫",
-                        Color.FromArgb(22, 119, 255),
-                        supportAssets.AlipayQr));
-                }
+                payeeWrap.Controls.Add(payeeLbl, 0, 0);
+                payeeWrap.Controls.Add(amountsHintLbl, 0, 1);
+                qrCol.Controls.Add(payeeWrap, 0, 1);
+
+                perksPanel.Margin = Padding.Empty;
+                mainSplit.Controls.Add(qrCol, 0, 0);
+                mainSplit.Controls.Add(perksPanel, 1, 0);
+
                 inner.RowCount++;
                 inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-                inner.Controls.Add(qrRow, 0, inner.RowCount - 1);
+                inner.Controls.Add(mainSplit, 0, inner.RowCount - 1);
             } else {
                 var pendingLbl = new Label {
                     Name = "SupportDonationPending",
-                    Text = "赞赏二维码暂未配置（维护者放入收款码并重新构建后将在此显示）",
+                    Text = "微信赞赏二维码暂未配置（维护者放入收款码并重新构建后将在此显示）",
                     Font = subFont,
                     ForeColor = palette.Muted,
                     BackColor = Color.Transparent,
                     AutoSize = true,
                     MaximumSize = new Size(S(680), 0),
-                    Margin = Padding.Empty
+                    Margin = new Padding(0, 0, 0, S(10))
                 };
                 inner.RowCount++;
                 inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 inner.Controls.Add(pendingLbl, 0, inner.RowCount - 1);
+
+                inner.RowCount++;
+                inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                inner.Controls.Add(perksPanel, 0, inner.RowCount - 1);
             }
 
             if (activeBadge != null) {
@@ -373,7 +447,7 @@ namespace AtkBatteryTray {
                     ColumnCount = 1,
                     RowCount = 2,
                     BackColor = Color.Transparent,
-                    Margin = Sp(0, 12, 0, 0),
+                    Margin = Sp(0, 10, 0, 0),
                     Padding = Padding.Empty
                 };
                 badgePanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -438,9 +512,18 @@ namespace AtkBatteryTray {
                 var changeTokenBtn = CreateActionButton("更换感谢码", delegate { OpenSupporterTokenDialog(); });
                 changeTokenBtn.Name = "ActivateSupporterTokenButton";
                 changeTokenBtn.Margin = Sp(0, 0, 8, 4);
+                actionRow.Controls.AddRange(new Control[] { showRailToggle, showRailLbl, customizeHonorBtn, changeTokenBtn });
+                if (activeBadge.RequiresDeviceActivation) {
+                    var unbindBtn = CreateActionButton(unbindingSupporter ? "解绑中…" : "解绑本机名额", delegate { UnbindCurrentSupporterDevice(); });
+                    unbindBtn.Name = "UnbindSupporterDeviceButton";
+                    unbindBtn.Enabled = !unbindingSupporter;
+                    unbindBtn.Margin = Sp(0, 0, 8, 4);
+                    actionRow.Controls.Add(unbindBtn);
+                }
                 var clearTokenBtn = CreateActionButton("清除勋章", delegate {
                     if (UpdatePreference(delegate(AudioBindings p) {
                         p.SupporterToken = null;
+                        p.SupporterActivationLease = null;
                         p.SupporterBadgeStyle = null;
                         p.SupporterBadgeTheme = null;
                         p.HideSupporterBadge = false;
@@ -451,7 +534,7 @@ namespace AtkBatteryTray {
                 });
                 clearTokenBtn.Name = "ClearSupporterTokenButton";
                 clearTokenBtn.Margin = Sp(0, 0, 0, 4);
-                actionRow.Controls.AddRange(new Control[] { showRailToggle, showRailLbl, customizeHonorBtn, changeTokenBtn, clearTokenBtn });
+                actionRow.Controls.Add(clearTokenBtn);
                 badgePanel.Controls.Add(actionRow, 0, 1);
 
                 inner.RowCount++;
@@ -459,6 +542,21 @@ namespace AtkBatteryTray {
                 inner.Controls.Add(badgePanel, 0, inner.RowCount - 1);
             } else {
                 string claimCode = CurrentSupporterClaimCode;
+                var footBar = new TableLayoutPanel {
+                    Name = "SupporterClaimFooterBar",
+                    Dock = DockStyle.Top,
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    ColumnCount = 1,
+                    RowCount = 2,
+                    BackColor = Color.Transparent,
+                    Margin = Sp(0, 4, 0, 0),
+                    Padding = Padding.Empty
+                };
+                footBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+                footBar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                footBar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
                 var claimHintRow = new FlowLayoutPanel {
                     Name = "SupporterClaimCodeRow",
                     FlowDirection = FlowDirection.LeftToRight,
@@ -466,28 +564,26 @@ namespace AtkBatteryTray {
                     AutoSize = true,
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
                     BackColor = Color.Transparent,
-                    Margin = Sp(0, 10, 0, 0),
+                    Margin = Padding.Empty,
                     Padding = Padding.Empty
                 };
                 var claimLbl = new Label {
                     Name = "SupporterClaimCodeLabel",
-                    Text = "对账编号（支付宝可备注；微信赞赏码无需备注）：" + claimCode,
+                    Text = "微信赞赏无需填写备注 · 本机对账编号：" + claimCode,
                     Font = subBoldFont,
                     ForeColor = palette.Foreground,
                     BackColor = Color.Transparent,
                     AutoSize = true,
                     Margin = Sp(0, 6, 8, 4)
                 };
-                var copyClaimBtn = CreateActionButton("复制暗号", delegate {
-                    CopyDiagnosticTextSafely(claimCode, "已复制备注暗号：" + claimCode);
+                var copyClaimBtn = CreateActionButton("复制编号", delegate {
+                    CopyDiagnosticTextSafely(claimCode, "已复制对账编号：" + claimCode);
                 });
                 copyClaimBtn.Name = "CopySupporterClaimCodeButton";
                 copyClaimBtn.Margin = Sp(0, 0, 8, 4);
                 claimHintRow.Controls.Add(claimLbl);
                 claimHintRow.Controls.Add(copyClaimBtn);
-                inner.RowCount++;
-                inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-                inner.Controls.Add(claimHintRow, 0, inner.RowCount - 1);
+                footBar.Controls.Add(claimHintRow, 0, 0);
 
                 var activateRow = new FlowLayoutPanel {
                     FlowDirection = FlowDirection.LeftToRight,
@@ -506,9 +602,11 @@ namespace AtkBatteryTray {
                 activateBtn.Margin = Sp(0, 0, 0, 4);
                 activateRow.Controls.Add(claimBtn);
                 activateRow.Controls.Add(activateBtn);
+                footBar.Controls.Add(activateRow, 0, 1);
+
                 inner.RowCount++;
                 inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-                inner.Controls.Add(activateRow, 0, inner.RowCount - 1);
+                inner.Controls.Add(footBar, 0, inner.RowCount - 1);
             }
 
             supportCard.Controls.Add(inner);
@@ -516,54 +614,60 @@ namespace AtkBatteryTray {
         }
 
         Control BuildSupportPerksComparisonPanel() {
-            var grid = new TableLayoutPanel {
+            var stack = new TableLayoutPanel {
                 Name = "SupportPerksComparisonPanel",
                 Dock = DockStyle.Top,
-                ColumnCount = 2,
-                RowCount = 1,
+                ColumnCount = 1,
+                RowCount = 3,
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 BackColor = Color.Transparent,
-                Margin = new Padding(0, 0, 0, S(12)),
+                Margin = new Padding(0, 0, 0, S(10)),
                 Padding = Padding.Empty
             };
-            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
-            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
-            grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            for (int r = 0; r < 3; r++) stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-            Color freeBg = VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(palette.Card, palette.Border, dark ? 22 : 14);
-            Color supAccent = VisualDesign.HighContrast ? palette.Accent : (dark ? Color.FromArgb(245, 196, 81) : Color.FromArgb(196, 132, 18));
-            Color supBg = VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(palette.Card, supAccent, dark ? 18 : 12);
-            Color freeBorder = VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(dark ? 110 : 88, palette.Border);
-            Color supBorder = VisualDesign.HighContrast ? palette.Accent : Color.FromArgb(dark ? 120 : 96, supAccent);
+            Color cardHost = VisualDesign.HighContrast ? SystemColors.Window : palette.Card;
+            Color freeBg = VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(palette.Card, palette.Border, dark ? 22 : 13);
+            Color freeBorder = VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(dark ? 112 : 84, palette.Border);
+            Color supAccent = VisualDesign.HighContrast ? palette.Accent : (dark ? Color.FromArgb(94, 234, 212) : Color.FromArgb(13, 148, 136));
+            Color coffeeAccent = VisualDesign.HighContrast ? palette.Accent : (dark ? Color.FromArgb(245, 166, 62) : Color.FromArgb(196, 104, 16));
+            Color founderAccent = VisualDesign.HighContrast ? palette.Accent : (dark ? Color.FromArgb(245, 196, 81) : Color.FromArgb(186, 126, 16));
 
-            Func<string, string, string, Color, Color, Color, Control> makeCol = delegate(string name, string headText, string bodyText, Color bg, Color border, Color headColor) {
+            Func<string, string, string, string, string, Color, Color, Color, int, Control> makeTierBox = delegate(string name, string titleText, string amountTag, string extraTag, string descText, Color accent, Color bg, Color border, int bottomGap) {
                 var box = new BufferedPanel {
                     Name = name,
                     Dock = DockStyle.Fill,
                     AutoSize = true,
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                    MinimumSize = new Size(S(200), S(82)),
                     BackColor = bg,
-                    Padding = Sp(12, 9, 12, 9),
-                    Margin = Sp(name.EndsWith("Free") ? 0 : 6, 0, name.EndsWith("Free") ? 6 : 0, 0)
+                    Padding = Sp(12, 8, 12, 8),
+                    Margin = new Padding(0, 0, 0, S(bottomGap))
                 };
                 box.Paint += delegate(object sender, PaintEventArgs e) {
                     var g = e.Graphics;
-                    g.Clear(VisualDesign.HighContrast ? SystemColors.Window : palette.Card);
+                    g.Clear(cardHost);
                     float cs = ControlCenterTokens.ScaleFor(box, uiScale);
                     var st = g.Save();
                     g.ScaleTransform(cs, cs);
                     try {
                         g.SmoothingMode = SmoothingMode.AntiAlias;
-                        var rect = new RectangleF(1f, 1f, Math.Max(4f, box.Width / cs - 2f), Math.Max(4f, box.Height / cs - 2f));
+                        var rect = new RectangleF(0.5f, 0.5f, Math.Max(4f, box.Width / cs - 1f), Math.Max(4f, box.Height / cs - 1f));
                         CompactRenderer.Fill(g, rect, bg, 8f);
+                        if (!VisualDesign.HighContrast && accent != Color.Empty) {
+                            using (var bar = new SolidBrush(Color.FromArgb(dark ? 210 : 185, accent))) {
+                                g.FillRectangle(bar, rect.Left + 1f, rect.Top + 7f, 3f, Math.Max(4f, rect.Height - 14f));
+                            }
+                        }
                         using (var p = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, 8f))
-                        using (var pen = new Pen(border, 1f)) g.DrawPath(pen, p);
+                        using (var pen = new Pen(border, 1f)) {
+                            g.DrawPath(pen, p);
+                        }
                     } finally { g.Restore(st); }
                 };
-                // 必须使用 DockStyle.Fill，防止 Panel.GetPreferredSize 忽略 DockTop 子控件宽度导致双栏塌陷成细条
-                var colTbl = new TableLayoutPanel {
+
+                var tbl = new TableLayoutPanel {
                     AutoSize = true,
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
                     Dock = DockStyle.Fill,
@@ -573,49 +677,144 @@ namespace AtkBatteryTray {
                     Margin = Padding.Empty,
                     Padding = Padding.Empty
                 };
-                colTbl.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-                colTbl.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-                colTbl.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                tbl.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+                tbl.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                tbl.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+                var topLine = new FlowLayoutPanel {
+                    FlowDirection = FlowDirection.LeftToRight,
+                    WrapContents = true,
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    BackColor = Color.Transparent,
+                    Margin = new Padding(0, 0, 0, S(3)),
+                    Padding = Padding.Empty
+                };
                 var headLbl = new Label {
-                    Text = headText,
+                    Text = titleText,
                     Font = subBoldFont,
-                    ForeColor = headColor,
+                    ForeColor = VisualDesign.HighContrast ? SystemColors.WindowText : (accent == Color.Empty ? palette.Foreground : ThemePalette.Blend(palette.Foreground, accent, dark ? 42 : 55)),
                     BackColor = Color.Transparent,
                     AutoSize = true,
-                    Margin = new Padding(0, 0, 0, S(4))
+                    Margin = new Padding(0, S(1), S(8), 0)
                 };
+                topLine.Controls.Add(headLbl);
+                if (!String.IsNullOrEmpty(amountTag)) {
+                    var amtLbl = new Label {
+                        Text = amountTag,
+                        Font = subBoldFont,
+                        ForeColor = VisualDesign.HighContrast ? palette.Accent : accent,
+                        BackColor = Color.Transparent,
+                        AutoSize = true,
+                        Margin = new Padding(0, S(1), S(8), 0)
+                    };
+                    topLine.Controls.Add(amtLbl);
+                }
+                if (!String.IsNullOrEmpty(extraTag)) {
+                    var tagLbl = new Label {
+                        Text = extraTag,
+                        Font = subFont,
+                        ForeColor = VisualDesign.HighContrast ? SystemColors.WindowText : ControlCenterTokens.SecondaryText(palette, dark),
+                        BackColor = Color.Transparent,
+                        AutoSize = true,
+                        Margin = new Padding(0, S(1), 0, 0)
+                    };
+                    topLine.Controls.Add(tagLbl);
+                }
+
                 var bodyLbl = new Label {
-                    Text = bodyText,
+                    Text = descText,
                     Font = subFont,
                     ForeColor = VisualDesign.HighContrast ? SystemColors.WindowText : secondary,
                     BackColor = Color.Transparent,
                     AutoSize = true,
-                    MaximumSize = new Size(S(280), 0),
+                    MaximumSize = new Size(S(460), 0),
                     Margin = Padding.Empty
                 };
                 box.SizeChanged += delegate {
-                    int maxW = Math.Max(S(140), box.ClientSize.Width - box.Padding.Horizontal - S(4));
-                    if (bodyLbl.MaximumSize.Width != maxW) {
-                        bodyLbl.MaximumSize = new Size(maxW, 0);
-                    }
+                    int maxW = Math.Max(S(160), box.ClientSize.Width - box.Padding.Horizontal - S(6));
+                    if (bodyLbl.MaximumSize.Width != maxW) bodyLbl.MaximumSize = new Size(maxW, 0);
                 };
-                colTbl.Controls.Add(headLbl, 0, 0);
-                colTbl.Controls.Add(bodyLbl, 0, 1);
-                box.Controls.Add(colTbl);
+                tbl.Controls.Add(topLine, 0, 0);
+                tbl.Controls.Add(bodyLbl, 0, 1);
+                box.Controls.Add(tbl);
                 return box;
             };
 
-            grid.Controls.Add(makeCol(
+            var freeBox = makeTierBox(
                 "SupportPerksFree",
                 "✓ 永久免费核心功能",
-                "全品类外设电量读取 · 托盘/任务栏/桌面组件 · 自定义真机图墙 · DPI 与音源切换 · 备份迁移 · Webhook 手机推送 · 场景自动联动",
-                freeBg, freeBorder, palette.Foreground), 0, 0);
-            grid.Controls.Add(makeCol(
-                "SupportPerksSupporter",
-                "★ 支持者荣誉与典藏视觉",
-                "侧栏 8 款徽章 × 5 套质感金属荣誉卡片 · 6 套典藏透明桌面皮肤 · 桌搭海报 4 套典藏质感底纹与专属荣誉落款",
-                supBg, supBorder, VisualDesign.HighContrast ? palette.Accent : (dark ? Color.FromArgb(250, 214, 120) : Color.FromArgb(148, 92, 10))), 1, 0);
-            return grid;
+                "¥0",
+                "",
+                "全品类外设电量读取 · 托盘/任务栏/桌面组件 · 自定义真机图墙 · DPI 与音源切换 · 备份迁移 · Webhook 推送 · 场景自动联动",
+                Color.Empty, freeBg, freeBorder, 8);
+
+            var supWrap = new TableLayoutPanel {
+                Name = "SupportPerksSupporter",
+                Dock = DockStyle.Fill,
+                ColumnCount = 1,
+                RowCount = 3,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                BackColor = Color.Transparent,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty
+            };
+            supWrap.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            for (int r = 0; r < 3; r++) supWrap.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            supWrap.Controls.Add(makeTierBox(
+                "SupportTierSupporter",
+                "✦ 支持者",
+                "¥1 / ¥5 / ¥6.60",
+                "最多绑定 3 台设备",
+                "全套 8 款徽章 × 5 套金属质感荣誉卡 · 6 套典藏透明桌面皮肤 · 展示卡流光常驻 · 桌搭海报 4 套典藏底纹与专属落款",
+                supAccent,
+                VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(palette.Card, supAccent, dark ? 15 : 9),
+                VisualDesign.HighContrast ? palette.Accent : Color.FromArgb(dark ? 95 : 75, supAccent),
+                6), 0, 0);
+
+            supWrap.Controls.Add(makeTierBox(
+                "SupportTierCoffee",
+                "☕ 咖啡支持者（推荐）",
+                "¥9.90 / ¥9.99",
+                "最多绑定 3 台设备",
+                "含支持者全部权益 + 程序内一键高速直连更新通道（断点续传免网盘）",
+                coffeeAccent,
+                VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(palette.Card, coffeeAccent, dark ? 18 : 11),
+                VisualDesign.HighContrast ? palette.Accent : Color.FromArgb(dark ? 115 : 92, coffeeAccent),
+                6), 0, 1);
+
+            supWrap.Controls.Add(makeTierBox(
+                "SupportTierFounder",
+                "★ 核心赞助者（曜金尊享）",
+                "¥50",
+                "最多绑定 5 台设备",
+                "含咖啡支持者全部权益 + 曜金皇冠专属荣誉铭牌 · 更高直连速率配额",
+                founderAccent,
+                VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(palette.Card, founderAccent, dark ? 22 : 14),
+                VisualDesign.HighContrast ? palette.Accent : Color.FromArgb(dark ? 140 : 110, founderAccent),
+                0), 0, 2);
+
+            var quotaNote = new Label {
+                Name = "SupportActivationPolicyNote",
+                Text = "注：新感谢码首次激活需联网绑定本机名额，绑定后纯离线生效；支持每 90 天自助换机解绑 1 次（已发放的老码继续纯离线兼容）。",
+                Font = subFont,
+                ForeColor = ControlCenterTokens.SecondaryText(palette, dark),
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                MaximumSize = new Size(S(460), 0),
+                Margin = new Padding(0, S(6), 0, 0)
+            };
+            stack.SizeChanged += delegate {
+                int maxW = Math.Max(S(160), stack.ClientSize.Width - S(4));
+                if (quotaNote.MaximumSize.Width != maxW) quotaNote.MaximumSize = new Size(maxW, 0);
+            };
+
+            stack.Controls.Add(freeBox, 0, 0);
+            stack.Controls.Add(supWrap, 0, 1);
+            stack.Controls.Add(quotaNote, 0, 2);
+            return stack;
         }
 
         Control CreateSupporterStyleButton(string styleId, bool selected) {
@@ -683,16 +882,16 @@ namespace AtkBatteryTray {
             };
 
             var tile = new TableLayoutPanel {
-                Location = new Point(padX, padTop),
+                Dock = DockStyle.Fill,
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 ColumnCount = 1,
                 RowCount = 3,
-                BackColor = Color.Transparent,
+                BackColor = surfaceColor,
                 Margin = Padding.Empty,
                 Padding = Padding.Empty
             };
-            tile.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            tile.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             tile.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             tile.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             tile.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -703,6 +902,7 @@ namespace AtkBatteryTray {
             var whiteWrap = new BufferedPanel {
                 BackColor = Color.White,
                 Size = new Size(plateSize, plateSize),
+                Anchor = AnchorStyles.None,
                 Margin = Padding.Empty,
                 Padding = Padding.Empty
             };
@@ -801,31 +1001,141 @@ namespace AtkBatteryTray {
 
     }
 
-    // 赞赏感谢码免登录登记弹窗：复用现有加密反馈中继直达维护者，分渠道引导并支持可选附带付款截图（去 EXIF）。
+    // 赞赏感谢码免登录登记弹窗：仅微信赞赏通道，匹配 6 挡固定金额与实时权益预览，支持拖拽或 Ctrl+V 附付款截图（去 EXIF）。
     internal sealed class SupporterClaimDialog : ThemedDialog {
-        static readonly string[] AmountLabels = { "¥1–9.8", "¥9.9", "¥19.9+", "其他金额" };
+        static readonly string[] AmountLabels = { "¥1", "¥5", "¥6.60", "¥9.90", "¥9.99", "¥50", "其他金额" };
+        static readonly string[] AmountIds = { "1", "5", "660", "990", "999", "50", "other" };
+
+        sealed class AmountPill : Control {
+            readonly ThemePalette pal;
+            readonly bool isDark;
+            readonly Color accent;
+            bool hovered;
+            bool selected;
+            internal readonly string AmountLabel;
+
+            internal bool Selected {
+                get { return selected; }
+                set {
+                    if (selected == value) return;
+                    selected = value;
+                    Invalidate();
+                }
+            }
+
+            internal AmountPill(string name, string text, ThemePalette palette, bool dark, Color accentColor) {
+                Name = name;
+                Text = text;
+                AmountLabel = text;
+                AccessibleName = "赞赏金额 " + text;
+                AccessibleRole = AccessibleRole.RadioButton;
+                pal = palette;
+                isDark = dark;
+                accent = accentColor;
+                Cursor = Cursors.Hand;
+                TabStop = true;
+                SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+            }
+
+            protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
+            protected override void OnMouseLeave(EventArgs e) { hovered = false; Invalidate(); base.OnMouseLeave(e); }
+            protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+            protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+            protected override void OnKeyDown(KeyEventArgs e) {
+                if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) {
+                    OnClick(EventArgs.Empty);
+                    e.Handled = true;
+                    return;
+                }
+                base.OnKeyDown(e);
+            }
+
+            protected override void OnPaint(PaintEventArgs e) {
+                var g = e.Graphics;
+                Color host = Parent != null ? Parent.BackColor : pal.Card;
+                g.Clear(host);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                var rect = new RectangleF(1f, 1f, Math.Max(4f, Width - 2f), Math.Max(4f, Height - 2f));
+                Color fill;
+                Color border;
+                Color textColor;
+                float bw = selected ? 1.4f : 1f;
+                if (VisualDesign.HighContrast) {
+                    fill = selected ? pal.Selected : SystemColors.Window;
+                    border = selected ? pal.Accent : SystemColors.WindowText;
+                    textColor = selected ? pal.SelectedForeground : SystemColors.WindowText;
+                } else if (selected) {
+                    fill = ThemePalette.Blend(pal.Card, accent, isDark ? 36 : 20);
+                    border = Color.FromArgb(isDark ? 215 : 190, accent);
+                    textColor = ThemePalette.Blend(pal.Foreground, accent, isDark ? 38 : 50);
+                } else if (hovered) {
+                    fill = ThemePalette.Blend(pal.Card, accent, isDark ? 16 : 9);
+                    border = Color.FromArgb(isDark ? 130 : 105, accent);
+                    textColor = pal.Foreground;
+                } else {
+                    fill = pal.RaisedSurface;
+                    border = Color.FromArgb(isDark ? 115 : 92, pal.Border);
+                    textColor = pal.Foreground;
+                }
+                CompactRenderer.Fill(g, rect, fill, 8f);
+                using (var p = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, 8f))
+                using (var pen = new Pen(border, bw)) {
+                    g.DrawPath(pen, p);
+                }
+                if (Focused && ShowFocusCues) {
+                    CompactRenderer.FocusRing(g, rect, pal.Accent, 8f, 1f);
+                }
+                var txtRect = new Rectangle(0, 0, Width, Height);
+                TextRenderer.DrawText(g, Text, Font, txtRect, textColor, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+            }
+        }
 
         readonly ThemePalette palette;
         readonly bool dark;
         readonly string claimCode;
         readonly FeedbackStore feedbackStore;
+        readonly Font pillBoldFont;
         readonly TextBox nickBox;
-        readonly ThemedSegments channelSegments;
-        readonly Label channelGuideLbl;
-        readonly Label payerLbl;
         readonly TextBox payerBox;
-        readonly ThemedSegments amountSegments;
+        readonly AmountPill[] amountPills;
+        readonly BufferedPanel tierPreviewCard;
+        readonly Label tierPreviewLbl;
         readonly TextBox payTimeBox;
         readonly TextBox codeBox;
         readonly FeedbackImageStrip imageStrip;
         readonly Label statusLbl;
         readonly ThemedButton submitBtn;
+        string selectedAmount = "";
+        Color previewAccent = Color.FromArgb(7, 193, 96);
         bool submitting;
+
+        internal string SelectedAmountLabel {
+            get { return selectedAmount; }
+        }
+
+        internal void SelectAmount(string label) {
+            string clean = (label ?? "").Trim();
+            string matched = "";
+            for (int i = 0; i < AmountLabels.Length; i++) {
+                if (String.Equals(AmountLabels[i], clean, StringComparison.OrdinalIgnoreCase)) {
+                    matched = AmountLabels[i];
+                    break;
+                }
+            }
+            selectedAmount = matched;
+            if (amountPills != null) {
+                for (int i = 0; i < amountPills.Length; i++) {
+                    amountPills[i].Selected = (amountPills[i].AmountLabel == selectedAmount);
+                }
+            }
+            UpdateTierPreview();
+        }
 
         internal static string BuildClaimDescription(string code, string displayNick, string channel, string payerName, string amountTier, string payTime, string appVersion) {
             string safeCode = (code ?? "").Trim().ToUpperInvariant();
             string safeNick = (displayNick ?? "").Trim();
-            string safeChannel = (channel ?? "").Trim();
+            string safeChannel = String.IsNullOrWhiteSpace(channel) ? "微信" : channel.Trim();
             string safePayer = (payerName ?? "").Trim();
             string safeAmount = (amountTier ?? "").Trim();
             string safeTime = (payTime ?? "").Trim();
@@ -843,6 +1153,23 @@ namespace AtkBatteryTray {
                 + "版本：" + safeVer;
         }
 
+        sealed class ClaimImageSection : ThemedSection {
+            readonly FeedbackImageStrip strip;
+            internal ClaimImageSection(DialogTheme theme, FeedbackImageStrip strip) : base(theme) {
+                this.strip = strip;
+                strip.Dock = DockStyle.Fill;
+                Controls.Add(strip);
+                AutoSizeMode = AutoSizeMode.GrowAndShrink;
+                AutoSize = true;
+            }
+            public override Size GetPreferredSize(Size proposedSize) {
+                if (strip == null) return base.GetPreferredSize(proposedSize);
+                int width = proposedSize.Width > 0 ? proposedSize.Width : Width;
+                int innerWidth = Math.Max(1, width - Padding.Horizontal);
+                return new Size(width, strip.GetPreferredSize(new Size(innerWidth, 0)).Height + Padding.Vertical);
+            }
+        }
+
         internal SupporterClaimDialog(ThemePalette palette, bool dark, string claimCode, FeedbackStore feedbackStore)
             : base(dark) {
             this.palette = palette ?? ThemePalette.Current(dark);
@@ -852,7 +1179,7 @@ namespace AtkBatteryTray {
 
             Text = "登记领取支持者感谢码";
             Name = "SupporterClaimDialog";
-            ClientSize = new Size(520, 620);
+            ClientSize = new Size(560, 646);
             BackColor = this.palette.WindowBackground;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
@@ -862,137 +1189,314 @@ namespace AtkBatteryTray {
             StartPosition = FormStartPosition.CenterParent;
             HandleCreated += delegate { ThemedTitleBar.Apply(Handle, Theme, this.palette.WindowBackground); };
 
+            pillBoldFont = new Font(Font.FontFamily, Font.Size, FontStyle.Bold);
+
+            Color weChatGreen = Color.FromArgb(7, 193, 96);
+            Color winBg = this.palette.WindowBackground;
+            Color cardBg = this.palette.Card;
+            Color hFill = VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(cardBg, weChatGreen, dark ? 18 : 10);
+            Color hBorder = VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(dark ? 115 : 88, weChatGreen);
+
             var root = new TableLayoutPanel {
                 Dock = DockStyle.Fill,
-                ColumnCount = 2,
-                RowCount = 10,
-                Padding = new Padding(22, 14, 22, 14),
-                BackColor = this.palette.WindowBackground
+                ColumnCount = 1,
+                RowCount = 4,
+                Padding = new Padding(22, 16, 22, 16),
+                BackColor = winBg
             };
-            root.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 118f));
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            for (int r = 0; r < 10; r++) root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-            var intro = Caption("提交后将加密送达维护者核对收款记录，确认无误后感谢码会直接回复到「我的反馈」，点一下即可激活。", false, true);
-            intro.BackColor = this.palette.WindowBackground;
-            intro.ForeColor = ControlCenterTokens.SecondaryText(this.palette, dark);
-            intro.Margin = new Padding(0, 0, 0, 10);
-            root.SetColumnSpan(intro, 2);
-            root.Controls.Add(intro, 0, 0);
-
-            var l1 = Caption("展示昵称", false, false);
-            l1.BackColor = this.palette.WindowBackground;
-            l1.Margin = new Padding(0, 6, 8, 8);
-            nickBox = new TextBox { Name = "ClaimNicknameBox", Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 8), BackColor = this.palette.Card, ForeColor = this.palette.Foreground };
-            root.Controls.Add(l1, 0, 1);
-            root.Controls.Add(nickBox, 1, 1);
-
-            var l2 = Caption("赞赏渠道", false, false);
-            l2.BackColor = this.palette.WindowBackground;
-            l2.Margin = new Padding(0, 8, 8, 6);
-            channelSegments = new ThemedSegments(Theme) {
-                Name = "ClaimChannelSegments",
-                Dock = DockStyle.Fill,
-                Height = 34,
-                Margin = new Padding(0, 2, 0, 6)
-            };
-            channelSegments.AddOption("ChannelWeChat", "微信赞赏", "微信");
-            channelSegments.AddOption("ChannelAlipay", "支付宝赞赏", "支付宝");
-            channelSegments.ClearSelection();
-            root.Controls.Add(l2, 0, 2);
-            root.Controls.Add(channelSegments, 1, 2);
-
-            channelGuideLbl = Caption("", false, true);
-            channelGuideLbl.Name = "ClaimChannelGuideLabel";
-            channelGuideLbl.BackColor = this.palette.RaisedSurface;
-            channelGuideLbl.ForeColor = ControlCenterTokens.SecondaryText(this.palette, dark);
-            channelGuideLbl.Padding = new Padding(10, 6, 10, 6);
-            channelGuideLbl.Margin = new Padding(0, 0, 0, 10);
-            channelGuideLbl.Dock = DockStyle.Fill;
-            root.SetColumnSpan(channelGuideLbl, 2);
-            root.Controls.Add(channelGuideLbl, 0, 3);
-
-            payerLbl = Caption("付款方昵称(选填)", false, false);
-            payerLbl.Name = "ClaimPayerNameLabel";
-            payerLbl.BackColor = this.palette.WindowBackground;
-            payerLbl.Margin = new Padding(0, 6, 8, 8);
-            payerBox = new TextBox { Name = "ClaimPayerNameBox", Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 8), BackColor = this.palette.Card, ForeColor = this.palette.Foreground };
-            root.Controls.Add(payerLbl, 0, 4);
-            root.Controls.Add(payerBox, 1, 4);
-
-            var lAmt = Caption("赞赏金额档位", false, false);
-            lAmt.BackColor = this.palette.WindowBackground;
-            lAmt.Margin = new Padding(0, 8, 8, 8);
-            amountSegments = new ThemedSegments(Theme) {
-                Name = "ClaimAmountSegments",
-                Dock = DockStyle.Fill,
-                Height = 34,
-                Margin = new Padding(0, 2, 0, 8)
-            };
-            amountSegments.AddOption("AmountLow", AmountLabels[0], AmountLabels[0]);
-            amountSegments.AddOption("AmountCoffee", AmountLabels[1], AmountLabels[1]);
-            amountSegments.AddOption("AmountFounder", AmountLabels[2], AmountLabels[2]);
-            amountSegments.AddOption("AmountOther", AmountLabels[3], AmountLabels[3]);
-            amountSegments.ClearSelection();
-            root.Controls.Add(lAmt, 0, 5);
-            root.Controls.Add(amountSegments, 1, 5);
-
-            var lTime = Caption("付款日期时间", false, false);
-            lTime.BackColor = this.palette.WindowBackground;
-            lTime.Margin = new Padding(0, 6, 8, 8);
-            payTimeBox = new TextBox {
-                Name = "ClaimPayTimeBox",
-                Dock = DockStyle.Fill,
-                Text = DateTime.Now.ToString("yyyy-MM-dd "),
-                Margin = new Padding(0, 2, 0, 8),
-                BackColor = this.palette.Card,
-                ForeColor = this.palette.Foreground
-            };
-            payTimeBox.SelectionStart = payTimeBox.Text.Length;
-            root.Controls.Add(lTime, 0, 6);
-            root.Controls.Add(payTimeBox, 1, 6);
-
-            var lCode = Caption("对账编号", false, false);
-            lCode.BackColor = this.palette.WindowBackground;
-            lCode.Margin = new Padding(0, 6, 8, 8);
-            codeBox = new TextBox { Name = "ClaimCodeBox", Dock = DockStyle.Fill, Text = this.claimCode, Margin = new Padding(0, 2, 0, 8), BackColor = this.palette.Card, ForeColor = this.palette.Foreground };
-            root.Controls.Add(lCode, 0, 7);
-            root.Controls.Add(codeBox, 1, 7);
-
-            imageStrip = new FeedbackImageStrip(Theme) {
-                Name = "ClaimImageStrip",
-                Dock = DockStyle.Fill
-            };
-            var imgSection = new ThemedSection(Theme) {
-                Name = "ClaimImagesSection",
+            // 1. Top WeChat emerald header card
+            var headCard = new BufferedPanel {
+                Name = "ClaimWeChatHeaderCard",
                 Dock = DockStyle.Fill,
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                Margin = new Padding(0, 0, 0, 8)
+                BackColor = hFill,
+                Padding = new Padding(VisualDesign.HighContrast ? 14 : 28, 11, 14, 11),
+                Margin = new Padding(0, 0, 0, 12)
             };
-            imgSection.Controls.Add(imageStrip);
+            headCard.Paint += delegate(object sender, PaintEventArgs e) {
+                var g = e.Graphics;
+                g.Clear(winBg);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                var rect = new RectangleF(0.5f, 0.5f, Math.Max(4f, headCard.Width - 1f), Math.Max(4f, headCard.Height - 1f));
+                CompactRenderer.Fill(g, rect, hFill, 10f);
+                if (!VisualDesign.HighContrast) {
+                    using (var dot = new SolidBrush(weChatGreen)) {
+                        g.FillEllipse(dot, rect.Left + 12f, rect.Top + 16f, 8f, 8f);
+                    }
+                }
+                using (var p = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, 10f))
+                using (var pen = new Pen(hBorder, 1f)) {
+                    g.DrawPath(pen, p);
+                }
+            };
+            var headInner = new TableLayoutPanel {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 1,
+                RowCount = 2,
+                BackColor = hFill,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty
+            };
+            headInner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            headInner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            headInner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            var headTitle = Caption("微信赞赏核对登记 · 收款方：胖子不会水", true, false);
+            headTitle.BackColor = hFill;
+            headTitle.ForeColor = this.palette.Foreground;
+            headTitle.Margin = new Padding(0, 0, 0, 4);
+            var headSub = Caption("微信赞赏码不支持付款备注且双方单号后 6 位不同；请填写付款微信昵称、点选实际赞赏金额与付款时间（或直接 Ctrl+V 粘贴账单截图）。确认后感谢码会回复到「我的反馈」，一键即可激活。", false, true);
+            headSub.Name = "ClaimChannelGuideLabel";
+            headSub.BackColor = hFill;
+            headSub.ForeColor = ControlCenterTokens.SecondaryText(this.palette, dark);
+            headSub.MaximumSize = new Size(468, 0);
+            headSub.Margin = Padding.Empty;
+            headCard.SizeChanged += delegate {
+                int w = Math.Max(220, headCard.ClientSize.Width - headCard.Padding.Horizontal - 4);
+                if (headSub.MaximumSize.Width != w) headSub.MaximumSize = new Size(w, 0);
+            };
+            headInner.Controls.Add(headTitle, 0, 0);
+            headInner.Controls.Add(headSub, 0, 1);
+            headCard.Controls.Add(headInner);
+            root.Controls.Add(headCard, 0, 0);
+
+            // 2. Form card (opaque cardBg rounded panel so ThemedButton children never inherit Transparent)
+            var formCard = new BufferedPanel {
+                Name = "ClaimFormCard",
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                BackColor = cardBg,
+                Padding = new Padding(16, 14, 16, 14),
+                Margin = new Padding(0, 0, 0, 10)
+            };
+            formCard.Paint += delegate(object sender, PaintEventArgs e) {
+                var g = e.Graphics;
+                g.Clear(winBg);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                var rect = new RectangleF(0.5f, 0.5f, Math.Max(4f, formCard.Width - 1f), Math.Max(4f, formCard.Height - 1f));
+                CompactRenderer.Fill(g, rect, cardBg, 10f);
+                Color fBorder = VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(dark ? 115 : 88, this.palette.Border);
+                using (var p = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, 10f))
+                using (var pen = new Pen(fBorder, 1f)) {
+                    g.DrawPath(pen, p);
+                }
+            };
+            var grid = new TableLayoutPanel {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 2,
+                RowCount = 6,
+                BackColor = cardBg,
+                Margin = Padding.Empty
+            };
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 102f));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            for (int r = 0; r < 6; r++) grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            var lNick = Caption("展示昵称", false, false);
+            lNick.BackColor = cardBg;
+            lNick.Margin = new Padding(0, 10, 8, 8);
+            nickBox = new TextBox { Name = "ClaimNicknameBox" };
+            var nickWrap = new ThemedTextBox(Theme, nickBox) { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 8) };
+            grid.Controls.Add(lNick, 0, 0);
+            grid.Controls.Add(nickWrap, 1, 0);
+
+            var lPayer = Caption("付款微信昵称", false, false);
+            lPayer.Name = "ClaimPayerNameLabel";
+            lPayer.BackColor = cardBg;
+            lPayer.Margin = new Padding(0, 10, 8, 8);
+            var payerRow = new TableLayoutPanel {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                ColumnCount = 2,
+                RowCount = 1,
+                BackColor = cardBg,
+                Margin = new Padding(0, 2, 0, 8)
+            };
+            payerRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            payerRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            payerBox = new TextBox { Name = "ClaimPayerNameBox" };
+            var payerWrap = new ThemedTextBox(Theme, payerBox) { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 8, 0) };
+            var sameNickBtn = new ThemedButton(Theme) { Name = "ClaimSameNickButton", Text = "同展示昵称", AutoSize = true, Anchor = AnchorStyles.None, Margin = Padding.Empty };
+            sameNickBtn.Click += delegate {
+                string n = (nickBox.Text ?? "").Trim();
+                if (n.Length > 0) {
+                    payerBox.Text = n;
+                    payerBox.SelectionStart = payerBox.Text.Length;
+                }
+            };
+            payerRow.Controls.Add(payerWrap, 0, 0);
+            payerRow.Controls.Add(sameNickBtn, 1, 0);
+            grid.Controls.Add(lPayer, 0, 1);
+            grid.Controls.Add(payerRow, 1, 1);
+
+            var lAmt = Caption("赞赏金额", false, false);
+            lAmt.BackColor = cardBg;
+            lAmt.Margin = new Padding(0, 10, 8, 6);
+            var amtGrid = new TableLayoutPanel {
+                Name = "ClaimAmountGrid",
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 4,
+                RowCount = 2,
+                BackColor = cardBg,
+                Margin = new Padding(0, 2, 0, 8)
+            };
+            for (int c = 0; c < 4; c++) amtGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
+            amtGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 36f));
+            amtGrid.RowStyles.Add(new RowStyle(SizeType.Absolute, 36f));
+
+            Color supAccent = dark ? Color.FromArgb(94, 234, 212) : Color.FromArgb(13, 148, 136);
+            Color coffeeAccent = dark ? Color.FromArgb(245, 166, 62) : Color.FromArgb(196, 104, 16);
+            Color founderAccent = dark ? Color.FromArgb(245, 196, 81) : Color.FromArgb(186, 126, 16);
+            Color otherAccent = this.palette.Accent;
+            Color[] pillAccents = { supAccent, supAccent, supAccent, coffeeAccent, coffeeAccent, founderAccent, otherAccent };
+
+            amountPills = new AmountPill[AmountLabels.Length];
+            for (int i = 0; i < AmountLabels.Length; i++) {
+                string lbl = AmountLabels[i];
+                var pill = new AmountPill("ClaimAmount_" + AmountIds[i], lbl, this.palette, dark, pillAccents[i]) {
+                    Dock = DockStyle.Fill,
+                    Margin = new Padding(0, 0, (i == 3 || i == 6) ? 0 : 6, i < 4 ? 6 : 0),
+                    Font = pillBoldFont
+                };
+                string captured = lbl;
+                pill.Click += delegate { SelectAmount(captured); };
+                amountPills[i] = pill;
+                if (i == 6) {
+                    amtGrid.SetColumnSpan(pill, 2);
+                    amtGrid.Controls.Add(pill, 2, 1);
+                } else {
+                    amtGrid.Controls.Add(pill, i % 4, i / 4);
+                }
+            }
+            grid.Controls.Add(lAmt, 0, 2);
+            grid.Controls.Add(amtGrid, 1, 2);
+
+            Color initPreviewFill = PreviewFillColor();
+            tierPreviewCard = new BufferedPanel {
+                Name = "ClaimTierPreviewCard",
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                BackColor = initPreviewFill,
+                Padding = new Padding(10, 7, 10, 7),
+                Margin = new Padding(0, 0, 0, 10)
+            };
+            tierPreviewCard.Paint += delegate(object sender, PaintEventArgs e) {
+                var g = e.Graphics;
+                g.Clear(cardBg);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                var rect = new RectangleF(0.5f, 0.5f, Math.Max(4f, tierPreviewCard.Width - 1f), Math.Max(4f, tierPreviewCard.Height - 1f));
+                Color fill = PreviewFillColor();
+                Color border = VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(dark ? 110 : 88, previewAccent);
+                CompactRenderer.Fill(g, rect, fill, 8f);
+                using (var p = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, 8f))
+                using (var pen = new Pen(border, 1f)) {
+                    g.DrawPath(pen, p);
+                }
+            };
+            tierPreviewLbl = Caption("", false, true);
+            tierPreviewLbl.Name = "ClaimTierPreviewLabel";
+            tierPreviewLbl.Dock = DockStyle.Fill;
+            tierPreviewLbl.BackColor = initPreviewFill;
+            tierPreviewLbl.ForeColor = this.palette.Foreground;
+            tierPreviewLbl.MaximumSize = new Size(460, 0);
+            tierPreviewLbl.Margin = Padding.Empty;
+            tierPreviewCard.SizeChanged += delegate {
+                int w = Math.Max(220, tierPreviewCard.ClientSize.Width - tierPreviewCard.Padding.Horizontal - 4);
+                if (tierPreviewLbl.MaximumSize.Width != w) tierPreviewLbl.MaximumSize = new Size(w, 0);
+            };
+            tierPreviewCard.Controls.Add(tierPreviewLbl);
+            grid.SetColumnSpan(tierPreviewCard, 2);
+            grid.Controls.Add(tierPreviewCard, 0, 3);
+
+            var lTime = Caption("付款日期时间", false, false);
+            lTime.BackColor = cardBg;
+            lTime.Margin = new Padding(0, 10, 8, 8);
+            var timeRow = new TableLayoutPanel {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                ColumnCount = 2,
+                RowCount = 1,
+                BackColor = cardBg,
+                Margin = new Padding(0, 2, 0, 8)
+            };
+            timeRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            timeRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            payTimeBox = new TextBox {
+                Name = "ClaimPayTimeBox",
+                Text = DateTime.Now.ToString("yyyy-MM-dd ")
+            };
+            payTimeBox.SelectionStart = payTimeBox.Text.Length;
+            var timeWrap = new ThemedTextBox(Theme, payTimeBox) { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 8, 0) };
+            var nowBtn = new ThemedButton(Theme) { Name = "ClaimNowTimeButton", Text = "填当前时间", AutoSize = true, Anchor = AnchorStyles.None, Margin = Padding.Empty };
+            nowBtn.Click += delegate {
+                payTimeBox.Text = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
+                payTimeBox.SelectionStart = payTimeBox.Text.Length;
+            };
+            timeRow.Controls.Add(timeWrap, 0, 0);
+            timeRow.Controls.Add(nowBtn, 1, 0);
+            grid.Controls.Add(lTime, 0, 4);
+            grid.Controls.Add(timeRow, 1, 4);
+
+            var lCode = Caption("对账编号", false, false);
+            lCode.BackColor = cardBg;
+            lCode.Margin = new Padding(0, 10, 8, 2);
+            codeBox = new TextBox { Name = "ClaimCodeBox", Text = this.claimCode };
+            var codeWrap = new ThemedTextBox(Theme, codeBox) { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 2) };
+            grid.Controls.Add(lCode, 0, 5);
+            grid.Controls.Add(codeWrap, 1, 5);
+
+            formCard.Controls.Add(grid);
+            root.Controls.Add(formCard, 0, 1);
+
+            // 3. Optional screenshot strip
+            imageStrip = new FeedbackImageStrip(Theme) {
+                Name = "ClaimImageStrip",
+                Font = statusFontFallback()
+            };
+            var imgSection = new ClaimImageSection(Theme, imageStrip) {
+                Name = "ClaimImagesSection",
+                Dock = DockStyle.Fill,
+                Margin = new Padding(0, 0, 0, 10)
+            };
+            imageStrip.ImagesChanged += delegate { PerformLayout(); };
             imageStrip.StatusMessage += delegate(string message) {
                 if (!submitting && !IsDisposed) statusLbl.Text = message;
             };
-            root.SetColumnSpan(imgSection, 2);
-            root.Controls.Add(imgSection, 0, 8);
+            root.Controls.Add(imgSection, 0, 2);
 
+            // 4. Footer status + buttons
             var footWrap = new TableLayoutPanel {
                 Dock = DockStyle.Fill,
                 AutoSize = true,
                 ColumnCount = 1,
                 RowCount = 2,
-                BackColor = this.palette.WindowBackground,
+                BackColor = winBg,
                 Margin = Padding.Empty
             };
             footWrap.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             footWrap.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             footWrap.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-            statusLbl = Caption("可选：拖拽或 Ctrl+V 粘贴付款截图（自动去 EXIF），不含 GitHub 账号也可提交。", false, true);
+            statusLbl = Caption("可选：拖拽或 Ctrl+V 粘贴微信赞赏账单截图（自动去 EXIF），无需 GitHub 账号即可提交。", false, true);
             statusLbl.Name = "ClaimStatusLabel";
-            statusLbl.BackColor = this.palette.WindowBackground;
+            statusLbl.BackColor = winBg;
             statusLbl.ForeColor = ControlCenterTokens.SecondaryText(this.palette, dark);
+            statusLbl.MaximumSize = new Size(512, 0);
             statusLbl.Margin = new Padding(0, 2, 0, 8);
             footWrap.Controls.Add(statusLbl, 0, 0);
 
@@ -1000,7 +1504,7 @@ namespace AtkBatteryTray {
                 Dock = DockStyle.Fill,
                 AutoSize = true,
                 FlowDirection = FlowDirection.RightToLeft,
-                BackColor = this.palette.WindowBackground,
+                BackColor = winBg,
                 Margin = Padding.Empty
             };
             var cancelBtn = new ThemedButton(Theme) { Text = "取消", DialogResult = DialogResult.Cancel, AutoSize = true };
@@ -1010,11 +1514,9 @@ namespace AtkBatteryTray {
             foot.Controls.Add(submitBtn);
             footWrap.Controls.Add(foot, 0, 1);
 
-            root.SetColumnSpan(footWrap, 2);
-            root.Controls.Add(footWrap, 0, 9);
+            root.Controls.Add(footWrap, 0, 3);
 
-            channelSegments.SelectedIndexChanged += delegate { UpdateChannelGuide(); };
-            UpdateChannelGuide();
+            UpdateTierPreview();
 
             DragEnter += delegate(object s, DragEventArgs e) {
                 if (!submitting && e.Data != null && e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy;
@@ -1039,16 +1541,44 @@ namespace AtkBatteryTray {
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
-        void UpdateChannelGuide() {
-            if (channelSegments.SelectedIndex == 0) {
-                payerLbl.Text = "付款微信昵称";
-                channelGuideLbl.Text = "微信赞赏码不支持付款备注，且双方单号后 6 位不同；请填写「付款微信昵称 + 赞赏金额 + 付款日期时间」（或附付款截图），维护者可 1 秒核对。";
-            } else if (channelSegments.SelectedIndex == 1) {
-                payerLbl.Text = "付款方昵称(选填)";
-                channelGuideLbl.Text = "支付宝付款支持备注暗号 " + claimCode + "；如未备注，填「赞赏金额 + 付款日期时间」或附付款截图同样可快速核对。";
+        Font statusFontFallback() {
+            using (var probe = Caption("", false, true)) return probe.Font;
+        }
+
+        Color PreviewFillColor() {
+            return VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(this.palette.Card, previewAccent, dark ? 16 : 9);
+        }
+
+        protected override void Dispose(bool disposing) {
+            if (disposing && pillBoldFont != null) {
+                pillBoldFont.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+
+        void UpdateTierPreview() {
+            if (selectedAmount == "¥1" || selectedAmount == "¥5" || selectedAmount == "¥6.60") {
+                previewAccent = dark ? Color.FromArgb(94, 234, 212) : Color.FromArgb(13, 148, 136);
+                tierPreviewLbl.Text = "匹配档位：✦ 支持者 · 8 款徽章 × 5 套金属荣誉卡 · 6 套典藏皮肤 · 展示卡流光常驻 · 海报底纹 · 最多绑定 3 台设备";
+            } else if (selectedAmount == "¥9.90" || selectedAmount == "¥9.99") {
+                previewAccent = dark ? Color.FromArgb(245, 166, 62) : Color.FromArgb(196, 104, 16);
+                tierPreviewLbl.Text = "匹配档位：☕ 咖啡支持者（推荐） · 含支持者全部权益 + 一键高速直连更新通道 · 最多绑定 3 台设备";
+            } else if (selectedAmount == "¥50") {
+                previewAccent = dark ? Color.FromArgb(245, 196, 81) : Color.FromArgb(186, 126, 16);
+                tierPreviewLbl.Text = "匹配档位：★ 核心赞助者（曜金尊享） · 含咖啡全部权益 + 曜金皇冠专属铭牌 · 更高直连配额 · 最多绑定 5 台设备";
+            } else if (selectedAmount == "其他金额") {
+                previewAccent = this.palette.Accent;
+                tierPreviewLbl.Text = "将由维护者按实际到账金额核对发放对应档位感谢码（建议附微信账单截图以便快速核对）。";
             } else {
-                payerLbl.Text = "付款方昵称(选填)";
-                channelGuideLbl.Text = "请先点击上方选择你实际付款的渠道（微信赞赏 / 支付宝赞赏）。";
+                previewAccent = Color.FromArgb(7, 193, 96);
+                tierPreviewLbl.Text = "请点选上方微信赞赏金额档位，此处将即时显示对应的权益与设备绑定名额。";
+            }
+            Color fill = PreviewFillColor();
+            if (tierPreviewCard != null && !tierPreviewCard.IsDisposed) {
+                tierPreviewCard.BackColor = fill;
+                if (tierPreviewLbl != null && !tierPreviewLbl.IsDisposed) tierPreviewLbl.BackColor = fill;
+                tierPreviewCard.PerformLayout();
+                tierPreviewCard.Invalidate();
             }
         }
 
@@ -1084,32 +1614,25 @@ namespace AtkBatteryTray {
             }
             if (nick.Length > 32) nick = nick.Substring(0, 32);
 
-            if (channelSegments.SelectedIndex != 0 && channelSegments.SelectedIndex != 1) {
-                statusLbl.Text = "请先选择你实际付款的赞赏渠道（微信赞赏 / 支付宝赞赏）。";
-                channelSegments.Focus();
-                return;
-            }
-            string channel = channelSegments.SelectedIndex == 1 ? "支付宝" : "微信";
-
             string payerName = (payerBox.Text ?? "").Trim();
             if (payerName.Length > 32) payerName = payerName.Substring(0, 32);
-            if (channel == "微信" && payerName.Length < 1) {
-                statusLbl.Text = "请填写微信账单「来自 XXX」处的付款微信昵称（与展示昵称相同时可填相同）。";
+            if (payerName.Length < 1) {
+                statusLbl.Text = "请填写微信账单「来自 XXX」处的付款微信昵称（可点击右侧「同展示昵称」）。";
                 payerBox.Focus();
                 return;
             }
 
-            if (amountSegments.SelectedIndex < 0 || amountSegments.SelectedIndex >= AmountLabels.Length) {
-                statusLbl.Text = "请选择你本次赞赏的金额档位。";
-                amountSegments.Focus();
+            if (String.IsNullOrEmpty(selectedAmount)) {
+                statusLbl.Text = "请先点选你本次微信赞赏的金额档位。";
+                if (amountPills != null && amountPills.Length > 0) amountPills[0].Focus();
                 return;
             }
-            string amountTier = AmountLabels[amountSegments.SelectedIndex];
+            string amountTier = selectedAmount;
 
             string payTime = (payTimeBox.Text ?? "").Trim();
             if (payTime.Length > 64) payTime = payTime.Substring(0, 64);
             if (!HasTimeHint(payTime)) {
-                statusLbl.Text = "请补全付款日期与具体时间（例如 2026-12-21 18:08）。";
+                statusLbl.Text = "请补全付款日期与具体时间（可点击右侧「填当前时间」，例如 2026-12-22 16:40）。";
                 payTimeBox.Focus();
                 return;
             }
@@ -1117,13 +1640,13 @@ namespace AtkBatteryTray {
             string code = (codeBox.Text ?? "").Trim().ToUpperInvariant();
             if (String.IsNullOrEmpty(code)) code = claimCode;
 
-            string desc = BuildClaimDescription(code, nick, channel, payerName, amountTier, payTime, AppRuntime.Version);
+            string desc = BuildClaimDescription(code, nick, "微信", payerName, amountTier, payTime, AppRuntime.Version);
             var attachments = imageStrip.SnapshotAttachments();
 
             var store = feedbackStore ?? new FeedbackStore(null);
             var existing = FindExistingOpenClaim(store, code);
             if (existing != null) {
-                statusLbl.Text = "暗号 " + code + " 已提交登记（#" + existing.Number + "），如需补发付款截图请到「我的反馈」选中 #" + existing.Number + " 点「补充资料」，无需重复提交。";
+                statusLbl.Text = "编号 " + code + " 已提交登记（#" + existing.Number + "），如需补发付款截图请到「我的反馈」选中 #" + existing.Number + " 点「补充资料」，无需重复提交。";
                 return;
             }
 

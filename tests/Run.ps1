@@ -46,7 +46,7 @@ $appSources+=$testMetadata
 $appSources+='/define:MYFINDER_TESTS'
 $appSources+=@('/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll')
 $appSources+=('/resource:'+(Join-Path $root 'engine\device_pack_schema.json')+',DevicePackSchema')
-foreach($res in @(@{Name='SupportConfig';File='support-config.json'},@{Name='SupportWeChatQr';File='wechat-qr.png'},@{Name='SupportAlipayQr';File='alipay-qr.png'})) {
+foreach($res in @(@{Name='SupportConfig';File='support-config.json'},@{Name='SupportWeChatQr';File='wechat-qr.png'})) {
     $resPath=Join-Path (Join-Path $root 'assets\donate') $res.File
     if(Test-Path -LiteralPath $resPath -PathType Leaf){$appSources+=('/resource:'+$resPath+','+$res.Name)}
 }

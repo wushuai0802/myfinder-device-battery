@@ -16,6 +16,85 @@ namespace AtkBattery {
         [DataMember(Name="tier",EmitDefaultValue=false)] public string Tier {get;set;}
         [DataMember(Name="issued",EmitDefaultValue=false)] public string Issued {get;set;}
         [DataMember(Name="key_id",EmitDefaultValue=false)] public string KeyId {get;set;}
+        [DataMember(Name="jti",EmitDefaultValue=false)] public string TokenId {get;set;}
+        [DataMember(Name="max_dev",EmitDefaultValue=false)] public int MaxDevices {get;set;}
+    }
+
+    [DataContract] internal sealed class SupporterActivationLeasePayload {
+        [DataMember(Name="v")] public int Version {get;set;}
+        [DataMember(Name="app")] public string AppId {get;set;}
+        [DataMember(Name="token_hash")] public string TokenHash {get;set;}
+        [DataMember(Name="device_id")] public string DeviceId {get;set;}
+        [DataMember(Name="tier",EmitDefaultValue=false)] public string Tier {get;set;}
+        [DataMember(Name="max_dev")] public int MaxDevices {get;set;}
+        [DataMember(Name="used_dev")] public int UsedDevices {get;set;}
+        [DataMember(Name="bound_at",EmitDefaultValue=false)] public string BoundAt {get;set;}
+        [DataMember(Name="key_id",EmitDefaultValue=false)] public string KeyId {get;set;}
+    }
+
+    [DataContract] internal sealed class SupporterActivationRequestDto {
+        [DataMember(Name="schema")] public int Schema {get;set;}
+        [DataMember(Name="token")] public string Token {get;set;}
+        [DataMember(Name="deviceId")] public string DeviceId {get;set;}
+    }
+
+    [DataContract] internal sealed class SupporterActivationResponseDto {
+        [DataMember(Name="schema",EmitDefaultValue=false)] public int Schema {get;set;}
+        [DataMember(Name="lease",EmitDefaultValue=false)] public string Lease {get;set;}
+        [DataMember(Name="usedDevices",EmitDefaultValue=false)] public int UsedDevices {get;set;}
+        [DataMember(Name="maxDevices",EmitDefaultValue=false)] public int MaxDevices {get;set;}
+        [DataMember(Name="alreadyBound",EmitDefaultValue=false)] public bool AlreadyBound {get;set;}
+        [DataMember(Name="unbound",EmitDefaultValue=false)] public bool Unbound {get;set;}
+        [DataMember(Name="error",EmitDefaultValue=false)] public string Error {get;set;}
+        [DataMember(Name="retryAfterDays",EmitDefaultValue=false)] public int RetryAfterDays {get;set;}
+        [DataMember(Name="nextAvailableAt",EmitDefaultValue=false)] public string NextAvailableAt {get;set;}
+    }
+
+    internal sealed class SupporterActivationLeaseInfo {
+        internal readonly string TokenHash;
+        internal readonly string DeviceId;
+        internal readonly string TierCode;
+        internal readonly int MaxDevices;
+        internal readonly int UsedDevices;
+        internal readonly string BoundAt;
+        internal SupporterActivationLeaseInfo(string tokenHash,string deviceId,string tierCode,int maxDevices,int usedDevices,string boundAt) {
+            TokenHash=tokenHash??"";
+            DeviceId=deviceId??"";
+            TierCode=tierCode??"";
+            MaxDevices=maxDevices;
+            UsedDevices=usedDevices;
+            BoundAt=boundAt??"";
+        }
+    }
+
+    internal sealed class SupporterActivationHttpResponse {
+        internal readonly int StatusCode;
+        internal readonly string Body;
+        internal SupporterActivationHttpResponse(int statusCode,string body) {
+            StatusCode=statusCode;
+            Body=body??"";
+        }
+    }
+
+    internal sealed class SupporterActivationResult {
+        internal readonly bool Success;
+        internal readonly string Lease;
+        internal readonly int UsedDevices;
+        internal readonly int MaxDevices;
+        internal readonly bool AlreadyBound;
+        internal readonly bool Unbound;
+        internal readonly string ErrorCode;
+        internal readonly string Message;
+        internal SupporterActivationResult(bool success,string lease,int usedDevices,int maxDevices,bool alreadyBound,bool unbound,string errorCode,string message) {
+            Success=success;
+            Lease=lease;
+            UsedDevices=usedDevices;
+            MaxDevices=maxDevices;
+            AlreadyBound=alreadyBound;
+            Unbound=unbound;
+            ErrorCode=errorCode??"";
+            Message=message??"";
+        }
     }
 
     internal sealed class SupporterBadgeInfo {
@@ -24,13 +103,29 @@ namespace AtkBattery {
         internal readonly string TierCode;
         internal readonly string TierLabel;
         internal readonly string IssuedDate;
+        internal readonly string TokenId;
+        internal readonly int MaxDevices;
+        internal readonly int BoundUsedDevices;
+        internal readonly int BoundMaxDevices;
 
-        internal SupporterBadgeInfo(string nickname,string badgeStyle,string tierCode,string tierLabel,string issuedDate) {
+        internal SupporterBadgeInfo(string nickname,string badgeStyle,string tierCode,string tierLabel,string issuedDate,string tokenId="",int maxDevices=0,int boundUsedDevices=0,int boundMaxDevices=0) {
             Nickname=nickname;
             BadgeStyle=badgeStyle;
             TierCode=tierCode;
             TierLabel=tierLabel;
             IssuedDate=issuedDate??"";
+            TokenId=tokenId??"";
+            MaxDevices=maxDevices>0?maxDevices:0;
+            BoundUsedDevices=boundUsedDevices>0?boundUsedDevices:0;
+            BoundMaxDevices=boundMaxDevices>0?boundMaxDevices:0;
+        }
+
+        internal bool RequiresDeviceActivation {
+            get { return MaxDevices>0; }
+        }
+
+        internal SupporterBadgeInfo WithBinding(int used,int max) {
+            return new SupporterBadgeInfo(Nickname,BadgeStyle,TierCode,TierLabel,IssuedDate,TokenId,MaxDevices,used,max);
         }
 
         internal bool IsFounder {
@@ -361,8 +456,14 @@ namespace AtkBattery {
             if(String.IsNullOrEmpty(tierCode))tierCode="supporter";
             string tierLabel=ResolveTierLabel(tierCode);
             string issued=CleanSingleLine(payload.Issued,24);
+            string tokenId=CleanSingleLine(payload.TokenId,64);
+            if(payload.MaxDevices<0||payload.MaxDevices>20) {
+                error="感谢码设备数量上限字段无效。";
+                return false;
+            }
+            int maxDevices=payload.MaxDevices;
 
-            info=new SupporterBadgeInfo(nick,style,tierCode,tierLabel,issued);
+            info=new SupporterBadgeInfo(nick,style,tierCode,tierLabel,issued,tokenId,maxDevices,0,0);
             return true;
         }
 
@@ -371,11 +472,31 @@ namespace AtkBattery {
             SupporterBadgeInfo verified;
             string unused;
             if(!TryVerify(settings.SupporterToken,out verified,out unused))return null;
+            if(verified.RequiresDeviceActivation) {
+                string cleanToken=NormalizeTokenInput(settings.SupporterToken);
+                string devId=SupporterDeviceIdentity.CurrentDeviceId;
+                SupporterActivationLeaseInfo leaseInfo;
+                string leaseErr;
+                if(!SupporterActivationLeaseVerifier.TryVerifyForTokenAndDevice(settings.SupporterActivationLease,cleanToken,devId,out leaseInfo,out leaseErr)) {
+                    return null;
+                }
+                verified=verified.WithBinding(leaseInfo.UsedDevices,leaseInfo.MaxDevices);
+            }
             string overrideStyle=NormalizeBadgeStyle(settings.SupporterBadgeStyle);
             if(!String.IsNullOrEmpty(overrideStyle)&&overrideStyle!=verified.BadgeStyle) {
-                return new SupporterBadgeInfo(verified.Nickname,overrideStyle,verified.TierCode,verified.TierLabel,verified.IssuedDate);
+                return new SupporterBadgeInfo(verified.Nickname,overrideStyle,verified.TierCode,verified.TierLabel,verified.IssuedDate,verified.TokenId,verified.MaxDevices,verified.BoundUsedDevices,verified.BoundMaxDevices);
             }
             return verified;
+        }
+
+        internal static string ComputeTokenSha256Hex(string normalizedToken) {
+            if(String.IsNullOrEmpty(normalizedToken))return "";
+            using(var sha=SHA256.Create()) {
+                byte[] hash=sha.ComputeHash(Encoding.UTF8.GetBytes(normalizedToken));
+                var sb=new StringBuilder(hash.Length*2);
+                for(int i=0;i<hash.Length;i++)sb.Append(hash[i].ToString("x2",CultureInfo.InvariantCulture));
+                return sb.ToString();
+            }
         }
 
         static string ResolveTierLabel(string tierCode) {
@@ -509,6 +630,10 @@ namespace AtkBattery {
                 sb.Append(c);
             }
             return sb.ToString().Trim();
+        }
+
+        internal static bool TryDecodeBase64UrlSegment(string segment,int maxBytes,out byte[] bytes) {
+            return TryDecodeBase64Url(segment,maxBytes,out bytes);
         }
 
         static bool TryDecodeBase64Url(string segment,int maxBytes,out byte[] bytes) {
@@ -756,6 +881,287 @@ namespace AtkBattery {
             }
             if(IsTrialActive&&requested=="none")return "none";
             return requested;
+        }
+    }
+
+    // 不可逆匿名本机标识（仅向激活服务端发送单向 SHA-256 哈希，不采集或上传原始硬件序列号）
+    internal static class SupporterDeviceIdentity {
+        [System.Runtime.InteropServices.DllImport("kernel32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode,SetLastError=true)]
+        static extern bool GetVolumeInformation(string rootPathName,StringBuilder volumeNameBuffer,int volumeNameSize,out uint volumeSerialNumber,out uint maximumComponentLength,out uint fileSystemFlags,StringBuilder fileSystemNameBuffer,int fileSystemNameSize);
+
+        static readonly object Gate=new object();
+        static string cachedDeviceId;
+        internal static Func<string> DeviceIdProviderOverride {get;set;}
+
+        internal static string CurrentDeviceId {
+            get {
+                var overrideFn=DeviceIdProviderOverride;
+                if(overrideFn!=null) {
+                    string val=(overrideFn()??"").Trim().ToLowerInvariant();
+                    return Regex.IsMatch(val,@"\A[0-9a-f]{64}\z")?val:"";
+                }
+                lock(Gate) {
+                    if(!String.IsNullOrEmpty(cachedDeviceId))return cachedDeviceId;
+                    cachedDeviceId=ComputeMachineHash();
+                    return cachedDeviceId;
+                }
+            }
+        }
+
+        static string ComputeMachineHash() {
+            string machineGuid="";
+            string volSerial="";
+            try {
+                using(var hklm=Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.LocalMachine,Microsoft.Win32.RegistryView.Registry64))
+                using(var key=hklm.OpenSubKey(@"SOFTWARE\Microsoft\Cryptography")) {
+                    if(key!=null) {
+                        object raw=key.GetValue("MachineGuid");
+                        if(raw is string)machineGuid=((string)raw).Trim();
+                    }
+                }
+            }catch(Exception ex) {
+                SafeDiagnostic.Transition("supporter_device","machine_guid_err:"+ex.GetType().Name);
+            }
+            try {
+                string sysRoot=Path.GetPathRoot(Environment.SystemDirectory);
+                if(!String.IsNullOrEmpty(sysRoot)) {
+                    uint serial;uint maxComp;uint flags;
+                    if(GetVolumeInformation(sysRoot,null,0,out serial,out maxComp,out flags,null,0)) {
+                        volSerial=serial.ToString("x8",CultureInfo.InvariantCulture);
+                    }
+                }
+            }catch(Exception ex) {
+                SafeDiagnostic.Transition("supporter_device","vol_serial_err:"+ex.GetType().Name);
+            }
+            string seed="MyFinderDeviceBattery.Device.v1|"+machineGuid+"|"+volSerial;
+            if(String.IsNullOrEmpty(machineGuid)&&String.IsNullOrEmpty(volSerial)) {
+                seed+="|"+Environment.MachineName+"|"+Environment.UserName;
+            }
+            return SupporterBadgeVerifier.ComputeTokenSha256Hex(seed);
+        }
+    }
+
+    // 激活票据离线验签器（独立于更新主公钥与赞赏发码子公钥，确保设备绑定票据不可伪造或跨机复用）
+    internal static class SupporterActivationLeaseVerifier {
+        internal const string LeasePrefix="MF-LEASE1.";
+        internal const string LeaseKeyId="lease-2026";
+        internal const int MaxLeaseLength=2048;
+        internal const string LeasePublicKeyXml=@"<RSAKeyValue><Modulus>qFmTIP14x6rTFJQ5f4izGvWuOWa9OP5xtPQBa357qvgNy1FHN4yIpj1b8MYmYH1JuRyxWaXTiNDqqbKaovRfHtxej/uTqj6N5uEWWGdKIWRXdIYMi2P0f+5fUEH0mcE7+W6alSEeXwKskaXX6rItKhLBRmozyuiPNRmwltw/z5+YBnGIHBYgR74s8DXpVcwbyqO82ddcgeETURJX1zZ/VUPDnrTH26+Ae2MPc5cDUlFIW68/7kWgU+QFVuH7mGCkvXlFbCWsPLmfXtQmqFZ9RGspv6VADb05CHzmxjrLSYNTzQUNr/7ewPag/iZyyk4NQHi3/GSiemQEzkgOFeYZYw==</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>";
+
+        internal static string LeasePublicKeyOverride {get;set;}
+
+        internal static bool TryVerifyForTokenAndDevice(string rawLease,string normalizedToken,string expectedDeviceId,out SupporterActivationLeaseInfo leaseInfo,out string error) {
+            leaseInfo=null;
+            error=null;
+            if(String.IsNullOrWhiteSpace(rawLease)) {
+                error="本机尚未完成设备激活绑定。";
+                return false;
+            }
+            string clean=Regex.Replace(rawLease,@"\s+","");
+            if(clean.Length>MaxLeaseLength||!clean.StartsWith(LeasePrefix,StringComparison.Ordinal)) {
+                error="本地激活票据格式无效。";
+                return false;
+            }
+            string rest=clean.Substring(LeasePrefix.Length);
+            int dot=rest.IndexOf('.');
+            if(dot<=0||dot==rest.Length-1||rest.IndexOf('.',dot+1)>=0) {
+                error="本地激活票据不完整。";
+                return false;
+            }
+            byte[] payloadBytes;
+            byte[] sigBytes;
+            if(!SupporterBadgeVerifier.TryDecodeBase64UrlSegment(rest.Substring(0,dot),1024,out payloadBytes)||
+               !SupporterBadgeVerifier.TryDecodeBase64UrlSegment(rest.Substring(dot+1),1024,out sigBytes)) {
+                error="本地激活票据编码无效。";
+                return false;
+            }
+            bool hasOverride=!String.IsNullOrWhiteSpace(LeasePublicKeyOverride);
+            string pubXml=hasOverride?LeasePublicKeyOverride:LeasePublicKeyXml;
+            try {
+                using(var rsa=new RSACryptoServiceProvider()) {
+                    rsa.PersistKeyInCsp=false;
+                    rsa.FromXmlString(pubXml);
+                    if(!rsa.VerifyData(payloadBytes,CryptoConfig.MapNameToOID("SHA256"),sigBytes)) {
+                        error="本地激活票据签名无效。";
+                        return false;
+                    }
+                }
+            }catch(Exception ex) {
+                SafeDiagnostic.Transition("supporter_lease","verify_failed:"+ex.GetType().Name);
+                error="本地激活票据验签失败。";
+                return false;
+            }
+            SupporterActivationLeasePayload payload;
+            try {
+                payload=UpdateJson.Read<SupporterActivationLeasePayload>(payloadBytes);
+            }catch(Exception ex) {
+                SafeDiagnostic.Transition("supporter_lease","parse_failed:"+ex.GetType().Name);
+                error="本地激活票据解析失败。";
+                return false;
+            }
+            if(payload==null||payload.Version!=1||!String.Equals(payload.AppId,UpdateTrust.AppId,StringComparison.Ordinal)) {
+                error="本地激活票据版本或应用不匹配。";
+                return false;
+            }
+            if(!hasOverride&&!String.Equals(payload.KeyId,LeaseKeyId,StringComparison.OrdinalIgnoreCase)) {
+                error="本地激活票据密钥标识不匹配。";
+                return false;
+            }
+            string expectedTokenHash=SupporterBadgeVerifier.ComputeTokenSha256Hex(normalizedToken);
+            if(String.IsNullOrEmpty(expectedTokenHash)||!String.Equals(payload.TokenHash,expectedTokenHash,StringComparison.OrdinalIgnoreCase)) {
+                error="本地激活票据与当前感谢码不匹配。";
+                return false;
+            }
+            if(String.IsNullOrEmpty(expectedDeviceId)||!String.Equals(payload.DeviceId,expectedDeviceId,StringComparison.OrdinalIgnoreCase)) {
+                error="本地激活票据与当前设备不匹配。";
+                return false;
+            }
+            leaseInfo=new SupporterActivationLeaseInfo(payload.TokenHash,payload.DeviceId,payload.Tier,payload.MaxDevices,payload.UsedDevices,payload.BoundAt);
+            return true;
+        }
+    }
+
+    // 方案 A：首次联网绑定设备并签发本地离线票据；支持每 90 天自助换机解绑 1 次。
+    internal static class SupporterActivationClient {
+        internal const int TimeoutMs=15000;
+        internal const int MaxResponseBytes=16384;
+        internal static Func<string,string,SupporterActivationHttpResponse> TransportOverride {get;set;}
+
+        internal static SupporterActivationResult Activate(string normalizedToken,string deviceId=null) {
+            string cleanToken=SupporterBadgeVerifier.NormalizeTokenInput(normalizedToken);
+            string devId=String.IsNullOrWhiteSpace(deviceId)?SupporterDeviceIdentity.CurrentDeviceId:deviceId.Trim().ToLowerInvariant();
+            if(String.IsNullOrEmpty(cleanToken)||String.IsNullOrEmpty(devId)) {
+                return new SupporterActivationResult(false,null,0,0,false,false,"invalid","感谢码或本机标识无效，无法完成激活。");
+            }
+            var reqDto=new SupporterActivationRequestDto {Schema=1,Token=cleanToken,DeviceId=devId};
+            string bodyJson=SerializeRequest(reqDto);
+            var resp=SendPost(UpdateTrust.SupporterActivateUrl,bodyJson);
+            if(resp==null) {
+                return new SupporterActivationResult(false,null,0,0,false,false,"network","无法连接激活服务器（fb.ugnas.cc），请检查网络后重试。");
+            }
+            var dto=ParseResponse(resp.Body);
+            if(resp.StatusCode==200&&dto!=null&&!String.IsNullOrWhiteSpace(dto.Lease)) {
+                SupporterActivationLeaseInfo leaseInfo;
+                string leaseErr;
+                if(!SupporterActivationLeaseVerifier.TryVerifyForTokenAndDevice(dto.Lease,cleanToken,devId,out leaseInfo,out leaseErr)) {
+                    return new SupporterActivationResult(false,null,0,0,false,false,"invalid_lease",leaseErr??"激活服务端返回了无效票据。");
+                }
+                return new SupporterActivationResult(true,Regex.Replace(dto.Lease,@"\s+",""),dto.UsedDevices,dto.MaxDevices,dto.AlreadyBound,false,"","激活成功，已绑定本机（"+dto.UsedDevices+"/"+dto.MaxDevices+" 台）。");
+            }
+            return MapError(resp.StatusCode,dto);
+        }
+
+        internal static SupporterActivationResult Deactivate(string normalizedToken,string deviceId=null) {
+            string cleanToken=SupporterBadgeVerifier.NormalizeTokenInput(normalizedToken);
+            string devId=String.IsNullOrWhiteSpace(deviceId)?SupporterDeviceIdentity.CurrentDeviceId:deviceId.Trim().ToLowerInvariant();
+            if(String.IsNullOrEmpty(cleanToken)||String.IsNullOrEmpty(devId)) {
+                return new SupporterActivationResult(false,null,0,0,false,false,"invalid","感谢码或本机标识无效，无法解绑。");
+            }
+            var reqDto=new SupporterActivationRequestDto {Schema=1,Token=cleanToken,DeviceId=devId};
+            string bodyJson=SerializeRequest(reqDto);
+            var resp=SendPost(UpdateTrust.SupporterDeactivateUrl,bodyJson);
+            if(resp==null) {
+                return new SupporterActivationResult(false,null,0,0,false,false,"network","无法连接激活服务器（fb.ugnas.cc），请检查网络后重试。");
+            }
+            var dto=ParseResponse(resp.Body);
+            if(resp.StatusCode==200&&dto!=null) {
+                string msg=dto.Unbound
+                    ?("已解绑本机，当前占用名额 "+dto.UsedDevices+"/"+dto.MaxDevices+" 台。")
+                    :"本机当前未占用绑定名额，已清除本地记录。";
+                return new SupporterActivationResult(true,null,dto.UsedDevices,dto.MaxDevices,false,dto.Unbound,"",msg);
+            }
+            return MapError(resp.StatusCode,dto);
+        }
+
+        static SupporterActivationResult MapError(int statusCode,SupporterActivationResponseDto dto) {
+            string code=dto!=null?(dto.Error??"").Trim().ToLowerInvariant():"";
+            if(code=="device_limit_reached") {
+                int used=dto!=null?dto.UsedDevices:0;
+                int max=dto!=null?dto.MaxDevices:0;
+                return new SupporterActivationResult(false,null,used,max,false,false,code,"该感谢码已达设备绑定上限（"+used+"/"+max+" 台）。请先在旧电脑点击「解绑本机」释放名额，或联系维护者协助重置。");
+            }
+            if(code=="unbind_cooldown") {
+                int days=dto!=null&&dto.RetryAfterDays>0?dto.RetryAfterDays:90;
+                return new SupporterActivationResult(false,null,0,0,false,false,code,"距离上次换机解绑未满 90 天冷却期，请 "+days+" 天后再试（或联系维护者协助重置）。");
+            }
+            if(code=="revoked") {
+                return new SupporterActivationResult(false,null,0,0,false,false,code,"该感谢码已被停用，如有疑问请联系维护者核实。");
+            }
+            if(code=="rate_limited"||statusCode==429) {
+                return new SupporterActivationResult(false,null,0,0,false,false,"rate_limited","操作过于频繁，请稍后再试。");
+            }
+            if(code=="lease_unavailable"||statusCode==503) {
+                return new SupporterActivationResult(false,null,0,0,false,false,"lease_unavailable","激活服务暂不可用，请稍后重试。");
+            }
+            if(statusCode==401||code=="invalid_token"||code=="unauthorized") {
+                return new SupporterActivationResult(false,null,0,0,false,false,"invalid_token","感谢码校验未通过，请核对是否原样完整复制。");
+            }
+            return new SupporterActivationResult(false,null,0,0,false,false,String.IsNullOrEmpty(code)?"http_"+statusCode:code,"激活请求未通过（HTTP "+statusCode+"），请稍后重试。");
+        }
+
+        static string SerializeRequest(SupporterActivationRequestDto dto) {
+            using(var ms=new MemoryStream()) {
+                var ser=new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(SupporterActivationRequestDto));
+                ser.WriteObject(ms,dto);
+                return Encoding.UTF8.GetString(ms.ToArray());
+            }
+        }
+
+        static SupporterActivationResponseDto ParseResponse(string body) {
+            if(String.IsNullOrWhiteSpace(body))return null;
+            try {
+                return UpdateJson.Read<SupporterActivationResponseDto>(Encoding.UTF8.GetBytes(body));
+            }catch(Exception ex) {
+                SafeDiagnostic.Transition("supporter_activation","parse_err:"+ex.GetType().Name);
+                return null;
+            }
+        }
+
+        static SupporterActivationHttpResponse SendPost(string url,string jsonBody) {
+            var overrideFn=TransportOverride;
+            if(overrideFn!=null)return overrideFn(url,jsonBody);
+            try {
+                var req=(System.Net.HttpWebRequest)System.Net.WebRequest.Create(url);
+                req.Method="POST";
+                req.Timeout=TimeoutMs;
+                req.ReadWriteTimeout=TimeoutMs;
+                req.AllowAutoRedirect=false;
+                req.ContentType="application/json; charset=utf-8";
+                req.Accept="application/json";
+                byte[] payload=Encoding.UTF8.GetBytes(jsonBody??"{}");
+                req.ContentLength=payload.Length;
+                using(var reqStream=req.GetRequestStream()) {
+                    reqStream.Write(payload,0,payload.Length);
+                }
+                using(var resp=(System.Net.HttpWebResponse)req.GetResponse()) {
+                    return new SupporterActivationHttpResponse((int)resp.StatusCode,ReadBoundedText(resp.GetResponseStream()));
+                }
+            }catch(System.Net.WebException wex) {
+                var errResp=wex.Response as System.Net.HttpWebResponse;
+                if(errResp!=null) {
+                    using(errResp) {
+                        return new SupporterActivationHttpResponse((int)errResp.StatusCode,ReadBoundedText(errResp.GetResponseStream()));
+                    }
+                }
+                SafeDiagnostic.Transition("supporter_activation","net_err:"+wex.Status);
+                return null;
+            }catch(Exception ex) {
+                SafeDiagnostic.Transition("supporter_activation","http_err:"+ex.GetType().Name);
+                return null;
+            }
+        }
+
+        static string ReadBoundedText(Stream stream) {
+            if(stream==null)return "";
+            using(var ms=new MemoryStream()) {
+                byte[] buf=new byte[2048];
+                int read;
+                while((read=stream.Read(buf,0,buf.Length))>0) {
+                    if(ms.Length+read>MaxResponseBytes)break;
+                    ms.Write(buf,0,read);
+                }
+                return Encoding.UTF8.GetString(ms.ToArray());
+            }
         }
     }
 }

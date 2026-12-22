@@ -323,23 +323,27 @@ static class AudioSettingsTests {
             File.WriteAllText(cache,"{broken");ReadingCache.Load(cache,out savedMouse,out savedHeadset);Check(savedMouse==null&&savedHeadset==null,"corrupt cache does not prevent startup");
             loaded.TraySource="unknown";Reject(delegate {DeviceSettings.SaveBindings(path,loaded);},"invalid tray mode is rejected before saving");
             loaded.TraySource="lowest";
-            Check(defaults.SupporterToken==null&&defaults.SupporterBadgeStyle==null&&!defaults.HideSupporterBadge,"supporter preferences default to unset and visible");
-            loaded.SupporterToken="  MF-SUP1.test_payload\r\n .test_signature ";loaded.SupporterBadgeStyle="Coffee";loaded.HideSupporterBadge=true;
+            Check(defaults.SupporterToken==null&&defaults.SupporterActivationLease==null&&defaults.SupporterBadgeStyle==null&&!defaults.HideSupporterBadge,"supporter preferences default to unset and visible");
+            loaded.SupporterToken="  MF-SUP1.test_payload\r\n .test_signature ";loaded.SupporterActivationLease="  MF-LEASE1.lease_payload\r\n .lease_sig ";loaded.SupporterBadgeStyle="Coffee";loaded.HideSupporterBadge=true;
             DeviceSettings.SaveBindings(path,loaded);
             var supLoaded=DeviceSettings.LoadBindings(path);
-            Check(supLoaded.SupporterToken=="MF-SUP1.test_payload.test_signature"&&supLoaded.SupporterBadgeStyle=="coffee"&&supLoaded.HideSupporterBadge,"supporter token (with whitespace stripped), normalized style, and hide flag roundtrip");
-            var supClone=supLoaded.Clone();supClone.SupporterBadgeStyle="bolt";supClone.HideSupporterBadge=false;
-            Check(supLoaded.SupporterBadgeStyle=="coffee"&&supLoaded.HideSupporterBadge,"cloning preserves original supporter fields");
+            Check(supLoaded.SupporterToken=="MF-SUP1.test_payload.test_signature"&&supLoaded.SupporterActivationLease=="MF-LEASE1.lease_payload.lease_sig"&&supLoaded.SupporterBadgeStyle=="coffee"&&supLoaded.HideSupporterBadge,"supporter token, activation lease (with whitespace stripped), normalized style, and hide flag roundtrip");
+            var supClone=supLoaded.Clone();supClone.SupporterBadgeStyle="bolt";supClone.SupporterActivationLease="MF-LEASE1.other.sig";supClone.HideSupporterBadge=false;
+            Check(supLoaded.SupporterBadgeStyle=="coffee"&&supLoaded.SupporterActivationLease=="MF-LEASE1.lease_payload.lease_sig"&&supLoaded.HideSupporterBadge,"cloning preserves original supporter fields including lease");
             var badToken=supLoaded.Clone();badToken.SupporterToken="MF-SUP1.bad\x01token.sig";
             Reject(delegate{DeviceSettings.SaveBindings(path,badToken);},"supporter token rejects non-whitespace control characters");
             badToken=supLoaded.Clone();badToken.SupporterToken=new string('a',2049);
             Reject(delegate{DeviceSettings.SaveBindings(path,badToken);},"oversized supporter token is rejected");
+            badToken=supLoaded.Clone();badToken.SupporterActivationLease="MF-LEASE1.bad\x01lease.sig";
+            Reject(delegate{DeviceSettings.SaveBindings(path,badToken);},"supporter lease rejects non-whitespace control characters");
+            badToken=supLoaded.Clone();badToken.SupporterActivationLease=new string('b',2049);
+            Reject(delegate{DeviceSettings.SaveBindings(path,badToken);},"oversized supporter lease is rejected");
             badToken=supLoaded.Clone();badToken.SupporterBadgeStyle="nonexistent";
             DeviceSettings.SaveBindings(path,badToken);
             Check(DeviceSettings.LoadBindings(path).SupporterBadgeStyle==null,"unknown badge style normalizes cleanly to null");
-            File.WriteAllText(path,"{\"SchemaVersion\":1,\"SupporterToken\":123,\"SupporterBadgeStyle\":[\"bad\"],\"HideSupporterBadge\":\"bad\"}");
+            File.WriteAllText(path,"{\"SchemaVersion\":1,\"SupporterToken\":123,\"SupporterActivationLease\":456,\"SupporterBadgeStyle\":[\"bad\"],\"HideSupporterBadge\":\"bad\"}");
             var recoveredSup=DeviceSettings.LoadBindings(path);
-            Check(recoveredSup.SupporterToken==null&&recoveredSup.SupporterBadgeStyle==null&&!recoveredSup.HideSupporterBadge,"malformed supporter JSON fields fall back safely without throwing");
+            Check(recoveredSup.SupporterToken==null&&recoveredSup.SupporterActivationLease==null&&recoveredSup.SupporterBadgeStyle==null&&!recoveredSup.HideSupporterBadge,"malformed supporter JSON fields fall back safely without throwing");
 
             // #2770 HiddenNoBatteryDeviceIds persistence, deduplication, deep clone, and malformed JSON sanitization
             Check(defaults.HiddenNoBatteryDeviceIds!=null&&defaults.HiddenNoBatteryDeviceIds.Count==0&&!defaults.IsNoBatteryDeviceHidden("unadapted:1234:5678"),"hidden no-battery device list defaults to empty");

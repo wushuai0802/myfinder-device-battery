@@ -31,7 +31,7 @@ namespace AtkBattery {
                 return !disposed
                     &&Config!=null
                     &&!String.IsNullOrWhiteSpace(Config.PayeeHint)
-                    &&(WeChatQr!=null||AlipayQr!=null);
+                    &&WeChatQr!=null;
             }
         }
 
@@ -45,15 +45,14 @@ namespace AtkBattery {
             Assembly target=assembly??typeof(SupportDonationAssets).Assembly;
             SupportDonationConfig config=LoadConfigResource(target);
             Image wechat=LoadImageResource(target,"SupportWeChatQr");
-            Image alipay=LoadImageResource(target,"SupportAlipayQr");
-            return new SupportDonationAssets(config,wechat,alipay);
+            return new SupportDonationAssets(config,wechat,null);
         }
 
         internal static SupportDonationAssets CreateForTests(SupportDonationConfig config,Image weChatQr,Image alipayQr) {
             return new SupportDonationAssets(
                 config,
                 weChatQr==null?null:new Bitmap(weChatQr),
-                alipayQr==null?null:new Bitmap(alipayQr)
+                null
             );
         }
 

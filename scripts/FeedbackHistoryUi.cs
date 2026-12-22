@@ -9,15 +9,15 @@ using AtkBattery;
 
 namespace AtkBatteryTray {
     internal sealed class MyFeedbackDialog:ThemedDialog {
-        readonly FeedbackReplies replies;readonly FeedbackReport report;readonly Action<string> open;readonly Func<string,bool> confirm;readonly Action<string> activateSupporter;
+        readonly FeedbackReplies replies;readonly FeedbackReport report;readonly Action<string> open;readonly Func<string,bool> confirm;readonly Action<string> activateSupporter;readonly Action<string,string> activateSupporterLease;
         const string EmptyText="还没有在程序里提交过反馈。通过浏览器提交的反馈不会出现在这里。";
         readonly RecordList records;readonly TextBox comments=new TextBox();readonly Label status,emptyRecords,warning;readonly ThemedSection listCard;
         readonly ToolTip recordTip=new ToolTip();
         readonly ThemedButton refresh,web,supplement,delete,activateBadgeBtn;string detectedSupporterToken;readonly object pendingGate=new object();CancellationTokenSource pending;bool busy,loading;
         readonly object reloadGate=new object();bool watching,reloadRequested,reloadQueued;int reloadGeneration;
-        internal MyFeedbackDialog(FeedbackReplies service,FeedbackReport snapshot,bool dark,Action<string> openLink=null,long selected=0,Func<string,bool> confirmation=null,Action<string> activateSupporterToken=null):base(dark){
+        internal MyFeedbackDialog(FeedbackReplies service,FeedbackReport snapshot,bool dark,Action<string> openLink=null,long selected=0,Func<string,bool> confirmation=null,Action<string> activateSupporterToken=null,Action<string,string> activateSupporterWithLease=null):base(dark){
             if(service==null||service.Store==null)throw new ArgumentNullException("service");
-            replies=service;report=snapshot;open=openLink??OpenSafeExternalUrl;activateSupporter=activateSupporterToken;
+            replies=service;report=snapshot;open=openLink??OpenSafeExternalUrl;activateSupporter=activateSupporterToken;activateSupporterLease=activateSupporterWithLease;
             confirm=confirmation??delegate(string question){return ThemedMessage.Show(this,"删除本地记录",question,MessageBoxButtons.YesNo,MessageBoxDefaultButton.Button2)==DialogResult.Yes;};
             Text="我的反馈";ClientSize=new Size(600,580);ShowInTaskbar=false;FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;MinimizeBox=false;
             var layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=7,Margin=Padding.Empty};layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
@@ -216,7 +216,7 @@ namespace AtkBatteryTray {
         void Buttons(){
             var record=Selected;refresh.Enabled=!busy&&records.Items.Count>0;web.Enabled=false;web.Visible=false;delete.Enabled=!busy&&record!=null;supplement.Enabled=!busy&&record!=null&&record.MaySupplement;
             detectedSupporterToken=null;
-            if(activateSupporter!=null&&record!=null){
+            if((activateSupporter!=null||activateSupporterLease!=null)&&record!=null){
                 string foundToken;SupporterBadgeInfo parsedBadge;
                 if(SupporterBadgeVerifier.TryExtractValidToken(comments.Text,out foundToken,out parsedBadge)){
                     string curTok=DeviceSettings.Current.SupporterToken;
@@ -230,10 +230,36 @@ namespace AtkBatteryTray {
         }
         void ActivateDetectedSupporterToken(){
             string tok=detectedSupporterToken;
-            if(String.IsNullOrEmpty(tok)||activateSupporter==null)return;
-            activateSupporter(tok);
-            status.Text="已成功激活支持者勋章！";
+            if(String.IsNullOrEmpty(tok)||(activateSupporter==null&&activateSupporterLease==null)||busy)return;
+            SupporterBadgeInfo parsed;string err;
+            if(!SupporterBadgeVerifier.TryVerify(tok,out parsed,out err)){
+                status.Text=err??"感谢码校验未通过。";
+                return;
+            }
+            if(!parsed.RequiresDeviceActivation){
+                if(activateSupporterLease!=null)activateSupporterLease(tok,null);
+                else activateSupporter(tok);
+                status.Text="已成功激活支持者勋章！";
+                Buttons();
+                return;
+            }
+            busy=true;
             Buttons();
+            status.Text="正在联网绑定本机设备名额…";
+            ThreadPool.QueueUserWorkItem(delegate{
+                SupporterActivationResult res=SupporterActivationClient.Activate(tok);
+                PostUi(delegate{
+                    busy=false;
+                    if(res!=null&&res.Success){
+                        if(activateSupporterLease!=null)activateSupporterLease(tok,res.Lease);
+                        else activateSupporter(tok);
+                        status.Text=res.Message;
+                    }else{
+                        status.Text=res!=null?res.Message:"激活失败，请稍后重试。";
+                    }
+                    Buttons();
+                });
+            });
         }
         void OpenWeb(){return;}
         void Delete(){var record=Selected;if(record==null||busy||!confirm("仅删除此电脑上的反馈记录和补充凭证，不会撤销已提交给维护者的记录。确定删除吗？"))return;

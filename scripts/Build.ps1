@@ -40,8 +40,7 @@ $uiSources+=('/resource:'+(Join-Path $projectRoot 'engine\device_pack_schema.jso
 $donateDir = Join-Path $projectRoot 'assets\donate'
 $donateResources = @(
     @{ Name='SupportConfig'; File='support-config.json' },
-    @{ Name='SupportWeChatQr'; File='wechat-qr.png' },
-    @{ Name='SupportAlipayQr'; File='alipay-qr.png' }
+    @{ Name='SupportWeChatQr'; File='wechat-qr.png' }
 )
 $donateExtraSources = @()
 foreach ($res in $donateResources) {

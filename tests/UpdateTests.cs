@@ -1425,11 +1425,14 @@ static class UpdateTests {
             UpdateNetwork.Fetch(leakGuardHttp,new Uri(UpdateTrust.MirrorManifestUrl),1024,CancellationToken.None,null,null,founderTok);
             Check(leakGuardHttp.SentSupporterTokens.Count==1&&leakGuardHttp.SentSupporterTokens[0]==null,"supporter token is never sent to public manifest URL");
 
-            // Supporter 401/403 status error copy stays sanitized and friendly.
+            // Supporter 401/403 status error copy stays sanitized and friendly, and device header/activation URLs match contract.
             var dlFailureMethod=typeof(UpdateController).GetMethod("SponsorDownloadFailure",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic);
             string msg401=(string)dlFailureMethod.Invoke(null,new object[]{new UpdateHttpFailure(401,null),new UpdateBackoffInfo(DateTime.MinValue,"none",0),now});
             string msg403=(string)dlFailureMethod.Invoke(null,new object[]{new UpdateHttpFailure(403,null),new UpdateBackoffInfo(DateTime.MinValue,"none",0),now});
-            Check(msg401.Contains("感谢码")&&msg403.Contains("咖啡支持者"),"sponsor HTTP 401/403 copy guides user without leaking token");
+            Check(msg401.Contains("感谢码")&&msg403.Contains("咖啡支持者")&&msg403.Contains("设备绑定"),"sponsor HTTP 401/403 copy guides user without leaking token and mentions device binding");
+            Check(UpdateTrust.SupporterDeviceHeader=="X-MyFinder-Device"&&UpdateTrust.SupporterActivateUrl.StartsWith("https://fb.ugnas.cc/supporter/v1/")&&UpdateTrust.SupporterDeactivateUrl.StartsWith("https://fb.ugnas.cc/supporter/v1/"),"supporter activation URLs and device header match relay contract");
+            string localDevId=SupporterDeviceIdentity.CurrentDeviceId;
+            Check(!String.IsNullOrEmpty(localDevId)&&System.Text.RegularExpressions.Regex.IsMatch(localDevId,@"\A[0-9a-f]{64}\z"),"SupporterDeviceIdentity returns 64-char SHA-256 hex digest");
 
             // Tiered UpdateDialog & Confetti Easter Egg tests
             SupporterConfettiOverlay.ResetTestTelemetry();

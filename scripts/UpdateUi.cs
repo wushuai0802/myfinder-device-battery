@@ -731,7 +731,7 @@ namespace AtkBatteryTray {
         }
         static string SponsorDownloadFailure(UpdateHttpFailure error,UpdateBackoffInfo wait,DateTime now){
             if(error.Status==401)return "感谢码未能通过直连通道校验，请在「关于与支持」重新确认感谢码。";
-            if(error.Status==403)return "当前感谢码暂未开通或已停用直连通道（需咖啡支持者 ¥9.9 及以上）。";
+            if(error.Status==403)return "当前感谢码暂未开通直连、已停用或本机未完成设备绑定（咖啡支持者 ¥9.90 及以上可解锁，请在「诊断与反馈」确认绑定状态）。";
             return DownloadFailure(error,wait,now);
         }
         static string FileFailure(uint code){

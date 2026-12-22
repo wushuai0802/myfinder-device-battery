@@ -804,6 +804,7 @@ namespace AtkBattery {
         [DataMember(Order=86, EmitDefaultValue=false)] public bool SkinPluginShowDevicePhotos;
         [DataMember(Order=87, EmitDefaultValue=false)] public bool KeepOfflineDevicesVisible;
         [DataMember(Order=88, EmitDefaultValue=false)] public string PopupSupporterMode = "card";
+        [DataMember(Order=89, EmitDefaultValue=false)] public string SupporterActivationLease;
         internal static string NormalizePopupSupporterMode(string mode) {
             if (String.Equals(mode, "compact", StringComparison.OrdinalIgnoreCase)) return "compact";
             if (String.Equals(mode, "off", StringComparison.OrdinalIgnoreCase)) return "off";
@@ -921,6 +922,7 @@ namespace AtkBattery {
             copy.BatteryEstimateMode=BatteryEstimateMode;
             copy.InlineAppVolume=InlineAppVolume;
             copy.SupporterToken=SupporterToken;
+            copy.SupporterActivationLease=SupporterActivationLease;
             copy.SupporterBadgeStyle=SupporterBadgeStyle;
             copy.SupporterBadgeTheme=SupporterBadgeTheme;
             copy.HideSupporterBadge=HideSupporterBadge;
@@ -1589,6 +1591,18 @@ namespace AtkBattery {
                 }
                 settings.SupporterToken=sb.Length==0?null:sb.ToString();
             }
+            if(String.IsNullOrWhiteSpace(settings.SupporterActivationLease)) {
+                settings.SupporterActivationLease=null;
+            } else {
+                var sbLease=new System.Text.StringBuilder();
+                foreach(char c in settings.SupporterActivationLease) {
+                    if(Char.IsControl(c)&&c!='\r'&&c!='\n'&&c!='\t')throw new InvalidDataException("Invalid supporter activation lease");
+                    if(Char.IsWhiteSpace(c))continue;
+                    sbLease.Append(c);
+                    if(sbLease.Length>SupporterActivationLeaseVerifier.MaxLeaseLength)throw new InvalidDataException("Invalid supporter activation lease");
+                }
+                settings.SupporterActivationLease=sbLease.Length==0?null:sbLease.ToString();
+            }
             string cleanStyle=SupporterBadgeVerifier.NormalizeBadgeStyle(settings.SupporterBadgeStyle);
             settings.SupporterBadgeStyle=String.IsNullOrEmpty(cleanStyle)?null:cleanStyle;
             string cleanTheme=SupporterBadgeVerifier.NormalizeCardTheme(settings.SupporterBadgeTheme);
@@ -1747,6 +1761,7 @@ namespace AtkBattery {
                 while(document.DocumentElement["DeviceCustomDpiStages"]!=null&&document.DocumentElement["DeviceCustomDpiStages"].GetAttribute("type")!="array"&&document.DocumentElement["DeviceCustomDpiStages"].GetAttribute("type")!="object")document.DocumentElement.RemoveChild(document.DocumentElement["DeviceCustomDpiStages"]);
                 while(document.DocumentElement["AppAudioRoutes"]!=null&&document.DocumentElement["AppAudioRoutes"].GetAttribute("type")!="array"&&document.DocumentElement["AppAudioRoutes"].GetAttribute("type")!="object")document.DocumentElement.RemoveChild(document.DocumentElement["AppAudioRoutes"]);
                 while(document.DocumentElement["SupporterToken"]!=null&&document.DocumentElement["SupporterToken"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterToken"]);
+                while(document.DocumentElement["SupporterActivationLease"]!=null&&document.DocumentElement["SupporterActivationLease"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterActivationLease"]);
                 while(document.DocumentElement["SupporterBadgeStyle"]!=null&&document.DocumentElement["SupporterBadgeStyle"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterBadgeStyle"]);
                 while(document.DocumentElement["SupporterBadgeTheme"]!=null&&document.DocumentElement["SupporterBadgeTheme"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterBadgeTheme"]);
                 while(document.DocumentElement["HideSupporterBadge"]!=null&&document.DocumentElement["HideSupporterBadge"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["HideSupporterBadge"]);
