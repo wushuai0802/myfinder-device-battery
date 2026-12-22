@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.IO;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
@@ -389,10 +389,13 @@ namespace AtkBattery {
         [DataMember(Order=16)] public string DockSide = "right";
         [DataMember(Order=17, EmitDefaultValue=false)] public bool PrioritizeLowestBattery;
         [DataMember(Order=18)] public string OfflineDisplayMode = "sleep_label";
+        [DataMember(Order=19)] public bool ShowNetworkSpeed = true;
+        [DataMember(Order=20)] public bool ShowDiskRead = true;
         [OnDeserializing] void Defaults(StreamingContext context) {
             ShowIcons=true;MaxDevices=3;HideOfflineDevices=true;SurfaceMode="auto_blend";OpacityPercent=100;ScaleMode="standard";
             LayoutMode="standard";AutoCrowdFallback=true;MirrorOtherMonitors=true;MonitorOverrides=new List<TaskbarMonitorOverride>();EarbudsDisplayMode="inline";
             DockSide="right";PrioritizeLowestBattery=false;OfflineDisplayMode="sleep_label";
+            ShowNetworkSpeed=true;ShowDiskRead=true;
         }
         public TaskbarOverlaySettings Clone(){
             var copy=(TaskbarOverlaySettings)MemberwiseClone();
