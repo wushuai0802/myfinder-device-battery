@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -1848,6 +1848,7 @@ static class TaskbarOverlayTests {
         Run("#128 lowest battery sorting & #1701/#2759 flyout settle intervals", PrioritizeLowestAndFlyoutSettleRegression);
         Run("#3506 offline cached devices persist when HideOfflineDevices=false", OfflineCachedPersistenceRegression3506);
         Run("#3541 offline dimmed percent display mode", OfflineDimmedPercentDisplay3541);
+        Run("System monitor network speed and disk read items and formatting", SystemMonitorItemsAndFormatting);
         Run("#3745 taskbar overlay context menu includes refresh action", ContextMenuRefreshItem3745);
         Run("#3735 third-party vertical secondary taskbar probe and placement", ThirdPartyVerticalSecondaryTaskbar3735);
         Run("Control Center Placement null, save-failure, and monitor label guards", ControlCenterPlacementNullSaveAndMonitorGuards);
@@ -2405,6 +2406,60 @@ static class TaskbarOverlayTests {
                 var dragged = TaskbarOverlayEvaluator.Evaluate(snap, physSz, -1200);
                 Check(dragged.CanDisplay && dragged.PhysicalLocation.Y >= 0 && dragged.PhysicalLocation.Y + physSz.Height <= 1920, "#3735 clamps extreme drag offset inside vertical bar");
             }
+        }
+    }
+
+    static void SystemMonitorItemsAndFormatting() {
+        Check(SystemMonitorSampler.FormatRate(0) == "0K/s", "0 bytes/s formats as 0K/s");
+        Check(SystemMonitorSampler.FormatRate(512.0 * 1024.0) == "512K/s", "512 KiB/s formats as 512K/s");
+        Check(SystemMonitorSampler.FormatRate(12.3 * 1024.0) == "12.3K/s", "values below 100 KiB/s keep one decimal");
+        Check(SystemMonitorSampler.FormatRate(12.3 * 1024.0 * 1024.0).StartsWith("12.3M/s"), "12.3 MiB/s formats as 12.3M/s");
+        Check(SystemMonitorSampler.FormatRate(-1) == "--", "negative rate formats as --");
+        Check(SystemMonitorSampler.FormatRate(Double.NaN) == "--", "NaN rate formats as --");
+        Check(SystemMonitorSampler.FormatRateShort(1536.0) == "1.5K", "short rate omits /s suffix");
+
+        var settings = new TaskbarOverlaySettings();
+        Check(settings.ShowNetworkSpeed && settings.ShowDiskRead, "monitor toggles default on");
+
+        var list = new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "device-000000000000000000000043", Name = "Mouse", Kind = "mouse", Percent = 80, Fresh = true },
+            new TaskbarOverlayRenderer.Item { Id = "monitor_net", Name = "网速", Kind = "monitor", IsMonitor = true, Fresh = true, ValueText = "↓1.2M/s\n↑512.0K/s" },
+            new TaskbarOverlayRenderer.Item { Id = "monitor_disk_read", Name = "硬盘读", Kind = "monitor", IsMonitor = true, Fresh = true, ValueText = "4.5M/s" }
+        };
+        var size = TaskbarOverlayRenderer.ComputeLogicalSize(list, false, false, 56f, "standard", "native");
+        Check(size.Width > 0 && size.Height > 0, "monitor items produce a valid logical size");
+        var netOnly = TaskbarOverlayRenderer.ComputeLogicalSize(new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "monitor_net", Name = "网速", Kind = "monitor", IsMonitor = true, Fresh = true, ValueText = "↓1.2M/s\n↑512.0K/s" }
+        }, false, false, 56f, "standard", "native");
+        var diskOnly = TaskbarOverlayRenderer.ComputeLogicalSize(new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "monitor_disk_read", Name = "硬盘读", Kind = "monitor", IsMonitor = true, Fresh = true, ValueText = "4.5M/s" }
+        }, false, false, 56f, "standard", "native");
+        Check(netOnly.Width > diskOnly.Width, "merged network item is wider than a single-rate monitor item");
+        Check(TaskbarOverlayRenderer.IsNetworkMonitor("monitor_net") && !TaskbarOverlayRenderer.IsNetworkMonitor("monitor_disk_read"), "network monitor id is recognized");
+        var monLines = TaskbarOverlayRenderer.MonitorValueLines("↓1.2M/s\n↑512.0K/s");
+        Check(monLines.Length == 2 && monLines[0] == "↓1.2M/s" && monLines[1] == "↑512.0K/s", "network value text splits into down and up lines");
+        Check(TaskbarOverlayRenderer.MonitorValueCompact("↓1.2M/s\n↑512.0K/s") == "↓1.2M ↑512.0K", "compact network value joins the two lines without /s");
+        Check(TaskbarOverlayRenderer.MonitorItemWidth("monitor_disk_read", 46f, false, false, false) > 46f, "disk monitor reserves room for a side-by-side title");
+
+        var alt = new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "monitor_net", Name = "网速", Kind = "monitor", IsMonitor = true, Fresh = true, ValueText = "↓2.4M/s\n↑512.0K/s" }
+        };
+        var baseMonitor = new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "monitor_net", Name = "网速", Kind = "monitor", IsMonitor = true, Fresh = true, ValueText = "↓1.2M/s\n↑512.0K/s" }
+        };
+        foreach (var cfg in new[] {
+            new[] { "native", "standard" },
+            new[] { "matrix", "stacked" },
+            new[] { "ring", "ring_compact" }
+        }) {
+            using (var a = RenderHorizontalMode(baseMonitor, cfg[0], cfg[1], "sleep_label"))
+            using (var b = RenderHorizontalMode(alt, cfg[0], cfg[1], "sleep_label")) {
+                Check(BitmapsDiffer(a, b), "horizontal monitor render differs when the rate text changes (" + cfg[0] + "/" + cfg[1] + ")");
+            }
+        }
+        using (var va = RenderVerticalMode(baseMonitor, "sleep_label"))
+        using (var vb = RenderVerticalMode(alt, "sleep_label")) {
+            Check(BitmapsDiffer(va, vb), "vertical monitor render differs when the rate text changes");
         }
     }
 }
