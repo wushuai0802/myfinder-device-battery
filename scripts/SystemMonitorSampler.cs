@@ -63,7 +63,7 @@ namespace AtkBatteryTray {
             lock (Gate) {
                 started = false;
                 if (timer != null) {
-                    try { timer.Dispose(); } catch (Exception) { }
+                    try { timer.Dispose(); } catch (Exception ex) { AtkBattery.SafeDiagnostic.Transition("system_monitor", "timer_dispose:" + ex.GetType().Name); }
                     timer = null;
                 }
                 DisposeCounters(netRxCounters);
@@ -85,7 +85,7 @@ namespace AtkBatteryTray {
         static void DisposeCounters(List<PerformanceCounter> counters) {
             if (counters == null) return;
             for (int i = 0; i < counters.Count; i++) {
-                try { if (counters[i] != null) counters[i].Dispose(); } catch (Exception) { }
+                try { if (counters[i] != null) counters[i].Dispose(); } catch (Exception ex) { AtkBattery.SafeDiagnostic.Transition("system_monitor", "counter_dispose:" + ex.GetType().Name); }
             }
         }
 
@@ -213,7 +213,9 @@ namespace AtkBatteryTray {
                         PerformanceCounter total = new PerformanceCounter("PhysicalDisk", "Disk Read Bytes/sec", "_Total", true);
                         total.NextValue();
                         list.Add(total);
-                    } catch (Exception) { }
+                    } catch (Exception ex) {
+                        AtkBattery.SafeDiagnostic.Transition("system_monitor", "disk_total_open:" + ex.GetType().Name);
+                    }
                 }
                 if (list.Count == 0) {
                     for (int i = 0; i < names.Length; i++) {
@@ -223,7 +225,9 @@ namespace AtkBatteryTray {
                             PerformanceCounter counter = new PerformanceCounter("PhysicalDisk", "Disk Read Bytes/sec", name, true);
                             counter.NextValue();
                             list.Add(counter);
-                        } catch (Exception) { }
+                        } catch (Exception ex) {
+                            AtkBattery.SafeDiagnostic.Transition("system_monitor", "disk_instance_open:" + ex.GetType().Name);
+                        }
                     }
                 }
             } catch (Exception) {
