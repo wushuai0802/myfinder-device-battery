@@ -1606,10 +1606,12 @@ static class BackdropAndMicroAnimTests {
         var prev = DeviceSettings.Current;
         bool prevHc = VisualDesign.HighContrastOverride ?? false;
         bool hasHcOverride = VisualDesign.HighContrastOverride.HasValue;
+        bool? prevReducedOverride = PopupPages.ReducedOverride;
         try {
             var pref = new AudioBindings { ReducedMotion = false };
             DeviceSettings.UseTransientConfiguration(pref);
             VisualDesign.HighContrastOverride = false;
+            PopupPages.ReducedOverride = false;
 
             string[] styles = new[] { "subtle", "gold", "aurora", "obsidian", "sakura", "cyber" };
             float[] phases = new[] { 0.05f, 0.26f, 0.72f };
@@ -1651,7 +1653,36 @@ static class BackdropAndMicroAnimTests {
                     }
                 }
             }
+
+            PopupPages.ReducedOverride = true;
+            foreach (bool dark in new[] { false, true }) {
+                foreach (string st in new[] { "subtle", "gold" }) {
+                    using (var b0 = new Bitmap(280, 80, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+                    using (var b1 = new Bitmap(280, 80, System.Drawing.Imaging.PixelFormat.Format32bppArgb)) {
+                        using (var g0 = Graphics.FromImage(b0)) {
+                            g0.Clear(Color.Transparent);
+                            g0.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                            CompactRenderer.DrawShowcaseAmbientBorder(g0, surface, dummySd, fb, dark, false, false, 10f, 0.05f, st, true);
+                        }
+                        using (var g1 = Graphics.FromImage(b1)) {
+                            g1.Clear(Color.Transparent);
+                            g1.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                            CompactRenderer.DrawShowcaseAmbientBorder(g1, surface, dummySd, fb, dark, false, false, 10f, 0.26f, st, true);
+                        }
+                        int leaked = 0, diff = 0;
+                        for (int y = 0; y < b0.Height; y++) {
+                            for (int x = 0; x < b0.Width; x++) {
+                                bool farOutside = x <= 7 || x >= 262 || y <= 7 || y >= 66;
+                                if (farOutside && (b0.GetPixel(x, y).A > 0 || b1.GetPixel(x, y).A > 0)) leaked++;
+                                if (!farOutside && b0.GetPixel(x, y).ToArgb() != b1.GetPixel(x, y).ToArgb()) diff++;
+                            }
+                        }
+                        Check(leaked == 0 && diff == 0, "ambient glow stays static and bounded under reduced motion for " + st + " dark=" + dark + " (leaked=" + leaked + ", diff=" + diff + ")");
+                    }
+                }
+            }
         } finally {
+            PopupPages.ReducedOverride = prevReducedOverride;
             VisualDesign.HighContrastOverride = hasHcOverride ? (bool?)prevHc : null;
             DeviceSettings.UseTransientConfiguration(prev);
         }

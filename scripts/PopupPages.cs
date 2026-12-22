@@ -64,7 +64,8 @@ namespace AtkBatteryTray {
         internal static Color Track(bool dark){return ThemePalette.Current(dark).Track;}
         internal static Color Blue(bool dark){return ThemePalette.Current(dark).Accent;}
         internal static Color SelectedForeground(bool dark){return ThemePalette.Current(dark).SelectedForeground;}
-        internal static bool Reduced {get{var s=DeviceSettings.Current;return (s!=null&&s.ReducedMotion)||!System.Windows.Forms.SystemInformation.IsMenuAnimationEnabled;}}
+        internal static bool? ReducedOverride;
+        internal static bool Reduced {get{if(ReducedOverride.HasValue)return ReducedOverride.Value;var s=DeviceSettings.Current;return (s!=null&&s.ReducedMotion)||!System.Windows.Forms.SystemInformation.IsMenuAnimationEnabled;}}
         static int PageHeaderHeight {get{return VisualDesign.LargeFont?48:44;}}
         static int PageFooterHeight {get{return VisualDesign.LargeFont?32:28;}}
         static int OrdinaryRowHeight {get{return VisualDesign.LargeFont?38:34;}}
