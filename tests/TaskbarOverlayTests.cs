@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -96,11 +96,32 @@ static class TaskbarOverlayTests {
         Check(b.TaskbarOverlay.ShowIcons, "ShowIcons defaults true");
         Check(b.TaskbarOverlay.MaxDevices == 3, "MaxDevices defaults 3");
         Check(b.TaskbarOverlay.OffsetX == 0, "OffsetX defaults 0");
+        Check(b.TaskbarOverlay.HideOfflineDevices, "HideOfflineDevices defaults true");
+
+        string hideOffPath = Path.Combine(output, "taskbar-hide-offline.json");
+        var offBindings = new AudioBindings();
+        offBindings.TaskbarOverlay.HideOfflineDevices = false;
+        DeviceSettings.SaveBindings(hideOffPath, offBindings);
+        Check(!DeviceSettings.LoadBindings(hideOffPath).TaskbarOverlay.HideOfflineDevices, "HideOfflineDevices=false survives SaveBindings/LoadBindings round-trip");
+        string legacyJson = System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(hideOffPath), ",?\\s*\"HideOfflineDevices\"\\s*:\\s*(true|false)", "");
+        File.WriteAllText(hideOffPath, legacyJson);
+        Check(DeviceSettings.LoadBindings(hideOffPath).TaskbarOverlay.HideOfflineDevices, "legacy config without HideOfflineDevices defaults to true");
 
         var cfg = new TaskbarOverlaySettings { Enabled = true, ShowIcons = false, MaxDevices = 99, OffsetX = -9999 };
         cfg.Normalize();
-        Check(cfg.MaxDevices == 3, "MaxDevices clamped upper to 3");
+        Check(cfg.MaxDevices == 6, "MaxDevices clamped upper to 6");
         Check(cfg.OffsetX == -1200, "OffsetX clamped lower to -1200");
+
+        cfg.MaxDevices = 6;
+        cfg.Normalize();
+        Check(cfg.MaxDevices == 6, "MaxDevices=6 is preserved without clamping back to 3");
+        string sixPath = Path.Combine(output, "taskbar-max6-roundtrip.json");
+        var sixBindings = new AudioBindings();
+        sixBindings.TaskbarOverlay.Enabled = true;
+        sixBindings.TaskbarOverlay.MaxDevices = 6;
+        DeviceSettings.SaveBindings(sixPath, sixBindings);
+        var loadedSix = DeviceSettings.LoadBindings(sixPath);
+        Check(loadedSix.TaskbarOverlay.MaxDevices == 6, "TaskbarOverlay.MaxDevices=6 survives SaveBindings/LoadBindings round-trip");
 
         cfg.MaxDevices = 0;
         cfg.OffsetX = 9999;
@@ -488,10 +509,8 @@ static class TaskbarOverlayTests {
             owner.NativeMousePresent = true;
             owner.GenericReady = true;
 
-            // Default disabled: PopupPage.Diagnostics omits taskbar overlay row so existing layouts stay unchanged
-            var navDiag = new PopupNavigation { Page = PopupPage.Diagnostics, VisibleChoices = 30 };
-            var rowsDisabled = PopupPages.Build(owner, navDiag, false);
-            Check(!rowsDisabled.Exists(delegate(PopupControl c) { return c.Text == "任务栏浮层"; }), "PopupPage.Diagnostics omits taskbar overlay row when disabled");
+            // Default disabled: taskbar overlay status stays disabled until opted in
+            Check(owner.TaskbarOverlayStatusCode == "disabled", "TaskbarOverlayStatusCode is disabled when feature is off");
 
             // 1. Commit failure -> bounded auto-recreate -> automatic recovery + managed Visible sync
             var next = DeviceSettings.Current;
@@ -502,12 +521,14 @@ static class TaskbarOverlayTests {
             int failCount = 2;
             bool behindTaskbar = false;
             bool selfCloaked = false;
+            bool shellFlyoutActive = false;
             using (var ctrl = new TaskbarBatteryOverlayController(
                 owner,
                 delegate {
                     var snap = MakeValidTopBar();
                     snap.SelfBehindTaskbar = behindTaskbar;
                     snap.SelfCloaked = selfCloaked;
+                    snap.ShellFlyoutActive = shellFlyoutActive;
                     return snap;
                 },
                 delegate(IntPtr hwnd, Point loc, Size logical, float scale, byte opacity, Action<Graphics, SizeF> paint, out int err) {
@@ -542,14 +563,32 @@ static class TaskbarOverlayTests {
                 ctrl.NotifyPopupStateChanged();
                 Check(ctrl.StatusCode == "ready" && commitAttempts > commitsBeforeUncloak, "uncloaking forces fresh pixel commit and returns to ready");
 
-                // 2. Z-order occlusion behind top Shell_TrayWnd (#1193) -> promote -> bounded auto-recreate -> persistent latch
+                // 1c. Win11 Quick Settings / WiFi / Volume shell flyout (#1468):
+                // While a transient shell flyout is active, pause occlusion counting so we never hide or burn recreate budget.
+                Check(DesktopDisplayWatch.IsShellClassName("ControlCenterWindow") && DesktopDisplayWatch.IsShellClassName("XamlExplorerHostIslandWindow"), "Win11 Quick Settings / XAML flyout classes are recognized as shell windows");
+                Check(DesktopDisplayWatch.IsShellFlyoutClassName("ControlCenterWindow") && DesktopDisplayWatch.IsShellFlyoutClassName("XamlExplorerHostIslandWindow") && DesktopDisplayWatch.IsShellFlyoutClassName("TopLevelWindowForOverflowXamlIsland"), "Win11 flyout classes are recognized by IsShellFlyoutClassName");
+                shellFlyoutActive = true;
                 behindTaskbar = true;
+                int recreatesBeforeFlyout = ctrl.RecreateCount;
+                int bouncesBeforeFlyout = ctrl.ActiveForm.ZBounceCount;
+                int commitsBeforeFlyout = commitAttempts;
+                for (int i = 0; i < 10; i++) ctrl.NotifyPopupStateChanged();
+                Check(ctrl.StatusCode == "ready" && ctrl.ActiveForm.OverlayVisible && ctrl.ActiveForm.Visible, "Win11 WiFi/Volume flyout keeps overlay healthy and never degrades to zorder_occluded (#1468)");
+                Check(ctrl.RecreateCount == recreatesBeforeFlyout && ctrl.ActiveForm.ZBounceCount == bouncesBeforeFlyout && commitAttempts == commitsBeforeFlyout, "shell flyout pauses recreate budget, Z-bounce, and redundant commits");
+                shellFlyoutActive = false;
+
+                // 2. Z-order occlusion behind top Shell_TrayWnd (#1193 + #1468):
+                // Tick 1 lifts gently via HWND_TOPMOST only (no NOTOPMOST bounce, no redundant repaint) to avoid hover/click flicker;
+                // Tick 2 falls back to NOTOPMOST->TOPMOST bounce; Tick 3 triggers bounded auto-recreate.
                 int beforePromotes = ctrl.ActiveForm.ZPromoteCount;
-                ctrl.NotifyDataChanged(); // behind tick 1 -> promote
-                Check(ctrl.ActiveForm.ZPromoteCount > beforePromotes && ctrl.StatusCode == "ready", "behind tick 1 bounces Z-order above Shell_TrayWnd");
-                ctrl.NotifyDataChanged(); // behind tick 2 -> promote
+                int beforeBounces = ctrl.ActiveForm.ZBounceCount;
+                int beforeGentleCommits = commitAttempts;
+                ctrl.NotifyPopupStateChanged(); // behind tick 1 -> gentle HWND_TOPMOST lift only
+                Check(ctrl.ActiveForm.ZPromoteCount == beforePromotes + 1 && ctrl.ActiveForm.ZBounceCount == beforeBounces && commitAttempts == beforeGentleCommits && ctrl.StatusCode == "ready", "behind tick 1 lifts gently without NOTOPMOST bounce or redundant commit (#1468)");
+                ctrl.NotifyPopupStateChanged(); // behind tick 2 -> fallback NOTOPMOST->TOPMOST bounce
+                Check(ctrl.ActiveForm.ZBounceCount == beforeBounces + 1 && ctrl.StatusCode == "ready", "behind tick 2 falls back to NOTOPMOST->TOPMOST bounce");
                 int recreatesBefore = ctrl.RecreateCount;
-                ctrl.NotifyDataChanged(); // behind tick 3 -> auto recreate #2
+                ctrl.NotifyPopupStateChanged(); // behind tick 3 -> auto recreate #2
                 Check(ctrl.RecreateCount == recreatesBefore + 1 && ctrl.LastRecoveryReason == "zorder_occluded", "persistent behind-taskbar triggers bounded auto-recreate");
 
                 // Exhaust remaining recreate budget while still behind taskbar
@@ -578,11 +617,9 @@ static class TaskbarOverlayTests {
                 Check(ctrl.StatusCode == "ready" && ctrl.ActiveForm.OverlayVisible, "overlay remains healthy after post-update recreate");
             }
 
-            // 4. Diagnostics exposure across DiagnosticSummary, PopupPage.Diagnostics, and ControlCenterForm
+            // 4. Diagnostics exposure across DiagnosticSummary and ControlCenterForm
             string summary = owner.DiagnosticSummary();
             Check(summary.Contains("任务栏浮层："), "DiagnosticSummary includes taskbar overlay line when enabled");
-            var rowsEnabled = PopupPages.Build(owner, navDiag, false);
-            Check(rowsEnabled.Exists(delegate(PopupControl c) { return c.Text == "任务栏浮层"; }), "PopupPage.Diagnostics surfaces taskbar overlay status when enabled");
 
             using (var cc = new ControlCenterForm(owner, ControlCenterPage.Diagnostics, delegate { }, delegate { })) {
                 bool foundStatus = false;
@@ -602,6 +639,84 @@ static class TaskbarOverlayTests {
             }
 
             owner.ExitThread();
+        }
+    }
+
+    static void SixDeviceCapacityAndSpaceStepDown() {
+        var six = new List<TaskbarOverlayRenderer.Item>();
+        for (int i = 0; i < 6; i++) {
+            six.Add(new TaskbarOverlayRenderer.Item {
+                Id = "dev-" + i,
+                Name = "Device " + (i + 1),
+                Kind = i % 3 == 0 ? "mouse" : (i % 3 == 1 ? "keyboard" : "headset"),
+                Percent = 100 - i * 12,
+                Fresh = true,
+                Charging = i == 0
+            });
+        }
+        Size sz6Icons = TaskbarOverlayRenderer.ComputeLogicalSize(six, true);
+        Size sz6Nums = TaskbarOverlayRenderer.ComputeLogicalSize(six, false);
+        Check(sz6Icons.Width == 442 && sz6Icons.Height == 28, "6-device horizontal overlay with icons measures 442x28");
+        Check(sz6Nums.Width == 322 && sz6Nums.Height == 28, "6-device horizontal overlay numbers-only measures 322x28");
+        var darkPal = ThemePalette.For("graphite", true);
+        using (var bmp = LayeredSurface.RenderToBitmap(sz6Icons, 1f, delegate(Graphics g, SizeF s) { TaskbarOverlayRenderer.Paint(g, s, six, true, darkPal, true); })) {
+            Check(bmp.Width == 442 && bmp.Height == 28 && bmp.GetPixel(bmp.Width - 20, bmp.Height / 2).A > 0, "6-device taskbar overlay renders full width cleanly");
+        }
+
+        // Standard 1920x1080 taskbar fits all 6 devices without step-down
+        var wideSnap = MakeValidBottomBar();
+        List<TaskbarOverlayRenderer.Item> fittedWide;
+        Size logWide, physWide;
+        var wideRes = TaskbarOverlayEvaluator.EvaluateFittingItems(wideSnap, six, true, false, 48f, 1f, 0, out fittedWide, out logWide, out physWide);
+        Check(wideRes.CanDisplay && fittedWide.Count == 6 && !wideRes.StatusMessage.Contains("自动展示前"),
+            "1920px horizontal taskbar displays all 6 devices when configured");
+
+        // Tight horizontal taskbar (e.g. narrow screen / wide tray area) steps down gracefully instead of hiding entirely
+        var tightSnap = MakeValidBottomBar();
+        tightSnap.TaskbarRect = new Rectangle(0, 1032, 960, 48);
+        tightSnap.TrayNotifyRect = new Rectangle(620, 1032, 340, 48);
+        tightSnap.PrimaryMonitorBounds = new Rectangle(0, 0, 960, 1080);
+        List<TaskbarOverlayRenderer.Item> fittedTight;
+        Size logTight, physTight;
+        var tightRes = TaskbarOverlayEvaluator.EvaluateFittingItems(tightSnap, six, true, false, 48f, 1f, 0, out fittedTight, out logTight, out physTight);
+        Check(tightRes.CanDisplay && fittedTight.Count >= 1 && fittedTight.Count < 6 && tightRes.StatusMessage.Contains("自动展示前"),
+            "Narrow horizontal taskbar steps down gracefully from 6 items to " + fittedTight.Count + " instead of disappearing");
+
+        // Impossibly cramped taskbar still fails safely with insufficient_space
+        var tinySnap = MakeValidBottomBar();
+        tinySnap.TaskbarRect = new Rectangle(0, 1032, 400, 48);
+        tinySnap.TrayNotifyRect = new Rectangle(210, 1032, 190, 48);
+        tinySnap.PrimaryMonitorBounds = new Rectangle(0, 0, 400, 1080);
+        List<TaskbarOverlayRenderer.Item> fittedTiny;
+        Size logTiny, physTiny;
+        var tinyRes = TaskbarOverlayEvaluator.EvaluateFittingItems(tinySnap, six, true, false, 48f, 1f, 0, out fittedTiny, out logTiny, out physTiny);
+        Check(!tinyRes.CanDisplay && tinyRes.StatusCode == "insufficient_space" && fittedTiny.Count == 1,
+            "Taskbar unable to fit even 1 item still degrades with insufficient_space");
+    }
+
+    static void ShowcaseIsolationFromTaskbarOverlay() {
+        var origPref = DeviceSettings.Current.Clone();
+        try {
+            var pref = origPref.Clone();
+            pref.ShowcaseDevices = new List<ShowcaseDeviceEntry> {
+                new ShowcaseDeviceEntry { Id = "showcase:custom:TBWALL01", Name = "Desk Keyboard", Kind = "keyboard", AudioRole = "none", ShowInTrayPanel = true },
+                new ShowcaseDeviceEntry { Id = "showcase:audio:TBMIC001", Name = "Desk USB Mic", Kind = "mic", AudioRole = "input", InputEndpointId = "ep-mic-tb", ShowInTrayPanel = true }
+            };
+            DeviceSettings.UseTransientConfiguration(pref);
+            using (var owner = new TrayContext(false,
+                delegate(bool b) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 80, TimestampUtc = DateTime.UtcNow } }; },
+                null, null,
+                delegate { return new AudioReading { Devices = new[] { new AudioDeviceChoice { Id = "ep-mic-tb", Name = "Desk USB Mic", Flow = 1, Muted = false } } }; },
+                false, null, null, null, delegate { return false; }, null, null, null, null, null)) {
+                owner.NativeMousePresent = true;
+                owner.Current = new BatteryReading { Percent = 80, TimestampUtc = DateTime.UtcNow };
+                var collected = TaskbarOverlayRenderer.CollectItems(owner, 6, false);
+                Check(collected.Exists(delegate(TaskbarOverlayRenderer.Item it) { return it.Id == "native:mouse"; }), "taskbar overlay keeps real battery mouse");
+                Check(!collected.Exists(delegate(TaskbarOverlayRenderer.Item it) { return AudioBindings.IsShowcaseDeviceKey(it.Id); }),
+                    "taskbar overlay strictly excludes both pure and tray-synced showcase cards");
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(origPref);
         }
     }
 
@@ -658,6 +773,1052 @@ static class TaskbarOverlayTests {
         }
     }
 
+    static bool BitmapsDiffer(Bitmap a, Bitmap b) {
+        if (a.Width != b.Width || a.Height != b.Height) return true;
+        for (int y = 0; y < a.Height; y++) {
+            for (int x = 0; x < a.Width; x++) {
+                if (a.GetPixel(x, y) != b.GetPixel(x, y)) return true;
+            }
+        }
+        return false;
+    }
+
+    static void InstantDisconnectHotplugAndChargingAudit() {
+        // 1. HotplugDebouncePolicy classification & 350ms burst coalescing
+        Check(HotplugDebouncePolicy.IsHotplugDeviceChange(0x0219, 0x8000), "DBT_DEVICEARRIVAL recognized as hotplug");
+        Check(HotplugDebouncePolicy.IsHotplugDeviceChange(0x0219, 0x8004), "DBT_DEVICEREMOVECOMPLETE recognized as hotplug");
+        Check(HotplugDebouncePolicy.IsHotplugDeviceChange(0x0219, 0x0007), "DBT_DEVNODES_CHANGED recognized as hotplug");
+        Check(!HotplugDebouncePolicy.IsHotplugDeviceChange(0x0219, 0x0018), "non-hotplug WM_DEVICECHANGE ignored");
+        Check(!HotplugDebouncePolicy.IsHotplugDeviceChange(0x0218, 7), "WM_POWERBROADCAST is not classified as hotplug");
+        Check(HotplugDebouncePolicy.IsPowerResume(0x0218, 7) && HotplugDebouncePolicy.IsPowerResume(0x0218, 18), "WM_POWERBROADCAST resume classified cleanly");
+
+        var debouncer = new HotplugDebouncePolicy();
+        Check(debouncer.DebounceMs == 350, "default hotplug debounce interval is 350ms");
+        var t0 = new DateTime(2026, 12, 3, 12, 0, 0, DateTimeKind.Utc);
+        for (int i = 0; i < 5; i++) debouncer.Observe(t0.AddMilliseconds(i * 40));
+        Check(debouncer.Pending && debouncer.CoalescedCount == 4, "5 rapid hotplug events coalesce with 4 merged");
+        Check(!debouncer.IsDue(t0.AddMilliseconds(160 + 349)), "not due before 350ms after last burst event");
+        Check(debouncer.TryConsume(t0.AddMilliseconds(160 + 350)), "fires once at 350ms after last burst event");
+        Check(!debouncer.Pending && !debouncer.TryConsume(t0.AddMilliseconds(1000)), "subsequent consume returns false until new event");
+
+        // 2. DeviceEventsWindow Win32 RegisterDeviceNotification + separate onHotplug routing
+        int powerHits = 0, hotplugHits = 0;
+        var win = new DeviceEventsWindow(
+            delegate { powerHits++; },
+            null, null, null, null, null, null,
+            delegate { hotplugHits++; });
+        try {
+            Check(win.RegisteredDeviceNotificationCount > 0, "DeviceEventsWindow registers Win32 HID/USB/Bluetooth device notifications");
+            var wndProc = typeof(DeviceEventsWindow).GetMethod("WndProc", Private);
+            var msgArrival = Message.Create(win.Handle, 0x0219, new IntPtr(0x8000), IntPtr.Zero);
+            var msgRemoval = Message.Create(win.Handle, 0x0219, new IntPtr(0x8004), IntPtr.Zero);
+            var msgResume = Message.Create(win.Handle, 0x0218, new IntPtr(7), IntPtr.Zero);
+            var msgNoise = Message.Create(win.Handle, 0x0219, new IntPtr(0x0018), IntPtr.Zero);
+            wndProc.Invoke(win, new object[] { msgArrival });
+            wndProc.Invoke(win, new object[] { msgRemoval });
+            wndProc.Invoke(win, new object[] { msgResume });
+            wndProc.Invoke(win, new object[] { msgNoise });
+            Check(hotplugHits == 2 && powerHits == 1, "WM_DEVICECHANGE routes to onHotplug while WM_POWERBROADCAST routes to power callback");
+        } finally {
+            win.Dispose();
+            win.Dispose();
+        }
+        Check(win.RegisteredDeviceNotificationCount == 0, "Dispose is idempotent and unregisters all Win32 device notification handles");
+
+        // 3. Engine hotplug_sync capability detection (compatible fallback for older engines)
+        Check(!GenericBatteryWorker.SnapshotAdvertisesHotplugSync(new WirelessSnapshot { Schema = 2 }), "older engine snapshot without capability degrades to Poll");
+        Check(GenericBatteryWorker.SnapshotAdvertisesHotplugSync(new WirelessSnapshot { Schema = 2, SupportsHotplugSync = true }), "supportsHotplugSync flag enables incremental hotplug_sync");
+        Check(GenericBatteryWorker.SnapshotAdvertisesHotplugSync(new WirelessSnapshot { Schema = 2, Capabilities = new[] { "hotplug_sync" } }), "capabilities array advertising hotplug_sync enables incremental hotplug_sync");
+
+        // 4. Instant single-device disconnect on TaskbarOverlay without affecting remaining online devices
+        var pref = new AudioBindings { ThemeStyle = "graphite", Theme = "dark", RememberReadings = false };
+        pref.TaskbarOverlay.Enabled = true;
+        pref.TaskbarOverlay.HideOfflineDevices = true;
+        DeviceSettings.UseTransientConfiguration(pref);
+        string nowIso = DateTime.UtcNow.ToString("o");
+        using (var owner = new TrayContext(false,
+            delegate(bool b) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 88, TimestampUtc = DateTime.UtcNow } }; },
+            delegate(int s) { return null; })) {
+            ((System.Windows.Forms.Timer)Field(owner, "refresh")).Stop();
+            owner.Current = new BatteryReading { Percent = 88, TimestampUtc = DateTime.UtcNow };
+            owner.NativeMousePresent = true;
+            owner.GenericReady = true;
+            owner.WirelessDevices = new[] {
+                new WirelessDevice {
+                    Id = "device-aaaaaaaaaaaaaaaaaaaaaaaa", Name = "Keyboard A", Kind = "keyboard", Transport = "2.4 GHz",
+                    Percent = 64, Fresh = true, Online = true, ConnectionState = "connected", MeasurementState = "current",
+                    ConfirmedAtUtc = nowIso
+                },
+                new WirelessDevice {
+                    Id = "device-bbbbbbbbbbbbbbbbbbbbbbbb", Name = "Headset B", Kind = "headset", Transport = "2.4 GHz",
+                    Percent = 45, Fresh = true, Online = true, ConnectionState = "connected", MeasurementState = "current",
+                    ConfirmedAtUtc = nowIso, Charging = true, ChargingCheckedAtUtc = nowIso,
+                    ChargingTwinId = "device-cccccccccccccccccccccccc"
+                }
+            };
+
+            var onlineAll = TaskbarOverlayRenderer.CollectItems(owner, 6, true);
+            Check(onlineAll.Count == 3 && onlineAll[0].Id == "native:mouse" && onlineAll[1].Id == "device-aaaaaaaaaaaaaaaaaaaaaaaa" && onlineAll[2].Id == "device-bbbbbbbbbbbbbbbbbbbbbbbb", "all 3 online devices appear in exact order");
+            Check(onlineAll[2].Charging && onlineAll[2].WiredCharging, "wired charging twin flag propagates to taskbar item");
+
+            // Disconnect only Keyboard A -> vanishes immediately while Mouse & Headset B remain intact
+            owner.WirelessDevices[0].Fresh = false;
+            owner.WirelessDevices[0].Online = false;
+            owner.WirelessDevices[0].ConnectionState = "disconnected";
+            var afterOneDisconnect = TaskbarOverlayRenderer.CollectItems(owner, 6, true);
+            Check(afterOneDisconnect.Count == 2 && afterOneDisconnect[0].Id == "native:mouse" && afterOneDisconnect[0].Percent == 88 && afterOneDisconnect[1].Id == "device-bbbbbbbbbbbbbbbbbbbbbbbb" && afterOneDisconnect[1].Percent == 45 && afterOneDisconnect[1].Charging, "disconnected device vanishes immediately without affecting remaining online devices");
+
+            // With HideOfflineDevices=false, stale device remains visible
+            var withOfflineShown = TaskbarOverlayRenderer.CollectItems(owner, 6, false);
+            Check(withOfflineShown.Count == 3 && !withOfflineShown[1].Fresh, "HideOfflineDevices=false preserves offline item");
+
+            // Non-destructive HotplugTopologyChanged keeps unaffected online devices fresh
+            owner.HotplugTopologyChanged();
+            var afterHotplugSignal = TaskbarOverlayRenderer.CollectItems(owner, 6, true);
+            Check(afterHotplugSignal.Count == 2 && afterHotplugSignal[0].Fresh && afterHotplugSignal[1].Fresh, "HotplugTopologyChanged does not disturb unaffected online devices");
+
+            // All devices offline -> empty list renders compact empty state cleanly
+            owner.Current = null;
+            owner.LastGood = null;
+            owner.WirelessDevices[1].Fresh = false;
+            owner.WirelessDevices[1].Online = false;
+            owner.WirelessDevices[1].ConnectionState = "disconnected";
+            var noneOnline = TaskbarOverlayRenderer.CollectItems(owner, 6, true);
+            Check(noneOnline.Count == 0, "all offline devices yields empty taskbar item list");
+            using (var emptyBmp = LayeredSurface.RenderToBitmap(TaskbarOverlayRenderer.ComputeLogicalSize(noneOnline, true), 1f, delegate(Graphics g, SizeF s) {
+                TaskbarOverlayRenderer.Paint(g, s, noneOnline, true, ThemePalette.For("graphite", true), true, false);
+            })) {
+                Check(emptyBmp.Width > 0 && emptyBmp.Height == 28, "all-offline compact empty taskbar state renders cleanly");
+            }
+
+            // Control Center Placement -> Taskbar Overlay exposes HideOfflineDevices toggle
+            using (var cc = new ControlCenterForm(owner, ControlCenterPage.Placement, delegate { }, delegate { })) {
+                cc.SelectPlacementCard(2);
+                bool foundToggle = false;
+                Action<Control> walk = null;
+                walk = delegate(Control parent) {
+                    foreach (Control child in parent.Controls) {
+                        if (child.Name == "TaskbarOverlayHideOfflineToggle") foundToggle = true;
+                        if (child.HasChildren) walk(child);
+                    }
+                };
+                walk(cc);
+                Check(foundToggle, "Control Center Placement -> Taskbar Overlay exposes HideOfflineDevices toggle");
+            }
+            owner.ExitThread();
+        }
+
+        // 5. WiredCharging twin guard: never mislabels non-charging wired device
+        var pureWired = new WirelessDevice {
+            Id = "device-111111111111111111111111", Name = "Wired Mouse", Kind = "mouse", Transport = "USB",
+            Percent = 100, Fresh = true, Online = true, ConnectionState = "connected", MeasurementState = "current",
+            ConfirmedAtUtc = nowIso, Charging = false, ChargingCheckedAtUtc = nowIso, ChargingSource = "wired"
+        };
+        var pureWiredView = WirelessLayout.View(pureWired);
+        Check(!pureWiredView.Charging && !pureWiredView.WiredCharging, "non-charging wired device is never mislabeled as charging");
+
+        var wiredTwinCharging = new WirelessDevice {
+            Id = "device-222222222222222222222222", Name = "GPW5", Kind = "mouse", Transport = "USB",
+            Percent = 72, Fresh = true, Online = true, ConnectionState = "connected", MeasurementState = "current",
+            ConfirmedAtUtc = nowIso, Charging = true, ChargingCheckedAtUtc = nowIso, ChargingSource = "wired_twin"
+        };
+        var wiredTwinView = WirelessLayout.View(wiredTwinCharging);
+        Check(wiredTwinView.Charging && wiredTwinView.WiredCharging && wiredTwinView.ChargingLabel == "已插线充电" && wiredTwinView.Tooltip.Contains("已插线充电"), "confirmed wired twin exposes 已插线充电 label");
+
+        // 6. All-view charging visual audit: TaskbarOverlay (H/V, icons/nums), DesktopWidget (capsule/rings/strip/expanded/peek), TrayGlyph (5 styles)
+        var pal = ThemePalette.For("graphite", true);
+        foreach (bool vertical in new[] { false, true }) {
+            foreach (bool showIcons in new[] { true, false }) {
+                var itemIdle = new List<TaskbarOverlayRenderer.Item> { new TaskbarOverlayRenderer.Item { Id = "m1", Kind = "mouse", Percent = 52, Fresh = true, Charging = false } };
+                var itemChg = new List<TaskbarOverlayRenderer.Item> { new TaskbarOverlayRenderer.Item { Id = "m1", Kind = "mouse", Percent = 52, Fresh = true, Charging = true } };
+                var sz = TaskbarOverlayRenderer.ComputeLogicalSize(itemChg, showIcons, vertical, 56f);
+                using (var bIdle = LayeredSurface.RenderToBitmap(sz, 1f, delegate(Graphics g, SizeF s) { TaskbarOverlayRenderer.Paint(g, s, itemIdle, showIcons, pal, true, vertical); }))
+                using (var bChg = LayeredSurface.RenderToBitmap(sz, 1f, delegate(Graphics g, SizeF s) { TaskbarOverlayRenderer.Paint(g, s, itemChg, showIcons, pal, true, vertical); })) {
+                    Check(BitmapsDiffer(bIdle, bChg), "TaskbarOverlay charging renders distinct visual (" + (vertical ? "V" : "H") + "," + (showIcons ? "icons" : "nums") + ")");
+                }
+            }
+        }
+
+        var dwIdle = new List<DesktopWidgetEntry> { new DesktopWidgetEntry { Id = "m1", Name = "Mouse", Kind = "mouse", Subtitle = "2.4 GHz · 在线", Percent = 42, Fresh = true, Charging = false } };
+        var dwChg = new List<DesktopWidgetEntry> { new DesktopWidgetEntry { Id = "m1", Name = "Mouse", Kind = "mouse", Subtitle = "充电中 · 2.4 GHz · 在线", Percent = 42, Fresh = true, Charging = true } };
+        foreach (string style in new[] { "capsule", "rings", "strip" }) {
+            var cfg = new DesktopWidgetSettings { Style = style, BackgroundOpacityPercent = 100 };
+            var sz = style == "rings" ? new Size(64, 54) : new Size(106, 34);
+            using (var bIdle = LayeredSurface.RenderToBitmap(sz, 1f, delegate(Graphics g, SizeF s) { DesktopWidgetRenderer.Paint(g, s, dwIdle, pal, true, cfg, false, false, false, -1); }))
+            using (var bChg = LayeredSurface.RenderToBitmap(sz, 1f, delegate(Graphics g, SizeF s) { DesktopWidgetRenderer.Paint(g, s, dwChg, pal, true, cfg, false, false, false, -1); })) {
+                Check(BitmapsDiffer(bIdle, bChg), "DesktopWidget collapsed style=" + style + " renders distinct charging indicator");
+            }
+        }
+        var expLayout = DesktopWidgetExpandedLayout.Build(dwChg, null, false);
+        using (var bExpIdle = LayeredSurface.RenderToBitmap(expLayout.LogicalSize, 1f, delegate(Graphics g, SizeF s) { DesktopWidgetRenderer.Paint(g, s, dwIdle, pal, true, new DesktopWidgetSettings(), true, false, false, -1); }))
+        using (var bExpChg = LayeredSurface.RenderToBitmap(expLayout.LogicalSize, 1f, delegate(Graphics g, SizeF s) { DesktopWidgetRenderer.Paint(g, s, dwChg, pal, true, new DesktopWidgetSettings(), true, false, false, -1); })) {
+            Check(BitmapsDiffer(bExpIdle, bExpChg), "DesktopWidget expanded view renders distinct charging indicator");
+        }
+        foreach (string trayStyle in new[] { "number", "badge", "minimal", "device", "device_number" }) {
+            using (var bIdle = TrayGlyph.RenderStyle(trayStyle, 42, false, true, false, 32, "mouse"))
+            using (var bChg = TrayGlyph.RenderStyle(trayStyle, 42, true, true, false, 32, "mouse")) {
+                Check(BitmapsDiffer(bIdle, bChg), "TrayGlyph style=" + trayStyle + " renders distinct charging bolt");
+            }
+        }
+    }
+
+    static void SecondaryMonitorSelectionAndFullscreenResilience() {
+        var b = new AudioBindings();
+        Check(b.TaskbarOverlay.MonitorDeviceName == null, "MonitorDeviceName defaults to null (primary taskbar)");
+        b.TaskbarOverlay.MonitorDeviceName = "  \\\\.\\DISPLAY2  ";
+        b.TaskbarOverlay.Normalize();
+        Check(b.TaskbarOverlay.MonitorDeviceName == "\\\\.\\DISPLAY2", "MonitorDeviceName trims whitespace");
+        string monPath = Path.Combine(output, "taskbar-secondary-monitor.json");
+        DeviceSettings.SaveBindings(monPath, b);
+        var reloaded = DeviceSettings.LoadBindings(monPath);
+        Check(reloaded.TaskbarOverlay.MonitorDeviceName == "\\\\.\\DISPLAY2", "MonitorDeviceName survives SaveBindings/LoadBindings round-trip");
+
+        var blank = new TaskbarOverlaySettings { MonitorDeviceName = "   " };
+        blank.Normalize();
+        Check(blank.MonitorDeviceName == null, "Blank MonitorDeviceName normalizes to null");
+
+        // Secondary taskbar without TrayNotifyWnd stays visible while a D3D fullscreen game runs on primary (NotificationState=3)
+        var secondarySnap = new TaskbarEnvironmentSnapshot {
+            HasTaskbarWindow = true,
+            IsSecondaryTaskbar = true,
+            MonitorDeviceName = "\\\\.\\DISPLAY2",
+            TaskbarVisible = true,
+            AutoHideEnabled = false,
+            TaskbarEdge = TaskbarEnvironmentProbe.EdgeBottom,
+            TaskbarRect = new Rectangle(1920, 1032, 1920, 48),
+            HasTrayNotifyRect = false,
+            PrimaryMonitorBounds = new Rectangle(1920, 0, 1920, 1080),
+            Obstruction = DisplayObstruction.None,
+            TaskbarCoveredByFullscreen = false,
+            NotificationState = 3, // QUNS_RUNNING_D3D_FULLSCREEN on primary monitor
+            OccupiedRects = new List<Rectangle>()
+        };
+        var items = new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "m1", Kind = "mouse", Percent = 80, Fresh = true }
+        };
+        List<TaskbarOverlayRenderer.Item> fitted;
+        Size logicalSize, physicalSize;
+        var res = TaskbarOverlayEvaluator.EvaluateFittingItems(secondarySnap, items, true, false, 48f, 1f, 0, out fitted, out logicalSize, out physicalSize);
+        Check(res.CanDisplay, "Secondary taskbar stays visible when primary monitor runs D3D fullscreen game (NotificationState=3)");
+        Check(res.PhysicalLocation.X >= 1920 + 640 && res.PhysicalLocation.X + physicalSize.Width <= 3840, "Secondary taskbar overlay places inside secondary monitor bounds");
+
+        // Fullscreen covering the secondary monitor itself must STILL hide the secondary taskbar overlay
+        secondarySnap.TaskbarCoveredByFullscreen = true;
+        var resCovered = TaskbarOverlayEvaluator.EvaluateFittingItems(secondarySnap, items, true, false, 48f, 1f, 0, out fitted, out logicalSize, out physicalSize);
+        Check(!resCovered.CanDisplay && resCovered.StatusCode == "fullscreen_hidden", "Secondary taskbar hides when secondary monitor itself is covered by fullscreen");
+    }
+
+    static void StackedNarrowAndCrowdFallbackAndMultiMonitor() {
+        var items = new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "m1", Kind = "mouse", Percent = 88, Fresh = true },
+            new TaskbarOverlayRenderer.Item { Id = "h1", Kind = "headset", Percent = 54, Fresh = true, Charging = true },
+            new TaskbarOverlayRenderer.Item { Id = "k1", Kind = "keyboard", Percent = 72, Fresh = true }
+        };
+
+        // 1. Stacked narrow layout width is ~half of standard layout
+        Size stdSize = TaskbarOverlayRenderer.ComputeLogicalSize(items, true, false, 48f, "standard");
+        Size stackedSize = TaskbarOverlayRenderer.ComputeLogicalSize(items, true, false, 48f, "stacked");
+        Size compactSize = TaskbarOverlayRenderer.ComputeLogicalSize(items, true, false, 48f, "ring_compact");
+        Check(stackedSize.Width <= (int)(stdSize.Width * 0.60), "stacked layout narrows horizontal width to ~half (" + stackedSize.Width + " vs " + stdSize.Width + ")");
+        Check(compactSize.Width < stackedSize.Width, "ring_compact is narrower than stacked");
+
+        var ctrl = new MicroAnimationController();
+        ctrl.ResetImmediate(items, "native", true, "standard");
+        float stdPillW = ctrl.CurrentPillWidth;
+        ctrl.ResetImmediate(items, "native", true, "stacked");
+        float stackedPillW = ctrl.CurrentPillWidth;
+        Check(stackedPillW <= stdPillW * 0.60f, "MicroAnimationController continuous pill width narrows to ~half in stacked mode");
+
+        // Render both stacked and ring_compact onto offscreen bitmap cleanly
+        using (var bmp = new Bitmap(220, 48))
+        using (var g = Graphics.FromImage(bmp)) {
+            var sample = BackdropColorSampler.FromSolidColor(Color.FromArgb(24, 26, 30));
+            ctrl.PaintHorizontalTaskbarPill(g, new RectangleF(0, 0, stackedPillW, 30f), "native", "neutral", true, sample, "auto_blend", 100, 0.0, 0f, 0f, null, null, "stacked");
+            ctrl.ResetImmediate(items, "ring", true, "ring_compact");
+            ctrl.PaintHorizontalTaskbarPill(g, new RectangleF(0, 0, ctrl.CurrentPillWidth, 28f), "ring", "neutral", true, sample, "auto_blend", 100, 0.0, 0f, 0f, null, null, "ring_compact");
+        }
+        checks++;
+
+        // 2. Graded crowding fallback state machine: Normal -> StackedNarrow -> RingCompact -> HiddenTrayFallback -> Recovery
+        var snap = MakeValidBottomBar();
+        // TrayNotifyRect.Left = 1680 -> rightAnchor = 1670.
+        List<TaskbarOverlayRenderer.Item> fitted;
+        Size logSz, physSz;
+        string effLayout, effStyle;
+        TaskbarCrowdTier tier;
+
+        // Plenty of room -> Normal
+        snap.AppButtonsRightEdgePx = 1200; // ~462px available
+        var r0 = TaskbarOverlayEvaluator.EvaluateWithCrowdFallback(snap, items, true, false, 48f, 1f, 0, "standard", "native", true, TaskbarCrowdTier.Normal, out fitted, out logSz, out physSz, out effLayout, out effStyle, out tier);
+        Check(r0.CanDisplay && tier == TaskbarCrowdTier.Normal && r0.StatusCode == "ready" && effLayout == "standard", "spacious taskbar keeps Normal standard layout");
+
+        // Moderate crowding (~150px available: too narrow for 226px standard, fits 122px stacked) -> StackedNarrow
+        snap.AppButtonsRightEdgePx = 1510; // safeMinAxis=1518, avail=152px
+        var r1 = TaskbarOverlayEvaluator.EvaluateWithCrowdFallback(snap, items, true, false, 48f, 1f, 0, "standard", "native", true, tier, out fitted, out logSz, out physSz, out effLayout, out effStyle, out tier);
+        Check(r1.CanDisplay && tier == TaskbarCrowdTier.StackedNarrow && r1.StatusCode == "ready_crowded_stacked" && effLayout == "stacked" && fitted.Count == 3, "moderately crowded taskbar degrades to StackedNarrow keeping all 3 devices");
+
+        var hidePref = new AudioBindings { HideTrayIcon = true };
+        hidePref.TaskbarOverlay.Enabled = true;
+        Check(!TrayVisibilityPolicy.ShouldShowTrayIcon(hidePref, r1.StatusCode), "ready_crowded_stacked keeps tray hidden when HideTrayIcon=true");
+
+        // Tighter crowding (~108px available: too narrow for 122px stacked, fits 100px ring_compact) -> RingCompact
+        snap.AppButtonsRightEdgePx = 1554; // safeMinAxis=1562, avail=108px
+        var r2 = TaskbarOverlayEvaluator.EvaluateWithCrowdFallback(snap, items, true, false, 48f, 1f, 0, "standard", "native", true, tier, out fitted, out logSz, out physSz, out effLayout, out effStyle, out tier);
+        Check(r2.CanDisplay && tier == TaskbarCrowdTier.RingCompact && r2.StatusCode == "ready_crowded_compact" && effLayout == "ring_compact", "tighter taskbar degrades to RingCompact");
+        Check(!TrayVisibilityPolicy.ShouldShowTrayIcon(hidePref, r2.StatusCode), "ready_crowded_compact keeps tray hidden when HideTrayIcon=true");
+
+        // Severe crowding (~20px available: even 1 ring_compact 38px won't fit) -> HiddenTrayFallback + tray auto-restores!
+        snap.AppButtonsRightEdgePx = 1642; // safeMinAxis=1650, avail=20px
+        var r3 = TaskbarOverlayEvaluator.EvaluateWithCrowdFallback(snap, items, true, false, 48f, 1f, 0, "standard", "native", true, tier, out fitted, out logSz, out physSz, out effLayout, out effStyle, out tier);
+        Check(!r3.CanDisplay && tier == TaskbarCrowdTier.HiddenTrayFallback && r3.StatusCode == "crowded_hidden", "severely crowded taskbar hides overlay cleanly as crowded_hidden");
+        Check(TrayVisibilityPolicy.ShouldShowTrayIcon(hidePref, r3.StatusCode), "crowded_hidden automatically restores tray notification icon");
+
+        // Space opens back up -> auto-recovers back to Normal!
+        snap.AppButtonsRightEdgePx = 1100;
+        var r4 = TaskbarOverlayEvaluator.EvaluateWithCrowdFallback(snap, items, true, false, 48f, 1f, 0, "standard", "native", true, tier, out fitted, out logSz, out physSz, out effLayout, out effStyle, out tier);
+        Check(r4.CanDisplay && tier == TaskbarCrowdTier.Normal && r4.StatusCode == "ready", "freeing taskbar space auto-recovers overlay back to Normal");
+
+        // 3. Independent multi-monitor configuration (MirrorOtherMonitors=false + MonitorOverrides roundtrip)
+        var multiPref = new AudioBindings();
+        multiPref.TaskbarOverlay.Enabled = true;
+        multiPref.TaskbarOverlay.LayoutMode = "standard";
+        multiPref.TaskbarOverlay.MirrorOtherMonitors = false;
+        var ov2 = multiPref.TaskbarOverlay.GetOrCreateMonitorOverride("\\\\.\\DISPLAY2");
+        ov2.OffsetX = -120;
+        ov2.LayoutMode = "stacked";
+        ov2.OverlayStyle = "ring";
+        ov2.DeviceOrder = new List<string> { "k1", "m1" };
+        string mpPath = Path.Combine(output, "taskbar-multi-mon.json");
+        DeviceSettings.SaveBindings(mpPath, multiPref);
+        var loadedMulti = DeviceSettings.LoadBindings(mpPath);
+        Check(!loadedMulti.TaskbarOverlay.MirrorOtherMonitors, "MirrorOtherMonitors=false survives roundtrip");
+        Check(loadedMulti.TaskbarOverlay.EffectiveOffsetX("\\\\.\\DISPLAY2") == -120, "secondary monitor retains independent OffsetX");
+        Check(loadedMulti.TaskbarOverlay.EffectiveLayoutMode("\\\\.\\DISPLAY2") == "stacked", "secondary monitor retains independent LayoutMode");
+        Check(loadedMulti.TaskbarOverlay.EffectiveOverlayStyle("\\\\.\\DISPLAY2", "native") == "ring", "secondary monitor retains independent OverlayStyle");
+        Check(loadedMulti.TaskbarOverlay.EffectiveLayoutMode("\\\\.\\DISPLAY1") == "standard", "primary monitor keeps default standard LayoutMode");
+        var secOrder = loadedMulti.TaskbarOverlay.EffectiveDeviceOrder("\\\\.\\DISPLAY2");
+        Check(secOrder != null && secOrder.Count == 2 && secOrder[0] == "k1", "secondary monitor retains independent DeviceOrder");
+    }
+
+    static void TwsEarbudsAndPhoneRendering() {
+        var b = new AudioBindings();
+        Check(b.TaskbarOverlay.EarbudsDisplayMode == "inline", "EarbudsDisplayMode defaults inline");
+        b.TaskbarOverlay.EarbudsDisplayMode = "stacked";
+        string p = Path.Combine(output, "taskbar-earbuds-mode.json");
+        DeviceSettings.SaveBindings(p, b);
+        Check(DeviceSettings.LoadBindings(p).TaskbarOverlay.EarbudsDisplayMode == "stacked", "EarbudsDisplayMode roundtrips cleanly");
+
+        var items = new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item {
+                Id = "pods-1", Name = "AirPods Pro", Kind = "earbuds", Percent = 75, Fresh = true,
+                Buds = new WirelessBudsInfo { Left = 80, Right = 75, Case = 92, LeftInCase = true, RightCharging = true, CaseCharging = true }
+            },
+            new TaskbarOverlayRenderer.Item { Id = "phone-1", Name = "Phone", Kind = "phone", Percent = 64, Fresh = true }
+        };
+        var ctrl = new MicroAnimationController();
+        ctrl.ResetImmediate(items, "native", true, "standard", "inline");
+        float inlineW = ctrl.CurrentPillWidth;
+        ctrl.ResetImmediate(items, "native", true, "standard", "lowest");
+        float lowestW = ctrl.CurrentPillWidth;
+        Check(inlineW > lowestW, "inline L/R earbuds mode allocates wider slot than single-value lowest mode");
+
+        using (var bmp = new Bitmap(260, 48))
+        using (var g = Graphics.FromImage(bmp)) {
+            var sample = BackdropColorSampler.FromSolidColor(Color.FromArgb(24, 26, 30));
+            foreach (string mode in new[] { "inline", "stacked", "lowest" }) {
+                ctrl.ResetImmediate(items, "native", true, "standard", mode);
+                ctrl.PaintHorizontalTaskbarPill(g, new RectangleF(0, 0, ctrl.CurrentPillWidth, 28f), "native", "neutral", true, sample, "auto_blend", 100, 0.0, 0f, 0f, null, null, "standard", mode);
+            }
+            CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind("earbuds"), new RectangleF(4, 4, 16, 16), Color.White);
+            CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind("phone"), new RectangleF(24, 4, 16, 16), Color.White);
+        }
+        checks++;
+    }
+
+    static void Win1126H2TaskbarFlyoutAndBlankClickStability() {
+        // 1. Win11 24H2/26H2 flyout class & process recognition (#1701) — generic UWP/XAML classes must NOT bypass fullscreen gating
+        Check(DesktopDisplayWatch.IsShellFlyoutClassName("ControlCenterWindow"), "#1701: recognizes ControlCenterWindow as shell flyout");
+        Check(DesktopDisplayWatch.IsShellFlyoutClassName("XamlExplorerHostIslandWindow"), "#1701: recognizes XamlExplorerHostIslandWindow as shell flyout");
+        Check(!DesktopDisplayWatch.IsShellFlyoutClassName("TopLevelWindowForXamlIsland") && !DesktopDisplayWatch.IsShellFlyoutClassName("PopupHost"), "#1701: generic UWP/XAML island classes are NOT unconditionally treated as shell flyouts");
+        Check(DesktopDisplayWatch.IsShellFlyoutProcessName("ShellHost.exe"), "#1701: recognizes ShellHost.exe as shell flyout host");
+        Check(DesktopDisplayWatch.IsShellFlyoutProcessName("ShellExperienceHost.exe"), "#1701: recognizes ShellExperienceHost.exe as shell flyout host");
+        Check(DesktopDisplayWatch.IsShellFlyoutProcessName("StartMenuExperienceHost.exe"), "#1701: recognizes StartMenuExperienceHost.exe as shell flyout host");
+        Check(!DesktopDisplayWatch.IsShellFlyoutProcessName("notepad.exe"), "#1701: ordinary app process is not treated as shell flyout");
+        Check(DesktopDisplayWatch.IsTaskbarClassName("Shell_TrayWnd") && DesktopDisplayWatch.IsTaskbarClassName("Shell_SecondaryTrayWnd"), "#1701: recognizes primary & secondary taskbar classes");
+
+        // 2. Opening Control Center / Notification Center and then clicking blank taskbar must NEVER burn recreate budget, degrade to zorder_occluded, or trigger redundant pixel commits (#1701)
+        var settings = new AudioBindings();
+        settings.TaskbarOverlay.Enabled = true;
+        settings.TaskbarOverlay.HideOfflineDevices = false;
+        DeviceSettings.UseTransientConfiguration(settings);
+
+        bool behind = false;
+        bool flyoutActive = false;
+        bool taskbarFg = false;
+        int commitCount = 0;
+        int recreateRequests = 0;
+        var snapFactory = new Func<TaskbarEnvironmentSnapshot>(delegate {
+            return new TaskbarEnvironmentSnapshot {
+                HasTaskbarWindow = true,
+                TaskbarVisible = true,
+                AutoHideEnabled = false,
+                TaskbarEdge = TaskbarEnvironmentProbe.EdgeBottom,
+                TaskbarRect = new Rectangle(0, 1032, 1920, 48),
+                HasTrayNotifyRect = true,
+                TrayNotifyRect = new Rectangle(1720, 1032, 200, 48),
+                PrimaryMonitorBounds = new Rectangle(0, 0, 1920, 1080),
+                Obstruction = DisplayObstruction.None,
+                NotificationState = 5,
+                SelfBehindTaskbar = behind,
+                ShellFlyoutActive = flyoutActive,
+                TaskbarForeground = taskbarFg,
+                OccupiedRects = new List<Rectangle>()
+            };
+        });
+        var commitFunc = new TaskbarOverlayCommitFunc(delegate(IntPtr hwnd, Point loc, Size logical, float scale, byte opacity, Action<Graphics, SizeF> paint, out int err) {
+            commitCount++;
+            err = 0;
+            return true;
+        });
+
+        using (var owner = new TrayContext(false, delegate(bool b) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 82, TimestampUtc = DateTime.UtcNow } }; }, delegate(int s) { return null; })) {
+            var policy = new TaskbarOverlayRecoveryPolicy();
+            using (var form = new TaskbarBatteryOverlayForm(owner, snapFactory, commitFunc, policy, delegate(string reason) { recreateRequests++; })) {
+                form.StartWatching();
+                Application.DoEvents();
+                Check(form.OverlayVisible && commitCount == 1, "#1701: initial overlay renders once");
+
+                // Simulate Control Center / Notification Center opened (flyout active, taskbar elevated above overlay)
+                behind = true;
+                flyoutActive = true;
+                taskbarFg = false;
+                for (int i = 0; i < 6; i++) form.RefreshNow(false);
+                Check(form.OverlayVisible && policy.ConsecutiveBehindTaskbar == 0 && recreateRequests == 0 && commitCount == 1, "#1701: shell flyout open pauses occlusion budget with zero redundant pixel commits");
+
+                // Simulate user clicking blank taskbar to dismiss flyout (flyout closes, Shell_TrayWnd holds foreground)
+                flyoutActive = false;
+                taskbarFg = true;
+                for (int i = 0; i < 6; i++) form.RefreshNow(false);
+                Check(form.OverlayVisible && policy.ConsecutiveBehindTaskbar == 0 && recreateRequests == 0 && !policy.IsPersistentlyDegraded && commitCount == 1, "#1701: clicking blank taskbar after flyout never degrades or triggers flicker repaints");
+
+                // Simulate non-shell occlusion on consecutive ticks: tick 1 gentle lift, tick 2 Z-bounce WITHOUT redundant pixel commit
+                taskbarFg = false;
+                form.RefreshNow(false);
+                int commitsAfterTick1 = commitCount;
+                form.RefreshNow(false);
+                Check(commitCount == commitsAfterTick1 && form.ZBounceCount >= 1, "#1701: Z-order bounce lifts existing layered surface without forcing redundant CommitPixels repaint");
+            }
+            owner.ExitThread();
+        }
+    }
+
+    static void FullscreenToWindowedZeroFlickerAndGraceRecovery() {
+        bool isFullscreen = false;
+        bool behind = false;
+        int commitCount = 0;
+        int recreateRequests = 0;
+        bool visibleDuringCommit = false;
+        TaskbarBatteryOverlayForm formRef = null;
+
+        Func<TaskbarEnvironmentSnapshot> snapFactory = delegate {
+            return new TaskbarEnvironmentSnapshot {
+                HasTaskbarWindow = true,
+                TaskbarVisible = true,
+                AutoHideEnabled = false,
+                TaskbarEdge = TaskbarEnvironmentProbe.EdgeBottom,
+                TaskbarRect = new Rectangle(0, 1032, 1920, 48),
+                HasTrayNotifyRect = true,
+                TrayNotifyRect = new Rectangle(1680, 1032, 240, 48),
+                PrimaryMonitorBounds = new Rectangle(0, 0, 1920, 1080),
+                Obstruction = isFullscreen ? DisplayObstruction.Fullscreen : DisplayObstruction.None,
+                TaskbarCoveredByFullscreen = isFullscreen,
+                NotificationState = isFullscreen ? 3 : 5,
+                SelfBehindTaskbar = behind,
+                ShellFlyoutActive = false,
+                TaskbarForeground = false,
+                OccupiedRects = new List<Rectangle>()
+            };
+        };
+
+        TaskbarOverlayCommitFunc commitFunc = delegate(IntPtr hwnd, Point loc, Size logical, float scale, byte opacity, Action<Graphics, SizeF> paint, out int err) {
+            commitCount++;
+            if (formRef != null && !formRef.OverlayVisible && formRef.Visible) {
+                visibleDuringCommit = true;
+            }
+            err = 0;
+            return true;
+        };
+
+        using (var owner = new TrayContext(false, delegate(bool b) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 76, TimestampUtc = DateTime.UtcNow } }; }, delegate(int s) { return null; })) {
+            var policy = new TaskbarOverlayRecoveryPolicy();
+            using (var form = new TaskbarBatteryOverlayForm(owner, snapFactory, commitFunc, policy, delegate(string reason) { recreateRequests++; })) {
+                formRef = form;
+                form.StartWatching();
+                Application.DoEvents();
+                Check(form.OverlayVisible && form.Visible && commitCount == 1, "fullscreen regression: initial overlay displays cleanly");
+                Check(!visibleDuringCommit, "fullscreen regression: CommitPixels executes offscreen BEFORE Form.Visible becomes true");
+                int bouncesInitial = form.ZBounceCount;
+
+                // Enter fullscreen: overlay hides cleanly
+                isFullscreen = true;
+                behind = false;
+                form.RefreshNow(false);
+                Check(!form.OverlayVisible && !form.Visible && form.LastPlacement.StatusCode == "fullscreen_hidden", "fullscreen regression: fullscreen hides overlay cleanly");
+
+                // Exit fullscreen -> small window: commits pixels before showing, zero blind NOTOPMOST bounce, enters grace window
+                visibleDuringCommit = false;
+                isFullscreen = false;
+                form.RefreshNow(false);
+                Check(form.OverlayVisible && form.Visible && form.LastPlacement.StatusCode == "ready", "fullscreen regression: exiting fullscreen to small window restores overlay");
+                Check(!visibleDuringCommit, "fullscreen regression: restoring from fullscreen commits pixels BEFORE Form.Show() (zero stale-frame flash)");
+                Check(form.ZBounceCount == bouncesInitial, "fullscreen regression: restoring from fullscreen does NOT trigger blind NOTOPMOST->TOPMOST Z-bounce flicker");
+                Check(form.IsInFullscreenExitGrace, "fullscreen regression: restoring from fullscreen arms transient Shell_TrayWnd grace window");
+
+                // Simulate Explorer re-elevating Shell_TrayWnd immediately after fullscreen -> windowed transition
+                behind = true;
+                int commitsAfterRestore = commitCount;
+                for (int i = 0; i < 6; i++) form.RefreshNow(false);
+                Check(form.OverlayVisible && form.LastPlacement.StatusCode == "ready" && policy.ConsecutiveBehindTaskbar == 0 && recreateRequests == 0 && !policy.IsPersistentlyDegraded && commitCount == commitsAfterRestore,
+                    "fullscreen regression: transient Shell_TrayWnd re-elevation after fullscreen exit lifts cleanly without burning recreate budget or degrading to zorder_occluded");
+
+                // Once grace window expires, genuine persistent occlusion still engages normal bounded recovery
+                form.ExpireFullscreenExitGraceForTest();
+                form.RefreshNow(false); // behind tick 1 -> gentle lift
+                Check(policy.ConsecutiveBehindTaskbar == 1, "fullscreen regression: after grace expires, persistent occlusion resumes bounded recovery");
+            }
+            owner.ExitThread();
+        }
+    }
+
+    static void AutoHideTaskbarRevealSupport2256() {
+        var mon = new Rectangle(0, 0, 1920, 1080);
+        // Geometry detector distinguishes retracted (2px sliver), mid-slide (18px), and fully revealed (48px)
+        Check(!TaskbarEnvironmentProbe.IsAutoHideBarRevealed(new Rectangle(0, 1078, 1920, 48), mon, TaskbarEnvironmentProbe.EdgeBottom),
+            "#2256: retracted bottom auto-hide bar (2px sliver) is not revealed");
+        Check(!TaskbarEnvironmentProbe.IsAutoHideBarRevealed(new Rectangle(0, 1062, 1920, 48), mon, TaskbarEnvironmentProbe.EdgeBottom),
+            "#2256: mid-animation bottom auto-hide bar (18px) waits until fully revealed");
+        Check(TaskbarEnvironmentProbe.IsAutoHideBarRevealed(new Rectangle(0, 1032, 1920, 48), mon, TaskbarEnvironmentProbe.EdgeBottom),
+            "#2256: fully slid-out bottom auto-hide bar is revealed");
+        Check(TaskbarEnvironmentProbe.IsAutoHideBarRevealed(new Rectangle(0, 0, 1920, 48), mon, TaskbarEnvironmentProbe.EdgeTop),
+            "#2256: fully slid-out top auto-hide bar is revealed");
+        Check(!TaskbarEnvironmentProbe.IsAutoHideBarRevealed(new Rectangle(0, -46, 1920, 48), mon, TaskbarEnvironmentProbe.EdgeTop),
+            "#2256: retracted top auto-hide bar is not revealed");
+        Check(TaskbarEnvironmentProbe.IsAutoHideBarRevealed(new Rectangle(0, 0, 62, 1080), mon, TaskbarEnvironmentProbe.EdgeLeft),
+            "#2256: fully slid-out left auto-hide bar is revealed");
+        Check(!TaskbarEnvironmentProbe.IsAutoHideBarRevealed(new Rectangle(-60, 0, 62, 1080), mon, TaskbarEnvironmentProbe.EdgeLeft),
+            "#2256: retracted left auto-hide bar is not revealed");
+
+        Size overlaySize = new Size(220, 28);
+        var retracted = MakeValidBottomBar();
+        retracted.AutoHideEnabled = true;
+        retracted.AutoHideRevealed = false;
+        var rRetracted = TaskbarOverlayEvaluator.Evaluate(retracted, overlaySize, 0);
+        Check(!rRetracted.CanDisplay && rRetracted.StatusCode == "auto_hide_taskbar",
+            "#2256: retracted auto-hide taskbar stays cleanly hidden without floating");
+
+        var revealed = MakeValidBottomBar();
+        revealed.AutoHideEnabled = true;
+        revealed.AutoHideRevealed = true;
+        var rRevealed = TaskbarOverlayEvaluator.Evaluate(revealed, overlaySize, 0);
+        Check(rRevealed.CanDisplay && rRevealed.StatusCode == "ready",
+            "#2256: revealed auto-hide taskbar renders overlay cleanly on the slid-out bar");
+    }
+
+    static void AutostartThemeAndStartupBackdropSettle2484() {
+        var settings = new AudioBindings();
+        settings.TaskbarOverlay.Enabled = true;
+        settings.TaskbarOverlay.SurfaceMode = "auto_blend";
+        settings.TaskbarOverlay.HideOfflineDevices = false;
+        DeviceSettings.UseTransientConfiguration(settings);
+
+        int commitCount = 0;
+        var snapFactory = new Func<TaskbarEnvironmentSnapshot>(delegate {
+            return new TaskbarEnvironmentSnapshot {
+                HasTaskbarWindow = true,
+                TaskbarVisible = true,
+                AutoHideEnabled = false,
+                TaskbarEdge = TaskbarEnvironmentProbe.EdgeBottom,
+                TaskbarRect = new Rectangle(0, 1032, 1920, 48),
+                HasTrayNotifyRect = true,
+                TrayNotifyRect = new Rectangle(1720, 1032, 200, 48),
+                PrimaryMonitorBounds = new Rectangle(0, 0, 1920, 1080),
+                Obstruction = DisplayObstruction.None,
+                NotificationState = 5,
+                SelfBehindTaskbar = false,
+                OccupiedRects = new List<Rectangle>()
+            };
+        });
+        var commitFunc = new TaskbarOverlayCommitFunc(delegate(IntPtr hwnd, Point loc, Size logical, float scale, byte opacity, Action<Graphics, SizeF> paint, out int err) {
+            commitCount++;
+            err = 0;
+            return true;
+        });
+
+        using (var owner = new TrayContext(false, delegate(bool b) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 76, TimestampUtc = DateTime.UtcNow } }; }, delegate(int s) { return null; })) {
+            using (var ctrl = new TaskbarBatteryOverlayController(owner, snapFactory, commitFunc)) {
+                ctrl.ApplySettings();
+                Application.DoEvents();
+                var form = ctrl.ActiveForm;
+                Check(form != null && form.OverlayVisible && commitCount == 1, "#2484: taskbar overlay renders initial frame");
+
+                var stale = BackdropColorSampler.FromSolidColor(Color.FromArgb(255, 255, 0, 255));
+                var backdropField = form.GetType().GetField("currentBackdrop", BindingFlags.Instance | BindingFlags.NonPublic);
+                backdropField.SetValue(form, stale);
+                Check(Object.ReferenceEquals(backdropField.GetValue(form), stale), "#2484: taskbar stale sentinel planted");
+
+                // NotifyThemeChanged() must invalidate instance currentBackdrop and re-commit
+                ctrl.NotifyThemeChanged();
+                Application.DoEvents();
+                Check(!Object.ReferenceEquals(backdropField.GetValue(form), stale) && commitCount >= 2, "#2484: TaskbarBatteryOverlayController.NotifyThemeChanged invalidates currentBackdrop and repaints");
+
+                // Startup verify tick must also invalidate stale cold-boot backdrop
+                backdropField.SetValue(form, stale);
+                var startupTimer = (System.Windows.Forms.Timer)form.GetType().GetField("startupVerifyTimer", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
+                typeof(System.Windows.Forms.Timer).GetMethod("OnTick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(startupTimer, new object[] { EventArgs.Empty });
+                Application.DoEvents();
+                Check(!Object.ReferenceEquals(backdropField.GetValue(form), stale), "#2484: taskbar startupVerifyTimer invalidates and resamples cold-boot backdrop");
+            }
+            owner.ExitThread();
+        }
+    }
+
+    static void MinimalTransparent100PercentNoClip2389() {
+        var snap = MakeValidBottomBar();
+        snap.AppButtonsRightEdgePx = 900;
+        var sample = BackdropColorSampler.FromSolidColor(Color.FromArgb(26, 28, 34));
+        foreach (int devCount in new[] { 1, 2, 3 }) {
+            var items = new List<TaskbarOverlayRenderer.Item>();
+            for (int i = 0; i < devCount; i++) {
+                items.Add(new TaskbarOverlayRenderer.Item {
+                    Id = "d" + i,
+                    Name = i == 0 ? "Mouse" : (i == 1 ? "Keyboard" : "Headset"),
+                    Kind = i == 0 ? "mouse" : (i == 1 ? "keyboard" : "headset"),
+                    Percent = 100,
+                    Fresh = true,
+                    Charging = (i % 2 == 1)
+                });
+            }
+            foreach (string style in new[] { "native", "ring", "matrix" }) {
+                foreach (bool showIcons in new[] { true, false }) {
+                    List<TaskbarOverlayRenderer.Item> fitted;
+                    Size logSz, physSz;
+                    string effLayout, effStyle;
+                    TaskbarCrowdTier tier;
+                    var place = TaskbarOverlayEvaluator.EvaluateWithCrowdFallback(
+                        snap, items, showIcons, false, 48f, 1f, 0, "standard", style, true,
+                        TaskbarCrowdTier.Normal, out fitted, out logSz, out physSz, out effLayout, out effStyle, out tier);
+                    var ctrl = new MicroAnimationController();
+                    ctrl.ResetImmediate(fitted, effStyle, showIcons, effLayout);
+                    int requiredW = (int)Math.Ceiling(ctrl.CurrentPillWidth);
+                    Check(place.CanDisplay && logSz.Width >= requiredW,
+                        "#2389: " + style + " showIcons=" + showIcons + " count=" + devCount + " allocates full pill width (" + logSz.Width + " >= " + requiredW + ")");
+
+                    var observed = new List<DrawnLabel>();
+                    var prevObs = CompactRenderer.LabelObserver;
+                    try {
+                        CompactRenderer.LabelObserver = delegate(DrawnLabel lbl) { observed.Add(lbl); };
+                        using (var bmp = LayeredSurface.RenderToBitmap(logSz, 1.5f, delegate(Graphics g, SizeF sz) {
+                            ctrl.PaintHorizontalTaskbarPill(g, new RectangleF(0f, 0f, sz.Width, sz.Height), effStyle, "neutral", showIcons, sample, "transparent", 0, 0.0, 0f, 0f, null, null, effLayout);
+                        })) {
+                            int opaquePixels = 0;
+                            for (int y = 0; y < bmp.Height; y++) {
+                                for (int x = 0; x < bmp.Width; x++) {
+                                    if (bmp.GetPixel(x, y).A > 20) opaquePixels++;
+                                }
+                            }
+                            Check(opaquePixels > 20, "#2389: transparent " + style + " 100% renders visible pixels");
+                        }
+                    } finally {
+                        CompactRenderer.LabelObserver = prevObs;
+                    }
+                    if (style != "matrix") {
+                        int count100 = 0;
+                        foreach (var lbl in observed) {
+                            if (lbl.Text == "100%") {
+                                count100++;
+                                Check(lbl.LogicalRect.Left >= 0f && lbl.LogicalRect.Right <= logSz.Width - 0.5f,
+                                    "#2389: 100% label stays inside canvas (" + lbl.LogicalRect.Right + " <= " + logSz.Width + ")");
+                            }
+                        }
+                        Check(count100 >= devCount, "#2389: all " + devCount + " devices rendered 100% labels in " + style);
+                    }
+                }
+            }
+        }
+
+        // Stacked and ring_compact transparent 100% modes
+        var twoFull = new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "m1", Name = "Mouse", Kind = "mouse", Percent = 100, Fresh = true, Charging = false },
+            new TaskbarOverlayRenderer.Item { Id = "k1", Name = "Keyboard", Kind = "keyboard", Percent = 100, Fresh = true, Charging = false }
+        };
+        foreach (string layout in new[] { "stacked", "ring_compact" }) {
+            Size lsz = TaskbarOverlayRenderer.ComputeLogicalSize(twoFull, true, false, 48f, layout, "ring");
+            var ctrl = new MicroAnimationController();
+            ctrl.ResetImmediate(twoFull, "ring", true, layout);
+            Check(lsz.Width >= (int)Math.Ceiling(ctrl.CurrentPillWidth), "#2389: " + layout + " allocates full width for 100%");
+            using (var bmp = LayeredSurface.RenderToBitmap(lsz, 1.5f, delegate(Graphics g, SizeF sz) {
+                ctrl.PaintHorizontalTaskbarPill(g, new RectangleF(0f, 0f, sz.Width, sz.Height), "ring", "neutral", true, sample, "transparent", 0, 0.0, 0f, 0f, null, null, layout);
+            })) {
+                Check(bmp.Width > 0 && bmp.Height > 0, "#2389: transparent " + layout + " 100% renders cleanly");
+            }
+        }
+
+        // Minimal transparent tray icon ("纯数字") at 100% across 16/20/24/32px, charging & update badge
+        foreach (int size in new[] { 16, 20, 24, 32 }) {
+            foreach (bool charge in new[] { false, true }) {
+                foreach (Color? badge in new Color?[] { null, Color.FromArgb(245, 78, 72) }) {
+                    using (var icon = TrayGlyph.RenderMinimal(100, charge, true, false, size, false, badge, true)) {
+                        int ink = 0, edgeClip = 0;
+                        for (int y = 0; y < icon.Height; y++) {
+                            for (int x = 0; x < icon.Width; x++) {
+                                byte a = icon.GetPixel(x, y).A;
+                                if (a > 24) {
+                                    ink++;
+                                    if (!charge && !badge.HasValue && size >= 24 && (x == 0 || x == size - 1)) edgeClip++;
+                                }
+                            }
+                        }
+                        Check(ink > 12, "#2389: minimal tray icon renders 100 cleanly at size=" + size + " charge=" + charge);
+                        Check(edgeClip == 0, "#2389: minimal tray icon 100 has zero horizontal edge clipping at size=" + size);
+                    }
+                }
+            }
+        }
+
+        // Desktop widget full-transparent (bgOpacity=0) 100% rendering across capsule/rings/strip
+        var dwEntries = new List<DesktopWidgetEntry> {
+            new DesktopWidgetEntry { Id = "m1", Name = "Mouse", Kind = "mouse", Percent = 100, Fresh = true, Charging = false },
+            new DesktopWidgetEntry { Id = "k1", Name = "Keyboard", Kind = "keyboard", Percent = 100, Fresh = true, Charging = true }
+        };
+        var pal = ThemePalette.For("graphite", true);
+        foreach (string style in new[] { "capsule", "rings", "strip" }) {
+            var cfg = new DesktopWidgetSettings { Style = style, SurfaceMode = "transparent", BackgroundOpacityPercent = 0 };
+            Size dwSz = style == "rings" ? new Size(104, 54) : (style == "strip" ? new Size(160, 26) : new Size(188, 34));
+            var observed = new List<DrawnLabel>();
+            var prevObs = CompactRenderer.LabelObserver;
+            try {
+                CompactRenderer.LabelObserver = delegate(DrawnLabel lbl) { observed.Add(lbl); };
+                using (var bmp = LayeredSurface.RenderToBitmap(dwSz, 1.5f, delegate(Graphics g, SizeF sz) {
+                    DesktopWidgetRenderer.Paint(g, sz, dwEntries, pal, true, cfg, false, style == "strip", false, null, default(DesktopWidgetExpandedHit), false, sample, "neutral");
+                })) {
+                    Check(bmp.Width > 0 && bmp.Height > 0, "#2389: transparent desktop widget " + style + " 100% renders cleanly");
+                }
+            } finally {
+                CompactRenderer.LabelObserver = prevObs;
+            }
+            string expectedText = style == "rings" ? "100" : "100%";
+            int seen = 0;
+            foreach (var lbl in observed) {
+                if (lbl.Text == expectedText) {
+                    seen++;
+                    Check(lbl.LogicalRect.Left >= 0f && lbl.LogicalRect.Right <= dwSz.Width,
+                        "#2389: desktop widget " + style + " " + expectedText + " stays within bounds");
+                }
+            }
+            Check(seen >= 2, "#2389: desktop widget " + style + " rendered 100% for both devices");
+        }
+    }
+
+    static void TaskbarLeftDockForCenteredTaskbar2563() {
+        var prevBindings = DeviceSettings.Current;
+        try {
+            // 1. Settings normalization, legacy default, and SaveBindings/LoadBindings round-trip
+            var defaults = new AudioBindings();
+            Check(defaults.TaskbarOverlay.DockSide == "right", "#2563: DockSide defaults to right");
+            Check(TaskbarOverlaySettings.NormalizeDockSide("LEFT") == "left", "#2563: NormalizeDockSide normalizes LEFT");
+            Check(TaskbarOverlaySettings.NormalizeDockSide("unknown") == "right", "#2563: NormalizeDockSide falls back to right");
+
+            string cfgPath = Path.Combine(output, "taskbar-left-dock-2563.json");
+            var leftPref = new AudioBindings { Theme = "auto", ReducedMotion = true, RememberReadings = false };
+            leftPref.TaskbarOverlay.Enabled = true;
+            leftPref.TaskbarOverlay.DockSide = "left";
+            leftPref.TaskbarOverlay.OffsetX = -150;
+            leftPref.TaskbarOverlay.Normalize();
+            Check(leftPref.TaskbarOverlay.OffsetX == 0, "#2563: left dock clamps negative OffsetX to 0");
+            leftPref.TaskbarOverlay.OffsetX = 9999;
+            leftPref.TaskbarOverlay.Normalize();
+            Check(leftPref.TaskbarOverlay.OffsetX == 1200, "#2563: left dock clamps OffsetX upper bound to 1200");
+            leftPref.TaskbarOverlay.OffsetX = 160;
+            leftPref.TaskbarOverlay.MirrorOtherMonitors = false;
+            var monOv = leftPref.TaskbarOverlay.GetOrCreateMonitorOverride(@"\\.\DISPLAY2");
+            monOv.DockSide = "right";
+            monOv.OffsetX = -90;
+            DeviceSettings.SaveBindings(cfgPath, leftPref);
+
+            var reloaded = DeviceSettings.LoadBindings(cfgPath);
+            Check(reloaded.TaskbarOverlay.DockSide == "left" && reloaded.TaskbarOverlay.OffsetX == 160,
+                "#2563: left dock settings and positive OffsetX survive JSON round-trip");
+            Check(reloaded.TaskbarOverlay.EffectiveDockSide(@"\\.\DISPLAY1") == "left",
+                "#2563: monitor without override inherits global left dock");
+            Check(reloaded.TaskbarOverlay.EffectiveDockSide(@"\\.\DISPLAY2") == "right" &&
+                  reloaded.TaskbarOverlay.EffectiveOffsetX(@"\\.\DISPLAY2") == -90,
+                "#2563: secondary monitor retains independent right DockSide override");
+
+            string legacyJson = System.Text.RegularExpressions.Regex.Replace(File.ReadAllText(cfgPath), ",?\\s*\"DockSide\"\\s*:\\s*\"[^\"]*\"", "");
+            File.WriteAllText(cfgPath, legacyJson);
+            var legacyLoaded = DeviceSettings.LoadBindings(cfgPath);
+            Check(legacyLoaded.TaskbarOverlay.DockSide == "right",
+                "#2563: legacy config missing DockSide safely defaults to right");
+
+            // 2. Left-dock placement math & LeftReservedRightEdgePx
+            var snap = MakeValidBottomBar();
+            snap.AppButtonsLeftEdgePx = 680;
+            var phys = new Size(160, 28);
+            var p0 = TaskbarOverlayEvaluator.Evaluate(snap, phys, 0, "left");
+            Check(p0.CanDisplay && p0.StatusCode == "ready" && p0.PhysicalLocation.X == 10 && p0.StatusMessage.Contains("左侧边缘"),
+                "#2563: horizontal left dock places flush at bar.Left + 10 with left-edge status message");
+
+            var snapWidgets = MakeValidBottomBar();
+            snapWidgets.AppButtonsLeftEdgePx = 680;
+            snapWidgets.LeftReservedRightEdgePx = 110;
+            var pWidgets = TaskbarOverlayEvaluator.Evaluate(snapWidgets, phys, 0, "left");
+            Check(pWidgets.CanDisplay && pWidgets.PhysicalLocation.X == 118,
+                "#2563: left dock respects LeftReservedRightEdgePx + 8px gap");
+
+            // 3. Positive offset +160 and clamping against AppButtonsLeftEdgePx / right guard
+            var pShift = TaskbarOverlayEvaluator.Evaluate(snap, phys, 160, "left");
+            Check(pShift.CanDisplay && pShift.PhysicalLocation.X == 170,
+                "#2563: left dock applies positive OffsetX=+160 -> X=170");
+            var pClamp = TaskbarOverlayEvaluator.Evaluate(snap, phys, 1200, "left");
+            Check(pClamp.CanDisplay && pClamp.PhysicalLocation.X + phys.Width <= snap.AppButtonsLeftEdgePx - 8,
+                "#2563: left dock clamps extreme positive OffsetX short of centered app buttons");
+            var snapExtremeLeft = MakeValidBottomBar();
+            snapExtremeLeft.AppButtonsLeftEdgePx = 8;
+            var pExtremeLeft = TaskbarOverlayEvaluator.Evaluate(snapExtremeLeft, phys, 0, "left");
+            Check(!pExtremeLeft.CanDisplay && pExtremeLeft.StatusCode == "insufficient_space",
+                "#2563: left dock reports insufficient_space even when AppButtonsLeftEdgePx collapses below leftAnchor");
+
+            var crossZeroLeftBar = new TaskbarEnvironmentSnapshot {
+                HasTaskbarWindow = true,
+                IsSecondaryTaskbar = true,
+                TaskbarVisible = true,
+                TaskbarEdge = TaskbarEnvironmentProbe.EdgeBottom,
+                TaskbarRect = new Rectangle(-1000, 1032, 1920, 48),
+                HasTrayNotifyRect = true,
+                TrayNotifyRect = new Rectangle(720, 1032, 200, 48),
+                PrimaryMonitorBounds = new Rectangle(-1000, 0, 1920, 1080),
+                Obstruction = DisplayObstruction.None,
+                OccupiedRects = new List<Rectangle>()
+            };
+            var pCrossZero = TaskbarOverlayEvaluator.Evaluate(crossZeroLeftBar, phys, 0, "left");
+            Check(pCrossZero.CanDisplay && pCrossZero.StatusCode == "ready" && pCrossZero.PhysicalLocation.X == -990,
+                "#2563: left-of-primary monitor spanning x=0 does not confuse null AppButtonsLeftEdgePx with x=0");
+
+            // 4. Left-dock OccupiedRects avoidance pushes right (and conflicts cleanly when out of room)
+            var snapAvoid = MakeValidBottomBar();
+            snapAvoid.AppButtonsLeftEdgePx = 680;
+            snapAvoid.OccupiedRects = new List<Rectangle> { new Rectangle(0, 1032, 120, 48) };
+            var pAvoid = TaskbarOverlayEvaluator.Evaluate(snapAvoid, phys, 0, "left");
+            Check(pAvoid.CanDisplay && pAvoid.StatusCode == "ready_avoided" && pAvoid.PhysicalLocation.X == 128,
+                "#2563: left dock pushes right past left-side plugin band (occ.Right + 8)");
+
+            var snapConflict = MakeValidBottomBar();
+            snapConflict.AppButtonsLeftEdgePx = 280;
+            snapConflict.OccupiedRects = new List<Rectangle> { new Rectangle(0, 1032, 160, 48) };
+            var pConflict = TaskbarOverlayEvaluator.Evaluate(snapConflict, phys, 0, "left");
+            Check(!pConflict.CanDisplay && pConflict.StatusCode == "plugin_conflict",
+                "#2563: left dock reports plugin_conflict when right-ward push hits centered icons");
+
+            // 5. Left-dock graded crowding fallback with recovery hysteresis
+            var items = new List<TaskbarOverlayRenderer.Item> {
+                new TaskbarOverlayRenderer.Item { Id = "m1", Kind = "mouse", Percent = 80, Fresh = true },
+                new TaskbarOverlayRenderer.Item { Id = "k1", Kind = "keyboard", Percent = 55, Fresh = true }
+            };
+            Size logSz, physSz;
+            string effLayout, effStyle;
+            TaskbarCrowdTier tier = TaskbarCrowdTier.Normal;
+            List<TaskbarOverlayRenderer.Item> fitted;
+            var snapCrowd = MakeValidBottomBar();
+            snapCrowd.AppButtonsLeftEdgePx = 140; // ~122px free between x=10 and x=132: fits stacked (~90px), not standard (~160px)
+            var c1 = TaskbarOverlayEvaluator.EvaluateWithCrowdFallback(
+                snapCrowd, items, true, false, 48f, 1f, 0, "standard", "native", true, tier,
+                out fitted, out logSz, out physSz, out effLayout, out effStyle, out tier, "left");
+            Check(c1.CanDisplay && c1.StatusCode == "ready_crowded_stacked" && tier == TaskbarCrowdTier.StackedNarrow && c1.PhysicalLocation.X == 10,
+                "#2563: left dock falls back to stacked narrow while staying on left edge");
+
+            snapCrowd.AppButtonsLeftEdgePx = 92; // ~74px free: stacked (~90px) too wide, fits ring_compact (~64px)
+            var c2 = TaskbarOverlayEvaluator.EvaluateWithCrowdFallback(
+                snapCrowd, items, true, false, 48f, 1f, 0, "standard", "native", true, tier,
+                out fitted, out logSz, out physSz, out effLayout, out effStyle, out tier, "left");
+            Check(c2.CanDisplay && c2.StatusCode == "ready_crowded_compact" && tier == TaskbarCrowdTier.RingCompact && c2.PhysicalLocation.X == 10,
+                "#2563: left dock falls back to ring_compact while staying on left edge");
+
+            snapCrowd.AppButtonsLeftEdgePx = 30; // too narrow even for 1 compact ring
+            var c3 = TaskbarOverlayEvaluator.EvaluateWithCrowdFallback(
+                snapCrowd, items, true, false, 48f, 1f, 0, "standard", "native", true, tier,
+                out fitted, out logSz, out physSz, out effLayout, out effStyle, out tier, "left");
+            Check(!c3.CanDisplay && c3.StatusCode == "crowded_hidden" && tier == TaskbarCrowdTier.HiddenTrayFallback,
+                "#2563: left dock degrades to crowded_hidden when space falls below 1 compact ring");
+
+            // 6. Vertical taskbar ignores DockSide="left"
+            var leftBar = MakeValidLeftBar();
+            var sideSize = new Size(56, 92);
+            var pVertDefault = TaskbarOverlayEvaluator.Evaluate(leftBar, sideSize, 0, "right");
+            var pVertLeft = TaskbarOverlayEvaluator.Evaluate(leftBar, sideSize, 0, "left");
+            Check(pVertLeft.CanDisplay && pVertLeft.PhysicalLocation == pVertDefault.PhysicalLocation && pVertLeft.StatusMessage.Contains("通知区上方"),
+                "#2563: vertical edge taskbar ignores left dock side and stays above notification area");
+
+            // 7. Live controller left dock render + micro-animation width transition stays on left + Style cache invalidation (#2484)
+            var liveSettings = new AudioBindings { Theme = "auto", ReducedMotion = false, EnableMicroAnimations = true, RememberReadings = false };
+            liveSettings.TaskbarOverlay.Enabled = true;
+            liveSettings.TaskbarOverlay.DockSide = "left";
+            liveSettings.TaskbarOverlay.OffsetX = 40;
+            liveSettings.TaskbarOverlay.HideOfflineDevices = false;
+            DeviceSettings.UseTransientConfiguration(liveSettings);
+
+            Point lastCommitLoc = Point.Empty;
+            var snapFactory = new Func<TaskbarEnvironmentSnapshot>(delegate {
+                var s = MakeValidBottomBar();
+                s.AppButtonsLeftEdgePx = 680;
+                return s;
+            });
+            var commitFunc = new TaskbarOverlayCommitFunc(delegate(IntPtr hwnd, Point loc, Size logical, float scale, byte opacity, Action<Graphics, SizeF> paint, out int err) {
+                lastCommitLoc = loc;
+                err = 0;
+                return true;
+            });
+
+            var systemDarkField = typeof(Style).GetField("systemDark", BindingFlags.Static | BindingFlags.NonPublic);
+            bool realSystemDark = Style.TaskbarDark;
+            using (var owner = new TrayContext(false, delegate(bool b) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 78, TimestampUtc = DateTime.UtcNow } }; }, delegate(int s) { return null; })) {
+                using (var ctrl = new TaskbarBatteryOverlayController(owner, snapFactory, commitFunc)) {
+                    ctrl.ApplySettings();
+                    Application.DoEvents();
+                    var form = ctrl.ActiveForm;
+                    Check(form != null && form.OverlayVisible && lastCommitLoc.X == 50,
+                        "#2563: live controller commits left-docked overlay at X=50 (10 + 40)");
+
+                    // Simulate mid-transition micro-animation wider pill; must stay on left side, never jump to right
+                    var microAnim = form.GetType().GetField("microAnim", Private).GetValue(form);
+                    microAnim.GetType().GetField("pillWidthCur", Private).SetValue(microAnim, 180f);
+                    form.RefreshNow(true);
+                    Application.DoEvents();
+                    Check(lastCommitLoc.X == 50,
+                        "#2563: micro-animation pill width adjustment preserves left dock position without jumping right");
+
+                    // Verify NotifyThemeChanged and startupVerifyTimer clear Style.systemDark cache (#2484)
+                    systemDarkField.SetValue(null, !realSystemDark);
+                    ctrl.NotifyThemeChanged();
+                    Application.DoEvents();
+                    Check((bool?)systemDarkField.GetValue(null) == realSystemDark,
+                        "#2484: TaskbarBatteryOverlayController.NotifyThemeChanged refreshes Style.TaskbarDark cache");
+
+                    systemDarkField.SetValue(null, !realSystemDark);
+                    var startupTimer = (System.Windows.Forms.Timer)form.GetType().GetField("startupVerifyTimer", Private).GetValue(form);
+                    typeof(System.Windows.Forms.Timer).GetMethod("OnTick", Private).Invoke(startupTimer, new object[] { EventArgs.Empty });
+                    Application.DoEvents();
+                    Check((bool?)systemDarkField.GetValue(null) == realSystemDark,
+                        "#2484: TaskbarBatteryOverlay startupVerifyTimer refreshes Style.TaskbarDark cache");
+                }
+                owner.ExitThread();
+            }
+        } finally {
+            Style.InvalidateTheme();
+            DeviceSettings.UseTransientConfiguration(prevBindings);
+        }
+    }
+
+    static void CenteredButtonProbeLayout() {
+        Check(TaskbarEnvironmentProbe.ResolveCenteredAlignment(22631,null),"Win11 missing TaskbarAl defaults to centered");
+        Check(!TaskbarEnvironmentProbe.ResolveCenteredAlignment(19045,1)&&!TaskbarEnvironmentProbe.ResolveCenteredAlignment(22631,0),"Win10 and explicit left alignment stay left");
+        var snap=MakeValidBottomBar();snap.CenteredAlignment=true;
+        TaskbarEnvironmentProbe.ApplyButtonBounds(snap,new[]{new Rectangle(760,1032,400,48),new Rectangle(-100,1032,20,48),new Rectangle(0,0,1920,1080)},new[]{new Rectangle(0,1032,180,48)});
+        Check(snap.HasAppButtonBounds&&snap.HasLeftReservedBounds&&snap.AppButtonsLeftEdgePx==760&&snap.AppButtonsRightEdgePx==1160&&snap.LeftReservedRightEdgePx==180,"bounded probe preserves central buttons and widgets separately");
+        var left=TaskbarOverlayEvaluator.Evaluate(snap,new Size(160,32),0,"left");
+        Check(left.CanDisplay&&left.PhysicalLocation.X>=188&&left.PhysicalLocation.X+160<760,"left overlay avoids Widgets and central icons");
+        var right=TaskbarOverlayEvaluator.Evaluate(snap,new Size(160,32),0,"right");
+        Check(right.CanDisplay&&right.PhysicalLocation.X>1160&&right.PhysicalLocation.X+160<1680,"right overlay avoids central icons and notification tray");
+        snap.LeftReservedRightEdgePx=740;
+        Check(!TaskbarOverlayEvaluator.Evaluate(snap,new Size(160,32),0,"left").CanDisplay,"crowded Widgets gap degrades safely");
+
+        // #3433: left-aligned taskbar (Win10 / Win11 left) falls back from left dock to notification-area side instead of flashing hidden.
+        var leftAlignedSnap = MakeValidBottomBar();
+        leftAlignedSnap.AlignmentKnown = true;
+        leftAlignedSnap.CenteredAlignment = false;
+        leftAlignedSnap.AppButtonsLeftEdgePx = 8;
+        var resLeftFallback = TaskbarOverlayEvaluator.Evaluate(leftAlignedSnap, new Size(160, 28), 0, "left");
+        Check(resLeftFallback.CanDisplay && resLeftFallback.StatusCode == "ready_avoided" &&
+              resLeftFallback.PhysicalLocation.X == 1680 - 10 - 160 &&
+              resLeftFallback.StatusMessage.Contains("左对齐"),
+            "#3433: left-aligned taskbar falls back from left dock to notification area with ready_avoided and clear message");
+        var hideTrayPref = new AudioBindings { HideTrayIcon = true };
+        hideTrayPref.TaskbarOverlay.Enabled = true;
+        Check(!TrayVisibilityPolicy.ShouldShowTrayIcon(hideTrayPref, resLeftFallback.StatusCode),
+            "#3433: tray icon stays hidden when left-aligned fallback displays safely");
+        List<TaskbarOverlayRenderer.Item> fbFitted;
+        Size fbLog, fbPhys;
+        string fbEffLayout, fbEffStyle;
+        TaskbarCrowdTier fbTier;
+        var fbItems = new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "m1", Kind = "mouse", Percent = 50, Fresh = true }
+        };
+        var resCrowdFallback = TaskbarOverlayEvaluator.EvaluateWithCrowdFallback(
+            leftAlignedSnap, fbItems, true, false, 48f, 1f, 0, "standard", "native", true, TaskbarCrowdTier.Normal,
+            out fbFitted, out fbLog, out fbPhys, out fbEffLayout, out fbEffStyle, out fbTier, "left");
+        Check(resCrowdFallback.CanDisplay && resCrowdFallback.StatusCode == "ready_avoided" &&
+              resCrowdFallback.StatusMessage.Contains("左对齐") && fbTier == TaskbarCrowdTier.Normal,
+            "#3433: crowd fallback keeps left-aligned taskbar visible on notification side");
+        var centeredSnap = MakeValidBottomBar();
+        centeredSnap.AlignmentKnown = true;
+        centeredSnap.CenteredAlignment = true;
+        centeredSnap.AppButtonsLeftEdgePx = 680;
+        var resCenteredLeft = TaskbarOverlayEvaluator.Evaluate(centeredSnap, new Size(160, 28), 0, "left");
+        Check(resCenteredLeft.CanDisplay && resCenteredLeft.StatusCode == "ready" && resCenteredLeft.PhysicalLocation.X == 10,
+            "#3433: centered taskbar still honors left dock at X=10");
+
+        // #3432: global QUNS_BUSY (2) does not falsely hide taskbar overlay for normal windows; real fullscreen states still hide.
+        var busySnap = MakeValidBottomBar();
+        busySnap.Obstruction = DisplayObstruction.UncertainFullscreen;
+        busySnap.NotificationState = 2;
+        busySnap.TaskbarCoveredByFullscreen = false;
+        var resBusy = TaskbarOverlayEvaluator.Evaluate(busySnap, new Size(160, 28), 0);
+        Check(resBusy.CanDisplay, "#3432: QUNS_BUSY (2) alone does not hide taskbar overlay");
+        foreach (int fsState in new[] { 3, 4 }) {
+            var fsSnap = MakeValidBottomBar();
+            fsSnap.NotificationState = fsState;
+            var resFs = TaskbarOverlayEvaluator.Evaluate(fsSnap, new Size(160, 28), 0);
+            Check(!resFs.CanDisplay && resFs.StatusCode == "fullscreen_hidden",
+                "#3432: NotificationState=" + fsState + " still hides taskbar overlay");
+        }
+        var covSnap = MakeValidBottomBar();
+        covSnap.TaskbarCoveredByFullscreen = true;
+        var resCov = TaskbarOverlayEvaluator.Evaluate(covSnap, new Size(160, 28), 0);
+        Check(!resCov.CanDisplay && resCov.StatusCode == "fullscreen_hidden",
+            "#3432: TaskbarCoveredByFullscreen still hides taskbar overlay");
+        foreach (string shellCls in new[] { "MultitaskingViewFrame", "#32768", "Xaml_WindowedPopupClass", "Microsoft.UI.Content.PopupWindowSiteBridge" }) {
+            Check(DesktopDisplayWatch.IsShellFlyoutClassName(shellCls),
+                "#3432: recognizes shell flyout class " + shellCls);
+        }
+
+        // #3462: Win10 left-aligned MSTaskListWClass container stretching to TrayNotifyWnd must not pollute button bounds.
+        var win10Bar = new Rectangle(0, 1032, 1920, 48);
+        var stretchedList = new Rectangle(144, 1032, 1266, 48); // Right=1410 == trayLeft
+        Check(!TaskbarEnvironmentProbe.ShouldUseTaskListContainerFallback(stretchedList, win10Bar, 1410, 0),
+            "#3462: stretched MSTaskListWClass touching TrayNotifyWnd is ignored when IAccessible adds 0 buttons");
+        var narrowList = new Rectangle(144, 1032, 600, 48); // Right=744 < trayLeft-24
+        Check(TaskbarEnvironmentProbe.ShouldUseTaskListContainerFallback(narrowList, win10Bar, 1410, 0),
+            "#3462: compact MSTaskListWClass with clear gap keeps fallback when IAccessible adds 0 buttons");
+        Check(!TaskbarEnvironmentProbe.ShouldUseTaskListContainerFallback(narrowList, win10Bar, 1410, 3),
+            "#3462: container fallback is skipped whenever IAccessible already reported buttons");
+
+        // #3474: ThemePalette.IsLow includes threshold boundary (<=) and ResolveSemantics honors warning/critical thresholds in all 3 modes.
+        var view20 = new BatteryView { Percent = 20, Fresh = true };
+        var view21 = new BatteryView { Percent = 21, Fresh = true };
+        Check(ThemePalette.IsLow(view20, 20) && !ThemePalette.IsLow(view21, 20),
+            "#3474: ThemePalette.IsLow triggers at exact 20% threshold and not at 21%");
+        var palDark = MicroAnimPalette.For(true);
+        foreach (string semMode in new[] { "neutral", "tricolor", "mono" }) {
+            var s20 = MicroAnimationEngine.ResolveSemantics(20, true, false, semMode, palDark, true, 20, 10);
+            var s21 = MicroAnimationEngine.ResolveSemantics(21, true, false, semMode, palDark, true, 20, 10);
+            Check(s20.Low && s20.Gauge.ToArgb() == palDark.Warn.ToArgb(),
+                "#3474: " + semMode + " mode highlights exact 20% warning threshold");
+            Check(!s21.Low, "#3474: " + semMode + " mode clears low flag at 21%");
+            var sCustom = MicroAnimationEngine.ResolveSemantics(28, true, false, semMode, palDark, true, 30, 15);
+            var sAbove = MicroAnimationEngine.ResolveSemantics(31, true, false, semMode, palDark, true, 30, 15);
+            Check(sCustom.Low && !sAbove.Low, "#3474: " + semMode + " mode honors custom 30% warning threshold");
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-taskbar-tests");
@@ -665,14 +1826,640 @@ static class TaskbarOverlayTests {
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
         NativeDisplay.EnableDpiAwareness();
 
+        Run("Win11 centered button probe and Widgets avoidance", CenteredButtonProbeLayout);
         Run("TaskbarOverlaySettings defaults and normalization", SettingsDefaultsAndNormalization);
         Run("Taskbar environment gating and degradation matrix", EnvironmentGatingAndDegradationMatrix);
         Run("Taskbar overlay recovery policy state machine", RecoveryPolicyStateMachine);
         Run("Taskbar overlay controller lifecycle and recovery", LiveControllerLifecycleAndDegradation);
         Run("Taskbar overlay auto-recovery and diagnostics exposure", ControllerRecoveryAndDiagnosticsExposure);
+        Run("Taskbar overlay 6-device capacity and narrow-space step-down", SixDeviceCapacityAndSpaceStepDown);
+        Run("Taskbar overlay secondary monitor selection and primary-game resilience", SecondaryMonitorSelectionAndFullscreenResilience);
+        Run("Taskbar overlay stacked narrow, crowd fallback, and independent multi-monitor", StackedNarrowAndCrowdFallbackAndMultiMonitor);
+        Run("Taskbar overlay TWS earbuds dual display and phone icon rendering", TwsEarbudsAndPhoneRendering);
+        Run("Win11 26H2 taskbar flyout & blank click zero-flicker/zero-degrade (#1701)", Win1126H2TaskbarFlyoutAndBlankClickStability);
+        Run("Fullscreen to windowed zero-flicker commit order and grace recovery", FullscreenToWindowedZeroFlickerAndGraceRecovery);
+        Run("Instant disconnect, WM_DEVICECHANGE debounce, and all-view charging audit", InstantDisconnectHotplugAndChargingAudit);
+        Run("Auto-hide taskbar reveal/retract dynamic display (#2256)", AutoHideTaskbarRevealSupport2256);
+        Run("Minimal transparent 100% battery zero-clip rendering (#2389)", MinimalTransparent100PercentNoClip2389);
+        Run("Autostart theme notify and cold-boot backdrop settle (#2484)", AutostartThemeAndStartupBackdropSettle2484);
+        Run("Taskbar left-side dock for centered taskbar & theme cache reset (#2563/#2484)", TaskbarLeftDockForCenteredTaskbar2563);
+        Run("DesktopDisplayWatch trusted Windows flyout image fail-closed check", DisplayWatchFlyoutImageTrust);
+        Run("Taskbar overlay NaN scales, null items, and secondary monitor swap guards", TaskbarOverlayResilienceGuards);
+        Run("#128 lowest battery sorting & #1701/#2759 flyout settle intervals", PrioritizeLowestAndFlyoutSettleRegression);
+        Run("#3506 offline cached devices persist when HideOfflineDevices=false", OfflineCachedPersistenceRegression3506);
+        Run("#3541 offline dimmed percent display mode", OfflineDimmedPercentDisplay3541);
+        Run("System monitor network speed and disk read items and formatting", SystemMonitorItemsAndFormatting);
+        Run("#3745 taskbar overlay context menu includes refresh action", ContextMenuRefreshItem3745);
+        Run("#3735 third-party vertical secondary taskbar probe and placement", ThirdPartyVerticalSecondaryTaskbar3735);
+        Run("Control Center Placement null, save-failure, and monitor label guards", ControlCenterPlacementNullSaveAndMonitorGuards);
+        Run("Showcase devices strictly excluded from taskbar overlay", ShowcaseIsolationFromTaskbarOverlay);
         Run("Taskbar overlay visual showcase render", RenderShowcasePng);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
         return failures == 0 ? 0 : 1;
+    }
+
+    static void DisplayWatchFlyoutImageTrust() {
+        Check(DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\Windows\SystemApps\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\StartMenuExperienceHost.exe", @"C:\Windows\"),
+            "accepts authentic StartMenuExperienceHost under Windows root");
+        Check(DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\Windows\System32\ShellHost.exe", @"C:\Windows"),
+            "normalizes Windows root without trailing backslash");
+        Check(!DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\Windows\System32\ShellHost.exe", null),
+            "fails closed when Windows root cannot be resolved");
+        Check(!DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\Windows\System32\ShellHost.exe", "   "),
+            "fails closed when Windows root is whitespace");
+        Check(!DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\WindowsFake\ShellHost.exe", @"C:\Windows"),
+            "rejects prefix-spoofed Windows directory");
+        Check(!DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\Users\Alice\ShellExperienceHost.exe", @"C:\Windows\"),
+            "rejects untrusted user-path executable with flyout filename");
+        Check(!DesktopDisplayWatch.IsTrustedWindowsFlyoutImage(@"C:\Windows\System32\notepad.exe", @"C:\Windows\"),
+            "rejects non-flyout Windows executables");
+    }
+
+    static void TaskbarOverlayResilienceGuards() {
+        // 1. Non-finite dpiScale / baseDpiScale / taskbarLogicalThickness sanitize cleanly to 1f / 56f
+        var snap = MakeValidBottomBar();
+        float effNan = TaskbarBatteryOverlayForm.ComputeEffectiveScale(float.NaN, "large", snap, false, new Size(90, 32));
+        float effInf = TaskbarBatteryOverlayForm.ComputeEffectiveScale(float.PositiveInfinity, "standard", snap, false, new Size(90, 32));
+        Check(!Single.IsNaN(effNan) && !Single.IsInfinity(effNan) && effNan >= 1f && effInf == 1f,
+            "ComputeEffectiveScale sanitizes NaN and Infinity baseDpiScale safely");
+
+        Size logNan = TaskbarOverlayRenderer.ComputeLogicalSize(null, true, true, float.NaN, "standard");
+        Check(logNan.Width >= 26 && logNan.Height > 0,
+            "ComputeLogicalSize handles NaN taskbarLogicalThickness cleanly");
+
+        var sparseItems = new List<TaskbarOverlayRenderer.Item> {
+            null,
+            new TaskbarOverlayRenderer.Item { Id = "m1", Name = "Mouse", Kind = "mouse", Percent = 88, Fresh = true },
+            null
+        };
+        List<TaskbarOverlayRenderer.Item> fitted;
+        Size logSz, physSz;
+        string effLayout, effStyle;
+        TaskbarCrowdTier tier;
+        var pNan = TaskbarOverlayEvaluator.EvaluateWithCrowdFallback(
+            snap, sparseItems, true, false, float.NaN, float.NaN, 0, "standard", "native", true, TaskbarCrowdTier.Normal,
+            out fitted, out logSz, out physSz, out effLayout, out effStyle, out tier);
+        Check(pNan.CanDisplay && physSz.Width > 0 && physSz.Height > 0,
+            "EvaluateWithCrowdFallback sanitizes NaN scale and thickness cleanly");
+
+        // 2. TaskbarOverlayRenderer.Paint tolerates null items in both horizontal and vertical layouts
+        var palette = ThemePalette.For("graphite", true);
+        using (var bmpH = LayeredSurface.RenderToBitmap(new Size(160, 36), 1f, delegate(Graphics g, SizeF s) {
+            TaskbarOverlayRenderer.Paint(g, s, sparseItems, true, palette, true, false);
+        }))
+        using (var bmpV = LayeredSurface.RenderToBitmap(new Size(48, 120), 1f, delegate(Graphics g, SizeF s) {
+            TaskbarOverlayRenderer.Paint(g, s, sparseItems, true, palette, true, true);
+        })) {
+            Check(bmpH.Width == 160 && bmpV.Width == 48,
+                "TaskbarOverlayRenderer.Paint skips null items without throwing in horizontal and vertical layouts");
+        }
+
+        // 3. SecondaryTargetsMatch detects swapped secondary monitor identity even at identical count
+        Check(TaskbarBatteryOverlayController.SecondaryTargetsMatch(
+                new[] { @"\\.\DISPLAY2" },
+                new[] { @"\\.\DISPLAY1", @"\\.\DISPLAY2" }),
+            "SecondaryTargetsMatch returns true when monitor identities match");
+        Check(!TaskbarBatteryOverlayController.SecondaryTargetsMatch(
+                new[] { @"\\.\DISPLAY2" },
+                new[] { @"\\.\DISPLAY1", @"\\.\DISPLAY3" }),
+            "SecondaryTargetsMatch detects monitor hot-swap at equal secondary monitor count");
+        Check(!TaskbarBatteryOverlayController.SecondaryTargetsMatch(
+                new[] { @"\\.\DISPLAY2" },
+                new[] { @"\\.\DISPLAY1" }),
+            "SecondaryTargetsMatch detects removed secondary monitor");
+        Check(TaskbarBatteryOverlayController.SecondaryTargetsMatch(
+                new string[0],
+                new[] { @"\\.\DISPLAY1" }),
+            "SecondaryTargetsMatch returns true when single monitor has zero secondary forms");
+
+        // 4. LayeredSurface overflow clamp, re-entrant paint disposal guard, and System32 P/Invoke pinning
+        Size clampedPhys = LayeredSurface.ComputePhysicalSize(new Size(Int32.MaxValue, Int32.MaxValue), 4f);
+        Check(clampedPhys.Width == LayeredSurface.MaxPhysicalDimension && clampedPhys.Height == LayeredSurface.MaxPhysicalDimension,
+            "LayeredSurface.ComputePhysicalSize saturates huge logical dimensions cleanly instead of overflowing to 1x1");
+        Size nanPhys = LayeredSurface.ComputePhysicalSize(new Size(120, 40), float.NaN);
+        Check(nanPhys.Width == 120 && nanPhys.Height == 40,
+            "LayeredSurface.ComputePhysicalSize normalizes NaN DPI scale to 1f");
+        using (var dummy = new Form { ShowInTaskbar = false, Opacity = 0, Size = new Size(16, 16) }) {
+            var hwnd = dummy.Handle;
+            var surface = new LayeredSurface();
+            bool reentrantOk = surface.Commit(hwnd, Point.Empty, new Size(24, 24), 1f, 255, delegate {
+                surface.Dispose();
+            });
+            Check(!reentrantOk && !surface.LastCommitSucceeded,
+                "LayeredSurface.Commit fails cleanly without throwing if paint disposes the surface");
+            surface.Dispose();
+        }
+        int lsDllCount = 0;
+        bool lsAllSys32 = true;
+        foreach (var mi in typeof(LayeredSurface).GetMethods(BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public)) {
+            if (Attribute.IsDefined(mi, typeof(System.Runtime.InteropServices.DllImportAttribute))) {
+                lsDllCount++;
+                var sp = (System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute)Attribute.GetCustomAttribute(mi, typeof(System.Runtime.InteropServices.DefaultDllImportSearchPathsAttribute));
+                if (sp == null || sp.Paths != System.Runtime.InteropServices.DllImportSearchPath.System32) lsAllSys32 = false;
+            }
+        }
+        Check(lsDllCount >= 13 && lsAllSys32,
+            "LayeredSurface pins all Win32/GDI P/Invokes to DllImportSearchPath.System32");
+
+        // 4. TaskbarOverlayRenderer.Paint safely no-ops on null Graphics, NaN/Infinity, and tiny/zero dimensions
+        TaskbarOverlayRenderer.Paint(null, new SizeF(120, 32), sparseItems, true, palette, true, false);
+        using (var tinyBmp = new Bitmap(32, 32))
+        using (var g = Graphics.FromImage(tinyBmp)) {
+            foreach (SizeF badSize in new[] { new SizeF(0, 0), new SizeF(-10, 20), new SizeF(6, 20), new SizeF(40, 2), new SizeF(float.NaN, 28), new SizeF(80, float.PositiveInfinity) }) {
+                TaskbarOverlayRenderer.Paint(g, badSize, sparseItems, true, palette, true, false);
+                TaskbarOverlayRenderer.Paint(g, badSize, sparseItems, true, palette, true, true);
+                TaskbarOverlayRenderer.Paint(g, badSize, new List<TaskbarOverlayRenderer.Item>(), true, palette, true, false);
+            }
+        }
+        Check(true, "TaskbarOverlayRenderer.Paint guards null Graphics, NaN/Infinity, and zero/tiny bounds without throwing");
+
+        // 5. Disposed TaskbarBatteryOverlayForm tolerates HandleMouseUp (left/right) and ClearAndDisposeMenuItems disposes nested dropdown items
+        using (var form = new TaskbarBatteryOverlayForm(null, MakeValidBottomBar, null, null, null, null)) {
+            var menu = (ContextMenuStrip)Field(form, "contextMenu");
+            bool subDisposed = false, childDisposed = false;
+            var sub = new ToolStripMenuItem("sub");
+            var child = new ToolStripMenuItem("child");
+            sub.Disposed += delegate { subDisposed = true; };
+            child.Disposed += delegate { childDisposed = true; };
+            sub.DropDownItems.Add(child);
+            menu.Items.Add(sub);
+            typeof(TaskbarBatteryOverlayForm).GetMethod("ClearAndDisposeMenuItems", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, new object[] { menu.Items });
+            Check(menu.Items.Count == 0 && subDisposed && childDisposed,
+                "ClearAndDisposeMenuItems disposes both top-level and nested dropdown menu items");
+            form.Dispose();
+            var mouseUp = typeof(TaskbarBatteryOverlayForm).GetMethod("HandleMouseUp", Private);
+            mouseUp.Invoke(form, new object[] { form, new MouseEventArgs(MouseButtons.Left, 1, 0, 0, 0) });
+            mouseUp.Invoke(form, new object[] { form, new MouseEventArgs(MouseButtons.Right, 1, 0, 0, 0) });
+            Check(true, "HandleMouseUp safely no-ops on disposed TaskbarBatteryOverlayForm");
+        }
+    }
+
+    static void PrioritizeLowestAndFlyoutSettleRegression() {
+        var prev = DeviceSettings.Current;
+        try {
+            var pref = new AudioBindings {
+                ThemeStyle = "graphite",
+                Theme = "dark",
+                DeviceSortMode = "manual",
+                RememberReadings = false,
+                ReducedMotion = true
+            };
+            DeviceSettings.UseTransientConfiguration(pref);
+            using (var owner = new TrayContext(false, delegate(bool b) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 85, TimestampUtc = DateTime.UtcNow } }; }, delegate(int s) { return null; })) {
+                ((System.Windows.Forms.Timer)Field(owner, "refresh")).Stop();
+                owner.NativeMousePresent = true;
+                owner.Current = new BatteryReading { Percent = 85, TimestampUtc = DateTime.UtcNow };
+                owner.GenericReady = true;
+                string nowIso = DateTime.UtcNow.ToString("o");
+                owner.WirelessDevices = new[] {
+                    new WirelessDevice {
+                        Id = "kb-100", Name = "X75 V2", Kind = "keyboard", Percent = 100, Fresh = true, Online = true, ConnectionState = "connected", MeasurementState = "current", ConfirmedAtUtc = nowIso
+                    },
+                    new WirelessDevice {
+                        Id = "hs-50", Name = "WH-1000XM4", Kind = "headset", Percent = 50, Fresh = true, Online = true, ConnectionState = "connected", MeasurementState = "current", ConfirmedAtUtc = nowIso
+                    },
+                    new WirelessDevice {
+                        Id = "chg-15", Name = "Charging Mouse", Kind = "mouse", Percent = 15, Fresh = true, Online = true, Charging = true, ChargingCheckedAtUtc = nowIso, ConnectionState = "connected", MeasurementState = "current", ConfirmedAtUtc = nowIso
+                    }
+                };
+
+                // Default (PrioritizeLowestBattery=false, DeviceSortMode=manual): preserves card order (native mouse 85% first when maxDevices=1)
+                var manualOne = TaskbarOverlayRenderer.CollectItems(owner, 1, true);
+                Check(manualOne.Count == 1 && manualOne[0].Id == "native:mouse" && manualOne[0].Percent == 85,
+                    "Manual mode retains default native mouse first when maxDevices=1");
+
+                // Urgent sort without custom monitor order: puts lowest discharging battery (50% headset) first (#128)
+                pref.DeviceSortMode = "urgent";
+                DeviceSettings.UseTransientConfiguration(pref);
+                var urgentOne = TaskbarOverlayRenderer.CollectItems(owner, 1, true);
+                Check(urgentOne.Count == 1 && urgentOne[0].Id == "hs-50" && urgentOne[0].Percent == 50,
+                    "DeviceSortMode=urgent prioritizes lowest non-charging battery (50%) when maxDevices=1");
+
+                // Explicit PrioritizeLowestBattery=true overrides even with customOrder and orders charging after discharging
+                pref.DeviceSortMode = "manual";
+                pref.TaskbarOverlay.PrioritizeLowestBattery = true;
+                DeviceSettings.UseTransientConfiguration(pref);
+                var explicitAll = TaskbarOverlayRenderer.CollectItems(owner, 4, true, new[] { "kb-100", "native:mouse", "hs-50", "chg-15" });
+                Check(explicitAll.Count == 4 && explicitAll[0].Id == "hs-50" && explicitAll[1].Id == "native:mouse" && explicitAll[2].Id == "kb-100" && explicitAll[3].Id == "chg-15",
+                    "PrioritizeLowestBattery=true sorts discharging ascending (50%, 85%, 100%) ahead of charging (15%) even with customOrder (#128)");
+
+                var settleArr = typeof(TaskbarBatteryOverlayForm).GetField("FlyoutSettleIntervalsMs", BindingFlags.Static | BindingFlags.NonPublic).GetValue(null) as int[];
+                Check(settleArr != null && settleArr.Length >= 4 && settleArr[settleArr.Length - 1] >= 350,
+                    "FlyoutSettleIntervalsMs includes >=350ms settle pass for Win11 26H2 flyout dismissal animation (#2759/#1701)");
+
+                owner.ExitThread();
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(prev);
+        }
+    }
+
+    static void OfflineCachedPersistenceRegression3506() {
+        var prev = DeviceSettings.Current;
+        try {
+            var pref = new AudioBindings {
+                ThemeStyle = "graphite",
+                Theme = "dark",
+                DeviceSortMode = "manual",
+                RememberReadings = true,
+                ReducedMotion = true,
+                TaskbarOverlay = new TaskbarOverlaySettings { Enabled = true, HideOfflineDevices = false, MaxDevices = 3 }
+            };
+            DeviceSettings.UseTransientConfiguration(pref);
+            using (var owner = new TrayContext(false, delegate(bool b) { return new MouseSnapshot(); }, delegate(int s) { return null; })) {
+                ((System.Windows.Forms.Timer)Field(owner, "refresh")).Stop();
+                owner.NativeMousePresent = false;
+                owner.GenericReady = true;
+                string nowIso = DateTime.UtcNow.ToString("o");
+                string oldIso = DateTime.UtcNow.AddMinutes(-30).ToString("o");
+                var onlineMouse = new WirelessDevice {
+                    Id = "device-000000000000000000000001", Name = "ATK Mouse", Kind = "mouse", Percent = 80,
+                    Fresh = true, Online = true, ConnectionState = "connected", MeasurementState = "current", ConfirmedAtUtc = nowIso
+                };
+                var agedOutKb = new WirelessDevice {
+                    Id = "device-000000000000000000000002", Name = "AULA-F87 5.0", Kind = "keyboard", Percent = 30,
+                    Fresh = false, Online = false, ConnectionState = "disconnected", MeasurementState = "cached", ConfirmedAtUtc = oldIso
+                };
+                var mergedSec = new WirelessDevice {
+                    Id = "device-000000000000000000000003", Name = "Mouse Cable", Kind = "mouse", Percent = 79,
+                    Fresh = false, Online = false, ConnectionState = "disconnected", MeasurementState = "cached", ConfirmedAtUtc = oldIso
+                };
+                var agedOutMergedPri = new WirelessDevice {
+                    Id = "device-000000000000000000000004", Name = "Merged Pri", Kind = "headset", Percent = 55,
+                    Fresh = false, Online = false, ConnectionState = "disconnected", MeasurementState = "cached", ConfirmedAtUtc = oldIso
+                };
+                var agedOutMergedSec = new WirelessDevice {
+                    Id = "device-000000000000000000000005", Name = "Merged Sec", Kind = "headset", Percent = 54,
+                    Fresh = false, Online = false, ConnectionState = "disconnected", MeasurementState = "cached", ConfirmedAtUtc = oldIso
+                };
+                pref.ManualMergedPairs = new List<DeviceMergePair> {
+                    new DeviceMergePair { PrimaryId = "device-000000000000000000000001", SecondaryId = "device-000000000000000000000003", PrimaryName = "ATK Mouse", SecondaryName = "Mouse Cable" },
+                    new DeviceMergePair { PrimaryId = "device-000000000000000000000004", SecondaryId = "device-000000000000000000000005", PrimaryName = "Merged Pri", SecondaryName = "Merged Sec" }
+                };
+                DeviceSettings.UseTransientConfiguration(pref);
+                owner.WirelessDevices = new[] { onlineMouse };
+                var cacheDict = (Dictionary<string, WirelessDevice>)Field(owner, "wirelessCache");
+                cacheDict[agedOutKb.Id] = agedOutKb;
+                cacheDict[mergedSec.Id] = mergedSec;
+                cacheDict[agedOutMergedSec.Id] = agedOutMergedSec;
+
+                // HideOfflineDevices=true excludes aged-out cached devices
+                var hidden = TaskbarOverlayRenderer.CollectItems(owner, 5, true);
+                Check(hidden.Count == 1 && hidden[0].Id == onlineMouse.Id, "HideOfflineDevices=true excludes aged-out cached device");
+
+                // HideOfflineDevices=false retains cached-kb (30%, Fresh=false), suppresses merged-sec, and projects merged-sec-only under merged-pri
+                var shown = TaskbarOverlayRenderer.CollectItems(owner, 5, false);
+                Check(shown.Count == 3, "HideOfflineDevices=false backfills aged-out cached devices without duplicating merged partner (got " + shown.Count + ")");
+                Check(shown[0].Id == onlineMouse.Id && shown[0].Fresh, "Online device stays ahead of unordered cached offline devices");
+                var kbItem = shown.Find(delegate(TaskbarOverlayRenderer.Item i) { return i.Id == agedOutKb.Id; });
+                Check(kbItem != null && !kbItem.Fresh && kbItem.Percent == 30 && !kbItem.Charging, "Cached offline keyboard preserves 30% reading with Fresh=false");
+                Check(!shown.Exists(delegate(TaskbarOverlayRenderer.Item i) { return i.Id == mergedSec.Id; }), "Merged secondary partner of online device is not backfilled as duplicate");
+                var projected = shown.Find(delegate(TaskbarOverlayRenderer.Item i) { return i.Id == agedOutMergedPri.Id; });
+                Check(projected != null && !projected.Fresh && projected.Percent == 54, "Orphan merged secondary cached device projects under PrimaryId");
+
+                // When maxDevices=1, online device still wins over unordered cached offline device
+                var slot1 = TaskbarOverlayRenderer.CollectItems(owner, 1, false);
+                Check(slot1.Count == 1 && slot1[0].Id == onlineMouse.Id, "Unordered cached device never evicts online device from maxDevices slot");
+
+                // Adding cached-kb to HiddenDeviceIds hides it immediately even when HideOfflineDevices=false
+                pref.HiddenDeviceIds = new List<string> { agedOutKb.Id };
+                DeviceSettings.UseTransientConfiguration(pref);
+                var afterHide = TaskbarOverlayRenderer.CollectItems(owner, 5, false);
+                Check(!afterHide.Exists(delegate(TaskbarOverlayRenderer.Item i) { return i.Id == agedOutKb.Id; }), "HiddenDeviceIds hides cached offline device even when HideOfflineDevices=false");
+
+                // Both primary and secondary in cache produce only one merged card
+                cacheDict[agedOutMergedPri.Id] = agedOutMergedPri;
+                var afterBoth = TaskbarOverlayRenderer.CollectItems(owner, 5, false);
+                Check(afterBoth.FindAll(delegate(TaskbarOverlayRenderer.Item i) { return i.Id == agedOutMergedPri.Id; }).Count == 1, "Both primary and secondary in cache produce only one merged card");
+
+                owner.ExitThread();
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(prev);
+        }
+    }
+
+    static void ControlCenterPlacementNullSaveAndMonitorGuards() {
+        var prev = DeviceSettings.Current.Clone();
+        try {
+            // 1. Secondary monitor layout labels are 1-based regardless of Screen.AllScreens order
+            Check(ControlCenterForm.FormatMonitorLayoutLabel(true, 0) == "主屏独立排版",
+                "primary screen uses 主屏独立排版");
+            Check(ControlCenterForm.FormatMonitorLayoutLabel(false, 1) == "副屏 1 独立排版"
+                && ControlCenterForm.FormatMonitorLayoutLabel(false, 2) == "副屏 2 独立排版",
+                "secondary screens use 1-based 副屏 N 独立排版 without ever emitting 副屏 0");
+
+            // 2. Disconnected tray group members with null/empty aliases, null group entry, and null Members never throw NRE
+            var pref = new AudioBindings {
+                RememberReadings = false,
+                ReducedMotion = true,
+                MouseAlias = null,
+                HeadsetAlias = "",
+                DeviceAliases = null,
+                DesktopWidget = new DesktopWidgetSettings { Enabled = true, ClickThrough = false },
+                TaskbarOverlay = new TaskbarOverlaySettings { Enabled = true, OffsetX = 0, CustomBackgroundColor = "#112233", CustomTextColor = "#FFFFFF" },
+                TrayGroups = new List<TrayGroup> {
+                    null,
+                    new TrayGroup { Id = "grp-a", Name = "耳机组", Source = "lowest", DeviceId = "native:mouse", Members = new List<string> { null, "native:mouse", "native:headset", "ghost-id" } },
+                    new TrayGroup { Id = "grp-null-members", Name = "空成员组", Source = "lowest", Members = null }
+                }
+            };
+            DeviceSettings.UseTransientConfiguration(pref);
+
+            using (var owner = new TrayContext(false, delegate(bool b) { return new MouseSnapshot(); }, delegate(int s) { return null; })) {
+                ((System.Windows.Forms.Timer)Field(owner, "refresh")).Stop();
+                typeof(TrayContext).GetField("saveConfiguration", BindingFlags.Instance | BindingFlags.NonPublic)
+                    .SetValue(owner, (Action<AudioBindings>)delegate { throw new IOException("disk readonly"); });
+
+                Func<ControlCenterForm, string> noticeText = delegate(ControlCenterForm cc) {
+                    var lbl = (Label)Field(cc, "noticeLabel");
+                    return lbl != null ? lbl.Text : "";
+                };
+                Action<Control> invokeClick = delegate(Control c) {
+                    typeof(Control).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(c, new object[] { EventArgs.Empty });
+                };
+
+                using (var form = new ControlCenterForm(owner, ControlCenterPage.Placement, delegate { }, delegate { })) {
+                    form.Opacity = 0; form.ShowInTaskbar = false; form.Show(); Application.DoEvents();
+
+                    // Tray group member candidate collection handles null/blank aliases without null names
+                    var collectMethod = typeof(ControlCenterForm).GetMethod("CollectTrayMemberCandidates", BindingFlags.Instance | BindingFlags.NonPublic);
+                    var candidates = (List<WirelessCard>)collectMethod.Invoke(form, new object[] { pref });
+                    Check(candidates.Count >= 3 && candidates.TrueForAll(delegate(WirelessCard c) { return c != null && !String.IsNullOrWhiteSpace(c.Name); }),
+                        "CollectTrayMemberCandidates guarantees non-blank names for disconnected members with null/empty aliases");
+
+                    // Opening pin/member menus on null-alias & null-Members groups must not throw NullReferenceException
+                    invokeClick(form.Controls.Find("PinTrayGroupDeviceButton_grp-a", true)[0]);
+                    Application.DoEvents();
+                    invokeClick(form.Controls.Find("PickTrayGroupMembersButton_grp-null-members", true)[0]);
+                    Application.DoEvents();
+                    typeof(ControlCenterForm).GetMethod("ClearPickerMenu", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, null);
+
+                    // Save failure on AddTrayGroupButton / DeleteTrayGroupButton preserves save-error notice
+                    invokeClick(form.Controls.Find("AddTrayGroupButton", true)[0]);
+                    Application.DoEvents();
+                    Check(noticeText(form).Contains("设置未保存") && !noticeText(form).Contains("已添加附加托盘图标"),
+                        "AddTrayGroupButton failure preserves save-error notice");
+
+                    invokeClick(form.Controls.Find("DeleteTrayGroupButton_grp-a", true)[0]);
+                    Application.DoEvents();
+                    Check(noticeText(form).Contains("设置未保存") && !noticeText(form).Contains("已删除"),
+                        "DeleteTrayGroupButton failure preserves save-error notice");
+
+                    // Desktop widget card: ClickThrough save failure reverts toggle and does not claim click-through enabled
+                    typeof(ControlCenterForm).GetField("selectedPlacementCard", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(form, 1);
+                    typeof(ControlCenterForm).GetMethod("RebuildCurrentPage", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, new object[] { false });
+                    Application.DoEvents();
+                    var ctToggle = (ControlCenterToggle)form.Controls.Find("WidgetClickThroughToggle", true)[0];
+                    Check(!ctToggle.Checked, "WidgetClickThroughToggle starts unchecked");
+                    invokeClick(ctToggle);
+                    Application.DoEvents();
+                    var ctAfter = (ControlCenterToggle)form.Controls.Find("WidgetClickThroughToggle", true)[0];
+                    Check(!ctAfter.Checked && noticeText(form).Contains("设置未保存") && !noticeText(form).Contains("已开启鼠标穿透"),
+                        "WidgetClickThroughToggle failure reverts toggle and keeps save-error notice");
+
+                    // Taskbar card: offset stepper & custom color reset stay synced to persisted values on save failure
+                    typeof(ControlCenterForm).GetField("selectedPlacementCard", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(form, 2);
+                    typeof(ControlCenterForm).GetMethod("RebuildCurrentPage", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(form, new object[] { false });
+                    Application.DoEvents();
+                    invokeClick(form.Controls.Find("TaskbarOffsetLeftButton", true)[0]);
+                    Application.DoEvents();
+                    var valBtn = (ControlCenterButton)form.Controls.Find("TaskbarOffsetValueButton", true)[0];
+                    Check(valBtn.Text == "0 px (默认)" && noticeText(form).Contains("设置未保存"),
+                        "CreateTaskbarOffsetStepper does not advance displayed offset when save fails");
+
+                    invokeClick(form.Controls.Find("TaskbarCustomResetColorButton", true)[0]);
+                    Application.DoEvents();
+                    var bgBtnAfter = (ControlCenterButton)form.Controls.Find("TaskbarCustomBgColorButton", true)[0];
+                    Check(bgBtnAfter.Text.Contains("#112233") && noticeText(form).Contains("设置未保存"),
+                        "CreateCustomColorControl reset preserves persisted color label when save fails");
+
+                    form.Close();
+                }
+                owner.ExitThread();
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(prev);
+        }
+    }
+
+    static Bitmap RenderHorizontalMode(List<TaskbarOverlayRenderer.Item> items, string style, string layoutMode, string offlineMode) {
+        var ctrl = new MicroAnimationController();
+        ctrl.ResetImmediate(items, style, true, layoutMode);
+        var sample = BackdropColorSampler.FromSolidColor(Color.FromArgb(24, 26, 30));
+        int w = layoutMode == "ring_compact" ? 46 : (layoutMode == "stacked" ? 56 : 100);
+        int h = layoutMode == "stacked" ? 30 : 28;
+        var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(bmp)) {
+            g.Clear(Color.Transparent);
+            ctrl.PaintHorizontalTaskbarPill(g, new RectangleF(0, 0, w, h), style, "neutral", true, sample, "auto_blend", 100, 1000.0, 0f, 0f, null, null, layoutMode, "inline", offlineMode);
+        }
+        return bmp;
+    }
+
+    static Bitmap RenderVerticalMode(List<TaskbarOverlayRenderer.Item> items, string offlineMode) {
+        var sample = BackdropColorSampler.FromSolidColor(Color.FromArgb(24, 26, 30));
+        var bmp = new Bitmap(56, 60, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(bmp)) {
+            g.Clear(Color.Transparent);
+            TaskbarOverlayRenderer.Paint(g, new SizeF(56, 60), items, true, ThemePalette.Current(true), true, true, sample, "auto_blend", 100, "neutral", null, null, offlineMode);
+        }
+        return bmp;
+    }
+
+    static void OfflineDimmedPercentDisplay3541() {
+        var def = new TaskbarOverlaySettings();
+        Check(def.OfflineDisplayMode == "sleep_label", "OfflineDisplayMode defaults to sleep_label");
+        Check(TaskbarOverlaySettings.NormalizeOfflineDisplayMode(null) == "sleep_label", "null normalizes to sleep_label");
+        Check(TaskbarOverlaySettings.NormalizeOfflineDisplayMode("invalid") == "sleep_label", "invalid normalizes to sleep_label");
+        Check(TaskbarOverlaySettings.NormalizeOfflineDisplayMode("DIMMED_PERCENT") == "dimmed_percent", "DIMMED_PERCENT normalizes case-insensitively");
+
+        var prev = DeviceSettings.Current;
+        try {
+            var pref = new AudioBindings {
+                TaskbarOverlay = new TaskbarOverlaySettings { HideOfflineDevices = false, OfflineDisplayMode = "dimmed_percent" }
+            };
+            string tempFile = Path.Combine(Path.GetTempPath(), "myfinder-3541-" + Guid.NewGuid().ToString("N") + ".json");
+            try {
+                DeviceSettings.SaveBindings(tempFile, pref);
+                var loaded = DeviceSettings.LoadBindings(tempFile);
+                Check(loaded.TaskbarOverlay != null && loaded.TaskbarOverlay.OfflineDisplayMode == "dimmed_percent",
+                    "OfflineDisplayMode round-trips through DeviceSettings serialization");
+            } finally {
+                if (File.Exists(tempFile)) File.Delete(tempFile);
+            }
+
+            var sleepingWithPct = new List<TaskbarOverlayRenderer.Item> {
+                new TaskbarOverlayRenderer.Item { Id = "device-000000000000000000000041", Name = "ATK Mouse", Kind = "mouse", Percent = 42, Fresh = false }
+            };
+            foreach (var cfg in new[] {
+                new[] { "native", "standard" },
+                new[] { "matrix", "standard" },
+                new[] { "ring", "standard" },
+                new[] { "native", "stacked" },
+                new[] { "ring", "ring_compact" }
+            }) {
+                using (var a = RenderHorizontalMode(sleepingWithPct, cfg[0], cfg[1], "sleep_label"))
+                using (var b = RenderHorizontalMode(sleepingWithPct, cfg[0], cfg[1], "dimmed_percent")) {
+                    Check(BitmapsDiffer(a, b), "#3541 horizontal " + cfg[0] + "/" + cfg[1] + " differs between sleep_label and dimmed_percent");
+                }
+            }
+            using (var va = RenderVerticalMode(sleepingWithPct, "sleep_label"))
+            using (var vb = RenderVerticalMode(sleepingWithPct, "dimmed_percent")) {
+                Check(BitmapsDiffer(va, vb), "#3541 vertical renderer differs between sleep_label and dimmed_percent");
+            }
+
+            var sleepingNoPct = new List<TaskbarOverlayRenderer.Item> {
+                new TaskbarOverlayRenderer.Item { Id = "device-000000000000000000000042", Name = "NoPct", Kind = "mouse", Percent = null, Fresh = false }
+            };
+            using (var a = RenderHorizontalMode(sleepingNoPct, "native", "standard", "sleep_label"))
+            using (var b = RenderHorizontalMode(sleepingNoPct, "native", "standard", "dimmed_percent")) {
+                Check(!BitmapsDiffer(a, b), "#3541 sleeping item without percent falls back identically to sleep_label");
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(prev);
+        }
+    }
+
+    static void ContextMenuRefreshItem3745() {
+        using (var form = new TaskbarBatteryOverlayForm(null, MakeValidBottomBar, null, null, null, null)) {
+            var menu = (ContextMenuStrip)Field(form, "contextMenu");
+            var onOpening = typeof(ToolStripDropDown).GetMethod("OnOpening", BindingFlags.Instance | BindingFlags.NonPublic);
+            onOpening.Invoke(menu, new object[] { new System.ComponentModel.CancelEventArgs() });
+            bool found = false;
+            foreach (ToolStripItem item in menu.Items) {
+                if (item != null && item.Text == "立即刷新电量") { found = true; break; }
+            }
+            Check(found, "#3745 context menu includes 立即刷新电量");
+        }
+    }
+
+    static void ThirdPartyVerticalSecondaryTaskbar3735() {
+        Rectangle mon = new Rectangle(1920, 0, 1080, 1920);
+        Rectangle strip;
+        int edge;
+
+        Check(TaskbarEnvironmentProbe.InferWorkAreaReservedStrip(mon, new Rectangle(1982, 0, 1018, 1920), out strip, out edge) &&
+            edge == TaskbarEnvironmentProbe.EdgeLeft && strip == new Rectangle(1920, 0, 62, 1920),
+            "#3735 infers left vertical strip");
+        Check(TaskbarEnvironmentProbe.InferWorkAreaReservedStrip(mon, new Rectangle(1920, 0, 1018, 1920), out strip, out edge) &&
+            edge == TaskbarEnvironmentProbe.EdgeRight && strip == new Rectangle(2938, 0, 62, 1920),
+            "#3735 infers right vertical strip");
+        Check(TaskbarEnvironmentProbe.InferWorkAreaReservedStrip(mon, new Rectangle(1920, 48, 1080, 1872), out strip, out edge) &&
+            edge == TaskbarEnvironmentProbe.EdgeTop,
+            "#3735 infers top strip");
+        Check(TaskbarEnvironmentProbe.InferWorkAreaReservedStrip(mon, new Rectangle(1920, 0, 1080, 1872), out strip, out edge) &&
+            edge == TaskbarEnvironmentProbe.EdgeBottom,
+            "#3735 infers bottom strip");
+        Check(!TaskbarEnvironmentProbe.InferWorkAreaReservedStrip(mon, mon, out strip, out edge),
+            "#3735 returns false when no reserved strip exists");
+
+        int matched;
+        Check(TaskbarEnvironmentProbe.MatchThirdPartyTaskbarCandidate(
+            mon, mon, "DFTaskbarWindowClass", new Rectangle(1920, 0, 62, 1920), true, false, out matched) &&
+            matched == TaskbarEnvironmentProbe.EdgeLeft,
+            "#3735 recognizes DisplayFusion left vertical taskbar even with auto-hide work area");
+        Check(TaskbarEnvironmentProbe.MatchThirdPartyTaskbarCandidate(
+            mon, new Rectangle(1920, 0, 1020, 1920), "CustomAppBarClass", new Rectangle(2940, 0, 60, 1920), true, false, out matched) &&
+            matched == TaskbarEnvironmentProbe.EdgeRight,
+            "#3735 recognizes unknown-class AppBar right vertical taskbar matching work area strip");
+        Check(!TaskbarEnvironmentProbe.MatchThirdPartyTaskbarCandidate(
+            mon, new Rectangle(1920, 0, 1020, 1920), "Chrome_WidgetWin_1", new Rectangle(1920, 0, 1080, 1920), true, false, out matched),
+            "#3735 rejects maximized browser window");
+        Check(!TaskbarEnvironmentProbe.MatchThirdPartyTaskbarCandidate(
+            mon, new Rectangle(1920, 0, 1020, 1920), "Chrome_WidgetWin_1", new Rectangle(1920, 0, 500, 1920), true, false, out matched),
+            "#3735 rejects half-screen side-snapped window");
+        Check(!TaskbarEnvironmentProbe.MatchThirdPartyTaskbarCandidate(
+            mon, mon, "DFTaskbarWindowClass", new Rectangle(1920, 0, 62, 1920), false, false, out matched),
+            "#3735 rejects invisible taskbar window");
+        Check(!TaskbarEnvironmentProbe.MatchThirdPartyTaskbarCandidate(
+            mon, mon, "DFTaskbarWindowClass", new Rectangle(1920, 0, 62, 1920), true, true, out matched),
+            "#3735 rejects cloaked taskbar window");
+
+        foreach (int testEdge in new[] { TaskbarEnvironmentProbe.EdgeLeft, TaskbarEnvironmentProbe.EdgeRight }) {
+            foreach (int barW in new[] { 62, 48 }) {
+                int barX = testEdge == TaskbarEnvironmentProbe.EdgeLeft ? mon.Left : (mon.Right - barW);
+                var snap = new TaskbarEnvironmentSnapshot {
+                    HasTaskbarWindow = true,
+                    IsSecondaryTaskbar = true,
+                    IsThirdPartyTaskbar = true,
+                    TaskbarVisible = true,
+                    TaskbarEdge = testEdge,
+                    TaskbarRect = new Rectangle(barX, 0, barW, 1920),
+                    PrimaryMonitorBounds = mon,
+                    HasTrayNotifyRect = false,
+                    NotificationState = 5,
+                    Obstruction = DisplayObstruction.None,
+                    OccupiedRects = new List<Rectangle>()
+                };
+                var items = new List<TaskbarOverlayRenderer.Item> {
+                    new TaskbarOverlayRenderer.Item { Id = "m1", Name = "Mouse", Kind = "mouse", Percent = 80, Fresh = true }
+                };
+                List<TaskbarOverlayRenderer.Item> fitted;
+                Size logicalSz, physSz;
+                var place = TaskbarOverlayEvaluator.EvaluateFittingItems(snap, items, true, true, barW, 1f, 0, "standard", out fitted, out logicalSz, out physSz);
+                Check(place.CanDisplay, "#3735 places overlay on third-party vertical secondary bar edge=" + testEdge + " w=" + barW);
+                Check(place.StatusMessage != null && place.StatusMessage.Contains("第三方"), "#3735 status identifies third-party taskbar");
+                Check(place.PhysicalLocation.X >= barX && place.PhysicalLocation.X + physSz.Width <= barX + barW, "#3735 keeps X strictly inside vertical bar");
+                Check(place.PhysicalLocation.Y >= 0 && place.PhysicalLocation.Y + physSz.Height <= 1920 - 56, "#3735 keeps Y above default bottom clock guard");
+                var dragged = TaskbarOverlayEvaluator.Evaluate(snap, physSz, -1200);
+                Check(dragged.CanDisplay && dragged.PhysicalLocation.Y >= 0 && dragged.PhysicalLocation.Y + physSz.Height <= 1920, "#3735 clamps extreme drag offset inside vertical bar");
+            }
+        }
+    }
+
+    static void SystemMonitorItemsAndFormatting() {
+        Check(SystemMonitorSampler.FormatRate(0) == "0K/s", "0 bytes/s formats as 0K/s");
+        Check(SystemMonitorSampler.FormatRate(512.0 * 1024.0) == "512K/s", "512 KiB/s formats as 512K/s");
+        Check(SystemMonitorSampler.FormatRate(12.3 * 1024.0) == "12.3K/s", "values below 100 KiB/s keep one decimal");
+        Check(SystemMonitorSampler.FormatRate(12.3 * 1024.0 * 1024.0).StartsWith("12.3M/s"), "12.3 MiB/s formats as 12.3M/s");
+        Check(SystemMonitorSampler.FormatRate(-1) == "--", "negative rate formats as --");
+        Check(SystemMonitorSampler.FormatRate(Double.NaN) == "--", "NaN rate formats as --");
+        Check(SystemMonitorSampler.FormatRateShort(1536.0) == "1.5K", "short rate omits /s suffix");
+
+        var settings = new TaskbarOverlaySettings();
+        Check(settings.ShowNetworkSpeed && settings.ShowDiskRead, "monitor toggles default on");
+
+        var list = new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "device-000000000000000000000043", Name = "Mouse", Kind = "mouse", Percent = 80, Fresh = true },
+            new TaskbarOverlayRenderer.Item { Id = "monitor_net", Name = "网速", Kind = "monitor", IsMonitor = true, Fresh = true, ValueText = "↓1.2M/s\n↑512.0K/s" },
+            new TaskbarOverlayRenderer.Item { Id = "monitor_disk_read", Name = "硬盘读", Kind = "monitor", IsMonitor = true, Fresh = true, ValueText = "4.5M/s" }
+        };
+        var size = TaskbarOverlayRenderer.ComputeLogicalSize(list, false, false, 56f, "standard", "native");
+        Check(size.Width > 0 && size.Height > 0, "monitor items produce a valid logical size");
+        var netOnly = TaskbarOverlayRenderer.ComputeLogicalSize(new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "monitor_net", Name = "网速", Kind = "monitor", IsMonitor = true, Fresh = true, ValueText = "↓1.2M/s\n↑512.0K/s" }
+        }, false, false, 56f, "standard", "native");
+        var diskOnly = TaskbarOverlayRenderer.ComputeLogicalSize(new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "monitor_disk_read", Name = "硬盘读", Kind = "monitor", IsMonitor = true, Fresh = true, ValueText = "4.5M/s" }
+        }, false, false, 56f, "standard", "native");
+        Check(netOnly.Width > diskOnly.Width, "merged network item is wider than a single-rate monitor item");
+        Check(TaskbarOverlayRenderer.IsNetworkMonitor("monitor_net") && !TaskbarOverlayRenderer.IsNetworkMonitor("monitor_disk_read"), "network monitor id is recognized");
+        var monLines = TaskbarOverlayRenderer.MonitorValueLines("↓1.2M/s\n↑512.0K/s");
+        Check(monLines.Length == 2 && monLines[0] == "↓1.2M/s" && monLines[1] == "↑512.0K/s", "network value text splits into down and up lines");
+        Check(TaskbarOverlayRenderer.MonitorValueCompact("↓1.2M/s\n↑512.0K/s") == "↓1.2M ↑512.0K", "compact network value joins the two lines without /s");
+        Check(TaskbarOverlayRenderer.MonitorItemWidth("monitor_disk_read", 46f, false, false, false) > 46f, "disk monitor reserves room for a side-by-side title");
+
+        var alt = new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "monitor_net", Name = "网速", Kind = "monitor", IsMonitor = true, Fresh = true, ValueText = "↓2.4M/s\n↑512.0K/s" }
+        };
+        var baseMonitor = new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "monitor_net", Name = "网速", Kind = "monitor", IsMonitor = true, Fresh = true, ValueText = "↓1.2M/s\n↑512.0K/s" }
+        };
+        foreach (var cfg in new[] {
+            new[] { "native", "standard" },
+            new[] { "matrix", "stacked" },
+            new[] { "ring", "ring_compact" }
+        }) {
+            using (var a = RenderHorizontalMode(baseMonitor, cfg[0], cfg[1], "sleep_label"))
+            using (var b = RenderHorizontalMode(alt, cfg[0], cfg[1], "sleep_label")) {
+                Check(BitmapsDiffer(a, b), "horizontal monitor render differs when the rate text changes (" + cfg[0] + "/" + cfg[1] + ")");
+            }
+        }
+        using (var va = RenderVerticalMode(baseMonitor, "sleep_label"))
+        using (var vb = RenderVerticalMode(alt, "sleep_label")) {
+            Check(BitmapsDiffer(va, vb), "vertical monitor render differs when the rate text changes");
+        }
     }
 }
