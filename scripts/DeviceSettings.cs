@@ -553,6 +553,119 @@ namespace AtkBattery {
         }
     }
 
+    // 展示墙统一品类目录（保留既有 8 类代码，扩建 9 类桌面与核心硬件品类；旧配置 100% 向后兼容）。
+    internal static class ShowcaseKindCatalog {
+        internal static readonly string[] AllCodes = new[] {
+            "keyboard", "mouse", "monitor", "gpu", "cpu", "pc_case",
+            "headset", "earbuds", "mic", "speaker", "audio_interface",
+            "gamepad", "mousepad", "lightbar", "dock", "chair", "other"
+        };
+
+        internal static readonly string[] AllLabels = new[] {
+            "键盘", "鼠标", "显示器", "显卡", "处理器", "主机 / 机箱",
+            "头戴耳机", "真无线耳机", "独立麦克风", "音箱 / 扬声器", "声卡 / 解码耳放",
+            "手柄", "鼠标垫", "屏幕挂灯 / 氛围灯", "拓展坞 / 分线器", "人体工学椅", "其他桌搭"
+        };
+
+        internal static string Normalize(string kind) {
+            if (String.IsNullOrWhiteSpace(kind)) return "other";
+            string k = kind.Trim().ToLowerInvariant();
+            for (int i = 0; i < AllCodes.Length; i++) {
+                if (String.Equals(AllCodes[i], k, StringComparison.Ordinal)) return AllCodes[i];
+            }
+            return "other";
+        }
+
+        internal static string LabelFor(string kind) {
+            string k = Normalize(kind);
+            for (int i = 0; i < AllCodes.Length; i++) {
+                if (String.Equals(AllCodes[i], k, StringComparison.Ordinal)) return AllLabels[i];
+            }
+            return "其他桌搭";
+        }
+
+        internal static string BadgeCodeFor(string kind) {
+            switch (Normalize(kind)) {
+                case "keyboard": return "KEYBD";
+                case "mouse": return "MOUSE";
+                case "monitor": return "MONITOR";
+                case "gpu": return "GPU";
+                case "cpu": return "CPU";
+                case "pc_case": return "PC CASE";
+                case "headset": return "HEADSET";
+                case "earbuds": return "EARBUDS";
+                case "mic": return "MIC";
+                case "speaker": return "SPEAKER";
+                case "audio_interface": return "DAC / AMP";
+                case "gamepad": return "GAMEPAD";
+                case "mousepad": return "MOUSEPAD";
+                case "lightbar": return "LIGHTBAR";
+                case "dock": return "DOCK";
+                case "chair": return "CHAIR";
+                default: return "GEAR";
+            }
+        }
+
+        internal static string SectionFor(string kind) {
+            switch (Normalize(kind)) {
+                case "monitor":
+                case "gpu":
+                case "cpu":
+                case "pc_case":
+                    return "core";
+                case "keyboard":
+                case "mouse":
+                case "gamepad":
+                case "mousepad":
+                    return "control";
+                default:
+                    return "ambient";
+            }
+        }
+
+        internal static string SectionLabelFor(string section) {
+            if (String.Equals(section, "core", StringComparison.Ordinal)) return "CORE · 核心硬件";
+            if (String.Equals(section, "control", StringComparison.Ordinal)) return "CONTROL · 操控外设";
+            return "AMBIENT · 影音桌搭";
+        }
+
+        internal static int SectionOrder(string kind) {
+            string sec = SectionFor(kind);
+            if (sec == "core") return 0;
+            if (sec == "control") return 1;
+            return 2;
+        }
+
+        internal static int HeroWeightFor(string kind) {
+            switch (Normalize(kind)) {
+                case "monitor": return 100;
+                case "gpu": return 96;
+                case "pc_case": return 92;
+                case "cpu": return 86;
+                case "keyboard": return 80;
+                case "mouse": return 78;
+                case "headset": return 72;
+                case "speaker": return 70;
+                case "mic": return 68;
+                case "audio_interface": return 66;
+                case "gamepad": return 65;
+                case "earbuds": return 64;
+                case "chair": return 60;
+                case "lightbar": return 58;
+                case "mousepad": return 54;
+                case "dock": return 52;
+                default: return 40;
+            }
+        }
+
+        internal static bool IsKnownIconKind(string kind) {
+            if (String.IsNullOrWhiteSpace(kind)) return false;
+            string k = kind.Trim().ToLowerInvariant();
+            if (k == "phone") return true;
+            return k != "other" && Normalize(k) == k;
+        }
+    }
+
     [DataContract]
     public sealed class ShowcaseDeviceEntry {
         [DataMember(Order=0)] public string Id;
@@ -586,10 +699,7 @@ namespace AtkBattery {
         }
 
         internal static string NormalizeKind(string kind) {
-            if (String.IsNullOrWhiteSpace(kind)) return "other";
-            string k = kind.Trim().ToLowerInvariant();
-            if (k == "mouse" || k == "keyboard" || k == "headset" || k == "earbuds" || k == "mic" || k == "speaker" || k == "gamepad") return k;
-            return "other";
+            return ShowcaseKindCatalog.Normalize(kind);
         }
 
         internal static string NormalizeAudioRole(string role) {
@@ -1307,6 +1417,18 @@ namespace AtkBattery {
         }
         internal static string BuildCustomShowcaseKey() {
             return "showcase:custom:" + Guid.NewGuid().ToString("N").Substring(0, 8).ToUpperInvariant();
+        }
+        internal static string BuildHardwareShowcaseKey(string kind, string fingerprint) {
+            string normKind = ShowcaseKindCatalog.Normalize(kind);
+            byte[] utf8 = System.Text.Encoding.UTF8.GetBytes(normKind + "|" + (fingerprint ?? "").Trim().ToLowerInvariant());
+            string shortHex;
+            using (var sha = System.Security.Cryptography.SHA256.Create()) {
+                byte[] digest = sha.ComputeHash(utf8);
+                var sb = new System.Text.StringBuilder(12);
+                for (int i = 0; i < 6; i++) sb.Append(digest[i].ToString("X2"));
+                shortHex = sb.ToString();
+            }
+            return "showcase:hw:" + normKind + ":" + shortHex;
         }
         internal static ShowcaseDeviceEntry FindShowcaseDevice(AudioBindings settings, string id) {
             if (settings == null || settings.ShowcaseDevices == null || String.IsNullOrWhiteSpace(id)) return null;

@@ -178,6 +178,79 @@ static class ControlCenterTests {
                         Check(SupporterQqJoinClient.RequestJoinCode(limitedTok, "591459380", devA).ErrorCode == "network",
                             "network failure error mapped");
 
+                        // TLS baseline + transient retry + detailed WebExceptionStatus diagnostics across all 3 supporter clients
+                        UpdateHttp.ConfigureTls();
+                        Check((System.Net.ServicePointManager.SecurityProtocol & System.Net.SecurityProtocolType.Tls12) != 0
+                            && !System.Net.ServicePointManager.CheckCertificateRevocationList
+                            && !System.Net.ServicePointManager.Expect100Continue
+                            && System.Net.ServicePointManager.DefaultConnectionLimit >= 8,
+                            "UpdateHttp.ConfigureTls enforces TLS 1.2+, disables CRL blocking and Expect100Continue, and raises connection limit");
+
+                        int savedSupDelay = SupporterHttpHelper.RetryDelayMs;
+                        var savedActTx2 = SupporterActivationClient.TransportOverride;
+                        var savedVaultTx2 = SupporterClaimVaultClient.TransportOverride;
+                        try {
+                            SupporterHttpHelper.RetryDelayMs = 0;
+
+                            int qqCalls = 0;
+                            SupporterQqJoinClient.TransportOverride = delegate {
+                                qqCalls++;
+                                if (qqCalls <= 2) throw new System.Net.WebException("tls glitch", System.Net.WebExceptionStatus.SecureChannelFailure);
+                                return new SupporterActivationHttpResponse(200, "{\"schema\":1,\"groupId\":\"1141321904\",\"groupName\":\"My Devices Battery VIP\",\"joinCode\":\"MFQQ-RETRY123\",\"qqNumber\":\"591459380\",\"tier\":\"coffee\",\"tierLabel\":\"咖啡支持者\",\"ttlSeconds\":1800}");
+                            };
+                            var qqRetried = SupporterQqJoinClient.RequestJoinCode(limitedTok, "591459380", devA);
+                            Check(qqRetried.Success && qqCalls == 3 && qqRetried.JoinCode == "MFQQ-RETRY123",
+                                "SupporterQqJoinClient auto-retries twice on SecureChannelFailure and recovers");
+
+                            int actCalls = 0;
+                            SupporterActivationClient.TransportOverride = delegate {
+                                actCalls++;
+                                if (actCalls <= 2) throw new System.Net.WebException("timeout glitch", System.Net.WebExceptionStatus.Timeout);
+                                return new SupporterActivationHttpResponse(200, "{\"schema\":1,\"lease\":\"" + leaseA + "\",\"usedDevices\":1,\"maxDevices\":3,\"alreadyBound\":false}");
+                            };
+                            var actRetried = SupporterActivationClient.Activate(limitedTok, devA);
+                            Check(actRetried.Success && actCalls == 3,
+                                "SupporterActivationClient auto-retries twice on Timeout and recovers");
+
+                            int vaultCalls = 0;
+                            SupporterClaimVaultClient.TransportOverride = delegate {
+                                vaultCalls++;
+                                if (vaultCalls <= 2) throw new System.Net.WebException("conn reset", System.Net.WebExceptionStatus.ConnectionClosed);
+                                return new SupporterActivationHttpResponse(200, "{\"schema\":1,\"number\":123,\"token\":\"" + limitedTok + "\",\"tier\":\"coffee\",\"nick\":\"重试\"}");
+                            };
+                            var vaultRetried = SupporterClaimVaultClient.FetchToken(123, "k");
+                            Check(vaultRetried.Success && vaultCalls == 3,
+                                "SupporterClaimVaultClient auto-retries twice on ConnectionClosed and recovers");
+
+                            SupporterQqJoinClient.TransportOverride = delegate { throw new System.Net.WebException("tls", System.Net.WebExceptionStatus.SecureChannelFailure); };
+                            Check(SupporterQqJoinClient.RequestJoinCode(limitedTok, "591459380", devA).Message.Contains("TLS"),
+                                "SecureChannelFailure produces TLS diagnostic copy");
+
+                            SupporterQqJoinClient.TransportOverride = delegate { throw new System.Net.WebException("to", System.Net.WebExceptionStatus.Timeout); };
+                            Check(SupporterQqJoinClient.RequestJoinCode(limitedTok, "591459380", devA).Message.Contains("超时"),
+                                "Timeout produces timeout diagnostic copy");
+
+                            SupporterQqJoinClient.TransportOverride = delegate { throw new System.Net.WebException("dns", System.Net.WebExceptionStatus.NameResolutionFailure); };
+                            Check(SupporterQqJoinClient.RequestJoinCode(limitedTok, "591459380", devA).Message.Contains("DNS"),
+                                "NameResolutionFailure produces DNS diagnostic copy");
+
+                            SupporterQqJoinClient.TransportOverride = delegate { throw new System.Net.WebException("proxy", System.Net.WebExceptionStatus.ProxyNameResolutionFailure); };
+                            Check(SupporterQqJoinClient.RequestJoinCode(limitedTok, "591459380", devA).Message.Contains("代理"),
+                                "ProxyNameResolutionFailure produces proxy diagnostic copy");
+
+                            int authCalls = 0;
+                            SupporterQqJoinClient.TransportOverride = delegate {
+                                authCalls++;
+                                return new SupporterActivationHttpResponse(401, "{\"error\":\"invalid_token\"}");
+                            };
+                            Check(!SupporterQqJoinClient.RequestJoinCode(limitedTok, "591459380", devA).Success && authCalls == 1,
+                                "HTTP 401 does not retry");
+                        } finally {
+                            SupporterHttpHelper.RetryDelayMs = savedSupDelay;
+                            SupporterActivationClient.TransportOverride = savedActTx2;
+                            SupporterClaimVaultClient.TransportOverride = savedVaultTx2;
+                        }
+
                         using (var qqDlg = new SupporterQqGroupDialog(ThemePalette.Current(true), true, 1f, resolved, limitedTok, "591459380")) {
                             var qqTb = FindByName(qqDlg, "SupporterQqNumberInput") as TextBox;
                             var resCard = FindByName(qqDlg, "SupporterQqResultCard");
@@ -5772,6 +5845,144 @@ static class ControlCenterTests {
         }
     }
 
+    static void Phase1ShowcaseWallAndPosterTests() {
+        // 1. 17-kind catalog, SymbolForKind mapping & non-empty vector icon rendering
+        Check(ShowcaseKindCatalog.AllCodes.Length == 17 && ShowcaseKindCatalog.AllLabels.Length == 17,
+            "Phase1: ShowcaseKindCatalog defines 17 codes and labels");
+        string[] newKinds = { "monitor", "gpu", "cpu", "pc_case", "mousepad", "lightbar", "dock", "audio_interface", "chair" };
+        for (int i = 0; i < newKinds.Length; i++) {
+            string k = newKinds[i];
+            Check(ShowcaseDeviceEntry.NormalizeKind(k) == k, "Phase1: NormalizeKind keeps " + k);
+            string sym = ControlCenterTokens.SymbolForKind(k);
+            Check(sym == k, "Phase1: SymbolForKind maps " + k + " without fallback");
+            using (var bmp = new Bitmap(32, 32))
+            using (var g = Graphics.FromImage(bmp)) {
+                g.Clear(Color.Transparent);
+                CompactRenderer.DrawSymbol(g, sym, new RectangleF(4f, 4f, 24f, 24f), Color.White);
+                int nonEmpty = 0;
+                for (int y = 0; y < 32; y++)
+                    for (int x = 0; x < 32; x++)
+                        if (bmp.GetPixel(x, y).A > 0) nonEmpty++;
+                Check(nonEmpty > 12, "Phase1: DrawSymbol renders non-empty icon for " + k + " (px=" + nonEmpty + ")");
+            }
+        }
+
+        // 2. LocalHardwareShowcaseScanner pure helpers + live read-only scan
+        string mSub, mSpec;
+        LocalHardwareShowcaseScanner.BuildMonitorSpecs(2560, 1440, 240, true, out mSub, out mSpec);
+        Check(mSub.Contains("2560×1440") && mSub.Contains("240Hz") && mSub.Contains("主显示器"), "Phase1: BuildMonitorSpecs formats resolution/Hz/primary");
+        Check(LocalHardwareShowcaseScanner.IsVirtualDisplayAdapter("Microsoft Basic Display Adapter")
+            && LocalHardwareShowcaseScanner.IsVirtualDisplayAdapter("Parsec Virtual Display Adapter")
+            && LocalHardwareShowcaseScanner.IsVirtualDisplayAdapter("OrayIddDriver Device")
+            && !LocalHardwareShowcaseScanner.IsVirtualDisplayAdapter("NVIDIA GeForce RTX 4090"),
+            "Phase1: IsVirtualDisplayAdapter filters virtual adapters cleanly");
+        Check(LocalHardwareShowcaseScanner.FormatVramBytes(25769803776L) == "24 GB 显存"
+            && LocalHardwareShowcaseScanner.FormatVramBytes(4294967296L) == "4 GB 显存",
+            "Phase1: FormatVramBytes handles 64-bit VRAM sizes cleanly");
+        Check(LocalHardwareShowcaseScanner.CleanCpuName("AMD Ryzen 7 9800X3D 8-Core Processor") == "AMD Ryzen 7 9800X3D"
+            && LocalHardwareShowcaseScanner.CleanCpuName("Intel(R) Core(TM) i9-14900K @ 3.20GHz") == "Intel Core i9-14900K",
+            "Phase1: CleanCpuName trims redundant suffixes");
+        var normGpus = LocalHardwareShowcaseScanner.NormalizeGpuRecords(new List<GpuScanRecord> {
+            new GpuScanRecord { Name = "Intel(R) UHD Graphics 770", VramBytes = 1073741824L },
+            new GpuScanRecord { Name = "Parsec Virtual Display Adapter", VramBytes = 0 },
+            new GpuScanRecord { Name = "NVIDIA GeForce RTX 4090", VramBytes = 25769803776L },
+            new GpuScanRecord { Name = "nvidia geforce rtx 4090", VramBytes = 0 }
+        });
+        Check(normGpus.Count == 2 && normGpus[0].Name == "NVIDIA GeForce RTX 4090" && normGpus[0].VramBytes == 25769803776L,
+            "Phase1: NormalizeGpuRecords deduplicates, filters virtual, and prioritizes discrete GPU");
+        var liveHw = LocalHardwareShowcaseScanner.Scan(new AudioBindings());
+        Check(liveHw != null, "Phase1: live read-only hardware scan succeeds without throwing (count=" + (liveHw != null ? liveHw.Count : -1) + ")");
+
+        // 3. Build 10-item gamer desk setup fixture for poster matrix + optional visual PNG output
+        var tenItems = new List<DeskSetupPosterItem> {
+            new DeskSetupPosterItem { Key = "showcase:hw:monitor:1", Name = "ROG Swift OLED PG27AQDP", Kind = "monitor", IsShowcase = true, BadgeTag = "WOLED", SpecsText = "27\" 2K · 480Hz", CompanionText = "相伴 128 天" },
+            new DeskSetupPosterItem { Key = "showcase:hw:gpu:1", Name = "NVIDIA GeForce RTX 4090", Kind = "gpu", IsShowcase = true, BadgeTag = "旗舰独显", SpecsText = "24 GB 显存", CompanionText = "相伴 365 天" },
+            new DeskSetupPosterItem { Key = "showcase:hw:cpu:1", Name = "AMD Ryzen 7 9800X3D", Kind = "cpu", IsShowcase = true, BadgeTag = "3D 缓存", SpecsText = "16 逻辑核心" },
+            new DeskSetupPosterItem { Key = "showcase:hw:case:1", Name = "联力 O11D EVO RGB", Kind = "pc_case", IsShowcase = true, BadgeTag = "海景房", SpecsText = "ATX 侧透" },
+            new DeskSetupPosterItem { Key = "native:mouse", Name = "ATK A9 Air+", Kind = "mouse", Percent = 78, Online = true, EtaLine = "约 18 天" },
+            new DeskSetupPosterItem { Key = "native:kb", Name = "INFI 75", Kind = "keyboard", Percent = 92, Online = true, EtaLine = "约 24 天" },
+            new DeskSetupPosterItem { Key = "native:hs", Name = "HyperX Cloud Alpha", Kind = "headset", Percent = 65, Online = true, EtaLine = "约 120 小时" },
+            new DeskSetupPosterItem { Key = "showcase:audio:mic1", Name = "Shure MV7+", Kind = "mic", IsShowcase = true, BadgeTag = "USB/XLR", SpecsText = "桌面动圈" },
+            new DeskSetupPosterItem { Key = "showcase:custom:lb1", Name = "明基 ScreenBar Halo", Kind = "lightbar", IsShowcase = true, BadgeTag = "屏幕挂灯", SpecsText = "无线旋钮" },
+            new DeskSetupPosterItem { Key = "showcase:custom:pad1", Name = "剑匠 零 Soft XL", Kind = "mousepad", IsShowcase = true, BadgeTag = "控制垫", SpecsText = "490×420mm" }
+        };
+        var twelveItems = new List<DeskSetupPosterItem>(tenItems);
+        twelveItems.Add(new DeskSetupPosterItem { Key = "showcase:custom:dock1", Name = "CalDigit TS4", Kind = "dock", IsShowcase = true, SpecsText = "雷电 4 拓展坞" });
+        twelveItems.Add(new DeskSetupPosterItem { Key = "showcase:custom:chair1", Name = "Herman Miller Embody", Kind = "chair", IsShowcase = true, SpecsText = "人体工学椅" });
+
+        string[] layouts = DeskSetupPosterRenderer.AllLayouts;
+        Check(layouts.Length == 4 && Array.IndexOf(layouts, "desk") >= 0, "Poster2: exposes 4 layouts including desk");
+        string[] aspects = { "landscape", "card34", "portrait" };
+        int[] counts = { 0, 1, 4, 8, 12 };
+        uint gdiStart = CustomDeviceCardImageStore.GetProcessGdiHandleCount();
+        for (int li = 0; li < layouts.Length; li++) {
+            for (int ai = 0; ai < aspects.Length; ai++) {
+                int pw = aspects[ai] == "landscape" ? 480 : (aspects[ai] == "card34" ? 300 : 270);
+                int ph = aspects[ai] == "landscape" ? 270 : (aspects[ai] == "card34" ? 400 : 480);
+                for (int ci = 0; ci < counts.Length; ci++) {
+                    var slice = counts[ci] == 0 ? new List<DeskSetupPosterItem>() : twelveItems.GetRange(0, counts[ci]);
+                    using (var bmp = DeskSetupPosterRenderer.Render(slice, new DeskSetupPosterOptions {
+                        AspectMode = aspects[ai],
+                        LayoutMode = layouts[li],
+                        ThemeId = li == 1 ? "aurora" : (li == 2 ? "gold" : (li == 3 ? "mist" : "obsidian")),
+                        ShowBatteryDetails = !(li == 2 && ci == 3),
+                        CustomTitle = counts[ci] == 4 ? "我的桌搭装备墙" : null
+                    }, pw, ph)) {
+                        Check(bmp.Width == pw && bmp.Height == ph, "Phase1: poster dims ok " + layouts[li] + "/" + aspects[ai] + "/" + counts[ci]);
+                        Check(bmp.GetPixel(20, 20) != bmp.GetPixel(pw / 2, ph / 2), "Phase1: poster non-solid " + layouts[li] + "/" + aspects[ai] + "/" + counts[ci]);
+                    }
+                }
+            }
+        }
+        uint gdiEnd = CustomDeviceCardImageStore.GetProcessGdiHandleCount();
+        Check(gdiEnd <= gdiStart + 18, "Phase1: poster 60-matrix zero GDI leak (delta=" + (gdiEnd - gdiStart) + ")");
+
+        // Optional full-res sample posters for visual inspection (Poster 2.0)
+        string sampleDir = Environment.GetEnvironmentVariable("MF_PHASE1_POSTER_DIR");
+        if (!String.IsNullOrWhiteSpace(sampleDir)) {
+            Directory.CreateDirectory(sampleDir);
+            var sampleBadge = new SupporterBadgeInfo("MyFinder", "star", "founder", "核心赞助者", "2026-12-23");
+            using (var p1 = DeskSetupPosterRenderer.Render(tenItems, new DeskSetupPosterOptions { AspectMode = "landscape", LayoutMode = "desk", ThemeId = "obsidian", SupporterBadge = sampleBadge, CustomTitle = "2026 桌面主战装备" })) {
+                p1.Save(Path.Combine(sampleDir, "desk-16x9-obsidian.png"), System.Drawing.Imaging.ImageFormat.Png);
+            }
+            using (var p2 = DeskSetupPosterRenderer.Render(tenItems, new DeskSetupPosterOptions { AspectMode = "landscape", LayoutMode = "bento", ThemeId = "obsidian", SupporterBadge = sampleBadge, CustomTitle = "我的桌面装备墙" })) {
+                p2.Save(Path.Combine(sampleDir, "bento-16x9-obsidian-v2.png"), System.Drawing.Imaging.ImageFormat.Png);
+            }
+            using (var p3 = DeskSetupPosterRenderer.Render(tenItems, new DeskSetupPosterOptions { AspectMode = "card34", LayoutMode = "shelf", ThemeId = "gold", ShowBatteryDetails = false, SupporterBadge = sampleBadge, CustomTitle = "纯配置装备清单" })) {
+                p3.Save(Path.Combine(sampleDir, "shelf-3x4-gold-specsonly.png"), System.Drawing.Imaging.ImageFormat.Png);
+            }
+            using (var p4 = DeskSetupPosterRenderer.Render(tenItems, new DeskSetupPosterOptions { AspectMode = "portrait", LayoutMode = "desk", ThemeId = "aurora", SupporterBadge = sampleBadge })) {
+                p4.Save(Path.Combine(sampleDir, "desk-9x16-aurora.png"), System.Drawing.Imaging.ImageFormat.Png);
+            }
+        }
+
+        // 4. DeskSetupPosterDialog controls & layout switching (zero native ComboBox)
+        using (var dlg = new DeskSetupPosterDialog(ThemePalette.Current(true), true, tenItems, null, null)) {
+            dlg.StartPosition = FormStartPosition.Manual;
+            dlg.Location = new Point(-2600, -2600);
+            dlg.Show();
+            Application.DoEvents();
+            var bentoBtn = FindByName(dlg, "PosterLayoutBentoButton");
+            var deskBtn = FindByName(dlg, "PosterLayoutDeskButton");
+            var shelfBtn = FindByName(dlg, "PosterLayoutShelfButton");
+            var gridBtn = FindByName(dlg, "PosterLayoutGridButton");
+            var titleBox = FindByName(dlg, "PosterCustomTitleInput") as ControlCenterTextBox;
+            Check(bentoBtn != null && deskBtn != null && shelfBtn != null && gridBtn != null && titleBox != null,
+                "Phase1: DeskSetupPosterDialog exposes 4 layout buttons and custom title input");
+            Check(!HasControlOfType(dlg, typeof(ComboBox)),
+                "Phase1: DeskSetupPosterDialog uses zero native ComboBox");
+            dlg.Close();
+        }
+
+        // 5. CardImagePackMatcher new kinds, tier words (Ti/XT/X3D) & bilingual aliases
+        int gpuTi = CardImagePackMatcher.ComputeMatchScore("NVIDIA GeForce RTX 4070 Ti", "gpu", "RTX 4070 Ti 显卡");
+        int gpuBase = CardImagePackMatcher.ComputeMatchScore("NVIDIA GeForce RTX 4070 Ti", "gpu", "RTX 4070 显卡");
+        int aliasGpw = CardImagePackMatcher.ComputeMatchScore("罗技 GPW2", "mouse", "Logitech Superlight");
+        int aliasViper = CardImagePackMatcher.ComputeMatchScore("雷蛇 毒蝰 V3 Pro", "mouse", "Razer Viper V3 Pro");
+        Check(gpuTi > gpuBase, "Phase1: matcher ranks RTX 4070 Ti above RTX 4070 (" + gpuTi + " vs " + gpuBase + ")");
+        Check(aliasGpw >= 60 && aliasViper >= 85, "Phase1: matcher bilingual aliases hit (" + aliasGpw + "/" + aliasViper + ")");
+    }
+
     static void Issue3819And3853Regressions() {
         using (var f = new Fixture("ocean", "dark")) {
             var pref = DeviceSettings.Current;
@@ -5882,6 +6093,7 @@ static class ControlCenterTests {
         Run("UX polish: dropdown guard, DPAPI daily trial, popup supporter modes, frameless honor dialog, layered toast", UxPolishHonorTrialAndPopupModesRegression);
         Run("#3760 Devices toolbar BufferedPanel bounds and FluentOverlayScrollBar repaint trigger", DevicesToolbarAndScrollRepaintRegression);
         Run("#3819 Scenes bottom scroll visibility and #3853 taskbar PreferDevicePhoto toggle", Issue3819And3853Regressions);
+        Run("Phase 1: 17-kind showcase wall, read-only hardware scanner, 3-layout poster & bilingual matcher", Phase1ShowcaseWallAndPosterTests);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

@@ -572,6 +572,71 @@ namespace AtkBatteryTray {
                         g.FillEllipse(dot,13.0f,7.55f,1.9f,1.9f);
                         g.FillEllipse(dot,11.0f,10.15f,1.9f,1.9f);
                     }
+                }else if(name=="monitor") {
+                    using(var screen=VisualDesign.RoundRect(2.0f,3.0f,16.0f,10.8f,1.8f))g.DrawPath(pen,screen);
+                    g.DrawLine(pen,10.0f,13.8f,10.0f,16.8f);
+                    g.DrawLine(pen,6.6f,16.8f,13.4f,16.8f);
+                }else if(name=="gpu") {
+                    using(var card=VisualDesign.RoundRect(1.8f,5.4f,16.4f,8.4f,1.8f))g.DrawPath(pen,card);
+                    g.DrawEllipse(pen,4.0f,7.1f,5.0f,5.0f);
+                    g.DrawEllipse(pen,11.0f,7.1f,5.0f,5.0f);
+                    using(var hub=new SolidBrush(color)) {
+                        g.FillEllipse(hub,5.8f,8.9f,1.4f,1.4f);
+                        g.FillEllipse(hub,12.8f,8.9f,1.4f,1.4f);
+                    }
+                    g.DrawLine(pen,5.2f,15.6f,11.8f,15.6f);
+                    g.DrawLine(pen,13.4f,15.6f,15.4f,15.6f);
+                }else if(name=="cpu") {
+                    using(var pkg=VisualDesign.RoundRect(4.8f,4.8f,10.4f,10.4f,1.6f))g.DrawPath(pen,pkg);
+                    using(var die=VisualDesign.RoundRect(7.4f,7.4f,5.2f,5.2f,0.8f))g.DrawPath(pen,die);
+                    float[] pins=new[]{7.0f,10.0f,13.0f};
+                    for(int i=0;i<pins.Length;i++) {
+                        g.DrawLine(pen,pins[i],2.2f,pins[i],4.8f);
+                        g.DrawLine(pen,pins[i],15.2f,pins[i],17.8f);
+                        g.DrawLine(pen,2.2f,pins[i],4.8f,pins[i]);
+                        g.DrawLine(pen,15.2f,pins[i],17.8f,pins[i]);
+                    }
+                }else if(name=="pc_case") {
+                    using(var tower=VisualDesign.RoundRect(4.6f,2.0f,10.8f,16.0f,1.8f))g.DrawPath(pen,tower);
+                    g.DrawLine(pen,4.6f,5.5f,15.4f,5.5f);
+                    using(var glass=VisualDesign.RoundRect(6.4f,7.2f,7.2f,7.4f,1.0f))g.DrawPath(pen,glass);
+                    using(var dot=new SolidBrush(color)) {
+                        g.FillEllipse(dot,12.3f,3.15f,1.5f,1.5f);
+                    }
+                    g.DrawLine(pen,6.6f,3.9f,10.2f,3.9f);
+                }else if(name=="mousepad") {
+                    using(var mat=VisualDesign.RoundRect(1.8f,5.0f,16.4f,10.2f,2.2f))g.DrawPath(pen,mat);
+                    g.DrawLine(pen,13.2f,12.6f,16.0f,12.6f);
+                    g.DrawLine(pen,16.0f,10.0f,16.0f,12.6f);
+                }else if(name=="lightbar") {
+                    g.DrawLine(pen,8.0f,4.0f,12.0f,4.0f);
+                    g.DrawLine(pen,10.0f,4.0f,10.0f,6.4f);
+                    using(var bar=VisualDesign.RoundRect(2.2f,6.4f,15.6f,3.0f,1.5f))g.DrawPath(pen,bar);
+                    g.DrawLine(pen,6.2f,11.6f,4.6f,16.2f);
+                    g.DrawLine(pen,10.0f,11.6f,10.0f,16.6f);
+                    g.DrawLine(pen,13.8f,11.6f,15.4f,16.2f);
+                }else if(name=="dock") {
+                    using(var body=VisualDesign.RoundRect(1.8f,7.0f,16.4f,6.6f,2.0f))g.DrawPath(pen,body);
+                    using(var dot=new SolidBrush(color))g.FillEllipse(dot,4.2f,9.5f,1.7f,1.7f);
+                    g.DrawLine(pen,8.0f,10.3f,10.0f,10.3f);
+                    g.DrawLine(pen,11.5f,10.3f,13.5f,10.3f);
+                    g.DrawLine(pen,15.0f,10.3f,16.4f,10.3f);
+                }else if(name=="audio_interface") {
+                    using(var box=VisualDesign.RoundRect(1.8f,5.2f,16.4f,9.8f,2.0f))g.DrawPath(pen,box);
+                    g.DrawEllipse(pen,9.6f,7.2f,5.8f,5.8f);
+                    g.DrawLine(pen,12.5f,10.1f,14.2f,8.4f);
+                    using(var dot=new SolidBrush(color)) {
+                        g.FillEllipse(dot,4.0f,8.0f,1.6f,1.6f);
+                        g.FillEllipse(dot,4.0f,11.2f,1.6f,1.6f);
+                    }
+                    g.DrawLine(pen,7.3f,7.6f,7.3f,12.6f);
+                }else if(name=="chair") {
+                    using(var head=VisualDesign.RoundRect(7.4f,2.0f,5.2f,2.4f,1.1f))g.DrawPath(pen,head);
+                    using(var back=VisualDesign.RoundRect(6.2f,5.4f,7.6f,6.0f,1.8f))g.DrawPath(pen,back);
+                    g.DrawLine(pen,4.6f,12.6f,15.4f,12.6f);
+                    g.DrawLine(pen,10.0f,12.6f,10.0f,16.4f);
+                    g.DrawLine(pen,10.0f,16.4f,6.2f,17.8f);
+                    g.DrawLine(pen,10.0f,16.4f,13.8f,17.8f);
                 }else if(name=="chevron"||name=="back") {
                     g.DrawLines(pen,name=="back"?new[]{new PointF(12,4.5f),new PointF(6.5f,10),new PointF(12,15.5f)}:new[]{new PointF(7.5f,4.5f),new PointF(13,10),new PointF(7.5f,15.5f)});
                 }else if(name=="collapse"||name=="expand") {

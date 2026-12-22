@@ -1,8 +1,8 @@
 {
   "schema": 1,
   "appId": "myfinder-device-battery",
-  "version": "2.0.2",
-  "assemblyVersion": "2.0.2.0",
+  "version": "2.0.3",
+  "assemblyVersion": "2.0.3.0",
   "configSchema": 1,
   "engineSchema": 2
 }

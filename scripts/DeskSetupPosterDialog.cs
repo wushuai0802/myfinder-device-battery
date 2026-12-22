@@ -2,12 +2,11 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
-using System.IO;
 using System.Windows.Forms;
 using AtkBattery;
 
 namespace AtkBatteryTray {
-    // Interactive desk setup poster preview & export dialog (16:9 landscape / 9:16 portrait).
+    // Interactive desk setup poster preview & export dialog (16:9 / 3:4 / 9:16; Bento / Shelf / Grid; custom title).
     internal sealed class DeskSetupPosterDialog : ThemedDialog {
         readonly ThemePalette palette;
         readonly bool dark;
@@ -21,12 +20,16 @@ namespace AtkBatteryTray {
         readonly CheckBox detailsCheck;
         readonly CheckBox watermarkCheck;
         readonly List<ControlCenterButton> themeButtons = new List<ControlCenterButton>();
+        readonly List<ControlCenterButton> layoutButtons = new List<ControlCenterButton>();
         readonly ControlCenterButton landscapeBtn;
         readonly ControlCenterButton card34Btn;
         readonly ControlCenterButton portraitBtn;
+        readonly ControlCenterTextBox customTitleInput;
 
         string aspectMode = "landscape";
+        string layoutMode = "bento";
         string themeId = "obsidian";
+        string customTitle = "";
         Bitmap previewBitmap;
 
         internal DeskSetupPosterDialog(
@@ -45,7 +48,7 @@ namespace AtkBatteryTray {
 
             Text = "生成桌搭电量分享海报";
             Name = "DeskSetupPosterDialog";
-            ClientSize = new Size(860, 620);
+            ClientSize = new Size(880, 690);
             BackColor = this.palette.WindowBackground;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
@@ -58,12 +61,14 @@ namespace AtkBatteryTray {
             var root = new TableLayoutPanel {
                 Dock = DockStyle.Fill,
                 ColumnCount = 1,
-                RowCount = 5,
+                RowCount = 7,
                 Padding = new Padding(18, 14, 18, 14),
                 BackColor = this.palette.WindowBackground
             };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -92,14 +97,76 @@ namespace AtkBatteryTray {
             };
             root.Controls.Add(previewPanel, 0, 0);
 
-            // Row 1: aspect ratio + options
+            // Row 1: layout mode
+            var layoutRow = new FlowLayoutPanel {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                WrapContents = true,
+                FlowDirection = FlowDirection.LeftToRight,
+                BackColor = this.palette.WindowBackground,
+                Margin = new Padding(0, 0, 0, 6)
+            };
+            var lyLbl = Caption("版式：", false, false);
+            lyLbl.BackColor = this.palette.WindowBackground;
+            lyLbl.Margin = new Padding(0, 6, 6, 0);
+            layoutRow.Controls.Add(lyLbl);
+            for (int i = 0; i < DeskSetupPosterRenderer.AllLayouts.Length; i++) {
+                string lm = DeskSetupPosterRenderer.AllLayouts[i];
+                string btnName = lm == "bento" ? "PosterLayoutBentoButton"
+                    : (lm == "desk" ? "PosterLayoutDeskButton"
+                    : (lm == "shelf" ? "PosterLayoutShelfButton" : "PosterLayoutGridButton"));
+                var btn = new ControlCenterButton(DeskSetupPosterRenderer.LabelForLayout(lm), this.palette, dark, dlgBtnFont, lm == layoutMode ? ControlCenterButtonVariant.Primary : ControlCenterButtonVariant.Secondary, null, 1f) {
+                    Name = btnName,
+                    Tag = lm,
+                    Margin = new Padding(0, 0, 6, 0)
+                };
+                btn.Click += delegate {
+                    layoutMode = lm;
+                    UpdateOptionButtons();
+                    RebuildPreview();
+                };
+                layoutButtons.Add(btn);
+                layoutRow.Controls.Add(btn);
+            }
+            var titleLbl = Caption("标题：", false, false);
+            titleLbl.BackColor = this.palette.WindowBackground;
+            titleLbl.Margin = new Padding(16, 6, 6, 0);
+            customTitleInput = new ControlCenterTextBox("", this.palette, dark, dlgBtnFont, 210, 1f) {
+                Name = "PosterCustomTitleInput",
+                Margin = new Padding(0, 1, 8, 0),
+                BackColor = this.palette.WindowBackground
+            };
+            customTitleInput.Committed += delegate {
+                string next = DeviceSettings.CleanBoundedText(customTitleInput.ValueText, 24) ?? "";
+                if (next != customTitle) {
+                    customTitle = next;
+                    RebuildPreview();
+                }
+            };
+            customTitleInput.InnerBox.TextChanged += delegate {
+                string next = DeviceSettings.CleanBoundedText(customTitleInput.ValueText, 24) ?? "";
+                if (next != customTitle) {
+                    customTitle = next;
+                    RebuildPreview();
+                }
+            };
+            var titleHint = Caption("（留空用默认标题）", false, true);
+            titleHint.BackColor = this.palette.WindowBackground;
+            titleHint.ForeColor = ControlCenterTokens.SecondaryText(this.palette, dark);
+            titleHint.Margin = new Padding(0, 7, 0, 0);
+            layoutRow.Controls.Add(titleLbl);
+            layoutRow.Controls.Add(customTitleInput);
+            layoutRow.Controls.Add(titleHint);
+            root.Controls.Add(layoutRow, 0, 1);
+
+            // Row 2: aspect ratio + options
             var optRow = new FlowLayoutPanel {
                 Dock = DockStyle.Fill,
                 AutoSize = true,
                 WrapContents = true,
                 FlowDirection = FlowDirection.LeftToRight,
                 BackColor = this.palette.WindowBackground,
-                Margin = new Padding(0, 0, 0, 8)
+                Margin = new Padding(0, 0, 0, 6)
             };
             var aspLbl = Caption("画幅：", false, false);
             aspLbl.BackColor = this.palette.WindowBackground;
@@ -111,14 +178,14 @@ namespace AtkBatteryTray {
             landscapeBtn.Click += delegate { aspectMode = "landscape"; UpdateOptionButtons(); RebuildPreview(); };
             card34Btn.Click += delegate { aspectMode = "card34"; UpdateOptionButtons(); RebuildPreview(); };
             portraitBtn.Click += delegate { aspectMode = "portrait"; UpdateOptionButtons(); RebuildPreview(); };
-            detailsCheck = new CheckBox { Text = "显示电量与续航", Checked = true, AutoSize = true, ForeColor = this.palette.Foreground, BackColor = this.palette.WindowBackground, Margin = new Padding(0, 5, 16, 0) };
+            detailsCheck = new CheckBox { Text = "显示实时电量（取消即纯配置单模式）", Checked = true, AutoSize = true, ForeColor = this.palette.Foreground, BackColor = this.palette.WindowBackground, Margin = new Padding(0, 5, 16, 0) };
             watermarkCheck = new CheckBox { Text = "显示底部水印", Checked = true, AutoSize = true, ForeColor = this.palette.Foreground, BackColor = this.palette.WindowBackground, Margin = new Padding(0, 5, 0, 0) };
             detailsCheck.CheckedChanged += delegate { RebuildPreview(); };
             watermarkCheck.CheckedChanged += delegate { RebuildPreview(); };
             optRow.Controls.AddRange(new Control[] { aspLbl, landscapeBtn, card34Btn, portraitBtn, detailsCheck, watermarkCheck });
-            root.Controls.Add(optRow, 0, 1);
+            root.Controls.Add(optRow, 0, 2);
 
-            // Row 2: 6 themes
+            // Row 3: 6 themes
             var themeRow = new FlowLayoutPanel {
                 Dock = DockStyle.Fill,
                 AutoSize = true,
@@ -146,9 +213,9 @@ namespace AtkBatteryTray {
                 themeButtons.Add(btn);
                 themeRow.Controls.Add(btn);
             }
-            root.Controls.Add(themeRow, 0, 2);
+            root.Controls.Add(themeRow, 0, 3);
 
-            // Row 3: gentle supporter hint
+            // Row 4: gentle supporter hint
             collectorHintLabel = Caption("当前预览支持者典藏质感；免费底纹「晨雾白 / 深空曜石」随时可高清导出，支持项目后解锁全部典藏底纹与专属落款。", false, true);
             collectorHintLabel.BackColor = this.palette.WindowBackground;
             collectorHintLabel.AutoSize = true;
@@ -162,9 +229,12 @@ namespace AtkBatteryTray {
                     this.openSupportRequested();
                 }
             };
-            root.Controls.Add(collectorHintLabel, 0, 3);
+            root.Controls.Add(collectorHintLabel, 0, 4);
 
-            // Row 4: footer actions
+            // Row 5: spacer reserved cleanly
+            root.Controls.Add(new Panel { Height = 0, Dock = DockStyle.Top, BackColor = this.palette.WindowBackground, Margin = Padding.Empty }, 0, 5);
+
+            // Row 6: footer actions
             var foot = new FlowLayoutPanel {
                 Dock = DockStyle.Fill,
                 AutoSize = true,
@@ -181,7 +251,7 @@ namespace AtkBatteryTray {
             foot.Controls.Add(closeBtn);
             foot.Controls.Add(saveBtn);
             foot.Controls.Add(copyBtn);
-            root.Controls.Add(foot, 0, 4);
+            root.Controls.Add(foot, 0, 6);
 
             CancelButton = closeBtn;
             Controls.Add(root);
@@ -191,7 +261,9 @@ namespace AtkBatteryTray {
         DeskSetupPosterOptions BuildOptions() {
             return new DeskSetupPosterOptions {
                 AspectMode = aspectMode,
+                LayoutMode = layoutMode,
                 ThemeId = themeId,
+                CustomTitle = customTitle,
                 ShowBatteryDetails = detailsCheck.Checked,
                 ShowWatermark = watermarkCheck.Checked,
                 SupporterBadge = supporterBadge,
@@ -203,6 +275,13 @@ namespace AtkBatteryTray {
             landscapeBtn.SetVariant(aspectMode == "landscape" ? ControlCenterButtonVariant.Primary : ControlCenterButtonVariant.Secondary);
             card34Btn.SetVariant(aspectMode == "card34" ? ControlCenterButtonVariant.Primary : ControlCenterButtonVariant.Secondary);
             portraitBtn.SetVariant(aspectMode == "portrait" ? ControlCenterButtonVariant.Primary : ControlCenterButtonVariant.Secondary);
+            for (int i = 0; i < layoutButtons.Count; i++) {
+                var btn = layoutButtons[i];
+                string lm = btn.Tag as string;
+                btn.SetVariant(String.Equals(lm, layoutMode, StringComparison.OrdinalIgnoreCase)
+                    ? ControlCenterButtonVariant.Primary
+                    : ControlCenterButtonVariant.Secondary);
+            }
             for (int i = 0; i < themeButtons.Count; i++) {
                 var btn = themeButtons[i];
                 string tid = btn.Tag as string;

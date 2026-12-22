@@ -29,10 +29,38 @@ namespace AtkBatteryTray {
         static readonly string[] NoiseTokens = {
             "wireless", "mouse", "keyboard", "headset", "earbuds", "gamepad", "gaming", "dongle",
             "receiver", "usb", "24g", "2.4g", "ble", "bluetooth", "tri", "mode", "wired",
+            "monitor", "display", "gpu", "graphics", "cpu", "processor", "mousepad", "lightbar", "dock", "chair",
             "无线", "有线", "三模", "双模", "鼠标", "键盘", "耳机", "手柄", "接收器", "机械键盘",
+            "显示器", "显卡", "处理器", "机箱", "主机", "鼠标垫", "桌垫", "挂灯", "屏幕挂灯", "拓展坞", "扩展坞", "声卡", "工学椅", "电竞椅",
             "透明", "抠图", "官方", "标准", "版本", "版", "白色", "黑色", "粉色", "蓝色", "灰色",
             "white", "black", "pink", "blue", "gray", "grey", "red", "purple", "green", "silver",
             "edition", "color", "light"
+        };
+
+        static readonly string[][] AliasMap = {
+            new[] { "罗技", "logitech" },
+            new[] { "雷蛇", "razer" },
+            new[] { "炼狱蝰蛇", "deathadder" },
+            new[] { "巴塞利斯蛇", "basilisk" },
+            new[] { "毒蝰", "viper" },
+            new[] { "狗屁王", "superlight" },
+            new[] { "gpw", "superlight" },
+            new[] { "华硕", "asus" },
+            new[] { "微星", "msi" },
+            new[] { "技嘉", "gigabyte" },
+            new[] { "七彩虹", "colorful" },
+            new[] { "影驰", "galax" },
+            new[] { "索泰", "zotac" },
+            new[] { "英伟达", "nvidia" },
+            new[] { "红米", "redmi" },
+            new[] { "小米", "xiaomi" },
+            new[] { "明基", "benq" },
+            new[] { "剑匠", "artisan" },
+            new[] { "迈从", "mchose" },
+            new[] { "狼蛛", "aula" },
+            new[] { "达尔优", "dareu" },
+            new[] { "黑爵", "ajazz" },
+            new[] { "卓威", "zowie" }
         };
 
         sealed class AssetRef {
@@ -151,12 +179,14 @@ namespace AtkBatteryTray {
                 }
             }
 
-            // 代差词一致性小幅加权/扣分（例如 A9 Air+ 与 A9 Pro 区分）
-            string[] tierWords = { "pro", "max", "ultra", "mini", "air", "se", "plus", "lite", "v2", "v3" };
+            // 代差词一致性小幅加权/扣分（例如 A9 Air+ 与 A9 Pro、RTX 4070 Ti 与 RTX 4070 区分）
+            string aliasedDev = NormalizeAliasText(deviceName);
+            string aliasedAsset = NormalizeAliasText(assetStem);
+            string[] tierWords = { "pro", "max", "ultra", "mini", "air", "se", "plus", "lite", "v2", "v3", "ti", "super", "xt", "xtx", "x3d", "oled", "miniled", "4k", "2k" };
             for (int t = 0; t < tierWords.Length; t++) {
                 string w = tierWords[t];
-                bool dHas = ContainsWord(deviceName, w);
-                bool aHas = ContainsWord(assetStem, w);
+                bool dHas = ContainsWord(aliasedDev, w);
+                bool aHas = ContainsWord(aliasedAsset, w);
                 if (dHas && aHas) score += 6;
                 else if (dHas != aHas && score >= 45) score -= 5;
             }
@@ -277,8 +307,17 @@ namespace AtkBatteryTray {
         static string InferKindFromPath(string text) {
             if (String.IsNullOrEmpty(text)) return null;
             string s = text.ToLowerInvariant();
+            if (s.Contains("mousepad") || s.Contains("鼠标垫") || s.Contains("桌垫")) return "mousepad";
             if (s.Contains("mouse") || s.Contains("鼠标")) return "mouse";
             if (s.Contains("keyboard") || s.Contains("键盘")) return "keyboard";
+            if (s.Contains("lightbar") || s.Contains("挂灯") || s.Contains("screenbar")) return "lightbar";
+            if (s.Contains("audio_interface") || s.Contains("声卡") || s.Contains("耳放") || ContainsWord(s, "dac")) return "audio_interface";
+            if (s.Contains("dock") || s.Contains("拓展坞") || s.Contains("扩展坞") || s.Contains("分线器") || s.Contains("usb hub") || s.Contains("thunderbolt hub")) return "dock";
+            if (s.Contains("chair") || s.Contains("工学椅") || s.Contains("电竞椅")) return "chair";
+            if (s.Contains("monitor") || s.Contains("显示器")) return "monitor";
+            if (s.Contains("gpu") || s.Contains("显卡") || s.Contains("geforce") || s.Contains("radeon") || ContainsWord(s, "rtx") || ContainsWord(s, "gtx") || s.Contains("rx 7") || s.Contains("rx 6") || s.Contains("rx 9")) return "gpu";
+            if (s.Contains("cpu") || s.Contains("处理器") || s.Contains("ryzen") || s.Contains("core i") || s.Contains("core ultra") || s.Contains("x3d")) return "cpu";
+            if (s.Contains("pc_case") || s.Contains("pc case") || s.Contains("机箱") || s.Contains("主机") || s.Contains("chassis")) return "pc_case";
             if (s.Contains("mic") || s.Contains("麦克风") || s.Contains("话筒")) return "mic";
             if (s.Contains("speaker") || s.Contains("音箱") || s.Contains("音响")) return "speaker";
             if (s.Contains("gamepad") || s.Contains("手柄") || s.Contains("controller")) return "gamepad";
@@ -286,11 +325,21 @@ namespace AtkBatteryTray {
             return null;
         }
 
-        static string NormalizeCompact(string raw) {
+        static string NormalizeAliasText(string raw) {
             if (String.IsNullOrEmpty(raw)) return "";
-            var sb = new StringBuilder(raw.Length);
-            for (int i = 0; i < raw.Length; i++) {
-                char c = Char.ToLowerInvariant(raw[i]);
+            string s = raw.ToLowerInvariant();
+            for (int i = 0; i < AliasMap.Length; i++) {
+                if (s.Contains(AliasMap[i][0])) s = s.Replace(AliasMap[i][0], " " + AliasMap[i][1] + " ");
+            }
+            return s;
+        }
+
+        static string NormalizeCompact(string raw) {
+            string aliased = NormalizeAliasText(raw);
+            if (String.IsNullOrEmpty(aliased)) return "";
+            var sb = new StringBuilder(aliased.Length);
+            for (int i = 0; i < aliased.Length; i++) {
+                char c = Char.ToLowerInvariant(aliased[i]);
                 if (Char.IsLetterOrDigit(c)) sb.Append(c);
             }
             return sb.ToString();
@@ -298,8 +347,8 @@ namespace AtkBatteryTray {
 
         static string[] ExtractCoreTokens(string raw) {
             var list = new List<string>();
-            if (String.IsNullOrEmpty(raw)) return list.ToArray();
-            string lower = raw.ToLowerInvariant();
+            string lower = NormalizeAliasText(raw);
+            if (String.IsNullOrEmpty(lower)) return list.ToArray();
             char[] seps = { ' ', '\t', '-', '_', '/', '\\', '(', ')', '（', '）', '+', '·', ',', '.', '[', ']' };
             string[] parts = lower.Split(seps, StringSplitOptions.RemoveEmptyEntries);
             for (int i = 0; i < parts.Length; i++) {

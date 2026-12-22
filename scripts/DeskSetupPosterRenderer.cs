@@ -26,19 +26,29 @@ namespace AtkBatteryTray {
     }
 
     internal sealed class DeskSetupPosterOptions {
-        internal string AspectMode = "landscape"; // "landscape" (1920x1080) | "portrait" (1080x1920)
+        internal string AspectMode = "landscape"; // "landscape" (1920x1080) | "card34" (1200x1600) | "portrait" (1080x1920)
+        internal string LayoutMode = "bento";     // "bento" | "desk" | "shelf" | "grid"
         internal string ThemeId = "obsidian";     // "mist" | "obsidian" | "gold" | "aurora" | "sakura" | "cyber"
-        internal bool ShowBatteryDetails = true;
+        internal string CustomTitle = null;
+        internal bool ShowBatteryDetails = true;  // false = 纯配置单模式（隐藏所有电量与续航信息）
         internal bool ShowWatermark = true;
         internal SupporterBadgeInfo SupporterBadge;
         internal DateTime GeneratedAtLocal = DateTime.Now;
     }
 
-    // Pure off-screen GDI+ desk setup poster generator. Supports 16:9 desktop landscape and 9:16 social portrait
-    // layouts, 6 visual finishes (2 free + 4 supporter collector finishes), transparent device photos, and zero GDI leaks.
+    // Pure off-screen GDI+ desk setup poster generator (Poster 2.0).
+    // Supports 16:9 / 3:4 / 9:16; Bento / Desk (Gear Loadout zones) / Shelf / Grid layouts up to 12 items;
+    // dot-grid backdrop, viewfinder brackets, specular card top edges, monospace indices, spec chip tags,
+    // glowing icon pedestals for showcase/specs-only items, and pure specs-only privacy mode. Zero GDI leaks.
     internal static class DeskSetupPosterRenderer {
+        internal const int MaxItems = 12;
+
         internal static readonly string[] AllThemes = new[] {
             "mist", "obsidian", "gold", "aurora", "sakura", "cyber"
+        };
+
+        internal static readonly string[] AllLayouts = new[] {
+            "bento", "desk", "shelf", "grid"
         };
 
         internal static bool IsSupporterOnlyTheme(string themeId) {
@@ -67,110 +77,153 @@ namespace AtkBatteryTray {
             }
         }
 
+        internal static string NormalizeLayoutMode(string layoutMode) {
+            if (String.IsNullOrWhiteSpace(layoutMode)) return "bento";
+            string m = layoutMode.Trim().ToLowerInvariant();
+            for (int i = 0; i < AllLayouts.Length; i++) {
+                if (String.Equals(AllLayouts[i], m, StringComparison.Ordinal)) return AllLayouts[i];
+            }
+            return "bento";
+        }
+
+        internal static string LabelForLayout(string layoutMode) {
+            switch (NormalizeLayoutMode(layoutMode)) {
+                case "desk": return "桌搭分区";
+                case "shelf": return "铭牌陈列";
+                case "grid": return "经典网格";
+                default: return "Bento 展墙";
+            }
+        }
+
         sealed class PosterPalette {
             internal Color BgA, BgB, BgC;
             internal Color GlowA, GlowB;
-            internal Color CardBg, CardBgEnd, CardBorder;
+            internal Color CardBg, CardBgEnd, CardBorder, Specular;
+            internal Color ZoneBg, ZoneBorder;
             internal Color TextMain, TextSub, Accent, ChipBg;
             internal bool Dark;
+        }
+
+        sealed class IndexedItem {
+            internal int DisplayIndex; // 1..12
+            internal DeskSetupPosterItem Item;
+            internal IndexedItem(int idx, DeskSetupPosterItem item) { DisplayIndex = idx; Item = item; }
         }
 
         static PosterPalette ResolvePalette(string themeId) {
             switch (NormalizeThemeId(themeId)) {
                 case "mist":
                     return new PosterPalette {
-                        BgA = Color.FromArgb(245, 247, 251),
-                        BgB = Color.FromArgb(232, 238, 247),
-                        BgC = Color.FromArgb(224, 232, 245),
-                        GlowA = Color.FromArgb(55, 59, 130, 246),
-                        GlowB = Color.FromArgb(40, 16, 185, 129),
-                        CardBg = Color.FromArgb(232, 255, 255, 255),
-                        CardBgEnd = Color.FromArgb(214, 248, 250, 252),
+                        BgA = Color.FromArgb(246, 248, 252),
+                        BgB = Color.FromArgb(234, 240, 249),
+                        BgC = Color.FromArgb(225, 233, 246),
+                        GlowA = Color.FromArgb(52, 59, 130, 246),
+                        GlowB = Color.FromArgb(36, 16, 185, 129),
+                        CardBg = Color.FromArgb(238, 255, 255, 255),
+                        CardBgEnd = Color.FromArgb(218, 246, 249, 253),
                         CardBorder = Color.FromArgb(95, 148, 163, 184),
+                        Specular = Color.FromArgb(220, 255, 255, 255),
+                        ZoneBg = Color.FromArgb(115, 255, 255, 255),
+                        ZoneBorder = Color.FromArgb(62, 100, 116, 139),
                         TextMain = Color.FromArgb(15, 23, 42),
                         TextSub = Color.FromArgb(71, 85, 105),
                         Accent = Color.FromArgb(37, 99, 235),
-                        ChipBg = Color.FromArgb(28, 37, 99, 235),
+                        ChipBg = Color.FromArgb(26, 37, 99, 235),
                         Dark = false
                     };
                 case "gold":
                     return new PosterPalette {
-                        BgA = Color.FromArgb(24, 20, 15),
-                        BgB = Color.FromArgb(38, 30, 19),
-                        BgC = Color.FromArgb(18, 15, 12),
-                        GlowA = Color.FromArgb(72, 234, 179, 8),
-                        GlowB = Color.FromArgb(48, 245, 158, 11),
-                        CardBg = Color.FromArgb(195, 42, 34, 22),
-                        CardBgEnd = Color.FromArgb(180, 28, 23, 16),
-                        CardBorder = Color.FromArgb(128, 234, 196, 108),
+                        BgA = Color.FromArgb(22, 18, 14),
+                        BgB = Color.FromArgb(36, 28, 18),
+                        BgC = Color.FromArgb(16, 13, 10),
+                        GlowA = Color.FromArgb(76, 234, 179, 8),
+                        GlowB = Color.FromArgb(46, 245, 158, 11),
+                        CardBg = Color.FromArgb(204, 42, 34, 22),
+                        CardBgEnd = Color.FromArgb(188, 26, 21, 15),
+                        CardBorder = Color.FromArgb(118, 234, 196, 108),
+                        Specular = Color.FromArgb(145, 253, 224, 142),
+                        ZoneBg = Color.FromArgb(72, 38, 30, 18),
+                        ZoneBorder = Color.FromArgb(72, 234, 196, 108),
                         TextMain = Color.FromArgb(254, 249, 235),
                         TextSub = Color.FromArgb(219, 198, 156),
                         Accent = Color.FromArgb(245, 196, 81),
-                        ChipBg = Color.FromArgb(46, 245, 196, 81),
+                        ChipBg = Color.FromArgb(44, 245, 196, 81),
                         Dark = true
                     };
                 case "aurora":
                     return new PosterPalette {
-                        BgA = Color.FromArgb(12, 24, 38),
-                        BgB = Color.FromArgb(18, 42, 56),
-                        BgC = Color.FromArgb(15, 21, 44),
-                        GlowA = Color.FromArgb(72, 45, 212, 191),
+                        BgA = Color.FromArgb(11, 22, 35),
+                        BgB = Color.FromArgb(16, 39, 52),
+                        BgC = Color.FromArgb(13, 19, 41),
+                        GlowA = Color.FromArgb(76, 45, 212, 191),
                         GlowB = Color.FromArgb(62, 56, 189, 248),
-                        CardBg = Color.FromArgb(176, 24, 42, 62),
-                        CardBgEnd = Color.FromArgb(168, 16, 28, 48),
-                        CardBorder = Color.FromArgb(118, 94, 234, 212),
+                        CardBg = Color.FromArgb(188, 22, 40, 58),
+                        CardBgEnd = Color.FromArgb(176, 14, 26, 44),
+                        CardBorder = Color.FromArgb(112, 94, 234, 212),
+                        Specular = Color.FromArgb(135, 153, 246, 228),
+                        ZoneBg = Color.FromArgb(68, 14, 34, 48),
+                        ZoneBorder = Color.FromArgb(66, 94, 234, 212),
                         TextMain = Color.FromArgb(240, 253, 250),
                         TextSub = Color.FromArgb(167, 214, 222),
                         Accent = Color.FromArgb(45, 212, 191),
-                        ChipBg = Color.FromArgb(44, 45, 212, 191),
+                        ChipBg = Color.FromArgb(42, 45, 212, 191),
                         Dark = true
                     };
                 case "sakura":
                     return new PosterPalette {
-                        BgA = Color.FromArgb(255, 244, 247),
-                        BgB = Color.FromArgb(253, 231, 240),
-                        BgC = Color.FromArgb(243, 232, 255),
+                        BgA = Color.FromArgb(255, 245, 248),
+                        BgB = Color.FromArgb(253, 232, 241),
+                        BgC = Color.FromArgb(243, 233, 255),
                         GlowA = Color.FromArgb(62, 244, 114, 182),
                         GlowB = Color.FromArgb(44, 192, 132, 252),
-                        CardBg = Color.FromArgb(230, 255, 255, 255),
-                        CardBgEnd = Color.FromArgb(215, 255, 245, 249),
-                        CardBorder = Color.FromArgb(110, 244, 114, 182),
+                        CardBg = Color.FromArgb(236, 255, 255, 255),
+                        CardBgEnd = Color.FromArgb(220, 255, 245, 249),
+                        CardBorder = Color.FromArgb(108, 244, 114, 182),
+                        Specular = Color.FromArgb(225, 255, 255, 255),
+                        ZoneBg = Color.FromArgb(112, 255, 255, 255),
+                        ZoneBorder = Color.FromArgb(68, 219, 39, 119),
                         TextMain = Color.FromArgb(68, 28, 52),
                         TextSub = Color.FromArgb(131, 74, 106),
                         Accent = Color.FromArgb(219, 39, 119),
-                        ChipBg = Color.FromArgb(30, 219, 39, 119),
+                        ChipBg = Color.FromArgb(28, 219, 39, 119),
                         Dark = false
                     };
                 case "cyber":
                     return new PosterPalette {
-                        BgA = Color.FromArgb(11, 10, 32),
-                        BgB = Color.FromArgb(22, 14, 48),
-                        BgC = Color.FromArgb(8, 26, 46),
-                        GlowA = Color.FromArgb(78, 168, 85, 247),
-                        GlowB = Color.FromArgb(66, 34, 211, 238),
-                        CardBg = Color.FromArgb(182, 22, 20, 52),
-                        CardBgEnd = Color.FromArgb(170, 12, 26, 48),
-                        CardBorder = Color.FromArgb(128, 34, 211, 238),
+                        BgA = Color.FromArgb(10, 9, 28),
+                        BgB = Color.FromArgb(21, 13, 45),
+                        BgC = Color.FromArgb(8, 24, 42),
+                        GlowA = Color.FromArgb(80, 168, 85, 247),
+                        GlowB = Color.FromArgb(68, 34, 211, 238),
+                        CardBg = Color.FromArgb(192, 22, 19, 50),
+                        CardBgEnd = Color.FromArgb(180, 12, 25, 46),
+                        CardBorder = Color.FromArgb(120, 34, 211, 238),
+                        Specular = Color.FromArgb(150, 103, 232, 249),
+                        ZoneBg = Color.FromArgb(68, 20, 18, 48),
+                        ZoneBorder = Color.FromArgb(72, 168, 85, 247),
                         TextMain = Color.FromArgb(236, 254, 255),
                         TextSub = Color.FromArgb(186, 174, 244),
                         Accent = Color.FromArgb(34, 211, 238),
-                        ChipBg = Color.FromArgb(44, 34, 211, 238),
+                        ChipBg = Color.FromArgb(42, 34, 211, 238),
                         Dark = true
                     };
                 default: // obsidian
                     return new PosterPalette {
-                        BgA = Color.FromArgb(15, 18, 25),
-                        BgB = Color.FromArgb(24, 28, 38),
-                        BgC = Color.FromArgb(13, 16, 22),
-                        GlowA = Color.FromArgb(52, 56, 189, 248),
-                        GlowB = Color.FromArgb(40, 16, 185, 129),
-                        CardBg = Color.FromArgb(202, 32, 37, 49),
-                        CardBgEnd = Color.FromArgb(185, 22, 26, 36),
+                        BgA = Color.FromArgb(13, 16, 23),
+                        BgB = Color.FromArgb(22, 26, 36),
+                        BgC = Color.FromArgb(11, 14, 20),
+                        GlowA = Color.FromArgb(56, 56, 189, 248),
+                        GlowB = Color.FromArgb(42, 16, 185, 129),
+                        CardBg = Color.FromArgb(208, 30, 35, 47),
+                        CardBgEnd = Color.FromArgb(192, 20, 24, 34),
                         CardBorder = Color.FromArgb(88, 148, 163, 184),
+                        Specular = Color.FromArgb(118, 226, 232, 240),
+                        ZoneBg = Color.FromArgb(68, 22, 27, 38),
+                        ZoneBorder = Color.FromArgb(58, 148, 163, 184),
                         TextMain = Color.FromArgb(248, 250, 252),
                         TextSub = Color.FromArgb(148, 163, 184),
                         Accent = Color.FromArgb(56, 189, 248),
-                        ChipBg = Color.FromArgb(40, 56, 189, 248),
+                        ChipBg = Color.FromArgb(38, 56, 189, 248),
                         Dark = true
                     };
             }
@@ -181,19 +234,18 @@ namespace AtkBatteryTray {
             bool portrait = String.Equals(opt.AspectMode, "portrait", StringComparison.OrdinalIgnoreCase);
             bool card34 = String.Equals(opt.AspectMode, "card34", StringComparison.OrdinalIgnoreCase);
             bool vertical = portrait || card34;
+            string layout = NormalizeLayoutMode(opt.LayoutMode);
             float baseW = portrait ? 1080f : (card34 ? 1200f : 1920f);
             float baseH = portrait ? 1920f : (card34 ? 1600f : 1080f);
             int outW = targetWidth > 0 ? targetWidth : (int)baseW;
             int outH = targetHeight > 0 ? targetHeight : (int)baseH;
-            float scaleX = outW / baseW;
-            float scaleY = outH / baseH;
-            float scale = Math.Min(scaleX, scaleY);
+            float scale = Math.Min(outW / baseW, outH / baseH);
 
             var pal = ResolvePalette(opt.ThemeId);
-            var list = new List<DeskSetupPosterItem>();
+            var list = new List<IndexedItem>();
             if (items != null) {
-                for (int i = 0; i < items.Count && list.Count < 8; i++) {
-                    if (items[i] != null) list.Add(items[i]);
+                for (int i = 0; i < items.Count && list.Count < MaxItems; i++) {
+                    if (items[i] != null) list.Add(new IndexedItem(list.Count + 1, items[i]));
                 }
             }
 
@@ -202,14 +254,13 @@ namespace AtkBatteryTray {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                 g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                // 离屏高清合成图（供保存/缩放预览）使用 AntiAliasGridFit + 轻度对比度增强，避免缩放时产生次像素彩边
                 g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                 g.TextContrast = 2;
                 g.ScaleTransform(scale, scale);
 
-                // 1. Ambient multi-stop backdrop
+                // 1. Ambient multi-stop backdrop + subtle architectural dot grid & viewfinder corners
                 var fullRect = new RectangleF(0, 0, baseW, baseH);
-                using (var bgBrush = new LinearGradientBrush(fullRect, pal.BgA, pal.BgC, portrait ? 128f : 138f)) {
+                using (var bgBrush = new LinearGradientBrush(fullRect, pal.BgA, pal.BgC, vertical ? 128f : 138f)) {
                     var cb = new ColorBlend(3);
                     cb.Colors = new[] { pal.BgA, pal.BgB, pal.BgC };
                     cb.Positions = new[] { 0f, 0.52f, 1f };
@@ -217,47 +268,66 @@ namespace AtkBatteryTray {
                     g.FillRectangle(bgBrush, fullRect);
                 }
                 DrawAmbientGlow(g, new RectangleF(-baseW * 0.14f, -baseH * 0.18f, baseW * 0.72f, baseH * 0.72f), pal.GlowA);
-                DrawAmbientGlow(g, new RectangleF(baseW * 0.45f, baseH * 0.42f, baseW * 0.72f, baseH * 0.72f), pal.GlowB);
+                DrawAmbientGlow(g, new RectangleF(baseW * 0.46f, baseH * 0.40f, baseW * 0.72f, baseH * 0.72f), pal.GlowB);
+                DrawArchitecturalDotGrid(g, baseW, baseH, pal);
 
-                // Subtle architectural border inset
-                float padX = portrait ? 64f : 88f;
-                float padTop = portrait ? 78f : 68f;
-                float padBot = portrait ? 72f : 56f;
+                float padX = vertical ? 58f : 80f;
+                float padTop = vertical ? 64f : 56f;
+                float padBot = vertical ? 56f : 48f;
+                DrawViewfinderBrackets(g, new RectangleF(padX - 24f, padTop - 22f, baseW - (padX - 24f) * 2f, baseH - (padTop - 22f) - (padBot - 18f)), pal);
 
                 // 2. Header band
                 int onlineCount = 0;
                 int batteryTotal = 0;
                 for (int i = 0; i < list.Count; i++) {
-                    if (list[i].IsShowcase) continue;
+                    if (list[i].Item.IsShowcase) continue;
                     batteryTotal++;
-                    if (list[i].Online) onlineCount++;
+                    if (list[i].Item.Online) onlineCount++;
                 }
-                string statsText = batteryTotal > 0
-                    ? (onlineCount + " / " + batteryTotal + " 台在线" + (list.Count > batteryTotal ? " · " + (list.Count - batteryTotal) + " 张展示卡" : ""))
-                    : (list.Count > 0 ? list.Count + " 张设备墙展示" : "等待接入设备");
+                int gearCount = list.Count - batteryTotal;
+                string statsText;
+                if (list.Count == 0) {
+                    statsText = "等待接入设备";
+                } else if (!opt.ShowBatteryDetails) {
+                    statsText = list.Count + " 件装备配置单";
+                } else if (batteryTotal > 0) {
+                    statsText = onlineCount + " / " + batteryTotal + " 台在线" + (gearCount > 0 ? (" · " + gearCount + " 件桌搭") : "");
+                } else {
+                    statsText = list.Count + " 件设备墙装备";
+                }
 
-                using (var titleFont = new Font("Microsoft YaHei UI", portrait ? 48f : 52f, FontStyle.Bold, GraphicsUnit.Pixel))
-                using (var subFont = new Font("Microsoft YaHei UI", portrait ? 24f : 22f, FontStyle.Regular, GraphicsUnit.Pixel))
-                using (var chipFont = new Font("Microsoft YaHei UI", portrait ? 22f : 20f, FontStyle.Bold, GraphicsUnit.Pixel))
+                string titleText = DeviceSettings.CleanBoundedText(opt.CustomTitle, 24);
+                if (String.IsNullOrEmpty(titleText)) {
+                    titleText = opt.ShowBatteryDetails ? "我的桌面装备墙" : "我的桌面装备清单";
+                }
+
+                string eyebrow = "GEAR LOADOUT // " + opt.GeneratedAtLocal.ToString("yyyy") + (opt.ShowBatteryDetails ? "" : " · SPEC SHEET");
+                using (var eyeFont = new Font("Consolas", vertical ? 13f : 12.5f, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (var titleFont = new Font("Microsoft YaHei UI", vertical ? 44f : 46f, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (var subFont = new Font("Microsoft YaHei UI", vertical ? 20f : 18f, FontStyle.Regular, GraphicsUnit.Pixel))
+                using (var chipFont = new Font("Microsoft YaHei UI", vertical ? 19f : 18f, FontStyle.Bold, GraphicsUnit.Pixel))
                 using (var titleBrush = new SolidBrush(pal.TextMain))
                 using (var subBrush = new SolidBrush(pal.TextSub))
-                using (var accentBrush = new SolidBrush(pal.Accent)) {
-                    using (var accentBar = VisualDesign.RoundRect(padX, padTop + 8f, 10f, portrait ? 52f : 54f, 5f)) {
+                using (var accentBrush = new SolidBrush(pal.Accent))
+                using (var titleSf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap }) {
+                    g.DrawString(eyebrow, eyeFont, accentBrush, padX + 26f, padTop - 2f);
+                    using (var accentBar = VisualDesign.RoundRect(padX, padTop + 18f, 9f, vertical ? 48f : 48f, 4.5f)) {
                         g.FillPath(accentBrush, accentBar);
                     }
-                    g.DrawString("我的桌面外设电量墙", titleFont, titleBrush, padX + 28f, padTop);
-                    string dateLine = opt.GeneratedAtLocal.ToString("yyyy-MM-dd HH:mm") + "  ·  " + DeskSetupPosterRenderer.LabelForTheme(opt.ThemeId);
-                    g.DrawString(dateLine, subFont, subBrush, padX + 30f, padTop + (portrait ? 66f : 68f));
+                    float maxTitleW = vertical ? (baseW - padX * 2f - 28f) : (baseW - padX * 2f - 340f);
+                    g.DrawString(titleText, titleFont, titleBrush, new RectangleF(padX + 24f, padTop + 13f, maxTitleW, 56f), titleSf);
+                    string dateLine = opt.GeneratedAtLocal.ToString("yyyy-MM-dd HH:mm") + "  ·  " + LabelForLayout(layout) + "  ·  " + LabelForTheme(opt.ThemeId);
+                    g.DrawString(dateLine, subFont, subBrush, padX + 26f, padTop + (vertical ? 72f : 70f));
 
                     SizeF chipSz = g.MeasureString(statsText, chipFont);
-                    float chipW = chipSz.Width + 40f;
-                    float chipH = 44f;
-                    float chipX = portrait ? padX + 28f : (baseW - padX - chipW);
-                    float chipY = portrait ? padTop + 112f : padTop + 16f;
+                    float chipW = chipSz.Width + 34f;
+                    float chipH = 40f;
+                    float chipX = vertical ? padX + 24f : (baseW - padX - chipW);
+                    float chipY = vertical ? padTop + 108f : padTop + 22f;
                     var chipRect = new RectangleF(chipX, chipY, chipW, chipH);
                     using (var cp = VisualDesign.RoundRect(chipRect.X, chipRect.Y, chipRect.Width, chipRect.Height, chipH / 2f))
                     using (var cbg = new SolidBrush(pal.ChipBg))
-                    using (var cpen = new Pen(Color.FromArgb(pal.Dark ? 110 : 80, pal.Accent), 1.5f)) {
+                    using (var cpen = new Pen(Color.FromArgb(pal.Dark ? 115 : 85, pal.Accent), 1.4f)) {
                         g.FillPath(cbg, cp);
                         g.DrawPath(cpen, cp);
                     }
@@ -266,77 +336,381 @@ namespace AtkBatteryTray {
                     }
                 }
 
-                // 3. Adaptive device grid
-                float gridTop = vertical ? padTop + (card34 ? 176f : 190f) : padTop + 128f;
-                float footerH = 82f;
-                float gridH = Math.Max(200f, baseH - gridTop - padBot - footerH);
-                float gridW = baseW - padX * 2f;
+                // 3. Layout body
+                float gridTop = vertical ? (padTop + (card34 ? 166f : 174f)) : (padTop + 114f);
+                float footerH = 68f;
+                var gridRect = new RectangleF(padX, gridTop, baseW - padX * 2f, Math.Max(220f, baseH - gridTop - padBot - footerH));
 
                 if (list.Count == 0) {
-                    var emptyRect = new RectangleF(padX, gridTop + gridH * 0.2f, gridW, gridH * 0.56f);
-                    DrawPosterGlassRect(g, emptyRect, pal, 32f);
-                    using (var ef = new Font("Microsoft YaHei UI", 34f, FontStyle.Bold, GraphicsUnit.Pixel))
+                    var emptyRect = new RectangleF(gridRect.X, gridRect.Y + gridRect.Height * 0.2f, gridRect.Width, gridRect.Height * 0.56f);
+                    DrawPosterGlassRect(g, emptyRect, pal, 28f);
+                    using (var ef = new Font("Microsoft YaHei UI", 30f, FontStyle.Bold, GraphicsUnit.Pixel))
                     using (var eb = new SolidBrush(pal.TextSub))
                     using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center }) {
                         g.DrawString("连接外设或添加展示卡后，即可生成专属桌搭海报", ef, eb, emptyRect, sf);
                     }
+                } else if (layout == "desk") {
+                    RenderDeskZoneLayout(g, gridRect, list, pal, vertical, opt.ShowBatteryDetails);
+                } else if (layout == "shelf") {
+                    RenderShelfLayout(g, gridRect, list, pal, vertical, opt.ShowBatteryDetails);
+                } else if (layout == "grid") {
+                    RenderGridLayout(g, gridRect, list, pal, vertical, opt.ShowBatteryDetails);
                 } else {
-                    int cols, rows;
-                    if (vertical) {
-                        cols = list.Count == 1 ? 1 : 2;
-                        rows = (int)Math.Ceiling((double)list.Count / cols);
-                    } else {
-                        if (list.Count <= 2) cols = list.Count;
-                        else if (list.Count <= 4) cols = list.Count;
-                        else if (list.Count <= 6) cols = 3;
-                        else cols = 4;
-                        rows = (int)Math.Ceiling((double)list.Count / cols);
-                    }
-                    float gap = vertical ? 28f : 32f;
-                    float cardW = (gridW - gap * (cols - 1)) / cols;
-                    float cardH = Math.Min(vertical ? 480f : 560f, (gridH - gap * (rows - 1)) / rows);
-                    float totalGridH = rows * cardH + (rows - 1) * gap;
-                    float startY = gridTop + Math.Max(0f, (gridH - totalGridH) / 2f);
-
-                    for (int i = 0; i < list.Count; i++) {
-                        int r = i / cols;
-                        int c = i % cols;
-                        int itemsInRow = Math.Min(cols, list.Count - r * cols);
-                        float rowW = itemsInRow * cardW + (itemsInRow - 1) * gap;
-                        float rowStartX = padX + (gridW - rowW) / 2f;
-                        var cardRect = new RectangleF(rowStartX + c * (cardW + gap), startY + r * (cardH + gap), cardW, cardH);
-                        DrawDevicePosterCard(g, cardRect, list[i], pal, opt.ShowBatteryDetails);
-                    }
+                    RenderBentoLayout(g, gridRect, list, pal, vertical, opt.ShowBatteryDetails);
                 }
 
                 // 4. Footer: optional supporter honor signature & minimal watermark
-                float footY = baseH - padBot - 52f;
-                using (var footLine = new Pen(Color.FromArgb(pal.Dark ? 42 : 34, pal.TextSub), 1.2f)) {
-                    g.DrawLine(footLine, padX, footY - 16f, baseW - padX, footY - 16f);
+                float footY = baseH - padBot - 44f;
+                using (var footLine = new Pen(Color.FromArgb(pal.Dark ? 42 : 34, pal.TextSub), 1.1f)) {
+                    g.DrawLine(footLine, padX, footY - 13f, baseW - padX, footY - 13f);
                 }
                 if (opt.SupporterBadge != null) {
                     Color bAccent = opt.SupporterBadge.AccentColor(pal.Dark);
-                    var bRect = new RectangleF(padX, footY, 44f, 44f);
+                    var bRect = new RectangleF(padX, footY, 40f, 40f);
                     using (var bp = new SolidBrush(Color.FromArgb(pal.Dark ? 55 : 35, bAccent))) g.FillEllipse(bp, bRect);
-                    using (var bpen = new Pen(Color.FromArgb(180, bAccent), 1.8f)) g.DrawEllipse(bpen, bRect);
-                    CompactRenderer.DrawSymbol(g, opt.SupporterBadge.BadgeStyle, new RectangleF(bRect.X + 10f, bRect.Y + 10f, 24f, 24f), bAccent);
-                    using (var sigFont = new Font("Microsoft YaHei UI", 22f, FontStyle.Bold, GraphicsUnit.Pixel))
-                    using (var sigSub = new Font("Microsoft YaHei UI", 17f, FontStyle.Regular, GraphicsUnit.Pixel))
+                    using (var bpen = new Pen(Color.FromArgb(180, bAccent), 1.7f)) g.DrawEllipse(bpen, bRect);
+                    CompactRenderer.DrawSymbol(g, opt.SupporterBadge.BadgeStyle, new RectangleF(bRect.X + 9f, bRect.Y + 9f, 22f, 22f), bAccent);
+                    using (var sigFont = new Font("Microsoft YaHei UI", 20f, FontStyle.Bold, GraphicsUnit.Pixel))
+                    using (var sigSub = new Font("Microsoft YaHei UI", 15f, FontStyle.Regular, GraphicsUnit.Pixel))
                     using (var sb1 = new SolidBrush(pal.TextMain))
                     using (var sb2 = new SolidBrush(pal.TextSub)) {
-                        g.DrawString(opt.SupporterBadge.Nickname + " · " + opt.SupporterBadge.TierLabel, sigFont, sb1, padX + 58f, footY + 2f);
-                        g.DrawString("签发于 " + opt.SupporterBadge.IssuedDate, sigSub, sb2, padX + 58f, footY + 30f);
+                        g.DrawString(opt.SupporterBadge.Nickname + " · " + opt.SupporterBadge.TierLabel, sigFont, sb1, padX + 52f, footY + 1f);
+                        g.DrawString("签发于 " + opt.SupporterBadge.IssuedDate, sigSub, sb2, padX + 52f, footY + 25f);
                     }
                 }
                 if (opt.ShowWatermark) {
-                    using (var wmFont = new Font("Microsoft YaHei UI", portrait ? 20f : 22f, FontStyle.Regular, GraphicsUnit.Pixel))
+                    using (var wmFont = new Font("Microsoft YaHei UI", vertical ? 17f : 19f, FontStyle.Regular, GraphicsUnit.Pixel))
                     using (var wmBrush = new SolidBrush(Color.FromArgb(pal.Dark ? 175 : 155, pal.TextSub)))
                     using (var sf = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center }) {
-                        g.DrawString("MyFinder Device Battery · 开源桌面外设电量", wmFont, wmBrush, new RectangleF(padX, footY, baseW - padX * 2f, 48f), sf);
+                        g.DrawString("MyFinder Device Battery · 开源桌面装备墙", wmFont, wmBrush, new RectangleF(padX, footY, baseW - padX * 2f, 42f), sf);
                     }
                 }
             }
             return bmp;
+        }
+
+        static void DrawArchitecturalDotGrid(Graphics g, float w, float h, PosterPalette pal) {
+            float step = 32f;
+            Color dotCol = Color.FromArgb(pal.Dark ? 20 : 18, pal.TextSub);
+            using (var dotBrush = new SolidBrush(dotCol)) {
+                for (float y = 24f; y < h - 12f; y += step) {
+                    for (float x = 24f; x < w - 12f; x += step) {
+                        g.FillEllipse(dotBrush, x, y, 2.1f, 2.1f);
+                    }
+                }
+            }
+        }
+
+        static void DrawViewfinderBrackets(Graphics g, RectangleF r, PosterPalette pal) {
+            float arm = 24f;
+            using (var pen = new Pen(Color.FromArgb(pal.Dark ? 76 : 62, pal.Accent), 1.6f)) {
+                // TL
+                g.DrawLine(pen, r.Left, r.Top + arm, r.Left, r.Top);
+                g.DrawLine(pen, r.Left, r.Top, r.Left + arm, r.Top);
+                // TR
+                g.DrawLine(pen, r.Right - arm, r.Top, r.Right, r.Top);
+                g.DrawLine(pen, r.Right, r.Top, r.Right, r.Top + arm);
+                // BL
+                g.DrawLine(pen, r.Left, r.Bottom - arm, r.Left, r.Bottom);
+                g.DrawLine(pen, r.Left, r.Bottom, r.Left + arm, r.Bottom);
+                // BR
+                g.DrawLine(pen, r.Right - arm, r.Bottom, r.Right, r.Bottom);
+                g.DrawLine(pen, r.Right, r.Bottom, r.Right, r.Bottom - arm);
+            }
+        }
+
+        static List<int> PickHeroIndices(IList<IndexedItem> items, int heroCount) {
+            var order = new List<int>(items.Count);
+            for (int i = 0; i < items.Count; i++) order.Add(i);
+            order.Sort(delegate(int a, int b) {
+                int wa = ShowcaseKindCatalog.HeroWeightFor(items[a].Item.Kind) + (!String.IsNullOrEmpty(items[a].Item.CustomImagePath) ? 15 : 0);
+                int wb = ShowcaseKindCatalog.HeroWeightFor(items[b].Item.Kind) + (!String.IsNullOrEmpty(items[b].Item.CustomImagePath) ? 15 : 0);
+                if (wa != wb) return wb.CompareTo(wa);
+                return a.CompareTo(b);
+            });
+            var chosen = new List<int>();
+            for (int i = 0; i < order.Count && chosen.Count < heroCount; i++) chosen.Add(order[i]);
+            return chosen;
+        }
+
+        static void RenderBentoLayout(Graphics g, RectangleF area, List<IndexedItem> list, PosterPalette pal, bool vertical, bool showBatteryDetails) {
+            int n = list.Count;
+            float gap = vertical ? 20f : 22f;
+            if (n == 1) {
+                float cw = Math.Min(area.Width, vertical ? area.Width : 1240f);
+                float ch = Math.Min(area.Height, vertical ? 620f : 540f);
+                var r = new RectangleF(area.X + (area.Width - cw) / 2f, area.Y + (area.Height - ch) / 2f, cw, ch);
+                DrawHorizontalHeroCard(g, r, list[0], pal, showBatteryDetails);
+                return;
+            }
+
+            if (!vertical && n >= 10) {
+                var heroIdx = PickHeroIndices(list, 2);
+                var sub = new List<IndexedItem>();
+                for (int i = 0; i < n; i++) {
+                    if (!heroIdx.Contains(i)) sub.Add(list[i]);
+                }
+                float heroH = (float)Math.Floor((area.Height - gap) * 0.41f);
+                float heroW = (area.Width - gap) / 2f;
+                DrawHorizontalHeroCard(g, new RectangleF(area.X, area.Y, heroW, heroH), list[heroIdx[0]], pal, showBatteryDetails);
+                DrawHorizontalHeroCard(g, new RectangleF(area.X + heroW + gap, area.Y, heroW, heroH), list[heroIdx[1]], pal, showBatteryDetails);
+                var subArea = new RectangleF(area.X, area.Y + heroH + gap, area.Width, area.Height - heroH - gap);
+                int cols = sub.Count <= 8 ? 4 : 5;
+                DrawCompactGrid(g, subArea, sub, cols, 2, gap, pal, showBatteryDetails, 22f);
+                return;
+            }
+
+            var oneHero = PickHeroIndices(list, 1);
+            var rest = new List<IndexedItem>();
+            for (int i = 0; i < n; i++) {
+                if (i != oneHero[0]) rest.Add(list[i]);
+            }
+
+            if (vertical) {
+                float heroH = (float)Math.Floor(area.Height * (n >= 8 ? 0.27f : 0.33f));
+                heroH = Math.Max(220f, Math.Min(420f, heroH));
+                DrawHorizontalHeroCard(g, new RectangleF(area.X, area.Y, area.Width, heroH), list[oneHero[0]], pal, showBatteryDetails);
+                var subArea = new RectangleF(area.X, area.Y + heroH + gap, area.Width, area.Height - heroH - gap);
+                int cols = n <= 7 ? (rest.Count == 1 ? 1 : 2) : 3;
+                int rows = (int)Math.Ceiling((double)rest.Count / cols);
+                DrawCompactGrid(g, subArea, rest, cols, rows, gap, pal, showBatteryDetails, 20f);
+            } else {
+                float heroRatio = n <= 5 ? 0.42f : 0.36f;
+                float heroW = (float)Math.Floor((area.Width - gap) * heroRatio);
+                var heroRect = new RectangleF(area.X, area.Y, heroW, area.Height);
+                DrawDevicePosterCard(g, heroRect, list[oneHero[0]], pal, showBatteryDetails, 26f, true);
+                var subArea = new RectangleF(area.X + heroW + gap, area.Y, area.Width - heroW - gap, area.Height);
+                int cols, rows;
+                if (rest.Count == 1) { cols = 1; rows = 1; }
+                else if (rest.Count == 2) { cols = 1; rows = 2; }
+                else if (rest.Count <= 4) { cols = 2; rows = 2; }
+                else if (rest.Count <= 6) { cols = 3; rows = 2; }
+                else { cols = 3; rows = 3; }
+                DrawCompactGrid(g, subArea, rest, cols, rows, gap, pal, showBatteryDetails, 22f);
+            }
+        }
+
+        sealed class ZoneBucket {
+            internal string Code;
+            internal string Title;
+            internal string Style; // "core" | "control" | "ambient"
+            internal List<IndexedItem> Items = new List<IndexedItem>();
+        }
+
+        // 第四套版式：Gear Loadout 经典空间桌搭分区（核心主战区 / 桌面操控区 / 影音氛围区）
+        static void RenderDeskZoneLayout(Graphics g, RectangleF area, List<IndexedItem> list, PosterPalette pal, bool vertical, bool showBatteryDetails) {
+            var core = new ZoneBucket { Code = "01", Title = "DISPLAY & RIG · 核心主战区", Style = "core" };
+            var control = new ZoneBucket { Code = "02", Title = "DESK SURFACE · 桌面操控区", Style = "control" };
+            var ambient = new ZoneBucket { Code = "03", Title = "AUDIO & AMBIENT · 影音氛围区", Style = "ambient" };
+            for (int i = 0; i < list.Count; i++) {
+                string sec = ShowcaseKindCatalog.SectionFor(list[i].Item.Kind);
+                if (sec == "core") core.Items.Add(list[i]);
+                else if (sec == "control") control.Items.Add(list[i]);
+                else ambient.Items.Add(list[i]);
+            }
+            var zones = new List<ZoneBucket>();
+            if (core.Items.Count > 0) zones.Add(core);
+            if (control.Items.Count > 0) zones.Add(control);
+            if (ambient.Items.Count > 0) zones.Add(ambient);
+            if (zones.Count == 0) return;
+
+            float zoneGap = vertical ? 18f : 16f;
+            float availH = Math.Max(120f, area.Height - zoneGap * (zones.Count - 1));
+            float totalWeight = 0f;
+            var weights = new float[zones.Count];
+            for (int zi = 0; zi < zones.Count; zi++) {
+                var z = zones[zi];
+                int cols = z.Style == "core"
+                    ? (vertical ? (z.Items.Count >= 3 ? 2 : 1) : (z.Items.Count == 1 ? 1 : 2))
+                    : (z.Style == "control"
+                        ? (vertical ? Math.Min(3, Math.Max(2, z.Items.Count)) : Math.Min(4, Math.Max(2, z.Items.Count)))
+                        : (vertical ? (z.Items.Count <= 3 ? 1 : 2) : (z.Items.Count <= 2 ? z.Items.Count : 3)));
+                int rows = (int)Math.Ceiling((double)z.Items.Count / Math.Max(1, cols));
+                float baseRowH = z.Style == "core" ? (vertical ? 1.05f : 1.28f) : (z.Style == "control" ? 1.15f : 0.78f);
+                weights[zi] = 0.28f + rows * baseRowH;
+                totalWeight += weights[zi];
+            }
+
+            float curY = area.Y;
+            for (int zi = 0; zi < zones.Count; zi++) {
+                var z = zones[zi];
+                float zh = (zi == zones.Count - 1)
+                    ? Math.Max(80f, area.Bottom - curY)
+                    : (availH * (weights[zi] / totalWeight));
+                var zRect = new RectangleF(area.X, curY, area.Width, zh);
+                DrawZoneContainer(g, zRect, z, pal, vertical, showBatteryDetails);
+                curY += zh + zoneGap;
+            }
+        }
+
+        static void DrawZoneContainer(Graphics g, RectangleF zRect, ZoneBucket z, PosterPalette pal, bool vertical, bool showBatteryDetails) {
+            using (var zp = VisualDesign.RoundRect(zRect.X, zRect.Y, zRect.Width, zRect.Height, 20f)) {
+                using (var zbg = new SolidBrush(pal.ZoneBg)) g.FillPath(zbg, zp);
+                using (var zpen = new Pen(pal.ZoneBorder, 1.2f)) g.DrawPath(zpen, zp);
+            }
+            float pad = vertical ? 16f : 18f;
+            float headH = vertical ? 28f : 26f;
+            using (var codeFont = new Font("Consolas", 13f, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var titleFont = new Font("Microsoft YaHei UI", 14.5f, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var accentBrush = new SolidBrush(pal.Accent))
+            using (var textBrush = new SolidBrush(pal.TextSub))
+            using (var chipPen = new Pen(Color.FromArgb(pal.Dark ? 105 : 75, pal.Accent), 1.1f)) {
+                var cRect = new RectangleF(zRect.X + pad, zRect.Y + 11f, 34f, 20f);
+                using (var cp = VisualDesign.RoundRect(cRect.X, cRect.Y, cRect.Width, cRect.Height, 6f))
+                using (var cbg = new SolidBrush(Color.FromArgb(pal.Dark ? 36 : 22, pal.Accent))) {
+                    g.FillPath(cbg, cp);
+                    g.DrawPath(chipPen, cp);
+                }
+                using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center }) {
+                    g.DrawString(z.Code, codeFont, accentBrush, cRect, sf);
+                }
+                g.DrawString(z.Title, titleFont, textBrush, zRect.X + pad + 42f, zRect.Y + 11f);
+                using (var countFont = new Font("Consolas", 12f, FontStyle.Regular, GraphicsUnit.Pixel))
+                using (var sfR = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center }) {
+                    g.DrawString(z.Items.Count + " ITEM" + (z.Items.Count > 1 ? "S" : ""), countFont, textBrush, new RectangleF(zRect.Right - pad - 110f, zRect.Y + 10f, 110f, 22f), sfR);
+                }
+            }
+
+            var inner = new RectangleF(zRect.X + pad, zRect.Y + headH + 14f, zRect.Width - pad * 2f, Math.Max(48f, zRect.Height - headH - 14f - pad));
+            float gap = vertical ? 14f : 16f;
+            int n = z.Items.Count;
+
+            if (z.Style == "core") {
+                int cols = vertical ? (n >= 3 ? 2 : 1) : (n == 1 ? 1 : 2);
+                int rows = (int)Math.Ceiling((double)n / cols);
+                float cw = (inner.Width - gap * (cols - 1)) / cols;
+                float ch = (inner.Height - gap * (rows - 1)) / rows;
+                for (int i = 0; i < n; i++) {
+                    int r = i / cols, c = i % cols;
+                    int inRow = Math.Min(cols, n - r * cols);
+                    float rx = inner.X + (inner.Width - (inRow * cw + (inRow - 1) * gap)) / 2f;
+                    var cardRect = new RectangleF(rx + c * (cw + gap), inner.Y + r * (ch + gap), cw, ch);
+                    if (ch < 130f || cw < 300f) DrawShelfStripCard(g, cardRect, z.Items[i], pal, showBatteryDetails);
+                    else DrawHorizontalHeroCard(g, cardRect, z.Items[i], pal, showBatteryDetails);
+                }
+            } else if (z.Style == "control") {
+                int cols = vertical ? Math.Min(3, Math.Max(2, n)) : Math.Min(4, Math.Max(2, n));
+                int rows = (int)Math.Ceiling((double)n / cols);
+                float cw = (inner.Width - gap * (cols - 1)) / cols;
+                float ch = (inner.Height - gap * (rows - 1)) / rows;
+                for (int i = 0; i < n; i++) {
+                    int r = i / cols, c = i % cols;
+                    int inRow = Math.Min(cols, n - r * cols);
+                    float rx = inner.X + (inner.Width - (inRow * cw + (inRow - 1) * gap)) / 2f;
+                    var cardRect = new RectangleF(rx + c * (cw + gap), inner.Y + r * (ch + gap), cw, ch);
+                    if (ch < 170f) DrawShelfStripCard(g, cardRect, z.Items[i], pal, showBatteryDetails);
+                    else DrawDevicePosterCard(g, cardRect, z.Items[i], pal, showBatteryDetails, 18f, false);
+                }
+            } else {
+                int cols = vertical ? (n <= 3 ? 1 : 2) : (n <= 2 ? n : 3);
+                int rows = (int)Math.Ceiling((double)n / cols);
+                float cw = (inner.Width - gap * (cols - 1)) / cols;
+                float ch = (inner.Height - gap * (rows - 1)) / rows;
+                for (int i = 0; i < n; i++) {
+                    int r = i / cols, c = i % cols;
+                    int inRow = Math.Min(cols, n - r * cols);
+                    float rx = inner.X + (inner.Width - (inRow * cw + (inRow - 1) * gap)) / 2f;
+                    var cardRect = new RectangleF(rx + c * (cw + gap), inner.Y + r * (ch + gap), cw, ch);
+                    DrawShelfStripCard(g, cardRect, z.Items[i], pal, showBatteryDetails);
+                }
+            }
+        }
+
+        static void RenderGridLayout(Graphics g, RectangleF area, List<IndexedItem> list, PosterPalette pal, bool vertical, bool showBatteryDetails) {
+            int n = list.Count;
+            int cols;
+            if (vertical) {
+                cols = n == 1 ? 1 : (n <= 8 ? 2 : 3);
+            } else {
+                if (n <= 4) cols = n;
+                else if (n <= 6) cols = 3;
+                else cols = 4;
+            }
+            int rows = (int)Math.Ceiling((double)n / cols);
+            float gap = vertical ? 22f : 24f;
+            DrawCompactGrid(g, area, list, cols, rows, gap, pal, showBatteryDetails, 24f);
+        }
+
+        static void DrawCompactGrid(Graphics g, RectangleF area, IList<IndexedItem> items, int cols, int rows, float gap, PosterPalette pal, bool showBatteryDetails, float radius) {
+            if (items == null || items.Count == 0 || cols <= 0 || rows <= 0) return;
+            float cardW = (area.Width - gap * (cols - 1)) / cols;
+            float maxCardH = rows == 1 ? Math.Min(area.Height, 560f) : 480f;
+            float cardH = Math.Min(maxCardH, (area.Height - gap * (rows - 1)) / rows);
+            float totalH = rows * cardH + (rows - 1) * gap;
+            float startY = area.Y + Math.Max(0f, (area.Height - totalH) / 2f);
+
+            for (int i = 0; i < items.Count; i++) {
+                int r = i / cols;
+                int c = i % cols;
+                int inRow = Math.Min(cols, items.Count - r * cols);
+                float rowW = inRow * cardW + (inRow - 1) * gap;
+                float rowX = area.X + (area.Width - rowW) / 2f;
+                var rect = new RectangleF(rowX + c * (cardW + gap), startY + r * (cardH + gap), cardW, cardH);
+                DrawDevicePosterCard(g, rect, items[i], pal, showBatteryDetails, radius, false);
+            }
+        }
+
+        static void RenderShelfLayout(Graphics g, RectangleF area, List<IndexedItem> list, PosterPalette pal, bool vertical, bool showBatteryDetails) {
+            string[] secKeys = { "core", "control", "ambient" };
+            var groups = new List<KeyValuePair<string, List<IndexedItem>>>();
+            for (int s = 0; s < secKeys.Length; s++) {
+                var bucket = new List<IndexedItem>();
+                for (int i = 0; i < list.Count; i++) {
+                    if (ShowcaseKindCatalog.SectionFor(list[i].Item.Kind) == secKeys[s]) bucket.Add(list[i]);
+                }
+                if (bucket.Count > 0) groups.Add(new KeyValuePair<string, List<IndexedItem>>(secKeys[s], bucket));
+            }
+            if (groups.Count == 0) return;
+
+            int cols = vertical ? (list.Count <= 6 ? 1 : 2) : (list.Count <= 6 ? 2 : 3);
+            float gapX = vertical ? 18f : 20f;
+            float gapY = 14f;
+            float headerH = vertical ? 36f : 34f;
+            float groupGap = vertical ? 22f : 18f;
+
+            int totalRows = 0;
+            int totalRowGaps = 0;
+            for (int gi = 0; gi < groups.Count; gi++) {
+                int r = (int)Math.Ceiling((double)groups[gi].Value.Count / cols);
+                totalRows += r;
+                if (r > 1) totalRowGaps += (r - 1);
+            }
+            float overhead = groups.Count * headerH + Math.Max(0, groups.Count - 1) * groupGap + totalRowGaps * gapY;
+            float cardH = totalRows > 0 ? (area.Height - overhead) / totalRows : 110f;
+            float maxStripH = vertical ? 146f : 138f;
+            cardH = Math.Max(74f, Math.Min(maxStripH, cardH));
+
+            float contentH = groups.Count * headerH + Math.Max(0, groups.Count - 1) * groupGap + totalRows * cardH + totalRowGaps * gapY;
+            float curY = area.Y + Math.Max(0f, (area.Height - contentH) / 2f);
+            float cardW = (area.Width - gapX * (cols - 1)) / cols;
+
+            using (var secFont = new Font("Microsoft YaHei UI", vertical ? 17f : 16f, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var secBrush = new SolidBrush(pal.Accent))
+            using (var linePen = new Pen(Color.FromArgb(pal.Dark ? 55 : 40, pal.TextSub), 1.2f)) {
+                for (int gi = 0; gi < groups.Count; gi++) {
+                    string secLabel = ShowcaseKindCatalog.SectionLabelFor(groups[gi].Key);
+                    var bucket = groups[gi].Value;
+                    SizeF lblSz = g.MeasureString(secLabel, secFont);
+                    g.DrawString(secLabel, secFont, secBrush, area.X + 4f, curY + 5f);
+                    float lineStart = area.X + lblSz.Width + 16f;
+                    if (lineStart < area.Right - 20f) {
+                        g.DrawLine(linePen, lineStart, curY + headerH * 0.48f, area.Right, curY + headerH * 0.48f);
+                    }
+                    curY += headerH;
+
+                    int rows = (int)Math.Ceiling((double)bucket.Count / cols);
+                    for (int r = 0; r < rows; r++) {
+                        for (int c = 0; c < cols; c++) {
+                            int idx = r * cols + c;
+                            if (idx >= bucket.Count) break;
+                            var rect = new RectangleF(area.X + c * (cardW + gapX), curY, cardW, cardH);
+                            DrawShelfStripCard(g, rect, bucket[idx], pal, showBatteryDetails);
+                        }
+                        curY += cardH + (r < rows - 1 ? gapY : 0f);
+                    }
+                    curY += groupGap;
+                }
+            }
         }
 
         static void DrawAmbientGlow(Graphics g, RectangleF bounds, Color centerColor) {
@@ -356,113 +730,385 @@ namespace AtkBatteryTray {
                 using (var fill = new LinearGradientBrush(rect, pal.CardBg, pal.CardBgEnd, 145f)) {
                     g.FillPath(fill, path);
                 }
-                using (var pen = new Pen(pal.CardBorder, 1.8f)) {
+                using (var pen = new Pen(pal.CardBorder, 1.4f)) {
                     g.DrawPath(pen, path);
+                }
+            }
+            // Top specular hairline highlight
+            float inset = Math.Min(radius, rect.Width * 0.25f);
+            float lineW = rect.Width - inset * 2f;
+            if (lineW > 12f) {
+                var spRect = new RectangleF(rect.X + inset, rect.Y + 0.8f, lineW, 2f);
+                using (var spBrush = new LinearGradientBrush(spRect, Color.FromArgb(0, pal.Specular), Color.FromArgb(0, pal.Specular), 0f)) {
+                    var cb = new ColorBlend(3);
+                    cb.Colors = new[] { Color.FromArgb(0, pal.Specular), pal.Specular, Color.FromArgb(0, pal.Specular) };
+                    cb.Positions = new[] { 0f, 0.5f, 1f };
+                    spBrush.InterpolationColors = cb;
+                    using (var spPen = new Pen(spBrush, 1.2f)) {
+                        g.DrawLine(spPen, rect.X + inset, rect.Y + 1.0f, rect.Right - inset, rect.Y + 1.0f);
+                    }
                 }
             }
         }
 
-        static void DrawDevicePosterCard(Graphics g, RectangleF rect, DeskSetupPosterItem item, PosterPalette pal, bool showBatteryDetails) {
-            DrawPosterGlassRect(g, rect, pal, 28f);
+        static void DrawIndexTag(Graphics g, float rightX, float topY, int displayIndex, PosterPalette pal, float fontPx) {
+            string txt = displayIndex.ToString("00");
+            using (var f = new Font("Consolas", fontPx, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var b = new SolidBrush(Color.FromArgb(pal.Dark ? 125 : 115, pal.TextSub)))
+            using (var sf = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center }) {
+                g.DrawString(txt, f, b, new RectangleF(rightX - 38f, topY, 38f, fontPx + 8f), sf);
+            }
+        }
 
-            float innerPad = Math.Max(22f, rect.Width * 0.08f);
-            float imgAreaTop = rect.Y + innerPad + 10f;
-            float imgAreaH = rect.Height * 0.54f;
-            var imgArea = new RectangleF(rect.X + innerPad, imgAreaTop, rect.Width - innerPad * 2f, imgAreaH);
+        static void DrawKindChip(Graphics g, float x, float y, string kind, PosterPalette pal, float fontPx) {
+            string code = ShowcaseKindCatalog.BadgeCodeFor(kind);
+            using (var cf = new Font("Consolas", fontPx, FontStyle.Bold, GraphicsUnit.Pixel)) {
+                SizeF sz = g.MeasureString(code, cf);
+                float cw = sz.Width + 14f;
+                float ch = fontPx + 9f;
+                var rect = new RectangleF(x, y, cw, ch);
+                using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, ch / 2f))
+                using (var fill = new SolidBrush(Color.FromArgb(pal.Dark ? 42 : 24, pal.Accent)))
+                using (var pen = new Pen(Color.FromArgb(pal.Dark ? 105 : 74, pal.Accent), 1.1f)) {
+                    g.FillPath(fill, path);
+                    g.DrawPath(pen, path);
+                }
+                using (var tb = new SolidBrush(pal.Accent))
+                using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center }) {
+                    g.DrawString(code, cf, tb, rect, sf);
+                }
+            }
+        }
+
+        static List<string> ComposeSpecTags(DeskSetupPosterItem item, bool showBatteryDetails) {
+            var tags = new List<string>();
+            if (item.IsShowcase) {
+                if (!String.IsNullOrWhiteSpace(item.BadgeTag)) tags.Add(item.BadgeTag.Trim());
+                if (!String.IsNullOrWhiteSpace(item.SpecsText)) {
+                    string[] split = item.SpecsText.Split(new[] { '·', '|' }, StringSplitOptions.RemoveEmptyEntries);
+                    for (int i = 0; i < split.Length && tags.Count < 4; i++) {
+                        string s = split[i].Trim();
+                        if (s.Length > 0 && !tags.Contains(s)) tags.Add(s);
+                    }
+                }
+                if (!String.IsNullOrWhiteSpace(item.CompanionText) && tags.Count < 4) tags.Add(item.CompanionText.Trim());
+                if (tags.Count == 0) tags.Add(!String.IsNullOrWhiteSpace(item.StatusLine) ? item.StatusLine.Trim() : ShowcaseKindCatalog.LabelFor(item.Kind));
+            } else {
+                tags.Add(ShowcaseKindCatalog.LabelFor(item.Kind));
+                if (showBatteryDetails) {
+                    if (!String.IsNullOrWhiteSpace(item.EtaLine)) tags.Add(item.EtaLine.Trim());
+                    else if (!String.IsNullOrWhiteSpace(item.StatusLine)) tags.Add(item.StatusLine.Trim());
+                    tags.Add(item.Online ? "在线实时读取" : "离线缓存");
+                }
+            }
+            return tags;
+        }
+
+        static void DrawSpecTagRow(Graphics g, float x, float y, float maxW, float maxH, IList<string> tags, PosterPalette pal, float fontPx) {
+            if (tags == null || tags.Count == 0 || maxW < 40f || maxH < 18f) return;
+            using (var tf = new Font("Microsoft YaHei UI", fontPx, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var fill = new SolidBrush(Color.FromArgb(pal.Dark ? 34 : 20, pal.TextSub)))
+            using (var pen = new Pen(Color.FromArgb(pal.Dark ? 68 : 48, pal.TextSub), 1f))
+            using (var tb = new SolidBrush(pal.TextSub))
+            using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap }) {
+                float cx = x, cy = y;
+                float chipH = fontPx + 11f;
+                float gap = 8f;
+                for (int i = 0; i < tags.Count; i++) {
+                    string t = tags[i];
+                    if (String.IsNullOrWhiteSpace(t)) continue;
+                    SizeF sz = g.MeasureString(t, tf);
+                    float cw = Math.Min(maxW, sz.Width + 16f);
+                    if (cx > x && cx + cw > x + maxW) {
+                        cx = x;
+                        cy += chipH + 6f;
+                        if (cy + chipH > y + maxH) break;
+                    }
+                    var r = new RectangleF(cx, cy, cw, chipH);
+                    using (var p = VisualDesign.RoundRect(r.X, r.Y, r.Width, r.Height, 6f)) {
+                        g.FillPath(fill, p);
+                        g.DrawPath(pen, p);
+                    }
+                    g.DrawString(t, tf, tb, r, sf);
+                    cx += cw + gap;
+                }
+            }
+        }
+
+        static string ComposeDetailLine(DeskSetupPosterItem item, bool showBatteryDetails) {
+            if (item.IsShowcase) {
+                var parts = new List<string>();
+                if (!String.IsNullOrWhiteSpace(item.BadgeTag)) parts.Add(item.BadgeTag.Trim());
+                if (!String.IsNullOrWhiteSpace(item.SpecsText)) parts.Add(item.SpecsText.Trim());
+                if (!String.IsNullOrWhiteSpace(item.CompanionText)) parts.Add(item.CompanionText.Trim());
+                if (parts.Count > 0) return String.Join(" · ", parts.ToArray());
+                return !String.IsNullOrWhiteSpace(item.StatusLine) ? item.StatusLine : ShowcaseKindCatalog.LabelFor(item.Kind);
+            }
+            if (!showBatteryDetails) return ShowcaseKindCatalog.LabelFor(item.Kind);
+            if (!String.IsNullOrWhiteSpace(item.EtaLine)) return item.EtaLine;
+            if (!String.IsNullOrWhiteSpace(item.StatusLine)) return item.StatusLine;
+            return item.Online ? "在线" : "离线缓存";
+        }
+
+        static void DrawIconPedestal(Graphics g, RectangleF box, string kind, PosterPalette pal) {
+            float sz = Math.Min(box.Width, box.Height);
+            var sq = new RectangleF(box.X + (box.Width - sz) / 2f, box.Y + (box.Height - sz) / 2f, sz, sz);
+            float radius = Math.Max(14f, sz * 0.24f);
+            using (var path = VisualDesign.RoundRect(sq.X, sq.Y, sq.Width, sq.Height, radius)) {
+                using (var bg = new LinearGradientBrush(sq, Color.FromArgb(pal.Dark ? 44 : 26, pal.Accent), Color.FromArgb(pal.Dark ? 14 : 10, pal.TextSub), 135f)) {
+                    g.FillPath(bg, path);
+                }
+                using (var glowPath = new GraphicsPath()) {
+                    var glowRect = new RectangleF(sq.X - sz * 0.1f, sq.Y - sz * 0.1f, sz * 1.2f, sz * 1.2f);
+                    glowPath.AddEllipse(glowRect);
+                    using (var pgb = new PathGradientBrush(glowPath)) {
+                        pgb.CenterColor = Color.FromArgb(pal.Dark ? 52 : 28, pal.Accent);
+                        pgb.SurroundColors = new[] { Color.FromArgb(0, pal.Accent) };
+                        var prev = g.Clip;
+                        g.SetClip(path, CombineMode.Intersect);
+                        g.FillPath(pgb, glowPath);
+                        g.Clip = prev;
+                    }
+                }
+                using (var pen = new Pen(Color.FromArgb(pal.Dark ? 96 : 70, pal.Accent), 1.4f)) {
+                    g.DrawPath(pen, path);
+                }
+            }
+            float symSz = sz * 0.48f;
+            CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(kind), new RectangleF(sq.X + (sz - symSz) / 2f, sq.Y + (sz - symSz) / 2f, symSz, symSz), pal.Accent);
+        }
+
+        static void DrawHorizontalHeroCard(Graphics g, RectangleF rect, IndexedItem idxItem, PosterPalette pal, bool showBatteryDetails) {
+            var item = idxItem.Item;
+            DrawPosterGlassRect(g, rect, pal, 24f);
+            bool compact = rect.Height < 210f;
+            float pad = Math.Max(16f, Math.Min(28f, rect.Height * 0.09f));
+            float visualSide = Math.Min(rect.Width * 0.36f, rect.Height - pad * 2f);
+            var imgArea = new RectangleF(rect.X + pad, rect.Y + (rect.Height - visualSide) / 2f, visualSide, visualSide);
 
             bool drewImage = false;
             if (!String.IsNullOrEmpty(item.CustomImagePath)) {
-                drewImage = CustomDeviceCardImageStore.TryDrawImageFileForPoster(g, item.CustomImagePath, imgArea, item.CustomImageFit, 18f);
+                drewImage = CustomDeviceCardImageStore.TryDrawImageFileForPoster(g, item.CustomImagePath, imgArea, item.CustomImageFit, 16f);
             }
             if (!drewImage) {
-                float ringSize = Math.Min(imgArea.Width, imgArea.Height) * 0.72f;
-                var ringRect = new RectangleF(imgArea.X + (imgArea.Width - ringSize) / 2f, imgArea.Y + (imgArea.Height - ringSize) / 2f, ringSize, ringSize);
-                Color ringColor = (!item.IsShowcase && item.Online && item.Percent.HasValue)
-                    ? ThemePalette.LevelColor(item.Percent, pal.Dark)
-                    : pal.Accent;
-                using (var trackPen = new Pen(Color.FromArgb(pal.Dark ? 45 : 32, pal.TextSub), Math.Max(8f, ringSize * 0.085f))) {
-                    g.DrawEllipse(trackPen, ringRect);
-                }
-                if (!item.IsShowcase && item.Online && item.Percent.HasValue) {
-                    float sweep = Math.Max(6f, Math.Min(360f, item.Percent.Value * 3.6f));
-                    using (var arcPen = new Pen(ringColor, Math.Max(8f, ringSize * 0.085f)) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
-                        g.DrawArc(arcPen, ringRect, -90f, sweep);
-                    }
-                    if (showBatteryDetails) {
-                        using (var pctFont = new Font("Microsoft YaHei UI", Math.Max(26f, ringSize * 0.25f), FontStyle.Bold, GraphicsUnit.Pixel))
-                        using (var pb = new SolidBrush(pal.TextMain))
-                        using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center }) {
-                            g.DrawString(item.Percent.Value + "%", pctFont, pb, ringRect, sf);
-                        }
-                    }
+                if (showBatteryDetails && !item.IsShowcase && item.Online && item.Percent.HasValue) {
+                    DrawBatteryRing(g, imgArea, item, pal);
                 } else {
-                    float iconSz = ringSize * 0.34f;
-                    CompactRenderer.DrawSymbol(g, item.Kind ?? "device", new RectangleF(ringRect.X + (ringRect.Width - iconSz) / 2f, ringRect.Y + (ringRect.Height - iconSz) / 2f, iconSz, iconSz), pal.TextSub);
-                }
-            } else if (showBatteryDetails && !item.IsShowcase && item.Percent.HasValue) {
-                // Floating battery pill on custom photo corner
-                string pText = (item.Charging ? "⚡ " : "") + item.Percent.Value + "%";
-                Color badgeCol = item.Online ? ThemePalette.LevelColor(item.Percent, pal.Dark) : pal.TextSub;
-                using (var pf = new Font("Microsoft YaHei UI", Math.Max(18f, Math.Min(26f, rect.Width * 0.068f)), FontStyle.Bold, GraphicsUnit.Pixel)) {
-                    SizeF sz = g.MeasureString(pText, pf);
-                    float bw = sz.Width + 24f;
-                    float bh = sz.Height + 10f;
-                    var pill = new RectangleF(rect.Right - innerPad - bw, rect.Y + innerPad, bw, bh);
-                    using (var path = VisualDesign.RoundRect(pill.X, pill.Y, pill.Width, pill.Height, bh / 2f))
-                    using (var fill = new SolidBrush(Color.FromArgb(pal.Dark ? 215 : 235, pal.Dark ? Color.FromArgb(18, 22, 30) : Color.White)))
-                    using (var pen = new Pen(Color.FromArgb(165, badgeCol), 1.8f)) {
-                        g.FillPath(fill, path);
-                        g.DrawPath(pen, path);
-                    }
-                    using (var tb = new SolidBrush(badgeCol))
-                    using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center }) {
-                        g.DrawString(pText, pf, tb, pill, sf);
-                    }
+                    DrawIconPedestal(g, imgArea, item.Kind, pal);
                 }
             }
 
-            // Device title & status footer
-            float textY = imgArea.Bottom + 18f;
-            float textW = rect.Width - innerPad * 2f;
-            using (var nameFont = new Font("Microsoft YaHei UI", Math.Max(22f, Math.Min(32f, rect.Width * 0.082f)), FontStyle.Bold, GraphicsUnit.Pixel))
-            using (var subFont = new Font("Microsoft YaHei UI", Math.Max(16f, Math.Min(22f, rect.Width * 0.056f)), FontStyle.Regular, GraphicsUnit.Pixel))
+            float textX = imgArea.Right + Math.Max(18f, pad * 0.9f);
+            float textW = Math.Max(80f, rect.Right - pad - textX);
+            float topRowY = rect.Y + pad;
+
+            DrawKindChip(g, textX, topRowY, item.Kind, pal, compact ? 11.5f : 13f);
+            if (showBatteryDetails && !item.IsShowcase && item.Percent.HasValue) {
+                DrawBatteryPill(g, rect.Right - pad, topRowY - 1f, item, pal, compact ? 14f : 16f);
+            } else {
+                DrawIndexTag(g, rect.Right - pad, topRowY, idxItem.DisplayIndex, pal, compact ? 12f : 14f);
+            }
+
+            float nameY = topRowY + (compact ? 28f : 34f);
+            float namePx = compact
+                ? Math.Max(18f, Math.Min(24f, textW * 0.07f))
+                : Math.Max(22f, Math.Min(34f, textW * 0.082f));
+            bool hasBar = showBatteryDetails && !item.IsShowcase && item.Percent.HasValue;
+            float barReserve = hasBar ? 18f : 0f;
+            float maxTextH = Math.Max(36f, rect.Bottom - pad - barReserve - nameY);
+
+            using (var nameFont = new Font("Microsoft YaHei UI", namePx, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var nameBrush = new SolidBrush(pal.TextMain))
+            using (var sfWrap = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = compact ? StringFormatFlags.NoWrap : 0 }) {
+                float nameBoxH = compact ? (namePx + 8f) : Math.Min(maxTextH * 0.56f, namePx * 2.5f);
+                g.DrawString(item.Name ?? "装备", nameFont, nameBrush, new RectangleF(textX, nameY, textW, nameBoxH), sfWrap);
+                SizeF measured = g.MeasureString(item.Name ?? "装备", nameFont, (int)textW, sfWrap);
+                float tagsY = nameY + Math.Min(nameBoxH, measured.Height + (compact ? 6f : 10f));
+                float tagsH = Math.Max(0f, rect.Bottom - pad - barReserve - tagsY);
+                if (tagsH >= 20f) {
+                    var tags = ComposeSpecTags(item, showBatteryDetails);
+                    DrawSpecTagRow(g, textX, tagsY, textW, tagsH, tags, pal, compact ? 11.5f : 13.5f);
+                }
+            }
+
+            if (hasBar) {
+                DrawEnergyBar(g, new RectangleF(textX, rect.Bottom - pad - 8f, textW, 7f), item, pal);
+            }
+        }
+
+        static void DrawShelfStripCard(Graphics g, RectangleF rect, IndexedItem idxItem, PosterPalette pal, bool showBatteryDetails) {
+            var item = idxItem.Item;
+            DrawPosterGlassRect(g, rect, pal, 16f);
+            float pad = Math.Max(10f, rect.Height * 0.14f);
+            float iconBoxSz = Math.Max(42f, rect.Height - pad * 2f);
+            var visualRect = new RectangleF(rect.X + pad, rect.Y + (rect.Height - iconBoxSz) / 2f, iconBoxSz, iconBoxSz);
+
+            bool drewImage = false;
+            if (!String.IsNullOrEmpty(item.CustomImagePath)) {
+                drewImage = CustomDeviceCardImageStore.TryDrawImageFileForPoster(g, item.CustomImagePath, visualRect, item.CustomImageFit, 10f);
+            }
+            if (!drewImage) {
+                DrawIconPedestal(g, visualRect, item.Kind, pal);
+            }
+
+            float rightReserve = 34f;
+            if (showBatteryDetails && !item.IsShowcase && item.Percent.HasValue) {
+                rightReserve = Math.Max(72f, rect.Width * 0.19f);
+                DrawBatteryPill(g, rect.Right - pad, rect.Y + (rect.Height - 28f) / 2f, item, pal, 15f);
+            } else {
+                DrawIndexTag(g, rect.Right - pad, rect.Y + 8f, idxItem.DisplayIndex, pal, 11.5f);
+            }
+
+            float textX = visualRect.Right + 13f;
+            float textW = Math.Max(50f, rect.Right - pad - rightReserve - textX);
+            float namePx = Math.Max(15.5f, Math.Min(22f, rect.Height * 0.22f));
+            float subPx = Math.Max(11.5f, Math.Min(14.5f, rect.Height * 0.145f));
+            bool hasBar = showBatteryDetails && !item.IsShowcase && item.Percent.HasValue;
+            float barReserve = hasBar ? 10f : 0f;
+            float topY = rect.Y + (rect.Height - barReserve - (namePx + subPx + 12f)) / 2f;
+
+            using (var nameFont = new Font("Microsoft YaHei UI", namePx, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var subFont = new Font("Microsoft YaHei UI", subPx, FontStyle.Regular, GraphicsUnit.Pixel))
             using (var nameBrush = new SolidBrush(pal.TextMain))
             using (var subBrush = new SolidBrush(pal.TextSub))
-            using (var sf = new StringFormat { Alignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap }) {
-                g.DrawString(item.Name ?? "外设", nameFont, nameBrush, new RectangleF(rect.X + innerPad, textY, textW, 42f), sf);
-                if (showBatteryDetails) {
-                    string line;
-                    if (item.IsShowcase) {
-                        var parts = new List<string>();
-                        if (!String.IsNullOrWhiteSpace(item.BadgeTag)) parts.Add(item.BadgeTag.Trim());
-                        if (!String.IsNullOrWhiteSpace(item.SpecsText)) parts.Add(item.SpecsText.Trim());
-                        if (!String.IsNullOrWhiteSpace(item.CompanionText)) parts.Add(item.CompanionText.Trim());
-                        line = parts.Count > 0 ? String.Join(" · ", parts.ToArray()) : (!String.IsNullOrWhiteSpace(item.StatusLine) ? item.StatusLine : "桌面展示");
-                    } else {
-                        line = !String.IsNullOrWhiteSpace(item.EtaLine)
-                            ? item.EtaLine
-                            : (!String.IsNullOrWhiteSpace(item.StatusLine) ? item.StatusLine : (item.Online ? "在线" : "离线缓存"));
-                    }
-                    g.DrawString(line, subFont, subBrush, new RectangleF(rect.X + innerPad, textY + 42f, textW, 32f), sf);
+            using (var sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap }) {
+                g.DrawString(item.Name ?? "装备", nameFont, nameBrush, new RectangleF(textX, topY, textW, namePx + 6f), sf);
+                string meta = ShowcaseKindCatalog.LabelFor(item.Kind);
+                string detail = ComposeDetailLine(item, showBatteryDetails);
+                if (!String.IsNullOrEmpty(detail) && detail != meta) meta = meta + " · " + detail;
+                g.DrawString(meta, subFont, subBrush, new RectangleF(textX, topY + namePx + 7f, textW, subPx + 6f), sf);
+            }
+
+            if (hasBar) {
+                DrawEnergyBar(g, new RectangleF(textX, rect.Bottom - Math.Max(7f, pad * 0.6f) - 4f, textW, 4f), item, pal);
+            }
+        }
+
+        static void DrawDevicePosterCard(Graphics g, RectangleF rect, IndexedItem idxItem, PosterPalette pal, bool showBatteryDetails, float radius, bool isHero) {
+            var item = idxItem.Item;
+            DrawPosterGlassRect(g, rect, pal, radius);
+            float innerPad = Math.Max(14f, Math.Min(26f, Math.Min(rect.Width, rect.Height) * 0.07f));
+            bool compactCard = !isHero && (rect.Width < 330f || rect.Height < 290f);
+
+            DrawKindChip(g, rect.X + innerPad, rect.Y + innerPad, item.Kind, pal, isHero ? 13.5f : (compactCard ? 10f : 11.5f));
+            bool hasPhoto = !String.IsNullOrEmpty(item.CustomImagePath);
+            bool hasBar = showBatteryDetails && !item.IsShowcase && item.Percent.HasValue;
+            if (hasPhoto && hasBar) {
+                DrawBatteryPill(g, rect.Right - innerPad, rect.Y + innerPad - 1f, item, pal, isHero ? 17f : (compactCard ? 12.5f : 15f));
+            } else {
+                DrawIndexTag(g, rect.Right - innerPad, rect.Y + innerPad + 1f, idxItem.DisplayIndex, pal, isHero ? 14f : (compactCard ? 11f : 12.5f));
+            }
+
+            float chipBandH = isHero ? 28f : (compactCard ? 21f : 25f);
+            float namePx;
+            float subPx;
+            if (isHero) {
+                namePx = 32f;
+                subPx = 18.5f;
+            } else if (compactCard) {
+                namePx = Math.Max(13.5f, Math.Min(20f, Math.Min(rect.Width * 0.062f, rect.Height * 0.11f)));
+                subPx = Math.Max(11f, Math.Min(14.5f, Math.Min(rect.Width * 0.042f, rect.Height * 0.075f)));
+            } else {
+                namePx = Math.Max(16f, Math.Min(25f, rect.Width * 0.068f));
+                subPx = Math.Max(12f, Math.Min(17f, rect.Width * 0.046f));
+            }
+            bool showSub = showBatteryDetails || item.IsShowcase;
+            float barH = hasBar ? (compactCard ? 5f : 7f) : 0f;
+            float barGap = hasBar ? (compactCard ? 9f : 13f) : 0f;
+            float textGap = compactCard ? 7f : 11f;
+            float nameGap = compactCard ? 3f : 6f;
+            float nameLineH = namePx + 6f;
+            float subLineH = showSub ? (subPx + 6f) : 0f;
+            float footerReserve = textGap + nameLineH + (showSub ? (nameGap + subLineH) : 0f) + barGap + barH;
+
+            float imgAreaTop = rect.Y + innerPad + chipBandH + (compactCard ? 6f : 10f);
+            float imgAreaH = Math.Max(42f, rect.Bottom - innerPad - footerReserve - imgAreaTop);
+            var imgArea = new RectangleF(rect.X + innerPad, imgAreaTop, rect.Width - innerPad * 2f, imgAreaH);
+
+            bool drewImage = false;
+            if (hasPhoto) {
+                drewImage = CustomDeviceCardImageStore.TryDrawImageFileForPoster(g, item.CustomImagePath, imgArea, item.CustomImageFit, 14f);
+            }
+            if (!drewImage) {
+                float visualSize = Math.Min(imgArea.Width, imgArea.Height) * (isHero ? 0.72f : 0.86f);
+                var visualRect = new RectangleF(imgArea.X + (imgArea.Width - visualSize) / 2f, imgArea.Y + (imgArea.Height - visualSize) / 2f, visualSize, visualSize);
+                if (showBatteryDetails && !item.IsShowcase && item.Online && item.Percent.HasValue) {
+                    DrawBatteryRing(g, visualRect, item, pal);
+                } else {
+                    DrawIconPedestal(g, visualRect, item.Kind, pal);
                 }
             }
 
-            // Bottom subtle energy bar for battery items
-            if (showBatteryDetails && !item.IsShowcase && item.Percent.HasValue) {
-                float barH = 8f;
-                float barY = rect.Bottom - innerPad - barH;
-                var track = new RectangleF(rect.X + innerPad, barY, textW, barH);
-                using (var tp = VisualDesign.RoundRect(track.X, track.Y, track.Width, track.Height, barH / 2f))
-                using (var tbr = new SolidBrush(Color.FromArgb(pal.Dark ? 45 : 30, pal.TextSub))) {
-                    g.FillPath(tbr, tp);
+            float textY = imgArea.Bottom + textGap;
+            float textW = rect.Width - innerPad * 2f;
+
+            using (var nameFont = new Font("Microsoft YaHei UI", namePx, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var subFont = new Font("Microsoft YaHei UI", subPx, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var nameBrush = new SolidBrush(pal.TextMain))
+            using (var subBrush = new SolidBrush(pal.TextSub))
+            using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap }) {
+                g.DrawString(item.Name ?? "外设", nameFont, nameBrush, new RectangleF(rect.X + innerPad, textY, textW, nameLineH), sf);
+                if (showSub) {
+                    string line = ComposeDetailLine(item, showBatteryDetails);
+                    g.DrawString(line, subFont, subBrush, new RectangleF(rect.X + innerPad, textY + nameLineH + nameGap, textW, subLineH), sf);
                 }
-                float fillW = Math.Max(barH, textW * Math.Max(0, Math.Min(100, item.Percent.Value)) / 100f);
-                var fg = new RectangleF(track.X, track.Y, fillW, barH);
-                Color barCol = item.Online ? ThemePalette.LevelColor(item.Percent, pal.Dark) : pal.TextSub;
-                using (var fp = VisualDesign.RoundRect(fg.X, fg.Y, fg.Width, fg.Height, barH / 2f))
-                using (var fbr = new SolidBrush(barCol)) {
-                    g.FillPath(fbr, fp);
+            }
+
+            if (hasBar) {
+                DrawEnergyBar(g, new RectangleF(rect.X + innerPad, rect.Bottom - innerPad - barH, textW, barH), item, pal);
+            }
+        }
+
+        static void DrawBatteryRing(Graphics g, RectangleF ringRect, DeskSetupPosterItem item, PosterPalette pal) {
+            float ringSize = ringRect.Width;
+            Color ringColor = ThemePalette.LevelColor(item.Percent, pal.Dark);
+            float stroke = Math.Max(5f, ringSize * 0.082f);
+            using (var trackPen = new Pen(Color.FromArgb(pal.Dark ? 45 : 32, pal.TextSub), stroke)) {
+                g.DrawEllipse(trackPen, ringRect);
+            }
+            float sweep = Math.Max(6f, Math.Min(360f, item.Percent.Value * 3.6f));
+            using (var arcPen = new Pen(ringColor, stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
+                g.DrawArc(arcPen, ringRect, -90f, sweep);
+            }
+            using (var pctFont = new Font("Microsoft YaHei UI", Math.Max(15f, ringSize * 0.25f), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var pb = new SolidBrush(pal.TextMain))
+            using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center }) {
+                g.DrawString(item.Percent.Value + "%", pctFont, pb, ringRect, sf);
+            }
+        }
+
+        static void DrawBatteryPill(Graphics g, float rightX, float topY, DeskSetupPosterItem item, PosterPalette pal, float fontPx) {
+            string pText = (item.Charging ? "⚡ " : "") + item.Percent.Value + "%";
+            Color badgeCol = item.Online ? ThemePalette.LevelColor(item.Percent, pal.Dark) : pal.TextSub;
+            using (var pf = new Font("Microsoft YaHei UI", fontPx, FontStyle.Bold, GraphicsUnit.Pixel)) {
+                SizeF sz = g.MeasureString(pText, pf);
+                float bw = sz.Width + 16f;
+                float bh = fontPx + 11f;
+                var pill = new RectangleF(rightX - bw, topY, bw, bh);
+                using (var path = VisualDesign.RoundRect(pill.X, pill.Y, pill.Width, pill.Height, bh / 2f))
+                using (var fill = new SolidBrush(Color.FromArgb(pal.Dark ? 215 : 235, pal.Dark ? Color.FromArgb(18, 22, 30) : Color.White)))
+                using (var pen = new Pen(Color.FromArgb(165, badgeCol), 1.5f)) {
+                    g.FillPath(fill, path);
+                    g.DrawPath(pen, path);
                 }
+                using (var tb = new SolidBrush(badgeCol))
+                using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center }) {
+                    g.DrawString(pText, pf, tb, pill, sf);
+                }
+            }
+        }
+
+        static void DrawEnergyBar(Graphics g, RectangleF track, DeskSetupPosterItem item, PosterPalette pal) {
+            using (var tp = VisualDesign.RoundRect(track.X, track.Y, track.Width, track.Height, track.Height / 2f))
+            using (var tbr = new SolidBrush(Color.FromArgb(pal.Dark ? 45 : 30, pal.TextSub))) {
+                g.FillPath(tbr, tp);
+            }
+            float fillW = Math.Max(track.Height, track.Width * Math.Max(0, Math.Min(100, item.Percent.Value)) / 100f);
+            var fg = new RectangleF(track.X, track.Y, fillW, track.Height);
+            Color barCol = item.Online ? ThemePalette.LevelColor(item.Percent, pal.Dark) : pal.TextSub;
+            using (var fp = VisualDesign.RoundRect(fg.X, fg.Y, fg.Width, fg.Height, track.Height / 2f))
+            using (var fbr = new SolidBrush(barCol)) {
+                g.FillPath(fbr, fp);
             }
         }
     }

@@ -688,6 +688,30 @@ static class AudioSettingsTests {
                 Check(capLoaded.ShowcaseDevices.Count==48&&capLoaded.ShowcaseDevices[0].Id=="showcase:custom:ITEM0000","Validate enforces showcase: prefix, dedup, and 48-card cap");
                 Check(DeviceSettings.RemoveShowcaseDevice(capLoaded,"showcase:custom:ITEM0000")&&DeviceSettings.FindShowcaseDevice(capLoaded,"showcase:custom:ITEM0000")==null,"RemoveShowcaseDevice removes entry cleanly");
 
+                // Phase 1: 9 new showcase hardware/desk categories & deterministic hardware showcase key persistence
+                string[] newKinds=new[]{"monitor","gpu","cpu","pc_case","mousepad","lightbar","dock","audio_interface","chair"};
+                var hwPref=new AudioBindings();
+                string hwKeyA=DeviceSettings.BuildHardwareShowcaseKey("gpu","NVIDIA GeForce RTX 4090");
+                string hwKeyB=DeviceSettings.BuildHardwareShowcaseKey("gpu","nvidia geforce rtx 4090");
+                Check(hwKeyA==hwKeyB&&AudioBindings.IsShowcaseDeviceKey(hwKeyA)&&hwKeyA.StartsWith("showcase:hw:gpu:",StringComparison.Ordinal),"BuildHardwareShowcaseKey is deterministic and valid");
+                for(int ki=0;ki<newKinds.Length;ki++) {
+                    DeviceSettings.UpsertShowcaseDevice(hwPref,new ShowcaseDeviceEntry {
+                        Id=DeviceSettings.BuildHardwareShowcaseKey(newKinds[ki],"sample-"+ki),
+                        Name="Sample "+newKinds[ki],
+                        Kind=newKinds[ki],
+                        Subtitle="测试副标题",
+                        SpecsText="测试规格",
+                        AudioRole="none",
+                        ShowInTrayPanel=false
+                    },true);
+                }
+                DeviceSettings.SaveBindings(scPath,hwPref);
+                var hwLoaded=DeviceSettings.LoadBindings(scPath);
+                Check(hwLoaded.ShowcaseDevices.Count==newKinds.Length,"all 9 new showcase kinds persist count");
+                for(int ki=0;ki<newKinds.Length;ki++) {
+                    Check(hwLoaded.ShowcaseDevices[ki].Kind==newKinds[ki],"showcase kind roundtrips: "+newKinds[ki]);
+                }
+
                 // Order 80/81/82: WebhookAlert, SceneAutomation, and PopupDeviceVisualMode
                 var proCfg=new AudioBindings();
                 Check(proCfg.PopupDeviceVisualMode=="photo","PopupDeviceVisualMode defaults to photo");

@@ -106,7 +106,8 @@ namespace AtkBatteryTray {
         }
 
         internal static string SymbolForKind(string kind) {
-            if (kind == "mouse" || kind == "headset" || kind == "speaker" || kind == "keyboard" || kind == "gamepad" || kind == "earbuds" || kind == "phone" || kind == "mic") return kind;
+            if (kind == "mouse" || kind == "headset" || kind == "speaker" || kind == "keyboard" || kind == "gamepad" || kind == "earbuds" || kind == "phone" || kind == "mic" ||
+                kind == "monitor" || kind == "gpu" || kind == "cpu" || kind == "pc_case" || kind == "mousepad" || kind == "lightbar" || kind == "dock" || kind == "audio_interface" || kind == "chair") return kind;
             return "power";
         }
 

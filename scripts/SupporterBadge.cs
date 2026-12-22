@@ -1021,6 +1021,116 @@ namespace AtkBattery {
         }
     }
 
+    // 支持者联网 POST 共用助手：启动 TLS 1.2/1.3、关闭 CRL 阻塞与 Expect:100-continue、瞬态错误自动重试并细分网络诊断。
+    internal static class SupporterHttpHelper {
+        internal const int DefaultMaxTransientRetries=2;
+        static int retryDelayMs=600;
+        internal static int RetryDelayMs {
+            get { return retryDelayMs; }
+            set { retryDelayMs=value<0?0:value; }
+        }
+
+        internal static bool IsTransientStatus(System.Net.WebExceptionStatus status) {
+            return status==System.Net.WebExceptionStatus.Timeout
+                ||status==System.Net.WebExceptionStatus.ConnectFailure
+                ||status==System.Net.WebExceptionStatus.ConnectionClosed
+                ||status==System.Net.WebExceptionStatus.ReceiveFailure
+                ||status==System.Net.WebExceptionStatus.SendFailure
+                ||status==System.Net.WebExceptionStatus.KeepAliveFailure
+                ||status==System.Net.WebExceptionStatus.PipelineFailure
+                ||status==System.Net.WebExceptionStatus.SecureChannelFailure
+                ||status==System.Net.WebExceptionStatus.NameResolutionFailure
+                ||status==System.Net.WebExceptionStatus.TrustFailure;
+        }
+
+        internal static SupporterActivationHttpResponse SendJsonPost(string url,string jsonBody,int timeoutMs,int maxResponseBytes,string diagnosticScope,Func<string,string,SupporterActivationHttpResponse> transportOverride,out System.Net.WebExceptionStatus? lastNetStatus,out string lastErrorType) {
+            lastNetStatus=null;
+            lastErrorType=null;
+            UpdateHttp.ConfigureTls();
+            byte[] payload=Encoding.UTF8.GetBytes(jsonBody??"{}");
+            for(int attempt=0;attempt<=DefaultMaxTransientRetries;attempt++) {
+                try {
+                    if(transportOverride!=null) {
+                        var overridden=transportOverride(url,jsonBody);
+                        if(overridden!=null)return overridden;
+                        return null;
+                    }
+                    var req=(System.Net.HttpWebRequest)System.Net.WebRequest.Create(url);
+                    req.Method="POST";
+                    req.Timeout=timeoutMs;
+                    req.ReadWriteTimeout=timeoutMs;
+                    req.AllowAutoRedirect=false;
+                    req.UserAgent="MyFinderDeviceBattery/"+AppRuntime.Version;
+                    req.UseDefaultCredentials=false;
+                    req.Credentials=null;
+                    req.AutomaticDecompression=System.Net.DecompressionMethods.None;
+                    req.ServicePoint.Expect100Continue=false;
+                    if(attempt>0)req.KeepAlive=false;
+                    req.ContentType="application/json; charset=utf-8";
+                    req.Accept="application/json";
+                    req.ContentLength=payload.Length;
+                    using(var reqStream=req.GetRequestStream()) {
+                        reqStream.Write(payload,0,payload.Length);
+                    }
+                    using(var resp=(System.Net.HttpWebResponse)req.GetResponse()) {
+                        return new SupporterActivationHttpResponse((int)resp.StatusCode,ReadBoundedText(resp.GetResponseStream(),maxResponseBytes));
+                    }
+                }catch(System.Net.WebException wex) {
+                    var errResp=wex.Response as System.Net.HttpWebResponse;
+                    if(errResp!=null) {
+                        using(errResp) {
+                            return new SupporterActivationHttpResponse((int)errResp.StatusCode,ReadBoundedText(errResp.GetResponseStream(),maxResponseBytes));
+                        }
+                    }
+                    lastNetStatus=wex.Status;
+                    lastErrorType=wex.GetType().Name;
+                    SafeDiagnostic.Transition(diagnosticScope,"net_err:"+wex.Status+":a"+attempt);
+                    if(!IsTransientStatus(wex.Status)||attempt>=DefaultMaxTransientRetries)return null;
+                    int waitMs=retryDelayMs*(attempt+1);
+                    if(waitMs>0)System.Threading.Thread.Sleep(waitMs);
+                }catch(Exception ex) {
+                    lastErrorType=ex.GetType().Name;
+                    SafeDiagnostic.Transition(diagnosticScope,"http_err:"+ex.GetType().Name+":a"+attempt);
+                    return null;
+                }
+            }
+            return null;
+        }
+
+        internal static string FormatNetworkError(string serviceLabel,System.Net.WebExceptionStatus? status,string errorType) {
+            if(!status.HasValue) {
+                return "无法连接"+serviceLabel+"（fb.ugnas.cc），请检查网络后重试。";
+            }
+            var st=status.Value;
+            if(st==System.Net.WebExceptionStatus.SecureChannelFailure||st==System.Net.WebExceptionStatus.TrustFailure) {
+                return "无法与"+serviceLabel+"（fb.ugnas.cc）建立安全连接（TLS 握手失败），请检查系统时间或代理/安全软件 HTTPS 扫描设置后重试。";
+            }
+            if(st==System.Net.WebExceptionStatus.Timeout) {
+                return "连接"+serviceLabel+"（fb.ugnas.cc）超时，请检查当前网络后重试。";
+            }
+            if(st==System.Net.WebExceptionStatus.NameResolutionFailure) {
+                return "无法解析"+serviceLabel+"域名（fb.ugnas.cc），请检查 DNS 或网络连接后重试。";
+            }
+            if(st==System.Net.WebExceptionStatus.ProxyNameResolutionFailure) {
+                return "系统代理异常，无法访问"+serviceLabel+"（fb.ugnas.cc），请检查代理设置后重试。";
+            }
+            return "无法连接"+serviceLabel+"（fb.ugnas.cc，状态："+st+"），请检查网络后重试。";
+        }
+
+        static string ReadBoundedText(Stream stream,int maxResponseBytes) {
+            if(stream==null)return "";
+            using(var ms=new MemoryStream()) {
+                byte[] buf=new byte[2048];
+                int read;
+                while((read=stream.Read(buf,0,buf.Length))>0) {
+                    if(ms.Length+read>maxResponseBytes)break;
+                    ms.Write(buf,0,read);
+                }
+                return Encoding.UTF8.GetString(ms.ToArray());
+            }
+        }
+    }
+
     // 方案 A：首次联网绑定设备并签发本地离线票据；支持每 90 天自助换机解绑 1 次。
     internal static class SupporterActivationClient {
         internal const int TimeoutMs=15000;
@@ -1035,9 +1145,11 @@ namespace AtkBattery {
             }
             var reqDto=new SupporterActivationRequestDto {Schema=1,Token=cleanToken,DeviceId=devId};
             string bodyJson=SerializeRequest(reqDto);
-            var resp=SendPost(UpdateTrust.SupporterActivateUrl,bodyJson);
+            System.Net.WebExceptionStatus? netStatus;
+            string errType;
+            var resp=SupporterHttpHelper.SendJsonPost(UpdateTrust.SupporterActivateUrl,bodyJson,TimeoutMs,MaxResponseBytes,"supporter_activation",TransportOverride,out netStatus,out errType);
             if(resp==null) {
-                return new SupporterActivationResult(false,null,0,0,false,false,"network","无法连接激活服务器（fb.ugnas.cc），请检查网络后重试。");
+                return new SupporterActivationResult(false,null,0,0,false,false,"network",SupporterHttpHelper.FormatNetworkError("激活服务器",netStatus,errType));
             }
             var dto=ParseResponse(resp.Body);
             if(resp.StatusCode==200&&dto!=null&&!String.IsNullOrWhiteSpace(dto.Lease)) {
@@ -1059,9 +1171,11 @@ namespace AtkBattery {
             }
             var reqDto=new SupporterActivationRequestDto {Schema=1,Token=cleanToken,DeviceId=devId};
             string bodyJson=SerializeRequest(reqDto);
-            var resp=SendPost(UpdateTrust.SupporterDeactivateUrl,bodyJson);
+            System.Net.WebExceptionStatus? netStatus;
+            string errType;
+            var resp=SupporterHttpHelper.SendJsonPost(UpdateTrust.SupporterDeactivateUrl,bodyJson,TimeoutMs,MaxResponseBytes,"supporter_activation",TransportOverride,out netStatus,out errType);
             if(resp==null) {
-                return new SupporterActivationResult(false,null,0,0,false,false,"network","无法连接激活服务器（fb.ugnas.cc），请检查网络后重试。");
+                return new SupporterActivationResult(false,null,0,0,false,false,"network",SupporterHttpHelper.FormatNetworkError("激活服务器",netStatus,errType));
             }
             var dto=ParseResponse(resp.Body);
             if(resp.StatusCode==200&&dto!=null) {
@@ -1114,53 +1228,6 @@ namespace AtkBattery {
             }catch(Exception ex) {
                 SafeDiagnostic.Transition("supporter_activation","parse_err:"+ex.GetType().Name);
                 return null;
-            }
-        }
-
-        static SupporterActivationHttpResponse SendPost(string url,string jsonBody) {
-            var overrideFn=TransportOverride;
-            if(overrideFn!=null)return overrideFn(url,jsonBody);
-            try {
-                var req=(System.Net.HttpWebRequest)System.Net.WebRequest.Create(url);
-                req.Method="POST";
-                req.Timeout=TimeoutMs;
-                req.ReadWriteTimeout=TimeoutMs;
-                req.AllowAutoRedirect=false;
-                req.ContentType="application/json; charset=utf-8";
-                req.Accept="application/json";
-                byte[] payload=Encoding.UTF8.GetBytes(jsonBody??"{}");
-                req.ContentLength=payload.Length;
-                using(var reqStream=req.GetRequestStream()) {
-                    reqStream.Write(payload,0,payload.Length);
-                }
-                using(var resp=(System.Net.HttpWebResponse)req.GetResponse()) {
-                    return new SupporterActivationHttpResponse((int)resp.StatusCode,ReadBoundedText(resp.GetResponseStream()));
-                }
-            }catch(System.Net.WebException wex) {
-                var errResp=wex.Response as System.Net.HttpWebResponse;
-                if(errResp!=null) {
-                    using(errResp) {
-                        return new SupporterActivationHttpResponse((int)errResp.StatusCode,ReadBoundedText(errResp.GetResponseStream()));
-                    }
-                }
-                SafeDiagnostic.Transition("supporter_activation","net_err:"+wex.Status);
-                return null;
-            }catch(Exception ex) {
-                SafeDiagnostic.Transition("supporter_activation","http_err:"+ex.GetType().Name);
-                return null;
-            }
-        }
-
-        static string ReadBoundedText(Stream stream) {
-            if(stream==null)return "";
-            using(var ms=new MemoryStream()) {
-                byte[] buf=new byte[2048];
-                int read;
-                while((read=stream.Read(buf,0,buf.Length))>0) {
-                    if(ms.Length+read>MaxResponseBytes)break;
-                    ms.Write(buf,0,read);
-                }
-                return Encoding.UTF8.GetString(ms.ToArray());
             }
         }
     }
@@ -1241,9 +1308,11 @@ namespace AtkBattery {
             string devId=deviceId!=null?deviceId.Trim().ToLowerInvariant():SupporterDeviceIdentity.CurrentDeviceId;
             var reqDto=new SupporterQqJoinCodeRequestDto {Schema=1,Token=cleanToken,DeviceId=devId??"",QqNumber=cleanQq};
             string bodyJson=SerializeRequest(reqDto);
-            var resp=SendPost(UpdateTrust.SupporterQqJoinCodeUrl,bodyJson);
+            System.Net.WebExceptionStatus? netStatus;
+            string errType;
+            var resp=SupporterHttpHelper.SendJsonPost(UpdateTrust.SupporterQqJoinCodeUrl,bodyJson,TimeoutMs,MaxResponseBytes,"supporter_qq",TransportOverride,out netStatus,out errType);
             if(resp==null) {
-                return new SupporterQqJoinCodeResult(false,"","","","","","",0,false,"network","无法连接支持者验证服务（fb.ugnas.cc），请检查网络后重试。");
+                return new SupporterQqJoinCodeResult(false,"","","","","","",0,false,"network",SupporterHttpHelper.FormatNetworkError("支持者验证服务",netStatus,errType));
             }
             var dto=ParseResponse(resp.Body);
             if(resp.StatusCode==200&&dto!=null&&!String.IsNullOrWhiteSpace(dto.GroupId)&&!String.IsNullOrWhiteSpace(dto.JoinCode)) {
@@ -1305,53 +1374,6 @@ namespace AtkBattery {
                 return null;
             }
         }
-
-        static SupporterActivationHttpResponse SendPost(string url,string jsonBody) {
-            var overrideFn=TransportOverride;
-            if(overrideFn!=null)return overrideFn(url,jsonBody);
-            try {
-                var req=(System.Net.HttpWebRequest)System.Net.WebRequest.Create(url);
-                req.Method="POST";
-                req.Timeout=TimeoutMs;
-                req.ReadWriteTimeout=TimeoutMs;
-                req.AllowAutoRedirect=false;
-                req.ContentType="application/json; charset=utf-8";
-                req.Accept="application/json";
-                byte[] payload=Encoding.UTF8.GetBytes(jsonBody??"{}");
-                req.ContentLength=payload.Length;
-                using(var reqStream=req.GetRequestStream()) {
-                    reqStream.Write(payload,0,payload.Length);
-                }
-                using(var resp=(System.Net.HttpWebResponse)req.GetResponse()) {
-                    return new SupporterActivationHttpResponse((int)resp.StatusCode,ReadBoundedText(resp.GetResponseStream()));
-                }
-            }catch(System.Net.WebException wex) {
-                var errResp=wex.Response as System.Net.HttpWebResponse;
-                if(errResp!=null) {
-                    using(errResp) {
-                        return new SupporterActivationHttpResponse((int)errResp.StatusCode,ReadBoundedText(errResp.GetResponseStream()));
-                    }
-                }
-                SafeDiagnostic.Transition("supporter_qq","net_err:"+wex.Status);
-                return null;
-            }catch(Exception ex) {
-                SafeDiagnostic.Transition("supporter_qq","http_err:"+ex.GetType().Name);
-                return null;
-            }
-        }
-
-        static string ReadBoundedText(Stream stream) {
-            if(stream==null)return "";
-            using(var ms=new MemoryStream()) {
-                byte[] buf=new byte[2048];
-                int read;
-                while((read=stream.Read(buf,0,buf.Length))>0) {
-                    if(ms.Length+read>MaxResponseBytes)break;
-                    ms.Write(buf,0,read);
-                }
-                return Encoding.UTF8.GetString(ms.ToArray());
-            }
-        }
     }
 
     [DataContract] internal sealed class SupporterClaimVaultRequestDto {
@@ -1397,35 +1419,11 @@ namespace AtkBattery {
                 ser.WriteObject(ms,new SupporterClaimVaultRequestDto {Schema=1,Number=issueNumber,ReplyKey=replyKey.Trim()});
                 jsonBody=Encoding.UTF8.GetString(ms.ToArray());
             }
-            SupporterActivationHttpResponse resp=null;
-            var overrideFn=TransportOverride;
-            if(overrideFn!=null) {
-                resp=overrideFn(UpdateTrust.SupporterClaimVaultFetchUrl,jsonBody);
-            } else {
-                try {
-                    var req=(System.Net.HttpWebRequest)System.Net.WebRequest.Create(UpdateTrust.SupporterClaimVaultFetchUrl);
-                    req.Method="POST";
-                    req.Timeout=TimeoutMs;
-                    req.ReadWriteTimeout=TimeoutMs;
-                    req.AllowAutoRedirect=false;
-                    req.ContentType="application/json; charset=utf-8";
-                    req.Accept="application/json";
-                    byte[] payload=Encoding.UTF8.GetBytes(jsonBody);
-                    req.ContentLength=payload.Length;
-                    using(var s=req.GetRequestStream())s.Write(payload,0,payload.Length);
-                    using(var r=(System.Net.HttpWebResponse)req.GetResponse()) {
-                        resp=new SupporterActivationHttpResponse((int)r.StatusCode,ReadBoundedText(r.GetResponseStream()));
-                    }
-                }catch(System.Net.WebException wex) {
-                    var er=wex.Response as System.Net.HttpWebResponse;
-                    if(er!=null)using(er)resp=new SupporterActivationHttpResponse((int)er.StatusCode,ReadBoundedText(er.GetResponseStream()));
-                    else SafeDiagnostic.Transition("claim_vault","net_err:"+wex.Status);
-                }catch(Exception ex) {
-                    SafeDiagnostic.Transition("claim_vault","http_err:"+ex.GetType().Name);
-                }
-            }
+            System.Net.WebExceptionStatus? netStatus;
+            string errType;
+            var resp=SupporterHttpHelper.SendJsonPost(UpdateTrust.SupporterClaimVaultFetchUrl,jsonBody,TimeoutMs,MaxResponseBytes,"claim_vault",TransportOverride,out netStatus,out errType);
             if(resp==null) {
-                return new SupporterClaimVaultResult(false,"","","","network","无法连接支持者领取服务（fb.ugnas.cc），请稍后重试。");
+                return new SupporterClaimVaultResult(false,"","","","network",SupporterHttpHelper.FormatNetworkError("支持者领取服务",netStatus,errType));
             }
             SupporterClaimVaultResponseDto dto=null;
             if(!String.IsNullOrWhiteSpace(resp.Body)) {
@@ -1449,19 +1447,6 @@ namespace AtkBattery {
                 return new SupporterClaimVaultResult(false,"","","","rate_limited","领取尝试过于频繁，请稍后再试。");
             }
             return new SupporterClaimVaultResult(false,"","","",String.IsNullOrEmpty(code)?"http_"+resp.StatusCode:code,"私密领取感谢码未通过（HTTP "+resp.StatusCode+"），请稍后重试。");
-        }
-
-        static string ReadBoundedText(Stream stream) {
-            if(stream==null)return "";
-            using(var ms=new MemoryStream()) {
-                byte[] buf=new byte[2048];
-                int read;
-                while((read=stream.Read(buf,0,buf.Length))>0) {
-                    if(ms.Length+read>MaxResponseBytes)break;
-                    ms.Write(buf,0,read);
-                }
-                return Encoding.UTF8.GetString(ms.ToArray());
-            }
         }
     }
 }

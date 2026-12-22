@@ -208,7 +208,7 @@ namespace AtkBatteryTray {
 
             var thumbItems = new List<DeskSetupPosterItem>();
             var thumbPref = DeviceSettings.Current;
-            for (int ti = 0; ti < displaySupported.Count && thumbItems.Count < 6; ti++) {
+            for (int ti = 0; ti < displaySupported.Count && thumbItems.Count < 8; ti++) {
                 var di = displaySupported[ti];
                 bool online = di.Battery != null && di.Battery.Fresh;
                 var scThumb = di.IsShowcase ? DeviceSettings.FindShowcaseDevice(thumbPref, di.Key) : null;
@@ -262,7 +262,7 @@ namespace AtkBatteryTray {
             }, false, true, "sparkles");
             genPosterBtn.Name = "StudioOpenPosterButton";
             string posterSub = displaySupported.Count > 0
-                ? String.Format("当前可展示 {0} 台外设/展示卡（其中 {1} 台已配自定义真机图）· 支持 16:9 横版、9:16 竖版与 3:4 图文分享", displaySupported.Count, photoCount)
+                ? String.Format("当前可展示 {0} 台装备/展示卡（其中 {1} 台已配自定义真机图）· 支持 Bento 展墙 / 铭牌陈列 / 经典网格三大版式与最多 12 台装备", displaySupported.Count, photoCount)
                 : "连接外设或添加展示卡后，即可一键生成高清桌搭分享海报";
             var posterInfo = CreateSettingRow("桌搭电量分享海报", posterSub, genPosterBtn, false);
             posterInfo.Dock = DockStyle.Fill;

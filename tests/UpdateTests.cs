@@ -1252,6 +1252,7 @@ static class UpdateTests {
             SupporterBadgeOfflineVerification();
             SponsorDirectUpdateAndConfettiEgg(root);
             TransientDownloadRetry(root);
+            SponsorChunkedAndProgressAwareRetryTests(root);
             CustomInstallPathValidationAndUi(root);
             ConditionalCatalogAndDynamicSpace(root);
             DanglingJunctionAndReadBytesProtection(root);
@@ -1682,5 +1683,193 @@ static class UpdateTests {
             }
             return new UpdateResponse(200,new MemoryStream(zip),zip.Length,null,null,null,null,etag,null);
         }
+    }
+    static byte[] LargeZip(string version,int padBytes){
+        var files=new Dictionary<string,byte[]>();
+        files["release.json"]=Encoding.UTF8.GetBytes("{\"schema\":1,\"appId\":\"myfinder-device-battery\",\"version\":\""+version+"\",\"assemblyVersion\":\""+version.Split('-')[0]+".0\",\"configSchema\":1,\"engineSchema\":2}");
+        foreach(string path in UpdatePackageVerifier.RequiredFiles)if(!files.ContainsKey(path))files[path]=Encoding.UTF8.GetBytes("fixture "+path);
+        byte[] pad=new byte[padBytes];
+        var rng=new Random(20261223);
+        rng.NextBytes(pad);
+        files["assets/chunk-pad.bin"]=pad;
+        var rows=files.Select(p=>"{\"path\":\""+p.Key+"\",\"length\":"+p.Value.Length+",\"sha256\":\""+Hash(p.Value)+"\"}");
+        files["package-manifest.json"]=Encoding.UTF8.GetBytes("{\"schema\":1,\"appId\":\"myfinder-device-battery\",\"version\":\""+version+"\",\"configSchema\":1,\"engineSchema\":2,\"files\":["+String.Join(",",rows)+"]}");
+        using(var output=new MemoryStream()){
+            using(var zip=new ZipArchive(output,ZipArchiveMode.Create,true)){
+                foreach(var file in files){
+                    var level=file.Key=="assets/chunk-pad.bin"?CompressionLevel.NoCompression:CompressionLevel.Fastest;
+                    using(var stream=zip.CreateEntry(file.Key,level).Open())stream.Write(file.Value,0,file.Value.Length);
+                }
+            }
+            return output.ToArray();
+        }
+    }
+    sealed class ChunkedSponsorFixture:IChunkedUpdateTransport {
+        readonly byte[] zip,sums,sig;
+        readonly string etag;
+        int activeCalls;
+        internal int MaxActiveCalls;
+        internal int BoundedCalls;
+        internal int FullRangeCalls;
+        internal bool FailChunk1Once;
+        internal bool TimeoutChunk2Once;
+        internal bool Return429OnChunk1;
+        internal int ProgressStepBytes;
+        internal int FailFirstRangeCount;
+        internal int RangeDrops;
+        internal readonly List<string> RequestedRanges=new List<string>();
+        readonly object gate=new object();
+        internal ChunkedSponsorFixture(byte[] zip,RSACryptoServiceProvider key,string version,string etag){
+            this.zip=zip;this.etag=etag;
+            string zipName=UpdateTrust.ZipName(version);
+            sums=Encoding.UTF8.GetBytes(Hash(zip)+"  "+zipName+"\r\n");
+            sig=key.SignData(sums,CryptoConfig.MapNameToOID("SHA256"));
+        }
+        public UpdateResponse Get(Uri uri,CancellationToken token){return Get(uri,null,false,null,token);}
+        public UpdateResponse Get(Uri uri,string ifNoneMatch,bool acceptCompressed,CancellationToken token){return Get(uri,ifNoneMatch,acceptCompressed,null,token);}
+        public UpdateResponse Get(Uri uri,string ifNoneMatch,bool acceptCompressed,string supporterToken,CancellationToken token){
+            string path=uri.AbsolutePath;
+            if(path.EndsWith("/SHA256SUMS.txt",StringComparison.Ordinal))return new UpdateResponse(200,new MemoryStream(sums),sums.Length,null,null);
+            if(path.EndsWith("/SHA256SUMS.txt.sig",StringComparison.Ordinal))return new UpdateResponse(200,new MemoryStream(sig),sig.Length,null,null);
+            return ServeFullStream(0,token);
+        }
+        public UpdateResponse GetRange(Uri uri,long rangeFrom,string ifRange,string supporterToken,bool disableKeepAlive,CancellationToken token){
+            string path=uri.AbsolutePath;
+            if(path.EndsWith("/SHA256SUMS.txt",StringComparison.Ordinal))return new UpdateResponse(200,new MemoryStream(sums),sums.Length,null,null);
+            if(path.EndsWith("/SHA256SUMS.txt.sig",StringComparison.Ordinal))return new UpdateResponse(200,new MemoryStream(sig),sig.Length,null,null);
+            lock(gate)FullRangeCalls++;
+            return ServeFullStream(rangeFrom,token);
+        }
+        UpdateResponse ServeFullStream(long offset,CancellationToken token){
+            int start=(int)Math.Max(0,Math.Min(zip.Length,offset));
+            int len=zip.Length-start;
+            byte[] slice=new byte[len];
+            Buffer.BlockCopy(zip,start,slice,0,len);
+            Stream body=new MemoryStream(slice);
+            lock(gate){
+                if(RangeDrops<FailFirstRangeCount){
+                    RangeDrops++;
+                    int cut=Math.Min(len,Math.Max(0,ProgressStepBytes));
+                    body=new ThrowingReadStream(slice,cut);
+                }
+            }
+            if(start>0){
+                return new UpdateResponse(206,body,len,null,null,null,null,etag,"bytes "+start+"-"+(zip.Length-1)+"/"+zip.Length);
+            }
+            return new UpdateResponse(200,body,zip.Length,null,null,null,null,etag,null);
+        }
+        public UpdateResponse GetBoundedRange(Uri uri,long rangeStart,long rangeEnd,string ifRange,string supporterToken,bool disableKeepAlive,CancellationToken token){
+            int cur=Interlocked.Increment(ref activeCalls);
+            try{
+                lock(gate){
+                    if(cur>MaxActiveCalls)MaxActiveCalls=cur;
+                    BoundedCalls++;
+                    RequestedRanges.Add(rangeStart+"-"+rangeEnd);
+                    if(Return429OnChunk1&&rangeStart==UpdateNetwork.SponsorChunkSize){
+                        Return429OnChunk1=false;
+                        return new UpdateResponse(429,new MemoryStream(new byte[0]),0,null,"5");
+                    }
+                    if(FailChunk1Once&&rangeStart==UpdateNetwork.SponsorChunkSize){
+                        FailChunk1Once=false;
+                        throw new IOException("simulated chunk 1 disconnect");
+                    }
+                    if(TimeoutChunk2Once&&rangeStart==UpdateNetwork.SponsorChunkSize*2){
+                        TimeoutChunk2Once=false;
+                        throw new TimeoutException("simulated chunk 2 timeout");
+                    }
+                }
+                if(rangeStart>=UpdateNetwork.SponsorChunkSize)Thread.Sleep(45);
+                int s=(int)rangeStart;
+                int e=(int)Math.Min(zip.Length-1,rangeEnd);
+                int len=e-s+1;
+                byte[] slice=new byte[len];
+                Buffer.BlockCopy(zip,s,slice,0,len);
+                return new UpdateResponse(206,new MemoryStream(slice),len,null,null,null,null,etag,"bytes "+s+"-"+e+"/"+zip.Length);
+            }finally{
+                Interlocked.Decrement(ref activeCalls);
+            }
+        }
+    }
+    static void SponsorChunkedAndProgressAwareRetryTests(string root){
+        int before=passed;
+        using(var rsa=new RSACryptoServiceProvider(2048)){
+            rsa.PersistKeyInCsp=false;
+            string pub=rsa.ToXmlString(false);
+            string installDir=Path.Combine(root,"chunked-install");
+            Directory.CreateDirectory(installDir);
+            string coffeeTok=SignTestSupporterToken(rsa,"{\"v\":1,\"app\":\""+UpdateTrust.AppId+"\",\"nick\":\"分片测试\",\"badge\":\"coffee\",\"tier\":\"coffee\"}");
+            byte[] zip65=LargeZip("2.0.3",6500000);
+            Check(zip65.Length>UpdateNetwork.SponsorChunkSize*3,"large fixture spans 4 fixed 2MB chunks (size="+zip65.Length+")");
+            string zipName=UpdateTrust.ZipName("2.0.3");
+            byte[] sums=Encoding.UTF8.GetBytes(Hash(zip65)+"  "+zipName+"\r\n");
+            byte[] sumSig=rsa.SignData(sums,CryptoConfig.MapNameToOID("SHA256"));
+            string hashTag=Hash(zip65).Substring(0,16);
+            var sponsorRel=new UpdateRelease {
+                Tag="v2.0.3",Prerelease=false,CloudMirrorOnly=true,SponsorDirectAvailable=true,
+                CloudMirrors=UpdateCloudMirrors.All,
+                Assets=new[]{
+                    new UpdateAsset {Name=zipName,Size=zip65.Length,Url=UpdateTrust.SponsorAssetUrl("2.0.3",zipName)},
+                    new UpdateAsset {Name="SHA256SUMS.txt",Size=sums.Length,Url=UpdateTrust.SponsorAssetUrl("2.0.3","SHA256SUMS.txt")},
+                    new UpdateAsset {Name="SHA256SUMS.txt.sig",Size=sumSig.Length,Url=UpdateTrust.SponsorAssetUrl("2.0.3","SHA256SUMS.txt.sig")}
+                }
+            };
+
+            // 1) 3-way parallel 2MB chunked transfer with transient chunk 1 IO drop & chunk 2 timeout
+            string dir1=Path.Combine(root,"chunked-ok");
+            var fx1=new ChunkedSponsorFixture(zip65,rsa,"2.0.3","\"etag-c1\""){FailChunk1Once=true,TimeoutChunk2Once=true};
+            var inst1=new Installer();
+            var pipe1=new UpdateDownload(fx1,inst1,"2.0.2",installDir,dir1){SupporterToken=coffeeTok,TransientRetryCount=2,TransientRetryDelayMs=0};
+            pipe1.InstallForTests(sponsorRel,CancellationToken.None,null,pub);
+            Check(inst1.Starts==1&&fx1.MaxActiveCalls>1,"chunked sponsor runs concurrently (maxActive="+fx1.MaxActiveCalls+") and completes verified install");
+            string part1=Path.Combine(dir1,"2.0.3",zipName+".part");
+            Check(!File.Exists(part1)&&!File.Exists(part1+".chunks"),"chunked sponsor cleans up .part and .chunks after handoff");
+
+            // 2) Cross-call resume skipping pre-completed chunk 0 and chunk 2
+            string dir2=Path.Combine(root,"chunked-resume");
+            string verDir2=Path.Combine(dir2,"2.0.3");
+            Directory.CreateDirectory(verDir2);
+            string part2=Path.Combine(verDir2,zipName+".part");
+            long cs=UpdateNetwork.SponsorChunkSize;
+            byte[] partial2=new byte[zip65.Length];
+            Buffer.BlockCopy(zip65,0,partial2,0,(int)cs);
+            int c2Start=(int)(cs*2);
+            int c2Len=(int)Math.Min(cs,zip65.Length-c2Start);
+            Buffer.BlockCopy(zip65,c2Start,partial2,c2Start,c2Len);
+            File.WriteAllBytes(part2,partial2);
+            UpdateNetwork.SaveChunkState(UpdateNetwork.ChunksMetaPath(part2),hashTag,"\"etag-c2\"",zip65.Length,cs,new HashSet<int>(new[]{0,2}));
+            var fx2=new ChunkedSponsorFixture(zip65,rsa,"2.0.3","\"etag-c2\"");
+            var inst2=new Installer();
+            var pipe2=new UpdateDownload(fx2,inst2,"2.0.2",installDir,dir2){SupporterToken=coffeeTok,TransientRetryCount=2,TransientRetryDelayMs=0};
+            pipe2.InstallForTests(sponsorRel,CancellationToken.None,null,pub);
+            Check(inst2.Starts==1&&fx2.BoundedCalls==2,"chunked resume skips completed chunks 0 and 2 (boundedCalls="+fx2.BoundedCalls+")");
+            Check(!fx2.RequestedRanges.Any(r=>r.StartsWith("0-",StringComparison.Ordinal))&&!fx2.RequestedRanges.Any(r=>r.StartsWith(c2Start+"-",StringComparison.Ordinal)),
+                "chunked resume never re-downloads chunks 0 or 2");
+
+            // 3) HTTP 429 cleanly truncates .part to contiguous prefix, clears .chunks, and finishes single-stream
+            string dir3=Path.Combine(root,"chunked-429-fallback");
+            var fx3=new ChunkedSponsorFixture(zip65,rsa,"2.0.3","\"etag-c3\""){Return429OnChunk1=true};
+            var inst3=new Installer();
+            var pipe3=new UpdateDownload(fx3,inst3,"2.0.2",installDir,dir3){SupporterToken=coffeeTok,TransientRetryCount=3,TransientRetryDelayMs=0};
+            pipe3.InstallForTests(sponsorRel,CancellationToken.None,null,pub);
+            Check(inst3.Starts==1&&fx3.FullRangeCalls>=1,"HTTP 429 gracefully falls back to single-stream Range resume and completes install");
+
+            // 4) Single-stream progress-aware retry succeeds across 8 drops when each drop advances >= 128 KB
+            byte[] smallZip=LargeZip("2.0.4",2200000);
+            var progFx=new ChunkedSponsorFixture(smallZip,rsa,"2.0.4","\"etag-p1\""){ProgressStepBytes=200*1024,FailFirstRangeCount=8};
+            var progInst=new Installer();
+            var progRel=Release("2.0.4");
+            string progDir=Path.Combine(root,"progress-aware-ok");
+            var progPipe=new UpdateDownload(progFx,progInst,"2.0.2",installDir,progDir){TransientRetryCount=5,TransientRetryDelayMs=0};
+            progPipe.InstallForTests(progRel,CancellationToken.None,null,pub);
+            Check(progInst.Starts==1&&progFx.RangeDrops==8,"progress-aware retry survives 8 mid-stream drops (> stall limit 5) when advancing 200KB per attempt");
+
+            // 5) Zero-progress stalls still fail promptly after TransientRetryCount + 1 attempts
+            var stallFx=new ChunkedSponsorFixture(smallZip,rsa,"2.0.4","\"etag-s1\""){ProgressStepBytes=0,FailFirstRangeCount=20};
+            var stallInst=new Installer();
+            var stallPipe=new UpdateDownload(stallFx,stallInst,"2.0.2",installDir,Path.Combine(root,"progress-stall-fail")){TransientRetryCount=3,TransientRetryDelayMs=0};
+            Throws<IOException>(()=>stallPipe.InstallForTests(progRel,CancellationToken.None,null,pub),"zero-progress stalls exhaust retry budget promptly");
+            Check(stallInst.Starts==0&&stallFx.RangeDrops==4,"zero-progress stalls perform exactly 1 initial + 3 retries");
+        }
+        Console.WriteLine("PASS SponsorChunkedAndProgressAwareRetryTests: "+(passed-before)+" checks");
     }
 }

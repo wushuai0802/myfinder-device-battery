@@ -2793,18 +2793,27 @@ namespace AtkBatteryTray {
         void OpenAddShowcaseDialog() {
             if (closing || IsDisposed) return;
             using (var dlg = new AddShowcaseDeviceDialog(palette, dark, uiScale, owner.Audio, DeviceSettings.Current)) {
-                if (dlg.ShowDialog(this) != DialogResult.OK || dlg.ResultEntry == null) return;
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
                 if (closing || IsDisposed) return;
-                var entry = dlg.ResultEntry;
+                var entries = dlg.ResultEntries != null && dlg.ResultEntries.Count > 0
+                    ? dlg.ResultEntries
+                    : (dlg.ResultEntry != null ? new List<ShowcaseDeviceEntry> { dlg.ResultEntry } : new List<ShowcaseDeviceEntry>());
+                if (entries.Count == 0) return;
                 bool pickImg = dlg.PickImageAfterAdd;
-                if (UpdatePreference(delegate(AudioBindings p) { DeviceSettings.UpsertShowcaseDevice(p, entry, true); })) {
-                    selectedDeviceKey = entry.Id;
+                if (UpdatePreference(delegate(AudioBindings p) {
+                    for (int i = 0; i < entries.Count; i++) {
+                        DeviceSettings.UpsertShowcaseDevice(p, entries[i], true);
+                    }
+                })) {
+                    selectedDeviceKey = entries[0].Id;
                     userSelectedNoBattery = false;
                     if (pickImg) {
-                        var createdItem = BuildDeviceItems().Find(delegate(ControlCenterDeviceItem it) { return it.Key == entry.Id; });
+                        var createdItem = BuildDeviceItems().Find(delegate(ControlCenterDeviceItem it) { return it.Key == entries[0].Id; });
                         if (createdItem != null) OpenCustomCardImageFlow(createdItem, null, false);
+                    } else if (entries.Count > 1) {
+                        ShowNotice("已批量添加 " + entries.Count + " 台硬件到设备墙", ControlCenterToastTone.Success);
                     } else {
-                        ShowNotice("已添加展示卡「" + entry.Name + "」，可直接拖入设备图片", ControlCenterToastTone.Success);
+                        ShowNotice("已添加展示卡「" + entries[0].Name + "」，可直接拖入设备图片", ControlCenterToastTone.Success);
                     }
                 }
             }
@@ -2951,18 +2960,18 @@ namespace AtkBatteryTray {
             rows.Add(CreateSettingRow("展示副标题", "纯展示卡下方的自定义短句（如“USB 有线”“客制化”）", subInput, true, false, 110));
 
             // Kind selector (dark-themed picker button + ThemedContextMenu; no native white ComboBox)
-            string[] kindCodes = { "keyboard", "mouse", "headset", "mic", "speaker", "gamepad", "earbuds", "other" };
-            string[] kindLabels = { "键盘", "鼠标", "头戴耳机", "独立麦克风", "音箱", "手柄", "真无线", "其他" };
+            string[] kindCodes = ShowcaseKindCatalog.AllCodes;
+            string[] kindLabels = ShowcaseKindCatalog.AllLabels;
             int kSel = Array.IndexOf(kindCodes, ShowcaseDeviceEntry.NormalizeKind(entry.Kind));
-            if (kSel < 0) kSel = 7;
+            if (kSel < 0) kSel = kindCodes.Length - 1;
             ControlCenterButton kindBtn = null;
             kindBtn = new ControlCenterButton(kindLabels[kSel] + " ▾", palette, dark, subFont, ControlCenterButtonVariant.Secondary, null, uiScale) {
                 Name = "ShowcaseKindCombo",
-                Size = Sz(168, ControlCenterTokens.ButtonHeight)
+                Size = Sz(184, ControlCenterTokens.ButtonHeight)
             };
             kindBtn.Click += delegate {
                 if (rebuilding || closing || IsDisposed) return;
-                var menu = new ContextMenuStrip();
+                var menu = new ContextMenuStrip { MaximumSize = new Size(240, 380) };
                 for (int ki = 0; ki < kindLabels.Length; ki++) {
                     int idx = ki;
                     var mi = new ToolStripMenuItem(kindLabels[ki]) { Checked = idx == kSel };
@@ -3472,7 +3481,7 @@ namespace AtkBatteryTray {
             var pref = DeviceSettings.Current;
             var posterItems = new List<DeskSetupPosterItem>();
             if (displayItems != null) {
-                for (int i = 0; i < displayItems.Count && posterItems.Count < 8; i++) {
+                for (int i = 0; i < displayItems.Count && posterItems.Count < 12; i++) {
                     var it = displayItems[i];
                     if (it == null || it.Hidden) continue;
                     bool online = it.Battery != null && it.Battery.Fresh;

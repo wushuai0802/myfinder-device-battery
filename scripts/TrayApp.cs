@@ -4318,6 +4318,7 @@ namespace AtkBatteryTray {
                 }catch(Exception){output.WriteLine("{\"schema\":1,\"packageSmoke\":true,\"error\":\"package_smoke_failed\"}");Environment.ExitCode=1;}return;
             }
             NativeDisplay.EnableDpiAwareness();
+            UpdateHttp.ConfigureTls();
             if(args.Length==2 && args[0]=="--preview") {
                 Directory.CreateDirectory(args[1]);
                 using(var b=new Bitmap(900,430))
