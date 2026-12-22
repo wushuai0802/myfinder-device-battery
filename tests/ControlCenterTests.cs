@@ -5347,6 +5347,57 @@ static class ControlCenterTests {
         }
     }
 
+    static void DevicesToolbarAndScrollRepaintRegression() {
+        using (var f = new Fixture("ocean", "light")) {
+            using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Devices, delegate { }, delegate { })) {
+                form.Opacity = 0;
+                form.Show();
+                Application.DoEvents();
+                var toolbarHits = form.Controls.Find("DevicesToolbar", true);
+                Check(toolbarHits.Length == 1 && toolbarHits[0] is BufferedPanel, "#3760 DevicesToolbar is double-buffered BufferedPanel");
+                var toolbar = toolbarHits[0];
+                string[] toolbarItems = new[] { "DeviceViewModeSegments", "DeviceSortModeSegments", "AddShowcaseDeviceButton", "DeskSetupPosterButton", "BatchMatchCardImagesButton" };
+                for (int i = 0; i < toolbarItems.Length; i++) {
+                    var found = form.Controls.Find(toolbarItems[i], true);
+                    if (found.Length == 0 || !found[0].Visible) continue;
+                    var ctrl = found[0];
+                    Check(ctrl.Top >= 0 && ctrl.Bottom <= toolbar.Height,
+                        "#3760 toolbar child " + toolbarItems[i] + " stays within toolbar height (top=" + ctrl.Top + ", bottom=" + ctrl.Bottom + ", barH=" + toolbar.Height + ")");
+                }
+                form.Close();
+                Application.DoEvents();
+            }
+        }
+
+        // Verify FluentScrollInnerPanel + FluentOverlayScrollBar triggers full repaint both on immediate notify and SetScrollY.
+        var pal = ThemePalette.Current(false);
+        using (var hostForm = new Form { Width = 360, Height = 240, Opacity = 0, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Location = new Point(-2000, -2000) }) {
+            var inner = new FluentScrollInnerPanel { Size = new Size(320, 200), AutoScroll = true, BackColor = pal.WindowBackground };
+            var tall = new BufferedPanel { Location = new Point(0, 0), Size = new Size(280, 900), BackColor = pal.Card };
+            var bar = new FluentOverlayScrollBar(inner, pal, false, 1f) { Location = new Point(308, 0), Size = new Size(12, 200) };
+            inner.Controls.Add(tall);
+            hostForm.Controls.Add(inner);
+            hostForm.Controls.Add(bar);
+            hostForm.Show();
+            Application.DoEvents();
+
+            int before = inner.ScrollRepaintTriggerCount;
+            inner.NotifyProgrammaticScroll(true);
+            Check(inner.ScrollRepaintTriggerCount > before, "#3760 NotifyProgrammaticScroll(true) triggers immediate repaint counter");
+
+            int beforeSetScroll = inner.ScrollRepaintTriggerCount;
+            var setScrollMethod = typeof(FluentOverlayScrollBar).GetMethod("SetScrollY",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            Check(setScrollMethod != null, "#3760 FluentOverlayScrollBar.SetScrollY exists");
+            setScrollMethod.Invoke(bar, new object[] { 120 });
+            System.Threading.Thread.Sleep(60);
+            Application.DoEvents();
+            Check(inner.ScrollRepaintTriggerCount > beforeSetScroll, "#3760 SetScrollY triggers FluentScrollInnerPanel repaint");
+            hostForm.Close();
+            Application.DoEvents();
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -5395,6 +5446,7 @@ static class ControlCenterTests {
         Run("font crispness, real JSON skin live preview, 9-page IA, and perks panel non-collapse", TestFontCrispnessSkinLivePreviewAndSidebarIA);
         Run("v2.0.0 milestone features, claim code issuer contract, and local device-image API", V200MilestoneFeaturesRegression);
         Run("UX polish: dropdown guard, DPAPI daily trial, popup supporter modes, frameless honor dialog, layered toast", UxPolishHonorTrialAndPopupModesRegression);
+        Run("#3760 Devices toolbar BufferedPanel bounds and FluentOverlayScrollBar repaint trigger", DevicesToolbarAndScrollRepaintRegression);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

@@ -616,7 +616,7 @@ namespace AtkBatteryTray {
             if (!String.IsNullOrEmpty(deviceKey)) {
                 var pref = DeviceSettings.Current;
                 string vMode = AudioBindings.NormalizePopupDeviceVisualMode(pref != null ? pref.PopupDeviceVisualMode : "photo");
-                if ((vMode == "photo" || vMode == "photo_everywhere") && CustomDeviceCardImageStore.HasCustomCardImage(deviceKey)) {
+                if (vMode == "photo_everywhere" && CustomDeviceCardImageStore.HasCustomCardImage(deviceKey)) {
                     var photoRect = RectangleF.Inflate(rect, Math.Min(3f, rect.Width * 0.16f), Math.Min(3f, rect.Height * 0.16f));
                     if (CustomDeviceCardImageStore.TryDrawCompactThumbnail(g, deviceKey, photoRect, dimmed, false)) return;
                 }
@@ -1348,7 +1348,7 @@ namespace AtkBatteryTray {
                             using (var pen = new Pen(Color.FromArgb(ma, mc), 1.4f)) g.DrawPath(pen, tp);
                         }
                     }
-                    CompactRenderer.DrawDeviceIcon(g, e.Id, ControlCenterTokens.SymbolForKind(e.Kind), new RectangleF(tile.X + 6, tile.Y + 6, 16, 16), charging || sem.Low ? level : palette.Foreground, !e.Fresh);
+                    CompactRenderer.DrawDeviceIcon(g, e.Id, ControlCenterTokens.SymbolForKind(e.Kind), new RectangleF(tile.X + 6, tile.Y + 6, 16, 16), charging || sem.Low ? level : palette.Foreground, !e.Fresh, true);
                     if (hasMicroEv && evKind == DesktopWidgetMicroAnimKind.BatteryFull && !VisualDesign.HighContrast) {
                         DrawRingMicroOverlay(g, tile, evKind, evProg, level, palette.Accent, dark);
                     }

@@ -175,6 +175,9 @@ namespace AtkBatteryTray {
                 sx=m[0];sy=m[3];tx=m[4];ty=m[5];
                 if(!IsFinitePositive(sx)||!IsFinitePositive(sy)||!IsFinite(tx)||!IsFinite(ty)||m[1]!=0||m[2]!=0||Math.Abs(sx-sy)>0.01f)return false;
             }
+            // .NET Framework WindowsGraphics 在 g.Transform 含非零平移（如 AutoScroll 局部脏区 BufferedGraphics 或按压缩放）时，
+            // PreserveGraphicsClipping 会对裁剪区双重偏移导致文字截断/消失；此时回退至 GDI+ ClearTypeGridFit DrawString（#3760）。
+            if(Math.Abs(tx)>0.01f||Math.Abs(ty)>0.01f)return false;
             int pxLeft=(int)Math.Round(rect.X*sx+tx,MidpointRounding.AwayFromZero);
             int pxTop=(int)Math.Round(rect.Y*sy+ty,MidpointRounding.AwayFromZero);
             int pxRight=(int)Math.Round(rect.Right*sx+tx,MidpointRounding.AwayFromZero);

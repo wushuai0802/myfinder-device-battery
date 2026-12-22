@@ -231,7 +231,7 @@ namespace AtkBatteryTray {
         Label globalSearchCatalogBadge;
         Action layoutGlobalSearchHeader;
         GlobalSearchOutsideClickFilter globalSearchFilter;
-        sealed class AutoHeightPagePanel : Panel {
+        sealed class AutoHeightPagePanel : BufferedPanel {
             bool syncingPageLayout;
             internal AutoHeightPagePanel() {
                 AutoSize = true;
@@ -2111,8 +2111,8 @@ namespace AtkBatteryTray {
 
         Panel CreatePageRoot(string title, string subtitle = null, Control headerRight = null) {
             var root = new AutoHeightPagePanel { BackColor = palette.WindowBackground };
-            int headH = S(String.IsNullOrEmpty(subtitle) ? 54 : 68);
-            var head = new Panel { Dock = DockStyle.Top, Height = headH, BackColor = palette.WindowBackground };
+            int headH = Math.Max(S(String.IsNullOrEmpty(subtitle) ? 54 : 68), headerRight != null ? headerRight.Height + S(16) : 0);
+            var head = new BufferedPanel { Dock = DockStyle.Top, Height = headH, BackColor = palette.WindowBackground };
             var lbl = new Label { Name = "PageHeaderTitle", Text = title, Font = titleFont, ForeColor = palette.Foreground, BackColor = palette.WindowBackground, AutoSize = true, Location = new Point(0, S(2)) };
             head.Controls.Add(lbl);
             Label sub = null;

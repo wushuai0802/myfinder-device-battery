@@ -2968,7 +2968,7 @@ namespace AtkBatteryTray {
                     using (var tpen = new Pen(isCharging ? Color.FromArgb(dark ? 95 : 110, chargeCol) : Color.FromArgb(dark ? 45 : 35, palette.Border), 1f)) g.DrawPath(tpen, tp);
                 }
                 Color symCol = isCharging ? chargeCol : (isFresh && ThemePalette.IsLow(item.Battery, warningThreshold) ? ThemePalette.LevelColor(10, dark) : (isOffline ? Color.FromArgb(160, secondary) : palette.Foreground));
-                CompactRenderer.DrawDeviceIcon(g, item.Key, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(iconBox.X + 4.5f, iconBox.Y + 4.5f, 15f, 15f), symCol, isOffline);
+                CompactRenderer.DrawDeviceIcon(g, item.Key, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(iconBox.X + 4.5f, iconBox.Y + 4.5f, 15f, 15f), symCol, isOffline, true);
                 CompactRenderer.DrawLabel(g, item.Name, new RectangleF(iconBox.Right + 7f, titleY + 1f, Math.Max(40f, lw - iconBox.Right - 14f), 22f), 13f, true, isOffline ? secondary : palette.Foreground, StringAlignment.Near);
 
                 // Status pill / offline recency + MyFinder DPI badge (or Showcase pure subtitle & audio micro-controls)
@@ -5694,22 +5694,47 @@ namespace AtkBatteryTray {
         const int WM_MOUSEWHEEL = 0x020A;
         const int WM_KEYUP = 0x0101;
         readonly Timer scrollRepaintTimer = new Timer { Interval = 36 };
+        long lastScrollRepaintMs;
+        internal int ScrollRepaintTriggerCount { get; private set; }
         internal event Action ViewportScrolled;
+
+        static long NowMs() {
+            return System.Diagnostics.Stopwatch.GetTimestamp() * 1000L / Math.Max(1L, System.Diagnostics.Stopwatch.Frequency);
+        }
 
         internal FluentScrollInnerPanel() {
             scrollRepaintTimer.Tick += delegate {
-                scrollRepaintTimer.Stop();
-                if (!IsDisposed && !Disposing && IsHandleCreated && Visible) {
-                    Invalidate(true);
-                }
+                FlushScrollRepaint(false);
             };
         }
 
-        void RaiseScrolled() {
-            if (!IsDisposed && !Disposing && IsHandleCreated) {
-                scrollRepaintTimer.Stop();
-                scrollRepaintTimer.Start();
+        void FlushScrollRepaint(bool updateNow) {
+            scrollRepaintTimer.Stop();
+            lastScrollRepaintMs = NowMs();
+            ScrollRepaintTriggerCount++;
+            if (!IsDisposed && !Disposing && IsHandleCreated && Visible) {
+                Invalidate(true);
+                if (updateNow) Update();
             }
+        }
+
+        internal void NotifyProgrammaticScroll(bool immediate = false) {
+            if (IsDisposed || Disposing || !IsHandleCreated) return;
+            if (immediate) {
+                FlushScrollRepaint(true);
+                return;
+            }
+            long now = NowMs();
+            if (lastScrollRepaintMs > 0 && now - lastScrollRepaintMs >= 110L) {
+                FlushScrollRepaint(false);
+                return;
+            }
+            scrollRepaintTimer.Stop();
+            scrollRepaintTimer.Start();
+        }
+
+        void RaiseScrolled() {
+            NotifyProgrammaticScroll(false);
             var handler = ViewportScrolled;
             if (handler != null) handler();
         }
@@ -5844,6 +5869,7 @@ namespace AtkBatteryTray {
             int max = GetMaxScroll();
             int clamped = Math.Max(0, Math.Min(max, nextY));
             target.AutoScrollPosition = new Point(-target.AutoScrollPosition.X, clamped);
+            target.NotifyProgrammaticScroll(false);
             Invalidate();
         }
 
@@ -5937,6 +5963,7 @@ namespace AtkBatteryTray {
                 float usable = Math.Max(1f, trackH - thumb.Height);
                 float frac = Math.Max(0f, Math.Min(1f, (py - padY - thumb.Height / 2f) / usable));
                 SetScrollY((int)Math.Round(frac * GetMaxScroll()));
+                if (target != null && !target.IsDisposed) target.NotifyProgrammaticScroll(true);
                 PokeVisible();
             }
         }
@@ -5959,6 +5986,7 @@ namespace AtkBatteryTray {
             if (dragging) {
                 dragging = false;
                 Capture = false;
+                if (target != null && !target.IsDisposed) target.NotifyProgrammaticScroll(true);
                 if (!ClientRectangle.Contains(e.Location)) {
                     hovered = false;
                     widthT.SetTarget(0f, SharedMotionDriver.MotionEnabled && IsHandleCreated);

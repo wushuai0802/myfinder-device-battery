@@ -313,7 +313,7 @@ namespace AtkBatteryTray {
                 }
             };
 
-            var toolbar = new Panel {
+            var toolbar = new BufferedPanel {
                 Name = "DevicesToolbar",
                 Dock = DockStyle.Top,
                 Height = S(42),
@@ -393,8 +393,13 @@ namespace AtkBatteryTray {
             Action layoutToolbar = delegate {
                 int cw = toolbar.ClientSize.Width;
                 if (cw <= 0) return;
-                sortSeg.Location = new Point(viewSeg.Right + S(10), S(1));
-                addShowcaseBtn.Location = new Point(sortSeg.Right + S(10), S(1));
+                int maxBtnH = Math.Max(viewSeg.Height, Math.Max(sortSeg.Height, Math.Max(addShowcaseBtn.Height, Math.Max(posterBtn.Height, matchPackBtn.Height))));
+                int minBarH = Math.Max(S(42), maxBtnH + S(10));
+                if (toolbar.Height != minBarH) toolbar.Height = minBarH;
+                int rowH = Math.Max(maxBtnH, toolbar.Height - S(10));
+                viewSeg.Location = new Point(0, Math.Max(0, (rowH - viewSeg.Height) / 2));
+                sortSeg.Location = new Point(viewSeg.Right + S(10), Math.Max(0, (rowH - sortSeg.Height) / 2));
+                addShowcaseBtn.Location = new Point(sortSeg.Right + S(10), Math.Max(0, (rowH - addShowcaseBtn.Height) / 2));
                 int sumW = Math.Max(summaryLbl.Width, summaryLbl.GetPreferredSize(Size.Empty).Width);
                 int reservedRight = toggleHiddenDevBtn != null
                     ? (Math.Max(toggleHiddenDevBtn.Width, toggleHiddenDevBtn.GetPreferredSize(Size.Empty).Width) + S(12))
@@ -402,29 +407,32 @@ namespace AtkBatteryTray {
                 int availForLeftOptional = Math.Max(0, cw - reservedRight);
                 bool showPosterBtn = availForLeftOptional >= addShowcaseBtn.Right + S(8) + posterBtn.Width;
                 posterBtn.Visible = showPosterBtn;
-                posterBtn.Location = new Point(addShowcaseBtn.Right + S(8), S(1));
+                posterBtn.Location = new Point(addShowcaseBtn.Right + S(8), Math.Max(0, (rowH - posterBtn.Height) / 2));
                 int afterPoster = showPosterBtn ? posterBtn.Right : addShowcaseBtn.Right;
                 bool showMatchBtn = showPosterBtn && availForLeftOptional >= afterPoster + S(8) + matchPackBtn.Width;
                 matchPackBtn.Visible = showMatchBtn;
-                matchPackBtn.Location = new Point(afterPoster + S(8), S(1));
+                matchPackBtn.Location = new Point(afterPoster + S(8), Math.Max(0, (rowH - matchPackBtn.Height) / 2));
                 int leftEnd = (showMatchBtn ? matchPackBtn.Right : afterPoster) + S(12);
+                int sumY = Math.Max(0, (rowH - summaryLbl.Height) / 2);
                 if (toggleHiddenDevBtn != null) {
                     int togW = Math.Max(toggleHiddenDevBtn.Width, toggleHiddenDevBtn.GetPreferredSize(Size.Empty).Width);
+                    int togY = Math.Max(0, (rowH - toggleHiddenDevBtn.Height) / 2);
                     bool fitsBoth = cw - leftEnd >= togW + S(12) + sumW;
                     bool fitsBtn = cw - leftEnd >= togW;
                     toggleHiddenDevBtn.Visible = fitsBtn;
                     summaryLbl.Visible = fitsBoth;
                     if (fitsBoth) {
-                        summaryLbl.Location = new Point(cw - sumW, S(7));
-                        toggleHiddenDevBtn.Location = new Point(Math.Max(leftEnd, summaryLbl.Left - S(12) - togW), S(7));
+                        summaryLbl.Location = new Point(cw - sumW, sumY);
+                        toggleHiddenDevBtn.Location = new Point(Math.Max(leftEnd, summaryLbl.Left - S(12) - togW), togY);
                     } else if (fitsBtn) {
-                        toggleHiddenDevBtn.Location = new Point(cw - togW, S(7));
+                        toggleHiddenDevBtn.Location = new Point(cw - togW, togY);
                     }
                 } else {
                     bool fitsRight = cw - leftEnd >= sumW;
                     summaryLbl.Visible = fitsRight;
-                    if (fitsRight) summaryLbl.Location = new Point(cw - sumW, S(7));
+                    if (fitsRight) summaryLbl.Location = new Point(cw - sumW, sumY);
                 }
+                toolbar.Invalidate(true);
             };
             toolbar.Resize += delegate { layoutToolbar(); };
             root.Controls.Add(toolbar);

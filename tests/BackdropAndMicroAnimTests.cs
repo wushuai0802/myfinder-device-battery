@@ -1184,6 +1184,8 @@ static class BackdropAndMicroAnimTests {
             TestTaskbarOverlayMultiMonitorAndRecoveryGuards();
             TestShowcaseTrayLayoutsLucideIconsAndZeroIdleMotion();
             ShowcaseAmbientGlowAndFinishBoundsRegression();
+            TestPopupDeviceVisualModeScopeRegression(workDir);
+            TestPartialScrollClipTextRegression();
         } catch (Exception ex) {
             failures++;
             Console.WriteLine("UNHANDLED EXCEPTION: " + ex);
@@ -1652,6 +1654,170 @@ static class BackdropAndMicroAnimTests {
         } finally {
             VisualDesign.HighContrastOverride = hasHcOverride ? (bool?)prevHc : null;
             DeviceSettings.UseTransientConfiguration(prev);
+        }
+    }
+
+    static int CountDistinctMagentaPixels(Bitmap bmp) {
+        int hits = 0;
+        for (int y = 0; y < bmp.Height; y++) {
+            for (int x = 0; x < bmp.Width; x++) {
+                Color c = bmp.GetPixel(x, y);
+                if (c.A > 180 && c.R > 200 && c.G < 60 && c.B > 200) hits++;
+            }
+        }
+        return hits;
+    }
+
+    static void TestPopupDeviceVisualModeScopeRegression(string workDir) {
+        var prev = DeviceSettings.Current;
+        string prevDataDir = DeviceSettings.DataDirectoryOverride;
+        string testDataDir = Path.Combine(workDir, "photo-scope-3758");
+        string devKey = "test:photo-scope-3758";
+        string managedPath = null;
+        bool prevHc = VisualDesign.HighContrastOverride ?? false;
+        bool hasHcOverride = VisualDesign.HighContrastOverride.HasValue;
+        try {
+            Directory.CreateDirectory(testDataDir);
+            DeviceSettings.DataDirectoryOverride = testDataDir;
+            VisualDesign.HighContrastOverride = false;
+            var pref = new AudioBindings { ReducedMotion = false };
+            DeviceSettings.UseTransientConfiguration(pref);
+            string impErr;
+            using (var src = new Bitmap(64, 64, System.Drawing.Imaging.PixelFormat.Format32bppArgb)) {
+                using (var sg = Graphics.FromImage(src)) sg.Clear(Color.FromArgb(255, 255, 0, 220));
+                Check(CustomDeviceCardImageStore.ImportPreparedBitmapForDevice(devKey, src, out managedPath, out impErr) && impErr == null && !String.IsNullOrEmpty(managedPath),
+                    "#3758 imports synthetic magenta card image (err=" + (impErr ?? "") + ")");
+            }
+            pref.SetDeviceCustomCardImage(devKey, managedPath);
+            pref.SetDeviceCustomCardImageFit(devKey, "contain");
+            pref.PopupDeviceVisualMode = "photo";
+            DeviceSettings.UseTransientConfiguration(pref);
+
+            // 1. Direct DrawDeviceIcon gate: popup (false) draws photo, taskbar/non-popup (true) stays icon
+            using (var popupBmp = new Bitmap(48, 48, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            using (var gPopup = Graphics.FromImage(popupBmp)) {
+                gPopup.Clear(Color.Transparent);
+                CompactRenderer.DrawDeviceIcon(gPopup, devKey, "mouse", new RectangleF(12f, 12f, 24f, 24f), Color.White, false, false);
+                Check(CountDistinctMagentaPixels(popupBmp) > 40, "#3758 DrawDeviceIcon draws photo on popup surface in photo mode");
+            }
+            using (var tbBmp = new Bitmap(48, 48, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            using (var gTb = Graphics.FromImage(tbBmp)) {
+                gTb.Clear(Color.Transparent);
+                CompactRenderer.DrawDeviceIcon(gTb, devKey, "mouse", new RectangleF(12f, 12f, 24f, 24f), Color.White, false, true);
+                Check(CountDistinctMagentaPixels(tbBmp) == 0, "#3758 DrawDeviceIcon keeps vector icon on taskbar surface in photo mode");
+            }
+
+            // 2. MicroAnimationController horizontal taskbar pill: photo keeps icon, photo_everywhere draws photo
+            var items = new List<TaskbarOverlayRenderer.Item> {
+                new TaskbarOverlayRenderer.Item { Id = devKey, Name = "Scope Mouse", Kind = "mouse", Percent = 80, Fresh = true, Charging = false }
+            };
+            var backdrop = BackdropColorSampler.AnalyzePixels(MakeSolidColors(16 * 8, 28, 30, 36), true, false);
+            var ctrl = new MicroAnimationController();
+            ctrl.ResetImmediate(items, "native", true);
+            string[] tbStyles = new[] { "native", "ring", "matrix" };
+            foreach (string st in tbStyles) {
+                pref.PopupDeviceVisualMode = "photo";
+                DeviceSettings.UseTransientConfiguration(pref);
+                using (var b = new Bitmap(220, 36, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+                using (var g = Graphics.FromImage(b)) {
+                    g.Clear(Color.Transparent);
+                    ctrl.PaintHorizontalTaskbarPill(g, new RectangleF(4f, 4f, 160f, 28f), st, "neutral", true, backdrop, "card", 100, 1000.0, 0f, 0f);
+                    Check(CountDistinctMagentaPixels(b) == 0, "#3758 MicroAnimationEngine keeps icon in photo mode for style=" + st);
+                }
+                pref.PopupDeviceVisualMode = "photo_everywhere";
+                DeviceSettings.UseTransientConfiguration(pref);
+                using (var b = new Bitmap(220, 36, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+                using (var g = Graphics.FromImage(b)) {
+                    g.Clear(Color.Transparent);
+                    ctrl.PaintHorizontalTaskbarPill(g, new RectangleF(4f, 4f, 160f, 28f), st, "neutral", true, backdrop, "card", 100, 1000.0, 0f, 0f);
+                    Check(CountDistinctMagentaPixels(b) > 20, "#3758 MicroAnimationEngine draws photo in photo_everywhere mode for style=" + st);
+                }
+            }
+
+            // 3. DesktopWidget collapsed (DrawContrastSymbol) and expanded (DrawDeviceIcon) respect photo vs photo_everywhere
+            var dwEntries = new List<DesktopWidgetEntry> {
+                new DesktopWidgetEntry { Id = devKey, Name = "Scope Mouse", Kind = "mouse", Percent = 80, Fresh = true, Charging = false }
+            };
+            var dwCfg = new DesktopWidgetSettings { Enabled = true, Style = "capsule", SurfaceMode = "card", BackgroundOpacityPercent = 100 };
+            var palDark = ThemePalette.Current(true);
+            pref.PopupDeviceVisualMode = "photo";
+            DeviceSettings.UseTransientConfiguration(pref);
+            using (var b = new Bitmap(200, 52, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            using (var g = Graphics.FromImage(b)) {
+                g.Clear(Color.Transparent);
+                DesktopWidgetRenderer.Paint(g, new SizeF(180f, 44f), dwEntries, palDark, true, dwCfg, false, false, false, null, DesktopWidgetExpandedHit.Empty, false, backdrop, "neutral");
+                Check(CountDistinctMagentaPixels(b) == 0, "#3758 DesktopWidget collapsed keeps icon in photo mode");
+            }
+            using (var b = new Bitmap(260, 140, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            using (var g = Graphics.FromImage(b)) {
+                g.Clear(Color.Transparent);
+                DesktopWidgetRenderer.Paint(g, new SizeF(240f, 120f), dwEntries, palDark, true, dwCfg, true, false, false, null, DesktopWidgetExpandedHit.Empty, false, backdrop, "neutral");
+                Check(CountDistinctMagentaPixels(b) == 0, "#3758 DesktopWidget expanded keeps icon in photo mode");
+            }
+            pref.PopupDeviceVisualMode = "photo_everywhere";
+            DeviceSettings.UseTransientConfiguration(pref);
+            using (var b = new Bitmap(200, 52, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            using (var g = Graphics.FromImage(b)) {
+                g.Clear(Color.Transparent);
+                DesktopWidgetRenderer.Paint(g, new SizeF(180f, 44f), dwEntries, palDark, true, dwCfg, false, false, false, null, DesktopWidgetExpandedHit.Empty, false, backdrop, "neutral");
+                Check(CountDistinctMagentaPixels(b) > 20, "#3758 DesktopWidget collapsed draws photo in photo_everywhere mode");
+            }
+            using (var b = new Bitmap(260, 140, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            using (var g = Graphics.FromImage(b)) {
+                g.Clear(Color.Transparent);
+                DesktopWidgetRenderer.Paint(g, new SizeF(240f, 120f), dwEntries, palDark, true, dwCfg, true, false, false, null, DesktopWidgetExpandedHit.Empty, false, backdrop, "neutral");
+                Check(CountDistinctMagentaPixels(b) > 20, "#3758 DesktopWidget expanded draws photo in photo_everywhere mode");
+            }
+        } finally {
+            if (!String.IsNullOrEmpty(managedPath)) {
+                var emptyPref = new AudioBindings();
+                CustomDeviceCardImageStore.DeleteManagedCardImageIfUnreferenced(managedPath, emptyPref);
+            }
+            CustomDeviceCardImageStore.ClearCache();
+            DeviceSettings.DataDirectoryOverride = prevDataDir;
+            VisualDesign.HighContrastOverride = hasHcOverride ? (bool?)prevHc : null;
+            DeviceSettings.UseTransientConfiguration(prev);
+        }
+    }
+
+    static void TestPartialScrollClipTextRegression() {
+        float[] scales = new[] { 1.0f, 1.25f, 1.5f };
+        Rectangle[] rects = new[] { new Rectangle(0, 8, 120, 22), new Rectangle(0, 12, 120, 18) };
+        Color bgColor = Color.FromArgb(0, 102, 204);
+        for (int s = 0; s < scales.Length; s++) {
+            float sc = scales[s];
+            for (int rIdx = 0; rIdx < rects.Length; rIdx++) {
+                Rectangle r = rects[rIdx];
+                using (var target = new Bitmap(120, 30, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+                using (var tg = Graphics.FromImage(target)) {
+                    tg.Clear(bgColor);
+                    using (var bg = BufferedGraphicsManager.Current.Allocate(tg, r)) {
+                        var g = bg.Graphics;
+                        g.SetClip(r);
+                        g.Clear(bgColor);
+                        var st = g.Save();
+                        try {
+                            g.ScaleTransform(sc, sc);
+                            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+                            using (CompactRenderer.BeginControlTextSurface(g)) {
+                                CompactRenderer.DrawLabel(g, "总览卡片", new RectangleF(0f, 0f, 120f / sc, 30f / sc), 12f, true, Color.White, StringAlignment.Center);
+                            }
+                        } finally {
+                            g.Restore(st);
+                        }
+                        bg.Render(tg);
+                    }
+                    int whitePixels = 0;
+                    for (int y = r.Top; y < 30; y++) {
+                        for (int x = 0; x < 120; x++) {
+                            Color c = target.GetPixel(x, y);
+                            if (c.R > 160 && c.G > 160 && c.B > 160) whitePixels++;
+                        }
+                    }
+                    Check(whitePixels > 40, "#3760 partial scroll clip renders button text (scale=" + sc + ", r.Y=" + r.Y + ", white=" + whitePixels + ")");
+                }
+            }
         }
     }
 }
