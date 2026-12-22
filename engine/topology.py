@@ -1985,8 +1985,8 @@ def discover(paths, excluded=(), *, full=False):
                     and 33 <= caps.input <= 65)
             if (caps_complete and info.get("input_report_sizes") is None
                     and (attrs.vendor, attrs.product, caps.page, caps.usage) == (0xA8A5, 0x2255, 0xFF01, 0x0010)
-                    and caps.input == caps.output == 64):
-                # EWEADN freq-c (A8A5:2255 FF01:0010, #1610/#1614): enrich Report 0xF0/64 proof
+                    and caps.input == caps.output and caps.input in (64, 65)):
+                # EWEADN freq-c (0xF0/64, #1610/#1614) & freq-a (0x00/65, #3781): enrich report proof
                 # without disturbing legacy unnumbered MCHOSE G7 handles.
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps, allow_fixed_usage=True))

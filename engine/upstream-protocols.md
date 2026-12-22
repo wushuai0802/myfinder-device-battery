@@ -6283,3 +6283,19 @@ For 342D:E554 (#2728), [NUT108 type check](https://github.com/lie-jiu/nut108-dri
   - 将 `"GS3075T 2.4G": "GANSS GS3075T"` 加入 `GANSS_PRODUCTS`（自动纳入 `F108_PRODUCTS` 与 `SONIX_AA1018_FALLBACK_PRODUCTS`，支持 `20 01` 与 `AA 10 18` 只读查询）及 `topology.py` `MI_03` 33B 描述符证明白名单；严禁打开 `MI_04 FF59:0061` `65B`。
 - **#3627 / #3651　`RK2.4G Dongle`（`342D:E487`）`topology.py` `MI_02` 证明补漏**：
   - 对齐 `aula_keyboard.py` 的 `RK_SONIX_INTERFACES = frozenset({1, 2})`，将 `engine/topology.py` 中 `0x342D:0xE487` 的 `battery_caps` 描述符证明条件从 `interface_number == 1` 放宽为 `interface_number in (1, 2)`，防止 Windows 上 `MI_02` 漏走双向 `33/33B` 证明。
+
+### 2026-12-22 wave 2 (#3771, #3774, #3781, #3767/#3768, #3783/#3788, #3795)
+
+- **#3771　`IQUNIX Q101 MS`（`369B:0184`，`YSFB`，`engine/providers/machenike_iton.py`，Grade C 待实机验证）**：
+  - 用户 `#3771` Windows 11 诊断暴露 `369B:0184 "IQUNIX Q101 MS"` 的 `col=05 FFA0:0002`（`i:A1=64/2`, `o:A0=64/2`）与伴生 `col=04 FFB1:0001`（`o:08=13/2`，忽略），与既有 `369B:0043/0044/0054/0304` 完全同构。
+  - 将 `0x0184: "IQUNIX Q101"` 加入 `machenike_iton.PIDS`，沿用既有 `pnp:usb` 父设备校验、唯一 `FFA0:0002` 与 `hid_guard` 只读 `A0 50`/`A0 02` TLV `02 25` 门禁，保持 C 级待实机验证。
+- **#3774　佐赫 `ZORNHER ZH980`（`05AC:024F` `"2.4G Dongle"`，`engine/providers/aula_keyboard.py`，Grade C 待实机验证）**：
+  - 静态核查官方网页驱动 `https://zuohe.driveall.cn/`（`assets/layout-default-ZZbinxx1.js` + `assets/index-RrtoSWe3.js`）证实 `05AC:024F "2.4G Dongle"`（`ZH980` 2.4G）走 `GET_DEVICE_INFO = 0x10`，在 33B 无编号 `MI_03 FF60:0061` 通道发送 `[0x00, 0xAA, 0x10, 0x18, 0x00, ...]`，回包 `e[17]` = `reply[25]` 为百分比（与既有 `aula_keyboard.make_request()`/`parse_reply()` 一致）。
+  - 仅在 `AulaF108ProProvider._pick()` 中对具有同父 `MI_04 FF60:0061 65/65B` 兄弟集合的 `"2.4G Dongle"` 置 `_allow_generic_aa1018 = True`，在 `20 01` 无应答时回退发一次只读 `AA 10 18 00`；单接口 `"2.4G Dongle"` 仍严禁回退 `AA 10 18 00`，保持 `charging_known = False` 与 C 级待实机验证。
+- **#3781　前行者 `EWEADN X23SE` Scheme `"a"`（`A8A5:2255`，`engine/providers/mchose.py` + `engine/topology.py`，Grade C 待实机验证）**：
+  - 复核官方 `EWEADN Hub`（`.ai/evidence/eweadn-e9-1124/main.cad5a43275d2ac4192ca.js` + `main.sdk-mouse-freq.1d901908b945290ad250.js`）证实 `X23SE` 存在双硬件版本：`x23se`（`sensor:"3311"`，Scheme `"a"`，无编号 Report `0x00/65B`，官方驱动调用 `getBatteryInfo()` 发送 `[0x00, 0x55, 0x30, 0x01, 0x0B, 0x2E, 0x01, 0x01, 0x01]`）与 `x23se2`（`sensor:"8925"`，`freqLinkHint:"c"`，Report `0xF0/64B`，官方跳过）；`#3781` 实机 `EWEADN X23SE` 暴露 `FF01:0010` `i/o:00=65/2`，而假 `100%` 的 `#2863`（E9）与 `#3523`（E11）均为 `i/o:F0=64/2`。
+  - `topology.py` 将 `(0xA8A5, 0x2255, 0xFF01, 0x0010)` 描述符补证范围扩至 `caps.input == caps.output in (64, 65)`；`mchose.py` 新增 `EWEADN_FREQ_A_PRODUCTS`（仅限官方存在 Scheme `"a"` 变体的 X23 系列）与 `_is_eweadn_freq_a_proven`（严格 `0x00/65B` 且排除任何 `0xF0/64B`），按 `u(i, 48)` 接收偏移 `0/1` 的 `(0xAA|0xF0, 0x30)` 并拒绝请求回显；纯 freq-c 型号（E9/E11/X23 Pro/V3Pro 2.4G）与 `x23se2`（`0xF0/64B`）仍零打开零写入。
+- **静态核查负向/观测归档**：
+  - **#3795　`THS326`（`0E6A:0110`，`THI Headphone`）**：静态解包官网 `https://www.youtaidu.com/uploads/down/` 全部三个 THS326 驱动包（未执行任何二进制）。`刺骨` 与 `甲胄 1.0.0.2` SHA-256 相同（`DD64C2C6ADA0C5A66AC1E95AF12D45013C6180C8324630D23252CAE0AD165B6B`），仅绑定 `0D8C:035B`；`THS326 7.1`（`Taidu Gaming Headset_Setup_1.0.10.exe`）`CM002X1.Inf` 虽绑定 `0E6A:0110`，但 `CPL\` 全目录（`XearAudioCenter_x64.exe`、`ConfHIDDLL_X64.dll`、XML/XAML/INI）均无任何电量/电池查询字段或接口。保持零写入，严禁套用 `0D8C:035B` 的 `55 65 01`。
+  - **#3767 / #3768　`RKR75`（`3554:FA09`，`Compx`）**：静态核查官方 `https://drive.rkgaming.com/assets/index-cht9xmwR.js`（未见 `BeiYing` 无线接收器 `getBattery`）及官网桌面包 `RK_Keyboard_Software_BY_Setup.exe`（99.3 MB，Inno Setup 5.3.3，未执行），确认 `Dev\0151\KB.ini` 对应 `#3768` 有线 `258A:0151 R75RGB`，`Dev\0227`/`0228` 引用 `VID_Wireless=0x3554` / `PID_Wireless=0xFA09`，但 `DeviceDriver.exe` 未暴露明文 `FA09`/`0x4A`/电量指令。`#3768` 描述符虽满足 `mchose_by_keyboard` 门禁但回报 `unavailable`，需用户补充唤醒态日志或 USBPcap 抓包确认 `0x05`/`0x4A` 行为。
+  - **#3783 / #3788　`3554:FA09` 通用 `4A` 静态 `100%` 负向观测**：重力星球水星 `K1 life` 与 `Ausdom H87+` 均通过 `mchose_by_keyboard` 的通用 `4A` 路径长期返回固定 `100%`（未充电持续多天不变），暂保留归档待用户提供对应官方 PC/网页驱动或 USBPcap 抓包证据，不贸然收紧避免误伤既有已验证 `FA09` 设备。

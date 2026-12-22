@@ -388,6 +388,76 @@ class EweadnFreqCAndG9DiagTests(unittest.TestCase):
                 self.assertEqual(fake.writes, [])
                 self.assertTrue(any("disabled" in line and "100%" in line for line in prov.diagnostics()))
 
+    def test_eweadn_x23se_scheme_a_65b_polls_and_parses_offsets_and_rejects_echo(self):
+        info = {
+            "vendor_id": 0xA8A5,
+            "product_id": 0x2255,
+            "product_string": "EWEADN X23SE",
+            "usage_page": 0xFF01,
+            "usage": 0x0010,
+            "path": br"\\?\hid#vid_a8a5&pid_2255&mi_02#x23se-a",
+            "input_report_length": 65,
+            "output_report_length": 65,
+            "input_report_sizes": {"0": 65},
+            "output_report_sizes": {"0": 65},
+        }
+        self.assertTrue(mchose._is_eweadn_freq_a_proven(info))
+        echo = bytes([0xAA, 0x30, 0x01, 0x0B, 0x2E, 0x01, 0x01, 0x01, 55, 0]).ljust(64, b"\x00")
+        reply_off0 = bytes([0xAA, 0x30, 0xA5, 0x0B, 0x0A, 0x01, 0x01, 0x01, 72, 0]).ljust(64, b"\x00")
+        reply_off1 = bytes([0x00, 0xAA, 0x30, 0xA5, 0x0B, 0x0A, 0x01, 0x01, 0x01, 81, 1]).ljust(64, b"\x00")
+        self.assertIsNone(mchose.parse_g7(echo, allow_freq_a=True))
+        self.assertEqual(mchose.parse_g7(reply_off0, allow_freq_a=True), (72, False))
+        self.assertEqual(mchose.parse_g7(reply_off1, allow_freq_a=True), (81, True))
+        self.assertIsNone(mchose.parse_g7(bytes([0xAA, 0x30, 0xA5, 0, 0, 0, 0, 0, 0, 0]).ljust(64, b"\x00"), allow_freq_a=True))
+
+        fake = _FakeHidDev(reads=[echo, reply_off1])
+        prov = mchose.MchoseProvider(running=lambda *_: False)
+        with mock.patch.object(mchose.hidlist, "enumerate", return_value=[info]), \
+                mock.patch.object(mchose.hid, "device", return_value=fake), \
+                mock.patch.object(mchose.time, "sleep", return_value=None):
+            out = prov.poll()
+        self.assertEqual(len(out), 1)
+        self.assertEqual((out[0].level, out[0].charging), (81, True))
+        self.assertEqual(fake.writes, [mchose.EWEADN_FREQ_A_REQUEST])
+
+    def test_eweadn_x23se_f0_and_pure_freq_c_with_fake_65b_remain_disabled(self):
+        x23se_f0 = {
+            "vendor_id": 0xA8A5,
+            "product_id": 0x2255,
+            "product_string": "EWEADN X23SE",
+            "usage_page": 0xFF01,
+            "usage": 0x0010,
+            "path": br"\\?\hid#vid_a8a5&pid_2255&mi_02#x23se-f0",
+            "input_report_length": 64,
+            "output_report_length": 64,
+            "input_report_sizes": {"240": 64},
+            "output_report_sizes": {"240": 64},
+        }
+        self.assertFalse(mchose._is_eweadn_freq_a_proven(x23se_f0))
+        self.assertTrue(mchose._is_eweadn_freq_c_proven(x23se_f0))
+        with mock.patch.object(mchose.hidlist, "enumerate", return_value=[x23se_f0]), \
+                mock.patch.object(mchose.hid, "device", side_effect=AssertionError("must not open x23se2 freq-c")):
+            self.assertEqual(mchose.MchoseProvider(running=lambda *_: False).poll(), [])
+
+        for prod in ("EWEADN E9", "EWEADN E11", "EWEADN X23 Pro", "V3Pro 2.4G"):
+            fake_65 = {
+                "vendor_id": 0xA8A5,
+                "product_id": 0x2255,
+                "product_string": prod,
+                "usage_page": 0xFF01,
+                "usage": 0x0010,
+                "path": br"\\?\hid#vid_a8a5&pid_2255&mi_02#fake65",
+                "input_report_length": 65,
+                "output_report_length": 65,
+                "input_report_sizes": {"0": 65},
+                "output_report_sizes": {"0": 65},
+            }
+            with self.subTest(product=prod):
+                self.assertFalse(mchose._is_eweadn_freq_a_proven(fake_65))
+                with mock.patch.object(mchose.hidlist, "enumerate", return_value=[fake_65]), \
+                        mock.patch.object(mchose.hid, "device", side_effect=AssertionError("must not open pure freq-c")):
+                    self.assertEqual(mchose.MchoseProvider(running=lambda *_: False).poll(), [])
+
     def test_mchose_g7_aa30_path_remains_active(self):
         g7 = {
             "vendor_id": 0xA8A5,

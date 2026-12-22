@@ -221,6 +221,7 @@ class AulaF108ProProvider(BatteryHidProvider):
         return self.pids[info["product_id"]]
 
     def _pick(self, infos):
+        self._allow_generic_aa1018 = False
         dict_infos = [i for i in infos if isinstance(i, dict)]
         vendor_cols = [
             i for i in dict_infos
@@ -282,6 +283,10 @@ class AulaF108ProProvider(BatteryHidProvider):
             if product == INFI100_GENERIC and not _has_sonix_mi4_sibling(physical, raw_vendor_cols):
                 self._diag.append("unproven generic 05AC:024F dual-interface layout: nothing sent")
                 return None
+            # #3774: ZORNHER ZH980 (05AC:024F "2.4G Dongle", zuohe.driveall.cn) uses
+            # MI_03 FF60:0061 33B + MI_04 65B with GET_DEVICE_INFO (AA 10 18 00 -> reply[25]).
+            if product == F108_GENERIC and _has_sonix_mi4_sibling(physical, raw_vendor_cols):
+                self._allow_generic_aa1018 = True
             return info
         self._diag.append("unverified AULA F108 product: nothing sent")
         return None
@@ -330,7 +335,9 @@ class AulaF108ProProvider(BatteryHidProvider):
                 or type(info.get("product_id")) is not int or info["product_id"] != F108_PID
                 or type(info.get("interface_number")) is not int or info["interface_number"] != INTERFACE
                 or not isinstance(info.get("product_string"), str)
-                or info["product_string"] not in SONIX_AA1018_FALLBACK_PRODUCTS):
+                or (info["product_string"] not in SONIX_AA1018_FALLBACK_PRODUCTS
+                    and not (info["product_string"] == F108_GENERIC
+                             and getattr(self, "_allow_generic_aa1018", False)))):
             return None
         # Real-hardware captures (ferloom/sonix.rs #968 + MyFinder #2013) show
         # GANSS GS3104T-PRO / Sonix 05AC:024F variants answering the read-only
@@ -356,6 +363,7 @@ class RkSonix33Provider(BatteryHidProvider):
     parse_reply = staticmethod(parse_f108_reply)
 
     def _pick(self, infos):
+        self._allow_generic_aa1018 = False
         dict_infos = [i for i in infos if isinstance(i, dict)]
         vendor_cols = [
             i for i in dict_infos
@@ -449,6 +457,7 @@ class AulaKeyboardProvider(BatteryHidProvider):
         return PRODUCTS_FOLDED.get(product) or PIDS.get(info.get("product_id"), "AULA Keyboard")
 
     def _pick(self, infos):
+        self._allow_generic_aa1018 = False
         dict_infos = [i for i in infos if isinstance(i, dict)]
         vendor_cols = [
             i for i in dict_infos

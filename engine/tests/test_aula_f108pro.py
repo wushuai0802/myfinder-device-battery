@@ -121,6 +121,31 @@ class AulaF108ProTests(unittest.TestCase):
         self.assertEqual([packet for _, packet in bus.writes], [F.F108_REQUEST])
         self.assertEqual(bus.opened, bus.closed)
 
+    def test_generic_24g_dongle_with_mi04_sibling_falls_back_to_aa1018(self):
+        mi03 = entry(product_string=F.F108_GENERIC, interface_number=3, path=b"zh980-mi03")
+        mi04 = entry(product_string=F.F108_GENERIC, interface_number=4,
+                     input_report_length=65, output_report_length=65,
+                     input_report_sizes={"0": 65}, output_report_sizes={"0": 65},
+                     path=b"zh980-mi04")
+        aa_reply = [0x55, 0x10, 0x18, 0] + [0] * 28
+        aa_reply[25] = 76
+        with fixture([[], aa_reply], [mi04, mi03]) as bus:
+            status, = F.AulaKeyboardProvider().poll()
+        self.assertEqual((status.name, status.level, status.kind, status.source),
+                         (F.F108_GENERIC_NAME, 76, "keyboard", "aula_keyboard"))
+        self.assertFalse(status.charging_known)
+        self.assertEqual(bus.opened, [b"zh980-mi03"])
+        self.assertEqual([packet for _, packet in bus.writes], [F.F108_REQUEST, F.make_request()])
+        self.assertEqual(bus.opened, bus.closed)
+
+    def test_generic_24g_dongle_without_mi04_sibling_does_not_fallback_to_aa1018(self):
+        mi03 = entry(product_string=F.F108_GENERIC, interface_number=3, path=b"generic-only-mi03")
+        with fixture([[]], [mi03]) as bus:
+            self.assertEqual(F.AulaKeyboardProvider().poll(), [])
+        self.assertEqual(bus.opened, [b"generic-only-mi03"])
+        self.assertEqual([packet for _, packet in bus.writes], [F.F108_REQUEST])
+        self.assertEqual(bus.opened, bus.closed)
+
     def test_generic_24g_dongle_bad_interface_duplicate_or_mixed_products_never_write(self):
         def base(**kw):
             params = dict(product_string=F.F108_GENERIC, interface_number=3)

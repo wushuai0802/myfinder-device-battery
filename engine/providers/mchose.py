@@ -236,6 +236,14 @@ G7_PID = 0x2255
 G7_REQUEST = bytes([0x00, 0x55, 0x30, 0xA5, 0x0B, 0x2E, 0x01, 0x01, 0x01]).ljust(65, b"\x00")
 G7_FREQ_C_REPORT_ID = 0xF0
 G7_FREQ_C_REQUEST = bytes([G7_FREQ_C_REPORT_ID, 0x30, 0xA5, 0x0B, 0x2E, 0x01, 0x01, 0x01]).ljust(64, b"\x00")
+# Official EWEADN Hub (main.cad5a43275d2ac4192ca.js + main.sdk-mouse-freq) splits some
+# A8A5:2255 models into scheme "a" (unnumbered Report 0/65B, battery query enabled) vs
+# scheme "c" (Report 0xF0/64B, skipped due to static 100%). #3781 X23SE exposes 0x00/65B.
+EWEADN_FREQ_A_REQUEST = bytes([0x00, 0x55, 0x30, 0x01, 0x0B, 0x2E, 0x01, 0x01, 0x01]).ljust(65, b"\x00")
+EWEADN_FREQ_A_PRODUCTS = frozenset({
+    "eweadn x23se", "eweadn x23", "eweadn x23max",
+    "eweadn x23 carbon", "eweadn x23l carbon",
+})
 G7_HEADER = b"\xaa\x30"
 G7_FREQ_C_HEADER = b"\xf0\x30"
 G7_LEVEL_BYTE = 8
@@ -344,8 +352,8 @@ def parse_status(resp) -> Optional[Tuple[int, int, int, int]]:
     return level, charge, model, flags
 
 
-def parse_g7(resp, *, allow_f0: bool = False) -> Optional[Tuple[int, bool]]:
-    """(level, charging) from a G7 or EWEADN freq-c reply, or None if it is not one.
+def parse_g7(resp, *, allow_f0: bool = False, allow_freq_a: bool = False) -> Optional[Tuple[int, bool]]:
+    """(level, charging) from a G7 or EWEADN freq-a/freq-c reply, or None if it is not one.
 
     Layout from @kek353's monitor and the HID dump in issue #8: the frame starts AA 30,
     the level is byte 8 and the charging flag byte 9. Confirmed on @kek353's G7, on the
@@ -356,11 +364,23 @@ def parse_g7(resp, *, allow_f0: bool = False) -> Optional[Tuple[int, bool]]:
     icon for a G7 on its dongle and on its cable. When allow_f0 is True (EWEADN freqLinkHint
     "c" devices with proven 64-byte Report ID 0xF0), only F0 30 replies are accepted and
     echoes of the outgoing `F0 30 A5 0B 2E 01 01 01` request are strictly rejected.
+    When allow_freq_a is True (EWEADN scheme "a" with proven unnumbered 65-byte Report 0),
+    match (0xAA|0xF0, 0x30) at offset 0 or 1 per sdk-mouse-freq u(i, 48) and reject echoes.
     """
     if not resp or len(resp) <= G7_CHARGE_BYTE:
         return None
     r = bytes(resp)
-    if allow_f0:
+    off = 0
+    if allow_freq_a:
+        if r[0] in (0xAA, 0xF0) and r[1] == 0x30:
+            off = 0
+        elif len(r) > 1 + G7_CHARGE_BYTE and r[1] in (0xAA, 0xF0) and r[2] == 0x30:
+            off = 1
+        else:
+            return None
+        if r[off + 1:off + 8] == EWEADN_FREQ_A_REQUEST[2:9]:
+            return None
+    elif allow_f0:
         if not r.startswith(G7_FREQ_C_HEADER):
             return None
         # Reject an echo of our own outgoing F0 30 A5 0B 2E 01 01 01 request frame.
@@ -368,17 +388,34 @@ def parse_g7(resp, *, allow_f0: bool = False) -> Optional[Tuple[int, bool]]:
             return None
     elif not r.startswith(G7_HEADER):
         return None
-    level = r[G7_LEVEL_BYTE]
+    level = r[off + G7_LEVEL_BYTE]
     if level > 100:
         return None
     # Documented G7 capture (#8) uses 0x00=not charging and 0x01=charging; avoid
     # treating arbitrary non-1 status flags as charging (#1753).
-    charging = r[G7_CHARGE_BYTE] == 1
+    charging = r[off + G7_CHARGE_BYTE] == 1
     # Receiver replies with level=0 when the mouse enters power-save sleep (#2453);
     # treat 0% while not charging as standby/no-reading so the last reading is kept.
     if level == 0 and not charging:
         return None
     return level, charging
+
+
+def _is_eweadn_freq_a_proven(info: dict) -> bool:
+    """True only for EWEADN A8A5:2255 models with an official scheme-'a' variant and Report 0/65."""
+    product = (info.get("product_string") or "").strip().casefold()
+    if product not in EWEADN_FREQ_A_PRODUCTS:
+        return False
+    if (info.get("usage_page"), info.get("usage")) != (CONFIG_PAGE, 0x0010):
+        return False
+    in_sizes = info.get("input_report_sizes")
+    out_sizes = info.get("output_report_sizes")
+    return (
+        info.get("input_report_length") == 65
+        and info.get("output_report_length") == 65
+        and isinstance(in_sizes, dict) and in_sizes == {"0": 65}
+        and isinstance(out_sizes, dict) and out_sizes == {"0": 65}
+    )
 
 
 def _is_eweadn_freq_c_proven(info: dict) -> bool:
@@ -1073,8 +1110,8 @@ class MchoseProvider(Provider):
             except (OSError, ValueError) as e:
                 self._diag.append(f"    close: {e}")
 
-    def _read_g7(self, path: bytes, *, freq_c: bool = False) -> Optional[Tuple[int, bool]]:
-        """The G7 / EWEADN freq-c protocol: one output report, then wait for an AA 30 / F0 30 reply.
+    def _read_g7(self, path: bytes, *, freq_c: bool = False, freq_a: bool = False) -> Optional[Tuple[int, bool]]:
+        """The G7 / EWEADN freq-a / freq-c protocol: one output report, then wait for an AA/F0 30 reply.
 
         @kek353's monitor writes the request once and reads until the answer turns up
         (non-blocking, in a loop), so that is what this does - with a bounded budget and
@@ -1091,7 +1128,7 @@ class MchoseProvider(Provider):
                 dev.set_nonblocking(True)
             except Exception:                       # pragma: no cover
                 pass
-            req = G7_FREQ_C_REQUEST if freq_c else G7_REQUEST
+            req = EWEADN_FREQ_A_REQUEST if freq_a else (G7_FREQ_C_REQUEST if freq_c else G7_REQUEST)
             try:
                 written = dev.write(req)
             except (OSError, ValueError) as e:
@@ -1106,11 +1143,11 @@ class MchoseProvider(Provider):
                     resp = dev.read(64)
                 except (OSError, ValueError):
                     continue
-                got = parse_g7(resp, allow_f0=freq_c)
+                got = parse_g7(resp, allow_f0=freq_c, allow_freq_a=freq_a)
                 if got:
                     self._diag.append(f"    AA/F0 30 answer: {hexdump(resp, 12)}")
                     return got
-            self._diag.append("    no AA/F0 30 answer" if freq_c else "    no AA 30 answer")
+            self._diag.append("    no AA/F0 30 answer" if (freq_c or freq_a) else "    no AA 30 answer")
             return None
         finally:
             try:
@@ -1801,19 +1838,25 @@ class MchoseProvider(Provider):
                 continue
             cols = [d for d in ifaces if (d.get("usage_page") or 0) >= 0xFF00]
             if vid == G7_VID:
-                # Official EWEADN Hub (main.sdk-mouse-freq: `if ("c" !== e.freqLinkScheme)`)
-                # skips battery polling for all freqLinkHint:"c" devices because firmware
-                # returns a static 100% (#2863, #3523). Never open or send 0xF0 / 0x00 0x55.
-                if (product.casefold() in EWEADN_FREQ_C_PRODUCTS
-                        or any(_is_eweadn_freq_c_proven(c) for c in cols)):
+                has_freq_c = any(_is_eweadn_freq_c_proven(c) for c in cols)
+                freq_a_cols = [c for c in cols if _is_eweadn_freq_a_proven(c)]
+                if freq_a_cols and not has_freq_c:
+                    # #3781: EWEADN X23SE (3311 scheme "a", unnumbered Report 0/65B) supports
+                    # battery polling in official EWEADN Hub, unlike x23se2 (0xF0/64B freq-c).
+                    cols = freq_a_cols
+                elif (product.casefold() in EWEADN_FREQ_C_PRODUCTS or has_freq_c):
+                    # Official EWEADN Hub (main.sdk-mouse-freq: `if ("c" !== e.freqLinkScheme)`)
+                    # skips battery polling for all freqLinkHint:"c" devices because firmware
+                    # returns a static 100% (#2863, #3523). Never open or send 0xF0 / 0x00 0x55.
                     self._diag.append(
                         f"[MCHOSE] A8A5:2255 EWEADN freq-c product='{product}' disabled: "
                         "official EWEADN Hub skips battery (static 100%)"
                     )
                     continue
-                # the G7 answers on 0xFF01 only; the other vendor collections are left
-                # alone (nothing off the documented path is written to)
-                cols = [d for d in cols if (d.get("usage_page") or 0) == CONFIG_PAGE]
+                else:
+                    # the G7 answers on 0xFF01 only; the other vendor collections are left
+                    # alone (nothing off the documented path is written to)
+                    cols = [d for d in cols if (d.get("usage_page") or 0) == CONFIG_PAGE]
             elif vid == A5_VID:
                 # The A5 reference opens its 0xFFFF page only; 0xFFA0 next to it is
                 # never where the answer comes from, so it is not written to at all
@@ -1840,7 +1883,11 @@ class MchoseProvider(Provider):
                                   f"usage={(d.get('usage_page') or 0):04x}:"
                                   f"{(d.get('usage') or 0):04x}")
                 if vid == G7_VID:
-                    got_g7 = self._read_g7(d["path"], freq_c=_is_eweadn_freq_c_proven(d))
+                    got_g7 = self._read_g7(
+                        d["path"],
+                        freq_c=_is_eweadn_freq_c_proven(d),
+                        freq_a=_is_eweadn_freq_a_proven(d),
+                    )
                     if got_g7:
                         found.setdefault(key, []).append((got_g7[0], got_g7[1], pid, 0, None))
                 elif vid == A5_VID:

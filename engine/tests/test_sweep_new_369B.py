@@ -406,6 +406,41 @@ class SweepNew369BTests(unittest.TestCase):
         self.assertEqual((statuses[0].name, statuses[0].level, statuses[0].verification_level), ("黑鲨星闪鼠标", 31, "C"))
         self.assertEqual(dev_0304.writes, [REQ_50])
 
+    def test_iqunix_q101_0184_reads_battery(self):
+        inv_0184 = _iton_inventory(0x0184, "IQUNIX Q101 MS", physical=r"pnp:usb\vid_369b&pid_0184\5&iqunix_unit")
+        inv_0184.append({
+            "vendor_id": 0x369B,
+            "product_id": 0x0184,
+            "product_string": "IQUNIX Q101 MS",
+            "usage_page": 0xFFB1,
+            "usage": 0x0001,
+            "path": b"iqunix-ffb1",
+            "physical_id": r"pnp:usb\vid_369b&pid_0184\5&iqunix_unit",
+            "input_report_length": 0,
+            "output_report_length": 13,
+            "input_report_sizes": {},
+            "output_report_sizes": {"8": 13},
+        })
+        dev_0184 = _FakeItonDevice(reads_by_cmd={0x50: [REPLY_BRIMDECK_31]})
+        prov = MI.MachenikeItonProvider()
+        with patch.object(MI.hidlist, "enumerate", return_value=inv_0184), \
+             patch.object(MI.hid_guard, "open_device", return_value=dev_0184):
+            statuses = prov.poll()
+        self.assertEqual(len(statuses), 1)
+        self.assertEqual((statuses[0].name, statuses[0].level, statuses[0].verification_level), ("IQUNIX Q101", 31, "C"))
+        target_path = next(i["path"] for i in inv_0184 if (i.get("usage_page"), i.get("usage")) == (0xFFA0, 0x0002))
+        self.assertEqual(dev_0184.opened, [target_path])
+        self.assertEqual(dev_0184.writes, [REQ_50])
+
+        # FFB1:0001 alone must never be opened or written.
+        dev_ffb1 = _FakeItonDevice(reads_by_cmd={0x50: [REPLY_BRIMDECK_31]})
+        prov_ffb1 = MI.MachenikeItonProvider()
+        with patch.object(MI.hidlist, "enumerate", return_value=[inv_0184[-1]]), \
+             patch.object(MI.hid_guard, "open_device", return_value=dev_ffb1):
+            self.assertEqual(prov_ffb1.poll(), [])
+        self.assertEqual(dev_ffb1.opened, [])
+        self.assertEqual(dev_ffb1.writes, [])
+
 
 if __name__ == "__main__":
     unittest.main()
