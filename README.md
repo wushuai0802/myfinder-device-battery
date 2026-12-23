@@ -4,18 +4,18 @@
 
 Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量显示工具；原生适配 MyFinder / MyDockFinder，亦可作为独立系统托盘应用与桌面电量插件使用。
 
-> **快速下载（正式版 `v2.0.5` · 开源免费无广告）**
-> - **版本更新说明**：[正式版 `v2.0.5`（Latest）](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v2.0.5) ｜ [全部版本日志 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（GitHub 仅发布文字说明与源码，不附带 `.zip` 安装包）
-> - **国内高速网盘直下**（四大网盘目录均**同步保留最新版本文件夹（目标版本 `v2.0.5`）**，直接下载完整文件夹即可，无需纠结选哪个）：
+> **快速下载（正式版 `v2.0.6` · 开源免费无广告）**
+> - **版本更新说明**：[正式版 `v2.0.6`（Latest）](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v2.0.6) ｜ [全部版本日志 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（GitHub 仅发布文字说明与源码，不附带 `.zip` 安装包）
+> - **国内高速网盘直下**（四大网盘目录均**同步保留最新版本文件夹（目标版本 `v2.0.6`）**，直接下载完整文件夹即可，无需纠结选哪个）：
 >   - **夸克网盘**：[点击下载](https://pan.quark.cn/s/830cd77d3acc)
 >   - **百度网盘**：[点击下载](https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787)（提取码：`w787`）
 >   - **UC 网盘**：[点击下载](https://drive.uc.cn/s/bb1c3997ffb14?public=1)
 >   - **迅雷网盘**：[点击下载](https://pan.xunlei.com/s/VP9CvwNUiYxJtPMf2IFQ0f5YA1?pwd=uigr)（提取码：`uigr`）
-> - **外设与硬件卡片透明图片素材库（可选 · V2.0 · 393 张免水印透明 PNG，四网盘同步）**：[夸克网盘](https://pan.quark.cn/s/018a9a78cdc8) ｜ [百度网盘](https://pan.baidu.com/s/1abpEt_Xmo9ompO5c0cfQpg?pwd=j358)（提取码：`j358`） ｜ [UC 网盘](https://drive.uc.cn/s/dfac4eaa66bb4?public=1) ｜ [迅雷网盘](https://pan.xunlei.com/s/VP9DghgphqGqpcv6IelIwHx9A1?pwd=8u8j)（提取码：`8u8j`）（含 28 张原创 3D 通用模板 + 热门鼠标/键盘/耳机/手柄/麦克风/音箱/显示器/显卡/桌搭配件透明图，支持一键自动匹配，不占主程序体积）
+> - **外设与硬件卡片透明图片素材库（可选 · V2.1 · 396 张免水印透明 PNG，四网盘同步）**：[夸克网盘](https://pan.quark.cn/s/018a9a78cdc8) ｜ [百度网盘](https://pan.baidu.com/s/1abpEt_Xmo9ompO5c0cfQpg?pwd=j358)（提取码：`j358`） ｜ [UC 网盘](https://drive.uc.cn/s/dfac4eaa66bb4?public=1) ｜ [迅雷网盘](https://pan.xunlei.com/s/VP9DghgphqGqpcv6IelIwHx9A1?pwd=8u8j)（提取码：`8u8j`）（含 28 张原创 3D 通用模板 + 热门鼠标/键盘/耳机/手柄/麦克风/音箱/显示器/显卡/桌搭配件透明图，支持一键自动匹配，不占主程序体积）
 
-当前源码版本 **2.0.5 正式版**，适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装 Python、厂商驱动或填写 VID/PID。
+当前源码版本 **2.0.6 正式版**，适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装 Python、厂商驱动或填写 VID/PID。
 
-`2.0.5` 正式版聚焦 **高 DPI 与任务栏稳定性修复、新设备适配及安全加固**（维持内置 **134 个读取器、64 个声明式方案族**）：修复 **电池健康报告高 DPI 裁切（`#3906`）**、**Win11 26H2 点击开始菜单/控制中心任务栏电量消失（`#3899`）** 与 **248A 单读法瞬态异常永久停读（`#3897`）**，新增 **VGN Dragonfly Y2 V2 Pro（`391D:1A09`，`#3878`）** 与 **MCHOSE G3 V2 Pro（`3837:4245`，`#3901`）** 适配（C 级待实机验证），并上线 **Phase 1 安全加固（备份剥离凭据、DPAPI 禁止明文降级、私密赞赏登记通道）**、**「补差价升档」私密登记** 与 **素材包品类防误勾选（`P1-12`）**（完整列表见 [CHANGELOG](CHANGELOG.md)）。新增与调整的设备及 DPI 支持仍为 **C 级（待实机验证）**；同名设备可能使用不同接收器或固件。
+`2.0.6` 正式版聚焦 **高频菜单/窄版样式修复、`IN9 Pro 8K` 被动适配、素材库 V2.1 与 Phase 2/3 全链路加固**（维持内置 **134 个读取器、64 个声明式方案族**）：修复 **任务栏/桌面插件右键点击外部不关闭（`#3934`）** 与 **窄版上下排布样式失效（`#3594`）**，新增 **`IN9 Pro 8K`（`1D57:FA65`, `model=0x95`）被动电量白名单（`#3917/#3907`）** 与 **中文别名匹配补强**，并上线 **单对象原子更新清单（`latest.signed.json`）、分片 ETag 强校验与硬配额 429 退避、离线 2FA 吊销清理与 5–10 分钟校时提示、8 款浅色徽章 WCAG AA 对比度达标**（完整列表见 [CHANGELOG](CHANGELOG.md)）。新增与调整的设备及 DPI 支持仍为 **C 级（待实机验证）**；同名设备可能使用不同接收器或固件。
 
 ---
 
@@ -35,13 +35,13 @@ Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量�
 
 ### 1. 获取发行包
 
-- **GitHub 版本公告**：[正式版 `v2.0.5`（Latest）](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v2.0.5) ｜ [历史版本 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（仅发布更新说明，不提供二进制包下载）
-- **国内网盘高速分发**（**仅保留最新版本（目标版本 `v2.0.5`）**，请直接下载整个完整文件夹，内含最新版程序及《版本更新说明.txt》《使用教程.txt》）：
+- **GitHub 版本公告**：[正式版 `v2.0.6`（Latest）](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v2.0.6) ｜ [历史版本 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（仅发布更新说明，不提供二进制包下载）
+- **国内网盘高速分发**（**仅保留最新版本（目标版本 `v2.0.6`）**，请直接下载整个完整文件夹，内含最新版程序及《版本更新说明.txt》《使用教程.txt》）：
   - **夸克网盘**：[打开下载](https://pan.quark.cn/s/830cd77d3acc)
   - **百度网盘**：[打开下载](https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787)（提取码：`w787`）
   - **UC 网盘**：[打开下载](https://drive.uc.cn/s/bb1c3997ffb14?public=1)
   - **迅雷网盘**：[打开下载](https://pan.xunlei.com/s/VP9CvwNUiYxJtPMf2IFQ0f5YA1?pwd=uigr)（提取码：`uigr`）
-- **外设与硬件卡片透明图片素材库（可选 · V2.0 · 393 张透明 PNG，四网盘同步）**：[夸克网盘](https://pan.quark.cn/s/018a9a78cdc8) ｜ [百度网盘](https://pan.baidu.com/s/1abpEt_Xmo9ompO5c0cfQpg?pwd=j358)（提取码：`j358`） ｜ [UC 网盘](https://drive.uc.cn/s/dfac4eaa66bb4?public=1) ｜ [迅雷网盘](https://pan.xunlei.com/s/VP9DghgphqGqpcv6IelIwHx9A1?pwd=8u8j)（提取码：`8u8j`）（按品类分包并提供一键全量包及深/浅控制中心实装预览，下载解压后拖入设备卡片或点击一键自动匹配）
+- **外设与硬件卡片透明图片素材库（可选 · V2.1 · 396 张透明 PNG，四网盘同步）**：[夸克网盘](https://pan.quark.cn/s/018a9a78cdc8) ｜ [百度网盘](https://pan.baidu.com/s/1abpEt_Xmo9ompO5c0cfQpg?pwd=j358)（提取码：`j358`） ｜ [UC 网盘](https://drive.uc.cn/s/dfac4eaa66bb4?public=1) ｜ [迅雷网盘](https://pan.xunlei.com/s/VP9DghgphqGqpcv6IelIwHx9A1?pwd=8u8j)（提取码：`8u8j`）（按品类分包并提供一键全量包及深/浅控制中心实装预览，下载解压后拖入设备卡片或点击一键自动匹配）
 
 ### 2. 保存完整文件夹并选择运行方式
 
