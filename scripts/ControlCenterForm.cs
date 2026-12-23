@@ -1930,6 +1930,7 @@ namespace AtkBatteryTray {
         const uint RDW_FRAME = 0x0400;
         const uint RDW_INVALIDATE = 0x0001;
         const uint RDW_ALLCHILDREN = 0x0080;
+        const uint RDW_UPDATENOW = 0x0100;
 
         void SyncSupporterRail(AudioBindings prefOverride = null) {
             if (rail == null || rail.IsDisposed) return;
@@ -2264,6 +2265,9 @@ namespace AtkBatteryTray {
                     else if (currentPage == ControlCenterPage.Reminders) content = BuildRemindersPage();
                     else if (currentPage == ControlCenterPage.Diagnostics) content = BuildDiagnosticsPage();
                     else content = BuildSettingsPage();
+                    if (pageHost.ClientSize.Width > 0) {
+                        content.Width = Math.Max(S(240), pageHost.ClientSize.Width - pageHost.Padding.Horizontal);
+                    }
                     content.Dock = DockStyle.Top;
                     content.SizeChanged += delegate {
                         if (IsDisposed || Disposing || closing || rebuilding) return;
@@ -2273,23 +2277,31 @@ namespace AtkBatteryTray {
                 } finally {
                     pageHost.ResumeLayout(true);
                     layoutResumed = true;
-                    pageHost.AutoScrollMinSize = Size.Empty;
-                    if (pageHost.Controls.Count > 0) pageHost.Controls[0].PerformLayout();
-                    pageHost.PerformLayout();
+                    if (pageHost.Controls.Count > 0) {
+                        var pageContent = pageHost.Controls[0];
+                        pageContent.PerformLayout();
+                        pageHost.PerformLayout();
+                        pageContent.PerformLayout();
+                    } else {
+                        pageHost.PerformLayout();
+                    }
+                    SyncPageViewportLayout();
                     if (resetScroll) {
                         pageHost.AutoScrollPosition = Point.Empty;
                     } else if (savedScroll.X != 0 || savedScroll.Y != 0) {
-                        pageHost.AutoScrollPosition = new Point(-savedScroll.X, -savedScroll.Y);
+                        int maxScrollY = Math.Max(0, pageHost.AutoScrollMinSize.Height - pageHost.ClientSize.Height);
+                        int targetY = Math.Max(0, Math.Min(-savedScroll.Y, maxScrollY));
+                        pageHost.AutoScrollPosition = new Point(Math.Max(0, -savedScroll.X), targetY);
                     }
+                    if (overlayScrollBar != null && !overlayScrollBar.IsDisposed) overlayScrollBar.SyncVisibility();
                 }
             } finally {
                 if (!layoutResumed && !pageHost.IsDisposed) pageHost.ResumeLayout(false);
                 rebuilding = false;
                 if (lockRedraw && !pageHost.IsDisposed && pageHost.IsHandleCreated) {
                     SendMessage(pageHost.Handle, WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
-                    RedrawWindow(pageHost.Handle, IntPtr.Zero, IntPtr.Zero, RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN);
+                    RedrawWindow(pageHost.Handle, IntPtr.Zero, IntPtr.Zero, RDW_ERASE | RDW_FRAME | RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
                 }
-                SyncPageViewportLayout();
             }
             FlushPendingDpiScale();
         }

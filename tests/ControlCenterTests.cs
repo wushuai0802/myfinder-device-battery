@@ -5620,8 +5620,9 @@ static class ControlCenterTests {
                 form.SelectPage(ControlCenterPage.Settings);
                 Check(FindByName(form, "KeepOfflineDevicesToggle") != null, "Settings page exposes KeepOfflineDevicesToggle");
                 form.SelectPage(ControlCenterPage.Diagnostics);
-                Check(FindByName(form, "ClaimSupporterTokenButton") != null && FindByName(form, "SupporterClaimCodeLabel") != null,
-                    "Diagnostics page exposes ClaimSupporterTokenButton and claim code label");
+                var claimCodeLbl = FindByName(form, "SupporterClaimCodeLabel") as Label;
+                Check(FindByName(form, "ClaimSupporterTokenButton") != null && claimCodeLbl != null && claimCodeLbl.Text.Contains("无需填写备注") && FindByName(form, "CopySupporterClaimCodeButton") == null,
+                    "Diagnostics page shows 2-step WeChat claim guidance without misleading copy-code button");
                 // #3666: PlacementPreviewToolbar height & reset color button width
                 form.SelectPage(ControlCenterPage.Placement);
                 form.SelectPlacementCard(2);
@@ -5674,6 +5675,11 @@ static class ControlCenterTests {
                     InvokeClick(sameBtn);
                     Check(payerBox.Text == "测试星辰", "ClaimSameNickButton copies display nick into WeChat payer name");
                 }
+                Check(System.Text.RegularExpressions.Regex.IsMatch(timeBox != null ? timeBox.Text : "", @"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$"),
+                    "SupporterClaimDialog prefills pay time to yyyy-MM-dd HH:mm");
+                var codeHintLbl = FindByName(dlg, "ClaimCodeHintLabel") as Label;
+                Check(codeHintLbl != null && codeHintLbl.Text.Contains("无需在微信支付中填写"),
+                    "SupporterClaimDialog clarifies ticket code is not needed in WeChat");
                 if (timeBox != null && nowBtn != null) {
                     InvokeClick(nowBtn);
                     Check(System.Text.RegularExpressions.Regex.IsMatch(timeBox.Text, @"\d{4}-\d{2}-\d{2} \d{2}:\d{2}"), "ClaimNowTimeButton fills yyyy-MM-dd HH:mm");
@@ -6405,6 +6411,44 @@ static class ControlCenterTests {
         Check(viperVsDa < 60, "P1-12: Viper V3 Pro vs DeathAdder V3 Pro stays below auto-select threshold (" + viperVsDa + ")");
         Check(cpu78Vs98 < 60, "P1-12: 7800X3D vs 9800X3D stays below auto-select threshold (" + cpu78Vs98 + ")");
         Check(exactViper >= 90 && exactCpu >= 90, "P1-12: exact matching models still score >= 90 (" + exactViper + "/" + exactCpu + ")");
+        int rogChakramScore = CardImagePackMatcher.ComputeMatchScore("ROG 魔刃", "mouse", "ROG-Chakram-Black", "mouse");
+        int dareuA980Score = CardImagePackMatcher.ComputeMatchScore("达尔优 A980 Pro", "mouse", "DAREU-A980-Pro-Black", "mouse");
+        int dareuA980EnScore = CardImagePackMatcher.ComputeMatchScore("Dareu A980 Pro", "mouse", "DAREU-A980-Pro-Black", "mouse");
+        Check(rogChakramScore >= 60 && dareuA980Score >= 60 && dareuA980EnScore >= 60,
+            "V2.2 aliases match ROG Chakram & Dareu A980 Pro (" + rogChakramScore + "/" + dareuA980Score + "/" + dareuA980EnScore + ")");
+
+        // #3967: SupporterClaimDialog scrolls content inside small working area while keeping submit button visible
+        var origWorkArea = ThemedDialog.WorkingAreaProvider;
+        try {
+            ThemedDialog.WorkingAreaProvider = delegate { return new Rectangle(0, 0, 800, 560); };
+            using (var smallDlg = new SupporterClaimDialog(ThemePalette.Current(false), false, "MF-3967", null)) {
+                smallDlg.Opacity = 0;
+                smallDlg.ShowInTaskbar = false;
+                smallDlg.Show();
+                Application.DoEvents();
+                var vp = FindByName(smallDlg, "DialogContentViewport") as Panel;
+                var subBtn = FindByName(smallDlg, "SubmitSupporterClaimButton");
+                Check(vp != null && vp.AutoScroll && smallDlg.Height <= 560,
+                    "#3967 small work area enables DialogContentViewport AutoScroll and caps height <= 560 (h=" + smallDlg.Height + ")");
+                if (subBtn != null) {
+                    var btnRect = smallDlg.RectangleToClient(subBtn.RectangleToScreen(subBtn.ClientRectangle));
+                    Check(btnRect.Bottom <= smallDlg.ClientSize.Height && btnRect.Top >= 0,
+                        "#3967 submit button stays visible in normal mode (" + btnRect + " in " + smallDlg.ClientSize + ")");
+                }
+                smallDlg.SetUpgradeMode(true);
+                Application.DoEvents();
+                Check(vp != null && vp.AutoScroll && smallDlg.Height <= 560,
+                    "#3967 upgrade mode keeps AutoScroll and height <= 560 (h=" + smallDlg.Height + ")");
+                if (subBtn != null) {
+                    var btnRectUp = smallDlg.RectangleToClient(subBtn.RectangleToScreen(subBtn.ClientRectangle));
+                    Check(btnRectUp.Bottom <= smallDlg.ClientSize.Height && btnRectUp.Top >= 0,
+                        "#3967 submit button stays visible in upgrade mode (" + btnRectUp + " in " + smallDlg.ClientSize + ")");
+                }
+                smallDlg.Close();
+            }
+        } finally {
+            ThemedDialog.WorkingAreaProvider = origWorkArea;
+        }
 
         // 3. Upgrade claim mode UI toggle & structured description
         using (var dlg = new SupporterClaimDialog(ThemePalette.Current(true), true, "MF-8888", null)) {
@@ -6545,6 +6589,142 @@ static class ControlCenterTests {
         Check(sGpw5 >= 60, "GPW5 Ultra matches Superlight-5-Ultra-Black >= 60 (got " + sGpw5 + ")");
     }
 
+    static void SupporterUpgradeButtonAndPrefillRegression() {
+        var origPref = DeviceSettings.Current.Clone();
+        var origPub = SupporterBadgeVerifier.PublicKeyOverride;
+        try {
+            using (var rsa = new System.Security.Cryptography.RSACryptoServiceProvider(2048)) {
+                rsa.PersistKeyInCsp = false;
+                SupporterBadgeVerifier.PublicKeyOverride = rsa.ToXmlString(false);
+                string supTok = BuildTestSupporterToken(rsa, "支持友", "star", "supporter");
+                string cofTok = BuildTestSupporterToken(rsa, "Scenery", "star", "coffee");
+                string fndTok = BuildTestSupporterToken(rsa, "核心友", "star", "founder");
+
+                foreach (var item in new[] {
+                    new { Name = "supporter", Tok = supTok, ExpectBtn = true },
+                    new { Name = "coffee", Tok = cofTok, ExpectBtn = true },
+                    new { Name = "founder", Tok = fndTok, ExpectBtn = false }
+                }) {
+                    using (var f = new Fixture("upgrade-btn-" + item.Name, "light")) {
+                        f.Owner.ShowControlCenter(ControlCenterPage.Diagnostics);
+                        var form = f.Owner.ActiveControlCenter;
+                        string err;
+                        Check(form.ApplySupporterToken(item.Tok, out err) && err == null, item.Name + ": ApplySupporterToken succeeds");
+                        Application.DoEvents();
+                        var btn = FindByName(form, "UpgradeSupporterTierButton");
+                        Check((btn != null) == item.ExpectBtn, item.Name + ": UpgradeSupporterTierButton visibility matches expected=" + item.ExpectBtn);
+                        form.Close();
+                        Application.DoEvents();
+                    }
+                }
+            }
+
+            using (var dlg = new SupporterClaimDialog(ThemePalette.Current(false), false, "MF-9988", new FeedbackStore(null), true, "咖啡支持者", "Scenery", "123456789")) {
+                var nickBox = FindByName(dlg, "ClaimNicknameBox") as TextBox;
+                var qqBox = FindByName(dlg, "ClaimOldQqBox") as TextBox;
+                Check(dlg.IsUpgradeMode, "SupporterClaimDialog opens directly in upgrade mode");
+                Check(nickBox != null && nickBox.Text == "Scenery", "SupporterClaimDialog prefills nickname");
+                Check(qqBox != null && qqBox.Text == "123456789", "SupporterClaimDialog prefills old QQ");
+                string desc = SupporterClaimDialog.BuildClaimDescription("MF-9988", nickBox.Text, "微信", "Scenery", "¥9.90", "2026-12-23 20:50", "2.0.6", true, "咖啡支持者", qqBox.Text);
+                Check(desc.Contains("[赞赏升档登记]") && desc.Contains("原档位：咖啡支持者") && desc.Contains("原绑定QQ：123456789"),
+                    "upgrade claim description preserves prefilled old tier and QQ");
+            }
+        } finally {
+            SupporterBadgeVerifier.PublicKeyOverride = origPub;
+            DeviceSettings.UseTransientConfiguration(origPref);
+        }
+    }
+
+    static void DiagnosticsSupportCardScrollRebuildIntegrityRegression() {
+        var origPref = DeviceSettings.Current.Clone();
+        var origPub = SupporterBadgeVerifier.PublicKeyOverride;
+        var origLoader = ControlCenterForm.SupportAssetsLoaderOverride;
+        try {
+            ControlCenterForm.SupportAssetsLoaderOverride = null;
+            using (var rsa = new System.Security.Cryptography.RSACryptoServiceProvider(2048)) {
+                rsa.PersistKeyInCsp = false;
+                SupporterBadgeVerifier.PublicKeyOverride = rsa.ToXmlString(false);
+                string cofTok = BuildTestSupporterToken(rsa, "Scenery", "star", "coffee");
+                var pref = new AudioBindings { AutoCheckUpdates = false, RememberReadings = false, Language = "zh-CN", Theme = "light", SupporterToken = cofTok, SupporterBadgeStyle = "star" };
+                DeviceSettings.UseTransientConfiguration(pref);
+                using (var ctx = new TrayContext(false, delegate(bool b) { return new MouseSnapshot(); }, delegate(int s) { return new DpiConfig(); }, null, null, false, null, null, null, delegate { return false; })) {
+                    ctx.ShowControlCenter(ControlCenterPage.Diagnostics);
+                    var form = ctx.ActiveControlCenter;
+                    form.Bounds = new Rectangle(40, 40, 1600, 860);
+                    Application.DoEvents();
+                    var pageHost = (Panel)typeof(ControlCenterForm).GetField("pageHost", Private).GetValue(form);
+                    pageHost.AutoScrollPosition = new Point(0, 480);
+                    Application.DoEvents();
+
+                    string err;
+                    Check(form.ApplySupporterToken(cofTok, out err) && err == null, "re-activating coffee token succeeds after scrolling");
+                    Application.DoEvents();
+
+                    var card = FindByName(form, "SupportDonationCard");
+                    Check(card != null, "SupportDonationCard exists after scroll rebuild");
+                    var allChildren = new List<Control>();
+                    CollectControls(card, delegate { return true; }, allChildren);
+                    foreach (var ch in allChildren) {
+                        if (ReferenceEquals(ch, card)) continue;
+                        if (ch is TableLayoutPanel) {
+                            Check(ch is BufferedTableLayoutPanel, "SupportDonationCard uses BufferedTableLayoutPanel: " + ch.Name);
+                        }
+                        if (ch is FlowLayoutPanel) {
+                            Check(ch is BufferedFlowLayoutPanel, "SupportDonationCard uses BufferedFlowLayoutPanel: " + ch.Name);
+                        }
+                        Check(ch.BackColor != Color.Transparent, "SupportDonationCard child avoids Color.Transparent: " + ch.GetType().Name + " (" + ch.Name + ")");
+                    }
+
+                    foreach (string name in new[] {
+                        "SupportDonationCard",
+                        "SupportDonationDesc",
+                        "SupportSupporterBanner",
+                        "SupportPerksFree",
+                        "SupportTierSupporter",
+                        "SupportTierCoffee",
+                        "SupportTierFounder",
+                        "SupportSupporterControls"
+                    }) {
+                        var ctrl = FindByName(form, name);
+                        Check(ctrl != null, name + " exists after scroll rebuild");
+                        Check(ctrl.Height >= ctrl.PreferredSize.Height, name + " height (" + ctrl.Height + ") >= preferred (" + ctrl.PreferredSize.Height + ")");
+                    }
+
+                    var supCtrl = FindByName(form, "SupportSupporterControls");
+                    var mainSplit = FindByName(form, "SupportMainSplit");
+                    Check(supCtrl != null && mainSplit != null && supCtrl.Top >= mainSplit.Bottom, "SupportSupporterControls sits below SupportMainSplit without overlap");
+                    Check(supCtrl.Height <= 140 && card.Height <= 620, "SupportSupporterControls and SupportDonationCard stay compact without blank bottom bloat: ctrl=" + supCtrl.Height + ", card=" + card.Height);
+                    var tFree = FindByName(form, "SupportPerksFree");
+                    var tSup = FindByName(form, "SupportTierSupporter");
+                    var tCof = FindByName(form, "SupportTierCoffee");
+                    var tFnd = FindByName(form, "SupportTierFounder");
+                    Check(tSup.Top < tCof.Top && tCof.Top >= tSup.Bottom && tFnd.Top >= tCof.Bottom, "tier boxes stack vertically without overlap");
+                    Check(tFree.Bottom <= FindByName(form, "SupportPerksSupporter").Top + 1, "free box sits above supporter tier stack without overlap");
+                    Check(pageHost.AutoScrollPosition.Y < 0, "pageHost preserves scrolled position after rebuild: " + pageHost.AutoScrollPosition);
+
+                    string shotPath = Path.Combine(output, "diag-scroll-rebuild.png");
+                    using (var bmp = new Bitmap(card.Width, card.Height)) {
+                        card.DrawToBitmap(bmp, new Rectangle(Point.Empty, card.Size));
+                        bmp.Save(shotPath, ImageFormat.Png);
+                        Check(bmp.Width > 500 && bmp.Height > 300, "rendered diag-scroll-rebuild.png has valid dimensions");
+                        // Verify SupportSupporterBanner horizontal strip inside card is not flattened/blank white
+                        var banner = FindByName(form, "SupportSupporterBanner");
+                        Point bannerTopLeft = card.PointToClient(banner.PointToScreen(Point.Empty));
+                        int midY = Math.Min(bmp.Height - 1, Math.Max(0, bannerTopLeft.Y + banner.Height / 2));
+                        Color sample = bmp.GetPixel(Math.Min(bmp.Width - 1, bannerTopLeft.X + banner.Width / 2), midY);
+                        Check(!(sample.R > 253 && sample.G > 253 && sample.B > 253), "banner midpoint is tinted instead of pure white tear: " + sample);
+                    }
+                    form.Close();
+                    Application.DoEvents();
+                }
+            }
+        } finally {
+            ControlCenterForm.SupportAssetsLoaderOverride = origLoader;
+            SupporterBadgeVerifier.PublicKeyOverride = origPub;
+            DeviceSettings.UseTransientConfiguration(origPref);
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -6602,6 +6782,8 @@ static class ControlCenterTests {
         Run("v2.0.5 BatteryHealthReport DPI, CardImagePackMatcher hardening, and upgrade claim mode", V205BatteryHealthDpiMatcherAndUpgradeClaimTests);
         Run("Wave 2: #3934 menu foreground activation, #3594 stacked styles, and V2.1 aliases", Wave2FixesAndAliasesTests);
         Run("Wave 3: P1-1 revoked 2FA clear, P2 contrast & 5-10m offline hint", Wave3HardeningAndPolishTests);
+        Run("supporter upgrade button visibility and claim dialog prefill", SupporterUpgradeButtonAndPrefillRegression);
+        Run("diagnostics support card scroll rebuild integrity without tearing", DiagnosticsSupportCardScrollRebuildIntegrityRegression);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

@@ -741,22 +741,59 @@ class BluetoothProvider(Provider):
                         "devs": pnp["devs"], "props": pnp["props"],
                         "aep": [], "aep_error": None, "roots": [],
                     })
+                has_pnp_battery = any(
+                    (p.get("key") or "").upper() == K_BAT.upper()
+                    for p in pnp.get("props", ())
+                )
+
+                def _cfgmgr_fallback(reason: str) -> Optional[str]:
+                    if not has_pnp_battery:
+                        return None
+                    self._diag.append(
+                        f"[Bluetooth] WinRT query unavailable ({reason}); using cfgmgr32 PnP snapshot"
+                    )
+                    return json.dumps({
+                        "devs": pnp["devs"],
+                        "props": pnp["props"],
+                        "aep": [],
+                        "aep_error": reason,
+                        "roots": roots,
+                    })
+
                 flags = 0x08000000  # CREATE_NO_WINDOW
                 env = dict(os.environ)
                 env["MYFINDER_BT_ROOTS"] = json.dumps(roots)
-                proc = subprocess.run(
-                    [ps_exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                     "-Command", PS_WINRT_ONLY],
-                    stdin=subprocess.DEVNULL,
-                    capture_output=True, timeout=POWERSHELL_QUERY_TIMEOUT, creationflags=flags, env=env)
+                try:
+                    proc = subprocess.run(
+                        [ps_exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                         "-Command", PS_WINRT_ONLY],
+                        stdin=subprocess.DEVNULL,
+                        capture_output=True, timeout=POWERSHELL_QUERY_TIMEOUT, creationflags=flags, env=env)
+                except subprocess.TimeoutExpired:
+                    self._query_timed_out = True
+                    self._diag.append(POWERSHELL_TIMEOUT_DIAGNOSTIC)
+                    return _cfgmgr_fallback("winrt_timeout")
+                except Exception as e:
+                    self._diag.append(f"[Bluetooth] FAILURE: {e}")
+                    return _cfgmgr_fallback("winrt_exception")
                 raw = proc.stdout.decode("utf-8", errors="replace").strip().lstrip("\ufeff")
                 err = proc.stderr.decode("utf-8", errors="replace").strip()
                 if err:
                     self._diag.append(f"[Bluetooth] stderr: {err[:300]}")
                 if proc.returncode != 0:
                     self._diag.append(f"[Bluetooth] PowerShell exited with code {proc.returncode}")
-                    return None
-                winrt = json.loads(raw) if raw else {}
+                    return _cfgmgr_fallback(f"winrt_exit_{proc.returncode}")
+                if not raw:
+                    self._diag.append("[Bluetooth] FAILURE: empty PowerShell output")
+                    return _cfgmgr_fallback("winrt_empty_output")
+                try:
+                    winrt = json.loads(raw)
+                except ValueError:
+                    self._diag.append(f"[Bluetooth] FAILURE: could not parse the output: {raw[:300]}")
+                    return _cfgmgr_fallback("winrt_invalid_json")
+                if not isinstance(winrt, dict):
+                    self._diag.append("[Bluetooth] FAILURE: WinRT output is not a JSON object")
+                    return _cfgmgr_fallback("winrt_invalid_json")
                 self._diag.append(f"[Bluetooth] cfgmgr32 ({len(pnp['devs'])} nodes) + slim WinRT: {len(raw)} bytes")
                 return json.dumps({
                     "devs": pnp["devs"],

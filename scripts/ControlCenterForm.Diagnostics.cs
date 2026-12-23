@@ -23,12 +23,21 @@ namespace AtkBatteryTray {
             }
         }
 
-        void OpenSupporterClaimDialog() {
+        void OpenSupporterClaimDialog(bool startUpgrade = false) {
             if (closing || IsDisposed) return;
             string code = CurrentSupporterClaimCode;
-            using (var dlg = new SupporterClaimDialog(palette, dark, code, owner.FeedbackReplies.Store)) {
+            var pref = startUpgrade ? DeviceSettings.Current : null;
+            var activeBadge = startUpgrade ? SupporterBadgeVerifier.ResolveActive(pref) : null;
+            string initOldTier = startUpgrade
+                ? (activeBadge != null && String.Equals(activeBadge.TierCode, "coffee", StringComparison.OrdinalIgnoreCase) ? "咖啡支持者" : "支持者")
+                : null;
+            string initNick = (startUpgrade && activeBadge != null) ? activeBadge.Nickname : null;
+            string initOldQq = (startUpgrade && pref != null) ? pref.SupporterLastQqNumber : null;
+            using (var dlg = new SupporterClaimDialog(palette, dark, code, owner.FeedbackReplies.Store, startUpgrade, initOldTier, initNick, initOldQq)) {
                 if (dlg.ShowDialog(this) == DialogResult.OK) {
-                    ShowNotice("登记已发送！维护者通常当日内完成核对，核对后将存入私密领取通道并通知到「我的反馈」");
+                    ShowNotice(startUpgrade
+                        ? "补差价升档登记已发送！维护者核对后将签发新档位感谢码并通知到「我的反馈」"
+                        : "登记已发送！维护者通常当日内完成核对，核对后将存入私密领取通道并通知到「我的反馈」");
                 }
             }
         }
@@ -204,25 +213,29 @@ namespace AtkBatteryTray {
             supportCard.AutoSize = true;
             supportCard.AutoSizeMode = AutoSizeMode.GrowAndShrink;
 
-            var inner = new TableLayoutPanel {
+            Color cardSurface = VisualDesign.HighContrast ? SystemColors.Window : palette.Card;
+            int availCardW = (pageHost != null && !pageHost.IsDisposed && pageHost.ClientSize.Width > S(240))
+                ? Math.Max(S(240), pageHost.ClientSize.Width - pageHost.Padding.Horizontal - S(40))
+                : S(700);
+            var inner = new BufferedTableLayoutPanel {
                 Dock = DockStyle.Top,
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 ColumnCount = 1,
                 RowCount = 0,
-                BackColor = Color.Transparent,
+                BackColor = cardSurface,
                 Margin = Padding.Empty,
                 Padding = Padding.Empty
             };
             inner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
 
             // Header row: title + "核心功能永久免费" pill
-            var headerRow = new FlowLayoutPanel {
+            var headerRow = new BufferedFlowLayoutPanel {
                 FlowDirection = FlowDirection.LeftToRight,
                 WrapContents = true,
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                BackColor = Color.Transparent,
+                BackColor = cardSurface,
                 Margin = new Padding(0, 0, 0, S(4)),
                 Padding = Padding.Empty
             };
@@ -231,7 +244,7 @@ namespace AtkBatteryTray {
                 Text = String.IsNullOrWhiteSpace(cfg.Title) ? SupportDonationAssets.DefaultTitle : cfg.Title,
                 Font = boldFont,
                 ForeColor = palette.Foreground,
-                BackColor = Color.Transparent,
+                BackColor = cardSurface,
                 AutoSize = true,
                 Margin = new Padding(0, S(1), S(8), 0)
             };
@@ -252,14 +265,24 @@ namespace AtkBatteryTray {
                 Text = String.IsNullOrWhiteSpace(cfg.Description) ? SupportDonationAssets.DefaultDescription : cfg.Description,
                 Font = subFont,
                 ForeColor = ControlCenterTokens.SecondaryText(palette, dark),
-                BackColor = Color.Transparent,
+                BackColor = cardSurface,
                 AutoSize = true,
-                MaximumSize = new Size(S(700), 0),
+                MaximumSize = new Size(Math.Max(S(240), availCardW - S(8)), 0),
                 Margin = new Padding(0, 0, 0, S(12))
             };
+            bool updatingDescW = false;
             supportCard.SizeChanged += delegate {
+                if (updatingDescW) return;
                 int w = Math.Max(S(240), supportCard.ClientSize.Width - supportCard.Padding.Horizontal - S(8));
-                if (descLbl.MaximumSize.Width != w) descLbl.MaximumSize = new Size(w, 0);
+                if (descLbl.MaximumSize.Width != w) {
+                    updatingDescW = true;
+                    try {
+                        descLbl.MaximumSize = new Size(w, 0);
+                        inner.PerformLayout();
+                    } finally {
+                        updatingDescW = false;
+                    }
+                }
             };
             inner.RowCount++;
             inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -316,14 +339,24 @@ namespace AtkBatteryTray {
                     Text = activeBadge.BannerText + bindingSuffix,
                     Font = subBoldFont,
                     ForeColor = VisualDesign.HighContrast ? palette.SelectedForeground : palette.Foreground,
-                    BackColor = Color.Transparent,
+                    BackColor = bannerFill,
                     AutoSize = true,
-                    MaximumSize = new Size(S(680), 0),
+                    MaximumSize = new Size(Math.Max(S(200), availCardW - S(32)), 0),
                     Margin = Padding.Empty
                 };
+                bool updatingBannerW = false;
                 banner.SizeChanged += delegate {
+                    if (updatingBannerW) return;
                     int maxW = Math.Max(S(200), banner.ClientSize.Width - banner.Padding.Horizontal - S(4));
-                    if (bannerLbl.MaximumSize.Width != maxW) bannerLbl.MaximumSize = new Size(maxW, 0);
+                    if (bannerLbl.MaximumSize.Width != maxW) {
+                        updatingBannerW = true;
+                        try {
+                            bannerLbl.MaximumSize = new Size(maxW, 0);
+                            banner.PerformLayout();
+                        } finally {
+                            updatingBannerW = false;
+                        }
+                    }
                 };
                 banner.Controls.Add(bannerLbl);
                 inner.RowCount++;
@@ -334,14 +367,14 @@ namespace AtkBatteryTray {
             // Main body: left single WeChat QR tile + right free & 3-tier perks ladder
             var perksPanel = BuildSupportPerksComparisonPanel();
             if (supportAssets != null && supportAssets.IsConfigured && supportAssets.WeChatQr != null) {
-                var mainSplit = new TableLayoutPanel {
+                var mainSplit = new BufferedTableLayoutPanel {
                     Name = "SupportMainSplit",
                     Dock = DockStyle.Top,
                     AutoSize = true,
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
                     ColumnCount = 2,
                     RowCount = 1,
-                    BackColor = Color.Transparent,
+                    BackColor = cardSurface,
                     Margin = new Padding(0, 0, 0, S(10)),
                     Padding = Padding.Empty
                 };
@@ -349,14 +382,14 @@ namespace AtkBatteryTray {
                 mainSplit.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
                 mainSplit.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-                var qrCol = new TableLayoutPanel {
+                var qrCol = new BufferedTableLayoutPanel {
                     Name = "SupportQrRow",
                     Dock = DockStyle.Top,
                     AutoSize = true,
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
                     ColumnCount = 1,
                     RowCount = 2,
-                    BackColor = Color.Transparent,
+                    BackColor = cardSurface,
                     Margin = new Padding(0, 0, S(14), 0),
                     Padding = Padding.Empty
                 };
@@ -374,13 +407,13 @@ namespace AtkBatteryTray {
                 weChatTile.Dock = DockStyle.Top;
                 qrCol.Controls.Add(weChatTile, 0, 0);
 
-                var payeeWrap = new TableLayoutPanel {
+                var payeeWrap = new BufferedTableLayoutPanel {
                     AutoSize = true,
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
                     Dock = DockStyle.Top,
                     ColumnCount = 1,
                     RowCount = 2,
-                    BackColor = Color.Transparent,
+                    BackColor = cardSurface,
                     Margin = new Padding(0, S(8), 0, 0),
                     Padding = Padding.Empty
                 };
@@ -393,7 +426,7 @@ namespace AtkBatteryTray {
                     Text = cfg.PayeeHint,
                     Font = subBoldFont,
                     ForeColor = palette.Foreground,
-                    BackColor = Color.Transparent,
+                    BackColor = cardSurface,
                     AutoSize = true,
                     MaximumSize = new Size(S(226), 0),
                     Margin = new Padding(0, 0, 0, S(3))
@@ -403,7 +436,7 @@ namespace AtkBatteryTray {
                     Text = "微信固定档位：¥1 · ¥5 · ¥6.60 · ¥9.90 · ¥19.90 · ¥50",
                     Font = subFont,
                     ForeColor = ControlCenterTokens.SecondaryText(palette, dark),
-                    BackColor = Color.Transparent,
+                    BackColor = cardSurface,
                     AutoSize = true,
                     MaximumSize = new Size(S(226), 0),
                     Margin = Padding.Empty
@@ -425,9 +458,9 @@ namespace AtkBatteryTray {
                     Text = "微信赞赏二维码暂未配置（维护者放入收款码并重新构建后将在此显示）",
                     Font = subFont,
                     ForeColor = palette.Muted,
-                    BackColor = Color.Transparent,
+                    BackColor = cardSurface,
                     AutoSize = true,
-                    MaximumSize = new Size(S(680), 0),
+                    MaximumSize = new Size(Math.Max(S(240), availCardW - S(8)), 0),
                     Margin = new Padding(0, 0, 0, S(10))
                 };
                 inner.RowCount++;
@@ -440,26 +473,23 @@ namespace AtkBatteryTray {
             }
 
             if (activeBadge != null) {
-                var badgePanel = new TableLayoutPanel {
+                var badgePanel = new BufferedPanel {
                     Name = "SupportSupporterControls",
+                    Dock = DockStyle.Top,
                     AutoSize = true,
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                    ColumnCount = 1,
-                    RowCount = 2,
-                    BackColor = Color.Transparent,
+                    BackColor = cardSurface,
                     Margin = Sp(0, 10, 0, 0),
                     Padding = Padding.Empty
                 };
-                badgePanel.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-                badgePanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-                badgePanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-                var styleRow = new FlowLayoutPanel {
+                var styleRow = new BufferedFlowLayoutPanel {
+                    Dock = DockStyle.Top,
                     FlowDirection = FlowDirection.LeftToRight,
                     WrapContents = true,
                     AutoSize = true,
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                    BackColor = Color.Transparent,
+                    BackColor = cardSurface,
                     Margin = Padding.Empty,
                     Padding = Padding.Empty
                 };
@@ -467,7 +497,7 @@ namespace AtkBatteryTray {
                     Text = "勋章样式：",
                     Font = subFont,
                     ForeColor = palette.Muted,
-                    BackColor = Color.Transparent,
+                    BackColor = cardSurface,
                     AutoSize = true,
                     Margin = Sp(0, 6, 6, 4)
                 };
@@ -476,16 +506,16 @@ namespace AtkBatteryTray {
                     string styleId = SupporterBadgeVerifier.AllStyles[i];
                     styleRow.Controls.Add(CreateSupporterStyleButton(styleId, String.Equals(activeBadge.BadgeStyle, styleId, StringComparison.Ordinal)));
                 }
-                badgePanel.Controls.Add(styleRow, 0, 0);
 
-                var actionRow = new FlowLayoutPanel {
+                var actionRow = new BufferedFlowLayoutPanel {
+                    Dock = DockStyle.Top,
                     FlowDirection = FlowDirection.LeftToRight,
                     WrapContents = true,
                     AutoSize = true,
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                    BackColor = Color.Transparent,
-                    Margin = Sp(0, 8, 0, 0),
-                    Padding = Padding.Empty
+                    BackColor = cardSurface,
+                    Margin = Padding.Empty,
+                    Padding = Sp(0, 8, 0, 0)
                 };
                 var showRailToggle = new ControlCenterToggle(palette, dark, uiScale) {
                     Name = "ShowSupporterBadgeToggle",
@@ -502,7 +532,7 @@ namespace AtkBatteryTray {
                     Text = "侧栏显示勋章",
                     Font = subFont,
                     ForeColor = palette.Foreground,
-                    BackColor = Color.Transparent,
+                    BackColor = cardSurface,
                     AutoSize = true,
                     Margin = Sp(0, 6, 16, 4)
                 };
@@ -517,6 +547,12 @@ namespace AtkBatteryTray {
                 qqGroupBtn.Name = "OpenSupporterQqGroupButton";
                 qqGroupBtn.Margin = Sp(0, 0, 8, 4);
                 actionRow.Controls.Add(qqGroupBtn);
+                if (!activeBadge.IsFounder) {
+                    var upgradeBtn = CreateActionButton("补差价升档", delegate { OpenSupporterClaimDialog(true); }, false, true, "sparkles");
+                    upgradeBtn.Name = "UpgradeSupporterTierButton";
+                    upgradeBtn.Margin = Sp(0, 0, 8, 4);
+                    actionRow.Controls.Add(upgradeBtn);
+                }
                 if (activeBadge.RequiresDeviceActivation) {
                     var unbindBtn = CreateActionButton(unbindingSupporter ? "解绑中…" : "解绑本机名额", delegate { UnbindCurrentSupporterDevice(); });
                     unbindBtn.Name = "UnbindSupporterDeviceButton";
@@ -546,21 +582,22 @@ namespace AtkBatteryTray {
                 clearTokenBtn.Name = "ClearSupporterTokenButton";
                 clearTokenBtn.Margin = Sp(0, 0, 0, 4);
                 actionRow.Controls.Add(clearTokenBtn);
-                badgePanel.Controls.Add(actionRow, 0, 1);
+                badgePanel.Controls.Add(actionRow);
+                badgePanel.Controls.Add(styleRow);
 
                 inner.RowCount++;
                 inner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 inner.Controls.Add(badgePanel, 0, inner.RowCount - 1);
             } else {
                 string claimCode = CurrentSupporterClaimCode;
-                var footBar = new TableLayoutPanel {
+                var footBar = new BufferedTableLayoutPanel {
                     Name = "SupporterClaimFooterBar",
                     Dock = DockStyle.Top,
                     AutoSize = true,
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
                     ColumnCount = 1,
                     RowCount = 2,
-                    BackColor = Color.Transparent,
+                    BackColor = cardSurface,
                     Margin = Sp(0, 4, 0, 0),
                     Padding = Padding.Empty
                 };
@@ -568,40 +605,35 @@ namespace AtkBatteryTray {
                 footBar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 footBar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-                var claimHintRow = new FlowLayoutPanel {
+                var claimHintRow = new BufferedFlowLayoutPanel {
                     Name = "SupporterClaimCodeRow",
                     FlowDirection = FlowDirection.LeftToRight,
                     WrapContents = true,
                     AutoSize = true,
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                    BackColor = Color.Transparent,
+                    BackColor = cardSurface,
                     Margin = Padding.Empty,
                     Padding = Padding.Empty
                 };
                 var claimLbl = new Label {
                     Name = "SupporterClaimCodeLabel",
-                    Text = "微信赞赏无需填写备注 · 本机对账编号：" + claimCode,
-                    Font = subBoldFont,
-                    ForeColor = palette.Foreground,
-                    BackColor = Color.Transparent,
+                    Text = "领取步骤：① 微信扫码赞赏（无需填写备注） → ② 点击下方「已赞赏？登记领取感谢码」填写付款微信昵称与时间",
+                    Font = subFont,
+                    ForeColor = ControlCenterTokens.SecondaryText(palette, dark),
+                    BackColor = cardSurface,
                     AutoSize = true,
+                    MaximumSize = new Size(Math.Max(S(240), availCardW - S(8)), 0),
                     Margin = Sp(0, 6, 8, 4)
                 };
-                var copyClaimBtn = CreateActionButton("复制编号", delegate {
-                    CopyDiagnosticTextSafely(claimCode, "已复制对账编号：" + claimCode);
-                });
-                copyClaimBtn.Name = "CopySupporterClaimCodeButton";
-                copyClaimBtn.Margin = Sp(0, 0, 8, 4);
                 claimHintRow.Controls.Add(claimLbl);
-                claimHintRow.Controls.Add(copyClaimBtn);
                 footBar.Controls.Add(claimHintRow, 0, 0);
 
-                var activateRow = new FlowLayoutPanel {
+                var activateRow = new BufferedFlowLayoutPanel {
                     FlowDirection = FlowDirection.LeftToRight,
                     WrapContents = true,
                     AutoSize = true,
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                    BackColor = Color.Transparent,
+                    BackColor = cardSurface,
                     Margin = Sp(0, 8, 0, 0),
                     Padding = Padding.Empty
                 };
@@ -625,21 +657,25 @@ namespace AtkBatteryTray {
         }
 
         Control BuildSupportPerksComparisonPanel() {
-            var stack = new TableLayoutPanel {
+            Color cardSurface = VisualDesign.HighContrast ? SystemColors.Window : palette.Card;
+            int availTierW = (pageHost != null && !pageHost.IsDisposed && pageHost.ClientSize.Width > S(520))
+                ? Math.Max(S(240), pageHost.ClientSize.Width - pageHost.Padding.Horizontal - S(320))
+                : S(460);
+            var stack = new BufferedTableLayoutPanel {
                 Name = "SupportPerksComparisonPanel",
                 Dock = DockStyle.Top,
                 ColumnCount = 1,
                 RowCount = 3,
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                BackColor = Color.Transparent,
+                BackColor = cardSurface,
                 Margin = new Padding(0, 0, 0, S(10)),
                 Padding = Padding.Empty
             };
             stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             for (int r = 0; r < 3; r++) stack.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-            Color cardHost = VisualDesign.HighContrast ? SystemColors.Window : palette.Card;
+            Color cardHost = cardSurface;
             Color freeBg = VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(palette.Card, palette.Border, dark ? 22 : 13);
             Color freeBorder = VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(dark ? 112 : 84, palette.Border);
             Color supAccent = VisualDesign.HighContrast ? palette.Accent : (dark ? Color.FromArgb(94, 234, 212) : Color.FromArgb(13, 148, 136));
@@ -678,13 +714,13 @@ namespace AtkBatteryTray {
                     } finally { g.Restore(st); }
                 };
 
-                var tbl = new TableLayoutPanel {
+                var tbl = new BufferedTableLayoutPanel {
                     AutoSize = true,
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
                     Dock = DockStyle.Fill,
                     ColumnCount = 1,
                     RowCount = 2,
-                    BackColor = Color.Transparent,
+                    BackColor = bg,
                     Margin = Padding.Empty,
                     Padding = Padding.Empty
                 };
@@ -692,12 +728,12 @@ namespace AtkBatteryTray {
                 tbl.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 tbl.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-                var topLine = new FlowLayoutPanel {
+                var topLine = new BufferedFlowLayoutPanel {
                     FlowDirection = FlowDirection.LeftToRight,
                     WrapContents = true,
                     AutoSize = true,
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                    BackColor = Color.Transparent,
+                    BackColor = bg,
                     Margin = new Padding(0, 0, 0, S(3)),
                     Padding = Padding.Empty
                 };
@@ -705,7 +741,7 @@ namespace AtkBatteryTray {
                     Text = titleText,
                     Font = subBoldFont,
                     ForeColor = VisualDesign.HighContrast ? SystemColors.WindowText : (accent == Color.Empty ? palette.Foreground : ThemePalette.Blend(palette.Foreground, accent, dark ? 42 : 55)),
-                    BackColor = Color.Transparent,
+                    BackColor = bg,
                     AutoSize = true,
                     Margin = new Padding(0, S(1), S(8), 0)
                 };
@@ -715,7 +751,7 @@ namespace AtkBatteryTray {
                         Text = amountTag,
                         Font = subBoldFont,
                         ForeColor = VisualDesign.HighContrast ? palette.Accent : accent,
-                        BackColor = Color.Transparent,
+                        BackColor = bg,
                         AutoSize = true,
                         Margin = new Padding(0, S(1), S(8), 0)
                     };
@@ -726,7 +762,7 @@ namespace AtkBatteryTray {
                         Text = extraTag,
                         Font = subFont,
                         ForeColor = VisualDesign.HighContrast ? SystemColors.WindowText : ControlCenterTokens.SecondaryText(palette, dark),
-                        BackColor = Color.Transparent,
+                        BackColor = bg,
                         AutoSize = true,
                         Margin = new Padding(0, S(1), 0, 0)
                     };
@@ -737,14 +773,25 @@ namespace AtkBatteryTray {
                     Text = descText,
                     Font = subFont,
                     ForeColor = VisualDesign.HighContrast ? SystemColors.WindowText : secondary,
-                    BackColor = Color.Transparent,
+                    BackColor = bg,
                     AutoSize = true,
-                    MaximumSize = new Size(S(460), 0),
+                    MaximumSize = new Size(availTierW, 0),
                     Margin = Padding.Empty
                 };
+                bool updatingBodyW = false;
                 box.SizeChanged += delegate {
+                    if (updatingBodyW) return;
                     int maxW = Math.Max(S(160), box.ClientSize.Width - box.Padding.Horizontal - S(6));
-                    if (bodyLbl.MaximumSize.Width != maxW) bodyLbl.MaximumSize = new Size(maxW, 0);
+                    if (bodyLbl.MaximumSize.Width != maxW) {
+                        updatingBodyW = true;
+                        try {
+                            bodyLbl.MaximumSize = new Size(maxW, 0);
+                            tbl.PerformLayout();
+                            box.PerformLayout();
+                        } finally {
+                            updatingBodyW = false;
+                        }
+                    }
                 };
                 tbl.Controls.Add(topLine, 0, 0);
                 tbl.Controls.Add(bodyLbl, 0, 1);
@@ -760,14 +807,14 @@ namespace AtkBatteryTray {
                 "全品类外设电量读取 · 托盘/任务栏/桌面组件 · 自定义真机图墙 · DPI 与音源切换 · 备份迁移 · Webhook 推送 · 场景自动联动",
                 Color.Empty, freeBg, freeBorder, 8);
 
-            var supWrap = new TableLayoutPanel {
+            var supWrap = new BufferedTableLayoutPanel {
                 Name = "SupportPerksSupporter",
                 Dock = DockStyle.Fill,
                 ColumnCount = 1,
                 RowCount = 3,
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                BackColor = Color.Transparent,
+                BackColor = cardSurface,
                 Margin = Padding.Empty,
                 Padding = Padding.Empty
             };
@@ -812,14 +859,24 @@ namespace AtkBatteryTray {
                 Text = "注：新感谢码首次激活需联网绑定本机名额，绑定后纯离线生效；支持每 90 天自助换机解绑 1 次（已发放的老码继续纯离线兼容）。",
                 Font = subFont,
                 ForeColor = ControlCenterTokens.SecondaryText(palette, dark),
-                BackColor = Color.Transparent,
+                BackColor = cardSurface,
                 AutoSize = true,
-                MaximumSize = new Size(S(460), 0),
+                MaximumSize = new Size(availTierW, 0),
                 Margin = new Padding(0, S(6), 0, 0)
             };
+            bool updatingQuotaW = false;
             stack.SizeChanged += delegate {
+                if (updatingQuotaW) return;
                 int maxW = Math.Max(S(160), stack.ClientSize.Width - S(4));
-                if (quotaNote.MaximumSize.Width != maxW) quotaNote.MaximumSize = new Size(maxW, 0);
+                if (quotaNote.MaximumSize.Width != maxW) {
+                    updatingQuotaW = true;
+                    try {
+                        quotaNote.MaximumSize = new Size(maxW, 0);
+                        stack.PerformLayout();
+                    } finally {
+                        updatingQuotaW = false;
+                    }
+                }
             };
 
             stack.Controls.Add(freeBox, 0, 0);
@@ -892,7 +949,7 @@ namespace AtkBatteryTray {
                 }
             };
 
-            var tile = new TableLayoutPanel {
+            var tile = new BufferedTableLayoutPanel {
                 Dock = DockStyle.Fill,
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
@@ -952,12 +1009,12 @@ namespace AtkBatteryTray {
             };
             whiteWrap.Controls.Add(box);
 
-            var brandRow = new FlowLayoutPanel {
+            var brandRow = new BufferedFlowLayoutPanel {
                 FlowDirection = FlowDirection.LeftToRight,
                 WrapContents = false,
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                BackColor = Color.Transparent,
+                BackColor = surfaceColor,
                 Anchor = AnchorStyles.None,
                 Margin = Sp(0, 8, 0, 0),
                 Padding = Padding.Empty
@@ -986,7 +1043,7 @@ namespace AtkBatteryTray {
                 Text = labelText,
                 Font = subBoldFont,
                 ForeColor = pal.Foreground,
-                BackColor = Color.Transparent,
+                BackColor = surfaceColor,
                 AutoSize = true,
                 Margin = Padding.Empty
             };
@@ -997,7 +1054,7 @@ namespace AtkBatteryTray {
                 Text = scanHintText,
                 Font = subFont,
                 ForeColor = ControlCenterTokens.SecondaryText(pal, isDark),
-                BackColor = Color.Transparent,
+                BackColor = surfaceColor,
                 AutoSize = true,
                 Anchor = AnchorStyles.None,
                 Margin = Sp(0, 2, 0, 0)
@@ -1142,8 +1199,8 @@ namespace AtkBatteryTray {
             if (upgradeExtraRow != null) upgradeExtraRow.Visible = upgrade;
             UpdateTierPreview();
             if (!IsDisposed) {
-                ClientSize = new Size(560, upgrade ? 746 : 686);
                 PerformLayout();
+                FitToWorkingArea(false);
             }
         }
 
@@ -1237,7 +1294,15 @@ namespace AtkBatteryTray {
             }
         }
 
-        internal SupporterClaimDialog(ThemePalette palette, bool dark, string claimCode, FeedbackStore feedbackStore)
+        internal SupporterClaimDialog(
+            ThemePalette palette,
+            bool dark,
+            string claimCode,
+            FeedbackStore feedbackStore,
+            bool startInUpgradeMode = false,
+            string initialOldTier = null,
+            string initialNickname = null,
+            string initialOldQq = null)
             : base(dark) {
             this.palette = palette ?? ThemePalette.Current(dark);
             this.dark = dark;
@@ -1268,7 +1333,7 @@ namespace AtkBatteryTray {
                 Dock = DockStyle.Fill,
                 ColumnCount = 1,
                 RowCount = 4,
-                Padding = new Padding(22, 16, 22, 16),
+                Padding = new Padding(22, 16, 22, 10),
                 BackColor = winBg
             };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
@@ -1321,7 +1386,7 @@ namespace AtkBatteryTray {
             headTitle.BackColor = hFill;
             headTitle.ForeColor = this.palette.Foreground;
             headTitle.Margin = new Padding(0, 0, 0, 4);
-            var headSub = Caption("微信赞赏码不支持付款备注且双方单号后 6 位不同；请填写付款微信昵称、点选实际赞赏金额与付款时间（或直接 Ctrl+V 粘贴账单截图）。付款昵称、金额、时间与截图仅存入维护者私密核验区，不在公开页面展示。确认后感谢码会回复到「我的反馈」，一键即可激活。", false, true);
+            var headSub = Caption("微信赞赏码不支持付款备注且双方单号后 6 位不同；请填写付款微信昵称、点选实际赞赏金额并核对付款时间（强烈建议 Ctrl+V 粘贴账单截图，核对最快）。付款昵称、金额、时间与截图仅存入维护者私密核验区，不在公开页面展示。确认后感谢码会回复到「我的反馈」，一键即可激活。", false, true);
             headSub.Name = "ClaimChannelGuideLabel";
             headSub.BackColor = hFill;
             headSub.ForeColor = ControlCenterTokens.SecondaryText(this.palette, dark);
@@ -1367,7 +1432,7 @@ namespace AtkBatteryTray {
                 BackColor = cardBg,
                 Margin = Padding.Empty
             };
-            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 102f));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 106f));
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             for (int r = 0; r < 8; r++) grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
@@ -1595,7 +1660,7 @@ namespace AtkBatteryTray {
             timeRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             payTimeBox = new TextBox {
                 Name = "ClaimPayTimeBox",
-                Text = DateTime.Now.ToString("yyyy-MM-dd ")
+                Text = DateTime.Now.ToString("yyyy-MM-dd HH:mm")
             };
             payTimeBox.SelectionStart = payTimeBox.Text.Length;
             var timeWrap = new ThemedTextBox(Theme, payTimeBox) { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 8, 0) };
@@ -1609,13 +1674,33 @@ namespace AtkBatteryTray {
             grid.Controls.Add(lTime, 0, 6);
             grid.Controls.Add(timeRow, 1, 6);
 
-            var lCode = Caption("对账编号", false, false);
+            var lCode = Caption("工单核验号", false, false);
             lCode.BackColor = cardBg;
             lCode.Margin = new Padding(0, 10, 8, 2);
+            var codePanel = new TableLayoutPanel {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 1,
+                RowCount = 2,
+                BackColor = cardBg,
+                Margin = new Padding(0, 2, 0, 2),
+                Padding = Padding.Empty
+            };
+            codePanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            codePanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            codePanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             codeBox = new TextBox { Name = "ClaimCodeBox", Text = this.claimCode };
-            var codeWrap = new ThemedTextBox(Theme, codeBox) { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 2) };
+            var codeWrap = new ThemedTextBox(Theme, codeBox) { Dock = DockStyle.Fill, Margin = Padding.Empty };
+            var codeHint = Caption("自动生成用于关联反馈工单，无需在微信支付中填写", false, true);
+            codeHint.Name = "ClaimCodeHintLabel";
+            codeHint.BackColor = cardBg;
+            codeHint.ForeColor = ControlCenterTokens.SecondaryText(this.palette, dark);
+            codeHint.Margin = new Padding(0, 3, 0, 0);
+            codePanel.Controls.Add(codeWrap, 0, 0);
+            codePanel.Controls.Add(codeHint, 0, 1);
             grid.Controls.Add(lCode, 0, 7);
-            grid.Controls.Add(codeWrap, 1, 7);
+            grid.Controls.Add(codePanel, 1, 7);
 
             formCard.Controls.Add(grid);
             root.Controls.Add(formCard, 0, 1);
@@ -1630,7 +1715,12 @@ namespace AtkBatteryTray {
                 Dock = DockStyle.Fill,
                 Margin = new Padding(0, 0, 0, 10)
             };
-            imageStrip.ImagesChanged += delegate { PerformLayout(); };
+            imageStrip.ImagesChanged += delegate {
+                if (!IsDisposed) {
+                    PerformLayout();
+                    FitToWorkingArea(false);
+                }
+            };
             imageStrip.StatusMessage += delegate(string message) {
                 if (!submitting && !IsDisposed) statusLbl.Text = message;
             };
@@ -1643,18 +1733,23 @@ namespace AtkBatteryTray {
                 ColumnCount = 1,
                 RowCount = 2,
                 BackColor = winBg,
+                Padding = new Padding(22, 8, 22, 14),
                 Margin = Padding.Empty
             };
             footWrap.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             footWrap.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             footWrap.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-            statusLbl = Caption("可选：拖拽或 Ctrl+V 粘贴微信赞赏账单截图（自动去 EXIF），无需 GitHub 账号即可提交。", false, true);
+            statusLbl = Caption("推荐：直接 Ctrl+V 粘贴或拖拽微信赞赏账单截图（自动去 EXIF、仅私密核验可见），无需 GitHub 账号即可提交。", false, true);
             statusLbl.Name = "ClaimStatusLabel";
             statusLbl.BackColor = winBg;
             statusLbl.ForeColor = ControlCenterTokens.SecondaryText(this.palette, dark);
             statusLbl.MaximumSize = new Size(512, 0);
             statusLbl.Margin = new Padding(0, 2, 0, 8);
+            footWrap.SizeChanged += delegate {
+                int w = Math.Max(220, footWrap.ClientSize.Width - footWrap.Padding.Horizontal - 4);
+                if (statusLbl.MaximumSize.Width != w) statusLbl.MaximumSize = new Size(w, 0);
+            };
             footWrap.Controls.Add(statusLbl, 0, 0);
 
             var foot = new FlowLayoutPanel {
@@ -1674,6 +1769,10 @@ namespace AtkBatteryTray {
             root.Controls.Add(footWrap, 0, 3);
 
             UpdateTierPreview();
+            if (!String.IsNullOrWhiteSpace(initialNickname)) nickBox.Text = initialNickname.Trim();
+            if (!String.IsNullOrWhiteSpace(initialOldQq) && oldQqBox != null) oldQqBox.Text = initialOldQq.Trim();
+            if (!String.IsNullOrWhiteSpace(initialOldTier)) SelectOldTier(initialOldTier);
+            if (startInUpgradeMode) SetUpgradeMode(true);
 
             DragEnter += delegate(object s, DragEventArgs e) {
                 if (!submitting && e.Data != null && e.Data.GetDataPresent(DataFormats.FileDrop)) e.Effect = DragDropEffects.Copy;
@@ -1689,6 +1788,23 @@ namespace AtkBatteryTray {
             AcceptButton = submitBtn;
             CancelButton = cancelBtn;
             Controls.Add(root);
+            Func<int, int> measureContentHeight = delegate(int bodyWidth) {
+                int innerW = Math.Max(220, bodyWidth - root.Padding.Horizontal);
+                int headTextW = Math.Max(180, innerW - headCard.Padding.Horizontal - 4);
+                if (headSub.MaximumSize.Width != headTextW) headSub.MaximumSize = new Size(headTextW, 0);
+                int previewTextW = Math.Max(180, innerW - formCard.Padding.Horizontal - tierPreviewCard.Padding.Horizontal - 4);
+                if (tierPreviewLbl.MaximumSize.Width != previewTextW) tierPreviewLbl.MaximumSize = new Size(previewTextW, 0);
+                root.Width = Math.Max(260, bodyWidth);
+                root.PerformLayout();
+                int h = root.Padding.Vertical;
+                for (int idx = 0; idx < root.Controls.Count; idx++) {
+                    var ctrl = root.Controls[idx];
+                    if (ctrl == null || !ctrl.Visible) continue;
+                    h += ctrl.GetPreferredSize(new Size(innerW, 0)).Height + ctrl.Margin.Vertical;
+                }
+                return Math.Max(240, h);
+            };
+            ConfigureLayout(root, footWrap, measureContentHeight, measureContentHeight);
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData) {

@@ -71,7 +71,8 @@ namespace AtkBatteryTray {
             new[] { "夜魔", "azoth" },
             new[] { "极度未知", "hyperx" },
             new[] { "魔导士", "falchion" },
-            new[] { "龙鳞", "harpe" }
+            new[] { "龙鳞", "harpe" },
+            new[] { "魔刃", "chakram" }
         };
 
         sealed class AssetRef {

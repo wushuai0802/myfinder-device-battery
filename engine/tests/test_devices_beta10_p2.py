@@ -6,6 +6,7 @@ import io
 import json
 from pathlib import Path
 import sys
+import time
 import unittest
 from unittest.mock import patch
 
@@ -296,6 +297,122 @@ class ChargingAuditTests(unittest.TestCase):
         self.assertEqual(len(shown), 1)
         self.assertEqual(len(hidden), 1)
         self.assertEqual((shown[0]["percent"], shown[0]["charging"], shown[0]["chargingKnown"]), (77, True, True))
+
+
+class BluetoothForceRefreshWaitTests(unittest.TestCase):
+    def _make_engine(self, pool):
+        engine = server.BatteryEngine(process_factory=lambda: None)
+        engine.children = pool
+        engine.providers = ["bluetooth"]
+        engine._hidlist = type("H", (), {"interface_paths": staticmethod(lambda: frozenset())})()
+        engine.native_mouse = False
+        return engine
+
+    def test_force_poll_waits_for_bluetooth_and_clears_backoff_when_previous_error(self):
+        class _BtPool:
+            def __init__(self, mode):
+                self.mode = mode
+                self.pending = None
+                self.started = 0
+                self.polls = 0
+
+            def start(self, cmd, budget):
+                self.started += 1
+                self.polls = 0
+                if cmd.get("action") == "topology":
+                    self.pending = {"inventory": [], "stalledDevices": []}
+                else:
+                    self.pending = {
+                        "statuses": [
+                            {
+                                "key": "bt:CA503713C48F",
+                                "name": "UGREEN BLE Mouse",
+                                "level": 100,
+                                "charging": False,
+                                "online": True,
+                                "source": "bluetooth",
+                                "kind": "mouse",
+                                "cached": False,
+                                "source_quality": "system_property",
+                                "connection_known": True,
+                                "charging_known": False,
+                            }
+                        ],
+                        "candidateCount": 1,
+                        "diagnostics": [],
+                    }
+
+            def result(self):
+                if self.pending is None:
+                    return None
+                self.polls += 1
+                # Delay bluetooth reply one poll to ensure engine actually waits.
+                if "statuses" in self.pending and self.polls < 2:
+                    return None
+                out = self.pending
+                self.pending = None
+                return out
+
+            def pending_deadline(self):
+                return time.monotonic() + 5 if self.pending is not None else None
+
+            def close(self):
+                self.pending = None
+
+        pool = [_BtPool("topo"), _BtPool("bt")]
+        engine = self._make_engine(pool)
+        engine._failure("bluetooth", "bluetooth", "read_failed")
+        self.assertIn("bluetooth", engine.retry_after)
+        self.assertEqual(engine.health["bluetooth"]["state"], "error")
+        with patch.object(engine, "_wait_for_readers", lambda _dl: None):
+            snap = engine.poll(force=True, wait_bluetooth=False, request_id=9, generation=1)
+        self.assertIsNone(engine._bluetooth_slot)
+        self.assertNotIn("bluetooth", engine.retry_after)
+        self.assertEqual(len(snap["devices"]), 1)
+        self.assertEqual(snap["devices"][0]["percent"], 100)
+        bt_health = next(h for h in snap["health"] if h["provider"] == "bluetooth")
+        self.assertEqual(bt_health["state"], "ok")
+
+    def test_force_poll_skips_waiting_when_no_bt_devices_and_no_bt_error(self):
+        class _InstantTopo:
+            def __init__(self):
+                self.pending = None
+
+            def start(self, cmd, budget):
+                self.pending = {"inventory": [], "stalledDevices": []}
+
+            def result(self):
+                out, self.pending = self.pending, None
+                return out
+
+            def pending_deadline(self):
+                return None
+
+            def close(self):
+                self.pending = None
+
+        class _SlowBt:
+            def __init__(self):
+                self.pending = False
+
+            def start(self, cmd, budget):
+                self.pending = True
+
+            def result(self):
+                return None
+
+            def pending_deadline(self):
+                return time.monotonic() + 5 if self.pending else None
+
+            def close(self):
+                self.pending = False
+
+        pool = [_InstantTopo(), _SlowBt()]
+        engine = self._make_engine(pool)
+        with patch.object(engine, "_wait_for_readers", lambda _dl: None):
+            snap = engine.poll(force=True, wait_bluetooth=False, request_id=10, generation=1)
+        self.assertEqual(snap["devices"], [])
+        self.assertEqual(engine._bluetooth_slot, 1)
 
 
 if __name__ == "__main__":

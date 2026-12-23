@@ -780,6 +780,20 @@ namespace AtkBatteryTray {
         }
     }
 
+    internal sealed class BufferedTableLayoutPanel : TableLayoutPanel {
+        internal BufferedTableLayoutPanel() {
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw, true);
+        }
+    }
+
+    internal sealed class BufferedFlowLayoutPanel : FlowLayoutPanel {
+        internal BufferedFlowLayoutPanel() {
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.AllPaintingInWmPaint | ControlStyles.ResizeRedraw, true);
+        }
+    }
+
     internal sealed class SurfacePanel : BufferedPanel {
         internal Color? SurfaceColor { get; set; }
     }

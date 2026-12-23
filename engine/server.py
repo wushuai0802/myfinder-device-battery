@@ -2257,7 +2257,22 @@ class BatteryEngine:
         deadline = time.monotonic() + MAX_ROUND_SECONDS
         target_name = self.provider_by_id.get(device_id) if device_id else None
         target_physical = self.physical_by_id.get(device_id) if device_id else None
-        wait_bluetooth = wait_bluetooth or target_name == "bluetooth"
+        bt_health_state = (self.health.get("bluetooth") or {}).get("state")
+        force_wait_bt = (
+            bool(force)
+            and physical_id is None
+            and (
+                target_name == "bluetooth"
+                or (
+                    device_id is None
+                    and (
+                        bool(self.by_provider.get("bluetooth"))
+                        or bt_health_state in ("error", "timeout", "backoff")
+                    )
+                )
+            )
+        )
+        wait_bluetooth = wait_bluetooth or target_name == "bluetooth" or force_wait_bt
         pending, active = [], {}
         priority = set(self._deferred)
         partial_count = 0
@@ -2310,6 +2325,8 @@ class BatteryEngine:
             if "phone_link" in self.providers and physical_id is None and (not device_id or target_name == "phone_link"):
                 enqueue(("query", "phone_link", "", {"action": "query", "provider": "phone_link"}, 4))
             if self._bluetooth_slot is None and physical_id is None and (not device_id or target_name == "bluetooth"):
+                if force:
+                    self.retry_after.pop("bluetooth", None)
                 enqueue(("query", "bluetooth", "", {"action": "query", "provider": "bluetooth"}, 14))
         while pending or active or wait_bluetooth and self._bluetooth_slot is not None:
             if self._event_wakeup:

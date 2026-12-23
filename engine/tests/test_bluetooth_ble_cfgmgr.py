@@ -258,6 +258,37 @@ class BluetoothBleGattAndCfgmgrTests(unittest.TestCase):
         self.assertFalse(watcher.failed)
         self.assertEqual(spawned[0], 3)
 
+    def test_cfgmgr32_pnp_battery_survives_winrt_timeout_exit_or_bad_json(self):
+        # #3959: When BLE mouse sleeps and WinRT times out / fails / returns bad JSON,
+        # cfgmgr32 already returned live DEVPKEY_Bluetooth_Battery + PnP link flag.
+        pnp = {
+            "devs": [
+                {"id": r"BTHLE\DEV_CA503713C48F\8&24A803D0&0&CA503713C48F", "name": "UGREEN BLE Mouse", "status": "OK"},
+            ],
+            "props": [
+                {"id": r"BTHLE\DEV_CA503713C48F\8&24A803D0&0&CA503713C48F", "key": bt.K_BAT, "data": 100},
+                {"id": r"BTHLE\DEV_CA503713C48F\8&24A803D0&0&CA503713C48F", "key": bt.K_CONN, "data": True},
+            ],
+            "roots": [{"le": True, "mac": "CA503713C48F", "hasBat": True}],
+        }
+        cases = [
+            ("timeout", {"side_effect": subprocess.TimeoutExpired("ps", 11)}, "winrt_timeout"),
+            ("exit_1", {"return_value": subprocess.CompletedProcess([], 1, stdout=b"", stderr=b"boom")}, "winrt_exit_1"),
+            ("bad_json", {"return_value": subprocess.CompletedProcess([], 0, stdout=b"{bad", stderr=b"")}, "winrt_invalid_json"),
+            ("empty", {"return_value": subprocess.CompletedProcess([], 0, stdout=b"", stderr=b"")}, "winrt_empty_output"),
+        ]
+        for label, run_kwargs, expected_reason in cases:
+            provider = bt.BluetoothProvider()
+            with self.subTest(case=label), patch.object(bt.sys, "platform", "win32"), \
+                    patch.object(bt, "powershell_path", return_value="powershell.exe"), \
+                    patch.object(bt, "_read_pnp_cfgmgr32", return_value=pnp), \
+                    patch.object(subprocess, "run", **run_kwargs):
+                statuses = provider.poll()
+            self.assertEqual(len(statuses), 1)
+            st = statuses[0]
+            self.assertEqual((st.key, st.name, st.level, st.online, st.cached), ("bt:CA503713C48F", "UGREEN BLE Mouse", 100, True, False))
+            self.assertTrue(any(expected_reason in line for line in provider.diagnostics()))
+
 
 if __name__ == "__main__":
     unittest.main()
