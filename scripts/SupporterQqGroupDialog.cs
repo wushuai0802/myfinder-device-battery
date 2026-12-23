@@ -273,6 +273,7 @@ namespace AtkBatteryTray {
         readonly string normalizedToken;
         readonly Action<string> onQqNumberAccepted;
         readonly Action<string, string, string, string> onOffline2faUpdated;
+        readonly Action onOffline2faRevoked;
         readonly Color canvasBg;
         readonly Color cardBg;
         readonly Color inputBg;
@@ -332,7 +333,7 @@ namespace AtkBatteryTray {
         bool resultExpanded;
         bool closeBtnHovered;
 
-        internal SupporterQqGroupDialog(ThemePalette palette, bool dark, float uiScale, SupporterBadgeInfo badge, string rawToken, string initialQqNumber = null, Action<string> onQqNumberAccepted = null, string offline2faTag = null, string offline2faSecret = null, string cachedGroupId = null, string cachedGroupName = null, Action<string, string, string, string> onOffline2faUpdated = null)
+        internal SupporterQqGroupDialog(ThemePalette palette, bool dark, float uiScale, SupporterBadgeInfo badge, string rawToken, string initialQqNumber = null, Action<string> onQqNumberAccepted = null, string offline2faTag = null, string offline2faSecret = null, string cachedGroupId = null, string cachedGroupName = null, Action<string, string, string, string> onOffline2faUpdated = null, Action onOffline2faRevoked = null)
             : base(dark) {
             this.palette = palette ?? ThemePalette.Current(dark);
             this.dark = dark;
@@ -341,6 +342,7 @@ namespace AtkBatteryTray {
             this.normalizedToken = SupporterBadgeVerifier.NormalizeTokenInput(rawToken);
             this.onQqNumberAccepted = onQqNumberAccepted;
             this.onOffline2faUpdated = onOffline2faUpdated;
+            this.onOffline2faRevoked = onOffline2faRevoked;
             string cleanTag = (offline2faTag ?? "").Trim().ToUpperInvariant();
             string cleanSec = (offline2faSecret ?? "").Trim().ToUpperInvariant();
             if (SupporterOffline2fa.IsValidCredential(cleanTag, cleanSec)) {
@@ -1157,6 +1159,13 @@ namespace AtkBatteryTray {
             } else {
                 resultExpanded = false;
                 resultCard.Visible = false;
+                if (result.ErrorCode == "revoked") {
+                    cachedOffline2faTag = "";
+                    cachedOffline2faSecret = "";
+                    offline2faAvailable = false;
+                    offline2faBtn.Visible = false;
+                    if (onOffline2faRevoked != null) onOffline2faRevoked();
+                }
                 string msg = result.Message ?? "获取进群口令失败，请稍后重试。";
                 bool netFailure = result.ErrorCode == "network" || result.ErrorCode == "qq_vip_unavailable";
                 if (netFailure && offline2faAvailable) {
@@ -1204,7 +1213,7 @@ namespace AtkBatteryTray {
             }
             codeValueLabel.Text = "进群口令：" + code;
             int secsLeft = SupporterOffline2fa.SecondsRemainingInSlot(utcNow);
-            expiryLabel.Text = "离线 2FA 兜底口令 · 仅限 QQ " + qq + " · 约 5–15 分钟内有效（当前窗口余 " + secsLeft + " 秒，需本机时间准确）";
+            expiryLabel.Text = "离线 2FA 兜底口令 · 仅限 QQ " + qq + " · 约 5–10 分钟内有效（当前窗口余 " + secsLeft + " 秒，本机 " + utcNow.ToLocalTime().ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) + "，误差超 5 分钟请先校时）";
             resultExpanded = true;
             resultCard.Visible = true;
             SetStatus("已离线生成 MF2F- 兜底口令（0 联网），复制后直接粘贴到加群验证框即可。", StatusTone.Success);

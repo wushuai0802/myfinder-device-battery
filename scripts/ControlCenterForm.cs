@@ -1984,6 +1984,12 @@ namespace AtkBatteryTray {
             if (badge.RequiresDeviceActivation) {
                 res = SupporterActivationClient.Activate(cleanToken);
                 if (res == null || !res.Success) {
+                    if (res != null && res.ErrorCode == "revoked") {
+                        var curPref = DeviceSettings.Current;
+                        if (curPref != null && String.Equals(SupporterBadgeVerifier.NormalizeTokenInput(curPref.SupporterToken), cleanToken, StringComparison.Ordinal)) {
+                            UpdatePreference(delegate(AudioBindings p) { ClearOffline2fa(p); });
+                        }
+                    }
                     error = res != null ? res.Message : "联网激活失败，请稍后重试。";
                     return false;
                 }
@@ -2033,7 +2039,12 @@ namespace AtkBatteryTray {
                             unbindingSupporter = false;
                             if (IsDisposed || closing) return;
                             if (res != null && res.Success) {
+                                bool stillSameToken = true;
                                 if (UpdatePreference(delegate(AudioBindings p) {
+                                    if (!String.Equals(SupporterBadgeVerifier.NormalizeTokenInput(p.SupporterToken), cleanToken, StringComparison.Ordinal)) {
+                                        stillSameToken = false;
+                                        return;
+                                    }
                                     p.SupporterToken = null;
                                     p.SupporterActivationLease = null;
                                     p.SupporterLastQqNumber = null;
@@ -2042,8 +2053,12 @@ namespace AtkBatteryTray {
                                     p.SupporterBadgeTheme = null;
                                     p.HideSupporterBadge = false;
                                 })) {
-                                    SyncSupporterRail();
-                                    ShowNotice(res.Message);
+                                    if (stillSameToken) {
+                                        SyncSupporterRail();
+                                        ShowNotice(res.Message);
+                                    } else {
+                                        ShowNotice("原感谢码已释放本机名额，当前新激活的感谢码保持不变。");
+                                    }
                                 }
                             } else {
                                 ShowNotice(res != null ? res.Message : "解绑失败，请稍后重试。");
@@ -2169,6 +2184,11 @@ namespace AtkBatteryTray {
                 delegate(string offTag, string offSec, string offGid, string offGname) {
                     if (!closing && !IsDisposed) {
                         UpdatePreference(delegate(AudioBindings p) { ApplyOffline2faIfValid(p, offTag, offSec, offGid, offGname); });
+                    }
+                },
+                delegate {
+                    if (!closing && !IsDisposed) {
+                        UpdatePreference(delegate(AudioBindings p) { ClearOffline2fa(p); });
                     }
                 })) {
                 dlg.ShowDialog(this);

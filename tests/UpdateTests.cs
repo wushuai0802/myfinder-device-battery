@@ -738,28 +738,33 @@ static class UpdateTests {
             // End-to-end UpdateChecker manifest v2 flow + ETag 304 + disk persistence + rollback block
             string statePath=Path.Combine(root,"manifest-v2-state.json");
             var http=new Http();
+            // Simulate legacy server without latest.signed.json (404 fallback to dual objects)
+            http.Reply("",404);
             http.Reply(Encoding.UTF8.GetString(jsonBytes),200,null,-1,null,null,null,"\"mv2-seq5\"");
             http.Bytes(sig);
             var checker=new UpdateChecker(http,statePath,"1.4.2",now.AddHours(-1)) {
                 PreferCloudManifest=true,
                 ManifestPublicKeyOverride=pubXml,
                 UtcNowOverride=now.AddMinutes(1),
+                ManifestMismatchRetryDelayMs=0,
                 IncludeBeta=delegate{return false;}
             };
             var selected=checker.Check(false,true,now);
-            Check(selected!=null&&selected.Version=="1.4.3"&&selected.CloudMirrorOnly&&http.Requests.Count==2,"cloud manifest check fetches manifest + sig and selects stable 1.4.3");
-            Check(http.Requests[0].AbsoluteUri==UpdateTrust.MirrorManifestUrl&&http.Requests[1].AbsoluteUri==UpdateTrust.MirrorManifestSigUrl,"requests exact manifest endpoints");
+            Check(selected!=null&&selected.Version=="1.4.3"&&selected.CloudMirrorOnly&&http.Requests.Count==3,"cloud manifest 404 on signed bundle falls back to manifest + sig and selects stable 1.4.3");
+            Check(http.Requests[0].AbsoluteUri==UpdateTrust.MirrorManifestSignedUrl&&http.Requests[1].AbsoluteUri==UpdateTrust.MirrorManifestUrl&&http.Requests[2].AbsoluteUri==UpdateTrust.MirrorManifestSigUrl,"requests signed bundle first then exact dual fallback endpoints");
 
             var reloaded=new UpdateChecker(http,statePath,"1.4.2",now.AddHours(-1)) {
                 PreferCloudManifest=true,
                 ManifestPublicKeyOverride=pubXml,
                 UtcNowOverride=now.AddMinutes(2),
+                ManifestMismatchRetryDelayMs=0,
                 IncludeBeta=delegate{return false;}
             };
             Check(reloaded.CachedRelease!=null&&reloaded.CachedRelease.Version=="1.4.3"&&reloaded.ActiveMirrors.Length==3&&reloaded.ActiveMirrors[0].Id=="quark","reloaded checker restores cached cloud release and mirrors");
+            http.Reply("",404);
             http.Reply("",304,null,-1,null,null,null,"\"mv2-seq5\"");
             var cachedHit=reloaded.Check(false,true,now.AddMinutes(5));
-            Check(cachedHit!=null&&cachedHit.Version=="1.4.3"&&http.SentETags[2]=="\"mv2-seq5\"","manifest 304 reuses ETag and cached release without refetching signature");
+            Check(cachedHit!=null&&cachedHit.Version=="1.4.3"&&http.SentETags[4]=="\"mv2-seq5\"","manifest 304 reuses ETag and cached release without refetching signature");
 
             var downgradeManifest=new UpdateManifestV2 {
                 Schema=2,AppId=UpdateTrust.AppId,KeyId=UpdateTrust.PrimaryKeyId,Seq=4,
@@ -768,10 +773,47 @@ static class UpdateTests {
                 Channels=manifest.Channels
             };
             byte[] downgradeBytes=Encoding.UTF8.GetBytes(UpdateJson.Text(downgradeManifest));
+            byte[] downgradeSig=rsa.SignData(downgradeBytes,CryptoConfig.MapNameToOID("SHA256"));
+            http.Reply("",404);
             http.Bytes(downgradeBytes);
-            http.Bytes(rsa.SignData(downgradeBytes,CryptoConfig.MapNameToOID("SHA256")));
+            http.Bytes(downgradeSig);
+            // Dual-object fallback retries once on InvalidDataException; feed same downgrade pair for the retry.
+            http.Bytes(downgradeBytes);
+            http.Bytes(downgradeSig);
             reloaded.ForgetLastCheck();
             Check(reloaded.Check(false,true,now.AddMinutes(10))==null&&reloaded.ErrorCode=="update_manifest_invalid","manifest seq downgrade after persistence is blocked cleanly");
+
+            // Wave 3 P1-5: single atomic latest.signed.json succeeds in 1 request
+            string atomicState=Path.Combine(root,"manifest-v2-atomic.json");
+            var atomicHttp=new Http();
+            string bundleJson="{\"schema\":1,\"manifest_b64\":\""+Convert.ToBase64String(jsonBytes)+"\",\"sig_b64\":\""+Convert.ToBase64String(sig)+"\"}";
+            atomicHttp.Reply(bundleJson,200,null,-1,null,null,null,"\"bundle-seq5\"");
+            var atomicChecker=new UpdateChecker(atomicHttp,atomicState,"1.4.2",now.AddHours(-1)) {
+                PreferCloudManifest=true,
+                ManifestPublicKeyOverride=pubXml,
+                UtcNowOverride=now.AddMinutes(1),
+                IncludeBeta=delegate{return false;}
+            };
+            var atomicSel=atomicChecker.Check(false,true,now);
+            Check(atomicSel!=null&&atomicSel.Version=="1.4.3"&&atomicHttp.Requests.Count==1&&atomicHttp.Requests[0].AbsoluteUri==UpdateTrust.MirrorManifestSignedUrl,"atomic latest.signed.json fetches and verifies in a single request");
+
+            // Wave 3 P1-5: dual-object fallback recovers from one signature mismatch via delayed retry
+            string retryState=Path.Combine(root,"manifest-v2-mismatch-retry.json");
+            var retryHttp=new Http();
+            retryHttp.Reply("",404);
+            retryHttp.Bytes(jsonBytes);
+            retryHttp.Bytes(new byte[sig.Length]); // mismatched sig first attempt
+            retryHttp.Bytes(jsonBytes);
+            retryHttp.Bytes(sig); // consistent pair on retry
+            var retryChecker=new UpdateChecker(retryHttp,retryState,"1.4.2",now.AddHours(-1)) {
+                PreferCloudManifest=true,
+                ManifestPublicKeyOverride=pubXml,
+                UtcNowOverride=now.AddMinutes(1),
+                ManifestMismatchRetryDelayMs=0,
+                IncludeBeta=delegate{return false;}
+            };
+            var retrySel=retryChecker.Check(false,true,now);
+            Check(retrySel!=null&&retrySel.Version=="1.4.3"&&retryHttp.Requests.Count==5,"dual-object mismatch retries once and succeeds with consistent pair");
 
             // Cloud mirror UpdateDialog layout and mirror button clicks (with extract-code copy)
             var opened=new List<string>();
@@ -1714,6 +1756,8 @@ static class UpdateTests {
         internal bool FailChunk1Once;
         internal bool TimeoutChunk2Once;
         internal bool Return429OnChunk1;
+        internal string Return429RetryAfter="5";
+        internal string Chunk1EtagOverride;
         internal int ProgressStepBytes;
         internal int FailFirstRangeCount;
         internal int RangeDrops;
@@ -1767,7 +1811,17 @@ static class UpdateTests {
                     RequestedRanges.Add(rangeStart+"-"+rangeEnd);
                     if(Return429OnChunk1&&rangeStart==UpdateNetwork.SponsorChunkSize){
                         Return429OnChunk1=false;
-                        return new UpdateResponse(429,new MemoryStream(new byte[0]),0,null,"5");
+                        return new UpdateResponse(429,new MemoryStream(new byte[0]),0,null,Return429RetryAfter);
+                    }
+                    if(!String.IsNullOrEmpty(Chunk1EtagOverride)&&rangeStart==UpdateNetwork.SponsorChunkSize){
+                        string alt=Chunk1EtagOverride;
+                        Chunk1EtagOverride=null;
+                        int cs0=(int)rangeStart;
+                        int ce0=(int)Math.Min(zip.Length-1,rangeEnd);
+                        int cl0=ce0-cs0+1;
+                        byte[] sb0=new byte[cl0];
+                        Buffer.BlockCopy(zip,cs0,sb0,0,cl0);
+                        return new UpdateResponse(206,new MemoryStream(sb0),cl0,null,null,null,null,alt,"bytes "+cs0+"-"+ce0+"/"+zip.Length);
                     }
                     if(FailChunk1Once&&rangeStart==UpdateNetwork.SponsorChunkSize){
                         FailChunk1Once=false;
@@ -1852,6 +1906,24 @@ static class UpdateTests {
             var pipe3=new UpdateDownload(fx3,inst3,"2.0.2",installDir,dir3){SupporterToken=coffeeTok,TransientRetryCount=3,TransientRetryDelayMs=0};
             pipe3.InstallForTests(sponsorRel,CancellationToken.None,null,pub);
             Check(inst3.Starts==1&&fx3.FullRangeCalls>=1,"HTTP 429 gracefully falls back to single-stream Range resume and completes install");
+
+            // 3b) Hard-quota HTTP 429 (Retry-After: 120) preserves UpdateHttpFailure without falling back to single-stream
+            string dir3b=Path.Combine(root,"chunked-429-hard");
+            var fx3b=new ChunkedSponsorFixture(zip65,rsa,"2.0.3","\"etag-c3b\""){Return429OnChunk1=true,Return429RetryAfter="120"};
+            var inst3b=new Installer();
+            var pipe3b=new UpdateDownload(fx3b,inst3b,"2.0.2",installDir,dir3b){SupporterToken=coffeeTok,TransientRetryCount=3,TransientRetryDelayMs=0};
+            UpdateHttpFailure hard429=null;
+            try{pipe3b.InstallForTests(sponsorRel,CancellationToken.None,null,pub);}catch(UpdateHttpFailure ex){hard429=ex;}
+            Check(hard429!=null&&hard429.Status==429&&hard429.RetryAfter=="120"&&fx3b.FullRangeCalls==0&&inst3b.Starts==0,"hard-quota HTTP 429 throws UpdateHttpFailure preserving Retry-After with zero single-stream retry");
+
+            // 3c) Changed ETag on chunk 1 resets .part and falls back to full single-stream transfer
+            string dir3c=Path.Combine(root,"chunked-etag-mismatch");
+            var fx3c=new ChunkedSponsorFixture(zip65,rsa,"2.0.3","\"etag-c3c\""){Chunk1EtagOverride="\"etag-changed\""};
+            var inst3c=new Installer();
+            var pipe3c=new UpdateDownload(fx3c,inst3c,"2.0.2",installDir,dir3c){SupporterToken=coffeeTok,TransientRetryCount=2,TransientRetryDelayMs=0};
+            pipe3c.InstallForTests(sponsorRel,CancellationToken.None,null,pub);
+            Check(inst3c.Starts==1&&fx3c.Chunk1EtagOverride==null&&!File.Exists(Path.Combine(dir3c,"2.0.3",zipName+".part.chunks")),
+                "chunk ETag mismatch resets partial file and completes via single-stream download");
 
             // 4) Single-stream progress-aware retry succeeds across 8 drops when each drop advances >= 128 KB
             byte[] smallZip=LargeZip("2.0.4",2200000);

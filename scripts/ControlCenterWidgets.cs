@@ -5725,6 +5725,14 @@ namespace AtkBatteryTray {
                                     statusLabel.ForeColor = Theme.Error;
                                     statusLabel.Text = res != null ? res.Message : "激活失败，请稍后重试。";
                                     statusLabel.Visible = true;
+                                    if (res != null && res.ErrorCode == "revoked") {
+                                        var cur = DeviceSettings.Current;
+                                        if (cur != null && String.Equals(SupporterBadgeVerifier.NormalizeTokenInput(cur.SupporterToken), norm, StringComparison.Ordinal)) {
+                                            var next = cur.Clone();
+                                            ControlCenterForm.ClearOffline2fa(next);
+                                            try { DeviceSettings.SaveConfiguration(next); } catch (Exception ex) { SafeDiagnostic.Transition("supporter_dialog", "clear_2fa:" + ex.GetType().Name); }
+                                        }
+                                    }
                                 }
                             });
                         }

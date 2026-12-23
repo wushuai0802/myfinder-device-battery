@@ -783,7 +783,7 @@ static class UiMenusTests {
                 if(sp==null||sp.Paths!=System.Runtime.InteropServices.DllImportSearchPath.System32) cmAllSys32=false;
             }
         }
-        Check(cmDllCount==5&&cmAllSys32,"ThemedContextMenu pins all dwmapi/user32 P/Invokes to DllImportSearchPath.System32");
+        Check(cmDllCount==6&&cmAllSys32,"ThemedContextMenu pins all dwmapi/user32 P/Invokes to DllImportSearchPath.System32");
 
         // Renderer saves and restores Graphics state (no PixelOffsetMode/SmoothingMode leak) and skips zero-size items
         using(var renderMenu=new ContextMenuStrip()){

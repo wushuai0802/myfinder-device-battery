@@ -60,7 +60,18 @@ namespace AtkBatteryTray {
             new[] { "狼蛛", "aula" },
             new[] { "达尔优", "dareu" },
             new[] { "黑爵", "ajazz" },
-            new[] { "卓威", "zowie" }
+            new[] { "卓威", "zowie" },
+            new[] { "飓风 3", "cloud iii" },
+            new[] { "飓风3", "cloud iii" },
+            new[] { "飓风 2", "cloud ii" },
+            new[] { "飓风2", "cloud ii" },
+            new[] { "cloud 3", "cloud iii" },
+            new[] { "cloud3", "cloud iii" },
+            new[] { "飓风", "cloud" },
+            new[] { "夜魔", "azoth" },
+            new[] { "极度未知", "hyperx" },
+            new[] { "魔导士", "falchion" },
+            new[] { "龙鳞", "harpe" }
         };
 
         sealed class AssetRef {

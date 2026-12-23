@@ -6432,6 +6432,119 @@ static class ControlCenterTests {
         }
     }
 
+    static bool BitmapsEqualPixels(Bitmap a, Bitmap b) {
+        if (a.Width != b.Width || a.Height != b.Height) return false;
+        for (int y = 0; y < a.Height; y++) {
+            for (int x = 0; x < a.Width; x++) {
+                if (a.GetPixel(x, y).ToArgb() != b.GetPixel(x, y).ToArgb()) return false;
+            }
+        }
+        return true;
+    }
+
+    static Bitmap RenderStackedPill(string style) {
+        var ctrl = new MicroAnimationController();
+        var items = new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "m1", Name = "Mouse", Kind = "mouse", Percent = 89, Fresh = true },
+            new TaskbarOverlayRenderer.Item { Id = "k1", Name = "KB", Kind = "keyboard", Percent = 52, Fresh = true }
+        };
+        ctrl.SyncItems(items, style, true, false, 0.0, null, "stacked");
+        float dummySpot, dummyEvt;
+        for (int i = 0; i < 60; i++) ctrl.Step(0.016f, i * 16.0, style, true, out dummySpot, out dummyEvt, "stacked");
+        Size sz = TaskbarOverlayRenderer.ComputeLogicalSize(items, true, false, 48f, "stacked", style);
+        var bmp = new Bitmap(sz.Width, sz.Height);
+        using (var g = Graphics.FromImage(bmp)) {
+            g.Clear(Color.FromArgb(240, 240, 245));
+            var sample = BackdropColorSampler.FromSolidColor(Color.FromArgb(240, 240, 245));
+            ctrl.PaintHorizontalTaskbarPill(g, new RectangleF(0, 0, sz.Width, sz.Height), style, "tricolor", true, sample, "card", 100, 0.0, 0f, 0f, null, null, "stacked");
+        }
+        return bmp;
+    }
+
+    static double RelativeLuminance(Color c) {
+        Func<byte, double> ch = delegate(byte v) {
+            double s = v / 255.0;
+            return s <= 0.03928 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
+        };
+        return 0.2126 * ch(c.R) + 0.7152 * ch(c.G) + 0.0722 * ch(c.B);
+    }
+
+    static double ContrastRatio(Color a, Color b) {
+        double l1 = RelativeLuminance(a);
+        double l2 = RelativeLuminance(b);
+        return (Math.Max(l1, l2) + 0.05) / (Math.Min(l1, l2) + 0.05);
+    }
+
+    static void Wave3HardeningAndPolishTests() {
+        // 1) All 8 supporter badge light-mode accents achieve WCAG AA >= 4.5:1 against white
+        foreach (string style in new[] { "star", "coffee", "bolt", "heart", "diamond", "flame", "shield", "rocket" }) {
+            Color fg = SupporterBadgeVerifier.AccentColorForStyle(style, false);
+            double ratio = ContrastRatio(fg, Color.White);
+            Check(ratio >= 4.5, "light-mode badge accent '" + style + "' contrast >= 4.5:1 (got " + ratio.ToString("F2") + ")");
+        }
+
+        // 2) QQ dialog clears cached offline 2FA on revoked response and shows 5-10 min window with local time hint
+        string prevToken = null;
+        string savedTag = "CA1B2C3D4E5";
+        string savedSec = "LYW3IDHMETAMB6GNP4LFIDD3BUJYVCN5";
+        bool revokedCallbackFired = false;
+        var testBadge = new SupporterBadgeInfo("sup-w3", "coffee", "测试支持者", "star", "2026-12-23", "primary", 3, 1, 3);
+        using (var dlg = new SupporterQqGroupDialog(
+            ThemePalette.Current(false), false, 1f, testBadge, prevToken, "123456789", null,
+            savedTag, savedSec, "1141321904", "My Devices Battery VIP", null,
+            delegate { revokedCallbackFired = true; })) {
+            dlg.GenerateOfflineJoinCode();
+            var expLbl = FindByName(dlg, "SupporterQqExpiryLabel") as Label;
+            Check(expLbl != null && expLbl.Text.Contains("5–10 分钟") && expLbl.Text.Contains("误差超 5 分钟请先校时"),
+                "offline 2FA expiry text shows 5-10 min window and clock sync hint");
+            dlg.ApplyJoinCodeResult(new SupporterQqJoinCodeResult(false, "", "", "", "", "", "", 0, false, "revoked", "该感谢码已被停用。"));
+            Check(revokedCallbackFired, "revoked join-code response triggers onOffline2faRevoked callback");
+            var offBtn = FindByName(dlg, "SupporterQqOffline2faButton");
+            Check(offBtn != null && !offBtn.Visible, "revoked join-code response hides offline 2FA button");
+        }
+    }
+
+    static void Wave2FixesAndAliasesTests() {
+        // 1. #3934 ShowFromNoActivateWindow enables AutoClose and activates menu HWND.
+        var origActivator = ThemedContextMenu.ForegroundActivator;
+        try {
+            IntPtr activatedHwnd = IntPtr.Zero;
+            ThemedContextMenu.ForegroundActivator = delegate(IntPtr h) { activatedHwnd = h; };
+            using (var menu = new ContextMenuStrip()) {
+                menu.AutoClose = false;
+                menu.Items.Add("打开面板");
+                ThemedContextMenu.ShowFromNoActivateWindow(menu, new Point(-2000, -2000));
+                Application.DoEvents();
+                Check(menu.AutoClose, "ShowFromNoActivateWindow enforces AutoClose = true");
+                Check(menu.IsHandleCreated && activatedHwnd == menu.Handle, "ShowFromNoActivateWindow activates the popup menu handle");
+                menu.Close();
+            }
+            ThemedContextMenu.ShowFromNoActivateWindow(null, Point.Empty);
+        } finally {
+            ThemedContextMenu.ForegroundActivator = origActivator;
+        }
+
+        // 2. #3594 Stacked layout distinguishes native / matrix / ring styles visually.
+        using (var bmpNative = RenderStackedPill("native"))
+        using (var bmpMatrix = RenderStackedPill("matrix"))
+        using (var bmpRing = RenderStackedPill("ring")) {
+            Check(!BitmapsEqualPixels(bmpNative, bmpMatrix), "stacked layout renders matrix ticks differently from native bar");
+            Check(!BitmapsEqualPixels(bmpNative, bmpRing), "stacked layout renders ring gauge differently from native bar");
+            Check(!BitmapsEqualPixels(bmpMatrix, bmpRing), "stacked layout renders ring gauge differently from matrix ticks");
+        }
+
+        // 3. Wave 1/2 CardImagePackMatcher bilingual aliases for V2.1 assets.
+        int sGpw5 = CardImagePackMatcher.ComputeMatchScore("GPW5 Ultra 黑色", "mouse", "Logitech-G-PRO-X-Superlight-5-Ultra-Black", "mouse");
+        int sCloud3 = CardImagePackMatcher.ComputeMatchScore("飓风 3 无线全黑", "headset", "HyperX-Cloud-III-Wireless-Black", "headset");
+        int sCloud3En = CardImagePackMatcher.ComputeMatchScore("HyperX Cloud III Wireless", "headset", "HyperX-Cloud-III-Wireless-Black", "headset");
+        int sAzoth = CardImagePackMatcher.ComputeMatchScore("夜魔 98 HE 黑色", "keyboard", "ROG-Azoth-98-HE-Black", "keyboard");
+        int sAzothEn = CardImagePackMatcher.ComputeMatchScore("ROG Azoth 98 HE", "keyboard", "ROG-Azoth-98-HE-Black", "keyboard");
+        int sHyperxCn = CardImagePackMatcher.ComputeMatchScore("极度未知 飓风 3", "headset", "HyperX-Cloud-III-Wireless-Black", "headset");
+        Check(sCloud3 >= 60 && sCloud3En >= 60 && sAzoth >= 60 && sAzothEn >= 60 && sHyperxCn >= 60,
+            "V2.1 bilingual aliases match >= 60 (gpw5=" + sGpw5 + ", cloud3=" + sCloud3 + "/" + sCloud3En + ", azoth=" + sAzoth + "/" + sAzothEn + ", hyperxCn=" + sHyperxCn + ")");
+        Check(sGpw5 >= 60, "GPW5 Ultra matches Superlight-5-Ultra-Black >= 60 (got " + sGpw5 + ")");
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -6487,6 +6600,8 @@ static class ControlCenterTests {
         Run("supporter offline 2FA golden vector, DPAPI round-trip, clear guards, and QQ dialog fallback", SupporterOffline2faTests);
         Run("Phase 1 audit hardening: DPAPI fail-closed, offline CLI arity, and QQ dialog DPI single-scaling", Phase1AuditHardeningTests);
         Run("v2.0.5 BatteryHealthReport DPI, CardImagePackMatcher hardening, and upgrade claim mode", V205BatteryHealthDpiMatcherAndUpgradeClaimTests);
+        Run("Wave 2: #3934 menu foreground activation, #3594 stacked styles, and V2.1 aliases", Wave2FixesAndAliasesTests);
+        Run("Wave 3: P1-1 revoked 2FA clear, P2 contrast & 5-10m offline hint", Wave3HardeningAndPolishTests);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

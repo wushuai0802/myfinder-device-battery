@@ -57,10 +57,10 @@ function Invoke-DeviceBatteryUpdateInstaller([string]$Package,[string]$InstallDi
     & (Join-Path $Package 'scripts\Install-Startup.ps1') -InstallDirectory $InstallDirectory -DataDirectory $DataDirectory -PreserveStartup
 }
 
-function Start-DeviceBatteryUpdatedApp([string]$Executable) {
+function Start-DeviceBatteryUpdatedApp([string]$Executable,[int]$ObserveMilliseconds=1500) {
     $proc=Start-Process -FilePath $Executable -ArgumentList '--show-updated' -WorkingDirectory (Split-Path -Parent $Executable) -PassThru -ErrorAction Stop
     try {
-        if($proc -and $proc.WaitForExit(150) -and $proc.ExitCode -ne 0) {
+        if($proc -and $proc.WaitForExit($ObserveMilliseconds) -and $proc.ExitCode -ne 0) {
             throw ('The updated application exited unexpectedly with code '+$proc.ExitCode+'.')
         }
     } finally { if($proc){ $proc.Dispose() } }

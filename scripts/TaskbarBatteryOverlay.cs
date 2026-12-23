@@ -2795,7 +2795,7 @@ namespace AtkBatteryTray {
                 }
                 if (wasDown && owner != null) owner.ShowDetailsFromOverlay();
             } else if (e.Button == MouseButtons.Right) {
-                if (contextMenu != null && !contextMenu.IsDisposed) contextMenu.Show(Cursor.Position);
+                ThemedContextMenu.ShowFromNoActivateWindow(contextMenu, Cursor.Position);
             }
         }
 

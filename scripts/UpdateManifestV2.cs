@@ -51,9 +51,38 @@ namespace AtkBattery {
         [DataMember(Name="channels")] public UpdateMirrorChannels Channels {get;set;}
     }
 
+    [DataContract] internal sealed class UpdateSignedManifestEnvelope {
+        [DataMember(Name="schema")] public int Schema {get;set;}
+        [DataMember(Name="manifest_b64")] public string ManifestBase64 {get;set;}
+        [DataMember(Name="sig_b64")] public string SignatureBase64 {get;set;}
+    }
+
     internal static class UpdateManifestV2Validator {
         internal const int MaxManifestBytes=262144;
         internal const int MaxSignatureBytes=16384;
+        internal const int MaxSignedEnvelopeBytes=393216;
+        internal static bool TryUnpackSignedEnvelope(byte[] rawBytes,out byte[] manifestBytes,out byte[] signatureBytes) {
+            manifestBytes=null;
+            signatureBytes=null;
+            if(rawBytes==null||rawBytes.Length==0||rawBytes.Length>MaxSignedEnvelopeBytes)return false;
+            UpdateSignedManifestEnvelope env;
+            try {
+                env=UpdateJson.Read<UpdateSignedManifestEnvelope>(rawBytes);
+            }catch(Exception) {
+                return false;
+            }
+            if(env==null||env.Schema!=1||String.IsNullOrWhiteSpace(env.ManifestBase64)||String.IsNullOrWhiteSpace(env.SignatureBase64))return false;
+            try {
+                byte[] mb=Convert.FromBase64String(env.ManifestBase64.Trim());
+                byte[] sb=Convert.FromBase64String(env.SignatureBase64.Trim());
+                if(mb.Length==0||mb.Length>MaxManifestBytes||sb.Length==0||sb.Length>MaxSignatureBytes)return false;
+                manifestBytes=mb;
+                signatureBytes=sb;
+                return true;
+            }catch(FormatException) {
+                return false;
+            }
+        }
         internal const int MaxHighlights=12;
         internal const int MaxHighlightLength=240;
         internal const int MaxNoticeLength=500;

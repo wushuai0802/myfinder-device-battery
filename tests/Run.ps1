@@ -1,4 +1,7 @@
-param([string]$OutputDirectory)
+param(
+    [string]$OutputDirectory,
+    [ValidateSet('all','core','ui','scripts')][string]$Suite = 'all'
+)
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 # Each test group (build + run) is isolated: a failure is recorded and the next group still runs,
@@ -12,6 +15,7 @@ function Invoke-TestGroup([string]$Name,[scriptblock]$Body){
         Write-Host ('FAILED group: '+$Name+' - '+$_.Exception.Message)
     }
 }
+if($Suite -in @('all','core')) {
 Invoke-TestGroup 'device pack publication' {
     foreach($hostName in @('powershell.exe','pwsh.exe')){
         if(Get-Command $hostName -ErrorAction SilentlyContinue){
@@ -19,6 +23,7 @@ Invoke-TestGroup 'device pack publication' {
             if($LASTEXITCODE -ne 0){throw ('Device pack publication tests failed on '+$hostName)}
         }
     }
+}
 }
 if(-not $OutputDirectory){$OutputDirectory=Join-Path $root 'tmp\tests'}
 New-Item -ItemType Directory -Path $OutputDirectory -Force|Out-Null
@@ -36,6 +41,7 @@ $previousMyFinderSkinDataDir=$env:MYFINDER_SKIN_DATA_DIR
 $env:MYFINDER_DATA_DIR=$isolatedAppData
 $env:MYFINDER_SKIN_DATA_DIR=$isolatedSkinAppData
 try {
+if($Suite -in @('all','core','ui')) {
 $compiler=Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 . (Join-Path $root 'scripts\Manifest.Common.ps1')
 $testRelease=Read-DeviceBatteryRelease $root
@@ -51,6 +57,10 @@ foreach($res in @(@{Name='SupportConfig';File='support-config.json'},@{Name='Sup
     if(Test-Path -LiteralPath $resPath -PathType Leaf){$appSources+=('/resource:'+$resPath+','+$res.Name)}
 }
 $menuSources=$appSources
+}
+$coreRegressions=@('AudioStateRegressionTests','VolumeMixerTests','BatteryHistoryTests','PopupStateRegressionTests','GenericDpiTests','WirelessDpiUiTests','MouseActivityTests','ActivityRefreshTests','NativeIdentityTests','UnadaptedDiagnosticTests','CardsFeedbackTests','FeedbackFormTests','FeedbackImagesTests','FeedbackRepliesTests','UiFeedbackTests','UiMenusTests')
+$uiRegressions=@('ThemeTests','PanelDesignTests','ThemedDialogTests','TrayGroupsTests','FamilyUiTests','ControlCenterTests','DesktopWidgetTests','LocalApiTests','TaskbarOverlayTests','BackdropAndMicroAnimTests','WindowsVersionTests','UpdateAnchorTests','UpdateBadgeTests','AdaptationEvidenceTests','FeedbackAgreementTests')
+if($Suite -in @('all','core')) {
 Invoke-TestGroup 'DevicePackTests' {
     $packTest=Join-Path $OutputDirectory 'DevicePackTests.exe'
     & $compiler /nologo /target:exe /platform:x64 /optimize+ /define:DEVICE_PACK_TESTS /main:DevicePackTests /reference:System.Runtime.Serialization.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:Accessibility.dll "/out:$packTest" $appSources (Join-Path $PSScriptRoot 'DevicePackTests.cs')
@@ -88,7 +98,19 @@ Invoke-TestGroup 'UiAndControllerTests' {
     & $uiTest $OutputDirectory
     if($LASTEXITCODE -ne 0){throw 'UI/controller tests failed.'}
 }
-foreach($regressionName in @('AudioStateRegressionTests','VolumeMixerTests','BatteryHistoryTests','PopupStateRegressionTests','GenericDpiTests','WirelessDpiUiTests','MouseActivityTests','ActivityRefreshTests','NativeIdentityTests','UnadaptedDiagnosticTests','CardsFeedbackTests','FeedbackFormTests','FeedbackImagesTests','FeedbackRepliesTests','UiFeedbackTests','UiMenusTests','ThemeTests','PanelDesignTests','ThemedDialogTests','TrayGroupsTests','FamilyUiTests','ControlCenterTests','DesktopWidgetTests','LocalApiTests','TaskbarOverlayTests','BackdropAndMicroAnimTests','WindowsVersionTests','UpdateAnchorTests','UpdateBadgeTests','AdaptationEvidenceTests','FeedbackAgreementTests')) {
+foreach($regressionName in $coreRegressions) {
+    Invoke-TestGroup $regressionName {
+        $regression=Join-Path $OutputDirectory ($regressionName+'.exe')
+        & $compiler /nologo /target:exe /platform:x64 /optimize+ ("/main:"+$regressionName) /reference:System.Runtime.Serialization.dll `
+            /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:Accessibility.dll ("/out:"+$regression) $menuSources (Join-Path $PSScriptRoot ($regressionName+'.cs'))
+        if($LASTEXITCODE -ne 0){throw ($regressionName+' build failed.')}
+        & $regression $OutputDirectory
+        if($LASTEXITCODE -ne 0){throw ($regressionName+' failed.')}
+    }
+}
+}
+if($Suite -in @('all','ui')) {
+foreach($regressionName in $uiRegressions) {
     Invoke-TestGroup $regressionName {
         $regression=Join-Path $OutputDirectory ($regressionName+'.exe')
         & $compiler /nologo /target:exe /platform:x64 /optimize+ ("/main:"+$regressionName) /reference:System.Runtime.Serialization.dll `
@@ -122,6 +144,8 @@ Invoke-TestGroup 'RuntimeTests' {
     & $runtimeTest $OutputDirectory
     if($LASTEXITCODE -ne 0){throw 'Runtime integration tests failed.'}
 }
+}
+if($Suite -in @('all','scripts')) {
 $installer=Join-Path $PSScriptRoot 'InstallerTests.ps1'
 foreach($hostName in @('powershell.exe','pwsh.exe')){
     if(Get-Command $hostName -ErrorAction SilentlyContinue){
@@ -151,6 +175,7 @@ if(Get-Command pwsh.exe -ErrorAction SilentlyContinue){
         & pwsh.exe -NoProfile -File $samplerTests -OutputDirectory (Join-Path $OutputDirectory 'runtime-sampler')
         if($LASTEXITCODE -ne 0){throw 'PowerShell 7 runtime sampler tests failed.'}
     }
+}
 }
 } finally {
     $env:MYFINDER_DATA_DIR=$previousMyFinderDataDir

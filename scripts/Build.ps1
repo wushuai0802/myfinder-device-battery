@@ -1,4 +1,4 @@
-param([string]$OutputDirectory)
+param([string]$OutputDirectory,[switch]$SkipTests)
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'Manifest.Common.ps1')
@@ -59,8 +59,10 @@ if ($LASTEXITCODE -ne 0) { throw 'Tray build failed.' }
 if ($LASTEXITCODE -ne 0) { throw 'Offline tests failed.' }
 & (Join-Path $buildOutput 'AtkMouseBattery.exe') --preview $buildOutput
 if ($LASTEXITCODE -ne 0) { throw 'Appearance preview failed.' }
-& (Join-Path $projectRoot 'tests\Run.ps1') -OutputDirectory (Join-Path $buildOutput 'tests')
-if(-not $?){throw 'Regression checks failed.'}
+if (-not $SkipTests) {
+    & (Join-Path $projectRoot 'tests\Run.ps1') -OutputDirectory (Join-Path $buildOutput 'tests')
+    if(-not $?){throw 'Regression checks failed.'}
+}
 $skinPluginBuild = Join-Path $projectRoot 'plugins\transparent-skin-widget\build.ps1'
 $skinPluginOut = Join-Path $buildOutput 'plugins\transparent-skin-widget'
 if (Test-Path -LiteralPath $skinPluginBuild -PathType Leaf) {

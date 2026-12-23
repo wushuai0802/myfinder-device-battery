@@ -424,6 +424,20 @@ namespace AtkBatteryTray {
             };
             menu.Items.Add(zipItem);
             menu.Items.Add(dirItem);
+            menu.Items.Add(new ToolStripSeparator());
+            var officialPackItem = new ToolStripMenuItem(Localization.T("menu.custom_card_image.official_pack", "获取官方 390+ 外设素材包（网盘下载）")) {
+                Name = "BatchMatchOfficialCardImagePackItem"
+            };
+            UpdateCloudMirrorMenu.Populate(
+                officialPackItem.DropDownItems,
+                OpenDiagnosticLinkSafely,
+                CustomDeviceCardImageStore.OfficialCardImagePackMirrors,
+                delegate(string code) {
+                    CopySettingsTextSafely(
+                        code,
+                        Localization.Format("card_img.pack.extract_copied", "已复制素材库提取码（{0}），正在打开网盘…", code));
+                });
+            menu.Items.Add(officialPackItem);
             ThemedContextMenu.Apply(menu);
             menu.Closed += delegate {
                 if (!IsDisposed && IsHandleCreated) {

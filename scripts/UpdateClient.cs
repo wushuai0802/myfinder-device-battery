@@ -127,7 +127,8 @@ namespace AtkBattery {
         static bool IsAllowedManifestEndpoint(Uri uri,bool redirect){
             if(redirect||uri==null)return false;
             return String.Equals(uri.AbsoluteUri,UpdateTrust.MirrorManifestUrl,StringComparison.Ordinal)
-                ||String.Equals(uri.AbsoluteUri,UpdateTrust.MirrorManifestSigUrl,StringComparison.Ordinal);
+                ||String.Equals(uri.AbsoluteUri,UpdateTrust.MirrorManifestSigUrl,StringComparison.Ordinal)
+                ||String.Equals(uri.AbsoluteUri,UpdateTrust.MirrorManifestSignedUrl,StringComparison.Ordinal);
         }
         internal static bool IsAllowedSponsorEndpoint(Uri uri,bool redirect){
             if(redirect||uri==null||!uri.IsAbsoluteUri||uri.Scheme!=Uri.UriSchemeHttps||uri.Port!=443||uri.UserInfo.Length!=0||uri.Fragment.Length!=0)return false;
@@ -312,6 +313,38 @@ namespace AtkBattery {
             }
         }
         // Returns true if transfer completed; returns false if caller should cleanly fall back to single-stream DownloadResumable.
+        static bool IsSameETag(string expected,string actual){
+            if(String.IsNullOrWhiteSpace(expected)||String.IsNullOrWhiteSpace(actual))return true;
+            string a=expected.Trim();
+            string b=actual.Trim();
+            if(a.StartsWith("W/",StringComparison.OrdinalIgnoreCase))a=a.Substring(2).Trim();
+            if(b.StartsWith("W/",StringComparison.OrdinalIgnoreCase))b=b.Substring(2).Trim();
+            return String.Equals(a,b,StringComparison.Ordinal);
+        }
+        static bool TryParseRetryAfterSeconds(string retryAfter,DateTime utcNow,out long seconds){
+            seconds=0;
+            if(String.IsNullOrWhiteSpace(retryAfter))return false;
+            string trimmed=retryAfter.Trim();
+            long rawSec;
+            if(Int64.TryParse(trimmed,NumberStyles.None,CultureInfo.InvariantCulture,out rawSec)&&rawSec>=0){
+                seconds=rawSec;
+                return true;
+            }
+            DateTime date;
+            if(DateTime.TryParseExact(trimmed,"R",CultureInfo.InvariantCulture,DateTimeStyles.AdjustToUniversal|DateTimeStyles.AssumeUniversal,out date)){
+                DateTime target=date.Kind==DateTimeKind.Utc?date:date.ToUniversalTime();
+                long diff=(long)Math.Ceiling((target-utcNow).TotalSeconds);
+                if(diff>0){seconds=diff;return true;}
+            }
+            return false;
+        }
+        static bool IsHardQuota429(UpdateResponse resp,out long retryAfterSeconds){
+            retryAfterSeconds=0;
+            bool hasRetry=TryParseRetryAfterSeconds(resp!=null?resp.RetryAfter:null,DateTime.UtcNow,out retryAfterSeconds);
+            if(hasRetry&&retryAfterSeconds>10)return true;
+            if(resp!=null&&String.Equals((resp.RateLimitRemaining??"").Trim(),"0",StringComparison.Ordinal))return true;
+            return false;
+        }
         internal static bool DownloadChunkedSponsor(
             IChunkedUpdateTransport transport,
             Uri uri,
@@ -352,7 +385,17 @@ namespace AtkBattery {
                         if(resp.Status==301||resp.Status==302||resp.Status==303||resp.Status==307||resp.Status==308){
                             Uri next;if(redirects>=5||String.IsNullOrEmpty(resp.Location)||!Uri.TryCreate(currentUri,resp.Location,out next))throw new InvalidDataException("Invalid update redirect.");ValidateUri(next,true);currentUri=next;continue;
                         }
-                        if(resp.Status==429)return false;
+                        if(resp.Status==429){
+                            long raSec;
+                            if(IsHardQuota429(resp,out raSec)){
+                                throw new UpdateHttpFailure(resp.Status,resp.RetryAfter,resp.RateLimitRemaining,resp.RateLimitReset);
+                            }
+                            if(retryDelayMs>0&&raSec>0){
+                                token.WaitHandle.WaitOne((int)Math.Min(raSec*1000L,10000L));
+                                token.ThrowIfCancellationRequested();
+                            }
+                            return false;
+                        }
                         if(resp.Status==416){DeletePartFiles(partFilePath,metaPath);return false;}
                         if(resp.Status==200){
                             // Server does not support Range; stream the full body right here instead of refetching.
@@ -448,6 +491,7 @@ namespace AtkBattery {
             object fileGate=new object();
             bool fallbackToSingle=false;
             bool resetPartOnFallback=false;
+            long shortRetryAfterSeconds=0;
             Exception fatalEx=null;
             using(var linkedCts=CancellationTokenSource.CreateLinkedTokenSource(token)){
                 int workerCount=Math.Min(SponsorMaxConcurrency,pending.Count);
@@ -479,7 +523,12 @@ namespace AtkBattery {
                                                 Uri next;if(redirects>=5||String.IsNullOrEmpty(resp.Location)||!Uri.TryCreate(cur,resp.Location,out next))throw new InvalidDataException("Invalid update redirect.");ValidateUri(next,true);cur=next;continue;
                                             }
                                             if(resp.Status==429){
-                                                lock(queueGate){fallbackToSingle=true;}
+                                                long raSec;
+                                                if(IsHardQuota429(resp,out raSec)){
+                                                    lock(queueGate){if(fatalEx==null)fatalEx=new UpdateHttpFailure(resp.Status,resp.RetryAfter,resp.RateLimitRemaining,resp.RateLimitReset);}
+                                                }else{
+                                                    lock(queueGate){fallbackToSingle=true;if(raSec>shortRetryAfterSeconds)shortRetryAfterSeconds=raSec;}
+                                                }
                                                 linkedCts.Cancel();
                                                 return;
                                             }
@@ -489,6 +538,11 @@ namespace AtkBattery {
                                                 return;
                                             }
                                             if(resp.Status!=206)throw new UpdateHttpFailure(resp.Status,resp.RetryAfter,resp.RateLimitRemaining,resp.RateLimitReset);
+                                            if(etag!=null&&UpdateHttp.IsSafeETag(resp.ETag)&&!IsSameETag(etag,resp.ETag)){
+                                                lock(queueGate){fallbackToSingle=true;resetPartOnFallback=true;}
+                                                linkedCts.Cancel();
+                                                return;
+                                            }
                                             long rs,re,rt;
                                             if(!TryParseContentRange(resp.ContentRange,out rs,out re,out rt)||rs!=cStart||re!=cEnd||rt!=totalSize){
                                                 lock(queueGate){fallbackToSingle=true;resetPartOnFallback=true;}
@@ -545,9 +599,21 @@ namespace AtkBattery {
             }
 
             token.ThrowIfCancellationRequested();
+            if(fatalEx is UpdateHttpFailure){
+                TruncatePartToContiguousPrefix(partFilePath,metaPath,chunksPath,expectedHashTag,etag,totalSize,chunkSize,done);
+                throw fatalEx;
+            }
             if(fallbackToSingle){
-                if(resetPartOnFallback)DeletePartFiles(partFilePath,metaPath);
-                else TruncatePartToContiguousPrefix(partFilePath,metaPath,chunksPath,expectedHashTag,etag,totalSize,chunkSize,done);
+                if(resetPartOnFallback){
+                    DeletePartFiles(partFilePath,metaPath);
+                    TryDeleteChunksFile(chunksPath);
+                }else{
+                    TruncatePartToContiguousPrefix(partFilePath,metaPath,chunksPath,expectedHashTag,etag,totalSize,chunkSize,done);
+                }
+                if(retryDelayMs>0&&shortRetryAfterSeconds>0){
+                    token.WaitHandle.WaitOne((int)Math.Min(shortRetryAfterSeconds*1000L,10000L));
+                    token.ThrowIfCancellationRequested();
+                }
                 return false;
             }
             if(fatalEx!=null)throw fatalEx;
@@ -987,6 +1053,7 @@ namespace AtkBattery {
             }catch(Exception){ErrorCode="update_check_failed";}
             return null;
         }
+        internal int ManifestMismatchRetryDelayMs=1500;
         UpdateRelease CheckManifestV2(bool? betas,DateTime now,bool earlyRetry,CancellationToken token){
             try{
                 long minSeq;string priorETag;
@@ -994,18 +1061,51 @@ namespace AtkBattery {
                     minSeq=Math.Max(0,state.ManifestSeq);
                     priorETag=UpdateHttp.IsSafeETag(state.ManifestETag)?state.ManifestETag:null;
                 }
-                bool notModified;string nextETag;
-                byte[] bytes=UpdateNetwork.FetchConditional(transport,new Uri(UpdateTrust.MirrorManifestUrl),UpdateManifestV2Validator.MaxManifestBytes,priorETag,token,out notModified,out nextETag);
-                if(notModified){
-                    lock(gate){
-                        if(UpdateHttp.IsSafeETag(nextETag))state.ManifestETag=nextETag.Trim();
-                        Clear(UpdateBackoffScope.Catalog);
-                        Save();
+                bool notModified;string nextETag=null;
+                byte[] bytes=null;byte[] sigBytes=null;bool usedSignedBundle=false;
+                try{
+                    byte[] bundleBytes=UpdateNetwork.FetchConditional(transport,new Uri(UpdateTrust.MirrorManifestSignedUrl),UpdateManifestV2Validator.MaxSignedEnvelopeBytes,priorETag,token,out notModified,out nextETag);
+                    if(notModified){
+                        lock(gate){
+                            if(UpdateHttp.IsSafeETag(nextETag))state.ManifestETag=nextETag.Trim();
+                            Clear(UpdateBackoffScope.Catalog);
+                            Save();
+                        }
+                        ErrorCode=null;return CachedRelease;
                     }
-                    ErrorCode=null;return CachedRelease;
+                    if(UpdateManifestV2Validator.TryUnpackSignedEnvelope(bundleBytes,out bytes,out sigBytes)){
+                        usedSignedBundle=true;
+                    }
+                }catch(UpdateHttpFailure bundleErr){
+                    if(bundleErr.Status!=404)throw;
+                    bytes=null;sigBytes=null;
                 }
-                byte[] sigBytes=UpdateNetwork.Fetch(transport,new Uri(UpdateTrust.MirrorManifestSigUrl),UpdateManifestV2Validator.MaxSignatureBytes,token,null);
-                var manifest=UpdateManifestV2Validator.VerifyAndParse(bytes,sigBytes,minSeq,ManifestPublicKeyOverride,UtcNowOverride??now);
+                UpdateManifestV2 manifest;
+                if(usedSignedBundle){
+                    manifest=UpdateManifestV2Validator.VerifyAndParse(bytes,sigBytes,minSeq,ManifestPublicKeyOverride,UtcNowOverride??now);
+                }else{
+                    bytes=UpdateNetwork.FetchConditional(transport,new Uri(UpdateTrust.MirrorManifestUrl),UpdateManifestV2Validator.MaxManifestBytes,priorETag,token,out notModified,out nextETag);
+                    if(notModified){
+                        lock(gate){
+                            if(UpdateHttp.IsSafeETag(nextETag))state.ManifestETag=nextETag.Trim();
+                            Clear(UpdateBackoffScope.Catalog);
+                            Save();
+                        }
+                        ErrorCode=null;return CachedRelease;
+                    }
+                    sigBytes=UpdateNetwork.Fetch(transport,new Uri(UpdateTrust.MirrorManifestSigUrl),UpdateManifestV2Validator.MaxSignatureBytes,token,null);
+                    try{
+                        manifest=UpdateManifestV2Validator.VerifyAndParse(bytes,sigBytes,minSeq,ManifestPublicKeyOverride,UtcNowOverride??now);
+                    }catch(InvalidDataException){
+                        int retryMs=Math.Max(0,ManifestMismatchRetryDelayMs);
+                        if(retryMs>0&&token.WaitHandle.WaitOne(retryMs))throw new OperationCanceledException(token);
+                        bool retryNotMod;string retryETag;
+                        bytes=UpdateNetwork.FetchConditional(transport,new Uri(UpdateTrust.MirrorManifestUrl),UpdateManifestV2Validator.MaxManifestBytes,null,token,out retryNotMod,out retryETag);
+                        nextETag=retryETag;
+                        sigBytes=UpdateNetwork.Fetch(transport,new Uri(UpdateTrust.MirrorManifestSigUrl),UpdateManifestV2Validator.MaxSignatureBytes,token,null);
+                        manifest=UpdateManifestV2Validator.VerifyAndParse(bytes,sigBytes,minSeq,ManifestPublicKeyOverride,UtcNowOverride??now);
+                    }
+                }
                 var releases=UpdateManifestV2Validator.ToReleases(manifest);
                 UpdateRelease candidate;
                 lock(gate)candidate=UpdateCatalog.Select(releases,current,state.SkippedVersion,betas);

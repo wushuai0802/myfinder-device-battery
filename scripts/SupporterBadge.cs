@@ -444,13 +444,13 @@ namespace AtkBattery {
         internal static Color AccentColorForStyle(string style,bool dark) {
             string clean=NormalizeBadgeStyle(style);
             if(clean=="coffee")return dark?Color.FromArgb(245,158,11):Color.FromArgb(180,83,9);
-            if(clean=="bolt")return dark?Color.FromArgb(56,189,248):Color.FromArgb(2,132,199);
-            if(clean=="heart")return dark?Color.FromArgb(251,113,133):Color.FromArgb(225,29,72);
+            if(clean=="bolt")return dark?Color.FromArgb(56,189,248):Color.FromArgb(3,105,161);
+            if(clean=="heart")return dark?Color.FromArgb(251,113,133):Color.FromArgb(190,18,60);
             if(clean=="diamond")return dark?Color.FromArgb(129,140,248):Color.FromArgb(79,70,229);
-            if(clean=="flame")return dark?Color.FromArgb(251,146,60):Color.FromArgb(234,88,12);
-            if(clean=="shield")return dark?Color.FromArgb(52,211,153):Color.FromArgb(5,150,105);
+            if(clean=="flame")return dark?Color.FromArgb(251,146,60):Color.FromArgb(194,65,12);
+            if(clean=="shield")return dark?Color.FromArgb(52,211,153):Color.FromArgb(4,120,87);
             if(clean=="rocket")return dark?Color.FromArgb(192,132,252):Color.FromArgb(126,34,206);
-            return dark?Color.FromArgb(251,191,36):Color.FromArgb(217,119,6);
+            return dark?Color.FromArgb(251,191,36):Color.FromArgb(161,98,7);
         }
 
         internal static bool TryVerify(string rawToken,out SupporterBadgeInfo info,out string error,string publicKeyOverride=null) {

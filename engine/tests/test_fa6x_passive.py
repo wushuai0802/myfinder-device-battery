@@ -940,6 +940,30 @@ class Fa6xPassiveTests(unittest.TestCase):
         )]) as (_, provider):
             self.assertEqual(provider.poll(), [])
 
+    def test_3917_3907_in9_pro_fa65_8k_hs_model_95(self):
+        # Verified by #3917 live frame (03 95 40 01 4b -> 75%) and #3907 official hub screenshot (75%).
+        self.assertEqual(F.parse_sc680_8k_battery(bytes.fromhex("03 95 40 01 4b")), 75)
+        self.assertIsNone(F.parse_sc680_8k_battery(bytes.fromhex("03 95 40 02 64")))
+        self.assertIsNone(F.parse_sc680_8k_battery(bytes.fromhex("03 95 40 03 4b")))
+        self.assertIsNone(F.parse_sc680_8k_battery(bytes.fromhex("03 95 40 01 00")))
+
+        info = descriptor(
+            0xFA65,
+            product_string=F.SC680_8K_PRODUCT,
+            usage_page=0x000A,
+            usage=0x0000,
+            release_number=0x0016,
+            input_report_length=5,
+            input_report_sizes={"0": 5},
+            input_report_proof="descriptor",
+        )
+        with fixture([bytes.fromhex("03 95 40 01 4b")], [info]) as (bus, provider):
+            st, = provider.poll()
+            self.assertEqual((st.level, st.charging_known, st.verification_level), (75, False, "C"))
+            self.assertEqual(bus.opened, [info["path"]])
+        with fixture([bytes.fromhex("03 95 40 03 4b")], [info]) as (_, provider):
+            self.assertEqual(provider.poll(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

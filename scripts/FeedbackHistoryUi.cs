@@ -287,6 +287,14 @@ namespace AtkBatteryTray {
                             else activateSupporter(cleanTok);
                             status.Text=actRes.Message;
                         } else {
+                            if(actRes!=null&&actRes.ErrorCode=="revoked") {
+                                var cur=DeviceSettings.Current;
+                                if(cur!=null&&String.Equals(SupporterBadgeVerifier.NormalizeTokenInput(cur.SupporterToken),cleanTok,StringComparison.Ordinal)) {
+                                    var next=cur.Clone();
+                                    ControlCenterForm.ClearOffline2fa(next);
+                                    try { DeviceSettings.SaveConfiguration(next); } catch(Exception ex) { SafeDiagnostic.Transition("feedback_history","clear_2fa:"+ex.GetType().Name); }
+                                }
+                            }
                             status.Text=actRes!=null?actRes.Message:"激活失败，请稍后重试。";
                         }
                         Buttons();
@@ -322,6 +330,14 @@ namespace AtkBatteryTray {
                         else activateSupporter(tok);
                         status.Text=res.Message;
                     }else{
+                        if(res!=null&&res.ErrorCode=="revoked") {
+                            var cur=DeviceSettings.Current;
+                            if(cur!=null&&String.Equals(SupporterBadgeVerifier.NormalizeTokenInput(cur.SupporterToken),tok,StringComparison.Ordinal)) {
+                                var next=cur.Clone();
+                                ControlCenterForm.ClearOffline2fa(next);
+                                try { DeviceSettings.SaveConfiguration(next); } catch(Exception ex) { SafeDiagnostic.Transition("feedback_history","clear_2fa:"+ex.GetType().Name); }
+                            }
+                        }
                         status.Text=res!=null?res.Message:"激活失败，请稍后重试。";
                     }
                     Buttons();
