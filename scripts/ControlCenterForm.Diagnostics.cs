@@ -534,6 +534,7 @@ namespace AtkBatteryTray {
                         p.SupporterToken = null;
                         p.SupporterActivationLease = null;
                         p.SupporterLastQqNumber = null;
+                        ClearOffline2fa(p);
                         p.SupporterBadgeStyle = null;
                         p.SupporterBadgeTheme = null;
                         p.HideSupporterBadge = false;

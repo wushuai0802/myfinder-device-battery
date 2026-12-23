@@ -6042,6 +6042,136 @@ static class ControlCenterTests {
         }
     }
 
+    static void SupporterOffline2faTests() {
+        // 1) Golden Test Vector shared byte-for-byte with Worker JS and Koishi Node.js
+        const string goldenTag = "CA1B2C3D4E5";
+        const string goldenSecret = "LYW3IDHMETAMB6GNP4LFIDD3BUJYVCN5";
+        const string goldenQq = "591459380";
+        DateTime goldenUtc = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(1797963600);
+        Check(SupporterOffline2fa.StepSeconds == 300 && SupporterOffline2fa.ComputeSlot(goldenUtc) == 5993212,
+            "SupporterOffline2fa computes expected 300s UTC slot");
+        Check(SupporterOffline2fa.IsValidCredential(goldenTag, goldenSecret)
+            && !SupporterOffline2fa.IsValidCredential("X123", goldenSecret)
+            && !SupporterOffline2fa.IsValidCredential(goldenTag, "BAD"),
+            "SupporterOffline2fa validates credential format strictly");
+        byte[] decoded = SupporterOffline2fa.Base32Decode(goldenSecret);
+        Check(decoded != null && decoded.Length == 20 && SupporterOffline2fa.Base32Encode(decoded) == goldenSecret,
+            "SupporterOffline2fa Base32 round-trip preserves 20-byte key");
+        string goldenCode = SupporterOffline2fa.GenerateJoinCode(goldenTag, goldenSecret, goldenQq, goldenUtc);
+        Check(goldenCode == "MF2F-CA1B2C3D4E5-VKH4SXHL",
+            "SupporterOffline2fa matches golden vector exactly (got " + (goldenCode ?? "null") + ")");
+
+        // 2) DPAPI persistence hides offline 2FA secret on disk and round-trips losslessly
+        string dpapiFile = Path.Combine(output, "dpapi-offline2fa-test.json");
+        try {
+            var pref = new AudioBindings {
+                SupporterOffline2faTag = " ca1b2c3d4e5 ",
+                SupporterOffline2faSecret = " lyw3idhmetamb6gnp4lfidd3bujyvcn5 ",
+                SupporterVipGroupId = "1141321904",
+                SupporterVipGroupName = "My Devices Battery VIP"
+            };
+            DeviceSettings.SaveBindings(dpapiFile, pref);
+            string rawDisk = File.ReadAllText(dpapiFile);
+            Check(!rawDisk.Contains(goldenSecret) && rawDisk.Contains("dpapi:v1:") && rawDisk.Contains("CA1B2C3D4E5"),
+                "SaveBindings DPAPI-encrypts SupporterOffline2faSecret with no plaintext secret on disk");
+            var reloaded = DeviceSettings.LoadBindings(dpapiFile);
+            Check(reloaded.SupporterOffline2faTag == goldenTag && reloaded.SupporterOffline2faSecret == goldenSecret
+                && reloaded.SupporterVipGroupId == "1141321904" && reloaded.SupporterVipGroupName == "My Devices Battery VIP",
+                "LoadBindings decrypts offline 2FA fields and group cache losslessly");
+            ControlCenterForm.ClearOffline2fa(reloaded);
+            Check(reloaded.SupporterOffline2faTag == null && reloaded.SupporterOffline2faSecret == null
+                && reloaded.SupporterVipGroupId == null && reloaded.SupporterVipGroupName == null,
+                "ClearOffline2fa wipes all four offline 2FA / group cache fields");
+        } finally {
+            if (File.Exists(dpapiFile)) File.Delete(dpapiFile);
+        }
+
+        var origPref = DeviceSettings.Current;
+        var badPref = new AudioBindings {
+            SupporterOffline2faTag = "BAD",
+            SupporterOffline2faSecret = "BAD",
+            SupporterVipGroupId = "012bad",
+            SupporterVipGroupName = "  "
+        };
+        try {
+            DeviceSettings.UseTransientConfiguration(badPref);
+            Check(DeviceSettings.Current.SupporterOffline2faTag == null && DeviceSettings.Current.SupporterOffline2faSecret == null
+                && DeviceSettings.Current.SupporterVipGroupId == null && DeviceSettings.Current.SupporterVipGroupName == null,
+                "DeviceSettings sanitizes malformed offline 2FA fields and group cache to null");
+        } finally {
+            DeviceSettings.UseTransientConfiguration(origPref);
+        }
+
+        // 3) Dialog offline 2FA fallback flow: network failure highlights button, 0-network computes MF2F- code
+        var badge = new SupporterBadgeInfo("离线测试", "coffee", "coffee", "咖啡支持者", "2026-12-23");
+        string acceptedQq = null;
+        string savedTag = null, savedSec = null, savedGid = null, savedGn = null;
+        using (var qqDlg = new SupporterQqGroupDialog(
+            ThemePalette.Current(true), true, 1f, badge, "MF-SUP1.DEMO.DEMO", goldenQq,
+            delegate(string q) { acceptedQq = q; },
+            goldenTag, goldenSecret, "1141321904", "My Devices Battery VIP",
+            delegate(string t, string s, string g, string n) { savedTag = t; savedSec = s; savedGid = g; savedGn = n; })) {
+            qqDlg.Opacity = 0;
+            qqDlg.Show();
+            Application.DoEvents();
+            var offlineBtn = FindByName(qqDlg, "SupporterQqOffline2faButton");
+            var resCard = FindByName(qqDlg, "SupporterQqResultCard");
+            var statusLbl = (Label)FindByName(qqDlg, "SupporterQqStatusLabel");
+            var groupLbl = (Label)FindByName(qqDlg, "SupporterQqGroupIdValue");
+            var codeLbl = (Label)FindByName(qqDlg, "SupporterQqJoinCodeValue");
+            var expLbl = (Label)FindByName(qqDlg, "SupporterQqExpiryLabel");
+            var copyGrpBtn = FindByName(qqDlg, "SupporterQqCopyGroupButton");
+            Check(offlineBtn != null && offlineBtn.Visible && !resCard.Visible,
+                "SupporterQqGroupDialog shows subtle offline 2FA button when credential cached");
+
+            qqDlg.ApplyJoinCodeResult(new SupporterQqJoinCodeResult(false, "", "", "", "", "", "", 0, false, "network", "无法连接支持者验证服务。"));
+            Application.DoEvents();
+            Check(!resCard.Visible && statusLbl.Text.Contains("离线 2FA 算码"),
+                "SupporterQqGroupDialog guides user to offline 2FA fallback on network error");
+
+            qqDlg.GenerateOfflineJoinCode();
+            Application.DoEvents();
+            Check(resCard.Visible && groupLbl.Text.Contains("1141321904") && copyGrpBtn.Enabled
+                && codeLbl.Text.Contains("MF2F-" + goldenTag + "-") && expLbl.Text.Contains("离线 2FA")
+                && acceptedQq == goldenQq,
+                "GenerateOfflineJoinCode expands result card with MF2F- code and cached group ID without network");
+
+            var onlineOk = new SupporterQqJoinCodeResult(true, "1141321904", "My Devices Battery VIP", "MFQQ-ABCDEFGHJK", goldenQq, "咖啡支持者", "", 1800, false, "", "ok", false, goldenTag, goldenSecret, "1141321904", "My Devices Battery VIP");
+            qqDlg.ApplyJoinCodeResult(onlineOk);
+            Application.DoEvents();
+            Check(savedTag == goldenTag && savedSec == goldenSecret && savedGid == "1141321904" && savedGn == "My Devices Battery VIP",
+                "ApplyJoinCodeResult invokes onOffline2faUpdated with returned offline 2FA credential");
+            qqDlg.Close();
+        }
+
+        using (var noCacheDlg = new SupporterQqGroupDialog(ThemePalette.Current(false), false, 1f, badge, "MF-SUP1.DEMO.DEMO", goldenQq)) {
+            noCacheDlg.Opacity = 0;
+            noCacheDlg.Show();
+            Application.DoEvents();
+            var offlineBtn2 = FindByName(noCacheDlg, "SupporterQqOffline2faButton");
+            var statusLbl2 = (Label)FindByName(noCacheDlg, "SupporterQqStatusLabel");
+            Check(offlineBtn2 != null && !offlineBtn2.Visible,
+                "SupporterQqGroupDialog hides offline 2FA button when no credential is cached");
+            noCacheDlg.ApplyJoinCodeResult(new SupporterQqJoinCodeResult(false, "", "", "", "", "", "", 0, false, "network", "无法连接。"));
+            Application.DoEvents();
+            Check(statusLbl2.Text.Contains("缓存离线 2FA"),
+                "SupporterQqGroupDialog explains caching on network error without local credential");
+            noCacheDlg.Close();
+        }
+
+        // Cached credential without cached group ID disables copy group button cleanly
+        using (var noGidDlg = new SupporterQqGroupDialog(ThemePalette.Current(true), true, 1f, badge, "MF-SUP1.DEMO.DEMO", goldenQq, null, goldenTag, goldenSecret, "", "")) {
+            noGidDlg.Opacity = 0;
+            noGidDlg.Show();
+            Application.DoEvents();
+            noGidDlg.GenerateOfflineJoinCode();
+            Application.DoEvents();
+            Check(!FindByName(noGidDlg, "SupporterQqCopyGroupButton").Enabled && ((Label)FindByName(noGidDlg, "SupporterQqGroupIdValue")).Text.Contains("未缓存"),
+                "GenerateOfflineJoinCode disables copy group button when VIP group ID is not cached yet");
+            noGidDlg.Close();
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -6094,6 +6224,7 @@ static class ControlCenterTests {
         Run("#3760 Devices toolbar BufferedPanel bounds and FluentOverlayScrollBar repaint trigger", DevicesToolbarAndScrollRepaintRegression);
         Run("#3819 Scenes bottom scroll visibility and #3853 taskbar PreferDevicePhoto toggle", Issue3819And3853Regressions);
         Run("Phase 1: 17-kind showcase wall, read-only hardware scanner, 3-layout poster & bilingual matcher", Phase1ShowcaseWallAndPosterTests);
+        Run("supporter offline 2FA golden vector, DPAPI round-trip, clear guards, and QQ dialog fallback", SupporterOffline2faTests);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

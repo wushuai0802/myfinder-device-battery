@@ -38,6 +38,95 @@ namespace AtkBattery {
         [DataMember(Name="deviceId")] public string DeviceId {get;set;}
     }
 
+    [DataContract] internal sealed class SupporterOffline2faDto {
+        [DataMember(Name="tag",EmitDefaultValue=false)] public string Tag {get;set;}
+        [DataMember(Name="secret",EmitDefaultValue=false)] public string Secret {get;set;}
+        [DataMember(Name="groupId",EmitDefaultValue=false)] public string GroupId {get;set;}
+        [DataMember(Name="groupName",EmitDefaultValue=false)] public string GroupName {get;set;}
+    }
+
+    // 支持者 VIP 群无状态离线 2FA 动态口令生成器（与 Cloudflare Worker / Koishi Bot 字节级对齐）。
+    internal static class SupporterOffline2fa {
+        internal const int StepSeconds=300;
+        const string Base32Alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+        static readonly DateTime UnixEpochUtc=new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc);
+        static readonly Regex TagRegex=new Regex(@"\A[SCF][0-9A-F]{10}\z");
+        static readonly Regex SecretRegex=new Regex(@"\A[A-Z2-7]{32}\z");
+
+        internal static bool IsValidCredential(string tag,string secretBase32) {
+            if(String.IsNullOrWhiteSpace(tag)||String.IsNullOrWhiteSpace(secretBase32))return false;
+            return TagRegex.IsMatch(tag.Trim().ToUpperInvariant())&&SecretRegex.IsMatch(secretBase32.Trim().ToUpperInvariant());
+        }
+
+        internal static string Base32Encode(byte[] data) {
+            if(data==null||data.Length==0)return "";
+            var sb=new StringBuilder((data.Length*8+4)/5);
+            int bits=0;
+            int val=0;
+            for(int i=0;i<data.Length;i++) {
+                val=(val<<8)|data[i];
+                bits+=8;
+                while(bits>=5) {
+                    sb.Append(Base32Alphabet[(val>>(bits-5))&31]);
+                    bits-=5;
+                }
+            }
+            if(bits>0)sb.Append(Base32Alphabet[(val<<(5-bits))&31]);
+            return sb.ToString();
+        }
+
+        internal static byte[] Base32Decode(string text) {
+            if(String.IsNullOrWhiteSpace(text))return new byte[0];
+            string clean=text.Trim().ToUpperInvariant();
+            var list=new System.Collections.Generic.List<byte>((clean.Length*5)/8);
+            int bits=0;
+            int val=0;
+            for(int i=0;i<clean.Length;i++) {
+                int idx=Base32Alphabet.IndexOf(clean[i]);
+                if(idx<0)return null;
+                val=(val<<5)|idx;
+                bits+=5;
+                if(bits>=8) {
+                    list.Add((byte)((val>>(bits-8))&255));
+                    bits-=8;
+                }
+            }
+            return list.ToArray();
+        }
+
+        internal static long ComputeSlot(DateTime utcNow) {
+            DateTime utc=utcNow.Kind==DateTimeKind.Utc?utcNow:utcNow.ToUniversalTime();
+            long unixSeconds=(long)Math.Floor((utc-UnixEpochUtc).TotalSeconds);
+            if(unixSeconds<0)unixSeconds=0;
+            return unixSeconds/StepSeconds;
+        }
+
+        internal static int SecondsRemainingInSlot(DateTime utcNow) {
+            DateTime utc=utcNow.Kind==DateTimeKind.Utc?utcNow:utcNow.ToUniversalTime();
+            long unixSeconds=(long)Math.Floor((utc-UnixEpochUtc).TotalSeconds);
+            if(unixSeconds<0)return StepSeconds;
+            int elapsed=(int)(unixSeconds%StepSeconds);
+            return StepSeconds-elapsed;
+        }
+
+        internal static string GenerateJoinCode(string tag,string secretBase32,string qqNumber,DateTime utcNow) {
+            string cleanTag=(tag??"").Trim().ToUpperInvariant();
+            string cleanSecret=(secretBase32??"").Trim().ToUpperInvariant();
+            string cleanQq=(qqNumber??"").Trim();
+            if(!IsValidCredential(cleanTag,cleanSecret)||!SupporterQqJoinClient.IsValidQqNumber(cleanQq))return null;
+            byte[] keyBytes=Base32Decode(cleanSecret);
+            if(keyBytes==null||keyBytes.Length!=20)return null;
+            long slot=ComputeSlot(utcNow);
+            byte[] msgBytes=Encoding.UTF8.GetBytes("mf-qq-otp:v1|"+cleanTag+"|"+cleanQq+"|"+slot.ToString(CultureInfo.InvariantCulture));
+            byte[] mac;
+            using(var hmac=new HMACSHA256(keyBytes)) {
+                mac=hmac.ComputeHash(msgBytes);
+            }
+            string otp=Base32Encode(mac).Substring(0,8);
+            return "MF2F-"+cleanTag+"-"+otp;
+        }
+    }
+
     [DataContract] internal sealed class SupporterActivationResponseDto {
         [DataMember(Name="schema",EmitDefaultValue=false)] public int Schema {get;set;}
         [DataMember(Name="lease",EmitDefaultValue=false)] public string Lease {get;set;}
@@ -48,6 +137,7 @@ namespace AtkBattery {
         [DataMember(Name="error",EmitDefaultValue=false)] public string Error {get;set;}
         [DataMember(Name="retryAfterDays",EmitDefaultValue=false)] public int RetryAfterDays {get;set;}
         [DataMember(Name="nextAvailableAt",EmitDefaultValue=false)] public string NextAvailableAt {get;set;}
+        [DataMember(Name="offline2fa",EmitDefaultValue=false)] public SupporterOffline2faDto Offline2fa {get;set;}
     }
 
     internal sealed class SupporterActivationLeaseInfo {
@@ -85,7 +175,11 @@ namespace AtkBattery {
         internal readonly bool Unbound;
         internal readonly string ErrorCode;
         internal readonly string Message;
-        internal SupporterActivationResult(bool success,string lease,int usedDevices,int maxDevices,bool alreadyBound,bool unbound,string errorCode,string message) {
+        internal readonly string Offline2faTag;
+        internal readonly string Offline2faSecret;
+        internal readonly string Offline2faGroupId;
+        internal readonly string Offline2faGroupName;
+        internal SupporterActivationResult(bool success,string lease,int usedDevices,int maxDevices,bool alreadyBound,bool unbound,string errorCode,string message,string offline2faTag=null,string offline2faSecret=null,string offline2faGroupId=null,string offline2faGroupName=null) {
             Success=success;
             Lease=lease;
             UsedDevices=usedDevices;
@@ -94,6 +188,10 @@ namespace AtkBattery {
             Unbound=unbound;
             ErrorCode=errorCode??"";
             Message=message??"";
+            Offline2faTag=offline2faTag??"";
+            Offline2faSecret=offline2faSecret??"";
+            Offline2faGroupId=offline2faGroupId??"";
+            Offline2faGroupName=offline2faGroupName??"";
         }
     }
 
@@ -1158,7 +1256,11 @@ namespace AtkBattery {
                 if(!SupporterActivationLeaseVerifier.TryVerifyForTokenAndDevice(dto.Lease,cleanToken,devId,out leaseInfo,out leaseErr)) {
                     return new SupporterActivationResult(false,null,0,0,false,false,"invalid_lease",leaseErr??"激活服务端返回了无效票据。");
                 }
-                return new SupporterActivationResult(true,Regex.Replace(dto.Lease,@"\s+",""),dto.UsedDevices,dto.MaxDevices,dto.AlreadyBound,false,"","激活成功，已绑定本机（"+dto.UsedDevices+"/"+dto.MaxDevices+" 台）。");
+                return new SupporterActivationResult(true,Regex.Replace(dto.Lease,@"\s+",""),dto.UsedDevices,dto.MaxDevices,dto.AlreadyBound,false,"","激活成功，已绑定本机（"+dto.UsedDevices+"/"+dto.MaxDevices+" 台）。",
+                    dto.Offline2fa!=null?(dto.Offline2fa.Tag??"").Trim().ToUpperInvariant():null,
+                    dto.Offline2fa!=null?(dto.Offline2fa.Secret??"").Trim().ToUpperInvariant():null,
+                    dto.Offline2fa!=null?(dto.Offline2fa.GroupId??"").Trim():null,
+                    dto.Offline2fa!=null?(dto.Offline2fa.GroupName??"").Trim():null);
             }
             return MapError(resp.StatusCode,dto);
         }
@@ -1254,6 +1356,7 @@ namespace AtkBattery {
         [DataMember(Name="reboundBeforeJoin",EmitDefaultValue=false)] public bool ReboundBeforeJoin {get;set;}
         [DataMember(Name="error",EmitDefaultValue=false)] public string Error {get;set;}
         [DataMember(Name="maskedQq",EmitDefaultValue=false)] public string MaskedQq {get;set;}
+        [DataMember(Name="offline2fa",EmitDefaultValue=false)] public SupporterOffline2faDto Offline2fa {get;set;}
     }
 
     internal sealed class SupporterQqJoinCodeResult {
@@ -1269,7 +1372,11 @@ namespace AtkBattery {
         internal readonly bool ReboundBeforeJoin;
         internal readonly string ErrorCode;
         internal readonly string Message;
-        internal SupporterQqJoinCodeResult(bool success,string groupId,string groupName,string joinCode,string qqNumber,string tierLabel,string expiresAt,int ttlSeconds,bool alreadyBound,string errorCode,string message,bool reboundBeforeJoin=false) {
+        internal readonly string Offline2faTag;
+        internal readonly string Offline2faSecret;
+        internal readonly string Offline2faGroupId;
+        internal readonly string Offline2faGroupName;
+        internal SupporterQqJoinCodeResult(bool success,string groupId,string groupName,string joinCode,string qqNumber,string tierLabel,string expiresAt,int ttlSeconds,bool alreadyBound,string errorCode,string message,bool reboundBeforeJoin=false,string offline2faTag=null,string offline2faSecret=null,string offline2faGroupId=null,string offline2faGroupName=null) {
             Success=success;
             GroupId=groupId??"";
             GroupName=groupName??"";
@@ -1282,6 +1389,10 @@ namespace AtkBattery {
             ReboundBeforeJoin=reboundBeforeJoin;
             ErrorCode=errorCode??"";
             Message=message??"";
+            Offline2faTag=offline2faTag??"";
+            Offline2faSecret=offline2faSecret??"";
+            Offline2faGroupId=offline2faGroupId??"";
+            Offline2faGroupName=offline2faGroupName??"";
         }
     }
 
@@ -1322,7 +1433,11 @@ namespace AtkBattery {
                     :(dto.AlreadyBound
                         ?("已为你重新签发进群口令（旧口令已作废），请在 "+mins+" 分钟内申请加群。")
                         :("已获取 VIP 群号与一次性进群口令，请在 "+mins+" 分钟内申请加群。"));
-                return new SupporterQqJoinCodeResult(true,dto.GroupId.Trim(),(dto.GroupName??"").Trim(),dto.JoinCode.Trim(),cleanQq,(dto.TierLabel??"").Trim(),(dto.ExpiresAt??"").Trim(),dto.TtlSeconds,dto.AlreadyBound,"",msg,dto.ReboundBeforeJoin);
+                return new SupporterQqJoinCodeResult(true,dto.GroupId.Trim(),(dto.GroupName??"").Trim(),dto.JoinCode.Trim(),cleanQq,(dto.TierLabel??"").Trim(),(dto.ExpiresAt??"").Trim(),dto.TtlSeconds,dto.AlreadyBound,"",msg,dto.ReboundBeforeJoin,
+                    dto.Offline2fa!=null?(dto.Offline2fa.Tag??"").Trim().ToUpperInvariant():null,
+                    dto.Offline2fa!=null?(dto.Offline2fa.Secret??"").Trim().ToUpperInvariant():null,
+                    dto.Offline2fa!=null?(dto.Offline2fa.GroupId??"").Trim():null,
+                    dto.Offline2fa!=null?(dto.Offline2fa.GroupName??"").Trim():null);
             }
             return MapError(resp.StatusCode,dto);
         }
@@ -1389,6 +1504,7 @@ namespace AtkBattery {
         [DataMember(Name="tier")] public string Tier;
         [DataMember(Name="nick")] public string Nick;
         [DataMember(Name="error")] public string Error;
+        [DataMember(Name="offline2fa",EmitDefaultValue=false)] public SupporterOffline2faDto Offline2fa;
     }
 
     internal sealed class SupporterClaimVaultResult {
@@ -1398,8 +1514,13 @@ namespace AtkBattery {
         internal readonly string Nick;
         internal readonly string ErrorCode;
         internal readonly string Message;
-        internal SupporterClaimVaultResult(bool success,string token,string tier,string nick,string errorCode,string message) {
+        internal readonly string Offline2faTag;
+        internal readonly string Offline2faSecret;
+        internal readonly string Offline2faGroupId;
+        internal readonly string Offline2faGroupName;
+        internal SupporterClaimVaultResult(bool success,string token,string tier,string nick,string errorCode,string message,string offline2faTag=null,string offline2faSecret=null,string offline2faGroupId=null,string offline2faGroupName=null) {
             Success=success;Token=token??"";Tier=tier??"";Nick=nick??"";ErrorCode=errorCode??"";Message=message??"";
+            Offline2faTag=offline2faTag??"";Offline2faSecret=offline2faSecret??"";Offline2faGroupId=offline2faGroupId??"";Offline2faGroupName=offline2faGroupName??"";
         }
     }
 
@@ -1431,7 +1552,11 @@ namespace AtkBattery {
                 catch(Exception ex) { SafeDiagnostic.Transition("claim_vault","parse_err:"+ex.GetType().Name); }
             }
             if(resp.StatusCode==200&&dto!=null&&!String.IsNullOrWhiteSpace(dto.Token)) {
-                return new SupporterClaimVaultResult(true,dto.Token.Trim(),(dto.Tier??"").Trim(),(dto.Nick??"").Trim(),"","已安全取回专属感谢码。");
+                return new SupporterClaimVaultResult(true,dto.Token.Trim(),(dto.Tier??"").Trim(),(dto.Nick??"").Trim(),"","已安全取回专属感谢码。",
+                    dto.Offline2fa!=null?(dto.Offline2fa.Tag??"").Trim().ToUpperInvariant():null,
+                    dto.Offline2fa!=null?(dto.Offline2fa.Secret??"").Trim().ToUpperInvariant():null,
+                    dto.Offline2fa!=null?(dto.Offline2fa.GroupId??"").Trim():null,
+                    dto.Offline2fa!=null?(dto.Offline2fa.GroupName??"").Trim():null);
             }
             string code=dto!=null?(dto.Error??"").Trim().ToLowerInvariant():"";
             if(code=="not_found"||resp.StatusCode==404) {

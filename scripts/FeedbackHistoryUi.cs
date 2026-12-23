@@ -9,15 +9,15 @@ using AtkBattery;
 
 namespace AtkBatteryTray {
     internal sealed class MyFeedbackDialog:ThemedDialog {
-        readonly FeedbackReplies replies;readonly FeedbackReport report;readonly Action<string> open;readonly Func<string,bool> confirm;readonly Action<string> activateSupporter;readonly Action<string,string> activateSupporterLease;
+        readonly FeedbackReplies replies;readonly FeedbackReport report;readonly Action<string> open;readonly Func<string,bool> confirm;readonly Action<string> activateSupporter;readonly Action<string,string> activateSupporterLease;readonly Action<string,string,string,string,string,string> activateSupporterDetails;
         const string EmptyText="还没有在程序里提交过反馈。通过浏览器提交的反馈不会出现在这里。";
         readonly RecordList records;readonly TextBox comments=new TextBox();readonly Label status,emptyRecords,warning;readonly ThemedSection listCard;
         readonly ToolTip recordTip=new ToolTip();
         readonly ThemedButton refresh,web,supplement,delete,activateBadgeBtn;string detectedSupporterToken;bool canClaimVault;readonly object pendingGate=new object();CancellationTokenSource pending;bool busy,loading;
         readonly object reloadGate=new object();bool watching,reloadRequested,reloadQueued;int reloadGeneration;
-        internal MyFeedbackDialog(FeedbackReplies service,FeedbackReport snapshot,bool dark,Action<string> openLink=null,long selected=0,Func<string,bool> confirmation=null,Action<string> activateSupporterToken=null,Action<string,string> activateSupporterWithLease=null):base(dark){
+        internal MyFeedbackDialog(FeedbackReplies service,FeedbackReport snapshot,bool dark,Action<string> openLink=null,long selected=0,Func<string,bool> confirmation=null,Action<string> activateSupporterToken=null,Action<string,string> activateSupporterWithLease=null,Action<string,string,string,string,string,string> activateSupporterWithDetails=null):base(dark){
             if(service==null||service.Store==null)throw new ArgumentNullException("service");
-            replies=service;report=snapshot;open=openLink??OpenSafeExternalUrl;activateSupporter=activateSupporterToken;activateSupporterLease=activateSupporterWithLease;
+            replies=service;report=snapshot;open=openLink??OpenSafeExternalUrl;activateSupporter=activateSupporterToken;activateSupporterLease=activateSupporterWithLease;activateSupporterDetails=activateSupporterWithDetails;
             confirm=confirmation??delegate(string question){return ThemedMessage.Show(this,"删除本地记录",question,MessageBoxButtons.YesNo,MessageBoxDefaultButton.Button2)==DialogResult.Yes;};
             Text="我的反馈";ClientSize=new Size(600,580);ShowInTaskbar=false;FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;MinimizeBox=false;
             var layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=7,Margin=Padding.Empty};layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
@@ -217,7 +217,7 @@ namespace AtkBatteryTray {
             var record=Selected;refresh.Enabled=!busy&&records.Items.Count>0;web.Enabled=false;web.Visible=false;delete.Enabled=!busy&&record!=null;supplement.Enabled=!busy&&record!=null&&record.MaySupplement;
             detectedSupporterToken=null;
             canClaimVault=false;
-            if((activateSupporter!=null||activateSupporterLease!=null)&&record!=null){
+            if((activateSupporter!=null||activateSupporterLease!=null||activateSupporterDetails!=null)&&record!=null){
                 string foundToken;SupporterBadgeInfo parsedBadge;
                 if(SupporterBadgeVerifier.TryExtractValidToken(comments.Text,out foundToken,out parsedBadge)){
                     string curTok=DeviceSettings.Current.SupporterToken;
@@ -234,7 +234,7 @@ namespace AtkBatteryTray {
             activateBadgeBtn.Enabled=!busy&&(!String.IsNullOrEmpty(detectedSupporterToken)||canClaimVault);
         }
         void ActivateDetectedSupporterToken(){
-            if((activateSupporter==null&&activateSupporterLease==null)||busy)return;
+            if((activateSupporter==null&&activateSupporterLease==null&&activateSupporterDetails==null)||busy)return;
             if(canClaimVault&&String.IsNullOrEmpty(detectedSupporterToken)) {
                 var sel=Selected;
                 if(sel==null||sel.Number<=0||String.IsNullOrEmpty(sel.ReplyKey))return;
@@ -266,7 +266,8 @@ namespace AtkBatteryTray {
                     if(!parsedVault.RequiresDeviceActivation) {
                         PostUi(delegate {
                             busy=false;
-                            if(activateSupporterLease!=null)activateSupporterLease(cleanTok,null);
+                            if(activateSupporterDetails!=null)activateSupporterDetails(cleanTok,null,fetched.Offline2faTag,fetched.Offline2faSecret,fetched.Offline2faGroupId,fetched.Offline2faGroupName);
+                            else if(activateSupporterLease!=null)activateSupporterLease(cleanTok,null);
                             else activateSupporter(cleanTok);
                             status.Text="已私密领取并激活支持者勋章！";
                             Buttons();
@@ -277,7 +278,12 @@ namespace AtkBatteryTray {
                     PostUi(delegate {
                         busy=false;
                         if(actRes!=null&&actRes.Success) {
-                            if(activateSupporterLease!=null)activateSupporterLease(cleanTok,actRes.Lease);
+                            string tag=SupporterOffline2fa.IsValidCredential(actRes.Offline2faTag,actRes.Offline2faSecret)?actRes.Offline2faTag:fetched.Offline2faTag;
+                            string sec=SupporterOffline2fa.IsValidCredential(actRes.Offline2faTag,actRes.Offline2faSecret)?actRes.Offline2faSecret:fetched.Offline2faSecret;
+                            string gid=!String.IsNullOrEmpty(actRes.Offline2faGroupId)?actRes.Offline2faGroupId:fetched.Offline2faGroupId;
+                            string gname=!String.IsNullOrEmpty(actRes.Offline2faGroupName)?actRes.Offline2faGroupName:fetched.Offline2faGroupName;
+                            if(activateSupporterDetails!=null)activateSupporterDetails(cleanTok,actRes.Lease,tag,sec,gid,gname);
+                            else if(activateSupporterLease!=null)activateSupporterLease(cleanTok,actRes.Lease);
                             else activateSupporter(cleanTok);
                             status.Text=actRes.Message;
                         } else {
@@ -296,7 +302,8 @@ namespace AtkBatteryTray {
                 return;
             }
             if(!parsed.RequiresDeviceActivation){
-                if(activateSupporterLease!=null)activateSupporterLease(tok,null);
+                if(activateSupporterDetails!=null)activateSupporterDetails(tok,null,null,null,null,null);
+                else if(activateSupporterLease!=null)activateSupporterLease(tok,null);
                 else activateSupporter(tok);
                 status.Text="已成功激活支持者勋章！";
                 Buttons();
@@ -310,7 +317,8 @@ namespace AtkBatteryTray {
                 PostUi(delegate{
                     busy=false;
                     if(res!=null&&res.Success){
-                        if(activateSupporterLease!=null)activateSupporterLease(tok,res.Lease);
+                        if(activateSupporterDetails!=null)activateSupporterDetails(tok,res.Lease,res.Offline2faTag,res.Offline2faSecret,res.Offline2faGroupId,res.Offline2faGroupName);
+                        else if(activateSupporterLease!=null)activateSupporterLease(tok,res.Lease);
                         else activateSupporter(tok);
                         status.Text=res.Message;
                     }else{

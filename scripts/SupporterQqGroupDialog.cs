@@ -243,6 +243,7 @@ namespace AtkBatteryTray {
         readonly SupporterBadgeInfo badge;
         readonly string normalizedToken;
         readonly Action<string> onQqNumberAccepted;
+        readonly Action<string, string, string, string> onOffline2faUpdated;
         readonly Color canvasBg;
         readonly Color cardBg;
         readonly Color inputBg;
@@ -275,6 +276,7 @@ namespace AtkBatteryTray {
         readonly TextBox qqInput;
         readonly QqInputSurface qqSurface;
         readonly ControlCenterButton fetchBtn;
+        readonly ControlCenterButton offline2faBtn;
         readonly Label statusLabel;
         readonly BufferedPanel resultCard;
         readonly Label groupValueLabel;
@@ -290,11 +292,16 @@ namespace AtkBatteryTray {
 
         string currentGroupId = "";
         string currentJoinCode = "";
+        string cachedOffline2faTag = "";
+        string cachedOffline2faSecret = "";
+        string cachedVipGroupId = "";
+        string cachedVipGroupName = "";
+        bool offline2faAvailable;
         bool requesting;
         bool resultExpanded;
         bool closeBtnHovered;
 
-        internal SupporterQqGroupDialog(ThemePalette palette, bool dark, float uiScale, SupporterBadgeInfo badge, string rawToken, string initialQqNumber = null, Action<string> onQqNumberAccepted = null)
+        internal SupporterQqGroupDialog(ThemePalette palette, bool dark, float uiScale, SupporterBadgeInfo badge, string rawToken, string initialQqNumber = null, Action<string> onQqNumberAccepted = null, string offline2faTag = null, string offline2faSecret = null, string cachedGroupId = null, string cachedGroupName = null, Action<string, string, string, string> onOffline2faUpdated = null)
             : base(dark) {
             this.palette = palette ?? ThemePalette.Current(dark);
             this.dark = dark;
@@ -302,6 +309,19 @@ namespace AtkBatteryTray {
             this.badge = badge;
             this.normalizedToken = SupporterBadgeVerifier.NormalizeTokenInput(rawToken);
             this.onQqNumberAccepted = onQqNumberAccepted;
+            this.onOffline2faUpdated = onOffline2faUpdated;
+            string cleanTag = (offline2faTag ?? "").Trim().ToUpperInvariant();
+            string cleanSec = (offline2faSecret ?? "").Trim().ToUpperInvariant();
+            if (SupporterOffline2fa.IsValidCredential(cleanTag, cleanSec)) {
+                cachedOffline2faTag = cleanTag;
+                cachedOffline2faSecret = cleanSec;
+                offline2faAvailable = true;
+            }
+            string cleanGid = (cachedGroupId ?? "").Trim();
+            if (System.Text.RegularExpressions.Regex.IsMatch(cleanGid, @"\A[1-9][0-9]{4,14}\z")) {
+                cachedVipGroupId = cleanGid;
+            }
+            cachedVipGroupName = (cachedGroupName ?? "").Trim();
 
             canvasBg = VisualDesign.HighContrast ? SystemColors.Window : this.palette.WindowBackground;
             cardBg = VisualDesign.HighContrast ? SystemColors.Window : this.palette.Card;
@@ -495,12 +515,13 @@ namespace AtkBatteryTray {
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 ColumnCount = 1,
-                RowCount = 3,
+                RowCount = 4,
                 BackColor = cardBg,
                 Margin = Padding.Empty,
                 Padding = Padding.Empty
             };
             formInner.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            formInner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             formInner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             formInner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             formInner.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -604,9 +625,19 @@ namespace AtkBatteryTray {
                 Margin = Padding.Empty
             };
 
+            offline2faBtn = new ControlCenterButton("网络连不上？离线 2FA 算码", this.palette, dark, fSub, ControlCenterButtonVariant.Secondary, null, sc) {
+                Name = "SupporterQqOffline2faButton",
+                Anchor = AnchorStyles.Left,
+                Margin = new Padding(0, 8, 0, 0),
+                Visible = offline2faAvailable
+            };
+            offline2faBtn.Size = new Size(Math.Max(offline2faBtn.Width, (int)Math.Round(210f * sc)), (int)Math.Round(30f * sc));
+            offline2faBtn.Click += delegate { GenerateOfflineJoinCode(); };
+
             formInner.Controls.Add(labelRow, 0, 0);
             formInner.Controls.Add(inputRow, 0, 1);
             formInner.Controls.Add(statusLabel, 0, 2);
+            formInner.Controls.Add(offline2faBtn, 0, 3);
             formCard.Controls.Add(formInner);
             formCard.SizeChanged += delegate { UpdateWrapWidths(formCard.Width); };
 
@@ -943,9 +974,11 @@ namespace AtkBatteryTray {
 
             int lblRowH = Math.Max(MeasureLabel(qqLabel, safeBody - 160), MeasureLabel(qqHintLabel, 140)) + 9;
             int inputRowH = Math.Max(qqSurface.MinimumSize.Height, fetchBtn.Height) + inputRow.Margin.Vertical;
+            int hOffline = offline2faAvailable ? (offline2faBtn.Height + offline2faBtn.Margin.Vertical) : 0;
             int hForm = lblRowH
                 + inputRowH
                 + MeasureLabel(statusLabel, safeBody - formCard.Padding.Horizontal - 4)
+                + hOffline
                 + formCard.Padding.Vertical + formCard.Margin.Vertical;
 
             int hResult = 0;
@@ -988,7 +1021,25 @@ namespace AtkBatteryTray {
             if (result.Success) {
                 currentGroupId = result.GroupId;
                 currentJoinCode = result.JoinCode;
+                if (System.Text.RegularExpressions.Regex.IsMatch((result.GroupId ?? "").Trim(), @"\A[1-9][0-9]{4,14}\z")) {
+                    cachedVipGroupId = result.GroupId.Trim();
+                }
+                if (!String.IsNullOrWhiteSpace(result.GroupName)) {
+                    cachedVipGroupName = result.GroupName.Trim();
+                }
+                bool updated2fa = false;
+                string newTag = (result.Offline2faTag ?? "").Trim().ToUpperInvariant();
+                string newSec = (result.Offline2faSecret ?? "").Trim().ToUpperInvariant();
+                if (SupporterOffline2fa.IsValidCredential(newTag, newSec)) {
+                    cachedOffline2faTag = newTag;
+                    cachedOffline2faSecret = newSec;
+                    offline2faAvailable = true;
+                    offline2faBtn.Visible = true;
+                    updated2fa = true;
+                }
+                offline2faBtn.SetVariant(ControlCenterButtonVariant.Secondary);
                 groupValueLabel.Text = "VIP 群号：" + result.GroupId + (String.IsNullOrEmpty(result.GroupName) ? "" : (" · " + result.GroupName));
+                copyGroupBtn.Enabled = !String.IsNullOrWhiteSpace(currentGroupId);
                 codeValueLabel.Text = "进群口令：" + result.JoinCode;
                 int mins = result.TtlSeconds > 0 ? Math.Max(1, (int)Math.Ceiling(result.TtlSeconds / 60.0)) : 30;
                 expiryLabel.Text = "绑定 QQ：" + result.QqNumber + " · 有效期约 " + mins + " 分钟（重新获取后旧口令自动作废）";
@@ -1001,16 +1052,69 @@ namespace AtkBatteryTray {
                     PerformLayout();
                 }
                 if (onQqNumberAccepted != null) onQqNumberAccepted(result.QqNumber);
+                if (onOffline2faUpdated != null && (updated2fa || !String.IsNullOrEmpty(cachedVipGroupId))) {
+                    onOffline2faUpdated(cachedOffline2faTag, cachedOffline2faSecret, cachedVipGroupId, cachedVipGroupName);
+                }
             } else {
                 resultExpanded = false;
                 resultCard.Visible = false;
-                SetStatus(result.Message, StatusTone.Error);
+                string msg = result.Message ?? "获取进群口令失败，请稍后重试。";
+                bool netFailure = result.ErrorCode == "network" || result.ErrorCode == "qq_vip_unavailable";
+                if (netFailure && offline2faAvailable) {
+                    offline2faBtn.SetVariant(ControlCenterButtonVariant.Primary);
+                    if (!msg.Contains("离线")) msg += " 可直接点击下方「离线 2FA 算码」纯本地生成进群口令。";
+                } else if (netFailure) {
+                    offline2faBtn.SetVariant(ControlCenterButtonVariant.Secondary);
+                    if (!msg.Contains("离线")) msg += "（联网激活或取码成功一次后，本机将自动缓存离线 2FA 兜底凭证。）";
+                }
+                SetStatus(msg, StatusTone.Error);
                 if (IsHandleCreated) {
                     FitToWorkingArea(false);
                 } else {
                     PerformLayout();
                 }
             }
+        }
+
+        internal void GenerateOfflineJoinCode() {
+            if (IsDisposed || Disposing || requesting) return;
+            string qq = (qqInput.Text ?? "").Trim();
+            if (!SupporterQqJoinClient.IsValidQqNumber(qq)) {
+                SetStatus("请输入正确的 QQ 号（5–12 位纯数字，不以 0 开头）。", StatusTone.Error);
+                qqInput.Focus();
+                return;
+            }
+            if (!offline2faAvailable || !SupporterOffline2fa.IsValidCredential(cachedOffline2faTag, cachedOffline2faSecret)) {
+                SetStatus("本机尚未缓存离线 2FA 凭证，请先在可联网环境激活或取码一次。", StatusTone.Error);
+                return;
+            }
+            DateTime utcNow = DateTime.UtcNow;
+            string code = SupporterOffline2fa.GenerateJoinCode(cachedOffline2faTag, cachedOffline2faSecret, qq, utcNow);
+            if (String.IsNullOrEmpty(code)) {
+                SetStatus("离线口令计算失败，请检查本机 QQ 号与凭证状态。", StatusTone.Error);
+                return;
+            }
+            currentGroupId = cachedVipGroupId ?? "";
+            currentJoinCode = code;
+            if (!String.IsNullOrEmpty(currentGroupId)) {
+                groupValueLabel.Text = "VIP 群号：" + currentGroupId + (String.IsNullOrEmpty(cachedVipGroupName) ? "" : (" · " + cachedVipGroupName));
+                copyGroupBtn.Enabled = true;
+            } else {
+                groupValueLabel.Text = "VIP 群号：未缓存（联网成功一次后自动记住）";
+                copyGroupBtn.Enabled = false;
+            }
+            codeValueLabel.Text = "进群口令：" + code;
+            int secsLeft = SupporterOffline2fa.SecondsRemainingInSlot(utcNow);
+            expiryLabel.Text = "离线 2FA 兜底口令 · 仅限 QQ " + qq + " · 约 5–15 分钟内有效（当前窗口余 " + secsLeft + " 秒，需本机时间准确）";
+            resultExpanded = true;
+            resultCard.Visible = true;
+            SetStatus("已离线生成 MF2F- 兜底口令（0 联网），复制后直接粘贴到加群验证框即可。", StatusTone.Success);
+            if (IsHandleCreated) {
+                FitToWorkingArea(false);
+            } else {
+                PerformLayout();
+            }
+            if (onQqNumberAccepted != null) onQqNumberAccepted(qq);
         }
 
         void BeginFetchJoinCode() {

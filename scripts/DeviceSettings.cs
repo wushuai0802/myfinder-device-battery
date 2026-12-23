@@ -917,6 +917,10 @@ namespace AtkBattery {
         [DataMember(Order=88, EmitDefaultValue=false)] public string PopupSupporterMode = "card";
         [DataMember(Order=89, EmitDefaultValue=false)] public string SupporterActivationLease;
         [DataMember(Order=90, EmitDefaultValue=false)] public string SupporterLastQqNumber;
+        [DataMember(Order=91, EmitDefaultValue=false)] public string SupporterOffline2faTag;
+        [DataMember(Order=92, EmitDefaultValue=false)] public string SupporterOffline2faSecret;
+        [DataMember(Order=93, EmitDefaultValue=false)] public string SupporterVipGroupId;
+        [DataMember(Order=94, EmitDefaultValue=false)] public string SupporterVipGroupName;
         internal static string NormalizePopupSupporterMode(string mode) {
             if (String.Equals(mode, "compact", StringComparison.OrdinalIgnoreCase)) return "compact";
             if (String.Equals(mode, "off", StringComparison.OrdinalIgnoreCase)) return "off";
@@ -1036,6 +1040,10 @@ namespace AtkBattery {
             copy.SupporterToken=SupporterToken;
             copy.SupporterActivationLease=SupporterActivationLease;
             copy.SupporterLastQqNumber=SupporterLastQqNumber;
+            copy.SupporterOffline2faTag=SupporterOffline2faTag;
+            copy.SupporterOffline2faSecret=SupporterOffline2faSecret;
+            copy.SupporterVipGroupId=SupporterVipGroupId;
+            copy.SupporterVipGroupName=SupporterVipGroupName;
             copy.SupporterBadgeStyle=SupporterBadgeStyle;
             copy.SupporterBadgeTheme=SupporterBadgeTheme;
             copy.HideSupporterBadge=HideSupporterBadge;
@@ -1730,6 +1738,27 @@ namespace AtkBattery {
             }
             string cleanQq=settings.SupporterLastQqNumber==null?"":settings.SupporterLastQqNumber.Trim();
             settings.SupporterLastQqNumber=SupporterQqJoinClient.IsValidQqNumber(cleanQq)?cleanQq:null;
+            string clean2faTag=settings.SupporterOffline2faTag==null?"":settings.SupporterOffline2faTag.Trim().ToUpperInvariant();
+            string clean2faSec=settings.SupporterOffline2faSecret==null?"":settings.SupporterOffline2faSecret.Trim().ToUpperInvariant();
+            if(SupporterOffline2fa.IsValidCredential(clean2faTag,clean2faSec)) {
+                settings.SupporterOffline2faTag=clean2faTag;
+                settings.SupporterOffline2faSecret=clean2faSec;
+            } else {
+                settings.SupporterOffline2faTag=null;
+                settings.SupporterOffline2faSecret=null;
+            }
+            string cleanVipGid=settings.SupporterVipGroupId==null?"":settings.SupporterVipGroupId.Trim();
+            settings.SupporterVipGroupId=System.Text.RegularExpressions.Regex.IsMatch(cleanVipGid,@"\A[1-9][0-9]{4,14}\z")?cleanVipGid:null;
+            if(String.IsNullOrWhiteSpace(settings.SupporterVipGroupName)) {
+                settings.SupporterVipGroupName=null;
+            } else {
+                var sbGn=new System.Text.StringBuilder();
+                foreach(char c in settings.SupporterVipGroupName.Trim()) {
+                    if(!Char.IsControl(c))sbGn.Append(c);
+                    if(sbGn.Length>=48)break;
+                }
+                settings.SupporterVipGroupName=sbGn.Length==0?null:sbGn.ToString();
+            }
             string cleanStyle=SupporterBadgeVerifier.NormalizeBadgeStyle(settings.SupporterBadgeStyle);
             settings.SupporterBadgeStyle=String.IsNullOrEmpty(cleanStyle)?null:cleanStyle;
             string cleanTheme=SupporterBadgeVerifier.NormalizeCardTheme(settings.SupporterBadgeTheme);
@@ -1890,6 +1919,10 @@ namespace AtkBattery {
                 while(document.DocumentElement["SupporterToken"]!=null&&document.DocumentElement["SupporterToken"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterToken"]);
                 while(document.DocumentElement["SupporterActivationLease"]!=null&&document.DocumentElement["SupporterActivationLease"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterActivationLease"]);
                 while(document.DocumentElement["SupporterLastQqNumber"]!=null&&document.DocumentElement["SupporterLastQqNumber"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterLastQqNumber"]);
+                while(document.DocumentElement["SupporterOffline2faTag"]!=null&&document.DocumentElement["SupporterOffline2faTag"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterOffline2faTag"]);
+                while(document.DocumentElement["SupporterOffline2faSecret"]!=null&&document.DocumentElement["SupporterOffline2faSecret"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterOffline2faSecret"]);
+                while(document.DocumentElement["SupporterVipGroupId"]!=null&&document.DocumentElement["SupporterVipGroupId"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterVipGroupId"]);
+                while(document.DocumentElement["SupporterVipGroupName"]!=null&&document.DocumentElement["SupporterVipGroupName"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterVipGroupName"]);
                 while(document.DocumentElement["SupporterBadgeStyle"]!=null&&document.DocumentElement["SupporterBadgeStyle"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterBadgeStyle"]);
                 while(document.DocumentElement["SupporterBadgeTheme"]!=null&&document.DocumentElement["SupporterBadgeTheme"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterBadgeTheme"]);
                 while(document.DocumentElement["HideSupporterBadge"]!=null&&document.DocumentElement["HideSupporterBadge"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["HideSupporterBadge"]);
@@ -1911,6 +1944,7 @@ namespace AtkBattery {
                 settings.DeviceOrder=SanitizeLoadedDeviceIds(settings.DeviceOrder);
                 settings.SupporterToken=UnprotectSupporterSecret(settings.SupporterToken);
                 settings.SupporterActivationLease=UnprotectSupporterSecret(settings.SupporterActivationLease);
+                settings.SupporterOffline2faSecret=UnprotectSupporterSecret(settings.SupporterOffline2faSecret);
                 Validate(settings);
                 return settings;
             }
@@ -1969,6 +2003,7 @@ namespace AtkBattery {
             var diskBindings=bindings.Clone();
             diskBindings.SupporterToken=ProtectSupporterSecret(diskBindings.SupporterToken);
             diskBindings.SupporterActivationLease=ProtectSupporterSecret(diskBindings.SupporterActivationLease);
+            diskBindings.SupporterOffline2faSecret=ProtectSupporterSecret(diskBindings.SupporterOffline2faSecret);
             string directory=Path.GetDirectoryName(Path.GetFullPath(path));
             Directory.CreateDirectory(directory);
             string temporary=Path.Combine(directory,".audio-"+Guid.NewGuid().ToString("N")+".tmp");

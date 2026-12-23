@@ -1945,13 +1945,44 @@ namespace AtkBatteryTray {
             return ThemedMessage.Show(this, title, message, MessageBoxButtons.YesNo, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
         }
 
+        internal static void ApplyOffline2faIfValid(AudioBindings p, string tag, string secret, string groupId, string groupName) {
+            if (p == null) return;
+            string cleanTag = (tag ?? "").Trim().ToUpperInvariant();
+            string cleanSecret = (secret ?? "").Trim().ToUpperInvariant();
+            if (SupporterOffline2fa.IsValidCredential(cleanTag, cleanSecret)) {
+                p.SupporterOffline2faTag = cleanTag;
+                p.SupporterOffline2faSecret = cleanSecret;
+            }
+            string cleanGid = (groupId ?? "").Trim();
+            if (System.Text.RegularExpressions.Regex.IsMatch(cleanGid, @"\A[1-9][0-9]{4,14}\z")) {
+                p.SupporterVipGroupId = cleanGid;
+            }
+            if (!String.IsNullOrWhiteSpace(groupName)) {
+                var sb = new System.Text.StringBuilder();
+                foreach (char c in groupName.Trim()) {
+                    if (!Char.IsControl(c)) sb.Append(c);
+                    if (sb.Length >= 48) break;
+                }
+                if (sb.Length > 0) p.SupporterVipGroupName = sb.ToString();
+            }
+        }
+
+        internal static void ClearOffline2fa(AudioBindings p) {
+            if (p == null) return;
+            p.SupporterOffline2faTag = null;
+            p.SupporterOffline2faSecret = null;
+            p.SupporterVipGroupId = null;
+            p.SupporterVipGroupName = null;
+        }
+
         internal bool ApplySupporterToken(string rawToken, out string error) {
             SupporterBadgeInfo badge;
             if (!SupporterBadgeVerifier.TryVerify(rawToken, out badge, out error)) return false;
             string cleanToken = SupporterBadgeVerifier.NormalizeTokenInput(rawToken);
             string lease = null;
+            SupporterActivationResult res = null;
             if (badge.RequiresDeviceActivation) {
-                SupporterActivationResult res = SupporterActivationClient.Activate(cleanToken);
+                res = SupporterActivationClient.Activate(cleanToken);
                 if (res == null || !res.Success) {
                     error = res != null ? res.Message : "联网激活失败，请稍后重试。";
                     return false;
@@ -1960,9 +1991,13 @@ namespace AtkBatteryTray {
                 badge = badge.WithBinding(res.UsedDevices, res.MaxDevices);
             }
             if (!UpdatePreference(delegate(AudioBindings p) {
-                if (!String.Equals(p.SupporterToken, cleanToken, StringComparison.Ordinal)) p.SupporterLastQqNumber = null;
+                if (!String.Equals(p.SupporterToken, cleanToken, StringComparison.Ordinal)) {
+                    p.SupporterLastQqNumber = null;
+                    ClearOffline2fa(p);
+                }
                 p.SupporterToken = cleanToken;
                 p.SupporterActivationLease = lease;
+                if (res != null) ApplyOffline2faIfValid(p, res.Offline2faTag, res.Offline2faSecret, res.Offline2faGroupId, res.Offline2faGroupName);
                 p.SupporterBadgeStyle = badge.BadgeStyle;
                 p.HideSupporterBadge = false;
             })) {
@@ -2002,6 +2037,7 @@ namespace AtkBatteryTray {
                                     p.SupporterToken = null;
                                     p.SupporterActivationLease = null;
                                     p.SupporterLastQqNumber = null;
+                                    ClearOffline2fa(p);
                                     p.SupporterBadgeStyle = null;
                                     p.SupporterBadgeTheme = null;
                                     p.HideSupporterBadge = false;
@@ -2125,6 +2161,15 @@ namespace AtkBatteryTray {
                     if (!closing && !IsDisposed && SupporterQqJoinClient.IsValidQqNumber(acceptedQq)) {
                         UpdatePreference(delegate(AudioBindings p) { p.SupporterLastQqNumber = acceptedQq.Trim(); });
                     }
+                },
+                pref != null ? pref.SupporterOffline2faTag : null,
+                pref != null ? pref.SupporterOffline2faSecret : null,
+                pref != null ? pref.SupporterVipGroupId : null,
+                pref != null ? pref.SupporterVipGroupName : null,
+                delegate(string offTag, string offSec, string offGid, string offGname) {
+                    if (!closing && !IsDisposed) {
+                        UpdatePreference(delegate(AudioBindings p) { ApplyOffline2faIfValid(p, offTag, offSec, offGid, offGname); });
+                    }
                 })) {
                 dlg.ShowDialog(this);
             }
@@ -2136,9 +2181,13 @@ namespace AtkBatteryTray {
                 if (dlg.ShowDialog(this) == DialogResult.OK && dlg.VerifiedBadge != null) {
                     if (closing || IsDisposed) return;
                     if (!UpdatePreference(delegate(AudioBindings p) {
-                        if (!String.Equals(p.SupporterToken, dlg.NormalizedToken, StringComparison.Ordinal)) p.SupporterLastQqNumber = null;
+                        if (!String.Equals(p.SupporterToken, dlg.NormalizedToken, StringComparison.Ordinal)) {
+                            p.SupporterLastQqNumber = null;
+                            ClearOffline2fa(p);
+                        }
                         p.SupporterToken = dlg.NormalizedToken;
                         p.SupporterActivationLease = dlg.ActivatedLease;
+                        ApplyOffline2faIfValid(p, dlg.ActivatedOffline2faTag, dlg.ActivatedOffline2faSecret, dlg.ActivatedOffline2faGroupId, dlg.ActivatedOffline2faGroupName);
                         p.SupporterBadgeStyle = dlg.VerifiedBadge.BadgeStyle;
                         p.HideSupporterBadge = false;
                     })) return;

@@ -1618,13 +1618,18 @@ namespace AtkBatteryTray {
         internal void OpenMyFeedback(long number=0){
             if(disposed)return;
             if(feedbackDialog!=null&&!feedbackDialog.IsDisposed){feedbackDialog.Reload(number);DialogVisibility.RestoreAndActivate(feedbackDialog);return;}
-            feedbackDialog=new MyFeedbackDialog(FeedbackReplies,CreateFeedbackReport(),Style.Dark,selected:number,activateSupporterWithLease:delegate(string token,string lease){
+            feedbackDialog=new MyFeedbackDialog(FeedbackReplies,CreateFeedbackReport(),Style.Dark,selected:number,activateSupporterWithDetails:delegate(string token,string lease,string offTag,string offSec,string offGid,string offGname){
                 string norm=SupporterBadgeVerifier.NormalizeTokenInput(token);
                 SupporterBadgeInfo info;string err;
                 if(!SupporterBadgeVerifier.TryVerify(norm,out info,out err))return;
                 var pref=DeviceSettings.Current;
+                if(!String.Equals(pref.SupporterToken,norm,StringComparison.Ordinal)){
+                    pref.SupporterLastQqNumber=null;
+                    ControlCenterForm.ClearOffline2fa(pref);
+                }
                 pref.SupporterToken=norm;
                 pref.SupporterActivationLease=lease;
+                ControlCenterForm.ApplyOffline2faIfValid(pref,offTag,offSec,offGid,offGname);
                 pref.HideSupporterBadge=false;
                 try{
                     saveConfiguration(pref);

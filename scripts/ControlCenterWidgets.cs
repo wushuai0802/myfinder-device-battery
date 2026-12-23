@@ -5607,6 +5607,10 @@ namespace AtkBatteryTray {
         internal SupporterBadgeInfo VerifiedBadge { get; private set; }
         internal string NormalizedToken { get; private set; }
         internal string ActivatedLease { get; private set; }
+        internal string ActivatedOffline2faTag { get; private set; }
+        internal string ActivatedOffline2faSecret { get; private set; }
+        internal string ActivatedOffline2faGroupId { get; private set; }
+        internal string ActivatedOffline2faGroupName { get; private set; }
 
         internal SupporterTokenDialog(bool dark, string existingToken = null) : base(dark) {
             Text = "激活支持者小勋章";
@@ -5676,6 +5680,10 @@ namespace AtkBatteryTray {
                     VerifiedBadge = badge;
                     NormalizedToken = norm;
                     ActivatedLease = null;
+                    ActivatedOffline2faTag = null;
+                    ActivatedOffline2faSecret = null;
+                    ActivatedOffline2faGroupId = null;
+                    ActivatedOffline2faGroupName = null;
                     DialogResult = DialogResult.OK;
                     Close();
                     return;
@@ -5701,6 +5709,10 @@ namespace AtkBatteryTray {
                                     VerifiedBadge = badge.WithBinding(res.UsedDevices, res.MaxDevices);
                                     NormalizedToken = norm;
                                     ActivatedLease = res.Lease;
+                                    ActivatedOffline2faTag = res.Offline2faTag;
+                                    ActivatedOffline2faSecret = res.Offline2faSecret;
+                                    ActivatedOffline2faGroupId = res.Offline2faGroupId;
+                                    ActivatedOffline2faGroupName = res.Offline2faGroupName;
                                     DialogResult = DialogResult.OK;
                                     Close();
                                 } else {
