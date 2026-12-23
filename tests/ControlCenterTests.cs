@@ -6343,6 +6343,27 @@ static class ControlCenterTests {
                 qqDlg.Close();
             }
         }
+
+        // 4) SupporterHonorDialog scales TableLayoutPanel absolute row heights so card never crushes text at 125%/150%/200% DPI
+        float[] honorScales = new[] { 1f, 1.25f, 1.5f, 2f };
+        for (int i = 0; i < honorScales.Length; i++) {
+            float sc = honorScales[i];
+            using (var honorDlg = new SupporterHonorDialog(ThemePalette.Current(i % 2 == 0), i % 2 == 0, 1f, dpiBadge, true, null, null, null, "gold", null, "card", null, null, delegate { })) {
+                honorDlg.Opacity = 0;
+                honorDlg.Show();
+                if (sc > 1f) honorDlg.ApplyDpiScale(sc);
+                Application.DoEvents();
+                var surface = FindByName(honorDlg, "SupporterHonorCardSurface");
+                int minCardH = (int)Math.Round(162f * sc) - 2;
+                Check(surface != null && surface.Height >= minCardH,
+                    "SupporterHonorDialog card surface scales height at " + sc + "x (actual=" + (surface == null ? 0 : surface.Height) + ", min=" + minCardH + ")");
+                var closeB = FindByName(honorDlg, "SupporterHonorCloseButton");
+                var vipBtn = FindByName(honorDlg, "SupporterHonorVipQqButton");
+                Check(closeB != null && vipBtn != null && closeB.Height >= 20 && vipBtn.Height >= 20,
+                    "SupporterHonorDialog footer buttons remain visible and unclipped at " + sc + "x");
+                honorDlg.Close();
+            }
+        }
     }
 
     [STAThread]

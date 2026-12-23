@@ -50,6 +50,9 @@ namespace AtkBatteryTray {
         readonly Action onOpenVipQqGroup;
         readonly bool isPreviewMode;
 
+        static readonly float[] BaseRowHeights = new float[] { 32f, 168f, 30f, 18f, 90f, 18f, 42f, 76f };
+        readonly TableLayoutPanel root;
+        float appliedRowScale = 1f;
         readonly BufferedPanel headerBar;
         readonly BufferedPanel cardSurface;
         readonly Label gratitudeLabel;
@@ -139,7 +142,7 @@ namespace AtkBatteryTray {
                 ApplyFramelessChrome();
             };
 
-            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 9, Margin = Padding.Empty, BackColor = canvasBg };
+            root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 9, Margin = Padding.Empty, BackColor = canvasBg };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));  // frameless drag header + circular close button
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 168)); // collector metallic honor card
@@ -649,7 +652,17 @@ namespace AtkBatteryTray {
                 if (motionHandle != null) { SharedMotionDriver.Unsubscribe(motionHandle); motionHandle = null; }
             };
 
-            ConfigureLayout(root, buttons, delegate(int width) { return 432; });
+            ConfigureLayout(root, buttons, delegate(int width) { return (int)Math.Round(474f * appliedRowScale); });
+        }
+
+        protected override void ScaleControl(SizeF factor, BoundsSpecified specified) {
+            base.ScaleControl(factor, specified);
+            if (root != null && factor.Height > 0f && !Single.IsNaN(factor.Height) && !Single.IsInfinity(factor.Height) && Math.Abs(factor.Height - 1f) >= 0.001f) {
+                appliedRowScale = Math.Max(1f, Math.Min(5f, appliedRowScale * factor.Height));
+                for (int i = 0; i < BaseRowHeights.Length && i < root.RowStyles.Count; i++) {
+                    root.RowStyles[i].Height = (float)Math.Round(BaseRowHeights[i] * appliedRowScale);
+                }
+            }
         }
 
         void ApplyFramelessChrome() {
@@ -1090,7 +1103,7 @@ namespace AtkBatteryTray {
                 float tw = Math.Max(80f, w - tx - 22f);
                 string tierText = badge != null ? badge.TierLabel : "典藏预览";
                 float tierW = Math.Max(60f, Math.Min(164f, CompactRenderer.MeasureSingleLineWidth(g, tierText, 11f, true) + 26f));
-                var tierPill = new RectangleF(tx, 22f, tierW, 22f);
+                var tierPill = new RectangleF(tx, 20f, tierW, 22f);
                 CompactRenderer.Fill(g, tierPill, Color.FromArgb(darkCard ? 56 : 38, tone), 11f);
                 using (var tp = VisualDesign.RoundRect(tierPill.X, tierPill.Y, tierPill.Width, tierPill.Height, 11f))
                 using (var tpen = new Pen(Color.FromArgb(darkCard ? 152 : 128, tone), 1f)) g.DrawPath(tpen, tp);
@@ -1105,14 +1118,14 @@ namespace AtkBatteryTray {
                         CompactRenderer.DrawLabel(g, "MYFINDER · HONOR", new RectangleF(w - 150f, 14f, 130f, 14f), 9f, true, Color.FromArgb(darkCard ? 96 : 92, tone), StringAlignment.Far);
                     }
                     CompactRenderer.DrawLabel(g, tierText, tierPill, 11f, true, VisualDesign.HighContrast ? fgMain : (darkCard ? Color.FromArgb(255, 244, 210) : fgSub), StringAlignment.Center);
-                    CompactRenderer.DrawLabel(g, nick, new RectangleF(tx, 48f, tw, 32f), 21f, true, fgMain, StringAlignment.Near);
-                    CompactRenderer.DrawLabel(g, issuedLine, new RectangleF(tx, 82f, tw, 18f), 11f, false, fgSub, StringAlignment.Near);
+                    CompactRenderer.DrawLabel(g, nick, new RectangleF(tx, 46f, tw, 30f), 21f, true, fgMain, StringAlignment.Near);
+                    CompactRenderer.DrawLabel(g, issuedLine, new RectangleF(tx, 78f, tw, 18f), 11f, false, fgSub, StringAlignment.Near);
 
                     var perks = new List<string> { "专属侧栏勋章", "典藏皮肤" };
                     if (badge != null && badge.CanDirectUpdate) perks.Add("直连更新");
                     else if (isPreviewMode) perks.Add("直连更新");
                     float px = tx;
-                    float chipY = cardRect.Bottom - 36f;
+                    float chipY = Math.Max(104f, cardRect.Bottom - 32f);
                     for (int i = 0; i < perks.Count; i++) {
                         string pk = perks[i];
                         float pw = Math.Max(48f, CompactRenderer.MeasureSingleLineWidth(g, pk, 11f, false) + 26f);
