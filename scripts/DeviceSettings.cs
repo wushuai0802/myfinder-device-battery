@@ -1951,16 +1951,56 @@ namespace AtkBattery {
         }
         const string SupporterDpapiPrefix="dpapi:v1:";
         static readonly byte[] SupporterDpapiEntropy=System.Text.Encoding.UTF8.GetBytes("MyFinderDeviceBattery.SupporterSecret.v1");
+        internal static Func<byte[],byte[]> DpapiProtectOverride;
+        internal static string LastSecretProtectionError;
         internal static string ProtectSupporterSecret(string plain) {
             if(String.IsNullOrEmpty(plain))return null;
             if(plain.StartsWith(SupporterDpapiPrefix,StringComparison.Ordinal))return plain;
             try {
                 byte[] raw=System.Text.Encoding.UTF8.GetBytes(plain);
-                byte[] enc=System.Security.Cryptography.ProtectedData.Protect(raw,SupporterDpapiEntropy,System.Security.Cryptography.DataProtectionScope.CurrentUser);
+                byte[] enc=DpapiProtectOverride!=null
+                    ?DpapiProtectOverride(raw)
+                    :System.Security.Cryptography.ProtectedData.Protect(raw,SupporterDpapiEntropy,System.Security.Cryptography.DataProtectionScope.CurrentUser);
                 return SupporterDpapiPrefix+Convert.ToBase64String(enc);
             }catch(Exception ex) {
                 SafeDiagnostic.Transition("settings","dpapi_protect_err:"+ex.GetType().Name);
-                return plain;
+                throw new System.Security.Cryptography.CryptographicException("Windows DPAPI 凭据加密失败，已中止写入以防明文泄露。",ex);
+            }
+        }
+        static void TryReadExistingRawSupporterFields(string path,out string rawToken,out string rawLease,out string rawOfflineSecret) {
+            rawToken=null;rawLease=null;rawOfflineSecret=null;
+            if(String.IsNullOrEmpty(path)||!File.Exists(path))return;
+            try {
+                byte[] rawBytes=File.ReadAllBytes(path);
+                if(rawBytes.Length==0||rawBytes.Length>65536)return;
+                using(var reader=System.Runtime.Serialization.Json.JsonReaderWriterFactory.CreateJsonReader(rawBytes,new System.Xml.XmlDictionaryReaderQuotas {MaxStringContentLength=65536})) {
+                    var doc=new System.Xml.XmlDocument();
+                    doc.Load(reader);
+                    if(doc.DocumentElement==null)return;
+                    var tokNode=doc.DocumentElement["SupporterToken"];
+                    if(tokNode!=null&&tokNode.GetAttribute("type")=="string")rawToken=tokNode.InnerText;
+                    var leaseNode=doc.DocumentElement["SupporterActivationLease"];
+                    if(leaseNode!=null&&leaseNode.GetAttribute("type")=="string")rawLease=leaseNode.InnerText;
+                    var secNode=doc.DocumentElement["SupporterOffline2faSecret"];
+                    if(secNode!=null&&secNode.GetAttribute("type")=="string")rawOfflineSecret=secNode.InnerText;
+                }
+            }catch(Exception ex) {
+                SafeDiagnostic.Transition("settings","read_raw_secret_err:"+ex.GetType().Name);
+            }
+        }
+        static string ProtectSupporterSecretOrKeepExisting(string plain,string existingRaw,ref bool keptExisting) {
+            if(String.IsNullOrEmpty(plain))return null;
+            try {
+                return ProtectSupporterSecret(plain);
+            }catch(System.Security.Cryptography.CryptographicException) {
+                if(!String.IsNullOrEmpty(existingRaw)&&existingRaw.StartsWith(SupporterDpapiPrefix,StringComparison.Ordinal)) {
+                    string existingPlain=UnprotectSupporterSecret(existingRaw);
+                    if(String.Equals(existingPlain,plain,StringComparison.Ordinal)) {
+                        keptExisting=true;
+                        return existingRaw;
+                    }
+                }
+                throw;
             }
         }
         internal static string UnprotectSupporterSecret(string stored) {
@@ -2001,9 +2041,18 @@ namespace AtkBattery {
             }
             bindings=bindings.Clone();Validate(bindings);
             var diskBindings=bindings.Clone();
-            diskBindings.SupporterToken=ProtectSupporterSecret(diskBindings.SupporterToken);
-            diskBindings.SupporterActivationLease=ProtectSupporterSecret(diskBindings.SupporterActivationLease);
-            diskBindings.SupporterOffline2faSecret=ProtectSupporterSecret(diskBindings.SupporterOffline2faSecret);
+            string existingRawTok,existingRawLease,existingRaw2fa;
+            TryReadExistingRawSupporterFields(path,out existingRawTok,out existingRawLease,out existingRaw2fa);
+            bool keptExisting=false;
+            try {
+                diskBindings.SupporterToken=ProtectSupporterSecretOrKeepExisting(diskBindings.SupporterToken,existingRawTok,ref keptExisting);
+                diskBindings.SupporterActivationLease=ProtectSupporterSecretOrKeepExisting(diskBindings.SupporterActivationLease,existingRawLease,ref keptExisting);
+                diskBindings.SupporterOffline2faSecret=ProtectSupporterSecretOrKeepExisting(diskBindings.SupporterOffline2faSecret,existingRaw2fa,ref keptExisting);
+            }catch(System.Security.Cryptography.CryptographicException) {
+                LastSecretProtectionError="Windows 凭据加密服务异常，已阻止明文写入，原有配置保持不变。";
+                throw;
+            }
+            LastSecretProtectionError=keptExisting?"Windows 凭据加密服务异常，已保留原有密文未降级明文。":null;
             string directory=Path.GetDirectoryName(Path.GetFullPath(path));
             Directory.CreateDirectory(directory);
             string temporary=Path.Combine(directory,".audio-"+Guid.NewGuid().ToString("N")+".tmp");

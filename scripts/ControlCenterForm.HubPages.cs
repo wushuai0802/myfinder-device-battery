@@ -306,7 +306,7 @@ namespace AtkBatteryTray {
             exportBackupBtn.Name = "ExportConfigBackupButton";
             var bRow1 = CreateSettingRow(
                 "导出配置与设备墙备份 (.mfbackup)",
-                "打包偏好设置、设备别名/排序、展示卡、自定义真机图与自制皮肤（自动相对化路径，不包含 API 令牌）",
+                "打包偏好设置、设备别名/排序、展示卡、自定义真机图与自制皮肤（自动相对化路径；不含感谢码、Webhook 地址与本机凭据，换机后需重新激活）",
                 exportBackupBtn, false);
 
             var importBackupBtn = CreateActionButton("导入并恢复", delegate {
@@ -335,7 +335,7 @@ namespace AtkBatteryTray {
             importBackupBtn.Name = "ImportConfigBackupButton";
             var bRow2 = CreateSettingRow(
                 "从备份包一键恢复",
-                "安全校验路径与体积上限，自动将设备图适配到当前电脑，换机或重装系统 1 分钟完整还原",
+                "安全校验路径与体积上限，自动保留当前电脑已激活凭据与 Webhook 设置，换机或重装系统 1 分钟完整还原",
                 importBackupBtn, true);
             backupCard.Controls.Add(bRow2);
             backupCard.Controls.Add(bRow1);

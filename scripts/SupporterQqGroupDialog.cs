@@ -31,10 +31,20 @@ namespace AtkBatteryTray {
             readonly Color accent;
             readonly Color fgSub;
             readonly bool dark;
-            readonly Font badgeFont;
-            readonly Font placeholderFont;
+            Font badgeFont;
+            Font placeholderFont;
+            float paintScale = 1f;
             bool hovered;
             bool disposed;
+
+            internal void UpdateScale(float nextScale, Font nextBadgeFont, Font nextPlaceholderFont) {
+                paintScale = nextScale > 0f ? nextScale : 1f;
+                if (nextBadgeFont != null) badgeFont = nextBadgeFont;
+                if (nextPlaceholderFont != null) placeholderFont = nextPlaceholderFont;
+                Padding = new Padding((int)Math.Round(54f * paintScale), 0, (int)Math.Round(12f * paintScale), 0);
+                LayoutInner();
+                Invalidate();
+            }
 
             internal QqInputSurface(TextBox inner, Color hostBg, Color bg, Color borderIdle, Color borderHover, Color accent, Color fgSub, bool dark, Font badgeFont, Font placeholderFont) {
                 Name = "SupporterQqInputSurface";
@@ -92,8 +102,9 @@ namespace AtkBatteryTray {
                 g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
                 bool focused = inner != null && !inner.IsDisposed && inner.ContainsFocus;
+                float sc = paintScale > 0f ? paintScale : 1f;
                 var rect = new RectangleF(1.25f, 1.25f, Math.Max(4f, Width - 2.5f), Math.Max(4f, Height - 2.5f));
-                float rad = 9f;
+                float rad = 9f * sc;
 
                 // 聚焦柔和外光晕
                 if (focused && !VisualDesign.HighContrast) {
@@ -118,12 +129,13 @@ namespace AtkBatteryTray {
                 }
 
                 // 左侧 "QQ" 微徽章 + 细竖分隔线
-                var badgeRect = new RectangleF(rect.X + 8f, rect.Y + (rect.Height - 22f) / 2f, 32f, 22f);
+                float bw = 32f * sc, bh = 22f * sc;
+                var badgeRect = new RectangleF(rect.X + 8f * sc, rect.Y + (rect.Height - bh) / 2f, bw, bh);
                 Color bFill = VisualDesign.HighContrast ? SystemColors.Control : Color.FromArgb(dark ? 34 : 22, accent);
                 Color bText = VisualDesign.HighContrast ? SystemColors.WindowText : (dark ? ThemePalette.Blend(accent, Color.White, 55) : ThemePalette.Blend(accent, Color.Black, 30));
-                CompactRenderer.Fill(g, badgeRect, bFill, 5.5f);
+                CompactRenderer.Fill(g, badgeRect, bFill, 5.5f * sc);
                 if (!VisualDesign.HighContrast) {
-                    using (var bp = VisualDesign.RoundRect(badgeRect.X, badgeRect.Y, badgeRect.Width, badgeRect.Height, 5.5f))
+                    using (var bp = VisualDesign.RoundRect(badgeRect.X, badgeRect.Y, badgeRect.Width, badgeRect.Height, 5.5f * sc))
                     using (var bpen = new Pen(Color.FromArgb(dark ? 78 : 54, accent), 0.8f)) {
                         g.DrawPath(bpen, bp);
                     }
@@ -136,9 +148,9 @@ namespace AtkBatteryTray {
                     bText,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
 
-                float divX = badgeRect.Right + 7f;
+                float divX = badgeRect.Right + 7f * sc;
                 using (var divPen = new Pen(VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(dark ? 48 : 34, fgSub), 1f)) {
-                    g.DrawLine(divPen, divX, rect.Y + 9f, divX, rect.Bottom - 9f);
+                    g.DrawLine(divPen, divX, rect.Y + 9f * sc, divX, rect.Bottom - 9f * sc);
                 }
 
                 // 占位文字（当输入为空时在 inner 上方或左侧提示，避免遮挡输入光标）
@@ -168,9 +180,18 @@ namespace AtkBatteryTray {
             readonly Color fgMain;
             readonly Color fgSub;
             readonly bool dark;
-            readonly Font numFont;
-            readonly Font textFont;
-            readonly int rowGap = 7;
+            Font numFont;
+            Font textFont;
+            float paintScale = 1f;
+            int rowGap = 7;
+
+            internal void UpdateScale(float nextScale, Font nextNumFont, Font nextTextFont) {
+                paintScale = nextScale > 0f ? nextScale : 1f;
+                if (nextNumFont != null) numFont = nextNumFont;
+                if (nextTextFont != null) textFont = nextTextFont;
+                rowGap = Math.Max(4, (int)Math.Round(7f * paintScale));
+                Invalidate();
+            }
 
             internal GuideStepPanel(string[] steps, Color bg, Color accent, Color fgMain, Color fgSub, bool dark, Font numFont, Font textFont) {
                 Name = "SupporterQqGuideLabel";
@@ -188,11 +209,14 @@ namespace AtkBatteryTray {
             }
 
             internal int MeasureTotalHeight(int width) {
-                int safeTextW = Math.Max(140, width - 28);
+                float sc = paintScale > 0f ? paintScale : 1f;
+                int leftPad = (int)Math.Round(28f * sc);
+                int minRowH = (int)Math.Round(20f * sc);
+                int safeTextW = Math.Max(140, width - leftPad);
                 int total = 0;
                 for (int i = 0; i < steps.Length; i++) {
                     var sz = TextRenderer.MeasureText(steps[i], textFont, new Size(safeTextW, 0), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.TextBoxControl);
-                    total += Math.Max(20, sz.Height);
+                    total += Math.Max(minRowH, sz.Height);
                     if (i < steps.Length - 1) total += rowGap;
                 }
                 return total;
@@ -203,13 +227,18 @@ namespace AtkBatteryTray {
                 g.Clear(bg);
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-                int safeTextW = Math.Max(140, Width - 28);
+                float sc = paintScale > 0f ? paintScale : 1f;
+                int leftPad = (int)Math.Round(28f * sc);
+                int textX = (int)Math.Round(26f * sc);
+                int minRowH = (int)Math.Round(20f * sc);
+                float badgeSize = 18f * sc;
+                int safeTextW = Math.Max(140, Width - leftPad);
                 int y = 0;
                 for (int i = 0; i < steps.Length; i++) {
                     var sz = TextRenderer.MeasureText(steps[i], textFont, new Size(safeTextW, 0), TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix | TextFormatFlags.TextBoxControl);
-                    int rh = Math.Max(20, sz.Height);
+                    int rh = Math.Max(minRowH, sz.Height);
 
-                    var badgeR = new RectangleF(0.5f, y + 1f, 18f, 18f);
+                    var badgeR = new RectangleF(0.5f, y + 1f * sc, badgeSize, badgeSize);
                     Color bFill = VisualDesign.HighContrast ? SystemColors.Control : Color.FromArgb(dark ? 36 : 24, accent);
                     Color bBrd = VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(dark ? 115 : 85, accent);
                     Color bFg = VisualDesign.HighContrast ? SystemColors.WindowText : (dark ? ThemePalette.Blend(accent, Color.White, 52) : ThemePalette.Blend(accent, Color.Black, 30));
@@ -223,7 +252,7 @@ namespace AtkBatteryTray {
                         bFg,
                         TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
 
-                    var textR = new Rectangle(26, y, safeTextW, rh);
+                    var textR = new Rectangle(textX, y, safeTextW, rh);
                     TextRenderer.DrawText(
                         g,
                         steps[i],
@@ -256,14 +285,15 @@ namespace AtkBatteryTray {
         readonly Color resultFill;
         readonly Color resultBorder;
 
-        readonly Font fTitleBar;
-        readonly Font fHeroTitle;
-        readonly Font fSection;
-        readonly Font fBody;
-        readonly Font fSub;
-        readonly Font fBadge;
-        readonly Font fDigit;
-        readonly Font fCode;
+        Font fTitleBar;
+        Font fHeroTitle;
+        Font fSection;
+        Font fBody;
+        Font fSub;
+        Font fBadge;
+        Font fDigit;
+        Font fCode;
+        float customDpiScale = 1f;
 
         readonly BufferedPanel headerBar;
         readonly BufferedPanel headerCard;
@@ -287,6 +317,7 @@ namespace AtkBatteryTray {
         readonly BufferedPanel guideCard;
         readonly Label guideTitleLabel;
         readonly GuideStepPanel guideStepsPanel;
+        readonly ControlCenterButton closeBtn;
         readonly TableLayoutPanel root;
         readonly FlowLayoutPanel buttons;
 
@@ -305,7 +336,7 @@ namespace AtkBatteryTray {
             : base(dark) {
             this.palette = palette ?? ThemePalette.Current(dark);
             this.dark = dark;
-            this.uiScale = ControlCenterTokens.ScaleFor(null, uiScale);
+            this.uiScale = 1f;
             this.badge = badge;
             this.normalizedToken = SupporterBadgeVerifier.NormalizeTokenInput(rawToken);
             this.onQqNumberAccepted = onQqNumberAccepted;
@@ -796,7 +827,7 @@ namespace AtkBatteryTray {
                 Margin = Padding.Empty,
                 Padding = new Padding(0, 2, 0, 0)
             };
-            var closeBtn = new ControlCenterButton("关闭", this.palette, dark, fBody, ControlCenterButtonVariant.Secondary, null, sc) {
+            closeBtn = new ControlCenterButton("关闭", this.palette, dark, fBody, ControlCenterButtonVariant.Secondary, null, sc) {
                 Name = "SupporterQqCloseButton",
                 Margin = Padding.Empty
             };
@@ -964,9 +995,77 @@ namespace AtkBatteryTray {
             return lbl.GetPreferredSize(new Size(w, 0)).Height + lbl.Margin.Vertical;
         }
 
+        protected override void ScaleControl(SizeF factor, BoundsSpecified specified) {
+            base.ScaleControl(factor, specified);
+            if (factor.Width > 0f && !Single.IsNaN(factor.Width) && !Single.IsInfinity(factor.Width) && Math.Abs(factor.Width - 1f) >= 0.001f) {
+                ApplyCustomDpiScale(customDpiScale * factor.Width);
+            }
+        }
+
+        void ApplyCustomDpiScale(float nextScale) {
+            if (IsDisposed || Disposing || headerTitleLabel == null) return;
+            float sc = Math.Max(1f, Math.Min(5f, nextScale));
+            if (Math.Abs(sc - customDpiScale) < 0.01f) return;
+            var oldTitle = fTitleBar; var oldHero = fHeroTitle; var oldSec = fSection; var oldBody = fBody;
+            var oldSub = fSub; var oldBadge = fBadge; var oldDigit = fDigit; var oldCode = fCode;
+
+            fTitleBar = new Font("Microsoft YaHei UI", (float)Math.Round(13.5f * sc), FontStyle.Bold, GraphicsUnit.Pixel);
+            fHeroTitle = new Font("Microsoft YaHei UI", (float)Math.Round(15f * sc), FontStyle.Bold, GraphicsUnit.Pixel);
+            fSection = new Font("Microsoft YaHei UI", (float)Math.Round(13f * sc), FontStyle.Bold, GraphicsUnit.Pixel);
+            fBody = new Font("Microsoft YaHei UI", (float)Math.Round(12.5f * sc), FontStyle.Regular, GraphicsUnit.Pixel);
+            fSub = new Font("Microsoft YaHei UI", (float)Math.Round(11.5f * sc), FontStyle.Regular, GraphicsUnit.Pixel);
+            fBadge = new Font("Segoe UI", (float)Math.Round(11f * sc), FontStyle.Bold, GraphicsUnit.Pixel);
+            fDigit = new Font("Segoe UI", (float)Math.Round(14f * sc), FontStyle.Regular, GraphicsUnit.Pixel);
+            fCode = new Font("Segoe UI", (float)Math.Round(14f * sc), FontStyle.Bold, GraphicsUnit.Pixel);
+            customDpiScale = sc;
+
+            headerTitleLabel.Font = fHeroTitle;
+            introLabel.Font = fSub;
+            qqLabel.Font = fSection;
+            qqHintLabel.Font = fSub;
+            qqInput.Font = fDigit;
+            statusLabel.Font = fSub;
+            groupValueLabel.Font = fCode;
+            codeValueLabel.Font = fCode;
+            expiryLabel.Font = fSub;
+            guideTitleLabel.Font = fSection;
+
+            int rowH = (int)Math.Round(38f * sc);
+            qqSurface.MinimumSize = new Size(0, rowH);
+            qqSurface.UpdateScale(sc, fBadge, fBody);
+            guideStepsPanel.UpdateScale(sc, fBadge, fBody);
+
+            fetchBtn.SetFontAndScale(fSection, sc);
+            fetchBtn.Size = new Size(Math.Max(fetchBtn.Width, (int)Math.Round(126f * sc)), rowH);
+            offline2faBtn.SetFontAndScale(fSub, sc);
+            offline2faBtn.Size = new Size(Math.Max(offline2faBtn.Width, (int)Math.Round(210f * sc)), (int)Math.Round(30f * sc));
+            copyGroupBtn.SetFontAndScale(fBody, sc);
+            copyCodeBtn.SetFontAndScale(fSection, sc);
+            int copyBtnW = Math.Max(Math.Max(copyGroupBtn.Width, copyCodeBtn.Width), (int)Math.Round(126f * sc));
+            int copyBtnH = (int)Math.Round(33f * sc);
+            copyGroupBtn.Size = new Size(copyBtnW, copyBtnH);
+            copyCodeBtn.Size = new Size(copyBtnW, copyBtnH);
+            if (closeBtn != null) {
+                closeBtn.SetFontAndScale(fBody, sc);
+                closeBtn.Size = new Size((int)Math.Round(78f * sc), (int)Math.Round(32f * sc));
+            }
+            if (root != null && root.RowStyles.Count > 0) {
+                root.RowStyles[0].Height = (float)Math.Round(34f * sc);
+            }
+
+            if (oldTitle != null) oldTitle.Dispose();
+            if (oldHero != null) oldHero.Dispose();
+            if (oldSec != null) oldSec.Dispose();
+            if (oldBody != null) oldBody.Dispose();
+            if (oldSub != null) oldSub.Dispose();
+            if (oldBadge != null) oldBadge.Dispose();
+            if (oldDigit != null) oldDigit.Dispose();
+            if (oldCode != null) oldCode.Dispose();
+        }
+
         int ComputeContentHeight(int bodyWidth) {
             int safeBody = Math.Max(220, bodyWidth);
-            int hBar = 34 + headerBar.Margin.Vertical;
+            int hBar = Math.Max(headerBar.Height, (int)Math.Round(34f * customDpiScale)) + headerBar.Margin.Vertical;
 
             int hHeader = MeasureLabel(headerTitleLabel, safeBody - headerCard.Padding.Horizontal - 4)
                 + MeasureLabel(introLabel, safeBody - headerCard.Padding.Horizontal - 4)

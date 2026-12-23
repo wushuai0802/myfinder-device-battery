@@ -1869,6 +1869,38 @@ static class UpdateTests {
             var stallPipe=new UpdateDownload(stallFx,stallInst,"2.0.2",installDir,Path.Combine(root,"progress-stall-fail")){TransientRetryCount=3,TransientRetryDelayMs=0};
             Throws<IOException>(()=>stallPipe.InstallForTests(progRel,CancellationToken.None,null,pub),"zero-progress stalls exhaust retry budget promptly");
             Check(stallInst.Starts==0&&stallFx.RangeDrops==4,"zero-progress stalls perform exactly 1 initial + 3 retries");
+
+            // 6) TruncatePartToContiguousPrefix orders .part truncate + .meta write BEFORE deleting .chunks
+            string tDir=Path.Combine(root,"truncate-order-tests");
+            Directory.CreateDirectory(tDir);
+            string tPart=Path.Combine(tDir,"pkg.zip.part");
+            string tMeta=tPart+".meta";
+            string tChunks=UpdateNetwork.ChunksMetaPath(tPart);
+            byte[] tData=new byte[3000];
+            for(int i=0;i<tData.Length;i++)tData[i]=(byte)(i&0xff);
+            File.WriteAllBytes(tPart,tData);
+            File.WriteAllText(tChunks,"{\"schema\":1}");
+            UpdateNetwork.TruncatePartToContiguousPrefix(tPart,tMeta,tChunks,"h-tag","\"et-1\"",3000,1000,new HashSet<int>(new[]{0,2}));
+            Check(File.Exists(tPart)&&new FileInfo(tPart).Length==1000&&File.Exists(tMeta)&&!File.Exists(tChunks),
+                "truncate fallback trims .part to contiguous prefix, writes .meta, and removes .chunks");
+
+            // prefix == 0 clears all three files
+            File.WriteAllBytes(tPart,tData);
+            File.WriteAllText(tMeta,"meta");
+            File.WriteAllText(tChunks,"chunks");
+            UpdateNetwork.TruncatePartToContiguousPrefix(tPart,tMeta,tChunks,"h-tag","\"et-1\"",3000,1000,new HashSet<int>(new[]{1}));
+            Check(!File.Exists(tPart)&&!File.Exists(tMeta)&&!File.Exists(tChunks),
+                "truncate fallback with zero contiguous prefix cleans .part, .meta, and .chunks");
+
+            // locked .part failure cleans .meta and .chunks without leaving stale resumable holes
+            File.WriteAllBytes(tPart,tData);
+            File.WriteAllText(tMeta,"stale-meta");
+            File.WriteAllText(tChunks,"stale-chunks");
+            using(var lockFs=new FileStream(tPart,FileMode.Open,FileAccess.Read,FileShare.Read)){
+                UpdateNetwork.TruncatePartToContiguousPrefix(tPart,tMeta,tChunks,"h-tag","\"et-1\"",3000,1000,new HashSet<int>(new[]{0}));
+            }
+            Check(!File.Exists(tMeta)&&!File.Exists(tChunks),
+                "truncate fallback removes .meta and .chunks when .part is locked so holey file is never resumed");
         }
         Console.WriteLine("PASS SponsorChunkedAndProgressAwareRetryTests: "+(passed-before)+" checks");
     }

@@ -53,7 +53,7 @@ static class FeedbackFormTests {
         Check(FeedbackRelay.Endpoint(FeedbackRelay.Url).AbsoluteUri==FeedbackRelay.Url+"/feedback","shipped relay builds the feedback endpoint");
         var http=new FakeHttp();using(var form=Form(http,null)){
             Show(form);var submit=Find<Button>(form,"SubmitFeedback");
-            Check(submit.Text=="提交"&&Find<Label>(form,"FeedbackNotice").Text.Contains("加密中继"),"default form offers in-app submission with private relay notice");
+            Check(submit.Text=="提交"&&Find<Label>(form,"FeedbackNotice").Text.Contains("加密中继")&&Find<Label>(form,"FeedbackNotice").Text.Contains("公开 GitHub Issue"),"default form offers in-app submission with honest public GitHub relay notice");
             submit.PerformClick();Pump(delegate{return Find<Label>(form,"FeedbackStatus").Text==Submitted;});
             Check(http.Calls==1&&http.Uri.AbsoluteUri==FeedbackRelay.Url+"/feedback","default form sends once to the shipped primary endpoint when healthy");form.Close();
         }

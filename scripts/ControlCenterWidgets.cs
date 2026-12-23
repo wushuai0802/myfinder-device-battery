@@ -527,8 +527,8 @@ namespace AtkBatteryTray {
         readonly bool dark;
         ControlCenterButtonVariant variant;
         readonly string symbolName;
-        readonly Font labelFont;
-        readonly float dpi;
+        Font labelFont;
+        float dpi;
         readonly SpringChannel hoverT = new SpringChannel(0f, SpringParams.Gentle);
         readonly SpringChannel pressT = new SpringChannel(0f, SpringParams.Snappy);
         object motionHandle;
@@ -569,6 +569,12 @@ namespace AtkBatteryTray {
         internal void SetVariant(ControlCenterButtonVariant next) {
             if (variant == next) return;
             variant = next;
+            Invalidate();
+        }
+
+        internal void SetFontAndScale(Font font, float nextDpi) {
+            if (font != null) this.labelFont = font;
+            this.dpi = ControlCenterTokens.ScaleFor(null, nextDpi);
             Invalidate();
         }
 

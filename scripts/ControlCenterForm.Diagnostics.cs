@@ -1265,7 +1265,7 @@ namespace AtkBatteryTray {
             headTitle.BackColor = hFill;
             headTitle.ForeColor = this.palette.Foreground;
             headTitle.Margin = new Padding(0, 0, 0, 4);
-            var headSub = Caption("微信赞赏码不支持付款备注且双方单号后 6 位不同；请填写付款微信昵称、点选实际赞赏金额与付款时间（或直接 Ctrl+V 粘贴账单截图）。确认后感谢码会回复到「我的反馈」，一键即可激活。", false, true);
+            var headSub = Caption("微信赞赏码不支持付款备注且双方单号后 6 位不同；请填写付款微信昵称、点选实际赞赏金额与付款时间（或直接 Ctrl+V 粘贴账单截图）。付款昵称、金额、时间与截图仅存入维护者私密核验区，不在公开页面展示。确认后感谢码会回复到「我的反馈」，一键即可激活。", false, true);
             headSub.Name = "ClaimChannelGuideLabel";
             headSub.BackColor = hFill;
             headSub.ForeColor = ControlCenterTokens.SecondaryText(this.palette, dark);

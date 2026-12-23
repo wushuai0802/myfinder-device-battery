@@ -5156,7 +5156,21 @@ static class ControlCenterTests {
             using (var tiny = new Bitmap(24, 24)) tiny.Save(cardFile, System.Drawing.Imaging.ImageFormat.Png);
             File.WriteAllText(Path.Combine(srcData, "api-session.json"), "{\"token\":\"TOPSECRET\"}");
             File.WriteAllText(Path.Combine(skinDir, "skins", "my-skin.json"), "{\"schema\":1,\"id\":\"my-skin\"}");
-            var srcCfg = new AudioBindings { MouseAlias = "MyCustomMouse" };
+            var srcCfg = new AudioBindings {
+                MouseAlias = "MyCustomMouse",
+                SupporterToken = "MF-SUP1.TESTBAKTOKEN.TESTBAKSIG",
+                SupporterActivationLease = "MF-LEASE1.TESTBAKLEASE.SIG",
+                SupporterOffline2faTag = "S0123456789",
+                SupporterOffline2faSecret = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567",
+                SupporterLastQqNumber = "123456789",
+                SupporterVipGroupId = "1141321904",
+                SupporterVipGroupName = "SecretVipGroup",
+                WebhookAlert = new WebhookAlertSettings {
+                    Enabled = true,
+                    Template = "bark",
+                    Url = "https://example.invalid/super-secret-webhook-key"
+                }
+            };
             srcCfg.DeviceCustomCardImages["native:mouse"] = cardFile;
             srcCfg.ShowcaseDevices.Add(new ShowcaseDeviceEntry { Id = "showcase:custom:DEMO01", Name = "Desk Mic", Kind = "mic" });
             DeviceSettings.SaveConfiguration(srcCfg);
@@ -5165,6 +5179,16 @@ static class ControlCenterTests {
             Check(ConfigBackupArchive.ExportBackup(backupFile, out expSum, out expErr), "ConfigBackupArchive.ExportBackup succeeds: " + expErr);
             Check(expSum.CardImageCount == 1 && expSum.SkinCount == 1 && expSum.ShowcaseCount == 1,
                 "ConfigBackupArchive counts exported assets (card=" + expSum.CardImageCount + ", skin=" + expSum.SkinCount + ", showcase=" + expSum.ShowcaseCount + ")");
+            string[] forbiddenSecrets = new[] {
+                "MF-SUP1.TESTBAKTOKEN.TESTBAKSIG",
+                "MF-LEASE1.TESTBAKLEASE.SIG",
+                "S0123456789",
+                "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567",
+                "123456789",
+                "1141321904",
+                "SecretVipGroup",
+                "super-secret-webhook-key"
+            };
             using (var zf = System.IO.Compression.ZipFile.OpenRead(backupFile)) {
                 Check(zf.GetEntry("api-session.json") == null, "ConfigBackupArchive never bundles api-session.json");
                 var se = zf.GetEntry("audio-settings.json");
@@ -5172,14 +5196,53 @@ static class ControlCenterTests {
                     string rawJson = sr.ReadToEnd();
                     Check(rawJson.Replace("\\/", "/").Contains("@managed-card/card-demo.png"), "ConfigBackupArchive relativizes card image path for cross-PC migration");
                 }
+                for (int ei = 0; ei < zf.Entries.Count; ei++) {
+                    var entry = zf.Entries[ei];
+                    if (String.IsNullOrEmpty(entry.Name) || entry.Name.EndsWith(".png", StringComparison.OrdinalIgnoreCase)) continue;
+                    using (var er = new StreamReader(entry.Open(), System.Text.Encoding.UTF8)) {
+                        string content = er.ReadToEnd();
+                        for (int si = 0; si < forbiddenSecrets.Length; si++) {
+                            Check(!content.Contains(forbiddenSecrets[si]),
+                                "ConfigBackupArchive entry " + entry.FullName + " strips secret #" + si);
+                        }
+                    }
+                }
             }
 
-            // Simulate migration to brand-new data directory
+            // Simulate migration to a PC that already has its own activated credentials & webhook
             DeviceSettings.DataDirectoryOverride = dstData;
+            var dstExisting = new AudioBindings {
+                MouseAlias = "OldAlias",
+                SupporterToken = "MF-SUP1.LOCALKEEP.SIG",
+                SupporterActivationLease = "MF-LEASE1.LOCALKEEP.SIG",
+                SupporterOffline2faTag = "C9876543210",
+                SupporterOffline2faSecret = "ZZZZZZZZZZZZZZZZZZZZZZZZZZ234567",
+                SupporterLastQqNumber = "987654321",
+                SupporterVipGroupId = "2241321904",
+                SupporterVipGroupName = "LocalVipGroup",
+                WebhookAlert = new WebhookAlertSettings {
+                    Enabled = true,
+                    Template = "feishu",
+                    Url = "https://example.invalid/local-keep-webhook"
+                }
+            };
+            DeviceSettings.SaveConfiguration(dstExisting);
+            DeviceSettings.UseTransientConfiguration(dstExisting);
             AudioBindings restored; ConfigBackupSummary impSum; string impErr;
             Check(ConfigBackupArchive.ImportBackup(backupFile, out restored, out impSum, out impErr), "ConfigBackupArchive.ImportBackup succeeds: " + impErr);
             Check(restored.MouseAlias == "MyCustomMouse" && impSum.CardImageCount == 1 && File.Exists(restored.DeviceCustomCardImages["native:mouse"]) && restored.DeviceCustomCardImages["native:mouse"].StartsWith(dstData, StringComparison.OrdinalIgnoreCase),
                 "ConfigBackupArchive remaps image path cleanly to destination directory");
+            Check(restored.SupporterToken == "MF-SUP1.LOCALKEEP.SIG"
+                && restored.SupporterActivationLease == "MF-LEASE1.LOCALKEEP.SIG"
+                && restored.SupporterOffline2faTag == "C9876543210"
+                && restored.SupporterOffline2faSecret == "ZZZZZZZZZZZZZZZZZZZZZZZZZZ234567"
+                && restored.SupporterLastQqNumber == "987654321"
+                && restored.SupporterVipGroupId == "2241321904"
+                && restored.SupporterVipGroupName == "LocalVipGroup"
+                && restored.WebhookAlert != null
+                && restored.WebhookAlert.Enabled
+                && restored.WebhookAlert.Url == "https://example.invalid/local-keep-webhook",
+                "ConfigBackupArchive.ImportBackup preserves local credentials and webhook endpoint");
 
             // ZipSlip attack must be rejected
             using (var ez = System.IO.Compression.ZipFile.Open(evilZip, System.IO.Compression.ZipArchiveMode.Create)) {
@@ -6172,6 +6235,116 @@ static class ControlCenterTests {
         }
     }
 
+    static void Phase1AuditHardeningTests() {
+        // 1) P1-10: DPAPI ProtectSupporterSecret fails closed and never downgrades to plaintext on disk
+        string tmpDir = Path.Combine(Path.GetTempPath(), "mf-p1-dpapi-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        string cfgFile = Path.Combine(tmpDir, "audio-settings.json");
+        var origProtect = DeviceSettings.DpapiProtectOverride;
+        var origErr = DeviceSettings.LastSecretProtectionError;
+        try {
+            var seed = new AudioBindings {
+                MouseAlias = "SeedMouse",
+                SupporterToken = "MF-SUP1.DPAPISEED.SIG",
+                SupporterOffline2faTag = "S0123456789",
+                SupporterOffline2faSecret = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+            };
+            DeviceSettings.DpapiProtectOverride = null;
+            DeviceSettings.SaveBindings(cfgFile, seed);
+            string goodDisk = File.ReadAllText(cfgFile, System.Text.Encoding.UTF8);
+            Check(!goodDisk.Contains("MF-SUP1.DPAPISEED.SIG") && goodDisk.Contains("dpapi:v1:"),
+                "baseline SaveBindings encrypts supporter secrets with DPAPI");
+
+            DeviceSettings.DpapiProtectOverride = delegate(byte[] raw) {
+                throw new System.Security.Cryptography.CryptographicException("simulated dpapi failure");
+            };
+            bool threwDirect = false;
+            try { DeviceSettings.ProtectSupporterSecret("MF-SUP1.NEWPLAIN.SIG"); }
+            catch (System.Security.Cryptography.CryptographicException) { threwDirect = true; }
+            Check(threwDirect, "ProtectSupporterSecret throws CryptographicException instead of returning plaintext");
+
+            // Unchanged secret + alias edit retains existing ciphertext without writing plaintext
+            var aliasUpdate = seed.Clone();
+            aliasUpdate.MouseAlias = "UpdatedMouse";
+            DeviceSettings.SaveBindings(cfgFile, aliasUpdate);
+            string keptDisk = File.ReadAllText(cfgFile, System.Text.Encoding.UTF8);
+            Check(keptDisk.Contains("UpdatedMouse") && !keptDisk.Contains("MF-SUP1.DPAPISEED.SIG")
+                && !keptDisk.Contains("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") && keptDisk.Contains("dpapi:v1:")
+                && !String.IsNullOrEmpty(DeviceSettings.LastSecretProtectionError),
+                "SaveBindings keeps existing DPAPI ciphertext when unrelated settings save hits DPAPI outage");
+
+            // Changed secret under DPAPI outage aborts without touching file or leaking plaintext
+            var newSecret = seed.Clone();
+            newSecret.SupporterToken = "MF-SUP1.MUSTNOTLEAK.SIG";
+            bool threwSave = false;
+            try { DeviceSettings.SaveBindings(cfgFile, newSecret); }
+            catch (System.Security.Cryptography.CryptographicException) { threwSave = true; }
+            string afterFailDisk = File.ReadAllText(cfgFile, System.Text.Encoding.UTF8);
+            Check(threwSave && !afterFailDisk.Contains("MF-SUP1.MUSTNOTLEAK.SIG") && !afterFailDisk.Contains("MF-SUP1.DPAPISEED.SIG"),
+                "SaveBindings rejects new secret when DPAPI fails and never writes plaintext");
+        } finally {
+            DeviceSettings.DpapiProtectOverride = origProtect;
+            DeviceSettings.LastSecretProtectionError = origErr;
+            try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true); } catch (IOException) { }
+        }
+
+        // 2) P1-9: offline CLI flags match by args[0] and reject unexpected extra args
+        string cliFlag; bool cliArity;
+        Check(AtkBatteryTray.Program.TryMatchOfflineCliFlag(new[] { "--package-smoke" }, out cliFlag, out cliArity) && cliFlag == "--package-smoke" && cliArity,
+            "TryMatchOfflineCliFlag accepts single --package-smoke");
+        Check(AtkBatteryTray.Program.TryMatchOfflineCliFlag(new[] { "--package-smoke", "extra" }, out cliFlag, out cliArity) && cliFlag == "--package-smoke" && !cliArity,
+            "TryMatchOfflineCliFlag catches --package-smoke with extra argument so app exits non-zero");
+        Check(AtkBatteryTray.Program.TryMatchOfflineCliFlag(new[] { "--audio-broker", "extra" }, out cliFlag, out cliArity) && !cliArity,
+            "TryMatchOfflineCliFlag catches --audio-broker with extra argument");
+        Check(AtkBatteryTray.Program.TryMatchOfflineCliFlag(new[] { "--exit", "extra" }, out cliFlag, out cliArity) && !cliArity,
+            "TryMatchOfflineCliFlag catches --exit with extra argument");
+        Check(AtkBatteryTray.Program.TryMatchOfflineCliFlag(new[] { "--preview", "outDir" }, out cliFlag, out cliArity) && cliArity,
+            "TryMatchOfflineCliFlag accepts --preview with directory argument");
+        Check(!AtkBatteryTray.Program.TryMatchOfflineCliFlag(new[] { "--panel" }, out cliFlag, out cliArity),
+            "TryMatchOfflineCliFlag ignores normal GUI launch flags");
+
+        // 3) P1-3: SupporterQqGroupDialog scales cleanly once at 100%, 150%, and 200% DPI
+        var dpiBadge = new SupporterBadgeInfo("DPI测试", "coffee", "coffee", "咖啡支持者", "2026-12-23");
+        var dpiRes = new SupporterQqJoinCodeResult(true, "1141321904", "My Devices Battery VIP", "MFQQ-ABCDEFGHJK", "591459380", "S0123456789", "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", 1800, false, "", "已生成一次性口令。");
+        float[] scales = new[] { 1f, 1.5f, 2f };
+        int[] minWidths = new[] { 540, 800, 1050 };
+        int[] maxWidths = new[] { 620, 900, 1220 };
+        for (int i = 0; i < scales.Length; i++) {
+            float sc = scales[i];
+            using (var qqDlg = new SupporterQqGroupDialog(ThemePalette.Current(i != 1), i != 1, sc, dpiBadge, "MF-SUP1.DEMO.DEMO", "591459380")) {
+                qqDlg.Opacity = 0;
+                qqDlg.Show();
+                if (sc > 1f) qqDlg.ApplyDpiScale(sc);
+                qqDlg.ApplyJoinCodeResult(dpiRes);
+                Application.DoEvents();
+                int cw = qqDlg.ClientSize.Width;
+                Check(cw >= minWidths[i] && cw <= maxWidths[i],
+                    "SupporterQqGroupDialog width at " + sc + "x is single-scaled (" + cw + ")");
+                var heroLbl = FindByName(qqDlg, "SupporterQqHeaderTitleLabel") as Label;
+                float expectedFont = 15f * sc;
+                Check(heroLbl != null && heroLbl.Font.Size >= expectedFont - 2f && heroLbl.Font.Size <= expectedFont + 3f,
+                    "SupporterQqGroupDialog hero font at " + sc + "x is single-scaled (" + (heroLbl == null ? 0f : heroLbl.Font.Size) + ")");
+                var qqSurf = FindByName(qqDlg, "SupporterQqInputSurface");
+                var fetchB = FindByName(qqDlg, "SupporterQqFetchButton");
+                var resCard = FindByName(qqDlg, "SupporterQqResultCard");
+                var copyGrp = FindByName(qqDlg, "SupporterQqCopyGroupButton");
+                var copyCode = FindByName(qqDlg, "SupporterQqCopyCodeButton");
+                var guideP = FindByName(qqDlg, "SupporterQqGuideLabel");
+                var closeB = FindByName(qqDlg, "SupporterQqCloseButton");
+                Check(resCard != null && resCard.Visible && qqSurf != null && fetchB != null
+                    && copyGrp != null && copyCode != null && guideP != null && closeB != null,
+                    "SupporterQqGroupDialog expanded controls exist at " + sc + "x");
+                Check(qqSurf.Right <= fetchB.Left + 2,
+                    "SupporterQqGroupDialog input surface does not overlap fetch button at " + sc + "x");
+                Check(copyGrp.Bottom <= copyCode.Top + 2,
+                    "SupporterQqGroupDialog split copy buttons do not overlap at " + sc + "x");
+                Check(copyGrp.Right <= resCard.ClientSize.Width + 2 && copyCode.Right <= resCard.ClientSize.Width + 2,
+                    "SupporterQqGroupDialog copy buttons stay inside result card at " + sc + "x");
+                qqDlg.Close();
+            }
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -6225,6 +6398,7 @@ static class ControlCenterTests {
         Run("#3819 Scenes bottom scroll visibility and #3853 taskbar PreferDevicePhoto toggle", Issue3819And3853Regressions);
         Run("Phase 1: 17-kind showcase wall, read-only hardware scanner, 3-layout poster & bilingual matcher", Phase1ShowcaseWallAndPosterTests);
         Run("supporter offline 2FA golden vector, DPAPI round-trip, clear guards, and QQ dialog fallback", SupporterOffline2faTests);
+        Run("Phase 1 audit hardening: DPAPI fail-closed, offline CLI arity, and QQ dialog DPI single-scaling", Phase1AuditHardeningTests);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

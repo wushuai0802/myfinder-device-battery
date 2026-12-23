@@ -642,7 +642,7 @@ namespace AtkBatteryTray {
             comparisonPanel.Controls.Add(comparisonCaption,0,0);
             comparisonPanel.Controls.Add(comparisonRow,0,1);
             descriptionLayout.Controls.Add(comparisonPanel,0,4);
-            var notice=Caption(String.IsNullOrEmpty(relay)?"将打开 GitHub 提交，需要 GitHub 账号":"反馈将通过加密中继直接送达维护者并在「我的反馈」中接收回复。诊断不含序列号和文件路径，请勿在描述或图片里包含个人信息。",false,true);
+            var notice=Caption(String.IsNullOrEmpty(relay)?"将打开 GitHub 提交，需要 GitHub 账号":"反馈将经加密中继提交到公开 GitHub Issue（可在「我的反馈」查看回复）。诊断不含序列号和路径，请勿包含个人隐私、感谢码或密码。",false,true);
             notice.Name="FeedbackNotice";
             notice.AutoSize=false;
             notice.Margin=Padding.Empty;

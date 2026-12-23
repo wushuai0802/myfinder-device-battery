@@ -277,29 +277,38 @@ namespace AtkBattery {
             }
             return total;
         }
-        static void TruncatePartToContiguousPrefix(string partFilePath,string metaPath,string chunksPath,string expectedHashTag,string etag,long totalSize,long chunkSize,HashSet<int> done){
+        static void TryDeleteChunksFile(string chunksPath){
+            try{if(!String.IsNullOrEmpty(chunksPath)&&File.Exists(chunksPath))File.Delete(chunksPath);}
+            catch(IOException ex){SafeDiagnostic.Transition("updates","chunks_del_fb:"+ex.GetType().Name);}
+            catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("updates","chunks_del_fb:"+ex.GetType().Name);}
+        }
+        internal static void TruncatePartToContiguousPrefix(string partFilePath,string metaPath,string chunksPath,string expectedHashTag,string etag,long totalSize,long chunkSize,HashSet<int> done){
             long prefix=0;
             int totalChunks=totalSize>0&&chunkSize>0?(int)((totalSize+chunkSize-1)/chunkSize):0;
             for(int i=0;i<totalChunks;i++){
                 if(!done.Contains(i))break;
                 prefix=Math.Min(totalSize,(i+1)*chunkSize);
             }
-            try{if(!String.IsNullOrEmpty(chunksPath)&&File.Exists(chunksPath))File.Delete(chunksPath);}catch(IOException ex){SafeDiagnostic.Transition("updates","chunks_del_fb:"+ex.GetType().Name);}
-            if(prefix<=0){
+            if(prefix<=0||!File.Exists(partFilePath)){
                 DeletePartFiles(partFilePath,metaPath);
+                TryDeleteChunksFile(chunksPath);
                 return;
             }
             try{
-                if(File.Exists(partFilePath)){
-                    using(var fs=new FileStream(partFilePath,FileMode.Open,FileAccess.Write,FileShare.None)){
-                        fs.SetLength(prefix);
-                        fs.Flush();
-                    }
-                    WritePartMeta(metaPath,expectedHashTag,etag);
+                using(var fs=new FileStream(partFilePath,FileMode.Open,FileAccess.Write,FileShare.None)){
+                    fs.SetLength(prefix);
+                    fs.Flush(true);
                 }
+                WritePartMeta(metaPath,expectedHashTag,etag);
+                TryDeleteChunksFile(chunksPath);
             }catch(IOException ex){
                 SafeDiagnostic.Transition("updates","part_trunc_fb:"+ex.GetType().Name);
                 DeletePartFiles(partFilePath,metaPath);
+                TryDeleteChunksFile(chunksPath);
+            }catch(UnauthorizedAccessException ex){
+                SafeDiagnostic.Transition("updates","part_trunc_fb:"+ex.GetType().Name);
+                DeletePartFiles(partFilePath,metaPath);
+                TryDeleteChunksFile(chunksPath);
             }
         }
         // Returns true if transfer completed; returns false if caller should cleanly fall back to single-stream DownloadResumable.
