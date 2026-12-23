@@ -1617,7 +1617,7 @@ namespace AtkBatteryTray {
         // defer this entry until their modal loop has returned.
         internal void OpenMyFeedback(long number=0){
             if(disposed)return;
-            if(feedbackDialog!=null&&!feedbackDialog.IsDisposed){feedbackDialog.Reload(number);DialogVisibility.RestoreAndActivate(feedbackDialog);return;}
+            if(feedbackDialog!=null&&!feedbackDialog.IsDisposed){feedbackDialog.Reload(number);DialogVisibility.RestoreAndActivate(feedbackDialog);feedbackDialog.TriggerAutoRefresh();return;}
             feedbackDialog=new MyFeedbackDialog(FeedbackReplies,CreateFeedbackReport(),Style.Dark,selected:number,activateSupporterWithDetails:delegate(string token,string lease,string offTag,string offSec,string offGid,string offGname){
                 string norm=SupporterBadgeVerifier.NormalizeTokenInput(token);
                 SupporterBadgeInfo info;string err;
@@ -1639,7 +1639,7 @@ namespace AtkBatteryTray {
                 }catch(Exception ex){
                     SafeDiagnostic.Transition("supporter_activate","save_err:"+ex.GetType().Name);
                 }
-            });
+            },autoRefreshOnOpen:true);
             feedbackDialog.Show();
         }
         internal string UpdateStatus {get{return updates==null?"尚未检查":updates.Status;}}

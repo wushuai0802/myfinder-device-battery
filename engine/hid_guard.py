@@ -292,6 +292,23 @@ def _hyperx_flight_s_write_validator(frame: bytes) -> Optional[str]:
     return None
 
 
+def _langtu_m8led_forbid_write(_frame: bytes) -> Optional[str]:
+    return "langtu_m8led Output write forbidden (Feature 0x06 status query only)"
+
+
+def _langtu_m8led_feature_validator(frame: bytes) -> Optional[str]:
+    if (len(frame) == 41
+            and frame[0] == 0x06
+            and frame[1] == 0x00
+            and frame[3] == 0x81
+            and 1 <= frame[4] <= 255
+            and frame[5:8] == b"\x00\x00\x00"
+            and frame[9:] == b"\x00" * 32
+            and (frame[2], frame[8]) in ((0x00, 0x00), (0x00, 0x03), (0x01, 0x03))):
+        return None
+    return "langtu_m8led non-readonly Feature frame forbidden (allowlist: 41B 06 00 {00|01} 81 <seq> 00 00 00 {00|03} ...)"
+
+
 def _aula_sc360se_write_validator(frame: bytes) -> Optional[str]:
     # Strict allowlist: only the 33-byte read-only status query [0x00, 0x10, 0x00 * 31].
     if len(frame) != 33 or frame[0] != 0x00 or frame[1] != 0x10 or any(frame[2:]):
@@ -856,7 +873,9 @@ PROVIDER_WRITE_CAPABILITIES = MappingProxyType({
     "ikf_headset": QUERY_OUTPUT,
     "keychron": QUERY_BOTH,
     "lamzu": CONTROL_FEATURE,
-    "langtu_m8led": QUERY_FEATURE,
+    "langtu_m8led": replace(QUERY_FEATURE,
+        write_validator=_langtu_m8led_forbid_write,
+        feature_validator=_langtu_m8led_feature_validator),
     "leadjoy_zhiwan": replace(QUERY_OUTPUT,
         write_validator=_leadjoy_zhiwan_write_validator,
         feature_validator=_LEADJOY_ZHIWAN_FORBID_FEATURE),

@@ -964,6 +964,25 @@ class Fa6xPassiveTests(unittest.TestCase):
         with fixture([bytes.fromhex("03 95 40 03 4b")], [info]) as (_, provider):
             self.assertEqual(provider.poll(), [])
 
+    def test_3985_3944_fa65_8k_hs_trailing_space_normalizes_and_reads(self):
+        # Product string with trailing whitespace must still route to sc680_8k_unnumbered
+        # instead of falling into legacy_in10 ("in:03 unproven").
+        for frame_hex, expected_pct in (("03 95 40 01 4b", 75), ("03 10 40 01 63", 99)):
+            info = descriptor(
+                0xFA65,
+                product_string=F.SC680_8K_PRODUCT + "  ",
+                usage_page=0x000A,
+                usage=0x0000,
+                release_number=0x0016,
+                input_report_length=5,
+                input_report_sizes={"0": 5},
+                input_report_proof="descriptor",
+            )
+            with self.subTest(frame=frame_hex), fixture([bytes.fromhex(frame_hex)], [info]) as (bus, provider):
+                st, = provider.poll()
+                self.assertEqual((st.level, st.charging_known, st.verification_level), (expected_pct, False, "C"))
+                self.assertEqual(bus.opened, [info["path"]])
+
 
 if __name__ == "__main__":
     unittest.main()

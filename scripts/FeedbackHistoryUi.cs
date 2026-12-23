@@ -13,11 +13,11 @@ namespace AtkBatteryTray {
         const string EmptyText="还没有在程序里提交过反馈。通过浏览器提交的反馈不会出现在这里。";
         readonly RecordList records;readonly TextBox comments=new TextBox();readonly Label status,emptyRecords,warning;readonly ThemedSection listCard;
         readonly ToolTip recordTip=new ToolTip();
-        readonly ThemedButton refresh,web,supplement,delete,activateBadgeBtn;string detectedSupporterToken;bool canClaimVault;readonly object pendingGate=new object();CancellationTokenSource pending;bool busy,loading;
+        readonly ThemedButton refresh,web,supplement,delete,activateBadgeBtn;string detectedSupporterToken;bool canClaimVault,autoRefreshPending;readonly object pendingGate=new object();CancellationTokenSource pending;bool busy,loading;
         readonly object reloadGate=new object();bool watching,reloadRequested,reloadQueued;int reloadGeneration;
-        internal MyFeedbackDialog(FeedbackReplies service,FeedbackReport snapshot,bool dark,Action<string> openLink=null,long selected=0,Func<string,bool> confirmation=null,Action<string> activateSupporterToken=null,Action<string,string> activateSupporterWithLease=null,Action<string,string,string,string,string,string> activateSupporterWithDetails=null):base(dark){
+        internal MyFeedbackDialog(FeedbackReplies service,FeedbackReport snapshot,bool dark,Action<string> openLink=null,long selected=0,Func<string,bool> confirmation=null,Action<string> activateSupporterToken=null,Action<string,string> activateSupporterWithLease=null,Action<string,string,string,string,string,string> activateSupporterWithDetails=null,bool autoRefreshOnOpen=false):base(dark){
             if(service==null||service.Store==null)throw new ArgumentNullException("service");
-            replies=service;report=snapshot;open=openLink??OpenSafeExternalUrl;activateSupporter=activateSupporterToken;activateSupporterLease=activateSupporterWithLease;activateSupporterDetails=activateSupporterWithDetails;
+            replies=service;report=snapshot;open=openLink??OpenSafeExternalUrl;activateSupporter=activateSupporterToken;activateSupporterLease=activateSupporterWithLease;activateSupporterDetails=activateSupporterWithDetails;autoRefreshPending=autoRefreshOnOpen;
             confirm=confirmation??delegate(string question){return ThemedMessage.Show(this,"删除本地记录",question,MessageBoxButtons.YesNo,MessageBoxDefaultButton.Button2)==DialogResult.Yes;};
             Text="我的反馈";ClientSize=new Size(600,580);ShowInTaskbar=false;FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;MinimizeBox=false;
             var layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=7,Margin=Padding.Empty};layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
@@ -47,6 +47,7 @@ namespace AtkBatteryTray {
             var buttonBar=new HistoryButtonBar(delete,buttons) {Dock=DockStyle.Fill,Margin=Padding.Empty};layout.Controls.Add(buttonBar,0,6);Controls.Add(layout);CancelButton=close;
             ConfigureLayout(layout,buttonBar,delegate(int width){return title.GetPreferredSize(new Size(width,0)).Height+title.Margin.Vertical+notice.GetPreferredSize(new Size(width,0)).Height+notice.Margin.Vertical+(warning.Text.Length==0?0:warning.GetPreferredSize(new Size(width,0)).Height+warning.Margin.Vertical)+listCard.Height+listCard.Margin.Vertical+commentCard.Padding.Vertical+commentCard.Margin.Vertical+5*comments.Font.Height+status.GetPreferredSize(new Size(width,0)).Height+status.Margin.Vertical;});
             StartPosition=FormStartPosition.CenterParent;records.FontChanged+=delegate{SizeRecords();};records.ClientSizeChanged+=delegate{SizeRecords();};
+            Shown+=delegate{if(autoRefreshPending){autoRefreshPending=false;TriggerAutoRefresh();}};
             FormClosing+=delegate{CancelPending();};FormClosed+=delegate{StopWatching();};
             lock(reloadGate)watching=true;
             replies.Store.Changed+=StoreChanged;
@@ -229,9 +230,17 @@ namespace AtkBatteryTray {
                     canClaimVault=true;
                 }
             }
-            activateBadgeBtn.Text=canClaimVault?"一键领取并激活支持者勋章":"一键激活支持者勋章";
+            bool isUpgrade=FeedbackStore.IsSupporterUpgradeRecord(record);
+            activateBadgeBtn.Text=canClaimVault?(isUpgrade?"一键领取并激活新档位":"一键领取并激活支持者勋章"):"一键激活支持者勋章";
             activateBadgeBtn.Visible=!String.IsNullOrEmpty(detectedSupporterToken)||canClaimVault;
             activateBadgeBtn.Enabled=!busy&&(!String.IsNullOrEmpty(detectedSupporterToken)||canClaimVault);
+            if(canClaimVault&&!busy&&(String.IsNullOrEmpty(status.Text)||status.Text=="已刷新。"||status.Text=="正在获取最新处理进度…")){
+                status.Text=isUpgrade?"升档已审核通过！点击右下角蓝色按钮即可一键启用新档位。":"已审核通过！点击右下角蓝色按钮即可一键领取激活。";
+            }
+        }
+        internal void TriggerAutoRefresh(){
+            if(IsDisposed||Disposing||busy||records.Items.Count==0)return;
+            RefreshReplies("正在获取最新处理进度…");
         }
         void ActivateDetectedSupporterToken(){
             if((activateSupporter==null&&activateSupporterLease==null&&activateSupporterDetails==null)||busy)return;
@@ -240,6 +249,7 @@ namespace AtkBatteryTray {
                 if(sel==null||sel.Number<=0||String.IsNullOrEmpty(sel.ReplyKey))return;
                 long issueNum=sel.Number;
                 string rk=sel.ReplyKey;
+                bool isUpgradeClaim=FeedbackStore.IsSupporterUpgradeRecord(sel);
                 busy=true;
                 Buttons();
                 status.Text="正在凭本机凭证私密领取感谢码…";
@@ -269,7 +279,7 @@ namespace AtkBatteryTray {
                             if(activateSupporterDetails!=null)activateSupporterDetails(cleanTok,null,fetched.Offline2faTag,fetched.Offline2faSecret,fetched.Offline2faGroupId,fetched.Offline2faGroupName);
                             else if(activateSupporterLease!=null)activateSupporterLease(cleanTok,null);
                             else activateSupporter(cleanTok);
-                            status.Text="已私密领取并激活支持者勋章！";
+                            status.Text=isUpgradeClaim?"新档位已激活！如需刷新 VIP 群头衔，去「支持项目 → VIP QQ 群」重新获取口令后在群里发 /同步名片。":"已私密领取并激活支持者勋章！";
                             Buttons();
                         });
                         return;
@@ -285,7 +295,7 @@ namespace AtkBatteryTray {
                             if(activateSupporterDetails!=null)activateSupporterDetails(cleanTok,actRes.Lease,tag,sec,gid,gname);
                             else if(activateSupporterLease!=null)activateSupporterLease(cleanTok,actRes.Lease);
                             else activateSupporter(cleanTok);
-                            status.Text=actRes.Message;
+                            status.Text=isUpgradeClaim?"新档位已激活！如需刷新 VIP 群头衔，去「支持项目 → VIP QQ 群」重新获取口令后在群里发 /同步名片。":actRes.Message;
                         } else {
                             if(actRes!=null&&actRes.ErrorCode=="revoked") {
                                 var cur=DeviceSettings.Current;
@@ -355,7 +365,10 @@ namespace AtkBatteryTray {
             catch(InvalidOperationException ex){SafeDiagnostic.Transition("feedback_ui","poll_invoke:"+ex.GetType().Name);}
         }
         void RefreshReplies(){
-            if(busy)return;busy=true;Buttons();status.Text="正在检查回复…";
+            RefreshReplies("正在检查回复…");
+        }
+        void RefreshReplies(string pendingText){
+            if(busy)return;busy=true;Buttons();status.Text=pendingText;
             CancellationTokenSource cancellation=null;bool queued=false;
             try{
                 cancellation=new CancellationTokenSource();

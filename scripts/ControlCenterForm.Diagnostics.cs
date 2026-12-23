@@ -23,6 +23,33 @@ namespace AtkBatteryTray {
             }
         }
 
+        internal static FeedbackRecord FindLatestSupporterClaimRecord(FeedbackStore store, bool upgradeOnly = false, DateTime? nowUtc = null) {
+            if (store == null) return null;
+            var snap = store.Snapshot();
+            if (snap == null || snap.Records == null) return null;
+            DateTime cutoff = (nowUtc ?? DateTime.UtcNow).AddDays(-14);
+            FeedbackRecord bestOpen = null;
+            FeedbackRecord bestReady = null;
+            for (int i = 0; i < snap.Records.Count; i++) {
+                var r = snap.Records[i];
+                if (r == null || r.Number <= 0) continue;
+                bool match = upgradeOnly ? FeedbackStore.IsSupporterUpgradeRecord(r) : FeedbackStore.IsSupporterClaimRecord(r);
+                if (!match) continue;
+                if (r.CreatedAt < cutoff && !String.Equals(r.State, "open", StringComparison.OrdinalIgnoreCase)) continue;
+                if (!String.Equals(r.State, "closed", StringComparison.OrdinalIgnoreCase)) {
+                    if (bestOpen == null || r.CreatedAt > bestOpen.CreatedAt) bestOpen = r;
+                } else if (r.Unread > 0 || (r.Comments != null && r.Comments.Exists(delegate(FeedbackComment c) { return c != null && c.Author == "maintainer"; }))) {
+                    if (bestReady == null || r.CreatedAt > bestReady.CreatedAt) bestReady = r;
+                }
+            }
+            if (bestReady != null && (bestOpen == null || bestReady.CreatedAt >= bestOpen.CreatedAt)) return bestReady;
+            return bestOpen ?? bestReady;
+        }
+
+        static bool HasMaintainerReply(FeedbackRecord record) {
+            return record != null && record.Comments != null && record.Comments.Exists(delegate(FeedbackComment c) { return c != null && c.Author == "maintainer"; });
+        }
+
         void OpenSupporterClaimDialog(bool startUpgrade = false) {
             if (closing || IsDisposed) return;
             string code = CurrentSupporterClaimCode;
@@ -35,9 +62,10 @@ namespace AtkBatteryTray {
             string initOldQq = (startUpgrade && pref != null) ? pref.SupporterLastQqNumber : null;
             using (var dlg = new SupporterClaimDialog(palette, dark, code, owner.FeedbackReplies.Store, startUpgrade, initOldTier, initNick, initOldQq)) {
                 if (dlg.ShowDialog(this) == DialogResult.OK) {
+                    RebuildCurrentPage();
                     ShowNotice(startUpgrade
-                        ? "补差价升档登记已发送！维护者核对后将签发新档位感谢码并通知到「我的反馈」"
-                        : "登记已发送！维护者通常当日内完成核对，核对后将存入私密领取通道并通知到「我的反馈」");
+                        ? "升档登记已提交！审核通过后会自动提醒，也可随时点「查看升档进度」一键启用新档位。"
+                        : "登记已提交！审核通过后会自动提醒，也可随时点「查看登记进度」一键领取。");
                 }
             }
         }
@@ -547,6 +575,15 @@ namespace AtkBatteryTray {
                 qqGroupBtn.Name = "OpenSupporterQqGroupButton";
                 qqGroupBtn.Margin = Sp(0, 0, 8, 4);
                 actionRow.Controls.Add(qqGroupBtn);
+                var latestUpgrade = FindLatestSupporterClaimRecord(owner.FeedbackReplies.Store, true);
+                if (latestUpgrade != null && !activeBadge.IsFounder) {
+                    bool upReady = String.Equals(latestUpgrade.State, "closed", StringComparison.OrdinalIgnoreCase) || HasMaintainerReply(latestUpgrade);
+                    long upNum = latestUpgrade.Number;
+                    var upStatusBtn = CreateActionButton(upReady ? "领取新档位" : "查看升档进度", delegate { owner.OpenMyFeedback(upNum); }, false, upReady, upReady ? "sparkles" : null);
+                    upStatusBtn.Name = "OpenSupporterClaimStatusButton";
+                    upStatusBtn.Margin = Sp(0, 0, 8, 4);
+                    actionRow.Controls.Add(upStatusBtn);
+                }
                 if (!activeBadge.IsFounder) {
                     var upgradeBtn = CreateActionButton("补差价升档", delegate { OpenSupporterClaimDialog(true); }, false, true, "sparkles");
                     upgradeBtn.Name = "UpgradeSupporterTierButton";
@@ -617,7 +654,7 @@ namespace AtkBatteryTray {
                 };
                 var claimLbl = new Label {
                     Name = "SupporterClaimCodeLabel",
-                    Text = "领取步骤：① 微信扫码赞赏（无需填写备注） → ② 点击下方「已赞赏？登记领取感谢码」填写付款微信昵称与时间",
+                    Text = "2 步完成：① 微信扫码赞赏（无需填写备注） → ② 点下方登记按钮填付款信息，审核后可在「我的反馈」一键领取",
                     Font = subFont,
                     ForeColor = ControlCenterTokens.SecondaryText(palette, dark),
                     BackColor = cardSurface,
@@ -640,10 +677,19 @@ namespace AtkBatteryTray {
                 var claimBtn = CreateActionButton("已赞赏？登记领取感谢码", delegate { OpenSupporterClaimDialog(); }, false, true, "sparkles");
                 claimBtn.Name = "ClaimSupporterTokenButton";
                 claimBtn.Margin = Sp(0, 0, 8, 4);
+                activateRow.Controls.Add(claimBtn);
+                var latestClaim = FindLatestSupporterClaimRecord(owner.FeedbackReplies.Store, false);
+                if (latestClaim != null) {
+                    bool claimReady = String.Equals(latestClaim.State, "closed", StringComparison.OrdinalIgnoreCase) || HasMaintainerReply(latestClaim);
+                    long claimNum = latestClaim.Number;
+                    var claimStatusBtn = CreateActionButton(claimReady ? "一键领取感谢码" : "查看登记进度", delegate { owner.OpenMyFeedback(claimNum); }, false, claimReady, claimReady ? "sparkles" : null);
+                    claimStatusBtn.Name = "OpenSupporterClaimStatusButton";
+                    claimStatusBtn.Margin = Sp(0, 0, 8, 4);
+                    activateRow.Controls.Add(claimStatusBtn);
+                }
                 var activateBtn = CreateActionButton("已有感谢码？点此激活", delegate { OpenSupporterTokenDialog(); });
                 activateBtn.Name = "ActivateSupporterTokenButton";
                 activateBtn.Margin = Sp(0, 0, 0, 4);
-                activateRow.Controls.Add(claimBtn);
                 activateRow.Controls.Add(activateBtn);
                 footBar.Controls.Add(activateRow, 0, 1);
 

@@ -56,6 +56,18 @@ class MoondropProvider(BatteryHidProvider):
             self._diag.append("no eligible GM01 Pro collection or HID backend; not opened; nothing sent")
         return result
 
+    @staticmethod
+    def _ff02_provably_lacks_4b(info):
+        """True only when both IN/OUT maps are non-empty proven dicts and neither declares 0x4B."""
+        in_sizes = info.get("input_report_sizes")
+        out_sizes = info.get("output_report_sizes")
+        key = str(REPORT_ID)
+        return (
+            isinstance(in_sizes, dict) and bool(in_sizes)
+            and isinstance(out_sizes, dict) and bool(out_sizes)
+            and key not in in_sizes and key not in out_sizes
+        )
+
     def _pick(self, infos):
         candidates = [info for info in infos
                       if (info.get("vendor_id"), info.get("product_id")) == (VID, 0x0133)
@@ -63,10 +75,11 @@ class MoondropProvider(BatteryHidProvider):
         if not candidates:
             self._diag.append("missing eligible GM01 Pro collection; not opened; nothing sent")
             return None
-        # Preserve the original fail-closed rule for duplicate raw FF02 paths,
-        # even if one lacks proof or a valid consumer collection also exists.
-        if sum((info.get("usage_page"), info.get("usage")) == COLLECTION
-               for info in candidates) > 1:
+        # Preserve fail-closed for duplicate raw FF02 paths unless every FF02
+        # collection is completely proven (non-empty IN/OUT maps) to lack 4B (#3966).
+        ff02 = [info for info in candidates
+                if (info.get("usage_page"), info.get("usage")) == COLLECTION]
+        if len(ff02) > 1 and not all(self._ff02_provably_lacks_4b(info) for info in ff02):
             self._diag.append("missing or ambiguous FF02:0002 collection; not opened; nothing sent")
             return None
         failures = []

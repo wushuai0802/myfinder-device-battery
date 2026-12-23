@@ -60,6 +60,7 @@ namespace AtkBattery {
     [DataContract] internal sealed class FeedbackRepliesRequest {
         [DataMember(Name="schema")] public int Schema=1;
         [DataMember(Name="numbers")] public long[] Numbers;
+        [DataMember(Name="fresh",EmitDefaultValue=false)] public bool? Fresh;
     }
     [DataContract] internal sealed class FeedbackRepliesResponse {
         [DataMember(Name="schema",IsRequired=true)] public int Schema;
@@ -120,6 +121,13 @@ namespace AtkBattery {
             double idle=(now-record.LastActivityAt).TotalDays;
             if(idle>=90)return null;
             if(record.State=="closed")return record.ClosedFollowupDone?(DateTime?)null:(record.ClosedAt??now).AddHours(24);
+            if(FeedbackStore.IsSupporterClaimRecord(record)){
+                double ageHours=(now-record.CreatedAt).TotalHours;
+                if(ageHours<2.0){
+                    double ageMin=(now-record.CreatedAt).TotalMinutes;
+                    return ageMin<15.0?now.AddMinutes(2):ageMin<60.0?now.AddMinutes(5):now.AddMinutes(15);
+                }
+            }
             return now.AddHours(idle>=30?168:6*(0.8+0.4*SafeUnit(random)));
         }
         internal static void Failed(FeedbackRecord record,DateTime now,DateTime? retry){
@@ -196,7 +204,7 @@ namespace AtkBattery {
                     token.ThrowIfCancellationRequested();if(automatic&&!enabled())break;
                     var batch=due.GetRange(start,Math.Min(10,due.Count-start));var numbers=batch.ConvertAll(delegate(FeedbackRecord r){return r.Number;}).ToArray();
                     FeedbackRepliesResponse reply=null;DateTime? retry=null;bool pause=false;
-                    byte[] body=FeedbackProtocol.Json(new FeedbackRepliesRequest {Numbers=numbers});
+                    byte[] body=FeedbackProtocol.Json(new FeedbackRepliesRequest {Numbers=numbers,Fresh=!automatic?(bool?)true:null});
                     try{
                         token.ThrowIfCancellationRequested();
                         using(var timeout=CancellationTokenSource.CreateLinkedTokenSource(token)){

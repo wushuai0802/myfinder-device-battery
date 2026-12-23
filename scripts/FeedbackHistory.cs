@@ -138,11 +138,19 @@ namespace AtkBattery {
             Change(delegate(FeedbackData next){next.Records.Add(new FeedbackRecord {CreationId=id,Category=category,Summary=FeedbackInput.Prefix(summary,Math.Min(60,summary.Length)),ReplyKey=key,CreatedAt=now,LastActivityAt=now,NextCheckAt=now});});return id;
         }
         internal void CancelCreation(string id){Change(delegate(FeedbackData next){next.Records.RemoveAll(delegate(FeedbackRecord r){return r.Number==0&&r.CreationId==id;});});}
+        internal static bool IsSupporterClaimRecord(FeedbackRecord record){
+            if(record==null||record.Number<=0)return false;
+            string s=record.Summary??"";
+            return s.IndexOf("[赞赏感谢码登记]",StringComparison.Ordinal)>=0||s.IndexOf("[赞赏升档登记]",StringComparison.Ordinal)>=0;
+        }
+        internal static bool IsSupporterUpgradeRecord(FeedbackRecord record){
+            return record!=null&&record.Number>0&&(record.Summary??"").IndexOf("[赞赏升档登记]",StringComparison.Ordinal)>=0;
+        }
         internal void CompleteCreation(string id,FeedbackResult result,DateTime now){Change(delegate(FeedbackData next){
             var record=next.Records.Find(delegate(FeedbackRecord r){return r.CreationId==id;});if(record==null)throw new InvalidDataException("Missing feedback creation.");
             next.Records.RemoveAll(delegate(FeedbackRecord r){return r!=record&&r.Number==result.Number;});
             record.Number=result.Number;record.Url=result.Url;record.CreationId=null;if(!result.ReplyAccess)record.ReplyKey=null;
-            record.CanSupplement=result.ReplyAccess;record.NextCheckAt=now.AddHours(6);
+            record.CanSupplement=result.ReplyAccess;record.NextCheckAt=IsSupporterClaimRecord(record)?now.AddMinutes(2):now.AddHours(6);
         });}
         static bool HasUnsafePath(string filePath){
             string full=Path.GetFullPath(filePath);

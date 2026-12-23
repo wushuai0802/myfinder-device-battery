@@ -148,6 +148,33 @@ static class WirelessTests {
             VisualDesign.HighContrastOverride=null;
             var system=Device("4","keyboard",70);system.SourceQuality="system_property";system.QueriedAtUtc=DateTime.UtcNow.ToString("o");
             var systemView=WirelessLayout.View(system);
+            // #3953: a silent cached charging device (e.g. switched off on dock) must NOT be
+            // artificially kept Fresh=true, Charging=false by activity from another mouse.
+            {
+                DateTime nowUtc=new DateTime(2026,12,23,16,0,0,DateTimeKind.Utc);
+                var dockMouse=new WirelessDevice {
+                    Id="rapoo-vt3s-dock",Name="Rapoo VT3S PRO V2",Kind="mouse",Provider="rapoo",
+                    Percent=1,Online=true,Fresh=false,Charging=true,MeasurementState="cached",
+                    ConnectionState="connected",
+                    ConfirmedAtUtc=nowUtc.AddMinutes(-5).ToString("o"),
+                    ChargingCheckedAtUtc=nowUtc.AddMinutes(-5).ToString("o")
+                };
+                var dockView=WirelessLayout.View(dockMouse,nowUtc,true,nowUtc.AddSeconds(-5));
+                Check(!dockView.Fresh&&!dockView.Charging,"#3953 stale cached charging mouse stays non-fresh despite other mouse activity");
+                var notifier=new BatteryNotifier(new LowBatteryPolicy());
+                var batch=new BatteryAlertBatch();
+                var sev=notifier.ObserveDevice(dockMouse.Id,dockMouse.Id,dockMouse.Name,dockView,true,new AudioBindings {LowBatteryNotifications=true,CriticalBatteryNotifications=true,CriticalThreshold=10,WarningThreshold=20},null,nowUtc,batch,"mouse","rapoo");
+                Check(sev==BatteryAlertSeverity.None&&batch.CriticalMessages.Count==0&&batch.WarningMessages.Count==0,"#3953 stale cached charging mouse never fires critical/low battery alert");
+
+                var liveMouse=new WirelessDevice {
+                    Id="active-discharging",Name="Active Mouse",Kind="mouse",Provider="rapoo",
+                    Percent=50,Online=true,Fresh=false,Charging=false,MeasurementState="cached",
+                    ConnectionState="connected",
+                    ConfirmedAtUtc=nowUtc.AddMinutes(-5).ToString("o")
+                };
+                var liveView=WirelessLayout.View(liveMouse,nowUtc,true,nowUtc.AddSeconds(-5));
+                Check(liveView.Fresh&&!liveView.Charging,"normal discharging mouse still holds fresh on active input");
+            }
             Check(systemView.Fresh&&systemView.SystemProvided&&systemView.Tooltip.Contains("系统提供")&&WirelessLayout.Subtitle(system,systemView).Contains("最近查询")&&!new LowBatteryPolicy().Observe("bt",new BatteryView {Percent=10,Fresh=true,SystemProvided=true},true),"connected Windows-provided Bluetooth battery renders colored while preserving system attribution and suppressing OS-cached low-battery alerts");
             system.Online=false;Check(!WirelessLayout.View(system).Fresh&&WirelessLayout.View(system).SystemProvided,"disconnected Windows-provided battery turns gray immediately");
             system.Online=true;system.MeasurementState="cached";Check(!WirelessLayout.View(system).Fresh,"cached miss-grace Bluetooth reading does not claim live color");

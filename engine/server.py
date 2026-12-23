@@ -430,6 +430,7 @@ CHARGING_TWINS = {
     (0x3837, 0x402A): (0x3837, 0x1016),   # MCHOSE V7: cable / shared 1K receiver (#2250, name-guarded)
     (0x0B05, 0x1B82): (0x0B05, 0x1B84),   # ROG Pelta: USB-C cable / 2.4G dongle (#2619)
     (0x054C, 0x0FAE): (0x054C, 0x0FAF),   # Sony INZONE Mouse-A: cable / 2.4G dongle (#2240)
+    (0xB6A4, 0x4000): (0xB6A4, 0x4001),   # Lingbao M8: cable / 2.4G dongle (#3982)
 }
 
 # Pairs whose receiver PID is shared across multiple models must also match exact card names.

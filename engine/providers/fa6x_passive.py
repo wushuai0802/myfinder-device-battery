@@ -208,9 +208,13 @@ def parse_kp_8k_unnumbered_battery(raw, *, allow_in10_models=False):
     return raw[4]
 
 
+def _norm_product(info):
+    return "".join(ch for ch in str(info.get("product_string") or "") if ch.isprintable()).strip()
+
+
 def is_sc680_8k_receiver(info):
     return (info.get("vendor_id") == VID and info.get("product_id") == 0xFA65
-            and info.get("product_string") == SC680_8K_PRODUCT)
+            and _norm_product(info) == SC680_8K_PRODUCT)
 
 
 def legacy_release(info):
@@ -278,7 +282,7 @@ class Fa6xPassiveProvider(Provider):
             info = candidates[0]
         maximum, sizes = info.get("input_report_length"), info.get("input_report_sizes")
         if (info.get("fa6x_variant") == "legacy_in10"
-                and info.get("product_string") == "Inphic IN10"
+                and _norm_product(info) == "Inphic IN10"
                 and info.get("release_number") == 0x0016
                 and isinstance(sizes, dict) and "0" in sizes):
             # #2039 live Inphic IN10 (1D57:FA65 ver=0016) descriptor proves unnumbered 5-byte 000A:0000.
@@ -289,7 +293,7 @@ class Fa6xPassiveProvider(Provider):
                 return None
             return dict(info, fa6x_variant="legacy_in10_unnumbered")
         if (info.get("fa6x_variant") == "legacy_in10"
-                and info.get("product_string") in INPHIC_8K_LEGACY_PRODUCTS
+                and _norm_product(info) in INPHIC_8K_LEGACY_PRODUCTS
                 and info.get("release_number") == KP_8K_LEGACY_RELEASE
                 and isinstance(sizes, dict) and "0" in sizes):
             # #2086 Inphic KP 8K & #2101 Inphic 2.4G 8K Receiver (1D57:FA65 ver=0116)
@@ -322,7 +326,7 @@ class Fa6xPassiveProvider(Provider):
             return info
         if info.get("fa6x_variant") != "legacy_in10" and info.get("product_id") == 0xFA2A:
             if (info.get("release_number") != M800_MINI_FA2A_RELEASE
-                    or info.get("product_string") != M800_MINI_FA2A_PRODUCT
+                    or _norm_product(info) != M800_MINI_FA2A_PRODUCT
                     or type(info.get("interface_number")) is not int
                     or info.get("interface_number") != M800_MINI_FA2A_INTERFACE
                     or (info.get("usage_page"), info.get("usage")) != (0x000A, 0)):
@@ -422,13 +426,13 @@ class Fa6xPassiveProvider(Provider):
                           else parse_battery(raw, info["product_id"]))
                 if (parsed is None and variant not in ("legacy_in10", "legacy_in10_unnumbered")
                         and info.get("product_id") == 0xFA60
-                        and info.get("product_string") == IN9_PRO_FA60_PRODUCT
+                        and _norm_product(info) == IN9_PRO_FA60_PRODUCT
                         and info.get("release_number") == IN9_PRO_FA60_RELEASE
                         and info.get("interface_number") == IN9_PRO_FA60_INTERFACE):
                     parsed = parse_in9_pro_fa60_battery(raw)
                 if (parsed is None and variant not in ("legacy_in10", "legacy_in10_unnumbered")
                         and info.get("product_id") == 0xFA60
-                        and info.get("product_string") == SC680_FA60_PRODUCT
+                        and _norm_product(info) == SC680_FA60_PRODUCT
                         and (info.get("usage_page"), info.get("usage")) == (0x000A, 0x0000)):
                     parsed = parse_sc680_fa60_battery(raw)
             if parsed is not None:
@@ -535,7 +539,7 @@ class Fa6xPassiveProvider(Provider):
                 if (info["product_id"] == 0xFA60
                         and model == M800_MINI_MODEL
                         and info.get("release_number") == M800_MINI_FA60_RELEASE
-                        and info.get("product_string") == M800_MINI_FA60_PRODUCT):
+                        and _norm_product(info) == M800_MINI_FA60_PRODUCT):
                     device_name = M800_MINI_NAME
                 received = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
                 status = DeviceStatus(

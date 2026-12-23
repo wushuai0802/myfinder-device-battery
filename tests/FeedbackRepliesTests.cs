@@ -1135,6 +1135,54 @@ static class FeedbackRepliesTests {
         rbSvc.Poll(true,null,CancellationToken.None);
         Check(rbHttp.Bodies.Count==1,"automatic Poll recovers after backward clock rollback past startedAt");
     }
+    static void SupporterClaimRefreshAndFastSchedule(){
+        // 1. Supporter claim records use fast schedule in first 2h; ordinary feedback remains 6h.
+        var claimRec=new FeedbackRecord {Number=101,Url=FeedbackClient.IssueUrl(101),Category="other",Summary="[赞赏感谢码登记][MF-1111] 昵称",ReplyKey=FeedbackProtocol.NewKey(),CanSupplement=true,CreatedAt=Start,LastActivityAt=Start,NextCheckAt=Start};
+        var upgradeRec=new FeedbackRecord {Number=102,Url=FeedbackClient.IssueUrl(102),Category="other",Summary="[赞赏升档登记][MF-2222] 昵称",ReplyKey=FeedbackProtocol.NewKey(),CanSupplement=true,CreatedAt=Start,LastActivityAt=Start,NextCheckAt=Start};
+        Check(FeedbackStore.IsSupporterClaimRecord(claimRec)&&!FeedbackStore.IsSupporterUpgradeRecord(claimRec),"detects supporter claim record");
+        Check(FeedbackStore.IsSupporterClaimRecord(upgradeRec)&&FeedbackStore.IsSupporterUpgradeRecord(upgradeRec),"detects supporter upgrade record");
+        Check(!FeedbackStore.IsSupporterClaimRecord(Record(103)),"ordinary feedback is not a supporter claim record");
+        Check(FeedbackSchedule.Next(claimRec,Start.AddMinutes(5),0.5)==Start.AddMinutes(7),"claim <15m polls in 2m");
+        Check(FeedbackSchedule.Next(claimRec,Start.AddMinutes(30),0.5)==Start.AddMinutes(35),"claim <60m polls in 5m");
+        Check(FeedbackSchedule.Next(claimRec,Start.AddMinutes(90),0.5)==Start.AddMinutes(105),"claim <120m polls in 15m");
+        Check(FeedbackSchedule.Next(claimRec,Start.AddHours(3),0.5)==Start.AddHours(9),"claim >=2h returns to 6h schedule");
+
+        var createStore=new FeedbackStore(null);
+        string cid=createStore.BeginCreation("other","[赞赏升档登记][MF-3333] 测试",FeedbackProtocol.NewKey(),Start);
+        createStore.CompleteCreation(cid,new FeedbackResult(FeedbackResultKind.Success,202,FeedbackClient.IssueUrl(202),true),Start);
+        Check(createStore.Find(202).NextCheckAt==Start.AddMinutes(2),"CompleteCreation schedules supporter claim first poll in 2m");
+
+        // 2. Manual refresh sets fresh=true; automatic poll omits fresh.
+        var store=Store(claimRec);
+        var http=new Http {Reply=delegate{return Replies(Item(101));}};
+        DateTime clk=Start.AddMinutes(10);
+        var svc=Service(store,http,delegate{return clk;});
+        svc.Poll(false,null,CancellationToken.None);
+        var manualFields=Fields(http.Bodies[0]);
+        Check(manualFields.ContainsKey("fresh")&&(bool)manualFields["fresh"]==true,"manual poll sends fresh=true");
+        store.Change(delegate(FeedbackData d){d.Records[0].NextCheckAt=Start;});
+        clk=Start.AddMinutes(20);
+        svc.Poll(true,null,CancellationToken.None);
+        var autoFields=Fields(http.Bodies[1]);
+        Check(!autoFields.ContainsKey("fresh"),"automatic poll omits fresh");
+        Check(ControlCenterForm.FindLatestSupporterClaimRecord(store,false,Start.AddMinutes(1))==null?false:ControlCenterForm.FindLatestSupporterClaimRecord(store,false,Start.AddMinutes(1)).Number==101,"FindLatestSupporterClaimRecord finds open claim");
+
+        // 3. autoRefreshOnOpen triggers manual refresh on dialog Shown and shows upgrade button text when ready.
+        var upStore=Store(upgradeRec);
+        var upHttp=new Http {Reply=delegate{
+            var closed=Item(102,Comment("77","maintainer","已放入私密领取通道，点击一键领取"));
+            closed.State="closed";closed.CanSupplement=false;
+            return Replies(closed);
+        }};
+        var upSvc=Service(upStore,upHttp,delegate{return clk;});
+        using(var dialog=new MyFeedbackDialog(upSvc,Report(),false,delegate{},102,activateSupporterToken:delegate{},autoRefreshOnOpen:true)){
+            dialog.Opacity=0;dialog.Show();
+            Pump(delegate{return upHttp.Bodies.Count==1&&Find<Button>(dialog,"ActivateSupporterFromReply").Visible;});
+            Check(upHttp.Bodies.Count==1&&(bool)Fields(upHttp.Bodies[0])["fresh"]==true,"autoRefreshOnOpen sends fresh=true on open");
+            Check(Find<Button>(dialog,"ActivateSupporterFromReply").Text=="一键领取并激活新档位","upgrade claim button copy matches upgrade state");
+            dialog.Close();
+        }
+    }
     [STAThread] static int Main(string[] args){
         output=Path.GetFullPath(args[0]);Directory.CreateDirectory(output);Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);NativeDisplay.EnableDpiAwareness();Application.EnableVisualStyles();
         Run("store changes and no-op read persistence",StoreChanges);
@@ -1150,6 +1198,7 @@ static class FeedbackRepliesTests {
         Run("feedback store reparse path protection",ReparsePathProtection);
         Run("history UI worker exception recovery and null guards",HistoryUiExceptionAndNullGuards);
         Run("protocol read limits, retry horizon, NaN jitter, clock rollback and supplement validation",RepliesProtocolAndClockRollbackHardening);
+        Run("supporter claim fast schedule, fresh manual refresh and auto-refresh UX",SupporterClaimRefreshAndFastSchedule);
         Console.WriteLine(checks+" feedback reply checks, "+failures+" failed groups; fake transport only");return failures==0?0:1;
     }
 }

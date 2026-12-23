@@ -289,6 +289,31 @@ class MoondropTests(unittest.TestCase):
                     self.assertEqual(bus.reads, [])
                 self.assertNotIn("private-device-path", " ".join(provider.diagnostics()))
 
+    def test_issue3966_two_proven_non_4b_ff02_select_unique_consumer_4b(self):
+        ff02_a = entry(path=b"gm01-ff02-mi03", input_report_length=65, output_report_length=65,
+                       input_report_sizes={"0": 65}, output_report_sizes={"0": 65})
+        ff02_b = entry(path=b"gm01-ff02-mi04", input_report_length=64, output_report_length=64,
+                       input_report_sizes={"2": 64}, output_report_sizes={"2": 64})
+        vol = consumer_entry(path=b"gm01-vol", input_report_length=3, output_report_length=0,
+                             input_report_sizes={"1": 3}, output_report_sizes={})
+        bat = consumer_entry(path=b"gm01-bat")
+        with fixture([reply(68)], [ff02_a, ff02_b, vol, bat]) as bus:
+            status, = P().poll()
+        self.assertEqual((status.level, status.kind, status.charging_known, status.verification_level),
+                         (68, "headset", False, "C"))
+        self.assertEqual(bus.opened, [bat["path"]])
+        self.assertEqual(bus.writes, [M.make_request(64)])
+
+        # Fail-closed remains whenever any FF02 lacks proof or declares 0x4B ("75").
+        for bad_ff02 in (
+            dict(ff02_a, input_report_sizes=None),
+            dict(ff02_a, output_report_sizes={}),
+            dict(ff02_b, input_report_sizes={"75": 64}),
+        ):
+            with self.subTest(bad_ff02=bad_ff02), fixture([reply(68)], [bad_ff02, ff02_b if bad_ff02 is not ff02_b else ff02_a, vol, bat]) as bus:
+                self.assertEqual(P().poll(), [])
+                self.assertEqual((bus.opened, bus.writes, bus.reads), ([], [], []))
+
 
 if __name__ == "__main__":
     unittest.main()

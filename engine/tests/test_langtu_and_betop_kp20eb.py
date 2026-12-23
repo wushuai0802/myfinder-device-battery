@@ -87,6 +87,63 @@ class LangtuM8LedTests(unittest.TestCase):
         self.assertEqual(dev.opened, [])
         self.assertEqual(dev.sent_features, [])
 
+    def test_lingbao_m8_wireless_wired_and_hid_guard(self):
+        import hid_guard
+        import server
+
+        # 2.4G wireless B6A4:4001 live (85%, not charging) and asleep (byte[9]==0)
+        req_4001 = m8.make_request(1, pid=0x4001)
+        self.assertEqual(len(req_4001), 41)
+        self.assertEqual(req_4001[:9], [0x06, 0x00, 0x00, 0x81, 0x01, 0x00, 0x00, 0x00, 0x03])
+        self.assertEqual(req_4001[9:], [0] * 32)
+        rep_live = bytearray(41)
+        rep_live[0], rep_live[3], rep_live[9], rep_live[10] = 0x06, 0x81, 0x01, 85
+        dev_w = FeatureDevice(feature_replies=[bytes(rep_live)])
+        info_4001 = self._entry(product_id=0x4001, physical_id=r"pnp:usb\vid_b6a4&pid_4001\rx1")
+        with patch.object(m8.hidlist, "enumerate", return_value=[info_4001]), \
+             patch.object(m8.hid, "device", return_value=dev_w), \
+             patch.object(m8.time, "sleep", lambda *_: None):
+            st, = m8.LangtuM8LedProvider().poll()
+        self.assertEqual((st.name, st.level, st.charging, st.charging_known, st.wake_on_input),
+                         ("凌豹 M8", 85, False, True, True))
+        self.assertEqual(len(dev_w.feature_gets), 1)  # no seed read for Lingbao M8
+
+        rep_asleep = bytearray(41)
+        rep_asleep[0], rep_asleep[3], rep_asleep[9], rep_asleep[10] = 0x06, 0x81, 0x00, 85
+        self.assertIsNone(m8.parse_reply(bytes(rep_asleep), pid=0x4001))
+
+        # Charging bit on 4001 (0xD0 -> 80%, charging=True)
+        rep_chg = bytearray(41)
+        rep_chg[0], rep_chg[3], rep_chg[9], rep_chg[10] = 0x06, 0x81, 0x01, 0xD0
+        dev_chg = FeatureDevice(feature_replies=[bytes(rep_chg)])
+        with patch.object(m8.hidlist, "enumerate", return_value=[info_4001]), \
+             patch.object(m8.hid, "device", return_value=dev_chg), \
+             patch.object(m8.time, "sleep", lambda *_: None):
+            st_chg, = m8.LangtuM8LedProvider().poll()
+        self.assertEqual((st_chg.level, st_chg.charging, st_chg.charging_known), (80, True, True))
+
+        # Wired node B6A4:4000 always reports charging=True
+        info_4000 = self._entry(product_id=0x4000, path=b"m8-wired", physical_id=r"pnp:usb\vid_b6a4&pid_4000\c1")
+        rep_wired = bytearray(41)
+        rep_wired[0], rep_wired[3], rep_wired[9], rep_wired[10] = 0x06, 0x81, 0x00, 62
+        dev_wired = FeatureDevice(feature_replies=[bytes(rep_wired)])
+        with patch.object(m8.hidlist, "enumerate", return_value=[info_4000]), \
+             patch.object(m8.hid, "device", return_value=dev_wired), \
+             patch.object(m8.time, "sleep", lambda *_: None):
+            st_wired, = m8.LangtuM8LedProvider().poll()
+        self.assertEqual((st_wired.name, st_wired.level, st_wired.charging, st_wired.charging_known, st_wired.wake_on_input),
+                         ("凌豹 M8", 62, True, True, False))
+
+        # hid_guard allowlist enforces read-only Feature 0x81 frames and forbids Output write()
+        pol = hid_guard.policy_for("langtu_m8led", allowed_paths=hid_guard.UNRESTRICTED_PATHS)
+        for pid in (0x40C1, 0x4101, 0x4001, 0x4000):
+            self.assertIsNone(pol.feature_validator(bytes(m8.make_request(5, pid=pid))))
+        bad_feat = bytearray(m8.make_request(5, pid=0x4001))
+        bad_feat[3] = 0x02
+        self.assertIsNotNone(pol.feature_validator(bytes(bad_feat)))
+        self.assertIsNotNone(pol.write_validator(bytes(m8.make_request(5, pid=0x4001))))
+        self.assertEqual(server.CHARGING_TWINS.get((0xB6A4, 0x4000)), (0xB6A4, 0x4001))
+
 
 class BetopKp20EbGateTests(unittest.TestCase):
     def _entry(self, vid=0x20BC, pid=0x5191):

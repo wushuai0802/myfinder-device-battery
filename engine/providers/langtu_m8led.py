@@ -32,7 +32,12 @@ from . import hidlist
 from .base import DeviceStatus, Provider
 
 VID = 0xB6A4
+LINGBAO_M8_WIRELESS_PID = 0x4001
+LINGBAO_M8_WIRED_PID = 0x4000
+LINGBAO_M8_PIDS = frozenset((LINGBAO_M8_WIRELESS_PID, LINGBAO_M8_WIRED_PID))
 PIDS: Dict[int, str] = {
+    0x4000: "凌豹 M8",
+    0x4001: "凌豹 M8",
     0x40C1: "狼途 M8LED PRO",
     0x4101: "SXS W910",
 }
@@ -42,6 +47,7 @@ REPORT_ID = 0x06
 REPORT_LEN = 41
 CMD_CONNSTA_BATLEV = 0x81
 SETTLE_S = 0.30
+LINGBAO_M8_SETTLE_S = 0.08
 RETRY_WAIT_S = 0.05
 MAX_READS = 2
 
@@ -66,6 +72,10 @@ def make_request(seq: int, pid: int = 0x40C1) -> List[int]:
         buf[3] = CMD_CONNSTA_BATLEV
         buf[4] = seq
         buf[8] = 0x03
+    elif pid in LINGBAO_M8_PIDS:
+        buf[3] = CMD_CONNSTA_BATLEV
+        buf[4] = seq
+        buf[8] = 0x03
     else:
         buf[3] = CMD_CONNSTA_BATLEV
         buf[4] = seq
@@ -85,6 +95,9 @@ def parse_reply(raw: object, *, pid: int = 0x40C1, seq: Optional[int] = None) ->
         if raw[2] != 0x01 or raw[8] != 0x03 or raw[9] != 0x01:
             return None
         if seq is not None and raw[4] != seq:
+            return None
+    elif pid == LINGBAO_M8_WIRELESS_PID:
+        if raw[9] == 0:
             return None
     level = raw[10] & 0x7F
     if not 1 <= level <= 100:
@@ -131,7 +144,7 @@ class LangtuM8LedProvider(Provider):
         try:
             dev.open_path(info["path"])
             # Hardware-verified prerequisite for M8LED: seed GetFeature read synchronizes state.
-            if pid != SXS_W910_PID:
+            if pid != SXS_W910_PID and pid not in LINGBAO_M8_PIDS:
                 try:
                     dev.get_feature_report(REPORT_ID, REPORT_LEN)
                 except OSError:
@@ -142,8 +155,16 @@ class LangtuM8LedProvider(Provider):
             if type(written) is not int or written <= 0 or written < len(req):
                 self._diag.append("M8LED SetFeature query short/failed; no retry")
                 return None
-            time.sleep(SETTLE_S if pid != SXS_W910_PID else RETRY_WAIT_S)
-            reads = MAX_READS if pid != SXS_W910_PID else 4
+            if pid in LINGBAO_M8_PIDS:
+                settle = LINGBAO_M8_SETTLE_S
+                reads = 4
+            elif pid == SXS_W910_PID:
+                settle = RETRY_WAIT_S
+                reads = 4
+            else:
+                settle = SETTLE_S
+                reads = MAX_READS
+            time.sleep(settle)
             for attempt in range(reads):
                 if attempt > 0:
                     time.sleep(RETRY_WAIT_S)
@@ -152,7 +173,11 @@ class LangtuM8LedProvider(Provider):
                     continue
                 level = parse_reply(raw, pid=pid, seq=seq)
                 if level is not None:
-                    return level, bool(raw[10] & 0x80) if pid == SXS_W910_PID else False
+                    if pid == LINGBAO_M8_WIRED_PID:
+                        return level, True
+                    if pid in (SXS_W910_PID, LINGBAO_M8_WIRELESS_PID):
+                        return level, bool(raw[10] & 0x80)
+                    return level, False
             self._diag.append("M8LED no valid battery reply (mouse may be asleep)")
             return None
         except (OSError, ValueError):
@@ -212,7 +237,8 @@ class LangtuM8LedProvider(Provider):
                 kind="mouse",
                 physical_id=physical,
                 connection_known=True,
-                charging_known=(pid == SXS_W910_PID),
+                charging_known=(pid == SXS_W910_PID or pid in LINGBAO_M8_PIDS),
+                wake_on_input=(pid == LINGBAO_M8_WIRELESS_PID),
                 verification_level="C",
             ))
         return out
