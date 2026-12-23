@@ -2644,7 +2644,7 @@ namespace AtkBatteryTray {
         protected override void OnMouseDown(MouseEventArgs e) {
             base.OnMouseDown(e);
             if (e.Button == MouseButtons.Right) {
-                menu.Show(Cursor.Position);
+                ThemedContextMenu.ShowFromNoActivateWindow(menu, Cursor.Position);
                 return;
             }
             if (e.Button == MouseButtons.Left) {

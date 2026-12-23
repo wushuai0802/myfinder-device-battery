@@ -53,7 +53,7 @@ static class FeedbackFormTests {
         Check(FeedbackRelay.Endpoint(FeedbackRelay.Url).AbsoluteUri==FeedbackRelay.Url+"/feedback","shipped relay builds the feedback endpoint");
         var http=new FakeHttp();using(var form=Form(http,null)){
             Show(form);var submit=Find<Button>(form,"SubmitFeedback");
-            Check(submit.Text=="提交"&&Find<Label>(form,"FeedbackNotice").Text.Contains("加密中继"),"default form offers in-app submission with private relay notice");
+            Check(submit.Text=="提交"&&Find<Label>(form,"FeedbackNotice").Text.Contains("加密中继")&&Find<Label>(form,"FeedbackNotice").Text.Contains("公开 GitHub Issue"),"default form offers in-app submission with honest public GitHub relay notice");
             submit.PerformClick();Pump(delegate{return Find<Label>(form,"FeedbackStatus").Text==Submitted;});
             Check(http.Calls==1&&http.Uri.AbsoluteUri==FeedbackRelay.Url+"/feedback","default form sends once to the shipped primary endpoint when healthy");form.Close();
         }
@@ -498,7 +498,11 @@ static class FeedbackFormTests {
             var viewport=Find<Panel>(form,"DialogContentViewport");
             Check(submit.Visible&&form.RectangleToScreen(form.ClientRectangle).Contains(submit.RectangleToScreen(submit.ClientRectangle)),"primary button fits actual client at scale "+scale);
             Check(input.Height>=100||viewport.AutoScroll&&viewport.VerticalScroll.Visible&&input.Height>=3*input.Font.Height,"description stays roomy or scrolls at its readable minimum at scale "+scale);
-            var note=Find<Label>(form,"FeedbackNotice");Check(note.GetPreferredSize(new Size(note.Width,0)).Height<=note.Height,"full public/privacy notice fits at scale "+scale);
+            var note=Find<Label>(form,"FeedbackNotice");
+            var noteCard=Find<Control>(form,"FeedbackNoticeCard");
+            int measuredNoteH=TextRenderer.MeasureText(note.Text??"",note.Font,new Size(Math.Max(1,note.Width),Int32.MaxValue),TextFormatFlags.WordBreak|TextFormatFlags.TextBoxControl).Height;
+            Check(note.GetPreferredSize(new Size(note.Width,0)).Height<=note.Height && measuredNoteH<=note.Height,"full public/privacy notice fits at scale "+scale);
+            Check(noteCard!=null && noteCard.Height>=measuredNoteH+noteCard.Padding.Vertical,"notice card reserves full wrapped height at scale "+scale);
             Check(note.Parent.ClientRectangle.Contains(note.Bounds),"the public/privacy notice stays inside its card at scale "+scale);
             if(output!=null&&scale==1f)using(var image=new Bitmap(form.Width,form.Height)){form.DrawToBitmap(image,new Rectangle(0,0,image.Width,image.Height));image.Save(Path.Combine(output,dark?"feedback-dark.png":"feedback-light.png"));}
             form.Close();

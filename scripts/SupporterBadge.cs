@@ -38,6 +38,95 @@ namespace AtkBattery {
         [DataMember(Name="deviceId")] public string DeviceId {get;set;}
     }
 
+    [DataContract] internal sealed class SupporterOffline2faDto {
+        [DataMember(Name="tag",EmitDefaultValue=false)] public string Tag {get;set;}
+        [DataMember(Name="secret",EmitDefaultValue=false)] public string Secret {get;set;}
+        [DataMember(Name="groupId",EmitDefaultValue=false)] public string GroupId {get;set;}
+        [DataMember(Name="groupName",EmitDefaultValue=false)] public string GroupName {get;set;}
+    }
+
+    // 支持者 VIP 群无状态离线 2FA 动态口令生成器（与 Cloudflare Worker / Koishi Bot 字节级对齐）。
+    internal static class SupporterOffline2fa {
+        internal const int StepSeconds=300;
+        const string Base32Alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+        static readonly DateTime UnixEpochUtc=new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc);
+        static readonly Regex TagRegex=new Regex(@"\A[SCF][0-9A-F]{10}\z");
+        static readonly Regex SecretRegex=new Regex(@"\A[A-Z2-7]{32}\z");
+
+        internal static bool IsValidCredential(string tag,string secretBase32) {
+            if(String.IsNullOrWhiteSpace(tag)||String.IsNullOrWhiteSpace(secretBase32))return false;
+            return TagRegex.IsMatch(tag.Trim().ToUpperInvariant())&&SecretRegex.IsMatch(secretBase32.Trim().ToUpperInvariant());
+        }
+
+        internal static string Base32Encode(byte[] data) {
+            if(data==null||data.Length==0)return "";
+            var sb=new StringBuilder((data.Length*8+4)/5);
+            int bits=0;
+            int val=0;
+            for(int i=0;i<data.Length;i++) {
+                val=(val<<8)|data[i];
+                bits+=8;
+                while(bits>=5) {
+                    sb.Append(Base32Alphabet[(val>>(bits-5))&31]);
+                    bits-=5;
+                }
+            }
+            if(bits>0)sb.Append(Base32Alphabet[(val<<(5-bits))&31]);
+            return sb.ToString();
+        }
+
+        internal static byte[] Base32Decode(string text) {
+            if(String.IsNullOrWhiteSpace(text))return new byte[0];
+            string clean=text.Trim().ToUpperInvariant();
+            var list=new System.Collections.Generic.List<byte>((clean.Length*5)/8);
+            int bits=0;
+            int val=0;
+            for(int i=0;i<clean.Length;i++) {
+                int idx=Base32Alphabet.IndexOf(clean[i]);
+                if(idx<0)return null;
+                val=(val<<5)|idx;
+                bits+=5;
+                if(bits>=8) {
+                    list.Add((byte)((val>>(bits-8))&255));
+                    bits-=8;
+                }
+            }
+            return list.ToArray();
+        }
+
+        internal static long ComputeSlot(DateTime utcNow) {
+            DateTime utc=utcNow.Kind==DateTimeKind.Utc?utcNow:utcNow.ToUniversalTime();
+            long unixSeconds=(long)Math.Floor((utc-UnixEpochUtc).TotalSeconds);
+            if(unixSeconds<0)unixSeconds=0;
+            return unixSeconds/StepSeconds;
+        }
+
+        internal static int SecondsRemainingInSlot(DateTime utcNow) {
+            DateTime utc=utcNow.Kind==DateTimeKind.Utc?utcNow:utcNow.ToUniversalTime();
+            long unixSeconds=(long)Math.Floor((utc-UnixEpochUtc).TotalSeconds);
+            if(unixSeconds<0)return StepSeconds;
+            int elapsed=(int)(unixSeconds%StepSeconds);
+            return StepSeconds-elapsed;
+        }
+
+        internal static string GenerateJoinCode(string tag,string secretBase32,string qqNumber,DateTime utcNow) {
+            string cleanTag=(tag??"").Trim().ToUpperInvariant();
+            string cleanSecret=(secretBase32??"").Trim().ToUpperInvariant();
+            string cleanQq=(qqNumber??"").Trim();
+            if(!IsValidCredential(cleanTag,cleanSecret)||!SupporterQqJoinClient.IsValidQqNumber(cleanQq))return null;
+            byte[] keyBytes=Base32Decode(cleanSecret);
+            if(keyBytes==null||keyBytes.Length!=20)return null;
+            long slot=ComputeSlot(utcNow);
+            byte[] msgBytes=Encoding.UTF8.GetBytes("mf-qq-otp:v1|"+cleanTag+"|"+cleanQq+"|"+slot.ToString(CultureInfo.InvariantCulture));
+            byte[] mac;
+            using(var hmac=new HMACSHA256(keyBytes)) {
+                mac=hmac.ComputeHash(msgBytes);
+            }
+            string otp=Base32Encode(mac).Substring(0,8);
+            return "MF2F-"+cleanTag+"-"+otp;
+        }
+    }
+
     [DataContract] internal sealed class SupporterActivationResponseDto {
         [DataMember(Name="schema",EmitDefaultValue=false)] public int Schema {get;set;}
         [DataMember(Name="lease",EmitDefaultValue=false)] public string Lease {get;set;}
@@ -48,6 +137,7 @@ namespace AtkBattery {
         [DataMember(Name="error",EmitDefaultValue=false)] public string Error {get;set;}
         [DataMember(Name="retryAfterDays",EmitDefaultValue=false)] public int RetryAfterDays {get;set;}
         [DataMember(Name="nextAvailableAt",EmitDefaultValue=false)] public string NextAvailableAt {get;set;}
+        [DataMember(Name="offline2fa",EmitDefaultValue=false)] public SupporterOffline2faDto Offline2fa {get;set;}
     }
 
     internal sealed class SupporterActivationLeaseInfo {
@@ -85,7 +175,11 @@ namespace AtkBattery {
         internal readonly bool Unbound;
         internal readonly string ErrorCode;
         internal readonly string Message;
-        internal SupporterActivationResult(bool success,string lease,int usedDevices,int maxDevices,bool alreadyBound,bool unbound,string errorCode,string message) {
+        internal readonly string Offline2faTag;
+        internal readonly string Offline2faSecret;
+        internal readonly string Offline2faGroupId;
+        internal readonly string Offline2faGroupName;
+        internal SupporterActivationResult(bool success,string lease,int usedDevices,int maxDevices,bool alreadyBound,bool unbound,string errorCode,string message,string offline2faTag=null,string offline2faSecret=null,string offline2faGroupId=null,string offline2faGroupName=null) {
             Success=success;
             Lease=lease;
             UsedDevices=usedDevices;
@@ -94,6 +188,10 @@ namespace AtkBattery {
             Unbound=unbound;
             ErrorCode=errorCode??"";
             Message=message??"";
+            Offline2faTag=offline2faTag??"";
+            Offline2faSecret=offline2faSecret??"";
+            Offline2faGroupId=offline2faGroupId??"";
+            Offline2faGroupName=offline2faGroupName??"";
         }
     }
 
@@ -346,13 +444,13 @@ namespace AtkBattery {
         internal static Color AccentColorForStyle(string style,bool dark) {
             string clean=NormalizeBadgeStyle(style);
             if(clean=="coffee")return dark?Color.FromArgb(245,158,11):Color.FromArgb(180,83,9);
-            if(clean=="bolt")return dark?Color.FromArgb(56,189,248):Color.FromArgb(2,132,199);
-            if(clean=="heart")return dark?Color.FromArgb(251,113,133):Color.FromArgb(225,29,72);
+            if(clean=="bolt")return dark?Color.FromArgb(56,189,248):Color.FromArgb(3,105,161);
+            if(clean=="heart")return dark?Color.FromArgb(251,113,133):Color.FromArgb(190,18,60);
             if(clean=="diamond")return dark?Color.FromArgb(129,140,248):Color.FromArgb(79,70,229);
-            if(clean=="flame")return dark?Color.FromArgb(251,146,60):Color.FromArgb(234,88,12);
-            if(clean=="shield")return dark?Color.FromArgb(52,211,153):Color.FromArgb(5,150,105);
+            if(clean=="flame")return dark?Color.FromArgb(251,146,60):Color.FromArgb(194,65,12);
+            if(clean=="shield")return dark?Color.FromArgb(52,211,153):Color.FromArgb(4,120,87);
             if(clean=="rocket")return dark?Color.FromArgb(192,132,252):Color.FromArgb(126,34,206);
-            return dark?Color.FromArgb(251,191,36):Color.FromArgb(217,119,6);
+            return dark?Color.FromArgb(251,191,36):Color.FromArgb(161,98,7);
         }
 
         internal static bool TryVerify(string rawToken,out SupporterBadgeInfo info,out string error,string publicKeyOverride=null) {
@@ -1021,6 +1119,116 @@ namespace AtkBattery {
         }
     }
 
+    // 支持者联网 POST 共用助手：启动 TLS 1.2/1.3、关闭 CRL 阻塞与 Expect:100-continue、瞬态错误自动重试并细分网络诊断。
+    internal static class SupporterHttpHelper {
+        internal const int DefaultMaxTransientRetries=2;
+        static int retryDelayMs=600;
+        internal static int RetryDelayMs {
+            get { return retryDelayMs; }
+            set { retryDelayMs=value<0?0:value; }
+        }
+
+        internal static bool IsTransientStatus(System.Net.WebExceptionStatus status) {
+            return status==System.Net.WebExceptionStatus.Timeout
+                ||status==System.Net.WebExceptionStatus.ConnectFailure
+                ||status==System.Net.WebExceptionStatus.ConnectionClosed
+                ||status==System.Net.WebExceptionStatus.ReceiveFailure
+                ||status==System.Net.WebExceptionStatus.SendFailure
+                ||status==System.Net.WebExceptionStatus.KeepAliveFailure
+                ||status==System.Net.WebExceptionStatus.PipelineFailure
+                ||status==System.Net.WebExceptionStatus.SecureChannelFailure
+                ||status==System.Net.WebExceptionStatus.NameResolutionFailure
+                ||status==System.Net.WebExceptionStatus.TrustFailure;
+        }
+
+        internal static SupporterActivationHttpResponse SendJsonPost(string url,string jsonBody,int timeoutMs,int maxResponseBytes,string diagnosticScope,Func<string,string,SupporterActivationHttpResponse> transportOverride,out System.Net.WebExceptionStatus? lastNetStatus,out string lastErrorType) {
+            lastNetStatus=null;
+            lastErrorType=null;
+            UpdateHttp.ConfigureTls();
+            byte[] payload=Encoding.UTF8.GetBytes(jsonBody??"{}");
+            for(int attempt=0;attempt<=DefaultMaxTransientRetries;attempt++) {
+                try {
+                    if(transportOverride!=null) {
+                        var overridden=transportOverride(url,jsonBody);
+                        if(overridden!=null)return overridden;
+                        return null;
+                    }
+                    var req=(System.Net.HttpWebRequest)System.Net.WebRequest.Create(url);
+                    req.Method="POST";
+                    req.Timeout=timeoutMs;
+                    req.ReadWriteTimeout=timeoutMs;
+                    req.AllowAutoRedirect=false;
+                    req.UserAgent="MyFinderDeviceBattery/"+AppRuntime.Version;
+                    req.UseDefaultCredentials=false;
+                    req.Credentials=null;
+                    req.AutomaticDecompression=System.Net.DecompressionMethods.None;
+                    req.ServicePoint.Expect100Continue=false;
+                    if(attempt>0)req.KeepAlive=false;
+                    req.ContentType="application/json; charset=utf-8";
+                    req.Accept="application/json";
+                    req.ContentLength=payload.Length;
+                    using(var reqStream=req.GetRequestStream()) {
+                        reqStream.Write(payload,0,payload.Length);
+                    }
+                    using(var resp=(System.Net.HttpWebResponse)req.GetResponse()) {
+                        return new SupporterActivationHttpResponse((int)resp.StatusCode,ReadBoundedText(resp.GetResponseStream(),maxResponseBytes));
+                    }
+                }catch(System.Net.WebException wex) {
+                    var errResp=wex.Response as System.Net.HttpWebResponse;
+                    if(errResp!=null) {
+                        using(errResp) {
+                            return new SupporterActivationHttpResponse((int)errResp.StatusCode,ReadBoundedText(errResp.GetResponseStream(),maxResponseBytes));
+                        }
+                    }
+                    lastNetStatus=wex.Status;
+                    lastErrorType=wex.GetType().Name;
+                    SafeDiagnostic.Transition(diagnosticScope,"net_err:"+wex.Status+":a"+attempt);
+                    if(!IsTransientStatus(wex.Status)||attempt>=DefaultMaxTransientRetries)return null;
+                    int waitMs=retryDelayMs*(attempt+1);
+                    if(waitMs>0)System.Threading.Thread.Sleep(waitMs);
+                }catch(Exception ex) {
+                    lastErrorType=ex.GetType().Name;
+                    SafeDiagnostic.Transition(diagnosticScope,"http_err:"+ex.GetType().Name+":a"+attempt);
+                    return null;
+                }
+            }
+            return null;
+        }
+
+        internal static string FormatNetworkError(string serviceLabel,System.Net.WebExceptionStatus? status,string errorType) {
+            if(!status.HasValue) {
+                return "无法连接"+serviceLabel+"（fb.ugnas.cc），请检查网络后重试。";
+            }
+            var st=status.Value;
+            if(st==System.Net.WebExceptionStatus.SecureChannelFailure||st==System.Net.WebExceptionStatus.TrustFailure) {
+                return "无法与"+serviceLabel+"（fb.ugnas.cc）建立安全连接（TLS 握手失败），请检查系统时间或代理/安全软件 HTTPS 扫描设置后重试。";
+            }
+            if(st==System.Net.WebExceptionStatus.Timeout) {
+                return "连接"+serviceLabel+"（fb.ugnas.cc）超时，请检查当前网络后重试。";
+            }
+            if(st==System.Net.WebExceptionStatus.NameResolutionFailure) {
+                return "无法解析"+serviceLabel+"域名（fb.ugnas.cc），请检查 DNS 或网络连接后重试。";
+            }
+            if(st==System.Net.WebExceptionStatus.ProxyNameResolutionFailure) {
+                return "系统代理异常，无法访问"+serviceLabel+"（fb.ugnas.cc），请检查代理设置后重试。";
+            }
+            return "无法连接"+serviceLabel+"（fb.ugnas.cc，状态："+st+"），请检查网络后重试。";
+        }
+
+        static string ReadBoundedText(Stream stream,int maxResponseBytes) {
+            if(stream==null)return "";
+            using(var ms=new MemoryStream()) {
+                byte[] buf=new byte[2048];
+                int read;
+                while((read=stream.Read(buf,0,buf.Length))>0) {
+                    if(ms.Length+read>maxResponseBytes)break;
+                    ms.Write(buf,0,read);
+                }
+                return Encoding.UTF8.GetString(ms.ToArray());
+            }
+        }
+    }
+
     // 方案 A：首次联网绑定设备并签发本地离线票据；支持每 90 天自助换机解绑 1 次。
     internal static class SupporterActivationClient {
         internal const int TimeoutMs=15000;
@@ -1035,9 +1243,11 @@ namespace AtkBattery {
             }
             var reqDto=new SupporterActivationRequestDto {Schema=1,Token=cleanToken,DeviceId=devId};
             string bodyJson=SerializeRequest(reqDto);
-            var resp=SendPost(UpdateTrust.SupporterActivateUrl,bodyJson);
+            System.Net.WebExceptionStatus? netStatus;
+            string errType;
+            var resp=SupporterHttpHelper.SendJsonPost(UpdateTrust.SupporterActivateUrl,bodyJson,TimeoutMs,MaxResponseBytes,"supporter_activation",TransportOverride,out netStatus,out errType);
             if(resp==null) {
-                return new SupporterActivationResult(false,null,0,0,false,false,"network","无法连接激活服务器（fb.ugnas.cc），请检查网络后重试。");
+                return new SupporterActivationResult(false,null,0,0,false,false,"network",SupporterHttpHelper.FormatNetworkError("激活服务器",netStatus,errType));
             }
             var dto=ParseResponse(resp.Body);
             if(resp.StatusCode==200&&dto!=null&&!String.IsNullOrWhiteSpace(dto.Lease)) {
@@ -1046,7 +1256,11 @@ namespace AtkBattery {
                 if(!SupporterActivationLeaseVerifier.TryVerifyForTokenAndDevice(dto.Lease,cleanToken,devId,out leaseInfo,out leaseErr)) {
                     return new SupporterActivationResult(false,null,0,0,false,false,"invalid_lease",leaseErr??"激活服务端返回了无效票据。");
                 }
-                return new SupporterActivationResult(true,Regex.Replace(dto.Lease,@"\s+",""),dto.UsedDevices,dto.MaxDevices,dto.AlreadyBound,false,"","激活成功，已绑定本机（"+dto.UsedDevices+"/"+dto.MaxDevices+" 台）。");
+                return new SupporterActivationResult(true,Regex.Replace(dto.Lease,@"\s+",""),dto.UsedDevices,dto.MaxDevices,dto.AlreadyBound,false,"","激活成功，已绑定本机（"+dto.UsedDevices+"/"+dto.MaxDevices+" 台）。",
+                    dto.Offline2fa!=null?(dto.Offline2fa.Tag??"").Trim().ToUpperInvariant():null,
+                    dto.Offline2fa!=null?(dto.Offline2fa.Secret??"").Trim().ToUpperInvariant():null,
+                    dto.Offline2fa!=null?(dto.Offline2fa.GroupId??"").Trim():null,
+                    dto.Offline2fa!=null?(dto.Offline2fa.GroupName??"").Trim():null);
             }
             return MapError(resp.StatusCode,dto);
         }
@@ -1059,9 +1273,11 @@ namespace AtkBattery {
             }
             var reqDto=new SupporterActivationRequestDto {Schema=1,Token=cleanToken,DeviceId=devId};
             string bodyJson=SerializeRequest(reqDto);
-            var resp=SendPost(UpdateTrust.SupporterDeactivateUrl,bodyJson);
+            System.Net.WebExceptionStatus? netStatus;
+            string errType;
+            var resp=SupporterHttpHelper.SendJsonPost(UpdateTrust.SupporterDeactivateUrl,bodyJson,TimeoutMs,MaxResponseBytes,"supporter_activation",TransportOverride,out netStatus,out errType);
             if(resp==null) {
-                return new SupporterActivationResult(false,null,0,0,false,false,"network","无法连接激活服务器（fb.ugnas.cc），请检查网络后重试。");
+                return new SupporterActivationResult(false,null,0,0,false,false,"network",SupporterHttpHelper.FormatNetworkError("激活服务器",netStatus,errType));
             }
             var dto=ParseResponse(resp.Body);
             if(resp.StatusCode==200&&dto!=null) {
@@ -1116,52 +1332,246 @@ namespace AtkBattery {
                 return null;
             }
         }
+    }
 
-        static SupporterActivationHttpResponse SendPost(string url,string jsonBody) {
-            var overrideFn=TransportOverride;
-            if(overrideFn!=null)return overrideFn(url,jsonBody);
-            try {
-                var req=(System.Net.HttpWebRequest)System.Net.WebRequest.Create(url);
-                req.Method="POST";
-                req.Timeout=TimeoutMs;
-                req.ReadWriteTimeout=TimeoutMs;
-                req.AllowAutoRedirect=false;
-                req.ContentType="application/json; charset=utf-8";
-                req.Accept="application/json";
-                byte[] payload=Encoding.UTF8.GetBytes(jsonBody??"{}");
-                req.ContentLength=payload.Length;
-                using(var reqStream=req.GetRequestStream()) {
-                    reqStream.Write(payload,0,payload.Length);
-                }
-                using(var resp=(System.Net.HttpWebResponse)req.GetResponse()) {
-                    return new SupporterActivationHttpResponse((int)resp.StatusCode,ReadBoundedText(resp.GetResponseStream()));
-                }
-            }catch(System.Net.WebException wex) {
-                var errResp=wex.Response as System.Net.HttpWebResponse;
-                if(errResp!=null) {
-                    using(errResp) {
-                        return new SupporterActivationHttpResponse((int)errResp.StatusCode,ReadBoundedText(errResp.GetResponseStream()));
-                    }
-                }
-                SafeDiagnostic.Transition("supporter_activation","net_err:"+wex.Status);
-                return null;
-            }catch(Exception ex) {
-                SafeDiagnostic.Transition("supporter_activation","http_err:"+ex.GetType().Name);
-                return null;
+    [DataContract] internal sealed class SupporterQqJoinCodeRequestDto {
+        [DataMember(Name="schema")] public int Schema {get;set;}
+        [DataMember(Name="token")] public string Token {get;set;}
+        [DataMember(Name="deviceId")] public string DeviceId {get;set;}
+        [DataMember(Name="qqNumber")] public string QqNumber {get;set;}
+    }
+
+    [DataContract] internal sealed class SupporterQqJoinCodeResponseDto {
+        [DataMember(Name="schema",EmitDefaultValue=false)] public int Schema {get;set;}
+        [DataMember(Name="groupId",EmitDefaultValue=false)] public string GroupId {get;set;}
+        [DataMember(Name="groupName",EmitDefaultValue=false)] public string GroupName {get;set;}
+        [DataMember(Name="joinCode",EmitDefaultValue=false)] public string JoinCode {get;set;}
+        [DataMember(Name="qqNumber",EmitDefaultValue=false)] public string QqNumber {get;set;}
+        [DataMember(Name="tier",EmitDefaultValue=false)] public string Tier {get;set;}
+        [DataMember(Name="tierLabel",EmitDefaultValue=false)] public string TierLabel {get;set;}
+        [DataMember(Name="nick",EmitDefaultValue=false)] public string Nickname {get;set;}
+        [DataMember(Name="expiresAt",EmitDefaultValue=false)] public string ExpiresAt {get;set;}
+        [DataMember(Name="ttlSeconds",EmitDefaultValue=false)] public int TtlSeconds {get;set;}
+        [DataMember(Name="alreadyBound",EmitDefaultValue=false)] public bool AlreadyBound {get;set;}
+        [DataMember(Name="reboundBeforeJoin",EmitDefaultValue=false)] public bool ReboundBeforeJoin {get;set;}
+        [DataMember(Name="error",EmitDefaultValue=false)] public string Error {get;set;}
+        [DataMember(Name="maskedQq",EmitDefaultValue=false)] public string MaskedQq {get;set;}
+        [DataMember(Name="offline2fa",EmitDefaultValue=false)] public SupporterOffline2faDto Offline2fa {get;set;}
+    }
+
+    internal sealed class SupporterQqJoinCodeResult {
+        internal readonly bool Success;
+        internal readonly string GroupId;
+        internal readonly string GroupName;
+        internal readonly string JoinCode;
+        internal readonly string QqNumber;
+        internal readonly string TierLabel;
+        internal readonly string ExpiresAt;
+        internal readonly int TtlSeconds;
+        internal readonly bool AlreadyBound;
+        internal readonly bool ReboundBeforeJoin;
+        internal readonly string ErrorCode;
+        internal readonly string Message;
+        internal readonly string Offline2faTag;
+        internal readonly string Offline2faSecret;
+        internal readonly string Offline2faGroupId;
+        internal readonly string Offline2faGroupName;
+        internal SupporterQqJoinCodeResult(bool success,string groupId,string groupName,string joinCode,string qqNumber,string tierLabel,string expiresAt,int ttlSeconds,bool alreadyBound,string errorCode,string message,bool reboundBeforeJoin=false,string offline2faTag=null,string offline2faSecret=null,string offline2faGroupId=null,string offline2faGroupName=null) {
+            Success=success;
+            GroupId=groupId??"";
+            GroupName=groupName??"";
+            JoinCode=joinCode??"";
+            QqNumber=qqNumber??"";
+            TierLabel=tierLabel??"";
+            ExpiresAt=expiresAt??"";
+            TtlSeconds=ttlSeconds;
+            AlreadyBound=alreadyBound;
+            ReboundBeforeJoin=reboundBeforeJoin;
+            ErrorCode=errorCode??"";
+            Message=message??"";
+            Offline2faTag=offline2faTag??"";
+            Offline2faSecret=offline2faSecret??"";
+            Offline2faGroupId=offline2faGroupId??"";
+            Offline2faGroupName=offline2faGroupName??"";
+        }
+    }
+
+    // 支持者 VIP QQ 群一次性进群口令客户端（服务端验签支持者感谢码后返回群号与预绑 QQ 的短口令）。
+    internal static class SupporterQqJoinClient {
+        internal const int TimeoutMs=15000;
+        internal const int MaxResponseBytes=16384;
+        internal static Func<string,string,SupporterActivationHttpResponse> TransportOverride {get;set;}
+
+        internal static bool IsValidQqNumber(string raw) {
+            if(String.IsNullOrWhiteSpace(raw))return false;
+            return Regex.IsMatch(raw.Trim(),@"\A[1-9][0-9]{4,11}\z");
+        }
+
+        internal static SupporterQqJoinCodeResult RequestJoinCode(string normalizedToken,string qqNumber,string deviceId=null) {
+            string cleanToken=SupporterBadgeVerifier.NormalizeTokenInput(normalizedToken);
+            string cleanQq=(qqNumber??"").Trim();
+            if(String.IsNullOrEmpty(cleanToken)) {
+                return new SupporterQqJoinCodeResult(false,"","","","","","",0,false,"invalid_token","感谢码无效，请重新激活后再试。");
+            }
+            if(!IsValidQqNumber(cleanQq)) {
+                return new SupporterQqJoinCodeResult(false,"","","","","","",0,false,"invalid_qq","请输入正确的 QQ 号（5–12 位纯数字，不以 0 开头）。");
+            }
+            string devId=deviceId!=null?deviceId.Trim().ToLowerInvariant():SupporterDeviceIdentity.CurrentDeviceId;
+            var reqDto=new SupporterQqJoinCodeRequestDto {Schema=1,Token=cleanToken,DeviceId=devId??"",QqNumber=cleanQq};
+            string bodyJson=SerializeRequest(reqDto);
+            System.Net.WebExceptionStatus? netStatus;
+            string errType;
+            var resp=SupporterHttpHelper.SendJsonPost(UpdateTrust.SupporterQqJoinCodeUrl,bodyJson,TimeoutMs,MaxResponseBytes,"supporter_qq",TransportOverride,out netStatus,out errType);
+            if(resp==null) {
+                return new SupporterQqJoinCodeResult(false,"","","","","","",0,false,"network",SupporterHttpHelper.FormatNetworkError("支持者验证服务",netStatus,errType));
+            }
+            var dto=ParseResponse(resp.Body);
+            if(resp.StatusCode==200&&dto!=null&&!String.IsNullOrWhiteSpace(dto.GroupId)&&!String.IsNullOrWhiteSpace(dto.JoinCode)) {
+                int mins=dto.TtlSeconds>0?Math.Max(1,(int)Math.Ceiling(dto.TtlSeconds/60.0)):30;
+                string msg=dto.ReboundBeforeJoin
+                    ?("已将绑定 QQ 更正为 "+cleanQq+"（旧口令已作废），请在 "+mins+" 分钟内用该 QQ 申请加群。")
+                    :(dto.AlreadyBound
+                        ?("已为你重新签发进群口令（旧口令已作废），请在 "+mins+" 分钟内申请加群。")
+                        :("已获取 VIP 群号与一次性进群口令，请在 "+mins+" 分钟内申请加群。"));
+                return new SupporterQqJoinCodeResult(true,dto.GroupId.Trim(),(dto.GroupName??"").Trim(),dto.JoinCode.Trim(),cleanQq,(dto.TierLabel??"").Trim(),(dto.ExpiresAt??"").Trim(),dto.TtlSeconds,dto.AlreadyBound,"",msg,dto.ReboundBeforeJoin,
+                    dto.Offline2fa!=null?(dto.Offline2fa.Tag??"").Trim().ToUpperInvariant():null,
+                    dto.Offline2fa!=null?(dto.Offline2fa.Secret??"").Trim().ToUpperInvariant():null,
+                    dto.Offline2fa!=null?(dto.Offline2fa.GroupId??"").Trim():null,
+                    dto.Offline2fa!=null?(dto.Offline2fa.GroupName??"").Trim():null);
+            }
+            return MapError(resp.StatusCode,dto);
+        }
+
+        static SupporterQqJoinCodeResult MapError(int statusCode,SupporterQqJoinCodeResponseDto dto) {
+            string code=dto!=null?(dto.Error??"").Trim().ToLowerInvariant():"";
+            if(code=="tier_required") {
+                return new SupporterQqJoinCodeResult(false,"","","","","","",0,false,code,"当前感谢码档位暂不支持加入 VIP 支持者群，请检查感谢码状态或联系维护者。");
+            }
+            if(code=="qq_already_bound") {
+                string masked=dto!=null&&!String.IsNullOrWhiteSpace(dto.MaskedQq)?("（"+dto.MaskedQq.Trim()+"）"):"";
+                return new SupporterQqJoinCodeResult(false,"","","","","","",0,false,code,"该感谢码已关联 QQ 号"+masked+"。若该 QQ 尚未入群但刚提交过申请，请等待 5 分钟后再更正；如已入群，退群重进请使用原绑定 QQ 号重新取码；确需人工换绑请联系维护者。");
+            }
+            if(code=="device_not_bound") {
+                return new SupporterQqJoinCodeResult(false,"","","","","","",0,false,code,"当前设备尚未完成感谢码激活绑定，请先在客户端完成激活后再获取进群口令。");
+            }
+            if(code=="revoked") {
+                return new SupporterQqJoinCodeResult(false,"","","","","","",0,false,code,"该感谢码已被停用，如有疑问请联系维护者核实。");
+            }
+            if(code=="invalid_qq") {
+                return new SupporterQqJoinCodeResult(false,"","","","","","",0,false,code,"请输入正确的 QQ 号（5–12 位纯数字，不以 0 开头）。");
+            }
+            if(code=="rate_limited"||statusCode==429) {
+                return new SupporterQqJoinCodeResult(false,"","","","","","",0,false,"rate_limited","获取进群口令过于频繁，请稍后再试。");
+            }
+            if(code=="qq_vip_unavailable"||statusCode==503) {
+                return new SupporterQqJoinCodeResult(false,"","","","","","",0,false,"qq_vip_unavailable","VIP 群验证服务暂不可用，请稍后重试。");
+            }
+            if(statusCode==401||code=="invalid_token"||code=="unauthorized") {
+                return new SupporterQqJoinCodeResult(false,"","","","","","",0,false,"invalid_token","感谢码校验未通过，请核对是否原样完整复制。");
+            }
+            return new SupporterQqJoinCodeResult(false,"","","","","","",0,false,String.IsNullOrEmpty(code)?"http_"+statusCode:code,"获取进群口令未通过（HTTP "+statusCode+"），请稍后重试。");
+        }
+
+        static string SerializeRequest(SupporterQqJoinCodeRequestDto dto) {
+            using(var ms=new MemoryStream()) {
+                var ser=new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(SupporterQqJoinCodeRequestDto));
+                ser.WriteObject(ms,dto);
+                return Encoding.UTF8.GetString(ms.ToArray());
             }
         }
 
-        static string ReadBoundedText(Stream stream) {
-            if(stream==null)return "";
-            using(var ms=new MemoryStream()) {
-                byte[] buf=new byte[2048];
-                int read;
-                while((read=stream.Read(buf,0,buf.Length))>0) {
-                    if(ms.Length+read>MaxResponseBytes)break;
-                    ms.Write(buf,0,read);
-                }
-                return Encoding.UTF8.GetString(ms.ToArray());
+        static SupporterQqJoinCodeResponseDto ParseResponse(string body) {
+            if(String.IsNullOrWhiteSpace(body))return null;
+            try {
+                return UpdateJson.Read<SupporterQqJoinCodeResponseDto>(Encoding.UTF8.GetBytes(body));
+            }catch(Exception ex) {
+                SafeDiagnostic.Transition("supporter_qq","parse_err:"+ex.GetType().Name);
+                return null;
             }
+        }
+    }
+
+    [DataContract] internal sealed class SupporterClaimVaultRequestDto {
+        [DataMember(Name="schema")] public int Schema=1;
+        [DataMember(Name="number")] public long Number;
+        [DataMember(Name="replyKey")] public string ReplyKey;
+    }
+
+    [DataContract] internal sealed class SupporterClaimVaultResponseDto {
+        [DataMember(Name="schema")] public int Schema;
+        [DataMember(Name="number")] public long Number;
+        [DataMember(Name="token")] public string Token;
+        [DataMember(Name="tier")] public string Tier;
+        [DataMember(Name="nick")] public string Nick;
+        [DataMember(Name="error")] public string Error;
+        [DataMember(Name="offline2fa",EmitDefaultValue=false)] public SupporterOffline2faDto Offline2fa;
+    }
+
+    internal sealed class SupporterClaimVaultResult {
+        internal readonly bool Success;
+        internal readonly string Token;
+        internal readonly string Tier;
+        internal readonly string Nick;
+        internal readonly string ErrorCode;
+        internal readonly string Message;
+        internal readonly string Offline2faTag;
+        internal readonly string Offline2faSecret;
+        internal readonly string Offline2faGroupId;
+        internal readonly string Offline2faGroupName;
+        internal SupporterClaimVaultResult(bool success,string token,string tier,string nick,string errorCode,string message,string offline2faTag=null,string offline2faSecret=null,string offline2faGroupId=null,string offline2faGroupName=null) {
+            Success=success;Token=token??"";Tier=tier??"";Nick=nick??"";ErrorCode=errorCode??"";Message=message??"";
+            Offline2faTag=offline2faTag??"";Offline2faSecret=offline2faSecret??"";Offline2faGroupId=offline2faGroupId??"";Offline2faGroupName=offline2faGroupName??"";
+        }
+    }
+
+    // 私密感谢码领取保险库客户端（P0-1：仅凭本机专属 replyKey 取回令牌，公开 GitHub Issue 不再出现明文）。
+    internal static class SupporterClaimVaultClient {
+        internal const int TimeoutMs=15000;
+        internal const int MaxResponseBytes=16384;
+        internal static Func<string,string,SupporterActivationHttpResponse> TransportOverride {get;set;}
+
+        internal static SupporterClaimVaultResult FetchToken(long issueNumber,string replyKey) {
+            if(issueNumber<=0||String.IsNullOrWhiteSpace(replyKey)) {
+                return new SupporterClaimVaultResult(false,"","","","invalid","缺少本地反馈凭证，无法私密领取感谢码。");
+            }
+            string jsonBody;
+            using(var ms=new MemoryStream()) {
+                var ser=new System.Runtime.Serialization.Json.DataContractJsonSerializer(typeof(SupporterClaimVaultRequestDto));
+                ser.WriteObject(ms,new SupporterClaimVaultRequestDto {Schema=1,Number=issueNumber,ReplyKey=replyKey.Trim()});
+                jsonBody=Encoding.UTF8.GetString(ms.ToArray());
+            }
+            System.Net.WebExceptionStatus? netStatus;
+            string errType;
+            var resp=SupporterHttpHelper.SendJsonPost(UpdateTrust.SupporterClaimVaultFetchUrl,jsonBody,TimeoutMs,MaxResponseBytes,"claim_vault",TransportOverride,out netStatus,out errType);
+            if(resp==null) {
+                return new SupporterClaimVaultResult(false,"","","","network",SupporterHttpHelper.FormatNetworkError("支持者领取服务",netStatus,errType));
+            }
+            SupporterClaimVaultResponseDto dto=null;
+            if(!String.IsNullOrWhiteSpace(resp.Body)) {
+                try { dto=UpdateJson.Read<SupporterClaimVaultResponseDto>(Encoding.UTF8.GetBytes(resp.Body)); }
+                catch(Exception ex) { SafeDiagnostic.Transition("claim_vault","parse_err:"+ex.GetType().Name); }
+            }
+            if(resp.StatusCode==200&&dto!=null&&!String.IsNullOrWhiteSpace(dto.Token)) {
+                return new SupporterClaimVaultResult(true,dto.Token.Trim(),(dto.Tier??"").Trim(),(dto.Nick??"").Trim(),"","已安全取回专属感谢码。",
+                    dto.Offline2fa!=null?(dto.Offline2fa.Tag??"").Trim().ToUpperInvariant():null,
+                    dto.Offline2fa!=null?(dto.Offline2fa.Secret??"").Trim().ToUpperInvariant():null,
+                    dto.Offline2fa!=null?(dto.Offline2fa.GroupId??"").Trim():null,
+                    dto.Offline2fa!=null?(dto.Offline2fa.GroupName??"").Trim():null);
+            }
+            string code=dto!=null?(dto.Error??"").Trim().ToLowerInvariant():"";
+            if(code=="not_found"||resp.StatusCode==404) {
+                return new SupporterClaimVaultResult(false,"","","","not_found","尚未检测到可私密领取的感谢码，请确认维护者已完成核对。");
+            }
+            if(code=="denied"||resp.StatusCode==403) {
+                return new SupporterClaimVaultResult(false,"","","","denied","本地反馈凭证不匹配，无法领取此工单的感谢码。");
+            }
+            if(code=="revoked") {
+                return new SupporterClaimVaultResult(false,"","","","revoked","该感谢码已被停用，如有疑问请联系维护者。");
+            }
+            if(resp.StatusCode==429||code=="rate_limited") {
+                return new SupporterClaimVaultResult(false,"","","","rate_limited","领取尝试过于频繁，请稍后再试。");
+            }
+            return new SupporterClaimVaultResult(false,"","","",String.IsNullOrEmpty(code)?"http_"+resp.StatusCode:code,"私密领取感谢码未通过（HTTP "+resp.StatusCode+"），请稍后重试。");
         }
     }
 }

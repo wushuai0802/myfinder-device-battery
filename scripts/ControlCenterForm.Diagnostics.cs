@@ -28,7 +28,7 @@ namespace AtkBatteryTray {
             string code = CurrentSupporterClaimCode;
             using (var dlg = new SupporterClaimDialog(palette, dark, code, owner.FeedbackReplies.Store)) {
                 if (dlg.ShowDialog(this) == DialogResult.OK) {
-                    ShowNotice("登记已发送！维护者核对后将把感谢码直接回复到「我的反馈」");
+                    ShowNotice("登记已发送！维护者通常当日内完成核对，核对后将存入私密领取通道并通知到「我的反馈」");
                 }
             }
         }
@@ -513,6 +513,10 @@ namespace AtkBatteryTray {
                 changeTokenBtn.Name = "ActivateSupporterTokenButton";
                 changeTokenBtn.Margin = Sp(0, 0, 8, 4);
                 actionRow.Controls.AddRange(new Control[] { showRailToggle, showRailLbl, customizeHonorBtn, changeTokenBtn });
+                var qqGroupBtn = CreateActionButton("VIP QQ 群", delegate { OpenSupporterQqGroupDialog(); });
+                qqGroupBtn.Name = "OpenSupporterQqGroupButton";
+                qqGroupBtn.Margin = Sp(0, 0, 8, 4);
+                actionRow.Controls.Add(qqGroupBtn);
                 if (activeBadge.RequiresDeviceActivation) {
                     var unbindBtn = CreateActionButton(unbindingSupporter ? "解绑中…" : "解绑本机名额", delegate { UnbindCurrentSupporterDevice(); });
                     unbindBtn.Name = "UnbindSupporterDeviceButton";
@@ -520,16 +524,23 @@ namespace AtkBatteryTray {
                     unbindBtn.Margin = Sp(0, 0, 8, 4);
                     actionRow.Controls.Add(unbindBtn);
                 }
-                var clearTokenBtn = CreateActionButton("清除勋章", delegate {
+                var clearTokenBtn = CreateActionButton("仅清除本地记录", delegate {
+                    if (!ConfirmAction(
+                        "仅清除本地记录",
+                        "清除前请确认已备份感谢码；此操作仅删除本机记录，不会释放电脑绑定名额（换电脑请用「解绑本机名额」）。确定清除吗？")) {
+                        return;
+                    }
                     if (UpdatePreference(delegate(AudioBindings p) {
                         p.SupporterToken = null;
                         p.SupporterActivationLease = null;
+                        p.SupporterLastQqNumber = null;
+                        ClearOffline2fa(p);
                         p.SupporterBadgeStyle = null;
                         p.SupporterBadgeTheme = null;
                         p.HideSupporterBadge = false;
                     })) {
                         SyncSupporterRail();
-                        ShowNotice("已清除支持者感谢码");
+                        ShowNotice("已清除本机支持者记录");
                     }
                 });
                 clearTokenBtn.Name = "ClearSupporterTokenButton";
@@ -768,7 +779,7 @@ namespace AtkBatteryTray {
                 "✦ 支持者",
                 "¥1 / ¥5 / ¥6.60",
                 "最多绑定 3 台设备",
-                "全套 8 款徽章 × 5 套金属质感荣誉卡 · 6 套典藏透明桌面皮肤 · 展示卡流光常驻 · 桌搭海报 4 套典藏底纹与专属落款",
+                "全套 8 款徽章 × 5 套金属质感荣誉卡 · 6 套典藏透明桌面皮肤 · 展示卡流光常驻 · 桌搭海报 4 套典藏底纹与专属落款 · 专属 VIP QQ 群（同步正式/测试版压缩包，群内「项目支持者」称号）",
                 supAccent,
                 VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(palette.Card, supAccent, dark ? 15 : 9),
                 VisualDesign.HighContrast ? palette.Accent : Color.FromArgb(dark ? 95 : 75, supAccent),
@@ -779,7 +790,7 @@ namespace AtkBatteryTray {
                 "☕ 咖啡支持者（推荐）",
                 "¥9.90",
                 "最多绑定 3 台设备",
-                "含支持者全部权益 + 程序内一键高速直连更新通道（断点续传免网盘）",
+                "含支持者全部权益 + 程序内一键高速直连更新通道（断点续传免网盘免手动解压） · 群内「咖啡支持者」称号与双倍许愿票权",
                 coffeeAccent,
                 VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(palette.Card, coffeeAccent, dark ? 18 : 11),
                 VisualDesign.HighContrast ? palette.Accent : Color.FromArgb(dark ? 115 : 92, coffeeAccent),
@@ -790,7 +801,7 @@ namespace AtkBatteryTray {
                 "★ 核心赞助者（曜金尊享）",
                 "¥19.90 / ¥50",
                 "最多绑定 5 台设备",
-                "含咖啡支持者全部权益 + 曜金皇冠专属荣誉铭牌 · 更高直连速率配额",
+                "含咖啡支持者全部权益 + 曜金皇冠专属荣誉铭牌 · 更高直连速率配额 · 群内「核心赞助者」称号与三倍许愿票权",
                 founderAccent,
                 VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(palette.Card, founderAccent, dark ? 22 : 14),
                 VisualDesign.HighContrast ? palette.Accent : Color.FromArgb(dark ? 140 : 110, founderAccent),
@@ -1023,11 +1034,11 @@ namespace AtkBatteryTray {
                 }
             }
 
-            internal AmountPill(string name, string text, ThemePalette palette, bool dark, Color accentColor) {
+            internal AmountPill(string name, string text, ThemePalette palette, bool dark, Color accentColor, string accessiblePrefix = "赞赏金额 ") {
                 Name = name;
                 Text = text;
                 AmountLabel = text;
-                AccessibleName = "赞赏金额 " + text;
+                AccessibleName = (accessiblePrefix ?? "") + text;
                 AccessibleRole = AccessibleRole.RadioButton;
                 pal = palette;
                 isDark = dark;
@@ -1098,6 +1109,13 @@ namespace AtkBatteryTray {
         readonly Font pillBoldFont;
         readonly TextBox nickBox;
         readonly TextBox payerBox;
+        readonly Label amountRowLbl;
+        readonly AmountPill modeNewPill;
+        readonly AmountPill modeUpgradePill;
+        readonly Control upgradeExtraRow;
+        readonly AmountPill oldTierSupporterPill;
+        readonly AmountPill oldTierCoffeePill;
+        readonly TextBox oldQqBox;
         readonly AmountPill[] amountPills;
         readonly BufferedPanel tierPreviewCard;
         readonly Label tierPreviewLbl;
@@ -1106,9 +1124,34 @@ namespace AtkBatteryTray {
         readonly FeedbackImageStrip imageStrip;
         readonly Label statusLbl;
         readonly ThemedButton submitBtn;
+        bool isUpgradeMode;
+        string selectedOldTier = "支持者";
         string selectedAmount = "";
         Color previewAccent = Color.FromArgb(7, 193, 96);
         bool submitting;
+
+        internal bool IsUpgradeMode {
+            get { return isUpgradeMode; }
+        }
+
+        internal void SetUpgradeMode(bool upgrade) {
+            isUpgradeMode = upgrade;
+            if (modeNewPill != null) modeNewPill.Selected = !upgrade;
+            if (modeUpgradePill != null) modeUpgradePill.Selected = upgrade;
+            if (amountRowLbl != null) amountRowLbl.Text = upgrade ? "补差金额" : "赞赏金额";
+            if (upgradeExtraRow != null) upgradeExtraRow.Visible = upgrade;
+            UpdateTierPreview();
+            if (!IsDisposed) {
+                ClientSize = new Size(560, upgrade ? 746 : 686);
+                PerformLayout();
+            }
+        }
+
+        internal void SelectOldTier(string tierLabel) {
+            selectedOldTier = String.Equals((tierLabel ?? "").Trim(), "咖啡支持者", StringComparison.Ordinal) ? "咖啡支持者" : "支持者";
+            if (oldTierSupporterPill != null) oldTierSupporterPill.Selected = (selectedOldTier == "支持者");
+            if (oldTierCoffeePill != null) oldTierCoffeePill.Selected = (selectedOldTier == "咖啡支持者");
+        }
 
         internal string SelectedAmountLabel {
             get { return selectedAmount; }
@@ -1133,6 +1176,10 @@ namespace AtkBatteryTray {
         }
 
         internal static string BuildClaimDescription(string code, string displayNick, string channel, string payerName, string amountTier, string payTime, string appVersion) {
+            return BuildClaimDescription(code, displayNick, channel, payerName, amountTier, payTime, appVersion, false, "", "");
+        }
+
+        internal static string BuildClaimDescription(string code, string displayNick, string channel, string payerName, string amountTier, string payTime, string appVersion, bool isUpgrade, string oldTier, string oldQq) {
             string safeCode = (code ?? "").Trim().ToUpperInvariant();
             string safeNick = (displayNick ?? "").Trim();
             string safeChannel = String.IsNullOrWhiteSpace(channel) ? "微信" : channel.Trim();
@@ -1143,6 +1190,26 @@ namespace AtkBatteryTray {
             string payerLine = safeChannel == "微信"
                 ? ("付款微信名：" + (safePayer.Length > 0 ? safePayer : "未填写"))
                 : ("付款方：" + (safePayer.Length > 0 ? safePayer : "未填写"));
+            if (isUpgrade) {
+                string safeOldTier = String.IsNullOrWhiteSpace(oldTier) ? "支持者" : oldTier.Trim();
+                string safeOldQq = (oldQq ?? "").Trim();
+                bool qqValid = safeOldQq.Length >= 5 && safeOldQq.Length <= 16 && System.Text.RegularExpressions.Regex.IsMatch(safeOldQq, @"^\d+$");
+                var sb = new System.Text.StringBuilder();
+                sb.Append("[赞赏升档登记][").Append(safeCode).Append("]\r\n")
+                  .Append("登记类型：补差价升档\r\n")
+                  .Append("原档位：").Append(safeOldTier).Append("\r\n");
+                if (qqValid) {
+                    sb.Append("原绑定QQ：").Append(safeOldQq).Append("\r\n");
+                }
+                sb.Append("昵称：").Append(safeNick).Append("\r\n")
+                  .Append(payerLine).Append("\r\n")
+                  .Append("渠道：").Append(safeChannel).Append("\r\n")
+                  .Append("赞赏金额：").Append(safeAmount.Length > 0 ? safeAmount : "未选择").Append("\r\n")
+                  .Append("暗号：").Append(safeCode).Append("\r\n")
+                  .Append("付款时间：").Append(safeTime.Length > 0 ? safeTime : "未填写").Append("\r\n")
+                  .Append("版本：").Append(safeVer);
+                return sb.ToString();
+            }
             return "[赞赏感谢码登记][" + safeCode + "]\r\n"
                 + "昵称：" + safeNick + "\r\n"
                 + payerLine + "\r\n"
@@ -1179,7 +1246,7 @@ namespace AtkBatteryTray {
 
             Text = "登记领取支持者感谢码";
             Name = "SupporterClaimDialog";
-            ClientSize = new Size(560, 646);
+            ClientSize = new Size(560, 686);
             BackColor = this.palette.WindowBackground;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
@@ -1254,7 +1321,7 @@ namespace AtkBatteryTray {
             headTitle.BackColor = hFill;
             headTitle.ForeColor = this.palette.Foreground;
             headTitle.Margin = new Padding(0, 0, 0, 4);
-            var headSub = Caption("微信赞赏码不支持付款备注且双方单号后 6 位不同；请填写付款微信昵称、点选实际赞赏金额与付款时间（或直接 Ctrl+V 粘贴账单截图）。确认后感谢码会回复到「我的反馈」，一键即可激活。", false, true);
+            var headSub = Caption("微信赞赏码不支持付款备注且双方单号后 6 位不同；请填写付款微信昵称、点选实际赞赏金额与付款时间（或直接 Ctrl+V 粘贴账单截图）。付款昵称、金额、时间与截图仅存入维护者私密核验区，不在公开页面展示。确认后感谢码会回复到「我的反馈」，一键即可激活。", false, true);
             headSub.Name = "ClaimChannelGuideLabel";
             headSub.BackColor = hFill;
             headSub.ForeColor = ControlCenterTokens.SecondaryText(this.palette, dark);
@@ -1296,21 +1363,110 @@ namespace AtkBatteryTray {
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 ColumnCount = 2,
-                RowCount = 6,
+                RowCount = 8,
                 BackColor = cardBg,
                 Margin = Padding.Empty
             };
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 102f));
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            for (int r = 0; r < 6; r++) grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            for (int r = 0; r < 8; r++) grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            var lMode = Caption("登记类型", false, false);
+            lMode.BackColor = cardBg;
+            lMode.Margin = new Padding(0, 8, 8, 8);
+            var modeRow = new TableLayoutPanel {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 2,
+                RowCount = 1,
+                BackColor = cardBg,
+                Margin = new Padding(0, 0, 0, 8)
+            };
+            modeRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+            modeRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+            modeRow.RowStyles.Add(new RowStyle(SizeType.Absolute, 32f));
+            modeNewPill = new AmountPill("ClaimModeNew", "首次赞赏", this.palette, dark, weChatGreen, "登记类型 ") {
+                Dock = DockStyle.Fill,
+                Margin = new Padding(0, 0, 6, 0),
+                Font = pillBoldFont,
+                Selected = true
+            };
+            modeUpgradePill = new AmountPill("ClaimModeUpgrade", "补差价升档", this.palette, dark, Color.FromArgb(245, 166, 62), "登记类型 ") {
+                Dock = DockStyle.Fill,
+                Margin = Padding.Empty,
+                Font = pillBoldFont,
+                Selected = false
+            };
+            modeNewPill.Click += delegate { SetUpgradeMode(false); };
+            modeUpgradePill.Click += delegate { SetUpgradeMode(true); };
+            modeRow.Controls.Add(modeNewPill, 0, 0);
+            modeRow.Controls.Add(modeUpgradePill, 1, 0);
+            grid.Controls.Add(lMode, 0, 0);
+            grid.Controls.Add(modeRow, 1, 0);
+
+            var upgradePanel = new TableLayoutPanel {
+                Name = "ClaimUpgradeRow",
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 3,
+                RowCount = 1,
+                BackColor = cardBg,
+                Margin = new Padding(0, 0, 0, 8),
+                Visible = false
+            };
+            upgradePanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 102f));
+            upgradePanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 186f));
+            upgradePanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            upgradePanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            var lOldTier = Caption("原档位 / QQ", false, false);
+            lOldTier.BackColor = cardBg;
+            lOldTier.Margin = new Padding(0, 8, 8, 0);
+            var oldTierRow = new TableLayoutPanel {
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 2,
+                RowCount = 1,
+                BackColor = cardBg,
+                Margin = new Padding(0, 0, 8, 0)
+            };
+            oldTierRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 44f));
+            oldTierRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 56f));
+            oldTierRow.RowStyles.Add(new RowStyle(SizeType.Absolute, 32f));
+            oldTierSupporterPill = new AmountPill("ClaimOldTierSupporter", "支持者", this.palette, dark, dark ? Color.FromArgb(94, 234, 212) : Color.FromArgb(13, 148, 136), "原档位 ") {
+                Dock = DockStyle.Fill,
+                Margin = new Padding(0, 0, 4, 0),
+                Font = Font,
+                Selected = true
+            };
+            oldTierCoffeePill = new AmountPill("ClaimOldTierCoffee", "咖啡支持者", this.palette, dark, dark ? Color.FromArgb(245, 166, 62) : Color.FromArgb(196, 104, 16), "原档位 ") {
+                Dock = DockStyle.Fill,
+                Margin = Padding.Empty,
+                Font = Font,
+                Selected = false
+            };
+            oldTierSupporterPill.Click += delegate { SelectOldTier("支持者"); };
+            oldTierCoffeePill.Click += delegate { SelectOldTier("咖啡支持者"); };
+            oldTierRow.Controls.Add(oldTierSupporterPill, 0, 0);
+            oldTierRow.Controls.Add(oldTierCoffeePill, 1, 0);
+            oldQqBox = new TextBox { Name = "ClaimOldQqBox", MaxLength = 16, AccessibleName = "原绑定 QQ（选填，仅存私密核验区）" };
+            var oldQqWrap = new ThemedTextBox(Theme, oldQqBox) { Dock = DockStyle.Fill, Margin = Padding.Empty };
+            upgradePanel.Controls.Add(lOldTier, 0, 0);
+            upgradePanel.Controls.Add(oldTierRow, 1, 0);
+            upgradePanel.Controls.Add(oldQqWrap, 2, 0);
+            upgradeExtraRow = upgradePanel;
+            grid.SetColumnSpan(upgradePanel, 2);
+            grid.Controls.Add(upgradePanel, 0, 1);
 
             var lNick = Caption("展示昵称", false, false);
             lNick.BackColor = cardBg;
             lNick.Margin = new Padding(0, 10, 8, 8);
             nickBox = new TextBox { Name = "ClaimNicknameBox" };
             var nickWrap = new ThemedTextBox(Theme, nickBox) { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 8) };
-            grid.Controls.Add(lNick, 0, 0);
-            grid.Controls.Add(nickWrap, 1, 0);
+            grid.Controls.Add(lNick, 0, 2);
+            grid.Controls.Add(nickWrap, 1, 2);
 
             var lPayer = Caption("付款微信昵称", false, false);
             lPayer.Name = "ClaimPayerNameLabel";
@@ -1338,12 +1494,13 @@ namespace AtkBatteryTray {
             };
             payerRow.Controls.Add(payerWrap, 0, 0);
             payerRow.Controls.Add(sameNickBtn, 1, 0);
-            grid.Controls.Add(lPayer, 0, 1);
-            grid.Controls.Add(payerRow, 1, 1);
+            grid.Controls.Add(lPayer, 0, 3);
+            grid.Controls.Add(payerRow, 1, 3);
 
-            var lAmt = Caption("赞赏金额", false, false);
-            lAmt.BackColor = cardBg;
-            lAmt.Margin = new Padding(0, 10, 8, 6);
+            amountRowLbl = Caption("赞赏金额", false, false);
+            amountRowLbl.Name = "ClaimAmountRowLabel";
+            amountRowLbl.BackColor = cardBg;
+            amountRowLbl.Margin = new Padding(0, 10, 8, 6);
             var amtGrid = new TableLayoutPanel {
                 Name = "ClaimAmountGrid",
                 Dock = DockStyle.Fill,
@@ -1382,8 +1539,8 @@ namespace AtkBatteryTray {
                     amtGrid.Controls.Add(pill, i % 4, i / 4);
                 }
             }
-            grid.Controls.Add(lAmt, 0, 2);
-            grid.Controls.Add(amtGrid, 1, 2);
+            grid.Controls.Add(amountRowLbl, 0, 4);
+            grid.Controls.Add(amtGrid, 1, 4);
 
             Color initPreviewFill = PreviewFillColor();
             tierPreviewCard = new BufferedPanel {
@@ -1421,7 +1578,7 @@ namespace AtkBatteryTray {
             };
             tierPreviewCard.Controls.Add(tierPreviewLbl);
             grid.SetColumnSpan(tierPreviewCard, 2);
-            grid.Controls.Add(tierPreviewCard, 0, 3);
+            grid.Controls.Add(tierPreviewCard, 0, 5);
 
             var lTime = Caption("付款日期时间", false, false);
             lTime.BackColor = cardBg;
@@ -1449,16 +1606,16 @@ namespace AtkBatteryTray {
             };
             timeRow.Controls.Add(timeWrap, 0, 0);
             timeRow.Controls.Add(nowBtn, 1, 0);
-            grid.Controls.Add(lTime, 0, 4);
-            grid.Controls.Add(timeRow, 1, 4);
+            grid.Controls.Add(lTime, 0, 6);
+            grid.Controls.Add(timeRow, 1, 6);
 
             var lCode = Caption("对账编号", false, false);
             lCode.BackColor = cardBg;
             lCode.Margin = new Padding(0, 10, 8, 2);
             codeBox = new TextBox { Name = "ClaimCodeBox", Text = this.claimCode };
             var codeWrap = new ThemedTextBox(Theme, codeBox) { Dock = DockStyle.Fill, Margin = new Padding(0, 2, 0, 2) };
-            grid.Controls.Add(lCode, 0, 5);
-            grid.Controls.Add(codeWrap, 1, 5);
+            grid.Controls.Add(lCode, 0, 7);
+            grid.Controls.Add(codeWrap, 1, 7);
 
             formCard.Controls.Add(grid);
             root.Controls.Add(formCard, 0, 1);
@@ -1557,7 +1714,12 @@ namespace AtkBatteryTray {
         }
 
         void UpdateTierPreview() {
-            if (selectedAmount == "¥1" || selectedAmount == "¥5" || selectedAmount == "¥6.60") {
+            if (isUpgradeMode) {
+                previewAccent = dark ? Color.FromArgb(245, 166, 62) : Color.FromArgb(196, 104, 16);
+                tierPreviewLbl.Text = String.IsNullOrEmpty(selectedAmount)
+                    ? "补差价升档 · 请点选本次补差金额，右框选填原绑定 QQ（仅存私密核验区，方便衔接 VIP 群头衔）。"
+                    : ("补差价升档（本次补差 " + selectedAmount + "）· 维护者核对历史赞赏与本次补差后签发目标新档位感谢码；原档位与原 QQ 仅存私密核验区。");
+            } else if (selectedAmount == "¥1" || selectedAmount == "¥5" || selectedAmount == "¥6.60") {
                 previewAccent = dark ? Color.FromArgb(94, 234, 212) : Color.FromArgb(13, 148, 136);
                 tierPreviewLbl.Text = "匹配档位：✦ 支持者 · 8 款徽章 × 5 套金属荣誉卡 · 6 套典藏皮肤 · 展示卡流光常驻 · 海报底纹 · 最多绑定 3 台设备";
             } else if (selectedAmount == "¥9.90") {
@@ -1637,10 +1799,17 @@ namespace AtkBatteryTray {
                 return;
             }
 
+            string oldQq = oldQqBox != null ? (oldQqBox.Text ?? "").Trim() : "";
+            if (isUpgradeMode && oldQq.Length > 0 && (oldQq.Length < 5 || oldQq.Length > 16 || !System.Text.RegularExpressions.Regex.IsMatch(oldQq, @"^\d+$"))) {
+                statusLbl.Text = "原 QQ 号请填写 5–16 位纯数字（或留空）。";
+                if (oldQqBox != null) oldQqBox.Focus();
+                return;
+            }
+
             string code = (codeBox.Text ?? "").Trim().ToUpperInvariant();
             if (String.IsNullOrEmpty(code)) code = claimCode;
 
-            string desc = BuildClaimDescription(code, nick, "微信", payerName, amountTier, payTime, AppRuntime.Version);
+            string desc = BuildClaimDescription(code, nick, "微信", payerName, amountTier, payTime, AppRuntime.Version, isUpgradeMode, selectedOldTier, oldQq);
             var attachments = imageStrip.SnapshotAttachments();
 
             var store = feedbackStore ?? new FeedbackStore(null);

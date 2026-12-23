@@ -23,9 +23,12 @@ namespace AtkBattery {
         internal const string ApiUrl="https://api.github.com/repos/wushuai0802/myfinder-device-battery/releases";
         internal const string MirrorManifestUrl="https://fb.ugnas.cc/update/v2/latest.json";
         internal const string MirrorManifestSigUrl="https://fb.ugnas.cc/update/v2/latest.json.sig";
+        internal const string MirrorManifestSignedUrl="https://fb.ugnas.cc/update/v2/latest.signed.json";
         internal const string SponsorDownloadPrefix="https://fb.ugnas.cc/update/v2/sponsor/";
         internal const string SupporterActivateUrl="https://fb.ugnas.cc/supporter/v1/activate";
         internal const string SupporterDeactivateUrl="https://fb.ugnas.cc/supporter/v1/deactivate";
+        internal const string SupporterQqJoinCodeUrl="https://fb.ugnas.cc/supporter/v1/qq-join-code";
+        internal const string SupporterClaimVaultFetchUrl="https://fb.ugnas.cc/supporter/v1/claim-vault/fetch";
         internal const string SupporterTokenHeader="X-MyFinder-Supporter";
         internal const string SupporterDeviceHeader="X-MyFinder-Device";
         internal const long MaxDownloadBytes=100L*1024*1024;

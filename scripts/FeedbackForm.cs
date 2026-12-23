@@ -642,7 +642,7 @@ namespace AtkBatteryTray {
             comparisonPanel.Controls.Add(comparisonCaption,0,0);
             comparisonPanel.Controls.Add(comparisonRow,0,1);
             descriptionLayout.Controls.Add(comparisonPanel,0,4);
-            var notice=Caption(String.IsNullOrEmpty(relay)?"将打开 GitHub 提交，需要 GitHub 账号":"反馈将通过加密中继直接送达维护者并在「我的反馈」中接收回复。诊断不含序列号和文件路径，请勿在描述或图片里包含个人信息。",false,true);
+            var notice=Caption(String.IsNullOrEmpty(relay)?"将打开 GitHub 提交，需要 GitHub 账号":"反馈将经加密中继提交到公开 GitHub Issue（可在「我的反馈」查看回复）。诊断不含序列号和路径，请勿包含个人隐私、感谢码或密码。",false,true);
             notice.Name="FeedbackNotice";
             notice.AutoSize=false;
             notice.Margin=Padding.Empty;
@@ -721,7 +721,13 @@ namespace AtkBatteryTray {
                 if(notice==null)return base.GetPreferredSize(proposedSize);
                 int width=proposedSize.Width>0?proposedSize.Width:Width;
                 int textWidth=Math.Max(1,width-Padding.Horizontal);
-                return new Size(width,notice.GetPreferredSize(new Size(textWidth,0)).Height+Padding.Vertical);
+                int labelH=notice.GetPreferredSize(new Size(textWidth,0)).Height;
+                int measuredH=TextRenderer.MeasureText(
+                    notice.Text??"",
+                    notice.Font,
+                    new Size(textWidth,Int32.MaxValue),
+                    TextFormatFlags.WordBreak|TextFormatFlags.TextBoxControl).Height+4;
+                return new Size(width,Math.Max(labelH,measuredH)+Padding.Vertical);
             }
         }
         sealed class FeedbackActionBar:Panel {

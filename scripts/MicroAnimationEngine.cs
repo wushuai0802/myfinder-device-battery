@@ -1002,32 +1002,68 @@ namespace AtkBatteryTray {
                                 CompactRenderer.DrawLabel(g, shortPct, compactRect, compactFont, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), StringAlignment.Center, StringTrimming.None);
                             }
                         } else if (isStacked) {
-                            // Vertical narrow layout: icon above percentage (~half horizontal width).
-                            float iconSize = 11.5f;
-                            float iconX = cursorX + (itemBaseW - iconSize) / 2f;
-                            if (showIcons) {
-                                CompactRenderer.DrawDeviceIcon(g, d.Id, ControlCenterTokens.SymbolForKind(d.Kind), new RectangleF(iconX, topY + 2f, iconSize, iconSize), MicroAnimationEngine.WithAlpha(sem.Icon, slotAlpha), isSleeping, true);
-                                if (isCharging) {
-                                    MicroAnimationEngine.DrawFlatBolt(g, Math.Min(cursorX + itemBaseW - 4f, iconX + iconSize + 1.5f), topY + 6f, 6.5f, chInk, slotAlpha);
+                            // Vertical narrow layout: respect geometric style (native bar / matrix ticks / micro-ring).
+                            if (s == "ring") {
+                                float rCx = cursorX + itemBaseW / 2f;
+                                if (showIcons) {
+                                    float rCy = topY + 8.5f;
+                                    MicroAnimationEngine.DrawPrecisionRing(g, rCx, rCy, 6.6f, gaugePct, sem.Gauge, pal.Track, false, nowMs, 1f, slotAlpha);
+                                    if (isCharging) {
+                                        MicroAnimationEngine.DrawFlatBolt(g, rCx, rCy, 6.4f, chInk, slotAlpha);
+                                    } else {
+                                        CompactRenderer.DrawDeviceIcon(g, d.Id, ControlCenterTokens.SymbolForKind(d.Kind), new RectangleF(rCx - 4.25f, rCy - 4.25f, 8.5f, 8.5f), MicroAnimationEngine.WithAlpha(sem.Icon, slotAlpha), isSleeping, true, true);
+                                    }
+                                    float stackedFont = (isSleeping && !showDimmedPercent) ? 8.4f : (pctStr.Length >= 4 ? 8.0f : 9.2f);
+                                    var txtRect = new RectangleF(cursorX, topY + 16.5f, itemBaseW, 12.5f);
+                                    if (blend.NeedsTextScrim) {
+                                        CompactRenderer.DrawLabel(g, pctStr, new RectangleF(txtRect.X, txtRect.Y + 0.8f, txtRect.Width, txtRect.Height), stackedFont, true, MicroAnimationEngine.WithAlpha(blend.ScrimColor, slotAlpha), StringAlignment.Center, StringTrimming.None);
+                                    }
+                                    CompactRenderer.DrawLabel(g, pctStr, txtRect, stackedFont, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), StringAlignment.Center, StringTrimming.None);
+                                } else {
+                                    MicroAnimationEngine.DrawPrecisionRing(g, rCx, cy, 9.5f, gaugePct, sem.Gauge, pal.Track, false, nowMs, 1f, slotAlpha);
+                                    if (isCharging) {
+                                        MicroAnimationEngine.DrawFlatBolt(g, rCx, cy, 8.0f, chInk, slotAlpha);
+                                    } else {
+                                        string shortPct = isSleeping ? (showDimmedPercent ? d.Percent.Value.ToString() : "—") : (d.Percent.HasValue ? d.Percent.Value.ToString() : "--");
+                                        float compactFont = shortPct.Length >= 3 ? 6.8f : 8.2f;
+                                        var compactRect = new RectangleF(cursorX, topY, itemBaseW, bounds.Height);
+                                        if (blend.NeedsTextScrim) {
+                                            CompactRenderer.DrawLabel(g, shortPct, new RectangleF(compactRect.X, compactRect.Y + 0.8f, compactRect.Width, compactRect.Height), compactFont, true, MicroAnimationEngine.WithAlpha(blend.ScrimColor, slotAlpha), StringAlignment.Center, StringTrimming.None);
+                                        }
+                                        CompactRenderer.DrawLabel(g, shortPct, compactRect, compactFont, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), StringAlignment.Center, StringTrimming.None);
+                                    }
                                 }
-                            } else if (isCharging) {
-                                MicroAnimationEngine.DrawFlatBolt(g, cursorX + itemBaseW / 2f, topY + 6.5f, 7.2f, chInk, slotAlpha);
+                            } else {
+                                float iconSize = 11.5f;
+                                float iconX = cursorX + (itemBaseW - iconSize) / 2f;
+                                if (showIcons) {
+                                    CompactRenderer.DrawDeviceIcon(g, d.Id, ControlCenterTokens.SymbolForKind(d.Kind), new RectangleF(iconX, topY + 2f, iconSize, iconSize), MicroAnimationEngine.WithAlpha(sem.Icon, slotAlpha), isSleeping, true);
+                                    if (isCharging) {
+                                        MicroAnimationEngine.DrawFlatBolt(g, Math.Min(cursorX + itemBaseW - 4f, iconX + iconSize + 1.5f), topY + 6f, 6.5f, chInk, slotAlpha);
+                                    }
+                                } else if (isCharging) {
+                                    MicroAnimationEngine.DrawFlatBolt(g, cursorX + itemBaseW / 2f, topY + 6.5f, 7.2f, chInk, slotAlpha);
+                                }
+                                float lblTop = showIcons ? (topY + 13f) : (topY + 8f);
+                                float lblH = showIcons ? 13f : 15f;
+                                float stackedFont = (isSleeping && !showDimmedPercent) ? 8.8f : (pctStr.Length >= 4 ? 8.4f : 9.6f);
+                                var txtRect = new RectangleF(cursorX, lblTop, itemBaseW, lblH);
+                                if (blend.NeedsTextScrim) {
+                                    CompactRenderer.DrawLabel(g, pctStr, new RectangleF(txtRect.X, txtRect.Y + 0.8f, txtRect.Width, txtRect.Height), stackedFont, true, MicroAnimationEngine.WithAlpha(blend.ScrimColor, slotAlpha), StringAlignment.Center, StringTrimming.None);
+                                }
+                                CompactRenderer.DrawLabel(g, pctStr, txtRect, stackedFont, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), StringAlignment.Center, StringTrimming.None);
+                                if (s == "matrix") {
+                                    MicroAnimationEngine.DrawPrecisionTicks(g, cursorX + 3f, topY + bounds.Height - 3.8f, Math.Max(12f, itemBaseW - 6f), 2.4f, gaugePct, 5, sem.Gauge, pal.Track, false, nowMs, 1f, slotAlpha);
+                                } else {
+                                    MicroAnimationEngine.DrawFlatBarWithMotes(g, cursorX + 3f, topY + bounds.Height - 3.2f, Math.Max(10f, itemBaseW - 6f), 1.8f, gaugePct, sem.Gauge, pal.Track, false, nowMs, 1f, slotAlpha);
+                                }
                             }
-                            float lblTop = showIcons ? (topY + 13f) : (topY + 8f);
-                            float lblH = showIcons ? 13f : 15f;
-                            float stackedFont = (isSleeping && !showDimmedPercent) ? 8.8f : (pctStr.Length >= 4 ? 8.4f : 9.6f);
-                            var txtRect = new RectangleF(cursorX, lblTop, itemBaseW, lblH);
-                            if (blend.NeedsTextScrim) {
-                                CompactRenderer.DrawLabel(g, pctStr, new RectangleF(txtRect.X, txtRect.Y + 0.8f, txtRect.Width, txtRect.Height), stackedFont, true, MicroAnimationEngine.WithAlpha(blend.ScrimColor, slotAlpha), StringAlignment.Center, StringTrimming.None);
-                            }
-                            CompactRenderer.DrawLabel(g, pctStr, txtRect, stackedFont, true, MicroAnimationEngine.WithAlpha(sem.Text, slotAlpha), StringAlignment.Center, StringTrimming.None);
-                            MicroAnimationEngine.DrawFlatBarWithMotes(g, cursorX + 3f, topY + bounds.Height - 3.2f, Math.Max(10f, itemBaseW - 6f), 1.8f, gaugePct, sem.Gauge, pal.Track, false, nowMs, 1f, slotAlpha);
                         } else if (s == "ring") {
                             if (showIcons) {
                                 float rCx = cursorX + 11.5f;
                                 MicroAnimationEngine.DrawPrecisionRing(g, rCx, cy, 8.8f, gaugePct, sem.Gauge, pal.Track, false, nowMs, 1f, slotAlpha);
                                 if (isCharging) MicroAnimationEngine.DrawFlatBolt(g, rCx, cy, 7.6f, chInk, slotAlpha);
-                                else CompactRenderer.DrawDeviceIcon(g, d.Id, ControlCenterTokens.SymbolForKind(d.Kind), new RectangleF(rCx - 5f, cy - 5f, 10f, 10f), MicroAnimationEngine.WithAlpha(sem.Icon, slotAlpha), isSleeping, true);
+                                else CompactRenderer.DrawDeviceIcon(g, d.Id, ControlCenterTokens.SymbolForKind(d.Kind), new RectangleF(rCx - 5f, cy - 5f, 10f, 10f), MicroAnimationEngine.WithAlpha(sem.Icon, slotAlpha), isSleeping, true, true);
                                 float ringFont = (!isSleeping || showDimmedPercent) && pctStr.Length >= 4 ? 11.0f : labelFontSize;
                                 var ringTxtRect = new RectangleF(cursorX + 24f, topY, Math.Max(18f, itemBaseW - 24f), bounds.Height);
                                 if (blend.NeedsTextScrim) {

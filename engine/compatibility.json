@@ -151,13 +151,13 @@
     },
     {
       "provider": "vgn_dragonfly3",
-      "name": "VGN 蜻蜓 Dragonfly3 SE / Pro 接收器",
+      "name": "VGN 蜻蜓 Dragonfly3 SE / Pro & Y2 V2 Pro 接收器",
       "kinds": [
         "mouse"
       ],
       "verificationLevel": "C",
       "source": "engine/providers/vgn_dragonfly3.py",
-      "matchScope": "仅391D:1A01（Dragonfly3 SE）与391D:1A03（Dragonfly3 Pro）/ FF01:0010；描述符证明输入/输出均为唯一ID 0、64字节payload（Windows含ID槽65）；只读55 30，回复payload[8]为百分比、[9]=1时不产生读数；充电未知，回显拒绝；不含FF05集合、有线1001/1003或其他型号，待实机验证",
+      "matchScope": "仅391D:1A01（Dragonfly3 SE）、391D:1A03（Dragonfly3 Pro）与391D:1A09（Dragonfly Y2 V2 Pro，#3878）/ FF01:0010；描述符证明输入/输出均为唯一ID 0、64字节payload（Windows含ID槽65）；只读55 30，回复payload[8]为百分比、[9]=1时不产生读数；充电未知，回显拒绝；不含FF05集合、有线1001/1003/100A或其他型号，待实机验证",
       "reference": "engine/upstream-protocols.md#vgn-dragonfly3-se-391d1a01"
     },
     {
@@ -338,13 +338,13 @@
     },
     {
       "provider": "mchose_g3v2",
-      "name": "迈从 G3 V2 / G3 A 2.4G",
+      "name": "迈从 G3 V2 / G3 V2 Pro / G3 A 2.4G",
       "kinds": [
         "mouse"
       ],
       "verificationLevel": "C",
       "source": "engine/providers/mchose_g3v2.py",
-      "matchScope": "仅3837:4245、产品全名MCHOSE G3 V2或MCHOSE G3 A（#801）的2.4G接收器，唯一FF01:0010须证明双向无编号65字节；使用官方G系列在线状态与电量查询，按M HUB的10%档位显示电量及充电状态；待本版实机验证",
+      "matchScope": "仅3837:4245、产品全名MCHOSE G3 V2、MCHOSE G3 V2 Pro（#3901）或MCHOSE G3 A（#801）的2.4G接收器，唯一FF01:0010须证明双向无编号65字节；使用官方G系列在线状态与电量查询，按M HUB的10%档位显示电量及充电状态；待本版实机验证",
       "reference": "engine/upstream-protocols.md#mchose-g3-v2-wireless"
     },
     {

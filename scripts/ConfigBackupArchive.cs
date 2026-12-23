@@ -58,6 +58,44 @@ namespace AtkBatteryTray {
             return true;
         }
 
+        // Strip supporter tokens, leases, offline 2FA secrets, VIP QQ metadata, and webhook URLs from portable archives.
+        internal static void StripSensitiveCredentials(AudioBindings settings) {
+            if (settings == null) return;
+            settings.SupporterToken = null;
+            settings.SupporterActivationLease = null;
+            settings.SupporterOffline2faTag = null;
+            settings.SupporterOffline2faSecret = null;
+            settings.SupporterLastQqNumber = null;
+            settings.SupporterVipGroupId = null;
+            settings.SupporterVipGroupName = null;
+            if (settings.WebhookAlert != null) {
+                settings.WebhookAlert.Url = null;
+                settings.WebhookAlert.Enabled = false;
+            }
+        }
+
+        // Preserve this PC's already-activated credentials and webhook endpoint when restoring a portable backup.
+        internal static void PreserveLocalCredentials(AudioBindings restored, AudioBindings localCurrent) {
+            if (restored == null) return;
+            StripSensitiveCredentials(restored);
+            if (localCurrent == null) return;
+            restored.SupporterToken = localCurrent.SupporterToken;
+            restored.SupporterActivationLease = localCurrent.SupporterActivationLease;
+            restored.SupporterOffline2faTag = localCurrent.SupporterOffline2faTag;
+            restored.SupporterOffline2faSecret = localCurrent.SupporterOffline2faSecret;
+            restored.SupporterLastQqNumber = localCurrent.SupporterLastQqNumber;
+            restored.SupporterVipGroupId = localCurrent.SupporterVipGroupId;
+            restored.SupporterVipGroupName = localCurrent.SupporterVipGroupName;
+            if (localCurrent.WebhookAlert != null && !String.IsNullOrWhiteSpace(localCurrent.WebhookAlert.Url)) {
+                if (restored.WebhookAlert == null) restored.WebhookAlert = localCurrent.WebhookAlert.Clone();
+                else {
+                    restored.WebhookAlert.Template = localCurrent.WebhookAlert.Template;
+                    restored.WebhookAlert.Url = localCurrent.WebhookAlert.Url;
+                    restored.WebhookAlert.Enabled = localCurrent.WebhookAlert.Enabled;
+                }
+            }
+        }
+
         internal static bool ExportBackup(string destinationZipPath, out ConfigBackupSummary summary, out string error) {
             summary = new ConfigBackupSummary();
             error = null;
@@ -76,6 +114,7 @@ namespace AtkBatteryTray {
 
             try {
                 var portable = DeviceSettings.Current.Clone();
+                StripSensitiveCredentials(portable);
                 var cardFiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 var iconFiles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
@@ -350,6 +389,7 @@ namespace AtkBatteryTray {
                     catch (Exception ex) { SafeDiagnostic.Transition("config_backup", "pre_bak_err:" + ex.GetType().Name); }
                 }
 
+                PreserveLocalCredentials(restoredBindings, DeviceSettings.Current);
                 DeviceSettings.SaveConfiguration(restoredBindings);
                 CustomDeviceCardImageStore.ClearCache();
                 CustomDeviceIconStore.ClearCache();

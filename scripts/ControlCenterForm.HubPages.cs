@@ -208,7 +208,7 @@ namespace AtkBatteryTray {
 
             var thumbItems = new List<DeskSetupPosterItem>();
             var thumbPref = DeviceSettings.Current;
-            for (int ti = 0; ti < displaySupported.Count && thumbItems.Count < 6; ti++) {
+            for (int ti = 0; ti < displaySupported.Count && thumbItems.Count < 8; ti++) {
                 var di = displaySupported[ti];
                 bool online = di.Battery != null && di.Battery.Fresh;
                 var scThumb = di.IsShowcase ? DeviceSettings.FindShowcaseDevice(thumbPref, di.Key) : null;
@@ -262,7 +262,7 @@ namespace AtkBatteryTray {
             }, false, true, "sparkles");
             genPosterBtn.Name = "StudioOpenPosterButton";
             string posterSub = displaySupported.Count > 0
-                ? String.Format("当前可展示 {0} 台外设/展示卡（其中 {1} 台已配自定义真机图）· 支持 16:9 横版、9:16 竖版与 3:4 图文分享", displaySupported.Count, photoCount)
+                ? String.Format("当前可展示 {0} 台装备/展示卡（其中 {1} 台已配自定义真机图）· 支持 Bento 展墙 / 铭牌陈列 / 经典网格三大版式与最多 12 台装备", displaySupported.Count, photoCount)
                 : "连接外设或添加展示卡后，即可一键生成高清桌搭分享海报";
             var posterInfo = CreateSettingRow("桌搭电量分享海报", posterSub, genPosterBtn, false);
             posterInfo.Dock = DockStyle.Fill;
@@ -306,7 +306,7 @@ namespace AtkBatteryTray {
             exportBackupBtn.Name = "ExportConfigBackupButton";
             var bRow1 = CreateSettingRow(
                 "导出配置与设备墙备份 (.mfbackup)",
-                "打包偏好设置、设备别名/排序、展示卡、自定义真机图与自制皮肤（自动相对化路径，不包含 API 令牌）",
+                "打包偏好设置、设备别名/排序、展示卡、自定义真机图与自制皮肤（自动相对化路径；不含感谢码、Webhook 地址与本机凭据，换机后需重新激活）",
                 exportBackupBtn, false);
 
             var importBackupBtn = CreateActionButton("导入并恢复", delegate {
@@ -335,7 +335,7 @@ namespace AtkBatteryTray {
             importBackupBtn.Name = "ImportConfigBackupButton";
             var bRow2 = CreateSettingRow(
                 "从备份包一键恢复",
-                "安全校验路径与体积上限，自动将设备图适配到当前电脑，换机或重装系统 1 分钟完整还原",
+                "安全校验路径与体积上限，自动保留当前电脑已激活凭据与 Webhook 设置，换机或重装系统 1 分钟完整还原",
                 importBackupBtn, true);
             backupCard.Controls.Add(bRow2);
             backupCard.Controls.Add(bRow1);
@@ -424,6 +424,20 @@ namespace AtkBatteryTray {
             };
             menu.Items.Add(zipItem);
             menu.Items.Add(dirItem);
+            menu.Items.Add(new ToolStripSeparator());
+            var officialPackItem = new ToolStripMenuItem(Localization.T("menu.custom_card_image.official_pack", "获取官方 390+ 外设素材包（网盘下载）")) {
+                Name = "BatchMatchOfficialCardImagePackItem"
+            };
+            UpdateCloudMirrorMenu.Populate(
+                officialPackItem.DropDownItems,
+                OpenDiagnosticLinkSafely,
+                CustomDeviceCardImageStore.OfficialCardImagePackMirrors,
+                delegate(string code) {
+                    CopySettingsTextSafely(
+                        code,
+                        Localization.Format("card_img.pack.extract_copied", "已复制素材库提取码（{0}），正在打开网盘…", code));
+                });
+            menu.Items.Add(officialPackItem);
             ThemedContextMenu.Apply(menu);
             menu.Closed += delegate {
                 if (!IsDisposed && IsHandleCreated) {

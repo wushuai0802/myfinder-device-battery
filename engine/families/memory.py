@@ -26,6 +26,7 @@ from typing import Dict, List, Optional, Set, Tuple
 
 MAX_TRIAL_ROUNDS = 3
 MAX_ANOMALIES = 2
+MAX_WORKING_ANOMALIES = 3
 STALE_POLLS = 40
 RETRY_POLLS = 3   # after an unanswered trial, wait this many polls and try one more round
 MAX_DEVICES = 512
@@ -43,6 +44,7 @@ class DeviceMemory:
     silent_polls: int = 0
     relearned: bool = False
     disabled: bool = False
+    working_anomalies: int = 0
 
 
 def _bounded(value, limit: int) -> int:
@@ -82,7 +84,7 @@ class ReadMemory:
             self._devices[key] = created
             return created
 
-    def plan(self, family_id: str, device_key: str, read_names: List[str], force: bool = False) -> List[str]:
+    def plan(self, family_id: str, device_key: str, read_names: List[str], force: bool = False, *, allow_retire_recovery: bool = False) -> List[str]:
         """Reads to try this poll, in order. Empty: send nothing."""
         valid_names = list(dict.fromkeys(
             name for name in (read_names or ()) if _valid_token(name, MAX_READ_NAME_LEN)
@@ -95,8 +97,18 @@ class ReadMemory:
             memory.retired &= set(valid_names)
             if memory.working not in valid_names:
                 memory.working = None
-            if memory.disabled or len(memory.retired) >= MAX_ANOMALIES:
+            if memory.disabled:
                 return []
+            all_retired = (len(memory.retired) >= MAX_ANOMALIES
+                           or not any(name not in memory.retired for name in valid_names))
+            if all_retired:
+                if not (force and allow_retire_recovery):
+                    return []
+                memory.retired.clear()
+                memory.working = None
+                memory.working_anomalies = 0
+                memory.rounds = MAX_TRIAL_ROUNDS - 1
+                memory.silent_polls = 0
             if memory.working is not None and memory.working not in memory.retired:
                 return [memory.working]
             if memory.rounds >= MAX_TRIAL_ROUNDS:
@@ -118,14 +130,19 @@ class ReadMemory:
         with self._lock:
             memory = self.entry(family_id, device_key)
             if outcome_kind == "anomaly":
+                if memory.working == read_name:
+                    memory.working_anomalies += 1
+                    if memory.working_anomalies < MAX_WORKING_ANOMALIES:
+                        return
+                    memory.working = None
+                    memory.working_anomalies = 0
                 if read_name in memory.retired or len(memory.retired) < MAX_RETIRED:
                     memory.retired.add(read_name)
-                if memory.working == read_name:
-                    memory.working = None
                 return
             if outcome_kind in ("reading", "asleep"):
                 memory.working = read_name
                 memory.silent_polls = 0
+                memory.working_anomalies = 0
                 return
             if memory.working == read_name:
                 memory.silent_polls += 1

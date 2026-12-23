@@ -248,7 +248,7 @@ namespace AtkBattery {
                     TriggerOnFullscreen = true,
                     ProcessNames = "cs2.exe,valorant.exe,leagueclient.exe",
                     TargetAudioOutput = "headset",
-                    TargetDpi = 800,
+                    TargetDpi = null,
                     MuteBatteryPopups = true,
                     RestoreOnExit = true,
                     HideDesktopOverlays = true
@@ -273,7 +273,7 @@ namespace AtkBattery {
                     TriggerOnFullscreen = false,
                     ProcessNames = null,
                     TargetAudioOutput = "speaker",
-                    TargetDpi = 1200,
+                    TargetDpi = null,
                     MuteBatteryPopups = false,
                     RestoreOnExit = true
                 }
@@ -391,11 +391,12 @@ namespace AtkBattery {
         [DataMember(Order=18)] public string OfflineDisplayMode = "sleep_label";
         [DataMember(Order=19, EmitDefaultValue=false)] public bool ShowNetworkSpeed;
         [DataMember(Order=20, EmitDefaultValue=false)] public bool ShowDiskRead;
+        [DataMember(Order=21, EmitDefaultValue=false)] public bool? PreferDevicePhoto;
         [OnDeserializing] void Defaults(StreamingContext context) {
             ShowIcons=true;MaxDevices=3;HideOfflineDevices=true;SurfaceMode="auto_blend";OpacityPercent=100;ScaleMode="standard";
             LayoutMode="standard";AutoCrowdFallback=true;MirrorOtherMonitors=true;MonitorOverrides=new List<TaskbarMonitorOverride>();EarbudsDisplayMode="inline";
             DockSide="right";PrioritizeLowestBattery=false;OfflineDisplayMode="sleep_label";
-            ShowNetworkSpeed=false;ShowDiskRead=false;
+            ShowNetworkSpeed=false;ShowDiskRead=false;PreferDevicePhoto=null;
         }
         public TaskbarOverlaySettings Clone(){
             var copy=(TaskbarOverlaySettings)MemberwiseClone();
@@ -552,6 +553,119 @@ namespace AtkBattery {
         }
     }
 
+    // 展示墙统一品类目录（保留既有 8 类代码，扩建 9 类桌面与核心硬件品类；旧配置 100% 向后兼容）。
+    internal static class ShowcaseKindCatalog {
+        internal static readonly string[] AllCodes = new[] {
+            "keyboard", "mouse", "monitor", "gpu", "cpu", "pc_case",
+            "headset", "earbuds", "mic", "speaker", "audio_interface",
+            "gamepad", "mousepad", "lightbar", "dock", "chair", "other"
+        };
+
+        internal static readonly string[] AllLabels = new[] {
+            "键盘", "鼠标", "显示器", "显卡", "处理器", "主机 / 机箱",
+            "头戴耳机", "真无线耳机", "独立麦克风", "音箱 / 扬声器", "声卡 / 解码耳放",
+            "手柄", "鼠标垫", "屏幕挂灯 / 氛围灯", "拓展坞 / 分线器", "人体工学椅", "其他桌搭"
+        };
+
+        internal static string Normalize(string kind) {
+            if (String.IsNullOrWhiteSpace(kind)) return "other";
+            string k = kind.Trim().ToLowerInvariant();
+            for (int i = 0; i < AllCodes.Length; i++) {
+                if (String.Equals(AllCodes[i], k, StringComparison.Ordinal)) return AllCodes[i];
+            }
+            return "other";
+        }
+
+        internal static string LabelFor(string kind) {
+            string k = Normalize(kind);
+            for (int i = 0; i < AllCodes.Length; i++) {
+                if (String.Equals(AllCodes[i], k, StringComparison.Ordinal)) return AllLabels[i];
+            }
+            return "其他桌搭";
+        }
+
+        internal static string BadgeCodeFor(string kind) {
+            switch (Normalize(kind)) {
+                case "keyboard": return "KEYBD";
+                case "mouse": return "MOUSE";
+                case "monitor": return "MONITOR";
+                case "gpu": return "GPU";
+                case "cpu": return "CPU";
+                case "pc_case": return "PC CASE";
+                case "headset": return "HEADSET";
+                case "earbuds": return "EARBUDS";
+                case "mic": return "MIC";
+                case "speaker": return "SPEAKER";
+                case "audio_interface": return "DAC / AMP";
+                case "gamepad": return "GAMEPAD";
+                case "mousepad": return "MOUSEPAD";
+                case "lightbar": return "LIGHTBAR";
+                case "dock": return "DOCK";
+                case "chair": return "CHAIR";
+                default: return "GEAR";
+            }
+        }
+
+        internal static string SectionFor(string kind) {
+            switch (Normalize(kind)) {
+                case "monitor":
+                case "gpu":
+                case "cpu":
+                case "pc_case":
+                    return "core";
+                case "keyboard":
+                case "mouse":
+                case "gamepad":
+                case "mousepad":
+                    return "control";
+                default:
+                    return "ambient";
+            }
+        }
+
+        internal static string SectionLabelFor(string section) {
+            if (String.Equals(section, "core", StringComparison.Ordinal)) return "CORE · 核心硬件";
+            if (String.Equals(section, "control", StringComparison.Ordinal)) return "CONTROL · 操控外设";
+            return "AMBIENT · 影音桌搭";
+        }
+
+        internal static int SectionOrder(string kind) {
+            string sec = SectionFor(kind);
+            if (sec == "core") return 0;
+            if (sec == "control") return 1;
+            return 2;
+        }
+
+        internal static int HeroWeightFor(string kind) {
+            switch (Normalize(kind)) {
+                case "monitor": return 100;
+                case "gpu": return 96;
+                case "pc_case": return 92;
+                case "cpu": return 86;
+                case "keyboard": return 80;
+                case "mouse": return 78;
+                case "headset": return 72;
+                case "speaker": return 70;
+                case "mic": return 68;
+                case "audio_interface": return 66;
+                case "gamepad": return 65;
+                case "earbuds": return 64;
+                case "chair": return 60;
+                case "lightbar": return 58;
+                case "mousepad": return 54;
+                case "dock": return 52;
+                default: return 40;
+            }
+        }
+
+        internal static bool IsKnownIconKind(string kind) {
+            if (String.IsNullOrWhiteSpace(kind)) return false;
+            string k = kind.Trim().ToLowerInvariant();
+            if (k == "phone") return true;
+            return k != "other" && Normalize(k) == k;
+        }
+    }
+
     [DataContract]
     public sealed class ShowcaseDeviceEntry {
         [DataMember(Order=0)] public string Id;
@@ -585,10 +699,7 @@ namespace AtkBattery {
         }
 
         internal static string NormalizeKind(string kind) {
-            if (String.IsNullOrWhiteSpace(kind)) return "other";
-            string k = kind.Trim().ToLowerInvariant();
-            if (k == "mouse" || k == "keyboard" || k == "headset" || k == "earbuds" || k == "mic" || k == "speaker" || k == "gamepad") return k;
-            return "other";
+            return ShowcaseKindCatalog.Normalize(kind);
         }
 
         internal static string NormalizeAudioRole(string role) {
@@ -805,6 +916,11 @@ namespace AtkBattery {
         [DataMember(Order=87, EmitDefaultValue=false)] public bool KeepOfflineDevicesVisible;
         [DataMember(Order=88, EmitDefaultValue=false)] public string PopupSupporterMode = "card";
         [DataMember(Order=89, EmitDefaultValue=false)] public string SupporterActivationLease;
+        [DataMember(Order=90, EmitDefaultValue=false)] public string SupporterLastQqNumber;
+        [DataMember(Order=91, EmitDefaultValue=false)] public string SupporterOffline2faTag;
+        [DataMember(Order=92, EmitDefaultValue=false)] public string SupporterOffline2faSecret;
+        [DataMember(Order=93, EmitDefaultValue=false)] public string SupporterVipGroupId;
+        [DataMember(Order=94, EmitDefaultValue=false)] public string SupporterVipGroupName;
         internal static string NormalizePopupSupporterMode(string mode) {
             if (String.Equals(mode, "compact", StringComparison.OrdinalIgnoreCase)) return "compact";
             if (String.Equals(mode, "off", StringComparison.OrdinalIgnoreCase)) return "off";
@@ -923,6 +1039,11 @@ namespace AtkBattery {
             copy.InlineAppVolume=InlineAppVolume;
             copy.SupporterToken=SupporterToken;
             copy.SupporterActivationLease=SupporterActivationLease;
+            copy.SupporterLastQqNumber=SupporterLastQqNumber;
+            copy.SupporterOffline2faTag=SupporterOffline2faTag;
+            copy.SupporterOffline2faSecret=SupporterOffline2faSecret;
+            copy.SupporterVipGroupId=SupporterVipGroupId;
+            copy.SupporterVipGroupName=SupporterVipGroupName;
             copy.SupporterBadgeStyle=SupporterBadgeStyle;
             copy.SupporterBadgeTheme=SupporterBadgeTheme;
             copy.HideSupporterBadge=HideSupporterBadge;
@@ -1305,6 +1426,18 @@ namespace AtkBattery {
         internal static string BuildCustomShowcaseKey() {
             return "showcase:custom:" + Guid.NewGuid().ToString("N").Substring(0, 8).ToUpperInvariant();
         }
+        internal static string BuildHardwareShowcaseKey(string kind, string fingerprint) {
+            string normKind = ShowcaseKindCatalog.Normalize(kind);
+            byte[] utf8 = System.Text.Encoding.UTF8.GetBytes(normKind + "|" + (fingerprint ?? "").Trim().ToLowerInvariant());
+            string shortHex;
+            using (var sha = System.Security.Cryptography.SHA256.Create()) {
+                byte[] digest = sha.ComputeHash(utf8);
+                var sb = new System.Text.StringBuilder(12);
+                for (int i = 0; i < 6; i++) sb.Append(digest[i].ToString("X2"));
+                shortHex = sb.ToString();
+            }
+            return "showcase:hw:" + normKind + ":" + shortHex;
+        }
         internal static ShowcaseDeviceEntry FindShowcaseDevice(AudioBindings settings, string id) {
             if (settings == null || settings.ShowcaseDevices == null || String.IsNullOrWhiteSpace(id)) return null;
             string trimmed = id.Trim();
@@ -1603,6 +1736,29 @@ namespace AtkBattery {
                 }
                 settings.SupporterActivationLease=sbLease.Length==0?null:sbLease.ToString();
             }
+            string cleanQq=settings.SupporterLastQqNumber==null?"":settings.SupporterLastQqNumber.Trim();
+            settings.SupporterLastQqNumber=SupporterQqJoinClient.IsValidQqNumber(cleanQq)?cleanQq:null;
+            string clean2faTag=settings.SupporterOffline2faTag==null?"":settings.SupporterOffline2faTag.Trim().ToUpperInvariant();
+            string clean2faSec=settings.SupporterOffline2faSecret==null?"":settings.SupporterOffline2faSecret.Trim().ToUpperInvariant();
+            if(SupporterOffline2fa.IsValidCredential(clean2faTag,clean2faSec)) {
+                settings.SupporterOffline2faTag=clean2faTag;
+                settings.SupporterOffline2faSecret=clean2faSec;
+            } else {
+                settings.SupporterOffline2faTag=null;
+                settings.SupporterOffline2faSecret=null;
+            }
+            string cleanVipGid=settings.SupporterVipGroupId==null?"":settings.SupporterVipGroupId.Trim();
+            settings.SupporterVipGroupId=System.Text.RegularExpressions.Regex.IsMatch(cleanVipGid,@"\A[1-9][0-9]{4,14}\z")?cleanVipGid:null;
+            if(String.IsNullOrWhiteSpace(settings.SupporterVipGroupName)) {
+                settings.SupporterVipGroupName=null;
+            } else {
+                var sbGn=new System.Text.StringBuilder();
+                foreach(char c in settings.SupporterVipGroupName.Trim()) {
+                    if(!Char.IsControl(c))sbGn.Append(c);
+                    if(sbGn.Length>=48)break;
+                }
+                settings.SupporterVipGroupName=sbGn.Length==0?null:sbGn.ToString();
+            }
             string cleanStyle=SupporterBadgeVerifier.NormalizeBadgeStyle(settings.SupporterBadgeStyle);
             settings.SupporterBadgeStyle=String.IsNullOrEmpty(cleanStyle)?null:cleanStyle;
             string cleanTheme=SupporterBadgeVerifier.NormalizeCardTheme(settings.SupporterBadgeTheme);
@@ -1762,6 +1918,11 @@ namespace AtkBattery {
                 while(document.DocumentElement["AppAudioRoutes"]!=null&&document.DocumentElement["AppAudioRoutes"].GetAttribute("type")!="array"&&document.DocumentElement["AppAudioRoutes"].GetAttribute("type")!="object")document.DocumentElement.RemoveChild(document.DocumentElement["AppAudioRoutes"]);
                 while(document.DocumentElement["SupporterToken"]!=null&&document.DocumentElement["SupporterToken"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterToken"]);
                 while(document.DocumentElement["SupporterActivationLease"]!=null&&document.DocumentElement["SupporterActivationLease"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterActivationLease"]);
+                while(document.DocumentElement["SupporterLastQqNumber"]!=null&&document.DocumentElement["SupporterLastQqNumber"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterLastQqNumber"]);
+                while(document.DocumentElement["SupporterOffline2faTag"]!=null&&document.DocumentElement["SupporterOffline2faTag"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterOffline2faTag"]);
+                while(document.DocumentElement["SupporterOffline2faSecret"]!=null&&document.DocumentElement["SupporterOffline2faSecret"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterOffline2faSecret"]);
+                while(document.DocumentElement["SupporterVipGroupId"]!=null&&document.DocumentElement["SupporterVipGroupId"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterVipGroupId"]);
+                while(document.DocumentElement["SupporterVipGroupName"]!=null&&document.DocumentElement["SupporterVipGroupName"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterVipGroupName"]);
                 while(document.DocumentElement["SupporterBadgeStyle"]!=null&&document.DocumentElement["SupporterBadgeStyle"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterBadgeStyle"]);
                 while(document.DocumentElement["SupporterBadgeTheme"]!=null&&document.DocumentElement["SupporterBadgeTheme"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["SupporterBadgeTheme"]);
                 while(document.DocumentElement["HideSupporterBadge"]!=null&&document.DocumentElement["HideSupporterBadge"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["HideSupporterBadge"]);
@@ -1781,8 +1942,79 @@ namespace AtkBattery {
                 settings.HiddenDeviceIds=SanitizeLoadedDeviceIds(settings.HiddenDeviceIds);
                 settings.HiddenNoBatteryDeviceIds=SanitizeLoadedDeviceIds(settings.HiddenNoBatteryDeviceIds);
                 settings.DeviceOrder=SanitizeLoadedDeviceIds(settings.DeviceOrder);
+                settings.SupporterToken=UnprotectSupporterSecret(settings.SupporterToken);
+                settings.SupporterActivationLease=UnprotectSupporterSecret(settings.SupporterActivationLease);
+                settings.SupporterOffline2faSecret=UnprotectSupporterSecret(settings.SupporterOffline2faSecret);
                 Validate(settings);
                 return settings;
+            }
+        }
+        const string SupporterDpapiPrefix="dpapi:v1:";
+        static readonly byte[] SupporterDpapiEntropy=System.Text.Encoding.UTF8.GetBytes("MyFinderDeviceBattery.SupporterSecret.v1");
+        internal static Func<byte[],byte[]> DpapiProtectOverride;
+        internal static string LastSecretProtectionError;
+        internal static string ProtectSupporterSecret(string plain) {
+            if(String.IsNullOrEmpty(plain))return null;
+            if(plain.StartsWith(SupporterDpapiPrefix,StringComparison.Ordinal))return plain;
+            try {
+                byte[] raw=System.Text.Encoding.UTF8.GetBytes(plain);
+                byte[] enc=DpapiProtectOverride!=null
+                    ?DpapiProtectOverride(raw)
+                    :System.Security.Cryptography.ProtectedData.Protect(raw,SupporterDpapiEntropy,System.Security.Cryptography.DataProtectionScope.CurrentUser);
+                return SupporterDpapiPrefix+Convert.ToBase64String(enc);
+            }catch(Exception ex) {
+                SafeDiagnostic.Transition("settings","dpapi_protect_err:"+ex.GetType().Name);
+                throw new System.Security.Cryptography.CryptographicException("Windows DPAPI 凭据加密失败，已中止写入以防明文泄露。",ex);
+            }
+        }
+        static void TryReadExistingRawSupporterFields(string path,out string rawToken,out string rawLease,out string rawOfflineSecret) {
+            rawToken=null;rawLease=null;rawOfflineSecret=null;
+            if(String.IsNullOrEmpty(path)||!File.Exists(path))return;
+            try {
+                byte[] rawBytes=File.ReadAllBytes(path);
+                if(rawBytes.Length==0||rawBytes.Length>65536)return;
+                using(var reader=System.Runtime.Serialization.Json.JsonReaderWriterFactory.CreateJsonReader(rawBytes,new System.Xml.XmlDictionaryReaderQuotas {MaxStringContentLength=65536})) {
+                    var doc=new System.Xml.XmlDocument();
+                    doc.Load(reader);
+                    if(doc.DocumentElement==null)return;
+                    var tokNode=doc.DocumentElement["SupporterToken"];
+                    if(tokNode!=null&&tokNode.GetAttribute("type")=="string")rawToken=tokNode.InnerText;
+                    var leaseNode=doc.DocumentElement["SupporterActivationLease"];
+                    if(leaseNode!=null&&leaseNode.GetAttribute("type")=="string")rawLease=leaseNode.InnerText;
+                    var secNode=doc.DocumentElement["SupporterOffline2faSecret"];
+                    if(secNode!=null&&secNode.GetAttribute("type")=="string")rawOfflineSecret=secNode.InnerText;
+                }
+            }catch(Exception ex) {
+                SafeDiagnostic.Transition("settings","read_raw_secret_err:"+ex.GetType().Name);
+            }
+        }
+        static string ProtectSupporterSecretOrKeepExisting(string plain,string existingRaw,ref bool keptExisting) {
+            if(String.IsNullOrEmpty(plain))return null;
+            try {
+                return ProtectSupporterSecret(plain);
+            }catch(System.Security.Cryptography.CryptographicException) {
+                if(!String.IsNullOrEmpty(existingRaw)&&existingRaw.StartsWith(SupporterDpapiPrefix,StringComparison.Ordinal)) {
+                    string existingPlain=UnprotectSupporterSecret(existingRaw);
+                    if(String.Equals(existingPlain,plain,StringComparison.Ordinal)) {
+                        keptExisting=true;
+                        return existingRaw;
+                    }
+                }
+                throw;
+            }
+        }
+        internal static string UnprotectSupporterSecret(string stored) {
+            if(String.IsNullOrWhiteSpace(stored))return null;
+            string trimmed=stored.Trim();
+            if(!trimmed.StartsWith(SupporterDpapiPrefix,StringComparison.Ordinal))return trimmed;
+            try {
+                string b64=trimmed.Substring(SupporterDpapiPrefix.Length);
+                byte[] enc=Convert.FromBase64String(b64);
+                byte[] raw=System.Security.Cryptography.ProtectedData.Unprotect(enc,SupporterDpapiEntropy,System.Security.Cryptography.DataProtectionScope.CurrentUser);
+                return System.Text.Encoding.UTF8.GetString(raw);
+            }catch(Exception ex) {
+                SafeDiagnostic.Transition("settings","dpapi_unprotect_err:"+ex.GetType().Name);
+                return null;
             }
         }
         static List<string> SanitizeLoadedDeviceIds(List<string> raw) {
@@ -1808,12 +2040,25 @@ namespace AtkBattery {
                 if((attrs&FileAttributes.ReparsePoint)!=0&&!AdaptationEvidence.IsCloudPlaceholderReparsePoint(path))throw new InvalidDataException("Audio settings file cannot be a reparse point");
             }
             bindings=bindings.Clone();Validate(bindings);
+            var diskBindings=bindings.Clone();
+            string existingRawTok,existingRawLease,existingRaw2fa;
+            TryReadExistingRawSupporterFields(path,out existingRawTok,out existingRawLease,out existingRaw2fa);
+            bool keptExisting=false;
+            try {
+                diskBindings.SupporterToken=ProtectSupporterSecretOrKeepExisting(diskBindings.SupporterToken,existingRawTok,ref keptExisting);
+                diskBindings.SupporterActivationLease=ProtectSupporterSecretOrKeepExisting(diskBindings.SupporterActivationLease,existingRawLease,ref keptExisting);
+                diskBindings.SupporterOffline2faSecret=ProtectSupporterSecretOrKeepExisting(diskBindings.SupporterOffline2faSecret,existingRaw2fa,ref keptExisting);
+            }catch(System.Security.Cryptography.CryptographicException) {
+                LastSecretProtectionError="Windows 凭据加密服务异常，已阻止明文写入，原有配置保持不变。";
+                throw;
+            }
+            LastSecretProtectionError=keptExisting?"Windows 凭据加密服务异常，已保留原有密文未降级明文。":null;
             string directory=Path.GetDirectoryName(Path.GetFullPath(path));
             Directory.CreateDirectory(directory);
             string temporary=Path.Combine(directory,".audio-"+Guid.NewGuid().ToString("N")+".tmp");
             try {
                 using(var output=File.Create(temporary)) {
-                    new DataContractJsonSerializer(typeof(AudioBindings)).WriteObject(output,bindings);
+                    new DataContractJsonSerializer(typeof(AudioBindings)).WriteObject(output,diskBindings);
                     if(output.Length>65536)throw new InvalidDataException("Audio settings file is too large");
                 }
                 for(int attempt=0;attempt<3;attempt++) {

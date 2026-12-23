@@ -1799,6 +1799,55 @@ static class BackdropAndMicroAnimTests {
                 DesktopWidgetRenderer.Paint(g, new SizeF(240f, 120f), dwEntries, palDark, true, dwCfg, true, false, false, null, DesktopWidgetExpandedHit.Empty, false, backdrop, "neutral");
                 Check(CountDistinctMagentaPixels(b) > 20, "#3758 DesktopWidget expanded draws photo in photo_everywhere mode");
             }
+
+            // #3853: TaskbarOverlay.PreferDevicePhoto independent override & ring circular clipping
+            pref.PopupDeviceVisualMode = "photo";
+            pref.TaskbarOverlay.PreferDevicePhoto = true;
+            DeviceSettings.UseTransientConfiguration(pref);
+            using (var b = new Bitmap(220, 36, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            using (var g = Graphics.FromImage(b)) {
+                g.Clear(Color.Transparent);
+                ctrl.PaintHorizontalTaskbarPill(g, new RectangleF(4f, 4f, 160f, 28f), "native", "neutral", true, backdrop, "card", 100, 1000.0, 0f, 0f);
+                Check(CountDistinctMagentaPixels(b) > 20, "#3853 PreferDevicePhoto=true draws photo on taskbar even in photo mode");
+            }
+            pref.PopupDeviceVisualMode = "photo_everywhere";
+            pref.TaskbarOverlay.PreferDevicePhoto = false;
+            DeviceSettings.UseTransientConfiguration(pref);
+            using (var b = new Bitmap(220, 36, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            using (var g = Graphics.FromImage(b)) {
+                g.Clear(Color.Transparent);
+                ctrl.PaintHorizontalTaskbarPill(g, new RectangleF(4f, 4f, 160f, 28f), "native", "neutral", true, backdrop, "card", 100, 1000.0, 0f, 0f);
+                Check(CountDistinctMagentaPixels(b) == 0, "#3853 PreferDevicePhoto=false hides photo on taskbar even in photo_everywhere mode");
+            }
+            // Ring style must clip non-transparent square photos inside a circle (corners stay uncolored by photo)
+            pref.PopupDeviceVisualMode = "photo";
+            pref.TaskbarOverlay.PreferDevicePhoto = true;
+            DeviceSettings.UseTransientConfiguration(pref);
+            using (var ringBmp = new Bitmap(48, 48, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            using (var gRing = Graphics.FromImage(ringBmp)) {
+                gRing.Clear(Color.Transparent);
+                CompactRenderer.DrawDeviceIcon(gRing, devKey, "mouse", new RectangleF(14f, 14f, 20f, 20f), Color.White, false, true, true);
+                Color cornerPx = ringBmp.GetPixel(14, 14);
+                Color centerPx = ringBmp.GetPixel(24, 24);
+                Check(centerPx.R > 180 && centerPx.B > 160 && centerPx.G < 80, "#3853 ring circular thumbnail fills center");
+                Check(!(cornerPx.R > 180 && cornerPx.B > 160 && cornerPx.G < 80), "#3853 ring circular thumbnail clips outer square corner");
+            }
+            // Also verify CustomDeviceIconStore.TryDrawCustomIcon circularClip
+            string customIconPath = Path.Combine(testDataDir, "square-icon-3853.png");
+            using (var sq = new Bitmap(32, 32, System.Drawing.Imaging.PixelFormat.Format32bppArgb)) {
+                using (var sqg = Graphics.FromImage(sq)) sqg.Clear(Color.FromArgb(255, 255, 0, 220));
+                sq.Save(customIconPath, System.Drawing.Imaging.ImageFormat.Png);
+            }
+            using (var iconBmp = new Bitmap(48, 48, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            using (var gIcon = Graphics.FromImage(iconBmp)) {
+                gIcon.Clear(Color.Transparent);
+                Check(CustomDeviceIconStore.TryDrawIconFromPath(gIcon, customIconPath, new RectangleF(14f, 14f, 20f, 20f), false, true), "#3853 TryDrawIconFromPath circularClip draws");
+                Color cornerPx = iconBmp.GetPixel(14, 14);
+                Color centerPx = iconBmp.GetPixel(24, 24);
+                Check(centerPx.R > 180 && centerPx.B > 160 && centerPx.G < 80, "#3853 custom icon circularClip fills center");
+                Check(!(cornerPx.R > 180 && cornerPx.B > 160 && cornerPx.G < 80), "#3853 custom icon circularClip clips outer square corner");
+            }
+            CustomDeviceIconStore.ClearCache();
         } finally {
             if (!String.IsNullOrEmpty(managedPath)) {
                 var emptyPref = new AudioBindings();

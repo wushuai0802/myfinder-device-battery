@@ -50,6 +50,27 @@ namespace AtkBatteryTray {
 
         [DllImport("user32.dll")]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        internal static Action<IntPtr> ForegroundActivator = delegate(IntPtr hwnd) {
+            if (hwnd != IntPtr.Zero) SetForegroundWindow(hwnd);
+        };
+
+        internal static void ShowFromNoActivateWindow(ContextMenuStrip menu, Point screenPoint) {
+            if (menu == null || menu.IsDisposed || menu.Disposing) return;
+            menu.AutoClose = true;
+            menu.Show(screenPoint);
+            if (!menu.IsDisposed && menu.IsHandleCreated) {
+                try {
+                    ForegroundActivator(menu.Handle);
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("context_menu", "activate:" + ex.GetType().Name);
+                }
+            }
+        }
+
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern IntPtr WindowFromPoint(NativePoint point);
 
         [DllImport("user32.dll")]

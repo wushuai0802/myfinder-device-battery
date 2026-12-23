@@ -141,12 +141,14 @@ class FamiliesProvider(Provider):
                     self._diag.append(f"{family.id}.{candidate_name}: throttled (<{int(cooldown)}s)")
                     return self._throttled_status(family.id, unit, candidate_name)
         allow_force = False
-        if force and entry is not None and entry.working is None and entry.rounds >= 3:
-            last_unlock = self._force_unlock_at.get((family.id, unit))
-            if last_unlock is None or (now - last_unlock) >= _FORCE_UNLOCK_MIN_SECONDS:
-                self._force_unlock_at[(family.id, unit)] = now
-                allow_force = True
-        plan = (self.memory.plan(family.id, unit, list(reads), force=True)
+        if force and entry is not None and not entry.disabled:
+            needs_unlock = (entry.working is None and entry.rounds >= 3) or (not probed and bool(entry.retired))
+            if needs_unlock:
+                last_unlock = self._force_unlock_at.get((family.id, unit))
+                if last_unlock is None or (now - last_unlock) >= _FORCE_UNLOCK_MIN_SECONDS:
+                    self._force_unlock_at[(family.id, unit)] = now
+                    allow_force = True
+        plan = (self.memory.plan(family.id, unit, list(reads), force=True, allow_retire_recovery=(not probed))
                 if allow_force else self.memory.plan(family.id, unit, list(reads)))
         if not plan:
             self._cooldown_status.pop((family.id, unit), None)

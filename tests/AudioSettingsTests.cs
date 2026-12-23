@@ -688,6 +688,30 @@ static class AudioSettingsTests {
                 Check(capLoaded.ShowcaseDevices.Count==48&&capLoaded.ShowcaseDevices[0].Id=="showcase:custom:ITEM0000","Validate enforces showcase: prefix, dedup, and 48-card cap");
                 Check(DeviceSettings.RemoveShowcaseDevice(capLoaded,"showcase:custom:ITEM0000")&&DeviceSettings.FindShowcaseDevice(capLoaded,"showcase:custom:ITEM0000")==null,"RemoveShowcaseDevice removes entry cleanly");
 
+                // Phase 1: 9 new showcase hardware/desk categories & deterministic hardware showcase key persistence
+                string[] newKinds=new[]{"monitor","gpu","cpu","pc_case","mousepad","lightbar","dock","audio_interface","chair"};
+                var hwPref=new AudioBindings();
+                string hwKeyA=DeviceSettings.BuildHardwareShowcaseKey("gpu","NVIDIA GeForce RTX 4090");
+                string hwKeyB=DeviceSettings.BuildHardwareShowcaseKey("gpu","nvidia geforce rtx 4090");
+                Check(hwKeyA==hwKeyB&&AudioBindings.IsShowcaseDeviceKey(hwKeyA)&&hwKeyA.StartsWith("showcase:hw:gpu:",StringComparison.Ordinal),"BuildHardwareShowcaseKey is deterministic and valid");
+                for(int ki=0;ki<newKinds.Length;ki++) {
+                    DeviceSettings.UpsertShowcaseDevice(hwPref,new ShowcaseDeviceEntry {
+                        Id=DeviceSettings.BuildHardwareShowcaseKey(newKinds[ki],"sample-"+ki),
+                        Name="Sample "+newKinds[ki],
+                        Kind=newKinds[ki],
+                        Subtitle="测试副标题",
+                        SpecsText="测试规格",
+                        AudioRole="none",
+                        ShowInTrayPanel=false
+                    },true);
+                }
+                DeviceSettings.SaveBindings(scPath,hwPref);
+                var hwLoaded=DeviceSettings.LoadBindings(scPath);
+                Check(hwLoaded.ShowcaseDevices.Count==newKinds.Length,"all 9 new showcase kinds persist count");
+                for(int ki=0;ki<newKinds.Length;ki++) {
+                    Check(hwLoaded.ShowcaseDevices[ki].Kind==newKinds[ki],"showcase kind roundtrips: "+newKinds[ki]);
+                }
+
                 // Order 80/81/82: WebhookAlert, SceneAutomation, and PopupDeviceVisualMode
                 var proCfg=new AudioBindings();
                 Check(proCfg.PopupDeviceVisualMode=="photo","PopupDeviceVisualMode defaults to photo");
@@ -701,18 +725,27 @@ static class AudioSettingsTests {
                     NotifyFullCharge=false,
                     NotifyCharging=true
                 };
+                proCfg.TaskbarOverlay=new TaskbarOverlaySettings { Enabled=true, PreferDevicePhoto=true };
                 proCfg.SceneAutomation=new SceneAutomationSettings { Enabled=true, ActiveManualSceneId="gaming" };
                 proCfg.SceneAutomation.EnsurePresets();
                 DeviceSettings.SaveBindings(scPath,proCfg);
                 var proLoaded=DeviceSettings.LoadBindings(scPath);
                 Check(proLoaded.PopupDeviceVisualMode=="photo_everywhere","PopupDeviceVisualMode roundtrips");
+                Check(proLoaded.TaskbarOverlay!=null&&proLoaded.TaskbarOverlay.PreferDevicePhoto==true,"#3853 TaskbarOverlay.PreferDevicePhoto=true roundtrips");
                 Check(proLoaded.WebhookAlert!=null&&proLoaded.WebhookAlert.Enabled&&proLoaded.WebhookAlert.Template=="feishu"&&proLoaded.WebhookAlert.NotifyCharging&&!proLoaded.WebhookAlert.NotifyFullCharge,"WebhookAlert roundtrips");
                 Check(proLoaded.SceneAutomation!=null&&proLoaded.SceneAutomation.Enabled&&proLoaded.SceneAutomation.ActiveManualSceneId=="gaming"&&proLoaded.SceneAutomation.Presets.Count==3,"SceneAutomation roundtrips");
                 var proClone=proLoaded.Clone();
                 proClone.WebhookAlert.Template="bark";
                 proClone.SceneAutomation.Presets[0].Name="Mutated";
                 proClone.PopupDeviceVisualMode="icon";
-                Check(proLoaded.WebhookAlert.Template=="feishu"&&proLoaded.SceneAutomation.Presets[0].Name=="游戏模式"&&proLoaded.PopupDeviceVisualMode=="photo_everywhere","Clone isolates WebhookAlert, SceneAutomation, and PopupDeviceVisualMode");
+                proClone.TaskbarOverlay.PreferDevicePhoto=false;
+                Check(proLoaded.WebhookAlert.Template=="feishu"&&proLoaded.SceneAutomation.Presets[0].Name=="游戏模式"&&proLoaded.PopupDeviceVisualMode=="photo_everywhere"&&proLoaded.TaskbarOverlay.PreferDevicePhoto==true,"Clone isolates WebhookAlert, SceneAutomation, PopupDeviceVisualMode, and PreferDevicePhoto");
+                proCfg.TaskbarOverlay.PreferDevicePhoto=false;
+                DeviceSettings.SaveBindings(scPath,proCfg);
+                Check(DeviceSettings.LoadBindings(scPath).TaskbarOverlay.PreferDevicePhoto==false,"#3853 TaskbarOverlay.PreferDevicePhoto=false roundtrips");
+                proCfg.TaskbarOverlay.PreferDevicePhoto=null;
+                DeviceSettings.SaveBindings(scPath,proCfg);
+                Check(DeviceSettings.LoadBindings(scPath).TaskbarOverlay.PreferDevicePhoto==null,"#3853 TaskbarOverlay.PreferDevicePhoto=null roundtrips");
                 File.WriteAllText(scPath,"{\"SchemaVersion\":1,\"MouseAlias\":\"Safe\",\"WebhookAlert\":\"bad\",\"SceneAutomation\":123,\"PopupDeviceVisualMode\":\"unknown_mode\"}");
                 var proRepaired=DeviceSettings.LoadBindings(scPath);
                 Check(proRepaired.MouseAlias=="Safe"&&proRepaired.WebhookAlert!=null&&!proRepaired.WebhookAlert.Enabled&&proRepaired.SceneAutomation!=null&&!proRepaired.SceneAutomation.Enabled&&proRepaired.PopupDeviceVisualMode=="photo","malformed WebhookAlert/SceneAutomation/PopupDeviceVisualMode fall back cleanly");

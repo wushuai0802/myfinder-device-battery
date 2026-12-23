@@ -1849,7 +1849,9 @@ static class TaskbarOverlayTests {
         Run("#3506 offline cached devices persist when HideOfflineDevices=false", OfflineCachedPersistenceRegression3506);
         Run("#3541 offline dimmed percent display mode", OfflineDimmedPercentDisplay3541);
         Run("System monitor network speed and disk read items and formatting", SystemMonitorItemsAndFormatting);
+        Run("#3899 Win11 26300 flyout class and exit grace occlusion protection", Win1126300FlyoutExitGraceProtection);
         Run("#3745 taskbar overlay context menu includes refresh action", ContextMenuRefreshItem3745);
+        Run("#3815 left-aligned taskbar isolates detached right-side cluster", Issue3815DetachedRightCluster);
         Run("#3735 third-party vertical secondary taskbar probe and placement", ThirdPartyVerticalSecondaryTaskbar3735);
         Run("Control Center Placement null, save-failure, and monitor label guards", ControlCenterPlacementNullSaveAndMonitorGuards);
         Run("Showcase devices strictly excluded from taskbar overlay", ShowcaseIsolationFromTaskbarOverlay);
@@ -1857,6 +1859,43 @@ static class TaskbarOverlayTests {
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
         return failures == 0 ? 0 : 1;
+    }
+
+    static void Issue3815DetachedRightCluster() {
+        var snap = MakeValidBottomBar();
+        snap.CenteredAlignment = false;
+        snap.AlignmentKnown = true;
+        snap.TaskbarRect = new Rectangle(0, 1032, 1920, 48);
+        snap.HasTrayNotifyRect = true;
+        snap.TrayNotifyRect = new Rectangle(1680, 1032, 240, 48);
+        snap.OccupiedRects = new List<Rectangle>();
+        // Left app buttons (0..420) plus a detached right-side XAML / lyric button (1620..1660)
+        var buttons = new[] {
+            new Rectangle(4, 1032, 44, 48),
+            new Rectangle(52, 1032, 120, 48),
+            new Rectangle(180, 1032, 240, 48),
+            new Rectangle(1620, 1032, 40, 48)
+        };
+        TaskbarEnvironmentProbe.ApplyButtonBounds(snap, buttons, null);
+        Check(snap.HasAppButtonBounds && snap.AppButtonsLeftEdgePx == 4 && snap.AppButtonsRightEdgePx == 420,
+            "#3815 left-aligned main app cluster stays at 4..420 without stretching to detached right button");
+        Check(snap.OccupiedRects.Count == 1 && snap.OccupiedRects[0].Left == 1620 && snap.OccupiedRects[0].Right == 1660,
+            "#3815 detached right button is moved to OccupiedRects for avoidance");
+        var items = new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "m1", Name = "Mouse", Kind = "mouse", Percent = 48, Fresh = true },
+            new TaskbarOverlayRenderer.Item { Id = "k1", Name = "Keyboard", Kind = "keyboard", Percent = 80, Fresh = true }
+        };
+        List<TaskbarOverlayRenderer.Item> fitted;
+        Size logSz, physSz;
+        string effLayout, effStyle;
+        TaskbarCrowdTier tier;
+        var res = TaskbarOverlayEvaluator.EvaluateWithCrowdFallback(
+            snap, items, true, false, 48f, 1f, 0, "standard", "native", true, TaskbarCrowdTier.Normal,
+            out fitted, out logSz, out physSz, out effLayout, out effStyle, out tier, "right");
+        Check(res.CanDisplay && tier == TaskbarCrowdTier.Normal,
+            "#3815 overlay displays in Normal tier instead of crowded_hidden (status=" + res.StatusCode + ")");
+        Check(res.PhysicalLocation.X + physSz.Width <= 1620,
+            "#3815 overlay sits cleanly to the left of the detached right button (right=" + (res.PhysicalLocation.X + physSz.Width) + ")");
     }
 
     static void DisplayWatchFlyoutImageTrust() {
@@ -2464,6 +2503,72 @@ static class TaskbarOverlayTests {
         using (var va = RenderVerticalMode(baseMonitor, "sleep_label"))
         using (var vb = RenderVerticalMode(alt, "sleep_label")) {
             Check(BitmapsDiffer(va, vb), "vertical monitor render differs when the rate text changes");
+        }
+    }
+
+    static void Win1126300FlyoutExitGraceProtection() {
+        Check(DesktopDisplayWatch.IsShellFlyoutClassName("Microsoft.UI.Content.DesktopChildSiteBridge"),
+            "#3899 recognizes Microsoft.UI.Content.DesktopChildSiteBridge as Win11 shell flyout host");
+        Check(DesktopDisplayWatch.IsShellClassName("Microsoft.UI.Content.DesktopChildSiteBridge"),
+            "#3899 treats Microsoft.UI.Content.DesktopChildSiteBridge as shell class");
+
+        var settings = new AudioBindings();
+        settings.TaskbarOverlay.Enabled = true;
+        settings.TaskbarOverlay.HideOfflineDevices = false;
+        DeviceSettings.UseTransientConfiguration(settings);
+
+        bool behind = false;
+        bool flyoutActive = false;
+        int recreateRequests = 0;
+        var snapFactory = new Func<TaskbarEnvironmentSnapshot>(delegate {
+            return new TaskbarEnvironmentSnapshot {
+                HasTaskbarWindow = true,
+                TaskbarVisible = true,
+                AutoHideEnabled = false,
+                TaskbarEdge = TaskbarEnvironmentProbe.EdgeBottom,
+                TaskbarRect = new Rectangle(0, 1032, 1920, 48),
+                HasTrayNotifyRect = true,
+                TrayNotifyRect = new Rectangle(1720, 1032, 200, 48),
+                PrimaryMonitorBounds = new Rectangle(0, 0, 1920, 1080),
+                Obstruction = DisplayObstruction.None,
+                NotificationState = 5,
+                SelfBehindTaskbar = behind,
+                ShellFlyoutActive = flyoutActive,
+                TaskbarForeground = false,
+                OccupiedRects = new List<Rectangle>()
+            };
+        });
+        var commitFunc = new TaskbarOverlayCommitFunc(delegate(IntPtr hwnd, Point loc, Size logical, float scale, byte opacity, Action<Graphics, SizeF> paint, out int err) {
+            err = 0;
+            return true;
+        });
+
+        using (var owner = new TrayContext(false, delegate(bool b) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 73, TimestampUtc = DateTime.UtcNow } }; }, delegate(int s) { return null; })) {
+            var policy = new TaskbarOverlayRecoveryPolicy();
+            using (var form = new TaskbarBatteryOverlayForm(owner, snapFactory, commitFunc, policy, delegate(string reason) { recreateRequests++; })) {
+                form.StartWatching();
+                Application.DoEvents();
+                Check(form.OverlayVisible && form.WatchTimerIntervalForTest == 400, "#3899 starts at 400ms idle poll");
+
+                flyoutActive = true;
+                behind = true;
+                form.RefreshNow(false);
+                Check(form.WatchTimerIntervalForTest == 120, "#3899 speeds watchTimer up to 120ms during flyout");
+
+                // Simulate flyout just closed with exit grace active
+                flyoutActive = false;
+                form.ArmFlyoutExitGraceForTest();
+                for (int i = 0; i < 6; i++) form.RefreshNow(false);
+                Check(form.OverlayVisible && policy.ConsecutiveBehindTaskbar == 0 && recreateRequests == 0 && form.WatchTimerIntervalForTest == 120,
+                    "#3899 flyout exit grace keeps overlay healthy without burning recreate budget");
+
+                // Once grace expires, timer returns to 400ms when not behind/active
+                form.ExpireFlyoutExitGraceForTest();
+                behind = false;
+                form.RefreshNow(false);
+                Check(form.WatchTimerIntervalForTest == 400, "#3899 restores 400ms watchTimer once flyout exit grace expires");
+            }
+            owner.ExitThread();
         }
     }
 }

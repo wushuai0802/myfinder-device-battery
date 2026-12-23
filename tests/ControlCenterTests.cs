@@ -107,17 +107,257 @@ static class ControlCenterTests {
                     Check(!cdRes.Success && cdRes.ErrorCode == "unbind_cooldown" && cdRes.Message.Contains("42 天"),
                         "403 unbind_cooldown maps to friendly remaining days message");
 
-                    // 7) Clearing badge clears SupporterActivationLease too
+                    // 7) Clearing badge asks confirmation; cancel keeps token, confirm clears token, lease, and last QQ
                     currentDev = devA;
                     form.SelectPage(ControlCenterPage.Diagnostics);
                     Application.DoEvents();
                     var clearBtn = FindByName(form, "ClearSupporterTokenButton");
-                    Check(clearBtn != null, "ClearSupporterTokenButton exists for limited token");
+                    Check(clearBtn != null && clearBtn.Text == "仅清除本地记录", "ClearSupporterTokenButton exists with safe label");
+                    form.ConfirmationOverride = delegate { return false; };
                     InvokeClick(clearBtn);
                     Application.DoEvents();
-                    Check(DeviceSettings.Current.SupporterToken == null && DeviceSettings.Current.SupporterActivationLease == null,
-                        "ClearSupporterTokenButton clears both token and activation lease");
+                    Check(DeviceSettings.Current.SupporterToken == limitedTok,
+                        "canceling ClearSupporterTokenButton preserves token");
+                    form.ConfirmationOverride = delegate { return true; };
+                    InvokeClick(clearBtn);
+                    Application.DoEvents();
+                    Check(DeviceSettings.Current.SupporterToken == null && DeviceSettings.Current.SupporterActivationLease == null && DeviceSettings.Current.SupporterLastQqNumber == null,
+                        "confirming ClearSupporterTokenButton clears token, lease, and last QQ");
+
+                    // 8) SupporterQqJoinClient offline checks (no real network)
+                    var origQqTx = SupporterQqJoinClient.TransportOverride;
+                    try {
+                        Check(!SupporterQqJoinClient.IsValidQqNumber("012345") && !SupporterQqJoinClient.IsValidQqNumber("1234") && SupporterQqJoinClient.IsValidQqNumber("591459380"),
+                            "IsValidQqNumber enforces 5-12 digits without leading zero");
+                        var badQq = SupporterQqJoinClient.RequestJoinCode(limitedTok, "abc", devA);
+                        Check(!badQq.Success && badQq.ErrorCode == "invalid_qq", "invalid QQ short-circuits before transport");
+
+                        SupporterQqJoinClient.TransportOverride = delegate(string url, string body) {
+                            Check(url == UpdateTrust.SupporterQqJoinCodeUrl, "QQ join request targets exact relay endpoint");
+                            return new SupporterActivationHttpResponse(200, "{\"schema\":1,\"groupId\":\"1141321904\",\"groupName\":\"My Devices Battery VIP\",\"joinCode\":\"MFQQ-ABCDEFGHJK\",\"qqNumber\":\"591459380\",\"tier\":\"coffee\",\"tierLabel\":\"咖啡支持者\",\"ttlSeconds\":1800,\"alreadyBound\":false,\"reboundBeforeJoin\":true}");
+                        };
+                        var qqRebound = SupporterQqJoinClient.RequestJoinCode(limitedTok, "591459380", devA);
+                        Check(qqRebound.Success && qqRebound.ReboundBeforeJoin && qqRebound.Message.Contains("更正为 591459380"),
+                            "SupporterQqJoinClient surfaces reboundBeforeJoin confirmation copy");
+
+                        SupporterQqJoinClient.TransportOverride = delegate(string url, string body) {
+                            Check(url == UpdateTrust.SupporterQqJoinCodeUrl, "QQ join request targets exact relay endpoint");
+                            return new SupporterActivationHttpResponse(200, "{\"schema\":1,\"groupId\":\"1141321904\",\"groupName\":\"My Devices Battery VIP\",\"joinCode\":\"MFQQ-ABCDEFGHJK\",\"qqNumber\":\"591459380\",\"tier\":\"coffee\",\"tierLabel\":\"咖啡支持者\",\"ttlSeconds\":1800,\"alreadyBound\":false}");
+                        };
+                        var qqOk = SupporterQqJoinClient.RequestJoinCode(limitedTok, "591459380", devA);
+                        Check(qqOk.Success && qqOk.GroupId == "1141321904" && qqOk.JoinCode == "MFQQ-ABCDEFGHJK" && qqOk.TierLabel == "咖啡支持者",
+                            "SupporterQqJoinClient parses valid join code response");
+
+                        SupporterQqJoinClient.TransportOverride = delegate {
+                            return new SupporterActivationHttpResponse(403, "{\"error\":\"tier_required\"}");
+                        };
+                        var qqLow = SupporterQqJoinClient.RequestJoinCode(limitedTok, "591459380", devA);
+                        Check(!qqLow.Success && qqLow.ErrorCode == "tier_required" && qqLow.Message.Contains("档位"),
+                            "tier_required maps to friendly copy");
+
+                        SupporterQqJoinClient.TransportOverride = delegate {
+                            return new SupporterActivationHttpResponse(403, "{\"error\":\"qq_already_bound\",\"maskedQq\":\"591****80\"}");
+                        };
+                        var qqBound = SupporterQqJoinClient.RequestJoinCode(limitedTok, "100001", devA);
+                        Check(!qqBound.Success && qqBound.ErrorCode == "qq_already_bound" && qqBound.Message.Contains("591****80"),
+                            "qq_already_bound preserves maskedQq hint");
+
+                        SupporterQqJoinClient.TransportOverride = delegate {
+                            return new SupporterActivationHttpResponse(403, "{\"error\":\"device_not_bound\"}");
+                        };
+                        Check(SupporterQqJoinClient.RequestJoinCode(limitedTok, "591459380", devA).ErrorCode == "device_not_bound",
+                            "device_not_bound error mapped");
+
+                        SupporterQqJoinClient.TransportOverride = delegate {
+                            return new SupporterActivationHttpResponse(403, "{\"error\":\"revoked\"}");
+                        };
+                        Check(SupporterQqJoinClient.RequestJoinCode(limitedTok, "591459380", devA).ErrorCode == "revoked",
+                            "revoked error mapped");
+
+                        SupporterQqJoinClient.TransportOverride = delegate { return null; };
+                        Check(SupporterQqJoinClient.RequestJoinCode(limitedTok, "591459380", devA).ErrorCode == "network",
+                            "network failure error mapped");
+
+                        // TLS baseline + transient retry + detailed WebExceptionStatus diagnostics across all 3 supporter clients
+                        UpdateHttp.ConfigureTls();
+                        Check((System.Net.ServicePointManager.SecurityProtocol & System.Net.SecurityProtocolType.Tls12) != 0
+                            && !System.Net.ServicePointManager.CheckCertificateRevocationList
+                            && !System.Net.ServicePointManager.Expect100Continue
+                            && System.Net.ServicePointManager.DefaultConnectionLimit >= 8,
+                            "UpdateHttp.ConfigureTls enforces TLS 1.2+, disables CRL blocking and Expect100Continue, and raises connection limit");
+
+                        int savedSupDelay = SupporterHttpHelper.RetryDelayMs;
+                        var savedActTx2 = SupporterActivationClient.TransportOverride;
+                        var savedVaultTx2 = SupporterClaimVaultClient.TransportOverride;
+                        try {
+                            SupporterHttpHelper.RetryDelayMs = 0;
+
+                            int qqCalls = 0;
+                            SupporterQqJoinClient.TransportOverride = delegate {
+                                qqCalls++;
+                                if (qqCalls <= 2) throw new System.Net.WebException("tls glitch", System.Net.WebExceptionStatus.SecureChannelFailure);
+                                return new SupporterActivationHttpResponse(200, "{\"schema\":1,\"groupId\":\"1141321904\",\"groupName\":\"My Devices Battery VIP\",\"joinCode\":\"MFQQ-RETRY123\",\"qqNumber\":\"591459380\",\"tier\":\"coffee\",\"tierLabel\":\"咖啡支持者\",\"ttlSeconds\":1800}");
+                            };
+                            var qqRetried = SupporterQqJoinClient.RequestJoinCode(limitedTok, "591459380", devA);
+                            Check(qqRetried.Success && qqCalls == 3 && qqRetried.JoinCode == "MFQQ-RETRY123",
+                                "SupporterQqJoinClient auto-retries twice on SecureChannelFailure and recovers");
+
+                            int actCalls = 0;
+                            SupporterActivationClient.TransportOverride = delegate {
+                                actCalls++;
+                                if (actCalls <= 2) throw new System.Net.WebException("timeout glitch", System.Net.WebExceptionStatus.Timeout);
+                                return new SupporterActivationHttpResponse(200, "{\"schema\":1,\"lease\":\"" + leaseA + "\",\"usedDevices\":1,\"maxDevices\":3,\"alreadyBound\":false}");
+                            };
+                            var actRetried = SupporterActivationClient.Activate(limitedTok, devA);
+                            Check(actRetried.Success && actCalls == 3,
+                                "SupporterActivationClient auto-retries twice on Timeout and recovers");
+
+                            int vaultCalls = 0;
+                            SupporterClaimVaultClient.TransportOverride = delegate {
+                                vaultCalls++;
+                                if (vaultCalls <= 2) throw new System.Net.WebException("conn reset", System.Net.WebExceptionStatus.ConnectionClosed);
+                                return new SupporterActivationHttpResponse(200, "{\"schema\":1,\"number\":123,\"token\":\"" + limitedTok + "\",\"tier\":\"coffee\",\"nick\":\"重试\"}");
+                            };
+                            var vaultRetried = SupporterClaimVaultClient.FetchToken(123, "k");
+                            Check(vaultRetried.Success && vaultCalls == 3,
+                                "SupporterClaimVaultClient auto-retries twice on ConnectionClosed and recovers");
+
+                            SupporterQqJoinClient.TransportOverride = delegate { throw new System.Net.WebException("tls", System.Net.WebExceptionStatus.SecureChannelFailure); };
+                            Check(SupporterQqJoinClient.RequestJoinCode(limitedTok, "591459380", devA).Message.Contains("TLS"),
+                                "SecureChannelFailure produces TLS diagnostic copy");
+
+                            SupporterQqJoinClient.TransportOverride = delegate { throw new System.Net.WebException("to", System.Net.WebExceptionStatus.Timeout); };
+                            Check(SupporterQqJoinClient.RequestJoinCode(limitedTok, "591459380", devA).Message.Contains("超时"),
+                                "Timeout produces timeout diagnostic copy");
+
+                            SupporterQqJoinClient.TransportOverride = delegate { throw new System.Net.WebException("dns", System.Net.WebExceptionStatus.NameResolutionFailure); };
+                            Check(SupporterQqJoinClient.RequestJoinCode(limitedTok, "591459380", devA).Message.Contains("DNS"),
+                                "NameResolutionFailure produces DNS diagnostic copy");
+
+                            SupporterQqJoinClient.TransportOverride = delegate { throw new System.Net.WebException("proxy", System.Net.WebExceptionStatus.ProxyNameResolutionFailure); };
+                            Check(SupporterQqJoinClient.RequestJoinCode(limitedTok, "591459380", devA).Message.Contains("代理"),
+                                "ProxyNameResolutionFailure produces proxy diagnostic copy");
+
+                            int authCalls = 0;
+                            SupporterQqJoinClient.TransportOverride = delegate {
+                                authCalls++;
+                                return new SupporterActivationHttpResponse(401, "{\"error\":\"invalid_token\"}");
+                            };
+                            Check(!SupporterQqJoinClient.RequestJoinCode(limitedTok, "591459380", devA).Success && authCalls == 1,
+                                "HTTP 401 does not retry");
+                        } finally {
+                            SupporterHttpHelper.RetryDelayMs = savedSupDelay;
+                            SupporterActivationClient.TransportOverride = savedActTx2;
+                            SupporterClaimVaultClient.TransportOverride = savedVaultTx2;
+                        }
+
+                        using (var qqDlg = new SupporterQqGroupDialog(ThemePalette.Current(true), true, 1f, resolved, limitedTok, "591459380")) {
+                            var qqTb = FindByName(qqDlg, "SupporterQqNumberInput") as TextBox;
+                            var resCard = FindByName(qqDlg, "SupporterQqResultCard");
+                            qqDlg.Opacity = 0;
+                            qqDlg.Show();
+                            Application.DoEvents();
+                            Check(qqDlg.Controls.Count > 0 && qqDlg.FormBorderStyle == FormBorderStyle.None
+                                && qqTb != null && qqTb.Text == "591459380" && qqTb.MaxLength == 24
+                                && qqTb.Parent != null && qqTb.Parent.Name == "SupporterQqInputSurface"
+                                && qqTb.BorderStyle == BorderStyle.None
+                                && FindByName(qqDlg, "SupporterQqHeaderBar") != null
+                                && FindByName(qqDlg, "SupporterQqHeaderCard") != null
+                                && FindByName(qqDlg, "SupporterQqFormCard") != null
+                                && FindByName(qqDlg, "SupporterQqGuideCard") != null
+                                && FindByName(qqDlg, "SupporterQqFetchButton") != null
+                                && FindByName(qqDlg, "SupporterQqCopyGroupButton") != null
+                                && FindByName(qqDlg, "SupporterQqCopyCodeButton") != null
+                                && FindByName(qqDlg, "SupporterQqCopyAllButton") == null
+                                && resCard != null && !resCard.Visible,
+                                "SupporterQqGroupDialog uses frameless chrome, custom QQ input surface, ControlCenterButton, split copy buttons, and MaxLength 24");
+                            qqDlg.ApplyJoinCodeResult(qqOk);
+                            Application.DoEvents();
+                            Check(resCard.Visible
+                                && ((Label)FindByName(qqDlg, "SupporterQqGroupIdValue")).Text.Contains("1141321904")
+                                && ((Label)FindByName(qqDlg, "SupporterQqJoinCodeValue")).Text.Contains("MFQQ-ABCDEFGHJK"),
+                                "SupporterQqGroupDialog ApplyJoinCodeResult expands result card with group ID and join code");
+                            qqDlg.Close();
+                        }
+                        var dirtyQqPref = new AudioBindings { SupporterLastQqNumber = "012bad" };
+                        DeviceSettings.UseTransientConfiguration(dirtyQqPref);
+                        Check(DeviceSettings.Current.SupporterLastQqNumber == null,
+                            "invalid SupporterLastQqNumber is sanitized to null");
+                        var validQqPref = new AudioBindings { SupporterLastQqNumber = "591459380" };
+                        DeviceSettings.UseTransientConfiguration(validQqPref);
+                        Check(DeviceSettings.Current.SupporterLastQqNumber == "591459380",
+                            "valid SupporterLastQqNumber round-trips through DeviceSettings");
+
+                        // P0-1: SupporterClaimVaultClient offline contract checks
+                        var origVaultTx = SupporterClaimVaultClient.TransportOverride;
+                        try {
+                            SupporterClaimVaultClient.TransportOverride = delegate(string url, string body) {
+                                Check(url == UpdateTrust.SupporterClaimVaultFetchUrl && body.Contains("\"number\":123"), "claim vault client targets exact URL and issue number");
+                                return new SupporterActivationHttpResponse(200, "{\"schema\":1,\"number\":123,\"token\":\"" + limitedTok + "\",\"tier\":\"coffee\",\"nick\":\"限次用户\"}");
+                            };
+                            var vaultOk = SupporterClaimVaultClient.FetchToken(123, "test-reply-key");
+                            Check(vaultOk.Success && vaultOk.Token == limitedTok && vaultOk.Tier == "coffee", "claim vault client returns token on 200");
+                            SupporterClaimVaultClient.TransportOverride = delegate { return new SupporterActivationHttpResponse(403, "{\"error\":\"denied\"}"); };
+                            Check(SupporterClaimVaultClient.FetchToken(123, "wrong-key").ErrorCode == "denied", "claim vault client maps 403 denied");
+                            SupporterClaimVaultClient.TransportOverride = delegate { return new SupporterActivationHttpResponse(404, "{\"error\":\"not_found\"}"); };
+                            Check(SupporterClaimVaultClient.FetchToken(123, "key").ErrorCode == "not_found", "claim vault client maps 404 not_found");
+                        } finally {
+                            SupporterClaimVaultClient.TransportOverride = origVaultTx;
+                        }
+
+                        // P1-11: DPAPI persistence hides plaintext token/lease on disk, round-trips cleanly, and keeps legacy plaintext readable
+                        string dpapiFile = Path.Combine(output, "dpapi-settings-test.json");
+                        var secPref = new AudioBindings { SupporterToken = limitedTok, SupporterActivationLease = leaseA, SupporterLastQqNumber = "591459380" };
+                        DeviceSettings.SaveBindings(dpapiFile, secPref);
+                        string rawDisk = File.ReadAllText(dpapiFile);
+                        Check(!rawDisk.Contains("MF-SUP1.") && !rawDisk.Contains("MF-LEASE1.") && rawDisk.Contains("dpapi:v1:"),
+                            "SaveBindings encrypts SupporterToken and SupporterActivationLease with DPAPI");
+                        var reloaded = DeviceSettings.LoadBindings(dpapiFile);
+                        Check(reloaded.SupporterToken == limitedTok && reloaded.SupporterActivationLease == leaseA && reloaded.SupporterLastQqNumber == "591459380",
+                            "LoadBindings decrypts DPAPI SupporterToken and lease losslessly");
+                        File.WriteAllText(dpapiFile, rawDisk.Replace(DeviceSettings.ProtectSupporterSecret(limitedTok), limitedTok).Replace(DeviceSettings.ProtectSupporterSecret(leaseA), leaseA));
+                        var legacyPlain = DeviceSettings.LoadBindings(dpapiFile);
+                        Check(legacyPlain.SupporterToken == limitedTok && legacyPlain.SupporterActivationLease == leaseA,
+                            "LoadBindings stays backward compatible with legacy plaintext token/lease");
+                        if (File.Exists(dpapiFile)) File.Delete(dpapiFile);
+                    } finally {
+                        SupporterQqJoinClient.TransportOverride = origQqTx;
+                    }
                     form.Close();
+                }
+
+                // 9) supporter tier (¥1+) also exposes VIP QQ group entry in Diagnostics, HonorDialog, and QqGroupDialog
+                currentDev = devA;
+                string supLimitedTok = BuildTestLimitedSupporterToken(tokenRsa, "普通支持者", "star", "supporter", "sup-20261222-sup01", 3);
+                string supLeaseA = BuildTestLease(leaseRsa, supLimitedTok, devA, "supporter", 1, 3);
+                SupporterActivationClient.TransportOverride = delegate(string url, string body) {
+                    return new SupporterActivationHttpResponse(200, "{\"schema\":1,\"lease\":\"" + supLeaseA + "\",\"usedDevices\":1,\"maxDevices\":3,\"alreadyBound\":false}");
+                };
+                using (var supFix = new Fixture("supporter-tier-qq-test", "dark")) {
+                    supFix.Owner.ShowControlCenter(ControlCenterPage.Diagnostics);
+                    var supForm = supFix.Owner.ActiveControlCenter;
+                    Application.DoEvents();
+                    string supErr;
+                    Check(supForm.ApplySupporterToken(supLimitedTok, out supErr) && supErr == null, "ApplySupporterToken activates supporter tier: " + supErr);
+                    Application.DoEvents();
+                    var supResolved = SupporterBadgeVerifier.ResolveActive(DeviceSettings.Current);
+                    Check(supResolved != null && !supResolved.IsCoffeeOrHigher && supResolved.TierLabel == "支持者",
+                        "supporter tier stays distinct from coffee/founder direct update tier");
+                    Check(FindByName(supForm, "OpenSupporterQqGroupButton") != null,
+                        "supporter tier exposes OpenSupporterQqGroupButton in Diagnostics");
+                    using (var honorDlg = new SupporterHonorDialog(ThemePalette.Current(true), true, 1f, supResolved, true, null, null, null, null, null, "card", null, null, delegate { })) {
+                        Check(FindByName(honorDlg, "SupporterHonorVipQqButton") != null,
+                            "supporter tier exposes SupporterHonorVipQqButton in SupporterHonorDialog");
+                    }
+                    using (var supQqDlg = new SupporterQqGroupDialog(ThemePalette.Current(true), true, 1f, supResolved, supLimitedTok, "100001")) {
+                        var headerTitle = FindByName(supQqDlg, "SupporterQqHeaderTitleLabel") as Label;
+                        var intro = FindByName(supQqDlg, "SupporterQqGroupIntroLabel") as Label;
+                        Check(supQqDlg.Controls.Count > 0 && headerTitle != null && headerTitle.Text.Contains("支持者")
+                            && intro != null && !String.IsNullOrWhiteSpace(intro.Text)
+                            && FindByName(supQqDlg, "SupporterQqFetchButton") != null,
+                            "supporter tier can instantiate SupporterQqGroupDialog");
+                    }
+                    supForm.Close();
                 }
             }
         } finally {
@@ -645,6 +885,47 @@ static class ControlCenterTests {
                 }
                 menu.Close();
                 menu.Dispose();
+                Application.DoEvents();
+            }
+        }
+        // Render SupporterQqGroupDialog dark/light initial and expanded result screenshots (synthetic demo data only)
+        var demoBadge = new SupporterBadgeInfo("咖啡体验官", "star", "coffee", "咖啡支持者", "2026-12-22", "demo", 3, 1, 3);
+        var demoResult = new SupporterQqJoinCodeResult(
+            true,
+            "1141321904",
+            "My Devices Battery VIP",
+            "MFQQ-DEMO234567",
+            "100012345",
+            "咖啡支持者",
+            "2026-12-22T23:59:00+08:00",
+            1800,
+            false,
+            "",
+            "已获取 VIP 群号与一次性进群口令，请在 30 分钟内申请加群。");
+        foreach (string theme in themes) {
+            bool isDark = theme == "dark";
+            using (var qqDlg = new SupporterQqGroupDialog(ThemePalette.Current(isDark), isDark, 1f, demoBadge, "MF-SUP1.DEMO.DEMO", "100012345")) {
+                qqDlg.Show();
+                Application.DoEvents();
+                qqDlg.PerformLayout();
+                Application.DoEvents();
+                using (var bmp = new Bitmap(qqDlg.Width, qqDlg.Height)) {
+                    qqDlg.DrawToBitmap(bmp, new Rectangle(0, 0, qqDlg.Width, qqDlg.Height));
+                    string fileInit = Path.Combine(shotDir, "qq-vip-dialog-" + theme + "-initial.png");
+                    bmp.Save(fileInit, ImageFormat.Png);
+                    Check(File.Exists(fileInit) && new FileInfo(fileInit).Length > 1000, "rendered screenshot saved: " + Path.GetFileName(fileInit));
+                }
+                qqDlg.ApplyJoinCodeResult(demoResult);
+                Application.DoEvents();
+                qqDlg.PerformLayout();
+                Application.DoEvents();
+                using (var bmp2 = new Bitmap(qqDlg.Width, qqDlg.Height)) {
+                    qqDlg.DrawToBitmap(bmp2, new Rectangle(0, 0, qqDlg.Width, qqDlg.Height));
+                    string fileRes = Path.Combine(shotDir, "qq-vip-dialog-" + theme + "-result.png");
+                    bmp2.Save(fileRes, ImageFormat.Png);
+                    Check(File.Exists(fileRes) && new FileInfo(fileRes).Length > 1000, "rendered screenshot saved: " + Path.GetFileName(fileRes));
+                }
+                qqDlg.Close();
                 Application.DoEvents();
             }
         }
@@ -3045,6 +3326,7 @@ static class ControlCenterTests {
                     Application.DoEvents();
                     var clearBtn = FindByName(form, "ClearSupporterTokenButton");
                     Check(clearBtn != null, "activated card exposes ClearSupporterTokenButton");
+                    form.ConfirmationOverride = delegate { return true; };
                     InvokeClick(clearBtn);
                     Application.DoEvents();
                     Check(DeviceSettings.Current.SupporterToken == null && DeviceSettings.Current.SupporterBadgeStyle == null && !DeviceSettings.Current.HideSupporterBadge,
@@ -4822,6 +5104,10 @@ static class ControlCenterTests {
         var sceneEngine = new SceneAutomationEngine();
         var sCfg = new SceneAutomationSettings { Enabled = true };
         sCfg.EnsurePresets();
+        for (int pi = 0; pi < sCfg.Presets.Count; pi++) {
+            Check(!sCfg.Presets[pi].TargetDpi.HasValue, "#3800/#3801 default scene preset must not override mouse DPI: " + sCfg.Presets[pi].Id);
+        }
+        sCfg.Presets[0].TargetDpi = 800;
         var t0 = new DateTime(2026, 12, 21, 10, 0, 0, DateTimeKind.Utc);
         var enter = sceneEngine.Evaluate(sCfg, "cs2.exe", true, "speaker", 1200, t0);
         Check(enter.Changed && enter.ActiveSceneId == "gaming" && enter.TargetAudioOutput == "headset" && enter.TargetMouseDpi == 800 && enter.MuteBatteryPopups,
@@ -4870,7 +5156,21 @@ static class ControlCenterTests {
             using (var tiny = new Bitmap(24, 24)) tiny.Save(cardFile, System.Drawing.Imaging.ImageFormat.Png);
             File.WriteAllText(Path.Combine(srcData, "api-session.json"), "{\"token\":\"TOPSECRET\"}");
             File.WriteAllText(Path.Combine(skinDir, "skins", "my-skin.json"), "{\"schema\":1,\"id\":\"my-skin\"}");
-            var srcCfg = new AudioBindings { MouseAlias = "MyCustomMouse" };
+            var srcCfg = new AudioBindings {
+                MouseAlias = "MyCustomMouse",
+                SupporterToken = "MF-SUP1.TESTBAKTOKEN.TESTBAKSIG",
+                SupporterActivationLease = "MF-LEASE1.TESTBAKLEASE.SIG",
+                SupporterOffline2faTag = "S0123456789",
+                SupporterOffline2faSecret = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567",
+                SupporterLastQqNumber = "123456789",
+                SupporterVipGroupId = "1141321904",
+                SupporterVipGroupName = "SecretVipGroup",
+                WebhookAlert = new WebhookAlertSettings {
+                    Enabled = true,
+                    Template = "bark",
+                    Url = "https://example.invalid/super-secret-webhook-key"
+                }
+            };
             srcCfg.DeviceCustomCardImages["native:mouse"] = cardFile;
             srcCfg.ShowcaseDevices.Add(new ShowcaseDeviceEntry { Id = "showcase:custom:DEMO01", Name = "Desk Mic", Kind = "mic" });
             DeviceSettings.SaveConfiguration(srcCfg);
@@ -4879,6 +5179,16 @@ static class ControlCenterTests {
             Check(ConfigBackupArchive.ExportBackup(backupFile, out expSum, out expErr), "ConfigBackupArchive.ExportBackup succeeds: " + expErr);
             Check(expSum.CardImageCount == 1 && expSum.SkinCount == 1 && expSum.ShowcaseCount == 1,
                 "ConfigBackupArchive counts exported assets (card=" + expSum.CardImageCount + ", skin=" + expSum.SkinCount + ", showcase=" + expSum.ShowcaseCount + ")");
+            string[] forbiddenSecrets = new[] {
+                "MF-SUP1.TESTBAKTOKEN.TESTBAKSIG",
+                "MF-LEASE1.TESTBAKLEASE.SIG",
+                "S0123456789",
+                "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567",
+                "123456789",
+                "1141321904",
+                "SecretVipGroup",
+                "super-secret-webhook-key"
+            };
             using (var zf = System.IO.Compression.ZipFile.OpenRead(backupFile)) {
                 Check(zf.GetEntry("api-session.json") == null, "ConfigBackupArchive never bundles api-session.json");
                 var se = zf.GetEntry("audio-settings.json");
@@ -4886,14 +5196,53 @@ static class ControlCenterTests {
                     string rawJson = sr.ReadToEnd();
                     Check(rawJson.Replace("\\/", "/").Contains("@managed-card/card-demo.png"), "ConfigBackupArchive relativizes card image path for cross-PC migration");
                 }
+                for (int ei = 0; ei < zf.Entries.Count; ei++) {
+                    var entry = zf.Entries[ei];
+                    if (String.IsNullOrEmpty(entry.Name) || entry.Name.EndsWith(".png", StringComparison.OrdinalIgnoreCase)) continue;
+                    using (var er = new StreamReader(entry.Open(), System.Text.Encoding.UTF8)) {
+                        string content = er.ReadToEnd();
+                        for (int si = 0; si < forbiddenSecrets.Length; si++) {
+                            Check(!content.Contains(forbiddenSecrets[si]),
+                                "ConfigBackupArchive entry " + entry.FullName + " strips secret #" + si);
+                        }
+                    }
+                }
             }
 
-            // Simulate migration to brand-new data directory
+            // Simulate migration to a PC that already has its own activated credentials & webhook
             DeviceSettings.DataDirectoryOverride = dstData;
+            var dstExisting = new AudioBindings {
+                MouseAlias = "OldAlias",
+                SupporterToken = "MF-SUP1.LOCALKEEP.SIG",
+                SupporterActivationLease = "MF-LEASE1.LOCALKEEP.SIG",
+                SupporterOffline2faTag = "C9876543210",
+                SupporterOffline2faSecret = "ZZZZZZZZZZZZZZZZZZZZZZZZZZ234567",
+                SupporterLastQqNumber = "987654321",
+                SupporterVipGroupId = "2241321904",
+                SupporterVipGroupName = "LocalVipGroup",
+                WebhookAlert = new WebhookAlertSettings {
+                    Enabled = true,
+                    Template = "feishu",
+                    Url = "https://example.invalid/local-keep-webhook"
+                }
+            };
+            DeviceSettings.SaveConfiguration(dstExisting);
+            DeviceSettings.UseTransientConfiguration(dstExisting);
             AudioBindings restored; ConfigBackupSummary impSum; string impErr;
             Check(ConfigBackupArchive.ImportBackup(backupFile, out restored, out impSum, out impErr), "ConfigBackupArchive.ImportBackup succeeds: " + impErr);
             Check(restored.MouseAlias == "MyCustomMouse" && impSum.CardImageCount == 1 && File.Exists(restored.DeviceCustomCardImages["native:mouse"]) && restored.DeviceCustomCardImages["native:mouse"].StartsWith(dstData, StringComparison.OrdinalIgnoreCase),
                 "ConfigBackupArchive remaps image path cleanly to destination directory");
+            Check(restored.SupporterToken == "MF-SUP1.LOCALKEEP.SIG"
+                && restored.SupporterActivationLease == "MF-LEASE1.LOCALKEEP.SIG"
+                && restored.SupporterOffline2faTag == "C9876543210"
+                && restored.SupporterOffline2faSecret == "ZZZZZZZZZZZZZZZZZZZZZZZZZZ234567"
+                && restored.SupporterLastQqNumber == "987654321"
+                && restored.SupporterVipGroupId == "2241321904"
+                && restored.SupporterVipGroupName == "LocalVipGroup"
+                && restored.WebhookAlert != null
+                && restored.WebhookAlert.Enabled
+                && restored.WebhookAlert.Url == "https://example.invalid/local-keep-webhook",
+                "ConfigBackupArchive.ImportBackup preserves local credentials and webhook endpoint");
 
             // ZipSlip attack must be rejected
             using (var ez = System.IO.Compression.ZipFile.Open(evilZip, System.IO.Compression.ZipArchiveMode.Create)) {
@@ -5559,6 +5908,643 @@ static class ControlCenterTests {
         }
     }
 
+    static void Phase1ShowcaseWallAndPosterTests() {
+        // 1. 17-kind catalog, SymbolForKind mapping & non-empty vector icon rendering
+        Check(ShowcaseKindCatalog.AllCodes.Length == 17 && ShowcaseKindCatalog.AllLabels.Length == 17,
+            "Phase1: ShowcaseKindCatalog defines 17 codes and labels");
+        string[] newKinds = { "monitor", "gpu", "cpu", "pc_case", "mousepad", "lightbar", "dock", "audio_interface", "chair" };
+        for (int i = 0; i < newKinds.Length; i++) {
+            string k = newKinds[i];
+            Check(ShowcaseDeviceEntry.NormalizeKind(k) == k, "Phase1: NormalizeKind keeps " + k);
+            string sym = ControlCenterTokens.SymbolForKind(k);
+            Check(sym == k, "Phase1: SymbolForKind maps " + k + " without fallback");
+            using (var bmp = new Bitmap(32, 32))
+            using (var g = Graphics.FromImage(bmp)) {
+                g.Clear(Color.Transparent);
+                CompactRenderer.DrawSymbol(g, sym, new RectangleF(4f, 4f, 24f, 24f), Color.White);
+                int nonEmpty = 0;
+                for (int y = 0; y < 32; y++)
+                    for (int x = 0; x < 32; x++)
+                        if (bmp.GetPixel(x, y).A > 0) nonEmpty++;
+                Check(nonEmpty > 12, "Phase1: DrawSymbol renders non-empty icon for " + k + " (px=" + nonEmpty + ")");
+            }
+        }
+
+        // 2. LocalHardwareShowcaseScanner pure helpers + live read-only scan
+        string mSub, mSpec;
+        LocalHardwareShowcaseScanner.BuildMonitorSpecs(2560, 1440, 240, true, out mSub, out mSpec);
+        Check(mSub.Contains("2560×1440") && mSub.Contains("240Hz") && mSub.Contains("主显示器"), "Phase1: BuildMonitorSpecs formats resolution/Hz/primary");
+        Check(LocalHardwareShowcaseScanner.IsVirtualDisplayAdapter("Microsoft Basic Display Adapter")
+            && LocalHardwareShowcaseScanner.IsVirtualDisplayAdapter("Parsec Virtual Display Adapter")
+            && LocalHardwareShowcaseScanner.IsVirtualDisplayAdapter("OrayIddDriver Device")
+            && !LocalHardwareShowcaseScanner.IsVirtualDisplayAdapter("NVIDIA GeForce RTX 4090"),
+            "Phase1: IsVirtualDisplayAdapter filters virtual adapters cleanly");
+        Check(LocalHardwareShowcaseScanner.FormatVramBytes(25769803776L) == "24 GB 显存"
+            && LocalHardwareShowcaseScanner.FormatVramBytes(4294967296L) == "4 GB 显存",
+            "Phase1: FormatVramBytes handles 64-bit VRAM sizes cleanly");
+        Check(LocalHardwareShowcaseScanner.CleanCpuName("AMD Ryzen 7 9800X3D 8-Core Processor") == "AMD Ryzen 7 9800X3D"
+            && LocalHardwareShowcaseScanner.CleanCpuName("Intel(R) Core(TM) i9-14900K @ 3.20GHz") == "Intel Core i9-14900K",
+            "Phase1: CleanCpuName trims redundant suffixes");
+        var normGpus = LocalHardwareShowcaseScanner.NormalizeGpuRecords(new List<GpuScanRecord> {
+            new GpuScanRecord { Name = "Intel(R) UHD Graphics 770", VramBytes = 1073741824L },
+            new GpuScanRecord { Name = "Parsec Virtual Display Adapter", VramBytes = 0 },
+            new GpuScanRecord { Name = "NVIDIA GeForce RTX 4090", VramBytes = 25769803776L },
+            new GpuScanRecord { Name = "nvidia geforce rtx 4090", VramBytes = 0 }
+        });
+        Check(normGpus.Count == 2 && normGpus[0].Name == "NVIDIA GeForce RTX 4090" && normGpus[0].VramBytes == 25769803776L,
+            "Phase1: NormalizeGpuRecords deduplicates, filters virtual, and prioritizes discrete GPU");
+        var liveHw = LocalHardwareShowcaseScanner.Scan(new AudioBindings());
+        Check(liveHw != null, "Phase1: live read-only hardware scan succeeds without throwing (count=" + (liveHw != null ? liveHw.Count : -1) + ")");
+
+        // 3. Build 10-item gamer desk setup fixture for poster matrix + optional visual PNG output
+        var tenItems = new List<DeskSetupPosterItem> {
+            new DeskSetupPosterItem { Key = "showcase:hw:monitor:1", Name = "ROG Swift OLED PG27AQDP", Kind = "monitor", IsShowcase = true, BadgeTag = "WOLED", SpecsText = "27\" 2K · 480Hz", CompanionText = "相伴 128 天" },
+            new DeskSetupPosterItem { Key = "showcase:hw:gpu:1", Name = "NVIDIA GeForce RTX 4090", Kind = "gpu", IsShowcase = true, BadgeTag = "旗舰独显", SpecsText = "24 GB 显存", CompanionText = "相伴 365 天" },
+            new DeskSetupPosterItem { Key = "showcase:hw:cpu:1", Name = "AMD Ryzen 7 9800X3D", Kind = "cpu", IsShowcase = true, BadgeTag = "3D 缓存", SpecsText = "16 逻辑核心" },
+            new DeskSetupPosterItem { Key = "showcase:hw:case:1", Name = "联力 O11D EVO RGB", Kind = "pc_case", IsShowcase = true, BadgeTag = "海景房", SpecsText = "ATX 侧透" },
+            new DeskSetupPosterItem { Key = "native:mouse", Name = "ATK A9 Air+", Kind = "mouse", Percent = 78, Online = true, EtaLine = "约 18 天" },
+            new DeskSetupPosterItem { Key = "native:kb", Name = "INFI 75", Kind = "keyboard", Percent = 92, Online = true, EtaLine = "约 24 天" },
+            new DeskSetupPosterItem { Key = "native:hs", Name = "HyperX Cloud Alpha", Kind = "headset", Percent = 65, Online = true, EtaLine = "约 120 小时" },
+            new DeskSetupPosterItem { Key = "showcase:audio:mic1", Name = "Shure MV7+", Kind = "mic", IsShowcase = true, BadgeTag = "USB/XLR", SpecsText = "桌面动圈" },
+            new DeskSetupPosterItem { Key = "showcase:custom:lb1", Name = "明基 ScreenBar Halo", Kind = "lightbar", IsShowcase = true, BadgeTag = "屏幕挂灯", SpecsText = "无线旋钮" },
+            new DeskSetupPosterItem { Key = "showcase:custom:pad1", Name = "剑匠 零 Soft XL", Kind = "mousepad", IsShowcase = true, BadgeTag = "控制垫", SpecsText = "490×420mm" }
+        };
+        var twelveItems = new List<DeskSetupPosterItem>(tenItems);
+        twelveItems.Add(new DeskSetupPosterItem { Key = "showcase:custom:dock1", Name = "CalDigit TS4", Kind = "dock", IsShowcase = true, SpecsText = "雷电 4 拓展坞" });
+        twelveItems.Add(new DeskSetupPosterItem { Key = "showcase:custom:chair1", Name = "Herman Miller Embody", Kind = "chair", IsShowcase = true, SpecsText = "人体工学椅" });
+
+        string[] layouts = DeskSetupPosterRenderer.AllLayouts;
+        Check(layouts.Length == 4 && Array.IndexOf(layouts, "desk") >= 0, "Poster2: exposes 4 layouts including desk");
+        string[] aspects = { "landscape", "card34", "portrait" };
+        int[] counts = { 0, 1, 4, 8, 12 };
+        uint gdiStart = CustomDeviceCardImageStore.GetProcessGdiHandleCount();
+        for (int li = 0; li < layouts.Length; li++) {
+            for (int ai = 0; ai < aspects.Length; ai++) {
+                int pw = aspects[ai] == "landscape" ? 480 : (aspects[ai] == "card34" ? 300 : 270);
+                int ph = aspects[ai] == "landscape" ? 270 : (aspects[ai] == "card34" ? 400 : 480);
+                for (int ci = 0; ci < counts.Length; ci++) {
+                    var slice = counts[ci] == 0 ? new List<DeskSetupPosterItem>() : twelveItems.GetRange(0, counts[ci]);
+                    using (var bmp = DeskSetupPosterRenderer.Render(slice, new DeskSetupPosterOptions {
+                        AspectMode = aspects[ai],
+                        LayoutMode = layouts[li],
+                        ThemeId = li == 1 ? "aurora" : (li == 2 ? "gold" : (li == 3 ? "mist" : "obsidian")),
+                        ShowBatteryDetails = !(li == 2 && ci == 3),
+                        CustomTitle = counts[ci] == 4 ? "我的桌搭装备墙" : null
+                    }, pw, ph)) {
+                        Check(bmp.Width == pw && bmp.Height == ph, "Phase1: poster dims ok " + layouts[li] + "/" + aspects[ai] + "/" + counts[ci]);
+                        Check(bmp.GetPixel(20, 20) != bmp.GetPixel(pw / 2, ph / 2), "Phase1: poster non-solid " + layouts[li] + "/" + aspects[ai] + "/" + counts[ci]);
+                    }
+                }
+            }
+        }
+        uint gdiEnd = CustomDeviceCardImageStore.GetProcessGdiHandleCount();
+        Check(gdiEnd <= gdiStart + 18, "Phase1: poster 60-matrix zero GDI leak (delta=" + (gdiEnd - gdiStart) + ")");
+
+        // Optional full-res sample posters for visual inspection (Poster 2.0)
+        string sampleDir = Environment.GetEnvironmentVariable("MF_PHASE1_POSTER_DIR");
+        if (!String.IsNullOrWhiteSpace(sampleDir)) {
+            Directory.CreateDirectory(sampleDir);
+            var sampleBadge = new SupporterBadgeInfo("MyFinder", "star", "founder", "核心赞助者", "2026-12-23");
+            using (var p1 = DeskSetupPosterRenderer.Render(tenItems, new DeskSetupPosterOptions { AspectMode = "landscape", LayoutMode = "desk", ThemeId = "obsidian", SupporterBadge = sampleBadge, CustomTitle = "2026 桌面主战装备" })) {
+                p1.Save(Path.Combine(sampleDir, "desk-16x9-obsidian.png"), System.Drawing.Imaging.ImageFormat.Png);
+            }
+            using (var p2 = DeskSetupPosterRenderer.Render(tenItems, new DeskSetupPosterOptions { AspectMode = "landscape", LayoutMode = "bento", ThemeId = "obsidian", SupporterBadge = sampleBadge, CustomTitle = "我的桌面装备墙" })) {
+                p2.Save(Path.Combine(sampleDir, "bento-16x9-obsidian-v2.png"), System.Drawing.Imaging.ImageFormat.Png);
+            }
+            using (var p3 = DeskSetupPosterRenderer.Render(tenItems, new DeskSetupPosterOptions { AspectMode = "card34", LayoutMode = "shelf", ThemeId = "gold", ShowBatteryDetails = false, SupporterBadge = sampleBadge, CustomTitle = "纯配置装备清单" })) {
+                p3.Save(Path.Combine(sampleDir, "shelf-3x4-gold-specsonly.png"), System.Drawing.Imaging.ImageFormat.Png);
+            }
+            using (var p4 = DeskSetupPosterRenderer.Render(tenItems, new DeskSetupPosterOptions { AspectMode = "portrait", LayoutMode = "desk", ThemeId = "aurora", SupporterBadge = sampleBadge })) {
+                p4.Save(Path.Combine(sampleDir, "desk-9x16-aurora.png"), System.Drawing.Imaging.ImageFormat.Png);
+            }
+        }
+
+        // 4. DeskSetupPosterDialog controls & layout switching (zero native ComboBox)
+        using (var dlg = new DeskSetupPosterDialog(ThemePalette.Current(true), true, tenItems, null, null)) {
+            dlg.StartPosition = FormStartPosition.Manual;
+            dlg.Location = new Point(-2600, -2600);
+            dlg.Show();
+            Application.DoEvents();
+            var bentoBtn = FindByName(dlg, "PosterLayoutBentoButton");
+            var deskBtn = FindByName(dlg, "PosterLayoutDeskButton");
+            var shelfBtn = FindByName(dlg, "PosterLayoutShelfButton");
+            var gridBtn = FindByName(dlg, "PosterLayoutGridButton");
+            var titleBox = FindByName(dlg, "PosterCustomTitleInput") as ControlCenterTextBox;
+            Check(bentoBtn != null && deskBtn != null && shelfBtn != null && gridBtn != null && titleBox != null,
+                "Phase1: DeskSetupPosterDialog exposes 4 layout buttons and custom title input");
+            Check(!HasControlOfType(dlg, typeof(ComboBox)),
+                "Phase1: DeskSetupPosterDialog uses zero native ComboBox");
+            dlg.Close();
+        }
+
+        // 5. CardImagePackMatcher new kinds, tier words (Ti/XT/X3D) & bilingual aliases
+        int gpuTi = CardImagePackMatcher.ComputeMatchScore("NVIDIA GeForce RTX 4070 Ti", "gpu", "RTX 4070 Ti 显卡");
+        int gpuBase = CardImagePackMatcher.ComputeMatchScore("NVIDIA GeForce RTX 4070 Ti", "gpu", "RTX 4070 显卡");
+        int aliasGpw = CardImagePackMatcher.ComputeMatchScore("罗技 GPW2", "mouse", "Logitech Superlight");
+        int aliasViper = CardImagePackMatcher.ComputeMatchScore("雷蛇 毒蝰 V3 Pro", "mouse", "Razer Viper V3 Pro");
+        Check(gpuTi > gpuBase, "Phase1: matcher ranks RTX 4070 Ti above RTX 4070 (" + gpuTi + " vs " + gpuBase + ")");
+        Check(aliasGpw >= 60 && aliasViper >= 85, "Phase1: matcher bilingual aliases hit (" + aliasGpw + "/" + aliasViper + ")");
+    }
+
+    static void Issue3819And3853Regressions() {
+        using (var f = new Fixture("ocean", "dark")) {
+            var pref = DeviceSettings.Current;
+            pref.PopupDeviceVisualMode = "photo";
+            pref.TaskbarOverlay.PreferDevicePhoto = null;
+            using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Scenes, delegate { }, delegate { })) {
+                form.Opacity = 0;
+                form.ShowInTaskbar = false;
+                form.Size = new Size(1060, 620);
+                form.Show();
+                Application.DoEvents();
+
+                var viewport = FindByName(form, "PageViewportHost");
+                var bottomCard = FindByName(form, "ScenesShortcutsCard");
+                var barField = typeof(ControlCenterForm).GetField("overlayScrollBar",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                var bar = barField != null ? barField.GetValue(form) as FluentOverlayScrollBar : null;
+                Check(viewport != null && bottomCard != null && bar != null, "#3819 Scenes page exposes viewport, bottom card, and overlay scrollbar");
+                var getMax = typeof(FluentOverlayScrollBar).GetMethod("GetMaxScroll",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                var setScroll = typeof(FluentOverlayScrollBar).GetMethod("SetScrollY",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                int maxScroll = (int)getMax.Invoke(bar, null);
+                Check(maxScroll > 0, "#3819 Scenes page requires scrolling at 620px height");
+                setScroll.Invoke(bar, new object[] { maxScroll });
+                Application.DoEvents();
+                int bottomInViewport = viewport.PointToClient(bottomCard.PointToScreen(new Point(0, bottomCard.Height))).Y;
+                Check(bottomInViewport <= viewport.ClientSize.Height + 1,
+                    "#3819 bottom card fully visible at max scroll (bottom=" + bottomInViewport + ", vh=" + viewport.ClientSize.Height + ")");
+
+                // #3853 Taskbar independent PreferDevicePhoto toggle on Placement page
+                form.SelectPage(ControlCenterPage.Placement);
+                Application.DoEvents();
+                var tbTabField = typeof(ControlCenterForm).GetField("selectedPlacementCard",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                if (tbTabField != null) tbTabField.SetValue(form, 2);
+                var rebuildMethod = typeof(ControlCenterForm).GetMethod("RebuildCurrentPage",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                rebuildMethod.Invoke(form, new object[] { true });
+                Application.DoEvents();
+
+                var photoToggle = FindByName(form, "TaskbarPreferDevicePhotoToggle") as ControlCenterToggle;
+                Check(photoToggle != null, "#3853 Placement taskbar tab exposes TaskbarPreferDevicePhotoToggle");
+                Check(!photoToggle.Checked, "#3853 TaskbarPreferDevicePhotoToggle reflects photo mode default (false)");
+                photoToggle.Checked = true;
+                var evField = typeof(ControlCenterToggle).GetField("Toggled",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                var del = evField != null ? evField.GetValue(photoToggle) as Delegate : null;
+                if (del != null) del.DynamicInvoke(photoToggle, EventArgs.Empty);
+                Application.DoEvents();
+                Check(DeviceSettings.Current.TaskbarOverlay.PreferDevicePhoto == true,
+                    "#3853 toggling TaskbarPreferDevicePhotoToggle writes true");
+
+                form.Close();
+                Application.DoEvents();
+            }
+        }
+    }
+
+    static void SupporterOffline2faTests() {
+        // 1) Golden Test Vector shared byte-for-byte with Worker JS and Koishi Node.js
+        const string goldenTag = "CA1B2C3D4E5";
+        const string goldenSecret = "LYW3IDHMETAMB6GNP4LFIDD3BUJYVCN5";
+        const string goldenQq = "591459380";
+        DateTime goldenUtc = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(1797963600);
+        Check(SupporterOffline2fa.StepSeconds == 300 && SupporterOffline2fa.ComputeSlot(goldenUtc) == 5993212,
+            "SupporterOffline2fa computes expected 300s UTC slot");
+        Check(SupporterOffline2fa.IsValidCredential(goldenTag, goldenSecret)
+            && !SupporterOffline2fa.IsValidCredential("X123", goldenSecret)
+            && !SupporterOffline2fa.IsValidCredential(goldenTag, "BAD"),
+            "SupporterOffline2fa validates credential format strictly");
+        byte[] decoded = SupporterOffline2fa.Base32Decode(goldenSecret);
+        Check(decoded != null && decoded.Length == 20 && SupporterOffline2fa.Base32Encode(decoded) == goldenSecret,
+            "SupporterOffline2fa Base32 round-trip preserves 20-byte key");
+        string goldenCode = SupporterOffline2fa.GenerateJoinCode(goldenTag, goldenSecret, goldenQq, goldenUtc);
+        Check(goldenCode == "MF2F-CA1B2C3D4E5-VKH4SXHL",
+            "SupporterOffline2fa matches golden vector exactly (got " + (goldenCode ?? "null") + ")");
+
+        // 2) DPAPI persistence hides offline 2FA secret on disk and round-trips losslessly
+        string dpapiFile = Path.Combine(output, "dpapi-offline2fa-test.json");
+        try {
+            var pref = new AudioBindings {
+                SupporterOffline2faTag = " ca1b2c3d4e5 ",
+                SupporterOffline2faSecret = " lyw3idhmetamb6gnp4lfidd3bujyvcn5 ",
+                SupporterVipGroupId = "1141321904",
+                SupporterVipGroupName = "My Devices Battery VIP"
+            };
+            DeviceSettings.SaveBindings(dpapiFile, pref);
+            string rawDisk = File.ReadAllText(dpapiFile);
+            Check(!rawDisk.Contains(goldenSecret) && rawDisk.Contains("dpapi:v1:") && rawDisk.Contains("CA1B2C3D4E5"),
+                "SaveBindings DPAPI-encrypts SupporterOffline2faSecret with no plaintext secret on disk");
+            var reloaded = DeviceSettings.LoadBindings(dpapiFile);
+            Check(reloaded.SupporterOffline2faTag == goldenTag && reloaded.SupporterOffline2faSecret == goldenSecret
+                && reloaded.SupporterVipGroupId == "1141321904" && reloaded.SupporterVipGroupName == "My Devices Battery VIP",
+                "LoadBindings decrypts offline 2FA fields and group cache losslessly");
+            ControlCenterForm.ClearOffline2fa(reloaded);
+            Check(reloaded.SupporterOffline2faTag == null && reloaded.SupporterOffline2faSecret == null
+                && reloaded.SupporterVipGroupId == null && reloaded.SupporterVipGroupName == null,
+                "ClearOffline2fa wipes all four offline 2FA / group cache fields");
+        } finally {
+            if (File.Exists(dpapiFile)) File.Delete(dpapiFile);
+        }
+
+        var origPref = DeviceSettings.Current;
+        var badPref = new AudioBindings {
+            SupporterOffline2faTag = "BAD",
+            SupporterOffline2faSecret = "BAD",
+            SupporterVipGroupId = "012bad",
+            SupporterVipGroupName = "  "
+        };
+        try {
+            DeviceSettings.UseTransientConfiguration(badPref);
+            Check(DeviceSettings.Current.SupporterOffline2faTag == null && DeviceSettings.Current.SupporterOffline2faSecret == null
+                && DeviceSettings.Current.SupporterVipGroupId == null && DeviceSettings.Current.SupporterVipGroupName == null,
+                "DeviceSettings sanitizes malformed offline 2FA fields and group cache to null");
+        } finally {
+            DeviceSettings.UseTransientConfiguration(origPref);
+        }
+
+        // 3) Dialog offline 2FA fallback flow: network failure highlights button, 0-network computes MF2F- code
+        var badge = new SupporterBadgeInfo("离线测试", "coffee", "coffee", "咖啡支持者", "2026-12-23");
+        string acceptedQq = null;
+        string savedTag = null, savedSec = null, savedGid = null, savedGn = null;
+        using (var qqDlg = new SupporterQqGroupDialog(
+            ThemePalette.Current(true), true, 1f, badge, "MF-SUP1.DEMO.DEMO", goldenQq,
+            delegate(string q) { acceptedQq = q; },
+            goldenTag, goldenSecret, "1141321904", "My Devices Battery VIP",
+            delegate(string t, string s, string g, string n) { savedTag = t; savedSec = s; savedGid = g; savedGn = n; })) {
+            qqDlg.Opacity = 0;
+            qqDlg.Show();
+            Application.DoEvents();
+            var offlineBtn = FindByName(qqDlg, "SupporterQqOffline2faButton");
+            var resCard = FindByName(qqDlg, "SupporterQqResultCard");
+            var statusLbl = (Label)FindByName(qqDlg, "SupporterQqStatusLabel");
+            var groupLbl = (Label)FindByName(qqDlg, "SupporterQqGroupIdValue");
+            var codeLbl = (Label)FindByName(qqDlg, "SupporterQqJoinCodeValue");
+            var expLbl = (Label)FindByName(qqDlg, "SupporterQqExpiryLabel");
+            var copyGrpBtn = FindByName(qqDlg, "SupporterQqCopyGroupButton");
+            Check(offlineBtn != null && offlineBtn.Visible && !resCard.Visible,
+                "SupporterQqGroupDialog shows subtle offline 2FA button when credential cached");
+
+            qqDlg.ApplyJoinCodeResult(new SupporterQqJoinCodeResult(false, "", "", "", "", "", "", 0, false, "network", "无法连接支持者验证服务。"));
+            Application.DoEvents();
+            Check(!resCard.Visible && statusLbl.Text.Contains("离线 2FA 算码"),
+                "SupporterQqGroupDialog guides user to offline 2FA fallback on network error");
+
+            qqDlg.GenerateOfflineJoinCode();
+            Application.DoEvents();
+            Check(resCard.Visible && groupLbl.Text.Contains("1141321904") && copyGrpBtn.Enabled
+                && codeLbl.Text.Contains("MF2F-" + goldenTag + "-") && expLbl.Text.Contains("离线 2FA")
+                && acceptedQq == goldenQq,
+                "GenerateOfflineJoinCode expands result card with MF2F- code and cached group ID without network");
+
+            var onlineOk = new SupporterQqJoinCodeResult(true, "1141321904", "My Devices Battery VIP", "MFQQ-ABCDEFGHJK", goldenQq, "咖啡支持者", "", 1800, false, "", "ok", false, goldenTag, goldenSecret, "1141321904", "My Devices Battery VIP");
+            qqDlg.ApplyJoinCodeResult(onlineOk);
+            Application.DoEvents();
+            Check(savedTag == goldenTag && savedSec == goldenSecret && savedGid == "1141321904" && savedGn == "My Devices Battery VIP",
+                "ApplyJoinCodeResult invokes onOffline2faUpdated with returned offline 2FA credential");
+            qqDlg.Close();
+        }
+
+        using (var noCacheDlg = new SupporterQqGroupDialog(ThemePalette.Current(false), false, 1f, badge, "MF-SUP1.DEMO.DEMO", goldenQq)) {
+            noCacheDlg.Opacity = 0;
+            noCacheDlg.Show();
+            Application.DoEvents();
+            var offlineBtn2 = FindByName(noCacheDlg, "SupporterQqOffline2faButton");
+            var statusLbl2 = (Label)FindByName(noCacheDlg, "SupporterQqStatusLabel");
+            Check(offlineBtn2 != null && !offlineBtn2.Visible,
+                "SupporterQqGroupDialog hides offline 2FA button when no credential is cached");
+            noCacheDlg.ApplyJoinCodeResult(new SupporterQqJoinCodeResult(false, "", "", "", "", "", "", 0, false, "network", "无法连接。"));
+            Application.DoEvents();
+            Check(statusLbl2.Text.Contains("缓存离线 2FA"),
+                "SupporterQqGroupDialog explains caching on network error without local credential");
+            noCacheDlg.Close();
+        }
+
+        // Cached credential without cached group ID disables copy group button cleanly
+        using (var noGidDlg = new SupporterQqGroupDialog(ThemePalette.Current(true), true, 1f, badge, "MF-SUP1.DEMO.DEMO", goldenQq, null, goldenTag, goldenSecret, "", "")) {
+            noGidDlg.Opacity = 0;
+            noGidDlg.Show();
+            Application.DoEvents();
+            noGidDlg.GenerateOfflineJoinCode();
+            Application.DoEvents();
+            Check(!FindByName(noGidDlg, "SupporterQqCopyGroupButton").Enabled && ((Label)FindByName(noGidDlg, "SupporterQqGroupIdValue")).Text.Contains("未缓存"),
+                "GenerateOfflineJoinCode disables copy group button when VIP group ID is not cached yet");
+            noGidDlg.Close();
+        }
+    }
+
+    static void Phase1AuditHardeningTests() {
+        // 1) P1-10: DPAPI ProtectSupporterSecret fails closed and never downgrades to plaintext on disk
+        string tmpDir = Path.Combine(Path.GetTempPath(), "mf-p1-dpapi-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tmpDir);
+        string cfgFile = Path.Combine(tmpDir, "audio-settings.json");
+        var origProtect = DeviceSettings.DpapiProtectOverride;
+        var origErr = DeviceSettings.LastSecretProtectionError;
+        try {
+            var seed = new AudioBindings {
+                MouseAlias = "SeedMouse",
+                SupporterToken = "MF-SUP1.DPAPISEED.SIG",
+                SupporterOffline2faTag = "S0123456789",
+                SupporterOffline2faSecret = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+            };
+            DeviceSettings.DpapiProtectOverride = null;
+            DeviceSettings.SaveBindings(cfgFile, seed);
+            string goodDisk = File.ReadAllText(cfgFile, System.Text.Encoding.UTF8);
+            Check(!goodDisk.Contains("MF-SUP1.DPAPISEED.SIG") && goodDisk.Contains("dpapi:v1:"),
+                "baseline SaveBindings encrypts supporter secrets with DPAPI");
+
+            DeviceSettings.DpapiProtectOverride = delegate(byte[] raw) {
+                throw new System.Security.Cryptography.CryptographicException("simulated dpapi failure");
+            };
+            bool threwDirect = false;
+            try { DeviceSettings.ProtectSupporterSecret("MF-SUP1.NEWPLAIN.SIG"); }
+            catch (System.Security.Cryptography.CryptographicException) { threwDirect = true; }
+            Check(threwDirect, "ProtectSupporterSecret throws CryptographicException instead of returning plaintext");
+
+            // Unchanged secret + alias edit retains existing ciphertext without writing plaintext
+            var aliasUpdate = seed.Clone();
+            aliasUpdate.MouseAlias = "UpdatedMouse";
+            DeviceSettings.SaveBindings(cfgFile, aliasUpdate);
+            string keptDisk = File.ReadAllText(cfgFile, System.Text.Encoding.UTF8);
+            Check(keptDisk.Contains("UpdatedMouse") && !keptDisk.Contains("MF-SUP1.DPAPISEED.SIG")
+                && !keptDisk.Contains("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") && keptDisk.Contains("dpapi:v1:")
+                && !String.IsNullOrEmpty(DeviceSettings.LastSecretProtectionError),
+                "SaveBindings keeps existing DPAPI ciphertext when unrelated settings save hits DPAPI outage");
+
+            // Changed secret under DPAPI outage aborts without touching file or leaking plaintext
+            var newSecret = seed.Clone();
+            newSecret.SupporterToken = "MF-SUP1.MUSTNOTLEAK.SIG";
+            bool threwSave = false;
+            try { DeviceSettings.SaveBindings(cfgFile, newSecret); }
+            catch (System.Security.Cryptography.CryptographicException) { threwSave = true; }
+            string afterFailDisk = File.ReadAllText(cfgFile, System.Text.Encoding.UTF8);
+            Check(threwSave && !afterFailDisk.Contains("MF-SUP1.MUSTNOTLEAK.SIG") && !afterFailDisk.Contains("MF-SUP1.DPAPISEED.SIG"),
+                "SaveBindings rejects new secret when DPAPI fails and never writes plaintext");
+        } finally {
+            DeviceSettings.DpapiProtectOverride = origProtect;
+            DeviceSettings.LastSecretProtectionError = origErr;
+            try { if (Directory.Exists(tmpDir)) Directory.Delete(tmpDir, true); } catch (IOException) { }
+        }
+
+        // 2) P1-9: offline CLI flags match by args[0] and reject unexpected extra args
+        string cliFlag; bool cliArity;
+        Check(AtkBatteryTray.Program.TryMatchOfflineCliFlag(new[] { "--package-smoke" }, out cliFlag, out cliArity) && cliFlag == "--package-smoke" && cliArity,
+            "TryMatchOfflineCliFlag accepts single --package-smoke");
+        Check(AtkBatteryTray.Program.TryMatchOfflineCliFlag(new[] { "--package-smoke", "extra" }, out cliFlag, out cliArity) && cliFlag == "--package-smoke" && !cliArity,
+            "TryMatchOfflineCliFlag catches --package-smoke with extra argument so app exits non-zero");
+        Check(AtkBatteryTray.Program.TryMatchOfflineCliFlag(new[] { "--audio-broker", "extra" }, out cliFlag, out cliArity) && !cliArity,
+            "TryMatchOfflineCliFlag catches --audio-broker with extra argument");
+        Check(AtkBatteryTray.Program.TryMatchOfflineCliFlag(new[] { "--exit", "extra" }, out cliFlag, out cliArity) && !cliArity,
+            "TryMatchOfflineCliFlag catches --exit with extra argument");
+        Check(AtkBatteryTray.Program.TryMatchOfflineCliFlag(new[] { "--preview", "outDir" }, out cliFlag, out cliArity) && cliArity,
+            "TryMatchOfflineCliFlag accepts --preview with directory argument");
+        Check(!AtkBatteryTray.Program.TryMatchOfflineCliFlag(new[] { "--panel" }, out cliFlag, out cliArity),
+            "TryMatchOfflineCliFlag ignores normal GUI launch flags");
+
+        // 3) P1-3: SupporterQqGroupDialog scales cleanly once at 100%, 150%, and 200% DPI
+        var dpiBadge = new SupporterBadgeInfo("DPI测试", "coffee", "coffee", "咖啡支持者", "2026-12-23");
+        var dpiRes = new SupporterQqJoinCodeResult(true, "1141321904", "My Devices Battery VIP", "MFQQ-ABCDEFGHJK", "591459380", "S0123456789", "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", 1800, false, "", "已生成一次性口令。");
+        float[] scales = new[] { 1f, 1.5f, 2f };
+        int[] minWidths = new[] { 540, 800, 1050 };
+        int[] maxWidths = new[] { 620, 900, 1220 };
+        for (int i = 0; i < scales.Length; i++) {
+            float sc = scales[i];
+            using (var qqDlg = new SupporterQqGroupDialog(ThemePalette.Current(i != 1), i != 1, sc, dpiBadge, "MF-SUP1.DEMO.DEMO", "591459380")) {
+                qqDlg.Opacity = 0;
+                qqDlg.Show();
+                if (sc > 1f) qqDlg.ApplyDpiScale(sc);
+                qqDlg.ApplyJoinCodeResult(dpiRes);
+                Application.DoEvents();
+                int cw = qqDlg.ClientSize.Width;
+                Check(cw >= minWidths[i] && cw <= maxWidths[i],
+                    "SupporterQqGroupDialog width at " + sc + "x is single-scaled (" + cw + ")");
+                var heroLbl = FindByName(qqDlg, "SupporterQqHeaderTitleLabel") as Label;
+                float expectedFont = 15f * sc;
+                Check(heroLbl != null && heroLbl.Font.Size >= expectedFont - 2f && heroLbl.Font.Size <= expectedFont + 3f,
+                    "SupporterQqGroupDialog hero font at " + sc + "x is single-scaled (" + (heroLbl == null ? 0f : heroLbl.Font.Size) + ")");
+                var qqSurf = FindByName(qqDlg, "SupporterQqInputSurface");
+                var fetchB = FindByName(qqDlg, "SupporterQqFetchButton");
+                var resCard = FindByName(qqDlg, "SupporterQqResultCard");
+                var copyGrp = FindByName(qqDlg, "SupporterQqCopyGroupButton");
+                var copyCode = FindByName(qqDlg, "SupporterQqCopyCodeButton");
+                var guideP = FindByName(qqDlg, "SupporterQqGuideLabel");
+                var closeB = FindByName(qqDlg, "SupporterQqCloseButton");
+                Check(resCard != null && resCard.Visible && qqSurf != null && fetchB != null
+                    && copyGrp != null && copyCode != null && guideP != null && closeB != null,
+                    "SupporterQqGroupDialog expanded controls exist at " + sc + "x");
+                Check(qqSurf.Right <= fetchB.Left + 2,
+                    "SupporterQqGroupDialog input surface does not overlap fetch button at " + sc + "x");
+                Check(copyGrp.Bottom <= copyCode.Top + 2,
+                    "SupporterQqGroupDialog split copy buttons do not overlap at " + sc + "x");
+                Check(copyGrp.Right <= resCard.ClientSize.Width + 2 && copyCode.Right <= resCard.ClientSize.Width + 2,
+                    "SupporterQqGroupDialog copy buttons stay inside result card at " + sc + "x");
+                qqDlg.Close();
+            }
+        }
+
+        // 4) SupporterHonorDialog scales TableLayoutPanel absolute row heights so card never crushes text at 125%/150%/200% DPI
+        float[] honorScales = new[] { 1f, 1.25f, 1.5f, 2f };
+        for (int i = 0; i < honorScales.Length; i++) {
+            float sc = honorScales[i];
+            using (var honorDlg = new SupporterHonorDialog(ThemePalette.Current(i % 2 == 0), i % 2 == 0, 1f, dpiBadge, true, null, null, null, "gold", null, "card", null, null, delegate { })) {
+                honorDlg.Opacity = 0;
+                honorDlg.Show();
+                if (sc > 1f) honorDlg.ApplyDpiScale(sc);
+                Application.DoEvents();
+                var surface = FindByName(honorDlg, "SupporterHonorCardSurface");
+                int minCardH = (int)Math.Round(162f * sc) - 2;
+                Check(surface != null && surface.Height >= minCardH,
+                    "SupporterHonorDialog card surface scales height at " + sc + "x (actual=" + (surface == null ? 0 : surface.Height) + ", min=" + minCardH + ")");
+                var closeB = FindByName(honorDlg, "SupporterHonorCloseButton");
+                var vipBtn = FindByName(honorDlg, "SupporterHonorVipQqButton");
+                Check(closeB != null && vipBtn != null && closeB.Height >= 20 && vipBtn.Height >= 20,
+                    "SupporterHonorDialog footer buttons remain visible and unclipped at " + sc + "x");
+                honorDlg.Close();
+            }
+        }
+    }
+
+    static void V205BatteryHealthDpiMatcherAndUpgradeClaimTests() {
+        // 1. #3906 BatteryHealthReportDialog high-DPI scaling (1.0x / 1.25x / 1.5x / 2.0x)
+        var sampleInputs = new List<DeviceHealthInput> {
+            new DeviceHealthInput {
+                DeviceId = "mouse-1",
+                Name = "ATK X1 Pro",
+                Kind = "mouse",
+                CurrentPercent = 82,
+                Charging = false,
+                Online = true
+            }
+        };
+        foreach (float sc in new[] { 1f, 1.25f, 1.5f, 2f }) {
+            using (var hr = new BatteryHealthReportDialog(ThemePalette.Current(false), false, sampleInputs, null, null)) {
+                hr.Opacity = 0;
+                hr.ShowInTaskbar = false;
+                hr.Show();
+                if (sc > 1f) hr.ApplyDpiScale(sc);
+                Application.DoEvents();
+                var card = FindByName(hr, "HealthReportDeviceCard");
+                var head = FindByName(hr, "HealthReportHeaderLabel") as Label;
+                Check(card != null && card.Height >= (int)Math.Floor(108f * sc),
+                    "#3906 BatteryHealthReportDialog device card height scales at " + sc + "x (got " + (card != null ? card.Height : -1) + ")");
+                Check(head != null && head.Parent != null && head.Parent.Height >= (int)Math.Floor(38f * sc),
+                    "#3906 BatteryHealthReportDialog topBar scales at " + sc + "x");
+                hr.Close();
+            }
+        }
+
+        // 2. P1-12 CardImagePackMatcher category isolation, distinct model cap, and number mismatch penalty
+        int crossKind = CardImagePackMatcher.ComputeMatchScore("ATK A9 Pro", "mouse", "ATK A9 Pro", "keyboard");
+        int viperVsDa = CardImagePackMatcher.ComputeMatchScore("Razer Viper V3 Pro", "mouse", "Razer DeathAdder V3 Pro", "mouse");
+        int cpu78Vs98 = CardImagePackMatcher.ComputeMatchScore("AMD Ryzen 7 7800X3D", "cpu", "AMD Ryzen 7 9800X3D", "cpu");
+        int exactViper = CardImagePackMatcher.ComputeMatchScore("Razer Viper V3 Pro", "mouse", "Razer Viper V3 Pro", "mouse");
+        int exactCpu = CardImagePackMatcher.ComputeMatchScore("AMD Ryzen 7 7800X3D", "cpu", "AMD Ryzen 7 7800X3D", "cpu");
+        Check(crossKind == 0, "P1-12: cross-category directory hint returns 0 (" + crossKind + ")");
+        Check(viperVsDa < 60, "P1-12: Viper V3 Pro vs DeathAdder V3 Pro stays below auto-select threshold (" + viperVsDa + ")");
+        Check(cpu78Vs98 < 60, "P1-12: 7800X3D vs 9800X3D stays below auto-select threshold (" + cpu78Vs98 + ")");
+        Check(exactViper >= 90 && exactCpu >= 90, "P1-12: exact matching models still score >= 90 (" + exactViper + "/" + exactCpu + ")");
+
+        // 3. Upgrade claim mode UI toggle & structured description
+        using (var dlg = new SupporterClaimDialog(ThemePalette.Current(true), true, "MF-8888", null)) {
+            dlg.Opacity = 0;
+            dlg.ShowInTaskbar = false;
+            dlg.Show();
+            Application.DoEvents();
+            var upRow = FindByName(dlg, "ClaimUpgradeRow");
+            var amtLbl = FindByName(dlg, "ClaimAmountRowLabel") as Label;
+            var tierPreview = FindByName(dlg, "ClaimTierPreviewLabel") as Label;
+            Check(!dlg.IsUpgradeMode && upRow != null && !upRow.Visible && amtLbl != null && amtLbl.Text == "赞赏金额",
+                "SupporterClaimDialog defaults to new claim mode");
+            dlg.SetUpgradeMode(true);
+            Application.DoEvents();
+            Check(dlg.IsUpgradeMode && upRow.Visible && amtLbl.Text == "补差金额" && tierPreview.Text.Contains("补差价升档"),
+                "SupporterClaimDialog toggles cleanly into upgrade mode");
+            dlg.SelectOldTier("咖啡支持者");
+            string upDesc = SupporterClaimDialog.BuildClaimDescription("mf-8888", "星辰", "微信", "微信星辰", "¥10", "2026-12-23 15:00", "2.0.5", true, "咖啡支持者", "459123422");
+            Check(upDesc.StartsWith("[赞赏升档登记][MF-8888]") && upDesc.Contains("登记类型：补差价升档") && upDesc.Contains("原档位：咖啡支持者") && upDesc.Contains("原绑定QQ：459123422"),
+                "BuildClaimDescription formats upgrade claim header and private fields");
+            string badQqDesc = SupporterClaimDialog.BuildClaimDescription("MF-8888", "星辰", "微信", "微信星辰", "¥10", "2026-12-23 15:00", "2.0.5", true, "支持者", "abc");
+            Check(!badQqDesc.Contains("原绑定QQ"),
+                "BuildClaimDescription omits non-numeric old QQ");
+            dlg.Close();
+        }
+    }
+
+    static bool BitmapsEqualPixels(Bitmap a, Bitmap b) {
+        if (a.Width != b.Width || a.Height != b.Height) return false;
+        for (int y = 0; y < a.Height; y++) {
+            for (int x = 0; x < a.Width; x++) {
+                if (a.GetPixel(x, y).ToArgb() != b.GetPixel(x, y).ToArgb()) return false;
+            }
+        }
+        return true;
+    }
+
+    static Bitmap RenderStackedPill(string style) {
+        var ctrl = new MicroAnimationController();
+        var items = new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "m1", Name = "Mouse", Kind = "mouse", Percent = 89, Fresh = true },
+            new TaskbarOverlayRenderer.Item { Id = "k1", Name = "KB", Kind = "keyboard", Percent = 52, Fresh = true }
+        };
+        ctrl.SyncItems(items, style, true, false, 0.0, null, "stacked");
+        float dummySpot, dummyEvt;
+        for (int i = 0; i < 60; i++) ctrl.Step(0.016f, i * 16.0, style, true, out dummySpot, out dummyEvt, "stacked");
+        Size sz = TaskbarOverlayRenderer.ComputeLogicalSize(items, true, false, 48f, "stacked", style);
+        var bmp = new Bitmap(sz.Width, sz.Height);
+        using (var g = Graphics.FromImage(bmp)) {
+            g.Clear(Color.FromArgb(240, 240, 245));
+            var sample = BackdropColorSampler.FromSolidColor(Color.FromArgb(240, 240, 245));
+            ctrl.PaintHorizontalTaskbarPill(g, new RectangleF(0, 0, sz.Width, sz.Height), style, "tricolor", true, sample, "card", 100, 0.0, 0f, 0f, null, null, "stacked");
+        }
+        return bmp;
+    }
+
+    static double RelativeLuminance(Color c) {
+        Func<byte, double> ch = delegate(byte v) {
+            double s = v / 255.0;
+            return s <= 0.03928 ? s / 12.92 : Math.Pow((s + 0.055) / 1.055, 2.4);
+        };
+        return 0.2126 * ch(c.R) + 0.7152 * ch(c.G) + 0.0722 * ch(c.B);
+    }
+
+    static double ContrastRatio(Color a, Color b) {
+        double l1 = RelativeLuminance(a);
+        double l2 = RelativeLuminance(b);
+        return (Math.Max(l1, l2) + 0.05) / (Math.Min(l1, l2) + 0.05);
+    }
+
+    static void Wave3HardeningAndPolishTests() {
+        // 1) All 8 supporter badge light-mode accents achieve WCAG AA >= 4.5:1 against white
+        foreach (string style in new[] { "star", "coffee", "bolt", "heart", "diamond", "flame", "shield", "rocket" }) {
+            Color fg = SupporterBadgeVerifier.AccentColorForStyle(style, false);
+            double ratio = ContrastRatio(fg, Color.White);
+            Check(ratio >= 4.5, "light-mode badge accent '" + style + "' contrast >= 4.5:1 (got " + ratio.ToString("F2") + ")");
+        }
+
+        // 2) QQ dialog clears cached offline 2FA on revoked response and shows 5-10 min window with local time hint
+        string prevToken = null;
+        string savedTag = "CA1B2C3D4E5";
+        string savedSec = "LYW3IDHMETAMB6GNP4LFIDD3BUJYVCN5";
+        bool revokedCallbackFired = false;
+        var testBadge = new SupporterBadgeInfo("sup-w3", "coffee", "测试支持者", "star", "2026-12-23", "primary", 3, 1, 3);
+        using (var dlg = new SupporterQqGroupDialog(
+            ThemePalette.Current(false), false, 1f, testBadge, prevToken, "123456789", null,
+            savedTag, savedSec, "1141321904", "My Devices Battery VIP", null,
+            delegate { revokedCallbackFired = true; })) {
+            dlg.GenerateOfflineJoinCode();
+            var expLbl = FindByName(dlg, "SupporterQqExpiryLabel") as Label;
+            Check(expLbl != null && expLbl.Text.Contains("5–10 分钟") && expLbl.Text.Contains("误差超 5 分钟请先校时"),
+                "offline 2FA expiry text shows 5-10 min window and clock sync hint");
+            dlg.ApplyJoinCodeResult(new SupporterQqJoinCodeResult(false, "", "", "", "", "", "", 0, false, "revoked", "该感谢码已被停用。"));
+            Check(revokedCallbackFired, "revoked join-code response triggers onOffline2faRevoked callback");
+            var offBtn = FindByName(dlg, "SupporterQqOffline2faButton");
+            Check(offBtn != null && !offBtn.Visible, "revoked join-code response hides offline 2FA button");
+        }
+    }
+
+    static void Wave2FixesAndAliasesTests() {
+        // 1. #3934 ShowFromNoActivateWindow enables AutoClose and activates menu HWND.
+        var origActivator = ThemedContextMenu.ForegroundActivator;
+        try {
+            IntPtr activatedHwnd = IntPtr.Zero;
+            ThemedContextMenu.ForegroundActivator = delegate(IntPtr h) { activatedHwnd = h; };
+            using (var menu = new ContextMenuStrip()) {
+                menu.AutoClose = false;
+                menu.Items.Add("打开面板");
+                ThemedContextMenu.ShowFromNoActivateWindow(menu, new Point(-2000, -2000));
+                Application.DoEvents();
+                Check(menu.AutoClose, "ShowFromNoActivateWindow enforces AutoClose = true");
+                Check(menu.IsHandleCreated && activatedHwnd == menu.Handle, "ShowFromNoActivateWindow activates the popup menu handle");
+                menu.Close();
+            }
+            ThemedContextMenu.ShowFromNoActivateWindow(null, Point.Empty);
+        } finally {
+            ThemedContextMenu.ForegroundActivator = origActivator;
+        }
+
+        // 2. #3594 Stacked layout distinguishes native / matrix / ring styles visually.
+        using (var bmpNative = RenderStackedPill("native"))
+        using (var bmpMatrix = RenderStackedPill("matrix"))
+        using (var bmpRing = RenderStackedPill("ring")) {
+            Check(!BitmapsEqualPixels(bmpNative, bmpMatrix), "stacked layout renders matrix ticks differently from native bar");
+            Check(!BitmapsEqualPixels(bmpNative, bmpRing), "stacked layout renders ring gauge differently from native bar");
+            Check(!BitmapsEqualPixels(bmpMatrix, bmpRing), "stacked layout renders ring gauge differently from matrix ticks");
+        }
+
+        // 3. Wave 1/2 CardImagePackMatcher bilingual aliases for V2.1 assets.
+        int sGpw5 = CardImagePackMatcher.ComputeMatchScore("GPW5 Ultra 黑色", "mouse", "Logitech-G-PRO-X-Superlight-5-Ultra-Black", "mouse");
+        int sCloud3 = CardImagePackMatcher.ComputeMatchScore("飓风 3 无线全黑", "headset", "HyperX-Cloud-III-Wireless-Black", "headset");
+        int sCloud3En = CardImagePackMatcher.ComputeMatchScore("HyperX Cloud III Wireless", "headset", "HyperX-Cloud-III-Wireless-Black", "headset");
+        int sAzoth = CardImagePackMatcher.ComputeMatchScore("夜魔 98 HE 黑色", "keyboard", "ROG-Azoth-98-HE-Black", "keyboard");
+        int sAzothEn = CardImagePackMatcher.ComputeMatchScore("ROG Azoth 98 HE", "keyboard", "ROG-Azoth-98-HE-Black", "keyboard");
+        int sHyperxCn = CardImagePackMatcher.ComputeMatchScore("极度未知 飓风 3", "headset", "HyperX-Cloud-III-Wireless-Black", "headset");
+        Check(sCloud3 >= 60 && sCloud3En >= 60 && sAzoth >= 60 && sAzothEn >= 60 && sHyperxCn >= 60,
+            "V2.1 bilingual aliases match >= 60 (gpw5=" + sGpw5 + ", cloud3=" + sCloud3 + "/" + sCloud3En + ", azoth=" + sAzoth + "/" + sAzothEn + ", hyperxCn=" + sHyperxCn + ")");
+        Check(sGpw5 >= 60, "GPW5 Ultra matches Superlight-5-Ultra-Black >= 60 (got " + sGpw5 + ")");
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -5609,6 +6595,13 @@ static class ControlCenterTests {
         Run("v2.0.0 milestone features, claim code issuer contract, and local device-image API", V200MilestoneFeaturesRegression);
         Run("UX polish: dropdown guard, DPAPI daily trial, popup supporter modes, frameless honor dialog, layered toast", UxPolishHonorTrialAndPopupModesRegression);
         Run("#3760 Devices toolbar BufferedPanel bounds and FluentOverlayScrollBar repaint trigger", DevicesToolbarAndScrollRepaintRegression);
+        Run("#3819 Scenes bottom scroll visibility and #3853 taskbar PreferDevicePhoto toggle", Issue3819And3853Regressions);
+        Run("Phase 1: 17-kind showcase wall, read-only hardware scanner, 3-layout poster & bilingual matcher", Phase1ShowcaseWallAndPosterTests);
+        Run("supporter offline 2FA golden vector, DPAPI round-trip, clear guards, and QQ dialog fallback", SupporterOffline2faTests);
+        Run("Phase 1 audit hardening: DPAPI fail-closed, offline CLI arity, and QQ dialog DPI single-scaling", Phase1AuditHardeningTests);
+        Run("v2.0.5 BatteryHealthReport DPI, CardImagePackMatcher hardening, and upgrade claim mode", V205BatteryHealthDpiMatcherAndUpgradeClaimTests);
+        Run("Wave 2: #3934 menu foreground activation, #3594 stacked styles, and V2.1 aliases", Wave2FixesAndAliasesTests);
+        Run("Wave 3: P1-1 revoked 2FA clear, P2 contrast & 5-10m offline hint", Wave3HardeningAndPolishTests);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

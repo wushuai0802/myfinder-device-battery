@@ -1618,13 +1618,18 @@ namespace AtkBatteryTray {
         internal void OpenMyFeedback(long number=0){
             if(disposed)return;
             if(feedbackDialog!=null&&!feedbackDialog.IsDisposed){feedbackDialog.Reload(number);DialogVisibility.RestoreAndActivate(feedbackDialog);return;}
-            feedbackDialog=new MyFeedbackDialog(FeedbackReplies,CreateFeedbackReport(),Style.Dark,selected:number,activateSupporterWithLease:delegate(string token,string lease){
+            feedbackDialog=new MyFeedbackDialog(FeedbackReplies,CreateFeedbackReport(),Style.Dark,selected:number,activateSupporterWithDetails:delegate(string token,string lease,string offTag,string offSec,string offGid,string offGname){
                 string norm=SupporterBadgeVerifier.NormalizeTokenInput(token);
                 SupporterBadgeInfo info;string err;
                 if(!SupporterBadgeVerifier.TryVerify(norm,out info,out err))return;
                 var pref=DeviceSettings.Current;
+                if(!String.Equals(pref.SupporterToken,norm,StringComparison.Ordinal)){
+                    pref.SupporterLastQqNumber=null;
+                    ControlCenterForm.ClearOffline2fa(pref);
+                }
                 pref.SupporterToken=norm;
                 pref.SupporterActivationLease=lease;
+                ControlCenterForm.ApplyOffline2faIfValid(pref,offTag,offSec,offGid,offGname);
                 pref.HideSupporterBadge=false;
                 try{
                     saveConfiguration(pref);
@@ -2513,6 +2518,15 @@ namespace AtkBatteryTray {
             string curOut=Audio==null?null:Audio.ActiveOutput;
             int? curDpi=null;
             if(Dpi!=null&&Dpi.Stages!=null&&Dpi.ActiveStage>=0&&Dpi.ActiveStage<Dpi.Stages.Count)curDpi=Dpi.Stages[Dpi.ActiveStage].XDpi;
+            else if(WirelessDevices!=null){
+                for(int wi=0;wi<WirelessDevices.Length;wi++){
+                    var wd=WirelessDevices[wi];
+                    if(wd!=null&&wd.Kind=="mouse"&&wd.Dpi!=null&&wd.Dpi.Current.HasValue&&CanSetWirelessDpi(wd.Id,wd.Dpi.TargetToken)){
+                        curDpi=wd.Dpi.Current.Value;
+                        break;
+                    }
+                }
+            }
             var action=sceneEngine.Evaluate(cfg,fgExe,isFs,curOut,curDpi,DateTime.UtcNow);
             if(action.Changed){
                 ApplySceneAction(action);
@@ -2536,7 +2550,7 @@ namespace AtkBatteryTray {
                     if(WirelessDevices!=null){
                         for(int wi=0;wi<WirelessDevices.Length;wi++){
                             var wd=WirelessDevices[wi];
-                            if(wd!=null&&wd.Kind=="mouse"&&wd.Dpi!=null&&CanSetWirelessDpi(wd.Id,wd.Dpi.TargetToken)){
+                            if(wd!=null&&wd.Kind=="mouse"&&wd.Dpi!=null&&CanSetWirelessDpi(wd.Id,wd.Dpi.TargetToken)&&wd.Dpi.HasStage(targetDpi)){
                                 SelectWirelessDpi(wd.Id,wd.Dpi.TargetToken,targetDpi);
                                 return;
                             }
@@ -4268,6 +4282,18 @@ namespace AtkBatteryTray {
             [System.Runtime.Serialization.DataMember(Name="version")] public string Version;
             [System.Runtime.Serialization.DataMember(Name="providerCount")] public int ProviderCount;
         }
+        internal static bool TryMatchOfflineCliFlag(string[] args,out string flag,out bool validArity) {
+            flag=null;validArity=false;
+            if(args==null||args.Length==0||String.IsNullOrEmpty(args[0]))return false;
+            string first=args[0];
+            if(first=="--audio-broker"||first=="--exit"||first=="--package-smoke") {
+                flag=first;validArity=args.Length==1;return true;
+            }
+            if(first=="--preview") {
+                flag=first;validArity=args.Length==2;return true;
+            }
+            return false;
+        }
         [STAThread] static void Main(string[] args) {
             // Offline entry points run before single-instance, UI, settings or hardware initialization.
             if(args.Length>0&&args[0]=="--verify-update-package"){
@@ -4293,23 +4319,38 @@ namespace AtkBatteryTray {
                     UpdatePackageVerifier.ExtractAndValidate(Path.GetFullPath(args[1]),Path.GetFullPath(args[2]),args[3],CancellationToken.None);
                 }catch(Exception){Environment.ExitCode=1;}return;
             }
-            if(args.Length==1&&args[0]=="--audio-broker"){AudioBrokerClient.RunServer();return;}
-            if(args.Length==1&&args[0]=="--exit"){using(var stop=new ShowPanelSignal("Local\\MyFinderDeviceBattery.Exit"))stop.Request();return;}
-            if(args.Length==1&&args[0]=="--package-smoke"){
-                using(var output=new StreamWriter(Console.OpenStandardOutput(),new UTF8Encoding(false)) {AutoFlush=true})try{
-                    string root=Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,".."));
-                    var release=UpdateJson.ReadFile<PackageSmokeRelease>(Path.Combine(root,"release.json"),65536);
-                    if(release==null||release.Schema!=1||release.AppId!="myfinder-device-battery"||release.Version!=AppRuntime.Version||release.ProviderCount<=0)throw new InvalidDataException("Invalid package reader count.");
-                    using(var worker=new GenericBatteryWorker(null,true)){
-                        var snapshot=worker.Poll(true);
-                        bool ok=String.IsNullOrEmpty(snapshot.Error)&&snapshot.Errors!=null&&snapshot.Errors.Length==0&&snapshot.Complete&&
-                            snapshot.ProviderCount==release.ProviderCount&&snapshot.ImportedProviderCount==release.ProviderCount;
-                        output.WriteLine("{\"schema\":1,\"packageSmoke\":true,\"version\":\""+TrayContext.Escape(AppRuntime.Version)+"\",\"providerCount\":"+snapshot.ProviderCount+",\"importedProviderCount\":"+snapshot.ImportedProviderCount+",\"error\":\""+(ok?"":"package_reader_failed")+"\"}");Environment.ExitCode=ok?0:1;
+            string cliFlag;bool cliArityOk;
+            if(TryMatchOfflineCliFlag(args,out cliFlag,out cliArityOk)) {
+                if(cliFlag=="--audio-broker") {
+                    if(!cliArityOk){Environment.ExitCode=1;return;}
+                    AudioBrokerClient.RunServer();return;
+                }
+                if(cliFlag=="--exit") {
+                    if(!cliArityOk){Environment.ExitCode=1;return;}
+                    using(var stop=new ShowPanelSignal("Local\\MyFinderDeviceBattery.Exit"))stop.Request();return;
+                }
+                if(cliFlag=="--package-smoke") {
+                    using(var output=new StreamWriter(Console.OpenStandardOutput(),new UTF8Encoding(false)) {AutoFlush=true}) {
+                        if(!cliArityOk){output.WriteLine("{\"schema\":1,\"packageSmoke\":true,\"error\":\"invalid_arguments\"}");Environment.ExitCode=1;return;}
+                        try{
+                            string root=Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,".."));
+                            var release=UpdateJson.ReadFile<PackageSmokeRelease>(Path.Combine(root,"release.json"),65536);
+                            if(release==null||release.Schema!=1||release.AppId!="myfinder-device-battery"||release.Version!=AppRuntime.Version||release.ProviderCount<=0)throw new InvalidDataException("Invalid package reader count.");
+                            using(var worker=new GenericBatteryWorker(null,true)){
+                                var snapshot=worker.Poll(true);
+                                bool ok=String.IsNullOrEmpty(snapshot.Error)&&snapshot.Errors!=null&&snapshot.Errors.Length==0&&snapshot.Complete&&
+                                    snapshot.ProviderCount==release.ProviderCount&&snapshot.ImportedProviderCount==release.ProviderCount;
+                                output.WriteLine("{\"schema\":1,\"packageSmoke\":true,\"version\":\""+TrayContext.Escape(AppRuntime.Version)+"\",\"providerCount\":"+snapshot.ProviderCount+",\"importedProviderCount\":"+snapshot.ImportedProviderCount+",\"error\":\""+(ok?"":"package_reader_failed")+"\"}");Environment.ExitCode=ok?0:1;
+                            }
+                        }catch(Exception){output.WriteLine("{\"schema\":1,\"packageSmoke\":true,\"error\":\"package_smoke_failed\"}");Environment.ExitCode=1;}
                     }
-                }catch(Exception){output.WriteLine("{\"schema\":1,\"packageSmoke\":true,\"error\":\"package_smoke_failed\"}");Environment.ExitCode=1;}return;
+                    return;
+                }
             }
             NativeDisplay.EnableDpiAwareness();
-            if(args.Length==2 && args[0]=="--preview") {
+            UpdateHttp.ConfigureTls();
+            if(cliFlag=="--preview") {
+                if(!cliArityOk){Environment.ExitCode=1;return;}
                 Directory.CreateDirectory(args[1]);
                 using(var b=new Bitmap(900,430))
                 using(var g=Graphics.FromImage(b)) {

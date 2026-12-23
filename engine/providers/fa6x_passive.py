@@ -45,10 +45,11 @@ INPHIC_8K_UNNUMBERED_MODELS = frozenset((0x71, 0x73, 0x74, 0x76, 0x77, 0x78, 0x7
 # Delux Gaming Driver 20251112 (DELUX.exe static disassembly 0x41a160..0x41ad70,
 # 0x4cf05c..0x4cf3ad, 0x4d89dc, 0x4ec3fa): 1D57:FA65 "2.4G 8K HS Receiver" 000A:0000
 # passive 5-byte frames [0x03, model, 0x40, state, pct], rejecting synthetic states 0x02/0x03.
+IN9_PRO_8K_MODEL = 0x95
 DELUX_8K_HS_MODELS = frozenset((
     0x21, 0x29, 0x30, 0x32, 0x34, 0x37, 0x38, 0x39, 0x3A, 0x3D, 0x3F, 0x50, 0x56,
 ))
-HS_8K_RECEIVER_MODELS = frozenset((SC680_8K_MODEL, SC680_DOUBLE_8K_MODEL)) | DELUX_8K_HS_MODELS
+HS_8K_RECEIVER_MODELS = frozenset((SC680_8K_MODEL, SC680_DOUBLE_8K_MODEL, IN9_PRO_8K_MODEL)) | DELUX_8K_HS_MODELS
 PIDS = {
     0xFA2A: M800_MINI_NAME,
     0xFA60: "2.4G 无线鼠标（1D57:FA60）",

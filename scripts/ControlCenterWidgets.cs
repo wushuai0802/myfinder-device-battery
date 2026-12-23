@@ -106,7 +106,8 @@ namespace AtkBatteryTray {
         }
 
         internal static string SymbolForKind(string kind) {
-            if (kind == "mouse" || kind == "headset" || kind == "speaker" || kind == "keyboard" || kind == "gamepad" || kind == "earbuds" || kind == "phone" || kind == "mic") return kind;
+            if (kind == "mouse" || kind == "headset" || kind == "speaker" || kind == "keyboard" || kind == "gamepad" || kind == "earbuds" || kind == "phone" || kind == "mic" ||
+                kind == "monitor" || kind == "gpu" || kind == "cpu" || kind == "pc_case" || kind == "mousepad" || kind == "lightbar" || kind == "dock" || kind == "audio_interface" || kind == "chair") return kind;
             return "power";
         }
 
@@ -526,8 +527,8 @@ namespace AtkBatteryTray {
         readonly bool dark;
         ControlCenterButtonVariant variant;
         readonly string symbolName;
-        readonly Font labelFont;
-        readonly float dpi;
+        Font labelFont;
+        float dpi;
         readonly SpringChannel hoverT = new SpringChannel(0f, SpringParams.Gentle);
         readonly SpringChannel pressT = new SpringChannel(0f, SpringParams.Snappy);
         object motionHandle;
@@ -568,6 +569,12 @@ namespace AtkBatteryTray {
         internal void SetVariant(ControlCenterButtonVariant next) {
             if (variant == next) return;
             variant = next;
+            Invalidate();
+        }
+
+        internal void SetFontAndScale(Font font, float nextDpi) {
+            if (font != null) this.labelFont = font;
+            this.dpi = ControlCenterTokens.ScaleFor(null, nextDpi);
             Invalidate();
         }
 
@@ -5606,6 +5613,10 @@ namespace AtkBatteryTray {
         internal SupporterBadgeInfo VerifiedBadge { get; private set; }
         internal string NormalizedToken { get; private set; }
         internal string ActivatedLease { get; private set; }
+        internal string ActivatedOffline2faTag { get; private set; }
+        internal string ActivatedOffline2faSecret { get; private set; }
+        internal string ActivatedOffline2faGroupId { get; private set; }
+        internal string ActivatedOffline2faGroupName { get; private set; }
 
         internal SupporterTokenDialog(bool dark, string existingToken = null) : base(dark) {
             Text = "激活支持者小勋章";
@@ -5675,6 +5686,10 @@ namespace AtkBatteryTray {
                     VerifiedBadge = badge;
                     NormalizedToken = norm;
                     ActivatedLease = null;
+                    ActivatedOffline2faTag = null;
+                    ActivatedOffline2faSecret = null;
+                    ActivatedOffline2faGroupId = null;
+                    ActivatedOffline2faGroupName = null;
                     DialogResult = DialogResult.OK;
                     Close();
                     return;
@@ -5700,12 +5715,24 @@ namespace AtkBatteryTray {
                                     VerifiedBadge = badge.WithBinding(res.UsedDevices, res.MaxDevices);
                                     NormalizedToken = norm;
                                     ActivatedLease = res.Lease;
+                                    ActivatedOffline2faTag = res.Offline2faTag;
+                                    ActivatedOffline2faSecret = res.Offline2faSecret;
+                                    ActivatedOffline2faGroupId = res.Offline2faGroupId;
+                                    ActivatedOffline2faGroupName = res.Offline2faGroupName;
                                     DialogResult = DialogResult.OK;
                                     Close();
                                 } else {
                                     statusLabel.ForeColor = Theme.Error;
                                     statusLabel.Text = res != null ? res.Message : "激活失败，请稍后重试。";
                                     statusLabel.Visible = true;
+                                    if (res != null && res.ErrorCode == "revoked") {
+                                        var cur = DeviceSettings.Current;
+                                        if (cur != null && String.Equals(SupporterBadgeVerifier.NormalizeTokenInput(cur.SupporterToken), norm, StringComparison.Ordinal)) {
+                                            var next = cur.Clone();
+                                            ControlCenterForm.ClearOffline2fa(next);
+                                            try { DeviceSettings.SaveConfiguration(next); } catch (Exception ex) { SafeDiagnostic.Transition("supporter_dialog", "clear_2fa:" + ex.GetType().Name); }
+                                        }
+                                    }
                                 }
                             });
                         }

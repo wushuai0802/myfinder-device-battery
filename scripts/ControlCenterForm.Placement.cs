@@ -559,6 +559,15 @@ namespace AtkBatteryTray {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.ShowIcons = idx == 0; }, refreshPreview);
                 }), true));
 
+                bool tbPreferPhoto = tb.PreferDevicePhoto.HasValue
+                    ? tb.PreferDevicePhoto.Value
+                    : String.Equals(AudioBindings.NormalizePopupDeviceVisualMode(pref.PopupDeviceVisualMode), "photo_everywhere", StringComparison.Ordinal);
+                var tbPhotoToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "TaskbarPreferDevicePhotoToggle", Checked = tbPreferPhoto };
+                tbPhotoToggle.Toggled += delegate {
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.PreferDevicePhoto = tbPhotoToggle.Checked; }, refreshPreview);
+                };
+                rows.Add(CreateSettingRow("优先显示设备真机图", "任务栏有图标时优先绘制已配置的设备真机缩略图，关闭则始终显示简笔图标（未配图自动回退简笔图标）", tbPhotoToggle, true));
+
                 string[] tbLayoutKeys = { "standard", "stacked" };
                 int tbLayoutIdx = String.Equals(TaskbarOverlaySettings.NormalizeLayoutMode(tb.LayoutMode), "stacked", StringComparison.Ordinal) ? 1 : 0;
                 var tbLayoutSeg = CreateSegmentedChoices(new[] { "标准横排", "上下窄版（省宽）" }, tbLayoutIdx, delegate(int idx) {

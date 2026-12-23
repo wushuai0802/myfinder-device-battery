@@ -303,7 +303,7 @@ namespace AtkBatteryTray {
             }
         }
 
-        internal static bool TryDrawCustomIcon(Graphics g, string deviceKey, RectangleF rect, bool dimmed = false) {
+        internal static bool TryDrawCustomIcon(Graphics g, string deviceKey, RectangleF rect, bool dimmed = false, bool circularClip = false) {
             if (g == null || String.IsNullOrWhiteSpace(deviceKey) || rect.Width <= 0f || rect.Height <= 0f) return false;
             AudioBindings pref;
             try { pref = DeviceSettings.Current; }
@@ -314,10 +314,10 @@ namespace AtkBatteryTray {
                 if (!String.IsNullOrEmpty(partner)) iconPath = pref.CustomIconForDevice(partner);
             }
             if (String.IsNullOrEmpty(iconPath)) return false;
-            return TryDrawIconFromPath(g, iconPath, rect, dimmed);
+            return TryDrawIconFromPath(g, iconPath, rect, dimmed, circularClip);
         }
 
-        internal static bool TryDrawIconFromPath(Graphics g, string iconPath, RectangleF rect, bool dimmed = false) {
+        internal static bool TryDrawIconFromPath(Graphics g, string iconPath, RectangleF rect, bool dimmed = false, bool circularClip = false) {
             if (g == null || String.IsNullOrWhiteSpace(iconPath) || rect.Width <= 0f || rect.Height <= 0f) return false;
             string norm = NormalizeIconPath(iconPath);
             if (norm == null) return false;
@@ -327,7 +327,14 @@ namespace AtkBatteryTray {
                 if (bmp == null) return false;
                 var prevInterp = g.InterpolationMode;
                 var prevPixel = g.PixelOffsetMode;
+                var saved = circularClip ? g.Save() : null;
                 try {
+                    if (circularClip) {
+                        using (var clipPath = new GraphicsPath()) {
+                            clipPath.AddEllipse(rect);
+                            g.SetClip(clipPath, CombineMode.Intersect);
+                        }
+                    }
                     g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                     g.PixelOffsetMode = PixelOffsetMode.HighQuality;
                     if (dimmed) {
@@ -350,6 +357,7 @@ namespace AtkBatteryTray {
                     SafeDiagnostic.Transition("custom_icon", "draw_err:" + ex.GetType().Name);
                     return false;
                 } finally {
+                    if (saved != null) g.Restore(saved);
                     g.InterpolationMode = prevInterp;
                     g.PixelOffsetMode = prevPixel;
                 }

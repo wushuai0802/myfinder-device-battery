@@ -77,6 +77,37 @@ class FamiliesMemoryHardeningTests(unittest.TestCase):
             t.join()
         self.assertEqual(errors, [])
 
+    def test_working_read_tolerates_transient_anomalies_and_retires_after_limit(self):
+        store = mem.ReadMemory()
+        self.assertEqual(store.plan("delux_m800_pro", "unit-1", ["battery-feature"]), ["battery-feature"])
+        store.record("delux_m800_pro", "unit-1", "battery-feature", "reading")
+        for _ in range(mem.MAX_WORKING_ANOMALIES - 1):
+            store.record("delux_m800_pro", "unit-1", "battery-feature", "anomaly")
+            self.assertEqual(store.plan("delux_m800_pro", "unit-1", ["battery-feature"]), ["battery-feature"])
+        # Recovery resets anomaly counter.
+        store.record("delux_m800_pro", "unit-1", "battery-feature", "reading")
+        for _ in range(mem.MAX_WORKING_ANOMALIES):
+            store.record("delux_m800_pro", "unit-1", "battery-feature", "anomaly")
+        self.assertEqual(store.plan("delux_m800_pro", "unit-1", ["battery-feature"]), [])
+        # Unproven trial read still retires immediately on first anomaly.
+        store.plan("f", "unit-trial", ["a", "b"])
+        store.record("f", "unit-trial", "a", "anomaly")
+        self.assertEqual(store.plan("f", "unit-trial", ["a", "b"]), ["b"])
+
+    def test_force_retire_recovery_requires_explicit_flag_and_respects_disable(self):
+        store = mem.ReadMemory()
+        store.restore({"delux_m800_pro|unit-1": {"retired": ["battery-feature"], "rounds": mem.MAX_TRIAL_ROUNDS}})
+        self.assertEqual(store.plan("delux_m800_pro", "unit-1", ["battery-feature"], force=True), [])
+        self.assertEqual(
+            store.plan("delux_m800_pro", "unit-1", ["battery-feature"], force=True, allow_retire_recovery=True),
+            ["battery-feature"],
+        )
+        store.disable("delux_m800_pro", "unit-1", True)
+        self.assertEqual(
+            store.plan("delux_m800_pro", "unit-1", ["battery-feature"], force=True, allow_retire_recovery=True),
+            [],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

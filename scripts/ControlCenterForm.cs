@@ -1021,6 +1021,23 @@ namespace AtkBatteryTray {
             int vw = pageViewport.ClientSize.Width;
             int vh = pageViewport.ClientSize.Height;
             if (vw <= 0 || vh <= 0) return;
+            if (pageHost.Controls.Count > 0) {
+                var pageContent = pageHost.Controls[0];
+                if (pageContent != null && !pageContent.IsDisposed) {
+                    int maxInnerBottom = 0;
+                    for (int i = 0; i < pageContent.Controls.Count; i++) {
+                        var child = pageContent.Controls[i];
+                        if (child == null || !child.Visible) continue;
+                        int b = child.Bottom + child.Margin.Bottom;
+                        if (b > maxInnerBottom) maxInnerBottom = b;
+                    }
+                    int innerH = Math.Max(pageContent.Height, maxInnerBottom + pageContent.Padding.Bottom);
+                    if (pageContent.Height < innerH) pageContent.Height = innerH;
+                    int requiredScrollH = pageHost.Padding.Top + pageContent.Height + Math.Max(pageHost.Padding.Bottom, S(24));
+                    var desiredMin = requiredScrollH > vh ? new Size(0, requiredScrollH) : Size.Empty;
+                    if (pageHost.AutoScrollMinSize != desiredMin) pageHost.AutoScrollMinSize = desiredMin;
+                }
+            }
             if (VisualDesign.HighContrast) {
                 var hcRect = new Rectangle(0, 0, vw, vh);
                 if (pageHost.Bounds != hcRect) pageHost.Bounds = hcRect;
@@ -1921,14 +1938,58 @@ namespace AtkBatteryTray {
             rail.ActiveSupporterCardTheme = pref != null ? pref.SupporterBadgeTheme : null;
         }
 
+        internal Func<string, string, bool> ConfirmationOverride;
+
+        bool ConfirmAction(string title, string message) {
+            if (ConfirmationOverride != null) return ConfirmationOverride(title, message);
+            return ThemedMessage.Show(this, title, message, MessageBoxButtons.YesNo, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+        }
+
+        internal static void ApplyOffline2faIfValid(AudioBindings p, string tag, string secret, string groupId, string groupName) {
+            if (p == null) return;
+            string cleanTag = (tag ?? "").Trim().ToUpperInvariant();
+            string cleanSecret = (secret ?? "").Trim().ToUpperInvariant();
+            if (SupporterOffline2fa.IsValidCredential(cleanTag, cleanSecret)) {
+                p.SupporterOffline2faTag = cleanTag;
+                p.SupporterOffline2faSecret = cleanSecret;
+            }
+            string cleanGid = (groupId ?? "").Trim();
+            if (System.Text.RegularExpressions.Regex.IsMatch(cleanGid, @"\A[1-9][0-9]{4,14}\z")) {
+                p.SupporterVipGroupId = cleanGid;
+            }
+            if (!String.IsNullOrWhiteSpace(groupName)) {
+                var sb = new System.Text.StringBuilder();
+                foreach (char c in groupName.Trim()) {
+                    if (!Char.IsControl(c)) sb.Append(c);
+                    if (sb.Length >= 48) break;
+                }
+                if (sb.Length > 0) p.SupporterVipGroupName = sb.ToString();
+            }
+        }
+
+        internal static void ClearOffline2fa(AudioBindings p) {
+            if (p == null) return;
+            p.SupporterOffline2faTag = null;
+            p.SupporterOffline2faSecret = null;
+            p.SupporterVipGroupId = null;
+            p.SupporterVipGroupName = null;
+        }
+
         internal bool ApplySupporterToken(string rawToken, out string error) {
             SupporterBadgeInfo badge;
             if (!SupporterBadgeVerifier.TryVerify(rawToken, out badge, out error)) return false;
             string cleanToken = SupporterBadgeVerifier.NormalizeTokenInput(rawToken);
             string lease = null;
+            SupporterActivationResult res = null;
             if (badge.RequiresDeviceActivation) {
-                SupporterActivationResult res = SupporterActivationClient.Activate(cleanToken);
+                res = SupporterActivationClient.Activate(cleanToken);
                 if (res == null || !res.Success) {
+                    if (res != null && res.ErrorCode == "revoked") {
+                        var curPref = DeviceSettings.Current;
+                        if (curPref != null && String.Equals(SupporterBadgeVerifier.NormalizeTokenInput(curPref.SupporterToken), cleanToken, StringComparison.Ordinal)) {
+                            UpdatePreference(delegate(AudioBindings p) { ClearOffline2fa(p); });
+                        }
+                    }
                     error = res != null ? res.Message : "联网激活失败，请稍后重试。";
                     return false;
                 }
@@ -1936,8 +1997,13 @@ namespace AtkBatteryTray {
                 badge = badge.WithBinding(res.UsedDevices, res.MaxDevices);
             }
             if (!UpdatePreference(delegate(AudioBindings p) {
+                if (!String.Equals(p.SupporterToken, cleanToken, StringComparison.Ordinal)) {
+                    p.SupporterLastQqNumber = null;
+                    ClearOffline2fa(p);
+                }
                 p.SupporterToken = cleanToken;
                 p.SupporterActivationLease = lease;
+                if (res != null) ApplyOffline2faIfValid(p, res.Offline2faTag, res.Offline2faSecret, res.Offline2faGroupId, res.Offline2faGroupName);
                 p.SupporterBadgeStyle = badge.BadgeStyle;
                 p.HideSupporterBadge = false;
             })) {
@@ -1948,7 +2014,7 @@ namespace AtkBatteryTray {
             string suffix = badge.RequiresDeviceActivation
                 ? ("（已绑定 " + badge.BoundUsedDevices + "/" + badge.BoundMaxDevices + " 台，同步解锁典藏桌面皮肤）")
                 : "（同步解锁典藏桌面皮肤）";
-            ShowNotice("已激活支持者小勋章：" + badge.Glyph + " " + badge.Nickname + suffix);
+            ShowNotice("已激活「" + badge.TierLabel + "」：" + badge.Glyph + " " + badge.Nickname + suffix + "。若你已在 VIP QQ 群，打开「VIP QQ 群」用原 QQ 点一次获取口令关联新档位（无需退群），再回群发 /同步名片 立即升级。");
             return true;
         }
 
@@ -1957,12 +2023,9 @@ namespace AtkBatteryTray {
             var pref = DeviceSettings.Current;
             var active = SupporterBadgeVerifier.ResolveActive(pref);
             if (active == null || !active.RequiresDeviceActivation) return;
-            if (ThemedMessage.Show(
-                this,
+            if (!ConfirmAction(
                 "解绑本机名额",
-                "解绑后将释放此感谢码的 1 个设备名额，本机将恢复为未激活状态。\r\n提示：每 90 天仅可自助换机解绑 1 次，确定解绑吗？",
-                MessageBoxButtons.YesNo,
-                MessageBoxDefaultButton.Button2) != DialogResult.Yes) {
+                "解绑后将释放此感谢码的 1 个设备名额，本机将恢复为未激活状态。\r\n提示：每 90 天仅可自助换机解绑 1 次，且解绑不影响你已加入的 VIP QQ 群身份。确定解绑吗？")) {
                 return;
             }
             string cleanToken = SupporterBadgeVerifier.NormalizeTokenInput(pref.SupporterToken);
@@ -1976,15 +2039,26 @@ namespace AtkBatteryTray {
                             unbindingSupporter = false;
                             if (IsDisposed || closing) return;
                             if (res != null && res.Success) {
+                                bool stillSameToken = true;
                                 if (UpdatePreference(delegate(AudioBindings p) {
+                                    if (!String.Equals(SupporterBadgeVerifier.NormalizeTokenInput(p.SupporterToken), cleanToken, StringComparison.Ordinal)) {
+                                        stillSameToken = false;
+                                        return;
+                                    }
                                     p.SupporterToken = null;
                                     p.SupporterActivationLease = null;
+                                    p.SupporterLastQqNumber = null;
+                                    ClearOffline2fa(p);
                                     p.SupporterBadgeStyle = null;
                                     p.SupporterBadgeTheme = null;
                                     p.HideSupporterBadge = false;
                                 })) {
-                                    SyncSupporterRail();
-                                    ShowNotice(res.Message);
+                                    if (stillSameToken) {
+                                        SyncSupporterRail();
+                                        ShowNotice(res.Message);
+                                    } else {
+                                        ShowNotice("原感谢码已释放本机名额，当前新激活的感谢码保持不变。");
+                                    }
                                 }
                             } else {
                                 ShowNotice(res != null ? res.Message : "解绑失败，请稍后重试。");
@@ -2065,6 +2139,9 @@ namespace AtkBatteryTray {
                 },
                 delegate {
                     if (!closing && !IsDisposed) SelectPage(ControlCenterPage.Diagnostics);
+                },
+                delegate {
+                    if (!closing && !IsDisposed) OpenSupporterQqGroupDialog();
                 })) {
                 dlg.ShowDialog(this);
             }
@@ -2081,14 +2158,56 @@ namespace AtkBatteryTray {
             }
         }
 
+        void OpenSupporterQqGroupDialog() {
+            var pref = DeviceSettings.Current;
+            var badge = SupporterBadgeVerifier.ResolveActive(pref);
+            if (badge == null) {
+                ShowNotice("请先激活支持者感谢码后再加入 VIP 支持者群。");
+                return;
+            }
+            using (var dlg = new SupporterQqGroupDialog(
+                palette,
+                dark,
+                uiScale,
+                badge,
+                pref != null ? pref.SupporterToken : null,
+                pref != null ? pref.SupporterLastQqNumber : null,
+                delegate(string acceptedQq) {
+                    if (!closing && !IsDisposed && SupporterQqJoinClient.IsValidQqNumber(acceptedQq)) {
+                        UpdatePreference(delegate(AudioBindings p) { p.SupporterLastQqNumber = acceptedQq.Trim(); });
+                    }
+                },
+                pref != null ? pref.SupporterOffline2faTag : null,
+                pref != null ? pref.SupporterOffline2faSecret : null,
+                pref != null ? pref.SupporterVipGroupId : null,
+                pref != null ? pref.SupporterVipGroupName : null,
+                delegate(string offTag, string offSec, string offGid, string offGname) {
+                    if (!closing && !IsDisposed) {
+                        UpdatePreference(delegate(AudioBindings p) { ApplyOffline2faIfValid(p, offTag, offSec, offGid, offGname); });
+                    }
+                },
+                delegate {
+                    if (!closing && !IsDisposed) {
+                        UpdatePreference(delegate(AudioBindings p) { ClearOffline2fa(p); });
+                    }
+                })) {
+                dlg.ShowDialog(this);
+            }
+        }
+
         void OpenSupporterTokenDialog() {
             var pref = DeviceSettings.Current;
             using (var dlg = new SupporterTokenDialog(dark, pref != null ? pref.SupporterToken : null)) {
                 if (dlg.ShowDialog(this) == DialogResult.OK && dlg.VerifiedBadge != null) {
                     if (closing || IsDisposed) return;
                     if (!UpdatePreference(delegate(AudioBindings p) {
+                        if (!String.Equals(p.SupporterToken, dlg.NormalizedToken, StringComparison.Ordinal)) {
+                            p.SupporterLastQqNumber = null;
+                            ClearOffline2fa(p);
+                        }
                         p.SupporterToken = dlg.NormalizedToken;
                         p.SupporterActivationLease = dlg.ActivatedLease;
+                        ApplyOffline2faIfValid(p, dlg.ActivatedOffline2faTag, dlg.ActivatedOffline2faSecret, dlg.ActivatedOffline2faGroupId, dlg.ActivatedOffline2faGroupName);
                         p.SupporterBadgeStyle = dlg.VerifiedBadge.BadgeStyle;
                         p.HideSupporterBadge = false;
                     })) return;
@@ -2096,7 +2215,7 @@ namespace AtkBatteryTray {
                     string suffix = dlg.VerifiedBadge.RequiresDeviceActivation
                         ? ("（已绑定 " + dlg.VerifiedBadge.BoundUsedDevices + "/" + dlg.VerifiedBadge.BoundMaxDevices + " 台，同步解锁典藏桌面皮肤）")
                         : "（同步解锁典藏桌面皮肤）";
-                    ShowNotice("已激活支持者小勋章：" + dlg.VerifiedBadge.Glyph + " " + dlg.VerifiedBadge.Nickname + suffix);
+                    ShowNotice("已激活「" + dlg.VerifiedBadge.TierLabel + "」：" + dlg.VerifiedBadge.Glyph + " " + dlg.VerifiedBadge.Nickname + suffix + "。若你已在 VIP QQ 群，打开「VIP QQ 群」用原 QQ 点一次获取口令关联新档位（无需退群），再回群发 /同步名片 立即升级。");
                 }
             }
         }
@@ -2146,6 +2265,10 @@ namespace AtkBatteryTray {
                     else if (currentPage == ControlCenterPage.Diagnostics) content = BuildDiagnosticsPage();
                     else content = BuildSettingsPage();
                     content.Dock = DockStyle.Top;
+                    content.SizeChanged += delegate {
+                        if (IsDisposed || Disposing || closing || rebuilding) return;
+                        SyncPageViewportLayout();
+                    };
                     pageHost.Controls.Add(content);
                 } finally {
                     pageHost.ResumeLayout(true);

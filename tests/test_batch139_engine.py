@@ -45,7 +45,7 @@ class Batch139BridgeTests(unittest.TestCase):
             self.assertNotIn(name, index["unparsed"])
             rows = [row for row in index["devices"] if row["provider"] == name]
             expected_pids = (
-                {0x1A01, 0x1A03}
+                {0x1A01, 0x1A03, 0x1A09}
                 if module is V
                 else {0xAE1C, 0xAE8A, 0xAE8C, 0xAE11, 0xAE12, 0xAE13, 0xAE14, 0xAE15, 0xAE16}
             )

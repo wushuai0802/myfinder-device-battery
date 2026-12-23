@@ -30,10 +30,15 @@ namespace AtkBatteryTray {
         readonly List<AudioDeviceChoice> renderEndpoints = new List<AudioDeviceChoice>();
         readonly List<AudioDeviceChoice> captureEndpoints = new List<AudioDeviceChoice>();
 
+        readonly Panel hardwareModePanel;
         readonly Panel audioModePanel;
         readonly Panel manualModePanel;
         readonly ControlCenterSegments modeSegments;
+        readonly Panel hardwareListHost;
         readonly Panel audioListHost;
+        readonly ControlCenterButton hwSelectAllBtn;
+        readonly List<LocalHardwareChoice> hardwareChoices = new List<LocalHardwareChoice>();
+        readonly HashSet<int> selectedHardwareIndices = new HashSet<int>();
         readonly ControlCenterTextBox nameBox;
         readonly ControlCenterTextBox subtitleBox;
         readonly ControlCenterButton kindBtn;
@@ -45,17 +50,15 @@ namespace AtkBatteryTray {
         readonly ThemedButton pickImageBtn;
         readonly ThemedButton addBtn;
 
-        int activeMode; // 0 = audio quick import, 1 = manual
+        int activeMode; // 0 = hardware quick import, 1 = audio quick import, 2 = manual
         int selectedAudioIndex = -1;
         int selectedKindIndex;
         int selectedAudioBindIndex;
         bool openImagePickerAfter;
 
         internal ShowcaseDeviceEntry ResultEntry { get; private set; }
+        internal List<ShowcaseDeviceEntry> ResultEntries { get; private set; }
         internal bool PickImageAfterAdd { get { return openImagePickerAfter; } }
-
-        static readonly string[] KindCodes = { "keyboard", "mouse", "headset", "mic", "speaker", "gamepad", "earbuds", "other" };
-        static readonly string[] KindLabels = { "键盘", "鼠标", "头戴耳机", "独立麦克风", "音箱 / 扬声器", "手柄", "真无线耳机", "其他桌搭" };
 
         internal AddShowcaseDeviceDialog(ThemePalette palette, bool dark, float uiScale, AudioReading audio, AudioBindings existingPref)
             : base(dark) {
@@ -64,16 +67,18 @@ namespace AtkBatteryTray {
             this.uiScale = 1f;
             this.audio = audio;
             this.existingPref = existingPref ?? new AudioBindings();
+            ResultEntries = new List<ShowcaseDeviceEntry>();
 
             Text = "添加设备墙展示卡";
             Name = "AddShowcaseDeviceDialog";
-            ClientSize = new Size(524, 512);
+            ClientSize = new Size(560, 520);
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
             MinimizeBox = false;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent;
 
+            BuildHardwareChoices();
             BuildAudioChoices();
 
             Color cardSurface = dark
@@ -89,11 +94,24 @@ namespace AtkBatteryTray {
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // validation status
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // buttons
 
+            bool hasUnaddedHw = false;
+            for (int i = 0; i < hardwareChoices.Count; i++) {
+                if (!hardwareChoices[i].AlreadyAdded) { hasUnaddedHw = true; break; }
+            }
+            bool hasUnaddedAudio = false;
+            for (int i = 0; i < audioChoices.Count; i++) {
+                if (!audioChoices[i].AlreadyAdded) { hasUnaddedAudio = true; break; }
+            }
+            if (hasUnaddedHw) activeMode = 0;
+            else if (hasUnaddedAudio) activeMode = 1;
+            else if (hardwareChoices.Count > 0) activeMode = 0;
+            else if (audioChoices.Count > 0) activeMode = 1;
+            else activeMode = 2;
+
             // Mode segments (same surface as dialog Theme.Card to eliminate patchwork bands)
             var segWrap = new Panel { Dock = DockStyle.Fill, Height = 38, Margin = new Padding(0, 0, 0, 8), BackColor = Theme.Card };
-            activeMode = audioChoices.Count > 0 ? 0 : 1;
             modeSegments = new ControlCenterSegments(
-                new[] { "本机音频设备快导", "手动添加设备" },
+                new[] { "本机硬件快导", "本机音频快导", "手动添加设备" },
                 activeMode,
                 delegate(int idx) {
                     activeMode = idx;
@@ -107,10 +125,70 @@ namespace AtkBatteryTray {
             modeSegments.Location = new Point(0, 2);
             segWrap.Controls.Add(modeSegments);
 
-            // Content container (hosts audio panel and manual panel stacked)
+            // Content container (hosts hardware, audio, and manual panels stacked)
             var contentHost = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 10), BackColor = Theme.Card };
 
-            // Panel 0: Audio quick import
+            // Panel 0: Hardware quick import (read-only monitors / GPUs / CPU)
+            hardwareModePanel = new Panel { Name = "ShowcaseHardwareImportPanel", Dock = DockStyle.Fill, BackColor = cardSurface };
+            hardwareModePanel.Paint += delegate(object sender, PaintEventArgs e) {
+                float sc = ControlCenterTokens.ScaleFor(hardwareModePanel, 1f);
+                var st = e.Graphics.Save();
+                e.Graphics.ScaleTransform(sc, sc);
+                try {
+                    float lw = hardwareModePanel.Width / sc, lh = hardwareModePanel.Height / sc;
+                    var r = new RectangleF(1f, 1f, Math.Max(4f, lw - 2f), Math.Max(4f, lh - 2f));
+                    e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                    CompactRenderer.Fill(e.Graphics, r, cardSurface, 10f);
+                    using (var p = VisualDesign.RoundRect(r.X, r.Y, r.Width, r.Height, 10f))
+                    using (var pen = new Pen(this.palette.Border, 1f)) e.Graphics.DrawPath(pen, p);
+                } finally { e.Graphics.Restore(st); }
+            };
+            var hwHead = new TableLayoutPanel {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 2,
+                RowCount = 1,
+                BackColor = cardSurface,
+                Padding = new Padding(12, 8, 10, 6),
+                Margin = Padding.Empty
+            };
+            hwHead.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            hwHead.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            var hwHint = Caption("勾选要加入设备墙的显示器、显卡或处理器（纯只读识别）：", false, true, false);
+            hwHint.BackColor = cardSurface;
+            hwHint.Dock = DockStyle.Fill;
+            hwHint.TextAlign = ContentAlignment.MiddleLeft;
+            hwHint.Margin = new Padding(0, 0, 8, 0);
+            hwSelectAllBtn = new ControlCenterButton("全选未添加", this.palette, dark, bodyFont, ControlCenterButtonVariant.Secondary, null, this.uiScale) {
+                Name = "ShowcaseHardwareSelectAllBtn",
+                AutoSize = true,
+                Enabled = hasUnaddedHw,
+                Margin = Padding.Empty
+            };
+            hwSelectAllBtn.Click += delegate {
+                for (int i = 0; i < hardwareChoices.Count; i++) {
+                    if (!hardwareChoices[i].AlreadyAdded) selectedHardwareIndices.Add(i);
+                }
+                statusLabel.Visible = false;
+                SyncTrayToggleEnabled();
+                hardwareListHost.Invalidate(true);
+            };
+            hwHead.Controls.Add(hwHint, 0, 0);
+            hwHead.Controls.Add(hwSelectAllBtn, 1, 0);
+            hardwareListHost = new BufferedPanel {
+                Name = "ShowcaseHardwareListHost",
+                Dock = DockStyle.Fill,
+                AutoScroll = true,
+                BackColor = cardSurface,
+                Padding = new Padding(8, 2, 8, 8)
+            };
+            DialogScrollbars.Track(hardwareListHost, Theme);
+            PopulateHardwareList(cardSurface);
+            hardwareModePanel.Controls.Add(hardwareListHost);
+            hardwareModePanel.Controls.Add(hwHead);
+
+            // Panel 1: Audio quick import
             audioModePanel = new Panel { Name = "ShowcaseAudioImportPanel", Dock = DockStyle.Fill, BackColor = cardSurface };
             audioModePanel.Paint += delegate(object sender, PaintEventArgs e) {
                 float sc = ControlCenterTokens.ScaleFor(audioModePanel, 1f);
@@ -176,19 +254,19 @@ namespace AtkBatteryTray {
             subtitleBox.BackColor = cardSurface;
 
             selectedKindIndex = 0;
-            kindBtn = new ControlCenterButton(KindLabels[0] + " ▾", this.palette, dark, bodyFont, ControlCenterButtonVariant.Secondary, null, this.uiScale) {
+            kindBtn = new ControlCenterButton(ShowcaseKindCatalog.AllLabels[0] + " ▾", this.palette, dark, bodyFont, ControlCenterButtonVariant.Secondary, null, this.uiScale) {
                 Name = "ShowcaseKindCombo",
                 Dock = DockStyle.Fill,
                 Margin = new Padding(0, 6, 0, 6)
             };
             kindBtn.Click += delegate {
-                var menu = new ContextMenuStrip();
-                for (int ki = 0; ki < KindLabels.Length; ki++) {
+                var menu = new ContextMenuStrip { MaximumSize = new Size(240, 380) };
+                for (int ki = 0; ki < ShowcaseKindCatalog.AllLabels.Length; ki++) {
                     int idx = ki;
-                    var mi = new ToolStripMenuItem(KindLabels[ki]) { Checked = idx == selectedKindIndex };
+                    var mi = new ToolStripMenuItem(ShowcaseKindCatalog.AllLabels[ki]) { Checked = idx == selectedKindIndex };
                     mi.Click += delegate {
                         selectedKindIndex = idx;
-                        kindBtn.Text = KindLabels[idx] + " ▾";
+                        kindBtn.Text = ShowcaseKindCatalog.AllLabels[idx] + " ▾";
                         kindBtn.Invalidate();
                     };
                     menu.Items.Add(mi);
@@ -238,6 +316,7 @@ namespace AtkBatteryTray {
             formTable.Controls.Add(audioBindBtn, 1, 3);
             manualModePanel.Controls.Add(formTable);
 
+            contentHost.Controls.Add(hardwareModePanel);
             contentHost.Controls.Add(audioModePanel);
             contentHost.Controls.Add(manualModePanel);
 
@@ -357,6 +436,113 @@ namespace AtkBatteryTray {
             lbl.TextAlign = ContentAlignment.MiddleLeft;
             lbl.Margin = Padding.Empty;
             return lbl;
+        }
+
+        void BuildHardwareChoices() {
+            hardwareChoices.Clear();
+            selectedHardwareIndices.Clear();
+            var scanned = LocalHardwareShowcaseScanner.Scan(existingPref);
+            for (int i = 0; i < scanned.Count; i++) {
+                var ch = scanned[i];
+                if (ch == null) continue;
+                hardwareChoices.Add(ch);
+                if (!ch.AlreadyAdded && (ch.Priority == 10 || (ch.Kind == "gpu" && ch.Priority < 40))) {
+                    selectedHardwareIndices.Add(hardwareChoices.Count - 1);
+                }
+            }
+            if (selectedHardwareIndices.Count == 0) {
+                for (int i = 0; i < hardwareChoices.Count; i++) {
+                    if (!hardwareChoices[i].AlreadyAdded) {
+                        selectedHardwareIndices.Add(i);
+                        break;
+                    }
+                }
+            }
+        }
+
+        void PopulateHardwareList(Color hostSurface) {
+            while (hardwareListHost.Controls.Count > 0) {
+                var old = hardwareListHost.Controls[0];
+                hardwareListHost.Controls.RemoveAt(0);
+                old.Dispose();
+            }
+            if (hardwareChoices.Count == 0) {
+                var emptyLbl = Caption("当前未扫描到本机显示器、显卡或处理器信息。\n请切换至「本机音频快导」或「手动添加设备」。", false, true);
+                emptyLbl.BackColor = hostSurface;
+                emptyLbl.Dock = DockStyle.Top;
+                emptyLbl.Height = 64;
+                emptyLbl.TextAlign = ContentAlignment.MiddleCenter;
+                hardwareListHost.Controls.Add(emptyLbl);
+                return;
+            }
+            for (int i = hardwareChoices.Count - 1; i >= 0; i--) {
+                int idx = i;
+                var choice = hardwareChoices[idx];
+                bool hovered = false;
+                var row = new BufferedPanel {
+                    Dock = DockStyle.Top,
+                    Height = 48,
+                    BackColor = hostSurface,
+                    Cursor = NativeCursors.Hand,
+                    Margin = new Padding(0, 0, 0, 4)
+                };
+                row.MouseEnter += delegate { hovered = true; row.Invalidate(); };
+                row.MouseLeave += delegate { hovered = false; row.Invalidate(); };
+                row.MouseUp += delegate(object sender, MouseEventArgs e) {
+                    if (e.Button == MouseButtons.Left) {
+                        if (selectedHardwareIndices.Contains(idx)) selectedHardwareIndices.Remove(idx);
+                        else selectedHardwareIndices.Add(idx);
+                        statusLabel.Visible = false;
+                        SyncTrayToggleEnabled();
+                        row.Invalidate();
+                    }
+                };
+                row.Paint += delegate(object sender, PaintEventArgs e) {
+                    var g = e.Graphics;
+                    g.Clear(hostSurface);
+                    float sc = ControlCenterTokens.ScaleFor(row, 1f);
+                    var st = g.Save();
+                    g.ScaleTransform(sc, sc);
+                    try {
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                        g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                        using (CompactRenderer.BeginControlTextSurface(g)) {
+                            float lw = row.Width / sc, lh = row.Height / sc;
+                            bool sel = selectedHardwareIndices.Contains(idx);
+                            var r = new RectangleF(2f, 2f, Math.Max(10f, lw - 4f), Math.Max(10f, lh - 4f));
+                            Color fill = sel
+                                ? (VisualDesign.HighContrast ? SystemColors.Highlight : ThemePalette.Blend(hostSurface, palette.Accent, dark ? 30 : 18))
+                                : (hovered && !VisualDesign.HighContrast ? ThemePalette.Blend(hostSurface, palette.Foreground, dark ? 14 : 8) : (dark ? palette.RaisedSurface : Color.White));
+                            CompactRenderer.Fill(g, r, fill, 8f);
+                            using (var path = VisualDesign.RoundRect(r.X, r.Y, r.Width, r.Height, 8f))
+                            using (var pen = new Pen(sel ? (VisualDesign.HighContrast ? SystemColors.HighlightText : palette.Accent) : Color.FromArgb(dark ? 62 : 44, palette.Border), sel ? 1.4f : 1f)) {
+                                g.DrawPath(pen, path);
+                            }
+                            Color fg = sel && VisualDesign.HighContrast ? SystemColors.HighlightText : palette.Foreground;
+                            Color mut = sel && VisualDesign.HighContrast ? SystemColors.HighlightText : ControlCenterTokens.SecondaryText(palette, dark);
+                            CompactRenderer.DrawSymbol(g, ControlCenterTokens.SymbolForKind(choice.Kind), new RectangleF(12f, (lh - 16f) / 2f, 16f, 16f), sel ? (VisualDesign.HighContrast ? fg : palette.Accent) : fg);
+                            float rightTagW = choice.AlreadyAdded ? 76f : 30f;
+                            float textW = Math.Max(40f, lw - 46f - rightTagW);
+                            CompactRenderer.DrawLabel(g, choice.Name, new RectangleF(36f, 6f, textW, 20f), 12f, sel, fg, StringAlignment.Near);
+                            string subLine = ShowcaseKindCatalog.LabelFor(choice.Kind) + (String.IsNullOrEmpty(choice.Subtitle) ? "" : (" · " + choice.Subtitle));
+                            CompactRenderer.DrawLabel(g, subLine, new RectangleF(36f, 25f, textW, 17f), 11f, false, mut, StringAlignment.Near);
+                            if (choice.AlreadyAdded) {
+                                CompactRenderer.DrawLabel(g, "已添加", new RectangleF(lw - 76f, 0f, 46f, lh), 11f, false, mut, StringAlignment.Center);
+                            }
+                            var chkRect = new RectangleF(lw - 28f, (lh - 16f) / 2f, 16f, 16f);
+                            if (sel) {
+                                CompactRenderer.DrawSymbol(g, "check-circle", chkRect, VisualDesign.HighContrast ? fg : palette.Accent);
+                            } else {
+                                using (var cPath = VisualDesign.RoundRect(chkRect.X + 1f, chkRect.Y + 1f, chkRect.Width - 2f, chkRect.Height - 2f, 4f))
+                                using (var cPen = new Pen(Color.FromArgb(dark ? 110 : 90, palette.Border), 1.2f)) {
+                                    g.DrawPath(cPen, cPath);
+                                }
+                            }
+                        }
+                    } finally { g.Restore(st); }
+                };
+                hardwareListHost.Controls.Add(row);
+            }
         }
 
         void BuildAudioChoices() {
@@ -525,8 +711,9 @@ namespace AtkBatteryTray {
         }
 
         void SyncModePanels() {
-            audioModePanel.Visible = activeMode == 0;
-            manualModePanel.Visible = activeMode == 1;
+            hardwareModePanel.Visible = activeMode == 0;
+            audioModePanel.Visible = activeMode == 1;
+            manualModePanel.Visible = activeMode == 2;
             statusLabel.Visible = false;
             SyncTrayToggleEnabled();
         }
@@ -534,7 +721,26 @@ namespace AtkBatteryTray {
         void SyncTrayToggleEnabled() {
             traySyncToggle.Enabled = true;
             traySyncHint.Text = "同步至托盘弹出面板（绝不进入任务栏电量或小组件）";
-            bool updatingExisting = activeMode == 0
+            if (activeMode == 0) {
+                int selCount = selectedHardwareIndices.Count;
+                if (selCount > 1) {
+                    pickImageBtn.Text = "添加并选图";
+                    addBtn.Text = "批量添加 (" + selCount + ")";
+                    return;
+                }
+                if (selCount == 1) {
+                    int singleIdx = -1;
+                    foreach (int si in selectedHardwareIndices) { singleIdx = si; break; }
+                    bool updatingHw = singleIdx >= 0 && singleIdx < hardwareChoices.Count && hardwareChoices[singleIdx].AlreadyAdded;
+                    pickImageBtn.Text = updatingHw ? "更新并选图" : "添加并选图";
+                    addBtn.Text = updatingHw ? "更新卡片" : "直接添加";
+                    return;
+                }
+                pickImageBtn.Text = "添加并选图";
+                addBtn.Text = "直接添加";
+                return;
+            }
+            bool updatingExisting = activeMode == 1
                 && selectedAudioIndex >= 0 && selectedAudioIndex < audioChoices.Count
                 && audioChoices[selectedAudioIndex].AlreadyAdded;
             pickImageBtn.Text = updatingExisting ? "更新并选图" : "添加并选图";
@@ -543,7 +749,29 @@ namespace AtkBatteryTray {
 
         void ConfirmSelection(bool pickImage) {
             statusLabel.Visible = false;
+            var entries = new List<ShowcaseDeviceEntry>();
             if (activeMode == 0) {
+                if (selectedHardwareIndices.Count == 0) {
+                    statusLabel.Text = "请先勾选至少一台要导入的本机硬件，或切换至其他分页。";
+                    statusLabel.Visible = true;
+                    return;
+                }
+                for (int i = 0; i < hardwareChoices.Count; i++) {
+                    if (!selectedHardwareIndices.Contains(i)) continue;
+                    var hw = hardwareChoices[i];
+                    entries.Add(new ShowcaseDeviceEntry {
+                        Id = hw.Id,
+                        Name = hw.Name,
+                        Kind = ShowcaseKindCatalog.Normalize(hw.Kind),
+                        Subtitle = hw.Subtitle,
+                        SpecsText = hw.SpecsText,
+                        TransportLabel = hw.TransportLabel,
+                        AudioRole = "none",
+                        ShowInTrayPanel = traySyncToggle.Checked,
+                        Hidden = false
+                    });
+                }
+            } else if (activeMode == 1) {
                 if (selectedAudioIndex < 0 || selectedAudioIndex >= audioChoices.Count) {
                     statusLabel.Text = "请先选择一台要导入的音频设备，或切换至「手动添加设备」。";
                     statusLabel.Visible = true;
@@ -551,7 +779,7 @@ namespace AtkBatteryTray {
                 }
                 var ch = audioChoices[selectedAudioIndex];
                 string id = DeviceSettings.BuildAudioShowcaseKey(ch.EndpointId);
-                ResultEntry = new ShowcaseDeviceEntry {
+                entries.Add(new ShowcaseDeviceEntry {
                     Id = id,
                     Name = ch.DisplayName,
                     Kind = ch.Kind,
@@ -562,7 +790,7 @@ namespace AtkBatteryTray {
                     InputEndpointId = ch.Role == "input" ? ch.EndpointId : (ch.Role == "combo" ? ch.SecondaryEndpointId : null),
                     ShowInTrayPanel = traySyncToggle.Checked,
                     Hidden = false
-                };
+                });
             } else {
                 string cleanName = DeviceSettings.CleanBoundedText(nameBox.ValueText, 48);
                 if (String.IsNullOrEmpty(cleanName)) {
@@ -571,7 +799,7 @@ namespace AtkBatteryTray {
                     nameBox.InnerBox.Focus();
                     return;
                 }
-                int kIdx = Math.Max(0, Math.Min(KindCodes.Length - 1, selectedKindIndex));
+                int kIdx = Math.Max(0, Math.Min(ShowcaseKindCatalog.AllCodes.Length - 1, selectedKindIndex));
                 string role = "none";
                 string outId = null;
                 string inId = null;
@@ -587,10 +815,10 @@ namespace AtkBatteryTray {
                     }
                 }
                 string sub = DeviceSettings.CleanBoundedText(subtitleBox.ValueText, 64) ?? "桌面展示";
-                ResultEntry = new ShowcaseDeviceEntry {
+                entries.Add(new ShowcaseDeviceEntry {
                     Id = DeviceSettings.BuildCustomShowcaseKey(),
                     Name = cleanName,
-                    Kind = KindCodes[kIdx],
+                    Kind = ShowcaseKindCatalog.AllCodes[kIdx],
                     Subtitle = sub,
                     TransportLabel = role == "none" ? "桌面展示" : "音频外设",
                     AudioRole = role,
@@ -598,8 +826,10 @@ namespace AtkBatteryTray {
                     InputEndpointId = inId,
                     ShowInTrayPanel = traySyncToggle.Checked,
                     Hidden = false
-                };
+                });
             }
+            ResultEntries = entries;
+            ResultEntry = entries.Count > 0 ? entries[0] : null;
             openImagePickerAfter = pickImage;
             DialogResult = DialogResult.OK;
             Close();
