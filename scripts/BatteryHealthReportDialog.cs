@@ -17,11 +17,17 @@ namespace AtkBatteryTray {
         readonly BatteryHistoryStore history;
         readonly BatteryDailySummaryStore dailyStore;
 
+        readonly TableLayoutPanel root;
+        readonly Panel topBar;
+        readonly Action layoutTopBar;
         readonly Panel kpiStrip;
         readonly Panel listHost;
         readonly ControlCenterButton btn7d;
         readonly ControlCenterButton btn30d;
         readonly Label headLbl;
+        Font scaledBtnFont;
+        Font scaledHeadFont;
+        float appliedScale = 1f;
         int windowDays = 7;
         BatteryHealthReport currentReport;
 
@@ -51,7 +57,7 @@ namespace AtkBatteryTray {
 
             HandleCreated += delegate { ThemedTitleBar.Apply(Handle, Theme, this.palette.WindowBackground); };
 
-            var root = new TableLayoutPanel {
+            root = new TableLayoutPanel {
                 Dock = DockStyle.Fill,
                 ColumnCount = 1,
                 RowCount = 4,
@@ -60,11 +66,11 @@ namespace AtkBatteryTray {
             };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 86f));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 90f));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-            var topBar = new Panel { Dock = DockStyle.Fill, Height = 38, BackColor = this.palette.WindowBackground, Margin = new Padding(0, 0, 0, 10) };
+            topBar = new Panel { Dock = DockStyle.Fill, Height = 40, BackColor = this.palette.WindowBackground, Margin = new Padding(0, 0, 0, 10) };
             headLbl = Caption("对比各外设周期耗电、充电频次与异常掉电提示", false, false);
             headLbl.Name = "HealthReportHeaderLabel";
             headLbl.BackColor = this.palette.WindowBackground;
@@ -78,13 +84,17 @@ namespace AtkBatteryTray {
             topBar.Controls.Add(headLbl);
             topBar.Controls.Add(btn7d);
             topBar.Controls.Add(btn30d);
-            Action layoutTopBar = delegate {
+            layoutTopBar = delegate {
                 int cw = topBar.ClientSize.Width;
                 int ch = topBar.ClientSize.Height;
                 if (cw <= 0) return;
-                btn30d.Location = new Point(Math.Max(220, cw - btn30d.Width), Math.Max(0, (ch - btn30d.Height) / 2));
-                btn7d.Location = new Point(Math.Max(140, btn30d.Left - btn7d.Width - 6), Math.Max(0, (ch - btn7d.Height) / 2));
-                headLbl.MaximumSize = new Size(Math.Max(120, btn7d.Left - 12), ch);
+                float sc = EffectiveScale();
+                int gap = Math.Max(4, (int)Math.Round(6f * sc));
+                btn30d.Location = new Point(Math.Max(0, cw - btn30d.Width), Math.Max(0, (ch - btn30d.Height) / 2));
+                btn7d.Location = new Point(Math.Max(0, btn30d.Left - btn7d.Width - gap), Math.Max(0, (ch - btn7d.Height) / 2));
+                int maxHeadW = Math.Max(40, btn7d.Left - Math.Max(8, (int)Math.Round(12f * sc)));
+                headLbl.MaximumSize = new Size(maxHeadW, ch);
+                headLbl.Size = new Size(Math.Min(maxHeadW, headLbl.GetPreferredSize(new Size(maxHeadW, 0)).Width), Math.Min(ch, headLbl.PreferredHeight));
                 headLbl.Location = new Point(0, Math.Max(0, (ch - headLbl.Height) / 2));
             };
             topBar.Resize += delegate { layoutTopBar(); };
@@ -127,7 +137,52 @@ namespace AtkBatteryTray {
             RefreshReport();
         }
 
+        float EffectiveScale() {
+            return Math.Max(ControlCenterTokens.ScaleFor(this, 1f), appliedScale);
+        }
+
+        void ApplyScaledMetrics() {
+            if (root == null || topBar == null || IsDisposed) return;
+            float sc = EffectiveScale();
+            root.RowStyles[1].Height = (float)Math.Ceiling(90f * sc);
+            topBar.Height = (int)Math.Ceiling(40f * sc);
+
+            Font btnFont = dlgBtnFont;
+            if (Math.Abs(sc - 1f) > 0.02f) {
+                if (scaledBtnFont != null) scaledBtnFont.Dispose();
+                scaledBtnFont = new Font("Microsoft YaHei UI", 9.5f * sc, FontStyle.Regular, GraphicsUnit.Point);
+                btnFont = scaledBtnFont;
+                if (scaledHeadFont != null) scaledHeadFont.Dispose();
+                scaledHeadFont = new Font("Microsoft YaHei UI", 10f * sc, FontStyle.Bold, GraphicsUnit.Point);
+                headLbl.Font = scaledHeadFont;
+            }
+            ResizePeriodButton(btn7d, btnFont, sc);
+            ResizePeriodButton(btn30d, btnFont, sc);
+            if (layoutTopBar != null) layoutTopBar();
+        }
+
+        static void ResizePeriodButton(ControlCenterButton btn, Font font, float sc) {
+            if (btn == null || btn.IsDisposed) return;
+            btn.SetFontAndScale(font, sc);
+            var measured = TextRenderer.MeasureText(btn.Text, font, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
+            btn.Size = new Size(
+                Math.Max(ControlCenterTokens.Px(68, sc), measured.Width + ControlCenterTokens.Px(24, sc)),
+                ControlCenterTokens.Px(ControlCenterTokens.ButtonHeight, sc));
+        }
+
+        protected override void ScaleControl(SizeF factor, BoundsSpecified specified) {
+            base.ScaleControl(factor, specified);
+            if (factor.Height > 0f && !Single.IsNaN(factor.Height) && !Single.IsInfinity(factor.Height) && Math.Abs(factor.Height - 1f) >= 0.001f) {
+                appliedScale = Math.Max(1f, Math.Min(5f, appliedScale * factor.Height));
+            }
+            if (root != null && !IsDisposed) {
+                ApplyScaledMetrics();
+                RefreshReport();
+            }
+        }
+
         void RefreshReport() {
+            float sc = EffectiveScale();
             btn7d.SetVariant(windowDays == 7 ? ControlCenterButtonVariant.Primary : ControlCenterButtonVariant.Secondary);
             btn30d.SetVariant(windowDays == 30 ? ControlCenterButtonVariant.Primary : ControlCenterButtonVariant.Secondary);
             currentReport = BatteryHealthAnalyzer.Analyze(inputs, history, dailyStore, DateTime.UtcNow, windowDays);
@@ -148,14 +203,14 @@ namespace AtkBatteryTray {
                 emptyLbl.BackColor = palette.WindowBackground;
                 emptyLbl.ForeColor = ControlCenterTokens.SecondaryText(palette, dark);
                 emptyLbl.Dock = DockStyle.Top;
-                emptyLbl.Height = 60;
+                emptyLbl.Height = (int)Math.Ceiling(60f * sc);
                 emptyLbl.TextAlign = ContentAlignment.MiddleCenter;
                 listHost.Controls.Add(emptyLbl);
             } else {
                 for (int i = currentReport.Devices.Count - 1; i >= 0; i--) {
                     var row = MakeDeviceRow(currentReport.Devices[i]);
                     listHost.Controls.Add(row);
-                    var sp = new Panel { Dock = DockStyle.Top, Height = 8, BackColor = palette.WindowBackground };
+                    var sp = new Panel { Dock = DockStyle.Top, Height = (int)Math.Ceiling(8f * sc), BackColor = palette.WindowBackground };
                     listHost.Controls.Add(sp);
                 }
             }
@@ -163,11 +218,11 @@ namespace AtkBatteryTray {
         }
 
         Control MakeKpiTile(string title, string val, Color valueColor) {
-            var p = new BufferedPanel { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 8, 0), BackColor = palette.Card };
+            var p = new BufferedPanel { Dock = DockStyle.Fill, Margin = new Padding(0, 0, (int)Math.Ceiling(8f * EffectiveScale()), 0), BackColor = palette.Card };
             p.Paint += delegate(object sender, PaintEventArgs e) {
                 var g = e.Graphics;
                 g.Clear(palette.WindowBackground);
-                float sc = ControlCenterTokens.ScaleFor(p, 1f);
+                float sc = Math.Max(ControlCenterTokens.ScaleFor(p, 1f), appliedScale);
                 var st = g.Save();
                 g.ScaleTransform(sc, sc);
                 try {
@@ -191,11 +246,17 @@ namespace AtkBatteryTray {
         }
 
         Control MakeDeviceRow(DeviceHealthMetrics m) {
-            var card = new BufferedPanel { Dock = DockStyle.Top, Height = 104, BackColor = palette.Card };
+            float initSc = EffectiveScale();
+            var card = new BufferedPanel {
+                Name = "HealthReportDeviceCard",
+                Dock = DockStyle.Top,
+                Height = (int)Math.Ceiling(112f * initSc),
+                BackColor = palette.Card
+            };
             card.Paint += delegate(object sender, PaintEventArgs e) {
                 var g = e.Graphics;
                 g.Clear(palette.WindowBackground);
-                float sc = ControlCenterTokens.ScaleFor(card, 1f);
+                float sc = Math.Max(ControlCenterTokens.ScaleFor(card, 1f), appliedScale);
                 var st = g.Save();
                 g.ScaleTransform(sc, sc);
                 try {
@@ -284,8 +345,10 @@ namespace AtkBatteryTray {
         }
 
         protected override void Dispose(bool disposing) {
-            if (disposing && dlgBtnFont != null) {
-                dlgBtnFont.Dispose();
+            if (disposing) {
+                if (scaledBtnFont != null) { scaledBtnFont.Dispose(); scaledBtnFont = null; }
+                if (scaledHeadFont != null) { scaledHeadFont.Dispose(); scaledHeadFont = null; }
+                if (dlgBtnFont != null) dlgBtnFont.Dispose();
             }
             base.Dispose(disposing);
         }

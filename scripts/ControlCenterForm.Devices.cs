@@ -2003,7 +2003,7 @@ namespace AtkBatteryTray {
                 pickerMenu.Items.Add(resetCardImgItem);
             }
 
-            var officialPackItem = new ToolStripMenuItem(Localization.T("menu.custom_card_image.official_pack", "获取官方 260+ 透明素材包")) {
+            var officialPackItem = new ToolStripMenuItem(Localization.T("menu.custom_card_image.official_pack", "获取官方 390+ 外设素材包")) {
                 Name = "ContextOfficialCardImagePackItem"
             };
             UpdateCloudMirrorMenu.Populate(
@@ -2773,7 +2773,7 @@ namespace AtkBatteryTray {
                 Id = key,
                 Name = cleanName,
                 Kind = kind,
-                Subtitle = "USB 有线 · 桌面展示",
+                Subtitle = "USB 有线 · 设备墙展示",
                 TransportLabel = "USB 有线",
                 VendorId = u.VendorId,
                 ProductId = u.ProductId,
@@ -2786,7 +2786,7 @@ namespace AtkBatteryTray {
                 userSelectedNoBattery = false;
                 inspectedNoBatteryKey = null;
                 RebuildCurrentPage();
-                ShowNotice("已加入设备墙，支持直接拖入设备图片", ControlCenterToastTone.Success);
+                ShowNotice("已加入设备墙（仅用于展示，不入电量面板），支持直接拖入设备图片", ControlCenterToastTone.Success);
             }
         }
 

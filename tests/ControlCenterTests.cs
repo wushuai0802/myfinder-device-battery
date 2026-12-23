@@ -6366,6 +6366,72 @@ static class ControlCenterTests {
         }
     }
 
+    static void V205BatteryHealthDpiMatcherAndUpgradeClaimTests() {
+        // 1. #3906 BatteryHealthReportDialog high-DPI scaling (1.0x / 1.25x / 1.5x / 2.0x)
+        var sampleInputs = new List<DeviceHealthInput> {
+            new DeviceHealthInput {
+                DeviceId = "mouse-1",
+                Name = "ATK X1 Pro",
+                Kind = "mouse",
+                CurrentPercent = 82,
+                Charging = false,
+                Online = true
+            }
+        };
+        foreach (float sc in new[] { 1f, 1.25f, 1.5f, 2f }) {
+            using (var hr = new BatteryHealthReportDialog(ThemePalette.Current(false), false, sampleInputs, null, null)) {
+                hr.Opacity = 0;
+                hr.ShowInTaskbar = false;
+                hr.Show();
+                if (sc > 1f) hr.ApplyDpiScale(sc);
+                Application.DoEvents();
+                var card = FindByName(hr, "HealthReportDeviceCard");
+                var head = FindByName(hr, "HealthReportHeaderLabel") as Label;
+                Check(card != null && card.Height >= (int)Math.Floor(108f * sc),
+                    "#3906 BatteryHealthReportDialog device card height scales at " + sc + "x (got " + (card != null ? card.Height : -1) + ")");
+                Check(head != null && head.Parent != null && head.Parent.Height >= (int)Math.Floor(38f * sc),
+                    "#3906 BatteryHealthReportDialog topBar scales at " + sc + "x");
+                hr.Close();
+            }
+        }
+
+        // 2. P1-12 CardImagePackMatcher category isolation, distinct model cap, and number mismatch penalty
+        int crossKind = CardImagePackMatcher.ComputeMatchScore("ATK A9 Pro", "mouse", "ATK A9 Pro", "keyboard");
+        int viperVsDa = CardImagePackMatcher.ComputeMatchScore("Razer Viper V3 Pro", "mouse", "Razer DeathAdder V3 Pro", "mouse");
+        int cpu78Vs98 = CardImagePackMatcher.ComputeMatchScore("AMD Ryzen 7 7800X3D", "cpu", "AMD Ryzen 7 9800X3D", "cpu");
+        int exactViper = CardImagePackMatcher.ComputeMatchScore("Razer Viper V3 Pro", "mouse", "Razer Viper V3 Pro", "mouse");
+        int exactCpu = CardImagePackMatcher.ComputeMatchScore("AMD Ryzen 7 7800X3D", "cpu", "AMD Ryzen 7 7800X3D", "cpu");
+        Check(crossKind == 0, "P1-12: cross-category directory hint returns 0 (" + crossKind + ")");
+        Check(viperVsDa < 60, "P1-12: Viper V3 Pro vs DeathAdder V3 Pro stays below auto-select threshold (" + viperVsDa + ")");
+        Check(cpu78Vs98 < 60, "P1-12: 7800X3D vs 9800X3D stays below auto-select threshold (" + cpu78Vs98 + ")");
+        Check(exactViper >= 90 && exactCpu >= 90, "P1-12: exact matching models still score >= 90 (" + exactViper + "/" + exactCpu + ")");
+
+        // 3. Upgrade claim mode UI toggle & structured description
+        using (var dlg = new SupporterClaimDialog(ThemePalette.Current(true), true, "MF-8888", null)) {
+            dlg.Opacity = 0;
+            dlg.ShowInTaskbar = false;
+            dlg.Show();
+            Application.DoEvents();
+            var upRow = FindByName(dlg, "ClaimUpgradeRow");
+            var amtLbl = FindByName(dlg, "ClaimAmountRowLabel") as Label;
+            var tierPreview = FindByName(dlg, "ClaimTierPreviewLabel") as Label;
+            Check(!dlg.IsUpgradeMode && upRow != null && !upRow.Visible && amtLbl != null && amtLbl.Text == "赞赏金额",
+                "SupporterClaimDialog defaults to new claim mode");
+            dlg.SetUpgradeMode(true);
+            Application.DoEvents();
+            Check(dlg.IsUpgradeMode && upRow.Visible && amtLbl.Text == "补差金额" && tierPreview.Text.Contains("补差价升档"),
+                "SupporterClaimDialog toggles cleanly into upgrade mode");
+            dlg.SelectOldTier("咖啡支持者");
+            string upDesc = SupporterClaimDialog.BuildClaimDescription("mf-8888", "星辰", "微信", "微信星辰", "¥10", "2026-12-23 15:00", "2.0.5", true, "咖啡支持者", "459123422");
+            Check(upDesc.StartsWith("[赞赏升档登记][MF-8888]") && upDesc.Contains("登记类型：补差价升档") && upDesc.Contains("原档位：咖啡支持者") && upDesc.Contains("原绑定QQ：459123422"),
+                "BuildClaimDescription formats upgrade claim header and private fields");
+            string badQqDesc = SupporterClaimDialog.BuildClaimDescription("MF-8888", "星辰", "微信", "微信星辰", "¥10", "2026-12-23 15:00", "2.0.5", true, "支持者", "abc");
+            Check(!badQqDesc.Contains("原绑定QQ"),
+                "BuildClaimDescription omits non-numeric old QQ");
+            dlg.Close();
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -6420,6 +6486,7 @@ static class ControlCenterTests {
         Run("Phase 1: 17-kind showcase wall, read-only hardware scanner, 3-layout poster & bilingual matcher", Phase1ShowcaseWallAndPosterTests);
         Run("supporter offline 2FA golden vector, DPAPI round-trip, clear guards, and QQ dialog fallback", SupporterOffline2faTests);
         Run("Phase 1 audit hardening: DPAPI fail-closed, offline CLI arity, and QQ dialog DPI single-scaling", Phase1AuditHardeningTests);
+        Run("v2.0.5 BatteryHealthReport DPI, CardImagePackMatcher hardening, and upgrade claim mode", V205BatteryHealthDpiMatcherAndUpgradeClaimTests);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

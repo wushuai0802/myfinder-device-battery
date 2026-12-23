@@ -167,7 +167,8 @@ namespace AtkBatteryTray {
             "Windows.UI.Core.CoreWindow", "ControlCenterWindow",
             "XamlExplorerHostIslandWindow", "Shell_InputSwitchTopLevelWindow",
             "Shell_InputSwitchDismissOverlayWindow", "MultitaskingViewFrame",
-            "#32768", "Xaml_WindowedPopupClass", "Microsoft.UI.Content.PopupWindowSiteBridge"
+            "#32768", "Xaml_WindowedPopupClass", "Microsoft.UI.Content.PopupWindowSiteBridge",
+            "Microsoft.UI.Content.DesktopChildSiteBridge"
         };
 
         static readonly HashSet<string> ExplorerNativeChildClasses = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
@@ -1972,6 +1973,8 @@ namespace AtkBatteryTray {
         const uint SWP_NOOWNERZORDER = 0x0200;
         const uint SWP_NOSENDCHANGING = 0x0400;
         const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
+        const uint EVENT_OBJECT_REORDER = 0x8004;
+        const int OBJID_WINDOW = 0;
         const uint WINEVENT_OUTOFCONTEXT = 0x0000;
         const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
         const uint GW_HWNDPREV = 3;
@@ -2016,21 +2019,26 @@ namespace AtkBatteryTray {
         readonly System.Windows.Forms.Timer flyoutSettleTimer = new System.Windows.Forms.Timer { Interval = 25 };
         readonly System.Windows.Forms.Timer fullscreenSettleTimer = new System.Windows.Forms.Timer { Interval = 140 };
         object animMotionHandle;
-        static readonly int[] FlyoutSettleIntervalsMs = new int[] { 20, 70, 180, 380 };
+        static readonly int[] FlyoutSettleIntervalsMs = new int[] { 16, 50, 120, 260, 500, 850 };
         static readonly int[] AppFocusSettleIntervalsMs = new int[] { 35, 110, 260 };
         static readonly int[] FullscreenSettleIntervalsMs = new int[] { 35, 110, 260, 500 };
         static readonly int[] StartupSettleIntervalsMs = new int[] { 1500, 4500, 10000 };
         internal const int FullscreenExitGraceMs = 1500;
+        internal const int FlyoutExitGraceMs = 1000;
         int[] activeSettleIntervals = FlyoutSettleIntervalsMs;
         int flyoutSettleStep;
         int startupVerifyStep;
         bool fullscreenExitConfirmed;
         long fullscreenExitPendingSinceMs = -1;
         long fullscreenExitGraceUntilMs = -1;
+        long flyoutExitGraceUntilMs = -1;
+        bool lastFlyoutOrTaskbarActive;
+        long lastReorderLiftMs = -1;
         IntPtr lastKnownTaskbarHwnd;
         readonly bool useNativeForegroundHook;
         readonly WinEventDelegate foregroundHookProc;
         IntPtr foregroundHookHandle;
+        IntPtr reorderHookHandle;
         bool watching;
         long lastImmediateLiftMs = -1;
         readonly System.Diagnostics.Stopwatch animClock = System.Diagnostics.Stopwatch.StartNew();
@@ -2207,7 +2215,11 @@ namespace AtkBatteryTray {
         internal IntPtr LastCommittedHandle { get { return lastCommittedHandle; } }
         internal string FixedMonitorDeviceName { get { return fixedMonitorDeviceName; } }
         internal bool IsInFullscreenExitGrace { get { return fullscreenExitGraceUntilMs >= 0 && animClock.ElapsedMilliseconds < fullscreenExitGraceUntilMs; } }
+        internal bool IsInFlyoutExitGrace { get { return flyoutExitGraceUntilMs >= 0 && animClock.ElapsedMilliseconds < flyoutExitGraceUntilMs; } }
         internal void ExpireFullscreenExitGraceForTest() { fullscreenExitGraceUntilMs = -1; }
+        internal void ArmFlyoutExitGraceForTest() { flyoutExitGraceUntilMs = animClock.ElapsedMilliseconds + FlyoutExitGraceMs; }
+        internal void ExpireFlyoutExitGraceForTest() { flyoutExitGraceUntilMs = -1; }
+        internal int WatchTimerIntervalForTest { get { return watchTimer.Interval; } }
 
         protected override bool ShowWithoutActivation { get { return true; } }
 
@@ -2231,6 +2243,8 @@ namespace AtkBatteryTray {
             fullscreenExitConfirmed = false;
             fullscreenExitPendingSinceMs = -1;
             fullscreenExitGraceUntilMs = -1;
+            flyoutExitGraceUntilMs = -1;
+            lastFlyoutOrTaskbarActive = false;
             base.OnHandleDestroyed(e);
         }
 
@@ -2260,18 +2274,34 @@ namespace AtkBatteryTray {
         }
 
         void InstallForegroundHook() {
-            if (!useNativeForegroundHook || foregroundHookHandle != IntPtr.Zero || IsDisposed) return;
-            try {
-                foregroundHookHandle = SetWinEventHook(
-                    EVENT_SYSTEM_FOREGROUND,
-                    EVENT_SYSTEM_FOREGROUND,
-                    IntPtr.Zero,
-                    foregroundHookProc,
-                    0,
-                    0,
-                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-            } catch (Exception ex) {
-                SafeDiagnostic.Transition("taskbar_overlay", "fg_hook_err:" + ex.GetType().Name);
+            if (!useNativeForegroundHook || IsDisposed) return;
+            if (foregroundHookHandle == IntPtr.Zero) {
+                try {
+                    foregroundHookHandle = SetWinEventHook(
+                        EVENT_SYSTEM_FOREGROUND,
+                        EVENT_SYSTEM_FOREGROUND,
+                        IntPtr.Zero,
+                        foregroundHookProc,
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("taskbar_overlay", "fg_hook_err:" + ex.GetType().Name);
+                }
+            }
+            if (reorderHookHandle == IntPtr.Zero) {
+                try {
+                    reorderHookHandle = SetWinEventHook(
+                        EVENT_OBJECT_REORDER,
+                        EVENT_OBJECT_REORDER,
+                        IntPtr.Zero,
+                        foregroundHookProc,
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("taskbar_overlay", "reorder_hook_err:" + ex.GetType().Name);
+                }
             }
         }
 
@@ -2280,6 +2310,11 @@ namespace AtkBatteryTray {
             foregroundHookHandle = IntPtr.Zero;
             if (h != IntPtr.Zero) {
                 try { UnhookWinEvent(h); } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "fg_unhook_err:" + ex.GetType().Name); }
+            }
+            IntPtr rh = reorderHookHandle;
+            reorderHookHandle = IntPtr.Zero;
+            if (rh != IntPtr.Zero) {
+                try { UnhookWinEvent(rh); } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "reorder_unhook_err:" + ex.GetType().Name); }
             }
         }
 
@@ -2328,6 +2363,23 @@ namespace AtkBatteryTray {
         void HandleForegroundWinEvent(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime) {
             try {
                 if (IsDisposed || Disposing || dragging || !IsHandleCreated) return;
+                if (eventType == EVENT_OBJECT_REORDER) {
+                    if (idObject != OBJID_WINDOW || !overlayVisible) return;
+                    if (hwnd != IntPtr.Zero && hwnd != lastKnownTaskbarHwnd) {
+                        string reorderCls = ReadWindowClass(hwnd);
+                        if (!DesktopDisplayWatch.IsTaskbarClassName(reorderCls) && !DesktopDisplayWatch.IsShellFlyoutClassName(reorderCls)) {
+                            return;
+                        }
+                    }
+                    long nowReorderMs = animClock.ElapsedMilliseconds;
+                    if (lastReorderLiftMs >= 0 && (nowReorderMs - lastReorderLiftMs) < 25) return;
+                    lastReorderLiftMs = nowReorderMs;
+                    if (IsTaskbarAboveSelf()) {
+                        TryImmediateLiftAboveTaskbar(true);
+                        ArmSettleTimer(FlyoutSettleIntervalsMs);
+                    }
+                    return;
+                }
                 if (!overlayVisible) {
                     string st = lastPlacement != null ? lastPlacement.StatusCode : null;
                     if (watching && (st == "fullscreen_hidden" || st == "taskbar_hidden")) {
@@ -2801,11 +2853,12 @@ namespace AtkBatteryTray {
             uint flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING;
             if (bounce) {
                 // Fallback only when a direct HWND_TOPMOST lift did not clear occlusion:
-                // re-inserting through NOTOPMOST -> TOPMOST lifts above Shell_TrayWnd without activating.
-                SetWindowPos(Handle, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+                // omit SWP_NOSENDCHANGING so Win11 26H2 DWM processes NOTOPMOST -> TOPMOST cleanly without activating.
+                uint bounceFlags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+                SetWindowPos(Handle, HWND_NOTOPMOST, 0, 0, 0, 0, bounceFlags);
                 zBounceCount++;
                 zPromoteCount++;
-                SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, flags);
+                SetWindowPos(Handle, HWND_TOPMOST, 0, 0, 0, 0, bounceFlags);
             } else {
                 if (countPromotion) zPromoteCount++;
                 // Re-promote within the topmost band first (zero WS_EX_TOPMOST removal, zero blink) before TOPMOST (#1701).
@@ -2820,6 +2873,8 @@ namespace AtkBatteryTray {
             fullscreenExitConfirmed = false;
             fullscreenExitPendingSinceMs = -1;
             fullscreenExitGraceUntilMs = -1;
+            flyoutExitGraceUntilMs = -1;
+            lastFlyoutOrTaskbarActive = false;
             StopMicroAnimMotion();
             if (startupVerifyTimer.Enabled) startupVerifyTimer.Stop();
             if (flyoutSettleTimer.Enabled) flyoutSettleTimer.Stop();
@@ -3007,13 +3062,28 @@ namespace AtkBatteryTray {
 
             bool shellFlyoutActive = snap != null && snap.ShellFlyoutActive;
             bool taskbarForeground = snap != null && snap.TaskbarForeground;
+            bool flyoutOrTaskbarActive = shellFlyoutActive || taskbarForeground;
+            if (flyoutOrTaskbarActive) {
+                lastFlyoutOrTaskbarActive = true;
+            } else if (lastFlyoutOrTaskbarActive) {
+                lastFlyoutOrTaskbarActive = false;
+                if (useNativeForegroundHook) {
+                    flyoutExitGraceUntilMs = animClock.ElapsedMilliseconds + FlyoutExitGraceMs;
+                    ArmSettleTimer(FlyoutSettleIntervalsMs);
+                }
+            }
+            bool inFlyoutExitGrace = IsInFlyoutExitGrace;
+            int activeWatchMs = (flyoutOrTaskbarActive || inFlyoutExitGrace)
+                ? 120
+                : ((snap != null && snap.AutoHideEnabled && snap.AutoHideRevealed) ? 160 : 400);
+            if (watchTimer.Interval != activeWatchMs) watchTimer.Interval = activeWatchMs;
             bool inFullscreenExitGrace = IsInFullscreenExitGrace;
             bool autoHideRevealed = snap != null && snap.AutoHideEnabled && snap.AutoHideRevealed;
             bool behindTaskbar = overlayVisible && snap != null && snap.SelfBehindTaskbar;
             bool forceZBounce = recoveringFromCloak;
             bool gentleLiftOnly = false;
             if (behindTaskbar) {
-                if (shellFlyoutActive || taskbarForeground || inFullscreenExitGrace || autoHideRevealed) {
+                if (shellFlyoutActive || taskbarForeground || inFlyoutExitGrace || inFullscreenExitGrace || autoHideRevealed) {
                     // Win11 24H2/26H2 temporarily elevates Shell_TrayWnd during shell flyouts, taskbar clicks (#1701),
                     // auto-hide taskbar slide-in (#2256), and for ~1.5s right after exiting fullscreen while Explorer restores the taskbar.
                     // Never burn recreate/degrade budget during these transient Shell_TrayWnd re-elevations.

@@ -255,7 +255,7 @@ class MchoseG3V2Tests(unittest.TestCase):
         long_component = PATH_PREFIX + '02#' + ('a' * 257) + '#{fixture}'
         too_many_segments = hid_path(2) + '#a#b#c#d#e#f'
         invalid = {
-            'other product': receiver(product_string='MCHOSE G3 V2 Pro'),
+            'other product': receiver(product_string='MCHOSE G3 V2 Unknown'),
             'other wired pid': receiver(product_id=0x418C),
             'pro pid': receiver(product_id=0x4042),
             'wrong vendor': receiver(vendor_id=0x1234),
@@ -280,6 +280,15 @@ class MchoseG3V2Tests(unittest.TestCase):
                 cards, _, factory = self._poll([], rows=[row])
                 self.assertEqual(cards, [])
                 factory.assert_not_called()
+
+    def test_g3_v2_pro_3901_is_supported(self):
+        pro = receiver(product_string='MCHOSE G3 V2 Pro')
+        self.assertTrue(MchoseG3V2Provider.matches_collection(pro))
+        cards, dev, factory = self._poll([status_frame(2), battery_frame(74, 0)], rows=[pro])
+        card, = cards
+        self.assertEqual((card.name, card.level, card.charging), ('MCHOSE G3 V2 Pro', 70, False))
+        self.assertEqual(dev.write.call_args_list, [call(STATUS_REQUEST), call(BATTERY_REQUEST)])
+        factory.assert_called_once_with()
 
     def test_ff05_siblings_do_not_make_valid_collection_ambiguous(self):
         rows = [

@@ -201,7 +201,8 @@ namespace AtkBatteryTray {
                 className == "MultitaskingViewFrame" ||
                 className == "#32768" ||
                 className == "Xaml_WindowedPopupClass" ||
-                className == "Microsoft.UI.Content.PopupWindowSiteBridge";
+                className == "Microsoft.UI.Content.PopupWindowSiteBridge" ||
+                className == "Microsoft.UI.Content.DesktopChildSiteBridge";
         }
 
         internal static bool IsShellFlyoutProcessName(string processName) {

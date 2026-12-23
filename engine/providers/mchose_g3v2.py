@@ -1,4 +1,4 @@
-"""Read original MCHOSE G3 V2 / G3 A wireless receivers using their M HUB battery page."""
+"""Read original MCHOSE G3 V2 / G3 V2 Pro / G3 A wireless receivers using their M HUB battery page."""
 import math
 import re
 import time
@@ -10,6 +10,7 @@ VID = 0x3837
 PIDS = {0x4245: "MCHOSE G3 V2"}
 PRODUCTS = {
     "MCHOSE G3 V2": "MCHOSE G3 V2",
+    "MCHOSE G3 V2 Pro": "MCHOSE G3 V2 Pro",
     "MCHOSE G3 A": "MCHOSE G3 A",
 }
 USB_PARENT = re.compile(r"pnp:usb\\vid_3837&pid_4245(?:&rev_[0-9a-f]{4})?\\[^\\\s\x00-\x1f]{1,256}", re.I | re.ASCII)

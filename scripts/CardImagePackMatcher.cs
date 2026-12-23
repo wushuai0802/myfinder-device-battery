@@ -139,8 +139,33 @@ namespace AtkBatteryTray {
             return true;
         }
 
+        static readonly string[] BrandTokens = {
+            "razer", "logitech", "atk", "vgn", "mchose", "aula", "dareu", "ajazz", "zowie",
+            "asus", "rog", "msi", "gigabyte", "colorful", "galax", "zotac", "nvidia", "amd",
+            "intel", "ryzen", "geforce", "radeon", "core", "redmi", "xiaomi", "benq", "artisan",
+            "steelseries", "hyperx", "corsair", "keychron", "akko", "rapoo", "vxe", "eweadn",
+            "darmoshark", "incott", "ninjutso", "pulsar", "wlmouse", "lamzu", "finalmouse",
+            "cherry", "edifier", "moondrop", "sony", "apple", "bose", "sennheiser", "hp", "dell",
+            "lg", "samsung", "aoc", "ktc", "titan", "hkc"
+        };
+
+        static readonly string[] TierOnlyTokens = {
+            "pro", "max", "ultra", "mini", "air", "se", "plus", "lite", "v2", "v3", "v4",
+            "ti", "super", "xt", "xtx", "x3d", "oled", "miniled", "4k", "2k", "8k", "1k",
+            "he", "rt", "gt", "rgb", "turbo", "neo", "gen"
+        };
+
         internal static int ComputeMatchScore(string deviceName, string deviceKind, string assetStem) {
+            return ComputeMatchScore(deviceName, deviceKind, assetStem, null);
+        }
+
+        internal static int ComputeMatchScore(string deviceName, string deviceKind, string assetStem, string assetKindHint) {
             if (String.IsNullOrWhiteSpace(deviceName) || String.IsNullOrWhiteSpace(assetStem)) return 0;
+            string effectiveHintKind = !String.IsNullOrEmpty(assetKindHint) ? assetKindHint : InferKindFromPath(assetStem);
+            if (!String.IsNullOrEmpty(deviceKind) && !String.IsNullOrEmpty(effectiveHintKind) &&
+                !String.Equals(deviceKind, effectiveHintKind, StringComparison.OrdinalIgnoreCase)) {
+                return 0;
+            }
             string dClean = NormalizeCompact(deviceName);
             string aClean = NormalizeCompact(assetStem);
             if (dClean.Length < 2 || aClean.Length < 2) return 0;
@@ -158,25 +183,42 @@ namespace AtkBatteryTray {
 
             string[] dToks = ExtractCoreTokens(deviceName);
             string[] aToks = ExtractCoreTokens(assetStem);
+            bool hasDistinctDeviceModel = false;
+            bool hasDistinctAssetModel = false;
+            bool matchedDistinctModel = false;
             if (dToks.Length > 0 && aToks.Length > 0) {
                 int hits = 0;
                 for (int i = 0; i < dToks.Length; i++) {
+                    bool dDistinct = IsDistinctModelToken(dToks[i]);
+                    if (dDistinct) hasDistinctDeviceModel = true;
                     for (int j = 0; j < aToks.Length; j++) {
                         if (String.Equals(dToks[i], aToks[j], StringComparison.Ordinal)) {
                             hits++;
+                            if (dDistinct) matchedDistinctModel = true;
                             break;
                         }
                         if (dToks[i].Length >= 3 && aToks[j].Length >= 3 &&
                             (dToks[i].Contains(aToks[j]) || aToks[j].Contains(dToks[i]))) {
                             hits++;
+                            if (dDistinct && IsDistinctModelToken(aToks[j])) matchedDistinctModel = true;
                             break;
                         }
                     }
+                }
+                for (int j = 0; j < aToks.Length; j++) {
+                    if (IsDistinctModelToken(aToks[j])) { hasDistinctAssetModel = true; break; }
                 }
                 if (hits > 0) {
                     int tokScore = (int)Math.Round(55.0 * hits / Math.Max(1, dToks.Length)) + Math.Min(28, hits * 10);
                     if (tokScore > score) score = tokScore;
                 }
+            }
+
+            // 型号数字码冲突惩罚（如 7800X3D vs 9800X3D、RTX 4070 vs RTX 4080）：双方均含 >=3 位数字且完全无交集时扣 35 分
+            string[] dNums = ExtractModelNumbers(deviceName);
+            string[] aNums = ExtractModelNumbers(assetStem);
+            if (dNums.Length > 0 && aNums.Length > 0 && !HasIntersection(dNums, aNums)) {
+                score -= 35;
             }
 
             // 代差词一致性小幅加权/扣分（例如 A9 Air+ 与 A9 Pro、RTX 4070 Ti 与 RTX 4070 区分）
@@ -191,12 +233,48 @@ namespace AtkBatteryTray {
                 else if (dHas != aHas && score >= 45) score -= 5;
             }
 
-            string hintKind = InferKindFromPath(assetStem);
-            if (!String.IsNullOrEmpty(deviceKind) && !String.IsNullOrEmpty(hintKind)) {
-                if (String.Equals(deviceKind, hintKind, StringComparison.OrdinalIgnoreCase)) score += 6;
-                else if (score < 90) score -= 18;
+            if (!String.IsNullOrEmpty(deviceKind) && !String.IsNullOrEmpty(effectiveHintKind) &&
+                String.Equals(deviceKind, effectiveHintKind, StringComparison.OrdinalIgnoreCase)) {
+                score += 6;
+            }
+
+            // 若双方都含有主体型号词（非品牌/非通用代差词），但主体型号词零交集（如 Viper V3 Pro vs DeathAdder V3 Pro），
+            // 在全部加权之后仍强制封顶 42 分，避免代差词与品类加分把误匹配顶回默认勾选阈值（60）
+            if (hasDistinctDeviceModel && hasDistinctAssetModel && !matchedDistinctModel && score > 42) {
+                score = 42;
             }
             return Math.Max(0, Math.Min(100, score));
+        }
+
+        static bool IsDistinctModelToken(string token) {
+            if (String.IsNullOrEmpty(token)) return false;
+            for (int i = 0; i < BrandTokens.Length; i++) {
+                if (String.Equals(token, BrandTokens[i], StringComparison.OrdinalIgnoreCase)) return false;
+            }
+            for (int i = 0; i < TierOnlyTokens.Length; i++) {
+                if (String.Equals(token, TierOnlyTokens[i], StringComparison.OrdinalIgnoreCase)) return false;
+            }
+            return true;
+        }
+
+        static string[] ExtractModelNumbers(string raw) {
+            if (String.IsNullOrEmpty(raw)) return new string[0];
+            var list = new List<string>();
+            var matches = System.Text.RegularExpressions.Regex.Matches(raw, @"\d{3,5}");
+            for (int i = 0; i < matches.Count; i++) {
+                string v = matches[i].Value;
+                if (!list.Contains(v)) list.Add(v);
+            }
+            return list.ToArray();
+        }
+
+        static bool HasIntersection(string[] a, string[] b) {
+            for (int i = 0; i < a.Length; i++) {
+                for (int j = 0; j < b.Length; j++) {
+                    if (String.Equals(a[i], b[j], StringComparison.Ordinal)) return true;
+                }
+            }
+            return false;
         }
 
         internal static bool ApplySelectedMatches(
@@ -269,7 +347,7 @@ namespace AtkBatteryTray {
                 int bestScore = 0;
                 for (int a = 0; a < assets.Count; a++) {
                     var asset = assets[a];
-                    int s = ComputeMatchScore(dev.Name, dev.Kind, asset.StemLower);
+                    int s = ComputeMatchScore(dev.Name, dev.Kind, asset.StemLower, asset.KindHint);
                     if (s > bestScore) {
                         bestScore = s;
                         best = asset;

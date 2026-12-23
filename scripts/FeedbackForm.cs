@@ -721,7 +721,13 @@ namespace AtkBatteryTray {
                 if(notice==null)return base.GetPreferredSize(proposedSize);
                 int width=proposedSize.Width>0?proposedSize.Width:Width;
                 int textWidth=Math.Max(1,width-Padding.Horizontal);
-                return new Size(width,notice.GetPreferredSize(new Size(textWidth,0)).Height+Padding.Vertical);
+                int labelH=notice.GetPreferredSize(new Size(textWidth,0)).Height;
+                int measuredH=TextRenderer.MeasureText(
+                    notice.Text??"",
+                    notice.Font,
+                    new Size(textWidth,Int32.MaxValue),
+                    TextFormatFlags.WordBreak|TextFormatFlags.TextBoxControl).Height+4;
+                return new Size(width,Math.Max(labelH,measuredH)+Padding.Vertical);
             }
         }
         sealed class FeedbackActionBar:Panel {
