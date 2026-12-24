@@ -78,6 +78,11 @@ namespace AtkBatteryTray {
                 SafeDiagnostic.Transition("startup","instance_state_save_failed:"+ex.GetType().Name);
             }
         }
+        internal static bool StateFileExists(string dataDirectory){
+            if(String.IsNullOrWhiteSpace(dataDirectory))return false;
+            try{return File.Exists(PathFor(dataDirectory));}
+            catch(Exception){return true;}
+        }
         internal static RunningInstanceState TryLoad(string dataDirectory){
             if(String.IsNullOrWhiteSpace(dataDirectory))return null;
             try{
@@ -109,6 +114,25 @@ namespace AtkBatteryTray {
             string currentExe=NormalizePath(currentExecutablePath);
             if(String.IsNullOrEmpty(runningExe)||String.IsNullOrEmpty(currentExe)||!String.Equals(runningExe,currentExe,StringComparison.OrdinalIgnoreCase))return true;
             return !String.Equals((running.Version??"").Trim(),(currentVersion??"").Trim(),StringComparison.OrdinalIgnoreCase);
+        }
+    }
+    internal enum TakeoverDecision {Allow,NotNeeded,TransientLocation,Downgrade,UnknownVersion}
+    internal static class TakeoverGuard {
+        // Only two cases are refused: running from a temp/archive-preview folder, or an older (or unparseable)
+        // build trying to kill a newer one. Pre-2026-12-10 versions never wrote running-instance.json, so an
+        // absent state file allows upgrade takeover for a parseable non-transient build; a present-but-corrupt
+        // file still fails closed with UnknownVersion.
+        internal static TakeoverDecision Decide(RunningInstanceState running,string currentExecutablePath,string currentVersion,bool currentIsTransient,bool stateFilePresent=true){
+            if(running!=null&&!RunningInstanceState.NeedsTakeover(running,currentExecutablePath,currentVersion))return TakeoverDecision.NotNeeded;
+            if(currentIsTransient)return TakeoverDecision.TransientLocation;
+            UpdateVersion next,current;
+            if(!UpdateVersion.TryParse((currentVersion??"").Trim(),out next))return TakeoverDecision.UnknownVersion;
+            if(running==null)return stateFilePresent?TakeoverDecision.UnknownVersion:TakeoverDecision.Allow;
+            if(!UpdateVersion.TryParse((running.Version??"").Trim(),out current))return TakeoverDecision.UnknownVersion;
+            return next.CompareTo(current)<0?TakeoverDecision.Downgrade:TakeoverDecision.Allow;
+        }
+        internal static TakeoverDecision Decide(RunningInstanceState running,string currentExecutablePath,string currentVersion){
+            return Decide(running,currentExecutablePath,currentVersion,TransientLocation.IsTransient(currentExecutablePath),true);
         }
     }
     // Matches ABE_LEFT/TOP/RIGHT/BOTTOM in APPBARDATA.

@@ -342,6 +342,27 @@ static class UpdateAnchorTests {
             Check(!RunningInstanceState.NeedsTakeover(loaded,exeA,"1.4.3"),"same canonical executable and version does not kill existing instance");
             Check(RunningInstanceState.NeedsTakeover(loaded,exeB,"1.4.3"),"different executable directory triggers takeover");
             Check(RunningInstanceState.NeedsTakeover(loaded,exeA,"1.4.4"),"different version triggers takeover");
+            // WP-02: elastic takeover. Only temp/archive-preview copies and downgrades (or unparseable versions) are refused.
+            Check(TakeoverGuard.Decide(loaded,exeB,"1.4.4",false)==TakeoverDecision.Allow,"WP-02: newer build in an ordinary extracted folder takes over");
+            Check(TakeoverGuard.Decide(loaded,exeB,"1.4.3",false)==TakeoverDecision.Allow,"WP-02: same version from another extracted folder still switches over");
+            Check(TakeoverGuard.Decide(loaded,exeA,"1.4.3",false)==TakeoverDecision.NotNeeded,"WP-02: same exe and version never kills itself");
+            Check(TakeoverGuard.Decide(loaded,exeB,"1.4.2",false)==TakeoverDecision.Downgrade,"WP-02: older build never kills a newer running build");
+            Check(TakeoverGuard.Decide(loaded,exeB,"1.4.3-beta.2",false)==TakeoverDecision.Downgrade,"WP-02: beta of the same release is older than the stable build");
+            Check(TakeoverGuard.Decide(loaded,exeB,"unknown",false)==TakeoverDecision.UnknownVersion,"WP-02: unparseable new version refuses automatic takeover");
+            Check(TakeoverGuard.Decide(null,exeB,"1.4.4",false)==TakeoverDecision.UnknownVersion,"WP-02: present-but-corrupt running-instance state refuses automatic takeover");
+            Check(TakeoverGuard.Decide(null,exeB,"2.0.10",false,false)==TakeoverDecision.Allow,"WP-02: absent running-instance state (<2026-12-10 legacy build) allows valid non-transient upgrade takeover");
+            Check(TakeoverGuard.Decide(null,exeB,"unknown",false,false)==TakeoverDecision.UnknownVersion,"WP-02: absent running-instance state still refuses unparseable new version");
+            Check(TakeoverGuard.Decide(null,exeB,"2.0.10",true,false)==TakeoverDecision.TransientLocation,"WP-02: absent running-instance state still refuses transient copy");
+            Check(TakeoverGuard.Decide(loaded,exeB,"9.9.9",true)==TakeoverDecision.TransientLocation,"WP-02: temp/archive-preview copy never takes over, even if newer");
+            string temp=@"C:\Users\u\AppData\Local\Temp";
+            Check(TransientLocation.IsTransient(temp+@"\7zO1A2B3C4D\outputs\AtkMouseBattery.exe",temp),"WP-02: 7-Zip preview under %TEMP% is transient");
+            Check(TransientLocation.IsTransient(@"E:\Scratch\Temp\Rar$EXa1234.5678\outputs\AtkMouseBattery.exe",temp),"WP-02: WinRAR preview folder is transient even outside %TEMP%");
+            Check(TransientLocation.IsTransient(@"E:\Scratch\Temp\wz9f3a\AtkMouseBattery.exe",temp),"WP-02: WinZip preview folder is transient");
+            Check(TransientLocation.IsTransient(@"C:\Users\u\AppData\Local\Microsoft\Windows\INetCache\IE\X\AtkMouseBattery.exe",temp),"WP-02: INetCache copy is transient");
+            Check(!TransientLocation.IsTransient(@"C:\Users\u\Downloads\MyFinder-2.0.9\outputs\AtkMouseBattery.exe",temp),"WP-02: extracted Downloads folder is NOT transient");
+            Check(!TransientLocation.IsTransient(@"D:\Tools\MyFinder\outputs\AtkMouseBattery.exe",temp),"WP-02: ordinary extracted folder is NOT transient");
+            Check(!TransientLocation.IsTransient(@"D:\Temp\7zip-tools\MyFinder\AtkMouseBattery.exe",temp),"WP-02: user folder named Temp\\7zip-tools is NOT an archive preview");
+            Check(!TransientLocation.IsTransient(@"C:\Users\u\AppData\Local\Templates\AtkMouseBattery.exe",temp),"WP-02: Temp prefix match respects folder boundaries");
             RunningInstanceState.TryDelete(dir,99999);
             Check(RunningInstanceState.TryLoad(dir)!=null,"mismatched PID cannot delete another instance state");
             RunningInstanceState.TryDelete(dir,12345);

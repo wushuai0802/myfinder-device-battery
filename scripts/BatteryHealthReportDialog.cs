@@ -45,7 +45,7 @@ namespace AtkBatteryTray {
             this.history = history;
             this.dailyStore = dailyStore;
 
-            Text = "外设续航与电池健康报告";
+            Text = BatteryEstimate.ReportTitle;
             Name = "BatteryHealthReportDialog";
             ClientSize = new Size(760, 560);
             BackColor = this.palette.WindowBackground;
@@ -126,7 +126,7 @@ namespace AtkBatteryTray {
             copyBtn.Click += delegate {
                 string txt = BatteryHealthAnalyzer.FormatTextSummary(currentReport);
                 ControlCenterTokens.SafeCopyToClipboard(txt);
-                MessageBox.Show(this, "已复制电量健康报告到剪贴板。", "复制成功", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(this, "已复制" + BatteryEstimate.ReportTitle + "到剪贴板。", "复制成功", MessageBoxButtons.OK, MessageBoxIcon.Information);
             };
             foot.Controls.Add(closeBtn);
             foot.Controls.Add(copyBtn);
