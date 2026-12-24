@@ -5,7 +5,8 @@ Supported 2.4G dongle modes on 0C45:FEFC (unnumbered 33-byte input/output report
     request  00 AA 10 18 00 ...
     reply    55 10 18 00 ... identity 38A6:2712 (#1325), 38A6:2738 (#2478 rev 0113),
              or 38A6:2747 (#864/#3412) at reply[12..16], level reply[25]
-- Mode C (MI_03, LANGTU T87 Ultra / AULA MINI60HE MAX / AULA NOVA98 Dongle):
+- Mode C (MI_03, LANGTU T87 Ultra / AULA MINI60HE MAX / AULA NOVA98 Dongle;
+  MINI60HE MAX rev 0113 carries the same collection on MI_02, #3894):
     request  00 AA 10 18 00 ...
     reply    55 10 18 00 ... level reply[25] (1..100%)
 
@@ -38,6 +39,13 @@ MODE_C_PRODUCTS = {
     LANGTU_T87_PRODUCT: LANGTU_T87_NAME,
     "mini60he max dongle": "AULA MINI60HE MAX",
     "aula nova98 dongle": "AULA NOVA98",
+}
+
+# Interfaces seen in user descriptors. MINI60HE MAX: rev 0116 MI_03 (#2162), rev 0113 MI_02 (#3894).
+MODE_C_INTERFACES = {
+    LANGTU_T87_PRODUCT: (LANGTU_T87_INTERFACE,),
+    "mini60he max dongle": (2, 3),
+    "aula nova98 dongle": (LANGTU_T87_INTERFACE,),
 }
 
 # ---- 2.4G dongle endpoints: 0C45:FEFC, FF80:0001, 33-byte unnumbered reports ----
@@ -185,7 +193,8 @@ class AulaF87V2CProvider(BatteryHidProvider):
             if not _valid_parent(info.get("physical_id"), DONGLE_VENDOR, 0xFEFC):
                 self._diag.append("AULA F87 Pro V2 C USB parent unresolved: nothing sent")
                 return None
-            allowed_interfaces = (LANGTU_T87_INTERFACE,) if mode == "C" else DONGLE_INTERFACES
+            product = str(info.get("product_string") or "").strip().casefold()
+            allowed_interfaces = MODE_C_INTERFACES[product] if mode == "C" else DONGLE_INTERFACES
             want_in = DONGLE_INPUT_BOUNDS[0]
             want_out = DONGLE_OUTPUT_BYTES
             if type(info.get("interface_number")) is not int or info["interface_number"] not in allowed_interfaces:
@@ -207,13 +216,12 @@ class AulaF87V2CProvider(BatteryHidProvider):
                         + ": nothing sent"
                     )
                     return None
-            product = str(info.get("product_string") or "").strip().casefold()
             if mode == "B":
                 if not product.startswith(PRODUCT_PREFIX) or "dongle" not in product:
                     self._diag.append("unverified AULA dongle product string: nothing sent")
                     return None
             elif product not in MODE_C_PRODUCTS:
-                self._diag.append("unverified Sonix FEFC MI_03 dongle product string: nothing sent")
+                self._diag.append("unverified Sonix FEFC dongle product string: nothing sent")
                 return None
             self._mode = mode
             return info

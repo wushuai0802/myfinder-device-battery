@@ -14,7 +14,7 @@ import subprocess
 import sys
 import time
 import unittest
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from unittest.mock import patch
 
 ENGINE = Path(__file__).resolve().parents[1] / "engine"
@@ -297,6 +297,22 @@ class BluetoothBackgroundPollingTests(unittest.TestCase):
             self.assertEqual(current, previous)
             self.assertTrue(current["online"])
             self.assertEqual(current["measurementState"], "current")
+
+    def test_forced_full_poll_waits_to_recover_failed_bluetooth_card(self):
+        status = DeviceStatus("bt:mouse", "BLE Mouse", 55, source="bluetooth", kind="mouse")
+        for state, code in (("error", "read_failed"), ("timeout", "timeout"), ("backoff", "read_failed")):
+            with self.subTest(state=state):
+                self.engine._accept("bluetooth", "bluetooth", [status], utcnow())
+                self.engine._failure("bluetooth", "bluetooth", code)
+                self.engine.health["bluetooth"]["state"] = state
+                self.pool.outcomes[("bluetooth", "")] = (.5, [replace(status, level=66)])
+                before = self.clock.return_value
+                result = self.engine.poll(force=True)
+                self.assertGreaterEqual(self.clock.return_value - before, .5)
+                self.assertIsNone(self.engine._bluetooth_slot)
+                self.assertNotIn("bluetooth", self.engine.retry_after)
+                mouse = next(d for d in result["devices"] if d["provider"] == "bluetooth")
+                self.assertEqual((mouse["percent"], mouse["online"]), (66, True))
 
     def test_foreground_bluetooth_timeout_preserves_same_round_hid_reading_and_timing(self):
         self.engine._deferred.add("bluetooth")

@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "id": "razer_blackshark_v3_wired",
-  "name": "Razer BlackShark V3 / V3 Pro (USB)",
+  "name": "Razer BlackShark V3 / V3 Pro / V3 Xbox (USB)",
   "kind": "headset",
   "verificationLevel": "C",
   "source": {
@@ -9,12 +9,13 @@
     "url": "https://github.com/MoFeng2223/BrimDeck/blob/f1510d09677492a13a31d26bc37c3509da1b818f/src/BrimDeck.Core/Brands/RazerBlackSharkV3.cs",
     "revision": "f1510d09677492a13a31d26bc37c3509da1b818f",
     "license": "MIT (battery-hub); GPL-2.0 (OpenRazer); Apache-2.0 (BrimDeck); AGPL-3.0 (OpenSynapse); independently restated protocol facts, no third-party code copied",
-    "origin": "OpenSynapse & BrimDeck (RazerBlackSharkV3.cs) confirm wired 1532:0576/0579 use transport 0x00 (XOR 0x47) on MI_05 FF14:0001 report 02/64; user #3418 Win11 diag (0576 BlackShark V3 Pro USB HID, silent under 0x80).",
-    "evidence": "1532:0576/0579 MI_05 FF14:0001 report 02 in/out 64B. Passive 200ms listen first; if silent, sends wired transport 0x00 query (XOR 0x47), falling back to 0x80 (0xC7) only if still silent, each throttled >=60s. Accepts XOR 00/02, percent 1..100 (00/FF asleep). Grade C pending validation."
+    "origin": "OpenSynapse & BrimDeck (RazerBlackSharkV3.cs) confirm wired 1532:0576/0579 use transport 0x00 (XOR 0x47) on MI_05 FF14:0001 report 02/64; user #3418 Win11 diag (0576 BlackShark V3 Pro USB HID, silent under 0x80). 0A51: BrimDeck@5b2deaef, OpenSynapse@6be25e00 and rztray@6518c4db each list it as the cable id of 0A58 with the same frame and route 0x00; user #3992 Win11 diag (0A51 MI_05 FF14:0001 i/o:02=64/64).",
+    "evidence": "1532:0576/0579/0A51 MI_05 FF14:0001 report 02 in/out 64B. Passive 200ms listen first; if silent, sends wired transport 0x00 query (XOR 0x47), falling back to 0x80 (0xC7) only if still silent, each throttled >=60s. Accepts XOR 00/02, percent 1..100 (00/FF asleep). Grade C pending validation."
   },
   "devices": [
     {"vendorId": "1532", "productId": "0576", "name": "Razer BlackShark V3 Pro"},
-    {"vendorId": "1532", "productId": "0579", "name": "Razer BlackShark V3"}
+    {"vendorId": "1532", "productId": "0579", "name": "Razer BlackShark V3"},
+    {"vendorId": "1532", "productId": "0A51", "name": "Razer BlackShark V3 Xbox"}
   ],
   "collections": [{"usagePage": "FF14", "usage": "0001"}],
   "reports": {

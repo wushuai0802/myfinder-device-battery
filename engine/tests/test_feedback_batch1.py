@@ -59,6 +59,24 @@ class FeedbackProtocolTests(unittest.TestCase):
                 self.assertEqual(device.name, "Scyrox 8K 接收器" if missing_all else "Scyrox Turbo 8k dongle")
                 self.assertTrue(device.charging)
 
+    def test_eweadn_8k_uses_official_voltage_curve_but_shared_f517_stays_raw(self):
+        # #4006: raw byte 65% while EWEADN Hub shows 89%. Voltages are synthetic; percentages follow the Hub table.
+        cases = (
+            ("EWEADN 8K", 65, 0, 4056, 89),
+            ("EWEADN 8K", 65, 1, 4056, 89),
+            ("EWEADN 8K", 95, 1, 4150, 100),   # no 99% cap while charging, unlike VGN HUB
+            ("EWEADN 8K", 65, 0, 0, 65),       # no voltage: the Hub shows the raw byte too
+            ("EWEADN 8K", 65, 0, 9999, 65),    # implausible voltage
+            ("EWEADN 8K Receiver", 65, 0, 4056, 65),
+            ("Scyrox Turbo 8k dongle", 65, 0, 4056, 65),
+        )
+        for product, raw, charging, mv, expected in cases:
+            infos = [dict(d, product_string=product) for d in feedback_inventory(19) if d["vendor_id"] == 0x3554]
+            with self.subTest(product=product, raw=raw, charging=charging, mv=mv), \
+                    scyrox([reply(raw, charging, mv)], inventory=infos):
+                device, = P.PulsarProvider().poll()
+                self.assertEqual((device.name, device.level, device.charging), (product, expected, bool(charging)))
+
     def test_scyrox_requires_exact_known_output_length(self):
         for length in (None, 0, 16, 18, 64, 65):
             with self.subTest(length=length), scyrox([reply(60)], length=length) as bus:

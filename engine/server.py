@@ -2264,13 +2264,10 @@ class BatteryEngine:
             and physical_id is None
             and (
                 target_name == "bluetooth"
-                or (
-                    device_id is None
-                    and (
-                        bool(self.by_provider.get("bluetooth"))
-                        or bt_health_state in ("error", "timeout", "backoff")
-                    )
-                )
+                # Wait only to recover a failed reader (#3959). A healthy card must not
+                # wait: opening the panel also forces a round, and a slow Bluetooth query
+                # would block DPI and then age a good reading into history on timeout.
+                or device_id is None and bt_health_state in ("error", "timeout", "backoff")
             )
         )
         wait_bluetooth = wait_bluetooth or target_name == "bluetooth" or force_wait_bt

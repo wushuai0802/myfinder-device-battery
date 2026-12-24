@@ -156,6 +156,10 @@ class Wave2DeclarativeAndProviderExpansionsTests(unittest.TestCase):
             self.assertEqual(prov._match(info), "C")
             self.assertIsNotNone(prov._pick([info]))
             self.assertEqual(prov.device_name(info), expected)
+            # #3894: only MINI60HE MAX was seen with this collection on MI_02 (rev 0113).
+            picked = prov._pick([{**info, "interface_number": 2}])
+            self.assertEqual(picked is not None, prod == "MINI60HE MAX Dongle")
+            self.assertIsNone(prov._pick([{**info, "interface_number": 4}]))
         self.assertFalse(aula_f87v2c.is_candidate_info({
             "vendor_id": 0x0C45, "product_id": 0xFEFC, "product_string": "Unknown Dongle",
         }))

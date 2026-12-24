@@ -219,7 +219,8 @@ class Batch1DeclarativeFamiliesTests(unittest.TestCase):
         dongle_req[6], dongle_req[9], dongle_req[10], dongle_req[62] = 0x04, 0x80, 0x21, 0xC7
         dongle_req = bytes(dongle_req)
 
-        for pid, prod, xor_seed in ((0x0576, "BlackShark V3 Pro USB HID", 0x00), (0x0579, "BlackShark V3 USB HID", 0x02)):
+        for pid, prod, xor_seed in ((0x0576, "BlackShark V3 Pro USB HID", 0x00), (0x0579, "BlackShark V3 USB HID", 0x02),
+                                    (0x0A51, "BlackShark V3 Xbox USB HID", 0x00)):
             with self.subTest(pid=hex(pid), xor_seed=hex(xor_seed)):
                 row = collection(
                     vendor_id=0x1532, product_id=pid, product_string=prod,
