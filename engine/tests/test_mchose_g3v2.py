@@ -68,20 +68,32 @@ def stale_frame():
 
 
 class MchoseG3V2Tests(unittest.TestCase):
-    def _poll(self, reads, rows=None, writes=(65, 65)):
+    def _poll(self, reads, rows=None, writes=(65, 65), queued=(), provider=None):
         if rows is None:
             rows = [receiver()]
         dev = MagicMock()
         dev.write.side_effect = list(writes)
-        dev.read.side_effect = list(reads)
+        replies, stale = list(reads), list(queued)
+
+        def read(size, timeout):
+            # The pre-write drain uses a 1 ms timeout; reply reads never do here.
+            if timeout == MchoseG3V2Provider._drain_timeout_ms:
+                return stale.pop(0) if stale else []
+            return replies.pop(0)
+
+        dev.read.side_effect = read
         with patch.object(battery_hid.hidlist, 'enumerate', return_value=rows), \
              patch.object(battery_hid.hid, 'device', return_value=dev) as factory:
-            cards = MchoseG3V2Provider().poll()
+            cards = (provider or MchoseG3V2Provider()).poll()
         return cards, dev, factory
 
+    @staticmethod
+    def _reply_reads(dev):
+        return [c for c in dev.read.call_args_list if c[0][1] != MchoseG3V2Provider._drain_timeout_ms]
+
     def _assert_reads(self, dev, count):
-        self.assertEqual(dev.read.call_count, count)
-        for args, kwargs in dev.read.call_args_list:
+        self.assertEqual(len(self._reply_reads(dev)), count)
+        for args, kwargs in self._reply_reads(dev):
             self.assertEqual(args[0], 64)
             self.assertGreaterEqual(args[1], 1)
             self.assertLessEqual(args[1], 550)
@@ -329,7 +341,7 @@ class MchoseG3V2Tests(unittest.TestCase):
         # 2. Non-int write return (float 65.0) is treated as failed write without reading.
         cards, dev, _ = self._poll([status_frame(0), battery_frame(80, 0)], writes=(65.0, 65))
         self.assertEqual(cards, [])
-        dev.read.assert_not_called()
+        self._assert_reads(dev, 0)
 
         # 3. Raw integer 64 and bool-containing lists are rejected instead of coerced by bytes().
         bool_bat = battery_frame(80, 0)
@@ -343,6 +355,52 @@ class MchoseG3V2Tests(unittest.TestCase):
             cards, _, _ = self._poll([status_frame(0), battery_frame(80, 0)])
         self.assertEqual(len(cards), 1)
         self.assertEqual(cards[0].level, 80)
+
+    def test_4015_bounded_drain_discards_queued_frames_before_each_request(self):
+        # Stale AA 30 replies queued by another reader (e.g. M HUB) are discarded
+        # before the request, so the fresh reply is the one that is parsed.
+        queued = [battery_frame(80, 0), battery_frame(80, 0), status_frame(2)]
+        cards, dev, _ = self._poll([status_frame(0), battery_frame(33, 0)], queued=queued)
+        card, = cards
+        self.assertEqual(card.level, 30)
+        self.assertEqual(dev.write.call_args_list, [call(STATUS_REQUEST), call(BATTERY_REQUEST)])
+        drains = [c for c in dev.read.call_args_list if c[0][1] == 1]
+        self.assertEqual(len(drains), 5)   # 3 discarded + 1 empty before each request
+        for args, kwargs in drains:
+            self.assertEqual((args, kwargs), ((64, 1), {}))
+        self._assert_reads(dev, 2)
+
+    def test_4015_drain_is_bounded_to_eight_reads_and_never_writes_when_busy(self):
+        provider = MchoseG3V2Provider()
+        queued = [battery_frame(80, 0) for _ in range(20)]
+        cards, dev, _ = self._poll([], queued=queued, writes=(), provider=provider)
+        self.assertEqual(cards, [])
+        dev.write.assert_not_called()
+        self.assertEqual(dev.read.call_count, 8)
+        self.assertTrue(any('nothing sent' in line for line in provider.diagnostics()))
+
+    def test_4015_large_jumps_are_logged_but_never_dropped(self):
+        provider = MchoseG3V2Provider()
+        levels = []
+        for raw in (35, 80, 36, 37):
+            cards, _, _ = self._poll([status_frame(0), battery_frame(raw, 0)], provider=provider)
+            levels.append(cards[0].level)
+            jumped = [l for l in provider.diagnostics() if 'jumped' in l]
+            if raw in (80, 36):
+                self.assertEqual(len(jumped), 1)
+                self.assertIn('reading kept', jumped[0])
+            else:
+                self.assertEqual(jumped, [])
+        self.assertEqual(levels, [40, 80, 40, 40])
+
+    def test_4015_aa30_header_still_required_and_level_range_enforced(self):
+        for frame in (battery_frame(37, 0, header=bytes((0xAA, 0x31))),
+                      battery_frame(37, 0, header=bytes((0xAB, 0x30)))):
+            cards, _, _ = self._poll([status_frame(0), frame, []])
+            self.assertEqual(cards, [])
+        for raw in (0, 101, 0xFF):
+            cards, _, _ = self._poll([status_frame(0), battery_frame(raw, 0)])
+            self.assertEqual(cards, [])
 
 
 if __name__ == '__main__':

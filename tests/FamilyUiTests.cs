@@ -538,6 +538,7 @@ static class FamilyUiTests {
             try{
                 SettingsPersistence(root);
                 StoreEnvelopeAndCorruption(root);
+                InaccurateSwitch(root);
                 StoreBoundedReadAndCorruptCopyGuards(root);
                 WorkerProtocolAndConcurrency(root);
                 UiEndToEnd(root);
@@ -552,6 +553,29 @@ static class FamilyUiTests {
         }finally{
             cached.SetValue(null,previous);
         }
+    }
+
+    static void InaccurateSwitch(string root){
+        // WP-03: card right-click "此设备读数不准（停用实验性匹配）" — gating, busy text, persistence.
+        Check(FamilyInaccurateSwitch.Decide(false,false)==FamilyInaccurateAction.Hidden,"switch hidden for non-family/non-disableable cards");
+        Check(FamilyInaccurateSwitch.Decide(false,true)==FamilyInaccurateAction.Hidden,"switch hidden even while busy when not disableable");
+        Check(FamilyInaccurateSwitch.Decide(true,false)==FamilyInaccurateAction.Confirm,"disableable idle card asks for confirmation");
+        Check(FamilyInaccurateSwitch.Decide(true,true)==FamilyInaccurateAction.Busy,"busy family operation yields explicit busy state");
+        Check(FamilyInaccurateSwitch.BusyZh.Contains("busy")&&FamilyInaccurateSwitch.BusyZh.Contains("暂未停用"),"busy notice says nothing was changed");
+        Check(FamilyInaccurateSwitch.MenuZh.Contains("读数不准")&&FamilyInaccurateSwitch.MenuZh.Contains("停用实验性匹配"),"menu text matches spec");
+        string text=FamilyInaccurateSwitch.ConfirmText(null,"  XIBERIA\r\n T10  ");
+        Check(text.Contains("「XIBERIA T10」")&&text.Contains("设置 → 已停止读取的设备"),"confirm text cleans the name and explains how to restore");
+        Check(FamilyInaccurateSwitch.ConfirmText("{0}!","")==FamilyMemoryJson.DefaultDisplayName+"!","empty name falls back to default display name");
+        var item=new ControlCenterDeviceItem{Key=IdA,Name="T10",CanStopFamily=false};
+        Check(FamilyInaccurateMenu.Create(item,null,null,null,null)==null,"menu helper needs an owner");
+        string path=Path.Combine(root,"inaccurate-family-memory.json");
+        var store=new FamilyMemoryStore(path);
+        store.RecordDisable("{}",KeyA,"XIBERIA T10");
+        var reloaded=new FamilyMemoryStore(path);
+        var stopped=reloaded.GetStoppedDevices();
+        Check(stopped.Count==1&&stopped[0].MemoryKey==KeyA&&stopped[0].DisplayName=="XIBERIA T10","per-device switch persists by memory key");
+        reloaded.RecordEnable("",KeyA);
+        Check(new FamilyMemoryStore(path).StoppedCount==0,"switch is reversible from settings");
     }
 
     static void StoreBoundedReadAndCorruptCopyGuards(string root){

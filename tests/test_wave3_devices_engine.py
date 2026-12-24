@@ -99,7 +99,9 @@ class Wave3RegressionsTests(unittest.TestCase):
         battery[9] = 1
         dev = MagicMock()
         dev.write.return_value = 65
-        dev.read.side_effect = [list(status), list(battery)]
+        replies = [list(status), list(battery)]
+        # 1 ms reads are the bounded pre-write drain (#4015): nothing queued here.
+        dev.read.side_effect = lambda size, timeout: [] if timeout == 1 else replies.pop(0)
         with patch.object(battery_hid.hidlist, "enumerate", return_value=[info]), \
                 patch.object(battery_hid.hid, "device", return_value=dev):
             statuses = G3.MchoseG3V2Provider().poll()
