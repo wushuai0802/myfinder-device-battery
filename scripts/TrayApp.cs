@@ -4405,8 +4405,9 @@ namespace AtkBatteryTray {
             bool fresh;using(var signal=new ShowPanelSignal())using(var updated=new ShowPanelSignal(PanelStartup.UpdatedSignalName))using(var stop=new ShowPanelSignal("Local\\MyFinderDeviceBattery.Exit"))using(var mutex=new Mutex(true,"Local\\ATK-A9-Air-Battery-Tray",out fresh)) {
                 bool ownsMutex=fresh;
                 if(!fresh&&takeoverRequested){
-                    RunningInstanceState running=RunningInstanceState.TryLoad(DeviceSettings.DataDirectory);
-                    var decision=TakeoverGuard.Decide(running,Application.ExecutablePath,AppRuntime.Version);
+                    bool statePresent=RunningInstanceState.StateFileExists(DeviceSettings.DataDirectory);
+                    RunningInstanceState running=statePresent?RunningInstanceState.TryLoad(DeviceSettings.DataDirectory):null;
+                    var decision=TakeoverGuard.Decide(running,Application.ExecutablePath,AppRuntime.Version,TransientLocation.IsTransient(Application.ExecutablePath),statePresent);
                     if(decision!=TakeoverDecision.Allow&&decision!=TakeoverDecision.NotNeeded){
                         SafeDiagnostic.Transition("startup","takeover_refused:"+decision);
                         // Never kill the other instance, but still start if its owner already died (abandoned mutex).

@@ -349,7 +349,10 @@ static class UpdateAnchorTests {
             Check(TakeoverGuard.Decide(loaded,exeB,"1.4.2",false)==TakeoverDecision.Downgrade,"WP-02: older build never kills a newer running build");
             Check(TakeoverGuard.Decide(loaded,exeB,"1.4.3-beta.2",false)==TakeoverDecision.Downgrade,"WP-02: beta of the same release is older than the stable build");
             Check(TakeoverGuard.Decide(loaded,exeB,"unknown",false)==TakeoverDecision.UnknownVersion,"WP-02: unparseable new version refuses automatic takeover");
-            Check(TakeoverGuard.Decide(null,exeB,"1.4.4",false)==TakeoverDecision.UnknownVersion,"WP-02: missing running-instance state refuses automatic takeover");
+            Check(TakeoverGuard.Decide(null,exeB,"1.4.4",false)==TakeoverDecision.UnknownVersion,"WP-02: present-but-corrupt running-instance state refuses automatic takeover");
+            Check(TakeoverGuard.Decide(null,exeB,"2.0.10",false,false)==TakeoverDecision.Allow,"WP-02: absent running-instance state (<2026-12-10 legacy build) allows valid non-transient upgrade takeover");
+            Check(TakeoverGuard.Decide(null,exeB,"unknown",false,false)==TakeoverDecision.UnknownVersion,"WP-02: absent running-instance state still refuses unparseable new version");
+            Check(TakeoverGuard.Decide(null,exeB,"2.0.10",true,false)==TakeoverDecision.TransientLocation,"WP-02: absent running-instance state still refuses transient copy");
             Check(TakeoverGuard.Decide(loaded,exeB,"9.9.9",true)==TakeoverDecision.TransientLocation,"WP-02: temp/archive-preview copy never takes over, even if newer");
             string temp=@"C:\Users\u\AppData\Local\Temp";
             Check(TransientLocation.IsTransient(temp+@"\7zO1A2B3C4D\outputs\AtkMouseBattery.exe",temp),"WP-02: 7-Zip preview under %TEMP% is transient");

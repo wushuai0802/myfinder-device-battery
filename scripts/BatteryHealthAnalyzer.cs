@@ -372,7 +372,7 @@ namespace AtkBatteryTray {
         internal static string FormatTextSummary(BatteryHealthReport report) {
             if (report == null) return "";
             var sb = new StringBuilder();
-            sb.AppendLine("MyFinder 外设电量健康报告（近 " + report.WindowDays + " 天）");
+            sb.AppendLine("MyFinder " + BatteryEstimate.ReportTitle + "（近 " + report.WindowDays + " 天）");
             sb.AppendLine("生成时间：" + report.GeneratedUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture));
             sb.AppendLine("参与设备：" + report.Devices.Count + " 台 · 累计充电：" + report.TotalChargeCount + " 次 · 异常提醒：" + report.AnomalyCount + " 项");
             if (!String.IsNullOrEmpty(report.LongestLastingDevice)) sb.AppendLine("续航最佳：" + report.LongestLastingDevice);
