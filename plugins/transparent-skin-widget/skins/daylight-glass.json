@@ -1,6 +1,7 @@
 {
   "$schema": "./skin.schema.json",
   "schema": 1,
+  "schemaVersion": "1.2",
   "id": "daylight-glass",
   "name": "晨雾浅色玻璃卡",
   "category": "card",
@@ -16,7 +17,10 @@
     "innerHighlightColor": "#FFFFFFFF",
     "borderColor": "#94A3B842",
     "borderWidth": 1.0,
-    "shadowOpacity": 34
+    "shadowOpacity": 34,
+    "innerRimColor": "#FFFFFF7A",
+    "texture": "noise",
+    "textureOpacity": 0.06
   },
   "layout": {
     "mode": "vertical",
@@ -157,7 +161,10 @@
       "align": "right",
       "color": "#0F172AFF",
       "colorStops": [
-        { "at": 15, "color": "#DC2626FF" }
+        {
+          "at": 15,
+          "color": "#DC2626FF"
+        }
       ]
     },
     {

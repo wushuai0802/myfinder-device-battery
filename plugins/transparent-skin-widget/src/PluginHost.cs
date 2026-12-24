@@ -247,6 +247,7 @@ namespace MyFinderSkinWidget {
         readonly PluginSettings settings;
         readonly ContextMenuStrip menu = new ContextMenuStrip();
         readonly LayeredSkinWindow window;
+        readonly AirPopWindow airPopWindow;
         readonly LocalApiClient apiClient;
         readonly System.Windows.Forms.Timer reloadDebounceTimer = new System.Windows.Forms.Timer { Interval = 220 };
         readonly System.Windows.Forms.Timer settingsDebounceTimer = new System.Windows.Forms.Timer { Interval = 180 };
@@ -297,6 +298,7 @@ namespace MyFinderSkinWidget {
 
             BuildContextMenu();
             window = new LayeredSkinWindow(menu, settings.ClickThrough, settings.TopMost, settings.AnchorXRatio, settings.AnchorYRatio, settings.MonitorDeviceName, settings.OpacityPercent);
+            airPopWindow = new AirPopWindow();
             window.PositionCommitted += OnPositionCommitted;
             window.RescueRequested += OnRescueRequested;
             window.ReloadRequested += OnExternalReloadRequested;
@@ -644,7 +646,64 @@ namespace MyFinderSkinWidget {
                 if (window != null && !window.IsDisposed && !window.Disposing) {
                     window.ApplyMicroEvent(ev);
                 }
+                if (airPopWindow != null && !airPopWindow.IsDisposed && AirPopStateMachine.ShouldTriggerForMicroEvent(ev.Type)) {
+                    bool microEnabled = latestSnapshot == null || latestSnapshot.VisualPreferences == null || latestSnapshot.VisualPreferences.EnableMicroAnimations;
+                    if (microEnabled) {
+                        var payload = BuildAirPopPayload(ev);
+                        if (payload != null) {
+                            Screen scr = ResolveAirPopScreen();
+                            airPopWindow.ShowForPayload(payload, scr);
+                        }
+                    }
+                }
             });
+        }
+
+        AirPopPayload BuildAirPopPayload(ApiMicroEvent ev) {
+            if (ev == null) return null;
+            ApiDeviceSnapshot matchedDev = null;
+            if (latestSnapshot != null && latestSnapshot.Devices != null && !String.IsNullOrEmpty(ev.DeviceId)) {
+                for (int i = 0; i < latestSnapshot.Devices.Count; i++) {
+                    var d = latestSnapshot.Devices[i];
+                    if (d != null && String.Equals(d.Id, ev.DeviceId, StringComparison.Ordinal)) {
+                        matchedDev = d;
+                        break;
+                    }
+                }
+            }
+            Bitmap photo = null;
+            if (!String.IsNullOrEmpty(ev.DeviceId)) {
+                devicePhotoCache.TryGetValue(ev.DeviceId, out photo);
+            }
+            string tier = "free";
+            int trialRem = 0;
+            string trialBadge = "";
+            if (connectionState == ApiConnectionState.Connected) {
+                SkinEntitlementGate.HasValidMemoryTicket(latestSnapshot, DateTime.UtcNow, out tier, out trialRem, out trialBadge);
+            }
+            return new AirPopPayload {
+                EventType = ev.Type,
+                DeviceId = ev.DeviceId,
+                DeviceName = !String.IsNullOrWhiteSpace(ev.Name) ? ev.Name : (matchedDev != null ? matchedDev.Name : "无线外设"),
+                DeviceKind = !String.IsNullOrWhiteSpace(ev.Kind) ? ev.Kind : (matchedDev != null ? matchedDev.Kind : "device"),
+                Percent = ev.Percent.HasValue ? ev.Percent : (matchedDev != null ? matchedDev.Percent : (int?)null),
+                Charging = ev.Charging || (matchedDev != null && matchedDev.Charging),
+                Buds = matchedDev != null ? matchedDev.Buds : null,
+                DevicePhoto = photo,
+                EntitlementTier = tier,
+                TrialRemainingSeconds = trialRem,
+                TrialBadgeText = trialBadge
+            };
+        }
+
+        Screen ResolveAirPopScreen() {
+            var screens = Screen.AllScreens;
+            if (screens != null && !String.IsNullOrEmpty(settings.MonitorDeviceName)) {
+                for (int i = 0; i < screens.Length; i++) {
+                    if (String.Equals(screens[i].DeviceName, settings.MonitorDeviceName, StringComparison.OrdinalIgnoreCase)) return screens[i];
+                }
+            }
+            return Screen.PrimaryScreen;
         }
 
         void OnConnectionStateChanged(ApiConnectionState state, string hint) {
@@ -920,6 +979,11 @@ namespace MyFinderSkinWidget {
                 if (apiClient != null) apiClient.Dispose();
                 ClearDevicePhotoCache();
                 DisposeTrayIcon();
+                if (airPopWindow != null && !airPopWindow.IsDisposed) {
+                    airPopWindow.AllowClose();
+                    airPopWindow.Close();
+                    airPopWindow.Dispose();
+                }
                 if (window != null && !window.IsDisposed) {
                     window.FormClosed -= OnWindowFormClosed;
                     window.AllowClose();

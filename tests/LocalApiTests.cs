@@ -402,6 +402,55 @@ static class LocalApiTests {
         Check(dirTargetRejected, "WriteProtectedSessionFile rejects directory leaf target");
     }
 
+    static void SupporterMemoryTicketAndSnapshotContract() {
+        string dir = Path.Combine(output, "supporter-ticket-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        string sessionFile = Path.Combine(dir, "api-session.json");
+
+        // 1. Memory-backed HMAC ticket minting, verification, forgery defense, and wipe on Stop()
+        using (var srv = new LocalApiServer(sessionFile)) {
+            Check(srv.IssueMemorySupporterTicket("supporter", 1900000000, 1234) == "", "stopped server never mints supporter tickets");
+            srv.Start(0);
+            string freeTok = srv.IssueMemorySupporterTicket("free", 1900000000, 1234);
+            string supTok = srv.IssueMemorySupporterTicket("supporter", 1900000000, 1234);
+            string trialTok = srv.IssueMemorySupporterTicket("trial", 1900000000, 1234);
+            Check(freeTok == "" && supTok.Length == 32 && trialTok.Length == 32 && supTok != trialTok,
+                "active server mints distinct 128-bit memory HMAC tickets for supporter/trial and empty for free");
+            Check(srv.VerifyMemorySupporterTicket("supporter", 1900000000, 1234, supTok), "valid supporter ticket verifies");
+            Check(!srv.VerifyMemorySupporterTicket("supporter", 1900000001, 1234, supTok), "tampered expiry fails verification");
+            Check(!srv.VerifyMemorySupporterTicket("trial", 1900000000, 1234, supTok), "cross-tier replay fails verification");
+            Check(!srv.VerifyMemorySupporterTicket("supporter", 1900000000, 5678, supTok), "cross-pid replay fails verification");
+
+            // api-session.json must NEVER persist supporter/trial unlock secrets on disk
+            string sessionDisk = File.ReadAllText(sessionFile, Encoding.UTF8);
+            Check(!sessionDisk.Contains("supporterSession") && !sessionDisk.Contains(supTok),
+                "api-session.json never stores supporter unlock flags or memory tickets on disk");
+
+            // 2. BuildSupporterSessionJson transitions cleanly between free and active 5-minute trial
+            SupporterTrialManager.ResetMemoryAnchorsForTests();
+            try {
+                string freeKey;
+                var emptyPref = new AudioBindings { RememberReadings = false };
+                string freeJson = LocalApiController.BuildSupporterSessionJson(srv, emptyPref, out freeKey);
+                Check(freeJson.Contains("\"tier\":\"free\"") && freeJson.Contains("\"ticket\":\"\""),
+                    "free user snapshot emits tier=free with empty ticket");
+
+                string msg;
+                Check(SupporterTrialManager.TryStartTrial("gold", out msg), "start 5-minute collector trial for ticket test: " + msg);
+                string trialKey;
+                string trialJson = LocalApiController.BuildSupporterSessionJson(srv, emptyPref, out trialKey);
+                Check(trialJson.Contains("\"tier\":\"trial\"") && !trialJson.Contains("\"ticket\":\"\"") && trialJson.Contains("典藏试装 · "),
+                    "active trial emits non-empty memory ticket and 典藏试装 countdown badge");
+                Check(trialKey != freeKey, "supporter state key changes between free and trial so SSE pushes immediately");
+            } finally {
+                SupporterTrialManager.ResetMemoryAnchorsForTests();
+            }
+
+            srv.Stop();
+            Check(!srv.VerifyMemorySupporterTicket("supporter", 1900000000, 1234, supTok), "Stop wipes memory ticket secret immediately");
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-api-tests");
@@ -411,6 +460,7 @@ static class LocalApiTests {
 
         Run("LocalApiServer lifecycle, ACL, security gates, JSON-RPC 2.0 and live SSE", LifecycleAuthAclRpcAndSse);
         Run("LocalApiServer SSE framing, atomic session ACL rewrite, and concurrent stop", SseFramingAtomicSessionAndDisposeRegressions);
+        Run("WP-08 memory-backed supporter/trial ticket and anti-forgery contract", SupporterMemoryTicketAndSnapshotContract);
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
         return failures == 0 ? 0 : 1;
     }

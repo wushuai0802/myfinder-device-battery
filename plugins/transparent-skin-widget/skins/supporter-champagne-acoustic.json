@@ -1,0 +1,177 @@
+{
+  "$schema": "./skin.schema.json",
+  "schema": 1,
+  "schemaVersion": "1.2",
+  "tier": "supporter",
+  "id": "supporter-champagne-acoustic",
+  "name": "香槟声学殿堂",
+  "category": "card",
+  "tag": "支持者典藏 · 声学香槟金",
+  "author": "MyFinder",
+  "description": "高定典藏皮肤：胡桃暗棕金属面板 + 声学微孔网纹 + 香槟金声波刻度与精密圆环，Hi-Fi 声学桌搭专属。",
+  "tokens": {
+    "surface": "#1A1511EA",
+    "surfaceElevated": "#292019EE",
+    "surfaceSubtle": "#F5D08A12",
+    "border": "#E5C15858",
+    "borderStrong": "#F5D08A72",
+    "textPrimary": "#FEF7E7FF",
+    "textSecondary": "#E7D5B3E0",
+    "textMuted": "#BFA886CC",
+    "accent": "#F5D08AFF",
+    "accentSoft": "#E5C15824",
+    "glassHighlight": "#FEF3C74E",
+    "glassInnerRim": "#D4AF372C"
+  },
+  "canvas": {
+    "padding": 14,
+    "cornerRadius": 22,
+    "background": "$surface",
+    "backgroundEnd": "$surfaceElevated",
+    "gradientAngle": 145,
+    "innerHighlightColor": "$glassHighlight",
+    "innerRimColor": "$glassInnerRim",
+    "borderColor": "$border",
+    "borderWidth": 1.1,
+    "shadowOpacity": 64,
+    "texture": "acousticMesh",
+    "textureOpacity": 0.22,
+    "effect": "acousticWave"
+  },
+  "layout": {
+    "mode": "vertical",
+    "itemWidth": 274,
+    "itemHeight": 58,
+    "gap": 8,
+    "headerHeight": 32,
+    "footerHeight": 14,
+    "maxDevices": 5,
+    "emptyText": "暂无在线外设"
+  },
+  "elements": [
+    {
+      "type": "pill",
+      "x": 16,
+      "y": 20,
+      "width": 6,
+      "height": 6,
+      "fill": "$accent"
+    },
+    {
+      "type": "text",
+      "x": 28,
+      "y": 13,
+      "width": 124,
+      "height": 20,
+      "text": "♪ 香槟声学舱",
+      "fontFamily": "Segoe UI",
+      "fontSize": 12.5,
+      "bold": true,
+      "align": "left",
+      "color": "$textPrimary"
+    },
+    {
+      "type": "pill",
+      "anchor": "topRight",
+      "x": 14,
+      "y": 13,
+      "width": 116,
+      "height": 20,
+      "fill": "$accentSoft",
+      "stroke": "$borderStrong",
+      "strokeWidth": 1.0
+    },
+    {
+      "type": "text",
+      "anchor": "topRight",
+      "x": 14,
+      "y": 13,
+      "width": 116,
+      "height": 20,
+      "text": "{onlineCount} 台在线 · {minPercentText}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 10,
+      "bold": true,
+      "align": "center",
+      "color": "$accent"
+    }
+  ],
+  "deviceTemplate": [
+    {
+      "type": "rect",
+      "x": 0,
+      "y": 0,
+      "width": 274,
+      "height": 58,
+      "cornerRadius": 14,
+      "fill": "$surfaceSubtle",
+      "stroke": "#E5C15832",
+      "strokeWidth": 1.0
+    },
+    {
+      "type": "ring",
+      "x": 11,
+      "y": 11,
+      "width": 36,
+      "height": 36,
+      "strokeWidth": 3.4,
+      "ticks": 12,
+      "stroke": "#F5D08A55",
+      "trackColor": "#FFFFFF1E",
+      "fill": "$accent",
+      "chargingColor": "#34D399FF",
+      "lowColor": "#FB7185FF"
+    },
+    {
+      "type": "icon",
+      "icon": "auto",
+      "x": 21,
+      "y": 21,
+      "width": 16,
+      "height": 16,
+      "color": "$textPrimary"
+    },
+    {
+      "type": "text",
+      "x": 56,
+      "y": 10,
+      "width": 152,
+      "height": 18,
+      "text": "{name}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 11.5,
+      "bold": true,
+      "align": "left",
+      "color": "$textPrimary"
+    },
+    {
+      "type": "text",
+      "x": 208,
+      "y": 10,
+      "width": 56,
+      "height": 19,
+      "text": "{chargingIcon}{percentText}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 13,
+      "bold": true,
+      "align": "right",
+      "color": "$accent",
+      "colorStops": [
+        { "at": 15, "color": "#FB7185FF" }
+      ]
+    },
+    {
+      "type": "text",
+      "x": 56,
+      "y": 30,
+      "width": 206,
+      "height": 14,
+      "text": "{detailLine}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 9.5,
+      "bold": false,
+      "align": "left",
+      "color": "$textMuted"
+    }
+  ]
+}

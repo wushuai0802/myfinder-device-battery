@@ -1,6 +1,7 @@
 {
   "$schema": "./skin.schema.json",
   "schema": 1,
+  "schemaVersion": "1.2",
   "id": "glass-minimal",
   "name": "极简全透明浮标",
   "category": "compact",
@@ -58,7 +59,10 @@
       "align": "left",
       "color": "#F8FAFCFF",
       "colorStops": [
-        { "at": 15, "color": "#FCA5A5FF" }
+        {
+          "at": 15,
+          "color": "#FCA5A5FF"
+        }
       ],
       "haloColor": "#0A0E16D8",
       "haloWidth": 1.3

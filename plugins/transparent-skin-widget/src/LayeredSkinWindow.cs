@@ -359,6 +359,7 @@ namespace MyFinderSkinWidget {
         readonly DibLayeredSurface surface = new DibLayeredSurface();
         readonly Timer unlockWatchTimer = new Timer { Interval = 50 };
         readonly Timer animTimer = new Timer { Interval = 16 };
+        readonly Timer trialBadgeTimer = new Timer { Interval = 1000 };
         readonly SkinAnimationController animController = new SkinAnimationController();
         readonly ContextMenuStrip contextMenu;
         readonly ToolStripDropDownClosedEventHandler menuClosedHandler;
@@ -425,6 +426,10 @@ namespace MyFinderSkinWidget {
             animTimer.Tick += delegate {
                 StepAnimations(DateTime.UtcNow);
             };
+            trialBadgeTimer.Tick += delegate {
+                SyncTrialBadgeTimer(DateTime.UtcNow);
+                RenderNow();
+            };
             if (contextMenu != null) {
                 menuClosedHandler = delegate {
                     SyncClickThroughStyle();
@@ -486,6 +491,21 @@ namespace MyFinderSkinWidget {
         protected override void OnVisibleChanged(EventArgs e) {
             base.OnVisibleChanged(e);
             SyncAnimationTimer();
+            SyncTrialBadgeTimer(DateTime.UtcNow);
+        }
+
+        void SyncTrialBadgeTimer(DateTime nowUtc) {
+            if (disposed || IsDisposed) {
+                if (trialBadgeTimer.Enabled) trialBadgeTimer.Stop();
+                return;
+            }
+            var decision = SkinEntitlementGate.Evaluate(currentSkin, currentSnapshot, connectionState, nowUtc);
+            bool needTick = Visible && decision.RequiresCollectorEntitlement && decision.EffectiveTier == "trial" && decision.TrialRemainingSeconds > 0;
+            if (needTick) {
+                if (!trialBadgeTimer.Enabled) trialBadgeTimer.Start();
+            } else {
+                if (trialBadgeTimer.Enabled) trialBadgeTimer.Stop();
+            }
         }
 
         internal bool IsMicroAnimationsEnabled() {
@@ -509,6 +529,7 @@ namespace MyFinderSkinWidget {
             reloadError = errorText ?? "";
             animController.SyncSnapshot(snapshot, nowUtc, IsMicroAnimationsEnabled());
             SyncAnimationTimer();
+            SyncTrialBadgeTimer(nowUtc);
             RenderNow();
         }
 
@@ -829,6 +850,8 @@ namespace MyFinderSkinWidget {
                 }
                 animTimer.Stop();
                 animTimer.Dispose();
+                trialBadgeTimer.Stop();
+                trialBadgeTimer.Dispose();
                 animController.Clear();
                 unlockWatchTimer.Stop();
                 unlockWatchTimer.Dispose();

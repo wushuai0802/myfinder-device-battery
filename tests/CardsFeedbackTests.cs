@@ -238,6 +238,7 @@ static class CardsFeedbackTests {
             GridLayoutGuards();
             ControlCenterDevicesGuards();
             PopupPagesGuards();
+            CardMatcher78AliasesPackHintsAndAiClipboardImport();
             Console.WriteLine("PASS "+checks+" cards/feedback checks; no HID or browser");return 0;
         }catch(Exception e){Console.Error.WriteLine(e);return 1;}finally{if(owner!=null)owner.ExitThread();}
     }
@@ -408,6 +409,98 @@ static class CardsFeedbackTests {
         } finally {
             DeviceSettings.UseTransientConfiguration(origPref);
             if(ppOwner!=null)ppOwner.ExitThread();
+        }
+    }
+
+    static void CardMatcher78AliasesPackHintsAndAiClipboardImport() {
+        // 1. WP-08 expanded Chinese/English brand aliases match accurately
+        var positivePairs = new[] {
+            new[] { "北通 阿修罗2 Pro 手柄", "gamepad", "Betop Asura 2 Pro" },
+            new[] { "盖世小鸡 G7 SE", "gamepad", "GameSir G7 SE" },
+            new[] { "英菲克 IN9 无线鼠标", "mouse", "Inphic IN9" },
+            new[] { "西伯利亚 S21 头戴耳机", "headset", "Xiberia S21" },
+            new[] { "竹林鸟 惊鸿", "headset", "Zhulinniao Jinghong" },
+            new[] { "凌豹 Hi75 机械键盘", "keyboard", "Leobog Hi75" },
+            new[] { "怒喵 Cyberboard R4", "keyboard", "AngryMiao Cyberboard R4" },
+            new[] { "漫步者电竞 G3M Pro", "mouse", "HECATE G3M Pro" },
+            new[] { "狼途 LT75", "keyboard", "Langtu LT75" },
+            new[] { "珂芝 K75 Pro", "keyboard", "KZZI K75 Pro" },
+            new[] { "机械师 K500F", "keyboard", "Machenike K500F" },
+            new[] { "蜜氪 M75", "keyboard", "Mikk M75" },
+            new[] { "魔极客 M1W V3", "keyboard", "MonsGeek M1W V3" },
+            new[] { "觅声 天鹅", "headset", "Misheng Swan" },
+            new[] { "洛斐 小顺 Flow84", "keyboard", "Lofree Flow84" },
+            new[] { "飞智 八爪鱼4", "gamepad", "Flydigi Apex 4" },
+            new[] { "八位堂 猎户座", "gamepad", "8BitDo Ultimate" },
+            new[] { "水月雨 Aria 2", "headset", "Moondrop Aria 2" }
+        };
+        for (int i = 0; i < positivePairs.Length; i++) {
+            int s = CardImagePackMatcher.ComputeMatchScore(positivePairs[i][0], positivePairs[i][1], positivePairs[i][2]);
+            Check(s >= 60, "WP-08 alias match '" + positivePairs[i][0] + "' <-> '" + positivePairs[i][2] + "' expected >=60, got " + s);
+        }
+
+        // 2. Cross-brand / same-model collision guards (zero false positives)
+        Check(CardImagePackMatcher.ComputeMatchScore("漫步者电竞 G3M Pro", "mouse", "Edifier G3M Pro") <= 35,
+            "HECATE (漫步者电竞) must not false-match Edifier (漫步者) on same model code");
+        Check(CardImagePackMatcher.ComputeMatchScore("机械师 K500", "keyboard", "Mechrevo K500") <= 35,
+            "Machenike (机械师) must not false-match Mechrevo (机械革命) on same model code");
+        Check(CardImagePackMatcher.ComputeMatchScore("北通 阿修罗2", "gamepad", "GameSir G7") <= 35,
+            "Betop must not false-match GameSir gamepad");
+        Check(CardImagePackMatcher.ComputeMatchScore("雷蛇 毒蝰 V3 Pro", "mouse", "Razer DeathAdder V3 Pro") <= 42,
+            "Razer Viper V3 Pro must not false-match DeathAdder V3 Pro");
+        Check(CardImagePackMatcher.ComputeMatchScore("华硕 ROG 龙鳞 Ace", "mouse", "ASUS Harpe Ace") >= 60,
+            "ASUS ROG sibling brand family stays compatible");
+
+        // 3. Local-only unmatched brand category pack hints (01..08, 10-35 MB)
+        var devItems = new List<ControlCenterDeviceItem> {
+            new ControlCenterDeviceItem { Key = "k-mouse", Name = "英菲克 IN9", Kind = "mouse" },
+            new ControlCenterDeviceItem { Key = "k-kb", Name = "洛斐 Flow84", Kind = "keyboard" },
+            new ControlCenterDeviceItem { Key = "k-pad", Name = "盖世小鸡 G7 SE", Kind = "gamepad" }
+        };
+        var emptyPref = new AudioBindings();
+        var hints = CardImagePackMatcher.BuildUnmatchedPackHints(devItems, emptyPref);
+        Check(hints.Count == 3 && hints[0].Pack.Code == "01" && hints[1].Pack.Code == "02" && hints[2].Pack.Code == "04",
+            "unmatched devices map deterministically to 01/02/04 category packs");
+        Check(hints[0].Brands.Contains("inphic") && hints[1].Brands.Contains("lofree") && hints[2].Brands.Contains("gamesir"),
+            "local brand detector identifies inphic/lofree/gamesir offline");
+        string summary = CardImagePackMatcher.FormatUnmatchedPackSummary(hints);
+        Check(summary.Contains("01") && summary.Contains("MB"), "category pack summary includes pack code and 10-35 MB range");
+
+        // 4. OpenUI AI skin prompt & safe clipboard importer (Markdown fence strip + zero-script whitelist + atomic write)
+        string prompt = SkinClipboardImporter.BuildAiSkinPrompt();
+        Check(prompt.Contains("Schema v1.2") && prompt.Contains("\"$surface\"") && prompt.Contains("NO scripts"),
+            "AI skin prompt documents Schema v1.2, OpenUI $tokens, and zero-script rule");
+
+        string fencedFromLlm = "Here is your custom skin:\r\n```json\r\n"
+            + "{\"schema\":1,\"schemaVersion\":\"1.2\",\"id\":\"supporter-ai-test\",\"name\":\"Neon Desk\",\"tokens\":{\"surface\":\"#101828E0\",\"accent\":\"#38BDF8FF\"},\"canvas\":{\"background\":\"$surface\"},\"layout\":{\"mode\":\"vertical\",\"maxDevices\":4},\"deviceTemplate\":[{\"type\":\"text\",\"x\":8,\"y\":8,\"width\":120,\"height\":20,\"text\":\"{name} {percentText}\",\"color\":\"$accent\"}]}"
+            + "\r\n```\r\nEnjoy!";
+        string extracted = SkinClipboardImporter.ExtractJsonFromClipboard(fencedFromLlm);
+        Check(extracted.StartsWith("{") && extracted.EndsWith("}"), "ExtractJsonFromClipboard strips LLM prose and ```json fences cleanly");
+
+        string tmpSkins = Path.Combine(Path.GetTempPath(), "myfinder-wp08-clip-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+        Directory.CreateDirectory(tmpSkins);
+        try {
+            string savedFile, skinName, impErr;
+            Check(SkinClipboardImporter.TryImportFromClipboardText(fencedFromLlm, tmpSkins, out savedFile, out skinName, out impErr),
+                "valid fenced Schema v1.2 JSON imports cleanly: " + impErr);
+            Check(savedFile == "custom-ai-test.json" && skinName == "Neon Desk" && File.Exists(Path.Combine(tmpSkins, savedFile)),
+                "imported supporter-* id is neutralized to custom-*.json and persisted atomically");
+
+            // Security rejections: script, URL, path traversal image, bad schema, unknown element
+            string[] hostilePayloads = {
+                "{\"schema\":1,\"id\":\"x\",\"layout\":{\"mode\":\"vertical\"},\"elements\":[{\"type\":\"text\",\"text\":\"<script>alert(1)</script>\"}]}",
+                "{\"schema\":1,\"id\":\"x\",\"layout\":{\"mode\":\"vertical\"},\"elements\":[{\"type\":\"text\",\"text\":\"https://evil.test/a.png\"}]}",
+                "{\"schema\":1,\"id\":\"x\",\"layout\":{\"mode\":\"vertical\"},\"elements\":[{\"type\":\"image\",\"src\":\"../secret.png\"}]}",
+                "{\"schema\":99,\"id\":\"x\",\"layout\":{\"mode\":\"vertical\"},\"elements\":[{\"type\":\"text\",\"text\":\"ok\"}]}",
+                "{\"schema\":1,\"id\":\"x\",\"layout\":{\"mode\":\"vertical\"},\"elements\":[{\"type\":\"webview\",\"text\":\"ok\"}]}"
+            };
+            for (int h = 0; h < hostilePayloads.Length; h++) {
+                string fOut, nOut, eOut;
+                Check(!SkinClipboardImporter.TryImportFromClipboardText(hostilePayloads[h], tmpSkins, out fOut, out nOut, out eOut),
+                    "hostile clipboard payload[" + h + "] rejected cleanly");
+            }
+        } finally {
+            try { if (Directory.Exists(tmpSkins)) Directory.Delete(tmpSkins, true); } catch (IOException) { }
         }
     }
 }

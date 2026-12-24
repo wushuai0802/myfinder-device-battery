@@ -686,6 +686,9 @@ namespace MyFinderSkinWidget {
                         if (snapshot.Devices == null) snapshot.Devices = new List<ApiDeviceSnapshot>();
                         if (snapshot.VisualPreferences == null) snapshot.VisualPreferences = new ApiVisualPreferences();
                         snapshot.VisualPreferences.Normalize();
+                        if (snapshot.SupporterSession != null) {
+                            snapshot.SupporterSession.ReceivedAtUtc = DateTime.UtcNow;
+                        }
                     }
                     return snapshot != null;
                 }

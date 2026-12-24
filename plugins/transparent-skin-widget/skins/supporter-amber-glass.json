@@ -1,6 +1,8 @@
 {
   "$schema": "./skin.schema.json",
   "schema": 1,
+  "schemaVersion": "1.2",
+  "tier": "supporter",
   "id": "supporter-amber-glass",
   "name": "鎏金磨砂玻璃",
   "category": "card",
@@ -13,10 +15,14 @@
     "background": "#1B1612E2",
     "backgroundEnd": "#0E0C0AEF",
     "gradientAngle": 152,
-    "innerHighlightColor": "#FDE68A3E",
-    "borderColor": "#F59E0B42",
-    "borderWidth": 1.0,
-    "shadowOpacity": 60
+    "innerHighlightColor": "#FDE68A52",
+    "innerRimColor": "#F59E0B28",
+    "borderColor": "#F59E0B5C",
+    "borderWidth": 1.1,
+    "shadowOpacity": 62,
+    "texture": "noise",
+    "textureOpacity": 0.14,
+    "effect": "champagneGold"
   },
   "layout": {
     "mode": "grid",

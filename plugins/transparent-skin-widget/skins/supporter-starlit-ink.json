@@ -1,6 +1,8 @@
 {
   "$schema": "./skin.schema.json",
   "schema": 1,
+  "schemaVersion": "1.2",
+  "tier": "supporter",
   "id": "supporter-starlit-ink",
   "name": "星夜墨金",
   "category": "card",
@@ -13,10 +15,14 @@
     "background": "#0B1024E6",
     "backgroundEnd": "#141A38EB",
     "gradientAngle": 148,
-    "innerHighlightColor": "#C7D2FE36",
-    "borderColor": "#818CF844",
-    "borderWidth": 1.0,
-    "shadowOpacity": 56
+    "innerHighlightColor": "#C7D2FE48",
+    "innerRimColor": "#818CF82A",
+    "borderColor": "#818CF858",
+    "borderWidth": 1.1,
+    "shadowOpacity": 58,
+    "texture": "noise",
+    "textureOpacity": 0.14,
+    "effect": "starPetals"
   },
   "layout": {
     "mode": "vertical",

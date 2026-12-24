@@ -1,6 +1,7 @@
 {
   "$schema": "./skin.schema.json",
   "schema": 1,
+  "schemaVersion": "1.2",
   "id": "nothing-matrix",
   "name": "点阵工业仪表卡",
   "category": "card",
@@ -16,7 +17,10 @@
     "innerHighlightColor": "#FFFFFF20",
     "borderColor": "#FFFFFF24",
     "borderWidth": 1.0,
-    "shadowOpacity": 62
+    "shadowOpacity": 62,
+    "innerRimColor": "#FFFFFF14",
+    "texture": "noise",
+    "textureOpacity": 0.1
   },
   "layout": {
     "mode": "vertical",
@@ -133,7 +137,10 @@
       "align": "right",
       "color": "#FAFAFAFF",
       "colorStops": [
-        { "at": 15, "color": "#FB7185FF" }
+        {
+          "at": 15,
+          "color": "#FB7185FF"
+        }
       ]
     },
     {

@@ -1,6 +1,7 @@
 {
   "$schema": "./skin.schema.json",
   "schema": 1,
+  "schemaVersion": "1.2",
   "id": "cyber-telemetry",
   "name": "战术遥测 HUD",
   "category": "card",
@@ -15,7 +16,11 @@
     "gradientAngle": 180,
     "borderColor": "#22D3EE44",
     "borderWidth": 1.0,
-    "shadowOpacity": 44
+    "shadowOpacity": 44,
+    "innerHighlightColor": "#22D3EE32",
+    "innerRimColor": "#22D3EE18",
+    "texture": "noise",
+    "textureOpacity": 0.09
   },
   "layout": {
     "mode": "vertical",
@@ -95,8 +100,14 @@
       "cornerRadius": 1.5,
       "fill": "#22D3EEFF",
       "colorStops": [
-        { "at": 15, "color": "#F43F5EFF" },
-        { "at": 100, "color": "#22D3EEFF" }
+        {
+          "at": 15,
+          "color": "#F43F5EFF"
+        },
+        {
+          "at": 100,
+          "color": "#22D3EEFF"
+        }
       ]
     },
     {
@@ -148,7 +159,10 @@
       "align": "right",
       "color": "#F8FAFCFF",
       "colorStops": [
-        { "at": 15, "color": "#FB7185FF" }
+        {
+          "at": 15,
+          "color": "#FB7185FF"
+        }
       ]
     },
     {

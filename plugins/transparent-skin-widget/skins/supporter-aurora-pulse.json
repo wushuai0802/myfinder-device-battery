@@ -1,6 +1,8 @@
 {
   "$schema": "./skin.schema.json",
   "schema": 1,
+  "schemaVersion": "1.2",
+  "tier": "supporter",
   "id": "supporter-aurora-pulse",
   "name": "极光流光条",
   "category": "card",
@@ -13,10 +15,15 @@
     "background": "#12172CE0",
     "backgroundEnd": "#1A1332EB",
     "gradientAngle": 148,
-    "innerHighlightColor": "#A5F3FC36",
-    "borderColor": "#38BDF844",
-    "borderWidth": 1.0,
-    "shadowOpacity": 56
+    "innerHighlightColor": "#A5F3FC4E",
+    "innerRimColor": "#38BDF82C",
+    "borderColor": "#38BDF858",
+    "borderWidth": 1.3,
+    "shadowOpacity": 60,
+    "texture": "noise",
+    "textureOpacity": 0.14,
+    "effect": "prismSweep",
+    "prismBorder": true
   },
   "layout": {
     "mode": "vertical",

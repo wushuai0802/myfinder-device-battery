@@ -97,13 +97,89 @@ namespace MyFinderSkinWidget {
     }
 
     [DataContract]
+    internal sealed class ApiSupporterSession {
+        [DataMember(Name = "tier")] public string Tier = "free";
+        [DataMember(Name = "ticket")] public string Ticket = "";
+        [DataMember(Name = "remainingSeconds")] public int RemainingSeconds;
+        [DataMember(Name = "expiresAtUnix")] public long ExpiresAtUnix;
+        [DataMember(Name = "expiresAtUtc")] public string ExpiresAtUtc = "";
+        [DataMember(Name = "badgeText")] public string BadgeText = "";
+        [DataMember(Name = "style")] public string Style = "";
+        [DataMember(Name = "pid")] public int Pid;
+
+        // Local monotonic anchor captured when the SSE snapshot arrived (never serialized).
+        internal DateTime ReceivedAtUtc = DateTime.MinValue;
+
+        [OnDeserializing]
+        void OnDeserializing(StreamingContext context) {
+            Tier = "free";
+            Ticket = "";
+            RemainingSeconds = 0;
+            ExpiresAtUnix = 0;
+            ExpiresAtUtc = "";
+            BadgeText = "";
+            Style = "";
+            Pid = 0;
+            ReceivedAtUtc = DateTime.MinValue;
+        }
+    }
+
+    [DataContract]
     internal sealed class ApiSnapshot {
         [DataMember(Name = "schema")] public int Schema;
         [DataMember(Name = "generatedAtUtc")] public string GeneratedAtUtc;
         [DataMember(Name = "appVersion")] public string AppVersion;
         [DataMember(Name = "deviceCount")] public int DeviceCount;
         [DataMember(Name = "visualPreferences")] public ApiVisualPreferences VisualPreferences;
+        [DataMember(Name = "supporterSession")] public ApiSupporterSession SupporterSession;
         [DataMember(Name = "devices")] public List<ApiDeviceSnapshot> Devices;
+    }
+
+    // OpenUI-inspired semantic design tokens (declarative color & surface variables, zero scripts).
+    [DataContract]
+    internal sealed class SkinTokens {
+        [DataMember(Name = "surface")] public string Surface;
+        [DataMember(Name = "surfaceElevated")] public string SurfaceElevated;
+        [DataMember(Name = "surfaceSubtle")] public string SurfaceSubtle;
+        [DataMember(Name = "border")] public string Border;
+        [DataMember(Name = "borderStrong")] public string BorderStrong;
+        [DataMember(Name = "textPrimary")] public string TextPrimary;
+        [DataMember(Name = "textSecondary")] public string TextSecondary;
+        [DataMember(Name = "textMuted")] public string TextMuted;
+        [DataMember(Name = "accent")] public string Accent;
+        [DataMember(Name = "accentSoft")] public string AccentSoft;
+        [DataMember(Name = "success")] public string Success;
+        [DataMember(Name = "warning")] public string Warning;
+        [DataMember(Name = "danger")] public string Danger;
+        [DataMember(Name = "charging")] public string Charging;
+        [DataMember(Name = "glassHighlight")] public string GlassHighlight;
+        [DataMember(Name = "glassInnerRim")] public string GlassInnerRim;
+
+        internal bool TryGetToken(string name, out string rawValue) {
+            rawValue = null;
+            if (String.IsNullOrWhiteSpace(name)) return false;
+            string k = name.Trim().ToLowerInvariant();
+            switch (k) {
+                case "surface": rawValue = Surface; break;
+                case "surfaceelevated": rawValue = SurfaceElevated; break;
+                case "surfacesubtle": rawValue = SurfaceSubtle; break;
+                case "border": rawValue = Border; break;
+                case "borderstrong": rawValue = BorderStrong; break;
+                case "textprimary": rawValue = TextPrimary; break;
+                case "textsecondary": rawValue = TextSecondary; break;
+                case "textmuted": rawValue = TextMuted; break;
+                case "accent": rawValue = Accent; break;
+                case "accentsoft": rawValue = AccentSoft; break;
+                case "success": rawValue = Success; break;
+                case "warning": rawValue = Warning; break;
+                case "danger": rawValue = Danger; break;
+                case "charging": rawValue = Charging; break;
+                case "glasshighlight": rawValue = GlassHighlight; break;
+                case "glassinnerrim": rawValue = GlassInnerRim; break;
+                default: return false;
+            }
+            return !String.IsNullOrWhiteSpace(rawValue);
+        }
     }
 
     [DataContract]
@@ -122,9 +198,14 @@ namespace MyFinderSkinWidget {
         [DataMember(Name = "backgroundEnd")] public string BackgroundEnd;
         [DataMember(Name = "gradientAngle")] public float GradientAngle;
         [DataMember(Name = "innerHighlightColor")] public string InnerHighlightColor;
+        [DataMember(Name = "innerRimColor")] public string InnerRimColor;
         [DataMember(Name = "borderColor")] public string BorderColor;
         [DataMember(Name = "borderWidth")] public float BorderWidth;
         [DataMember(Name = "shadowOpacity")] public int ShadowOpacity;
+        [DataMember(Name = "texture")] public string Texture;
+        [DataMember(Name = "textureOpacity")] public float TextureOpacity;
+        [DataMember(Name = "effect")] public string Effect;
+        [DataMember(Name = "prismBorder")] public bool PrismBorder;
 
         [OnDeserializing]
         void OnDeserializing(StreamingContext context) {
@@ -134,9 +215,14 @@ namespace MyFinderSkinWidget {
             BackgroundEnd = null;
             GradientAngle = 135f;
             InnerHighlightColor = null;
+            InnerRimColor = null;
             BorderColor = "transparent";
             BorderWidth = 0f;
             ShadowOpacity = 0;
+            Texture = "none";
+            TextureOpacity = 0.16f;
+            Effect = "none";
+            PrismBorder = false;
         }
     }
 
@@ -238,12 +324,15 @@ namespace MyFinderSkinWidget {
     internal sealed class SkinDocument {
         [DataMember(Name = "$schema")] public string SchemaRef;
         [DataMember(Name = "schema")] public int Schema;
+        [DataMember(Name = "schemaVersion")] public string SchemaVersion;
+        [DataMember(Name = "tier")] public string Tier;
         [DataMember(Name = "id")] public string Id;
         [DataMember(Name = "name")] public string Name;
         [DataMember(Name = "category")] public string Category;
         [DataMember(Name = "tag")] public string Tag;
         [DataMember(Name = "author")] public string Author;
         [DataMember(Name = "description")] public string Description;
+        [DataMember(Name = "tokens")] public SkinTokens Tokens;
         [DataMember(Name = "canvas")] public SkinCanvas Canvas;
         [DataMember(Name = "layout")] public SkinLayout Layout;
         [DataMember(Name = "elements")] public List<SkinElement> Elements;
@@ -252,7 +341,10 @@ namespace MyFinderSkinWidget {
         [OnDeserializing]
         void OnDeserializing(StreamingContext context) {
             Schema = 1;
+            SchemaVersion = null;
+            Tier = "free";
             Category = "card";
+            Tokens = null;
             Canvas = new SkinCanvas();
             Layout = new SkinLayout();
             Elements = new List<SkinElement>();
@@ -319,7 +411,54 @@ namespace MyFinderSkinWidget {
             return s == "auto" || s == "level" || s == "charging" || s == "low";
         }
 
-        internal static Color Resolve(string raw, ApiDeviceSnapshot dev, List<SkinColorStop> stops, Color fallback) {
+        internal static bool IsDesignTokenReference(string raw) {
+            if (String.IsNullOrWhiteSpace(raw)) return false;
+            string s = raw.Trim();
+            if (s.Length < 2 || s.Length > 32 || s[0] != '$') return false;
+            for (int i = 1; i < s.Length; i++) {
+                char c = s[i];
+                if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-')) return false;
+            }
+            return true;
+        }
+
+        internal static string ExpandDesignToken(string raw, SkinTokens tokens) {
+            if (!IsDesignTokenReference(raw)) return raw;
+            string key = raw.Trim().Substring(1);
+            string resolved;
+            if (tokens != null && tokens.TryGetToken(key, out resolved) && !IsDesignTokenReference(resolved)) {
+                return resolved;
+            }
+            switch (key.ToLowerInvariant()) {
+                case "surface": return "#12161FE4";
+                case "surfaceelevated": return "#1C2332EC";
+                case "surfacesubtle": return "#FFFFFF12";
+                case "border": return "#FFFFFF24";
+                case "borderstrong": return "#FFFFFF42";
+                case "textprimary": return "#F8FAFCFF";
+                case "textsecondary": return "#CBD5E1E6";
+                case "textmuted": return "#94A3B8CC";
+                case "accent": return "#38BDF8FF";
+                case "accentsoft": return "#38BDF824";
+                case "success": return "#22C55EFF";
+                case "warning": return "#F59E0BFF";
+                case "danger": return "#EF4444FF";
+                case "charging": return "#34D399FF";
+                case "glasshighlight": return "#FFFFFF34";
+                case "glassinnerrim": return "#FFFFFF18";
+                default: return null;
+            }
+        }
+
+        internal static bool TryParseColorOrToken(string raw, SkinTokens tokens, out Color color) {
+            color = Color.Transparent;
+            if (String.IsNullOrWhiteSpace(raw)) return false;
+            string expanded = ExpandDesignToken(raw, tokens);
+            if (String.IsNullOrWhiteSpace(expanded)) return false;
+            return TryParseHex(expanded, out color);
+        }
+
+        internal static Color Resolve(string raw, ApiDeviceSnapshot dev, List<SkinColorStop> stops, Color fallback, SkinTokens tokens = null) {
             if (dev != null && stops != null && stops.Count > 0 && dev.Percent.HasValue) {
                 int pct = Math.Max(0, Math.Min(100, dev.Percent.Value));
                 Color? matched = null;
@@ -327,7 +466,7 @@ namespace MyFinderSkinWidget {
                 for (int i = 0; i < stops.Count; i++) {
                     var st = stops[i];
                     Color c;
-                    if (st != null && pct <= st.At && st.At < bestAt && TryParseHex(st.Color, out c)) {
+                    if (st != null && pct <= st.At && st.At < bestAt && TryParseColorOrToken(st.Color, tokens, out c)) {
                         bestAt = st.At;
                         matched = c;
                     }
@@ -336,7 +475,9 @@ namespace MyFinderSkinWidget {
             }
 
             if (String.IsNullOrWhiteSpace(raw)) return fallback;
-            string s = raw.Trim();
+            string expanded = ExpandDesignToken(raw, tokens);
+            if (String.IsNullOrWhiteSpace(expanded)) return fallback;
+            string s = expanded.Trim();
             if (IsSemanticToken(s)) {
                 return ResolveSemantic(s.ToLowerInvariant(), dev, fallback);
             }
@@ -759,6 +900,8 @@ namespace MyFinderSkinWidget {
         static readonly string[] ValidElementTypes = { "rect", "pill", "text", "bar", "ring", "icon", "image", "line", "brackets", "dots" };
         static readonly string[] ValidAnchors = { "topleft", "topright", "bottomleft", "bottomright" };
         static readonly string[] ValidVisibleWhen = { "any", "online", "offline", "charging", "notcharging", "low", "notfirst", "hasbuds", "nobuds", "hasdpi", "nodpi" };
+        static readonly string[] ValidCanvasTextures = { "none", "noise", "ceramic", "brushedmetal", "carbon", "acousticmesh", "splitflap" };
+        static readonly string[] ValidCanvasEffects = { "none", "champagnegold", "prismsweep", "starpetals", "hudreticle", "acousticwave", "holoprism", "splitflaprail", "neobrutalframe" };
 
         internal static bool TryLoadFromFile(string path, out LoadedSkin skin, out string error) {
             skin = null;
@@ -854,10 +997,30 @@ namespace MyFinderSkinWidget {
 
         static bool ValidateAndNormalize(SkinDocument doc, List<string> warnings, out string error) {
             error = null;
-            if (doc.Schema != 1) {
-                error = "不支持的皮肤 Schema 版本（仅支持 schema: 1）";
+            bool isV12 = false;
+            if (!String.IsNullOrWhiteSpace(doc.SchemaVersion)) {
+                string sv = SkinSecurity.SanitizeUntrustedText(doc.SchemaVersion, 16).Trim();
+                if (sv != "1" && sv != "1.0" && sv != "1.1" && sv != "1.2") {
+                    if (sv.StartsWith("1.", StringComparison.Ordinal)) {
+                        warnings.Add("schemaVersion 前向降级兼容: " + sv);
+                        isV12 = true;
+                    } else {
+                        error = "不支持的皮肤 Schema 版本: " + sv;
+                        return false;
+                    }
+                } else {
+                    isV12 = sv == "1.2";
+                }
+                doc.SchemaVersion = sv;
+            }
+            if (doc.Schema != 1 && !(doc.Schema == 0 && isV12)) {
+                error = "不支持的皮肤 Schema 版本（仅支持 schema: 1 或 schemaVersion: 1.2）";
                 return false;
             }
+            if (doc.Schema == 0) doc.Schema = 1;
+            string tier = (doc.Tier ?? "free").Trim().ToLowerInvariant();
+            doc.Tier = (tier == "supporter" || tier == "collector") ? "supporter" : "free";
+
             string cleanId = SkinSecurity.SanitizeUntrustedText(doc.Id ?? "", 48);
             if (String.IsNullOrWhiteSpace(doc.Name)) {
                 string fallbackName = cleanId.Length > 0 ? cleanId : "custom-skin";
@@ -878,8 +1041,10 @@ namespace MyFinderSkinWidget {
             if (doc.Elements == null) doc.Elements = new List<SkinElement>();
             if (doc.DeviceTemplate == null) doc.DeviceTemplate = new List<SkinElement>();
 
+            if (!ValidateTokens(doc.Tokens, out error)) return false;
+
             // Strict finite float check on canvas
-            if (!SkinSecurity.IsFinite(doc.Canvas.CornerRadius) || !SkinSecurity.IsFinite(doc.Canvas.BorderWidth) || !SkinSecurity.IsFinite(doc.Canvas.GradientAngle)) {
+            if (!SkinSecurity.IsFinite(doc.Canvas.CornerRadius) || !SkinSecurity.IsFinite(doc.Canvas.BorderWidth) || !SkinSecurity.IsFinite(doc.Canvas.GradientAngle) || !SkinSecurity.IsFinite(doc.Canvas.TextureOpacity)) {
                 error = "canvas 包含非法的 NaN/Infinity 数值";
                 return false;
             }
@@ -887,20 +1052,40 @@ namespace MyFinderSkinWidget {
             doc.Canvas.CornerRadius = Math.Max(0f, Math.Min(128f, doc.Canvas.CornerRadius));
             doc.Canvas.BorderWidth = Math.Max(0f, Math.Min(8f, doc.Canvas.BorderWidth));
             doc.Canvas.ShadowOpacity = Math.Max(0, Math.Min(100, doc.Canvas.ShadowOpacity));
+            doc.Canvas.TextureOpacity = Math.Max(0f, Math.Min(0.65f, doc.Canvas.TextureOpacity));
+
+            string tex = (doc.Canvas.Texture ?? "none").Trim().ToLowerInvariant();
+            if (Array.IndexOf(ValidCanvasTextures, tex) < 0) {
+                warnings.Add("canvas.texture 未知，已前向降级为 none: " + doc.Canvas.Texture);
+                tex = "none";
+            }
+            doc.Canvas.Texture = tex;
+
+            string eff = (doc.Canvas.Effect ?? "none").Trim().ToLowerInvariant();
+            if (Array.IndexOf(ValidCanvasEffects, eff) < 0) {
+                warnings.Add("canvas.effect 未知，已前向降级为 none: " + doc.Canvas.Effect);
+                eff = "none";
+            }
+            doc.Canvas.Effect = eff;
+
             Color tmp;
-            if (!String.IsNullOrWhiteSpace(doc.Canvas.Background) && !SkinColorParser.TryParseHex(doc.Canvas.Background, out tmp)) {
-                error = "canvas.background 颜色格式无效（请使用 #RRGGBB、#RRGGBBAA 或 transparent）: " + doc.Canvas.Background;
+            if (!String.IsNullOrWhiteSpace(doc.Canvas.Background) && !SkinColorParser.TryParseColorOrToken(doc.Canvas.Background, doc.Tokens, out tmp)) {
+                error = "canvas.background 颜色格式无效（请使用 #RRGGBB、#RRGGBBAA、transparent 或 $token）: " + doc.Canvas.Background;
                 return false;
             }
-            if (!String.IsNullOrWhiteSpace(doc.Canvas.BackgroundEnd) && !SkinColorParser.TryParseHex(doc.Canvas.BackgroundEnd, out tmp)) {
+            if (!String.IsNullOrWhiteSpace(doc.Canvas.BackgroundEnd) && !SkinColorParser.TryParseColorOrToken(doc.Canvas.BackgroundEnd, doc.Tokens, out tmp)) {
                 error = "canvas.backgroundEnd 颜色格式无效: " + doc.Canvas.BackgroundEnd;
                 return false;
             }
-            if (!String.IsNullOrWhiteSpace(doc.Canvas.InnerHighlightColor) && !SkinColorParser.TryParseHex(doc.Canvas.InnerHighlightColor, out tmp)) {
+            if (!String.IsNullOrWhiteSpace(doc.Canvas.InnerHighlightColor) && !SkinColorParser.TryParseColorOrToken(doc.Canvas.InnerHighlightColor, doc.Tokens, out tmp)) {
                 error = "canvas.innerHighlightColor 颜色格式无效: " + doc.Canvas.InnerHighlightColor;
                 return false;
             }
-            if (!String.IsNullOrWhiteSpace(doc.Canvas.BorderColor) && !SkinColorParser.TryParseHex(doc.Canvas.BorderColor, out tmp)) {
+            if (!String.IsNullOrWhiteSpace(doc.Canvas.InnerRimColor) && !SkinColorParser.TryParseColorOrToken(doc.Canvas.InnerRimColor, doc.Tokens, out tmp)) {
+                error = "canvas.innerRimColor 颜色格式无效: " + doc.Canvas.InnerRimColor;
+                return false;
+            }
+            if (!String.IsNullOrWhiteSpace(doc.Canvas.BorderColor) && !SkinColorParser.TryParseColorOrToken(doc.Canvas.BorderColor, doc.Tokens, out tmp)) {
                 error = "canvas.borderColor 颜色格式无效: " + doc.Canvas.BorderColor;
                 return false;
             }
@@ -924,8 +1109,14 @@ namespace MyFinderSkinWidget {
             if (mode == "absolute") {
                 if (doc.Canvas.Width < 32 || doc.Canvas.Width > SkinSecurity.MaxCanvasDimension ||
                     doc.Canvas.Height < 20 || doc.Canvas.Height > SkinSecurity.MaxCanvasDimension) {
-                    error = "absolute 模式要求 canvas.width (32..2048) 与 canvas.height (20..2048)";
-                    return false;
+                    if (isV12) {
+                        doc.Canvas.Width = Math.Max(32, Math.Min(SkinSecurity.MaxCanvasDimension, doc.Canvas.Width > 0 ? doc.Canvas.Width : 240));
+                        doc.Canvas.Height = Math.Max(20, Math.Min(SkinSecurity.MaxCanvasDimension, doc.Canvas.Height > 0 ? doc.Canvas.Height : 64));
+                        warnings.Add("absolute 模式尺寸已自动钳位至合法范围");
+                    } else {
+                        error = "absolute 模式要求 canvas.width (32..2048) 与 canvas.height (20..2048)";
+                        return false;
+                    }
                 }
             } else {
                 doc.Canvas.Width = Math.Max(0, Math.Min(SkinSecurity.MaxCanvasDimension, doc.Canvas.Width));
@@ -947,8 +1138,8 @@ namespace MyFinderSkinWidget {
                 return false;
             }
 
-            if (!ValidateElementList(doc.Elements, "elements", warnings, out error)) return false;
-            if (!ValidateElementList(doc.DeviceTemplate, "deviceTemplate", warnings, out error)) return false;
+            if (!ValidateElementList(doc.Elements, "elements", doc.Tokens, isV12, warnings, out error)) return false;
+            if (!ValidateElementList(doc.DeviceTemplate, "deviceTemplate", doc.Tokens, isV12, warnings, out error)) return false;
 
             // Global sub-primitive DoS budget check (accounts for bar.segments, ring.ticks, dots cols*rows, brackets)
             int rootSubCost = 0;
@@ -963,13 +1154,38 @@ namespace MyFinderSkinWidget {
             return true;
         }
 
-        static bool ValidateElementList(List<SkinElement> list, string field, List<string> warnings, out string error) {
+        static bool ValidateTokens(SkinTokens tokens, out string error) {
+            error = null;
+            if (tokens == null) return true;
+            string[] names = {
+                "surface", "surfaceElevated", "surfaceSubtle", "border", "borderStrong",
+                "textPrimary", "textSecondary", "textMuted", "accent", "accentSoft",
+                "success", "warning", "danger", "charging", "glassHighlight", "glassInnerRim"
+            };
+            for (int i = 0; i < names.Length; i++) {
+                string raw;
+                if (!tokens.TryGetToken(names[i], out raw)) continue;
+                Color c;
+                if (!SkinColorParser.TryParseHex(raw, out c)) {
+                    error = "tokens." + names[i] + " 颜色格式无效（请使用 #RRGGBB、#RRGGBBAA 或 transparent）: " + raw;
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        static bool ValidateElementList(List<SkinElement> list, string field, SkinTokens tokens, bool allowForwardDegrade, List<string> warnings, out string error) {
             error = null;
             for (int i = 0; i < list.Count; i++) {
                 var el = list[i];
                 if (el == null) { error = field + "[" + i + "] 不能为空"; return false; }
                 string t = (el.Type ?? "").Trim().ToLowerInvariant();
                 if (Array.IndexOf(ValidElementTypes, t) < 0) {
+                    if (allowForwardDegrade && !String.IsNullOrWhiteSpace(t)) {
+                        warnings.Add(field + "[" + i + "].type 未知，已前向静默降级忽略: " + el.Type);
+                        el.Type = "noop";
+                        continue;
+                    }
                     error = field + "[" + i + "].type 无效: " + el.Type;
                     return false;
                 }
@@ -991,6 +1207,10 @@ namespace MyFinderSkinWidget {
                 }
                 el.Anchor = anc;
 
+                el.X = Math.Max(-SkinSecurity.MaxCanvasDimension, Math.Min(SkinSecurity.MaxCanvasDimension, el.X));
+                el.Y = Math.Max(-SkinSecurity.MaxCanvasDimension, Math.Min(SkinSecurity.MaxCanvasDimension, el.Y));
+                el.Width = Math.Max(0f, Math.Min(SkinSecurity.MaxCanvasDimension, el.Width));
+                el.Height = Math.Max(0f, Math.Min(SkinSecurity.MaxCanvasDimension, el.Height));
                 el.Opacity = Math.Max(0f, Math.Min(1f, el.Opacity));
                 el.HaloWidth = Math.Max(0f, Math.Min(SkinSecurity.MaxHaloWidth, el.HaloWidth));
                 el.FontSize = Math.Max(7f, Math.Min(96f, el.FontSize > 0 ? el.FontSize : 13f));
@@ -1012,14 +1232,14 @@ namespace MyFinderSkinWidget {
                 }
                 el.VisibleWhen = vw;
 
-                if (!ValidateOptionalColor(el.Fill, field + "[" + i + "].fill", out error)) return false;
-                if (!ValidateOptionalColor(el.FillEnd, field + "[" + i + "].fillEnd", out error)) return false;
-                if (!ValidateOptionalColor(el.Stroke, field + "[" + i + "].stroke", out error)) return false;
-                if (!ValidateOptionalColor(el.Color, field + "[" + i + "].color", out error)) return false;
-                if (!ValidateOptionalColor(el.TrackColor, field + "[" + i + "].trackColor", out error)) return false;
-                if (!ValidateOptionalColor(el.LowColor, field + "[" + i + "].lowColor", out error)) return false;
-                if (!ValidateOptionalColor(el.ChargingColor, field + "[" + i + "].chargingColor", out error)) return false;
-                if (!ValidateOptionalColor(el.HaloColor, field + "[" + i + "].haloColor", out error)) return false;
+                if (!ValidateOptionalColor(el.Fill, field + "[" + i + "].fill", tokens, out error)) return false;
+                if (!ValidateOptionalColor(el.FillEnd, field + "[" + i + "].fillEnd", tokens, out error)) return false;
+                if (!ValidateOptionalColor(el.Stroke, field + "[" + i + "].stroke", tokens, out error)) return false;
+                if (!ValidateOptionalColor(el.Color, field + "[" + i + "].color", tokens, out error)) return false;
+                if (!ValidateOptionalColor(el.TrackColor, field + "[" + i + "].trackColor", tokens, out error)) return false;
+                if (!ValidateOptionalColor(el.LowColor, field + "[" + i + "].lowColor", tokens, out error)) return false;
+                if (!ValidateOptionalColor(el.ChargingColor, field + "[" + i + "].chargingColor", tokens, out error)) return false;
+                if (!ValidateOptionalColor(el.HaloColor, field + "[" + i + "].haloColor", tokens, out error)) return false;
                 el.FontFamily = SkinSecurity.SanitizeUntrustedText(String.IsNullOrWhiteSpace(el.FontFamily) ? "Segoe UI" : el.FontFamily, 64);
                 if (el.FontFamily.Length == 0) el.FontFamily = "Segoe UI";
                 if (el.ColorStops != null) {
@@ -1030,7 +1250,7 @@ namespace MyFinderSkinWidget {
                     for (int s = 0; s < el.ColorStops.Count; s++) {
                         var stop = el.ColorStops[s];
                         Color c;
-                        if (stop == null || !SkinColorParser.TryParseHex(stop.Color, out c)) {
+                        if (stop == null || !SkinColorParser.TryParseColorOrToken(stop.Color, tokens, out c)) {
                             error = field + "[" + i + "].colorStops[" + s + "].color 无效";
                             return false;
                         }
@@ -1040,16 +1260,119 @@ namespace MyFinderSkinWidget {
             return true;
         }
 
-        static bool ValidateOptionalColor(string raw, string path, out string error) {
+        static bool ValidateOptionalColor(string raw, string path, SkinTokens tokens, out string error) {
             error = null;
             if (String.IsNullOrWhiteSpace(raw)) return true;
             if (SkinColorParser.IsSemanticToken(raw)) return true;
             Color c;
-            if (!SkinColorParser.TryParseHex(raw, out c)) {
-                error = path + " 颜色格式无效（请使用 #RRGGBB、#RRGGBBAA、transparent 或 auto/level/charging/low）: " + raw;
+            if (!SkinColorParser.TryParseColorOrToken(raw, tokens, out c)) {
+                error = path + " 颜色格式无效（请使用 #RRGGBB、#RRGGBBAA、transparent、$token 或 auto/level/charging/low）: " + raw;
                 return false;
             }
             return true;
+        }
+    }
+
+    // Anti-rename supporter entitlement evaluator:
+    // High-tier collector textures/effects/skins require a live memory-backed session ticket from LocalApiServer.
+    internal struct SkinEntitlementDecision {
+        internal string EffectiveTier; // "free" | "trial" | "supporter"
+        internal bool RequiresCollectorEntitlement;
+        internal bool CollectorFeaturesActive;
+        internal bool DowngradedToStaticGlass;
+        internal int TrialRemainingSeconds;
+        internal string TrialBadgeText;
+    }
+
+    internal static class SkinEntitlementGate {
+        internal static bool IsCollectorTexture(string texture) {
+            if (String.IsNullOrWhiteSpace(texture)) return false;
+            string t = texture.Trim().ToLowerInvariant();
+            return t == "carbon" || t == "brushedmetal" || t == "acousticmesh" || t == "splitflap";
+        }
+
+        internal static bool IsCollectorEffect(string effect) {
+            if (String.IsNullOrWhiteSpace(effect)) return false;
+            string e = effect.Trim().ToLowerInvariant();
+            return e != "none" && e.Length > 0;
+        }
+
+        internal static bool SkinRequestsCollectorEntitlement(LoadedSkin skin) {
+            if (skin == null || skin.Document == null) return false;
+            var doc = skin.Document;
+            if (String.Equals(doc.Tier, "supporter", StringComparison.OrdinalIgnoreCase)) return true;
+            if (!String.IsNullOrEmpty(doc.Id) && doc.Id.StartsWith("supporter-", StringComparison.OrdinalIgnoreCase)) return true;
+            if (!String.IsNullOrEmpty(skin.SourcePath)) {
+                string fn = Path.GetFileName(skin.SourcePath) ?? "";
+                if (fn.StartsWith("supporter-", StringComparison.OrdinalIgnoreCase)) return true;
+            }
+            if (doc.Canvas != null) {
+                if (doc.Canvas.PrismBorder) return true;
+                if (IsCollectorTexture(doc.Canvas.Texture)) return true;
+                if (IsCollectorEffect(doc.Canvas.Effect)) return true;
+            }
+            return false;
+        }
+
+        internal static string FormatTrialBadge(int remainingSeconds) {
+            int s = Math.Max(0, remainingSeconds);
+            string mm = (s / 60).ToString("00", CultureInfo.InvariantCulture);
+            string ss = (s % 60).ToString("00", CultureInfo.InvariantCulture);
+            return "典藏试装 · " + mm + ":" + ss;
+        }
+
+        internal static bool HasValidMemoryTicket(ApiSnapshot snapshot, DateTime nowUtc, out string tier, out int remainingSeconds, out string badgeText) {
+            tier = "free";
+            remainingSeconds = 0;
+            badgeText = "";
+            if (snapshot == null || snapshot.SupporterSession == null) return false;
+            var sess = snapshot.SupporterSession;
+            string rawTier = (sess.Tier ?? "").Trim().ToLowerInvariant();
+            if (rawTier != "supporter" && rawTier != "trial") return false;
+            if (String.IsNullOrWhiteSpace(sess.Ticket) || sess.Ticket.Trim().Length < 16) return false;
+
+            DateTime expiresUtc = DateTime.MinValue;
+            bool hasExpiry = !String.IsNullOrWhiteSpace(sess.ExpiresAtUtc)
+                && DateTime.TryParse(sess.ExpiresAtUtc, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out expiresUtc);
+
+            if (rawTier == "supporter") {
+                if (hasExpiry && nowUtc > expiresUtc.AddMinutes(5)) return false;
+                tier = "supporter";
+                return true;
+            }
+
+            // Trial tier: enforce strict countdown without allowing clock rollback extension.
+            int rem = Math.Max(0, sess.RemainingSeconds);
+            if (sess.ReceivedAtUtc != DateTime.MinValue) {
+                double elapsed = Math.Max(0.0, (nowUtc - sess.ReceivedAtUtc).TotalSeconds);
+                rem = Math.Max(0, rem - (int)Math.Floor(elapsed));
+            }
+            if (hasExpiry) {
+                int wallRem = Math.Max(0, (int)Math.Ceiling((expiresUtc - nowUtc).TotalSeconds));
+                rem = Math.Min(rem, wallRem);
+            }
+            if (rem <= 0) return false;
+            tier = "trial";
+            remainingSeconds = rem;
+            badgeText = FormatTrialBadge(rem);
+            return true;
+        }
+
+        internal static SkinEntitlementDecision Evaluate(LoadedSkin skin, ApiSnapshot snapshot, ApiConnectionState connectionState, DateTime nowUtc) {
+            bool requires = SkinRequestsCollectorEntitlement(skin);
+            string tier = "free";
+            int rem = 0;
+            string badge = "";
+            bool hasTicket = connectionState == ApiConnectionState.Connected && HasValidMemoryTicket(snapshot, nowUtc, out tier, out rem, out badge);
+            bool active = hasTicket && (tier == "supporter" || tier == "trial");
+            return new SkinEntitlementDecision {
+                EffectiveTier = active ? tier : "free",
+                RequiresCollectorEntitlement = requires,
+                CollectorFeaturesActive = active,
+                DowngradedToStaticGlass = requires && !active,
+                TrialRemainingSeconds = active && tier == "trial" ? rem : 0,
+                TrialBadgeText = active && tier == "trial" ? badge : ""
+            };
         }
     }
 

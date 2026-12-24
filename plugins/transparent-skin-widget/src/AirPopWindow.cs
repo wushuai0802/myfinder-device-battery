@@ -1,0 +1,659 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
+using System.Globalization;
+using System.Windows.Forms;
+
+namespace MyFinderSkinWidget {
+    internal enum AirPopEdge {
+        RightBottom = 0,
+        LeftBottom = 1,
+        RightTop = 2,
+        LeftTop = 3
+    }
+
+    internal enum AirPopPhase {
+        Hidden = 0,
+        Entering = 1,
+        Visible = 2,
+        Exiting = 3
+    }
+
+    internal sealed class AirPopPayload {
+        internal string EventType; // "device_connected" | "charging_started" | "battery_full"
+        internal string DeviceId;
+        internal string DeviceName;
+        internal string DeviceKind;
+        internal int? Percent;
+        internal bool Charging;
+        internal ApiBudsSnapshot Buds;
+        internal Bitmap DevicePhoto;
+        internal string EntitlementTier; // "free" | "trial" | "supporter"
+        internal int TrialRemainingSeconds;
+        internal string TrialBadgeText;
+    }
+
+    // W3C open-ui Collision Flip & Shift placement for multi-monitor, negative coordinates, and MyDockFinder safe zones.
+    internal static class AirPopPlacement {
+        internal const int DefaultMarginPx = 16;
+
+        internal static Rectangle ComputeSafeRect(
+            Size cardSize,
+            Rectangle workingArea,
+            Rectangle[] avoidRects,
+            AirPopEdge preferredEdge,
+            out AirPopEdge resolvedEdge,
+            int marginPx = DefaultMarginPx) {
+            int w = Math.Max(1, cardSize.Width);
+            int h = Math.Max(1, cardSize.Height);
+            int m = Math.Max(0, marginPx);
+
+            AirPopEdge[] order = BuildFlipOrder(preferredEdge);
+            Rectangle bestRect = Rectangle.Empty;
+            AirPopEdge bestEdge = preferredEdge;
+            long bestOverlapArea = Int64.MaxValue;
+
+            // Phase 1 (W3C open-ui Collision Flip): try preferred edge, then flip to opposite edges without shifting first.
+            for (int i = 0; i < order.Length; i++) {
+                AirPopEdge edge = order[i];
+                Point anchor = AnchorForEdge(edge, w, h, workingArea, m);
+                Rectangle candidate = ClampShiftToWorkArea(new Rectangle(anchor.X, anchor.Y, w, h), workingArea, m);
+                long overlap = TotalAvoidOverlapArea(candidate, avoidRects);
+                if (overlap == 0) {
+                    resolvedEdge = edge;
+                    return candidate;
+                }
+                if (overlap < bestOverlapArea) {
+                    bestOverlapArea = overlap;
+                    bestRect = candidate;
+                    bestEdge = edge;
+                }
+            }
+
+            // Phase 2 (W3C open-ui Collision Shift): if all flipped edges still collide, shift cleanly away from avoid zones.
+            for (int i = 0; i < order.Length; i++) {
+                AirPopEdge edge = order[i];
+                Point anchor = AnchorForEdge(edge, w, h, workingArea, m);
+                Rectangle candidate = ClampShiftToWorkArea(new Rectangle(anchor.X, anchor.Y, w, h), workingArea, m);
+                Rectangle shifted = TryShiftAwayFromAvoidRects(candidate, workingArea, avoidRects, edge, m);
+                long shiftedOverlap = TotalAvoidOverlapArea(shifted, avoidRects);
+                if (shiftedOverlap == 0) {
+                    resolvedEdge = edge;
+                    return shifted;
+                }
+                if (shiftedOverlap < bestOverlapArea) {
+                    bestOverlapArea = shiftedOverlap;
+                    bestRect = shifted;
+                    bestEdge = edge;
+                }
+            }
+
+            resolvedEdge = bestEdge;
+            return bestRect.IsEmpty
+                ? ClampShiftToWorkArea(new Rectangle(workingArea.Right - w - m, workingArea.Bottom - h - m, w, h), workingArea, m)
+                : bestRect;
+        }
+
+        internal static Point ApplySlideOffset(Rectangle targetRect, AirPopEdge edge, float visibleFraction, int slideDistancePx = 36) {
+            float hiddenFraction = 1f - SkinAnimationMath.Clamp01(visibleFraction);
+            int delta = (int)Math.Round(hiddenFraction * Math.Max(8, slideDistancePx));
+            bool isLeft = edge == AirPopEdge.LeftBottom || edge == AirPopEdge.LeftTop;
+            return new Point(isLeft ? targetRect.X - delta : targetRect.X + delta, targetRect.Y);
+        }
+
+        static AirPopEdge[] BuildFlipOrder(AirPopEdge preferred) {
+            switch (preferred) {
+                case AirPopEdge.LeftBottom:
+                    return new[] { AirPopEdge.LeftBottom, AirPopEdge.RightBottom, AirPopEdge.LeftTop, AirPopEdge.RightTop };
+                case AirPopEdge.RightTop:
+                    return new[] { AirPopEdge.RightTop, AirPopEdge.RightBottom, AirPopEdge.LeftTop, AirPopEdge.LeftBottom };
+                case AirPopEdge.LeftTop:
+                    return new[] { AirPopEdge.LeftTop, AirPopEdge.LeftBottom, AirPopEdge.RightTop, AirPopEdge.RightBottom };
+                default:
+                    return new[] { AirPopEdge.RightBottom, AirPopEdge.LeftBottom, AirPopEdge.RightTop, AirPopEdge.LeftTop };
+            }
+        }
+
+        static Point AnchorForEdge(AirPopEdge edge, int w, int h, Rectangle wa, int m) {
+            bool left = edge == AirPopEdge.LeftBottom || edge == AirPopEdge.LeftTop;
+            bool top = edge == AirPopEdge.RightTop || edge == AirPopEdge.LeftTop;
+            int x = left ? (wa.Left + m) : (wa.Right - w - m);
+            int y = top ? (wa.Top + m) : (wa.Bottom - h - m);
+            return new Point(x, y);
+        }
+
+        static Rectangle ClampShiftToWorkArea(Rectangle r, Rectangle wa, int m) {
+            int effM = (wa.Width > r.Width + m * 2) ? m : 0;
+            int effMy = (wa.Height > r.Height + m * 2) ? m : 0;
+            int minX = wa.Left + effM;
+            int maxX = Math.Max(minX, wa.Right - r.Width - effM);
+            int minY = wa.Top + effMy;
+            int maxY = Math.Max(minY, wa.Bottom - r.Height - effMy);
+            int x = Math.Max(minX, Math.Min(maxX, r.X));
+            int y = Math.Max(minY, Math.Min(maxY, r.Y));
+            return new Rectangle(x, y, r.Width, r.Height);
+        }
+
+        static Rectangle TryShiftAwayFromAvoidRects(Rectangle candidate, Rectangle wa, Rectangle[] avoidRects, AirPopEdge edge, int m) {
+            if (avoidRects == null || avoidRects.Length == 0) return candidate;
+            Rectangle cur = candidate;
+            bool preferUp = edge == AirPopEdge.RightBottom || edge == AirPopEdge.LeftBottom;
+            for (int i = 0; i < avoidRects.Length; i++) {
+                Rectangle av = avoidRects[i];
+                if (av.IsEmpty || !cur.IntersectsWith(av)) continue;
+                int yUp = av.Top - cur.Height - 8;
+                int yDown = av.Bottom + 8;
+                Rectangle tryUp = ClampShiftToWorkArea(new Rectangle(cur.X, yUp, cur.Width, cur.Height), wa, m);
+                Rectangle tryDown = ClampShiftToWorkArea(new Rectangle(cur.X, yDown, cur.Width, cur.Height), wa, m);
+                long ovUp = TotalAvoidOverlapArea(tryUp, avoidRects);
+                long ovDown = TotalAvoidOverlapArea(tryDown, avoidRects);
+                if (preferUp) {
+                    cur = ovUp <= ovDown ? tryUp : tryDown;
+                } else {
+                    cur = ovDown <= ovUp ? tryDown : tryUp;
+                }
+            }
+            return cur;
+        }
+
+        static long TotalAvoidOverlapArea(Rectangle rect, Rectangle[] avoidRects) {
+            if (avoidRects == null || avoidRects.Length == 0) return 0;
+            long area = 0;
+            for (int i = 0; i < avoidRects.Length; i++) {
+                Rectangle inter = Rectangle.Intersect(rect, avoidRects[i]);
+                if (!inter.IsEmpty && inter.Width > 0 && inter.Height > 0) {
+                    area += (long)inter.Width * inter.Height;
+                }
+            }
+            return area;
+        }
+    }
+
+    // Deterministic Air-Pop lifecycle state machine:
+    // - Auto-dismisses after 3.5s
+    // - Pause-on-Hover freezes countdown; mouse leave resumes with 1.2s grace
+    // - Manual close 'x' transitions straight to Exiting
+    // - Hidden state requests zero timers (0% idle CPU)
+    internal sealed class AirPopStateMachine {
+        internal const double DefaultAutoDismissMs = 3500.0;
+        internal const double HoverLeaveDismissMs = 1200.0;
+        internal const double EnterDurationMs = 220.0;
+        internal const double ExitDurationMs = 200.0;
+
+        DateTime phaseStartUtc;
+        DateTime dismissDeadlineUtc;
+        bool hovered;
+
+        internal AirPopPhase Phase { get; private set; }
+        internal AirPopPayload Payload { get; private set; }
+        internal bool IsHovered { get { return hovered; } }
+        internal float SlideProgress { get; private set; }
+        internal float OpacityProgress { get; private set; }
+        internal bool NeedsTimer { get { return Phase != AirPopPhase.Hidden; } }
+
+        internal static bool ShouldTriggerForMicroEvent(string eventType) {
+            if (String.IsNullOrWhiteSpace(eventType)) return false;
+            string t = eventType.Trim().ToLowerInvariant();
+            return t == "device_connected" || t == "charging_started";
+        }
+
+        internal void Show(AirPopPayload payload, DateTime nowUtc) {
+            if (payload == null) return;
+            Payload = payload;
+            hovered = false;
+            Phase = AirPopPhase.Entering;
+            phaseStartUtc = nowUtc;
+            dismissDeadlineUtc = nowUtc.AddMilliseconds(EnterDurationMs + DefaultAutoDismissMs);
+            SlideProgress = 0f;
+            OpacityProgress = 0f;
+        }
+
+        internal void SetHovered(bool isHovered, DateTime nowUtc) {
+            if (Phase == AirPopPhase.Hidden || Phase == AirPopPhase.Exiting) return;
+            if (hovered == isHovered) return;
+            hovered = isHovered;
+            if (!hovered) {
+                // Pause-on-Hover released: start 1.2s grace countdown before auto-dismiss.
+                dismissDeadlineUtc = nowUtc.AddMilliseconds(HoverLeaveDismissMs);
+            }
+        }
+
+        internal void DismissNow(DateTime nowUtc) {
+            if (Phase == AirPopPhase.Hidden || Phase == AirPopPhase.Exiting) return;
+            hovered = false;
+            Phase = AirPopPhase.Exiting;
+            phaseStartUtc = nowUtc;
+        }
+
+        internal bool Step(DateTime nowUtc) {
+            if (Phase == AirPopPhase.Hidden) {
+                SlideProgress = 0f;
+                OpacityProgress = 0f;
+                return false;
+            }
+            if (nowUtc < phaseStartUtc) {
+                phaseStartUtc = nowUtc;
+            }
+            double elapsed = Math.Max(0.0, (nowUtc - phaseStartUtc).TotalMilliseconds);
+            if (Phase == AirPopPhase.Entering) {
+                float t = SkinAnimationMath.Clamp01((float)(elapsed / EnterDurationMs));
+                SlideProgress = SkinAnimationMath.EaseOutCubic(t);
+                OpacityProgress = SlideProgress;
+                if (t >= 1f) {
+                    Phase = AirPopPhase.Visible;
+                    phaseStartUtc = nowUtc;
+                    if (!hovered) {
+                        dismissDeadlineUtc = nowUtc.AddMilliseconds(DefaultAutoDismissMs);
+                    }
+                }
+                return true;
+            }
+            if (Phase == AirPopPhase.Visible) {
+                SlideProgress = 1f;
+                OpacityProgress = 1f;
+                if (!hovered && nowUtc >= dismissDeadlineUtc) {
+                    Phase = AirPopPhase.Exiting;
+                    phaseStartUtc = nowUtc;
+                }
+                return true;
+            }
+            if (Phase == AirPopPhase.Exiting) {
+                float t = SkinAnimationMath.Clamp01((float)(elapsed / ExitDurationMs));
+                float remain = 1f - SkinAnimationMath.EaseInOutSine(t);
+                SlideProgress = remain;
+                OpacityProgress = remain;
+                if (t >= 1f) {
+                    Phase = AirPopPhase.Hidden;
+                    Payload = null;
+                    hovered = false;
+                    SlideProgress = 0f;
+                    OpacityProgress = 0f;
+                    return false;
+                }
+                return true;
+            }
+            return false;
+        }
+    }
+
+    internal static class AirPopRenderer {
+        internal static Size ComputeLogicalSize(AirPopPayload payload) {
+            bool hasBuds = payload != null && payload.Buds != null && payload.Buds.HasAnyReading;
+            return hasBuds ? new Size(318, 114) : new Size(302, 86);
+        }
+
+        internal static RectangleF GetCloseButtonRect(SizeF size) {
+            return new RectangleF(size.Width - 24f, 8f, 16f, 16f);
+        }
+
+        internal static void Paint(Graphics g, SizeF size, AirPopPayload payload, bool closeHovered, float animPhase) {
+            if (g == null || payload == null) return;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+
+            bool isCollector = String.Equals(payload.EntitlementTier, "supporter", StringComparison.OrdinalIgnoreCase)
+                || String.Equals(payload.EntitlementTier, "trial", StringComparison.OrdinalIgnoreCase);
+            bool isTrial = String.Equals(payload.EntitlementTier, "trial", StringComparison.OrdinalIgnoreCase);
+            bool hasBuds = payload.Buds != null && payload.Buds.HasAnyReading;
+
+            var rect = new RectangleF(
+                SkinRenderer.AlignHalfPixel(1f),
+                SkinRenderer.AlignHalfPixel(1f),
+                Math.Max(4f, (float)Math.Floor(size.Width) - 2f),
+                Math.Max(4f, (float)Math.Floor(size.Height) - 2f));
+            float radius = 16f;
+
+            using (var path = SkinRenderer.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius)) {
+                Color bg1 = isCollector ? Color.FromArgb(236, 16, 19, 30) : Color.FromArgb(232, 18, 24, 34);
+                Color bg2 = isCollector ? Color.FromArgb(240, 26, 22, 42) : Color.FromArgb(236, 24, 32, 46);
+                using (var lgb = new LinearGradientBrush(rect, bg1, bg2, 138f)) {
+                    g.FillPath(lgb, path);
+                }
+
+                // Subtle frosted noise texture cached once
+                var tex = SkinTextureCache.GetOrCreate("noise", isCollector ? 0.14f : 0.10f, false);
+                if (tex != null) g.FillPath(tex, path);
+
+                // Collector charging gold dust particles
+                if (isCollector && payload.Charging) {
+                    DrawChargingGoldDust(g, path, rect, animPhase);
+                }
+
+                // Dual-layer inner glass highlight
+                var innerRect = new RectangleF(rect.X + 1f, rect.Y + 1f, rect.Width - 2f, rect.Height - 2f);
+                using (var innerPath = SkinRenderer.RoundRect(innerRect.X, innerRect.Y, innerRect.Width, innerRect.Height, Math.Max(0f, radius - 1f)))
+                using (var rimPen = new Pen(isCollector ? Color.FromArgb(52, 245, 208, 138) : Color.FromArgb(34, 255, 255, 255), 1f)) {
+                    g.DrawPath(rimPen, innerPath);
+                }
+
+                if (isCollector) {
+                    using (var borderBrush = new LinearGradientBrush(rect, Color.FromArgb(220, 56, 189, 248), Color.FromArgb(220, 245, 208, 138), 28f)) {
+                        var cb = new ColorBlend(4) {
+                            Colors = new[] {
+                                Color.FromArgb(225, 56, 189, 248),
+                                Color.FromArgb(225, 167, 139, 250),
+                                Color.FromArgb(225, 244, 114, 182),
+                                Color.FromArgb(230, 245, 208, 138)
+                            },
+                            Positions = new[] { 0f, 0.35f, 0.70f, 1f }
+                        };
+                        borderBrush.InterpolationColors = cb;
+                        using (var pen = new Pen(borderBrush, 1.4f)) g.DrawPath(pen, path);
+                    }
+                } else {
+                    using (var pen = new Pen(Color.FromArgb(72, 255, 255, 255), 1f)) g.DrawPath(pen, path);
+                }
+            }
+
+            // Left device photo / vector icon stage
+            var stageRect = new RectangleF(14f, hasBuds ? 18f : 14f, 56f, 56f);
+            using (var stagePath = SkinRenderer.RoundRect(stageRect.X, stageRect.Y, stageRect.Width, stageRect.Height, 12f)) {
+                using (var br = new SolidBrush(Color.FromArgb(30, 255, 255, 255))) g.FillPath(br, stagePath);
+                using (var pen = new Pen(isCollector ? Color.FromArgb(62, 245, 208, 138) : Color.FromArgb(32, 255, 255, 255), 1f)) g.DrawPath(pen, stagePath);
+            }
+            if (payload.DevicePhoto != null && payload.DevicePhoto.Width > 0 && payload.DevicePhoto.Height > 0) {
+                double sc = Math.Min(46.0 / payload.DevicePhoto.Width, 46.0 / payload.DevicePhoto.Height);
+                float dw = Math.Max(1f, (float)(payload.DevicePhoto.Width * sc));
+                float dh = Math.Max(1f, (float)(payload.DevicePhoto.Height * sc));
+                g.DrawImage(payload.DevicePhoto, new RectangleF(stageRect.X + (stageRect.Width - dw) / 2f, stageRect.Y + (stageRect.Height - dh) / 2f, dw, dh));
+            } else {
+                DrawDeviceGlyph(g, payload.DeviceKind, new RectangleF(stageRect.X + 14f, stageRect.Y + 14f, 28f, 28f), isCollector ? Color.FromArgb(255, 245, 208, 138) : Color.FromArgb(255, 226, 232, 240));
+            }
+
+            // Header name & subtitle
+            string title = SkinSecurity.SanitizeUntrustedText(payload.DeviceName ?? "无线外设", 28);
+            string eventLabel = String.Equals(payload.EventType, "charging_started", StringComparison.OrdinalIgnoreCase) ? "⚡ 已接通电源 · 充电中"
+                : String.Equals(payload.EventType, "battery_full", StringComparison.OrdinalIgnoreCase) ? "✓ 电量已充满"
+                : "● 设备已连接";
+            float textX = 82f;
+            float textW = size.Width - textX - 32f;
+            DrawText(g, title, new RectangleF(textX, 13f, textW, 20f), 13f, true, Color.FromArgb(255, 248, 250, 252), StringAlignment.Near);
+            Color subCol = payload.Charging ? Color.FromArgb(255, 52, 211, 153) : Color.FromArgb(220, 148, 163, 184);
+            DrawText(g, eventLabel, new RectangleF(textX, 33f, textW, 16f), 10.5f, false, subCol, StringAlignment.Near);
+
+            // Battery content: TWS triple rings OR single progress bar + percent
+            if (hasBuds) {
+                float ringY = 55f;
+                DrawBudRing(g, new RectangleF(textX, ringY, 58f, 44f), "L", payload.Buds.Left, payload.Buds.LeftCharging);
+                DrawBudRing(g, new RectangleF(textX + 66f, ringY, 58f, 44f), "R", payload.Buds.Right, payload.Buds.RightCharging);
+                DrawBudRing(g, new RectangleF(textX + 132f, ringY, 58f, 44f), "仓", payload.Buds.Case, payload.Buds.CaseCharging);
+            } else {
+                int pct = payload.Percent.HasValue ? Math.Max(0, Math.Min(100, payload.Percent.Value)) : 0;
+                string pctStr = payload.Percent.HasValue ? (pct.ToString(CultureInfo.InvariantCulture) + "%") : "--";
+                Color barCol = payload.Charging ? Color.FromArgb(255, 52, 211, 153)
+                    : pct <= 15 ? Color.FromArgb(255, 239, 68, 68)
+                    : isCollector ? Color.FromArgb(255, 245, 208, 138) : Color.FromArgb(255, 56, 189, 248);
+                var barTrack = new RectangleF(textX, 58f, textW - 46f, 7f);
+                using (var tp = SkinRenderer.RoundRect(barTrack.X, barTrack.Y, barTrack.Width, barTrack.Height, 3.5f))
+                using (var tb = new SolidBrush(Color.FromArgb(52, 255, 255, 255))) g.FillPath(tb, tp);
+                if (payload.Percent.HasValue && pct > 0) {
+                    float fw = Math.Max(6f, barTrack.Width * pct / 100f);
+                    using (var fp = SkinRenderer.RoundRect(barTrack.X, barTrack.Y, fw, barTrack.Height, 3.5f))
+                    using (var fb = new SolidBrush(barCol)) g.FillPath(fb, fp);
+                }
+                DrawText(g, pctStr, new RectangleF(size.Width - 60f, 51f, 46f, 20f), 13.5f, true, barCol, StringAlignment.Far);
+            }
+
+            // Collector / Trial badge plaque
+            if (isCollector) {
+                string badge = isTrial
+                    ? (!String.IsNullOrEmpty(payload.TrialBadgeText) ? payload.TrialBadgeText : SkinEntitlementGate.FormatTrialBadge(payload.TrialRemainingSeconds))
+                    : "COLLECTOR";
+                float bw = isTrial ? 92f : 62f;
+                var br = new RectangleF(14f, size.Height - 20f, bw, 14f);
+                using (var bp = SkinRenderer.RoundRect(br.X, br.Y, br.Width, br.Height, 7f)) {
+                    using (var fill = new SolidBrush(Color.FromArgb(190, 42, 32, 16))) g.FillPath(fill, bp);
+                    using (var pen = new Pen(Color.FromArgb(180, 245, 208, 138), 0.9f)) g.DrawPath(pen, bp);
+                }
+                DrawText(g, badge, br, 8.5f, true, Color.FromArgb(255, 254, 243, 199), StringAlignment.Center);
+            }
+
+            // Subtle top-right '×' close hotspot
+            var closeRect = GetCloseButtonRect(size);
+            if (closeHovered) {
+                using (var cb = new SolidBrush(Color.FromArgb(58, 255, 255, 255))) {
+                    g.FillEllipse(cb, closeRect);
+                }
+            }
+            using (var xPen = new Pen(closeHovered ? Color.FromArgb(245, 255, 255, 255) : Color.FromArgb(145, 203, 213, 225), 1.3f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
+                float pad = 4.6f;
+                g.DrawLine(xPen, closeRect.Left + pad, closeRect.Top + pad, closeRect.Right - pad, closeRect.Bottom - pad);
+                g.DrawLine(xPen, closeRect.Right - pad, closeRect.Top + pad, closeRect.Left + pad, closeRect.Bottom - pad);
+            }
+        }
+
+        static void DrawChargingGoldDust(Graphics g, GraphicsPath clipPath, RectangleF rect, float phase) {
+            var saved = g.Save();
+            try {
+                g.SetClip(clipPath);
+                float[,] seeds = { { 0.18f, 0.28f, 2.2f }, { 0.42f, 0.72f, 1.8f }, { 0.68f, 0.24f, 2.5f }, { 0.84f, 0.66f, 2.0f }, { 0.54f, 0.44f, 1.6f } };
+                for (int i = 0; i < 5; i++) {
+                    float drift = (float)Math.Sin((phase + i * 0.21f) * Math.PI * 2.0) * 3.5f;
+                    float px = rect.Left + rect.Width * seeds[i, 0] + drift;
+                    float py = rect.Top + rect.Height * seeds[i, 1] - Math.Abs(drift) * 0.4f;
+                    float sz = seeds[i, 2];
+                    int a = 110 + (int)(Math.Abs(Math.Cos((phase + i * 0.3f) * Math.PI)) * 110);
+                    using (var br = new SolidBrush(Color.FromArgb(Math.Min(230, a), 253, 224, 138))) {
+                        g.FillEllipse(br, px, py, sz, sz);
+                    }
+                }
+            } finally {
+                g.Restore(saved);
+            }
+        }
+
+        static void DrawBudRing(Graphics g, RectangleF area, string label, int? percent, bool charging) {
+            float d = 28f;
+            var ringRect = new RectangleF(area.X + (area.Width - d) / 2f, area.Y, d, d);
+            using (var trackPen = new Pen(Color.FromArgb(60, 255, 255, 255), 3f)) {
+                g.DrawEllipse(trackPen, ringRect);
+            }
+            if (percent.HasValue) {
+                int p = Math.Max(0, Math.Min(100, percent.Value));
+                Color c = charging ? Color.FromArgb(255, 52, 211, 153)
+                    : p <= 15 ? Color.FromArgb(255, 239, 68, 68)
+                    : Color.FromArgb(255, 56, 189, 248);
+                using (var arcPen = new Pen(c, 3f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
+                    g.DrawArc(arcPen, ringRect, -90f, 360f * p / 100f);
+                }
+            }
+            string center = percent.HasValue ? percent.Value.ToString(CultureInfo.InvariantCulture) : "--";
+            DrawText(g, center, ringRect, 9f, true, Color.FromArgb(245, 248, 250, 252), StringAlignment.Center);
+            string foot = charging ? (label + "⚡") : label;
+            DrawText(g, foot, new RectangleF(area.X, area.Y + 30f, area.Width, 14f), 9f, false, Color.FromArgb(200, 148, 163, 184), StringAlignment.Center);
+        }
+
+        static void DrawDeviceGlyph(Graphics g, string kind, RectangleF r, Color color) {
+            string k = (kind ?? "device").Trim().ToLowerInvariant();
+            using (var pen = new Pen(color, 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) {
+                if (k == "mouse") {
+                    using (var p = SkinRenderer.RoundRect(r.X + 6f, r.Y + 2f, r.Width - 12f, r.Height - 4f, 8f)) g.DrawPath(pen, p);
+                    g.DrawLine(pen, r.X + r.Width / 2f, r.Y + 7f, r.X + r.Width / 2f, r.Y + 12f);
+                } else if (k == "keyboard") {
+                    using (var p = SkinRenderer.RoundRect(r.X + 2f, r.Y + 6f, r.Width - 4f, r.Height - 12f, 3f)) g.DrawPath(pen, p);
+                    g.DrawLine(pen, r.X + 7f, r.Y + r.Height - 10f, r.Right - 7f, r.Y + r.Height - 10f);
+                } else if (k == "headset" || k == "earbuds") {
+                    g.DrawArc(pen, r.X + 3f, r.Y + 3f, r.Width - 6f, r.Height - 6f, 180f, 180f);
+                    using (var lp = SkinRenderer.RoundRect(r.X + 3f, r.Y + 14f, 6f, 10f, 2f)) g.DrawPath(pen, lp);
+                    using (var rp = SkinRenderer.RoundRect(r.Right - 9f, r.Y + 14f, 6f, 10f, 2f)) g.DrawPath(pen, rp);
+                } else {
+                    g.DrawArc(pen, r.X + 4f, r.Y + 4f, r.Width - 8f, r.Height - 8f, -50f, 280f);
+                    g.DrawLine(pen, r.X + r.Width / 2f, r.Y + 2f, r.X + r.Width / 2f, r.Y + 13f);
+                }
+            }
+        }
+
+        static void DrawText(Graphics g, string text, RectangleF rect, float px, bool bold, Color color, StringAlignment align) {
+            using (var font = SkinRenderer.CreateFontSafe("Segoe UI", px, bold))
+            using (var br = new SolidBrush(color))
+            using (var sf = new StringFormat { Alignment = align, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap }) {
+                g.DrawString(text ?? "", font, br, rect, sf);
+            }
+        }
+    }
+
+    internal sealed class AirPopWindow : Form {
+        const int WM_MOUSEACTIVATE = 0x0021;
+        const int MA_NOACTIVATE = 3;
+
+        readonly DibLayeredSurface surface = new DibLayeredSurface();
+        readonly AirPopStateMachine stateMachine = new AirPopStateMachine();
+        readonly Timer tickTimer = new Timer { Interval = 16 };
+
+        Size logicalSize = new Size(302, 86);
+        Rectangle targetPhysicalRect;
+        AirPopEdge resolvedEdge = AirPopEdge.RightBottom;
+        float dpiScale = 1f;
+        bool closeHovered;
+        float dustPhase;
+        bool allowClose;
+        bool disposed;
+
+        internal bool IsTimerRunning { get { return tickTimer.Enabled; } }
+        internal AirPopPhase CurrentPhase { get { return stateMachine.Phase; } }
+        internal AirPopStateMachine StateMachine { get { return stateMachine; } }
+
+        internal AirPopWindow() {
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            ShowInTaskbar = false;
+            TopMost = true;
+            Name = "MyFinderAirPopWindow";
+
+            tickTimer.Tick += delegate {
+                StepFrame(DateTime.UtcNow);
+            };
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override CreateParams CreateParams {
+            get {
+                var cp = base.CreateParams;
+                cp.ExStyle |= 0x00080000; // WS_EX_LAYERED
+                cp.ExStyle |= 0x00000080; // WS_EX_TOOLWINDOW
+                cp.ExStyle |= 0x08000000; // WS_EX_NOACTIVATE
+                cp.ExStyle |= 0x00000008; // WS_EX_TOPMOST
+                return cp;
+            }
+        }
+
+        internal void AllowClose() { allowClose = true; }
+
+        protected override void OnFormClosing(FormClosingEventArgs e) {
+            if (!allowClose && e.CloseReason == CloseReason.UserClosing) {
+                e.Cancel = true;
+                return;
+            }
+            base.OnFormClosing(e);
+        }
+
+        internal void ShowForPayload(AirPopPayload payload, Screen targetScreen, Rectangle[] avoidRects = null, AirPopEdge preferredEdge = AirPopEdge.RightBottom) {
+            ShowForPayload(payload, targetScreen, avoidRects, preferredEdge, DateTime.UtcNow);
+        }
+
+        internal void ShowForPayload(AirPopPayload payload, Screen targetScreen, Rectangle[] avoidRects, AirPopEdge preferredEdge, DateTime nowUtc) {
+            if (disposed || IsDisposed || payload == null) return;
+            Screen scr = targetScreen ?? Screen.PrimaryScreen;
+            Rectangle wa = scr != null ? scr.WorkingArea : new Rectangle(0, 0, 1920, 1040);
+            logicalSize = AirPopRenderer.ComputeLogicalSize(payload);
+            dpiScale = NativeDpi.ScaleAt(new Point(wa.Left + wa.Width / 2, wa.Top + wa.Height / 2));
+            Size physSize = DibLayeredSurface.ComputePhysicalSize(logicalSize, dpiScale);
+            targetPhysicalRect = AirPopPlacement.ComputeSafeRect(physSize, wa, avoidRects, preferredEdge, out resolvedEdge);
+            closeHovered = false;
+            stateMachine.Show(payload, nowUtc);
+            if (!Visible) Show();
+            if (!tickTimer.Enabled) tickTimer.Start();
+            RenderFrame();
+        }
+
+        internal void StepFrame(DateTime nowUtc) {
+            if (disposed || IsDisposed) {
+                if (tickTimer.Enabled) tickTimer.Stop();
+                return;
+            }
+            dustPhase = (dustPhase + 0.015f) % 1f;
+            bool active = stateMachine.Step(nowUtc);
+            if (!active) {
+                if (tickTimer.Enabled) tickTimer.Stop();
+                if (Visible) Hide();
+                return;
+            }
+            RenderFrame();
+        }
+
+        void RenderFrame() {
+            if (disposed || IsDisposed || !IsHandleCreated || stateMachine.Payload == null) return;
+            Point pos = AirPopPlacement.ApplySlideOffset(targetPhysicalRect, resolvedEdge, stateMachine.SlideProgress);
+            byte alpha = (byte)Math.Max(0, Math.Min(255, (int)Math.Round(stateMachine.OpacityProgress * 255f)));
+            var payload = stateMachine.Payload;
+            try {
+                surface.Commit(Handle, pos, logicalSize, dpiScale, alpha, delegate(Graphics g, SizeF sz) {
+                    AirPopRenderer.Paint(g, sz, payload, closeHovered, dustPhase);
+                });
+            } catch (Exception ex) {
+                SkinPluginContext.LogPluginError("airpop_render", ex);
+            }
+        }
+
+        PointF ScreenToLogical(Point clientPt) {
+            float s = dpiScale > 0.1f ? dpiScale : 1f;
+            return new PointF(clientPt.X / s, clientPt.Y / s);
+        }
+
+        protected override void OnMouseEnter(EventArgs e) {
+            base.OnMouseEnter(e);
+            stateMachine.SetHovered(true, DateTime.UtcNow);
+        }
+
+        protected override void OnMouseLeave(EventArgs e) {
+            base.OnMouseLeave(e);
+            closeHovered = false;
+            stateMachine.SetHovered(false, DateTime.UtcNow);
+            RenderFrame();
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e) {
+            base.OnMouseMove(e);
+            stateMachine.SetHovered(true, DateTime.UtcNow);
+            bool nextClose = AirPopRenderer.GetCloseButtonRect(logicalSize).Contains(ScreenToLogical(e.Location));
+            if (nextClose != closeHovered) {
+                closeHovered = nextClose;
+                Cursor = closeHovered ? Cursors.Hand : Cursors.Default;
+                RenderFrame();
+            }
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e) {
+            base.OnMouseDown(e);
+            if (e.Button == MouseButtons.Left && AirPopRenderer.GetCloseButtonRect(logicalSize).Contains(ScreenToLogical(e.Location))) {
+                stateMachine.DismissNow(DateTime.UtcNow);
+                RenderFrame();
+            }
+        }
+
+        protected override void WndProc(ref Message m) {
+            if (m.Msg == WM_MOUSEACTIVATE) {
+                m.Result = new IntPtr(MA_NOACTIVATE);
+                return;
+            }
+            base.WndProc(ref m);
+        }
+
+        protected override void Dispose(bool disposing) {
+            if (disposed) return;
+            disposed = true;
+            if (disposing) {
+                tickTimer.Stop();
+                tickTimer.Dispose();
+                surface.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+    }
+}

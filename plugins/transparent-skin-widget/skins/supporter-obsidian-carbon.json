@@ -1,6 +1,8 @@
 {
   "$schema": "./skin.schema.json",
   "schema": 1,
+  "schemaVersion": "1.2",
+  "tier": "supporter",
   "id": "supporter-obsidian-carbon",
   "name": "黑曜碳纤",
   "category": "card",
@@ -13,10 +15,14 @@
     "background": "#121316E8",
     "backgroundEnd": "#1E2026EC",
     "gradientAngle": 140,
-    "innerHighlightColor": "#F5D08A2E",
-    "borderColor": "#D4AF3748",
-    "borderWidth": 1.0,
-    "shadowOpacity": 60
+    "innerHighlightColor": "#F5D08A48",
+    "innerRimColor": "#D4AF372A",
+    "borderColor": "#D4AF3766",
+    "borderWidth": 1.1,
+    "shadowOpacity": 64,
+    "texture": "carbon",
+    "textureOpacity": 0.24,
+    "effect": "champagneGold"
   },
   "layout": {
     "mode": "vertical",

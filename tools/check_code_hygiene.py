@@ -23,11 +23,10 @@ REQUIRED_THIRD_PARTY_ATTRIBUTIONS = (
 CATALOG_START = "<!-- BEGIN GENERATED COMPATIBILITY CATALOG -->"
 CATALOG_END = "<!-- END GENERATED COMPATIBILITY CATALOG -->"
 
-# WP-04 gates (2026-12-24).
-# CardImagePackMatcher brand coverage floor = today's real unique BrandTokens / brand alias counts.
-# WP-08 adds 78 brand aliases and raises the combined floor to >= 120; never lower these numbers.
-MIN_CARD_MATCHER_BRAND_TOKENS = 57
-MIN_CARD_MATCHER_BRAND_ALIASES = 19
+# WP-04/WP-08 gates (2026-12-25).
+# CardImagePackMatcher brand coverage floor locked to actual measured counts (>= 120); never lower these numbers.
+MIN_CARD_MATCHER_BRAND_TOKENS = 168
+MIN_CARD_MATCHER_BRAND_ALIASES = 150
 # Ratchet ceiling for user-visible hardcoded CJK string literals in scripts/*.cs (lower over time).
 # Excluded: Localization.T/Format fallbacks, diagnostics/logs/exceptions, search aliases/keywords,
 # string comparisons/regex/protocol markers and lines tagged with `hygiene:allow-cjk`.

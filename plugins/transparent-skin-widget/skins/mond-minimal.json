@@ -1,6 +1,7 @@
 {
   "$schema": "./skin.schema.json",
   "schema": 1,
+  "schemaVersion": "1.2",
   "id": "mond-minimal",
   "name": "杂志排版海报",
   "category": "card",
@@ -47,7 +48,10 @@
       "align": "center",
       "color": "#FFFFFFFF",
       "colorStops": [
-        { "at": 15, "color": "#FDA4AFFF" }
+        {
+          "at": 15,
+          "color": "#FDA4AFFF"
+        }
       ],
       "haloColor": "#0000008C",
       "haloWidth": 1.0

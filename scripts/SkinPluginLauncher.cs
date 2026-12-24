@@ -577,40 +577,42 @@ namespace AtkBatteryTray {
 
         internal static bool IsSupporterCollectorSkin(string fileName) {
             if (String.IsNullOrWhiteSpace(fileName)) return false;
-            return String.Equals(fileName, "supporter-amber-glass.json", StringComparison.OrdinalIgnoreCase)
-                || String.Equals(fileName, "supporter-aurora-pulse.json", StringComparison.OrdinalIgnoreCase)
-                || String.Equals(fileName, "supporter-sakura-bloom.json", StringComparison.OrdinalIgnoreCase)
-                || String.Equals(fileName, "supporter-starlit-ink.json", StringComparison.OrdinalIgnoreCase)
-                || String.Equals(fileName, "supporter-obsidian-carbon.json", StringComparison.OrdinalIgnoreCase)
-                || String.Equals(fileName, "supporter-cyber-hud.json", StringComparison.OrdinalIgnoreCase);
+            return fileName.Trim().StartsWith("supporter-", StringComparison.OrdinalIgnoreCase);
         }
 
         static int BuiltInOrder(string fileName) {
             if (String.Equals(fileName, "bento-glass.json", StringComparison.OrdinalIgnoreCase)) return 0;
-            if (String.Equals(fileName, "daylight-glass.json", StringComparison.OrdinalIgnoreCase)) return 1;
-            if (String.Equals(fileName, "nothing-matrix.json", StringComparison.OrdinalIgnoreCase)) return 2;
-            if (String.Equals(fileName, "analog-rack.json", StringComparison.OrdinalIgnoreCase)) return 3;
-            if (String.Equals(fileName, "cyber-telemetry.json", StringComparison.OrdinalIgnoreCase)) return 4;
-            if (String.Equals(fileName, "mond-minimal.json", StringComparison.OrdinalIgnoreCase)) return 5;
-            if (String.Equals(fileName, "glass-minimal.json", StringComparison.OrdinalIgnoreCase)) return 6;
-            if (String.Equals(fileName, "neon-hud-rings.json", StringComparison.OrdinalIgnoreCase)) return 7;
-            if (String.Equals(fileName, "vertical-bars-card.json", StringComparison.OrdinalIgnoreCase)) return 8;
-            if (String.Equals(fileName, "desktop-corner-grid.json", StringComparison.OrdinalIgnoreCase)) return 9;
-            if (String.Equals(fileName, "pro-telemetry-dock.json", StringComparison.OrdinalIgnoreCase)) return 10;
-            if (String.Equals(fileName, "tws-earbuds-studio.json", StringComparison.OrdinalIgnoreCase)) return 11;
-            if (String.Equals(fileName, "obsidian-ultra-slim.json", StringComparison.OrdinalIgnoreCase)) return 12;
-            if (String.Equals(fileName, "supporter-amber-glass.json", StringComparison.OrdinalIgnoreCase)) return 13;
-            if (String.Equals(fileName, "supporter-aurora-pulse.json", StringComparison.OrdinalIgnoreCase)) return 14;
-            if (String.Equals(fileName, "supporter-sakura-bloom.json", StringComparison.OrdinalIgnoreCase)) return 15;
-            if (String.Equals(fileName, "supporter-starlit-ink.json", StringComparison.OrdinalIgnoreCase)) return 16;
-            if (String.Equals(fileName, "supporter-obsidian-carbon.json", StringComparison.OrdinalIgnoreCase)) return 17;
-            if (String.Equals(fileName, "supporter-cyber-hud.json", StringComparison.OrdinalIgnoreCase)) return 18;
+            if (String.Equals(fileName, "ink-crystal.json", StringComparison.OrdinalIgnoreCase)) return 1;
+            if (String.Equals(fileName, "braun-ceramic.json", StringComparison.OrdinalIgnoreCase)) return 2;
+            if (String.Equals(fileName, "ice-neumorph.json", StringComparison.OrdinalIgnoreCase)) return 3;
+            if (String.Equals(fileName, "daylight-glass.json", StringComparison.OrdinalIgnoreCase)) return 4;
+            if (String.Equals(fileName, "nothing-matrix.json", StringComparison.OrdinalIgnoreCase)) return 5;
+            if (String.Equals(fileName, "analog-rack.json", StringComparison.OrdinalIgnoreCase)) return 6;
+            if (String.Equals(fileName, "cyber-telemetry.json", StringComparison.OrdinalIgnoreCase)) return 7;
+            if (String.Equals(fileName, "mond-minimal.json", StringComparison.OrdinalIgnoreCase)) return 8;
+            if (String.Equals(fileName, "pro-telemetry-dock.json", StringComparison.OrdinalIgnoreCase)) return 9;
+            if (String.Equals(fileName, "tws-earbuds-studio.json", StringComparison.OrdinalIgnoreCase)) return 10;
+            if (String.Equals(fileName, "glass-minimal.json", StringComparison.OrdinalIgnoreCase)) return 11;
+            if (String.Equals(fileName, "neon-hud-rings.json", StringComparison.OrdinalIgnoreCase)) return 12;
+            if (String.Equals(fileName, "vertical-bars-card.json", StringComparison.OrdinalIgnoreCase)) return 13;
+            if (String.Equals(fileName, "desktop-corner-grid.json", StringComparison.OrdinalIgnoreCase)) return 14;
+            if (String.Equals(fileName, "obsidian-ultra-slim.json", StringComparison.OrdinalIgnoreCase)) return 15;
+            if (String.Equals(fileName, "supporter-obsidian-carbon.json", StringComparison.OrdinalIgnoreCase)) return 16;
+            if (String.Equals(fileName, "supporter-aurora-pulse.json", StringComparison.OrdinalIgnoreCase)) return 17;
+            if (String.Equals(fileName, "supporter-champagne-acoustic.json", StringComparison.OrdinalIgnoreCase)) return 18;
+            if (String.Equals(fileName, "supporter-holo-prism.json", StringComparison.OrdinalIgnoreCase)) return 19;
+            if (String.Equals(fileName, "supporter-split-flap.json", StringComparison.OrdinalIgnoreCase)) return 20;
+            if (String.Equals(fileName, "supporter-neo-brutal.json", StringComparison.OrdinalIgnoreCase)) return 21;
+            if (String.Equals(fileName, "supporter-amber-glass.json", StringComparison.OrdinalIgnoreCase)) return 22;
+            if (String.Equals(fileName, "supporter-sakura-bloom.json", StringComparison.OrdinalIgnoreCase)) return 23;
+            if (String.Equals(fileName, "supporter-starlit-ink.json", StringComparison.OrdinalIgnoreCase)) return 24;
+            if (String.Equals(fileName, "supporter-cyber-hud.json", StringComparison.OrdinalIgnoreCase)) return 25;
             return 100;
         }
 
         static string DefaultCategoryFor(string fileName) {
             int rank = BuiltInOrder(fileName);
-            if ((rank >= 0 && rank <= 5) || rank == 10 || rank == 11 || rank >= 13) return "card";
+            if ((rank >= 0 && rank <= 10) || rank >= 16) return "card";
             return "compact";
         }
 
@@ -917,6 +919,370 @@ namespace AtkBatteryTray {
                 SafeDiagnostic.Transition("skin_plugin", "open_folder_error:" + ex.GetType().Name);
             }
             return dir;
+        }
+    }
+
+    // OpenUI-style declarative Skin Schema v1.2 prompt generator & zero-script clipboard JSON importer.
+    internal static class SkinClipboardImporter {
+        const int MaxSkinJsonBytes = 256 * 1024;
+        const int MaxTemplateElements = 64;
+        const int MaxExpandedPrimitives = 256;
+
+        static readonly string[] AllowedModes = { "horizontal", "vertical", "grid", "absolute" };
+        static readonly string[] AllowedElementTypes = { "rect", "pill", "text", "bar", "ring", "icon", "image", "line", "brackets", "dots" };
+        static readonly string[] ForbiddenTokens = {
+            "<script", "</script", "javascript:", "vbscript:", "eval(", "function(", "new function",
+            "http://", "https://", "file://", "data:", "webview", "webgl"
+        };
+        static readonly Regex HexColorRegex = new Regex(@"^#([0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})\z", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        static readonly Regex DesignTokenRegex = new Regex(@"^\$[A-Za-z][A-Za-z0-9_-]{0,31}\z", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        static readonly Regex SafeIdCharRegex = new Regex(@"[^a-zA-Z0-9\-_]", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+        internal static string BuildAiSkinPrompt() {
+            return "You are designing a declarative, zero-script JSON skin for MyFinder Transparent Skin Widget (Schema v1.2).\n"
+                + "STRICT RULES:\n"
+                + "1. Return ONLY a single valid JSON object (you may wrap it in ```json ... ```). NO scripts, NO expressions, NO URLs, NO HTML/WebView.\n"
+                + "2. Use schema: 1 and schemaVersion: \"1.2\". Define OpenUI semantic color tokens under \"tokens\" and reference them via \"$tokenName\".\n"
+                + "3. Allowed layout.mode: horizontal | vertical | grid | absolute. maxDevices: 1..8.\n"
+                + "4. Allowed element types: rect, pill, text, bar (segments 0..32), ring (ticks 0..60), icon, line, brackets, dots.\n"
+                + "5. Colors must be #RRGGBB, #RRGGBBAA, \"transparent\", semantic (\"auto\", \"level\", \"charging\", \"low\"), or \"$token\".\n"
+                + "6. Canvas texture (free): \"none\" | \"noise\" | \"ceramic\" (textureOpacity 0..0.3). Use innerHighlightColor & innerRimColor for dual-rim glass.\n"
+                + "7. Text placeholders: {name}, {shortName}, {percentText}, {chargingIcon}, {transportShort}, {status}, {detailLine}, {budsSummary}, {dpiText}, {onlineCount}, {minPercentText}.\n\n"
+                + "TEMPLATE:\n"
+                + "```json\n"
+                + "{\n"
+                + "  \"schema\": 1,\n"
+                + "  \"schemaVersion\": \"1.2\",\n"
+                + "  \"id\": \"my-custom-glass\",\n"
+                + "  \"name\": \"My Custom Glass\",\n"
+                + "  \"category\": \"card\",\n"
+                + "  \"tag\": \"AI Custom · v1.2\",\n"
+                + "  \"author\": \"User\",\n"
+                + "  \"description\": \"Custom translucent battery card generated with Schema v1.2\",\n"
+                + "  \"tokens\": {\n"
+                + "    \"surface\": \"#101828E2\",\n"
+                + "    \"surfaceElevated\": \"#1D2939EC\",\n"
+                + "    \"surfaceSubtle\": \"#FFFFFF14\",\n"
+                + "    \"border\": \"#FFFFFF28\",\n"
+                + "    \"textPrimary\": \"#F8FAFCFF\",\n"
+                + "    \"textMuted\": \"#94A3B8D8\",\n"
+                + "    \"accent\": \"#38BDF8FF\",\n"
+                + "    \"glassHighlight\": \"#FFFFFF3C\",\n"
+                + "    \"glassInnerRim\": \"#FFFFFF16\"\n"
+                + "  },\n"
+                + "  \"canvas\": {\n"
+                + "    \"padding\": 12,\n"
+                + "    \"cornerRadius\": 20,\n"
+                + "    \"background\": \"$surface\",\n"
+                + "    \"backgroundEnd\": \"$surfaceElevated\",\n"
+                + "    \"gradientAngle\": 145,\n"
+                + "    \"innerHighlightColor\": \"$glassHighlight\",\n"
+                + "    \"innerRimColor\": \"$glassInnerRim\",\n"
+                + "    \"borderColor\": \"$border\",\n"
+                + "    \"borderWidth\": 1.0,\n"
+                + "    \"shadowOpacity\": 52,\n"
+                + "    \"texture\": \"noise\",\n"
+                + "    \"textureOpacity\": 0.10\n"
+                + "  },\n"
+                + "  \"layout\": {\n"
+                + "    \"mode\": \"vertical\",\n"
+                + "    \"itemWidth\": 268,\n"
+                + "    \"itemHeight\": 54,\n"
+                + "    \"gap\": 8,\n"
+                + "    \"headerHeight\": 28,\n"
+                + "    \"maxDevices\": 5\n"
+                + "  },\n"
+                + "  \"elements\": [\n"
+                + "    { \"type\": \"text\", \"x\": 14, \"y\": 10, \"width\": 140, \"height\": 20, \"text\": \"MY DESK\", \"fontSize\": 12, \"bold\": true, \"color\": \"$textPrimary\" },\n"
+                + "    { \"type\": \"text\", \"anchor\": \"topRight\", \"x\": 14, \"y\": 10, \"width\": 110, \"height\": 20, \"text\": \"{onlineCount} ON · {minPercentText}\", \"fontSize\": 10, \"bold\": true, \"align\": \"right\", \"color\": \"$accent\" }\n"
+                + "  ],\n"
+                + "  \"deviceTemplate\": [\n"
+                + "    { \"type\": \"rect\", \"x\": 0, \"y\": 0, \"width\": 268, \"height\": 54, \"cornerRadius\": 12, \"fill\": \"$surfaceSubtle\", \"stroke\": \"$border\", \"strokeWidth\": 1.0 },\n"
+                + "    { \"type\": \"icon\", \"icon\": \"auto\", \"x\": 10, \"y\": 10, \"width\": 18, \"height\": 18, \"color\": \"$textPrimary\" },\n"
+                + "    { \"type\": \"text\", \"x\": 34, \"y\": 8, \"width\": 166, \"height\": 18, \"text\": \"{name}\", \"fontSize\": 11.5, \"bold\": true, \"color\": \"$textPrimary\" },\n"
+                + "    { \"type\": \"text\", \"x\": 202, \"y\": 8, \"width\": 56, \"height\": 18, \"text\": \"{chargingIcon}{percentText}\", \"fontSize\": 12.5, \"bold\": true, \"align\": \"right\", \"color\": \"$accent\" },\n"
+                + "    { \"type\": \"text\", \"x\": 34, \"y\": 26, \"width\": 224, \"height\": 13, \"text\": \"{detailLine}\", \"fontSize\": 9.5, \"color\": \"$textMuted\" },\n"
+                + "    { \"type\": \"bar\", \"x\": 10, \"y\": 43, \"width\": 248, \"height\": 5, \"cornerRadius\": 2.5, \"trackColor\": \"#FFFFFF1E\", \"fill\": \"$accent\" }\n"
+                + "  ]\n"
+                + "}\n"
+                + "```\n"
+                + "Now describe your desired style (theme, colors, layout, density) below and generate the JSON:\n";
+        }
+
+        internal static string ExtractJsonFromClipboard(string rawText) {
+            if (String.IsNullOrWhiteSpace(rawText)) return "";
+            string text = rawText.Trim();
+            if (text.Length > 0 && text[0] == '\uFEFF') text = text.Substring(1).Trim();
+
+            // Strip Markdown code fences (```json ... ``` or ``` ... ```) if present.
+            int fenceStart = text.IndexOf("```", StringComparison.Ordinal);
+            if (fenceStart >= 0) {
+                int lineEnd = text.IndexOf('\n', fenceStart + 3);
+                if (lineEnd > fenceStart) {
+                    int fenceEnd = text.IndexOf("```", lineEnd + 1, StringComparison.Ordinal);
+                    if (fenceEnd > lineEnd) {
+                        text = text.Substring(lineEnd + 1, fenceEnd - lineEnd - 1).Trim();
+                    }
+                }
+            }
+
+            // Locate the first balanced top-level JSON object { ... } (handles LLM prose before/after JSON).
+            int firstBrace = text.IndexOf('{');
+            if (firstBrace < 0) return text;
+            int depth = 0;
+            bool inStr = false;
+            bool escaped = false;
+            for (int i = firstBrace; i < text.Length; i++) {
+                char c = text[i];
+                if (inStr) {
+                    if (escaped) { escaped = false; continue; }
+                    if (c == '\\') { escaped = true; continue; }
+                    if (c == '"') inStr = false;
+                    continue;
+                }
+                if (c == '"') { inStr = true; continue; }
+                if (c == '{') depth++;
+                else if (c == '}') {
+                    depth--;
+                    if (depth == 0) {
+                        return text.Substring(firstBrace, i - firstBrace + 1).Trim();
+                    }
+                }
+            }
+            return text.Substring(firstBrace).Trim();
+        }
+
+        internal static bool ValidateDeclarativeSkinJson(string jsonText, out string safeFileName, out string displayName, out string error) {
+            safeFileName = null;
+            displayName = null;
+            error = null;
+            if (String.IsNullOrWhiteSpace(jsonText)) {
+                error = Localization.T("plugins.ai.err.empty", "剪贴板为空，请先复制 AI 生成的皮肤 JSON");
+                return false;
+            }
+            byte[] utf8 = Encoding.UTF8.GetBytes(jsonText);
+            if (utf8.Length > MaxSkinJsonBytes) {
+                error = Localization.T("plugins.ai.err.too_large", "皮肤 JSON 超过 256 KiB 安全上限");
+                return false;
+            }
+            string lower = jsonText.ToLowerInvariant();
+            for (int i = 0; i < ForbiddenTokens.Length; i++) {
+                if (lower.IndexOf(ForbiddenTokens[i], StringComparison.Ordinal) >= 0) {
+                    error = Localization.T("plugins.ai.err.forbidden_content", "皮肤 JSON 包含禁止的脚本、表达式或外部链接，已拦截");
+                    return false;
+                }
+            }
+
+            object parsed;
+            try {
+                parsed = PackJson.Parse(utf8);
+            } catch (Exception) {
+                error = Localization.T("plugins.ai.err.parse_failed", "JSON 语法无效，请检查括号与引号是否完整");
+                return false;
+            }
+            var doc = parsed as Dictionary<string, object>;
+            if (doc == null) {
+                error = Localization.T("plugins.ai.err.not_object", "皮肤 JSON 顶层必须是对象");
+                return false;
+            }
+
+            bool schemaOk = false;
+            object schemaObj;
+            if (doc.TryGetValue("schema", out schemaObj)) {
+                var num = schemaObj as PackJson.Number;
+                if (num != null && num.Text == "1") schemaOk = true;
+                else {
+                    error = Localization.T("plugins.ai.err.bad_schema", "不支持的皮肤 Schema 版本（仅支持 schema: 1 / schemaVersion: 1.2）");
+                    return false;
+                }
+            }
+            object svObj;
+            if (doc.TryGetValue("schemaVersion", out svObj) && svObj is string) {
+                string sv = ((string)svObj).Trim();
+                if (sv == "1" || sv.StartsWith("1.", StringComparison.Ordinal)) schemaOk = true;
+                else {
+                    error = Localization.T("plugins.ai.err.bad_schema", "不支持的皮肤 Schema 版本（仅支持 schema: 1 / schemaVersion: 1.2）");
+                    return false;
+                }
+            }
+            if (!schemaOk) {
+                error = Localization.T("plugins.ai.err.bad_schema", "不支持的皮肤 Schema 版本（仅支持 schema: 1 / schemaVersion: 1.2）");
+                return false;
+            }
+
+            var layoutObj = GetDict(doc, "layout");
+            string mode = GetString(layoutObj, "mode", "horizontal").Trim().ToLowerInvariant();
+            if (Array.IndexOf(AllowedModes, mode) < 0) {
+                error = Localization.T("plugins.ai.err.bad_layout", "皮肤 layout.mode 不在白名单内（horizontal / vertical / grid / absolute）");
+                return false;
+            }
+            int maxDevices = Math.Max(1, Math.Min(8, GetInt(layoutObj, "maxDevices", 4)));
+
+            var elements = GetList(doc, "elements");
+            var deviceTemplate = GetList(doc, "deviceTemplate");
+            int elCount = elements != null ? elements.Count : 0;
+            int tplCount = deviceTemplate != null ? deviceTemplate.Count : 0;
+            if (elCount + tplCount == 0 || elCount + tplCount > MaxTemplateElements || elCount + tplCount * maxDevices > MaxExpandedPrimitives) {
+                error = Localization.T("plugins.ai.err.element_budget", "皮肤元素数量为空或超出安全预算（模板 <= 64，展开 <= 256）");
+                return false;
+            }
+
+            if (!ValidateElementArray(elements, out error)) return false;
+            if (!ValidateElementArray(deviceTemplate, out error)) return false;
+
+            var tokens = GetDict(doc, "tokens");
+            if (tokens != null) {
+                foreach (var kv in tokens) {
+                    string val = kv.Value as string;
+                    if (!String.IsNullOrWhiteSpace(val) && !IsValidColorOrToken(val, false)) {
+                        error = Localization.T("plugins.ai.err.bad_color", "皮肤包含非法颜色格式（仅允许 #RRGGBB、#RRGGBBAA、transparent、语义色或 $token）");
+                        return false;
+                    }
+                }
+            }
+
+            string rawId = GetString(doc, "id", "");
+            string rawName = GetString(doc, "name", "");
+            displayName = SkinPluginLauncher.SanitizeSingleLine(!String.IsNullOrWhiteSpace(rawName) ? rawName : rawId, 36);
+            if (displayName.Length == 0) displayName = "AI Custom Skin";
+
+            string baseId = SafeIdCharRegex.Replace((rawId ?? "").Trim(), "-").Trim('-', '_', '.');
+            if (baseId.Length > 48) baseId = baseId.Substring(0, 48).TrimEnd('-', '_', '.');
+            if (baseId.Length == 0) baseId = "ai-skin-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
+            if (baseId.StartsWith("supporter-", StringComparison.OrdinalIgnoreCase)) {
+                baseId = "custom-" + baseId.Substring("supporter-".Length);
+            }
+            string candidate = baseId + ".json";
+            if (!SkinPluginLauncher.IsSafeSkinFileName(candidate)) {
+                candidate = "ai-skin-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture) + ".json";
+            }
+            safeFileName = candidate;
+            return true;
+        }
+
+        internal static bool TryImportFromClipboardText(string rawClipboardText, string targetDirectory, out string savedFileName, out string displayName, out string error) {
+            savedFileName = null;
+            displayName = null;
+            error = null;
+            string extracted = ExtractJsonFromClipboard(rawClipboardText);
+            string fileName;
+            if (!ValidateDeclarativeSkinJson(extracted, out fileName, out displayName, out error)) {
+                return false;
+            }
+            if (String.IsNullOrWhiteSpace(targetDirectory) || !SkinPluginLauncher.IsLocalAbsolutePath(targetDirectory) || SkinPluginLauncher.HasReparsePointInPath(targetDirectory)) {
+                error = Localization.T("plugins.folder.symlink_blocked", "自定义皮肤目录包含符号链接，已拒绝打开");
+                return false;
+            }
+            try {
+                Directory.CreateDirectory(targetDirectory);
+                string finalPath = Path.Combine(targetDirectory, fileName);
+                if (SkinPluginLauncher.HasReparsePointInPath(finalPath)) {
+                    error = Localization.T("plugins.folder.symlink_blocked", "自定义皮肤目录包含符号链接，已拒绝打开");
+                    return false;
+                }
+                string tmp = finalPath + ".tmp." + Guid.NewGuid().ToString("N").Substring(0, 8);
+                byte[] bytes = new UTF8Encoding(false).GetBytes(extracted + "\n");
+                try {
+                    using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
+                        if (!SkinPluginLauncher.TryVerifyOpenedLocalHandle(fs.SafeFileHandle)) {
+                            error = Localization.T("plugins.folder.symlink_blocked", "自定义皮肤目录包含符号链接，已拒绝打开");
+                            return false;
+                        }
+                        fs.Write(bytes, 0, bytes.Length);
+                        fs.Flush(true);
+                    }
+                    AtkBattery.AtomicText.ReplaceFile(tmp, finalPath);
+                } finally {
+                    try {
+                        if (File.Exists(tmp)) File.Delete(tmp);
+                    } catch (IOException ex) {
+                        SafeDiagnostic.Transition("skin_plugin", "ai_import_tmp_del:" + ex.GetType().Name);
+                    }
+                }
+                savedFileName = fileName;
+                return true;
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("skin_plugin", "ai_import_write:" + ex.GetType().Name);
+                error = Localization.Format("plugins.ai.err.save_failed", "保存皮肤文件失败：{0}", SafeDiagnostic.Clean(ex.Message));
+                return false;
+            }
+        }
+
+        static bool ValidateElementArray(List<object> list, out string error) {
+            error = null;
+            if (list == null) return true;
+            string[] colorKeys = { "fill", "fillEnd", "stroke", "color", "trackColor", "lowColor", "chargingColor", "haloColor" };
+            for (int i = 0; i < list.Count; i++) {
+                var el = list[i] as Dictionary<string, object>;
+                if (el == null) {
+                    error = Localization.T("plugins.ai.err.bad_element", "皮肤包含非法元素定义");
+                    return false;
+                }
+                string type = GetString(el, "type", "").Trim().ToLowerInvariant();
+                if (Array.IndexOf(AllowedElementTypes, type) < 0) {
+                    error = Localization.T("plugins.ai.err.bad_element", "皮肤包含非法元素定义");
+                    return false;
+                }
+                if (type == "image") {
+                    string src = GetString(el, "src", "");
+                    if (String.IsNullOrWhiteSpace(src) || src.IndexOf("..", StringComparison.Ordinal) >= 0 || src.IndexOf(':') >= 0 || src.StartsWith("/", StringComparison.Ordinal) || src.StartsWith("\\", StringComparison.Ordinal)) {
+                        error = Localization.T("plugins.ai.err.bad_image_src", "皮肤 image.src 仅允许皮肤目录内安全相对 PNG 路径");
+                        return false;
+                    }
+                }
+                for (int c = 0; c < colorKeys.Length; c++) {
+                    string col = GetString(el, colorKeys[c], null);
+                    if (!String.IsNullOrWhiteSpace(col) && !IsValidColorOrToken(col, true)) {
+                        error = Localization.T("plugins.ai.err.bad_color", "皮肤包含非法颜色格式（仅允许 #RRGGBB、#RRGGBBAA、transparent、语义色或 $token）");
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        static bool IsValidColorOrToken(string raw, bool allowSemanticAndDesignToken) {
+            string s = (raw ?? "").Trim();
+            if (String.Equals(s, "transparent", StringComparison.OrdinalIgnoreCase)) return true;
+            if (HexColorRegex.IsMatch(s)) return true;
+            if (allowSemanticAndDesignToken) {
+                string low = s.ToLowerInvariant();
+                if (low == "auto" || low == "level" || low == "charging" || low == "low") return true;
+                if (DesignTokenRegex.IsMatch(s)) return true;
+            }
+            return false;
+        }
+
+        static Dictionary<string, object> GetDict(Dictionary<string, object> obj, string key) {
+            if (obj == null) return null;
+            object val;
+            return obj.TryGetValue(key, out val) ? val as Dictionary<string, object> : null;
+        }
+
+        static List<object> GetList(Dictionary<string, object> obj, string key) {
+            if (obj == null) return null;
+            object val;
+            return obj.TryGetValue(key, out val) ? val as List<object> : null;
+        }
+
+        static string GetString(Dictionary<string, object> obj, string key, string fallback) {
+            if (obj == null) return fallback;
+            object val;
+            if (obj.TryGetValue(key, out val) && val is string) return (string)val;
+            return fallback;
+        }
+
+        static int GetInt(Dictionary<string, object> obj, string key, int fallback) {
+            if (obj == null) return fallback;
+            object val;
+            if (obj.TryGetValue(key, out val)) {
+                var num = val as PackJson.Number;
+                int n;
+                if (num != null && Int32.TryParse(num.Text, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out n)) {
+                    return n;
+                }
+            }
+            return fallback;
         }
     }
 }

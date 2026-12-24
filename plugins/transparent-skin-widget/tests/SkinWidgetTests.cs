@@ -1432,7 +1432,205 @@ static class SkinWidgetTests {
                 }
             }
         }
-        Check(tested >= 19, "#3793 audited all built-in skins (count=" + tested + ")");
+        Check(tested == 26, "#3793 audited all 26 built-in skins (count=" + tested + ")");
+    }
+
+    static void SchemaV12TokensForwardDegradeAndAntiRenameGate() {
+        // 1. All 26 built-in skins load with zero warnings (16 free + 10 supporter)
+        string[] allFiles = Directory.GetFiles(skinsDir, "*.json", SearchOption.TopDirectoryOnly);
+        int freeCount = 0, supporterCount = 0;
+        for (int i = 0; i < allFiles.Length; i++) {
+            string fn = Path.GetFileName(allFiles[i]);
+            if (String.Equals(fn, "skin.schema.json", StringComparison.OrdinalIgnoreCase)) continue;
+            LoadedSkin sk;
+            string err;
+            Check(SkinLoader.TryLoadFromFile(allFiles[i], out sk, out err) && sk != null, "v1.2 built-in skin loads cleanly (" + fn + "): " + err);
+            Check(sk.Warnings.Count == 0, "v1.2 built-in skin has zero warnings (" + fn + ")");
+            if (fn.StartsWith("supporter-", StringComparison.OrdinalIgnoreCase)) {
+                supporterCount++;
+                Check(SkinEntitlementGate.SkinRequestsCollectorEntitlement(sk), "supporter skin requests collector entitlement: " + fn);
+            } else {
+                freeCount++;
+                Check(!SkinEntitlementGate.SkinRequestsCollectorEntitlement(sk), "free skin does not require collector entitlement: " + fn);
+            }
+            sk.Dispose();
+        }
+        Check(freeCount == 16 && supporterCount == 10, "exact 26 built-in skins: 16 free + 10 supporter (actual " + freeCount + "+" + supporterCount + ")");
+
+        // 2. Schema v1.2 OpenUI tokens + forward-compatible degradation (unknown future element/field/texture/effect + clamped values)
+        string tmpDir = Path.Combine(outputDir, "wp08-v12");
+        Directory.CreateDirectory(tmpDir);
+        string forwardJson = "{"
+            + "\"schema\":1,\"schemaVersion\":\"1.2\",\"id\":\"future-test\",\"name\":\"Future v1.2\",\"futureTopLevelField\":{\"nested\":true},"
+            + "\"tokens\":{\"surface\":\"#101828E0\",\"accent\":\"#38BDF8FF\",\"textPrimary\":\"#F8FAFCFF\"},"
+            + "\"canvas\":{\"padding\":120,\"cornerRadius\":500,\"background\":\"$surface\",\"borderColor\":\"$accent\",\"borderWidth\":40,\"texture\":\"quantumMesh\",\"effect\":\"hyperGlow\",\"textureOpacity\":9.9},"
+            + "\"layout\":{\"mode\":\"vertical\",\"itemWidth\":220,\"itemHeight\":48,\"maxDevices\":4},"
+            + "\"elements\":[{\"type\":\"futureHoloChart\",\"x\":0,\"y\":0,\"width\":100,\"height\":40}],"
+            + "\"deviceTemplate\":["
+            + "{\"type\":\"rect\",\"x\":0,\"y\":0,\"width\":220,\"height\":48,\"cornerRadius\":999,\"fill\":\"$surface\",\"opacity\":5.5},"
+            + "{\"type\":\"text\",\"x\":10,\"y\":10,\"width\":180,\"height\":24,\"text\":\"{name} {percentText}\",\"color\":\"$textPrimary\"}"
+            + "]}";
+        LoadedSkin fwdSkin;
+        string fwdErr;
+        Check(SkinLoader.TryLoadFromBytes(Encoding.UTF8.GetBytes(forwardJson), "future.json", tmpDir, out fwdSkin, out fwdErr) && fwdSkin != null,
+            "Schema v1.2 gracefully loads unknown future fields/types/effects and clamps out-of-range metrics: " + fwdErr);
+        Check(fwdSkin.Warnings.Count >= 3, "forward degradation records non-fatal warnings");
+        Check(fwdSkin.Document.Canvas.Padding == 64 && fwdSkin.Document.Canvas.CornerRadius == 128f && fwdSkin.Document.Canvas.BorderWidth == 8f && fwdSkin.Document.Canvas.TextureOpacity <= 0.65f,
+            "out-of-range canvas metrics safely clamped");
+        Check(fwdSkin.Document.Elements[0].Type == "noop" && fwdSkin.Document.DeviceTemplate[0].Opacity == 1f,
+            "unknown future element degrades to noop and element opacity clamps to 1.0");
+        var snap = new ApiSnapshot {
+            Schema = 1, DeviceCount = 1,
+            Devices = new List<ApiDeviceSnapshot> { new ApiDeviceSnapshot { Id = "m1", Name = "ATK A9", Kind = "mouse", Capability = "battery", Percent = 86, Online = true, Fresh = true } }
+        };
+        using (var bmp = DibLayeredSurface.RenderToBitmap(SkinRenderer.ComputeLogicalSize(fwdSkin.Document, snap, ApiConnectionState.Connected), 1f, delegate(Graphics g, SizeF sz) {
+            SkinRenderer.Paint(g, sz, fwdSkin, snap, ApiConnectionState.Connected, "", false, false, "");
+        })) {
+            Check(bmp.GetPixel(bmp.Width / 2, bmp.Height / 2).A > 150, "forward-degraded Schema v1.2 skin renders cleanly with resolved $tokens");
+        }
+        fwdSkin.Dispose();
+
+        // 3. Static pre-composited texture cache avoids per-frame allocations
+        SkinTextureCache.Clear();
+        var b1 = SkinTextureCache.GetOrCreate("carbon", 0.24f, false);
+        var b2 = SkinTextureCache.GetOrCreate("carbon", 0.24f, false);
+        Check(b1 != null && Object.ReferenceEquals(b1, b2) && SkinTextureCache.CachedCount == 1, "SkinTextureCache reuses pre-composited brush without re-allocating per frame");
+
+        // 4. Anti-rename entitlement gate: copying supporter-obsidian-carbon.json as stolen-carbon.json without ticket auto-downgrades to static glass
+        string carbonRaw = File.ReadAllText(Path.Combine(skinsDir, "supporter-obsidian-carbon.json"), Encoding.UTF8);
+        string strippedRename = carbonRaw.Replace("\"tier\": \"supporter\",", "").Replace("supporter-obsidian-carbon", "stolen-carbon");
+        string stolenPath = Path.Combine(tmpDir, "stolen-carbon.json");
+        File.WriteAllText(stolenPath, strippedRename, new UTF8Encoding(false));
+        LoadedSkin stolenSkin;
+        Check(SkinLoader.TryLoadFromFile(stolenPath, out stolenSkin, out fwdErr) && stolenSkin != null, "renamed collector skin parses for gate check");
+        DateTime now = new DateTime(2026, 12, 25, 1, 0, 0, DateTimeKind.Utc);
+
+        var freeDecision = SkinEntitlementGate.Evaluate(stolenSkin, snap, ApiConnectionState.Connected, now);
+        Check(freeDecision.RequiresCollectorEntitlement && freeDecision.DowngradedToStaticGlass && !freeDecision.CollectorFeaturesActive,
+            "renamed collector skin with stripped tier still requires entitlement (carbon/champagneGold) and auto-downgrades without memory ticket");
+
+        var trialSnap = new ApiSnapshot {
+            Schema = 1, DeviceCount = 1, Devices = snap.Devices,
+            SupporterSession = new ApiSupporterSession {
+                Tier = "trial", Ticket = "0123456789abcdef0123456789abcdef", RemainingSeconds = 275,
+                ExpiresAtUtc = now.AddSeconds(275).ToString("o", CultureInfo.InvariantCulture),
+                ReceivedAtUtc = now
+            }
+        };
+        var trialDecision = SkinEntitlementGate.Evaluate(stolenSkin, trialSnap, ApiConnectionState.Connected, now.AddSeconds(10));
+        Check(trialDecision.CollectorFeaturesActive && !trialDecision.DowngradedToStaticGlass && trialDecision.EffectiveTier == "trial" && trialDecision.TrialBadgeText == "典藏试装 · 04:25",
+            "valid memory trial ticket unlocks collector effects and formats 典藏试装 · MM:SS badge (" + trialDecision.TrialBadgeText + ")");
+
+        var expiredDecision = SkinEntitlementGate.Evaluate(stolenSkin, trialSnap, ApiConnectionState.Connected, now.AddSeconds(300));
+        Check(expiredDecision.DowngradedToStaticGlass && !expiredDecision.CollectorFeaturesActive,
+            "expired trial ticket immediately downgrades collector skin back to static glass");
+
+        var supporterSnap = new ApiSnapshot {
+            Schema = 1, DeviceCount = 1, Devices = snap.Devices,
+            SupporterSession = new ApiSupporterSession {
+                Tier = "supporter", Ticket = "fedcba9876543210fedcba9876543210",
+                ExpiresAtUtc = now.AddHours(6).ToString("o", CultureInfo.InvariantCulture),
+                ReceivedAtUtc = now
+            }
+        };
+        Size csz = SkinRenderer.ComputeLogicalSize(stolenSkin.Document, supporterSnap, ApiConnectionState.Connected);
+        using (var bmpFree = DibLayeredSurface.RenderToBitmap(csz, 1f, delegate(Graphics g, SizeF sz) {
+            SkinRenderer.Paint(g, sz, stolenSkin, snap, ApiConnectionState.Connected, "", false, false, "", null, null, now);
+        }))
+        using (var bmpSup = DibLayeredSurface.RenderToBitmap(csz, 1f, delegate(Graphics g, SizeF sz) {
+            SkinRenderer.Paint(g, sz, stolenSkin, supporterSnap, ApiConnectionState.Connected, "", false, false, "", null, null, now);
+        }))
+        using (var bmpTrial = DibLayeredSurface.RenderToBitmap(csz, 1f, delegate(Graphics g, SizeF sz) {
+            SkinRenderer.Paint(g, sz, stolenSkin, trialSnap, ApiConnectionState.Connected, "", false, false, "", null, null, now);
+        })) {
+            int diffFreeVsSup = 0;
+            int diffTrialVsSup = 0;
+            for (int y = 2; y < csz.Height - 2; y += 2) {
+                for (int x = 2; x < csz.Width - 2; x += 2) {
+                    if (bmpFree.GetPixel(x, y) != bmpSup.GetPixel(x, y)) diffFreeVsSup++;
+                    if (bmpTrial.GetPixel(x, y) != bmpSup.GetPixel(x, y)) diffTrialVsSup++;
+                }
+            }
+            Check(diffFreeVsSup > 200, "unticketed downgraded static glass differs visibly from unlocked collector finish (diff=" + diffFreeVsSup + ")");
+            Check(diffTrialVsSup > 30, "trial render draws 典藏试装 badge plaque over collector finish (diff=" + diffTrialVsSup + ")");
+        }
+        stolenSkin.Dispose();
+    }
+
+    static void AirPopPlacementHoverPauseAndTwsRender() {
+        // 1. W3C open-ui Collision Flip & Shift on multi-monitor negative coordinates + MyDockFinder avoid zone
+        AirPopEdge resolved;
+        Rectangle negWork = new Rectangle(-1920, 0, 1920, 1040);
+        Rectangle rNeg = AirPopPlacement.ComputeSafeRect(new Size(302, 86), negWork, null, AirPopEdge.RightBottom, out resolved);
+        Check(rNeg.Left >= negWork.Left && rNeg.Right <= negWork.Right && rNeg.Top >= negWork.Top && rNeg.Bottom <= negWork.Bottom && resolved == AirPopEdge.RightBottom,
+            "AirPopPlacement clamps cleanly inside negative-coordinate secondary monitor");
+
+        Rectangle primaryWork = new Rectangle(0, 0, 1920, 1040);
+        Rectangle dockRightBottom = new Rectangle(1500, 920, 420, 120);
+        Rectangle rFlipped = AirPopPlacement.ComputeSafeRect(new Size(302, 86), primaryWork, new[] { dockRightBottom }, AirPopEdge.RightBottom, out resolved);
+        Check(!rFlipped.IntersectsWith(dockRightBottom) && primaryWork.Contains(rFlipped) && resolved == AirPopEdge.LeftBottom,
+            "AirPopPlacement flips to LeftBottom when RightBottom collides with dock/avoid zone");
+
+        Rectangle bottomDockFullWidth = new Rectangle(0, 960, 1920, 80);
+        Rectangle rShifted = AirPopPlacement.ComputeSafeRect(new Size(302, 86), primaryWork, new[] { bottomDockFullWidth }, AirPopEdge.RightBottom, out resolved);
+        Check(!rShifted.IntersectsWith(bottomDockFullWidth) && primaryWork.Contains(rShifted),
+            "AirPopPlacement shifts/flips away from full-width bottom MyDockFinder dock bar");
+
+        // 2. Deterministic AirPopStateMachine: 3.5s auto-dismiss, Pause-on-Hover + 1.2s leave grace, manual close, 0-timer when hidden
+        var sm = new AirPopStateMachine();
+        Check(!sm.NeedsTimer && sm.Phase == AirPopPhase.Hidden, "AirPopStateMachine starts Hidden with zero timer wakeup");
+        Check(AirPopStateMachine.ShouldTriggerForMicroEvent("device_connected") && AirPopStateMachine.ShouldTriggerForMicroEvent("charging_started") && !AirPopStateMachine.ShouldTriggerForMicroEvent("device_disconnected"),
+            "AirPop triggers only on connect / plug-in micro events");
+
+        DateTime t0 = new DateTime(2026, 12, 25, 2, 0, 0, DateTimeKind.Utc);
+        var twsPayload = new AirPopPayload {
+            EventType = "device_connected", DeviceId = "pods1", DeviceName = "AirPods Pro 2", DeviceKind = "earbuds",
+            Percent = 82, Charging = true, EntitlementTier = "trial", TrialRemainingSeconds = 260, TrialBadgeText = "典藏试装 · 04:20",
+            Buds = new ApiBudsSnapshot { Left = 85, Right = 82, Case = 96, LeftCharging = false, RightCharging = false, CaseCharging = true }
+        };
+        sm.Show(twsPayload, t0);
+        Check(sm.NeedsTimer && sm.Phase == AirPopPhase.Entering, "Show transitions to Entering and requests timer");
+        sm.Step(t0.AddMilliseconds(250));
+        Check(sm.Phase == AirPopPhase.Visible && sm.SlideProgress == 1f, "Entering finishes into Visible state");
+
+        // Pause-on-Hover keeps card open indefinitely while hovered
+        sm.SetHovered(true, t0.AddMilliseconds(1000));
+        sm.Step(t0.AddSeconds(12));
+        Check(sm.Phase == AirPopPhase.Visible && sm.IsHovered, "Pause-on-Hover freezes 3.5s countdown while cursor stays over card");
+
+        // Mouse leave starts 1.2s grace countdown
+        sm.SetHovered(false, t0.AddSeconds(12));
+        sm.Step(t0.AddSeconds(12).AddMilliseconds(900));
+        Check(sm.Phase == AirPopPhase.Visible, "Air-Pop stays visible within 1.2s hover-leave grace");
+        sm.Step(t0.AddSeconds(12).AddMilliseconds(1250));
+        Check(sm.Phase == AirPopPhase.Exiting, "Air-Pop starts Exiting after 1.2s hover-leave grace");
+        sm.Step(t0.AddSeconds(12).AddMilliseconds(1500));
+        Check(sm.Phase == AirPopPhase.Hidden && !sm.NeedsTimer, "Air-Pop returns to Hidden and disables timer (0% idle CPU)");
+
+        // Manual close button ('x') dismisses immediately
+        sm.Show(twsPayload, t0.AddSeconds(20));
+        sm.Step(t0.AddSeconds(20).AddMilliseconds(250));
+        sm.DismissNow(t0.AddSeconds(20).AddMilliseconds(300));
+        Check(sm.Phase == AirPopPhase.Exiting, "DismissNow transitions directly to Exiting");
+        sm.Step(t0.AddSeconds(20).AddMilliseconds(550));
+        Check(sm.Phase == AirPopPhase.Hidden && !sm.NeedsTimer, "Manual close reaches Hidden cleanly");
+
+        // 3. AirPopRenderer paints TWS triple rings + Free vs Collector/Trial styling + close hotspot cleanly
+        Size szTws = AirPopRenderer.ComputeLogicalSize(twsPayload);
+        Check(szTws.Height >= 110 && AirPopRenderer.GetCloseButtonRect(szTws).Width >= 14f, "TWS Air-Pop allocates triple-ring height and close hotspot");
+        var freePayload = new AirPopPayload {
+            EventType = "charging_started", DeviceId = "m1", DeviceName = "ATK A9 Air+", DeviceKind = "mouse",
+            Percent = 64, Charging = true, EntitlementTier = "free"
+        };
+        using (var twsBmp = DibLayeredSurface.RenderToBitmap(szTws, 1f, delegate(Graphics g, SizeF sz) {
+            AirPopRenderer.Paint(g, sz, twsPayload, true, 0.35f);
+        }))
+        using (var freeBmp = DibLayeredSurface.RenderToBitmap(AirPopRenderer.ComputeLogicalSize(freePayload), 1f, delegate(Graphics g, SizeF sz) {
+            AirPopRenderer.Paint(g, sz, freePayload, false, 0.2f);
+        })) {
+            Check(twsBmp.GetPixel(szTws.Width / 2, szTws.Height / 2).A > 180 && freeBmp.GetPixel(60, 40).A > 180,
+                "AirPopRenderer produces crisp opaque anti-aliased pixels for TWS trial and free single-device cards");
+        }
     }
 
     [STAThread]
@@ -1457,7 +1655,9 @@ static class SkinWidgetTests {
         Run("TWS buds triple battery and read-only dpi.current skin tokens", TwsBudsAndReadOnlyDpiSkinTokens);
         Run("session file validation, LocalApiClient disposal safety, and menu handle cleanup", SessionHardeningAndClientLifecycle);
         Run("SkinRenderer non-finite float, overflow, clock-rollback, and RoundRect guards", SkinRendererHardeningGuards);
-        Run("#3793 all 20 skins fit 100% and charging 100% without ellipsis", AllSkinsFit100PercentWithoutEllipsis);
+        Run("#3793 all 26 skins fit 100% and charging 100% without ellipsis", AllSkinsFit100PercentWithoutEllipsis);
+        Run("WP-08 Schema v1.2 tokens, forward degradation, texture cache, and anti-rename entitlement gate", SchemaV12TokensForwardDegradeAndAntiRenameGate);
+        Run("WP-08 Air-Pop Collision Flip & Shift, Pause-on-Hover, 0-timer idle, and TWS render", AirPopPlacementHoverPauseAndTwsRender);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
         return failures == 0 ? 0 : 1;

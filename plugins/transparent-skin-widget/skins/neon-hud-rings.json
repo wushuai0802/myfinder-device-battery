@@ -1,6 +1,7 @@
 {
   "$schema": "./skin.schema.json",
   "schema": 1,
+  "schemaVersion": "1.2",
   "id": "neon-hud-rings",
   "name": "霓虹玻璃圆环 HUD",
   "category": "compact",
@@ -13,7 +14,11 @@
     "background": "#0F172A9E",
     "borderColor": "#94A3B844",
     "borderWidth": 1.0,
-    "shadowOpacity": 45
+    "shadowOpacity": 45,
+    "innerHighlightColor": "#38BDF82C",
+    "innerRimColor": "#FFFFFF14",
+    "texture": "noise",
+    "textureOpacity": 0.07
   },
   "layout": {
     "mode": "horizontal",
@@ -33,9 +38,18 @@
       "strokeWidth": 4.2,
       "trackColor": "#FFFFFF28",
       "colorStops": [
-        { "at": 15, "color": "#F87171FF" },
-        { "at": 35, "color": "#FBBF24FF" },
-        { "at": 100, "color": "#34D399FF" }
+        {
+          "at": 15,
+          "color": "#F87171FF"
+        },
+        {
+          "at": 35,
+          "color": "#FBBF24FF"
+        },
+        {
+          "at": 100,
+          "color": "#34D399FF"
+        }
       ],
       "chargingColor": "#38BDF8FF"
     },

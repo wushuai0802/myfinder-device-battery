@@ -1,0 +1,175 @@
+{
+  "$schema": "./skin.schema.json",
+  "schema": 1,
+  "schemaVersion": "1.2",
+  "tier": "free",
+  "id": "ice-neumorph",
+  "name": "冰川蓝拟物",
+  "category": "card",
+  "tag": "免费旗舰 · 冰川柔光",
+  "author": "MyFinder",
+  "description": "清爽冰川蓝新拟物双层玻璃卡片，通透浅冰底色叠加柔和双层高光缘与冰蓝渐变条，百搭浅色及渐变壁纸。",
+  "tokens": {
+    "surface": "#EAF4FDE8",
+    "surfaceElevated": "#DCEBFAEE",
+    "surfaceSubtle": "#FFFFFFBA",
+    "border": "#93C5FD5A",
+    "borderStrong": "#3B82F64A",
+    "textPrimary": "#0F172AFF",
+    "textSecondary": "#334155E6",
+    "textMuted": "#64748BD8",
+    "accent": "#0284C7FF",
+    "accentSoft": "#0284C71A",
+    "glassHighlight": "#FFFFFFE8",
+    "glassInnerRim": "#FFFFFF82"
+  },
+  "canvas": {
+    "padding": 13,
+    "cornerRadius": 22,
+    "background": "$surface",
+    "backgroundEnd": "$surfaceElevated",
+    "gradientAngle": 140,
+    "innerHighlightColor": "$glassHighlight",
+    "innerRimColor": "$glassInnerRim",
+    "borderColor": "$border",
+    "borderWidth": 1.0,
+    "shadowOpacity": 24,
+    "texture": "noise",
+    "textureOpacity": 0.08
+  },
+  "layout": {
+    "mode": "vertical",
+    "itemWidth": 270,
+    "itemHeight": 56,
+    "gap": 8,
+    "headerHeight": 30,
+    "maxDevices": 5,
+    "emptyText": "暂无在线外设"
+  },
+  "elements": [
+    {
+      "type": "pill",
+      "x": 15,
+      "y": 19,
+      "width": 6,
+      "height": 6,
+      "fill": "$accent"
+    },
+    {
+      "type": "text",
+      "x": 27,
+      "y": 12,
+      "width": 116,
+      "height": 20,
+      "text": "冰川电量卡",
+      "fontFamily": "Segoe UI",
+      "fontSize": 12.5,
+      "bold": true,
+      "align": "left",
+      "color": "$textPrimary"
+    },
+    {
+      "type": "pill",
+      "anchor": "topRight",
+      "x": 13,
+      "y": 12,
+      "width": 118,
+      "height": 20,
+      "fill": "$accentSoft",
+      "stroke": "$borderStrong",
+      "strokeWidth": 1.0
+    },
+    {
+      "type": "text",
+      "anchor": "topRight",
+      "x": 13,
+      "y": 12,
+      "width": 118,
+      "height": 20,
+      "text": "{onlineCount} 台在线 · {minPercentText}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 10,
+      "bold": true,
+      "align": "center",
+      "color": "$accent"
+    }
+  ],
+  "deviceTemplate": [
+    {
+      "type": "rect",
+      "x": 0,
+      "y": 0,
+      "width": 270,
+      "height": 56,
+      "cornerRadius": 14,
+      "fill": "$surfaceSubtle",
+      "stroke": "#FFFFFFD0",
+      "strokeWidth": 1.0
+    },
+    {
+      "type": "icon",
+      "icon": "auto",
+      "x": 11,
+      "y": 11,
+      "width": 18,
+      "height": 18,
+      "color": "$accent"
+    },
+    {
+      "type": "text",
+      "x": 35,
+      "y": 8,
+      "width": 168,
+      "height": 18,
+      "text": "{name}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 11.5,
+      "bold": true,
+      "align": "left",
+      "color": "$textPrimary"
+    },
+    {
+      "type": "text",
+      "x": 204,
+      "y": 7,
+      "width": 56,
+      "height": 19,
+      "text": "{chargingIcon}{percentText}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 12.5,
+      "bold": true,
+      "align": "right",
+      "color": "$accent",
+      "colorStops": [
+        { "at": 15, "color": "#DC2626FF" }
+      ]
+    },
+    {
+      "type": "text",
+      "x": 35,
+      "y": 26,
+      "width": 224,
+      "height": 14,
+      "text": "{detailLine}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 9.5,
+      "bold": false,
+      "align": "left",
+      "color": "$textMuted"
+    },
+    {
+      "type": "bar",
+      "x": 11,
+      "y": 44,
+      "width": 248,
+      "height": 5,
+      "cornerRadius": 2.5,
+      "trackColor": "#0284C722",
+      "fill": "#0EA5E9FF",
+      "fillEnd": "#38BDF8FF",
+      "gradientAngle": 0,
+      "chargingColor": "#16A34AFF",
+      "lowColor": "#DC2626FF"
+    }
+  ]
+}

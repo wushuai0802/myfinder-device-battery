@@ -4,21 +4,28 @@
 
 ## 核心特性
 
-- **零脚本安全声明式 JSON 皮肤（Schema v1 / 引擎 v1.1 兼容扩展）**：
+- **零脚本安全声明式 JSON 皮肤（Schema v1.2 · 100% 向下兼容 v1）**：
+  - 吸纳 OpenUI **语义化设计令牌（`tokens` + `$token` 引用）**与**前向容错降级**（未知未来扩展字段与元素类型静默忽略不崩窗、超界尺寸/透明度自动安全钳位）。
   - 布局支持 `horizontal` / `vertical` / `grid` / `absolute`，支持 `headerHeight` / `footerHeight` 自适应卡片页眉页脚与四角锚点（`anchor: topLeft / topRight / bottomLeft / bottomRight`）。
-  - 图元支持 `rect` / `pill` / `text` / `bar`（支持分段 `segments` + `segmentGap`）/ `ring`（支持机械刻度 `ticks`）/ `line` / `brackets`（HUD 四角取景框）/ `dots`（点阵纹理）/ `icon` / `image`，支持画布线性渐变（`backgroundEnd` / `gradientAngle`）与玻璃内高光描边（`innerHighlightColor`）。
+  - 图元支持 `rect` / `pill` / `text` / `bar`（支持分段 `segments` + `segmentGap`）/ `ring`（支持机械刻度 `ticks`）/ `line` / `brackets`（HUD 四角取景框）/ `dots`（点阵纹理）/ `icon` / `image`，支持 `0.5f` 半像素对齐、双层玻璃内外高光缘（`innerHighlightColor` / `innerRimColor`）与**静态预合成纹理底纹缓存**（`noise` / `ceramic` / `brushedMetal` / `carbon` / `acousticMesh` / `splitFlap`，静置 0% CPU）。
+  - 典藏高阶纹理、棱镜边框与特效受 `LocalApiServer` 内存态会话票据门控（支持支持者永久态与 5 分钟 `典藏试装 · MM:SS` 试摆态），无票据复制改名自动降级为基础静态玻璃样式。
   - 自带 `skins/skin.schema.json`（VS Code 自动补全与校验），严格 100% 向后兼容旧版 `schema: 1` 皮肤。
-- **19 套内置开箱皮肤（13 套免费皮肤 + 6 套支持者典藏皮肤）**：免费皮肤为下列 8 套常驻桌面卡片与 5 套经典紧凑皮肤；另含 6 套 `supporter-*.json` 支持者典藏皮肤（`supporter-amber-glass` / `supporter-aurora-pulse` / `supporter-cyber-hud` / `supporter-obsidian-carbon` / `supporter-sakura-bloom` / `supporter-starlit-ink`）：
-  - **常驻桌面卡片（8 套）**：
+- **Air-Pop 真机灵动开盖/插线滑卡 v1**：仅在设备连接/插线微事件时于屏幕边缘滑入，非顶部常驻灵动岛，默认 `3.5s` 自动收起且隐藏时 0 计时器唤醒；复用透明真机图并支持 TWS 左/右/仓三环；支持 W3C `open-ui` `Collision Flip & Shift` 多屏/负坐标/MyDockFinder 安全夹紧、`Pause-on-Hover`（移出后 `1.2s` 收起）与微小 `×` 关闭热区。
+- **26 套内置开箱皮肤（16 套免费皮肤 + 10 套支持者典藏皮肤）**：免费皮肤包含 11 套常驻桌面卡片（含 3 套免费旗舰）与 5 套经典紧凑皮肤；另含 10 套 `supporter-*.json` 支持者典藏皮肤（`supporter-amber-glass` / `supporter-aurora-pulse` / `supporter-cyber-hud` / `supporter-obsidian-carbon` / `supporter-sakura-bloom` / `supporter-starlit-ink` / `supporter-champagne-acoustic` / `supporter-holo-prism` / `supporter-split-flap` / `supporter-neo-brutal`）：
+  - **常驻桌面卡片（11 套免费）**：
     1. `bento-glass.json`（液态玻璃便当盒 · 默认皮肤，macOS / Bento 2×2 卡片圆环）
-    2. `daylight-glass.json`（晨雾浅色玻璃卡 · Fluent 浅色壁纸专属白玻璃进度条）
-    3. `nothing-matrix.json`（点阵工业仪表卡 · Nothing OS 炭黑点阵 + 12 段工业条）
-    4. `analog-rack.json`（博朗 / TE 机架仪 · 米白铝合金机械刻度表盘 + 信号橙指针）
-    5. `cyber-telemetry.json`（战术遥测 HUD · 深空暗底 + 青色四角取景框与高反差遥测）
-    6. `mond-minimal.json`（杂志排版海报 · 0% 纯透明无底板大字号壁纸融合排版）
-    7. `pro-telemetry-dock.json`（全能遥测坞 · TWS 三电量与只读 DPI 纵向玻璃卡片）
-    8. `tws-earbuds-studio.json`（TWS 声学舱 · 圆环图标 + 真无线左/右/充电仓三枚独立胶囊与只读 DPI）
-  - **经典紧凑皮肤（5 套）**：`glass-minimal.json`、`neon-hud-rings.json`、`vertical-bars-card.json`、`desktop-corner-grid.json`、`obsidian-ultra-slim.json`（曜石极窄横向条）。
+    2. `ink-crystal.json`（墨晶悬浮坞 · 免费旗舰，OpenUI 语义令牌墨晶双层玻璃）
+    3. `braun-ceramic.json`（博朗暖白瓷 · 免费旗舰，暖白陶瓷釉面 + 机械刻度表盘）
+    4. `ice-neumorph.json`（冰川蓝拟物 · 免费旗舰，清透冰川柔光双层拟物卡片）
+    5. `daylight-glass.json`（晨雾浅色玻璃卡 · Fluent 浅色壁纸专属白玻璃进度条）
+    6. `nothing-matrix.json`（点阵工业仪表卡 · Nothing OS 炭黑点阵 + 12 段工业条）
+    7. `analog-rack.json`（博朗 / TE 机架仪 · 米白铝合金机械刻度表盘 + 信号橙指针）
+    8. `cyber-telemetry.json`（战术遥测 HUD · 深空暗底 + 青色四角取景框与高反差遥测）
+    9. `mond-minimal.json`（杂志排版海报 · 0% 纯透明无底板大字号壁纸融合排版）
+    10. `pro-telemetry-dock.json`（全能遥测坞 · TWS 三电量与只读 DPI 纵向玻璃卡片）
+    11. `tws-earbuds-studio.json`（TWS 声学舱 · 圆环图标 + 真无线左/右/充电仓三枚独立胶囊与只读 DPI）
+  - **经典紧凑皮肤（5 套免费）**：`glass-minimal.json`、`neon-hud-rings.json`、`vertical-bars-card.json`、`desktop-corner-grid.json`、`obsidian-ultra-slim.json`（曜石极窄横向条）。
+  - **高定支持者典藏（10 套）**：`supporter-obsidian-carbon.json`（黑曜碳纤 + 18K 香槟金刻度）、`supporter-aurora-pulse.json`（极光棱镜扫掠）、`supporter-sakura-bloom.json`（樱雾星瓣）、`supporter-cyber-hud.json`（赛博准星脉冲）、`supporter-amber-glass.json`（鎏金磨砂）、`supporter-starlit-ink.json`（星夜墨金）、`supporter-champagne-acoustic.json`（香槟声学殿堂）、`supporter-holo-prism.json`（全息棱镜矩阵）、`supporter-split-flap.json`（机械翻页牌）、`supporter-neo-brutal.json`（新粗野主义海报）。
 - **逐像素真透明与全壁纸防吃字**：采用 `CreateDIBSection` 32bpp 预乘 BGRA + `UpdateLayeredWindow`，支持 `0%` 完全无底板透明与 `haloColor` / `haloWidth` 5 向反差描边。
 - **热重载与零崩溃回退**：直接编辑 `skins/*.json` 保存后 220ms 自动生效；若 JSON 语法有误，保留上次有效皮肤并在右上角提示「皮肤错误」。
 - **鼠标穿透与零锁死设计**：
@@ -37,7 +44,7 @@
    ```powershell
    pwsh -File .\build.ps1
    ```
-2. **推荐方式（控制中心「桌面插件」专页）**：打开 MyFinder Device Battery **控制中心 → 桌面插件**（左侧独立导航页，与「显示位置 → 桌面小组件」清晰分离），可一览 8 套常驻桌面卡片与 5 套经典紧凑皮肤的可视化画廊，一键启动/切换，并直接控制随主程序自启、锁定鼠标穿透、总在最前与整体不透明度。
+2. **推荐方式（控制中心「桌面插件」专页）**：打开 MyFinder Device Battery **控制中心 → 桌面插件**（左侧独立导航页，与「显示位置 → 桌面小组件」清晰分离），可一览 11 套免费常驻桌面卡片、5 套经典紧凑皮肤与 10 套高定典藏皮肤的可视化画廊，支持「复制 AI 皮肤生成提示词」与「从剪贴板导入皮肤」，并直接控制随主程序自启、锁定鼠标穿透、总在最前与整体不透明度。
 3. **独立方式**：也可在「控制中心 → 设置」手动开启本机只读开放接口后，直接启动 `dist\MyFinderSkinWidget.exe`。
 4. **自定义皮肤持久化目录**：将自制 `.json` 皮肤放入 `%LocalAppData%\MyFinderSkinWidget\skins`（通过控制中心或托盘菜单「打开自定义皮肤目录」直达），同名文件优先于内置皮肤且**主程序升级时不会被覆盖**。
 

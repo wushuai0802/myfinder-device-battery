@@ -1,0 +1,174 @@
+{
+  "$schema": "./skin.schema.json",
+  "schema": 1,
+  "schemaVersion": "1.2",
+  "tier": "supporter",
+  "id": "supporter-split-flap",
+  "name": "机械翻页牌",
+  "category": "card",
+  "tag": "支持者典藏 · 航站翻页牌",
+  "author": "MyFinder",
+  "description": "高定典藏皮肤：复刻经典机场机械翻页指示牌，深石墨翻页格 + 中缝切线 + 暖琥珀等宽数字，机械发烧友挚爱。",
+  "tokens": {
+    "surface": "#141518F2",
+    "surfaceElevated": "#1E2025F4",
+    "surfaceSubtle": "#0A0B0DE6",
+    "border": "#FFFFFF2C",
+    "borderStrong": "#F59E0B5C",
+    "textPrimary": "#FEF3C7FF",
+    "textSecondary": "#E5E7EBE0",
+    "textMuted": "#9CA3AFCC",
+    "accent": "#FBBF24FF",
+    "accentSoft": "#F59E0B22",
+    "glassHighlight": "#FFFFFF2E",
+    "glassInnerRim": "#00000080"
+  },
+  "canvas": {
+    "padding": 13,
+    "cornerRadius": 16,
+    "background": "$surface",
+    "backgroundEnd": "$surfaceElevated",
+    "gradientAngle": 180,
+    "innerHighlightColor": "$glassHighlight",
+    "innerRimColor": "$glassInnerRim",
+    "borderColor": "$border",
+    "borderWidth": 1.2,
+    "shadowOpacity": 66,
+    "texture": "splitFlap",
+    "textureOpacity": 0.24,
+    "effect": "splitFlapRail"
+  },
+  "layout": {
+    "mode": "vertical",
+    "itemWidth": 276,
+    "itemHeight": 54,
+    "gap": 8,
+    "headerHeight": 30,
+    "maxDevices": 5,
+    "emptyText": "NO SIGNAL"
+  },
+  "elements": [
+    {
+      "type": "text",
+      "x": 14,
+      "y": 11,
+      "width": 136,
+      "height": 20,
+      "text": "SPLIT-FLAP BOARD",
+      "fontFamily": "Consolas",
+      "fontSize": 11.5,
+      "bold": true,
+      "align": "left",
+      "color": "$accent"
+    },
+    {
+      "type": "pill",
+      "anchor": "topRight",
+      "x": 13,
+      "y": 11,
+      "width": 112,
+      "height": 20,
+      "fill": "$accentSoft",
+      "stroke": "$borderStrong",
+      "strokeWidth": 1.0
+    },
+    {
+      "type": "text",
+      "anchor": "topRight",
+      "x": 13,
+      "y": 11,
+      "width": 112,
+      "height": 20,
+      "text": "{onlineCount2} ACTIVE · {minPercentText}",
+      "fontFamily": "Consolas",
+      "fontSize": 9.5,
+      "bold": true,
+      "align": "center",
+      "color": "$accent"
+    }
+  ],
+  "deviceTemplate": [
+    {
+      "type": "rect",
+      "x": 0,
+      "y": 0,
+      "width": 276,
+      "height": 54,
+      "cornerRadius": 8,
+      "fill": "$surfaceSubtle",
+      "stroke": "#FFFFFF24",
+      "strokeWidth": 1.0
+    },
+    {
+      "type": "line",
+      "x": 4,
+      "y": 27,
+      "width": 268,
+      "height": 0,
+      "color": "#FFFFFF18",
+      "strokeWidth": 1.0
+    },
+    {
+      "type": "rect",
+      "x": 206,
+      "y": 8,
+      "width": 62,
+      "height": 38,
+      "cornerRadius": 6,
+      "fill": "#1F2229FF",
+      "stroke": "#F59E0B44",
+      "strokeWidth": 1.0
+    },
+    {
+      "type": "icon",
+      "icon": "auto",
+      "x": 11,
+      "y": 11,
+      "width": 16,
+      "height": 16,
+      "color": "$accent"
+    },
+    {
+      "type": "text",
+      "x": 33,
+      "y": 8,
+      "width": 166,
+      "height": 18,
+      "text": "{nameUpper}",
+      "fontFamily": "Consolas",
+      "fontSize": 11,
+      "bold": true,
+      "align": "left",
+      "color": "$textSecondary"
+    },
+    {
+      "type": "text",
+      "x": 33,
+      "y": 31,
+      "width": 166,
+      "height": 15,
+      "text": "{kindUpper} · {transportShort} · {status}",
+      "fontFamily": "Consolas",
+      "fontSize": 9,
+      "bold": false,
+      "align": "left",
+      "color": "$textMuted"
+    },
+    {
+      "type": "text",
+      "x": 208,
+      "y": 11,
+      "width": 58,
+      "height": 32,
+      "text": "{chargingIcon}{percentText}",
+      "fontFamily": "Consolas",
+      "fontSize": 14,
+      "bold": true,
+      "align": "center",
+      "color": "$textPrimary",
+      "colorStops": [
+        { "at": 15, "color": "#FB7185FF" }
+      ]
+    }
+  ]
+}

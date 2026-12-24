@@ -111,6 +111,7 @@ namespace AtkBatteryTray {
         volatile TcpListener listener;
         Thread acceptThread;
         string sessionToken;
+        byte[] sessionTicketSecret;
         bool hasSnapshot;
         string currentSnapshotJson = "{\"schema\":1,\"generatedAtUtc\":\"\",\"appVersion\":\"\",\"deviceCount\":0,\"devices\":[]}";
         string currentDevicesJson = "[]";
@@ -133,6 +134,7 @@ namespace AtkBatteryTray {
                 if (disposed || running) return;
                 int port = (requestedPort >= 1024 && requestedPort <= 65535) ? requestedPort : 0;
                 sessionToken = GenerateToken();
+                sessionTicketSecret = GenerateSecretBytes(32);
                 var tcp = new TcpListener(IPAddress.Loopback, port);
                 tcp.Start(16);
                 try {
@@ -142,6 +144,7 @@ namespace AtkBatteryTray {
                     try { tcp.Stop(); } catch (Exception ex) { SafeDiagnostic.Transition("local_api", "start_rollback_stop:" + ex.GetType().Name); }
                     listeningPort = 0;
                     sessionToken = null;
+                    sessionTicketSecret = null;
                     throw;
                 }
                 listener = tcp;
@@ -222,6 +225,7 @@ namespace AtkBatteryTray {
                 acceptThread = null;
                 listeningPort = 0;
                 sessionToken = null;
+                sessionTicketSecret = null;
                 clients = new List<SseClient>(sseClients);
                 sseClients.Clear();
             }
@@ -239,9 +243,41 @@ namespace AtkBatteryTray {
             Stop();
         }
 
-        static string GenerateToken() {
-            byte[] bytes = new byte[32];
+        static byte[] GenerateSecretBytes(int length) {
+            byte[] bytes = new byte[length];
             using (var rng = new RNGCryptoServiceProvider()) rng.GetBytes(bytes);
+            return bytes;
+        }
+
+        internal string IssueMemorySupporterTicket(string tier, long expiresAtUnix, int pid) {
+            string normTier = String.IsNullOrWhiteSpace(tier) ? "free" : tier.Trim().ToLowerInvariant();
+            if (normTier != "supporter" && normTier != "trial") return "";
+            byte[] secret;
+            lock (stateGate) {
+                secret = sessionTicketSecret;
+            }
+            if (secret == null || secret.Length == 0) return "";
+            return ComputeSupporterTicketHmac(secret, normTier, expiresAtUnix, pid);
+        }
+
+        internal bool VerifyMemorySupporterTicket(string tier, long expiresAtUnix, int pid, string ticket) {
+            if (String.IsNullOrWhiteSpace(ticket)) return false;
+            string expected = IssueMemorySupporterTicket(tier, expiresAtUnix, pid);
+            return !String.IsNullOrEmpty(expected) && ConstantTimeEquals(expected, ticket.Trim());
+        }
+
+        static string ComputeSupporterTicketHmac(byte[] secret, string tier, long expiresAtUnix, int pid) {
+            string payload = "v1|" + tier + "|" + expiresAtUnix.ToString(CultureInfo.InvariantCulture) + "|" + pid.ToString(CultureInfo.InvariantCulture);
+            using (var hmac = new HMACSHA256(secret)) {
+                byte[] hash = hmac.ComputeHash(Utf8NoBom.GetBytes(payload));
+                var sb = new StringBuilder(32);
+                for (int i = 0; i < 16 && i < hash.Length; i++) sb.Append(hash[i].ToString("x2", CultureInfo.InvariantCulture));
+                return sb.ToString();
+            }
+        }
+
+        static string GenerateToken() {
+            byte[] bytes = GenerateSecretBytes(32);
             var sb = new StringBuilder(64);
             for (int i = 0; i < bytes.Length; i++) sb.Append(bytes[i].ToString("x2", CultureInfo.InvariantCulture));
             return sb.ToString();
@@ -878,10 +914,10 @@ namespace AtkBatteryTray {
             try {
                 next = new LocalApiServer(sessionFilePath);
                 next.DeviceImageProvider = ResolveDeviceImagePngBytes;
-                string snap, devs, visualPrefs;
-                BuildSanitizedSnapshot(out snap, out devs, out visualPrefs, null);
-                next.UpdateSnapshot(snap, devs, visualPrefs);
                 next.Start(cfg.Port);
+                string snap, devs, visualPrefs;
+                BuildSanitizedSnapshot(next, out snap, out devs, out visualPrefs, null);
+                next.UpdateSnapshot(snap, devs, visualPrefs);
                 server = next;
                 next = null;
                 startedPort = cfg.Port;
@@ -898,7 +934,7 @@ namespace AtkBatteryTray {
             if (disposed || server == null || !server.IsRunning) return;
             string snap, devs, visualPrefs;
             var events = new List<string>();
-            BuildSanitizedSnapshot(out snap, out devs, out visualPrefs, events);
+            BuildSanitizedSnapshot(server, out snap, out devs, out visualPrefs, events);
             server.UpdateSnapshot(snap, devs, visualPrefs);
             for (int i = 0; i < events.Count; i++) {
                 server.BroadcastMicroEvent(events[i]);
@@ -981,7 +1017,54 @@ namespace AtkBatteryTray {
             return "\"" + utc.ToString("o", CultureInfo.InvariantCulture) + "\"";
         }
 
-        void BuildSanitizedSnapshot(out string snapshotJson, out string devicesJson, out string visualPrefsJson, List<string> pendingEvents) {
+        internal static string BuildSupporterSessionJson(LocalApiServer activeServer, AudioBindings pref, out string stateKey) {
+            string tier = "free";
+            int remainingSeconds = 0;
+            string badgeText = "";
+            string style = "";
+            long expiresAtUnix = 0;
+            string expiresAtUtc = "";
+            int pid = Process.GetCurrentProcess().Id;
+            DateTime nowUtc = DateTime.UtcNow;
+
+            var badge = SupporterBadgeVerifier.ResolveActive(pref);
+            if (badge != null) {
+                tier = "supporter";
+                style = badge.BadgeStyle ?? "gold";
+                DateTime exp = nowUtc.AddHours(12);
+                expiresAtUnix = (long)(exp - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+                expiresAtUtc = exp.ToString("o", CultureInfo.InvariantCulture);
+            } else if (SupporterTrialManager.IsTrialActive) {
+                int rem = SupporterTrialManager.RemainingSeconds;
+                if (rem > 0) {
+                    tier = "trial";
+                    remainingSeconds = rem;
+                    badgeText = SupporterTrialManager.FormatTrialBadgeText(rem);
+                    style = SupporterTrialManager.ActiveTrialStyle ?? "gold";
+                    DateTime exp = nowUtc.AddSeconds(rem);
+                    expiresAtUnix = (long)(exp - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+                    expiresAtUtc = exp.ToString("o", CultureInfo.InvariantCulture);
+                }
+            }
+
+            string ticket = (activeServer != null && tier != "free")
+                ? activeServer.IssueMemorySupporterTicket(tier, expiresAtUnix, pid)
+                : "";
+            stateKey = tier + ":" + style + ":" + (tier == "trial" ? (remainingSeconds / 5).ToString(CultureInfo.InvariantCulture) : "0") + ":" + (ticket.Length > 0 ? "1" : "0");
+
+            return "{"
+                + "\"tier\":\"" + LocalApiServer.EscapeJson(tier) + "\","
+                + "\"ticket\":\"" + LocalApiServer.EscapeJson(ticket) + "\","
+                + "\"remainingSeconds\":" + remainingSeconds.ToString(CultureInfo.InvariantCulture) + ","
+                + "\"expiresAtUnix\":" + expiresAtUnix.ToString(CultureInfo.InvariantCulture) + ","
+                + "\"expiresAtUtc\":\"" + LocalApiServer.EscapeJson(expiresAtUtc) + "\","
+                + "\"badgeText\":\"" + LocalApiServer.EscapeJson(badgeText) + "\","
+                + "\"style\":\"" + LocalApiServer.EscapeJson(style) + "\","
+                + "\"pid\":" + pid.ToString(CultureInfo.InvariantCulture)
+                + "}";
+        }
+
+        void BuildSanitizedSnapshot(LocalApiServer activeServer, out string snapshotJson, out string devicesJson, out string visualPrefsJson, List<string> pendingEvents) {
             var pref = DeviceSettings.Current ?? new AudioBindings();
             var layout = WirelessLayout.Build(owner, 0, 100000, false);
             var devSb = new StringBuilder("[");
@@ -1088,6 +1171,8 @@ namespace AtkBatteryTray {
             string dwSurface = BackdropColorSampler.NormalizeSurfaceMode(pref.DesktopWidget != null ? pref.DesktopWidget.SurfaceMode : null);
             bool hideOffline = pref.TaskbarOverlay == null || pref.TaskbarOverlay.HideOfflineDevices;
             string tbScale = TaskbarOverlaySettings.NormalizeScaleMode(pref.TaskbarOverlay != null ? pref.TaskbarOverlay.ScaleMode : null);
+            string supporterKey;
+            string supporterSessionJson = BuildSupporterSessionJson(activeServer, pref, out supporterKey);
             visualPrefsJson = "{"
                 + "\"style\":\"" + LocalApiServer.EscapeJson(style) + "\","
                 + "\"semanticColorMode\":\"" + LocalApiServer.EscapeJson(semanticMode) + "\","
@@ -1106,8 +1191,10 @@ namespace AtkBatteryTray {
                 + "\"appVersion\":\"" + LocalApiServer.EscapeJson(AppRuntime.Version) + "\","
                 + "\"deviceCount\":" + count.ToString(CultureInfo.InvariantCulture) + ","
                 + "\"visualPreferences\":" + visualPrefsJson + ","
+                + "\"supporterSession\":" + supporterSessionJson + ","
                 + "\"devices\":" + devicesJson
                 + "}";
+            visualPrefsJson = visualPrefsJson + "|" + supporterKey;
         }
 
         public void Dispose() {

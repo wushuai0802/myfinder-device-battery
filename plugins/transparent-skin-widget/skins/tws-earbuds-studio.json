@@ -1,6 +1,7 @@
 {
   "$schema": "./skin.schema.json",
   "schema": 1,
+  "schemaVersion": "1.2",
   "id": "tws-earbuds-studio",
   "name": "TWS 声学舱",
   "category": "card",
@@ -16,7 +17,10 @@
     "innerHighlightColor": "#FFFFFF34",
     "borderColor": "#FFFFFF24",
     "borderWidth": 1.0,
-    "shadowOpacity": 56
+    "shadowOpacity": 56,
+    "innerRimColor": "#FFFFFF18",
+    "texture": "noise",
+    "textureOpacity": 0.08
   },
   "layout": {
     "mode": "vertical",
@@ -134,7 +138,10 @@
       "align": "right",
       "color": "#F8FAFCFF",
       "colorStops": [
-        { "at": 15, "color": "#FB7185FF" }
+        {
+          "at": 15,
+          "color": "#FB7185FF"
+        }
       ]
     },
     {

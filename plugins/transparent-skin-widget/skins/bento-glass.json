@@ -1,6 +1,7 @@
 {
   "$schema": "./skin.schema.json",
   "schema": 1,
+  "schemaVersion": "1.2",
   "id": "bento-glass",
   "name": "液态玻璃便当盒",
   "category": "card",
@@ -16,7 +17,10 @@
     "innerHighlightColor": "#FFFFFF42",
     "borderColor": "#FFFFFF34",
     "borderWidth": 1.0,
-    "shadowOpacity": 58
+    "shadowOpacity": 58,
+    "innerRimColor": "#FFFFFF18",
+    "texture": "noise",
+    "textureOpacity": 0.08
   },
   "layout": {
     "mode": "grid",
@@ -132,7 +136,10 @@
       "align": "center",
       "color": "#F8FAFCFF",
       "colorStops": [
-        { "at": 15, "color": "#FB7185FF" }
+        {
+          "at": 15,
+          "color": "#FB7185FF"
+        }
       ]
     },
     {
