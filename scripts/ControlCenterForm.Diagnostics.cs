@@ -746,7 +746,7 @@ namespace AtkBatteryTray {
                     AutoSize = true,
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
                     BackColor = bg,
-                    Padding = Sp(12, 7, 12, 7),
+                    Padding = Sp(11, 5, 11, 5),
                     Margin = new Padding(0, 0, 0, S(bottomGap))
                 };
                 box.Paint += delegate(object sender, PaintEventArgs e) {
@@ -846,6 +846,7 @@ namespace AtkBatteryTray {
                     Font = subBoldFont,
                     ForeColor = VisualDesign.HighContrast ? SystemColors.WindowText : (accent == Color.Empty ? palette.Foreground : ThemePalette.Blend(palette.Foreground, accent, dark ? 42 : 55)),
                     BackColor = bg,
+                    UseMnemonic = false,
                     AutoSize = true,
                     Margin = new Padding(0, S(1), S(8), 0)
                 };
@@ -918,6 +919,7 @@ namespace AtkBatteryTray {
                     Font = subFont,
                     ForeColor = VisualDesign.HighContrast ? SystemColors.WindowText : secondary,
                     BackColor = bg,
+                    UseMnemonic = false,
                     AutoSize = true,
                     MaximumSize = new Size(availTierW, 0),
                     Margin = Padding.Empty
@@ -949,7 +951,7 @@ namespace AtkBatteryTray {
                 "¥0",
                 "",
                 "全品类外设电量读取 · 托盘/任务栏/桌面组件 · 自定义真机图墙 · DPI 与音源切换 · 备份迁移 · Webhook 推送 · 场景自动联动",
-                Color.Empty, freeBg, freeBorder, 8);
+                Color.Empty, freeBg, freeBorder, 6);
 
             var supWrap = new BufferedTableLayoutPanel {
                 Name = "SupportPerksSupporter",
@@ -970,29 +972,29 @@ namespace AtkBatteryTray {
                 "✦ 支持者",
                 "¥1 / ¥5 / ¥6.60",
                 "最多绑定 3 台设备",
-                "全套 8 款徽章 × 5 套金属质感荣誉卡 · 6 套典藏透明桌面皮肤 · 展示卡流光常驻 · 桌搭海报 4 套典藏底纹与专属落款 · 专属 VIP QQ 群（同步正式/测试版压缩包，群内「项目支持者」称号）",
+                Localization.T("support.tier.supporter.desc", "经典 6 套典藏皮肤 · AI 皮肤 3 槽位 · Air-Pop 柔和呼吸框与星标 · 无水印海报与 4 套典藏底纹 · 8 款徽章 × 5 套荣誉卡 · 专属 VIP QQ 群「项目支持者」称号 · 手办亚克力底座/经典像素伴侣（v2.1.0）"),
                 supAccent,
                 VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(palette.Card, supAccent, dark ? 15 : 9),
                 VisualDesign.HighContrast ? palette.Accent : Color.FromArgb(dark ? 95 : 75, supAccent),
-                6), 0, 0);
+                5), 0, 0);
 
             supWrap.Controls.Add(makeTierBox(
                 "SupportTierCoffee",
                 "☕ 咖啡支持者（推荐）",
                 "¥9.90",
                 "最多绑定 3 台设备",
-                "含支持者全部权益 + 程序内一键高速直连更新通道（断点续传免网盘免手动解压） · 群内「咖啡支持者」称号与双倍许愿票权",
+                Localization.T("support.tier.coffee.desc", "含支持者全部权益 + 一键高速 R2 直连更新 + 新增 split-flap/neo-brutal 高定皮肤（共 24 套） + AI 皮肤无限槽位与金属/碳纤维材质 + Air-Pop 棱镜流光与 NO.xxx 铭牌 + 3D 倾转荣誉证 & 机械翻牌钟/VU 电表/博朗闭麦控台 & 全套微拟音（v2.1.0） + 群双倍许愿票"),
                 coffeeAccent,
                 VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(palette.Card, coffeeAccent, dark ? 18 : 11),
                 VisualDesign.HighContrast ? palette.Accent : Color.FromArgb(dark ? 115 : 92, coffeeAccent),
-                6), 0, 1);
+                5), 0, 1);
 
             supWrap.Controls.Add(makeTierBox(
                 "SupportTierFounder",
-                "★ 核心赞助者（曜金尊享）",
+                Localization.T("support.tier.founder.title", "★ 核心赞助者（曜金顶配）"),
                 "¥19.90 / ¥50",
                 "最多绑定 5 台设备",
-                "含咖啡支持者全部权益 + 曜金皇冠专属荣誉铭牌 · 更高直连速率配额 · 群内「核心赞助者」称号与三倍许愿票权",
+                Localization.T("support.tier.founder.desc", "含咖啡全部权益 + 独占 champagne-acoustic/holo-prism 全量 26 套皮肤 + 独占 18K 曜金流光/全息棱镜材质与「曜金创作者」角标 + Air-Pop 曜金充能微粒与皇冠铭牌 + R2 最高优先配额 & Beta 抢先体验标识 + 独占曜金火漆印章/全彩像素猫猫伴侣/律动手办底座/大师拟音（v2.1.0） + 群三倍许愿票"),
                 founderAccent,
                 VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(palette.Card, founderAccent, dark ? 22 : 14),
                 VisualDesign.HighContrast ? palette.Accent : Color.FromArgb(dark ? 140 : 110, founderAccent),
@@ -2006,13 +2008,13 @@ namespace AtkBatteryTray {
                     : ("补差价升档（本次补差 " + selectedAmount + "）· 维护者核对历史赞赏与本次补差后签发目标新档位感谢码；原档位与原 QQ 仅存私密核验区。");
             } else if (selectedAmount == "¥1" || selectedAmount == "¥5" || selectedAmount == "¥6.60") {
                 previewAccent = dark ? Color.FromArgb(94, 234, 212) : Color.FromArgb(13, 148, 136);
-                tierPreviewLbl.Text = "匹配档位：✦ 支持者 · 8 款徽章 × 5 套金属荣誉卡 · 6 套典藏皮肤 · 展示卡流光常驻 · 海报底纹 · 最多绑定 3 台设备";
+                tierPreviewLbl.Text = Localization.T("claim.preview.supporter", "匹配档位：✦ 支持者 · 经典 6 套典藏皮肤 · AI 皮肤 3 槽位 · Air-Pop 呼吸框与星标 · 无水印海报与 4 套底纹 · 8 款徽章 × 5 套荣誉卡 · 手办底座/像素伴侣（v2.1.0） · 最多绑定 3 台设备");
             } else if (selectedAmount == "¥9.90") {
                 previewAccent = dark ? Color.FromArgb(245, 166, 62) : Color.FromArgb(196, 104, 16);
-                tierPreviewLbl.Text = "匹配档位：☕ 咖啡支持者（推荐） · 含支持者全部权益 + 一键高速直连更新通道 · 最多绑定 3 台设备";
+                tierPreviewLbl.Text = Localization.T("claim.preview.coffee", "匹配档位：☕ 咖啡支持者（推荐） · 含支持者全部权益 + 一键高速 R2 直连更新 + split-flap/neo-brutal 共 24 套高定皮肤 + AI 无限槽位/金属碳纤维 + Air-Pop 棱镜流光与 NO.xxx 铭牌 + 3D 荣誉证/翻牌钟/VU 表/闭麦控台/微拟音（v2.1.0） + 双倍许愿票 · 最多绑定 3 台设备");
             } else if (selectedAmount == "¥19.90" || selectedAmount == "¥50") {
                 previewAccent = dark ? Color.FromArgb(245, 196, 81) : Color.FromArgb(186, 126, 16);
-                tierPreviewLbl.Text = "匹配档位：★ 核心赞助者（曜金尊享） · 含咖啡全部权益 + 曜金皇冠专属铭牌 · 更高直连配额 · 最多绑定 5 台设备";
+                tierPreviewLbl.Text = Localization.T("claim.preview.founder", "匹配档位：★ 核心赞助者（曜金顶配） · 含咖啡全部权益 + 独占 champagne-acoustic/holo-prism 全量 26 套皮肤 + 18K 曜金/全息棱镜材质与曜金创作者角标 + Air-Pop 曜金微粒与皇冠铭牌 + R2 最高优先配额 & Beta 标识 + 火漆印章/全彩像素猫猫/律动底座/大师拟音（v2.1.0） + 三倍许愿票 · 最多绑定 5 台设备");
             } else if (selectedAmount == "其他金额") {
                 previewAccent = this.palette.Accent;
                 tierPreviewLbl.Text = "将由维护者按实际到账金额核对发放对应档位感谢码（建议附微信账单截图以便快速核对）。";
