@@ -8,7 +8,9 @@
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 $tag='device-pack'
-$pointerName='device-pack-v1-latest.json'
+# v1 pointer stays frozen at 2026110401 for legacy v2.0.9 clients; publish only v2.
+$pointerName='device-pack-v2-latest.json'
+$legacyPointerName='device-pack-v1-latest.json'
 $work=Join-Path $env:TEMP ('device-pack-publish-'+[Guid]::NewGuid().ToString('N'))
 $utf8=New-Object Text.UTF8Encoding($false)
 
@@ -56,9 +58,11 @@ try {
     if($release -and ($release.draft -or -not $release.prerelease)){throw 'Existing device-pack release must be a public prerelease.'}
     $assets=@(Get-PackAssets $release)
     [long]$maximum=0
-    if(@($assets | Where-Object {$_.name -ceq $pointerName}).Count){
-        $previous=Get-PackFile $github $pointerName $work 4096
-        $maximum=[long](Invoke-PackCheck @('pointer',$previous))
+    foreach($existingPointer in @($legacyPointerName,$pointerName)){
+        if(@($assets | Where-Object {$_.name -ceq $existingPointer}).Count){
+            $previous=Get-PackFile $github $existingPointer $work 4096
+            $maximum=[Math]::Max($maximum,[long](Invoke-PackCheck @('pointer',$previous)))
+        }
     }
     # Include orphaned immutable uploads from an interrupted prior publication.
     foreach($asset in $assets){
