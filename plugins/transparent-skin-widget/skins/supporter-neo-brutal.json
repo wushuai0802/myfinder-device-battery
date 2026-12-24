@@ -1,0 +1,179 @@
+{
+  "$schema": "./skin.schema.json",
+  "schema": 1,
+  "schemaVersion": "1.2",
+  "minTier": "coffee",
+  "tier": "coffee",
+  "id": "supporter-neo-brutal",
+  "name": "新粗野主义海报",
+  "category": "card",
+  "tag": "支持者典藏 · 酸性粗框",
+  "author": "MyFinder",
+  "description": "高定典藏皮肤：Neo-Brutalism 酸性黄与电光青撞色硬框 + 粗体几何排版，极高辨识度的潮流桌搭海报卡片。",
+  "tokens": {
+    "surface": "#FFFDF0F6",
+    "surfaceElevated": "#FFF9DBF8",
+    "surfaceSubtle": "#FFFFFFFF",
+    "border": "#111827FF",
+    "borderStrong": "#111827FF",
+    "textPrimary": "#111827FF",
+    "textSecondary": "#1F2937FF",
+    "textMuted": "#4B5563FF",
+    "accent": "#FACC15FF",
+    "accentSoft": "#22D3EEFF",
+    "glassHighlight": "#FFFFFFFF",
+    "glassInnerRim": "#11182722"
+  },
+  "canvas": {
+    "padding": 13,
+    "cornerRadius": 10,
+    "background": "$surface",
+    "backgroundEnd": "$surfaceElevated",
+    "gradientAngle": 180,
+    "innerHighlightColor": "$glassHighlight",
+    "borderColor": "$border",
+    "borderWidth": 2.2,
+    "shadowOpacity": 48,
+    "texture": "noise",
+    "textureOpacity": 0.08,
+    "effect": "neoBrutalFrame"
+  },
+  "layout": {
+    "mode": "vertical",
+    "itemWidth": 272,
+    "itemHeight": 58,
+    "gap": 9,
+    "headerHeight": 32,
+    "maxDevices": 5,
+    "emptyText": "NO DEVICES"
+  },
+  "elements": [
+    {
+      "type": "rect",
+      "x": 14,
+      "y": 14,
+      "width": 112,
+      "height": 20,
+      "cornerRadius": 4,
+      "fill": "$accent",
+      "stroke": "$border",
+      "strokeWidth": 1.6
+    },
+    {
+      "type": "text",
+      "x": 14,
+      "y": 14,
+      "width": 112,
+      "height": 20,
+      "text": "POWER // POP",
+      "fontFamily": "Consolas",
+      "fontSize": 10.5,
+      "bold": true,
+      "align": "center",
+      "color": "$textPrimary"
+    },
+    {
+      "type": "rect",
+      "anchor": "topRight",
+      "x": 14,
+      "y": 14,
+      "width": 116,
+      "height": 20,
+      "cornerRadius": 4,
+      "fill": "$accentSoft",
+      "stroke": "$border",
+      "strokeWidth": 1.6
+    },
+    {
+      "type": "text",
+      "anchor": "topRight",
+      "x": 14,
+      "y": 14,
+      "width": 116,
+      "height": 20,
+      "text": "{onlineCount} ON · {minPercentText}",
+      "fontFamily": "Consolas",
+      "fontSize": 9.5,
+      "bold": true,
+      "align": "center",
+      "color": "$textPrimary"
+    }
+  ],
+  "deviceTemplate": [
+    {
+      "type": "rect",
+      "x": 3,
+      "y": 3,
+      "width": 269,
+      "height": 55,
+      "cornerRadius": 7,
+      "fill": "#111827FF"
+    },
+    {
+      "type": "rect",
+      "x": 0,
+      "y": 0,
+      "width": 269,
+      "height": 55,
+      "cornerRadius": 7,
+      "fill": "$surfaceSubtle",
+      "stroke": "$border",
+      "strokeWidth": 1.8
+    },
+    {
+      "type": "icon",
+      "icon": "auto",
+      "x": 10,
+      "y": 10,
+      "width": 18,
+      "height": 18,
+      "color": "$textPrimary"
+    },
+    {
+      "type": "text",
+      "x": 34,
+      "y": 8,
+      "width": 164,
+      "height": 18,
+      "text": "{name}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 11.5,
+      "bold": true,
+      "align": "left",
+      "color": "$textPrimary"
+    },
+    {
+      "type": "text",
+      "x": 200,
+      "y": 7,
+      "width": 60,
+      "height": 19,
+      "text": "{chargingIcon}{percentText}",
+      "fontFamily": "Consolas",
+      "fontSize": 13,
+      "bold": true,
+      "align": "right",
+      "color": "$textPrimary",
+      "colorStops": [
+        {
+          "at": 15,
+          "color": "#DC2626FF"
+        }
+      ]
+    },
+    {
+      "type": "bar",
+      "x": 10,
+      "y": 35,
+      "width": 248,
+      "height": 11,
+      "cornerRadius": 3,
+      "segments": 10,
+      "segmentGap": 2.5,
+      "trackColor": "#1118271E",
+      "fill": "$accent",
+      "chargingColor": "#16A34AFF",
+      "lowColor": "#DC2626FF"
+    }
+  ]
+}

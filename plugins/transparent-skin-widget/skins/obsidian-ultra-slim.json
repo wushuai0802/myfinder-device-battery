@@ -1,6 +1,8 @@
 {
   "$schema": "./skin.schema.json",
   "schema": 1,
+  "schemaVersion": "1.2",
+  "minTier": "free",
   "id": "obsidian-ultra-slim",
   "name": "曜石极窄条",
   "category": "compact",
@@ -16,7 +18,10 @@
     "innerHighlightColor": "#FFFFFF2C",
     "borderColor": "#FFFFFF24",
     "borderWidth": 1.0,
-    "shadowOpacity": 42
+    "shadowOpacity": 42,
+    "innerRimColor": "#FFFFFF16",
+    "texture": "noise",
+    "textureOpacity": 0.08
   },
   "layout": {
     "mode": "horizontal",
@@ -71,7 +76,10 @@
       "align": "right",
       "color": "#F8FAFCFF",
       "colorStops": [
-        { "at": 15, "color": "#FCA5A5FF" }
+        {
+          "at": 15,
+          "color": "#FCA5A5FF"
+        }
       ]
     },
     {

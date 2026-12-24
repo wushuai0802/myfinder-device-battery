@@ -1,6 +1,9 @@
 {
   "$schema": "./skin.schema.json",
   "schema": 1,
+  "schemaVersion": "1.2",
+  "minTier": "supporter",
+  "tier": "supporter",
   "id": "supporter-cyber-hud",
   "name": "赛博霓虹",
   "category": "card",
@@ -13,10 +16,15 @@
     "background": "#0E0A26E8",
     "backgroundEnd": "#0A1E36EC",
     "gradientAngle": 132,
-    "innerHighlightColor": "#22D3EE3C",
-    "borderColor": "#A855F752",
-    "borderWidth": 1.0,
-    "shadowOpacity": 62
+    "innerHighlightColor": "#22D3EE4C",
+    "innerRimColor": "#A855F72E",
+    "borderColor": "#A855F766",
+    "borderWidth": 1.2,
+    "shadowOpacity": 64,
+    "texture": "noise",
+    "textureOpacity": 0.18,
+    "effect": "hudReticle",
+    "prismBorder": false
   },
   "layout": {
     "mode": "vertical",
@@ -124,7 +132,10 @@
       "align": "right",
       "color": "#22D3EEFF",
       "colorStops": [
-        { "at": 15, "color": "#F43F5EFF" }
+        {
+          "at": 15,
+          "color": "#F43F5EFF"
+        }
       ]
     },
     {

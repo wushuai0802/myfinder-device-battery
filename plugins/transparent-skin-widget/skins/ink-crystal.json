@@ -1,0 +1,179 @@
+{
+  "$schema": "./skin.schema.json",
+  "schema": 1,
+  "schemaVersion": "1.2",
+  "minTier": "free",
+  "tier": "free",
+  "id": "ink-crystal",
+  "name": "墨晶悬浮坞",
+  "category": "card",
+  "tag": "免费旗舰 · 墨晶双层玻璃",
+  "author": "MyFinder",
+  "description": "极简深邃墨晶双层高光玻璃坞，采用 OpenUI 语义化令牌与细腻磨砂微噪点底纹，清晰呈现外设电量与 DPI/TWS 摘要。",
+  "tokens": {
+    "surface": "#0E131CE4",
+    "surfaceElevated": "#18202FEC",
+    "surfaceSubtle": "#FFFFFF12",
+    "border": "#FFFFFF26",
+    "borderStrong": "#38BDF84A",
+    "textPrimary": "#F8FAFCFF",
+    "textSecondary": "#CBD5E1DC",
+    "textMuted": "#94A3B8CC",
+    "accent": "#38BDF8FF",
+    "accentSoft": "#38BDF820",
+    "glassHighlight": "#FFFFFF3E",
+    "glassInnerRim": "#FFFFFF16"
+  },
+  "canvas": {
+    "padding": 13,
+    "cornerRadius": 20,
+    "background": "$surface",
+    "backgroundEnd": "$surfaceElevated",
+    "gradientAngle": 146,
+    "innerHighlightColor": "$glassHighlight",
+    "innerRimColor": "$glassInnerRim",
+    "borderColor": "$border",
+    "borderWidth": 1.0,
+    "shadowOpacity": 58,
+    "texture": "noise",
+    "textureOpacity": 0.11
+  },
+  "layout": {
+    "mode": "vertical",
+    "itemWidth": 274,
+    "itemHeight": 56,
+    "gap": 8,
+    "headerHeight": 30,
+    "maxDevices": 5,
+    "emptyText": "暂无在线外设"
+  },
+  "elements": [
+    {
+      "type": "pill",
+      "x": 15,
+      "y": 19,
+      "width": 6,
+      "height": 6,
+      "fill": "$accent"
+    },
+    {
+      "type": "text",
+      "x": 27,
+      "y": 12,
+      "width": 116,
+      "height": 20,
+      "text": "墨晶悬浮坞",
+      "fontFamily": "Segoe UI",
+      "fontSize": 12.5,
+      "bold": true,
+      "align": "left",
+      "color": "$textPrimary"
+    },
+    {
+      "type": "pill",
+      "anchor": "topRight",
+      "x": 13,
+      "y": 12,
+      "width": 118,
+      "height": 20,
+      "fill": "$accentSoft",
+      "stroke": "$borderStrong",
+      "strokeWidth": 1.0
+    },
+    {
+      "type": "text",
+      "anchor": "topRight",
+      "x": 13,
+      "y": 12,
+      "width": 118,
+      "height": 20,
+      "text": "{onlineCount} 台在线 · {minPercentText}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 10,
+      "bold": true,
+      "align": "center",
+      "color": "$accent"
+    }
+  ],
+  "deviceTemplate": [
+    {
+      "type": "rect",
+      "x": 0,
+      "y": 0,
+      "width": 274,
+      "height": 56,
+      "cornerRadius": 13,
+      "fill": "$surfaceSubtle",
+      "stroke": "$border",
+      "strokeWidth": 1.0
+    },
+    {
+      "type": "icon",
+      "icon": "auto",
+      "x": 11,
+      "y": 10,
+      "width": 18,
+      "height": 18,
+      "color": "$textPrimary"
+    },
+    {
+      "type": "text",
+      "x": 35,
+      "y": 8,
+      "width": 170,
+      "height": 18,
+      "text": "{name}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 11.5,
+      "bold": true,
+      "align": "left",
+      "color": "$textPrimary"
+    },
+    {
+      "type": "text",
+      "x": 206,
+      "y": 7,
+      "width": 58,
+      "height": 19,
+      "text": "{chargingIcon}{percentText}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 12.5,
+      "bold": true,
+      "align": "right",
+      "color": "$textPrimary",
+      "colorStops": [
+        {
+          "at": 15,
+          "color": "#FB7185FF"
+        }
+      ]
+    },
+    {
+      "type": "text",
+      "x": 35,
+      "y": 26,
+      "width": 228,
+      "height": 14,
+      "text": "{detailLine}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 9.5,
+      "bold": false,
+      "align": "left",
+      "color": "$textMuted"
+    },
+    {
+      "type": "bar",
+      "x": 11,
+      "y": 44,
+      "width": 252,
+      "height": 5,
+      "cornerRadius": 2.5,
+      "trackColor": "#FFFFFF1C",
+      "fill": "$accent",
+      "fillEnd": "#818CF8FF",
+      "gradientAngle": 0,
+      "chargingColor": "#34D399FF",
+      "lowColor": "#FB7185FF"
+    }
+  ]
+}

@@ -247,6 +247,7 @@ namespace MyFinderSkinWidget {
         readonly PluginSettings settings;
         readonly ContextMenuStrip menu = new ContextMenuStrip();
         readonly LayeredSkinWindow window;
+        readonly AirPopWindow airPopWindow;
         readonly LocalApiClient apiClient;
         readonly System.Windows.Forms.Timer reloadDebounceTimer = new System.Windows.Forms.Timer { Interval = 220 };
         readonly System.Windows.Forms.Timer settingsDebounceTimer = new System.Windows.Forms.Timer { Interval = 180 };
@@ -297,6 +298,7 @@ namespace MyFinderSkinWidget {
 
             BuildContextMenu();
             window = new LayeredSkinWindow(menu, settings.ClickThrough, settings.TopMost, settings.AnchorXRatio, settings.AnchorYRatio, settings.MonitorDeviceName, settings.OpacityPercent);
+            airPopWindow = new AirPopWindow();
             window.PositionCommitted += OnPositionCommitted;
             window.RescueRequested += OnRescueRequested;
             window.ReloadRequested += OnExternalReloadRequested;
@@ -377,18 +379,19 @@ namespace MyFinderSkinWidget {
             }
         }
 
-        void MarshalToUiThread(Action action) {
+        bool MarshalToUiThread(Action action) {
             var target = window;
-            if (disposed || action == null || target == null || target.IsDisposed || target.Disposing || !target.IsHandleCreated) return;
+            if (disposed || action == null || target == null || target.IsDisposed || target.Disposing || !target.IsHandleCreated) return false;
             try {
                 target.BeginInvoke((MethodInvoker)delegate {
                     if (disposed || target.IsDisposed || target.Disposing) return;
                     action();
                 });
+                return true;
             } catch (ObjectDisposedException) {
-                // Window disposed between handle check and BeginInvoke
+                return false;
             } catch (InvalidOperationException) {
-                // Window handle already destroyed while closing
+                return false;
             }
         }
 
@@ -464,38 +467,62 @@ namespace MyFinderSkinWidget {
         }
 
         string ResolveSkinPath(string skinFileName) {
+            bool isBuiltIn;
+            return ResolveSkinPath(skinFileName, out isBuiltIn);
+        }
+
+        string ResolveSkinPath(string skinFileName, out bool isBuiltIn) {
             string name = skinFileName ?? "glass-minimal.json";
-            if (!String.IsNullOrEmpty(userSkinsDir)) {
+            if (!String.IsNullOrEmpty(userSkinsDir) && !String.Equals(userSkinsDir, builtInSkinsDir, StringComparison.OrdinalIgnoreCase)) {
                 string userPath = Path.Combine(userSkinsDir, name);
-                if (!SkinSecurity.IsLeafReparsePoint(userPath) && File.Exists(userPath)) return userPath;
+                if (!SkinSecurity.IsLeafReparsePoint(userPath) && File.Exists(userPath)) {
+                    isBuiltIn = false;
+                    return userPath;
+                }
             }
+            isBuiltIn = true;
             return Path.Combine(builtInSkinsDir, name);
         }
 
         string[] DiscoverSkins() {
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var names = new List<string>();
-            CollectSkinFiles(userSkinsDir, seen, names);
-            CollectSkinFiles(builtInSkinsDir, seen, names);
+            CollectSkinFiles(builtInSkinsDir, seen, names, Int32.MaxValue);
+            if (!String.IsNullOrEmpty(userSkinsDir) && !String.Equals(userSkinsDir, builtInSkinsDir, StringComparison.OrdinalIgnoreCase)) {
+                string tier = "free";
+                int tierRank = 0, rem = 0; string badge = "", memberNo = "";
+                if (connectionState == ApiConnectionState.Connected) {
+                    SkinEntitlementGate.HasValidMemoryTicket(latestSnapshot, DateTime.UtcNow, out tier, out tierRank, out rem, out badge, out memberNo);
+                }
+                int customLimit = tierRank >= 2 ? Int32.MaxValue : (tierRank == 1 ? 3 : 1);
+                CollectSkinFiles(userSkinsDir, seen, names, customLimit);
+            }
             names.Sort(StringComparer.OrdinalIgnoreCase);
             return names.ToArray();
         }
 
-        static void CollectSkinFiles(string dir, HashSet<string> seen, List<string> names) {
-            if (String.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
+        static void CollectSkinFiles(string dir, HashSet<string> seen, List<string> names, int limit) {
+            if (limit <= 0 || String.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
             string[] files = Directory.GetFiles(dir, "*.json", SearchOption.TopDirectoryOnly);
-            for (int i = 0; i < files.Length; i++) {
+            Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+            int added = 0;
+            for (int i = 0; i < files.Length && added < limit; i++) {
                 string name = Path.GetFileName(files[i]);
                 if (String.Equals(name, "skin.schema.json", StringComparison.OrdinalIgnoreCase)) continue;
-                if (!SkinSecurity.IsLeafReparsePoint(files[i]) && seen.Add(name)) names.Add(name);
+                if (!SkinSecurity.IsLeafReparsePoint(files[i]) && seen.Add(name)) {
+                    names.Add(name);
+                    added++;
+                }
             }
         }
 
         void ReloadActiveSkin() {
-            string path = ResolveSkinPath(settings.SkinName);
+            bool isBuiltIn;
+            string path = ResolveSkinPath(settings.SkinName, out isBuiltIn);
             LoadedSkin next;
             string err;
             if (SkinLoader.TryLoadFromFile(path, out next, out err)) {
+                next.IsBuiltIn = isBuiltIn;
                 var prev = activeSkin;
                 activeSkin = next;
                 reloadError = "";
@@ -609,7 +636,7 @@ namespace MyFinderSkinWidget {
                         if (decoded != null) { decoded.Dispose(); decoded = null; }
                     }
                     Bitmap ready = decoded;
-                    MarshalToUiThread(delegate {
+                    bool queued = MarshalToUiThread(delegate {
                         devicePhotoFetching.Remove(id);
                         if (disposed) {
                             if (ready != null) ready.Dispose();
@@ -634,6 +661,9 @@ namespace MyFinderSkinWidget {
                         }
                         PushViewState();
                     });
+                    if (!queued) {
+                        if (ready != null) ready.Dispose();
+                    }
                 });
             }
         }
@@ -644,7 +674,69 @@ namespace MyFinderSkinWidget {
                 if (window != null && !window.IsDisposed && !window.Disposing) {
                     window.ApplyMicroEvent(ev);
                 }
+                if (airPopWindow != null && !airPopWindow.IsDisposed && AirPopStateMachine.ShouldTriggerForMicroEvent(ev.Type)) {
+                    bool microEnabled = latestSnapshot == null || latestSnapshot.VisualPreferences == null || latestSnapshot.VisualPreferences.EnableMicroAnimations;
+                    if (microEnabled) {
+                        var payload = BuildAirPopPayload(ev);
+                        if (payload != null) {
+                            Screen scr = ResolveAirPopScreen();
+                            Rectangle[] avoid = (window != null && window.Visible && !window.Bounds.IsEmpty) ? new[] { window.Bounds } : null;
+                            airPopWindow.ShowForPayload(payload, scr, avoid, AirPopEdge.RightBottom);
+                        }
+                    }
+                }
             });
+        }
+
+        AirPopPayload BuildAirPopPayload(ApiMicroEvent ev) {
+            if (ev == null) return null;
+            ApiDeviceSnapshot matchedDev = null;
+            if (latestSnapshot != null && latestSnapshot.Devices != null && !String.IsNullOrEmpty(ev.DeviceId)) {
+                for (int i = 0; i < latestSnapshot.Devices.Count; i++) {
+                    var d = latestSnapshot.Devices[i];
+                    if (d != null && String.Equals(d.Id, ev.DeviceId, StringComparison.Ordinal)) {
+                        matchedDev = d;
+                        break;
+                    }
+                }
+            }
+            Bitmap photo = null;
+            Bitmap cachedPhoto;
+            if (!String.IsNullOrEmpty(ev.DeviceId) && devicePhotoCache.TryGetValue(ev.DeviceId, out cachedPhoto) && cachedPhoto != null) {
+                try { photo = new Bitmap(cachedPhoto); } catch (Exception ex) { Debug.WriteLine("AirPopClonePhoto: " + ex.GetType().Name); photo = null; }
+            }
+            string tier = "free";
+            int tierRank = 0;
+            int trialRem = 0;
+            string trialBadge = "";
+            string memberNo = "";
+            if (connectionState == ApiConnectionState.Connected) {
+                SkinEntitlementGate.HasValidMemoryTicket(latestSnapshot, DateTime.UtcNow, out tier, out tierRank, out trialRem, out trialBadge, out memberNo);
+            }
+            return new AirPopPayload {
+                EventType = ev.Type,
+                DeviceId = ev.DeviceId,
+                DeviceName = !String.IsNullOrWhiteSpace(ev.Name) ? ev.Name : (matchedDev != null ? matchedDev.Name : "无线外设"),
+                DeviceKind = !String.IsNullOrWhiteSpace(ev.Kind) ? ev.Kind : (matchedDev != null ? matchedDev.Kind : "device"),
+                Percent = ev.Percent.HasValue ? ev.Percent : (matchedDev != null ? matchedDev.Percent : (int?)null),
+                Charging = ev.Charging || (matchedDev != null && matchedDev.Charging),
+                Buds = matchedDev != null ? matchedDev.Buds : null,
+                DevicePhoto = photo,
+                EntitlementTier = tier,
+                TrialRemainingSeconds = trialRem,
+                TrialBadgeText = trialBadge,
+                MemberNo = memberNo
+            };
+        }
+
+        Screen ResolveAirPopScreen() {
+            var screens = Screen.AllScreens;
+            if (screens != null && !String.IsNullOrEmpty(settings.MonitorDeviceName)) {
+                for (int i = 0; i < screens.Length; i++) {
+                    if (String.Equals(screens[i].DeviceName, settings.MonitorDeviceName, StringComparison.OrdinalIgnoreCase)) return screens[i];
+                }
+            }
+            return Screen.PrimaryScreen;
         }
 
         void OnConnectionStateChanged(ApiConnectionState state, string hint) {
@@ -674,8 +766,18 @@ namespace MyFinderSkinWidget {
         }
 
         void PushViewState() {
+            DateTime nowUtc = DateTime.UtcNow;
             if (window != null && !window.IsDisposed) {
-                window.ApplyViewState(activeSkin, latestSnapshot, connectionState, statusHint, reloadError, DateTime.UtcNow, devicePhotoCache);
+                window.ApplyViewState(activeSkin, latestSnapshot, connectionState, statusHint, reloadError, nowUtc, devicePhotoCache);
+            }
+            if (airPopWindow != null && !airPopWindow.IsDisposed) {
+                string tier = "free";
+                int tierRank = 0, trialRem = 0;
+                string trialBadge = "", memberNo = "";
+                if (connectionState == ApiConnectionState.Connected) {
+                    SkinEntitlementGate.HasValidMemoryTicket(latestSnapshot, nowUtc, out tier, out tierRank, out trialRem, out trialBadge, out memberNo);
+                }
+                airPopWindow.RefreshEntitlement(tier, trialRem, trialBadge, memberNo, nowUtc);
             }
         }
 
@@ -920,6 +1022,11 @@ namespace MyFinderSkinWidget {
                 if (apiClient != null) apiClient.Dispose();
                 ClearDevicePhotoCache();
                 DisposeTrayIcon();
+                if (airPopWindow != null && !airPopWindow.IsDisposed) {
+                    airPopWindow.AllowClose();
+                    airPopWindow.Close();
+                    airPopWindow.Dispose();
+                }
                 if (window != null && !window.IsDisposed) {
                     window.FormClosed -= OnWindowFormClosed;
                     window.AllowClose();

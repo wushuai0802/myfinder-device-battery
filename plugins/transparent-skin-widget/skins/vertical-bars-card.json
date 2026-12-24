@@ -1,6 +1,8 @@
 {
   "$schema": "./skin.schema.json",
   "schema": 1,
+  "schemaVersion": "1.2",
+  "minTier": "free",
   "id": "vertical-bars-card",
   "name": "竖向透明电量条",
   "category": "compact",
@@ -13,7 +15,9 @@
     "background": "#11182788",
     "borderColor": "#E2E8F030",
     "borderWidth": 1.0,
-    "shadowOpacity": 35
+    "shadowOpacity": 35,
+    "innerHighlightColor": "#FFFFFF24",
+    "innerRimColor": "#FFFFFF12"
   },
   "layout": {
     "mode": "vertical",
@@ -61,7 +65,10 @@
       "align": "right",
       "color": "#F8FAFCFF",
       "colorStops": [
-        { "at": 15, "color": "#FCA5A5FF" }
+        {
+          "at": 15,
+          "color": "#FCA5A5FF"
+        }
       ]
     },
     {

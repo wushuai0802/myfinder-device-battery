@@ -1,6 +1,8 @@
 {
   "$schema": "./skin.schema.json",
   "schema": 1,
+  "schemaVersion": "1.2",
+  "minTier": "free",
   "id": "desktop-corner-grid",
   "name": "双列透明药丸网格",
   "category": "compact",
@@ -80,7 +82,10 @@
       "align": "right",
       "color": "#F8FAFCFF",
       "colorStops": [
-        { "at": 15, "color": "#FCA5A5FF" }
+        {
+          "at": 15,
+          "color": "#FCA5A5FF"
+        }
       ]
     },
     {

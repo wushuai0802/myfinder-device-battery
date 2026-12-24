@@ -102,7 +102,41 @@ namespace AtkBatteryTray {
             return list;
         }
 
-        Control CreateSkinGalleryGrid(string name, List<SkinPluginEntry> entries, string selectedSkin, bool skinRunning, string skinExe, IList<SkinJsonLivePreviewRenderer.PreviewDeviceData> liveDevices, bool lockedCollector = false) {
+        static string FormatSkinLockBadge(string minTier) {
+            string norm = LocalApiServer.NormalizeSupporterTier(minTier);
+            if (norm == "founder") return Localization.T("plugins.lock.founder", "★ 曜金独占");
+            if (norm == "coffee") return Localization.T("plugins.lock.coffee", "☕ 咖啡解锁");
+            if (norm == "supporter") return Localization.T("plugins.lock.supporter", "✦ 支持者解锁");
+            return "";
+        }
+
+        void AttachTierBadgeOverlay(Control card, string text, Color bgColor, Color fgColor, EventHandler onClick) {
+            if (card == null || String.IsNullOrEmpty(text)) return;
+            var badge = new Label {
+                Name = "SkinTierBadgeOverlay",
+                Text = text,
+                AutoSize = true,
+                Font = new Font(subFont.FontFamily, Math.Max(8f, subFont.Size - 1.2f), FontStyle.Bold),
+                BackColor = bgColor,
+                ForeColor = fgColor,
+                Padding = Sp(6, 2, 6, 2),
+                Cursor = Cursors.Hand,
+                Anchor = AnchorStyles.Top | AnchorStyles.Right
+            };
+            card.Controls.Add(badge);
+            badge.BringToFront();
+            Action reposition = delegate {
+                if (badge.IsDisposed || card.IsDisposed) return;
+                badge.Location = new Point(Math.Max(S(8), card.ClientSize.Width - badge.Width - S(10)), S(10));
+            };
+            card.SizeChanged += delegate { reposition(); };
+            card.Layout += delegate { reposition(); };
+            reposition();
+            if (onClick != null) badge.Click += onClick;
+        }
+
+        Control CreateSkinGalleryGrid(string name, List<SkinPluginEntry> entries, string selectedSkin, bool skinRunning, string skinExe, IList<SkinJsonLivePreviewRenderer.PreviewDeviceData> liveDevices, string userTier, bool trialActive) {
+            int userRank = LocalApiServer.TierRank(userTier);
             int rows = (entries.Count + 1) / 2;
             int rowH = S(138);
             var grid = new TableLayoutPanel {
@@ -122,34 +156,70 @@ namespace AtkBatteryTray {
             }
             for (int i = 0; i < entries.Count; i++) {
                 var item = entries[i];
-                bool isSel = !lockedCollector && String.Equals(item.FileName, selectedSkin, StringComparison.OrdinalIgnoreCase);
-                var card = new ControlCenterSkinGalleryCard(item, palette, dark, isSel, skinRunning, uiScale, liveDevices, lockedCollector);
+                int reqRank = item.IsUserCustom ? 0 : LocalApiServer.TierRank(item.MinTier);
+                bool lockedForTier = !item.IsUserCustom && reqRank > userRank && !trialActive;
+                bool isSel = !lockedForTier && String.Equals(item.FileName, selectedSkin, StringComparison.OrdinalIgnoreCase);
+                var card = new ControlCenterSkinGalleryCard(item, palette, dark, isSel, skinRunning, uiScale, liveDevices, lockedForTier);
                 int col = i % 2;
                 int row = i / 2;
                 card.Margin = Sp(col == 0 ? 0 : 6, 0, col == 0 ? 6 : 0, 10);
+
+                Action openLockedHook = delegate {
+                    string lockLabel = FormatSkinLockBadge(item.MinTier);
+                    if (userRank == 0) {
+                        ShowNotice(Localization.Format("plugins.lock.free_prompt", "「{0}」为 {1}：可先体验 5 分钟实景试摆，或前往支持解锁永久常驻", item.DisplayName, lockLabel));
+                    } else {
+                        ShowNotice(Localization.Format("plugins.lock.upgrade_prompt", "「{0}」需 {1}：已购支持者可直接补差升档解锁，点击前往支持页", item.DisplayName, lockLabel));
+                    }
+                    using (var dlg = new SkinLivePreviewDialog(palette, dark, item, liveDevices, null, true, delegate {
+                        SelectPage(ControlCenterPage.Diagnostics);
+                    })) {
+                        dlg.ShowDialog(this);
+                    }
+                };
+
                 card.Chosen += delegate {
-                    if (lockedCollector) {
-                        using (var dlg = new SkinLivePreviewDialog(palette, dark, item, liveDevices, null, true, delegate {
-                            SelectPage(ControlCenterPage.Diagnostics);
-                        })) {
-                            dlg.ShowDialog(this);
-                        }
+                    if (lockedForTier) {
+                        openLockedHook();
                         return;
                     }
                     LaunchOrSwitchSkinFromControlCenter(skinExe, item.FileName, item.DisplayName);
                 };
                 card.PreviewRequested += delegate {
+                    if (lockedForTier) {
+                        openLockedHook();
+                        return;
+                    }
                     using (var dlg = new SkinLivePreviewDialog(
                         palette,
                         dark,
                         item,
                         liveDevices,
-                        lockedCollector ? (Action)null : delegate { LaunchOrSwitchSkinFromControlCenter(skinExe, item.FileName, item.DisplayName); },
-                        lockedCollector,
-                        lockedCollector ? delegate { SelectPage(ControlCenterPage.Diagnostics); } : (Action)null)) {
+                        delegate { LaunchOrSwitchSkinFromControlCenter(skinExe, item.FileName, item.DisplayName); },
+                        false,
+                        null)) {
                         dlg.ShowDialog(this);
                     }
                 };
+
+                if (lockedForTier) {
+                    string lockBadge = FormatSkinLockBadge(item.MinTier);
+                    Color bBg = reqRank >= 3
+                        ? Color.FromArgb(dark ? 225 : 240, 56, 40, 12)
+                        : (reqRank == 2 ? Color.FromArgb(dark ? 225 : 240, 44, 34, 62) : Color.FromArgb(dark ? 220 : 235, 30, 41, 59));
+                    Color bFg = reqRank >= 3
+                        ? Color.FromArgb(255, 254, 240, 138)
+                        : (reqRank == 2 ? Color.FromArgb(255, 216, 180, 254) : Color.FromArgb(255, 253, 230, 138));
+                    AttachTierBadgeOverlay(card, lockBadge, bBg, bFg, delegate { openLockedHook(); });
+                } else if (item.IsUserCustom && userRank >= 3) {
+                    AttachTierBadgeOverlay(
+                        card,
+                        Localization.T("plugins.badge.founder_creator", "★ 曜金创作者"),
+                        Color.FromArgb(230, 56, 40, 12),
+                        Color.FromArgb(255, 254, 240, 138),
+                        delegate { LaunchOrSwitchSkinFromControlCenter(skinExe, item.FileName, item.DisplayName); });
+                }
+
                 grid.Controls.Add(card, col, row);
             }
             return grid;
@@ -171,7 +241,10 @@ namespace AtkBatteryTray {
             var pluginOpts = SkinPluginLauncher.ReadOptions();
             string selectedSkin = pluginOpts.SkinName ?? SkinPluginLauncher.DefaultSkinFileName;
             var discoveredSkins = SkinPluginLauncher.DiscoverSkins(skinExe);
-            bool supporterUnlocked = SupporterBadgeVerifier.ResolveActive(pref) != null;
+            var activeBadge = SupporterBadgeVerifier.ResolveActive(pref);
+            string userTier = LocalApiController.ResolveSupporterTier(activeBadge);
+            int userTierRank = LocalApiServer.TierRank(userTier);
+            bool trialUnlocked = activeBadge == null && SupporterTrialManager.IsTrialActive;
 
             var cardSkins = new List<SkinPluginEntry>();
             var compactSkins = new List<SkinPluginEntry>();
@@ -180,17 +253,19 @@ namespace AtkBatteryTray {
             string activeDisplayName = SafeSkinBaseName(selectedSkin);
             for (int i = 0; i < discoveredSkins.Count; i++) {
                 var item = discoveredSkins[i];
-                bool isCollector = !item.IsUserCustom && SkinPluginLauncher.IsSupporterCollectorSkin(item.FileName);
-                if (isCollector && !supporterUnlocked) {
-                    collectorSkins.Add(item);
-                    continue;
-                }
+                int reqRank = item.IsUserCustom ? 0 : LocalApiServer.TierRank(item.MinTier);
                 if (String.Equals(item.FileName, selectedSkin, StringComparison.OrdinalIgnoreCase) && !String.IsNullOrWhiteSpace(item.DisplayName)) {
                     activeDisplayName = item.DisplayName;
                 }
-                if (item.IsUserCustom) customSkins.Add(item);
-                else if (String.Equals(item.Category, "card", StringComparison.OrdinalIgnoreCase)) cardSkins.Add(item);
-                else compactSkins.Add(item);
+                if (item.IsUserCustom) {
+                    customSkins.Add(item);
+                } else if (reqRank > 0) {
+                    collectorSkins.Add(item);
+                } else if (String.Equals(item.Category, "card", StringComparison.OrdinalIgnoreCase)) {
+                    cardSkins.Add(item);
+                } else {
+                    compactSkins.Add(item);
+                }
             }
 
             // 1. Status & Auto-start card
@@ -379,20 +454,185 @@ namespace AtkBatteryTray {
             var openSkinDirBtn = CreateActionButton(Localization.T("plugins.folder.open_btn", "打开目录"), delegate {
                 try {
                     if (SkinPluginLauncher.HasReparsePointInPath(SkinPluginLauncher.UserSkinsDirectory)) {
-                        ShowNotice("自定义皮肤目录包含符号链接，已拒绝打开");
+                        ShowNotice(Localization.T("plugins.folder.symlink_blocked", "自定义皮肤目录包含符号链接，已拒绝打开"));
                         return;
                     }
                     string dir = SkinPluginLauncher.OpenUserSkinsFolder(skinExe);
-                    ShowNotice("已打开自定义皮肤目录（升级主程序不覆盖）：" + dir);
+                    ShowNotice(Localization.Format("plugins.folder.opened", "已打开自定义皮肤目录（升级主程序不覆盖）：{0}", dir));
                 } catch (Exception ex) {
                     SafeDiagnostic.Transition("skin_plugin", "open_folder_ui:" + ex.GetType().Name);
-                    ShowNotice("无法打开自定义皮肤目录：" + SafeDiagnostic.Clean(ex.Message));
+                    ShowNotice(Localization.Format("plugins.folder.open_failed", "无法打开自定义皮肤目录：{0}", SafeDiagnostic.Clean(ex.Message)));
                 }
             });
             openSkinDirBtn.Name = "SkinPluginOpenFolderButton";
             var skinFolderRow = CreateSettingRow(Localization.T("plugins.folder.title", "自定义皮肤目录"), Localization.T("plugins.folder.desc", "将 .json 皮肤放入该目录即可实时热重载，主程序升级不会覆盖"), openSkinDirBtn, true);
             skinFolderRow.Name = "SkinPluginFolderRow";
             behaviorRows.Add(skinFolderRow);
+
+            // OpenUI-style AI skin prompt copy, coffee/founder preset picker & tier-gated clipboard import row
+            int customSlotLimit = SkinClipboardImporter.ResolveCustomSkinSlotLimit(userTier);
+            int customUsedCount = customSkins.Count;
+            string slotSummary = customSlotLimit >= Int32.MaxValue
+                ? Localization.T("plugins.ai.slot_unlimited", "无限套数")
+                : Localization.Format("plugins.ai.slot_quota", "{0}/{1} 套", customUsedCount, customSlotLimit);
+
+            var aiBtns = new FlowLayoutPanel {
+                AutoSize = true,
+                WrapContents = false,
+                FlowDirection = FlowDirection.LeftToRight,
+                BackColor = palette.Card,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty
+            };
+            var copyPromptBtn = CreateActionButton(Localization.T("plugins.ai.copy_prompt_btn", "复制 AI 皮肤生成提示词"), delegate {
+                try {
+                    Clipboard.SetText(SkinClipboardImporter.BuildAiSkinPrompt(userTier, "default"));
+                    ShowNotice(Localization.T("plugins.ai.copy_prompt_ok", "已复制 Schema v1.2 提示词模板，粘贴给任意 AI 描述你想要的桌搭风格即可生成 JSON"));
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("skin_plugin", "copy_ai_prompt:" + ex.GetType().Name);
+                    ShowNotice(Localization.T("plugins.ai.clipboard_unavailable", "无法访问系统剪贴板，请稍后重试"));
+                }
+            });
+            copyPromptBtn.Name = "SkinPluginCopyAiPromptButton";
+            copyPromptBtn.Margin = Sp(0, 0, 8, 0);
+            aiBtns.Controls.Add(copyPromptBtn);
+
+            if (userTierRank >= 2) {
+                var presetBtn = CreateActionButton(Localization.T("plugins.ai.preset_btn", "风格预设 ▾"), delegate { });
+                presetBtn.Name = "SkinPluginAiPresetButton";
+                presetBtn.Margin = Sp(0, 0, 8, 0);
+                presetBtn.Click += delegate {
+                    var cm = new ContextMenuStrip();
+                    Action<string, string, bool> addPreset = delegate(string label, string presetKey, bool founderOnly) {
+                        var mi = new ToolStripMenuItem(label) { Enabled = !founderOnly || userTierRank >= 3 };
+                        mi.Click += delegate {
+                            try {
+                                Clipboard.SetText(SkinClipboardImporter.BuildAiSkinPrompt(userTier, presetKey));
+                                ShowNotice(Localization.Format("plugins.ai.preset_copied", "已复制「{0}」AI 风格预设提示词模板", label));
+                            } catch (Exception ex) {
+                                SafeDiagnostic.Transition("skin_plugin", "copy_ai_preset:" + ex.GetType().Name);
+                                ShowNotice(Localization.T("plugins.ai.clipboard_unavailable", "无法访问系统剪贴板，请稍后重试"));
+                            }
+                        };
+                        cm.Items.Add(mi);
+                    };
+                    addPreset(Localization.T("plugins.ai.preset.carbon", "碳纤维金属舱（咖啡+）"), "carbon-pro", false);
+                    addPreset(Localization.T("plugins.ai.preset.brushed", "拉丝金属战术 HUD（咖啡+）"), "brushed-hud", false);
+                    addPreset(Localization.T("plugins.ai.preset.splitflap", "航站机械翻页牌（咖啡+）"), "split-flap", false);
+                    cm.Items.Add(new ToolStripSeparator());
+                    addPreset(Localization.T("plugins.ai.preset.founder_gold", "★ 18K 曜金声学殿堂（曜金独占）"), "founder-gold", true);
+                    addPreset(Localization.T("plugins.ai.preset.holo_prism", "★ 全息棱镜流光矩阵（曜金独占）"), "holo-prism", true);
+                    cm.Show(presetBtn, new Point(0, presetBtn.Height));
+                };
+                aiBtns.Controls.Add(presetBtn);
+            }
+
+            var importClipBtn = CreateActionButton(Localization.T("plugins.ai.import_clipboard_btn", "从剪贴板导入皮肤"), delegate {
+                string clipText = null;
+                try {
+                    if (Clipboard.ContainsText()) clipText = Clipboard.GetText();
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("skin_plugin", "read_ai_clipboard:" + ex.GetType().Name);
+                    ShowNotice(Localization.T("plugins.ai.clipboard_unavailable", "无法访问系统剪贴板，请稍后重试"));
+                    return;
+                }
+                if (clipText != null && clipText.Length > SkinClipboardImporter.MaxClipboardChars) {
+                    ShowNotice(Localization.T("plugins.ai.err.too_large", "皮肤 JSON 超过 256 KiB 安全上限"));
+                    return;
+                }
+                string savedFile, skinName, impErr;
+                if (!SkinClipboardImporter.TryImportFromClipboardText(clipText, SkinPluginLauncher.UserSkinsDirectory, userTier, out savedFile, out skinName, out impErr)) {
+                    ShowNotice(impErr ?? Localization.T("plugins.ai.import_failed", "剪贴板中未检测到有效的声明式皮肤 JSON"));
+                    return;
+                }
+                if (SkinPluginLauncher.IsRunning()) {
+                    string switchErr;
+                    if (SkinPluginLauncher.LaunchOrSwitchSkin(skinExe, savedFile, out switchErr)) {
+                        ShowNotice(Localization.Format("plugins.ai.import_applied", "已安全校验并热加载新皮肤：{0}（{1}）", skinName, savedFile));
+                    } else {
+                        SkinPluginLauncher.SendReload();
+                        ShowNotice(Localization.Format("plugins.ai.import_saved", "已导入自定义皮肤到用户目录：{0}（{1}）", skinName, savedFile));
+                    }
+                } else {
+                    ShowNotice(Localization.Format("plugins.ai.import_saved", "已导入自定义皮肤到用户目录：{0}（{1}）", skinName, savedFile));
+                }
+                RebuildCurrentPage();
+            }, false, true);
+            importClipBtn.Name = "SkinPluginImportClipboardButton";
+            importClipBtn.Margin = Padding.Empty;
+            aiBtns.Controls.Add(importClipBtn);
+
+            var aiSkinRow = CreateSettingRow(
+                Localization.Format("plugins.ai.title_with_slot", "AI 一句话造皮肤（Schema v1.2 · {0}）", slotSummary),
+                Localization.T("plugins.ai.desc", "复制自描述 Schema v1.2 提示词给任意 AI 生成皮肤 JSON，回贴剪贴板即可自动剥离围栏、零脚本白名单校验并热加载"),
+                aiBtns,
+                true);
+            aiSkinRow.Name = "SkinPluginAiRow";
+            behaviorRows.Add(aiSkinRow);
+
+            // Local-only unmatched brand category pack hint row (01..08, 10-35 MB; never fetches single images online)
+            var currentDevices = BuildDeviceItems();
+            var packHints = CardImagePackMatcher.BuildUnmatchedPackHints(currentDevices, pref);
+            string packDesc = packHints.Count > 0
+                ? CardImagePackMatcher.FormatUnmatchedPackSummary(packHints)
+                : Localization.T("plugins.pack_hint.all_matched", "当前在线设备均已配置本地真机图；也可以随时按需导入 01–08 品类分包 ZIP（10–35 MB）");
+            var packBtns = new FlowLayoutPanel {
+                AutoSize = true,
+                WrapContents = false,
+                FlowDirection = FlowDirection.LeftToRight,
+                BackColor = palette.Card,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty
+            };
+            var getPackBtn = CreateActionButton(Localization.T("plugins.pack_hint.mirror_btn", "获取品类分包 ▾"), delegate { });
+            getPackBtn.Click += delegate {
+                UpdateCloudMirrorMenu.Show(
+                    getPackBtn,
+                    delegate(string url) { ControlCenterTokens.SafeOpenWebUrl(url); },
+                    CustomDeviceCardImageStore.OfficialCardImagePackMirrors,
+                    UpdateCloudMirrorMenu.CopyExtractCodeSafely);
+            };
+            getPackBtn.Name = "SkinPluginCategoryPackMirrorButton";
+            getPackBtn.Margin = Sp(0, 0, 8, 0);
+            packBtns.Controls.Add(getPackBtn);
+
+            var importZipBtn = CreateActionButton(Localization.T("plugins.pack_hint.import_zip_btn", "ZIP 免解压导入"), delegate {
+                using (var ofd = new OpenFileDialog {
+                    Title = Localization.T("plugins.pack_hint.zip_dialog_title", "选择外设透明图品类分包 (.zip)"),
+                    Filter = "ZIP (*.zip)|*.zip",
+                    CheckFileExists = true
+                }) {
+                    if (ofd.ShowDialog(this) != DialogResult.OK || String.IsNullOrWhiteSpace(ofd.FileName)) return;
+                    var devs = BuildDeviceItems();
+                    var candidates = CardImagePackMatcher.MatchZip(ofd.FileName, devs);
+                    using (var dlg = new CardImageBatchMatchDialog(palette, dark, Path.GetFileName(ofd.FileName), candidates)) {
+                        if (dlg.ShowDialog(this) != DialogResult.OK || dlg.SelectedCandidates == null || dlg.SelectedCandidates.Count == 0) return;
+                        int applied = 0;
+                        string applyErr = null;
+                        if (UpdatePreference(delegate(AudioBindings p) {
+                            CardImagePackMatcher.ApplySelectedMatches(ofd.FileName, true, dlg.SelectedCandidates, p, out applied, out applyErr);
+                        })) {
+                            if (!String.IsNullOrEmpty(applyErr)) ShowNotice(applyErr);
+                            else {
+                                owner.NotifyLocalApiDataChanged();
+                                ShowNotice(Localization.Format("plugins.pack_hint.zip_applied", "已从品类分包免解压匹配并应用 {0} 台设备真机图", applied));
+                                RebuildCurrentPage();
+                            }
+                        }
+                    }
+                }
+            });
+            importZipBtn.Name = "SkinPluginImportPackZipButton";
+            importZipBtn.Margin = Padding.Empty;
+            packBtns.Controls.Add(importZipBtn);
+
+            var packHintRow = CreateSettingRow(
+                Localization.T("plugins.pack_hint.title", "外设真机图品类分包（01–08）"),
+                packDesc,
+                packBtns,
+                true);
+            packHintRow.Name = "SkinPluginPackHintRow";
+            behaviorRows.Add(packHintRow);
 
             for (int i = behaviorRows.Count - 1; i >= 0; i--) behaviorCard.Controls.Add(behaviorRows[i]);
 
@@ -404,15 +644,18 @@ namespace AtkBatteryTray {
 
             if (cardSkins.Count > 0) {
                 sections.Add(CreateSectionHeading(Localization.Format("plugins.section.card_skins", "常驻桌面卡片（{0} 套）", cardSkins.Count), 16));
-                sections.Add(CreateSkinGalleryGrid("SkinGalleryCardGrid", cardSkins, selectedSkin, skinRunning, skinExe, livePreviewDevices));
+                sections.Add(CreateSkinGalleryGrid("SkinGalleryCardGrid", cardSkins, selectedSkin, skinRunning, skinExe, livePreviewDevices, userTier, trialUnlocked));
             }
             if (compactSkins.Count > 0) {
                 sections.Add(CreateSectionHeading(Localization.Format("plugins.section.compact_skins", "经典紧凑皮肤（{0} 套）", compactSkins.Count), 12));
-                sections.Add(CreateSkinGalleryGrid("SkinGalleryCompactGrid", compactSkins, selectedSkin, skinRunning, skinExe, livePreviewDevices));
+                sections.Add(CreateSkinGalleryGrid("SkinGalleryCompactGrid", compactSkins, selectedSkin, skinRunning, skinExe, livePreviewDevices, userTier, trialUnlocked));
             }
             if (customSkins.Count > 0) {
-                sections.Add(CreateSectionHeading(Localization.Format("plugins.section.custom_skins", "我的自定义皮肤（{0} 套）", customSkins.Count), 12));
-                sections.Add(CreateSkinGalleryGrid("SkinGalleryCustomGrid", customSkins, selectedSkin, skinRunning, skinExe, livePreviewDevices));
+                string customHeading = userTierRank >= 3
+                    ? Localization.Format("plugins.section.custom_skins_founder", "我的自定义皮肤（{0} 套 · ★ 曜金创作者）", customSkins.Count)
+                    : Localization.Format("plugins.section.custom_skins", "我的自定义皮肤（{0} 套）", customSkins.Count);
+                sections.Add(CreateSectionHeading(customHeading, 12));
+                sections.Add(CreateSkinGalleryGrid("SkinGalleryCustomGrid", customSkins, selectedSkin, skinRunning, skinExe, livePreviewDevices, userTier, trialUnlocked));
             }
             if (cardSkins.Count == 0 && compactSkins.Count == 0 && customSkins.Count == 0) {
                 sections.Add(CreateSectionHeading(Localization.T("plugins.section.gallery", "皮肤画廊"), 16));
@@ -428,23 +671,35 @@ namespace AtkBatteryTray {
                 sections.Add(emptySkinsCard);
             }
 
-            if (!supporterUnlocked) {
-                if (collectorSkins.Count > 0) {
-                    sections.Add(CreateSectionHeading(String.Format("典藏透明桌面皮肤（{0} 套 · 点击大图试看）", collectorSkins.Count), 14));
-                    sections.Add(CreateSkinGalleryGrid("SkinGalleryCollectorGrid", collectorSkins, selectedSkin, skinRunning, skinExe, livePreviewDevices, true));
-                }
+            if (collectorSkins.Count > 0) {
+                string collectorHeading = trialUnlocked
+                    ? Localization.Format("plugins.section.collector_trial", "典藏透明桌面皮肤（{0} 套 · {1}）", collectorSkins.Count, SupporterTrialManager.CurrentTrialBadgeText)
+                    : (userTierRank >= 3
+                        ? Localization.Format("plugins.section.collector_unlocked_all", "典藏透明桌面皮肤（{0} 套 · 全部已解锁）", collectorSkins.Count)
+                        : Localization.Format("plugins.section.collector_locked", "典藏透明桌面皮肤（{0} 套 · 点击大图试看）", collectorSkins.Count));
+                sections.Add(CreateSectionHeading(collectorHeading, 14));
+                sections.Add(CreateSkinGalleryGrid("SkinGalleryCollectorGrid", collectorSkins, selectedSkin, skinRunning, skinExe, livePreviewDevices, userTier, trialUnlocked));
+            }
+
+            if (userTierRank < 3) {
                 var teaserCard = CreateCard(new Padding(16, 10, 16, 10));
                 teaserCard.Name = "CollectorSkinsTeaserCard";
                 teaserCard.Dock = DockStyle.Top;
-                var openSupportBtn = CreateActionButton("了解支持项目 →", delegate {
-                    SelectPage(ControlCenterPage.Diagnostics);
-                });
+                var openSupportBtn = CreateActionButton(
+                    userTierRank == 0
+                        ? Localization.T("plugins.collector.open_support_btn", "了解支持项目 →")
+                        : Localization.T("plugins.collector.upgrade_btn", "补差升档直达 →"),
+                    delegate {
+                        SelectPage(ControlCenterPage.Diagnostics);
+                    });
                 openSupportBtn.Name = "CollectorSkinsTeaserButton";
-                var teaserRow = CreateSettingRow(
-                    "典藏透明桌面皮肤（6 套可选）",
-                    "核心皮肤全部永久免费；支持项目后可额外解锁以上 6 套典藏卡片皮肤并在桌面常驻启用",
-                    openSupportBtn,
-                    false);
+                string teaserTitle = userTierRank == 0
+                    ? Localization.Format("plugins.collector.teaser_title", "典藏透明桌面皮肤（{0} 套可选）", collectorSkins.Count)
+                    : Localization.T("plugins.collector.upgrade_title", "支持老用户补差升档解锁更高阶典藏皮肤与无限 AI 槽位");
+                string teaserDesc = userTierRank == 0
+                    ? Localization.Format("plugins.collector.teaser_desc", "核心皮肤全部永久免费；支持项目后可额外解锁以上 {0} 套典藏卡片皮肤并在桌面常驻启用", collectorSkins.Count)
+                    : Localization.T("plugins.collector.upgrade_desc", "老支持者既有 6 套典藏零缩水；补差升档咖啡/曜金可解锁机械翻页牌、新粗野主义、香槟声学殿堂、全息棱镜与无限 AI 皮肤导入");
+                var teaserRow = CreateSettingRow(teaserTitle, teaserDesc, openSupportBtn, false);
                 teaserCard.Controls.Add(teaserRow);
                 sections.Add(CreateSpacer(10));
                 sections.Add(teaserCard);

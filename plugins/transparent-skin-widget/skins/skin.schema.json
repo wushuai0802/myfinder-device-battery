@@ -1,18 +1,43 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "MyFinder Transparent Skin Widget Schema v1 (v1.1 Extensions)",
-  "description": "Declarative, zero-script JSON skin format for MyFinder Transparent Skin Widget. Colors use CSS hex (#RRGGBB or #RRGGBBAA), 'transparent', or semantic tokens ('auto', 'level', 'charging', 'low').",
+  "title": "MyFinder Transparent Skin Widget Schema v1.2 (100% v1 Compatible)",
+  "description": "Declarative, zero-script JSON skin format for MyFinder Transparent Skin Widget. Supports OpenUI semantic design tokens ($surface, $accent, $textPrimary, ...), static pre-composited textures, dual-rim glass highlights, and forward-compatible graceful degradation. Colors use CSS hex (#RRGGBB or #RRGGBBAA), 'transparent', semantic tokens ('auto', 'level', 'charging', 'low'), or '$tokenName'.",
   "type": "object",
   "required": ["schema", "id", "name", "canvas", "layout"],
   "properties": {
     "$schema": { "type": "string" },
     "schema": { "type": "integer", "const": 1 },
+    "schemaVersion": { "type": "string", "enum": ["1.0", "1.1", "1.2"], "default": "1.2" },
+    "minTier": { "type": "string", "enum": ["free", "supporter", "coffee", "founder"], "default": "free", "description": "Minimum entitlement tier required for full textures/effects (free < supporter < coffee < founder)." },
+    "tier": { "type": "string", "enum": ["free", "supporter", "coffee", "founder"], "default": "free" },
     "id": { "type": "string", "minLength": 1, "maxLength": 48 },
     "name": { "type": "string", "minLength": 1, "maxLength": 48 },
     "category": { "type": "string", "enum": ["card", "compact"], "default": "card" },
     "tag": { "type": "string", "maxLength": 32 },
     "author": { "type": "string", "maxLength": 64 },
     "description": { "type": "string", "maxLength": 160 },
+    "tokens": {
+      "type": "object",
+      "description": "OpenUI-style semantic design tokens referenced via '$tokenName' in color properties.",
+      "properties": {
+        "surface": { "type": "string" },
+        "surfaceElevated": { "type": "string" },
+        "surfaceSubtle": { "type": "string" },
+        "border": { "type": "string" },
+        "borderStrong": { "type": "string" },
+        "textPrimary": { "type": "string" },
+        "textSecondary": { "type": "string" },
+        "textMuted": { "type": "string" },
+        "accent": { "type": "string" },
+        "accentSoft": { "type": "string" },
+        "success": { "type": "string" },
+        "warning": { "type": "string" },
+        "danger": { "type": "string" },
+        "charging": { "type": "string" },
+        "glassHighlight": { "type": "string" },
+        "glassInnerRim": { "type": "string" }
+      }
+    },
     "canvas": {
       "type": "object",
       "properties": {
@@ -20,13 +45,18 @@
         "height": { "type": "integer", "minimum": 0, "maximum": 2048 },
         "padding": { "type": "integer", "minimum": 0, "maximum": 64, "default": 10 },
         "cornerRadius": { "type": "number", "minimum": 0, "maximum": 128, "default": 14 },
-        "background": { "type": "string", "default": "transparent", "description": "CSS #RRGGBB, #RRGGBBAA, or transparent" },
+        "background": { "type": "string", "default": "transparent", "description": "CSS #RRGGBB, #RRGGBBAA, transparent, or $token" },
         "backgroundEnd": { "type": "string", "description": "Optional gradient end color for canvas" },
         "gradientAngle": { "type": "number", "default": 135 },
         "innerHighlightColor": { "type": "string", "description": "Optional 1px glass top inner specular highlight" },
+        "innerRimColor": { "type": "string", "description": "Optional 1px full-perimeter inner glass rim highlight (v1.2)" },
         "borderColor": { "type": "string", "default": "transparent" },
         "borderWidth": { "type": "number", "minimum": 0, "maximum": 8, "default": 0 },
-        "shadowOpacity": { "type": "integer", "minimum": 0, "maximum": 100, "default": 0 }
+        "shadowOpacity": { "type": "integer", "minimum": 0, "maximum": 100, "default": 0 },
+        "texture": { "type": "string", "enum": ["none", "noise", "ceramic", "brushedMetal", "carbon", "acousticMesh", "splitFlap"], "default": "none", "description": "Static pre-composited cached tile texture (collector textures require active memory session ticket)" },
+        "textureOpacity": { "type": "number", "minimum": 0, "maximum": 0.65, "default": 0.16 },
+        "effect": { "type": "string", "enum": ["none", "champagneGold", "prismSweep", "starPetals", "hudReticle", "acousticWave", "holoPrism", "splitFlapRail", "neoBrutalFrame"], "default": "none", "description": "Declarative collector accent effect (requires active memory session ticket)" },
+        "prismBorder": { "type": "boolean", "default": false, "description": "Collector holographic prism outer border (requires active memory session ticket)" }
       }
     },
     "layout": {
@@ -42,7 +72,7 @@
         "footerHeight": { "type": "integer", "minimum": 0, "maximum": 120, "default": 0 },
         "filterKinds": {
           "type": "array",
-          "items": { "type": "string", "enum": ["mouse", "keyboard", "headset", "speaker", "gamepad", "device"] }
+          "items": { "type": "string", "enum": ["mouse", "keyboard", "headset", "speaker", "gamepad", "device", "earbuds", "phone"] }
         },
         "emptyText": { "type": "string", "maxLength": 64, "default": "暂无在线外设" }
       }

@@ -1,6 +1,8 @@
 {
   "$schema": "./skin.schema.json",
   "schema": 1,
+  "schemaVersion": "1.2",
+  "minTier": "free",
   "id": "pro-telemetry-dock",
   "name": "全能遥测坞",
   "category": "card",
@@ -16,7 +18,10 @@
     "innerHighlightColor": "#FFFFFF38",
     "borderColor": "#FFFFFF2C",
     "borderWidth": 1.0,
-    "shadowOpacity": 54
+    "shadowOpacity": 54,
+    "innerRimColor": "#FFFFFF18",
+    "texture": "noise",
+    "textureOpacity": 0.08
   },
   "layout": {
     "mode": "vertical",
@@ -149,7 +154,10 @@
       "align": "right",
       "color": "#F8FAFCFF",
       "colorStops": [
-        { "at": 15, "color": "#FB7185FF" }
+        {
+          "at": 15,
+          "color": "#FB7185FF"
+        }
       ]
     },
     {

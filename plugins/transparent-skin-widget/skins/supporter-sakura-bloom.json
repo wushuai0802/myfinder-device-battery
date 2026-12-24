@@ -1,6 +1,9 @@
 {
   "$schema": "./skin.schema.json",
   "schema": 1,
+  "schemaVersion": "1.2",
+  "minTier": "supporter",
+  "tier": "supporter",
   "id": "supporter-sakura-bloom",
   "name": "樱雾绽放",
   "category": "card",
@@ -13,10 +16,14 @@
     "background": "#2A1520E2",
     "backgroundEnd": "#1E0F24EF",
     "gradientAngle": 148,
-    "innerHighlightColor": "#FCE7F336",
-    "borderColor": "#F9A8D444",
-    "borderWidth": 1.0,
-    "shadowOpacity": 56
+    "innerHighlightColor": "#FCE7F34C",
+    "innerRimColor": "#F9A8D42C",
+    "borderColor": "#F9A8D45C",
+    "borderWidth": 1.1,
+    "shadowOpacity": 58,
+    "texture": "noise",
+    "textureOpacity": 0.12,
+    "effect": "starPetals"
   },
   "layout": {
     "mode": "vertical",
@@ -124,7 +131,10 @@
       "align": "right",
       "color": "#FBCFE8FF",
       "colorStops": [
-        { "at": 15, "color": "#FB7185FF" }
+        {
+          "at": 15,
+          "color": "#FB7185FF"
+        }
       ]
     },
     {

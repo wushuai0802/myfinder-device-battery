@@ -1,0 +1,182 @@
+{
+  "$schema": "./skin.schema.json",
+  "schema": 1,
+  "schemaVersion": "1.2",
+  "minTier": "free",
+  "tier": "free",
+  "id": "braun-ceramic",
+  "name": "博朗暖白瓷",
+  "category": "card",
+  "tag": "免费旗舰 · 工业暖瓷",
+  "author": "MyFinder",
+  "description": "致敬 Dieter Rams 工业设计：暖白陶瓷釉面质感 + 精密机械刻度表盘 + 经典信号橙指针，浅色桌面极客首选。",
+  "tokens": {
+    "surface": "#F6F3ECEF",
+    "surfaceElevated": "#ECE7DCF2",
+    "surfaceSubtle": "#FFFFFFB8",
+    "border": "#27231E26",
+    "borderStrong": "#EA580C55",
+    "textPrimary": "#1F1D1AFF",
+    "textSecondary": "#57534EE6",
+    "textMuted": "#78716CD8",
+    "accent": "#EA580CFF",
+    "accentSoft": "#EA580C1C",
+    "glassHighlight": "#FFFFFFD8",
+    "glassInnerRim": "#FFFFFF78"
+  },
+  "canvas": {
+    "padding": 14,
+    "cornerRadius": 18,
+    "background": "$surface",
+    "backgroundEnd": "$surfaceElevated",
+    "gradientAngle": 150,
+    "innerHighlightColor": "$glassHighlight",
+    "innerRimColor": "$glassInnerRim",
+    "borderColor": "$border",
+    "borderWidth": 1.0,
+    "shadowOpacity": 26,
+    "texture": "ceramic",
+    "textureOpacity": 0.16
+  },
+  "layout": {
+    "mode": "grid",
+    "columns": 2,
+    "itemWidth": 144,
+    "itemHeight": 116,
+    "gap": 10,
+    "headerHeight": 32,
+    "maxDevices": 4,
+    "emptyText": "暂无在线外设"
+  },
+  "elements": [
+    {
+      "type": "pill",
+      "x": 16,
+      "y": 20,
+      "width": 7,
+      "height": 7,
+      "fill": "$accent"
+    },
+    {
+      "type": "text",
+      "x": 28,
+      "y": 13,
+      "width": 124,
+      "height": 20,
+      "text": "BRAUN · POWER",
+      "fontFamily": "Consolas",
+      "fontSize": 11.5,
+      "bold": true,
+      "align": "left",
+      "color": "$textPrimary"
+    },
+    {
+      "type": "pill",
+      "anchor": "topRight",
+      "x": 14,
+      "y": 13,
+      "width": 118,
+      "height": 20,
+      "fill": "$accentSoft",
+      "stroke": "$borderStrong",
+      "strokeWidth": 1.0
+    },
+    {
+      "type": "text",
+      "anchor": "topRight",
+      "x": 14,
+      "y": 13,
+      "width": 118,
+      "height": 20,
+      "text": "{onlineCount2} UNIT · {minPercentText}",
+      "fontFamily": "Consolas",
+      "fontSize": 9.5,
+      "bold": true,
+      "align": "center",
+      "color": "$accent"
+    }
+  ],
+  "deviceTemplate": [
+    {
+      "type": "rect",
+      "x": 0,
+      "y": 0,
+      "width": 144,
+      "height": 116,
+      "cornerRadius": 12,
+      "fill": "$surfaceSubtle",
+      "stroke": "$border",
+      "strokeWidth": 1.0
+    },
+    {
+      "type": "ring",
+      "x": 47,
+      "y": 10,
+      "width": 50,
+      "height": 50,
+      "strokeWidth": 4.2,
+      "startAngle": -210,
+      "sweepAngle": 240,
+      "ticks": 11,
+      "stroke": "#78716C88",
+      "trackColor": "#27231E20",
+      "fill": "$accent",
+      "chargingColor": "#15803DFF",
+      "lowColor": "#DC2626FF"
+    },
+    {
+      "type": "icon",
+      "icon": "auto",
+      "x": 63,
+      "y": 26,
+      "width": 18,
+      "height": 18,
+      "color": "$textPrimary"
+    },
+    {
+      "type": "text",
+      "x": 8,
+      "y": 64,
+      "width": 128,
+      "height": 19,
+      "text": "{chargingIcon}{percentText}",
+      "fontFamily": "Consolas",
+      "fontSize": 15,
+      "bold": true,
+      "align": "center",
+      "color": "$textPrimary",
+      "colorStops": [
+        {
+          "at": 15,
+          "color": "#DC2626FF"
+        }
+      ]
+    },
+    {
+      "type": "text",
+      "x": 8,
+      "y": 84,
+      "width": 128,
+      "height": 15,
+      "text": "{name}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 10.5,
+      "bold": true,
+      "align": "center",
+      "color": "$textSecondary"
+    },
+    {
+      "type": "text",
+      "x": 8,
+      "y": 99,
+      "width": 128,
+      "height": 13,
+      "text": "{transportShort} · {status}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 9,
+      "bold": false,
+      "align": "center",
+      "color": "$textMuted"
+    }
+  ]
+}

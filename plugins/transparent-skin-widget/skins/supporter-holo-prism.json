@@ -1,0 +1,182 @@
+{
+  "$schema": "./skin.schema.json",
+  "schema": 1,
+  "schemaVersion": "1.2",
+  "minTier": "founder",
+  "tier": "founder",
+  "id": "supporter-holo-prism",
+  "name": "全息棱镜矩阵",
+  "category": "card",
+  "tag": "支持者典藏 · 全息棱镜",
+  "author": "MyFinder",
+  "description": "高定典藏皮肤：冰晶暗夜玻璃 + 全息彩虹棱镜扫掠高光与流光外框，2×2 环形矩阵呈现光影折射质感。",
+  "tokens": {
+    "surface": "#0E1226E4",
+    "surfaceElevated": "#191538EC",
+    "surfaceSubtle": "#FFFFFF14",
+    "border": "#38BDF854",
+    "borderStrong": "#C084FC5A",
+    "textPrimary": "#F8FAFCFF",
+    "textSecondary": "#E0E7FFE0",
+    "textMuted": "#A5B4FCCC",
+    "accent": "#67E8F9FF",
+    "accentSoft": "#818CF826",
+    "glassHighlight": "#E0F2FE52",
+    "glassInnerRim": "#C084FC32"
+  },
+  "canvas": {
+    "padding": 14,
+    "cornerRadius": 22,
+    "background": "$surface",
+    "backgroundEnd": "$surfaceElevated",
+    "gradientAngle": 135,
+    "innerHighlightColor": "$glassHighlight",
+    "innerRimColor": "$glassInnerRim",
+    "borderColor": "$border",
+    "borderWidth": 1.4,
+    "shadowOpacity": 62,
+    "texture": "noise",
+    "textureOpacity": 0.14,
+    "effect": "holoPrism",
+    "prismBorder": true
+  },
+  "layout": {
+    "mode": "grid",
+    "columns": 2,
+    "itemWidth": 144,
+    "itemHeight": 118,
+    "gap": 10,
+    "headerHeight": 32,
+    "maxDevices": 4,
+    "emptyText": "暂无在线外设"
+  },
+  "elements": [
+    {
+      "type": "pill",
+      "x": 16,
+      "y": 20,
+      "width": 6,
+      "height": 6,
+      "fill": "$accent"
+    },
+    {
+      "type": "text",
+      "x": 28,
+      "y": 13,
+      "width": 120,
+      "height": 20,
+      "text": "◈ 全息棱镜",
+      "fontFamily": "Segoe UI",
+      "fontSize": 12.5,
+      "bold": true,
+      "align": "left",
+      "color": "$textPrimary"
+    },
+    {
+      "type": "pill",
+      "anchor": "topRight",
+      "x": 14,
+      "y": 13,
+      "width": 124,
+      "height": 20,
+      "fill": "$accentSoft",
+      "stroke": "$borderStrong",
+      "strokeWidth": 1.0
+    },
+    {
+      "type": "text",
+      "anchor": "topRight",
+      "x": 14,
+      "y": 13,
+      "width": 124,
+      "height": 20,
+      "text": "{onlineCount} 台在线 · {minPercentText}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 10,
+      "bold": true,
+      "align": "center",
+      "color": "$accent"
+    }
+  ],
+  "deviceTemplate": [
+    {
+      "type": "rect",
+      "x": 0,
+      "y": 0,
+      "width": 144,
+      "height": 118,
+      "cornerRadius": 16,
+      "fill": "$surfaceSubtle",
+      "fillEnd": "#C084FC12",
+      "gradientAngle": 155,
+      "stroke": "#A5F3FC32",
+      "strokeWidth": 1.0
+    },
+    {
+      "type": "ring",
+      "x": 47,
+      "y": 11,
+      "width": 50,
+      "height": 50,
+      "strokeWidth": 4.4,
+      "trackColor": "#FFFFFF20",
+      "fill": "$accent",
+      "chargingColor": "#34D399FF",
+      "lowColor": "#FB7185FF"
+    },
+    {
+      "type": "icon",
+      "icon": "auto",
+      "x": 62,
+      "y": 26,
+      "width": 20,
+      "height": 20,
+      "color": "$textPrimary"
+    },
+    {
+      "type": "text",
+      "x": 8,
+      "y": 65,
+      "width": 128,
+      "height": 20,
+      "text": "{chargingIcon}{percentText}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 16,
+      "bold": true,
+      "align": "center",
+      "color": "$textPrimary",
+      "colorStops": [
+        {
+          "at": 15,
+          "color": "#FB7185FF"
+        }
+      ]
+    },
+    {
+      "type": "text",
+      "x": 8,
+      "y": 86,
+      "width": 128,
+      "height": 15,
+      "text": "{name}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 10.5,
+      "bold": true,
+      "align": "center",
+      "color": "$textSecondary"
+    },
+    {
+      "type": "text",
+      "x": 8,
+      "y": 101,
+      "width": 128,
+      "height": 13,
+      "text": "{transportShort} · {status}",
+      "fontFamily": "Segoe UI",
+      "fontSize": 9,
+      "bold": false,
+      "align": "center",
+      "color": "$textMuted"
+    }
+  ]
+}

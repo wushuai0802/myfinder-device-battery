@@ -1,6 +1,8 @@
 {
   "$schema": "./skin.schema.json",
   "schema": 1,
+  "schemaVersion": "1.2",
+  "minTier": "free",
   "id": "analog-rack",
   "name": "博朗 / TE 机架仪",
   "category": "card",
@@ -16,7 +18,10 @@
     "innerHighlightColor": "#FFFFFFFF",
     "borderColor": "#FFFFFFE0",
     "borderWidth": 1.0,
-    "shadowOpacity": 48
+    "shadowOpacity": 48,
+    "innerRimColor": "#FFFFFF8A",
+    "texture": "ceramic",
+    "textureOpacity": 0.12
   },
   "layout": {
     "mode": "horizontal",
@@ -149,7 +154,10 @@
       "align": "center",
       "color": "#1C1917FF",
       "colorStops": [
-        { "at": 15, "color": "#DC2626FF" }
+        {
+          "at": 15,
+          "color": "#DC2626FF"
+        }
       ]
     },
     {
