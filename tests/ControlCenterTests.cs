@@ -372,17 +372,27 @@ static class ControlCenterTests {
     // Hosted CI runners expose a 1024x768 desktop: Windows caps every top-level window at that size plus
     // its frame, and themed dialogs shrink to the work area. Layout checks that describe a larger desktop
     // state that precondition with these two helpers instead of inheriting it from the host monitor.
-    sealed class LargeDesktopWindow : NativeWindow {
-        protected override void WndProc(ref Message m) {
-            base.WndProc(ref m);
-            if (m.Msg != 0x0024) return; // WM_GETMINMAXINFO: ptMaxTrackSize starts at byte 32
-            System.Runtime.InteropServices.Marshal.WriteInt32(m.LParam, 32, 16000);
-            System.Runtime.InteropServices.Marshal.WriteInt32(m.LParam, 36, 16000);
-        }
+    // WinForms and Windows both clamp managed size requests to the desktop (MaxWindowTrackSize).
+    // A native resize with SWP_NOSENDCHANGING is not clamped; WinForms then picks the size up from WM_SIZE.
+    // Any later managed move or resize clamps again, so call this last, right before the layout checks.
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int cx, int cy, uint flags);
+
+    static void ForceWindowSize(Form form, int width, int height) {
+        const uint NoMove = 0x0002, NoZOrder = 0x0004, NoActivate = 0x0010, NoSendChanging = 0x0400;
+        Check(SetWindowPos(form.Handle, IntPtr.Zero, 0, 0, width, height, NoMove | NoZOrder | NoActivate | NoSendChanging),
+            "test window resize succeeds");
+        Application.DoEvents();
     }
 
-    static void AllowLargeDesktopSize(Form form) {
-        new LargeDesktopWindow().AssignHandle(form.Handle); // released by NativeWindow on WM_NCDESTROY
+    // The size a frameless themed dialog asks for on a desktop large enough to hold it.
+    static Size DesignSize(Form dialog) {
+        return (Size)typeof(ThemedDialog).GetField("preferredClientSize", Private).GetValue(dialog);
+    }
+
+    // Large enough to contain the dialog wherever a test parks it, so the dialog never moves itself back.
+    static Func<Control, Rectangle> LargeWorkArea() {
+        return delegate { return new Rectangle(-4000, -4000, 8000, 8000); };
     }
 
     static Func<Control, Rectangle> WorkArea(int width, int height) {
@@ -4733,13 +4743,13 @@ static class ControlCenterTests {
                         CheckSmallScreenDialog(honorSmall, "SupporterHonorCloseButton", new Size(1024, 720), "SupporterHonorDialog at 144 DPI on a 1024x720 work area");
                         honorSmall.Close();
                     }
-                    ThemedDialog.WorkingAreaProvider = WorkArea(3200, 2400);
+                    ThemedDialog.WorkingAreaProvider = LargeWorkArea();
                     using (var honor150 = new SupporterHonorDialog(ThemePalette.Current(true), true, 1.5f, badge, true, null, null, null)) {
-                        AllowLargeDesktopSize(honor150);
                         honor150.StartPosition = FormStartPosition.Manual;
                         honor150.Location = new Point(-2400, -2400);
                         honor150.Show();
                         Application.DoEvents();
+                        ForceWindowSize(honor150, DesignSize(honor150).Width, DesignSize(honor150).Height);
                         var vpHonor = FindByName(honor150, "DialogContentViewport") as Panel;
                         Check(vpHonor == null || !vpHonor.AutoScroll, "SupporterHonorDialog shows no outer vertical scrollbar at 144 DPI");
                         var cardSurf = Field(honor150, "cardSurface") as Control;
@@ -6282,6 +6292,17 @@ static class ControlCenterTests {
         }
     }
 
+    static void LargeDesktopPreconditionHelper() {
+        var limit = SystemInformation.MaxWindowTrackSize;
+        using (var form = new Form { Opacity = 0, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual }) {
+            form.Show();
+            ForceWindowSize(form, limit.Width + 320, limit.Height + 200);
+            Check(form.Width == limit.Width + 320 && form.Height == limit.Height + 200,
+                "large desktop helper exceeds the host window limit " + limit + " (got " + form.Size + ")");
+            form.Close();
+        }
+    }
+
     static void Phase1AuditHardeningTests() {
         // 1) P1-10: DPAPI ProtectSupporterSecret fails closed and never downgrades to plaintext on disk
         string tmpDir = Path.Combine(Path.GetTempPath(), "mf-p1-dpapi-" + Guid.NewGuid().ToString("N"));
@@ -6367,17 +6388,17 @@ static class ControlCenterTests {
             CheckSmallScreenDialog(qqSmall, "SupporterQqCloseButton", new Size(1024, 720), "SupporterQqGroupDialog at 2x on a 1024x720 work area");
             qqSmall.Close();
         }
-        ThemedDialog.WorkingAreaProvider = WorkArea(3200, 2400);
+        ThemedDialog.WorkingAreaProvider = LargeWorkArea();
         try {
         for (int i = 0; i < scales.Length; i++) {
             float sc = scales[i];
             using (var qqDlg = new SupporterQqGroupDialog(ThemePalette.Current(i != 1), i != 1, sc, dpiBadge, "MF-SUP1.DEMO.DEMO", "591459380")) {
-                AllowLargeDesktopSize(qqDlg);
                 qqDlg.Opacity = 0;
                 qqDlg.Show();
                 if (sc > 1f) qqDlg.ApplyDpiScale(sc);
                 qqDlg.ApplyJoinCodeResult(dpiRes);
                 Application.DoEvents();
+                ForceWindowSize(qqDlg, DesignSize(qqDlg).Width, qqDlg.Height);
                 int cw = qqDlg.ClientSize.Width;
                 Check(cw >= minWidths[i] && cw <= maxWidths[i],
                     "SupporterQqGroupDialog width at " + sc + "x is single-scaled (" + cw + ")");
@@ -6710,9 +6731,8 @@ static class ControlCenterTests {
                 using (var ctx = new TrayContext(false, delegate(bool b) { return new MouseSnapshot(); }, delegate(int s) { return new DpiConfig(); }, null, null, false, null, null, null, delegate { return false; })) {
                     ctx.ShowControlCenter(ControlCenterPage.Diagnostics);
                     var form = ctx.ActiveControlCenter;
-                    AllowLargeDesktopSize(form);
-                    form.Bounds = new Rectangle(40, 40, 1600, 860);
-                    Application.DoEvents();
+                    form.Location = new Point(40, 40);
+                    ForceWindowSize(form, 1600, 860);
                     Check(form.Width == 1600 && form.Height == 860, "support card check runs on the 1600x860 window it describes (" + form.Size + ")");
                     var pageHost = (Panel)typeof(ControlCenterForm).GetField("pageHost", Private).GetValue(form);
                     pageHost.AutoScrollPosition = new Point(0, 480);
@@ -6772,8 +6792,7 @@ static class ControlCenterTests {
                     int blank = narrowCard.RectangleToScreen(narrowCard.ClientRectangle).Bottom - narrowCtrl.RectangleToScreen(narrowCtrl.ClientRectangle).Bottom;
                     Check(narrowCtrl.Height <= 140 && blank >= 0 && blank <= 24,
                         "SupportDonationCard has no blank bottom band on a narrow window: ctrl=" + narrowCtrl.Height + ", blank=" + blank);
-                    form.Bounds = new Rectangle(40, 40, 1600, 860);
-                    Application.DoEvents();
+                    ForceWindowSize(form, 1600, 860);
                     card = FindByName(form, "SupportDonationCard");
 
                     string shotPath = Path.Combine(output, "diag-scroll-rebuild.png");
@@ -6809,6 +6828,7 @@ static class ControlCenterTests {
         DialogVisibility.ConsumeStartupShowCommand();
         VisualDesign.HighContrastOverride = false;
 
+        Run("large desktop test precondition helper", LargeDesktopPreconditionHelper);
         Run("Wave 3A watchdog backoff, breaker and recovery UI",WatchdogPolicyAndRecovery);
         Run("#2846 keyboard active wake and #3111 control lifecycle guards", KeyboardActiveWakeAndControlLifecycle);
         Run("UI/overlay System32 P/Invoke pinning and teardown guards", UiOverlaySystem32PInvokeAndDisposeGuards);
