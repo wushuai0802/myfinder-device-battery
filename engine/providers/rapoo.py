@@ -8,6 +8,9 @@ Only the listed wireless/wired IDs below are supported, at evidence level C.
   wireless receiver & 24AE:4824 cable): passive input only on the unique
   proven FF00:0002 or FF00:000E collection (report 0xBD sub 0x01 or fallback
   0x07, >=9 bytes); strictly zero writes (never send 0xBA mouse queries).
+- VPR8 RT MASTER dock (`DOCK_PIDS`, #4001): A HUB hands the dock's report 07
+  unchanged to the paired mouse's Ik/dy parser when the low nibble of its first
+  byte is 0, and treats 2 as "mouse disconnected". Same passive input only.
 
 #120's VT3S exposes a fixed-usage button array: without the opt-in descriptor
 proof in topology, _pick refuses to open it. The user observed report 07 about
@@ -53,6 +56,7 @@ PIDS = {
     0x1452: "Rapoo VT6 MAX",
     0x1453: "Rapoo VT9S V2",
     0x1459: "Rapoo VT7S V2",
+    0x145A: "Rapoo 无线鼠标（VPR8 RT MASTER 底座）",
     0x145B: "Rapoo VT4 V2",
     0x145D: "Rapoo VT2S V2",
     0x1460: "Rapoo VT7 V2",
@@ -103,6 +107,7 @@ PIDS = {
     0x1B14: "Rapoo VT4 Air MAX V2",
     0x1B15: "Rapoo VT8 Air MAX V2",
 }
+DOCK_PIDS = frozenset({0x145A})  # listed in PIDS too: the reading belongs to the paired mouse
 KEYBOARD_PIDS = {
     0x1924: "Rapoo V700DIY-98 Long Battery Edition",
     0x4824: "Rapoo V700DIY-98 Long Battery Edition",
@@ -339,6 +344,12 @@ class RapooProvider(Provider):
         dpi = self.parse_dpi_value(raw) if self.parse_dpi_value is not None else None
         return parsed[0], parsed[1], parsed[2], dpi
 
+    def _decode_dock_frame(self, raw):
+        # A HUB forwards only link type 0 (2.4 GHz) to the mouse; 2 means the mouse left the dock.
+        if type(raw[1]) is not int or raw[1] & 0x0F != 0:
+            return None
+        return self._decode_frame(raw)
+
     @staticmethod
     def _decode_keyboard_frame(raw):
         parsed = parse_keyboard_battery(raw)
@@ -463,6 +474,9 @@ class RapooProvider(Provider):
                 allow_max = False
                 decoder = None
                 report_label = None
+                if info is not None and self.name == "rapoo" and info["product_id"] in DOCK_PIDS:
+                    accepted = {self.input_id: info["input_report_sizes"][str(self.input_id)]}
+                    decoder = self._decode_dock_frame
                 name_map = self.product_ids
                 device_kind = "mouse"
             if info is None:

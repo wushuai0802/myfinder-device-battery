@@ -1158,7 +1158,7 @@ def discover(paths, excluded=(), *, full=False):
             if caps_complete and attrs.vendor == 0x24AE and attrs.product in (
                     0x1410, 0x1411, 0x1412, 0x1413, 0x1414, 0x1415, 0x1416, 0x1417,
                     0x1418, 0x1420, 0x1421, 0x1422, 0x1423, 0x1444, 0x144A, 0x144B,
-                    0x1451, 0x1452, 0x1453, 0x1459, 0x145B, 0x145D, 0x1460, 0x1462,
+                    0x1451, 0x1452, 0x1453, 0x1459, 0x145A, 0x145B, 0x145D, 0x1460, 0x1462,
                     0x1464, 0x1466, 0x1468, 0x146A, 0x146C, 0x146D, 0x146E, 0x1470,
                     0x1471, 0x1473, 0x1474, 0x1475, 0x1476, 0x1477, 0x1478, 0x14A1,
                     0x14A2, 0x14A4, 0x14A5, 0x14A6, 0x14A7, 0x14A8, 0x14A9, 0x14AA,
@@ -1536,6 +1536,9 @@ def discover(paths, excluded=(), *, full=False):
                 info.update(battery_caps(hid, data, caps))
                 if (attrs.vendor, attrs.product) == (0x0C45, 0xFEFE) and (
                         str(info.get("product_string") or "").casefold() == "mini 60 he pro dongle"
+                        or (info.get("product_string") == "Langtu T87-2.4G"
+                            and info.get("interface_number") == 3
+                            and caps.input == caps.output == 33)
                         or (info.get("product_string") == "AJAZZ AK980 PRO 2.4G"
                             and info.get("interface_number") == 3
                             and caps.input == caps.output and caps.input in (33, 65))):
@@ -1558,10 +1561,11 @@ def discover(paths, excluded=(), *, full=False):
                         0x0C45, 0xFEFC, 0xFF80, 0x0001)
                     and caps.input == caps.output == 33
                     and ((info.get("interface_number") in (2, 3)
-                          and str(info.get("product_string") or "").strip().casefold().startswith("aula f87prov2"))
+                          and (str(info.get("product_string") or "").strip().casefold().startswith("aula f87prov2")
+                               or str(info.get("product_string") or "").strip().casefold() == "mini60he max dongle"))
                          or (info.get("interface_number") == 3
                              and str(info.get("product_string") or "").strip().casefold() in (
-                                 "t87ultra-2.4g", "mini60he max dongle", "aula nova98 dongle")))):
+                                 "t87ultra-2.4g", "aula nova98 dongle")))):
                 from battery_hid import battery_caps
                 info.update(battery_caps(hid, data, caps))
                 _descriptor_fallback(info, caps, ("input", "output"))

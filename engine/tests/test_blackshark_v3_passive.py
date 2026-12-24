@@ -639,6 +639,8 @@ class BlackSharkXboxTests(unittest.TestCase):
         infos = [
             {"vendor_id": 0x1532, "product_id": 0x0A58, "product_string": "BlackShark V3 Xbox HID",
              "serial_number": "s3", "path": b"p3", "usage_page": 0xFF14, "usage": 1},
+            {"vendor_id": 0x1532, "product_id": 0x0A51, "product_string": "BlackShark V3 Xbox USB HID",
+             "serial_number": "s4", "path": b"p4", "usage_page": 0xFF14, "usage": 1},  # its cable, #3992
         ]
         with patch.object(razer_mod.hid, "device", ForbidOpen().device), \
                 patch.object(razer_mod.hidlist, "enumerate", return_value=infos):

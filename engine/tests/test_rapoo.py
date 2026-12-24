@@ -131,6 +131,23 @@ class RapooTests(unittest.TestCase):
                         public = server.normalise(status, None, server.utcnow())
                         self.assertEqual(public["charging"], charging if known else None)
 
+    def test_issue4001_dock_relays_mouse_report_and_ignores_a_disconnected_mouse(self):
+        gone, other = report(0), report(55)
+        gone[1], other[1] = 0x12, 0x11     # low nibble: 2 = mouse left, 1 = not the 2.4 GHz link
+        live = report(64, 2)
+        live[1] = 0x10
+        with fixture([gone, other, live], [descriptor(0x145A)]) as bus:
+            status, = R.RapooProvider().poll()
+            self.assertEqual((status.name, status.level, status.charging, status.verification_level),
+                             ("Rapoo 无线鼠标（VPR8 RT MASTER 底座）", 64, True, "C"))
+            self.assertEqual(len(bus.opened), 1)
+        with fixture([gone], [descriptor(0x145A)]):
+            self.assertEqual(R.RapooProvider().poll(), [])
+        for bad in ({"usage": 0x0E}, {"input_report_sizes": {"6": 19}}):
+            with self.subTest(bad=bad), fixture([live], [descriptor(0x145A, **bad)]) as bus:
+                self.assertEqual(R.RapooProvider().poll(), [])
+                self.assertEqual(bus.opened, [])
+
     def test_ignores_other_reports_invalid_percent_and_wrong_length(self):
         bad = [report(report_id=6), report(report_id=8), report(101), report(255),
                report()[:8], report()[:-1], report() + [0]]
@@ -409,7 +426,7 @@ class RapooTests(unittest.TestCase):
                          {(0x24AE, pid) for pid in (
                              0x1410, 0x1411, 0x1412, 0x1413, 0x1414, 0x1415, 0x1416, 0x1417,
                              0x1418, 0x1420, 0x1421, 0x1422, 0x1423, 0x1444, 0x144A, 0x144B,
-                             0x1451, 0x1452, 0x1453, 0x1459, 0x145B, 0x145D, 0x1460, 0x1462,
+                             0x1451, 0x1452, 0x1453, 0x1459, 0x145A, 0x145B, 0x145D, 0x1460, 0x1462,
                              0x1464, 0x1466, 0x1468, 0x146A, 0x146C, 0x146D, 0x146E, 0x1470,
                              0x1471, 0x1473, 0x1474, 0x1475, 0x1476, 0x1477, 0x1478, 0x14A1,
                              0x14A2, 0x14A4, 0x14A5, 0x14A6, 0x14A7, 0x14A8, 0x14A9, 0x14AA,

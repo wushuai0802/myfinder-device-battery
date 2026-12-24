@@ -290,6 +290,24 @@ class AulaTests(unittest.TestCase):
             self.assertEqual(K.AulaKeyboardProvider().poll(), [])
             self.assertEqual((bus.opened, bus.writes), ([], []))
 
+    def test_langtu_t87_issue4000_reads_once_on_mi03_only(self):
+        good = entry(K.AulaKeyboardProvider, product_string="Langtu T87-2.4G")
+        with fixture(K.AulaKeyboardProvider, [reply(K.AulaKeyboardProvider, level=58)], [good]) as bus:
+            status, = K.AulaKeyboardProvider().poll()
+            self.assertEqual((status.name, status.level, status.charging_known, status.verification_level),
+                             ("狼途 T87", 58, False, "C"))
+            self.assertEqual([w[1] for w in bus.writes], [list(KEYBOARD_REQUEST)])
+        for replies in ([], [reply(K.AulaKeyboardProvider, level=0)]):  # silent, asleep
+            with self.subTest(replies=len(replies)), fixture(K.AulaKeyboardProvider, replies, [good]) as bus:
+                self.assertEqual(K.AulaKeyboardProvider().poll(), [])
+                self.assertEqual(len(bus.writes), 1)
+        for over in ({"interface_number": 4}, {"product_string": "Langtu T88-2.4G"},
+                     {"input_report_sizes": None}, {"output_report_sizes": {"0": 65}}):
+            with self.subTest(over=over), fixture(
+                    K.AulaKeyboardProvider, [reply(K.AulaKeyboardProvider, level=58)], [{**good, **over}]) as bus:
+                self.assertEqual(K.AulaKeyboardProvider().poll(), [])
+                self.assertEqual((bus.opened, bus.writes), ([], []))
+
     def test_sibling_mi04_65b_collection_and_mixed_case_mini60_product(self):
         # Sonix receivers expose MI_03 (33B) + MI_04 (65B junk) under the same FF60:0061 collection.
         for prod, expected_name in (

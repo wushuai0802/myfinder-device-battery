@@ -1154,6 +1154,11 @@ VGN_Y2_VOLTAGE_CURVE_IDS = frozenset((
     (0x391D, 0x1A05),  # #3358: VGN HUB displays 73% via ji(mv) while raw byte[6] is 55%
     (0x391D, 0x1005),  # wired twin of 391D:1A05 in server.CHARGING_TWINS
 ))
+# #4006: EWEADN Hub shows this receiver's percentage from voltage whenever the reply carries one
+# (all eight 3554:F517 "EWEADN 8K" entries), with the same table. F517 is shared with Scyrox,
+# whose own app was not checked, so the exact product string is required.
+EWEADN_8K_ID = (0x3554, 0xF517)
+EWEADN_8K_PRODUCT = "EWEADN 8K"
 
 
 def vgn_y2_voltage_percent(mv: int, charging: bool = False) -> Optional[int]:
@@ -1465,6 +1470,12 @@ class PulsarProvider(Provider):
                         curved = vgn_y2_voltage_percent(mv, raw_charging)
                         if curved is not None:
                             level = curved
+                elif ((vid, pid) == EWEADN_8K_ID and mv is not None
+                      and str(d.get("product_string") or "").strip() == EWEADN_8K_PRODUCT):
+                    # Unlike VGN HUB, EWEADN Hub has no 99% cap or raw-byte exceptions while charging.
+                    curved = vgn_y2_voltage_percent(mv)
+                    if curved is not None:
+                        level = curved
                 if mv:
                     self._diag.append(f"  {mv} mV")
                 self._last[key] = (name, level, on_cable, now)

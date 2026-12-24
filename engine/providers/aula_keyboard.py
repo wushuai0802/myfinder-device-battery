@@ -29,12 +29,16 @@ F99_VID = 0x05AC
 F99_PIDS = {0x024F: "AULA F99 MAX"}
 PRODUCT = "AULA F87ProV2D Dongle"
 MINI60_PRODUCT = "MINI 60 HE PRO Dongle"
+# LANGTU T87 (#4000): the makers' app lists this receiver in the same AA/55 family as the two
+# products above (OpenKey maker-app.json, MIT); descriptor MI_03 FF60:0061 33/33B. Grade C.
+LANGTU_T87_PRODUCT = "Langtu T87-2.4G"
 PRODUCTS = {
     PRODUCT: "AULA F87ProV2",
     MINI60_PRODUCT: "AULA MINI 60 HE PRO",
+    LANGTU_T87_PRODUCT: "狼途 T87",
 }
 PRODUCTS_FOLDED = {k.casefold(): v for k, v in PRODUCTS.items()}
-MINI60_PRODUCT_FOLDED = MINI60_PRODUCT.casefold()
+SINGLE_QUERY_PRODUCTS_FOLDED = frozenset({MINI60_PRODUCT.casefold(), LANGTU_T87_PRODUCT.casefold()})
 INTERFACE = 3
 F108_VID = 0x05AC
 F108_PID = 0x024F
@@ -498,7 +502,7 @@ class AulaKeyboardProvider(BatteryHidProvider):
         return None
 
     def _query(self, dev, info):
-        """Repeat once when the F87ProV2 query is ignored; MINI 60 HE PRO sends once.
+        """Repeat once when the F87ProV2 query is ignored; other products send once.
 
         Bring-up observation: an idle F87ProV2 sometimes accepts the output
         report but never answers, and the immediately repeated query returns
@@ -506,11 +510,11 @@ class AulaKeyboardProvider(BatteryHidProvider):
         keeps its diagnostic and waits for the next poll, so this can cost one
         extra 33-byte write and never an extra read loop.
 
-        For MINI 60 HE PRO Dongle (#901), send the single AA 10 18 00 query
+        For MINI 60 HE PRO Dongle (#901) and Langtu T87-2.4G (#4000), send the single AA 10 18 00 query
         without retries or dual-stack 0xA0 probing, and treat a 0% payload as
         asleep/offline rather than a live 0% reading.
         """
-        if str(info.get("product_string") or "").casefold() == MINI60_PRODUCT_FOLDED:
+        if str(info.get("product_string") or "").casefold() in SINGLE_QUERY_PRODUCTS_FOLDED:
             parsed = super()._query(dev, info)
             if parsed is not None and parsed[0] == 0:
                 self._diag.append("device asleep/offline; no new reading; connection unknown")
