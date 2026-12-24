@@ -3296,6 +3296,17 @@ static class ControlCenterTests {
                     Check(DeviceSettings.Current.SupporterBadgeStyle == "coffee" && rail.ActiveSupporterBadge != null && rail.ActiveSupporterBadge.Glyph == "☕",
                         "clicking SupporterStyle_coffee switches badge style and sidebar pill glyph");
 
+                    var keyBadge = FindByName(form, "SupporterStyle_bolt");
+                    ScrollCardIntoView(keyBadge);
+                    keyBadge.Focus(); Application.DoEvents();
+                    bool badgeHadFocus = keyBadge.Focused;
+                    PressKey(keyBadge, Keys.Space);
+                    var focusedBadge = FindByName(form, "SupporterStyle_bolt");
+                    Check(badgeHadFocus && DeviceSettings.Current.SupporterBadgeStyle == "bolt" && focusedBadge != keyBadge && focusedBadge.Focused,
+                        "choosing a badge by keyboard keeps focus on it after the page rebuild (had=" + badgeHadFocus + ", now=" + (focusedBadge != null && focusedBadge.Focused) + ")");
+                    InvokeClick(FindByName(form, "SupporterStyle_coffee"));
+                    Application.DoEvents();
+
                     ScrollCardIntoView(FindByName(form, "SupportDonationCard"));
                     Application.DoEvents();
                     string lightShot = Path.Combine(shotDir, "supporter-active-light.png");

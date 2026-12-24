@@ -719,7 +719,9 @@ namespace AtkBatteryTray {
                 }
 
                 if (Focused && ShowFocusCues) {
-                    CompactRenderer.Outline(g, rect, palette.Accent, 1f);
+                    // An accent ring disappears on the accent-filled primary button, so draw it inside in the text colour.
+                    if (variant == ControlCenterButtonVariant.Primary) CompactRenderer.Outline(g, RectangleF.Inflate(rect, -2f, -2f), fg, 1.2f);
+                    else CompactRenderer.Outline(g, rect, palette.Accent, 1f);
                 }
                 }
             } finally { g.Restore(st); }
