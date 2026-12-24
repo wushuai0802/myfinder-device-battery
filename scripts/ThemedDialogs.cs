@@ -365,8 +365,12 @@ namespace AtkBatteryTray {
             if(needScale){
                 float ratio=targetScale/appliedDpiScale;
                 Scale(new SizeF(ratio,ratio));
+                OnDpiScaled(appliedDpiScale);
             }
         }
+        // Runs after every child has been scaled. Set absolute sizes here: values assigned inside
+        // ScaleControl are scaled a second time when WinForms moves on to the children.
+        protected virtual void OnDpiScaled(float scale){}
         protected override void OnLoad(EventArgs e){loaded=true;ApplyDpiScale(DialogDpi.Scale(this));FitToWorkingArea(true);base.OnLoad(e);}
         protected override void OnShown(EventArgs e){
             base.OnShown(e);LayoutClientArea();DialogVisibility.EnsureShown(this);

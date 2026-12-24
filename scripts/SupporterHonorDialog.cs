@@ -50,7 +50,6 @@ namespace AtkBatteryTray {
         readonly Action onOpenVipQqGroup;
         readonly bool isPreviewMode;
 
-        static readonly float[] BaseRowHeights = new float[] { 32f, 168f, 30f, 18f, 90f, 18f, 42f, 76f };
         readonly TableLayoutPanel root;
         float appliedRowScale = 1f;
         readonly BufferedPanel headerBar;
@@ -639,6 +638,9 @@ namespace AtkBatteryTray {
             Controls.Add(root);
             AcceptButton = closeBtn;
             CancelButton = closeBtn;
+            // The close button sits below the scrolling viewport: focusing it keeps a small screen at the top
+            // instead of jumping down to the first focusable control inside the content.
+            ActiveControl = closeBtn;
 
             Shown += delegate {
                 if (SharedMotionDriver.MotionEnabled) {
@@ -657,11 +659,10 @@ namespace AtkBatteryTray {
 
         protected override void ScaleControl(SizeF factor, BoundsSpecified specified) {
             base.ScaleControl(factor, specified);
+            // TableLayoutPanel scales its own absolute rows when the children are scaled; only the
+            // content height used for fitting is tracked here (scaling the rows too would apply DPI twice).
             if (root != null && factor.Height > 0f && !Single.IsNaN(factor.Height) && !Single.IsInfinity(factor.Height) && Math.Abs(factor.Height - 1f) >= 0.001f) {
                 appliedRowScale = Math.Max(1f, Math.Min(5f, appliedRowScale * factor.Height));
-                for (int i = 0; i < BaseRowHeights.Length && i < root.RowStyles.Count; i++) {
-                    root.RowStyles[i].Height = (float)Math.Round(BaseRowHeights[i] * appliedRowScale);
-                }
             }
         }
 

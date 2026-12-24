@@ -26,6 +26,8 @@ Invoke-TestGroup 'device pack publication' {
 }
 }
 if(-not $OutputDirectory){$OutputDirectory=Join-Path $root 'tmp\tests'}
+# Resolve against the caller's location before switching to the repository root below.
+$OutputDirectory=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 New-Item -ItemType Directory -Path $OutputDirectory -Force|Out-Null
 $isolatedAppData=Join-Path $OutputDirectory 'isolated-appdata'
 $isolatedSkinAppData=Join-Path $OutputDirectory 'isolated-skin-appdata'
@@ -40,6 +42,8 @@ $previousMyFinderDataDir=$env:MYFINDER_DATA_DIR
 $previousMyFinderSkinDataDir=$env:MYFINDER_SKIN_DATA_DIR
 $env:MYFINDER_DATA_DIR=$isolatedAppData
 $env:MYFINDER_SKIN_DATA_DIR=$isolatedSkinAppData
+# Tests read repository files (engine catalog, lang packs, built-in skins) relative to the working directory.
+Push-Location -LiteralPath $root
 try {
 if($Suite -in @('all','core','ui')) {
 $compiler=Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
@@ -178,6 +182,7 @@ if(Get-Command pwsh.exe -ErrorAction SilentlyContinue){
 }
 }
 } finally {
+    Pop-Location
     $env:MYFINDER_DATA_DIR=$previousMyFinderDataDir
     $env:MYFINDER_SKIN_DATA_DIR=$previousMyFinderSkinDataDir
 }

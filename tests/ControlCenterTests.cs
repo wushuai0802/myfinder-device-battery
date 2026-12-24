@@ -369,6 +369,36 @@ static class ControlCenterTests {
         }
     }
 
+    // Hosted CI runners expose a 1024x768 desktop: Windows caps every top-level window at that size plus
+    // its frame, and themed dialogs shrink to the work area. Layout checks that describe a larger desktop
+    // state that precondition with these two helpers instead of inheriting it from the host monitor.
+    sealed class LargeDesktopWindow : NativeWindow {
+        protected override void WndProc(ref Message m) {
+            base.WndProc(ref m);
+            if (m.Msg != 0x0024) return; // WM_GETMINMAXINFO: ptMaxTrackSize starts at byte 32
+            System.Runtime.InteropServices.Marshal.WriteInt32(m.LParam, 32, 16000);
+            System.Runtime.InteropServices.Marshal.WriteInt32(m.LParam, 36, 16000);
+        }
+    }
+
+    static void AllowLargeDesktopSize(Form form) {
+        new LargeDesktopWindow().AssignHandle(form.Handle); // released by NativeWindow on WM_NCDESTROY
+    }
+
+    static Func<Control, Rectangle> WorkArea(int width, int height) {
+        return delegate { return new Rectangle(0, 0, width, height); };
+    }
+
+    static void CheckSmallScreenDialog(Form dlg, string closeButtonName, Size area, string context) {
+        var viewport = FindByName(dlg, "DialogContentViewport") as Panel;
+        Check(dlg.Width <= area.Width && dlg.Height <= area.Height, context + " stays inside the work area (" + dlg.Size + ")");
+        Check(viewport != null && viewport.AutoScroll, context + " scrolls its content");
+        Check(viewport.AutoScrollPosition.Y == 0, context + " opens at the top (scroll=" + viewport.AutoScrollPosition.Y + ")");
+        var close = FindByName(dlg, closeButtonName);
+        Check(close != null && dlg.ClientRectangle.Contains(dlg.RectangleToClient(close.RectangleToScreen(close.ClientRectangle))),
+            context + " keeps its action button visible");
+    }
+
     static void Run(string name, Action action) {
         try {
             action();
@@ -4693,9 +4723,19 @@ static class ControlCenterTests {
                 }
 
                 prevDpiReader = DialogDpi.DeviceDpiReader;
+                var prevWorkArea = ThemedDialog.WorkingAreaProvider;
                 try {
                     DialogDpi.DeviceDpiReader = delegate { return 144; };
+                    ThemedDialog.WorkingAreaProvider = WorkArea(1024, 720);
+                    using (var honorSmall = new SupporterHonorDialog(ThemePalette.Current(true), true, 1.5f, badge, true, null, null, null)) {
+                        honorSmall.Show();
+                        Application.DoEvents();
+                        CheckSmallScreenDialog(honorSmall, "SupporterHonorCloseButton", new Size(1024, 720), "SupporterHonorDialog at 144 DPI on a 1024x720 work area");
+                        honorSmall.Close();
+                    }
+                    ThemedDialog.WorkingAreaProvider = WorkArea(3200, 2400);
                     using (var honor150 = new SupporterHonorDialog(ThemePalette.Current(true), true, 1.5f, badge, true, null, null, null)) {
+                        AllowLargeDesktopSize(honor150);
                         honor150.StartPosition = FormStartPosition.Manual;
                         honor150.Location = new Point(-2400, -2400);
                         honor150.Show();
@@ -4735,6 +4775,7 @@ static class ControlCenterTests {
                     }
                 } finally {
                     DialogDpi.DeviceDpiReader = prevDpiReader;
+                    ThemedDialog.WorkingAreaProvider = prevWorkArea;
                 }
 
                 // 6. Tray-synced showcase isolation (BuildDeviceItems dedupe, CollectTrayMemberCandidates, LocalApiServer, DataSignature mic reactivity)
@@ -6315,9 +6356,23 @@ static class ControlCenterTests {
         float[] scales = new[] { 1f, 1.5f, 2f };
         int[] minWidths = new[] { 540, 800, 1050 };
         int[] maxWidths = new[] { 620, 900, 1220 };
+        var origWorkArea = ThemedDialog.WorkingAreaProvider;
+        ThemedDialog.WorkingAreaProvider = WorkArea(1024, 720);
+        using (var qqSmall = new SupporterQqGroupDialog(ThemePalette.Current(true), true, 2f, dpiBadge, "MF-SUP1.DEMO.DEMO", "591459380")) {
+            qqSmall.Opacity = 0;
+            qqSmall.Show();
+            qqSmall.ApplyDpiScale(2f);
+            qqSmall.ApplyJoinCodeResult(dpiRes);
+            Application.DoEvents();
+            CheckSmallScreenDialog(qqSmall, "SupporterQqCloseButton", new Size(1024, 720), "SupporterQqGroupDialog at 2x on a 1024x720 work area");
+            qqSmall.Close();
+        }
+        ThemedDialog.WorkingAreaProvider = WorkArea(3200, 2400);
+        try {
         for (int i = 0; i < scales.Length; i++) {
             float sc = scales[i];
             using (var qqDlg = new SupporterQqGroupDialog(ThemePalette.Current(i != 1), i != 1, sc, dpiBadge, "MF-SUP1.DEMO.DEMO", "591459380")) {
+                AllowLargeDesktopSize(qqDlg);
                 qqDlg.Opacity = 0;
                 qqDlg.Show();
                 if (sc > 1f) qqDlg.ApplyDpiScale(sc);
@@ -6346,9 +6401,12 @@ static class ControlCenterTests {
                     "SupporterQqGroupDialog split copy buttons do not overlap at " + sc + "x");
                 Check(copyGrp.Right <= resCard.ClientSize.Width + 2 && copyCode.Right <= resCard.ClientSize.Width + 2,
                     "SupporterQqGroupDialog copy buttons stay inside result card at " + sc + "x");
+                Check(Math.Abs(closeB.Height - 32f * sc) <= 2f && Math.Abs(copyCode.Height - 33f * sc) <= 2f,
+                    "SupporterQqGroupDialog button heights are single-scaled at " + sc + "x (close=" + closeB.Height + ", copy=" + copyCode.Height + ")");
                 qqDlg.Close();
             }
         }
+        } finally { ThemedDialog.WorkingAreaProvider = origWorkArea; }
 
         // 4) SupporterHonorDialog scales TableLayoutPanel absolute row heights so card never crushes text at 125%/150%/200% DPI
         float[] honorScales = new[] { 1f, 1.25f, 1.5f, 2f };
@@ -6363,6 +6421,8 @@ static class ControlCenterTests {
                 int minCardH = (int)Math.Round(162f * sc) - 2;
                 Check(surface != null && surface.Height >= minCardH,
                     "SupporterHonorDialog card surface scales height at " + sc + "x (actual=" + (surface == null ? 0 : surface.Height) + ", min=" + minCardH + ")");
+                Check(surface.Height <= (int)Math.Round(168f * sc) + 2,
+                    "SupporterHonorDialog card surface is scaled once at " + sc + "x (actual=" + surface.Height + ")");
                 var closeB = FindByName(honorDlg, "SupporterHonorCloseButton");
                 var vipBtn = FindByName(honorDlg, "SupporterHonorVipQqButton");
                 Check(closeB != null && vipBtn != null && closeB.Height >= 20 && vipBtn.Height >= 20,
@@ -6650,8 +6710,10 @@ static class ControlCenterTests {
                 using (var ctx = new TrayContext(false, delegate(bool b) { return new MouseSnapshot(); }, delegate(int s) { return new DpiConfig(); }, null, null, false, null, null, null, delegate { return false; })) {
                     ctx.ShowControlCenter(ControlCenterPage.Diagnostics);
                     var form = ctx.ActiveControlCenter;
+                    AllowLargeDesktopSize(form);
                     form.Bounds = new Rectangle(40, 40, 1600, 860);
                     Application.DoEvents();
+                    Check(form.Width == 1600 && form.Height == 860, "support card check runs on the 1600x860 window it describes (" + form.Size + ")");
                     var pageHost = (Panel)typeof(ControlCenterForm).GetField("pageHost", Private).GetValue(form);
                     pageHost.AutoScrollPosition = new Point(0, 480);
                     Application.DoEvents();
@@ -6701,6 +6763,18 @@ static class ControlCenterTests {
                     Check(tSup.Top < tCof.Top && tCof.Top >= tSup.Bottom && tFnd.Top >= tCof.Bottom, "tier boxes stack vertically without overlap");
                     Check(tFree.Bottom <= FindByName(form, "SupportPerksSupporter").Top + 1, "free box sits above supporter tier stack without overlap");
                     Check(pageHost.AutoScrollPosition.Y < 0, "pageHost preserves scrolled position after rebuild: " + pageHost.AutoScrollPosition);
+
+                    // Narrow window (the largest a 1024x768 desktop allows): text may wrap, but no blank band may appear.
+                    form.Bounds = new Rectangle(0, 0, 1044, 788);
+                    Application.DoEvents();
+                    var narrowCard = FindByName(form, "SupportDonationCard");
+                    var narrowCtrl = FindByName(form, "SupportSupporterControls");
+                    int blank = narrowCard.RectangleToScreen(narrowCard.ClientRectangle).Bottom - narrowCtrl.RectangleToScreen(narrowCtrl.ClientRectangle).Bottom;
+                    Check(narrowCtrl.Height <= 140 && blank >= 0 && blank <= 24,
+                        "SupportDonationCard has no blank bottom band on a narrow window: ctrl=" + narrowCtrl.Height + ", blank=" + blank);
+                    form.Bounds = new Rectangle(40, 40, 1600, 860);
+                    Application.DoEvents();
+                    card = FindByName(form, "SupportDonationCard");
 
                     string shotPath = Path.Combine(output, "diag-scroll-rebuild.png");
                     using (var bmp = new Bitmap(card.Width, card.Height)) {

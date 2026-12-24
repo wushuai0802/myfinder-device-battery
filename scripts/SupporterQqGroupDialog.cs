@@ -997,11 +997,8 @@ namespace AtkBatteryTray {
             return lbl.GetPreferredSize(new Size(w, 0)).Height + lbl.Margin.Vertical;
         }
 
-        protected override void ScaleControl(SizeF factor, BoundsSpecified specified) {
-            base.ScaleControl(factor, specified);
-            if (factor.Width > 0f && !Single.IsNaN(factor.Width) && !Single.IsInfinity(factor.Width) && Math.Abs(factor.Width - 1f) >= 0.001f) {
-                ApplyCustomDpiScale(customDpiScale * factor.Width);
-            }
+        protected override void OnDpiScaled(float scale) {
+            ApplyCustomDpiScale(scale);
         }
 
         void ApplyCustomDpiScale(float nextScale) {
