@@ -1022,7 +1022,7 @@ class DeviceStatusTriageTests(unittest.TestCase):
         for entry, expected in (
                 ({"status": "beta", "version": "1.2.3-beta.4", "note": "仅鼠标"},
                  "ABCD:1234：测试版 1.2.3-beta.4 已加入读取，待实机验证（仅鼠标）。"
-                 "旧版可开启「提醒测试版更新」，也可从[该版发布页](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v1.2.3-beta.4)下载完整 ZIP。"
+                 "旧版可开启「提醒测试版更新」，也可在[该版发布页](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v1.2.3-beta.4)查看说明并按指引从国内网盘下载完整文件夹。"
                  "已使用此版或更高版本，可直接对照官方软件的电量。"),
                 ({"status": "researching"}, "ABCD:1234：已有协议线索，正在研究，有进展会在这里更新。"),
                 ({"status": "no-evidence"}, "ABCD:1234：目前还缺协议资料，暂时无法读取。"),

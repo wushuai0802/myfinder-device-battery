@@ -17,7 +17,15 @@ namespace AtkBattery {
     internal static class UpdateTrust {
         internal const string PublicKeyXml = @"<RSAKeyValue><Modulus>5Rp+cdwPDCkEarIn8skfCaDyZ/wpPWKgeWyLNTDWrd3kkpOW9rcsLWrvyYObwQ8NNfnsGlqMYsc6BzOb6ZnUxTkDbwZAn+6QB9MEh8PrkG9PL4ZbcSco4dmr2hi9D5EurnIHpDCQd+75u4yMiMd93VprToE7w/sSOXXmHk602ny5TXtLdNTIWSRMT9RAZ5hxwFnRekflG1fmrxXyuO72gzRy7XVvNrHRa/TwrDVGMxg1djpYs7OFtZXTX6dszekah5OSg9d4or1fUK8ll71xBFTswiD4JQ/3tQ3y66MIjoKJM9KQp41Q4+WiXgKCnWe1vpZiM/IJlMB2agdjSmYfQoxBiWuL2dc0PAJrAeyuLBq348NnBw3ik7J7h9MbFMHsHG5oFyAZR10X+GPzsSAvLSiPvaNn3bnYE9NhKm6FMGJjRS1ecsQ+YUhRBatMjSwRDtbkGFmnadynp0GV5r2lyjZXeaF7PeLAXotPwUrXMriIj+1W4BhPVoe4X9M+BKqZ</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>";
         internal const string PrimaryKeyId="primary";
+        internal const string BackupKeyId="backup";
+        // 离线 RSA-3072 备用公钥（仅公钥 XML）。留空表示尚未启用；由协调者在合并时离线生成密钥对后填入，私钥永不入库。
         internal const string BackupPublicKeyXml="";
+        internal static bool HasBackupKey {get{return !String.IsNullOrWhiteSpace(BackupPublicKeyXml);}}
+        // 仅当调用方使用内置主公钥时才回退到内置备用公钥；测试/自定义公钥永远不会意外接受内置备用密钥签名。
+        internal static string ResolveBackupFor(string primaryPublicKey){
+            if(!HasBackupKey||!String.Equals(primaryPublicKey,PublicKeyXml,StringComparison.Ordinal))return null;
+            return BackupPublicKeyXml;
+        }
         internal const string AppId="myfinder-device-battery";
         internal const string Repository="https://github.com/wushuai0802/myfinder-device-battery";
         internal const string ApiUrl="https://api.github.com/repos/wushuai0802/myfinder-device-battery/releases";
@@ -41,7 +49,7 @@ namespace AtkBattery {
         }
         internal static string ResolvePublicKey(string keyId){
             if(String.IsNullOrWhiteSpace(keyId)||String.Equals(keyId,PrimaryKeyId,StringComparison.OrdinalIgnoreCase))return PublicKeyXml;
-            if(String.Equals(keyId,"backup",StringComparison.OrdinalIgnoreCase)&&!String.IsNullOrWhiteSpace(BackupPublicKeyXml))return BackupPublicKeyXml;
+            if(String.Equals(keyId,BackupKeyId,StringComparison.OrdinalIgnoreCase)&&HasBackupKey)return BackupPublicKeyXml;
             return null;
         }
     }
@@ -214,12 +222,26 @@ namespace AtkBattery {
     internal static class UpdatePackageVerifier {
         internal static readonly string[] RequiredFiles={"release.json","LICENSE","THIRD_PARTY_NOTICES.md","outputs/AtkMouseBattery.exe","scripts/Manifest.Common.ps1","scripts/Install.Common.ps1","scripts/Install-Startup.ps1","scripts/Uninstall-Startup.ps1","engine/server.py","engine/runtime/python.exe"};
         internal static void VerifySignature(byte[] sums,byte[] signature,string publicKey){
+            VerifySignature(sums,signature,publicKey,UpdateTrust.ResolveBackupFor(publicKey));
+        }
+        // 主公钥验签失败时，若提供了非空且不同的备用公钥，则以同一签名格式（RSA PKCS#1 v1.5 + SHA-256）再验一次。
+        internal static void VerifySignature(byte[] sums,byte[] signature,string publicKey,string backupPublicKey){
             // Package manifests permit 2 MiB; checksum callers retain their smaller limit.
             if(sums==null||sums.Length==0||sums.Length>2097152||signature==null||signature.Length==0||signature.Length>16384)throw new InvalidDataException("Release signature is missing or invalid.");
             if(String.IsNullOrWhiteSpace(publicKey))throw new InvalidDataException("Release signing public key is missing.");
+            if(VerifyWithKey(sums,signature,publicKey))return;
+            if(!String.IsNullOrWhiteSpace(backupPublicKey)&&!String.Equals(backupPublicKey,publicKey,StringComparison.Ordinal)){
+                bool backupOk;
+                try{backupOk=VerifyWithKey(sums,signature,backupPublicKey);}
+                catch(CryptographicException ex){SafeDiagnostic.Transition("update_validation","backup_key_invalid:"+ex.GetType().Name);backupOk=false;}
+                if(backupOk){SafeDiagnostic.Transition("update_validation","backup_key_verified");return;}
+            }
+            throw new InvalidDataException("Release signature verification failed.");
+        }
+        static bool VerifyWithKey(byte[] data,byte[] signature,string publicKey){
             using(var rsa=new RSACryptoServiceProvider()){
                 rsa.PersistKeyInCsp=false;rsa.FromXmlString(publicKey);
-                if(!rsa.VerifyData(sums,CryptoConfig.MapNameToOID("SHA256"),signature))throw new InvalidDataException("Release signature verification failed.");
+                return rsa.VerifyData(data,CryptoConfig.MapNameToOID("SHA256"),signature);
             }
         }
         internal static string ExpectedHash(byte[] sums,string name){
@@ -233,9 +255,9 @@ namespace AtkBattery {
             if(result==null)throw new InvalidDataException("The exact package filename is absent from signed checksums.");return result;
         }
         internal static string HashFile(string file){using(var stream=new FileStream(file,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))using(var hash=SHA256.Create())return BitConverter.ToString(hash.ComputeHash(stream)).Replace("-","").ToLowerInvariant();}
-        internal static void VerifyAndExtract(string zipPath,byte[] sums,byte[] signature,string publicKey,string directory,string version,CancellationToken token){
+        internal static void VerifyAndExtract(string zipPath,byte[] sums,byte[] signature,string publicKey,string directory,string version,CancellationToken token,string backupPublicKey=null){
             if(sums==null||sums.Length>262144)throw new InvalidDataException("Release checksums are missing or too large.");
-            VerifySignature(sums,signature,publicKey);string name=UpdateTrust.ZipName(version);
+            VerifySignature(sums,signature,publicKey,backupPublicKey??UpdateTrust.ResolveBackupFor(publicKey));string name=UpdateTrust.ZipName(version);
             if(Path.GetFileName(zipPath)!=name)throw new InvalidDataException("The archive filename is not exact.");
             string expected=ExpectedHash(sums,name);UpdatePaths.NoLinks(zipPath);
             // Hash and unzip the same open handle. Another process cannot replace/write this ZIP
@@ -292,7 +314,7 @@ namespace AtkBattery {
             foreach(string file in Directory.GetFiles(current)){UpdatePaths.NoLinks(file);files.Add(file);}
             foreach(string dir in Directory.GetDirectories(current))CollectFilesNoLinks(root,dir,files);
         }
-        internal static void VerifyUnpackedDirectory(string unpackedDirectory,string expectedVersion,string signaturePath,CancellationToken token,string publicKeyXml=null){
+        internal static void VerifyUnpackedDirectory(string unpackedDirectory,string expectedVersion,string signaturePath,CancellationToken token,string publicKeyXml=null,string backupPublicKeyXml=null){
             token.ThrowIfCancellationRequested();UpdateVersion.Parse(expectedVersion);
             unpackedDirectory=Path.GetFullPath(unpackedDirectory);UpdatePaths.NoLinks(unpackedDirectory);
             if(!Directory.Exists(unpackedDirectory))throw new DirectoryNotFoundException("Unpacked package directory is missing.");
@@ -302,11 +324,12 @@ namespace AtkBattery {
             UpdatePaths.NoLinks(manifestPath);UpdatePaths.NoLinks(rootSignaturePath);UpdatePaths.NoLinks(activeSignaturePath);
             byte[] manifestBytes=UpdateJson.ReadBytes(manifestPath,2097152),sigBytes=UpdateJson.ReadBytes(activeSignaturePath,16384);
             string resolvedKey=publicKeyXml??UpdateTrust.PublicKeyXml;
-            VerifySignature(manifestBytes,sigBytes,resolvedKey);
+            string resolvedBackup=backupPublicKeyXml??UpdateTrust.ResolveBackupFor(resolvedKey);
+            VerifySignature(manifestBytes,sigBytes,resolvedKey,resolvedBackup);
             if(!String.Equals(activeSignaturePath,rootSignaturePath,StringComparison.OrdinalIgnoreCase)){
                 if(!File.Exists(rootSignaturePath))throw new InvalidDataException("Package manifest signature is missing.");
                 byte[] rootSigBytes=UpdateJson.ReadBytes(rootSignaturePath,16384);
-                VerifySignature(manifestBytes,rootSigBytes,resolvedKey);
+                VerifySignature(manifestBytes,rootSigBytes,resolvedKey,resolvedBackup);
                 if(!BytesEqual(sigBytes,rootSigBytes))throw new InvalidDataException("Root package manifest signature does not match external signature.");
             }
             token.ThrowIfCancellationRequested();

@@ -4,18 +4,20 @@
 
 Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量显示工具；原生适配 MyFinder / MyDockFinder，亦可作为独立系统托盘应用与桌面电量插件使用。
 
-> **快速下载（正式版 `v2.0.6` · 开源免费无广告）**
-> - **版本更新说明**：[正式版 `v2.0.6`（Latest）](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v2.0.6) ｜ [全部版本日志 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（GitHub 仅发布文字说明与源码，不附带 `.zip` 安装包）
-> - **国内高速网盘直下**（四大网盘目录均**同步保留最新版本文件夹（目标版本 `v2.0.6`）**，直接下载完整文件夹即可，无需纠结选哪个）：
+> **快速下载（正式版 `v2.0.9` · 开源免费无广告）**
+> - **版本更新说明**：[正式版 `v2.0.9`（Latest）](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v2.0.9) ｜ [全部版本日志 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（GitHub 仅发布文字说明与源码，不附带 `.zip` 安装包）
+> - **国内高速网盘直下**（四大网盘目录均**同步保留最新版本文件夹（目标版本 `v2.0.9`）**，直接下载完整文件夹即可，无需纠结选哪个）：
 >   - **夸克网盘**：[点击下载](https://pan.quark.cn/s/830cd77d3acc)
 >   - **百度网盘**：[点击下载](https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787)（提取码：`w787`）
 >   - **UC 网盘**：[点击下载](https://drive.uc.cn/s/bb1c3997ffb14?public=1)
 >   - **迅雷网盘**：[点击下载](https://pan.xunlei.com/s/VP9CvwNUiYxJtPMf2IFQ0f5YA1?pwd=uigr)（提取码：`uigr`）
-> - **外设与硬件卡片透明图片素材库（可选 · V2.1 · 396 张免水印透明 PNG，四网盘同步）**：[夸克网盘](https://pan.quark.cn/s/018a9a78cdc8) ｜ [百度网盘](https://pan.baidu.com/s/1abpEt_Xmo9ompO5c0cfQpg?pwd=j358)（提取码：`j358`） ｜ [UC 网盘](https://drive.uc.cn/s/dfac4eaa66bb4?public=1) ｜ [迅雷网盘](https://pan.xunlei.com/s/VP9DghgphqGqpcv6IelIwHx9A1?pwd=8u8j)（提取码：`8u8j`）（含 28 张原创 3D 通用模板 + 热门鼠标/键盘/耳机/手柄/麦克风/音箱/显示器/显卡/桌搭配件透明图，支持一键自动匹配，不占主程序体积）
+> - **外设与硬件卡片透明图片素材库（可选 · V2.3 · 481 张免水印透明 PNG，四网盘同步）**：[夸克网盘](https://pan.quark.cn/s/018a9a78cdc8) ｜ [百度网盘](https://pan.baidu.com/s/1abpEt_Xmo9ompO5c0cfQpg?pwd=j358)（提取码：`j358`） ｜ [UC 网盘](https://drive.uc.cn/s/dfac4eaa66bb4?public=1) ｜ [迅雷网盘](https://pan.xunlei.com/s/VP9DghgphqGqpcv6IelIwHx9A1?pwd=8u8j)（提取码：`8u8j`）（含 28 张原创 3D 通用模板 + 热门鼠标/键盘/耳机/手柄/麦克风/音箱/显示器/显卡/桌搭配件透明图，支持一键自动匹配，不占主程序体积）
 
-当前源码版本 **2.0.6 正式版**，适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装 Python、厂商驱动或填写 VID/PID。
+当前源码版本 **2.0.9 正式版**，适用于 Windows 10/11 x64。原生界面使用系统 .NET Framework，发行包内置设备读取组件，无需用户安装 Python、厂商驱动或填写 VID/PID。
 
-`2.0.6` 正式版聚焦 **高频菜单/窄版样式修复、`IN9 Pro 8K` 被动适配、素材库 V2.1 与 Phase 2/3 全链路加固**（维持内置 **134 个读取器、64 个声明式方案族**）：修复 **任务栏/桌面插件右键点击外部不关闭（`#3934`）** 与 **窄版上下排布样式失效（`#3594`）**，新增 **`IN9 Pro 8K`（`1D57:FA65`, `model=0x95`）被动电量白名单（`#3917/#3907`）** 与 **中文别名匹配补强**，并上线 **单对象原子更新清单（`latest.signed.json`）、分片 ETag 强校验与硬配额 429 退避、离线 2FA 吊销清理与 5–10 分钟校时提示、8 款浅色徽章 WCAG AA 对比度达标**（完整列表见 [CHANGELOG](CHANGELOG.md)）。新增与调整的设备及 DPI 支持仍为 **C 级（待实机验证）**；同名设备可能使用不同接收器或固件。
+`2.0.9` 正式版聚焦 **5 项 C 级外设适配、任务栏右键菜单精简与 CI / UI 可访问性打磨**（维持内置 **134 个读取器、64 个声明式方案族**）：新增 `AULA MINI60HE MAX` rev 0113、狼途 `Langtu T87-2.4G`、雷柏 `VPR8 RT MASTER` 底座、雷蛇 `BlackShark V3 Xbox` USB 有线模式与前行者 `EWEADN 8K` 电量读取；**任务栏右键菜单由 15 项精简为 4 项（`#3994`）**，原停靠、排版密度、显示样式、设备隐藏、托盘图标、显示屏幕与偏移微调全部迁入控制中心独立「任务栏」页（老用户设置无损继承）；官方外设与硬件卡片素材库同步扩建至 **V2.3**（完整列表见 [CHANGELOG](CHANGELOG.md)）。新增与调整的设备及 DPI 支持仍为 **C 级（待实机验证）**；同名设备可能使用不同接收器或固件。
+
+> **电竞反作弊友好声明**：**零内核驱动 / 零 DLL 注入 / 零全局鼠标钩子 / 全屏自动冻结**。程序仅以普通用户权限运行，不安装驱动、不向任何游戏或其他进程注入代码、不挂全局鼠标钩子；全屏独占或无边框游戏期间自动冻结主动 HID 轮询（「设置 → 全屏游戏时暂停主动轮询」），退回桌面后自动刷新。
 
 ---
 
@@ -23,9 +25,9 @@ Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量�
 
 | 维度 | 能力概览 |
 | --- | --- |
-| **开箱即用设备覆盖** | 内置 **134 个读取器** 与 **64 个声明式方案族**，叠加 AirPods BLE 原生 WinRT 三电量、Windows Phone Link 手机电量、蓝牙系统属性、XInput 手柄与标准 HID 电量字段；插入接收器或蓝牙配对即可识别，不虚报百分比。 |
+| **开箱即用设备覆盖** | 内置 **134 个读取器** 与 **64 个声明式方案族**，叠加 AirPods BLE 原生 WinRT 三电量、Windows Phone Link 手机电量、蓝牙系统属性、XInput 手柄与标准 HID 电量字段；插入接收器或蓝牙配对即可识别，不虚报百分比。仅就**日常查看电量与快捷音频切换**场景而言，可不再常驻厂商驱动“全家桶”；改键、灯效、宏与固件升级仍请使用官方驱动。 |
 | **安全只读防火墙（`P0-3`）** | `GuardedHidDevice` 运行时写防火墙 + 精确 VID/PID 与物理父设备隔离 + 运行时报告长度逐项证明；被动设备零写入，绝不发送配对、改键、灯效或固件指令。 |
-| **多形态桌面呈现** | 环形 / 电量条 / 网格 3 种主面板布局（浅/深双色、4 套配色、Per-Monitor V2 高 DPI）；最多 4 个托盘分组图标；1–6 台任务栏左/右/顶/底电量浮层；透明桌面小组件与 `MyFinderSkinWidget.exe`（15 套内置皮肤）。 |
+| **多形态桌面呈现** | 环形 / 电量条 / 网格 3 种主面板布局（浅/深双色、4 套配色、Per-Monitor V2 高 DPI）；最多 4 个托盘分组图标；1–6 台任务栏左/右/顶/底电量浮层；透明桌面小组件与 `MyFinderSkinWidget.exe`（19 套内置皮肤：13 套免费 + 6 套支持者典藏）；任务栏右键菜单精简为 4 项，完整浮层设置集中在控制中心「任务栏」页。 |
 | **快捷音频与混音台** | 共用系统音量滑块、扬声器/耳机一键切换、麦克风静音、全局热键与 Per-App 应用级音量混音器，支持自定义绑定物理音频端点。 |
 | **免账号反馈与签名网盘更新** | 程序内加密提交反馈并在「我的反馈」追踪回复（无需 GitHub 账号，双线故障转移 + 自动去 EXIF 截图）；更新检查拉取离线 RSA-3072 防回滚签名的 Manifest v2 清单并直达夸克 / 百度 / UC / 迅雷四网盘完整文件夹。 |
 
@@ -35,17 +37,17 @@ Windows 10/11 x64 上的多品牌无线鼠标、键盘、耳机与手柄电量�
 
 ### 1. 获取发行包
 
-- **GitHub 版本公告**：[正式版 `v2.0.6`（Latest）](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v2.0.6) ｜ [历史版本 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（仅发布更新说明，不提供二进制包下载）
-- **国内网盘高速分发**（**仅保留最新版本（目标版本 `v2.0.6`）**，请直接下载整个完整文件夹，内含最新版程序及《版本更新说明.txt》《使用教程.txt》）：
+- **GitHub 版本公告**：[正式版 `v2.0.9`（Latest）](https://github.com/wushuai0802/myfinder-device-battery/releases/tag/v2.0.9) ｜ [历史版本 (`Releases`)](https://github.com/wushuai0802/myfinder-device-battery/releases)（仅发布更新说明，不提供二进制包下载）
+- **国内网盘高速分发**（**仅保留最新版本（目标版本 `v2.0.9`）**，请直接下载整个完整文件夹，内含最新版程序及《版本更新说明.txt》《使用教程.txt》）：
   - **夸克网盘**：[打开下载](https://pan.quark.cn/s/830cd77d3acc)
   - **百度网盘**：[打开下载](https://pan.baidu.com/s/1q1AgkUwLMsf8ohr4Asol8Q?pwd=w787)（提取码：`w787`）
   - **UC 网盘**：[打开下载](https://drive.uc.cn/s/bb1c3997ffb14?public=1)
   - **迅雷网盘**：[打开下载](https://pan.xunlei.com/s/VP9CvwNUiYxJtPMf2IFQ0f5YA1?pwd=uigr)（提取码：`uigr`）
-- **外设与硬件卡片透明图片素材库（可选 · V2.1 · 396 张透明 PNG，四网盘同步）**：[夸克网盘](https://pan.quark.cn/s/018a9a78cdc8) ｜ [百度网盘](https://pan.baidu.com/s/1abpEt_Xmo9ompO5c0cfQpg?pwd=j358)（提取码：`j358`） ｜ [UC 网盘](https://drive.uc.cn/s/dfac4eaa66bb4?public=1) ｜ [迅雷网盘](https://pan.xunlei.com/s/VP9DghgphqGqpcv6IelIwHx9A1?pwd=8u8j)（提取码：`8u8j`）（按品类分包并提供一键全量包及深/浅控制中心实装预览，下载解压后拖入设备卡片或点击一键自动匹配）
+- **外设与硬件卡片透明图片素材库（可选 · V2.3 · 481 张透明 PNG，四网盘同步）**：[夸克网盘](https://pan.quark.cn/s/018a9a78cdc8) ｜ [百度网盘](https://pan.baidu.com/s/1abpEt_Xmo9ompO5c0cfQpg?pwd=j358)（提取码：`j358`） ｜ [UC 网盘](https://drive.uc.cn/s/dfac4eaa66bb4?public=1) ｜ [迅雷网盘](https://pan.xunlei.com/s/VP9DghgphqGqpcv6IelIwHx9A1?pwd=8u8j)（提取码：`8u8j`）（按品类分包并提供一键全量包及深/浅控制中心实装预览，下载解压后拖入设备卡片或点击一键自动匹配）
 
 ### 2. 保存完整文件夹并选择运行方式
 
-从任意国内网盘将整个 **`myfinder-device-battery-v2.0.4-windows-x64`（或当前最新版本号对应）完整文件夹**下载到本地（务必完整保留 `outputs/`、`engine/`、`lang/`、`plugins/` 等目录，切勿只单独下载或移动 `.exe` / `.bat`）：
+从任意国内网盘将整个 **`myfinder-device-battery-v2.0.9-windows-x64`（或当前最新版本号对应）完整文件夹**下载到本地（务必完整保留 `outputs/`、`engine/`、`lang/`、`plugins/` 等目录，切勿只单独下载或移动 `.exe` / `.bat`）：
 
 | 使用方式 | 操作步骤 | 适用场景与更新体验 |
 | --- | --- | --- |
@@ -104,7 +106,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Uninstall-Star
 
 - **主面板与控制中心**：支持托盘左键展开/收起、`Esc` 逐级返回、键盘焦点导航（`Tab` / 方向键 / `Enter`）；控制中心整合设备管理（隐藏/排序/置顶/别名/独立静音提醒）、7 天电量历史曲线、DPI 快捷切换、显示位置切换、桌面皮肤插件管理与状态诊断。
 - **读取与写保护原则**：未知或休眠设备显示 `--` 或保留带原确认时间的历史缓存（90 秒新鲜度窗口，7 天重启缓存），不编造百分比、不用缓存声明设备在线。所有读取操作受 `GuardedHidDevice` 运行时写防火墙保护；DPI 仅面向明确支持且核对物理目标的鼠标开放易失性切换，不改写板载配置或固件。
-- **桌面插件与托盘避让**：支持最多 4 个托盘分组图标（「数字」「设备图标」「设备+数字」样式）、左/右/顶/底任务栏电量浮层、零锁死鼠标穿透桌面小组件（`Ctrl+左Alt` 临时解锁），以及顶部任务栏 / MyDockFinder 顶栏托盘右键菜单自动下移避让。
+- **桌面插件与托盘避让**：支持最多 4 个托盘分组图标（「数字」「设备图标」「设备+数字」样式）、左/右/顶/底任务栏电量浮层、零锁死鼠标穿透桌面小组件（`Ctrl + 左 Alt` 临时解锁），以及顶部任务栏 / MyDockFinder 顶栏托盘右键菜单自动下移避让；任务栏浮层右键菜单自 `2.0.9` 起由 15 项精简为「立即刷新电量 / 打开控制中心 / 任务栏样式与显示设置 / 退出」4 项（`#3994`），其余选项统一在控制中心独立「任务栏」页调整。
 - **音频与反馈隐私**：程序不读取账号、浏览器或密码管理器数据，不开启公网监听或额外常驻服务；仅在用户主动提交反馈时向反馈中转服务发送所填内容与脱敏诊断（无个人路径、序列号或设备别名）。 详见 [隐私说明](docs/privacy.md)。
 - **软件更新验签与四网盘直达**：更新检查拉取 Cloudflare CDN 分发的 Manifest v2 清单并执行内置 RSA-3072 防回滚公钥验签（正式版仅提示正式版，测试版可接收 `-beta.N`），确认有新版本后在更新窗口和控制中心直接跳转夸克 / 百度 / UC / 迅雷网盘下载完整文件夹，不依赖 GitHub 二进制附件下载。
 

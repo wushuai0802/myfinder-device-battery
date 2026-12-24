@@ -720,6 +720,7 @@ static class ControlCenterTests {
             var srcBtn = form.Controls.Find("DiagnosticsSourceButton", true);
             Check(exportRow.Length == 1 && exportBtnArr.Length == 1, "Diagnostics page exposes Export Adaptation Evidence row and button");
             Check(envRow.Length == 1 && licRow.Length == 1 && srcBtn.Length == 1, "Diagnostics page exposes runtime environment and AGPL license/source rows");
+            Check(form.Controls.Find("DiagnosticsDevicePackRow", true).Length == 1, "Diagnostics page shows device pack version and publish date row");
             var supportCard = form.Controls.Find("SupportDonationCard", true);
             var supportHint = form.Controls.Find("SupportDonationPayeeHint", true);
             var supportWx = form.Controls.Find("SupportWeChatQrBox", true);
@@ -5916,6 +5917,7 @@ static class ControlCenterTests {
         // 2. SupporterTrialManager DPAPI daily limit, stop guard, expiry, and rollback guard
         string trialFile = Path.Combine(output, "supporter-trial-test.dat");
         if (File.Exists(trialFile)) File.Delete(trialFile);
+        SupporterTrialManager.ResetMemoryAnchorsForTests();
         var prevOverride = SupporterTrialManager.TrialFilePathOverride;
         var prevClock = SupporterTrialManager.UtcNowProvider;
         DateTime fakeUtc = new DateTime(2026, 12, 22, 2, 0, 0, DateTimeKind.Utc);
@@ -5929,8 +5931,8 @@ static class ControlCenterTests {
             Check(SupporterTrialManager.EffectiveAmbientStyleForUser(showcaseGold, null) == "subtle", "free user without trial downgrades gold ambient to subtle");
 
             string msg;
-            Check(SupporterTrialManager.TryStartTrial("obsidian", out msg) && SupporterTrialManager.IsTrialActive, "TryStartTrial enables today's 3-minute trial");
-            Check(SupporterTrialManager.ActiveTrialStyle == "obsidian" && SupporterTrialManager.RemainingSeconds >= 179 && SupporterTrialManager.RemainingSeconds <= 180, "trial stores obsidian style and 180s window");
+            Check(SupporterTrialManager.TryStartTrial("obsidian", out msg) && SupporterTrialManager.IsTrialActive, "TryStartTrial enables today's 5-minute trial");
+            Check(SupporterTrialManager.ActiveTrialStyle == "obsidian" && SupporterTrialManager.RemainingSeconds >= 299 && SupporterTrialManager.RemainingSeconds <= 300, "trial stores obsidian style and 300s window");
             Check(SupporterTrialManager.EffectiveAmbientStyleForUser(showcaseGold, null) == "gold", "free user inside active trial renders gold collector ambient");
             Check(File.Exists(trialFile) && File.ReadAllBytes(trialFile).Length > 16, "trial state persists DPAPI blob on disk");
 
@@ -5955,8 +5957,8 @@ static class ControlCenterTests {
             fakeUtc = fakeUtc.AddDays(1);
             Check(SupporterTrialManager.CanStartTodayTrial, "next local day resets daily trial eligibility");
             Check(SupporterTrialManager.TryStartTrial("sakura", out msg) && SupporterTrialManager.IsTrialActive, "next local day allows starting new trial");
-            fakeUtc = fakeUtc.AddSeconds(185);
-            Check(!SupporterTrialManager.IsTrialActive, "trial expires automatically after 180 seconds");
+            fakeUtc = fakeUtc.AddSeconds(305);
+            Check(!SupporterTrialManager.IsTrialActive, "trial expires automatically after 300 seconds");
             Check(SupporterTrialManager.EffectiveAmbientStyleForUser(showcaseGold, null) == "subtle", "expired trial downgrades collector ambient back to subtle");
 
             // 3. PopupSupporterMode zero-banner contract for free users (even with showcase cards)
@@ -6019,6 +6021,331 @@ static class ControlCenterTests {
             SupporterTrialManager.UtcNowProvider = prevClock;
             SupporterTrialManager.ResetCacheForTests();
             try { if (File.Exists(trialFile)) File.Delete(trialFile); } catch (Exception ex) { SafeDiagnostic.Transition("test_cleanup", "trial:" + ex.GetType().Name); }
+        }
+    }
+
+    static bool BytesContainAscii(byte[] data, string needle) {
+        byte[] n = System.Text.Encoding.ASCII.GetBytes(needle);
+        for (int i = 0; i + n.Length <= data.Length; i++) {
+            int j = 0;
+            while (j < n.Length && data[i + j] == n[j]) j++;
+            if (j == n.Length) return true;
+        }
+        return false;
+    }
+
+    sealed class CountingTrialAnchor : ISupporterTrialAnchor {
+        byte[] data;
+        internal int Reads;
+        internal int Writes;
+        public byte[] Read() { Reads++; return data == null ? null : (byte[])data.Clone(); }
+        public bool Write(byte[] value) { Writes++; data = (byte[])value.Clone(); return true; }
+    }
+
+    static bool IsDarkMaskPixel(Color c) {
+        return c.R < 60 && c.G < 60 && c.B < 60;
+    }
+
+    // WP-04: SupporterTrialManager v2 five-layer ledger, entitlements isolation, claim guards, redaction and device pack row helpers.
+    static void Wp04TrialLedgerEntitlementsAndClaimGuards() {
+        var prevPath = SupporterTrialManager.TrialFilePathOverride;
+        var prevFileAnchor = SupporterTrialManager.FileAnchorOverride;
+        var prevReg = SupporterTrialManager.RegistryAnchorOverride;
+        var prevClock = SupporterTrialManager.UtcNowProvider;
+        var prevMono = SupporterTrialManager.MonotonicTimestampProvider;
+        var prevFreq = SupporterTrialManager.MonotonicFrequencyOverride;
+        var prevSeed = SupporterTrialManager.EntropySeedOverride;
+        var prevMajor = SupporterTrialManager.MajorVersionOverride;
+        var prevEditor = SupporterClaimDialog.RedactionEditorOverride;
+        string dir = Path.Combine(output, "wp04-trial-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        DateTime fakeUtc = new DateTime(2026, 12, 24, 2, 0, 0, DateTimeKind.Utc);
+        long mono = 5000000;
+        const long freq = 1000;
+        string msg;
+        Func<string, SupporterTrialMemoryAnchor> useFreshLedger = delegate(string name) {
+            var anchor = new SupporterTrialMemoryAnchor();
+            SupporterTrialManager.TrialFilePathOverride = Path.Combine(dir, name + ".dat");
+            SupporterTrialManager.RegistryAnchorOverride = anchor;
+            SupporterTrialManager.ResetCacheForTests();
+            return anchor;
+        };
+        try {
+            SupporterTrialManager.UtcNowProvider = delegate { return fakeUtc; };
+            SupporterTrialManager.MonotonicTimestampProvider = delegate { return mono; };
+            SupporterTrialManager.MonotonicFrequencyOverride = freq;
+            SupporterTrialManager.EntropySeedOverride = "wp04-unit-test-seed";
+            SupporterTrialManager.MajorVersionOverride = 2;
+
+            Check(SupporterTrialManager.TrialDurationSeconds == 300 && SupporterTrialManager.MaxTrialsPerDay == 1 &&
+                SupporterTrialManager.MaxLifetimeTrials == 3 && SupporterTrialManager.ClaimGraceSeconds == 900,
+                "trial v2 constants: 5 min live trial, 1/day, 3 per major version, 15 min claim grace");
+            Check(SupporterTrialManager.CanPreviewInGallery, "gallery dialog previews stay unlimited");
+
+            // 1. Dual-anchor DPAPI write
+            var reg = useFreshLedger("main");
+            string ledgerPath = SupporterTrialManager.TrialFilePathOverride;
+            Check(SupporterTrialManager.CanStartTodayTrial && SupporterTrialManager.RemainingLifetimeTrials == 3, "fresh ledger allows trial with 3 lifetime trials");
+            Check(SupporterTrialManager.TryStartTrial("obsidian", out msg) && SupporterTrialManager.IsTrialActive, "first live desktop trial starts");
+            Check(File.Exists(ledgerPath) && reg.HasData && reg.WriteCount >= 1, "dual-anchor: trial ledger persisted to BOTH file and registry anchors");
+            byte[] fileCipher = File.ReadAllBytes(ledgerPath);
+            Check(fileCipher.Length > 32 && !BytesContainAscii(fileCipher, "v2|") && !BytesContainAscii(reg.Read(), "v2|"), "both anchors hold DPAPI ciphertext, never plaintext");
+            var snap = SupporterTrialManager.SnapshotLedgerForTests();
+            Check(snap.UsedCount == 1 && snap.SessionKind == SupporterTrialManager.SessionKindTrial && snap.Major == 2 && snap.HighWaterUtcTicks == fakeUtc.Ticks, "ledger records UsedCount=1, trial session, major 2 and high-water mark");
+            int rem = SupporterTrialManager.RemainingSeconds;
+            Check(rem >= 299 && rem <= 300 && SupporterTrialManager.ActiveTrialStyle == "obsidian", "live trial lasts 300 s (rem=" + rem + ")");
+            string badgeText = SupporterTrialManager.FormatTrialBadgeText(299);
+            Check(Localization.CurrentLanguage != "zh-CN" || badgeText == "典藏试装 · 04:59", "trial badge helper formats 典藏试装 · 04:59 (" + badgeText + ")");
+            Check(badgeText.EndsWith("04:59") && SupporterTrialManager.FormatTrialBadgeText(5).EndsWith("00:05") && SupporterTrialManager.CurrentTrialBadgeText.Length > 0, "trial badge countdown mm:ss");
+
+            // 2. Monotonic countdown: wall-clock rollback mid-trial cannot extend, Stopwatch drives expiry
+            mono += 120 * freq;
+            rem = SupporterTrialManager.RemainingSeconds;
+            Check(rem >= 179 && rem <= 180, "Stopwatch countdown advances while wall clock is frozen (rem=" + rem + ")");
+            fakeUtc = fakeUtc.AddHours(-1);
+            rem = SupporterTrialManager.RemainingSeconds;
+            Check(rem >= 179 && rem <= 180, "wall-clock rollback mid-trial does not extend remaining time (rem=" + rem + ")");
+            fakeUtc = fakeUtc.AddHours(1);
+            mono += 181 * freq;
+            Check(!SupporterTrialManager.IsTrialActive && SupporterTrialManager.CurrentTrialBadgeText.Length == 0, "Stopwatch monotonic expiry ends trial after 300 s even with frozen wall clock");
+
+            // 3. Daily cap
+            Check(!SupporterTrialManager.CanStartTodayTrial && !SupporterTrialManager.TryStartTrial("gold", out msg), "max 1 live trial per day");
+
+            // 4. Delete-file heal and delete-registry heal
+            byte[] staleFileAfterFirst = File.ReadAllBytes(ledgerPath);
+            File.Delete(ledgerPath);
+            SupporterTrialManager.ResetCacheForTests();
+            snap = SupporterTrialManager.SnapshotLedgerForTests();
+            Check(snap.UsedCount == 1 && File.Exists(ledgerPath), "deleting the file anchor is healed from the registry anchor (UsedCount kept)");
+            Check(!SupporterTrialManager.CanStartTodayTrial, "deleting the ledger file cannot reset today's trial");
+            reg.Clear();
+            SupporterTrialManager.ResetCacheForTests();
+            snap = SupporterTrialManager.SnapshotLedgerForTests();
+            Check(snap.UsedCount == 1 && reg.HasData, "deleting the registry anchor is healed from the file anchor");
+            File.WriteAllBytes(ledgerPath, new byte[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10 });
+            SupporterTrialManager.ResetCacheForTests();
+            snap = SupporterTrialManager.SnapshotLedgerForTests();
+            Check(snap.UsedCount == 1 && File.ReadAllBytes(ledgerPath).Length > 32, "corrupted file anchor is rewritten from the intact registry anchor");
+            reg.Corrupt();
+            SupporterTrialManager.ResetCacheForTests();
+            snap = SupporterTrialManager.SnapshotLedgerForTests();
+            Check(snap.UsedCount == 1 && reg.Read().Length > 32, "corrupted registry anchor is rewritten from the intact file anchor");
+            File.Delete(ledgerPath);
+            reg.Clear();
+            SupporterTrialManager.ResetCacheForTests();
+            Check(SupporterTrialManager.SnapshotLedgerForTests().UsedCount == 0, "only deleting BOTH anchors loses the ledger (sanity)");
+            File.WriteAllBytes(ledgerPath, staleFileAfterFirst);
+            SupporterTrialManager.ResetCacheForTests();
+            Check(SupporterTrialManager.SnapshotLedgerForTests().UsedCount == 1 && reg.HasData, "single surviving anchor restores ledger and heals the other");
+
+            // 5. Conservative max across anchors + lifetime cap
+            fakeUtc = fakeUtc.AddDays(1);
+            Check(SupporterTrialManager.TryStartTrial("gold", out msg), "day 2 trial starts (2/3)");
+            SupporterTrialManager.StopTrial();
+            Check(!SupporterTrialManager.IsTrialActive && !SupporterTrialManager.CanStartTodayTrial, "StopTrial keeps the day consumed");
+            File.WriteAllBytes(ledgerPath, staleFileAfterFirst);
+            SupporterTrialManager.ResetCacheForTests();
+            snap = SupporterTrialManager.SnapshotLedgerForTests();
+            Check(snap.UsedCount == 2, "restoring an older file copy cannot roll back UsedCount (Max(file, reg))");
+            Check(SupporterTrialManager.SnapshotLedgerForTests().UsedCount == 2, "stale anchor healed to the conservative max");
+            fakeUtc = fakeUtc.AddDays(1);
+            Check(SupporterTrialManager.TryStartTrial("cyber", out msg), "day 3 trial starts (3/3)");
+            SupporterTrialManager.StopTrial();
+            fakeUtc = fakeUtc.AddDays(1);
+            Check(SupporterTrialManager.RemainingLifetimeTrials == 0 && !SupporterTrialManager.CanStartTodayTrial && !SupporterTrialManager.TryStartTrial("gold", out msg) && msg.Contains("3"),
+                "MaxLifetimeTrials=3 hard cap rejects the 4th trial (" + msg + ")");
+            SupporterTrialManager.MajorVersionOverride = 3;
+            SupporterTrialManager.ResetCacheForTests();
+            Check(SupporterTrialManager.CanStartTodayTrial && SupporterTrialManager.RemainingLifetimeTrials == 3, "lifetime cap is scoped per major version");
+            SupporterTrialManager.MajorVersionOverride = 2;
+            SupporterTrialManager.ResetCacheForTests();
+            Check(SupporterTrialManager.RemainingLifetimeTrials == 0, "probing a future major version does not erase the current major ledger");
+
+            // 6. Clock rollback rejection (high-water mark)
+            useFreshLedger("rollback");
+            DateTime t0 = fakeUtc;
+            Check(SupporterTrialManager.TryStartTrial("gold", out msg), "rollback ledger: first trial");
+            SupporterTrialManager.StopTrial();
+            fakeUtc = t0.AddDays(-2);
+            Check(!SupporterTrialManager.CanStartTodayTrial && !SupporterTrialManager.TryStartTrial("gold", out msg) && SupporterTrialManager.SnapshotLedgerForTests().UsedCount == 1,
+                "rolling the clock back before HighWaterUtcTicks - 5 min rejects a new trial");
+            fakeUtc = t0.AddDays(1);
+            Check(SupporterTrialManager.CanStartTodayTrial, "clock restored forward allows the next day's trial");
+            fakeUtc = t0;
+
+            // 7. One-time 15-minute claim-pending grace (receipt + relay HTTP 200 only)
+            var graceReg = useFreshLedger("grace");
+            string gracePath = SupporterTrialManager.TrialFilePathOverride;
+            Check(!SupporterTrialManager.TryGrantClaimPendingGrace(false, 200, out msg) && !SupporterTrialManager.ClaimGraceUsed, "no valid receipt screenshot -> no grace");
+            foreach (int status in new[] { 0, 202, 204, 400, 429, 500, 503 }) {
+                Check(!SupporterTrialManager.TryGrantClaimPendingGrace(true, status, out msg), "relay HTTP " + status + " -> no grace");
+            }
+            Check(!SupporterTrialManager.ClaimGraceUsed && !File.Exists(gracePath), "rejected grace attempts write nothing");
+            Check(SupporterTrialManager.TryGrantClaimPendingGrace(true, 200, out msg) && SupporterTrialManager.IsClaimGraceActive, "valid receipt + relay HTTP 200 grants claim grace");
+            rem = SupporterTrialManager.RemainingSeconds;
+            Check(rem >= 899 && rem <= 900, "claim grace lasts 15 min (rem=" + rem + ")");
+            File.Delete(gracePath);
+            SupporterTrialManager.ResetCacheForTests();
+            Check(SupporterTrialManager.ClaimGraceUsed, "ClaimGraceUsed persisted in registry anchor");
+            graceReg.Clear();
+            SupporterTrialManager.ResetCacheForTests();
+            Check(SupporterTrialManager.ClaimGraceUsed, "ClaimGraceUsed persisted in file anchor");
+            Check(!SupporterTrialManager.TryGrantClaimPendingGrace(true, 200, out msg), "claim grace is strictly one-time");
+            Check(SupporterTrialManager.SnapshotLedgerForTests().UsedCount == 0, "claim grace does not consume live trial count");
+            mono += 901 * freq;
+            Check(!SupporterTrialManager.IsClaimGraceActive && !SupporterTrialManager.IsTrialActive, "claim grace expires after 15 min (monotonic)");
+
+            useFreshLedger("grace-wiring");
+            Check(!SupporterClaimDialog.TryGrantGraceAfterSubmit(new FeedbackResult(FeedbackResultKind.Unavailable), 1, false, out msg), "failed submit -> no grace");
+            Check(!SupporterClaimDialog.TryGrantGraceAfterSubmit(new FeedbackResult(FeedbackResultKind.RateLimited), 1, false, out msg), "rate-limited submit -> no grace");
+            Check(!SupporterClaimDialog.TryGrantGraceAfterSubmit(new FeedbackResult(FeedbackResultKind.Success, 42, FeedbackClient.IssueUrl(42)), 0, false, out msg), "successful submit WITHOUT receipt screenshot -> no grace");
+            Check(!SupporterClaimDialog.TryGrantGraceAfterSubmit(new FeedbackResult(FeedbackResultKind.Success, 42, FeedbackClient.IssueUrl(42)), 1, true, out msg), "upgrade claims do not consume grace");
+            Check(!SupporterTrialManager.ClaimGraceUsed, "no grace recorded before a valid first claim");
+            Check(SupporterClaimDialog.TryGrantGraceAfterSubmit(new FeedbackResult(FeedbackResultKind.Success, 42, FeedbackClient.IssueUrl(42)), 1, false, out msg) && SupporterTrialManager.ClaimGraceUsed,
+                "successful relay submit with receipt grants the one-time grace");
+
+            // 8. Trial / grace never unlock watermark-free HD poster, R2 direct updates or VIP QQ join codes
+            useFreshLedger("entitlements");
+            Check(SupporterTrialManager.TryStartTrial("gold", out msg) && SupporterTrialManager.IsTrialActive, "entitlement probe: trial active");
+            Check(!SupporterEntitlements.CanExportWatermarkFreeHdPoster(null) && !SupporterEntitlements.CanUseR2DirectUpdate(null) && !SupporterEntitlements.CanRequestVipQqJoinCode(null),
+                "active trial never unlocks HD poster, R2 direct update or VIP QQ join code");
+            var qq = SupporterQqJoinClient.RequestJoinCode("", "123456789");
+            Check(!qq.Success && qq.ErrorCode == "invalid_token", "VIP QQ join code request without a verified token is refused locally during trial");
+            var coffee = new SupporterBadgeInfo("Tester", "rocket", "coffee", "咖啡支持者", "2026-12-24");
+            var basic = new SupporterBadgeInfo("Tester", "rocket", "supporter", "支持者", "2026-12-24");
+            Check(SupporterEntitlements.CanExportWatermarkFreeHdPoster(coffee) && SupporterEntitlements.CanUseR2DirectUpdate(coffee) && SupporterEntitlements.CanRequestVipQqJoinCode(coffee),
+                "verified coffee badge unlocks poster, R2 and QQ");
+            Check(SupporterEntitlements.CanExportWatermarkFreeHdPoster(basic) && !SupporterEntitlements.CanUseR2DirectUpdate(basic), "verified supporter badge keeps R2 direct update gated to coffee+");
+            SupporterTrialManager.StopTrial();
+
+            // 9. Strict pay time, long digit privacy scan
+            DateTime nowLocal = new DateTime(2026, 12, 24, 20, 0, 0);
+            DateTime parsed;
+            string err;
+            Check(SupporterClaimInputGuards.TryParsePayTime("2026-12-24 16:40", nowLocal, out parsed, out err) && parsed == new DateTime(2026, 12, 24, 16, 40, 0), "pay time yyyy-MM-dd HH:mm parses");
+            Check(SupporterClaimInputGuards.TryParsePayTime("2026/12/24 9:05", nowLocal, out parsed, out err) && parsed == new DateTime(2026, 12, 24, 9, 5, 0), "pay time slash format parses");
+            Check(SupporterClaimInputGuards.TryParsePayTime("2026年12月24日 16:40", nowLocal, out parsed, out err) && parsed.Hour == 16, "pay time Chinese date format parses");
+            Check(SupporterClaimInputGuards.TryParsePayTime(" 2026-12-24\u300016\uFF1A40 ", nowLocal, out parsed, out err) && parsed.Minute == 40, "pay time normalizes full-width colon and ideographic space");
+            Check(SupporterClaimInputGuards.FormatPayTime(parsed) == "2026-12-24 16:40", "pay time normalized for claim description");
+            foreach (string bad in new[] { "2026-13-01 10:00", "2026-02-30 10:00", "2026-12-24", "16:40", "abc", "2026-12-24 25:10", "2026-12-25 10:00", "2025-12-01 10:00", "" }) {
+                Check(!SupporterClaimInputGuards.TryParsePayTime(bad, nowLocal, out parsed, out err) && !String.IsNullOrEmpty(err), "strict pay time rejects '" + bad + "'");
+            }
+            Check(!SupporterClaimInputGuards.HasLongDigitRun("微信老王") && !SupporterClaimInputGuards.HasLongDigitRun("2026") && !SupporterClaimInputGuards.HasLongDigitRun("QQ 12345678"), "short digit runs do not trigger privacy warning");
+            Check(SupporterClaimInputGuards.HasLongDigitRun("13800138000") && SupporterClaimInputGuards.HasLongDigitRun("138 0013 8000") && SupporterClaimInputGuards.HasLongDigitRun("单号4200001234567890123456789"),
+                "phone numbers and order IDs trigger the privacy warning");
+
+            // 10. Redaction math, state and mask burn-in
+            Check(ReceiptRedaction.NormalizeDrag(new Point(50, 40), new Point(10, 10)) == new Rectangle(10, 10, 40, 30), "rubber-band drag normalizes any direction");
+            var display = ReceiptRedaction.FitImage(new Size(200, 100), new Rectangle(0, 0, 400, 400));
+            Check(display == new Rectangle(0, 100, 400, 200), "redaction preview letterboxes image (" + display + ")");
+            Check(ReceiptRedaction.ViewToImage(new Rectangle(0, 100, 200, 100), display, new Size(200, 100)) == new Rectangle(0, 0, 100, 50), "view rect maps to image pixels");
+            var state = new ReceiptRedactionState(new Size(200, 100));
+            Check(!state.TryAdd(new Rectangle(5, 5, 1, 1)) && state.TryAdd(new Rectangle(10, 10, 50, 20)) && state.TryAdd(new Rectangle(190, 90, 50, 50)) && state.Count == 2 && state.Masks[1] == new Rectangle(190, 90, 10, 10),
+                "redaction state ignores tiny rects and clips to image");
+            Check(state.Undo() && state.Count == 1 && state.Masks[0] == new Rectangle(10, 10, 50, 20), "one-click undo removes the last mask");
+            state.Reset();
+            Check(state.Count == 0 && !state.Undo(), "reset clears all masks");
+            using (var white = new Bitmap(40, 30)) {
+                using (var g = Graphics.FromImage(white)) g.Clear(Color.White);
+                using (var masked = ReceiptRedaction.ApplyMasks(white, new[] { new Rectangle(5, 5, 10, 10) })) {
+                    Check(masked.GetPixel(10, 10).ToArgb() == ReceiptRedaction.MaskColor.ToArgb() && masked.GetPixel(30, 25).ToArgb() == Color.White.ToArgb(),
+                        "solid opaque mask burned into pixels, outside untouched");
+                }
+            }
+
+            // 11. Claim dialog: pay time box, redaction pipeline replaces the uploaded image
+            using (var dlg = new SupporterClaimDialog(ThemePalette.Current(false), false, "MF-0404", null)) {
+                dlg.Opacity = 0;
+                dlg.ShowInTaskbar = false;
+                dlg.Show();
+                Application.DoEvents();
+                var timeBox = FindByName(dlg, "ClaimPayTimeBox") as TextBox;
+                Check(timeBox != null && timeBox.SelectionStart == 0, "pay time box caret starts at 0 so the date prefix is never truncated");
+                var redactBtn = FindByName(dlg, "ClaimRedactButton");
+                var strip = FindByName(dlg, "ClaimImageStrip") as FeedbackImageStrip;
+                Check(redactBtn != null && !redactBtn.Enabled && strip != null, "redaction button disabled until a receipt screenshot is attached");
+                using (var receipt = new Bitmap(300, 200)) {
+                    using (var g = Graphics.FromImage(receipt)) {
+                        g.Clear(Color.FromArgb(255, 220, 30, 30));
+                    }
+                    string addErr;
+                    Check(strip.TryAddImage(receipt, "receipt.png", out addErr), "receipt screenshot attached");
+                }
+                Application.DoEvents();
+                Check(redactBtn.Enabled, "redaction button enabled after attaching a screenshot");
+                int editorCalls = 0;
+                SupporterClaimDialog.RedactionEditorOverride = delegate(Bitmap preview, int index, int total) {
+                    editorCalls++;
+                    var st = new ReceiptRedactionState(preview.Size);
+                    st.TryAdd(new Rectangle(0, 0, preview.Width / 2, preview.Height));
+                    return ReceiptRedaction.ApplyMasks(preview, st.Masks);
+                };
+                typeof(SupporterClaimDialog).GetMethod("OpenRedactionEditor", Private).Invoke(dlg, null);
+                Check(editorCalls == 1 && strip.ImageCount == 1, "redaction editor invoked once per attached screenshot");
+                var uploaded = strip.SnapshotAttachments();
+                using (var decoded = FeedbackImageEncoder.CreatePreviewBitmap(uploaded[0])) {
+                    Check(decoded != null && IsDarkMaskPixel(decoded.GetPixel(20, 20)) && !IsDarkMaskPixel(decoded.GetPixel(decoded.Width - 10, 20)),
+                        "uploaded attachment is the redacted image (masked half dark, rest intact)");
+                }
+                dlg.Close();
+            }
+
+            using (var src = new Bitmap(400, 200))
+            using (var editor = new ReceiptRedactionDialog(false, src, 0, 1)) {
+                using (var g = Graphics.FromImage(src)) g.Clear(Color.White);
+                editor.Opacity = 0;
+                editor.ShowInTaskbar = false;
+                editor.Show();
+                Application.DoEvents();
+                var canvasDisplay = editor.Canvas.DisplayRect;
+                var dragRect = new Rectangle(canvasDisplay.X + 4, canvasDisplay.Y + 4, canvasDisplay.Width / 3, canvasDisplay.Height / 3);
+                Check(editor.Canvas.CommitViewRect(dragRect) && editor.HasMasks, "rubber-band rectangle adds a mask in the editor");
+                Check(editor.Undo() && !editor.HasMasks, "editor undo");
+                editor.Canvas.CommitViewRect(dragRect);
+                editor.Canvas.CommitViewRect(new Rectangle(canvasDisplay.Right - 60, canvasDisplay.Bottom - 40, 50, 30));
+                Check(editor.State.Count == 2, "editor holds multiple masks");
+                editor.ResetMasks();
+                Check(!editor.HasMasks, "editor reset");
+                editor.Canvas.CommitViewRect(dragRect);
+                using (var outBmp = editor.RenderRedacted()) {
+                    Check(IsDarkMaskPixel(outBmp.GetPixel(20, 20)) && outBmp.GetPixel(390, 190).ToArgb() == Color.White.ToArgb(), "editor renders burned-in redaction");
+                }
+                editor.Close();
+            }
+
+            // 12. Device pack version / publish date display helper
+            var pack = DevicePackDisplayInfo.Parse("型号数据包：2026122402 | 来源：GitHub | 禁用条目：0 | 上次成功检查：2026-12-24 10:00:00 UTC | 隔离版本：无");
+            Check(pack.InUse && pack.Version == 2026122402L && pack.PublishedDate == new DateTime(2026, 12, 24) && pack.BuildOfDay == 2 &&
+                pack.LastSuccessCheck == "2026-12-24 10:00:00 UTC" && pack.BadgeText == "v2026122402", "device pack diagnostic parsed into version, publish date and last check");
+            Check(pack.DescriptionText.Contains("2026122402") && pack.DescriptionText.Contains("2026-12-24"), "device pack description shows version and publish date");
+            var unused = DevicePackDisplayInfo.Parse(DevicePackManager.NotUsedDiagnostic + " | 上次成功检查：未成功");
+            Check(!unused.InUse && unused.BadgeText == "—" && !String.IsNullOrEmpty(unused.DescriptionText) && DevicePackDisplayInfo.Parse(null).BadgeText == "—", "device pack row handles unused / missing diagnostics");
+
+            // 13. Hot paint path (RemainingSeconds / IsTrialActive) reuses the cached ledger instead of re-reading anchors
+            var counting = new CountingTrialAnchor();
+            SupporterTrialManager.FileAnchorOverride = counting;
+            SupporterTrialManager.RegistryAnchorOverride = new SupporterTrialMemoryAnchor();
+            SupporterTrialManager.ResetCacheForTests();
+            Check(SupporterTrialManager.TryStartTrial("aurora", out msg), "counting anchor: trial starts");
+            int readsAfterStart = counting.Reads;
+            for (int i = 0; i < 50; i++) {
+                if (!SupporterTrialManager.IsTrialActive || SupporterTrialManager.RemainingSeconds <= 0) break;
+            }
+            Check(counting.Reads == readsAfterStart && counting.Writes == 1, "hot paint path never re-reads or re-writes the ledger anchors (reads=" + counting.Reads + ")");
+            SupporterTrialManager.FileAnchorOverride = null;
+        } finally {
+            SupporterClaimDialog.RedactionEditorOverride = prevEditor;
+            SupporterTrialManager.TrialFilePathOverride = prevPath;
+            SupporterTrialManager.FileAnchorOverride = prevFileAnchor;
+            SupporterTrialManager.RegistryAnchorOverride = prevReg;
+            SupporterTrialManager.UtcNowProvider = prevClock;
+            SupporterTrialManager.MonotonicTimestampProvider = prevMono;
+            SupporterTrialManager.MonotonicFrequencyOverride = prevFreq;
+            SupporterTrialManager.EntropySeedOverride = prevSeed;
+            SupporterTrialManager.MajorVersionOverride = prevMajor;
+            SupporterTrialManager.ResetCacheForTests();
+            try { Directory.Delete(dir, true); } catch (Exception ex) { SafeDiagnostic.Transition("test_cleanup", "wp04_trial:" + ex.GetType().Name); }
         }
     }
 
@@ -7066,6 +7393,7 @@ static class ControlCenterTests {
         Run("font crispness, real JSON skin live preview, 9-page IA, and perks panel non-collapse", TestFontCrispnessSkinLivePreviewAndSidebarIA);
         Run("v2.0.0 milestone features, claim code issuer contract, and local device-image API", V200MilestoneFeaturesRegression);
         Run("UX polish: dropdown guard, DPAPI daily trial, popup supporter modes, frameless honor dialog, layered toast", UxPolishHonorTrialAndPopupModesRegression);
+        Run("WP-04 trial ledger v2, entitlement isolation, claim guards, receipt redaction and device pack row", Wp04TrialLedgerEntitlementsAndClaimGuards);
         Run("#3760 Devices toolbar BufferedPanel bounds and FluentOverlayScrollBar repaint trigger", DevicesToolbarAndScrollRepaintRegression);
         Run("#3819 Scenes bottom scroll visibility and #3853 taskbar PreferDevicePhoto toggle", Issue3819And3853Regressions);
         Run("#3994 Control Center Taskbar page covers every removed menu option", Issue3994TaskbarPage);
