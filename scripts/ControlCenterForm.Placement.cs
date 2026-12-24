@@ -183,7 +183,13 @@ namespace AtkBatteryTray {
                 if (!preview.IsDisposed) preview.UpdateLiveState(palette, dark, placementCard, DeviceSettings.Current);
             };
 
-            var bgSeg = CreateSegmentedChoices(ControlCenterPlacementPreview.BackdropPresetLabels, selectedPlacementPreset, delegate(int idx) {
+            string[] previewBgLabels = {
+                Localization.T("placement.preview.bg.dark", "深色"),
+                Localization.T("placement.preview.bg.light", "浅色"),
+                Localization.T("placement.preview.bg.accent", "彩色主题栏"),
+                Localization.T("placement.preview.bg.pattern", "透明花纹")
+            };
+            var bgSeg = CreateSegmentedChoices(previewBgLabels, selectedPlacementPreset, delegate(int idx) {
                 selectedPlacementPreset = idx;
                 preview.SetBackdropPreset(idx);
             });
@@ -460,7 +466,7 @@ namespace AtkBatteryTray {
                         RebuildCurrentPage();
                     }
                 };
-                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.enable.title", "启用任务栏电量"), "采用独立无焦点贴合层，绝不注入 Explorer；不支持环境自动降级隐藏", tbEnable, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.enable.title", "启用任务栏电量"), Localization.T("placement.taskbar.enable.desc", "采用独立无焦点贴合层，绝不注入 Explorer；不支持环境自动降级隐藏"), tbEnable, true));
 
                 string tbSurface = BackdropColorSampler.NormalizeSurfaceMode(tb.SurfaceMode);
                 int tbSurfaceIdx = Math.Max(0, Array.IndexOf(surfaceKeys, tbSurface));
@@ -476,11 +482,16 @@ namespace AtkBatteryTray {
                     }
                 });
                 tbSurfaceSeg.Name = "TaskbarSurfaceModeSegments";
-                rows.Add(CreateSettingRow(Localization.T("placement.widget.surface.title", "外观融合模式"), "自动融合实时贴合任务栏主题色与明暗，全透明隐藏底板，纯平卡片可自定义不透明度", tbSurfaceSeg, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.widget.surface.title", "外观融合模式"), Localization.T("placement.taskbar.surface.desc", "自动融合实时贴合任务栏主题色与明暗，全透明隐藏底板，纯平卡片可自定义不透明度"), tbSurfaceSeg, true));
 
                 if (tbSurface == "card") {
                     int tbOpIdx = DesktopWidgetGeometry.NearestBackgroundOpacityIndex(tb.OpacityPercent);
-                    var tbOpSeg = CreateSegmentedChoices(DesktopWidgetGeometry.BackgroundOpacityNames, tbOpIdx, delegate(int idx) {
+                    string[] tbOpacityLabels = {
+                        Localization.T("placement.opacity.transparent", "全透明"),
+                        "25%", "50%", "75%",
+                        Localization.T("placement.opacity.opaque", "不透明")
+                    };
+                    var tbOpSeg = CreateSegmentedChoices(tbOpacityLabels, tbOpIdx, delegate(int idx) {
                         int nextPct = DesktopWidgetGeometry.BackgroundOpacitySteps[idx];
                         if (nextPct <= 0) {
                             if (!UpdatePreference(delegate(AudioBindings p) {
@@ -494,7 +505,7 @@ namespace AtkBatteryTray {
                         }
                     });
                     tbOpSeg.Name = "TaskbarOpacitySegments";
-                    rows.Add(CreateSettingRow(Localization.T("placement.taskbar.card_opacity.title", "卡片不透明度"), "调节纯平卡片底板的不透明度，上方实时预览", tbOpSeg, true));
+                    rows.Add(CreateSettingRow(Localization.T("placement.taskbar.card_opacity.title", "卡片不透明度"), Localization.T("placement.taskbar.card_opacity.desc", "调节纯平卡片底板的不透明度，上方实时预览"), tbOpSeg, true));
                 }
 
                 var tbColorCtrl = CreateCustomColorControl(
@@ -530,7 +541,7 @@ namespace AtkBatteryTray {
                     },
                     "TaskbarCustom",
                     tbSurface == "transparent");
-                var tbColorRow = CreateSettingRow(Localization.T("placement.widget.colors.title", "自定义配色（背景 / 文字）"), "可选自定义底板与文字颜色（#RRGGBB）；全透明模式下仅文字色生效，系统高对比度下自动遵循系统配色", tbColorCtrl, true);
+                var tbColorRow = CreateSettingRow(Localization.T("placement.widget.colors.title", "自定义配色（背景 / 文字）"), Localization.T("placement.colors.desc", "可选自定义底板与文字颜色（#RRGGBB）；全透明模式下仅文字色生效，系统高对比度下自动遵循系统配色"), tbColorCtrl, true);
                 tbColorRow.Name = "TaskbarCustomColorsRow";
                 rows.Add(tbColorRow);
 
@@ -539,26 +550,29 @@ namespace AtkBatteryTray {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlayStyle = tbStyleKeys[idx]; }, refreshPreview);
                 });
                 tbStyleSeg.Name = "TaskbarStyleSegments";
-                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.geo_style.title", "几何风格"), "纯平无阴影高精度绘制：极简细条、精密刻度与极简微环", tbStyleSeg, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.geo_style.title", "几何风格"), Localization.T("placement.taskbar.geo_style.desc", "纯平无阴影高精度绘制：极简细条、精密刻度与极简微环"), tbStyleSeg, true));
 
                 int tbSemIdx = Math.Max(0, Array.IndexOf(semanticKeys, MicroAnimationEngine.NormalizeSemanticMode(pref.BatterySemanticColorMode)));
                 var tbSemSeg = CreateSegmentedChoices(semanticLabels, tbSemIdx, delegate(int idx) {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.BatterySemanticColorMode = semanticKeys[idx]; }, refreshPreview);
                 });
                 tbSemSeg.Name = "TaskbarSemanticColorSegments";
-                rows.Add(CreateSettingRow(Localization.T("placement.widget.semantic.title", "电量语义色"), "中性静谧仅在充电与低电时着色；经典三色按绿/黄/红区分；极简单色全黑白灰", tbSemSeg, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.widget.semantic.title", "电量语义色"), Localization.T("placement.semantic.desc", "中性静谧仅在充电与低电时着色；经典三色按绿/黄/红区分；极简单色全黑白灰"), tbSemSeg, true));
 
                 var tbMicroToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "TaskbarMicroAnimToggle", Checked = pref.EnableMicroAnimations };
                 tbMicroToggle.Toggled += delegate {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.EnableMicroAnimations = tbMicroToggle.Checked; }, refreshPreview);
                 };
-                rows.Add(CreateSettingRow(Localization.T("placement.widget.micro_anim.title", "趣味状态微动画"), "插入充电、外设连断、首次适配与充满时呈现克制的临界阻尼微动效（静置 0% CPU）", tbMicroToggle, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.widget.micro_anim.title", "趣味状态微动画"), Localization.T("placement.taskbar.micro_anim.desc", "插入充电、外设连断、首次适配与充满时呈现克制的临界阻尼微动效（静置 0% CPU）"), tbMicroToggle, true));
 
-                var tbIconsSeg = CreateSegmentedChoices(new[] { "图标 + 数字", "仅数字" }, tb.ShowIcons ? 0 : 1, delegate(int idx) {
+                var tbIconsSeg = CreateSegmentedChoices(new[] {
+                    Localization.T("placement.taskbar.display_style.icon_and_pct", "图标 + 数字"),
+                    Localization.T("placement.taskbar.display_style.pct_only", "仅数字")
+                }, tb.ShowIcons ? 0 : 1, delegate(int idx) {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.ShowIcons = idx == 0; }, refreshPreview);
                 });
                 tbIconsSeg.Name = "TaskbarShowIconsSegments";
-                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.display_style.title", "显示样式"), "水平任务栏横向排布，左/右侧边任务栏自动切换纵向紧凑排布", tbIconsSeg, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.display_style.title", "显示样式"), Localization.T("placement.taskbar.display_style.desc", "水平任务栏横向排布，左/右侧边任务栏自动切换纵向紧凑排布"), tbIconsSeg, true));
 
                 bool tbPreferPhoto = tb.PreferDevicePhoto.HasValue
                     ? tb.PreferDevicePhoto.Value
@@ -567,38 +581,51 @@ namespace AtkBatteryTray {
                 tbPhotoToggle.Toggled += delegate {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.PreferDevicePhoto = tbPhotoToggle.Checked; }, refreshPreview);
                 };
-                rows.Add(CreateSettingRow("优先显示设备真机图", "任务栏有图标时优先绘制已配置的设备真机缩略图，关闭则始终显示简笔图标（未配图自动回退简笔图标）", tbPhotoToggle, true));
+                rows.Add(CreateSettingRow(
+                    Localization.T("placement.taskbar.prefer_photo.title", "优先显示设备真机图"),
+                    Localization.T("placement.taskbar.prefer_photo.desc", "任务栏有图标时优先绘制已配置的设备真机缩略图，关闭则始终显示简笔图标（未配图自动回退简笔图标）"),
+                    tbPhotoToggle, true));
 
                 string[] tbLayoutKeys = { "standard", "stacked" };
                 int tbLayoutIdx = String.Equals(TaskbarOverlaySettings.NormalizeLayoutMode(tb.LayoutMode), "stacked", StringComparison.Ordinal) ? 1 : 0;
-                var tbLayoutSeg = CreateSegmentedChoices(new[] { "标准横排", "上下窄版（省宽）" }, tbLayoutIdx, delegate(int idx) {
+                var tbLayoutSeg = CreateSegmentedChoices(new[] {
+                    Localization.T("placement.taskbar.layout_density.standard", "标准横排"),
+                    Localization.T("placement.taskbar.layout_density.stacked", "上下窄版（省宽）")
+                }, tbLayoutIdx, delegate(int idx) {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.LayoutMode = tbLayoutKeys[idx]; }, refreshPreview);
                 });
                 tbLayoutSeg.Name = "TaskbarLayoutModeSegments";
-                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.layout_density.title", "排版密度"), "上下窄版将图标置于百分比上方，横向宽度约减半，适合应用图标较多的任务栏", tbLayoutSeg, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.layout_density.title", "排版密度"), Localization.T("placement.taskbar.layout_density.desc", "上下窄版将图标置于百分比上方，横向宽度约减半，适合应用图标较多的任务栏"), tbLayoutSeg, true));
 
                 var tbCrowdToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "TaskbarCrowdFallbackToggle", Checked = tb.AutoCrowdFallback };
                 tbCrowdToggle.Toggled += delegate {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.AutoCrowdFallback = tbCrowdToggle.Checked; }, refreshPreview);
                 };
-                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.crowd_fallback.title", "拥挤自动分级退避"), "任务栏空间紧张时自动从常规 → 上下窄版 → 极简微环 → 隐藏并回落托盘图标，空出后自动恢复", tbCrowdToggle, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.crowd_fallback.title", "拥挤自动分级退避"), Localization.T("placement.taskbar.crowd_fallback.desc", "任务栏空间紧张时自动从常规 → 上下窄版 → 极简微环 → 隐藏并回落托盘图标，空出后自动恢复"), tbCrowdToggle, true));
 
                 string[] tbBudKeys = { "inline", "stacked", "lowest" };
                 string curBudMode = TaskbarOverlaySettings.NormalizeEarbudsDisplayMode(tb.EarbudsDisplayMode);
                 int tbBudIdx = Math.Max(0, Array.IndexOf(tbBudKeys, curBudMode));
-                var tbBudSeg = CreateSegmentedChoices(new[] { "单行 L/R", "上下两行", "仅显较低值" }, tbBudIdx, delegate(int idx) {
+                var tbBudSeg = CreateSegmentedChoices(new[] {
+                    Localization.T("placement.taskbar.earbuds_mode.inline", "单行 L/R"),
+                    Localization.T("placement.taskbar.earbuds_mode.stacked", "上下两行"),
+                    Localization.T("placement.taskbar.earbuds_mode.lowest", "仅显较低值")
+                }, tbBudIdx, delegate(int idx) {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.EarbudsDisplayMode = tbBudKeys[idx]; }, refreshPreview);
                 });
                 tbBudSeg.Name = "TaskbarEarbudsModeSegments";
-                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.earbuds_mode.title", "真无线双耳排版"), "AirPods / TWS 双耳在任务栏的显示方式；入盒或离线单耳自动置灰", tbBudSeg, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.earbuds_mode.title", "真无线双耳排版"), Localization.T("placement.taskbar.earbuds_mode.desc", "AirPods / TWS 双耳在任务栏的显示方式；入盒或离线单耳自动置灰"), tbBudSeg, true));
 
                 string[] tbScaleKeys = { "standard", "large" };
                 int tbScaleIdx = String.Equals(TaskbarOverlaySettings.NormalizeScaleMode(tb.ScaleMode), "large", StringComparison.Ordinal) ? 1 : 0;
-                var tbScaleSeg = CreateSegmentedChoices(new[] { "标准", "大号" }, tbScaleIdx, delegate(int idx) {
+                var tbScaleSeg = CreateSegmentedChoices(new[] {
+                    Localization.T("placement.taskbar.scale.standard", "标准"),
+                    Localization.T("placement.taskbar.scale.large", "大号")
+                }, tbScaleIdx, delegate(int idx) {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.ScaleMode = tbScaleKeys[idx]; }, refreshPreview);
                 });
                 tbScaleSeg.Name = "TaskbarScaleModeSegments";
-                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.scale.title", "显示大小"), "选择标准尺寸或更大号的字体与图标（自动适配任务栏高度不裁切）", tbScaleSeg, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.scale.title", "显示大小"), Localization.T("placement.taskbar.scale.desc", "选择标准尺寸或更大号的字体与图标（自动适配任务栏高度不裁切）"), tbScaleSeg, true));
 
                 int[] tbMaxOpts = { 1, 2, 3, 4, 5, 6 };
                 int tbMaxIdx = Array.IndexOf(tbMaxOpts, tb.MaxDevices);
@@ -607,51 +634,57 @@ namespace AtkBatteryTray {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.MaxDevices = tbMaxOpts[idx]; }, refreshPreview);
                 });
                 tbMaxSeg.Name = "TaskbarOverlayMaxDevicesSegments";
-                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.max_devices.title", "最多显示设备数"), "默认 3 台，可按外设数量调整至 1–6 台；空间不足时自动缩减显示", tbMaxSeg, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.max_devices.title", "最多显示设备数"), Localization.T("placement.taskbar.max_devices.desc", "默认 3 台，可按外设数量调整至 1–6 台；空间不足时自动缩减显示"), tbMaxSeg, true));
 
                 var tbNetToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "TaskbarOverlayNetworkSpeedToggle", Checked = tb.ShowNetworkSpeed };
                 tbNetToggle.Toggled += delegate {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.ShowNetworkSpeed = tbNetToggle.Checked; }, refreshPreview);
                 };
-                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.network_speed.title", "显示实时网速"), "默认关闭；开启后在任务栏浮层末尾显示实时上下行网速（读取系统性能计数器），关闭即停止采样", tbNetToggle, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.network_speed.title", "显示实时网速"), Localization.T("placement.taskbar.network_speed.desc", "默认关闭；开启后在任务栏浮层末尾显示实时上下行网速（读取系统性能计数器），关闭即停止采样"), tbNetToggle, true));
 
                 var tbDiskToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "TaskbarOverlayDiskReadToggle", Checked = tb.ShowDiskRead };
                 tbDiskToggle.Toggled += delegate {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.ShowDiskRead = tbDiskToggle.Checked; }, refreshPreview);
                 };
-                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.disk_read.title", "显示硬盘实时读取"), "默认关闭；开启后在任务栏浮层末尾显示物理磁盘实时读取速率，关闭即停止采样", tbDiskToggle, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.disk_read.title", "显示硬盘实时读取"), Localization.T("placement.taskbar.disk_read.desc", "默认关闭；开启后在任务栏浮层末尾显示物理磁盘实时读取速率，关闭即停止采样"), tbDiskToggle, true));
 
                 var tbHideOffline = new ControlCenterToggle(palette, dark, uiScale) { Name = "TaskbarOverlayHideOfflineToggle", Checked = tb.HideOfflineDevices };
                 tbHideOffline.Toggled += delegate {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.HideOfflineDevices = tbHideOffline.Checked; }, refreshPreview);
                 };
-                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.hide_offline.title", "设备休眠 / 离线时隐藏"), "开启后外设休眠或断开即自动隐藏；关闭后在任务栏常驻显示并标注「休眠」", tbHideOffline, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.hide_offline.title", "设备休眠 / 离线时隐藏"), Localization.T("placement.taskbar.hide_offline.desc", "开启后外设休眠或断开即自动隐藏；关闭后在任务栏常驻显示并标注「休眠」"), tbHideOffline, true));
 
                 string[] tbOfflineKeys = { "sleep_label", "dimmed_percent" };
                 int tbOfflineIdx = String.Equals(TaskbarOverlaySettings.NormalizeOfflineDisplayMode(tb.OfflineDisplayMode), "dimmed_percent", StringComparison.Ordinal) ? 1 : 0;
-                var tbOfflineSeg = CreateSegmentedChoices(new[] { "显示「休眠」", "淡色上次电量" }, tbOfflineIdx, delegate(int idx) {
+                var tbOfflineSeg = CreateSegmentedChoices(new[] {
+                    Localization.T("placement.taskbar.offline_display.sleep_label", "显示「休眠」"),
+                    Localization.T("placement.taskbar.offline_display.dimmed_percent", "淡色上次电量")
+                }, tbOfflineIdx, delegate(int idx) {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.OfflineDisplayMode = tbOfflineKeys[idx]; }, refreshPreview);
                 });
                 tbOfflineSeg.Name = "TaskbarOfflineDisplaySegments";
                 rows.Add(CreateSettingRow(
                     Localization.T("placement.taskbar.offline_display.title", "休眠 / 离线显示样式"),
-                    "关闭上方隐藏开关后生效：保留休眠或离线设备时，可显示「休眠」字样或淡色上次电量",
+                    Localization.T("placement.taskbar.offline_display.desc", "关闭上方隐藏开关后生效：保留休眠或离线设备时，可显示「休眠」字样或淡色上次电量"),
                     tbOfflineSeg, true));
 
                 var tbLowest = new ControlCenterToggle(palette, dark, uiScale) { Name = "TaskbarOverlayPrioritizeLowestToggle", Checked = tb.PrioritizeLowestBattery };
                 tbLowest.Toggled += delegate {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.PrioritizeLowestBattery = tbLowest.Checked; }, refreshPreview);
                 };
-                rows.Add(CreateSettingRow("优先显示最低电量设备", "按电量从低到高排序，仅显示 1 个图标时自动盯紧最低电量设备", tbLowest, true));
+                rows.Add(CreateSettingRow(
+                    Localization.T("placement.taskbar.prioritize_lowest.title", "优先显示最低电量设备"),
+                    Localization.T("placement.taskbar.prioritize_lowest.desc", "按电量从低到高排序，仅显示 1 个图标时自动盯紧最低电量设备"),
+                    tbLowest, true));
 
                 {
                     Screen[] screens = Screen.AllScreens ?? new Screen[0];
-                    var monLabels = new List<string> { "主屏任务栏" };
+                    var monLabels = new List<string> { Localization.T("placement.taskbar.monitor.primary", "主屏任务栏") };
                     var monValues = new List<string> { null };
                     int secNum = 1;
                     for (int si = 0; si < screens.Length && monLabels.Count < 4; si++) {
                         if (screens[si] == null || screens[si].Primary) continue;
-                        monLabels.Add("副屏 " + secNum);
+                        monLabels.Add(Localization.Format("placement.taskbar.monitor.secondary", "副屏 {0}", secNum));
                         monValues.Add(screens[si].DeviceName);
                         secNum++;
                     }
@@ -665,8 +698,8 @@ namespace AtkBatteryTray {
                         }
                     }
                     string monDesc = monLabels.Count > 1
-                        ? "支持固定显示在副屏任务栏，主屏全屏游戏时副屏电量仍保持可见（需系统开启多屏任务栏）"
-                        : "当前为单屏环境；连接副屏后可选择固定显示在副屏任务栏";
+                        ? Localization.T("placement.taskbar.monitor.desc_multi", "支持固定显示在副屏任务栏，主屏全屏游戏时副屏电量仍保持可见（需系统开启多屏任务栏）")
+                        : Localization.T("placement.taskbar.monitor.desc_single", "当前为单屏环境；连接副屏后可选择固定显示在副屏任务栏");
                     var tbMonSeg = CreateSegmentedChoices(monLabels.ToArray(), monSelected, delegate(int idx) {
                         string chosen = idx >= 0 && idx < monValues.Count ? monValues[idx] : null;
                         if (!UpdatePreference(delegate(AudioBindings p) {
@@ -686,7 +719,7 @@ namespace AtkBatteryTray {
                             RebuildCurrentPage();
                         }
                     };
-                    rows.Add(CreateSettingRow(Localization.T("placement.taskbar.mirror.title", "镜像其他屏幕"), "默认仅在上方所选单屏显示；关闭后可在所有已连接显示器的任务栏同时显示，并独立配置偏移、排版与风格", tbMirrorToggle, true));
+                    rows.Add(CreateSettingRow(Localization.T("placement.taskbar.mirror.title", "镜像其他屏幕"), Localization.T("placement.taskbar.mirror.desc", "默认仅在上方所选单屏显示；关闭后可在所有已连接显示器的任务栏同时显示，并独立配置偏移、排版与风格"), tbMirrorToggle, true));
 
                     if (!tb.MirrorOtherMonitors && screens.Length > 0) {
                         int secLayoutNum = 0;
@@ -698,7 +731,10 @@ namespace AtkBatteryTray {
                             string scrLabel = FormatMonitorLayoutLabel(sc.Primary, secLayoutNum);
                             string curLm = tb.EffectiveLayoutMode(devName);
                             int lmIdx = curLm == "stacked" ? 1 : 0;
-                            var monLmSeg = CreateSegmentedChoices(new[] { "标准", "上下窄版" }, lmIdx, delegate(int idx) {
+                            var monLmSeg = CreateSegmentedChoices(new[] {
+                                Localization.T("placement.taskbar.layout_mode.standard", "标准"),
+                                Localization.T("placement.taskbar.layout_mode.stacked", "上下窄版")
+                            }, lmIdx, delegate(int idx) {
                                 if (!UpdatePreference(delegate(AudioBindings p) {
                                     var ov = p.TaskbarOverlay.GetOrCreateMonitorOverride(devName);
                                     if (ov != null) ov.LayoutMode = idx == 1 ? "stacked" : "standard";
@@ -706,7 +742,7 @@ namespace AtkBatteryTray {
                                     RebuildCurrentPage();
                                 }
                             });
-                            rows.Add(CreateSettingRow(scrLabel, devName + " · 拖动该屏浮层可独立保存偏移量", monLmSeg, true));
+                            rows.Add(CreateSettingRow(scrLabel, Localization.Format("placement.taskbar.monitor_layout.desc", "{0} · 拖动该屏浮层可独立保存偏移量", devName), monLmSeg, true));
                         }
                     }
                 }
@@ -721,7 +757,9 @@ namespace AtkBatteryTray {
                     for (int si = 0; si < positionScreens.Length && si < 4; si++) {
                         if (positionScreens[si] == null) continue;
                         if (!positionScreens[si].Primary) secPositionNum++;
-                        string screenLabel = positionScreens[si].Primary ? "主屏" : "副屏 " + secPositionNum;
+                        string screenLabel = positionScreens[si].Primary
+                            ? Localization.T("placement.taskbar.screen.primary", "主屏")
+                            : Localization.Format("placement.taskbar.screen.secondary", "副屏 {0}", secPositionNum);
                         AddTaskbarPositionRows(rows, tb, positionScreens[si].DeviceName, screenLabel + " · ");
                     }
                 }
@@ -733,7 +771,10 @@ namespace AtkBatteryTray {
 
                 bool tbReady = owner.TaskbarOverlayStatusCode == "ready" || owner.TaskbarOverlayStatusCode == "ready_avoided";
                 var statusTone = tbReady ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Muted;
-                var diagBadge = new ControlCenterBadge(tbReady ? "环境就绪" : (tb.Enabled ? owner.TaskbarOverlayShortStatus : "未开启"), palette, dark, subFont, statusTone, false, true, uiScale);
+                string badgeText = tbReady
+                    ? Localization.T("placement.taskbar.env_status.ready", "环境就绪")
+                    : (tb.Enabled ? owner.TaskbarOverlayShortStatus : Localization.T("placement.taskbar.env_status.off", "未开启"));
+                var diagBadge = new ControlCenterBadge(badgeText, palette, dark, subFont, statusTone, false, true, uiScale);
                 rows.Add(CreateSettingRow(Localization.T("placement.taskbar.env_status.title", "当前环境状态"), owner.TaskbarOverlayStatusMessage, diagBadge, true));
             }
 
@@ -783,7 +824,7 @@ namespace AtkBatteryTray {
                 if (!nextShow && !TrayVisibilityPolicy.HasAlternativeSurface(DeviceSettings.Current)) {
                     showTrayToggle.Checked = true;
                     showTrayToggle.Invalidate();
-                    ShowNotice("请先开启「任务栏电量」或「桌面小组件」，再隐藏托盘图标");
+                    ShowNotice(Localization.T("placement.tray.show.need_alternative", "请先开启「任务栏电量」或「桌面小组件」，再隐藏托盘图标"));
                     return;
                 }
                 if (!UpdatePreference(delegate(AudioBindings p) { p.HideTrayIcon = !nextShow; })) {
@@ -791,9 +832,9 @@ namespace AtkBatteryTray {
                 }
             };
             string trayToggleDesc = trayFallbackVisible
-                ? ("任务栏电量当前处于降级隐藏状态，已临时恢复托盘图标以确保可随时打开控制中心" +
-                    (!String.IsNullOrWhiteSpace(owner.TaskbarOverlayStatusMessage) ? "（" + owner.TaskbarOverlayStatusMessage + "）" : ""))
-                : "开启任务栏电量或桌面小组件后可独立关闭，避免与任务栏电量重复显示";
+                ? (Localization.T("placement.tray.show.desc_fallback", "任务栏电量当前处于降级隐藏状态，已临时恢复托盘图标以确保可随时打开控制中心") +
+                    (!String.IsNullOrWhiteSpace(owner.TaskbarOverlayStatusMessage) ? " (" + owner.TaskbarOverlayStatusMessage + ")" : ""))
+                : Localization.T("placement.tray.show.desc", "开启任务栏电量或桌面小组件后可独立关闭，避免与任务栏电量重复显示");
             return CreateSettingRow(Localization.T("placement.tray.show.title", "显示托盘图标"), trayToggleDesc, showTrayToggle, true);
         }
 
@@ -841,8 +882,8 @@ namespace AtkBatteryTray {
             var devices = new List<KeyValuePair<string, string>>();
             foreach (var item in TaskbarOverlayRenderer.CollectItems(owner, TaskbarOverlaySettings.MaxAllowedDevices, tb.HideOfflineDevices)) {
                 if (item == null || String.IsNullOrEmpty(item.Id) || !seen.Add(item.Id)) continue;
-                string label = String.IsNullOrWhiteSpace(item.Name) ? "设备" : item.Name;
-                devices.Add(new KeyValuePair<string, string>(item.Id, item.Fresh ? label : label + "（休眠）"));
+                string label = String.IsNullOrWhiteSpace(item.Name) ? Localization.T("taskbar.page.device.fallback", "设备") : item.Name;
+                devices.Add(new KeyValuePair<string, string>(item.Id, item.Fresh ? label : Localization.Format("taskbar.page.device.sleeping", "{0}（休眠）", label)));
             }
             WirelessDevice[] cached = null;
             foreach (string id in hidden) {
@@ -857,7 +898,7 @@ namespace AtkBatteryTray {
                         if (device != null && device.Id == id) { name = device.Name; break; }
                     }
                 }
-                devices.Add(new KeyValuePair<string, string>(id, String.IsNullOrWhiteSpace(name) ? "已隐藏的设备" : name));
+                devices.Add(new KeyValuePair<string, string>(id, String.IsNullOrWhiteSpace(name) ? Localization.T("taskbar.page.device.hidden_fallback", "已隐藏的设备") : name));
             }
             foreach (var entry in devices) {
                 string deviceId = entry.Key;
@@ -889,7 +930,9 @@ namespace AtkBatteryTray {
         }
 
         internal static string FormatMonitorLayoutLabel(bool primary, int secondaryIndex) {
-            return primary ? "主屏独立排版" : ("副屏 " + Math.Max(1, secondaryIndex) + " 独立排版");
+            return primary
+                ? Localization.T("placement.taskbar.monitor_layout.primary", "主屏独立排版")
+                : Localization.Format("placement.taskbar.monitor_layout.secondary", "副屏 {0} 独立排版", Math.Max(1, secondaryIndex));
         }
 
         List<WirelessCard> CollectTrayMemberCandidates(AudioBindings pref) {
@@ -1204,9 +1247,9 @@ namespace AtkBatteryTray {
             string curText = BackdropColorSampler.NormalizeHexColor(initialText);
             int btnH = S(ControlCenterTokens.ButtonHeight);
             var panel = new Panel { Height = btnH, BackColor = palette.Card };
-            var bgBtn = new ControlCenterButton("背景 · 全透明", palette, dark, subFont, ControlCenterButtonVariant.Secondary, null, uiScale) { Name = namePrefix + "BgColorButton", Height = btnH };
-            var textBtn = new ControlCenterButton("文字 #FFFFFF", palette, dark, subFont, ControlCenterButtonVariant.Secondary, null, uiScale) { Name = namePrefix + "TextColorButton", Height = btnH };
-            var resetBtn = new ControlCenterButton("恢复自动", palette, dark, subFont, ControlCenterButtonVariant.Quiet, null, uiScale) { Name = namePrefix + "ResetColorButton", Height = btnH };
+            var bgBtn = new ControlCenterButton(Localization.T("placement.color.bg_transparent", "背景 · 全透明"), palette, dark, subFont, ControlCenterButtonVariant.Secondary, null, uiScale) { Name = namePrefix + "BgColorButton", Height = btnH };
+            var textBtn = new ControlCenterButton(Localization.Format("placement.color.text_value", "文字 {0}", "#FFFFFF"), palette, dark, subFont, ControlCenterButtonVariant.Secondary, null, uiScale) { Name = namePrefix + "TextColorButton", Height = btnH };
+            var resetBtn = new ControlCenterButton(Localization.T("placement.color.reset", "恢复自动"), palette, dark, subFont, ControlCenterButtonVariant.Quiet, null, uiScale) { Name = namePrefix + "ResetColorButton", Height = btnH };
             bgBtn.Width = Math.Max(S(112), bgBtn.Width);
             textBtn.Width = Math.Max(S(112), textBtn.Width);
             resetBtn.Width = Math.Max(S(84), resetBtn.Width);
@@ -1214,10 +1257,16 @@ namespace AtkBatteryTray {
             Action syncUi = delegate {
                 if (panel.IsDisposed) return;
                 bgBtn.Enabled = !bgDisabledForTransparent;
-                bgBtn.Text = bgDisabledForTransparent ? "背景 · 全透明" : (curBg != null ? ("背景 " + curBg) : "背景 · 自动");
+                bgBtn.Text = bgDisabledForTransparent
+                    ? Localization.T("placement.color.bg_transparent", "背景 · 全透明")
+                    : (curBg != null
+                        ? Localization.Format("placement.color.bg_value", "背景 {0}", curBg)
+                        : Localization.T("placement.color.bg_auto", "背景 · 自动"));
                 bgBtn.AccessibleName = bgBtn.Text;
                 bgBtn.Invalidate();
-                textBtn.Text = curText != null ? ("文字 " + curText) : "文字 · 自动";
+                textBtn.Text = curText != null
+                    ? Localization.Format("placement.color.text_value", "文字 {0}", curText)
+                    : Localization.T("placement.color.text_auto", "文字 · 自动");
                 textBtn.AccessibleName = textBtn.Text;
                 textBtn.Invalidate();
                 resetBtn.Enabled = curBg != null || curText != null;

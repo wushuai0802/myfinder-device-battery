@@ -2899,6 +2899,50 @@ static class ControlCenterTests {
                         && placementLabels.Exists(delegate(Control c) { return c.Text == "Multi-tray icon groups"; }),
                         "Placement page resolves en-US labels cleanly");
 
+                    form.SelectPage(ControlCenterPage.Taskbar);
+                    Application.DoEvents();
+                    var tbLabels = new List<Control>();
+                    CollectControls(form, delegate(Control c) { return c is Label; }, tbLabels);
+                    var tbButtons = new List<Control>();
+                    CollectControls(form, delegate(Control c) { return c is ControlCenterButton; }, tbButtons);
+                    Check(tbLabels.Exists(delegate(Control c) { return c.Text == "Prefer device photos"; })
+                        && tbLabels.Exists(delegate(Control c) { return c.Text == "Prioritize lowest battery"; })
+                        && tbLabels.Exists(delegate(Control c) { return c.Text == "Show tray icon"; })
+                        && tbButtons.Exists(delegate(Control c) { return c.Text == "BG · Auto"; })
+                        && tbButtons.Exists(delegate(Control c) { return c.Text == "Reset"; }),
+                        "Taskbar page resolves en-US labels and buttons cleanly");
+                    Check(ControlCenterForm.FormatMonitorLayoutLabel(true, 0) == "Primary display layout"
+                        && ControlCenterForm.FormatMonitorLayoutLabel(false, 1) == "Display 1 layout",
+                        "FormatMonitorLayoutLabel resolves en-US labels");
+                    var tbBodyControls = new List<Control>();
+                    var tbRoot = FindByName(form, "PageHeaderTitle");
+                    Control tbScroll = tbRoot != null ? tbRoot.Parent : null;
+                    while (tbScroll != null && tbScroll.Parent != null && !(tbScroll is Panel && tbScroll.Dock == DockStyle.Fill)) tbScroll = tbScroll.Parent;
+                    if (tbScroll != null) CollectControls(tbScroll, delegate(Control c) { return c is Label || c is ControlCenterButton || c is ControlCenterSegments || c is ControlCenterBadge; }, tbBodyControls);
+                    string leakedZh = null;
+                    string statusMsg = f.Owner.TaskbarOverlayStatusMessage ?? "";
+                    string shortStatus = f.Owner.TaskbarOverlayShortStatus ?? "";
+                    foreach (var ctrl in tbBodyControls) {
+                        var seg = ctrl as ControlCenterSegments;
+                        if (seg != null) {
+                            var segLabels = Field(seg, "labels") as string[];
+                            if (segLabels != null) {
+                                foreach (string sl in segLabels) {
+                                    if (!String.IsNullOrEmpty(sl) && System.Text.RegularExpressions.Regex.IsMatch(sl, "[\u4e00-\u9fff]")) { leakedZh = "seg:" + sl; break; }
+                                }
+                            }
+                        } else if (ctrl.Text != null && ctrl.Text != statusMsg && ctrl.Text != shortStatus
+                            && System.Text.RegularExpressions.Regex.IsMatch(ctrl.Text, "[\u4e00-\u9fff]")) {
+                            leakedZh = ctrl.GetType().Name + ":" + ctrl.Text;
+                        }
+                        if (leakedZh != null) break;
+                    }
+                    Check(leakedZh == null, "Taskbar page has no leaked Chinese strings in en-US (got " + (leakedZh ?? "none") + ")");
+                    var tbMonSeg = FindByName(form, "TaskbarOverlayMonitorSegments") as ControlCenterSegments;
+                    var tbMonLabels = tbMonSeg != null ? Field(tbMonSeg, "labels") as string[] : null;
+                    Check(tbMonLabels != null && tbMonLabels.Length > 0 && tbMonLabels[0] == "Primary taskbar",
+                        "Taskbar monitor segment renders 'Primary taskbar' in en-US");
+
                     form.SelectPage(ControlCenterPage.DesktopPlugins);
                     Application.DoEvents();
                     var pluginLabels = new List<Control>();
