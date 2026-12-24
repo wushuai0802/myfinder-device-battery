@@ -20,13 +20,13 @@ namespace AtkBattery {
 
     internal static class FamilyInaccurateSwitch {
         internal const string MenuKey="menu.family_inaccurate";
-        internal const string MenuZh="此设备读数不准（停用实验性匹配）…";
+        internal const string MenuZh="此设备读数不准（停用实验性匹配）…"; // hygiene:allow-cjk (Localization.T fallback)
         internal const string BusyKey="menu.family_inaccurate.busy";
-        internal const string BusyZh="另一项读取设置正在处理（busy），请稍后再试；本设备暂未停用";
+        internal const string BusyZh="另一项读取设置正在处理（busy），请稍后再试；本设备暂未停用"; // hygiene:allow-cjk (Localization.T fallback)
         internal const string ConfirmTitleKey="menu.family_inaccurate.title";
-        internal const string ConfirmTitleZh="停用此设备的实验性匹配";
+        internal const string ConfirmTitleZh="停用此设备的实验性匹配"; // hygiene:allow-cjk (Localization.T fallback)
         internal const string ConfirmKey="menu.family_inaccurate.confirm";
-        internal const string ConfirmZh="将不再向「{0}」发送实验性电量查询，卡片会移除，以免显示错误电量。\n之后可随时在「设置 → 已停止读取的设备」中恢复。";
+        internal const string ConfirmZh="将不再向「{0}」发送实验性电量查询，卡片会移除，以免显示错误电量。\n之后可随时在「设置 → 已停止读取的设备」中恢复。"; // hygiene:allow-cjk (Localization.T fallback)
 
         internal static FamilyInaccurateAction Decide(bool canStopFamily,bool familyOpBusy){
             if(!canStopFamily)return FamilyInaccurateAction.Hidden;

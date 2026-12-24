@@ -656,7 +656,7 @@ namespace AtkBattery {
         // Stop() in catch paths so the live process can still be inspected.
         void ReportEngineExit(){lock(lifecycle){
             bool exited=exitedGeneration==generation;
-            if(!exited&&process!=null)try{exited=process.HasExited;}catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
+            if(!exited&&process!=null)try{exited=process.HasExited;}catch(InvalidOperationException ex){SafeDiagnostic.Transition("engine_exit_probe",ex.GetType().Name);}catch(System.ComponentModel.Win32Exception ex){SafeDiagnostic.Transition("engine_exit_probe",ex.GetType().Name);}
             if(exited)ReportPackFailure();
         }}
         internal FamilyMemoryResult DisableFamilyDevice(string deviceId){

@@ -71,7 +71,7 @@ namespace AtkBattery {
                 try{
                     string temp=Path.GetFullPath(tempDirectory.Trim()).Replace('/','\\').TrimEnd('\\')+"\\";
                     if(probe.StartsWith(temp,StringComparison.OrdinalIgnoreCase))return true;
-                }catch(Exception){}
+                }catch(Exception ex){SafeDiagnostic.Transition("transient_path","temp_invalid:"+ex.GetType().Name);}
             }
             for(int i=0;i<Markers.Length;i++)if(probe.IndexOf(Markers[i],StringComparison.OrdinalIgnoreCase)>=0)return true;
             return ArchivePreview.IsMatch(probe);

@@ -258,26 +258,26 @@ namespace AtkBattery {
         static string L(string zh,string en){return Chinese?zh:en;}
         internal static string NotUsedText {get{return L(NotUsedDiagnostic,"Device pack not used");}}
         static string SourceName(string source){
-            if(source=="cloudflare")return L("Cloudflare 镜像","Cloudflare mirror");
-            if(source=="mirror")return L("Deno 镜像","Deno mirror");
+            if(source=="cloudflare")return L("Cloudflare 镜像","Cloudflare mirror"); // hygiene:allow-cjk
+            if(source=="mirror")return L("Deno 镜像","Deno mirror"); // hygiene:allow-cjk
             if(source=="github")return "GitHub";
             return null;
         }
         internal string Diagnostic {get{lock(gate){
             string version=state.Current==null?null:state.Current.Version.ToString(CultureInfo.InvariantCulture);
-            var text=new StringBuilder(state.Current==null||!valid?NotUsedText:L("型号数据包：","Device pack: ")+version+L(" | 来源："," | Source: ")+SourceName(state.Current.MirrorSource??state.Current.Source)+L(" | 禁用条目："," | Disabled entries: ")+state.Current.Disabled.ToString(CultureInfo.InvariantCulture));
+            var text=new StringBuilder(state.Current==null||!valid?NotUsedText:L("型号数据包：","Device pack: ")+version+L(" | 来源："," | Source: ")+SourceName(state.Current.MirrorSource??state.Current.Source)+L(" | 禁用条目："," | Disabled entries: ")+state.Current.Disabled.ToString(CultureInfo.InvariantCulture)); // hygiene:allow-cjk
             string lastSource=SourceName(state.LastSource);
-            if(lastSource!=null)text.Append(L(" | 最近检查来源："," | Last check source: ")).Append(lastSource);
-            text.Append(L(" | 上次成功检查："," | Last successful check: ")).Append(state.LastSuccessUtc==DateTime.MinValue?L("未成功","never"):NormalizeUtc(state.LastSuccessUtc).ToString("yyyy-MM-dd HH:mm:ss 'UTC'",CultureInfo.InvariantCulture));
-            text.Append(L(" | 隔离版本："," | Quarantined versions: "));
-            if(state.Quarantine.Count==0)text.Append(L("无","none"));
+            if(lastSource!=null)text.Append(L(" | 最近检查来源："," | Last check source: ")).Append(lastSource); // hygiene:allow-cjk
+            text.Append(L(" | 上次成功检查："," | Last successful check: ")).Append(state.LastSuccessUtc==DateTime.MinValue?L("未成功","never"):NormalizeUtc(state.LastSuccessUtc).ToString("yyyy-MM-dd HH:mm:ss 'UTC'",CultureInfo.InvariantCulture)); // hygiene:allow-cjk
+            text.Append(L(" | 隔离版本："," | Quarantined versions: ")); // hygiene:allow-cjk
+            if(state.Quarantine.Count==0)text.Append(L("无","none")); // hygiene:allow-cjk
             else{
                 int count=0;string total=state.Quarantine.Count.ToString(CultureInfo.InvariantCulture);
-                foreach(var item in state.Quarantine){if(count++==6){text.Append(L(" 等"+total+"版"," ("+total+" total)"));break;}if(count>1)text.Append(",");text.Append(item.Version.ToString(CultureInfo.InvariantCulture));}
+                foreach(var item in state.Quarantine){if(count++==6){text.Append(L(" 等"+total+"版"," ("+total+" total)"));break;}if(count>1)text.Append(",");text.Append(item.Version.ToString(CultureInfo.InvariantCulture));} // hygiene:allow-cjk
             }
-            if(!String.IsNullOrEmpty(state.Result))text.Append(L(" | 结果："," | Result: ")).Append(state.Result=="pack_not_found"?L("远端暂无数据包","no pack published"):SafeResult(state.Result));
-            if(!String.IsNullOrEmpty(state.LastFailure))text.Append(L(" | 上次失败："," | Last failure: ")).Append(SafeResult(state.LastFailure));
-            if(!String.IsNullOrEmpty(state.LastRejection))text.Append(L(" | 上次拒绝："," | Last rejection: ")).Append(SafeResult(state.LastRejection));return text.ToString();
+            if(!String.IsNullOrEmpty(state.Result))text.Append(L(" | 结果："," | Result: ")).Append(state.Result=="pack_not_found"?L("远端暂无数据包","no pack published"):SafeResult(state.Result)); // hygiene:allow-cjk
+            if(!String.IsNullOrEmpty(state.LastFailure))text.Append(L(" | 上次失败："," | Last failure: ")).Append(SafeResult(state.LastFailure)); // hygiene:allow-cjk
+            if(!String.IsNullOrEmpty(state.LastRejection))text.Append(L(" | 上次拒绝："," | Last rejection: ")).Append(SafeResult(state.LastRejection));return text.ToString(); // hygiene:allow-cjk
         }}}
         static string SafeResult(string value){return value!=null&&(RejectionCodes.Contains(value)||ResultCodes.Contains(value)||Regex.IsMatch(value,@"\Apack_http_[1-5][0-9]{2}\z"))?value:"pack_check_failed";}
         static string FailureCode(Exception error){

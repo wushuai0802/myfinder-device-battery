@@ -19,7 +19,7 @@ namespace AtkBattery {
         internal const string PrimaryKeyId="primary";
         internal const string BackupKeyId="backup";
         // 离线 RSA-3072 备用公钥（仅公钥 XML）。留空表示尚未启用；由协调者在合并时离线生成密钥对后填入，私钥永不入库。
-        internal const string BackupPublicKeyXml="";
+        internal const string BackupPublicKeyXml=@"<RSAKeyValue><Modulus>t9dXjNIT/YSQRnxptjtj2ZwpLFchEv4ArZRjhcd/4JSsTCLZtfxlgPoYYdbdtPYYI0OUwJ5oybNN4tSLWPOFgEKhaGHPIF0l2PeRORXzgFXkMBUFnQ7ZFqXFAB4kc0c+k8PrPTWCAQ0aClwUa5vpAOYEeYGn2QkURIa0TZwg2IrKrisH8AHdU0M+w1iGO0Dfdjfc6Qw+MhIBFap58yyYfawNvMU+I0+SK5jQfcSBLHlnNTO+4q3+nKNT0wAODWZcKVD6NNaXbKuLo4dQIMIExRVcmrniPvaZ9NDtixrEO3VVc5iuqvruCmxGyMmRm+d5LKuN2i0vz+R6CB79RnVcfrZk02SjbCSqap6Q4qB9nzw0/M5gNjYqs50aAQwVf2qlp3YY+EYXJ/NG3t1rkKBwjAAYy1QqncON4i6ZVyCBk21iLKmqHQw9DhHeQ20T2/EBhQLBqdluuUO+mV7YFgoA1voz+OPvmE0s1n08jj2xibGy//I4YQl0URwtnUxvmYgR</Modulus><Exponent>AQAB</Exponent></RSAKeyValue>";
         internal static bool HasBackupKey {get{return !String.IsNullOrWhiteSpace(BackupPublicKeyXml);}}
         // 仅当调用方使用内置主公钥时才回退到内置备用公钥；测试/自定义公钥永远不会意外接受内置备用密钥签名。
         internal static string ResolveBackupFor(string primaryPublicKey){
