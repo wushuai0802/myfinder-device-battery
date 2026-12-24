@@ -6680,6 +6680,46 @@ static class ControlCenterTests {
         }
     }
 
+    static void PressKey(Control control, Keys key) {
+        typeof(Control).GetMethod("OnKeyDown", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            .Invoke(control, new object[] { new KeyEventArgs(key) });
+        Application.DoEvents();
+    }
+
+    static void AssetPackAndHonorKeyboardTests() {
+        string packText = Localization.Format("menu.custom_card_image.official_pack", "获取官方 {0} 外设素材包", CustomDeviceCardImageStore.OfficialCardImagePackCount);
+        Check(packText.Contains("410+") && !packText.Contains("{0}"), "official asset pack menu shows the shared 410+ count (got " + packText + ")");
+
+        using (var empty = new CardImageBatchMatchDialog(ThemePalette.Current(false), false, "pack.zip", new List<CardImageMatchCandidate>())) {
+            Check(FindByName(empty, "BatchMatchResultPackButton") != null, "empty batch match result offers the official asset pack");
+        }
+
+        var badge = new SupporterBadgeInfo("Tester", "star", "founder", "核心赞助者", "2026-12-22");
+        string pickedStyle = null, pickedTheme = null, pickedMode = null;
+        using (var honor = new SupporterHonorDialog(ThemePalette.Current(false), false, 1f, badge, true,
+            delegate(string s) { pickedStyle = s; }, null, null, "aurora", delegate(string s) { pickedTheme = s; }, "card", delegate(string s) { pickedMode = s; })) {
+            honor.Opacity = 0; honor.ShowInTaskbar = false; honor.Show(); Application.DoEvents();
+            string first = SupporterBadgeVerifier.AllStyles[1], second = SupporterBadgeVerifier.AllStyles[2];
+            var firstTile = FindByName(honor, "SupporterStyleTile-" + first);
+            var secondTile = FindByName(honor, "SupporterStyleTile-" + second);
+            Check(firstTile.TabStop && firstTile.CanSelect && secondTile.TabStop, "honor badge tiles are keyboard focusable");
+            firstTile.Focus(); Application.DoEvents();
+            PressKey(firstTile, Keys.Right);
+            Check(honor.ActiveControl == secondTile && pickedStyle == null, "arrow key moves badge focus without choosing");
+            var isInputKey = typeof(Control).GetMethod("IsInputKey", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            Check((bool)isInputKey.Invoke(secondTile, new object[] { Keys.Enter }), "Enter on a badge tile does not trigger the dialog default button");
+            PressKey(secondTile, Keys.Enter);
+            Check(pickedStyle == second && honor.Visible, "Enter chooses the focused badge and keeps the dialog open");
+            Check((secondTile.AccessibilityObject.State & AccessibleStates.Checked) != 0
+                && (firstTile.AccessibilityObject.State & AccessibleStates.Checked) == 0, "chosen badge tile reports the checked state");
+            PressKey(FindByName(honor, "SupporterThemeTile-sakura"), Keys.Space);
+            Check(pickedTheme == "sakura", "Space chooses a card finish");
+            PressKey(FindByName(honor, "SupporterPopupMode-compact"), Keys.Space);
+            Check(pickedMode == "compact" && honor.ActivePopupMode == "compact", "Space chooses the tray popup display mode");
+            honor.Close();
+        }
+    }
+
     static void Wave2FixesAndAliasesTests() {
         // 1. #3934 ShowFromNoActivateWindow enables AutoClose and activates menu HWND.
         var origActivator = ThemedContextMenu.ForegroundActivator;
@@ -6893,6 +6933,7 @@ static class ControlCenterTests {
         Run("all 7 pages navigation and bounds clamp", AllPagesAndBoundsClamp);
         Run("menu parity controls and actions", MenuParityControlsAndActions);
         Run("high contrast rendering", HighContrastRendering);
+        Run("asset pack entry points and honor dialog keyboard choices", AssetPackAndHonorKeyboardTests);
         Run("skin plugin one-click launch, rescue, stop, and folder management", SkinPluginManagementCard);
         Run("auto-start toggles for main app and skin plugin", AutoStartToggles);
         Run("audio output global hotkeys: spec, manager, toggle/direct switch, and Control Center UI", AudioOutputGlobalHotkeys);

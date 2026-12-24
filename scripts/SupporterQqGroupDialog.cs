@@ -521,7 +521,7 @@ namespace AtkBatteryTray {
             };
             introLabel = new Label {
                 Name = "SupporterQqGroupIntroLabel",
-                Text = "同步推送正式版与测试版完整压缩包 · 1 枚感谢码绑定 1 个 QQ（入群前可随时更正，退群重进须重取 30 分钟新口令）",
+                Text = "同步推送正式版与测试版完整压缩包 · 1 枚感谢码绑定 1 个 QQ（入群前可随时更正，退群重进须重新取码）",
                 AutoSize = true,
                 UseMnemonic = false,
                 Font = fSub,
@@ -800,8 +800,8 @@ namespace AtkBatteryTray {
             guideStepsPanel = new GuideStepPanel(
                 new[] {
                     "点击「1. 复制群号」，在 QQ 搜索该群并点击「申请加群」",
-                    "点击「2. 复制进群口令」，粘贴到验证信息框（MFQQ- 开头）",
-                    "每次申请须使用 30 分钟内新取的口令，核验后自动入群并设称号"
+                    "点击「2. 复制进群口令」，粘贴到验证信息框（MFQQ- 或 MF2F- 开头）",
+                    "请使用有效期内的新口令（离线口令约 5–10 分钟），核验后自动入群并设称号"
                 },
                 cardBg,
                 accent,

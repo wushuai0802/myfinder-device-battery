@@ -425,7 +425,7 @@ namespace AtkBatteryTray {
             menu.Items.Add(zipItem);
             menu.Items.Add(dirItem);
             menu.Items.Add(new ToolStripSeparator());
-            var officialPackItem = new ToolStripMenuItem(Localization.T("menu.custom_card_image.official_pack", "获取官方 390+ 外设素材包（网盘下载）")) {
+            var officialPackItem = new ToolStripMenuItem(Localization.Format("menu.custom_card_image.official_pack", "获取官方 {0} 外设素材包", CustomDeviceCardImageStore.OfficialCardImagePackCount)) {
                 Name = "BatchMatchOfficialCardImagePackItem"
             };
             UpdateCloudMirrorMenu.Populate(
