@@ -41,7 +41,8 @@ function gh {
         $files=@($a[3..($a.IndexOf('--repo')-1)])
         foreach($file in $files){
             $name=[IO.Path]::GetFileName($file)
-            Assert (($a -contains '--clobber') -eq ($name -eq 'device-pack-v1-latest.json')) 'only pointer may use clobber'
+            Assert (($a -contains '--clobber') -eq ($name -eq 'device-pack-v2-latest.json')) 'only v2 pointer may use clobber'
+            Assert ($name -ne 'device-pack-v1-latest.json') 'frozen v1 pointer must never be uploaded or overwritten'
             if(@($global:assets | Where-Object {$_.name -eq $name}).Count -and $a -notcontains '--clobber'){$global:LASTEXITCODE=1;return}
             Copy-Item -LiteralPath $file -Destination (Join-Path $global:remoteRoot $name) -Force
             $global:assets=@($global:assets | Where-Object {$_.name -ne $name})+@(@{name=$name})
@@ -100,15 +101,24 @@ try {
     $uploads=@(Uploads)
     Assert ($uploads[0][3].EndsWith('.json') -and $uploads[0][4].EndsWith('.json.sig') -and $uploads[1][3].EndsWith('latest.json')) 'immutable pair precedes pointer'
     Assert ($global:downloads.Count -eq 6) 'both origins download pointer, pack and signature'
-    $first=Get-Content -Raw -LiteralPath (Join-Path $remoteRoot 'device-pack-v1-latest.json') | ConvertFrom-Json
+    $first=Get-Content -Raw -LiteralPath (Join-Path $remoteRoot 'device-pack-v2-latest.json') | ConvertFrom-Json
     Assert ($first.packVersion -eq [long]($today+'01')) 'first publication starts at UTC day 01'
     $global:calls.Clear();Publish | Out-Null
-    $second=Get-Content -Raw -LiteralPath (Join-Path $remoteRoot 'device-pack-v1-latest.json') | ConvertFrom-Json
+    $second=Get-Content -Raw -LiteralPath (Join-Path $remoteRoot 'device-pack-v2-latest.json') | ConvertFrom-Json
     Assert ($second.packVersion -eq $first.packVersion+1) 'version increments from published pointer'
     Assert (@($global:calls | Where-Object {$_[1] -eq 'create'}).Count -eq 0) 'existing release not recreated'
     $global:assets+=@{name=('device-pack-v1-'+$today+'07.json.sig')};Publish | Out-Null
-    $latest=Get-Content -Raw -LiteralPath (Join-Path $remoteRoot 'device-pack-v1-latest.json') | ConvertFrom-Json
+    $latest=Get-Content -Raw -LiteralPath (Join-Path $remoteRoot 'device-pack-v2-latest.json') | ConvertFrom-Json
     Assert ($latest.packVersion -eq [long]($today+'08')) 'version exceeds orphaned immutable assets'
+    # Legacy frozen v1 pointer raises version floor without ever being modified.
+    $legacyVer=[long]($today+'12')
+    $legacyPackName='device-pack-v1-'+$legacyVer+'.json'
+    Write-Json (Join-Path $remoteRoot 'device-pack-v1-latest.json') ([ordered]@{format='myfinder-device-pack-pointer';loader=1;packVersion=$legacyVer;file=$legacyPackName;sha256=('a'*64);size=123})
+    $legacyBefore=(Get-FileHash -LiteralPath (Join-Path $remoteRoot 'device-pack-v1-latest.json')).Hash
+    $global:assets+=@{name='device-pack-v1-latest.json'};Publish | Out-Null
+    $afterLegacy=Get-Content -Raw -LiteralPath (Join-Path $remoteRoot 'device-pack-v2-latest.json') | ConvertFrom-Json
+    Assert ($afterLegacy.packVersion -eq $legacyVer+1) 'v2 version exceeds frozen v1 pointer version'
+    Assert ((Get-FileHash -LiteralPath (Join-Path $remoteRoot 'device-pack-v1-latest.json')).Hash -eq $legacyBefore) 'frozen v1 pointer stays untouched'
     Reset-Remote
     $global:release=@{id=42;tag_name='device-pack';draft=$false;prerelease=$true};$global:collision=$true
     Must-Fail {Publish} 'same-name immutable signature collision refused'
