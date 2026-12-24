@@ -969,6 +969,24 @@ namespace AtkBatteryTray {
                 { "feedback.precheck.driver_hint", "已知兼容提示（{0}）：若同时运行厂商驱动软件可能独占 HID 接口，建议先退出厂商驱动后刷新重试。" },
                 { "feedback.precheck.submit_anyway", "仍要提交反馈" },
                 { "feedback.precheck.dismiss", "知道了" }
+                { "popup.dpi.pending", "DPI 等待确认…" },
+                { "popup.dpi.onboard_hint", "设备板载 DPI 档位" },
+                { "popup.audio.mic_prefix", "Windows 麦克风" },
+                { "popup.audio.output_pending", "音源等待确认…" },
+                { "popup.pin.title", "钉住悬浮窗口" },
+                { "popup.pin.unpin", "取消钉住（恢复失焦收起）" },
+                { "popup.pin.pinned_notice", "已钉住 · 按 Esc 随时收起" },
+                { "popup.pin.unpinned_notice", "已取消钉住" },
+                { "popup.copy.title", "复制电量摘要" },
+                { "popup.copy.copied", "已复制电量摘要" },
+                { "popup.copy.empty", "暂无可复制的设备电量" },
+                { "support.tier.supporter.desc", "经典 6 套典藏皮肤 · AI 皮肤 3 槽位 · Air-Pop 柔和呼吸框与星标 · 无水印海报与 4 套典藏底纹 · 8 款徽章 × 5 套荣誉卡 · 专属 VIP QQ 群「项目支持者」称号 · 手办亚克力底座/经典像素伴侣（v2.1.0）" },
+                { "support.tier.coffee.desc", "含支持者全部权益 + 一键高速 R2 直连更新 + 新增 split-flap/neo-brutal 高定皮肤（共 24 套） + AI 皮肤无限槽位与金属/碳纤维材质 + Air-Pop 棱镜流光与 NO.xxx 铭牌 + 3D 倾转荣誉证 & 机械翻牌钟/VU 电表/博朗闭麦控台 & 全套微拟音（v2.1.0） + 群双倍许愿票" },
+                { "support.tier.founder.title", "★ 核心赞助者（曜金顶配）" },
+                { "support.tier.founder.desc", "含咖啡全部权益 + 独占 champagne-acoustic/holo-prism 全量 26 套皮肤 + 独占 18K 曜金流光/全息棱镜材质与「曜金创作者」角标 + Air-Pop 曜金充能微粒与皇冠铭牌 + R2 最高优先配额 & Beta 抢先体验标识 + 独占曜金火漆印章/全彩像素猫猫伴侣/律动手办底座/大师拟音（v2.1.0） + 群三倍许愿票" },
+                { "claim.preview.supporter", "匹配档位：✦ 支持者 · 经典 6 套典藏皮肤 · AI 皮肤 3 槽位 · Air-Pop 呼吸框与星标 · 无水印海报与 4 套底纹 · 8 款徽章 × 5 套荣誉卡 · 手办底座/像素伴侣（v2.1.0） · 最多绑定 3 台设备" },
+                { "claim.preview.coffee", "匹配档位：☕ 咖啡支持者（推荐） · 含支持者全部权益 + 一键高速 R2 直连更新 + split-flap/neo-brutal 共 24 套高定皮肤 + AI 无限槽位/金属碳纤维 + Air-Pop 棱镜流光与 NO.xxx 铭牌 + 3D 荣誉证/翻牌钟/VU 表/闭麦控台/微拟音（v2.1.0） + 双倍许愿票 · 最多绑定 3 台设备" },
+                { "claim.preview.founder", "匹配档位：★ 核心赞助者（曜金顶配） · 含咖啡全部权益 + 独占 champagne-acoustic/holo-prism 全量 26 套皮肤 + 18K 曜金/全息棱镜材质与曜金创作者角标 + Air-Pop 曜金微粒与皇冠铭牌 + R2 最高优先配额 & Beta 标识 + 火漆印章/全彩像素猫猫/律动底座/大师拟音（v2.1.0） + 三倍许愿票 · 最多绑定 5 台设备" }
             };
         }
 
@@ -1492,6 +1510,24 @@ namespace AtkBatteryTray {
                 { "feedback.precheck.driver_hint", "Known compatibility tip ({0}): running vendor driver software simultaneously may lock the HID interface; try closing it and refreshing." },
                 { "feedback.precheck.submit_anyway", "Submit feedback anyway" },
                 { "feedback.precheck.dismiss", "Got it" }
+                { "popup.dpi.pending", "Waiting for DPI confirmation..." },
+                { "popup.dpi.onboard_hint", "Onboard device DPI stage" },
+                { "popup.audio.mic_prefix", "Windows microphone" },
+                { "popup.audio.output_pending", "Waiting for audio switch..." },
+                { "popup.pin.title", "Pin popup on top" },
+                { "popup.pin.unpin", "Unpin popup (auto-hide on blur)" },
+                { "popup.pin.pinned_notice", "Pinned on top · Press Esc to close" },
+                { "popup.pin.unpinned_notice", "Unpinned" },
+                { "popup.copy.title", "Copy battery summary" },
+                { "popup.copy.copied", "Battery summary copied" },
+                { "popup.copy.empty", "No device battery available to copy" },
+                { "support.tier.supporter.desc", "6 classic collector skins · 3 AI skin slots · Air-Pop breathing rim & star badge · watermark-free poster & 4 collector backdrops · 8 badges × 5 honor cards · VIP QQ group Supporter title · acrylic figure base & classic pixel buddy (v2.1.0)" },
+                { "support.tier.coffee.desc", "All Supporter perks + one-click high-speed R2 direct updates + split-flap & neo-brutal haute skins (24 total) + unlimited AI skin slots with metal/carbon finishes + Air-Pop prism shimmer & NO.xxx nameplate + 3D tilt honor card, split-flap clock, VU meter, Braun mute console & micro-foley SFX (v2.1.0) + 2× wish votes" },
+                { "support.tier.founder.title", "★ Founder Sponsor (Obsidian Gold)" },
+                { "support.tier.founder.desc", "All Coffee perks + exclusive champagne-acoustic & holo-prism full 26 skins + exclusive 18K gold shimmer / holo-prism finishes & Gold Creator badge + Air-Pop gold charge particles & crown nameplate + top-priority R2 quota & Beta early-access badge + exclusive gold wax seal, full-color pixel cat, rhythmic figure base & master SFX (v2.1.0) + 3× wish votes" },
+                { "claim.preview.supporter", "Matched tier: ✦ Supporter · 6 collector skins · 3 AI skin slots · Air-Pop breathing rim & star · watermark-free poster & 4 backdrops · 8 badges × 5 honor cards · figure base & pixel buddy (v2.1.0) · up to 3 devices" },
+                { "claim.preview.coffee", "Matched tier: ☕ Coffee Supporter (Recommended) · All Supporter perks + one-click R2 direct updates + 24 skins incl. split-flap/neo-brutal + unlimited AI slots & metal/carbon + Air-Pop prism & NO.xxx plate + 3D honor card, clock/VU/console & micro-foley (v2.1.0) + 2× wish votes · up to 3 devices" },
+                { "claim.preview.founder", "Matched tier: ★ Founder Sponsor (Obsidian Gold) · All Coffee perks + full 26 skins incl. champagne-acoustic/holo-prism + 18K gold/holo finishes & Gold Creator badge + Air-Pop gold particles & crown plate + top R2 quota & Beta badge + wax seal, pixel cat, rhythmic base & master SFX (v2.1.0) + 3× wish votes · up to 5 devices" }
             };
         }
     }

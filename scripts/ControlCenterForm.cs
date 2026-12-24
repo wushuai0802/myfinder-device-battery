@@ -1380,14 +1380,22 @@ namespace AtkBatteryTray {
             }
         }
 
+        internal const float PageFloatSlideLogicalPx = 6f;
+
         internal void SelectPage(ControlCenterPage page) {
             bool changed = currentPage != page;
             pendingPageSwitchEpoch++;
             int switchEpoch = pendingPageSwitchEpoch;
             StopHotkeyCapture(false);
-            if (pageMotionHandle != null) {
-                SharedMotionDriver.Unsubscribe(pageMotionHandle);
-                pageMotionHandle = null;
+            Bitmap oldSnap = null;
+            bool playFloatSettle = changed && IsHandleCreated && Visible && Opacity > 0.01
+                && SharedMotionDriver.MotionEnabled && !PopupPages.Reduced && !VisualDesign.HighContrast
+                && pageViewport != null && !pageViewport.IsDisposed
+                && pageTransitionOverlay != null && !pageTransitionOverlay.IsDisposed;
+            if (playFloatSettle) {
+                Control snapSource = pageTransitionOverlay.Visible ? (Control)pageTransitionOverlay : (Control)pageHost;
+                oldSnap = CapturePageSnapshot(snapSource);
+                if (oldSnap == null) playFloatSettle = false;
             }
             EndPageSlideAnimation();
             if (globalSearchExpanded) CollapseGlobalSearch();
@@ -1397,8 +1405,15 @@ namespace AtkBatteryTray {
             bool asyncDefer = changed && IsHandleCreated && Visible && Opacity > 0.01 && SharedMotionDriver.MotionEnabled
                 && pageViewport != null && !pageViewport.IsDisposed;
             if (!asyncDefer) {
+                if (oldSnap != null) oldSnap.Dispose();
                 RebuildCurrentPage(true);
                 return;
+            }
+            if (playFloatSettle && oldSnap != null) {
+                pageTransitionOverlay.Bounds = pageViewport.ClientRectangle;
+                pageTransitionOverlay.BeginOldFrame(oldSnap, palette.WindowBackground);
+                pageTransitionOverlay.Visible = true;
+                pageTransitionOverlay.BringToFront();
             }
             // Flush the sidebar spring immediately so click feedback starts at 0ms,
             // then build the target page on the next message-loop frame under WM_SETREDRAW.
@@ -1406,12 +1421,54 @@ namespace AtkBatteryTray {
             try {
                 BeginInvoke((MethodInvoker)delegate {
                     if (IsDisposed || Disposing || closing || switchEpoch != pendingPageSwitchEpoch) return;
-                    RebuildCurrentPage(true);
+                    RebuildCurrentPageCore(true, false);
+                    if (playFloatSettle) StartPageFloatSettle();
                 });
             } catch (Exception ex) {
                 SafeDiagnostic.Transition("control_center", "page_defer_err:" + ex.GetType().Name);
+                EndPageSlideAnimation();
                 RebuildCurrentPage(true);
             }
+        }
+
+        void StartPageFloatSettle() {
+            if (IsDisposed || Disposing || closing || !Visible || !SharedMotionDriver.MotionEnabled || PopupPages.Reduced
+                || pageTransitionOverlay == null || pageTransitionOverlay.IsDisposed || pageHost == null || pageHost.IsDisposed) {
+                EndPageSlideAnimation();
+                return;
+            }
+            var newSnap = CapturePageSnapshot(pageHost);
+            if (newSnap == null) {
+                EndPageSlideAnimation();
+                return;
+            }
+            float slidePx = PageFloatSlideLogicalPx * ControlCenterTokens.ScaleFor(this, uiScale);
+            pageTransitionOverlay.Bounds = pageViewport.ClientRectangle;
+            pageTransitionOverlay.SetNewFrame(newSnap, slidePx);
+            pageTransitionOverlay.Visible = true;
+            pageTransitionOverlay.BringToFront();
+            pageSlideT.Snap(0f);
+            pageSlideT.SetTarget(1f, true);
+            pageSlideContent = pageHost.Controls.Count > 0 ? pageHost.Controls[0] : null;
+            if (pageMotionHandle != null) {
+                SharedMotionDriver.Unsubscribe(pageMotionHandle);
+                pageMotionHandle = null;
+            }
+            pageMotionHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
+                if (IsDisposed || Disposing || closing || !Visible || pageTransitionOverlay == null || pageTransitionOverlay.IsDisposed || !pageTransitionOverlay.Visible) {
+                    pageMotionHandle = null;
+                    EndPageSlideAnimation();
+                    return false;
+                }
+                bool active = pageSlideT.Step(dt);
+                pageTransitionOverlay.SetProgress(pageSlideT.Value);
+                if (!active || pageSlideT.Settled) {
+                    pageMotionHandle = null;
+                    EndPageSlideAnimation();
+                    return false;
+                }
+                return true;
+            });
         }
 
         void EndPageSlideAnimation() {

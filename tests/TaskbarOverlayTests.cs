@@ -1853,6 +1853,7 @@ static class TaskbarOverlayTests {
         Run("#3745 taskbar overlay context menu includes refresh action", ContextMenuRefreshItem3745);
         Run("#3994 slim taskbar right-click menu", SlimTaskbarMenuAndSettingsPage3994);
         Run("#3815 left-aligned taskbar isolates detached right-side cluster", Issue3815DetachedRightCluster);
+        Run("WP-07 taskbar low-battery charging dual-channel colors and fractional DPI 0.5f hairline alignment", Wp07TaskbarDualColorAndDpiAlignment);
         Run("#3735 third-party vertical secondary taskbar probe and placement", ThirdPartyVerticalSecondaryTaskbar3735);
         Run("Control Center Placement null, save-failure, and monitor label guards", ControlCenterPlacementNullSaveAndMonitorGuards);
         Run("Showcase devices strictly excluded from taskbar overlay", ShowcaseIsolationFromTaskbarOverlay);
@@ -2583,6 +2584,48 @@ static class TaskbarOverlayTests {
                 Check(form.WatchTimerIntervalForTest == 400, "#3899 restores 400ms watchTimer once flyout exit grace expires");
             }
             owner.ExitThread();
+        }
+    }
+
+    static void Wp07TaskbarDualColorAndDpiAlignment() {
+        // 1. Dual-channel charging semantics: ⚡ 14% -> emerald bolt + warm amber digits; ⚡ 75% -> emerald bolt + neutral white/charcoal
+        foreach (bool dark in new[] { true, false }) {
+            var pal = MicroAnimPalette.For(dark);
+            Color boltLow, textLow, barLow;
+            TaskbarOverlayRenderer.ResolveChargingDisplayColors(14, true, true, "tricolor", pal, dark, 20, 15, out boltLow, out textLow, out barLow);
+            Check(boltLow.ToArgb() == pal.Charge.ToArgb(), "low-battery charging keeps emerald lightning bolt (" + dark + ")");
+            Check(textLow.ToArgb() == pal.Warn.ToArgb() && textLow.ToArgb() != pal.Charge.ToArgb(),
+                "low-battery charging (14%) paints warm amber digits instead of full-charge emerald (" + dark + ")");
+
+            Color boltNormal, textNormal, barNormal;
+            TaskbarOverlayRenderer.ResolveChargingDisplayColors(78, true, true, "tricolor", pal, dark, 20, 15, out boltNormal, out textNormal, out barNormal);
+            Check(boltNormal.ToArgb() == pal.Charge.ToArgb(), "normal charging keeps emerald lightning bolt (" + dark + ")");
+            Check(textNormal.ToArgb() == pal.Foreground.ToArgb() && textNormal.ToArgb() != pal.Charge.ToArgb(),
+                "normal charging (78%) uses crisp bright-white/charcoal foreground digits (" + dark + ")");
+        }
+
+        // 2. Fractional DPI (125% / 150% / 175%) 0.5f physical half-pixel hairline alignment
+        var logical = new SizeF(76f, 28f);
+        foreach (float scale in new[] { 1.25f, 1.5f, 1.75f }) {
+            var aligned = TaskbarOverlayRenderer.AlignHairlineRectForDpi(logical, scale);
+            float physX = aligned.X * scale;
+            float physY = aligned.Y * scale;
+            float physRight = aligned.Right * scale;
+            float physBottom = aligned.Bottom * scale;
+            Check(Math.Abs(physX - 0.5f) < 0.01f && Math.Abs(physY - 0.5f) < 0.01f,
+                "fractional DPI " + scale + " aligns top-left hairline to 0.5px physical pixel center");
+            Check(Math.Abs(physRight - (Math.Round(logical.Width * scale) - 0.5f)) < 0.02f
+                && Math.Abs(physBottom - (Math.Round(logical.Height * scale) - 0.5f)) < 0.02f,
+                "fractional DPI " + scale + " aligns bottom-right hairline to N-0.5px physical pixel center");
+
+            var lowChargeItems = new List<TaskbarOverlayRenderer.Item> {
+                new TaskbarOverlayRenderer.Item { Id = "m1", Name = "ATK", Kind = "mouse", Percent = 14, Fresh = true, Charging = true, WarningThreshold = 20, CriticalThreshold = 15 }
+            };
+            using (var bmp = LayeredSurface.RenderToBitmap(new Size(76, 28), scale, delegate(Graphics g, SizeF sz) {
+                TaskbarOverlayRenderer.Paint(g, sz, lowChargeItems, true, ThemePalette.For("ocean", true), true, false, null, "card", 100, "tricolor");
+            })) {
+                Check(bmp != null && bmp.Width > 76 && bmp.Height > 28, "fractional DPI " + scale + " renders dual-channel low-charging pill cleanly");
+            }
         }
     }
 }

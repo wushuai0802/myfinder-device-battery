@@ -121,11 +121,19 @@ namespace AtkBatteryTray {
             Apply(window,theme,theme==null?Color.Empty:theme.Card);
         }
         internal static void Apply(IntPtr window,DialogTheme theme,Color captionColor){
+            Apply(window,theme,captionColor,Color.Empty);
+        }
+        internal static void Apply(IntPtr window,DialogTheme theme,Color captionColor,Color borderColor){
             if(theme==null||VisualDesign.HighContrast||theme.HighContrast)return;
             try{
                 var version=new NativeVersion {Size=(uint)Marshal.SizeOf(typeof(NativeVersion)),ServicePack=String.Empty};
                 bool windows11=RtlGetVersion(ref version)==0&&version.Major>=10&&version.Build>=22000;
                 Apply(theme,windows11,delegate(int attribute,int value){return DwmSetWindowAttribute(window,attribute,ref value,4);},captionColor);
+                if(windows11){
+                    Color bCol=borderColor.IsEmpty?ThemePalette.Blend(theme.Card,theme.Border,theme.Dark?185:160):borderColor;
+                    int bRef=ColorTranslator.ToWin32(bCol);
+                    DwmSetWindowAttribute(window,34,ref bRef,4);
+                }
             }catch(DllNotFoundException ex){SafeDiagnostic.Transition("themed_titlebar",ex.GetType().Name);}catch(EntryPointNotFoundException ex){SafeDiagnostic.Transition("themed_titlebar",ex.GetType().Name);}
         }
         internal static void Apply(DialogTheme theme,bool windows11,Func<int,int,int> set){
@@ -436,7 +444,8 @@ namespace AtkBatteryTray {
         internal Label Caption(string text,bool title=false,bool description=false,bool cardTitle=false){
             return new Label {Text=text,AutoSize=true,UseMnemonic=false,BackColor=Theme.Card,ForeColor=description?Theme.Muted:Theme.Foreground,Font=title?titleFont:cardTitle?cardTitleFont:description?descriptionFont:bodyFont,Margin=new Padding(0,0,0,4)};
         }
-        protected override void OnHandleCreated(EventArgs e){base.OnHandleCreated(e);ThemedTitleBar.Apply(Handle,Theme);}
+        protected override void OnHandleCreated(EventArgs e){base.OnHandleCreated(e);ThemedTitleBar.Apply(Handle,Theme,BackColor,Theme.Border);}
+        protected override void OnBackColorChanged(EventArgs e){base.OnBackColorChanged(e);if(IsHandleCreated&&Theme!=null)ThemedTitleBar.Apply(Handle,Theme,BackColor,Theme.Border);}
         protected override void Dispose(bool disposing){
             base.Dispose(disposing);
             if(disposing){

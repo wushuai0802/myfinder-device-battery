@@ -1,7 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Text;
+using System.Windows.Forms;
 using AtkBattery;
 
 namespace AtkBatteryTray {
@@ -30,7 +36,11 @@ namespace AtkBatteryTray {
     }
 
     internal sealed class PopupNavigation {
+        internal const float TransitionDurationMs=140f;
         internal PopupPage Page=PopupPage.Main;
+        internal PopupPage PreviousPage=PopupPage.Main;
+        internal int TransitionDirection;
+        internal long TransitionStartTicks;
         internal string Notice="";
         internal int Offset,VolumePreview=-1,VisibleChoices=7;
         internal string SessionVolumePreviewKey;
@@ -41,14 +51,16 @@ namespace AtkBatteryTray {
         internal string AudioDeviceKey,AudioDeviceName;
         readonly Stack<ReturnPoint> history=new Stack<ReturnPoint>();
         sealed class ReturnPoint {internal PopupPage Page;internal int Focus,Offset;internal string FocusKey,AudioDeviceKey,AudioDeviceName;}
-        internal void Reset(){history.Clear();Page=PopupPage.Main;Offset=0;VolumePreview=-1;SessionVolumePreviewKey=null;SessionVolumePreviewValue=-1;Notice="";DeviceScroll=0;ReturnedFocusKey=null;AudioDeviceKey=null;AudioDeviceName=null;}
+        internal void Reset(){history.Clear();Page=PopupPage.Main;PreviousPage=PopupPage.Main;TransitionDirection=0;TransitionStartTicks=0;Offset=0;VolumePreview=-1;SessionVolumePreviewKey=null;SessionVolumePreviewValue=-1;Notice="";DeviceScroll=0;ReturnedFocusKey=null;AudioDeviceKey=null;AudioDeviceName=null;}
         internal void Go(PopupPage page,int focus,string stableFocus=null) {
             if(page==Page)return;
             history.Push(new ReturnPoint {Page=Page,Focus=focus,Offset=Offset,FocusKey=stableFocus,AudioDeviceKey=AudioDeviceKey,AudioDeviceName=AudioDeviceName});
+            PreviousPage=Page;TransitionDirection=1;TransitionStartTicks=Stopwatch.GetTimestamp();
             Page=page;Offset=0;SessionVolumePreviewKey=null;SessionVolumePreviewValue=-1;Notice="";
         }
         internal int Back() {
             Notice="";VolumePreview=-1;SessionVolumePreviewKey=null;SessionVolumePreviewValue=-1;
+            PreviousPage=Page;TransitionDirection=-1;TransitionStartTicks=Stopwatch.GetTimestamp();
             if(history.Count==0){Page=PopupPage.Main;ReturnedFocusKey=null;return 1;}
             var value=history.Pop();Page=value.Page;Offset=value.Offset;ReturnedFocusKey=value.FocusKey;AudioDeviceKey=value.AudioDeviceKey;AudioDeviceName=value.AudioDeviceName;return value.Focus;
         }
@@ -59,6 +71,7 @@ namespace AtkBatteryTray {
         internal const int ShowcaseOutputIdBase=800,ShowcaseMicMuteIdBase=840,ShowcaseInputDefaultIdBase=880,ShowcaseActionIdBase=920;
         internal const int ControlCenterEntryId=208,DesktopPlacementEntryId=209;
         internal const int DismissReaderNotice=263,SupporterBannerActionId=264;
+        internal const int PinToggleActionId=266,CopySummaryActionId=267;
         internal static Color Foreground(bool dark){return ThemePalette.Current(dark).Foreground;}
         internal static Color Muted(bool dark){return ThemePalette.Current(dark).Muted;}
         internal static Color Track(bool dark){return ThemePalette.Current(dark).Track;}
@@ -89,6 +102,7 @@ namespace AtkBatteryTray {
         }
 
         internal static List<PopupControl> Build(TrayContext owner,PopupNavigation nav,bool headset,WirelessLayout wireless=null) {
+            PopupHostBridge.EnsureAttached(owner);
             var rows=new List<PopupControl>();var pref=DeviceSettings.Current;var audio=nav.AudioDeviceKey!=null&&!owner.AudioControlsAvailable?null:owner.Audio;
             if(nav.Page==PopupPage.Main&&(owner.UseWirelessLayout||VisualDesign.GridLayout))return WithIdentity(BuildWireless(owner,wireless??WirelessLayout.Build(owner,nav.DeviceScroll,520,false,0,true),nav),nav,owner);
             if(nav.Page==PopupPage.Main) {
@@ -113,12 +127,14 @@ namespace AtkBatteryTray {
                     }
                     rows.Add(new PopupControl {Id=100,Rect=VisualDesign.SpeakerOutputRectFor(dpi),Text="输出到："+(audio==null?"未连接":audio.SpeakerName),Enabled=audio!=null&&audio.SpeakerAvailable});
                     rows.Add(new PopupControl {Id=101,Rect=VisualDesign.HeadsetOutputRectFor(dpi),Text="输出到："+(audio==null?"未连接":audio.HeadsetName),Enabled=audio!=null&&audio.HeadsetAvailable});
-                    rows.Add(new PopupControl {Id=102,Rect=VisualDesign.MicrophoneMuteRectFor(dpi),Text="Windows麦克风："+(audio==null?"未连接":audio.MicrophoneName),Enabled=audio!=null&&audio.MicrophoneAvailable&&audio.MicrophoneMuted.HasValue});
+                    rows.Add(new PopupControl {Id=102,Rect=VisualDesign.MicrophoneMuteRectFor(dpi),Text=Localization.T("popup.audio.mic_prefix","Windows 麦克风")+"："+(audio==null?"未连接":audio.MicrophoneName),Enabled=audio!=null&&audio.MicrophoneAvailable&&audio.MicrophoneMuted.HasValue});
                     QualifyAudioCard(rows,audioCard);
                 }
                 var feedback=owner.GetFeedback();
+                float footerTop=VisualDesign.FooterRectFor(secondCard,dpi).Y;
                 rows.Insert(0,new PopupControl {Id=0,Rect=VisualDesign.RefreshRectFor(secondCard,dpi),Text=feedback.DpiFailure??feedback.AudioFailure??Localization.T("popup.refresh_all","立即同步全部设备")});
                 rows.Insert(1,new PopupControl {Id=1,Rect=VisualDesign.MoreRectFor(secondCard,dpi),Text=Localization.T("popup.more_options","更多选项")});
+                AddFooterUtilityControls(rows,footerTop,false,RectangleF.Empty);
                 if(pref==null||!pref.HideMainPanelVolume)AddMainVolume(rows,owner,nav,VisualDesign.SystemVolumeRectFor(secondCard,dpi),pref!=null&&pref.VolumeCollapsed);
                 return WithIdentity(rows,nav,owner);
             }
@@ -139,7 +155,7 @@ namespace AtkBatteryTray {
                 var a=Row(100,Localization.T("popup.audio.speaker","扬声器"),null,"speaker");a.Detail=audio==null?Localization.T("popup.audio.not_detected","未检测到"):audio.SpeakerAvailable?audio.SpeakerName:Localization.T("popup.audio.bind_speaker_hint","请到控制中心音频设置绑定扬声器端点");a.Enabled=audio!=null&&audio.SpeakerAvailable;a.Selected=audio!=null&&audio.ActiveOutput=="speaker";rows.Add(a);
                 a=Row(101,Localization.T("popup.audio.headset","耳机"),null,"headset");a.Detail=audio==null?Localization.T("popup.audio.not_detected","未检测到"):audio.HeadsetName;a.Enabled=audio!=null&&audio.HeadsetAvailable;a.Selected=audio!=null&&audio.ActiveOutput=="headset";rows.Add(a);
                 a=Row(240,Localization.T("popup.volume.master","系统输出音量"));a.Slider=true;a.Enabled=audio!=null&&audio.OutputVolumePercent.HasValue&&!String.IsNullOrEmpty(audio.VolumeEndpointId);a.Value=a.Enabled?(nav.VolumePreview>=0?nav.VolumePreview:owner.DesiredVolume??audio.OutputVolumePercent.Value)+"%":Localization.T("popup.volume.unavailable","不可用");rows.Add(a);
-                a=Toggle(102,Localization.T("popup.audio.mic_mute","Windows麦克风静音"),audio!=null&&audio.MicrophoneMuted==true);a.Enabled=audio!=null&&audio.MicrophoneAvailable&&audio.MicrophoneMuted.HasValue;rows.Add(a);
+                a=Toggle(102,Localization.T("popup.audio.mic_mute","Windows 麦克风静音"),audio!=null&&audio.MicrophoneMuted==true);a.Enabled=audio!=null&&audio.MicrophoneAvailable&&audio.MicrophoneMuted.HasValue;rows.Add(a);
                 var captureDevs=AudioControl.ActiveCaptureDevices(audio);
                 if(captureDevs!=null&&captureDevs.Length>0) {
                     string currentInputId=AudioControl.CurrentInputId(audio);
@@ -274,10 +290,11 @@ namespace AtkBatteryTray {
             }
             rows=positioned;
             rows.Insert(0,new PopupControl {Id=6,Text=Localization.T("popup.back","返回"),Rect=new RectangleF(8,VisualDesign.LargeFont?7:5,34,34)});
+            bool hasHeaderAux=nav.Page==PopupPage.VolumeMixer||(nav.Page==PopupPage.Audio&&nav.AudioDeviceKey==null);
             if(nav.Page==PopupPage.VolumeMixer) {
-                rows.Insert(1,new PopupControl {Id=VolumeMixerRefreshId,Text=Localization.T("popup.mixer.refresh","刷新正在发声的应用"),Rect=new RectangleF(VisualDesign.PanelWidth-42,VisualDesign.LargeFont?7:5,34,34),ActionKey="mixer:refresh"});
+                rows.Insert(1,new PopupControl {Id=VolumeMixerRefreshId,Text=Localization.T("popup.mixer.refresh","刷新正在发声的应用"),Rect=SubpageAuxRect(hasHeaderAux),ActionKey="mixer:refresh"});
             }else if(nav.Page==PopupPage.Audio&&nav.AudioDeviceKey==null) {
-                rows.Insert(1,new PopupControl {Id=VolumeMixerEntryId,Text=Localization.T("popup.mixer.entry","应用音量混音器"),Rect=new RectangleF(VisualDesign.PanelWidth-42,VisualDesign.LargeFont?7:5,34,34),ActionKey="volume:mixer",Enabled=owner.AudioControlsAvailable});
+                rows.Insert(1,new PopupControl {Id=VolumeMixerEntryId,Text=Localization.T("popup.mixer.entry","应用音量混音器"),Rect=SubpageAuxRect(hasHeaderAux),ActionKey="volume:mixer",Enabled=owner.AudioControlsAvailable});
             }
             return WithIdentity(rows,nav,owner);
         }
@@ -390,6 +407,7 @@ namespace AtkBatteryTray {
             var rows=new List<PopupControl>();
             rows.Add(new PopupControl {Id=0,Text=Localization.T("popup.refresh_all","立即同步全部设备"),Rect=VisualDesign.FooterRefreshRect(layout.Footer)});
             rows.Add(new PopupControl {Id=1,Text=Localization.T("popup.more_options","更多选项"),Rect=VisualDesign.FooterMoreRect(layout.Footer)});
+            AddFooterUtilityControls(rows,layout.Footer,layout.Paged,layout.HasCompactSupporterBadge?layout.CompactSupporterRect:RectangleF.Empty);
             foreach(var card in layout.Cards) {
                 if(card.Id=="empty") {
                     rows.Add(new PopupControl {Id=1000,Text=layout.AllHidden?Localization.T("popup.empty.restore","打开控制中心恢复设备"):Localization.T("popup.empty.compat","在控制中心查看兼容表"),Detail=card.Subtitle,Rect=new RectangleF(0,card.Top,VisualDesign.PanelWidth,card.Height),DeviceKey=card.Id,ActionKey=layout.AllHidden?"devices":"device-missing",Enabled=!owner.GenericScanning});
@@ -411,7 +429,7 @@ namespace AtkBatteryTray {
                     foreach(int id in new[]{100,101,102}) {
                         var hit=id==100?VisualDesign.SpeakerOutputRectFor(dpi):id==101?VisualDesign.HeadsetOutputRectFor(dpi):VisualDesign.MicrophoneMuteRectFor(dpi);hit.Y+=delta;
                         var audio=owner.Audio;bool enabled=audio!=null&&(id==100?audio.SpeakerAvailable:id==101?audio.HeadsetAvailable:audio.MicrophoneAvailable&&audio.MicrophoneMuted.HasValue);
-                        rows.Add(new PopupControl {Id=id,Text=id==100?"输出到扬声器":id==101?"输出到耳机":"Windows麦克风静音",Rect=hit,Enabled=enabled,DeviceKey=card.Id});
+                        rows.Add(new PopupControl {Id=id,Text=id==100?"输出到扬声器":id==101?"输出到耳机":Localization.T("popup.audio.mic_mute","Windows 麦克风静音"),Rect=hit,Enabled=enabled,DeviceKey=card.Id});
                     }
                     if(card.AudioOnly)QualifyAudioCard(rows,UiState.AudioCard(owner.Audio,DeviceSettings.Current,owner.Headset,owner.WirelessDevices));
                 }else if(card.ShowcaseAudio&&card.Showcase!=null) {
@@ -445,7 +463,7 @@ namespace AtkBatteryTray {
                             int value=effectiveStages[i];var rect=WirelessLayout.DpiRect(card,i);
                             int hwIdx=WirelessLayout.HardwareStageIndex(card.Device,i,value);
                             bool canEdit=dpi.CanEditCustomValue(card.Device,dpi.TargetToken);
-                            string dpiDetail=canEdit?"左键切档 · 右键或双击就地修改数值":(WirelessLayout.HasCustomDpiStages(card.Device)?"自定义快捷 DPI 档位":(dpi.StageSource=="quick"?"软件快捷值，不代表设备板载预设":"设备板载DPI档位"));
+                            string dpiDetail=canEdit?"左键切档 · 右键或双击就地修改数值":(WirelessLayout.HasCustomDpiStages(card.Device)?"自定义快捷 DPI 档位":(dpi.StageSource=="quick"?"软件快捷值，不代表设备板载预设":Localization.T("popup.dpi.onboard_hint","设备板载 DPI 档位")));
                             rows.Add(new PopupControl {Id=WirelessLayout.DpiActionId(index,i),DpiValue=value,StageIndex=hwIdx,TargetToken=dpi.TargetToken,DeviceKey=card.Id,Rect=rect,Text=card.Name+"，设置"+WirelessLayout.DpiLabel(card.Device)+"为 "+value,Value=value+" DPI",Detail=dpiDetail,Enabled=owner.CanSetWirelessDpi(card.Id,dpi.TargetToken)});
                         }
                     }
@@ -624,12 +642,71 @@ namespace AtkBatteryTray {
                 rows.Add(new PopupControl {Id=VolumeMixerEntryId,Text=Localization.T("popup.mixer.more_apps","更多应用"),Rect=layout.InlineMoreRect,ActionKey="volume:mixer",Enabled=owner.AudioScopeDeviceId==null&&owner.AudioControlsAvailable});
             }
         }
+        internal static RectangleF SubpagePinRect(){
+            int top=VisualDesign.LargeFont?7:5;
+            return new RectangleF(VisualDesign.PanelWidth-42,top,34,34);
+        }
+        internal static RectangleF SubpageAuxRect(bool hasAux){
+            int top=VisualDesign.LargeFont?7:5;
+            return new RectangleF(VisualDesign.PanelWidth-(hasAux?78:42),top,34,34);
+        }
+        internal static RectangleF MainHeaderPinHotspot(){
+            float size=VisualDesign.LargeFont?22f:20f;
+            return new RectangleF(VisualDesign.PanelWidth-size-4f,4f,size,size);
+        }
+        internal static RectangleF FooterPinRect(float top,bool paged,RectangleF compactSupporterRect){
+            float w=VisualDesign.LargeFont?24f:22f,h=VisualDesign.LargeFont?24f:22f;
+            var more=VisualDesign.FooterMoreRect(top);
+            float rightAnchor=paged?VisualDesign.FooterPageRect(top,false).Left:more.Left;
+            if(compactSupporterRect.Width>0f)rightAnchor=Math.Min(rightAnchor,compactSupporterRect.Left);
+            float x=rightAnchor-3f-w;
+            if(x<VisualDesign.FooterRefreshRect(top).Right+34f)return RectangleF.Empty;
+            return new RectangleF(x,more.Y,w,h);
+        }
+        internal static RectangleF FooterCopyRect(float top,bool paged,RectangleF compactSupporterRect){
+            var pin=FooterPinRect(top,paged,compactSupporterRect);
+            if(pin.Width<=0f)return RectangleF.Empty;
+            float w=pin.Width,h=pin.Height;
+            float x=pin.Left-3f-w;
+            if(x<VisualDesign.FooterRefreshRect(top).Right+36f)return RectangleF.Empty;
+            return new RectangleF(x,pin.Y,w,h);
+        }
+        static void AddFooterUtilityControls(List<PopupControl> rows,float top,bool paged,RectangleF compactSupporterRect){
+            var pinRect=FooterPinRect(top,paged,compactSupporterRect);
+            if(pinRect.Width>0f){
+                bool pinned=PopupHostBridge.IsActivePopupPinned();
+                rows.Add(new PopupControl {Id=PinToggleActionId,Text=pinned?Localization.T("popup.pin.unpin","取消钉住（恢复失焦收起）"):Localization.T("popup.pin.title","钉住悬浮窗口"),Rect=pinRect,ActionKey="popup:pin",Checked=pinned});
+            }
+            var copyRect=FooterCopyRect(top,paged,compactSupporterRect);
+            if(copyRect.Width>0f){
+                rows.Add(new PopupControl {Id=CopySummaryActionId,Text=Localization.T("popup.copy.title","复制电量摘要"),Rect=copyRect,ActionKey="popup:copy-summary"});
+            }
+        }
         internal static float WirelessFooterWidth(WirelessLayout layout){
             float baseRight=VisualDesign.FooterTextRight(layout!=null&&layout.Paged);
             if(layout!=null&&layout.HasCompactSupporterBadge&&layout.CompactSupporterRect.Width>0f){
-                return Math.Max(48f,layout.CompactSupporterRect.Left-5f);
+                baseRight=Math.Min(baseRight,layout.CompactSupporterRect.Left-5f);
             }
-            return baseRight;
+            float top=layout!=null?layout.Footer:0f;
+            bool paged=layout!=null&&layout.Paged;
+            RectangleF compactRect=(layout!=null&&layout.HasCompactSupporterBadge)?layout.CompactSupporterRect:RectangleF.Empty;
+            var copyRect=FooterCopyRect(top,paged,compactRect);
+            if(copyRect.Width>0f)baseRight=Math.Min(baseRight,copyRect.Left-4f);
+            else{
+                var pinRect=FooterPinRect(top,paged,compactRect);
+                if(pinRect.Width>0f)baseRight=Math.Min(baseRight,pinRect.Left-4f);
+            }
+            return Math.Max(48f,baseRight);
+        }
+        internal static float NativeFooterTextRight(float top){
+            float baseRight=VisualDesign.FooterTextRight(false);
+            var copyRect=FooterCopyRect(top,false,RectangleF.Empty);
+            if(copyRect.Width>0f)baseRight=Math.Min(baseRight,copyRect.Left-4f);
+            else{
+                var pinRect=FooterPinRect(top,false,RectangleF.Empty);
+                if(pinRect.Width>0f)baseRight=Math.Min(baseRight,pinRect.Left-4f);
+            }
+            return Math.Max(48f,baseRight);
         }
         internal static RectangleF ReaderNoticeLink(WirelessLayout layout){return VisualDesign.FooterTextRect(layout.Footer,WirelessFooterWidth(layout));}
         internal static RectangleF ReaderNoticeButton(WirelessLayout layout){return new RectangleF(VisualDesign.PanelWidth-66,layout.Footer+VisualDesign.FooterHeight,58,WirelessLayout.ReaderNoticeHeight);}
@@ -648,7 +725,7 @@ namespace AtkBatteryTray {
                 var card=group.Card;rows.Add(new PopupControl {Id=-1,Text=group.Audio?"音源":group.ShowcaseAudio?card.Name:card.Name+" · DPI",Rect=group.Title,Information=true,Section=true,DeviceKey=card.Id,ActionKey=group.Audio?"grid:audio-heading":group.ShowcaseAudio?"grid:showcase-audio-heading":"grid:dpi-heading"});
                 if(group.Audio){
                     foreach(int id in new[]{100,101,102}){var audio=owner.Audio;bool enabled=audio!=null&&(id==100?audio.SpeakerAvailable:id==101?audio.HeadsetAvailable:audio.MicrophoneAvailable&&audio.MicrophoneMuted.HasValue);
-                        rows.Add(new PopupControl {Id=id,Text="音源，"+(id==100?"输出到扬声器":id==101?"输出到耳机":"Windows麦克风静音"),Rect=id==102?GridLayout.Microphone(group):GridLayout.Segment(group,id-100),Enabled=enabled,DeviceKey=card.Id});
+                        rows.Add(new PopupControl {Id=id,Text="音源，"+(id==100?"输出到扬声器":id==101?"输出到耳机":Localization.T("popup.audio.mic_mute","Windows 麦克风静音")),Rect=id==102?GridLayout.Microphone(group):GridLayout.Segment(group,id-100),Enabled=enabled,DeviceKey=card.Id});
                     }
                     if(card.AudioOnly)QualifyAudioCard(rows,UiState.AudioCard(owner.Audio,DeviceSettings.Current,owner.Headset,owner.WirelessDevices));
                 }else if(group.ShowcaseAudio&&card.Showcase!=null){
@@ -661,13 +738,14 @@ namespace AtkBatteryTray {
                         var stage=card.Dpi.Stages[i];
                         rows.Add(new PopupControl {Id=10+i,Rect=hit,Text=card.Name+" DPI "+stage.XDpi+(stage.XDpi==stage.YDpi?"":"，Y "+stage.YDpi),DeviceKey=card.Id});
                     }
-                    else {if(card.Device==null||card.Device.Dpi==null)continue;var dpi=card.Device.Dpi;int[] effStages=WirelessLayout.EffectiveDpiStages(card.Device);if(effStages==null||i>=effStages.Length)continue;int value=effStages[i];int hwIdx=WirelessLayout.HardwareStageIndex(card.Device,i,value);bool canEdit=dpi.CanEditCustomValue(card.Device,dpi.TargetToken);string dpiDetail=canEdit?"左键切档 · 右键或双击就地修改数值":(WirelessLayout.HasCustomDpiStages(card.Device)?"自定义快捷 DPI 档位":(dpi.StageSource=="quick"?"软件快捷值，不代表设备板载预设":"设备板载DPI档位"));rows.Add(new PopupControl {Id=WirelessLayout.DpiActionId(layout.All.IndexOf(card),i),DpiValue=value,StageIndex=hwIdx,TargetToken=dpi.TargetToken,DeviceKey=card.Id,Rect=hit,Text=card.Name+"，设置"+WirelessLayout.DpiLabel(card.Device)+"为 "+value,Value=value+" DPI",Detail=dpiDetail,Enabled=owner.CanSetWirelessDpi(card.Id,dpi.TargetToken)});}
+                    else {if(card.Device==null||card.Device.Dpi==null)continue;var dpi=card.Device.Dpi;int[] effStages=WirelessLayout.EffectiveDpiStages(card.Device);if(effStages==null||i>=effStages.Length)continue;int value=effStages[i];int hwIdx=WirelessLayout.HardwareStageIndex(card.Device,i,value);bool canEdit=dpi.CanEditCustomValue(card.Device,dpi.TargetToken);string dpiDetail=canEdit?"左键切档 · 右键或双击就地修改数值":(WirelessLayout.HasCustomDpiStages(card.Device)?"自定义快捷 DPI 档位":(dpi.StageSource=="quick"?"软件快捷值，不代表设备板载预设":Localization.T("popup.dpi.onboard_hint","设备板载 DPI 档位")));rows.Add(new PopupControl {Id=WirelessLayout.DpiActionId(layout.All.IndexOf(card),i),DpiValue=value,StageIndex=hwIdx,TargetToken=dpi.TargetToken,DeviceKey=card.Id,Rect=hit,Text=card.Name+"，设置"+WirelessLayout.DpiLabel(card.Device)+"为 "+value,Value=value+" DPI",Detail=dpiDetail,Enabled=owner.CanSetWirelessDpi(card.Id,dpi.TargetToken)});}
                 }
                 for(int i=first;i<rows.Count;i++)rows[i].Viewport=layout.Grid.Viewport;
             }
             if(layout.HasVolume)AddMainVolume(rows,owner,nav,layout.VolumeRect,layout.VolumeCollapsed);
             AddSupporterStripControl(rows,layout);
             rows.Add(new PopupControl {Id=0,Text=Localization.T("popup.refresh_all","立即同步全部设备"),Rect=VisualDesign.FooterRefreshRect(layout.Footer)});rows.Add(new PopupControl {Id=1,Text=Localization.T("popup.more_options","更多选项"),Rect=VisualDesign.FooterMoreRect(layout.Footer)});
+            AddFooterUtilityControls(rows,layout.Footer,layout.Paged,layout.HasCompactSupporterBadge?layout.CompactSupporterRect:RectangleF.Empty);
             AddReaderNotice(rows,owner,layout);
             if(layout.Paged){rows.Add(new PopupControl {Id=902,Text=Localization.T("popup.prev_devices","上一组设备"),Rect=VisualDesign.FooterPageRect(layout.Footer,false),Enabled=layout.Start>0});rows.Add(new PopupControl {Id=903,Text=Localization.T("popup.next_devices","下一组设备"),Rect=VisualDesign.FooterPageRect(layout.Footer,true),Enabled=layout.End<layout.All.Count});}
             return rows;
@@ -716,28 +794,158 @@ namespace AtkBatteryTray {
             if(enabled&&!isChecked&&!dark&&!VisualDesign.HighContrast)using(var pen=new Pen(palette.Muted,1))g.DrawEllipse(pen,knob);
         }
 
+        internal static void EvaluatePageTransition(PopupNavigation nav,float? elapsedMsOverride,out float offsetX,out float alpha) {
+            offsetX=0f;alpha=1f;
+            if(nav==null||nav.TransitionDirection==0||Reduced||!SharedMotionDriver.MotionEnabled)return;
+            float elapsedMs;
+            if(elapsedMsOverride.HasValue){
+                elapsedMs=elapsedMsOverride.Value;
+            }else{
+                if(nav.TransitionStartTicks<=0)return;
+                elapsedMs=(float)((Stopwatch.GetTimestamp()-nav.TransitionStartTicks)*1000.0/Math.Max(1L,Stopwatch.Frequency));
+            }
+            if(elapsedMs<0f)elapsedMs=0f;
+            if(elapsedMs>=PopupNavigation.TransitionDurationMs)return;
+            float rawSpring=SpringChannel.EvaluateStepResponse(elapsedMs/1000f,SpringParams.Snappy);
+            float endSpring=Math.Max(0.85f,SpringChannel.EvaluateStepResponse(PopupNavigation.TransitionDurationMs/1000f,SpringParams.Snappy));
+            float p=Math.Max(0f,Math.Min(1f,rawSpring/endSpring));
+            offsetX=nav.TransitionDirection*(1f-p)*10f;
+            alpha=Math.Max(0.15f,Math.Min(1f,0.15f+0.85f*p));
+        }
+
+        internal static bool HandleEscapeKey(PopupNavigation nav,Action closeAction) {
+            if(nav!=null&&nav.Page!=PopupPage.Main){
+                nav.Back();
+                return false;
+            }
+            if(closeAction!=null)closeAction();
+            return true;
+        }
+
+        internal static string FormatBatterySummary(TrayContext owner) {
+            if(owner==null)return "";
+            var pref=DeviceSettings.Current;
+            var parts=new List<string>();
+            DateTime now=owner.ClockNow;
+            bool mouseHidden=pref!=null&&pref.HiddenDeviceIds!=null&&pref.HiddenDeviceIds.Contains("native:mouse");
+            if(owner.NativeMousePresent&&!mouseHidden){
+                var mv=UiState.Mouse(owner.Current,owner.LastGood,now,owner.NativeMouseLastInputUtc);
+                if(mv!=null&&mv.Percent.HasValue){
+                    string name=owner.EffectiveNativeMouseName(pref);
+                    parts.Add(FormatSingleDeviceSummary(name,mv));
+                }
+            }
+            bool headsetHidden=pref!=null&&pref.HiddenDeviceIds!=null&&pref.HiddenDeviceIds.Contains("native:headset");
+            if(VisualDesign.ShouldShowHeadset(owner.Headset)&&!headsetHidden){
+                var hv=UiState.Headset(owner.Headset,now);
+                if(hv!=null&&hv.Percent.HasValue){
+                    string name=pref!=null&&!String.IsNullOrWhiteSpace(pref.HeadsetAlias)?pref.HeadsetAlias:"耳机";
+                    parts.Add(FormatSingleDeviceSummary(name,hv));
+                }
+            }
+            var wireless=owner.WirelessDevices;
+            if(wireless!=null){
+                for(int i=0;i<wireless.Length;i++){
+                    var d=wireless[i];
+                    if(d==null||String.IsNullOrEmpty(d.Id))continue;
+                    if(pref!=null&&pref.HiddenDeviceIds!=null&&pref.HiddenDeviceIds.Contains(d.Id))continue;
+                    var wv=owner.ViewWirelessDevice(d,now);
+                    if(wv==null||!wv.Percent.HasValue)continue;
+                    string alias=null;
+                    if(pref!=null&&pref.DeviceAliases!=null)pref.DeviceAliases.TryGetValue(d.Id,out alias);
+                    string name=!String.IsNullOrWhiteSpace(alias)?alias:(String.IsNullOrWhiteSpace(d.Name)?d.Id:d.Name);
+                    parts.Add(FormatSingleDeviceSummary(name,wv));
+                }
+            }
+            return String.Join(" | ",parts.ToArray());
+        }
+
+        static string FormatSingleDeviceSummary(string name,BatteryView view) {
+            string val=(view.Approximate?"≈":"")+view.Percent.Value+"%";
+            if(view.Fresh&&view.Charging)return name+" "+val+" (充电)";
+            if(!view.Fresh)return name+" "+val+" (缓存)";
+            return name+" "+val;
+        }
+
+        internal static bool ExecuteCopySummary(TrayContext owner,Action<string> copyOverride,PopupNavigation nav,out string notice) {
+            string summary=FormatBatterySummary(owner);
+            if(String.IsNullOrEmpty(summary)){
+                notice=Localization.T("popup.copy.empty","暂无可复制的设备电量");
+                if(nav!=null)nav.Notice=notice;
+                return false;
+            }
+            bool copied=false;
+            try{
+                if(copyOverride!=null){copyOverride(summary);copied=true;}
+                else{Clipboard.SetText(summary);copied=true;}
+            }catch(Exception ex){
+                SafeDiagnostic.Transition("popup_copy_summary","clipboard:"+ex.GetType().Name);
+            }
+            notice=copied?Localization.T("popup.copy.copied","已复制电量摘要"):Localization.T("popup.copy.empty","暂无可复制的设备电量");
+            if(nav!=null)nav.Notice=notice;
+            return copied;
+        }
+
         internal static void Paint(Graphics g,TrayContext owner,PopupNavigation nav,List<PopupControl> controls,bool dark,int hover,int pressed,int focus) {
             if(g==null||owner==null||nav==null||controls==null)return;
+            PopupHostBridge.RecordFocus(focus);
             Size size=SizeFor(controls);var palette=ThemePalette.Current(dark);var fg=palette.Foreground;var muted=palette.Muted;var blue=palette.Accent;
             g.SmoothingMode=SmoothingMode.AntiAlias;g.PixelOffsetMode=PixelOffsetMode.HighQuality;g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
             VisualDesign.DrawSurface(g,new RectangleF(.5f,.5f,size.Width-1,size.Height-1),dark);
+            float slideX,fadeAlpha;
+            EvaluatePageTransition(nav,null,out slideX,out fadeAlpha);
+            bool useTransitionFade=!InteractionLayout.Measuring&&fadeAlpha<0.995f&&size.Width>0&&size.Height>0;
+            if(useTransitionFade){
+                using(var layer=new Bitmap(size.Width,size.Height,PixelFormat.Format32bppPArgb))
+                using(var lg=Graphics.FromImage(layer)){
+                    lg.Clear(Color.Transparent);
+                    lg.SmoothingMode=SmoothingMode.AntiAlias;lg.PixelOffsetMode=PixelOffsetMode.HighQuality;lg.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                    lg.TranslateTransform(slideX,0f);
+                    PaintSubpageContent(lg,owner,nav,controls,size,palette,dark,hover,pressed,focus);
+                    using(var attrs=new ImageAttributes()){
+                        var cm=new ColorMatrix();cm.Matrix33=fadeAlpha;
+                        attrs.SetColorMatrix(cm);
+                        g.DrawImage(layer,new Rectangle(0,0,size.Width,size.Height),0,0,layer.Width,layer.Height,GraphicsUnit.Pixel,attrs);
+                    }
+                }
+                return;
+            }
+            var saved=g.Save();
+            try{
+                if(Math.Abs(slideX)>0.05f)g.TranslateTransform(slideX,0f);
+                PaintSubpageContent(g,owner,nav,controls,size,palette,dark,hover,pressed,focus);
+            }finally{g.Restore(saved);}
+        }
+
+        static void PaintSubpageContent(Graphics g,TrayContext owner,PopupNavigation nav,List<PopupControl> controls,Size size,ThemePalette palette,bool dark,int hover,int pressed,int focus) {
+            var fg=palette.Foreground;var muted=palette.Muted;var blue=palette.Accent;
             var card=new RectangleF(.5f,.5f,size.Width-1,size.Height-1);
             var feedbackState=new PanelFeedback {HoverAction=hover,PressedAction=pressed,KeyboardFocus=focus};
             bool backActive=hover==6||pressed==6||focus==6;
             int backTop=VisualDesign.LargeFont?7:5;
             InteractionLayout.Paint(g,card,new RectangleF(8,backTop,34,34),6,feedbackState,dark,false,delegate{VisualDesign.DrawSymbol(g,"back",new RectangleF(17,backTop+9,16,16),VisualDesign.HighContrast&&backActive?palette.SelectedForeground:muted);});
             bool hasHeaderAction=nav.Page==PopupPage.VolumeMixer||(nav.Page==PopupPage.Audio&&nav.AudioDeviceKey==null);
+            var pinRect=SubpagePinRect();
+            bool pinActive=hover==PinToggleActionId||pressed==PinToggleActionId||focus==PinToggleActionId;
+            bool pinned=PopupHostBridge.IsActivePopupPinned();
+            if(pinned&&!VisualDesign.HighContrast){
+                CompactRenderer.Fill(g,new RectangleF(pinRect.X+2f,pinRect.Y+2f,pinRect.Width-4f,pinRect.Height-4f),Color.FromArgb(dark?48:28,blue),7f);
+            }
+            InteractionLayout.Paint(g,card,pinRect,PinToggleActionId,feedbackState,dark,false,delegate{
+                Color pinColor=VisualDesign.HighContrast&&pinActive?palette.SelectedForeground:(pinned?blue:muted);
+                VisualDesign.DrawSymbol(g,pinned?"pin-filled":"pin",new RectangleF(pinRect.X+9,pinRect.Y+9,16,16),pinColor);
+            });
             if(hasHeaderAction) {
                 int hdrId=nav.Page==PopupPage.VolumeMixer?VolumeMixerRefreshId:VolumeMixerEntryId;
                 string hdrIcon=nav.Page==PopupPage.VolumeMixer?"refresh":"mixer";
-                var hdrRect=new RectangleF(size.Width-42,backTop,34,34);
+                var hdrRect=SubpageAuxRect(true);
                 bool hdrActive=hover==hdrId||pressed==hdrId||focus==hdrId;
                 InteractionLayout.Paint(g,card,hdrRect,hdrId,feedbackState,dark,false,delegate{VisualDesign.DrawSymbol(g,hdrIcon,new RectangleF(hdrRect.X+9,hdrRect.Y+9,16,16),VisualDesign.HighContrast&&hdrActive?palette.SelectedForeground:muted);});
             }
-            VisualDesign.DrawLabel(g,Title(nav),new RectangleF(45,VisualDesign.LargeFont?10:9,size.Width-(hasHeaderAction?96:60),VisualDesign.LargeFont?28:26),VisualDesign.HeadingFontSize,true,fg,StringAlignment.Near);
+            VisualDesign.DrawLabel(g,Title(nav),new RectangleF(45,VisualDesign.LargeFont?10:9,size.Width-(hasHeaderAction?132:96),VisualDesign.LargeFont?28:26),VisualDesign.HeadingFontSize,true,fg,StringAlignment.Near);
             foreach(var row in controls) {
                 if(row==null)continue;
-                if(row.Id==6||row.Id==VolumeMixerRefreshId||(nav.Page==PopupPage.Audio&&row.Id==VolumeMixerEntryId)||(row.Id>=SessionMuteIdBase&&row.Id<SessionMuteIdBase+64)||(row.Id>=SessionRouteIdBase&&row.Id<SessionRouteIdBase+64))continue;
+                if(row.Id==6||row.Id==PinToggleActionId||row.Id==VolumeMixerRefreshId||(nav.Page==PopupPage.Audio&&row.Id==VolumeMixerEntryId)||(row.Id>=SessionMuteIdBase&&row.Id<SessionMuteIdBase+64)||(row.Id>=SessionRouteIdBase&&row.Id<SessionRouteIdBase+64))continue;
                 if(row.Section){VisualDesign.DrawLabel(g,row.Text,new RectangleF(row.Rect.X+6,row.Rect.Y+SectionTopGap,row.Rect.Width-12,row.Rect.Height-SectionTopGap),VisualDesign.SubtitleFontSize,false,muted,StringAlignment.Near);continue;}
                 var rect=row.Rect;bool highlighted=row.Id>=0&&(row.Id==hover||row.Id==focus||row.Id==pressed);
                 if(row.Selected)CompactRenderer.Fill(g,rect,palette.Selected,VisualDesign.SelectionRadius);
@@ -890,11 +1098,201 @@ namespace AtkBatteryTray {
             var feedback=owner.GetFeedback();bool failure=false;
             if(String.IsNullOrEmpty(notice)&&(nav.Page==PopupPage.Audio||nav.Page==PopupPage.VolumeMixer)&&!String.IsNullOrEmpty(feedback.AudioFailure)){notice=feedback.AudioFailure;failure=true;}
             if(String.IsNullOrEmpty(notice)&&nav.Page==PopupPage.VolumeMixer&&!String.IsNullOrEmpty(feedback.SessionNotice))notice=feedback.SessionNotice;
-            if(String.IsNullOrEmpty(notice)&&nav.Page==PopupPage.Audio&&feedback.ShowPendingHints&&(!String.IsNullOrEmpty(feedback.PendingOutput)||feedback.MicrophonePending))notice=Localization.T("popup.audio.pending_notice","等待Windows确认…");
+            if(String.IsNullOrEmpty(notice)&&nav.Page==PopupPage.Audio&&feedback.ShowPendingHints&&(!String.IsNullOrEmpty(feedback.PendingOutput)||feedback.MicrophonePending))notice=Localization.T("popup.audio.pending_notice","等待 Windows 确认…");
             bool hasMixerSessions=nav.Page==PopupPage.VolumeMixer&&controls.Exists(delegate(PopupControl c){return c!=null&&c.Slider&&!String.IsNullOrEmpty(c.SessionKey);});
             bool hasMixerRoutePills=hasMixerSessions&&controls.Exists(delegate(PopupControl c){return c!=null&&c.Id>=SessionRouteIdBase&&c.Id<SessionRouteIdBase+64;});
-            if(String.IsNullOrEmpty(notice))notice=nav.Page==PopupPage.Audio?Localization.T("popup.audio.mic_footer","静音状态来自Windows麦克风端点"):nav.Page==PopupPage.VolumeMixer?(hasMixerSessions?(hasMixerRoutePills?Localization.T("popup.mixer.footer_routes","点图标静音 · 点右侧设备标签独立指定输出"):Localization.T("popup.mixer.footer_mute","仅显示发声应用 · 点左侧图标静音")):""):"";
+            if(String.IsNullOrEmpty(notice))notice=nav.Page==PopupPage.Audio?Localization.T("popup.audio.mic_footer","静音状态来自 Windows 麦克风端点"):nav.Page==PopupPage.VolumeMixer?(hasMixerSessions?(hasMixerRoutePills?Localization.T("popup.mixer.footer_routes","点图标静音 · 点右侧设备标签独立指定输出"):Localization.T("popup.mixer.footer_mute","仅显示发声应用 · 点左侧图标静音")):""):"";
             VisualDesign.DrawLabel(g,notice,new RectangleF(13,size.Height-(VisualDesign.LargeFont?28:25),size.Width-26,VisualDesign.LargeFont?22:20),VisualDesign.SubtitleFontSize,false,failure?ThemePalette.LevelColor(10,dark):muted,StringAlignment.Near);
+        }
+    }
+
+    // Attaches Bob-style Pin-on-Top, silent battery summary copy toast, and refresh sync animation
+    // to the active tray Details popup without modifying TrayApp.cs. Zero idle timers when settled.
+    internal static class PopupHostBridge {
+        sealed class HostAttachment : IMessageFilter {
+            internal readonly Details Form;
+            internal readonly TrayContext Owner;
+            internal System.Windows.Forms.Timer ToastTimer;
+            internal string ActiveToast;
+            internal bool ActiveToastPositive;
+            internal bool Disposed;
+            internal HostAttachment(Details form,TrayContext owner) {
+                Form=form;Owner=owner;
+            }
+            public bool PreFilterMessage(ref Message m) {
+                if(Disposed||Form==null||Form.IsDisposed||!Form.Visible)return false;
+                if(m.Msg==0x0100&&Form.IsHandleCreated&&m.HWnd==Form.Handle) {
+                    Keys key=(Keys)(m.WParam.ToInt64()&0xFFFF);
+                    if(key==Keys.Enter||key==Keys.Space) {
+                        int focused=LastFocusedId;
+                        if(focused==PopupPages.PinToggleActionId) {
+                            TogglePin(Form);
+                            return true;
+                        }
+                        if(focused==PopupPages.CopySummaryActionId) {
+                            CopySummary(Form,Owner);
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+        }
+
+        static readonly ConditionalWeakTable<Details,HostAttachment> Attachments=new ConditionalWeakTable<Details,HostAttachment>();
+        static readonly FieldInfo LastPresentedKeyField=typeof(Details).GetField("lastPresentedKey",BindingFlags.Instance|BindingFlags.NonPublic);
+        static readonly FieldInfo DpiScaleField=typeof(Details).GetField("dpiScale",BindingFlags.Instance|BindingFlags.NonPublic);
+        static readonly FieldInfo NavigationField=typeof(Details).GetField("navigation",BindingFlags.Instance|BindingFlags.NonPublic);
+        static readonly MethodInfo ControlsForPageMethod=typeof(Details).GetMethod("ControlsForPage",BindingFlags.Instance|BindingFlags.NonPublic);
+        static WeakReference activeDetailsRef;
+        static int lastFocusedId=-1;
+        internal static int LastFocusedId {get{return lastFocusedId;}}
+        internal static void RecordFocus(int focus){lastFocusedId=focus;}
+
+        internal static bool IsActivePopupPinned() {
+            var d=ActiveDetails();
+            return d!=null&&!d.IsDisposed&&d.IsPinnedOpen;
+        }
+
+        internal static string ActiveToastNotice(out bool positive) {
+            positive=false;
+            var d=ActiveDetails();
+            HostAttachment att;
+            if(d!=null&&!d.IsDisposed&&Attachments.TryGetValue(d,out att)&&att!=null&&!String.IsNullOrEmpty(att.ActiveToast)) {
+                positive=att.ActiveToastPositive;
+                return att.ActiveToast;
+            }
+            return null;
+        }
+
+        static Details ActiveDetails() {
+            if(activeDetailsRef!=null){
+                var cached=activeDetailsRef.Target as Details;
+                if(cached!=null&&!cached.IsDisposed)return cached;
+            }
+            try{
+                foreach(Form f in Application.OpenForms){
+                    var d=f as Details;
+                    if(d!=null&&!d.IsDisposed){activeDetailsRef=new WeakReference(d);return d;}
+                }
+            }catch(Exception ex){SafeDiagnostic.Transition("popup_bridge","scan_forms:"+ex.GetType().Name);}
+            return null;
+        }
+
+        internal static void EnsureAttached(TrayContext owner) {
+            if(owner==null)return;
+            try{
+                foreach(Form f in Application.OpenForms){
+                    var details=f as Details;
+                    if(details==null||details.IsDisposed)continue;
+                    activeDetailsRef=new WeakReference(details);
+                    HostAttachment existing;
+                    if(Attachments.TryGetValue(details,out existing))continue;
+                    Attach(details,owner);
+                }
+            }catch(Exception ex){SafeDiagnostic.Transition("popup_bridge","ensure_attach:"+ex.GetType().Name);}
+        }
+
+        internal static void Attach(Details details,TrayContext owner) {
+            if(details==null||details.IsDisposed)return;
+            HostAttachment existing;
+            if(Attachments.TryGetValue(details,out existing))return;
+            var att=new HostAttachment(details,owner);
+            Attachments.Add(details,att);
+            activeDetailsRef=new WeakReference(details);
+            try{Application.AddMessageFilter(att);}catch(Exception ex){SafeDiagnostic.Transition("popup_bridge","add_filter:"+ex.GetType().Name);}
+            details.MouseUp+=delegate(object sender,MouseEventArgs e){
+                if(e.Button!=MouseButtons.Left||details.IsDisposed||details.IsClosing)return;
+                HandlePointerUp(details,owner,e.Location);
+            };
+            details.Deactivate+=delegate{
+                if(!details.IsDisposed&&details.IsPinnedOpen){
+                    details.TopMost=true;
+                    details.CancelDeferredDeactivation();
+                }
+            };
+            details.Disposed+=delegate{
+                att.Disposed=true;
+                if(att.ToastTimer!=null){att.ToastTimer.Stop();att.ToastTimer.Dispose();att.ToastTimer=null;}
+                try{Application.RemoveMessageFilter(att);}catch(Exception ex){SafeDiagnostic.Transition("popup_bridge","rem_filter:"+ex.GetType().Name);}
+            };
+        }
+
+        static void HandlePointerUp(Details details,TrayContext owner,Point clientPoint) {
+            float scale=1f;
+            if(DpiScaleField!=null){
+                try{scale=Math.Max(1f,(float)DpiScaleField.GetValue(details));}catch(Exception ex){SafeDiagnostic.Transition("popup_bridge","dpi_read:"+ex.GetType().Name);}
+            }
+            PointF logical=UiState.LogicalPoint(clientPoint,scale);
+            PopupNavigation nav=NavigationField!=null?NavigationField.GetValue(details) as PopupNavigation:null;
+            List<PopupControl> controls=null;
+            if(ControlsForPageMethod!=null){
+                try{controls=ControlsForPageMethod.Invoke(details,null) as List<PopupControl>;}catch(Exception ex){SafeDiagnostic.Transition("popup_bridge","controls_read:"+ex.GetType().Name);}
+            }
+            var hit=PopupPages.Hit(controls,logical);
+            if(hit!=null){
+                if(hit.Id==PopupPages.PinToggleActionId){TogglePin(details);return;}
+                if(hit.Id==PopupPages.CopySummaryActionId){CopySummary(details,owner);return;}
+                if(hit.Id==0){CompactRenderer.TriggerRefreshSync(details);return;}
+            }
+            if(nav!=null&&nav.Page==PopupPage.Main&&PopupPages.MainHeaderPinHotspot().Contains(logical)){
+                TogglePin(details);
+                return;
+            }
+            if(nav!=null&&nav.Page!=PopupPage.Main&&PopupPages.SubpagePinRect().Contains(logical)){
+                TogglePin(details);
+            }
+        }
+
+        internal static bool TogglePin(Details details) {
+            if(details==null||details.IsDisposed)return false;
+            bool next=!details.IsPinnedOpen;
+            details.SetPinnedOpen(next);
+            if(next){
+                details.TopMost=true;
+                details.CancelDeferredDeactivation();
+            }
+            ShowTransientToast(details,next?Localization.T("popup.pin.pinned_notice","已钉住 · 按 Esc 随时收起"):Localization.T("popup.pin.unpinned_notice","已取消钉住"),next);
+            return next;
+        }
+
+        internal static bool CopySummary(Details details,TrayContext owner,Action<string> copyOverride=null) {
+            if(details==null||details.IsDisposed)return false;
+            PopupNavigation nav=NavigationField!=null?NavigationField.GetValue(details) as PopupNavigation:null;
+            string notice;
+            bool ok=PopupPages.ExecuteCopySummary(owner,copyOverride,nav,out notice);
+            ShowTransientToast(details,notice,ok);
+            return ok;
+        }
+
+        internal static void ShowTransientToast(Details details,string text,bool positive) {
+            if(details==null||details.IsDisposed)return;
+            HostAttachment att;
+            if(!Attachments.TryGetValue(details,out att))return;
+            att.ActiveToast=text;
+            att.ActiveToastPositive=positive;
+            if(att.ToastTimer==null){
+                att.ToastTimer=new System.Windows.Forms.Timer {Interval=1700};
+                att.ToastTimer.Tick+=delegate{
+                    if(att.ToastTimer!=null)att.ToastTimer.Stop();
+                    att.ActiveToast=null;
+                    att.ActiveToastPositive=false;
+                    if(!details.IsDisposed&&!details.IsClosing){
+                        ForceLayeredRepaint(details);
+                    }
+                };
+            }
+            att.ToastTimer.Stop();
+            att.ToastTimer.Start();
+            ForceLayeredRepaint(details);
+        }
+
+        internal static void ForceLayeredRepaint(Details details) {
+            if(details==null||details.IsDisposed)return;
+            if(LastPresentedKeyField!=null){
+                try{LastPresentedKeyField.SetValue(details,null);}catch(Exception ex){SafeDiagnostic.Transition("popup_bridge","key_reset:"+ex.GetType().Name);}
+            }
+            details.Invalidate();
         }
     }
 }

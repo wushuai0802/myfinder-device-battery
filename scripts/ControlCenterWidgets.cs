@@ -2176,27 +2176,46 @@ namespace AtkBatteryTray {
                 CompactRenderer.DrawLabel(g, firstLocal.ToString(fmt), new RectangleF(plot.Left, plot.Bottom + 5f, 90f, 14f), 9.5f, false, muted, StringAlignment.Near);
                 CompactRenderer.DrawLabel(g, lastLocal.ToString(fmt), new RectangleF(plot.Right - 90f, plot.Bottom + 5f, 90f, 14f), 9.5f, false, muted, StringAlignment.Far);
 
-                // Hover crosshair + tooltip pill
+                // High-contrast crosshair (vertical + horizontal) + Y-axis value readout pill + tooltip pill
                 if (hoverIndex >= 0 && hoverIndex < coords.Length) {
                     var hp = coords[hoverIndex];
                     var hpt = points[hoverIndex];
-                    using (var crossPen = new Pen(Color.FromArgb(dark ? 110 : 95, palette.Foreground), 1f) { DashStyle = DashStyle.Dash }) {
+                    Color crossCol = VisualDesign.HighContrast
+                        ? palette.Foreground
+                        : Color.FromArgb(dark ? 155 : 130, palette.Foreground);
+                    using (var crossPen = new Pen(crossCol, 1f) { DashStyle = DashStyle.Dash }) {
                         g.DrawLine(crossPen, hp.X, plot.Top, hp.X, plot.Bottom);
+                        g.DrawLine(crossPen, plot.Left, hp.Y, plot.Right, hp.Y);
+                    }
+                    Color dotCol = hpt.Charging ? chargeCol : stroke;
+                    if (!VisualDesign.HighContrast) {
+                        using (var halo = new SolidBrush(Color.FromArgb(dark ? 74 : 52, dotCol))) {
+                            g.FillEllipse(halo, hp.X - 7.5f, hp.Y - 7.5f, 15f, 15f);
+                        }
                     }
                     using (var outer = new SolidBrush(palette.Card))
-                    using (var inner = new SolidBrush(hpt.Charging ? chargeCol : stroke)) {
-                        g.FillEllipse(outer, hp.X - 4.5f, hp.Y - 4.5f, 9f, 9f);
-                        g.FillEllipse(inner, hp.X - 3f, hp.Y - 3f, 6f, 6f);
+                    using (var inner = new SolidBrush(dotCol)) {
+                        g.FillEllipse(outer, hp.X - 4.8f, hp.Y - 4.8f, 9.6f, 9.6f);
+                        g.FillEllipse(inner, hp.X - 3.2f, hp.Y - 3.2f, 6.4f, 6.4f);
                     }
+                    // High-contrast Y-axis snapped percent badge
+                    var yTagRect = new RectangleF(1f, Math.Max(plot.Top - 3f, Math.Min(plot.Bottom - 13f, hp.Y - 7.5f)), Math.Max(26f, plot.Left - 4f), 15f);
+                    Color yTagBg = VisualDesign.HighContrast ? SystemColors.Highlight : (dark ? palette.Foreground : Color.FromArgb(24, 30, 40));
+                    Color yTagFg = VisualDesign.HighContrast ? SystemColors.HighlightText : (dark ? Color.FromArgb(20, 24, 30) : Color.White);
+                    CompactRenderer.Fill(g, yTagRect, yTagBg, 4f);
+                    CompactRenderer.DrawTabularLabel(g, hpt.Percent + "%", yTagRect, 9.5f, true, yTagFg, StringAlignment.Center, StringTrimming.None);
+
                     string tip = BatteryHistoryStore.FromUnixMs(hpt.TimestampMs).ToLocalTime().ToString(fmt) + " · " + hpt.Percent + "%" + (hpt.Charging ? " 充电中" : "");
-                    float tipW = Math.Min(plot.Width, Math.Max(82f, tip.Length * 7.2f + 14f));
-                    float tipH = 20f;
+                    float tipW = Math.Min(plot.Width, Math.Max(86f, tip.Length * 7.2f + 16f));
+                    float tipH = 21f;
                     float tipX = Math.Max(plot.Left, Math.Min(plot.Right - tipW, hp.X - tipW / 2f));
-                    float tipY = hp.Y > plot.Top + 26f ? hp.Y - tipH - 7f : hp.Y + 8f;
+                    float tipY = hp.Y > plot.Top + 28f ? hp.Y - tipH - 8f : hp.Y + 9f;
                     var tipRect = new RectangleF(tipX, tipY, tipW, tipH);
-                    CompactRenderer.Fill(g, tipRect, VisualDesign.HighContrast ? SystemColors.Highlight : palette.RaisedSurface, 6f);
-                    using (var tp = VisualDesign.RoundRect(tipRect.X, tipRect.Y, tipRect.Width, tipRect.Height, 6f))
-                    using (var border = new Pen(VisualDesign.HighContrast ? SystemColors.HighlightText : palette.Border, 1f)) g.DrawPath(border, tp);
+                    Color tipBg = VisualDesign.HighContrast ? SystemColors.Highlight : (dark ? Color.FromArgb(240, 26, 30, 38) : Color.FromArgb(246, 255, 255, 255));
+                    Color tipBorder = VisualDesign.HighContrast ? SystemColors.HighlightText : Color.FromArgb(dark ? 165 : 140, dotCol);
+                    CompactRenderer.Fill(g, tipRect, tipBg, 6.5f);
+                    using (var tp = VisualDesign.RoundRect(tipRect.X, tipRect.Y, tipRect.Width, tipRect.Height, 6.5f))
+                    using (var border = new Pen(tipBorder, 1.1f)) g.DrawPath(border, tp);
                     CompactRenderer.DrawLabel(g, tip, tipRect, 11f, true, VisualDesign.HighContrast ? SystemColors.HighlightText : palette.Foreground, StringAlignment.Center);
                 }
                 }
@@ -2807,7 +2826,13 @@ namespace AtkBatteryTray {
                         using (var pen = new Pen(palette.Foreground, isSelected ? 2f : 1f)) g.DrawPath(pen, path);
                     } else if (isSelected) {
                         Color selBorder = isCharging ? chargeCol : palette.Accent;
-                        using (var pen = new Pen(Color.FromArgb(dark ? 210 : 195, selBorder), 1.5f)) g.DrawPath(pen, path);
+                        // Dual-layer soft glowing focus ring for selected state
+                        var outerRingRect = new RectangleF(rect.X - 0.8f, rect.Y - 0.8f, rect.Width + 1.6f, rect.Height + 1.6f);
+                        using (var outerRing = VisualDesign.RoundRect(outerRingRect.X, outerRingRect.Y, outerRingRect.Width, outerRingRect.Height, 12.8f))
+                        using (var glowPen = new Pen(Color.FromArgb(dark ? 58 : 40, selBorder), 3.4f)) {
+                            g.DrawPath(glowPen, outerRing);
+                        }
+                        using (var pen = new Pen(Color.FromArgb(dark ? 225 : 210, selBorder), 1.5f)) g.DrawPath(pen, path);
                     } else if (!hasShowcaseAmbient || item.Hidden) {
                         Color baseB = isCharging ? chargeCol : palette.Border;
                         Color hoverTintB = isCharging ? chargeCol : palette.Accent;
@@ -2824,6 +2849,9 @@ namespace AtkBatteryTray {
                         }
                     }
                     if (Focused && ShowFocusCues) {
+                        if (!VisualDesign.HighContrast) {
+                            using (var fGlow = new Pen(Color.FromArgb(dark ? 54 : 38, palette.Accent), 3.2f)) g.DrawPath(fGlow, path);
+                        }
                         using (var fp = new Pen(VisualDesign.HighContrast ? SystemColors.Highlight : palette.Accent, 1.5f)) g.DrawPath(fp, path);
                     }
                 }
@@ -2833,13 +2861,14 @@ namespace AtkBatteryTray {
                 Color accent = pct.HasValue && isFresh ? (isCharging ? chargeCol : ThemePalette.LevelColor(pct, dark)) : palette.Muted;
                 var stageRect = new RectangleF(10f, 12f, Math.Max(40f, lw - 20f), 94f);
                 bool dimmedImage = isOffline || item.Hidden;
+                float imgParallax = (!forOffscreenFade && SharedMotionDriver.MotionEnabled && !PopupPages.Reduced && ht > 0.005f) ? ht : 0f;
                 bool drewCardImage = previewCardBitmap != null
-                    ? CustomDeviceCardImageStore.TryDrawBitmapInStage(g, previewCardBitmap, previewCardHasTransparency, stageRect, 8f, previewCardFitOverride, dark, palette, isCharging, dimmedImage)
-                    : (!String.IsNullOrEmpty(item.Key) && CustomDeviceCardImageStore.TryDrawCardImage(g, item.Key, stageRect, 8f, null, dark, palette, isCharging, dimmedImage));
+                    ? CustomDeviceCardImageStore.TryDrawBitmapInStage(g, previewCardBitmap, previewCardHasTransparency, stageRect, 8f, previewCardFitOverride, dark, palette, isCharging, dimmedImage, imgParallax)
+                    : (!String.IsNullOrEmpty(item.Key) && CustomDeviceCardImageStore.TryDrawCardImage(g, item.Key, stageRect, 8f, null, dark, palette, isCharging, dimmedImage, imgParallax));
 
                 if (drewCardImage) {
                     if (!isShowcase) {
-                        DrawFloatingBatteryPill(g, stageRect, pct, isFresh, isCharging, accent, secondary);
+                        DrawFloatingBatteryPill(g, stageRect, item.Kind, pct, isFresh, isCharging, accent, secondary);
                     }
                 } else if (isShowcase) {
                     // Pure Device Wall pedestal (no empty battery ring, no placeholder dash)
@@ -2988,14 +3017,17 @@ namespace AtkBatteryTray {
                     CompactRenderer.DrawSymbol(g, "more", new RectangleF(menuR.X + 7f, menuR.Y + 7f, 16f, 16f), menuFg);
                 }
 
-                // Centered Icon badge + Device Name (measured precisely so short and long names stay optically centered)
-                float titleY = 112f;
-                float iconBoxSize = 24f;
-                float maxNameW = Math.Max(60f, lw - 52f);
-                float measuredNameW = Math.Min(maxNameW, Math.Max(32f, CompactRenderer.MeasureSingleLineWidth(g, item.Name ?? "", 13f, true) + 4f));
-                float rowW = iconBoxSize + 7f + measuredNameW;
-                float rowX = Math.Max(12f, (lw - rowW) / 2f);
-                var iconBox = new RectangleF(rowX, titleY, iconBoxSize, iconBoxSize);
+                // Optically centered [Icon] Title (accounts for icon visual weight vs text ascent)
+                float titleY = 113f;
+                float iconBoxSize = 22f;
+                float titleGap = 6.5f;
+                float maxNameW = Math.Max(56f, lw - 52f);
+                float rawNameW = CompactRenderer.MeasureSingleLineWidth(g, item.Name ?? "", 12.5f, true);
+                float measuredNameW = Math.Min(maxNameW, Math.Max(24f, rawNameW + 2f));
+                float rowW = iconBoxSize + titleGap + measuredNameW;
+                float opticalBias = rowW < lw - 32f ? 1.5f : 0f;
+                float rowX = Math.Max(12f, Math.Min(lw - 12f - rowW, (lw - rowW) / 2f + opticalBias));
+                var iconBox = new RectangleF(rowX, titleY + 0.5f, iconBoxSize, iconBoxSize);
                 Color tileFill = isCharging && !VisualDesign.HighContrast ? ThemePalette.Blend(palette.RaisedSurface, chargeCol, dark ? 28 : 18) : palette.RaisedSurface;
                 CompactRenderer.Fill(g, iconBox, tileFill, 6f);
                 if (!VisualDesign.HighContrast) {
@@ -3003,8 +3035,9 @@ namespace AtkBatteryTray {
                     using (var tpen = new Pen(isCharging ? Color.FromArgb(dark ? 95 : 110, chargeCol) : Color.FromArgb(dark ? 45 : 35, palette.Border), 1f)) g.DrawPath(tpen, tp);
                 }
                 Color symCol = isCharging ? chargeCol : (isFresh && ThemePalette.IsLow(item.Battery, warningThreshold) ? ThemePalette.LevelColor(10, dark) : (isOffline ? Color.FromArgb(160, secondary) : palette.Foreground));
-                CompactRenderer.DrawDeviceIcon(g, item.Key, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(iconBox.X + 4.5f, iconBox.Y + 4.5f, 15f, 15f), symCol, isOffline, true);
-                CompactRenderer.DrawLabel(g, item.Name, new RectangleF(iconBox.Right + 7f, titleY + 1f, Math.Max(40f, lw - iconBox.Right - 14f), 22f), 13f, true, isOffline ? secondary : palette.Foreground, StringAlignment.Near);
+                CompactRenderer.DrawDeviceIcon(g, item.Key, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(iconBox.X + 4f, iconBox.Y + 4f, 14f, 14f), symCol, isOffline, true);
+                float labelW = Math.Min(measuredNameW + 2f, Math.Max(32f, lw - (iconBox.Right + titleGap) - 12f));
+                CompactRenderer.DrawLabel(g, item.Name, new RectangleF(iconBox.Right + titleGap, titleY + 0.5f, labelW, 22f), 12.5f, true, isOffline ? secondary : palette.Foreground, StringAlignment.Near);
 
                 // Status pill / offline recency + MyFinder DPI badge (or Showcase pure subtitle & audio micro-controls)
                 float metaY = 142f;
@@ -3095,24 +3128,54 @@ namespace AtkBatteryTray {
                             }
                         }
                         using (var spPen = new Pen(Color.FromArgb(isOffline ? 120 : 225, sparkCol), 1.8f) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round }) {
+                            PointF? latestRightPoint = null;
                             for (int s = 0; s < segIdxs.Count; s++) {
                                 var segIds = segIdxs[s];
                                 if (segIds.Count < 2) continue;
                                 float segSpan = pts[segIds[segIds.Count - 1]].X - pts[segIds[0]].X;
                                 if (segSpan < 4f) continue;
-                                var arr = new PointF[segIds.Count];
+                                bool isLastSegment = (s == segIdxs.Count - 1);
+                                bool extendToNow = isLastSegment && !isOffline && pts[segIds[segIds.Count - 1]].X < sparkR.Right - 2f;
+                                var arr = new PointF[segIds.Count + (extendToNow ? 1 : 0)];
                                 for (int k = 0; k < segIds.Count; k++) arr[k] = pts[segIds[k]];
+                                if (extendToNow) {
+                                    float extY = pct.HasValue
+                                        ? (sparkR.Top + 2f + (1f - Math.Max(0, Math.Min(100, pct.Value)) / 100f) * (sparkR.Height - 4f))
+                                        : arr[segIds.Count - 1].Y;
+                                    arr[arr.Length - 1] = new PointF(sparkR.Right - 1.5f, extY);
+                                }
+                                latestRightPoint = arr[arr.Length - 1];
                                 if (!VisualDesign.HighContrast) {
                                     using (var area = new GraphicsPath()) {
                                         area.AddLines(arr);
                                         area.AddLine(arr[arr.Length - 1].X, sparkR.Bottom - 1f, arr[0].X, sparkR.Bottom - 1f);
                                         area.CloseFigure();
-                                        using (var grad = new LinearGradientBrush(sparkR, Color.FromArgb(dark ? 44 : 32, sparkCol), Color.FromArgb(0, sparkCol), LinearGradientMode.Vertical)) {
+                                        using (var grad = new LinearGradientBrush(sparkR, Color.FromArgb(dark ? 48 : 34, sparkCol), Color.FromArgb(0, sparkCol), LinearGradientMode.Vertical)) {
+                                            var cb = new ColorBlend(3);
+                                            cb.Positions = new[] { 0f, 0.72f, 1f };
+                                            cb.Colors = new[] {
+                                                Color.FromArgb(dark ? 48 : 34, sparkCol),
+                                                Color.FromArgb(dark ? 14 : 9, sparkCol),
+                                                Color.FromArgb(0, sparkCol)
+                                            };
+                                            grad.InterpolationColors = cb;
                                             g.FillPath(grad, area);
                                         }
                                     }
                                 }
                                 g.DrawLines(spPen, arr);
+                            }
+                            // Right-end 3px solid soft-glow dot at current moment
+                            if (latestRightPoint.HasValue) {
+                                var ep = latestRightPoint.Value;
+                                if (!VisualDesign.HighContrast) {
+                                    using (var glowBrush = new SolidBrush(Color.FromArgb(dark ? 88 : 64, sparkCol))) {
+                                        g.FillEllipse(glowBrush, ep.X - 3.6f, ep.Y - 3.6f, 7.2f, 7.2f);
+                                    }
+                                }
+                                using (var coreBrush = new SolidBrush(VisualDesign.HighContrast ? palette.Foreground : sparkCol)) {
+                                    g.FillEllipse(coreBrush, ep.X - 1.5f, ep.Y - 1.5f, 3f, 3f);
+                                }
                             }
                         }
                     }
@@ -3226,45 +3289,69 @@ namespace AtkBatteryTray {
             }
         }
 
-        void DrawFloatingBatteryPill(Graphics g, RectangleF stageRect, int? pct, bool isFresh, bool isCharging, Color accent, Color secondary) {
+        internal static RectangleF ComputeFloatingPillRect(RectangleF stageRect, string kind, float pillW, float pillH) {
+            float safeW = Math.Min(Math.Max(28f, stageRect.Width - 10f), pillW);
+            float safeH = Math.Min(Math.Max(18f, stageRect.Height - 8f), pillH);
+            string k = (kind ?? "").Trim().ToLowerInvariant();
+            if (k == "keyboard" || k == "gamepad" || k == "speaker") {
+                // Wide-body silhouettes span left-to-right across the middle; anchor centered at the bottom apron
+                // to avoid colliding with keycaps, grips or corner chrome.
+                float cx = stageRect.X + (stageRect.Width - safeW) / 2f;
+                float cy = stageRect.Bottom - safeH - 2.5f;
+                return new RectangleF(Math.Max(stageRect.Left + 5f, cx), Math.Max(stageRect.Top + 4f, cy), safeW, safeH);
+            }
+            if (k == "mouse") {
+                // Angled mice often extend toward lower-right; bias slightly inward-left from bottom-right edge
+                float mx = Math.Max(stageRect.Left + 5f, stageRect.Right - safeW - 4f);
+                float my = Math.Max(stageRect.Top + 4f, stageRect.Bottom - safeH - 3f);
+                return new RectangleF(mx, my, safeW, safeH);
+            }
+            float x = Math.Max(stageRect.Left + 5f, stageRect.Right - safeW - 5f);
+            float y = Math.Max(stageRect.Top + 4f, stageRect.Bottom - safeH - 4f);
+            return new RectangleF(x, y, safeW, safeH);
+        }
+
+        void DrawFloatingBatteryPill(Graphics g, RectangleF stageRect, string kind, int? pct, bool isFresh, bool isCharging, Color accent, Color secondary) {
             string txt = pct.HasValue ? (pct.Value.ToString() + "%") : "—";
             float leadW = isCharging ? 10.5f : (pct.HasValue ? 6.5f : 0f);
-            float gapW = leadW > 0f ? 4f : 0f;
+            float gapW = leadW > 0f ? 4.5f : 0f;
             float txtW;
-            using (var pf = new Font("Segoe UI", 11.5f, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (var pf = new Font("Segoe UI", 13.5f, FontStyle.Bold, GraphicsUnit.Pixel))
             using (var pfmt = StringFormat.GenericTypographic) {
                 txtW = g.MeasureString(txt, pf, 80, pfmt).Width;
             }
-            float pillW = Math.Min(stageRect.Width - 12f, Math.Max(34f, leadW + gapW + txtW + 14f));
-            float pillH = 22f;
-            float pillX = Math.Max(stageRect.Left + 6f, stageRect.Right - pillW - 6f);
-            float pillY = stageRect.Bottom - pillH - 6f;
-            var pillRect = new RectangleF(pillX, pillY, pillW, pillH);
+            float pillW = Math.Min(stageRect.Width - 10f, Math.Max(42f, leadW + gapW + txtW + 16f));
+            float pillH = 24f;
+            var pillRect = ComputeFloatingPillRect(stageRect, kind, pillW, pillH);
 
+            if (!VisualDesign.HighContrast) {
+                var shadowR = new RectangleF(pillRect.X, pillRect.Y + 1.5f, pillRect.Width, pillRect.Height);
+                CompactRenderer.Fill(g, shadowR, Color.FromArgb(dark ? 55 : 22, Color.Black), pillH / 2f);
+            }
             Color pillFill = VisualDesign.HighContrast
                 ? SystemColors.Window
-                : Color.FromArgb(dark ? 222 : 238, dark ? Color.FromArgb(20, 22, 26) : Color.White);
-            CompactRenderer.Fill(g, pillRect, pillFill, 11f);
-            using (var pp = VisualDesign.RoundRect(pillRect.X, pillRect.Y, pillRect.Width, pillRect.Height, 11f))
-            using (var ppen = new Pen(VisualDesign.HighContrast ? palette.Foreground : Color.FromArgb(dark ? 185 : 165, accent), VisualDesign.HighContrast ? 1.5f : 1f)) {
+                : Color.FromArgb(dark ? 232 : 244, dark ? Color.FromArgb(18, 22, 28) : Color.White);
+            CompactRenderer.Fill(g, pillRect, pillFill, pillH / 2f);
+            using (var pp = VisualDesign.RoundRect(pillRect.X, pillRect.Y, pillRect.Width, pillRect.Height, pillH / 2f))
+            using (var ppen = new Pen(VisualDesign.HighContrast ? palette.Foreground : Color.FromArgb(dark ? 195 : 175, accent), VisualDesign.HighContrast ? 1.5f : 1.1f)) {
                 g.DrawPath(ppen, pp);
             }
 
             float contentW = leadW + gapW + txtW;
-            float cx = pillRect.X + Math.Max(6f, (pillRect.Width - contentW) / 2f);
+            float cx = pillRect.X + Math.Max(7f, (pillRect.Width - contentW) / 2f);
             if (isCharging) {
-                CompactRenderer.DrawSymbol(g, "bolt", new RectangleF(cx, pillRect.Y + (pillH - 11f) / 2f, 10f, 11f), accent);
+                CompactRenderer.DrawSymbol(g, "bolt", new RectangleF(cx, pillRect.Y + (pillH - 11.5f) / 2f, 10.5f, 11.5f), accent);
                 cx += leadW + gapW;
             } else if (pct.HasValue) {
                 using (var dot = new SolidBrush(accent)) {
-                    g.FillEllipse(dot, cx, pillRect.Y + (pillH - 6f) / 2f, 6f, 6f);
+                    g.FillEllipse(dot, cx, pillRect.Y + (pillH - 6.5f) / 2f, 6.5f, 6.5f);
                 }
                 cx += leadW + gapW;
             }
             Color txtCol = VisualDesign.HighContrast
                 ? palette.Foreground
-                : (isFresh ? (dark ? Color.White : Color.FromArgb(22, 24, 28)) : secondary);
-            CompactRenderer.DrawLabel(g, txt, new RectangleF(cx - 1f, pillRect.Y, Math.Max(10f, pillRect.Right - cx - 2f), pillH), 12f, true, txtCol, StringAlignment.Near, StringTrimming.None);
+                : (isFresh ? (dark ? Color.White : Color.FromArgb(18, 22, 28)) : secondary);
+            CompactRenderer.DrawTabularLabel(g, txt, new RectangleF(cx - 1f, pillRect.Y, Math.Max(14f, pillRect.Right - cx - 2f), pillH), 13.5f, true, txtCol, StringAlignment.Near, StringTrimming.None);
         }
     }
 
@@ -5088,7 +5175,17 @@ namespace AtkBatteryTray {
             }
             Point pt = location.HasValue ? location.Value : new Point(0, anchor.Height + 2);
             try {
-                menu.Show(anchor, pt);
+                if (anchor.IsHandleCreated) {
+                    Size prefSize = menu.GetPreferredSize(Size.Empty);
+                    Point anchorScreen = anchor.PointToScreen(Point.Empty);
+                    var anchorRect = location.HasValue
+                        ? new Rectangle(anchorScreen.X + pt.X, anchorScreen.Y + pt.Y, 1, 1)
+                        : new Rectangle(anchorScreen.X, anchorScreen.Y, Math.Max(1, anchor.Width), Math.Max(1, anchor.Height));
+                    Point placed = PopoverCollisionPlacement.PlaceOnScreen(anchorRect, prefSize, location.HasValue ? 0 : 2);
+                    menu.Show(placed);
+                } else {
+                    menu.Show(anchor, pt);
+                }
             } catch (Exception ex) {
                 lock (Gate) {
                     if (ReferenceEquals(activeMenu, menu)) { activeMenu = null; activeAnchor = null; }
@@ -5135,7 +5232,15 @@ namespace AtkBatteryTray {
                 try { menu.Dispose(); } catch (Exception ex) { SafeDiagnostic.Transition(diagTag ?? "dropdown", "dispose:" + ex.GetType().Name); }
             };
             try {
-                menu.Show(anchor, new Point(0, anchor.Height + 2));
+                if (anchor.IsHandleCreated) {
+                    Size prefSize = menu.GetPreferredSize(Size.Empty);
+                    Point anchorScreen = anchor.PointToScreen(Point.Empty);
+                    var anchorRect = new Rectangle(anchorScreen.X, anchorScreen.Y, Math.Max(1, anchor.Width), Math.Max(1, anchor.Height));
+                    Point placed = PopoverCollisionPlacement.PlaceOnScreen(anchorRect, prefSize, 2);
+                    menu.Show(placed);
+                } else {
+                    menu.Show(anchor, new Point(0, anchor.Height + 2));
+                }
             } catch (Exception ex) {
                 lock (Gate) {
                     if (ReferenceEquals(activeMenu, menu)) { activeMenu = null; activeAnchor = null; }
@@ -5143,6 +5248,81 @@ namespace AtkBatteryTray {
                 SafeDiagnostic.Transition(diagTag ?? "dropdown", "show:" + ex.GetType().Name);
                 try { menu.Dispose(); } catch (Exception dEx) { SafeDiagnostic.Transition(diagTag ?? "dropdown", "show_dispose:" + dEx.GetType().Name); }
             }
+        }
+    }
+
+    // Unified W3C open-ui Collision Flip & Shift placement across multi-monitor, negative-coordinate secondary displays,
+    // and top-edge third-party bars (e.g. MyDockFinder top bar).
+    internal static class PopoverCollisionPlacement {
+        internal const int DefaultSafeInset = 8;
+
+        internal static Rectangle ComputeSafeWorkArea(Rectangle monitorBounds, Rectangle workingArea, Rectangle? reservedTopBar = null, int safeInset = DefaultSafeInset) {
+            Rectangle effective = workingArea.Width > 0 && workingArea.Height > 0 ? workingArea : monitorBounds;
+            int top = effective.Top;
+            if (reservedTopBar.HasValue && reservedTopBar.Value.Height > 0 && reservedTopBar.Value.Bottom > top && reservedTopBar.Value.Bottom < effective.Bottom) {
+                top = reservedTopBar.Value.Bottom;
+            }
+            int inset = Math.Max(0, safeInset);
+            int left = effective.Left + inset;
+            int right = effective.Right - inset;
+            int bottom = effective.Bottom - inset;
+            top += inset;
+            if (right <= left) { left = effective.Left; right = effective.Right; }
+            if (bottom <= top) { top = effective.Top; bottom = effective.Bottom; }
+            return Rectangle.FromLTRB(left, top, right, bottom);
+        }
+
+        internal static Point Place(Rectangle anchorScreenRect, Size popupSize, Rectangle safeWorkArea, int gap = 4, bool preferBelow = true) {
+            int pw = Math.Max(1, popupSize.Width);
+            int ph = Math.Max(1, popupSize.Height);
+            int x = anchorScreenRect.Left;
+            if (x + pw > safeWorkArea.Right) {
+                int rightAligned = anchorScreenRect.Right - pw;
+                x = rightAligned >= safeWorkArea.Left ? rightAligned : (safeWorkArea.Right - pw);
+            }
+            if (x < safeWorkArea.Left) x = safeWorkArea.Left;
+            if (pw > safeWorkArea.Width) x = safeWorkArea.Left;
+
+            int belowY = anchorScreenRect.Bottom + gap;
+            int aboveY = anchorScreenRect.Top - gap - ph;
+            int y;
+            if (preferBelow) {
+                bool fitsBelow = belowY + ph <= safeWorkArea.Bottom;
+                bool fitsAbove = aboveY >= safeWorkArea.Top;
+                if (fitsBelow) y = belowY;
+                else if (fitsAbove) y = aboveY;
+                else {
+                    int spaceBelow = safeWorkArea.Bottom - anchorScreenRect.Bottom;
+                    int spaceAbove = anchorScreenRect.Top - safeWorkArea.Top;
+                    y = spaceAbove > spaceBelow ? aboveY : belowY;
+                }
+            } else {
+                bool fitsAbove = aboveY >= safeWorkArea.Top;
+                bool fitsBelow = belowY + ph <= safeWorkArea.Bottom;
+                if (fitsAbove) y = aboveY;
+                else if (fitsBelow) y = belowY;
+                else {
+                    int spaceAbove = anchorScreenRect.Top - safeWorkArea.Top;
+                    int spaceBelow = safeWorkArea.Bottom - anchorScreenRect.Bottom;
+                    y = spaceBelow > spaceAbove ? belowY : aboveY;
+                }
+            }
+            if (y + ph > safeWorkArea.Bottom) y = safeWorkArea.Bottom - ph;
+            if (y < safeWorkArea.Top) y = safeWorkArea.Top;
+            return new Point(x, y);
+        }
+
+        internal static Point PlaceOnScreen(Rectangle anchorScreenRect, Size popupSize, int gap = 4, int safeInset = DefaultSafeInset, bool preferBelow = true) {
+            var center = new Point(anchorScreenRect.Left + anchorScreenRect.Width / 2, anchorScreenRect.Top + anchorScreenRect.Height / 2);
+            var screen = Screen.FromPoint(center);
+            Rectangle? topBar = null;
+            Rectangle inferredStrip;
+            int inferredEdge;
+            if (TaskbarEnvironmentProbe.InferWorkAreaReservedStrip(screen.Bounds, screen.WorkingArea, out inferredStrip, out inferredEdge) && inferredEdge == TaskbarEnvironmentProbe.EdgeTop) {
+                topBar = inferredStrip;
+            }
+            Rectangle safe = ComputeSafeWorkArea(screen.Bounds, screen.WorkingArea, topBar, safeInset);
+            return Place(anchorScreenRect, popupSize, safe, gap, preferBelow);
         }
     }
 

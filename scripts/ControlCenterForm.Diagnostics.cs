@@ -739,13 +739,14 @@ namespace AtkBatteryTray {
             Color founderAccent = VisualDesign.HighContrast ? palette.Accent : (dark ? Color.FromArgb(245, 196, 81) : Color.FromArgb(186, 126, 16));
 
             Func<string, string, string, string, string, Color, Color, Color, int, Control> makeTierBox = delegate(string name, string titleText, string amountTag, string extraTag, string descText, Color accent, Color bg, Color border, int bottomGap) {
+                bool isMetallicTier = accent != Color.Empty;
                 var box = new BufferedPanel {
                     Name = name,
                     Dock = DockStyle.Fill,
                     AutoSize = true,
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
                     BackColor = bg,
-                    Padding = Sp(12, 8, 12, 8),
+                    Padding = Sp(11, 5, 11, 5),
                     Margin = new Padding(0, 0, 0, S(bottomGap))
                 };
                 box.Paint += delegate(object sender, PaintEventArgs e) {
@@ -756,16 +757,48 @@ namespace AtkBatteryTray {
                     g.ScaleTransform(cs, cs);
                     try {
                         g.SmoothingMode = SmoothingMode.AntiAlias;
-                        var rect = new RectangleF(0.5f, 0.5f, Math.Max(4f, box.Width / cs - 1f), Math.Max(4f, box.Height / cs - 1f));
-                        CompactRenderer.Fill(g, rect, bg, 8f);
-                        if (!VisualDesign.HighContrast && accent != Color.Empty) {
-                            using (var bar = new SolidBrush(Color.FromArgb(dark ? 210 : 185, accent))) {
-                                g.FillRectangle(bar, rect.Left + 1f, rect.Top + 7f, 3f, Math.Max(4f, rect.Height - 14f));
+                        float lw = Math.Max(4f, box.Width / cs - 1f);
+                        float lh = Math.Max(4f, box.Height / cs - 1f);
+                        var rect = new RectangleF(0.5f, 0.5f, lw, lh);
+                        using (var p = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, 9f)) {
+                            using (var fb = new SolidBrush(bg)) g.FillPath(fb, p);
+                            // Soft top-right corner ambient glow (clipped strictly inside the rounded card)
+                            if (!VisualDesign.HighContrast && isMetallicTier) {
+                                var clipSt = g.Save();
+                                try {
+                                    g.SetClip(p, CombineMode.Intersect);
+                                    float glowRx = Math.Max(48f, lw * 0.42f);
+                                    float glowRy = Math.Max(34f, lh * 0.85f);
+                                    var glowRect = new RectangleF(rect.Right - glowRx * 1.15f, rect.Top - glowRy * 0.42f, glowRx * 1.75f, glowRy * 1.55f);
+                                    using (var gp = new GraphicsPath()) {
+                                        gp.AddEllipse(glowRect);
+                                        using (var pgb = new PathGradientBrush(gp)) {
+                                            pgb.CenterColor = Color.FromArgb(dark ? 44 : 26, accent);
+                                            pgb.SurroundColors = new[] { Color.Transparent };
+                                            g.FillPath(pgb, gp);
+                                        }
+                                    }
+                                    // Subtle top specular hairline
+                                    using (var topRim = new Pen(Color.FromArgb(dark ? 42 : 120, ThemePalette.Blend(accent, Color.White, 165)), 1f)) {
+                                        g.DrawLine(topRim, rect.X + 9f, rect.Y + 0.9f, rect.Right - 9f, rect.Y + 0.9f);
+                                    }
+                                } finally { g.Restore(clipSt); }
                             }
-                        }
-                        using (var p = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, 8f))
-                        using (var pen = new Pen(border, 1f)) {
-                            g.DrawPath(pen, p);
+                            // 1px full-perimeter metallic tinted hairline border (replaces legacy left thick stripe)
+                            if (VisualDesign.HighContrast || !isMetallicTier) {
+                                using (var pen = new Pen(border, 1f)) g.DrawPath(pen, p);
+                            } else {
+                                Color edgeHi = Color.FromArgb(dark ? 168 : 140, ThemePalette.Blend(accent, Color.White, dark ? 90 : 30));
+                                Color edgeMid = Color.FromArgb(dark ? 78 : 66, accent);
+                                Color edgeLo = Color.FromArgb(dark ? 112 : 90, border);
+                                using (var borderBrush = new LinearGradientBrush(rect, edgeHi, edgeLo, 145f)) {
+                                    var cb = new ColorBlend(3);
+                                    cb.Positions = new[] { 0f, 0.48f, 1f };
+                                    cb.Colors = new[] { edgeHi, edgeMid, edgeLo };
+                                    borderBrush.InterpolationColors = cb;
+                                    using (var pen = new Pen(borderBrush, 1f)) g.DrawPath(pen, p);
+                                }
+                            }
                         }
                     } finally { g.Restore(st); }
                 };
@@ -784,13 +817,28 @@ namespace AtkBatteryTray {
                 tbl.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 tbl.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-                var topLine = new BufferedFlowLayoutPanel {
-                    FlowDirection = FlowDirection.LeftToRight,
-                    WrapContents = true,
+                var headerRow = new BufferedTableLayoutPanel {
                     AutoSize = true,
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    Dock = DockStyle.Fill,
+                    ColumnCount = 2,
+                    RowCount = 1,
                     BackColor = bg,
-                    Margin = new Padding(0, 0, 0, S(3)),
+                    Margin = new Padding(0, 0, 0, S(2)),
+                    Padding = Padding.Empty
+                };
+                headerRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+                headerRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+                headerRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+                var topLine = new BufferedFlowLayoutPanel {
+                    FlowDirection = FlowDirection.LeftToRight,
+                    WrapContents = false,
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    Dock = DockStyle.Fill,
+                    BackColor = bg,
+                    Margin = Padding.Empty,
                     Padding = Padding.Empty
                 };
                 var headLbl = new Label {
@@ -798,11 +846,12 @@ namespace AtkBatteryTray {
                     Font = subBoldFont,
                     ForeColor = VisualDesign.HighContrast ? SystemColors.WindowText : (accent == Color.Empty ? palette.Foreground : ThemePalette.Blend(palette.Foreground, accent, dark ? 42 : 55)),
                     BackColor = bg,
+                    UseMnemonic = false,
                     AutoSize = true,
                     Margin = new Padding(0, S(1), S(8), 0)
                 };
                 topLine.Controls.Add(headLbl);
-                if (!String.IsNullOrEmpty(amountTag)) {
+                if (!isMetallicTier && !String.IsNullOrEmpty(amountTag)) {
                     var amtLbl = new Label {
                         Text = amountTag,
                         Font = subBoldFont,
@@ -824,12 +873,53 @@ namespace AtkBatteryTray {
                     };
                     topLine.Controls.Add(tagLbl);
                 }
+                headerRow.Controls.Add(topLine, 0, 0);
+
+                if (isMetallicTier && !String.IsNullOrEmpty(amountTag)) {
+                    var pillCtrl = new BufferedPanel {
+                        Name = name + "Badge",
+                        Text = amountTag,
+                        AccessibleName = amountTag,
+                        BackColor = bg,
+                        Margin = new Padding(S(8), 0, 0, 0),
+                        Padding = Padding.Empty,
+                        Anchor = AnchorStyles.Top | AnchorStyles.Right
+                    };
+                    int pillWpx;
+                    using (var mb = new Bitmap(1, 1))
+                    using (var mg = Graphics.FromImage(mb)) {
+                        pillWpx = S((int)Math.Ceiling(Math.Max(46f, CompactRenderer.MeasureSingleLineWidth(mg, amountTag, 10.5f, true) + 16f)));
+                    }
+                    pillCtrl.Size = new Size(pillWpx, S(18));
+                    pillCtrl.Paint += delegate(object ps, PaintEventArgs pe) {
+                        var pg = pe.Graphics;
+                        pg.Clear(bg);
+                        float pcs = ControlCenterTokens.ScaleFor(pillCtrl, uiScale);
+                        var pst = pg.Save();
+                        pg.ScaleTransform(pcs, pcs);
+                        try {
+                            pg.SmoothingMode = SmoothingMode.AntiAlias;
+                            float pw = Math.Max(4f, pillCtrl.Width / pcs - 1f);
+                            float ph = Math.Max(4f, pillCtrl.Height / pcs - 1f);
+                            var pr = new RectangleF(0.5f, 0.5f, pw, ph);
+                            Color pillBg = VisualDesign.HighContrast ? SystemColors.Window : Color.FromArgb(dark ? 48 : 28, accent);
+                            Color pillBorder = VisualDesign.HighContrast ? palette.Accent : Color.FromArgb(dark ? 156 : 122, accent);
+                            Color pillFg = VisualDesign.HighContrast ? palette.Accent : (dark ? ThemePalette.Blend(accent, Color.White, 85) : accent);
+                            CompactRenderer.Fill(pg, pr, pillBg, ph / 2f);
+                            using (var pp = VisualDesign.RoundRect(pr.X, pr.Y, pr.Width, pr.Height, ph / 2f))
+                            using (var ppen = new Pen(pillBorder, 1f)) pg.DrawPath(ppen, pp);
+                            CompactRenderer.DrawLabel(pg, amountTag, pr, 10.5f, true, pillFg, StringAlignment.Center, StringTrimming.None);
+                        } finally { pg.Restore(pst); }
+                    };
+                    headerRow.Controls.Add(pillCtrl, 1, 0);
+                }
 
                 var bodyLbl = new Label {
                     Text = descText,
                     Font = subFont,
                     ForeColor = VisualDesign.HighContrast ? SystemColors.WindowText : secondary,
                     BackColor = bg,
+                    UseMnemonic = false,
                     AutoSize = true,
                     MaximumSize = new Size(availTierW, 0),
                     Margin = Padding.Empty
@@ -849,7 +939,7 @@ namespace AtkBatteryTray {
                         }
                     }
                 };
-                tbl.Controls.Add(topLine, 0, 0);
+                tbl.Controls.Add(headerRow, 0, 0);
                 tbl.Controls.Add(bodyLbl, 0, 1);
                 box.Controls.Add(tbl);
                 return box;
@@ -861,7 +951,7 @@ namespace AtkBatteryTray {
                 "¥0",
                 "",
                 "全品类外设电量读取 · 托盘/任务栏/桌面组件 · 自定义真机图墙 · DPI 与音源切换 · 备份迁移 · Webhook 推送 · 场景自动联动",
-                Color.Empty, freeBg, freeBorder, 8);
+                Color.Empty, freeBg, freeBorder, 6);
 
             var supWrap = new BufferedTableLayoutPanel {
                 Name = "SupportPerksSupporter",
@@ -882,29 +972,29 @@ namespace AtkBatteryTray {
                 "✦ 支持者",
                 "¥1 / ¥5 / ¥6.60",
                 "最多绑定 3 台设备",
-                "全套 8 款徽章 × 5 套金属质感荣誉卡 · 6 套典藏透明桌面皮肤 · 展示卡流光常驻 · 桌搭海报 4 套典藏底纹与专属落款 · 专属 VIP QQ 群（同步正式/测试版压缩包，群内「项目支持者」称号）",
+                Localization.T("support.tier.supporter.desc", "经典 6 套典藏皮肤 · AI 皮肤 3 槽位 · Air-Pop 柔和呼吸框与星标 · 无水印海报与 4 套典藏底纹 · 8 款徽章 × 5 套荣誉卡 · 专属 VIP QQ 群「项目支持者」称号 · 手办亚克力底座/经典像素伴侣（v2.1.0）"),
                 supAccent,
                 VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(palette.Card, supAccent, dark ? 15 : 9),
                 VisualDesign.HighContrast ? palette.Accent : Color.FromArgb(dark ? 95 : 75, supAccent),
-                6), 0, 0);
+                5), 0, 0);
 
             supWrap.Controls.Add(makeTierBox(
                 "SupportTierCoffee",
                 "☕ 咖啡支持者（推荐）",
                 "¥9.90",
                 "最多绑定 3 台设备",
-                "含支持者全部权益 + 程序内一键高速直连更新通道（断点续传免网盘免手动解压） · 群内「咖啡支持者」称号与双倍许愿票权",
+                Localization.T("support.tier.coffee.desc", "含支持者全部权益 + 一键高速 R2 直连更新 + 新增 split-flap/neo-brutal 高定皮肤（共 24 套） + AI 皮肤无限槽位与金属/碳纤维材质 + Air-Pop 棱镜流光与 NO.xxx 铭牌 + 3D 倾转荣誉证 & 机械翻牌钟/VU 电表/博朗闭麦控台 & 全套微拟音（v2.1.0） + 群双倍许愿票"),
                 coffeeAccent,
                 VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(palette.Card, coffeeAccent, dark ? 18 : 11),
                 VisualDesign.HighContrast ? palette.Accent : Color.FromArgb(dark ? 115 : 92, coffeeAccent),
-                6), 0, 1);
+                5), 0, 1);
 
             supWrap.Controls.Add(makeTierBox(
                 "SupportTierFounder",
-                "★ 核心赞助者（曜金尊享）",
+                Localization.T("support.tier.founder.title", "★ 核心赞助者（曜金顶配）"),
                 "¥19.90 / ¥50",
                 "最多绑定 5 台设备",
-                "含咖啡支持者全部权益 + 曜金皇冠专属荣誉铭牌 · 更高直连速率配额 · 群内「核心赞助者」称号与三倍许愿票权",
+                Localization.T("support.tier.founder.desc", "含咖啡全部权益 + 独占 champagne-acoustic/holo-prism 全量 26 套皮肤 + 独占 18K 曜金流光/全息棱镜材质与「曜金创作者」角标 + Air-Pop 曜金充能微粒与皇冠铭牌 + R2 最高优先配额 & Beta 抢先体验标识 + 独占曜金火漆印章/全彩像素猫猫伴侣/律动手办底座/大师拟音（v2.1.0） + 群三倍许愿票"),
                 founderAccent,
                 VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(palette.Card, founderAccent, dark ? 22 : 14),
                 VisualDesign.HighContrast ? palette.Accent : Color.FromArgb(dark ? 140 : 110, founderAccent),
@@ -1918,13 +2008,13 @@ namespace AtkBatteryTray {
                     : ("补差价升档（本次补差 " + selectedAmount + "）· 维护者核对历史赞赏与本次补差后签发目标新档位感谢码；原档位与原 QQ 仅存私密核验区。");
             } else if (selectedAmount == "¥1" || selectedAmount == "¥5" || selectedAmount == "¥6.60") {
                 previewAccent = dark ? Color.FromArgb(94, 234, 212) : Color.FromArgb(13, 148, 136);
-                tierPreviewLbl.Text = "匹配档位：✦ 支持者 · 8 款徽章 × 5 套金属荣誉卡 · 6 套典藏皮肤 · 展示卡流光常驻 · 海报底纹 · 最多绑定 3 台设备";
+                tierPreviewLbl.Text = Localization.T("claim.preview.supporter", "匹配档位：✦ 支持者 · 经典 6 套典藏皮肤 · AI 皮肤 3 槽位 · Air-Pop 呼吸框与星标 · 无水印海报与 4 套底纹 · 8 款徽章 × 5 套荣誉卡 · 手办底座/像素伴侣（v2.1.0） · 最多绑定 3 台设备");
             } else if (selectedAmount == "¥9.90") {
                 previewAccent = dark ? Color.FromArgb(245, 166, 62) : Color.FromArgb(196, 104, 16);
-                tierPreviewLbl.Text = "匹配档位：☕ 咖啡支持者（推荐） · 含支持者全部权益 + 一键高速直连更新通道 · 最多绑定 3 台设备";
+                tierPreviewLbl.Text = Localization.T("claim.preview.coffee", "匹配档位：☕ 咖啡支持者（推荐） · 含支持者全部权益 + 一键高速 R2 直连更新 + split-flap/neo-brutal 共 24 套高定皮肤 + AI 无限槽位/金属碳纤维 + Air-Pop 棱镜流光与 NO.xxx 铭牌 + 3D 荣誉证/翻牌钟/VU 表/闭麦控台/微拟音（v2.1.0） + 双倍许愿票 · 最多绑定 3 台设备");
             } else if (selectedAmount == "¥19.90" || selectedAmount == "¥50") {
                 previewAccent = dark ? Color.FromArgb(245, 196, 81) : Color.FromArgb(186, 126, 16);
-                tierPreviewLbl.Text = "匹配档位：★ 核心赞助者（曜金尊享） · 含咖啡全部权益 + 曜金皇冠专属铭牌 · 更高直连配额 · 最多绑定 5 台设备";
+                tierPreviewLbl.Text = Localization.T("claim.preview.founder", "匹配档位：★ 核心赞助者（曜金顶配） · 含咖啡全部权益 + 独占 champagne-acoustic/holo-prism 全量 26 套皮肤 + 18K 曜金/全息棱镜材质与曜金创作者角标 + Air-Pop 曜金微粒与皇冠铭牌 + R2 最高优先配额 & Beta 标识 + 火漆印章/全彩像素猫猫/律动底座/大师拟音（v2.1.0） + 三倍许愿票 · 最多绑定 5 台设备");
             } else if (selectedAmount == "其他金额") {
                 previewAccent = this.palette.Accent;
                 tierPreviewLbl.Text = "将由维护者按实际到账金额核对发放对应档位感谢码（建议附微信账单截图以便快速核对）。";

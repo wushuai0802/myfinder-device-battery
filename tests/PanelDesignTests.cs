@@ -774,7 +774,7 @@ static class PanelDesignTests {
         Run("ring draw and hit geometry",delegate{HitGeometry("ring");});Run("ring color, font, headset, contrast and render path matrix",delegate{RenderMatrix("ring");});Run("ring tiny, full, cached, sleeping and charging boundaries",RingBoundaries);Run("ring state accessibility and typography at five DPI scales",RingNamesAndTypography);
         Run("ring paging reserves volume and the external footer",delegate{FooterPaging("ring");});
         if(args.Length==1&&args[0]=="--ring")return failures==0?0:1;
-        VisualDesign.HighContrastOverride=false;Mode("normal");Run("battery bar proportions and bounds",BarGeometry);Run("battery digits and percent baselines at five DPI scales",BatteryTypography);Run("shared draw and hit geometry",HitGeometry);Run("four themes x light/dark x fonts x headset x high contrast x render paths",RenderMatrix);Run("card shadows and high contrast",ContrastAndShadows);Run("icon-only microphone accessible state",MicrophoneNames);Run("microphone pending and unavailable ink",MicrophonePresentation);Run("floating segmented controls",FloatingSegments);Run("pending hints, press offset and segment focus",PendingSegments);Run("plain footer and single-row volume",PlainFooterAndVolume);Run("bounded device page footer geometry",FooterPaging);Run("custom device icon store reparse path protection",CustomIconReparseGuards);Run("VisualDesign non-finite and degenerate bounds safety",VisualDesignBoundsGuards);
+        VisualDesign.HighContrastOverride=false;Mode("normal");Run("battery bar proportions and bounds",BarGeometry);Run("battery digits and percent baselines at five DPI scales",BatteryTypography);Run("shared draw and hit geometry",HitGeometry);Run("four themes x light/dark x fonts x headset x high contrast x render paths",RenderMatrix);Run("card shadows and high contrast",ContrastAndShadows);Run("icon-only microphone accessible state",MicrophoneNames);Run("microphone pending and unavailable ink",MicrophonePresentation);Run("floating segmented controls",FloatingSegments);Run("pending hints, press offset and segment focus",PendingSegments);Run("plain footer and single-row volume",PlainFooterAndVolume);Run("bounded device page footer geometry",FooterPaging);Run("custom device icon store reparse path protection",CustomIconReparseGuards);Run("VisualDesign non-finite and degenerate bounds safety",VisualDesignBoundsGuards);Run("WP-07 Pin-on-Top, layered Esc, silent copy, Snappy subpage slide, refresh halo and Pangu spacing",Wp07TrayPanelLeapTests);
         Console.WriteLine(checks+" checks, "+failures+" failed groups; fake devices and audio only");return failures==0?0:1;
     }finally{CompactRenderer.LabelObserver=null;CompactRenderer.SymbolObserver=null;InteractionLayout.Observer=null;VisualDesign.HighContrastOverride=null;DeviceSettings.UseTransientConfiguration(previous);}}
     static void CustomIconReparseGuards(){
@@ -831,6 +831,100 @@ static class PanelDesignTests {
             Check(tinyPath.PointCount>0&&infRadPath.PointCount>0,"RoundRect handles tiny dimensions and non-finite radius without throwing");
             var b=infRadPath.GetBounds();
             Check(b.Width<=20.1f&&b.Height<=10.1f,"RoundRect with infinite radius stays within bounds");
+        }
+    }
+    static void Wp07TrayPanelLeapTests(){
+        // 1. Pangu spacing & transport protocol badges
+        var freshMouse=new BatteryView {Percent=85,Fresh=true};
+        Check(CompactRenderer.MouseSubtitle(freshMouse,null,null)=="DPI 未读取","MouseSubtitle uses Pangu spacing for unread DPI");
+        var dev8k=new WirelessDevice {Id="d8k",Name="Superlight 8K",Transport="2.4GHz 8K",ConnectionState="connected"};
+        var devBle=new WirelessDevice {Id="dble",Name="Keychron",Transport="Bluetooth BLE",ConnectionState="connected"};
+        var dev24=new WirelessDevice {Id="d24",Name="ATK Mouse",Transport="2.4 GHz Dongle",ConnectionState="connected"};
+        var devSleep=new WirelessDevice {Id="dslp",Name="Sleep",Transport="2.4G",ConnectionState="sleeping"};
+        Check(CompactRenderer.ResolveTransportBadge(dev8k,false,false)=="8K","8K device resolves 8K transport pill");
+        Check(CompactRenderer.ResolveTransportBadge(devBle,false,false)=="BLE","BLE device resolves BLE transport pill");
+        Check(CompactRenderer.ResolveTransportBadge(dev24,false,false)=="2.4G","2.4GHz device resolves 2.4G transport pill");
+        Check(CompactRenderer.ResolveTransportBadge(devSleep,false,false)==null,"sleeping device omits transport pill");
+
+        // 2. Dark footer adaptive blending (eliminates whitish disconnect below dark cards)
+        Mode("normal","ocean",false,"ring");
+        var darkPal=ThemePalette.Current(true);
+        Color darkFooter=CompactRenderer.FooterSurfaceFill(true);
+        int darkCardLum=darkPal.Card.R+darkPal.Card.G+darkPal.Card.B;
+        int darkFooterLum=darkFooter.R+darkFooter.G+darkFooter.B;
+        Check(darkFooterLum<darkCardLum,"dark footer blends deeper than card surface to eliminate whitish bottom disconnect");
+
+        // 3. Layered Esc dismissal (W3C open-ui): subpage returns to main first; main closes popup
+        var nav=new PopupNavigation();
+        nav.Go(PopupPage.More,1);
+        nav.Go(PopupPage.Audio,200);
+        int closeCount=0;
+        Check(!PopupPages.HandleEscapeKey(nav,delegate{closeCount++;})&&nav.Page==PopupPage.More&&closeCount==0,"first Esc pops Audio back to More");
+        Check(!PopupPages.HandleEscapeKey(nav,delegate{closeCount++;})&&nav.Page==PopupPage.Main&&closeCount==0,"second Esc pops More back to Main");
+        Check(PopupPages.HandleEscapeKey(nav,delegate{closeCount++;})&&closeCount==1,"third Esc on Main closes popup");
+
+        // 4. 140ms SpringParams.Snappy subpage slide + crossfade & ReducedMotion instant cut
+        bool? prevReduced=PopupPages.ReducedOverride;
+        try{
+            PopupPages.ReducedOverride=false;
+            var prefAnim=DeviceSettings.Current.Clone();prefAnim.ReducedMotion=false;DeviceSettings.UseTransientConfiguration(prefAnim);
+            nav.Reset();nav.Go(PopupPage.Audio,200);
+            float sx0,a0,sxMid,aMid,sxEnd,aEnd;
+            PopupPages.EvaluatePageTransition(nav,0f,out sx0,out a0);
+            PopupPages.EvaluatePageTransition(nav,45f,out sxMid,out aMid);
+            PopupPages.EvaluatePageTransition(nav,150f,out sxEnd,out aEnd);
+            Check(sx0>5f&&a0<0.5f,"forward Snappy transition starts offset right with low alpha");
+            Check(sxMid<sx0&&aMid>a0,"mid-transition eases toward zero offset and full opacity");
+            Check(sxEnd==0f&&aEnd==1f,"transition settles cleanly after 140ms");
+            PopupPages.ReducedOverride=true;
+            float sxRed,aRed;
+            PopupPages.EvaluatePageTransition(nav,20f,out sxRed,out aRed);
+            Check(sxRed==0f&&aRed==1f,"ReducedMotion cuts immediately without slide or fade");
+        }finally{PopupPages.ReducedOverride=prevReduced;}
+
+        // 5. Refresh icon damped spin + single settle halo (21-diffuse-sync, zero loop)
+        float spinMid,haloP0,haloA0,spinEnd,haloPMid,haloAMid,spinAfter,haloPAfter,haloAAfter;
+        CompactRenderer.EvaluateRefreshSyncAt(120f,false,out spinMid,out haloP0,out haloA0);
+        CompactRenderer.EvaluateRefreshSyncAt(480f,false,out spinEnd,out haloPMid,out haloAMid);
+        CompactRenderer.EvaluateRefreshSyncAt(700f,false,out spinAfter,out haloPAfter,out haloAAfter);
+        Check(spinMid>30f&&spinMid<360f&&haloA0==0f,"refresh spins smoothly before halo settle window");
+        Check(spinEnd==0f&&haloPMid>0f&&haloAMid>0.05f,"single converge halo pulses on settle");
+        Check(spinAfter==0f&&haloPAfter==0f&&haloAAfter==0f,"refresh sync stops completely after one cycle with zero loop");
+        float redSpin,redHaloP,redHaloA;
+        CompactRenderer.EvaluateRefreshSyncAt(200f,true,out redSpin,out redHaloP,out redHaloA);
+        Check(redSpin==0f&&redHaloA==0f,"ReducedMotion disables refresh spin and halo");
+
+        // 6. Silent battery summary copy + Pin-on-Top toggle & Deactivate interception
+        using(var fixture=new Fixture()){
+            var owner=fixture.Owner;
+            owner.GenericReady=true;
+            owner.WirelessDevices=new[]{new WirelessDevice {Id="kb-copy",Name="Keychron Q1",Kind="keyboard",Percent=64,Fresh=true,Online=true,Charging=true,ConnectionState="connected",ConfirmedAtUtc=DateTime.UtcNow.ToString("o")}};
+            string copied=null;string toastNotice;
+            var copyNav=new PopupNavigation();
+            bool ok=PopupPages.ExecuteCopySummary(owner,delegate(string s){copied=s;},copyNav,out toastNotice);
+            Check(ok&&!String.IsNullOrEmpty(copied)&&copied.Contains("85%")&&copied.Contains("Keychron Q1")&&copied.Contains("64%"),"silent battery summary formats native and wireless devices");
+            Check(!String.IsNullOrEmpty(toastNotice)&&copyNav.Notice==toastNotice,"silent copy emits inline notice without modal dialog");
+
+            var mainRows=PopupPages.Build(owner,new PopupNavigation(),false);
+            Check(mainRows.Exists(delegate(PopupControl c){return c.Id==PopupPages.PinToggleActionId;}),"main popup includes Bob pin-on-top control");
+            Check(mainRows.Exists(delegate(PopupControl c){return c.Id==PopupPages.CopySummaryActionId;}),"main popup includes silent copy summary control");
+            var subPin=PopupPages.SubpagePinRect();
+            Check(subPin.Width>0&&subPin.Right<=VisualDesign.PanelWidth,"subpage header reserves top-right Bob pin hotspot");
+
+            using(var details=new Details(owner,delegate(string s){copied=s;},delegate(string u){})){
+                PopupHostBridge.Attach(details,owner);
+                details.OpenAnimated(true);
+                Application.DoEvents();
+                Check(!details.IsPinnedOpen,"popup starts unpinned by default");
+                bool pinned=PopupHostBridge.TogglePin(details);
+                Check(pinned&&details.IsPinnedOpen&&details.TopMost,"Bob pin button pins popup on top");
+                details.HandleDeactivation();
+                Check(!details.IsClosing&&!details.DeferredDeactivationPending,"pinned popup ignores deactivation auto-hide");
+                // Esc on main closes even while pinned
+                var msg=new Message();
+                typeof(Details).GetMethod("ProcessCmdKey",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(details,new object[]{msg,Keys.Escape});
+                Check(!details.IsPinnedOpen&&details.IsClosing,"Esc dismisses even when pinned on top");
+            }
         }
     }
 }
