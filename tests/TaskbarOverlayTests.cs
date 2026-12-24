@@ -1851,6 +1851,7 @@ static class TaskbarOverlayTests {
         Run("System monitor network speed and disk read items and formatting", SystemMonitorItemsAndFormatting);
         Run("#3899 Win11 26300 flyout class and exit grace occlusion protection", Win1126300FlyoutExitGraceProtection);
         Run("#3745 taskbar overlay context menu includes refresh action", ContextMenuRefreshItem3745);
+        Run("#3994 slim taskbar right-click menu", SlimTaskbarMenuAndSettingsPage3994);
         Run("#3815 left-aligned taskbar isolates detached right-side cluster", Issue3815DetachedRightCluster);
         Run("#3735 third-party vertical secondary taskbar probe and placement", ThirdPartyVerticalSecondaryTaskbar3735);
         Run("Control Center Placement null, save-failure, and monitor label guards", ControlCenterPlacementNullSaveAndMonitorGuards);
@@ -2358,6 +2359,19 @@ static class TaskbarOverlayTests {
             }
         } finally {
             DeviceSettings.UseTransientConfiguration(prev);
+        }
+    }
+
+    static void SlimTaskbarMenuAndSettingsPage3994() {
+        using (var form = new TaskbarBatteryOverlayForm(null, MakeValidBottomBar, null, null, null, null)) {
+            var menu = (ContextMenuStrip)Field(form, "contextMenu");
+            var onOpening = typeof(ToolStripDropDown).GetMethod("OnOpening", BindingFlags.Instance | BindingFlags.NonPublic);
+            onOpening.Invoke(menu, new object[] { new System.ComponentModel.CancelEventArgs() });
+            var texts = new List<string>();
+            foreach (ToolStripItem item in menu.Items) texts.Add(item is ToolStripSeparator ? "-" : item.Text);
+            string actual = String.Join("|", texts.ToArray());
+            Check(actual == "立即刷新电量|打开控制中心|任务栏样式与显示设置|-|退出",
+                "#3994 taskbar right-click menu keeps only the everyday actions: " + actual);
         }
     }
 

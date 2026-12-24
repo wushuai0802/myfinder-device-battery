@@ -2873,6 +2873,7 @@ static class ControlCenterTests {
                         { ControlCenterPage.Studio, "Studio & Data" },
                         { ControlCenterPage.Appearance, "Appearance" },
                         { ControlCenterPage.Placement, "Placement" },
+                        { ControlCenterPage.Taskbar, "Taskbar" },
                         { ControlCenterPage.DesktopPlugins, "Desktop Plugins" },
                         { ControlCenterPage.Reminders, "Alerts" },
                         { ControlCenterPage.Diagnostics, "Diagnostics & Feedback" },
@@ -5463,7 +5464,7 @@ static class ControlCenterTests {
             SkinJsonLivePreviewRenderer.ClearCache();
         }
 
-        // SupportPerksComparisonPanel non-collapse & 9-page rail paint test
+        // SupportPerksComparisonPanel non-collapse & 10-page rail paint test
         using (var f = new Fixture("ia-perks-font")) {
             using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Diagnostics, delegate { }, delegate { })) {
                 form.Size = new Size(1020, 580);
@@ -5479,12 +5480,13 @@ static class ControlCenterTests {
                 ControlCenterPage[] allNine = {
                     ControlCenterPage.Devices, ControlCenterPage.Scenes, ControlCenterPage.Studio,
                     ControlCenterPage.Appearance, ControlCenterPage.Placement, ControlCenterPage.DesktopPlugins,
-                    ControlCenterPage.Reminders, ControlCenterPage.Diagnostics, ControlCenterPage.Settings
+                    ControlCenterPage.Reminders, ControlCenterPage.Diagnostics, ControlCenterPage.Settings,
+                    ControlCenterPage.Taskbar
                 };
                 for (int i = 0; i < allNine.Length; i++) {
                     form.SelectPage(allNine[i]);
                     Application.DoEvents();
-                    Check(form.CurrentPage == allNine[i], "9-page rail switches cleanly to " + allNine[i]);
+                    Check(form.CurrentPage == allNine[i], "10-page rail switches cleanly to " + allNine[i]);
                 }
             }
         }
@@ -6101,6 +6103,55 @@ static class ControlCenterTests {
         int aliasViper = CardImagePackMatcher.ComputeMatchScore("雷蛇 毒蝰 V3 Pro", "mouse", "Razer Viper V3 Pro");
         Check(gpuTi > gpuBase, "Phase1: matcher ranks RTX 4070 Ti above RTX 4070 (" + gpuTi + " vs " + gpuBase + ")");
         Check(aliasGpw >= 60 && aliasViper >= 85, "Phase1: matcher bilingual aliases hit (" + aliasGpw + "/" + aliasViper + ")");
+    }
+
+    // #3994: every option removed from the taskbar right-click menu must be reachable on the Taskbar page
+    // and write the same settings key.
+    static void Issue3994TaskbarPage() {
+        var previous = DeviceSettings.Current.Clone();
+        try {
+            using (var f = new Fixture("taskbar-page-3994", "light")) {
+                var pref = DeviceSettings.Current;
+                pref.TaskbarOverlay = new TaskbarOverlaySettings { Enabled = true, ShowIcons = true, HideOfflineDevices = false, OffsetX = -40 };
+                pref.DesktopWidget = new DesktopWidgetSettings { Enabled = true };
+                pref.HiddenDeviceIds = new List<string> { "gone-device" };
+                pref.DeviceAliases = new Dictionary<string, string> { { "gone-device", "旧鼠标" } };
+                f.Owner.SavePreferences(pref);
+                using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Taskbar, delegate { }, delegate { })) {
+                    form.Opacity = 0;
+                    form.Show();
+                    Application.DoEvents();
+                    Check(form.CurrentPage == ControlCenterPage.Taskbar, "Taskbar page opens directly");
+                    var header = FindByName(form, "PageHeaderTitle") as Label;
+                    Check(header != null && header.Text == "任务栏", "Taskbar page has its own header");
+                    Check(FindByName(form, "PlacementOptionCard-2") == null && FindByName(form, "TaskbarOpenDevicePanelButton") != null,
+                        "Taskbar page has no placement chooser and offers the device panel");
+                    foreach (string name in new[] {
+                        "PlacementTaskbarEnableToggle", "TaskbarDockSideSegments", "TaskbarOffsetLeftButton", "TaskbarOffsetResetButton",
+                        "TaskbarOverlayMonitorSegments", "TaskbarLayoutModeSegments", "TaskbarShowIconsSegments",
+                        "TaskbarOverlayHideOfflineToggle", "TaskbarOfflineDisplaySegments", "TaskbarDeviceVisibleToggle", "TaskbarShowTrayToggle",
+                        "TaskbarStyleSegments", "TaskbarScaleModeSegments", "TaskbarOverlayMaxDevicesSegments" }) {
+                        Check(FindByName(form, name) != null, "#3994 Taskbar page exposes " + name);
+                    }
+                    var restore = FindByName(form, "TaskbarDeviceVisibleToggle") as ControlCenterToggle;
+                    Check(restore != null && !restore.Checked && (string)restore.Tag == "gone-device", "hidden offline device is listed as off");
+                    var flip = typeof(ControlCenterToggle).GetMethod("Flip", Private);
+                    flip.Invoke(restore, null);
+                    Application.DoEvents();
+                    Check(!DeviceSettings.Current.HiddenDeviceIds.Contains("gone-device"), "#3994 hidden device can be restored from the Taskbar page");
+
+                    var tray = FindByName(form, "TaskbarShowTrayToggle") as ControlCenterToggle;
+                    flip.Invoke(tray, null);
+                    Application.DoEvents();
+                    Check(DeviceSettings.Current.HideTrayIcon, "#3994 tray icon switch writes HideTrayIcon");
+                    Check(DeviceSettings.Current.TaskbarOverlay.OffsetX == -40 && DeviceSettings.Current.TaskbarOverlay.ShowIcons,
+                        "#3994 existing taskbar settings are preserved");
+                    form.Close();
+                }
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(previous);
+        }
     }
 
     static void Issue3819And3853Regressions() {
@@ -6870,6 +6921,7 @@ static class ControlCenterTests {
         Run("UX polish: dropdown guard, DPAPI daily trial, popup supporter modes, frameless honor dialog, layered toast", UxPolishHonorTrialAndPopupModesRegression);
         Run("#3760 Devices toolbar BufferedPanel bounds and FluentOverlayScrollBar repaint trigger", DevicesToolbarAndScrollRepaintRegression);
         Run("#3819 Scenes bottom scroll visibility and #3853 taskbar PreferDevicePhoto toggle", Issue3819And3853Regressions);
+        Run("#3994 Control Center Taskbar page covers every removed menu option", Issue3994TaskbarPage);
         Run("Phase 1: 17-kind showcase wall, read-only hardware scanner, 3-layout poster & bilingual matcher", Phase1ShowcaseWallAndPosterTests);
         Run("supporter offline 2FA golden vector, DPAPI round-trip, clear guards, and QQ dialog fallback", SupporterOffline2faTests);
         Run("Phase 1 audit hardening: DPAPI fail-closed, offline CLI arity, and QQ dialog DPI single-scaling", Phase1AuditHardeningTests);

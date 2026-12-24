@@ -1602,6 +1602,11 @@ namespace AtkBatteryTray {
             }
             if (pref.TaskbarOverlay != null) {
                 var tb = pref.TaskbarOverlay;
+                if (tb.MonitorOverrides != null) {
+                    foreach (var ov in tb.MonitorOverrides) {
+                        if (ov != null) sb.Append("tbm:").Append(ov.MonitorDeviceName).Append(':').Append(ov.OffsetX).Append(':').Append(ov.DockSide).Append(':').Append(ov.LayoutMode).Append(';');
+                    }
+                }
                 sb.Append(tb.Enabled).Append('|').Append(tb.ShowIcons).Append('|').Append(tb.MaxDevices).Append('|').Append(tb.PrioritizeLowestBattery).Append('|').Append(tb.DockSide ?? "").Append('|').Append(tb.OffsetX).Append('|').Append(tb.HideOfflineDevices).Append('|').Append(tb.OfflineDisplayMode ?? "").Append('|').Append(tb.SurfaceMode ?? "").Append('|').Append(tb.OpacityPercent).Append('|').Append(tb.ScaleMode ?? "").Append('|').Append(tb.LayoutMode ?? "").Append('|').Append(tb.EarbudsDisplayMode ?? "").Append('|').Append(tb.AutoCrowdFallback).Append('|').Append(tb.MirrorOtherMonitors).Append('|').Append(tb.MonitorOverrides != null ? tb.MonitorOverrides.Count : 0).Append('|').Append(tb.MonitorDeviceName ?? "").Append('|').Append(tb.CustomBackgroundColor ?? "").Append('|').Append(tb.CustomTextColor ?? "").Append('|').Append(tb.ShowNetworkSpeed).Append('|').Append(tb.ShowDiskRead).Append('|');
             }
             sb.Append(pref.AlwaysShowAudioSwitchCard).Append('|').Append(pref.HideMainPanelVolume).Append('|');
@@ -2261,6 +2266,7 @@ namespace AtkBatteryTray {
                     else if (currentPage == ControlCenterPage.Studio) content = BuildStudioPage();
                     else if (currentPage == ControlCenterPage.Appearance) content = BuildAppearancePage();
                     else if (currentPage == ControlCenterPage.Placement) content = BuildPlacementPage();
+                    else if (currentPage == ControlCenterPage.Taskbar) content = BuildPlacementPage(true);
                     else if (currentPage == ControlCenterPage.DesktopPlugins) content = BuildDesktopPluginsPage();
                     else if (currentPage == ControlCenterPage.Reminders) content = BuildRemindersPage();
                     else if (currentPage == ControlCenterPage.Diagnostics) content = BuildDiagnosticsPage();
