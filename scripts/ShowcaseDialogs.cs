@@ -1077,7 +1077,8 @@ namespace AtkBatteryTray {
             if (!String.IsNullOrEmpty(daysText) || acq != null) {
                 var meta = Caption((daysText + (acq != null ? (" · 入手于 " + acq) : "")).Trim(' ', '·'), false, true);
                 // Collector accents are pastel; darken them for small text on the light card.
-                meta.ForeColor = dark || accent == this.palette.Accent ? accent : ThemePalette.Blend(accent, Color.Black, 140);
+                meta.ForeColor = VisualDesign.HighContrast ? SystemColors.WindowText
+                    : dark || accent == this.palette.Accent ? accent : ThemePalette.Blend(accent, Color.Black, 140);
                 infoPanel.Controls.Add(meta);
             }
 
