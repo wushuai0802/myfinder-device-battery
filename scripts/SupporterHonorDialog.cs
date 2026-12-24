@@ -8,6 +8,60 @@ using System.Windows.Forms;
 using AtkBattery;
 
 namespace AtkBatteryTray {
+    // Keyboard-reachable choice tile for the honor dialog: Tab focuses it, arrows move inside its group and
+    // Space/Enter picks it (Enter must not fall through to the dialog's default button).
+    internal sealed class HonorChoiceTile : BufferedPanel {
+        internal Action Choose;
+        internal Func<bool> IsChosen;
+        internal IList<Panel> Group;
+        internal int Columns = 1;
+
+        internal HonorChoiceTile() {
+            SetStyle(ControlStyles.Selectable, true);
+            TabStop = true;
+            AccessibleRole = AccessibleRole.RadioButton;
+        }
+
+        internal bool FocusRingVisible { get { return Focused && ShowFocusCues; } }
+
+        protected override bool IsInputKey(Keys keyData) {
+            if (keyData == Keys.Enter || keyData == Keys.Space || keyData == Keys.Left || keyData == Keys.Right
+                || keyData == Keys.Up || keyData == Keys.Down) return true;
+            return base.IsInputKey(keyData);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e) {
+            if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) {
+                e.Handled = true;
+                if (Choose != null) Choose();
+            } else {
+                int step = e.KeyCode == Keys.Left ? -1 : e.KeyCode == Keys.Right ? 1
+                    : e.KeyCode == Keys.Up ? -Columns : e.KeyCode == Keys.Down ? Columns : 0;
+                int index = step == 0 || Group == null ? -1 : Group.IndexOf(this);
+                if (index >= 0) {
+                    e.Handled = true;
+                    Group[((index + step) % Group.Count + Group.Count) % Group.Count].Focus();
+                }
+            }
+            base.OnKeyDown(e);
+        }
+
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+
+        protected override AccessibleObject CreateAccessibilityInstance() { return new ChoiceAccessibleObject(this); }
+
+        sealed class ChoiceAccessibleObject : ControlAccessibleObject {
+            readonly HonorChoiceTile tile;
+            internal ChoiceAccessibleObject(HonorChoiceTile owner) : base(owner) { tile = owner; }
+            public override AccessibleStates State {
+                get {
+                    return tile.IsChosen != null && tile.IsChosen() ? base.State | AccessibleStates.Checked : base.State;
+                }
+            }
+        }
+    }
+
     // Craft-grade frameless interactive metallic honor card dialog opened when clicking the sidebar Supporter badge.
     // Supports 8 custom vector badge emblems x 5 distinct card finishes (40 combinations) with zero-lag 144Hz morphing,
     // tray popup display-mode switcher (card / compact / off), and preview mode when badge == null.
@@ -50,7 +104,6 @@ namespace AtkBatteryTray {
         readonly Action onOpenVipQqGroup;
         readonly bool isPreviewMode;
 
-        static readonly float[] BaseRowHeights = new float[] { 32f, 168f, 30f, 18f, 90f, 18f, 42f, 76f };
         readonly TableLayoutPanel root;
         float appliedRowScale = 1f;
         readonly BufferedPanel headerBar;
@@ -293,8 +346,13 @@ namespace AtkBatteryTray {
                 int tileIdx = i;
                 int col = i % 4;
                 int rowIdx = i / 4;
-                var tile = new BufferedPanel {
+                var tile = new HonorChoiceTile {
                     Name = "SupporterStyleTile-" + code,
+                    AccessibleName = "徽章图标：" + label,
+                    Choose = delegate { SelectBadgeStyle(code); },
+                    IsChosen = delegate { return String.Equals(activeStyle, code, StringComparison.OrdinalIgnoreCase); },
+                    Group = styleTiles,
+                    Columns = 4,
                     Dock = DockStyle.Fill,
                     Margin = new Padding(col == 0 ? 0 : 3, rowIdx == 0 ? 0 : 2, col == 3 ? 0 : 3, rowIdx == 0 ? 2 : 0),
                     Cursor = NativeCursors.Hand,
@@ -367,6 +425,9 @@ namespace AtkBatteryTray {
                                 float dotSz = 5f;
                                 using (var db = new SolidBrush(accent)) g.FillEllipse(db, r.Right - dotSz - 6f, r.Y + 6f, dotSz, dotSz);
                             }
+                            if (tile.FocusRingVisible) {
+                                CompactRenderer.Outline(g, RectangleF.Inflate(r, -2.5f, -2.5f), VisualDesign.HighContrast ? (sel ? SystemColors.HighlightText : SystemColors.WindowText) : this.palette.Foreground, 1.5f);
+                            }
                         }
                     } finally { g.Restore(st); }
                 };
@@ -399,8 +460,12 @@ namespace AtkBatteryTray {
                 var hovCh = new SpringChannel(0f, new SpringParams(440f, 0.90f, 0.004f, 0.01f));
                 themeHoverTs.Add(hovCh);
                 int tIdx = i;
-                var tile = new BufferedPanel {
+                var tile = new HonorChoiceTile {
                     Name = "SupporterThemeTile-" + tCode,
+                    AccessibleName = "卡片质感：" + tLabel,
+                    Choose = delegate { SelectCardTheme(tCode); },
+                    IsChosen = delegate { return String.Equals(activeCardTheme, tCode, StringComparison.OrdinalIgnoreCase); },
+                    Group = themeTiles,
                     Dock = DockStyle.Fill,
                     Margin = new Padding(i == 0 ? 0 : 2, 0, i == 4 ? 0 : 2, 0),
                     Cursor = NativeCursors.Hand,
@@ -464,6 +529,9 @@ namespace AtkBatteryTray {
                             using (CompactRenderer.BeginControlTextSurface(g)) {
                                 CompactRenderer.DrawLabel(g, tLabel, r, 11f, sel, swFg, StringAlignment.Center);
                             }
+                        }
+                        if (tile.FocusRingVisible) {
+                            CompactRenderer.Outline(g, RectangleF.Inflate(r, -2.5f, -2.5f), VisualDesign.HighContrast ? (sel ? SystemColors.HighlightText : SystemColors.WindowText) : swFg, 1.5f);
                         }
                     } finally { g.Restore(st); }
                 };
@@ -529,19 +597,26 @@ namespace AtkBatteryTray {
             for (int mi = 0; mi < modeCodes.Length; mi++) {
                 string mc = modeCodes[mi];
                 string ml = modeLabels[mi];
-                var seg = new BufferedPanel {
+                Action chooseMode = delegate {
+                    if (isPreviewMode || activePopupMode == mc) return;
+                    activePopupMode = mc;
+                    for (int k = 0; k < popupModeSegs.Count; k++) popupModeSegs[k].Invalidate();
+                    if (this.onPopupModeSelected != null) this.onPopupModeSelected(mc);
+                };
+                var seg = new HonorChoiceTile {
                     Name = "SupporterPopupMode-" + mc,
+                    AccessibleName = "托盘面板展示形态：" + ml,
+                    Choose = chooseMode,
+                    IsChosen = delegate { return activePopupMode == mc; },
+                    Group = popupModeSegs,
+                    TabStop = !isPreviewMode,
                     Size = new Size(mi == 2 ? 48 : 56, 24),
                     Margin = new Padding(mi == 0 ? 0 : 4, 0, 0, 0),
                     Cursor = isPreviewMode ? Cursors.Default : NativeCursors.Hand,
                     BackColor = panelSurface
                 };
                 seg.MouseUp += delegate(object sender, MouseEventArgs e) {
-                    if (isPreviewMode || e.Button != MouseButtons.Left) return;
-                    if (activePopupMode == mc) return;
-                    activePopupMode = mc;
-                    for (int k = 0; k < popupModeSegs.Count; k++) popupModeSegs[k].Invalidate();
-                    if (this.onPopupModeSelected != null) this.onPopupModeSelected(mc);
+                    if (e.Button == MouseButtons.Left) chooseMode();
                 };
                 seg.Paint += delegate(object sender, PaintEventArgs e) {
                     var g = e.Graphics;
@@ -568,6 +643,9 @@ namespace AtkBatteryTray {
                         using (CompactRenderer.BeginControlTextSurface(g)) {
                             Color tfg = sel ? (VisualDesign.HighContrast ? SystemColors.HighlightText : (dark ? Color.FromArgb(255, 248, 224) : this.palette.Foreground)) : (isPreviewMode ? this.palette.Muted : this.palette.Foreground);
                             CompactRenderer.DrawLabel(g, ml, sr, 11f, sel, tfg, StringAlignment.Center);
+                        }
+                        if (seg.FocusRingVisible) {
+                            CompactRenderer.Outline(g, RectangleF.Inflate(sr, -2f, -2f), VisualDesign.HighContrast ? (sel ? SystemColors.HighlightText : SystemColors.WindowText) : this.palette.Foreground, 1.2f);
                         }
                     } finally { g.Restore(st); }
                 };
@@ -639,6 +717,9 @@ namespace AtkBatteryTray {
             Controls.Add(root);
             AcceptButton = closeBtn;
             CancelButton = closeBtn;
+            // The close button sits below the scrolling viewport: focusing it keeps a small screen at the top
+            // instead of jumping down to the first focusable control inside the content.
+            ActiveControl = closeBtn;
 
             Shown += delegate {
                 if (SharedMotionDriver.MotionEnabled) {
@@ -657,11 +738,10 @@ namespace AtkBatteryTray {
 
         protected override void ScaleControl(SizeF factor, BoundsSpecified specified) {
             base.ScaleControl(factor, specified);
+            // TableLayoutPanel scales its own absolute rows when the children are scaled; only the
+            // content height used for fitting is tracked here (scaling the rows too would apply DPI twice).
             if (root != null && factor.Height > 0f && !Single.IsNaN(factor.Height) && !Single.IsInfinity(factor.Height) && Math.Abs(factor.Height - 1f) >= 0.001f) {
                 appliedRowScale = Math.Max(1f, Math.Min(5f, appliedRowScale * factor.Height));
-                for (int i = 0; i < BaseRowHeights.Length && i < root.RowStyles.Count; i++) {
-                    root.RowStyles[i].Height = (float)Math.Round(BaseRowHeights[i] * appliedRowScale);
-                }
             }
         }
 

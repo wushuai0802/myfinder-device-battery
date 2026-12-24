@@ -932,9 +932,16 @@ namespace AtkBatteryTray {
         }
 
         Control CreateSupporterStyleButton(string styleId, bool selected) {
-            var btn = CreateActionButton(SupporterBadgeVerifier.LabelForStyle(styleId), delegate {
+            var btn = CreateActionButton(SupporterBadgeVerifier.LabelForStyle(styleId), delegate(object sender, EventArgs e) {
+                var source = sender as Control;
+                bool hadFocus = source != null && source.Focused;
                 if (UpdatePreference(delegate(AudioBindings p) { p.SupporterBadgeStyle = styleId; })) {
                     ShowNotice("已切换支持者勋章样式：" + SupporterBadgeVerifier.LabelForStyle(styleId));
+                    // The page was rebuilt; keep keyboard users on the badge they just picked.
+                    if (hadFocus) {
+                        var rebuilt = pageHost.Controls.Find("SupporterStyle_" + styleId, true);
+                        if (rebuilt.Length > 0) rebuilt[0].Focus();
+                    }
                 }
             }, false, selected);
             btn.Name = "SupporterStyle_" + styleId;

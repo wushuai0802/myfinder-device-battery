@@ -11,7 +11,7 @@ using System.Windows.Forms;
 using AtkBattery;
 
 namespace AtkBatteryTray {
-    public enum ControlCenterPage { Devices, Scenes, Studio, Appearance, Placement, DesktopPlugins, Reminders, Diagnostics, Settings }
+    public enum ControlCenterPage { Devices, Scenes, Studio, Appearance, Placement, DesktopPlugins, Reminders, Diagnostics, Settings, Taskbar }
 
     internal enum DeviceBatteryCapability { Supported, NoBatteryPlaceholder }
 
@@ -277,7 +277,7 @@ namespace AtkBatteryTray {
             new ControlCenterSearchSettingItem { Title = "外观主题与深浅色", Subtitle = "外观 · 跟随系统 / 浅色 / 深色与视觉风格", Keywords = "外观 主题 深色 浅色 暗黑 跟随系统 配色 theme dark light appearance zt wg", Page = ControlCenterPage.Appearance },
             new ControlCenterSearchSettingItem { Title = "微动效与流畅度", Subtitle = "外观 · 充电流光、充满打勾与减少动态效果", Keywords = "微动效 动画 充电流光 流畅 减少动态效果 animation micro motion wdx dh", Page = ControlCenterPage.Appearance },
             new ControlCenterSearchSettingItem { Title = "电量语义配色模式", Subtitle = "外观 · 极简中性色或红黄绿语义高亮", Keywords = "电量颜色 语义 配色 中性 色彩 semantic color", Page = ControlCenterPage.Appearance },
-            new ControlCenterSearchSettingItem { Title = "任务栏电量浮层", Subtitle = "显示位置 · 任务栏原生/点阵/圆环常驻电量与多屏切换", Keywords = "任务栏 浮层 常驻 原生 点阵 圆环 透明 副屏 多屏 双屏 显示器 taskbar overlay monitor rwl fc", Page = ControlCenterPage.Placement },
+            new ControlCenterSearchSettingItem { Title = "任务栏电量浮层", Subtitle = "任务栏 · 原生/点阵/圆环常驻电量、停靠位置与多屏切换", Keywords = "任务栏 浮层 常驻 原生 点阵 圆环 透明 副屏 多屏 双屏 显示器 停靠 偏移 休眠 隐藏 右键菜单 taskbar overlay monitor rwl fc", Page = ControlCenterPage.Taskbar },
             new ControlCenterSearchSettingItem { Title = "桌面小组件", Subtitle = "显示位置 · 胶囊/双环/贴边隐藏与鼠标穿透", Keywords = "桌面小组件 悬浮窗 贴边 隐藏 穿透 胶囊 双环 边缘条 widget desktop xzj", Page = ControlCenterPage.Placement },
             new ControlCenterSearchSettingItem { Title = "托盘图标与分组排序", Subtitle = "显示位置 · 托盘多图标与主图标固定设备", Keywords = "托盘 图标 任务栏图标 固定 分组 排序 tray icon tp", Page = ControlCenterPage.Placement },
             new ControlCenterSearchSettingItem { Title = "桌面透明皮肤插件", Subtitle = "桌面插件 · 10 套透明皮肤与独立运行开关", Keywords = "桌面插件 皮肤 透明皮肤 赛博 像素 极简 独立插件 skin plugin pf", Page = ControlCenterPage.DesktopPlugins },
@@ -719,7 +719,9 @@ namespace AtkBatteryTray {
                 }
 
                 if (Focused && ShowFocusCues) {
-                    CompactRenderer.Outline(g, rect, palette.Accent, 1f);
+                    // An accent ring disappears on the accent-filled primary button, so draw it inside in the text colour.
+                    if (variant == ControlCenterButtonVariant.Primary) CompactRenderer.Outline(g, RectangleF.Inflate(rect, -2f, -2f), fg, 1.2f);
+                    else CompactRenderer.Outline(g, rect, palette.Accent, 1f);
                 }
                 }
             } finally { g.Restore(st); }
@@ -1275,6 +1277,7 @@ namespace AtkBatteryTray {
             items.Add(new RailItem { Page = ControlCenterPage.Studio, Label = Localization.T("nav.studio", "桌搭与报告"), Icon = "studio", Group = 0, Bottom = false });
             items.Add(new RailItem { Page = ControlCenterPage.Appearance, Label = Localization.T("nav.appearance", "外观"), Icon = "look", Group = 1, Bottom = false });
             items.Add(new RailItem { Page = ControlCenterPage.Placement, Label = Localization.T("nav.placement", "显示位置"), Icon = "place", Group = 1, Bottom = false });
+            items.Add(new RailItem { Page = ControlCenterPage.Taskbar, Label = Localization.T("nav.taskbar", "任务栏"), Icon = "taskbar", Group = 1, Bottom = false });
             items.Add(new RailItem { Page = ControlCenterPage.DesktopPlugins, Label = Localization.T("nav.plugins", "桌面插件"), Icon = "plugins", Group = 1, Bottom = false });
             items.Add(new RailItem { Page = ControlCenterPage.Reminders, Label = Localization.T("nav.alerts", "提醒"), Icon = "remind", Group = 1, Bottom = false });
             items.Add(new RailItem { Page = ControlCenterPage.Diagnostics, Label = Localization.T("nav.diagnostics", "诊断与反馈"), Icon = "diag", Group = 2, Bottom = true });
@@ -1290,6 +1293,7 @@ namespace AtkBatteryTray {
                 else if (it.Page == ControlCenterPage.Studio) it.Label = Localization.T("nav.studio", "桌搭与报告");
                 else if (it.Page == ControlCenterPage.Appearance) it.Label = Localization.T("nav.appearance", "外观");
                 else if (it.Page == ControlCenterPage.Placement) it.Label = Localization.T("nav.placement", "显示位置");
+                else if (it.Page == ControlCenterPage.Taskbar) it.Label = Localization.T("nav.taskbar", "任务栏");
                 else if (it.Page == ControlCenterPage.DesktopPlugins) it.Label = Localization.T("nav.plugins", "桌面插件");
                 else if (it.Page == ControlCenterPage.Reminders) it.Label = Localization.T("nav.alerts", "提醒");
                 else if (it.Page == ControlCenterPage.Diagnostics) it.Label = Localization.T("nav.diagnostics", "诊断与反馈");
@@ -1359,11 +1363,18 @@ namespace AtkBatteryTray {
             int itemW = Math.Max(40, lw - padX * 2);
             int itemH = 34;
             int gap = 3;
+            int groupGap = 12;
             int yTop = 74;
             int lastGroup = -1;
+            // Short windows (small screen at high DPI): tighten the spacing so the bottom entries stay visible.
+            if (yTop + items.Count * (itemH + gap) + groupGap + 34 > lh) {
+                itemH = 30;
+                gap = 2;
+                groupGap = 6;
+            }
             for (int i = 0; i < items.Count; i++) {
                 if (!items[i].Bottom) {
-                    if (lastGroup >= 0 && items[i].Group != lastGroup) yTop += 12;
+                    if (lastGroup >= 0 && items[i].Group != lastGroup) yTop += groupGap;
                     items[i].Bounds = new Rectangle(padX, yTop, itemW, itemH);
                     yTop += itemH + gap;
                     lastGroup = items[i].Group;
@@ -1724,6 +1735,9 @@ namespace AtkBatteryTray {
                     using (var p = VisualDesign.RoundRect(x + 1, y + 2, w - 2, h - 4, 2)) g.DrawPath(pen, p);
                     g.DrawLine(pen, x + 1, y + h - 5.5f, x + w - 1, y + h - 5.5f);
                     g.DrawLine(pen, x + w - 6.5f, y + h - 3.5f, x + w - 3, y + h - 3.5f);
+                } else if (kind == "taskbar") {
+                    using (var p = VisualDesign.RoundRect(x + 1, y + 2, w - 2, h - 4, 2)) g.DrawPath(pen, p);
+                    g.FillRectangle(brush, x + 2.5f, y + h - 6f, w - 5, 2.8f);
                 } else if (kind == "plugins") {
                     using (var p1 = VisualDesign.RoundRect(x + 1.5f, y + 1.5f, 5.5f, 5.5f, 1.5f)) g.DrawPath(pen, p1);
                     using (var p2 = VisualDesign.RoundRect(x + 9f, y + 1.5f, 5.5f, 5.5f, 1.5f)) g.DrawPath(pen, p2);

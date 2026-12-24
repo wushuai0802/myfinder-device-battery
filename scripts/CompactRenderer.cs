@@ -1503,7 +1503,7 @@ namespace AtkBatteryTray {
                 DrawSymbol(g, "star", new RectangleF(surface.X + 9f, surface.Y + (surface.Height - 12f) / 2f, 12f, 12f), c1);
                 string trialText = rem > 0 ? ("典藏质感体验中 · 剩余 " + rem + " 秒") : "解锁典藏流光铭牌与直连更新";
                 DrawLabel(g, trialText, new RectangleF(surface.X + 25f, surface.Y, surface.Width - 78f, surface.Height), VisualDesign.LargeFont ? 11f : 10f, false, Fg(dark), StringAlignment.Near);
-                DrawLabel(g, rem > 0 ? "赞赏 ›" : "了解 ›", new RectangleF(surface.Right - 50f, surface.Y, 41f, surface.Height), VisualDesign.LargeFont ? 11f : 10f, true, c1, StringAlignment.Far);
+                DrawLabel(g, rem > 0 ? "赞赏 ›" : "了解 ›", new RectangleF(surface.Right - 50f, surface.Y, 41f, surface.Height), VisualDesign.LargeFont ? 11f : 10f, true, VisualDesign.HighContrast ? SystemColors.Highlight : dark ? c1 : ThemePalette.Blend(c1, Color.Black, 140), StringAlignment.Far);
             }
             if (focused) FocusRing(g, surface, Blue(dark), 9f, 1.5f);
         }

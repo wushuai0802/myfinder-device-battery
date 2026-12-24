@@ -160,7 +160,7 @@ namespace AtkBatteryTray {
                 sponsorBanner.Name="SponsorDirectBanner";
                 sponsorBanner.Dock=DockStyle.Fill;
                 sponsorBanner.Margin=new Padding(0,6,0,0);
-                sponsorBanner.ForeColor=Theme.HighContrast?Theme.Accent:(activeSponsorBadge.IsFounder?Color.FromArgb(Theme.Dark?251:180,Theme.Dark?191:110,Theme.Dark?36:10):activeSponsorBadge.AccentColor(Theme.Dark));
+                sponsorBanner.ForeColor=Theme.HighContrast?Theme.Accent:(activeSponsorBadge.IsFounder?Color.FromArgb(Theme.Dark?251:146,Theme.Dark?191:88,Theme.Dark?36:6):activeSponsorBadge.AccentColor(Theme.Dark));
                 versionLayout.Controls.Add(sponsorBanner,0,versionRow++);
             }
             if(showSummary){

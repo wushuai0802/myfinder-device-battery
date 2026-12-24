@@ -2472,216 +2472,23 @@ namespace AtkBatteryTray {
             return pref.TaskbarOverlay;
         }
 
+        // #3994: the right-click menu keeps only everyday actions. Every other taskbar option lives in the
+        // Control Center "Taskbar" page and writes the same settings keys.
         void BuildContextMenu() {
             ThemedContextMenu.Apply(contextMenu);
             contextMenu.Opening += delegate(object sender, System.ComponentModel.CancelEventArgs e) {
                 ClearAndDisposeMenuItems(contextMenu.Items);
-                var pref = DeviceSettings.Current ?? new AudioBindings();
-                var openPanel = new ToolStripMenuItem("打开设备电量面板");
-                openPanel.Click += delegate { if (owner != null) owner.ShowDetailsFromOverlay(); };
-                var refreshNow = new ToolStripMenuItem("立即刷新电量");
+                var refreshNow = new ToolStripMenuItem(Localization.T("taskbar.menu.refresh", "立即刷新电量")) { Name = "TaskbarMenuRefresh" };
                 refreshNow.Click += delegate { if (owner != null) owner.RefreshBattery(true); };
-                var openCc = new ToolStripMenuItem("打开控制中心 → 显示位置");
-                openCc.Click += delegate { if (owner != null) owner.ShowControlCenter(ControlCenterPage.Placement); };
-                string curMonForMenu = ActiveMonitorKey(pref.TaskbarOverlay);
-                bool leftDockChecked = !isVerticalLayout && pref.TaskbarOverlay != null && pref.TaskbarOverlay.EffectiveDockSide(curMonForMenu) == "left";
-                var nudgeLeft = new ToolStripMenuItem(isVerticalLayout ? "向上避让（-40px）" : (leftDockChecked ? "向右避让（+40px）" : "向左避让（-40px）"));
-                nudgeLeft.Click += delegate {
-                    if (owner == null) return;
-                    var p = DeviceSettings.Current;
-                    if (p == null) return;
-                    var cfg = EnsureOverlaySettings(p);
-                    string monKey = ActiveMonitorKey(cfg);
-                    bool useLeft = !isVerticalLayout && cfg.EffectiveDockSide(monKey) == "left";
-                    if (!cfg.MirrorOtherMonitors && !String.IsNullOrEmpty(monKey)) {
-                        var ov = cfg.GetOrCreateMonitorOverride(monKey);
-                        ov.OffsetX = useLeft
-                            ? Math.Max(0, Math.Min(TaskbarOverlayEvaluator.MaxOffsetX, ov.OffsetX + 40))
-                            : Math.Max(TaskbarOverlayEvaluator.MinOffsetX, Math.Min(0, ov.OffsetX - 40));
-                    } else {
-                        cfg.OffsetX = useLeft
-                            ? Math.Max(0, Math.Min(TaskbarOverlayEvaluator.MaxOffsetX, cfg.OffsetX + 40))
-                            : Math.Max(TaskbarOverlayEvaluator.MinOffsetX, Math.Min(0, cfg.OffsetX - 40));
-                    }
-                    try { owner.SavePreferences(p); owner.ConfigurationChanged(false); } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "nudge_err:" + ex.GetType().Name); }
-                };
-                var resetOffset = new ToolStripMenuItem("重置默认位置");
-                resetOffset.Click += delegate {
-                    if (owner == null) return;
-                    var p = DeviceSettings.Current;
-                    if (p == null) return;
-                    var cfg = EnsureOverlaySettings(p);
-                    string monKey = ActiveMonitorKey(cfg);
-                    if (!cfg.MirrorOtherMonitors && !String.IsNullOrEmpty(monKey)) {
-                        var ov = cfg.GetOrCreateMonitorOverride(monKey);
-                        ov.OffsetX = 0;
-                    } else {
-                        cfg.OffsetX = 0;
-                    }
-                    try { owner.SavePreferences(p); owner.ConfigurationChanged(false); } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "reset_offset_err:" + ex.GetType().Name); }
-                };
-                var toggleDockLeft = new ToolStripMenuItem("停靠在任务栏左侧（居中任务栏）") { Checked = leftDockChecked };
-                toggleDockLeft.Click += delegate {
-                    if (owner == null) return;
-                    var p = DeviceSettings.Current;
-                    if (p == null) return;
-                    var cfg = EnsureOverlaySettings(p);
-                    string monKey = ActiveMonitorKey(cfg);
-                    string nextSide = leftDockChecked ? "right" : "left";
-                    if (!cfg.MirrorOtherMonitors && !String.IsNullOrEmpty(monKey)) {
-                        var ov = cfg.GetOrCreateMonitorOverride(monKey);
-                        ov.DockSide = nextSide;
-                        ov.OffsetX = 0;
-                    } else {
-                        cfg.DockSide = nextSide;
-                        cfg.OffsetX = 0;
-                    }
-                    try { owner.SavePreferences(p); owner.ConfigurationChanged(false); } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "toggle_dock_side_err:" + ex.GetType().Name); }
-                };
-                bool stackedChecked = pref.TaskbarOverlay != null && pref.TaskbarOverlay.EffectiveLayoutMode(curMonForMenu) == "stacked";
-                var toggleStacked = new ToolStripMenuItem("上下窄版排版（省宽）") { Checked = stackedChecked };
-                toggleStacked.Click += delegate {
-                    if (owner == null) return;
-                    var p = DeviceSettings.Current;
-                    if (p == null) return;
-                    var cfg = EnsureOverlaySettings(p);
-                    string nextMode = stackedChecked ? "standard" : "stacked";
-                    string monKey = ActiveMonitorKey(cfg);
-                    if (!cfg.MirrorOtherMonitors && !String.IsNullOrEmpty(monKey)) {
-                        var ov = cfg.GetOrCreateMonitorOverride(monKey);
-                        ov.LayoutMode = nextMode;
-                    } else {
-                        cfg.LayoutMode = nextMode;
-                    }
-                    try { owner.SavePreferences(p); owner.ConfigurationChanged(false); } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "toggle_stacked_err:" + ex.GetType().Name); }
-                };
-                var toggleIcons = new ToolStripMenuItem("切换图标显示");
-                toggleIcons.Click += delegate {
-                    if (owner == null) return;
-                    var p = DeviceSettings.Current;
-                    if (p == null) return;
-                    var cfg = EnsureOverlaySettings(p);
-                    cfg.ShowIcons = !cfg.ShowIcons;
-                    try { owner.SavePreferences(p); owner.ConfigurationChanged(false); }
-                    catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "toggle_icons_err:" + ex.GetType().Name); }
-                };
-                var toggleHideOffline = new ToolStripMenuItem("休眠 / 离线时隐藏设备") { Checked = pref.TaskbarOverlay == null || pref.TaskbarOverlay.HideOfflineDevices };
-                toggleHideOffline.Click += delegate {
-                    if (owner == null) return;
-                    var p = DeviceSettings.Current;
-                    if (p == null) return;
-                    var cfg = EnsureOverlaySettings(p);
-                    cfg.HideOfflineDevices = !cfg.HideOfflineDevices;
-                    try { owner.SavePreferences(p); owner.ConfigurationChanged(false); } catch (Exception) { SafeDiagnostic.Transition("taskbar_overlay", "save_hide_offline_failed"); }
-                };
-                ToolStripMenuItem toggleOfflineDimmed = null;
-                if (pref.TaskbarOverlay != null && !pref.TaskbarOverlay.HideOfflineDevices) {
-                    bool dimmedOfflineChecked = TaskbarOverlaySettings.NormalizeOfflineDisplayMode(pref.TaskbarOverlay.OfflineDisplayMode) == "dimmed_percent";
-                    toggleOfflineDimmed = new ToolStripMenuItem("休眠时淡色显示上次电量") { Checked = dimmedOfflineChecked };
-                    toggleOfflineDimmed.Click += delegate {
-                        if (owner == null) return;
-                        var p = DeviceSettings.Current;
-                        if (p == null) return;
-                        var cfg = EnsureOverlaySettings(p);
-                        cfg.OfflineDisplayMode = dimmedOfflineChecked ? "sleep_label" : "dimmed_percent";
-                        try { owner.SavePreferences(p); owner.ConfigurationChanged(false); } catch (Exception) { SafeDiagnostic.Transition("taskbar_overlay", "save_offline_display_failed"); }
-                    };
-                }
-                ToolStripMenuItem hideDeviceMenu = null;
-                bool showHideDeviceSubmenu = items != null && items.Count > 0 &&
-                    ((pref.TaskbarOverlay != null && !pref.TaskbarOverlay.HideOfflineDevices) || items.Exists(delegate(TaskbarOverlayRenderer.Item it) { return it != null && !it.Fresh; }));
-                if (showHideDeviceSubmenu) {
-                    hideDeviceMenu = new ToolStripMenuItem("隐藏任务栏设备");
-                    var addedIds = new HashSet<string>(StringComparer.Ordinal);
-                    foreach (var it in items) {
-                        if (it == null || it.IsMonitor || String.IsNullOrEmpty(it.Id) || !addedIds.Add(it.Id)) continue;
-                        string hideId = it.Id;
-                        string label = (String.IsNullOrWhiteSpace(it.Name) ? "设备" : it.Name) + (it.Fresh ? "" : "（休眠）");
-                        var hideOne = new ToolStripMenuItem(label);
-                        hideOne.Click += delegate {
-                            if (owner == null) return;
-                            var p = DeviceSettings.Current;
-                            if (p == null) return;
-                            if (p.HiddenDeviceIds == null) p.HiddenDeviceIds = new List<string>();
-                            if (!p.HiddenDeviceIds.Contains(hideId)) p.HiddenDeviceIds.Add(hideId);
-                            try { owner.SavePreferences(p); owner.ConfigurationChanged(false); }
-                            catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "hide_device_failed:" + ex.GetType().Name); }
-                        };
-                        hideDeviceMenu.DropDownItems.Add(hideOne);
-                    }
-                    if (hideDeviceMenu.DropDownItems.Count == 0) hideDeviceMenu = null;
-                }
-                var toggleTray = new ToolStripMenuItem("显示托盘图标") { Checked = !pref.HideTrayIcon };
-                toggleTray.Click += delegate {
-                    if (owner == null) return;
-                    var p = DeviceSettings.Current;
-                    if (p == null) return;
-                    p.HideTrayIcon = !p.HideTrayIcon;
-                    try { owner.SavePreferences(p); owner.ConfigurationChanged(false); }
-                    catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "toggle_tray_err:" + ex.GetType().Name); }
-                };
-                var disableItem = new ToolStripMenuItem("关闭任务栏电量");
-                disableItem.Click += delegate {
-                    if (owner == null) return;
-                    var p = DeviceSettings.Current;
-                    if (p == null) return;
-                    EnsureOverlaySettings(p).Enabled = false;
-                    try { owner.SavePreferences(p); owner.ConfigurationChanged(false); }
-                    catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "disable_err:" + ex.GetType().Name); }
-                };
-                var exitItem = new ToolStripMenuItem("退出");
+                var openCc = new ToolStripMenuItem(Localization.T("taskbar.menu.control_center", "打开控制中心")) { Name = "TaskbarMenuControlCenter" };
+                openCc.Click += delegate { if (owner != null) owner.ShowControlCenter(); };
+                var openSettings = new ToolStripMenuItem(Localization.T("taskbar.menu.settings", "任务栏样式与显示设置")) { Name = "TaskbarMenuSettings" };
+                openSettings.Click += delegate { if (owner != null) owner.ShowControlCenter(ControlCenterPage.Taskbar); };
+                var exitItem = new ToolStripMenuItem(Localization.T("tray.exit", "退出")) { Name = "TaskbarMenuExit" };
                 exitItem.Click += delegate { if (owner != null) owner.ExitThread(); };
-
-                contextMenu.Items.Add(openPanel);
                 contextMenu.Items.Add(refreshNow);
                 contextMenu.Items.Add(openCc);
-                contextMenu.Items.Add(new ToolStripSeparator());
-                if (!isVerticalLayout) contextMenu.Items.Add(toggleDockLeft);
-                contextMenu.Items.Add(nudgeLeft);
-                contextMenu.Items.Add(resetOffset);
-                Screen[] allScreens = Screen.AllScreens;
-                if (allScreens != null && allScreens.Length > 1) {
-                    string curMon = pref.TaskbarOverlay != null ? pref.TaskbarOverlay.MonitorDeviceName : null;
-                    var monMenu = new ToolStripMenuItem("显示屏幕");
-                    var primaryItem = new ToolStripMenuItem("主屏任务栏") { Checked = String.IsNullOrWhiteSpace(curMon) };
-                    primaryItem.Click += delegate {
-                        if (owner == null) return;
-                        var p = DeviceSettings.Current;
-                        if (p == null) return;
-                        var cfg = EnsureOverlaySettings(p);
-                        cfg.MonitorDeviceName = null;
-                        cfg.OffsetX = 0;
-                        try { owner.SavePreferences(p); owner.ConfigurationChanged(false); } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "switch_monitor_primary_failed:" + ex.GetType().Name); }
-                    };
-                    monMenu.DropDownItems.Add(primaryItem);
-                    int secIdx = 1;
-                    for (int si = 0; si < allScreens.Length; si++) {
-                        Screen sc = allScreens[si];
-                        if (sc == null || sc.Primary) continue;
-                        string devName = sc.DeviceName;
-                        string label = "副屏 " + secIdx + "（" + sc.Bounds.Width + "×" + sc.Bounds.Height + "）";
-                        secIdx++;
-                        var secItem = new ToolStripMenuItem(label) { Checked = String.Equals(curMon, devName, StringComparison.OrdinalIgnoreCase) };
-                        secItem.Click += delegate {
-                            if (owner == null) return;
-                            var p = DeviceSettings.Current;
-                            if (p == null) return;
-                            var cfg = EnsureOverlaySettings(p);
-                            cfg.MonitorDeviceName = devName;
-                            cfg.OffsetX = 0;
-                            try { owner.SavePreferences(p); owner.ConfigurationChanged(false); } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "switch_monitor_secondary_failed:" + ex.GetType().Name); }
-                        };
-                        monMenu.DropDownItems.Add(secItem);
-                    }
-                    contextMenu.Items.Add(monMenu);
-                }
-                contextMenu.Items.Add(toggleStacked);
-                contextMenu.Items.Add(toggleIcons);
-                contextMenu.Items.Add(toggleHideOffline);
-                if (toggleOfflineDimmed != null) contextMenu.Items.Add(toggleOfflineDimmed);
-                if (hideDeviceMenu != null) contextMenu.Items.Add(hideDeviceMenu);
-                contextMenu.Items.Add(toggleTray);
-                contextMenu.Items.Add(disableItem);
+                contextMenu.Items.Add(openSettings);
                 contextMenu.Items.Add(new ToolStripSeparator());
                 contextMenu.Items.Add(exitItem);
                 ThemedContextMenu.SyncMenuTheme(contextMenu);

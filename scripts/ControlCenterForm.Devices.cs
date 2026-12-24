@@ -2003,7 +2003,7 @@ namespace AtkBatteryTray {
                 pickerMenu.Items.Add(resetCardImgItem);
             }
 
-            var officialPackItem = new ToolStripMenuItem(Localization.T("menu.custom_card_image.official_pack", "获取官方 390+ 外设素材包")) {
+            var officialPackItem = new ToolStripMenuItem(Localization.Format("menu.custom_card_image.official_pack", "获取官方 {0} 外设素材包", CustomDeviceCardImageStore.OfficialCardImagePackCount)) {
                 Name = "ContextOfficialCardImagePackItem"
             };
             UpdateCloudMirrorMenu.Populate(

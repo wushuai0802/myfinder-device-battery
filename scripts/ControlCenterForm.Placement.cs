@@ -128,15 +128,31 @@ namespace AtkBatteryTray {
         }
 
         // ==================== PAGE 3: PLACEMENT ====================
-        Control BuildPlacementPage() {
+        // taskbarOnly renders the standalone "Taskbar" page: the same rows and settings keys as the taskbar
+        // tab of this page, without the placement chooser.
+        Control BuildPlacementPage(bool taskbarOnly = false) {
+            int placementCard = taskbarOnly ? 2 : selectedPlacementCard;
             var pluginsJumpBtn = CreateActionButton(Localization.T("placement.plugins_btn", "常驻桌面插件"), delegate {
                 SelectPage(ControlCenterPage.DesktopPlugins);
             });
             pluginsJumpBtn.Name = "PlacementOpenDesktopPluginsButton";
-            var root = CreatePageRoot(
-                Localization.T("placement.title", "显示位置"),
-                Localization.T("placement.subtitle", "选择在系统托盘、桌面悬浮胶囊或任务栏旁查看外设电量"),
-                pluginsJumpBtn);
+            Control root;
+            if (taskbarOnly) {
+                pluginsJumpBtn.Dispose();
+                var openPanelBtn = CreateActionButton(Localization.T("taskbar.page.open_panel", "打开设备电量面板"), delegate {
+                    owner.ShowDetailsFromOverlay();
+                });
+                openPanelBtn.Name = "TaskbarOpenDevicePanelButton";
+                root = CreatePageRoot(
+                    Localization.T("taskbar.page.title", "任务栏"),
+                    Localization.T("taskbar.page.subtitle", "任务栏电量的样式、位置与显示内容；右键菜单里收起的选项都在这里"),
+                    openPanelBtn);
+            } else {
+                root = CreatePageRoot(
+                    Localization.T("placement.title", "显示位置"),
+                    Localization.T("placement.subtitle", "选择在系统托盘、桌面悬浮胶囊或任务栏旁查看外设电量"),
+                    pluginsJumpBtn);
+            }
             var pref = DeviceSettings.Current;
 
             var cardsGrid = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 3, RowCount = 1, Height = S(128), BackColor = palette.WindowBackground, Margin = Sp(0, 0, 0, 14) };
@@ -161,10 +177,10 @@ namespace AtkBatteryTray {
 
             var preview = new ControlCenterPlacementPreview(palette, dark, uiScale) { Name = "PlacementLivePreview", Dock = DockStyle.Top, Height = S(152), Margin = Sp(8, 2, 8, 6) };
             preview.SetBackdropPreset(selectedPlacementPreset);
-            preview.UpdateLiveState(palette, dark, selectedPlacementCard, pref);
+            preview.UpdateLiveState(palette, dark, placementCard, pref);
 
             Action refreshPreview = delegate {
-                if (!preview.IsDisposed) preview.UpdateLiveState(palette, dark, selectedPlacementCard, DeviceSettings.Current);
+                if (!preview.IsDisposed) preview.UpdateLiveState(palette, dark, placementCard, DeviceSettings.Current);
             };
 
             var bgSeg = CreateSegmentedChoices(ControlCenterPlacementPreview.BackdropPresetLabels, selectedPlacementPreset, delegate(int idx) {
@@ -175,7 +191,7 @@ namespace AtkBatteryTray {
             bgSeg.Location = new Point(S(2), S(3));
 
             Control playAnimBtn = null;
-            if (selectedPlacementCard == 1 || selectedPlacementCard == 2) {
+            if (placementCard == 1 || placementCard == 2) {
                 var btn = CreateActionButton(Localization.T("placement.preview_anim_btn", "▶ 试看动效"), delegate {
                     string cap = preview.TriggerNextPreviewAnimation();
                     if (!String.IsNullOrEmpty(cap)) ShowNotice(cap);
@@ -223,31 +239,14 @@ namespace AtkBatteryTray {
             };
 
             var rows = new List<Control>();
-            if (selectedPlacementCard == 0) {
-                var showTrayToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "PlacementShowTrayToggle", Checked = !pref.HideTrayIcon };
-                showTrayToggle.Toggled += delegate {
-                    bool nextShow = showTrayToggle.Checked;
-                    if (!nextShow && !TrayVisibilityPolicy.HasAlternativeSurface(DeviceSettings.Current)) {
-                        showTrayToggle.Checked = true;
-                        showTrayToggle.Invalidate();
-                        ShowNotice("请先开启「任务栏电量」或「桌面小组件」，再隐藏托盘图标");
-                        return;
-                    }
-                    if (!UpdatePreference(delegate(AudioBindings p) { p.HideTrayIcon = !nextShow; })) {
-                        RebuildCurrentPage();
-                    }
-                };
-                string trayToggleDesc = trayFallbackVisible
-                    ? ("任务栏电量当前处于降级隐藏状态，已临时恢复托盘图标以确保可随时打开控制中心" +
-                        (!String.IsNullOrWhiteSpace(owner.TaskbarOverlayStatusMessage) ? "（" + owner.TaskbarOverlayStatusMessage + "）" : ""))
-                    : "开启任务栏电量或桌面小组件后可独立关闭，避免与任务栏电量重复显示";
-                rows.Add(CreateSettingRow(Localization.T("placement.tray.show.title", "显示托盘图标"), trayToggleDesc, showTrayToggle, true));
+            if (placementCard == 0) {
+                rows.Add(CreateShowTrayIconRow(trayFallbackVisible, "PlacementShowTrayToggle"));
 
                 int iconStyleIdx = Math.Max(0, Array.IndexOf(TrayConfiguration.TrayIconStyleKeys, TrayConfiguration.NormalizeTrayIconStyle(pref.TrayIconStyle)));
                 rows.Add(CreateSettingRow(Localization.T("placement.tray.style.title", "托盘图标样式"), "选择圆形数字、圆角白字、纯数字、设备+数字或设备图标（系统托盘固定为 16px，如需更大号显示可改用「任务栏电量」）", CreateSegmentedChoices(TrayConfiguration.TrayIconStyleNames, iconStyleIdx, delegate(int idx) {
                     string nextStyle = TrayConfiguration.TrayIconStyleKeys[idx];
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TrayIconStyle = nextStyle; }, delegate {
-                        preview.UpdateLiveState(palette, dark, selectedPlacementCard, DeviceSettings.Current, nextStyle);
+                        preview.UpdateLiveState(palette, dark, placementCard, DeviceSettings.Current, nextStyle);
                     });
                 }), true));
                 string[] ruleKeys = { "active", "lowest", "auto", "mouse", "headset", "keyboard" };
@@ -270,12 +269,12 @@ namespace AtkBatteryTray {
                                 if (target != null) target.IconStyle = TrayConfiguration.NormalizeGroupTrayIconStyle(nextGroupKey);
                             }, delegate {
                                 string previewStyle = String.IsNullOrEmpty(nextGroupKey) ? DeviceSettings.Current.TrayIconStyle : nextGroupKey;
-                                preview.UpdateLiveState(palette, dark, selectedPlacementCard, DeviceSettings.Current, previewStyle);
+                                preview.UpdateLiveState(palette, dark, placementCard, DeviceSettings.Current, previewStyle);
                             });
                         }), true));
                     }
                 }
-            } else if (selectedPlacementCard == 1) {
+            } else if (placementCard == 1) {
                 var w = pref.DesktopWidget ?? new DesktopWidgetSettings();
                 var enableToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "PlacementWidgetEnableToggle", Checked = w.Enabled };
                 enableToggle.Toggled += delegate {
@@ -555,9 +554,11 @@ namespace AtkBatteryTray {
                 };
                 rows.Add(CreateSettingRow(Localization.T("placement.widget.micro_anim.title", "趣味状态微动画"), "插入充电、外设连断、首次适配与充满时呈现克制的临界阻尼微动效（静置 0% CPU）", tbMicroToggle, true));
 
-                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.display_style.title", "显示样式"), "水平任务栏横向排布，左/右侧边任务栏自动切换纵向紧凑排布", CreateSegmentedChoices(new[] { "图标 + 数字", "仅数字" }, tb.ShowIcons ? 0 : 1, delegate(int idx) {
+                var tbIconsSeg = CreateSegmentedChoices(new[] { "图标 + 数字", "仅数字" }, tb.ShowIcons ? 0 : 1, delegate(int idx) {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.ShowIcons = idx == 0; }, refreshPreview);
-                }), true));
+                });
+                tbIconsSeg.Name = "TaskbarShowIconsSegments";
+                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.display_style.title", "显示样式"), "水平任务栏横向排布，左/右侧边任务栏自动切换纵向紧凑排布", tbIconsSeg, true));
 
                 bool tbPreferPhoto = tb.PreferDevicePhoto.HasValue
                     ? tb.PreferDevicePhoto.Value
@@ -710,31 +711,25 @@ namespace AtkBatteryTray {
                     }
                 }
 
-                string[] tbDockSideKeys = { "right", "left" };
-                string curDockSide = TaskbarOverlaySettings.NormalizeDockSide(tb.DockSide);
-                int tbDockIdx = curDockSide == "left" ? 1 : 0;
-                var tbDockSideSeg = CreateSegmentedChoices(new[] {
-                    Localization.T("placement.taskbar.dock_side.right", "通知区左侧（默认）"),
-                    Localization.T("placement.taskbar.dock_side.left", "任务栏左侧（居中适用）")
-                }, tbDockIdx, delegate(int idx) {
-                    string nextSide = idx >= 0 && idx < tbDockSideKeys.Length ? tbDockSideKeys[idx] : "right";
-                    if (!UpdatePreference(delegate(AudioBindings p) {
-                        p.TaskbarOverlay.DockSide = nextSide;
-                        p.TaskbarOverlay.OffsetX = 0;
-                    })) {
-                        RebuildCurrentPage();
+                if (tb.MirrorOtherMonitors) {
+                    AddTaskbarPositionRows(rows, tb, null, "");
+                } else {
+                    // Independent screens keep their own dock side and offset, exactly what the old
+                    // right-click menu edited on the screen it was opened from.
+                    Screen[] positionScreens = Screen.AllScreens ?? new Screen[0];
+                    int secPositionNum = 0;
+                    for (int si = 0; si < positionScreens.Length && si < 4; si++) {
+                        if (positionScreens[si] == null) continue;
+                        if (!positionScreens[si].Primary) secPositionNum++;
+                        string screenLabel = positionScreens[si].Primary ? "主屏" : "副屏 " + secPositionNum;
+                        AddTaskbarPositionRows(rows, tb, positionScreens[si].DeviceName, screenLabel + " · ");
                     }
-                });
-                tbDockSideSeg.Name = "TaskbarDockSideSegments";
-                rows.Add(CreateSettingRow(
-                    Localization.T("placement.taskbar.dock_side.title", "水平停靠位置"),
-                    Localization.T("placement.taskbar.dock_side.desc", "默认紧贴通知区左侧；Windows 11 任务栏居中对齐时可切至任务栏左侧，避免右侧插件拥挤与图标重叠"),
-                    tbDockSideSeg, true));
+                }
 
-                string offsetDesc = curDockSide == "left"
-                    ? Localization.T("placement.taskbar.offset.desc_left", "默认紧贴任务栏左边缘（向右微调以避开小组件按钮），也可直接沿任务栏拖动微调")
-                    : Localization.T("placement.taskbar.offset.desc_right", "默认紧贴通知区边缘（水平向左 / 侧边向上），也可直接沿任务栏拖动微调");
-                rows.Add(CreateSettingRow(Localization.T("placement.taskbar.offset.title", "位置偏移微调"), offsetDesc, CreateTaskbarOffsetStepper(tb.OffsetX, curDockSide), true, false, 300));
+                AddTaskbarDeviceRows(rows, tb);
+                if (taskbarOnly) rows.Add(CreateShowTrayIconRow(
+                    pref.HideTrayIcon && TrayVisibilityPolicy.ShouldShowTrayIcon(pref, owner.TaskbarOverlayStatusCode),
+                    "TaskbarShowTrayToggle"));
 
                 bool tbReady = owner.TaskbarOverlayStatusCode == "ready" || owner.TaskbarOverlayStatusCode == "ready_avoided";
                 var statusTone = tbReady ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Muted;
@@ -754,7 +749,7 @@ namespace AtkBatteryTray {
 
             Control trayGroupsHeading = null;
             Control trayGroupsCard = null;
-            if (selectedPlacementCard == 0) {
+            if (placementCard == 0) {
                 trayGroupsHeading = CreateSectionHeading(Localization.T("placement.tray.groups_heading", "多托盘图标分组"), 16);
                 trayGroupsCard = BuildTrayGroupsCard(pref);
             }
@@ -768,12 +763,120 @@ namespace AtkBatteryTray {
                 root.Controls.SetChildIndex(trayGroupsHeading, childIdx++);
             }
             root.Controls.Add(detailCard);
-            root.Controls.Add(gap);
-            root.Controls.Add(cardsGrid);
             root.Controls.SetChildIndex(detailCard, childIdx++);
-            root.Controls.SetChildIndex(gap, childIdx++);
-            root.Controls.SetChildIndex(cardsGrid, childIdx++);
+            if (taskbarOnly) {
+                gap.Dispose();
+                cardsGrid.Dispose();
+            } else {
+                root.Controls.Add(gap);
+                root.Controls.Add(cardsGrid);
+                root.Controls.SetChildIndex(gap, childIdx++);
+                root.Controls.SetChildIndex(cardsGrid, childIdx++);
+            }
             return root;
+        }
+
+        Control CreateShowTrayIconRow(bool trayFallbackVisible, string toggleName) {
+            var showTrayToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = toggleName, Checked = !DeviceSettings.Current.HideTrayIcon };
+            showTrayToggle.Toggled += delegate {
+                bool nextShow = showTrayToggle.Checked;
+                if (!nextShow && !TrayVisibilityPolicy.HasAlternativeSurface(DeviceSettings.Current)) {
+                    showTrayToggle.Checked = true;
+                    showTrayToggle.Invalidate();
+                    ShowNotice("请先开启「任务栏电量」或「桌面小组件」，再隐藏托盘图标");
+                    return;
+                }
+                if (!UpdatePreference(delegate(AudioBindings p) { p.HideTrayIcon = !nextShow; })) {
+                    RebuildCurrentPage();
+                }
+            };
+            string trayToggleDesc = trayFallbackVisible
+                ? ("任务栏电量当前处于降级隐藏状态，已临时恢复托盘图标以确保可随时打开控制中心" +
+                    (!String.IsNullOrWhiteSpace(owner.TaskbarOverlayStatusMessage) ? "（" + owner.TaskbarOverlayStatusMessage + "）" : ""))
+                : "开启任务栏电量或桌面小组件后可独立关闭，避免与任务栏电量重复显示";
+            return CreateSettingRow(Localization.T("placement.tray.show.title", "显示托盘图标"), trayToggleDesc, showTrayToggle, true);
+        }
+
+        // monitorKey == null edits the shared position; otherwise that screen's override.
+        void AddTaskbarPositionRows(List<Control> rows, TaskbarOverlaySettings tb, string monitorKey, string titlePrefix) {
+            string dockSide = monitorKey == null ? TaskbarOverlaySettings.NormalizeDockSide(tb.DockSide) : tb.EffectiveDockSide(monitorKey);
+            int offset = monitorKey == null ? tb.OffsetX : tb.EffectiveOffsetX(monitorKey);
+            string[] dockKeys = { "right", "left" };
+            var dockSeg = CreateSegmentedChoices(new[] {
+                Localization.T("placement.taskbar.dock_side.right", "通知区左侧（默认）"),
+                Localization.T("placement.taskbar.dock_side.left", "任务栏左侧（居中适用）")
+            }, dockSide == "left" ? 1 : 0, delegate(int idx) {
+                string nextSide = idx >= 0 && idx < dockKeys.Length ? dockKeys[idx] : "right";
+                if (!UpdatePreference(delegate(AudioBindings p) {
+                    if (monitorKey == null) {
+                        p.TaskbarOverlay.DockSide = nextSide;
+                        p.TaskbarOverlay.OffsetX = 0;
+                    } else {
+                        var ov = p.TaskbarOverlay.GetOrCreateMonitorOverride(monitorKey);
+                        ov.DockSide = nextSide;
+                        ov.OffsetX = 0;
+                    }
+                })) {
+                    RebuildCurrentPage();
+                }
+            });
+            dockSeg.Name = "TaskbarDockSideSegments";
+            rows.Add(CreateSettingRow(
+                titlePrefix + Localization.T("placement.taskbar.dock_side.title", "水平停靠位置"),
+                Localization.T("placement.taskbar.dock_side.desc", "默认紧贴通知区左侧；Windows 11 任务栏居中对齐时可切至任务栏左侧，避免右侧插件拥挤与图标重叠"),
+                dockSeg, true));
+
+            string offsetDesc = dockSide == "left"
+                ? Localization.T("placement.taskbar.offset.desc_left", "默认紧贴任务栏左边缘（向右微调以避开小组件按钮），也可直接沿任务栏拖动微调")
+                : Localization.T("placement.taskbar.offset.desc_right", "默认紧贴通知区边缘（水平向左 / 侧边向上），也可直接沿任务栏拖动微调");
+            rows.Add(CreateSettingRow(titlePrefix + Localization.T("placement.taskbar.offset.title", "位置偏移微调"), offsetDesc,
+                CreateTaskbarOffsetStepper(offset, dockSide, monitorKey), true, false, 300));
+        }
+
+        // Per-device visibility. Also lists hidden devices so a remembered offline one can be restored here.
+        void AddTaskbarDeviceRows(List<Control> rows, TaskbarOverlaySettings tb) {
+            var pref = DeviceSettings.Current;
+            var hidden = pref.HiddenDeviceIds ?? new List<string>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var devices = new List<KeyValuePair<string, string>>();
+            foreach (var item in TaskbarOverlayRenderer.CollectItems(owner, TaskbarOverlaySettings.MaxAllowedDevices, tb.HideOfflineDevices)) {
+                if (item == null || String.IsNullOrEmpty(item.Id) || !seen.Add(item.Id)) continue;
+                string label = String.IsNullOrWhiteSpace(item.Name) ? "设备" : item.Name;
+                devices.Add(new KeyValuePair<string, string>(item.Id, item.Fresh ? label : label + "（休眠）"));
+            }
+            WirelessDevice[] cached = null;
+            foreach (string id in hidden) {
+                if (String.IsNullOrEmpty(id) || id == "native:audio" || AudioBindings.IsShowcaseDeviceKey(id) || !seen.Add(id)) continue;
+                string name = null;
+                if (id == "native:mouse") name = pref.MouseAlias;
+                else if (id == "native:headset") name = pref.HeadsetAlias;
+                else if (pref.DeviceAliases != null) pref.DeviceAliases.TryGetValue(id, out name);
+                if (String.IsNullOrWhiteSpace(name)) {
+                    if (cached == null) cached = new List<WirelessDevice>(owner.SnapshotCachedWirelessDevices()).ToArray();
+                    foreach (var device in cached) {
+                        if (device != null && device.Id == id) { name = device.Name; break; }
+                    }
+                }
+                devices.Add(new KeyValuePair<string, string>(id, String.IsNullOrWhiteSpace(name) ? "已隐藏的设备" : name));
+            }
+            foreach (var entry in devices) {
+                string deviceId = entry.Key;
+                var toggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "TaskbarDeviceVisibleToggle", Tag = deviceId, Checked = !hidden.Contains(deviceId) };
+                toggle.Toggled += delegate {
+                    bool visible = toggle.Checked;
+                    if (!UpdatePreference(delegate(AudioBindings p) {
+                        if (p.HiddenDeviceIds == null) p.HiddenDeviceIds = new List<string>();
+                        if (visible) p.HiddenDeviceIds.Remove(deviceId);
+                        else if (!p.HiddenDeviceIds.Contains(deviceId)) p.HiddenDeviceIds.Add(deviceId);
+                    })) {
+                        RebuildCurrentPage();
+                    }
+                };
+                rows.Add(CreateSettingRow(
+                    Localization.Format("taskbar.page.device.title", "显示设备 · {0}", entry.Value),
+                    Localization.T("taskbar.page.device.desc", "关闭后该设备会从任务栏、主面板和托盘中隐藏，可随时在这里恢复"),
+                    toggle, true));
+            }
         }
 
         void ClearPickerMenu() {
@@ -1022,7 +1125,7 @@ namespace AtkBatteryTray {
             return card;
         }
 
-        Control CreateTaskbarOffsetStepper(int initialOffset, string dockSide = "right") {
+        Control CreateTaskbarOffsetStepper(int initialOffset, string dockSide = "right", string monitorKey = null) {
             bool dockLeft = String.Equals(TaskbarOverlaySettings.NormalizeDockSide(dockSide), "left", StringComparison.Ordinal);
             int minBound = dockLeft ? 0 : -1200;
             int maxBound = dockLeft ? 1200 : 0;
@@ -1050,7 +1153,10 @@ namespace AtkBatteryTray {
             Action<int> applyOffset = delegate(int next) {
                 int clamped = Math.Max(minBound, Math.Min(maxBound, next));
                 if (clamped == current) return;
-                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.TaskbarOverlay.OffsetX = clamped; }, delegate {
+                UpdatePreferenceInPlace(delegate(AudioBindings p) {
+                    if (monitorKey == null) p.TaskbarOverlay.OffsetX = clamped;
+                    else p.TaskbarOverlay.GetOrCreateMonitorOverride(monitorKey).OffsetX = clamped;
+                }, delegate {
                     current = clamped;
                     if (!panel.IsDisposed) syncUi();
                 });

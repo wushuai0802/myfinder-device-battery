@@ -566,6 +566,22 @@ namespace AtkBatteryTray {
             };
             foot.Controls.Add(cancelBtn);
             foot.Controls.Add(applyBtn);
+            if (this.candidates.Count == 0) {
+                // Nothing matched: offer the official pack right here instead of a dead end.
+                var packBtn = new ThemedButton(Theme) {
+                    Name = "BatchMatchResultPackButton",
+                    Text = Localization.T("card_img.preview.pack_btn", "获取官方素材包 ▾"),
+                    AutoSize = true
+                };
+                packBtn.Click += delegate {
+                    UpdateCloudMirrorMenu.Show(
+                        packBtn,
+                        delegate(string url) { ControlCenterTokens.SafeOpenWebUrl(url); },
+                        CustomDeviceCardImageStore.OfficialCardImagePackMirrors,
+                        UpdateCloudMirrorMenu.CopyExtractCodeSafely);
+                };
+                foot.Controls.Add(packBtn);
+            }
             root.Controls.Add(foot, 0, 2);
 
             AcceptButton = applyBtn;

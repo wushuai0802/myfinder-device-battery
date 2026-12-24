@@ -369,6 +369,46 @@ static class ControlCenterTests {
         }
     }
 
+    // Hosted CI runners expose a 1024x768 desktop: Windows caps every top-level window at that size plus
+    // its frame, and themed dialogs shrink to the work area. Layout checks that describe a larger desktop
+    // state that precondition with these two helpers instead of inheriting it from the host monitor.
+    // WinForms and Windows both clamp managed size requests to the desktop (MaxWindowTrackSize).
+    // A native resize with SWP_NOSENDCHANGING is not clamped; WinForms then picks the size up from WM_SIZE.
+    // Any later managed move or resize clamps again, so call this last, right before the layout checks.
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int cx, int cy, uint flags);
+
+    static void ForceWindowSize(Form form, int width, int height) {
+        const uint NoMove = 0x0002, NoZOrder = 0x0004, NoActivate = 0x0010, NoSendChanging = 0x0400;
+        Check(SetWindowPos(form.Handle, IntPtr.Zero, 0, 0, width, height, NoMove | NoZOrder | NoActivate | NoSendChanging),
+            "test window resize succeeds");
+        Application.DoEvents();
+    }
+
+    // The size a frameless themed dialog asks for on a desktop large enough to hold it.
+    static Size DesignSize(Form dialog) {
+        return (Size)typeof(ThemedDialog).GetField("preferredClientSize", Private).GetValue(dialog);
+    }
+
+    // Large enough to contain the dialog wherever a test parks it, so the dialog never moves itself back.
+    static Func<Control, Rectangle> LargeWorkArea() {
+        return delegate { return new Rectangle(-4000, -4000, 8000, 8000); };
+    }
+
+    static Func<Control, Rectangle> WorkArea(int width, int height) {
+        return delegate { return new Rectangle(0, 0, width, height); };
+    }
+
+    static void CheckSmallScreenDialog(Form dlg, string closeButtonName, Size area, string context) {
+        var viewport = FindByName(dlg, "DialogContentViewport") as Panel;
+        Check(dlg.Width <= area.Width && dlg.Height <= area.Height, context + " stays inside the work area (" + dlg.Size + ")");
+        Check(viewport != null && viewport.AutoScroll, context + " scrolls its content");
+        Check(viewport.AutoScrollPosition.Y == 0, context + " opens at the top (scroll=" + viewport.AutoScrollPosition.Y + ")");
+        var close = FindByName(dlg, closeButtonName);
+        Check(close != null && dlg.ClientRectangle.Contains(dlg.RectangleToClient(close.RectangleToScreen(close.ClientRectangle))),
+            context + " keeps its action button visible");
+    }
+
     static void Run(string name, Action action) {
         try {
             action();
@@ -2833,6 +2873,7 @@ static class ControlCenterTests {
                         { ControlCenterPage.Studio, "Studio & Data" },
                         { ControlCenterPage.Appearance, "Appearance" },
                         { ControlCenterPage.Placement, "Placement" },
+                        { ControlCenterPage.Taskbar, "Taskbar" },
                         { ControlCenterPage.DesktopPlugins, "Desktop Plugins" },
                         { ControlCenterPage.Reminders, "Alerts" },
                         { ControlCenterPage.Diagnostics, "Diagnostics & Feedback" },
@@ -3254,6 +3295,17 @@ static class ControlCenterTests {
                     Application.DoEvents();
                     Check(DeviceSettings.Current.SupporterBadgeStyle == "coffee" && rail.ActiveSupporterBadge != null && rail.ActiveSupporterBadge.Glyph == "☕",
                         "clicking SupporterStyle_coffee switches badge style and sidebar pill glyph");
+
+                    var keyBadge = FindByName(form, "SupporterStyle_bolt");
+                    ScrollCardIntoView(keyBadge);
+                    keyBadge.Focus(); Application.DoEvents();
+                    bool badgeHadFocus = keyBadge.Focused;
+                    PressKey(keyBadge, Keys.Space);
+                    var focusedBadge = FindByName(form, "SupporterStyle_bolt");
+                    Check(badgeHadFocus && DeviceSettings.Current.SupporterBadgeStyle == "bolt" && focusedBadge != keyBadge && focusedBadge.Focused,
+                        "choosing a badge by keyboard keeps focus on it after the page rebuild (had=" + badgeHadFocus + ", now=" + (focusedBadge != null && focusedBadge.Focused) + ")");
+                    InvokeClick(FindByName(form, "SupporterStyle_coffee"));
+                    Application.DoEvents();
 
                     ScrollCardIntoView(FindByName(form, "SupportDonationCard"));
                     Application.DoEvents();
@@ -4693,13 +4745,23 @@ static class ControlCenterTests {
                 }
 
                 prevDpiReader = DialogDpi.DeviceDpiReader;
+                var prevWorkArea = ThemedDialog.WorkingAreaProvider;
                 try {
                     DialogDpi.DeviceDpiReader = delegate { return 144; };
+                    ThemedDialog.WorkingAreaProvider = WorkArea(1024, 720);
+                    using (var honorSmall = new SupporterHonorDialog(ThemePalette.Current(true), true, 1.5f, badge, true, null, null, null)) {
+                        honorSmall.Show();
+                        Application.DoEvents();
+                        CheckSmallScreenDialog(honorSmall, "SupporterHonorCloseButton", new Size(1024, 720), "SupporterHonorDialog at 144 DPI on a 1024x720 work area");
+                        honorSmall.Close();
+                    }
+                    ThemedDialog.WorkingAreaProvider = LargeWorkArea();
                     using (var honor150 = new SupporterHonorDialog(ThemePalette.Current(true), true, 1.5f, badge, true, null, null, null)) {
                         honor150.StartPosition = FormStartPosition.Manual;
                         honor150.Location = new Point(-2400, -2400);
                         honor150.Show();
                         Application.DoEvents();
+                        ForceWindowSize(honor150, DesignSize(honor150).Width, DesignSize(honor150).Height);
                         var vpHonor = FindByName(honor150, "DialogContentViewport") as Panel;
                         Check(vpHonor == null || !vpHonor.AutoScroll, "SupporterHonorDialog shows no outer vertical scrollbar at 144 DPI");
                         var cardSurf = Field(honor150, "cardSurface") as Control;
@@ -4735,6 +4797,7 @@ static class ControlCenterTests {
                     }
                 } finally {
                     DialogDpi.DeviceDpiReader = prevDpiReader;
+                    ThemedDialog.WorkingAreaProvider = prevWorkArea;
                 }
 
                 // 6. Tray-synced showcase isolation (BuildDeviceItems dedupe, CollectTrayMemberCandidates, LocalApiServer, DataSignature mic reactivity)
@@ -5412,7 +5475,7 @@ static class ControlCenterTests {
             SkinJsonLivePreviewRenderer.ClearCache();
         }
 
-        // SupportPerksComparisonPanel non-collapse & 9-page rail paint test
+        // SupportPerksComparisonPanel non-collapse & 10-page rail paint test
         using (var f = new Fixture("ia-perks-font")) {
             using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Diagnostics, delegate { }, delegate { })) {
                 form.Size = new Size(1020, 580);
@@ -5428,12 +5491,13 @@ static class ControlCenterTests {
                 ControlCenterPage[] allNine = {
                     ControlCenterPage.Devices, ControlCenterPage.Scenes, ControlCenterPage.Studio,
                     ControlCenterPage.Appearance, ControlCenterPage.Placement, ControlCenterPage.DesktopPlugins,
-                    ControlCenterPage.Reminders, ControlCenterPage.Diagnostics, ControlCenterPage.Settings
+                    ControlCenterPage.Reminders, ControlCenterPage.Diagnostics, ControlCenterPage.Settings,
+                    ControlCenterPage.Taskbar
                 };
                 for (int i = 0; i < allNine.Length; i++) {
                     form.SelectPage(allNine[i]);
                     Application.DoEvents();
-                    Check(form.CurrentPage == allNine[i], "9-page rail switches cleanly to " + allNine[i]);
+                    Check(form.CurrentPage == allNine[i], "10-page rail switches cleanly to " + allNine[i]);
                 }
             }
         }
@@ -6052,6 +6116,55 @@ static class ControlCenterTests {
         Check(aliasGpw >= 60 && aliasViper >= 85, "Phase1: matcher bilingual aliases hit (" + aliasGpw + "/" + aliasViper + ")");
     }
 
+    // #3994: every option removed from the taskbar right-click menu must be reachable on the Taskbar page
+    // and write the same settings key.
+    static void Issue3994TaskbarPage() {
+        var previous = DeviceSettings.Current.Clone();
+        try {
+            using (var f = new Fixture("taskbar-page-3994", "light")) {
+                var pref = DeviceSettings.Current;
+                pref.TaskbarOverlay = new TaskbarOverlaySettings { Enabled = true, ShowIcons = true, HideOfflineDevices = false, OffsetX = -40 };
+                pref.DesktopWidget = new DesktopWidgetSettings { Enabled = true };
+                pref.HiddenDeviceIds = new List<string> { "gone-device" };
+                pref.DeviceAliases = new Dictionary<string, string> { { "gone-device", "旧鼠标" } };
+                f.Owner.SavePreferences(pref);
+                using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Taskbar, delegate { }, delegate { })) {
+                    form.Opacity = 0;
+                    form.Show();
+                    Application.DoEvents();
+                    Check(form.CurrentPage == ControlCenterPage.Taskbar, "Taskbar page opens directly");
+                    var header = FindByName(form, "PageHeaderTitle") as Label;
+                    Check(header != null && header.Text == "任务栏", "Taskbar page has its own header");
+                    Check(FindByName(form, "PlacementOptionCard-2") == null && FindByName(form, "TaskbarOpenDevicePanelButton") != null,
+                        "Taskbar page has no placement chooser and offers the device panel");
+                    foreach (string name in new[] {
+                        "PlacementTaskbarEnableToggle", "TaskbarDockSideSegments", "TaskbarOffsetLeftButton", "TaskbarOffsetResetButton",
+                        "TaskbarOverlayMonitorSegments", "TaskbarLayoutModeSegments", "TaskbarShowIconsSegments",
+                        "TaskbarOverlayHideOfflineToggle", "TaskbarOfflineDisplaySegments", "TaskbarDeviceVisibleToggle", "TaskbarShowTrayToggle",
+                        "TaskbarStyleSegments", "TaskbarScaleModeSegments", "TaskbarOverlayMaxDevicesSegments" }) {
+                        Check(FindByName(form, name) != null, "#3994 Taskbar page exposes " + name);
+                    }
+                    var restore = FindByName(form, "TaskbarDeviceVisibleToggle") as ControlCenterToggle;
+                    Check(restore != null && !restore.Checked && (string)restore.Tag == "gone-device", "hidden offline device is listed as off");
+                    var flip = typeof(ControlCenterToggle).GetMethod("Flip", Private);
+                    flip.Invoke(restore, null);
+                    Application.DoEvents();
+                    Check(!DeviceSettings.Current.HiddenDeviceIds.Contains("gone-device"), "#3994 hidden device can be restored from the Taskbar page");
+
+                    var tray = FindByName(form, "TaskbarShowTrayToggle") as ControlCenterToggle;
+                    flip.Invoke(tray, null);
+                    Application.DoEvents();
+                    Check(DeviceSettings.Current.HideTrayIcon, "#3994 tray icon switch writes HideTrayIcon");
+                    Check(DeviceSettings.Current.TaskbarOverlay.OffsetX == -40 && DeviceSettings.Current.TaskbarOverlay.ShowIcons,
+                        "#3994 existing taskbar settings are preserved");
+                    form.Close();
+                }
+            }
+        } finally {
+            DeviceSettings.UseTransientConfiguration(previous);
+        }
+    }
+
     static void Issue3819And3853Regressions() {
         using (var f = new Fixture("ocean", "dark")) {
             var pref = DeviceSettings.Current;
@@ -6241,6 +6354,17 @@ static class ControlCenterTests {
         }
     }
 
+    static void LargeDesktopPreconditionHelper() {
+        var limit = SystemInformation.MaxWindowTrackSize;
+        using (var form = new Form { Opacity = 0, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual }) {
+            form.Show();
+            ForceWindowSize(form, limit.Width + 320, limit.Height + 200);
+            Check(form.Width == limit.Width + 320 && form.Height == limit.Height + 200,
+                "large desktop helper exceeds the host window limit " + limit + " (got " + form.Size + ")");
+            form.Close();
+        }
+    }
+
     static void Phase1AuditHardeningTests() {
         // 1) P1-10: DPAPI ProtectSupporterSecret fails closed and never downgrades to plaintext on disk
         string tmpDir = Path.Combine(Path.GetTempPath(), "mf-p1-dpapi-" + Guid.NewGuid().ToString("N"));
@@ -6315,6 +6439,19 @@ static class ControlCenterTests {
         float[] scales = new[] { 1f, 1.5f, 2f };
         int[] minWidths = new[] { 540, 800, 1050 };
         int[] maxWidths = new[] { 620, 900, 1220 };
+        var origWorkArea = ThemedDialog.WorkingAreaProvider;
+        ThemedDialog.WorkingAreaProvider = WorkArea(1024, 720);
+        using (var qqSmall = new SupporterQqGroupDialog(ThemePalette.Current(true), true, 2f, dpiBadge, "MF-SUP1.DEMO.DEMO", "591459380")) {
+            qqSmall.Opacity = 0;
+            qqSmall.Show();
+            qqSmall.ApplyDpiScale(2f);
+            qqSmall.ApplyJoinCodeResult(dpiRes);
+            Application.DoEvents();
+            CheckSmallScreenDialog(qqSmall, "SupporterQqCloseButton", new Size(1024, 720), "SupporterQqGroupDialog at 2x on a 1024x720 work area");
+            qqSmall.Close();
+        }
+        ThemedDialog.WorkingAreaProvider = LargeWorkArea();
+        try {
         for (int i = 0; i < scales.Length; i++) {
             float sc = scales[i];
             using (var qqDlg = new SupporterQqGroupDialog(ThemePalette.Current(i != 1), i != 1, sc, dpiBadge, "MF-SUP1.DEMO.DEMO", "591459380")) {
@@ -6323,6 +6460,7 @@ static class ControlCenterTests {
                 if (sc > 1f) qqDlg.ApplyDpiScale(sc);
                 qqDlg.ApplyJoinCodeResult(dpiRes);
                 Application.DoEvents();
+                ForceWindowSize(qqDlg, DesignSize(qqDlg).Width, qqDlg.Height);
                 int cw = qqDlg.ClientSize.Width;
                 Check(cw >= minWidths[i] && cw <= maxWidths[i],
                     "SupporterQqGroupDialog width at " + sc + "x is single-scaled (" + cw + ")");
@@ -6346,9 +6484,12 @@ static class ControlCenterTests {
                     "SupporterQqGroupDialog split copy buttons do not overlap at " + sc + "x");
                 Check(copyGrp.Right <= resCard.ClientSize.Width + 2 && copyCode.Right <= resCard.ClientSize.Width + 2,
                     "SupporterQqGroupDialog copy buttons stay inside result card at " + sc + "x");
+                Check(Math.Abs(closeB.Height - 32f * sc) <= 2f && Math.Abs(copyCode.Height - 33f * sc) <= 2f,
+                    "SupporterQqGroupDialog button heights are single-scaled at " + sc + "x (close=" + closeB.Height + ", copy=" + copyCode.Height + ")");
                 qqDlg.Close();
             }
         }
+        } finally { ThemedDialog.WorkingAreaProvider = origWorkArea; }
 
         // 4) SupporterHonorDialog scales TableLayoutPanel absolute row heights so card never crushes text at 125%/150%/200% DPI
         float[] honorScales = new[] { 1f, 1.25f, 1.5f, 2f };
@@ -6363,6 +6504,8 @@ static class ControlCenterTests {
                 int minCardH = (int)Math.Round(162f * sc) - 2;
                 Check(surface != null && surface.Height >= minCardH,
                     "SupporterHonorDialog card surface scales height at " + sc + "x (actual=" + (surface == null ? 0 : surface.Height) + ", min=" + minCardH + ")");
+                Check(surface.Height <= (int)Math.Round(168f * sc) + 2,
+                    "SupporterHonorDialog card surface is scaled once at " + sc + "x (actual=" + surface.Height + ")");
                 var closeB = FindByName(honorDlg, "SupporterHonorCloseButton");
                 var vipBtn = FindByName(honorDlg, "SupporterHonorVipQqButton");
                 Check(closeB != null && vipBtn != null && closeB.Height >= 20 && vipBtn.Height >= 20,
@@ -6548,6 +6691,46 @@ static class ControlCenterTests {
         }
     }
 
+    static void PressKey(Control control, Keys key) {
+        typeof(Control).GetMethod("OnKeyDown", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            .Invoke(control, new object[] { new KeyEventArgs(key) });
+        Application.DoEvents();
+    }
+
+    static void AssetPackAndHonorKeyboardTests() {
+        string packText = Localization.Format("menu.custom_card_image.official_pack", "获取官方 {0} 外设素材包", CustomDeviceCardImageStore.OfficialCardImagePackCount);
+        Check(packText.Contains("410+") && !packText.Contains("{0}"), "official asset pack menu shows the shared 410+ count (got " + packText + ")");
+
+        using (var empty = new CardImageBatchMatchDialog(ThemePalette.Current(false), false, "pack.zip", new List<CardImageMatchCandidate>())) {
+            Check(FindByName(empty, "BatchMatchResultPackButton") != null, "empty batch match result offers the official asset pack");
+        }
+
+        var badge = new SupporterBadgeInfo("Tester", "star", "founder", "核心赞助者", "2026-12-22");
+        string pickedStyle = null, pickedTheme = null, pickedMode = null;
+        using (var honor = new SupporterHonorDialog(ThemePalette.Current(false), false, 1f, badge, true,
+            delegate(string s) { pickedStyle = s; }, null, null, "aurora", delegate(string s) { pickedTheme = s; }, "card", delegate(string s) { pickedMode = s; })) {
+            honor.Opacity = 0; honor.ShowInTaskbar = false; honor.Show(); Application.DoEvents();
+            string first = SupporterBadgeVerifier.AllStyles[1], second = SupporterBadgeVerifier.AllStyles[2];
+            var firstTile = FindByName(honor, "SupporterStyleTile-" + first);
+            var secondTile = FindByName(honor, "SupporterStyleTile-" + second);
+            Check(firstTile.TabStop && firstTile.CanSelect && secondTile.TabStop, "honor badge tiles are keyboard focusable");
+            firstTile.Focus(); Application.DoEvents();
+            PressKey(firstTile, Keys.Right);
+            Check(honor.ActiveControl == secondTile && pickedStyle == null, "arrow key moves badge focus without choosing");
+            var isInputKey = typeof(Control).GetMethod("IsInputKey", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            Check((bool)isInputKey.Invoke(secondTile, new object[] { Keys.Enter }), "Enter on a badge tile does not trigger the dialog default button");
+            PressKey(secondTile, Keys.Enter);
+            Check(pickedStyle == second && honor.Visible, "Enter chooses the focused badge and keeps the dialog open");
+            Check((secondTile.AccessibilityObject.State & AccessibleStates.Checked) != 0
+                && (firstTile.AccessibilityObject.State & AccessibleStates.Checked) == 0, "chosen badge tile reports the checked state");
+            PressKey(FindByName(honor, "SupporterThemeTile-sakura"), Keys.Space);
+            Check(pickedTheme == "sakura", "Space chooses a card finish");
+            PressKey(FindByName(honor, "SupporterPopupMode-compact"), Keys.Space);
+            Check(pickedMode == "compact" && honor.ActivePopupMode == "compact", "Space chooses the tray popup display mode");
+            honor.Close();
+        }
+    }
+
     static void Wave2FixesAndAliasesTests() {
         // 1. #3934 ShowFromNoActivateWindow enables AutoClose and activates menu HWND.
         var origActivator = ThemedContextMenu.ForegroundActivator;
@@ -6650,8 +6833,9 @@ static class ControlCenterTests {
                 using (var ctx = new TrayContext(false, delegate(bool b) { return new MouseSnapshot(); }, delegate(int s) { return new DpiConfig(); }, null, null, false, null, null, null, delegate { return false; })) {
                     ctx.ShowControlCenter(ControlCenterPage.Diagnostics);
                     var form = ctx.ActiveControlCenter;
-                    form.Bounds = new Rectangle(40, 40, 1600, 860);
-                    Application.DoEvents();
+                    form.Location = new Point(40, 40);
+                    ForceWindowSize(form, 1600, 860);
+                    Check(form.Width == 1600 && form.Height == 860, "support card check runs on the 1600x860 window it describes (" + form.Size + ")");
                     var pageHost = (Panel)typeof(ControlCenterForm).GetField("pageHost", Private).GetValue(form);
                     pageHost.AutoScrollPosition = new Point(0, 480);
                     Application.DoEvents();
@@ -6702,6 +6886,17 @@ static class ControlCenterTests {
                     Check(tFree.Bottom <= FindByName(form, "SupportPerksSupporter").Top + 1, "free box sits above supporter tier stack without overlap");
                     Check(pageHost.AutoScrollPosition.Y < 0, "pageHost preserves scrolled position after rebuild: " + pageHost.AutoScrollPosition);
 
+                    // Narrow window (the largest a 1024x768 desktop allows): text may wrap, but no blank band may appear.
+                    form.Bounds = new Rectangle(0, 0, 1044, 788);
+                    Application.DoEvents();
+                    var narrowCard = FindByName(form, "SupportDonationCard");
+                    var narrowCtrl = FindByName(form, "SupportSupporterControls");
+                    int blank = narrowCard.RectangleToScreen(narrowCard.ClientRectangle).Bottom - narrowCtrl.RectangleToScreen(narrowCtrl.ClientRectangle).Bottom;
+                    Check(narrowCtrl.Height <= 140 && blank >= 0 && blank <= 24,
+                        "SupportDonationCard has no blank bottom band on a narrow window: ctrl=" + narrowCtrl.Height + ", blank=" + blank);
+                    ForceWindowSize(form, 1600, 860);
+                    card = FindByName(form, "SupportDonationCard");
+
                     string shotPath = Path.Combine(output, "diag-scroll-rebuild.png");
                     using (var bmp = new Bitmap(card.Width, card.Height)) {
                         card.DrawToBitmap(bmp, new Rectangle(Point.Empty, card.Size));
@@ -6735,6 +6930,7 @@ static class ControlCenterTests {
         DialogVisibility.ConsumeStartupShowCommand();
         VisualDesign.HighContrastOverride = false;
 
+        Run("large desktop test precondition helper", LargeDesktopPreconditionHelper);
         Run("Wave 3A watchdog backoff, breaker and recovery UI",WatchdogPolicyAndRecovery);
         Run("#2846 keyboard active wake and #3111 control lifecycle guards", KeyboardActiveWakeAndControlLifecycle);
         Run("UI/overlay System32 P/Invoke pinning and teardown guards", UiOverlaySystem32PInvokeAndDisposeGuards);
@@ -6748,6 +6944,7 @@ static class ControlCenterTests {
         Run("all 7 pages navigation and bounds clamp", AllPagesAndBoundsClamp);
         Run("menu parity controls and actions", MenuParityControlsAndActions);
         Run("high contrast rendering", HighContrastRendering);
+        Run("asset pack entry points and honor dialog keyboard choices", AssetPackAndHonorKeyboardTests);
         Run("skin plugin one-click launch, rescue, stop, and folder management", SkinPluginManagementCard);
         Run("auto-start toggles for main app and skin plugin", AutoStartToggles);
         Run("audio output global hotkeys: spec, manager, toggle/direct switch, and Control Center UI", AudioOutputGlobalHotkeys);
@@ -6776,6 +6973,7 @@ static class ControlCenterTests {
         Run("UX polish: dropdown guard, DPAPI daily trial, popup supporter modes, frameless honor dialog, layered toast", UxPolishHonorTrialAndPopupModesRegression);
         Run("#3760 Devices toolbar BufferedPanel bounds and FluentOverlayScrollBar repaint trigger", DevicesToolbarAndScrollRepaintRegression);
         Run("#3819 Scenes bottom scroll visibility and #3853 taskbar PreferDevicePhoto toggle", Issue3819And3853Regressions);
+        Run("#3994 Control Center Taskbar page covers every removed menu option", Issue3994TaskbarPage);
         Run("Phase 1: 17-kind showcase wall, read-only hardware scanner, 3-layout poster & bilingual matcher", Phase1ShowcaseWallAndPosterTests);
         Run("supporter offline 2FA golden vector, DPAPI round-trip, clear guards, and QQ dialog fallback", SupporterOffline2faTests);
         Run("Phase 1 audit hardening: DPAPI fail-closed, offline CLI arity, and QQ dialog DPI single-scaling", Phase1AuditHardeningTests);
