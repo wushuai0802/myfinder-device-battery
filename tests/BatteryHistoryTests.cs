@@ -51,6 +51,8 @@ static class BatteryHistoryTests {
 
             TestBatteryNotifierLabelApproxAndBoundedTrack();
             TestBatteryHealthAnalyzerAndDailySummary();
+            TestWp02FirstDayEstimateJitterAndClamp();
+            TestWp02CycleDedupePersistenceResumeAndQuiet(outDir);
             Console.WriteLine("BatteryHistoryTests passed (" + checks + " checks).");
             return 0;
         } catch (Exception ex) {
@@ -620,20 +622,20 @@ static class BatteryHistoryTests {
         var segs = ControlCenterHistoryChart.SplitSegmentIndices(afterRestart, 24L * 3600 * 1000);
         Check(segs.Count == 3 && segs[0].Count == 2 && segs[1].Count == 2 && segs[2].Count == 1, "chart splitter breaks strictly at every START breakpoint");
 
-        // DrainRatePerHour never connects across IsSegmentStart and enforces Contract C (>=1h AND >=5% drop)
+        // DrainRatePerHour never connects across IsSegmentStart and enforces Contract C (>=30m AND >=2% net drop)
         var shortTime = new List<BatteryHistoryPoint> {
             Pt(t0, 90, false),
-            Pt(t0.AddMinutes(45), 80, false) // 10% drop but only 45m (< 1h)
+            Pt(t0.AddMinutes(20), 80, false) // 10% drop but only 20m (< 30m)
         };
-        Check(!BatteryEstimate.DrainRatePerHour(shortTime).HasValue, "sample <1h returns null drain rate");
+        Check(!BatteryEstimate.DrainRatePerHour(shortTime).HasValue, "sample <30m returns null drain rate");
         Check(BatteryEstimate.FormatRemaining(null, false, 80) == "样本收集中", "FormatRemaining shows 样本收集中 on low sample");
         Check(BatteryEstimate.FormatDrainRate(null) == "样本收集中", "FormatDrainRate shows 样本收集中 on low sample");
 
         var smallDrop = new List<BatteryHistoryPoint> {
             Pt(t0, 90, false),
-            Pt(t0.AddHours(3), 86, false) // 3h duration but only 4% drop (< 5%)
+            Pt(t0.AddHours(3), 89, false) // 3h duration but only 1% drop (< 2%)
         };
-        Check(!BatteryEstimate.DrainRatePerHour(smallDrop).HasValue, "drop <5% returns null drain rate");
+        Check(!BatteryEstimate.DrainRatePerHour(smallDrop).HasValue, "drop <2% returns null drain rate");
 
         var crossStartOnly = new List<BatteryHistoryPoint> {
             new BatteryHistoryPoint { TimestampMs = BatteryHistoryStore.ToUnixMs(t0), Percent = 90, IsSegmentStart = true },
@@ -1239,6 +1241,150 @@ static class BatteryHistoryTests {
         } finally {
             try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch (IOException) { /* cleanup */ }
         }
+    }
+
+    static void TestWp02FirstDayEstimateJitterAndClamp() {
+        var t0 = new DateTime(2026, 12, 20, 9, 0, 0, DateTimeKind.Utc);
+        // First day: 35 minutes, 3% net drop -> estimate is available (old 1h / 5% gate hid it).
+        var firstDay = new List<BatteryHistoryPoint> { Pt(t0, 80, false), Pt(t0.AddMinutes(35), 77, false) };
+        var rate = BatteryEstimate.DrainRatePerHour(firstDay);
+        Check(rate.HasValue && Math.Abs(rate.Value - (3.0 / (35.0 / 60.0))) < 0.01, "WP-02: 35m + 3% drop yields first-day drain rate");
+        Check(BatteryEstimate.Summarize(firstDay, 77, false).EstimatedHoursLeft.HasValue, "WP-02: first-day summary shows an ETA");
+        Check(BatteryEstimate.MinDurationHours == 0.5 && BatteryEstimate.MinDropPercent == 2.0, "WP-02: gate is 30 minutes and 2% net drop");
+        Check(!BatteryEstimate.DrainRatePerHour(new List<BatteryHistoryPoint> { Pt(t0, 80, false), Pt(t0.AddMinutes(25), 70, false) }).HasValue, "WP-02: 25m of discharge stays below the gate");
+
+        // Non-charging jitter 80->79->80->79 is a net 1% drop, never 2%.
+        var jitter = new List<BatteryHistoryPoint> {
+            Pt(t0, 80, false), Pt(t0.AddMinutes(20), 79, false), PtSeg(t0.AddMinutes(40), 80, false, true), Pt(t0.AddMinutes(60), 79, false)
+        };
+        Check(!BatteryEstimate.DrainRatePerHour(jitter).HasValue, "WP-02: 80->79->80->79 jitter is counted as 1% net, not 2%");
+        var jitterLong = new List<BatteryHistoryPoint> {
+            Pt(t0, 80, false), Pt(t0.AddMinutes(30), 78, false), PtSeg(t0.AddMinutes(60), 80, false, true), Pt(t0.AddMinutes(90), 77, false)
+        };
+        var jr = BatteryEstimate.DrainRatePerHour(jitterLong);
+        Check(jr.HasValue && Math.Abs(jr.Value - 3.0) < 0.01, "WP-02: 80->78->80->77 nets to 3% over 1h, not 5%");
+        // A genuine unnoticed charge (>15%) still resets jitter netting.
+        var charged = new List<BatteryHistoryPoint> {
+            Pt(t0, 60, false), Pt(t0.AddHours(1), 57, false), Pt(t0.AddHours(2), 95, false), Pt(t0.AddHours(3), 92, false)
+        };
+        var cr = BatteryEstimate.DrainRatePerHour(charged);
+        Check(cr.HasValue && Math.Abs(cr.Value - 3.0) < 0.01, "WP-02: real recharge jump does not offset later drain");
+
+        // Clamp to [0.5h, 45 days].
+        Check(BatteryEstimate.ClampEstimateHours(0.1) == 0.5, "WP-02: ETA below 30 minutes clamps to 0.5h");
+        Check(BatteryEstimate.ClampEstimateHours(24.0 * 400) == 45.0 * 24.0, "WP-02: ETA above 45 days clamps to 45 days");
+        Check(!BatteryEstimate.ClampEstimateHours(Double.NaN).HasValue && !BatteryEstimate.ClampEstimateHours(-1).HasValue, "WP-02: invalid ETA stays empty");
+        var slow = new List<BatteryHistoryPoint> { Pt(t0, 100, false), Pt(t0.AddHours(70), 98, false) };
+        var slowSum = BatteryEstimate.Summarize(slow, 98, false);
+        Check(slowSum.EstimatedHoursLeft.HasValue && slowSum.EstimatedHoursLeft.Value == 45.0 * 24.0, "WP-02: absurdly long ETA is capped at 45 days");
+        var fast = new List<BatteryHistoryPoint> { Pt(t0, 60, false), Pt(t0.AddMinutes(30), 10, false) };
+        var fastSum = BatteryEstimate.Summarize(fast, 1, false);
+        Check(fastSum.EstimatedHoursLeft.HasValue && fastSum.EstimatedHoursLeft.Value == 0.5, "WP-02: tiny ETA is floored at 30 minutes");
+        Check(BatteryEstimate.ReportTitle == "电池续航与耗电统计", "WP-02: report title is 电池续航与耗电统计");
+    }
+
+    static void TestWp02CycleDedupePersistenceResumeAndQuiet(string outDir) {
+        var t0 = new DateTime(2026, 12, 20, 12, 0, 0, DateTimeKind.Utc);
+        var pref = new AudioBindings { LowBatteryNotifications = true, CriticalBatteryNotifications = true, WarningThreshold = 20, CriticalThreshold = 10 };
+        Func<int, bool, DateTime, BatteryView> V = delegate(int pct, bool chg, DateTime at) {
+            return new BatteryView { Name = "鼠标", Fresh = true, Percent = pct, Charging = chg, ConfirmedAt = at };
+        };
+
+        // 1. Same discharge cycle: 9 -> 15 (latch hysteresis rearm) -> 9 must not re-alert any channel.
+        var n = new BatteryNotifier(new LowBatteryPolicy());
+        var b = new BatteryAlertBatch();
+        Check(n.ObserveDevice("m", "m", "鼠标", V(9, false, t0), true, pref, null, t0, b) == BatteryAlertSeverity.Critical, "WP-02: first 9% fires critical");
+        n.ObserveDevice("m", "m", "鼠标", V(15, false, t0.AddMinutes(1)), true, pref, null, t0.AddMinutes(1), new BatteryAlertBatch());
+        Check(!n.CriticalPolicy.IsLatched("m"), "WP-02: 15% rearms the raw critical latch");
+        var b2 = new BatteryAlertBatch();
+        n.ObserveDevice("m", "m", "鼠标", V(9, false, t0.AddMinutes(2)), true, pref, null, t0.AddMinutes(2), b2);
+        Check(b2.Items.Count == 0 && b2.CriticalMessages.Count == 0 && b2.WarningMessages.Count == 0, "WP-02: bounce within one cycle produces no batch item (sound/vibration/toast/webhook all silent)");
+        n.ObserveDevice("m", "m", "鼠标", V(19, false, t0.AddMinutes(3)), true, pref, null, t0.AddMinutes(3), new BatteryAlertBatch());
+        var b3 = new BatteryAlertBatch();
+        n.ObserveDevice("m", "m", "鼠标", V(18, false, t0.AddMinutes(4)), true, pref, null, t0.AddMinutes(4), b3);
+        Check(b3.Items.Count == 0, "WP-02: warning is not re-sent after critical in the same cycle");
+        // Charging ends the cycle; next discharge alerts again.
+        n.ObserveDevice("m", "m", "鼠标", V(40, true, t0.AddMinutes(30)), true, pref, null, t0.AddMinutes(30), new BatteryAlertBatch());
+        Check(n.CycleFiredMask("m") == 0, "WP-02: charging resets the discharge cycle");
+        var b4 = new BatteryAlertBatch();
+        Check(n.ObserveDevice("m", "m", "鼠标", V(9, false, t0.AddHours(5)), true, pref, null, t0.AddHours(5), b4) == BatteryAlertSeverity.Critical && b4.Items.Count == 1, "WP-02: new cycle after charging alerts again");
+        // A clear rise of >= 15% above the cycle low without a charging flag also ends the cycle.
+        n.ObserveDevice("m", "m", "鼠标", V(30, false, t0.AddHours(6)), true, pref, null, t0.AddHours(6), new BatteryAlertBatch());
+        Check(n.CycleFiredMask("m") == 0, "WP-02: unnoticed recharge (>=15% above cycle low) ends the cycle");
+
+        // 2. Persistence: restart in the same cycle does not re-fire critical; charging rise clears persisted state.
+        string statePath = Path.Combine(outDir, "wp02-alert-state-" + Guid.NewGuid().ToString("N") + ".txt");
+        try {
+            var writes = new List<string>();
+            var p1 = new BatteryNotifier(new LowBatteryPolicy());
+            p1.EnablePersistence(statePath, delegate(string path, string text) { writes.Add(text); File.WriteAllText(path, text); });
+            p1.ObserveDevice("device-abc", "device-abc", "键盘", V(8, false, t0), true, pref, null, t0, new BatteryAlertBatch());
+            Check(writes.Count >= 1 && File.ReadAllText(statePath).Contains("c|device-abc=1") && File.ReadAllText(statePath).Contains("f|device-abc=3,8"), "WP-02: critical latch and cycle record are written to disk");
+            int before = writes.Count;
+            p1.ObserveDevice("device-abc", "device-abc", "键盘", V(8, false, t0.AddMinutes(1)), true, pref, null, t0.AddMinutes(1), new BatteryAlertBatch());
+            Check(writes.Count == before, "WP-02: unchanged state is not rewritten every poll");
+
+            var p2 = new BatteryNotifier(new LowBatteryPolicy());
+            p2.EnablePersistence(statePath, delegate(string path, string text) { File.WriteAllText(path, text); });
+            Check(p2.CriticalPolicy.IsLatched("device-abc") && p2.CycleFiredMask("device-abc") == 3, "WP-02: restart restores critical latch from disk");
+            var pb = new BatteryAlertBatch();
+            p2.ObserveDevice("device-abc", "device-abc", "键盘", V(7, false, t0.AddMinutes(10)), true, pref, null, t0.AddMinutes(10), pb);
+            Check(pb.Items.Count == 0, "WP-02: restarted app does not re-bombard the same discharge cycle");
+            p2.ObserveDevice("device-abc", "device-abc", "键盘", V(50, true, t0.AddHours(2)), true, pref, null, t0.AddHours(2), new BatteryAlertBatch());
+            Check(!File.ReadAllText(statePath).Contains("device-abc"), "WP-02: charging recovery clears the persisted latch");
+
+            var junk = new BatteryNotifier(new LowBatteryPolicy());
+            junk.RestoreState("c|bad key=1\nf|ok-key=9\nc|ok2=2\nf|x=1,500\nf|good=1,12\n" + new string('z', 300));
+            Check(!junk.CriticalPolicy.IsLatched("bad key") && junk.CycleFiredMask("ok-key") == 0 && !junk.CriticalPolicy.IsLatched("ok2") && junk.CycleFiredMask("x") == 0 && junk.CycleFiredMask("good") == 1, "WP-02: malformed persisted lines are ignored");
+        } finally {
+            if (File.Exists(statePath)) File.Delete(statePath);
+        }
+
+        // 3. Resume: alerts wait ~4s and for a reading confirmed after wake; the view itself is untouched.
+        var r = new BatteryNotifier(new LowBatteryPolicy());
+        DateTime wake = t0.AddHours(10);
+        r.NotifyResume(wake);
+        var stale = V(9, false, wake.AddMinutes(-30));
+        var rb = new BatteryAlertBatch();
+        Check(r.ObserveDevice("r", "r", "鼠标", stale, true, pref, null, wake.AddSeconds(1), rb) == BatteryAlertSeverity.None && rb.Items.Count == 0, "WP-02: no alert within the post-wake hold");
+        Check(stale.Percent == 9 && stale.Fresh, "WP-02: resume hold never masks the reading shown in the UI");
+        Check(!r.CriticalPolicy.IsLatched("r"), "WP-02: deferred alert is not consumed during the hold");
+        var rb2 = new BatteryAlertBatch();
+        r.ObserveDevice("r", "r", "鼠标", stale, true, pref, null, wake.AddSeconds(6), rb2);
+        Check(rb2.Items.Count == 0, "WP-02: pre-sleep reading still cannot alert after the hold");
+        var rb3 = new BatteryAlertBatch();
+        Check(r.ObserveDevice("r", "r", "鼠标", V(9, false, wake.AddSeconds(5)), true, pref, null, wake.AddSeconds(6), rb3) == BatteryAlertSeverity.Critical && rb3.Items.Count == 1, "WP-02: first fresh post-wake reading alerts normally");
+        Check(r.ResumeHoldUntil.HasValue && r.ResumeHoldUntil.Value == wake + BatteryNotifier.ResumeHold && BatteryNotifier.ResumeHold.TotalSeconds >= 3 && BatteryNotifier.ResumeHold.TotalSeconds <= 5, "WP-02: hold is within 3-5 seconds");
+
+        // 4. Fullscreen / Focus Assist defers non-urgent alerts; <=5% critical still gets through unless muted by scene.
+        var q = new BatteryNotifier(new LowBatteryPolicy());
+        q.UrgentMayBypassQuiet = true;
+        var qb = new BatteryAlertBatch();
+        Check(q.ObserveDevice("q", "q", "鼠标", V(15, false, t0), false, pref, null, t0, qb) == BatteryAlertSeverity.None && !q.WarningPolicy.IsLatched("q"), "WP-02: fullscreen defers warning without consuming it");
+        var qb2 = new BatteryAlertBatch();
+        Check(q.ObserveDevice("q", "q", "鼠标", V(15, false, t0.AddMinutes(5)), true, pref, null, t0.AddMinutes(5), qb2) == BatteryAlertSeverity.Warning, "WP-02: deferred warning fires once fullscreen ends");
+        var qb3 = new BatteryAlertBatch();
+        Check(q.ObserveDevice("q", "q", "鼠标", V(8, false, t0.AddMinutes(6)), false, pref, null, t0.AddMinutes(6), qb3) == BatteryAlertSeverity.None, "WP-02: 8% critical is deferred during fullscreen");
+        var qb4 = new BatteryAlertBatch();
+        Check(q.ObserveDevice("q", "q", "鼠标", V(5, false, t0.AddMinutes(7)), false, pref, null, t0.AddMinutes(7), qb4) == BatteryAlertSeverity.Critical && qb4.Items.Count == 1, "WP-02: <=5% critical still alerts during fullscreen");
+        var muteScene = new BatteryNotifier(new LowBatteryPolicy());
+        muteScene.UrgentMayBypassQuiet = false;
+        Check(muteScene.ObserveDevice("s", "s", "鼠标", V(3, false, t0), false, pref, null, t0, new BatteryAlertBatch()) == BatteryAlertSeverity.None, "WP-02: scene popup mute keeps even urgent alerts silent");
+        var muted = new BatteryNotifier(new LowBatteryPolicy());
+        muted.UrgentMayBypassQuiet = true;
+        var mpref = new AudioBindings { LowBatteryNotifications = true, CriticalBatteryNotifications = true, WarningThreshold = 20, CriticalThreshold = 10 };
+        mpref.SetDeviceNotificationMuted("mm", true);
+        Check(muted.ObserveDevice("mm", "mm", "鼠标", V(3, false, t0), false, mpref, null, t0, new BatteryAlertBatch()) == BatteryAlertSeverity.None, "WP-02: per-device mute is respected for urgent alerts");
+
+        // Charge-guard reminder is deferred (not consumed) while quiet.
+        var g = new BatteryNotifier(new LowBatteryPolicy());
+        var gpref = new AudioBindings { ChargeGuardTargetPercent = 80 };
+        g.ObserveDevice("g", "g", "鼠标", V(70, true, t0), true, gpref, null, t0, new BatteryAlertBatch());
+        var gb = new BatteryAlertBatch();
+        g.ObserveDevice("g", "g", "鼠标", V(81, true, t0.AddMinutes(10)), false, gpref, null, t0.AddMinutes(10), gb);
+        var gb2 = new BatteryAlertBatch();
+        g.ObserveDevice("g", "g", "鼠标", V(82, true, t0.AddMinutes(12)), true, gpref, null, t0.AddMinutes(12), gb2);
+        Check(gb.ChargeGuardMessages.Count == 0 && gb2.ChargeGuardMessages.Count == 1, "WP-02: charge-guard reminder waits for fullscreen to end");
     }
 
     static BatteryHistoryPoint Pt(DateTime utc, int pct, bool chg) {

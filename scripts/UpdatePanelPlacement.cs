@@ -111,6 +111,22 @@ namespace AtkBatteryTray {
             return !String.Equals((running.Version??"").Trim(),(currentVersion??"").Trim(),StringComparison.OrdinalIgnoreCase);
         }
     }
+    internal enum TakeoverDecision {Allow,NotNeeded,TransientLocation,Downgrade,UnknownVersion}
+    internal static class TakeoverGuard {
+        // Only two cases are refused: running from a temp/archive-preview folder, or an older (or unparseable)
+        // build trying to kill a newer one. Same-or-newer builds from any extracted folder still switch over.
+        internal static TakeoverDecision Decide(RunningInstanceState running,string currentExecutablePath,string currentVersion,bool currentIsTransient){
+            if(running!=null&&!RunningInstanceState.NeedsTakeover(running,currentExecutablePath,currentVersion))return TakeoverDecision.NotNeeded;
+            if(currentIsTransient)return TakeoverDecision.TransientLocation;
+            if(running==null)return TakeoverDecision.UnknownVersion;
+            UpdateVersion next,current;
+            if(!UpdateVersion.TryParse((currentVersion??"").Trim(),out next)||!UpdateVersion.TryParse((running.Version??"").Trim(),out current))return TakeoverDecision.UnknownVersion;
+            return next.CompareTo(current)<0?TakeoverDecision.Downgrade:TakeoverDecision.Allow;
+        }
+        internal static TakeoverDecision Decide(RunningInstanceState running,string currentExecutablePath,string currentVersion){
+            return Decide(running,currentExecutablePath,currentVersion,TransientLocation.IsTransient(currentExecutablePath));
+        }
+    }
     // Matches ABE_LEFT/TOP/RIGHT/BOTTOM in APPBARDATA.
     internal enum TaskbarEdge {Left,Top,Right,Bottom}
     internal struct TrayPanelAnchor {

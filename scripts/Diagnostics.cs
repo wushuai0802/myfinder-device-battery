@@ -48,6 +48,36 @@ namespace AtkBattery {
             using(var key=machine.OpenSubKey(@"SOFTWARE\Microsoft\Windows NT\CurrentVersion"))return key==null?null:key.GetValue(name);
         }
     }
+    // Executables opened straight out of an archive preview live in throw-away folders that vanish
+    // once the archiver closes. Ordinary extracted folders (Downloads, Desktop, D:\Tools...) are fine.
+    internal static class TransientLocation {
+        internal static Func<string,bool> Override {get;set;}
+        static readonly string[] Markers={
+            @"\appdata\local\temp\",@"\windows\temp\",@"\inetcache\",@"\temporary internet files\",@"\content.ie5\"
+        };
+        // Archiver preview folders even when %TEMP% is redirected: 7zO1A2B3C4, Rar$EXa1234.5678, wz9f3a, Bandizip/360zip/HaoZip/PeaZip.
+        static readonly Regex ArchivePreview=new Regex(@"\\temp\\(?:7z[a-z][0-9a-f]{4,}|rar\$[a-z]{2,4}[0-9]+(?:\.[0-9]+)?|wz[0-9a-f]{2,}|bandizip|360zip|haozip|peazip)[^\\]*\\",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+        internal static bool IsTransient(string executablePath){
+            if(Override!=null)return Override(executablePath);
+            return IsTransient(executablePath,SafeTempPath());
+        }
+        internal static bool IsTransient(string executablePath,string tempDirectory){
+            if(String.IsNullOrWhiteSpace(executablePath))return false;
+            string full;
+            try{full=Path.GetFullPath(executablePath.Trim());}catch(Exception){return false;}
+            string probe=full.Replace('/','\\');
+            if(!probe.EndsWith("\\",StringComparison.Ordinal))probe+="\\";
+            if(!String.IsNullOrWhiteSpace(tempDirectory)){
+                try{
+                    string temp=Path.GetFullPath(tempDirectory.Trim()).Replace('/','\\').TrimEnd('\\')+"\\";
+                    if(probe.StartsWith(temp,StringComparison.OrdinalIgnoreCase))return true;
+                }catch(Exception){}
+            }
+            for(int i=0;i<Markers.Length;i++)if(probe.IndexOf(Markers[i],StringComparison.OrdinalIgnoreCase)>=0)return true;
+            return ArchivePreview.IsMatch(probe);
+        }
+        static string SafeTempPath(){try{return Path.GetTempPath();}catch(Exception){return null;}}
+    }
     internal static class AtomicText {
         const uint MoveFileReplaceExisting=0x1;
         [DllImport("kernel32.dll",SetLastError=true,CharSet=CharSet.Unicode,ExactSpelling=true)]
@@ -212,6 +242,39 @@ namespace AtkBattery {
         internal static Func<string,byte[]> ApprovalReaderOverride {get;set;}
         internal static Action<string> ApprovalClearOverride {get;set;}
         internal static Func<string,string> CompatLayerReaderOverride {get;set;}
+        internal static Func<string,string> TargetVersionReaderOverride {get;set;}
+        internal static Func<string,bool> InstallReceiptOverride {get;set;}
+        internal static Func<string> CurrentVersionOverride {get;set;}
+        // Windows StartupApproved: odd first byte (0x03, 0x07...) means the user disabled the entry.
+        internal static bool IsDisabledApproval(byte[] approval){return approval!=null&&approval.Length>0&&(approval[0]&1)!=0;}
+        internal static bool HasDisabledApproval(){
+            try{byte[] approval;return TryReadApproval(ShortcutFileName,out approval)&&IsDisabledApproval(approval);}
+            catch(Exception ex){SafeDiagnostic.Transition("startup","approval_read_error:"+Unwrap(ex).GetType().Name);return false;}
+        }
+        static string ReadTargetVersion(string target){
+            if(TargetVersionReaderOverride!=null)return TargetVersionReaderOverride(target);
+            try{var info=System.Diagnostics.FileVersionInfo.GetVersionInfo(target);return info==null?null:info.ProductVersion;}catch(Exception){return null;}
+        }
+        // A live shortcut target that is a fixed install (matching install receipt) or a same-or-newer
+        // build must never be silently re-pointed at another (portable/temporary) copy.
+        internal static bool IsProtectedTarget(string target,string currentExe){
+            try{
+                if(String.IsNullOrWhiteSpace(target)||!File.Exists(target))return false;
+                if(!String.IsNullOrWhiteSpace(currentExe)&&String.Equals(Path.GetFullPath(target),Path.GetFullPath(currentExe),StringComparison.OrdinalIgnoreCase))return false;
+                bool receipt=InstallReceiptOverride!=null?InstallReceiptOverride(target):UpdateProcess.HasMatchingStableReceipt(target,DeviceSettings.DataDirectory);
+                if(receipt)return true;
+                UpdateVersion targetVersion,currentVersion;
+                string current=CurrentVersionOverride!=null?CurrentVersionOverride():AppRuntime.Version;
+                if(!UpdateVersion.TryParse((ReadTargetVersion(target)??"").Trim(),out targetVersion)||!UpdateVersion.TryParse((current??"").Trim(),out currentVersion))return false;
+                return targetVersion.CompareTo(currentVersion)>=0;
+            }catch(Exception ex){SafeDiagnostic.Transition("startup","protected_target_error:"+Unwrap(ex).GetType().Name);return false;}
+        }
+        static bool ExistingShortcutIsProtected(string path,string currentExe){
+            if(!File.Exists(path))return false;
+            string target,args;
+            try{ReadShortcut(path,out target,out args);}catch(Exception){return false;}
+            return IsProtectedTarget(target,currentExe);
+        }
         internal static void InvalidateCache(){lock(CacheLock){cached=null;System.Threading.Interlocked.Increment(ref stateVersion);}}
         internal static bool IsEnabled(){return Describe()=="已启用";}
         static string ResolveStartupDirectory(){return StartupDirectoryOverride!=null?StartupDirectoryOverride():Environment.GetFolderPath(Environment.SpecialFolder.Startup);}
@@ -294,15 +357,26 @@ namespace AtkBattery {
                 if(enable) {
                     string exe=ResolveExecutablePath();
                     if(String.IsNullOrWhiteSpace(exe)||!File.Exists(exe)){InvalidateCache();status=Describe();message="未找到主程序可执行文件，无法开启开机自启";return false;}
+                    if(TransientLocation.IsTransient(exe)){InvalidateCache();status=Describe();message="当前程序运行在临时目录或压缩包预览中，请先解压到固定文件夹后再开启开机自启";return false;}
                     bool shortcutExists=File.Exists(path);
+                    if(ExistingShortcutIsProtected(path,exe)){InvalidateCache();status=Describe();message="开机自启已指向已安装或更新版本的程序，未改写；如需改用当前副本，请先关闭再重新开启";return false;}
                     byte[] approval;
                     bool approvalOk=TryReadApproval(ShortcutFileName,out approval);
-                    if(!shortcutExists&&(!approvalOk||(approval!=null&&(approval.Length==0||(approval[0]!=2&&approval[0]!=6))))) {
-                        // Orphan StartupApproved entry with no shortcut: clear stale registry state so user isn't deadlocked
+                    if(!shortcutExists&&(!approvalOk||(approval!=null&&!IsDisabledApproval(approval)&&(approval.Length==0||(approval[0]!=2&&approval[0]!=6))))) {
+                        // Orphan malformed StartupApproved entry with no shortcut: clear it so the user isn't deadlocked.
+                        // A user's explicit disable (odd byte) is never cleared here.
                         ClearApproval(ShortcutFileName);
                         approvalOk=TryReadApproval(ShortcutFileName,out approval);
                     }
                     if(!approvalOk){status="无法确认";message="无法读取 Windows 启动应用状态，请检查任务管理器「启动应用」";return false;}
+                    if(!shortcutExists&&IsDisabledApproval(approval)){
+                        // Recreate the entry so it is visible again in Task Manager, but keep the user's disable record.
+                        string orphanExe=Path.GetFullPath(exe);
+                        Directory.CreateDirectory(dir);
+                        WriteShortcut(path,orphanExe);
+                        InvalidateCache();status=Describe();
+                        message="Windows 任务管理器已禁用此启动项，请到「任务管理器 → 启动应用」中重新启用";return false;
+                    }
                     if(approval!=null&&(approval.Length==0||(approval[0]!=2&&approval[0]!=6))){
                         if(approval.Length>0&&(approval[0]==3||approval[0]==7)){status="Windows 已禁用";message="Windows 任务管理器已禁用此启动项，请到「任务管理器 → 启动应用」中重新启用";return false;}
                         status="无法确认";message="Windows 启动项状态异常，请先检查任务管理器「启动应用」";return false;
@@ -365,11 +439,13 @@ namespace AtkBattery {
                 string dir=ResolveStartupDirectory();
                 string exe=ResolveExecutablePath();
                 if(String.IsNullOrWhiteSpace(dir)||String.IsNullOrWhiteSpace(exe)||!File.Exists(exe))return false;
+                if(TransientLocation.IsTransient(exe))return false;
                 string path=Path.Combine(dir,ShortcutFileName);
                 if(!File.Exists(path))return false;
                 string target,args;
                 ReadShortcut(path,out target,out args);
                 if(!String.IsNullOrEmpty(args)||String.IsNullOrWhiteSpace(target))return false;
+                if(IsProtectedTarget(target,exe))return false;
                 if(!String.Equals(Path.GetFileName(target),"AtkMouseBattery.exe",StringComparison.OrdinalIgnoreCase))return false;
                 byte[] approval;
                 if(!TryReadApproval(ShortcutFileName,out approval))return false;

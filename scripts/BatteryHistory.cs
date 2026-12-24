@@ -485,17 +485,27 @@ namespace AtkBatteryTray {
 
     public static class BatteryEstimate {
         // Tolerates up to +15% upward bounce on coarse 10%-step sensors while splitting genuine unnoticed charges.
-        // Contract C: requires >= 1.0 hour continuous discharge and >= 5% net drop across non-START segments.
+        // Contract C: requires >= 30 minutes of discharge and >= 2% net drop, so a first-day estimate appears early.
+        // Upward jitter while not charging (80->79->80->79) is netted out instead of being counted twice.
         public const string ModeDaily = "daily";
         public const string ModeActive = "active";
+        // Neutral wording: the report measures runtime and drain, not cell health.
+        public const string ReportTitle = "电池续航与耗电统计";
         public const int WobbleTolerance = 15;
         public const double MaxGapHours = 72.0;
-        public const double MinDropPercent = 5.0;
-        public const double MinDurationHours = 1.0;
+        public const double MinDropPercent = 2.0;
+        public const double MinDurationHours = 0.5;
         public const double MinDailySpanHours = 20.0;
         public const double MaxOvernightChargeCreditHours = 12.0;
         public const double MaxStandbyStepDrop = 25.0;
-        public const double MaxEstimatedHours = 60.0 * 24.0;
+        // Remaining-time estimates are clamped to [30 minutes, 45 days].
+        public const double MinEstimatedHours = 0.5;
+        public const double MaxEstimatedHours = 45.0 * 24.0;
+
+        internal static double? ClampEstimateHours(double hours) {
+            if (Double.IsNaN(hours) || Double.IsInfinity(hours) || hours <= 0) return null;
+            return Math.Max(MinEstimatedHours, Math.Min(MaxEstimatedHours, hours));
+        }
 
         public static string NormalizeMode(string mode) {
             if (mode != null && String.Equals(mode.Trim(), ModeActive, StringComparison.OrdinalIgnoreCase)) return ModeActive;
@@ -608,7 +618,8 @@ namespace AtkBatteryTray {
 
             double spanHours = (lastTs - firstTs) / 3600000.0;
             double effectiveSpanHours = spanHours - excludedChargeHours - excludedHugeGapHours;
-            double totalDailyDrop = activeDrop + Math.Max(0.0, standbyPosDrop - standbyNegBounce);
+            // Net change: upward jitter across breaks offsets both standby and active drops.
+            double totalDailyDrop = Math.Max(0.0, activeDrop + standbyPosDrop - standbyNegBounce);
             if (effectiveSpanHours < MinDailySpanHours || totalDailyDrop < MinDropPercent) return false;
 
             double spanDays = effectiveSpanHours / 24.0;
@@ -627,6 +638,7 @@ namespace AtkBatteryTray {
 
             double totalDrop = 0.0;
             double totalHours = 0.0;
+            double jitterCredit = 0.0;
             BatteryHistoryPoint runStart = null;
             BatteryHistoryPoint runEnd = null;
 
@@ -634,9 +646,10 @@ namespace AtkBatteryTray {
                 var cur = points[i];
                 if (cur == null || cur.TimestampMs <= 0) continue;
                 if (cur.Charging) {
-                    AccumulateRun(runStart, runEnd, ref totalDrop, ref totalHours);
+                    AccumulateRun(runStart, runEnd, ref totalDrop, ref totalHours, ref jitterCredit);
                     runStart = null;
                     runEnd = null;
+                    jitterCredit = 0.0;
                     continue;
                 }
                 if (runStart == null) {
@@ -645,15 +658,20 @@ namespace AtkBatteryTray {
                     continue;
                 }
                 double gapHours = (cur.TimestampMs - runEnd.TimestampMs) / 3600000.0;
-                if (cur.IsSegmentStart || gapHours < 0 || gapHours > MaxGapHours || (cur.Percent - runEnd.Percent) > WobbleTolerance) {
-                    AccumulateRun(runStart, runEnd, ref totalDrop, ref totalHours);
+                int rise = cur.Percent - runEnd.Percent;
+                if (cur.IsSegmentStart || gapHours < 0 || gapHours > MaxGapHours || rise > WobbleTolerance) {
+                    AccumulateRun(runStart, runEnd, ref totalDrop, ref totalHours, ref jitterCredit);
+                    // A small rise across a break without charging is sensor jitter: it offsets later drops so the
+                    // same percent is never counted as drained twice. Real charges and huge gaps reset it.
+                    if (rise > WobbleTolerance || gapHours < 0 || gapHours > MaxGapHours) jitterCredit = 0.0;
+                    else if (rise > 0) jitterCredit += rise;
                     runStart = cur;
                     runEnd = cur;
                     continue;
                 }
                 runEnd = cur;
             }
-            AccumulateRun(runStart, runEnd, ref totalDrop, ref totalHours);
+            AccumulateRun(runStart, runEnd, ref totalDrop, ref totalHours, ref jitterCredit);
 
             if (totalDrop < MinDropPercent || totalHours < MinDurationHours) return null;
             double rate = totalDrop / totalHours;
@@ -662,11 +680,18 @@ namespace AtkBatteryTray {
         }
 
         static void AccumulateRun(BatteryHistoryPoint start, BatteryHistoryPoint end, ref double totalDrop, ref double totalHours) {
+            double noCredit = 0.0;
+            AccumulateRun(start, end, ref totalDrop, ref totalHours, ref noCredit);
+        }
+
+        static void AccumulateRun(BatteryHistoryPoint start, BatteryHistoryPoint end, ref double totalDrop, ref double totalHours, ref double jitterCredit) {
             if (start == null || end == null || end.TimestampMs <= start.TimestampMs) return;
             double drop = start.Percent - end.Percent;
             double hours = (end.TimestampMs - start.TimestampMs) / 3600000.0;
             if (drop > 0 && hours > 0) {
-                totalDrop += drop;
+                double offset = Math.Min(jitterCredit, drop);
+                jitterCredit -= offset;
+                totalDrop += drop - offset;
                 totalHours += hours;
             }
         }
@@ -711,11 +736,10 @@ namespace AtkBatteryTray {
                     summary.EffectiveMode = ModeDaily;
                     summary.UsedActiveFallback = false;
                     if (!isCharging && currentPercent.HasValue && currentPercent.Value > 0) {
-                        double days = currentPercent.Value / summary.DrainPerDay.Value;
-                        double hours = days * 24.0;
-                        if (hours > 0 && hours <= MaxEstimatedHours) {
-                            summary.EstimatedDaysLeft = days;
-                            summary.EstimatedHoursLeft = hours;
+                        double? hours = ClampEstimateHours(currentPercent.Value / summary.DrainPerDay.Value * 24.0);
+                        if (hours.HasValue) {
+                            summary.EstimatedDaysLeft = hours.Value / 24.0;
+                            summary.EstimatedHoursLeft = hours.Value;
                         }
                     }
                     return summary;
@@ -725,8 +749,7 @@ namespace AtkBatteryTray {
 
             summary.EffectiveMode = ModeActive;
             if (!isCharging && currentPercent.HasValue && currentPercent.Value > 0 && rate.HasValue && rate.Value > 0.001) {
-                double est = currentPercent.Value / rate.Value;
-                if (est > 0 && est <= MaxEstimatedHours) summary.EstimatedHoursLeft = est;
+                summary.EstimatedHoursLeft = ClampEstimateHours(currentPercent.Value / rate.Value);
             }
             return summary;
         }

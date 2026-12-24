@@ -1257,12 +1257,24 @@ static class ControlCenterTests {
                 Application.DoEvents();
                 Check(!StartupDiagnostics.IsEnabled() && !File.Exists(Path.Combine(startupDir, "MyFinder 设备电量.lnk")) && clearApprovalCount == 1, "AutoStartToggle removes startup shortcut and clears approval when turned off");
 
-                // Orphan disabled approval with no shortcut is cleared automatically instead of deadlocking
+                // WP-02: an orphan user-disabled approval (byte 3) is never cleared; the entry is recreated so it is
+                // visible in Task Manager again, and the disabled state is reported instead of silently bypassed.
                 fakeApproval = new byte[] { 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
                 var autoToggleOrphan = form.Controls.Find("AutoStartToggle", true)[0] as ControlCenterToggle;
                 autoToggleOrphan.GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(autoToggleOrphan, new object[] { EventArgs.Empty });
                 Application.DoEvents();
-                Check(StartupDiagnostics.IsEnabled() && clearApprovalCount == 2, "AutoStartToggle clears orphan StartupApproved value and enables cleanly");
+                Check(!StartupDiagnostics.IsEnabled() && clearApprovalCount == 1 && fakeApproval != null && StartupDiagnostics.Describe() == "Windows 已禁用"
+                    && File.Exists(Path.Combine(startupDir, "MyFinder 设备电量.lnk")), "AutoStartToggle keeps a user-disabled StartupApproved record and reports it");
+                // Any odd first byte (3, 7, ...) is a user disable and is kept; a malformed even record is cleared.
+                File.Delete(Path.Combine(startupDir, "MyFinder 设备电量.lnk"));
+                fakeApproval = new byte[] { 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+                StartupDiagnostics.InvalidateCache();
+                string orphanState, orphanMsg;
+                Check(!StartupDiagnostics.TrySetEnabled(true, out orphanState, out orphanMsg) && clearApprovalCount == 1 && fakeApproval != null && orphanMsg.Contains("任务管理器"), "WP-02: orphan StartupApproved byte 7 is kept, never cleared");
+                fakeApproval = new byte[] { 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+                File.Delete(Path.Combine(startupDir, "MyFinder 设备电量.lnk"));
+                StartupDiagnostics.InvalidateCache();
+                Check(StartupDiagnostics.TrySetEnabled(true, out orphanState, out orphanMsg) && StartupDiagnostics.IsEnabled() && clearApprovalCount == 2, "malformed (even) orphan StartupApproved value is cleared and enabled cleanly");
 
                 // Existing shortcut disabled in Task Manager refuses bypass and snaps toggle back
                 fakeApproval = new byte[] { 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
@@ -1295,6 +1307,34 @@ static class ControlCenterTests {
                 StartupDiagnostics.ExecutablePathOverride = delegate { return movedExe2; };
                 StartupDiagnostics.InvalidateCache();
                 Check(!StartupDiagnostics.TryRepairStaleShortcut(), "#2325: TryRepairStaleShortcut respects Windows Task Manager disabled approval");
+
+                // WP-02: a shortcut that points at a live fixed install (receipt) or a same-or-newer build is never
+                // re-pointed to another portable copy, neither by repair nor by the toggle.
+                fakeApproval = new byte[] { 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+                string lnkPath = Path.Combine(startupDir, "MyFinder 设备电量.lnk");
+                StartupDiagnostics.InstallReceiptOverride = delegate(string t) { return String.Equals(Path.GetFullPath(t), Path.GetFullPath(movedExe), StringComparison.OrdinalIgnoreCase); };
+                StartupDiagnostics.InvalidateCache();
+                Check(!StartupDiagnostics.TryRepairStaleShortcut(), "WP-02: repair never re-points a shortcut owned by a fixed install");
+                string protState, protMsg;
+                Check(!StartupDiagnostics.TrySetEnabled(true, out protState, out protMsg) && protMsg.Contains("未改写"), "WP-02: enable never overwrites a shortcut owned by a fixed install");
+                StartupDiagnostics.InstallReceiptOverride = delegate { return false; };
+                StartupDiagnostics.TargetVersionReaderOverride = delegate { return "9.9.9"; };
+                StartupDiagnostics.CurrentVersionOverride = delegate { return "2.0.9"; };
+                StartupDiagnostics.InvalidateCache();
+                Check(!StartupDiagnostics.TryRepairStaleShortcut(), "WP-02: repair keeps a shortcut pointing at a newer build");
+                StartupDiagnostics.TargetVersionReaderOverride = delegate { return "1.0.0"; };
+                StartupDiagnostics.InvalidateCache();
+                Check(StartupDiagnostics.IsProtectedTarget(movedExe, movedExe2) == false, "WP-02: an older portable copy is not protected");
+                TransientLocation.Override = delegate(string p) { return true; };
+                StartupDiagnostics.InvalidateCache();
+                Check(!StartupDiagnostics.TryRepairStaleShortcut(), "WP-02: repair never points startup at a temp/preview copy");
+                string tmpState, tmpMsg;
+                Check(!StartupDiagnostics.TrySetEnabled(true, out tmpState, out tmpMsg) && tmpMsg.Contains("临时目录"), "WP-02: enable refuses temp/archive-preview copies");
+                TransientLocation.Override = null;
+                StartupDiagnostics.InstallReceiptOverride = null;
+                StartupDiagnostics.TargetVersionReaderOverride = null;
+                StartupDiagnostics.CurrentVersionOverride = null;
+                Check(File.Exists(lnkPath), "WP-02: protected shortcut file is left in place");
 
                 // #2325: RUNASADMIN compatibility flag warning surfaces cleanly
                 StartupDiagnostics.CompatLayerReaderOverride = delegate(string p) { return "~ RUNASADMIN HIGHDPIAWARE"; };
@@ -1341,6 +1381,10 @@ static class ControlCenterTests {
             StartupDiagnostics.ApprovalReaderOverride = null;
             StartupDiagnostics.ApprovalClearOverride = null;
             StartupDiagnostics.CompatLayerReaderOverride = null;
+            StartupDiagnostics.InstallReceiptOverride = null;
+            StartupDiagnostics.TargetVersionReaderOverride = null;
+            StartupDiagnostics.CurrentVersionOverride = null;
+            TransientLocation.Override = null;
             StartupDiagnostics.InvalidateCache();
             SkinPluginLauncher.ExecutableOverride = null;
             SkinPluginLauncher.RunningStateOverride = null;
@@ -2469,6 +2513,13 @@ static class ControlCenterTests {
             var winDisabledPref = new AudioBindings { AutoStartInitialized = false };
             bool winDisabledRun = TrayContext.ApplyDefaultAutoStartPolicy(winDisabledPref, delegate { return "Windows 已禁用"; }, delegate(bool en) { autoStartWrites++; return true; }, delegate { });
             Check(!winDisabledRun && autoStartWrites == 1 && winDisabledPref.AutoStartInitialized, "ApplyDefaultAutoStartPolicy never overrides Windows Task Manager disabled state");
+            // WP-02: a failed first write is retried next launch instead of being recorded as handled.
+            var failPref = new AudioBindings { AutoStartInitialized = false };
+            int failSaves = 0;
+            bool failRun = TrayContext.ApplyDefaultAutoStartPolicy(failPref, delegate { return "未设置"; }, delegate(bool en) { return false; }, delegate { failSaves++; });
+            Check(!failRun && !failPref.AutoStartInitialized && failSaves == 0, "WP-02: failed first autostart write keeps AutoStartInitialized=false");
+            bool retryRun = TrayContext.ApplyDefaultAutoStartPolicy(failPref, delegate { return "未设置"; }, delegate(bool en) { return true; }, delegate { failSaves++; });
+            Check(retryRun && failPref.AutoStartInitialized && failSaves == 1, "WP-02: next launch retries and then records initialization");
 
             // Settings page exposes PausePollingInFullscreen toggle (default true)
             form.SelectPage(ControlCenterPage.Settings);

@@ -198,6 +198,8 @@ static class WindowsVersionTests {
             StartupDiagnostics.ExecutablePathOverride=delegate{return fakeExe;};
             StartupDiagnostics.ApprovalReaderOverride=delegate{return null;};
             StartupDiagnostics.ApprovalClearOverride=delegate{};
+            // This fixture lives under %TEMP%; the WP-02 temp-folder guard has its own coverage.
+            TransientLocation.Override=delegate{return false;};
             StartupDiagnostics.InvalidateCache();
 
             string status,msg;
@@ -241,6 +243,7 @@ static class WindowsVersionTests {
             StartupDiagnostics.ExecutablePathOverride=prevExe;
             StartupDiagnostics.ApprovalReaderOverride=prevApp;
             StartupDiagnostics.ApprovalClearOverride=prevClr;
+            TransientLocation.Override=null;
             StartupDiagnostics.InvalidateCache();
             if(juncCreated&&System.IO.Directory.Exists(juncDir)){
                 try{System.IO.Directory.Delete(juncDir,false);}catch(System.IO.IOException ex){SafeDiagnostic.Transition("tests","diag_junc_cleanup:"+ex.GetType().Name);}

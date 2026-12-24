@@ -1454,6 +1454,9 @@ namespace AtkBatteryTray {
             bool enabledNow = false;
             if (state == "未设置") {
                 enabledNow = setStartupEnabled(true);
+                // A failed first write (permissions, temp/preview copy, Windows-disabled entry) is retried on a later
+                // launch instead of being recorded as handled.
+                if (!enabledNow) return false;
             }
             pref.AutoStartInitialized = true;
             if (savePref != null) savePref(pref);
@@ -1465,6 +1468,11 @@ namespace AtkBatteryTray {
             if (!DiagnosticsEnabled || DeviceSettings.UsingDefaults) return;
             var pref = DeviceSettings.Current;
             if (pref == null) return;
+            // Temp folders and archive previews vanish after the archiver closes: never point login startup at them.
+            if (TransientLocation.IsTransient(Application.ExecutablePath)) {
+                SafeDiagnostic.Transition("autostart_default", "skipped_transient_location");
+                return;
+            }
             if (!pref.AutoStartInitialized) {
                 try {
                     bool changed = ApplyDefaultAutoStartPolicy(
@@ -1475,7 +1483,7 @@ namespace AtkBatteryTray {
                             return StartupDiagnostics.TrySetEnabled(enable, out nextState, out msg);
                         },
                         delegate(AudioBindings p) { SavePreferencesIfLoaded(p); });
-                    SafeDiagnostic.Transition("autostart_default", changed ? "enabled" : "initialized_unchanged");
+                    SafeDiagnostic.Transition("autostart_default", changed ? "enabled" : (pref.AutoStartInitialized ? "initialized_unchanged" : "deferred_retry"));
                 } catch (Exception ex) {
                     SafeDiagnostic.Transition("autostart_default", "init_failed:" + ex.GetType().Name);
                 }
@@ -1905,6 +1913,8 @@ namespace AtkBatteryTray {
         string activityListenerState="not_started";
         AudioControl.NotificationListener audioEvents;
         Microsoft.Win32.SessionEndingEventHandler sessionEndingHandler;
+        Microsoft.Win32.PowerModeChangedEventHandler powerModeHandler;
+        readonly System.Windows.Forms.Timer alertResumeTimer=new System.Windows.Forms.Timer();
         bool sessionLocked,audioNeedsReconcile,systemShuttingDown;
         string trayDeviceKey;
         string activePhysicalId;
@@ -2185,6 +2195,15 @@ namespace AtkBatteryTray {
             ApplyAudioHotkeys();
             sessionEndingHandler=delegate{SystemShutdown.NotifySessionEnding();if(genericWorker!=null)genericWorker.MarkShuttingDown();};
             Microsoft.Win32.SystemEvents.SessionEnding+=sessionEndingHandler;
+            // Wake: readings still render immediately; only Toast/sound/vibration/Webhook wait for a fresh read.
+            alertResumeTimer.Tick+=delegate{if(disposed)return;alertResumeTimer.Stop();UpdateIcon();};
+            powerModeHandler=delegate(object sender,Microsoft.Win32.PowerModeChangedEventArgs e){
+                if(e.Mode!=Microsoft.Win32.PowerModes.Resume||disposed)return;
+                try{dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed)HandlePowerResume();});}
+                catch(ObjectDisposedException ex){SafeDiagnostic.Transition("power_resume","dispatch:"+ex.GetType().Name);}
+                catch(InvalidOperationException ex){SafeDiagnostic.Transition("power_resume","dispatch:"+ex.GetType().Name);}
+            };
+            try{Microsoft.Win32.SystemEvents.PowerModeChanged+=powerModeHandler;}catch(Exception ex){powerModeHandler=null;SafeDiagnostic.Transition("power_resume","subscribe:"+ex.GetType().Name);}
             try{mouseActivity=new MouseActivityListener(HandleMouseActivity,delegate(Action action){if(disposed)return;try{dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed)action();});}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("mouse_activity","dispatch:"+ex.GetType().Name);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("mouse_activity","dispatch:"+ex.GetType().Name);}});activityListenerState="ready";}catch(Exception){activityListenerState="unavailable";SafeDiagnostic.Transition("mouse_activity","unavailable");}
             audioDebounce.Interval=200;audioDebounce.Tick+=delegate{if(disposed)return;audioDebounce.Stop();RequestAudioRead(true);};
             ThreadPool.QueueUserWorkItem(delegate{try{var listener=AudioControl.Listen(delegate{if(disposed)return;try{dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed){audioDebounce.Stop();audioDebounce.Start();}});}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("audio_events","dispatch:"+ex.GetType().Name);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("audio_events","dispatch:"+ex.GetType().Name);}});bool disposeNow=false;lock(audioEventsGate){if(disposed)disposeNow=true;else audioEvents=listener;}if(disposeNow)listener.Dispose();}catch(Exception){SafeDiagnostic.Transition("audio_notifications","unavailable");}});
@@ -2194,6 +2213,7 @@ namespace AtkBatteryTray {
         internal TrayContext(bool showPanel,Func<bool,MouseSnapshot> read,Func<int,DpiConfig> select,Func<HeadsetReading> headsetReader,Func<AudioReading> audioReader,bool diagnostics=false,Func<string,AudioReading> outputWriter=null,Func<bool,AudioReading> muteWriter=null,Func<string,int,AudioReading> volumeWriter=null,Func<bool> leftButtonReader=null,Func<AudioCommand,AudioReading> audioCommandRunner=null,GenericBatteryWorker wirelessReader=null,Func<DateTime> activityTime=null,Func<NativeDpiRequest,DpiConfig> nativeDpiWriter=null,Action<AudioBindings> configurationWriter=null,bool enableDevicePacks=false,FamilyMemoryStore familyMemoryStore=null,string dataDirectory=null) {
             Localization.SetLanguage(DeviceSettings.Current.Language);
             notifier=new BatteryNotifier(lowBattery);
+            if(diagnostics)notifier.EnablePersistence(Path.Combine(DeviceSettings.DataDirectory,"battery-alert-state.txt"),fileWriter.Enqueue);
             persistStatus=diagnostics;
             persistWirelessCache=diagnostics||dataDirectory!=null;
             familyMemory=familyMemoryStore??(diagnostics?new FamilyMemoryStore():new FamilyMemoryStore((string)null));
@@ -2717,8 +2737,18 @@ namespace AtkBatteryTray {
                 if(view.Fresh&&!view.Unconfirmed&&!view.ExternalChargeSpike&&view.Percent.HasValue){batteryHistory.Record(device.Id,view.Percent.Value,view.Charging,now);dailySummary.RecordSample(device.Id,view.Percent.Value,view.Charging,now);}
             }
         }
+        internal void HandlePowerResume(){
+            if(disposed)return;
+            DateTime now=activityClock();
+            notifier.NotifyResume(now);
+            // Re-evaluate once the hold elapses so a deferred alert is delivered without waiting for the next poll.
+            alertResumeTimer.Stop();
+            alertResumeTimer.Interval=(int)BatteryNotifier.ResumeHold.TotalMilliseconds+250;
+            alertResumeTimer.Start();
+        }
         void EvaluateBatteryNotifications(BatteryView mouse,BatteryView headset,DateTime now,AudioBindings pref) {
             bool allowed=NativeDisplay.MayNotify()&&!(IsFullscreenBusy!=null&&IsFullscreenBusy())&&!sceneEngine.MuteBatteryPopups;
+            notifier.UrgentMayBypassQuiet=!sceneEngine.MuteBatteryPopups;
             var batch=new BatteryAlertBatch();
             string resolvedMouse=EffectiveNativeMouseName(pref);
             string mouseName=String.IsNullOrWhiteSpace(resolvedMouse)?"鼠标":resolvedMouse;
@@ -4192,6 +4222,8 @@ namespace AtkBatteryTray {
         }
         protected override void ExitThreadCore() {
             if(persistStatus&&!systemShuttingDown){try{DeviceSettings.FlushLoadedConfiguration();}catch(Exception){SafeDiagnostic.Transition("settings","exit_flush_failed");}}
+            if(powerModeHandler!=null){try{Microsoft.Win32.SystemEvents.PowerModeChanged-=powerModeHandler;}catch(Exception ex){SafeDiagnostic.Transition("exit_cleanup","power_mode:"+ex.GetType().Name);}powerModeHandler=null;}
+            alertResumeTimer.Stop();alertResumeTimer.Dispose();
             if(sessionEndingHandler!=null){try{Microsoft.Win32.SystemEvents.SessionEnding-=sessionEndingHandler;}catch(Exception ex){SafeDiagnostic.Transition("exit_cleanup","session_ending:"+ex.GetType().Name);}sessionEndingHandler=null;}
             if(updates!=null)updates.Dispose();
             if(activeToast!=null){if(!activeToast.IsDisposed)activeToast.Close();activeToast.Dispose();activeToast=null;}
@@ -4374,7 +4406,13 @@ namespace AtkBatteryTray {
                 bool ownsMutex=fresh;
                 if(!fresh&&takeoverRequested){
                     RunningInstanceState running=RunningInstanceState.TryLoad(DeviceSettings.DataDirectory);
-                    if(running==null||RunningInstanceState.NeedsTakeover(running,Application.ExecutablePath,AppRuntime.Version)){
+                    var decision=TakeoverGuard.Decide(running,Application.ExecutablePath,AppRuntime.Version);
+                    if(decision!=TakeoverDecision.Allow&&decision!=TakeoverDecision.NotNeeded){
+                        SafeDiagnostic.Transition("startup","takeover_refused:"+decision);
+                        // Never kill the other instance, but still start if its owner already died (abandoned mutex).
+                        try{if(mutex.WaitOne(0))ownsMutex=true;}catch(AbandonedMutexException){ownsMutex=true;}
+                    }
+                    if(decision==TakeoverDecision.Allow){
                         previousVersion=running!=null?running.Version:null;
                         stop.Request();
                         var waitClock=Stopwatch.StartNew();
