@@ -21,9 +21,9 @@
     "borderColor": "#D4AF3766",
     "borderWidth": 1.1,
     "shadowOpacity": 64,
-    "texture": "carbon",
+    "texture": "noise",
     "textureOpacity": 0.24,
-    "effect": "champagneGold"
+    "effect": "hudReticle"
   },
   "layout": {
     "mode": "vertical",

@@ -23,7 +23,7 @@
     "shadowOpacity": 62,
     "texture": "noise",
     "textureOpacity": 0.14,
-    "effect": "champagneGold"
+    "effect": "prismSweep"
   },
   "layout": {
     "mode": "grid",

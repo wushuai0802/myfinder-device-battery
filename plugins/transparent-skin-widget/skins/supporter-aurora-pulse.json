@@ -24,7 +24,7 @@
     "texture": "noise",
     "textureOpacity": 0.14,
     "effect": "prismSweep",
-    "prismBorder": true
+    "prismBorder": false
   },
   "layout": {
     "mode": "vertical",

@@ -657,8 +657,8 @@ namespace MyFinderSkinWidget {
             bool collectorActive = entitlement.CollectorFeaturesActive;
             bool downgradedCollector = entitlement.DowngradedToStaticGlass;
             bool isTrial = String.Equals(entitlement.EffectiveTier, "trial", StringComparison.OrdinalIgnoreCase);
-            bool isLegacyClassic = SkinEntitlementGate.IsLegacySupporterClassic(doc, skin != null ? skin.SourcePath : null);
-            int allowedNodeRank = isTrial ? 3 : (isLegacyClassic && entitlement.EffectiveRank >= 1 ? 3 : entitlement.EffectiveRank);
+            bool isLegacyClassic = SkinEntitlementGate.IsLegacySupporterClassic(skin);
+            int allowedNodeRank = isTrial ? 3 : entitlement.EffectiveRank;
 
             var canvas = doc.Canvas ?? new SkinCanvas();
             var layout = doc.Layout ?? new SkinLayout();
@@ -707,7 +707,7 @@ namespace MyFinderSkinWidget {
                 using (var p = RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius)) {
                     FillPathSolidOrGradient(g, p, rect, bg, hasBgGrad ? (Color?)bgEnd : null, canvas.GradientAngle);
 
-                    // Static pre-composited texture overlay (cached tile brush; tier-gated by RequiredRankForTexture)
+                    // Static pre-composited texture overlay (cached tile brush; strictly tier-gated by RequiredRankForTexture).
                     string effectiveTexture = canvas.Texture ?? "none";
                     if (SkinEntitlementGate.RequiredRankForTexture(effectiveTexture) > allowedNodeRank) {
                         effectiveTexture = "none";

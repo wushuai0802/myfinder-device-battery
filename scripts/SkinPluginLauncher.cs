@@ -368,13 +368,13 @@ namespace AtkBatteryTray {
             for (int attempt = 0; attempt < 2; attempt++) {
                 var sb = new StringBuilder(cap);
                 uint len = GetFinalPathNameByHandleW(handle, sb, (uint)sb.Capacity, FileNameNormalized);
-                if (len == 0) return true;
+                if (len == 0) return false;
                 if (len >= sb.Capacity) {
                     if (attempt == 0 && len <= 4096) { cap = (int)len + 1; continue; }
                     return false;
                 }
                 string finalPath = sb.ToString(0, (int)len);
-                if (finalPath.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return true;
+                if (finalPath.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)) return false;
                 if (finalPath.StartsWith(@"\\?\", StringComparison.Ordinal)) finalPath = finalPath.Substring(4);
                 if (!IsLocalAbsolutePath(finalPath)) return false;
                 return !HasReparsePointInPath(finalPath);
@@ -983,7 +983,8 @@ namespace AtkBatteryTray {
                 return count;
             } catch (Exception ex) {
                 SafeDiagnostic.Transition("skin_plugin", "count_custom_skins:" + ex.GetType().Name);
-                return 0;
+                // Fail closed so directory read errors cannot bypass custom skin slot limits.
+                return Int32.MaxValue;
             }
         }
 
@@ -1086,8 +1087,11 @@ namespace AtkBatteryTray {
                 + "Now describe your desired style (theme, colors, layout, density) below and generate the JSON:\n";
         }
 
+        internal const int MaxClipboardChars = 262144;
+
         internal static string ExtractJsonFromClipboard(string rawText) {
             if (String.IsNullOrWhiteSpace(rawText)) return "";
+            if (rawText.Length > MaxClipboardChars) return "";
             string text = rawText.Trim();
             if (text.Length > 0 && text[0] == '\uFEFF') text = text.Substring(1).Trim();
 
@@ -1135,6 +1139,10 @@ namespace AtkBatteryTray {
             error = null;
             if (String.IsNullOrWhiteSpace(jsonText)) {
                 error = Localization.T("plugins.ai.err.empty", "剪贴板为空，请先复制 AI 生成的皮肤 JSON");
+                return false;
+            }
+            if (jsonText.Length > MaxSkinJsonBytes) {
+                error = Localization.T("plugins.ai.err.too_large", "皮肤 JSON 超过 256 KiB 安全上限");
                 return false;
             }
             byte[] utf8 = Encoding.UTF8.GetBytes(jsonText);
@@ -1218,6 +1226,18 @@ namespace AtkBatteryTray {
                 }
             }
 
+            var canvasObj = GetDict(doc, "canvas");
+            if (canvasObj != null) {
+                string[] colorKeys = { "background", "backgroundEnd", "innerHighlightColor", "innerRimColor", "borderColor" };
+                for (int ci = 0; ci < colorKeys.Length; ci++) {
+                    string cv = GetString(canvasObj, colorKeys[ci], "");
+                    if (!String.IsNullOrWhiteSpace(cv) && !IsValidColorOrToken(cv, tokens != null)) {
+                        error = Localization.T("plugins.ai.err.bad_color", "皮肤包含非法颜色格式（仅允许 #RRGGBB、#RRGGBBAA、transparent、语义色或 $token）");
+                        return false;
+                    }
+                }
+            }
+
             string rawId = GetString(doc, "id", "");
             string rawName = GetString(doc, "name", "");
             displayName = SkinPluginLauncher.SanitizeSingleLine(!String.IsNullOrWhiteSpace(rawName) ? rawName : rawId, 36);
@@ -1229,12 +1249,33 @@ namespace AtkBatteryTray {
             if (baseId.StartsWith("supporter-", StringComparison.OrdinalIgnoreCase)) {
                 baseId = "custom-" + baseId.Substring("supporter-".Length);
             }
+            // Never allow imported skins to shadow built-in skins by filename/ID.
+            if (IsBuiltInSkinId(baseId)) {
+                baseId = "custom-" + baseId;
+                if (baseId.Length > 48) baseId = baseId.Substring(0, 48).TrimEnd('-', '_', '.');
+            }
             string candidate = baseId + ".json";
             if (!SkinPluginLauncher.IsSafeSkinFileName(candidate)) {
                 candidate = "ai-skin-" + DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture) + ".json";
             }
             safeFileName = candidate;
             return true;
+        }
+
+        static bool IsBuiltInSkinId(string id) {
+            if (String.IsNullOrWhiteSpace(id)) return false;
+            string low = id.Trim().ToLowerInvariant();
+            string[] builtIns = {
+                "analog-rack", "bento-glass", "braun-ceramic", "cyber-telemetry", "daylight-glass",
+                "desktop-corner-grid", "glass-minimal", "ice-neumorph", "ink-crystal", "mond-minimal",
+                "neon-hud-rings", "nothing-matrix", "obsidian-ultra-slim", "pro-telemetry-dock",
+                "tws-earbuds-studio", "vertical-bars-card",
+                "supporter-amber-glass", "supporter-aurora-pulse", "supporter-champagne-acoustic",
+                "supporter-cyber-hud", "supporter-holo-prism", "supporter-neo-brutal",
+                "supporter-obsidian-carbon", "supporter-sakura-bloom", "supporter-split-flap",
+                "supporter-starlit-ink", "skin.schema"
+            };
+            return Array.IndexOf(builtIns, low) >= 0;
         }
 
         internal static bool TryImportFromClipboardText(string rawClipboardText, string targetDirectory, out string savedFileName, out string displayName, out string error) {
@@ -1245,6 +1286,10 @@ namespace AtkBatteryTray {
             savedFileName = null;
             displayName = null;
             error = null;
+            if (rawClipboardText != null && rawClipboardText.Length > MaxClipboardChars) {
+                error = Localization.T("plugins.ai.err.too_large", "皮肤 JSON 超过 256 KiB 安全上限");
+                return false;
+            }
             string extracted = ExtractJsonFromClipboard(rawClipboardText);
             string fileName;
             if (!ValidateDeclarativeSkinJson(extracted, out fileName, out displayName, out error)) {
@@ -1255,8 +1300,22 @@ namespace AtkBatteryTray {
                 return false;
             }
             try {
+                string fullTargetDir = Path.GetFullPath(targetDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
                 Directory.CreateDirectory(targetDirectory);
                 string finalPath = Path.Combine(targetDirectory, fileName);
+                // Avoid silently overwriting an existing custom skin; pick a non-colliding suffix unless quota refuses it.
+                if (File.Exists(finalPath)) {
+                    string stem = Path.GetFileNameWithoutExtension(fileName);
+                    for (int n = 2; n <= 99; n++) {
+                        string alt = stem + "-" + n.ToString(System.Globalization.CultureInfo.InvariantCulture) + ".json";
+                        string altPath = Path.Combine(targetDirectory, alt);
+                        if (!File.Exists(altPath) && SkinPluginLauncher.IsSafeSkinFileName(alt)) {
+                            fileName = alt;
+                            finalPath = altPath;
+                            break;
+                        }
+                    }
+                }
                 int slotLimit = ResolveCustomSkinSlotLimit(userTier);
                 if (slotLimit < Int32.MaxValue && !File.Exists(finalPath)) {
                     int existingCount = CountCustomSkins(targetDirectory);
@@ -1268,6 +1327,11 @@ namespace AtkBatteryTray {
                     }
                 }
                 if (SkinPluginLauncher.HasReparsePointInPath(finalPath)) {
+                    error = Localization.T("plugins.folder.symlink_blocked", "自定义皮肤目录包含符号链接，已拒绝打开");
+                    return false;
+                }
+                string resolvedFinal = Path.GetFullPath(finalPath);
+                if (!resolvedFinal.StartsWith(fullTargetDir, StringComparison.OrdinalIgnoreCase)) {
                     error = Localization.T("plugins.folder.symlink_blocked", "自定义皮肤目录包含符号链接，已拒绝打开");
                     return false;
                 }

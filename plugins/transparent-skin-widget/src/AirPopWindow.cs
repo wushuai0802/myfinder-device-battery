@@ -98,11 +98,22 @@ namespace MyFinderSkinWidget {
                 : bestRect;
         }
 
-        internal static Point ApplySlideOffset(Rectangle targetRect, AirPopEdge edge, float visibleFraction, int slideDistancePx = 36) {
+        internal static Point ApplySlideOffset(Rectangle targetRect, AirPopEdge edge, float visibleFraction, int slideDistancePx = 36, Rectangle? clampWorkArea = null) {
             float hiddenFraction = 1f - SkinAnimationMath.Clamp01(visibleFraction);
             int delta = (int)Math.Round(hiddenFraction * Math.Max(8, slideDistancePx));
             bool isLeft = edge == AirPopEdge.LeftBottom || edge == AirPopEdge.LeftTop;
-            return new Point(isLeft ? targetRect.X - delta : targetRect.X + delta, targetRect.Y);
+            int x = isLeft ? targetRect.X - delta : targetRect.X + delta;
+            int y = targetRect.Y;
+            if (clampWorkArea.HasValue && !clampWorkArea.Value.IsEmpty) {
+                Rectangle wa = clampWorkArea.Value;
+                int minX = wa.Left;
+                int maxX = Math.Max(minX, wa.Right - targetRect.Width);
+                int minY = wa.Top;
+                int maxY = Math.Max(minY, wa.Bottom - targetRect.Height);
+                x = Math.Max(minX, Math.Min(maxX, x));
+                y = Math.Max(minY, Math.Min(maxY, y));
+            }
+            return new Point(x, y);
         }
 
         static AirPopEdge[] BuildFlipOrder(AirPopEdge preferred) {
@@ -628,28 +639,61 @@ namespace MyFinderSkinWidget {
 
         internal void ShowForPayload(AirPopPayload payload, Screen targetScreen, Rectangle[] avoidRects, AirPopEdge preferredEdge, DateTime nowUtc) {
             if (disposed || IsDisposed || payload == null) return;
+            DisposePayloadPhoto();
             Screen scr = targetScreen ?? Screen.PrimaryScreen;
             Rectangle wa = scr != null ? scr.WorkingArea : new Rectangle(0, 0, 1920, 1040);
             logicalSize = AirPopRenderer.ComputeLogicalSize(payload);
             dpiScale = NativeDpi.ScaleAt(new Point(wa.Left + wa.Width / 2, wa.Top + wa.Height / 2));
+            if (wa.Width > 80 && logicalSize.Width * dpiScale > wa.Width - 16) {
+                float fit = Math.Max(0.55f, (wa.Width - 16f) / Math.Max(1f, logicalSize.Width * dpiScale));
+                logicalSize = new Size(Math.Max(120, (int)Math.Round(logicalSize.Width * fit)), Math.Max(48, (int)Math.Round(logicalSize.Height * fit)));
+            }
+            targetWorkArea = wa;
             Size physSize = DibLayeredSurface.ComputePhysicalSize(logicalSize, dpiScale);
             targetPhysicalRect = AirPopPlacement.ComputeSafeRect(physSize, wa, avoidRects, preferredEdge, out resolvedEdge);
             closeHovered = false;
+            bool cursorInside = Visible && targetPhysicalRect.Contains(Cursor.Position);
             stateMachine.Show(payload, nowUtc);
+            if (cursorInside) stateMachine.SetHovered(true, nowUtc);
             if (!Visible) Show();
             if (!tickTimer.Enabled) tickTimer.Start();
             RenderFrame();
         }
 
+        internal void RefreshEntitlement(string tier, int trialRemSeconds, string trialBadgeText, string memberNo, DateTime nowUtc) {
+            if (disposed || IsDisposed || stateMachine.Payload == null || stateMachine.Phase == AirPopPhase.Hidden) return;
+            var p = stateMachine.Payload;
+            if (String.Equals(p.EntitlementTier, tier, StringComparison.OrdinalIgnoreCase)
+                && p.TrialRemainingSeconds == trialRemSeconds
+                && String.Equals(p.TrialBadgeText, trialBadgeText, StringComparison.Ordinal)) return;
+            p.EntitlementTier = tier ?? "free";
+            p.TrialRemainingSeconds = Math.Max(0, trialRemSeconds);
+            p.TrialBadgeText = trialBadgeText ?? "";
+            if (!String.IsNullOrEmpty(memberNo)) p.MemberNo = memberNo;
+            RenderFrame();
+        }
+
+        Rectangle targetWorkArea;
+
+        void DisposePayloadPhoto() {
+            var p = stateMachine.Payload;
+            if (p != null && p.DevicePhoto != null) {
+                p.DevicePhoto.Dispose();
+                p.DevicePhoto = null;
+            }
+        }
+
         internal void StepFrame(DateTime nowUtc) {
             if (disposed || IsDisposed) {
                 if (tickTimer.Enabled) tickTimer.Stop();
+                DisposePayloadPhoto();
                 return;
             }
             dustPhase = (dustPhase + 0.015f) % 1f;
             bool active = stateMachine.Step(nowUtc);
             if (!active) {
                 if (tickTimer.Enabled) tickTimer.Stop();
+                DisposePayloadPhoto();
                 if (Visible) Hide();
                 return;
             }
@@ -658,7 +702,7 @@ namespace MyFinderSkinWidget {
 
         void RenderFrame() {
             if (disposed || IsDisposed || !IsHandleCreated || stateMachine.Payload == null) return;
-            Point pos = AirPopPlacement.ApplySlideOffset(targetPhysicalRect, resolvedEdge, stateMachine.SlideProgress);
+            Point pos = AirPopPlacement.ApplySlideOffset(targetPhysicalRect, resolvedEdge, stateMachine.SlideProgress, 36, targetWorkArea.IsEmpty ? (Rectangle?)null : targetWorkArea);
             byte alpha = (byte)Math.Max(0, Math.Min(255, (int)Math.Round(stateMachine.OpacityProgress * 255f)));
             var payload = stateMachine.Payload;
             try {
@@ -720,6 +764,7 @@ namespace MyFinderSkinWidget {
             if (disposing) {
                 tickTimer.Stop();
                 tickTimer.Dispose();
+                DisposePayloadPhoto();
                 surface.Dispose();
             }
             base.Dispose(disposing);

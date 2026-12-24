@@ -1102,7 +1102,8 @@ namespace AtkBatteryTray {
             string ticket = (activeServer != null && tier != "free")
                 ? activeServer.IssueMemorySupporterTicket(tier, expiresAtUnix, pid)
                 : "";
-            stateKey = tier + ":" + tierRank.ToString(CultureInfo.InvariantCulture) + ":" + memberNo + ":" + style + ":" + (tier == "trial" ? (remainingSeconds / 5).ToString(CultureInfo.InvariantCulture) : "0") + ":" + (ticket.Length > 0 ? "1" : "0");
+            long renewalBucket = nowUtc.Ticks / TimeSpan.TicksPerHour;
+            stateKey = tier + ":" + tierRank.ToString(CultureInfo.InvariantCulture) + ":" + memberNo + ":" + style + ":" + renewalBucket.ToString(CultureInfo.InvariantCulture) + ":" + (tier == "trial" ? (remainingSeconds / 5).ToString(CultureInfo.InvariantCulture) : "0") + ":" + (ticket.Length > 0 ? "1" : "0");
 
             return "{"
                 + "\"tier\":\"" + LocalApiServer.EscapeJson(tier) + "\","

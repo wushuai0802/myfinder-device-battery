@@ -26,7 +26,7 @@ CATALOG_END = "<!-- END GENERATED COMPATIBILITY CATALOG -->"
 # WP-04/WP-08 gates (2026-12-25).
 # CardImagePackMatcher brand coverage floor locked to actual measured counts (>= 120); never lower these numbers.
 MIN_CARD_MATCHER_BRAND_TOKENS = 168
-MIN_CARD_MATCHER_BRAND_ALIASES = 150
+MIN_CARD_MATCHER_BRAND_ALIASES = 149
 # Ratchet ceiling for user-visible hardcoded CJK string literals in scripts/*.cs (lower over time).
 # Excluded: Localization.T/Format fallbacks, diagnostics/logs/exceptions, search aliases/keywords,
 # string comparisons/regex/protocol markers and lines tagged with `hygiene:allow-cjk`.

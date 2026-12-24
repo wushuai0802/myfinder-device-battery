@@ -491,6 +491,7 @@ namespace MyFinderSkinWidget {
         protected override void OnVisibleChanged(EventArgs e) {
             base.OnVisibleChanged(e);
             SyncAnimationTimer();
+            SyncWatchTimer();
             SyncTrialBadgeTimer(DateTime.UtcNow);
         }
 
@@ -641,7 +642,7 @@ namespace MyFinderSkinWidget {
 
         void SyncWatchTimer() {
             if (disposed || IsDisposed) return;
-            bool shouldRun = configuredClickThrough && !dragging;
+            bool shouldRun = Visible && configuredClickThrough && !dragging;
             if (shouldRun) {
                 if (!unlockWatchTimer.Enabled) unlockWatchTimer.Start();
             } else {

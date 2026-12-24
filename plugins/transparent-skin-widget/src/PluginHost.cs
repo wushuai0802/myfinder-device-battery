@@ -379,18 +379,19 @@ namespace MyFinderSkinWidget {
             }
         }
 
-        void MarshalToUiThread(Action action) {
+        bool MarshalToUiThread(Action action) {
             var target = window;
-            if (disposed || action == null || target == null || target.IsDisposed || target.Disposing || !target.IsHandleCreated) return;
+            if (disposed || action == null || target == null || target.IsDisposed || target.Disposing || !target.IsHandleCreated) return false;
             try {
                 target.BeginInvoke((MethodInvoker)delegate {
                     if (disposed || target.IsDisposed || target.Disposing) return;
                     action();
                 });
+                return true;
             } catch (ObjectDisposedException) {
-                // Window disposed between handle check and BeginInvoke
+                return false;
             } catch (InvalidOperationException) {
-                // Window handle already destroyed while closing
+                return false;
             }
         }
 
@@ -466,38 +467,62 @@ namespace MyFinderSkinWidget {
         }
 
         string ResolveSkinPath(string skinFileName) {
+            bool isBuiltIn;
+            return ResolveSkinPath(skinFileName, out isBuiltIn);
+        }
+
+        string ResolveSkinPath(string skinFileName, out bool isBuiltIn) {
             string name = skinFileName ?? "glass-minimal.json";
-            if (!String.IsNullOrEmpty(userSkinsDir)) {
+            if (!String.IsNullOrEmpty(userSkinsDir) && !String.Equals(userSkinsDir, builtInSkinsDir, StringComparison.OrdinalIgnoreCase)) {
                 string userPath = Path.Combine(userSkinsDir, name);
-                if (!SkinSecurity.IsLeafReparsePoint(userPath) && File.Exists(userPath)) return userPath;
+                if (!SkinSecurity.IsLeafReparsePoint(userPath) && File.Exists(userPath)) {
+                    isBuiltIn = false;
+                    return userPath;
+                }
             }
+            isBuiltIn = true;
             return Path.Combine(builtInSkinsDir, name);
         }
 
         string[] DiscoverSkins() {
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var names = new List<string>();
-            CollectSkinFiles(userSkinsDir, seen, names);
-            CollectSkinFiles(builtInSkinsDir, seen, names);
+            CollectSkinFiles(builtInSkinsDir, seen, names, Int32.MaxValue);
+            if (!String.IsNullOrEmpty(userSkinsDir) && !String.Equals(userSkinsDir, builtInSkinsDir, StringComparison.OrdinalIgnoreCase)) {
+                string tier = "free";
+                int tierRank = 0, rem = 0; string badge = "", memberNo = "";
+                if (connectionState == ApiConnectionState.Connected) {
+                    SkinEntitlementGate.HasValidMemoryTicket(latestSnapshot, DateTime.UtcNow, out tier, out tierRank, out rem, out badge, out memberNo);
+                }
+                int customLimit = tierRank >= 2 ? Int32.MaxValue : (tierRank == 1 ? 3 : 1);
+                CollectSkinFiles(userSkinsDir, seen, names, customLimit);
+            }
             names.Sort(StringComparer.OrdinalIgnoreCase);
             return names.ToArray();
         }
 
-        static void CollectSkinFiles(string dir, HashSet<string> seen, List<string> names) {
-            if (String.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
+        static void CollectSkinFiles(string dir, HashSet<string> seen, List<string> names, int limit) {
+            if (limit <= 0 || String.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
             string[] files = Directory.GetFiles(dir, "*.json", SearchOption.TopDirectoryOnly);
-            for (int i = 0; i < files.Length; i++) {
+            Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+            int added = 0;
+            for (int i = 0; i < files.Length && added < limit; i++) {
                 string name = Path.GetFileName(files[i]);
                 if (String.Equals(name, "skin.schema.json", StringComparison.OrdinalIgnoreCase)) continue;
-                if (!SkinSecurity.IsLeafReparsePoint(files[i]) && seen.Add(name)) names.Add(name);
+                if (!SkinSecurity.IsLeafReparsePoint(files[i]) && seen.Add(name)) {
+                    names.Add(name);
+                    added++;
+                }
             }
         }
 
         void ReloadActiveSkin() {
-            string path = ResolveSkinPath(settings.SkinName);
+            bool isBuiltIn;
+            string path = ResolveSkinPath(settings.SkinName, out isBuiltIn);
             LoadedSkin next;
             string err;
             if (SkinLoader.TryLoadFromFile(path, out next, out err)) {
+                next.IsBuiltIn = isBuiltIn;
                 var prev = activeSkin;
                 activeSkin = next;
                 reloadError = "";
@@ -611,7 +636,7 @@ namespace MyFinderSkinWidget {
                         if (decoded != null) { decoded.Dispose(); decoded = null; }
                     }
                     Bitmap ready = decoded;
-                    MarshalToUiThread(delegate {
+                    bool queued = MarshalToUiThread(delegate {
                         devicePhotoFetching.Remove(id);
                         if (disposed) {
                             if (ready != null) ready.Dispose();
@@ -636,6 +661,9 @@ namespace MyFinderSkinWidget {
                         }
                         PushViewState();
                     });
+                    if (!queued) {
+                        if (ready != null) ready.Dispose();
+                    }
                 });
             }
         }
@@ -652,7 +680,8 @@ namespace MyFinderSkinWidget {
                         var payload = BuildAirPopPayload(ev);
                         if (payload != null) {
                             Screen scr = ResolveAirPopScreen();
-                            airPopWindow.ShowForPayload(payload, scr);
+                            Rectangle[] avoid = (window != null && window.Visible && !window.Bounds.IsEmpty) ? new[] { window.Bounds } : null;
+                            airPopWindow.ShowForPayload(payload, scr, avoid, AirPopEdge.RightBottom);
                         }
                     }
                 }
@@ -672,8 +701,9 @@ namespace MyFinderSkinWidget {
                 }
             }
             Bitmap photo = null;
-            if (!String.IsNullOrEmpty(ev.DeviceId)) {
-                devicePhotoCache.TryGetValue(ev.DeviceId, out photo);
+            Bitmap cachedPhoto;
+            if (!String.IsNullOrEmpty(ev.DeviceId) && devicePhotoCache.TryGetValue(ev.DeviceId, out cachedPhoto) && cachedPhoto != null) {
+                try { photo = new Bitmap(cachedPhoto); } catch (Exception ex) { Debug.WriteLine("AirPopClonePhoto: " + ex.GetType().Name); photo = null; }
             }
             string tier = "free";
             int tierRank = 0;
@@ -736,8 +766,18 @@ namespace MyFinderSkinWidget {
         }
 
         void PushViewState() {
+            DateTime nowUtc = DateTime.UtcNow;
             if (window != null && !window.IsDisposed) {
-                window.ApplyViewState(activeSkin, latestSnapshot, connectionState, statusHint, reloadError, DateTime.UtcNow, devicePhotoCache);
+                window.ApplyViewState(activeSkin, latestSnapshot, connectionState, statusHint, reloadError, nowUtc, devicePhotoCache);
+            }
+            if (airPopWindow != null && !airPopWindow.IsDisposed) {
+                string tier = "free";
+                int tierRank = 0, trialRem = 0;
+                string trialBadge = "", memberNo = "";
+                if (connectionState == ApiConnectionState.Connected) {
+                    SkinEntitlementGate.HasValidMemoryTicket(latestSnapshot, nowUtc, out tier, out tierRank, out trialRem, out trialBadge, out memberNo);
+                }
+                airPopWindow.RefreshEntitlement(tier, trialRem, trialBadge, memberNo, nowUtc);
             }
         }
 

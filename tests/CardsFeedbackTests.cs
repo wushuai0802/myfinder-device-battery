@@ -524,14 +524,14 @@ static class CardsFeedbackTests {
                 return "{\"schema\":1,\"schemaVersion\":\"1.2\",\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"canvas\":{\"background\":\"#101828E0\"},\"layout\":{\"mode\":\"vertical\"},\"deviceTemplate\":[{\"type\":\"text\",\"x\":8,\"y\":8,\"width\":120,\"height\":20,\"text\":\"{name}\"}]}";
             };
             string s2File, s2Name, s2Err;
-            // tmpSkins already has 1 skin (custom-ai-test.json): free rejects 2nd skin, overwrite of 1st succeeds
+            // tmpSkins already has 1 skin (custom-ai-test.json): free blocks importing a 2nd skin (no silent overwrite of existing custom skin)
             Check(!SkinClipboardImporter.TryImportFromClipboardText(makeValidSkin("slot-two"), tmpSkins, "free", out s2File, out s2Name, out s2Err),
                 "free tier blocks importing a 2nd distinct custom skin");
-            Check(SkinClipboardImporter.TryImportFromClipboardText(makeValidSkin("custom-ai-test"), tmpSkins, "free", out s2File, out s2Name, out s2Err),
-                "free tier still allows overwriting existing 1st custom skin");
-            // supporter allows up to 3, blocks 4th
-            Check(SkinClipboardImporter.TryImportFromClipboardText(makeValidSkin("slot-two"), tmpSkins, "supporter", out s2File, out s2Name, out s2Err),
-                "supporter tier allows 2nd custom skin");
+            Check(!SkinClipboardImporter.TryImportFromClipboardText(makeValidSkin("custom-ai-test"), tmpSkins, "free", out s2File, out s2Name, out s2Err),
+                "free tier refuses silent duplicate overwrite when quota is full");
+            // supporter allows up to 3 (same-name import picks non-colliding -2 suffix), blocks 4th
+            Check(SkinClipboardImporter.TryImportFromClipboardText(makeValidSkin("custom-ai-test"), tmpSkins, "supporter", out s2File, out s2Name, out s2Err) && s2File == "custom-ai-test-2.json",
+                "supporter tier saves duplicate name under non-colliding -2.json suffix");
             Check(SkinClipboardImporter.TryImportFromClipboardText(makeValidSkin("slot-three"), tmpSkins, "supporter", out s2File, out s2Name, out s2Err),
                 "supporter tier allows 3rd custom skin");
             Check(!SkinClipboardImporter.TryImportFromClipboardText(makeValidSkin("slot-four"), tmpSkins, "supporter", out s2File, out s2Name, out s2Err),
@@ -541,6 +541,15 @@ static class CardsFeedbackTests {
                 "coffee tier allows 4th+ unlimited custom skins");
             Check(SkinClipboardImporter.TryImportFromClipboardText(makeValidSkin("slot-five"), tmpSkins, "founder", out s2File, out s2Name, out s2Err),
                 "founder tier allows unlimited custom skins");
+            // Built-in skin ID collision is neutralized with custom- prefix
+            string biFile, biName, biErr;
+            Check(SkinClipboardImporter.TryImportFromClipboardText(makeValidSkin("glass-minimal"), tmpSkins, "coffee", out biFile, out biName, out biErr) && biFile == "custom-glass-minimal.json",
+                "built-in skin ID is prefixed with custom- to avoid shadowing built-in skins");
+            // P2-11 generic keyword & tier-only false positive regression
+            Check(CardImagePackMatcher.ComputeMatchScore("HHKB 静电容", "keyboard", "REALFORCE.png") < 60,
+                "generic switch term 静电容 no longer falsely matches REALFORCE");
+            Check(CardImagePackMatcher.ComputeMatchScore("Pro Max", "mouse", "Apple Pro Max.png") < 60,
+                "tier-only device name Pro Max never auto-matches unrelated brand asset");
         } finally {
             try { if (Directory.Exists(tmpSkins)) Directory.Delete(tmpSkins, true); } catch (IOException) { }
         }

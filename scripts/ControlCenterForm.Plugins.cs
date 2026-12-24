@@ -536,6 +536,10 @@ namespace AtkBatteryTray {
                     ShowNotice(Localization.T("plugins.ai.clipboard_unavailable", "无法访问系统剪贴板，请稍后重试"));
                     return;
                 }
+                if (clipText != null && clipText.Length > SkinClipboardImporter.MaxClipboardChars) {
+                    ShowNotice(Localization.T("plugins.ai.err.too_large", "皮肤 JSON 超过 256 KiB 安全上限"));
+                    return;
+                }
                 string savedFile, skinName, impErr;
                 if (!SkinClipboardImporter.TryImportFromClipboardText(clipText, SkinPluginLauncher.UserSkinsDirectory, userTier, out savedFile, out skinName, out impErr)) {
                     ShowNotice(impErr ?? Localization.T("plugins.ai.import_failed", "剪贴板中未检测到有效的声明式皮肤 JSON"));

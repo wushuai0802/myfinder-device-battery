@@ -21,10 +21,10 @@
     "borderColor": "#A855F766",
     "borderWidth": 1.2,
     "shadowOpacity": 64,
-    "texture": "brushedMetal",
+    "texture": "noise",
     "textureOpacity": 0.18,
     "effect": "hudReticle",
-    "prismBorder": true
+    "prismBorder": false
   },
   "layout": {
     "mode": "vertical",

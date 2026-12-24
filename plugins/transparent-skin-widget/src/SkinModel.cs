@@ -111,6 +111,7 @@ namespace MyFinderSkinWidget {
 
         // Local monotonic anchor captured when the SSE snapshot arrived (never serialized).
         internal DateTime ReceivedAtUtc = DateTime.MinValue;
+        internal long ReceivedAtStopwatch;
 
         [OnDeserializing]
         void OnDeserializing(StreamingContext context) {
@@ -362,6 +363,7 @@ namespace MyFinderSkinWidget {
         internal SkinDocument Document;
         internal string SourcePath;
         internal string SkinDirectory;
+        internal bool IsBuiltIn;
         internal readonly Dictionary<string, Bitmap> Images = new Dictionary<string, Bitmap>(StringComparer.OrdinalIgnoreCase);
         internal readonly List<string> Warnings = new List<string>();
 
@@ -1335,6 +1337,13 @@ namespace MyFinderSkinWidget {
             return "free";
         }
 
+        internal static bool IsLegacySupporterClassic(LoadedSkin skin) {
+            // Only built-in skins from the read-only package may qualify for legacy classic compatibility;
+            // user custom skins can never spoof a classic ID/filename to elevate privileged nodes.
+            if (skin == null || !skin.IsBuiltIn) return false;
+            return IsLegacySupporterClassic(skin.Document, skin.SourcePath);
+        }
+
         internal static bool IsLegacySupporterClassic(SkinDocument doc, string sourcePath) {
             if (doc != null && !String.IsNullOrWhiteSpace(doc.Id)) {
                 string id = doc.Id.Trim().ToLowerInvariant();
@@ -1387,14 +1396,15 @@ namespace MyFinderSkinWidget {
                 }
             }
 
-            // Guarantee 100% zero regression for legacy supporter 6 classic skins (always supporter = 1).
-            bool isLegacyClassic = IsLegacySupporterClassic(doc, skin.SourcePath) && rank <= 1;
+            // Guarantee 100% zero regression for built-in legacy supporter 6 classic skins (always supporter = 1),
+            // while NEVER letting a spoofed user custom skin or coffee/founder node bypass its real minTier.
+            bool isLegacyClassic = IsLegacySupporterClassic(skin) && rank <= 1;
             if (doc.Canvas != null) {
                 int texRank = RequiredRankForTexture(doc.Canvas.Texture);
                 int effRank = RequiredRankForEffect(doc.Canvas.Effect);
                 int prismRank = doc.Canvas.PrismBorder ? 3 : 0;
                 int nodeRank = Math.Max(texRank, Math.Max(effRank, prismRank));
-                if (isLegacyClassic) {
+                if (isLegacyClassic && nodeRank <= 1) {
                     rank = Math.Max(rank, nodeRank > 0 ? 1 : 0);
                 } else {
                     rank = Math.Max(rank, nodeRank);
@@ -1437,23 +1447,27 @@ namespace MyFinderSkinWidget {
                 && DateTime.TryParse(sess.ExpiresAtUtc, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out expiresUtc);
 
             if (rawTier == "supporter" || rawTier == "coffee" || rawTier == "founder") {
-                if (hasExpiry && nowUtc > expiresUtc.AddMinutes(5)) return false;
+                // Fail closed when expiresAtUtc is missing or unparseable, or when PID is absent.
+                if (!hasExpiry || sess.Pid <= 0 || nowUtc > expiresUtc.AddMinutes(5)) return false;
                 tier = rawTier;
                 tierRank = TierRank(rawTier);
                 memberNo = SkinSecurity.SanitizeUntrustedText(sess.MemberNo ?? "", 16);
                 return true;
             }
 
-            // Trial tier: enforce strict countdown without allowing clock rollback extension.
+            // Trial tier: enforce strict monotonic Stopwatch countdown plus wall-clock cap (immune to rollback).
+            if (!hasExpiry) return false;
             int rem = Math.Max(0, sess.RemainingSeconds);
-            if (sess.ReceivedAtUtc != DateTime.MinValue) {
+            if (sess.ReceivedAtStopwatch > 0 && System.Diagnostics.Stopwatch.Frequency > 0) {
+                long swNow = System.Diagnostics.Stopwatch.GetTimestamp();
+                double monoElapsed = Math.Max(0.0, (double)(swNow - sess.ReceivedAtStopwatch) / System.Diagnostics.Stopwatch.Frequency);
+                rem = Math.Max(0, rem - (int)Math.Floor(monoElapsed));
+            } else if (sess.ReceivedAtUtc != DateTime.MinValue) {
                 double elapsed = Math.Max(0.0, (nowUtc - sess.ReceivedAtUtc).TotalSeconds);
                 rem = Math.Max(0, rem - (int)Math.Floor(elapsed));
             }
-            if (hasExpiry) {
-                int wallRem = Math.Max(0, (int)Math.Ceiling((expiresUtc - nowUtc).TotalSeconds));
-                rem = Math.Min(rem, wallRem);
-            }
+            int wallRem = Math.Max(0, (int)Math.Ceiling((expiresUtc - nowUtc).TotalSeconds));
+            rem = Math.Min(rem, wallRem);
             if (rem <= 0) return false;
             tier = "trial";
             tierRank = 0;
@@ -1511,9 +1525,10 @@ namespace MyFinderSkinWidget {
 
         internal static string Expand(string template, ApiDeviceSnapshot dev, ApiSnapshot snap, int deviceIndex = 0) {
             if (String.IsNullOrEmpty(template)) return "";
-            var sb = new StringBuilder(template.Length + 16);
+            if (template.Length > 512) template = template.Substring(0, 512);
+            var sb = new StringBuilder(Math.Min(template.Length + 16, 128));
             int i = 0;
-            while (i < template.Length) {
+            while (i < template.Length && sb.Length < 128) {
                 char c = template[i];
                 if (c == '{') {
                     if (i + 1 < template.Length && template[i + 1] == '{') {
@@ -1521,12 +1536,16 @@ namespace MyFinderSkinWidget {
                         i += 2;
                         continue;
                     }
-                    int close = template.IndexOf('}', i + 1);
+                    // Bounded single-pass search prevents quadratic blowup on unclosed '{' sequences.
+                    int searchLen = Math.Min(32, template.Length - (i + 1));
+                    int close = searchLen > 0 ? template.IndexOf('}', i + 1, searchLen) : -1;
                     if (close > i + 1) {
                         string key = template.Substring(i + 1, close - i - 1);
-                        sb.Append(ResolveToken(key, dev, snap, deviceIndex));
-                        i = close + 1;
-                        continue;
+                        if (key.IndexOf('{') < 0) {
+                            sb.Append(ResolveToken(key, dev, snap, deviceIndex));
+                            i = close + 1;
+                            continue;
+                        }
                     }
                 } else if (c == '}' && i + 1 < template.Length && template[i + 1] == '}') {
                     sb.Append('}');

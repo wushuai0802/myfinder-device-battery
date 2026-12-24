@@ -1525,10 +1525,36 @@ static class SkinWidgetTests {
         Check(expiredDecision.DowngradedToStaticGlass && !expiredDecision.CollectorFeaturesActive,
             "expired trial ticket immediately downgrades collector skin back to static glass");
 
+        // Red-team P1-01/P1-02: missing expiresAtUtc fails closed; spoofed user classic ID cannot elevate nodes
+        var missingExpSnap = new ApiSnapshot {
+            Schema = 1, DeviceCount = 1, Devices = snap.Devices,
+            SupporterSession = new ApiSupporterSession {
+                Tier = "founder", TierRank = 3, Ticket = "fedcba9876543210fedcba9876543210", Pid = 4242, ExpiresAtUtc = ""
+            }
+        };
+        Check(SkinEntitlementGate.Evaluate(stolenSkin, missingExpSnap, ApiConnectionState.Connected, now).DowngradedToStaticGlass,
+            "missing expiresAtUtc fails closed to free even for founder claim");
+        LoadedSkin spoofClassic;
+        string spoofJson = carbonRaw.Replace("\"effect\": \"hudReticle\"", "\"effect\": \"holoPrism\"");
+        string spoofPath = Path.Combine(tmpDir, "supporter-obsidian-carbon.json");
+        File.WriteAllText(spoofPath, spoofJson, new UTF8Encoding(false));
+        if (SkinLoader.TryLoadFromFile(spoofPath, out spoofClassic, out fwdErr) && spoofClassic != null) {
+            spoofClassic.IsBuiltIn = false;
+            Check(SkinEntitlementGate.RequiredRankForSkin(spoofClassic) >= 2,
+                "user custom skin spoofing classic ID never drops coffee/founder node requirements to supporter");
+            spoofClassic.Dispose();
+        }
+        // Red-team P2-10: slide offset stays strictly inside work area
+        var waTest = new Rectangle(0, 0, 1920, 1040);
+        var slideTarget = new Rectangle(1920 - 300 - 16, 800, 300, 100);
+        var clampedPos = AirPopPlacement.ApplySlideOffset(slideTarget, AirPopEdge.RightBottom, 0f, 36, waTest);
+        Check(clampedPos.X + 300 <= waTest.Right && clampedPos.X >= waTest.Left,
+            "Air-Pop slide animation stays strictly clamped inside target workArea");
+
         var supporterSnap = new ApiSnapshot {
             Schema = 1, DeviceCount = 1, Devices = snap.Devices,
             SupporterSession = new ApiSupporterSession {
-                Tier = "founder", TierRank = 3, Ticket = "fedcba9876543210fedcba9876543210", MemberNo = "NO.001",
+                Tier = "founder", TierRank = 3, Ticket = "fedcba9876543210fedcba9876543210", MemberNo = "NO.001", Pid = 4242,
                 ExpiresAtUtc = now.AddHours(6).ToString("o", CultureInfo.InvariantCulture),
                 ReceivedAtUtc = now
             }
@@ -1564,6 +1590,7 @@ static class SkinWidgetTests {
             LoadedSkin sk;
             string e2;
             Check(SkinLoader.TryLoadFromFile(allFiles[i], out sk, out e2) && sk != null, "reload skin for minTier audit: " + fn);
+            sk.IsBuiltIn = true;
             int r = SkinEntitlementGate.RequiredRankForSkin(sk);
             if (r == 0) tFree++;
             else if (r == 1) tSup++;
@@ -1579,7 +1606,7 @@ static class SkinWidgetTests {
                 Schema = 1, DeviceCount = 1, Devices = snap.Devices,
                 SupporterSession = new ApiSupporterSession {
                     Tier = tierName, TierRank = SkinEntitlementGate.TierRank(tierName),
-                    Ticket = "0123456789abcdef0123456789abcdef", MemberNo = "NO.042",
+                    Ticket = "0123456789abcdef0123456789abcdef", MemberNo = "NO.042", Pid = 4242,
                     ExpiresAtUtc = now.AddHours(6).ToString("o", CultureInfo.InvariantCulture), ReceivedAtUtc = now
                 }
             };
@@ -1587,8 +1614,11 @@ static class SkinWidgetTests {
 
         LoadedSkin classicCarbon, coffeeFlap, founderHolo;
         Check(SkinLoader.TryLoadFromFile(Path.Combine(skinsDir, "supporter-obsidian-carbon.json"), out classicCarbon, out fwdErr), "load classic supporter-obsidian-carbon");
+        classicCarbon.IsBuiltIn = true;
         Check(SkinLoader.TryLoadFromFile(Path.Combine(skinsDir, "supporter-split-flap.json"), out coffeeFlap, out fwdErr), "load coffee supporter-split-flap");
+        coffeeFlap.IsBuiltIn = true;
         Check(SkinLoader.TryLoadFromFile(Path.Combine(skinsDir, "supporter-holo-prism.json"), out founderHolo, out fwdErr), "load founder supporter-holo-prism");
+        founderHolo.IsBuiltIn = true;
         try {
             var supSnap = makeTierSnap("supporter");
             var cofSnap = makeTierSnap("coffee");

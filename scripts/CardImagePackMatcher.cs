@@ -165,7 +165,6 @@ namespace AtkBatteryTray {
             new[] { "忍者鼠", "ninjutso" },
             new[] { "醉鹿", "drunkdeer" },
             new[] { "小呆虫", "skyloong" },
-            new[] { "静电容", "realforce" },
             new[] { "肯辛通", "kensington" },
             new[] { "艾酷", "akko" },
             new[] { "渴创", "keychron" },
@@ -537,6 +536,10 @@ namespace AtkBatteryTray {
                 score = 35;
             }
 
+            // 仅含通用代差词（如 "Pro Max"）而无明确品牌或有效独立型号时，封顶 49 分禁止默认勾选。
+            if (!hasDistinctDeviceModel && dBrands.Count == 0 && score > 49) {
+                score = 49;
+            }
             // 若双方都含有主体型号词（非品牌/非通用代差词），但主体型号词零交集（如 Viper V3 Pro vs DeathAdder V3 Pro），
             // 在全部加权之后仍强制封顶 42 分，避免代差词与品类加分把误匹配顶回默认勾选阈值（60）
             if (hasDistinctDeviceModel && hasDistinctAssetModel && !matchedDistinctModel && score > 42) {

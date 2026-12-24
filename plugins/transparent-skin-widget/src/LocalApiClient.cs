@@ -688,6 +688,7 @@ namespace MyFinderSkinWidget {
                         snapshot.VisualPreferences.Normalize();
                         if (snapshot.SupporterSession != null) {
                             snapshot.SupporterSession.ReceivedAtUtc = DateTime.UtcNow;
+                            snapshot.SupporterSession.ReceivedAtStopwatch = Stopwatch.GetTimestamp();
                         }
                     }
                     return snapshot != null;
