@@ -1325,6 +1325,8 @@ static class UpdateTests {
             DanglingJunctionAndReadBytesProtection(root);
             ClientLifecycleAndRollbackGuards(root);
             UpdateProcessHardeningGuards(root);
+            LocalZipOfflineVerificationAndDialogTests(root);
+            UpdateHealthAndPortableGuideTests(root);
             using(var dialog=new UpdateDialog(Release("1.3.6"),true)){
                 var notes=dialog.Controls.Find("ReleaseNotes",true).Single() as TextBoxBase;Check(notes!=null&&notes.ReadOnly&&notes.Multiline&&notes.Text.Contains("<script>bad()</script>"),"malicious release notes shown as literal text by a native edit control");
                 dialog.Opacity=0;dialog.ShowInTaskbar=false;dialog.Show();Application.DoEvents();
@@ -2000,5 +2002,162 @@ static class UpdateTests {
                 "truncate fallback removes .meta and .chunks when .part is locked so holey file is never resumed");
         }
         Console.WriteLine("PASS SponsorChunkedAndProgressAwareRetryTests: "+(passed-before)+" checks");
+    }
+    static byte[] ReadZipManifestBytes(byte[] zipBytes){
+        using(var ms=new MemoryStream(zipBytes))
+        using(var za=new ZipArchive(ms,ZipArchiveMode.Read)){
+            var entry=za.GetEntry("package-manifest.json");
+            using(var s=entry.Open())using(var outMs=new MemoryStream()){s.CopyTo(outMs);return outMs.ToArray();}
+        }
+    }
+    static byte[] ZipWithEmbeddedManifestSig(byte[] baseZip,RSACryptoServiceProvider signer){
+        byte[] manifestBytes=ReadZipManifestBytes(baseZip);
+        byte[] sig=signer.SignData(manifestBytes,CryptoConfig.MapNameToOID("SHA256"));
+        using(var ms=new MemoryStream()){
+            ms.Write(baseZip,0,baseZip.Length);
+            ms.Position=0;
+            using(var za=new ZipArchive(ms,ZipArchiveMode.Update,true)){
+                var sigEntry=za.CreateEntry("package-manifest.json.sig");
+                using(var s=sigEntry.Open())s.Write(sig,0,sig.Length);
+            }
+            return ms.ToArray();
+        }
+    }
+    static void LocalZipOfflineVerificationAndDialogTests(string root){
+        int before=passed;
+        using(var primary=new RSACryptoServiceProvider(2048))
+        using(var backup=new RSACryptoServiceProvider(2048))
+        using(var rogue=new RSACryptoServiceProvider(2048)){
+            primary.PersistKeyInCsp=false;backup.PersistKeyInCsp=false;rogue.PersistKeyInCsp=false;
+            string pubPrimary=primary.ToXmlString(false);
+            string pubBackup=backup.ToXmlString(false);
+            string localDir=Path.Combine(root,"local-zip-tests");
+            Directory.CreateDirectory(localDir);
+            string installDir=Path.Combine(localDir,"installed");
+            Directory.CreateDirectory(installDir);
+
+            // 1) Companion SHA256SUMS.txt + SHA256SUMS.txt.sig signed with primary key
+            string sumDir=Path.Combine(localDir,"case-sums-primary");
+            Directory.CreateDirectory(sumDir);
+            byte[] zipBytes=Zip("2.1.0");
+            string zipName=UpdateTrust.ZipName("2.1.0");
+            string zipPath=Path.Combine(sumDir,zipName);
+            File.WriteAllBytes(zipPath,zipBytes);
+            string zipHash=UpdatePackageVerifier.HashFile(zipPath);
+            byte[] sumsBytes=Encoding.UTF8.GetBytes(zipHash+"  "+zipName+"\n");
+            byte[] sumsSig=primary.SignData(sumsBytes,CryptoConfig.MapNameToOID("SHA256"));
+            File.WriteAllBytes(Path.Combine(sumDir,"SHA256SUMS.txt"),sumsBytes);
+            File.WriteAllBytes(Path.Combine(sumDir,"SHA256SUMS.txt.sig"),sumsSig);
+            var inst1=new Installer();
+            var pipe1=new UpdateDownload(new Http(),inst1,"2.0.9",installDir,Path.Combine(localDir,"u1"));
+            string installedVer=pipe1.InstallLocalZipForTests(zipPath,CancellationToken.None,null,pubPrimary,pubBackup);
+            Check(installedVer=="2.1.0"&&inst1.Starts==1&&Directory.Exists(inst1.Package),"local ZIP verified via companion SHA256SUMS.txt + primary key");
+
+            // 2) Companion SHA256SUMS.txt + .sig signed with Wave 1 backup key fallback
+            string backupSumDir=Path.Combine(localDir,"case-sums-backup");
+            Directory.CreateDirectory(backupSumDir);
+            string backupZipPath=Path.Combine(backupSumDir,zipName);
+            File.WriteAllBytes(backupZipPath,zipBytes);
+            File.WriteAllBytes(Path.Combine(backupSumDir,"SHA256SUMS.txt"),sumsBytes);
+            File.WriteAllBytes(Path.Combine(backupSumDir,"SHA256SUMS.txt.sig"),backup.SignData(sumsBytes,CryptoConfig.MapNameToOID("SHA256")));
+            var inst2=new Installer();
+            var pipe2=new UpdateDownload(new Http(),inst2,"2.0.9",installDir,Path.Combine(localDir,"u2"));
+            string installedVerBackup=pipe2.InstallLocalZipForTests(backupZipPath,CancellationToken.None,null,pubPrimary,pubBackup);
+            Check(installedVerBackup=="2.1.0"&&inst2.Starts==1,"local ZIP verified via BackupPublicKeyXml fallback");
+
+            // 3) Embedded package-manifest.json.sig inside ZIP (single-file drop from cloud drive)
+            string embedDir=Path.Combine(localDir,"case-embedded-sig");
+            Directory.CreateDirectory(embedDir);
+            string embedZipPath=Path.Combine(embedDir,"downloaded-copy.zip");
+            File.WriteAllBytes(embedZipPath,ZipWithEmbeddedManifestSig(zipBytes,backup));
+            var inst3=new Installer();
+            var pipe3=new UpdateDownload(new Http(),inst3,"2.0.9",installDir,Path.Combine(localDir,"u3"));
+            string installedEmbedVer=pipe3.InstallLocalZipForTests(embedZipPath,CancellationToken.None,null,pubPrimary,pubBackup);
+            Check(installedEmbedVer=="2.1.0"&&inst3.Starts==1,"single-file local ZIP verified via embedded package-manifest.json.sig + backup key");
+
+            // 4) Companion package-manifest.json.sig beside ZIP
+            string siblingDir=Path.Combine(localDir,"case-sibling-manifest");
+            Directory.CreateDirectory(siblingDir);
+            string siblingZipPath=Path.Combine(siblingDir,zipName);
+            File.WriteAllBytes(siblingZipPath,zipBytes);
+            byte[] manifestBytes=ReadZipManifestBytes(zipBytes);
+            File.WriteAllBytes(Path.Combine(siblingDir,"package-manifest.json.sig"),primary.SignData(manifestBytes,CryptoConfig.MapNameToOID("SHA256")));
+            var inst4=new Installer();
+            var pipe4=new UpdateDownload(new Http(),inst4,"2.0.9",installDir,Path.Combine(localDir,"u4"));
+            Check(pipe4.InstallLocalZipForTests(siblingZipPath,CancellationToken.None,null,pubPrimary,pubBackup)=="2.1.0"&&inst4.Starts==1,"local ZIP verified via sibling package-manifest.json.sig");
+
+            // 5) Rejections: unsigned ZIP, rogue key, tampered ZIP hash, downgrade/same-version, non-zip extension
+            string unsignedDir=Path.Combine(localDir,"case-unsigned");
+            Directory.CreateDirectory(unsignedDir);
+            string unsignedZip=Path.Combine(unsignedDir,zipName);
+            File.WriteAllBytes(unsignedZip,zipBytes);
+            Reject(()=>pipe1.InstallLocalZipForTests(unsignedZip,CancellationToken.None,null,pubPrimary,pubBackup),"unsigned local ZIP is rejected");
+
+            string rogueDir=Path.Combine(localDir,"case-rogue");
+            Directory.CreateDirectory(rogueDir);
+            string rogueZip=Path.Combine(rogueDir,zipName);
+            File.WriteAllBytes(rogueZip,ZipWithEmbeddedManifestSig(zipBytes,rogue));
+            Reject(()=>pipe1.InstallLocalZipForTests(rogueZip,CancellationToken.None,null,pubPrimary,pubBackup),"rogue-signed local ZIP is rejected");
+
+            string downgradePipeDir=Path.Combine(localDir,"u-downgrade");
+            var downgradePipe=new UpdateDownload(new Http(),new Installer(),"2.1.0",installDir,downgradePipeDir);
+            Reject(()=>downgradePipe.InstallLocalZipForTests(embedZipPath,CancellationToken.None,null,pubPrimary,pubBackup),"same-version or downgrade local ZIP is refused");
+            Reject(()=>pipe1.InstallLocalZipForTests(Path.Combine(sumDir,"SHA256SUMS.txt"),CancellationToken.None,null,pubPrimary,pubBackup),"non-.zip local file is refused");
+
+            // 6) UpdateDialog UI checks: preserve-assets reassurance, local zip drop/select hook, Coffee upgrade hook for free/low tier
+            var cloudRel=new UpdateRelease {Tag="v2.1.0",Body="Update notes",CloudMirrorOnly=true,SponsorDirectAvailable=true};
+            using(var dlg=new UpdateDialog(cloudRel,true,false,null,null,null,null,false,null,true)){
+                var preserveLbl=dlg.Controls.Find("UpdatePreserveAssetsLabel",true).SingleOrDefault() as Label;
+                var pickBtn=dlg.Controls.Find("PickLocalZipButton",true).SingleOrDefault() as Button;
+                var hookBtn=dlg.Controls.Find("CoffeeUpgradeHookButton",true).SingleOrDefault() as Button;
+                Check(preserveLbl!=null&&preserveLbl.Text.Contains("自动保留全部自定义设备真机图")&&preserveLbl.Text.Contains("支持者勋章"),"UpdateDialog shows preserve-assets reassurance copy");
+                Check(pickBtn!=null&&dlg.AllowDrop,"UpdateDialog enables drag-and-drop and local .zip picker button");
+                Check(dlg.HasCoffeeUpgradeHook&&hookBtn!=null&&hookBtn.Text.Contains("咖啡支持者"),"free/cloud mode displays Coffee supporter direct-update upgrade hook");
+                int supportClicks=0;string droppedPath=null;
+                dlg.SupportRequested+=delegate{supportClicks++;};
+                dlg.LocalZipRequested+=delegate(string p){droppedPath=p;};
+                dlg.Opacity=0;dlg.ShowInTaskbar=false;dlg.Show();Application.DoEvents();
+                hookBtn.PerformClick();Application.DoEvents();
+                Check(supportClicks==1,"clicking Coffee upgrade hook opens support page callback");
+                dlg.SubmitLocalZipPath(@"D:\fake\not-a-zip.exe");
+                Check(droppedPath==null,"non-.zip drop is rejected before triggering verification");
+                dlg.SubmitLocalZipPath(embedZipPath);
+                Check(droppedPath==embedZipPath,"valid .zip path fires LocalZipRequested");
+                dlg.Close();
+            }
+        }
+        Console.WriteLine("PASS LocalZipOfflineVerificationAndDialogTests: "+(passed-before)+" checks");
+    }
+    static void UpdateHealthAndPortableGuideTests(string root){
+        int before=passed;
+        string dataDir=Path.Combine(root,"health-guide-data");
+        Directory.CreateDirectory(dataDir);
+        string exePath=Path.Combine(root,"portable-app","outputs","AtkMouseBattery.exe");
+        Directory.CreateDirectory(Path.GetDirectoryName(exePath));
+        Directory.CreateDirectory(Path.Combine(root,"portable-app","scripts"));
+        File.WriteAllText(exePath,"stub");
+        File.WriteAllText(Path.Combine(root,"portable-app","scripts","Install-Startup.ps1"),"# stub");
+        File.WriteAllText(Path.Combine(root,"portable-app","package-manifest.json"),"{}");
+
+        // 1) UpdateHealthHandshake: 0 online devices still validates when uiLoopAlive && engineReady
+        Check(UpdateHealthHandshake.WriteConfirmed(dataDir,4242,exePath,"2.1.0",true,true,0,"tok-abc"),"UpdateHealthHandshake writes confirmation with 0 online devices");
+        var rec=UpdateHealthHandshake.TryRead(dataDir);
+        Check(UpdateHealthHandshake.IsValid(rec,exePath,"2.1.0",4242,"tok-abc"),"UpdateHealthHandshake validates matching PID, version, path, token and 0 devices");
+        Check(!UpdateHealthHandshake.IsValid(rec,exePath,"2.0.9",4242,"tok-abc"),"UpdateHealthHandshake rejects mismatched version");
+        Check(!UpdateHealthHandshake.IsValid(rec,exePath,"2.1.0",9999,"tok-abc"),"UpdateHealthHandshake rejects mismatched PID");
+        Check(!UpdateHealthHandshake.IsValid(rec,exePath,"2.1.0",4242,"tok-other"),"UpdateHealthHandshake rejects mismatched bootToken");
+        Check(!UpdateHealthHandshake.WriteConfirmed(dataDir,4242,exePath,"2.1.0",true,false,1,"tok-abc"),"UpdateHealthHandshake refuses writing when engineReady is false");
+
+        // 2) PortableInstallGuide: records first live battery reading once, does not trigger in temp or installed dirs
+        Check(!PortableInstallGuide.IsPromptReady(exePath,dataDir),"portable pin prompt is hidden before first live battery reading");
+        Check(PortableInstallGuide.RecordFirstLiveReadingIfEligible(exePath,dataDir,DateTime.UtcNow),"records first live reading in ordinary portable directory");
+        Check(!PortableInstallGuide.RecordFirstLiveReadingIfEligible(exePath,dataDir,DateTime.UtcNow),"first live reading record is idempotent");
+        Check(PortableInstallGuide.IsPromptReady(exePath,dataDir),"portable pin prompt becomes ready after first live battery reading");
+        PortableInstallGuide.MarkDismissed(dataDir);
+        Check(!PortableInstallGuide.IsPromptReady(exePath,dataDir),"dismissing portable pin prompt suppresses further prompting");
+
+        string transientExe=Path.Combine(Path.GetTempPath(),"7zO123456","outputs","AtkMouseBattery.exe");
+        Check(!PortableInstallGuide.IsEligiblePortableDirectory(transientExe,dataDir),"transient archive preview directory is never eligible for portable pin prompt");
+        Console.WriteLine("PASS UpdateHealthAndPortableGuideTests: "+(passed-before)+" checks");
     }
 }

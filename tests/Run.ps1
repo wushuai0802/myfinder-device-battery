@@ -79,6 +79,13 @@ Invoke-TestGroup 'UpdateTests' {
     & $updateTest $OutputDirectory $root
     if($LASTEXITCODE -ne 0){throw 'Update tests failed.'}
 }
+Invoke-TestGroup 'LauncherTests' {
+    $launcherTest=Join-Path $OutputDirectory 'LauncherTests.exe'
+    & $compiler /nologo /target:exe /platform:x64 /optimize+ /main:LauncherTests /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/out:$launcherTest" (Join-Path $root 'scripts\launcher\MyFinderLauncher.cs') (Join-Path $PSScriptRoot 'LauncherTests.cs')
+    if($LASTEXITCODE -ne 0){throw 'Launcher test build failed.'}
+    & $launcherTest $OutputDirectory $root
+    if($LASTEXITCODE -ne 0){throw 'Launcher tests failed.'}
+}
 Invoke-TestGroup 'AudioSettingsTests' {
     $test=Join-Path $OutputDirectory 'AudioSettingsTests.exe'
     & $compiler /nologo /target:exe /platform:x64 /optimize+ /main:AudioSettingsTests /reference:System.Runtime.Serialization.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:Accessibility.dll "/out:$test" $appSources (Join-Path $PSScriptRoot 'AudioSettingsTests.cs')

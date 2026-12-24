@@ -2179,7 +2179,8 @@ namespace AtkBatteryTray {
             return list;
         }
         public TrayContext(bool showPanel=false) : this(showPanel,ReadWithRetry,MouseBattery.SetActiveDpiStage,HeadsetBattery.Read,AudioBrokerClient.Read,true,AudioBrokerClient.Switch,AudioBrokerClient.Mute,AudioBrokerClient.Volume,null,AudioBrokerClient.Execute,null,null,MouseBattery.SetActiveDpiStage,null,true) {
-            updates=new UpdateController(dispatch,UpdateIcon,delegate(string title,string message,bool update){balloonRoute.Set(update?TrayBalloonKind.Update:TrayBalloonKind.LowBattery);ShowBalloonIfTrayVisible(5000,title,SafeTruncate(message,240),ToolTipIcon.Info);});
+            updates=new UpdateController(dispatch,UpdateIcon,delegate(string title,string message,bool update){balloonRoute.Set(update?TrayBalloonKind.Update:TrayBalloonKind.LowBattery);ShowBalloonIfTrayVisible(5000,title,SafeTruncate(message,240),ToolTipIcon.Info);}) {OpenSupportPage=OpenSupporterHonorFromPopup};
+            BeginStartupHealthHandshake();
             // Program.Main already holds Local\ATK-A9-Air-Battery-Tray for this lifetime.
             FeedbackReplies=new FeedbackReplies(FeedbackStore.Current,new FeedbackHttp());
             feedbackChecks=new FeedbackReplyController(FeedbackReplies,dispatch,delegate(FeedbackBalloon balloon){balloonRoute.Set(TrayBalloonKind.Feedback,balloon.Number);ShowBalloonIfTrayVisible(5000,balloon.Title,balloon.Text,ToolTipIcon.Info);});
@@ -2270,6 +2271,8 @@ namespace AtkBatteryTray {
             menu.Items.Add(audioSettingsMenu);
             var settingsItem=new ToolStripMenuItem(Localization.T("tray.settings","设置"));settingsItem.Click+=delegate {ShowSettings();};menu.Items.Add(settingsItem);
             var checkUpdates=new ToolStripMenuItem(Localization.T("tray.check_updates","检查更新"));checkUpdates.Click+=delegate{if(UpdateAvailable)OpenUpdate();else CheckUpdates();};menu.Items.Add(checkUpdates);
+            var localZipUpgradeItem=new ToolStripMenuItem(Localization.T("tray.local_zip_upgrade","本地 .zip 离线验签升级…")) {Name="TrayLocalZipUpgradeMenuItem"};localZipUpgradeItem.Click+=delegate{if(updates!=null)updates.OpenLocalZipUpgrade();};menu.Items.Add(localZipUpgradeItem);
+            var pinInstallItem=new ToolStripMenuItem(Localization.T("tray.pin_install","固定安装到本机程序目录…")) {Name="TrayPinInstallMenuItem",Visible=false};pinInstallItem.Click+=delegate{PromptOneClickFixedInstall();};menu.Items.Add(pinInstallItem);
             var myFeedback=new ToolStripMenuItem(Localization.T("tray.my_feedback","我的反馈"));myFeedback.Click+=delegate{OpenMyFeedback();};menu.Items.Add(myFeedback);
             menu.Items.Add(new ToolStripSeparator());
             var exit=new ToolStripMenuItem(Localization.T("tray.exit","退出"));exit.Click+=delegate {ExitThread();};menu.Items.Add(exit);
@@ -2283,6 +2286,10 @@ namespace AtkBatteryTray {
                 audioSettingsMenu.Text=Localization.T("tray.audio_settings","音源设置");
                 settingsItem.Text=Localization.T("tray.settings","设置");
                 checkUpdates.Text=UpdateAvailable?Localization.Format("tray.view_update","查看新版本 {0}",updates.Version):Localization.T("tray.check_updates","检查更新");
+                localZipUpgradeItem.Text=Localization.T("tray.local_zip_upgrade","本地 .zip 离线验签升级…");
+                localZipUpgradeItem.Visible=updates!=null;
+                pinInstallItem.Text=Localization.T("tray.pin_install","固定安装到本机程序目录…");
+                pinInstallItem.Visible=persistStatus&&PortableInstallGuide.IsPromptReady(Application.ExecutablePath,DeviceSettings.DataDirectory);
                 int unread=FeedbackReplies!=null&&FeedbackReplies.Store!=null?FeedbackReplies.Store.Unread:0;
                 myFeedback.Text=unread>0?Localization.Format("tray.my_feedback_unread","我的反馈（{0}）",unread):Localization.T("tray.my_feedback","我的反馈");
                 exit.Text=Localization.T("tray.exit","退出");
@@ -2628,8 +2635,105 @@ namespace AtkBatteryTray {
             bool showTray=TrayVisibilityPolicy.ShouldShowTrayIcon(pref,TaskbarOverlayStatusCode);
             trayIcons.SetAllUserVisible(showTray);
         }
+        int startupHealthConfirmed;
+        bool portableFirstReadingChecked;
+        void BeginStartupHealthHandshake(){
+            string bootToken=Environment.GetEnvironmentVariable("MYFINDER_UPDATE_HEALTH_TOKEN");
+            #if MYFINDER_TESTS
+            if(String.IsNullOrWhiteSpace(bootToken))return;
+            #endif
+            if(disposed||Interlocked.CompareExchange(ref startupHealthConfirmed,0,0)!=0)return;
+            try{
+                dispatch.BeginInvoke((MethodInvoker)delegate{
+                    if(disposed)return;
+                    ThreadPool.QueueUserWorkItem(delegate{
+                        if(disposed||Interlocked.CompareExchange(ref startupHealthConfirmed,0,0)!=0)return;
+                        string exe=Application.ExecutablePath;
+                        string exeDir=Path.GetDirectoryName(exe);
+                        string installRoot=String.IsNullOrEmpty(exeDir)?null:Path.GetDirectoryName(exeDir);
+                        bool engineOk=GenericReady&&String.IsNullOrEmpty(GenericError);
+                        if(!engineOk){
+                            engineOk=UpdateHealthHandshake.ProbePythonEngineReady(installRoot,20000);
+                        }
+                        if(!engineOk||disposed)return;
+                        if(Interlocked.CompareExchange(ref startupHealthConfirmed,1,0)!=0)return;
+                        int liveCount=CountLiveDevices();
+                        UpdateHealthHandshake.WriteConfirmed(DeviceSettings.DataDirectory,processId,exe,AppRuntime.Version,true,true,liveCount,bootToken);
+                        SafeDiagnostic.Transition("update_health","confirmed:devices="+liveCount);
+                    });
+                });
+            }catch(Exception ex){
+                SafeDiagnostic.Transition("update_health","schedule_failed:"+ex.GetType().Name);
+            }
+        }
+        int CountLiveDevices(){
+            int count=0;
+            if(Current!=null&&Current.Percent>=0&&Current.Percent<=100)count++;
+            if(Headset!=null&&Headset.Percent.HasValue)count++;
+            if(WirelessDevices!=null){
+                for(int i=0;i<WirelessDevices.Length;i++){
+                    var d=WirelessDevices[i];
+                    if(d!=null&&d.Online&&d.Percent.HasValue&&d.SourceQuality!="cached")count++;
+                }
+            }
+            return count;
+        }
+        void NoteLiveBatteryForPortableGuide(){
+            if(!persistStatus||portableFirstReadingChecked||disposed)return;
+            if(CountLiveDevices()<=0)return;
+            portableFirstReadingChecked=true;
+            PortableInstallGuide.RecordFirstLiveReadingIfEligible(Application.ExecutablePath,DeviceSettings.DataDirectory,DateTime.UtcNow);
+        }
+        void PromptOneClickFixedInstall(){
+            if(disposed)return;
+            string exe=Application.ExecutablePath;
+            string dataDir=DeviceSettings.DataDirectory;
+            var helper=new UpdateProcess(exe,dataDir);
+            if(!helper.CanInstallPortable){
+                ThemedMessage.Show(null,Localization.T("tray.pin_install.title","一键固定安装到系统程序目录"),Localization.T("tray.pin_install.unavailable","当前便携目录缺少安装脚本或程序文件不完整，无法执行固定安装。"),MessageBoxButtons.OK);
+                return;
+            }
+            string targetDir=helper.DefaultPortableInstallTarget();
+            string prompt=Localization.Format("tray.pin_install.confirm","检测到当前正从便携解压目录运行，且已成功显示设备电量。\n将本程序固定安装到：\n{0}\n\n✓ 自动保留全部自定义设备真机图、电量历史、个人设置与支持者勋章\n（保留您当前的开机自启偏好，不强制开启自启，原解压目录不受影响。）",targetDir);
+            var choice=ThemedMessage.Show(null,Localization.T("tray.pin_install.title","一键固定安装到系统程序目录"),prompt,MessageBoxButtons.YesNo,MessageBoxDefaultButton.Button1);
+            if(choice!=DialogResult.Yes)return;
+            try{
+                string installRoot=helper.InstallDirectory;
+                string installScript=Path.Combine(installRoot,@"scripts\Install-Startup.ps1");
+                if(!File.Exists(installScript))throw new FileNotFoundException("Install-Startup.ps1 missing.",installScript);
+                UpdatePaths.NoLinks(installScript);
+                ShowBalloonIfTrayVisible(4000,Localization.T("tray.pin_install.title","一键固定安装到系统程序目录"),Localization.T("tray.pin_install.starting","正在固定安装到本机程序目录，完成后将自动重启…"),ToolTipIcon.Info);
+                // 使用 -PreserveStartup 严格保留用户当前的自启偏好，绝不强制开启或覆盖已禁用自启。
+                var startInfo=UpdateProcess.HelperStartInfo(installScript,new[]{"-InstallDirectory",targetDir,"-DataDirectory",dataDir,"-PreserveStartup"});
+                ThreadPool.QueueUserWorkItem(delegate{
+                    try{
+                        using(var proc=Process.Start(startInfo)){
+                            if(proc==null||!proc.WaitForExit(120000)||proc.ExitCode!=0){
+                                throw new IOException("Fixed installation script returned non-zero exit code.");
+                            }
+                        }
+                        PortableInstallGuide.MarkInstalled(dataDir,targetDir);
+                        string installedExe=Path.Combine(targetDir,@"outputs\AtkMouseBattery.exe");
+                        if(File.Exists(installedExe)){
+                            using(Process.Start(new ProcessStartInfo(installedExe,"--show --takeover") {WorkingDirectory=Path.GetDirectoryName(installedExe),UseShellExecute=false})){}
+                        }
+                    }catch(Exception ex){
+                        SafeDiagnostic.Transition("portable_pin_install","failed:"+ex.GetType().Name);
+                        try{
+                            dispatch.BeginInvoke((MethodInvoker)delegate{
+                                if(!disposed)ThemedMessage.Show(null,Localization.T("tray.pin_install.title","一键固定安装到系统程序目录"),Localization.Format("tray.pin_install.failed","固定安装未能启动：{0}",SafeDiagnostic.Clean(ex.Message)),MessageBoxButtons.OK);
+                            });
+                        }catch(Exception uiEx){SafeDiagnostic.Transition("portable_pin_install","notify_err:"+uiEx.GetType().Name);}
+                    }
+                });
+            }catch(Exception ex){
+                SafeDiagnostic.Transition("portable_pin_install","launch_err:"+ex.GetType().Name);
+                ThemedMessage.Show(null,Localization.T("tray.pin_install.title","一键固定安装到系统程序目录"),Localization.Format("tray.pin_install.failed","固定安装未能启动：{0}",SafeDiagnostic.Clean(ex.Message)),MessageBoxButtons.OK);
+            }
+        }
         void UpdateIcon() {
             if(disposed)return;
+            NoteLiveBatteryForPortableGuide();
             if(busy==0&&headsetBusy==0&&audioBusy==0&&genericBusy==0&&!pendingRead)manualRefresh=false;
             AudioBindings preferences;try{preferences=DeviceSettings.Current;}catch{preferences=new AudioBindings();}
             DateTime now=activityClock();var mouse=UiState.Mouse(Current,LastGood,now,nativeMouseInputUtc);var headset=UiState.Headset(Headset,now);
@@ -4307,6 +4411,97 @@ namespace AtkBatteryTray {
         }
     }
 
+    [System.Runtime.Serialization.DataContract]
+    internal sealed class PortableInstallHintRecord {
+        [System.Runtime.Serialization.DataMember(Name="schema")] public int Schema {get;set;}
+        [System.Runtime.Serialization.DataMember(Name="eligible")] public bool Eligible {get;set;}
+        [System.Runtime.Serialization.DataMember(Name="firstReadingUtc")] public string FirstReadingUtc {get;set;}
+        [System.Runtime.Serialization.DataMember(Name="portableRoot")] public string PortableRoot {get;set;}
+        [System.Runtime.Serialization.DataMember(Name="dismissed")] public bool Dismissed {get;set;}
+        [System.Runtime.Serialization.DataMember(Name="installedAtUtc",EmitDefaultValue=false)] public string InstalledAtUtc {get;set;}
+        [System.Runtime.Serialization.DataMember(Name="installedTarget",EmitDefaultValue=false)] public string InstalledTarget {get;set;}
+    }
+
+    internal static class PortableInstallGuide {
+        internal const string FileName="portable-install-hint.json";
+        internal static string HintPath(string dataDirectory){return Path.Combine(dataDirectory,FileName);}
+        internal static bool IsEligiblePortableDirectory(string executablePath,string dataDirectory){
+            if(String.IsNullOrWhiteSpace(executablePath)||String.IsNullOrWhiteSpace(dataDirectory))return false;
+            if(TransientLocation.IsTransient(executablePath))return false;
+            if(UpdateProcess.HasMatchingStableReceipt(executablePath,dataDirectory))return false;
+            try{
+                string exe=Path.GetFullPath(executablePath);
+                string outputs=Path.GetDirectoryName(exe);
+                string root=String.IsNullOrEmpty(outputs)?null:Path.GetDirectoryName(outputs);
+                if(String.IsNullOrEmpty(root))return false;
+                return File.Exists(Path.Combine(root,@"scripts\Install-Startup.ps1"))
+                    &&File.Exists(Path.Combine(root,"package-manifest.json"));
+            }catch(Exception ex){
+                SafeDiagnostic.Transition("portable_guide","eligible_check:"+ex.GetType().Name);
+                return false;
+            }
+        }
+        internal static PortableInstallHintRecord TryLoad(string dataDirectory){
+            if(String.IsNullOrWhiteSpace(dataDirectory))return null;
+            try{
+                string path=HintPath(dataDirectory);
+                if(!File.Exists(path))return null;
+                UpdatePaths.NoLinks(path);
+                var rec=UpdateJson.ReadFile<PortableInstallHintRecord>(path,16384);
+                return rec!=null&&rec.Schema==1?rec:null;
+            }catch(Exception ex){
+                SafeDiagnostic.Transition("portable_guide","load_failed:"+ex.GetType().Name);
+                return null;
+            }
+        }
+        internal static bool RecordFirstLiveReadingIfEligible(string executablePath,string dataDirectory,DateTime utcNow){
+            if(!IsEligiblePortableDirectory(executablePath,dataDirectory))return false;
+            try{
+                var existing=TryLoad(dataDirectory);
+                if(existing!=null&&!String.IsNullOrEmpty(existing.FirstReadingUtc))return false;
+                string root=Path.GetDirectoryName(Path.GetDirectoryName(Path.GetFullPath(executablePath)));
+                var record=new PortableInstallHintRecord {
+                    Schema=1,
+                    Eligible=true,
+                    FirstReadingUtc=utcNow.ToUniversalTime().ToString("o"),
+                    PortableRoot=root,
+                    Dismissed=false
+                };
+                AtomicText.Write(HintPath(dataDirectory),UpdateJson.Text(record));
+                SafeDiagnostic.Transition("portable_guide","first_live_reading_recorded");
+                return true;
+            }catch(Exception ex){
+                SafeDiagnostic.Transition("portable_guide","record_failed:"+ex.GetType().Name);
+                return false;
+            }
+        }
+        internal static bool IsPromptReady(string executablePath,string dataDirectory){
+            if(!IsEligiblePortableDirectory(executablePath,dataDirectory))return false;
+            var rec=TryLoad(dataDirectory);
+            return rec!=null&&rec.Eligible&&!rec.Dismissed&&String.IsNullOrEmpty(rec.InstalledAtUtc);
+        }
+        internal static void MarkDismissed(string dataDirectory){
+            try{
+                var rec=TryLoad(dataDirectory)??new PortableInstallHintRecord {Schema=1};
+                rec.Dismissed=true;
+                AtomicText.Write(HintPath(dataDirectory),UpdateJson.Text(rec));
+            }catch(Exception ex){
+                SafeDiagnostic.Transition("portable_guide","dismiss_failed:"+ex.GetType().Name);
+            }
+        }
+        internal static void MarkInstalled(string dataDirectory,string targetDirectory){
+            try{
+                var rec=TryLoad(dataDirectory)??new PortableInstallHintRecord {Schema=1};
+                rec.Eligible=false;
+                rec.InstalledAtUtc=DateTime.UtcNow.ToString("o");
+                rec.InstalledTarget=targetDirectory;
+                AtomicText.Write(HintPath(dataDirectory),UpdateJson.Text(rec));
+            }catch(Exception ex){
+                SafeDiagnostic.Transition("portable_guide","installed_mark_failed:"+ex.GetType().Name);
+            }
+        }
+    }
+
     static class Program {
         [System.Runtime.Serialization.DataContract] sealed class PackageSmokeRelease {
             [System.Runtime.Serialization.DataMember(Name="schema")] public int Schema;
@@ -4338,6 +4533,9 @@ namespace AtkBatteryTray {
             }
             if(args.Length>0&&args[0]=="--verify-unpacked-package"){
                 Environment.ExitCode=UpdatePackageVerifier.RunCliVerifyUnpacked(args);return;
+            }
+            if(args.Length>0&&args[0]=="--verify-local-zip"){
+                Environment.ExitCode=UpdatePackageVerifier.RunCliVerifyLocalZip(args);return;
             }
             if(args.Length>0&&args[0]=="--validate-update-directory"){
                 try{

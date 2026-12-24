@@ -29,10 +29,37 @@ function New-Package([string]$Directory,[string]$Version){
     [IO.File]::WriteAllText((Join-Path $Directory 'release.json'),($release|ConvertTo-Json))
     [IO.File]::WriteAllText((Join-Path $Directory 'engine\server.py'),('# payload '+$Version))
     $cs=Join-Path $fixture ('host-'+$Version+'.cs')
-    [IO.File]::WriteAllText($cs,('[assembly:System.Reflection.AssemblyInformationalVersion("'+$Version+'")] class Fixture {static void Main(string[] args){if(args.Length==0 || args.Length==1 && args[0]=="--show-updated") System.IO.File.WriteAllText(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(typeof(Fixture).Assembly.Location),"started.txt"),"'+$Version+'|"+string.Join(" ",args));}}'))
+    $hostCode=@'
+[assembly:System.Reflection.AssemblyInformationalVersion("{VER}")]
+class Fixture {
+    static int Main(string[] args) {
+        string exe = typeof(Fixture).Assembly.Location;
+        string dir = System.IO.Path.GetDirectoryName(exe);
+        if (args.Length == 0 || (args.Length == 1 && args[0] == "--show-updated")) {
+            System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "started.txt"), "{VER}|" + string.Join(" ", args));
+            string token = System.Environment.GetEnvironmentVariable("MYFINDER_UPDATE_HEALTH_TOKEN");
+            string dataDir = System.Environment.GetEnvironmentVariable("MYFINDER_DATA_DIR");
+            string mode = System.Environment.GetEnvironmentVariable("MYFINDER_FIXTURE_HEALTH_MODE") ?? "ok";
+            if (!string.IsNullOrEmpty(token) && !string.IsNullOrEmpty(dataDir)) {
+                if (mode == "crash") { return 7; }
+                if (mode == "hang") { System.Threading.Thread.Sleep(15000); return 0; }
+                if (mode == "slow_ok") { System.Threading.Thread.Sleep(1800); }
+                int pid = System.Diagnostics.Process.GetCurrentProcess().Id;
+                string escExe = System.IO.Path.GetFullPath(exe).Replace("\\", "\\\\");
+                string json = "{\"schema\":1,\"pid\":" + pid + ",\"version\":\"{VER}\",\"executablePath\":\"" + escExe + "\",\"uiLoopAlive\":true,\"engineReady\":true,\"deviceCount\":0,\"bootToken\":\"" + token + "\",\"confirmedAtUtc\":\"2026-12-25T00:00:00Z\"}";
+                System.IO.File.WriteAllText(System.IO.Path.Combine(dataDir, "update-health.json"), json, new System.Text.UTF8Encoding(false));
+                System.Threading.Thread.Sleep(250);
+            }
+        }
+        return 0;
+    }
+}
+'@
+    [IO.File]::WriteAllText($cs,$hostCode.Replace('{VER}',$Version),(New-Object Text.UTF8Encoding($false)))
     & (Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe') /nologo /target:winexe /platform:x64 ('/out:'+(Join-Path $Directory 'outputs\AtkMouseBattery.exe')) $cs
     if($LASTEXITCODE -ne 0){throw 'Fixture build failed.'}
     Copy-Item -LiteralPath (Join-Path $Directory 'outputs\AtkMouseBattery.exe') -Destination (Join-Path $Directory 'engine\runtime\python.exe')
+    Copy-Item -LiteralPath (Join-Path $Directory 'outputs\AtkMouseBattery.exe') -Destination (Join-Path $Directory (Get-DeviceBatteryLauncherName))
     $null=New-DeviceBatteryPackageManifest $Directory
 }
 function Test-ReleaseManifestSignatures {
@@ -647,6 +674,69 @@ function Install-DeviceBattery {
             Set-Item Function:\Start-DeviceBatteryUpdatedApp $savedStart
         }
     }
+    function Test-HealthHandshakeAndAutoRollback {
+        $hRoot=Join-Path $fixture ('hh-'+[Guid]::NewGuid().ToString('N').Substring(0,8))
+        $hTarget=Join-Path $hRoot 'installed app'
+        $hData=Join-Path $hRoot 'data'
+        $hStartup=Join-Path $hRoot 'startup'
+        $hPrograms=Join-Path $hRoot 'programs'
+        New-Item -ItemType Directory -Path $hData,$hStartup,$hPrograms -Force | Out-Null
+        $null=Install-DeviceBattery -SourceRoot $old -InstallDirectory $hTarget -DataDirectory $hData -StartupDirectory $hStartup -ProgramsDirectory $hPrograms
+        $hExe=Join-Path $hTarget 'outputs\AtkMouseBattery.exe'
+        $hLauncher=Join-Path $hTarget (Get-DeviceBatteryLauncherName)
+        Assert (Test-Path -LiteralPath $hLauncher -PathType Leaf) 'root brand launcher is installed and tracked in receipt'
+
+        $savedConfirm=(Get-Item Function:\Confirm-DeviceBatteryUpdatePackage).ScriptBlock
+        $savedInstaller=(Get-Item Function:\Invoke-DeviceBatteryUpdateInstaller).ScriptBlock
+        $savedWait=(Get-Item Function:\Wait-DeviceBatteryUpdateParent).ScriptBlock
+        $savedStartProcess=if(Test-Path Function:\Start-Process){(Get-Item Function:\Start-Process).ScriptBlock}else{$null}
+        if($savedStartProcess){Remove-Item Function:\Start-Process}
+        $prevMode=$env:MYFINDER_FIXTURE_HEALTH_MODE
+        try {
+            function Confirm-DeviceBatteryUpdatePackage([string]$Executable,[string]$WorkDirectory,[string]$Version){return $candidate}
+            function Invoke-DeviceBatteryUpdateInstaller([string]$Package,[string]$InstallDirectory,[string]$DataDirectory){
+                $null=Install-DeviceBattery -SourceRoot $Package -InstallDirectory $InstallDirectory -DataDirectory $DataDirectory -StartupDirectory $hStartup -ProgramsDirectory $hPrograms -PreserveStartup
+            }
+            function Wait-DeviceBatteryUpdateParent([int]$ParentId,[string]$ParentStartUtc,[string]$Executable,[int]$TimeoutMilliseconds=60000){return $true}
+            function New-HWork([string]$Version) {
+                $w=Join-Path $hData ('updates\'+$Version+'\run-'+[Guid]::NewGuid().ToString('N'))
+                New-Item -ItemType Directory -Path $w -Force | Out-Null
+                return $w
+            }
+
+            # 1) Crash before health confirmation -> automatic rollback to 1.3.4 & boot failure #1 recorded
+            $env:MYFINDER_FIXTURE_HEALTH_MODE='crash'
+            $null=Invoke-DeviceBatteryUpdate -Executable $hExe -DataDirectory $hData -Version '1.3.6' -WorkDirectory (New-HWork '1.3.6') -ParentId 999999 -ParentStartUtc '2026-01-01T00:00:00.0000000Z' -HealthTimeoutMilliseconds 3000
+            $res1=Get-Content -LiteralPath (Join-Path $hData 'update-result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            $fail1=Get-Content -LiteralPath (Join-Path $hData 'update-boot-failures.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            Assert ($res1.status -ceq 'failed' -and $res1.reason -like '*Automatic rollback restored previous stable version 1.3.4*') 'early crash before health handshake rolls back to previous stable version'
+            Assert ((Read-DeviceBatteryReceipt $hData).Version -ceq '1.3.4' -and (Read-DeviceBatteryPackageManifest $hTarget).version -ceq '1.3.4') 'rollback restores 1.3.4 receipt and payload manifest'
+            Assert ($fail1.consecutiveFailures -eq 1 -and $fail1.version -ceq '1.3.6') 'first boot failure increments counter to 1'
+
+            # 2) Hang/timeout without health confirmation -> stops unhealthy process, rolls back & increments consecutive failures to 2
+            $env:MYFINDER_FIXTURE_HEALTH_MODE='hang'
+            $null=Invoke-DeviceBatteryUpdate -Executable $hExe -DataDirectory $hData -Version '1.3.6' -WorkDirectory (New-HWork '1.3.6') -ParentId 999999 -ParentStartUtc '2026-01-01T00:00:00.0000000Z' -HealthTimeoutMilliseconds 1200
+            $res2=Get-Content -LiteralPath (Join-Path $hData 'update-result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            $fail2=Get-Content -LiteralPath (Join-Path $hData 'update-boot-failures.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            Assert ($res2.status -ceq 'failed' -and $res2.reason -like '*did not confirm UI and Python engine ready handshake*' -and $res2.reason -like '*boot failure #2*') 'timeout without ready handshake triggers automatic rollback and logs consecutive failure #2'
+            Assert ((Read-DeviceBatteryReceipt $hData).Version -ceq '1.3.4' -and (Read-DeviceBatteryPackageManifest $hTarget).version -ceq '1.3.4') 'timeout rollback preserves 1.3.4 intact'
+            Assert ($fail2.consecutiveFailures -eq 2) 'consecutive boot failure counter reaches 2'
+
+            # 3) Slow startup (1.8s > legacy 1.5s) with 0 online devices succeeds inside 25s grace window and clears failure counter
+            $env:MYFINDER_FIXTURE_HEALTH_MODE='slow_ok'
+            $null=Invoke-DeviceBatteryUpdate -Executable $hExe -DataDirectory $hData -Version '1.3.6' -WorkDirectory (New-HWork '1.3.6') -ParentId 999999 -ParentStartUtc '2026-01-01T00:00:00.0000000Z' -HealthTimeoutMilliseconds 25000
+            $res3=Get-Content -LiteralPath (Join-Path $hData 'update-result.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+            Assert ($res3.status -ceq 'success') ('slow startup with 0 online devices completes health handshake inside 25s grace window: '+$res3.reason)
+            Assert ((Read-DeviceBatteryReceipt $hData).Version -ceq '1.3.6' -and (Read-DeviceBatteryPackageManifest $hTarget).version -ceq '1.3.6') 'healthy upgrade settles on 1.3.6'
+            Assert (-not (Test-Path -LiteralPath (Join-Path $hData 'update-boot-failures.json'))) 'successful health handshake clears consecutive boot failure counter'
+        } finally {
+            $env:MYFINDER_FIXTURE_HEALTH_MODE=$prevMode
+            Set-Item Function:\Confirm-DeviceBatteryUpdatePackage $savedConfirm
+            Set-Item Function:\Invoke-DeviceBatteryUpdateInstaller $savedInstaller
+            Set-Item Function:\Wait-DeviceBatteryUpdateParent $savedWait
+            if($savedStartProcess){Set-Item Function:\Start-Process $savedStartProcess}
+        }
+    }
     $regressionFailures=@()
     foreach($regression in @(
         {Test-ModuleIndependentHashes},
@@ -659,7 +749,8 @@ function Install-DeviceBattery {
         {Test-RecoveryRestart 'manifest' -ResultFailure},
         {Test-CustomInstallPathMigration},
         {Test-PortableUpdateInstall},
-        {Test-AtomicResultAndRollbackHardening}
+        {Test-AtomicResultAndRollbackHardening},
+        {Test-HealthHandshakeAndAutoRollback}
     )) {
         try {& $regression}catch{$regressionFailures+=,$_.Exception.Message;Write-Output $_.Exception.Message}
     }

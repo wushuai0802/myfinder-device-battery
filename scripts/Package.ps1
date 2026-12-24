@@ -133,8 +133,12 @@ $stage=Join-Path $OutputDirectory $name;$zip=Join-Path $OutputDirectory ($name+'
 if((Test-Path -LiteralPath $stage) -or (Test-Path -LiteralPath $zip)){throw 'Package output already exists; choose a new output directory.'}
 $runtime=Join-Path $root 'engine\runtime'
 $null=& (Join-Path $PSScriptRoot 'Build-Backend.ps1') -OutputDirectory $runtime
+$launcherName=Get-DeviceBatteryLauncherName
+$builtLauncher=Join-Path $BuildDirectory $launcherName
+if(-not (Test-Path -LiteralPath $builtLauncher -PathType Leaf)){throw ('Root brand launcher is missing from build output: '+$launcherName)}
 New-Item -ItemType Directory -Path (Join-Path $stage 'outputs'),(Join-Path $stage 'scripts') -Force|Out-Null
 Copy-Item -LiteralPath (Join-Path $BuildDirectory 'AtkMouseBattery.exe') -Destination (Join-Path $stage 'outputs')
+Copy-Item -LiteralPath $builtLauncher -Destination (Join-Path $stage $launcherName)
 $builtSkinPlugin=Join-Path $BuildDirectory 'plugins\transparent-skin-widget'
 if(Test-Path -LiteralPath (Join-Path $builtSkinPlugin 'MyFinderSkinWidget.exe') -PathType Leaf) {
     $stagePlugin=Join-Path $stage 'plugins\transparent-skin-widget'
@@ -182,6 +186,7 @@ if(-not $SkipRuntimeSlim){Optimize-DeviceBatteryStagedRuntime $stage}
 Write-DeviceBatteryProviderCount $stage
 # Hash release.json only after adding the engine-derived count.
 $manifest=New-DeviceBatteryPackageManifest $stage
+if(@($manifest.files | Where-Object {$_.path -ceq $launcherName}).Count -ne 1){throw ('Root brand launcher is missing from package manifest: '+$launcherName)}
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 Add-Type -AssemblyName System.IO.Compression
 $archive=[IO.Compression.ZipFile]::Open($zip,[IO.Compression.ZipArchiveMode]::Create)

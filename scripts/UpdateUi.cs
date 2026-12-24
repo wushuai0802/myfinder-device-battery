@@ -85,13 +85,13 @@ namespace AtkBatteryTray {
     }
     internal sealed class UpdateDialog:ThemedDialog {
         internal readonly string Version;
-        readonly ThemedButton install,skip,cancel,changeLocation,cloudMirrors,primaryMirrorButton;
+        readonly ThemedButton install,skip,cancel,changeLocation,cloudMirrors,primaryMirrorButton,pickLocalZip,coffeeUpgradeHook;
         readonly FlowLayoutPanel mirrorButtonsPanel;
         readonly Label status;readonly ThemedProgress progress;readonly ThemedSection statusArea;
-        readonly ThemedSection versionCard,locationCard;readonly Label title,current,next,sponsorBanner,summaryTitle,summaryText,locationTitle,locationPath;readonly FlowLayoutPanel versions;
+        readonly ThemedSection versionCard,locationCard,localZipCard;readonly Label title,current,next,sponsorBanner,summaryTitle,summaryText,locationTitle,locationPath,localZipTitle,localZipHint,preserveAssetsLabel;readonly FlowLayoutPanel versions;
         readonly ToolTip tips=new ToolTip();
         readonly string currentInstallDirectory,defaultStatusText,supporterFinishPrefix;
-        readonly bool isStableInstall,portableInstallMode,isCloudMirrorMode,isSponsorDirectMode;
+        readonly bool isStableInstall,portableInstallMode,isCloudMirrorMode,isSponsorDirectMode,showCoffeeHook;
         readonly SupporterBadgeInfo activeSponsorBadge;
         readonly Func<string,string> pickDirectory;
         readonly Func<string,string> validateDirectory;
@@ -103,8 +103,9 @@ namespace AtkBatteryTray {
         internal bool CloudMirrorsVisible {get{return cloudMirrorsShown;}}
         internal bool IsCloudMirrorMode {get{return isCloudMirrorMode;}}
         internal bool IsSponsorDirectMode {get{return isSponsorDirectMode;}}
-        internal event Action InstallRequested,SkipRequested,CancelRequested;
-        internal event Action<string> InstallDirectoryChanged;
+        internal bool HasCoffeeUpgradeHook {get{return showCoffeeHook&&coffeeUpgradeHook!=null;}}
+        internal event Action InstallRequested,SkipRequested,CancelRequested,SupportRequested;
+        internal event Action<string> InstallDirectoryChanged,LocalZipRequested;
         internal UpdateDialog(UpdateRelease release,bool stable):this(release,stable,false,null,null,null,null,false,null,false,null,null){}
         internal UpdateDialog(UpdateRelease release,bool stable,bool cached):this(release,stable,cached,null,null,null,null,false,null,false,null,null){}
         internal UpdateDialog(UpdateRelease release,bool stable,bool cached,string currentInstallDir,string targetInstallDir,Func<string,string> directoryPicker,Func<string,string> directoryValidator,bool allowPortableInstall=false,Action<string> linkOpener=null,bool cloudMirrorMode=false,Action<string> clipboardWriter=null,SupporterBadgeInfo sponsorDirectBadge=null){
@@ -113,6 +114,7 @@ namespace AtkBatteryTray {
             activeSponsorBadge=sponsorDirectBadge;
             isSponsorDirectMode=sponsorDirectBadge!=null&&sponsorDirectBadge.CanDirectUpdate&&!cloudMirrorMode&&release.SponsorDirectAvailable;
             isCloudMirrorMode=cloudMirrorMode||(release.CloudMirrorOnly&&!isSponsorDirectMode);
+            showCoffeeHook=!isSponsorDirectMode&&(isCloudMirrorMode||release.SponsorDirectAvailable);
             isStableInstall=stable;
             portableInstallMode=!stable&&allowPortableInstall&&!isCloudMirrorMode;
             currentInstallDirectory=currentInstallDir;
@@ -131,14 +133,18 @@ namespace AtkBatteryTray {
             bool showSponsorBanner=isSponsorDirectMode&&activeSponsorBadge!=null;
             Text="MyFinder 设备电量 · 软件更新";StartPosition=FormStartPosition.CenterScreen;ShowInTaskbar=true;
             FormBorderStyle=FormBorderStyle.Sizable;
+            AllowDrop=true;
             // ThemedDialog scales these 96-DPI logical dimensions and pixel fonts together.
             AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
             MaximumSize=Size.Empty;
-            ClientSize=new Size(isCloudMirrorMode?520:480,showLocation?(isSponsorDirectMode?488:460):isCloudMirrorMode?440:404);
-            var layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=showLocation?5:4,Margin=Padding.Empty};layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+            ClientSize=new Size(isCloudMirrorMode?540:500,showLocation?(isSponsorDirectMode?548:528):isCloudMirrorMode?536:484);
+            var layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=showLocation?6:5,Margin=Padding.Empty};layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             if(showLocation)layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             int rowIndex=0;
             versionCard=new ThemedSection(Theme) {Name="VersionCard",Dock=DockStyle.Fill,Height=54};
             int versionRowCount=2+(showSponsorBanner?1:0)+(showSummary?2:0);
@@ -191,6 +197,58 @@ namespace AtkBatteryTray {
             }
             var notes=new ThemedReleaseNotes(Theme) {Name="ReleaseNotes",AccessibleName="发布说明",Text=Notes(release.Body),TabStop=true,Dock=DockStyle.Fill};
             var section=new ThemedTextBox(Theme,notes) {Name="ReleaseNotesCard",Dock=DockStyle.Fill};layout.Controls.Add(section,0,rowIndex++);
+            localZipCard=new ThemedSection(Theme) {Name="LocalZipCard",Dock=DockStyle.Fill,Height=82};
+            var zipLayout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=2,RowCount=showCoffeeHook?4:3,Margin=Padding.Empty};
+            zipLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+            zipLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            for(int zr=0;zr<(showCoffeeHook?4:3);zr++)zipLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            localZipTitle=Caption(Localization.T("update.local_zip.title","本地安装包离线验签升级"),true);
+            localZipTitle.Name="LocalZipTitle";localZipTitle.Margin=Padding.Empty;
+            localZipHint=Caption(Localization.T("update.local_zip.hint","拖入从网盘下载的 .zip 发行包，或点击选择文件；离线校验 RSA-3072 数字签名与哈希后无缝升级"),false,true);
+            localZipHint.Name="LocalZipHint";localZipHint.Dock=DockStyle.Fill;localZipHint.Margin=new Padding(0,3,8,0);
+            pickLocalZip=new ThemedButton(Theme,ThemedButtonKind.Secondary) {Name="PickLocalZipButton",Text=Localization.T("update.local_zip.pick_btn","选择本地 .zip…"),AutoSize=true,Margin=new Padding(8,0,0,0),TabIndex=6};
+            pickLocalZip.Anchor=AnchorStyles.Right;
+            pickLocalZip.Click+=delegate{ChooseLocalZipFile();};
+            preserveAssetsLabel=Caption(Localization.T("update.preserve_assets","✓ 自动保留全部自定义设备真机图、电量历史、个人设置与支持者勋章"),false,false);
+            preserveAssetsLabel.Name="UpdatePreserveAssetsLabel";
+            preserveAssetsLabel.Dock=DockStyle.Fill;
+            preserveAssetsLabel.Margin=new Padding(0,5,0,0);
+            preserveAssetsLabel.ForeColor=Theme.HighContrast?Theme.Accent:Color.FromArgb(Theme.Dark?110:21,Theme.Dark?231:128,Theme.Dark?183:61);
+            zipLayout.Controls.Add(localZipTitle,0,0);
+            zipLayout.Controls.Add(localZipHint,0,1);
+            zipLayout.Controls.Add(pickLocalZip,1,0);
+            zipLayout.SetRowSpan(pickLocalZip,2);
+            zipLayout.Controls.Add(preserveAssetsLabel,0,2);
+            zipLayout.SetColumnSpan(preserveAssetsLabel,2);
+            if(showCoffeeHook){
+                var hookRow=new FlowLayoutPanel {Name="CoffeeUpgradeHookRow",Dock=DockStyle.Fill,AutoSize=true,WrapContents=true,Margin=new Padding(0,5,0,0),Padding=Padding.Empty};
+                coffeeUpgradeHook=new ThemedButton(Theme,ThemedButtonKind.Text) {Name="CoffeeUpgradeHookButton",Text=Localization.T("update.coffee_hook_btn","☕ 咖啡支持者解锁一键直连"),AutoSize=true,Margin=new Padding(0,0,8,0),TabIndex=7};
+                var hookDesc=Caption(Localization.T("update.coffee_hook","免手动下网盘 · 程序内 R2 一键高速直连热更新"),false,true);
+                hookDesc.Name="CoffeeUpgradeHookDesc";
+                hookDesc.Margin=new Padding(0,5,0,0);
+                coffeeUpgradeHook.Click+=delegate{if(SupportRequested!=null)SupportRequested();};
+                hookRow.Controls.Add(coffeeUpgradeHook);
+                hookRow.Controls.Add(hookDesc);
+                zipLayout.Controls.Add(hookRow,0,3);
+                zipLayout.SetColumnSpan(hookRow,2);
+            }
+            localZipCard.Controls.Add(zipLayout);
+            layout.Controls.Add(localZipCard,0,rowIndex++);
+            DragEnter+=delegate(object s,DragEventArgs e){
+                if(!downloading&&!handedOff&&e.Data!=null&&e.Data.GetDataPresent(DataFormats.FileDrop)){
+                    var files=e.Data.GetData(DataFormats.FileDrop) as string[];
+                    if(files!=null&&files.Length>0&&!String.IsNullOrWhiteSpace(files[0])&&files[0].EndsWith(".zip",StringComparison.OrdinalIgnoreCase)){
+                        e.Effect=DragDropEffects.Copy;
+                        return;
+                    }
+                }
+                e.Effect=DragDropEffects.None;
+            };
+            DragDrop+=delegate(object s,DragEventArgs e){
+                if(downloading||handedOff||e.Data==null||!e.Data.GetDataPresent(DataFormats.FileDrop))return;
+                var files=e.Data.GetData(DataFormats.FileDrop) as string[];
+                if(files!=null&&files.Length>0)SubmitLocalZipPath(files[0]);
+            };
             if(isCloudMirrorMode){
                 string cloudNotice=release!=null?release.CloudNotice:"";
                 defaultStatusText=!String.IsNullOrWhiteSpace(cloudNotice)
@@ -267,7 +325,7 @@ namespace AtkBatteryTray {
             if(isCloudMirrorMode){AcceptButton=primaryMirrorButton??cancel;CancelButton=cancel;ActiveControl=primaryMirrorButton??cancel;}
             else{AcceptButton=install;CancelButton=cancel;ActiveControl=install;}
             if(showLocation)RefreshLocationUi();
-            Func<int,int> surrounding=delegate(int width){SizeStatus(width);return versionCard.Height+versionCard.Margin.Vertical+(locationCard!=null?locationCard.Height+locationCard.Margin.Vertical:0)+statusArea.Height+statusArea.Margin.Vertical+section.Padding.Vertical+section.Margin.Vertical;};
+            Func<int,int> surrounding=delegate(int width){SizeStatus(width);return versionCard.Height+versionCard.Margin.Vertical+(locationCard!=null?locationCard.Height+locationCard.Margin.Vertical:0)+(localZipCard!=null?localZipCard.Height+localZipCard.Margin.Vertical:0)+statusArea.Height+statusArea.Margin.Vertical+section.Padding.Vertical+section.Margin.Vertical;};
             ConfigureLayout(layout,buttonsContainer,delegate(int width){return surrounding(width)+2*notes.LineHeight+4;},delegate(int width){return surrounding(width)+notes.PreferredNotesHeight(width-section.Padding.Horizontal);});
             notes.TextChanged+=delegate{FitToWorkingArea(false);};
             Shown+=delegate{notes.Select(0,0);FocusAction(handedOff?null:downloading?cancel:isCloudMirrorMode?(primaryMirrorButton??cancel):install);};
@@ -392,6 +450,17 @@ namespace AtkBatteryTray {
                 int textHeight=locationTitle.PreferredHeight+locationPath.Margin.Vertical+locationPath.Font.Height;
                 locationCard.Height=Math.Max((int)Math.Round(48*scale),locationCard.Padding.Vertical+Math.Max(textHeight,changeLocation.Height));
             }
+            if(localZipCard!=null){
+                int zipWidth=Math.Max(1,width-localZipCard.Padding.Horizontal);
+                int btnW=pickLocalZip!=null?pickLocalZip.PreferredSize.Width+pickLocalZip.Margin.Horizontal:0;
+                int hintW=Math.Max(120,zipWidth-btnW);
+                int topBlock=Math.Max(
+                    localZipTitle.PreferredHeight+localZipHint.Margin.Vertical+localZipHint.GetPreferredSize(new Size(hintW,0)).Height,
+                    pickLocalZip!=null?pickLocalZip.PreferredSize.Height:0);
+                int preserveH=preserveAssetsLabel.Margin.Vertical+preserveAssetsLabel.GetPreferredSize(new Size(zipWidth,0)).Height;
+                int hookH=coffeeUpgradeHook!=null?(coffeeUpgradeHook.PreferredSize.Height+(int)Math.Round(10*scale)):0;
+                localZipCard.Height=Math.Max((int)Math.Round(76*scale),localZipCard.Padding.Vertical+topBlock+preserveH+hookH+(int)Math.Round(6*scale));
+            }
             int gap=progressShown?(int)Math.Round(12*scale):0;
             status.Padding=new Padding(0,0,0,gap);
             statusArea.Height=statusArea.Padding.Vertical+status.Font.Height+(progressShown?progress.Height+gap:0);
@@ -459,16 +528,42 @@ namespace AtkBatteryTray {
             if(mirror==null)mirror=UpdateCloudMirrors.Find(id);
             return OpenMirrorEntry(mirror);
         }
+        void ChooseLocalZipFile(){
+            if(downloading||handedOff)return;
+            using(var dialog=new OpenFileDialog {
+                Title=Localization.T("update.local_zip.dialog_title","选择官方发行 .zip 安装包"),
+                Filter=Localization.T("update.local_zip.dialog_filter","发行压缩包 (*.zip)|*.zip"),
+                CheckFileExists=true,
+                Multiselect=false,
+                RestoreDirectory=true
+            }){
+                if(dialog.ShowDialog(this)==DialogResult.OK){
+                    SubmitLocalZipPath(dialog.FileName);
+                }
+            }
+        }
+        internal void SubmitLocalZipPath(string path){
+            if(IsDisposed||downloading||handedOff)return;
+            if(String.IsNullOrWhiteSpace(path)||!path.Trim().EndsWith(".zip",StringComparison.OrdinalIgnoreCase)){
+                status.ForeColor=Theme.Error;
+                status.Text=Localization.T("update.local_zip.err_ext","请拖入或选择 .zip 格式的官方发行压缩包。");
+                tips.SetToolTip(status,status.Text);
+                return;
+            }
+            if(LocalZipRequested!=null)LocalZipRequested(path.Trim());
+        }
         internal void BeginSkip(){if(IsDisposed)return;skip.Enabled=false;}
-        internal void Downloading(){if(IsDisposed)return;downloading=true;handedOff=false;cloudMirrorsShown=false;cancel.Enabled=true;FocusAction(cancel);if(install!=null)install.Enabled=false;skip.Enabled=false;if(cloudMirrors!=null){cloudMirrors.Visible=false;cloudMirrors.Enabled=false;}if(changeLocation!=null)changeLocation.Enabled=false;status.ForeColor=Theme.Muted;status.Text=isSponsorDirectMode&&!String.IsNullOrEmpty(supporterFinishPrefix)?(supporterFinishPrefix+" 正在通过专属直连通道下载并验签…"):"正在下载和校验…";tips.SetToolTip(status,status.Text);ShowProgress(true);progress.Value=0;progress.Indeterminate=true;}
+        internal void VerifyingLocalZip(){if(IsDisposed)return;downloading=true;handedOff=false;cancel.Enabled=true;FocusAction(cancel);if(install!=null)install.Enabled=false;if(pickLocalZip!=null)pickLocalZip.Enabled=false;if(coffeeUpgradeHook!=null)coffeeUpgradeHook.Enabled=false;skip.Enabled=false;if(cloudMirrors!=null){cloudMirrors.Visible=false;cloudMirrors.Enabled=false;}if(changeLocation!=null)changeLocation.Enabled=false;status.ForeColor=Theme.Muted;status.Text=Localization.T("update.local_zip.verifying","正在离线校验本地安装包签名与哈希…");tips.SetToolTip(status,status.Text);ShowProgress(true);progress.Value=0;progress.Indeterminate=true;}
+        internal void HandoffLocalZip(){if(IsDisposed)return;handedOff=true;cloudMirrorsShown=false;FocusAction(null);cancel.Enabled=false;if(pickLocalZip!=null)pickLocalZip.Enabled=false;if(coffeeUpgradeHook!=null)coffeeUpgradeHook.Enabled=false;if(cloudMirrors!=null){cloudMirrors.Visible=false;cloudMirrors.Enabled=false;}if(changeLocation!=null)changeLocation.Enabled=false;ShowProgress(true);progress.Indeterminate=false;progress.Value=100;status.ForeColor=Theme.Muted;status.Text=Localization.T("update.local_zip.handoff","本地安装包离线验签通过，正在退出并升级…");}
+        internal void Downloading(){if(IsDisposed)return;downloading=true;handedOff=false;cloudMirrorsShown=false;cancel.Enabled=true;FocusAction(cancel);if(install!=null)install.Enabled=false;if(pickLocalZip!=null)pickLocalZip.Enabled=false;if(coffeeUpgradeHook!=null)coffeeUpgradeHook.Enabled=false;skip.Enabled=false;if(cloudMirrors!=null){cloudMirrors.Visible=false;cloudMirrors.Enabled=false;}if(changeLocation!=null)changeLocation.Enabled=false;status.ForeColor=Theme.Muted;status.Text=isSponsorDirectMode&&!String.IsNullOrEmpty(supporterFinishPrefix)?(supporterFinishPrefix+" 正在通过专属直连通道下载并验签…"):"正在下载和校验…";tips.SetToolTip(status,status.Text);ShowProgress(true);progress.Value=0;progress.Indeterminate=true;}
         internal void StatusNotice(string text){if(IsDisposed||String.IsNullOrEmpty(text))return;status.ForeColor=Theme.Muted;status.Text=text;tips.SetToolTip(status,text);}
         internal void Progress(long bytes,long total){
             if(IsDisposed)return;int percent=total>0?(int)Math.Max(0,Math.Min(100,bytes*100.0/total)):0;
             status.Text="已下载 "+(Math.Max(0,bytes)/1048576.0).ToString("F1",CultureInfo.InvariantCulture)+" MB"+(total>0?" / "+(total/1048576.0).ToString("F1",CultureInfo.InvariantCulture)+" MB（"+percent.ToString(CultureInfo.InvariantCulture)+"%）":"");
             progress.Indeterminate=total<=0;progress.Value=percent;
         }
-        internal void Finished(string text,bool showCloudMirrors=false,bool hasPartialResume=false){if(IsDisposed)return;text=text??"";downloading=false;handedOff=false;bool keepMirrors=isCloudMirrorMode||isSponsorDirectMode||showCloudMirrors;cloudMirrorsShown=keepMirrors;status.Text=text;tips.SetToolTip(status,text);status.ForeColor=text.StartsWith("已取消",StringComparison.Ordinal)||text.StartsWith("下载仍在本地等待",StringComparison.Ordinal)?Theme.Muted:Theme.Error;if(install!=null){install.Enabled=true;if(hasPartialResume)install.Text="从断点继续重试";}skip.Enabled=true;cancel.Enabled=true;if(cloudMirrors!=null){cloudMirrors.Visible=keepMirrors;cloudMirrors.Enabled=keepMirrors;}if(changeLocation!=null)changeLocation.Enabled=true;progress.Indeterminate=false;progress.Value=0;ShowProgress(false);FocusAction(isCloudMirrorMode?(Control)(primaryMirrorButton??cancel):(showCloudMirrors&&!hasPartialResume?(Control)cloudMirrors:install));}
-        internal void Handoff(){if(IsDisposed)return;handedOff=true;cloudMirrorsShown=false;FocusAction(null);cancel.Enabled=false;if(cloudMirrors!=null){cloudMirrors.Visible=false;cloudMirrors.Enabled=false;}if(changeLocation!=null)changeLocation.Enabled=false;ShowProgress(true);progress.Indeterminate=false;progress.Value=100;status.ForeColor=Theme.Muted;status.Text=portableInstallMode?"签名与文件校验通过，正在退出并安装到所选目录…":IsMigratingLocation()?"签名与文件校验通过，正在退出并迁移安装…":"签名与文件校验通过，正在退出并安装…";}
+        internal void Finished(string text,bool showCloudMirrors=false,bool hasPartialResume=false){if(IsDisposed)return;text=text??"";downloading=false;handedOff=false;bool keepMirrors=isCloudMirrorMode||isSponsorDirectMode||showCloudMirrors;cloudMirrorsShown=keepMirrors;status.Text=text;tips.SetToolTip(status,text);status.ForeColor=text.StartsWith("已取消",StringComparison.Ordinal)||text.StartsWith("下载仍在本地等待",StringComparison.Ordinal)?Theme.Muted:Theme.Error;if(install!=null){install.Enabled=true;if(hasPartialResume)install.Text="从断点继续重试";}if(pickLocalZip!=null)pickLocalZip.Enabled=true;if(coffeeUpgradeHook!=null)coffeeUpgradeHook.Enabled=true;skip.Enabled=true;cancel.Enabled=true;if(cloudMirrors!=null){cloudMirrors.Visible=keepMirrors;cloudMirrors.Enabled=keepMirrors;}if(changeLocation!=null)changeLocation.Enabled=true;progress.Indeterminate=false;progress.Value=0;ShowProgress(false);FocusAction(isCloudMirrorMode?(Control)(primaryMirrorButton??cancel):(showCloudMirrors&&!hasPartialResume?(Control)cloudMirrors:install));}
+        internal void Handoff(){if(IsDisposed)return;handedOff=true;cloudMirrorsShown=false;FocusAction(null);cancel.Enabled=false;if(pickLocalZip!=null)pickLocalZip.Enabled=false;if(coffeeUpgradeHook!=null)coffeeUpgradeHook.Enabled=false;if(cloudMirrors!=null){cloudMirrors.Visible=false;cloudMirrors.Enabled=false;}if(changeLocation!=null)changeLocation.Enabled=false;ShowProgress(true);progress.Indeterminate=false;progress.Value=100;status.ForeColor=Theme.Muted;status.Text=portableInstallMode?"签名与文件校验通过，正在退出并安装到所选目录…":IsMigratingLocation()?"签名与文件校验通过，正在退出并迁移安装…":"签名与文件校验通过，正在退出并安装…";}
         internal void Shutdown(){if(IsDisposed)return;handedOff=true;downloading=false;Close();}
         protected override void Dispose(bool disposing){if(disposing)tips.Dispose();base.Dispose(disposing);}
     }
@@ -492,6 +587,7 @@ namespace AtkBatteryTray {
         bool useCloudManifest=true;
         internal bool UseCloudManifest {get{return useCloudManifest;} set{useCloudManifest=value;if(checker!=null)checker.PreferCloudManifest=value;}}
         internal string ManifestPublicKeyOverride {get;set;}
+        internal Action OpenSupportPage {get;set;}
         internal CloudMirrorLink[] CloudMirrors {get{return checker==null?UpdateCloudMirrors.All:checker.ActiveMirrors;}}
         internal string LastFailure {get;private set;}
         internal string CurrentInstallDirectory {get{return installer.InstallDirectory;}}
@@ -638,9 +734,35 @@ namespace AtkBatteryTray {
                 }
             });
         }
+        void WireDialogExtras(UpdateDialog form){
+            if(form==null)return;
+            form.LocalZipRequested+=delegate(string zipPath){BeginLocalZipInstall(zipPath,form);};
+            form.SupportRequested+=delegate{
+                if(OpenSupportPage!=null)OpenSupportPage();
+            };
+        }
+        internal void OpenLocalZipUpgrade(){
+            if(dialog!=null&&!dialog.IsDisposed){DialogVisibility.RestoreAndActivate(dialog);return;}
+            var placeholder=available??new UpdateRelease {
+                Tag="v"+AppRuntime.Version,
+                Body=Localization.T("update.local_zip.hint","拖入从网盘下载的 .zip 发行包，或点击选择文件；离线校验 RSA-3072 数字签名与哈希后无缝升级"),
+                CloudMirrorOnly=true,
+                SponsorDirectAvailable=true,
+                CloudMirrors=CloudMirrors
+            };
+            var form=new UpdateDialog(placeholder,true,availableCached,null,null,null,null,false,null,true);
+            dialog=form;
+            if(available!=null){form.SkipRequested+=delegate{HandleSkipRequested(available,form);};}
+            else{form.BeginSkip();}
+            form.CancelRequested+=delegate{lock(gate){if(downloadCancel!=null&&!downloadCommitted)downloadCancel.Cancel();}};
+            WireDialogExtras(form);
+            form.Show();
+        }
         void ShowCloudMirrorsDialog(UpdateRelease release,bool userInitiated){
             var form=new UpdateDialog(release,true,availableCached,null,null,null,null,false,null,true);dialog=form;
             form.SkipRequested+=delegate{HandleSkipRequested(release,form);};
+            form.CancelRequested+=delegate{lock(gate){if(downloadCancel!=null&&!downloadCommitted)downloadCancel.Cancel();}};
+            WireDialogExtras(form);
             form.Show();Viewed(form,userInitiated);
         }
         void ShowAvailable(bool userInitiated){
@@ -699,6 +821,7 @@ namespace AtkBatteryTray {
                         BeginInstallWithToken(release,form,canPortable,useSponsorDirect?sponsorToken:null);
                     };
                     form.CancelRequested+=delegate{lock(gate){if(downloadCancel!=null&&!downloadCommitted)downloadCancel.Cancel();}};
+                    WireDialogExtras(form);
                     form.Show();Viewed(form,userInitiated);
                 });
             });
@@ -767,6 +890,79 @@ namespace AtkBatteryTray {
             string message=AttachmentFailure(error);
             if(message=="无法连接 GitHub 下载更新附件。请检查网络后重试。")return "无法连接专属直连更新服务。请检查网络后重试。";
             return message;
+        }
+        void BeginLocalZipInstall(string zipPath,UpdateDialog form){
+            if(String.IsNullOrWhiteSpace(zipPath)||form==null||form.IsDisposed)return;
+            if(Interlocked.CompareExchange(ref installing,1,0)!=0)return;
+            var cancellation=new CancellationTokenSource();
+            lock(gate){downloadCancel=cancellation;downloadCommitted=false;}
+            form.VerifyingLocalZip();
+            ThreadPool.QueueUserWorkItem(delegate{
+                string finishedMessage=null;bool shouldFinish=false;
+                try{
+                    cancellation.Token.ThrowIfCancellationRequested();
+                    bool stable=installer.IsStable(cancellation.Token);
+                    bool portableInstall=!stable;
+                    if(portableInstall&&!installer.CanInstallPortable){
+                        throw new InvalidOperationException(Localization.T("tray.pin_install.unavailable","当前便携目录缺少安装脚本或程序文件不完整，无法执行固定安装。"));
+                    }
+                    string requestedTarget=!String.IsNullOrWhiteSpace(form.SelectedInstallDirectory)
+                        ?form.SelectedInstallDirectory
+                        :(portableInstall?installer.DefaultPortableInstallTarget():installer.InstallDirectory);
+                    string targetDirectory,targetErr;
+                    if(!TryValidateInstallDirectory(requestedTarget,out targetDirectory,out targetErr,portableInstall))throw new InvalidDataException(targetErr);
+                    var download=new UpdateDownload(http,installer,AppRuntime.Version,targetDirectory,Path.Combine(data,"updates")) {
+                        AllowBeta=true,
+                        AllowPortableInstall=portableInstall
+                    };
+                    download.InstallLocalZip(zipPath,cancellation.Token,null,delegate{
+                        if(disposed||dispatch==null||dispatch.IsDisposed||!dispatch.IsHandleCreated)throw new OperationCanceledException();
+                        try{
+                            dispatch.Invoke((MethodInvoker)delegate{
+                                lock(gate){
+                                    cancellation.Token.ThrowIfCancellationRequested();
+                                    if(disposed||form.IsDisposed)throw new OperationCanceledException();
+                                    downloadCommitted=true;
+                                    form.HandoffLocalZip();
+                                }
+                                try{DeviceSettings.FlushLoadedConfiguration();}catch(Exception){SafeDiagnostic.Transition("updates","pre_local_zip_settings_flush_failed");}
+                            });
+                        }catch(ObjectDisposedException){throw new OperationCanceledException();}
+                        catch(InvalidOperationException){if(disposed||dispatch.IsDisposed||!dispatch.IsHandleCreated)throw new OperationCanceledException();throw;}
+                    });
+                    installer.RequestExit();
+                }catch(OperationCanceledException){
+                    finishedMessage="已取消更新。";
+                    shouldFinish=true;
+                }catch(Exception error){
+                    if(cancellation.IsCancellationRequested){
+                        finishedMessage="已取消更新。";
+                        shouldFinish=true;
+                        return;
+                    }
+                    SafeDiagnostic.Transition("updates","local_zip_install_failed:"+error.GetType().Name);
+                    string msg=error.Message??"";
+                    if(msg.StartsWith("Local update downgrade refused:",StringComparison.OrdinalIgnoreCase)){
+                        string detail=msg.Substring("Local update downgrade refused:".Length).Trim();
+                        string[] parts=detail.Split(new[]{"<="},StringSplitOptions.None);
+                        string pickedVer=parts.Length>0?parts[0].Trim():"?";
+                        finishedMessage=Localization.Format("update.local_zip.err_downgrade","所选安装包版本（{0}）不高于当前版本（{1}），无需升级。",pickedVer,AppRuntime.Version);
+                    }else if(msg.IndexOf("signature",StringComparison.OrdinalIgnoreCase)>=0){
+                        finishedMessage=Localization.T("update.local_zip.err_sig","离线签名校验未通过：请确认压缩包来自官方渠道，并保留同目录签名文件（SHA256SUMS.txt + .sig 或 package-manifest.json.sig）。");
+                    }else{
+                        finishedMessage=Localization.Format("update.local_zip.err_generic","本地安装包校验失败：{0}",SafeDiagnostic.Clean(msg));
+                    }
+                    shouldFinish=true;
+                }finally{
+                    lock(gate){if(downloadCancel==cancellation)downloadCancel=null;}
+                    cancellation.Dispose();
+                    Interlocked.Exchange(ref installing,0);
+                    if(shouldFinish){
+                        string msg=finishedMessage;
+                        Post(delegate{if(!form.IsDisposed)form.Finished(msg,true,false);});
+                    }
+                }
+            });
         }
         void BeginInstall(UpdateRelease release,UpdateDialog form,bool portableInstall=false){
             BeginInstallWithToken(release,form,portableInstall,null);

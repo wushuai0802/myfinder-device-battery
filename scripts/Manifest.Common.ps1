@@ -1,4 +1,9 @@
 $script:DeviceBatteryAppId = 'myfinder-device-battery'
+$script:DeviceBatteryLauncherName = 'MyFinder Device Battery.exe'
+
+function Get-DeviceBatteryLauncherName {
+    return $script:DeviceBatteryLauncherName
+}
 
 function Get-DeviceBatteryFileHash([string]$LiteralPath) {
     $stream=$null;$sha=$null

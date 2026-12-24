@@ -723,6 +723,55 @@ static class FeedbackFormTests {
             try { if(Directory.Exists(root))Directory.Delete(root,true); } catch (Exception ex) { SafeDiagnostic.Transition("feedback_draft_test","cleanup_root:"+ex.GetType().Name); }
         }
     }
+    static void LocalPrecheckNonBlocking(){
+        string root=Path.Combine(Path.GetTempPath(),"mf-precheck-"+Guid.NewGuid().ToString("N"));
+        string dataDir=Path.Combine(root,"data");
+        string appRoot=Path.Combine(root,"app");
+        Directory.CreateDirectory(dataDir);
+        Directory.CreateDirectory(Path.Combine(appRoot,".github","triage"));
+        Directory.CreateDirectory(Path.Combine(appRoot,"engine"));
+        try{
+            File.WriteAllText(Path.Combine(dataDir,"update-state.json"),
+                "{\"AvailableRelease\":{\"tag_name\":\"v2.2.0\",\"draft\":false,\"prerelease\":false,\"body\":\"fix\"}}",
+                new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(appRoot,".github","triage","device-status.json"),
+                "{\"schema\":1,\"devices\":{\"1532:0577\":{\"status\":\"beta\",\"version\":\"2.1.0\",\"note\":\"BlackShark V3 Pro known note\"}}}",
+                new UTF8Encoding(false));
+            File.WriteAllText(Path.Combine(appRoot,"engine","compatibility.json"),
+                "{\"schema\":1,\"nativeProfiles\":[{\"match\":{\"vendorId\":\"03F0\",\"productId\":\"098D\"},\"driverCoexistence\":\"NGENUITY may occupy HID\"}],\"readers\":[]}",
+                new UTF8Encoding(false));
+
+            var rep=new FeedbackReport("2.0.9","Windows 11",new[]{new WirelessDevice {Name="Razer BlackShark",Kind="headset",Provider="razer",Percent=70}},new SuppressedDevice[0],new[]{new UnadaptedDevice {VendorId=0x1532,ProductId=0x0577,Product="Razer 1532:0577"}},new ReaderHealth[0],new string[0]);
+            var findings=FeedbackPrecheck.Evaluate("2.0.9",dataDir,appRoot,rep,"My Razer Synapse device 1532:0577 has issue");
+            bool hasOutdated=false,hasStatus=false,hasDriver=false;
+            for(int i=0;i<findings.Length;i++){
+                if(findings[i].Kind==FeedbackPrecheckKind.OutdatedVersion)hasOutdated=true;
+                if(findings[i].Kind==FeedbackPrecheckKind.DeviceStatus)hasStatus=true;
+                if(findings[i].Kind==FeedbackPrecheckKind.DriverConflict)hasDriver=true;
+            }
+            Check(hasOutdated&&hasStatus&&hasDriver,"FeedbackPrecheck detects outdated version, device-status VID:PID and driver conflict hints");
+
+            // Non-blocking contract: even with all precheck findings shown, submit button stays enabled and submits in 1 click!
+            var http=new FakeHttp();
+            using(var form=new FeedbackForm(rep,false,false,delegate{},delegate{},Relay,http,new FeedbackSession(),delegate{return true;},null,null,null,null,dataDir,appRoot,"2.0.9")){
+                form.Opacity=0;form.Show();Application.DoEvents();
+                var desc=Find<TextBox>(form,"Description");
+                desc.Text="Razer 1532:0577 电量异常排查测试";
+                form.RefreshPrecheck();Application.DoEvents();
+                var card=Find<Control>(form,"FeedbackPrecheckCard");
+                var body=Find<Label>(form,"FeedbackPrecheckBody");
+                var submit=Find<Button>(form,"SubmitFeedback");
+                Check(card.Visible&&body.Text.Contains("2.2.0")&&body.Text.Contains("1532:0577"),"FeedbackForm displays concise precheck card with version and device status hints");
+                Check(submit.Enabled&&submit.Text=="仍要提交反馈","bottom-right submit button switches to non-blocking '仍要提交反馈' and remains enabled");
+                submit.PerformClick();
+                Pump(delegate{return Find<Label>(form,"FeedbackStatus").Text==Submitted;});
+                Check(http.Calls==1,"precheck hints NEVER block or lock normal one-click feedback submission");
+                form.Close();
+            }
+        }finally{
+            try{if(Directory.Exists(root))Directory.Delete(root,true);}catch(Exception ex){SafeDiagnostic.Transition("feedback_precheck_test","cleanup:"+ex.GetType().Name);}
+        }
+    }
 
     [STAThread] static int Main(string[] args){
         if(args.Length==1&&args[0].StartsWith("--draft-",StringComparison.Ordinal))return DraftChild(args[0].Substring(8));
@@ -742,6 +791,7 @@ static class FeedbackFormTests {
         Run("native bounds after submission",NativeBoundsAfterSubmission);
         Run("adaptation evidence attachment defaults, redaction and budget",AdaptationEvidenceAttachment);
         Run("worker recovery, clock rollback and null guards",WorkerRecoveryClockRollbackAndNullGuards);
+        Run("local precheck hints and non-blocking submit",LocalPrecheckNonBlocking);
         Console.WriteLine(checks+" feedback checks, "+failures+" failed groups; no network or real clipboard/browser/configuration");return failures==0?0:1;
     }
 }

@@ -2,12 +2,133 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.Serialization;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 using System.Threading;
 
 namespace AtkBattery {
+    [DataContract] internal sealed class UpdateHealthRecord {
+        internal const string FileName="update-health.json";
+        [DataMember(Name="schema")] public int Schema {get;set;}
+        [DataMember(Name="pid")] public int Pid {get;set;}
+        [DataMember(Name="version")] public string Version {get;set;}
+        [DataMember(Name="executablePath")] public string ExecutablePath {get;set;}
+        [DataMember(Name="uiLoopAlive")] public bool UiLoopAlive {get;set;}
+        [DataMember(Name="engineReady")] public bool EngineReady {get;set;}
+        [DataMember(Name="deviceCount")] public int DeviceCount {get;set;}
+        [DataMember(Name="bootToken",EmitDefaultValue=false)] public string BootToken {get;set;}
+        [DataMember(Name="confirmedAtUtc")] public string ConfirmedAtUtc {get;set;}
+    }
+
+    internal static class UpdateHealthHandshake {
+        internal const int DefaultGraceMilliseconds=25000;
+        internal static string HealthPath(string dataDirectory){
+            return Path.Combine(dataDirectory,UpdateHealthRecord.FileName);
+        }
+        internal static bool WriteConfirmed(string dataDirectory,int pid,string executablePath,string version,bool uiLoopAlive,bool engineReady,int deviceCount,string bootToken=null){
+            if(String.IsNullOrWhiteSpace(dataDirectory)||pid<=0||String.IsNullOrWhiteSpace(executablePath)||String.IsNullOrWhiteSpace(version))return false;
+            if(!uiLoopAlive||!engineReady)return false;
+            try{
+                string path=HealthPath(dataDirectory);
+                UpdatePaths.NoLinks(path);
+                var record=new UpdateHealthRecord {
+                    Schema=1,
+                    Pid=pid,
+                    Version=version.Trim(),
+                    ExecutablePath=Path.GetFullPath(executablePath).TrimEnd('\\','/'),
+                    UiLoopAlive=true,
+                    EngineReady=true,
+                    DeviceCount=Math.Max(0,deviceCount),
+                    BootToken=String.IsNullOrWhiteSpace(bootToken)?null:bootToken.Trim(),
+                    ConfirmedAtUtc=DateTime.UtcNow.ToString("o")
+                };
+                AtomicText.Write(path,UpdateJson.Text(record));
+                return true;
+            }catch(Exception ex){
+                SafeDiagnostic.Transition("update_health","write_failed:"+ex.GetType().Name);
+                return false;
+            }
+        }
+        internal static UpdateHealthRecord TryRead(string dataDirectory){
+            if(String.IsNullOrWhiteSpace(dataDirectory))return null;
+            try{
+                string path=HealthPath(dataDirectory);
+                if(!File.Exists(path))return null;
+                UpdatePaths.NoLinks(path);
+                var record=UpdateJson.ReadFile<UpdateHealthRecord>(path,65536);
+                if(record==null||record.Schema!=1||record.Pid<=0)return null;
+                return record;
+            }catch(Exception ex){
+                SafeDiagnostic.Transition("update_health","read_failed:"+ex.GetType().Name);
+                return null;
+            }
+        }
+        internal static bool IsValid(UpdateHealthRecord record,string expectedExecutable,string expectedVersion,int expectedPid,string expectedBootToken=null){
+            if(record==null||record.Schema!=1||!record.UiLoopAlive||!record.EngineReady)return false;
+            if(record.Pid!=expectedPid||!String.Equals(record.Version,expectedVersion,StringComparison.Ordinal))return false;
+            if(String.IsNullOrWhiteSpace(record.ExecutablePath)||String.IsNullOrWhiteSpace(expectedExecutable))return false;
+            string actualExe=Path.GetFullPath(record.ExecutablePath).TrimEnd('\\','/');
+            string targetExe=Path.GetFullPath(expectedExecutable).TrimEnd('\\','/');
+            if(!String.Equals(actualExe,targetExe,StringComparison.OrdinalIgnoreCase))return false;
+            if(!String.IsNullOrWhiteSpace(expectedBootToken)&&!String.Equals(record.BootToken,expectedBootToken,StringComparison.Ordinal))return false;
+            return true;
+        }
+        // 空载 IPC ready 探针：直接向 engine/server.py 发送 {"command":"ready"}，绝不枚举或打开硬件，允许 0 台设备。
+        internal static bool ProbePythonEngineReady(string installRoot,int timeoutMilliseconds=20000){
+            if(String.IsNullOrWhiteSpace(installRoot))return false;
+            string engineRoot=Path.Combine(installRoot,"engine");
+            string pythonExe=Path.Combine(engineRoot,"runtime","python.exe");
+            string serverPy=Path.Combine(engineRoot,"server.py");
+            if(!File.Exists(pythonExe)||!File.Exists(serverPy))return false;
+            Process proc=null;
+            try{
+                UpdatePaths.NoLinks(pythonExe);
+                UpdatePaths.NoLinks(serverPy);
+                var info=new ProcessStartInfo(pythonExe,"-I -B -u "+UpdateProcess.Quote(serverPy)) {
+                    WorkingDirectory=engineRoot,
+                    UseShellExecute=false,
+                    CreateNoWindow=true,
+                    WindowStyle=ProcessWindowStyle.Hidden,
+                    RedirectStandardInput=true,
+                    RedirectStandardOutput=true,
+                    RedirectStandardError=true,
+                    StandardOutputEncoding=Encoding.UTF8,
+                    StandardErrorEncoding=Encoding.UTF8
+                };
+                proc=Process.Start(info);
+                if(proc==null)return false;
+                proc.ErrorDataReceived+=delegate{};
+                proc.BeginErrorReadLine();
+                byte[] cmd=Encoding.ASCII.GetBytes("{\"command\":\"ready\",\"requestId\":1,\"generation\":1}\n");
+                proc.StandardInput.BaseStream.Write(cmd,0,cmd.Length);
+                proc.StandardInput.BaseStream.Flush();
+                var readTask=proc.StandardOutput.ReadLineAsync();
+                int budget=Math.Max(1000,Math.Min(DefaultGraceMilliseconds,timeoutMilliseconds));
+                if(!readTask.Wait(budget))return false;
+                string line=readTask.Result;
+                if(String.IsNullOrWhiteSpace(line)||line.Length>524288)return false;
+                var obj=UpdateJson.Read<Dictionary<string,object>>(Encoding.UTF8.GetBytes(line),true);
+                if(obj==null)return false;
+                object schemaObj,readyObj,errorObj;
+                if(!obj.TryGetValue("schema",out schemaObj)||Convert.ToInt32(schemaObj)!=2)return false;
+                if(!obj.TryGetValue("ready",out readyObj)||!(readyObj is bool)||!(bool)readyObj)return false;
+                if(obj.TryGetValue("error",out errorObj)&&errorObj is string&&!String.IsNullOrEmpty((string)errorObj))return false;
+                return true;
+            }catch(Exception ex){
+                SafeDiagnostic.Transition("update_health","engine_ready_probe:"+ex.GetType().Name);
+                return false;
+            }finally{
+                if(proc!=null){
+                    try{proc.StandardInput.BaseStream.Close();}catch(Exception ex){SafeDiagnostic.Transition("update_health","probe_stdin_close:"+ex.GetType().Name);}
+                    try{if(!proc.HasExited&&!proc.WaitForExit(3000)){proc.Kill();proc.WaitForExit(2000);}}catch(Exception ex){SafeDiagnostic.Transition("update_health","probe_exit:"+ex.GetType().Name);}
+                    proc.Dispose();
+                }
+            }
+        }
+    }
+
     internal sealed class UpdateProcess:IUpdateInstaller {
         readonly string executable,dataDirectory,root;
         internal UpdateProcess(string exe,string data){

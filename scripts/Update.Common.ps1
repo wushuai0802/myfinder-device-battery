@@ -39,8 +39,15 @@ function Wait-DeviceBatteryUpdateParent([int]$ParentId,[string]$ParentStartUtc,[
 
 function Confirm-DeviceBatteryUpdatePackage([string]$Executable,[string]$WorkDirectory,[string]$Version) {
     $package=Join-Path $WorkDirectory 'verified'
-    $arguments=@('--verify-update-package',(Join-Path $WorkDirectory ('myfinder-device-battery-v'+$Version+'-windows-x64.zip')),
-        (Join-Path $WorkDirectory 'SHA256SUMS.txt'),(Join-Path $WorkDirectory 'SHA256SUMS.txt.sig'),$Version,$package)
+    $zipPath=Join-Path $WorkDirectory ('myfinder-device-battery-v'+$Version+'-windows-x64.zip')
+    $sumsPath=Join-Path $WorkDirectory 'SHA256SUMS.txt'
+    $sumsSigPath=Join-Path $WorkDirectory 'SHA256SUMS.txt.sig'
+    $manifestSigPath=Join-Path $WorkDirectory 'package-manifest.json.sig'
+    if((Test-Path -LiteralPath $manifestSigPath -PathType Leaf) -and -not (Test-Path -LiteralPath $sumsPath -PathType Leaf)) {
+        $arguments=@('--verify-local-zip',$zipPath,$Version,$package,$manifestSigPath)
+    } else {
+        $arguments=@('--verify-update-package',$zipPath,$sumsPath,$sumsSigPath,$Version,$package)
+    }
     $info=New-Object Diagnostics.ProcessStartInfo
     $info.FileName=$Executable;$info.Arguments=(@($arguments|ForEach-Object {ConvertTo-DeviceBatteryUpdateArgument $_}) -join ' ')
     $info.UseShellExecute=$false;$info.CreateNoWindow=$true;$info.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
@@ -57,12 +64,219 @@ function Invoke-DeviceBatteryUpdateInstaller([string]$Package,[string]$InstallDi
     & (Join-Path $Package 'scripts\Install-Startup.ps1') -InstallDirectory $InstallDirectory -DataDirectory $DataDirectory -PreserveStartup
 }
 
-function Start-DeviceBatteryUpdatedApp([string]$Executable,[int]$ObserveMilliseconds=1500) {
-    $proc=Start-Process -FilePath $Executable -ArgumentList '--show-updated' -WorkingDirectory (Split-Path -Parent $Executable) -PassThru -ErrorAction Stop
+function Test-DeviceBatteryHealthSignal([string]$HealthPath,[string]$Executable,[string]$ExpectedVersion,[int]$ProcessId,[string]$ExpectedBootToken='') {
     try {
-        if($proc -and $proc.WaitForExit($ObserveMilliseconds) -and $proc.ExitCode -ne 0) {
-            throw ('The updated application exited unexpectedly with code '+$proc.ExitCode+'.')
+        if(-not (Test-Path -LiteralPath $HealthPath -PathType Leaf)){return $false}
+        $item=Get-Item -LiteralPath $HealthPath -Force
+        if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0 -or $item.Length -le 0 -or $item.Length -gt 65536){return $false}
+        $raw=[IO.File]::ReadAllText($HealthPath,(New-Object Text.UTF8Encoding($false)))
+        $doc=$raw | ConvertFrom-Json
+        if($null -eq $doc -or $doc.schema -ne 1){return $false}
+        if($doc.uiLoopAlive -ne $true -or $doc.engineReady -ne $true){return $false}
+        if([string]$doc.version -cne $ExpectedVersion){return $false}
+        if([int]$doc.pid -ne $ProcessId){return $false}
+        $expectedFull=[IO.Path]::GetFullPath($Executable).TrimEnd([char]92)
+        $actualFull=[IO.Path]::GetFullPath([string]$doc.executablePath).TrimEnd([char]92)
+        if($actualFull -ine $expectedFull){return $false}
+        if(-not [string]::IsNullOrWhiteSpace($ExpectedBootToken) -and ([string]$doc.bootToken -cne $ExpectedBootToken)){return $false}
+        return $true
+    }catch{return $false}
+}
+
+function Register-DeviceBatteryBootFailure([string]$DataDirectory,[string]$Version,[string]$Reason) {
+    $path=Join-Path $DataDirectory 'update-boot-failures.json'
+    $count=1
+    try {
+        if(Test-Path -LiteralPath $path -PathType Leaf){
+            $item=Get-Item -LiteralPath $path -Force
+            if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and $item.Length -le 16384){
+                $prev=Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json
+                if($prev -and ([string]$prev.version -ceq $Version) -and ($prev.consecutiveFailures -is [ValueType])){
+                    $count=[int]$prev.consecutiveFailures+1
+                }
+            }
         }
+    }catch{}
+    $record=[ordered]@{schema=1;version=$Version;consecutiveFailures=$count;lastReason=$Reason;updatedAtUtc=[DateTime]::UtcNow.ToString('o')}
+    try{Write-DeviceBatteryTextAtomic $path ($record|ConvertTo-Json)}catch{try{Write-DeviceBatteryUpdateLogLine $DataDirectory 'boot-failure-write-error' $Version $_.Exception.Message}catch{}}
+    return $count
+}
+
+function Clear-DeviceBatteryBootFailure([string]$DataDirectory) {
+    $path=Join-Path $DataDirectory 'update-boot-failures.json'
+    try {
+        if(Test-Path -LiteralPath $path -PathType Leaf){
+            $item=Get-Item -LiteralPath $path -Force
+            if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0){
+                Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }catch{}
+}
+
+function Backup-DeviceBatteryStableInstallation([string]$InstallDirectory,[string]$DataDirectory,[string]$SnapshotRoot) {
+    $root=[IO.Path]::GetFullPath($InstallDirectory).TrimEnd([char]92)
+    $receipt=Read-DeviceBatteryReceipt $DataDirectory
+    if($null -eq $receipt -or $receipt.Schema -ne 2){return $null}
+    if([IO.Path]::GetFullPath([string]$receipt.InstallDirectory).TrimEnd([char]92) -ine $root){return $null}
+    $payloadRoot=Join-Path $SnapshotRoot 'payload'
+    New-Item -ItemType Directory -Path $payloadRoot -Force | Out-Null
+    $copied=New-Object 'System.Collections.Generic.List[string]'
+    foreach($entry in @($receipt.Files)) {
+        $rel=[string]$entry.path
+        $src=Resolve-DeviceBatteryPayloadPath $root $rel
+        if(-not (Test-Path -LiteralPath $src -PathType Leaf)){continue}
+        $dst=Resolve-DeviceBatteryPayloadPath $payloadRoot $rel
+        New-Item -ItemType Directory -Path (Split-Path -Parent $dst) -Force | Out-Null
+        Copy-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop
+        $copied.Add($rel)
+    }
+    foreach($meta in @('.myfinder-device-battery-install.json','package-manifest.json')) {
+        $metaSrc=Join-Path $root $meta
+        if(Test-Path -LiteralPath $metaSrc -PathType Leaf){
+            $metaItem=Get-Item -LiteralPath $metaSrc -Force
+            if(($metaItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0){
+                Copy-Item -LiteralPath $metaSrc -Destination (Join-Path $SnapshotRoot $meta) -Force -ErrorAction Stop
+            }
+        }
+    }
+    $receiptSrc=Join-Path $DataDirectory 'install.json'
+    if(Test-Path -LiteralPath $receiptSrc -PathType Leaf){
+        Copy-Item -LiteralPath $receiptSrc -Destination (Join-Path $SnapshotRoot 'install.json') -Force -ErrorAction Stop
+    }
+    return [pscustomobject]@{
+        SnapshotRoot=$SnapshotRoot
+        PayloadRoot=$payloadRoot
+        Version=[string]$receipt.Version
+        InstallDirectory=$root
+        Files=$copied.ToArray()
+    }
+}
+
+function Restore-DeviceBatteryStableInstallation($Snapshot,[string]$DataDirectory) {
+    if($null -eq $Snapshot -or [string]::IsNullOrWhiteSpace($Snapshot.SnapshotRoot)){return $false}
+    $root=$Snapshot.InstallDirectory
+    $newReceipt=try{Read-DeviceBatteryReceipt $DataDirectory}catch{$null}
+    # Remove any newly introduced owned files that did not belong to the previous stable snapshot.
+    if($newReceipt -and $newReceipt.Schema -eq 2 -and [IO.Path]::GetFullPath([string]$newReceipt.InstallDirectory).TrimEnd([char]92) -ieq $root){
+        $oldSet=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        foreach($f in @($Snapshot.Files)){$null=$oldSet.Add([string]$f)}
+        foreach($entry in @($newReceipt.Files)){
+            $rel=[string]$entry.path
+            if($oldSet.Contains($rel)){continue}
+            try{
+                $candidate=Resolve-DeviceBatteryPayloadPath $root $rel
+                if(Test-Path -LiteralPath $candidate -PathType Leaf){
+                    $item=Get-Item -LiteralPath $candidate -Force
+                    if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0){
+                        Remove-Item -LiteralPath $candidate -Force -ErrorAction SilentlyContinue
+                    }
+                }
+            }catch{}
+        }
+    }
+    foreach($rel in @($Snapshot.Files)) {
+        $src=Resolve-DeviceBatteryPayloadPath $Snapshot.PayloadRoot ([string]$rel)
+        $dst=Resolve-DeviceBatteryPayloadPath $root ([string]$rel)
+        if(-not (Test-Path -LiteralPath $src -PathType Leaf)){continue}
+        New-Item -ItemType Directory -Path (Split-Path -Parent $dst) -Force | Out-Null
+        Copy-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop
+    }
+    foreach($meta in @('.myfinder-device-battery-install.json','package-manifest.json')) {
+        $src=Join-Path $Snapshot.SnapshotRoot $meta
+        if(Test-Path -LiteralPath $src -PathType Leaf){
+            Copy-Item -LiteralPath $src -Destination (Join-Path $root $meta) -Force -ErrorAction Stop
+        }
+    }
+    $receiptBackup=Join-Path $Snapshot.SnapshotRoot 'install.json'
+    if(Test-Path -LiteralPath $receiptBackup -PathType Leaf){
+        $raw=[IO.File]::ReadAllText($receiptBackup,(New-Object Text.UTF8Encoding($false)))
+        Write-DeviceBatteryTextAtomic (Join-Path $DataDirectory 'install.json') $raw
+    }
+    return $true
+}
+
+function Stop-DeviceBatteryUnhealthyProcess($Process,[string]$Executable) {
+    if($null -eq $Process){return}
+    try {
+        if($Process.HasExited){return}
+        # First request a graceful exit so settings/IPC close cleanly.
+        try {
+            $exitInfo=New-Object Diagnostics.ProcessStartInfo
+            $exitInfo.FileName=$Executable;$exitInfo.Arguments='--exit'
+            $exitInfo.UseShellExecute=$false;$exitInfo.CreateNoWindow=$true;$exitInfo.WindowStyle=[Diagnostics.ProcessWindowStyle]::Hidden
+            $exitProc=[Diagnostics.Process]::Start($exitInfo)
+            if($exitProc){try{$null=$exitProc.WaitForExit(3000)}finally{$exitProc.Dispose()}}
+        }catch{}
+        if($Process.WaitForExit(3000)){return}
+        # Only terminate the exact child process started by this updater if it still failed to exit.
+        try {
+            if(-not $Process.HasExited -and $Process.MainModule.FileName -ieq [IO.Path]::GetFullPath($Executable)){
+                $Process.Kill()
+                $null=$Process.WaitForExit(5000)
+            }
+        }catch{}
+    }catch{}
+}
+
+function Start-DeviceBatteryUpdatedApp([string]$Executable,[int]$ObserveMilliseconds=1500,[string]$DataDirectory='',[string]$ExpectedVersion='',[int]$HealthTimeoutMilliseconds=25000) {
+    $useHealthHandshake=(-not [string]::IsNullOrWhiteSpace($DataDirectory)) -and (-not [string]::IsNullOrWhiteSpace($ExpectedVersion))
+    $bootToken=if($useHealthHandshake){[Guid]::NewGuid().ToString('N')}else{''}
+    $healthPath=if($useHealthHandshake){Join-Path $DataDirectory 'update-health.json'}else{''}
+    if($useHealthHandshake -and (Test-Path -LiteralPath $healthPath -PathType Leaf)){
+        try {
+            $hItem=Get-Item -LiteralPath $healthPath -Force
+            if(($hItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0){Remove-Item -LiteralPath $healthPath -Force -ErrorAction SilentlyContinue}
+        }catch{}
+    }
+    $prevToken=$env:MYFINDER_UPDATE_HEALTH_TOKEN
+    $prevDataDir=$env:MYFINDER_DATA_DIR
+    try {
+        if($useHealthHandshake){
+            $env:MYFINDER_UPDATE_HEALTH_TOKEN=$bootToken
+            $env:MYFINDER_DATA_DIR=$DataDirectory
+        }
+        $proc=Start-Process -FilePath $Executable -ArgumentList '--show-updated' -WorkingDirectory (Split-Path -Parent $Executable) -PassThru -ErrorAction Stop
+    } finally {
+        if($useHealthHandshake){
+            $env:MYFINDER_UPDATE_HEALTH_TOKEN=$prevToken
+            $env:MYFINDER_DATA_DIR=$prevDataDir
+        }
+    }
+    try {
+        if($null -eq $proc){return}
+        if(-not $useHealthHandshake){
+            if($proc.WaitForExit($ObserveMilliseconds) -and $proc.ExitCode -ne 0) {
+                throw ('The updated application exited unexpectedly with code '+$proc.ExitCode+'.')
+            }
+            return
+        }
+        $timeoutMs=[Math]::Max(500,$HealthTimeoutMilliseconds)
+        $clock=[Diagnostics.Stopwatch]::StartNew()
+        while($clock.ElapsedMilliseconds -lt $timeoutMs) {
+            if(Test-DeviceBatteryHealthSignal $healthPath $Executable $ExpectedVersion $proc.Id $bootToken){
+                if(-not $proc.HasExited -or $proc.ExitCode -eq 0){
+                    Clear-DeviceBatteryBootFailure $DataDirectory
+                    return
+                }
+            }
+            if($proc.HasExited){
+                if(Test-DeviceBatteryHealthSignal $healthPath $Executable $ExpectedVersion $proc.Id $bootToken){
+                    if($proc.ExitCode -eq 0){
+                        Clear-DeviceBatteryBootFailure $DataDirectory
+                        return
+                    }
+                }
+                throw ('The updated application exited before completing UI and engine ready handshake (exit code '+$proc.ExitCode+').')
+            }
+            Start-Sleep -Milliseconds 100
+        }
+        if(Test-DeviceBatteryHealthSignal $healthPath $Executable $ExpectedVersion $proc.Id $bootToken){
+            Clear-DeviceBatteryBootFailure $DataDirectory
+            return
+        }
+        Stop-DeviceBatteryUnhealthyProcess $proc $Executable
+        throw ('The updated application did not confirm UI and Python engine ready handshake within '+([Math]::Round($timeoutMs/1000.0,1))+'s.')
     } finally { if($proc){ $proc.Dispose() } }
 }
 
@@ -102,7 +316,7 @@ function Write-DeviceBatteryTextAtomic([string]$Path,[string]$Content) {
     $full=[IO.Path]::GetFullPath($Path)
     $parent=Split-Path -Parent $full
     if(-not [string]::IsNullOrEmpty($parent)){New-Item -ItemType Directory -Path $parent -Force|Out-Null}
-    $temporary=$full+'.'+[Guid]::NewGuid().ToString('N')+'.tmp'
+    $temporary=$full+'.'+[Guid]::NewGuid().ToString('N').Substring(0,8)+'.tmp'
     try {
         [IO.File]::WriteAllText($temporary,$Content,(New-Object Text.UTF8Encoding($false)))
         Move-DeviceBatteryFileAtomic $temporary $full
@@ -158,7 +372,7 @@ function Remove-DeviceBatteryUpdateWork([string]$WorkDirectory) {
 }
 
 function Invoke-DeviceBatteryUpdate {
-    param([string]$Executable,[string]$DataDirectory,[string]$Version,[string]$WorkDirectory,[int]$ParentId,[string]$ParentStartUtc,[string]$TargetInstallDirectory='',[switch]$PortableInstall)
+    param([string]$Executable,[string]$DataDirectory,[string]$Version,[string]$WorkDirectory,[int]$ParentId,[string]$ParentStartUtc,[string]$TargetInstallDirectory='',[switch]$PortableInstall,[int]$HealthTimeoutMilliseconds=25000)
     $work=Assert-DeviceBatteryUpdateWork $DataDirectory $WorkDirectory $Version
     $installDirectory=(Split-Path -Parent (Split-Path -Parent ([IO.Path]::GetFullPath($Executable)))).TrimEnd([char]92)
     $targetDirectory=$installDirectory
@@ -167,6 +381,7 @@ function Invoke-DeviceBatteryUpdate {
     $installerApplied=$false
     $oldReceiptPath=Join-Path $DataDirectory 'install.json'
     $oldReceiptRaw=$null
+    $stableSnapshot=$null
     try {
         if($PortableInstall) {
             if([string]::IsNullOrWhiteSpace($TargetInstallDirectory)){throw 'Portable update installation requires an explicit target installation directory.'}
@@ -212,6 +427,14 @@ function Invoke-DeviceBatteryUpdate {
             }
         }
         $package=Confirm-DeviceBatteryUpdatePackage $Executable $work $Version
+        if(-not $PortableInstall -and -not $migrating) {
+            try {
+                $stableSnapshot=Backup-DeviceBatteryStableInstallation $installDirectory $DataDirectory (Join-Path $work 'rollback-snapshot')
+            } catch {
+                Write-DeviceBatteryUpdateLogLine $DataDirectory 'snapshot-warn' $Version $_.Exception.Message
+                $stableSnapshot=$null
+            }
+        }
         $null=Invoke-DeviceBatteryUpdateInstaller $package $targetDirectory $DataDirectory
         $installerApplied=$true
         $newReceipt=Read-DeviceBatteryReceipt $DataDirectory
@@ -220,7 +443,7 @@ function Invoke-DeviceBatteryUpdate {
         }
         $targetExecutable=Join-Path $targetDirectory 'outputs\AtkMouseBattery.exe'
         if(-not (Test-Path -LiteralPath $targetExecutable -PathType Leaf)){throw 'The updated application executable is missing.'}
-        Start-DeviceBatteryUpdatedApp $targetExecutable
+        Start-DeviceBatteryUpdatedApp $targetExecutable 1500 $DataDirectory $Version $HealthTimeoutMilliseconds
         Write-DeviceBatteryUpdateResult $DataDirectory 'success' $Version ''
         if($migrating -and -not $PortableInstall) {
             try {
@@ -234,11 +457,25 @@ function Invoke-DeviceBatteryUpdate {
         }
     }catch {
         $reason=$_.Exception.Message
-        if(($migrating -or $PortableInstall) -and $installerApplied -and $null -ne $oldReceiptRaw -and (Test-Path -LiteralPath $Executable -PathType Leaf)) {
-            try {
-                Write-DeviceBatteryTextAtomic $oldReceiptPath $oldReceiptRaw
-            } catch {
-                try { Write-DeviceBatteryUpdateLogLine $DataDirectory 'rollback-error' $Version $_.Exception.Message } catch {}
+        if($installerApplied) {
+            $failCount=Register-DeviceBatteryBootFailure $DataDirectory $Version $reason
+            if($null -ne $stableSnapshot) {
+                try {
+                    if(Restore-DeviceBatteryStableInstallation $stableSnapshot $DataDirectory) {
+                        $reason=$reason+' Automatic rollback restored previous stable version '+$stableSnapshot.Version+' (boot failure #'+$failCount+').'
+                        Write-DeviceBatteryUpdateLogLine $DataDirectory 'rollback' $Version ('Restored '+$stableSnapshot.Version+' after failure #'+$failCount)
+                    }
+                } catch {
+                    $reason=$reason+' Automatic rollback failed: '+$_.Exception.Message
+                    try { Write-DeviceBatteryUpdateLogLine $DataDirectory 'rollback-error' $Version $_.Exception.Message } catch {}
+                }
+            } elseif(($migrating -or $PortableInstall) -and $null -ne $oldReceiptRaw -and (Test-Path -LiteralPath $Executable -PathType Leaf)) {
+                try {
+                    Write-DeviceBatteryTextAtomic $oldReceiptPath $oldReceiptRaw
+                    $reason=$reason+' Restored previous installation receipt (boot failure #'+$failCount+').'
+                } catch {
+                    try { Write-DeviceBatteryUpdateLogLine $DataDirectory 'rollback-error' $Version $_.Exception.Message } catch {}
+                }
             }
         }
         try {

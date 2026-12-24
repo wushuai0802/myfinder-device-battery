@@ -1456,9 +1456,11 @@ namespace AtkBattery {
             transport=http;installer=runner;current=version;installDirectory=target;UpdatesDirectory=Path.GetFullPath(updatesDirectory);
         }
         internal void Install(UpdateRelease release,CancellationToken token,Action<long,long> progress,Action commit=null){InstallSigned(release,token,progress,UpdateTrust.PublicKeyXml,commit);}
+        internal string InstallLocalZip(string zipPath,CancellationToken token,Action<long,long> progress,Action commit=null){return InstallLocalZipSigned(zipPath,token,progress,UpdateTrust.PublicKeyXml,null,commit);}
 #if UPDATE_TESTS
         // This seam does not exist in the shipped binary. Tests never need the release private key.
         internal void InstallForTests(UpdateRelease release,CancellationToken token,Action<long,long> progress,string key,Action commit=null){InstallSigned(release,token,progress,key,commit);}
+        internal string InstallLocalZipForTests(string zipPath,CancellationToken token,Action<long,long> progress,string key,string backupKey=null,Action commit=null){return InstallLocalZipSigned(zipPath,token,progress,key,backupKey,commit);}
 #endif
         internal static Dictionary<string,long> RequiredSpaceBytes(string updatesDirectory,string tempDirectory,string installDirectory,long zipAssetSize){
             var required=new Dictionary<string,long>(StringComparer.OrdinalIgnoreCase);
@@ -1648,6 +1650,66 @@ namespace AtkBattery {
                 try{UpdatePaths.DeleteTree(work);}catch(Exception ex){SafeDiagnostic.Transition("updates","install_work_cleanup:"+ex.GetType().Name);}
                 try{if(Directory.Exists(versionDirectory)&&Directory.GetFileSystemEntries(versionDirectory).Length==0)Directory.Delete(versionDirectory);}catch(Exception ex){SafeDiagnostic.Transition("updates","install_dir_cleanup:"+ex.GetType().Name);}
             }}
+        }
+        string InstallLocalZipSigned(string zipPath,CancellationToken token,Action<long,long> progress,string key,string backupKey,Action commit){
+            if(String.IsNullOrWhiteSpace(zipPath))throw new InvalidDataException("Local update archive path is missing.");
+            token.ThrowIfCancellationRequested();
+            bool portableInstall=false;
+            if(!installer.IsStable(token)){
+                if(!AllowPortableInstall)throw new InvalidOperationException("Portable copies cannot be updated in place.");
+                portableInstall=true;
+            }
+            string fullZip=Path.GetFullPath(zipPath);
+            UpdatePaths.NoLinks(fullZip);
+            if(!File.Exists(fullZip))throw new FileNotFoundException("Local update archive was not found.",fullZip);
+            long zipSize=new FileInfo(fullZip).Length;
+            if(zipSize<1||zipSize>UpdateTrust.MaxDownloadBytes)throw new InvalidDataException("Invalid local update archive size.");
+            CheckSpace(zipSize);
+            if(progress!=null)progress(0,zipSize);
+            string stagingRoot=Path.Combine(UpdatesDirectory,"local-"+Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(stagingRoot);
+            string packageDir=Path.Combine(stagingRoot,"package");
+            string versionDirectory=null;
+            string work=null;
+            bool handedOff=false;
+            try{
+                var verified=UpdatePackageVerifier.VerifyAndExtractLocalZip(fullZip,packageDir,key,token,backupKey);
+                if(progress!=null)progress(zipSize,zipSize);
+                string version=verified.Version;
+                var targetVersion=UpdateVersion.Parse(version);
+                var installedVersion=UpdateVersion.Parse(current);
+                if(targetVersion.CompareTo(installedVersion)<=0){
+                    throw new InvalidDataException("Local update downgrade refused: "+version+" <= "+current);
+                }
+                token.ThrowIfCancellationRequested();
+                if(!portableInstall&&!installer.IsStable(token))throw new InvalidOperationException("The installation changed during local verification.");
+                versionDirectory=UpdatePaths.Resolve(UpdatesDirectory,version);
+                UpdatePaths.NoLinks(versionDirectory);
+                Directory.CreateDirectory(versionDirectory);
+                work=Path.Combine(versionDirectory,"run-"+Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(work);
+                string canonicalZip=Path.Combine(work,UpdateTrust.ZipName(version));
+                File.Copy(fullZip,canonicalZip,false);
+                if(verified.SignatureKind==UpdatePackageVerifier.LocalZipSignatureKind.ChecksumFile&&verified.ChecksumsBytes!=null&&verified.SignatureBytes!=null){
+                    File.WriteAllBytes(Path.Combine(work,"SHA256SUMS.txt"),verified.ChecksumsBytes);
+                    File.WriteAllBytes(Path.Combine(work,"SHA256SUMS.txt.sig"),verified.SignatureBytes);
+                }else if(verified.SignatureBytes!=null){
+                    File.WriteAllBytes(Path.Combine(work,"package-manifest.json.sig"),verified.SignatureBytes);
+                }
+                string workPackage=Path.Combine(work,"package");
+                Directory.Move(packageDir,workPackage);
+                if(commit!=null)commit();
+                token.ThrowIfCancellationRequested();
+                installer.Start(new PreparedUpdate {WorkDirectory=work,PackageDirectory=workPackage,InstallDirectory=installDirectory,Version=version,PortableInstall=portableInstall});
+                handedOff=true;
+                return version;
+            }finally{
+                try{if(Directory.Exists(stagingRoot))UpdatePaths.DeleteTree(stagingRoot);}catch(Exception ex){SafeDiagnostic.Transition("updates","local_stage_cleanup:"+ex.GetType().Name);}
+                if(!handedOff&&!String.IsNullOrEmpty(work)){
+                    try{UpdatePaths.DeleteTree(work);}catch(Exception ex){SafeDiagnostic.Transition("updates","local_work_cleanup:"+ex.GetType().Name);}
+                    try{if(!String.IsNullOrEmpty(versionDirectory)&&Directory.Exists(versionDirectory)&&Directory.GetFileSystemEntries(versionDirectory).Length==0)Directory.Delete(versionDirectory);}catch(Exception ex){SafeDiagnostic.Transition("updates","local_dir_cleanup:"+ex.GetType().Name);}
+                }
+            }
         }
         internal static void CleanStale(string updatesDirectory,DateTime now){
             if(String.IsNullOrWhiteSpace(updatesDirectory))return;

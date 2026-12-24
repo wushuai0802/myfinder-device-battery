@@ -271,7 +271,163 @@ namespace AtkBattery {
         internal static void ExtractAndValidate(string zipPath,string directory,string version,CancellationToken token){
             using(var input=new FileStream(zipPath,FileMode.Open,FileAccess.Read,FileShare.Read))ExtractAndValidateStream(input,directory,version,token);
         }
-        static void ExtractAndValidateStream(Stream input,string directory,string version,CancellationToken token){
+        internal enum LocalZipSignatureKind {ChecksumFile,EmbeddedManifest,SiblingManifest}
+        internal sealed class LocalZipVerification {
+            internal string Version;
+            internal string ZipSha256;
+            internal LocalZipSignatureKind SignatureKind;
+            internal byte[] ChecksumsBytes;
+            internal byte[] SignatureBytes;
+            internal bool EmbeddedManifestSignature;
+        }
+        static byte[] ReadZipEntryBounded(ZipArchiveEntry entry,int limit){
+            if(entry==null||entry.Length<=0||entry.Length>limit)throw new InvalidDataException("Archive metadata entry exceeds limit.");
+            using(var src=entry.Open())using(var ms=new MemoryStream()){
+                byte[] buf=new byte[8192];int n;
+                while((n=src.Read(buf,0,buf.Length))!=0){
+                    if(ms.Length+n>limit)throw new InvalidDataException("Archive metadata entry exceeds limit.");
+                    ms.Write(buf,0,n);
+                }
+                if(ms.Length!=entry.Length)throw new InvalidDataException("Truncated archive metadata entry.");
+                return ms.ToArray();
+            }
+        }
+        internal static LocalZipVerification VerifyAndExtractLocalZip(string zipPath,string directory,string publicKey,CancellationToken token,string backupPublicKey=null,string explicitSignaturePath=null){
+            if(String.IsNullOrWhiteSpace(zipPath))throw new InvalidDataException("Local update archive path is missing.");
+            if(!zipPath.EndsWith(".zip",StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Local update package must be a .zip file.");
+            string fullZip=Path.GetFullPath(zipPath);
+            UpdatePaths.NoLinks(fullZip);
+            if(!File.Exists(fullZip))throw new FileNotFoundException("Local update archive was not found.",fullZip);
+            string resolvedKey=String.IsNullOrWhiteSpace(publicKey)?UpdateTrust.PublicKeyXml:publicKey;
+            string resolvedBackup=backupPublicKey??UpdateTrust.ResolveBackupFor(resolvedKey);
+            string zipDir=Path.GetDirectoryName(fullZip)??"";
+            // Lock and read from the exact same open handle for hashing, metadata inspection, and extraction.
+            using(var input=new FileStream(fullZip,FileMode.Open,FileAccess.Read,FileShare.Read)){
+                if(input.Length<1||input.Length>UpdateTrust.MaxDownloadBytes)throw new InvalidDataException("Invalid local update archive size.");
+                string actualZipHash;
+                using(var sha=SHA256.Create()){
+                    actualZipHash=BitConverter.ToString(sha.ComputeHash(input)).Replace("-","").ToLowerInvariant();
+                }
+                token.ThrowIfCancellationRequested();
+                input.Position=0;
+                string detectedVersion;
+                byte[] manifestBytes=null;
+                byte[] embeddedManifestSig=null;
+                using(var inspect=new ZipArchive(input,ZipArchiveMode.Read,true)){
+                    if(inspect.Entries.Count==0||inspect.Entries.Count>10000)throw new InvalidDataException("Invalid archive entry count.");
+                    ZipArchiveEntry releaseEntry=null,manifestEntry=null,manifestSigEntry=null;
+                    foreach(var entry in inspect.Entries){
+                        token.ThrowIfCancellationRequested();
+                        if(entry.FullName.Equals("release.json",StringComparison.OrdinalIgnoreCase)){
+                            if(releaseEntry!=null)throw new InvalidDataException("Duplicate release.json in archive.");
+                            releaseEntry=entry;
+                        }else if(entry.FullName.Equals("package-manifest.json",StringComparison.OrdinalIgnoreCase)){
+                            if(manifestEntry!=null)throw new InvalidDataException("Duplicate package-manifest.json in archive.");
+                            manifestEntry=entry;
+                        }else if(entry.FullName.Equals("package-manifest.json.sig",StringComparison.OrdinalIgnoreCase)){
+                            if(manifestSigEntry!=null)throw new InvalidDataException("Duplicate package-manifest.json.sig in archive.");
+                            manifestSigEntry=entry;
+                        }
+                    }
+                    if(releaseEntry==null||manifestEntry==null)throw new InvalidDataException("Local archive is missing release.json or package-manifest.json.");
+                    var releaseMeta=UpdateJson.Read<UpdateReleaseIdentity>(ReadZipEntryBounded(releaseEntry,65536));
+                    if(releaseMeta==null||releaseMeta.Schema!=1||releaseMeta.AppId!=UpdateTrust.AppId)throw new InvalidDataException("Local archive release identity is invalid.");
+                    UpdateVersion.Parse(releaseMeta.Version);
+                    detectedVersion=releaseMeta.Version;
+                    manifestBytes=ReadZipEntryBounded(manifestEntry,2097152);
+                    if(manifestSigEntry!=null)embeddedManifestSig=ReadZipEntryBounded(manifestSigEntry,16384);
+                }
+
+                // Offline RSA signature verification (primary key + Wave 1 BackupPublicKeyXml fallback):
+                // 1) Explicit external signature (used by CLI re-verification),
+                // 2) Embedded package-manifest.json.sig inside the ZIP,
+                // 3) Companion SHA256SUMS.txt + SHA256SUMS.txt.sig beside the ZIP,
+                // 4) Companion package-manifest.json.sig beside the ZIP.
+                LocalZipSignatureKind sigKind=LocalZipSignatureKind.EmbeddedManifest;
+                byte[] verifiedSums=null;
+                byte[] verifiedSig=null;
+                bool signatureVerified=false;
+                Exception lastSigError=null;
+
+                if(!String.IsNullOrWhiteSpace(explicitSignaturePath)){
+                    string fullSig=Path.GetFullPath(explicitSignaturePath);
+                    UpdatePaths.NoLinks(fullSig);
+                    byte[] extSig=UpdateJson.ReadBytes(fullSig,16384);
+                    VerifySignature(manifestBytes,extSig,resolvedKey,resolvedBackup);
+                    sigKind=LocalZipSignatureKind.SiblingManifest;
+                    verifiedSig=extSig;
+                    signatureVerified=true;
+                }
+                if(!signatureVerified&&embeddedManifestSig!=null){
+                    try{
+                        VerifySignature(manifestBytes,embeddedManifestSig,resolvedKey,resolvedBackup);
+                        sigKind=LocalZipSignatureKind.EmbeddedManifest;
+                        verifiedSig=embeddedManifestSig;
+                        signatureVerified=true;
+                    }catch(Exception ex){lastSigError=ex;}
+                }
+                if(!signatureVerified&&!String.IsNullOrEmpty(zipDir)){
+                    string sumsPath=Path.Combine(zipDir,"SHA256SUMS.txt");
+                    string sumsSigPath=Path.Combine(zipDir,"SHA256SUMS.txt.sig");
+                    if(File.Exists(sumsPath)&&File.Exists(sumsSigPath)){
+                        try{
+                            byte[] sumsBytes=UpdateJson.ReadBytes(sumsPath,262144);
+                            byte[] sigBytes=UpdateJson.ReadBytes(sumsSigPath,16384);
+                            VerifySignature(sumsBytes,sigBytes,resolvedKey,resolvedBackup);
+                            string expectedName=UpdateTrust.ZipName(detectedVersion);
+                            string expectedHash=ExpectedHash(sumsBytes,expectedName);
+                            if(!actualZipHash.Equals(expectedHash,StringComparison.OrdinalIgnoreCase)){
+                                throw new InvalidDataException("Local archive SHA-256 does not match signed SHA256SUMS.txt.");
+                            }
+                            sigKind=LocalZipSignatureKind.ChecksumFile;
+                            verifiedSums=sumsBytes;
+                            verifiedSig=sigBytes;
+                            signatureVerified=true;
+                        }catch(Exception ex){lastSigError=ex;}
+                    }
+                }
+                if(!signatureVerified&&!String.IsNullOrEmpty(zipDir)){
+                    string siblingManifestSigPath=Path.Combine(zipDir,"package-manifest.json.sig");
+                    if(File.Exists(siblingManifestSigPath)){
+                        try{
+                            byte[] sigBytes=UpdateJson.ReadBytes(siblingManifestSigPath,16384);
+                            VerifySignature(manifestBytes,sigBytes,resolvedKey,resolvedBackup);
+                            sigKind=LocalZipSignatureKind.SiblingManifest;
+                            verifiedSig=sigBytes;
+                            signatureVerified=true;
+                        }catch(Exception ex){lastSigError=ex;}
+                    }
+                }
+                if(!signatureVerified){
+                    throw new InvalidDataException("Local archive offline signature verification failed.",lastSigError);
+                }
+
+                token.ThrowIfCancellationRequested();
+                input.Position=0;
+                ExtractAndValidateStream(input,directory,detectedVersion,token,allowManifestSignature:embeddedManifestSig!=null,preverifiedManifestBytes:manifestBytes);
+                return new LocalZipVerification {
+                    Version=detectedVersion,
+                    ZipSha256=actualZipHash,
+                    SignatureKind=sigKind,
+                    ChecksumsBytes=verifiedSums,
+                    SignatureBytes=verifiedSig,
+                    EmbeddedManifestSignature=embeddedManifestSig!=null
+                };
+            }
+        }
+        internal static int RunCliVerifyLocalZip(string[] args){
+            try{
+                if(args==null||(args.Length!=4&&args.Length!=5)||args[0]!="--verify-local-zip")return 1;
+                string zipPath=Path.GetFullPath(args[1]);
+                string expectedVersion=args[2];
+                string destination=Path.GetFullPath(args[3]);
+                string explicitSig=args.Length==5&&!String.IsNullOrWhiteSpace(args[4])?Path.GetFullPath(args[4]):null;
+                UpdateVersion.Parse(expectedVersion);
+                var result=VerifyAndExtractLocalZip(zipPath,destination,UpdateTrust.PublicKeyXml,CancellationToken.None,null,explicitSig);
+                return String.Equals(result.Version,expectedVersion,StringComparison.Ordinal)?0:1;
+            }catch(Exception){return 1;}
+        }
+        static void ExtractAndValidateStream(Stream input,string directory,string version,CancellationToken token,bool allowManifestSignature=false,byte[] preverifiedManifestBytes=null){
             if(String.IsNullOrWhiteSpace(directory))throw new InvalidDataException("Extraction directory is missing.");
             directory=Path.GetFullPath(directory);
             UpdateVersion.Parse(version);UpdatePaths.NoLinks(directory);if(Directory.Exists(directory)||File.Exists(directory))throw new InvalidDataException("Extraction requires a fresh directory.");
@@ -296,7 +452,7 @@ namespace AtkBattery {
                         }
                     }
                 }
-                ValidateDirectory(directory,version,token);
+                ValidateDirectory(directory,version,token,allowManifestSignature:allowManifestSignature,preverifiedManifestBytes:preverifiedManifestBytes);
             }catch{
                 try{UpdatePaths.DeleteTree(directory);}
                 catch(Exception cleanupError){SafeDiagnostic.Transition("update_validation","cleanup_extract:"+cleanupError.GetType().Name);}

@@ -7,6 +7,8 @@ using System.IO;
 using System.Net;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
+using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 using AtkBattery;
@@ -470,6 +472,167 @@ namespace AtkBatteryTray {
         }
     }
 
+    internal enum FeedbackPrecheckKind {OutdatedVersion,DeviceStatus,DriverConflict}
+    internal sealed class FeedbackPrecheckFinding {
+        internal readonly FeedbackPrecheckKind Kind;
+        internal readonly string Message;
+        internal FeedbackPrecheckFinding(FeedbackPrecheckKind kind,string message){Kind=kind;Message=message;}
+    }
+    internal static class FeedbackPrecheck {
+        static readonly Regex VidPidRegex=new Regex(@"\b([0-9A-Fa-f]{4}):([0-9A-Fa-f]{4})\b",RegexOptions.CultureInvariant);
+        static readonly string[][] KnownDriverKeywords={
+            new[]{"razer","Razer Synapse"},
+            new[]{"synapse","Razer Synapse"},
+            new[]{"logitech","Logitech G HUB"},
+            new[]{"g hub","Logitech G HUB"},
+            new[]{"ghub","Logitech G HUB"},
+            new[]{"hyperx","HyperX NGENUITY"},
+            new[]{"ngenuity","HyperX NGENUITY"},
+            new[]{"steelseries","SteelSeries GG"},
+            new[]{"corsair","Corsair iCUE"},
+            new[]{"icue","Corsair iCUE"},
+            new[]{"armoury","ASUS Armoury Crate"},
+            new[]{"rog","ASUS Armoury Crate"}
+        };
+        static string ResolveAppRoot(string explicitRoot){
+            if(!String.IsNullOrWhiteSpace(explicitRoot))return Path.GetFullPath(explicitRoot);
+            try{
+                string baseDir=AppDomain.CurrentDomain.BaseDirectory;
+                string parent=Path.GetDirectoryName(baseDir.TrimEnd('\\','/'));
+                if(!String.IsNullOrEmpty(parent)&&File.Exists(Path.Combine(parent,@"engine\compatibility.json")))return parent;
+                if(File.Exists(Path.Combine(baseDir,@"engine\compatibility.json")))return baseDir;
+                string cwd=Environment.CurrentDirectory;
+                if(!String.IsNullOrEmpty(cwd)&&File.Exists(Path.Combine(cwd,@"engine\compatibility.json")))return cwd;
+            }catch(Exception ex){
+                SafeDiagnostic.Transition("feedback_precheck","root_resolve:"+ex.GetType().Name);
+            }
+            return null;
+        }
+        static HashSet<string> CollectVidPids(FeedbackReport report,string description){
+            var set=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if(report!=null&&report.UnadaptedVidPids!=null){
+                for(int i=0;i<report.UnadaptedVidPids.Count;i++){
+                    string item=(report.UnadaptedVidPids[i]??"").Trim();
+                    if(VidPidRegex.IsMatch(item))set.Add(item.ToUpperInvariant());
+                }
+            }
+            string[] sources={report!=null?report.FullText:null,description};
+            for(int s=0;s<sources.Length;s++){
+                string text=sources[s];
+                if(String.IsNullOrEmpty(text))continue;
+                foreach(Match m in VidPidRegex.Matches(text)){
+                    set.Add((m.Groups[1].Value+":"+m.Groups[2].Value).ToUpperInvariant());
+                    if(set.Count>=12)break;
+                }
+            }
+            return set;
+        }
+        static void CheckOutdatedVersion(string currentVersion,string dataDirectory,List<FeedbackPrecheckFinding> findings){
+            if(String.IsNullOrWhiteSpace(currentVersion)||String.IsNullOrWhiteSpace(dataDirectory))return;
+            UpdateVersion currentParsed;
+            if(!UpdateVersion.TryParse(currentVersion.Trim(),out currentParsed))return;
+            try{
+                string statePath=Path.Combine(dataDirectory,"update-state.json");
+                if(!File.Exists(statePath))return;
+                UpdatePaths.NoLinks(statePath);
+                var state=UpdateJson.ReadFile<UpdateState>(statePath,65536);
+                if(state==null||state.AvailableRelease==null||String.IsNullOrWhiteSpace(state.AvailableRelease.Version))return;
+                UpdateVersion latestParsed;
+                if(!UpdateVersion.TryParse(state.AvailableRelease.Version.Trim(),out latestParsed))return;
+                if(latestParsed.CompareTo(currentParsed)>0){
+                    findings.Add(new FeedbackPrecheckFinding(
+                        FeedbackPrecheckKind.OutdatedVersion,
+                        Localization.Format("feedback.precheck.outdated","当前版本 {0} 已有更新版本 {1}，部分问题可能已在新版修复，建议先升级体验。",currentParsed.ToString(),latestParsed.ToString())));
+                }
+            }catch(Exception ex){
+                SafeDiagnostic.Transition("feedback_precheck","version_check:"+ex.GetType().Name);
+            }
+        }
+        [DataContract] sealed class PrecheckDeviceStatusEntry {
+            [DataMember(Name="status")] public string Status {get;set;}
+            [DataMember(Name="version")] public string Version {get;set;}
+            [DataMember(Name="note")] public string Note {get;set;}
+        }
+        [DataContract] sealed class PrecheckDeviceStatusFile {
+            [DataMember(Name="devices")] public Dictionary<string,PrecheckDeviceStatusEntry> Devices {get;set;}
+        }
+        static void CheckDeviceStatus(string root,HashSet<string> vidPids,List<FeedbackPrecheckFinding> findings){
+            if(String.IsNullOrEmpty(root)||vidPids.Count==0)return;
+            try{
+                string statusPath=Path.Combine(root,@".github\triage\device-status.json");
+                if(!File.Exists(statusPath))return;
+                UpdatePaths.NoLinks(statusPath);
+                var doc=UpdateJson.Read<PrecheckDeviceStatusFile>(UpdateJson.ReadBytes(statusPath,1048576),true);
+                if(doc==null||doc.Devices==null)return;
+                var lookup=new Dictionary<string,PrecheckDeviceStatusEntry>(doc.Devices,StringComparer.OrdinalIgnoreCase);
+                foreach(string vidPid in vidPids){
+                    PrecheckDeviceStatusEntry entry;
+                    if(!lookup.TryGetValue(vidPid,out entry)||entry==null)continue;
+                    string status=String.IsNullOrWhiteSpace(entry.Status)?"known":entry.Status.Trim();
+                    string ver=(entry.Version??"").Trim();
+                    string note=(entry.Note??"").Trim();
+                    string tag=String.IsNullOrWhiteSpace(ver)?status:(status+" "+ver);
+                    findings.Add(new FeedbackPrecheckFinding(
+                        FeedbackPrecheckKind.DeviceStatus,
+                        Localization.Format("feedback.precheck.device_status","设备 {0}（{1}）：{2}",vidPid,tag,UpdateDialog.SafeTruncate(note,140))));
+                    if(findings.Count>=4)return;
+                }
+            }catch(Exception ex){
+                SafeDiagnostic.Transition("feedback_precheck","device_status:"+ex.GetType().Name);
+            }
+        }
+        static void CheckCompatibilityHints(string root,HashSet<string> vidPids,string combinedText,List<FeedbackPrecheckFinding> findings){
+            if(String.IsNullOrEmpty(combinedText)&&vidPids.Count==0)return;
+            var matchedDrivers=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if(!String.IsNullOrEmpty(combinedText)){
+                for(int i=0;i<KnownDriverKeywords.Length;i++){
+                    if(combinedText.IndexOf(KnownDriverKeywords[i][0],StringComparison.OrdinalIgnoreCase)>=0){
+                        matchedDrivers.Add(KnownDriverKeywords[i][1]);
+                    }
+                }
+            }
+            if(!String.IsNullOrEmpty(root)&&vidPids.Count>0){
+                try{
+                    string compatPath=Path.Combine(root,@"engine\compatibility.json");
+                    if(File.Exists(compatPath)){
+                        UpdatePaths.NoLinks(compatPath);
+                        string raw=Encoding.UTF8.GetString(UpdateJson.ReadBytes(compatPath,2097152));
+                        foreach(string vidPid in vidPids){
+                            int idx=raw.IndexOf(vidPid,StringComparison.OrdinalIgnoreCase);
+                            if(idx<0)continue;
+                            int windowStart=Math.Max(0,idx-260);
+                            int windowLen=Math.Min(raw.Length-windowStart,640);
+                            string slice=raw.Substring(windowStart,windowLen);
+                            if(slice.IndexOf("driverCoexistence",StringComparison.OrdinalIgnoreCase)>=0
+                                ||slice.IndexOf("独占",StringComparison.OrdinalIgnoreCase)>=0
+                                ||slice.IndexOf("驱动",StringComparison.OrdinalIgnoreCase)>=0){
+                                matchedDrivers.Add(vidPid);
+                            }
+                        }
+                    }
+                }catch(Exception ex){
+                    SafeDiagnostic.Transition("feedback_precheck","compat_check:"+ex.GetType().Name);
+                }
+            }
+            foreach(string driver in matchedDrivers){
+                findings.Add(new FeedbackPrecheckFinding(
+                    FeedbackPrecheckKind.DriverConflict,
+                    Localization.Format("feedback.precheck.driver_hint","已知兼容提示（{0}）：若同时运行厂商驱动软件可能独占 HID 接口，建议先退出厂商驱动后刷新重试。",driver)));
+                if(findings.Count>=4)return;
+            }
+        }
+        internal static FeedbackPrecheckFinding[] Evaluate(string currentVersion,string dataDirectory,string appRoot,FeedbackReport report,string userDescription){
+            var findings=new List<FeedbackPrecheckFinding>();
+            CheckOutdatedVersion(currentVersion,dataDirectory,findings);
+            string resolvedRoot=ResolveAppRoot(appRoot);
+            var vidPids=CollectVidPids(report,userDescription);
+            CheckDeviceStatus(resolvedRoot,vidPids,findings);
+            string combined=(report!=null?report.FullText:"")+"\n"+(userDescription??"");
+            CheckCompatibilityHints(resolvedRoot,vidPids,combined,findings);
+            return findings.ToArray();
+        }
+    }
+
     internal sealed class FeedbackForm:ThemedDialog {
         readonly FeedbackReport report;readonly FeedbackClient client;readonly FeedbackSession session;readonly string relay;readonly FeedbackReplies replies;
         readonly Action<string> copy,open;readonly Func<string,bool> confirm;
@@ -482,15 +645,22 @@ namespace AtkBatteryTray {
         bool draftReady,draftTimerDisposed;
         string draftInitialCategory;
         readonly TextBox difference = new TextBox { Name="BatteryComparisonDifference", AccessibleName="相差百分比", MaxLength=3, TextAlign=HorizontalAlignment.Right };
-        readonly Label remaining=new Label(),status=new Label();
-        readonly ThemedButton submit,cancel,fallback,copyReport,view,mine;
+        readonly Label remaining=new Label(),status=new Label(),precheckTitle=new Label(),precheckBody=new Label();
+        readonly ThemedSection precheckCard;
+        readonly ThemedButton submit,cancel,fallback,copyReport,view,mine,dismissPrecheck;
         readonly FeedbackActionBar actionBar;
+        readonly string precheckDataDirectory,precheckAppRoot,precheckVersion,defaultSubmitText;
+        bool precheckDismissed,hasPrecheckFindings;
         readonly object pendingGate=new object();
         CancellationTokenSource pending;FeedbackResult receipt;bool busy,inputError,adaptationUserToggled,suppressAdaptationToggle,adaptationCollected;
         string cachedAdaptationJson;
         internal string SelectedCategory {get{return categories.SelectedValue??"other";}}
-        internal FeedbackForm(FeedbackReport snapshot,bool deviceMissing,bool dark,Action<string> copyText=null,Action<string> openLink=null,string address=null,IFeedbackTransport transport=null,FeedbackSession history=null,Func<string,bool> confirmation=null,FeedbackReplies feedbackReplies=null,Action<long> openMyFeedback=null,Func<int,IList<string>,string> collectAdaptationEvidence=null,string initialDescription=null):base(dark){
+        internal bool PrecheckVisible {get{return precheckCard!=null&&precheckCard.Visible;}}
+        internal FeedbackForm(FeedbackReport snapshot,bool deviceMissing,bool dark,Action<string> copyText=null,Action<string> openLink=null,string address=null,IFeedbackTransport transport=null,FeedbackSession history=null,Func<string,bool> confirmation=null,FeedbackReplies feedbackReplies=null,Action<long> openMyFeedback=null,Func<int,IList<string>,string> collectAdaptationEvidence=null,string initialDescription=null,string precheckDataDir=null,string precheckRootDir=null,string precheckVersionOverride=null):base(dark){
             report=snapshot;relay=address??FeedbackRelay.Url;session=history??FeedbackSession.Current;openHistory=openMyFeedback;
+            precheckDataDirectory=precheckDataDir??DeviceSettings.DataDirectory;
+            precheckAppRoot=precheckRootDir;
+            precheckVersion=precheckVersionOverride??AppRuntime.Version;
             adaptationCollector=collectAdaptationEvidence??AdaptationEvidence.CollectCompactForReport;
             copy=copyText??Clipboard.SetText;open=openLink??delegate(string url){using(Process.Start(new ProcessStartInfo(url) {UseShellExecute=true})){}};
             confirm=confirmation??delegate(string question){return ThemedMessage.Show(this,"反馈问题",question,MessageBoxButtons.YesNo,MessageBoxDefaultButton.Button2)==DialogResult.Yes;};
@@ -508,8 +678,8 @@ namespace AtkBatteryTray {
                 bool modal=Modal;Close();
                 if(!modal)OpenRequestedHistory();
             };
-            var layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=6,Margin=Padding.Empty};layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-            for(int i=0;i<6;i++)layout.RowStyles.Add(new RowStyle(i==1?SizeType.Percent:SizeType.AutoSize,i==1?100:0));
+            var layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=7,Margin=Padding.Empty};layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+            for(int i=0;i<7;i++)layout.RowStyles.Add(new RowStyle(i==1?SizeType.Percent:SizeType.AutoSize,i==1?100:0));
             var typeCard=new ThemedSection(Theme) {Name="FeedbackTypeCard",Dock=DockStyle.Fill,Height=54};
             var typeTitle=Caption("类型",false,false,true);typeTitle.Dock=DockStyle.Top;
             categories.Dock=DockStyle.Bottom;categories.Margin=Padding.Empty;
@@ -649,8 +819,23 @@ namespace AtkBatteryTray {
             notice.Dock=DockStyle.Fill;
             var noticeCard=new FeedbackNoticeSection(Theme,notice) {Name="FeedbackNoticeCard",Dock=DockStyle.Fill};
             layout.Controls.Add(noticeCard,0,4);
+            precheckCard=new ThemedSection(Theme) {Name="FeedbackPrecheckCard",Dock=DockStyle.Fill,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,Visible=false};
+            var precheckLayout=new TableLayoutPanel {Dock=DockStyle.Fill,AutoSize=true,ColumnCount=2,RowCount=2,Margin=Padding.Empty};
+            precheckLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+            precheckLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            precheckLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            precheckLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            precheckTitle.Name="FeedbackPrecheckTitle";precheckTitle.AutoSize=true;precheckTitle.Font=new Font(hint.Font,FontStyle.Bold);precheckTitle.BackColor=Theme.Card;precheckTitle.ForeColor=Theme.Accent;precheckTitle.Text=Localization.T("feedback.precheck.title","提交前本地排查提示（不阻断提交）");precheckTitle.Margin=Padding.Empty;
+            dismissPrecheck=new ThemedButton(Theme,ThemedButtonKind.Text) {Name="DismissPrecheck",Text=Localization.T("feedback.precheck.dismiss","知道了"),AutoSize=true,Margin=Padding.Empty};
+            dismissPrecheck.Click+=delegate{precheckDismissed=true;precheckCard.Visible=false;LayoutFooter();};
+            precheckBody.Name="FeedbackPrecheckBody";precheckBody.AutoSize=true;precheckBody.MaximumSize=new Size(480,0);precheckBody.Font=hint.Font;precheckBody.BackColor=Theme.Card;precheckBody.ForeColor=Theme.Foreground;precheckBody.Margin=new Padding(0,4,0,0);
+            precheckLayout.Controls.Add(precheckTitle,0,0);precheckLayout.Controls.Add(dismissPrecheck,1,0);
+            precheckLayout.Controls.Add(precheckBody,0,1);precheckLayout.SetColumnSpan(precheckBody,2);
+            precheckCard.Controls.Add(precheckLayout);
+            layout.Controls.Add(precheckCard,0,5);
             status.Name="FeedbackStatus";status.AutoSize=true;status.Dock=DockStyle.Fill;status.Font=hint.Font;status.BackColor=Theme.Card;status.ForeColor=Theme.Foreground;status.Margin=new Padding(0,0,0,6);status.Visible=false;
-            submit.Name="SubmitFeedback";submit.Text=String.IsNullOrEmpty(relay)?"在浏览器中提交":"提交";submit.AutoSize=true;submit.MinimumSize=new Size(82,30);submit.Click+=delegate{Submit();};
+            defaultSubmitText=String.IsNullOrEmpty(relay)?"在浏览器中提交":"提交";
+            submit.Name="SubmitFeedback";submit.Text=defaultSubmitText;submit.AutoSize=true;submit.MinimumSize=new Size(82,30);submit.Click+=delegate{Submit();};
             cancel.Name="CancelFeedback";cancel.Text="取消";cancel.AutoSize=true;cancel.MinimumSize=new Size(82,30);cancel.Click+=delegate{Close();};
             fallback.Name="BrowserFallback";fallback.Text="改用浏览器提交";fallback.AutoSize=true;fallback.MinimumSize=new Size(132,30);fallback.Visible=false;fallback.Click+=delegate{if(ConfirmRepeat())OpenBrowser();};
             copyReport.Name="CopyFeedbackReport";copyReport.Text="复制报告";copyReport.AutoSize=true;copyReport.MinimumSize=new Size(82,30);copyReport.Visible=false;copyReport.Click+=delegate{CopyReport();};
@@ -661,7 +846,7 @@ namespace AtkBatteryTray {
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             footer.RowStyles.Add(new RowStyle(SizeType.AutoSize));footer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             footer.Controls.Add(status,0,0);footer.Controls.Add(actionBar,0,1);
-            layout.Controls.Add(footer,0,5);Controls.Add(layout);AcceptButton=submit;CancelButton=cancel;
+            layout.Controls.Add(footer,0,6);Controls.Add(layout);AcceptButton=submit;CancelButton=cancel;
             ConfigureLayout(layout,footer,delegate(int width){
                 int textWidth=Math.Max(1,width-descriptionCard.Padding.Horizontal);
                 int minimum=descriptionCard.Padding.Vertical;
@@ -669,10 +854,12 @@ namespace AtkBatteryTray {
                     minimum+=child.Margin.Vertical;
                     minimum+=child is ThemedTextBox?3*description.Font.Height+child.Padding.Vertical+4:child.GetPreferredSize(new Size(textWidth,0)).Height;
                 }
+                int precheckH=precheckCard.Visible?(precheckCard.GetPreferredSize(new Size(width,0)).Height+precheckCard.Margin.Vertical):0;
                 return typeCard.Height+typeCard.Margin.Vertical+minimum+descriptionCard.Margin.Vertical
                     +diagnosticCard.GetPreferredSize(new Size(width,0)).Height+diagnosticCard.Margin.Vertical
                     +imagesCard.GetPreferredSize(new Size(width,0)).Height+imagesCard.Margin.Vertical
-                    +noticeCard.GetPreferredSize(new Size(width,0)).Height+noticeCard.Margin.Vertical;
+                    +noticeCard.GetPreferredSize(new Size(width,0)).Height+noticeCard.Margin.Vertical
+                    +precheckH;
             });
             string initialCategory=FeedbackInput.DefaultCategory(deviceMissing);
             draftInitialCategory=initialCategory;draftReady=true;
@@ -680,10 +867,10 @@ namespace AtkBatteryTray {
             diagnostics.CheckedChanged+=delegate{InputChanged();};
             adaptationEvidence.CheckedChanged+=delegate{InputChanged();};
             imageStrip.ImagesChanged+=delegate{InputChanged();};
-            draftTimer.Tick+=delegate{if(IsDisposed||Disposing||draftTimerDisposed)return;draftTimer.Stop();SaveDraft();};
+            draftTimer.Tick+=delegate{if(IsDisposed||Disposing||draftTimerDisposed)return;draftTimer.Stop();SaveDraft();RefreshPrecheck();};
             FormClosed+=delegate{DisposeDraftTimer();};
-            Shown+=delegate{LayoutFooter();};
-            FormClosing+=delegate{draftTimer.Stop();AbortSubmission();if(receipt==null)FeedbackDraft.SaveIfChanged(SelectedCategory,description.Text,diagnostics.Checked,initialCategory,comparison.SelectedIndex,DifferenceValue,imageStrip.SnapshotAttachments(),adaptationEvidence.Checked,adaptationUserToggled);else FeedbackDraft.Clear();};UpdateValidation();
+            Shown+=delegate{RefreshPrecheck();LayoutFooter();};
+            FormClosing+=delegate{draftTimer.Stop();AbortSubmission();if(receipt==null)FeedbackDraft.SaveIfChanged(SelectedCategory,description.Text,diagnostics.Checked,initialCategory,comparison.SelectedIndex,DifferenceValue,imageStrip.SnapshotAttachments(),adaptationEvidence.Checked,adaptationUserToggled);else FeedbackDraft.Clear();};RefreshPrecheck();UpdateValidation();
         }
         protected override bool ProcessCmdKey(ref Message msg,Keys keyData){
             if(keyData==(Keys.Control|Keys.V)&&!busy&&receipt==null){
@@ -848,6 +1035,26 @@ namespace AtkBatteryTray {
         void SaveDraft(){
             if(IsDisposed||Disposing||!draftReady||receipt!=null)return;
             FeedbackDraft.SaveIfChanged(SelectedCategory,description.Text,diagnostics.Checked,draftInitialCategory,comparison.SelectedIndex,DifferenceValue,imageStrip.SnapshotAttachments(),adaptationEvidence.Checked,adaptationUserToggled);
+        }
+        internal void RefreshPrecheck(){
+            if(IsDisposed||Disposing||receipt!=null)return;
+            var findings=FeedbackPrecheck.Evaluate(precheckVersion,precheckDataDirectory,precheckAppRoot,report,description.Text);
+            hasPrecheckFindings=findings!=null&&findings.Length>0;
+            if(hasPrecheckFindings){
+                var sb=new StringBuilder();
+                for(int i=0;i<findings.Length;i++){
+                    if(i>0)sb.AppendLine();
+                    sb.Append("• ").Append(findings[i].Message);
+                }
+                precheckBody.Text=sb.ToString();
+                if(!precheckDismissed)precheckCard.Visible=true;
+                if(!String.IsNullOrEmpty(relay))submit.Text=Localization.T("feedback.precheck.submit_anyway","仍要提交反馈");
+            }else{
+                precheckBody.Text="";
+                precheckCard.Visible=false;
+                if(!String.IsNullOrEmpty(relay))submit.Text=defaultSubmitText;
+            }
+            if(actionBar!=null&&actionBar.Parent!=null)LayoutFooter();
         }
         void InputChanged(){
             if(IsDisposed||Disposing)return;

@@ -55,6 +55,11 @@ foreach ($res in $donateResources) {
 }
 & $compiler /nologo /target:winexe /platform:x64 /optimize+ /debug:pdbonly "/win32icon:$iconPath" "/win32manifest:$manifestPath" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:Accessibility.dll /reference:System.Runtime.Serialization.dll "/out:$(Join-Path $buildOutput 'AtkMouseBattery.exe')" $uiSources $assembly
 if ($LASTEXITCODE -ne 0) { throw 'Tray build failed.' }
+$launcherSource = Join-Path $PSScriptRoot 'launcher\MyFinderLauncher.cs'
+if (-not (Test-Path -LiteralPath $launcherSource -PathType Leaf)) { throw 'The root brand launcher source scripts/launcher/MyFinderLauncher.cs is missing.' }
+$launcherName = Get-DeviceBatteryLauncherName
+& $compiler /nologo /target:winexe /platform:x64 /optimize+ /debug:pdbonly "/win32icon:$iconPath" "/win32manifest:$manifestPath" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/out:$(Join-Path $buildOutput $launcherName)" $launcherSource $assembly
+if ($LASTEXITCODE -ne 0) { throw 'Brand launcher build failed.' }
 & (Join-Path $buildOutput 'AtkBatteryProbe.exe') --self-test
 if ($LASTEXITCODE -ne 0) { throw 'Offline tests failed.' }
 & (Join-Path $buildOutput 'AtkMouseBattery.exe') --preview $buildOutput
@@ -69,8 +74,11 @@ if (Test-Path -LiteralPath $skinPluginBuild -PathType Leaf) {
     & $skinPluginBuild -OutputDirectory $skinPluginOut
     if ($LASTEXITCODE -ne 0) { throw 'Transparent skin widget plugin build or tests failed.' }
 }
-$builtFiles = @('AtkMouseBattery.exe','AtkBatteryProbe.exe')
-$extraSources = @($donateExtraSources)
+$builtFiles = @('AtkMouseBattery.exe','AtkBatteryProbe.exe',$launcherName)
+$extraSources = @($donateExtraSources) + @([pscustomobject]@{
+    path = 'scripts/launcher/MyFinderLauncher.cs'
+    sha256 = (Get-FileHash -LiteralPath $launcherSource -Algorithm SHA256).Hash.ToLowerInvariant()
+})
 if (Test-Path -LiteralPath (Join-Path $skinPluginOut 'MyFinderSkinWidget.exe') -PathType Leaf) {
     $builtFiles += 'plugins/transparent-skin-widget/MyFinderSkinWidget.exe'
     $pluginRoot = Join-Path $projectRoot 'plugins\transparent-skin-widget'
