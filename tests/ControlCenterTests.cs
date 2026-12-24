@@ -7342,6 +7342,76 @@ static class ControlCenterTests {
         }
     }
 
+    static void Wp07ControlCenterUiLeapRegression() {
+        // 1. W3C open-ui Collision Flip & Shift: multi-monitor, negative-coordinate secondary screen, MyDockFinder top bar
+        var negMonitor = new Rectangle(-1920, -200, 1920, 1080);
+        var negWork = new Rectangle(-1920, -200, 1920, 1040);
+        var myDockTop = new Rectangle(-1920, -200, 1920, 36);
+        var safeNeg = PopoverCollisionPlacement.ComputeSafeWorkArea(negMonitor, negWork, myDockTop, 8);
+        Check(safeNeg.Left == -1912 && safeNeg.Top == -156 && safeNeg.Right == -8 && safeNeg.Bottom == 832,
+            "WP-07 safe work area respects negative-coordinate monitor and MyDockFinder top bar inset");
+
+        // Bottom-edge anchor flips above cleanly
+        var bottomAnchor = new Rectangle(-200, 790, 120, 32);
+        var popupSz = new Size(220, 180);
+        var flipped = PopoverCollisionPlacement.Place(bottomAnchor, popupSz, safeNeg, 4, true);
+        Check(flipped.Y + popupSz.Height <= bottomAnchor.Top, "WP-07 Collision Flip moves popover above bottom-edge anchor");
+        Check(flipped.X >= safeNeg.Left && flipped.X + popupSz.Width <= safeNeg.Right,
+            "WP-07 Collision Shift clamps horizontal overflow inside negative-coordinate display");
+
+        // Top-edge anchor below MyDockFinder stays below safe top
+        var topAnchor = new Rectangle(-1918, -160, 80, 28);
+        var shiftedTop = PopoverCollisionPlacement.Place(topAnchor, popupSz, safeNeg, 4, false);
+        Check(shiftedTop.Y >= safeNeg.Top && shiftedTop.X >= safeNeg.Left,
+            "WP-07 Collision Flip & Shift never overlaps MyDockFinder top bar or left screen edge");
+
+        // 2. Floating battery pill anti-collision anchors (wide keyboard/gamepad centered bottom apron vs mouse bottom-right)
+        var stage = new RectangleF(10f, 12f, 196f, 94f);
+        var kbPill = ControlCenterOverviewCard.ComputeFloatingPillRect(stage, "keyboard", 58f, 24f);
+        var gpPill = ControlCenterOverviewCard.ComputeFloatingPillRect(stage, "gamepad", 58f, 24f);
+        var msPill = ControlCenterOverviewCard.ComputeFloatingPillRect(stage, "mouse", 58f, 24f);
+        float stageCenter = stage.X + stage.Width / 2f;
+        Check(Math.Abs((kbPill.X + kbPill.Width / 2f) - stageCenter) < 2f, "wide keyboard anchors floating battery pill at centered bottom apron");
+        Check(Math.Abs((gpPill.X + gpPill.Width / 2f) - stageCenter) < 2f, "wide gamepad anchors floating battery pill at centered bottom apron");
+        Check(msPill.Right > kbPill.Right, "mouse anchors floating battery pill cleanly on bottom-right edge");
+
+        // 3. Light-mode transparent product stage renders clean cool-white gradient (no muddy dark gray fog)
+        using (var transparentMouse = new Bitmap(80, 48, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+        using (var lightCanvas = new Bitmap(220, 120, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+        using (var g = Graphics.FromImage(lightCanvas)) {
+            g.Clear(Color.White);
+            bool drew = CustomDeviceCardImageStore.TryDrawBitmapInStage(g, transparentMouse, true, stage, 8f, "contain", false, ThemePalette.For("ocean", false), false, false, 1f);
+            Check(drew, "light stage draws transparent product image with hover parallax");
+            Color topCenter = lightCanvas.GetPixel(108, 22);
+            Check(topCenter.R >= 238 && topCenter.G >= 242 && topCenter.B >= 246,
+                "light stage top-center stays crisp cool-white instead of muddy gray fog: " + topCenter);
+        }
+
+        // 4. Detail history chart high-contrast dual-axis crosshair hover renders cleanly
+        var now = DateTime.UtcNow;
+        var pts = new List<BatteryHistoryPoint> {
+            new BatteryHistoryPoint { TimestampMs = BatteryHistoryStore.ToUnixMs(now.AddHours(-6)), Percent = 92, Charging = false },
+            new BatteryHistoryPoint { TimestampMs = BatteryHistoryStore.ToUnixMs(now.AddHours(-3)), Percent = 76, Charging = false },
+            new BatteryHistoryPoint { TimestampMs = BatteryHistoryStore.ToUnixMs(now), Percent = 64, Charging = false }
+        };
+        using (var chart = new ControlCenterHistoryChart(ThemePalette.For("ocean", true), true, 1f, pts, 24L * 3600 * 1000, now, ThemePalette.LevelColor(64, true), 20)) {
+            chart.Size = new Size(360, 128);
+            using (var idleBmp = new Bitmap(360, 128))
+            using (var hoverBmp = new Bitmap(360, 128)) {
+                chart.DrawToBitmap(idleBmp, new Rectangle(0, 0, 360, 128));
+                chart.SetHoverSampleIndexForTest(1);
+                chart.DrawToBitmap(hoverBmp, new Rectangle(0, 0, 360, 128));
+                bool diff = false;
+                for (int y = 0; y < 128 && !diff; y += 2) {
+                    for (int x = 0; x < 360; x += 4) {
+                        if (idleBmp.GetPixel(x, y).ToArgb() != hoverBmp.GetPixel(x, y).ToArgb()) { diff = true; break; }
+                    }
+                }
+                Check(diff, "history chart dual-axis crosshair + Y-axis readout renders distinct snapped state");
+            }
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -7405,6 +7475,7 @@ static class ControlCenterTests {
         Run("Wave 3: P1-1 revoked 2FA clear, P2 contrast & 5-10m offline hint", Wave3HardeningAndPolishTests);
         Run("supporter upgrade button visibility and claim dialog prefill", SupporterUpgradeButtonAndPrefillRegression);
         Run("diagnostics support card scroll rebuild integrity without tearing", DiagnosticsSupportCardScrollRebuildIntegrityRegression);
+        Run("WP-07 collision flip-and-shift clamping, floating pill anti-collision, light stage contact shadow & crosshair", Wp07ControlCenterUiLeapRegression);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

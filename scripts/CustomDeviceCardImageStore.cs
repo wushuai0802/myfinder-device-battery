@@ -540,7 +540,7 @@ namespace AtkBatteryTray {
             }
         }
 
-        internal static bool TryDrawCardImage(Graphics g, string deviceKey, RectangleF stageRect, float cornerRadius, string fitOverride, bool dark, ThemePalette palette, bool isCharging, bool dimmed = false) {
+        internal static bool TryDrawCardImage(Graphics g, string deviceKey, RectangleF stageRect, float cornerRadius, string fitOverride, bool dark, ThemePalette palette, bool isCharging, bool dimmed = false, float hoverParallax = 0f) {
             if (g == null || String.IsNullOrWhiteSpace(deviceKey) || stageRect.Width <= 2f || stageRect.Height <= 2f) return false;
             AudioBindings pref;
             try { pref = DeviceSettings.Current; }
@@ -559,20 +559,22 @@ namespace AtkBatteryTray {
                 if (Cache.TryGetValue(norm, out entry) && entry != null) {
                     renderKeyPrefix = norm + "|" + entry.LastWriteTicks + "|" + entry.FileLength;
                 }
-                return TryDrawBitmapInStageLocked(g, bmp, hasTransparency, stageRect, cornerRadius, effectiveFit, dark, palette, isCharging, dimmed, renderKeyPrefix, norm);
+                return TryDrawBitmapInStageLocked(g, bmp, hasTransparency, stageRect, cornerRadius, effectiveFit, dark, palette, isCharging, dimmed, renderKeyPrefix, norm, hoverParallax);
             }
         }
 
-        internal static bool TryDrawBitmapInStage(Graphics g, Bitmap bmp, bool hasTransparency, RectangleF stageRect, float cornerRadius, string fitMode, bool dark, ThemePalette palette, bool isCharging, bool dimmed = false) {
-            return TryDrawBitmapInStageLocked(g, bmp, hasTransparency, stageRect, cornerRadius, fitMode, dark, palette, isCharging, dimmed, null, null);
+        internal static bool TryDrawBitmapInStage(Graphics g, Bitmap bmp, bool hasTransparency, RectangleF stageRect, float cornerRadius, string fitMode, bool dark, ThemePalette palette, bool isCharging, bool dimmed = false, float hoverParallax = 0f) {
+            return TryDrawBitmapInStageLocked(g, bmp, hasTransparency, stageRect, cornerRadius, fitMode, dark, palette, isCharging, dimmed, null, null, hoverParallax);
         }
 
-        static bool TryDrawBitmapInStageLocked(Graphics g, Bitmap bmp, bool hasTransparency, RectangleF stageRect, float cornerRadius, string fitMode, bool dark, ThemePalette palette, bool isCharging, bool dimmed, string renderKeyPrefix, string sourcePathKey) {
+        static bool TryDrawBitmapInStageLocked(Graphics g, Bitmap bmp, bool hasTransparency, RectangleF stageRect, float cornerRadius, string fitMode, bool dark, ThemePalette palette, bool isCharging, bool dimmed, string renderKeyPrefix, string sourcePathKey, float hoverParallax) {
             if (g == null || bmp == null || stageRect.Width <= 2f || stageRect.Height <= 2f) return false;
             if (palette == null) palette = ThemePalette.For("ocean", dark);
             string normFit = AudioBindings.NormalizeCardImageFit(fitMode);
             bool useCover = String.Equals(normFit, "cover", StringComparison.OrdinalIgnoreCase)
                 || (normFit == null && !hasTransparency);
+            float parallax = (!PopupPages.Reduced && hoverParallax > 0.005f) ? Math.Min(1f, hoverParallax) : 0f;
+            float imgLiftY = parallax > 0f ? (-1.5f * parallax) : 0f;
 
             var prevInterp = g.InterpolationMode;
             var prevPixel = g.PixelOffsetMode;
@@ -590,7 +592,7 @@ namespace AtkBatteryTray {
                         float drawW = bmp.Width * scale;
                         float drawH = bmp.Height * scale;
                         float dx = stageRect.X + (stageRect.Width - drawW) / 2f;
-                        float dy = stageRect.Y + (stageRect.Height - drawH) / 2f;
+                        float dy = stageRect.Y + (stageRect.Height - drawH) / 2f + imgLiftY;
                         DrawBitmapWithOptionalDim(g, bmp, new RectangleF(dx, dy, drawW, drawH), dimmed, renderKeyPrefix, sourcePathKey);
                         g.Restore(saved);
                         saved = g.Save();
@@ -605,18 +607,18 @@ namespace AtkBatteryTray {
                         }
                     }
                 } else {
-                    float pad = hasTransparency ? 4f : 2f;
+                    float pad = hasTransparency ? 5f : 2f;
                     float availW = Math.Max(4f, stageRect.Width - pad * 2f);
-                    float availH = Math.Max(4f, stageRect.Height - pad * 2f);
+                    float availH = Math.Max(4f, stageRect.Height - pad * 2f - (hasTransparency ? 4f : 0f));
                     float scale = Math.Min(availW / Math.Max(1f, bmp.Width), availH / Math.Max(1f, bmp.Height));
                     float drawW = Math.Max(2f, bmp.Width * scale);
                     float drawH = Math.Max(2f, bmp.Height * scale);
                     float dx = stageRect.X + (stageRect.Width - drawW) / 2f;
-                    float dy = stageRect.Y + (stageRect.Height - drawH) / 2f;
+                    float dy = stageRect.Y + (stageRect.Height - drawH) / 2f - (hasTransparency ? 2f : 0f) + imgLiftY;
                     var dest = new RectangleF(dx, dy, drawW, drawH);
 
                     if (hasTransparency && !VisualDesign.HighContrast) {
-                        DrawStageSpotlight(g, stageRect, dark, isCharging);
+                        DrawStageSpotlight(g, stageRect, cornerRadius, dark, isCharging, parallax);
                     } else if (!hasTransparency) {
                         float subRadius = Math.Min(cornerRadius, Math.Min(drawW, drawH) * 0.25f);
                         using (var clipPath = VisualDesign.RoundRect(dest.X, dest.Y, dest.Width, dest.Height, subRadius)) {
@@ -644,24 +646,103 @@ namespace AtkBatteryTray {
             }
         }
 
-        static void DrawStageSpotlight(Graphics g, RectangleF stageRect, bool dark, bool isCharging) {
-            float haloW = Math.Min(stageRect.Width * 0.86f, 160f);
-            float haloH = Math.Min(stageRect.Height * 0.82f, 82f);
-            var haloRect = new RectangleF(
-                stageRect.X + (stageRect.Width - haloW) / 2f,
-                stageRect.Y + (stageRect.Height - haloH) * 0.56f,
-                haloW,
-                haloH);
-            Color glow = isCharging
-                ? Color.FromArgb(dark ? 52 : 34, ThemePalette.LevelColor(100, dark))
-                : (dark ? Color.FromArgb(34, Color.White) : Color.FromArgb(24, Color.Black));
-            using (var gp = new GraphicsPath()) {
-                gp.AddEllipse(haloRect);
-                using (var pgb = new PathGradientBrush(gp)) {
-                    pgb.CenterColor = glow;
-                    pgb.SurroundColors = new Color[] { Color.Transparent };
-                    g.FillPath(pgb, gp);
+        // Light mode: crisp cool-white micro-gradient stage + 12-14px soft oval contact shadow (zero muddy gray fog).
+        // Dark mode: dual-layer radial spotlight (outer ambient wash + inner specular core) + subtle grounding shadow.
+        static void DrawStageSpotlight(Graphics g, RectangleF stageRect, float cornerRadius, bool dark, bool isCharging, float parallax) {
+            Color chargeCol = ThemePalette.LevelColor(100, dark);
+            float shadowShiftY = parallax > 0f ? (0.8f * parallax) : 0f;
+            var saved = g.Save();
+            try {
+                using (var stageClip = VisualDesign.RoundRect(stageRect.X, stageRect.Y, stageRect.Width, stageRect.Height, Math.Max(4f, cornerRadius))) {
+                    g.SetClip(stageClip, CombineMode.Intersect);
+                    if (!dark) {
+                        Color topCol = isCharging
+                            ? Color.FromArgb(245, 252, 248)
+                            : Color.FromArgb(248, 250, 253);
+                        Color botCol = isCharging
+                            ? Color.FromArgb(232, 246, 239)
+                            : Color.FromArgb(237, 241, 248);
+                        using (var stageBrush = new LinearGradientBrush(stageRect, topCol, botCol, LinearGradientMode.Vertical)) {
+                            g.FillPath(stageBrush, stageClip);
+                        }
+                        using (var topGlint = new Pen(Color.FromArgb(210, Color.White), 1f)) {
+                            g.DrawLine(topGlint, stageRect.X + 8f, stageRect.Y + 0.8f, stageRect.Right - 8f, stageRect.Y + 0.8f);
+                        }
+                        // Crisp 12-14px oval contact shadow directly beneath the product silhouette
+                        float shadowW = Math.Max(40f, Math.Min(stageRect.Width * 0.64f, 118f)) * (1f - 0.05f * parallax);
+                        float shadowH = 13f;
+                        var contactRect = new RectangleF(
+                            stageRect.X + (stageRect.Width - shadowW) / 2f,
+                            stageRect.Bottom - shadowH - 5f + shadowShiftY,
+                            shadowW,
+                            shadowH);
+                        using (var cp = new GraphicsPath()) {
+                            cp.AddEllipse(contactRect);
+                            using (var cpgb = new PathGradientBrush(cp)) {
+                                int centerAlpha = Math.Max(14, (int)Math.Round(28f - 6f * parallax));
+                                cpgb.CenterColor = Color.FromArgb(centerAlpha, 18, 28, 44);
+                                cpgb.SurroundColors = new Color[] { Color.Transparent };
+                                g.FillPath(cpgb, cp);
+                            }
+                        }
+                    } else {
+                        // Layer 1: Wide outer radial ambient wash
+                        float outerW = Math.Min(stageRect.Width * 0.92f, 174f);
+                        float outerH = Math.Min(stageRect.Height * 0.88f, 86f);
+                        var outerRect = new RectangleF(
+                            stageRect.X + (stageRect.Width - outerW) / 2f,
+                            stageRect.Y + (stageRect.Height - outerH) * 0.50f + shadowShiftY * 0.4f,
+                            outerW,
+                            outerH);
+                        Color outerGlow = isCharging
+                            ? Color.FromArgb(46, chargeCol)
+                            : Color.FromArgb(24, 175, 206, 255);
+                        using (var gp1 = new GraphicsPath()) {
+                            gp1.AddEllipse(outerRect);
+                            using (var pgb1 = new PathGradientBrush(gp1)) {
+                                pgb1.CenterColor = outerGlow;
+                                pgb1.SurroundColors = new Color[] { Color.Transparent };
+                                g.FillPath(pgb1, gp1);
+                            }
+                        }
+                        // Layer 2: Focused inner radial key spotlight
+                        float innerW = Math.Min(stageRect.Width * 0.56f, 108f);
+                        float innerH = Math.Min(stageRect.Height * 0.56f, 54f);
+                        var innerRect = new RectangleF(
+                            stageRect.X + (stageRect.Width - innerW) / 2f,
+                            stageRect.Y + (stageRect.Height - innerH) * 0.44f - shadowShiftY * 0.3f,
+                            innerW,
+                            innerH);
+                        Color innerGlow = isCharging
+                            ? Color.FromArgb(54, chargeCol)
+                            : Color.FromArgb(34, Color.White);
+                        using (var gp2 = new GraphicsPath()) {
+                            gp2.AddEllipse(innerRect);
+                            using (var pgb2 = new PathGradientBrush(gp2)) {
+                                pgb2.CenterColor = innerGlow;
+                                pgb2.SurroundColors = new Color[] { Color.Transparent };
+                                g.FillPath(pgb2, gp2);
+                            }
+                        }
+                        // Subtle dark contact shadow for spatial grounding
+                        float shadowW = Math.Max(36f, Math.Min(stageRect.Width * 0.58f, 106f));
+                        var contactRect = new RectangleF(
+                            stageRect.X + (stageRect.Width - shadowW) / 2f,
+                            stageRect.Bottom - 16f + shadowShiftY,
+                            shadowW,
+                            12f);
+                        using (var cp = new GraphicsPath()) {
+                            cp.AddEllipse(contactRect);
+                            using (var cpgb = new PathGradientBrush(cp)) {
+                                cpgb.CenterColor = Color.FromArgb(52, Color.Black);
+                                cpgb.SurroundColors = new Color[] { Color.Transparent };
+                                g.FillPath(cpgb, cp);
+                            }
+                        }
+                    }
                 }
+            } finally {
+                g.Restore(saved);
             }
         }
 

@@ -941,7 +941,18 @@ namespace AtkBatteryTray {
                 { "trial.claim_grace.save_failed", "无法保存登记宽限状态，请稍后重试" },
                 { "trial.claim_grace.granted", "已开启一次性 15 分钟登记宽限体验，审核通过后感谢码会回复到「我的反馈」" },
                 { "popup.dpi.unread", "DPI 未读取" },
-                { "popup.dpi.waiting", "等待 DPI 档位回读" }
+                { "popup.dpi.waiting", "等待 DPI 档位回读" },
+                { "popup.dpi.pending", "DPI 等待确认…" },
+                { "popup.dpi.onboard_hint", "设备板载 DPI 档位" },
+                { "popup.audio.mic_prefix", "Windows 麦克风" },
+                { "popup.audio.output_pending", "音源等待确认…" },
+                { "popup.pin.title", "钉住悬浮窗口" },
+                { "popup.pin.unpin", "取消钉住（恢复失焦收起）" },
+                { "popup.pin.pinned_notice", "已钉住 · 按 Esc 随时收起" },
+                { "popup.pin.unpinned_notice", "已取消钉住" },
+                { "popup.copy.title", "复制电量摘要" },
+                { "popup.copy.copied", "已复制电量摘要" },
+                { "popup.copy.empty", "暂无可复制的设备电量" }
             };
         }
 
@@ -1437,7 +1448,18 @@ namespace AtkBatteryTray {
                 { "trial.claim_grace.save_failed", "Unable to save grace state; please try again later" },
                 { "trial.claim_grace.granted", "One-time 15-minute claim grace started; your thank-you code will arrive in My Feedback after approval" },
                 { "popup.dpi.unread", "DPI not read" },
-                { "popup.dpi.waiting", "Waiting for DPI stage readback" }
+                { "popup.dpi.waiting", "Waiting for DPI stage readback" },
+                { "popup.dpi.pending", "Waiting for DPI confirmation..." },
+                { "popup.dpi.onboard_hint", "Onboard device DPI stage" },
+                { "popup.audio.mic_prefix", "Windows microphone" },
+                { "popup.audio.output_pending", "Waiting for audio switch..." },
+                { "popup.pin.title", "Pin popup on top" },
+                { "popup.pin.unpin", "Unpin popup (auto-hide on blur)" },
+                { "popup.pin.pinned_notice", "Pinned on top · Press Esc to close" },
+                { "popup.pin.unpinned_notice", "Unpinned" },
+                { "popup.copy.title", "Copy battery summary" },
+                { "popup.copy.copied", "Battery summary copied" },
+                { "popup.copy.empty", "No device battery available to copy" }
             };
         }
     }

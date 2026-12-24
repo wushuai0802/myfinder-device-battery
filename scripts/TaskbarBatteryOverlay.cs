@@ -1656,9 +1656,68 @@ namespace AtkBatteryTray {
             Paint(g, size, items, showIcons, palette, dark, vertical, null, "card", 100, "tricolor");
         }
 
+        // Aligns a 1px hairline border rect to physical pixel centers (0.5px device offset)
+        // so 125%/150%/175% fractional DPI scaling produces crisp single-pixel edges without blurring.
+        internal static RectangleF AlignHairlineRectForDpi(SizeF logicalSize, float dpiScale) {
+            float s = (Single.IsNaN(dpiScale) || Single.IsInfinity(dpiScale) || dpiScale <= 0f) ? 1f : dpiScale;
+            float physW = (float)Math.Round(logicalSize.Width * s);
+            float physH = (float)Math.Round(logicalSize.Height * s);
+            float x = 0.5f / s;
+            float y = 0.5f / s;
+            float w = Math.Max(1f / s, (physW - 1f) / s);
+            float h = Math.Max(1f / s, (physH - 1f) / s);
+            return new RectangleF(x, y, w, h);
+        }
+
+        // Dual-channel charging semantics: emerald lightning bolt indicates active charge while
+        // the numeric readout preserves real battery level color (warm amber when low, bright white
+        // or deep charcoal when normal) instead of painting low-battery digits solid emerald green.
+        internal static void ResolveChargingDisplayColors(
+            int? percent,
+            bool fresh,
+            bool charging,
+            string semanticMode,
+            MicroAnimPalette pal,
+            bool dark,
+            int warningThreshold,
+            int criticalThreshold,
+            out Color boltColor,
+            out Color textColor,
+            out Color barColor) {
+            if (VisualDesign.HighContrast) {
+                boltColor = SystemColors.WindowText;
+                textColor = SystemColors.WindowText;
+                barColor = SystemColors.WindowText;
+                return;
+            }
+            var baseSem = MicroAnimationEngine.ResolveSemantics(percent, fresh, charging, semanticMode, pal, dark, warningThreshold, criticalThreshold);
+            boltColor = charging ? pal.Charge : baseSem.Gauge;
+            if (!charging || !fresh || !percent.HasValue) {
+                textColor = baseSem.Text;
+                barColor = baseSem.Gauge;
+                return;
+            }
+            int pct = percent.Value;
+            int effWarn = Math.Max(1, Math.Min(99, warningThreshold));
+            if (pct <= effWarn) {
+                // Low-battery while charging: emerald bolt + warm amber digits so low charge stays unmistakable
+                textColor = pal.Warn;
+                barColor = pal.Warn;
+            } else {
+                // Normal battery while charging: emerald bolt + crisp neutral foreground (bright white / deep charcoal)
+                textColor = pal.Foreground;
+                barColor = pal.Charge;
+            }
+        }
+
         internal static void Paint(Graphics g, SizeF size, List<Item> items, bool showIcons, ThemePalette palette, bool dark, bool vertical, BackdropSample backdrop, string surfaceMode, int opacityPercent, string semanticColorMode, string customBgHex = null, string customTextHex = null, string offlineDisplayMode = "sleep_label") {
             if (g == null || Single.IsNaN(size.Width) || Single.IsNaN(size.Height) || Single.IsInfinity(size.Width) || Single.IsInfinity(size.Height) || size.Width < 10f || size.Height < 4f) return;
-            var pill = new RectangleF(0.5f, 0.5f, size.Width - 1f, size.Height - 1f);
+            float effectiveDpiScale = 1f;
+            using (var mat = g.Transform) {
+                float sx = mat.Elements[0];
+                if (!Single.IsNaN(sx) && !Single.IsInfinity(sx) && sx > 0.25f) effectiveDpiScale = sx;
+            }
+            var pill = AlignHairlineRectForDpi(size, effectiveDpiScale);
             BackdropSample effectiveBackdrop = backdrop ?? BackdropColorSampler.FromSolidColor(dark ? Color.FromArgb(24, 25, 29) : Color.FromArgb(246, 247, 249));
             SurfaceBlendColors blend = BackdropColorSampler.ComputeBlendedPlate(effectiveBackdrop, surfaceMode, opacityPercent, VisualDesign.HighContrast, customBgHex);
             bool effectiveDark = !blend.DarkInk;
@@ -1704,11 +1763,13 @@ namespace AtkBatteryTray {
                         && String.Equals(TaskbarOverlaySettings.NormalizeOfflineDisplayMode(offlineDisplayMode), "dimmed_percent", StringComparison.Ordinal)
                         && it.Percent.HasValue;
                     var sem = MicroAnimationEngine.ResolveSemantics(it.Percent, it.Fresh, charging, semMode, flatPal, effectiveDark, it.WarningThreshold, it.CriticalThreshold);
+                    Color boltCol, dualTextCol, dualBarCol;
+                    ResolveChargingDisplayColors(it.Percent, it.Fresh, charging, semMode, flatPal, effectiveDark, it.WarningThreshold, it.CriticalThreshold, out boltCol, out dualTextCol, out dualBarCol);
                     Color fg = VisualDesign.HighContrast
                         ? SystemColors.WindowText
                         : (hasCustomFg
                             ? (it.Fresh ? customFg : MicroAnimationEngine.WithAlpha(customFg, showDimmedPercent ? 0.46f : 0.58f))
-                            : (showDimmedPercent ? MicroAnimationEngine.WithAlpha(flatPal.Muted, effectiveDark ? 0.76f : 0.72f) : sem.Text));
+                            : (showDimmedPercent ? MicroAnimationEngine.WithAlpha(flatPal.Muted, effectiveDark ? 0.76f : 0.72f) : dualTextCol));
 
                     float textTop = y;
                     if (showIcons) {
@@ -1716,14 +1777,14 @@ namespace AtkBatteryTray {
                             ? SystemColors.WindowText
                             : (hasCustomFg
                                 ? (it.Fresh ? customFg : MicroAnimationEngine.WithAlpha(customFg, showDimmedPercent ? 0.46f : 0.58f))
-                                : (showDimmedPercent ? MicroAnimationEngine.WithAlpha(flatPal.Muted, effectiveDark ? 0.72f : 0.68f) : sem.Icon));
+                                : (showDimmedPercent ? MicroAnimationEngine.WithAlpha(flatPal.Muted, effectiveDark ? 0.72f : 0.68f) : (charging ? flatPal.ForegroundSoft : sem.Icon)));
                         float iconSize = size.Width < 40f ? 11.5f : 13f;
                         float iconX = (size.Width - iconSize) / 2f;
                         CompactRenderer.DrawDeviceIcon(g, it.Id, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF(iconX, y + 2f, iconSize, iconSize), iconFg, !it.Fresh, true);
                         if (charging) {
                             float boltSize = 7.5f;
                             float boltX = Math.Min(size.Width - boltSize - 1.5f, iconX + iconSize - 0.5f);
-                            MicroAnimationEngine.DrawFlatBolt(g, boltX + boltSize / 2f, y + 1f + boltSize / 2f, boltSize, VisualDesign.HighContrast ? SystemColors.WindowText : sem.Gauge);
+                            MicroAnimationEngine.DrawFlatBolt(g, boltX + boltSize / 2f, y + 1f + boltSize / 2f, boltSize, boltCol);
                         }
                         textTop = y + 17f;
                     }
@@ -1734,10 +1795,10 @@ namespace AtkBatteryTray {
                         itemFont = (charging && !showIcons) ? Math.Min(itemFont, 9.5f) : Math.Min(itemFont, 10.5f);
                     }
                     if (!showIcons && charging) {
-                        MicroAnimationEngine.DrawFlatBolt(g, 5.5f, textTop + 7.5f, 7.5f, VisualDesign.HighContrast ? SystemColors.WindowText : sem.Gauge);
-                        CompactRenderer.DrawLabel(g, pct, new RectangleF(9f, textTop, Math.Max(1f, size.Width - 10f), 16f), itemFont, true, fg, StringAlignment.Center, StringTrimming.None);
+                        MicroAnimationEngine.DrawFlatBolt(g, 5.5f, textTop + 7.5f, 7.5f, boltCol);
+                        CompactRenderer.DrawTabularLabel(g, pct, new RectangleF(9f, textTop, Math.Max(1f, size.Width - 10f), 16f), itemFont, true, fg, StringAlignment.Center, StringTrimming.None);
                     } else {
-                        CompactRenderer.DrawLabel(g, pct, new RectangleF(1f, textTop, Math.Max(1f, size.Width - 2f), 16f), itemFont, true, fg, StringAlignment.Center, StringTrimming.None);
+                        CompactRenderer.DrawTabularLabel(g, pct, new RectangleF(1f, textTop, Math.Max(1f, size.Width - 2f), 16f), itemFont, true, fg, StringAlignment.Center, StringTrimming.None);
                     }
 
                     float barY = showIcons ? (y + itemH - 5.5f) : (y + itemH - 5f);
@@ -1747,7 +1808,7 @@ namespace AtkBatteryTray {
                         float fillW = barRect.Width * Math.Max(0, Math.Min(100, it.Percent.Value)) / 100f;
                         Color barColor = VisualDesign.HighContrast
                             ? SystemColors.WindowText
-                            : (showDimmedPercent ? MicroAnimationEngine.WithAlpha(flatPal.Muted, effectiveDark ? 0.48f : 0.42f) : sem.Gauge);
+                            : (showDimmedPercent ? MicroAnimationEngine.WithAlpha(flatPal.Muted, effectiveDark ? 0.48f : 0.42f) : dualBarCol);
                         if (fillW > 0.5f) CompactRenderer.Fill(g, new RectangleF(barRect.X, barRect.Y, fillW, barRect.Height), barColor, 1.25f);
                     }
 
@@ -1787,11 +1848,13 @@ namespace AtkBatteryTray {
                     && String.Equals(TaskbarOverlaySettings.NormalizeOfflineDisplayMode(offlineDisplayMode), "dimmed_percent", StringComparison.Ordinal)
                     && it.Percent.HasValue;
                 var sem = MicroAnimationEngine.ResolveSemantics(it.Percent, it.Fresh, charging, semMode, flatPal, effectiveDark, it.WarningThreshold, it.CriticalThreshold);
+                Color boltCol, dualTextCol, dualBarCol;
+                ResolveChargingDisplayColors(it.Percent, it.Fresh, charging, semMode, flatPal, effectiveDark, it.WarningThreshold, it.CriticalThreshold, out boltCol, out dualTextCol, out dualBarCol);
                 Color fg = VisualDesign.HighContrast
                     ? SystemColors.WindowText
                     : (hasCustomFg
                         ? (it.Fresh ? customFg : MicroAnimationEngine.WithAlpha(customFg, showDimmedPercent ? 0.46f : 0.58f))
-                        : (showDimmedPercent ? MicroAnimationEngine.WithAlpha(flatPal.Muted, effectiveDark ? 0.76f : 0.72f) : sem.Text));
+                        : (showDimmedPercent ? MicroAnimationEngine.WithAlpha(flatPal.Muted, effectiveDark ? 0.76f : 0.72f) : dualTextCol));
 
                 float textX = x;
                 float textW = itemW;
@@ -1800,7 +1863,7 @@ namespace AtkBatteryTray {
                         ? SystemColors.WindowText
                         : (hasCustomFg
                             ? (it.Fresh ? customFg : MicroAnimationEngine.WithAlpha(customFg, showDimmedPercent ? 0.46f : 0.58f))
-                            : (showDimmedPercent ? MicroAnimationEngine.WithAlpha(flatPal.Muted, effectiveDark ? 0.72f : 0.68f) : sem.Icon));
+                            : (showDimmedPercent ? MicroAnimationEngine.WithAlpha(flatPal.Muted, effectiveDark ? 0.72f : 0.68f) : (charging ? flatPal.ForegroundSoft : sem.Icon)));
                     CompactRenderer.DrawDeviceIcon(g, it.Id, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF(x + 1f, 6.5f, 15f, 15f), iconFg, !it.Fresh, true);
                     textX = x + 21f;
                     textW = itemW - 21f;
@@ -1811,10 +1874,10 @@ namespace AtkBatteryTray {
                 if (charging) {
                     float boltSize = 8.5f;
                     float boltX = showIcons ? (textX - 1f) : (textX + 1f);
-                    MicroAnimationEngine.DrawFlatBolt(g, boltX + boltSize / 2f, 6.5f + boltSize / 2f, boltSize, VisualDesign.HighContrast ? SystemColors.WindowText : sem.Gauge);
-                    CompactRenderer.DrawLabel(g, pct, new RectangleF(boltX + boltSize, 2f, Math.Max(22f, (textX + textW) - (boltX + boltSize)), 18f), itemFont, true, fg, StringAlignment.Center, StringTrimming.None);
+                    MicroAnimationEngine.DrawFlatBolt(g, boltX + boltSize / 2f, 6.5f + boltSize / 2f, boltSize, boltCol);
+                    CompactRenderer.DrawTabularLabel(g, pct, new RectangleF(boltX + boltSize, 2f, Math.Max(22f, (textX + textW) - (boltX + boltSize)), 18f), itemFont, true, fg, StringAlignment.Center, StringTrimming.None);
                 } else {
-                    CompactRenderer.DrawLabel(g, pct, new RectangleF(textX, 2f, textW, 18f), itemFont, true, fg, StringAlignment.Center, StringTrimming.None);
+                    CompactRenderer.DrawTabularLabel(g, pct, new RectangleF(textX, 2f, textW, 18f), itemFont, true, fg, StringAlignment.Center, StringTrimming.None);
                 }
 
                 var barRect = new RectangleF(textX + 4f, 22f, Math.Max(16f, textW - 8f), 2.5f);
@@ -1823,7 +1886,7 @@ namespace AtkBatteryTray {
                     float fillW = barRect.Width * Math.Max(0, Math.Min(100, it.Percent.Value)) / 100f;
                     Color barColor = VisualDesign.HighContrast
                         ? SystemColors.WindowText
-                        : (showDimmedPercent ? MicroAnimationEngine.WithAlpha(flatPal.Muted, effectiveDark ? 0.48f : 0.42f) : sem.Gauge);
+                        : (showDimmedPercent ? MicroAnimationEngine.WithAlpha(flatPal.Muted, effectiveDark ? 0.48f : 0.42f) : dualBarCol);
                     if (fillW > 0.5f) CompactRenderer.Fill(g, new RectangleF(barRect.X, barRect.Y, fillW, barRect.Height), barColor, 1.25f);
                 }
 
@@ -3009,11 +3072,19 @@ namespace AtkBatteryTray {
             if (IsDisposed || Disposing) return;
             IntPtr commitHandle = Handle;
             int commitErr;
+            bool usePrecisionHorizontal = !vertical
+                && String.Equals(effectiveLayoutMode, "standard", StringComparison.OrdinalIgnoreCase)
+                && String.Equals(flatStyle, "native", StringComparison.OrdinalIgnoreCase)
+                && !microAnim.IsAnimating
+                && !items.Exists(delegate(TaskbarOverlayRenderer.Item it) {
+                    return it != null && it.Kind == "earbuds" && it.Buds != null && it.Buds.HasAnyReading
+                        && String.Equals(ebMode, "inline", StringComparison.OrdinalIgnoreCase);
+                });
             bool committed = CommitPixels(commitHandle, physicalLocation, logicalSize, dpiScale, 255, delegate(Graphics g, SizeF sz) {
-                if (!vertical) {
+                if (!vertical && !usePrecisionHorizontal) {
                     microAnim.PaintHorizontalTaskbarPill(g, new RectangleF(0f, 0f, sz.Width, sz.Height), flatStyle, semanticMode, cfg.ShowIcons, currentBackdrop, surfaceMode, cfg.OpacityPercent, nowMs, lastSpotP, lastEventT, cfg.CustomBackgroundColor, cfg.CustomTextColor, effectiveLayoutMode, ebMode, offlineMode);
                 } else {
-                    TaskbarOverlayRenderer.Paint(g, sz, items, cfg.ShowIcons, palette, dark, true, currentBackdrop, surfaceMode, cfg.OpacityPercent, semanticMode, cfg.CustomBackgroundColor, cfg.CustomTextColor, offlineMode);
+                    TaskbarOverlayRenderer.Paint(g, sz, items, cfg.ShowIcons, palette, dark, vertical, currentBackdrop, surfaceMode, cfg.OpacityPercent, semanticMode, cfg.CustomBackgroundColor, cfg.CustomTextColor, offlineMode);
                 }
             }, out commitErr);
             if (IsDisposed || Disposing) return;
@@ -3043,10 +3114,10 @@ namespace AtkBatteryTray {
                 commitHandle = postShowHandle;
                 int retryErr;
                 bool retryCommitted = CommitPixels(commitHandle, physicalLocation, logicalSize, dpiScale, 255, delegate(Graphics g, SizeF sz) {
-                    if (!vertical) {
+                    if (!vertical && !usePrecisionHorizontal) {
                         microAnim.PaintHorizontalTaskbarPill(g, new RectangleF(0f, 0f, sz.Width, sz.Height), flatStyle, semanticMode, cfg.ShowIcons, currentBackdrop, surfaceMode, cfg.OpacityPercent, nowMs, lastSpotP, lastEventT, cfg.CustomBackgroundColor, cfg.CustomTextColor, effectiveLayoutMode, ebMode, offlineMode);
                     } else {
-                        TaskbarOverlayRenderer.Paint(g, sz, items, cfg.ShowIcons, palette, dark, true, currentBackdrop, surfaceMode, cfg.OpacityPercent, semanticMode, cfg.CustomBackgroundColor, cfg.CustomTextColor, offlineMode);
+                        TaskbarOverlayRenderer.Paint(g, sz, items, cfg.ShowIcons, palette, dark, vertical, currentBackdrop, surfaceMode, cfg.OpacityPercent, semanticMode, cfg.CustomBackgroundColor, cfg.CustomTextColor, offlineMode);
                     }
                 }, out retryErr);
                 if (IsDisposed || Disposing) return;

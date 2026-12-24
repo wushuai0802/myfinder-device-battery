@@ -739,13 +739,14 @@ namespace AtkBatteryTray {
             Color founderAccent = VisualDesign.HighContrast ? palette.Accent : (dark ? Color.FromArgb(245, 196, 81) : Color.FromArgb(186, 126, 16));
 
             Func<string, string, string, string, string, Color, Color, Color, int, Control> makeTierBox = delegate(string name, string titleText, string amountTag, string extraTag, string descText, Color accent, Color bg, Color border, int bottomGap) {
+                bool isMetallicTier = accent != Color.Empty;
                 var box = new BufferedPanel {
                     Name = name,
                     Dock = DockStyle.Fill,
                     AutoSize = true,
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
                     BackColor = bg,
-                    Padding = Sp(12, 8, 12, 8),
+                    Padding = Sp(12, 7, 12, 7),
                     Margin = new Padding(0, 0, 0, S(bottomGap))
                 };
                 box.Paint += delegate(object sender, PaintEventArgs e) {
@@ -756,16 +757,48 @@ namespace AtkBatteryTray {
                     g.ScaleTransform(cs, cs);
                     try {
                         g.SmoothingMode = SmoothingMode.AntiAlias;
-                        var rect = new RectangleF(0.5f, 0.5f, Math.Max(4f, box.Width / cs - 1f), Math.Max(4f, box.Height / cs - 1f));
-                        CompactRenderer.Fill(g, rect, bg, 8f);
-                        if (!VisualDesign.HighContrast && accent != Color.Empty) {
-                            using (var bar = new SolidBrush(Color.FromArgb(dark ? 210 : 185, accent))) {
-                                g.FillRectangle(bar, rect.Left + 1f, rect.Top + 7f, 3f, Math.Max(4f, rect.Height - 14f));
+                        float lw = Math.Max(4f, box.Width / cs - 1f);
+                        float lh = Math.Max(4f, box.Height / cs - 1f);
+                        var rect = new RectangleF(0.5f, 0.5f, lw, lh);
+                        using (var p = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, 9f)) {
+                            using (var fb = new SolidBrush(bg)) g.FillPath(fb, p);
+                            // Soft top-right corner ambient glow (clipped strictly inside the rounded card)
+                            if (!VisualDesign.HighContrast && isMetallicTier) {
+                                var clipSt = g.Save();
+                                try {
+                                    g.SetClip(p, CombineMode.Intersect);
+                                    float glowRx = Math.Max(48f, lw * 0.42f);
+                                    float glowRy = Math.Max(34f, lh * 0.85f);
+                                    var glowRect = new RectangleF(rect.Right - glowRx * 1.15f, rect.Top - glowRy * 0.42f, glowRx * 1.75f, glowRy * 1.55f);
+                                    using (var gp = new GraphicsPath()) {
+                                        gp.AddEllipse(glowRect);
+                                        using (var pgb = new PathGradientBrush(gp)) {
+                                            pgb.CenterColor = Color.FromArgb(dark ? 44 : 26, accent);
+                                            pgb.SurroundColors = new[] { Color.Transparent };
+                                            g.FillPath(pgb, gp);
+                                        }
+                                    }
+                                    // Subtle top specular hairline
+                                    using (var topRim = new Pen(Color.FromArgb(dark ? 42 : 120, ThemePalette.Blend(accent, Color.White, 165)), 1f)) {
+                                        g.DrawLine(topRim, rect.X + 9f, rect.Y + 0.9f, rect.Right - 9f, rect.Y + 0.9f);
+                                    }
+                                } finally { g.Restore(clipSt); }
                             }
-                        }
-                        using (var p = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, 8f))
-                        using (var pen = new Pen(border, 1f)) {
-                            g.DrawPath(pen, p);
+                            // 1px full-perimeter metallic tinted hairline border (replaces legacy left thick stripe)
+                            if (VisualDesign.HighContrast || !isMetallicTier) {
+                                using (var pen = new Pen(border, 1f)) g.DrawPath(pen, p);
+                            } else {
+                                Color edgeHi = Color.FromArgb(dark ? 168 : 140, ThemePalette.Blend(accent, Color.White, dark ? 90 : 30));
+                                Color edgeMid = Color.FromArgb(dark ? 78 : 66, accent);
+                                Color edgeLo = Color.FromArgb(dark ? 112 : 90, border);
+                                using (var borderBrush = new LinearGradientBrush(rect, edgeHi, edgeLo, 145f)) {
+                                    var cb = new ColorBlend(3);
+                                    cb.Positions = new[] { 0f, 0.48f, 1f };
+                                    cb.Colors = new[] { edgeHi, edgeMid, edgeLo };
+                                    borderBrush.InterpolationColors = cb;
+                                    using (var pen = new Pen(borderBrush, 1f)) g.DrawPath(pen, p);
+                                }
+                            }
                         }
                     } finally { g.Restore(st); }
                 };
@@ -784,13 +817,28 @@ namespace AtkBatteryTray {
                 tbl.RowStyles.Add(new RowStyle(SizeType.AutoSize));
                 tbl.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-                var topLine = new BufferedFlowLayoutPanel {
-                    FlowDirection = FlowDirection.LeftToRight,
-                    WrapContents = true,
+                var headerRow = new BufferedTableLayoutPanel {
                     AutoSize = true,
                     AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    Dock = DockStyle.Fill,
+                    ColumnCount = 2,
+                    RowCount = 1,
                     BackColor = bg,
-                    Margin = new Padding(0, 0, 0, S(3)),
+                    Margin = new Padding(0, 0, 0, S(2)),
+                    Padding = Padding.Empty
+                };
+                headerRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+                headerRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+                headerRow.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+                var topLine = new BufferedFlowLayoutPanel {
+                    FlowDirection = FlowDirection.LeftToRight,
+                    WrapContents = false,
+                    AutoSize = true,
+                    AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                    Dock = DockStyle.Fill,
+                    BackColor = bg,
+                    Margin = Padding.Empty,
                     Padding = Padding.Empty
                 };
                 var headLbl = new Label {
@@ -802,7 +850,7 @@ namespace AtkBatteryTray {
                     Margin = new Padding(0, S(1), S(8), 0)
                 };
                 topLine.Controls.Add(headLbl);
-                if (!String.IsNullOrEmpty(amountTag)) {
+                if (!isMetallicTier && !String.IsNullOrEmpty(amountTag)) {
                     var amtLbl = new Label {
                         Text = amountTag,
                         Font = subBoldFont,
@@ -823,6 +871,46 @@ namespace AtkBatteryTray {
                         Margin = new Padding(0, S(1), 0, 0)
                     };
                     topLine.Controls.Add(tagLbl);
+                }
+                headerRow.Controls.Add(topLine, 0, 0);
+
+                if (isMetallicTier && !String.IsNullOrEmpty(amountTag)) {
+                    var pillCtrl = new BufferedPanel {
+                        Name = name + "Badge",
+                        Text = amountTag,
+                        AccessibleName = amountTag,
+                        BackColor = bg,
+                        Margin = new Padding(S(8), 0, 0, 0),
+                        Padding = Padding.Empty,
+                        Anchor = AnchorStyles.Top | AnchorStyles.Right
+                    };
+                    int pillWpx;
+                    using (var mb = new Bitmap(1, 1))
+                    using (var mg = Graphics.FromImage(mb)) {
+                        pillWpx = S((int)Math.Ceiling(Math.Max(46f, CompactRenderer.MeasureSingleLineWidth(mg, amountTag, 10.5f, true) + 16f)));
+                    }
+                    pillCtrl.Size = new Size(pillWpx, S(18));
+                    pillCtrl.Paint += delegate(object ps, PaintEventArgs pe) {
+                        var pg = pe.Graphics;
+                        pg.Clear(bg);
+                        float pcs = ControlCenterTokens.ScaleFor(pillCtrl, uiScale);
+                        var pst = pg.Save();
+                        pg.ScaleTransform(pcs, pcs);
+                        try {
+                            pg.SmoothingMode = SmoothingMode.AntiAlias;
+                            float pw = Math.Max(4f, pillCtrl.Width / pcs - 1f);
+                            float ph = Math.Max(4f, pillCtrl.Height / pcs - 1f);
+                            var pr = new RectangleF(0.5f, 0.5f, pw, ph);
+                            Color pillBg = VisualDesign.HighContrast ? SystemColors.Window : Color.FromArgb(dark ? 48 : 28, accent);
+                            Color pillBorder = VisualDesign.HighContrast ? palette.Accent : Color.FromArgb(dark ? 156 : 122, accent);
+                            Color pillFg = VisualDesign.HighContrast ? palette.Accent : (dark ? ThemePalette.Blend(accent, Color.White, 85) : accent);
+                            CompactRenderer.Fill(pg, pr, pillBg, ph / 2f);
+                            using (var pp = VisualDesign.RoundRect(pr.X, pr.Y, pr.Width, pr.Height, ph / 2f))
+                            using (var ppen = new Pen(pillBorder, 1f)) pg.DrawPath(ppen, pp);
+                            CompactRenderer.DrawLabel(pg, amountTag, pr, 10.5f, true, pillFg, StringAlignment.Center, StringTrimming.None);
+                        } finally { pg.Restore(pst); }
+                    };
+                    headerRow.Controls.Add(pillCtrl, 1, 0);
                 }
 
                 var bodyLbl = new Label {
@@ -849,7 +937,7 @@ namespace AtkBatteryTray {
                         }
                     }
                 };
-                tbl.Controls.Add(topLine, 0, 0);
+                tbl.Controls.Add(headerRow, 0, 0);
                 tbl.Controls.Add(bodyLbl, 0, 1);
                 box.Controls.Add(tbl);
                 return box;
