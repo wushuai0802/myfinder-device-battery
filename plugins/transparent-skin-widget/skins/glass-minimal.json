@@ -2,6 +2,7 @@
   "$schema": "./skin.schema.json",
   "schema": 1,
   "schemaVersion": "1.2",
+  "minTier": "free",
   "id": "glass-minimal",
   "name": "极简全透明浮标",
   "category": "compact",

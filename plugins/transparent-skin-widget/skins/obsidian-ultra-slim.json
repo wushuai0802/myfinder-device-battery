@@ -2,6 +2,7 @@
   "$schema": "./skin.schema.json",
   "schema": 1,
   "schemaVersion": "1.2",
+  "minTier": "free",
   "id": "obsidian-ultra-slim",
   "name": "曜石极窄条",
   "category": "compact",

@@ -2,6 +2,7 @@
   "$schema": "./skin.schema.json",
   "schema": 1,
   "schemaVersion": "1.2",
+  "minTier": "supporter",
   "tier": "supporter",
   "id": "supporter-sakura-bloom",
   "name": "樱雾绽放",
@@ -130,7 +131,10 @@
       "align": "right",
       "color": "#FBCFE8FF",
       "colorStops": [
-        { "at": 15, "color": "#FB7185FF" }
+        {
+          "at": 15,
+          "color": "#FB7185FF"
+        }
       ]
     },
     {

@@ -656,6 +656,9 @@ namespace MyFinderSkinWidget {
             SkinEntitlementDecision entitlement = SkinEntitlementGate.Evaluate(skin, snap, state, nowUtc);
             bool collectorActive = entitlement.CollectorFeaturesActive;
             bool downgradedCollector = entitlement.DowngradedToStaticGlass;
+            bool isTrial = String.Equals(entitlement.EffectiveTier, "trial", StringComparison.OrdinalIgnoreCase);
+            bool isLegacyClassic = SkinEntitlementGate.IsLegacySupporterClassic(doc, skin != null ? skin.SourcePath : null);
+            int allowedNodeRank = isTrial ? 3 : (isLegacyClassic && entitlement.EffectiveRank >= 1 ? 3 : entitlement.EffectiveRank);
 
             var canvas = doc.Canvas ?? new SkinCanvas();
             var layout = doc.Layout ?? new SkinLayout();
@@ -704,9 +707,9 @@ namespace MyFinderSkinWidget {
                 using (var p = RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius)) {
                     FillPathSolidOrGradient(g, p, rect, bg, hasBgGrad ? (Color?)bgEnd : null, canvas.GradientAngle);
 
-                    // Static pre-composited texture overlay (cached tile brush; collector textures require active ticket)
+                    // Static pre-composited texture overlay (cached tile brush; tier-gated by RequiredRankForTexture)
                     string effectiveTexture = canvas.Texture ?? "none";
-                    if (!collectorActive && SkinEntitlementGate.IsCollectorTexture(effectiveTexture)) {
+                    if (SkinEntitlementGate.RequiredRankForTexture(effectiveTexture) > allowedNodeRank) {
                         effectiveTexture = "none";
                     }
                     if (!downgradedCollector && !String.Equals(effectiveTexture, "none", StringComparison.OrdinalIgnoreCase)) {
@@ -716,8 +719,9 @@ namespace MyFinderSkinWidget {
                         }
                     }
 
-                    // Declarative collector accent effect (strictly ticket-gated)
-                    if (collectorActive && SkinEntitlementGate.IsCollectorEffect(canvas.Effect)) {
+                    // Declarative collector accent effect (strictly tier-gated by RequiredRankForEffect)
+                    if (!downgradedCollector && SkinEntitlementGate.IsCollectorEffect(canvas.Effect)
+                        && SkinEntitlementGate.RequiredRankForEffect(canvas.Effect) <= allowedNodeRank) {
                         DrawCollectorCanvasEffect(g, p, rect, radius, canvas.Effect, theme);
                     }
                 }
@@ -753,7 +757,7 @@ namespace MyFinderSkinWidget {
                 }
             }
 
-            if (collectorActive && canvas.PrismBorder && rect.Width > 8f && rect.Height > 8f) {
+            if (!downgradedCollector && canvas.PrismBorder && allowedNodeRank >= 3 && rect.Width > 8f && rect.Height > 8f) {
                 DrawCollectorPrismBorder(g, rect, radius, Math.Max(1.2f, Math.Min(3f, canvas.BorderWidth > 0f ? canvas.BorderWidth : 1.4f)));
             } else if (border.A > 0 && SkinAnimationMath.IsFinite(canvas.BorderWidth) && canvas.BorderWidth > 0f) {
                 using (var p = RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius))

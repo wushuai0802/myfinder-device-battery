@@ -2,6 +2,7 @@
   "$schema": "./skin.schema.json",
   "schema": 1,
   "schemaVersion": "1.2",
+  "minTier": "free",
   "id": "pro-telemetry-dock",
   "name": "全能遥测坞",
   "category": "card",

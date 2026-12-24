@@ -2,6 +2,7 @@
   "$schema": "./skin.schema.json",
   "schema": 1,
   "schemaVersion": "1.2",
+  "minTier": "supporter",
   "tier": "supporter",
   "id": "supporter-aurora-pulse",
   "name": "极光流光条",
@@ -131,7 +132,10 @@
       "align": "right",
       "color": "#A5F3FCFF",
       "colorStops": [
-        { "at": 15, "color": "#FB7185FF" }
+        {
+          "at": 15,
+          "color": "#FB7185FF"
+        }
       ]
     },
     {

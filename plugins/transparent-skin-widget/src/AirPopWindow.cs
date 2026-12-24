@@ -31,9 +31,10 @@ namespace MyFinderSkinWidget {
         internal bool Charging;
         internal ApiBudsSnapshot Buds;
         internal Bitmap DevicePhoto;
-        internal string EntitlementTier; // "free" | "trial" | "supporter"
+        internal string EntitlementTier; // "free" | "trial" | "supporter" | "coffee" | "founder"
         internal int TrialRemainingSeconds;
         internal string TrialBadgeText;
+        internal string MemberNo; // e.g. "NO.042"
     }
 
     // W3C open-ui Collision Flip & Shift placement for multi-monitor, negative coordinates, and MyDockFinder safe zones.
@@ -296,9 +297,13 @@ namespace MyFinderSkinWidget {
             g.PixelOffsetMode = PixelOffsetMode.HighQuality;
             g.InterpolationMode = InterpolationMode.HighQualityBicubic;
 
-            bool isCollector = String.Equals(payload.EntitlementTier, "supporter", StringComparison.OrdinalIgnoreCase)
-                || String.Equals(payload.EntitlementTier, "trial", StringComparison.OrdinalIgnoreCase);
-            bool isTrial = String.Equals(payload.EntitlementTier, "trial", StringComparison.OrdinalIgnoreCase);
+            string tier = (payload.EntitlementTier ?? "free").Trim().ToLowerInvariant();
+            bool isTrial = tier == "trial";
+            bool isFounder = tier == "founder";
+            bool isCoffee = tier == "coffee";
+            bool isSupporter = tier == "supporter";
+            bool isPaidOrTrial = isTrial || isSupporter || isCoffee || isFounder;
+            bool hasPrismSweep = isTrial || isCoffee || isFounder;
             bool hasBuds = payload.Buds != null && payload.Buds.HasAnyReading;
 
             var rect = new RectangleF(
@@ -309,30 +314,49 @@ namespace MyFinderSkinWidget {
             float radius = 16f;
 
             using (var path = SkinRenderer.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius)) {
-                Color bg1 = isCollector ? Color.FromArgb(236, 16, 19, 30) : Color.FromArgb(232, 18, 24, 34);
-                Color bg2 = isCollector ? Color.FromArgb(240, 26, 22, 42) : Color.FromArgb(236, 24, 32, 46);
+                Color bg1 = isFounder ? Color.FromArgb(240, 22, 18, 12)
+                    : (hasPrismSweep ? Color.FromArgb(236, 16, 19, 30) : Color.FromArgb(232, 18, 24, 34));
+                Color bg2 = isFounder ? Color.FromArgb(244, 36, 28, 16)
+                    : (hasPrismSweep ? Color.FromArgb(240, 26, 22, 42) : Color.FromArgb(236, 24, 32, 46));
                 using (var lgb = new LinearGradientBrush(rect, bg1, bg2, 138f)) {
                     g.FillPath(lgb, path);
                 }
 
                 // Subtle frosted noise texture cached once
-                var tex = SkinTextureCache.GetOrCreate("noise", isCollector ? 0.14f : 0.10f, false);
+                var tex = SkinTextureCache.GetOrCreate("noise", isPaidOrTrial ? 0.14f : 0.10f, false);
                 if (tex != null) g.FillPath(tex, path);
 
-                // Collector charging gold dust particles
-                if (isCollector && payload.Charging) {
-                    DrawChargingGoldDust(g, path, rect, animPhase);
+                // Coffee / Trial prism diagonal sweep sheen; Founder exclusive 18K ascending gold particles
+                if (hasPrismSweep) {
+                    DrawPrismSweepBand(g, path, rect, animPhase, isFounder);
+                }
+                if (isFounder || (isTrial && payload.Charging)) {
+                    DrawFounderAscendingGoldParticles(g, path, rect, animPhase, payload.Charging || isFounder);
                 }
 
                 // Dual-layer inner glass highlight
                 var innerRect = new RectangleF(rect.X + 1f, rect.Y + 1f, rect.Width - 2f, rect.Height - 2f);
                 using (var innerPath = SkinRenderer.RoundRect(innerRect.X, innerRect.Y, innerRect.Width, innerRect.Height, Math.Max(0f, radius - 1f)))
-                using (var rimPen = new Pen(isCollector ? Color.FromArgb(52, 245, 208, 138) : Color.FromArgb(34, 255, 255, 255), 1f)) {
+                using (var rimPen = new Pen(isFounder ? Color.FromArgb(78, 245, 208, 138) : (isPaidOrTrial ? Color.FromArgb(48, 165, 243, 252) : Color.FromArgb(34, 255, 255, 255)), 1f)) {
                     g.DrawPath(rimPen, innerPath);
                 }
 
-                if (isCollector) {
-                    using (var borderBrush = new LinearGradientBrush(rect, Color.FromArgb(220, 56, 189, 248), Color.FromArgb(220, 245, 208, 138), 28f)) {
+                if (isFounder) {
+                    using (var borderBrush = new LinearGradientBrush(rect, Color.FromArgb(240, 250, 204, 21), Color.FromArgb(235, 192, 132, 252), 24f + animPhase * 60f)) {
+                        var cb = new ColorBlend(4) {
+                            Colors = new[] {
+                                Color.FromArgb(245, 254, 240, 138),
+                                Color.FromArgb(240, 245, 158, 11),
+                                Color.FromArgb(235, 56, 189, 248),
+                                Color.FromArgb(245, 253, 224, 71)
+                            },
+                            Positions = new[] { 0f, 0.34f, 0.68f, 1f }
+                        };
+                        borderBrush.InterpolationColors = cb;
+                        using (var pen = new Pen(borderBrush, 1.6f)) g.DrawPath(pen, path);
+                    }
+                } else if (isCoffee || isTrial) {
+                    using (var borderBrush = new LinearGradientBrush(rect, Color.FromArgb(220, 56, 189, 248), Color.FromArgb(220, 244, 114, 182), 28f + animPhase * 90f)) {
                         var cb = new ColorBlend(4) {
                             Colors = new[] {
                                 Color.FromArgb(225, 56, 189, 248),
@@ -345,6 +369,11 @@ namespace MyFinderSkinWidget {
                         borderBrush.InterpolationColors = cb;
                         using (var pen = new Pen(borderBrush, 1.4f)) g.DrawPath(pen, path);
                     }
+                } else if (isSupporter) {
+                    // Supporter tier: gentle breathing theme border
+                    float breath = 0.55f + 0.45f * (float)(0.5 + 0.5 * Math.Sin(animPhase * Math.PI * 2.0));
+                    Color supBorder = Color.FromArgb((int)Math.Round(130 + 90 * breath), 245, 208, 138);
+                    using (var pen = new Pen(supBorder, 1.3f)) g.DrawPath(pen, path);
                 } else {
                     using (var pen = new Pen(Color.FromArgb(72, 255, 255, 255), 1f)) g.DrawPath(pen, path);
                 }
@@ -354,7 +383,7 @@ namespace MyFinderSkinWidget {
             var stageRect = new RectangleF(14f, hasBuds ? 18f : 14f, 56f, 56f);
             using (var stagePath = SkinRenderer.RoundRect(stageRect.X, stageRect.Y, stageRect.Width, stageRect.Height, 12f)) {
                 using (var br = new SolidBrush(Color.FromArgb(30, 255, 255, 255))) g.FillPath(br, stagePath);
-                using (var pen = new Pen(isCollector ? Color.FromArgb(62, 245, 208, 138) : Color.FromArgb(32, 255, 255, 255), 1f)) g.DrawPath(pen, stagePath);
+                using (var pen = new Pen(isFounder ? Color.FromArgb(92, 250, 204, 21) : (isPaidOrTrial ? Color.FromArgb(62, 245, 208, 138) : Color.FromArgb(32, 255, 255, 255)), 1f)) g.DrawPath(pen, stagePath);
             }
             if (payload.DevicePhoto != null && payload.DevicePhoto.Width > 0 && payload.DevicePhoto.Height > 0) {
                 double sc = Math.Min(46.0 / payload.DevicePhoto.Width, 46.0 / payload.DevicePhoto.Height);
@@ -362,7 +391,7 @@ namespace MyFinderSkinWidget {
                 float dh = Math.Max(1f, (float)(payload.DevicePhoto.Height * sc));
                 g.DrawImage(payload.DevicePhoto, new RectangleF(stageRect.X + (stageRect.Width - dw) / 2f, stageRect.Y + (stageRect.Height - dh) / 2f, dw, dh));
             } else {
-                DrawDeviceGlyph(g, payload.DeviceKind, new RectangleF(stageRect.X + 14f, stageRect.Y + 14f, 28f, 28f), isCollector ? Color.FromArgb(255, 245, 208, 138) : Color.FromArgb(255, 226, 232, 240));
+                DrawDeviceGlyph(g, payload.DeviceKind, new RectangleF(stageRect.X + 14f, stageRect.Y + 14f, 28f, 28f), isPaidOrTrial ? Color.FromArgb(255, 245, 208, 138) : Color.FromArgb(255, 226, 232, 240));
             }
 
             // Header name & subtitle
@@ -387,7 +416,7 @@ namespace MyFinderSkinWidget {
                 string pctStr = payload.Percent.HasValue ? (pct.ToString(CultureInfo.InvariantCulture) + "%") : "--";
                 Color barCol = payload.Charging ? Color.FromArgb(255, 52, 211, 153)
                     : pct <= 15 ? Color.FromArgb(255, 239, 68, 68)
-                    : isCollector ? Color.FromArgb(255, 245, 208, 138) : Color.FromArgb(255, 56, 189, 248);
+                    : isPaidOrTrial ? Color.FromArgb(255, 245, 208, 138) : Color.FromArgb(255, 56, 189, 248);
                 var barTrack = new RectangleF(textX, 58f, textW - 46f, 7f);
                 using (var tp = SkinRenderer.RoundRect(barTrack.X, barTrack.Y, barTrack.Width, barTrack.Height, 3.5f))
                 using (var tb = new SolidBrush(Color.FromArgb(52, 255, 255, 255))) g.FillPath(tb, tp);
@@ -399,18 +428,18 @@ namespace MyFinderSkinWidget {
                 DrawText(g, pctStr, new RectangleF(size.Width - 60f, 51f, 46f, 20f), 13.5f, true, barCol, StringAlignment.Far);
             }
 
-            // Collector / Trial badge plaque
-            if (isCollector) {
-                string badge = isTrial
-                    ? (!String.IsNullOrEmpty(payload.TrialBadgeText) ? payload.TrialBadgeText : SkinEntitlementGate.FormatTrialBadge(payload.TrialRemainingSeconds))
-                    : "COLLECTOR";
-                float bw = isTrial ? 92f : 62f;
+            // 4-tier badge plaque: free=none, supporter=✦ 支持者, coffee=NO.xxx, founder=★ FOUNDER NO.xxx, trial=典藏试装 · MM:SS
+            string plaqueText = FormatTierPlaqueText(payload);
+            if (!String.IsNullOrEmpty(plaqueText)) {
+                float bw = isFounder ? 114f : (isTrial ? 94f : 66f);
                 var br = new RectangleF(14f, size.Height - 20f, bw, 14f);
                 using (var bp = SkinRenderer.RoundRect(br.X, br.Y, br.Width, br.Height, 7f)) {
-                    using (var fill = new SolidBrush(Color.FromArgb(190, 42, 32, 16))) g.FillPath(fill, bp);
-                    using (var pen = new Pen(Color.FromArgb(180, 245, 208, 138), 0.9f)) g.DrawPath(pen, bp);
+                    Color pBg = isFounder ? Color.FromArgb(215, 56, 40, 12) : Color.FromArgb(190, 32, 28, 22);
+                    Color pStroke = isFounder ? Color.FromArgb(225, 250, 204, 21) : Color.FromArgb(180, 245, 208, 138);
+                    using (var fill = new SolidBrush(pBg)) g.FillPath(fill, bp);
+                    using (var pen = new Pen(pStroke, 0.9f)) g.DrawPath(pen, bp);
                 }
-                DrawText(g, badge, br, 8.5f, true, Color.FromArgb(255, 254, 243, 199), StringAlignment.Center);
+                DrawText(g, plaqueText, br, 8.2f, true, isFounder ? Color.FromArgb(255, 254, 249, 195) : Color.FromArgb(255, 254, 243, 199), StringAlignment.Center);
             }
 
             // Subtle top-right '×' close hotspot
@@ -427,18 +456,58 @@ namespace MyFinderSkinWidget {
             }
         }
 
-        static void DrawChargingGoldDust(Graphics g, GraphicsPath clipPath, RectangleF rect, float phase) {
+        internal static string FormatTierPlaqueText(AirPopPayload payload) {
+            if (payload == null) return "";
+            string tier = (payload.EntitlementTier ?? "free").Trim().ToLowerInvariant();
+            if (tier == "trial") {
+                return !String.IsNullOrEmpty(payload.TrialBadgeText)
+                    ? payload.TrialBadgeText
+                    : SkinEntitlementGate.FormatTrialBadge(payload.TrialRemainingSeconds);
+            }
+            string num = !String.IsNullOrWhiteSpace(payload.MemberNo) ? payload.MemberNo.Trim().ToUpperInvariant() : "NO.001";
+            if (tier == "founder") return "★ FOUNDER " + num;
+            if (tier == "coffee") return num;
+            if (tier == "supporter") return "✦ 支持者";
+            return "";
+        }
+
+        static void DrawPrismSweepBand(Graphics g, GraphicsPath clipPath, RectangleF rect, float phase, bool goldTint) {
             var saved = g.Save();
             try {
                 g.SetClip(clipPath);
-                float[,] seeds = { { 0.18f, 0.28f, 2.2f }, { 0.42f, 0.72f, 1.8f }, { 0.68f, 0.24f, 2.5f }, { 0.84f, 0.66f, 2.0f }, { 0.54f, 0.44f, 1.6f } };
-                for (int i = 0; i < 5; i++) {
-                    float drift = (float)Math.Sin((phase + i * 0.21f) * Math.PI * 2.0) * 3.5f;
-                    float px = rect.Left + rect.Width * seeds[i, 0] + drift;
-                    float py = rect.Top + rect.Height * seeds[i, 1] - Math.Abs(drift) * 0.4f;
-                    float sz = seeds[i, 2];
-                    int a = 110 + (int)(Math.Abs(Math.Cos((phase + i * 0.3f) * Math.PI)) * 110);
-                    using (var br = new SolidBrush(Color.FromArgb(Math.Min(230, a), 253, 224, 138))) {
+                float sweepX = rect.Left - rect.Width * 0.3f + (rect.Width * 1.4f) * (phase % 1f);
+                var band = new RectangleF(sweepX, rect.Top, rect.Width * 0.42f, rect.Height);
+                Color mid = goldTint ? Color.FromArgb(46, 253, 224, 71) : Color.FromArgb(36, 167, 139, 250);
+                using (var lgb = new LinearGradientBrush(band, Color.FromArgb(0, 56, 189, 248), Color.FromArgb(0, 244, 114, 182), 18f)) {
+                    lgb.InterpolationColors = new ColorBlend(3) {
+                        Colors = new[] { Color.FromArgb(0, mid), mid, Color.FromArgb(0, mid) },
+                        Positions = new[] { 0f, 0.5f, 1f }
+                    };
+                    g.FillRectangle(lgb, band);
+                }
+            } finally {
+                g.Restore(saved);
+            }
+        }
+
+        static void DrawFounderAscendingGoldParticles(Graphics g, GraphicsPath clipPath, RectangleF rect, float phase, bool intense) {
+            var saved = g.Save();
+            try {
+                g.SetClip(clipPath);
+                float[,] seeds = {
+                    { 0.14f, 0.20f, 2.6f }, { 0.30f, 0.55f, 2.0f }, { 0.48f, 0.80f, 2.8f },
+                    { 0.64f, 0.32f, 2.2f }, { 0.78f, 0.68f, 2.5f }, { 0.89f, 0.42f, 1.9f },
+                    { 0.22f, 0.90f, 2.1f }
+                };
+                int count = intense ? 7 : 5;
+                for (int i = 0; i < count; i++) {
+                    float life = (phase + seeds[i, 1]) % 1f;
+                    float py = rect.Bottom - 6f - life * (rect.Height - 12f);
+                    float px = rect.Left + rect.Width * seeds[i, 0] + (float)Math.Sin(life * Math.PI * 2.0 + i) * 3.2f;
+                    float sz = seeds[i, 2] * (0.7f + 0.3f * (1f - life));
+                    float env = (float)Math.Sin(life * Math.PI);
+                    int a = Math.Max(30, Math.Min(245, (int)Math.Round(env * (intense ? 235 : 175))));
+                    using (var br = new SolidBrush(Color.FromArgb(a, 253, 224, 110))) {
                         g.FillEllipse(br, px, py, sz, sz);
                     }
                 }

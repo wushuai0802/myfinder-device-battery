@@ -676,10 +676,12 @@ namespace MyFinderSkinWidget {
                 devicePhotoCache.TryGetValue(ev.DeviceId, out photo);
             }
             string tier = "free";
+            int tierRank = 0;
             int trialRem = 0;
             string trialBadge = "";
+            string memberNo = "";
             if (connectionState == ApiConnectionState.Connected) {
-                SkinEntitlementGate.HasValidMemoryTicket(latestSnapshot, DateTime.UtcNow, out tier, out trialRem, out trialBadge);
+                SkinEntitlementGate.HasValidMemoryTicket(latestSnapshot, DateTime.UtcNow, out tier, out tierRank, out trialRem, out trialBadge, out memberNo);
             }
             return new AirPopPayload {
                 EventType = ev.Type,
@@ -692,7 +694,8 @@ namespace MyFinderSkinWidget {
                 DevicePhoto = photo,
                 EntitlementTier = tier,
                 TrialRemainingSeconds = trialRem,
-                TrialBadgeText = trialBadge
+                TrialBadgeText = trialBadge,
+                MemberNo = memberNo
             };
         }
 

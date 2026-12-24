@@ -2,6 +2,7 @@
   "$schema": "./skin.schema.json",
   "schema": 1,
   "schemaVersion": "1.2",
+  "minTier": "free",
   "id": "cyber-telemetry",
   "name": "战术遥测 HUD",
   "category": "card",

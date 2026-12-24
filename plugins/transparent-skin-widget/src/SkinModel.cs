@@ -99,11 +99,13 @@ namespace MyFinderSkinWidget {
     [DataContract]
     internal sealed class ApiSupporterSession {
         [DataMember(Name = "tier")] public string Tier = "free";
+        [DataMember(Name = "tierRank")] public int TierRank;
         [DataMember(Name = "ticket")] public string Ticket = "";
         [DataMember(Name = "remainingSeconds")] public int RemainingSeconds;
         [DataMember(Name = "expiresAtUnix")] public long ExpiresAtUnix;
         [DataMember(Name = "expiresAtUtc")] public string ExpiresAtUtc = "";
         [DataMember(Name = "badgeText")] public string BadgeText = "";
+        [DataMember(Name = "memberNo")] public string MemberNo = "";
         [DataMember(Name = "style")] public string Style = "";
         [DataMember(Name = "pid")] public int Pid;
 
@@ -113,11 +115,13 @@ namespace MyFinderSkinWidget {
         [OnDeserializing]
         void OnDeserializing(StreamingContext context) {
             Tier = "free";
+            TierRank = 0;
             Ticket = "";
             RemainingSeconds = 0;
             ExpiresAtUnix = 0;
             ExpiresAtUtc = "";
             BadgeText = "";
+            MemberNo = "";
             Style = "";
             Pid = 0;
             ReceivedAtUtc = DateTime.MinValue;
@@ -325,6 +329,7 @@ namespace MyFinderSkinWidget {
         [DataMember(Name = "$schema")] public string SchemaRef;
         [DataMember(Name = "schema")] public int Schema;
         [DataMember(Name = "schemaVersion")] public string SchemaVersion;
+        [DataMember(Name = "minTier")] public string MinTier;
         [DataMember(Name = "tier")] public string Tier;
         [DataMember(Name = "id")] public string Id;
         [DataMember(Name = "name")] public string Name;
@@ -342,6 +347,7 @@ namespace MyFinderSkinWidget {
         void OnDeserializing(StreamingContext context) {
             Schema = 1;
             SchemaVersion = null;
+            MinTier = null;
             Tier = "free";
             Category = "card";
             Tokens = null;
@@ -1018,8 +1024,15 @@ namespace MyFinderSkinWidget {
                 return false;
             }
             if (doc.Schema == 0) doc.Schema = 1;
-            string tier = (doc.Tier ?? "free").Trim().ToLowerInvariant();
-            doc.Tier = (tier == "supporter" || tier == "collector") ? "supporter" : "free";
+            string normMinTier = SkinEntitlementGate.NormalizeMinTier(doc.MinTier);
+            string normLegacyTier = SkinEntitlementGate.NormalizeMinTier(doc.Tier);
+            if (!String.IsNullOrWhiteSpace(doc.MinTier)) {
+                doc.MinTier = normMinTier;
+                doc.Tier = normMinTier;
+            } else {
+                doc.MinTier = normLegacyTier;
+                doc.Tier = normLegacyTier;
+            }
 
             string cleanId = SkinSecurity.SanitizeUntrustedText(doc.Id ?? "", 48);
             if (String.IsNullOrWhiteSpace(doc.Name)) {
@@ -1273,45 +1286,125 @@ namespace MyFinderSkinWidget {
         }
     }
 
-    // Anti-rename supporter entitlement evaluator:
-    // High-tier collector textures/effects/skins require a live memory-backed session ticket from LocalApiServer.
+    // Anti-rename 4-tier supporter entitlement evaluator:
+    // free (0) < supporter (1) < coffee (2) < founder (3); trial provides visual preview only with mandatory watermark.
     internal struct SkinEntitlementDecision {
-        internal string EffectiveTier; // "free" | "trial" | "supporter"
+        internal string EffectiveTier; // "free" | "trial" | "supporter" | "coffee" | "founder"
+        internal int EffectiveRank;    // 0..3 (trial uses 0 permanent rank)
+        internal string RequiredTier;  // "free" | "supporter" | "coffee" | "founder"
+        internal int RequiredRank;     // 0..3
         internal bool RequiresCollectorEntitlement;
         internal bool CollectorFeaturesActive;
         internal bool DowngradedToStaticGlass;
         internal int TrialRemainingSeconds;
         internal string TrialBadgeText;
+        internal string MemberNo;
     }
 
     internal static class SkinEntitlementGate {
-        internal static bool IsCollectorTexture(string texture) {
-            if (String.IsNullOrWhiteSpace(texture)) return false;
+        static readonly string[] LegacySupporterClassicIds = {
+            "supporter-amber-glass",
+            "supporter-aurora-pulse",
+            "supporter-sakura-bloom",
+            "supporter-starlit-ink",
+            "supporter-obsidian-carbon",
+            "supporter-cyber-hud"
+        };
+
+        internal static string NormalizeMinTier(string raw) {
+            if (String.IsNullOrWhiteSpace(raw)) return "free";
+            string t = raw.Trim().ToLowerInvariant();
+            if (t == "founder") return "founder";
+            if (t == "coffee") return "coffee";
+            if (t == "supporter" || t == "collector") return "supporter";
+            return "free";
+        }
+
+        internal static int TierRank(string tier) {
+            string t = NormalizeMinTier(tier);
+            if (t == "founder") return 3;
+            if (t == "coffee") return 2;
+            if (t == "supporter") return 1;
+            return 0;
+        }
+
+        internal static string TierFromRank(int rank) {
+            if (rank >= 3) return "founder";
+            if (rank == 2) return "coffee";
+            if (rank == 1) return "supporter";
+            return "free";
+        }
+
+        internal static bool IsLegacySupporterClassic(SkinDocument doc, string sourcePath) {
+            if (doc != null && !String.IsNullOrWhiteSpace(doc.Id)) {
+                string id = doc.Id.Trim().ToLowerInvariant();
+                if (Array.IndexOf(LegacySupporterClassicIds, id) >= 0) return true;
+            }
+            if (!String.IsNullOrWhiteSpace(sourcePath)) {
+                string stem = Path.GetFileNameWithoutExtension(sourcePath) ?? "";
+                if (Array.IndexOf(LegacySupporterClassicIds, stem.ToLowerInvariant()) >= 0) return true;
+            }
+            return false;
+        }
+
+        internal static int RequiredRankForTexture(string texture) {
+            if (String.IsNullOrWhiteSpace(texture)) return 0;
             string t = texture.Trim().ToLowerInvariant();
-            return t == "carbon" || t == "brushedmetal" || t == "acousticmesh" || t == "splitflap";
+            if (t == "acousticmesh") return 3; // founder exclusive
+            if (t == "carbon" || t == "brushedmetal" || t == "splitflap") return 2; // coffee+
+            return 0; // none, noise, ceramic
+        }
+
+        internal static int RequiredRankForEffect(string effect) {
+            if (String.IsNullOrWhiteSpace(effect)) return 0;
+            string e = effect.Trim().ToLowerInvariant();
+            if (e == "none" || e.Length == 0) return 0;
+            if (e == "holoprism" || e == "acousticwave" || e == "champagnegold") return 3; // founder 18K gold / holo
+            if (e == "splitflaprail" || e == "neobrutalframe") return 2; // coffee+
+            return 1; // prismsweep, starpetals, hudreticle
+        }
+
+        internal static bool IsCollectorTexture(string texture) {
+            return RequiredRankForTexture(texture) > 0;
         }
 
         internal static bool IsCollectorEffect(string effect) {
-            if (String.IsNullOrWhiteSpace(effect)) return false;
-            string e = effect.Trim().ToLowerInvariant();
-            return e != "none" && e.Length > 0;
+            return RequiredRankForEffect(effect) > 0;
+        }
+
+        internal static int RequiredRankForSkin(LoadedSkin skin) {
+            if (skin == null || skin.Document == null) return 0;
+            var doc = skin.Document;
+            int rank = Math.Max(TierRank(doc.MinTier), TierRank(doc.Tier));
+
+            if (!String.IsNullOrEmpty(doc.Id) && doc.Id.StartsWith("supporter-", StringComparison.OrdinalIgnoreCase)) {
+                rank = Math.Max(rank, 1);
+            }
+            if (!String.IsNullOrEmpty(skin.SourcePath)) {
+                string fn = Path.GetFileName(skin.SourcePath) ?? "";
+                if (fn.StartsWith("supporter-", StringComparison.OrdinalIgnoreCase)) {
+                    rank = Math.Max(rank, 1);
+                }
+            }
+
+            // Guarantee 100% zero regression for legacy supporter 6 classic skins (always supporter = 1).
+            bool isLegacyClassic = IsLegacySupporterClassic(doc, skin.SourcePath) && rank <= 1;
+            if (doc.Canvas != null) {
+                int texRank = RequiredRankForTexture(doc.Canvas.Texture);
+                int effRank = RequiredRankForEffect(doc.Canvas.Effect);
+                int prismRank = doc.Canvas.PrismBorder ? 3 : 0;
+                int nodeRank = Math.Max(texRank, Math.Max(effRank, prismRank));
+                if (isLegacyClassic) {
+                    rank = Math.Max(rank, nodeRank > 0 ? 1 : 0);
+                } else {
+                    rank = Math.Max(rank, nodeRank);
+                }
+            }
+            return rank;
         }
 
         internal static bool SkinRequestsCollectorEntitlement(LoadedSkin skin) {
-            if (skin == null || skin.Document == null) return false;
-            var doc = skin.Document;
-            if (String.Equals(doc.Tier, "supporter", StringComparison.OrdinalIgnoreCase)) return true;
-            if (!String.IsNullOrEmpty(doc.Id) && doc.Id.StartsWith("supporter-", StringComparison.OrdinalIgnoreCase)) return true;
-            if (!String.IsNullOrEmpty(skin.SourcePath)) {
-                string fn = Path.GetFileName(skin.SourcePath) ?? "";
-                if (fn.StartsWith("supporter-", StringComparison.OrdinalIgnoreCase)) return true;
-            }
-            if (doc.Canvas != null) {
-                if (doc.Canvas.PrismBorder) return true;
-                if (IsCollectorTexture(doc.Canvas.Texture)) return true;
-                if (IsCollectorEffect(doc.Canvas.Effect)) return true;
-            }
-            return false;
+            return RequiredRankForSkin(skin) > 0;
         }
 
         internal static string FormatTrialBadge(int remainingSeconds) {
@@ -1322,22 +1415,32 @@ namespace MyFinderSkinWidget {
         }
 
         internal static bool HasValidMemoryTicket(ApiSnapshot snapshot, DateTime nowUtc, out string tier, out int remainingSeconds, out string badgeText) {
+            string memberNo;
+            int rank;
+            return HasValidMemoryTicket(snapshot, nowUtc, out tier, out rank, out remainingSeconds, out badgeText, out memberNo);
+        }
+
+        internal static bool HasValidMemoryTicket(ApiSnapshot snapshot, DateTime nowUtc, out string tier, out int tierRank, out int remainingSeconds, out string badgeText, out string memberNo) {
             tier = "free";
+            tierRank = 0;
             remainingSeconds = 0;
             badgeText = "";
+            memberNo = "";
             if (snapshot == null || snapshot.SupporterSession == null) return false;
             var sess = snapshot.SupporterSession;
             string rawTier = (sess.Tier ?? "").Trim().ToLowerInvariant();
-            if (rawTier != "supporter" && rawTier != "trial") return false;
+            if (rawTier != "supporter" && rawTier != "coffee" && rawTier != "founder" && rawTier != "trial") return false;
             if (String.IsNullOrWhiteSpace(sess.Ticket) || sess.Ticket.Trim().Length < 16) return false;
 
             DateTime expiresUtc = DateTime.MinValue;
             bool hasExpiry = !String.IsNullOrWhiteSpace(sess.ExpiresAtUtc)
                 && DateTime.TryParse(sess.ExpiresAtUtc, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out expiresUtc);
 
-            if (rawTier == "supporter") {
+            if (rawTier == "supporter" || rawTier == "coffee" || rawTier == "founder") {
                 if (hasExpiry && nowUtc > expiresUtc.AddMinutes(5)) return false;
-                tier = "supporter";
+                tier = rawTier;
+                tierRank = TierRank(rawTier);
+                memberNo = SkinSecurity.SanitizeUntrustedText(sess.MemberNo ?? "", 16);
                 return true;
             }
 
@@ -1353,25 +1456,37 @@ namespace MyFinderSkinWidget {
             }
             if (rem <= 0) return false;
             tier = "trial";
+            tierRank = 0;
             remainingSeconds = rem;
             badgeText = FormatTrialBadge(rem);
             return true;
         }
 
         internal static SkinEntitlementDecision Evaluate(LoadedSkin skin, ApiSnapshot snapshot, ApiConnectionState connectionState, DateTime nowUtc) {
-            bool requires = SkinRequestsCollectorEntitlement(skin);
+            int requiredRank = RequiredRankForSkin(skin);
+            string requiredTier = TierFromRank(requiredRank);
+            bool requires = requiredRank > 0;
             string tier = "free";
+            int effectiveRank = 0;
             int rem = 0;
             string badge = "";
-            bool hasTicket = connectionState == ApiConnectionState.Connected && HasValidMemoryTicket(snapshot, nowUtc, out tier, out rem, out badge);
-            bool active = hasTicket && (tier == "supporter" || tier == "trial");
+            string memberNo = "";
+            bool hasTicket = connectionState == ApiConnectionState.Connected && HasValidMemoryTicket(snapshot, nowUtc, out tier, out effectiveRank, out rem, out badge, out memberNo);
+            bool isTrial = hasTicket && tier == "trial" && rem > 0;
+            bool meetsTier = hasTicket && (isTrial || effectiveRank >= requiredRank);
+            bool collectorActive = requires ? meetsTier : (hasTicket && (isTrial || effectiveRank > 0));
+            bool downgraded = requires && !meetsTier;
             return new SkinEntitlementDecision {
-                EffectiveTier = active ? tier : "free",
+                EffectiveTier = hasTicket ? tier : "free",
+                EffectiveRank = hasTicket ? effectiveRank : 0,
+                RequiredTier = requiredTier,
+                RequiredRank = requiredRank,
                 RequiresCollectorEntitlement = requires,
-                CollectorFeaturesActive = active,
-                DowngradedToStaticGlass = requires && !active,
-                TrialRemainingSeconds = active && tier == "trial" ? rem : 0,
-                TrialBadgeText = active && tier == "trial" ? badge : ""
+                CollectorFeaturesActive = collectorActive,
+                DowngradedToStaticGlass = downgraded,
+                TrialRemainingSeconds = isTrial ? rem : 0,
+                TrialBadgeText = isTrial ? badge : "",
+                MemberNo = memberNo
             };
         }
     }

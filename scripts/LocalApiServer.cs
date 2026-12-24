@@ -249,9 +249,24 @@ namespace AtkBatteryTray {
             return bytes;
         }
 
+        internal static string NormalizeSupporterTier(string raw) {
+            if (String.IsNullOrWhiteSpace(raw)) return "free";
+            string t = raw.Trim().ToLowerInvariant();
+            if (t == "founder" || t == "coffee" || t == "supporter" || t == "trial") return t;
+            return "free";
+        }
+
+        internal static int TierRank(string tier) {
+            string norm = NormalizeSupporterTier(tier);
+            if (norm == "founder") return 3;
+            if (norm == "coffee") return 2;
+            if (norm == "supporter") return 1;
+            return 0;
+        }
+
         internal string IssueMemorySupporterTicket(string tier, long expiresAtUnix, int pid) {
-            string normTier = String.IsNullOrWhiteSpace(tier) ? "free" : tier.Trim().ToLowerInvariant();
-            if (normTier != "supporter" && normTier != "trial") return "";
+            string normTier = NormalizeSupporterTier(tier);
+            if (normTier == "free") return "";
             byte[] secret;
             lock (stateGate) {
                 secret = sessionTicketSecret;
@@ -1017,10 +1032,44 @@ namespace AtkBatteryTray {
             return "\"" + utc.ToString("o", CultureInfo.InvariantCulture) + "\"";
         }
 
+        internal static string FormatSupporterMemberNo(SupporterBadgeInfo badge) {
+            if (badge == null) return "";
+            string tokenId = badge.TokenId ?? "";
+            var digits = new StringBuilder(8);
+            for (int i = 0; i < tokenId.Length; i++) {
+                if (Char.IsDigit(tokenId[i])) digits.Append(tokenId[i]);
+            }
+            if (digits.Length > 0) {
+                string num = digits.ToString();
+                if (num.Length > 4) num = num.Substring(num.Length - 4);
+                int parsed;
+                if (Int32.TryParse(num, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed) && parsed > 0) {
+                    return "NO." + parsed.ToString("000", CultureInfo.InvariantCulture);
+                }
+            }
+            string seed = !String.IsNullOrEmpty(tokenId) ? tokenId : (badge.Nickname ?? "MF");
+            uint h = 2166136261u;
+            for (int i = 0; i < seed.Length; i++) {
+                h ^= seed[i];
+                h *= 16777619u;
+            }
+            int code = (int)(h % 999u) + 1;
+            return "NO." + code.ToString("000", CultureInfo.InvariantCulture);
+        }
+
+        internal static string ResolveSupporterTier(SupporterBadgeInfo badge) {
+            if (badge == null) return "free";
+            if (badge.IsFounder) return "founder";
+            if (String.Equals(badge.TierCode, "coffee", StringComparison.OrdinalIgnoreCase)) return "coffee";
+            return "supporter";
+        }
+
         internal static string BuildSupporterSessionJson(LocalApiServer activeServer, AudioBindings pref, out string stateKey) {
             string tier = "free";
+            int tierRank = 0;
             int remainingSeconds = 0;
             string badgeText = "";
+            string memberNo = "";
             string style = "";
             long expiresAtUnix = 0;
             string expiresAtUtc = "";
@@ -1029,7 +1078,9 @@ namespace AtkBatteryTray {
 
             var badge = SupporterBadgeVerifier.ResolveActive(pref);
             if (badge != null) {
-                tier = "supporter";
+                tier = ResolveSupporterTier(badge);
+                tierRank = LocalApiServer.TierRank(tier);
+                memberNo = FormatSupporterMemberNo(badge);
                 style = badge.BadgeStyle ?? "gold";
                 DateTime exp = nowUtc.AddHours(12);
                 expiresAtUnix = (long)(exp - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
@@ -1038,6 +1089,7 @@ namespace AtkBatteryTray {
                 int rem = SupporterTrialManager.RemainingSeconds;
                 if (rem > 0) {
                     tier = "trial";
+                    tierRank = 0;
                     remainingSeconds = rem;
                     badgeText = SupporterTrialManager.FormatTrialBadgeText(rem);
                     style = SupporterTrialManager.ActiveTrialStyle ?? "gold";
@@ -1050,15 +1102,17 @@ namespace AtkBatteryTray {
             string ticket = (activeServer != null && tier != "free")
                 ? activeServer.IssueMemorySupporterTicket(tier, expiresAtUnix, pid)
                 : "";
-            stateKey = tier + ":" + style + ":" + (tier == "trial" ? (remainingSeconds / 5).ToString(CultureInfo.InvariantCulture) : "0") + ":" + (ticket.Length > 0 ? "1" : "0");
+            stateKey = tier + ":" + tierRank.ToString(CultureInfo.InvariantCulture) + ":" + memberNo + ":" + style + ":" + (tier == "trial" ? (remainingSeconds / 5).ToString(CultureInfo.InvariantCulture) : "0") + ":" + (ticket.Length > 0 ? "1" : "0");
 
             return "{"
                 + "\"tier\":\"" + LocalApiServer.EscapeJson(tier) + "\","
+                + "\"tierRank\":" + tierRank.ToString(CultureInfo.InvariantCulture) + ","
                 + "\"ticket\":\"" + LocalApiServer.EscapeJson(ticket) + "\","
                 + "\"remainingSeconds\":" + remainingSeconds.ToString(CultureInfo.InvariantCulture) + ","
                 + "\"expiresAtUnix\":" + expiresAtUnix.ToString(CultureInfo.InvariantCulture) + ","
                 + "\"expiresAtUtc\":\"" + LocalApiServer.EscapeJson(expiresAtUtc) + "\","
                 + "\"badgeText\":\"" + LocalApiServer.EscapeJson(badgeText) + "\","
+                + "\"memberNo\":\"" + LocalApiServer.EscapeJson(memberNo) + "\","
                 + "\"style\":\"" + LocalApiServer.EscapeJson(style) + "\","
                 + "\"pid\":" + pid.ToString(CultureInfo.InvariantCulture)
                 + "}";

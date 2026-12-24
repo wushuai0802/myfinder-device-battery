@@ -499,6 +499,48 @@ static class CardsFeedbackTests {
                 Check(!SkinClipboardImporter.TryImportFromClipboardText(hostilePayloads[h], tmpSkins, out fOut, out nOut, out eOut),
                     "hostile clipboard payload[" + h + "] rejected cleanly");
             }
+
+            // 5. 4-tier custom skin slot limits (free=1, supporter=3, coffee/founder=unlimited) & tiered AI presets
+            Check(SkinClipboardImporter.ResolveCustomSkinSlotLimit("free") == 1
+                && SkinClipboardImporter.ResolveCustomSkinSlotLimit("supporter") == 3
+                && SkinClipboardImporter.ResolveCustomSkinSlotLimit("coffee") == Int32.MaxValue
+                && SkinClipboardImporter.ResolveCustomSkinSlotLimit("founder") == Int32.MaxValue,
+                "custom skin import slot limits match 4-tier ladder (1 / 3 / unlimited / unlimited)");
+            Check(SkinPluginLauncher.DefaultMinTierFor("ink-crystal.json") == "free"
+                && SkinPluginLauncher.DefaultMinTierFor("supporter-obsidian-carbon.json") == "supporter"
+                && SkinPluginLauncher.DefaultMinTierFor("supporter-split-flap.json") == "coffee"
+                && SkinPluginLauncher.DefaultMinTierFor("supporter-neo-brutal.json") == "coffee"
+                && SkinPluginLauncher.DefaultMinTierFor("supporter-champagne-acoustic.json") == "founder"
+                && SkinPluginLauncher.DefaultMinTierFor("supporter-holo-prism.json") == "founder",
+                "SkinPluginLauncher.DefaultMinTierFor enforces 4-tier skin mapping");
+            string coffeePrompt = SkinClipboardImporter.BuildAiSkinPrompt("coffee", "carbon-pro");
+            string founderPrompt = SkinClipboardImporter.BuildAiSkinPrompt("founder", "holo-prism");
+            Check(coffeePrompt.Contains("brushedMetal") && coffeePrompt.Contains("carbon") && !coffeePrompt.Contains("holoPrism"),
+                "coffee AI preset unlocks brushedMetal/carbon without founder holoPrism");
+            Check(founderPrompt.Contains("holoPrism") && founderPrompt.Contains("prismBorder") && founderPrompt.Contains("champagneGold"),
+                "founder AI preset unlocks exclusive 18K gold & holographic prism nodes");
+
+            Func<string, string> makeValidSkin = delegate(string id) {
+                return "{\"schema\":1,\"schemaVersion\":\"1.2\",\"id\":\"" + id + "\",\"name\":\"" + id + "\",\"canvas\":{\"background\":\"#101828E0\"},\"layout\":{\"mode\":\"vertical\"},\"deviceTemplate\":[{\"type\":\"text\",\"x\":8,\"y\":8,\"width\":120,\"height\":20,\"text\":\"{name}\"}]}";
+            };
+            string s2File, s2Name, s2Err;
+            // tmpSkins already has 1 skin (custom-ai-test.json): free rejects 2nd skin, overwrite of 1st succeeds
+            Check(!SkinClipboardImporter.TryImportFromClipboardText(makeValidSkin("slot-two"), tmpSkins, "free", out s2File, out s2Name, out s2Err),
+                "free tier blocks importing a 2nd distinct custom skin");
+            Check(SkinClipboardImporter.TryImportFromClipboardText(makeValidSkin("custom-ai-test"), tmpSkins, "free", out s2File, out s2Name, out s2Err),
+                "free tier still allows overwriting existing 1st custom skin");
+            // supporter allows up to 3, blocks 4th
+            Check(SkinClipboardImporter.TryImportFromClipboardText(makeValidSkin("slot-two"), tmpSkins, "supporter", out s2File, out s2Name, out s2Err),
+                "supporter tier allows 2nd custom skin");
+            Check(SkinClipboardImporter.TryImportFromClipboardText(makeValidSkin("slot-three"), tmpSkins, "supporter", out s2File, out s2Name, out s2Err),
+                "supporter tier allows 3rd custom skin");
+            Check(!SkinClipboardImporter.TryImportFromClipboardText(makeValidSkin("slot-four"), tmpSkins, "supporter", out s2File, out s2Name, out s2Err),
+                "supporter tier blocks 4th custom skin");
+            // coffee & founder allow unlimited
+            Check(SkinClipboardImporter.TryImportFromClipboardText(makeValidSkin("slot-four"), tmpSkins, "coffee", out s2File, out s2Name, out s2Err),
+                "coffee tier allows 4th+ unlimited custom skins");
+            Check(SkinClipboardImporter.TryImportFromClipboardText(makeValidSkin("slot-five"), tmpSkins, "founder", out s2File, out s2Name, out s2Err),
+                "founder tier allows unlimited custom skins");
         } finally {
             try { if (Directory.Exists(tmpSkins)) Directory.Delete(tmpSkins, true); } catch (IOException) { }
         }

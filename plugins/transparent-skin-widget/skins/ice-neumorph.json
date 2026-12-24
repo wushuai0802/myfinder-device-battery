@@ -2,6 +2,7 @@
   "$schema": "./skin.schema.json",
   "schema": 1,
   "schemaVersion": "1.2",
+  "minTier": "free",
   "tier": "free",
   "id": "ice-neumorph",
   "name": "冰川蓝拟物",
@@ -141,7 +142,10 @@
       "align": "right",
       "color": "$accent",
       "colorStops": [
-        { "at": 15, "color": "#DC2626FF" }
+        {
+          "at": 15,
+          "color": "#DC2626FF"
+        }
       ]
     },
     {

@@ -21,6 +21,7 @@ namespace AtkBatteryTray {
         internal string Category;
         internal string Tag;
         internal string Description;
+        internal string MinTier = "free";
         internal bool IsUserCustom;
     }
 
@@ -226,6 +227,8 @@ namespace AtkBatteryTray {
             [DataMember(Name = "category")] public string Category;
             [DataMember(Name = "tag")] public string Tag;
             [DataMember(Name = "description")] public string Description;
+            [DataMember(Name = "minTier")] public string MinTier;
+            [DataMember(Name = "tier")] public string Tier;
         }
 
         internal static string DefaultUserRoot {
@@ -580,6 +583,21 @@ namespace AtkBatteryTray {
             return fileName.Trim().StartsWith("supporter-", StringComparison.OrdinalIgnoreCase);
         }
 
+        internal static string DefaultMinTierFor(string fileName) {
+            if (String.IsNullOrWhiteSpace(fileName)) return "free";
+            string fn = fileName.Trim();
+            if (String.Equals(fn, "supporter-champagne-acoustic.json", StringComparison.OrdinalIgnoreCase)
+                || String.Equals(fn, "supporter-holo-prism.json", StringComparison.OrdinalIgnoreCase)) {
+                return "founder";
+            }
+            if (String.Equals(fn, "supporter-split-flap.json", StringComparison.OrdinalIgnoreCase)
+                || String.Equals(fn, "supporter-neo-brutal.json", StringComparison.OrdinalIgnoreCase)) {
+                return "coffee";
+            }
+            if (IsSupporterCollectorSkin(fn)) return "supporter";
+            return "free";
+        }
+
         static int BuiltInOrder(string fileName) {
             if (String.Equals(fileName, "bento-glass.json", StringComparison.OrdinalIgnoreCase)) return 0;
             if (String.Equals(fileName, "ink-crystal.json", StringComparison.OrdinalIgnoreCase)) return 1;
@@ -672,6 +690,7 @@ namespace AtkBatteryTray {
                 Category = DefaultCategoryFor(fileName),
                 Tag = isUser ? "自定义皮肤" : "",
                 Description = "",
+                MinTier = isUser ? "free" : DefaultMinTierFor(fileName),
                 IsUserCustom = isUser
             };
             try {
@@ -690,6 +709,13 @@ namespace AtkBatteryTray {
                             if (tag.Length > 0) entry.Tag = tag;
                             string desc = SanitizeSingleLine(meta.Description, 90);
                             if (desc.Length > 0) entry.Description = desc;
+                            if (!isUser) {
+                                string rawMin = !String.IsNullOrWhiteSpace(meta.MinTier) ? meta.MinTier : meta.Tier;
+                                string normTier = LocalApiServer.NormalizeSupporterTier(rawMin);
+                                if (LocalApiServer.TierRank(normTier) > LocalApiServer.TierRank(entry.MinTier)) {
+                                    entry.MinTier = normTier;
+                                }
+                            }
                         }
                     }
                 }
@@ -938,15 +964,65 @@ namespace AtkBatteryTray {
         static readonly Regex DesignTokenRegex = new Regex(@"^\$[A-Za-z][A-Za-z0-9_-]{0,31}\z", RegexOptions.Compiled | RegexOptions.CultureInvariant);
         static readonly Regex SafeIdCharRegex = new Regex(@"[^a-zA-Z0-9\-_]", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
-        internal static string BuildAiSkinPrompt() {
+        internal static int ResolveCustomSkinSlotLimit(string tier) {
+            int rank = LocalApiServer.TierRank(tier);
+            if (rank >= 2) return Int32.MaxValue; // coffee / founder: unlimited
+            if (rank == 1) return 3;              // supporter: up to 3 custom skins
+            return 1;                             // free / trial: 1 custom skin
+        }
+
+        internal static int CountCustomSkins(string targetDirectory) {
+            if (String.IsNullOrWhiteSpace(targetDirectory) || !Directory.Exists(targetDirectory)) return 0;
+            try {
+                string[] files = Directory.GetFiles(targetDirectory, "*.json", SearchOption.TopDirectoryOnly);
+                int count = 0;
+                for (int i = 0; i < files.Length; i++) {
+                    string fn = Path.GetFileName(files[i]);
+                    if (SkinPluginLauncher.IsSafeSkinFileName(fn)) count++;
+                }
+                return count;
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("skin_plugin", "count_custom_skins:" + ex.GetType().Name);
+                return 0;
+            }
+        }
+
+        internal static string BuildAiSkinPrompt(string tier = "free", string preset = "default") {
+            int rank = LocalApiServer.TierRank(tier);
+            string p = (preset ?? "default").Trim().ToLowerInvariant();
+            string tierGuidance;
+            string sampleTexture = "noise";
+            string sampleEffectLine = "";
+            string sampleAccent = "#38BDF8FF";
+            string presetNote = "clean translucent glass card";
+
+            if (rank >= 3) {
+                tierGuidance = "6. [FOUNDER TIER UNLOCKED] You may use ALL pre-composited textures (\"noise\", \"ceramic\", \"brushedMetal\", \"carbon\", \"splitFlap\", \"acousticMesh\"), dual-rim glass (innerHighlightColor + innerRimColor), multi-stop gradients, and exclusive Founder effects: effect: \"champagneGold\" | \"holoPrism\" | \"acousticWave\", plus prismBorder: true.\n";
+                if (p == "founder-gold") { sampleTexture = "acousticMesh"; sampleEffectLine = "    \"effect\": \"champagneGold\",\n"; sampleAccent = "#F5D08AFF"; presetNote = "18K champagne gold acoustic luxury panel"; }
+                else if (p == "holo-prism") { sampleTexture = "noise"; sampleEffectLine = "    \"effect\": \"holoPrism\",\n    \"prismBorder\": true,\n"; sampleAccent = "#67E8F9FF"; presetNote = "holographic prism glass matrix"; }
+                else if (p == "carbon-pro") { sampleTexture = "carbon"; sampleEffectLine = "    \"effect\": \"champagneGold\",\n"; sampleAccent = "#F5D08AFF"; presetNote = "carbon fiber + 18K champagne gold telemetry"; }
+                else if (p == "brushed-hud") { sampleTexture = "brushedMetal"; sampleEffectLine = "    \"effect\": \"hudReticle\",\n"; sampleAccent = "#22D3EEFF"; presetNote = "brushed titanium tactical HUD"; }
+                else if (p == "split-flap") { sampleTexture = "splitFlap"; sampleEffectLine = "    \"effect\": \"splitFlapRail\",\n"; sampleAccent = "#FBBF24FF"; presetNote = "airport mechanical split-flap board"; }
+            } else if (rank >= 2) {
+                tierGuidance = "6. [COFFEE TIER UNLOCKED] You may use dual-rim glass (innerHighlightColor + innerRimColor), multi-stop gradients, and pre-composited textures: \"none\" | \"noise\" | \"ceramic\" | \"brushedMetal\" | \"carbon\" | \"splitFlap\", plus effect: \"prismSweep\" | \"starPetals\" | \"hudReticle\" | \"splitFlapRail\" | \"neoBrutalFrame\".\n";
+                if (p == "carbon-pro") { sampleTexture = "carbon"; sampleAccent = "#E5C158FF"; presetNote = "matte carbon fiber cockpit"; }
+                else if (p == "brushed-hud") { sampleTexture = "brushedMetal"; sampleEffectLine = "    \"effect\": \"hudReticle\",\n"; sampleAccent = "#22D3EEFF"; presetNote = "brushed metal telemetry HUD"; }
+                else if (p == "split-flap") { sampleTexture = "splitFlap"; sampleEffectLine = "    \"effect\": \"splitFlapRail\",\n"; sampleAccent = "#FBBF24FF"; presetNote = "mechanical split-flap board"; }
+            } else if (rank == 1) {
+                tierGuidance = "6. [SUPPORTER TIER UNLOCKED] You may use dual-rim glass (innerHighlightColor + innerRimColor), multi-stop canvas gradients (background -> backgroundEnd), textures \"none\" | \"noise\" | \"ceramic\", and classic effects \"prismSweep\" | \"starPetals\" | \"hudReticle\".\n";
+            } else {
+                tierGuidance = "6. [FREE TIER] Use clean static glass with textures \"none\" | \"noise\" | \"ceramic\" (textureOpacity 0..0.25). Advanced metal/carbon/prism effects auto-downgrade on Free tier.\n";
+            }
+
             return "You are designing a declarative, zero-script JSON skin for MyFinder Transparent Skin Widget (Schema v1.2).\n"
+                + "STYLE TARGET: " + presetNote + "\n"
                 + "STRICT RULES:\n"
                 + "1. Return ONLY a single valid JSON object (you may wrap it in ```json ... ```). NO scripts, NO expressions, NO URLs, NO HTML/WebView.\n"
                 + "2. Use schema: 1 and schemaVersion: \"1.2\". Define OpenUI semantic color tokens under \"tokens\" and reference them via \"$tokenName\".\n"
                 + "3. Allowed layout.mode: horizontal | vertical | grid | absolute. maxDevices: 1..8.\n"
                 + "4. Allowed element types: rect, pill, text, bar (segments 0..32), ring (ticks 0..60), icon, line, brackets, dots.\n"
                 + "5. Colors must be #RRGGBB, #RRGGBBAA, \"transparent\", semantic (\"auto\", \"level\", \"charging\", \"low\"), or \"$token\".\n"
-                + "6. Canvas texture (free): \"none\" | \"noise\" | \"ceramic\" (textureOpacity 0..0.3). Use innerHighlightColor & innerRimColor for dual-rim glass.\n"
+                + tierGuidance
                 + "7. Text placeholders: {name}, {shortName}, {percentText}, {chargingIcon}, {transportShort}, {status}, {detailLine}, {budsSummary}, {dpiText}, {onlineCount}, {minPercentText}.\n\n"
                 + "TEMPLATE:\n"
                 + "```json\n"
@@ -966,7 +1042,7 @@ namespace AtkBatteryTray {
                 + "    \"border\": \"#FFFFFF28\",\n"
                 + "    \"textPrimary\": \"#F8FAFCFF\",\n"
                 + "    \"textMuted\": \"#94A3B8D8\",\n"
-                + "    \"accent\": \"#38BDF8FF\",\n"
+                + "    \"accent\": \"" + sampleAccent + "\",\n"
                 + "    \"glassHighlight\": \"#FFFFFF3C\",\n"
                 + "    \"glassInnerRim\": \"#FFFFFF16\"\n"
                 + "  },\n"
@@ -981,8 +1057,9 @@ namespace AtkBatteryTray {
                 + "    \"borderColor\": \"$border\",\n"
                 + "    \"borderWidth\": 1.0,\n"
                 + "    \"shadowOpacity\": 52,\n"
-                + "    \"texture\": \"noise\",\n"
-                + "    \"textureOpacity\": 0.10\n"
+                + "    \"texture\": \"" + sampleTexture + "\",\n"
+                + sampleEffectLine
+                + "    \"textureOpacity\": 0.14\n"
                 + "  },\n"
                 + "  \"layout\": {\n"
                 + "    \"mode\": \"vertical\",\n"
@@ -1161,6 +1238,10 @@ namespace AtkBatteryTray {
         }
 
         internal static bool TryImportFromClipboardText(string rawClipboardText, string targetDirectory, out string savedFileName, out string displayName, out string error) {
+            return TryImportFromClipboardText(rawClipboardText, targetDirectory, "free", out savedFileName, out displayName, out error);
+        }
+
+        internal static bool TryImportFromClipboardText(string rawClipboardText, string targetDirectory, string userTier, out string savedFileName, out string displayName, out string error) {
             savedFileName = null;
             displayName = null;
             error = null;
@@ -1176,6 +1257,16 @@ namespace AtkBatteryTray {
             try {
                 Directory.CreateDirectory(targetDirectory);
                 string finalPath = Path.Combine(targetDirectory, fileName);
+                int slotLimit = ResolveCustomSkinSlotLimit(userTier);
+                if (slotLimit < Int32.MaxValue && !File.Exists(finalPath)) {
+                    int existingCount = CountCustomSkins(targetDirectory);
+                    if (existingCount >= slotLimit) {
+                        error = slotLimit == 1
+                            ? Localization.T("plugins.ai.err.slot_limit_free", "免费档位自定义皮肤上限为 1 套（可覆盖同名皮肤，或升级支持者解锁 3 套 / 咖啡档位无限套数）")
+                            : Localization.Format("plugins.ai.err.slot_limit_supporter", "当前档位自定义皮肤上限为 {0} 套（可覆盖同名皮肤，或补差升档咖啡/曜金解锁无限套数）", slotLimit);
+                        return false;
+                    }
+                }
                 if (SkinPluginLauncher.HasReparsePointInPath(finalPath)) {
                     error = Localization.T("plugins.folder.symlink_blocked", "自定义皮肤目录包含符号链接，已拒绝打开");
                     return false;

@@ -2,7 +2,8 @@
   "$schema": "./skin.schema.json",
   "schema": 1,
   "schemaVersion": "1.2",
-  "tier": "supporter",
+  "minTier": "founder",
+  "tier": "founder",
   "id": "supporter-champagne-acoustic",
   "name": "香槟声学殿堂",
   "category": "card",
@@ -157,7 +158,10 @@
       "align": "right",
       "color": "$accent",
       "colorStops": [
-        { "at": 15, "color": "#FB7185FF" }
+        {
+          "at": 15,
+          "color": "#FB7185FF"
+        }
       ]
     },
     {

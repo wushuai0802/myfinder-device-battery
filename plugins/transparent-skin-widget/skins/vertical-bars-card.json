@@ -2,6 +2,7 @@
   "$schema": "./skin.schema.json",
   "schema": 1,
   "schemaVersion": "1.2",
+  "minTier": "free",
   "id": "vertical-bars-card",
   "name": "竖向透明电量条",
   "category": "compact",

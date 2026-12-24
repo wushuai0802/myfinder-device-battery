@@ -2,6 +2,7 @@
   "$schema": "./skin.schema.json",
   "schema": 1,
   "schemaVersion": "1.2",
+  "minTier": "supporter",
   "tier": "supporter",
   "id": "supporter-starlit-ink",
   "name": "星夜墨金",
@@ -130,7 +131,10 @@
       "align": "right",
       "color": "#C7D2FEFF",
       "colorStops": [
-        { "at": 15, "color": "#FB7185FF" }
+        {
+          "at": 15,
+          "color": "#FB7185FF"
+        }
       ]
     },
     {

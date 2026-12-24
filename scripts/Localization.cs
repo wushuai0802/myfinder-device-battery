@@ -985,7 +985,30 @@ namespace AtkBatteryTray {
                 { "plugins.section.collector_trial", "典藏透明桌面皮肤（{0} 套 · {1}）" },
                 { "plugins.collector.open_support_btn", "了解支持项目 →" },
                 { "plugins.collector.teaser_title", "典藏透明桌面皮肤（{0} 套可选）" },
-                { "plugins.collector.teaser_desc", "核心皮肤全部永久免费；支持项目后可额外解锁以上 {0} 套典藏卡片皮肤并在桌面常驻启用" }
+                { "plugins.collector.teaser_desc", "核心皮肤全部永久免费；支持项目后可额外解锁以上 {0} 套典藏卡片皮肤并在桌面常驻启用" },
+                { "plugins.ai.err.slot_limit_free", "免费档位自定义皮肤上限为 1 套（可覆盖同名皮肤，或升级支持者解锁 3 套 / 咖啡档位无限套数）" },
+                { "plugins.ai.err.slot_limit_supporter", "当前档位自定义皮肤上限为 {0} 套（可覆盖同名皮肤，或补差升档咖啡/曜金解锁无限套数）" },
+                { "plugins.lock.founder", "★ 曜金独占" },
+                { "plugins.lock.coffee", "☕ 咖啡解锁" },
+                { "plugins.lock.supporter", "✦ 支持者解锁" },
+                { "plugins.lock.free_prompt", "「{0}」为 {1}：可先体验 5 分钟实景试摆，或前往支持解锁永久常驻" },
+                { "plugins.lock.upgrade_prompt", "「{0}」需 {1}：已购支持者可直接补差升档解锁，点击前往支持页" },
+                { "plugins.badge.founder_creator", "★ 曜金创作者" },
+                { "plugins.ai.slot_unlimited", "无限套数" },
+                { "plugins.ai.slot_quota", "{0}/{1} 套" },
+                { "plugins.ai.preset_btn", "风格预设 ▾" },
+                { "plugins.ai.preset_copied", "已复制「{0}」AI 风格预设提示词模板" },
+                { "plugins.ai.preset.carbon", "碳纤维金属舱（咖啡+）" },
+                { "plugins.ai.preset.brushed", "拉丝金属战术 HUD（咖啡+）" },
+                { "plugins.ai.preset.splitflap", "航站机械翻页牌（咖啡+）" },
+                { "plugins.ai.preset.founder_gold", "★ 18K 曜金声学殿堂（曜金独占）" },
+                { "plugins.ai.preset.holo_prism", "★ 全息棱镜流光矩阵（曜金独占）" },
+                { "plugins.ai.title_with_slot", "AI 一句话造皮肤（Schema v1.2 · {0}）" },
+                { "plugins.section.custom_skins_founder", "我的自定义皮肤（{0} 套 · ★ 曜金创作者）" },
+                { "plugins.section.collector_unlocked_all", "典藏透明桌面皮肤（{0} 套 · 全部已解锁）" },
+                { "plugins.collector.upgrade_btn", "补差升档直达 →" },
+                { "plugins.collector.upgrade_title", "支持老用户补差升档解锁更高阶典藏皮肤与无限 AI 槽位" },
+                { "plugins.collector.upgrade_desc", "老支持者既有 6 套典藏零缩水；补差升档咖啡/曜金可解锁机械翻页牌、新粗野主义、香槟声学殿堂、全息棱镜与无限 AI 皮肤导入" }
             };
         }
 
@@ -1525,7 +1548,30 @@ namespace AtkBatteryTray {
                 { "plugins.section.collector_trial", "Collector Transparent Skins ({0} · {1})" },
                 { "plugins.collector.open_support_btn", "Support the Project →" },
                 { "plugins.collector.teaser_title", "Collector Transparent Skins ({0} Optional)" },
-                { "plugins.collector.teaser_desc", "All core skins stay free forever; supporting the project unlocks all {0} collector card skins for permanent desktop use" }
+                { "plugins.collector.teaser_desc", "All core skins stay free forever; supporting the project unlocks all {0} collector card skins for permanent desktop use" },
+                { "plugins.ai.err.slot_limit_free", "Free tier supports up to 1 custom skin (overwrite the same ID, or upgrade to Supporter for 3 / Coffee for unlimited slots)" },
+                { "plugins.ai.err.slot_limit_supporter", "Current tier supports up to {0} custom skins (overwrite an existing ID, or upgrade to Coffee/Founder for unlimited slots)" },
+                { "plugins.lock.founder", "★ Founder Only" },
+                { "plugins.lock.coffee", "☕ Coffee Tier" },
+                { "plugins.lock.supporter", "✦ Supporter Tier" },
+                { "plugins.lock.free_prompt", "\"{0}\" requires {1}: try the 5-minute live trial first, or support the project to unlock permanently" },
+                { "plugins.lock.upgrade_prompt", "\"{0}\" requires {1}: existing supporters can pay the difference to upgrade directly" },
+                { "plugins.badge.founder_creator", "★ Founder Creator" },
+                { "plugins.ai.slot_unlimited", "Unlimited" },
+                { "plugins.ai.slot_quota", "{0}/{1} slots" },
+                { "plugins.ai.preset_btn", "Style Presets ▾" },
+                { "plugins.ai.preset_copied", "Copied \"{0}\" AI style preset prompt" },
+                { "plugins.ai.preset.carbon", "Carbon Fiber Cockpit (Coffee+)" },
+                { "plugins.ai.preset.brushed", "Brushed Metal HUD (Coffee+)" },
+                { "plugins.ai.preset.splitflap", "Mechanical Split-Flap (Coffee+)" },
+                { "plugins.ai.preset.founder_gold", "★ 18K Champagne Acoustic (Founder)" },
+                { "plugins.ai.preset.holo_prism", "★ Holographic Prism Matrix (Founder)" },
+                { "plugins.ai.title_with_slot", "AI One-Sentence Skin Builder (Schema v1.2 · {0})" },
+                { "plugins.section.custom_skins_founder", "My Custom Skins ({0} · ★ Founder Creator)" },
+                { "plugins.section.collector_unlocked_all", "Collector Transparent Skins ({0} · All Unlocked)" },
+                { "plugins.collector.upgrade_btn", "Upgrade Tier →" },
+                { "plugins.collector.upgrade_title", "Upgrade by paying only the difference for higher collector tiers & unlimited AI slots" },
+                { "plugins.collector.upgrade_desc", "Existing supporters keep all 6 classic skins intact; upgrading to Coffee/Founder unlocks Split-Flap, Neo-Brutal, Champagne Acoustic, Holo Prism, and unlimited AI skin imports" }
             };
         }
     }

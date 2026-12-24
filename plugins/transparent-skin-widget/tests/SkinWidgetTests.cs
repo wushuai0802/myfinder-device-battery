@@ -1528,7 +1528,7 @@ static class SkinWidgetTests {
         var supporterSnap = new ApiSnapshot {
             Schema = 1, DeviceCount = 1, Devices = snap.Devices,
             SupporterSession = new ApiSupporterSession {
-                Tier = "supporter", Ticket = "fedcba9876543210fedcba9876543210",
+                Tier = "founder", TierRank = 3, Ticket = "fedcba9876543210fedcba9876543210", MemberNo = "NO.001",
                 ExpiresAtUtc = now.AddHours(6).ToString("o", CultureInfo.InvariantCulture),
                 ReceivedAtUtc = now
             }
@@ -1555,6 +1555,82 @@ static class SkinWidgetTests {
             Check(diffTrialVsSup > 30, "trial render draws 典藏试装 badge plaque over collector finish (diff=" + diffTrialVsSup + ")");
         }
         stolenSkin.Dispose();
+
+        // 5. 4-tier minTier distribution (16 free + 6 supporter + 2 coffee + 2 founder) & cross-tier downgrade checks
+        int tFree = 0, tSup = 0, tCoffee = 0, tFounder = 0;
+        for (int i = 0; i < allFiles.Length; i++) {
+            string fn = Path.GetFileName(allFiles[i]);
+            if (String.Equals(fn, "skin.schema.json", StringComparison.OrdinalIgnoreCase)) continue;
+            LoadedSkin sk;
+            string e2;
+            Check(SkinLoader.TryLoadFromFile(allFiles[i], out sk, out e2) && sk != null, "reload skin for minTier audit: " + fn);
+            int r = SkinEntitlementGate.RequiredRankForSkin(sk);
+            if (r == 0) tFree++;
+            else if (r == 1) tSup++;
+            else if (r == 2) tCoffee++;
+            else tFounder++;
+            sk.Dispose();
+        }
+        Check(tFree == 16 && tSup == 6 && tCoffee == 2 && tFounder == 2,
+            "4-tier skin distribution is 16 free + 6 supporter + 2 coffee + 2 founder (actual " + tFree + "/" + tSup + "/" + tCoffee + "/" + tFounder + ")");
+
+        Func<string, ApiSnapshot> makeTierSnap = delegate(string tierName) {
+            return new ApiSnapshot {
+                Schema = 1, DeviceCount = 1, Devices = snap.Devices,
+                SupporterSession = new ApiSupporterSession {
+                    Tier = tierName, TierRank = SkinEntitlementGate.TierRank(tierName),
+                    Ticket = "0123456789abcdef0123456789abcdef", MemberNo = "NO.042",
+                    ExpiresAtUtc = now.AddHours(6).ToString("o", CultureInfo.InvariantCulture), ReceivedAtUtc = now
+                }
+            };
+        };
+
+        LoadedSkin classicCarbon, coffeeFlap, founderHolo;
+        Check(SkinLoader.TryLoadFromFile(Path.Combine(skinsDir, "supporter-obsidian-carbon.json"), out classicCarbon, out fwdErr), "load classic supporter-obsidian-carbon");
+        Check(SkinLoader.TryLoadFromFile(Path.Combine(skinsDir, "supporter-split-flap.json"), out coffeeFlap, out fwdErr), "load coffee supporter-split-flap");
+        Check(SkinLoader.TryLoadFromFile(Path.Combine(skinsDir, "supporter-holo-prism.json"), out founderHolo, out fwdErr), "load founder supporter-holo-prism");
+        try {
+            var supSnap = makeTierSnap("supporter");
+            var cofSnap = makeTierSnap("coffee");
+            var fndSnap = makeTierSnap("founder");
+
+            // Legacy supporter keeps all 6 classics intact, but downgrades coffee/founder skins
+            Check(!SkinEntitlementGate.Evaluate(classicCarbon, supSnap, ApiConnectionState.Connected, now).DowngradedToStaticGlass,
+                "supporter tier keeps legacy classic 6 skins 100% unlocked");
+            Check(SkinEntitlementGate.Evaluate(coffeeFlap, supSnap, ApiConnectionState.Connected, now).DowngradedToStaticGlass,
+                "supporter tier auto-downgrades coffee skin supporter-split-flap");
+            Check(SkinEntitlementGate.Evaluate(founderHolo, supSnap, ApiConnectionState.Connected, now).DowngradedToStaticGlass,
+                "supporter tier auto-downgrades founder skin supporter-holo-prism");
+
+            // Coffee unlocks coffee + supporter skins, but downgrades founder skin
+            Check(!SkinEntitlementGate.Evaluate(coffeeFlap, cofSnap, ApiConnectionState.Connected, now).DowngradedToStaticGlass,
+                "coffee tier unlocks supporter-split-flap");
+            Check(SkinEntitlementGate.Evaluate(founderHolo, cofSnap, ApiConnectionState.Connected, now).DowngradedToStaticGlass,
+                "coffee tier auto-downgrades founder skin supporter-holo-prism");
+
+            // Founder unlocks everything
+            Check(!SkinEntitlementGate.Evaluate(founderHolo, fndSnap, ApiConnectionState.Connected, now).DowngradedToStaticGlass,
+                "founder tier unlocks supporter-holo-prism");
+
+            // Stripping minTier + renaming founder skin to local custom file still downgrades on coffee tier
+            string strippedFounder = File.ReadAllText(Path.Combine(skinsDir, "supporter-holo-prism.json"), Encoding.UTF8)
+                .Replace("\"minTier\": \"founder\",", "")
+                .Replace("\"tier\": \"founder\",", "")
+                .Replace("supporter-holo-prism", "renamed-holo");
+            string renamedFounderPath = Path.Combine(tmpDir, "renamed-holo.json");
+            File.WriteAllText(renamedFounderPath, strippedFounder, new UTF8Encoding(false));
+            LoadedSkin renamedFounder;
+            Check(SkinLoader.TryLoadFromFile(renamedFounderPath, out renamedFounder, out fwdErr) && renamedFounder != null, "renamed founder skin loads for gate check");
+            Check(SkinEntitlementGate.Evaluate(renamedFounder, cofSnap, ApiConnectionState.Connected, now).DowngradedToStaticGlass,
+                "renamed founder skin with stripped minTier still downgrades on coffee tier (holoPrism/prismBorder node gate)");
+            Check(!SkinEntitlementGate.Evaluate(renamedFounder, fndSnap, ApiConnectionState.Connected, now).DowngradedToStaticGlass,
+                "renamed founder skin unlocks cleanly on founder tier");
+            renamedFounder.Dispose();
+        } finally {
+            classicCarbon.Dispose();
+            coffeeFlap.Dispose();
+            founderHolo.Dispose();
+        }
     }
 
     static void AirPopPlacementHoverPauseAndTwsRender() {
@@ -1630,6 +1706,33 @@ static class SkinWidgetTests {
         })) {
             Check(twsBmp.GetPixel(szTws.Width / 2, szTws.Height / 2).A > 180 && freeBmp.GetPixel(60, 40).A > 180,
                 "AirPopRenderer produces crisp opaque anti-aliased pixels for TWS trial and free single-device cards");
+        }
+
+        // 4. Air-Pop 4-tier visual evolution plaques & distinct renders (free / supporter / coffee / founder / trial)
+        var pFree = new AirPopPayload { EventType = "device_connected", DeviceId = "m1", DeviceName = "ATK A9", DeviceKind = "mouse", Percent = 80, EntitlementTier = "free" };
+        var pSup = new AirPopPayload { EventType = "device_connected", DeviceId = "m1", DeviceName = "ATK A9", DeviceKind = "mouse", Percent = 80, EntitlementTier = "supporter", MemberNo = "NO.012" };
+        var pCof = new AirPopPayload { EventType = "device_connected", DeviceId = "m1", DeviceName = "ATK A9", DeviceKind = "mouse", Percent = 80, EntitlementTier = "coffee", MemberNo = "NO.088" };
+        var pFnd = new AirPopPayload { EventType = "charging_started", DeviceId = "m1", DeviceName = "ATK A9", DeviceKind = "mouse", Percent = 80, Charging = true, EntitlementTier = "founder", MemberNo = "NO.007" };
+        Check(AirPopRenderer.FormatTierPlaqueText(pFree) == "", "Air-Pop free tier renders no collector plaque");
+        Check(AirPopRenderer.FormatTierPlaqueText(pSup) == "✦ 支持者", "Air-Pop supporter tier renders ✦ 支持者 star badge");
+        Check(AirPopRenderer.FormatTierPlaqueText(pCof) == "NO.088", "Air-Pop coffee tier renders NO.xxx owner plaque");
+        Check(AirPopRenderer.FormatTierPlaqueText(pFnd) == "★ FOUNDER NO.007", "Air-Pop founder tier renders ★ FOUNDER NO.xxx crown plaque");
+        Check(AirPopRenderer.FormatTierPlaqueText(twsPayload) == "典藏试装 · 04:20", "Air-Pop trial tier renders 典藏试装 · MM:SS watermark");
+
+        Size sSingle = AirPopRenderer.ComputeLogicalSize(pFree);
+        using (var bFree = DibLayeredSurface.RenderToBitmap(sSingle, 1f, delegate(Graphics g, SizeF sz) { AirPopRenderer.Paint(g, sz, pFree, false, 0.25f); }))
+        using (var bSup = DibLayeredSurface.RenderToBitmap(sSingle, 1f, delegate(Graphics g, SizeF sz) { AirPopRenderer.Paint(g, sz, pSup, false, 0.25f); }))
+        using (var bCof = DibLayeredSurface.RenderToBitmap(sSingle, 1f, delegate(Graphics g, SizeF sz) { AirPopRenderer.Paint(g, sz, pCof, false, 0.25f); }))
+        using (var bFnd = DibLayeredSurface.RenderToBitmap(sSingle, 1f, delegate(Graphics g, SizeF sz) { AirPopRenderer.Paint(g, sz, pFnd, false, 0.25f); })) {
+            Func<Bitmap, Bitmap, int> countDiff = delegate(Bitmap a, Bitmap b) {
+                int diff = 0;
+                for (int y = 0; y < sSingle.Height; y += 2)
+                    for (int x = 0; x < sSingle.Width; x += 2)
+                        if (a.GetPixel(x, y) != b.GetPixel(x, y)) diff++;
+                return diff;
+            };
+            Check(countDiff(bFree, bSup) > 40 && countDiff(bSup, bCof) > 80 && countDiff(bCof, bFnd) > 150,
+                "Air-Pop 4 tiers (free/supporter/coffee/founder) render visibly distinct visual evolutions");
         }
     }
 

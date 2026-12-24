@@ -2,6 +2,7 @@
   "$schema": "./skin.schema.json",
   "schema": 1,
   "schemaVersion": "1.2",
+  "minTier": "supporter",
   "tier": "supporter",
   "id": "supporter-cyber-hud",
   "name": "赛博霓虹",
@@ -131,7 +132,10 @@
       "align": "right",
       "color": "#22D3EEFF",
       "colorStops": [
-        { "at": 15, "color": "#F43F5EFF" }
+        {
+          "at": 15,
+          "color": "#F43F5EFF"
+        }
       ]
     },
     {

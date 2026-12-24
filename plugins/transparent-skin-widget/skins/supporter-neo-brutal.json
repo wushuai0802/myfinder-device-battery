@@ -2,7 +2,8 @@
   "$schema": "./skin.schema.json",
   "schema": 1,
   "schemaVersion": "1.2",
-  "tier": "supporter",
+  "minTier": "coffee",
+  "tier": "coffee",
   "id": "supporter-neo-brutal",
   "name": "新粗野主义海报",
   "category": "card",
@@ -154,7 +155,10 @@
       "align": "right",
       "color": "$textPrimary",
       "colorStops": [
-        { "at": 15, "color": "#DC2626FF" }
+        {
+          "at": 15,
+          "color": "#DC2626FF"
+        }
       ]
     },
     {

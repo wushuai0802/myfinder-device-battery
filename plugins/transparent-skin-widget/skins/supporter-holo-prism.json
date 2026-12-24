@@ -2,7 +2,8 @@
   "$schema": "./skin.schema.json",
   "schema": 1,
   "schemaVersion": "1.2",
-  "tier": "supporter",
+  "minTier": "founder",
+  "tier": "founder",
   "id": "supporter-holo-prism",
   "name": "全息棱镜矩阵",
   "category": "card",
@@ -145,7 +146,10 @@
       "align": "center",
       "color": "$textPrimary",
       "colorStops": [
-        { "at": 15, "color": "#FB7185FF" }
+        {
+          "at": 15,
+          "color": "#FB7185FF"
+        }
       ]
     },
     {

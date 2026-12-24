@@ -25,7 +25,10 @@
     10. `pro-telemetry-dock.json`（全能遥测坞 · TWS 三电量与只读 DPI 纵向玻璃卡片）
     11. `tws-earbuds-studio.json`（TWS 声学舱 · 圆环图标 + 真无线左/右/充电仓三枚独立胶囊与只读 DPI）
   - **经典紧凑皮肤（5 套免费）**：`glass-minimal.json`、`neon-hud-rings.json`、`vertical-bars-card.json`、`desktop-corner-grid.json`、`obsidian-ultra-slim.json`（曜石极窄横向条）。
-  - **高定支持者典藏（10 套）**：`supporter-obsidian-carbon.json`（黑曜碳纤 + 18K 香槟金刻度）、`supporter-aurora-pulse.json`（极光棱镜扫掠）、`supporter-sakura-bloom.json`（樱雾星瓣）、`supporter-cyber-hud.json`（赛博准星脉冲）、`supporter-amber-glass.json`（鎏金磨砂）、`supporter-starlit-ink.json`（星夜墨金）、`supporter-champagne-acoustic.json`（香槟声学殿堂）、`supporter-holo-prism.json`（全息棱镜矩阵）、`supporter-split-flap.json`（机械翻页牌）、`supporter-neo-brutal.json`（新粗野主义海报）。
+  - **高定支持者典藏（10 套 · 四级递进 `free < supporter < coffee < founder`）**：
+    - `minTier: "supporter"`（老支持者 100% 零缩水，共 6 套）：`supporter-obsidian-carbon.json`、`supporter-aurora-pulse.json`、`supporter-sakura-bloom.json`、`supporter-cyber-hud.json`、`supporter-amber-glass.json`、`supporter-starlit-ink.json`。
+    - `minTier: "coffee"`（咖啡档位解锁 +2 套，共 24 套）：`supporter-split-flap.json`（机械翻页牌）、`supporter-neo-brutal.json`（新粗野主义海报）。
+    - `minTier: "founder"`（曜金档位独占 +2 套，共 26 套）：`supporter-champagne-acoustic.json`（香槟声学殿堂）、`supporter-holo-prism.json`（全息棱镜矩阵）。
 - **逐像素真透明与全壁纸防吃字**：采用 `CreateDIBSection` 32bpp 预乘 BGRA + `UpdateLayeredWindow`，支持 `0%` 完全无底板透明与 `haloColor` / `haloWidth` 5 向反差描边。
 - **热重载与零崩溃回退**：直接编辑 `skins/*.json` 保存后 220ms 自动生效；若 JSON 语法有误，保留上次有效皮肤并在右上角提示「皮肤错误」。
 - **鼠标穿透与零锁死设计**：

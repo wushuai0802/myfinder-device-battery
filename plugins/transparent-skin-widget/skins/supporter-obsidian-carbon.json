@@ -2,6 +2,7 @@
   "$schema": "./skin.schema.json",
   "schema": 1,
   "schemaVersion": "1.2",
+  "minTier": "supporter",
   "tier": "supporter",
   "id": "supporter-obsidian-carbon",
   "name": "黑曜碳纤",
@@ -130,7 +131,10 @@
       "align": "right",
       "color": "#F5D08AFF",
       "colorStops": [
-        { "at": 15, "color": "#FB7185FF" }
+        {
+          "at": 15,
+          "color": "#FB7185FF"
+        }
       ]
     },
     {

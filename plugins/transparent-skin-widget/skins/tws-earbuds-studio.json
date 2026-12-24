@@ -2,6 +2,7 @@
   "$schema": "./skin.schema.json",
   "schema": 1,
   "schemaVersion": "1.2",
+  "minTier": "free",
   "id": "tws-earbuds-studio",
   "name": "TWS 声学舱",
   "category": "card",

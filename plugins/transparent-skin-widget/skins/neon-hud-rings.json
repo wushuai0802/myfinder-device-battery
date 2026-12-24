@@ -2,6 +2,7 @@
   "$schema": "./skin.schema.json",
   "schema": 1,
   "schemaVersion": "1.2",
+  "minTier": "free",
   "id": "neon-hud-rings",
   "name": "霓虹玻璃圆环 HUD",
   "category": "compact",

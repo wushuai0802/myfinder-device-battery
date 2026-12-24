@@ -2,6 +2,7 @@
   "$schema": "./skin.schema.json",
   "schema": 1,
   "schemaVersion": "1.2",
+  "minTier": "free",
   "tier": "free",
   "id": "ink-crystal",
   "name": "墨晶悬浮坞",
@@ -141,7 +142,10 @@
       "align": "right",
       "color": "$textPrimary",
       "colorStops": [
-        { "at": 15, "color": "#FB7185FF" }
+        {
+          "at": 15,
+          "color": "#FB7185FF"
+        }
       ]
     },
     {
