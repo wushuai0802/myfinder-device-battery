@@ -63,9 +63,10 @@ namespace AtkBatteryTray {
             using (var dlg = new SupporterClaimDialog(palette, dark, code, owner.FeedbackReplies.Store, startUpgrade, initOldTier, initNick, initOldQq)) {
                 if (dlg.ShowDialog(this) == DialogResult.OK) {
                     RebuildCurrentPage();
-                    ShowNotice(startUpgrade
+                    string submitted = startUpgrade
                         ? "升档登记已提交！审核通过后会自动提醒，也可随时点「查看升档进度」一键启用新档位。"
-                        : "登记已提交！审核通过后会自动提醒，也可随时点「查看登记进度」一键领取。");
+                        : "登记已提交！审核通过后会自动提醒，也可随时点「查看登记进度」一键领取。";
+                    ShowNotice(dlg.ClaimGraceGranted && !String.IsNullOrEmpty(dlg.ClaimGraceMessage) ? submitted + " " + dlg.ClaimGraceMessage : submitted);
                 }
             }
         }
@@ -89,6 +90,14 @@ namespace AtkBatteryTray {
                 SafeDiagnostic.Transition("control_center", "diag_open_link_err:" + ex.GetType().Name);
                 ShowNotice("无法打开链接，请稍后再试。");
             }
+        }
+
+        Control BuildDevicePackRow() {
+            var info = DevicePackDisplayInfo.Parse(owner.DevicePackDiagnostic);
+            var badge = new ControlCenterBadge(info.BadgeText, palette, dark, subFont, ControlCenterBadgeTone.Muted, false, true, uiScale);
+            var row = CreateSettingRow(Localization.T("diagnostics.device_pack.title", "型号数据包版本"), info.DescriptionText, badge, true);
+            row.Name = "DiagnosticsDevicePackRow";
+            return row;
         }
 
         // ==================== PAGE 5: DIAGNOSTICS & FEEDBACK ====================
@@ -200,6 +209,7 @@ namespace AtkBatteryTray {
             e2.Name = "DiagnosticsLicenseRow";
 
             envCard.Controls.Add(e2);
+            envCard.Controls.Add(BuildDevicePackRow());
             envCard.Controls.Add(e1);
 
             var supportHeading = CreateSectionHeading(Localization.T("diagnostics.support.heading", "支持项目"), 16);
@@ -1234,11 +1244,19 @@ namespace AtkBatteryTray {
         readonly FeedbackImageStrip imageStrip;
         readonly Label statusLbl;
         readonly ThemedButton submitBtn;
+        readonly ThemedButton redactBtn;
         bool isUpgradeMode;
         string selectedOldTier = "支持者";
         string selectedAmount = "";
         Color previewAccent = Color.FromArgb(7, 193, 96);
         bool submitting;
+        string privacyWarnedFingerprint;
+
+        // 测试注入：(解码后的原图, 序号, 总数) -> 打码后的新图（null 表示跳过），避免单元测试弹出模态窗口。
+        internal static Func<Bitmap, int, int, Bitmap> RedactionEditorOverride;
+
+        internal bool ClaimGraceGranted { get; private set; }
+        internal string ClaimGraceMessage { get; private set; }
 
         internal bool IsUpgradeMode {
             get { return isUpgradeMode; }
@@ -1713,14 +1731,18 @@ namespace AtkBatteryTray {
             timeRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             payTimeBox = new TextBox {
                 Name = "ClaimPayTimeBox",
-                Text = DateTime.Now.ToString("yyyy-MM-dd HH:mm")
+                Text = DateTime.Now.ToString("yyyy-MM-dd HH:mm"),
+                MaxLength = 32
             };
-            payTimeBox.SelectionStart = payTimeBox.Text.Length;
-            var timeWrap = new ThemedTextBox(Theme, payTimeBox) { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 8, 0) };
+            // 光标停在开头，窄宽度下从年份起完整可见，不再截掉「2026-」前缀。
+            payTimeBox.SelectionStart = 0;
+            payTimeBox.SelectionLength = 0;
+            var timeWrap = new ThemedTextBox(Theme, payTimeBox) { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 8, 0), MinimumSize = new Size(150, 0) };
             var nowBtn = new ThemedButton(Theme) { Name = "ClaimNowTimeButton", Text = "填当前时间", AutoSize = true, Anchor = AnchorStyles.None, Margin = Padding.Empty };
             nowBtn.Click += delegate {
                 payTimeBox.Text = DateTime.Now.ToString("yyyy-MM-dd HH:mm");
-                payTimeBox.SelectionStart = payTimeBox.Text.Length;
+                payTimeBox.SelectionStart = 0;
+                payTimeBox.SelectionLength = 0;
             };
             timeRow.Controls.Add(timeWrap, 0, 0);
             timeRow.Controls.Add(nowBtn, 1, 0);
@@ -1815,8 +1837,14 @@ namespace AtkBatteryTray {
             var cancelBtn = new ThemedButton(Theme) { Text = "取消", DialogResult = DialogResult.Cancel, AutoSize = true };
             submitBtn = new ThemedButton(Theme, ThemedButtonKind.Primary) { Name = "SubmitSupporterClaimButton", Text = "提交登记", AutoSize = true };
             submitBtn.Click += delegate { SubmitClaim(); };
+            redactBtn = new ThemedButton(Theme) { Name = "ClaimRedactButton", Text = Localization.T("claim.redact.button", "截图打码"), AutoSize = true, Enabled = false };
+            redactBtn.Click += delegate { OpenRedactionEditor(); };
+            imageStrip.ImagesChanged += delegate {
+                if (!IsDisposed) redactBtn.Enabled = !submitting && imageStrip.ImageCount > 0;
+            };
             foot.Controls.Add(cancelBtn);
             foot.Controls.Add(submitBtn);
+            foot.Controls.Add(redactBtn);
             footWrap.Controls.Add(foot, 0, 1);
 
             root.Controls.Add(footWrap, 0, 3);
@@ -1913,14 +1941,6 @@ namespace AtkBatteryTray {
             }
         }
 
-        static bool HasTimeHint(string raw) {
-            if (String.IsNullOrWhiteSpace(raw)) return false;
-            string s = raw.Trim();
-            if (s.Length < 12) return false;
-            bool hasColon = s.IndexOf(':') >= 0 || s.IndexOf('：') >= 0;
-            return hasColon && System.Text.RegularExpressions.Regex.IsMatch(s, @"\d{1,2}\s*[:：]\s*\d{2}");
-        }
-
         internal static FeedbackRecord FindExistingOpenClaim(FeedbackStore store, string claimCode) {
             if (store == null || String.IsNullOrWhiteSpace(claimCode)) return null;
             string token = "[" + claimCode.Trim().ToUpperInvariant() + "]";
@@ -1933,6 +1953,71 @@ namespace AtkBatteryTray {
                 if ((r.Summary ?? "").IndexOf(token, StringComparison.OrdinalIgnoreCase) >= 0) return r;
             }
             return null;
+        }
+
+        // 中继仅在 HTTP 201 Created 且回执合法时才返回 Success；仅在附带付款截图的首次赞赏登记后授予一次性 15 分钟宽限（升档用户已有权益，不消耗）。
+        internal static bool TryGrantGraceAfterSubmit(FeedbackResult result, int receiptImageCount, bool isUpgrade, out string message) {
+            message = null;
+            if (result == null || result.Kind != FeedbackResultKind.Success || isUpgrade) return false;
+            const int RelayCreatedStatus = 201;
+            return SupporterTrialManager.TryGrantClaimPendingGrace(receiptImageCount > 0, RelayCreatedStatus, out message);
+        }
+
+        void OpenRedactionEditor() {
+            if (submitting) return;
+            if (imageStrip.ImageCount == 0) {
+                statusLbl.Text = Localization.T("claim.redact.need_image", "请先粘贴或拖入付款截图，再进行打码。");
+                return;
+            }
+            int applied;
+            bool failed;
+            RedactAttachments(imageStrip, RunRedactionEditor, out applied, out failed);
+            if (failed) statusLbl.Text = Localization.T("claim.redact.failed", "打码后的截图处理失败，已保留原图，请重试。");
+            else if (applied > 0) statusLbl.Text = Localization.Format("claim.redact.applied", "已为 {0} 张截图应用打码遮罩，上传的将是打码后的图片。", applied);
+        }
+
+        Bitmap RunRedactionEditor(Bitmap preview, int index, int total) {
+            var hook = RedactionEditorOverride;
+            if (hook != null) return hook(preview, index, total);
+            using (var dlg = new ReceiptRedactionDialog(dark, preview, index, total)) {
+                if (dlg.ShowDialog(this) != DialogResult.OK || !dlg.HasMasks) return null;
+                return dlg.RenderRedacted();
+            }
+        }
+
+        // 逐张解码→交给编辑器打码→重新编码（去 EXIF）后整体替换，确保未打码原图不会被上传。
+        internal static void RedactAttachments(FeedbackImageStrip strip, Func<Bitmap, int, int, Bitmap> editor, out int applied, out bool failed) {
+            applied = 0;
+            failed = false;
+            if (strip == null || editor == null || strip.ImageCount == 0) return;
+            var originals = strip.CloneAttachments();
+            var updated = new List<FeedbackImageAttachment>(originals.Count);
+            try {
+                for (int i = 0; i < originals.Count; i++) {
+                    Bitmap redacted = null;
+                    using (var preview = FeedbackImageEncoder.CreatePreviewBitmap(originals[i])) {
+                        if (preview != null) redacted = editor(preview, i, originals.Count);
+                    }
+                    if (redacted == null) {
+                        updated.Add(originals[i].Clone());
+                        continue;
+                    }
+                    using (redacted) {
+                        var encoded = FeedbackImageEncoder.EncodeImage(redacted, originals[i].Name);
+                        if (encoded.Attachment == null) {
+                            failed = true;
+                            updated.Add(originals[i].Clone());
+                            continue;
+                        }
+                        updated.Add(encoded.Attachment);
+                        applied++;
+                    }
+                }
+                if (applied > 0) strip.SetAttachments(updated);
+            } finally {
+                for (int i = 0; i < originals.Count; i++) originals[i].Dispose();
+                for (int i = 0; i < updated.Count; i++) updated[i].Dispose();
+            }
         }
 
         void SubmitClaim() {
@@ -1962,11 +2047,16 @@ namespace AtkBatteryTray {
 
             string payTime = (payTimeBox.Text ?? "").Trim();
             if (payTime.Length > 64) payTime = payTime.Substring(0, 64);
-            if (!HasTimeHint(payTime)) {
-                statusLbl.Text = "请补全付款日期与具体时间（可点击右侧「填当前时间」，例如 2026-12-22 16:40）。";
+            DateTime parsedPayTime;
+            string payTimeError;
+            if (!SupporterClaimInputGuards.TryParsePayTime(payTime, DateTime.Now, out parsedPayTime, out payTimeError)) {
+                statusLbl.Text = payTimeError;
                 payTimeBox.Focus();
+                payTimeBox.SelectionStart = 0;
+                payTimeBox.SelectionLength = payTimeBox.TextLength;
                 return;
             }
+            payTime = SupporterClaimInputGuards.FormatPayTime(parsedPayTime);
 
             string oldQq = oldQqBox != null ? (oldQqBox.Text ?? "").Trim() : "";
             if (isUpgradeMode && oldQq.Length > 0 && (oldQq.Length < 5 || oldQq.Length > 16 || !System.Text.RegularExpressions.Regex.IsMatch(oldQq, @"^\d+$"))) {
@@ -1978,8 +2068,19 @@ namespace AtkBatteryTray {
             string code = (codeBox.Text ?? "").Trim().ToUpperInvariant();
             if (String.IsNullOrEmpty(code)) code = claimCode;
 
+            // 提交前隐私温和提醒：昵称 / 付款名中的长连续数字可能是订单号或手机号；同一内容提醒一次，再次点击即继续。
+            string privacyFingerprint = nick + "\n" + payerName;
+            if (SupporterClaimInputGuards.HasLongDigitRun(nick) || SupporterClaimInputGuards.HasLongDigitRun(payerName)) {
+                if (!String.Equals(privacyWarnedFingerprint, privacyFingerprint, StringComparison.Ordinal)) {
+                    privacyWarnedFingerprint = privacyFingerprint;
+                    statusLbl.Text = Localization.T("claim.privacy.digits_warning", "检测到昵称或付款名中含有较长的连续数字（可能是订单号或手机号）。为保护隐私，建议删除后再提交；确认无误请再次点击「提交登记」。");
+                    return;
+                }
+            }
             string desc = BuildClaimDescription(code, nick, "微信", payerName, amountTier, payTime, AppRuntime.Version, isUpgradeMode, selectedOldTier, oldQq);
             var attachments = imageStrip.SnapshotAttachments();
+            int receiptImageCount = attachments != null ? attachments.Count : 0;
+            bool upgradeAtSubmit = isUpgradeMode;
 
             var store = feedbackStore ?? new FeedbackStore(null);
             var existing = FindExistingOpenClaim(store, code);
@@ -1990,6 +2091,7 @@ namespace AtkBatteryTray {
 
             submitting = true;
             submitBtn.Enabled = false;
+            redactBtn.Enabled = false;
             statusLbl.Text = "正在安全提交登记…";
             System.Threading.ThreadPool.QueueUserWorkItem(delegate {
                 FeedbackResult res;
@@ -2012,7 +2114,11 @@ namespace AtkBatteryTray {
                             submitting = false;
                             if (IsDisposed) return;
                             submitBtn.Enabled = true;
+                            redactBtn.Enabled = imageStrip.ImageCount > 0;
                             if (res != null && res.Kind == FeedbackResultKind.Success) {
+                                string graceMessage;
+                                ClaimGraceGranted = TryGrantGraceAfterSubmit(res, receiptImageCount, upgradeAtSubmit, out graceMessage);
+                                ClaimGraceMessage = ClaimGraceGranted ? graceMessage : null;
                                 DialogResult = DialogResult.OK;
                                 Close();
                             } else if (res != null && res.Kind == FeedbackResultKind.RateLimited) {
@@ -2028,6 +2134,428 @@ namespace AtkBatteryTray {
                     submitting = false;
                 }
             });
+        }
+    }
+
+    // 赞赏登记输入守卫：严格付款时间解析与长数字串（订单号 / 手机号）隐私提醒。
+    internal static class SupporterClaimInputGuards {
+        internal const int LongDigitRunThreshold = 9;
+        internal const int FutureToleranceMinutes = 10;
+        internal const int MaxPastDays = 366;
+        static readonly string[] PayTimeFormats = {
+            "yyyy-MM-dd HH:mm", "yyyy-MM-dd H:mm", "yyyy-M-d HH:mm", "yyyy-M-d H:mm",
+            "yyyy-MM-dd HH:mm:ss", "yyyy-M-d H:mm:ss",
+            "yyyy/MM/dd HH:mm", "yyyy/M/d H:mm", "yyyy/MM/dd HH:mm:ss", "yyyy/M/d H:mm:ss",
+            "yyyy.M.d H:mm", "yyyy.M.d H:mm:ss",
+            "yyyy年M月d日 H:mm", "yyyy年M月d日H:mm", "yyyy年M月d日 H:mm:ss" // hygiene:allow-cjk
+        };
+
+        internal static string NormalizePayTimeInput(string raw) {
+            if (String.IsNullOrWhiteSpace(raw)) return "";
+            var sb = new StringBuilder(raw.Length);
+            bool lastSpace = false;
+            foreach (char c0 in raw.Trim()) {
+                char c = c0 == '\uFF1A' ? ':' : c0 == '\u3000' ? ' ' : c0;
+                if (c >= '\uFF10' && c <= '\uFF19') c = (char)('0' + (c - '\uFF10'));
+                if (Char.IsWhiteSpace(c)) {
+                    if (!lastSpace) sb.Append(' ');
+                    lastSpace = true;
+                    continue;
+                }
+                lastSpace = false;
+                sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
+        internal static bool TryParsePayTime(string raw, DateTime nowLocal, out DateTime value, out string error) {
+            value = DateTime.MinValue;
+            error = null;
+            string text = NormalizePayTimeInput(raw);
+            DateTime parsed;
+            if (text.Length < 12 || text.Length > 32 ||
+                !DateTime.TryParseExact(text, PayTimeFormats, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out parsed)) {
+                error = Localization.T("claim.pay_time.invalid", "付款时间格式无效，请按「2026-12-22 16:40」格式填写真实存在的付款日期与时间（可点击右侧「填当前时间」）。");
+                return false;
+            }
+            if (parsed > nowLocal.AddMinutes(FutureToleranceMinutes)) {
+                error = Localization.T("claim.pay_time.future", "付款时间晚于当前时间，请核对微信账单后重新填写。");
+                return false;
+            }
+            if (parsed < nowLocal.AddDays(-MaxPastDays)) {
+                error = Localization.T("claim.pay_time.too_old", "付款时间早于一年前，请核对微信账单后重新填写。");
+                return false;
+            }
+            value = parsed;
+            return true;
+        }
+
+        internal static string FormatPayTime(DateTime value) {
+            return value.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        // 连续数字（允许单个空格或连字符分隔，如「138 0013 8000」）计数达到阈值即视为疑似订单号 / 手机号。
+        internal static List<string> FindLongDigitRuns(string text, int threshold = LongDigitRunThreshold) {
+            var runs = new List<string>();
+            if (String.IsNullOrEmpty(text)) return runs;
+            foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(text, @"[0-9０-９](?:[ \-]?[0-9０-９])+")) {
+                int digits = 0;
+                foreach (char c in m.Value) if (Char.IsDigit(c)) digits++;
+                if (digits >= threshold) runs.Add(m.Value);
+            }
+            return runs;
+        }
+
+        internal static bool HasLongDigitRun(string text) {
+            return FindLongDigitRuns(text).Count > 0;
+        }
+    }
+
+    // 付款截图打码数学与状态：视图↔图像坐标换算、矩形归一化、遮罩烧录。
+    internal static class ReceiptRedaction {
+        internal const int MinMaskSide = 3;
+        internal static readonly Color MaskColor = Color.FromArgb(255, 20, 20, 24);
+
+        internal static Rectangle NormalizeDrag(Point a, Point b) {
+            return Rectangle.FromLTRB(Math.Min(a.X, b.X), Math.Min(a.Y, b.Y), Math.Max(a.X, b.X), Math.Max(a.Y, b.Y));
+        }
+
+        internal static Rectangle FitImage(Size image, Rectangle viewport) {
+            if (image.Width <= 0 || image.Height <= 0 || viewport.Width <= 0 || viewport.Height <= 0) return Rectangle.Empty;
+            double scale = Math.Min((double)viewport.Width / image.Width, (double)viewport.Height / image.Height);
+            int w = Math.Max(1, (int)Math.Round(image.Width * scale));
+            int h = Math.Max(1, (int)Math.Round(image.Height * scale));
+            return new Rectangle(viewport.X + (viewport.Width - w) / 2, viewport.Y + (viewport.Height - h) / 2, w, h);
+        }
+
+        internal static Rectangle ViewToImage(Rectangle viewRect, Rectangle displayRect, Size imageSize) {
+            if (displayRect.Width <= 0 || displayRect.Height <= 0 || imageSize.Width <= 0 || imageSize.Height <= 0) return Rectangle.Empty;
+            var clipped = Rectangle.Intersect(viewRect, displayRect);
+            if (clipped.Width <= 0 || clipped.Height <= 0) return Rectangle.Empty;
+            double sx = (double)imageSize.Width / displayRect.Width;
+            double sy = (double)imageSize.Height / displayRect.Height;
+            int left = (int)Math.Floor((clipped.Left - displayRect.Left) * sx);
+            int top = (int)Math.Floor((clipped.Top - displayRect.Top) * sy);
+            int right = (int)Math.Ceiling((clipped.Right - displayRect.Left) * sx);
+            int bottom = (int)Math.Ceiling((clipped.Bottom - displayRect.Top) * sy);
+            return Rectangle.Intersect(Rectangle.FromLTRB(left, top, right, bottom), new Rectangle(Point.Empty, imageSize));
+        }
+
+        internal static Rectangle ImageToView(Rectangle imageRect, Rectangle displayRect, Size imageSize) {
+            if (displayRect.Width <= 0 || displayRect.Height <= 0 || imageSize.Width <= 0 || imageSize.Height <= 0) return Rectangle.Empty;
+            double sx = (double)displayRect.Width / imageSize.Width;
+            double sy = (double)displayRect.Height / imageSize.Height;
+            int left = displayRect.Left + (int)Math.Floor(imageRect.Left * sx);
+            int top = displayRect.Top + (int)Math.Floor(imageRect.Top * sy);
+            int right = displayRect.Left + (int)Math.Ceiling(imageRect.Right * sx);
+            int bottom = displayRect.Top + (int)Math.Ceiling(imageRect.Bottom * sy);
+            return Rectangle.FromLTRB(left, top, right, bottom);
+        }
+
+        // 纯色不透明遮罩直接覆盖像素（不做模糊 / 半透明），保证上传图片中无法还原被遮挡的单号。
+        internal static Bitmap ApplyMasks(Bitmap source, IList<Rectangle> masks) {
+            if (source == null) return null;
+            var output = new Bitmap(source.Width, source.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            try {
+                using (var g = Graphics.FromImage(output)) {
+                    g.CompositingMode = CompositingMode.SourceCopy;
+                    g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                    g.PixelOffsetMode = PixelOffsetMode.Half;
+                    g.DrawImage(source, new Rectangle(0, 0, source.Width, source.Height), 0, 0, source.Width, source.Height, GraphicsUnit.Pixel);
+                    g.SmoothingMode = SmoothingMode.None;
+                    if (masks != null) {
+                        using (var brush = new SolidBrush(MaskColor)) {
+                            var bounds = new Rectangle(0, 0, source.Width, source.Height);
+                            for (int i = 0; i < masks.Count; i++) {
+                                var r = Rectangle.Intersect(masks[i], bounds);
+                                if (r.Width > 0 && r.Height > 0) g.FillRectangle(brush, r);
+                            }
+                        }
+                    }
+                }
+                return output;
+            } catch {
+                output.Dispose();
+                throw;
+            }
+        }
+    }
+
+    internal sealed class ReceiptRedactionState {
+        readonly List<Rectangle> masks = new List<Rectangle>();
+        readonly Size imageSize;
+
+        internal ReceiptRedactionState(Size imageSize) {
+            this.imageSize = imageSize;
+        }
+
+        internal IList<Rectangle> Masks { get { return masks.AsReadOnly(); } }
+        internal int Count { get { return masks.Count; } }
+        internal Size ImageSize { get { return imageSize; } }
+
+        internal bool TryAdd(Rectangle imageRect) {
+            var r = Rectangle.Intersect(imageRect, new Rectangle(Point.Empty, imageSize));
+            if (r.Width < ReceiptRedaction.MinMaskSide || r.Height < ReceiptRedaction.MinMaskSide) return false;
+            masks.Add(r);
+            return true;
+        }
+
+        internal bool Undo() {
+            if (masks.Count == 0) return false;
+            masks.RemoveAt(masks.Count - 1);
+            return true;
+        }
+
+        internal void Reset() {
+            masks.Clear();
+        }
+    }
+
+    // Bob 式橡皮筋框选画布：按住左键拖动绘制深色遮罩矩形。
+    internal sealed class ReceiptRedactionCanvas : Control {
+        readonly Bitmap image;
+        readonly ReceiptRedactionState state;
+        bool dragging;
+        Point dragStart;
+        Point dragEnd;
+
+        internal event EventHandler MasksChanged;
+
+        internal ReceiptRedactionCanvas(Bitmap image, ReceiptRedactionState state) {
+            this.image = image;
+            this.state = state;
+            Name = "ReceiptRedactionCanvas";
+            AccessibleName = "ReceiptRedactionCanvas";
+            Cursor = Cursors.Cross;
+            TabStop = true;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
+        }
+
+        internal Rectangle DisplayRect {
+            get {
+                var view = new Rectangle(8, 8, Math.Max(1, ClientSize.Width - 16), Math.Max(1, ClientSize.Height - 16));
+                return image == null ? Rectangle.Empty : ReceiptRedaction.FitImage(image.Size, view);
+            }
+        }
+
+        // 供测试 / 无障碍调用：以视图坐标模拟一次拖拽框选。
+        internal bool CommitViewRect(Rectangle viewRect) {
+            bool added = image != null && state.TryAdd(ReceiptRedaction.ViewToImage(viewRect, DisplayRect, image.Size));
+            if (added) RaiseMasksChanged();
+            Invalidate();
+            return added;
+        }
+
+        internal void RaiseMasksChanged() {
+            var handler = MasksChanged;
+            if (handler != null) handler(this, EventArgs.Empty);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e) {
+            if (e.Button == MouseButtons.Left && image != null) {
+                Focus();
+                dragging = true;
+                dragStart = dragEnd = e.Location;
+                Capture = true;
+            }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e) {
+            if (dragging) {
+                dragEnd = e.Location;
+                Invalidate();
+            }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e) {
+            if (dragging && e.Button == MouseButtons.Left) {
+                dragging = false;
+                Capture = false;
+                CommitViewRect(ReceiptRedaction.NormalizeDrag(dragStart, e.Location));
+            }
+            base.OnMouseUp(e);
+        }
+
+        protected override void OnMouseCaptureChanged(EventArgs e) {
+            if (dragging) {
+                dragging = false;
+                Invalidate();
+            }
+            base.OnMouseCaptureChanged(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e) {
+            var g = e.Graphics;
+            g.Clear(BackColor);
+            if (image == null) return;
+            var display = DisplayRect;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.DrawImage(image, display);
+            using (var mask = new SolidBrush(ReceiptRedaction.MaskColor)) {
+                foreach (var r in state.Masks) g.FillRectangle(mask, ReceiptRedaction.ImageToView(r, display, image.Size));
+            }
+            if (dragging) {
+                var live = Rectangle.Intersect(ReceiptRedaction.NormalizeDrag(dragStart, dragEnd), display);
+                if (live.Width > 0 && live.Height > 0) {
+                    using (var fill = new SolidBrush(Color.FromArgb(150, ReceiptRedaction.MaskColor)))
+                    using (var pen = new Pen(Color.FromArgb(230, 255, 196, 0), 1.5f) { DashStyle = DashStyle.Dash }) {
+                        g.FillRectangle(fill, live);
+                        g.DrawRectangle(pen, live);
+                    }
+                }
+            }
+            using (var border = new Pen(Color.FromArgb(90, ForeColor), 1f)) {
+                g.DrawRectangle(border, display.X - 1, display.Y - 1, display.Width + 1, display.Height + 1);
+            }
+        }
+    }
+
+    // 本地付款截图预览与打码弹窗：拖拽框选遮罩，一键撤销 / 重置；仅本地处理，不联网。
+    internal sealed class ReceiptRedactionDialog : ThemedDialog {
+        readonly Bitmap source;
+        readonly ReceiptRedactionState state;
+        readonly ReceiptRedactionCanvas canvas;
+        readonly ThemedButton undoBtn;
+        readonly ThemedButton resetBtn;
+        readonly ThemedButton applyBtn;
+
+        internal ReceiptRedactionDialog(bool dark, Bitmap source, int index, int total) : base(dark) {
+            this.source = source;
+            state = new ReceiptRedactionState(source != null ? source.Size : Size.Empty);
+            Name = "ReceiptRedactionDialog";
+            Text = total > 1
+                ? Localization.Format("claim.redact.title_multi", "付款截图隐私打码（{0}/{1}）", index + 1, total)
+                : Localization.T("claim.redact.title", "付款截图隐私打码");
+            ClientSize = new Size(760, 600);
+            Padding = new Padding(16);
+
+            var hint = Caption(Localization.T("claim.redact.hint", "按住鼠标左键拖动框选订单号、交易单号或手机号，松开即覆盖深色遮罩；遮罩会直接烧录进上传的图片，可随时撤销或重置。"), false, true);
+            hint.Name = "ReceiptRedactionHint";
+            hint.Dock = DockStyle.Top;
+            hint.AutoSize = true;
+            hint.MaximumSize = new Size(720, 0);
+            hint.Margin = new Padding(0, 0, 0, 8);
+
+            canvas = new ReceiptRedactionCanvas(source, state) {
+                Dock = DockStyle.Fill,
+                BackColor = Theme.Card,
+                ForeColor = Theme.Foreground
+            };
+
+            var buttons = new FlowLayoutPanel {
+                Name = "ReceiptRedactionButtons",
+                Dock = DockStyle.Bottom,
+                AutoSize = true,
+                FlowDirection = FlowDirection.RightToLeft,
+                Padding = new Padding(0, 10, 0, 0),
+                BackColor = Theme.Card
+            };
+            var cancelBtn = new ThemedButton(Theme) { Name = "ReceiptRedactionCancel", Text = Localization.T("claim.redact.cancel", "取消"), AutoSize = true, DialogResult = DialogResult.Cancel };
+            applyBtn = new ThemedButton(Theme, ThemedButtonKind.Primary) { Name = "ReceiptRedactionApply", Text = Localization.T("claim.redact.apply", "应用打码"), AutoSize = true, DialogResult = DialogResult.OK, Enabled = false };
+            resetBtn = new ThemedButton(Theme) { Name = "ReceiptRedactionReset", Text = Localization.T("claim.redact.reset", "重置"), AutoSize = true, Enabled = false };
+            undoBtn = new ThemedButton(Theme) { Name = "ReceiptRedactionUndo", Text = Localization.T("claim.redact.undo", "撤销"), AutoSize = true, Enabled = false };
+            undoBtn.Click += delegate { Undo(); };
+            resetBtn.Click += delegate { ResetMasks(); };
+            buttons.Controls.Add(cancelBtn);
+            buttons.Controls.Add(applyBtn);
+            buttons.Controls.Add(resetBtn);
+            buttons.Controls.Add(undoBtn);
+
+            canvas.MasksChanged += delegate { UpdateButtons(); };
+            Controls.Add(hint);
+            Controls.Add(buttons);
+            Controls.Add(canvas);
+            canvas.BringToFront();
+            AcceptButton = applyBtn;
+            CancelButton = cancelBtn;
+        }
+
+        internal ReceiptRedactionState State { get { return state; } }
+        internal ReceiptRedactionCanvas Canvas { get { return canvas; } }
+        internal bool HasMasks { get { return state.Count > 0; } }
+
+        internal bool Undo() {
+            bool changed = state.Undo();
+            canvas.Invalidate();
+            UpdateButtons();
+            return changed;
+        }
+
+        internal void ResetMasks() {
+            state.Reset();
+            canvas.Invalidate();
+            UpdateButtons();
+        }
+
+        internal Bitmap RenderRedacted() {
+            return ReceiptRedaction.ApplyMasks(source, state.Masks);
+        }
+
+        void UpdateButtons() {
+            bool any = state.Count > 0;
+            undoBtn.Enabled = any;
+            resetBtn.Enabled = any;
+            applyBtn.Enabled = any;
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData) {
+            if (keyData == (Keys.Control | Keys.Z)) {
+                Undo();
+                return true;
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+    }
+
+    // 诊断页「型号数据包版本」：解析 DevicePackManager.Diagnostic 公共诊断文本（不修改 DevicePackStore）。
+    internal sealed class DevicePackDisplayInfo {
+        internal long Version;
+        internal DateTime? PublishedDate;
+        internal int BuildOfDay;
+        internal string LastSuccessCheck = "";
+        internal bool InUse;
+
+        internal static DevicePackDisplayInfo Parse(string diagnostic) {
+            var info = new DevicePackDisplayInfo();
+            string text = diagnostic ?? "";
+            var ver = System.Text.RegularExpressions.Regex.Match(text, @"型号数据包：(\d{1,10})(?:\s|\||$)");
+            long version;
+            if (ver.Success && Int64.TryParse(ver.Groups[1].Value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out version) && version > 0) {
+                info.Version = version;
+                info.InUse = true;
+                string digits = ver.Groups[1].Value;
+                DateTime day;
+                if (digits.Length == 10 && DateTime.TryParseExact(digits.Substring(0, 8), "yyyyMMdd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out day)) {
+                    info.PublishedDate = day;
+                    info.BuildOfDay = Int32.Parse(digits.Substring(8, 2), System.Globalization.CultureInfo.InvariantCulture);
+                }
+            }
+            var check = System.Text.RegularExpressions.Regex.Match(text, @"上次成功检查：([^|]+)");
+            if (check.Success) info.LastSuccessCheck = check.Groups[1].Value.Trim();
+            return info;
+        }
+
+        internal string BadgeText {
+            get { return InUse ? "v" + Version.ToString(System.Globalization.CultureInfo.InvariantCulture) : "—"; }
+        }
+
+        internal string PublishedText {
+            get {
+                if (!PublishedDate.HasValue) return Localization.T("diagnostics.device_pack.unknown_date", "发布时间未知");
+                return Localization.Format("diagnostics.device_pack.published", "{0}（当日第 {1} 版）",
+                    PublishedDate.Value.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), BuildOfDay);
+            }
+        }
+
+        internal string DescriptionText {
+            get {
+                string lastCheck = String.IsNullOrEmpty(LastSuccessCheck) ? Localization.T("diagnostics.device_pack.never", "未成功") : LastSuccessCheck;
+                if (!InUse) return Localization.Format("diagnostics.device_pack.none", "未使用型号数据包（使用内置读取器）· 上次成功检查：{0}", lastCheck);
+                return Localization.Format("diagnostics.device_pack.desc", "版本 {0} · 发布于 {1} · 上次成功检查：{2}",
+                    Version.ToString(System.Globalization.CultureInfo.InvariantCulture), PublishedText, lastCheck);
+            }
         }
     }
 }

@@ -109,7 +109,7 @@ def status_sentence(device_id, entry):
     if status == "beta":
         extra = f"（{note}）" if note else ""
         return (f"{device_id}：测试版 {entry['version']} 已加入读取，待实机验证{extra}。"
-                f"旧版可开启「提醒测试版更新」，也可从[该版发布页]({RELEASES}/tag/v{entry['version']})下载完整 ZIP。"
+                f"旧版可开启「提醒测试版更新」，也可在[该版发布页]({RELEASES}/tag/v{entry['version']})查看说明并按指引从国内网盘下载完整文件夹。"
                 "已使用此版或更高版本，可直接对照官方软件的电量。")
     if status == "not-a-device":
         return f"{device_id}：{note or '这是没有独立电量的配件'}，不需要适配。"
@@ -288,8 +288,9 @@ def decide(issue, known, comments=None, known_next=None, device_status=None, tri
     title_subject = (issue.get("title") or "").rsplit("：", 1)[-1].strip()
     if category in BUG_TYPES and UPDATE_FAILURE_TITLE.fullmatch(title_subject):
         label, reason = "bug", "反馈标题明确报告程序更新失败。"
-        reply = (f"自动回复：内置更新失败时，可从[官方发布列表]({RELEASES})下载目标版本的完整 ZIP。"
-                 "请将 ZIP 完整解压到新目录，退出旧程序后运行新目录中的启动.bat。"
+        reply = (f"自动回复：内置更新失败时，可在[官方发布列表]({RELEASES})查看目标版本说明，"
+                 "并按指引从夸克 / 百度 / UC / 迅雷网盘下载完整文件夹（GitHub 不再附带 ZIP 安装包）。"
+                 "请将完整文件夹保存到新目录，退出旧程序后运行新目录中的启动.bat。"
                  "如需排查内置更新，请补充失败时的完整提示。")
     elif APP_ISSUE.search((issue.get("title") or "") + "\n" + description_text(body)) and not PAIR.search(description_text(body)):
         label, reason = "bug", "标题或描述报告的是程序本身的问题（耗电、拦截、崩溃、界面等），不按设备分类。"

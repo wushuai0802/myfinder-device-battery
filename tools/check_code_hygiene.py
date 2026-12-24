@@ -23,6 +23,19 @@ REQUIRED_THIRD_PARTY_ATTRIBUTIONS = (
 CATALOG_START = "<!-- BEGIN GENERATED COMPATIBILITY CATALOG -->"
 CATALOG_END = "<!-- END GENERATED COMPATIBILITY CATALOG -->"
 
+# WP-04 gates (2026-12-24).
+# CardImagePackMatcher brand coverage floor = today's real unique BrandTokens / brand alias counts.
+# WP-08 adds 78 brand aliases and raises the combined floor to >= 120; never lower these numbers.
+MIN_CARD_MATCHER_BRAND_TOKENS = 57
+MIN_CARD_MATCHER_BRAND_ALIASES = 19
+# Ratchet ceiling for user-visible hardcoded CJK string literals in scripts/*.cs (lower over time).
+# Excluded: Localization.T/Format fallbacks, diagnostics/logs/exceptions, search aliases/keywords,
+# string comparisons/regex/protocol markers and lines tagged with `hygiene:allow-cjk`.
+MAX_UI_CJK_LITERALS = 3253
+CJK_ALLOW_MARKER = "hygiene:allow-cjk"
+CS_UI_LITERAL_EXCLUDED_FILES = frozenset({"Localization.cs", "Probe.cs", "Tests.cs", "AssemblyInfo.cs"})
+SKIN_SCHEMA_FILE = "skin.schema.json"
+
 # Non-HID writer modules and delegated helper sub-modules registered under another capability key.
 NON_HID_WRITERS = frozenset({"atk_n9_serial"})
 HELPER_MODULE_STEMS = frozenset({
@@ -377,13 +390,316 @@ def check_compatibility_catalog_sync(errors: list[str]) -> int:
     return len(readers)
 
 
+def _read_text(path: Path) -> str:
+    return path.read_text(encoding="utf-8-sig", errors="replace")
+
+
+def _release_version() -> str:
+    data = json.loads((ROOT / "release.json").read_text(encoding="utf-8"))
+    return str(data.get("version", ""))
+
+
+def count_builtin_skins() -> int:
+    skins_dir = ROOT / "plugins" / "transparent-skin-widget" / "skins"
+    return sum(1 for p in skins_dir.glob("*.json") if p.name != SKIN_SCHEMA_FILE)
+
+
+README_VERSION_PATTERNS = (
+    re.compile(r"正式版 `v(\d+\.\d+\.\d+(?:-beta\.\d+)?)`"),
+    re.compile(r"目标版本 `v(\d+\.\d+\.\d+(?:-beta\.\d+)?)`"),
+    re.compile(r"releases/tag/v(\d+\.\d+\.\d+(?:-beta\.\d+)?)"),
+    re.compile(r"myfinder-device-battery-v(\d+\.\d+\.\d+(?:-beta\.\d+)?)-windows-x64"),
+    re.compile(r"当前源码版本 \*\*(\d+\.\d+\.\d+(?:-beta\.\d+)?)"),
+)
+CHANGELOG_RELEASE_HEADING = re.compile(r"^## (\d+\.\d+\.\d+(?:-beta\.\d+)?)\b", re.MULTILINE)
+SKIN_COUNT_PATTERN = re.compile(r"(\d+) 套内置")
+
+
+def check_docs_version_alignment(errors: list[str]) -> tuple[str, int]:
+    """Gate 1: release.json == README download/version refs == CHANGELOG top release; skin counts match disk."""
+    version = _release_version()
+    readme = _read_text(ROOT / "README.md")
+    hits = 0
+    for pattern in README_VERSION_PATTERNS:
+        for match in pattern.finditer(readme):
+            hits += 1
+            if match.group(1) != version:
+                errors.append(
+                    f"README.md: stale version reference '{match.group(0)}' (release.json version is {version})"
+                )
+    if hits == 0 or f"v{version}" not in readme:
+        errors.append(f"README.md: missing current release reference v{version}")
+
+    changelog = _read_text(ROOT / "CHANGELOG.md")
+    top = CHANGELOG_RELEASE_HEADING.search(changelog)
+    if top is None:
+        errors.append("CHANGELOG.md: no released version heading found")
+    elif top.group(1) != version:
+        errors.append(
+            f"CHANGELOG.md: top released entry {top.group(1)} does not match release.json version {version}"
+        )
+
+    skins = count_builtin_skins()
+    for rel in (Path("README.md"), Path("plugins") / "transparent-skin-widget" / "README.md"):
+        text = _read_text(ROOT / rel)
+        counts = [int(m.group(1)) for m in SKIN_COUNT_PATTERN.finditer(text)]
+        if not counts:
+            errors.append(f"{rel.as_posix()}: missing built-in skin count statement ('N 套内置')")
+        for value in counts:
+            if value != skins:
+                errors.append(
+                    f"{rel.as_posix()}: built-in skin count {value} does not match {skins} skins on disk "
+                    f"(plugins/transparent-skin-widget/skins/*.json excluding {SKIN_SCHEMA_FILE})"
+                )
+    return version, skins
+
+
+def _cs_array_block(source: str, declaration: str) -> str:
+    start = source.find(declaration)
+    if start < 0:
+        return ""
+    open_idx = source.find("{", start)
+    if open_idx < 0:
+        return ""
+    depth = 0
+    for idx in range(open_idx, len(source)):
+        ch = source[idx]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return source[open_idx + 1 : idx]
+    return ""
+
+
+def measure_card_matcher_brands() -> tuple[int, int]:
+    source = _read_text(ROOT / "scripts" / "CardImagePackMatcher.cs")
+    tokens = {t.lower() for t in re.findall(r'"([^"\\]+)"', _cs_array_block(source, "string[] BrandTokens"))}
+    aliases: set[str] = set()
+    for pair in re.finditer(r'new\s*\[\]\s*\{\s*"([^"\\]+)"\s*,\s*"([^"\\]+)"\s*\}', _cs_array_block(source, "string[][] AliasMap")):
+        if pair.group(2).lower() in tokens:
+            aliases.add(pair.group(1).lower())
+    return len(tokens), len(aliases)
+
+
+def check_card_matcher_brand_floor(errors: list[str]) -> tuple[int, int]:
+    """Gate 2: CardImagePackMatcher brand coverage must never regress below the locked floor."""
+    tokens, aliases = measure_card_matcher_brands()
+    if tokens < MIN_CARD_MATCHER_BRAND_TOKENS:
+        errors.append(
+            f"CardImagePackMatcher brand tokens regressed: {tokens} < floor {MIN_CARD_MATCHER_BRAND_TOKENS}"
+        )
+    if aliases < MIN_CARD_MATCHER_BRAND_ALIASES:
+        errors.append(
+            f"CardImagePackMatcher brand aliases regressed: {aliases} < floor {MIN_CARD_MATCHER_BRAND_ALIASES}"
+        )
+    return tokens, aliases
+
+
+CS_DICT_ENTRY = re.compile(r'\{\s*"((?:[^"\\]|\\.)+)"\s*,\s*"((?:[^"\\]|\\.)*)"\s*\}')
+
+
+def _lang_keys(path: Path, errors: list[str]) -> dict[str, str]:
+    keys: dict[str, str] = {}
+    for lineno, raw in enumerate(_read_text(path).splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "=" not in line:
+            errors.append(f"{path.relative_to(ROOT).as_posix()}:{lineno}: malformed entry (expected key = value)")
+            continue
+        key, value = (part.strip() for part in line.split("=", 1))
+        if key in keys:
+            errors.append(f"{path.relative_to(ROOT).as_posix()}:{lineno}: duplicate key '{key}'")
+        keys[key] = value
+    return keys
+
+
+def _cs_builtin_dicts() -> tuple[dict[str, str], dict[str, str]]:
+    source = _read_text(ROOT / "scripts" / "Localization.cs")
+    zh_block = _cs_array_block(source, "Dictionary<string, string> BuildBuiltinZhCn()")
+    en_block = _cs_array_block(source, "Dictionary<string, string> BuildBuiltinEnUs()")
+    return ({m.group(1): m.group(2) for m in CS_DICT_ENTRY.finditer(zh_block)},
+            {m.group(1): m.group(2) for m in CS_DICT_ENTRY.finditer(en_block)})
+
+
+PLACEHOLDER = re.compile(r"\{(\d+)[^}]*\}")
+
+
+def check_localization_parity(errors: list[str]) -> int:
+    """Gate 3: 1:1 key parity across lang/zh-CN.lang, lang/en-US.lang and Localization.cs built-ins."""
+    zh_lang = _lang_keys(ROOT / "lang" / "zh-CN.lang", errors)
+    en_lang = _lang_keys(ROOT / "lang" / "en-US.lang", errors)
+    zh_cs, en_cs = _cs_builtin_dicts()
+    sources = {
+        "lang/zh-CN.lang": zh_lang,
+        "lang/en-US.lang": en_lang,
+        "Localization.cs(zh-CN)": zh_cs,
+        "Localization.cs(en-US)": en_cs,
+    }
+    union: set[str] = set()
+    for keys in sources.values():
+        union |= set(keys)
+    for name, keys in sources.items():
+        missing = sorted(union - set(keys))
+        if missing:
+            preview = ", ".join(missing[:8]) + (" ..." if len(missing) > 8 else "")
+            errors.append(f"{name}: missing {len(missing)} localization key(s): {preview}")
+    for key in sorted(set(zh_lang) & set(en_lang)):
+        if sorted(PLACEHOLDER.findall(zh_lang[key])) != sorted(PLACEHOLDER.findall(en_lang[key])):
+            errors.append(f"lang: placeholder mismatch for '{key}' between zh-CN and en-US")
+    return len(union)
+
+
+CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+LOCALIZED_FALLBACK_PREFIX = re.compile(r'Localization\.(?:T|Format)\(\s*"[^"]*"\s*,\s*$')
+NON_DISPLAY_PREFIX = re.compile(
+    r"(?:\b(?:Contains|IndexOf|LastIndexOf|StartsWith|EndsWith|Equals|Replace|Split|Trim|TrimStart|TrimEnd|IsMatch|Match|Matches)\(\s*(?:[^()]*,\s*)?"
+    r"|[=!]=\s*|\bcase\s+|\bKeywords\s*=\s*)$"
+)
+NON_DISPLAY_LINE = re.compile(
+    r"SafeDiagnostic\.|\bTransition\(|Exception\(|\bDebug\.|\bTrace\.|\bConsole\.|\bRegex\b|\bLog\w*\("
+)
+ALIAS_BLOCK_START = re.compile(r"(?i)\b\w*(?:alias|synonym)\w*\s*=\s*(?:new\b[^{;]*)?\{")
+
+
+def iter_cs_string_literals(source: str):
+    """Yield (line_number, column, value) for every C# string literal (regular, verbatim, interpolated)."""
+    i, n, line = 0, len(source), 1
+    line_start = 0
+    while i < n:
+        ch = source[i]
+        if ch == "\n":
+            line += 1
+            line_start = i + 1
+            i += 1
+            continue
+        if source.startswith("//", i):
+            end = source.find("\n", i)
+            i = n if end < 0 else end
+            continue
+        if source.startswith("/*", i):
+            end = source.find("*/", i + 2)
+            chunk_end = n if end < 0 else end + 2
+            line += source.count("\n", i, chunk_end)
+            last_nl = source.rfind("\n", i, chunk_end)
+            if last_nl >= 0:
+                line_start = last_nl + 1
+            i = chunk_end
+            continue
+        if ch == "'":
+            j = i + 1
+            while j < n and source[j] != "'" and source[j] != "\n":
+                j += 2 if source[j] == "\\" else 1
+            i = j + 1
+            continue
+        prefix_len = 0
+        verbatim = False
+        for pre in ('$@"', '@$"', '@"', '$"', '"'):
+            if source.startswith(pre, i):
+                prefix_len = len(pre)
+                verbatim = "@" in pre
+                break
+        if not prefix_len:
+            i += 1
+            continue
+        start_line, column = line, i - line_start
+        j = i + prefix_len
+        buf: list[str] = []
+        while j < n:
+            c = source[j]
+            if verbatim:
+                if c == '"':
+                    if j + 1 < n and source[j + 1] == '"':
+                        buf.append('"')
+                        j += 2
+                        continue
+                    break
+                if c == "\n":
+                    line += 1
+                    line_start = j + 1
+                buf.append(c)
+                j += 1
+            else:
+                if c == "\\" and j + 1 < n:
+                    buf.append(source[j : j + 2])
+                    j += 2
+                    continue
+                if c == '"' or c == "\n":
+                    break
+                buf.append(c)
+                j += 1
+        yield start_line, column, "".join(buf)
+        i = j + 1
+
+
+def _alias_block_lines(lines: list[str]) -> set[int]:
+    """1-based line numbers inside `...Alias... = { ... }` initializer blocks (search alias tables)."""
+    inside: set[int] = set()
+    depth = 0
+    for lineno, text in enumerate(lines, 1):
+        if depth == 0 and ALIAS_BLOCK_START.search(text):
+            depth = text.count("{") - text.count("}")
+            inside.add(lineno)
+            continue
+        if depth > 0:
+            inside.add(lineno)
+            depth += text.count("{") - text.count("}")
+            if depth <= 0:
+                depth = 0
+    return inside
+
+
+def collect_ui_cjk_literals() -> list[tuple[str, int, str]]:
+    found: list[tuple[str, int, str]] = []
+    for path in sorted((ROOT / "scripts").glob("*.cs")):
+        if path.name in CS_UI_LITERAL_EXCLUDED_FILES:
+            continue
+        source = _read_text(path)
+        lines = source.split("\n")
+        alias_lines = _alias_block_lines(lines)
+        for lineno, column, value in iter_cs_string_literals(source):
+            if not CJK_RE.search(value) or lineno in alias_lines:
+                continue
+            text = lines[lineno - 1] if lineno - 1 < len(lines) else ""
+            prev = lines[lineno - 2] if lineno >= 2 else ""
+            if CJK_ALLOW_MARKER in text or CJK_ALLOW_MARKER in prev or NON_DISPLAY_LINE.search(text):
+                continue
+            prefix = text[:column]
+            if LOCALIZED_FALLBACK_PREFIX.search(prefix) or NON_DISPLAY_PREFIX.search(prefix):
+                continue
+            found.append((path.name, lineno, value))
+    return found
+
+
+def check_ui_cjk_literals(errors: list[str]) -> int:
+    """Gate 4: ratchet against newly added user-visible hardcoded Chinese strings (use Localization.T)."""
+    count = len(collect_ui_cjk_literals())
+    if count > MAX_UI_CJK_LITERALS:
+        errors.append(
+            f"user-visible hardcoded CJK literals regressed: {count} > ceiling {MAX_UI_CJK_LITERALS}; "
+            "wrap new UI text with Localization.T(key, fallback) (+ lang/*.lang parity) or tag protocol "
+            f"strings with '{CJK_ALLOW_MARKER}' (list: python tools/check_code_hygiene.py --list-cjk)"
+        )
+    return count
+
+
 def main() -> int:
+    if "--list-cjk" in sys.argv[1:]:
+        for name, lineno, value in collect_ui_cjk_literals():
+            print(f"scripts/{name}:{lineno}: {value}")
+        return 0
     errors: list[str] = []
     check_release_version(errors)
     cs_count, py_count = check_exception_baselines(errors)
     raw_hid_count = check_provider_stdout_clean(errors)
     notices_ok = check_third_party_notices(errors)
     catalog_readers = check_compatibility_catalog_sync(errors)
+    version, skins = check_docs_version_alignment(errors)
+    brand_tokens, brand_aliases = check_card_matcher_brand_floor(errors)
+    lang_keys = check_localization_parity(errors)
+    ui_cjk = check_ui_cjk_literals(errors)
     if errors:
         for item in errors:
             print(f"HYGIENE FAIL: {item}", file=sys.stderr)
@@ -393,7 +709,9 @@ def main() -> int:
         f"py_silent_except={py_count}/{MAX_PY_BROAD_EXCEPT_SILENT}, "
         f"raw_hid_device={raw_hid_count}/{MAX_PROVIDER_RAW_HID_DEVICE}, provider_prints=0, "
         f"third_party_notices={notices_ok}/{len(REQUIRED_THIRD_PARTY_ATTRIBUTIONS)}, "
-        f"catalog_readers={catalog_readers}"
+        f"catalog_readers={catalog_readers}, docs_version={version}, builtin_skins={skins}, "
+        f"card_brands={brand_tokens}/{MIN_CARD_MATCHER_BRAND_TOKENS}+aliases={brand_aliases}/{MIN_CARD_MATCHER_BRAND_ALIASES}, "
+        f"lang_keys={lang_keys}, ui_cjk_literals={ui_cjk}/{MAX_UI_CJK_LITERALS}"
     )
     return 0
 

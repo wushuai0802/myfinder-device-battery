@@ -758,136 +758,476 @@ namespace AtkBattery {
         }
     }
 
-    // 免费用户每日 3 分钟实景典藏流光体验管理器（DPAPI 加密本地防篡改；严格不解锁海报高清导出、直连更新或常驻侧栏徽章）
+    // 典藏试装账本锚点：文件与注册表各存一份 DPAPI 密文。Read 返回 null 表示缺失，返回空数组表示存在但不可读（损坏）。
+    internal interface ISupporterTrialAnchor {
+        byte[] Read();
+        bool Write(byte[] data);
+    }
+
+    internal sealed class SupporterTrialFileAnchor : ISupporterTrialAnchor {
+        internal readonly string FilePath;
+        internal SupporterTrialFileAnchor(string filePath) { FilePath=filePath; }
+
+        public byte[] Read() {
+            try {
+                if(String.IsNullOrEmpty(FilePath)||!File.Exists(FilePath))return null;
+                long len=new FileInfo(FilePath).Length;
+                if(len<4||len>4096)return new byte[0];
+                return File.ReadAllBytes(FilePath);
+            }catch(Exception ex) {
+                SafeDiagnostic.Transition("supporter_trial","file_read_failed:"+ex.GetType().Name);
+                return new byte[0];
+            }
+        }
+
+        public bool Write(byte[] data) {
+            if(data==null||data.Length<4||data.Length>4096||String.IsNullOrEmpty(FilePath))return false;
+            try {
+                string dir=Path.GetDirectoryName(FilePath);
+                if(!String.IsNullOrEmpty(dir)&&!Directory.Exists(dir))Directory.CreateDirectory(dir);
+                string tmp=FilePath+".tmp";
+                File.WriteAllBytes(tmp,data);
+                if(File.Exists(FilePath))File.Replace(tmp,FilePath,null);
+                else File.Move(tmp,FilePath);
+                return true;
+            }catch(Exception ex) {
+                SafeDiagnostic.Transition("supporter_trial","file_write_failed:"+ex.GetType().Name);
+                return false;
+            }
+        }
+    }
+
+    internal sealed class SupporterTrialRegistryAnchor : ISupporterTrialAnchor {
+        internal const string DefaultSubKey=@"Software\MyFinderDeviceBattery\TrialLedger";
+        internal const string ValueName="Ledger";
+        readonly string subKey;
+        internal SupporterTrialRegistryAnchor(string subKeyPath) { subKey=String.IsNullOrWhiteSpace(subKeyPath)?DefaultSubKey:subKeyPath; }
+
+        public byte[] Read() {
+            try {
+                using(var key=Microsoft.Win32.Registry.CurrentUser.OpenSubKey(subKey,false)) {
+                    if(key==null)return null;
+                    object value=key.GetValue(ValueName);
+                    if(value==null)return null;
+                    var bytes=value as byte[];
+                    if(bytes==null||bytes.Length<4||bytes.Length>4096)return new byte[0];
+                    return bytes;
+                }
+            }catch(Exception ex) {
+                SafeDiagnostic.Transition("supporter_trial","reg_read_failed:"+ex.GetType().Name);
+                return new byte[0];
+            }
+        }
+
+        public bool Write(byte[] data) {
+            if(data==null||data.Length<4||data.Length>4096)return false;
+            try {
+                using(var key=Microsoft.Win32.Registry.CurrentUser.CreateSubKey(subKey)) {
+                    if(key==null)return false;
+                    key.SetValue(ValueName,data,Microsoft.Win32.RegistryValueKind.Binary);
+                    return true;
+                }
+            }catch(Exception ex) {
+                SafeDiagnostic.Transition("supporter_trial","reg_write_failed:"+ex.GetType().Name);
+                return false;
+            }
+        }
+    }
+
+    // 进程内锚点：单元测试与 MYFINDER_TESTS 构建使用，保证测试永不触碰真实注册表账本。
+    internal sealed class SupporterTrialMemoryAnchor : ISupporterTrialAnchor {
+        byte[] data;
+        internal bool FailWrites;
+        internal int WriteCount;
+        internal bool HasData { get { return data!=null; } }
+        public byte[] Read() { return data==null?null:(byte[])data.Clone(); }
+        public bool Write(byte[] value) {
+            if(FailWrites||value==null)return false;
+            data=(byte[])value.Clone();
+            WriteCount++;
+            return true;
+        }
+        internal void Clear() { data=null; }
+        internal void Corrupt() { data=new byte[] { 0x13,0x37,0x00,0x42,0x99,0x01 }; }
+    }
+
+    internal sealed class SupporterTrialLedger {
+        internal int Major;
+        internal int UsedCount;
+        internal long HighWaterUtcTicks;
+        internal bool ClaimGraceUsed;
+        internal string LastTrialDay="";
+        internal long SessionEndUtcTicks;
+        internal string SessionKind="";
+        internal string Style="gold";
+
+        internal SupporterTrialLedger Clone() {
+            return new SupporterTrialLedger {
+                Major=Major,UsedCount=UsedCount,HighWaterUtcTicks=HighWaterUtcTicks,ClaimGraceUsed=ClaimGraceUsed,
+                LastTrialDay=LastTrialDay??"",SessionEndUtcTicks=SessionEndUtcTicks,SessionKind=SessionKind??"",Style=Style??"gold"
+            };
+        }
+
+        internal string Serialize() {
+            var inv=CultureInfo.InvariantCulture;
+            return "v2|"+Major.ToString(inv)+"|"+UsedCount.ToString(inv)+"|"+HighWaterUtcTicks.ToString(inv)+"|"+(ClaimGraceUsed?"1":"0")+"|"
+                +(LastTrialDay??"")+"|"+SessionEndUtcTicks.ToString(inv)+"|"+(SessionKind??"")+"|"+(Style??"gold");
+        }
+
+        internal static bool TryParse(string text,out SupporterTrialLedger ledger) {
+            ledger=null;
+            if(String.IsNullOrEmpty(text)||text.Length>512)return false;
+            string[] p=text.Split('|');
+            if(p.Length!=9||p[0]!="v2")return false;
+            var inv=CultureInfo.InvariantCulture;
+            int major,used;long hw,end;
+            if(!Int32.TryParse(p[1],NumberStyles.Integer,inv,out major)||major<0)return false;
+            if(!Int32.TryParse(p[2],NumberStyles.Integer,inv,out used)||used<0||used>1000)return false;
+            if(!Int64.TryParse(p[3],NumberStyles.Integer,inv,out hw)||hw<0||hw>DateTime.MaxValue.Ticks)return false;
+            if(p[4]!="0"&&p[4]!="1")return false;
+            if(p[5].Length!=0&&!Regex.IsMatch(p[5],@"\A\d{4}-\d{2}-\d{2}\z"))return false;
+            if(!Int64.TryParse(p[6],NumberStyles.Integer,inv,out end)||end<0||end>DateTime.MaxValue.Ticks)return false;
+            if(p[7].Length!=0&&p[7]!=SupporterTrialManager.SessionKindTrial&&p[7]!=SupporterTrialManager.SessionKindGrace)return false;
+            string style=SupporterBadgeVerifier.NormalizeCardTheme(p[8]);
+            ledger=new SupporterTrialLedger {
+                Major=major,UsedCount=used,HighWaterUtcTicks=hw,ClaimGraceUsed=p[4]=="1",LastTrialDay=p[5],
+                SessionEndUtcTicks=end,SessionKind=p[7],Style=String.IsNullOrEmpty(style)?"gold":style
+            };
+            return true;
+        }
+
+        // 双锚点保守合并：次数 / 高水位取最大，宽限标记取或，会话截止取更早（任一侧无会话即视为无会话）。
+        internal static SupporterTrialLedger Merge(SupporterTrialLedger a,SupporterTrialLedger b) {
+            if(a==null)return b==null?null:b.Clone();
+            if(b==null)return a.Clone();
+            var m=a.Clone();
+            m.UsedCount=Math.Max(a.UsedCount,b.UsedCount);
+            m.HighWaterUtcTicks=Math.Max(a.HighWaterUtcTicks,b.HighWaterUtcTicks);
+            m.ClaimGraceUsed=a.ClaimGraceUsed||b.ClaimGraceUsed;
+            m.LastTrialDay=String.CompareOrdinal(a.LastTrialDay??"",b.LastTrialDay??"")>=0?(a.LastTrialDay??""):(b.LastTrialDay??"");
+            var session=a.SessionEndUtcTicks<=b.SessionEndUtcTicks?a:b;
+            m.SessionEndUtcTicks=session.SessionEndUtcTicks;
+            m.SessionKind=session.SessionKind??"";
+            m.Style=session.Style??"gold";
+            return m;
+        }
+    }
+
+    // 典藏试装 v2：五层防滥用账本（双锚点 DPAPI / 保守合并自愈 / 每日 1 次 + 每大版本 3 次 / 单调时钟倒计时 / 时钟回拨拒绝）。
+    // 画廊弹窗预览不限次数；实景桌面试装每次 5 分钟。试装与登记宽限永不解锁高清无水印海报、R2 直连更新或 VIP QQ 群码（见 SupporterEntitlements）。
     internal static class SupporterTrialManager {
-        internal const int TrialDurationSeconds=180;
+        internal const int TrialDurationSeconds=300;
+        internal const int MaxTrialsPerDay=1;
+        internal const int MaxLifetimeTrials=3;
+        internal const int ClaimGraceSeconds=900;
+        internal const int ClockRollbackToleranceSeconds=300;
+        internal const string SessionKindTrial="trial";
+        internal const string SessionKindGrace="grace";
+        internal const string TrialFileName="supporter-trial.dat";
+        const string EntropyPrefix="MyFinderDeviceBattery.SupporterTrial.v2|";
+
         static readonly object Gate=new object();
-        static string activePreviewStyle;
-        static long trialEndTicksUtc;
-        static string lastLoadedPath;
+        static readonly System.Collections.Generic.Dictionary<string,SupporterTrialMemoryAnchor> MemoryAnchors=new System.Collections.Generic.Dictionary<string,SupporterTrialMemoryAnchor>(StringComparer.OrdinalIgnoreCase);
+        static SupporterTrialLedger ledger;
+        static string loadedKey;
         static bool stateLoaded;
-        static readonly byte[] Entropy=Encoding.UTF8.GetBytes("MyFinderDeviceBattery.SupporterTrial.v1|"+Environment.MachineName+"|"+Environment.UserName);
+        static long sessionMonoDeadline;
+        static bool sessionSuppressed;
+        static string cachedVolumeSerial;
+        static int cachedAppMajor=-1;
+        // 生产环境注册表锚点为进程内单例，保证缓存键稳定（避免绘制路径反复解密重载）。
+        static readonly SupporterTrialRegistryAnchor ProductionRegistryAnchor=new SupporterTrialRegistryAnchor(SupporterTrialRegistryAnchor.DefaultSubKey);
 
         internal static string TrialFilePathOverride {get;set;}
+        internal static ISupporterTrialAnchor FileAnchorOverride {get;set;}
+        internal static ISupporterTrialAnchor RegistryAnchorOverride {get;set;}
         internal static Func<DateTime> UtcNowProvider {get;set;}
+        internal static Func<long> MonotonicTimestampProvider {get;set;}
+        internal static long MonotonicFrequencyOverride {get;set;}
+        internal static string EntropySeedOverride {get;set;}
+        internal static int? MajorVersionOverride {get;set;}
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll",CharSet=System.Runtime.InteropServices.CharSet.Unicode,SetLastError=true)]
+        static extern bool GetVolumeInformation(string rootPathName,StringBuilder volumeNameBuffer,int volumeNameSize,out uint volumeSerialNumber,out uint maximumComponentLength,out uint fileSystemFlags,StringBuilder fileSystemNameBuffer,int fileSystemNameSize);
 
         static DateTime NowUtc {
             get { return UtcNowProvider!=null?UtcNowProvider():DateTime.UtcNow; }
         }
 
+        static long MonoNow() {
+            return MonotonicTimestampProvider!=null?MonotonicTimestampProvider():System.Diagnostics.Stopwatch.GetTimestamp();
+        }
+
+        static long MonoFrequency {
+            get { return MonotonicFrequencyOverride>0?MonotonicFrequencyOverride:System.Diagnostics.Stopwatch.Frequency; }
+        }
+
+        internal static int CurrentMajor() {
+            if(MajorVersionOverride.HasValue)return Math.Max(0,MajorVersionOverride.Value);
+            if(cachedAppMajor>=0)return cachedAppMajor;
+            string v=AppRuntime.Version??"";
+            int dot=v.IndexOf('.');
+            int major;
+            if(!(dot>0&&Int32.TryParse(v.Substring(0,dot),NumberStyles.Integer,CultureInfo.InvariantCulture,out major)&&major>=0))major=0;
+            cachedAppMajor=major;
+            return major;
+        }
+
         static string DefaultFilePath() {
             if(!String.IsNullOrEmpty(TrialFilePathOverride))return TrialFilePathOverride;
-            string dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"MyFinderDeviceBattery");
-            return Path.Combine(dir,"supporter-trial.dat");
+            return Path.Combine(DeviceSettings.DataDirectory,TrialFileName);
+        }
+
+        static SupporterTrialMemoryAnchor MemoryAnchorFor(string key) {
+            SupporterTrialMemoryAnchor anchor;
+            if(!MemoryAnchors.TryGetValue(key,out anchor)) {
+                anchor=new SupporterTrialMemoryAnchor();
+                MemoryAnchors[key]=anchor;
+            }
+            return anchor;
+        }
+
+        static string ResolveAnchorsLocked(out ISupporterTrialAnchor fileAnchor,out ISupporterTrialAnchor regAnchor) {
+            string fileKey;
+            if(FileAnchorOverride!=null) {
+                fileAnchor=FileAnchorOverride;
+                fileKey="file-override#"+System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(FileAnchorOverride).ToString(CultureInfo.InvariantCulture);
+            } else {
+                string path=DefaultFilePath();
+                fileAnchor=new SupporterTrialFileAnchor(path);
+                fileKey="file:"+path;
+            }
+            if(RegistryAnchorOverride!=null) {
+                regAnchor=RegistryAnchorOverride;
+            } else if(FileAnchorOverride!=null||!String.IsNullOrEmpty(TrialFilePathOverride)) {
+                regAnchor=MemoryAnchorFor(fileKey);
+            } else {
+#if MYFINDER_TESTS
+                regAnchor=MemoryAnchorFor(fileKey);
+#else
+                regAnchor=ProductionRegistryAnchor;
+#endif
+            }
+            return fileKey+"|reg#"+System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(regAnchor).ToString(CultureInfo.InvariantCulture)
+                +"|major:"+CurrentMajor().ToString(CultureInfo.InvariantCulture)+"|seed:"+(EntropySeedOverride??"");
+        }
+
+        static string SystemVolumeSerial() {
+            if(cachedVolumeSerial!=null)return cachedVolumeSerial;
+            string serialText="";
+            try {
+                string root=Path.GetPathRoot(Environment.SystemDirectory);
+                if(!String.IsNullOrEmpty(root)) {
+                    uint serial,maxLen,flags;
+                    if(GetVolumeInformation(root,null,0,out serial,out maxLen,out flags,null,0))serialText=serial.ToString("X8",CultureInfo.InvariantCulture);
+                }
+            }catch(Exception ex) {
+                SafeDiagnostic.Transition("supporter_trial","volume_serial_failed:"+ex.GetType().Name);
+            }
+            cachedVolumeSerial=serialText;
+            return serialText;
+        }
+
+        static byte[] BuildEntropy() {
+            string seed=EntropySeedOverride;
+            if(seed==null)seed=Environment.MachineName+"|"+Environment.UserName+"|"+SystemVolumeSerial();
+            return Encoding.UTF8.GetBytes(EntropyPrefix+seed);
+        }
+
+        static byte[] Protect(SupporterTrialLedger value) {
+            try {
+                return ProtectedData.Protect(Encoding.UTF8.GetBytes(value.Serialize()),BuildEntropy(),DataProtectionScope.CurrentUser);
+            }catch(CryptographicException ex) {
+                SafeDiagnostic.Transition("supporter_trial","protect_failed:"+ex.GetType().Name);
+                return null;
+            }
+        }
+
+        // 返回 null 表示缺失、损坏或属于其他大版本（均视为「不完整锚点」，需由另一侧自愈）。
+        static SupporterTrialLedger ReadAnchorLocked(ISupporterTrialAnchor anchor,int major) {
+            if(anchor==null)return null;
+            byte[] enc=anchor.Read();
+            if(enc==null||enc.Length<4)return null;
+            try {
+                byte[] raw=ProtectedData.Unprotect(enc,BuildEntropy(),DataProtectionScope.CurrentUser);
+                SupporterTrialLedger parsed;
+                if(!SupporterTrialLedger.TryParse(Encoding.UTF8.GetString(raw),out parsed))return null;
+                return parsed.Major==major?parsed:null;
+            }catch(CryptographicException ex) {
+                SafeDiagnostic.Transition("supporter_trial","anchor_corrupt:"+ex.GetType().Name);
+                return null;
+            }
+        }
+
+        static bool PersistBothLocked(ISupporterTrialAnchor fileAnchor,ISupporterTrialAnchor regAnchor,SupporterTrialLedger value) {
+            byte[] enc=Protect(value);
+            if(enc==null)return false;
+            bool fileOk=fileAnchor!=null&&fileAnchor.Write(enc);
+            bool regOk=regAnchor!=null&&regAnchor.Write(enc);
+            if(!fileOk||!regOk)SafeDiagnostic.Transition("supporter_trial","persist_partial:file="+(fileOk?"1":"0")+",reg="+(regOk?"1":"0"));
+            return fileOk&&regOk;
+        }
+
+        static bool PersistLocked(SupporterTrialLedger value) {
+            ISupporterTrialAnchor fileAnchor,regAnchor;
+            ResolveAnchorsLocked(out fileAnchor,out regAnchor);
+            return PersistBothLocked(fileAnchor,regAnchor,value);
         }
 
         static string TodayLocalKey() {
             return NowUtc.ToLocalTime().ToString("yyyy-MM-dd",CultureInfo.InvariantCulture);
         }
 
-        static void EnsureLoadedLocked(string path) {
-            if(stateLoaded&&String.Equals(lastLoadedPath,path,StringComparison.OrdinalIgnoreCase))return;
-            lastLoadedPath=path;
+        static int MaxSessionSeconds(string kind) {
+            return kind==SessionKindGrace?ClaimGraceSeconds:TrialDurationSeconds;
+        }
+
+        static void EnsureLoadedLocked() {
+            ISupporterTrialAnchor fileAnchor,regAnchor;
+            string key=ResolveAnchorsLocked(out fileAnchor,out regAnchor);
+            if(stateLoaded&&ledger!=null&&String.Equals(loadedKey,key,StringComparison.Ordinal))return;
+            loadedKey=key;
             stateLoaded=true;
-            activePreviewStyle=null;
-            trialEndTicksUtc=0;
-            try {
-                if(!File.Exists(path))return;
-                byte[] enc=File.ReadAllBytes(path);
-                if(enc.Length<4||enc.Length>4096)return;
-                byte[] raw=ProtectedData.Unprotect(enc,Entropy,DataProtectionScope.CurrentUser);
-                string text=Encoding.UTF8.GetString(raw);
-                string[] parts=text.Split('|');
-                if(parts.Length>=3&&parts[0]=="v1") {
-                    long endTicks;
-                    if(Int64.TryParse(parts[2],NumberStyles.Integer,CultureInfo.InvariantCulture,out endTicks)) {
-                        long nowTicks=NowUtc.Ticks;
-                        // 防时钟回拨：剩余时间不得超过单次 180 秒上限
-                        long maxEnd=nowTicks+TimeSpan.FromSeconds(TrialDurationSeconds+5).Ticks;
-                        if(endTicks>nowTicks&&endTicks<=maxEnd&&String.Equals(parts[1],TodayLocalKey(),StringComparison.Ordinal)) {
-                            trialEndTicksUtc=endTicks;
-                            string st=parts.Length>=4?SupporterBadgeVerifier.NormalizeCardTheme(parts[3]):"";
-                            activePreviewStyle=String.IsNullOrEmpty(st)?"gold":st;
-                        }
-                    }
+            sessionMonoDeadline=0;
+            sessionSuppressed=false;
+            int major=CurrentMajor();
+            var fromFile=ReadAnchorLocked(fileAnchor,major);
+            var fromReg=ReadAnchorLocked(regAnchor,major);
+            var merged=SupporterTrialLedger.Merge(fromFile,fromReg);
+            if(merged==null) {
+                ledger=new SupporterTrialLedger {Major=major};
+                return;
+            }
+            ledger=merged;
+            string mergedText=merged.Serialize();
+            bool fileStale=fromFile==null||fromFile.Serialize()!=mergedText;
+            bool regStale=fromReg==null||fromReg.Serialize()!=mergedText;
+            if(fileStale||regStale) {
+                // 自愈：任一锚点缺失 / 损坏 / 落后时，用保守合并结果重写该锚点。
+                byte[] enc=Protect(merged);
+                if(enc!=null) {
+                    if(fileStale&&!fileAnchor.Write(enc))SafeDiagnostic.Transition("supporter_trial","heal_file_failed");
+                    if(regStale&&!regAnchor.Write(enc))SafeDiagnostic.Transition("supporter_trial","heal_reg_failed");
+                    SafeDiagnostic.Transition("supporter_trial","healed:file="+(fileStale?"1":"0")+",reg="+(regStale?"1":"0"));
                 }
-            }catch(Exception ex) {
-                SafeDiagnostic.Transition("supporter_trial","load_failed:"+ex.GetType().Name);
             }
+            RestoreSessionDeadlineLocked();
         }
 
-        static bool TryReadRecordLocked(string path,out string lastDate,out long endTicks,out string style) {
-            lastDate=null;endTicks=0;style="gold";
-            try {
-                if(!File.Exists(path))return false;
-                byte[] enc=File.ReadAllBytes(path);
-                if(enc.Length<4||enc.Length>4096)return false;
-                byte[] raw=ProtectedData.Unprotect(enc,Entropy,DataProtectionScope.CurrentUser);
-                string[] parts=Encoding.UTF8.GetString(raw).Split('|');
-                if(parts.Length<3||parts[0]!="v1")return false;
-                lastDate=parts[1];
-                if(!Int64.TryParse(parts[2],NumberStyles.Integer,CultureInfo.InvariantCulture,out endTicks))return false;
-                string st=parts.Length>=4?SupporterBadgeVerifier.NormalizeCardTheme(parts[3]):"";
-                if(!String.IsNullOrEmpty(st))style=st;
-                return true;
-            }catch(Exception ex) {
-                SafeDiagnostic.Transition("supporter_trial","read_failed:"+ex.GetType().Name);
-                return false;
+        static void RestoreSessionDeadlineLocked() {
+            sessionMonoDeadline=0;
+            if(ledger==null||ledger.SessionEndUtcTicks<=0)return;
+            long wallRemTicks=ledger.SessionEndUtcTicks-NowUtc.Ticks;
+            if(wallRemTicks<=0)return;
+            long maxTicks=TimeSpan.FromSeconds(MaxSessionSeconds(ledger.SessionKind)+5).Ticks;
+            if(wallRemTicks>maxTicks) {
+                // 冷启动发现剩余时长超过单次上限：时钟被回拨，忽略该会话（仅内存，不改写账本）。
+                sessionSuppressed=true;
+                return;
             }
+            sessionMonoDeadline=MonoNow()+(long)(wallRemTicks/(double)TimeSpan.TicksPerSecond*MonoFrequency);
         }
 
-        static bool WriteRecordLocked(string path,string dateKey,long endTicks,string style) {
-            try {
-                string dir=Path.GetDirectoryName(path);
-                if(!String.IsNullOrEmpty(dir)&&!Directory.Exists(dir))Directory.CreateDirectory(dir);
-                string cleanStyle=SupporterBadgeVerifier.NormalizeCardTheme(style);
-                if(String.IsNullOrEmpty(cleanStyle))cleanStyle="gold";
-                string payload="v1|"+dateKey+"|"+endTicks.ToString(CultureInfo.InvariantCulture)+"|"+cleanStyle;
-                byte[] raw=Encoding.UTF8.GetBytes(payload);
-                byte[] enc=ProtectedData.Protect(raw,Entropy,DataProtectionScope.CurrentUser);
-                string tmp=path+".tmp";
-                File.WriteAllBytes(tmp,enc);
-                if(File.Exists(path))File.Replace(tmp,path,null);
-                else File.Move(tmp,path);
-                return true;
-            }catch(Exception ex) {
-                SafeDiagnostic.Transition("supporter_trial","write_failed:"+ex.GetType().Name);
+        static int RemainingSecondsLocked() {
+            if(ledger==null||sessionSuppressed||sessionMonoDeadline==0||ledger.SessionEndUtcTicks<=0)return 0;
+            double wallRem=(ledger.SessionEndUtcTicks-NowUtc.Ticks)/(double)TimeSpan.TicksPerSecond;
+            double monoRem=(sessionMonoDeadline-MonoNow())/(double)MonoFrequency;
+            // 单调时钟兜底：运行中回拨系统时间不会延长剩余时长；系统时间前跳则保守提前结束。
+            double rem=Math.Min(wallRem,monoRem);
+            if(rem<=0) {
+                sessionMonoDeadline=0;
+                return 0;
+            }
+            return Math.Max(1,Math.Min(MaxSessionSeconds(ledger.SessionKind),(int)Math.Ceiling(rem)));
+        }
+
+        static bool EvaluateStartLocked(out string reason) {
+            long nowTicks=NowUtc.Ticks;
+            if(ledger.HighWaterUtcTicks>0&&nowTicks<ledger.HighWaterUtcTicks-TimeSpan.FromSeconds(ClockRollbackToleranceSeconds).Ticks) {
+                reason="clock_rollback";
                 return false;
             }
+            if(ledger.UsedCount>=MaxLifetimeTrials) {
+                reason="lifetime_cap";
+                return false;
+            }
+            if(String.Equals(ledger.LastTrialDay,TodayLocalKey(),StringComparison.Ordinal)) {
+                reason="daily_cap";
+                return false;
+            }
+            reason=null;
+            return true;
         }
 
         internal static void ResetCacheForTests() {
             lock(Gate) {
                 stateLoaded=false;
-                lastLoadedPath=null;
-                activePreviewStyle=null;
-                trialEndTicksUtc=0;
+                loadedKey=null;
+                ledger=null;
+                sessionMonoDeadline=0;
+                sessionSuppressed=false;
             }
+        }
+
+        internal static void ResetMemoryAnchorsForTests() {
+            lock(Gate) {
+                MemoryAnchors.Clear();
+                stateLoaded=false;
+                loadedKey=null;
+                ledger=null;
+                sessionMonoDeadline=0;
+                sessionSuppressed=false;
+            }
+        }
+
+        internal static SupporterTrialLedger SnapshotLedgerForTests() {
+            lock(Gate) {
+                EnsureLoadedLocked();
+                return ledger.Clone();
+            }
+        }
+
+        // 画廊（荣誉卡弹窗）预览永远不限次数、不消耗试装次数。
+        internal static bool CanPreviewInGallery {
+            get { return true; }
         }
 
         internal static bool IsTrialActive {
             get { return RemainingSeconds>0; }
         }
 
+        internal static bool IsClaimGraceActive {
+            get {
+                lock(Gate) {
+                    EnsureLoadedLocked();
+                    return RemainingSecondsLocked()>0&&ledger.SessionKind==SessionKindGrace;
+                }
+            }
+        }
+
         internal static int RemainingSeconds {
             get {
                 lock(Gate) {
-                    string path=DefaultFilePath();
-                    EnsureLoadedLocked(path);
-                    if(trialEndTicksUtc<=0)return 0;
-                    long nowTicks=NowUtc.Ticks;
-                    if(trialEndTicksUtc<=nowTicks) {
-                        trialEndTicksUtc=0;
-                        activePreviewStyle=null;
-                        return 0;
-                    }
-                    double rem=(trialEndTicksUtc-nowTicks)/(double)TimeSpan.TicksPerSecond;
-                    if(rem>TrialDurationSeconds+5) {
-                        trialEndTicksUtc=0;
-                        activePreviewStyle=null;
-                        return 0;
-                    }
-                    return Math.Max(0,(int)Math.Ceiling(rem));
+                    EnsureLoadedLocked();
+                    return RemainingSecondsLocked();
+                }
+            }
+        }
+
+        internal static int RemainingLifetimeTrials {
+            get {
+                lock(Gate) {
+                    EnsureLoadedLocked();
+                    return Math.Max(0,MaxLifetimeTrials-ledger.UsedCount);
+                }
+            }
+        }
+
+        internal static bool ClaimGraceUsed {
+            get {
+                lock(Gate) {
+                    EnsureLoadedLocked();
+                    return ledger.ClaimGraceUsed;
                 }
             }
         }
@@ -895,21 +1235,34 @@ namespace AtkBattery {
         internal static string ActiveTrialStyle {
             get {
                 lock(Gate) {
-                    if(RemainingSeconds<=0)return "";
-                    return String.IsNullOrEmpty(activePreviewStyle)?"gold":activePreviewStyle;
+                    EnsureLoadedLocked();
+                    if(RemainingSecondsLocked()<=0)return "";
+                    return String.IsNullOrEmpty(ledger.Style)?"gold":ledger.Style;
                 }
+            }
+        }
+
+        // WP-08 渲染用：实景试装徽章文案，例如「典藏试装 · 04:59」。
+        internal static string FormatTrialBadgeText(int remainingSeconds) {
+            int s=Math.Max(0,remainingSeconds);
+            string clock=(s/60).ToString("00",CultureInfo.InvariantCulture)+":"+(s%60).ToString("00",CultureInfo.InvariantCulture);
+            return AtkBatteryTray.Localization.Format("trial.badge","典藏试装 · {0}",clock);
+        }
+
+        internal static string CurrentTrialBadgeText {
+            get {
+                int rem=RemainingSeconds;
+                return rem>0?FormatTrialBadgeText(rem):"";
             }
         }
 
         internal static bool CanStartTodayTrial {
             get {
                 lock(Gate) {
-                    string path=DefaultFilePath();
-                    EnsureLoadedLocked(path);
-                    if(trialEndTicksUtc>NowUtc.Ticks)return false;
-                    string lastDate;long endTicks;string style;
-                    if(!TryReadRecordLocked(path,out lastDate,out endTicks,out style))return true;
-                    return !String.Equals(lastDate,TodayLocalKey(),StringComparison.Ordinal);
+                    EnsureLoadedLocked();
+                    if(RemainingSecondsLocked()>0)return false;
+                    string reason;
+                    return EvaluateStartLocked(out reason);
                 }
             }
         }
@@ -918,30 +1271,79 @@ namespace AtkBattery {
             string clean=SupporterBadgeVerifier.NormalizeCardTheme(style);
             if(String.IsNullOrEmpty(clean))clean="gold";
             lock(Gate) {
-                string path=DefaultFilePath();
-                EnsureLoadedLocked(path);
-                long nowTicks=NowUtc.Ticks;
-                string today=TodayLocalKey();
-                if(trialEndTicksUtc>nowTicks) {
-                    activePreviewStyle=clean;
-                    WriteRecordLocked(path,today,trialEndTicksUtc,clean);
-                    int rem=Math.Max(1,(int)Math.Ceiling((trialEndTicksUtc-nowTicks)/(double)TimeSpan.TicksPerSecond));
-                    message="已切换典藏流光体验质感，剩余 "+rem+" 秒";
+                EnsureLoadedLocked();
+                int rem=RemainingSecondsLocked();
+                if(rem>0) {
+                    var switched=ledger.Clone();
+                    switched.Style=clean;
+                    PersistLocked(switched);
+                    ledger=switched;
+                    message=AtkBatteryTray.Localization.Format("trial.switched","已切换典藏流光体验质感，剩余 {0} 秒",rem);
                     return true;
                 }
-                string lastDate;long prevEnd;string prevStyle;
-                if(TryReadRecordLocked(path,out lastDate,out prevEnd,out prevStyle)&&String.Equals(lastDate,today,StringComparison.Ordinal)) {
-                    message="今日 3 分钟典藏流光体验已使用，赞赏即可永久常驻全部 5 套质感";
+                string reason;
+                if(!EvaluateStartLocked(out reason)) {
+                    if(reason=="clock_rollback")message=AtkBatteryTray.Localization.T("trial.clock_rollback","检测到系统时间早于上次典藏试装记录，请校准系统时间后再试");
+                    else if(reason=="lifetime_cap")message=AtkBatteryTray.Localization.Format("trial.lifetime_cap","本大版本 {0} 次典藏试装机会已用完，赞赏即可永久常驻全部 5 套质感",MaxLifetimeTrials);
+                    else message=AtkBatteryTray.Localization.T("trial.daily_cap","今日 5 分钟典藏试装已使用，赞赏即可永久常驻全部 5 套质感");
                     return false;
                 }
-                long nextEnd=nowTicks+TimeSpan.FromSeconds(TrialDurationSeconds).Ticks;
-                if(!WriteRecordLocked(path,today,nextEnd,clean)) {
-                    message="无法保存体验状态，请稍后重试";
+                long nowTicks=NowUtc.Ticks;
+                var next=ledger.Clone();
+                next.UsedCount=ledger.UsedCount+1;
+                next.LastTrialDay=TodayLocalKey();
+                next.HighWaterUtcTicks=Math.Max(ledger.HighWaterUtcTicks,nowTicks);
+                next.SessionEndUtcTicks=nowTicks+TimeSpan.FromSeconds(TrialDurationSeconds).Ticks;
+                next.SessionKind=SessionKindTrial;
+                next.Style=clean;
+                if(!PersistLocked(next)) {
+                    message=AtkBatteryTray.Localization.T("trial.save_failed","无法保存体验状态，请稍后重试");
                     return false;
                 }
-                trialEndTicksUtc=nextEnd;
-                activePreviewStyle=clean;
-                message="已开启今日 3 分钟典藏质感体验（"+SupporterBadgeVerifier.LabelForCardTheme(clean)+"）";
+                ledger=next;
+                sessionSuppressed=false;
+                sessionMonoDeadline=MonoNow()+TrialDurationSeconds*MonoFrequency;
+                message=AtkBatteryTray.Localization.Format("trial.started","已开启今日 5 分钟典藏试装（{0}），本大版本剩余 {1} 次",SupporterBadgeVerifier.LabelForCardTheme(clean),Math.Max(0,MaxLifetimeTrials-next.UsedCount));
+                return true;
+            }
+        }
+
+        // 中继确认成功（HTTP 200；中继创建工单返回 201 Created，同属成功）才计入。
+        internal static bool IsRelaySuccessStatus(int httpStatus) {
+            return httpStatus==200||httpStatus==201;
+        }
+
+        // 废除「提交即送 48h」：仅在附带有效付款截图且中继确认成功后，一次性授予 15 分钟登记宽限（双锚点立即写入 ClaimGraceUsed=1）。
+        internal static bool TryGrantClaimPendingGrace(bool receiptImageValid,int relayHttpStatus,out string message) {
+            if(!receiptImageValid) {
+                message=AtkBatteryTray.Localization.T("trial.claim_grace.need_receipt","需附带有效的付款截图并提交成功后，才能开启一次性登记宽限");
+                return false;
+            }
+            if(!IsRelaySuccessStatus(relayHttpStatus)) {
+                message=AtkBatteryTray.Localization.T("trial.claim_grace.not_confirmed","登记尚未被服务确认，暂不开启登记宽限");
+                return false;
+            }
+            lock(Gate) {
+                EnsureLoadedLocked();
+                if(ledger.ClaimGraceUsed) {
+                    message=AtkBatteryTray.Localization.T("trial.claim_grace.used","一次性 15 分钟登记宽限已使用过，审核通过后即可永久启用典藏质感");
+                    return false;
+                }
+                long nowTicks=NowUtc.Ticks;
+                var next=ledger.Clone();
+                next.ClaimGraceUsed=true;
+                next.HighWaterUtcTicks=Math.Max(ledger.HighWaterUtcTicks,nowTicks);
+                next.SessionEndUtcTicks=nowTicks+TimeSpan.FromSeconds(ClaimGraceSeconds).Ticks;
+                next.SessionKind=SessionKindGrace;
+                if(String.IsNullOrEmpty(next.Style))next.Style="gold";
+                if(!PersistLocked(next)) {
+                    message=AtkBatteryTray.Localization.T("trial.claim_grace.save_failed","无法保存登记宽限状态，请稍后重试");
+                    return false;
+                }
+                ledger=next;
+                sessionSuppressed=false;
+                sessionMonoDeadline=MonoNow()+ClaimGraceSeconds*MonoFrequency;
+                message=AtkBatteryTray.Localization.T("trial.claim_grace.granted","已开启一次性 15 分钟登记宽限体验，审核通过后感谢码会回复到「我的反馈」");
                 return true;
             }
         }
@@ -950,23 +1352,29 @@ namespace AtkBattery {
             string clean=SupporterBadgeVerifier.NormalizeCardTheme(style);
             if(String.IsNullOrEmpty(clean))return;
             lock(Gate) {
-                string path=DefaultFilePath();
-                EnsureLoadedLocked(path);
-                if(trialEndTicksUtc<=NowUtc.Ticks)return;
-                activePreviewStyle=clean;
-                WriteRecordLocked(path,TodayLocalKey(),trialEndTicksUtc,clean);
+                EnsureLoadedLocked();
+                if(RemainingSecondsLocked()<=0)return;
+                var switched=ledger.Clone();
+                switched.Style=clean;
+                PersistLocked(switched);
+                ledger=switched;
             }
         }
 
         internal static void StopTrial() {
             lock(Gate) {
-                string path=DefaultFilePath();
-                EnsureLoadedLocked(path);
-                if(trialEndTicksUtc<=0)return;
-                trialEndTicksUtc=0;
-                activePreviewStyle=null;
-                // 写回今日日期但截止时间设为过去，防止通过关闭体验重复白嫖今日次数
-                WriteRecordLocked(path,TodayLocalKey(),NowUtc.Ticks-TimeSpan.TicksPerSecond,"gold");
+                EnsureLoadedLocked();
+                if(ledger.SessionEndUtcTicks<=0)return;
+                bool active=RemainingSecondsLocked()>0||ledger.SessionEndUtcTicks>NowUtc.Ticks;
+                sessionMonoDeadline=0;
+                if(!active)return;
+                long nowTicks=NowUtc.Ticks;
+                var stopped=ledger.Clone();
+                // 截止时间写回过去而保留今日日期与累计次数，防止通过关闭体验重复白嫖今日次数
+                stopped.SessionEndUtcTicks=Math.Max(1,nowTicks-TimeSpan.TicksPerSecond);
+                stopped.HighWaterUtcTicks=Math.Max(ledger.HighWaterUtcTicks,nowTicks);
+                PersistLocked(stopped);
+                ledger=stopped;
             }
         }
 
@@ -979,6 +1387,21 @@ namespace AtkBattery {
             }
             if(IsTrialActive&&requested=="none")return "none";
             return requested;
+        }
+    }
+
+    // 付费权益唯一判定入口：只认已验签的 SupporterBadgeInfo，典藏试装 / 登记宽限状态永不参与。
+    internal static class SupporterEntitlements {
+        internal static bool CanExportWatermarkFreeHdPoster(SupporterBadgeInfo badge) {
+            return badge!=null;
+        }
+
+        internal static bool CanUseR2DirectUpdate(SupporterBadgeInfo badge) {
+            return badge!=null&&badge.CanDirectUpdate;
+        }
+
+        internal static bool CanRequestVipQqJoinCode(SupporterBadgeInfo badge) {
+            return badge!=null&&!String.IsNullOrWhiteSpace(badge.TierCode);
         }
     }
 

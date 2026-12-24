@@ -8,7 +8,7 @@
   - 布局支持 `horizontal` / `vertical` / `grid` / `absolute`，支持 `headerHeight` / `footerHeight` 自适应卡片页眉页脚与四角锚点（`anchor: topLeft / topRight / bottomLeft / bottomRight`）。
   - 图元支持 `rect` / `pill` / `text` / `bar`（支持分段 `segments` + `segmentGap`）/ `ring`（支持机械刻度 `ticks`）/ `line` / `brackets`（HUD 四角取景框）/ `dots`（点阵纹理）/ `icon` / `image`，支持画布线性渐变（`backgroundEnd` / `gradientAngle`）与玻璃内高光描边（`innerHighlightColor`）。
   - 自带 `skins/skin.schema.json`（VS Code 自动补全与校验），严格 100% 向后兼容旧版 `schema: 1` 皮肤。
-- **13 套内置开箱皮肤（8 套常驻桌面卡片 + 5 套经典紧凑皮肤）**：
+- **19 套内置开箱皮肤（13 套免费皮肤 + 6 套支持者典藏皮肤）**：免费皮肤为下列 8 套常驻桌面卡片与 5 套经典紧凑皮肤；另含 6 套 `supporter-*.json` 支持者典藏皮肤（`supporter-amber-glass` / `supporter-aurora-pulse` / `supporter-cyber-hud` / `supporter-obsidian-carbon` / `supporter-sakura-bloom` / `supporter-starlit-ink`）：
   - **常驻桌面卡片（8 套）**：
     1. `bento-glass.json`（液态玻璃便当盒 · 默认皮肤，macOS / Bento 2×2 卡片圆环）
     2. `daylight-glass.json`（晨雾浅色玻璃卡 · Fluent 浅色壁纸专属白玻璃进度条）

@@ -1229,6 +1229,31 @@ static class UpdateTests {
                 Reject(()=>UpdatePackageVerifier.VerifySignature(sums,new byte[0],key.ToXmlString(false)),"missing signature");
                 Reject(()=>UpdatePackageVerifier.VerifySignature(sums,sig,other.ToXmlString(false)),"wrong signing key");
                 Reject(()=>UpdatePackageVerifier.VerifySignature(Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(sums).Replace("\r\n","\n")),sig,key.ToXmlString(false)),"raw byte tampering refused");
+                // WP-04: offline RSA-3072 backup key fallback (synthetic ephemeral keys only; signature format unchanged).
+                using(var backup=new RSACryptoServiceProvider(3072)){
+                    backup.PersistKeyInCsp=false;
+                    byte[] backupSig=backup.SignData(sums,CryptoConfig.MapNameToOID("SHA256"));
+                    string primaryXml=key.ToXmlString(false),backupXml=backup.ToXmlString(false),otherXml=other.ToXmlString(false);
+                    UpdatePackageVerifier.VerifySignature(sums,sig,primaryXml,backupXml);Check(true,"primary signature still verifies when a backup key is configured");
+                    UpdatePackageVerifier.VerifySignature(sums,backupSig,primaryXml,backupXml);Check(true,"backup-key signature verifies through fallback when the primary key fails");
+                    Reject(()=>UpdatePackageVerifier.VerifySignature(sums,backupSig,primaryXml,null),"backup-key signature rejected when no backup key is configured");
+                    Reject(()=>UpdatePackageVerifier.VerifySignature(sums,backupSig,primaryXml,""),"empty backup key never enables fallback");
+                    Reject(()=>UpdatePackageVerifier.VerifySignature(sums,backupSig,primaryXml),"3-arg verifier with a custom primary key never inherits the built-in backup key");
+                    Reject(()=>UpdatePackageVerifier.VerifySignature(sums,backupSig,primaryXml,otherXml),"wrong backup key rejected");
+                    Reject(()=>UpdatePackageVerifier.VerifySignature(sums,backupSig,primaryXml,"<RSAKeyValue>broken</RSAKeyValue>"),"malformed backup key fails closed");
+                    Reject(()=>UpdatePackageVerifier.VerifySignature(Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(sums).Replace("\r\n","\n")),backupSig,primaryXml,backupXml),"tampered bytes rejected under backup key");
+                    Throws<InvalidDataException>(()=>UpdatePackageVerifier.VerifySignature(sums,backupSig,null,backupXml),"backup key cannot stand in for a missing primary key");
+                    Check(UpdateTrust.ResolveBackupFor(primaryXml)==null,"custom/test primary keys never resolve the built-in backup key");
+                    Check(UpdateTrust.HasBackupKey==!String.IsNullOrWhiteSpace(UpdateTrust.BackupPublicKeyXml),"backup key readiness flag mirrors BackupPublicKeyXml");
+                    Check(UpdateTrust.ResolveBackupFor(UpdateTrust.PublicKeyXml)==(UpdateTrust.HasBackupKey?UpdateTrust.BackupPublicKeyXml:null),"production primary key falls back to the built-in backup key only when configured");
+                    Check(UpdateTrust.ResolvePublicKey("backup")==(UpdateTrust.HasBackupKey?UpdateTrust.BackupPublicKeyXml:null)&&UpdateTrust.ResolvePublicKey("primary")==UpdateTrust.PublicKeyXml,"manifest v2 key ids resolve primary/backup as before");
+                    string backupDir=Path.Combine(root,"backup-key-zip");Directory.CreateDirectory(backupDir);
+                    string backupZip=Path.Combine(backupDir,UpdateTrust.ZipName("1.3.6"));File.WriteAllBytes(backupZip,zip);
+                    string backupExtract=Path.Combine(root,"backup-key-extracted");
+                    UpdatePackageVerifier.VerifyAndExtract(backupZip,sums,backupSig,primaryXml,backupExtract,"1.3.6",CancellationToken.None,backupXml);
+                    Check(File.Exists(Path.Combine(backupExtract,"release.json")),"VerifyAndExtract accepts backup-key signed checksums through fallback");
+                    Reject(()=>UpdatePackageVerifier.VerifyAndExtract(backupZip,sums,backupSig,primaryXml,Path.Combine(root,"backup-key-noext"),"1.3.6",CancellationToken.None),"VerifyAndExtract without a backup key rejects backup-signed checksums");
+                }
                 string extracted=Path.Combine(root,"extracted");string file=Path.Combine(root,"package.zip");File.WriteAllBytes(file,zip);
                 UpdatePackageVerifier.ExtractAndValidate(file,extracted,"1.3.6",CancellationToken.None);Check(File.Exists(Path.Combine(extracted,"release.json")),"safe package validates");
                 foreach(string path in new[]{"../outside.txt","/absolute.txt","C:/drive.txt","engine/a:stream","engine/../outside","engine\\..\\outside","engine/NUL.txt","engine/alias.","engine/link"}){
