@@ -19,6 +19,7 @@ namespace AtkBattery {
         [DataMember(Name="engineReady")] public bool EngineReady {get;set;}
         [DataMember(Name="deviceCount")] public int DeviceCount {get;set;}
         [DataMember(Name="bootToken",EmitDefaultValue=false)] public string BootToken {get;set;}
+        [DataMember(Name="processStartTimeUtc",EmitDefaultValue=false)] public string ProcessStartTimeUtc {get;set;}
         [DataMember(Name="confirmedAtUtc")] public string ConfirmedAtUtc {get;set;}
     }
 
@@ -33,6 +34,9 @@ namespace AtkBattery {
             try{
                 string path=HealthPath(dataDirectory);
                 UpdatePaths.NoLinks(path);
+                string procStartUtc=null;
+                try{using(var self=Process.GetCurrentProcess()){procStartUtc=self.StartTime.ToUniversalTime().ToString("o");}}
+                catch(Exception ex){SafeDiagnostic.Transition("update_health","start_time:"+ex.GetType().Name);}
                 var record=new UpdateHealthRecord {
                     Schema=1,
                     Pid=pid,
@@ -42,6 +46,7 @@ namespace AtkBattery {
                     EngineReady=true,
                     DeviceCount=Math.Max(0,deviceCount),
                     BootToken=String.IsNullOrWhiteSpace(bootToken)?null:bootToken.Trim(),
+                    ProcessStartTimeUtc=procStartUtc,
                     ConfirmedAtUtc=DateTime.UtcNow.ToString("o")
                 };
                 AtomicText.Write(path,UpdateJson.Text(record));

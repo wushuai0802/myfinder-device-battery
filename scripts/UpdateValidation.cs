@@ -311,20 +311,44 @@ namespace AtkBattery {
                 token.ThrowIfCancellationRequested();
                 input.Position=0;
                 string detectedVersion;
+                string wrapperPrefix="";
                 byte[] manifestBytes=null;
                 byte[] embeddedManifestSig=null;
                 using(var inspect=new ZipArchive(input,ZipArchiveMode.Read,true)){
                     if(inspect.Entries.Count==0||inspect.Entries.Count>10000)throw new InvalidDataException("Invalid archive entry count.");
+                    // Detect a single safe top-level wrapper folder (common when netdisks package a folder as .zip).
+                    bool hasRootManifest=false;
+                    var topSegments=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    foreach(var entry in inspect.Entries){
+                        string norm=entry.FullName.Replace('\\','/');
+                        if(norm.Equals("package-manifest.json",StringComparison.OrdinalIgnoreCase)||norm.Equals("release.json",StringComparison.OrdinalIgnoreCase)){
+                            hasRootManifest=true;
+                        }
+                        int slash=norm.IndexOf('/');
+                        if(slash>0)topSegments.Add(norm.Substring(0,slash));
+                        else if(slash<0)topSegments.Add("");
+                    }
+                    if(!hasRootManifest&&topSegments.Count==1){
+                        foreach(var seg in topSegments){
+                            if(seg.Length>0&&seg!="."&&seg!=".."&&seg.IndexOf(':')<0)wrapperPrefix=seg+"/";
+                        }
+                    }
                     ZipArchiveEntry releaseEntry=null,manifestEntry=null,manifestSigEntry=null;
                     foreach(var entry in inspect.Entries){
                         token.ThrowIfCancellationRequested();
-                        if(entry.FullName.Equals("release.json",StringComparison.OrdinalIgnoreCase)){
+                        string norm=entry.FullName.Replace('\\','/');
+                        if(wrapperPrefix.Length>0){
+                            if(!norm.StartsWith(wrapperPrefix,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Archive contains entries outside wrapper folder.");
+                            norm=norm.Substring(wrapperPrefix.Length);
+                        }
+                        if(norm.Length==0||norm.EndsWith("/",StringComparison.Ordinal))continue;
+                        if(norm.Equals("release.json",StringComparison.OrdinalIgnoreCase)){
                             if(releaseEntry!=null)throw new InvalidDataException("Duplicate release.json in archive.");
                             releaseEntry=entry;
-                        }else if(entry.FullName.Equals("package-manifest.json",StringComparison.OrdinalIgnoreCase)){
+                        }else if(norm.Equals("package-manifest.json",StringComparison.OrdinalIgnoreCase)){
                             if(manifestEntry!=null)throw new InvalidDataException("Duplicate package-manifest.json in archive.");
                             manifestEntry=entry;
-                        }else if(entry.FullName.Equals("package-manifest.json.sig",StringComparison.OrdinalIgnoreCase)){
+                        }else if(norm.Equals("package-manifest.json.sig",StringComparison.OrdinalIgnoreCase)){
                             if(manifestSigEntry!=null)throw new InvalidDataException("Duplicate package-manifest.json.sig in archive.");
                             manifestSigEntry=entry;
                         }
@@ -404,7 +428,7 @@ namespace AtkBattery {
 
                 token.ThrowIfCancellationRequested();
                 input.Position=0;
-                ExtractAndValidateStream(input,directory,detectedVersion,token,allowManifestSignature:embeddedManifestSig!=null,preverifiedManifestBytes:manifestBytes);
+                ExtractAndValidateStream(input,directory,detectedVersion,token,allowManifestSignature:embeddedManifestSig!=null,preverifiedManifestBytes:manifestBytes,stripWrapperPrefix:wrapperPrefix);
                 return new LocalZipVerification {
                     Version=detectedVersion,
                     ZipSha256=actualZipHash,
@@ -427,7 +451,7 @@ namespace AtkBattery {
                 return String.Equals(result.Version,expectedVersion,StringComparison.Ordinal)?0:1;
             }catch(Exception){return 1;}
         }
-        static void ExtractAndValidateStream(Stream input,string directory,string version,CancellationToken token,bool allowManifestSignature=false,byte[] preverifiedManifestBytes=null){
+        static void ExtractAndValidateStream(Stream input,string directory,string version,CancellationToken token,bool allowManifestSignature=false,byte[] preverifiedManifestBytes=null,string stripWrapperPrefix=""){
             if(String.IsNullOrWhiteSpace(directory))throw new InvalidDataException("Extraction directory is missing.");
             directory=Path.GetFullPath(directory);
             UpdateVersion.Parse(version);UpdatePaths.NoLinks(directory);if(Directory.Exists(directory)||File.Exists(directory))throw new InvalidDataException("Extraction requires a fresh directory.");
@@ -437,14 +461,27 @@ namespace AtkBattery {
                     var paths=new HashSet<string>(StringComparer.OrdinalIgnoreCase);long expanded=0;
                     // Inspect the entire archive before writing the first entry.
                     foreach(var entry in zip.Entries){
-                        token.ThrowIfCancellationRequested();bool dir=entry.FullName.EndsWith("/",StringComparison.Ordinal);string relative=dir?entry.FullName.Substring(0,entry.FullName.Length-1):entry.FullName;
+                        token.ThrowIfCancellationRequested();
+                        string norm=entry.FullName.Replace('\\','/');
+                        if(!String.IsNullOrEmpty(stripWrapperPrefix)){
+                            if(!norm.StartsWith(stripWrapperPrefix,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Archive entry outside wrapper folder.");
+                            norm=norm.Substring(stripWrapperPrefix.Length);
+                            if(norm.Length==0||norm=="/")continue;
+                        }
+                        bool dir=norm.EndsWith("/",StringComparison.Ordinal);string relative=dir?norm.Substring(0,norm.Length-1):norm;
                         UpdatePaths.Resolve(directory,relative);int type=(entry.ExternalAttributes>>16)&0xF000;
                         if(!paths.Add(relative)||(entry.ExternalAttributes&0x400)!=0||type!=0&&type!=(dir?0x4000:0x8000)||dir&&entry.Length!=0)throw new InvalidDataException("Linked, special or duplicate ZIP entry.");
                         if(entry.Length<0||entry.Length>UpdateTrust.MaxExpandedBytes-expanded)throw new InvalidDataException("Expanded update exceeds its limit.");expanded+=entry.Length;
                     }
                     Directory.CreateDirectory(directory);
                     foreach(var entry in zip.Entries){
-                        token.ThrowIfCancellationRequested();bool dir=entry.FullName.EndsWith("/",StringComparison.Ordinal);string file=UpdatePaths.Resolve(directory,dir?entry.FullName.Substring(0,entry.FullName.Length-1):entry.FullName);
+                        token.ThrowIfCancellationRequested();
+                        string norm=entry.FullName.Replace('\\','/');
+                        if(!String.IsNullOrEmpty(stripWrapperPrefix)){
+                            norm=norm.Substring(stripWrapperPrefix.Length);
+                            if(norm.Length==0||norm=="/")continue;
+                        }
+                        bool dir=norm.EndsWith("/",StringComparison.Ordinal);string file=UpdatePaths.Resolve(directory,dir?norm.Substring(0,norm.Length-1):norm);
                         if(dir){Directory.CreateDirectory(file);continue;}Directory.CreateDirectory(Path.GetDirectoryName(file));
                         using(var source=entry.Open())using(var output=new FileStream(file,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
                             byte[] buffer=new byte[65536];long total=0;int count;

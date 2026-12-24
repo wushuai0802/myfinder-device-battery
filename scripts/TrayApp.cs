@@ -2656,10 +2656,13 @@ namespace AtkBatteryTray {
                             engineOk=UpdateHealthHandshake.ProbePythonEngineReady(installRoot,20000);
                         }
                         if(!engineOk||disposed)return;
-                        if(Interlocked.CompareExchange(ref startupHealthConfirmed,1,0)!=0)return;
                         int liveCount=CountLiveDevices();
-                        UpdateHealthHandshake.WriteConfirmed(DeviceSettings.DataDirectory,processId,exe,AppRuntime.Version,true,true,liveCount,bootToken);
-                        SafeDiagnostic.Transition("update_health","confirmed:devices="+liveCount);
+                        if(UpdateHealthHandshake.WriteConfirmed(DeviceSettings.DataDirectory,processId,exe,AppRuntime.Version,true,true,liveCount,bootToken)){
+                            Interlocked.Exchange(ref startupHealthConfirmed,1);
+                            SafeDiagnostic.Transition("update_health","confirmed:devices="+liveCount);
+                        }else{
+                            SafeDiagnostic.Transition("update_health","write_retry_pending");
+                        }
                     });
                 });
             }catch(Exception ex){

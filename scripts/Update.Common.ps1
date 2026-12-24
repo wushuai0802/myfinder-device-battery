@@ -64,7 +64,7 @@ function Invoke-DeviceBatteryUpdateInstaller([string]$Package,[string]$InstallDi
     & (Join-Path $Package 'scripts\Install-Startup.ps1') -InstallDirectory $InstallDirectory -DataDirectory $DataDirectory -PreserveStartup
 }
 
-function Test-DeviceBatteryHealthSignal([string]$HealthPath,[string]$Executable,[string]$ExpectedVersion,[int]$ProcessId,[string]$ExpectedBootToken='') {
+function Test-DeviceBatteryHealthSignal([string]$HealthPath,[string]$Executable,[string]$ExpectedVersion,[int]$ProcessId,[string]$ExpectedBootToken='',[Nullable[DateTime]]$ExpectedStartUtc=$null) {
     try {
         if(-not (Test-Path -LiteralPath $HealthPath -PathType Leaf)){return $false}
         $item=Get-Item -LiteralPath $HealthPath -Force
@@ -79,6 +79,11 @@ function Test-DeviceBatteryHealthSignal([string]$HealthPath,[string]$Executable,
         $actualFull=[IO.Path]::GetFullPath([string]$doc.executablePath).TrimEnd([char]92)
         if($actualFull -ine $expectedFull){return $false}
         if(-not [string]::IsNullOrWhiteSpace($ExpectedBootToken) -and ([string]$doc.bootToken -cne $ExpectedBootToken)){return $false}
+        if($null -ne $ExpectedStartUtc -and -not [string]::IsNullOrWhiteSpace([string]$doc.processStartTimeUtc)){
+            [DateTime]$actualStart=[DateTime]::MinValue
+            if(-not [DateTime]::TryParse([string]$doc.processStartTimeUtc,[Globalization.CultureInfo]::InvariantCulture,[Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal,[ref]$actualStart)){return $false}
+            if([Math]::Abs(($actualStart - $ExpectedStartUtc.Value.ToUniversalTime()).TotalSeconds) -gt 5.0){return $false}
+        }
         return $true
     }catch{return $false}
 }
@@ -144,41 +149,70 @@ function Backup-DeviceBatteryStableInstallation([string]$InstallDirectory,[strin
     if(Test-Path -LiteralPath $receiptSrc -PathType Leaf){
         Copy-Item -LiteralPath $receiptSrc -Destination (Join-Path $SnapshotRoot 'install.json') -Force -ErrorAction Stop
     }
+    # Record every existing relative file so rollback removes newly added files deterministically even if the new receipt is unreadable.
+    $existingSet=New-Object 'System.Collections.Generic.List[string]'
+    $prefixLen=$root.Length+1
+    foreach($f in @(Get-ChildItem -LiteralPath $root -Recurse -File -Force -ErrorAction Stop)){
+        if(($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){continue}
+        if($f.FullName.Length -gt $prefixLen){
+            $existingSet.Add($f.FullName.Substring($prefixLen).Replace('\','/'))
+        }
+    }
     return [pscustomobject]@{
         SnapshotRoot=$SnapshotRoot
         PayloadRoot=$payloadRoot
         Version=[string]$receipt.Version
         InstallDirectory=$root
         Files=$copied.ToArray()
+        ExistingFiles=$existingSet.ToArray()
     }
 }
 
 function Restore-DeviceBatteryStableInstallation($Snapshot,[string]$DataDirectory) {
     if($null -eq $Snapshot -or [string]::IsNullOrWhiteSpace($Snapshot.SnapshotRoot)){return $false}
     $root=$Snapshot.InstallDirectory
+    $incomplete=$false
+    $knownOld=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+    foreach($f in @($Snapshot.Files)){$null=$knownOld.Add(([string]$f).Replace('\','/'))}
+    foreach($f in @($Snapshot.ExistingFiles)){$null=$knownOld.Add(([string]$f).Replace('\','/'))}
+    $null=$knownOld.Add('.myfinder-device-battery-install.json')
+    $null=$knownOld.Add('package-manifest.json')
     $newReceipt=try{Read-DeviceBatteryReceipt $DataDirectory}catch{$null}
-    # Remove any newly introduced owned files that did not belong to the previous stable snapshot.
+    $toDelete=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
     if($newReceipt -and $newReceipt.Schema -eq 2 -and [IO.Path]::GetFullPath([string]$newReceipt.InstallDirectory).TrimEnd([char]92) -ieq $root){
-        $oldSet=New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
-        foreach($f in @($Snapshot.Files)){$null=$oldSet.Add([string]$f)}
         foreach($entry in @($newReceipt.Files)){
-            $rel=[string]$entry.path
-            if($oldSet.Contains($rel)){continue}
-            try{
-                $candidate=Resolve-DeviceBatteryPayloadPath $root $rel
-                if(Test-Path -LiteralPath $candidate -PathType Leaf){
-                    $item=Get-Item -LiteralPath $candidate -Force
-                    if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0){
-                        Remove-Item -LiteralPath $candidate -Force -ErrorAction SilentlyContinue
-                    }
+            $rel=([string]$entry.path).Replace('\','/')
+            if(-not $knownOld.Contains($rel)){$null=$toDelete.Add($rel)}
+        }
+    }
+    if($Snapshot.ExistingFiles -and @($Snapshot.ExistingFiles).Count -gt 0){
+        $prefixLen=$root.Length+1
+        foreach($f in @(Get-ChildItem -LiteralPath $root -Recurse -File -Force -ErrorAction SilentlyContinue)){
+            if(($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){continue}
+            if($f.FullName.Length -gt $prefixLen){
+                $rel=$f.FullName.Substring($prefixLen).Replace('\','/')
+                if(-not $knownOld.Contains($rel)){$null=$toDelete.Add($rel)}
+            }
+        }
+    }
+    foreach($rel in $toDelete){
+        try{
+            $candidate=Resolve-DeviceBatteryPayloadPath $root $rel
+            if(Test-Path -LiteralPath $candidate -PathType Leaf){
+                $item=Get-Item -LiteralPath $candidate -Force
+                if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0){
+                    Remove-Item -LiteralPath $candidate -Force -ErrorAction Stop
                 }
-            }catch{}
+            }
+        }catch{
+            $incomplete=$true
+            try{Write-DeviceBatteryUpdateLogLine $DataDirectory 'rollback-delete-error' $Snapshot.Version ($rel+': '+$_.Exception.Message)}catch{}
         }
     }
     foreach($rel in @($Snapshot.Files)) {
         $src=Resolve-DeviceBatteryPayloadPath $Snapshot.PayloadRoot ([string]$rel)
         $dst=Resolve-DeviceBatteryPayloadPath $root ([string]$rel)
-        if(-not (Test-Path -LiteralPath $src -PathType Leaf)){continue}
+        if(-not (Test-Path -LiteralPath $src -PathType Leaf)){$incomplete=$true;continue}
         New-Item -ItemType Directory -Path (Split-Path -Parent $dst) -Force | Out-Null
         Copy-Item -LiteralPath $src -Destination $dst -Force -ErrorAction Stop
     }
@@ -193,7 +227,7 @@ function Restore-DeviceBatteryStableInstallation($Snapshot,[string]$DataDirector
         $raw=[IO.File]::ReadAllText($receiptBackup,(New-Object Text.UTF8Encoding($false)))
         Write-DeviceBatteryTextAtomic (Join-Path $DataDirectory 'install.json') $raw
     }
-    return $true
+    return (-not $incomplete)
 }
 
 function Stop-DeviceBatteryUnhealthyProcess($Process,[string]$Executable) {
@@ -251,17 +285,19 @@ function Start-DeviceBatteryUpdatedApp([string]$Executable,[int]$ObserveMillisec
             }
             return
         }
+        $expectedStartUtc=$null
+        try{$expectedStartUtc=$proc.StartTime.ToUniversalTime()}catch{}
         $timeoutMs=[Math]::Max(500,$HealthTimeoutMilliseconds)
         $clock=[Diagnostics.Stopwatch]::StartNew()
         while($clock.ElapsedMilliseconds -lt $timeoutMs) {
-            if(Test-DeviceBatteryHealthSignal $healthPath $Executable $ExpectedVersion $proc.Id $bootToken){
+            if(Test-DeviceBatteryHealthSignal $healthPath $Executable $ExpectedVersion $proc.Id $bootToken $expectedStartUtc){
                 if(-not $proc.HasExited -or $proc.ExitCode -eq 0){
                     Clear-DeviceBatteryBootFailure $DataDirectory
                     return
                 }
             }
             if($proc.HasExited){
-                if(Test-DeviceBatteryHealthSignal $healthPath $Executable $ExpectedVersion $proc.Id $bootToken){
+                if(Test-DeviceBatteryHealthSignal $healthPath $Executable $ExpectedVersion $proc.Id $bootToken $expectedStartUtc){
                     if($proc.ExitCode -eq 0){
                         Clear-DeviceBatteryBootFailure $DataDirectory
                         return
@@ -271,7 +307,7 @@ function Start-DeviceBatteryUpdatedApp([string]$Executable,[int]$ObserveMillisec
             }
             Start-Sleep -Milliseconds 100
         }
-        if(Test-DeviceBatteryHealthSignal $healthPath $Executable $ExpectedVersion $proc.Id $bootToken){
+        if(Test-DeviceBatteryHealthSignal $healthPath $Executable $ExpectedVersion $proc.Id $bootToken $expectedStartUtc){
             Clear-DeviceBatteryBootFailure $DataDirectory
             return
         }
@@ -427,13 +463,30 @@ function Invoke-DeviceBatteryUpdate {
             }
         }
         $package=Confirm-DeviceBatteryUpdatePackage $Executable $work $Version
+        $retainWork=$false
+        $oldShortcuts=@()
         if(-not $PortableInstall -and -not $migrating) {
-            try {
-                $stableSnapshot=Backup-DeviceBatteryStableInstallation $installDirectory $DataDirectory (Join-Path $work 'rollback-snapshot')
-            } catch {
-                Write-DeviceBatteryUpdateLogLine $DataDirectory 'snapshot-warn' $Version $_.Exception.Message
-                $stableSnapshot=$null
+            # Fail closed: never overwrite an in-place stable install without a complete rollback snapshot.
+            $stableSnapshot=Backup-DeviceBatteryStableInstallation $installDirectory $DataDirectory (Join-Path $work 'rollback-snapshot')
+            if($null -eq $stableSnapshot){
+                throw 'Unable to create rollback snapshot before in-place update; aborting to keep the current stable installation intact.'
             }
+        }
+        if(-not $PortableInstall -and ($migrating -or $null -ne $stableSnapshot)) {
+            try {
+                $ws=New-Object -ComObject WScript.Shell
+                foreach($dir in @([Environment]::GetFolderPath('Startup'),[Environment]::GetFolderPath('Programs'),[Environment]::GetFolderPath('DesktopDirectory'))){
+                    if([string]::IsNullOrWhiteSpace($dir) -or -not (Test-Path -LiteralPath $dir -PathType Container)){continue}
+                    foreach($lnk in @(Get-ChildItem -LiteralPath $dir -Filter '*.lnk' -File -ErrorAction SilentlyContinue)){
+                        try {
+                            $sc=$ws.CreateShortcut($lnk.FullName)
+                            if($sc.TargetPath -and $sc.TargetPath.StartsWith($installDirectory+'\',[StringComparison]::OrdinalIgnoreCase)){
+                                $oldShortcuts+=@{Path=$lnk.FullName;TargetPath=$sc.TargetPath;Arguments=$sc.Arguments;WorkingDirectory=$sc.WorkingDirectory;IconLocation=$sc.IconLocation;Description=$sc.Description}
+                            }
+                        }catch{}
+                    }
+                }
+            }catch{}
         }
         $null=Invoke-DeviceBatteryUpdateInstaller $package $targetDirectory $DataDirectory
         $installerApplied=$true
@@ -464,9 +517,14 @@ function Invoke-DeviceBatteryUpdate {
                     if(Restore-DeviceBatteryStableInstallation $stableSnapshot $DataDirectory) {
                         $reason=$reason+' Automatic rollback restored previous stable version '+$stableSnapshot.Version+' (boot failure #'+$failCount+').'
                         Write-DeviceBatteryUpdateLogLine $DataDirectory 'rollback' $Version ('Restored '+$stableSnapshot.Version+' after failure #'+$failCount)
+                    } else {
+                        $retainWork=$true
+                        $reason=$reason+' Automatic rollback was incomplete; snapshot retained at '+$stableSnapshot.SnapshotRoot+'.'
+                        Write-DeviceBatteryUpdateLogLine $DataDirectory 'rollback-incomplete' $Version $stableSnapshot.SnapshotRoot
                     }
                 } catch {
-                    $reason=$reason+' Automatic rollback failed: '+$_.Exception.Message
+                    $retainWork=$true
+                    $reason=$reason+' Automatic rollback failed: '+$_.Exception.Message+' (snapshot retained at '+$stableSnapshot.SnapshotRoot+').'
                     try { Write-DeviceBatteryUpdateLogLine $DataDirectory 'rollback-error' $Version $_.Exception.Message } catch {}
                 }
             } elseif(($migrating -or $PortableInstall) -and $null -ne $oldReceiptRaw -and (Test-Path -LiteralPath $Executable -PathType Leaf)) {
@@ -475,6 +533,19 @@ function Invoke-DeviceBatteryUpdate {
                     $reason=$reason+' Restored previous installation receipt (boot failure #'+$failCount+').'
                 } catch {
                     try { Write-DeviceBatteryUpdateLogLine $DataDirectory 'rollback-error' $Version $_.Exception.Message } catch {}
+                }
+            }
+            if($oldShortcuts.Count -gt 0){
+                try {
+                    $ws=New-Object -ComObject WScript.Shell
+                    foreach($saved in $oldShortcuts){
+                        $sc=$ws.CreateShortcut($saved.Path)
+                        $sc.TargetPath=$saved.TargetPath;$sc.Arguments=$saved.Arguments
+                        $sc.WorkingDirectory=$saved.WorkingDirectory;$sc.IconLocation=$saved.IconLocation;$sc.Description=$saved.Description
+                        $sc.Save()
+                    }
+                }catch{
+                    try{Write-DeviceBatteryUpdateLogLine $DataDirectory 'shortcut-rollback-error' $Version $_.Exception.Message}catch{}
                 }
             }
         }
@@ -490,5 +561,5 @@ function Invoke-DeviceBatteryUpdate {
                 finally{if($recoveryProc -is [IDisposable]){$recoveryProc.Dispose()}}
             }
         }
-    }finally{Remove-DeviceBatteryUpdateWork $work}
+    }finally{if(-not $retainWork){Remove-DeviceBatteryUpdateWork $work}}
 }
