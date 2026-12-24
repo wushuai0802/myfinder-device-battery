@@ -15,6 +15,11 @@ namespace AtkBattery {
         internal const string Mirror=CloudflareMirror;
         internal const string GitHub="https://github.com/wushuai0802/myfinder-device-battery/releases/download/device-pack/";
         internal static readonly string[] Sources={CloudflareMirror,PagesMirror,GitHub};
+        // This client reads only the v2 pointer, isolating it from older clients. The v1 pointer
+        // (device-pack-v1-latest.json) stays frozen server-side at 2026110401 for v2.0.9 and earlier installs;
+        // never repoint it. Pointer body and pack file names keep the existing v1 format and signature.
+        internal const string PointerName="device-pack-v2-latest.json";
+        internal const string LegacyPointerName="device-pack-v1-latest.json";
         internal static bool IsCloudflare(string source){return source==CloudflareMirror||source==PagesMirror;}
         internal static bool IsAllowedSource(string source){return Array.IndexOf(Sources,source)>=0;}
         internal static Dictionary<string,string> Keys(){return new Dictionary<string,string>(StringComparer.Ordinal) {

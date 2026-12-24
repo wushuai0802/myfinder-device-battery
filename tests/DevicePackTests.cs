@@ -35,10 +35,10 @@ internal static class DevicePackTests {
     }
     static void Feed(Http http,RSACryptoServiceProvider key,long version,string source=DevicePackTrust.CloudflareMirror,byte[] raw=null,byte[] sig=null,string hash=null){
         raw=raw??Bytes(Pack(version));string name="device-pack-v1-"+version+".json";
-        http.Add(source+"device-pack-v1-latest.json",Bytes(Pointer(version,raw,hash)));http.Add(source+name,raw);http.Add(source+name+".sig",sig??Sign(raw,key));
+        http.Add(source+DevicePackTrust.PointerName,Bytes(Pointer(version,raw,hash)));http.Add(source+name,raw);http.Add(source+name+".sig",sig??Sign(raw,key));
     }
     static DevicePackManager Manager(string root,Http http,Activation activation,IDictionary<string,string> keys){return DevicePackManager.ForTests(root,http,activation.Run,Now,keys);}
-    static void BothPointers(Http http,long version,byte[] raw){foreach(string source in DevicePackTrust.Sources)http.Add(source+"device-pack-v1-latest.json",Bytes(Pointer(version,raw)));}
+    static void BothPointers(Http http,long version,byte[] raw){foreach(string source in DevicePackTrust.Sources)http.Add(source+DevicePackTrust.PointerName,Bytes(Pointer(version,raw)));}
     [DataContract] sealed class Corpus {[DataMember(Name="cases")] public Case[] Cases {get;set;}}
     [DataContract] sealed class Case {[DataMember(Name="name")] public string Name {get;set;}[DataMember(Name="json")] public string Json {get;set;}[DataMember(Name="loaded")] public bool Loaded {get;set;}}
     static void Contract(string source){
@@ -50,10 +50,10 @@ internal static class DevicePackTests {
         foreach(string bad in new[]{pointer.Replace("\"loader\":1","\"loader\":2"),pointer.Replace("\"loader\":1","\"loader\":1,\"loader\":1"),pointer.Replace("\"size\":"+data.Length,"\"size\":262145"),pointer.Replace("device-pack-v1-1.json","../escape.json"),pointer.Replace("\"format\":","\"other\":0,\"format\":"),pointer.Replace("\"loader\":1","\"loader\":1.0")})Reject(()=>DevicePackPointer.Parse(Bytes(bad)),"strict pointer fields and types");
         Check(UpdateCatalog.Select(new[]{new UpdateRelease {Tag="device-pack"}},"1.3.6",null)==null,"program updates ignore device-pack tag");
         Check(UpdateCatalog.Select(new[]{new UpdateRelease {Tag="device-pack"},new UpdateRelease {Tag="v1.3.7"}},"1.3.6",null).Version=="1.3.7","device-pack release cannot mask real program update");
-        Reject(()=>UpdateNetwork.ValidateUri(new Uri(DevicePackTrust.Mirror+"device-pack-v1-latest.json"),false),"program update allowlist unchanged");
+        Reject(()=>UpdateNetwork.ValidateUri(new Uri(DevicePackTrust.Mirror+DevicePackTrust.PointerName),false),"program update allowlist unchanged");
     }
     static void Network(){
-        string name="device-pack-v1-latest.json";var http=new Http();
+        string name=DevicePackTrust.PointerName;var http=new Http();
         http.Add(DevicePackTrust.GitHub+name,new byte[0],302,"https://release-assets.githubusercontent.com/asset?token=fixture");http.Add("https://release-assets.githubusercontent.com/asset?token=fixture",Bytes("ok"));
         Check(Encoding.UTF8.GetString(DevicePackNetwork.Fetch(http,DevicePackTrust.GitHub,name,4,CancellationToken.None))=="ok","GitHub allowlisted download redirect");
         foreach(string uri in new[]{"http://github.com/x","https://evil.example/x","https://github.com.evil.example/x","https://user@github.com/x","https://github.com:444/x","https://github.com/other/repo/file",DevicePackTrust.Mirror+name}){
@@ -70,7 +70,7 @@ internal static class DevicePackTests {
     static void Diagnostics(string root,RSACryptoServiceProvider key,IDictionary<string,string> keys){
         foreach(int status in new[]{404,403,429,500}){
             var http=new Http();var activation=new Activation();string directory=Path.Combine(root,"diagnostic-http-"+status);var manager=Manager(directory,http,activation,keys);
-            foreach(string source in DevicePackTrust.Sources)http.Add(source+"device-pack-v1-latest.json",Bytes("private server response"),status);
+            foreach(string source in DevicePackTrust.Sources)http.Add(source+DevicePackTrust.PointerName,Bytes("private server response"),status);
             manager.Check(false,Now,CancellationToken.None);var state=manager.StateForTests;
             Check(http.Requests.Count==DevicePackTrust.Sources.Length&&activation.Trials==0&&state.LastRejection==null&&!manager.Diagnostic.Contains("上次拒绝"),"HTTP "+status+" is not a validation rejection");
             if(status==404)Check(state.Result=="pack_not_found"&&state.LastFailure==null&&state.LastSuccessUtc==DateTime.MinValue&&manager.Diagnostic.Contains("结果：远端暂无数据包")&&!manager.Diagnostic.Contains("pack_http_404")&&!manager.Diagnostic.Contains("上次失败"),"missing pointer is an unpublished pack, without claiming a successful check");
@@ -82,14 +82,14 @@ internal static class DevicePackTests {
         {
             var http=new Http();var manager=Manager(Path.Combine(root,"diagnostic-asset-404"),http,new Activation(),keys);
             foreach(string source in DevicePackTrust.Sources){
-                http.Add(source+"device-pack-v1-latest.json",Bytes(Pointer(1,Bytes(Pack(1)))));http.Add(source+"device-pack-v1-1.json",new byte[0],404);
+                http.Add(source+DevicePackTrust.PointerName,Bytes(Pointer(1,Bytes(Pack(1)))));http.Add(source+"device-pack-v1-1.json",new byte[0],404);
             }
             manager.Check(false,Now,CancellationToken.None);
             Check(manager.StateForTests.LastRejection==null&&manager.StateForTests.LastFailure=="pack_http_404"&&manager.Diagnostic.Contains("上次失败：pack_http_404")&&!manager.Diagnostic.Contains("远端暂无数据包"),"missing published asset remains an HTTP failure, distinct from an absent pointer");
         }
         foreach(string raw in new[]{"private_exception_text",@"C:\private\pack.json","https://private.invalid/secret"}){
             var http=new Http();var manager=Manager(Path.Combine(root,"diagnostic-private-"+Guid.NewGuid().ToString("N")),http,new Activation(),keys);
-            foreach(string source in DevicePackTrust.Sources)http.Add(source+"device-pack-v1-latest.json",delegate{throw new IOException(raw);});
+            foreach(string source in DevicePackTrust.Sources)http.Add(source+DevicePackTrust.PointerName,delegate{throw new IOException(raw);});
             manager.Check(false,Now,CancellationToken.None);
             Check(manager.StateForTests.LastFailure=="pack_check_failed"&&!manager.Diagnostic.Contains(raw),"exception text is reduced to a fixed safe code");
         }
@@ -106,7 +106,7 @@ internal static class DevicePackTests {
                 manager.Check(false,Now,CancellationToken.None);
             }
             Check(manager.StateForTests.LastRejection=="pack_signature_invalid"&&manager.Diagnostic.Contains("上次拒绝：pack_signature_invalid"),"invalid signature still records a real rejection");
-            foreach(string source in DevicePackTrust.Sources)http.Add(source+"device-pack-v1-latest.json",new byte[0],404);
+            foreach(string source in DevicePackTrust.Sources)http.Add(source+DevicePackTrust.PointerName,new byte[0],404);
             manager.Check(false,Now.AddMinutes(1),CancellationToken.None);
             Check(manager.StateForTests.LastRejection=="pack_signature_invalid"&&manager.Diagnostic.Contains("远端暂无数据包"),"later missing pointer does not erase a historical validation rejection");
         }
@@ -122,16 +122,16 @@ internal static class DevicePackTests {
         manager.Check(true,Now.AddHours(11),CancellationToken.None);Check(http.Requests.Count==3,"12 hour throttle");
         Feed(http,key,2);manager.Check(true,Now.AddHours(12).AddSeconds(21),CancellationToken.None);state=manager.StateForTests;
         Check(state.HighestAcceptedVersion==2&&state.Previous.Version==1&&state.Current.Version==2,"upgrade retains previous");
-        int before=http.Requests.Count;http.Add(DevicePackTrust.CloudflareMirror+"device-pack-v1-latest.json",Bytes(Pointer(2,Bytes(Pack(2)))));manager.Check(false,Now.AddHours(13),CancellationToken.None);
+        int before=http.Requests.Count;http.Add(DevicePackTrust.CloudflareMirror+DevicePackTrust.PointerName,Bytes(Pointer(2,Bytes(Pack(2)))));manager.Check(false,Now.AddHours(13),CancellationToken.None);
         Check(http.Requests.Count==before+1&&activation.Trials==2&&manager.StateForTests.Result=="pack_unchanged","equal version skips assets");
         BothPointers(http,1,Bytes(Pack(1)));manager.Check(false,Now.AddHours(14),CancellationToken.None);Check(manager.StateForTests.Result=="pack_rollback_refused"&&activation.Trials==2,"old pointer rejected");
         BothPointers(http,2,Bytes(Pack(2)+" "));manager.Check(false,Now.AddHours(15),CancellationToken.None);Check(manager.StateForTests.Result=="pack_version_digest_conflict","same version different content is diagnosed");
         DateTime enabled=state.ActivatedUtc;
         Check(!manager.EngineFailed(2,enabled.AddMinutes(1))&&!manager.EngineFailed(2,enabled.AddMinutes(2))&&manager.EngineFailed(2,enabled.AddMinutes(3)),"three early crashes roll back");state=manager.StateForTests;
-        Check(state.Current.Version==1&&state.HighestAcceptedVersion==2&&state.Quarantine.Any(x=>x.Version==2),"rollback keeps high-water mark and quarantine");
-        BothPointers(http,2,Bytes(Pack(2)));manager.Check(false,Now.AddHours(16),CancellationToken.None);Check(manager.StateForTests.Result=="pack_quarantined"&&activation.Trials==2,"quarantine prevents repeat trial");
+        Check(state.Current.Version==1&&state.HighestAcceptedVersion==2&&state.Quarantine.Count==0&&state.Failures==0&&state.RetrySha256==DevicePackTrust.Hash(Bytes(Pack(2))),"crash rollback keeps high-water mark, backs off, never quarantines");
+        BothPointers(http,2,Bytes(Pack(2)));manager.Check(false,Now.AddHours(16),CancellationToken.None);Check(manager.StateForTests.Result=="pack_retry_backoff"&&activation.Trials==2&&http.Requests.Last().AbsoluteUri.EndsWith(DevicePackTrust.PointerName),"backoff prevents an immediate repeat trial without downloading");
         var reload=Manager(directory,new Http(),new Activation(),keys);using(var lease=reload.OpenForStart())Check(lease.Document.Version==1&&reload.StateForTests.HighestAcceptedVersion==2,"rollback survives restart");
-        Check(manager.Diagnostic.Contains("镜像")&&manager.Diagnostic.Contains("隔离版本：2")&&manager.Diagnostic.Contains("上次成功检查"),"diagnostic includes pack provenance and quarantine");
+        Check(manager.Diagnostic.Contains("镜像")&&manager.Diagnostic.Contains("隔离版本：无")&&manager.Diagnostic.Contains("上次成功检查"),"diagnostic includes pack provenance and quarantine");
 
         foreach(string failure in new[]{"signature","digest","key","field","duplicate","size","sig_size","revision"}){
             http=new Http();activation=new Activation();manager=Manager(Path.Combine(root,"bad-"+failure),http,activation,keys);byte[] raw=Bytes(Pack(1)),sig=null;string hash=null;
@@ -146,12 +146,13 @@ internal static class DevicePackTests {
         }
         foreach(bool timeout in new[]{false,true}){
             http=new Http();activation=new Activation {Fail=!timeout,Timeout=timeout};manager=Manager(Path.Combine(root,timeout?"trial-timeout":"trial-false"),http,activation,keys);Feed(http,key,1);manager.Check(false,Now,CancellationToken.None);state=manager.StateForTests;
-            Check(state.Current==null&&state.Quarantine.Count==1&&state.HighestAcceptedVersion==0&&activation.Commits==0,"failed trial never commits "+timeout);
-            Check(state.LastRejection==(timeout?"pack_trial_timeout":"pack_trial_failed")&&manager.Diagnostic.Contains("上次拒绝"),"trial validation remains a rejection "+timeout);
+            Check(state.Current==null&&state.Quarantine.Count==(timeout?0:1)&&state.HighestAcceptedVersion==0&&activation.Commits==0,"failed trial never commits; only a refusal quarantines "+timeout);
+            if(timeout)Check(state.LastRejection==null&&state.LastFailure=="pack_trial_timeout"&&state.RetrySha256==DevicePackTrust.Hash(Bytes(Pack(1)))&&!manager.Diagnostic.Contains("上次拒绝"),"trial timeout is a backed-off failure, not a rejection");
+            else Check(state.LastRejection=="pack_trial_failed"&&manager.Diagnostic.Contains("上次拒绝"),"trial refusal remains a rejection");
             Check(Directory.GetFiles(Path.Combine(root,timeout?"trial-timeout":"trial-false","staging")).Length==0,"failed staging discarded");
         }
         http=new Http();activation=new Activation();manager=Manager(Path.Combine(root,"fallback"),http,activation,keys);Feed(http,key,1,DevicePackTrust.GitHub);manager.Check(false,Now,CancellationToken.None);
-        string pointerName="device-pack-v1-latest.json";
+        string pointerName=DevicePackTrust.PointerName;
         Check(manager.StateForTests.Current.Source=="github"&&http.Requests.Take(DevicePackTrust.Sources.Length).Select(uri=>uri.AbsoluteUri).SequenceEqual(
             DevicePackTrust.Sources.Select(s=>s+pointerName)),"all mirror failures fall back to GitHub in exact order");
         http=new Http();activation=new Activation();directory=Path.Combine(root,"repair");manager=Manager(directory,http,activation,keys);Feed(http,key,1);manager.Check(false,Now,CancellationToken.None);
@@ -160,17 +161,17 @@ internal static class DevicePackTests {
         http=new Http();activation=new Activation();directory=Path.Combine(root,"startup");manager=Manager(directory,http,activation,keys);Feed(http,key,1);manager.Check(false,Now,CancellationToken.None);Feed(http,key,2);manager.Check(false,Now.AddMinutes(1),CancellationToken.None);
         File.WriteAllText(Path.Combine(directory,"current","device-pack-v1-2.json.sig"),"bad");using(var lease=manager.OpenForStart())Check(lease.Document.Version==1,"startup bad signature falls back to previous");Check(manager.StateForTests.HighestAcceptedVersion==2,"startup fallback retains highest version");
         http=new Http();activation=new Activation();directory=Path.Combine(root,"both-broken");manager=Manager(directory,http,activation,keys);Feed(http,key,1);manager.Check(false,Now,CancellationToken.None);Feed(http,key,2);manager.Check(false,Now.AddMinutes(1),CancellationToken.None);
-        File.WriteAllText(Path.Combine(directory,"current","device-pack-v1-2.json"),"bad");File.WriteAllText(Path.Combine(directory,"previous","device-pack-v1-1.json"),"bad");Check(manager.OpenForStart()==null&&manager.StateForTests.Current==null&&manager.StateForTests.HighestAcceptedVersion==2,"both damaged falls back to builtin");
+        File.WriteAllText(Path.Combine(directory,"current","device-pack-v1-2.json"),"bad");File.WriteAllText(Path.Combine(directory,"previous","device-pack-v1-1.json"),"bad");Check(manager.OpenForStart()==null&&manager.StateForTests.Current==null&&manager.StateForTests.HighestAcceptedVersion==2&&manager.StateForTests.Quarantine.Count==0,"both damaged falls back to builtin without quarantining either signed pack");
         http=new Http();activation=new Activation();manager=Manager(Path.Combine(root,"late-crash"),http,activation,keys);Feed(http,key,1);manager.Check(false,Now,CancellationToken.None);Check(!manager.EngineFailed(1,Now.AddMinutes(11))&&manager.StateForTests.Failures==0,"late crash does not roll back stable pack");
         http=new Http();activation=new Activation();directory=Path.Combine(root,"promotion-io");manager=Manager(directory,http,activation,keys);Feed(http,key,1);manager.Check(false,Now,CancellationToken.None);
         Directory.CreateDirectory(Path.Combine(directory,"previous","device-pack-v1-1.json"));Feed(http,key,2);manager.Check(false,Now.AddMinutes(1),CancellationToken.None);
-        Check(manager.StateForTests.Current.Version==1&&manager.StateForTests.HighestAcceptedVersion==1&&manager.StateForTests.Quarantine.Any(x=>x.Version==2),"failed previous write preserves active state and accepted floor");
+        Check(manager.StateForTests.Current.Version==1&&manager.StateForTests.HighestAcceptedVersion==1&&manager.StateForTests.Quarantine.Count==0,"failed previous write preserves active state and floor without quarantining the new pack");
         using(var lease=manager.OpenForStart())Check(lease.Document.Version==1,"old pack still usable after promotion IO failure");
         http=new Http();activation=new Activation();directory=Path.Combine(root,"stage-tamper");manager=Manager(directory,http,activation,keys);
         activation.BeforeCommit=delegate{File.WriteAllText(Path.Combine(directory,"staging","device-pack-v1-1.json"),Pack(1)+" ");};Feed(http,key,1);manager.Check(false,Now,CancellationToken.None);
-        Check(manager.StateForTests.Current==null&&manager.StateForTests.Quarantine.Count==1,"promotion rechecks staged signature");
+        Check(manager.StateForTests.Current==null&&manager.StateForTests.Quarantine.Count==0&&manager.StateForTests.Result=="pack_storage_failed","promotion rechecks staged signature; local tamper is a storage failure");
         http=new Http();activation=new Activation();directory=Path.Combine(root,"fallback-rejection");manager=Manager(directory,http,activation,keys);Feed(http,key,1);manager.Check(false,Now,CancellationToken.None);
-        http.Add(DevicePackTrust.CloudflareMirror+"device-pack-v1-latest.json",Bytes(Pointer(1,Bytes(Pack(1)+" "))));http.Add(DevicePackTrust.GitHub+"device-pack-v1-latest.json",Bytes(Pointer(1,Bytes(Pack(1)))));manager.Check(false,Now.AddMinutes(1),CancellationToken.None);
+        http.Add(DevicePackTrust.CloudflareMirror+DevicePackTrust.PointerName,Bytes(Pointer(1,Bytes(Pack(1)+" "))));http.Add(DevicePackTrust.GitHub+DevicePackTrust.PointerName,Bytes(Pointer(1,Bytes(Pack(1)))));manager.Check(false,Now.AddMinutes(1),CancellationToken.None);
         Check(manager.StateForTests.Result=="pack_unchanged"&&manager.Diagnostic.Contains("pack_version_digest_conflict"),"mirror digest conflict stays in diagnostics after GitHub success");
     }
     static void MissingCurrentFiles(string root,RSACryptoServiceProvider key,IDictionary<string,string> keys){
@@ -206,7 +207,7 @@ internal static class DevicePackTests {
     static void SingleFlight(string root,RSACryptoServiceProvider key,IDictionary<string,string> keys){
         var http=new Http();var activation=new Activation();var first=Manager(Path.Combine(root,"single"),http,activation,keys);var secondHttp=new Http();var second=Manager(Path.Combine(root,"second"),secondHttp,new Activation(),keys);
         using(var entered=new ManualResetEvent(false))using(var release=new ManualResetEvent(false)){
-            http.Add(DevicePackTrust.CloudflareMirror+"device-pack-v1-latest.json",delegate(CancellationToken token){entered.Set();if(!release.WaitOne(5000))throw new TimeoutException();return new UpdateResponse(200,new MemoryStream(Bytes(Pointer(1,Bytes(Pack(1))))),-1,null,null);});
+            http.Add(DevicePackTrust.CloudflareMirror+DevicePackTrust.PointerName,delegate(CancellationToken token){entered.Set();if(!release.WaitOne(5000))throw new TimeoutException();return new UpdateResponse(200,new MemoryStream(Bytes(Pointer(1,Bytes(Pack(1))))),-1,null,null);});
             http.Add(DevicePackTrust.CloudflareMirror+"device-pack-v1-1.json",Bytes(Pack(1)));http.Add(DevicePackTrust.CloudflareMirror+"device-pack-v1-1.json.sig",Sign(Bytes(Pack(1)),key));
             var running=Task.Factory.StartNew(()=>first.Check(false,Now,CancellationToken.None));try{Check(entered.WaitOne(5000),"first check entered");second.Check(false,Now,CancellationToken.None);Check(secondHttp.Requests.Count==0,"global check single flight");}finally{release.Set();}Check(running.Wait(5000),"single flight releases");
         }
@@ -223,6 +224,7 @@ internal static class DevicePackTests {
         using(var input=new StreamReader(Console.OpenStandardInput(),Encoding.UTF8))using(var output=new StreamWriter(Console.OpenStandardOutput(),new UTF8Encoding(false)){AutoFlush=true}){
         string line;while((line=input.ReadLine())!=null){var request=PackJson.Object(PackJson.Parse(Bytes(line)));string command=(string)request["command"];
             if((mode=="hang"&&command=="ready")||(mode=="hang-poll"&&command=="poll")){Thread.Sleep(30000);return 0;}if(mode=="crash"&&command=="poll")return 0;
+            if(mode=="poll-error"&&command=="poll"){output.WriteLine("{\"schema\":2,\"requestId\":"+PackJson.Integer(request["requestId"])+",\"generation\":"+PackJson.Integer(request["generation"])+",\"complete\":true,\"error\":\"Battery query did not complete\",\"devices\":[]}");continue;}
             bool loaded=pack!=null&&mode!="false"&&!(mode=="formal-false"&&version==4&&pack.Contains(Path.DirectorySeparatorChar+"current"+Path.DirectorySeparatorChar));
             output.WriteLine("{\"schema\":2,\"requestId\":"+PackJson.Integer(request["requestId"])+",\"generation\":"+PackJson.Integer(request["generation"])+",\"complete\":true,\"ready\":true,\"devices\":[],\"devicePack\":{\"loaded\":"+(loaded?"true":"false")+",\"version\":"+(pack==null?"null":version.ToString())+",\"disabled\":[]}}");
         }}return 0;
@@ -253,9 +255,13 @@ internal static class DevicePackTests {
             Check(worker.Poll().Error==null,"original builtin engine alive");
             Feed(http,key,1);manager.Check(false,DateTime.UtcNow,CancellationToken.None);Check(manager.StateForTests.Current.Version==1&&worker.Poll().DevicePack.Version==1,"real process trial then formal engine replacement");
             var starts=File.ReadAllLines(Path.Combine(engine,"starts.txt"));Check(starts.Length==3&&starts[1].Contains("staging")&&starts[2].Contains("current"),"trial and formal process use expected paths");
+            File.WriteAllText(Path.Combine(engine,"mode"),"poll-error");worker.Reset();
+            for(int i=0;i<4;i++)Check(worker.Poll().Error!=null,"device-level poll error "+i);
+            Check(manager.StateForTests.Current.Version==1&&manager.StateForTests.Failures==0&&manager.StateForTests.Quarantine.Count==0,"device-level read errors from a live engine are not pack failures");
+            File.WriteAllText(Path.Combine(engine,"mode"),"");worker.Reset();Check(worker.Poll().DevicePack.Version==1,"engine recovers with the same pack after device-level errors");
             Feed(http,key,2);manager.Check(false,DateTime.UtcNow,CancellationToken.None);File.WriteAllText(Path.Combine(engine,"mode"),"crash");worker.Reset();
             for(int i=0;i<3;i++)Check(worker.Poll().Error!=null,"count real exited worker "+i);
-            Check(manager.StateForTests.Current.Version==1&&manager.StateForTests.HighestAcceptedVersion==2,"real worker crash triggers rollback");
+            Check(manager.StateForTests.Current.Version==1&&manager.StateForTests.HighestAcceptedVersion==2&&manager.StateForTests.Quarantine.Count==0,"real worker crash triggers rollback without quarantine");
             File.WriteAllText(Path.Combine(engine,"mode"),"");Check(worker.Poll().DevicePack.Version==1,"worker restarts using previous pack");
             var beforeTrial=worker.Poll();int beforeTrialStarts=File.ReadAllLines(Path.Combine(engine,"starts.txt")).Length;
             File.WriteAllText(Path.Combine(engine,"mode"),"false");Feed(http,key,3);manager.Check(false,DateTime.UtcNow,CancellationToken.None);
@@ -273,8 +279,8 @@ internal static class DevicePackTests {
         using(var worker=new GenericBatteryWorker(engine,false,150)){
             var manager=DevicePackManager.ForTests(directory,http,worker.ActivatePack,DateTime.UtcNow,keys);worker.UseDevicePacks(manager);Feed(http,key,1);manager.Check(false,DateTime.UtcNow,CancellationToken.None);
             File.WriteAllText(Path.Combine(engine,"mode"),"hang-poll");worker.Reset();
-            for(int i=0;i<3;i++)Check(worker.Poll().Error!=null,"count timed-out engine "+i);
-            Check(manager.StateForTests.Current==null&&manager.StateForTests.Quarantine.Any(x=>x.Version==1)&&manager.StateForTests.HighestAcceptedVersion==1,"three unresponsive engines fall back to builtin without lowering floor");
+            for(int i=0;i<3;i++)Check(worker.Poll().Error!=null,"timed-out poll "+i);
+            Check(manager.StateForTests.Current.Version==1&&manager.StateForTests.Failures==0&&manager.StateForTests.Quarantine.Count==0,"poll timeouts (sleeping or busy devices) are never counted as pack failures");
         }
         engine=MakeWorker(root,"timeout-engine");File.WriteAllText(Path.Combine(engine,"mode"),"hang");string pack=Path.Combine(root,"probe.json");File.WriteAllText(pack,Pack(1),new UTF8Encoding(false));
         using(var worker=new GenericBatteryWorker(engine,false,2000,null,pack,1)){var watch=Stopwatch.StartNew();Reject(()=>worker.Ready(1,150,CancellationToken.None),"ready timeout stops trial");Check(watch.ElapsedMilliseconds<4000,"ready probe budget bounded");}
@@ -282,7 +288,7 @@ internal static class DevicePackTests {
         using(var worker=new GenericBatteryWorker(engine,false,2000)){
             var manager=DevicePackManager.ForTests(directory,http,worker.ActivatePack,DateTime.UtcNow,keys);worker.UseDevicePacks(manager);Feed(http,key,1);
             var beforeTrial=worker.Poll();Check(beforeTrial.Error==null&&!beforeTrial.DevicePack.Loaded,"builtin engine alive before timed-out trial");int beforeTrialStarts=File.ReadAllLines(Path.Combine(engine,"starts.txt")).Length;
-            var watch=Stopwatch.StartNew();manager.Check(false,DateTime.UtcNow,CancellationToken.None);Check(watch.Elapsed.TotalSeconds>=19&&watch.Elapsed.TotalSeconds<24&&manager.StateForTests.Current==null&&manager.StateForTests.Quarantine.Count==1,"production trial stops at 20 seconds and quarantines");
+            var watch=Stopwatch.StartNew();manager.Check(false,DateTime.UtcNow,CancellationToken.None);Check(watch.Elapsed.TotalSeconds>=19&&watch.Elapsed.TotalSeconds<24&&manager.StateForTests.Current==null&&manager.StateForTests.Quarantine.Count==0&&manager.StateForTests.LastFailure=="pack_trial_timeout","production trial stops at 20 seconds and backs off without quarantine");
             var afterTrial=worker.Poll();Check(afterTrial.Error==null&&!afterTrial.DevicePack.Loaded&&afterTrial.Generation==beforeTrial.Generation&&File.ReadAllLines(Path.Combine(engine,"starts.txt")).Length==beforeTrialStarts+1,"timed-out trial keeps the same builtin engine responsive without restart");
         }
         if(File.Exists(Path.Combine(source,"engine","runtime","python.exe"))){
@@ -354,7 +360,7 @@ internal static class DevicePackTests {
         Check(activation.Commits==2&&transport.Requests.Count==6,"manual check remains independent of the automatic schedule");
     }
     static void MirrorFailover(string root,RSACryptoServiceProvider key,IDictionary<string,string> keys){
-        const string name="device-pack-v1-latest.json";
+        const string name=DevicePackTrust.PointerName;
         string cloud=DevicePackTrust.CloudflareMirror,pages=DevicePackTrust.PagesMirror,github=DevicePackTrust.GitHub;
         var http=new Http();
         var manager=Manager(Path.Combine(root,"cloudflare-source"),http,new Activation(),keys);
@@ -458,17 +464,17 @@ internal static class DevicePackTests {
         Check(dirWriteFailed&&Directory.GetFiles(dir,".pack-*.tmp").Length==0,"failed Write against directory target cleans up temporary file");
 
         // DevicePackNetwork input validation & null response/body guards
-        bool nullTransport=false;try{DevicePackNetwork.Fetch(null,DevicePackTrust.GitHub,"device-pack-v1-latest.json",1024,CancellationToken.None);}catch(ArgumentNullException){nullTransport=true;}
+        bool nullTransport=false;try{DevicePackNetwork.Fetch(null,DevicePackTrust.GitHub,DevicePackTrust.PointerName,1024,CancellationToken.None);}catch(ArgumentNullException){nullTransport=true;}
         Check(nullTransport,"DevicePackNetwork.Fetch rejects null transport");
-        bool badLimit=false;try{DevicePackNetwork.Fetch(new Http(),DevicePackTrust.GitHub,"device-pack-v1-latest.json",0,CancellationToken.None);}catch(ArgumentOutOfRangeException){badLimit=true;}
+        bool badLimit=false;try{DevicePackNetwork.Fetch(new Http(),DevicePackTrust.GitHub,DevicePackTrust.PointerName,0,CancellationToken.None);}catch(ArgumentOutOfRangeException){badLimit=true;}
         Check(badLimit,"DevicePackNetwork.Fetch rejects non-positive limit");
-        bool badSource=false;try{DevicePackNetwork.Fetch(new Http(),"not-a-uri","device-pack-v1-latest.json",1024,CancellationToken.None);}catch(InvalidDataException ex){badSource=ex.Message=="pack_source";}
+        bool badSource=false;try{DevicePackNetwork.Fetch(new Http(),"not-a-uri",DevicePackTrust.PointerName,1024,CancellationToken.None);}catch(InvalidDataException ex){badSource=ex.Message=="pack_source";}
         Check(badSource,"DevicePackNetwork.Fetch rejects disallowed source before Uri parsing");
         bool badFile=false;try{DevicePackNetwork.Fetch(new Http(),DevicePackTrust.GitHub,"bad\nfile.json",1024,CancellationToken.None);}catch(InvalidDataException ex){badFile=ex.Message=="pack_url";}
         Check(badFile,"DevicePackNetwork.Fetch rejects control chars in filename");
         var nullBodyHttp=new Http();
-        nullBodyHttp.Add(DevicePackTrust.GitHub+"device-pack-v1-latest.json",delegate{return new UpdateResponse(200,null,0,null,null);});
-        bool nullBodyRejected=false;try{DevicePackNetwork.Fetch(nullBodyHttp,DevicePackTrust.GitHub,"device-pack-v1-latest.json",1024,CancellationToken.None);}catch(InvalidDataException ex){nullBodyRejected=ex.Message=="pack_download_truncated";}
+        nullBodyHttp.Add(DevicePackTrust.GitHub+DevicePackTrust.PointerName,delegate{return new UpdateResponse(200,null,0,null,null);});
+        bool nullBodyRejected=false;try{DevicePackNetwork.Fetch(nullBodyHttp,DevicePackTrust.GitHub,DevicePackTrust.PointerName,1024,CancellationToken.None);}catch(InvalidDataException ex){nullBodyRejected=ex.Message=="pack_download_truncated";}
         Check(nullBodyRejected,"DevicePackNetwork.Fetch rejects HTTP 200 with null body as InvalidDataException");
 
         // DevicePackController null-manager guard and idempotent disposal
@@ -557,10 +563,127 @@ internal static class DevicePackTests {
             Check(cancelMgr.StateForTests.Result=="pack_enabled"&&cancelMgr.StateForTests.Current!=null&&cancelMgr.StateForTests.Current.Version==1,"verified pack can still activate cleanly on retry after prior cancellation");
         }
     }
+    static bool HasCjk(string text){foreach(char c in text)if(c>='\u3000'&&c<='\u9fff'||c>='\uff00'&&c<='\uffef')return true;return false;}
+    static DevicePackManager Upgraded(string directory,RSACryptoServiceProvider key,IDictionary<string,string> keys){
+        var http=new Http();var manager=Manager(directory,http,new Activation(),keys);Feed(http,key,1);manager.Check(false,Now,CancellationToken.None);Feed(http,key,2);manager.Check(false,Now.AddMinutes(1),CancellationToken.None);
+        Check(manager.StateForTests.Current.Version==2&&manager.StateForTests.Previous.Version==1,"hardening fixture has current v2 and previous v1");return manager;
+    }
+    static void Hardening(string root,RSACryptoServiceProvider key,IDictionary<string,string> keys){
+        // (6) Pointer isolation: this client reads only the v2 pointer; the frozen v1 pointer is never requested.
+        Check(DevicePackTrust.PointerName=="device-pack-v2-latest.json"&&DevicePackTrust.LegacyPointerName=="device-pack-v1-latest.json","client pointer is device-pack-v2-latest.json");
+        {
+            var http=new Http();var manager=Manager(Path.Combine(root,"h-pointer"),http,new Activation(),keys);Feed(http,key,1);manager.Check(false,Now,CancellationToken.None);
+            Check(http.Requests[0].AbsoluteUri==DevicePackTrust.CloudflareMirror+"device-pack-v2-latest.json"&&!http.Requests.Any(u=>u.AbsoluteUri.Contains("device-pack-v1-latest.json"))&&manager.StateForTests.Current.Version==1,"check fetches v2 pointer only");
+        }
+        // (1) Transient failures never quarantine.
+        {
+            var http=new Http();var activation=new Activation();var manager=Manager(Path.Combine(root,"h-transient-io"),http,activation,keys);
+            foreach(string source in DevicePackTrust.Sources){http.Add(source+DevicePackTrust.PointerName,Bytes(Pointer(1,Bytes(Pack(1)))));http.Add(source+"device-pack-v1-1.json",delegate{throw new IOException("reset");});}
+            manager.Check(false,Now,CancellationToken.None);
+            Check(manager.StateForTests.Quarantine.Count==0&&manager.StateForTests.RetrySha256==null&&manager.StateForTests.LastRejection==null&&activation.Trials==0,"asset I/O failure neither quarantines nor backs off");
+            Feed(http,key,1);manager.Check(false,Now.AddMinutes(1),CancellationToken.None);Check(manager.StateForTests.Current.Version==1,"pack activates on the next check after transient I/O");
+        }
+        {
+            var http=new Http();var manager=DevicePackManager.ForTests(Path.Combine(root,"h-io-trial"),http,delegate(string s,long v,Func<string> c,CancellationToken t){throw new IOException("pack_engine_stop_failed");},Now,keys);
+            Feed(http,key,1);manager.Check(false,Now,CancellationToken.None);
+            Check(manager.StateForTests.Quarantine.Count==0&&manager.StateForTests.LastFailure=="pack_engine_stop_failed"&&manager.StateForTests.LastRejection==null,"engine stop/IO failure during trial is not a pack verdict");
+        }
+        {
+            string directory=Path.Combine(root,"h-locked-current");var manager=Upgraded(directory,key,keys);
+            using(new FileStream(Path.Combine(directory,"current","device-pack-v1-2.json"),FileMode.Open,FileAccess.Read,FileShare.None)){
+                using(var lease=manager.OpenForStart())Check(lease!=null&&lease.Document.Version==1,"locked current starts the previous pack for this run");
+                var st=manager.StateForTests;Check(st.Current.Version==2&&st.Previous.Version==1&&st.Quarantine.Count==0,"locked current keeps state and quarantines nothing");
+            }
+            using(var lease=manager.OpenForStart())Check(lease!=null&&lease.Document.Version==2,"current is used again once the lock is gone");
+        }
+        {
+            string directory=Path.Combine(root,"h-unresponsive");var manager=Upgraded(directory,key,keys);
+            manager.StartupRejected(2,false);var st=manager.StateForTests;
+            Check(st.Current.Version==1&&st.Quarantine.Count==0&&st.Result=="pack_engine_unresponsive"&&st.RetrySha256==DevicePackTrust.Hash(Bytes(Pack(2)))&&st.HighestAcceptedVersion==2,"unresponsive engine rolls back with backoff, no quarantine");
+            var http=new Http();var activation=new Activation();var retry=Manager(directory,http,activation,keys);BothPointers(http,2,Bytes(Pack(2)));
+            DateTime real=DateTime.UtcNow;retry.Check(false,real.AddHours(2),CancellationToken.None);Check(retry.StateForTests.Result=="pack_retry_backoff"&&activation.Trials==0&&http.Requests.Count==1&&retry.StateForTests.LastFailure==null,"backoff blocks an immediate retry with one pointer request");
+            Feed(http,key,2);retry.Check(false,real.AddHours(25),CancellationToken.None);st=retry.StateForTests;
+            Check(st.Current.Version==2&&st.RetrySha256==null&&activation.Commits==1,"same signed pack is retried after the backoff");
+        }
+        // (2) A failed rollback never quarantines Previous (no new+old double kill).
+        {
+            string directory=Path.Combine(root,"h-rollback-damaged");var manager=Upgraded(directory,key,keys);
+            File.WriteAllText(Path.Combine(directory,"previous","device-pack-v1-1.json"),"damaged");
+            manager.StartupRejected(2,true);var st=manager.StateForTests;
+            Check(st.Quarantine.Count==1&&st.Quarantine[0].Version==2&&!st.Quarantine.Any(x=>x.Version==1)&&st.Current==null,"engine refusal quarantines v2 only; damaged previous is not quarantined");
+            var http=new Http();var activation=new Activation();var retry=Manager(directory,http,activation,keys);BothPointers(http,1,Bytes(Pack(1)));retry.Check(false,Now.AddHours(1),CancellationToken.None);
+            Check(retry.StateForTests.Result=="pack_rollback_refused","downgrade below the floor stays refused after rollback");
+        }
+        {
+            string directory=Path.Combine(root,"h-rollback-locked");var manager=Upgraded(directory,key,keys);
+            using(new FileStream(Path.Combine(directory,"previous","device-pack-v1-1.json"),FileMode.Open,FileAccess.Read,FileShare.None))manager.StartupRejected(2,true);
+            var st=manager.StateForTests;Check(st.Current==null&&st.Previous!=null&&st.Previous.Version==1&&!st.Quarantine.Any(x=>x.Version==1),"locked previous is kept, not quarantined");
+            using(var lease=manager.OpenForStart())Check(lease!=null&&lease.Document.Version==1&&manager.StateForTests.Current.Version==1,"kept previous is restored at the next start");
+        }
+        // (3) Failures is capped and abnormal stored values recover without discarding the state.
+        foreach(int stored in new[]{999,-7,4}){
+            string directory=Path.Combine(root,"h-failures-"+stored.ToString().Replace("-","m"));var manager=Upgraded(directory,key,keys);
+            var st=manager.StateForTests;st.Failures=stored;DevicePackManager.Write(Path.Combine(directory,"state.json"),Bytes(UpdateJson.Text(st)));
+            var reload=Manager(directory,new Http(),new Activation(),keys);
+            Check(reload.StateForTests.Failures==0&&reload.StateForTests.HighestAcceptedVersion==2&&!reload.Diagnostic.Contains("pack_state_invalid"),"abnormal Failures="+stored+" is reset instead of invalidating state");
+            using(var lease=reload.OpenForStart())Check(lease!=null&&lease.Document.Version==2,"state with abnormal Failures still starts current pack");
+        }
+        {
+            string directory=Path.Combine(root,"h-failures-cap");var manager=Upgraded(directory,key,keys);DateTime enabled=manager.StateForTests.ActivatedUtc;
+            Check(!manager.EngineFailed(2,enabled.AddMinutes(1))&&!manager.EngineFailed(2,enabled.AddMinutes(2))&&manager.StateForTests.Failures==2,"failures count up to the cap");
+            Check(manager.EngineFailed(2,enabled.AddMinutes(3))&&manager.StateForTests.Failures==0&&manager.StateForTests.Quarantine.Count==0,"cap triggers rollback and resets the counter");
+            var saved=UpdateJson.Read<DevicePackState>(File.ReadAllBytes(Path.Combine(directory,"state.json")));Check(saved.Failures>=0&&saved.Failures<=DevicePackManager.MaxFailures,"persisted Failures stays within the cap");
+        }
+        // (4) Quarantine by SHA-256 with TTL; same-version different digest and downgrade stay refused.
+        {
+            string directory=Path.Combine(root,"h-ttl");var http=new Http();var activation=new Activation {Fail=true};var manager=Manager(directory,http,activation,keys);
+            Feed(http,key,1);manager.Check(false,Now,CancellationToken.None);var st=manager.StateForTests;
+            Check(st.Quarantine.Count==1&&st.Quarantine[0].Sha256==DevicePackTrust.Hash(Bytes(Pack(1)))&&st.Quarantine[0].QuarantinedUtc==Now,"refused pack is quarantined by digest with a timestamp");
+            BothPointers(http,1,Bytes(Pack(1)+" "));manager.Check(false,Now.AddHours(1),CancellationToken.None);Check(manager.StateForTests.Result=="pack_version_digest_conflict"&&activation.Trials==1,"same version with a different digest stays refused");
+            BothPointers(http,1,Bytes(Pack(1)));manager.Check(false,Now.AddDays(6),CancellationToken.None);Check(manager.StateForTests.Result=="pack_quarantined"&&activation.Trials==1,"exact digest stays quarantined inside the TTL");
+            activation.Fail=false;Feed(http,key,1);manager.Check(false,Now.Add(DevicePackManager.QuarantineTtl).AddMinutes(1),CancellationToken.None);st=manager.StateForTests;
+            Check(st.Quarantine.Count==0&&activation.Trials==2&&st.Current!=null&&st.Current.Version==1,"quarantine expires after the TTL and the pack is re-verified and loaded");
+            var http2=new Http();var act2=new Activation {Fail=true};var other=Manager(Path.Combine(root,"h-ttl-other"),http2,act2,keys);Feed(http2,key,2);other.Check(false,Now,CancellationToken.None);
+            act2.Fail=false;Feed(http2,key,3);other.Check(false,Now.AddMinutes(1),CancellationToken.None);Check(other.StateForTests.Current.Version==3&&other.StateForTests.Quarantine.Count==1&&other.StateForTests.Quarantine[0].Version==2,"quarantining v2 does not block a different signed v3");
+        }
+        foreach(bool future in new[]{false,true}){
+            string directory=Path.Combine(root,"h-ttl-legacy-"+future);var http=new Http();var activation=new Activation {Fail=true};var manager=Manager(directory,http,activation,keys);
+            Feed(http,key,1);manager.Check(false,Now,CancellationToken.None);var st=manager.StateForTests;st.Quarantine[0].QuarantinedUtc=future?Now.AddYears(5):DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);
+            DevicePackManager.Write(Path.Combine(directory,"state.json"),Bytes(UpdateJson.Text(st)));
+            var reload=Manager(directory,http,activation,keys);BothPointers(http,1,Bytes(Pack(1)));reload.Check(false,Now.AddDays(1),CancellationToken.None);
+            Check(reload.StateForTests.Result=="pack_quarantined"&&reload.StateForTests.Quarantine[0].QuarantinedUtc==Now.AddDays(1),(future?"future":"missing")+" quarantine stamp restarts the TTL instead of pinning or releasing at once");
+            activation.Fail=false;Feed(http,key,1);reload.Check(false,Now.AddDays(1).Add(DevicePackManager.QuarantineTtl),CancellationToken.None);
+            Check(reload.StateForTests.Quarantine.Count==0&&reload.StateForTests.Current.Version==1,(future?"future":"missing")+" stamp entry is still released after the TTL");
+        }
+        // (5) Diagnostics follow the UI language with no hard-coded Chinese in English mode.
+        {
+            string directory=Path.Combine(root,"h-language");var http=new Http();var manager=Manager(directory,http,new Activation(),keys);Feed(http,key,1);manager.Check(false,Now,CancellationToken.None);
+            var st=manager.StateForTests;for(int i=0;i<8;i++)st.Quarantine.Add(new DevicePackRecord {Version=100+i,Sha256=new string("23456789"[i],64),Source="github",Reason="pack_trial_failed",QuarantinedUtc=Now});
+            foreach(int i in Enumerable.Range(0,8))st.Versions.Add(new DevicePackRecord {Version=100+i,Sha256=new string("23456789"[i],64),Source="github"});st.HighestAcceptedVersion=107;
+            st.LastFailure="pack_timeout";st.LastRejection="pack_signature_invalid";DevicePackManager.Write(Path.Combine(directory,"state.json"),Bytes(UpdateJson.Text(st)));
+            var full=Manager(directory,new Http(),new Activation(),keys);var empty=Manager(Path.Combine(root,"h-language-empty"),new Http(),new Activation(),keys);
+            string previous=AtkBatteryTray.Localization.CurrentLanguage;
+            try{
+                AtkBatteryTray.Localization.SetLanguage("en-US");
+                string en=full.Diagnostic;
+                Check(!HasCjk(en)&&en.Contains("Device pack: 1")&&en.Contains("Cloudflare mirror")&&en.Contains("Quarantined versions: 100,101,102,103,104,105 (8 total)")&&en.Contains("Last failure: pack_timeout")&&en.Contains("Last rejection: pack_signature_invalid"),"English diagnostic has no hard-coded Chinese: "+en);
+                Check(!HasCjk(empty.Diagnostic)&&empty.Diagnostic.StartsWith("Device pack not used")&&empty.Diagnostic.Contains("Quarantined versions: none")&&empty.Diagnostic.Contains("never"),"English no-pack diagnostic is English");
+                AtkBatteryTray.Localization.SetLanguage("zh-CN");
+                string zh=full.Diagnostic;
+                Check(zh.Contains("型号数据包：1")&&zh.Contains("隔离版本：100,101,102,103,104,105 等8版")&&!zh.Contains("Quarantined")&&!zh.Contains("Last failure"),"Chinese diagnostic keeps the Chinese wording only");
+                Check(empty.Diagnostic.StartsWith(DevicePackManager.NotUsedDiagnostic),"Chinese no-pack diagnostic unchanged");
+            }finally{AtkBatteryTray.Localization.SetLanguage(previous);}
+        }
+    }
     [STAThread] static int Main(string[] args){
         if(args.Length>0&&args[0]=="-I")return FakeWorker(args);
         if(args.Length==1&&args[0]=="--layout-only"){try{DiagnosticLayout();Console.WriteLine("PASS "+checks+" pack diagnostic layout checks");return 0;}catch(Exception error){Console.Error.WriteLine(error);return 1;}}
         string root=Path.Combine(Path.GetFullPath(args[0]),"device-pack-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
+        if(args.Length==3&&args[2]=="--hardening-only"){
+            // Fast loop for the WP-01 hardening cases; the full suite (no switch) still runs everything.
+            try{using(var key=new RSACryptoServiceProvider(2048)){key.PersistKeyInCsp=false;Hardening(root,key,new Dictionary<string,string>{{"test",key.ToXmlString(false)}});}
+                Console.WriteLine("PASS "+checks+" device-pack hardening checks");return 0;}catch(Exception error){Console.Error.WriteLine(error);Console.Error.WriteLine("Fixture retained: "+root);return 1;}
+        }
         try{
             Contract(args[1]);Network();
             using(var key=new RSACryptoServiceProvider(2048)){
@@ -573,7 +696,7 @@ internal static class DevicePackTests {
                 ScheduledChecksAcrossRestarts(root,key,keys);
                 MirrorFailover(root,key,keys);
                 BoundedLeaseReadAndCleanupSafety(root,key,keys);
-                Diagnostics(root,key,keys);SecurityAndLifecycle(root,key,keys);MissingCurrentFiles(root,key,keys);LegacyLostQuarantine(root,key,keys);SingleFlight(root,key,keys);WorkerInputEncodings(root,key,keys);Workers(root,args[1],key,keys);LinkedPaths(root,key,keys);Signer(root,args[1],key);
+                Diagnostics(root,key,keys);SecurityAndLifecycle(root,key,keys);Hardening(root,key,keys);MissingCurrentFiles(root,key,keys);LegacyLostQuarantine(root,key,keys);SingleFlight(root,key,keys);WorkerInputEncodings(root,key,keys);Workers(root,args[1],key,keys);LinkedPaths(root,key,keys);Signer(root,args[1],key);
             }
             var card=new WirelessDevice {Name="Pack mouse",Kind="mouse",Provider="razer",ModelSource="pack"};var report=new FeedbackReport("1.3.6","Windows",new[]{card},new SuppressedDevice[0],new UnadaptedDevice[0],new ReaderHealth[0],new string[0],"型号数据包：1 | 来源：镜像");
             Check(report.FullText.Contains("型号数据包：1")&&report.FullText.Contains("来自数据包，待验证"),"feedback includes pack and card provenance");

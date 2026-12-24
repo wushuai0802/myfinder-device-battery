@@ -528,7 +528,7 @@ namespace AtkBattery {
         Func<bool> probeFamiliesReader;
         bool? probeFamiliesOverride;
         readonly string explicitPackPath;readonly long explicitPackVersion;
-        long loadedPackVersion;int failedPackGeneration=-1;
+        long loadedPackVersion;int failedPackGeneration=-1;int exitedGeneration=-1;
         sealed class DpiLease {internal string Token,Provider;internal int Current,MinDpi,MaxDpi,StepDpi;internal bool CanEditValue;internal int[] Stages;internal DateTime Checked;internal int Generation;}
         readonly Dictionary<string,DpiLease> dpiLeases=new Dictionary<string,DpiLease>(StringComparer.Ordinal);
         internal GenericBatteryWorker(string engineRoot=null,bool packageSmoke=false,int timeoutMilliseconds=45000,Func<Process,bool> terminateProcess=null,string devicePackPath=null,long devicePackVersion=0,Func<bool> shutdownCheck=null){root=engineRoot??Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"..","engine"));smoke=packageSmoke;queryBudget=Math.Max(100,Math.Min(45000,timeoutMilliseconds));terminate=terminateProcess??TryTerminate;isSystemShuttingDown=shutdownCheck??new Func<bool>(delegate{return SystemShutdown.IsShuttingDown;});explicitPackPath=devicePackPath;explicitPackVersion=devicePackVersion;}
@@ -600,7 +600,7 @@ namespace AtkBattery {
                 // A handshake failure caused by Reset() (superseded child) must not roll back a good device pack.
                 if(lease!=null){
                     try{var ready=ReadyCore(child,childPackVer,20000,CancellationToken.None,childGen);packManager.SetLoaded(childPackVer,ready.DevicePack.Disabled==null?0:ready.DevicePack.Disabled.Length);}
-                    catch(Exception){bool superseded;lock(lifecycle)superseded=process!=child||generation!=childGen||failedPackGeneration==childGen;if(!Stop())throw new IOException("pack_engine_stop_failed");if(disposed)throw new ObjectDisposedException("GenericBatteryWorker");if(ShuttingDown)throw new OperationCanceledException("System is shutting down.");if(superseded)throw new IOException("读取组件已重置，请重新同步。");packManager.StartupRejected(childPackVer);continue;}
+                    catch(Exception error){bool superseded;lock(lifecycle)superseded=process!=child||generation!=childGen||failedPackGeneration==childGen;if(!Stop())throw new IOException("pack_engine_stop_failed");if(disposed)throw new ObjectDisposedException("GenericBatteryWorker");if(ShuttingDown)throw new OperationCanceledException("System is shutting down.");if(superseded)throw new IOException("读取组件已重置，请重新同步。");packManager.StartupRejected(childPackVer,IsPackRefusal(error));continue;}
                 }
                 if(familyMemory!=null&&familyMemory.HasEntries){
                     FamilyMemoryResult restore;
@@ -625,22 +625,40 @@ namespace AtkBattery {
             else lock(lifecycle)currentGeneration=generation;
             child.StandardInput.WriteLine("{\"command\":\"ready\",\"requestId\":"+request+",\"generation\":"+currentGeneration+"}");child.StandardInput.Flush();
             var result=Receive(child,request,currentGeneration,null,null,timeoutMilliseconds,token);
-            if(!String.IsNullOrEmpty(result.Error)||!result.Ready||result.Schema!=2||result.DevicePack==null||!result.DevicePack.Loaded||result.DevicePack.Version!=version)throw new InvalidDataException("pack_ready_rejected");
+            // No reply, timeout or exit is not evidence against the pack (Receive reports those as Error on a
+            // snapshot without a ready schema-2 frame): report them as an unresponsive engine.
+            if(result.Schema!=2||!result.Ready||result.DevicePack==null)throw new TimeoutException("pack_engine_unresponsive");
+            // A ready reply that did not load exactly this pack is the engine's deterministic verdict on the pack.
+            if(!String.IsNullOrEmpty(result.Error)||!result.DevicePack.Loaded||result.DevicePack.Version!=version)throw new InvalidDataException("pack_ready_rejected");
             return result;
         }
+        static bool IsPackRefusal(Exception error){var data=error as InvalidDataException;return data!=null&&data.Message=="pack_ready_rejected";}
         internal bool ActivatePack(string staging,long version,Func<string> promote,CancellationToken token){lock(query){
             token.ThrowIfCancellationRequested();if(disposed)throw new ObjectDisposedException("GenericBatteryWorker");
             if(ShuttingDown)throw new OperationCanceledException("System is shutting down.");
             using(var lease=packManager==null?null:packManager.LockTrial(staging))
             using(var trial=new GenericBatteryWorker(root,smoke,20000,null,staging,version,isSystemShuttingDown)){
-                trial.Ready(version,20000,token);if(!trial.Stop())throw new IOException("pack_trial_stop_failed");
+                try{trial.Ready(version,20000,token);}catch(TimeoutException){throw new TimeoutException("pack_trial_timeout");}
+                if(!trial.Stop())throw new IOException("pack_trial_stop_failed");
                 token.ThrowIfCancellationRequested();if(ShuttingDown)throw new OperationCanceledException("System is shutting down.");promote();
             }
             if(!Stop())throw new IOException("pack_engine_stop_failed");
             try{Start();}catch{Stop();throw;}
             lock(lifecycle)return loadedPackVersion==version;
         }}
+        // Only an engine process that exited (or failed to answer at all) soon after loading a pack is reported, and
+        // EngineFailed merely counts it toward a non-quarantining rollback. Device-level problems (Bluetooth timeouts,
+        // sleeping devices, driver contention, read errors, DPI results not confirmed) reach callers as snapshot
+        // errors and are never reported here.
         void ReportPackFailure(){lock(lifecycle){if(!ShuttingDown&&packManager!=null&&loadedPackVersion>0&&failedPackGeneration!=generation){failedPackGeneration=generation;packManager.EngineFailed(loadedPackVersion,DateTime.UtcNow);}}}
+        // Reports only with evidence that the engine process itself died: its stdout closed or broke, or the still
+        // attached process has exited. A timeout (the engine was stopped, not dead) is never reported. Call before
+        // Stop() in catch paths so the live process can still be inspected.
+        void ReportEngineExit(){lock(lifecycle){
+            bool exited=exitedGeneration==generation;
+            if(!exited&&process!=null)try{exited=process.HasExited;}catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
+            if(exited)ReportPackFailure();
+        }}
         internal FamilyMemoryResult DisableFamilyDevice(string deviceId){
             if(!Regex.IsMatch(deviceId??"",@"\Adevice-[a-f0-9]{24}\z"))return new FamilyMemoryResult {Ok=false,ErrorCode="unknown_device"};
             lock(query){
@@ -775,11 +793,11 @@ namespace AtkBattery {
                 var result=Receive(child,request,currentGeneration,progress,null);
                 if(!String.IsNullOrEmpty(result.Error)){
                     if(useHotplug){lock(lifecycle)hotplugSyncSupported=false;}
-                    ReportPackFailure();
+                    ReportEngineExit();
                 }
                 return result;
             }catch(OperationCanceledException){Stop();return new WirelessSnapshot {Error="系统正在关机，已停止设备读取。"};}
-            catch(Exception){Stop();if(!ShuttingDown)ReportPackFailure();return new WirelessSnapshot {Error="设备读取组件暂不可用，保留最近数据。"};}
+            catch(Exception){ReportEngineExit();Stop();return new WirelessSnapshot {Error="设备读取组件暂不可用，保留最近数据。"};}
         }}
         internal static bool TryParseUtcTimestamp(string text,out DateTime utc){
             return DateTime.TryParse(text,System.Globalization.CultureInfo.InvariantCulture,System.Globalization.DateTimeStyles.AdjustToUniversal|System.Globalization.DateTimeStyles.AssumeUniversal,out utc);
@@ -807,9 +825,9 @@ namespace AtkBattery {
                     if(added>0)skipJson=sb.ToString();
                 }
                 child.StandardInput.WriteLine("{\"command\":\"poll\",\"requestId\":"+request+",\"generation\":"+currentGeneration+",\"force\":"+(force?"true":"false")+",\"parkEmptyReaders\":"+(parkEmptyReaders?"true":"false")+",\"readDpi\":"+(readDpi?"true":"false")+(deviceId==null?"":",\"deviceId\":\""+deviceId+"\"")+(physicalId==null?"":",\"physicalId\":\""+physicalId+"\"")+skipJson+"}");child.StandardInput.Flush();
-                var result=Receive(child,request,currentGeneration,progress,null);if(!String.IsNullOrEmpty(result.Error))ReportPackFailure();return result;
+                var result=Receive(child,request,currentGeneration,progress,null);if(!String.IsNullOrEmpty(result.Error))ReportEngineExit();return result;
             }catch(OperationCanceledException){Stop();return new WirelessSnapshot {Error="系统正在关机，已停止设备读取。"};}
-            catch(Exception){Stop();if(!ShuttingDown)ReportPackFailure();return new WirelessSnapshot {Error="设备读取组件暂不可用，保留最近数据。"};}
+            catch(Exception){ReportEngineExit();Stop();return new WirelessSnapshot {Error="设备读取组件暂不可用，保留最近数据。"};}
         }}
         internal WirelessSnapshot SetDpi(string deviceId,string targetToken,int dpi,int expectedDpi,string mode="stage",int? stageIndex=null) {
             int submittedGeneration;lock(lifecycle)submittedGeneration=generation;
@@ -831,8 +849,9 @@ namespace AtkBattery {
                 attempted=true;
                 string extraMode=isValueMode?(",\"mode\":\"value\""+(stageIndex.HasValue&&stageIndex.Value>=0&&stageIndex.Value<8?(",\"stageIndex\":"+stageIndex.Value):"")):"";
                 child.StandardInput.WriteLine("{\"command\":\"set_dpi\",\"requestId\":"+request+",\"generation\":"+currentGeneration+",\"deviceId\":\""+deviceId+"\",\"dpi\":"+dpi+",\"targetToken\":\""+targetToken+"\",\"expectedDpi\":"+expectedDpi+extraMode+"}");child.StandardInput.Flush();
-                var result=Receive(child,request,currentGeneration,null,write,expectedProvider:expectedProvider,valueMode:isValueMode,stageIndex:stageIndex);if(!String.IsNullOrEmpty(result.Error))ReportPackFailure();return result;
-            }catch(Exception){Stop();if(attempted)ReportPackFailure();return DpiFailure(write,attempted?"DPI操作结果未确认，请先同步；未自动重试。":"DPI控制暂不可用，请先同步。",attempted);}
+                // A DPI result that is unknown or refused is a device-side outcome, never a device-pack failure.
+                return Receive(child,request,currentGeneration,null,write,expectedProvider:expectedProvider,valueMode:isValueMode,stageIndex:stageIndex);
+            }catch(Exception){Stop();return DpiFailure(write,attempted?"DPI操作结果未确认，请先同步；未自动重试。":"DPI控制暂不可用，请先同步。",attempted);}
         }}
         WirelessSnapshot Receive(Process child,long request,int currentGeneration,Action<WirelessSnapshot> progress,WirelessDpiResult write,int timeoutMilliseconds=0,CancellationToken token=default(CancellationToken),string expectedProvider=null,bool valueMode=false,int? stageIndex=null){
             int budget=timeoutMilliseconds>0?timeoutMilliseconds:queryBudget;
@@ -842,6 +861,7 @@ namespace AtkBattery {
             for(int frames=0;frames<128;frames++){
                 StdoutFrame frame;
                 if(!pump.TryTake(Math.Max(1,budget-(int)clock.ElapsedMilliseconds),token,out frame)){Stop();return write==null?new WirelessSnapshot {Error="设备读取超时，保留最近数据。"}:DpiFailure(write,"DPI响应超时，结果未确认；未自动重试。",true);}
+                if(frame!=null&&(frame.Error!=null||frame.Eof))lock(lifecycle)if(process==child)exitedGeneration=currentGeneration;
                 if(frame!=null&&frame.Error!=null){Stop();throw frame.Error;}
                 var snapshot=Parse(frame==null||frame.Eof?null:frame.Line);
                 if(!String.IsNullOrEmpty(snapshot.Error)){Stop();return write==null?snapshot:DpiFailure(write,"DPI返回结果无效，结果未确认。",true);}
