@@ -31,6 +31,12 @@ class MchoseG3V2Provider(BatteryHidProvider):
     _payload_bytes = 64
     _deadline_seconds = 0.55
     _max_unrelated = 4
+    # #4015: bounded, non-blocking discard of reports already queued on this
+    # handle before each request (e.g. replies to another app's queries).
+    _max_drain = 8
+    _drain_timeout_ms = 1
+    # Diagnostics only: a jump this large is logged, never dropped or smoothed.
+    _jump_note_points = 20
     _status_request = bytes.fromhex("00 55 ED").ljust(65, b"\0")
     _battery_request = bytes.fromhex("00 55 30 A5 0B 2E 01 01 01").ljust(65, b"\0")
 
@@ -70,6 +76,11 @@ class MchoseG3V2Provider(BatteryHidProvider):
         pid = info.get("product_id")
         return PIDS[pid] if type(pid) is int and pid in PIDS else PIDS[0x4245]
 
+    def __init__(self):
+        super().__init__()
+        self._last_raw = {}
+        self._unit = None
+
     def _pick(self, infos):
         # The common picker rejects duplicate collections and proves both report IDs/sizes.
         info = super()._pick(infos)
@@ -77,7 +88,26 @@ class MchoseG3V2Provider(BatteryHidProvider):
             return info
         return None
 
+    def _drain(self, dev, label):
+        """Read at most ``_max_drain`` queued reports with a 1 ms timeout; never loop unbounded."""
+        headers = []
+        for _ in range(self._max_drain):
+            raw = dev.read(self._payload_bytes, self._drain_timeout_ms)
+            if not raw:
+                if headers:
+                    self._diag.append(f'{label}: discarded {len(headers)} queued report(s) before request'
+                                      f' (headers {",".join(headers)})')
+                return True
+            try:
+                headers.append(bytes(raw[:2]).hex())
+            except (TypeError, ValueError):
+                headers.append('??')
+        self._diag.append(f'{label}: input queue still busy after {self._max_drain} reports; nothing sent')
+        return False
+
     def _write_once(self, dev, request, label):
+        if not self._drain(dev, label):
+            return False
         written = dev.write(request)
         if type(written) is not int or written <= 0 or written < len(request):
             self._diag.append('short/failed ' + label + ' write; no retry')
@@ -147,6 +177,10 @@ class MchoseG3V2Provider(BatteryHidProvider):
             return None
         raw = frame[8]
         charge = frame[9]
+        # Only the AA 30 header and bytes 8/9 are documented for this receiver.
+        # G7/OKR239 captures of the same request also show A5 at byte 2 and
+        # 01 01 01 at bytes 5..7, but no G3 V2 capture does yet: log, never gate.
+        echo = frame[2:8].hex(' ')
         if raw == 0:
             self._diag.append('battery unavailable; no synthetic level')
             return None
@@ -156,10 +190,24 @@ class MchoseG3V2Provider(BatteryHidProvider):
         if charge not in (0, 1):
             self._diag.append('rejected battery charge flag')
             return None
+        # M HUB index-DDwiMk0D.js@1219 (se/ce): 0-14 -> 10 ... 85-94 -> 90, 95-100 -> 100.
         level = min(100, max(10, ((raw + 5) // 10) * 10))
+        self._note_jump(raw, echo)
         return level, bool(charge), ''
 
+    def _note_jump(self, raw, echo):
+        key = self._unit
+        previous = self._last_raw.get(key) if key is not None else None
+        if previous is not None and abs(raw - previous) > self._jump_note_points:
+            self._diag.append(f'battery raw jumped {previous} -> {raw} (bytes 2..7: {echo}); reading kept')
+        if key is not None:
+            if key not in self._last_raw and len(self._last_raw) >= 16:
+                self._last_raw.clear()
+            self._last_raw[key] = raw
+
     def _query(self, dev, info):
+        physical = info.get('physical_id') if isinstance(info, dict) else None
+        self._unit = physical if isinstance(physical, str) else None
         start = time.monotonic()
         deadline = start + self._deadline_seconds if math.isfinite(start) else None
         if not self._online_gate(dev, deadline):

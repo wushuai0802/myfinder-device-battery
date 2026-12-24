@@ -5146,6 +5146,41 @@ namespace AtkBatteryTray {
         }
     }
 
+    // WP-03: card right-click "this reading is wrong (stop experimental matching)".
+    // Reuses TrayContext.StopFamilyDevice -> FamilyMemoryStore.RecordDisable; text is
+    // inline via Localization.T fallbacks, so TrayApp.cs / Localization.cs stay untouched.
+    internal static class FamilyInaccurateMenu {
+        internal static ToolStripMenuItem Create(ControlCenterDeviceItem item, TrayContext owner, IWin32Window parent,
+                Action<string, ControlCenterToastTone> notice, Action rebuild) {
+            if (item == null || owner == null) return null;
+            if (FamilyInaccurateSwitch.Decide(item.CanStopFamily, false) == FamilyInaccurateAction.Hidden) return null;
+            var menuItem = new ToolStripMenuItem(Localization.T(FamilyInaccurateSwitch.MenuKey, FamilyInaccurateSwitch.MenuZh)) {
+                Name = "ContextFamilyInaccurateItem"
+            };
+            menuItem.Click += delegate {
+                if (FamilyInaccurateSwitch.Decide(item.CanStopFamily, owner.IsFamilyOpBusy) == FamilyInaccurateAction.Busy) {
+                    if (notice != null) notice(Localization.T(FamilyInaccurateSwitch.BusyKey, FamilyInaccurateSwitch.BusyZh), ControlCenterToastTone.Warning);
+                    return;
+                }
+                string confirmText = FamilyInaccurateSwitch.ConfirmText(
+                    Localization.T(FamilyInaccurateSwitch.ConfirmKey, FamilyInaccurateSwitch.ConfirmZh), item.Name);
+                var confirm = MessageBox.Show(parent, confirmText,
+                    Localization.T(FamilyInaccurateSwitch.ConfirmTitleKey, FamilyInaccurateSwitch.ConfirmTitleZh),
+                    MessageBoxButtons.OKCancel, MessageBoxIcon.Warning);
+                if (confirm != DialogResult.OK) return;
+                if (owner.IsFamilyOpBusy) {
+                    if (notice != null) notice(Localization.T(FamilyInaccurateSwitch.BusyKey, FamilyInaccurateSwitch.BusyZh), ControlCenterToastTone.Warning);
+                    return;
+                }
+                owner.StopFamilyDevice(item.Key, item.Name, delegate(bool ok, string msg) {
+                    if (notice != null) notice(msg, ok ? ControlCenterToastTone.Success : ControlCenterToastTone.Warning);
+                    if (rebuild != null) rebuild();
+                });
+            };
+            return menuItem;
+        }
+    }
+
     internal enum ControlCenterToastTone { Info, Success, Warning }
 
     // Sonner-style floating toast bar rendered via a per-pixel alpha UpdateLayeredWindow popup

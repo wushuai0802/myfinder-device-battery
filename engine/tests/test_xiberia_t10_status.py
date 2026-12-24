@@ -183,31 +183,37 @@ class T10StatusTests(unittest.TestCase):
         entry = provider.memory.entry("xiberia", families.memory_key(T10_PARENT))
         self.assertIsNone(entry.working)
 
-    def test_silence_falls_back_once_and_remembers_legacy(self):
+    def test_silence_never_falls_back_to_legacy_constant_100(self):
+        # #4019: a cold/silent T10 used to fall back to 55 65 00 00, which answers a
+        # constant 55 65 00 64 (false 100%). The T10 now only uses its status read.
         dev = FakeDevice([[], frame("55 65 00 64")])
         statuses, provider = poll([t10_collection()], dev)
-        self.assertEqual(len(statuses), 1)
-        self.assertEqual(dev.writes, [STATUS_REQUEST, LEGACY_REQUEST])
+        self.assertEqual(statuses, [])
+        self.assertNotIn(LEGACY_REQUEST, dev.writes)
+        self.assertEqual(dev.writes, [STATUS_REQUEST])
         key = "xiberia|" + families.memory_key(T10_PARENT)
-        self.assertEqual(set(provider.memory.snapshot()), {key})
-        self.assertEqual(provider.memory.snapshot()[key]["working"], "battery")
-        next_dev = FakeDevice([frame("55 65 00 64")])
+        self.assertIsNone(provider.memory.snapshot()[key]["working"])
+        next_dev = FakeDevice([status_frame(percent=24)])
         statuses, _ = poll([t10_collection()], next_dev, provider)
-        self.assertEqual(len(statuses), 1)
-        self.assertEqual(next_dev.writes, [LEGACY_REQUEST])
+        self.assertEqual([s.level for s in statuses], [24])
+        self.assertEqual(next_dev.writes, [STATUS_REQUEST])
 
-    def test_historical_working_legacy_key_still_wins(self):
-        for percent in (0, 100):
-            with self.subTest(percent=percent):
+    def test_historical_working_legacy_key_is_dropped_safely(self):
+        # A family-memory.json written by an older build names "battery" as the
+        # working read; it must not be replayed and must be cleaned on the next plan.
+        for reply in (frame("55 65 00 64"), status_frame(percent=24)):
+            with self.subTest(reply=reply[:4]):
                 memory, key = self.old_memory()
                 provider = provider_module.FamiliesProvider(
                     memory=memory, running=lambda names: False)
-                dev = FakeDevice([frame(f"55 65 00 {percent:02X}")])
+                dev = FakeDevice([reply])
                 statuses, _ = poll([t10_collection()], dev, provider)
-                self.assertEqual(len(statuses), int(percent > 0))
-                self.assertEqual(dev.writes, [LEGACY_REQUEST])
-                self.assertEqual(set(memory.snapshot()), {key})
-                self.assertEqual(memory.snapshot()[key]["working"], "battery")
+                self.assertNotIn(LEGACY_REQUEST, dev.writes)
+                self.assertEqual(dev.writes, [STATUS_REQUEST])
+                self.assertEqual([s.level for s in statuses], [24] if reply[1] == 0x10 else [])
+                snap = memory.snapshot()[key]
+                self.assertNotEqual(snap["working"], "battery")
+                self.assertNotIn("battery", snap["retired"])
 
     def test_historical_disabled_key_only_blocks_that_physical_device(self):
         memory, key = self.old_memory(disabled=True)
@@ -221,7 +227,7 @@ class T10StatusTests(unittest.TestCase):
         self.assertEqual(dev.opened, [b"other-t10"])
         self.assertEqual(dev.writes, [STATUS_REQUEST])
         self.assertTrue(memory.snapshot()[key]["disabled"])
-        self.assertEqual(memory.snapshot()[key]["working"], "battery")
+        self.assertIsNone(memory.snapshot()[key]["working"])
 
     def test_other_xiberia_receivers_only_plan_and_send_original_read(self):
         devices = (

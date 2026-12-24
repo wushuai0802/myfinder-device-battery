@@ -1822,6 +1822,10 @@ namespace AtkBatteryTray {
             var quickFeedbackItem = new ToolStripMenuItem("一键反馈此设备");
             quickFeedbackItem.Click += delegate { OpenDeviceQuickFeedback(item); };
             pickerMenu.Items.Add(quickFeedbackItem);
+            var inaccurateItem = FamilyInaccurateMenu.Create(item, owner, this,
+                delegate(string msg, ControlCenterToastTone tone) { if (!IsDisposed) ShowNotice(msg, tone); },
+                delegate { if (!IsDisposed) RebuildCurrentPage(); });
+            if (inaccurateItem != null) pickerMenu.Items.Add(inaccurateItem);
 
             if (item.IsShowcase && item.ShowcaseEntry != null && item.ShowcaseEntry.HasAudioCapability) {
                 pickerMenu.Items.Add(new ToolStripSeparator());

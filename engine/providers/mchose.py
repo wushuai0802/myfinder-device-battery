@@ -258,6 +258,12 @@ EWEADN_FREQ_C_PRODUCTS = frozenset({
     "eweadn s2", "eweadn s9se", "s7 plus",
     "v3pro 2.4g",
 })
+# Exact (casefolded) A8A5:2255 product names whose unnumbered 00 55 30 reply is a
+# confirmed static 100% (official software shows no level either). Only these names
+# are skipped; the generic "2.4G Wireless Receiver" and MCHOSE G7 stay on their path.
+G7_STATIC_FULL_PRODUCTS = frozenset({
+    "ml mx301_2.4g",   # #4030: 名龙星球 MX301, always 100%, official driver reads nothing
+})
 
 # The first-generation A5 Pro Max: a third exchange on vendor id 0x2023 (see the module
 # docstring). One icon for the mouse whether it sits on a dongle or on its cable.
@@ -1844,6 +1850,12 @@ class MchoseProvider(Provider):
                     # #3781: EWEADN X23SE (3311 scheme "a", unnumbered Report 0/65B) supports
                     # battery polling in official EWEADN Hub, unlike x23se2 (0xF0/64B freq-c).
                     cols = freq_a_cols
+                elif product.casefold() in G7_STATIC_FULL_PRODUCTS:
+                    self._diag.append(
+                        f"[MCHOSE] A8A5:2255 product='{product}' disabled: "
+                        "firmware answers a static 100% (#4030)"
+                    )
+                    continue
                 elif (product.casefold() in EWEADN_FREQ_C_PRODUCTS or has_freq_c):
                     # Official EWEADN Hub (main.sdk-mouse-freq: `if ("c" !== e.freqLinkScheme)`)
                     # skips battery polling for all freqLinkHint:"c" devices because firmware

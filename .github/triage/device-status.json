@@ -313,7 +313,7 @@
       "reports": 0,
       "status": "beta",
       "version": "1.4.0-beta.5",
-      "note": "西伯利亚 T10 2.4G 修复常量输出门禁，保留旧读法，待实机核对。"
+      "note": "西伯利亚 T10 2.4G 仅用状态查询，不再回退旧读法（#4019），待实机核对。"
     },
     "1D57:FA60": {
       "reports": 1,
@@ -338,6 +338,31 @@
       "status": "beta",
       "version": "1.4.2-beta.5",
       "note": "雷蛇旋风黑鲨 V3 专业版 Xbox 2.4G 接收器电量读取，待实机核对。"
+    },
+    "249A:5C2F": {
+      "reports": 1,
+      "status": "researching",
+      "note": "共用 2.4G 鼠标接收器（含 Inphic IN9v3）：报告长度证明未过，研究中"
+    },
+    "35BB:A220": {
+      "reports": 1,
+      "status": "researching",
+      "note": "HECATE G3 无线版：接口布局同 G2 MAX，缺官方协议佐证"
+    },
+    "36F9:C010": {
+      "reports": 1,
+      "status": "no-evidence",
+      "note": "西伯利亚 K03S 进阶版：已知查询均无回包，待抓包"
+    },
+    "20BC:5162": {
+      "reports": 1,
+      "status": "no-evidence",
+      "note": "北通盘古手柄接收器：FF80 集合协议未知，待官方驱动或抓包"
+    },
+    "3854:0302": {
+      "reports": 1,
+      "status": "no-evidence",
+      "note": "MelGeek PYRAMID 接收器：缺官方驱动协议资料"
     }
   }
 }
