@@ -6699,7 +6699,7 @@ static class ControlCenterTests {
 
     static void AssetPackAndHonorKeyboardTests() {
         string packText = Localization.Format("menu.custom_card_image.official_pack", "获取官方 {0} 外设素材包", CustomDeviceCardImageStore.OfficialCardImagePackCount);
-        Check(packText.Contains("410+") && !packText.Contains("{0}"), "official asset pack menu shows the shared 410+ count (got " + packText + ")");
+        Check(packText.Contains("480+") && !packText.Contains("{0}"), "official asset pack menu shows the shared 480+ count (got " + packText + ")");
 
         using (var empty = new CardImageBatchMatchDialog(ThemePalette.Current(false), false, "pack.zip", new List<CardImageMatchCandidate>())) {
             Check(FindByName(empty, "BatchMatchResultPackButton") != null, "empty batch match result offers the official asset pack");

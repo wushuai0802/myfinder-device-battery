@@ -13,7 +13,7 @@ namespace AtkBatteryTray {
     internal static class CustomDeviceCardImageStore {
         internal const int MaxFileBytes = 10 * 1024 * 1024;
         // Shown in every "get the official asset pack" menu; change only here when the library grows.
-        internal const string OfficialCardImagePackCount = "410+";
+        internal const string OfficialCardImagePackCount = "480+";
         internal const string OfficialCardImagePackUrl = "https://pan.quark.cn/s/018a9a78cdc8";
         internal static readonly CloudMirrorLink[] OfficialCardImagePackMirrors = new[] {
             new CloudMirrorLink("quark", "夸克网盘", "https://pan.quark.cn/s/018a9a78cdc8"),
