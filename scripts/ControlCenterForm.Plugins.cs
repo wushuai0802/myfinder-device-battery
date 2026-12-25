@@ -26,7 +26,7 @@ namespace AtkBatteryTray {
         bool EnsureSkinPluginReady(string skinExe, out bool autoEnabledApi) {
             autoEnabledApi = false;
             if (skinExe == null) {
-                ShowNotice("请先运行 plugins\\transparent-skin-widget\\build.ps1 构建插件");
+                ShowNotice(Localization.T("plugins.notice.missing", "未找到桌面插件程序，请检查安装文件"));
                 return false;
             }
             var curPref = DeviceSettings.Current;
@@ -61,6 +61,9 @@ namespace AtkBatteryTray {
                     autoEnabledAudioControl = true;
                 }
             }
+            // The pedestal exists to show the user's own device, so switch its photo on with it.
+            bool autoEnabledPhotos = enable && String.Equals(info.Id, "figurine-pedestal", StringComparison.Ordinal) && !DeviceSettings.Current.SkinPluginShowDevicePhotos
+                && UpdatePreference(delegate(AudioBindings p) { p.SkinPluginShowDevicePhotos = true; });
             string err;
             if (!SkinPluginLauncher.SetCompanionEnabled(skinExe, info.Id, enable, out err)) {
                 ShowNotice(err ?? Localization.T("plugins.companion.failed", "切换桌面伴生摆件失败"));
@@ -69,9 +72,13 @@ namespace AtkBatteryTray {
             if (startTrial && !SupporterTrialManager.IsTrialActive) {
                 SupporterTrialManager.TryStartTrial("gold", out notice);
                 owner.NotifyLocalApiDataChanged();
+            } else if (autoEnabledPhotos) {
+                owner.NotifyLocalApiDataChanged();
             }
-            if (autoEnabledAudioControl) {
-                notice = notice + "（已同步授权独立音频控制令牌）"; // hygiene:allow-cjk
+            if (autoEnabledAudioControl) notice += Localization.T("plugins.companion.audio_on", "（已开启音量与静音控制，可在设置中关闭）");
+            if (autoEnabledPhotos) notice += Localization.T("plugins.companion.photos_on", "（已同步开启真机图展示）");
+            if (!enable && String.Equals(info.Id, "acoustic-console", StringComparison.Ordinal) && DeviceSettings.Current.AllowCompanionAudioControl) {
+                notice = Localization.T("plugins.companion.audio_off", "已停用声学微控台；如需回收音量控制权可前往「设置」关闭");
             }
             ShowNotice(notice);
             RebuildCurrentPage();
@@ -79,112 +86,164 @@ namespace AtkBatteryTray {
             skinStateTimer.Start();
         }
 
-        // Small vector sketch of each form; the live art is drawn by the plugin process.
-        static void PaintCompanionSketch(Graphics g, RectangleF r, string id, bool dark) {
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            Action<Color, RectangleF, float> fill = delegate(Color c, RectangleF box, float radius) { CompactRenderer.Fill(g, box, c, radius); };
-            fill(dark ? Color.FromArgb(255, 34, 37, 44) : Color.FromArgb(255, 232, 235, 240), r, 10f);
-            float cx = r.X + r.Width / 2f, cy = r.Y + r.Height / 2f;
-            Color orange = Color.FromArgb(255, 214, 98, 52);
-            if (id == "flip-clock-vu") {
-                for (int i = 0; i < 4; i++) fill(dark ? Color.FromArgb(255, 104, 97, 90) : Color.FromArgb(255, 48, 44, 41), new RectangleF(cx - 38 + i * 18 + (i > 1 ? 6 : 0), cy - 24, 16, 24), 3f);
-                fill(Color.FromArgb(255, 242, 178, 84), new RectangleF(cx - 38, cy + 5, 76, 20), 3f);
-                using (var needle = new Pen(Color.FromArgb(255, 150, 34, 20), 1.6f)) {
-                    g.DrawLine(needle, cx, cy + 25, cx - 14, cy + 8);
-                    g.DrawLine(needle, cx, cy + 25, cx + 16, cy + 9);
-                }
-            } else if (id == "figurine-pedestal") {
-                using (var gold = new SolidBrush(Color.FromArgb(255, 222, 188, 122)))
-                using (var top = new SolidBrush(Color.FromArgb(255, 44, 42, 46)))
-                using (var rim = new Pen(Color.FromArgb(255, 96, 214, 240), 1.6f)) {
-                    g.FillEllipse(gold, cx - 34, cy + 9, 68, 20);
-                    g.FillEllipse(top, cx - 28, cy + 6, 56, 15);
-                    g.DrawEllipse(rim, cx - 28, cy + 6, 56, 15);
-                }
-                fill(Color.FromArgb(255, 98, 106, 120), new RectangleF(cx - 11, cy - 26, 22, 38), 11f);
-            } else if (id == "acoustic-console") {
-                fill(Color.FromArgb(255, 44, 46, 50), new RectangleF(cx - 40, cy - 20, 80, 40), 8f);
-                using (var cap = new SolidBrush(orange)) g.FillEllipse(cap, cx - 33, cy - 13, 26, 26);
-                fill(Color.FromArgb(255, 18, 18, 20), new RectangleF(cx + 2, cy - 2, 32, 4), 2f);
-                fill(Color.FromArgb(255, 150, 154, 162), new RectangleF(cx + 16, cy - 9, 7, 18), 2f);
-            } else {
-                string[] art = { "..####..", ".######.", "##.##.##", "##.##.##", "########", "########", ".######." };
-                g.SmoothingMode = SmoothingMode.None;
-                using (var body = new SolidBrush(Color.FromArgb(255, 238, 160, 78))) {
-                    for (int y = 0; y < art.Length; y++) {
-                        for (int x = 0; x < art[y].Length; x++) if (art[y][x] == '#') g.FillRectangle(body, cx - 24 + x * 6, cy - 21 + y * 6, 6, 6);
-                    }
-                }
-            }
+        // Chosen preview per companion, kept so a page rebuild does not jump back to the default look.
+        readonly Dictionary<string, int> companionLooks = new Dictionary<string, int>(StringComparer.Ordinal);
+
+        void OpenSupportFromPlugins(bool hasBadge) {
+            SelectPage(ControlCenterPage.Diagnostics); // MERGE_HOOK: OpenSupportSection(hasBadge)
+        }
+
+        static string CompanionCardCopy(string id) {
+            if (id == "flip-clock-vu") return Localization.T("plugins.card.clock", "翻页报时，一眼看清设备电量");
+            if (id == "figurine-pedestal") return Localization.T("plugins.card.figurine", "把你的设备摆上桌面展台");
+            if (id == "acoustic-console") return Localization.T("plugins.card.console", "一键静音麦克风，推子调音量");
+            return Localization.T("plugins.card.pixel", "电量越足，小伙伴越有精神");
         }
 
         Control CreateCompanionGallery(string skinExe, bool skinRunning, SkinPluginOptions options, int userTierRank, bool hasBadge, bool trialUnlocked) {
-            var card = CreateCard(new Padding(16, 8, 16, 8));
-            card.Name = "CompanionGalleryCard";
-            card.Dock = DockStyle.Top;
-            var rows = new List<Control>();
-            foreach (var info in CompanionWidgetInfo.All()) {
-                CompanionWidgetInfo item = info;
-                bool enabled = options.EnabledCompanions.Contains(item.Id);
-                int topRank = LocalApiServer.TierRank(item.UpgradeTiers[item.UpgradeTiers.Length - 1]);
-                bool locked = topRank > userTierRank;
-
-                var row = new BufferedPanel { Name = "CompanionRow_" + item.Id, Dock = DockStyle.Top, Height = S(112), BackColor = palette.Card };
-                var sketch = new BufferedPanel { Location = new Point(0, S(12)), Size = new Size(S(112), S(84)), BackColor = palette.Card };
-                float scale = uiScale;
-                sketch.Paint += delegate(object sender, PaintEventArgs e) {
-                    e.Graphics.ScaleTransform(scale, scale);
-                    PaintCompanionSketch(e.Graphics, new RectangleF(0, 0, 111, 83), item.Id, dark);
-                };
-                row.Controls.Add(sketch);
-
-                var title = new Label { Text = item.Name, Font = boldFont, ForeColor = palette.Foreground, BackColor = palette.Card, AutoSize = true, Location = new Point(S(126), S(10)) };
-                row.Controls.Add(title);
-                var badges = new FlowLayoutPanel { Name = "CompanionBadges_" + item.Id, AutoSize = true, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty };
-                var tiers = new List<string> { "free" };
-                tiers.AddRange(item.UpgradeTiers);
-                foreach (string tier in tiers) {
-                    int rank = LocalApiServer.TierRank(tier);
-                    string text = rank == 0 ? Localization.T("plugins.companion.free", "免费可用") : FormatSkinLockBadge(tier);
-                    badges.Controls.Add(new ControlCenterBadge(text, palette, dark, subFont, rank <= userTierRank || trialUnlocked ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Muted, false, true, uiScale) { Margin = Sp(0, 0, 8, 0) });
-                }
-                badges.Location = new Point(S(126), S(33));
-                row.Controls.Add(badges);
-                var summary = new Label { Text = item.Summary, Font = subFont, ForeColor = secondary, BackColor = palette.Card, AutoSize = false, Location = new Point(S(126), S(60)) };
-                row.Controls.Add(summary);
-
-                var buttons = new FlowLayoutPanel { WrapContents = false, FlowDirection = FlowDirection.LeftToRight, BackColor = palette.Card, Margin = Padding.Empty };
-                Action<string, Control> addButton = delegate(string name, Control button) {
-                    button.Name = name + item.Id;
-                    button.Margin = Sp(8, 0, 0, 0);
-                    buttons.Controls.Add(button);
-                };
-                if (locked && !hasBadge) {
-                    var tryBtn = CreateActionButton(trialUnlocked ? Localization.T("plugins.companion.trying", "试摆中") : Localization.T("plugins.companion.try", "5 分钟实景试摆"),
-                        delegate { SetCompanionFromControlCenter(skinExe, item, true, true); });
-                    tryBtn.Enabled = skinExe != null && !(trialUnlocked && enabled);
-                    addButton("CompanionTry_", tryBtn);
-                }
-                if (locked) addButton("CompanionUpgrade_", CreateActionButton(Localization.T("plugins.companion.upgrade", "补差升档"), delegate { SelectPage(ControlCenterPage.Diagnostics); }));
-                string toggleText = !enabled ? Localization.T("plugins.companion.enable", "启用")
-                    : skinRunning ? Localization.T("plugins.companion.disable", "停用") : Localization.T("plugins.companion.start", "启动");
-                var toggleBtn = CreateActionButton(toggleText, delegate { SetCompanionFromControlCenter(skinExe, item, !enabled || !skinRunning, false); }, false, !enabled || !skinRunning);
-                toggleBtn.Enabled = skinExe != null || enabled;
-                addButton("CompanionToggle_", toggleBtn);
-                row.Controls.Add(buttons);
-
-                Action place = delegate {
-                    Size pref = buttons.GetPreferredSize(Size.Empty);
-                    // Sized explicitly: the strip must not reach down over the summary below it.
-                    buttons.Bounds = new Rectangle(Math.Max(S(126) + title.Width, row.ClientSize.Width - pref.Width), S(10), pref.Width, Math.Min(pref.Height, S(48)));
-                    summary.Size = new Size(Math.Max(S(120), row.ClientSize.Width - S(130)), S(44));
-                };
-                row.Layout += delegate { place(); };
-                place();
-                rows.Add(row);
+            var companions = CompanionWidgetInfo.All();
+            int rowCount = (companions.Count + 1) / 2;
+            var grid = new TableLayoutPanel { Name = "CompanionGalleryGrid", Dock = DockStyle.Top, ColumnCount = 2, RowCount = rowCount, BackColor = palette.WindowBackground, Margin = Padding.Empty, Padding = Padding.Empty };
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+            grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50f));
+            // Each card reports the height it needs at a given width; both cards of a row share the larger one.
+            var heights = new List<Func<int, int>>();
+            for (int i = 0; i < companions.Count; i++) {
+                Func<int, int> heightFor;
+                var card = CreateCompanionCard(companions[i], skinExe, skinRunning, options, userTierRank, hasBadge, trialUnlocked, out heightFor);
+                card.Margin = Sp(i % 2 == 0 ? 0 : 6, 0, i % 2 == 0 ? 6 : 0, 12);
+                heights.Add(heightFor);
+                grid.Controls.Add(card, i % 2, i / 2);
             }
-            for (int i = rows.Count - 1; i >= 0; i--) card.Controls.Add(rows[i]);
+            for (int r = 0; r < rowCount; r++) grid.RowStyles.Add(new RowStyle(SizeType.Absolute, S(340)));
+            Action measure = delegate {
+                int cardWidth = Math.Max(S(200), grid.ClientSize.Width / 2 - S(6)), total = 0;
+                for (int r = 0; r < rowCount; r++) {
+                    int need = heights[r * 2](cardWidth);
+                    if (r * 2 + 1 < heights.Count) need = Math.Max(need, heights[r * 2 + 1](cardWidth));
+                    need += S(12);
+                    if ((int)grid.RowStyles[r].Height != need) grid.RowStyles[r].Height = need;
+                    total += need;
+                }
+                if (grid.Height != total) grid.Height = total;
+            };
+            grid.SizeChanged += delegate { measure(); };
+            measure();
+            return grid;
+        }
+
+        Control CreateCompanionCard(CompanionWidgetInfo item, string skinExe, bool skinRunning, SkinPluginOptions options, int userTierRank, bool hasBadge, bool trialUnlocked, out Func<int, int> heightFor) {
+            var looks = CompanionLook.For(item);
+            bool enabled = options.EnabledCompanions.Contains(item.Id);
+            bool active = enabled && skinRunning;
+            bool locked = LocalApiServer.TierRank(item.UpgradeTiers[item.UpgradeTiers.Length - 1]) > userTierRank;
+            bool ownsUpgrade = trialUnlocked || LocalApiServer.TierRank(item.UpgradeTiers[0]) <= userTierRank;
+
+            var card = CreateCard(new Padding(12, 12, 12, 12));
+            card.Name = "CompanionCard_" + item.Id;
+            card.AutoSize = false;
+            card.Dock = DockStyle.Fill;
+
+            int shown;
+            if (!companionLooks.TryGetValue(item.Id, out shown) || shown < 0 || shown >= looks.Count) shown = item.Id == "pixel-companion" ? looks.Count - 2 : looks.Count - 1;
+            var stage = new CompanionStage(palette, dark, uiScale, true) { Name = "CompanionStage_" + item.Id, TabIndex = 0, AccessibleName = item.Name };
+            Action<int> showLook = delegate(int index) {
+                companionLooks[item.Id] = shown = index;
+                stage.SetLook(looks[index], looks[index].Label);
+            };
+            showLook(shown);
+            stage.Click += delegate {
+                using (var dlg = new CompanionPreviewDialog(palette, dark, item, userTierRank, hasBadge, trialUnlocked, active, skinExe != null,
+                    delegate { SetCompanionFromControlCenter(skinExe, item, true, false); },
+                    delegate { SetCompanionFromControlCenter(skinExe, item, true, true); },
+                    delegate { OpenSupportFromPlugins(hasBadge); },
+                    looks[shown].Tier)) {
+                    dlg.ShowDialog(this);
+                }
+            };
+            card.Controls.Add(stage);
+
+            var labels = new string[looks.Count];
+            for (int i = 0; i < labels.Length; i++) labels[i] = looks[i].Label;
+            var chips = (ControlCenterSegments)CreateSegmentedChoices(labels, shown, showLook);
+            chips.Name = "CompanionTierChips_" + item.Id;
+            chips.TabIndex = 1;
+            card.Controls.Add(chips);
+
+            var title = new Label { Text = item.Name, Font = boldFont, ForeColor = palette.Foreground, BackColor = palette.Card, AutoSize = false, AutoEllipsis = true, UseMnemonic = false, TextAlign = ContentAlignment.MiddleLeft };
+            var copy = new Label { Text = CompanionCardCopy(item.Id), Font = subFont, ForeColor = secondary, BackColor = palette.Card, AutoSize = false, AutoEllipsis = true, UseMnemonic = false, TextAlign = ContentAlignment.MiddleLeft };
+            card.Controls.Add(title);
+            card.Controls.Add(copy);
+
+            var buttons = new FlowLayoutPanel { WrapContents = true, FlowDirection = FlowDirection.LeftToRight, BackColor = palette.Card, Margin = Padding.Empty, TabIndex = 2 };
+            Action<string, Control> addButton = delegate(string name, Control button) {
+                button.Name = name + item.Id;
+                button.Margin = Sp(0, 0, 8, 6);
+                buttons.Controls.Add(button);
+            };
+            if (locked && userTierRank < 3) {
+                bool trying = trialUnlocked && active;
+                var tryBtn = CreateActionButton(trying ? Localization.T("plugins.companion.trying", "试摆中") : Localization.T("plugins.companion.try", "5 分钟实景试摆"),
+                    delegate { SetCompanionFromControlCenter(skinExe, item, true, true); }, false, true);
+                tryBtn.Enabled = skinExe != null && !trying;
+                addButton("CompanionTry_", tryBtn);
+            }
+            if (locked) {
+                addButton("CompanionUpgrade_", CreateActionButton(hasBadge ? Localization.T("plugins.companion.upgrade", "补差升档") : Localization.T("plugins.companion.unlock", "解锁常驻"),
+                    delegate { OpenSupportFromPlugins(hasBadge); }));
+            }
+            string toggleText = active ? Localization.T("plugins.companion.disable", "停用")
+                : enabled ? Localization.T("plugins.companion.start", "启动")
+                : ownsUpgrade ? Localization.T("plugins.companion.enable", "启用") : Localization.T("plugins.look.enable_free", "启用免费版");
+            var toggleBtn = CreateActionButton(toggleText, delegate { SetCompanionFromControlCenter(skinExe, item, !active, false); }, false, !active && !locked);
+            toggleBtn.Enabled = skinExe != null || enabled;
+            addButton("CompanionToggle_", toggleBtn);
+            card.Controls.Add(buttons);
+
+            int stageHeight = S(174), gap = S(10), titleHeight = S(24), copyHeight = S(20);
+            heightFor = delegate(int width) {
+                int inner = Math.Max(1, width - card.Padding.Horizontal);
+                return card.Padding.Vertical + stageHeight + gap + chips.Height + gap + titleHeight + copyHeight + gap + buttons.GetPreferredSize(new Size(inner + S(8), 0)).Height;
+            };
+            card.Layout += delegate {
+                int x = card.Padding.Left, y = card.Padding.Top, inner = Math.Max(1, card.ClientSize.Width - card.Padding.Horizontal);
+                stage.Bounds = new Rectangle(x, y, inner, stageHeight);
+                y += stageHeight + gap;
+                chips.FitMaxWidth(inner);
+                chips.Location = new Point(x, y);
+                y += chips.Height + gap;
+                title.Bounds = new Rectangle(x, y, inner, titleHeight);
+                y += titleHeight;
+                copy.Bounds = new Rectangle(x, y, inner, copyHeight);
+                y += copyHeight + gap;
+                // The last button's right margin may hang over the padding, so a row is not broken early.
+                buttons.Bounds = new Rectangle(x, y, inner + S(8), Math.Max(1, card.ClientSize.Height - y - S(4)));
+            };
             return card;
+        }
+
+        void StartSkinTrial(string skinExe, SkinPluginEntry item) {
+            string notice = null;
+            if (!SupporterTrialManager.IsTrialActive && !SupporterTrialManager.CanStartTodayTrial) {
+                SupporterTrialManager.TryStartTrial("gold", out notice);
+                ShowNotice(notice);
+                return;
+            }
+            bool autoEnabledApi;
+            if (!EnsureSkinPluginReady(skinExe, out autoEnabledApi)) return;
+            string launchErr;
+            if (!SkinPluginLauncher.LaunchOrSwitchSkin(skinExe, item.FileName, out launchErr)) {
+                ShowNotice(launchErr ?? Localization.T("plugins.notice.launch_failed", "启动或切换桌面皮肤失败"));
+                return;
+            }
+            if (!SupporterTrialManager.IsTrialActive) {
+                SupporterTrialManager.TryStartTrial("gold", out notice);
+                owner.NotifyLocalApiDataChanged();
+            }
+            ShowNotice(notice ?? Localization.Format("plugins.notice.trying_skin", "正在试摆：{0}", item.DisplayName));
+            RebuildCurrentPage();
+            skinStateTimer.Stop();
+            skinStateTimer.Start();
         }
 
         void LaunchOrSwitchSkinFromControlCenter(string skinExe, string skinFileName, string displayName) {
@@ -252,37 +311,44 @@ namespace AtkBatteryTray {
         static string FormatSkinLockBadge(string minTier) {
             string norm = LocalApiServer.NormalizeSupporterTier(minTier);
             if (norm == "founder") return Localization.T("plugins.lock.founder", "★ 曜金独占");
-            if (norm == "coffee") return Localization.T("plugins.lock.coffee", "☕ 咖啡解锁");
+            if (norm == "coffee") return Localization.T("plugins.lock.coffee", "咖啡解锁").Replace("\u2615", "").Trim(); // The cup emoji renders unevenly in GDI labels.
             if (norm == "supporter") return Localization.T("plugins.lock.supporter", "✦ 支持者解锁");
             return "";
         }
 
+        // Opaque, and at least as large as the badge the card paints in the same corner, so exactly one badge shows.
         void AttachTierBadgeOverlay(Control card, string text, Color bgColor, Color fgColor, EventHandler onClick) {
             if (card == null || String.IsNullOrEmpty(text)) return;
-            var badge = new Label {
-                Name = "SkinTierBadgeOverlay",
-                Text = text,
-                AutoSize = true,
-                Font = new Font(subFont.FontFamily, Math.Max(8f, subFont.Size - 1.2f), FontStyle.Bold),
-                BackColor = bgColor,
-                ForeColor = fgColor,
-                Padding = Sp(6, 2, 6, 2),
-                Cursor = Cursors.Hand,
-                Anchor = AnchorStyles.Top | AnchorStyles.Right
+            const float textPx = 10.5f;
+            int width;
+            using (var probe = new Bitmap(1, 1))
+            using (var g = Graphics.FromImage(probe)) width = Math.Max(78, (int)Math.Ceiling(CompactRenderer.MeasureSingleLineWidth(g, text, textPx, true)) + 12);
+            var badge = new BufferedPanel { Name = "SkinTierBadgeOverlay", AccessibleName = text, Size = new Size(S(width), S(24)), BackColor = palette.Card, Cursor = NativeCursors.Hand, TabStop = false };
+            float scale = uiScale;
+            Color solidBg = Color.FromArgb(255, bgColor);
+            badge.Paint += delegate(object sender, PaintEventArgs e) {
+                var g = e.Graphics;
+                g.ScaleTransform(scale, scale);
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                var pill = new RectangleF(0.5f, 1.5f, badge.Width / scale - 1f, badge.Height / scale - 3f);
+                bool contrast = VisualDesign.HighContrast;
+                CompactRenderer.Fill(g, pill, contrast ? SystemColors.WindowText : solidBg, 10f);
+                using (CompactRenderer.BeginControlTextSurface(g)) CompactRenderer.DrawLabel(g, text, pill, textPx, true, contrast ? SystemColors.Window : fgColor, StringAlignment.Center, StringTrimming.None);
             };
             card.Controls.Add(badge);
-            badge.BringToFront();
+            // The card lifts its surface on hover; the corners around the pill follow it.
+            card.MouseEnter += delegate { badge.BackColor = VisualDesign.HighContrast ? palette.Card : palette.RaisedSurface; };
+            card.MouseLeave += delegate { badge.BackColor = palette.Card; };
             Action reposition = delegate {
-                if (badge.IsDisposed || card.IsDisposed) return;
-                badge.Location = new Point(Math.Max(S(8), card.ClientSize.Width - badge.Width - S(10)), S(10));
+                if (!badge.IsDisposed) badge.Location = new Point(Math.Max(S(8), card.ClientSize.Width - badge.Width - S(10)), S(11));
             };
             card.SizeChanged += delegate { reposition(); };
-            card.Layout += delegate { reposition(); };
             reposition();
             if (onClick != null) badge.Click += onClick;
         }
 
-        Control CreateSkinGalleryGrid(string name, List<SkinPluginEntry> entries, string selectedSkin, bool skinRunning, string skinExe, IList<SkinJsonLivePreviewRenderer.PreviewDeviceData> liveDevices, string userTier, bool trialActive) {
+        Control CreateSkinGalleryGrid(string name, List<SkinPluginEntry> entries, string selectedSkin, bool skinRunning, string skinExe, IList<SkinJsonLivePreviewRenderer.PreviewDeviceData> liveDevices, string userTier, bool hasBadge, bool trialActive) {
             int userRank = LocalApiServer.TierRank(userTier);
             int rows = (entries.Count + 1) / 2;
             int rowH = S(138);
@@ -318,9 +384,9 @@ namespace AtkBatteryTray {
                     } else {
                         ShowNotice(Localization.Format("plugins.lock.upgrade_prompt", "「{0}」需 {1}：已购支持者可直接补差升档解锁，点击前往支持页", item.DisplayName, lockLabel));
                     }
-                    using (var dlg = new SkinLivePreviewDialog(palette, dark, item, liveDevices, null, true, delegate {
-                        SelectPage(ControlCenterPage.Diagnostics);
-                    })) {
+                    using (var dlg = new SkinLivePreviewDialog(palette, dark, item, liveDevices, null, true, null, userRank, hasBadge,
+                        skinExe != null ? delegate { StartSkinTrial(skinExe, item); } : (Action)null,
+                        delegate { OpenSupportFromPlugins(hasBadge); })) {
                         dlg.ShowDialog(this);
                     }
                 };
@@ -358,7 +424,7 @@ namespace AtkBatteryTray {
                         ? Color.FromArgb(255, 254, 240, 138)
                         : (reqRank == 2 ? Color.FromArgb(255, 216, 180, 254) : Color.FromArgb(255, 253, 230, 138));
                     AttachTierBadgeOverlay(card, lockBadge, bBg, bFg, delegate { openLockedHook(); });
-                } else if (item.IsUserCustom && userRank >= 3) {
+                } else if (item.IsUserCustom && userRank >= 3 && !isSel) {
                     AttachTierBadgeOverlay(
                         card,
                         Localization.T("plugins.badge.founder_creator", "★ 曜金创作者"),
@@ -380,7 +446,7 @@ namespace AtkBatteryTray {
             widgetJumpBtn.Name = "DesktopPluginsOpenWidgetButton";
             var root = CreatePageRoot(
                 Localization.T("plugins.title", "桌面插件"),
-                Localization.T("plugins.subtitle", "常驻桌面的独立声明式 JSON 透明卡片插件，与内置悬浮小组件互不干扰，支持一键切换与热重载"),
+                Localization.T("plugins.subtitle", "桌面皮肤与摆件"),
                 widgetJumpBtn);
             var pref = DeviceSettings.Current;
             string skinExe = SkinPluginLauncher.FindExecutable();
@@ -391,7 +457,7 @@ namespace AtkBatteryTray {
             var activeBadge = SupporterBadgeVerifier.ResolveActive(pref);
             string userTier = LocalApiController.ResolveSupporterTier(activeBadge);
             int userTierRank = LocalApiServer.TierRank(userTier);
-            bool trialUnlocked = activeBadge == null && SupporterTrialManager.IsTrialActive;
+            bool trialUnlocked = userTierRank < 3 && SupporterTrialManager.IsTrialActive;
 
             var cardSkins = new List<SkinPluginEntry>();
             var compactSkins = new List<SkinPluginEntry>();
@@ -429,8 +495,13 @@ namespace AtkBatteryTray {
                 Margin = Padding.Empty,
                 Padding = Padding.Empty
             };
+            // One state for badge and subtitle: a launch in progress must not read as "not running".
+            string watchdogStatus = owner.SkinWatchdogStatus ?? "";
+            bool skinStarting = !skinRunning && skinExe != null && !SkinPluginLauncher.Watchdog.CircuitOpen
+                && (watchdogStatus.Contains("正在启动") || watchdogStatus.Contains("正在自动重启"));
+            string startingText = Localization.T("plugins.status.starting", "正在启动…");
             var statusBadge = new ControlCenterBadge(
-                skinRunning ? Localization.T("plugins.badge.running", "运行中") : (skinExe != null ? Localization.T("plugins.badge.stopped", "未运行") : Localization.T("plugins.badge.unbuilt", "未构建")),
+                skinStarting ? startingText : skinRunning ? Localization.T("plugins.badge.running", "运行中") : (skinExe != null ? Localization.T("plugins.badge.stopped", "未运行") : Localization.T("plugins.badge.missing", "未安装")),
                 palette,
                 dark,
                 subFont,
@@ -461,7 +532,7 @@ namespace AtkBatteryTray {
                 stopBtn.Margin = Padding.Empty;
                 statusBtns.Controls.Add(stopBtn);
             } else {
-                var launchBtn = CreateActionButton(skinExe != null ? Localization.T("plugins.btn.launch", "一键启动") : Localization.T("plugins.badge.unbuilt", "未构建"), delegate {
+                var launchBtn = CreateActionButton(skinExe != null ? Localization.T("plugins.btn.launch", "一键启动") : Localization.T("plugins.badge.missing", "未安装"), delegate {
                     LaunchOrSwitchSkinFromControlCenter(skinExe, selectedSkin, activeDisplayName);
                 }, false, skinExe != null);
                 launchBtn.Name = "SkinPluginLaunchButton";
@@ -474,14 +545,14 @@ namespace AtkBatteryTray {
                     if(SkinPluginLauncher.IsRunning()) {
                         SkinPluginLauncher.SendRescue();
                         SkinPluginLauncher.Watchdog.ManualReset();
-                        ShowNotice("已复位看门狗并恢复桌面插件");
+                        ShowNotice(Localization.T("plugins.notice.recovered", "已恢复桌面插件"));
                     } else {
                         SkinPluginLauncher.Watchdog.ManualReset();
                         LaunchOrSwitchSkinFromControlCenter(skinExe,selectedSkin,activeDisplayName);
                     }
                     RebuildCurrentPage();
                 });
-                recoverBtn.Name="SkinPluginRecoverButton";statusBtns.Controls.Add(recoverBtn);
+                recoverBtn.Name="SkinPluginRecoverButton";recoverBtn.Margin=Sp(8,0,0,0);statusBtns.Controls.Add(recoverBtn);
             }
             statusBtns.PerformLayout();
             var skinBtnPref = statusBtns.GetPreferredSize(Size.Empty);
@@ -489,10 +560,11 @@ namespace AtkBatteryTray {
 
             string skinStatusSub = skinRunning
                 ? "运行中 · 当前皮肤：" + activeDisplayName + "（按住 Ctrl+左Alt 可临时解锁拖动）"
+                : skinStarting ? startingText
                 : skinExe != null
-                    ? "未运行 · 点击右侧「一键启动」或下方任意卡片即可拉起（自动开启本机只读接口）"
-                    : "未找到 MyFinderSkinWidget.exe（运行 plugins\\transparent-skin-widget\\build.ps1 生成）";
-            if(!String.IsNullOrEmpty(owner.SkinWatchdogStatus))skinStatusSub+=" · "+owner.SkinWatchdogStatus;
+                    ? Localization.T("plugins.status.stopped_hint", "未运行 · 点击「一键启动」或任意皮肤卡片即可显示")
+                    : Localization.T("plugins.notice.missing", "未找到桌面插件程序，请检查安装文件");
+            if (!skinRunning && !skinStarting && skinExe != null && watchdogStatus.Length > 0) skinStatusSub += " · " + watchdogStatus;
             var skinStatusRow = CreateSettingRow(Localization.T("plugins.process.title", "透明桌面插件进程"), skinStatusSub, statusBtns, false);
             skinStatusRow.Name = "SkinPluginStatusRow";
             statusRows.Add(skinStatusRow);
@@ -523,7 +595,7 @@ namespace AtkBatteryTray {
                     });
                 }
             };
-            var skinAutoRow = CreateSettingRow(Localization.T("plugins.autostart.title", "随主程序自动启动"), Localization.T("plugins.autostart.desc", "主程序启动且本机只读接口就绪时，自动拉起上次选定的桌面插件皮肤"), skinAutoToggle, true);
+            var skinAutoRow = CreateSettingRow(Localization.T("plugins.autostart.title", "随主程序自动启动"), Localization.T("plugins.autostart.desc", "主程序启动后，自动显示上次选择的桌面皮肤"), skinAutoToggle, true);
             skinAutoRow.Name = "SkinPluginAutoStartRow";
             statusRows.Add(skinAutoRow);
 
@@ -594,7 +666,7 @@ namespace AtkBatteryTray {
                     ShowNotice(next ? "桌面插件已优先显示自定义设备真机图（未配图回退矢量图标）" : "桌面插件已切回经典矢量设备图标");
                 });
             };
-            var showPhotosRow = CreateSettingRow("优先显示设备真机图", "在桌面插件中绘制已配置的透明真机图；图片路径仅经令牌校验的本机接口交给桌面插件，未配图自动回退矢量图标", showPhotosToggle, true);
+            var showPhotosRow = CreateSettingRow("优先显示设备真机图", "在桌面皮肤与摆件中显示你设置的设备图片，未设置时使用默认外观", showPhotosToggle, true);
             showPhotosRow.Name = "SkinPluginShowPhotosRow";
             behaviorRows.Add(showPhotosRow);
 
@@ -612,7 +684,7 @@ namespace AtkBatteryTray {
                 }
             });
             openSkinDirBtn.Name = "SkinPluginOpenFolderButton";
-            var skinFolderRow = CreateSettingRow(Localization.T("plugins.folder.title", "自定义皮肤目录"), Localization.T("plugins.folder.desc", "将 .json 皮肤放入该目录即可实时热重载，主程序升级不会覆盖"), openSkinDirBtn, true);
+            var skinFolderRow = CreateSettingRow(Localization.T("plugins.folder.title", "自定义皮肤目录"), Localization.T("plugins.folder.desc", "把皮肤文件放进这个目录即可使用，升级不会覆盖"), openSkinDirBtn, true);
             skinFolderRow.Name = "SkinPluginFolderRow";
             behaviorRows.Add(skinFolderRow);
 
@@ -634,7 +706,7 @@ namespace AtkBatteryTray {
             var copyPromptBtn = CreateActionButton(Localization.T("plugins.ai.copy_prompt_btn", "复制 AI 皮肤生成提示词"), delegate {
                 try {
                     Clipboard.SetText(SkinClipboardImporter.BuildAiSkinPrompt(userTier, "default"));
-                    ShowNotice(Localization.T("plugins.ai.copy_prompt_ok", "已复制 Schema v1.2 提示词模板，粘贴给任意 AI 描述你想要的桌搭风格即可生成 JSON"));
+                    ShowNotice(Localization.T("plugins.ai.copy_prompt_ok", "已复制提示词，粘贴给 AI 并描述你想要的风格即可"));
                 } catch (Exception ex) {
                     SafeDiagnostic.Transition("skin_plugin", "copy_ai_prompt:" + ex.GetType().Name);
                     ShowNotice(Localization.T("plugins.ai.clipboard_unavailable", "无法访问系统剪贴板，请稍后重试"));
@@ -684,24 +756,24 @@ namespace AtkBatteryTray {
                     return;
                 }
                 if (clipText != null && clipText.Length > SkinClipboardImporter.MaxClipboardChars) {
-                    ShowNotice(Localization.T("plugins.ai.err.too_large", "皮肤 JSON 超过 256 KiB 安全上限"));
+                    ShowNotice(Localization.T("plugins.ai.err.too_large", "皮肤内容过大，无法导入"));
                     return;
                 }
                 string savedFile, skinName, impErr;
                 if (!SkinClipboardImporter.TryImportFromClipboardText(clipText, SkinPluginLauncher.UserSkinsDirectory, userTier, out savedFile, out skinName, out impErr)) {
-                    ShowNotice(impErr ?? Localization.T("plugins.ai.import_failed", "剪贴板中未检测到有效的声明式皮肤 JSON"));
+                    ShowNotice(impErr ?? Localization.T("plugins.ai.import_failed", "剪贴板里没有可用的皮肤，请重新复制 AI 的完整回复"));
                     return;
                 }
                 if (SkinPluginLauncher.IsRunning()) {
                     string switchErr;
                     if (SkinPluginLauncher.LaunchOrSwitchSkin(skinExe, savedFile, out switchErr)) {
-                        ShowNotice(Localization.Format("plugins.ai.import_applied", "已安全校验并热加载新皮肤：{0}（{1}）", skinName, savedFile));
+                        ShowNotice(Localization.Format("plugins.ai.import_applied", "已导入并启用新皮肤：{0}（{1}）", skinName, savedFile));
                     } else {
                         SkinPluginLauncher.SendReload();
-                        ShowNotice(Localization.Format("plugins.ai.import_saved", "已导入自定义皮肤到用户目录：{0}（{1}）", skinName, savedFile));
+                        ShowNotice(Localization.Format("plugins.ai.import_saved", "已导入新皮肤：{0}（{1}）", skinName, savedFile));
                     }
                 } else {
-                    ShowNotice(Localization.Format("plugins.ai.import_saved", "已导入自定义皮肤到用户目录：{0}（{1}）", skinName, savedFile));
+                    ShowNotice(Localization.Format("plugins.ai.import_saved", "已导入新皮肤：{0}（{1}）", skinName, savedFile));
                 }
                 RebuildCurrentPage();
             }, false, true);
@@ -710,8 +782,8 @@ namespace AtkBatteryTray {
             aiBtns.Controls.Add(importClipBtn);
 
             var aiSkinRow = CreateSettingRow(
-                Localization.Format("plugins.ai.title_with_slot", "AI 一句话造皮肤（Schema v1.2 · {0}）", slotSummary),
-                Localization.T("plugins.ai.desc", "复制自描述 Schema v1.2 提示词给任意 AI 生成皮肤 JSON，回贴剪贴板即可自动剥离围栏、零脚本白名单校验并热加载"),
+                Localization.Format("plugins.ai.title_with_slot", "AI 一句话造皮肤（{0}）", slotSummary),
+                Localization.T("plugins.ai.desc", "复制提示词给 AI，再粘贴生成结果即可导入"),
                 aiBtns,
                 true);
             aiSkinRow.Name = "SkinPluginAiRow";
@@ -786,32 +858,32 @@ namespace AtkBatteryTray {
             // Assemble sections top-to-bottom
             var sections = new List<Control>();
             var livePreviewDevices = BuildSkinPreviewDevices();
-            sections.Add(CreateSectionHeading(Localization.T("plugins.section.status", "运行状态与启动"), 2));
-            sections.Add(statusCard);
-            sections.Add(CreateSectionHeading(Localization.T("plugins.section.companions", "桌面伴生摆件（4 大新形态）"), 16));
+            sections.Add(CreateSectionHeading(Localization.T("plugins.section.companions", "桌面伴生摆件"), 2));
             sections.Add(CreateCompanionGallery(skinExe, skinRunning, pluginOpts, userTierRank, activeBadge != null, trialUnlocked));
+            sections.Add(CreateSectionHeading(Localization.T("plugins.section.status", "运行状态与启动"), 6));
+            sections.Add(statusCard);
 
             if (cardSkins.Count > 0) {
                 sections.Add(CreateSectionHeading(Localization.Format("plugins.section.card_skins", "常驻桌面卡片（{0} 套）", cardSkins.Count), 16));
-                sections.Add(CreateSkinGalleryGrid("SkinGalleryCardGrid", cardSkins, selectedSkin, skinRunning, skinExe, livePreviewDevices, userTier, trialUnlocked));
+                sections.Add(CreateSkinGalleryGrid("SkinGalleryCardGrid", cardSkins, selectedSkin, skinRunning, skinExe, livePreviewDevices, userTier, activeBadge != null, trialUnlocked));
             }
             if (compactSkins.Count > 0) {
                 sections.Add(CreateSectionHeading(Localization.Format("plugins.section.compact_skins", "经典紧凑皮肤（{0} 套）", compactSkins.Count), 12));
-                sections.Add(CreateSkinGalleryGrid("SkinGalleryCompactGrid", compactSkins, selectedSkin, skinRunning, skinExe, livePreviewDevices, userTier, trialUnlocked));
+                sections.Add(CreateSkinGalleryGrid("SkinGalleryCompactGrid", compactSkins, selectedSkin, skinRunning, skinExe, livePreviewDevices, userTier, activeBadge != null, trialUnlocked));
             }
             if (customSkins.Count > 0) {
                 string customHeading = userTierRank >= 3
                     ? Localization.Format("plugins.section.custom_skins_founder", "我的自定义皮肤（{0} 套 · ★ 曜金创作者）", customSkins.Count)
                     : Localization.Format("plugins.section.custom_skins", "我的自定义皮肤（{0} 套）", customSkins.Count);
                 sections.Add(CreateSectionHeading(customHeading, 12));
-                sections.Add(CreateSkinGalleryGrid("SkinGalleryCustomGrid", customSkins, selectedSkin, skinRunning, skinExe, livePreviewDevices, userTier, trialUnlocked));
+                sections.Add(CreateSkinGalleryGrid("SkinGalleryCustomGrid", customSkins, selectedSkin, skinRunning, skinExe, livePreviewDevices, userTier, activeBadge != null, trialUnlocked));
             }
-            if (cardSkins.Count == 0 && compactSkins.Count == 0 && customSkins.Count == 0) {
+            if (discoveredSkins.Count == 0) {
                 sections.Add(CreateSectionHeading(Localization.T("plugins.section.gallery", "皮肤画廊"), 16));
                 var emptySkinsCard = CreateCard(new Padding(16));
                 emptySkinsCard.Dock = DockStyle.Top;
                 emptySkinsCard.Controls.Add(new Label {
-                    Text = Localization.T("plugins.gallery.empty", "未发现可用皮肤文件。请先构建桌面插件或在下方自定义目录中放入 .json 皮肤。"),
+                    Text = Localization.T("plugins.gallery.none", "未找到可用皮肤，请检查安装文件"),
                     Font = subFont,
                     ForeColor = secondary,
                     BackColor = palette.Card,
@@ -827,7 +899,7 @@ namespace AtkBatteryTray {
                         ? Localization.Format("plugins.section.collector_unlocked_all", "典藏透明桌面皮肤（{0} 套 · 全部已解锁）", collectorSkins.Count)
                         : Localization.Format("plugins.section.collector_locked", "典藏透明桌面皮肤（{0} 套 · 点击大图试看）", collectorSkins.Count));
                 sections.Add(CreateSectionHeading(collectorHeading, 14));
-                sections.Add(CreateSkinGalleryGrid("SkinGalleryCollectorGrid", collectorSkins, selectedSkin, skinRunning, skinExe, livePreviewDevices, userTier, trialUnlocked));
+                sections.Add(CreateSkinGalleryGrid("SkinGalleryCollectorGrid", collectorSkins, selectedSkin, skinRunning, skinExe, livePreviewDevices, userTier, activeBadge != null, trialUnlocked));
             }
 
             if (userTierRank < 3) {
@@ -838,9 +910,7 @@ namespace AtkBatteryTray {
                     userTierRank == 0
                         ? Localization.T("plugins.collector.open_support_btn", "了解支持项目 →")
                         : Localization.T("plugins.collector.upgrade_btn", "补差升档直达 →"),
-                    delegate {
-                        SelectPage(ControlCenterPage.Diagnostics);
-                    });
+                    delegate { OpenSupportFromPlugins(activeBadge != null); });
                 openSupportBtn.Name = "CollectorSkinsTeaserButton";
                 string teaserTitle = userTierRank == 0
                     ? Localization.Format("plugins.collector.teaser_title", "典藏透明桌面皮肤（{0} 套可选）", collectorSkins.Count)
@@ -850,7 +920,10 @@ namespace AtkBatteryTray {
                     : Localization.T("plugins.collector.upgrade_desc", "老支持者既有 6 套典藏零缩水；补差升档咖啡/曜金可解锁机械翻页牌、新粗野主义、香槟声学殿堂、全息棱镜与无限 AI 皮肤导入");
                 var teaserRow = CreateSettingRow(teaserTitle, teaserDesc, openSupportBtn, false);
                 teaserCard.Controls.Add(teaserRow);
-                sections.Add(CreateSpacer(10));
+                var teaserSpacer = CreateSpacer(10);
+                // Nothing to promote when the installation carries no collector skin.
+                teaserSpacer.Visible = teaserCard.Visible = collectorSkins.Count > 0;
+                sections.Add(teaserSpacer);
                 sections.Add(teaserCard);
             }
 

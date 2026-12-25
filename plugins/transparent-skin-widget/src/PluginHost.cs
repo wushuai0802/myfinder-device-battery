@@ -525,6 +525,34 @@ namespace MyFinderSkinWidget {
             return names.ToArray();
         }
 
+        [DataContract]
+        sealed class SkinNameDto {
+            [DataMember(Name = "name")] public string Name;
+        }
+
+        // The skin's own display name for menus; a tidied file name is only the fallback for unnamed or unreadable files.
+        internal static string SkinDisplayName(string path) {
+            string name = "";
+            try {
+                byte[] raw;
+                string error;
+                if (SkinSecurity.TryReadBoundedRegularFile(path, SkinSecurity.MaxJsonBytes, out raw, out error) && raw.Length > 0) {
+                    int start = raw.Length >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF ? 3 : 0;
+                    using (var ms = new MemoryStream(raw, start, raw.Length - start, false)) {
+                        var parsed = new DataContractJsonSerializer(typeof(SkinNameDto)).ReadObject(ms) as SkinNameDto;
+                        if (parsed != null) name = SkinSecurity.SanitizeUntrustedText(parsed.Name, 48);
+                    }
+                }
+            } catch (Exception ex) {
+                Debug.WriteLine("skin_display_name: " + ex.GetType().Name);
+            }
+            if (name.Length > 0) return name;
+            string stem = Path.GetFileNameWithoutExtension(path) ?? "";
+            if (stem.StartsWith("supporter-", StringComparison.OrdinalIgnoreCase)) stem = stem.Substring(10);
+            stem = SkinSecurity.SanitizeUntrustedText(stem.Replace('-', ' ').Replace('_', ' '), 48);
+            return stem.Length > 0 ? stem : "未命名皮肤";
+        }
+
         static void CollectSkinFiles(string dir, HashSet<string> seen, List<string> names, int limit) {
             if (limit <= 0 || String.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
             string[] files = Directory.GetFiles(dir, "*.json", SearchOption.TopDirectoryOnly);
@@ -839,7 +867,7 @@ namespace MyFinderSkinWidget {
                 string[] allSkins = DiscoverSkins();
                 for (int i = 0; i < allSkins.Length; i++) {
                     string file = allSkins[i];
-                    var item = new ToolStripMenuItem(Path.GetFileNameWithoutExtension(file)) {
+                    var item = new ToolStripMenuItem(SkinDisplayName(ResolveSkinPath(file)).Replace("&", "&&")) {
                         Checked = String.Equals(file, settings.SkinName, StringComparison.OrdinalIgnoreCase)
                     };
                     item.Click += delegate {

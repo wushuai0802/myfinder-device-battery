@@ -513,7 +513,7 @@ namespace MyFinderSkinWidget {
         internal string ImageSignature { get { return imageSignature; } }
         internal override Size Measure(int variantRank) { return PedestalRenderer.LogicalSize; }
 
-        // Takes ownership of the bitmap; null falls back to the vector silhouette.
+        // Takes ownership of the bitmap; null falls back to the embedded studio render.
         internal void SetDeviceImage(Bitmap image, string signature) {
             if (deviceImage != null && !ReferenceEquals(deviceImage, image)) deviceImage.Dispose();
             deviceImage = image;
@@ -543,6 +543,7 @@ namespace MyFinderSkinWidget {
         ConsoleRegion pressed;
         int? previewVolume;
         long previewRevision;
+        bool audioDenied;
 
         internal event Action<string, int?> ActionRequested;
 
@@ -550,6 +551,14 @@ namespace MyFinderSkinWidget {
 
         protected override bool AlwaysInteractive { get { return true; } }
         internal int? PreviewVolume { get { return previewVolume; } }
+        internal bool ShowsAudioDenied { get { return audioDenied && State.Connected; } }
+
+        // Whether the main app withholds the audio-control grant; the panel then says why clicks have no effect.
+        internal void SetAudioDenied(bool denied) {
+            if (audioDenied == denied) return;
+            audioDenied = denied;
+            RefreshView();
+        }
         internal override Size Measure(int variantRank) { return ConsoleRenderer.Measure(variantRank); }
 
         protected override bool BeginPress(PointF logical) {
@@ -652,7 +661,7 @@ namespace MyFinderSkinWidget {
         }
 
         protected override void PaintContent(Graphics g, SizeF size) {
-            ConsoleRenderer.Paint(g, size, State, Entitlement.VariantRank, previewVolume, pressed);
+            ConsoleRenderer.Paint(g, size, State, Entitlement.VariantRank, previewVolume, pressed, ShowsAudioDenied);
         }
     }
 
@@ -688,6 +697,7 @@ namespace MyFinderSkinWidget {
         DateTime imageCheckedUtc = DateTime.MinValue;
         long imageLoadGeneration;
         long activeLoadGeneration;
+        volatile bool grantCheckPending;
         bool disposed;
 
         internal event Action ConfigChanged;
@@ -742,6 +752,7 @@ namespace MyFinderSkinWidget {
             if (windows.Count > 0) fullscreen.Start(); else fullscreen.Stop();
             SyncFrozen();
             SyncDeviceImage();
+            SyncAudioGrant();
         }
 
         internal void UpdateState(ApiSnapshot snapshot, ApiConnectionState connection) {
@@ -749,6 +760,7 @@ namespace MyFinderSkinWidget {
             state = new CompanionViewState { Snapshot = snapshot, Connection = connection };
             foreach (var window in windows.Values) window.UpdateState(state);
             SyncDeviceImage();
+            SyncAudioGrant();
         }
 
         void SyncFrozen() {
@@ -761,7 +773,36 @@ namespace MyFinderSkinWidget {
             if (api == null) { console.OnActionFinished(false); return; }
             ThreadPool.QueueUserWorkItem(delegate {
                 bool accepted = api.TryPostAudioAction(action, volume);
-                marshal(delegate { if (!console.IsDisposed) console.OnActionFinished(accepted); });
+                bool? granted = accepted ? true : ReadAudioGrant(api.SessionFilePath);
+                marshal(delegate {
+                    if (console.IsDisposed) return;
+                    if (granted.HasValue) console.SetAudioDenied(!granted.Value);
+                    console.OnActionFinished(accepted);
+                });
+            });
+        }
+
+        // The session file carries an audio token only while the user allows volume control; null means it cannot be read.
+        internal static bool? ReadAudioGrant(string sessionFilePath) {
+            ApiSessionInfo session;
+            string error;
+            if (!LocalApiClient.TryReadSessionFile(sessionFilePath, out session, out error)) return null;
+            return !String.IsNullOrEmpty(session.AudioToken);
+        }
+
+        void SyncAudioGrant() {
+            var console = Find(CompanionIds.AcousticConsole) as AcousticConsoleWindow;
+            LocalApiClient api = console == null || !state.Connected || grantCheckPending ? null : client();
+            if (api == null) return;
+            string path = api.SessionFilePath;
+            grantCheckPending = true;
+            ThreadPool.QueueUserWorkItem(delegate {
+                bool? granted = ReadAudioGrant(path);
+                bool queued = marshal(delegate {
+                    grantCheckPending = false;
+                    if (!console.IsDisposed && granted.HasValue) console.SetAudioDenied(!granted.Value);
+                });
+                if (!queued) grantCheckPending = false;
             });
         }
 

@@ -414,7 +414,10 @@ namespace MyFinderSkinWidget {
             float textW = size.Width - textX - 32f;
             DrawText(g, title, new RectangleF(textX, 13f, textW, 20f), 13f, true, Color.FromArgb(255, 248, 250, 252), StringAlignment.Near);
             Color subCol = payload.Charging ? Color.FromArgb(255, 52, 211, 153) : Color.FromArgb(220, 148, 163, 184);
-            DrawText(g, eventLabel, new RectangleF(textX, 33f, textW, 16f), 10.5f, false, subCol, StringAlignment.Near);
+            string plaqueText = FormatPlaqueLabel(payload);
+            RectangleF plaqueRect = PlaqueRect(size, tier);
+            float subW = plaqueText.Length == 0 ? textW : plaqueRect.X - 6f - textX;
+            DrawText(g, eventLabel, new RectangleF(textX, 33f, subW, 16f), 10.5f, false, subCol, StringAlignment.Near);
 
             // Battery content: TWS triple rings OR single progress bar + percent
             if (hasBuds) {
@@ -439,18 +442,15 @@ namespace MyFinderSkinWidget {
                 DrawText(g, pctStr, new RectangleF(size.Width - 60f, 51f, 46f, 20f), 13.5f, true, barCol, StringAlignment.Far);
             }
 
-            // 4-tier badge plaque: free=none, supporter=✦ 支持者, coffee=NO.xxx, founder=★ FOUNDER NO.xxx, trial=典藏试装 · MM:SS
-            string plaqueText = FormatTierPlaqueText(payload);
-            if (!String.IsNullOrEmpty(plaqueText)) {
-                float bw = isFounder ? 114f : (isTrial ? 94f : 66f);
-                var br = new RectangleF(14f, size.Height - 20f, bw, 14f);
-                using (var bp = SkinRenderer.RoundRect(br.X, br.Y, br.Width, br.Height, 7f)) {
+            // Tier plaque at the right end of the status row: clear of the photo tile, close button and battery bar.
+            if (plaqueText.Length > 0) {
+                using (var bp = SkinRenderer.RoundRect(plaqueRect.X, plaqueRect.Y, plaqueRect.Width, plaqueRect.Height, plaqueRect.Height / 2f)) {
                     Color pBg = isFounder ? Color.FromArgb(215, 56, 40, 12) : Color.FromArgb(190, 32, 28, 22);
                     Color pStroke = isFounder ? Color.FromArgb(225, 250, 204, 21) : Color.FromArgb(180, 245, 208, 138);
                     using (var fill = new SolidBrush(pBg)) g.FillPath(fill, bp);
                     using (var pen = new Pen(pStroke, 0.9f)) g.DrawPath(pen, bp);
                 }
-                DrawText(g, plaqueText, br, 8.2f, true, isFounder ? Color.FromArgb(255, 254, 249, 195) : Color.FromArgb(255, 254, 243, 199), StringAlignment.Center);
+                DrawText(g, plaqueText, plaqueRect, 10f, true, isFounder ? Color.FromArgb(255, 254, 249, 195) : Color.FromArgb(255, 254, 243, 199), StringAlignment.Center);
             }
 
             // Subtle top-right '×' close hotspot
@@ -465,6 +465,19 @@ namespace MyFinderSkinWidget {
                 g.DrawLine(xPen, closeRect.Left + pad, closeRect.Top + pad, closeRect.Right - pad, closeRect.Bottom - pad);
                 g.DrawLine(xPen, closeRect.Right - pad, closeRect.Top + pad, closeRect.Left + pad, closeRect.Bottom - pad);
             }
+        }
+
+        internal static RectangleF PlaqueRect(SizeF size, string tier) {
+            float w = tier == "trial" ? 94f : tier == "founder" ? 72f : 64f;
+            return new RectangleF(size.Width - 14f - w, 33f, w, 16f);
+        }
+
+        // What the card shows. A bare member number means nothing to a reader, so paid tiers carry their name.
+        internal static string FormatPlaqueLabel(AirPopPayload payload) {
+            string raw = FormatTierPlaqueText(payload);
+            if (raw.Length == 0) return "";
+            string tier = (payload.EntitlementTier ?? "").Trim().ToLowerInvariant();
+            return tier == "founder" ? "★ 曜金会员" : tier == "coffee" ? "咖啡会员" : raw;
         }
 
         internal static string FormatTierPlaqueText(AirPopPayload payload) {
