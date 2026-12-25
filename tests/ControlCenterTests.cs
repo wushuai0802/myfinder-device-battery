@@ -7763,6 +7763,293 @@ static class ControlCenterTests {
         Check(before == 0 || after <= before + 6, "WP-13 P2-9 8x showcase pedestal + founder wax seal poster renders leak no GDI handles (delta=" + ((long)after - (long)before) + ")");
     }
 
+    // ---- WP-22: smart controls card, USB row, eco card and "move to highlight" ----
+    const string Wp22Mouse = "device-0000000000000000000000a1", Wp22Keyboard = "device-0000000000000000000000b1";
+    const string Wp22Receiver = "device-0000000000000000000000f1", Wp22KeyboardReceiver = "device-0000000000000000000000f2";
+
+    static WirelessDevice Wp22Device(string id, string physical, string kind, int percent, WirelessControls controls) {
+        if (controls != null) {
+            controls.Supported = true;
+            if (controls.CheckedAtUtc == null) controls.CheckedAtUtc = DateTime.UtcNow.ToString("o");
+        }
+        return new WirelessDevice {
+            Id = id, PhysicalId = physical, Name = kind == "mouse" ? "Fixture Pro Mouse" : "Fixture Keyboard", Kind = kind, Provider = "logitech", Transport = "USB / 2.4G",
+            VendorId = 0x046d, ProductId = 0xc54d, Percent = percent, Fresh = true, Online = true, ConnectionState = "connected", MeasurementState = "current", SourceQuality = "device",
+            ConfirmedAtUtc = DateTime.UtcNow.ToString("o"), VerificationLevel = "C", Controls = controls
+        };
+    }
+
+    static List<string> Wp22Rows(ControlCenterForm form) {
+        var names = new List<string>();
+        var card = FindByName(form, "DeviceSmartControlsCard");
+        if (card != null) foreach (Control c in card.Controls) if (c.Name.EndsWith("Row", StringComparison.Ordinal) || c.Name.EndsWith("Banner", StringComparison.Ordinal)) names.Add(c.Name);
+        names.Sort(StringComparer.Ordinal);
+        return names;
+    }
+
+    static void Wp22Show(Fixture f, ControlCenterForm form, WirelessDevice device) {
+        f.Owner.WirelessDevices = new[] { device };
+        SetField(form, "selectedDeviceKey", device.Id);
+        form.RefreshSmartControls();
+        Application.DoEvents();
+    }
+
+    static void Wp22SmartControlsCard() {
+        using (var f = new Fixture())
+        using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Devices, delegate { }, delegate { })) {
+            form.Opacity = 0;
+            form.Show();
+            Application.DoEvents();
+
+            Wp22Show(f, form, Wp22Device(Wp22Mouse, Wp22Receiver, "mouse", 80, null));
+            Check(FindByName(form, "DeviceSmartControlsCard") == null, "a device without controls has no smart card");
+            var unsupported = Wp22Device(Wp22Mouse, Wp22Receiver, "mouse", 80, new WirelessControls());
+            unsupported.Controls.Supported = false;
+            Wp22Show(f, form, unsupported);
+            Check(FindByName(form, "DeviceSmartControlsCard") == null, "unsupported controls have no smart card");
+            Wp22Show(f, form, Wp22Device(Wp22Mouse, Wp22Receiver, "mouse", 80, new WirelessControls()));
+            Check(FindByName(form, "DeviceSmartControlsCard") == null, "supported controls without any data do not leave an empty card");
+
+            Wp22Show(f, form, Wp22Device(Wp22Mouse, Wp22Receiver, "mouse", 80, new WirelessControls { WebDriverUrl = "https://control.openmouse.app/", WebDriverLabel = "OpenMouse" }));
+            Check(String.Join(",", Wp22Rows(form).ToArray()) == "SmartWebDriverRow", "a portal-only device shows just the web row");
+            Wp22Show(f, form, Wp22Device(Wp22Mouse, Wp22Receiver, "mouse", 80, new WirelessControls { WebDriverUrl = "https://evil.example/" }));
+            Check(FindByName(form, "SmartWebDriverButton") == null, "a portal outside the allowlist is never offered");
+
+            Wp22Show(f, form, Wp22Device(Wp22Keyboard, Wp22KeyboardReceiver, "keyboard", 80, new WirelessControls { KeyLayoutMode = "win", CanSwitchKeyLayout = true, BacklightLevel = 3, MaxBacklightLevel = 5, CanSetBacklight = true }));
+            Check(String.Join(",", Wp22Rows(form).ToArray()) == "SmartBacklightRow,SmartKeyLayoutRow", "a keyboard shows only its own two rows");
+            Check(((ControlCenterSegments)FindByName(form, "SmartBacklightSegments")).SelectedIndex == 3 && ((ControlCenterSegments)FindByName(form, "SmartKeyLayoutSegments")).SelectedIndex == 0, "keyboard rows select the live values");
+
+            var full = new WirelessControls {
+                PollingRatesHz = new[] { 125, 250, 500, 1000, 2000, 4000, 8000 }, CurrentPollingHz = 4000, CanSetPollingRate = true, OnboardMode = "host", CanSwitchOnboardMode = true,
+                OnboardPreflightOk = false, OnboardPreflightReason = "onboard_buttons_blank", ProfileSlotCount = 3, ActiveProfileSlot = 1, EnabledProfileSlots = new[] { 1, 3 }, CanSwitchProfileSlot = true, WebDriverUrl = "https://control.openmouse.app/"
+            };
+            Wp22Show(f, form, Wp22Device(Wp22Mouse, Wp22Receiver, "mouse", 80, full));
+            Check(String.Join(",", Wp22Rows(form).ToArray()) == "SmartOnboardRow,SmartPollingRow,SmartWebDriverRow", "host mode hides the slots, which could not be switched");
+            var onboardBtn = FindByName(form, "SmartOnboardButton");
+            Check(!onboardBtn.Enabled && onboardBtn.AccessibleDescription == TrayContext.DeviceControlMessage("onboard_buttons_blank") && !onboardBtn.AccessibleDescription.Contains("onboard_"), "a failed preflight disables the button and explains why in plain words");
+            full.OnboardMode = "onboard";
+            Wp22Show(f, form, Wp22Device(Wp22Mouse, Wp22Receiver, "mouse", 80, full));
+            Check(FindByName(form, "SmartProfileSlot-3") != null && FindByName(form, "SmartProfileSlot-4") == null, "onboard mode shows one button per slot");
+
+            Check(FindByName(form, "SmartEcoRow") == null, "a healthy battery gets no eco row");
+            Wp22Show(f, form, Wp22Device(Wp22Mouse, Wp22Receiver, "mouse", 15, full));
+            Check(FindByName(form, "SmartEcoRow") != null, "a low battery with high polling offers eco");
+            full.CurrentPollingHz = 1000;
+            Wp22Show(f, form, Wp22Device(Wp22Mouse, Wp22Receiver, "mouse", 15, full));
+            Check(FindByName(form, "SmartEcoRow") == null, "nothing to save means no eco row");
+            var pref = DeviceSettings.Current;
+            pref.LowBatteryEco.SavedPollingHz[Wp22Mouse] = 4000;
+            DeviceSettings.UseTransientConfiguration(pref);
+            form.RefreshSmartControls();
+            Check(FindByName(form, "SmartEcoRow") != null, "a device in eco offers the restore button");
+
+            Check(String.Join(",", Array.ConvertAll(ControlCenterForm.BacklightChoices(5, 3), delegate(int v) { return v.ToString(); })) == "0,1,2,3,4,5"
+                && String.Join(",", Array.ConvertAll(ControlCenterForm.BacklightChoices(100, 60), delegate(int v) { return v.ToString(); })) == "0,25,50,60,75,100", "large backlight ranges are reduced to a few levels that include the live one");
+            foreach (string code in new[] { "stale_target", "outcome_unknown", "control_requires_host_mode", "onboard_crc_invalid", "anything_else", "device_paused" })
+                Check(!TrayContext.DeviceControlMessage(code).Contains("_"), "no raw error code reaches the user: " + code);
+
+            var everything = new WirelessControls {
+                PollingRatesHz = full.PollingRatesHz, CurrentPollingHz = 4000, CanSetPollingRate = true, OnboardMode = "onboard", CanSwitchOnboardMode = true, OnboardPreflightOk = true, ProfileSlotCount = 3, ActiveProfileSlot = 1,
+                EnabledProfileSlots = new[] { 1, 3 }, CanSwitchProfileSlot = true, KeyLayoutMode = "win", CanSwitchKeyLayout = true, BacklightLevel = 3, MaxBacklightLevel = 5, CanSetBacklight = true, WebDriverUrl = "https://control.openmouse.app/"
+            };
+            Wp22Show(f, form, Wp22Device(Wp22Mouse, Wp22Receiver, "mouse", 15, everything));
+            var card = FindByName(form, "DeviceSmartControlsCard");
+            foreach (Control row in card.Controls) Check(row.Right <= card.ClientSize.Width && row.Bottom <= card.ClientSize.Height, "smart card row fits: " + row.Name);
+            using (var bmp = new Bitmap(card.Width, card.Height)) {
+                card.DrawToBitmap(bmp, new Rectangle(Point.Empty, bmp.Size));
+                bmp.Save(Path.Combine(output, "wp22-smart-controls.png"), ImageFormat.Png);
+            }
+        }
+    }
+
+    static void Wp22UsbRow() {
+        using (var f = new Fixture())
+        using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Devices, delegate { }, delegate { })) {
+            form.Opacity = 0;
+            form.Show();
+            int reads = 0;
+            var link = new UsbLinkSnapshot { Speed = UsbLinkSpeed.Full, BInterval = 1, HubDepth = 1, Description = "USB Receiver" };
+            f.Owner.UsbLinkReader = delegate { Interlocked.Increment(ref reads); return link; };
+            var mouse = Wp22Device(Wp22Mouse, Wp22Receiver, "mouse", 80, new WirelessControls { PollingRatesHz = new[] { 1000, 4000 }, CurrentPollingHz = 1000, CanSetPollingRate = true });
+            Action waitRow = delegate {
+                DateTime until = DateTime.UtcNow.AddSeconds(3);
+                while (FindByName(form, "UsbLinkRow") == null && DateTime.UtcNow < until) { Application.DoEvents(); Thread.Sleep(5); }
+            };
+            Wp22Show(f, form, mouse);
+            waitRow();
+            var labels = new List<Control>();
+            CollectControls(FindByName(form, "UsbLinkRow"), delegate(Control c) { return c is Label; }, labels);
+            Check(labels.Exists(delegate(Control c) { return c.Text.Contains("全速接口"); }) && FindByName(form, "UsbLinkChip").Text.Contains("12 Mbps"), "a full-speed port warns when the mouse supports more");
+            for (int i = 0; i < 5; i++) { form.RefreshSmartControls(); Application.DoEvents(); }
+            Check(reads == 1, "page refreshes reuse the link that was read on selection");
+            Wp22Show(f, form, Wp22Device(Wp22Keyboard, Wp22KeyboardReceiver, "keyboard", 80, null));
+            waitRow();
+            Check(reads == 2, "selecting another device reads its link once");
+            link = UsbLinkSnapshot.Empty;
+            Wp22Show(f, form, mouse);
+            for (int i = 0; i < 20; i++) { Application.DoEvents(); Thread.Sleep(5); }
+            Check(reads == 3 && FindByName(form, "UsbLinkRow") == null, "an unreadable link shows nothing");
+
+            var wired = Wp22Device(Wp22Mouse, Wp22Receiver, "mouse", 80, null);
+            Check(!ControlCenterForm.IsUsbReceiver(wired, new UsbLinkSnapshot { Description = "Gaming Mouse" }) && ControlCenterForm.IsUsbReceiver(wired, new UsbLinkSnapshot { Description = "Wireless mouse 8k dongle-L" }), "only positive evidence marks a device as a receiver");
+        }
+    }
+
+    static void Wp22EcoCard() {
+        using (var f = new Fixture())
+        using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Scenes, delegate { }, delegate { })) {
+            form.Opacity = 0;
+            form.Show();
+            Application.DoEvents();
+            Check(FindByName(form, "ScenesLowBatteryEcoCard") != null && FindByName(form, "LowBatteryEcoRestoreAllButton") == null, "the scenes page has the eco card without a pointless restore button");
+            var expected = new Dictionary<string, Func<LowBatteryEcoSettings, bool>> {
+                { "LowBatteryEcoToggle", delegate(LowBatteryEcoSettings e) { return e.Enabled; } },
+                { "LowBatteryEcoPollingToggle", delegate(LowBatteryEcoSettings e) { return e.DropHighPollingTo1000Hz; } },
+                { "LowBatteryEcoBacklightToggle", delegate(LowBatteryEcoSettings e) { return e.TurnOffKeyboardBacklight; } },
+                { "LowBatteryEcoRestoreToggle", delegate(LowBatteryEcoSettings e) { return e.AutoRestoreOnCharge; } }
+            };
+            foreach (var pair in expected) {
+                bool before = pair.Value(DeviceSettings.Current.LowBatteryEco);
+                Check(((ControlCenterToggle)FindByName(form, pair.Key)).Checked == before, pair.Key + " shows the saved value");
+                InvokeClick(FindByName(form, pair.Key));
+                Application.DoEvents();
+                Check(pair.Value(DeviceSettings.Current.LowBatteryEco) == !before && pair.Value(DeviceSettings.LoadBindings(f.SettingsFile).LowBatteryEco) == !before, pair.Key + " is saved to disk");
+            }
+            var pref = DeviceSettings.Current;
+            pref.LowBatteryEco.SavedPollingHz[Wp22Mouse] = 4000;
+            pref.LowBatteryEco.SavedBacklightLevel[Wp22Keyboard] = 3;
+            DeviceSettings.UseTransientConfiguration(pref);
+            form.RefreshSmartControls();
+            var labels = new List<Control>();
+            CollectControls(FindByName(form, "LowBatteryEcoStatusRow"), delegate(Control c) { return c is Label && c.Text.Contains("2"); }, labels);
+            Check(labels.Count == 1 && FindByName(form, "LowBatteryEcoRestoreAllButton") != null, "saved states are counted and can be restored together");
+            InvokeClick(FindByName(form, "LowBatteryEcoRestoreAllButton"));
+            Check(DeviceSettings.Current.LowBatteryEco.SavedDeviceIds().Count == 2, "devices that are not connected keep their record until they come back");
+            using (var bmp = new Bitmap(form.ClientSize.Width, form.ClientSize.Height)) {
+                form.DrawToBitmap(bmp, new Rectangle(Point.Empty, bmp.Size));
+                bmp.Save(Path.Combine(output, "wp22-eco-card.png"), ImageFormat.Png);
+            }
+        }
+    }
+
+    // Behaves like Windows: one entry per usage, and reading the table never reports RIDEV_DEVNOTIFY.
+    sealed class FakeRawInput : IRawInputRegistry {
+        internal readonly Dictionary<ushort, MouseActivityNative.Registration> Table = new Dictionary<ushort, MouseActivityNative.Registration>();
+        internal readonly List<MouseActivityNative.Registration> Calls = new List<MouseActivityNative.Registration>();
+        internal bool Unreadable;
+        internal int FailNext;
+        public MouseActivityNative.Registration[] Registered() {
+            if (Unreadable) return null;
+            var items = new List<MouseActivityNative.Registration>();
+            foreach (var item in Table.Values) { var copy = item; copy.Flags &= ~MouseActivityNative.DeviceNotify; items.Add(copy); }
+            return items.ToArray();
+        }
+        public bool Register(MouseActivityNative.Registration[] items) {
+            if (FailNext > 0) { FailNext--; return false; }
+            foreach (var item in items) {
+                Calls.Add(item);
+                if (item.Flags == MouseActivityNative.Remove) Table.Remove(item.Usage); else Table[item.Usage] = item;
+            }
+            return true;
+        }
+        internal int Removes { get { return Calls.FindAll(delegate(MouseActivityNative.Registration r) { return r.Flags == MouseActivityNative.Remove; }).Count; } }
+        internal bool Owned(IntPtr window, uint flags) {
+            return Table.Count == 2 && Table[2].Target == window && Table[6].Target == window && Table[2].Flags == flags && Table[6].Flags == flags;
+        }
+    }
+
+    static void Wp22RawInputLoan() {
+        IntPtr tray = new IntPtr(0x1111), mine = new IntPtr(0x2222), other = new IntPtr(0x3333);
+        const uint TrayFlags = MouseActivityNative.InputSink | MouseActivityNative.DeviceNotify;
+        var raw = new FakeRawInput();
+        raw.Register(MouseActivityNative.RegistrationsFor(tray, false));
+        var loan = new RawInputLoan(raw);
+        Check(loan.Acquire(mine) && raw.Owned(mine, 0) && loan.DisplacedPrior, "the loan is foreground-only and knows it displaced the tray listener");
+        Check(!loan.Acquire(mine), "a loan is not taken twice");
+        loan.Release();
+        loan.Release();
+        Check(raw.Owned(tray, TrayFlags) && raw.Removes == 0, "releasing restores the tray registration, including hotplug messages, and never sends RIDEV_REMOVE");
+
+        var empty = new FakeRawInput();
+        loan = new RawInputLoan(empty);
+        Check(loan.Acquire(mine) && !loan.DisplacedPrior, "without a listener nothing is displaced");
+        loan.Release();
+        Check(empty.Table.Count == 0 && empty.Removes == 2, "without a prior registration both usages are removed");
+
+        var mouseOnly = new FakeRawInput();
+        mouseOnly.Register(new[] { MouseActivityNative.RegistrationFor(tray, false) });
+        loan = new RawInputLoan(mouseOnly);
+        loan.Acquire(mine);
+        loan.Release();
+        Check(mouseOnly.Table.Count == 1 && mouseOnly.Table[2].Target == tray && mouseOnly.Removes == 1, "each usage is restored or removed on its own");
+
+        loan = new RawInputLoan(raw);
+        loan.Acquire(mine);
+        raw.Register(MouseActivityNative.RegistrationsFor(other, false));
+        loan.Release();
+        Check(raw.Owned(other, TrayFlags), "a registration made during the loan is not overwritten");
+        raw.Register(MouseActivityNative.RegistrationsFor(tray, false));
+        raw.FailNext = 1;
+        Check(!loan.Acquire(mine) && !loan.Active && raw.Owned(tray, TrayFlags), "a failed registration leaves the tray listener in place");
+        raw.Unreadable = true;
+        int calls = raw.Calls.Count;
+        Check(!loan.Acquire(mine) && raw.Calls.Count == calls, "an unreadable table is left alone");
+    }
+
+    static void Wp22HighlightLifecycle() {
+        IntPtr tray = new IntPtr(0x1111);
+        const uint TrayFlags = MouseActivityNative.InputSink | MouseActivityNative.DeviceNotify;
+        using (var f = new Fixture()) {
+            var raw = new FakeRawInput();
+            raw.Register(MouseActivityNative.RegistrationsFor(tray, false));
+            f.Owner.RawInputRegistry = raw;
+            f.Owner.WirelessDevices = new[] { Wp22Device(Wp22Mouse, Wp22Receiver, "mouse", 80, null), Wp22Device(Wp22Keyboard, Wp22KeyboardReceiver, "keyboard", 80, null) };
+            Func<ControlCenterForm> open = delegate {
+                var created = new ControlCenterForm(f.Owner, ControlCenterPage.Devices, delegate { }, delegate { });
+                created.Opacity = 0;
+                created.Show();
+                Application.DoEvents();
+                created.SetInputHighlightForeground(true);
+                return created;
+            };
+            var form = open();
+            Check(form.InputHighlightActive && !raw.Owned(tray, TrayFlags) && raw.Table[2].Flags == 0 && raw.Table[6].Flags == 0, "the foreground devices page listens without RIDEV_INPUTSINK");
+            form.SetInputHighlightForeground(false);
+            Check(!form.InputHighlightActive && raw.Owned(tray, TrayFlags), "deactivating restores the tray listener");
+            form.SetInputHighlightForeground(true);
+            form.RefreshSmartControls();
+            Check(form.InputHighlightActive, "rebuilding the page keeps listening");
+            form.SelectPage(ControlCenterPage.Settings);
+            Application.DoEvents();
+            Check(!form.InputHighlightActive && raw.Owned(tray, TrayFlags), "leaving the devices page restores the tray listener");
+            form.SetInputHighlightForeground(true);
+            Check(!form.InputHighlightActive, "other pages never listen");
+            form.SelectPage(ControlCenterPage.Devices);
+            Application.DoEvents();
+            Check(form.InputHighlightActive, "returning to the devices page listens again");
+
+            var source = new MouseActivitySource(Wp22Receiver, false, 0x046d, 0xc54d);
+            form.PulseInputSource(source);
+            var pulses = new List<Control>();
+            CollectControls(form, delegate(Control c) { return c.Name == "InputPulseBadge"; }, pulses);
+            Check(pulses.Count == 1 && pulses[0].Parent.Name.EndsWith(Wp22Mouse, StringComparison.Ordinal), "only the card of the moved mouse is highlighted");
+            form.ExpireInputPulses(DateTime.UtcNow);
+            Check(!pulses[0].IsDisposed, "the highlight stays for a moment");
+            form.ExpireInputPulses(DateTime.UtcNow.AddMilliseconds(ControlCenterForm.InputPulseMilliseconds + 50));
+            Check(pulses[0].IsDisposed, "the highlight disappears after 1.5 seconds");
+            var twins = new[] { Wp22Device(Wp22Mouse, null, "mouse", 80, null), Wp22Device(Wp22Keyboard, Wp22KeyboardReceiver, "keyboard", 80, null) };
+            Check(ControlCenterForm.MatchInputDevices(source, twins).Count == 1 && ControlCenterForm.MatchInputDevices(source, twins)[0] == Wp22Mouse, "VID and PID match only devices without a known receiver");
+
+            form.Close();
+            Application.DoEvents();
+            Check(raw.Owned(tray, TrayFlags), "closing restores the tray listener");
+            form = open();
+            Check(form.InputHighlightActive, "a new window listens");
+            form.Dispose();
+            Check(raw.Owned(tray, TrayFlags) && raw.Removes == 0, "disposing restores the tray listener and never removes it");
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -7829,6 +8116,11 @@ static class ControlCenterTests {
         Run("WP-07 collision flip-and-shift clamping, floating pill anti-collision, light stage contact shadow & crosshair", Wp07ControlCenterUiLeapRegression);
         Run("WP-11 open-source contributor honor card & 4-tier desk setup poster stamps", Wp11CommunityHonorAndFourTierPosterRegression);
         Run("WP-13 companion audio toggle and poster GDI handle safety", Wp13RedteamUiAndPosterGdiRegression);
+        Run("WP-22 smart controls card trims unsupported rows", Wp22SmartControlsCard);
+        Run("WP-22 USB link row reads once per selection", Wp22UsbRow);
+        Run("WP-22 low-battery eco card", Wp22EcoCard);
+        Run("WP-22 Raw Input loan restores prior registrations", Wp22RawInputLoan);
+        Run("WP-22 move-to-highlight lifecycle", Wp22HighlightLifecycle);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

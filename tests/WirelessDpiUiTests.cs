@@ -347,12 +347,242 @@ static class WirelessDpiUiTests {
         Check(WirelessLayout.DpiStageCount(editable)==4&&!WirelessLayout.HasCustomDpiStages(editable),
             "#1985: clearing custom DPI stages restores hardware defaults");
     }
+    // ---- WP-22: device controls, web yield, USB link and low-battery eco ----
+    // The "python.exe" of these fixtures is a copy of this executable: JSON only, no engine, no HID.
+    const string CtlA="device-0000000000000000000000a1",CtlB="device-0000000000000000000000b1",CtlC="device-0000000000000000000000c1";
+    const string PhysShared="device-0000000000000000000000f1",PhysOther="device-0000000000000000000000f2";
+    static readonly string CtlToken=new string('c',64);
+    static string Q(string value){return value==null?"null":"\""+value+"\"";}
+    static string ControlsJson(int hz,int backlight,string token,string stamp,string extra="") {
+        return "{\"supported\":true,\"pollingRatesHz\":[1000,500,4000,8000,500,9000],\"currentPollingHz\":"+hz+",\"canSetPollingRate\":true,\"onboardMode\":\"host\",\"canSwitchOnboardMode\":true,\"onboardPreflightOk\":false,\"onboardPreflightReason\":\"onboard_buttons_blank\",\"activeProfileSlot\":1,\"profileSlotCount\":3,\"enabledProfileSlots\":[1,3],\"canSwitchProfileSlot\":true,\"canPersistOnboardDpi\":true,\"keyLayoutMode\":\"win\",\"canSwitchKeyLayout\":true,\"backlightLevel\":"+backlight+",\"maxBacklightLevel\":5,\"canSetBacklight\":true,\"webDriverUrl\":\"https://control.openmouse.app/\",\"webDriverLabel\":\"OpenMouse\",\"targetToken\":"+Q(token)+",\"checkedAtUtc\":"+Q(stamp)+",\"error\":null"+extra+"}";
+    }
+    static string ControlDevice(string id,string physical,string controls,int percent=15,bool charging=false,string extra="") {
+        string now=DateTime.UtcNow.ToString("o");
+        return "{\"id\":"+Q(id)+",\"physicalId\":"+Q(physical)+",\"name\":\"Fixture Pro\",\"kind\":\"mouse\",\"provider\":\"logitech\",\"transport\":\"USB / 2.4G\",\"percent\":"+percent+",\"charging\":"+(charging?"true":"false")+",\"fresh\":true,\"online\":true,\"sourceQuality\":\"device\",\"connectionState\":\"connected\",\"confirmedAtUtc\":"+Q(now)+extra+(controls==null?"":",\"controls\":"+controls)+"}";
+    }
+    static string ControlFrame(string devices,long request=1,int generation=1,string result=null){return "{\"schema\":2,\"requestId\":"+request+",\"generation\":"+generation+",\"complete\":true,\"devices\":["+devices+"],\"health\":[],\"errors\":[]"+(result==null?"":",\"controlResult\":"+result)+"}";}
+    static WirelessDevice ParseControls(string controls,string extra=""){return GenericBatteryWorker.Parse(ControlFrame(ControlDevice(CtlA,PhysShared,controls,15,false,extra))).Devices[0];}
+    static string Match(string json,string pattern){return System.Text.RegularExpressions.Regex.Match(json,pattern).Groups[1].Value;}
+    static void FakeControlWorker() {
+        string folder=Directory.GetParent(AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)).FullName,mode=Path.GetFileName(folder);int hz=4000,backlight=3;
+        string state=Path.Combine(folder,"state.txt");
+        using(var input=new StreamReader(Console.OpenStandardInput(),System.Text.Encoding.UTF8))using(var output=new StreamWriter(Console.OpenStandardOutput(),new System.Text.UTF8Encoding(false)){AutoFlush=true}) {
+            string line;while((line=input.ReadLine())!=null) {
+                File.AppendAllText(Path.Combine(folder,"commands.log"),line+"\n");
+                long request=Int64.Parse(Match(line,"\"requestId\":([0-9]+)"));int generation=Int32.Parse(Match(line,"\"generation\":([0-9]+)"));string result=null;
+                int percent=15;bool charging=false;if(File.Exists(state)){string text=File.ReadAllText(state);charging=text.StartsWith("+");percent=Int32.Parse(text.TrimStart('+'));}
+                if(line.Contains("\"command\":\"set_control\"")) {
+                    if(mode.StartsWith("timeout")){Thread.Sleep(30000);return;}
+                    string op=Match(line,"\"op\":\"([a-z_]+)\""),raw=Match(line,"\"value\":([^}]+)\\}");
+                    bool unknown=mode.StartsWith("unknown"),refuse=mode.StartsWith("refuse");string confirmed=mode.StartsWith("mismatch")?"500":raw;
+                    if(!refuse&&!unknown){if(op=="set_polling_rate")hz=Int32.Parse(raw);if(op=="set_backlight")backlight=Int32.Parse(raw);}
+                    result="{\"deviceId\":"+Q(Match(line,"\"deviceId\":\"([^\"]+)\""))+",\"targetToken\":"+Q(Match(line,"\"targetToken\":\"([^\"]+)\""))+",\"op\":"+Q(op)+",\"requestedValue\":"+raw+",\"confirmedValue\":"+(unknown||refuse?"null":confirmed)+",\"success\":"+(unknown||refuse?"false":"true")+",\"outcomeUnknown\":"+(unknown?"true":"false")+",\"error\":"+(unknown?"\"outcome_unknown\"":refuse?"\"control_rejected\"":"null")+",\"checkedAtUtc\":"+Q(DateTime.UtcNow.ToString("o"))+"}";
+                }
+                string stamp=DateTime.UtcNow.ToString("o");
+                output.WriteLine(ControlFrame(ControlDevice(CtlA,PhysShared,ControlsJson(hz,backlight,CtlToken,stamp),percent,charging)+","+ControlDevice(CtlB,PhysShared,null,80)+","+ControlDevice(CtlC,PhysOther,null,80),request,generation,result));
+            }
+        }
+    }
+    static string ControlFolder(string output,string mode) {
+        string folder=Path.Combine(output,mode+"-"+Guid.NewGuid().ToString("N").Substring(0,8));Directory.CreateDirectory(Path.Combine(folder,"runtime"));
+        File.Copy(Assembly.GetExecutingAssembly().Location,Path.Combine(folder,"runtime","python.exe"));File.WriteAllText(Path.Combine(folder,"server.py"),"# fixture only");return folder;
+    }
+    static string[] Commands(string folder,string name){string path=Path.Combine(folder,"commands.log");return File.Exists(path)?Array.FindAll(File.ReadAllLines(path),delegate(string line){return line.Contains("\"command\":\""+name+"\"");}):new string[0];}
+    static object Private_(object target,string name){return target.GetType().GetField(name,Private).GetValue(target);}
+    static void ControlsParsing() {
+        string now=DateTime.UtcNow.ToString("o");
+        var c=ParseControls(ControlsJson(4000,3,CtlToken,now)).Controls;
+        Check(c!=null&&String.Join(",",c.PollingRatesHz)=="500,1000,4000,8000"&&c.CurrentPollingHz==4000&&c.CanSetPollingRate&&c.TargetToken==CtlToken,"controls parse with sorted, de-duplicated and bounded polling rates");
+        Check(c.OnboardMode=="host"&&c.OnboardPreflightOk==false&&c.OnboardPreflightReason=="onboard_buttons_blank"&&c.ProfileSlotCount==3&&c.EnabledProfileSlots.Length==2&&c.KeyLayoutMode=="win"&&c.BacklightLevel==3&&c.WebDriverLabel=="OpenMouse","every other control field reaches the model");
+        Check(c.RequestError("set_polling_rate",1000)==null&&c.RequestError("set_polling_rate",2000)=="control_invalid_value"&&c.RequestError("set_polling_rate","1000")=="control_invalid_value"&&c.RequestError("format",1)=="control_unknown_op","only offered polling rates and known operations are valid");
+        Check(c.RequestError("set_profile_slot",2)=="control_profile_slot_disabled"&&c.RequestError("set_profile_slot",3)==null&&c.RequestError("set_profile_slot",4)=="control_invalid_value","profile slots respect the enabled list");
+        Check(c.RequestError("set_onboard_mode","onboard")=="onboard_buttons_blank"&&c.RequestError("set_onboard_mode","host")==null&&c.RequestError("persist_onboard_dpi",null)==null&&c.RequestError("persist_onboard_dpi",49)=="control_invalid_value"&&c.RequestError("set_backlight",6)=="control_invalid_value"&&c.RequestError("set_backlight",0)==null,"onboard memory needs a passed check; DPI and backlight are bounded");
+
+        var live=ParseControls(ControlsJson(4000,3,CtlToken,now));string cache=ReadingCache.EncodeWireless(new[]{live});
+        Check(!cache.Contains(CtlToken)&&!cache.Contains("canSetPollingRate\":true")&&!cache.Contains("canSetBacklight\":true"),"a serialized device never carries a control token or a write capability");
+        Check(live.BatteryCacheCopy().Controls==null&&live.Controls.TargetToken==CtlToken,"battery history drops controls without touching the live device");
+        string key=live.Key;live.Controls.CurrentPollingHz=1000;Check(live.Key!=key,"control changes refresh the presentation key");
+
+        foreach(string bad in new[]{ControlsJson(4000,3,CtlToken,DateTime.UtcNow.AddSeconds(-91).ToString("o")),ControlsJson(4000,3,CtlToken,DateTime.UtcNow.AddSeconds(30).ToString("o")),ControlsJson(4000,3,"short",now),ControlsJson(4000,3,null,now),ControlsJson(4000,3,CtlToken,now).Replace("\"error\":null","\"error\":\"control_read_failed\"")}) {
+            var expired=ParseControls(bad).Controls;Check(expired!=null&&expired.TargetToken==null&&!expired.CanSetPollingRate&&!expired.CanSetBacklight&&expired.CurrentPollingHz==4000,"expired, future, malformed or failed reads keep their values but lose every write");
+        }
+        Check(ParseControls(ControlsJson(4000,3,CtlToken,now),",\"modelSource\":\"pack\"").Controls==null,"device packs cannot introduce controls");
+        Check(ParseControls("{\"supported\":true,\"webDriverUrl\":\"https://launcher.keychron.com/\",\"webDriverLabel\":\"Keychron Launcher\"}").Controls.WebDriverUrl=="https://launcher.keychron.com/","a portal-only device keeps its portal");
+
+        foreach(string good in new[]{"https://control.openmouse.app","https://control.openmouse.app/","https://launcher.keychron.com/#/keymap","https://control.openmouse.app/a?b=1"})Check(WirelessControls.SafeWebDriverUrl(good)==good,"allowlisted portal "+good);
+        foreach(string evil in new[]{null,"","http://control.openmouse.app/","https://evil.example/","https://control.openmouse.app.evil.example/","https://control.openmouse.app:443/","https://control.openmouse.app:8443/","https://user@control.openmouse.app/","https://control.openmouse.app@evil.example/","https://control.openmouse.app\\@evil.example/","HTTPS://CONTROL.OPENMOUSE.APP/","https://control.openmouse.app/\n","https://control.openmouse.app/ x","javascript:alert(1)","file:///c:/x"}) {
+            Check(WirelessControls.SafeWebDriverUrl(evil)==null,"rejected portal "+evil);
+        }
+        Check(ParseControls(ControlsJson(4000,3,CtlToken,now).Replace("https://control.openmouse.app/","http://control.openmouse.app/")).Controls.WebDriverUrl==null,"the parser applies the client allowlist too");
+
+        string claim="{\"deviceId\":"+Q(CtlA)+",\"targetToken\":"+Q(CtlToken)+",\"op\":\"set_polling_rate\",\"requestedValue\":1000,\"confirmedValue\":VALUE,\"success\":true,\"outcomeUnknown\":UNKNOWN,\"error\":null,\"checkedAtUtc\":"+Q(now)+"}";
+        var ok=GenericBatteryWorker.Parse(ControlFrame("",1,1,claim.Replace("VALUE","1000").Replace("UNKNOWN","false"))).ControlResult;Check(ok.Success&&(int)ok.ConfirmedValue==1000,"a confirmed result is accepted");
+        foreach(string bad in new[]{claim.Replace("VALUE","500").Replace("UNKNOWN","false"),claim.Replace("VALUE","null").Replace("UNKNOWN","false"),claim.Replace("VALUE","\"1000\"").Replace("UNKNOWN","false"),claim.Replace("VALUE","1000").Replace("UNKNOWN","true")}) {
+            var result=GenericBatteryWorker.Parse(ControlFrame("",1,1,bad)).ControlResult;Check(!result.Success&&result.OutcomeUnknown,"a success claim without a matching read-back becomes an unknown outcome");
+        }
+    }
+    static void ControlTransport(string output) {
+        string folder=ControlFolder(output,"normal");
+        using(var worker=new GenericBatteryWorker(folder,false,4000)) {
+            Check(!worker.SetControl(CtlA,CtlToken,"set_polling_rate",1000).ControlResult.Success&&Private_(worker,"process")==null,"a control write needs a lease from a live poll");
+            worker.Poll();
+            Check(!worker.SetControl(CtlA,new string('d',64),"set_polling_rate",1000).ControlResult.Success&&!worker.SetControl(CtlA,CtlToken+"\n","set_polling_rate",1000).ControlResult.Success&&!worker.SetControl(CtlA,CtlToken,"set_polling_rate",2000).ControlResult.Success&&!worker.SetControl(CtlA,CtlToken,"erase",1).ControlResult.Success&&!worker.SetControl(CtlA,CtlToken,"set_polling_rate",1.5).ControlResult.Success&&!worker.SetControl(CtlB,CtlToken,"set_polling_rate",1000).ControlResult.Success&&Commands(folder,"set_control").Length==0,"wrong token, value, operation, type or device never reaches the engine");
+            var set=worker.SetControl(CtlA,CtlToken,"set_polling_rate",1000);
+            Check(set.ControlResult.Success&&set.Devices[0].Controls.CurrentPollingHz==1000&&Commands(folder,"set_control").Length==1,"a confirmed change succeeds once");
+            Check(System.Text.RegularExpressions.Regex.IsMatch(Commands(folder,"set_control")[0],"^\\{\"command\":\"set_control\",\"requestId\":\\d+,\"generation\":1,\"deviceId\":\""+CtlA+"\",\"targetToken\":\""+CtlToken+"\",\"op\":\"set_polling_rate\",\"value\":1000\\}$"),"the control command has exactly the agreed shape");
+            Check(worker.SetControl(CtlA,CtlToken,"set_key_layout","mac").ControlResult.OutcomeUnknown,"a reply whose live layout still differs is not confirmed");
+        }
+        folder=ControlFolder(output,"normal");
+        using(var worker=new GenericBatteryWorker(folder,false,4000)) {
+            worker.Poll();var leases=(System.Collections.IDictionary)Private_(worker,"controlLeases");var lease=leases[CtlA];
+            lease.GetType().GetField("Checked",Private).SetValue(lease,DateTime.UtcNow.AddSeconds(-91));
+            Check(worker.SetControl(CtlA,CtlToken,"set_polling_rate",1000).ControlResult.Error=="stale_target"&&Commands(folder,"set_control").Length==0,"a lease older than 90 seconds expires");
+            worker.Poll();worker.Reset();Check(leases.Count==0&&!worker.SetControl(CtlA,CtlToken,"set_polling_rate",1000).ControlResult.Success,"a reset drops every control lease");
+        }
+        foreach(string mode in new[]{"unknown","mismatch","timeout"}) {
+            folder=ControlFolder(output,mode);
+            using(var worker=new GenericBatteryWorker(folder,false,mode=="timeout"?700:4000)) {
+                worker.Poll();var result=worker.SetControl(CtlA,CtlToken,"set_polling_rate",1000);
+                Check(!result.ControlResult.Success&&result.ControlResult.OutcomeUnknown,mode+" leaves the outcome unknown");
+                Check(Array.Find(result.Devices??new WirelessDevice[0],delegate(WirelessDevice d){return d.Id==CtlA&&d.Controls.TargetToken!=null;})==null,mode+" reply offers no further write");
+                Check(!worker.SetControl(CtlA,CtlToken,"set_polling_rate",1000).ControlResult.Success&&Commands(folder,"set_control").Length==1,mode+" is never retried and locks the device");
+                Thread.Sleep(20);Check(worker.Poll().Devices[0].Controls.CanSetPollingRate,mode+" is unlocked by a newer read only");
+            }
+        }
+    }
+    static void WebYield(string output) {
+        string folder=ControlFolder(output,"normal");
+        using(var worker=new GenericBatteryWorker(folder,false,4000)) {
+            worker.Poll();worker.PauseDevicePollingUntil(CtlA,DateTime.UtcNow.AddSeconds(90));
+            int left=worker.GetWebYieldRemainingSeconds(CtlA);
+            Check(left>=88&&left<=90&&worker.GetWebYieldRemainingSeconds(CtlB)==left&&worker.GetWebYieldRemainingSeconds(CtlC)==0,"the pause covers every device on the same receiver and nothing else");
+            Check(String.Join(",",worker.GetPausedDeviceIds(DateTime.UtcNow))==CtlA&&Array.IndexOf(worker.GetPausedSkipIds(DateTime.UtcNow),PhysShared)>=0,"device and receiver ids are both skipped");
+            worker.Poll(true);worker.Poll(true,CtlA);worker.Poll(true,null,null,false,PhysShared);worker.HotplugSync();worker.Poll(false,null,null,false,null,new[]{PhysOther});
+            var polls=Commands(folder,"poll");Check(polls.Length==6&&Commands(folder,"hotplug_sync").Length==0,"every read during a pause is a poll");
+            for(int i=1;i<polls.Length;i++)Check(polls[i].Contains("\"force\":false")&&polls[i].Contains("\"skipIdlePhysicalIds\":[")&&polls[i].Contains(CtlA)&&polls[i].Contains(PhysShared)&&!polls[i].Contains("\"deviceId\"")&&!polls[i].Contains("\"physicalId\""),"forced, targeted and hotplug reads all leave the paused receiver out");
+            Check(polls[5].Contains(PhysOther),"the idle keyboard skip list is kept");
+            Check(worker.SetControl(CtlA,CtlToken,"set_polling_rate",1000).ControlResult.Error=="device_paused"&&!worker.SetDpi(CtlB,CtlToken,800,400).DpiResult.Success&&Commands(folder,"set_control").Length+Commands(folder,"set_dpi").Length==0,"a paused receiver accepts no write");
+            worker.Poll(true,CtlC);Check(Commands(folder,"poll")[6].Contains("\"deviceId\":\""+CtlC+"\""),"another receiver can still be read directly");
+            Check(worker.ResumeDevicePolling(CtlB)&&worker.GetPausedDeviceIds(DateTime.UtcNow).Length==0&&!worker.ResumeDevicePolling(CtlA),"resuming any device of the receiver ends the pause");
+            worker.Poll(true);Check(Commands(folder,"poll")[7].Contains("\"force\":true")&&!Commands(folder,"poll")[7].Contains("skipIdle"),"reads are normal again after resuming");
+            worker.PauseDevicePollingUntil(CtlA,DateTime.UtcNow.AddMilliseconds(150));Thread.Sleep(200);Check(worker.GetWebYieldRemainingSeconds(CtlA)==0&&worker.GetPausedSkipIds(DateTime.UtcNow).Length==0,"a pause ends by itself");
+            worker.PauseDevicePollingUntil(CtlA,DateTime.UtcNow.AddDays(1));Check(worker.GetWebYieldRemainingSeconds(CtlA)<=GenericBatteryWorker.MaxYieldSeconds,"a pause has an upper limit");
+            worker.PauseDevicePollingUntil("bad\"id",DateTime.UtcNow.AddSeconds(90));Check(worker.GetPausedDeviceIds(DateTime.UtcNow).Length==1,"malformed ids are ignored");
+        }
+    }
+    static void UsbLink() {
+        Check(UsbLinkInspector.ParseEndpointIntervalUs(UsbLinkSpeed.High,1)==125&&UsbLinkInspector.ParseEndpointIntervalUs(UsbLinkSpeed.High,4)==1000&&UsbLinkInspector.ParseEndpointIntervalUs(UsbLinkSpeed.Super,2)==250&&UsbLinkInspector.ParseEndpointIntervalUs(UsbLinkSpeed.Full,1)==1000&&UsbLinkInspector.ParseEndpointIntervalUs(UsbLinkSpeed.Low,10)==10000,"endpoint intervals follow the USB speed");
+        Check(UsbLinkInspector.ParseEndpointIntervalUs(UsbLinkSpeed.High,0)==null&&UsbLinkInspector.ParseEndpointIntervalUs(UsbLinkSpeed.High,17)==null&&UsbLinkInspector.ParseEndpointIntervalUs(UsbLinkSpeed.Unknown,1)==null,"invalid intervals give nothing");
+        var raw=new byte[35+22];raw[0]=3;raw[23]=2;raw[27]=2;raw[31]=1;
+        new byte[]{7,5,0x01,3,64,0,1}.CopyTo(raw,35);new byte[]{7,5,0x81,3,64,0,1}.CopyTo(raw,46);
+        var high=UsbLinkInspector.ParseConnectionInfo(raw,raw.Length);
+        Check(high.Speed==UsbLinkSpeed.High&&high.PeriodUs==125&&high.MaxPollingHz==8000,"bInterval 1 at high speed is 125 us and 8000 Hz");
+        raw[31]=0;Check(!UsbLinkInspector.ParseConnectionInfo(raw,raw.Length).HasData&&!UsbLinkInspector.ParseConnectionInfo(raw,10).HasData&&!UsbLinkInspector.ParseConnectionInfo(null,0).HasData,"an empty port or a short reply is no data");
+        raw[31]=1;raw[27]=200;Check(UsbLinkInspector.ParseConnectionInfo(raw,raw.Length).MaxPollingHz==8000,"a wrong pipe count cannot read past the reply");
+        Check(UsbLinkInspector.RefineSpeed(UsbLinkSpeed.High,2)==UsbLinkSpeed.High&&UsbLinkInspector.RefineSpeed(UsbLinkSpeed.Super,1)==UsbLinkSpeed.Super&&UsbLinkInspector.RefineSpeed(UsbLinkSpeed.Super,5)==UsbLinkSpeed.SuperPlus,"only an operating faster link changes the speed");
+        Check(UsbLinkInspector.CountExternalHubs(new[]{@"USB\ROOT_HUB30\4&1"})==0&&UsbLinkInspector.CountExternalHubs(new[]{@"USB\VID_05E3&PID_0608\5&1",@"USB\ROOT_HUB30\4&1"})==1&&UsbLinkInspector.CountExternalHubs(new[]{@"USB\VID_05E3&PID_0608\5&1"})==null&&UsbLinkInspector.CountExternalHubs(new[]{@"PCI\X"})==null,"hub depth is known only up to a root hub");
+
+        high.HubDepth=0;var good=UsbLinkInspector.EvaluateLinkHealth(high,8000,true);
+        Check(good.HasData&&!good.Bottleneck&&good.Notice==null&&good.Summary.Contains("480 Mbps")&&good.Summary.Contains("8000 Hz"),"a direct high-speed receiver is fine");
+        var full=new UsbLinkSnapshot {Speed=UsbLinkSpeed.Full,BInterval=1,HubDepth=2};var slow=UsbLinkInspector.EvaluateLinkHealth(full,4000,true);
+        Check(slow.Warning=="当前插在全速接口/分线器（硬件上限 1000 Hz），建议改插主板高速口"&&slow.Notice=="2.4G 接收器经过 2 级分线器，若偶发断连建议用延长座直插主板","a full-speed port with a 4000 Hz target warns, and hubs give a notice");
+        Check(!UsbLinkInspector.EvaluateLinkHealth(full,1000,false).Bottleneck&&UsbLinkInspector.EvaluateLinkHealth(full,1000,false).Notice==null,"1000 Hz over a wired full-speed port is normal");
+        Check(UsbLinkInspector.EvaluateLinkHealth(new UsbLinkSnapshot {Speed=UsbLinkSpeed.High,BInterval=4},4000,false).Bottleneck,"a 1 ms endpoint limits a fast port too");
+        Check(!UsbLinkInspector.EvaluateLinkHealth(null,8000,true).HasData&&!UsbLinkInspector.EvaluateLinkHealth(UsbLinkSnapshot.Empty,8000,true).HasData&&!UsbLinkInspector.Inspect("nonsense").HasData&&!UsbLinkInspector.Inspect(PhysShared).HasData,"unknown or denied links stay silent");
+    }
+    static void EcoSettings(string output) {
+        var eco=new LowBatteryEcoSettings();Check(!eco.Enabled&&eco.DropHighPollingTo1000Hz&&eco.TurnOffKeyboardBacklight&&eco.AutoRestoreOnCharge&&eco.RestoreThresholdPercent==50,"eco is off by default with its three options on");
+        var bindings=new AudioBindings();bindings.LowBatteryEco.Enabled=true;bindings.LowBatteryEco.AutoRestoreOnCharge=false;bindings.LowBatteryEco.SavedPollingHz[CtlA]=4000;bindings.LowBatteryEco.SavedBacklightLevel[CtlB]=3;
+        var clone=bindings.Clone();clone.LowBatteryEco.SavedPollingHz.Clear();Check(bindings.LowBatteryEco.SavedPollingHz.Count==1,"cloned settings do not share saved states");
+        string path=Path.Combine(output,"eco.json");DeviceSettings.SaveBindings(path,bindings);var loaded=DeviceSettings.LoadBindings(path).LowBatteryEco;
+        Check(loaded.Enabled&&!loaded.AutoRestoreOnCharge&&loaded.SavedPollingHz[CtlA]==4000&&loaded.SavedBacklightLevel[CtlB]==3&&loaded.SavedDeviceIds().Count==2,"eco settings survive a save and load");
+        foreach(string bad in new[]{"[]","7","\"x\"","null","{\"Enabled\":\"yes\",\"RestoreThresholdPercent\":1.5,\"SavedPollingHz\":5}","{\"SavedPollingHz\":[{\"Key\":\""+CtlA+"\"},{\"Key\":\""+CtlA+"\",\"Value\":\"x\"},7,{\"Key\":\"evil\",\"Value\":4000},{\"Key\":\""+CtlB+"\",\"Value\":99999}]}","{\"SavedPollingHz\":[{\"Key\":\""+CtlA+"\",\"Value\":0},{\"Key\":\""+CtlA+"\",\"Value\":0}]}"}) {
+            File.WriteAllText(path,"{\"SchemaVersion\":1,\"MouseAlias\":\"Kept\",\"LowBatteryEco\":"+bad+"}");var repaired=DeviceSettings.LoadBindings(path);
+            Check(repaired.MouseAlias=="Kept"&&!repaired.LowBatteryEco.Enabled&&repaired.LowBatteryEco.RestoreThresholdPercent==50&&repaired.LowBatteryEco.SavedPollingHz.Count==0,"malformed eco data is dropped without losing other settings: "+bad);
+        }
+        var guard=new LowBatteryEcoGuard();DateTime t=DateTime.UtcNow;
+        Check(guard.Allows("a","op",t),"a first attempt is allowed");guard.Failed("a","op",t);
+        Check(!guard.Allows("a","op",t.AddMinutes(29))&&guard.Allows("a","op",t.AddMinutes(30))&&guard.Allows("a","other",t)&&guard.Allows("b","op",t),"a failure cools down one device operation only");
+        guard.Failed("a","op",t);Check(!guard.Allows("a","op",t.AddDays(1)),"a second failure stops automatic tries for the session");guard.Succeeded("a","op");Check(guard.Allows("a","op",t),"a success clears the record");
+    }
+    static TrayContext ControlTray(GenericBatteryWorker worker) {
+        return new TrayContext(false,delegate(bool battery){return new MouseSnapshot {Battery=null,Dpi=null};},delegate(int stage){throw new Exception("Unexpected native DPI write");},null,null,false,null,null,null,delegate{return false;},null,worker,null,null,delegate(AudioBindings next){DeviceSettings.UseTransientConfiguration(next);});
+    }
+    static void PumpLong(Func<bool> done,string name){var watch=Stopwatch.StartNew();while(!done()&&watch.ElapsedMilliseconds<8000){Application.DoEvents();Thread.Sleep(3);}Check(done(),name);}
+    static void Settle(TrayContext tray){int quiet=0;PumpLong(delegate{quiet=tray.GenericScanning?0:quiet+1;return quiet>12;},"fixture worker settles");}
+    static void Reread(TrayContext tray){tray.RefreshWireless();Settle(tray);}
+    static void EcoLoop(string output) {
+        var before=DeviceSettings.Current;
+        try {
+            var pref=new AudioBindings {RememberReadings=false,LowBatteryNotifications=false,ReducedMotion=true};pref.LowBatteryEco.Enabled=true;DeviceSettings.UseTransientConfiguration(pref);
+            string folder=ControlFolder(output,"normal"),state=Path.Combine(folder,"state.txt");File.WriteAllText(state,"60");
+            using(var worker=new GenericBatteryWorker(folder,false,4000)) {
+                TrayContext tray=null;try {
+                    tray=ControlTray(worker);PumpLong(delegate{return tray.WirelessDevices.Length==3;},"tray reads the fixture");Settle(tray);
+                    Check(Commands(folder,"set_control").Length==0,"a healthy battery is left alone");
+                    File.WriteAllText(state,"15");Reread(tray);var sets=Commands(folder,"set_control");
+                    Check(sets.Length==2&&sets[0].Contains("\"set_polling_rate\",\"value\":1000")&&sets[1].Contains("\"set_backlight\",\"value\":0"),"a low battery drops polling and backlight once");
+                    var eco=DeviceSettings.Current.LowBatteryEco;Check(eco.SavedPollingHz[CtlA]==4000&&eco.SavedBacklightLevel[CtlA]==3&&tray.IsDeviceInEco(CtlA),"the original values are saved");
+                    Reread(tray);File.WriteAllText(state,"49");Reread(tray);Check(Commands(folder,"set_control").Length==2,"nothing repeats while the device is in eco and below the restore level");
+                    File.WriteAllText(state,"+20");Reread(tray);sets=Commands(folder,"set_control");
+                    Check(sets.Length==4&&sets[2].Contains("\"value\":4000")&&sets[3].Contains("\"value\":3")&&!tray.IsDeviceInEco(CtlA),"charging restores both values once and clears the record");
+                    Reread(tray);Check(Commands(folder,"set_control").Length==4,"a charging low battery does not enter eco again");
+                    File.WriteAllText(state,"15");Reread(tray);Check(Commands(folder,"set_control").Length==6&&tray.RestoreFromEcoForDevice(CtlA),"eco applies again after unplugging and can be undone by hand");
+                    Settle(tray);Reread(tray);Check(Commands(folder,"set_control").Length==8&&!tray.IsDeviceInEco(CtlA),"a manual restore on a low battery is not undone by the next read");
+                    Check(tray.TriggerEcoForDevice(CtlA),"one click still works");Settle(tray);Check(Commands(folder,"set_control").Length==10&&tray.IsDeviceInEco(CtlA),"one click applies both savings");
+
+                    bool opened=false;Check(tray.PauseDeviceForWebDriver(CtlA,90,delegate{opened=true;})&&opened&&!tray.CanControlDevice(CtlA,CtlToken),"the page opens once the receiver is idle and controls pause");
+                    int polls=Commands(folder,"poll").Length;tray.HandleMouseActivity(new MouseActivitySource(PhysShared,false,0x046d,0xc54d));Settle(tray);Check(Commands(folder,"poll").Length==polls,"moving a paused mouse does not trigger a read");
+                    tray.ResumeDeviceFromWebDriver(CtlA);Settle(tray);var after=Commands(folder,"poll");Check(after.Length==polls+1&&after[polls].Contains(CtlA)&&!after[polls].Contains("skipIdle")&&tray.CanControlDevice(CtlA,CtlToken),"resuming reads the device at once");
+                    opened=false;File.WriteAllText(state,"60");tray.RefreshWireless();Check(tray.PauseDeviceForWebDriver(CtlA,90,delegate{opened=true;})&&!opened,"a running read delays the page");PumpLong(delegate{return opened;},"the page opens when the read has finished");
+                    worker.PauseDevicePollingUntil(CtlA,DateTime.UtcNow.AddMilliseconds(30));Settle(tray);Thread.Sleep(50);polls=Commands(folder,"poll").Length;tray.TickWebYield();Settle(tray);Check(Commands(folder,"poll").Length==polls+1&&tray.GetWebYieldRemainingSeconds(CtlA)==0,"an expired pause reads the device again");
+                } finally {if(tray!=null)tray.ExitThread();}
+            }
+            foreach(string mode in new[]{"refuse","unknown"}) {
+                pref=new AudioBindings {RememberReadings=false,LowBatteryNotifications=false,ReducedMotion=true};pref.LowBatteryEco.Enabled=true;pref.LowBatteryEco.TurnOffKeyboardBacklight=false;DeviceSettings.UseTransientConfiguration(pref);
+                folder=ControlFolder(output,mode);
+                using(var worker=new GenericBatteryWorker(folder,false,4000)) {
+                    TrayContext tray=null;try {
+                        tray=ControlTray(worker);PumpLong(delegate{return Commands(folder,"set_control").Length==1;},"eco tries once");Settle(tray);
+                        for(int i=0;i<4;i++)Reread(tray);
+                        Check(Commands(folder,"set_control").Length==1&&!tray.IsDeviceInEco(CtlA)&&tray.WirelessDevices.Length==3,mode+": a failed eco change is not repeated on every read and leaves no false record");
+                    } finally {if(tray!=null)tray.ExitThread();}
+                }
+            }
+        } finally {DeviceSettings.UseTransientConfiguration(before);}
+    }
+    static void SmartCardWrites(string output) {
+        var before=DeviceSettings.Current;
+        try {
+            DeviceSettings.UseTransientConfiguration(new AudioBindings {RememberReadings=false,LowBatteryNotifications=false,ReducedMotion=true,OnboardingDismissed=true});
+            string folder=ControlFolder(output,"normal");string opened=null;
+            using(var worker=new GenericBatteryWorker(folder,false,4000)) {
+                TrayContext tray=null;try {
+                    tray=ControlTray(worker);PumpLong(delegate{return tray.WirelessDevices.Length==3;},"tray reads the fixture");Settle(tray);
+                    using(var form=new ControlCenterForm(tray,ControlCenterPage.Devices,delegate{},delegate(string url){opened=url;})) {
+                        typeof(ControlCenterForm).GetField("selectedDeviceKey",Private).SetValue(form,CtlA);form.RefreshSmartControls();
+                        var web=form.Controls.Find("SmartWebDriverButton",true);var seg=form.Controls.Find("SmartPollingSegments",true);
+                        Check(seg.Length==1&&seg[0].Enabled&&web.Length==1,"a leased device offers live controls");
+                        ((Action<int>)Private_(seg[0],"onSelect"))(1);Settle(tray);form.RefreshSmartControls();
+                        Check(Commands(folder,"set_control").Length==1&&tray.WirelessDevices[0].Controls.CurrentPollingHz==1000&&((ControlCenterSegments)form.Controls.Find("SmartPollingSegments",true)[0]).SelectedIndex==1,"choosing a rate writes it once and shows the confirmed value");
+                        web=form.Controls.Find("SmartWebDriverButton",true);typeof(Control).GetMethod("OnClick",Private).Invoke(web[0],new object[]{EventArgs.Empty});form.RefreshSmartControls();
+                        Check(opened=="https://control.openmouse.app/"&&tray.GetWebYieldRemainingSeconds(CtlA)>80&&form.Controls.Find("SmartWebYieldBanner",true).Length==1&&form.Controls.Find("SmartWebDriverButton",true).Length==0,"the portal opens after the pause starts and the banner replaces the button");
+                        Check(!form.Controls.Find("SmartPollingSegments",true)[0].Enabled,"controls are read-only while the browser owns the receiver");
+                        typeof(Control).GetMethod("OnClick",Private).Invoke(form.Controls.Find("SmartWebResumeButton",true)[0],new object[]{EventArgs.Empty});Settle(tray);form.RefreshSmartControls();
+                        Check(tray.GetWebYieldRemainingSeconds(CtlA)==0&&form.Controls.Find("SmartWebDriverButton",true).Length==1,"resuming brings the normal card back");
+                    }
+                } finally {if(tray!=null)tray.ExitThread();}
+            }
+        } finally {DeviceSettings.UseTransientConfiguration(before);}
+    }
     [STAThread] static int Main(string[] args) {
+        if(args.Length>0&&args[0]=="-I"){FakeControlWorker();return 0;}
         var cached=typeof(DeviceSettings).GetField("current",BindingFlags.NonPublic|BindingFlags.Static);object previous=cached.GetValue(null);TrayContext owner=null;
         try {
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);NativeDisplay.EnableDpiAwareness();Application.EnableVisualStyles();owner=Owner();
             string root=args.Length==0?AppDomain.CurrentDomain.BaseDirectory:Path.GetFullPath(args[0]);string output=Path.Combine(root,"wireless-dpi-ui-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(output);
             CapabilityAndGeometry(owner);FreshnessAndSource(owner);IdentityAndAccessibility(owner);PendingPresentation(owner,output);Rendering(owner,output);DpiControlToggle(owner,output);CustomDpiStagesAndSync(owner,output);
+            ControlsParsing();ControlTransport(output);WebYield(output);UsbLink();EcoSettings(output);EcoLoop(output);SmartCardWrites(output);
             Console.WriteLine("PASS "+checks+" generic DPI UI checks; isolated fake snapshots, hidden owned accessibility host, no hardware or settings writes");Console.WriteLine("Generic DPI previews: "+output);return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}
         finally {VisualDesign.HighContrastOverride=null;if(owner!=null){owner.ExitThread();owner.Dispose();}cached.SetValue(null,previous);}

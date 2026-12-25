@@ -367,6 +367,83 @@ namespace AtkBattery {
             if (!TriggerAtWarning && !TriggerAtCritical) TriggerAtCritical = true;
         }
     }
+    // Low-battery eco: a saved value exists only while the device runs on the reduced setting.
+    [DataContract]
+    public sealed class LowBatteryEcoSettings {
+        internal const int EcoPollingHz = 1000, MaxSavedDevices = 64;
+        [DataMember(Order=0)] public bool Enabled;
+        [DataMember(Order=1)] public bool DropHighPollingTo1000Hz = true;
+        [DataMember(Order=2)] public bool TurnOffKeyboardBacklight = true;
+        [DataMember(Order=3)] public bool AutoRestoreOnCharge = true;
+        [DataMember(Order=4)] public int RestoreThresholdPercent = 50;
+        [DataMember(Order=5, EmitDefaultValue=false)] public Dictionary<string,int> SavedPollingHz = new Dictionary<string,int>();
+        [DataMember(Order=6, EmitDefaultValue=false)] public Dictionary<string,int> SavedBacklightLevel = new Dictionary<string,int>();
+        [OnDeserializing] void Defaults(StreamingContext context) {
+            Enabled = false;
+            DropHighPollingTo1000Hz = true;
+            TurnOffKeyboardBacklight = true;
+            AutoRestoreOnCharge = true;
+            RestoreThresholdPercent = 50;
+            SavedPollingHz = new Dictionary<string,int>();
+            SavedBacklightLevel = new Dictionary<string,int>();
+        }
+        public LowBatteryEcoSettings Clone() {
+            var copy = (LowBatteryEcoSettings)MemberwiseClone();
+            copy.SavedPollingHz = SavedPollingHz == null ? new Dictionary<string,int>() : new Dictionary<string,int>(SavedPollingHz);
+            copy.SavedBacklightLevel = SavedBacklightLevel == null ? new Dictionary<string,int>() : new Dictionary<string,int>(SavedBacklightLevel);
+            return copy;
+        }
+        internal bool HasSaved(string deviceId) {
+            return deviceId != null && (SavedPollingHz != null && SavedPollingHz.ContainsKey(deviceId) || SavedBacklightLevel != null && SavedBacklightLevel.ContainsKey(deviceId));
+        }
+        internal List<string> SavedDeviceIds() {
+            var ids = new SortedSet<string>(StringComparer.Ordinal);
+            if (SavedPollingHz != null) foreach (string id in SavedPollingHz.Keys) ids.Add(id);
+            if (SavedBacklightLevel != null) foreach (string id in SavedBacklightLevel.Keys) ids.Add(id);
+            return new List<string>(ids);
+        }
+        internal void Normalize() {
+            RestoreThresholdPercent = RestoreThresholdPercent <= 0 ? 50 : Math.Max(20, Math.Min(100, RestoreThresholdPercent));
+            SavedPollingHz = CleanSaved(SavedPollingHz, EcoPollingHz + 1, 8000);
+            SavedBacklightLevel = CleanSaved(SavedBacklightLevel, 1, 255);
+        }
+        static Dictionary<string,int> CleanSaved(Dictionary<string,int> source, int low, int high) {
+            var clean = new Dictionary<string,int>();
+            if (source != null) foreach (var pair in source) {
+                if (clean.Count >= MaxSavedDevices) break;
+                if (GenericBatteryWorker.IsValidDeviceId(pair.Key) && pair.Value >= low && pair.Value <= high) clean[pair.Key] = pair.Value;
+            }
+            return clean;
+        }
+        // Drop only the malformed parts, so one bad value cannot discard every other setting in the file.
+        internal static void RepairXml(XmlElement root) {
+            RemoveInvalid(root, "LowBatteryEco", delegate(XmlElement e) { return e.GetAttribute("type") == "object"; });
+            var eco = root["LowBatteryEco"];
+            if (eco == null) return;
+            foreach (string name in new[] { "Enabled", "DropHighPollingTo1000Hz", "TurnOffKeyboardBacklight", "AutoRestoreOnCharge" })
+                RemoveInvalid(eco, name, delegate(XmlElement e) { return e.GetAttribute("type") == "boolean"; });
+            RemoveInvalid(eco, "RestoreThresholdPercent", IsInteger);
+            foreach (string name in new[] { "SavedPollingHz", "SavedBacklightLevel" }) {
+                RemoveInvalid(eco, name, delegate(XmlElement e) { return e.GetAttribute("type") == "array"; });
+                if (eco[name] == null) continue;
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (XmlNode node in new List<XmlNode>(ChildNodes(eco[name]))) {
+                    var item = node as XmlElement;
+                    bool valid = item != null && item.GetAttribute("type") == "object" && item.ChildNodes.Count == 2 && item["Key"] != null && item["Key"].GetAttribute("type") == "string"
+                        && IsInteger(item["Value"]) && seen.Add(item["Key"].InnerText);
+                    if (!valid) eco[name].RemoveChild(node);
+                }
+            }
+        }
+        static IEnumerable<XmlNode> ChildNodes(XmlElement parent) { foreach (XmlNode node in parent.ChildNodes) yield return node; }
+        static bool IsInteger(XmlElement e) {
+            int ignored;
+            return e != null && e.GetAttribute("type") == "number" && Int32.TryParse(e.InnerText, System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out ignored);
+        }
+        static void RemoveInvalid(XmlElement parent, string name, Predicate<XmlElement> valid) {
+            while (parent[name] != null && !valid(parent[name])) parent.RemoveChild(parent[name]);
+        }
+    }
     [DataContract]
     public sealed class TaskbarOverlaySettings {
         [DataMember(Order=0, EmitDefaultValue=false)] public bool Enabled;
@@ -924,6 +1001,7 @@ namespace AtkBattery {
         [DataMember(Order=95)] public string VisualTactileMode = "standard";
         [DataMember(Order=96, EmitDefaultValue=false)] public bool EnableMicroSounds;
         [DataMember(Order=97, EmitDefaultValue=false)] public bool AllowCompanionAudioControl;
+        [DataMember(Order=98, EmitDefaultValue=false)] public LowBatteryEcoSettings LowBatteryEco = new LowBatteryEcoSettings();
         internal static string NormalizeVisualTactileMode(string mode) {
             if (String.Equals(mode, "minimal", StringComparison.OrdinalIgnoreCase)) return "minimal";
             if (String.Equals(mode, "vivid", StringComparison.OrdinalIgnoreCase)) return "vivid";
@@ -967,7 +1045,7 @@ namespace AtkBattery {
             VisualTactileMode="standard";EnableMicroSounds=false;AllowCompanionAudioControl=false;
             PausePollingInFullscreen=true;OnboardingDismissed=false;AutoStartInitialized=false;AutoSwitchHeadsetAudio="off";
             SuggestDuplicateMerge=true;ManualMergedPairs=new List<DeviceMergePair>();DismissedMergePromptKeys=new List<string>();
-            GamepadVibrationAlert=new GamepadVibrationAlertSettings();LowBatterySoundAlert=new LowBatterySoundAlertSettings();
+            GamepadVibrationAlert=new GamepadVibrationAlertSettings();LowBatterySoundAlert=new LowBatterySoundAlertSettings();LowBatteryEco=new LowBatteryEcoSettings();
             WebhookAlert=new WebhookAlertSettings();SceneAutomation=new SceneAutomationSettings();PopupDeviceVisualMode="photo";
             ChargeGuardTargetPercent=0;SkinPluginShowDevicePhotos=false;KeepOfflineDevicesVisible=false;PopupSupporterMode="card";
             DeviceCustomIcons=new Dictionary<string,string>();DeviceCustomCardImages=new Dictionary<string,string>();DeviceCustomCardImageFits=new Dictionary<string,string>();PinHoverCardOnClick=false;Language="zh-CN";
@@ -1032,6 +1110,7 @@ namespace AtkBattery {
             copy.DismissedMergePromptKeys=DismissedMergePromptKeys==null?new List<string>():new List<string>(DismissedMergePromptKeys);
             copy.GamepadVibrationAlert=GamepadVibrationAlert==null?new GamepadVibrationAlertSettings():GamepadVibrationAlert.Clone();
             copy.LowBatterySoundAlert=LowBatterySoundAlert==null?new LowBatterySoundAlertSettings():LowBatterySoundAlert.Clone();
+            copy.LowBatteryEco=LowBatteryEco==null?new LowBatteryEcoSettings():LowBatteryEco.Clone();
             copy.WebhookAlert=WebhookAlert==null?new WebhookAlertSettings():WebhookAlert.Clone();
             copy.SceneAutomation=SceneAutomation==null?new SceneAutomationSettings():SceneAutomation.Clone();
             copy.PopupDeviceVisualMode=PopupDeviceVisualMode;
@@ -1833,6 +1912,8 @@ namespace AtkBattery {
             settings.WebhookAlert.Normalize();
             if(settings.SceneAutomation==null)settings.SceneAutomation=new SceneAutomationSettings();
             settings.SceneAutomation.Normalize();
+            if(settings.LowBatteryEco==null)settings.LowBatteryEco=new LowBatteryEcoSettings();
+            settings.LowBatteryEco.Normalize();
             settings.PopupDeviceVisualMode=AudioBindings.NormalizePopupDeviceVisualMode(settings.PopupDeviceVisualMode);
             settings.PopupSupporterMode=AudioBindings.NormalizePopupSupporterMode(settings.PopupSupporterMode);
         }
@@ -1950,6 +2031,7 @@ namespace AtkBattery {
                 while(document.DocumentElement["VisualTactileMode"]!=null&&document.DocumentElement["VisualTactileMode"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["VisualTactileMode"]);
                 while(document.DocumentElement["EnableMicroSounds"]!=null&&document.DocumentElement["EnableMicroSounds"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["EnableMicroSounds"]);
                 while(document.DocumentElement["AllowCompanionAudioControl"]!=null&&document.DocumentElement["AllowCompanionAudioControl"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["AllowCompanionAudioControl"]);
+                LowBatteryEcoSettings.RepairXml(document.DocumentElement);
                 var fields=new AudioBindings();TrayConfiguration.ReadFields(document.DocumentElement,fields);
                 AudioBindings settings;
                 using(var reader=new XmlNodeReader(document))settings=serializer.ReadObject(reader) as AudioBindings;
