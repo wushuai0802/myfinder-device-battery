@@ -6621,6 +6621,19 @@ namespace AtkBatteryTray {
             UpdateDragPreview(ratio);
         }
 
+        internal void SimulateDragCancel() {
+            if (!dragging) return;
+            dragging = false;
+            bool anim = SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible;
+            pressT.SetTarget(0f, anim);
+            previewIndex = committedIndex;
+            float snappedRatio = StopRatio(committedIndex, stops.Length);
+            dragRawRatio = snappedRatio;
+            thumbRatio.SetTarget(snappedRatio, anim);
+            if (!thumbRatio.Settled || !pressT.Settled) EnsureMotion();
+            Invalidate();
+        }
+
         internal void SimulateDragRelease() {
             if (!dragging) return;
             dragging = false;
@@ -6670,10 +6683,18 @@ namespace AtkBatteryTray {
 
         protected override void OnMouseUp(MouseEventArgs e) {
             if (e.Button == MouseButtons.Left && dragging) {
-                Capture = false;
+                if (Enabled) UpdateDragPreview(RatioFromClientX(e.X));
                 SimulateDragRelease();
+                if (Capture) Capture = false;
             }
             base.OnMouseUp(e);
+        }
+
+        protected override void OnMouseCaptureChanged(EventArgs e) {
+            if (dragging && !Capture) {
+                SimulateDragCancel();
+            }
+            base.OnMouseCaptureChanged(e);
         }
 
         protected override bool IsInputKey(Keys keyData) {
@@ -6682,7 +6703,7 @@ namespace AtkBatteryTray {
         }
 
         protected override void OnKeyDown(KeyEventArgs e) {
-            if (Enabled) {
+            if (Enabled && !dragging) {
                 int next = committedIndex;
                 if (e.KeyCode == Keys.Left) next = Math.Max(0, committedIndex - 1);
                 else if (e.KeyCode == Keys.Right) next = Math.Min(stops.Length - 1, committedIndex + 1);
@@ -6706,8 +6727,8 @@ namespace AtkBatteryTray {
 
         protected override void OnLostFocus(EventArgs e) {
             if (dragging) {
-                Capture = false;
-                SimulateDragRelease();
+                SimulateDragCancel();
+                if (Capture) Capture = false;
             }
             Invalidate();
             base.OnLostFocus(e);
@@ -6787,13 +6808,16 @@ namespace AtkBatteryTray {
     }
 
     // XiaXia 28-volume-braun tactile mute button: damped vertical depression + controlled spring recovery + MuteThud sound.
+    // Never optimistically flips Muted on click; enters a brief waiting state until confirmed by real audio readback.
     internal sealed class BraunTactileMuteButton : Control {
         readonly ThemePalette palette;
         readonly bool dark;
         readonly float dpi;
         readonly SpringChannel pressDepth = new SpringChannel(0f, SpringParams.BraunDetent);
+        readonly System.Windows.Forms.Timer pendingTimeoutTimer = new System.Windows.Forms.Timer { Interval = 2500 };
         object motionHandle;
         bool isMuted;
+        bool isPending;
         bool hovered;
         bool pressed;
 
@@ -6802,12 +6826,14 @@ namespace AtkBatteryTray {
         internal bool Muted {
             get { return isMuted; }
             set {
-                if (isMuted == value) return;
+                bool changed = isMuted != value || isPending;
                 isMuted = value;
-                Invalidate();
+                ClearPending();
+                if (changed) Invalidate();
             }
         }
 
+        internal bool Pending { get { return isPending; } }
         internal bool IsAnimating { get { return motionHandle != null; } }
         internal float PressDepthPixels { get { return Math.Max(0f, Math.Min(2.4f, pressDepth.Value * 2.0f)); } }
 
@@ -6824,6 +6850,22 @@ namespace AtkBatteryTray {
             SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
             Size = ControlCenterTokens.Sz(96, 30, this.dpi);
             BackColor = VisualDesign.HighContrast ? SystemColors.Window : this.palette.Card;
+            pendingTimeoutTimer.Tick += delegate {
+                ClearPending();
+                Invalidate();
+            };
+        }
+
+        void ClearPending() {
+            isPending = false;
+            if (pendingTimeoutTimer.Enabled) pendingTimeoutTimer.Stop();
+        }
+
+        internal void ApplyConfirmedState(bool muted, string text = null) {
+            isMuted = muted;
+            ClearPending();
+            if (!String.IsNullOrEmpty(text)) Text = text;
+            Invalidate();
         }
 
         void EnsureMotion() {
@@ -6845,15 +6887,33 @@ namespace AtkBatteryTray {
             Invalidate();
         }
 
+        internal void SimulateClickForTest() {
+            TriggerToggle();
+        }
+
         void TriggerToggle() {
-            if (!Enabled) return;
-            isMuted = !isMuted;
+            if (!Enabled || isPending) return;
+            isPending = true;
+            pendingTimeoutTimer.Stop();
+            if (IsHandleCreated && !IsDisposed) pendingTimeoutTimer.Start();
             TactileMicroSoundEngine.TryPlayWithFallback(TactileSoundId.MuteThud, TactileSoundId.Click);
             Invalidate();
             if (MutedToggled != null) MutedToggled(this, EventArgs.Empty);
         }
 
-        protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnEnabledChanged(EventArgs e) {
+            if (!Enabled) {
+                pressed = false;
+                hovered = false;
+                ClearPending();
+                pressDepth.Snap(0f);
+            }
+            Cursor = Enabled ? NativeCursors.Hand : Cursors.Default;
+            Invalidate();
+            base.OnEnabledChanged(e);
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { if (Enabled) { hovered = true; Invalidate(); } base.OnMouseEnter(e); }
         protected override void OnMouseLeave(EventArgs e) {
             hovered = false;
             pressed = false;
@@ -6863,7 +6923,7 @@ namespace AtkBatteryTray {
             base.OnMouseLeave(e);
         }
         protected override void OnMouseDown(MouseEventArgs e) {
-            if (e.Button == MouseButtons.Left && Enabled) {
+            if (e.Button == MouseButtons.Left && Enabled && !isPending) {
                 Focus();
                 pressed = true;
                 pressDepth.SetTarget(1f, SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible);
@@ -6873,7 +6933,7 @@ namespace AtkBatteryTray {
             base.OnMouseDown(e);
         }
         protected override void OnMouseUp(MouseEventArgs e) {
-            bool fire = e.Button == MouseButtons.Left && pressed && Enabled && ClientRectangle.Contains(e.Location);
+            bool fire = e.Button == MouseButtons.Left && pressed && Enabled && !isPending && ClientRectangle.Contains(e.Location);
             pressed = false;
             pressDepth.SetTarget(0f, SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible);
             if (!pressDepth.Settled) EnsureMotion();
@@ -6882,14 +6942,18 @@ namespace AtkBatteryTray {
             if (fire) TriggerToggle();
         }
         protected override void OnKeyDown(KeyEventArgs e) {
-            if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) {
+            if (Enabled && !isPending && (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter)) {
                 e.Handled = true;
                 TriggerToggle();
             }
             base.OnKeyDown(e);
         }
         protected override void Dispose(bool disposing) {
-            if (disposing && motionHandle != null) { SharedMotionDriver.Unsubscribe(motionHandle); motionHandle = null; }
+            if (disposing) {
+                if (motionHandle != null) { SharedMotionDriver.Unsubscribe(motionHandle); motionHandle = null; }
+                pendingTimeoutTimer.Stop();
+                pendingTimeoutTimer.Dispose();
+            }
             base.Dispose(disposing);
         }
 
@@ -6906,7 +6970,7 @@ namespace AtkBatteryTray {
                 float lw = Width / scale, lh = Height / scale;
                 if (lw <= 8f || lh <= 8f) return;
 
-                float sinkY = PressDepthPixels;
+                float sinkY = Enabled ? PressDepthPixels : 0f;
                 var wellRect = new RectangleF(1f, 2f, lw - 2f, lh - 3f);
                 var capRect = new RectangleF(1f, 1f + sinkY, lw - 2f, lh - 3.2f);
 
@@ -6916,20 +6980,30 @@ namespace AtkBatteryTray {
                 }
 
                 Color muteAmber = Color.FromArgb(234, 88, 12);
+                Color pendingGold = Color.FromArgb(245, 158, 11);
                 Color activeGreen = ThemePalette.LevelColor(90, dark);
-                Color capFill = VisualDesign.HighContrast
-                    ? (isMuted ? SystemColors.Highlight : SystemColors.Window)
-                    : (isMuted
-                        ? ThemePalette.Blend(palette.RaisedSurface, muteAmber, dark ? 44 : 26)
-                        : (hovered ? ThemePalette.Blend(palette.RaisedSurface, palette.Foreground, dark ? 14 : 8) : palette.RaisedSurface));
-                if (!VisualDesign.HighContrast && sinkY > 0.1f) {
+                Color capFill;
+                if (VisualDesign.HighContrast) {
+                    capFill = (Enabled && isMuted) ? SystemColors.Highlight : SystemColors.Window;
+                } else if (!Enabled) {
+                    capFill = ThemePalette.Blend(palette.Card, palette.RaisedSurface, 45);
+                } else if (isPending) {
+                    capFill = ThemePalette.Blend(palette.RaisedSurface, pendingGold, dark ? 22 : 14);
+                } else if (isMuted) {
+                    capFill = ThemePalette.Blend(palette.RaisedSurface, muteAmber, dark ? 44 : 26);
+                } else {
+                    capFill = hovered ? ThemePalette.Blend(palette.RaisedSurface, palette.Foreground, dark ? 14 : 8) : palette.RaisedSurface;
+                }
+                if (!VisualDesign.HighContrast && Enabled && sinkY > 0.1f) {
                     capFill = ThemePalette.Blend(capFill, Color.Black, (int)Math.Round(18 * (sinkY / 2.0f)));
                 }
                 CompactRenderer.Fill(g, capRect, capFill, 6.5f);
 
                 Color borderCol = VisualDesign.HighContrast
-                    ? SystemColors.WindowText
-                    : (isMuted ? Color.FromArgb(dark ? 195 : 175, muteAmber) : palette.Border);
+                    ? (Enabled ? SystemColors.WindowText : SystemColors.GrayText)
+                    : (!Enabled ? Color.FromArgb(dark ? 90 : 80, palette.Border)
+                        : isPending ? Color.FromArgb(dark ? 160 : 145, pendingGold)
+                        : isMuted ? Color.FromArgb(dark ? 195 : 175, muteAmber) : palette.Border);
                 using (var p = VisualDesign.RoundRect(capRect.X, capRect.Y, capRect.Width, capRect.Height, 6.5f))
                 using (var pen = new Pen(borderCol, 1f)) g.DrawPath(pen, p);
 
@@ -6937,15 +7011,20 @@ namespace AtkBatteryTray {
                 float ledSz = 6f;
                 var ledRect = new RectangleF(capRect.X + 10f, capRect.Y + (capRect.Height - ledSz) / 2f, ledSz, ledSz);
                 Color ledCol = VisualDesign.HighContrast
-                    ? (isMuted ? SystemColors.HighlightText : SystemColors.WindowText)
-                    : (isMuted ? muteAmber : activeGreen);
+                    ? (!Enabled ? SystemColors.GrayText : isMuted ? SystemColors.HighlightText : SystemColors.WindowText)
+                    : (!Enabled ? Color.FromArgb(120, palette.Muted)
+                        : isPending ? pendingGold
+                        : isMuted ? muteAmber : activeGreen);
                 using (var lb = new SolidBrush(ledCol)) g.FillEllipse(lb, ledRect);
 
+                string displayText = isPending ? "切换中…" : Text; // hygiene:allow-cjk
                 using (CompactRenderer.BeginControlTextSurface(g)) {
                     Color fg = VisualDesign.HighContrast
-                        ? (isMuted ? SystemColors.HighlightText : SystemColors.WindowText)
-                        : (isMuted ? (dark ? Color.FromArgb(255, 224, 200) : Color.FromArgb(154, 52, 18)) : palette.Foreground);
-                    CompactRenderer.DrawLabel(g, Text, new RectangleF(ledRect.Right + 6f, capRect.Y, Math.Max(20f, capRect.Width - 28f), capRect.Height), 11.5f, isMuted, fg, StringAlignment.Near, StringTrimming.EllipsisCharacter);
+                        ? (!Enabled ? SystemColors.GrayText : isMuted ? SystemColors.HighlightText : SystemColors.WindowText)
+                        : (!Enabled ? palette.Muted
+                            : isPending ? palette.Foreground
+                            : isMuted ? (dark ? Color.FromArgb(255, 224, 200) : Color.FromArgb(154, 52, 18)) : palette.Foreground);
+                    CompactRenderer.DrawLabel(g, displayText, new RectangleF(ledRect.Right + 6f, capRect.Y, Math.Max(20f, capRect.Width - 28f), capRect.Height), 11.5f, Enabled && isMuted && !isPending, fg, StringAlignment.Near, StringTrimming.EllipsisCharacter);
                 }
                 if (Focused && ShowFocusCues) {
                     CompactRenderer.Outline(g, new RectangleF(0.5f, 0.5f, lw - 1f, lh - 1f), palette.Accent, 1f);

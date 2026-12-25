@@ -427,10 +427,18 @@ namespace MyFinderSkinWidget {
             return ConsoleRegion.None;
         }
 
-        internal static int VolumeAt(float x, int variantRank) {
+        internal static bool TryVolumeAt(float x, int variantRank, out int volume) {
+            volume = 0;
             RectangleF r = Bounds(ConsoleRegion.Fader, variantRank);
+            if (r.IsEmpty || r.Width <= 20f) return false;
             float t = SkinAnimationMath.Clamp01((x - r.X - 10f) / (r.Width - 20f));
-            return Math.Max(0, Math.Min(100, (int)Math.Round(t * 100f / DetentStep) * DetentStep));
+            volume = Math.Max(0, Math.Min(100, (int)Math.Round(t * 100f / DetentStep) * DetentStep));
+            return true;
+        }
+
+        internal static int VolumeAt(float x, int variantRank) {
+            int volume;
+            return TryVolumeAt(x, variantRank, out volume) ? volume : 0;
         }
 
         internal static void Paint(Graphics g, SizeF size, CompanionViewState state, int variantRank, int? previewVolume, ConsoleRegion pressed) {

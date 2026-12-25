@@ -30,8 +30,8 @@ static partial class SkinWidgetTests {
         };
         if (tier != "free") {
             snap.SupporterSession = new ApiSupporterSession {
-                Tier = tier, Ticket = new string('a', 32), Pid = 1234, RemainingSeconds = 300,
-                ExpiresAtUtc = DateTime.UtcNow.AddSeconds(300).ToString("o"), ReceivedAtStopwatch = Stopwatch.GetTimestamp()
+                Tier = tier, Ticket = new string('a', 32), Pid = 1234, VerifiedServerPid = 1234, HostVerified = true, RemainingSeconds = 300,
+                ExpiresAtUtc = DateTime.UtcNow.AddSeconds(300).ToString("o"), ReceivedAtUtc = DateTime.UtcNow, ReceivedAtStopwatch = Stopwatch.GetTimestamp()
             };
         }
         return snap;
@@ -99,6 +99,17 @@ static partial class SkinWidgetTests {
             forged = CompanionSnapshot("trial", 60, false, true);
             forged.SupporterSession.RemainingSeconds = 0;
             Check(CompanionEntitlement.Resolve(id, forged, ApiConnectionState.Connected, DateTime.UtcNow).VariantRank == 0, id + " drops to free when the trial runs out");
+
+            // P1-2: unverified ticket, PID mismatch, and zero paid grace margin all fail closed
+            forged = CompanionSnapshot("founder", 60, false, true);
+            forged.SupporterSession.HostVerified = false;
+            Check(CompanionEntitlement.Resolve(id, forged, ApiConnectionState.Connected, DateTime.UtcNow).VariantRank == 0, id + " rejects unverified host ticket");
+            forged = CompanionSnapshot("trial", 60, false, true);
+            forged.SupporterSession.Pid = 9999;
+            Check(CompanionEntitlement.Resolve(id, forged, ApiConnectionState.Connected, DateTime.UtcNow).VariantRank == 0, id + " rejects trial with mismatched server PID");
+            forged = CompanionSnapshot("founder", 60, false, true);
+            forged.SupporterSession.ExpiresAtUtc = DateTime.UtcNow.AddSeconds(-1).ToString("o");
+            Check(CompanionEntitlement.Resolve(id, forged, ApiConnectionState.Connected, DateTime.UtcNow).VariantRank == 0, id + " enforces strict expiry with zero 5-minute grace margin");
         }
 
         string path = Path.Combine(outputDir, "companion-tamper.json");
@@ -373,6 +384,25 @@ static partial class SkinWidgetTests {
             Check(console.PreviewVolume == 100, "the fader holds its position until the main app confirms");
             console.OnActionFinished(false);
             Check(!console.PreviewVolume.HasValue, "a refused action returns the fader to the real volume");
+
+            // P1-3: offline state disables acoustic-console mute/mic/volume controls
+            actions.Clear();
+            console.UpdateState(new CompanionViewState { Connection = ApiConnectionState.Offline, Snapshot = CompanionSnapshot("coffee", 60, false, true) });
+            click(40, 30, 40, 30);
+            click(120, 30, 120, 30);
+            Check(actions.Count == 0, "P1-3 offline acoustic-console blocks mute/mic actions");
+
+            // P2-4: tier downgrade mid-fader-drag cancels drag cleanly and NEVER submits 0% volume
+            actions.Clear();
+            console.UpdateState(CompanionState("coffee"));
+            Func<float, float, IntPtr> lpos = delegate(float px, float py) { return new IntPtr(((int)(py * console.DpiScale) << 16) | ((int)(px * console.DpiScale) & 0xFFFF)); };
+            SendMessage(console.Handle, 0x0201, new IntPtr(1), lpos(180, 80));
+            Check(console.PreviewVolume.HasValue, "fader drag started in coffee tier");
+            console.UpdateState(CompanionState("free"));
+            SendMessage(console.Handle, 0x0202, IntPtr.Zero, lpos(220, 80));
+            Check(actions.Count == 0 && !console.PreviewVolume.HasValue, "P2-4 tier downgrade mid-drag cancels fader without submitting 0% volume");
+            int volOut;
+            Check(!ConsoleRenderer.TryVolumeAt(200, 0, out volOut), "P2-4 TryVolumeAt rejects empty fader rect in free tier");
             console.AllowClose();
         }
         using (var pixel = new PixelCompanionWindow(null, new CompanionSettings { Id = CompanionIds.Pixel })) {
@@ -410,15 +440,122 @@ static partial class SkinWidgetTests {
         }) { IsBackground = true };
         server.Start();
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        int selfPid = Process.GetCurrentProcess().Id;
+        var activeSessionField = typeof(LocalApiClient).GetField("activeSession", BindingFlags.Instance | BindingFlags.NonPublic);
         using (var client = new LocalApiClient(Path.Combine(outputDir, "no-such-session.json"))) {
             Check(!client.TryPostAudioAction("mute_toggle", null), "no request is sent without a verified session");
-            typeof(LocalApiClient).GetField("activeSession", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(client, new ApiSessionInfo { Port = port, Token = "test-token" });
-            Check(client.TryPostAudioAction("set_volume", 35), "client treats HTTP 200 as accepted");
+            // P1-1: missing audioToken refuses without connecting
+            activeSessionField.SetValue(client, new ApiSessionInfo { Port = port, Pid = selfPid, Token = "ro-token", AudioToken = null });
+            Check(!client.TryPostAudioAction("mute_toggle", null), "P1-1 client refuses audio action when audioToken is absent");
+            // P1-3: mismatched port owner PID refuses without connecting and clears activeSession
+            activeSessionField.SetValue(client, new ApiSessionInfo { Port = port, Pid = selfPid + 99999, Token = "ro-token", AudioToken = "test-audio-token" });
+            Check(!client.TryPostAudioAction("mute_toggle", null) && activeSessionField.GetValue(client) == null, "P1-3 client refuses mismatched PID before sending credentials and clears session");
+            // Valid PID + dedicated audioToken succeeds
+            activeSessionField.SetValue(client, new ApiSessionInfo { Port = port, Pid = selfPid, Token = "ro-token", AudioToken = "test-audio-token" });
+            Check(client.TryPostAudioAction("set_volume", 35), "client treats HTTP 200 as accepted when PID and audioToken match");
         }
         server.Join(2000);
         listener.Stop();
-        Check(request.StartsWith("POST /api/v1/audio-action HTTP/1.1\r\n", StringComparison.Ordinal) && request.Contains("Host: 127.0.0.1:" + port + "\r\n") && request.Contains("Authorization: Bearer test-token\r\n")
+        Check(request != null && request.StartsWith("POST /api/v1/audio-action HTTP/1.1\r\n", StringComparison.Ordinal) && request.Contains("Host: 127.0.0.1:" + port + "\r\n") && request.Contains("Authorization: Bearer test-audio-token\r\n")
+            && request.IndexOf("ro-token", StringComparison.Ordinal) < 0
             && request.Contains("Content-Type: application/json\r\n") && request.IndexOf("Origin", StringComparison.OrdinalIgnoreCase) < 0 && request.IndexOf("Referer", StringComparison.OrdinalIgnoreCase) < 0
-            && request.EndsWith("{\"action\":\"set_volume\",\"volume\":35}", StringComparison.Ordinal), "client sends the exact strict request shape");
+            && request.EndsWith("{\"action\":\"set_volume\",\"volume\":35}", StringComparison.Ordinal), "client sends the exact strict request shape with dedicated audioToken");
+
+        // P1-2 & P1-3: verify-ticket uses read-only token, re-verifies PID, and fails closed on valid=false or PID mismatch
+        var vListener = new TcpListener(IPAddress.Loopback, 0);
+        vListener.Start();
+        string verifyReq = null;
+        var vServer = new Thread(delegate() {
+            using (var tcp = vListener.AcceptTcpClient())
+            using (var stream = tcp.GetStream()) {
+                byte[] buf = new byte[4096];
+                var text = new StringBuilder();
+                while (!text.ToString().EndsWith("}", StringComparison.Ordinal)) {
+                    int n = stream.Read(buf, 0, buf.Length);
+                    if (n <= 0) break;
+                    text.Append(Encoding.ASCII.GetString(buf, 0, n));
+                }
+                verifyReq = text.ToString();
+                byte[] reply = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: 14\r\nConnection: close\r\n\r\n{\"valid\":true}");
+                stream.Write(reply, 0, reply.Length);
+            }
+        }) { IsBackground = true };
+        vServer.Start();
+        int vPort = ((IPEndPoint)vListener.LocalEndpoint).Port;
+        using (var client = new LocalApiClient(Path.Combine(outputDir, "no-such-session-v.json"))) {
+            var sess = new ApiSessionInfo { Port = vPort, Pid = selfPid, Token = "ro-verify-token" };
+            activeSessionField.SetValue(client, sess);
+            var sup = new ApiSupporterSession {
+                Tier = "founder", Pid = selfPid, Ticket = new string('b', 32),
+                ExpiresAtUnix = 1900000000, ExpiresAtUtc = DateTime.UtcNow.AddHours(1).ToString("o")
+            };
+            Check(client.TryVerifySupporterTicket(sup), "P1-2 TryVerifySupporterTicket accepts valid=true from matching PID host");
+            var mismatchSup = new ApiSupporterSession { Tier = "founder", Pid = selfPid + 1, Ticket = new string('b', 32), ExpiresAtUtc = DateTime.UtcNow.AddHours(1).ToString("o") };
+            Check(!client.TryVerifySupporterTicket(mismatchSup), "P1-2 TryVerifySupporterTicket rejects mismatched ticket PID without hitting socket");
+        }
+        vServer.Join(2000);
+        vListener.Stop();
+        Check(verifyReq != null && verifyReq.StartsWith("POST /api/v1/verify-ticket HTTP/1.1\r\n", StringComparison.Ordinal)
+            && verifyReq.Contains("Authorization: Bearer ro-verify-token\r\n"), "P1-2 verify-ticket sends strict POST with read-only token");
+
+        // P2-2: stale async image load callback is ignored when imageLoadGeneration advances (e.g. ShowDevicePhotos turned off)
+        var settings = new PluginSettings();
+        settings.Normalize();
+        settings.Companions.ForEach(delegate(CompanionSettings c) { c.Enabled = c.Id == CompanionIds.Figurine; });
+        var deferredUi = new Queue<Action>();
+        var imgListener = new TcpListener(IPAddress.Loopback, 0);
+        imgListener.Start();
+        string staleImgDir = Path.Combine(outputDir, "stale-img-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(staleImgDir);
+        string stalePng = Path.Combine(staleImgDir, "dev.png");
+        using (var bmp = new Bitmap(64, 64, PixelFormat.Format32bppArgb)) {
+            using (var g = Graphics.FromImage(bmp)) g.Clear(Color.DeepSkyBlue);
+            bmp.Save(stalePng, ImageFormat.Png);
+        }
+        var imgServed = new ManualResetEventSlim(false);
+        var imgServer = new Thread(delegate() {
+            using (var tcp = imgListener.AcceptTcpClient())
+            using (var stream = tcp.GetStream()) {
+                byte[] buf = new byte[4096];
+                stream.Read(buf, 0, buf.Length);
+                string escaped = stalePng.Replace("\\", "\\\\");
+                string body = "{\"path\":\"" + escaped + "\"}";
+                byte[] reply = Encoding.UTF8.GetBytes("HTTP/1.1 200 OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: " + Encoding.UTF8.GetByteCount(body) + "\r\nConnection: close\r\n\r\n" + body);
+                stream.Write(reply, 0, reply.Length);
+                imgServed.Set();
+            }
+        }) { IsBackground = true };
+        imgServer.Start();
+        int imgPort = ((IPEndPoint)imgListener.LocalEndpoint).Port;
+        try {
+            using (var client = new LocalApiClient(Path.Combine(outputDir, "no-such-session-img.json")))
+            using (var host = new CompanionHost(null, delegate { return client; }, delegate(Action a) { lock (deferredUi) deferredUi.Enqueue(a); return true; })) {
+                activeSessionField.SetValue(client, new ApiSessionInfo { Port = imgPort, Pid = selfPid, Token = "ro-img-token" });
+                host.ApplySettings(settings);
+                var snapOn = CompanionSnapshot("founder", 80, false, true);
+                snapOn.VisualPreferences.ShowDevicePhotos = true;
+                host.UpdateState(snapOn, ApiConnectionState.Connected);
+                Check(imgServed.Wait(2000), "P2-2 mock image path server responded");
+                PumpUntil(delegate { lock (deferredUi) return deferredUi.Count > 0; }, 2000);
+                // Turn off ShowDevicePhotos BEFORE the stale async callback executes on UI thread
+                var snapOff = CompanionSnapshot("founder", 80, false, true);
+                snapOff.VisualPreferences.ShowDevicePhotos = false;
+                host.UpdateState(snapOff, ApiConnectionState.Connected);
+                while (true) {
+                    Action next;
+                    lock (deferredUi) {
+                        if (deferredUi.Count == 0) break;
+                        next = deferredUi.Dequeue();
+                    }
+                    next();
+                }
+                var fig = (FigurineWindow)host.Find(CompanionIds.Figurine);
+                Check(fig != null && fig.ImageSignature.Length == 0, "P2-2 stale async image load callback discarded after ShowDevicePhotos disabled");
+            }
+        } finally {
+            imgServer.Join(1000);
+            imgListener.Stop();
+            if (Directory.Exists(staleImgDir)) Directory.Delete(staleImgDir, true);
+        }
     }
 }

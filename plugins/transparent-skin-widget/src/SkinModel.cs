@@ -109,9 +109,11 @@ namespace MyFinderSkinWidget {
         [DataMember(Name = "style")] public string Style = "";
         [DataMember(Name = "pid")] public int Pid;
 
-        // Local monotonic anchor captured when the SSE snapshot arrived (never serialized).
+        // Local monotonic anchor & host-verification state captured when the SSE snapshot arrived (never serialized).
         internal DateTime ReceivedAtUtc = DateTime.MinValue;
         internal long ReceivedAtStopwatch;
+        internal int VerifiedServerPid;
+        internal bool HostVerified;
 
         [OnDeserializing]
         void OnDeserializing(StreamingContext context) {
@@ -126,6 +128,9 @@ namespace MyFinderSkinWidget {
             Style = "";
             Pid = 0;
             ReceivedAtUtc = DateTime.MinValue;
+            ReceivedAtStopwatch = 0;
+            VerifiedServerPid = 0;
+            HostVerified = false;
         }
     }
 
@@ -1436,6 +1441,14 @@ namespace MyFinderSkinWidget {
             return "典藏试装 · " + mm + ":" + ss;
         }
 
+        internal const double MaxPaidTicketLifetimeSeconds = 12.0 * 3600.0;
+        internal static Func<long> StopwatchTimestampProvider;
+
+        static long CurrentStopwatchTimestamp() {
+            var provider = StopwatchTimestampProvider;
+            return provider != null ? provider() : System.Diagnostics.Stopwatch.GetTimestamp();
+        }
+
         internal static bool HasValidMemoryTicket(ApiSnapshot snapshot, DateTime nowUtc, out string tier, out int remainingSeconds, out string badgeText) {
             string memberNo;
             int rank;
@@ -1453,14 +1466,28 @@ namespace MyFinderSkinWidget {
             string rawTier = (sess.Tier ?? "").Trim().ToLowerInvariant();
             if (rawTier != "supporter" && rawTier != "coffee" && rawTier != "founder" && rawTier != "trial") return false;
             if (String.IsNullOrWhiteSpace(sess.Ticket) || sess.Ticket.Trim().Length < 16) return false;
+            // All non-free tiers (including trial) require host ticket verification and strict PID binding to the verified listener.
+            if (!sess.HostVerified || sess.Pid <= 0 || sess.VerifiedServerPid <= 0 || sess.Pid != sess.VerifiedServerPid) return false;
 
             DateTime expiresUtc = DateTime.MinValue;
             bool hasExpiry = !String.IsNullOrWhiteSpace(sess.ExpiresAtUtc)
                 && DateTime.TryParse(sess.ExpiresAtUtc, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out expiresUtc);
+            if (!hasExpiry) return false;
 
             if (rawTier == "supporter" || rawTier == "coffee" || rawTier == "founder") {
-                // Fail closed when expiresAtUtc is missing or unparseable, or when PID is absent.
-                if (!hasExpiry || sess.Pid <= 0 || nowUtc > expiresUtc.AddMinutes(5)) return false;
+                // No grace margin past expiresAtUtc, plus monotonic Stopwatch ceiling to block system clock rollback attacks.
+                if (nowUtc > expiresUtc) return false;
+                if (sess.ReceivedAtStopwatch > 0 && System.Diagnostics.Stopwatch.Frequency > 0) {
+                    long swNow = CurrentStopwatchTimestamp();
+                    double monoElapsed = Math.Max(0.0, (double)(swNow - sess.ReceivedAtStopwatch) / System.Diagnostics.Stopwatch.Frequency);
+                    double maxLifetime = MaxPaidTicketLifetimeSeconds;
+                    if (sess.ReceivedAtUtc != DateTime.MinValue) {
+                        double initialWindow = (expiresUtc - sess.ReceivedAtUtc).TotalSeconds;
+                        if (initialWindow <= 0.0) return false;
+                        maxLifetime = Math.Min(maxLifetime, initialWindow);
+                    }
+                    if (monoElapsed > maxLifetime) return false;
+                }
                 tier = rawTier;
                 tierRank = TierRank(rawTier);
                 memberNo = SkinSecurity.SanitizeUntrustedText(sess.MemberNo ?? "", 16);
@@ -1468,10 +1495,9 @@ namespace MyFinderSkinWidget {
             }
 
             // Trial tier: enforce strict monotonic Stopwatch countdown plus wall-clock cap (immune to rollback).
-            if (!hasExpiry) return false;
             int rem = Math.Max(0, sess.RemainingSeconds);
             if (sess.ReceivedAtStopwatch > 0 && System.Diagnostics.Stopwatch.Frequency > 0) {
-                long swNow = System.Diagnostics.Stopwatch.GetTimestamp();
+                long swNow = CurrentStopwatchTimestamp();
                 double monoElapsed = Math.Max(0.0, (double)(swNow - sess.ReceivedAtStopwatch) / System.Diagnostics.Stopwatch.Frequency);
                 rem = Math.Max(0, rem - (int)Math.Floor(monoElapsed));
             } else if (sess.ReceivedAtUtc != DateTime.MinValue) {

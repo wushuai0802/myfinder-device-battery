@@ -96,7 +96,9 @@ namespace MyFinderSkinWidget {
 
         internal static CompanionEntitlement Resolve(string id, ApiSnapshot snapshot, ApiConnectionState connection, DateTime nowUtc) {
             var result = new CompanionEntitlement { TrialBadge = "" };
-            if (connection != ApiConnectionState.Connected) return result;
+            if (connection != ApiConnectionState.Connected || snapshot == null || snapshot.SupporterSession == null) return result;
+            var sess = snapshot.SupporterSession;
+            if (!sess.HostVerified || sess.Pid <= 0 || sess.VerifiedServerPid <= 0 || sess.Pid != sess.VerifiedServerPid) return result;
             string tier, badge, memberNo;
             int rank, remaining;
             if (!SkinEntitlementGate.HasValidMemoryTicket(snapshot, nowUtc, out tier, out rank, out remaining, out badge, out memberNo)) return result;

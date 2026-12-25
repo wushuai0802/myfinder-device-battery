@@ -20,10 +20,43 @@ def _sample_valid_family(
     pid: str = "AA01",
     interface: int | None = 2,
     product_string: str | None = None,
+    passive: bool = True,
 ) -> dict:
     dev = {"vendorId": vid, "productId": pid, "name": "Sample Mouse"}
     if product_string is not None:
         dev["productString"] = product_string
+    if passive:
+        reports = {"input": {"id": "0B", "length": 64}}
+        reads = [
+            {
+                "name": "battery",
+                "transport": "listen",
+                "timeoutMs": 300,
+                "maxReads": 8,
+                "reply": {
+                    "match": [{"at": 0, "eq": "0B"}, {"at": 1, "eq": "13"}],
+                    "percent": {"at": 18, "min": 1, "max": 100},
+                },
+            }
+        ]
+    else:
+        reports = {
+            "input": {"id": "0B", "length": 64},
+            "output": {"id": "0B", "length": 64},
+        }
+        reads = [
+            {
+                "name": "battery",
+                "transport": "output",
+                "request": "0B 13 00",
+                "timeoutMs": 300,
+                "maxReads": 8,
+                "reply": {
+                    "match": [{"at": 0, "eq": "0B"}, {"at": 1, "eq": "13"}],
+                    "percent": {"at": 18, "min": 1, "max": 100},
+                },
+            }
+        ]
     doc = {
         "schema": 1,
         "id": family_id,
@@ -39,23 +72,8 @@ def _sample_valid_family(
         },
         "devices": [dev],
         "collections": [{"usagePage": "FFA0", "usage": "0002"}],
-        "reports": {
-            "input": {"id": "0B", "length": 64},
-            "output": {"id": "0B", "length": 64},
-        },
-        "reads": [
-            {
-                "name": "battery",
-                "transport": "output",
-                "request": "0B 13 00",
-                "timeoutMs": 300,
-                "maxReads": 8,
-                "reply": {
-                    "match": [{"at": 0, "eq": "0B"}, {"at": 1, "eq": "13"}],
-                    "percent": {"at": 18, "min": 1, "max": 100},
-                },
-            }
-        ],
+        "reports": reports,
+        "reads": reads,
     }
     if interface is not None:
         doc["interface"] = interface
@@ -162,28 +180,71 @@ class CommunityContributionsValidatorTests(unittest.TestCase):
             _, errs = vcc.validate_families_dir(Path(tmp))
             self.assertTrue(any("transport" in e for e in errs), f"Got errors: {errs}")
 
-    def test_family_rejects_vid_pid_interface_product_string_collision(self) -> None:
+    def test_family_rejects_vid_pid_product_string_collision_even_across_interfaces(self) -> None:
         with tempfile.TemporaryDirectory(prefix="wp11-fam-dup-") as tmp:
             doc_a = _sample_valid_family("fam_a", "363C", "AA01", interface=2, product_string="G04 Pro")
-            doc_b = _sample_valid_family("fam_b", "363C", "AA01", interface=2, product_string="g04 pro")
+            doc_b = _sample_valid_family("fam_b", "363C", "AA01", interface=3, product_string="g04 pro")
             (Path(tmp) / "fam_a.json").write_text(json.dumps(doc_a), encoding="utf-8")
             (Path(tmp) / "fam_b.json").write_text(json.dumps(doc_b), encoding="utf-8")
             _, errs = vcc.validate_families_dir(Path(tmp))
             self.assertTrue(any("conflicts with" in e for e in errs), f"Got errors: {errs}")
 
-    def test_family_allows_same_vid_pid_with_distinct_product_string_or_interface(self) -> None:
+    def test_family_allows_same_vid_pid_with_distinct_product_string(self) -> None:
         with tempfile.TemporaryDirectory(prefix="wp11-fam-ok-") as tmp:
             doc_a = _sample_valid_family("fam_a", "363C", "AA01", interface=2, product_string="Model A")
             doc_b = _sample_valid_family("fam_b", "363C", "AA01", interface=2, product_string="Model B")
-            doc_c = _sample_valid_family("fam_c", "363C", "AA01", interface=3, product_string="Model A")
             (Path(tmp) / "fam_a.json").write_text(json.dumps(doc_a), encoding="utf-8")
             (Path(tmp) / "fam_b.json").write_text(json.dumps(doc_b), encoding="utf-8")
-            (Path(tmp) / "fam_c.json").write_text(json.dumps(doc_c), encoding="utf-8")
             count, errs = vcc.validate_families_dir(Path(tmp))
-            self.assertEqual(count, 3)
+            self.assertEqual(count, 2)
             self.assertEqual(errs, [])
 
-    def test_family_enforces_rate_gate_and_timeout_floors(self) -> None:
+    def test_family_blocks_unaudited_and_tampered_active_hid_frames(self) -> None:
+        # 1. Brand-new community family with active output query frame must be blocked
+        with tempfile.TemporaryDirectory(prefix="wp13-fam-active-new-") as tmp:
+            doc = _sample_valid_family("new_community_active", passive=False)
+            (Path(tmp) / "new_community_active.json").write_text(json.dumps(doc), encoding="utf-8")
+            _, errs = vcc.validate_families_dir(Path(tmp))
+            self.assertTrue(
+                any("unaudited active HID query/wake-up frame" in e for e in errs),
+                f"Expected unaudited active frame rejection, got: {errs}",
+            )
+
+        # 2. Tampering 1 byte of an audited built-in active family must be blocked
+        with tempfile.TemporaryDirectory(prefix="wp13-fam-active-tamper-") as tmp:
+            builtin_path = vcc.BUILTIN_FAMILIES_DIR / "ajazz_aj200.json"
+            doc = json.loads(builtin_path.read_text(encoding="utf-8"))
+            req_bytes = doc["reads"][0]["request"].split()
+            req_bytes[-1] = "FF" if req_bytes[-1].upper() != "FF" else "FE"
+            doc["reads"][0]["request"] = " ".join(req_bytes)
+            (Path(tmp) / "ajazz_aj200.json").write_text(json.dumps(doc), encoding="utf-8")
+            _, errs = vcc.validate_families_dir(Path(tmp))
+            self.assertTrue(
+                any("active HID query/wake-up frame modified" in e for e in errs),
+                f"Expected modified active frame rejection, got: {errs}",
+            )
+
+        # 3. Adding an unaudited wake-up prelude to an audited family must be blocked
+        with tempfile.TemporaryDirectory(prefix="wp13-fam-prelude-tamper-") as tmp:
+            builtin_path = vcc.BUILTIN_FAMILIES_DIR / "ajazz_aj200.json"
+            doc = json.loads(builtin_path.read_text(encoding="utf-8"))
+            doc["reads"][0]["prelude"] = ["0B 99 01"]
+            (Path(tmp) / "ajazz_aj200.json").write_text(json.dumps(doc), encoding="utf-8")
+            _, errs = vcc.validate_families_dir(Path(tmp))
+            self.assertTrue(
+                any("active HID query/wake-up frame modified" in e for e in errs),
+                f"Expected prelude tamper rejection, got: {errs}",
+            )
+
+        # 4. Pure passive listen-only community family still passes
+        with tempfile.TemporaryDirectory(prefix="wp13-fam-passive-ok-") as tmp:
+            doc = _sample_valid_family("community_passive_only", passive=True)
+            (Path(tmp) / "community_passive_only.json").write_text(json.dumps(doc), encoding="utf-8")
+            count, errs = vcc.validate_families_dir(Path(tmp))
+            self.assertEqual(count, 1)
+            self.assertEqual(errs, [])
+
+    def test_family_enforces_poll_execution_budget_and_rate_gate(self) -> None:
         with tempfile.TemporaryDirectory(prefix="wp11-fam-rate-") as tmp:
             bad_rate = _sample_valid_family("fam_fast")
             bad_rate["rate_gate"] = {"min_interval_ms": 100}
@@ -197,6 +258,26 @@ class CommunityContributionsValidatorTests(unittest.TestCase):
             (Path(tmp) / "tight.json").write_text(json.dumps(bad_timeout), encoding="utf-8")
             _, errs = vcc.validate_families_dir(Path(tmp))
             self.assertTrue(any("timeoutMs" in e for e in errs), f"Got errors: {errs}")
+
+        with tempfile.TemporaryDirectory(prefix="wp13-fam-budget-") as tmp:
+            bad_budget = _sample_valid_family("fam_heavy")
+            bad_budget["reads"] = [
+                {
+                    "name": f"r{i}",
+                    "transport": "listen",
+                    "timeoutMs": 3000,
+                    "maxReads": 40,
+                    "reply": {
+                        "match": [{"at": 0, "eq": "0B"}],
+                        "percent": {"at": 18, "min": 1, "max": 100},
+                    },
+                }
+                for i in range(4)
+            ]
+            (Path(tmp) / "fam_heavy.json").write_text(json.dumps(bad_budget), encoding="utf-8")
+            _, errs = vcc.validate_families_dir(Path(tmp))
+            self.assertTrue(any("combined polling execution budget" in e for e in errs), f"Got errors: {errs}")
+            self.assertTrue(any("combined maxReads budget" in e for e in errs), f"Got errors: {errs}")
 
     def test_skin_v12_valid_passes(self) -> None:
         with tempfile.TemporaryDirectory(prefix="wp11-skin-ok-") as tmp:
@@ -236,6 +317,41 @@ class CommunityContributionsValidatorTests(unittest.TestCase):
             _, errs = vcc.validate_skins_dir(Path(tmp))
             self.assertTrue(any("canvas.width" in e for e in errs), f"Got errors: {errs}")
             self.assertTrue(any("canvas.background" in e for e in errs), f"Got errors: {errs}")
+
+    def test_skin_v12_rejects_non_finite_floats_bad_src_segments_and_schemes(self) -> None:
+        # 1. Non-finite floats (NaN / Infinity) rejected directly in validate_skin_document
+        for bad_val in (float("nan"), float("inf"), float("-inf")):
+            doc = _sample_valid_skin()
+            doc["canvas"]["gradientAngle"] = bad_val
+            doc["deviceTemplate"][0]["x"] = bad_val
+            _, errs = vcc.validate_skin_document(doc, "nonfinite.json")
+            self.assertTrue(any("canvas.gradientAngle" in e for e in errs), f"Got errors: {errs}")
+            self.assertTrue(any("deviceTemplate[0].x" in e for e in errs), f"Got errors: {errs}")
+
+        # 2. Unsafe relative asset path segments aligned with SkinModel.cs
+        bad_srcs = [
+            "a//b.png",
+            "./icon.png",
+            "CON.png",
+            "sub/nul.png",
+            "dir./icon.png",
+            "icon.png:stream",
+            "sub /icon.png",
+        ]
+        for bad_src in bad_srcs:
+            with self.subTest(src=bad_src):
+                doc = _sample_valid_skin()
+                doc["deviceTemplate"].append({"type": "image", "src": bad_src})
+                _, errs = vcc.validate_skin_document(doc, "badsrc.json")
+                self.assertTrue(any(".src" in e for e in errs), f"Expected src rejection for {bad_src}, got {errs}")
+
+        # 3. Extended URI schemes rejected
+        for scheme_str in ("ftp://evil/x", "ws://127.0.0.1/x", "data:image/svg+xml,<svg/>", "ms-msdt:/id", "blob:https://x"):
+            with self.subTest(scheme=scheme_str):
+                doc = _sample_valid_skin()
+                doc["description"] = scheme_str
+                _, errs = vcc.validate_skin_document(doc, "badscheme.json")
+                self.assertTrue(errs, f"Expected scheme rejection for {scheme_str}")
 
 
 if __name__ == "__main__":

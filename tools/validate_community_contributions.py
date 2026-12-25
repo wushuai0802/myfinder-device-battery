@@ -19,7 +19,9 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -92,7 +94,76 @@ RATE_GATE_MIN_INTERVAL_MS = 1000
 RATE_GATE_MIN_SECONDS = 1.0
 RATE_GATE_MAX_PER_MINUTE = 60
 ACTIVE_READ_MIN_TIMEOUT_MS = 50
+ACTIVE_READ_MAX_TIMEOUT_MS = family_spec.MAX_TIMEOUT_MS
 ACTIVE_READ_MAX_READS = family_spec.MAX_READS
+MAX_FAMILY_POLL_BUDGET_MS = 10000
+MAX_FAMILY_TOTAL_READS = 128
+
+# Deterministic SHA-256 baseline of audited active outbound HID frames across the 59 built-in
+# active families (out of 64 built-in families; the remaining 5 are passive listen-only).
+# Any newly added or modified outbound query/gate/prelude/DPI frame outside this baseline is
+# blocked until a maintainer manually audits the protocol evidence and refreshes this table.
+AUDITED_ACTIVE_FAMILY_FINGERPRINTS: dict[str, str] = {
+    "ajazz_aj200": "87a03bf514d7312adb108f65d0ae8debbf0ac92bc36b7ef473f9a0c32cd164b3",
+    "akko_ff1c": "46e561b7a9c67564b53877671f82821676254be0eaef460a1896bc5cb0aef819",
+    "alienware_aw610m": "bac86b7cba5585eb21f308d417d87f881148331e63321b21acf040d2990b529b",
+    "asus_rog_falchion": "ca70e9e57efec8b95e93ec8840ddfd4822947a459042b8e8b8306c0ba3b4c369",
+    "asus_rog_keyboard": "a56a602036498cf2756dde388e53cdcd11868e0e699d484b98789b52f4dbe2f0",
+    "atk_z87_ff1c": "d45adf536f06966f47b4bef440ec63d7b1df58007c123160469b818b0cb0e01a",
+    "aula_headset_38a6": "fe3e928000899440127192968769047995a5d0f58b613e065bb9950a0223fcd8",
+    "aula_x5": "db9a8898a62a14a3313992f8415320d9a77de4035b3648b7ae6f88bbbc95eb18",
+    "bytech_916_wired": "c78322670d4bd6772b0054e6c2ba9a538731a977e3e18ceb5b3ae7fa62dc960e",
+    "bytech_mouse_uni": "0eb4b9502d43141a239e3aa5d8752949908635556927b00ccf5f6e483917683b",
+    "cherry_evision_ff1c": "3f009deb9a4e2575d931314afbb09abde41651cbdb7b45121d38207af0eb37d6",
+    "cherry_m50": "e6e33d7b4ce34b7c00574ef1a09335c6b63e9ce28dec462d105847d812e2d4ce",
+    "cherry_mx2s_ff1c": "9d1473d5d3118670768af72259ee0b40453318218711b69b98c64128a07b2649",
+    "cherry_mx3s_ff1c": "5126bc20c9beb20f20689aa649e74f5f04dd089cdbf47bf7a10b251626c3c0f6",
+    "crociris_x7": "338b1e552e9e5ca6fca4f0fa0117bc66c9f2e5636d09ce26b8d77545f3a5807c",
+    "dareu_jm_24g": "28f199924d5610bcfa53aade6aaf6418e912d416edd62efa8cd4816f7ccad43f",
+    "darmoshark_n5_wired": "dc0e2fe0bd6ccde8ac6c091a1e492f385175b4261ccac70e65b2e72b557a6a38",
+    "delux_m800_pro": "eef83d427d85f89a408d3f24f30facb611be7d5f88ed175b6da0fdbb33421750",
+    "epos_h3pro_dongle": "8ef155d22b322c9ff6962574731018f011f3ddd532a188df5ef0ab1486b8e868",
+    "epos_h3pro_wired": "afc00468ea784784340e16a5c5177cccdc904c994755b0ea32c049d005da4cc1",
+    "eweadn_beiyin": "ae79a49f3ba50353d5eff49fe65b6a4758b50144e815beeeef331cf45898ebcc",
+    "eweadn_wired_identify": "8aff8744e1597f94415f9c17f8489654873ca738d622509b52ea1be03de2a957",
+    "fifine_ht6": "cbf0d918529d9fe602a49c0b29ee8e065175a4013c9f2a9155664206cdea3914",
+    "glorious_model_o_wireless": "0320ad3c40257fb6fba88eaf70f5f2b92d38d0eedc2aa377947ed5602d836b03",
+    "huawei_cd28s": "e8ff05cf985b840ec24eae6b3d616b38a1664a2643cc74012d8b9d18f2bf3c4d",
+    "inphic_hs6219": "f218915b592ce24358595e2d8d86d024e944fca7a4b93a6b6f08382666b9170a",
+    "keychron_nape_pro_wired": "376e21c2728627abba23c82c3e0360adde22bad915c2659b57226784cdb4eba9",
+    "langtu_keyboard": "fcc8925f637fbb31c5661778845c78867b753f2c38eca0f3ccb5eb934757b9b9",
+    "lofree_flow": "c71003b626dfaacba262573e5ab7e3de6ee5145188213e619d5dcdda14be4e43",
+    "logitech_g325": "075c65135ba8ecf209f3ab4be6e35fa6f0d82947b7a4447b5f1646546bccb532",
+    "machenike_l7_air": "3a856deb3dbd0a1d65b8b2d8637ed2e5c4ef83278efe89643c29501f1763d184",
+    "misiom_aries_pro": "435b11d9b117be3850b329aaf28e9e974c0d711a65d004781659ad54887df1d6",
+    "ninjutso_sora_v3": "dfdcd5a990088d64243b1b19723998aecf0ffa49463b7b99db57101468f0f68b",
+    "raigor_1ea7": "b303563ae636287fc38e59c5b0858ce0491f155334031b4e95ca7f23fbc08cf7",
+    "razer_blackshark_v2_hs_rx": "8502e9c1b2c871c871c3e953fe16f7fad111e60bc536b90ff1b01c53736c2f6f",
+    "razer_blackshark_v2_hs_wired": "5742d875c3104fa5b4984e89c35bb3c151343b849110326a19b0c86cb6dfb00a",
+    "razer_blackshark_v3": "77468079b1d04d9b1ad7ff6171d9144e7d759882bcc5635a84efd930243131e4",
+    "razer_blackshark_v3_pro_rx": "ed7e0e70ef9529c84eac62b8af2ea3177d073436d702464cacbcdc61a68fdd36",
+    "razer_blackshark_v3_pro_xbox_rx": "ba419f2fa6bd4dbefddb750d17938bed58417925ef2422b56f1614fa0e0a031f",
+    "razer_blackshark_v3_wired": "f041a6baa2bd99198b6d53309ce2bb68e4a832b8540ff6362d19829f51be82b7",
+    "razer_blackshark_v3x": "76f56d8967babf62b492af643df45e62c4b55b35dc94468f0a6067c2c600178d",
+    "redragon_m690_pro": "d1d69d5d0aee1c03720fc135d9b8a1d7417a9b80a16a9f931c20c89804dc8129",
+    "rongyuan": "6e4aca2bb63ae6890ef40612e2112c8355068dd1f8f0a98d7a567a2a75760c91",
+    "rongyuan_checksum": "d0fda463d544b5aff00c3df0a4b690b4440cbcea75dd65ecf7a611439546f91f",
+    "rongyuan_mouse": "c6437ea8e03c2cb5804c9d090ba5b62e78d1a13f0f95514f5875b1d5631f6a65",
+    "rongyuan_mouse_gs01": "5f41fbd68af709f5f5708ffffcd57ece268fdfbe954786223b6cacebc058d8fd",
+    "royal_kludge_mg6": "81716f208994ec9061572f0463fc2a42c910eaea5a257dad76e571370a80f4f4",
+    "savage_sg": "73e23a1dec08f995550c0ba1e873db825a0df2033be4f30b3b7e692991d98525",
+    "skn_ultralink_8k": "4ff67d4f867e7678ee5fa80dfcd2bd322bad9641c688cf807cffcfcff2aef9ba",
+    "urx_core75": "218d6f02ea2709cd64241d4358808ddd56d7e192945b6599d72cb99cd08ceea9",
+    "vgn_beiying_wired": "8590d5b251cba1e813c3ceec52b23123f305089c6a4e1b87253948f2a267d9f9",
+    "vgn_ldms": "735979ddc1b8872023cdc9ae1c6f1a33cbcd048980a943890e947bb4d41d3fc7",
+    "vgn_ldms_64": "e40344c58718e0462e3f6c595619586b12819ddb6f8111f77cd049f6142f9dd2",
+    "vgn_v98pro_v3_wired": "96ca62eb1d48f3939ddeddfc8235b43ab3d5b29442652223030b3c7ddf6870c2",
+    "waizowl_ogm_8k": "6f9c9535c9b3c304ab31e5dcc840869b1c7b741f5f59188940014868d1d09816",
+    "xiaomi_gaming2": "55fc2c3e0abcb7668d7d733f8ff5db63b2980c2ae8297bae3f19d8f318bf84f2",
+    "xiberia": "80a6ee9a21fac44a9422ef6939ade9a0182ffafaa1b169be17521da32d145197",
+    "xiberia_actions_4801": "218cd9878a73090fb477232bcd53b19eb29aa2291532bdc3cf6a2ce8e9c2a66d",
+    "xiberia_k03s_c001": "82714d91d2b5f391b52bc1890b2ff9d1821c5b1026a5f28c9f45bfcb7e485592",
+}
 
 # Schema v1.2 strict allowlists (derived from plugins/transparent-skin-widget/skins/skin.schema.json)
 SKIN_TOP_ALLOWED_KEYS = frozenset({
@@ -253,17 +324,31 @@ TOKEN_REF_RE = re.compile(r"\A\$([A-Za-z][A-Za-z0-9_]*)\Z")
 
 SKIN_DANGEROUS_PATTERNS = (
     ("script_tag", re.compile(r"<\s*/?\s*script\b", re.IGNORECASE)),
-    ("javascript_uri", re.compile(r"javascript\s*:", re.IGNORECASE)),
-    ("vbscript_uri", re.compile(r"vbscript\s*:", re.IGNORECASE)),
-    ("data_html_uri", re.compile(r"data\s*:\s*text/html", re.IGNORECASE)),
-    ("external_http_url", re.compile(r"https?://", re.IGNORECASE)),
-    ("file_uri", re.compile(r"file://", re.IGNORECASE)),
+    ("javascript_uri", re.compile(r"\bjavascript\s*:", re.IGNORECASE)),
+    ("vbscript_uri", re.compile(r"\bvbscript\s*:", re.IGNORECASE)),
+    ("data_uri", re.compile(r"\bdata\s*:", re.IGNORECASE)),
+    ("blob_uri", re.compile(r"\bblob\s*:", re.IGNORECASE)),
+    ("about_uri", re.compile(r"\babout\s*:", re.IGNORECASE)),
+    ("mailto_uri", re.compile(r"\bmailto\s*:", re.IGNORECASE)),
+    ("shell_uri", re.compile(r"\b(?:shell|cmd|ms-[a-z0-9-]+)\s*:", re.IGNORECASE)),
+    ("external_uri_scheme", re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://")),
+    ("file_uri", re.compile(r"\bfile\s*:", re.IGNORECASE)),
     ("eval_call", re.compile(r"\beval\s*\(", re.IGNORECASE)),
     ("function_ctor", re.compile(r"\bnew\s+Function\s*\(", re.IGNORECASE)),
     ("path_traversal", re.compile(r"(?:^|[\\/])\.\.(?:[\\/]|$)")),
     ("windows_drive_path", re.compile(r"(?<![A-Za-z0-9_])[A-Za-z]:[\\/]")),
     ("unc_path", re.compile(r"\\\\[^\\\s]+\\")),
 )
+
+WINDOWS_RESERVED_DEVICE_NAMES = frozenset({
+    "CON", "PRN", "AUX", "NUL",
+    "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+    "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+})
+
+SKIN_MAX_RELATIVE_ASSET_PATH_LEN = 180
+SKIN_MAX_EXPANDED_PRIMITIVES = 256
+SKIN_MAX_COLOR_STOPS = 32
 
 SKIN_EXECUTABLE_KEY_PATTERNS = re.compile(
     r"\A(?:on[A-Z]\w*|script|scripts|eval|exec|command|cmd|shell|href|url|srcUrl|externalUrl|code|handler|__proto__|constructor|prototype)\Z",
@@ -281,7 +366,66 @@ def _is_int(val: Any) -> bool:
 
 
 def _is_number(val: Any) -> bool:
-    return type(val) in (int, float)
+    return type(val) in (int, float) and math.isfinite(val)
+
+
+def compute_family_active_frames_fingerprint(family: family_spec.Family) -> str | None:
+    """Return a deterministic SHA-256 hex digest of all active outbound HID frames, or None if passive-only."""
+    active_reads = [
+        {
+            "transport": r.transport,
+            "request": r.request.hex(),
+            "gate": r.gate.request.hex() if r.gate is not None else None,
+            "prelude": [frame.hex() for frame in r.prelude],
+            "sequenceAt": r.sequence_at,
+            "controlFallback": [f"{v:04X}:{pid:04X}" for v, pid in r.control_fallback],
+        }
+        for r in family.reads
+        if r.transport != "listen"
+    ]
+    active_dpi = [
+        {"transport": ex.transport, "request": ex.request.hex()}
+        for ex in (family.dpi.exchanges if family.dpi is not None else ())
+    ]
+    if not active_reads and not active_dpi:
+        return None
+    payload = {
+        "id": family.id,
+        "outputReport": [family.output_report.report_id, family.output_report.length] if family.output_report else None,
+        "featureReport": [family.feature_report.report_id, family.feature_report.length] if family.feature_report else None,
+        "reads": active_reads,
+        "dpiExchanges": active_dpi,
+    }
+    return hashlib.sha256(
+        json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    ).hexdigest()
+
+
+def is_safe_skin_relative_asset_path(raw: Any) -> bool:
+    """Mirror SkinModel.cs SkinSecurity.IsSafeRelativeAssetPath (+ mandatory .png extension)."""
+    if not isinstance(raw, str) or not raw.strip():
+        return False
+    p = raw.strip()
+    if len(p) > SKIN_MAX_RELATIVE_ASSET_PATH_LEN:
+        return False
+    if p.startswith(("/", "\\")):
+        return False
+    if ":" in p or "\x00" in p:
+        return False
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in p):
+        return False
+    if not p.lower().endswith(".png"):
+        return False
+    parts = re.split(r"[/\\]", p)
+    for seg in parts:
+        if not seg or seg in (".", ".."):
+            return False
+        if seg.endswith((".", " ")):
+            return False
+        base = seg.split(".", 1)[0].upper()
+        if base in WINDOWS_RESERVED_DEVICE_NAMES:
+            return False
+    return True
 
 
 def _load_json_strict(path: Path) -> tuple[Any, list[str]]:
@@ -418,7 +562,9 @@ def validate_families_dir(families_dir: Path) -> tuple[int, list[str]]:
         return 0, [f"no family JSON files found in: {families_dir}"]
 
     seen_family_ids: dict[str, str] = {}
-    seen_identities: dict[tuple[str, str, int | None, str], str] = {}
+    # Align collision key strictly with runtime engine/families/__init__.py:load():
+    # (vendor_id, product_id, casefolded product_string or None) — independent of interface.
+    seen_identities: dict[tuple[str, str, str | None], str] = {}
 
     for path in files:
         rel = path.name
@@ -433,8 +579,10 @@ def validate_families_dir(families_dir: Path) -> tuple[int, list[str]]:
         file_errors_before = len(errors)
         _scan_family_security(data, rel, "", errors)
 
-        # Check reads transport & timing floor explicitly before strict schema parse
+        # Check reads & dpi.exchanges transport and runtime polling execution budgets before strict schema parse
         reads = data.get("reads")
+        total_poll_budget_ms = 0
+        total_reads_budget = 0
         if isinstance(reads, list):
             for idx, read_obj in enumerate(reads):
                 if not isinstance(read_obj, dict):
@@ -445,26 +593,66 @@ def validate_families_dir(families_dir: Path) -> tuple[int, list[str]]:
                         f"{rel}: reads[{idx}].transport={transport!r} not in read-only allowlist "
                         f"{sorted(ALLOWED_FAMILY_TRANSPORTS)}"
                     )
-                if "timeoutMs" in read_obj:
-                    t_ms = read_obj["timeoutMs"]
-                    if not _is_int(t_ms) or t_ms < ACTIVE_READ_MIN_TIMEOUT_MS:
-                        errors.append(
-                            f"{rel}: reads[{idx}].timeoutMs={t_ms!r} below safe floor "
-                            f"({ACTIVE_READ_MIN_TIMEOUT_MS} ms)"
-                        )
-                if "maxReads" in read_obj:
-                    mr = read_obj["maxReads"]
-                    if not _is_int(mr) or mr < 1 or mr > ACTIVE_READ_MAX_READS:
-                        errors.append(
-                            f"{rel}: reads[{idx}].maxReads={mr!r} outside 1..{ACTIVE_READ_MAX_READS}"
-                        )
+                t_ms = read_obj.get("timeoutMs", 1000)
+                if not _is_int(t_ms) or t_ms < ACTIVE_READ_MIN_TIMEOUT_MS or t_ms > ACTIVE_READ_MAX_TIMEOUT_MS:
+                    errors.append(
+                        f"{rel}: reads[{idx}].timeoutMs={t_ms!r} outside safe bounds "
+                        f"({ACTIVE_READ_MIN_TIMEOUT_MS}..{ACTIVE_READ_MAX_TIMEOUT_MS} ms)"
+                    )
+                else:
+                    total_poll_budget_ms += t_ms
+                mr = read_obj.get("maxReads", 32)
+                if not _is_int(mr) or mr < 1 or mr > ACTIVE_READ_MAX_READS:
+                    errors.append(
+                        f"{rel}: reads[{idx}].maxReads={mr!r} outside 1..{ACTIVE_READ_MAX_READS}"
+                    )
+                else:
+                    total_reads_budget += mr
                 if "waitMs" in read_obj:
                     wm = read_obj["waitMs"]
                     if not _is_int(wm) or wm < 0 or wm > 200:
                         errors.append(f"{rel}: reads[{idx}].waitMs={wm!r} outside 0..200")
+                    else:
+                        total_poll_budget_ms += wm
+                if "preludeDelayMs" in read_obj:
+                    pdm = read_obj["preludeDelayMs"]
+                    if not _is_int(pdm) or pdm < 0 or pdm > 5000:
+                        errors.append(f"{rel}: reads[{idx}].preludeDelayMs={pdm!r} outside 0..5000")
+                    else:
+                        total_poll_budget_ms += pdm
 
-        # Validate duplicate (VID:PID, interface, productString) even if parse_family would fail later
-        top_iface = data.get("interface") if _is_int(data.get("interface")) else None
+        dpi_obj = data.get("dpi")
+        if isinstance(dpi_obj, dict) and isinstance(dpi_obj.get("exchanges"), list):
+            for idx, ex_obj in enumerate(dpi_obj["exchanges"]):
+                if not isinstance(ex_obj, dict):
+                    continue
+                et_ms = ex_obj.get("timeoutMs", 1000)
+                if not _is_int(et_ms) or et_ms < ACTIVE_READ_MIN_TIMEOUT_MS or et_ms > ACTIVE_READ_MAX_TIMEOUT_MS:
+                    errors.append(
+                        f"{rel}: dpi.exchanges[{idx}].timeoutMs={et_ms!r} outside safe bounds "
+                        f"({ACTIVE_READ_MIN_TIMEOUT_MS}..{ACTIVE_READ_MAX_TIMEOUT_MS} ms)"
+                    )
+                else:
+                    total_poll_budget_ms += et_ms
+                emr = ex_obj.get("maxReads", 32)
+                if not _is_int(emr) or emr < 1 or emr > ACTIVE_READ_MAX_READS:
+                    errors.append(
+                        f"{rel}: dpi.exchanges[{idx}].maxReads={emr!r} outside 1..{ACTIVE_READ_MAX_READS}"
+                    )
+                else:
+                    total_reads_budget += emr
+
+        if total_poll_budget_ms > MAX_FAMILY_POLL_BUDGET_MS:
+            errors.append(
+                f"{rel}: combined polling execution budget {total_poll_budget_ms} ms exceeds "
+                f"safe ceiling {MAX_FAMILY_POLL_BUDGET_MS} ms"
+            )
+        if total_reads_budget > MAX_FAMILY_TOTAL_READS:
+            errors.append(
+                f"{rel}: combined maxReads budget {total_reads_budget} exceeds safe ceiling {MAX_FAMILY_TOTAL_READS}"
+            )
+
+        # Validate duplicate (VID:PID, productString) matching runtime engine/families/__init__.py
         raw_devices = data.get("devices")
         if isinstance(raw_devices, list):
             for idx, dev in enumerate(raw_devices):
@@ -474,14 +662,15 @@ def validate_families_dir(families_dir: Path) -> tuple[int, list[str]]:
                 pid = str(dev.get("productId", "")).strip().upper()
                 if not vid or not pid:
                     continue
-                ps = str(dev.get("productString") or "").strip().lower()
-                ident = (vid, pid, top_iface, ps)
+                raw_ps = dev.get("productString")
+                norm_ps = raw_ps.strip().casefold() if isinstance(raw_ps, str) and raw_ps.strip() else None
+                ident = (vid, pid, norm_ps)
                 if ident in seen_identities:
                     other = seen_identities[ident]
-                    iface_tag = f"if={top_iface}" if top_iface is not None else "if=any"
-                    ps_tag = f"productString={ps!r}" if ps else "productString=any"
+                    ps_tag = f"productString={norm_ps!r}" if norm_ps is not None else "productString=any"
                     errors.append(
-                        f"{rel}: devices[{idx}] {vid}:{pid} ({iface_tag}, {ps_tag}) conflicts with {other}"
+                        f"{rel}: devices[{idx}] {vid}:{pid} ({ps_tag}) conflicts with {other} "
+                        "(runtime family identity key is (VID, PID, productString))"
                     )
                 else:
                     seen_identities[ident] = rel
@@ -503,6 +692,23 @@ def validate_families_dir(families_dir: Path) -> tuple[int, list[str]]:
             errors.append(f"{rel}: duplicate family id '{parsed.id}' (already defined in {seen_family_ids[parsed.id]})")
         else:
             seen_family_ids[parsed.id] = rel
+
+        # Enforce audited active outbound HID frame whitelist (passive listen-only families always allowed).
+        active_fp = compute_family_active_frames_fingerprint(parsed)
+        if active_fp is not None:
+            expected_fp = AUDITED_ACTIVE_FAMILY_FINGERPRINTS.get(parsed.id)
+            if expected_fp is None:
+                errors.append(
+                    f"{rel}: unaudited active HID query/wake-up frame in family '{parsed.id}' "
+                    f"(fingerprint={active_fp[:16]}...); active outbound HID frames require manual "
+                    "maintainer protocol-evidence audit before adding to AUDITED_ACTIVE_FAMILY_FINGERPRINTS"
+                )
+            elif expected_fp != active_fp:
+                errors.append(
+                    f"{rel}: active HID query/wake-up frame modified in audited family '{parsed.id}' "
+                    f"(got {active_fp[:16]}..., expected {expected_fp[:16]}...); any change to outbound "
+                    "HID frames requires manual maintainer protocol-evidence audit"
+                )
 
     return len(files), errors
 
@@ -587,9 +793,11 @@ def _validate_skin_element(elem: Any, rel: str, where: str, defined_tokens: set[
     if "visibleWhen" in elem and elem["visibleWhen"] not in SKIN_VISIBLE_WHEN:
         errors.append(f"{rel}: '{where}.visibleWhen' invalid ({elem['visibleWhen']!r})")
 
-    for num_key in ("x", "y", "gradientAngle", "startAngle", "sweepAngle"):
+    for num_key in ("gradientAngle", "startAngle", "sweepAngle"):
         if num_key in elem and not _is_number(elem[num_key]):
-            errors.append(f"{rel}: '{where}.{num_key}' must be a number")
+            errors.append(f"{rel}: '{where}.{num_key}' must be a finite number")
+    _check_num_range(elem, "x", -2048, 2048, rel, where, errors)
+    _check_num_range(elem, "y", -2048, 2048, rel, where, errors)
     _check_num_range(elem, "width", 0, 2048, rel, where, errors)
     _check_num_range(elem, "height", 0, 2048, rel, where, errors)
     _check_num_range(elem, "cornerRadius", 0, 128, rel, where, errors)
@@ -616,6 +824,8 @@ def _validate_skin_element(elem: Any, rel: str, where: str, defined_tokens: set[
         stops = elem["colorStops"]
         if not isinstance(stops, list):
             errors.append(f"{rel}: '{where}.colorStops' must be a list")
+        elif len(stops) > SKIN_MAX_COLOR_STOPS:
+            errors.append(f"{rel}: '{where}.colorStops' exceeds maxItems={SKIN_MAX_COLOR_STOPS} (got {len(stops)})")
         else:
             for s_idx, stop in enumerate(stops):
                 sw = f"{where}.colorStops[{s_idx}]"
@@ -633,12 +843,8 @@ def _validate_skin_element(elem: Any, rel: str, where: str, defined_tokens: set[
 
     if "src" in elem:
         src = elem["src"]
-        if not isinstance(src, str) or not src.strip():
-            errors.append(f"{rel}: '{where}.src' must be a relative .png path")
-        else:
-            s = src.strip()
-            if s.startswith(("/", "\\")) or ".." in s.replace("\\", "/").split("/") or not s.lower().endswith(".png"):
-                errors.append(f"{rel}: '{where}.src' must be a safe relative .png path inside skin folder (got {src!r})")
+        if not is_safe_skin_relative_asset_path(src):
+            errors.append(f"{rel}: '{where}.src' must be a safe relative .png path inside skin folder (got {src!r})")
 
 
 def validate_skin_document(data: Any, rel: str) -> tuple[str | None, list[str]]:
@@ -719,7 +925,7 @@ def validate_skin_document(data: Any, rel: str) -> tuple[str | None, list[str]]:
         _check_int_range(canvas, "shadowOpacity", 0, 100, rel, "canvas", errors)
         _check_num_range(canvas, "textureOpacity", 0, 0.65, rel, "canvas", errors)
         if "gradientAngle" in canvas and not _is_number(canvas["gradientAngle"]):
-            errors.append(f"{rel}: 'canvas.gradientAngle' must be a number")
+            errors.append(f"{rel}: 'canvas.gradientAngle' must be a finite number")
         if "texture" in canvas and canvas["texture"] not in SKIN_TEXTURES:
             errors.append(f"{rel}: 'canvas.texture' invalid ({canvas['texture']!r})")
         if "effect" in canvas and canvas["effect"] not in SKIN_EFFECTS:
@@ -759,6 +965,8 @@ def validate_skin_document(data: Any, rel: str) -> tuple[str | None, list[str]]:
         errors.append(f"{rel}: 'layout' must be an object")
 
     # 7. Elements & deviceTemplate
+    elems_list = data.get("elements")
+    tpl_list = data.get("deviceTemplate")
     for arr_key in ("elements", "deviceTemplate"):
         if arr_key not in data:
             continue
@@ -771,6 +979,20 @@ def validate_skin_document(data: Any, rel: str) -> tuple[str | None, list[str]]:
             continue
         for idx, elem in enumerate(arr):
             _validate_skin_element(elem, rel, f"{arr_key}[{idx}]", defined_tokens, errors)
+
+    if isinstance(elems_list, list) or isinstance(tpl_list, list):
+        elem_count = len(elems_list) if isinstance(elems_list, list) else 0
+        tpl_count = len(tpl_list) if isinstance(tpl_list, list) else 0
+        if elem_count + tpl_count == 0:
+            errors.append(f"{rel}: skin must define at least one element in 'elements' or 'deviceTemplate'")
+        elif elem_count + tpl_count > 64:
+            errors.append(f"{rel}: combined elements + deviceTemplate exceeds 64 (got {elem_count + tpl_count})")
+        max_devs = layout.get("maxDevices", 4) if isinstance(layout, dict) and _is_int(layout.get("maxDevices")) else 4
+        worst_primitives = elem_count + tpl_count * max(1, min(8, max_devs))
+        if worst_primitives > SKIN_MAX_EXPANDED_PRIMITIVES:
+            errors.append(
+                f"{rel}: expanded primitives ({worst_primitives}) exceeds safety ceiling {SKIN_MAX_EXPANDED_PRIMITIVES}"
+            )
 
     return skin_id, errors
 

@@ -292,6 +292,27 @@ static class MotionTactileTests {
                 dpiSlider.SimulateDragRelease();
                 Check(commits.Count == 1 && commits[0] == 1600 && dpiSlider.CommittedValue == 1600,
                     "release commits exactly once with snapped stop value");
+
+                // P2-3: cancel on capture/focus loss does NOT commit and restores preview to committed value
+                commits.Clear();
+                dpiSlider.SimulateDragStart(0.66f);
+                dpiSlider.SimulateDragToRatio(1.00f); // preview 3200
+                Check(dpiSlider.PreviewValue == 3200 && dpiSlider.CommittedValue == 1600, "drag preview moved to 3200 before cancel");
+                dpiSlider.SimulateDragCancel();
+                Check(commits.Count == 0 && !dpiSlider.IsDragging && dpiSlider.PreviewValue == 1600 && dpiSlider.CommittedValue == 1600,
+                    "P2-3 drag cancel on focus/capture loss never commits and snaps preview back to committed stop");
+
+                // P2-3: keyboard input is ignored while dragging
+                dpiSlider.SimulateDragStart(0.66f);
+                var keyDownMethod = typeof(MagneticSnapSlider).GetMethod("OnKeyDown", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                keyDownMethod.Invoke(dpiSlider, new object[] { new KeyEventArgs(Keys.Right) });
+                Check(commits.Count == 0 && dpiSlider.CommittedValue == 1600, "P2-3 keyboard submission ignored while dragging");
+
+                // P2-3: MouseUp resamples release coordinate before committing once
+                var mouseUpMethod = typeof(MagneticSnapSlider).GetMethod("OnMouseUp", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                mouseUpMethod.Invoke(dpiSlider, new object[] { new MouseEventArgs(MouseButtons.Left, 1, 200, 16, 0) });
+                Check(commits.Count == 1 && commits[0] == 3200 && dpiSlider.CommittedValue == 3200,
+                    "P2-3 MouseUp resamples release X coordinate before committing once (" + (commits.Count > 0 ? commits[0].ToString() : "none") + ")");
             }
 
             // 2. 26-switch-apple: press micro-stretch & minimal-mode zero-idle
@@ -303,13 +324,27 @@ static class MotionTactileTests {
                 Check(toggle.KnobStretchPixels < 0.01f, "ControlCenterToggle stretch snaps to 0 on release in minimal mode");
             }
 
-            // 3. 28-volume-braun: damped mute sink & recovery
+            // 3. 28-volume-braun: damped mute sink & recovery + P1-6 non-optimistic click & readback update
             DeviceSettings.UseTransientConfiguration(pref);
             using (var muteBtn = new BraunTactileMuteButton("麦克风开", false, pal, true, 1f)) {
+                int toggleCalls = 0;
+                muteBtn.MutedToggled += delegate { toggleCalls++; };
                 muteBtn.SimulatePressForTest(true);
                 Check(muteBtn.PressDepthPixels >= 1.5f, "BraunTactileMuteButton sinks under press");
                 muteBtn.SimulatePressForTest(false);
                 Check(muteBtn.PressDepthPixels <= 0.1f, "BraunTactileMuteButton recovers on release");
+                // P1-6: clicking must NOT optimistically flip Muted; enters Pending until real readback arrives
+                muteBtn.SimulateClickForTest();
+                Check(!muteBtn.Muted && muteBtn.Pending && toggleCalls == 1,
+                    "P1-6 BraunTactileMuteButton does not optimistically flip Muted on click and enters Pending waiting state");
+                // Real audio readback confirms mute
+                muteBtn.ApplyConfirmedState(true, "已静音");
+                Check(muteBtn.Muted && !muteBtn.Pending && muteBtn.Text == "已静音",
+                    "P1-6 real audio readback clears Pending and updates Muted/Text");
+                // Disabled button ignores clicks
+                muteBtn.Enabled = false;
+                muteBtn.SimulateClickForTest();
+                Check(toggleCalls == 1 && !muteBtn.Pending, "P1-6 disabled BraunTactileMuteButton ignores clicks");
                 using (var bmp = new Bitmap(120, 40)) {
                     muteBtn.DrawToBitmap(bmp, new Rectangle(0, 0, muteBtn.Width, muteBtn.Height));
                 }
@@ -390,6 +425,18 @@ static class MotionTactileTests {
                 delegate(AudioBindings s) { DeviceSettings.UseTransientConfiguration(s); });
             try {
                 using (var widget = new DesktopWidgetForm(owner)) {
+                    // P2-5: unsettled micMutePressDepth keeps shared micro-animation alive across SyncMicroAnimations
+                    var depthField = typeof(DesktopWidgetForm).GetField("micMutePressDepth", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                    var syncMicroMethod = typeof(DesktopWidgetForm).GetMethod("SyncMicroAnimations", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                    var spring = (SpringChannel)depthField.GetValue(widget);
+                    spring.Snap(1f);
+                    spring.SetTarget(0f, true);
+                    syncMicroMethod.Invoke(widget, new object[] { entries });
+                    if (!PopupPages.Reduced && !VisualDesign.HighContrast) {
+                        Check(widget.MicroAnimTimerRunning, "P2-5 SyncMicroAnimations keeps shared motion alive while micMutePressDepth is unsettled");
+                    }
+                    spring.Snap(0f);
+
                     widget.ApplyFullscreenFreezeForTest(true);
                     Check(widget.IsMicroAnimationFrozen, "DesktopWidgetForm reports frozen during fullscreen");
                     Check(!widget.MicroAnimTimerRunning, "DesktopWidgetForm stops micro-anim timer during fullscreen (0% CPU)");
@@ -405,7 +452,9 @@ static class MotionTactileTests {
                     Check(FindByName(cc, "VisualTactileModeSegments") != null, "Settings exposes VisualTactileModeSegments");
                     Check(FindByName(cc, "EnableMicroSoundsToggle") != null, "Settings exposes EnableMicroSoundsToggle");
                     Check(FindByName(cc, "LowBatteryThresholdSnapSlider") != null, "Settings exposes LowBatteryThresholdSnapSlider");
-                    Check(FindByName(cc, "BraunMicMuteButton") != null, "Settings exposes BraunMicMuteButton");
+                    var micBtn = FindByName(cc, "BraunMicMuteButton");
+                    Check(micBtn != null && !micBtn.Enabled, "P1-6 Settings disables BraunMicMuteButton when no microphone is available");
+                    Check(FindByName(cc, "AllowCompanionAudioControlToggle") != null, "P1-1 Settings exposes AllowCompanionAudioControlToggle");
                     Check(FindByName(cc, "MicroSoundPreview_Click") != null, "Settings exposes MicroSoundPreview_Click");
                     cc.Close();
                 }

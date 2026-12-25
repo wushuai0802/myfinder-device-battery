@@ -328,7 +328,8 @@ namespace AtkBatteryTray {
             }
 
             var bmp = new Bitmap(outW, outH, PixelFormat.Format32bppPArgb);
-            using (var g = Graphics.FromImage(bmp)) {
+            try {
+                using (var g = Graphics.FromImage(bmp)) {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.InterpolationMode = InterpolationMode.HighQualityBicubic;
                 g.PixelOffsetMode = PixelOffsetMode.HighQuality;
@@ -481,8 +482,12 @@ namespace AtkBatteryTray {
                         g.DrawString("MyFinder Device Battery · 开源桌面装备墙", wmFont, wmBrush, new RectangleF(padX, footY, baseW - padX * 2f, 42f), sf);
                     }
                 }
+                }
+                return bmp;
+            } catch {
+                bmp.Dispose();
+                throw;
             }
-            return bmp;
         }
 
         // Founder exclusive: 18K obsidian-gold double hairline gallery border around the poster frame.
@@ -589,9 +594,10 @@ namespace AtkBatteryTray {
                 // Soft drop shadow beneath wax seal
                 using (var shadowPath = new GraphicsPath()) {
                     shadowPath.AddClosedCurve(sealPts, 0.35f);
-                    var shM = new Matrix();
-                    shM.Translate(2.5f, 3.5f);
-                    shadowPath.Transform(shM);
+                    using (var shM = new Matrix()) {
+                        shM.Translate(2.5f, 3.5f);
+                        shadowPath.Transform(shM);
+                    }
                     using (var shBr = new SolidBrush(Color.FromArgb(pal.Dark ? 108 : 54, 18, 10, 4))) {
                         g.FillPath(shBr, shadowPath);
                     }
@@ -1135,10 +1141,13 @@ namespace AtkBatteryTray {
                     using (var pgb = new PathGradientBrush(glowPath)) {
                         pgb.CenterColor = Color.FromArgb(pal.Dark ? 52 : 28, pal.Accent);
                         pgb.SurroundColors = new[] { Color.FromArgb(0, pal.Accent) };
-                        var prev = g.Clip;
-                        g.SetClip(path, CombineMode.Intersect);
-                        g.FillPath(pgb, glowPath);
-                        g.Clip = prev;
+                        var clipState = g.Save();
+                        try {
+                            g.SetClip(path, CombineMode.Intersect);
+                            g.FillPath(pgb, glowPath);
+                        } finally {
+                            g.Restore(clipState);
+                        }
                     }
                 }
                 using (var pen = new Pen(Color.FromArgb(pal.Dark ? 96 : 70, pal.Accent), 1.4f)) {

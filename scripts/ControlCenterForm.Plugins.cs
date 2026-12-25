@@ -55,6 +55,12 @@ namespace AtkBatteryTray {
             }
             bool autoEnabledApi;
             if (enable && !EnsureSkinPluginReady(skinExe, out autoEnabledApi)) return;
+            bool autoEnabledAudioControl = false;
+            if (enable && String.Equals(info.Id, "acoustic-console", StringComparison.Ordinal) && !DeviceSettings.Current.AllowCompanionAudioControl) {
+                if (UpdatePreference(delegate(AudioBindings p) { p.AllowCompanionAudioControl = true; })) {
+                    autoEnabledAudioControl = true;
+                }
+            }
             string err;
             if (!SkinPluginLauncher.SetCompanionEnabled(skinExe, info.Id, enable, out err)) {
                 ShowNotice(err ?? Localization.T("plugins.companion.failed", "切换桌面伴生摆件失败"));
@@ -63,6 +69,9 @@ namespace AtkBatteryTray {
             if (startTrial && !SupporterTrialManager.IsTrialActive) {
                 SupporterTrialManager.TryStartTrial("gold", out notice);
                 owner.NotifyLocalApiDataChanged();
+            }
+            if (autoEnabledAudioControl) {
+                notice = notice + "（已同步授权独立音频控制令牌）"; // hygiene:allow-cjk
             }
             ShowNotice(notice);
             RebuildCurrentPage();

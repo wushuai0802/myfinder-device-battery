@@ -708,18 +708,24 @@ namespace AtkBatteryTray {
             buf[offset + 1] = (byte)((value >> 8) & 0xFF);
         }
 
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern IntPtr GetForegroundWindow();
+
         internal static bool IsFullscreenExclusiveActive() {
             var ov = FullscreenExclusiveDetectorOverride;
             if (ov != null) return ov();
             try {
-                var snap = DesktopDisplayWatch.Capture(Screen.PrimaryScreen);
-                if (snap == null) return false;
+                IntPtr fgHwnd = GetForegroundWindow();
+                Screen targetScreen = fgHwnd != IntPtr.Zero ? Screen.FromHandle(fgHwnd) : Screen.PrimaryScreen;
+                var snap = DesktopDisplayWatch.Capture(targetScreen ?? Screen.PrimaryScreen);
+                if (snap == null) return true;
                 if (snap.NotificationState == 2 || snap.NotificationState == 3 || snap.NotificationState == 4) return true;
                 var obs = DesktopDisplayWatch.Evaluate(snap);
                 return obs == DisplayObstruction.Fullscreen || obs == DisplayObstruction.UncertainFullscreen;
             } catch (Exception ex) {
                 SafeDiagnostic.Transition("tactile_sound", "fs_detect_err:" + ex.GetType().Name);
-                return false;
+                return true;
             }
         }
 

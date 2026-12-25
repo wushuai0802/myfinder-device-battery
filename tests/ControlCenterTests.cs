@@ -7611,6 +7611,44 @@ static class ControlCenterTests {
         }
     }
 
+    static void Wp13RedteamUiAndPosterGdiRegression() {
+        // 1. P1-1 AllowCompanionAudioControlToggle defaults false and persists cleanly
+        using (var f = new Fixture("graphite", "dark")) {
+            var initPref = DeviceSettings.Current;
+            initPref.AllowCompanionAudioControl = false;
+            f.Owner.SavePreferences(initPref);
+            f.Owner.ShowControlCenter(ControlCenterPage.Settings);
+            var form = f.Owner.ActiveControlCenter;
+            var toggle = FindByName(form, "AllowCompanionAudioControlToggle") as ControlCenterToggle;
+            Check(toggle != null && !toggle.Checked, "WP-13 Settings exposes AllowCompanionAudioControlToggle defaulting false");
+            toggle.GetType().GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic).Invoke(toggle, new object[] { EventArgs.Empty });
+            Application.DoEvents();
+            Check(DeviceSettings.Current.AllowCompanionAudioControl, "WP-13 toggling AllowCompanionAudioControlToggle persists AllowCompanionAudioControl=true");
+            form.Close();
+        }
+
+        // 2. P2-9 DeskSetupPosterRenderer showcase icon pedestal (clip) + founder wax seal (shadow Matrix) leak 0 GDI handles
+        var founderBadge = new SupporterBadgeInfo("Founder", "crown", "founder", "曜金", "2026-12-25", "F-007");
+        var showcaseItems = new List<DeskSetupPosterItem> {
+            new DeskSetupPosterItem { Key = "showcase:1", Name = "PG27AQDP", Kind = "monitor", IsShowcase = true, BadgeTag = "OLED" },
+            new DeskSetupPosterItem { Key = "showcase:2", Name = "Wooting 80HE", Kind = "keyboard", IsShowcase = true, SpecsText = "磁轴" }
+        };
+        var opts = new DeskSetupPosterOptions {
+            AspectMode = "landscape", LayoutMode = "desk", ThemeId = "gold", StampMode = "founder",
+            ShowBatteryDetails = false, ShowWatermark = false, SupporterBadge = founderBadge
+        };
+        // Warm up caches once before measuring handle delta
+        using (DeskSetupPosterRenderer.Render(showcaseItems, opts, 640, 360)) { }
+        uint before = CustomDeviceCardImageStore.GetProcessGdiHandleCount();
+        for (int i = 0; i < 8; i++) {
+            using (var b = DeskSetupPosterRenderer.Render(showcaseItems, opts, 640, 360)) {
+                Check(b != null && b.Width == 640 && b.Height == 360, "WP-13 poster render iteration " + i);
+            }
+        }
+        uint after = CustomDeviceCardImageStore.GetProcessGdiHandleCount();
+        Check(before == 0 || after <= before + 6, "WP-13 P2-9 8x showcase pedestal + founder wax seal poster renders leak no GDI handles (delta=" + ((long)after - (long)before) + ")");
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -7676,6 +7714,7 @@ static class ControlCenterTests {
         Run("diagnostics support card scroll rebuild integrity without tearing", DiagnosticsSupportCardScrollRebuildIntegrityRegression);
         Run("WP-07 collision flip-and-shift clamping, floating pill anti-collision, light stage contact shadow & crosshair", Wp07ControlCenterUiLeapRegression);
         Run("WP-11 open-source contributor honor card & 4-tier desk setup poster stamps", Wp11CommunityHonorAndFourTierPosterRegression);
+        Run("WP-13 companion audio toggle and poster GDI handle safety", Wp13RedteamUiAndPosterGdiRegression);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

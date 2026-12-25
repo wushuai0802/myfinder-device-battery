@@ -47,6 +47,7 @@ namespace AtkBatteryTray {
         internal const int MaxAudioActionBodyBytes = 4096;
         internal const string AudioActionPath = "/api/v1/audio-action";
         internal const string DeviceImagePathPath = "/api/v1/device-image-path";
+        internal const string VerifyTicketPath = "/api/v1/verify-ticket";
         const int MaxConcurrentConnections = 8;
         const int MaxSseClients = 4;
         const int MaxSseQueueItems = 4;
@@ -122,6 +123,8 @@ namespace AtkBatteryTray {
         volatile TcpListener listener;
         Thread acceptThread;
         string sessionToken;
+        string audioControlToken;
+        bool audioControlEnabled;
         byte[] sessionTicketSecret;
         bool hasSnapshot;
         string currentSnapshotJson = "{\"schema\":1,\"generatedAtUtc\":\"\",\"appVersion\":\"\",\"deviceCount\":0,\"devices\":[]}";
@@ -139,22 +142,39 @@ namespace AtkBatteryTray {
         internal bool IsRunning { get { return running && !disposed; } }
         internal int Port { get { return listeningPort; } }
         internal string SessionFilePath { get { return sessionFilePath; } }
+        internal bool AudioControlEnabled { get { lock (stateGate) return audioControlEnabled; } }
+
+        static string GenerateDistinctToken(string other) {
+            string candidate = GenerateToken();
+            while (String.Equals(candidate, other, StringComparison.Ordinal)) {
+                candidate = GenerateToken();
+            }
+            return candidate;
+        }
 
         internal void Start(int requestedPort) {
+            Start(requestedPort, false);
+        }
+
+        internal void Start(int requestedPort, bool enableAudioControl) {
             lock (stateGate) {
                 if (disposed || running) return;
                 int port = (requestedPort >= 1024 && requestedPort <= 65535) ? requestedPort : 0;
                 sessionToken = GenerateToken();
+                audioControlEnabled = enableAudioControl;
+                audioControlToken = enableAudioControl ? GenerateDistinctToken(sessionToken) : null;
                 sessionTicketSecret = GenerateSecretBytes(32);
                 var tcp = new TcpListener(IPAddress.Loopback, port);
                 tcp.Start(16);
                 try {
                     listeningPort = ((IPEndPoint)tcp.LocalEndpoint).Port;
-                    WriteProtectedSessionFile(sessionFilePath, listeningPort, sessionToken);
+                    WriteProtectedSessionFile(sessionFilePath, listeningPort, sessionToken, audioControlToken);
                 } catch {
                     try { tcp.Stop(); } catch (Exception ex) { SafeDiagnostic.Transition("local_api", "start_rollback_stop:" + ex.GetType().Name); }
                     listeningPort = 0;
                     sessionToken = null;
+                    audioControlToken = null;
+                    audioControlEnabled = false;
                     sessionTicketSecret = null;
                     throw;
                 }
@@ -163,6 +183,24 @@ namespace AtkBatteryTray {
                 var boundListener = tcp;
                 acceptThread = new Thread((ThreadStart)delegate { AcceptLoop(boundListener); }) { IsBackground = true, Name = "MyFinderLocalApiAccept" };
                 acceptThread.Start();
+            }
+        }
+
+        internal void SetAudioControlEnabled(bool enabled) {
+            lock (stateGate) {
+                if (disposed || !running) return;
+                if (audioControlEnabled == enabled) return;
+                string prevToken = audioControlToken;
+                bool prevEnabled = audioControlEnabled;
+                audioControlEnabled = enabled;
+                audioControlToken = enabled ? GenerateDistinctToken(sessionToken) : null;
+                try {
+                    WriteProtectedSessionFile(sessionFilePath, listeningPort, sessionToken, audioControlToken);
+                } catch {
+                    audioControlEnabled = prevEnabled;
+                    audioControlToken = prevToken;
+                    throw;
+                }
             }
         }
 
@@ -236,6 +274,8 @@ namespace AtkBatteryTray {
                 acceptThread = null;
                 listeningPort = 0;
                 sessionToken = null;
+                audioControlToken = null;
+                audioControlEnabled = false;
                 sessionTicketSecret = null;
                 clients = new List<SseClient>(sseClients);
                 sseClients.Clear();
@@ -386,7 +426,7 @@ namespace AtkBatteryTray {
             }
         }
 
-        internal static void WriteProtectedSessionFile(string path, int port, string token) {
+        internal static void WriteProtectedSessionFile(string path, int port, string token, string audioToken = null) {
             if (String.IsNullOrWhiteSpace(path)) throw new ArgumentException("Session file path is required.", "path");
             string fullPath = Path.GetFullPath(path);
             SafeDiagnostic.Transition("local_api", "session_location:" + SessionLocationState(fullPath));
@@ -405,13 +445,17 @@ namespace AtkBatteryTray {
                 security.AddAccessRule(new FileSystemAccessRule(user, FileSystemRights.FullControl, AccessControlType.Allow));
             }
 
+            string audioField = !String.IsNullOrEmpty(audioToken)
+                ? ",\"audioToken\":\"" + EscapeJson(audioToken) + "\""
+                : "";
             string json = "{"
                 + "\"schema\":1,"
                 + "\"host\":\"127.0.0.1\","
                 + "\"port\":" + port.ToString(CultureInfo.InvariantCulture) + ","
                 + "\"rpcUrl\":\"http://127.0.0.1:" + port.ToString(CultureInfo.InvariantCulture) + "/rpc\","
                 + "\"eventsUrl\":\"http://127.0.0.1:" + port.ToString(CultureInfo.InvariantCulture) + "/events\","
-                + "\"token\":\"" + EscapeJson(token) + "\","
+                + "\"token\":\"" + EscapeJson(token) + "\""
+                + audioField + ","
                 + "\"pid\":" + Process.GetCurrentProcess().Id.ToString(CultureInfo.InvariantCulture) + ","
                 + "\"startedAtUtc\":\"" + DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture) + "\""
                 + "}";
@@ -593,42 +637,145 @@ namespace AtkBatteryTray {
 
         void HandleCompanionApi(NetworkStream stream, string method, string target, Dictionary<string, string> headers, byte[] body) {
             string expectedToken;
+            string expectedAudioToken;
+            bool audioEnabled;
             int activePort;
             lock (stateGate) {
                 expectedToken = sessionToken;
+                expectedAudioToken = audioControlToken;
+                audioEnabled = audioControlEnabled;
                 activePort = listeningPort;
             }
             string host, auth;
             if (!headers.TryGetValue("host", out host) || !IsStrictLoopbackHost(host, activePort)) { WriteJsonError(stream, 403, "invalid_host"); return; }
             if (headers.ContainsKey("origin") || headers.ContainsKey("referer")) { WriteJsonError(stream, 403, "browser_forbidden"); return; }
-            if (!headers.TryGetValue("authorization", out auth) || !auth.StartsWith("Bearer ", StringComparison.Ordinal)
-                || !ConstantTimeEquals(auth.Substring(7).Trim(), expectedToken)) { WriteJsonError(stream, 401, "unauthorized"); return; }
+            if (!headers.TryGetValue("authorization", out auth) || !auth.StartsWith("Bearer ", StringComparison.Ordinal)) { WriteJsonError(stream, 401, "unauthorized"); return; }
+            string bearer = auth.Substring(7).Trim();
 
             int q = target.IndexOf('?');
             string path = q >= 0 ? target.Substring(0, q) : target;
+
+            if (path == AudioActionPath) {
+                // Read-only session token is ALWAYS forbidden on state-changing audio actions, and disabled audio control returns 403.
+                if (ConstantTimeEquals(bearer, expectedToken)) { WriteJsonError(stream, 403, "audio_control_forbidden"); return; }
+                if (!audioEnabled || String.IsNullOrEmpty(expectedAudioToken)) { WriteJsonError(stream, 403, "audio_control_disabled"); return; }
+                if (!ConstantTimeEquals(bearer, expectedAudioToken)) { WriteJsonError(stream, 401, "unauthorized"); return; }
+                if (method != "POST") { WriteJsonError(stream, 405, "method_not_allowed"); return; }
+                if (q >= 0) { WriteJsonError(stream, 400, "query_forbidden"); return; }
+                string contentType;
+                if (!headers.TryGetValue("content-type", out contentType)
+                    || !String.Equals(contentType.Split(';')[0].Trim(), "application/json", StringComparison.OrdinalIgnoreCase)) { WriteJsonError(stream, 415, "content_type_required"); return; }
+                if (body.Length > MaxAudioActionBodyBytes) { WriteJsonError(stream, 413, "body_too_large"); return; }
+
+                string action, error;
+                int? volume;
+                if (!TryParseAudioAction(body, out action, out volume, out error)) { WriteJsonError(stream, 400, error); return; }
+                var handler = AudioActionHandler;
+                if (handler == null || !handler(action, volume)) { WriteJsonError(stream, 503, "audio_unavailable"); return; }
+                WriteHttpResponse(stream, 200, "application/json; charset=utf-8", "{\"ok\":true,\"action\":\"" + action + "\"}");
+                return;
+            }
+
+            if (!ConstantTimeEquals(bearer, expectedToken)) { WriteJsonError(stream, 401, "unauthorized"); return; }
+
             if (path == DeviceImagePathPath) {
                 if (method != "GET") { WriteJsonError(stream, 405, "method_not_allowed"); return; }
                 string id = ExtractQueryParam(target, "id");
                 var provider = DeviceImagePathProvider;
                 string file = provider != null && !String.IsNullOrEmpty(id) && id.Length <= 256 ? provider(id) : null;
-                if (String.IsNullOrEmpty(file)) WriteJsonError(stream, 404, "not_found");
+                if (String.IsNullOrEmpty(file) || file.StartsWith(@"\\", StringComparison.Ordinal)) WriteJsonError(stream, 404, "not_found");
                 else WriteHttpResponse(stream, 200, "application/json; charset=utf-8", "{\"path\":\"" + EscapeJson(file) + "\"}");
                 return;
             }
-            if (path != AudioActionPath) { WriteJsonError(stream, 404, "not_found"); return; }
-            if (method != "POST") { WriteJsonError(stream, 405, "method_not_allowed"); return; }
-            if (q >= 0) { WriteJsonError(stream, 400, "query_forbidden"); return; }
-            string contentType;
-            if (!headers.TryGetValue("content-type", out contentType)
-                || !String.Equals(contentType.Split(';')[0].Trim(), "application/json", StringComparison.OrdinalIgnoreCase)) { WriteJsonError(stream, 415, "content_type_required"); return; }
-            if (body.Length > MaxAudioActionBodyBytes) { WriteJsonError(stream, 413, "body_too_large"); return; }
 
-            string action, error;
-            int? volume;
-            if (!TryParseAudioAction(body, out action, out volume, out error)) { WriteJsonError(stream, 400, error); return; }
-            var handler = AudioActionHandler;
-            if (handler == null || !handler(action, volume)) { WriteJsonError(stream, 503, "audio_unavailable"); return; }
-            WriteHttpResponse(stream, 200, "application/json; charset=utf-8", "{\"ok\":true,\"action\":\"" + action + "\"}");
+            if (path == VerifyTicketPath) {
+                if (method != "POST") { WriteJsonError(stream, 405, "method_not_allowed"); return; }
+                if (q >= 0) { WriteJsonError(stream, 400, "query_forbidden"); return; }
+                string contentType;
+                if (!headers.TryGetValue("content-type", out contentType)
+                    || !String.Equals(contentType.Split(';')[0].Trim(), "application/json", StringComparison.OrdinalIgnoreCase)) { WriteJsonError(stream, 415, "content_type_required"); return; }
+                if (body.Length > MaxAudioActionBodyBytes) { WriteJsonError(stream, 413, "body_too_large"); return; }
+                string tier, ticket, parseErr;
+                long expiresAtUnix;
+                DateTime expiresUtc;
+                int pid;
+                if (!TryParseVerifyTicket(body, out tier, out expiresAtUnix, out expiresUtc, out pid, out ticket, out parseErr)) {
+                    WriteJsonError(stream, 400, parseErr);
+                    return;
+                }
+                bool valid = pid > 0
+                    && DateTime.UtcNow <= expiresUtc
+                    && VerifyMemorySupporterTicket(tier, expiresAtUnix, pid, ticket);
+                WriteHttpResponse(stream, 200, "application/json; charset=utf-8", valid ? "{\"valid\":true}" : "{\"valid\":false}");
+                return;
+            }
+
+            WriteJsonError(stream, 404, "not_found");
+        }
+
+        static readonly DateTime UnixEpochUtc = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        internal static bool TryParseVerifyTicket(byte[] body, out string tier, out long expiresAtUnix, out DateTime expiresUtc, out int pid, out string ticket, out string error) {
+            tier = null;
+            expiresAtUnix = 0;
+            expiresUtc = DateTime.MinValue;
+            pid = 0;
+            ticket = null;
+            error = "invalid_json";
+            Dictionary<string, object> obj;
+            try {
+                obj = PackJson.Parse(body) as Dictionary<string, object>;
+            } catch (Exception) {
+                return false;
+            }
+            if (obj == null) return false;
+            object rawTier, rawTicket, rawPid, rawExpUnix, rawExpUtc;
+            tier = obj.TryGetValue("tier", out rawTier) ? rawTier as string : null;
+            ticket = obj.TryGetValue("ticket", out rawTicket) ? rawTicket as string : null;
+            if (String.IsNullOrWhiteSpace(tier) || String.IsNullOrWhiteSpace(ticket) || ticket.Length > 128) {
+                error = "invalid_arguments";
+                return false;
+            }
+            var pidNum = obj.TryGetValue("pid", out rawPid) ? rawPid as PackJson.Number : null;
+            if (pidNum == null || !Int32.TryParse(pidNum.Text, NumberStyles.None, CultureInfo.InvariantCulture, out pid) || pid <= 0) {
+                error = "invalid_pid";
+                return false;
+            }
+            bool hasUnix = false;
+            if (obj.TryGetValue("expiresAtUnix", out rawExpUnix) && rawExpUnix != null) {
+                var unixNum = rawExpUnix as PackJson.Number;
+                if (unixNum == null || !Int64.TryParse(unixNum.Text, NumberStyles.None, CultureInfo.InvariantCulture, out expiresAtUnix) || expiresAtUnix <= 0) {
+                    error = "invalid_expiry";
+                    return false;
+                }
+                hasUnix = true;
+            }
+            bool hasIso = false;
+            string iso = obj.TryGetValue("expiresAtUtc", out rawExpUtc) ? rawExpUtc as string : null;
+            if (!String.IsNullOrWhiteSpace(iso)) {
+                if (!DateTime.TryParse(iso, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out expiresUtc)) {
+                    error = "invalid_expiry";
+                    return false;
+                }
+                hasIso = true;
+            }
+            if (!hasUnix && !hasIso) {
+                error = "invalid_expiry";
+                return false;
+            }
+            if (hasUnix && hasIso) {
+                long isoUnix = (long)(expiresUtc - UnixEpochUtc).TotalSeconds;
+                if (Math.Abs(isoUnix - expiresAtUnix) > 1) {
+                    error = "expiry_mismatch";
+                    return false;
+                }
+            } else if (hasUnix) {
+                expiresUtc = UnixEpochUtc.AddSeconds(expiresAtUnix);
+            } else {
+                expiresAtUnix = (long)(expiresUtc - UnixEpochUtc).TotalSeconds;
+            }
+            error = null;
+            return true;
         }
 
         internal static bool IsStrictLoopbackHost(string host, int port) {
@@ -997,9 +1144,13 @@ namespace AtkBatteryTray {
 
         // UI-thread anchor for audio actions that arrive on socket threads.
         readonly Control uiThread = new Control();
+        readonly object snapshotDevicesGate = new object();
+        readonly HashSet<string> activeSnapshotDeviceIds = new HashSet<string>(StringComparer.Ordinal);
         const int UiWaitMs = 1500;
         const int MuteReadWaitMs = 1500;
         internal static Func<string, bool?> EndpointMuteReaderOverride;
+        internal static int MuteReadWaitMsOverride;
+        int endpointMuteReadInFlight;
         AudioReading seenAudio;
         bool? outputMuted;
         bool? requestedOutputMute;
@@ -1027,6 +1178,12 @@ namespace AtkBatteryTray {
                 return;
             }
             if (server != null && server.IsRunning && cfg.Port == startedPort) {
+                try {
+                    server.SetAudioControlEnabled(current.AllowCompanionAudioControl);
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("local_api", "audio_ctrl_toggle:" + ex.GetType().Name);
+                    lastError = ex.Message;
+                }
                 NotifyDataChanged();
                 return;
             }
@@ -1037,7 +1194,7 @@ namespace AtkBatteryTray {
                 next.DeviceImageProvider = ResolveDeviceImagePngBytes;
                 next.DeviceImagePathProvider = ResolveDeviceImagePath;
                 next.AudioActionHandler = ExecuteAudioAction;
-                next.Start(cfg.Port);
+                next.Start(cfg.Port, current.AllowCompanionAudioControl);
                 TrackAudioReading();
                 string snap, devs, visualPrefs;
                 BuildSanitizedSnapshot(next, out snap, out devs, out visualPrefs, null);
@@ -1092,11 +1249,30 @@ namespace AtkBatteryTray {
             });
         }
 
-        static bool? ReadEndpointMute(string endpoint) {
+        bool? ReadEndpointMute(string endpoint) {
+            // Single-flight guard: refuse piling up background audio probes while a prior read is still in flight.
+            if (Interlocked.CompareExchange(ref endpointMuteReadInFlight, 1, 0) != 0) {
+                SafeDiagnostic.Transition("local_api", "mute_read_throttled");
+                return null;
+            }
             var reader = EndpointMuteReaderOverride ?? AudioControl.TryReadEndpointMute;
-            var task = Task.Factory.StartNew(delegate { return reader(endpoint); });
+            int waitMs = MuteReadWaitMsOverride > 0 ? MuteReadWaitMsOverride : MuteReadWaitMs;
+            Task<bool?> task;
             try {
-                return task.Wait(MuteReadWaitMs) ? task.Result : null;
+                task = Task.Factory.StartNew(delegate {
+                    try {
+                        return reader(endpoint);
+                    } finally {
+                        Interlocked.Exchange(ref endpointMuteReadInFlight, 0);
+                    }
+                });
+            } catch (Exception ex) {
+                Interlocked.Exchange(ref endpointMuteReadInFlight, 0);
+                SafeDiagnostic.Transition("local_api", "mute_start:" + ex.GetType().Name);
+                return null;
+            }
+            try {
+                return task.Wait(waitMs) ? task.Result : null;
             } catch (AggregateException ex) {
                 SafeDiagnostic.Transition("local_api", "mute_read:" + ex.GetBaseException().GetType().Name);
                 return null;
@@ -1104,19 +1280,35 @@ namespace AtkBatteryTray {
         }
 
         // Runs work on the UI thread; a timed-out request is cancelled rather than executed late.
+        // Uses a ref-counted ManualResetEvent instead of IAsyncResult.AsyncWaitHandle so every OS WaitHandle is closed deterministically.
         bool TryRunOnUi(Func<bool> work) {
             if (disposed) return false;
             int claimed = 0;
             bool result = false;
+            int refs = 2;
+            var done = new ManualResetEvent(false);
+            Action releaseDone = delegate {
+                if (Interlocked.Decrement(ref refs) == 0) done.Close();
+            };
             try {
-                var pending = uiThread.BeginInvoke((MethodInvoker)delegate {
-                    if (Interlocked.CompareExchange(ref claimed, 1, 0) == 0 && !disposed) result = work();
+                uiThread.BeginInvoke((MethodInvoker)delegate {
+                    try {
+                        if (Interlocked.CompareExchange(ref claimed, 1, 0) == 0 && !disposed) result = work();
+                    } finally {
+                        try { done.Set(); } catch (ObjectDisposedException) { SafeDiagnostic.Transition("local_api", "ui_done_disposed"); }
+                        releaseDone();
+                    }
                 });
-                if (!pending.AsyncWaitHandle.WaitOne(UiWaitMs) && Interlocked.CompareExchange(ref claimed, 2, 0) == 0) return false;
-                return pending.AsyncWaitHandle.WaitOne(UiWaitMs) && result;
             } catch (InvalidOperationException ex) {
                 SafeDiagnostic.Transition("local_api", "audio_dispatch:" + ex.GetType().Name);
+                done.Close();
                 return false;
+            }
+            try {
+                if (!done.WaitOne(UiWaitMs) && Interlocked.CompareExchange(ref claimed, 2, 0) == 0) return false;
+                return done.WaitOne(UiWaitMs) && result;
+            } finally {
+                releaseDone();
             }
         }
 
@@ -1167,16 +1359,68 @@ namespace AtkBatteryTray {
                 + ",\"revision\":" + audioRevision.ToString(CultureInfo.InvariantCulture) + "}";
         }
 
-        static string ResolveDeviceImagePath(string deviceId) {
+        internal static bool HasSupportedImageMagic(byte[] header, int length) {
+            if (header == null || length < 12) return false;
+            // PNG: 89 50 4E 47 0D 0A 1A 0A
+            if (header[0] == 0x89 && header[1] == 0x50 && header[2] == 0x4E && header[3] == 0x47
+                && header[4] == 0x0D && header[5] == 0x0A && header[6] == 0x1A && header[7] == 0x0A) return true;
+            // JPEG: FF D8 FF
+            if (header[0] == 0xFF && header[1] == 0xD8 && header[2] == 0xFF) return true;
+            // WEBP: RIFF....WEBP
+            if (header[0] == (byte)'R' && header[1] == (byte)'I' && header[2] == (byte)'F' && header[3] == (byte)'F'
+                && header[8] == (byte)'W' && header[9] == (byte)'E' && header[10] == (byte)'B' && header[11] == (byte)'P') return true;
+            return false;
+        }
+
+        internal static bool IsSafeLocalImageFile(string path) {
+            if (String.IsNullOrWhiteSpace(path) || path.Length > 1024) return false;
+            string trimmed = path.Trim();
+            if (trimmed.StartsWith(@"\\", StringComparison.Ordinal) || trimmed.StartsWith("//", StringComparison.Ordinal)) return false;
+            bool drive = trimmed.Length > 3 && trimmed[1] == ':' && trimmed[2] == '\\'
+                && ((trimmed[0] >= 'A' && trimmed[0] <= 'Z') || (trimmed[0] >= 'a' && trimmed[0] <= 'z'));
+            if (!drive || trimmed.IndexOf(':', 2) >= 0) return false;
+            string full;
+            try {
+                full = Path.GetFullPath(trimmed);
+                if (full.StartsWith(@"\\", StringComparison.Ordinal)) return false;
+                DriveType driveType = new DriveInfo(full.Substring(0, 1)).DriveType;
+                if (driveType == DriveType.Network || driveType == DriveType.NoRootDirectory || driveType == DriveType.Unknown) return false;
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("local_api", "img_path_check:" + ex.GetType().Name);
+                return false;
+            }
+            if (!File.Exists(full) || SkinPluginLauncher.HasReparsePointInPath(full)) return false;
+            try {
+                using (var fs = new FileStream(full, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
+                    if (fs.Length < 12 || fs.Length > 8L * 1024L * 1024L) return false;
+                    byte[] header = new byte[12];
+                    int read = 0;
+                    while (read < header.Length) {
+                        int n = fs.Read(header, read, header.Length - read);
+                        if (n <= 0) break;
+                        read += n;
+                    }
+                    return HasSupportedImageMagic(header, read);
+                }
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("local_api", "img_magic_err:" + ex.GetType().Name);
+                return false;
+            }
+        }
+
+        string ResolveDeviceImagePath(string deviceId) {
             if (String.IsNullOrWhiteSpace(deviceId)) return null;
+            lock (snapshotDevicesGate) {
+                if (!activeSnapshotDeviceIds.Contains(deviceId)) return null;
+            }
             var pref = DeviceSettings.Current;
             if (pref == null || !pref.SkinPluginShowDevicePhotos) return null;
             string path = CustomDeviceCardImageStore.ResolveCardImagePath(pref, deviceId);
-            if (String.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
-            return SkinPluginLauncher.HasReparsePointInPath(path) ? null : path;
+            if (!IsSafeLocalImageFile(path)) return null;
+            return Path.GetFullPath(path);
         }
 
-        static byte[] ResolveDeviceImagePngBytes(string deviceId) {
+        byte[] ResolveDeviceImagePngBytes(string deviceId) {
             string path = ResolveDeviceImagePath(deviceId);
             if (path == null) return null;
             try {
@@ -1236,6 +1480,7 @@ namespace AtkBatteryTray {
             startedPort = 0;
             prevDeviceStates.Clear();
             hasDeviceStateBaseline = false;
+            lock (snapshotDevicesGate) activeSnapshotDeviceIds.Clear();
             if (s != null) s.Dispose();
         }
 
@@ -1340,9 +1585,11 @@ namespace AtkBatteryTray {
             var layout = WirelessLayout.Build(owner, 0, 100000, false);
             var devSb = new StringBuilder("[");
             var currentStates = new Dictionary<string, DeviceEventState>(StringComparer.Ordinal);
+            var snapshotIds = new HashSet<string>(StringComparer.Ordinal);
             int count = 0;
             foreach (var card in layout.All) {
                 if (card == null || card.Id == "empty" || card.ShowcaseAudio || AudioBindings.IsShowcaseDeviceKey(card.Id)) continue;
+                if (!String.IsNullOrEmpty(card.Id)) snapshotIds.Add(card.Id);
                 if (count > 0) devSb.Append(',');
                 count++;
                 var bv = card.Battery;
@@ -1435,6 +1682,10 @@ namespace AtkBatteryTray {
             prevDeviceStates.Clear();
             foreach (var kv in currentStates) prevDeviceStates[kv.Key] = kv.Value;
             hasDeviceStateBaseline = true;
+            lock (snapshotDevicesGate) {
+                activeSnapshotDeviceIds.Clear();
+                foreach (string sid in snapshotIds) activeSnapshotDeviceIds.Add(sid);
+            }
 
             string style = MicroAnimationEngine.NormalizeStyle(pref.TaskbarOverlayStyle);
             string semanticMode = MicroAnimationEngine.NormalizeSemanticMode(pref.BatterySemanticColorMode);

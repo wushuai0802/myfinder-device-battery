@@ -1512,7 +1512,7 @@ static partial class SkinWidgetTests {
         var trialSnap = new ApiSnapshot {
             Schema = 1, DeviceCount = 1, Devices = snap.Devices,
             SupporterSession = new ApiSupporterSession {
-                Tier = "trial", Ticket = "0123456789abcdef0123456789abcdef", RemainingSeconds = 275,
+                Tier = "trial", Ticket = "0123456789abcdef0123456789abcdef", Pid = 4242, VerifiedServerPid = 4242, HostVerified = true, RemainingSeconds = 275,
                 ExpiresAtUtc = now.AddSeconds(275).ToString("o", CultureInfo.InvariantCulture),
                 ReceivedAtUtc = now
             }
@@ -1525,15 +1525,52 @@ static partial class SkinWidgetTests {
         Check(expiredDecision.DowngradedToStaticGlass && !expiredDecision.CollectorFeaturesActive,
             "expired trial ticket immediately downgrades collector skin back to static glass");
 
+        // P1-2: trial without PID / mismatched PID / unverified host fails closed
+        var badTrialPid = new ApiSnapshot {
+            Schema = 1, DeviceCount = 1, Devices = snap.Devices,
+            SupporterSession = new ApiSupporterSession {
+                Tier = "trial", Ticket = "0123456789abcdef0123456789abcdef", Pid = 0, VerifiedServerPid = 4242, HostVerified = true, RemainingSeconds = 275,
+                ExpiresAtUtc = now.AddSeconds(275).ToString("o", CultureInfo.InvariantCulture), ReceivedAtUtc = now
+            }
+        };
+        Check(SkinEntitlementGate.Evaluate(stolenSkin, badTrialPid, ApiConnectionState.Connected, now).DowngradedToStaticGlass,
+            "P1-2 trial with Pid=0 fails closed");
+
         // Red-team P1-01/P1-02: missing expiresAtUtc fails closed; spoofed user classic ID cannot elevate nodes
         var missingExpSnap = new ApiSnapshot {
             Schema = 1, DeviceCount = 1, Devices = snap.Devices,
             SupporterSession = new ApiSupporterSession {
-                Tier = "founder", TierRank = 3, Ticket = "fedcba9876543210fedcba9876543210", Pid = 4242, ExpiresAtUtc = ""
+                Tier = "founder", TierRank = 3, Ticket = "fedcba9876543210fedcba9876543210", Pid = 4242, VerifiedServerPid = 4242, HostVerified = true, ExpiresAtUtc = ""
             }
         };
         Check(SkinEntitlementGate.Evaluate(stolenSkin, missingExpSnap, ApiConnectionState.Connected, now).DowngradedToStaticGlass,
             "missing expiresAtUtc fails closed to free even for founder claim");
+
+        // P1-2: monotonic Stopwatch cap defeats system clock rollback for paid tier, and zero 5-minute grace margin
+        var prevSw = SkinEntitlementGate.StopwatchTimestampProvider;
+        try {
+            long baseTicks = 1000000L;
+            SkinEntitlementGate.StopwatchTimestampProvider = delegate { return baseTicks; };
+            var monoSnap = new ApiSnapshot {
+                Schema = 1, DeviceCount = 1, Devices = snap.Devices,
+                SupporterSession = new ApiSupporterSession {
+                    Tier = "founder", TierRank = 3, Ticket = "fedcba9876543210fedcba9876543210", Pid = 4242, VerifiedServerPid = 4242, HostVerified = true,
+                    ExpiresAtUtc = now.AddHours(6).ToString("o", CultureInfo.InvariantCulture),
+                    ReceivedAtUtc = now,
+                    ReceivedAtStopwatch = baseTicks
+                }
+            };
+            Check(!SkinEntitlementGate.Evaluate(stolenSkin, monoSnap, ApiConnectionState.Connected, now).DowngradedToStaticGlass,
+                "P1-2 verified paid ticket unlocks while within monotonic and wall-clock lifetime");
+            Check(SkinEntitlementGate.Evaluate(stolenSkin, monoSnap, ApiConnectionState.Connected, now.AddHours(6).AddSeconds(1)).DowngradedToStaticGlass,
+                "P1-2 paid ticket expires immediately past expiresAtUtc (no 5-minute grace margin)");
+            // Advance monotonic clock by 7 hours while rolling wall clock backwards by 2 hours
+            SkinEntitlementGate.StopwatchTimestampProvider = delegate { return baseTicks + (long)(7.0 * 3600.0 * Stopwatch.Frequency); };
+            Check(SkinEntitlementGate.Evaluate(stolenSkin, monoSnap, ApiConnectionState.Connected, now.AddHours(-2)).DowngradedToStaticGlass,
+                "P1-2 monotonic Stopwatch lifetime cap blocks wall-clock rollback extension");
+        } finally {
+            SkinEntitlementGate.StopwatchTimestampProvider = prevSw;
+        }
         LoadedSkin spoofClassic;
         string spoofJson = carbonRaw.Replace("\"effect\": \"hudReticle\"", "\"effect\": \"holoPrism\"");
         string spoofPath = Path.Combine(tmpDir, "supporter-obsidian-carbon.json");
@@ -1554,7 +1591,7 @@ static partial class SkinWidgetTests {
         var supporterSnap = new ApiSnapshot {
             Schema = 1, DeviceCount = 1, Devices = snap.Devices,
             SupporterSession = new ApiSupporterSession {
-                Tier = "founder", TierRank = 3, Ticket = "fedcba9876543210fedcba9876543210", MemberNo = "NO.001", Pid = 4242,
+                Tier = "founder", TierRank = 3, Ticket = "fedcba9876543210fedcba9876543210", MemberNo = "NO.001", Pid = 4242, VerifiedServerPid = 4242, HostVerified = true,
                 ExpiresAtUtc = now.AddHours(6).ToString("o", CultureInfo.InvariantCulture),
                 ReceivedAtUtc = now
             }
@@ -1606,7 +1643,7 @@ static partial class SkinWidgetTests {
                 Schema = 1, DeviceCount = 1, Devices = snap.Devices,
                 SupporterSession = new ApiSupporterSession {
                     Tier = tierName, TierRank = SkinEntitlementGate.TierRank(tierName),
-                    Ticket = "0123456789abcdef0123456789abcdef", MemberNo = "NO.042", Pid = 4242,
+                    Ticket = "0123456789abcdef0123456789abcdef", MemberNo = "NO.042", Pid = 4242, VerifiedServerPid = 4242, HostVerified = true,
                     ExpiresAtUtc = now.AddHours(6).ToString("o", CultureInfo.InvariantCulture), ReceivedAtUtc = now
                 }
             };

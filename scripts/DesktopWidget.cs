@@ -2215,7 +2215,7 @@ namespace AtkBatteryTray {
         void StartMicroAnimMotion() {
             if (microAnimMotionHandle != null || disposed || IsDisposed) return;
             microAnimMotionHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
-                return StepMicroAnimation();
+                return StepMicroAnimation(dt);
             });
         }
 
@@ -2263,27 +2263,35 @@ namespace AtkBatteryTray {
         }
 
         void SyncMicroAnimations(List<DesktopWidgetEntry> entries) {
-            bool active = microAnim.RecordEntries(entries, microAnimClock.ElapsedMilliseconds, MicroAnimationsEnabled);
-            if (active) {
+            bool enabled = MicroAnimationsEnabled;
+            bool active = microAnim.RecordEntries(entries, microAnimClock.ElapsedMilliseconds, enabled);
+            if (!enabled) {
+                micMutePressDepth.Snap(0f);
+                StopMicroAnimation();
+                return;
+            }
+            if (active || !micMutePressDepth.Settled) {
                 StartMicroAnimMotion();
             } else {
                 StopMicroAnimation();
             }
         }
 
-        bool StepMicroAnimation() {
+        bool StepMicroAnimation(float dt) {
             if (disposed || IsDisposed || !IsHandleCreated) {
                 microAnimMotionHandle = null;
                 return false;
             }
             if (!MicroAnimationsEnabled) {
                 microAnim.Clear();
+                micMutePressDepth.Snap(0f);
                 microAnimMotionHandle = null;
                 RenderNow(true);
                 return false;
             }
             bool stillActive = microAnim.Prune(microAnimClock.ElapsedMilliseconds);
-            bool muteBounceActive = micMutePressDepth.Step(0.016f);
+            float stepDt = dt > 0f ? Math.Min(0.05f, dt) : 0.016f;
+            bool muteBounceActive = micMutePressDepth.Step(stepDt);
             bool keep = stillActive || muteBounceActive;
             if (!keep) {
                 microAnimMotionHandle = null;

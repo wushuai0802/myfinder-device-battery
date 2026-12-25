@@ -923,6 +923,7 @@ namespace AtkBattery {
         [DataMember(Order=94, EmitDefaultValue=false)] public string SupporterVipGroupName;
         [DataMember(Order=95)] public string VisualTactileMode = "standard";
         [DataMember(Order=96, EmitDefaultValue=false)] public bool EnableMicroSounds;
+        [DataMember(Order=97, EmitDefaultValue=false)] public bool AllowCompanionAudioControl;
         internal static string NormalizeVisualTactileMode(string mode) {
             if (String.Equals(mode, "minimal", StringComparison.OrdinalIgnoreCase)) return "minimal";
             if (String.Equals(mode, "vivid", StringComparison.OrdinalIgnoreCase)) return "vivid";
@@ -963,7 +964,7 @@ namespace AtkBattery {
             Theme="auto";ThemeStyle="ocean";FontSize="normal";PanelLayout="ring";TraySource="mouse";LowBatteryNotifications=false;VolumeCollapsed=false;RememberReadings=true;WarningThreshold=20;AutoCheckUpdates=true;ShowUpdateBadge=true;CheckFeedbackReplies=true;IncludeBetaUpdates=true;AutoDetectMoreDevices=true;DpiControlEnabled=true;
             CriticalThreshold=10;CriticalBatteryNotifications=true;DevicesOverviewLayout="grid";DeviceSortMode="manual";
             TaskbarOverlayStyle="native";BatterySemanticColorMode="neutral";EnableMicroAnimations=true;
-            VisualTactileMode="standard";EnableMicroSounds=false;
+            VisualTactileMode="standard";EnableMicroSounds=false;AllowCompanionAudioControl=false;
             PausePollingInFullscreen=true;OnboardingDismissed=false;AutoStartInitialized=false;AutoSwitchHeadsetAudio="off";
             SuggestDuplicateMerge=true;ManualMergedPairs=new List<DeviceMergePair>();DismissedMergePromptKeys=new List<string>();
             GamepadVibrationAlert=new GamepadVibrationAlertSettings();LowBatterySoundAlert=new LowBatterySoundAlertSettings();
@@ -1018,6 +1019,7 @@ namespace AtkBattery {
             copy.EnableMicroAnimations=EnableMicroAnimations;
             copy.VisualTactileMode=VisualTactileMode;
             copy.EnableMicroSounds=EnableMicroSounds;
+            copy.AllowCompanionAudioControl=AllowCompanionAudioControl;
             copy.KnownAdaptedDeviceIds=KnownAdaptedDeviceIds==null?new List<string>():new List<string>(KnownAdaptedDeviceIds);
             copy.PausePollingInFullscreen=PausePollingInFullscreen;
             copy.OnboardingDismissed=OnboardingDismissed;
@@ -1947,6 +1949,7 @@ namespace AtkBattery {
                 while(document.DocumentElement["PopupSupporterMode"]!=null&&document.DocumentElement["PopupSupporterMode"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["PopupSupporterMode"]);
                 while(document.DocumentElement["VisualTactileMode"]!=null&&document.DocumentElement["VisualTactileMode"].GetAttribute("type")!="string")document.DocumentElement.RemoveChild(document.DocumentElement["VisualTactileMode"]);
                 while(document.DocumentElement["EnableMicroSounds"]!=null&&document.DocumentElement["EnableMicroSounds"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["EnableMicroSounds"]);
+                while(document.DocumentElement["AllowCompanionAudioControl"]!=null&&document.DocumentElement["AllowCompanionAudioControl"].GetAttribute("type")!="boolean")document.DocumentElement.RemoveChild(document.DocumentElement["AllowCompanionAudioControl"]);
                 var fields=new AudioBindings();TrayConfiguration.ReadFields(document.DocumentElement,fields);
                 AudioBindings settings;
                 using(var reader=new XmlNodeReader(document))settings=serializer.ReadObject(reader) as AudioBindings;

@@ -513,42 +513,59 @@ static class LocalApiTests {
             var calls = new List<string>();
             bool accept = true;
             srv.AudioActionHandler = delegate(string action, int? volume) { lock (calls) calls.Add(action + (volume.HasValue ? ":" + volume.Value : "")); return accept; };
-            srv.DeviceImagePathProvider = delegate(string id) { return id == "dev 1" ? "C:\\img\\a \"b\".png" : null; };
+            srv.DeviceImagePathProvider = delegate(string id) { return id == "dev 1" ? "C:\\img\\a \"b\".png" : id == "unc" ? "\\\\server\\share\\x.png" : null; };
             srv.Start(0);
             int port = srv.Port;
             string token = (string)Field(srv, "sessionToken");
 
-            string reply = PostAudio(port, token, mute, out status);
-            Check(status == 200 && reply == "{\"ok\":true,\"action\":\"mute_toggle\"}", "valid token returns 200");
-            PostAudio(port, token, "{\"action\":\"mic_mute_toggle\"}", out status, "", null, "application/json; charset=utf-8");
+            // P1-1: audio control is disabled by default -> no audioToken on disk and POST /api/v1/audio-action returns 403
+            string diskDisabled = File.ReadAllText(sessionFile, Encoding.UTF8);
+            Check(!diskDisabled.Contains("\"audioToken\""), "session file omits audioToken when audio control is disabled");
+            PostAudio(port, token, mute, out status);
+            Check(status == 403, "read-only token returns 403 when audio control is disabled");
+            PostAudio(port, new string('1', 64), mute, out status);
+            Check(status == 403, "arbitrary token returns 403 when audio control is disabled");
+
+            // Enable dedicated audioControlToken -> distinct from read-only sessionToken and written as audioToken
+            srv.SetAudioControlEnabled(true);
+            string audioToken = (string)Field(srv, "audioControlToken");
+            Check(!String.IsNullOrEmpty(audioToken) && audioToken.Length == 64 && audioToken != token, "audioControlToken is distinct 256-bit random token");
+            string diskEnabled = File.ReadAllText(sessionFile, Encoding.UTF8);
+            Check(diskEnabled.Contains("\"audioToken\":\"" + audioToken + "\""), "session file exposes audioToken when audio control is enabled");
+            PostAudio(port, token, mute, out status);
+            Check(status == 403, "read-only token ALWAYS returns 403 on audio-action even when enabled");
+
+            string reply = PostAudio(port, audioToken, mute, out status);
+            Check(status == 200 && reply == "{\"ok\":true,\"action\":\"mute_toggle\"}", "valid audioToken returns 200");
+            PostAudio(port, audioToken, "{\"action\":\"mic_mute_toggle\"}", out status, "", null, "application/json; charset=utf-8");
             Check(status == 200, "content type with charset is accepted");
             foreach (int volume in new[] { 0, 35, 100 }) {
-                PostAudio(port, token, "{\"action\":\"set_volume\",\"volume\":" + volume + "}", out status);
+                PostAudio(port, audioToken, "{\"action\":\"set_volume\",\"volume\":" + volume + "}", out status);
                 Check(status == 200, "volume " + volume + " accepted");
             }
-            PostAudio(port, token, mute, out status, "", "[::1]:" + port);
+            PostAudio(port, audioToken, mute, out status, "", "[::1]:" + port);
             Check(status == 200, "IPv6 loopback Host accepted");
             Check(String.Join(",", calls.ToArray()) == "mute_toggle,mic_mute_toggle,set_volume:0,set_volume:35,set_volume:100,mute_toggle", "handler receives exactly the whitelisted actions");
             int accepted = calls.Count;
 
             PostAudio(port, null, mute, out status);
             Check(status == 401, "missing token returns 401");
-            PostAudio(port, new string('0', token.Length), mute, out status);
+            PostAudio(port, new string('0', audioToken.Length), mute, out status);
             Check(status == 401, "wrong token returns 401");
-            PostAudio(port, token.ToUpperInvariant() + "x", mute, out status);
+            PostAudio(port, audioToken.ToUpperInvariant() + "x", mute, out status);
             Check(status == 401, "malformed token returns 401");
             string[] browserHeaders = { "Origin: http://127.0.0.1:" + port + "\r\n", "Origin: null\r\n", "Referer: http://127.0.0.1:" + port + "/\r\n", "referer: \r\n" };
             foreach (string header in browserHeaders) {
-                PostAudio(port, token, mute, out status, header);
+                PostAudio(port, audioToken, mute, out status, header);
                 Check(status == 403, "browser header returns 403: " + header.Trim());
             }
             string[] badHosts = { "evil.example", "evil.example:" + port, "localhost:" + port, "127.0.0.1", "127.0.0.1:" + (port + 1), "127.0.0.1:" + port + ".evil.example", "[::1]", "127.0.0.2:" + port };
             foreach (string host in badHosts) {
-                PostAudio(port, token, mute, out status, "", host);
+                PostAudio(port, audioToken, mute, out status, "", host);
                 Check(status == 403, "Host rejected with 403: " + host);
             }
             foreach (string type in new[] { null, "text/plain", "application/x-www-form-urlencoded", "application/jsonp" }) {
-                PostAudio(port, token, mute, out status, "", null, type);
+                PostAudio(port, audioToken, mute, out status, "", null, type);
                 Check(status == 415, "content type rejected: " + (type ?? "none"));
             }
             string[] badBodies = {
@@ -557,42 +574,72 @@ static class LocalApiTests {
                 "{\"action\":1}", "{}", "[]", "", "not json", "{\"action\":\"mute_toggle\",\"cmd\":\"calc.exe\"}"
             };
             foreach (string body in badBodies) {
-                PostAudio(port, token, body, out status);
+                PostAudio(port, audioToken, body, out status);
                 Check(status == 400, "body rejected with 400 (" + status + "): " + body);
             }
             string pad = "{\"action\":\"mute_toggle\"" + new string(' ', LocalApiServer.MaxAudioActionBodyBytes - 24) + "}";
             Check(Encoding.UTF8.GetByteCount(pad) == LocalApiServer.MaxAudioActionBodyBytes, "boundary body is exactly 4096 bytes");
-            PostAudio(port, token, pad, out status);
+            PostAudio(port, audioToken, pad, out status);
             Check(status == 200, "4096-byte body accepted");
-            PostAudio(port, token, pad + " ", out status);
+            PostAudio(port, audioToken, pad + " ", out status);
             Check(status == 413, "4097-byte body returns 413");
-            PostAudio(port, token, new string(' ', 17000), out status);
+            PostAudio(port, audioToken, new string(' ', 17000), out status);
             Check(status == 413, "body above the transport cap returns 413");
-            PostAudio(port, token, "", out status, "", null, "application/json", "GET");
+            PostAudio(port, audioToken, "", out status, "", null, "application/json", "GET");
             Check(status == 405, "GET returns 405");
-            PostAudio(port, token, mute, out status, "", null, "application/json", "POST", "/api/v1/audio-action?token=" + token);
+            PostAudio(port, audioToken, mute, out status, "", null, "application/json", "POST", "/api/v1/audio-action?token=" + audioToken);
             Check(status == 400, "query strings are rejected");
             PostAudio(port, token, mute, out status, "", null, "application/json", "POST", "/api/v1/other");
             Check(status == 404, "unknown /api path returns 404");
             Check(calls.Count == accepted + 1, "no rejected request reached the audio handler");
             accept = false;
-            PostAudio(port, token, mute, out status);
+            PostAudio(port, audioToken, mute, out status);
             Check(status == 503, "an action the main app cannot run returns 503");
+
+            // Disabling audio control revokes audioToken immediately
+            srv.SetAudioControlEnabled(false);
+            PostAudio(port, audioToken, mute, out status);
+            Check(status == 403, "revoked audioToken returns 403 immediately");
+            Check(!File.ReadAllText(sessionFile, Encoding.UTF8).Contains("\"audioToken\""), "disabling audio control removes audioToken from api-session.json");
 
             const string pathApi = "/api/v1/device-image-path";
             reply = PostAudio(port, token, "", out status, "", null, null, "GET", pathApi + "?id=dev%201");
             Check(status == 200 && reply == "{\"path\":\"C:\\\\img\\\\a \\\"b\\\".png\"}", "device image path is returned as escaped JSON");
+            PostAudio(port, token, "", out status, "", null, null, "GET", pathApi + "?id=unc");
+            Check(status == 404, "UNC path is refused by device-image-path endpoint");
             PostAudio(port, token, "", out status, "", null, null, "GET", pathApi + "?id=nope");
             Check(status == 404, "unknown device has no image path");
             PostAudio(port, null, "", out status, "", null, null, "GET", pathApi + "?id=dev%201");
             Check(status == 401, "image path needs the token");
             PostAudio(port, token, "", out status, "Referer: http://x/\r\n", null, null, "GET", pathApi + "?id=dev%201");
             Check(status == 403, "image path rejects browser requests");
+
+            // P1-2: POST /api/v1/verify-ticket verifies memory HMAC tickets with same strict gates
+            DateTime futureExp = DateTime.UtcNow.AddHours(1);
+            long futureUnix = (long)(futureExp - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+            int myPid = System.Diagnostics.Process.GetCurrentProcess().Id;
+            string validTicket = srv.IssueMemorySupporterTicket("founder", futureUnix, myPid);
+            string verifyValidBody = "{\"tier\":\"founder\",\"expiresAtUnix\":" + futureUnix + ",\"expiresAtUtc\":\"" + futureExp.ToString("o", System.Globalization.CultureInfo.InvariantCulture) + "\",\"pid\":" + myPid + ",\"ticket\":\"" + validTicket + "\"}";
+            reply = PostAudio(port, token, verifyValidBody, out status, "", null, "application/json", "POST", LocalApiServer.VerifyTicketPath);
+            Check(status == 200 && reply == "{\"valid\":true}", "verify-ticket accepts valid live memory ticket");
+            string verifyTamperedBody = verifyValidBody.Replace(validTicket, new string('0', 32));
+            reply = PostAudio(port, token, verifyTamperedBody, out status, "", null, "application/json", "POST", LocalApiServer.VerifyTicketPath);
+            Check(status == 200 && reply == "{\"valid\":false}", "verify-ticket rejects forged ticket");
+            DateTime pastExp = DateTime.UtcNow.AddMinutes(-1);
+            long pastUnix = (long)(pastExp - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+            string expiredTicket = srv.IssueMemorySupporterTicket("founder", pastUnix, myPid);
+            string verifyExpiredBody = "{\"tier\":\"founder\",\"expiresAtUnix\":" + pastUnix + ",\"expiresAtUtc\":\"" + pastExp.ToString("o", System.Globalization.CultureInfo.InvariantCulture) + "\",\"pid\":" + myPid + ",\"ticket\":\"" + expiredTicket + "\"}";
+            reply = PostAudio(port, token, verifyExpiredBody, out status, "", null, "application/json", "POST", LocalApiServer.VerifyTicketPath);
+            Check(status == 200 && reply == "{\"valid\":false}", "verify-ticket rejects expired ticket");
+            PostAudio(port, null, verifyValidBody, out status, "", null, "application/json", "POST", LocalApiServer.VerifyTicketPath);
+            Check(status == 401, "verify-ticket requires Bearer token");
+            PostAudio(port, token, verifyValidBody, out status, "Origin: http://127.0.0.1:" + port + "\r\n", null, "application/json", "POST", LocalApiServer.VerifyTicketPath);
+            Check(status == 403, "verify-ticket rejects Origin header");
         }
 
         string dataDir = Path.Combine(output, "audio-data-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dataDir);
-        var pref = new AudioBindings { RememberReadings = false };
+        var pref = new AudioBindings { RememberReadings = false, AllowCompanionAudioControl = true };
         pref.LocalApi.Enabled = true;
         DeviceSettings.UseTransientConfiguration(pref);
         var commands = new List<string>();
@@ -620,29 +667,93 @@ static class LocalApiTests {
                 var server = (LocalApiServer)Field(Field(owner, "localApi"), "server");
                 int port = server.Port;
                 string token = (string)Field(server, "sessionToken");
+                string audioToken = (string)Field(server, "audioControlToken");
+                Check(!String.IsNullOrEmpty(audioToken) && audioToken != token, "controller minted separate audioControlToken when AllowCompanionAudioControl=true");
                 Func<string> audioState = delegate { return (string)Field(server, "currentSnapshotJson"); };
                 owner.NotifyLocalApiDataChanged();
                 PumpUntil(delegate { return audioState().Contains("\"outputMuted\":false"); }, "snapshot reports the output mute state");
                 Check(audioState().Contains("\"volumePercent\":40") && audioState().Contains("\"micMuted\":false") && !audioState().Contains("out-1") && !audioState().Contains("mic-1"), "snapshot carries audio state without endpoint ids");
 
                 PostAudio(port, token, mute, out status);
+                Check(status == 403, "controller rejects read-only token on audio-action");
+                PostAudio(port, audioToken, mute, out status);
                 Check(status == 200, "mute_toggle accepted by the main app: " + status);
                 PumpUntil(delegate { return audioState().Contains("\"outputMuted\":true"); }, "output mute is pushed back to subscribers");
-                PostAudio(port, token, "{\"action\":\"mic_mute_toggle\"}", out status);
+                PostAudio(port, audioToken, "{\"action\":\"mic_mute_toggle\"}", out status);
                 Check(status == 200, "mic_mute_toggle accepted by the main app");
                 PumpUntil(delegate { return audioState().Contains("\"micMuted\":true"); }, "mic mute is pushed back to subscribers");
-                PostAudio(port, token, "{\"action\":\"set_volume\",\"volume\":35}", out status);
+                PostAudio(port, audioToken, "{\"action\":\"set_volume\",\"volume\":35}", out status);
                 Check(status == 200, "set_volume accepted by the main app");
                 PumpUntil(delegate { return audioState().Contains("\"volumePercent\":35"); }, "volume is pushed back to subscribers");
-                PostAudio(port, token, mute, out status);
+                PostAudio(port, audioToken, mute, out status);
                 PumpUntil(delegate { return audioState().Contains("\"outputMuted\":false"); }, "a second mute_toggle unmutes");
                 Check(String.Join(",", commands.ToArray()) == "endpoint-mute:out-1:True,mute:mic-1:True,volume:out-1:35,endpoint-mute:out-1:False", "actions reach the existing audio queue exactly once: " + String.Join(",", commands.ToArray()));
                 owner.Audio = null;
-                PostAudio(port, token, mute, out status);
+                PostAudio(port, audioToken, mute, out status);
                 Check(status == 503 && commands.Count == 4, "without an audio reading the action is refused, not guessed");
+
+                // P1-5: single-flight mute read throttling (hung read refuses overlapping tasks until completion)
+                var apiCtrl = (LocalApiController)Field(owner, "localApi");
+                var readMuteMethod = typeof(LocalApiController).GetMethod("ReadEndpointMute", Private);
+                using (var releaseGate = new ManualResetEventSlim(false)) {
+                    int invokeCount = 0;
+                    LocalApiController.MuteReadWaitMsOverride = 80;
+                    LocalApiController.EndpointMuteReaderOverride = delegate(string ep) {
+                        Interlocked.Increment(ref invokeCount);
+                        releaseGate.Wait(2000);
+                        return true;
+                    };
+                    try {
+                        object first = readMuteMethod.Invoke(apiCtrl, new object[] { "out-1" });
+                        object second = readMuteMethod.Invoke(apiCtrl, new object[] { "out-1" });
+                        Check(first == null && second == null && invokeCount == 1,
+                            "P1-5 single-flight throttles overlapping mute reads while first probe is still running (invocations=" + invokeCount + ")");
+                        releaseGate.Set();
+                        PumpUntil(delegate { return (int)Field(apiCtrl, "endpointMuteReadInFlight") == 0; }, "in-flight flag clears once probe finishes");
+                        object third = readMuteMethod.Invoke(apiCtrl, new object[] { "out-1" });
+                        Check(third is bool && (bool)third && invokeCount == 2, "P1-5 allows new mute read after prior in-flight probe finishes");
+                    } finally {
+                        releaseGate.Set();
+                        LocalApiController.MuteReadWaitMsOverride = 0;
+                    }
+                }
+
+                // P2-1: device-image-path magic bytes, UNC rejection, and active snapshot device ID gate
+                string imgDir = Path.Combine(dataDir, "img-gate");
+                Directory.CreateDirectory(imgDir);
+                string pngPath = Path.Combine(imgDir, "valid.png");
+                string jpgPath = Path.Combine(imgDir, "valid.jpg");
+                string webpPath = Path.Combine(imgDir, "valid.webp");
+                string fakePngPath = Path.Combine(imgDir, "fake.png");
+                File.WriteAllBytes(pngPath, new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 1, 0, 0 });
+                File.WriteAllBytes(jpgPath, new byte[] { 0xFF, 0xD8, 0xFF, 0xE0, 0, 0x10, 0x4A, 0x46, 0x49, 0x46, 0, 1 });
+                File.WriteAllBytes(webpPath, new byte[] { (byte)'R', (byte)'I', (byte)'F', (byte)'F', 0x20, 0, 0, 0, (byte)'W', (byte)'E', (byte)'B', (byte)'P', 0, 0 });
+                File.WriteAllText(fakePngPath, "not actually a png file at all");
+                Check(LocalApiController.IsSafeLocalImageFile(pngPath), "P2-1 accepts valid PNG magic");
+                Check(LocalApiController.IsSafeLocalImageFile(jpgPath), "P2-1 accepts valid JPEG magic");
+                Check(LocalApiController.IsSafeLocalImageFile(webpPath), "P2-1 accepts valid WEBP magic");
+                Check(!LocalApiController.IsSafeLocalImageFile(fakePngPath), "P2-1 rejects fake PNG with invalid magic bytes");
+                Check(!LocalApiController.IsSafeLocalImageFile("\\\\server\\share\\valid.png"), "P2-1 rejects UNC path");
+
+                // Active snapshot ID gate via ResolveDeviceImagePath
+                var imgPref = DeviceSettings.Current;
+                imgPref.SkinPluginShowDevicePhotos = true;
+                imgPref.DeviceCustomCardImages["dev-active"] = pngPath;
+                imgPref.DeviceCustomCardImages["dev-not-in-snapshot"] = pngPath;
+                DeviceSettings.UseTransientConfiguration(imgPref);
+                owner.WirelessDevices = new[] {
+                    new WirelessDevice { Id = "dev-active", Name = "Active Mouse", Kind = "mouse", Percent = 80, Fresh = true, Online = true }
+                };
+                owner.NotifyLocalApiDataChanged();
+                var resolveImgMethod = typeof(LocalApiController).GetMethod("ResolveDeviceImagePath", Private);
+                string resolvedActive = resolveImgMethod.Invoke(apiCtrl, new object[] { "dev-active" }) as string;
+                string resolvedMissing = resolveImgMethod.Invoke(apiCtrl, new object[] { "dev-not-in-snapshot" }) as string;
+                Check(!String.IsNullOrEmpty(resolvedActive), "P2-1 allows active snapshot device ID with valid PNG");
+                Check(resolvedMissing == null, "P2-1 refuses device ID not present in current active snapshot");
             }
         } finally {
             LocalApiController.EndpointMuteReaderOverride = null;
+            LocalApiController.MuteReadWaitMsOverride = 0;
         }
     }
 

@@ -29,6 +29,7 @@ namespace MyFinderSkinWidget {
         [DataMember(Name = "rpcUrl")] public string RpcUrl;
         [DataMember(Name = "eventsUrl")] public string EventsUrl;
         [DataMember(Name = "token")] public string Token;
+        [DataMember(Name = "audioToken")] public string AudioToken;
         [DataMember(Name = "pid")] public int Pid;
         [DataMember(Name = "startedAtUtc")] public string StartedAtUtc;
     }
@@ -36,6 +37,11 @@ namespace MyFinderSkinWidget {
     [DataContract]
     internal sealed class ApiDeviceImagePath {
         [DataMember(Name = "path")] public string Path;
+    }
+
+    [DataContract]
+    internal sealed class ApiVerifyTicketReply {
+        [DataMember(Name = "valid")] public bool Valid;
     }
 
     internal static class LoopbackPortGuard {
@@ -137,6 +143,8 @@ namespace MyFinderSkinWidget {
         int disposeFlag;
         string lastUnauthorizedToken;
         volatile ApiSessionInfo activeSession;
+        volatile bool activeSessionLoadedFromFile;
+        string verifiedTicketCacheKey;
 
         internal event Action<ApiSnapshot> SnapshotReceived;
         internal event Action<ApiMicroEvent> MicroEventReceived;
@@ -221,14 +229,21 @@ namespace MyFinderSkinWidget {
             if (disposed) return;
             if (e != null && e.Mode == PowerModes.Resume) {
                 powerResumePending = true;
+                ClearActiveSession();
                 CloseActiveSocket();
                 SignalWake();
             }
         }
 
+        void ClearActiveSession() {
+            activeSession = null;
+            activeSessionLoadedFromFile = false;
+            verifiedTicketCacheKey = null;
+        }
+
         internal byte[] TryFetchDevicePhoto(string deviceId) {
             if (String.IsNullOrWhiteSpace(deviceId) || deviceId.Length > 256) return null;
-            byte[] bytes = TryExchange("GET", "/v1/device-image?id=" + Uri.EscapeDataString(deviceId), null, "image/png", 262144, 1500);
+            byte[] bytes = TryExchange("GET", "/v1/device-image?id=" + Uri.EscapeDataString(deviceId), null, "image/png", 262144, 1500, false);
             if (bytes == null || bytes.Length < 8 || bytes[0] != 0x89 || bytes[1] != 0x50 || bytes[2] != 0x4E || bytes[3] != 0x47) return null;
             return bytes;
         }
@@ -236,7 +251,7 @@ namespace MyFinderSkinWidget {
         // The returned path is untrusted; callers must validate it with CompanionImageLoader before opening it.
         internal string TryFetchDeviceImagePath(string deviceId) {
             if (String.IsNullOrWhiteSpace(deviceId) || deviceId.Length > 256) return null;
-            byte[] bytes = TryExchange("GET", "/api/v1/device-image-path?id=" + Uri.EscapeDataString(deviceId), null, "application/json", 8192, 1500);
+            byte[] bytes = TryExchange("GET", "/api/v1/device-image-path?id=" + Uri.EscapeDataString(deviceId), null, "application/json", 8192, 1500, false);
             if (bytes == null) return null;
             try {
                 using (var ms = new MemoryStream(bytes, false)) {
@@ -249,10 +264,10 @@ namespace MyFinderSkinWidget {
             }
         }
 
-        // True only when the main app accepted the action for execution.
+        // True only when the main app accepted the action for execution using the dedicated audioToken.
         internal bool TryPostAudioAction(string action, int? volume) {
             string body = BuildAudioActionBody(action, volume);
-            return body != null && TryExchange("POST", "/api/v1/audio-action", body, "application/json", 8192, 4000) != null;
+            return body != null && TryExchange("POST", "/api/v1/audio-action", body, "application/json", 8192, 4000, true) != null;
         }
 
         internal static string BuildAudioActionBody(string action, int? volume) {
@@ -261,10 +276,142 @@ namespace MyFinderSkinWidget {
             return "{\"action\":\"set_volume\",\"volume\":" + volume.Value.ToString(CultureInfo.InvariantCulture) + "}";
         }
 
-        // One authenticated loopback request; returns the body only for HTTP 200 with the expected content type.
-        byte[] TryExchange(string method, string target, string jsonBody, string expectedContentType, int maxBytes, int readTimeoutMs) {
+        static string EscapeJsonString(string value) {
+            if (String.IsNullOrEmpty(value)) return "";
+            var sb = new StringBuilder(value.Length + 8);
+            for (int i = 0; i < value.Length; i++) {
+                char c = value[i];
+                if (c == '\\') sb.Append("\\\\");
+                else if (c == '"') sb.Append("\\\"");
+                else if (c == '\r') sb.Append("\\r");
+                else if (c == '\n') sb.Append("\\n");
+                else if (c == '\t') sb.Append("\\t");
+                else if (c < 0x20) sb.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
+                else sb.Append(c);
+            }
+            return sb.ToString();
+        }
+
+        internal static string BuildVerifyTicketBody(ApiSupporterSession supporter) {
+            if (supporter == null || String.IsNullOrWhiteSpace(supporter.Tier) || String.IsNullOrWhiteSpace(supporter.Ticket) || supporter.Pid <= 0) return null;
+            var sb = new StringBuilder(256);
+            sb.Append("{\"tier\":\"").Append(EscapeJsonString(supporter.Tier.Trim())).Append("\"");
+            if (supporter.ExpiresAtUnix > 0) {
+                sb.Append(",\"expiresAtUnix\":").Append(supporter.ExpiresAtUnix.ToString(CultureInfo.InvariantCulture));
+            }
+            if (!String.IsNullOrWhiteSpace(supporter.ExpiresAtUtc)) {
+                sb.Append(",\"expiresAtUtc\":\"").Append(EscapeJsonString(supporter.ExpiresAtUtc.Trim())).Append("\"");
+            }
+            sb.Append(",\"pid\":").Append(supporter.Pid.ToString(CultureInfo.InvariantCulture));
+            sb.Append(",\"ticket\":\"").Append(EscapeJsonString(supporter.Ticket.Trim())).Append("\"}");
+            return sb.ToString();
+        }
+
+        internal bool TryVerifySupporterTicket(ApiSupporterSession supporter) {
+            return TryVerifySupporterTicketForSession(activeSession, supporter);
+        }
+
+        bool TryVerifySupporterTicketForSession(ApiSessionInfo session, ApiSupporterSession supporter) {
+            if (session == null || supporter == null || session.Pid <= 0 || supporter.Pid != session.Pid) return false;
+            string body = BuildVerifyTicketBody(supporter);
+            if (body == null) return false;
+            byte[] bytes = TryExchangeForSession(session, "POST", "/api/v1/verify-ticket", body, "application/json", 4096, 2000, false);
+            if (bytes == null) return false;
+            try {
+                using (var ms = new MemoryStream(bytes, false)) {
+                    var reply = new DataContractJsonSerializer(typeof(ApiVerifyTicketReply)).ReadObject(ms) as ApiVerifyTicketReply;
+                    return reply != null && reply.Valid;
+                }
+            } catch (Exception ex) {
+                Debug.WriteLine("TryVerifySupporterTicket: " + ex.GetType().Name);
+                return false;
+            }
+        }
+
+        static void DowngradeSupporterToFree(ApiSupporterSession supporter) {
+            if (supporter == null) return;
+            supporter.Tier = "free";
+            supporter.TierRank = 0;
+            supporter.Ticket = "";
+            supporter.RemainingSeconds = 0;
+            supporter.ExpiresAtUnix = 0;
+            supporter.ExpiresAtUtc = "";
+            supporter.BadgeText = "";
+            supporter.MemberNo = "";
+            supporter.Style = "";
+            supporter.Pid = 0;
+            supporter.VerifiedServerPid = 0;
+            supporter.HostVerified = false;
+        }
+
+        bool VerifySnapshotSupporterWithHost(ApiSessionInfo session, ApiSnapshot snap) {
+            if (snap == null || snap.SupporterSession == null) return true;
+            var sup = snap.SupporterSession;
+            string rawTier = (sup.Tier ?? "").Trim().ToLowerInvariant();
+            if (rawTier.Length == 0 || rawTier == "free") {
+                sup.HostVerified = false;
+                sup.VerifiedServerPid = 0;
+                return true;
+            }
+            if (session == null || session.Pid <= 0 || sup.Pid <= 0 || sup.Pid != session.Pid || String.IsNullOrWhiteSpace(sup.Ticket)) {
+                DowngradeSupporterToFree(sup);
+                return false;
+            }
+            string cacheKey = session.Port.ToString(CultureInfo.InvariantCulture) + "|" + session.Pid.ToString(CultureInfo.InvariantCulture)
+                + "|" + session.Token + "|" + rawTier + "|" + sup.ExpiresAtUnix.ToString(CultureInfo.InvariantCulture)
+                + "|" + (sup.ExpiresAtUtc ?? "") + "|" + sup.Pid.ToString(CultureInfo.InvariantCulture) + "|" + sup.Ticket.Trim();
+            if (String.Equals(verifiedTicketCacheKey, cacheKey, StringComparison.Ordinal)) {
+                sup.VerifiedServerPid = session.Pid;
+                sup.HostVerified = true;
+                return true;
+            }
+            if (TryVerifySupporterTicketForSession(session, sup)) {
+                verifiedTicketCacheKey = cacheKey;
+                sup.VerifiedServerPid = session.Pid;
+                sup.HostVerified = true;
+                return true;
+            }
+            verifiedTicketCacheKey = null;
+            DowngradeSupporterToFree(sup);
+            return false;
+        }
+
+        // One authenticated loopback request; re-verifies listening port PID (and session file when loaded from disk) before sending any credentials.
+        byte[] TryExchange(string method, string target, string jsonBody, string expectedContentType, int maxBytes, int readTimeoutMs, bool useAudioToken) {
             var session = activeSession;
-            if (disposed || session == null || String.IsNullOrEmpty(session.Token) || session.Port < 1024 || session.Port > 65535) return null;
+            return TryExchangeForSession(session, method, target, jsonBody, expectedContentType, maxBytes, readTimeoutMs, useAudioToken);
+        }
+
+        byte[] TryExchangeForSession(ApiSessionInfo session, string method, string target, string jsonBody, string expectedContentType, int maxBytes, int readTimeoutMs, bool useAudioToken) {
+            if (disposed || session == null || session.Port < 1024 || session.Port > 65535 || session.Pid <= 0) return null;
+            string bearerToken = useAudioToken ? session.AudioToken : session.Token;
+            if (String.IsNullOrEmpty(bearerToken)) return null;
+
+            // Re-verify session file consistency when the session came from disk (or a session file exists on disk).
+            if (activeSessionLoadedFromFile || (!String.IsNullOrWhiteSpace(sessionFilePath) && File.Exists(sessionFilePath))) {
+                ApiSessionInfo diskSession;
+                string diskErr;
+                if (!TryReadSessionFile(sessionFilePath, out diskSession, out diskErr)
+                    || diskSession.Port != session.Port
+                    || diskSession.Pid != session.Pid
+                    || !String.Equals(diskSession.Token, session.Token, StringComparison.Ordinal)) {
+                    if (Object.ReferenceEquals(activeSession, session)) ClearActiveSession();
+                    return null;
+                }
+                if (useAudioToken) {
+                    if (String.IsNullOrEmpty(diskSession.AudioToken)) return null;
+                    bearerToken = diskSession.AudioToken;
+                    session.AudioToken = diskSession.AudioToken;
+                }
+            }
+
+            // Re-verify OS TCP listener PID ownership immediately before opening socket and transmitting Bearer credentials.
+            string ownerErr;
+            if (!LoopbackPortGuard.VerifyLoopbackPortOwner(session.Port, session.Pid, out ownerErr)) {
+                if (Object.ReferenceEquals(activeSession, session)) ClearActiveSession();
+                return null;
+            }
+
             try {
                 using (var tcp = new TcpClient()) {
                     var ar = tcp.BeginConnect(IPAddress.Loopback, session.Port, null, null);
@@ -278,7 +425,7 @@ namespace MyFinderSkinWidget {
                         stream.WriteTimeout = 1500;
                         string req = method + " " + target + " HTTP/1.1\r\n"
                             + "Host: 127.0.0.1:" + session.Port.ToString(CultureInfo.InvariantCulture) + "\r\n"
-                            + "Authorization: Bearer " + session.Token + "\r\n"
+                            + "Authorization: Bearer " + bearerToken + "\r\n"
                             + (jsonBody == null ? "" : "Content-Type: application/json\r\nContent-Length: " + Encoding.ASCII.GetByteCount(jsonBody).ToString(CultureInfo.InvariantCulture) + "\r\n")
                             + "Connection: close\r\n\r\n" + jsonBody;
                         byte[] reqBytes = Encoding.ASCII.GetBytes(req);
@@ -310,6 +457,7 @@ namespace MyFinderSkinWidget {
         internal void TriggerReconnect() {
             if (disposed) return;
             lastUnauthorizedToken = null;
+            ClearActiveSession();
             CloseActiveSocket();
             SignalWake();
         }
@@ -352,6 +500,7 @@ namespace MyFinderSkinWidget {
                     ApiSessionInfo session;
                     string readErr;
                     if (!TryReadSessionFile(sessionFilePath, out session, out readErr)) {
+                        ClearActiveSession();
                         RaiseState(ApiConnectionState.WaitingForApi, readErr ?? "等待 MyFinder 开启本机只读接口");
                         WaitInterruptible(3000);
                         continue;
@@ -359,6 +508,7 @@ namespace MyFinderSkinWidget {
 
                     // Prevent 401 hot-loop when token has not rotated yet
                     if (!String.IsNullOrEmpty(lastUnauthorizedToken) && lastUnauthorizedToken == session.Token) {
+                        ClearActiveSession();
                         RaiseState(ApiConnectionState.Unauthorized, "本机接口令牌已失效，等待刷新");
                         WaitInterruptible(10000);
                         continue;
@@ -366,7 +516,7 @@ namespace MyFinderSkinWidget {
 
                     string ownerErr;
                     if (!LoopbackPortGuard.VerifyLoopbackPortOwner(session.Port, session.Pid, out ownerErr)) {
-                        activeSession = null;
+                        ClearActiveSession();
                         RaiseState(ApiConnectionState.Offline, "主程序接口未就绪 (" + (ownerErr ?? "stale_session") + ")");
                         WaitInterruptible(Math.Min(backoffMs, 5000));
                         backoffMs = NextBackoff(backoffMs);
@@ -374,6 +524,8 @@ namespace MyFinderSkinWidget {
                     }
 
                     activeSession = session;
+                    activeSessionLoadedFromFile = true;
+                    verifiedTicketCacheKey = null;
                     RaiseState(ApiConnectionState.Connecting, "正在连接 MyFinder 本机接口…");
                     bool receivedValidSnapshot = false;
                     int httpStatus = 0;
@@ -382,14 +534,19 @@ namespace MyFinderSkinWidget {
                         StreamEvents(session, ref receivedValidSnapshot, out httpStatus, out streamErr);
                     } catch (Exception ex) {
                         streamErr = ex.GetType().Name;
+                    } finally {
+                        // Always wipe cached session credentials immediately upon SSE disconnect, error, or stop.
+                        ClearActiveSession();
                     }
 
-                    if (!running || disposed) break;
+                    if (!running || disposed) {
+                        RaiseState(ApiConnectionState.Offline, "接口连接已停止");
+                        break;
+                    }
 
                     if (receivedValidSnapshot) {
                         backoffMs = 1000;
                     } else if (httpStatus == 401) {
-                        activeSession = null;
                         lastUnauthorizedToken = session.Token;
                         RaiseState(ApiConnectionState.Unauthorized, "接口令牌认证失败 (401)，等待会话更新");
                         WaitInterruptible(10000);
@@ -401,6 +558,7 @@ namespace MyFinderSkinWidget {
                     RaiseState(ApiConnectionState.Offline, String.IsNullOrEmpty(streamErr) ? "连接已断开，准备重连" : "连接断开 (" + streamErr + ")");
                     WaitInterruptible(backoffMs + jitter.Next(0, 350));
                 } catch (Exception ex) {
+                    ClearActiveSession();
                     SkinPluginContext.LogPluginError("api_run_loop", ex);
                     if (!running || disposed) break;
                     try {
@@ -532,6 +690,7 @@ namespace MyFinderSkinWidget {
                                         if (String.IsNullOrEmpty(eventName) || String.Equals(eventName, "snapshot", StringComparison.OrdinalIgnoreCase)) {
                                             ApiSnapshot snap;
                                             if (TryParseSnapshot(payload, out snap)) {
+                                                VerifySnapshotSupporterWithHost(session, snap);
                                                 receivedValidSnapshot = true;
                                                 lastUnauthorizedToken = null;
                                                 RaiseState(ApiConnectionState.Connected, "已连接 MyFinder 本机接口");
@@ -685,6 +844,9 @@ namespace MyFinderSkinWidget {
                             error = "会话令牌包含非法字符";
                             return false;
                         }
+                        if (!String.IsNullOrEmpty(parsed.AudioToken) && !IsValidBearerToken(parsed.AudioToken)) {
+                            parsed.AudioToken = null;
+                        }
                         session = parsed;
                         return true;
                     }
@@ -778,9 +940,12 @@ namespace MyFinderSkinWidget {
             if (Interlocked.Exchange(ref disposeFlag, 1) != 0) return;
             disposed = true;
             running = false;
+            ClearActiveSession();
             SystemEvents.PowerModeChanged -= OnPowerModeChanged;
             CloseActiveSocket();
             SignalWake();
+            try { RaiseState(ApiConnectionState.Offline, "接口客户端已停止"); }
+            catch (Exception ex) { Debug.WriteLine("Dispose RaiseState: " + ex.Message); }
             FileSystemWatcher watcher;
             lock (watcherGate) {
                 watcher = sessionWatcher;

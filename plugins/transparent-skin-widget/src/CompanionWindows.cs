@@ -264,6 +264,15 @@ namespace MyFinderSkinWidget {
         }
 
         protected virtual void OnStateUpdated() { }
+        protected virtual void OnEntitlementOrStateRefreshed() { }
+
+        protected void CancelActivePress() {
+            bool wasPressing = pressing;
+            pressing = false;
+            dragging = false;
+            if (Capture) Capture = false;
+            if (wasPressing) EndPress(PointF.Empty, true);
+        }
 
         internal void SetFrozen(bool frozen) {
             if (Frozen == frozen) return;
@@ -275,6 +284,7 @@ namespace MyFinderSkinWidget {
         internal void RefreshView() {
             if (disposed || IsDisposed) return;
             Entitlement = CompanionEntitlement.Resolve(Config.Id, State.Snapshot, State.Connection, UtcNow());
+            OnEntitlementOrStateRefreshed();
             bool active = Active;
             SetTimer(trialTimer, active && Entitlement.IsTrial);
             SyncOwnTimers(active);
@@ -543,19 +553,35 @@ namespace MyFinderSkinWidget {
         internal override Size Measure(int variantRank) { return ConsoleRenderer.Measure(variantRank); }
 
         protected override bool BeginPress(PointF logical) {
-            pressed = ConsoleRenderer.HitTest(logical, Entitlement.VariantRank);
-            if (pressed == ConsoleRegion.None) return false;
-            if (pressed == ConsoleRegion.Fader) {
-                if (State.Audio == null || !State.Audio.VolumePercent.HasValue) { pressed = ConsoleRegion.None; return true; }
-                previewVolume = ConsoleRenderer.VolumeAt(logical.X, Entitlement.VariantRank);
+            if (!State.Connected || State.Audio == null) return false;
+            ConsoleRegion hit = ConsoleRenderer.HitTest(logical, Entitlement.VariantRank);
+            if (hit == ConsoleRegion.None) return false;
+            if (hit == ConsoleRegion.OutputMute && !State.Audio.Available) return false;
+            if (hit == ConsoleRegion.MicMute && !State.Audio.MicAvailable) return false;
+            if (hit == ConsoleRegion.Fader) {
+                int initialVol;
+                if (!State.Audio.Available || !State.Audio.VolumePercent.HasValue
+                    || !ConsoleRenderer.TryVolumeAt(logical.X, Entitlement.VariantRank, out initialVol)) {
+                    return false;
+                }
+                pressed = ConsoleRegion.Fader;
+                previewVolume = initialVol;
+                RenderNow();
+                return true;
             }
+            pressed = hit;
             RenderNow();
             return true;
         }
 
         protected override void MovePress(PointF logical) {
             if (pressed != ConsoleRegion.Fader) return;
-            int next = ConsoleRenderer.VolumeAt(logical.X, Entitlement.VariantRank);
+            int next;
+            if (!State.Connected || State.Audio == null || !State.Audio.Available
+                || !ConsoleRenderer.TryVolumeAt(logical.X, Entitlement.VariantRank, out next)) {
+                CancelActivePress();
+                return;
+            }
             if (previewVolume == next) return;
             previewVolume = next;
             RenderNow();
@@ -565,12 +591,25 @@ namespace MyFinderSkinWidget {
             ConsoleRegion region = pressed;
             pressed = ConsoleRegion.None;
             if (region == ConsoleRegion.Fader) {
-                // A fast drag can release past the last move message, so the release position decides.
-                if (!cancelled) previewVolume = ConsoleRenderer.VolumeAt(logical.X, Entitlement.VariantRank);
-                if (cancelled || State.Audio == null || previewVolume == State.Audio.VolumePercent) { previewVolume = null; return; }
+                if (cancelled || !State.Connected || State.Audio == null || !State.Audio.Available) {
+                    previewVolume = null;
+                    return;
+                }
+                int releaseVol;
+                // A fast drag can release past the last move message, so the release position decides;
+                // if the fader rect vanished on downgrade, cancel cleanly instead of submitting 0%.
+                if (!ConsoleRenderer.TryVolumeAt(logical.X, Entitlement.VariantRank, out releaseVol)) {
+                    previewVolume = null;
+                    return;
+                }
+                previewVolume = releaseVol;
+                if (previewVolume == State.Audio.VolumePercent) { previewVolume = null; return; }
                 previewRevision = State.Audio.Revision;
                 Raise("set_volume", previewVolume);
-            } else if (!cancelled && region != ConsoleRegion.None && ConsoleRenderer.HitTest(logical, Entitlement.VariantRank) == region) {
+            } else if (!cancelled && State.Connected && State.Audio != null && region != ConsoleRegion.None
+                && ConsoleRenderer.HitTest(logical, Entitlement.VariantRank) == region) {
+                if (region == ConsoleRegion.MicMute && !State.Audio.MicAvailable) return;
+                if (region == ConsoleRegion.OutputMute && !State.Audio.Available) return;
                 Raise(region == ConsoleRegion.MicMute ? "mic_mute_toggle" : "mute_toggle", null);
             }
         }
@@ -587,9 +626,29 @@ namespace MyFinderSkinWidget {
             RefreshView();
         }
 
-        protected override void OnStateUpdated() {
+        protected override void OnEntitlementOrStateRefreshed() {
+            bool faderAvailable = State.Connected && State.Audio != null && State.Audio.Available
+                && State.Audio.VolumePercent.HasValue
+                && !ConsoleRenderer.Bounds(ConsoleRegion.Fader, Entitlement.VariantRank).IsEmpty;
+            if (pressed != ConsoleRegion.None) {
+                bool invalidPress = !State.Connected || State.Audio == null
+                    || (pressed == ConsoleRegion.Fader && !faderAvailable)
+                    || (pressed == ConsoleRegion.OutputMute && !State.Audio.Available)
+                    || (pressed == ConsoleRegion.MicMute && !State.Audio.MicAvailable);
+                if (invalidPress) {
+                    CancelActivePress();
+                    return;
+                }
+            }
             if (pressed == ConsoleRegion.Fader) return;
-            if (State.Audio == null || State.Audio.Revision != previewRevision || State.Audio.VolumePercent == previewVolume) previewVolume = null;
+            if (!State.Connected || State.Audio == null || State.Audio.Revision != previewRevision || State.Audio.VolumePercent == previewVolume) previewVolume = null;
+        }
+
+        protected override void OnStateUpdated() {
+            if (!State.Connected || State.Audio == null) {
+                if (pressed != ConsoleRegion.None) CancelActivePress();
+                previewVolume = null;
+            }
         }
 
         protected override void PaintContent(Graphics g, SizeF size) {
@@ -627,7 +686,8 @@ namespace MyFinderSkinWidget {
         CompanionViewState state = new CompanionViewState();
         string imageDeviceId;
         DateTime imageCheckedUtc = DateTime.MinValue;
-        bool imageLoading;
+        long imageLoadGeneration;
+        long activeLoadGeneration;
         bool disposed;
 
         internal event Action ConfigChanged;
@@ -705,21 +765,44 @@ namespace MyFinderSkinWidget {
             });
         }
 
+        bool IsCurrentImageTarget(string expectedDeviceId) {
+            if (String.IsNullOrEmpty(expectedDeviceId)) return false;
+            if (!state.Connected || state.Snapshot == null || state.Snapshot.VisualPreferences == null || !state.Snapshot.VisualPreferences.ShowDevicePhotos) return false;
+            var dev = state.Primary;
+            return dev != null && String.Equals(dev.Id ?? "", expectedDeviceId, StringComparison.Ordinal);
+        }
+
         void SyncDeviceImage() {
             var figurine = Find(CompanionIds.Figurine) as FigurineWindow;
-            if (figurine == null || imageLoading) return;
+            if (figurine == null) {
+                imageLoadGeneration++;
+                activeLoadGeneration = 0;
+                return;
+            }
             var prefs = state.Snapshot == null ? null : state.Snapshot.VisualPreferences;
             var dev = state.Connected && prefs != null && prefs.ShowDevicePhotos ? state.Primary : null;
             string id = dev == null ? "" : dev.Id ?? "";
             DateTime now = DateTime.UtcNow;
-            if (id == imageDeviceId && Math.Abs((now - imageCheckedUtc).TotalSeconds) < ImageRefreshSeconds) return;
-            bool changed = id != imageDeviceId;
+            bool changed = !String.Equals(id, imageDeviceId, StringComparison.Ordinal);
+            if (!changed) {
+                if (activeLoadGeneration == imageLoadGeneration && activeLoadGeneration != 0) return;
+                if (Math.Abs((now - imageCheckedUtc).TotalSeconds) < ImageRefreshSeconds) return;
+            }
             imageDeviceId = id;
             imageCheckedUtc = now;
-            if (changed && figurine.ImageSignature.Length > 0) figurine.SetDeviceImage(null, "");
+            if (changed) {
+                imageLoadGeneration++;
+                if (figurine.ImageSignature.Length > 0) figurine.SetDeviceImage(null, "");
+            }
             LocalApiClient api = client();
-            if (id.Length == 0 || api == null) return;
-            imageLoading = true;
+            if (id.Length == 0 || api == null) {
+                if (!changed) imageLoadGeneration++;
+                activeLoadGeneration = 0;
+                if (figurine.ImageSignature.Length > 0) figurine.SetDeviceImage(null, "");
+                return;
+            }
+            long gen = ++imageLoadGeneration;
+            activeLoadGeneration = gen;
             string current = figurine.ImageSignature;
             ThreadPool.QueueUserWorkItem(delegate {
                 Bitmap loaded = null;
@@ -738,11 +821,9 @@ namespace MyFinderSkinWidget {
                 }
                 Bitmap ready = loaded;
                 bool queued = marshal(delegate {
-                    imageLoading = false;
-                    if (disposed || figurine.IsDisposed || imageDeviceId != id) {
+                    if (activeLoadGeneration == gen) activeLoadGeneration = 0;
+                    if (disposed || figurine.IsDisposed || gen != imageLoadGeneration || !IsCurrentImageTarget(id)) {
                         if (ready != null) ready.Dispose();
-                        imageDeviceId = null;
-                        SyncDeviceImage();
                         return;
                     }
                     if (ready != null || signature.Length == 0) figurine.SetDeviceImage(ready, signature);

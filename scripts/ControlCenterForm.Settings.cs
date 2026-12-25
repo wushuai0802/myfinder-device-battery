@@ -469,11 +469,14 @@ namespace AtkBatteryTray {
             defaultInputRow.Name = "AudioDefaultInputRow";
             audioRows.Add(defaultInputRow);
 
-            bool curMicMuted = owner.Audio != null && owner.Audio.MicrophoneMuted == true;
-            var braunMuteBtn = new BraunTactileMuteButton(curMicMuted ? "已静音" : "麦克风开", curMicMuted, palette, dark, uiScale); // hygiene:allow-cjk
+            bool micAvailable = owner.Audio != null && owner.Audio.MicrophoneAvailable && owner.Audio.MicrophoneMuted.HasValue && owner.AudioControlsAvailable;
+            bool curMicMuted = micAvailable && owner.Audio.MicrophoneMuted == true;
+            string micLabel = !micAvailable ? "无麦克风" : (curMicMuted ? "已静音" : "麦克风开"); // hygiene:allow-cjk
+            var braunMuteBtn = new BraunTactileMuteButton(micLabel, curMicMuted, palette, dark, uiScale);
             braunMuteBtn.Name = "BraunMicMuteButton";
+            braunMuteBtn.Enabled = micAvailable;
             braunMuteBtn.MutedToggled += delegate {
-                braunMuteBtn.Text = braunMuteBtn.Muted ? "已静音" : "麦克风开"; // hygiene:allow-cjk
+                // Never optimistically flip Muted display: wait for real audio readback to refresh the button.
                 owner.ToggleMicrophoneMute();
             };
             var braunMuteRow = CreateSettingRow("麦克风一键阻尼静音", "博朗风格物理下沉阻尼反馈；配合「物理微拟音」可触发静音键阻尼落音", braunMuteBtn, true); // hygiene:allow-cjk
@@ -880,6 +883,24 @@ namespace AtkBatteryTray {
                 ? "已监听 127.0.0.1:" + owner.LocalApiPort + "（仅本机只读 JSON-RPC 2.0 / SSE，凭据仅当前用户可读）"
                 : !String.IsNullOrEmpty(owner.LocalApiError) ? "启动失败：" + owner.LocalApiError : Localization.T("settings.local_api.desc_off", "默认关闭 · 开启后供 MyDockFinder / Rainmeter / OBS 等读取电量");
             extRows.Add(CreateSettingRow(Localization.T("settings.local_api.title", "本机只读开放接口（JSON-RPC 2.0）"), apiSub, apiToggle, true));
+
+            var companionAudioToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "AllowCompanionAudioControlToggle", Checked = pref.AllowCompanionAudioControl };
+            companionAudioToggle.Toggled += delegate {
+                bool next = companionAudioToggle.Checked;
+                if (UpdatePreference(delegate(AudioBindings p) { p.AllowCompanionAudioControl = next; })) {
+                    ShowNotice(next
+                        ? "已授权声学伴生摆件使用独立音频控制令牌（仅静音与音量）" // hygiene:allow-cjk
+                        : "已撤销伴生摆件音频写权限，接口恢复纯只读模式"); // hygiene:allow-cjk
+                } else {
+                    RebuildCurrentPage();
+                }
+            };
+            var companionAudioRow = CreateSettingRow(
+                "允许伴生摆件控制音频", // hygiene:allow-cjk
+                "默认关闭 · 开启后在会话文件签发独立 audioToken，供「声学微控台」执行静音与音量调节；只读 token 始终禁止写操作", // hygiene:allow-cjk
+                companionAudioToggle, true);
+            companionAudioRow.Name = "AllowCompanionAudioControlRow";
+            extRows.Add(companionAudioRow);
 
             if (owner.LocalApiRunning) {
                 var copyApiPathBtn = CreateActionButton(Localization.T("settings.local_api.copy_path_btn", "复制文件路径"), delegate {
