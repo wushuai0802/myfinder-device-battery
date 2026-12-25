@@ -1855,6 +1855,8 @@ static class TaskbarOverlayTests {
         Run("#3815 left-aligned taskbar isolates detached right-side cluster", Issue3815DetachedRightCluster);
         Run("WP-07 taskbar low-battery charging dual-channel colors and fractional DPI 0.5f hairline alignment", Wp07TaskbarDualColorAndDpiAlignment);
         Run("#3735 third-party vertical secondary taskbar probe and placement", ThirdPartyVerticalSecondaryTaskbar3735);
+        Run("#4106 vertical taskbar renders native, matrix, and ring styles distinctly", VerticalGeometricStyles4106);
+        Run("#4106 overlay form applies the selected style on a vertical taskbar", VerticalStyleReachesOverlayForm4106);
         Run("Control Center Placement null, save-failure, and monitor label guards", ControlCenterPlacementNullSaveAndMonitorGuards);
         Run("Showcase devices strictly excluded from taskbar overlay", ShowcaseIsolationFromTaskbarOverlay);
         Run("Taskbar overlay visual showcase render", RenderShowcasePng);
@@ -2584,6 +2586,165 @@ static class TaskbarOverlayTests {
                 Check(form.WatchTimerIntervalForTest == 400, "#3899 restores 400ms watchTimer once flyout exit grace expires");
             }
             owner.ExitThread();
+        }
+    }
+
+    const int VerticalMargin = 6;
+
+    // Renders with a transparent margin around the pill so anything painted outside its bounds is detectable.
+    static Bitmap RenderVerticalStyle(List<TaskbarOverlayRenderer.Item> items, string style, bool showIcons, bool dark, int thickness, float scale) {
+        Size pill = TaskbarOverlayRenderer.ComputeLogicalSize(items, showIcons, true, thickness, "standard", style);
+        var backdrop = BackdropColorSampler.FromSolidColor(dark ? Color.FromArgb(24, 26, 30) : Color.FromArgb(246, 247, 249));
+        return LayeredSurface.RenderToBitmap(new Size(pill.Width + VerticalMargin * 2, pill.Height + VerticalMargin * 2), scale, delegate(Graphics g, SizeF s) {
+            g.TranslateTransform(VerticalMargin, VerticalMargin);
+            TaskbarOverlayRenderer.Paint(g, pill, items, showIcons, ThemePalette.For("graphite", dark), dark, true, backdrop, "card", 100, "tricolor", null, null, "sleep_label", style);
+        });
+    }
+
+    static int DifferingPixels(Bitmap a, Bitmap b) {
+        int count = 0;
+        for (int y = 0; y < a.Height; y++) for (int x = 0; x < a.Width; x++) if (a.GetPixel(x, y) != b.GetPixel(x, y)) count++;
+        return count;
+    }
+
+    static bool ContainsColor(Bitmap bmp, Color color) {
+        for (int y = 0; y < bmp.Height; y++) for (int x = 0; x < bmp.Width; x++) {
+            Color c = bmp.GetPixel(x, y);
+            if (c.A > 250 && Math.Abs(c.R - color.R) <= 3 && Math.Abs(c.G - color.G) <= 3 && Math.Abs(c.B - color.B) <= 3) return true;
+        }
+        return false;
+    }
+
+    static bool MarginIsEmpty(Bitmap bmp, float scale) {
+        int m = (int)Math.Floor(VerticalMargin * scale) - 1;
+        for (int y = 0; y < bmp.Height; y++) for (int x = 0; x < bmp.Width; x++) {
+            bool outside = x < m || y < m || x >= bmp.Width - m || y >= bmp.Height - m;
+            if (outside && bmp.GetPixel(x, y).A != 0) return false;
+        }
+        return true;
+    }
+
+    static List<TaskbarOverlayRenderer.Item> VerticalStyleItems(int percent, bool charging) {
+        return new List<TaskbarOverlayRenderer.Item> {
+            new TaskbarOverlayRenderer.Item { Id = "device-000000000000000000004106", Name = "Mouse", Kind = "mouse", Percent = percent, Fresh = true, Charging = charging, WarningThreshold = 20, CriticalThreshold = 15 },
+            new TaskbarOverlayRenderer.Item { Id = "device-000000000000000000004107", Name = "Headset", Kind = "headset", Percent = 63, Fresh = true, WarningThreshold = 20, CriticalThreshold = 15 }
+        };
+    }
+
+    static void VerticalGeometricStyles4106() {
+        string[] styles = { "native", "matrix", "ring" };
+        foreach (bool dark in new[] { true, false })
+        foreach (bool icons in new[] { true, false })
+        foreach (bool charging in new[] { false, true })
+        foreach (int percent in new[] { 14, 78, 100 }) {
+            var items = VerticalStyleItems(percent, charging);
+            string scene = (dark ? "dark" : "light") + (icons ? "/icons" : "/numbers") + (charging ? "/charging " : "/idle ") + percent + "%";
+            foreach (int thickness in new[] { 30, 48, 62 })
+            foreach (float scale in new[] { 1f, 1.5f }) {
+                var renders = new List<Bitmap>();
+                try {
+                    foreach (string style in styles) {
+                        var bmp = RenderVerticalStyle(items, style, icons, dark, thickness, scale);
+                        renders.Add(bmp);
+                        Check(MarginIsEmpty(bmp, scale), "#4106 " + style + " stays inside the vertical pill (" + scene + " w=" + thickness + " x" + scale + ")");
+                    }
+                    for (int a = 0; a < styles.Length; a++) for (int b = a + 1; b < styles.Length; b++) {
+                        int diff = DifferingPixels(renders[a], renders[b]);
+                        Check(diff >= 40, "#4106 vertical " + styles[a] + " and " + styles[b] + " are visibly distinct (" + scene + " w=" + thickness + " x" + scale + " diff=" + diff + ")");
+                    }
+                } finally {
+                    foreach (var bmp in renders) bmp.Dispose();
+                }
+            }
+
+            // Dual-channel charging colors survive in every style: emerald bolt plus digits in the real level color.
+            if (charging && percent != 100) {
+                var pal = MicroAnimPalette.For(dark);
+                foreach (string style in styles) using (var bmp = RenderVerticalStyle(items, style, icons, dark, 62, 3f)) {
+                    Check(ContainsColor(bmp, pal.Charge), "#4106 " + style + " keeps the emerald charging bolt (" + scene + ")");
+                    Check(ContainsColor(bmp, percent <= 20 ? pal.Warn : pal.Foreground), "#4106 " + style + " keeps real battery level digits while charging (" + scene + ")");
+                }
+            }
+        }
+
+        // Percentage labels must fit their boxes; GDI+ would otherwise cut digits off on narrow bars.
+        var previousObserver = CompactRenderer.LabelObserver;
+        try {
+            foreach (string style in styles) foreach (bool icons in new[] { true, false }) foreach (bool charging in new[] { false, true }) {
+                var labels = new List<DrawnLabel>();
+                CompactRenderer.LabelObserver = labels.Add;
+                using (var bmp = RenderVerticalStyle(VerticalStyleItems(100, charging), style, icons, true, 48, 1f)) { }
+                CompactRenderer.LabelObserver = null;
+                Check(labels.Count == 2, "#4106 " + style + " draws one battery label per device");
+                using (var probe = new Bitmap(8, 8)) using (var g = Graphics.FromImage(probe)) foreach (var label in labels) {
+                    using (var font = new Font(label.Family, label.FontSize, label.Bold ? FontStyle.Bold : FontStyle.Regular, GraphicsUnit.Pixel)) {
+                        float width = g.MeasureString(label.Text, font, PointF.Empty, StringFormat.GenericTypographic).Width;
+                        Check(width <= label.LogicalRect.Width + 0.5f, "#4106 " + style + " label " + label.Text + " fits its box (" + width + " / " + label.LogicalRect.Width + ")");
+                    }
+                }
+            }
+        } finally {
+            CompactRenderer.LabelObserver = previousObserver;
+        }
+
+        // Existing overloads keep rendering the native style.
+        var baseItems = VerticalStyleItems(78, false);
+        using (var legacy = LayeredSurface.RenderToBitmap(new Size(56, 100), 1f, delegate(Graphics g, SizeF s) { TaskbarOverlayRenderer.Paint(g, s, baseItems, true, ThemePalette.For("graphite", true), true, true); }))
+        using (var native = LayeredSurface.RenderToBitmap(new Size(56, 100), 1f, delegate(Graphics g, SizeF s) { TaskbarOverlayRenderer.Paint(g, s, baseItems, true, ThemePalette.For("graphite", true), true, true, null, "card", 100, "tricolor", null, null, "sleep_label", "native"); })) {
+            Check(!BitmapsDiffer(legacy, native), "#4106 overloads without a style still render native");
+        }
+
+        // Contact sheet for visual review: rows = theme x icons, columns = style x (idle, charging).
+        using (var sheet = new Bitmap(1264, 1190, PixelFormat.Format32bppArgb)) using (var sg = Graphics.FromImage(sheet)) {
+            sg.Clear(Color.FromArgb(120, 124, 132));
+            int y = 8;
+            foreach (bool dark in new[] { true, false }) foreach (bool icons in new[] { true, false }) {
+                int x = 8, rowHeight = 0;
+                foreach (bool charging in new[] { false, true }) foreach (string style in styles) {
+                    using (var bmp = RenderVerticalStyle(VerticalStyleItems(charging ? 14 : 78, charging), style, icons, dark, 62, 3f)) {
+                        sg.DrawImageUnscaled(bmp, x, y);
+                        x += bmp.Width + 4;
+                        rowHeight = Math.Max(rowHeight, bmp.Height);
+                    }
+                }
+                y += rowHeight + 8;
+            }
+            sheet.Save(Path.Combine(output, "taskbar-vertical-styles-4106.png"), ImageFormat.Png);
+        }
+    }
+
+    static void VerticalStyleReachesOverlayForm4106() {
+        var prev = DeviceSettings.Current;
+        var frames = new Dictionary<string, Bitmap>();
+        try {
+            foreach (string style in new[] { "native", "matrix", "ring" }) {
+                var pref = new AudioBindings { ThemeStyle = "graphite", Theme = "dark", RememberReadings = false, TaskbarOverlayStyle = style };
+                pref.TaskbarOverlay.Enabled = true;
+                DeviceSettings.UseTransientConfiguration(pref);
+                Bitmap frame = null;
+                TaskbarOverlayCommitFunc commit = delegate(IntPtr hwnd, Point loc, Size logical, float scale, byte opacity, Action<Graphics, SizeF> paint, out int err) {
+                    if (frame != null) frame.Dispose();
+                    frame = LayeredSurface.RenderToBitmap(logical, 1f, paint);
+                    err = 0;
+                    return true;
+                };
+                using (var owner = new TrayContext(false, delegate(bool b) { return new MouseSnapshot { Battery = new BatteryReading { Percent = 82, TimestampUtc = DateTime.UtcNow } }; }, delegate(int st) { return null; })) {
+                    owner.Current = new BatteryReading { Percent = 82, TimestampUtc = DateTime.UtcNow };
+                    owner.NativeMousePresent = true;
+                    using (var form = new TaskbarBatteryOverlayForm(owner, delegate { return MakeValidLeftBar(); }, commit, new TaskbarOverlayRecoveryPolicy(), delegate(string reason) { })) {
+                        form.StartWatching();
+                        Application.DoEvents();
+                    }
+                    owner.ExitThread();
+                }
+                Check(frame != null, "#4106 overlay commits a vertical frame for " + style);
+                frames[style] = frame;
+            }
+            Check(BitmapsDiffer(frames["native"], frames["matrix"]) && BitmapsDiffer(frames["native"], frames["ring"]) && BitmapsDiffer(frames["matrix"], frames["ring"]),
+                "#4106 switching TaskbarOverlayStyle changes the committed vertical taskbar pixels");
+        } finally {
+            foreach (var frame in frames.Values) if (frame != null) frame.Dispose();
+            DeviceSettings.UseTransientConfiguration(prev);
         }
     }
 

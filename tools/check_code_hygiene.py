@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import importlib.util
 import json
 import re
 import sys
@@ -32,7 +33,7 @@ MIN_CARD_MATCHER_BRAND_ALIASES = 149
 # string comparisons/regex/protocol markers and lines tagged with `hygiene:allow-cjk`.
 MAX_UI_CJK_LITERALS = 3253
 CJK_ALLOW_MARKER = "hygiene:allow-cjk"
-CS_UI_LITERAL_EXCLUDED_FILES = frozenset({"Localization.cs", "Probe.cs", "Tests.cs", "AssemblyInfo.cs"})
+CS_UI_LITERAL_EXCLUDED_FILES = frozenset({"Localization.cs", "Localization.Generated.cs", "Probe.cs", "Tests.cs", "AssemblyInfo.cs"})
 SKIN_SCHEMA_FILE = "skin.schema.json"
 
 # Non-HID writer modules and delegated helper sub-modules registered under another capability key.
@@ -410,7 +411,7 @@ README_VERSION_PATTERNS = (
     re.compile(r"myfinder-device-battery-v(\d+\.\d+\.\d+(?:-beta\.\d+)?)-windows-x64"),
     re.compile(r"当前源码版本 \*\*(\d+\.\d+\.\d+(?:-beta\.\d+)?)"),
 )
-CHANGELOG_RELEASE_HEADING = re.compile(r"^## (\d+\.\d+\.\d+(?:-beta\.\d+)?)\b", re.MULTILINE)
+CHANGELOG_RELEASE_HEADING = re.compile(r"^## v?(\d+\.\d+\.\d+(?:-beta\.\d+)?)\b", re.MULTILINE)
 SKIN_COUNT_PATTERN = re.compile(r"(\d+) 套内置")
 
 
@@ -496,59 +497,17 @@ def check_card_matcher_brand_floor(errors: list[str]) -> tuple[int, int]:
     return tokens, aliases
 
 
-CS_DICT_ENTRY = re.compile(r'\{\s*"((?:[^"\\]|\\.)+)"\s*,\s*"((?:[^"\\]|\\.)*)"\s*\}')
-
-
-def _lang_keys(path: Path, errors: list[str]) -> dict[str, str]:
-    keys: dict[str, str] = {}
-    for lineno, raw in enumerate(_read_text(path).splitlines(), 1):
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        if "=" not in line:
-            errors.append(f"{path.relative_to(ROOT).as_posix()}:{lineno}: malformed entry (expected key = value)")
-            continue
-        key, value = (part.strip() for part in line.split("=", 1))
-        if key in keys:
-            errors.append(f"{path.relative_to(ROOT).as_posix()}:{lineno}: duplicate key '{key}'")
-        keys[key] = value
-    return keys
-
-
-def _cs_builtin_dicts() -> tuple[dict[str, str], dict[str, str]]:
-    source = _read_text(ROOT / "scripts" / "Localization.cs")
-    zh_block = _cs_array_block(source, "Dictionary<string, string> BuildBuiltinZhCn()")
-    en_block = _cs_array_block(source, "Dictionary<string, string> BuildBuiltinEnUs()")
-    return ({m.group(1): m.group(2) for m in CS_DICT_ENTRY.finditer(zh_block)},
-            {m.group(1): m.group(2) for m in CS_DICT_ENTRY.finditer(en_block)})
-
-
-PLACEHOLDER = re.compile(r"\{(\d+)[^}]*\}")
+def _load_localization_generator():
+    path = Path(__file__).resolve().parent / "generate_localization.py"
+    spec = importlib.util.spec_from_file_location("generate_localization", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def check_localization_parity(errors: list[str]) -> int:
-    """Gate 3: 1:1 key parity across lang/zh-CN.lang, lang/en-US.lang and Localization.cs built-ins."""
-    zh_lang = _lang_keys(ROOT / "lang" / "zh-CN.lang", errors)
-    en_lang = _lang_keys(ROOT / "lang" / "en-US.lang", errors)
-    zh_cs, en_cs = _cs_builtin_dicts()
-    sources = {
-        "lang/zh-CN.lang": zh_lang,
-        "lang/en-US.lang": en_lang,
-        "Localization.cs(zh-CN)": zh_cs,
-        "Localization.cs(en-US)": en_cs,
-    }
-    union: set[str] = set()
-    for keys in sources.values():
-        union |= set(keys)
-    for name, keys in sources.items():
-        missing = sorted(union - set(keys))
-        if missing:
-            preview = ", ".join(missing[:8]) + (" ..." if len(missing) > 8 else "")
-            errors.append(f"{name}: missing {len(missing)} localization key(s): {preview}")
-    for key in sorted(set(zh_lang) & set(en_lang)):
-        if sorted(PLACEHOLDER.findall(zh_lang[key])) != sorted(PLACEHOLDER.findall(en_lang[key])):
-            errors.append(f"lang: placeholder mismatch for '{key}' between zh-CN and en-US")
-    return len(union)
+    """Gate 3: zh-CN/en-US key + placeholder parity, and no drift in the generated built-in catalogs."""
+    return _load_localization_generator().check(errors)
 
 
 CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
