@@ -1998,6 +1998,37 @@ namespace AtkBatteryTray {
                 };
                 pickerMenu.Items.Add(adjustCardImgItem);
 
+                var exportCardImgItem = new ToolStripMenuItem(Localization.T("menu.custom_card_image.export", "导出此设备图片…")) {
+                    Name = "ContextExportCardImageItem"
+                };
+                exportCardImgItem.Click += delegate {
+                    using (var sfd = new SaveFileDialog {
+                        Title = Localization.T("menu.custom_card_image.export_title", "导出设备图片"),
+                        Filter = "PNG 图片 (*.png)|*.png",
+                        FileName = UserAssetPackArchive.BuildSuggestedDeviceImageFileName(item.Name, item.Key)
+                    }) {
+                        if (sfd.ShowDialog(this) != DialogResult.OK) return;
+                        string expErr;
+                        if (UserAssetPackArchive.ExportSingleCardImage(existingCardImage, sfd.FileName, out expErr)) {
+                            ShowNotice(Localization.Format("menu.custom_card_image.export_done", "已导出「{0}」的设备图片", item.Name));
+                        } else {
+                            ShowNotice(expErr ?? "导出设备图片失败");
+                        }
+                    }
+                };
+                pickerMenu.Items.Add(exportCardImgItem);
+
+                var revealCardImgItem = new ToolStripMenuItem(Localization.T("menu.custom_card_image.reveal", "在文件夹中定位图片")) {
+                    Name = "ContextRevealCardImageItem"
+                };
+                revealCardImgItem.Click += delegate {
+                    string revErr;
+                    if (!UserAssetPackArchive.RevealManagedCardImage(existingCardImage, out revErr)) {
+                        ShowNotice(revErr ?? "无法定位图片文件");
+                    }
+                };
+                pickerMenu.Items.Add(revealCardImgItem);
+
                 var resetCardImgItem = new ToolStripMenuItem(Localization.T("menu.custom_card_image.reset", "恢复默认卡片图片")) {
                     Name = "ContextResetCardImageItem"
                 };
@@ -3467,7 +3498,7 @@ namespace AtkBatteryTray {
                     if (!String.IsNullOrEmpty(prevImg) && !String.Equals(prevImg, managedPath, StringComparison.OrdinalIgnoreCase)) {
                         CustomDeviceCardImageStore.DeleteManagedCardImageIfUnreferenced(prevImg, DeviceSettings.Current);
                     }
-                    ShowNotice(Localization.Format("menu.custom_card_image.applied", "已为「{0}」设置自定义设备图片", item.Name));
+                    ShowNotice(Localization.Format("menu.custom_card_image.applied", "已将「{0}」图片存入个人素材库（升级软件不丢失，可在卡片右键菜单导出或定位）", item.Name));
                     return true;
                 }
                 CustomDeviceCardImageStore.DeleteManagedCardImageIfUnreferenced(managedPath, DeviceSettings.Current);

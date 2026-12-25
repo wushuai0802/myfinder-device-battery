@@ -296,6 +296,75 @@ namespace AtkBatteryTray {
                 : "连接无线外设并持续使用后，自动生成日均耗电、充电频次与异常掉电分析";
             healthCard.Controls.Add(CreateSettingRow(BatteryEstimate.ReportTitle, healthSub, openHealthBtn, false));
 
+            // 2.5 Personal asset library card (independent from full .mfbackup; never overwrites user settings)
+            var assetCard = CreateCard(new Padding(16, 8, 16, 8));
+            assetCard.Dock = DockStyle.Top;
+            assetCard.Name = "PersonalAssetLibraryCard";
+
+            var assetPackBtns = new FlowLayoutPanel {
+                AutoSize = true,
+                WrapContents = false,
+                FlowDirection = FlowDirection.LeftToRight,
+                BackColor = palette.Card,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty
+            };
+            var exportAssetBtn = CreateActionButton(Localization.T("studio.assets.export_btn", "导出分享包 (.zip)"), delegate {
+                ExportAssetPackFromHost();
+            });
+            exportAssetBtn.Name = "StudioExportAssetPackButton";
+            exportAssetBtn.Margin = Sp(0, 0, 8, 0);
+            var importAssetBtn = CreateActionButton(Localization.T("studio.assets.import_btn", "导入素材 / 皮肤包…"), delegate {
+                ImportAssetPackFromHost();
+            });
+            importAssetBtn.Name = "StudioImportAssetPackButton";
+            importAssetBtn.Margin = Padding.Empty;
+            assetPackBtns.Controls.Add(exportAssetBtn);
+            assetPackBtns.Controls.Add(importAssetBtn);
+
+            var aRow1 = CreateSettingRow(
+                Localization.T("studio.assets.share_title", "素材与皮肤分享包（不含个人设置）"),
+                Localization.T("studio.assets.share_desc", "打包或增量导入自定义真机图、自制皮肤（含贴图）与主题，不覆盖对方软件设置，方便留存或分享"),
+                assetPackBtns, false);
+
+            var assetDirBtns = new FlowLayoutPanel {
+                AutoSize = true,
+                WrapContents = false,
+                FlowDirection = FlowDirection.LeftToRight,
+                BackColor = palette.Card,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty
+            };
+            var openImgDirBtn = CreateActionButton(Localization.T("studio.assets.open_images_btn", "打开图片目录"), delegate {
+                string err;
+                if (!UserAssetPackArchive.OpenManagedDirectory(CustomDeviceCardImageStore.ManagedCardImagesDirectory, out err)) {
+                    ShowNotice(err ?? "无法打开设备图片目录");
+                }
+            });
+            openImgDirBtn.Name = "StudioOpenCardImagesDirButton";
+            openImgDirBtn.Margin = Sp(0, 0, 8, 0);
+            var openSkinDirBtn = CreateActionButton(Localization.T("studio.assets.open_skins_btn", "打开皮肤目录"), delegate {
+                try {
+                    string exe = SkinPluginLauncher.FindExecutable();
+                    string dir = SkinPluginLauncher.OpenUserSkinsFolder(exe);
+                    ShowNotice(Localization.Format("plugins.folder.opened", "已打开自定义皮肤目录（升级主程序不覆盖）：{0}", dir));
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("asset_pack", "studio_open_skins_err:" + ex.GetType().Name);
+                    ShowNotice(Localization.Format("plugins.folder.open_failed", "无法打开自定义皮肤目录：{0}", SafeDiagnostic.Clean(ex.Message)));
+                }
+            });
+            openSkinDirBtn.Name = "StudioOpenUserSkinsDirButton";
+            openSkinDirBtn.Margin = Padding.Empty;
+            assetDirBtns.Controls.Add(openImgDirBtn);
+            assetDirBtns.Controls.Add(openSkinDirBtn);
+
+            var aRow2 = CreateSettingRow(
+                Localization.T("studio.assets.dirs_title", "本地素材保存位置（升级软件不覆盖）"),
+                Localization.T("studio.assets.dirs_desc", "自定义设备图存放在 AppData\\Local\\MyFinderDeviceBattery\\custom-card-images，自制皮肤在 MyFinderSkinWidget\\skins"),
+                assetDirBtns, true);
+            assetCard.Controls.Add(aRow2);
+            assetCard.Controls.Add(aRow1);
+
             // 3. Portable backup & migration card (moved here from Settings)
             var backupCard = CreateCard(new Padding(16, 8, 16, 8));
             backupCard.Dock = DockStyle.Top;
@@ -342,21 +411,92 @@ namespace AtkBatteryTray {
 
             var hPoster = CreateSectionHeading("桌搭分享", 2);
             var hHealth = CreateSectionHeading("续航与耗电", 16);
+            var hAssets = CreateSectionHeading(Localization.T("studio.assets.heading", "我的个人素材库"), 16);
             var hBackup = CreateSectionHeading("备份与迁移", 16);
 
             root.Controls.Add(backupCard);
             root.Controls.Add(hBackup);
+            root.Controls.Add(assetCard);
+            root.Controls.Add(hAssets);
             root.Controls.Add(healthCard);
             root.Controls.Add(hHealth);
             root.Controls.Add(posterCard);
             root.Controls.Add(hPoster);
             root.Controls.SetChildIndex(backupCard, 0);
             root.Controls.SetChildIndex(hBackup, 1);
-            root.Controls.SetChildIndex(healthCard, 2);
-            root.Controls.SetChildIndex(hHealth, 3);
-            root.Controls.SetChildIndex(posterCard, 4);
-            root.Controls.SetChildIndex(hPoster, 5);
+            root.Controls.SetChildIndex(assetCard, 2);
+            root.Controls.SetChildIndex(hAssets, 3);
+            root.Controls.SetChildIndex(healthCard, 4);
+            root.Controls.SetChildIndex(hHealth, 5);
+            root.Controls.SetChildIndex(posterCard, 6);
+            root.Controls.SetChildIndex(hPoster, 7);
             return root;
+        }
+
+        void ExportAssetPackFromHost() {
+            if (closing || IsDisposed) return;
+            using (var dlg = new SaveFileDialog {
+                Title = Localization.T("studio.assets.export_title", "导出个人素材与皮肤分享包"),
+                Filter = "素材分享包 (*.zip)|*.zip",
+                FileName = "MyFinder-Assets-" + DateTime.Now.ToString("yyyyMMdd") + ".zip"
+            }) {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                var items = BuildDeviceItems();
+                var nameMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < items.Count; i++) {
+                    if (items[i] != null && !String.IsNullOrEmpty(items[i].Key) && !nameMap.ContainsKey(items[i].Key)) {
+                        nameMap[items[i].Key] = items[i].Name;
+                    }
+                }
+                UserAssetPackSummary sum;
+                string err;
+                if (UserAssetPackArchive.ExportAssetPack(
+                    dlg.FileName,
+                    DeviceSettings.Current,
+                    delegate(string k) { string n; return nameMap.TryGetValue(k, out n) ? n : k; },
+                    out sum,
+                    out err)) {
+                    ShowNotice(Localization.Format("studio.assets.export_ok", "已导出素材包：真机图 {0} 张、皮肤 {1} 套（贴图 {2} 张）、主题 {3} 项", sum.CardImageCount, sum.SkinCount, sum.SkinAssetCount, sum.ThemeCount));
+                } else {
+                    ShowNotice(err ?? "导出素材包失败");
+                }
+            }
+        }
+
+        void ImportAssetPackFromHost() {
+            if (closing || IsDisposed) return;
+            using (var dlg = new OpenFileDialog {
+                Title = Localization.T("studio.assets.import_title", "选择素材分享包 (.zip) 或皮肤文件 (.json)"),
+                Filter = "素材或皮肤包 (*.zip;*.json)|*.zip;*.json",
+                CheckFileExists = true,
+                Multiselect = false
+            }) {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                var prefCopy = DeviceSettings.Current.Clone();
+                var devRefs = new List<AssetPackDeviceRef>();
+                var items = BuildDeviceItems();
+                for (int i = 0; i < items.Count; i++) {
+                    if (items[i] != null && !String.IsNullOrEmpty(items[i].Key)) {
+                        devRefs.Add(new AssetPackDeviceRef(items[i].Key, items[i].Name));
+                    }
+                }
+                UserAssetPackSummary sum;
+                string err;
+                if (!UserAssetPackArchive.ImportAssetPack(dlg.FileName, prefCopy, devRefs, out sum, out err)) {
+                    ShowNotice(err ?? "导入素材包失败");
+                    return;
+                }
+                if (sum.CardImageCount > 0) {
+                    UpdatePreference(delegate(AudioBindings p) {
+                        p.DeviceCustomCardImages = prefCopy.DeviceCustomCardImages;
+                        p.DeviceCustomCardImageFits = prefCopy.DeviceCustomCardImageFits;
+                    });
+                    CustomDeviceCardImageStore.ClearCache();
+                }
+                if (SkinPluginLauncher.IsRunning()) SkinPluginLauncher.SendReload();
+                RebuildCurrentPage();
+                ShowNotice(Localization.Format("studio.assets.import_ok", "导入成功：真机图 {0} 张、皮肤 {1} 套、主题 {2} 项（原有设置未变动）", sum.CardImageCount, sum.SkinCount, sum.ThemeCount));
+            }
         }
 
         void ExportConfigBackupFromHost() {

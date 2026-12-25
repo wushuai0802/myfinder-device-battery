@@ -300,7 +300,7 @@ namespace AtkBatteryTray {
                 }
                 File.Copy(entry.FullPath, target, false);
                 Process.Start(new ProcessStartInfo("explorer.exe", "/select,\"" + target + "\"") { UseShellExecute = true });
-                MessageBox.Show(this, "已复制为自定义皮肤模板：\n" + target + "\n\n修改保存后插件将自动热重载。", "复制成功", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(this, "已复制为自定义皮肤模板：\n" + target + "\n\n修改保存后插件将自动生效。", "复制成功", MessageBoxButtons.OK, MessageBoxIcon.Information);
             } catch (Exception ex) {
                 SafeDiagnostic.Transition("skin_preview", "clone:" + ex.GetType().Name);
                 MessageBox.Show(this, "复制自定义皮肤失败：" + ex.Message, "操作失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);

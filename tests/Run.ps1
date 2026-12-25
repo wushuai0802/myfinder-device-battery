@@ -65,7 +65,7 @@ foreach($preview in @(Get-ChildItem -LiteralPath (Join-Path $root 'assets\compan
 }
 $menuSources=$appSources
 }
-$coreRegressions=@('AudioStateRegressionTests','VolumeMixerTests','BatteryHistoryTests','PopupStateRegressionTests','GenericDpiTests','WirelessDpiUiTests','MouseActivityTests','ActivityRefreshTests','NativeIdentityTests','UnadaptedDiagnosticTests','CardsFeedbackTests','FeedbackFormTests','FeedbackImagesTests','FeedbackRepliesTests','UiFeedbackTests','UiMenusTests')
+$coreRegressions=@('AudioStateRegressionTests','VolumeMixerTests','BatteryHistoryTests','PopupStateRegressionTests','GenericDpiTests','WirelessDpiUiTests','MouseActivityTests','ActivityRefreshTests','NativeIdentityTests','UnadaptedDiagnosticTests','CardsFeedbackTests','FeedbackFormTests','FeedbackImagesTests','FeedbackRepliesTests','UiFeedbackTests','UiMenusTests','AssetPackArchiveTests')
 $uiRegressions=@('ThemeTests','PanelDesignTests','ThemedDialogTests','TrayGroupsTests','FamilyUiTests','ControlCenterTests','DesktopWidgetTests','LocalApiTests','TaskbarOverlayTests','BackdropAndMicroAnimTests','WindowsVersionTests','UpdateAnchorTests','UpdateBadgeTests','AdaptationEvidenceTests','FeedbackAgreementTests','MotionTactileTests','StressAndHandleGateTests')
 if($Suite -in @('all','core')) {
 Invoke-TestGroup 'DevicePackTests' {

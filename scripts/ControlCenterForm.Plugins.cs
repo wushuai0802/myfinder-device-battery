@@ -90,7 +90,7 @@ namespace AtkBatteryTray {
         readonly Dictionary<string, int> companionLooks = new Dictionary<string, int>(StringComparer.Ordinal);
 
         void OpenSupportFromPlugins(bool hasBadge) {
-            SelectPage(ControlCenterPage.Diagnostics); // MERGE_HOOK: OpenSupportSection(hasBadge)
+            OpenSupportSection(hasBadge);
         }
 
         static string CompanionCardCopy(string id) {
@@ -778,8 +778,45 @@ namespace AtkBatteryTray {
                 RebuildCurrentPage();
             }, false, true);
             importClipBtn.Name = "SkinPluginImportClipboardButton";
-            importClipBtn.Margin = Padding.Empty;
+            importClipBtn.Margin = Sp(0, 0, 8, 0);
             aiBtns.Controls.Add(importClipBtn);
+
+            var importFileBtn = CreateActionButton(Localization.T("plugins.ai.import_file_btn", "导入文件 / ZIP…"), delegate {
+                using (var ofd = new OpenFileDialog {
+                    Title = Localization.T("plugins.ai.import_file_title", "选择皮肤文件（.json）或素材分享包（.zip）"),
+                    Filter = "皮肤或素材包 (*.json;*.zip)|*.json;*.zip",
+                    CheckFileExists = true,
+                    Multiselect = false
+                }) {
+                    if (ofd.ShowDialog(this) != DialogResult.OK) return;
+                    var prefCopy = DeviceSettings.Current.Clone();
+                    var devRefs = new List<AssetPackDeviceRef>();
+                    var curDevs = BuildDeviceItems();
+                    for (int i = 0; i < curDevs.Count; i++) {
+                        var cd = curDevs[i];
+                        if (cd != null && !String.IsNullOrEmpty(cd.Key)) devRefs.Add(new AssetPackDeviceRef(cd.Key, cd.Name));
+                    }
+                    UserAssetPackSummary sum;
+                    string impErr;
+                    if (!UserAssetPackArchive.ImportAssetPack(ofd.FileName, prefCopy, devRefs, out sum, out impErr)) {
+                        ShowNotice(impErr ?? Localization.T("plugins.ai.import_failed", "未在所选文件中找到可用的皮肤内容"));
+                        return;
+                    }
+                    if (sum.CardImageCount > 0) {
+                        UpdatePreference(delegate(AudioBindings p) {
+                            p.DeviceCustomCardImages = prefCopy.DeviceCustomCardImages;
+                            p.DeviceCustomCardImageFits = prefCopy.DeviceCustomCardImageFits;
+                        });
+                        CustomDeviceCardImageStore.ClearCache();
+                    }
+                    if (SkinPluginLauncher.IsRunning()) SkinPluginLauncher.SendReload();
+                    ShowNotice(Localization.Format("studio.assets.import_ok", "导入成功：真机图 {0} 张、皮肤 {1} 套、主题 {2} 项（原有设置未变动）", sum.CardImageCount, sum.SkinCount, sum.ThemeCount));
+                    RebuildCurrentPage();
+                }
+            });
+            importFileBtn.Name = "SkinPluginImportFileButton";
+            importFileBtn.Margin = Padding.Empty;
+            aiBtns.Controls.Add(importFileBtn);
 
             var aiSkinRow = CreateSettingRow(
                 Localization.Format("plugins.ai.title_with_slot", "AI 一句话造皮肤（{0}）", slotSummary),
