@@ -6316,3 +6316,46 @@ For 342D:E554 (#2728), [NUT108 type check](https://github.com/lie-jiu/nut108-dri
 - **#4006　前行者 `EWEADN 8K`（`3554:F517`，`engine/providers/pulsar.py`）**：用户截图中本项目为 65%，官方为 89%。官方 EWEADN Hub 归档 `.ai/evidence/eweadn-e9-1124/main.994.0357d8577fed4418c6c0.js`（SHA256 `ad183e1ca7e45877c74d5436ce70d424b95c38a7a537968cc1259c3f61d631dd`）的 `_handleBatteryLevel` 在电压大于 0 时以 `y0(voltage)` 计算百分比，否则才用原始百分比；`main.cad5a43275d2ac4192ca.js` 的 8 个 `13652:62743 "EWEADN 8K"` 条目都走该 SDK。`y0` 的电压表与 VGN HUB `Ki/ji` 相同，但充电时没有 99% 上限。F517 与 Scyrox 共用，仅对精确产品名 `EWEADN 8K` 生效。用户没有提供电压，65% 与 89% 的对应关系尚无原始回包佐证。
 - **#3992　雷蛇旋风黑鲨 V3 Xbox USB 直连（`1532:0A51`，`engine/families/builtin/razer_blackshark_v3_wired.json` + `engine/providers/razer.py`）**：诊断为 `MI_05 FF14:0001` Report `02` 双向 `64/64B`。`MoFeng2223/BrimDeck@5b2deaef`（Apache-2.0，`RazerBlackSharkV3.cs`）、`A1mAssist/OpenSynapse@6be25e00`（AGPL-3.0，`RazerValkyrieHeadsetService.cs`）、`Couiz/rztray@6518c4db`（MIT，`audio.rs`）均把 `0A51` 列为 `0A58` 的线缆 ID，帧相同、传输字节为 `00`。并入 `#3418` 的有线规格书，沿用 60 秒冷却；充电状态不推断。
 - **#4001　雷柏 `VPR8 RT MASTER` 底座（`24AE:145A`，`engine/providers/rapoo.py` + `engine/topology.py`）**：诊断为 `MI_01 FF00:0002` Input `07` 恰 `19B`。归档 `.ai/evidence/rapoohub/index-cgGQw9wn.js`（SHA256 同上文雷柏条目）中 `productId:5210` 的驱动为 `VT_nrf54L_Base`，`input-report` 类型为 `retail`：Report `07` 首字节低 4 位为 `0` 时原样交给配对鼠标的 `Ik/dy` 解析，为 `2` 时视为鼠标断开。沿用纯被动监听、零写入，仅接受低 4 位为 `0` 的帧。官方清单把底座默认接口写为 `FF00:000E`，而实机描述符只在 `FF00:0002` 声明 `07`，故只打开后者；底座是否持续上报尚无抓包。
+
+### 2026-12-25 WP-21: Razer polling rate, AULA layout/backlight, port gate
+
+Pinned sources (protocol facts only, independent Python implementation, no upstream source copied):
+
+| Source | Commit | Licence |
+| --- | --- | --- |
+| OpenMouse-Project/mouse-protocol | `da38edb512abda0cabde626f6f60c0aab914e8ae` | AGPL-3.0 |
+| OpenMouse-Project/keyboard-protocol | `93160d97c15a0169440eac005f116e72a60f5742` | AGPL-3.0 |
+| openrazer/openrazer (cross-check only) | `d2ef6275b0a4b8accc30df10993dd0c2ed7f26dd` | GPL-2.0-or-later (driver header) |
+
+Everything below is Grade C: tested with in-memory devices, not yet on this project's hardware.
+
+- **Family port gate** (`engine/families/spec.py`, `runner.py`): optional `excludeProductIds` (bootloader/IAP/DFU
+  product IDs, never matched) and optional `inputReportLength` / `featureReportLength` per collection. A missing or
+  different length is refused before any I/O. No builtin family uses them yet: no family has a cited bootloader ID.
+- **Razer polling rate** (`razer.py`, `razer_v4.py`): legacy `00:85` / `00:05` (1000/500/125 Hz, argument
+  `1000 / Hz`) and extended `00:C0` / `00:40` (125 to 8000 Hz, argument `8000 / Hz`). Extended models: `009F`, `00B3`,
+  `00BE`, `00BF`, `00C1`, `00E2`, `00E3` and Viper V4 Pro `00E5` / `00E6`.
+  - `00A6`, `00A8`, `00B0`: OpenRazer uses the legacy command, OpenMouse lists them as extended with a 1000 Hz
+    ceiling. The legacy command is used; a mouse that refuses it is not offered a rate change.
+  - V4 Pro: OpenMouse writes selector `01` only, OpenRazer writes `00` and then `01`. This project follows OpenMouse
+    and reports success only when the mouse returns the new rate.
+  - Not offered because the sources disagree or the row is an assumption: `009E`, `00C3`, `00F0`. Not offered because
+    polling uses another transaction id than the battery query: `0044`, `0045`, `006F`, `0070`, `0086`, `0088`.
+- **AULA MINI60HE MAX receiver** (`0C45:FEFC`, exact `MINI60HE MAX Dongle`, `FF80:0001`, 33/33B; helpers in
+  `aula_keyboard.py`): layout block `11` / `21` (56 bytes, byte 6: 0 Windows, 1 macOS) and light block `13` / `23`
+  (16 bytes, byte 9: brightness 0 to 5). Upstream checked these protocol operations on firmware 1.53, but lists its own
+  `setGameMode` and standalone `setLighting` browser runs as still pending.
+- **Keychron M6** (`3434:D060`) and **Link-KM Type C** (`3434:D029`): existing `B3 06` status as an Output report on
+  `FFC1:0001`, only with proven 64-byte reports `B3` and `B4`/`B6`; never the interface 4 Feature fallback.
+- **Ninjutso Sora V3** (`093A:EB02`): now needs the exact product name `Ninjutso Sora V3`, as reported in this
+  project's #298, #573 and #3057. `093A:E010` is unchanged.
+
+Reviewed and not added:
+
+- Endgame Gear OP1w 4K / XM2w 4K: upstream reports no battery percentage. OP1we / XM2we send Feature `08` on one
+  collection and answer Input `09` on another, which a declarative read cannot express.
+- Keychron 1K (`FFxx` rule excludes page `008C`), 4K (receiver handshake) and 8K Nordic mice: not confirmed on hardware upstream.
+- Hitscan XVI (`3770:0136`, `0194`, `0300`): upstream states that no hardware validation is implied.
+- Rapoo wired `24AE:4622`: no evidence of the exact input report length.
+- ATK `373B:1115`: a capture exists, but it needs an active query and an audited family or a `pulsar` change.
+- MCHOSE layout: no hardware check of a Windows/Mac write upstream. ATK and Keychron keyboards: writes not exercised.

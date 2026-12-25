@@ -19,6 +19,7 @@ field is claimed.
 """
 from battery_hid import BatteryHidProvider, MAX_READS, READ_TIMEOUT_MS, clamp_timeout_ms, hidlist
 from providers.aula_f99max import AulaF99MaxProvider
+import hid_guard
 import math
 import time
 
@@ -401,6 +402,177 @@ class RkSonix33Provider(BatteryHidProvider):
             self._diag.append("single unnumbered report 0/33 not proven: nothing sent")
             return None
         return info
+
+
+# ---- MINI60HE MAX: Win/Mac layout and backlight, explicit user action only --------------------
+# Facts: OpenMouse keyboard-protocol 93160d97 (src/aula/transport.ts, src/aula/index.ts,
+# docs/aula-hfd-support.md), checked there on a physical MINI60HE MAX (firmware 1.53) through
+# this 0C45:FEFC receiver.
+#   request  AA cmd len addrLo addrHi 00 last 00 data(24)    reply  55 cmd len addrLo addrHi ...
+#   layout   read 11 / write 21, 56-byte block, byte 6: 0 = Windows, 1 = macOS
+#   light    read 13 / write 23, 16-byte block, byte 9: brightness 0..5
+# Each change reads the whole block, alters one setting, writes it once and reads it back.
+# The battery card belongs to ``aula_f87v2c``; its poll never calls anything below.
+HFD_PROVIDER = "aula_f87v2c"
+HFD_PRODUCT = "mini60he max dongle"
+HFD_IDENTITY = (VID, 0xFEFC, 0xFF80, 0x0001)
+HFD_CHUNK = 24
+HFD_CHUNK_TIMEOUT_MS = 1200
+HFD_CHUNK_GAP = 0.025
+HFD_SETTLE = 0.18
+HFD_MAX_BRIGHTNESS = 5
+HFD_LAYOUTS = {"win": 0, "mac": 1}
+# op -> (read command, write command, block bytes, byte that carries the setting, highest value)
+HFD_OPS = {"set_key_layout": (0x11, 0x21, 56, 6, 1),
+           "set_backlight": (0x13, 0x23, 16, 9, HFD_MAX_BRIGHTNESS)}
+
+
+def _hfd_frames(cmd, size, data=None):
+    """-> [(address, data bytes in this chunk, 33-byte output frame)] for one block."""
+    frames = []
+    for addr in range(0, size, HFD_CHUNK):
+        count = min(HFD_CHUNK, size - addr)
+        payload = bytes(data[addr:addr + count]) if data is not None else b""
+        head = bytes((0x00, 0xAA, cmd, count, addr & 0xFF, addr >> 8, 0x00, int(addr + count >= size), 0x00))
+        frames.append((addr, count, (head + payload).ljust(33, b"\0")))
+    return frames
+
+
+def _hfd_transfer(dev, cmd, size, data=None):
+    """Send one block transfer, never retried. -> the block read (b"" for a write), or None."""
+    block = b""
+    for index, (addr, count, frame) in enumerate(_hfd_frames(cmd, size, data)):
+        if index:
+            time.sleep(HFD_CHUNK_GAP)
+        written = dev.write(list(frame))
+        if type(written) is not int or written < len(frame):
+            return None
+        deadline = time.monotonic() + HFD_CHUNK_TIMEOUT_MS / 1000.0
+        for _ in range(MAX_READS):
+            remaining = deadline - time.monotonic()
+            raw = dev.read(32, clamp_timeout_ms(remaining, HFD_CHUNK_TIMEOUT_MS)) if remaining > 0 else None
+            if not raw:
+                return None
+            if (len(raw) == 32 and raw[0] == 0x55 and raw[1] == cmd and raw[3] | raw[4] << 8 == addr
+                    and (data is not None or raw[2] >= count)):
+                break
+        else:
+            return None
+        if data is None:
+            block += bytes(raw[8:8 + count])
+    return block
+
+
+def _hfd_read(dev, op):
+    """-> (whole block, current value), or (None, None) when the reply is not understood."""
+    read_cmd, _, size, offset, highest = HFD_OPS[op]
+    block = _hfd_transfer(dev, read_cmd, size)
+    if block is None or len(block) != size or block[offset] > highest:
+        return None, None
+    return block, block[offset]
+
+
+def hfd_candidate(info):
+    """The MINI60HE MAX receiver collection with proven 33-byte reports; no other FEFC product."""
+    if not isinstance(info, dict) or not isinstance(info.get("product_string"), str):
+        return False
+    return (tuple(info.get(k) for k in ("vendor_id", "product_id", "usage_page", "usage")) == HFD_IDENTITY
+            and info["product_string"].strip().casefold() == HFD_PRODUCT
+            and info.get("interface_number") in (2, 3)
+            and _is_valid_physical(info.get("physical_id")) and isinstance(info.get("path"), bytes)
+            and _is_report_33(info.get("input_report_sizes")) and _is_report_33(info.get("output_report_sizes")))
+
+
+def read_hfd_controls(dev, info):
+    """-> (controls, control_target) for an opened, eligible receiver. Reads only."""
+    from providers import razer_v4
+    controls = razer_v4.build_controls()
+    if not hfd_candidate(info):
+        return controls, None
+    _, layout = _hfd_read(dev, "set_key_layout")
+    time.sleep(HFD_SETTLE)
+    _, level = _hfd_read(dev, "set_backlight")
+    if layout is not None:
+        controls.update(keyLayoutMode="mac" if layout else "win", canSwitchKeyLayout=True)
+    if level is not None:
+        controls.update(backlightLevel=level, maxBacklightLevel=HFD_MAX_BRIGHTNESS, canSetBacklight=True)
+    if layout is None and level is None:
+        return controls, None
+    controls.update(supported=True, error=None)
+    return controls, {**{key: info.get(key) for key in _HFD_TARGET_KEYS},
+                      "provider": HFD_PROVIDER, "branch": "mini60he_max"}
+
+
+_HFD_TARGET_KEYS = ("vendor_id", "product_id", "usage_page", "usage", "interface_number",
+                    "physical_id", "path", "serial_number")
+
+
+def set_hfd_control(inventory, target, op, value):
+    """One user change on the exact receiver in ``target``, confirmed by read-back.
+
+    Refused before opening unless hid_guard gives the provider an explicit user-control lane
+    and the active write budget covers read + write + read (9 frames for the layout)."""
+    from providers.razer_v4 import control_result
+
+    if op not in HFD_OPS:
+        return control_result(op, value, "control_unsupported_op")
+    if op == "set_key_layout":
+        wanted = HFD_LAYOUTS.get(value) if isinstance(value, str) else None
+    else:
+        wanted = value if type(value) is int and 0 <= value <= HFD_MAX_BRIGHTNESS else None
+    if wanted is None:
+        return control_result(op, value, "control_unsupported_value")
+    if (not isinstance(target, dict) or target.get("provider") != HFD_PROVIDER
+            or target.get("branch") != "mini60he_max" or not isinstance(inventory, (list, tuple))):
+        return control_result(op, value, "control_invalid_target")
+    _, write_cmd, size, offset, _ = HFD_OPS[op]
+    policy = (hid_guard.active_policy()
+              or hid_guard.policy_for(HFD_PROVIDER, allowed_paths=(target.get("path"),), allow_dpi_write=True))
+    limit = policy.max_writes_per_scope
+    if (not policy.explicit_user_control or policy.provider != HFD_PROVIDER
+            or limit is not None and limit < 3 * len(_hfd_frames(write_cmd, size))):
+        return control_result(op, value, "control_not_authorized")
+    matches = [info for info in inventory if hfd_candidate(info)
+               and all(info.get(key) == target.get(key) for key in _HFD_TARGET_KEYS)]
+    if len(matches) != 1:
+        return control_result(op, value, "control_target_changed")
+
+    def shown(raw):
+        return ("mac" if raw else "win") if op == "set_key_layout" else raw
+
+    dev, sent = None, False
+    try:
+        dev = hid_guard.open_device(HFD_PROVIDER, allowed_paths=(matches[0]["path"],), allow_dpi_write=True)
+        dev.open_path(matches[0]["path"])
+        before, current = _hfd_read(dev, op)
+        if before is None:
+            return control_result(op, value, "control_read_failed")
+        if current == wanted:
+            return control_result(op, value, confirmed=value)
+        after = bytearray(before)
+        after[offset] = wanted
+        if op == "set_backlight":   # fixed bytes the vendor block always carries
+            after[4], after[14], after[15] = 0xFF, 0xAA, 0x55
+        time.sleep(HFD_SETTLE)
+        sent = True
+        acknowledged = _hfd_transfer(dev, write_cmd, size, after) is not None
+        time.sleep(HFD_SETTLE)
+        _, confirmed = _hfd_read(dev, op)
+        if confirmed is None:
+            return control_result(op, value, "control_readback_unconfirmed", unknown=True)
+        if confirmed == wanted:
+            return control_result(op, value, confirmed=value)
+        return control_result(op, value, "control_readback_mismatch" if acknowledged else "control_write_unacknowledged",
+                              confirmed=shown(confirmed), unknown=True)
+    except (OSError, ValueError):
+        return control_result(op, value, "control_readback_unconfirmed" if sent else "control_read_failed",
+                              unknown=sent)
+    finally:
+        if dev is not None:
+            try:
+                dev.close()
+            except (OSError, ValueError):
+                pass
 
 
 class AulaKeyboardProvider(BatteryHidProvider):

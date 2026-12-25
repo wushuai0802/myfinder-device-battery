@@ -5,7 +5,11 @@ A family describes which HID collections it may read and how, as data:
 * identity  - exact VID/PID rows (``devices``), or, for a probe family, whole
               vendor IDs (``probeVendorIds``, only active when probing is enabled);
 * shape     - candidate usage page/usage pairs and the exact report IDs and byte
-              lengths the collection must prove (from the Windows HID caps);
+              lengths the collection must prove (from the Windows HID caps); a pair may
+              also pin ``inputReportLength`` / ``featureReportLength`` to tell apart
+              ports that share one usage pair;
+* exclusion - ``excludeProductIds``: bootloader/IAP/DFU product IDs the family never
+              matches, whatever else about the device fits;
 * reads     - ordered read-only exchanges: what is sent and how a reply is parsed.
 
 Parsing is strict: unknown fields, wrong types or out-of-range values reject the
@@ -240,6 +244,32 @@ class Family:
     interface: Optional[int] = None
     prefer_product_name: bool = False
     dpi: Optional[DpiSpec] = None
+    exclude_product_ids: Tuple[int, ...] = ()
+    # Parallel to ``collections``: (input, feature) maximum report bytes, None = not pinned.
+    port_lengths: Tuple[Tuple[Optional[int], Optional[int]], ...] = ()
+
+    @property
+    def pins_ports(self):
+        return any(length is not None for pair in self.port_lengths for length in pair)
+
+    def port_matches(self, info):
+        """Whether an enumerated collection is one of this family's ports.
+
+        Fails closed: a pinned length that is missing, mistyped or different is no match.
+        """
+        if not isinstance(info, dict):
+            return False
+        page, usage = info.get("usage_page"), info.get("usage")
+        if type(page) is not int or type(usage) is not int:
+            return False
+        lengths = self.port_lengths or ((None, None),) * len(self.collections)
+        for collection, pinned in zip(self.collections, lengths):
+            if collection != (page, usage):
+                continue
+            actual = (info.get("input_report_length"), info.get("feature_report_length"))
+            if all(want is None or (type(got) is int and got == want) for want, got in zip(pinned, actual)):
+                return True
+        return False
 
     @property
     def vendor_ids(self):
@@ -249,6 +279,8 @@ class Family:
         """The listed device this identity is, or None. Probe vendors return a generic row."""
         if type(vendor_id) is not int or type(product_id) is not int:
             return None
+        if product_id in self.exclude_product_ids:
+            return None   # bootloader/IAP/DFU: never matched, so never opened
         text = product_string.strip() if isinstance(product_string, str) else ""
         actual = text.casefold()
         for device in self.devices:
@@ -527,7 +559,8 @@ def _dpi(obj, where, reports):
 def parse_family(document):
     where = "family"
     _fields(document, ("schema", "id", "name", "kind", "verificationLevel", "source", "collections", "reports", "reads"),
-            ("devices", "probeVendorIds", "standAsideFor", "interface", "preferProductName", "dpi"), where)
+            ("devices", "probeVendorIds", "standAsideFor", "interface", "preferProductName", "dpi",
+             "excludeProductIds"), where)
     _check(type(document["schema"]) is int and document["schema"] == SCHEMA, "family: unsupported schema")
     family_id = _text(document["id"], "family.id", 48)
     _check(_FAMILY_ID_RE.match(family_id) is not None and any(c != "_" for c in family_id),
@@ -566,15 +599,24 @@ def parse_family(document):
     _check(len({(d.vendor_id, d.product_id, d.product_string.casefold() if d.product_string is not None else None)
                 for d in devices}) == len(devices), "family: duplicate device")
 
+    raw_exclude = document.get("excludeProductIds", [])
+    _check(isinstance(raw_exclude, list) and len(raw_exclude) <= 64, "family.excludeProductIds: 0..64 IDs expected")
+    excluded = tuple(_word(v, f"family.excludeProductIds[{i}]") for i, v in enumerate(raw_exclude))
+    _check(len(set(excluded)) == len(excluded), "family.excludeProductIds: duplicate product ID")
+    _check(not any(d.product_id in excluded for d in devices),
+           "family.excludeProductIds: a listed device cannot be excluded")
+
     raw_collections = document["collections"]
     _check(isinstance(raw_collections, list), "family.collections: list expected")
-    collections = []
+    collections, port_lengths = [], []
     for i, row in enumerate(raw_collections):
         w = f"family.collections[{i}]"
-        _fields(row, ("usagePage", "usage"), where=w)
+        _fields(row, ("usagePage", "usage"), ("inputReportLength", "featureReportLength"), w)
         page = _word(row["usagePage"], w + ".usagePage")
         _check(page >= 0xFF00, f"{w}: only vendor-defined usage pages")
         collections.append((page, _word(row["usage"], w + ".usage")))
+        port_lengths.append(tuple(_int(row[key], 2, MAX_REPORT, f"{w}.{key}") if key in row else None
+                                  for key in ("inputReportLength", "featureReportLength")))
     _check(1 <= len(collections) <= 8, "family.collections: 1..8 expected")
 
     reports = document["reports"]
@@ -609,4 +651,5 @@ def parse_family(document):
         reads=parsed_reads, stand_aside_for=stand, source=dict(source),
         interface=_int(document["interface"], 0, 255, "family.interface") if "interface" in document else None,
         prefer_product_name=prefer_product_name,
-        dpi=_dpi(document["dpi"], "family.dpi", parsed_reports) if "dpi" in document else None)
+        dpi=_dpi(document["dpi"], "family.dpi", parsed_reports) if "dpi" in document else None,
+        exclude_product_ids=excluded, port_lengths=tuple(port_lengths))

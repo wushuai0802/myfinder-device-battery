@@ -356,6 +356,124 @@ def _set_classic_dpi(inventory, target, value, expected_dpi, target_token,
                 pass
 
 
+# ---- Polling rate -------------------------------------------------------------------------
+# Facts: OpenMouse mouse-protocol da38edb5 (src/razer/codec.ts, devices.ts,
+# src/drivers/razer/hid.ts) cross-checked with OpenRazer d2ef6275 (razermouse_driver.c).
+#   legacy    read 0x00:0x85 size 1            reply args [1000 / Hz]
+#             write 0x00:0x05 size 1, args [1000 / Hz]
+#   extended  read 0x00:0xC0 size 2, args [0]  reply args [selector, 8000 / Hz]
+#             write 0x00:0x40 size 2, args [0, 8000 / Hz], then for some models a commit
+#             with selector 1 on its own transaction id
+# The encoding is fixed per model and never guessed: a stock 1000 Hz receiver (00B7) stores
+# and reads back an extended rate without applying it, so a read-back alone would not notice.
+LEGACY_DIVISORS = {0x01: 1000, 0x02: 500, 0x08: 125}
+EXTENDED_COMMIT_TID = {   # extended 125..8000 Hz models -> transaction id of the commit write
+    0x009F: 0x1F, 0x00B3: 0xFF, 0x00BE: 0x1F, 0x00BF: 0x1F, 0x00C1: 0x1F, 0x00E2: 0x1F, 0x00E3: 0x1F,
+}
+# Not offered: the sources disagree on the encoding or ceiling (009E, 00C3), the table row is
+# an assumption (00F0), or polling uses another transaction id than the battery query.
+POLLING_EXCLUDED = frozenset({0x009E, 0x00C3, 0x00F0, 0x0044, 0x0045, 0x006F, 0x0070, 0x0086, 0x0088})
+POLLING_MICE = (DPI_MICE | BASILISK_V4_PRO_PIDS) - POLLING_EXCLUDED
+STATUS_HAS_CONTROLS = {"controls", "control_target"} <= set(DeviceStatus.__dataclass_fields__)
+
+
+def polling_rates(pid: int) -> Tuple[int, ...]:
+    table = razer_v4.EXTENDED_DIVISORS if pid in EXTENDED_COMMIT_TID else LEGACY_DIVISORS
+    return tuple(sorted(table.values()))
+
+
+def _polling_query(pid: int) -> Tuple[int, int, int, bytes]:
+    return (0x00, 0xC0, 0x02, b"\x00") if pid in EXTENDED_COMMIT_TID else (0x00, 0x85, 0x01, b"")
+
+
+def read_polling_rate(dev, tid: int, pid: int) -> Tuple[Optional[int], Optional[int]]:
+    """-> (status, Hz). Hz only for a valid status 0x02 reply carrying a rate this model has."""
+    status, args = _exchange(dev, tid, *_polling_query(pid), resend=False)
+    if status != STATUS_OK or not args:
+        return status, None
+    if pid in EXTENDED_COMMIT_TID:
+        return status, razer_v4.EXTENDED_DIVISORS.get(args[1]) if len(args) >= 2 else None
+    return status, LEGACY_DIVISORS.get(args[0])
+
+
+def _write_polling_rate(dev, tid: int, pid: int, hz: int) -> Optional[int]:
+    if pid not in EXTENDED_COMMIT_TID:
+        return _exchange(dev, tid, 0x00, 0x05, 0x01, (1000 // hz,), resend=False)[0]
+    status, _ = _exchange(dev, tid, 0x00, 0x40, 0x02, (0x00, 8000 // hz), resend=False)
+    if status != STATUS_OK:
+        return status
+    return _exchange(dev, EXTENDED_COMMIT_TID[pid], 0x00, 0x40, 0x02, (0x01, 8000 // hz), resend=False)[0]
+
+
+def web_portal(pid: int):
+    from catalog import web_driver_for
+    return web_driver_for(RAZER_VID, pid)
+
+
+def build_controls(dev, info, tid: int):
+    """-> (controls, control_target, status) for an opened mouse that answered on ``tid``. Reads only."""
+    pid = info["product_id"]
+    status, current = read_polling_rate(dev, tid, pid)
+    controls = razer_v4.build_controls(polling_rates(pid), current, portal=web_portal(pid))
+    if not controls["canSetPollingRate"]:
+        return controls, None, status
+    return controls, {"vendor_id": RAZER_VID, "product_id": pid, "physical_id": info["physical_id"],
+                      "path": info["path"], "serial_number": info.get("serial_number"),
+                      "provider": "razer", "branch": "classic", "tid": tid}, status
+
+
+def set_control(inventory, target, op, value):
+    """One explicit user change on the exact collection in ``target``, confirmed by read-back.
+
+    ``inventory`` is the topology inventory of the physical device: a target whose identity is
+    not found there exactly once is refused before anything is opened."""
+    def fail(error):
+        return razer_v4.control_result(op, value, error)
+
+    if op != razer_v4.SET_POLLING_RATE:
+        return fail("control_unsupported_op")
+    if (not isinstance(target, dict) or target.get("provider") != "razer"
+            or not isinstance(inventory, (list, tuple))):
+        return fail("control_invalid_target")
+    if target.get("branch") == "v4":
+        return razer_v4.set_polling_rate(inventory, target, value)
+    pid, tid = target.get("product_id"), target.get("tid")
+    if target.get("branch") != "classic" or pid not in POLLING_MICE or tid not in TRANSACTION_IDS:
+        return fail("control_invalid_target")
+    rates = polling_rates(pid)
+    if type(value) is not int or value not in rates:
+        return fail("control_unsupported_value")
+    matches = [info for info in inventory if _dpi_eligible(info, POLLING_MICE)
+               and all(info.get(key) == target.get(key) for key in
+                       ("vendor_id", "product_id", "physical_id", "path", "serial_number"))]
+    if len(matches) != 1:
+        return fail("control_target_changed")
+    dev = None
+    try:
+        dev = hid_guard.open_device("razer", allowed_paths=(matches[0]["path"],), allow_dpi_write=True)
+        dev.open_path(matches[0]["path"])
+        return razer_v4.change_rate(value, rates, lambda: read_polling_rate(dev, tid, pid)[1],
+                                    lambda: _write_polling_rate(dev, tid, pid, value))
+    except (OSError, ValueError):
+        return fail("control_read_failed")
+    finally:
+        if dev is not None:
+            try:
+                dev.close()
+            except (OSError, ValueError):
+                pass
+
+
+def _poll_may_read_rate(tid: int, pid: int, query=None) -> bool:
+    """Whether a background poll may read the rate: the status can carry it and the write
+    firewall lists that exact read. Asking first keeps a refused frame out of the log."""
+    if not STATUS_HAS_CONTROLS:
+        return False
+    cls, cmd, size, args = query or _polling_query(pid)
+    check = hid_guard.policy_for("razer").feature_validator
+    return check is not None and check(b"\0" + build_request(tid, cls, cmd, size, args)) is None
+
+
 class _Cand:
     """Cached working HID interface and transaction id for a PID."""
 
@@ -379,6 +497,8 @@ class RazerProvider(Provider):
         self._dpi_result = None                       # (path, view, target) of the last good read
         self._dpi_no_table: set = set()               # (pid, path) that answered 0x04:0x86 "unsupported"
         self._dpi_no_xy: set = set()                  # (pid, path) that answered 0x04:0x85 "unsupported"
+        self._control_result = None                   # (path, controls, target) of the last good read
+        self._no_rate: set = set()                    # (pid, path) that answered the rate read "unsupported"
         self._strict_reply: bool = False
         self._last_charging_known: Optional[bool] = None
         self.configure_pack(device_pack)
@@ -406,6 +526,10 @@ class RazerProvider(Provider):
         # Mice only: never a headset, keyboard, dock, dongle or pack-defined model.
         self._dpi_pids = frozenset(pid for pid in DPI_MICE
                                    if pid in self._known and pid not in self._pack_entries)
+        self._rate_pids = frozenset(pid for pid in POLLING_MICE
+                                    if pid in self._known and pid not in self._pack_entries)
+        self._control_result = None
+        self._no_rate = set()
         self._dpi_infos = {}
         self._dpi_result = None
         self._dpi_no_table = set()
@@ -532,9 +656,26 @@ class RazerProvider(Provider):
             self._dpi_no_table.add(key)
         self._dpi_result = (path, view, target)
 
+    def _read_controls(self, dev, path: bytes, tid: int) -> None:
+        """Read-only and best effort, on the handle that just answered the battery query."""
+        info = self._dpi_infos.get(path)
+        if not _dpi_eligible(info, self._rate_pids):
+            return
+        pid = info["product_id"]
+        if (pid, path) in self._no_rate or not _poll_may_read_rate(tid, pid):
+            return
+        try:
+            controls, target, status = build_controls(dev, info, tid)
+        except (OSError, ValueError):
+            return
+        if status == STATUS_NOT_SUPPORTED:
+            self._no_rate.add((pid, path))
+        self._control_result = (path, controls, target)
+
     def _read(self, path: bytes, tid: int) -> Tuple[Optional[int], Optional[int], Optional[bool]]:
         """-> (status, level%, charging)"""
         self._dpi_result = None
+        self._control_result = None
         dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
@@ -562,6 +703,7 @@ class RazerProvider(Provider):
                 self._last_charging_known = None
                 charging = bool(craw) if cst == STATUS_OK and craw is not None else False
             self._read_dpi(dev, path, tid)
+            self._read_controls(dev, path, tid)
             return status, level, charging
         finally:
             try:
@@ -648,7 +790,10 @@ class RazerProvider(Provider):
 
         out = blackshark_hyperspeed.poll_devices(hyperspeed_infos)
         out.extend(razer_v4.poll_devices(
-            viper_infos, build_request, read_dpi=getattr(self, "_read_dpi_enabled", True)
+            viper_infos, build_request, read_dpi=getattr(self, "_read_dpi_enabled", True),
+            read_controls=_poll_may_read_rate(
+                razer_v4.DPI_TID, 0x00E6, (*razer_v4.RATE_READ, bytes((razer_v4.RATE_SELECTOR,)))),
+            portal_for=web_portal
         ))
         for (pid, serial), ifaces in groups.items():
             pack_entry = self._pack_entries.get(pid)
@@ -684,6 +829,7 @@ class RazerProvider(Provider):
                           else pid in blackshark.PA_PIDS or pid in blackshark2020.PIDS or "blackshark" in name.lower())
             self._read_errors = set()
             self._dpi_result = None
+            self._control_result = None
             self._last_charging_known = None
             if pack_entry:
                 # Pack metadata cannot activate PA remote mode or another TID.
@@ -746,11 +892,15 @@ class RazerProvider(Provider):
                 if (res is not None and not is_headset and not pack_entry
                         and any(d["path"] == res[0] for d in ifaces)):
                     dpi, dpi_target = res[1], res[2]
+                ctl = self._control_result
+                controls = ({"controls": ctl[1], "control_target": ctl[2]}
+                            if ctl is not None and not is_headset and not pack_entry
+                            and any(d["path"] == ctl[0] for d in ifaces) else {})
                 extra = {"verification_level": "C"} if (pid in blackshark2020.NARI_PIDS or pid in BASILISK_V4_PRO_PIDS) else {}
                 if pid in BASILISK_V4_PRO_PIDS and self._last_charging_known is not None:
                     extra["charging_known"] = self._last_charging_known
                 out.append(DeviceStatus(key, name, level, bool(charging), True, "razer",
-                                        approx=approx, kind=kind, dpi=dpi, dpi_target=dpi_target, **extra))
+                                        approx=approx, kind=kind, dpi=dpi, dpi_target=dpi_target, **controls, **extra))
         return [replace(status, model_source="pack", pack_version=self.device_pack.version,
                         verification_level=entry.level, model_reference=entry.source,
                         dpi=None, dpi_target=None)
@@ -966,6 +1116,17 @@ class RazerProvider(Provider):
         return offline or asleep
 
     set_device_dpi = staticmethod(set_device_dpi)
+
+    def set_control(self, target, op, value, *, inventory=None):
+        """Explicit user action only; ``inventory`` defaults to the current device list."""
+        if isinstance(target, dict) and self.device_pack.is_disabled(self.name, RAZER_VID, target.get("product_id")):
+            return razer_v4.control_result(op, value, "control_invalid_target")
+        if inventory is None:
+            try:
+                inventory = hidlist.enumerate(RAZER_VID) or []
+            except OSError:
+                return razer_v4.control_result(op, value, "control_read_failed")
+        return set_control(inventory, target, op, value)
 
     def diagnostics(self) -> List[str]:
         return list(self._diag)

@@ -16,6 +16,28 @@ MAX_CATALOG_BYTES = 2 * 1024 * 1024
 MAX_DOCS_BYTES = 4 * 1024 * 1024
 
 
+OPENMOUSE = ("https://control.openmouse.app/", "OpenMouse")
+KEYCHRON_LAUNCHER = ("https://launcher.keychron.com/", "Keychron Launcher")
+# Web configurators a user may be pointed to: vendor id -> [(product ids, portal)].
+# Only products the portal's own source lists: OpenMouse mouse-protocol da38edb5 device tables,
+# and Launcher's product list as recorded in src/keychron/index.ts at the same commit.
+WEB_DRIVER_MAP = {
+    0x1532: [((0x00A4, 0x00A5, 0x00A6, 0x00A7, 0x00A8, 0x00B4, 0x00B6, 0x00B7, 0x00B8,
+               0x00C0, 0x00C1, 0x00E2, 0x00E3, 0x00E5, 0x00E6), OPENMOUSE)],
+    0x24AE: [((0x1205, 0x4405, 0x1422, 0x4622), OPENMOUSE)],
+    0x3770: [((0x0100, 0x0200), OPENMOUSE)],
+    0x3434: [((0x0440, 0xD028, 0xD029, 0xD048, 0xD060), KEYCHRON_LAUNCHER)],
+}
+
+
+def web_driver_for(vendor_id, product_id):
+    """(https URL, label) of a verified web configurator, or None. Pure data; opens nothing."""
+    for product_ids, portal in WEB_DRIVER_MAP.get(vendor_id, ()):
+        if product_id in product_ids:
+            return portal
+    return None
+
+
 def _is_link_or_junction(path: Path) -> bool:
     if path.is_symlink():
         return True

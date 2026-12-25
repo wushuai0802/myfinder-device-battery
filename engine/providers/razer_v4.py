@@ -244,6 +244,113 @@ def capture_dpi(device, info, pid, physical, path):
     return view, target if view["canSet"] else None
 
 
+# ---- Polling rate and the shared "controls" shape ------------------------------------------
+# Viper V4 Pro facts: OpenMouse mouse-protocol da38edb5 (src/razer/v4.ts,
+# src/drivers/razer/viper-v4-pro-hid.ts) and, independently, OpenRazer d2ef6275
+# (driver/razermouse_driver.c, razerchromacommon.c; PR #2751):
+#   read   0x00:0xC0, data size 2, args [0x01]          reply args [selector, divisor]
+#   write  0x00:0x40, data size 2, args [0x01, divisor]  divisor = 8000 / Hz
+# OpenRazer sends selector 0x00 before 0x01; OpenMouse sends 0x01 only. We follow OpenMouse,
+# and a rate is only reported as set after the mouse returns it.
+EXTENDED_DIVISORS = {0x40: 125, 0x10: 500, 0x08: 1000, 0x04: 2000, 0x02: 4000, 0x01: 8000}
+RATE_READ = (0x00, 0xC0, 0x02)
+RATE_WRITE = (0x00, 0x40, 0x02)
+RATE_SELECTOR = 0x01
+RATE_SETTLE = 0.15   # changing the rate re-establishes the wireless link
+SET_POLLING_RATE = "set_polling_rate"
+
+
+def build_controls(rates=(), current=None, error=None, portal=None):
+    """Public ``controls`` block. Settable only with a rate the mouse itself just reported."""
+    offered = sorted(set(rates))
+    known = current in offered
+    url, label = portal or (None, None)
+    return {
+        "supported": known, "pollingRatesHz": offered if known else [],
+        "currentPollingHz": current if known else None, "canSetPollingRate": known and error is None,
+        "onboardMode": None, "canSwitchOnboardMode": False,
+        "onboardPreflightOk": False, "onboardPreflightReason": None,
+        "activeProfileSlot": None, "profileSlotCount": None, "canSwitchProfileSlot": False,
+        "canPersistOnboardDpi": False, "keyLayoutMode": None, "canSwitchKeyLayout": False,
+        "backlightLevel": None, "maxBacklightLevel": None, "canSetBacklight": False,
+        "webDriverUrl": url, "webDriverLabel": label, "targetToken": None,   # bound by the server lease
+        "checkedAtUtc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "error": error or (None if known else "control_read_failed"),
+    }
+
+
+def control_result(op, value, error=None, confirmed=None, unknown=False):
+    return {"op": op, "requestedValue": value, "confirmedValue": confirmed,
+            "success": error is None, "outcomeUnknown": unknown, "error": error,
+            "checkedAtUtc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")}
+
+
+def change_rate(value, rates, read, write):
+    """Read, write once, read back. ``read`` -> Hz or None; ``write`` -> reply status or None."""
+    before = read()
+    if before not in rates:
+        return control_result(SET_POLLING_RATE, value, "control_read_failed")
+    if before == value:
+        return control_result(SET_POLLING_RATE, value, confirmed=before)
+    try:
+        status = write()
+        time.sleep(RATE_SETTLE)
+        after = read()
+    except (OSError, ValueError):   # the write may have reached the mouse
+        return control_result(SET_POLLING_RATE, value, "control_readback_unconfirmed", unknown=True)
+    if after == value:
+        return control_result(SET_POLLING_RATE, value, confirmed=after)
+    if after is None:
+        return control_result(SET_POLLING_RATE, value, "control_readback_unconfirmed", unknown=True)
+    if after == before and status not in (None, _OK):
+        return control_result(SET_POLLING_RATE, value, "control_write_rejected", confirmed=after)
+    return control_result(SET_POLLING_RATE, value, "control_readback_mismatch", confirmed=after, unknown=True)
+
+
+def read_polling_rate(device):
+    status, args = _command(device, *RATE_READ, bytes((RATE_SELECTOR,)), resend=False)
+    return EXTENDED_DIVISORS.get(args[1]) if status == _OK and args is not None and len(args) >= 2 else None
+
+
+def _write_polling_rate(device, hz):
+    return _command(device, *RATE_WRITE, bytes((RATE_SELECTOR, 8000 // hz)), resend=False)[0]
+
+
+def capture_controls(device, info, pid, physical, path, portal=None):
+    """-> (controls, control_target) for the already opened device. Reads only."""
+    current = read_polling_rate(device)
+    controls = build_controls(EXTENDED_DIVISORS.values(), current, portal=portal)
+    if not controls["canSetPollingRate"]:
+        return controls, None
+    return controls, {"vendor_id": 0x1532, "product_id": pid, "physical_id": physical, "path": path,
+                      "serial_number": info.get("serial_number"), "provider": "razer", "branch": "v4"}
+
+
+def set_polling_rate(inventory, target, value):
+    """One verified rate change on the exact V4 collection in ``target``."""
+    rates = frozenset(EXTENDED_DIVISORS.values())
+    if type(value) is not int or value not in rates:
+        return control_result(SET_POLLING_RATE, value, "control_unsupported_value")
+    if target.get("product_id") not in PIDS or not isinstance(target.get("path"), bytes):
+        return control_result(SET_POLLING_RATE, value, "control_invalid_target")
+    if len(_v4_candidates(inventory, target)) != 1:
+        return control_result(SET_POLLING_RATE, value, "control_target_changed")
+    device = None
+    try:
+        device = hid_guard.open_device("razer", allowed_paths=(target["path"],), allow_dpi_write=True)
+        device.open_path(target["path"])
+        return change_rate(value, rates, lambda: read_polling_rate(device),
+                           lambda: _write_polling_rate(device, value))
+    except (OSError, ValueError):
+        return control_result(SET_POLLING_RATE, value, "control_read_failed")
+    finally:
+        if device is not None:
+            try:
+                device.close()
+            except (OSError, ValueError):
+                pass
+
+
 def _v4_candidates(inventory, target):
     return [info for info in inventory if isinstance(info, dict)
             and matches_collection(info) and info["product_id"] == target.get("product_id")
@@ -370,7 +477,7 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token,
                 pass
 
 
-def poll_devices(infos, builder, *, read_dpi=True):
+def poll_devices(infos, builder, *, read_dpi=True, read_controls=False, portal_for=None):
     groups = {}
     for info in infos:
         if matches_collection(info):
@@ -389,6 +496,7 @@ def poll_devices(infos, builder, *, read_dpi=True):
             continue
         device = None
         dpi = dpi_target = None
+        extra = {}
         try:
             device = hid_guard.open_device("razer", allowed_paths=(path,))
             device.open_path(path)
@@ -402,6 +510,13 @@ def poll_devices(infos, builder, *, read_dpi=True):
                     dpi, dpi_target = capture_dpi(device, info, pid, physical, path)
                 except Exception:   # a failed DPI read never costs the battery card
                     dpi, dpi_target = None, None
+            if read_controls and level is not None and not battery_only:
+                try:
+                    controls, control_target = capture_controls(
+                        device, info, pid, physical, path, portal_for(pid) if portal_for else None)
+                    extra = {"controls": controls, "control_target": control_target}
+                except (OSError, ValueError):   # never costs the battery card
+                    extra = {}
         except (OSError, ValueError):
             level = None
         finally:
@@ -415,5 +530,5 @@ def poll_devices(infos, builder, *, read_dpi=True):
                 key=f'razer:{pid:04x}:{physical}', name=NAME, level=level,
                 online=True, source='razer', kind='mouse', physical_id=physical,
                 charging_known=False, verification_level='C',
-                dpi=dpi, dpi_target=dpi_target))
+                dpi=dpi, dpi_target=dpi_target, **extra))
     return results
