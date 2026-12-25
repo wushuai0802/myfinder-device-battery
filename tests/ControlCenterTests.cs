@@ -2596,6 +2596,58 @@ static class ControlCenterTests {
             Application.DoEvents();
             Check(!form.GlobalSearchExpanded && !searchDropdown.Visible, "Collapsing global search returns cleanly to semi-hidden pill");
 
+            // Regression: global search dropdown must be positioned and sized BEFORE becoming visible
+            // at the user's exact 1023x666 light/ocean profile under both ReducedMotion=true (minimal) and animated mode.
+            foreach (bool reducedCase in new[] { true, false }) {
+                var savedCfg = DeviceSettings.Current.Clone();
+                var searchCfg = DeviceSettings.Current.Clone();
+                searchCfg.Theme = "light";
+                searchCfg.ThemeStyle = "ocean";
+                searchCfg.ReducedMotion = reducedCase;
+                searchCfg.VisualTactileMode = reducedCase ? "minimal" : "standard";
+                DeviceSettings.UseTransientConfiguration(searchCfg);
+                try {
+                    using (var sForm = new ControlCenterForm(f.Owner, ControlCenterPage.Devices, delegate { }, delegate { })) {
+                        sForm.Size = new Size(1023, 666);
+                        sForm.Show();
+                        Application.DoEvents();
+                        var dd = FindByName(sForm, "GlobalSearchDropdown");
+                        var strip = FindByName(sForm, "GlobalSearchTopStrip");
+                        var hdr = FindByName(sForm, "GlobalSearchHeader");
+                        var badge = FindByName(sForm, "GlobalSearchCatalogBadge");
+                        var req = FindByName(sForm, "RequestDeviceSupportButton");
+                        var box = FindByName(sForm, "CompatibilitySearchTextBox") as TextBox;
+                        var railCtrl = typeof(ControlCenterForm).GetField("rail", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(sForm) as Control;
+                        string modeLabel = reducedCase ? "ReducedMotion=true" : "animated";
+                        sForm.ExpandGlobalSearch(true);
+                        Application.DoEvents();
+                        Check(dd.Visible && dd.Left >= railCtrl.Right && dd.Top >= strip.Bottom - 12 && dd.Width >= 380,
+                            "Search dropdown stays inside content pane (never at 0,0) on open (" + modeLabel + "): " + dd.Bounds);
+                        if (reducedCase) {
+                            Check(dd.Height >= 180, "Search dropdown renders full height immediately under ReducedMotion=true: " + dd.Height);
+                            Check(hdr != null && badge != null && req != null && badge.Right <= req.Left - 4 && req.Right <= hdr.ClientSize.Width,
+                                "Search header badge and request link do not overlap or clip (" + modeLabel + ")");
+                        }
+                        box.Text = "罗技";
+                        Application.DoEvents();
+                        Check(dd.Visible && dd.Left >= railCtrl.Right && dd.Width >= 380,
+                            "Search dropdown keeps valid bounds after typing query (" + modeLabel + "): " + dd.Bounds);
+                        sForm.CollapseGlobalSearch();
+                        Application.DoEvents();
+                        if (reducedCase) {
+                            Check(!sForm.GlobalSearchExpanded && !dd.Visible, "Search dropdown hides immediately on collapse (" + modeLabel + ")");
+                        } else {
+                            DateTime waitClose = DateTime.UtcNow.AddMilliseconds(900);
+                            while (dd.Visible && DateTime.UtcNow < waitClose) { Application.DoEvents(); System.Threading.Thread.Sleep(15); }
+                            Check(!sForm.GlobalSearchExpanded && !dd.Visible, "Search dropdown hides cleanly after close animation (" + modeLabel + ")");
+                        }
+                        sForm.Close();
+                    }
+                } finally {
+                    DeviceSettings.UseTransientConfiguration(savedCfg);
+                }
+            }
+
             // Generic 8K dongle product string never overwrites native mouse display name
             var donglePref = new AudioBindings { MouseAlias = "ATK A9 Air+" };
             Check(TrayContext.ResolveNativeMouseDisplayName(donglePref, new BatteryReading { Product = "Wireless mouse 8k dongle-L" }) == "ATK A9 Air+",

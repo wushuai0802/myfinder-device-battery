@@ -311,6 +311,9 @@ namespace AtkBatteryTray {
                 ShortcutsEnabled = true,
                 Visible = false
             };
+            globalSearchInput.HandleCreated += delegate {
+                SendMessageCueBanner(globalSearchInput.Handle, EM_SETCUEBANNER, new IntPtr(1), "输入设备名、型号或设置项… 按 Esc 收起");
+            };
             globalSearchInput.KeyDown += delegate(object sender, KeyEventArgs e) {
                 if (e.Control && e.KeyCode == Keys.A) {
                     e.Handled = true;
@@ -400,6 +403,7 @@ namespace AtkBatteryTray {
                 ForeColor = secondary,
                 BackColor = palette.Card,
                 AutoSize = true,
+                AutoEllipsis = true,
                 Location = new Point(S(4), S(6))
             };
             var reqBtn = new ThemedLinkLabel {
@@ -420,9 +424,10 @@ namespace AtkBatteryTray {
                 if (globalSearchHeader == null || globalSearchHeader.IsDisposed) return;
                 int cw = globalSearchHeader.ClientSize.Width;
                 if (cw <= 0) return;
+                int reqW = Math.Max(reqBtn.Width, reqBtn.GetPreferredSize(Size.Empty).Width);
+                reqBtn.Location = new Point(Math.Max(S(140), cw - reqW - S(4)), S(6));
                 globalSearchCatalogBadge.Location = new Point(S(4), S(6));
-                reqBtn.Location = new Point(Math.Max(S(140), cw - reqBtn.Width - S(4)), S(6));
-                globalSearchCatalogBadge.MaximumSize = new Size(Math.Max(S(120), reqBtn.Left - S(12)), S(20));
+                globalSearchCatalogBadge.MaximumSize = new Size(Math.Max(S(120), reqBtn.Left - S(12)), S(22));
             };
             globalSearchHeader.Resize += delegate { layoutGlobalSearchHeader(); };
             layoutGlobalSearchHeader();
@@ -498,11 +503,15 @@ namespace AtkBatteryTray {
             bool anim = SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible;
             searchExpandT.SetTarget(1f, anim);
             searchDropT.SetTarget(1f, anim);
-            if (!searchExpandT.Settled || !searchDropT.Settled) EnsureSearchMotion();
+            // Position and size the dropdown BEFORE rendering rows and showing it, so ReducedMotion
+            // (and frame 0 of animated open) never displays WinForms' default 200x100 panel at (0,0).
             LayoutGlobalSearch();
             RenderGlobalSearchResults(globalSearchInput.Text);
             globalSearchDropdown.Visible = true;
             globalSearchDropdown.BringToFront();
+            LayoutGlobalSearch();
+            if (layoutGlobalSearchHeader != null) layoutGlobalSearchHeader();
+            if (!searchExpandT.Settled || !searchDropT.Settled) EnsureSearchMotion();
             globalSearchBar.Invalidate();
             if (focusInput && globalSearchInput.CanFocus) {
                 globalSearchInput.Focus();
@@ -622,7 +631,7 @@ namespace AtkBatteryTray {
                 }
             }
 
-            if (globalSearchDropdown != null && !globalSearchDropdown.IsDisposed && globalSearchDropdown.Visible) {
+            if (globalSearchDropdown != null && !globalSearchDropdown.IsDisposed && (globalSearchDropdown.Visible || globalSearchExpanded)) {
                 int ddW = Math.Max(barW, Math.Min(S(500), contentW - S(48)));
                 int ddX = contentLeft + Math.Max(S(16), (contentW - ddW) / 2);
                 int baseDdY = globalSearchTopStrip.Bottom + S(4);
@@ -635,6 +644,7 @@ namespace AtkBatteryTray {
                 if (globalSearchDropdown.Bounds != targetDdBounds) {
                     globalSearchDropdown.SetBounds(targetDdBounds.X, targetDdBounds.Y, targetDdBounds.Width, targetDdBounds.Height);
                 }
+                if (layoutGlobalSearchHeader != null) layoutGlobalSearchHeader();
             }
         }
 
@@ -724,7 +734,12 @@ namespace AtkBatteryTray {
             if (globalSearchResults == null || globalSearchResults.IsDisposed) return;
             globalSearchFirstAction = null;
             string trimmed = (query ?? "").Trim();
-            int rowW = Math.Max(S(260), (globalSearchDropdown != null && globalSearchDropdown.Width > S(120) ? globalSearchDropdown.Width : S(440)) - S(40));
+            int contentLeft = rail != null ? rail.Right : S(210);
+            int contentW = Math.Max(S(320), ClientSize.Width - contentLeft);
+            int fallbackDdW = Math.Min(S(500), contentW - S(48));
+            int actualDdW = (globalSearchDropdown != null && globalSearchDropdown.Width >= S(280)) ? globalSearchDropdown.Width : Math.Max(S(320), fallbackDdW);
+            int scrollPad = SystemInformation.VerticalScrollBarWidth + S(28);
+            int rowW = Math.Max(S(240), actualDdW - scrollPad);
 
             globalSearchResults.SuspendLayout();
             try {
