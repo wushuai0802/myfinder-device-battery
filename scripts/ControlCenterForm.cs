@@ -26,6 +26,7 @@ namespace AtkBatteryTray {
         object pageMotionHandle;
         Control pageSlideContent;
         int pendingPageSwitchEpoch;
+        bool pendingSupportScroll, pendingSupportHighlight, pendingSupportDialog;
         bool cardDragActive;
         Action cancelActiveCardDrag;
         readonly ContextMenuStrip pickerMenu = new ContextMenuStrip();
@@ -1382,6 +1383,53 @@ namespace AtkBatteryTray {
 
         internal const float PageFloatSlideLogicalPx = 6f;
 
+        // Opens Diagnostics with the support card (tiers and prices) at the top of the viewport.
+        // upgradeMode highlights the card for existing supporters; openUpgradeDialog also opens the upgrade form.
+        internal void OpenSupportSection(bool upgradeMode = false, bool openUpgradeDialog = false) {
+            if (IsDisposed || Disposing || closing) return;
+            pendingSupportScroll = true;
+            pendingSupportHighlight = upgradeMode;
+            pendingSupportDialog = openUpgradeDialog;
+            SelectPage(ControlCenterPage.Diagnostics);
+        }
+
+        // Called at the end of a page rebuild that starts from the top.
+        void ApplyPendingSupportScroll() {
+            if (!pendingSupportScroll) return;
+            bool highlight = pendingSupportHighlight, openDialog = pendingSupportDialog;
+            pendingSupportScroll = pendingSupportHighlight = pendingSupportDialog = false;
+            if (currentPage != ControlCenterPage.Diagnostics) return;
+            ScrollSupportCardToTop();
+            if (highlight && SupporterBadgeVerifier.ResolveActive(DeviceSettings.Current) != null) {
+                var card = FindSupportCard() as ControlCenterCard;
+                if (card != null) { card.AccentBorderColor = palette.Accent; card.Invalidate(); }
+            }
+            if (!IsHandleCreated) return;
+            int epoch = pendingPageSwitchEpoch;
+            BeginInvoke((MethodInvoker)delegate {
+                if (IsDisposed || Disposing || closing || epoch != pendingPageSwitchEpoch || currentPage != ControlCenterPage.Diagnostics) return;
+                // Wrapped labels can change the page height once more after the first layout pass.
+                ScrollSupportCardToTop();
+                if (openDialog) OpenSupporterClaimDialog(true);
+            });
+        }
+
+        Control FindSupportCard() {
+            var found = pageHost.Controls.Find("SupportDonationCard", true);
+            return found.Length > 0 ? found[0] : null;
+        }
+
+        void ScrollSupportCardToTop() {
+            var card = FindSupportCard();
+            if (card == null) return;
+            SyncPageViewportLayout();
+            int top = -pageHost.AutoScrollPosition.Y;
+            for (Control c = card; c != null && c != pageHost; c = c.Parent) top += c.Top;
+            int max = Math.Max(0, pageHost.AutoScrollMinSize.Height - pageHost.ClientSize.Height);
+            pageHost.AutoScrollPosition = new Point(0, Math.Max(0, Math.Min(top - S(4), max)));
+            if (overlayScrollBar != null && !overlayScrollBar.IsDisposed) overlayScrollBar.SyncVisibility();
+        }
+
         internal void SelectPage(ControlCenterPage page) {
             bool changed = currentPage != page;
             pendingPageSwitchEpoch++;
@@ -2201,7 +2249,7 @@ namespace AtkBatteryTray {
                     dirty = true;
                 },
                 delegate {
-                    if (!closing && !IsDisposed) SelectPage(ControlCenterPage.Diagnostics);
+                    if (!closing && !IsDisposed) OpenSupportSection();
                 },
                 delegate {
                     if (!closing && !IsDisposed) OpenSupporterQqGroupDialog();
@@ -2351,6 +2399,7 @@ namespace AtkBatteryTray {
                     SyncPageViewportLayout();
                     if (resetScroll) {
                         pageHost.AutoScrollPosition = Point.Empty;
+                        ApplyPendingSupportScroll();
                     } else if (savedScroll.X != 0 || savedScroll.Y != 0) {
                         int maxScrollY = Math.Max(0, pageHost.AutoScrollMinSize.Height - pageHost.ClientSize.Height);
                         int targetY = Math.Max(0, Math.Min(-savedScroll.Y, maxScrollY));

@@ -789,11 +789,11 @@ namespace AtkBatteryTray {
 
         internal static int EffectiveRank(SupporterBadgeInfo badge, bool allowTrialExperience = true) {
             int perm = SupporterEntitlements.TierRank(badge);
-            if (perm > SupporterEntitlements.RankFree) return perm;
-            if (allowTrialExperience && SupporterTrialManager.IsTrialActive) {
+            // Paid tiers below founder can preview the top tier during a trial too; ownership stays with PermanentRank.
+            if (perm < SupporterEntitlements.RankFounder && allowTrialExperience && SupporterTrialManager.IsTrialActive) {
                 return SupporterEntitlements.RankFounder;
             }
-            return SupporterEntitlements.RankFree;
+            return perm;
         }
 
         internal static int RequiredRankForMode(string mode) {
@@ -846,7 +846,7 @@ namespace AtkBatteryTray {
 
         internal static string BuildUnlockNotice(int requiredRank, string featureName) {
             string tag = SupporterEntitlements.UnlockBadgeText(requiredRank);
-            string feat = String.IsNullOrEmpty(featureName) ? "高级视效与微拟音" : featureName; // hygiene:allow-cjk
+            string feat = String.IsNullOrEmpty(featureName) ? "高级视效与操作音效" : featureName; // hygiene:allow-cjk
             if (String.IsNullOrEmpty(tag)) return feat;
             return tag + " · 激活对应支持者档位后永久解锁「" + feat + "」（试摆期间可即时体验）"; // hygiene:allow-cjk
         }

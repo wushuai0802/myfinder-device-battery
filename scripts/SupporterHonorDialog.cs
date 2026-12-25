@@ -90,8 +90,8 @@ namespace AtkBatteryTray {
         };
 
         static readonly string[] OpenSourceGratitudeNotes = {
-            "PR / 适配 / 皮肤被采纳即可获赠开源徽章，不解锁付费 R2 直连与高档典藏皮肤。", // hygiene:allow-cjk
-            "✦ 开源共创贡献者 · 感谢共建设备协议 / 桌面皮肤生态（只读安全与声明式皮肤同享致谢）。", // hygiene:allow-cjk
+            "PR / 适配 / 皮肤被采纳即可获赠开源徽章，不包含高速直连更新与高档典藏皮肤。", // hygiene:allow-cjk
+            "✦ 开源共创贡献者 · 感谢共建设备协议 / 桌面皮肤生态（设备适配与皮肤作者同享致谢）。", // hygiene:allow-cjk
             "点击翡翠银卡片可重播星芒礼花；开源荣誉证面向社区 PR、设备协议与皮肤作者免费发放。" // hygiene:allow-cjk
         };
 
@@ -705,7 +705,7 @@ namespace AtkBatteryTray {
                 } finally { g.Restore(st); }
             };
             string visText = isOpenSourceContributorMode
-                ? "PR / 适配 / 皮肤被采纳即可获赠开源徽章，不解锁付费 R2 直连与高档典藏皮肤" // hygiene:allow-cjk
+                ? "PR / 适配 / 皮肤被采纳即可获赠开源徽章，不包含高速直连更新与高档典藏皮肤" // hygiene:allow-cjk
                 : (isPreviewMode ? "赞赏激活后可常驻侧栏支持者勋章" : "在左侧导航栏显示支持者勋章");
             var visLbl = Caption(visText, false, false);
             visLbl.BackColor = panelSurface;
@@ -1458,7 +1458,7 @@ namespace AtkBatteryTray {
                     ? "✦ 开源共创贡献者 · 感谢共建设备协议 / 桌面皮肤生态" // hygiene:allow-cjk
                     : ((badge != null && !String.IsNullOrEmpty(badge.IssuedDate))
                         ? ("签发日期 · " + badge.IssuedDate)
-                        : (isPreviewMode ? "赞赏后解锁全套 5 款质感 · 8 款徽章 · 直连更新" : "感谢支持开源维护"));
+                        : (isPreviewMode ? "赞赏后解锁 5 款质感与 8 款徽章 · 咖啡支持者起高速直连更新" : "感谢支持开源维护"));
 
                 using (CompactRenderer.BeginControlTextSurface(g)) {
                     if (!VisualDesign.HighContrast) {
@@ -1477,7 +1477,7 @@ namespace AtkBatteryTray {
                         }
                         : new List<string> { "专属侧栏勋章", "典藏皮肤" };
                     if (!isOpenSourceContributorMode && badge != null && badge.CanDirectUpdate) perks.Add("直连更新");
-                    else if (!isOpenSourceContributorMode && isPreviewMode) perks.Add("直连更新");
+                    else if (!isOpenSourceContributorMode && isPreviewMode) perks.Add("直连更新（咖啡支持者起）");
                     float px = tx;
                     float chipY = Math.Max(104f, cardRect.Bottom - 32f);
                     for (int i = 0; i < perks.Count; i++) {

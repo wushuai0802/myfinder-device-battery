@@ -46,7 +46,7 @@ namespace AtkBatteryTray {
             headerCheckUpdateBtn.Name = "SettingsHeaderCheckUpdateButton";
             var root = CreatePageRoot(
                 Localization.T("settings.title", "设置"),
-                Localization.T("settings.subtitle", "管理后台同步节奏、自动识别与更新策略，以及本机只读开放接口"),
+                Localization.T("settings.subtitle", "管理后台同步节奏、自动识别与更新策略，以及本机只读接口"),
                 headerCheckUpdateBtn);
             var pref = DeviceSettings.Current;
 
@@ -63,7 +63,7 @@ namespace AtkBatteryTray {
                 : startupState == "Windows 已禁用"
                     ? "当前：Windows 已禁用 · 请在任务管理器「启动应用」中重新启用"
                     : startupState == "目标失效"
-                        ? "当前：目标失效（路径已变更）· 重新开启可自动修复指向当前程序"
+                        ? "当前：自启路径已变 · 重新开启即可指向当前程序"
                         : startupState == "未设置"
                             ? "当前：未设置 · 开启后将在 Windows 启动目录创建快捷方式"
                             : "当前：无法确认 · 点击切换可尝试重新写入启动快捷方式";
@@ -304,20 +304,23 @@ namespace AtkBatteryTray {
             int visualModeIdx = curVisualMode == VisualTactilePolicy.ModeMinimal ? 0 : (curVisualMode == VisualTactilePolicy.ModeVivid ? 2 : 1);
             ControlCenterSegments visualModeSeg = null;
             visualModeSeg = new ControlCenterSegments(
-                new[] { "极简省电", "标准灵动", "炫彩满血" }, // hygiene:allow-cjk
+                new[] { Localization.T("settings.tactile.mode_minimal", "极简省电"), Localization.T("settings.tactile.mode_standard", "标准灵动"), Localization.T("settings.tactile.mode_vivid", "炫彩满血") },
                 visualModeIdx,
                 delegate(int idx) {
                     string chosen = idx == 0 ? VisualTactilePolicy.ModeMinimal : (idx == 2 ? VisualTactilePolicy.ModeVivid : VisualTactilePolicy.ModeStandard);
                     var curBadge = SupporterBadgeVerifier.ResolveActive(DeviceSettings.Current);
                     if (chosen == VisualTactilePolicy.ModeVivid && !VisualTactilePolicy.CanPersistMode(chosen, curBadge)) {
+                        bool openSupport = false;
                         if (SupporterTrialManager.IsTrialActive) {
-                            ShowNotice("试摆体验中：可即时感受炫彩满血粒子与大师拟音，试摆结束自动恢复标准灵动。"); // hygiene:allow-cjk
+                            ShowNotice(Localization.T("settings.tactile.trial_notice", "试用中：可即时感受炫彩粒子与大师音效，试用结束自动恢复标准灵动。"));
                         } else {
-                            ShowNotice(VisualTactilePolicy.BuildUnlockNotice(SupporterEntitlements.RankSupporter, "炫彩满血视效")); // hygiene:allow-cjk
+                            ShowNotice(VisualTactilePolicy.BuildUnlockNotice(SupporterEntitlements.RankSupporter, Localization.T("settings.tactile.vivid_feature", "炫彩满血视效")));
+                            openSupport = true;
                         }
                         string fallbackMode = AudioBindings.NormalizeVisualTactileMode(DeviceSettings.Current.VisualTactileMode);
                         int fallbackIdx = fallbackMode == VisualTactilePolicy.ModeMinimal ? 0 : (fallbackMode == VisualTactilePolicy.ModeVivid ? 2 : 1);
                         if (visualModeSeg != null && !visualModeSeg.IsDisposed) visualModeSeg.SetSelectedIndex(fallbackIdx);
+                        if (openSupport) OpenSupportSection(true);
                         return;
                     }
                     UpdatePreferenceInPlace(delegate(AudioBindings p) {
@@ -326,19 +329,19 @@ namespace AtkBatteryTray {
                     }, delegate {
                         if (chosen == VisualTactilePolicy.ModeVivid) {
                             TactileMicroSoundEngine.TryPlayWithFallback(TactileSoundId.CeramicDetent, TactileSoundId.Click);
-                            ShowNotice("已切换至「炫彩满血」：按当前支持者档位启用充能粒子流与微拟音"); // hygiene:allow-cjk
+                            ShowNotice(Localization.T("settings.tactile.vivid_notice", "已切换至「炫彩满血」：按当前支持者档位启用充能粒子与操作音效"));
                         } else if (chosen == VisualTactilePolicy.ModeMinimal) {
-                            ShowNotice("已切换至「极简省电」：0 动画、0 粒子、0 微拟音，静置 0% CPU"); // hygiene:allow-cjk
+                            ShowNotice(Localization.T("settings.tactile.minimal_notice", "已切换至「极简省电」：关闭动画、粒子与操作音效"));
                         } else {
                             TactileMicroSoundEngine.TryPlay(TactileSoundId.Click);
-                            ShowNotice("已切换至「标准灵动」：弹簧平滑过渡、低开销、默认静音"); // hygiene:allow-cjk
+                            ShowNotice(Localization.T("settings.tactile.standard_notice", "已切换至「标准灵动」：平滑过渡、低开销"));
                         }
                     });
                 },
                 palette, subFont, subBoldFont, uiScale);
             visualModeSeg.Name = "VisualTactileModeSegments";
-            string visualModeSub = "极简（0 动画 0 音效）· 标准（弹簧低开销）· 炫彩（支持者脉冲 / 咖啡粒子流 / 曜金满电礼花）"; // hygiene:allow-cjk
-            var visualModeRow = CreateSettingRow("视觉与触感模式", visualModeSub, visualModeSeg, false); // hygiene:allow-cjk
+            string visualModeSub = Localization.T("settings.tactile.mode_desc", "极简（无动画无音效）· 标准（平滑过渡）· 炫彩（支持者脉冲 / 咖啡粒子流 / 曜金满电礼花）");
+            var visualModeRow = CreateSettingRow(Localization.T("settings.tactile.mode_title", "视觉动效模式"), visualModeSub, visualModeSeg, false);
             visualModeRow.Name = "VisualTactileModeRow";
             tactileRows.Add(visualModeRow);
 
@@ -348,50 +351,54 @@ namespace AtkBatteryTray {
                 UpdatePreferenceInPlace(delegate(AudioBindings p) { p.EnableMicroSounds = next; }, delegate {
                     if (next) {
                         TactileMicroSoundEngine.TryPlay(TactileSoundId.Click);
-                        ShowNotice("已开启纯内存微拟音（全屏游戏 / 极简省电 / 高对比度自动静音）"); // hygiene:allow-cjk
+                        ShowNotice(Localization.T("settings.tactile.sound_on", "已开启操作音效（全屏游戏、极简省电或高对比度时自动静音）"));
                     } else {
-                        ShowNotice("已关闭物理微拟音"); // hygiene:allow-cjk
+                        ShowNotice(Localization.T("settings.tactile.sound_off", "已关闭操作音效"));
                     }
                 });
             };
-            string soundSub = "默认静音 · 纯内存合成 <30 KB 16-bit PCM（免费：轻触音 · 咖啡：陶瓷拨盘/阻尼静音 · 曜金：水滴/落锁）"; // hygiene:allow-cjk
-            var microSoundRow = CreateSettingRow("物理微拟音反馈", soundSub, microSoundToggle, true); // hygiene:allow-cjk
+            string soundSub = Localization.T("settings.tactile.sound_desc", "默认关闭（免费：轻触 · 咖啡：陶瓷、阻尼 · 曜金：水滴、落锁）");
+            var microSoundRow = CreateSettingRow(Localization.T("settings.tactile.sound_title", "操作音效"), soundSub, microSoundToggle, true);
             microSoundRow.Name = "EnableMicroSoundsRow";
             tactileRows.Add(microSoundRow);
 
             var previewBtns = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty, Padding = Padding.Empty };
             var soundPackSpec = new[] {
-                new KeyValuePair<TactileSoundId, string>(TactileSoundId.Click, "轻触"), // hygiene:allow-cjk
-                new KeyValuePair<TactileSoundId, string>(TactileSoundId.CeramicDetent, "陶瓷"), // hygiene:allow-cjk
-                new KeyValuePair<TactileSoundId, string>(TactileSoundId.MuteThud, "阻尼"), // hygiene:allow-cjk
-                new KeyValuePair<TactileSoundId, string>(TactileSoundId.GlassDrop, "水滴"), // hygiene:allow-cjk
-                new KeyValuePair<TactileSoundId, string>(TactileSoundId.MechLock, "落锁") // hygiene:allow-cjk
+                new KeyValuePair<TactileSoundId, string>(TactileSoundId.Click, Localization.T("settings.tactile.sound_click", "轻触")),
+                new KeyValuePair<TactileSoundId, string>(TactileSoundId.CeramicDetent, Localization.T("settings.tactile.sound_ceramic", "陶瓷")),
+                new KeyValuePair<TactileSoundId, string>(TactileSoundId.MuteThud, Localization.T("settings.tactile.sound_thud", "阻尼")),
+                new KeyValuePair<TactileSoundId, string>(TactileSoundId.GlassDrop, Localization.T("settings.tactile.sound_drop", "水滴")),
+                new KeyValuePair<TactileSoundId, string>(TactileSoundId.MechLock, Localization.T("settings.tactile.sound_lock", "落锁"))
             };
             for (int si = 0; si < soundPackSpec.Length; si++) {
                 TactileSoundId sid = soundPackSpec[si].Key;
                 string slabel = soundPackSpec[si].Value;
                 int reqRank = TactileMicroSoundEngine.RequiredRank(sid);
                 bool unlocked = VisualTactilePolicy.EffectiveRank(activeSupporter, true) >= reqRank;
-                var sbtn = CreateActionButton(unlocked ? slabel : (slabel + " ✦"), delegate {
+                string lockedLabel = reqRank >= SupporterEntitlements.RankFounder
+                    ? Localization.Format("settings.tactile.tier_founder", "{0} · 曜金", slabel)
+                    : Localization.Format("settings.tactile.tier_coffee", "{0} · 咖啡", slabel);
+                var sbtn = CreateActionButton(unlocked ? slabel : lockedLabel, delegate {
                     var latestPref = DeviceSettings.Current;
                     var latestBadge = SupporterBadgeVerifier.ResolveActive(latestPref);
                     if (VisualTactilePolicy.EffectiveRank(latestBadge, true) < reqRank) {
                         ShowNotice(VisualTactilePolicy.BuildUnlockNotice(reqRank, TactileMicroSoundEngine.DisplayName(sid)));
+                        OpenSupportSection(true);
                         return;
                     }
                     if (!latestPref.EnableMicroSounds || AudioBindings.NormalizeVisualTactileMode(latestPref.VisualTactileMode) == VisualTactilePolicy.ModeMinimal) {
-                        ShowNotice("请先开启「物理微拟音反馈」并退出极简省电模式后再试听"); // hygiene:allow-cjk
+                        ShowNotice(Localization.T("settings.tactile.preview_need_on", "请先开启「操作音效」并退出极简省电模式后再试听"));
                         return;
                     }
                     if (!TactileMicroSoundEngine.TryPlay(sid, latestPref, latestBadge, true)) {
-                        ShowNotice("当前处于静音护栏（全屏独占 / 减少动态 / 高对比度），已自动静音"); // hygiene:allow-cjk
+                        ShowNotice(Localization.T("settings.tactile.preview_muted", "当前已自动静音（全屏应用、减少动态效果或高对比度）"));
                     }
                 });
                 sbtn.Name = "MicroSoundPreview_" + sid.ToString();
                 sbtn.Margin = new Padding(si == 0 ? 0 : S(4), 0, 0, 0);
                 previewBtns.Controls.Add(sbtn);
             }
-            var soundPreviewRow = CreateSettingRow("微拟音试听与档位包", "越级点击显示解锁说明；试摆态可即时试听体验", previewBtns, true); // hygiene:allow-cjk
+            var soundPreviewRow = CreateSettingRow(Localization.T("settings.tactile.preview_title", "音效试听"), Localization.T("settings.tactile.preview_desc", "点击试听；标有「咖啡」「曜金」的音效需对应档位，试用期间可直接试听"), previewBtns, true);
             soundPreviewRow.Name = "MicroSoundPreviewRow";
             tactileRows.Add(soundPreviewRow);
 
@@ -406,10 +413,10 @@ namespace AtkBatteryTray {
             thresholdSnapSlider.Name = "LowBatteryThresholdSnapSlider";
             thresholdSnapSlider.Committed += delegate(object sender, int nextThreshold) {
                 UpdatePreferenceInPlace(delegate(AudioBindings p) { p.WarningThreshold = nextThreshold; }, delegate {
-                    ShowNotice("低电量提醒阈值已磁吸提交为 " + nextThreshold + "%"); // hygiene:allow-cjk
+                    ShowNotice(Localization.Format("settings.tactile.threshold_saved", "低电量提醒阈值已设为 {0}%", nextThreshold));
                 });
             };
-            var thresholdSnapRow = CreateSettingRow("低电量阈值磁吸调节", "仅作用于离散档位（10/15/20/30/40%），拖动预览、松手提交 1 次", thresholdSnapSlider, true); // hygiene:allow-cjk
+            var thresholdSnapRow = CreateSettingRow(Localization.T("settings.tactile.threshold_title", "低电量提醒阈值"), Localization.T("settings.tactile.threshold_desc", "可选 10 / 15 / 20 / 30 / 40%，拖动选择，松手保存"), thresholdSnapSlider, true);
             thresholdSnapRow.Name = "LowBatteryThresholdSnapRow";
             tactileRows.Add(thresholdSnapRow);
 
@@ -479,7 +486,7 @@ namespace AtkBatteryTray {
                 // Never optimistically flip Muted display: wait for real audio readback to refresh the button.
                 owner.ToggleMicrophoneMute();
             };
-            var braunMuteRow = CreateSettingRow("麦克风一键阻尼静音", "博朗风格物理下沉阻尼反馈；配合「物理微拟音」可触发静音键阻尼落音", braunMuteBtn, true); // hygiene:allow-cjk
+            var braunMuteRow = CreateSettingRow(Localization.T("settings.tactile.mic_title", "麦克风一键静音"), Localization.T("settings.tactile.mic_desc", "点击即可静音或恢复；开启「操作音效」后会播放提示音"), braunMuteBtn, true);
             braunMuteRow.Name = "AudioBraunMicMuteRow";
             audioRows.Add(braunMuteRow);
 
@@ -781,7 +788,7 @@ namespace AtkBatteryTray {
             betaToggle.Toggled += delegate { UpdatePreferenceInPlace(delegate(AudioBindings p) { p.IncludeBetaUpdates = betaToggle.Checked; }); };
             var betaRow = CreateSettingRow(
                 Localization.T("settings.update.beta_title", "包含测试版更新"),
-                Localization.T("settings.update.beta_desc", "开启后「检查更新」会包含 1.4 测试版（Beta）新设备与功能更新"),
+                Localization.T("settings.update.beta_desc", "接收测试版更新，提前体验新设备支持与新功能"),
                 betaToggle, true);
             betaRow.Name = "IncludeBetaUpdatesRow";
             extRows.Add(betaRow);
@@ -880,36 +887,36 @@ namespace AtkBatteryTray {
                 }
             };
             string apiSub = owner.LocalApiRunning
-                ? "已监听 127.0.0.1:" + owner.LocalApiPort + "（仅本机只读 JSON-RPC 2.0 / SSE，凭据仅当前用户可读）"
+                ? Localization.Format("settings.local_api.running", "运行中 · 127.0.0.1:{0}（仅可查看电量，不可修改设置）", owner.LocalApiPort)
                 : !String.IsNullOrEmpty(owner.LocalApiError) ? "启动失败：" + owner.LocalApiError : Localization.T("settings.local_api.desc_off", "默认关闭 · 开启后供 MyDockFinder / Rainmeter / OBS 等读取电量");
-            extRows.Add(CreateSettingRow(Localization.T("settings.local_api.title", "本机只读开放接口（JSON-RPC 2.0）"), apiSub, apiToggle, true));
+            extRows.Add(CreateSettingRow(Localization.T("settings.local_api.title", "本机只读接口"), apiSub, apiToggle, true));
 
             var companionAudioToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "AllowCompanionAudioControlToggle", Checked = pref.AllowCompanionAudioControl };
             companionAudioToggle.Toggled += delegate {
                 bool next = companionAudioToggle.Checked;
                 if (UpdatePreference(delegate(AudioBindings p) { p.AllowCompanionAudioControl = next; })) {
                     ShowNotice(next
-                        ? "已授权声学伴生摆件使用独立音频控制令牌（仅静音与音量）" // hygiene:allow-cjk
-                        : "已撤销伴生摆件音频写权限，接口恢复纯只读模式"); // hygiene:allow-cjk
+                        ? Localization.T("settings.companion_audio.on", "已允许伴生摆件调节音量与静音")
+                        : Localization.T("settings.companion_audio.off", "已关闭伴生摆件的音量与静音调节"));
                 } else {
                     RebuildCurrentPage();
                 }
             };
             var companionAudioRow = CreateSettingRow(
-                "允许伴生摆件控制音频", // hygiene:allow-cjk
-                "默认关闭 · 开启后在会话文件签发独立 audioToken，供「声学微控台」执行静音与音量调节；只读 token 始终禁止写操作", // hygiene:allow-cjk
+                Localization.T("settings.companion_audio.title", "允许伴生摆件调节音量与静音"),
+                Localization.T("settings.companion_audio.desc", "默认关闭 · 开启后「声学微控台」可调节音量与静音；其他接口仍仅可查看电量，不可修改设置"),
                 companionAudioToggle, true);
             companionAudioRow.Name = "AllowCompanionAudioControlRow";
             extRows.Add(companionAudioRow);
 
             if (owner.LocalApiRunning) {
                 var copyApiPathBtn = CreateActionButton(Localization.T("settings.local_api.copy_path_btn", "复制文件路径"), delegate {
-                    CopySettingsTextSafely(owner.LocalApiSessionPath, "已复制 api-session.json 路径（令牌请从受保护文件读取）");
+                    CopySettingsTextSafely(owner.LocalApiSessionPath, Localization.T("settings.local_api.path_copied", "已复制接口连接文件的路径（连接凭据保存在该文件中）"));
                 });
                 copyApiPathBtn.Name = "LocalApiCopySessionPathButton";
                 extRows.Add(CreateSettingRow(
                     Localization.T("settings.local_api.info_title", "接口连接信息"),
-                    Localization.T("settings.local_api.info_desc", "凭据文件仅当前 Windows 用户可读，不含写入权限"),
+                    Localization.T("settings.local_api.info_desc", "技术参数：JSON-RPC 2.0 / SSE · 连接文件仅当前 Windows 用户可读；仅可查看电量，不可修改设置"),
                     copyApiPathBtn, true));
             }
 
@@ -919,9 +926,9 @@ namespace AtkBatteryTray {
             });
             openPluginsBtn.Name = "SettingsOpenDesktopPluginsButton";
             string pluginsLinkSub = skinRunningLink
-                ? "运行中 · 前往左侧「桌面插件」专页切换 10 套皮肤或调节穿透与透明度"
-                : "已独立为左侧「桌面插件」专页，支持 6 套桌面卡片与 4 套经典紧凑皮肤";
-            var pluginsLinkRow = CreateSettingRow(Localization.T("settings.plugins_link.title", "常驻桌面插件（透明 JSON 皮肤）"), pluginsLinkSub, openPluginsBtn, true);
+                ? Localization.T("settings.plugins_link.desc_running", "运行中 · 26 套透明桌面皮肤（16 套免费、10 套典藏）与 4 款桌面摆件，在左侧「桌面插件」中切换")
+                : Localization.T("settings.plugins_link.desc", "26 套透明桌面皮肤（16 套免费、10 套典藏）与 4 款桌面摆件，在左侧「桌面插件」中管理");
+            var pluginsLinkRow = CreateSettingRow(Localization.T("settings.plugins_link.title", "常驻桌面插件（透明皮肤与摆件）"), pluginsLinkSub, openPluginsBtn, true);
             pluginsLinkRow.Name = "SettingsDesktopPluginsLinkRow";
             extRows.Add(pluginsLinkRow);
 
@@ -940,16 +947,16 @@ namespace AtkBatteryTray {
                 SelectPage(ControlCenterPage.Studio);
             });
             openStudioBtn.Name = "SettingsOpenStudioButton";
-            var studioLinkRow = CreateSettingRow("桌搭海报、健康报告与备份迁移", "已独立为左侧「桌搭与报告」专页，支持一键出图、周期健康分析与 .mfbackup 跨机备份", openStudioBtn, true);
+            var studioLinkRow = CreateSettingRow("桌搭海报、续航统计与备份迁移", "在左侧「桌搭与报告」中一键出图、查看续航与耗电统计，或导出备份换机恢复", openStudioBtn, true);
             studioLinkRow.Name = "SettingsStudioLinkRow";
             extRows.Add(studioLinkRow);
 
             for (int i = extRows.Count - 1; i >= 0; i--) extCard.Controls.Add(extRows[i]);
 
             var h1 = CreateSectionHeading(Localization.T("settings.section.general", "设备与后台同步"), 2);
-            var hTactile = CreateSectionHeading("视觉动效与微拟音", 16); // hygiene:allow-cjk
+            var hTactile = CreateSectionHeading(Localization.T("settings.section.tactile", "视觉动效与操作音效"), 16);
             var hAudio = CreateSectionHeading(Localization.T("settings.section.audio", "音源与麦克风绑定"), 16);
-            var h2 = CreateSectionHeading(Localization.T("settings.section.updates_api", "更新与扩展功能"), 16);
+            var h2 = CreateSectionHeading(Localization.T("settings.section.updates_api", "更新与开放接口"), 16);
 
             // DockStyle.Top stacks bottom-to-top in child order
             root.Controls.Add(extCard);

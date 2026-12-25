@@ -402,6 +402,71 @@ static class LocalApiTests {
         Check(dirTargetRejected, "WriteProtectedSessionFile rejects directory leaf target");
     }
 
+    static string TestSupporterToken(System.Security.Cryptography.RSACryptoServiceProvider rsa, string tier) {
+        string json = "{\"v\":1,\"app\":\"myfinder-device-battery\",\"nick\":\"Tester\",\"badge\":\"star\",\"tier\":\"" + tier + "\",\"issued\":\"2026-12-10\",\"key_id\":\"primary\"}";
+        byte[] payload = Encoding.UTF8.GetBytes(json);
+        byte[] sig = rsa.SignData(payload, System.Security.Cryptography.CryptoConfig.MapNameToOID("SHA256"));
+        Func<byte[], string> b64 = delegate(byte[] data) { return Convert.ToBase64String(data).TrimEnd('=').Replace('+', '-').Replace('/', '_'); };
+        return SupporterBadgeVerifier.TokenPrefix + b64(payload) + "." + b64(sig);
+    }
+
+    static string JsonField(string json, string name) {
+        var m = System.Text.RegularExpressions.Regex.Match(json, "\"" + name + "\":(?:\"([^\"]*)\"|(-?[0-9]+))");
+        return m.Success ? (m.Groups[1].Success ? m.Groups[1].Value : m.Groups[2].Value) : null;
+    }
+
+    // Paid users below founder get the same watermarked trial session as free users, then revert to their own tier.
+    static void PaidUserTrialParity(LocalApiServer srv) {
+        var prevPub = SupporterBadgeVerifier.PublicKeyOverride;
+        var prevClock = SupporterTrialManager.UtcNowProvider;
+        DateTime now = new DateTime(2026, 12, 25, 4, 0, 0, DateTimeKind.Utc);
+        try {
+            using (var rsa = new System.Security.Cryptography.RSACryptoServiceProvider(2048)) {
+                rsa.PersistKeyInCsp = false;
+                SupporterBadgeVerifier.PublicKeyOverride = rsa.ToXmlString(false);
+                foreach (string tier in new[] { "supporter", "coffee", "founder" }) {
+                    now = new DateTime(2026, 12, 25, 4, 0, 0, DateTimeKind.Utc);
+                    SupporterTrialManager.UtcNowProvider = delegate { return now; };
+                    SupporterTrialManager.TrialFilePathOverride = Path.Combine(output, "trial-paid-" + Guid.NewGuid().ToString("N") + ".dat");
+                    SupporterTrialManager.ResetMemoryAnchorsForTests();
+                    var pref = new AudioBindings { RememberReadings = false, SupporterToken = TestSupporterToken(rsa, tier) };
+                    var badge = SupporterBadgeVerifier.ResolveActive(pref);
+                    Check(badge != null && LocalApiController.ResolveSupporterTier(badge) == tier, tier + " test badge resolves");
+                    int permanentRank = SupporterEntitlements.TierRank(badge);
+                    string before, during, after, msg;
+                    string beforeJson = LocalApiController.BuildSupporterSessionJson(srv, pref, out before);
+                    Check(JsonField(beforeJson, "tier") == tier, tier + " session is permanent before a trial");
+                    Check(SupporterTrialManager.TryStartTrial("gold", out msg), tier + " can start a trial: " + msg);
+                    string trialJson = LocalApiController.BuildSupporterSessionJson(srv, pref, out during);
+                    if (tier == "founder") {
+                        Check(JsonField(trialJson, "tier") == "founder" && JsonField(trialJson, "badgeText") == "", "founder already owns every tier and never gets a trial watermark");
+                    } else {
+                        Check(JsonField(trialJson, "tier") == "trial" && JsonField(trialJson, "badgeText").Contains("典藏试装 · ") && Int32.Parse(JsonField(trialJson, "remainingSeconds")) > 0,
+                            tier + " user gets a watermarked trial session with a countdown");
+                        Check(JsonField(trialJson, "memberNo") == JsonField(beforeJson, "memberNo"), tier + " trial session keeps the member badge number");
+                        long exp = Int64.Parse(JsonField(trialJson, "expiresAtUnix"));
+                        int pid = Int32.Parse(JsonField(trialJson, "pid"));
+                        string ticket = JsonField(trialJson, "ticket");
+                        Check(srv.VerifyMemorySupporterTicket("trial", exp, pid, ticket) && !srv.VerifyMemorySupporterTicket("founder", exp, pid, ticket),
+                            tier + " trial ticket is signed for the trial tier only");
+                        Check(during != before, tier + " trial start changes the pushed state key");
+                    }
+                    Check(VisualTactilePolicy.EffectiveRank(badge, true) == SupporterEntitlements.RankFounder, tier + " trial experiences founder effects");
+                    Check(VisualTactilePolicy.EffectiveRank(badge, false) == permanentRank && VisualTactilePolicy.PermanentRank(badge) == permanentRank, tier + " trial never changes the permanent rank");
+                    Check(SupporterEntitlements.CanUseR2DirectUpdate(badge) == (tier != "supporter"), tier + " direct-update entitlement ignores the trial");
+                    now = now.AddSeconds(SupporterTrialManager.TrialDurationSeconds + 1);
+                    string afterJson = LocalApiController.BuildSupporterSessionJson(srv, pref, out after);
+                    Check(JsonField(afterJson, "tier") == tier && JsonField(afterJson, "badgeText") == "" && JsonField(afterJson, "remainingSeconds") == "0",
+                        tier + " session reverts to the permanent tier after the trial expires");
+                    Check(VisualTactilePolicy.EffectiveRank(badge, true) == permanentRank, tier + " effects revert after the trial expires");
+                }
+            }
+        } finally {
+            SupporterBadgeVerifier.PublicKeyOverride = prevPub;
+            SupporterTrialManager.UtcNowProvider = prevClock;
+        }
+    }
+
     static void SupporterMemoryTicketAndSnapshotContract() {
         string dir = Path.Combine(output, "supporter-ticket-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
@@ -460,6 +525,7 @@ static class LocalApiTests {
                 Check(trialJson.Contains("\"tier\":\"trial\"") && !trialJson.Contains("\"ticket\":\"\"") && trialJson.Contains("典藏试装 · "),
                     "active trial emits non-empty memory ticket and 典藏试装 countdown badge");
                 Check(trialKey != freeKey, "supporter state key changes between free and trial so SSE pushes immediately");
+                PaidUserTrialParity(srv);
             } finally {
                 SupporterTrialManager.ResetMemoryAnchorsForTests();
                 SupporterTrialManager.TrialFilePathOverride = prevTrialPath;

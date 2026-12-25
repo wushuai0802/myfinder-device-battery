@@ -158,7 +158,7 @@ namespace AtkBatteryTray {
             };
             var sRow1 = CreateSettingRow(
                 Localization.T("alerts.sound.title", "低电量提示音"),
-                Localization.T("alerts.sound.desc", "电量低于 20% / 10% 阈值时播放提示音（+5% 回差防刷屏，充电中不触发）"),
+                Localization.T("alerts.sound.desc", "电量低于「低电量」或「严重低电」阈值时播放提示音（阈值可在本页调整，充电中不触发）"),
                 soundToggle, false);
             int sModeIdx = LowBatterySoundAlertSettings.NormalizeMode(soundCfg.Mode) == "custom_wav" ? 1 : 0;
             int committedSoundModeIdx = sModeIdx;
@@ -203,7 +203,7 @@ namespace AtkBatteryTray {
             var sRow3 = CreateSettingRow("音频文件与试听", wavDesc, wavWrap, true);
 
             int trigIdx = soundCfg.TriggerAtWarning && soundCfg.TriggerAtCritical ? 0 : (soundCfg.TriggerAtCritical ? 1 : 2);
-            var sTrigSeg = CreateSegmentedChoices(new[] { "20% 与 10%", "仅 10% 严重", "仅 20% 常规" }, trigIdx, delegate(int idx) {
+            var sTrigSeg = CreateSegmentedChoices(new[] { "两者", "严重低电", "低电量" }, trigIdx, delegate(int idx) {
                 UpdatePreferenceInPlace(delegate(AudioBindings p) {
                     p.LowBatterySoundAlert.TriggerAtWarning = idx == 0 || idx == 2;
                     p.LowBatterySoundAlert.TriggerAtCritical = idx == 0 || idx == 1;
@@ -246,7 +246,7 @@ namespace AtkBatteryTray {
             var vIntSeg = CreateSegmentedChoices(new[] { "30%", "60%", "85%", "100%" }, intIdx, delegate(int idx) {
                 UpdatePreferenceInPlace(delegate(AudioBindings p) { p.GamepadVibrationAlert.IntensityPercent = intOpts[idx]; });
             });
-            var vRow3 = CreateSettingRow("震动强度", "马达输出百分比（10%–100%）", vIntSeg, true);
+            var vRow3 = CreateSettingRow("震动强度", "数值越大震动越强", vIntSeg, true);
 
             int[] durOpts = { 150, 250, 400, 600 };
             int durIdx = 1;
