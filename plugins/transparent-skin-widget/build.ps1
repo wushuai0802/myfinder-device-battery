@@ -18,8 +18,15 @@ $refs = @(
     '/reference:System.Runtime.Serialization.dll'
 )
 
+# Studio renders shown on the pedestal when no photo of the user's own device is available.
+$studio = @(foreach ($kind in 'mouse', 'keyboard', 'headset', 'earbuds', 'gamepad') {
+    $png = Join-Path $pluginRoot ('assets\defaults\default-' + $kind + '.png')
+    if (-not (Test-Path -LiteralPath $png)) { throw ('Missing studio default image: ' + $png) }
+    '/resource:' + $png + ',DefaultStudio.' + $kind
+})
+
 $exePath = Join-Path $OutputDirectory 'MyFinderSkinWidget.exe'
-& $compiler /nologo /target:winexe /platform:x64 /optimize+ /debug:pdbonly ("/win32manifest:" + $manifest) $refs ("/out:" + $exePath) $sources
+& $compiler /nologo /target:winexe /platform:x64 /optimize+ /debug:pdbonly ("/win32manifest:" + $manifest) $refs $studio ("/out:" + $exePath) $sources
 if ($LASTEXITCODE -ne 0) { throw 'MyFinderSkinWidget.exe build failed.' }
 
 $destSkins = Join-Path $OutputDirectory 'skins'
@@ -39,7 +46,7 @@ if (-not $SkipTests) {
         $env:MYFINDER_SKIN_DATA_DIR = Join-Path $testOut 'skin-data'
         New-Item -ItemType Directory -Path $env:MYFINDER_DATA_DIR, $env:MYFINDER_SKIN_DATA_DIR -Force | Out-Null
         $testExe = Join-Path $testOut 'SkinWidgetTests.exe'
-        & $compiler /nologo /target:exe /platform:x64 /optimize+ /main:SkinWidgetTests $refs ("/out:" + $testExe) $sources (Join-Path $pluginRoot 'tests\SkinWidgetTests.cs') (Join-Path $pluginRoot 'tests\CompanionWidgetTests.cs')
+        & $compiler /nologo /target:exe /platform:x64 /optimize+ /main:SkinWidgetTests $refs $studio ("/out:" + $testExe) $sources (Join-Path $pluginRoot 'tests\SkinWidgetTests.cs') (Join-Path $pluginRoot 'tests\CompanionWidgetTests.cs')
         if ($LASTEXITCODE -ne 0) { throw 'SkinWidgetTests compile failed.' }
         & $testExe $testOut $destSkins
         if ($LASTEXITCODE -ne 0) { throw 'SkinWidgetTests failed.' }

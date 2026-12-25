@@ -193,7 +193,136 @@ static partial class SkinWidgetTests {
         }
     }
 
+    static Bitmap PedestalShot(int rank, string kind, Bitmap device) {
+        return DibLayeredSurface.RenderToBitmap(PedestalRenderer.LogicalSize, 1f, delegate(Graphics g, SizeF size) {
+            PedestalRenderer.PaintComposite(g, size, rank, kind, device, 4);
+        });
+    }
+
+    static void StudioDefaultsAndSeating() {
+        string[] raw = { "mouse", " Keyboard ", "headset", "earbuds", "tws", "earbud", "gamepad", "Controller", "speaker", "", null };
+        string[] kinds = { "mouse", "keyboard", "headset", "earbuds", "earbuds", "earbuds", "gamepad", "gamepad", "unknown", "unknown", "unknown" };
+        for (int i = 0; i < raw.Length; i++) Check(PedestalRenderer.NormalizeKind(raw[i]) == kinds[i], "kind " + (raw[i] ?? "null") + " normalises to " + kinds[i]);
+
+        string[] shipped = { "mouse", "keyboard", "headset", "earbuds", "gamepad" };
+        for (int i = 0; i < shipped.Length; i++) {
+            Bitmap studio = DefaultStudio.Get(shipped[i]);
+            Check(studio != null && studio.Width >= 200 && studio.Height >= 150 && studio.GetPixel(0, 0).A == 0, shipped[i] + " studio default is embedded with a transparent background");
+            Check(ReferenceEquals(studio, DefaultStudio.Get(shipped[i])), shipped[i] + " studio default is decoded once");
+            using (var shot = PedestalShot(0, shipped[i], null))
+            using (var empty = PedestalShot(0, "speaker", null)) Check(PixelDifferences(shot, empty) > 1000, shipped[i] + " studio default stands on the pedestal");
+        }
+        Check(DefaultStudio.Get("unknown") == null, "an unknown kind has no stand-in product image");
+        using (var speaker = PedestalShot(3, "speaker", null))
+        using (var other = PedestalShot(3, "something-else", null)) Check(PixelDifferences(speaker, other) == 0, "unknown kinds share one empty lit pedestal");
+
+        // Generous transparent margins, as real device photos have, must not leave the device floating.
+        using (var padded = new Bitmap(200, 200, PixelFormat.Format32bppArgb)) {
+            using (var g = Graphics.FromImage(padded)) {
+                using (var faint = new SolidBrush(Color.FromArgb(DeviceFootprint.AlphaThreshold, Color.Blue))) g.FillRectangle(faint, 0, 0, 200, 200);
+                g.FillRectangle(Brushes.Red, 60, 40, 80, 100);
+            }
+            DeviceFootprint foot = DeviceFootprint.Measure(padded);
+            Check(foot.Bounds == new Rectangle(60, 40, 80, 100) && foot.ContactLeft == 60 && foot.ContactRight == 140, "alpha bounds ignore faint margins (" + foot.Bounds + ")");
+            for (int rank = 0; rank <= 3; rank++) {
+                if (rank == 2) continue;
+                RectangleF seat = PedestalRenderer.SeatRect(foot, 110f, rank);
+                float lid = PedestalRenderer.LidCenterY(rank);
+                using (var shot = PedestalShot(rank, "mouse", padded)) {
+                    int lowest = -1, highest = -1;
+                    for (int y = 0; y < shot.Height; y++) {
+                        Color c = shot.GetPixel(110, y);
+                        if (c.A == 255 && c.R > 240 && c.G < 12 && c.B < 12) { lowest = y; if (highest < 0) highest = y; }
+                    }
+                    Check(lowest >= lid && lowest <= lid + 8 && Math.Abs(lowest + 1 - seat.Bottom) <= 1.5f, "variant " + rank + " seats the device on the lid without a gap (" + lowest + " vs lid " + lid + ")");
+                    // Pure red at every height also proves that the light cone is not painted over the device.
+                    Check(highest >= 0 && lowest - highest >= seat.Height - 4, "variant " + rank + " keeps the light behind the device");
+                }
+            }
+        }
+        using (var blank = new Bitmap(40, 40, PixelFormat.Format32bppArgb)) {
+            Check(DeviceFootprint.Measure(blank).Bounds.IsEmpty, "a fully transparent image has no footprint");
+            using (var shot = PedestalShot(1, "mouse", blank))
+            using (var plain = PedestalShot(1, "mouse", null)) Check(PixelDifferences(shot, plain) == 0, "a fully transparent image falls back to the studio default");
+        }
+
+        var user = new AirPopPayload { EntitlementTier = "free" };
+        Check(AirPopRenderer.FormatPlaqueLabel(user) == "", "free Air-Pop shows no plaque");
+        string[] tiers = { "supporter", "coffee", "founder", "trial" };
+        string[] labels = { "✦ 支持者", "咖啡会员", "★ 曜金会员", "典藏试装 · 04:59" };
+        SizeF[] cards = { new SizeF(302, 86), new SizeF(318, 114) };
+        for (int i = 0; i < tiers.Length; i++) {
+            user.EntitlementTier = tiers[i];
+            user.MemberNo = "NO.042";
+            user.TrialBadgeText = "典藏试装 · 04:59";
+            Check(AirPopRenderer.FormatPlaqueLabel(user) == labels[i], tiers[i] + " Air-Pop plaque reads " + labels[i]);
+            for (int c = 0; c < cards.Length; c++) {
+                RectangleF plaque = AirPopRenderer.PlaqueRect(cards[c], tiers[i]);
+                Check(plaque.X > 70f + 60f && plaque.Bottom <= 51f && plaque.Right <= cards[c].Width - 8f && !plaque.IntersectsWith(AirPopRenderer.GetCloseButtonRect(cards[c])), tiers[i] + " plaque clears the photo tile, close button and battery row");
+            }
+        }
+
+        string skins = Path.Combine(outputDir, "skin-names-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(skins);
+        try {
+            string named = Path.Combine(skins, "supporter-amber-glass.json"), unnamed = Path.Combine(skins, "supporter-my_own-skin.json"), broken = Path.Combine(skins, "broken-file.json");
+            File.WriteAllText(named, "{\"schema\":1,\"name\":\"鎏金\\u202e磨砂玻璃\"}", new UTF8Encoding(true));
+            File.WriteAllText(unnamed, "{\"schema\":1}");
+            File.WriteAllText(broken, "{\"name\":");
+            Check(SkinPluginContext.SkinDisplayName(named) == "鎏金磨砂玻璃", "the tray menu shows the skin's own name, sanitised");
+            Check(SkinPluginContext.SkinDisplayName(unnamed) == "my own skin" && SkinPluginContext.SkinDisplayName(broken) == "broken file" && SkinPluginContext.SkinDisplayName(Path.Combine(skins, "gone.json")) == "gone", "unnamed, broken and missing skins fall back to a tidy file name");
+        } finally {
+            Directory.Delete(skins, true);
+        }
+    }
+
+    static void ConsoleExplainsMissingGrant() {
+        string session = Path.Combine(outputDir, "audio-grant-session.json");
+        string head = "{\"schema\":1,\"host\":\"127.0.0.1\",\"port\":50123,\"pid\":4321,\"token\":\"0123456789abcdef0123456789abcdef\"";
+        File.WriteAllText(session, head + "}");
+        Check(CompanionHost.ReadAudioGrant(session) == false, "a session without an audio token means volume control is off");
+        File.WriteAllText(session, head + ",\"audioToken\":\"fedcba9876543210fedcba9876543210\"}");
+        Check(CompanionHost.ReadAudioGrant(session) == true, "an audio token means volume control is on");
+        Check(!CompanionHost.ReadAudioGrant(session + ".missing").HasValue, "an unreadable session leaves the panel unchanged");
+
+        int[] ranks = { 0, 2 };
+        for (int i = 0; i < ranks.Length; i++) {
+            Size size = ConsoleRenderer.Measure(ranks[i]);
+            RectangleF strip = ConsoleRenderer.DeniedStripRect(ranks[i]);
+            Check(!strip.IntersectsWith(ConsoleRenderer.Bounds(ConsoleRegion.MicMute, ranks[i])) && !strip.IntersectsWith(ConsoleRenderer.Bounds(ConsoleRegion.OutputMute, ranks[i])) && strip.Right < size.Width, "variant " + ranks[i] + " grant strip leaves the buttons clear");
+            if (ranks[i] == 2) Check(!strip.IntersectsWith(CompanionPaint.WatermarkRect(size)), "grant strip clears the trial watermark");
+        }
+
+        var settings = new PluginSettings();
+        settings.Normalize();
+        settings.Companions.ForEach(delegate(CompanionSettings c) { c.Enabled = c.Id == CompanionIds.AcousticConsole; });
+        File.WriteAllText(session, head + "}");
+        var pending = new Queue<Action>();
+        Action drain = delegate {
+            PumpUntil(delegate { lock (pending) return pending.Count > 0; }, 2000);
+            lock (pending) while (pending.Count > 0) pending.Dequeue()();
+        };
+        using (var client = new LocalApiClient(session))
+        using (var host = new CompanionHost(null, delegate { return client; }, delegate(Action a) { lock (pending) pending.Enqueue(a); return true; })) {
+            host.ApplySettings(settings);
+            var console = (AcousticConsoleWindow)host.Find(CompanionIds.AcousticConsole);
+            Check(!console.ShowsAudioDenied, "no strip before the main app is connected");
+            host.UpdateState(CompanionSnapshot("coffee", 60, false, true), ApiConnectionState.Connected);
+            using (var before = console.RenderPreview(1f)) {
+                drain();
+                Check(console.ShowsAudioDenied, "an enabled console without the grant shows the strip");
+                using (var after = console.RenderPreview(1f)) Check(PixelDifferences(before, after) > 200, "the grant strip is visible");
+                File.WriteAllText(session, head + ",\"audioToken\":\"fedcba9876543210fedcba9876543210\"}");
+                host.UpdateState(CompanionSnapshot("coffee", 60, false, true), ApiConnectionState.Connected);
+                drain();
+                using (var cleared = console.RenderPreview(1f)) Check(!console.ShowsAudioDenied && PixelDifferences(before, cleared) == 0, "the strip disappears once volume control is allowed");
+            }
+        }
+        File.Delete(session);
+    }
+
     static void CompanionPedestalCacheAndImageSafety() {
+        StudioDefaultsAndSeating();
         using (var figurine = new FigurineWindow(null, new CompanionSettings { Id = CompanionIds.Figurine })) {
             figurine.UpdateState(CompanionState("founder"));
             for (int i = 0; i < 5; i++) using (figurine.RenderPreview(1f)) { }
@@ -242,9 +371,9 @@ static partial class SkinWidgetTests {
                 window.UpdateState(CompanionState("founder"));
                 CompanionImageLoader.TryLoad(png, out loaded, out error);
                 window.SetDeviceImage(loaded, "sig");
-                using (var withImage = window.RenderPreview(1f)) Check(PixelDifferences(plain, withImage) > 300, "a device image replaces the vector silhouette");
+                using (var withImage = window.RenderPreview(1f)) Check(PixelDifferences(plain, withImage) > 300, "a device image replaces the studio default");
                 window.SetDeviceImage(null, "");
-                using (var back = window.RenderPreview(1f)) Check(PixelDifferences(plain, back) == 0, "removing the image restores the silhouette");
+                using (var back = window.RenderPreview(1f)) Check(PixelDifferences(plain, back) == 0, "removing the image restores the studio default");
             }
         } finally {
             if (Directory.Exists(junction)) Directory.Delete(junction);
@@ -358,6 +487,7 @@ static partial class SkinWidgetTests {
     }
 
     static void CompanionConsoleInputAndClient() {
+        ConsoleExplainsMissingGrant();
         Check(ConsoleRenderer.HitTest(new PointF(40, 30), 0) == ConsoleRegion.OutputMute && ConsoleRenderer.HitTest(new PointF(120, 30), 0) == ConsoleRegion.MicMute
             && ConsoleRenderer.HitTest(new PointF(60, 60), 2) == ConsoleRegion.MicMute && ConsoleRenderer.HitTest(new PointF(266, 36), 2) == ConsoleRegion.OutputMute
             && ConsoleRenderer.HitTest(new PointF(200, 80), 2) == ConsoleRegion.Fader && ConsoleRenderer.HitTest(new PointF(200, 80), 0) == ConsoleRegion.None, "console hit regions match each variant");

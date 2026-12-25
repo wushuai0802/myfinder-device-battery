@@ -63,6 +63,13 @@ foreach ($res in $donateResources) {
         }
     }
 }
+# Companion previews are rendered from the plugin's own drawing code by tools/Render-CompanionPreviews.ps1.
+$companionPreviews = @(Get-ChildItem -LiteralPath (Join-Path $projectRoot 'assets\companions') -Filter '*.png' -File | Sort-Object Name)
+if ($companionPreviews.Count -ne 11) { throw ('Expected 11 companion preview images in assets/companions, found ' + $companionPreviews.Count + '. Run tools/Render-CompanionPreviews.ps1.') }
+foreach ($preview in $companionPreviews) {
+    $uiSources += ('/resource:' + $preview.FullName + ',CompanionPreview.' + $preview.Name)
+    $donateExtraSources += [pscustomobject]@{path=('assets/companions/' + $preview.Name);sha256=(Get-FileHash -LiteralPath $preview.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
+}
 & $compiler /nologo /target:winexe /platform:x64 /optimize+ /debug:pdbonly "/win32icon:$iconPath" "/win32manifest:$manifestPath" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:Accessibility.dll /reference:System.Runtime.Serialization.dll "/out:$(Join-Path $buildOutput 'AtkMouseBattery.exe')" $uiSources $assembly
 if ($LASTEXITCODE -ne 0) { throw 'Tray build failed.' }
 $launcherSource = Join-Path $PSScriptRoot 'launcher\MyFinderLauncher.cs'
@@ -92,7 +99,7 @@ $extraSources = @($donateExtraSources) + @([pscustomobject]@{
 if (Test-Path -LiteralPath (Join-Path $skinPluginOut 'MyFinderSkinWidget.exe') -PathType Leaf) {
     $builtFiles += 'plugins/transparent-skin-widget/MyFinderSkinWidget.exe'
     $pluginRoot = Join-Path $projectRoot 'plugins\transparent-skin-widget'
-    foreach ($sub in @('src','skins')) {
+    foreach ($sub in @('src','skins','assets/defaults')) {
         $subDir = Join-Path $pluginRoot $sub
         if (Test-Path -LiteralPath $subDir -PathType Container) {
             foreach ($f in (Get-ChildItem -LiteralPath $subDir -File | Sort-Object Name)) {

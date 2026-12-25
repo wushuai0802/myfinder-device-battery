@@ -5,6 +5,9 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Globalization;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
 
 namespace MyFinderSkinWidget {
     internal static class CompanionPaint {
@@ -156,14 +159,54 @@ namespace MyFinderSkinWidget {
             } else {
                 PaintFlapHalf(g, r, to, true, 1f);
                 PaintFlapHalf(g, r, from, false, 1f);
-                if (progress < 0.5f) PaintFlapHalf(g, r, from, true, 1f - 2f * Math.Max(0f, progress));
-                else PaintFlapHalf(g, r, to, false, 2f * progress - 1f);
+                bool falling = progress < 0.5f;
+                float reach = falling ? 1f - 2f * Math.Max(0f, progress) : 2f * progress - 1f;
+                PaintFlapShadow(g, r, falling, reach);
+                PaintFlapHalf(g, r, falling ? from : to, falling, reach);
+                PaintFlapEdge(g, r, falling, reach);
             }
             float mid = r.Y + r.Height / 2f;
             using (var hinge = new Pen(Color.FromArgb(255, 10, 9, 8), 2f)) g.DrawLine(hinge, r.X, mid, r.Right, mid);
             using (var axle = new SolidBrush(Color.FromArgb(255, 176, 158, 130))) {
                 g.FillRectangle(axle, r.X - 2, mid - 5, 4, 10);
                 g.FillRectangle(axle, r.Right - 2, mid - 5, 4, 10);
+            }
+        }
+
+        internal static float FlapEdgeY(RectangleF r, bool top, float reach) {
+            float mid = r.Y + r.Height / 2f;
+            return top ? mid - r.Height / 2f * reach : mid + r.Height / 2f * reach;
+        }
+
+        // The moving flap shades whatever its leading edge is passing over, so the two digits never read as one glyph.
+        static void PaintFlapShadow(Graphics g, RectangleF r, bool top, float reach) {
+            const float depth = 15f;
+            float edge = FlapEdgeY(r, top, reach);
+            int strength = (int)(205 * (1f - reach * reach));
+            if (strength < 8) return;
+            var band = top ? new RectangleF(r.X, edge - depth, r.Width, depth) : new RectangleF(r.X, edge, r.Width, depth);
+            var saved = g.Save();
+            try {
+                using (var plate = SkinRenderer.RoundRect(r.X, r.Y, r.Width, r.Height, 7)) g.SetClip(plate, CombineMode.Intersect);
+                Color dark = Color.FromArgb(strength, 0, 0, 0), clear = Color.FromArgb(0, 0, 0, 0);
+                using (var brush = new LinearGradientBrush(new RectangleF(band.X, band.Y - 0.5f, band.Width, band.Height + 1f), top ? clear : dark, top ? dark : clear, 90f)) g.FillRectangle(brush, band);
+                // While the upper flap tips forward it also darkens the resting half beneath the hinge.
+                if (top) {
+                    float mid = r.Y + r.Height / 2f;
+                    using (var below = new LinearGradientBrush(new RectangleF(r.X, mid - 0.5f, r.Width, 25f), Color.FromArgb((int)(120 * (1f - reach)), 0, 0, 0), clear, 90f)) g.FillRectangle(below, r.X, mid, r.Width, 24f);
+                }
+            } finally {
+                g.Restore(saved);
+            }
+        }
+
+        static void PaintFlapEdge(Graphics g, RectangleF r, bool top, float reach) {
+            if (reach < 0.03f || reach > 0.97f) return;
+            float y = FlapEdgeY(r, top, reach) + (top ? 0.8f : -0.8f);
+            using (var brush = new LinearGradientBrush(new RectangleF(r.X, y - 2f, r.Width, 4f), Color.White, Color.White, 0f)) {
+                Color bright = Color.FromArgb(210, 255, 240, 212), soft = Color.FromArgb(70, 255, 240, 212);
+                brush.InterpolationColors = new ColorBlend(3) { Colors = new[] { soft, bright, soft }, Positions = new[] { 0f, 0.5f, 1f } };
+                using (var pen = new Pen(brush, 1.4f)) g.DrawLine(pen, r.X + 3, y, r.Right - 3, y);
             }
         }
 
@@ -266,12 +309,83 @@ namespace MyFinderSkinWidget {
         public void Dispose() { Clear(); }
     }
 
+    // Embedded neutral product renders. The bitmaps are shared for the process lifetime; callers must never dispose them.
+    internal static class DefaultStudio {
+        static readonly object Gate = new object();
+        static readonly Dictionary<string, Bitmap> Loaded = new Dictionary<string, Bitmap>(StringComparer.Ordinal);
+
+        internal static Bitmap Get(string normalizedKind) {
+            string key = normalizedKind ?? "";
+            lock (Gate) {
+                Bitmap cached;
+                if (Loaded.TryGetValue(key, out cached)) return cached;
+                Bitmap image = null;
+                using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("DefaultStudio." + key)) {
+                    if (stream != null) {
+                        // Copied out, because GDI+ keeps reading a decoded bitmap from its stream.
+                        using (var decoded = new Bitmap(stream)) image = decoded.Clone(new Rectangle(0, 0, decoded.Width, decoded.Height), PixelFormat.Format32bppPArgb);
+                    }
+                }
+                Loaded[key] = image;
+                return image;
+            }
+        }
+    }
+
+    // Where the visible part of a transparent device image sits inside its bitmap.
+    internal struct DeviceFootprint {
+        internal const int AlphaThreshold = 8;
+        internal Rectangle Bounds;
+        // Horizontal extent of the pixels that touch the ground (the lowest eighth of the silhouette).
+        internal int ContactLeft, ContactRight;
+
+        internal static DeviceFootprint Measure(Bitmap image) {
+            var result = new DeviceFootprint();
+            int w = image.Width, h = image.Height;
+            int left = w, right = -1, top = -1, bottom = -1;
+            var rowLeft = new int[h];
+            var rowRight = new int[h];
+            BitmapData data = image.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try {
+                var row = new int[w];
+                for (int y = 0; y < h; y++) {
+                    Marshal.Copy(new IntPtr(data.Scan0.ToInt64() + (long)y * data.Stride), row, 0, w);
+                    int a = 0, b = w - 1;
+                    while (a < w && ((row[a] >> 24) & 0xFF) <= AlphaThreshold) a++;
+                    if (a < w) while (((row[b] >> 24) & 0xFF) <= AlphaThreshold) b--;
+                    else b = -1;
+                    rowLeft[y] = a;
+                    rowRight[y] = b;
+                    if (b < 0) continue;
+                    if (top < 0) top = y;
+                    bottom = y;
+                    left = Math.Min(left, a);
+                    right = Math.Max(right, b);
+                }
+            } finally {
+                image.UnlockBits(data);
+            }
+            if (top < 0) return result;
+            result.Bounds = Rectangle.FromLTRB(left, top, right + 1, bottom + 1);
+            result.ContactLeft = w;
+            for (int y = Math.Max(top, bottom - result.Bounds.Height / 8); y <= bottom; y++) {
+                if (rowRight[y] < 0) continue;
+                result.ContactLeft = Math.Min(result.ContactLeft, rowLeft[y]);
+                result.ContactRight = Math.Max(result.ContactRight, rowRight[y] + 1);
+            }
+            return result;
+        }
+    }
+
     internal static class PedestalRenderer {
+        internal const string SampleTag = "示例外观";
         internal static readonly Size LogicalSize = new Size(220, 262);
 
         internal static string NormalizeKind(string kind) {
             string k = (kind ?? "").Trim().ToLowerInvariant();
-            return k == "keyboard" || k == "headset" ? k : "mouse";
+            if (k == "mouse" || k == "keyboard" || k == "headset" || k == "earbuds" || k == "gamepad") return k;
+            if (k == "tws" || k == "earbud") return "earbuds";
+            return k == "controller" ? "gamepad" : "unknown";
         }
 
         // The founder rim follows the reported output volume in steps of ten; muted or unknown is the dimmest step.
@@ -302,21 +416,87 @@ namespace MyFinderSkinWidget {
             // Layer 1: contact shadow.
             CompanionPaint.GlowEllipse(g, new RectangleF(cx - 104, 162, 208, 52), Color.FromArgb(150, 0, 0, 0));
 
-            // Layer 2: stand with refraction ring.
+            // Layer 2: overhead light, kept behind the stand and the device.
+            PaintSpotlight(g, cx, variantRank >= 1 ? 92 : 58);
+
+            // Layer 3: stand with refraction ring, then the pool of light on its lid.
             if (variantRank >= 3) PaintFounderStand(g, cx, rimLevel);
             else if (variantRank >= 1) PaintAcrylicStand(g, cx);
             else PaintBasicStand(g, cx);
+            CompanionPaint.GlowEllipse(g, new RectangleF(cx - 62, LidCenterY(variantRank) - 15, 124, 30), Color.FromArgb(variantRank >= 3 ? 120 : 150, 255, 246, 224));
 
-            CompanionPaint.GlowEllipse(g, new RectangleF(cx - 56, 146, 112, 26), Color.FromArgb(130, 0, 0, 0));
-            var box = new RectangleF(cx - 72, 24, 144, 136);
-            if (device != null) PaintDeviceImage(g, box, device);
-            else PaintSilhouette(g, box, NormalizeKind(kind), variantRank);
-
-            // Layer 3: overhead spotlight cone.
-            using (var cone = new GraphicsPath()) {
-                cone.AddPolygon(new[] { new PointF(cx - 16, 4), new PointF(cx + 16, 4), new PointF(cx + 88, 172), new PointF(cx - 88, 172) });
-                using (var brush = new LinearGradientBrush(new RectangleF(0, 3, size.Width, 170), Color.FromArgb(variantRank >= 1 ? 74 : 40, 255, 248, 228), Color.FromArgb(0, 255, 248, 228), 90f)) g.FillPath(brush, cone);
+            // Layer 4: the device, seated on the lid.
+            string normalized = NormalizeKind(kind);
+            var foot = device == null ? new DeviceFootprint() : DeviceFootprint.Measure(device);
+            bool sample = foot.Bounds.IsEmpty;
+            if (sample) {
+                device = DefaultStudio.Get(normalized);
+                if (device == null) return;
+                foot = DeviceFootprint.Measure(device);
             }
+            RectangleF seat = SeatRect(foot, cx, variantRank);
+            PaintContactShadow(g, seat, foot);
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            using (var edges = new ImageAttributes()) {
+                edges.SetWrapMode(WrapMode.TileFlipXY);
+                g.DrawImage(device, new[] { new PointF(seat.X, seat.Y), new PointF(seat.Right, seat.Y), new PointF(seat.X, seat.Bottom) }, foot.Bounds, GraphicsUnit.Pixel, edges);
+            }
+            if (sample) PaintSampleTag(g, cx, variantRank);
+        }
+
+        internal static float LidCenterY(int variantRank) { return variantRank >= 1 ? 154f : 158f; }
+
+        // Destination of the cropped device pixels: lowest row just in front of the lid centre, nudged so a device
+        // photographed at an angle rests nearer the middle than its bounding box alone would put it.
+        internal static RectangleF SeatRect(DeviceFootprint foot, float cx, int variantRank) {
+            float ground = LidCenterY(variantRank) + 7f;
+            const float maxWidth = 142f, maxHeight = 132f, maxNudge = 6f;
+            Rectangle visible = foot.Bounds;
+            float k = Math.Min(maxWidth / Math.Max(1, visible.Width), maxHeight / Math.Max(1, visible.Height));
+            float w = visible.Width * k, h = visible.Height * k;
+            float lean = (visible.X + visible.Width / 2f - (foot.ContactLeft + foot.ContactRight) / 2f) * k * 0.5f;
+            return new RectangleF(cx - w / 2f + Math.Max(-maxNudge, Math.Min(maxNudge, lean)), ground - h, w, h);
+        }
+
+        static void PaintContactShadow(Graphics g, RectangleF seat, DeviceFootprint foot) {
+            CompanionPaint.GlowEllipse(g, new RectangleF(seat.X - 4, seat.Bottom - 15, seat.Width + 8, 22), Color.FromArgb(150, 0, 0, 0));
+            float k = seat.Width / Math.Max(1, foot.Bounds.Width);
+            float left = seat.X + (foot.ContactLeft - foot.Bounds.X) * k, width = Math.Max(16f, (foot.ContactRight - foot.ContactLeft) * k);
+            CompanionPaint.GlowEllipse(g, new RectangleF(left - 5, seat.Bottom - 6, width + 10, 10), Color.FromArgb(225, 0, 0, 0));
+        }
+
+        // One horizontally feathered strip per logical row: soft on both sides, fading in at the lamp and out at the lid.
+        static void PaintSpotlight(Graphics g, float cx, int peak) {
+            const int top = 2, bottom = 170;
+            var saved = g.Save();
+            try {
+                g.SmoothingMode = SmoothingMode.None;
+                g.PixelOffsetMode = PixelOffsetMode.Half;
+                for (int y = top; y < bottom; y++) {
+                    float t = (y - top) / (float)(bottom - top);
+                    float fade = Math.Min(1f, t * 9f) * (float)Math.Pow(1f - t, 0.8);
+                    int a = (int)Math.Round(peak * fade);
+                    if (a < 1) continue;
+                    float half = 22f + 78f * t;
+                    var strip = new RectangleF(cx - half, y, half * 2f, 1f);
+                    using (var brush = new LinearGradientBrush(new RectangleF(strip.X - 1, y, strip.Width + 2, 1f), Color.White, Color.White, 0f)) {
+                        brush.InterpolationColors = new ColorBlend(5) {
+                            Colors = new[] { Color.FromArgb(0, 255, 246, 224), Color.FromArgb(a * 2 / 7, 255, 246, 224), Color.FromArgb(a, 255, 250, 236), Color.FromArgb(a * 2 / 7, 255, 246, 224), Color.FromArgb(0, 255, 246, 224) },
+                            Positions = new[] { 0f, 0.25f, 0.5f, 0.75f, 1f }
+                        };
+                        g.FillRectangle(brush, strip);
+                    }
+                }
+            } finally {
+                g.Restore(saved);
+            }
+        }
+
+        // Small plate on the front face of the stand, so a stock render never passes for the user's own device.
+        static void PaintSampleTag(Graphics g, float cx, int variantRank) {
+            var tag = new RectangleF(cx - 27, variantRank >= 1 ? 187.5f : 178.5f, 54, 13);
+            CompanionPaint.FillRound(g, tag, 6.5f, Color.FromArgb(118, 20, 22, 28));
+            CompanionPaint.Text(g, SampleTag, CompanionPaint.TextFont, 9f, false, Color.FromArgb(216, 255, 255, 255), tag, StringAlignment.Center);
         }
 
         static void PaintBasicStand(Graphics g, float cx) {
@@ -352,48 +532,6 @@ namespace MyFinderSkinWidget {
             using (var brush = new SolidBrush(top)) g.FillEllipse(brush, lid);
         }
 
-        static void PaintDeviceImage(Graphics g, RectangleF box, Bitmap device) {
-            float k = Math.Min(box.Width / device.Width, box.Height / device.Height);
-            float w = device.Width * k, h = device.Height * k;
-            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-            g.DrawImage(device, new RectangleF(box.X + (box.Width - w) / 2f, box.Bottom - h, w, h));
-        }
-
-        static void PaintSilhouette(Graphics g, RectangleF box, string kind, int variantRank) {
-            Color hi = variantRank >= 3 ? Color.FromArgb(255, 74, 68, 62) : Color.FromArgb(255, 92, 98, 108);
-            Color lo = variantRank >= 3 ? Color.FromArgb(255, 22, 20, 20) : Color.FromArgb(255, 36, 40, 48);
-            Color line = variantRank >= 3 ? Color.FromArgb(255, 226, 192, 126) : Color.FromArgb(255, 176, 186, 200);
-            float cx = box.X + box.Width / 2f;
-            if (kind == "keyboard") {
-                var body = new RectangleF(box.X + 2, box.Bottom - 62, box.Width - 4, 54);
-                CompanionPaint.FillRoundGradient(g, body, 8, hi, lo);
-                CompanionPaint.StrokeRound(g, body, 8, line, 1.4f);
-                float cell = (body.Width - 14) / 12f;
-                for (int row = 0; row < 3; row++) {
-                    for (int col = 0; col < 12; col++) CompanionPaint.FillRound(g, new RectangleF(body.X + 7 + col * cell, body.Y + 7 + row * 11, cell - 2, 9), 2, Color.FromArgb(150, line));
-                }
-                CompanionPaint.FillRound(g, new RectangleF(cx - 30, body.Bottom - 13, 60, 7), 2, Color.FromArgb(150, line));
-                return;
-            }
-            if (kind == "headset") {
-                using (var band = new Pen(hi, 9f)) g.DrawArc(band, cx - 44, box.Y + 26, 88, 100, 180, 180);
-                using (var edge = new Pen(line, 1.4f)) g.DrawArc(edge, cx - 49, box.Y + 21, 98, 110, 180, 180);
-                for (int side = -1; side <= 1; side += 2) {
-                    var cup = new RectangleF(cx + side * 44 - 14, box.Y + 70, 28, 52);
-                    CompanionPaint.FillRoundGradient(g, cup, 13, hi, lo);
-                    CompanionPaint.StrokeRound(g, cup, 13, line, 1.4f);
-                }
-                return;
-            }
-            var mouse = new RectangleF(cx - 34, box.Y + 18, 68, 114);
-            CompanionPaint.FillRoundGradient(g, mouse, 33, hi, lo);
-            CompanionPaint.StrokeRound(g, mouse, 33, line, 1.5f);
-            using (var seam = new Pen(Color.FromArgb(170, line), 1.2f)) {
-                g.DrawLine(seam, cx, mouse.Y + 1, cx, mouse.Y + 48);
-                g.DrawArc(seam, mouse.X, mouse.Y + 34, mouse.Width, 26, 10, 160);
-            }
-            CompanionPaint.FillRound(g, new RectangleF(cx - 4, mouse.Y + 16, 8, 20), 4, line);
-        }
     }
 
     internal enum ConsoleRegion { None, OutputMute, MicMute, Fader }
@@ -441,11 +579,23 @@ namespace MyFinderSkinWidget {
             return TryVolumeAt(x, variantRank, out volume) ? volume : 0;
         }
 
-        internal static void Paint(Graphics g, SizeF size, CompanionViewState state, int variantRank, int? previewVolume, ConsoleRegion pressed) {
+        internal static void Paint(Graphics g, SizeF size, CompanionViewState state, int variantRank, int? previewVolume, ConsoleRegion pressed, bool audioDenied = false) {
             CompanionPaint.Prepare(g);
             ApiAudioState audio = state.Audio;
             if (variantRank >= 2) PaintRams(g, size, audio, previewVolume, pressed);
             else PaintFlat(g, size, audio, pressed);
+            if (!audioDenied) return;
+            RectangleF strip = DeniedStripRect(variantRank);
+            CompanionPaint.FillRound(g, strip, strip.Height / 2f, Color.FromArgb(238, 66, 52, 30));
+            CompanionPaint.StrokeRound(g, strip, strip.Height / 2f, Color.FromArgb(150, 232, 184, 104), 1f);
+            CompanionPaint.Text(g, DeniedText, CompanionPaint.TextFont, 10f, false, Color.FromArgb(255, 255, 226, 172), strip, StringAlignment.Center);
+        }
+
+        internal const string DeniedText = "需在设置开启音量控制";
+
+        // Below the controls and clear of the trial watermark in both layouts.
+        internal static RectangleF DeniedStripRect(int variantRank) {
+            return variantRank >= 2 ? new RectangleF(134, 102.5f, 138, 14) : new RectangleF(20, 56, 132, 14);
         }
 
         static void PaintFlat(Graphics g, SizeF size, ApiAudioState audio, ConsoleRegion pressed) {
