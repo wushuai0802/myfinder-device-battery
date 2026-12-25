@@ -246,6 +246,12 @@ namespace AtkBatteryTray {
             root.Controls.SetChildIndex(card, 4);
             root.Controls.SetChildIndex(testerSpacer, 5);
             root.Controls.SetChildIndex(testerCard, 6);
+            testerCard.TabIndex = 0;
+            card.TabIndex = 1;
+            envHeading.TabIndex = 2;
+            envCard.TabIndex = 3;
+            supportHeading.TabIndex = 4;
+            supportCard.TabIndex = 5;
             return root;
         }
 

@@ -48,7 +48,7 @@ namespace AtkBatteryTray {
         readonly bool[] hasPress = new bool[ButtonCount];
         int sampleHead, sampleCount, jitterHead, jitterCount;
         bool hasLast, inBurst, burstStartPending, lastPunctual;
-        double lastMs, sampleStart, sliceStart, currentHz;
+        double lastMs, sampleStart, sliceStart, currentHz, displayPeakHz;
         int sampleIntervals, sliceIntervals, slicesInBurst;
         long device;
 
@@ -62,6 +62,14 @@ namespace AtkBatteryTray {
                 double peak = 0;
                 for (int i = 0; i < slices.Count; i++) peak = Math.Max(peak, slices[i].Hz);
                 return peak;
+            }
+        }
+
+        // Displayed peak stays >= CurrentHz (which uses the shorter 50 ms sample window) without shifting SteadyPct's slice baseline.
+        internal double DisplayPeakHz {
+            get {
+                double peak = Math.Max(PeakHz, displayPeakHz);
+                return peak > 0 ? peak : currentHz;
             }
         }
 
@@ -141,6 +149,7 @@ namespace AtkBatteryTray {
             // Rates are intervals over the exact time they span, so window edges add no quantisation error.
             if (WindowDone(ms - sampleStart, SampleWindowMs, punctual)) {
                 currentHz = sampleIntervals * 1000.0 / (ms - sampleStart);
+                if (slicesInBurst >= WarmupSlices) displayPeakHz = Math.Max(displayPeakHz, currentHz);
                 samples[sampleHead] = new PollingSample(currentHz, burstStartPending);
                 sampleHead = (sampleHead + 1) % MaxSamples;
                 if (sampleCount < MaxSamples) sampleCount++;
@@ -167,6 +176,7 @@ namespace AtkBatteryTray {
         void BeginBurst(double ms) {
             inBurst = true;
             burstStartPending = true;
+            currentHz = 0;
             sampleStart = sliceStart = ms;
             sampleIntervals = sliceIntervals = slicesInBurst = 0;
         }
@@ -194,7 +204,7 @@ namespace AtkBatteryTray {
 
         void ResetRate() {
             hasLast = inBurst = burstStartPending = false;
-            lastMs = sampleStart = sliceStart = currentHz = 0;
+            lastMs = sampleStart = sliceStart = currentHz = displayPeakHz = 0;
             sampleHead = sampleCount = jitterHead = jitterCount = sampleIntervals = sliceIntervals = slicesInBurst = 0;
             device = 0;
             slices.Clear();
@@ -451,11 +461,11 @@ namespace AtkBatteryTray {
 
         internal virtual TesterRawDevice[] Registered() {
             uint count = 0;
-            GetRegisteredRawInputDevices(null, ref count, DeviceSize);
-            if (count == 0 || count > 256) return new TesterRawDevice[0];
+            if (GetRegisteredRawInputDevices(null, ref count, DeviceSize) == UInt32.MaxValue || count > 256) return null;
+            if (count == 0) return new TesterRawDevice[0];
             var devices = new TesterRawDevice[count];
             uint copied = GetRegisteredRawInputDevices(devices, ref count, DeviceSize);
-            if (copied == UInt32.MaxValue || copied > devices.Length) return new TesterRawDevice[0];
+            if (copied == UInt32.MaxValue || copied > devices.Length) return null;
             Array.Resize(ref devices, (int)copied);
             return devices;
         }
@@ -479,7 +489,7 @@ namespace AtkBatteryTray {
     // next start. So the previous registration is remembered and handed back unchanged. This class never asks for
     // background input itself.
     internal sealed class TesterRawInputLease : IDisposable {
-        internal const uint ForegroundOnly = 0, Remove = 1; // RIDEV_REMOVE
+        internal const uint ForegroundOnly = 0, Remove = 1, InputSink = 0x100, DeviceNotify = 0x2000; // RIDEV_REMOVE / INPUTSINK / DEVNOTIFY
         internal const ushort GenericDesktop = 0x01, MouseUsage = 0x02, KeyboardUsage = 0x06;
         static readonly ushort[] Usages = { MouseUsage, KeyboardUsage };
 
@@ -505,7 +515,12 @@ namespace AtkBatteryTray {
         internal bool Acquire(IntPtr target) {
             if (Active) return true;
             if (target == IntPtr.Zero) return false;
-            previous = api.Registered();
+            var snapshot = api.Registered();
+            if (snapshot == null) {
+                SafeDiagnostic.Transition("hardware_tester", "snapshot_failed");
+                return false;
+            }
+            previous = snapshot;
             if (!api.Register(ForegroundRegistrations(target))) {
                 SafeDiagnostic.Transition("hardware_tester", "register_failed");
                 previous = new TesterRawDevice[0];
@@ -523,13 +538,18 @@ namespace AtkBatteryTray {
             previous = new TesterRawDevice[0];
             var current = api.Registered();
             foreach (ushort usage in Usages) {
-                int now = Find(current, usage);
-                if (now < 0 || current[now].Target != mine) continue; // already removed or taken by someone else
+                if (current != null) {
+                    int now = Find(current, usage);
+                    if (now < 0 || current[now].Target != mine) continue; // already removed or taken by someone else
+                }
                 if (!api.Register(new[] { new TesterRawDevice { UsagePage = GenericDesktop, Usage = usage, Flags = Remove, Target = IntPtr.Zero } }))
                     SafeDiagnostic.Transition("hardware_tester", "unregister_failed");
                 int old = Find(before, usage);
                 if (old < 0 || before[old].Target == mine || !api.IsWindow(before[old].Target)) continue;
-                if (!api.Register(new[] { before[old] })) SafeDiagnostic.Transition("hardware_tester", "restore_failed");
+                var restored = before[old];
+                // GetRegisteredRawInputDevices omits RIDEV_DEVNOTIFY, so restoring verbatim would silence hotplug notifications.
+                if ((restored.Flags & InputSink) != 0) restored.Flags |= DeviceNotify;
+                if (!api.Register(new[] { restored })) SafeDiagnostic.Transition("hardware_tester", "restore_failed");
             }
         }
 
@@ -842,7 +862,7 @@ namespace AtkBatteryTray {
             if (ActiveTab == KeyboardTab)
                 return Localization.T("tester.keyboard.peak", "最多同时按下") + " " + Keyboard.PeakHeld + "; " + ChatterSummary(Keyboard) + "; " + HintText;
             return Localization.T("tester.mouse.average", "平均") + " " + HzText(Mouse.AverageHz) + "; "
-                + Localization.T("tester.mouse.peak", "峰值") + " " + HzText(Mouse.PeakHz) + "; "
+                + Localization.T("tester.mouse.peak", "峰值") + " " + HzText(Mouse.DisplayPeakHz) + "; "
                 + Localization.Format("tester.mouse.chatter_count", "双击异常 {0} 次", Mouse.TotalChatters) + "; " + HintText;
         }
 
@@ -889,7 +909,7 @@ namespace AtkBatteryTray {
         void PaintMousePage(Graphics g) {
             bool measured = Mouse.MeasuredSliceCount > 0;
             Metric(g, Column(0, 5, 1f, 64f), Localization.T("tester.mouse.current", "当前"), HzText(Mouse.CurrentHzAt(Now)), palette.Foreground);
-            Metric(g, Column(1, 5, 1f, 64f), Localization.T("tester.mouse.peak", "峰值"), HzText(Mouse.PeakHz), palette.Foreground);
+            Metric(g, Column(1, 5, 1f, 64f), Localization.T("tester.mouse.peak", "峰值"), HzText(Mouse.DisplayPeakHz), palette.Foreground);
             Metric(g, Column(2, 5, 1f, 64f), Localization.T("tester.mouse.average", "平均"), HzText(Mouse.AverageHz), palette.Foreground);
             Metric(g, Column(3, 5, 1f, 64f), Localization.T("tester.mouse.jitter", "间隔抖动"), measured ? Number(Mouse.JitterMs, "0.00") + " ms" : "\u2014", palette.Foreground);
             Metric(g, Column(4, 5, 1f, 64f), Localization.T("tester.mouse.steady", "稳定度"), measured ? Number(Mouse.SteadyPct, "0") + "%" : "\u2014", palette.Foreground);

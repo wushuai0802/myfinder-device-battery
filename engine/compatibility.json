@@ -700,13 +700,13 @@
     },
     {
       "provider": "keychron",
-      "name": "Keychron M5 / Ultra-Link 8K",
+      "name": "Keychron M5 / M6 / Link-KM / Ultra-Link 8K",
       "kinds": [
         "mouse"
       ],
       "verificationLevel": "C",
       "source": "engine/providers/keychron.py",
-      "matchScope": "3434:D028（Ultra-Link 8K，#1767）与 3434:D048（M5）：优先选择经运行时描述符证明双向 64B Report 0xB3/0xB4（或 0xB6）的 FFC1:0001 集合发送只读 Output 0xB3 0x06，解析 B4 06（byte[20]&0x7F 电量 + bit7 充电）与 B6 E2 状态帧；无 FFC1:0001 证明时保留接口 4 传统 Feature 0xB3 回退，绝不误开鼠标主集合；C 级待实机验证"
+      "matchScope": "3434:D028（Ultra-Link 8K，#1767）、3434:D048（M5）、3434:D060（M6）与 3434:D029（Link-KM）：优先选择经运行时描述符证明双向 64B Report 0xB3/0xB4（或 0xB6）的 FFC1:0001 集合发送只读 Output 0xB3 0x06，解析 B4 06（byte[20]&0x7F 电量 + bit7 充电）与 B6 E2 状态帧；无 FFC1:0001 证明时保留接口 4 传统 Feature 0xB3 回退，绝不误开鼠标主集合；C 级待实机验证"
     },
     {
       "provider": "pulsar",

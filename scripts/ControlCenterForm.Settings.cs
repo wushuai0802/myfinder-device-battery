@@ -114,7 +114,7 @@ namespace AtkBatteryTray {
             };
             var dpiControlRow = CreateSettingRow(
                 Localization.T("settings.dpi.title", "悬浮卡显示并允许调节鼠标 DPI"),
-                Localization.T("settings.dpi.desc", "关闭后隐藏悬浮卡、控制中心与桌面小组件中的 DPI 档位条，且不再向鼠标查询或发送 DPI 修改指令"),
+                Localization.T("settings.dpi.desc", "关闭后隐藏 DPI 档位并暂停回报率、背光与板载等主动硬件控制（已触发的低电量省电恢复仍会照常完成）"),
                 dpiControlToggle, true);
             dpiControlRow.Name = "DpiControlSettingRow";
             genRows.Add(dpiControlRow);

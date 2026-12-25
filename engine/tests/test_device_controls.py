@@ -362,6 +362,19 @@ class LogitechControlTests(Fixture):
         self.assertEqual(self.control("set_polling_rate", 500, target)["error"], "control_device_unavailable")
         self.assertEqual(mouse.sent(), [])
 
+    def test_persist_dpi_refuses_before_flash_write_when_preflight_exceeds_time_budget(self):
+        mouse = self.use(Mouse(mode=2))
+        mouse.dpi = 1600
+        target = self.poll().control_target
+        real_init = L._ControlSession.__init__
+        def aged_init(session, *args, **kwargs):
+            real_init(session, *args, **kwargs)
+            session.started_at -= 5.0
+        with patch.object(L._ControlSession, "__init__", aged_init):
+            result = self.control("persist_onboard_dpi", None, target)
+        self.assertEqual((result["success"], result["error"]), (False, "control_budget_exceeded"))
+        self.assertEqual([call[:2] for call in mouse.sent()], [])
+
 
 class FirewallTests(unittest.TestCase):
     class Raw:

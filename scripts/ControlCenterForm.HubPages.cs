@@ -172,7 +172,7 @@ namespace AtkBatteryTray {
                 CreateEcoToggleRow("LowBatteryEcoToggle", Localization.T("controls.eco.master", "低电量省电续航联动"),
                     Localization.T("controls.eco.master_hint", "默认关闭；开启后，支持的设备电量偏低时自动降低耗电，仅影响能确认当前设置的设备"),
                     eco.Enabled, delegate(LowBatteryEcoSettings e, bool on) { e.Enabled = on; }),
-                CreateEcoToggleRow("LowBatteryEcoPollingToggle", Localization.T("controls.eco.polling", "降高回报率至 1000 Hz"),
+                CreateEcoToggleRow("LowBatteryEcoPollingToggle", Localization.T("controls.eco.polling", "降低高回报率至 1000 Hz"),
                     Localization.T("controls.eco.polling_hint", "只调整当前高于 1000 Hz 的鼠标或键盘"),
                     eco.DropHighPollingTo1000Hz, delegate(LowBatteryEcoSettings e, bool on) { e.DropHighPollingTo1000Hz = on; }),
                 CreateEcoToggleRow("LowBatteryEcoBacklightToggle", Localization.T("controls.eco.backlight", "关闭键盘背光"),

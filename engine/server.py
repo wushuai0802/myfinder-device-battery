@@ -22,7 +22,6 @@ from collections import Counter
 from contextlib import contextmanager
 from dataclasses import asdict, replace
 from datetime import datetime, timezone, timedelta
-from urllib.parse import urlsplit
 
 _REAL_SLEEP = time.sleep
 
@@ -987,12 +986,10 @@ def _error_code(value, fallback=None):
 def safe_web_driver_url(value):
     if not isinstance(value, str) or not re.fullmatch(r"https://[!-\[\]-~]{1,200}", value):
         return None
-    try:
-        parts = urlsplit(value)
-        trusted = parts.netloc in WEB_DRIVER_HOSTS      # exact: no port, no user info
-    except ValueError:
-        return None
-    return value if trusted else None
+    # Parse authority without urllib (pruned from the packaged Python stdlib zip).
+    rest = value[8:]
+    authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
+    return value if authority in WEB_DRIVER_HOSTS else None
 
 
 def normalise_controls(value, provider=""):
@@ -2400,9 +2397,10 @@ class BatteryEngine:
             self._control_targets.pop(device_id, None)
             return finish("disconnected")
         try:
+            control_timeout = 25 if op == "persist_onboard_dpi" else 12
             response = self._single_reader(slot, {"action": "set_control", "provider": provider,
                     "physicalId": physical, "inventory": selected, "target": lease["target"],
-                    "op": op, "value": value}, 12)
+                    "op": op, "value": value}, control_timeout)
         except Exception:
             # A timeout after dispatch cannot prove whether the command reached the device.
             response = {"outcomeUnknown": True, "error": "outcome_unknown"}

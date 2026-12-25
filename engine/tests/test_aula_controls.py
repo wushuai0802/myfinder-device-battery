@@ -180,6 +180,29 @@ class AulaControlTests(unittest.TestCase):
         self.assertEqual(self.keyboard.sent[0][1:5], bytes.fromhex("AA101800"))
         self.assertEqual(self.keyboard.writes(), [])
 
+    def test_poll_lane_blocks_layout_and_backlight_writes(self):
+        policy = hid_guard.policy_for(A.HFD_PROVIDER, allowed_paths=(b"dongle-a",))
+        raw = Keyboard()
+        dev = hid_guard.GuardedHidDevice(raw, policy)
+        dev.open_path(b"dongle-a")
+        dev.write(aula_f87v2c.make_dongle_request())
+        for cmd, size in ((0x11, 56), (0x13, 16)):
+            for _addr, _count, read_frame in A._hfd_frames(cmd, size):
+                dev.write(list(read_frame))
+        for cmd, size in ((0x21, 56), (0x23, 16)):
+            for _addr, _count, write_frame in A._hfd_frames(cmd, size, bytes(size)):
+                with self.assertRaises(hid_guard.HidWriteBlockedError):
+                    dev.write(list(write_frame))
+        self.assertEqual(raw.writes(), [])
+
+    def test_optional_control_read_error_keeps_battery_reading(self):
+        with patch.object(aula_f87v2c.hidlist, "enumerate", lambda *_a: [self.info]), \
+                patch.object(A, "read_hfd_controls", side_effect=OSError("busy")):
+            cards = aula_f87v2c.AulaF87V2CProvider().poll()
+        self.assertEqual([c.level for c in cards], [80])
+        self.assertIsNone(cards[0].controls)
+        self.assertIsNone(cards[0].control_target)
+
 
 if __name__ == "__main__":
     unittest.main()

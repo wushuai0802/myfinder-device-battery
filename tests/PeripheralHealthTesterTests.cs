@@ -269,7 +269,7 @@ static class PeripheralHealthTesterTests {
     sealed class FakeApi : TesterRawInputApi {
         internal readonly List<TesterRawDevice> Table = new List<TesterRawDevice>();
         internal readonly List<TesterRawDevice> Calls = new List<TesterRawDevice>();
-        internal bool Fail, WindowsAlive = true;
+        internal bool Fail, FailSnapshot, WindowsAlive = true;
 
         internal override bool Register(TesterRawDevice[] devices) {
             Calls.AddRange(devices);
@@ -280,7 +280,16 @@ static class PeripheralHealthTesterTests {
             }
             return true;
         }
-        internal override TesterRawDevice[] Registered() { return Table.ToArray(); }
+        internal override TesterRawDevice[] Registered() {
+            if (FailSnapshot) return null;
+            // Match Win32 GetRegisteredRawInputDevices: RIDEV_DEVNOTIFY (0x2000) is omitted on read-back.
+            var snapshot = new TesterRawDevice[Table.Count];
+            for (int i = 0; i < Table.Count; i++) {
+                snapshot[i] = Table[i];
+                snapshot[i].Flags &= ~TesterRawInputLease.DeviceNotify;
+            }
+            return snapshot;
+        }
         internal override bool IsWindow(IntPtr window) { return WindowsAlive; }
         internal TesterRawDevice Get(ushort usage) { return Table.Find(delegate(TesterRawDevice d) { return d.UsagePage == 1 && d.Usage == usage; }); }
         internal int Removes { get { return Calls.FindAll(delegate(TesterRawDevice d) { return d.Flags == TesterRawInputLease.Remove; }).Count; } }
@@ -324,6 +333,17 @@ static class PeripheralHealthTesterTests {
 
         api.Fail = true;
         Check(!lease.Acquire(new IntPtr(5)) && !lease.Active, "a refused registration is reported");
+        api.Fail = false;
+        api.FailSnapshot = true;
+        Check(!lease.Acquire(new IntPtr(6)) && !lease.Active, "a failed snapshot refuses to steal Raw Input");
+        api.FailSnapshot = false;
+
+        // DisplayPeakHz never falls below CurrentHz even when a short 50 ms window peaks slightly above 250 ms slices.
+        var sampler = new MouseHealthSampler();
+        double t = 0;
+        for (int i = 0; i < 400; i++) { t += 1.0; sampler.AddMotion(t, 1, true); }
+        for (int i = 0; i < 1600; i++) { t += 0.25 + ((i % 7 == 0) ? 0.035 : ((i % 11 == 0) ? -0.025 : 0.0)); sampler.AddMotion(t, 1, true); }
+        Check(sampler.DisplayPeakHz >= sampler.CurrentHz && sampler.DisplayPeakHz >= sampler.PeakHz, "DisplayPeakHz stays >= CurrentHz and PeakHz");
     }
 
     static TesterRawInput MouseInput(int dx, ushort buttons) {

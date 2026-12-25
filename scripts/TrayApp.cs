@@ -3303,8 +3303,8 @@ namespace AtkBatteryTray {
         }
         internal bool IsControlPending(string deviceId){return HasPendingControl(deviceId);}
         bool WebYieldActive(string deviceId){return genericWorker!=null&&genericWorker.GetWebYieldRemainingSeconds(deviceId)>0;}
-        bool HasControlLease(WirelessDevice device){
-            return !disposed&&!clearingHistory&&!wirelessDpiNeedsReconcile&&genericWorker!=null&&genericWorker.Available&&DeviceSettings.Current.DpiControlEnabled
+        bool HasControlLease(WirelessDevice device,bool allowWhenDpiDisabled=false){
+            return !disposed&&!clearingHistory&&!wirelessDpiNeedsReconcile&&genericWorker!=null&&genericWorker.Available&&(allowWhenDpiDisabled||DeviceSettings.Current.DpiControlEnabled)
                 &&device!=null&&device.Controls!=null&&device.Controls.HasLease(device,device.Controls.TargetToken)&&!WebYieldActive(device.Id);
         }
         public bool CanControlDevice(string deviceId,string targetToken){
@@ -3351,7 +3351,11 @@ namespace AtkBatteryTray {
             if(disposed||clearingHistory||genericBusy!=0||wirelessDpiNeedsReconcile||genericWorker==null)return;
             while(pendingControls.Count>0){
                 var request=pendingControls.Dequeue();var device=FindWirelessDpiDevice(request.DeviceId);
-                string problem=request.Epoch!=wirelessDpiEpoch||device==null||device.Provider!=request.Provider||!HasControlLease(device)||request.TargetToken!=null&&device.Controls.TargetToken!=request.TargetToken?"stale_target":device.Controls.RequestError(request.Op,request.Value);
+                var ecoNow=DeviceSettings.Current.LowBatteryEco;
+                bool allowNoDpi=request.Eco==EcoStep.Restore;
+                bool ecoStillWanted=request.ByUser||request.Eco!=EcoStep.Apply
+                    ||(ecoNow!=null&&ecoNow.Enabled&&EcoLow(device,DeviceSettings.Current)&&(request.Op==WirelessControls.SetPollingRate?ecoNow.DropHighPollingTo1000Hz:ecoNow.TurnOffKeyboardBacklight));
+                string problem=!ecoStillWanted||request.Epoch!=wirelessDpiEpoch||device==null||device.Provider!=request.Provider||!HasControlLease(device,allowNoDpi)||request.TargetToken!=null&&device.Controls.TargetToken!=request.TargetToken?"stale_target":device.Controls.RequestError(request.Op,request.Value);
                 if(problem==null&&request.Eco==EcoStep.Apply&&!SaveEcoState(request.DeviceId,request.Op,(int?)device.Controls.LiveValue(request.Op)))problem="eco_save_failed";
                 if(problem!=null){CompleteControl(request,problem,false);continue;}
                 string token=device.Controls.TargetToken;controlInFlight=request;genericBusy=1;genericTarget=request.DeviceId;
@@ -3376,7 +3380,7 @@ namespace AtkBatteryTray {
             bool ok=result.Success&&!result.OutcomeUnknown&&String.IsNullOrEmpty(snapshot.Error);
             string error=ok?null:String.IsNullOrEmpty(result.Error)?"control_error":result.Error;
             if(!current||result.OutcomeUnknown){BlockWirelessDpi();genericQueued=true;genericQueuedTarget=null;}
-            else if(error=="stale_target"||error=="disconnected"){genericQueued=true;genericQueuedTarget=null;}
+            else if(error=="stale_target"||error=="disconnected"||error=="control_device_unavailable"){genericQueued=true;genericQueuedTarget=null;}
             CompleteControl(request,error,!ok&&result.OutcomeUnknown);
             UpdateIcon();ContinueWirelessQueue();RefreshSmartControls();
         }
@@ -3388,8 +3392,8 @@ namespace AtkBatteryTray {
             }else if(request.Eco==EcoStep.Restore){
                 // A value the device no longer offers can never be restored, so the record would only mislead.
                 if(ok||error=="control_invalid_value"||error=="control_unsupported"){ecoGuard.Succeeded(request.DeviceId,request.Op);ForgetEcoState(request.DeviceId,request.Op);}
-                else ecoGuard.Failed(request.DeviceId,request.Op,now);
-                if(!HasPendingControl(request.DeviceId))ecoRestoreRequested.Remove(request.DeviceId);
+                else ecoGuard.Failed(request.DeviceId,request.Op,now,false);
+                if(!HasPendingControl(request.DeviceId)&&!IsDeviceInEco(request.DeviceId))SetEcoRestoreRequested(request.DeviceId,false);
             }else if(ok&&(request.Op==WirelessControls.SetPollingRate||request.Op==WirelessControls.SetBacklight)){
                 // The user picked a value: it replaces the remembered one, and eco leaves the device alone until it recovers.
                 ForgetEcoState(request.DeviceId,request.Op);ecoGuard.Suppress(request.DeviceId);
@@ -3407,7 +3411,8 @@ namespace AtkBatteryTray {
         // ---- Web configurator yield ----
         readonly System.Windows.Forms.Timer webYieldTimer=new System.Windows.Forms.Timer {Interval=1000};
         readonly HashSet<string> webYieldDevices=new HashSet<string>(StringComparer.Ordinal);
-        Action webYieldReady;DateTime webYieldReadyBy;bool webYieldTimerWired;
+        readonly Dictionary<string,KeyValuePair<DateTime,Action>> webYieldPendingOpens=new Dictionary<string,KeyValuePair<DateTime,Action>>(StringComparer.Ordinal);
+        bool webYieldTimerWired;
         public int GetWebYieldRemainingSeconds(string deviceId){return genericWorker==null?0:genericWorker.GetWebYieldRemainingSeconds(deviceId);}
         // "ready" runs once no read is in flight, so the page opens on a receiver that is really free.
         public bool PauseDeviceForWebDriver(string deviceId,int seconds=90,Action ready=null){
@@ -3418,22 +3423,39 @@ namespace AtkBatteryTray {
             webYieldDevices.Add(deviceId);
             if(!webYieldTimerWired){webYieldTimerWired=true;webYieldTimer.Tick+=delegate{TickWebYield();};}
             webYieldTimer.Start();
-            if(ready!=null){if(genericBusy==0)ready();else{webYieldReady=ready;webYieldReadyBy=DateTime.UtcNow.AddSeconds(8);}}
+            if(ready!=null){if(genericBusy==0)ready();else webYieldPendingOpens[deviceId]=new KeyValuePair<DateTime,Action>(DateTime.UtcNow.AddSeconds(15),ready);}
             RefreshSmartControls();return true;
         }
         public void ResumeDeviceFromWebDriver(string deviceId){
             if(disposed||genericWorker==null)return;
+            webYieldPendingOpens.Remove(deviceId);
             bool resumed=genericWorker.ResumeDevicePolling(deviceId);webYieldDevices.RemoveWhere(delegate(string id){return genericWorker.GetWebYieldRemainingSeconds(id)==0;});
-            if(webYieldDevices.Count==0){webYieldTimer.Stop();webYieldReady=null;}
+            if(webYieldDevices.Count==0){webYieldTimer.Stop();webYieldPendingOpens.Clear();}
             if(resumed)RequestWirelessRead(true,deviceId);
             RefreshSmartControls();
         }
-        void OpenPendingWebDriver(){var ready=webYieldReady;webYieldReady=null;if(ready!=null&&webYieldDevices.Count>0)ready();}
+        void OpenPendingWebDriver(){
+            if(webYieldPendingOpens.Count==0)return;
+            var entries=new List<KeyValuePair<string,KeyValuePair<DateTime,Action>>>(webYieldPendingOpens);
+            webYieldPendingOpens.Clear();
+            foreach(var entry in entries)if(genericWorker!=null&&genericWorker.GetWebYieldRemainingSeconds(entry.Key)>0&&entry.Value.Value!=null)entry.Value.Value();
+        }
         internal void TickWebYield(){
             if(disposed||genericWorker==null)return;
-            if(webYieldReady!=null&&DateTime.UtcNow>=webYieldReadyBy)OpenPendingWebDriver();
+            if(webYieldPendingOpens.Count>0){
+                if(genericBusy==0)OpenPendingWebDriver();
+                else{
+                    DateTime now=DateTime.UtcNow;
+                    var due=new List<string>();
+                    foreach(var entry in webYieldPendingOpens)if(now>=entry.Value.Key)due.Add(entry.Key);
+                    foreach(string id in due){
+                        var ready=webYieldPendingOpens[id].Value;webYieldPendingOpens.Remove(id);
+                        if(genericWorker.GetWebYieldRemainingSeconds(id)>0&&ready!=null)ready();
+                    }
+                }
+            }
             var expired=new List<string>();foreach(string id in webYieldDevices)if(genericWorker.GetWebYieldRemainingSeconds(id)==0)expired.Add(id);
-            foreach(string id in expired)webYieldDevices.Remove(id);
+            foreach(string id in expired){webYieldDevices.Remove(id);webYieldPendingOpens.Remove(id);}
             if(webYieldDevices.Count==0)webYieldTimer.Stop();
             if(expired.Count>0){RequestWirelessRead(true,expired.Count==1?expired[0]:null);RefreshSmartControls();}
             else{var form=ActiveControlCenter;if(form!=null&&!form.IsDisposed)form.UpdateWebYieldCountdown();}
@@ -3452,6 +3474,14 @@ namespace AtkBatteryTray {
         // The original value is on disk before the device changes, so a restart can still put it back.
         bool SaveEcoState(string deviceId,string op,int? original){return original.HasValue&&UpdateEcoRecord(deviceId,op,original);}
         void ForgetEcoState(string deviceId,string op){UpdateEcoRecord(deviceId,op,null);}
+        void SetEcoRestoreRequested(string deviceId,bool wanted){
+            if(wanted)ecoRestoreRequested.Add(deviceId);else ecoRestoreRequested.Remove(deviceId);
+            var pref=DeviceSettings.Current;
+            if(pref.LowBatteryEco!=null&&pref.LowBatteryEco.SetRestoreRequested(deviceId,wanted)){
+                try{saveConfiguration(pref);}
+                catch(Exception ex){SafeDiagnostic.Transition("low_battery_eco","restore_flag:"+ex.GetType().Name);}
+            }
+        }
         internal bool IsDeviceInEco(string deviceId){return DeviceSettings.Current.LowBatteryEco.HasSaved(deviceId);}
         static bool EcoReadingUsable(WirelessDevice device){return device!=null&&GenericBatteryWorker.IsValidDeviceId(device.Id)&&device.Online&&device.Fresh&&device.Percent.HasValue;}
         static bool EcoLow(WirelessDevice device,AudioBindings pref){return EcoReadingUsable(device)&&device.Charging!=true&&device.Percent.Value<=pref.EffectiveWarningThreshold(device.Id);}
@@ -3484,14 +3514,14 @@ namespace AtkBatteryTray {
         }
         public bool RestoreFromEcoForDevice(string deviceId){
             if(!IsDeviceInEco(deviceId))return false;
-            // Restoring by hand while the battery is still low must not be undone by the next read.
-            ecoGuard.Suppress(deviceId);ecoRestoreRequested.Add(deviceId);
+            // Restoring by hand while the battery is still low must not be undone by the next read, and survives restarts while asleep.
+            ecoGuard.Suppress(deviceId);SetEcoRestoreRequested(deviceId,true);
             EvaluateLowBatteryEco(WirelessDevices);return HasPendingControl(deviceId);
         }
         // Devices that are asleep are restored on their next live read.
         internal int RestoreAllFromEco(){
             var ids=DeviceSettings.Current.LowBatteryEco.SavedDeviceIds();
-            foreach(string id in ids){ecoGuard.Suppress(id);ecoRestoreRequested.Add(id);}
+            foreach(string id in ids){ecoGuard.Suppress(id);SetEcoRestoreRequested(id,true);}
             EvaluateLowBatteryEco(WirelessDevices);
             int waiting=0;foreach(string id in ids)if(!HasPendingControl(id))waiting++;
             return waiting;
@@ -3502,14 +3532,16 @@ namespace AtkBatteryTray {
             if(eco==null||!eco.Enabled&&eco.SavedPollingHz.Count==0&&eco.SavedBacklightLevel.Count==0)return;
             bool changed=false;DateTime now=DateTime.UtcNow;
             foreach(var device in devices){
-                if(!EcoReadingUsable(device)||!HasControlLease(device))continue;
+                if(!EcoReadingUsable(device))continue;
+                bool savedBefore=eco.HasSaved(device.Id),requestedBefore=ecoRestoreRequested.Contains(device.Id)||eco.IsRestoreRequested(device.Id);
+                if(!HasControlLease(device,savedBefore&&(requestedBefore||eco.AutoRestoreOnCharge)))continue;
                 bool low=EcoLow(device,pref);if(!low)ecoGuard.ClearSuppression(device.Id);
                 if(HasPendingControl(device.Id))continue;
-                // Another program or a wake-up already raised the value: the record no longer describes the device.
-                if(eco.SavedPollingHz.ContainsKey(device.Id)&&device.Controls.CurrentPollingHz>LowBatteryEcoSettings.EcoPollingHz){eco.SavedPollingHz.Remove(device.Id);ForgetEcoState(device.Id,WirelessControls.SetPollingRate);ecoGuard.CoolDown(device.Id,WirelessControls.SetPollingRate,now);changed=true;}
-                if(eco.SavedBacklightLevel.ContainsKey(device.Id)&&device.Controls.BacklightLevel>0){eco.SavedBacklightLevel.Remove(device.Id);ForgetEcoState(device.Id,WirelessControls.SetBacklight);ecoGuard.CoolDown(device.Id,WirelessControls.SetBacklight,now);changed=true;}
-                bool saved=eco.HasSaved(device.Id),requested=ecoRestoreRequested.Contains(device.Id);
-                if(!saved)ecoRestoreRequested.Remove(device.Id);
+                // Another program or a wake-up changed the value away from the eco value: never overwrite the user's new setting.
+                if(eco.SavedPollingHz.ContainsKey(device.Id)&&device.Controls.CurrentPollingHz.HasValue&&device.Controls.CurrentPollingHz.Value!=LowBatteryEcoSettings.EcoPollingHz){eco.SavedPollingHz.Remove(device.Id);ForgetEcoState(device.Id,WirelessControls.SetPollingRate);ecoGuard.CoolDown(device.Id,WirelessControls.SetPollingRate,now);changed=true;}
+                if(eco.SavedBacklightLevel.ContainsKey(device.Id)&&device.Controls.BacklightLevel.HasValue&&device.Controls.BacklightLevel.Value!=0){eco.SavedBacklightLevel.Remove(device.Id);ForgetEcoState(device.Id,WirelessControls.SetBacklight);ecoGuard.CoolDown(device.Id,WirelessControls.SetBacklight,now);changed=true;}
+                bool saved=eco.HasSaved(device.Id),requested=ecoRestoreRequested.Contains(device.Id)||eco.IsRestoreRequested(device.Id);
+                if(!saved)SetEcoRestoreRequested(device.Id,false);
                 int restoreAt=Math.Max(eco.RestoreThresholdPercent,Math.Min(100,pref.EffectiveWarningThreshold(device.Id)+5));
                 if(saved&&(requested||eco.AutoRestoreOnCharge&&(device.Charging==true||device.Percent.Value>=restoreAt)))changed|=QueueEcoRestore(device,eco,requested);
                 else if(eco.Enabled&&low&&!ecoGuard.Suppressed(device.Id))changed|=QueueEcoApply(device,eco.DropHighPollingTo1000Hz&&!eco.SavedPollingHz.ContainsKey(device.Id),eco.TurnOffKeyboardBacklight&&!eco.SavedBacklightLevel.ContainsKey(device.Id),false);
@@ -4628,7 +4660,7 @@ namespace AtkBatteryTray {
         Step For(string id,string op){Step step;string key=id+"|"+op;if(!steps.TryGetValue(key,out step)){step=new Step();steps[key]=step;}return step;}
         internal bool Allows(string id,string op,DateTime now){Step step;return !steps.TryGetValue(id+"|"+op,out step)||step.Failures<MaxFailures&&(now>=step.Until||(step.Until-now).TotalMinutes>CooldownMinutes+1);}
         internal void CoolDown(string id,string op,DateTime now){For(id,op).Until=now.AddMinutes(CooldownMinutes);}
-        internal void Failed(string id,string op,DateTime now){var step=For(id,op);step.Failures++;step.Until=now.AddMinutes(CooldownMinutes);}
+        internal void Failed(string id,string op,DateTime now,bool countFailure=true){var step=For(id,op);if(countFailure)step.Failures++;step.Until=now.AddMinutes(CooldownMinutes);}
         internal void Succeeded(string id,string op){steps.Remove(id+"|"+op);}
         internal void Suppress(string id){if(!String.IsNullOrEmpty(id))suppressed.Add(id);}
         internal void ClearSuppression(string id){if(id!=null)suppressed.Remove(id);}

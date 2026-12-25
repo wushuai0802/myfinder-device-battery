@@ -1142,11 +1142,21 @@ def _razer_poll_feature(frame: bytes) -> Optional[str]:
     return "not a Razer poll request"
 
 
+def _aula_f87v2c_poll(frame: bytes) -> Optional[str]:
+    from providers import aula_f87v2c, aula_keyboard
+    allowed = {bytes(aula_f87v2c.make_dongle_request())}
+    for cmd, size in ((0x11, 56), (0x13, 16)):
+        for _addr, _count, read_frame in aula_keyboard._hfd_frames(cmd, size):
+            allowed.add(bytes(read_frame))
+    return None if frame in allowed else "not an AULA poll request"
+
+
 def _unbound_family(frame: bytes) -> str:
     return "family query set not bound"
 
 
 _POLL_CHECKS = {
+    "aula_f87v2c": (_aula_f87v2c_poll, None),
     "logitech": (_logitech_poll, None),
     "pulsar": (_pulsar_poll, None),
     "razer": (_razer_poll_output, _razer_poll_feature),

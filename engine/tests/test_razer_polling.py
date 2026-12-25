@@ -159,6 +159,30 @@ class RazerPollingTests(unittest.TestCase):
                 self.assertTrue(result["success"], result)
                 self.assertEqual(mouse.rate_writes, [(0x1F, 0x40, b"\x00\x02"), (commit_tid, 0x40, b"\x01\x02")])
 
+    def test_extended_commit_rejected_or_lost_is_unconfirmed(self):
+        for commit_status in (0x03, R.STATUS_TIMEOUT):
+            with self.subTest(commit_status=commit_status):
+                info, mouse = self._classic(0x00BE, divisor=0x08)
+                _, target, _ = self._capture(info)
+                orig = mouse.handle_send
+
+                def send_with_failed_commit(raw):
+                    req = bytes(raw[1:])
+                    if req[6] == 0x00 and req[7] == 0x40 and req[8] == 0x01:
+                        mouse.rate_writes.append((req[1], req[7], req[8:8 + req[5]]))
+                        if commit_status == R.STATUS_TIMEOUT:
+                            mouse.queue.append(_packet(R.STATUS_TIMEOUT, req[1], req[5], req[6], req[7]))
+                        else:
+                            mouse.queue.append(_packet(commit_status, req[1], req[5], req[6], req[7], req[8:8 + req[5]]))
+                        return 91
+                    return orig(raw)
+
+                mouse.handle_send = send_with_failed_commit
+                result = R.set_control([info], target, "set_polling_rate", 4000)
+                self.assertFalse(result["success"], result)
+                self.assertTrue(result["outcomeUnknown"], result)
+                self.assertEqual(result["error"], "control_readback_unconfirmed")
+
     def test_v4_write_uses_selector_one_only(self):
         info, mouse = v4_info(), V4Mouse(divisor=0x08)
         self._bind(info, mouse)

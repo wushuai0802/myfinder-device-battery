@@ -378,6 +378,7 @@ namespace AtkBattery {
         [DataMember(Order=4)] public int RestoreThresholdPercent = 50;
         [DataMember(Order=5, EmitDefaultValue=false)] public Dictionary<string,int> SavedPollingHz = new Dictionary<string,int>();
         [DataMember(Order=6, EmitDefaultValue=false)] public Dictionary<string,int> SavedBacklightLevel = new Dictionary<string,int>();
+        [DataMember(Order=7, EmitDefaultValue=false)] public List<string> PendingRestoreIds = new List<string>();
         [OnDeserializing] void Defaults(StreamingContext context) {
             Enabled = false;
             DropHighPollingTo1000Hz = true;
@@ -386,15 +387,30 @@ namespace AtkBattery {
             RestoreThresholdPercent = 50;
             SavedPollingHz = new Dictionary<string,int>();
             SavedBacklightLevel = new Dictionary<string,int>();
+            PendingRestoreIds = new List<string>();
         }
         public LowBatteryEcoSettings Clone() {
             var copy = (LowBatteryEcoSettings)MemberwiseClone();
             copy.SavedPollingHz = SavedPollingHz == null ? new Dictionary<string,int>() : new Dictionary<string,int>(SavedPollingHz);
             copy.SavedBacklightLevel = SavedBacklightLevel == null ? new Dictionary<string,int>() : new Dictionary<string,int>(SavedBacklightLevel);
+            copy.PendingRestoreIds = PendingRestoreIds == null ? new List<string>() : new List<string>(PendingRestoreIds);
             return copy;
         }
         internal bool HasSaved(string deviceId) {
             return deviceId != null && (SavedPollingHz != null && SavedPollingHz.ContainsKey(deviceId) || SavedBacklightLevel != null && SavedBacklightLevel.ContainsKey(deviceId));
+        }
+        internal bool IsRestoreRequested(string deviceId) {
+            return !String.IsNullOrEmpty(deviceId) && PendingRestoreIds != null && PendingRestoreIds.Contains(deviceId);
+        }
+        internal bool SetRestoreRequested(string deviceId, bool wanted) {
+            if (PendingRestoreIds == null) PendingRestoreIds = new List<string>();
+            if (wanted) {
+                if (String.IsNullOrEmpty(deviceId) || !HasSaved(deviceId) || PendingRestoreIds.Contains(deviceId)) return false;
+                if (PendingRestoreIds.Count >= MaxSavedDevices) return false;
+                PendingRestoreIds.Add(deviceId);
+                return true;
+            }
+            return PendingRestoreIds.Remove(deviceId);
         }
         internal List<string> SavedDeviceIds() {
             var ids = new SortedSet<string>(StringComparer.Ordinal);
@@ -406,6 +422,13 @@ namespace AtkBattery {
             RestoreThresholdPercent = RestoreThresholdPercent <= 0 ? 50 : Math.Max(20, Math.Min(100, RestoreThresholdPercent));
             SavedPollingHz = CleanSaved(SavedPollingHz, EcoPollingHz + 1, 8000);
             SavedBacklightLevel = CleanSaved(SavedBacklightLevel, 1, 255);
+            var cleanPending = new List<string>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            if (PendingRestoreIds != null) foreach (string id in PendingRestoreIds) {
+                if (cleanPending.Count >= MaxSavedDevices) break;
+                if (GenericBatteryWorker.IsValidDeviceId(id) && HasSaved(id) && seen.Add(id)) cleanPending.Add(id);
+            }
+            PendingRestoreIds = cleanPending;
         }
         static Dictionary<string,int> CleanSaved(Dictionary<string,int> source, int low, int high) {
             var clean = new Dictionary<string,int>();

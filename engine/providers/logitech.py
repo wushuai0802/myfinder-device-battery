@@ -1544,6 +1544,7 @@ class _ControlSession:
         self.pid, self.slot, self.unit = target["pid"], target["slot"], target["unit"]
         self.cache = _OnboardCache({}, self.slot)
         self.attempted = False
+        self.started_at = _monotonic_now()
 
     def identify(self):
         if self.ch.request(self.slot, F_ROOT, 1, timeout=PING_TIMEOUT) is None:
@@ -1687,6 +1688,8 @@ class _ControlSession:
         # read-back, reload and the two identity checks have to fit first.
         remaining = getattr(self.ch.long, "remaining_writes", lambda: None)()
         if remaining is not None and remaining < 2 * ((len(patched) + 15) // 16) + 8:
+            raise ControlRefused("control_budget_exceeded")
+        if _monotonic_now() - self.started_at > 4.0:
             raise ControlRefused("control_budget_exceeded")
         if _fresh_unit(self.ch, self.slot) != self.unit:
             raise ControlRefused("control_target_changed")

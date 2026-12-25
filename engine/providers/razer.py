@@ -402,7 +402,11 @@ def _write_polling_rate(dev, tid: int, pid: int, hz: int) -> Optional[int]:
     status, _ = _exchange(dev, tid, 0x00, 0x40, 0x02, (0x00, 8000 // hz), resend=False)
     if status != STATUS_OK:
         return status
-    return _exchange(dev, EXTENDED_COMMIT_TID[pid], 0x00, 0x40, 0x02, (0x01, 8000 // hz), resend=False)[0]
+    commit_status, _ = _exchange(dev, EXTENDED_COMMIT_TID[pid], 0x00, 0x40, 0x02, (0x01, 8000 // hz), resend=False)
+    if commit_status != STATUS_OK:
+        # Read-back only inspects selector 0, so a rejected or lost commit must be surfaced as unconfirmed.
+        raise OSError("extended polling commit not confirmed")
+    return commit_status
 
 
 def web_portal(pid: int):

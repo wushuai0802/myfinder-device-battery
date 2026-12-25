@@ -412,7 +412,8 @@ class RkSonix33Provider(BatteryHidProvider):
 #   layout   read 11 / write 21, 56-byte block, byte 6: 0 = Windows, 1 = macOS
 #   light    read 13 / write 23, 16-byte block, byte 9: brightness 0..5
 # Each change reads the whole block, alters one setting, writes it once and reads it back.
-# The battery card belongs to ``aula_f87v2c``; its poll never calls anything below.
+# The battery card belongs to ``aula_f87v2c``; its poll may call ``read_hfd_controls`` (read-only),
+# never ``set_hfd_control`` or any write frame below.
 HFD_PROVIDER = "aula_f87v2c"
 HFD_PRODUCT = "mini60he max dongle"
 HFD_IDENTITY = (VID, 0xFEFC, 0xFF80, 0x0001)

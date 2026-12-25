@@ -308,7 +308,10 @@ class AulaF87V2CProvider(BatteryHidProvider):
                     controls, control_target = None, None
                     from providers import aula_keyboard
                     if aula_keyboard.hfd_candidate(info):
-                        controls, control_target = aula_keyboard.read_hfd_controls(dev, info)
+                        try:
+                            controls, control_target = aula_keyboard.read_hfd_controls(dev, info)
+                        except (OSError, ValueError, hid_guard.HidWriteBlockedError):
+                            self._diag.append("HFD control read failed")
                     result.append(DeviceStatus(
                         self.name + ":" + physical, self.device_name(info), level, charging, True,
                         self.name, approx=approx, kind=self.kind, physical_id=physical,
