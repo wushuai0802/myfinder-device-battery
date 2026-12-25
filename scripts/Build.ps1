@@ -9,6 +9,16 @@ $buildOutput = if ($OutputDirectory) { $OutputDirectory } else { Join-Path $proj
 $compiler = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $compiler)) { throw 'Windows .NET Framework compiler is unavailable.' }
 New-Item -ItemType Directory -Path $buildOutput -Force | Out-Null
+# lang/*.lang is the single source of UI text; refresh the compiled-in fallback catalogs before compiling.
+$localizationGenerator = Join-Path $projectRoot 'tools\generate_localization.py'
+$python = Join-Path $projectRoot 'engine\runtime\python.exe'
+if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
+    $pythonCommand = Get-Command python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $pythonCommand) { throw 'Python is required to generate scripts/Localization.Generated.cs. Install Python 3 or run scripts/Build-Backend.ps1 first.' }
+    $python = $pythonCommand.Source
+}
+& $python -X utf8 -I -B $localizationGenerator
+if ($LASTEXITCODE -ne 0) { throw 'Localization generation failed.' }
 $hidSource = Join-Path $PSScriptRoot 'HidBattery.cs'
 $headsetSource = Join-Path $PSScriptRoot 'HeadsetBattery.cs'
 $audioSource = Join-Path $PSScriptRoot 'AudioControl.cs'
@@ -91,6 +101,9 @@ if (Test-Path -LiteralPath (Join-Path $skinPluginOut 'MyFinderSkinWidget.exe') -
             }
         }
     }
+}
+foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $projectRoot 'lang') -Filter '*.lang' -File | Sort-Object Name) + @(Get-Item -LiteralPath $localizationGenerator)) {
+    $extraSources += [pscustomobject]@{path=($f.Directory.Name + '/' + $f.Name);sha256=(Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
 }
 $buildInfo=[ordered]@{schema=2;version=$release.version;releaseSha256=(Get-FileHash -LiteralPath (Join-Path $projectRoot 'release.json') -Algorithm SHA256).Hash.ToLowerInvariant();
     files=@($builtFiles | ForEach-Object {[pscustomobject]@{path=$_;sha256=(Get-FileHash -LiteralPath (Join-Path $buildOutput ($_.Replace('/','\'))) -Algorithm SHA256).Hash.ToLowerInvariant()}});

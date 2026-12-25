@@ -63,7 +63,7 @@ foreach($res in @(@{Name='SupportConfig';File='support-config.json'},@{Name='Sup
 $menuSources=$appSources
 }
 $coreRegressions=@('AudioStateRegressionTests','VolumeMixerTests','BatteryHistoryTests','PopupStateRegressionTests','GenericDpiTests','WirelessDpiUiTests','MouseActivityTests','ActivityRefreshTests','NativeIdentityTests','UnadaptedDiagnosticTests','CardsFeedbackTests','FeedbackFormTests','FeedbackImagesTests','FeedbackRepliesTests','UiFeedbackTests','UiMenusTests')
-$uiRegressions=@('ThemeTests','PanelDesignTests','ThemedDialogTests','TrayGroupsTests','FamilyUiTests','ControlCenterTests','DesktopWidgetTests','LocalApiTests','TaskbarOverlayTests','BackdropAndMicroAnimTests','WindowsVersionTests','UpdateAnchorTests','UpdateBadgeTests','AdaptationEvidenceTests','FeedbackAgreementTests')
+$uiRegressions=@('ThemeTests','PanelDesignTests','ThemedDialogTests','TrayGroupsTests','FamilyUiTests','ControlCenterTests','DesktopWidgetTests','LocalApiTests','TaskbarOverlayTests','BackdropAndMicroAnimTests','WindowsVersionTests','UpdateAnchorTests','UpdateBadgeTests','AdaptationEvidenceTests','FeedbackAgreementTests','MotionTactileTests','StressAndHandleGateTests')
 if($Suite -in @('all','core')) {
 Invoke-TestGroup 'DevicePackTests' {
     $packTest=Join-Path $OutputDirectory 'DevicePackTests.exe'

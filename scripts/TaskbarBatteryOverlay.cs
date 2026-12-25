@@ -1710,7 +1710,7 @@ namespace AtkBatteryTray {
             }
         }
 
-        internal static void Paint(Graphics g, SizeF size, List<Item> items, bool showIcons, ThemePalette palette, bool dark, bool vertical, BackdropSample backdrop, string surfaceMode, int opacityPercent, string semanticColorMode, string customBgHex = null, string customTextHex = null, string offlineDisplayMode = "sleep_label") {
+        internal static void Paint(Graphics g, SizeF size, List<Item> items, bool showIcons, ThemePalette palette, bool dark, bool vertical, BackdropSample backdrop, string surfaceMode, int opacityPercent, string semanticColorMode, string customBgHex = null, string customTextHex = null, string offlineDisplayMode = "sleep_label", string style = "native") {
             if (g == null || Single.IsNaN(size.Width) || Single.IsNaN(size.Height) || Single.IsInfinity(size.Width) || Single.IsInfinity(size.Height) || size.Width < 10f || size.Height < 4f) return;
             float effectiveDpiScale = 1f;
             using (var mat = g.Transform) {
@@ -1739,6 +1739,7 @@ namespace AtkBatteryTray {
                 float y = 6f;
                 float fontSize = size.Width < 40f ? 9.5f : (size.Width < 46f ? 10f : 11f);
                 float sideMargin = size.Width < 40f ? 3f : 6f;
+                string verticalStyle = MicroAnimationEngine.NormalizeStyle(style);
                 for (int i = 0; i < items.Count; i++) {
                     var it = items[i];
                     if (it == null) continue;
@@ -1771,45 +1772,75 @@ namespace AtkBatteryTray {
                             ? (it.Fresh ? customFg : MicroAnimationEngine.WithAlpha(customFg, showDimmedPercent ? 0.46f : 0.58f))
                             : (showDimmedPercent ? MicroAnimationEngine.WithAlpha(flatPal.Muted, effectiveDark ? 0.76f : 0.72f) : dualTextCol));
 
-                    float textTop = y;
-                    if (showIcons) {
-                        Color iconFg = VisualDesign.HighContrast
-                            ? SystemColors.WindowText
-                            : (hasCustomFg
-                                ? (it.Fresh ? customFg : MicroAnimationEngine.WithAlpha(customFg, showDimmedPercent ? 0.46f : 0.58f))
-                                : (showDimmedPercent ? MicroAnimationEngine.WithAlpha(flatPal.Muted, effectiveDark ? 0.72f : 0.68f) : (charging ? flatPal.ForegroundSoft : sem.Icon)));
-                        float iconSize = size.Width < 40f ? 11.5f : 13f;
-                        float iconX = (size.Width - iconSize) / 2f;
-                        CompactRenderer.DrawDeviceIcon(g, it.Id, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF(iconX, y + 2f, iconSize, iconSize), iconFg, !it.Fresh, true);
-                        if (charging) {
-                            float boltSize = 7.5f;
-                            float boltX = Math.Min(size.Width - boltSize - 1.5f, iconX + iconSize - 0.5f);
-                            MicroAnimationEngine.DrawFlatBolt(g, boltX + boltSize / 2f, y + 1f + boltSize / 2f, boltSize, boltCol);
-                        }
-                        textTop = y + 17f;
-                    }
-
+                    Color iconFg = VisualDesign.HighContrast
+                        ? SystemColors.WindowText
+                        : (hasCustomFg
+                            ? (it.Fresh ? customFg : MicroAnimationEngine.WithAlpha(customFg, showDimmedPercent ? 0.46f : 0.58f))
+                            : (showDimmedPercent ? MicroAnimationEngine.WithAlpha(flatPal.Muted, effectiveDark ? 0.72f : 0.68f) : (charging ? flatPal.ForegroundSoft : sem.Icon)));
+                    Color trackColor = VisualDesign.HighContrast ? SystemColors.ControlDark : flatPal.Track;
+                    Color gaugeColor = VisualDesign.HighContrast
+                        ? SystemColors.WindowText
+                        : (showDimmedPercent ? MicroAnimationEngine.WithAlpha(flatPal.Muted, effectiveDark ? 0.48f : 0.42f) : dualBarCol);
+                    float gaugePct = (it.Fresh || showDimmedPercent) && it.Percent.HasValue ? Math.Max(0, Math.Min(100, it.Percent.Value)) : 0f;
                     string pct = !it.Fresh ? (showDimmedPercent ? (it.Percent.Value + "%") : "休眠") : (it.Percent.HasValue ? (it.Percent.Value + "%") : "--");
-                    float itemFont = (!it.Fresh && !showDimmedPercent) ? Math.Max(8.5f, fontSize - 0.8f) : (pct.Length >= 4 && !showIcons && charging ? Math.Max(8.0f, fontSize - 1.2f) : fontSize);
-                    if (pct.Length >= 4 && size.Width <= 46f) {
-                        itemFont = (charging && !showIcons) ? Math.Min(itemFont, 9.5f) : Math.Min(itemFont, 10.5f);
-                    }
-                    if (!showIcons && charging) {
-                        MicroAnimationEngine.DrawFlatBolt(g, 5.5f, textTop + 7.5f, 7.5f, boltCol);
-                        CompactRenderer.DrawTabularLabel(g, pct, new RectangleF(9f, textTop, Math.Max(1f, size.Width - 10f), 16f), itemFont, true, fg, StringAlignment.Center, StringTrimming.None);
-                    } else {
-                        CompactRenderer.DrawTabularLabel(g, pct, new RectangleF(1f, textTop, Math.Max(1f, size.Width - 2f), 16f), itemFont, true, fg, StringAlignment.Center, StringTrimming.None);
-                    }
 
-                    float barY = showIcons ? (y + itemH - 5.5f) : (y + itemH - 5f);
-                    var barRect = new RectangleF(sideMargin, barY, Math.Max(14f, size.Width - sideMargin * 2f), 2.5f);
-                    CompactRenderer.Fill(g, barRect, VisualDesign.HighContrast ? SystemColors.ControlDark : flatPal.Track, 1.25f);
-                    if ((it.Fresh || showDimmedPercent) && it.Percent.HasValue && it.Percent.Value > 0) {
-                        float fillW = barRect.Width * Math.Max(0, Math.Min(100, it.Percent.Value)) / 100f;
-                        Color barColor = VisualDesign.HighContrast
-                            ? SystemColors.WindowText
-                            : (showDimmedPercent ? MicroAnimationEngine.WithAlpha(flatPal.Muted, effectiveDark ? 0.48f : 0.42f) : dualBarCol);
-                        if (fillW > 0.5f) CompactRenderer.Fill(g, new RectangleF(barRect.X, barRect.Y, fillW, barRect.Height), barColor, 1.25f);
+                    if (verticalStyle == "ring" && !showIcons) {
+                        // Numbers only: digits sit inside the ring, with the charging bolt below them.
+                        float ringR = Math.Min(11.5f, (size.Width - 5f) / 2f);
+                        float ringCx = size.Width / 2f;
+                        float ringCy = y + itemH / 2f;
+                        MicroAnimationEngine.DrawPrecisionRing(g, ringCx, ringCy, ringR, gaugePct, gaugeColor, trackColor, false, 0.0, 0f);
+                        string shortPct = !it.Fresh && !showDimmedPercent ? "—" : (it.Percent.HasValue ? it.Percent.Value.ToString() : "--");
+                        float digitShift = charging ? 3f : 0f;
+                        CompactRenderer.DrawTabularLabel(g, shortPct, new RectangleF(ringCx - ringR, ringCy - 7f - digitShift, ringR * 2f, 14f), shortPct.Length >= 3 ? 8.5f : 9.5f, true, fg, StringAlignment.Center, StringTrimming.None);
+                        if (charging) MicroAnimationEngine.DrawFlatBolt(g, ringCx, ringCy + ringR - 5f, 7f, boltCol);
+                    } else {
+                        float textTop = y;
+                        if (showIcons && verticalStyle == "ring") {
+                            float ringCx = size.Width / 2f;
+                            float ringCy = y + 11.5f;
+                            MicroAnimationEngine.DrawPrecisionRing(g, ringCx, ringCy, 10f, gaugePct, gaugeColor, trackColor, false, 0.0, 0f);
+                            if (charging) MicroAnimationEngine.DrawFlatBolt(g, ringCx, ringCy, 9f, boltCol);
+                            else CompactRenderer.DrawDeviceIcon(g, it.Id, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF(ringCx - 5.5f, ringCy - 5.5f, 11f, 11f), iconFg, !it.Fresh, true, true);
+                            textTop = y + 24f;
+                        } else if (showIcons) {
+                            float iconSize = size.Width < 40f ? 11.5f : 13f;
+                            float iconX = (size.Width - iconSize) / 2f;
+                            CompactRenderer.DrawDeviceIcon(g, it.Id, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF(iconX, y + 2f, iconSize, iconSize), iconFg, !it.Fresh, true);
+                            if (charging) {
+                                float boltSize = 7.5f;
+                                float boltX = Math.Min(size.Width - boltSize - 1.5f, iconX + iconSize - 0.5f);
+                                MicroAnimationEngine.DrawFlatBolt(g, boltX + boltSize / 2f, y + 1f + boltSize / 2f, boltSize, boltCol);
+                            }
+                            textTop = y + 17f;
+                        }
+
+                        float itemFont = (!it.Fresh && !showDimmedPercent) ? Math.Max(8.5f, fontSize - 0.8f) : (pct.Length >= 4 && !showIcons && charging ? Math.Max(8.0f, fontSize - 1.2f) : fontSize);
+                        if (pct.Length >= 4 && size.Width <= 46f) {
+                            itemFont = (charging && !showIcons) ? Math.Min(itemFont, 9.5f) : Math.Min(itemFont, 10.5f);
+                        }
+                        if (!showIcons && charging) {
+                            // Next to the bolt, narrow bars have room for the digits but not the percent sign.
+                            if (size.Width < 32f) pct = pct.TrimEnd('%');
+                            MicroAnimationEngine.DrawFlatBolt(g, 5.5f, textTop + 7.5f, 7.5f, boltCol);
+                            CompactRenderer.DrawTabularLabel(g, pct, new RectangleF(9f, textTop, Math.Max(1f, size.Width - 10f), 16f), itemFont, true, fg, StringAlignment.Center, StringTrimming.None);
+                        } else {
+                            CompactRenderer.DrawTabularLabel(g, pct, new RectangleF(1f, textTop, Math.Max(1f, size.Width - 2f), 16f), itemFont, true, fg, StringAlignment.Center, StringTrimming.None);
+                        }
+
+                        float gaugeW = Math.Max(14f, size.Width - sideMargin * 2f);
+                        if (verticalStyle == "matrix") {
+                            // Whole-pixel cells with 2px gaps stay crisp at 100% and never overflow narrow bars.
+                            float cellW = gaugeW >= 33f ? 3f : 2f;
+                            int ticks = Math.Max(4, Math.Min(10, (int)Math.Floor((gaugeW + 2f) / (cellW + 2f))));
+                            float ticksW = ticks * (cellW + 2f) - 2f;
+                            MicroAnimationEngine.DrawPrecisionTicks(g, (float)Math.Round((size.Width - ticksW) / 2f), y + itemH - 6f, ticksW, 4f, gaugePct, ticks, gaugeColor, trackColor, false, 0.0, 0f);
+                        } else if (verticalStyle != "ring") {
+                            var barRect = new RectangleF(sideMargin, showIcons ? (y + itemH - 5.5f) : (y + itemH - 5f), gaugeW, 2.5f);
+                            CompactRenderer.Fill(g, barRect, trackColor, 1.25f);
+                            float fillW = barRect.Width * gaugePct / 100f;
+                            if (fillW > 0.5f) CompactRenderer.Fill(g, new RectangleF(barRect.X, barRect.Y, fillW, barRect.Height), gaugeColor, 1.25f);
+                        }
                     }
 
                     if (i < items.Count - 1 && size.Width > 14f) {
@@ -3084,7 +3115,7 @@ namespace AtkBatteryTray {
                 if (!vertical && !usePrecisionHorizontal) {
                     microAnim.PaintHorizontalTaskbarPill(g, new RectangleF(0f, 0f, sz.Width, sz.Height), flatStyle, semanticMode, cfg.ShowIcons, currentBackdrop, surfaceMode, cfg.OpacityPercent, nowMs, lastSpotP, lastEventT, cfg.CustomBackgroundColor, cfg.CustomTextColor, effectiveLayoutMode, ebMode, offlineMode);
                 } else {
-                    TaskbarOverlayRenderer.Paint(g, sz, items, cfg.ShowIcons, palette, dark, vertical, currentBackdrop, surfaceMode, cfg.OpacityPercent, semanticMode, cfg.CustomBackgroundColor, cfg.CustomTextColor, offlineMode);
+                    TaskbarOverlayRenderer.Paint(g, sz, items, cfg.ShowIcons, palette, dark, vertical, currentBackdrop, surfaceMode, cfg.OpacityPercent, semanticMode, cfg.CustomBackgroundColor, cfg.CustomTextColor, offlineMode, flatStyle);
                 }
             }, out commitErr);
             if (IsDisposed || Disposing) return;
@@ -3117,7 +3148,7 @@ namespace AtkBatteryTray {
                     if (!vertical && !usePrecisionHorizontal) {
                         microAnim.PaintHorizontalTaskbarPill(g, new RectangleF(0f, 0f, sz.Width, sz.Height), flatStyle, semanticMode, cfg.ShowIcons, currentBackdrop, surfaceMode, cfg.OpacityPercent, nowMs, lastSpotP, lastEventT, cfg.CustomBackgroundColor, cfg.CustomTextColor, effectiveLayoutMode, ebMode, offlineMode);
                     } else {
-                        TaskbarOverlayRenderer.Paint(g, sz, items, cfg.ShowIcons, palette, dark, vertical, currentBackdrop, surfaceMode, cfg.OpacityPercent, semanticMode, cfg.CustomBackgroundColor, cfg.CustomTextColor, offlineMode);
+                        TaskbarOverlayRenderer.Paint(g, sz, items, cfg.ShowIcons, palette, dark, vertical, currentBackdrop, surfaceMode, cfg.OpacityPercent, semanticMode, cfg.CustomBackgroundColor, cfg.CustomTextColor, offlineMode, flatStyle);
                     }
                 }, out retryErr);
                 if (IsDisposed || Disposing) return;
