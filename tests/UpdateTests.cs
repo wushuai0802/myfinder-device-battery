@@ -1321,6 +1321,7 @@ static class UpdateTests {
             TransientDownloadRetry(root);
             SponsorChunkedAndProgressAwareRetryTests(root);
             OrbitP0WatchdogHedgingAndMagicTests(root);
+            OrbitP1MultiOriginProbingAndFailoverTests(root);
             CustomInstallPathValidationAndUi(root);
             ConditionalCatalogAndDynamicSpace(root);
             DanglingJunctionAndReadBytesProtection(root);
@@ -2412,5 +2413,273 @@ static class UpdateTests {
             Check(ServicePointManager.DefaultConnectionLimit>=12,"UpdateHttp.ConfigureTls raises DefaultConnectionLimit to >= 12");
         }
         Console.WriteLine("PASS OrbitP0WatchdogHedgingAndMagicTests: "+(passed-before)+" checks");
+    }
+    sealed class MultiOriginFixture:IChunkedUpdateTransport {
+        readonly byte[] zip,sums,sig;
+        readonly object gate=new object();
+        internal readonly Dictionary<string,string> HostAuthSaw=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        internal readonly Dictionary<string,int> HostZipCalls=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
+        internal readonly Dictionary<string,string> HostEtags=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+        internal readonly HashSet<string> FailTlsHosts=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        internal readonly HashSet<string> NotFoundHosts=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        internal readonly HashSet<string> TamperedSumsHosts=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        internal readonly HashSet<string> Html206Hosts=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        internal readonly HashSet<string> PoisonChunk2Hosts=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        internal readonly Dictionary<string,int> HostSumsDelayMs=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
+        internal readonly Dictionary<string,int> HostP2DelayMs=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
+        internal string DropChunk1OnceOnHost;
+        internal string SlowChunk2FirstOnHost;
+        internal int SlowChunk2DelayMs=350;
+        internal bool SlowChunk2SawFirst;
+        internal bool HedgeUsedDifferentHost;
+        internal string Chunk2FirstHost;
+        internal bool PoisonStillActive=true;
+        internal int TotalVerifyPoisonHits;
+        internal readonly Dictionary<string,byte[]> CustomUrls=new Dictionary<string,byte[]>(StringComparer.OrdinalIgnoreCase);
+        internal MultiOriginFixture(byte[] zip,RSACryptoServiceProvider key,string version){
+            this.zip=zip;
+            string zipName=UpdateTrust.ZipName(version);
+            sums=Encoding.UTF8.GetBytes(Hash(zip)+"  "+zipName+"\r\n");
+            sig=key.SignData(sums,CryptoConfig.MapNameToOID("SHA256"));
+        }
+        void RecordAuth(Uri uri,string tok){
+            lock(gate){
+                if(!String.IsNullOrEmpty(tok))HostAuthSaw[uri.IdnHost]=tok;
+                else if(!HostAuthSaw.ContainsKey(uri.IdnHost))HostAuthSaw[uri.IdnHost]="";
+            }
+        }
+        string EtagFor(string host){
+            lock(gate){
+                string et;
+                if(HostEtags.TryGetValue(host,out et))return et;
+                return "\"etag-"+host+"\"";
+            }
+        }
+        public UpdateResponse Get(Uri uri,CancellationToken token){return Get(uri,null,false,null,token);}
+        public UpdateResponse Get(Uri uri,string ifNoneMatch,bool acceptCompressed,CancellationToken token){return Get(uri,ifNoneMatch,acceptCompressed,null,token);}
+        public UpdateResponse Get(Uri uri,string ifNoneMatch,bool acceptCompressed,string supporterToken,CancellationToken token){
+            RecordAuth(uri,supporterToken);
+            string host=uri.IdnHost;
+            if(FailTlsHosts.Contains(host))throw new WebException("simulated TLS handshake failure",WebExceptionStatus.SecureChannelFailure);
+            byte[] custom;
+            lock(gate){if(CustomUrls.TryGetValue(uri.AbsoluteUri,out custom))return new UpdateResponse(200,new MemoryStream(custom),custom.Length,null,null);}
+            if(NotFoundHosts.Contains(host))return new UpdateResponse(404,new MemoryStream(new byte[0]),0,null,null);
+            int sumsDelay;
+            lock(gate){HostSumsDelayMs.TryGetValue(host,out sumsDelay);}
+            if(sumsDelay>0&&token.WaitHandle.WaitOne(sumsDelay))throw new OperationCanceledException(token);
+            string abs=uri.AbsoluteUri;
+            if(abs.EndsWith("/SHA256SUMS.txt",StringComparison.Ordinal)){
+                byte[] payload=TamperedSumsHosts.Contains(host)?Encoding.UTF8.GetBytes("deadbeef  wrong.zip\r\n"):sums;
+                return new UpdateResponse(200,new MemoryStream(payload),payload.Length,null,null);
+            }
+            if(abs.EndsWith("/SHA256SUMS.txt.sig",StringComparison.Ordinal)){
+                return new UpdateResponse(200,new MemoryStream(sig),sig.Length,null,null);
+            }
+            return ServeFull(uri,0,token);
+        }
+        public UpdateResponse GetRange(Uri uri,long rangeFrom,string ifRange,string supporterToken,bool disableKeepAlive,CancellationToken token){
+            RecordAuth(uri,supporterToken);
+            if(FailTlsHosts.Contains(uri.IdnHost))throw new WebException("simulated TLS handshake failure",WebExceptionStatus.SecureChannelFailure);
+            if(NotFoundHosts.Contains(uri.IdnHost))return new UpdateResponse(404,new MemoryStream(new byte[0]),0,null,null);
+            return ServeFull(uri,rangeFrom,token);
+        }
+        UpdateResponse ServeFull(Uri uri,long offset,CancellationToken token){
+            int s=(int)Math.Max(0,Math.Min(zip.Length,offset));
+            int len=zip.Length-s;
+            byte[] slice=new byte[len];
+            Buffer.BlockCopy(zip,s,slice,0,len);
+            if(s>0)return new UpdateResponse(206,new MemoryStream(slice),len,null,null,null,null,EtagFor(uri.IdnHost),"bytes "+s+"-"+(zip.Length-1)+"/"+zip.Length);
+            return new UpdateResponse(200,new MemoryStream(slice),zip.Length,null,null,null,null,EtagFor(uri.IdnHost),null);
+        }
+        public UpdateResponse GetBoundedRange(Uri uri,long rangeStart,long rangeEnd,string ifRange,string supporterToken,bool disableKeepAlive,CancellationToken token){
+            RecordAuth(uri,supporterToken);
+            string host=uri.IdnHost;
+            if(FailTlsHosts.Contains(host))throw new WebException("simulated TLS handshake failure",WebExceptionStatus.SecureChannelFailure);
+            if(NotFoundHosts.Contains(host))return new UpdateResponse(404,new MemoryStream(new byte[0]),0,null,null);
+            if(Html206Hosts.Contains(host)){
+                byte[] html=Encoding.UTF8.GetBytes("<html>blocked proxy</html>");
+                return new UpdateResponse(206,new MemoryStream(html),html.Length,null,null,null,null,EtagFor(host),"bytes 0-"+(html.Length-1)+"/"+zip.Length);
+            }
+            lock(gate){
+                int cnt;HostZipCalls.TryGetValue(host,out cnt);HostZipCalls[host]=cnt+1;
+                if(DropChunk1OnceOnHost==host&&rangeStart==UpdateNetwork.SponsorChunkSize){
+                    DropChunk1OnceOnHost=null;
+                    throw new IOException("simulated transient drop on "+host);
+                }
+            }
+            string expectedHostEtag=EtagFor(host);
+            if(ifRange!=null&&!String.Equals(ifRange,expectedHostEtag,StringComparison.Ordinal)){
+                // Mimic real CDN mismatching ETag returning 200 instead of 206!
+                return ServeFull(uri,0,token);
+            }
+            int p2Delay;
+            lock(gate){HostP2DelayMs.TryGetValue(host,out p2Delay);}
+            if(rangeStart==0&&rangeEnd<UpdateNetwork.SponsorChunkSize&&p2Delay>0){
+                if(token.WaitHandle.WaitOne(p2Delay))throw new OperationCanceledException(token);
+            }
+            bool slowThis=false;
+            lock(gate){
+                if(rangeStart==UpdateNetwork.SponsorChunkSize*2){
+                    if(!String.IsNullOrEmpty(SlowChunk2FirstOnHost)&&!SlowChunk2SawFirst&&(SlowChunk2FirstOnHost=="*"||host==SlowChunk2FirstOnHost)){
+                        SlowChunk2SawFirst=true;Chunk2FirstHost=host;slowThis=true;
+                    }else if(Chunk2FirstHost!=null&&!String.Equals(host,Chunk2FirstHost,StringComparison.Ordinal)){
+                        HedgeUsedDifferentHost=true;
+                    }
+                }
+            }
+            int s=(int)rangeStart;
+            int e=(int)Math.Min(zip.Length-1,rangeEnd);
+            int len=e-s+1;
+            byte[] slice=new byte[len];
+            Buffer.BlockCopy(zip,s,slice,0,len);
+            if(PoisonStillActive&&rangeEnd>=UpdateNetwork.SponsorChunkSize-1&&PoisonChunk2Hosts.Contains(host)){
+                if(slice.Length>128){slice[128]^=0xFF;lock(gate)TotalVerifyPoisonHits++;}
+            }
+            Stream body=slowThis?(Stream)new BlockingWatchdogStream(slice,65536,SlowChunk2DelayMs,-1,token):new MemoryStream(slice);
+            return new UpdateResponse(206,body,len,null,null,null,null,expectedHostEtag,"bytes "+s+"-"+e+"/"+zip.Length);
+        }
+    }
+    static void OrbitP1MultiOriginProbingAndFailoverTests(string root){
+        int before=passed;
+        UpdateNetwork.ResetDynamicGhProxiesForTests();
+        try{
+            using(var rsa=new RSACryptoServiceProvider(2048)){
+                rsa.PersistKeyInCsp=false;
+                string pub=rsa.ToXmlString(false);
+                string installDir=Path.Combine(root,"p1-install");
+                Directory.CreateDirectory(installDir);
+                string coffeeTok=SignTestSupporterToken(rsa,"{\"v\":1,\"app\":\""+UpdateTrust.AppId+"\",\"nick\":\"P1测试\",\"badge\":\"coffee\",\"tier\":\"coffee\"}");
+                byte[] zip65=LargeZip("2.1.5",6500000);
+                string zipName=UpdateTrust.ZipName("2.1.5");
+
+                // 1) CheckManifestV2 automatically fails over from fb.ugnas.cc (TLS failure) to myfinder-fb.pages.dev and loads gh_proxies
+                string manifestJson="{\"schema\":2,\"app_id\":\""+UpdateTrust.AppId+"\",\"key_id\":\"primary\",\"seq\":99,\"published_at_utc\":\"2026-12-25T00:00:00Z\",\"expires_at_utc\":\"2027-06-25T00:00:00Z\",\"gh_proxies\":[\"https://edgeone.gh-proxy.org/\",\"https://alt-mirror.example.com/\"],\"mirrors\":[{\"id\":\"quark\",\"label\":\"夸克网盘\",\"url\":\"https://pan.quark.cn/s/830cd77d3acc\"}],\"channels\":{\"stable\":{\"version\":\"2.1.5\",\"published_at_utc\":\"2026-12-25T00:00:00Z\",\"sponsor_package\":{\"zip_size\":"+zip65.Length+",\"sums_size\":114,\"sig_size\":256}}}}";
+                byte[] mBytes=Encoding.UTF8.GetBytes(manifestJson);
+                byte[] mSig=rsa.SignData(mBytes,CryptoConfig.MapNameToOID("SHA256"));
+                string envelope="{\"schema\":1,\"manifest_b64\":\""+Convert.ToBase64String(mBytes)+"\",\"sig_b64\":\""+Convert.ToBase64String(mSig)+"\"}";
+                var mFx=new MultiOriginFixture(zip65,rsa,"2.1.5");
+                mFx.FailTlsHosts.Add("fb.ugnas.cc");
+                mFx.CustomUrls[UpdateTrust.MirrorManifestSignedPagesUrl]=Encoding.UTF8.GetBytes(envelope);
+                var checker=new UpdateChecker(mFx,Path.Combine(root,"p1-manifest-state.json"),"2.1.0",new DateTime(2026,12,25,1,0,0,DateTimeKind.Utc)){PreferCloudManifest=true,ManifestPublicKeyOverride=pub,UtcNowOverride=new DateTime(2026,12,25,1,5,0,DateTimeKind.Utc)};
+                var rel=checker.Check(false,true,new DateTime(2026,12,25,1,5,0,DateTimeKind.Utc));
+                Check(rel!=null&&rel.Version=="2.1.5"&&rel.GhProxies!=null&&rel.GhProxies.Length==2&&rel.GhProxies[1]=="https://alt-mirror.example.com/",
+                    "CheckManifestV2 fails over from fb.ugnas.cc TLS error to myfinder-fb.pages.dev and loads gh_proxies");
+                Check(UpdateNetwork.IsAllowedGhProxyAssetUri(new Uri("https://alt-mirror.example.com/"+UpdateTrust.Repository+"/releases/download/v2.1.5/"+zipName),false),
+                    "manifest-signed gh_proxy URL is accepted only for exact release asset");
+                Check(!UpdateNetwork.IsAllowedGhProxyAssetUri(new Uri("https://alt-mirror.example.com/https://evil.example.com/x.zip"),false),
+                    "gh_proxy URL targeting arbitrary host is strictly rejected");
+                Check(!UpdateNetwork.IsAllowedSponsorEndpoint(new Uri("https://alt-mirror.example.com/"+UpdateTrust.Repository+"/releases/download/v2.1.5/"+zipName),false),
+                    "gh_proxy URL is never treated as sponsor endpoint (zero credential leakage)");
+                // Invalid gh_proxy entries rejected
+                Throws<InvalidDataException>(()=>UpdateManifestV2Validator.ValidateGhProxies(new[]{"http://insecure.example.com/"}),"http gh_proxy rejected");
+                Throws<InvalidDataException>(()=>UpdateManifestV2Validator.ValidateGhProxies(new[]{"https://fb.ugnas.cc/"}),"own sponsor host rejected as gh_proxy");
+                Throws<InvalidDataException>(()=>UpdateManifestV2Validator.ValidateGhProxies(new[]{"https://127.0.0.1/"}),"IP gh_proxy rejected");
+                Throws<InvalidDataException>(()=>UpdateManifestV2Validator.ValidateGhProxies(new[]{"https://proxy.example.com/sub/"}),"subpath gh_proxy rejected");
+                UpdateNetwork.ResetDynamicGhProxiesForTests();
+
+                // 2) SupporterHttpHelper fails over from fb.ugnas.cc to myfinder-fb.pages.dev on null/502
+                var seenUrls=new List<string>();
+                SupporterHttpHelper.RetryDelayMs=0;
+                System.Net.WebExceptionStatus? st;string et;
+                var supResp=SupporterHttpHelper.SendJsonPost(UpdateTrust.SupporterActivateUrl,"{}",2000,1024,"test",delegate(string u,string b){
+                    seenUrls.Add(u);
+                    if(u.StartsWith("https://fb.ugnas.cc/",StringComparison.OrdinalIgnoreCase))return new SupporterActivationHttpResponse(502,"bad gateway");
+                    return new SupporterActivationHttpResponse(200,"{\"ok\":true}");
+                },out st,out et);
+                Check(supResp!=null&&supResp.StatusCode==200&&seenUrls.Count==2&&seenUrls[1].StartsWith("https://myfinder-fb.pages.dev/",StringComparison.OrdinalIgnoreCase),
+                    "SupporterHttpHelper fails over from fb.ugnas.cc (502) to myfinder-fb.pages.dev (200)");
+
+                // 3) 8-origin candidate pool strictly isolates supporter credentials to own 2 CF origins only
+                var pool8=UpdateNetwork.BuildCandidateOrigins("2.1.5",zipName,null,true,true);
+                Check(pool8.Length==8,"default full candidate pool contains 8 heterogeneous origins");
+                int authCount=0,zeroAuthCount=0;
+                for(int i=0;i<pool8.Length;i++){
+                    if(pool8[i].SendSupporterAuth){
+                        authCount++;
+                        Check(pool8[i].Id=="cf-main"||pool8[i].Id=="cf-pages","only own CF origins allow supporter auth: "+pool8[i].Id);
+                    }else{
+                        zeroAuthCount++;
+                        Check(String.Equals(pool8[i].AssetUri.IdnHost,"github.com",StringComparison.OrdinalIgnoreCase)||pool8[i].IsThirdPartyProxy,"zero-auth origin is GitHub or gh_proxy: "+pool8[i].Id);
+                    }
+                }
+                Check(authCount==2&&zeroAuthCount==6,"8-origin pool splits cleanly into 2 auth origins + 6 zero-auth origins");
+
+                // 4) Two-phase probing eliminates TLS-fail, 404, tampered sums, fake HTML 206, and ranks fast-bandwidth ahead of low-latency narrow-bandwidth
+                var pFx=new MultiOriginFixture(zip65,rsa,"2.1.5");
+                pFx.FailTlsHosts.Add("fb.ugnas.cc");
+                pFx.NotFoundHosts.Add("cdn.gh-proxy.org");
+                pFx.TamperedSumsHosts.Add("hk.gh-proxy.org");
+                pFx.Html206Hosts.Add("edgeone.gh-proxy.org");
+                pFx.HostSumsDelayMs["myfinder-fb.pages.dev"]=1;
+                pFx.HostP2DelayMs["myfinder-fb.pages.dev"]=220; // low latency, narrow bandwidth
+                pFx.HostSumsDelayMs["github.com"]=60;
+                pFx.HostP2DelayMs["github.com"]=10; // higher latency, highest bandwidth
+                pFx.HostSumsDelayMs["gh-proxy.org"]=30;
+                pFx.HostP2DelayMs["gh-proxy.org"]=80;
+                pFx.HostSumsDelayMs["gh-proxy.com"]=35;
+                pFx.HostP2DelayMs["gh-proxy.com"]=90;
+                var probePolicy=new UpdateWatchdogPolicy{ProbePhase1RouteTimeoutMs=1500,ProbePhase1TotalTimeoutMs=2500,ProbePhase2RouteTimeoutMs=1500,ProbePhase2TotalTimeoutMs=2500,ProbeMinElapsedMs=15};
+                var probed=UpdateMultiOriginProber.Probe(pFx,pool8,zipName,pub,coffeeTok,zip65.Length,probePolicy,CancellationToken.None);
+                Check(probed!=null&&probed.RankedRoutes.Length==4,"two-phase probe eliminates 4 bad origins and keeps 4 healthy origins (got "+(probed==null?0:probed.RankedRoutes.Length)+")");
+                Check(probed.RankedRoutes[0].Id=="gh-direct","measured high-bandwidth origin ranks ahead of low-latency narrow-bandwidth origin (top="+probed.RankedRoutes[0].Id+")");
+                Check(!String.IsNullOrEmpty(pFx.HostAuthSaw["myfinder-fb.pages.dev"]),"own CF Pages origin received supporter token");
+                foreach(string zHost in new[]{"github.com","gh-proxy.org","gh-proxy.com","hk.gh-proxy.org","cdn.gh-proxy.org","edgeone.gh-proxy.org"}){
+                    string saw="";pFx.HostAuthSaw.TryGetValue(zHost,out saw);
+                    Check(String.IsNullOrEmpty(saw),"zero-auth host never received supporter token: "+zHost);
+                }
+
+                // 5) Multi-origin chunked download handles distinct CDN ETags, transient chunk drop cooldown failover, and cross-origin tail hedging
+                var cFx=new MultiOriginFixture(zip65,rsa,"2.1.5");
+                cFx.FailTlsHosts.Add("fb.ugnas.cc");
+                cFx.HostEtags["myfinder-fb.pages.dev"]="\"etag-cf\"";
+                cFx.HostEtags["github.com"]="\"etag-gh\"";
+                cFx.HostEtags["gh-proxy.org"]="\"etag-ghp\"";
+                cFx.DropChunk1OnceOnHost="myfinder-fb.pages.dev";
+                cFx.SlowChunk2FirstOnHost="*";
+                cFx.SlowChunk2DelayMs=400;
+                var multiRoutes=new[]{
+                    new UpdateOriginRoute("cf-pages",new Uri(UpdateTrust.SponsorAssetPagesUrl("2.1.5",zipName)),new Uri(UpdateTrust.SponsorAssetPagesUrl("2.1.5","SHA256SUMS.txt")),new Uri(UpdateTrust.SponsorAssetPagesUrl("2.1.5","SHA256SUMS.txt.sig")),true,false){SupportsRange=true,TotalSize=zip65.Length,ETag="\"etag-cf\""},
+                    new UpdateOriginRoute("gh-direct",new Uri(UpdateTrust.GitHubAssetUrl("2.1.5",zipName)),new Uri(UpdateTrust.GitHubAssetUrl("2.1.5","SHA256SUMS.txt")),new Uri(UpdateTrust.GitHubAssetUrl("2.1.5","SHA256SUMS.txt.sig")),false,false){SupportsRange=true,TotalSize=zip65.Length,ETag="\"etag-gh\""},
+                    new UpdateOriginRoute("ghp-gh-proxy.org",new Uri(UpdateTrust.GhProxyAssetUrl("https://gh-proxy.org/","2.1.5",zipName)),new Uri(UpdateTrust.GhProxyAssetUrl("https://gh-proxy.org/","2.1.5","SHA256SUMS.txt")),new Uri(UpdateTrust.GhProxyAssetUrl("https://gh-proxy.org/","2.1.5","SHA256SUMS.txt.sig")),false,true){SupportsRange=true,TotalSize=zip65.Length,ETag="\"etag-ghp\""}
+                };
+                string mDir=Path.Combine(root,"p1-multi-chunk");Directory.CreateDirectory(mDir);
+                string mPart=Path.Combine(mDir,zipName+".part");
+                var hedgePol=new UpdateWatchdogPolicy{PollIntervalMs=40,NoDataTimeoutMs=5000,LowSpeedGraceMs=60000,TailHedgeDelayMs=120,HedgePollIntervalMs=30,RouteCooldownMs=2000,ProgressSampleIntervalMs=40};
+                bool mOk=UpdateNetwork.DownloadChunkedMultiOrigin(cFx,multiRoutes,mPart,mPart+".meta",Hash(zip65).Substring(0,16),UpdateTrust.MaxDownloadBytes,CancellationToken.None,null,coffeeTok,3,0,hedgePol,null);
+                Check(mOk&&Hash(File.ReadAllBytes(mPart))==Hash(zip65),"multi-origin chunked download with distinct ETags produces exact SHA-256");
+                Check(cFx.HedgeUsedDifferentHost,"tail-chunk hedge raced on a different healthy origin");
+                Check(cFx.HostZipCalls.Count>=2,"multiple origins contributed chunks concurrently");
+
+                // 6) Poisoned third-party proxy chunk triggers SHA-256 failure, wipes .part, and self-heals strictly via trusted origins
+                var poisonFx=new MultiOriginFixture(zip65,rsa,"2.1.5");
+                poisonFx.FailTlsHosts.Add("fb.ugnas.cc");
+                poisonFx.NotFoundHosts.Add("cdn.gh-proxy.org");
+                poisonFx.NotFoundHosts.Add("hk.gh-proxy.org");
+                poisonFx.NotFoundHosts.Add("edgeone.gh-proxy.org");
+                poisonFx.NotFoundHosts.Add("gh-proxy.org");
+                poisonFx.PoisonChunk2Hosts.Add("gh-proxy.com");
+                // Make gh-proxy.com fastest so it gets selected into the active range pool and poisons chunk 2
+                poisonFx.HostSumsDelayMs["gh-proxy.com"]=1;poisonFx.HostP2DelayMs["gh-proxy.com"]=5;
+                poisonFx.HostSumsDelayMs["myfinder-fb.pages.dev"]=20;poisonFx.HostP2DelayMs["myfinder-fb.pages.dev"]=50;
+                poisonFx.HostSumsDelayMs["github.com"]=25;poisonFx.HostP2DelayMs["github.com"]=60;
+                var poisonInst=new Installer();
+                var poisonPipe=new UpdateDownload(poisonFx,poisonInst,"2.1.0",installDir,Path.Combine(root,"p1-poison")){
+                    SupporterToken=coffeeTok,TransientRetryCount=2,TransientRetryDelayMs=0,EnableMultiOrigin=true,WatchdogPolicy=probePolicy
+                };
+                var poisonRel=new UpdateRelease{
+                    Tag="v2.1.5",Prerelease=false,CloudMirrorOnly=true,SponsorDirectAvailable=true,CloudMirrors=UpdateCloudMirrors.All,
+                    Assets=new[]{
+                        new UpdateAsset{Name=zipName,Size=zip65.Length,Url=UpdateTrust.SponsorAssetUrl("2.1.5",zipName)},
+                        new UpdateAsset{Name="SHA256SUMS.txt",Size=114,Url=UpdateTrust.SponsorAssetUrl("2.1.5","SHA256SUMS.txt")},
+                        new UpdateAsset{Name="SHA256SUMS.txt.sig",Size=256,Url=UpdateTrust.SponsorAssetUrl("2.1.5","SHA256SUMS.txt.sig")}
+                    }
+                };
+                poisonPipe.InstallForTests(poisonRel,CancellationToken.None,null,pub);
+                Check(poisonInst.Starts==1&&poisonFx.TotalVerifyPoisonHits>=1,"poisoned proxy chunk is caught by SHA-256 and self-heals via trusted-only retry (hits="+poisonFx.TotalVerifyPoisonHits+")");
+            }
+        }finally{
+            UpdateNetwork.ResetDynamicGhProxiesForTests();
+        }
+        Console.WriteLine("PASS OrbitP1MultiOriginProbingAndFailoverTests: "+(passed-before)+" checks");
     }
 }

@@ -1607,78 +1607,107 @@ namespace AtkBattery {
                 ||status==System.Net.WebExceptionStatus.TrustFailure;
         }
 
+        internal static bool IsTransientHttpCode(int statusCode) {
+            return statusCode==502||statusCode==503||statusCode==504||statusCode==520||statusCode==521||statusCode==522||statusCode==523||statusCode==524;
+        }
+
         internal static SupporterActivationHttpResponse SendJsonPost(string url,string jsonBody,int timeoutMs,int maxResponseBytes,string diagnosticScope,Func<string,string,SupporterActivationHttpResponse> transportOverride,out System.Net.WebExceptionStatus? lastNetStatus,out string lastErrorType) {
             lastNetStatus=null;
             lastErrorType=null;
             UpdateHttp.ConfigureTls();
             byte[] payload=Encoding.UTF8.GetBytes(jsonBody??"{}");
-            for(int attempt=0;attempt<=DefaultMaxTransientRetries;attempt++) {
-                try {
-                    if(transportOverride!=null) {
-                        var overridden=transportOverride(url,jsonBody);
-                        if(overridden!=null)return overridden;
-                        return null;
-                    }
-                    var req=(System.Net.HttpWebRequest)System.Net.WebRequest.Create(url);
-                    req.Method="POST";
-                    req.Timeout=timeoutMs;
-                    req.ReadWriteTimeout=timeoutMs;
-                    req.AllowAutoRedirect=false;
-                    req.UserAgent="MyFinderDeviceBattery/"+AppRuntime.Version;
-                    req.UseDefaultCredentials=false;
-                    req.Credentials=null;
-                    req.AutomaticDecompression=System.Net.DecompressionMethods.None;
-                    req.ServicePoint.Expect100Continue=false;
-                    if(attempt>0)req.KeepAlive=false;
-                    req.ContentType="application/json; charset=utf-8";
-                    req.Accept="application/json";
-                    req.ContentLength=payload.Length;
-                    using(var reqStream=req.GetRequestStream()) {
-                        reqStream.Write(payload,0,payload.Length);
-                    }
-                    using(var resp=(System.Net.HttpWebResponse)req.GetResponse()) {
-                        return new SupporterActivationHttpResponse((int)resp.StatusCode,ReadBoundedText(resp.GetResponseStream(),maxResponseBytes));
-                    }
-                }catch(System.Net.WebException wex) {
-                    var errResp=wex.Response as System.Net.HttpWebResponse;
-                    if(errResp!=null) {
-                        using(errResp) {
-                            return new SupporterActivationHttpResponse((int)errResp.StatusCode,ReadBoundedText(errResp.GetResponseStream(),maxResponseBytes));
+            string[] routes=UpdateTrust.ResolveSupporterFailoverUrls(url);
+            SupporterActivationHttpResponse lastTransientHttp=null;
+            for(int r=0;r<routes.Length;r++) {
+                string targetUrl=routes[r];
+                bool hasNextRoute=r+1<routes.Length;
+                int maxAttempts=hasNextRoute?1:DefaultMaxTransientRetries;
+                for(int attempt=0;attempt<=maxAttempts;attempt++) {
+                    try {
+                        if(transportOverride!=null) {
+                            var overridden=transportOverride(targetUrl,jsonBody);
+                            if(overridden==null) {
+                                if(hasNextRoute)break;
+                                return null;
+                            }
+                            if(hasNextRoute&&IsTransientHttpCode(overridden.StatusCode)) {
+                                lastTransientHttp=overridden;
+                                break;
+                            }
+                            return overridden;
                         }
+                        var req=(System.Net.HttpWebRequest)System.Net.WebRequest.Create(targetUrl);
+                        req.Method="POST";
+                        req.Timeout=timeoutMs;
+                        req.ReadWriteTimeout=timeoutMs;
+                        req.AllowAutoRedirect=false;
+                        req.UserAgent="MyFinderDeviceBattery/"+AppRuntime.Version;
+                        req.UseDefaultCredentials=false;
+                        req.Credentials=null;
+                        req.AutomaticDecompression=System.Net.DecompressionMethods.None;
+                        req.ServicePoint.Expect100Continue=false;
+                        if(attempt>0||r>0)req.KeepAlive=false;
+                        req.ContentType="application/json; charset=utf-8";
+                        req.Accept="application/json";
+                        req.ContentLength=payload.Length;
+                        using(var reqStream=req.GetRequestStream()) {
+                            reqStream.Write(payload,0,payload.Length);
+                        }
+                        using(var resp=(System.Net.HttpWebResponse)req.GetResponse()) {
+                            return new SupporterActivationHttpResponse((int)resp.StatusCode,ReadBoundedText(resp.GetResponseStream(),maxResponseBytes));
+                        }
+                    }catch(System.Net.WebException wex) {
+                        var errResp=wex.Response as System.Net.HttpWebResponse;
+                        if(errResp!=null) {
+                            using(errResp) {
+                                var httpRes=new SupporterActivationHttpResponse((int)errResp.StatusCode,ReadBoundedText(errResp.GetResponseStream(),maxResponseBytes));
+                                if(hasNextRoute&&IsTransientHttpCode(httpRes.StatusCode)) {
+                                    lastTransientHttp=httpRes;
+                                    SafeDiagnostic.Transition(diagnosticScope,"http_failover:"+httpRes.StatusCode+":r"+r);
+                                    break;
+                                }
+                                return httpRes;
+                            }
+                        }
+                        lastNetStatus=wex.Status;
+                        lastErrorType=wex.GetType().Name;
+                        SafeDiagnostic.Transition(diagnosticScope,"net_err:"+wex.Status+":r"+r+":a"+attempt);
+                        if(!IsTransientStatus(wex.Status))return null;
+                        if(attempt>=maxAttempts) {
+                            if(hasNextRoute)break;
+                            return lastTransientHttp;
+                        }
+                        int waitMs=retryDelayMs*(attempt+1);
+                        if(waitMs>0)System.Threading.Thread.Sleep(waitMs);
+                    }catch(Exception ex) {
+                        lastErrorType=ex.GetType().Name;
+                        SafeDiagnostic.Transition(diagnosticScope,"http_err:"+ex.GetType().Name+":r"+r+":a"+attempt);
+                        if(hasNextRoute)break;
+                        return lastTransientHttp;
                     }
-                    lastNetStatus=wex.Status;
-                    lastErrorType=wex.GetType().Name;
-                    SafeDiagnostic.Transition(diagnosticScope,"net_err:"+wex.Status+":a"+attempt);
-                    if(!IsTransientStatus(wex.Status)||attempt>=DefaultMaxTransientRetries)return null;
-                    int waitMs=retryDelayMs*(attempt+1);
-                    if(waitMs>0)System.Threading.Thread.Sleep(waitMs);
-                }catch(Exception ex) {
-                    lastErrorType=ex.GetType().Name;
-                    SafeDiagnostic.Transition(diagnosticScope,"http_err:"+ex.GetType().Name+":a"+attempt);
-                    return null;
                 }
             }
-            return null;
+            return lastTransientHttp;
         }
 
         internal static string FormatNetworkError(string serviceLabel,System.Net.WebExceptionStatus? status,string errorType) {
             if(!status.HasValue) {
-                return "无法连接"+serviceLabel+"（fb.ugnas.cc），请检查网络后重试。";
+                return "无法连接"+serviceLabel+"（fb.ugnas.cc / myfinder-fb.pages.dev），请检查网络后重试。";
             }
             var st=status.Value;
             if(st==System.Net.WebExceptionStatus.SecureChannelFailure||st==System.Net.WebExceptionStatus.TrustFailure) {
-                return "无法与"+serviceLabel+"（fb.ugnas.cc）建立安全连接（TLS 握手失败），请检查系统时间或代理/安全软件 HTTPS 扫描设置后重试。";
+                return "无法与"+serviceLabel+"（fb.ugnas.cc / myfinder-fb.pages.dev）建立安全连接（TLS 握手失败），请检查系统时间或代理/安全软件 HTTPS 扫描设置后重试。";
             }
             if(st==System.Net.WebExceptionStatus.Timeout) {
-                return "连接"+serviceLabel+"（fb.ugnas.cc）超时，请检查当前网络后重试。";
+                return "连接"+serviceLabel+"（fb.ugnas.cc / myfinder-fb.pages.dev）超时，请检查当前网络后重试。";
             }
             if(st==System.Net.WebExceptionStatus.NameResolutionFailure) {
-                return "无法解析"+serviceLabel+"域名（fb.ugnas.cc），请检查 DNS 或网络连接后重试。";
+                return "无法解析"+serviceLabel+"域名（fb.ugnas.cc / myfinder-fb.pages.dev），请检查 DNS 或网络连接后重试。";
             }
             if(st==System.Net.WebExceptionStatus.ProxyNameResolutionFailure) {
-                return "系统代理异常，无法访问"+serviceLabel+"（fb.ugnas.cc），请检查代理设置后重试。";
+                return "系统代理异常，无法访问"+serviceLabel+"（fb.ugnas.cc / myfinder-fb.pages.dev），请检查代理设置后重试。";
             }
-            return "无法连接"+serviceLabel+"（fb.ugnas.cc，状态："+st+"），请检查网络后重试。";
+            return "无法连接"+serviceLabel+"（fb.ugnas.cc / myfinder-fb.pages.dev，状态："+st+"），请检查网络后重试。";
         }
 
         static string ReadBoundedText(Stream stream,int maxResponseBytes) {

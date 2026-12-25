@@ -43,6 +43,15 @@ namespace AtkBattery {
         internal int SpeedWindowMs=2500;
         internal int SpeedMinSpanMs=200;
         internal int MaxAttemptsPerChunk=2;
+        internal int RouteCooldownMs=4000;
+        internal int ProbePhase1RouteTimeoutMs=5500;
+        internal int ProbePhase1TotalTimeoutMs=7000;
+        internal int ProbePhase2RouteTimeoutMs=4000;
+        internal int ProbePhase2TotalTimeoutMs=5000;
+        internal int ProbePhase2MaxRoutes=5;
+        internal long ProbeRangeBytes=262144L;
+        internal long ProbeMinMeasuredBytes=32768L;
+        internal int ProbeMinElapsedMs=15;
     }
     internal struct UpdateTransferTelemetry {
         internal readonly long Bytes,Total,BytesPerSecond;
@@ -285,21 +294,141 @@ namespace AtkBattery {
                 ||statusText.Contains("连接更新服务失败");
         }
     }
+    internal sealed class UpdateOriginRoute {
+        internal readonly string Id;
+        internal readonly Uri AssetUri;
+        internal readonly Uri SumsUri;
+        internal readonly Uri SigUri;
+        internal readonly bool SendSupporterAuth;
+        internal readonly bool IsThirdPartyProxy;
+        internal string ETag;
+        internal long TotalSize;
+        internal bool SupportsRange;
+        internal bool Disabled;
+        internal long LatencyMs;
+        internal long MeasuredBytesPerSec;
+        internal long CooldownUntilMs;
+        internal UpdateOriginRoute(string id,Uri assetUri,Uri sumsUri,Uri sigUri,bool sendSupporterAuth,bool isThirdPartyProxy){
+            Id=id;AssetUri=assetUri;SumsUri=sumsUri;SigUri=sigUri;
+            SendSupporterAuth=sendSupporterAuth;IsThirdPartyProxy=isThirdPartyProxy;
+        }
+    }
     internal static class UpdateNetwork {
         static readonly HashSet<string> DownloadHosts=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"github.com","objects.githubusercontent.com","release-assets.githubusercontent.com"};
+        static readonly object ghProxyGate=new object();
+        static string[] dynamicGhProxyPrefixes=new string[0];
+        internal static void RegisterDynamicGhProxies(string[] proxies){
+            if(proxies==null||proxies.Length==0)return;
+            lock(ghProxyGate){
+                var list=new List<string>();
+                var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                for(int i=0;i<proxies.Length&&list.Count<UpdateTrust.MaxGhProxies;i++){
+                    string clean=UpdateTrust.NormalizeGhProxyPrefix(proxies[i]);
+                    if(!String.IsNullOrEmpty(clean)&&seen.Add(clean))list.Add(clean);
+                }
+                dynamicGhProxyPrefixes=list.ToArray();
+            }
+        }
+        internal static void ResetDynamicGhProxiesForTests(){
+            lock(ghProxyGate){dynamicGhProxyPrefixes=new string[0];}
+        }
+        static string[] GetAllowedGhProxyPrefixes(){
+            var list=new List<string>();
+            var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for(int i=0;i<UpdateTrust.DefaultGhProxyPrefixes.Length;i++){
+                string p=UpdateTrust.DefaultGhProxyPrefixes[i];
+                if(seen.Add(p))list.Add(p);
+            }
+            lock(ghProxyGate){
+                for(int i=0;i<dynamicGhProxyPrefixes.Length;i++){
+                    string p=dynamicGhProxyPrefixes[i];
+                    if(seen.Add(p))list.Add(p);
+                }
+            }
+            return list.ToArray();
+        }
+        internal static bool IsAllowedGhProxyAssetUri(Uri uri,bool redirect){
+            if(redirect||uri==null||!uri.IsAbsoluteUri||uri.Scheme!=Uri.UriSchemeHttps||uri.Port!=443||uri.UserInfo.Length!=0||uri.Fragment.Length!=0||uri.Query.Length!=0)return false;
+            string absolute=uri.AbsoluteUri;
+            if(absolute.IndexOf("..",StringComparison.Ordinal)>=0||absolute.IndexOf('\\')>=0||absolute.IndexOf('%')>=0)return false;
+            string[] prefixes=GetAllowedGhProxyPrefixes();
+            string matchedPrefix=null;
+            for(int i=0;i<prefixes.Length;i++){
+                if(absolute.StartsWith(prefixes[i],StringComparison.OrdinalIgnoreCase)){matchedPrefix=prefixes[i];break;}
+            }
+            if(matchedPrefix==null)return false;
+            string target=absolute.Substring(matchedPrefix.Length);
+            string expectedBase=UpdateTrust.Repository+"/releases/download/v";
+            if(!target.StartsWith(expectedBase,StringComparison.Ordinal))return false;
+            string rest=target.Substring(expectedBase.Length);
+            int slash=rest.IndexOf('/');
+            if(slash<=0||slash==rest.Length-1||rest.IndexOf('/',slash+1)>=0)return false;
+            string version=rest.Substring(0,slash);
+            string fileName=rest.Substring(slash+1);
+            UpdateVersion parsed;
+            if(!UpdateVersion.TryParse(version,out parsed)||!String.Equals(parsed.ToString(),version,StringComparison.Ordinal))return false;
+            return String.Equals(fileName,UpdateTrust.ZipName(version),StringComparison.Ordinal)
+                ||String.Equals(fileName,"SHA256SUMS.txt",StringComparison.Ordinal)
+                ||String.Equals(fileName,"SHA256SUMS.txt.sig",StringComparison.Ordinal);
+        }
+        internal static UpdateOriginRoute[] BuildCandidateOrigins(string version,string zipName,string[] customGhProxies,bool includeThirdPartyProxies,bool includeSponsorOrigins){
+            var routes=new List<UpdateOriginRoute>();
+            if(includeSponsorOrigins){
+                routes.Add(new UpdateOriginRoute(
+                    "cf-main",
+                    new Uri(UpdateTrust.SponsorAssetUrl(version,zipName)),
+                    new Uri(UpdateTrust.SponsorAssetUrl(version,"SHA256SUMS.txt")),
+                    new Uri(UpdateTrust.SponsorAssetUrl(version,"SHA256SUMS.txt.sig")),
+                    true,false));
+                routes.Add(new UpdateOriginRoute(
+                    "cf-pages",
+                    new Uri(UpdateTrust.SponsorAssetPagesUrl(version,zipName)),
+                    new Uri(UpdateTrust.SponsorAssetPagesUrl(version,"SHA256SUMS.txt")),
+                    new Uri(UpdateTrust.SponsorAssetPagesUrl(version,"SHA256SUMS.txt.sig")),
+                    true,false));
+            }
+            routes.Add(new UpdateOriginRoute(
+                "gh-direct",
+                new Uri(UpdateTrust.GitHubAssetUrl(version,zipName)),
+                new Uri(UpdateTrust.GitHubAssetUrl(version,"SHA256SUMS.txt")),
+                new Uri(UpdateTrust.GitHubAssetUrl(version,"SHA256SUMS.txt.sig")),
+                false,false));
+            if(includeThirdPartyProxies){
+                string[] src=(customGhProxies!=null&&customGhProxies.Length>0)?customGhProxies:UpdateTrust.DefaultGhProxyPrefixes;
+                var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                for(int i=0;i<src.Length&&routes.Count<12;i++){
+                    string clean=UpdateTrust.NormalizeGhProxyPrefix(src[i]);
+                    if(String.IsNullOrEmpty(clean)||!seen.Add(clean))continue;
+                    string host=new Uri(clean).IdnHost;
+                    routes.Add(new UpdateOriginRoute(
+                        "ghp-"+host,
+                        new Uri(UpdateTrust.GhProxyAssetUrl(clean,version,zipName)),
+                        new Uri(UpdateTrust.GhProxyAssetUrl(clean,version,"SHA256SUMS.txt")),
+                        new Uri(UpdateTrust.GhProxyAssetUrl(clean,version,"SHA256SUMS.txt.sig")),
+                        false,true));
+                }
+            }
+            return routes.ToArray();
+        }
         static bool IsAllowedManifestEndpoint(Uri uri,bool redirect){
             if(redirect||uri==null)return false;
             return String.Equals(uri.AbsoluteUri,UpdateTrust.MirrorManifestUrl,StringComparison.Ordinal)
                 ||String.Equals(uri.AbsoluteUri,UpdateTrust.MirrorManifestSigUrl,StringComparison.Ordinal)
-                ||String.Equals(uri.AbsoluteUri,UpdateTrust.MirrorManifestSignedUrl,StringComparison.Ordinal);
+                ||String.Equals(uri.AbsoluteUri,UpdateTrust.MirrorManifestSignedUrl,StringComparison.Ordinal)
+                ||String.Equals(uri.AbsoluteUri,UpdateTrust.MirrorManifestPagesUrl,StringComparison.Ordinal)
+                ||String.Equals(uri.AbsoluteUri,UpdateTrust.MirrorManifestSigPagesUrl,StringComparison.Ordinal)
+                ||String.Equals(uri.AbsoluteUri,UpdateTrust.MirrorManifestSignedPagesUrl,StringComparison.Ordinal);
         }
         internal static bool IsAllowedSponsorEndpoint(Uri uri,bool redirect){
             if(redirect||uri==null||!uri.IsAbsoluteUri||uri.Scheme!=Uri.UriSchemeHttps||uri.Port!=443||uri.UserInfo.Length!=0||uri.Fragment.Length!=0)return false;
-            if(!String.Equals(uri.IdnHost,"fb.ugnas.cc",StringComparison.OrdinalIgnoreCase))return false;
             string absolute=uri.AbsoluteUri;
-            if(!absolute.StartsWith(UpdateTrust.SponsorDownloadPrefix,StringComparison.Ordinal))return false;
+            string matchedPrefix=null;
+            for(int i=0;i<UpdateTrust.AllowedSponsorPrefixes.Length;i++){
+                if(absolute.StartsWith(UpdateTrust.AllowedSponsorPrefixes[i],StringComparison.Ordinal)){matchedPrefix=UpdateTrust.AllowedSponsorPrefixes[i];break;}
+            }
+            if(matchedPrefix==null)return false;
             if(absolute.IndexOf("..",StringComparison.Ordinal)>=0||absolute.IndexOf('\\')>=0||absolute.IndexOf('%')>=0)return false;
-            string rest=absolute.Substring(UpdateTrust.SponsorDownloadPrefix.Length);
+            string rest=absolute.Substring(matchedPrefix.Length);
             int slash=rest.IndexOf('/');
             if(slash<=0||slash==rest.Length-1||rest.IndexOf('/',slash+1)>=0)return false;
             string version=rest.Substring(0,slash);
@@ -311,7 +440,7 @@ namespace AtkBattery {
                 ||String.Equals(fileName,"SHA256SUMS.txt.sig",StringComparison.Ordinal);
         }
         internal static void ValidateUri(Uri uri,bool redirect){
-            if(uri==null||!uri.IsAbsoluteUri||uri.Scheme!=Uri.UriSchemeHttps||uri.Port!=443||uri.UserInfo.Length!=0||uri.Fragment.Length!=0||!(DownloadHosts.Contains(uri.IdnHost)||(!redirect&&uri.AbsoluteUri.StartsWith(UpdateTrust.ApiUrl,StringComparison.Ordinal)&&uri.Host=="api.github.com")||IsAllowedManifestEndpoint(uri,redirect)||IsAllowedSponsorEndpoint(uri,redirect)))throw new InvalidDataException("Update URL or redirect is not allowed.");
+            if(uri==null||!uri.IsAbsoluteUri||uri.Scheme!=Uri.UriSchemeHttps||uri.Port!=443||uri.UserInfo.Length!=0||uri.Fragment.Length!=0||!(DownloadHosts.Contains(uri.IdnHost)||(!redirect&&uri.AbsoluteUri.StartsWith(UpdateTrust.ApiUrl,StringComparison.Ordinal)&&uri.Host=="api.github.com")||IsAllowedManifestEndpoint(uri,redirect)||IsAllowedSponsorEndpoint(uri,redirect)||IsAllowedGhProxyAssetUri(uri,redirect)))throw new InvalidDataException("Update URL or redirect is not allowed.");
         }
         internal static byte[] Fetch(IUpdateTransport transport,Uri uri,long limit,CancellationToken token,Action<long,long> progress,Func<TimeSpan> clock=null,string supporterToken=null){bool unusedNotModified;string unusedEtag;using(var output=new MemoryStream()){Transfer(transport,uri,output,limit,token,progress,false,clock,null,false,supporterToken,out unusedNotModified,out unusedEtag);return output.ToArray();}}
         internal static byte[] FetchConditional(IUpdateTransport transport,Uri uri,long limit,string ifNoneMatch,CancellationToken token,out bool notModified,out string etag,Func<TimeSpan> clock=null){using(var output=new MemoryStream()){Transfer(transport,uri,output,limit,token,null,false,clock,ifNoneMatch,true,null,out notModified,out etag);return notModified?null:output.ToArray();}}
@@ -1002,6 +1131,388 @@ namespace AtkBattery {
             try{if(File.Exists(chunksPath))File.Delete(chunksPath);}catch(IOException ex){SafeDiagnostic.Transition("updates","chunks_del_fin:"+ex.GetType().Name);}
             return true;
         }
+        sealed class MultiChunkAttempt {
+            internal readonly int ChunkIndex;
+            internal readonly UpdateOriginRoute Route;
+            internal readonly bool IsHedge;
+            internal readonly long StartMs;
+            internal readonly UpdateAttemptWatchdog Watchdog;
+            internal long BytesRead;
+            internal bool Active=true;
+            internal MultiChunkAttempt(int chunkIndex,UpdateOriginRoute route,bool isHedge,long startMs,UpdateAttemptWatchdog watchdog){
+                ChunkIndex=chunkIndex;Route=route;IsHedge=isHedge;StartMs=startMs;Watchdog=watchdog;
+            }
+        }
+        internal static bool DownloadChunkedMultiOrigin(
+            IChunkedUpdateTransport transport,
+            IList<UpdateOriginRoute> allRoutes,
+            string partFilePath,
+            string metaPath,
+            string expectedHashTag,
+            long limit,
+            CancellationToken token,
+            Action<long,long> progress,
+            string supporterToken,
+            int chunkRetryCount,
+            int retryDelayMs,
+            UpdateWatchdogPolicy watchdogPolicy=null,
+            Action<UpdateTransferTelemetry> telemetryProgress=null){
+            if(transport==null)throw new ArgumentNullException("transport");
+            if(allRoutes==null||allRoutes.Count==0)return false;
+            var policy=watchdogPolicy??UpdateWatchdogPolicy.Default;
+            var rangePool=new List<UpdateOriginRoute>();
+            long consensusSize=0;
+            for(int i=0;i<allRoutes.Count;i++){
+                var r=allRoutes[i];
+                if(r==null||r.Disabled||!r.SupportsRange||r.TotalSize<=0||r.TotalSize>limit)continue;
+                if(consensusSize==0)consensusSize=r.TotalSize;
+                if(r.TotalSize==consensusSize)rangePool.Add(r);
+            }
+            if(rangePool.Count==0||consensusSize<SponsorMinChunkedSize)return false;
+
+            string chunksPath=ChunksMetaPath(partFilePath);
+            string savedEtag=null;long totalSize=consensusSize;long chunkSize=SponsorChunkSize;
+            var done=new HashSet<int>();
+            bool hasState=TryLoadChunkState(chunksPath,expectedHashTag,out savedEtag,out totalSize,out chunkSize,out done);
+            if(!hasState||totalSize!=consensusSize||!File.Exists(partFilePath)){
+                done.Clear();totalSize=consensusSize;chunkSize=SponsorChunkSize;
+                try{
+                    using(var fs=new FileStream(partFilePath,FileMode.Create,FileAccess.Write,FileShare.None)){
+                        fs.SetLength(totalSize);
+                        fs.Flush();
+                    }
+                    WritePartMeta(metaPath,expectedHashTag,rangePool[0].ETag);
+                    SaveChunkState(chunksPath,expectedHashTag,rangePool[0].ETag,totalSize,chunkSize,done);
+                }catch(IOException){return false;}
+            }else{
+                try{if(new FileInfo(partFilePath).Length!=totalSize)return false;}catch(IOException){return false;}
+            }
+
+            int totalChunks=(int)((totalSize+chunkSize-1)/chunkSize);
+            var pending=new Queue<int>();
+            long completedBytes=0;
+            for(int i=0;i<totalChunks;i++){
+                long s=i*chunkSize;
+                long e=Math.Min(totalSize-1,s+chunkSize-1);
+                if(done.Contains(i))completedBytes+=(e-s+1);
+                else pending.Enqueue(i);
+            }
+            if(pending.Count==0){
+                try{if(File.Exists(chunksPath))File.Delete(chunksPath);}catch(IOException ex){SafeDiagnostic.Transition("updates","chunks_del_m_done:"+ex.GetType().Name);}
+                return true;
+            }
+
+            var speedWindow=new UpdateSpeedWindow(policy.SpeedWindowMs,policy.SpeedMinSpanMs);
+            var transferWatch=Stopwatch.StartNew();
+            long maxReported=completedBytes;
+            Action<long,long,int> emitProgress=delegate(long bytes,long total,int activeStreams){
+                if(bytes<maxReported)bytes=maxReported;
+                if(total>0&&bytes>total)bytes=total;
+                maxReported=bytes;
+                long bps=speedWindow.Sample(transferWatch.ElapsedMilliseconds,bytes);
+                if(telemetryProgress!=null)telemetryProgress(new UpdateTransferTelemetry(bytes,total,bps,Math.Max(1,activeStreams)));
+                if(progress!=null)progress(bytes,total);
+            };
+            if(completedBytes>0&&(progress!=null||telemetryProgress!=null))emitProgress(completedBytes,totalSize,1);
+
+            object queueGate=new object();
+            object fileGate=new object();
+            var committedDone=new HashSet<int>(done);
+            var inFlight=new Dictionary<int,List<MultiChunkAttempt>>();
+            var committing=new HashSet<int>();
+            var chunkRetryCounts=new Dictionary<int,int>();
+            int rrCursor=0;
+            bool fallbackToSingle=false;
+            bool hedgeDisabled=false;
+            Exception fatalEx=null;
+            int maxChunkRetries=Math.Max(0,chunkRetryCount);
+            int maxAttemptsPerChunk=Math.Max(1,policy.MaxAttemptsPerChunk);
+
+            Func<string,long,UpdateOriginRoute> pickRoute=delegate(string avoidRouteId,long nowMs){
+                int n=rangePool.Count;
+                int start=rrCursor;
+                UpdateOriginRoute fallbackAvoid=null;
+                UpdateOriginRoute soonestCooldown=null;
+                int enabledCount=0;
+                for(int k=0;k<n;k++){
+                    int ri=(start+k)%n;
+                    var cand=rangePool[ri];
+                    if(cand.Disabled)continue;
+                    enabledCount++;
+                    if(cand.CooldownUntilMs>nowMs){
+                        if(soonestCooldown==null||cand.CooldownUntilMs<soonestCooldown.CooldownUntilMs)soonestCooldown=cand;
+                        continue;
+                    }
+                    if(avoidRouteId!=null&&String.Equals(cand.Id,avoidRouteId,StringComparison.Ordinal)){
+                        if(fallbackAvoid==null)fallbackAvoid=cand;
+                        continue;
+                    }
+                    rrCursor=(ri+1)%n;
+                    return cand;
+                }
+                if(fallbackAvoid!=null)return fallbackAvoid;
+                if(enabledCount==0)return null;
+                return soonestCooldown;
+            };
+
+            Action sampleAggregated=delegate(){
+                long totalNow;int activeStreams=0;
+                lock(queueGate){
+                    if(fallbackToSingle||fatalEx!=null)return;
+                    long inflightMax=0;
+                    foreach(var kv in inFlight){
+                        if(done.Contains(kv.Key))continue;
+                        long best=0;var attempts=kv.Value;
+                        for(int i=0;i<attempts.Count;i++){
+                            var a=attempts[i];
+                            if(a.Active)activeStreams++;
+                            long br=Interlocked.Read(ref a.BytesRead);
+                            if(br>best)best=br;
+                        }
+                        inflightMax+=best;
+                    }
+                    totalNow=Math.Min(totalSize,Math.Max(maxReported,completedBytes+inflightMax));
+                    maxReported=totalNow;
+                }
+                if(progress!=null||telemetryProgress!=null)emitProgress(totalNow,totalSize,activeStreams);
+            };
+
+            using(var linkedCts=CancellationTokenSource.CreateLinkedTokenSource(token))
+            using(var progressTimer=(progress!=null||telemetryProgress!=null)&&policy.ProgressSampleIntervalMs>0?new Timer(delegate{sampleAggregated();},null,policy.ProgressSampleIntervalMs,policy.ProgressSampleIntervalMs):null){
+                int workerCount=Math.Min(SponsorMaxConcurrency,Math.Max(2,pending.Count));
+                var workers=new Thread[workerCount];
+                for(int w=0;w<workerCount;w++){
+                    workers[w]=new Thread(delegate(){
+                        while(true){
+                            int idx=-1;
+                            bool isHedge=false;
+                            bool shouldWait=false;
+                            UpdateOriginRoute chosenRoute=null;
+                            MultiChunkAttempt attempt=null;
+                            UpdateAttemptWatchdog watchdog=null;
+                            long nowMs=transferWatch.ElapsedMilliseconds;
+                            lock(queueGate){
+                                if(fallbackToSingle||fatalEx!=null||linkedCts.IsCancellationRequested||done.Count>=totalChunks)return;
+                                if(pending.Count>0){
+                                    chosenRoute=pickRoute(null,nowMs);
+                                    if(chosenRoute==null){fallbackToSingle=true;linkedCts.Cancel();return;}
+                                    idx=pending.Dequeue();
+                                    isHedge=false;
+                                }else if(!hedgeDisabled&&policy.TailHedgeDelayMs>=0&&maxAttemptsPerChunk>1){
+                                    long oldestStart=Int64.MaxValue;
+                                    string firstRouteId=null;
+                                    foreach(var kv in inFlight){
+                                        int cIdx=kv.Key;
+                                        if(done.Contains(cIdx)||committing.Contains(cIdx))continue;
+                                        var list=kv.Value;
+                                        if(list.Count==0||list.Count>=maxAttemptsPerChunk)continue;
+                                        long firstStart=list[0].StartMs;
+                                        if(nowMs-firstStart>=policy.TailHedgeDelayMs&&firstStart<oldestStart){
+                                            oldestStart=firstStart;
+                                            idx=cIdx;
+                                            firstRouteId=list[0].Route.Id;
+                                        }
+                                    }
+                                    if(idx>=0){
+                                        chosenRoute=pickRoute(firstRouteId,nowMs);
+                                        if(chosenRoute==null){idx=-1;shouldWait=true;}
+                                        else isHedge=true;
+                                    }else shouldWait=true;
+                                }else if(inFlight.Count>0||committing.Count>0){
+                                    shouldWait=true;
+                                }else{
+                                    return;
+                                }
+                                if(idx>=0){
+                                    watchdog=new UpdateAttemptWatchdog(linkedCts.Token,policy);
+                                    attempt=new MultiChunkAttempt(idx,chosenRoute,isHedge,nowMs,watchdog);
+                                    List<MultiChunkAttempt> list;
+                                    if(!inFlight.TryGetValue(idx,out list)){list=new List<MultiChunkAttempt>();inFlight[idx]=list;}
+                                    list.Add(attempt);
+                                    if(isHedge)SafeDiagnostic.Transition("updates","mchunk_"+idx+"_hedge_"+chosenRoute.Id);
+                                }
+                            }
+                            if(shouldWait){
+                                int waitMs=Math.Max(20,policy.HedgePollIntervalMs);
+                                if(linkedCts.Token.WaitHandle.WaitOne(waitMs))return;
+                                continue;
+                            }
+
+                            long cStart=idx*chunkSize;
+                            long cEnd=Math.Min(totalSize-1,cStart+chunkSize-1);
+                            long expectedLen=cEnd-cStart+1;
+                            bool attemptOwnsCommit=false;
+                            bool routeDisableOnError=false;
+                            try{
+                                long coolWait=0;
+                                lock(queueGate){if(chosenRoute.CooldownUntilMs>nowMs)coolWait=Math.Min(policy.RouteCooldownMs,chosenRoute.CooldownUntilMs-nowMs);}
+                                if(coolWait>0&&linkedCts.Token.WaitHandle.WaitOne((int)coolWait))return;
+
+                                byte[] buf=null;
+                                Uri cur=chosenRoute.AssetUri;
+                                for(int redirects=0;;redirects++){
+                                    watchdog.Token.ThrowIfCancellationRequested();ValidateUri(cur,redirects!=0);
+                                    bool sendAuth=redirects==0&&chosenRoute.SendSupporterAuth&&!String.IsNullOrWhiteSpace(supporterToken)&&IsAllowedSponsorEndpoint(cur,false);
+                                    string routeEtag=chosenRoute.ETag;
+                                    using(var resp=transport.GetBoundedRange(cur,cStart,cEnd,routeEtag,sendAuth?supporterToken:null,isHedge,watchdog.Token)){
+                                        watchdog.Token.ThrowIfCancellationRequested();
+                                        if(resp==null)throw new IOException("Empty update response.");
+                                        if(resp.Status==301||resp.Status==302||resp.Status==303||resp.Status==307||resp.Status==308){
+                                            Uri next;if(redirects>=5||String.IsNullOrEmpty(resp.Location)||!Uri.TryCreate(cur,resp.Location,out next))throw new InvalidDataException("Invalid update redirect.");ValidateUri(next,true);cur=next;continue;
+                                        }
+                                        if(resp.Status==429){
+                                            lock(queueGate){
+                                                hedgeDisabled=true;
+                                                chosenRoute.CooldownUntilMs=transferWatch.ElapsedMilliseconds+Math.Max(1000,policy.RouteCooldownMs);
+                                            }
+                                            long raSec;
+                                            if(IsHardQuota429(resp,out raSec)&&raSec>10){
+                                                lock(queueGate){chosenRoute.Disabled=true;}
+                                            }
+                                            throw new UpdateHttpFailure(resp.Status,resp.RetryAfter,resp.RateLimitRemaining,resp.RateLimitReset);
+                                        }
+                                        if(resp.Status==200||resp.Status==403||resp.Status==404||resp.Status==416){
+                                            routeDisableOnError=true;
+                                            throw new UpdateHttpFailure(resp.Status,resp.RetryAfter,resp.RateLimitRemaining,resp.RateLimitReset);
+                                        }
+                                        if(resp.Status!=206)throw new UpdateHttpFailure(resp.Status,resp.RetryAfter,resp.RateLimitRemaining,resp.RateLimitReset);
+                                        if(routeEtag!=null&&UpdateHttp.IsSafeETag(resp.ETag)&&!IsSameETag(routeEtag,resp.ETag)){
+                                            routeDisableOnError=true;
+                                            throw new InvalidDataException("Route ETag changed mid-transfer.");
+                                        }
+                                        long rs,re,rt;
+                                        if(!TryParseContentRange(resp.ContentRange,out rs,out re,out rt)||rs!=cStart||re!=cEnd||rt!=totalSize){
+                                            routeDisableOnError=true;
+                                            throw new InvalidDataException("Route returned mismatched Content-Range.");
+                                        }
+                                        if(resp.Body==null)throw new IOException("Empty update response body.");
+                                        var zipHeader=new ZipHeaderVerifier();
+                                        buf=new byte[expectedLen];
+                                        int pos=0;
+                                        while(pos<buf.Length){
+                                            watchdog.Token.ThrowIfCancellationRequested();
+                                            int read=resp.Body.Read(buf,pos,buf.Length-pos);
+                                            watchdog.Token.ThrowIfCancellationRequested();
+                                            if(read==0)throw new IOException("Truncated chunk download.");
+                                            if(idx==0)zipHeader.Check(buf,pos,read);
+                                            pos+=read;
+                                            Interlocked.Exchange(ref attempt.BytesRead,pos);
+                                            watchdog.RecordProgress(pos);
+                                        }
+                                        break;
+                                    }
+                                }
+
+                                List<MultiChunkAttempt> losers=null;
+                                lock(queueGate){
+                                    if(done.Contains(idx)||committing.Contains(idx)||fallbackToSingle||fatalEx!=null||linkedCts.IsCancellationRequested)return;
+                                    committing.Add(idx);
+                                    attemptOwnsCommit=true;
+                                    List<MultiChunkAttempt> activeList;
+                                    if(inFlight.TryGetValue(idx,out activeList)){
+                                        for(int i=0;i<activeList.Count;i++){
+                                            if(!ReferenceEquals(activeList[i],attempt)){
+                                                if(losers==null)losers=new List<MultiChunkAttempt>();
+                                                losers.Add(activeList[i]);
+                                            }
+                                        }
+                                    }
+                                }
+                                if(losers!=null){
+                                    for(int i=0;i<losers.Count;i++)losers[i].Watchdog.AbortAsHedgedLoser();
+                                }
+                                lock(fileGate){
+                                    linkedCts.Token.ThrowIfCancellationRequested();
+                                    using(var output=new FileStream(partFilePath,FileMode.Open,FileAccess.Write,FileShare.None)){
+                                        output.Seek(cStart,SeekOrigin.Begin);
+                                        output.Write(buf,0,buf.Length);
+                                        output.Flush();
+                                    }
+                                    committedDone.Add(idx);
+                                    SaveChunkState(chunksPath,expectedHashTag,rangePool[0].ETag,totalSize,chunkSize,committedDone);
+                                }
+                                lock(queueGate){
+                                    committing.Remove(idx);
+                                    attemptOwnsCommit=false;
+                                    done.Add(idx);
+                                    inFlight.Remove(idx);
+                                    completedBytes+=buf.Length;
+                                    if(completedBytes>maxReported)maxReported=completedBytes;
+                                }
+                                if(progress!=null||telemetryProgress!=null)sampleAggregated();
+                            }catch(Exception ex){
+                                if(watchdog.WasAbortedByHedge)return;
+                                if(token.IsCancellationRequested){
+                                    lock(queueGate){if(fatalEx==null)fatalEx=new OperationCanceledException(token);}
+                                    return;
+                                }
+                                if(linkedCts.IsCancellationRequested)return;
+                                Exception effective=watchdog.MapExceptionIfWatchdog(ex)??ex;
+                                lock(queueGate){
+                                    if(attemptOwnsCommit){committing.Remove(idx);attemptOwnsCommit=false;}
+                                    attempt.Active=false;
+                                    if(routeDisableOnError){
+                                        chosenRoute.Disabled=true;
+                                        SafeDiagnostic.Transition("updates","route_disabled:"+chosenRoute.Id);
+                                    }else{
+                                        chosenRoute.CooldownUntilMs=transferWatch.ElapsedMilliseconds+Math.Max(500,policy.RouteCooldownMs);
+                                        SafeDiagnostic.Transition("updates","route_cooldown:"+chosenRoute.Id);
+                                    }
+                                    List<MultiChunkAttempt> list;
+                                    bool otherStillActive=false;
+                                    if(inFlight.TryGetValue(idx,out list)){
+                                        list.Remove(attempt);
+                                        otherStillActive=list.Count>0;
+                                        if(list.Count==0)inFlight.Remove(idx);
+                                    }
+                                    if(done.Contains(idx)||committing.Contains(idx)||otherStillActive)return;
+
+                                    bool anyRouteLeft=false;
+                                    for(int ri=0;ri<rangePool.Count;ri++)if(!rangePool[ri].Disabled){anyRouteLeft=true;break;}
+                                    int usedRetries;
+                                    chunkRetryCounts.TryGetValue(idx,out usedRetries);
+                                    int budget=Math.Max(maxChunkRetries,rangePool.Count*2);
+                                    if(!anyRouteLeft||usedRetries>=budget){
+                                        fallbackToSingle=true;
+                                        linkedCts.Cancel();
+                                        return;
+                                    }
+                                    // Invalid PK on chunk 0 from a proxy disables only that proxy; on trusted source we also fall back cleanly.
+                                    chunkRetryCounts[idx]=usedRetries+1;
+                                    pending.Enqueue(idx);
+                                }
+                                if(retryDelayMs>0&&!routeDisableOnError){
+                                    if(linkedCts.Token.WaitHandle.WaitOne(Math.Min(400,retryDelayMs)))return;
+                                }
+                            }finally{
+                                lock(queueGate){
+                                    if(attemptOwnsCommit)committing.Remove(idx);
+                                    attempt.Active=false;
+                                    List<MultiChunkAttempt> list;
+                                    if(inFlight.TryGetValue(idx,out list)){
+                                        list.Remove(attempt);
+                                        if(list.Count==0)inFlight.Remove(idx);
+                                    }
+                                }
+                                watchdog.Dispose();
+                            }
+                        }
+                    });
+                    workers[w].IsBackground=true;
+                    workers[w].Start();
+                }
+                for(int w=0;w<workerCount;w++)workers[w].Join();
+            }
+
+            token.ThrowIfCancellationRequested();
+            if(fallbackToSingle||done.Count!=totalChunks){
+                TruncatePartToContiguousPrefix(partFilePath,metaPath,chunksPath,expectedHashTag,rangePool[0].ETag,totalSize,chunkSize,done);
+                return false;
+            }
+            if(fatalEx!=null)throw fatalEx;
+            try{if(File.Exists(chunksPath))File.Delete(chunksPath);}catch(IOException ex){SafeDiagnostic.Transition("updates","chunks_del_m_fin:"+ex.GetType().Name);}
+            return true;
+        }
         internal static void DownloadResumable(IUpdateTransport transport,Uri uri,string partFilePath,string metaPath,string expectedHashTag,long limit,bool disableKeepAlive,CancellationToken token,Action<long,long> progress,Func<TimeSpan> clock=null,string supporterToken=null,UpdateWatchdogPolicy watchdogPolicy=null,Action<UpdateTransferTelemetry> telemetryProgress=null,bool requireZipMagic=false){
             if(transport==null)throw new ArgumentNullException("transport");
             if(String.IsNullOrEmpty(partFilePath))throw new ArgumentNullException("partFilePath");
@@ -1228,7 +1739,8 @@ namespace AtkBattery {
         [DataMember(EmitDefaultValue=false)] public string ManifestETag;
         [DataMember(EmitDefaultValue=false)] public CloudMirrorLink[] CloudMirrors;
         [DataMember(EmitDefaultValue=false)] public string CloudNotice;
-        [OnDeserializing] void Defaults(StreamingContext context){LastCheckUtc=NotBeforeUtc=CatalogNotBeforeUtc=AssetNotBeforeUtc=ApiNotBeforeUtc=DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);CatalogFailureCount=AssetFailureCount=0;ManifestSeq=0;CatalogBackoffSource=AssetBackoffSource=CatalogETag=CatalogEndpoint=WebCatalogETag=WebCatalogEndpoint=ManifestETag=CloudNotice=null;CloudMirrors=null;}
+        [DataMember(EmitDefaultValue=false)] public string[] GhProxies;
+        [OnDeserializing] void Defaults(StreamingContext context){LastCheckUtc=NotBeforeUtc=CatalogNotBeforeUtc=AssetNotBeforeUtc=ApiNotBeforeUtc=DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);CatalogFailureCount=AssetFailureCount=0;ManifestSeq=0;CatalogBackoffSource=AssetBackoffSource=CatalogETag=CatalogEndpoint=WebCatalogETag=WebCatalogEndpoint=ManifestETag=CloudNotice=null;CloudMirrors=null;GhProxies=null;}
     }
     internal static class UpdateSchedule {
         internal static readonly TimeSpan NormalInterval=TimeSpan.FromHours(6);
@@ -1264,6 +1776,16 @@ namespace AtkBattery {
                 SafeDiagnostic.Transition("updates","cached_mirrors_invalid:"+ex.GetType().Name);
             }
             return UpdateCloudMirrors.All;
+        }}}
+        internal string[] ActiveGhProxies {get{lock(gate){
+            try{
+                if(state.GhProxies!=null&&state.GhProxies.Length>0){
+                    return UpdateManifestV2Validator.ValidateGhProxies(state.GhProxies);
+                }
+            }catch(Exception ex){
+                SafeDiagnostic.Transition("updates","cached_gh_proxies_invalid:"+ex.GetType().Name);
+            }
+            return UpdateTrust.DefaultGhProxyPrefixes;
         }}}
         static bool IsBidiControl(char c){
             return c=='\u061C'||c=='\u200E'||c=='\u200F'||(c>='\u202A'&&c<='\u202E')||(c>='\u2066'&&c<='\u2069');
@@ -1472,6 +1994,37 @@ namespace AtkBattery {
             return null;
         }
         internal int ManifestMismatchRetryDelayMs=1500;
+        UpdateManifestV2 FetchAndVerifyManifestFromEndpoint(string signedUrl,string rawUrl,string sigUrl,long minSeq,string priorETag,DateTime now,CancellationToken token,out string nextETag,out bool notModified){
+            nextETag=null;notModified=false;
+            byte[] bytes=null;byte[] sigBytes=null;bool usedSignedBundle=false;
+            try{
+                byte[] bundleBytes=UpdateNetwork.FetchConditional(transport,new Uri(signedUrl),UpdateManifestV2Validator.MaxSignedEnvelopeBytes,priorETag,token,out notModified,out nextETag);
+                if(notModified)return null;
+                if(UpdateManifestV2Validator.TryUnpackSignedEnvelope(bundleBytes,out bytes,out sigBytes)){
+                    usedSignedBundle=true;
+                }
+            }catch(UpdateHttpFailure bundleErr){
+                if(bundleErr.Status!=404)throw;
+                bytes=null;sigBytes=null;
+            }
+            if(usedSignedBundle){
+                return UpdateManifestV2Validator.VerifyAndParse(bytes,sigBytes,minSeq,ManifestPublicKeyOverride,UtcNowOverride??now);
+            }
+            bytes=UpdateNetwork.FetchConditional(transport,new Uri(rawUrl),UpdateManifestV2Validator.MaxManifestBytes,priorETag,token,out notModified,out nextETag);
+            if(notModified)return null;
+            sigBytes=UpdateNetwork.Fetch(transport,new Uri(sigUrl),UpdateManifestV2Validator.MaxSignatureBytes,token,null);
+            try{
+                return UpdateManifestV2Validator.VerifyAndParse(bytes,sigBytes,minSeq,ManifestPublicKeyOverride,UtcNowOverride??now);
+            }catch(InvalidDataException){
+                int retryMs=Math.Max(0,ManifestMismatchRetryDelayMs);
+                if(retryMs>0&&token.WaitHandle.WaitOne(retryMs))throw new OperationCanceledException(token);
+                bool retryNotMod;string retryETag;
+                bytes=UpdateNetwork.FetchConditional(transport,new Uri(rawUrl),UpdateManifestV2Validator.MaxManifestBytes,null,token,out retryNotMod,out retryETag);
+                nextETag=retryETag;
+                sigBytes=UpdateNetwork.Fetch(transport,new Uri(sigUrl),UpdateManifestV2Validator.MaxSignatureBytes,token,null);
+                return UpdateManifestV2Validator.VerifyAndParse(bytes,sigBytes,minSeq,ManifestPublicKeyOverride,UtcNowOverride??now);
+            }
+        }
         UpdateRelease CheckManifestV2(bool? betas,DateTime now,bool earlyRetry,CancellationToken token){
             try{
                 long minSeq;string priorETag;
@@ -1479,50 +2032,43 @@ namespace AtkBattery {
                     minSeq=Math.Max(0,state.ManifestSeq);
                     priorETag=UpdateHttp.IsSafeETag(state.ManifestETag)?state.ManifestETag:null;
                 }
-                bool notModified;string nextETag=null;
-                byte[] bytes=null;byte[] sigBytes=null;bool usedSignedBundle=false;
-                try{
-                    byte[] bundleBytes=UpdateNetwork.FetchConditional(transport,new Uri(UpdateTrust.MirrorManifestSignedUrl),UpdateManifestV2Validator.MaxSignedEnvelopeBytes,priorETag,token,out notModified,out nextETag);
-                    if(notModified){
-                        lock(gate){
-                            if(UpdateHttp.IsSafeETag(nextETag))state.ManifestETag=nextETag.Trim();
-                            Clear(UpdateBackoffScope.Catalog);
-                            Save();
-                        }
-                        ErrorCode=null;return CachedRelease;
-                    }
-                    if(UpdateManifestV2Validator.TryUnpackSignedEnvelope(bundleBytes,out bytes,out sigBytes)){
-                        usedSignedBundle=true;
-                    }
-                }catch(UpdateHttpFailure bundleErr){
-                    if(bundleErr.Status!=404)throw;
-                    bytes=null;sigBytes=null;
-                }
-                UpdateManifestV2 manifest;
-                if(usedSignedBundle){
-                    manifest=UpdateManifestV2Validator.VerifyAndParse(bytes,sigBytes,minSeq,ManifestPublicKeyOverride,UtcNowOverride??now);
-                }else{
-                    bytes=UpdateNetwork.FetchConditional(transport,new Uri(UpdateTrust.MirrorManifestUrl),UpdateManifestV2Validator.MaxManifestBytes,priorETag,token,out notModified,out nextETag);
-                    if(notModified){
-                        lock(gate){
-                            if(UpdateHttp.IsSafeETag(nextETag))state.ManifestETag=nextETag.Trim();
-                            Clear(UpdateBackoffScope.Catalog);
-                            Save();
-                        }
-                        ErrorCode=null;return CachedRelease;
-                    }
-                    sigBytes=UpdateNetwork.Fetch(transport,new Uri(UpdateTrust.MirrorManifestSigUrl),UpdateManifestV2Validator.MaxSignatureBytes,token,null);
+                string[][] endpoints={
+                    new[]{UpdateTrust.MirrorManifestSignedUrl,UpdateTrust.MirrorManifestUrl,UpdateTrust.MirrorManifestSigUrl},
+                    new[]{UpdateTrust.MirrorManifestSignedPagesUrl,UpdateTrust.MirrorManifestPagesUrl,UpdateTrust.MirrorManifestSigPagesUrl}
+                };
+                UpdateManifestV2 manifest=null;
+                string nextETag=null;
+                bool notModified=false;
+                Exception lastFailoverEx=null;
+                for(int ep=0;ep<endpoints.Length;ep++){
                     try{
-                        manifest=UpdateManifestV2Validator.VerifyAndParse(bytes,sigBytes,minSeq,ManifestPublicKeyOverride,UtcNowOverride??now);
+                        string epETag=ep==0?priorETag:null;
+                        manifest=FetchAndVerifyManifestFromEndpoint(endpoints[ep][0],endpoints[ep][1],endpoints[ep][2],minSeq,epETag,now,token,out nextETag,out notModified);
+                        lastFailoverEx=null;
+                        break;
+                    }catch(OperationCanceledException){
+                        throw;
                     }catch(InvalidDataException){
-                        int retryMs=Math.Max(0,ManifestMismatchRetryDelayMs);
-                        if(retryMs>0&&token.WaitHandle.WaitOne(retryMs))throw new OperationCanceledException(token);
-                        bool retryNotMod;string retryETag;
-                        bytes=UpdateNetwork.FetchConditional(transport,new Uri(UpdateTrust.MirrorManifestUrl),UpdateManifestV2Validator.MaxManifestBytes,null,token,out retryNotMod,out retryETag);
-                        nextETag=retryETag;
-                        sigBytes=UpdateNetwork.Fetch(transport,new Uri(UpdateTrust.MirrorManifestSigUrl),UpdateManifestV2Validator.MaxSignatureBytes,token,null);
-                        manifest=UpdateManifestV2Validator.VerifyAndParse(bytes,sigBytes,minSeq,ManifestPublicKeyOverride,UtcNowOverride??now);
+                        throw;
+                    }catch(UpdateHttpFailure httpEx){
+                        lastFailoverEx=httpEx;
+                        bool canFailover=ep+1<endpoints.Length&&(UpdateDownload.IsTransientHttpStatus(httpEx.Status)||httpEx.Status==404);
+                        if(!canFailover)throw;
+                        SafeDiagnostic.Transition("updates","manifest_failover_ep"+(ep+1)+":http_"+httpEx.Status);
+                    }catch(Exception netEx){
+                        lastFailoverEx=netEx;
+                        if(ep+1>=endpoints.Length)throw;
+                        SafeDiagnostic.Transition("updates","manifest_failover_ep"+(ep+1)+":"+netEx.GetType().Name);
                     }
+                }
+                if(lastFailoverEx!=null)throw lastFailoverEx;
+                if(notModified){
+                    lock(gate){
+                        if(UpdateHttp.IsSafeETag(nextETag))state.ManifestETag=nextETag.Trim();
+                        Clear(UpdateBackoffScope.Catalog);
+                        Save();
+                    }
+                    ErrorCode=null;return CachedRelease;
                 }
                 var releases=UpdateManifestV2Validator.ToReleases(manifest);
                 UpdateRelease candidate;
@@ -1532,21 +2078,24 @@ namespace AtkBattery {
                     globalMirrors=(candidate!=null&&candidate.CloudMirrors!=null&&candidate.CloudMirrors.Length>0)?candidate.CloudMirrors:releases[0].CloudMirrors;
                 }
                 string cleanNotice=SanitizeCloudNotice(manifest.Notice);
+                string[] validGhProxies=UpdateManifestV2Validator.ValidateGhProxies(manifest.GhProxies);
+                if(validGhProxies.Length>0)UpdateNetwork.RegisterDynamicGhProxies(validGhProxies);
                 lock(gate){
                     if(candidate!=null&&String.Equals(candidate.Version,state.SkippedVersion,StringComparison.Ordinal)){
                         candidate=UpdateCatalog.Select(releases,current,state.SkippedVersion,betas);
                     }
                     var prevRelease=state.AvailableRelease;long prevSeq=state.ManifestSeq;string prevETag=state.ManifestETag;
-                    var prevMirrors=state.CloudMirrors;string prevNotice=state.CloudNotice;
+                    var prevMirrors=state.CloudMirrors;string prevNotice=state.CloudNotice;var prevGhProxies=state.GhProxies;
                     state.AvailableRelease=candidate;
                     state.ManifestSeq=Math.Max(state.ManifestSeq,manifest.Seq);
                     state.ManifestETag=UpdateHttp.IsSafeETag(nextETag)?nextETag.Trim():null;
                     if(globalMirrors!=null&&globalMirrors.Length>0)state.CloudMirrors=globalMirrors;
                     state.CloudNotice=cleanNotice;
+                    state.GhProxies=validGhProxies.Length>0?validGhProxies:null;
                     Clear(UpdateBackoffScope.Catalog);
                     try{Save();}catch{
                         state.AvailableRelease=prevRelease;state.ManifestSeq=prevSeq;state.ManifestETag=prevETag;
-                        state.CloudMirrors=prevMirrors;state.CloudNotice=prevNotice;
+                        state.CloudMirrors=prevMirrors;state.CloudNotice=prevNotice;state.GhProxies=prevGhProxies;
                         throw;
                     }
                 }
@@ -1857,6 +2406,246 @@ namespace AtkBattery {
         internal string WorkDirectory,PackageDirectory,InstallDirectory,Version;
         internal bool PortableInstall;
     }
+    internal sealed class UpdateProbeResult {
+        internal byte[] SumsBytes;
+        internal byte[] SigBytes;
+        internal UpdateOriginRoute[] RankedRoutes;
+    }
+    internal static class UpdateMultiOriginProber {
+        static bool BytesEqual(byte[] a,byte[] b){
+            if(a==null||b==null||a.Length!=b.Length)return false;
+            for(int i=0;i<a.Length;i++)if(a[i]!=b[i])return false;
+            return true;
+        }
+        static bool TryFetchBounded(IUpdateTransport transport,Uri uri,long limit,bool sendAuth,string supporterToken,int timeoutMs,CancellationToken parentToken,out byte[] data,out long elapsedMs){
+            data=null;elapsedMs=0;
+            var sw=Stopwatch.StartNew();
+            using(var cts=CancellationTokenSource.CreateLinkedTokenSource(parentToken)){
+                if(timeoutMs>0)cts.CancelAfter(timeoutMs);
+                try{
+                    byte[] got=UpdateNetwork.Fetch(transport,uri,limit,cts.Token,null,null,sendAuth?supporterToken:null);
+                    sw.Stop();elapsedMs=sw.ElapsedMilliseconds;
+                    data=got;
+                    return got!=null&&got.Length>0;
+                }catch(Exception){
+                    sw.Stop();elapsedMs=sw.ElapsedMilliseconds;
+                    return false;
+                }
+            }
+        }
+        internal static UpdateProbeResult Probe(
+            IUpdateTransport transport,
+            UpdateOriginRoute[] candidates,
+            string zipName,
+            string publicKeyXml,
+            string supporterToken,
+            long expectedZipSize,
+            UpdateWatchdogPolicy watchdogPolicy,
+            CancellationToken token){
+            if(transport==null)throw new ArgumentNullException("transport");
+            if(candidates==null||candidates.Length==0)throw new InvalidDataException("No update origins configured.");
+            var policy=watchdogPolicy??UpdateWatchdogPolicy.Default;
+            string backupKey=UpdateTrust.ResolveBackupFor(publicKeyXml);
+
+            // Phase 1: Concurrently fetch SHA256SUMS.txt across all candidate origins and .sig from trusted (non-proxy) origins.
+            var sumsResults=new byte[candidates.Length][];
+            var sumsLatency=new long[candidates.Length];
+            var sigCandidates=new byte[candidates.Length][];
+            var p1Watch=Stopwatch.StartNew();
+            using(var p1Cts=CancellationTokenSource.CreateLinkedTokenSource(token)){
+                if(policy.ProbePhase1TotalTimeoutMs>0)p1Cts.CancelAfter(policy.ProbePhase1TotalTimeoutMs);
+                var threads=new List<Thread>();
+                for(int i=0;i<candidates.Length;i++){
+                    int idx=i;
+                    var route=candidates[idx];
+                    bool auth=route.SendSupporterAuth&&!String.IsNullOrWhiteSpace(supporterToken)&&UpdateNetwork.IsAllowedSponsorEndpoint(route.SumsUri,false);
+                    var t=new Thread(delegate(){
+                        byte[] sb;long ms;
+                        if(TryFetchBounded(transport,route.SumsUri,262144,auth,supporterToken,policy.ProbePhase1RouteTimeoutMs,p1Cts.Token,out sb,out ms)){
+                            sumsResults[idx]=sb;sumsLatency[idx]=Math.Max(1L,ms);
+                        }
+                    });
+                    t.IsBackground=true;t.Start();threads.Add(t);
+                    if(!route.IsThirdPartyProxy){
+                        bool sigAuth=route.SendSupporterAuth&&!String.IsNullOrWhiteSpace(supporterToken)&&UpdateNetwork.IsAllowedSponsorEndpoint(route.SigUri,false);
+                        var ts=new Thread(delegate(){
+                            byte[] gb;long gms;
+                            if(TryFetchBounded(transport,route.SigUri,16384,sigAuth,supporterToken,policy.ProbePhase1RouteTimeoutMs,p1Cts.Token,out gb,out gms)){
+                                sigCandidates[idx]=gb;
+                            }
+                        });
+                        ts.IsBackground=true;ts.Start();threads.Add(ts);
+                    }
+                }
+                int joinWait=Math.Max(100,policy.ProbePhase1TotalTimeoutMs+500);
+                for(int i=0;i<threads.Count;i++){
+                    long left=joinWait-p1Watch.ElapsedMilliseconds;
+                    if(left<=0)break;
+                    threads[i].Join((int)Math.Min(left,joinWait));
+                }
+            }
+            token.ThrowIfCancellationRequested();
+
+            // Verify RSA-3072 signature over any (sums, sig) pair to obtain authoritative SHA256SUMS.txt.
+            byte[] authSums=null;byte[] authSig=null;
+            for(int si=0;si<candidates.Length&&authSums==null;si++){
+                if(sumsResults[si]==null||candidates[si].IsThirdPartyProxy)continue;
+                for(int gi=0;gi<candidates.Length&&authSums==null;gi++){
+                    if(sigCandidates[gi]==null)continue;
+                    try{
+                        UpdatePackageVerifier.VerifySignature(sumsResults[si],sigCandidates[gi],publicKeyXml,backupKey);
+                        // Ensure zip entry exists and is valid
+                        UpdatePackageVerifier.ExpectedHash(sumsResults[si],zipName);
+                        authSums=sumsResults[si];
+                        authSig=sigCandidates[gi];
+                    }catch(InvalidDataException){SafeDiagnostic.Transition("updates","probe_sig_mismatch");}
+                    catch(FormatException){SafeDiagnostic.Transition("updates","probe_sig_format");}
+                }
+            }
+            // Fallback: allow proxy-returned sums ONLY if it matches a valid signature from a trusted origin.
+            if(authSums==null){
+                for(int si=0;si<candidates.Length&&authSums==null;si++){
+                    if(sumsResults[si]==null||!candidates[si].IsThirdPartyProxy)continue;
+                    for(int gi=0;gi<candidates.Length&&authSums==null;gi++){
+                        if(sigCandidates[gi]==null)continue;
+                        try{
+                            UpdatePackageVerifier.VerifySignature(sumsResults[si],sigCandidates[gi],publicKeyXml,backupKey);
+                            UpdatePackageVerifier.ExpectedHash(sumsResults[si],zipName);
+                            authSums=sumsResults[si];
+                            authSig=sigCandidates[gi];
+                        }catch(InvalidDataException){SafeDiagnostic.Transition("updates","probe_proxy_sig_mismatch");}
+                        catch(FormatException){SafeDiagnostic.Transition("updates","probe_proxy_sig_format");}
+                    }
+                }
+            }
+            if(authSums==null||authSig==null)return null;
+
+            var alive=new List<UpdateOriginRoute>();
+            for(int i=0;i<candidates.Length;i++){
+                if(sumsResults[i]!=null&&BytesEqual(sumsResults[i],authSums)){
+                    candidates[i].LatencyMs=sumsLatency[i];
+                    candidates[i].Disabled=false;
+                    candidates[i].SupportsRange=false;
+                    candidates[i].MeasuredBytesPerSec=0;
+                    candidates[i].ETag=null;
+                    candidates[i].TotalSize=0;
+                    candidates[i].CooldownUntilMs=0;
+                    alive.Add(candidates[i]);
+                }else{
+                    candidates[i].Disabled=true;
+                }
+            }
+            if(alive.Count==0)return null;
+            alive.Sort((a,b)=>a.LatencyMs.CompareTo(b.LatencyMs));
+
+            // Phase 2: Concurrently probe 256 KiB Range throughput & PK magic on top N alive routes.
+            var chunked=transport as IChunkedUpdateTransport;
+            if(chunked!=null){
+                int probeCount=Math.Min(Math.Max(1,policy.ProbePhase2MaxRoutes),alive.Count);
+                long probeEnd=Math.Max(1024L,policy.ProbeRangeBytes-1L);
+                var p2Watch=Stopwatch.StartNew();
+                using(var p2Cts=CancellationTokenSource.CreateLinkedTokenSource(token)){
+                    if(policy.ProbePhase2TotalTimeoutMs>0)p2Cts.CancelAfter(policy.ProbePhase2TotalTimeoutMs);
+                    var p2Threads=new Thread[probeCount];
+                    for(int i=0;i<probeCount;i++){
+                        var route=alive[i];
+                        p2Threads[i]=new Thread(delegate(){
+                            using(var routeCts=CancellationTokenSource.CreateLinkedTokenSource(p2Cts.Token)){
+                                if(policy.ProbePhase2RouteTimeoutMs>0)routeCts.CancelAfter(policy.ProbePhase2RouteTimeoutMs);
+                                var sw=Stopwatch.StartNew();
+                                try{
+                                    bool auth=route.SendSupporterAuth&&!String.IsNullOrWhiteSpace(supporterToken)&&UpdateNetwork.IsAllowedSponsorEndpoint(route.AssetUri,false);
+                                    Uri cur=route.AssetUri;
+                                    for(int redirects=0;;redirects++){
+                                        routeCts.Token.ThrowIfCancellationRequested();
+                                        UpdateNetwork.ValidateUri(cur,redirects!=0);
+                                        bool sendAuth=redirects==0&&auth;
+                                        using(var resp=chunked.GetBoundedRange(cur,0,probeEnd,null,sendAuth?supporterToken:null,false,routeCts.Token)){
+                                            if(resp==null)return;
+                                            if(resp.Status==301||resp.Status==302||resp.Status==303||resp.Status==307||resp.Status==308){
+                                                Uri next;if(redirects>=5||String.IsNullOrEmpty(resp.Location)||!Uri.TryCreate(cur,resp.Location,out next))return;
+                                                UpdateNetwork.ValidateUri(next,true);cur=next;continue;
+                                            }
+                                            if(resp.Status!=206&&resp.Status!=200){route.Disabled=true;return;}
+                                            if(resp.Body==null){route.Disabled=true;return;}
+                                            long rs=0,re=0,rt=0;
+                                            bool validRange=false;
+                                            if(resp.Status==206){
+                                                if(UpdateNetwork.TryParseContentRange(resp.ContentRange,out rs,out re,out rt)&&rs==0&&rt>0&&rt<=UpdateTrust.MaxDownloadBytes){
+                                                    if(expectedZipSize<=0||rt==expectedZipSize){
+                                                        validRange=true;
+                                                    }else{
+                                                        route.Disabled=true;return;
+                                                    }
+                                                }
+                                            }else if(expectedZipSize>0&&resp.Length>0&&resp.Length!=expectedZipSize){
+                                                route.Disabled=true;return;
+                                            }
+                                            var hdr=new ZipHeaderVerifier();
+                                            byte[] buf=new byte[32768];
+                                            long totalRead=0;
+                                            long targetBytes=policy.ProbeRangeBytes;
+                                            while(totalRead<targetBytes){
+                                                routeCts.Token.ThrowIfCancellationRequested();
+                                                int want=(int)Math.Min(buf.Length,targetBytes-totalRead);
+                                                int n=resp.Body.Read(buf,0,want);
+                                                if(n<=0)break;
+                                                hdr.Check(buf,0,n);
+                                                totalRead+=n;
+                                            }
+                                            if(!hdr.IsVerified){route.Disabled=true;return;}
+                                            sw.Stop();
+                                            if(validRange){
+                                                route.SupportsRange=true;
+                                                route.TotalSize=rt;
+                                                route.ETag=UpdateHttp.IsSafeETag(resp.ETag)?resp.ETag.Trim():null;
+                                            }else{
+                                                route.SupportsRange=false;
+                                            }
+                                            long sizeRef=validRange?rt:(expectedZipSize>0?expectedZipSize:totalRead);
+                                            long minBytes=Math.Min(policy.ProbeMinMeasuredBytes,Math.Max(2L,sizeRef));
+                                            if(totalRead>=minBytes){
+                                                long ms=Math.Max(policy.ProbeMinElapsedMs,sw.ElapsedMilliseconds);
+                                                route.MeasuredBytesPerSec=totalRead*1000L/ms;
+                                            }
+                                            return;
+                                        }
+                                    }
+                                }catch(InvalidDataException){
+                                    route.Disabled=true;
+                                }catch(Exception){
+                                    SafeDiagnostic.Transition("updates","probe_p2_fail:"+route.Id);
+                                }
+                            }
+                        });
+                        p2Threads[i].IsBackground=true;p2Threads[i].Start();
+                    }
+                    int joinWait=Math.Max(100,policy.ProbePhase2TotalTimeoutMs+500);
+                    for(int i=0;i<p2Threads.Length;i++){
+                        long left=joinWait-p2Watch.ElapsedMilliseconds;
+                        if(left<=0)break;
+                        p2Threads[i].Join((int)Math.Min(left,joinWait));
+                    }
+                }
+                token.ThrowIfCancellationRequested();
+            }
+
+            // Rank: measured throughput > 0 first, then bandwidth desc, then latency asc.
+            var ranked=new List<UpdateOriginRoute>();
+            for(int i=0;i<alive.Count;i++){
+                if(!alive[i].Disabled)ranked.Add(alive[i]);
+            }
+            if(ranked.Count==0)return null;
+            ranked.Sort(delegate(UpdateOriginRoute a,UpdateOriginRoute b){
+                bool ha=a.MeasuredBytesPerSec>0,hb=b.MeasuredBytesPerSec>0;
+                if(ha!=hb)return ha?-1:1;
+                int bw=b.MeasuredBytesPerSec.CompareTo(a.MeasuredBytesPerSec);
+                if(bw!=0)return bw;
+                return a.LatencyMs.CompareTo(b.LatencyMs);
+            });
+            return new UpdateProbeResult {SumsBytes=authSums,SigBytes=authSig,RankedRoutes=ranked.ToArray()};
+        }
+    }
     internal sealed class UpdateDownload {
         readonly IUpdateTransport transport;readonly IUpdateInstaller installer;readonly string current,installDirectory;
         internal readonly string UpdatesDirectory;
@@ -1866,6 +2655,8 @@ namespace AtkBattery {
         internal int TransientRetryCount = 5;
         internal int TransientRetryDelayMs = 1200;
         internal UpdateWatchdogPolicy WatchdogPolicy;
+        internal bool? EnableMultiOrigin;
+        internal string[] GhProxies;
         internal Action<UpdateTransferTelemetry> TelemetryProgress;
         internal Action<string> StatusNotice;
         internal UpdateDownload(IUpdateTransport http,IUpdateInstaller runner,string version,string target,string updatesDirectory){
@@ -1976,12 +2767,16 @@ namespace AtkBattery {
             if(chunkedBytes>0)return chunkedBytes;
             try{return File.Exists(partPath)?new FileInfo(partPath).Length:0;}catch(IOException){return 0;}
         }
-        void DownloadWithRetry(Uri uri,string partPath,string metaPath,string expectedHashTag,string zipPath,long limit,CancellationToken token,Action<long,long> progress,string supporterToken){
+        void DownloadWithRetry(Uri uri,string partPath,string metaPath,string expectedHashTag,string zipPath,long limit,CancellationToken token,Action<long,long> progress,string supporterToken,UpdateOriginRoute[] multiRoutes=null){
             const int MaxTotalResumeAttempts=24;
             const long ProgressResetThresholdBytes=131072;
             int maxStallRetries=Math.Max(0,TransientRetryCount);
             int consecutiveStalls=0;
-            bool tryChunked=(transport is IChunkedUpdateTransport)&&UpdateNetwork.IsAllowedSponsorEndpoint(uri,false);
+            bool hasMulti=multiRoutes!=null&&multiRoutes.Length>0;
+            bool tryMultiChunked=hasMulti&&(transport is IChunkedUpdateTransport);
+            bool tryChunked=!hasMulti&&(transport is IChunkedUpdateTransport)&&UpdateNetwork.IsAllowedSponsorEndpoint(uri,false);
+            string lastResumableRouteId=null;
+            int routeCursor=0;
             for(int attempt=0;;attempt++){
                 long beforeBytes=CurrentDownloadProgressBytes(partPath,expectedHashTag);
                 try{
@@ -1989,7 +2784,16 @@ namespace AtkBattery {
                         string mb=(beforeBytes/1048576.0).ToString("F1",CultureInfo.InvariantCulture);
                         StatusNotice("网络波动，已保留 "+mb+" MB，正切换连接断点续传（第 "+attempt.ToString(CultureInfo.InvariantCulture)+" 次）…");
                     }
-                    if(tryChunked){
+                    if(tryMultiChunked){
+                        bool done=UpdateNetwork.DownloadChunkedMultiOrigin((IChunkedUpdateTransport)transport,multiRoutes,partPath,metaPath,expectedHashTag,limit,token,progress,supporterToken,UpdateNetwork.SponsorPerChunkMaxRetries,TransientRetryDelayMs,WatchdogPolicy,TelemetryProgress);
+                        if(done){
+                            if(File.Exists(zipPath))File.Delete(zipPath);
+                            File.Copy(partPath,zipPath,true);
+                            return;
+                        }
+                        tryMultiChunked=false;
+                        SafeDiagnostic.Transition("updates","multichunk_fallback_single");
+                    }else if(tryChunked){
                         bool done=UpdateNetwork.DownloadChunkedSponsor((IChunkedUpdateTransport)transport,uri,partPath,metaPath,expectedHashTag,limit,token,progress,supporterToken,UpdateNetwork.SponsorPerChunkMaxRetries,TransientRetryDelayMs,WatchdogPolicy,TelemetryProgress);
                         if(done){
                             if(File.Exists(zipPath))File.Delete(zipPath);
@@ -1999,7 +2803,20 @@ namespace AtkBattery {
                         tryChunked=false;
                         SafeDiagnostic.Transition("updates","chunked_fallback_single");
                     }
-                    UpdateNetwork.DownloadResumable(transport,uri,partPath,metaPath,expectedHashTag,limit,attempt>0,token,progress,null,supporterToken,WatchdogPolicy,TelemetryProgress,true);
+                    Uri activeUri=uri;
+                    string activeToken=supporterToken;
+                    if(hasMulti){
+                        var picked=multiRoutes[routeCursor%multiRoutes.Length];
+                        routeCursor++;
+                        activeUri=picked.AssetUri;
+                        activeToken=picked.SendSupporterAuth?supporterToken:null;
+                        if(lastResumableRouteId!=null&&!String.Equals(lastResumableRouteId,picked.Id,StringComparison.Ordinal)){
+                            // Cross-origin resume must not send the previous CDN's ETag as If-Range.
+                            try{if(File.Exists(metaPath))AtomicText.Write(metaPath,(expectedHashTag??"")+"|");}catch(IOException ex){SafeDiagnostic.Transition("updates","part_meta_clear_xorigin:"+ex.GetType().Name);}
+                        }
+                        lastResumableRouteId=picked.Id;
+                    }
+                    UpdateNetwork.DownloadResumable(transport,activeUri,partPath,metaPath,expectedHashTag,limit,attempt>0,token,progress,null,activeToken,WatchdogPolicy,TelemetryProgress,true);
                     if(File.Exists(zipPath))File.Delete(zipPath);
                     File.Copy(partPath,zipPath,true);
                     return;
@@ -2012,7 +2829,8 @@ namespace AtkBattery {
                     }else{
                         consecutiveStalls++;
                     }
-                    if(consecutiveStalls>maxStallRetries||attempt+1>=MaxTotalResumeAttempts)throw;
+                    int totalLimit=hasMulti?Math.Max(maxStallRetries,multiRoutes.Length+1):maxStallRetries;
+                    if(consecutiveStalls>totalLimit||attempt+1>=MaxTotalResumeAttempts)throw;
                     SafeDiagnostic.Transition("updates","download_retry_"+(attempt+1)+"_stall_"+consecutiveStalls+":"+ex.GetType().Name);
                     WaitRetryDelay(RetryBackoffMs(TransientRetryDelayMs,Math.Max(0,consecutiveStalls-1)),token);
                 }
@@ -2035,28 +2853,62 @@ namespace AtkBattery {
                 activeSupporterToken=SupporterBadgeVerifier.NormalizeTokenInput(SupporterToken);
                 if(String.IsNullOrEmpty(activeSupporterToken))throw new InvalidOperationException("Supporter token is invalid for sponsor direct update.");
             }
-            CheckSpace(assets[UpdateTrust.ZipName(version)].Size);
+            string name=UpdateTrust.ZipName(version);
+            CheckSpace(assets[name].Size);
             string versionDirectory=UpdatePaths.Resolve(UpdatesDirectory,version);UpdatePaths.NoLinks(versionDirectory);
             Directory.CreateDirectory(versionDirectory);string work=Path.Combine(versionDirectory,"run-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(work);bool handedOff=false;
+            bool useMultiOrigin=EnableMultiOrigin??(transport is UpdateHttp);
             try {
-                byte[] sums=FetchWithRetry(new Uri(assets["SHA256SUMS.txt"].Url),262144,token,activeSupporterToken);
-                byte[] sig=FetchWithRetry(new Uri(assets["SHA256SUMS.txt.sig"].Url),16384,token,activeSupporterToken);
-                UpdatePackageVerifier.VerifySignature(sums,sig,key);string name=UpdateTrust.ZipName(version);string expectedHash=UpdatePackageVerifier.ExpectedHash(sums,name);
+                byte[] sums=null;byte[] sig=null;UpdateOriginRoute[] rankedRoutes=null;
+                string[] activeProxies=release.GhProxies!=null&&release.GhProxies.Length>0?release.GhProxies:GhProxies;
+                if(activeProxies!=null&&activeProxies.Length>0){
+                    activeProxies=UpdateManifestV2Validator.ValidateGhProxies(activeProxies);
+                    UpdateNetwork.RegisterDynamicGhProxies(activeProxies);
+                }
+                if(useMultiOrigin){
+                    var candidates=UpdateNetwork.BuildCandidateOrigins(version,name,activeProxies,true,release.SponsorDirectAvailable);
+                    var probe=UpdateMultiOriginProber.Probe(transport,candidates,name,key,activeSupporterToken,assets[name].Size,WatchdogPolicy,token);
+                    if(probe!=null){
+                        sums=probe.SumsBytes;sig=probe.SigBytes;rankedRoutes=probe.RankedRoutes;
+                        if(StatusNotice!=null&&rankedRoutes.Length>1){
+                            StatusNotice("已优选 "+rankedRoutes.Length.ToString(CultureInfo.InvariantCulture)+" 条高速源，正在并发下载与验签…");
+                        }
+                    }
+                }
+                if(sums==null||sig==null){
+                    sums=FetchWithRetry(new Uri(assets["SHA256SUMS.txt"].Url),262144,token,activeSupporterToken);
+                    sig=FetchWithRetry(new Uri(assets["SHA256SUMS.txt.sig"].Url),16384,token,activeSupporterToken);
+                }
+                UpdatePackageVerifier.VerifySignature(sums,sig,key);
+                string expectedHash=UpdatePackageVerifier.ExpectedHash(sums,name);
                 string expectedHashTag=expectedHash.Length>=16?expectedHash.Substring(0,16):expectedHash;
                 string partPath=Path.Combine(versionDirectory,name+".part");
                 string metaPath=partPath+".meta";
                 string zip=Path.Combine(work,name);string package=Path.Combine(work,"package");
                 Uri zipUri=new Uri(assets[name].Url);
-                DownloadWithRetry(zipUri,partPath,metaPath,expectedHashTag,zip,UpdateTrust.MaxDownloadBytes,token,progress,activeSupporterToken);
+                DownloadWithRetry(zipUri,partPath,metaPath,expectedHashTag,zip,UpdateTrust.MaxDownloadBytes,token,progress,activeSupporterToken,rankedRoutes);
                 try{
                     UpdatePackageVerifier.VerifyAndExtract(zip,sums,sig,key,package,version,token);
                 }catch(InvalidDataException verifyEx){
-                    // Guard against rare corrupted resumed bytes: wipe .part once and retry cleanly from 0.
+                    // Guard against rare corrupted resumed bytes or poisoned third-party proxy chunks:
+                    // wipe .part and retry strictly from trusted (own CF dual-origin + official GitHub) sources only.
                     UpdateNetwork.DeletePartFiles(partPath,metaPath);
-                    if(StatusNotice!=null)StatusNotice("分片校验未通过，正在重新完整下载…");
+                    if(StatusNotice!=null)StatusNotice("分片校验未通过，正在切回官方可信源重新完整下载…");
                     SafeDiagnostic.Transition("updates","part_verify_reset:"+verifyEx.Message);
                     if(Directory.Exists(package))UpdatePaths.DeleteTree(package);
-                    DownloadWithRetry(zipUri,partPath,metaPath,expectedHashTag,zip,UpdateTrust.MaxDownloadBytes,token,progress,activeSupporterToken);
+                    UpdateOriginRoute[] trustedOnly=null;
+                    if(useMultiOrigin&&rankedRoutes!=null){
+                        var trustedList=new List<UpdateOriginRoute>();
+                        for(int ti=0;ti<rankedRoutes.Length;ti++){
+                            if(!rankedRoutes[ti].IsThirdPartyProxy){
+                                rankedRoutes[ti].Disabled=false;
+                                rankedRoutes[ti].CooldownUntilMs=0;
+                                trustedList.Add(rankedRoutes[ti]);
+                            }
+                        }
+                        if(trustedList.Count>0)trustedOnly=trustedList.ToArray();
+                    }
+                    DownloadWithRetry(zipUri,partPath,metaPath,expectedHashTag,zip,UpdateTrust.MaxDownloadBytes,token,progress,activeSupporterToken,trustedOnly);
                     UpdatePackageVerifier.VerifyAndExtract(zip,sums,sig,key,package,version,token);
                 }
                 token.ThrowIfCancellationRequested();if(!portableInstall&&!installer.IsStable(token))throw new InvalidOperationException("The installation changed during download.");

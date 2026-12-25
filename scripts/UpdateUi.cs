@@ -998,7 +998,7 @@ namespace AtkBatteryTray {
                     cancellation.Token.ThrowIfCancellationRequested();DateTime checkTime=DateTime.UtcNow;var wait=checker.Backoff(UpdateBackoffScope.Asset,checkTime);if(wait.Waiting(checkTime)){finishedMessage=DownloadWait(wait,DateTime.UtcNow)+" 也可点击「网盘下载」获取。";finishedOfferMirrors=true;shouldFinish=true;return;}
                     string targetDirectory,targetErr;
                     if(!TryValidateInstallDirectory(requestedTarget,out targetDirectory,out targetErr,portableInstall))throw new InvalidDataException(targetErr);
-                    var download=new UpdateDownload(http,installer,AppRuntime.Version,targetDirectory,Path.Combine(data,"updates")) {AllowBeta=IncludeBetaPreference(),AllowPortableInstall=portableInstall,SupporterToken=release.SponsorDirectAvailable?supporterToken:null};
+                    var download=new UpdateDownload(http,installer,AppRuntime.Version,targetDirectory,Path.Combine(data,"updates")) {AllowBeta=IncludeBetaPreference(),AllowPortableInstall=portableInstall,SupporterToken=release.SponsorDirectAvailable?supporterToken:null,GhProxies=release.GhProxies!=null&&release.GhProxies.Length>0?release.GhProxies:checker.ActiveGhProxies};
                     download.StatusNotice=delegate(string notice){Post(delegate{if(!form.IsDisposed)form.StatusNotice(notice);});};
                     long lastProgress=0;
                     download.TelemetryProgress=delegate(UpdateTransferTelemetry tel){long now=Stopwatch.GetTimestamp();if(now-lastProgress<Stopwatch.Frequency*15/100&&(tel.Total<=0||tel.Bytes<tel.Total))return;lastProgress=now;Post(delegate{if(!form.IsDisposed)form.Progress(tel.Bytes,tel.Total,tel.BytesPerSecond,tel.ActiveStreams);});};

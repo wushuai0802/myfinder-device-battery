@@ -29,14 +29,66 @@ namespace AtkBattery {
         internal const string AppId="myfinder-device-battery";
         internal const string Repository="https://github.com/wushuai0802/myfinder-device-battery";
         internal const string ApiUrl="https://api.github.com/repos/wushuai0802/myfinder-device-battery/releases";
-        internal const string MirrorManifestUrl="https://fb.ugnas.cc/update/v2/latest.json";
-        internal const string MirrorManifestSigUrl="https://fb.ugnas.cc/update/v2/latest.json.sig";
-        internal const string MirrorManifestSignedUrl="https://fb.ugnas.cc/update/v2/latest.signed.json";
-        internal const string SponsorDownloadPrefix="https://fb.ugnas.cc/update/v2/sponsor/";
-        internal const string SupporterActivateUrl="https://fb.ugnas.cc/supporter/v1/activate";
-        internal const string SupporterDeactivateUrl="https://fb.ugnas.cc/supporter/v1/deactivate";
-        internal const string SupporterQqJoinCodeUrl="https://fb.ugnas.cc/supporter/v1/qq-join-code";
-        internal const string SupporterClaimVaultFetchUrl="https://fb.ugnas.cc/supporter/v1/claim-vault/fetch";
+        internal const string PrimaryOrigin="https://fb.ugnas.cc";
+        internal const string PagesOrigin="https://myfinder-fb.pages.dev";
+        internal const string MirrorManifestUrl=PrimaryOrigin+"/update/v2/latest.json";
+        internal const string MirrorManifestSigUrl=PrimaryOrigin+"/update/v2/latest.json.sig";
+        internal const string MirrorManifestSignedUrl=PrimaryOrigin+"/update/v2/latest.signed.json";
+        internal const string MirrorManifestPagesUrl=PagesOrigin+"/update/v2/latest.json";
+        internal const string MirrorManifestSigPagesUrl=PagesOrigin+"/update/v2/latest.json.sig";
+        internal const string MirrorManifestSignedPagesUrl=PagesOrigin+"/update/v2/latest.signed.json";
+        internal const string SponsorDownloadPrefix=PrimaryOrigin+"/update/v2/sponsor/";
+        internal const string SponsorDownloadPagesPrefix=PagesOrigin+"/update/v2/sponsor/";
+        internal static readonly string[] AllowedSponsorOrigins={PrimaryOrigin,PagesOrigin};
+        internal static readonly string[] AllowedSponsorPrefixes={SponsorDownloadPrefix,SponsorDownloadPagesPrefix};
+        internal static readonly string[] DefaultGhProxyPrefixes={
+            "https://edgeone.gh-proxy.org/",
+            "https://hk.gh-proxy.org/",
+            "https://cdn.gh-proxy.org/",
+            "https://gh-proxy.org/",
+            "https://gh-proxy.com/"
+        };
+        internal const int MaxGhProxies=10;
+        internal const string SupporterActivateUrl=PrimaryOrigin+"/supporter/v1/activate";
+        internal const string SupporterDeactivateUrl=PrimaryOrigin+"/supporter/v1/deactivate";
+        internal const string SupporterQqJoinCodeUrl=PrimaryOrigin+"/supporter/v1/qq-join-code";
+        internal const string SupporterClaimVaultFetchUrl=PrimaryOrigin+"/supporter/v1/claim-vault/fetch";
+        internal static string[] ResolveSupporterFailoverUrls(string url){
+            if(!String.IsNullOrEmpty(url)&&url.StartsWith(PrimaryOrigin+"/",StringComparison.OrdinalIgnoreCase)){
+                return new[]{url,PagesOrigin+url.Substring(PrimaryOrigin.Length)};
+            }
+            return new[]{url};
+        }
+        internal static string NormalizeGhProxyPrefix(string raw){
+            if(String.IsNullOrWhiteSpace(raw))return null;
+            string s=raw.Trim();
+            if(s.Length>128||s.IndexOf('\\')>=0||s.IndexOf("..",StringComparison.Ordinal)>=0||s.IndexOf('%')>=0)return null;
+            if(!s.EndsWith("/",StringComparison.Ordinal))s+="/";
+            Uri uri;
+            if(!Uri.TryCreate(s,UriKind.Absolute,out uri)||uri.Scheme!=Uri.UriSchemeHttps||!uri.IsDefaultPort||uri.UserInfo.Length!=0||uri.Query.Length!=0||uri.Fragment.Length!=0)return null;
+            if(uri.AbsolutePath!="/")return null;
+            string host=uri.IdnHost;
+            if(String.IsNullOrWhiteSpace(host)||host.IndexOf('.')<0)return null;
+            if(String.Equals(host,"fb.ugnas.cc",StringComparison.OrdinalIgnoreCase)||String.Equals(host,"myfinder-fb.pages.dev",StringComparison.OrdinalIgnoreCase))return null;
+            System.Net.IPAddress parsedIp;
+            if(String.Equals(host,"localhost",StringComparison.OrdinalIgnoreCase)||System.Net.IPAddress.TryParse(host,out parsedIp))return null;
+            return "https://"+host.ToLowerInvariant()+"/";
+        }
+        internal static string SponsorAssetPagesUrl(string version,string fileName){
+            var parsed=UpdateVersion.Parse(version);
+            if(String.IsNullOrWhiteSpace(fileName)||fileName=="."||fileName==".."||fileName.IndexOf('/')>=0||fileName.IndexOf('\\')>=0)throw new InvalidDataException("Invalid sponsor asset name.");
+            return SponsorDownloadPagesPrefix+Uri.EscapeDataString(parsed.ToString())+"/"+Uri.EscapeDataString(fileName);
+        }
+        internal static string GitHubAssetUrl(string version,string fileName){
+            var parsed=UpdateVersion.Parse(version);
+            if(String.IsNullOrWhiteSpace(fileName)||fileName=="."||fileName==".."||fileName.IndexOf('/')>=0||fileName.IndexOf('\\')>=0)throw new InvalidDataException("Invalid release asset name.");
+            return Repository+"/releases/download/v"+Uri.EscapeDataString(parsed.ToString())+"/"+Uri.EscapeDataString(fileName);
+        }
+        internal static string GhProxyAssetUrl(string proxyPrefix,string version,string fileName){
+            string clean=NormalizeGhProxyPrefix(proxyPrefix);
+            if(String.IsNullOrEmpty(clean))throw new InvalidDataException("Invalid GitHub proxy prefix.");
+            return clean+GitHubAssetUrl(version,fileName);
+        }
         internal const string SupporterTokenHeader="X-MyFinder-Supporter";
         internal const string SupporterDeviceHeader="X-MyFinder-Device";
         internal const long MaxDownloadBytes=100L*1024*1024;
@@ -95,6 +147,7 @@ namespace AtkBattery {
         [DataMember(Name="highlights",EmitDefaultValue=false)] public string[] Highlights {get;set;}
         [DataMember(Name="cloud_mirror_only",EmitDefaultValue=false)] public bool CloudMirrorOnly {get;set;}
         [DataMember(Name="sponsor_direct",EmitDefaultValue=false)] public bool SponsorDirectAvailable {get;set;}
+        [DataMember(Name="gh_proxies",EmitDefaultValue=false)] public string[] GhProxies {get;set;}
         internal string Version {get{return Tag!=null&&Tag.StartsWith("v",StringComparison.Ordinal)?Tag.Substring(1):Tag;}}
         internal string PageUrl {get{UpdateVersion.Parse(Version);return UpdateTrust.Repository+"/releases/tag/"+Uri.EscapeDataString(Tag);}}
     }

@@ -30,6 +30,7 @@ namespace AtkBattery {
         [DataMember(Name="mirrors",EmitDefaultValue=false)] public UpdateMirrorEntry[] Mirrors {get;set;}
         [DataMember(Name="extra_mirrors",EmitDefaultValue=false)] public UpdateMirrorEntry[] ExtraMirrors {get;set;}
         [DataMember(Name="sponsor_package",EmitDefaultValue=false)] public UpdateSponsorPackage SponsorPackage {get;set;}
+        [DataMember(Name="gh_proxies",EmitDefaultValue=false)] public string[] GhProxies {get;set;}
     }
 
     [DataContract] internal sealed class UpdateMirrorChannels {
@@ -48,6 +49,7 @@ namespace AtkBattery {
         [DataMember(Name="notice",EmitDefaultValue=false)] public string Notice {get;set;}
         [DataMember(Name="mirrors",EmitDefaultValue=false)] public UpdateMirrorEntry[] Mirrors {get;set;}
         [DataMember(Name="extra_mirrors",EmitDefaultValue=false)] public UpdateMirrorEntry[] ExtraMirrors {get;set;}
+        [DataMember(Name="gh_proxies",EmitDefaultValue=false)] public string[] GhProxies {get;set;}
         [DataMember(Name="channels")] public UpdateMirrorChannels Channels {get;set;}
     }
 
@@ -271,12 +273,25 @@ namespace AtkBattery {
             return list.ToArray();
         }
 
+        internal static string[] ValidateGhProxies(string[] proxies) {
+            if(proxies==null||proxies.Length==0)return new string[0];
+            if(proxies.Length>UpdateTrust.MaxGhProxies)throw new InvalidDataException("Too many GitHub proxy prefixes.");
+            var result=new List<string>();
+            var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for(int i=0;i<proxies.Length;i++) {
+                string clean=UpdateTrust.NormalizeGhProxyPrefix(proxies[i]);
+                if(String.IsNullOrEmpty(clean))throw new InvalidDataException("Invalid GitHub proxy prefix in signed manifest.");
+                if(seen.Add(clean))result.Add(clean);
+            }
+            return result.ToArray();
+        }
         static UpdateRelease BuildRelease(UpdateMirrorChannel channel,bool isBeta,UpdateManifestV2 manifest) {
             UpdateVersion parsed=UpdateVersion.Parse(channel.Version);
             UpdateMirrorEntry[] entries=ResolveEffectiveMirrors(channel,manifest);
             string[] highlights=SanitizeHighlights(channel.Highlights);
             string notes=UpdateText.Notes(channel.Notes);
             string notice=SanitizeText(!String.IsNullOrWhiteSpace(channel.Notice)?channel.Notice:manifest.Notice,MaxNoticeLength);
+            string[] ghProxies=ValidateGhProxies(channel.GhProxies!=null&&channel.GhProxies.Length>0?channel.GhProxies:(manifest==null?null:manifest.GhProxies));
             bool hasSponsorPkg=channel.SponsorPackage!=null;
             UpdateAsset[] assets=hasSponsorPkg
                 ?new[]{
@@ -295,7 +310,8 @@ namespace AtkBattery {
                 CloudMirrors=ToCloudMirrors(entries),
                 CloudNotice=notice,
                 CloudMirrorOnly=true,
-                SponsorDirectAvailable=hasSponsorPkg
+                SponsorDirectAvailable=hasSponsorPkg,
+                GhProxies=ghProxies.Length>0?ghProxies:null
             };
         }
 
