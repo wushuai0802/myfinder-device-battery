@@ -138,6 +138,8 @@ namespace AtkBatteryTray {
             linkCard.Controls.Add(linkRow2);
             linkCard.Controls.Add(linkRow1);
 
+            var ecoCard = BuildLowBatteryEcoCard();
+            var hEco = CreateSectionHeading(Localization.T("controls.eco.section", "低电量省电"), 16);
             var h1 = CreateSectionHeading("自动化预设与手动切换", 2);
             var hHeadset = CreateSectionHeading("耳机上线自动切音源", 16);
             var h2 = CreateSectionHeading("关联音源与提醒入口", 16);
@@ -146,15 +148,73 @@ namespace AtkBatteryTray {
             root.Controls.Add(h2);
             root.Controls.Add(headsetAutoCard);
             root.Controls.Add(hHeadset);
+            root.Controls.Add(ecoCard);
+            root.Controls.Add(hEco);
             root.Controls.Add(sceneCard);
             root.Controls.Add(h1);
             root.Controls.SetChildIndex(linkCard, 0);
             root.Controls.SetChildIndex(h2, 1);
             root.Controls.SetChildIndex(headsetAutoCard, 2);
             root.Controls.SetChildIndex(hHeadset, 3);
-            root.Controls.SetChildIndex(sceneCard, 4);
-            root.Controls.SetChildIndex(h1, 5);
+            root.Controls.SetChildIndex(ecoCard, 4);
+            root.Controls.SetChildIndex(hEco, 5);
+            root.Controls.SetChildIndex(sceneCard, 6);
+            root.Controls.SetChildIndex(h1, 7);
             return root;
+        }
+
+        Control BuildLowBatteryEcoCard() {
+            var eco = DeviceSettings.Current.LowBatteryEco ?? new LowBatteryEcoSettings();
+            var card = CreateCard(new Padding(16, 8, 16, 8));
+            card.Dock = DockStyle.Top;
+            card.Name = "ScenesLowBatteryEcoCard";
+            var rows = new List<Control> {
+                CreateEcoToggleRow("LowBatteryEcoToggle", Localization.T("controls.eco.master", "低电量省电续航联动"),
+                    Localization.T("controls.eco.master_hint", "默认关闭；开启后，支持的设备电量偏低时自动降低耗电，仅影响能确认当前设置的设备"),
+                    eco.Enabled, delegate(LowBatteryEcoSettings e, bool on) { e.Enabled = on; }),
+                CreateEcoToggleRow("LowBatteryEcoPollingToggle", Localization.T("controls.eco.polling", "降高回报率至 1000 Hz"),
+                    Localization.T("controls.eco.polling_hint", "只调整当前高于 1000 Hz 的鼠标或键盘"),
+                    eco.DropHighPollingTo1000Hz, delegate(LowBatteryEcoSettings e, bool on) { e.DropHighPollingTo1000Hz = on; }),
+                CreateEcoToggleRow("LowBatteryEcoBacklightToggle", Localization.T("controls.eco.backlight", "关闭键盘背光"),
+                    Localization.T("controls.eco.backlight_hint", "记住原来的亮度，恢复时一并还原"),
+                    eco.TurnOffKeyboardBacklight, delegate(LowBatteryEcoSettings e, bool on) { e.TurnOffKeyboardBacklight = on; }),
+                CreateEcoToggleRow("LowBatteryEcoRestoreToggle", Localization.Format("controls.eco.auto_restore", "充电或 ≥ {0}% 自动恢复", eco.RestoreThresholdPercent),
+                    Localization.T("controls.eco.auto_restore_hint", "关闭后需要手动点「恢复」才会还原"),
+                    eco.AutoRestoreOnCharge, delegate(LowBatteryEcoSettings e, bool on) { e.AutoRestoreOnCharge = on; })
+            };
+            int active = eco.SavedDeviceIds().Count;
+            Control right = null;
+            if (active > 0) {
+                var restoreBtn = CreateActionButton(Localization.T("controls.eco.restore_all", "恢复全部"), delegate {
+                    int waiting = owner.RestoreAllFromEco();
+                    ShowNotice(waiting > 0
+                        ? Localization.Format("controls.eco.restore_waiting", "{0} 台设备未响应，下次连接后会自动恢复", waiting)
+                        : Localization.T("controls.eco.restoring", "正在恢复原来的设置"));
+                });
+                restoreBtn.Name = "LowBatteryEcoRestoreAllButton";
+                right = restoreBtn;
+            }
+            var status = CreateSettingRow(Localization.T("controls.eco.status", "当前状态"), active > 0
+                ? Localization.Format("controls.eco.status_active", "{0} 台设备正在省电运行", active)
+                : Localization.T("controls.eco.status_none", "没有设备处于省电状态"), right, true);
+            status.Name = "LowBatteryEcoStatusRow";
+            rows.Add(status);
+            for (int i = rows.Count - 1; i >= 0; i--) card.Controls.Add(rows[i]);
+            return card;
+        }
+
+        Control CreateEcoToggleRow(string name, string title, string hint, bool value, Action<LowBatteryEcoSettings, bool> apply) {
+            var toggle = new ControlCenterToggle(palette, dark, uiScale) { Name = name, Checked = value };
+            toggle.Toggled += delegate {
+                bool next = toggle.Checked;
+                if (UpdatePreference(delegate(AudioBindings p) {
+                    if (p.LowBatteryEco == null) p.LowBatteryEco = new LowBatteryEcoSettings();
+                    apply(p.LowBatteryEco, next);
+                })) {
+                    if (next) owner.EvaluateLowBatteryEco(owner.WirelessDevices);
+                } else if (!toggle.IsDisposed) toggle.Checked = !next;
+            };
+            return CreateSettingRow(title, hint, toggle, name != "LowBatteryEcoToggle");
         }
 
         // ==================== PAGE: STUDIO & REPORTS (桌搭与报告) ====================

@@ -17,6 +17,7 @@ namespace AtkBatteryTray {
             bool urgentSort = pref.DeviceSortMode == "urgent";
             bool overviewMode = !String.Equals(pref.DevicesOverviewLayout, "list", StringComparison.OrdinalIgnoreCase);
             var refreshBtn = CreateActionButton(Localization.T("devices.refresh_btn", "刷新电量"), delegate {
+                usbLinks.Clear();
                 owner.RefreshBattery(true);
                 ShowNotice(Localization.T("devices.refresh_notice", "正在刷新全部设备电量…"));
             }, false, false, "refresh");
@@ -25,6 +26,7 @@ namespace AtkBatteryTray {
                 Localization.T("devices.title", "设备"),
                 Localization.T("devices.subtitle", "查看外设电量、续航趋势与快捷设置"),
                 refreshBtn);
+            WireInputHighlight(root);
 
             if (!pref.OnboardingDismissed) {
                 var onboardingCard = BuildOnboardingBanner();
@@ -1624,6 +1626,7 @@ namespace AtkBatteryTray {
             bool isOffline = item.Battery != null && !isFresh && item.Battery.Percent.HasValue;
             Color chargeCol = ThemePalette.LevelColor(100, dark);
             var row = new Panel {
+                Name = "DeviceListRow-" + item.Key,
                 Width = S(286),
                 Height = S(64),
                 BackColor = palette.WindowBackground,
@@ -2377,6 +2380,18 @@ namespace AtkBatteryTray {
                 rows.Add(CreateSettingRow("DPI 档位", dpiHint, dpiRightCtrl, true, false, 96));
             }
 
+            var liveDevice = item.Card != null ? item.Card.Device : null;
+            if (liveDevice != null) {
+                var smartCard = BuildSmartControlsCard(liveDevice);
+                if (smartCard != null) {
+                    rows.Add(CreateSpacer(8, palette.Card));
+                    rows.Add(smartCard);
+                    rows.Add(CreateSpacer(8, palette.Card));
+                }
+                var usbRow = BuildUsbLinkRow(liveDevice);
+                if (usbRow != null) rows.Add(usbRow);
+            }
+
             if (item.CanHide) {
                 var showToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "DeviceShowInMainToggle", Checked = !item.Hidden };
                 showToggle.Toggled += delegate {
@@ -2555,6 +2570,362 @@ namespace AtkBatteryTray {
             for (int i = rows.Count - 1; i >= 0; i--) card.Controls.Add(rows[i]);
             card.Controls.Add(hero);
             return card;
+        }
+
+        // ==================== Smart hardware controls ====================
+        Label webYieldLabel;
+        string webYieldLabelDevice;
+
+        // Eco, yield and pending states are not part of the data signature, so these changes rebuild directly.
+        internal void RefreshSmartControls() {
+            if (IsDisposed || Disposing || closing || rebuilding) return;
+            if (currentPage != ControlCenterPage.Devices && currentPage != ControlCenterPage.Scenes) return;
+            if (cardHideAnimating || ShouldDeferDataRefresh()) {
+                lastDataSignature = null;
+                deferredDataRefresh = true;
+                EnsureDeferredRefreshPoll();
+                return;
+            }
+            RebuildCurrentPage();
+        }
+
+        static string WebYieldText(int seconds) {
+            return Localization.Format("controls.web.countdown", "已为网页驱动临时让路 · 剩余 {0} 秒", seconds);
+        }
+
+        internal void UpdateWebYieldCountdown() {
+            if (IsDisposed || Disposing || closing || webYieldLabel == null || webYieldLabel.IsDisposed) return;
+            int left = owner.GetWebYieldRemainingSeconds(webYieldLabelDevice);
+            if (left > 0) webYieldLabel.Text = WebYieldText(left);
+        }
+
+        FlowLayoutPanel CreateControlStrip(params Control[] controls) {
+            var strip = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty, Padding = Padding.Empty };
+            int height = 0;
+            foreach (var c in controls) height = Math.Max(height, c.Height);
+            for (int i = 0; i < controls.Length; i++) {
+                int top = Math.Max(0, (height - controls[i].Height) / 2);
+                controls[i].Margin = new Padding(i == 0 ? 0 : S(6), top, 0, Math.Max(0, height - controls[i].Height - top));
+                strip.Controls.Add(controls[i]);
+            }
+            return strip;
+        }
+
+        // Segments that ask for one device value and fall back to the confirmed one when the request is not accepted.
+        Control CreateControlSegments(string name, string[] labels, object[] values, object current, bool enabled, WirelessDevice device, string op) {
+            int selected = Array.IndexOf(values, current);
+            string id = device.Id, token = device.Controls.TargetToken;
+            ControlCenterSegments segments = null;
+            segments = (ControlCenterSegments)CreateSegmentedChoices(labels, selected, delegate(int idx) {
+                if (!owner.SetDeviceControl(id, token, op, values[idx]) && !segments.IsDisposed) segments.SetSelectedIndex(selected);
+            });
+            segments.Name = name;
+            segments.Enabled = enabled;
+            return segments;
+        }
+
+        internal static int[] BacklightChoices(int max, int? current) {
+            var levels = new SortedSet<int> { 0 };
+            if (max <= 10) for (int i = 1; i <= max; i++) levels.Add(i);
+            else for (int i = 1; i <= 4; i++) levels.Add(max * i / 4);
+            if (current.HasValue && current.Value >= 0 && current.Value <= max) levels.Add(current.Value);
+            var list = new int[levels.Count];
+            levels.CopyTo(list);
+            return list;
+        }
+
+        // Null when the device offers nothing here, so an empty card never appears.
+        Control BuildSmartControlsCard(WirelessDevice device) {
+            var controls = device.Controls;
+            if (controls == null || !controls.Supported) return null;
+            string id = device.Id, token = controls.TargetToken;
+            bool settling = owner.ControlsSettling(id), usable = owner.CanControlDevice(id, token);
+            var rows = new List<Control>();
+
+            if (controls.PollingRatesHz != null && controls.CurrentPollingHz.HasValue && (controls.CanSetPollingRate || settling)) {
+                var labels = new string[controls.PollingRatesHz.Length];
+                var values = new object[labels.Length];
+                for (int i = 0; i < labels.Length; i++) {
+                    labels[i] = controls.PollingRatesHz[i].ToString();
+                    values[i] = controls.PollingRatesHz[i];
+                }
+                string hint = controls.CurrentPollingHz >= 2000
+                    ? Localization.T("controls.polling.high_hint", "单位 Hz；2000 Hz 以上更跟手，但耗电明显更快")
+                    : Localization.T("controls.polling.hint", "单位 Hz；日常使用 1000 Hz 已足够，也更省电");
+                var row = CreateSettingRow(Localization.T("controls.polling.title", "回报率"), hint,
+                    CreateControlSegments("SmartPollingSegments", labels, values, controls.CurrentPollingHz.Value, usable && controls.CanSetPollingRate, device, WirelessControls.SetPollingRate), rows.Count > 0, false, 96);
+                row.Name = "SmartPollingRow";
+                rows.Add(row);
+            }
+
+            if (controls.OnboardMode != null) {
+                bool onboard = controls.OnboardMode == "onboard";
+                var badge = new ControlCenterBadge(onboard ? Localization.T("controls.onboard.badge_on", "板载内存（断电保留）") : Localization.T("controls.onboard.badge_host", "驱动托管（休眠易还原）"),
+                    palette, dark, subFont, onboard ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Muted, false, false, uiScale) { Name = "SmartOnboardBadge" };
+                string hint = onboard
+                    ? Localization.T("controls.onboard.hint_on", "设置保存在设备里，换电脑或休眠后仍然有效")
+                    : Localization.T("controls.onboard.hint_host", "设置由电脑上的软件维持，设备休眠或断电后可能还原");
+                Control right = badge;
+                if (controls.CanSwitchOnboardMode || settling) {
+                    bool blocked = !onboard && controls.OnboardPreflightOk != true;
+                    if (blocked) hint = TrayContext.DeviceControlMessage(String.IsNullOrEmpty(controls.OnboardPreflightReason) ? "onboard_unknown" : controls.OnboardPreflightReason);
+                    var modeBtn = CreateActionButton(onboard ? Localization.T("controls.onboard.to_host", "切回驱动托管") : Localization.T("controls.onboard.enable", "开启板载并固化"), delegate {
+                        if (onboard) owner.SetDeviceControl(id, token, WirelessControls.SetOnboardMode, "host");
+                        else owner.EnableOnboardMemory(id, token);
+                    });
+                    modeBtn.Name = "SmartOnboardButton";
+                    modeBtn.Enabled = usable && controls.CanSwitchOnboardMode && !blocked;
+                    modeBtn.AccessibleDescription = hint;
+                    right = CreateControlStrip(badge, modeBtn);
+                }
+                var row = CreateSettingRow(Localization.T("controls.onboard.title", "板载内存"), hint, right, rows.Count > 0);
+                row.Name = "SmartOnboardRow";
+                rows.Add(row);
+            }
+
+            // A stored profile can only be picked while the device runs from its own memory.
+            if (controls.ProfileSlotCount > 1 && controls.OnboardMode != "host" && (controls.CanSwitchProfileSlot || settling)) {
+                var slots = new List<Control>();
+                for (int n = 1; n <= controls.ProfileSlotCount.Value; n++) {
+                    int slot = n;
+                    var slotBtn = CreateActionButton(slot.ToString(), delegate { owner.SetDeviceControl(id, token, WirelessControls.SetProfileSlot, slot); }, false, controls.ActiveProfileSlot == slot);
+                    slotBtn.Name = "SmartProfileSlot-" + slot;
+                    slotBtn.AccessibleName = Localization.Format("controls.slot.name", "配置槽 {0}", slot);
+                    slotBtn.Enabled = usable && controls.CanSwitchProfileSlot && controls.SlotEnabled(slot);
+                    slots.Add(slotBtn);
+                }
+                var row = CreateSettingRow(Localization.T("controls.slot.title", "板载配置槽"), Localization.T("controls.slot.hint", "切换设备里保存的整套配置；灰色表示该槽未启用"), CreateControlStrip(slots.ToArray()), rows.Count > 0);
+                row.Name = "SmartProfileRow";
+                rows.Add(row);
+            }
+
+            if (controls.KeyLayoutMode != null && (controls.CanSwitchKeyLayout || settling)) {
+                var row = CreateSettingRow(Localization.T("controls.layout.title", "键盘布局"), Localization.T("controls.layout.hint", "切换 Win 与 Mac 的功能键位置"),
+                    CreateControlSegments("SmartKeyLayoutSegments", new[] { "Win", "Mac" }, new object[] { "win", "mac" }, controls.KeyLayoutMode, usable && controls.CanSwitchKeyLayout, device, WirelessControls.SetKeyLayout), rows.Count > 0);
+                row.Name = "SmartKeyLayoutRow";
+                rows.Add(row);
+            }
+
+            if (controls.MaxBacklightLevel.HasValue && controls.BacklightLevel.HasValue && (controls.CanSetBacklight || settling)) {
+                int[] levels = BacklightChoices(controls.MaxBacklightLevel.Value, controls.BacklightLevel);
+                var labels = new string[levels.Length];
+                var values = new object[levels.Length];
+                for (int i = 0; i < levels.Length; i++) {
+                    labels[i] = levels[i] == 0 ? Localization.T("controls.backlight.off", "关闭") : levels[i].ToString();
+                    values[i] = levels[i];
+                }
+                var row = CreateSettingRow(Localization.T("controls.backlight.title", "键盘背光"), Localization.T("controls.backlight.hint", "亮度越低越省电"),
+                    CreateControlSegments("SmartBacklightSegments", labels, values, controls.BacklightLevel.Value, usable && controls.CanSetBacklight, device, WirelessControls.SetBacklight), rows.Count > 0);
+                row.Name = "SmartBacklightRow";
+                rows.Add(row);
+            }
+
+            var pref = DeviceSettings.Current;
+            bool inEco = owner.IsDeviceInEco(id);
+            if (inEco || TrayContext.EcoOffers(device, pref)) {
+                var ecoBtn = CreateActionButton(inEco ? Localization.T("controls.eco.restore", "恢复原性能档") : Localization.T("controls.eco.apply", "一键省电"), delegate {
+                    if (inEco) {
+                        if (!owner.RestoreFromEcoForDevice(id)) ShowNotice(Localization.T("controls.eco.restore_later", "设备暂时没有响应，下次连接后会自动恢复"));
+                    } else if (!owner.TriggerEcoForDevice(id)) {
+                        ShowNotice(TrayContext.DeviceControlMessage("stale_target"));
+                    }
+                }, false, !inEco);
+                ecoBtn.Name = "SmartEcoButton";
+                ecoBtn.Enabled = !owner.IsControlPending(id) && owner.GetWebYieldRemainingSeconds(id) == 0;
+                var row = CreateSettingRow(inEco ? Localization.T("controls.eco.active_title", "正在省电运行") : Localization.T("controls.eco.offer_title", "电量偏低"),
+                    inEco ? Localization.T("controls.eco.active_hint", "已临时降低回报率或关闭背光，可随时恢复") : Localization.T("controls.eco.offer_hint", "降低回报率并关闭背光，让设备多用一会儿"),
+                    ecoBtn, rows.Count > 0);
+                row.Name = "SmartEcoRow";
+                rows.Add(row);
+            }
+
+            string url = WirelessControls.SafeWebDriverUrl(controls.WebDriverUrl);
+            int yieldLeft = owner.GetWebYieldRemainingSeconds(id);
+            if (yieldLeft > 0) {
+                var resumeBtn = CreateActionButton(Localization.T("controls.web.resume", "已完成配置 · 立即恢复监控"), delegate { owner.ResumeDeviceFromWebDriver(id); }, false, true);
+                resumeBtn.Name = "SmartWebResumeButton";
+                var row = CreateSettingRow(WebYieldText(yieldLeft), Localization.T("controls.web.paused_hint", "这段时间不读取该设备，避免与网页争用；到时自动恢复"), resumeBtn, rows.Count > 0);
+                row.Name = "SmartWebYieldBanner";
+                webYieldLabel = row.Controls[0] as Label;
+                webYieldLabelDevice = id;
+                rows.Add(row);
+            } else if (url != null) {
+                var webBtn = CreateActionButton(Localization.T("controls.web.open", "打开免驱网页配置（让路 90 秒）↗"), delegate {
+                    var open = openLink ?? ControlCenterTokens.SafeOpenWebUrl;
+                    // Polling stops first; the page opens once the receiver is no longer being read.
+                    if (!owner.PauseDeviceForWebDriver(id, 90, delegate { open(url); })) ShowNotice(TrayContext.DeviceControlMessage("stale_target"));
+                });
+                webBtn.Name = "SmartWebDriverButton";
+                string label = String.IsNullOrEmpty(controls.WebDriverLabel) ? new Uri(url).Host : controls.WebDriverLabel;
+                var row = CreateSettingRow(Localization.T("controls.web.title", "网页驱动"), Localization.Format("controls.web.hint", "用 {0} 在浏览器里调整更多设置，无需安装驱动", label), webBtn, rows.Count > 0);
+                row.Name = "SmartWebDriverRow";
+                rows.Add(row);
+            }
+
+            if (rows.Count == 0) return null;
+            string failure = owner.DeviceControlFailure(id);
+            if (failure != null) {
+                rows.Insert(0, new Label { Name = "SmartControlFailure", Text = failure, Font = subFont, ForeColor = VisualDesign.HighContrast ? SystemColors.WindowText : ThemePalette.LevelColor(35, dark), BackColor = palette.Card, Dock = DockStyle.Top, AutoSize = true, Padding = Sp(10, 6, 10, 2) });
+            }
+            var card = CreateCard(new Padding(2, 2, 2, 2));
+            card.Name = "DeviceSmartControlsCard";
+            card.Dock = DockStyle.Top;
+            for (int i = rows.Count - 1; i >= 0; i--) card.Controls.Add(rows[i]);
+            return card;
+        }
+
+        // ==================== USB receiver link ====================
+        // Read once when a device is selected and again after a manual refresh; never on a timer.
+        readonly Dictionary<string, UsbLinkSnapshot> usbLinks = new Dictionary<string, UsbLinkSnapshot>(StringComparer.Ordinal);
+        string usbLinkSelection;
+
+        // The engine reports cables and receivers with the same transport, so only positive evidence counts.
+        internal static bool IsUsbReceiver(WirelessDevice device, UsbLinkSnapshot link) {
+            if (device == null || WirelessLayout.IsExplicitWiredDevice(device)) return false;
+            foreach (string source in new[] { link == null ? null : link.Description, device.Transport == "USB / 2.4G" ? null : device.Transport }) {
+                string text = (source ?? "").ToLowerInvariant();
+                if (text.Contains("receiver") || text.Contains("dongle") || text.Contains("2.4g") || text.Contains("wireless") || text.Contains("lightspeed")) return true;
+            }
+            return false;
+        }
+
+        static int? PollingTargetHz(WirelessControls controls, UsbLinkSnapshot link) {
+            if (controls == null) return null;
+            int? target = controls.CurrentPollingHz;
+            // On a slow port the device may not even offer its high rates right now, so its supported maximum counts too.
+            if ((link.Speed == UsbLinkSpeed.Full || link.Speed == UsbLinkSpeed.Low) && controls.PollingRatesHz != null)
+                foreach (int hz in controls.PollingRatesHz) if (!target.HasValue || hz > target.Value) target = hz;
+            return target;
+        }
+
+        Control BuildUsbLinkRow(WirelessDevice device) {
+            string physical = device.PhysicalId;
+            if (owner.UsbLinkReader == null || !device.Online || device.Provider == "bluetooth" || device.Transport == "Bluetooth" || !GenericBatteryWorker.IsValidDeviceId(physical)) return null;
+            if (usbLinkSelection != physical) { usbLinkSelection = physical; usbLinks.Remove(physical); }
+            UsbLinkSnapshot link;
+            if (!usbLinks.TryGetValue(physical, out link)) { QueueUsbLinkRead(physical); return null; }
+            var health = UsbLinkInspector.EvaluateLinkHealth(link, PollingTargetHz(device.Controls, link), IsUsbReceiver(device, link));
+            if (!health.HasData) return null;
+            var chip = new ControlCenterBadge(health.Summary, palette, dark, subFont, health.Bottleneck || link.HubDepth >= 1 ? ControlCenterBadgeTone.Accent : ControlCenterBadgeTone.Positive, false, false, uiScale) { Name = "UsbLinkChip" };
+            var row = CreateSettingRow(Localization.T("controls.usb.title", "USB 连接"), health.Warning ?? health.Notice ?? Localization.T("controls.usb.ok", "当前接口满足这台设备的需要"), chip, true);
+            row.Name = "UsbLinkRow";
+            return row;
+        }
+
+        void QueueUsbLinkRead(string physical) {
+            var read = owner.UsbLinkReader;
+            usbLinks[physical] = UsbLinkSnapshot.Empty;
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate {
+                var link = read(physical) ?? UsbLinkSnapshot.Empty;
+                if (!link.HasData || IsDisposed || !IsHandleCreated) return;
+                try {
+                    BeginInvoke((MethodInvoker)delegate {
+                        if (IsDisposed || Disposing || closing) return;
+                        usbLinks[physical] = link;
+                        if (currentPage == ControlCenterPage.Devices) RefreshSmartControls();
+                    });
+                } catch (InvalidOperationException ex) { SafeDiagnostic.Transition("usb_link", "dispatch:" + ex.GetType().Name); }
+            });
+        }
+
+        // ==================== "Move to highlight" ====================
+        internal const int InputPulseMilliseconds = 1500;
+        ForegroundInputHighlight inputHighlight;
+        bool inputHighlightWired, inputHighlightForeground;
+        Timer inputPulseTimer;
+        readonly Dictionary<Control, DateTime> inputPulses = new Dictionary<Control, DateTime>();
+        internal bool InputHighlightActive { get { return inputHighlight != null; } }
+
+        void WireInputHighlight(Control page) {
+            if (owner.RawInputRegistry == null) return;
+            page.Disposed += delegate { SyncInputHighlight(); };
+            if (!inputHighlightWired) {
+                inputHighlightWired = true;
+                inputHighlightForeground = Form.ActiveForm == this;
+                Activated += delegate { SetInputHighlightForeground(true); };
+                Deactivate += delegate { SetInputHighlightForeground(false); };
+                FormClosing += delegate { StopInputHighlight(); };
+                HandleDestroyed += delegate { StopInputHighlight(); };
+                Disposed += delegate { StopInputHighlight(); if (inputPulseTimer != null) { inputPulseTimer.Dispose(); inputPulseTimer = null; } };
+            }
+            SyncInputHighlight();
+        }
+
+        internal void SetInputHighlightForeground(bool foreground) {
+            inputHighlightForeground = foreground;
+            SyncInputHighlight();
+        }
+
+        void SyncInputHighlight() {
+            bool wanted = inputHighlightForeground && currentPage == ControlCenterPage.Devices && !closing && !IsDisposed && !Disposing && IsHandleCreated;
+            if (!wanted) { StopInputHighlight(); return; }
+            if (inputHighlight != null) return;
+            var next = new ForegroundInputHighlight(owner.RawInputRegistry, OnForegroundInput, delegate(Action action) {
+                if (IsDisposed || Disposing || !IsHandleCreated) return;
+                BeginInvoke(action);
+            });
+            if (next.Start(Handle)) inputHighlight = next;
+            else next.Dispose();
+        }
+
+        void StopInputHighlight() {
+            var current = inputHighlight;
+            inputHighlight = null;
+            if (current != null) current.Dispose();
+        }
+
+        void OnForegroundInput(MouseActivitySource source) {
+            // SelectPage changes the page before the old one is disposed.
+            if (currentPage != ControlCenterPage.Devices) StopInputHighlight();
+            if (source == null || closing || IsDisposed) return;
+            // The tray listener gets nothing while its registration is on loan, so pass the activity on.
+            if (inputHighlight != null && inputHighlight.DisplacedListener) owner.HandleMouseActivity(source);
+            if (inputHighlight != null) PulseInputSource(source);
+        }
+
+        internal static List<string> MatchInputDevices(MouseActivitySource source, IEnumerable<WirelessDevice> devices) {
+            var exact = new List<string>(); var sameReceiver = new List<string>(); var sameModel = new List<string>();
+            if (source.IsNativeAtk) { exact.Add("native:mouse"); return exact; }
+            foreach (var d in devices) {
+                if (d == null || String.IsNullOrEmpty(d.Id)) continue;
+                if (d.PhysicalId == source.PhysicalId) (d.Kind == source.Kind ? exact : sameReceiver).Add(d.Id);
+                else if (String.IsNullOrEmpty(d.PhysicalId) && d.VendorId == source.VendorId && d.ProductId == source.ProductId) sameModel.Add(d.Id);
+            }
+            return exact.Count > 0 ? exact : sameReceiver.Count > 0 ? sameReceiver : sameModel;
+        }
+
+        internal void PulseInputSource(MouseActivitySource source) {
+            if (currentPage != ControlCenterPage.Devices || pageHost == null || pageHost.IsDisposed) return;
+            DateTime until = DateTime.UtcNow.AddMilliseconds(InputPulseMilliseconds);
+            foreach (string id in MatchInputDevices(source, owner.WirelessDevices)) {
+                foreach (string prefix in new[] { "OverviewCard-", "DeviceListRow-" }) {
+                    foreach (var card in pageHost.Controls.Find(prefix + id, true)) {
+                        var badge = card.Controls["InputPulseBadge"];
+                        if (badge == null) {
+                            badge = new ControlCenterBadge(Localization.T("controls.highlight.input", "正在输入"), palette, dark, subFont, ControlCenterBadgeTone.Positive, true, false, uiScale) { Name = "InputPulseBadge", Enabled = false };
+                            badge.Location = prefix == "OverviewCard-" ? new Point(Math.Max(0, (card.Width - badge.Width) / 2), S(8)) : new Point(S(58), S(35));
+                            card.Controls.Add(badge);
+                            badge.BringToFront();
+                        }
+                        inputPulses[badge] = until;
+                    }
+                }
+            }
+            if (inputPulses.Count == 0) return;
+            if (inputPulseTimer == null) {
+                inputPulseTimer = new Timer { Interval = 100 };
+                inputPulseTimer.Tick += delegate { ExpireInputPulses(DateTime.UtcNow); };
+            }
+            inputPulseTimer.Start();
+        }
+
+        internal void ExpireInputPulses(DateTime now) {
+            foreach (var badge in new List<Control>(inputPulses.Keys)) {
+                if (!badge.IsDisposed && inputPulses[badge] > now) continue;
+                inputPulses.Remove(badge);
+                badge.Dispose();
+            }
+            if (inputPulses.Count == 0 && inputPulseTimer != null) inputPulseTimer.Stop();
         }
 
         Control CreateTwsBudsSection(WirelessBudsInfo buds) {
@@ -3575,5 +3946,123 @@ namespace AtkBatteryTray {
             }
         }
 
+    }
+    internal interface IRawInputRegistry {
+        MouseActivityNative.Registration[] Registered();
+        bool Register(MouseActivityNative.Registration[] items);
+    }
+
+    internal sealed class RawInputRegistry : IRawInputRegistry {
+        [DllImport("user32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern uint GetRegisteredRawInputDevices([Out] MouseActivityNative.Registration[] devices, ref uint count, uint size);
+        [DllImport("user32.dll", SetLastError = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool RegisterRawInputDevices([In] MouseActivityNative.Registration[] devices, uint count, uint size);
+        static readonly uint ItemSize = (uint)Marshal.SizeOf(typeof(MouseActivityNative.Registration));
+
+        // Null when the table cannot be read; the caller must then leave it alone.
+        public MouseActivityNative.Registration[] Registered() {
+            uint count = 0;
+            if (GetRegisteredRawInputDevices(null, ref count, ItemSize) == UInt32.MaxValue) return null;
+            if (count == 0) return new MouseActivityNative.Registration[0];
+            var items = new MouseActivityNative.Registration[count];
+            uint read = GetRegisteredRawInputDevices(items, ref count, ItemSize);
+            if (read == UInt32.MaxValue) return null;
+            Array.Resize(ref items, (int)read);
+            return items;
+        }
+        public bool Register(MouseActivityNative.Registration[] items) { return RegisterRawInputDevices(items, (uint)items.Length, ItemSize); }
+    }
+
+    // Windows keeps one Raw Input registration per usage for the whole process, and the tray listener already owns
+    // mouse and keyboard. This borrows both and puts the previous registrations back; a plain RIDEV_REMOVE is sent
+    // only for a usage nobody had registered. Windows does not report RIDEV_DEVNOTIFY when the table is read, so a
+    // background registration gets it back explicitly: without it the tray listener would miss hotplug changes.
+    internal sealed class RawInputLoan {
+        readonly IRawInputRegistry registry;
+        readonly Dictionary<ushort, MouseActivityNative.Registration> prior = new Dictionary<ushort, MouseActivityNative.Registration>();
+        IntPtr target;
+        internal RawInputLoan(IRawInputRegistry registry) { this.registry = registry; }
+        internal bool Active { get { return target != IntPtr.Zero; } }
+        internal bool DisplacedPrior { get { return Active && prior.Count > 0; } }
+        static bool Ours(MouseActivityNative.Registration item) { return item.UsagePage == 1 && (item.Usage == 2 || item.Usage == 6); }
+
+        internal bool Acquire(IntPtr window) {
+            if (Active || window == IntPtr.Zero) return false;
+            var existing = registry.Registered();
+            if (existing == null) return false;
+            prior.Clear();
+            foreach (var item in existing) {
+                if (!Ours(item) || item.Target == window) continue;
+                var saved = item;
+                if ((saved.Flags & MouseActivityNative.InputSink) != 0) saved.Flags |= MouseActivityNative.DeviceNotify;
+                prior[item.Usage] = saved;
+            }
+            target = window;
+            if (registry.Register(new[] { Entry(2, 0, window), Entry(6, 0, window) })) return true;
+            Release();
+            return false;
+        }
+
+        internal void Release() {
+            if (!Active) return;
+            IntPtr mine = target;
+            target = IntPtr.Zero;
+            var current = registry.Registered();
+            foreach (ushort usage in new ushort[] { 2, 6 }) {
+                // Someone else took the usage over, or removed it, in the meantime: their state wins.
+                if (current != null && !Array.Exists(current, delegate(MouseActivityNative.Registration item) { return Ours(item) && item.Usage == usage && item.Target == mine; })) continue;
+                MouseActivityNative.Registration previous;
+                if (prior.TryGetValue(usage, out previous) && registry.Register(new[] { previous })) continue;
+                if (prior.ContainsKey(usage)) SafeDiagnostic.Transition("input_highlight", "restore_failed:" + usage);
+                if (!registry.Register(new[] { Entry(usage, MouseActivityNative.Remove, IntPtr.Zero) })) SafeDiagnostic.Transition("input_highlight", "remove_failed:" + usage);
+            }
+            prior.Clear();
+        }
+
+        static MouseActivityNative.Registration Entry(ushort usage, uint flags, IntPtr window) {
+            return new MouseActivityNative.Registration { UsagePage = 1, Usage = usage, Flags = flags, Target = window };
+        }
+    }
+
+    // Foreground only (dwFlags 0). MouseActivityListener does the reading: it takes the packet header and the device
+    // name, never keys, buttons or movement. It gets no window here, so it does not register anything itself.
+    internal sealed class ForegroundInputHighlight : IDisposable {
+        sealed class InputWindow : NativeWindow {
+            readonly ForegroundInputHighlight host;
+            internal InputWindow(ForegroundInputHighlight host) { this.host = host; }
+            void Forward(ref Message m) { base.WndProc(ref m); }
+            protected override void WndProc(ref Message m) {
+                if (m.Msg == MouseActivityListener.InputMessage && host.listener != null) host.listener.ProcessWindowMessage(ref m, Forward);
+                else base.WndProc(ref m);
+            }
+        }
+        readonly RawInputLoan loan;
+        readonly Action<MouseActivitySource> callback;
+        readonly Action<Action> dispatch;
+        MouseActivityListener listener;
+        InputWindow window;
+
+        internal ForegroundInputHighlight(IRawInputRegistry registry, Action<MouseActivitySource> callback, Action<Action> dispatch) {
+            loan = new RawInputLoan(registry);
+            this.callback = callback;
+            this.dispatch = dispatch;
+        }
+        internal bool DisplacedListener { get { return loan.DisplacedPrior; } }
+
+        internal bool Start(IntPtr parent) {
+            window = new InputWindow(this);
+            window.CreateHandle(new CreateParams { Caption = "MyFinder Input Highlight", Parent = parent, Style = 0x40000000 });   // hidden WS_CHILD
+            listener = new MouseActivityListener(callback, dispatch, new MouseActivityNative(true), delegate { return System.Diagnostics.Stopwatch.GetTimestamp() / Math.Max(1, System.Diagnostics.Stopwatch.Frequency / 1000); },
+                delegate(Action work) { System.Threading.ThreadPool.QueueUserWorkItem(delegate { work(); }); }, IntPtr.Zero, true);
+            return loan.Acquire(window.Handle);
+        }
+
+        public void Dispose() {
+            loan.Release();
+            if (listener != null) { listener.Dispose(); listener = null; }
+            if (window != null) { window.DestroyHandle(); window = null; }
+        }
     }
 }

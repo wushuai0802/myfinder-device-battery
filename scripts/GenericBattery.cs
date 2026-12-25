@@ -227,6 +227,159 @@ namespace AtkBattery {
         internal readonly int? StageIndex;
         internal WirelessDpiRequest(string deviceId,string targetToken,int dpi,int expectedDpi,string provider,string kind,int epoch,string mode="stage",int? stageIndex=null){DeviceId=deviceId;TargetToken=targetToken;Dpi=dpi;ExpectedDpi=expectedDpi;Provider=provider;Kind=kind;Epoch=epoch;Mode=String.Equals(mode,"value",StringComparison.OrdinalIgnoreCase)?"value":"stage";StageIndex=stageIndex;}
     }
+    // Public projection of engine/server.py:normalise_controls. Capability flags and the
+    // target token are write-only on the wire: a serialized (cached) copy can show the last
+    // values but can never authorise a change.
+    [DataContract] public sealed class WirelessControls {
+        internal const string SetPollingRate="set_polling_rate",SetProfileSlot="set_profile_slot",SetOnboardMode="set_onboard_mode",PersistOnboardDpi="persist_onboard_dpi",SetKeyLayout="set_key_layout",SetBacklight="set_backlight";
+        internal const double LeaseSeconds=90;
+        [DataMember(Name="supported")] public bool Supported;
+        [DataMember(Name="pollingRatesHz",EmitDefaultValue=false)] public int[] PollingRatesHz;
+        [DataMember(Name="currentPollingHz",EmitDefaultValue=false)] public int? CurrentPollingHz;
+        public bool CanSetPollingRate;
+        [DataMember(Name="canSetPollingRate",EmitDefaultValue=false)] bool WireCanSetPollingRate {get{return false;}set{CanSetPollingRate=value;}}
+        [DataMember(Name="onboardMode",EmitDefaultValue=false)] public string OnboardMode;
+        public bool CanSwitchOnboardMode;
+        [DataMember(Name="canSwitchOnboardMode",EmitDefaultValue=false)] bool WireCanSwitchOnboardMode {get{return false;}set{CanSwitchOnboardMode=value;}}
+        [DataMember(Name="onboardPreflightOk",EmitDefaultValue=false)] public bool? OnboardPreflightOk;
+        [DataMember(Name="onboardPreflightReason",EmitDefaultValue=false)] public string OnboardPreflightReason;
+        [DataMember(Name="activeProfileSlot",EmitDefaultValue=false)] public int? ActiveProfileSlot;
+        [DataMember(Name="profileSlotCount",EmitDefaultValue=false)] public int? ProfileSlotCount;
+        [DataMember(Name="enabledProfileSlots",EmitDefaultValue=false)] public int[] EnabledProfileSlots;
+        public bool CanSwitchProfileSlot;
+        [DataMember(Name="canSwitchProfileSlot",EmitDefaultValue=false)] bool WireCanSwitchProfileSlot {get{return false;}set{CanSwitchProfileSlot=value;}}
+        public bool CanPersistOnboardDpi;
+        [DataMember(Name="canPersistOnboardDpi",EmitDefaultValue=false)] bool WireCanPersistOnboardDpi {get{return false;}set{CanPersistOnboardDpi=value;}}
+        [DataMember(Name="keyLayoutMode",EmitDefaultValue=false)] public string KeyLayoutMode;
+        public bool CanSwitchKeyLayout;
+        [DataMember(Name="canSwitchKeyLayout",EmitDefaultValue=false)] bool WireCanSwitchKeyLayout {get{return false;}set{CanSwitchKeyLayout=value;}}
+        [DataMember(Name="backlightLevel",EmitDefaultValue=false)] public int? BacklightLevel;
+        [DataMember(Name="maxBacklightLevel",EmitDefaultValue=false)] public int? MaxBacklightLevel;
+        public bool CanSetBacklight;
+        [DataMember(Name="canSetBacklight",EmitDefaultValue=false)] bool WireCanSetBacklight {get{return false;}set{CanSetBacklight=value;}}
+        [DataMember(Name="webDriverUrl",EmitDefaultValue=false)] public string WebDriverUrl;
+        [DataMember(Name="webDriverLabel",EmitDefaultValue=false)] public string WebDriverLabel;
+        public string TargetToken;
+        [DataMember(Name="targetToken",EmitDefaultValue=false)] string WireTargetToken {get{return null;}set{TargetToken=value;}}
+        [DataMember(Name="checkedAtUtc",EmitDefaultValue=false)] public string CheckedAtUtc;
+        [DataMember(Name="error",EmitDefaultValue=false)] public string Error;
+        public DateTime CheckedTime {get{DateTime value;return GenericBatteryWorker.TryParseUtcTimestamp(CheckedAtUtc,out value)?value:DateTime.MinValue;}}
+        internal static bool KnownOp(string op){return op==SetPollingRate||op==SetProfileSlot||op==SetOnboardMode||op==PersistOnboardDpi||op==SetKeyLayout||op==SetBacklight;}
+        // The client keeps its own copy of the engine allowlist: exact host, https, no port or user info.
+        internal static string SafeWebDriverUrl(string value){
+            if(value==null||!Regex.IsMatch(value,@"\Ahttps://(?:control\.openmouse\.app|launcher\.keychron\.com)(?:[/?#][!-\[\]-~]{0,160})?\z"))return null;
+            Uri uri;
+            return Uri.TryCreate(value,UriKind.Absolute,out uri)&&uri.Scheme==Uri.UriSchemeHttps&&uri.IsDefaultPort&&uri.UserInfo.Length==0&&(uri.Host=="control.openmouse.app"||uri.Host=="launcher.keychron.com")?value:null;
+        }
+        // Only an int, a short string or null may travel in a control request or reply.
+        internal static bool NormalizeValue(object value,out object clean){
+            clean=null;if(value==null)return true;
+            if(value is int){clean=value;return true;}
+            string text=value as string;if(text!=null&&text.Length<=16){clean=text;return true;}
+            return false;
+        }
+        internal static bool Confirms(object requested,object confirmed){return requested==null?confirmed is int:confirmed!=null&&confirmed.GetType()==requested.GetType()&&confirmed.Equals(requested);}
+        internal bool Can(string op){
+            switch(op){
+                case SetPollingRate:return CanSetPollingRate;
+                case SetProfileSlot:return CanSwitchProfileSlot;
+                case SetOnboardMode:return CanSwitchOnboardMode;
+                case PersistOnboardDpi:return CanPersistOnboardDpi;
+                case SetKeyLayout:return CanSwitchKeyLayout;
+                case SetBacklight:return CanSetBacklight;
+                default:return false;
+            }
+        }
+        internal object LiveValue(string op){
+            switch(op){
+                case SetPollingRate:return CurrentPollingHz;
+                case SetProfileSlot:return ActiveProfileSlot;
+                case SetOnboardMode:return OnboardMode;
+                case SetKeyLayout:return KeyLayoutMode;
+                case SetBacklight:return BacklightLevel;
+                default:return null;
+            }
+        }
+        // Same rules and codes as engine/server.py:control_request_error; null means the request fits.
+        internal string RequestError(string op,object value){
+            if(!KnownOp(op))return "control_unknown_op";
+            if(!Can(op))return "control_unsupported";
+            int number=value is int?(int)value:-1;string text=value as string;bool valid;
+            switch(op){
+                case SetPollingRate:valid=number>0&&PollingRatesHz!=null&&Array.IndexOf(PollingRatesHz,number)>=0;break;
+                case SetProfileSlot:
+                    valid=number>=1&&number<=(ProfileSlotCount??0);
+                    if(valid&&!SlotEnabled(number))return "control_profile_slot_disabled";
+                    break;
+                case SetOnboardMode:
+                    valid=text=="onboard"||text=="host";
+                    if(text=="onboard"&&OnboardMode!="onboard"&&OnboardPreflightOk!=true)return String.IsNullOrEmpty(OnboardPreflightReason)?"onboard_unknown":OnboardPreflightReason;
+                    break;
+                case PersistOnboardDpi:valid=value==null||WirelessDpi.ValidValue(number);break;
+                case SetKeyLayout:valid=text=="win"||text=="mac";break;
+                default:valid=number>=0&&number<=(MaxBacklightLevel??-1);break;
+            }
+            return valid?null:"control_invalid_value";
+        }
+        internal bool SlotEnabled(int slot){return EnabledProfileSlots==null||EnabledProfileSlots.Length==0||Array.IndexOf(EnabledProfileSlots,slot)>=0;}
+        internal bool HasLease(WirelessDevice device,string token){
+            DateTime time=CheckedTime,now=DateTime.UtcNow;
+            return device!=null&&device.ModelSource!="pack"&&!String.IsNullOrEmpty(device.Provider)&&device.Provider!="bluetooth"&&device.Provider!="xinput"&&device.Provider!="standard_hid"&&device.Provider!="unknown"&&device.Online&&device.ConnectionState=="connected"
+                &&Supported&&String.IsNullOrEmpty(Error)&&WirelessDpi.ValidToken(token)&&String.Equals(TargetToken,token,StringComparison.Ordinal)
+                &&time!=DateTime.MinValue&&time<=now.AddSeconds(5)&&(now-time).TotalSeconds<=LeaseSeconds;
+        }
+        internal WirelessControls Clone(){
+            var copy=(WirelessControls)MemberwiseClone();
+            if(PollingRatesHz!=null)copy.PollingRatesHz=(int[])PollingRatesHz.Clone();
+            if(EnabledProfileSlots!=null)copy.EnabledProfileSlots=(int[])EnabledProfileSlots.Clone();
+            return copy;
+        }
+        internal void DisableWrites(){TargetToken=null;CanSetPollingRate=CanSwitchOnboardMode=CanSwitchProfileSlot=CanPersistOnboardDpi=CanSwitchKeyLayout=CanSetBacklight=false;}
+        static int[] CleanList(int[] values,int low,int high,int limit){
+            if(values==null)return null;
+            var clean=new SortedSet<int>();foreach(int value in values)if(value>=low&&value<=high)clean.Add(value);
+            if(clean.Count==0)return null;
+            var list=new List<int>(clean);if(list.Count>limit)list.RemoveRange(limit,list.Count-limit);return list.ToArray();
+        }
+        static int? Bounded(int? value,int low,int high){return value.HasValue&&value.Value>=low&&value.Value<=high?value:null;}
+        internal void Sanitize(WirelessDevice device,bool liveSnapshot){
+            PollingRatesHz=CleanList(PollingRatesHz,1,8000,16);CurrentPollingHz=Bounded(CurrentPollingHz,1,8000);
+            if(OnboardMode!="onboard"&&OnboardMode!="host")OnboardMode=null;
+            if(KeyLayoutMode!="win"&&KeyLayoutMode!="mac")KeyLayoutMode=null;
+            ProfileSlotCount=Bounded(ProfileSlotCount,1,16);ActiveProfileSlot=Bounded(ActiveProfileSlot,1,ProfileSlotCount??0);EnabledProfileSlots=CleanList(EnabledProfileSlots,1,ProfileSlotCount??0,16);
+            MaxBacklightLevel=Bounded(MaxBacklightLevel,1,255);BacklightLevel=Bounded(BacklightLevel,0,MaxBacklightLevel??-1);
+            if(OnboardPreflightReason!=null&&!Regex.IsMatch(OnboardPreflightReason,@"\A[a-z0-9_]{1,48}\z"))OnboardPreflightReason="onboard_unknown";
+            if(!String.IsNullOrEmpty(Error)&&!Regex.IsMatch(Error,@"\A[a-z0-9_]{1,48}\z"))Error="control_error";
+            WebDriverUrl=SafeWebDriverUrl(WebDriverUrl);
+            WebDriverLabel=WebDriverUrl==null?null:FeedbackReport.AppendBoundedClean(WebDriverLabel,32,false);
+            CanSetPollingRate&=PollingRatesHz!=null;CanSwitchOnboardMode&=OnboardMode!=null;CanPersistOnboardDpi&=OnboardMode!=null;
+            CanSwitchProfileSlot&=ProfileSlotCount.HasValue;CanSwitchKeyLayout&=KeyLayoutMode!=null;CanSetBacklight&=MaxBacklightLevel.HasValue;
+            if(!liveSnapshot||!HasLease(device,TargetToken))DisableWrites();
+        }
+        public string Key {get{return Supported+"|"+String.Join(",",PollingRatesHz??new int[0])+"|"+CurrentPollingHz+"|"+CanSetPollingRate+"|"+OnboardMode+"|"+CanSwitchOnboardMode+"|"+OnboardPreflightOk+"|"+OnboardPreflightReason+"|"+ActiveProfileSlot+"|"+ProfileSlotCount+"|"+String.Join(",",EnabledProfileSlots??new int[0])+"|"+CanSwitchProfileSlot+"|"+CanPersistOnboardDpi+"|"+KeyLayoutMode+"|"+CanSwitchKeyLayout+"|"+BacklightLevel+"|"+MaxBacklightLevel+"|"+CanSetBacklight+"|"+WebDriverUrl+"|"+WebDriverLabel+"|"+CheckedAtUtc+"|"+TargetToken+"|"+Error;}}
+    }
+    [DataContract] public sealed class WirelessControlResult {
+        [DataMember(Name="deviceId")] public string DeviceId;
+        [DataMember(Name="targetToken")] public string TargetToken;
+        [DataMember(Name="op")] public string Op;
+        [DataMember(Name="requestedValue")] public object RequestedValue;
+        [DataMember(Name="confirmedValue")] public object ConfirmedValue;
+        [DataMember(Name="success")] public bool Success;
+        [DataMember(Name="outcomeUnknown")] public bool OutcomeUnknown;
+        [DataMember(Name="error")] public string Error;
+        [DataMember(Name="checkedAtUtc")] public string CheckedAtUtc;
+        internal bool Matches(WirelessControlResult request){return DeviceId==request.DeviceId&&TargetToken==request.TargetToken&&Op==request.Op&&Object.Equals(RequestedValue,request.RequestedValue);}
+        internal void Sanitize(){
+            object requested,confirmed;
+            bool valid=WirelessControls.NormalizeValue(RequestedValue,out requested)&WirelessControls.NormalizeValue(ConfirmedValue,out confirmed);
+            RequestedValue=requested;ConfirmedValue=confirmed;
+            if(!GenericBatteryWorker.IsValidDeviceId(DeviceId))DeviceId=null;
+            if(!WirelessDpi.ValidToken(TargetToken))TargetToken=null;
+            if(!WirelessControls.KnownOp(Op))Op=null;
+            Error=String.IsNullOrEmpty(Error)?null:Regex.IsMatch(Error,@"\A[a-z0-9_]{1,48}\z")?Error:"control_error";
+            if(!valid||DeviceId==null||TargetToken==null||Op==null||Success&&(OutcomeUnknown||Error!=null||!WirelessControls.Confirms(RequestedValue,ConfirmedValue))){Success=false;OutcomeUnknown=true;ConfirmedValue=null;Error="outcome_unknown";}
+        }
+    }
     [DataContract] public sealed class WirelessDevice {
         [DataMember(Name="id")] public string Id;
         [DataMember(Name="legacyId")] public string LegacyId;
@@ -261,12 +414,13 @@ namespace AtkBattery {
         [DataMember(Name="measurementState")] public string MeasurementState;
         [DataMember(Name="refreshScope")] public string RefreshScope;
         [DataMember(Name="dpi",EmitDefaultValue=false)] public WirelessDpi Dpi;
+        [DataMember(Name="controls",EmitDefaultValue=false)] public WirelessControls Controls;
         [DataMember(Name="buds",EmitDefaultValue=false)] public WirelessBudsInfo Buds;
         public DateTime ConfirmedTime {get{DateTime value;return GenericBatteryWorker.TryParseUtcTimestamp(ConfirmedAtUtc,out value)?value:DateTime.MinValue;}}
         public DateTime QueryTime {get{DateTime value;return GenericBatteryWorker.TryParseUtcTimestamp(QueriedAtUtc,out value)?value:DateTime.MinValue;}}
         internal bool SameCacheIdentity(WirelessDevice other){return other!=null&&Id==other.Id&&Kind==other.Kind&&Provider==other.Provider;}
-        internal WirelessDevice BatteryCacheCopy(){var copy=(WirelessDevice)MemberwiseClone();copy.Dpi=null;return copy;}
-        public string Key {get{return Id+"|"+PhysicalId+"|"+Name+"|"+Percent+"|"+Charging+"|"+ChargingTwinId+"|"+ChargingSource+"|"+Online+"|"+Fresh+"|"+Approximate+"|"+Unconfirmed+"|"+ExternalChargeSpike+"|"+ConfirmedAtUtc+"|"+SourceQuality+"|"+QueriedAtUtc+"|"+FamilyProbe+"|"+CanDisable+"|"+(Dpi==null?"":Dpi.Key)+"|"+(Buds==null?"":Buds.Key);}}
+        internal WirelessDevice BatteryCacheCopy(){var copy=(WirelessDevice)MemberwiseClone();copy.Dpi=null;copy.Controls=null;return copy;}
+        public string Key {get{return Id+"|"+PhysicalId+"|"+Name+"|"+Percent+"|"+Charging+"|"+ChargingTwinId+"|"+ChargingSource+"|"+Online+"|"+Fresh+"|"+Approximate+"|"+Unconfirmed+"|"+ExternalChargeSpike+"|"+ConfirmedAtUtc+"|"+SourceQuality+"|"+QueriedAtUtc+"|"+FamilyProbe+"|"+CanDisable+"|"+(Dpi==null?"":Dpi.Key)+"|"+(Controls==null?"":Controls.Key)+"|"+(Buds==null?"":Buds.Key);}}
     }
     [DataContract] public sealed class ReaderHealth {
         [DataMember(Name="physicalId",EmitDefaultValue=false)] public string PhysicalId;
@@ -432,6 +586,7 @@ namespace AtkBattery {
         [DataMember(Name="error")] public string Error;
         [DataMember(Name="checkedAtUtc")] public string CheckedAtUtc;
         [DataMember(Name="dpiResult",EmitDefaultValue=false)] public WirelessDpiResult DpiResult;
+        [DataMember(Name="controlResult",EmitDefaultValue=false)] public WirelessControlResult ControlResult;
         [DataMember(Name="probeFamilies",EmitDefaultValue=false)] public bool? ProbeFamilies;
         [DataMember(Name="supportsHotplugSync",EmitDefaultValue=false)] public bool SupportsHotplugSync;
         [DataMember(Name="capabilities",EmitDefaultValue=false)] public string[] Capabilities;
@@ -531,6 +686,15 @@ namespace AtkBattery {
         long loadedPackVersion;int failedPackGeneration=-1;int exitedGeneration=-1;
         sealed class DpiLease {internal string Token,Provider;internal int Current,MinDpi,MaxDpi,StepDpi;internal bool CanEditValue;internal int[] Stages;internal DateTime Checked;internal int Generation;}
         readonly Dictionary<string,DpiLease> dpiLeases=new Dictionary<string,DpiLease>(StringComparer.Ordinal);
+        sealed class ControlLease {internal string Token,Provider,Kind;internal WirelessControls Controls;internal DateTime Checked;internal int Generation;}
+        readonly Dictionary<string,ControlLease> controlLeases=new Dictionary<string,ControlLease>(StringComparer.Ordinal);
+        // Units whose last change was never confirmed: no write is offered again until a read newer than this time.
+        readonly Dictionary<string,DateTime> controlLockouts=new Dictionary<string,DateTime>(StringComparer.Ordinal);
+        internal const int MaxYieldSeconds=300;
+        sealed class YieldEntry {internal DateTime Until;internal string PhysicalId;}
+        readonly object yieldGate=new object();
+        readonly Dictionary<string,YieldEntry> pausedDevices=new Dictionary<string,YieldEntry>(StringComparer.Ordinal);
+        readonly Dictionary<string,string> physicalByDevice=new Dictionary<string,string>(StringComparer.Ordinal);
         internal GenericBatteryWorker(string engineRoot=null,bool packageSmoke=false,int timeoutMilliseconds=45000,Func<Process,bool> terminateProcess=null,string devicePackPath=null,long devicePackVersion=0,Func<bool> shutdownCheck=null){root=engineRoot??Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"..","engine"));smoke=packageSmoke;queryBudget=Math.Max(100,Math.Min(45000,timeoutMilliseconds));terminate=terminateProcess??TryTerminate;isSystemShuttingDown=shutdownCheck??new Func<bool>(delegate{return SystemShutdown.IsShuttingDown;});explicitPackPath=devicePackPath;explicitPackVersion=devicePackVersion;}
         bool ShuttingDown {get{return disposed||shuttingDown||isSystemShuttingDown();}}
         internal void MarkShuttingDown(){shuttingDown=true;}
@@ -777,7 +941,65 @@ namespace AtkBattery {
             return false;
         }
         internal bool HotplugSyncSupported {get{lock(lifecycle)return hotplugSyncSupported;}}
+        // ---- Web configurator yield: one exact receiver is left alone while a browser owns it. ----
+        internal void PauseDevicePollingUntil(string deviceId,DateTime untilUtc,string physicalId=null){
+            if(!IsValidDeviceId(deviceId))return;
+            DateTime now=DateTime.UtcNow,limit=now.AddSeconds(MaxYieldSeconds);
+            lock(yieldGate){
+                if(untilUtc<=now){pausedDevices.Remove(deviceId);return;}
+                if(!IsValidDeviceId(physicalId)&&!physicalByDevice.TryGetValue(deviceId,out physicalId))physicalId=null;
+                pausedDevices[deviceId]=new YieldEntry {Until=untilUtc<limit?untilUtc:limit,PhysicalId=physicalId};
+            }
+        }
+        // Devices behind one receiver pause and resume together, whichever card the user acts on.
+        List<string> YieldKeysFor(string deviceId){
+            var keys=new List<string>();if(deviceId==null||pausedDevices.Count==0)return keys;
+            string physicalId;YieldEntry own;
+            if(pausedDevices.TryGetValue(deviceId,out own)&&own.PhysicalId!=null)physicalId=own.PhysicalId;else physicalByDevice.TryGetValue(deviceId,out physicalId);
+            foreach(var pair in pausedDevices)if(pair.Key==deviceId||physicalId!=null&&pair.Value.PhysicalId==physicalId)keys.Add(pair.Key);
+            return keys;
+        }
+        internal bool ResumeDevicePolling(string deviceId){lock(yieldGate){var keys=YieldKeysFor(deviceId);foreach(string key in keys)pausedDevices.Remove(key);return keys.Count>0;}}
+        internal int GetWebYieldRemainingSeconds(string deviceId){
+            DateTime now=DateTime.UtcNow;int remaining=0;
+            lock(yieldGate){PruneYields(now);foreach(string key in YieldKeysFor(deviceId))remaining=Math.Max(remaining,Math.Max(1,(int)Math.Ceiling((pausedDevices[key].Until-now).TotalSeconds)));}
+            return remaining;
+        }
+        internal string[] GetPausedDeviceIds(DateTime nowUtc){lock(yieldGate){PruneYields(nowUtc);var ids=new List<string>(pausedDevices.Keys);ids.Sort(StringComparer.Ordinal);return ids.ToArray();}}
+        // The engine skips by physical receiver id, so both ids go into the skip list.
+        internal string[] GetPausedSkipIds(DateTime nowUtc){
+            lock(yieldGate){
+                PruneYields(nowUtc);var ids=new SortedSet<string>(StringComparer.Ordinal);
+                foreach(var pair in pausedDevices){ids.Add(pair.Key);if(pair.Value.PhysicalId!=null)ids.Add(pair.Value.PhysicalId);}
+                var list=new string[ids.Count];ids.CopyTo(list);return list;
+            }
+        }
+        internal bool IsPollingPaused(string deviceId,string physicalId,DateTime nowUtc){
+            lock(yieldGate){
+                PruneYields(nowUtc);if(pausedDevices.Count==0)return false;
+                if(deviceId!=null&&pausedDevices.ContainsKey(deviceId))return true;
+                if(physicalId==null&&deviceId!=null)physicalByDevice.TryGetValue(deviceId,out physicalId);
+                if(physicalId!=null)foreach(var entry in pausedDevices.Values)if(entry.PhysicalId==physicalId)return true;
+                return false;
+            }
+        }
+        // Caller holds yieldGate. A clock that jumped back must not extend a pause beyond its limit.
+        void PruneYields(DateTime now){
+            List<string> expired=null;
+            foreach(var pair in pausedDevices)if(pair.Value.Until<=now||(pair.Value.Until-now).TotalSeconds>MaxYieldSeconds+5){if(expired==null)expired=new List<string>();expired.Add(pair.Key);}
+            if(expired!=null)foreach(string id in expired)pausedDevices.Remove(id);
+        }
+        void RememberPhysicalIds(WirelessSnapshot snapshot){
+            lock(yieldGate)foreach(var device in snapshot.Devices??new WirelessDevice[0]){
+                if(device==null||device.Id==null||device.PhysicalId==null)continue;
+                if(physicalByDevice.Count>=256&&!physicalByDevice.ContainsKey(device.Id))physicalByDevice.Clear();
+                physicalByDevice[device.Id]=device.PhysicalId;
+                YieldEntry entry;if(pausedDevices.TryGetValue(device.Id,out entry)&&entry.PhysicalId==null)entry.PhysicalId=device.PhysicalId;
+            }
+        }
         internal WirelessSnapshot HotplugSync(Action<WirelessSnapshot> progress=null,bool parkEmptyReaders=false) {lock(query){
+            // hotplug_sync takes no skip list, so a paused receiver needs the skip-aware full poll instead.
+            if(GetPausedSkipIds(DateTime.UtcNow).Length>0)return Poll(false,null,progress,parkEmptyReaders);
             try {
                 if(ShuttingDown)return new WirelessSnapshot {Error="系统正在关机，已停止设备读取。"};
                 var child=Start();
@@ -811,6 +1033,18 @@ namespace AtkBattery {
                 if(deviceId!=null&&physicalId!=null||deviceId!=null&&!IsValidDeviceId(deviceId)||physicalId!=null&&!IsValidDeviceId(physicalId))return new WirelessSnapshot {Error="无效或冲突的设备刷新目标。"};
                 var child=Start();int currentGeneration;lock(lifecycle)currentGeneration=generation;long request=Interlocked.Increment(ref sequence);
                 bool readDpi=DeviceSettings.Current.DpiControlEnabled;
+                string[] pausedIds=GetPausedSkipIds(DateTime.UtcNow);
+                if(pausedIds.Length>0){
+                    // The engine ignores the skip list for forced or targeted reads: a read aimed at a paused
+                    // receiver becomes a normal full poll that leaves this receiver out.
+                    if((deviceId!=null||physicalId!=null)&&IsPollingPaused(deviceId,physicalId,DateTime.UtcNow)){deviceId=null;physicalId=null;}
+                    if(deviceId==null&&physicalId==null){
+                        force=false;
+                        var merged=new List<string>(pausedIds);
+                        foreach(string id in skipIdlePhysicalIds??new string[0])if(id!=null&&!merged.Contains(id))merged.Add(id);
+                        skipIdlePhysicalIds=merged.ToArray();
+                    }
+                }
                 string skipJson="";
                 if(!force&&deviceId==null&&physicalId==null&&skipIdlePhysicalIds!=null&&skipIdlePhysicalIds.Length>0){
                     var sb=new StringBuilder(",\"skipIdlePhysicalIds\":[");int added=0;
@@ -836,6 +1070,7 @@ namespace AtkBattery {
             var write=new WirelessDpiResult {DeviceId=deviceId,TargetToken=targetToken,RequestedDpi=dpi};bool attempted=false;
             if(!DeviceSettings.Current.DpiControlEnabled)return DpiFailure(write,"DPI 控制已在设置中关闭。",false);
             if(!IsValidDeviceId(deviceId)||!WirelessDpi.ValidToken(targetToken)||!WirelessDpi.ValidValue(dpi)||!WirelessDpi.ValidValue(expectedDpi))return DpiFailure(write,"无效的DPI控制目标。",false);
+            if(IsPollingPaused(deviceId,null,DateTime.UtcNow))return DpiFailure(write,AtkBatteryTray.Localization.T("controls.error.paused","设备正在让路给网页配置，请先恢复监控。"),false);
             try {
                 Process child;int currentGeneration;string expectedProvider;
                 lock(lifecycle){
@@ -853,21 +1088,81 @@ namespace AtkBattery {
                 return Receive(child,request,currentGeneration,null,write,expectedProvider:expectedProvider,valueMode:isValueMode,stageIndex:stageIndex);
             }catch(Exception){Stop();return DpiFailure(write,attempted?"DPI操作结果未确认，请先同步；未自动重试。":"DPI控制暂不可用，请先同步。",attempted);}
         }}
-        WirelessSnapshot Receive(Process child,long request,int currentGeneration,Action<WirelessSnapshot> progress,WirelessDpiResult write,int timeoutMilliseconds=0,CancellationToken token=default(CancellationToken),string expectedProvider=null,bool valueMode=false,int? stageIndex=null){
+        // One leased change with read-back. Never retried: an unconfirmed outcome removes the lease and
+        // the next write needs a fresh poll.
+        internal WirelessSnapshot SetControl(string deviceId,string targetToken,string op,object value){
+            int submittedGeneration;lock(lifecycle)submittedGeneration=generation;
+            lock(query){
+            object clean;bool knownValue=WirelessControls.NormalizeValue(value,out clean);
+            var write=new WirelessControlResult {DeviceId=deviceId,TargetToken=targetToken,Op=op,RequestedValue=clean};bool attempted=false;
+            if(!DeviceSettings.Current.DpiControlEnabled)return ControlFailure(write,"device_control_disabled",false);
+            if(!knownValue||!IsValidDeviceId(deviceId)||!WirelessDpi.ValidToken(targetToken))return ControlFailure(write,"invalid_request",false);
+            if(!WirelessControls.KnownOp(op))return ControlFailure(write,"control_unknown_op",false);
+            if(IsPollingPaused(deviceId,null,DateTime.UtcNow))return ControlFailure(write,"device_paused",false);
+            try {
+                Process child;int currentGeneration;ControlLease lease;
+                lock(lifecycle){
+                    child=process;currentGeneration=generation;DateTime now=DateTime.UtcNow;
+                    if(disposed||quarantined||child==null||child.HasExited||generation!=submittedGeneration||!controlLeases.TryGetValue(deviceId,out lease)||lease.Generation!=submittedGeneration||lease.Token!=targetToken||(now-lease.Checked).TotalSeconds>WirelessControls.LeaseSeconds||lease.Checked>now.AddSeconds(5))return ControlFailure(write,"stale_target",false);
+                    string problem=lease.Controls.RequestError(op,clean);
+                    if(problem!=null)return ControlFailure(write,problem,false);
+                    controlLeases.Remove(deviceId);
+                }
+                long request=Interlocked.Increment(ref sequence);
+                string valueJson=clean==null?"null":clean is int?((int)clean).ToString(System.Globalization.CultureInfo.InvariantCulture):"\""+(string)clean+"\"";
+                attempted=true;
+                child.StandardInput.WriteLine("{\"command\":\"set_control\",\"requestId\":"+request+",\"generation\":"+currentGeneration+",\"deviceId\":\""+deviceId+"\",\"targetToken\":\""+targetToken+"\",\"op\":\""+op+"\",\"value\":"+valueJson+"}");child.StandardInput.Flush();
+                return Receive(child,request,currentGeneration,null,null,expectedProvider:lease.Provider,control:write);
+            }catch(Exception ex){SafeDiagnostic.Transition("device_control","write:"+ex.GetType().Name);Stop();return ControlFailure(write,attempted?"outcome_unknown":"control_error",attempted);}
+        }}
+        WirelessSnapshot ControlFailure(WirelessControlResult write,string code,bool unknown){
+            if(unknown&&IsValidDeviceId(write.DeviceId))lock(lifecycle){controlLockouts[write.DeviceId]=DateTime.UtcNow;controlLeases.Remove(write.DeviceId);}
+            return new WirelessSnapshot {Schema=2,Complete=true,Error=code,ControlResult=new WirelessControlResult {DeviceId=write.DeviceId,TargetToken=write.TargetToken,Op=write.Op,RequestedValue=write.RequestedValue,Success=false,OutcomeUnknown=unknown,Error=code,CheckedAtUtc=DateTime.UtcNow.ToString("o")}};
+        }
+        // Null when the reply proves the requested change; otherwise the change stays unconfirmed.
+        static string ControlReplyProblem(WirelessControlResult write,WirelessSnapshot snapshot,string expectedProvider){
+            var result=snapshot.ControlResult;
+            if(result==null||!result.Matches(write))return "control_target_changed";
+            if(!result.Success)return null;
+            DateTime checkedTime;
+            if(result.OutcomeUnknown||!String.IsNullOrEmpty(result.Error)||!WirelessControls.Confirms(write.RequestedValue,result.ConfirmedValue)||!TryParseUtcTimestamp(result.CheckedAtUtc,out checkedTime)||!FreshDpiTime(checkedTime))return "outcome_unknown";
+            var device=Array.Find(snapshot.Devices,delegate(WirelessDevice value){return value.Id==write.DeviceId;});
+            if(device==null||device.Provider!=expectedProvider||device.Controls==null)return "outcome_unknown";
+            object live=device.Controls.LiveValue(write.Op);
+            return live!=null&&!live.Equals(result.ConfirmedValue)?"control_readback_mismatch":null;
+        }
+        void ApplyControlLockouts(WirelessSnapshot snapshot){lock(lifecycle){
+            if(controlLockouts.Count==0)return;
+            foreach(var device in snapshot.Devices??new WirelessDevice[0]){
+                DateTime since;if(device==null||device.Controls==null||!controlLockouts.TryGetValue(device.Id,out since))continue;
+                if(device.Controls.CheckedTime>since&&snapshot.ControlResult==null)controlLockouts.Remove(device.Id);
+                else device.Controls.DisableWrites();
+            }
+        }}
+        static WirelessSnapshot Unfinished(string readError,WirelessDpiResult write,string dpiError){return write==null?new WirelessSnapshot {Error=readError}:DpiFailure(write,dpiError,true);}
+        WirelessSnapshot Receive(Process child,long request,int currentGeneration,Action<WirelessSnapshot> progress,WirelessDpiResult write,int timeoutMilliseconds=0,CancellationToken token=default(CancellationToken),string expectedProvider=null,bool valueMode=false,int? stageIndex=null,WirelessControlResult control=null){
             int budget=timeoutMilliseconds>0?timeoutMilliseconds:queryBudget;
             var clock=Stopwatch.StartNew();
             ProcessStdoutPump pump;lock(lifecycle)pump=process==child?stdoutPump:null;
-            if(pump==null){Stop();return write==null?new WirelessSnapshot {Error="读取组件已重置，请重新同步。"}:DpiFailure(write,"读取组件已重置，DPI结果未确认。",true);}
+            if(pump==null){Stop();return control!=null?ControlFailure(control,"outcome_unknown",true):Unfinished("读取组件已重置，请重新同步。",write,"读取组件已重置，DPI结果未确认。");}
             for(int frames=0;frames<128;frames++){
                 StdoutFrame frame;
-                if(!pump.TryTake(Math.Max(1,budget-(int)clock.ElapsedMilliseconds),token,out frame)){Stop();return write==null?new WirelessSnapshot {Error="设备读取超时，保留最近数据。"}:DpiFailure(write,"DPI响应超时，结果未确认；未自动重试。",true);}
+                if(!pump.TryTake(Math.Max(1,budget-(int)clock.ElapsedMilliseconds),token,out frame)){Stop();return control!=null?ControlFailure(control,"outcome_unknown",true):Unfinished("设备读取超时，保留最近数据。",write,"DPI响应超时，结果未确认；未自动重试。");}
                 if(frame!=null&&(frame.Error!=null||frame.Eof))lock(lifecycle)if(process==child)exitedGeneration=currentGeneration;
                 if(frame!=null&&frame.Error!=null){Stop();throw frame.Error;}
                 var snapshot=Parse(frame==null||frame.Eof?null:frame.Line);
+                if(control!=null&&(!String.IsNullOrEmpty(snapshot.Error)||snapshot.Schema==1)){Stop();return ControlFailure(control,"outcome_unknown",true);}
                 if(!String.IsNullOrEmpty(snapshot.Error)){Stop();return write==null?snapshot:DpiFailure(write,"DPI返回结果无效，结果未确认。",true);}
                 if(snapshot.Schema==1){if(write!=null){Stop();return DpiFailure(write,"DPI返回结果不能核对，结果未确认。",true);}snapshot.Complete=true;RememberDpi(snapshot,child,currentGeneration);return snapshot;}
                 if(snapshot.RequestId!=request||snapshot.Generation!=currentGeneration)continue;
-                lock(lifecycle)if(disposed||process!=child||generation!=currentGeneration)return write==null?new WirelessSnapshot {Error="读取组件已重置，请重新同步。"}:DpiFailure(write,"读取组件已重置，DPI结果未确认。",true);
+                lock(lifecycle)if(disposed||process!=child||generation!=currentGeneration)return control!=null?ControlFailure(control,"outcome_unknown",true):Unfinished("读取组件已重置，请重新同步。",write,"读取组件已重置，DPI结果未确认。");
+                RememberPhysicalIds(snapshot);
+                if(snapshot.Complete&&control!=null){
+                    string problem=ControlReplyProblem(control,snapshot,expectedProvider);
+                    if(problem!=null){Stop();return ControlFailure(control,problem,true);}
+                    if(snapshot.ControlResult.OutcomeUnknown)lock(lifecycle)controlLockouts[control.DeviceId]=DateTime.UtcNow;
+                }
+                ApplyControlLockouts(snapshot);
                 if(snapshot.Complete){
                     if(write!=null){
                         var result=snapshot.DpiResult;
@@ -891,13 +1186,20 @@ namespace AtkBattery {
                 if(write==null&&progress!=null)progress(snapshot);
                 if(clock.ElapsedMilliseconds>=budget)break;
             }
-            Stop();return write==null?new WirelessSnapshot {Error="设备读取未能在预算内完成。"}:DpiFailure(write,"DPI操作未能在预算内确认；未自动重试。",true);
+            Stop();return control!=null?ControlFailure(control,"outcome_unknown",true):Unfinished("设备读取未能在预算内完成。",write,"DPI操作未能在预算内确认；未自动重试。");
         }
         void RememberDpi(WirelessSnapshot snapshot,Process child,int currentGeneration){lock(lifecycle){
-            dpiLeases.Clear();if(disposed||process!=child||generation!=currentGeneration||snapshot.Schema!=2)return;
+            dpiLeases.Clear();controlLeases.Clear();if(disposed||process!=child||generation!=currentGeneration||snapshot.Schema!=2)return;
             if(SnapshotAdvertisesHotplugSync(snapshot))hotplugSyncSupported=true;
             foreach(var device in snapshot.Devices??new WirelessDevice[0])if(device.Dpi!=null&&device.Dpi.CanWrite(device,device.Dpi.TargetToken))dpiLeases[device.Id]=new DpiLease {Token=device.Dpi.TargetToken,Provider=device.Provider,Current=device.Dpi.Current.Value,CanEditValue=device.Dpi.CanEditValue,MinDpi=device.Dpi.EffectiveMinDpi,MaxDpi=device.Dpi.EffectiveMaxDpi,StepDpi=device.Dpi.EffectiveStepDpi,Stages=(int[])device.Dpi.Stages.Clone(),Checked=device.Dpi.CheckedTime,Generation=currentGeneration};
+            RememberControls(snapshot,currentGeneration);
         }}
+        void RememberControls(WirelessSnapshot snapshot,int currentGeneration){
+            foreach(var device in snapshot.Devices??new WirelessDevice[0]){
+                var controls=device.Controls;
+                if(controls!=null&&!controlLockouts.ContainsKey(device.Id)&&controls.HasLease(device,controls.TargetToken))controlLeases[device.Id]=new ControlLease {Token=controls.TargetToken,Provider=device.Provider,Kind=device.Kind,Controls=controls.Clone(),Checked=controls.CheckedTime,Generation=currentGeneration};
+            }
+        }
         static WirelessSnapshot DpiFailure(WirelessDpiResult write,string message,bool unknown){return new WirelessSnapshot {Schema=2,Complete=true,Error=message,DpiResult=new WirelessDpiResult {DeviceId=write.DeviceId,TargetToken=write.TargetToken,RequestedDpi=write.RequestedDpi,Success=false,OutcomeUnknown=unknown,Error=message,CheckedAtUtc=DateTime.UtcNow.ToString("o")}};}
         static bool FreshDpiTime(DateTime time){var now=DateTime.UtcNow;return time!=DateTime.MinValue&&time<=now.AddSeconds(5)&&(now-time).TotalSeconds<=90;}
         internal static void DisableDpi(WirelessDpi dpi){if(dpi!=null){dpi.CanSet=false;dpi.CanEditValue=false;dpi.TargetToken=null;}}
@@ -942,6 +1244,10 @@ namespace AtkBattery {
                     dpi.CanEditValue=dpi.CanEditValue&&dpi.CanSet&&validRangeMeta;
                     if(!dpi.CanSet)DisableDpi(dpi);
                 }
+                if(value.Controls!=null){
+                    if(snapshot.Schema!=2||value.ModelSource=="pack"||!value.Controls.Supported)value.Controls=null;
+                    else value.Controls.Sanitize(value,snapshot.RequestId>0&&snapshot.Generation>0);
+                }
                 devices.Add(value);
             }
             var errors=new List<string>();foreach(var error in snapshot.Errors??new string[0])if(errors.Count<32)errors.Add(Clean(error,96,"read_failed"));snapshot.Errors=errors.ToArray();
@@ -976,6 +1282,7 @@ namespace AtkBattery {
                 bool stepAdjustedOk=result.Success&&!result.OutcomeUnknown&&result.Error=="dpi_step_adjusted"&&result.ConfirmedDpi.HasValue;
                 if(result.DeviceId==null||result.TargetToken==null||!WirelessDpi.ValidValue(result.RequestedDpi)||(result.Success&&!stepAdjustedOk&&(result.OutcomeUnknown||!String.IsNullOrEmpty(result.Error)||result.ConfirmedDpi!=result.RequestedDpi))){result.Success=false;result.OutcomeUnknown=true;result.Error="DPI操作返回内容未通过核对。";}
             }
+            if(snapshot.ControlResult!=null)snapshot.ControlResult.Sanitize();
             if(snapshot.Complete){
                 string memorySlice=FamilyMemoryJson.ExtractTopLevelField(json,"familyMemory");
                 if(memorySlice!=null){
@@ -994,7 +1301,7 @@ namespace AtkBattery {
             catch(System.ComponentModel.Win32Exception){try{return value.HasExited;}catch(InvalidOperationException){return false;}catch(System.ComponentModel.Win32Exception){return false;}}
         }
         bool Stop() {lock(lifecycle){
-            dpiLeases.Clear();
+            dpiLeases.Clear();controlLeases.Clear();
             hotplugSyncSupported=false;
             var pump=stdoutPump;stdoutPump=null;
             if(process!=null){try{process.StandardInput.Close();}catch(InvalidOperationException ex){SafeDiagnostic.Transition("generic_battery","stdin_close:"+ex.GetType().Name);}catch(IOException ex){SafeDiagnostic.Transition("generic_battery","stdin_close:"+ex.GetType().Name);} }
