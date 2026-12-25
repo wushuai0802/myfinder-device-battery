@@ -15,7 +15,7 @@ using System.Threading;
 using System.Windows.Forms;
 using MyFinderSkinWidget;
 
-static class SkinWidgetTests {
+static partial class SkinWidgetTests {
     const int GWL_EXSTYLE = -20;
     const long WS_EX_TRANSPARENT = 0x00000020L;
 
@@ -1791,6 +1791,12 @@ static class SkinWidgetTests {
         Run("#3793 all 26 skins fit 100% and charging 100% without ellipsis", AllSkinsFit100PercentWithoutEllipsis);
         Run("WP-08 Schema v1.2 tokens, forward degradation, texture cache, and anti-rename entitlement gate", SchemaV12TokensForwardDegradeAndAntiRenameGate);
         Run("WP-08 Air-Pop Collision Flip & Shift, Pause-on-Hover, 0-timer idle, and TWS render", AirPopPlacementHoverPauseAndTwsRender);
+        Run("WP-10 companion tier gating, anti-tamper downgrade, and settings", CompanionTierGatingAndAntiTamper);
+        Run("WP-10 companion rendering, trial watermark, moods, and crisp pixels", CompanionRenderingAndWatermark);
+        Run("WP-10 static pedestal cache and untrusted image path rejection", CompanionPedestalCacheAndImageSafety);
+        Run("WP-10 zero-timer idle, 220ms flap, fullscreen freeze, and host lifecycle", CompanionTimersFreezeAndHost);
+        Run("WP-10 console input and audio-action client", CompanionConsoleInputAndClient);
+        Run("WP-10 companion GDI/USER handle safety", CompanionGdiHandleSafety);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
         return failures == 0 ? 0 : 1;

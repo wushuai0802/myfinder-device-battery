@@ -138,6 +138,18 @@ namespace MyFinderSkinWidget {
         [DataMember(Name = "visualPreferences")] public ApiVisualPreferences VisualPreferences;
         [DataMember(Name = "supporterSession")] public ApiSupporterSession SupporterSession;
         [DataMember(Name = "devices")] public List<ApiDeviceSnapshot> Devices;
+        [DataMember(Name = "audio")] public ApiAudioState Audio;
+    }
+
+    [DataContract]
+    internal sealed class ApiAudioState {
+        [DataMember(Name = "available")] public bool Available;
+        [DataMember(Name = "outputMuted")] public bool? OutputMuted;
+        [DataMember(Name = "volumePercent")] public int? VolumePercent;
+        [DataMember(Name = "micAvailable")] public bool MicAvailable;
+        [DataMember(Name = "micMuted")] public bool? MicMuted;
+        // Bumped by the host when a reading arrives after an accepted audio action.
+        [DataMember(Name = "revision")] public long Revision;
     }
 
     // OpenUI-inspired semantic design tokens (declarative color & surface variables, zero scripts).

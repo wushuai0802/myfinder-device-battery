@@ -65,6 +65,7 @@ namespace MyFinderSkinWidget {
         [DataMember(Order = 6)] public bool ClickThrough;
         [DataMember(Order = 7)] public bool TopMost;
         [DataMember(Order = 8)] public int OpacityPercent = 100;
+        [DataMember(Order = 9)] public List<CompanionSettings> Companions = CompanionSettings.NormalizeList(null);
 
         [OnDeserializing]
         void OnDeserializing(StreamingContext context) {
@@ -87,6 +88,18 @@ namespace MyFinderSkinWidget {
             AnchorYRatio = Math.Max(0.0, Math.Min(1.0, AnchorYRatio));
             MonitorDeviceName = SkinSecurity.SanitizeUntrustedText(MonitorDeviceName ?? "", 64);
             OpacityPercent = Math.Max(25, Math.Min(100, OpacityPercent));
+            Companions = CompanionSettings.NormalizeList(Companions);
+        }
+
+        // Adopts external enable/disable switches in place: open windows keep referencing these entries.
+        internal bool AdoptCompanionSwitches(PluginSettings source) {
+            bool changed = false;
+            for (int i = 0; i < Companions.Count; i++) {
+                bool next = CompanionSettings.Find(source.Companions, Companions[i].Id).Enabled;
+                changed |= Companions[i].Enabled != next;
+                Companions[i].Enabled = next;
+            }
+            return changed;
         }
 
         internal static string DefaultUserSkinsDir {
@@ -248,6 +261,7 @@ namespace MyFinderSkinWidget {
         readonly ContextMenuStrip menu = new ContextMenuStrip();
         readonly LayeredSkinWindow window;
         readonly AirPopWindow airPopWindow;
+        readonly CompanionHost companions;
         readonly LocalApiClient apiClient;
         readonly System.Windows.Forms.Timer reloadDebounceTimer = new System.Windows.Forms.Timer { Interval = 220 };
         readonly System.Windows.Forms.Timer settingsDebounceTimer = new System.Windows.Forms.Timer { Interval = 180 };
@@ -299,6 +313,8 @@ namespace MyFinderSkinWidget {
             BuildContextMenu();
             window = new LayeredSkinWindow(menu, settings.ClickThrough, settings.TopMost, settings.AnchorXRatio, settings.AnchorYRatio, settings.MonitorDeviceName, settings.OpacityPercent);
             airPopWindow = new AirPopWindow();
+            companions = new CompanionHost(menu, delegate { return apiClient; }, MarshalToUiThread);
+            companions.ConfigChanged += SaveSettingsSafe;
             window.PositionCommitted += OnPositionCommitted;
             window.RescueRequested += OnRescueRequested;
             window.ReloadRequested += OnExternalReloadRequested;
@@ -323,6 +339,7 @@ namespace MyFinderSkinWidget {
 
             PushViewState();
             window.Show();
+            companions.ApplySettings(settings);
             StartCommandListener();
 
             string appData=Environment.GetEnvironmentVariable("MYFINDER_DATA_DIR");
@@ -431,6 +448,7 @@ namespace MyFinderSkinWidget {
 
         void SyncExternalSettingsIfChanged() {
             var refreshed = PluginSettings.Load(settingsPath);
+            if (settings.AdoptCompanionSwitches(refreshed)) companions.ApplySettings(settings);
             bool changed = !String.Equals(settings.SkinName, refreshed.SkinName, StringComparison.OrdinalIgnoreCase)
                 || settings.ClickThrough != refreshed.ClickThrough
                 || settings.TopMost != refreshed.TopMost
@@ -440,17 +458,23 @@ namespace MyFinderSkinWidget {
             settings.ClickThrough = refreshed.ClickThrough;
             settings.TopMost = refreshed.TopMost;
             settings.OpacityPercent = refreshed.OpacityPercent;
-            window.ApplyWindowOptions(settings.ClickThrough, settings.TopMost, settings.OpacityPercent);
+            ApplyWindowOptions();
             ReloadActiveSkin();
+        }
+
+        void ApplyWindowOptions() {
+            window.ApplyWindowOptions(settings.ClickThrough, settings.TopMost, settings.OpacityPercent);
+            companions.ApplySettings(settings);
         }
 
         void OnExternalReloadRequested() {
             var refreshed = PluginSettings.Load(settingsPath);
+            settings.AdoptCompanionSwitches(refreshed);
             settings.SkinName = refreshed.SkinName;
             settings.ClickThrough = refreshed.ClickThrough;
             settings.TopMost = refreshed.TopMost;
             settings.OpacityPercent = refreshed.OpacityPercent;
-            window.ApplyWindowOptions(settings.ClickThrough, settings.TopMost, settings.OpacityPercent);
+            ApplyWindowOptions();
             ReloadActiveSkin();
         }
 
@@ -762,6 +786,7 @@ namespace MyFinderSkinWidget {
             settings.MonitorDeviceName = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.DeviceName : "";
             SaveSettingsSafe();
             window.ResetPositionAndUnlock();
+            companions.ApplySettings(settings);
             UpdateTrayTooltip();
         }
 
@@ -779,6 +804,7 @@ namespace MyFinderSkinWidget {
                 }
                 airPopWindow.RefreshEntitlement(tier, trialRem, trialBadge, memberNo, nowUtc);
             }
+            companions.UpdateState(latestSnapshot, connectionState);
         }
 
         void SaveSettingsSafe() {
@@ -828,6 +854,19 @@ namespace MyFinderSkinWidget {
                 }
                 menu.Items.Add(skinsSub);
 
+                var companionSub = new ToolStripMenuItem("桌面伴生摆件");
+                for (int i = 0; i < settings.Companions.Count; i++) {
+                    CompanionSettings companion = settings.Companions[i];
+                    var item = new ToolStripMenuItem(CompanionIds.Label(companion.Id)) { Checked = companion.Enabled };
+                    item.Click += delegate {
+                        companion.Enabled = !companion.Enabled;
+                        SaveSettingsSafe();
+                        companions.ApplySettings(settings);
+                    };
+                    companionSub.DropDownItems.Add(item);
+                }
+                menu.Items.Add(companionSub);
+
                 var reloadItem = new ToolStripMenuItem("重新加载皮肤");
                 reloadItem.Click += delegate { ReloadActiveSkin(); };
                 menu.Items.Add(reloadItem);
@@ -854,7 +893,7 @@ namespace MyFinderSkinWidget {
                 ctItem.Click += delegate {
                     settings.ClickThrough = !settings.ClickThrough;
                     SaveSettingsSafe();
-                    window.ApplyWindowOptions(settings.ClickThrough, settings.TopMost, settings.OpacityPercent);
+                    ApplyWindowOptions();
                     UpdateTrayTooltip();
                 };
                 menu.Items.Add(ctItem);
@@ -863,7 +902,7 @@ namespace MyFinderSkinWidget {
                 topItem.Click += delegate {
                     settings.TopMost = !settings.TopMost;
                     SaveSettingsSafe();
-                    window.ApplyWindowOptions(settings.ClickThrough, settings.TopMost, settings.OpacityPercent);
+                    ApplyWindowOptions();
                 };
                 menu.Items.Add(topItem);
 
@@ -981,6 +1020,7 @@ namespace MyFinderSkinWidget {
                 window.AllowClose();
                 try { window.Hide(); } catch (Exception ex) { LogPluginError("window_hide", ex); }
             }
+            companions.Dispose();
             ExitThread();
         }
 
@@ -1022,6 +1062,7 @@ namespace MyFinderSkinWidget {
                 if (apiClient != null) apiClient.Dispose();
                 ClearDevicePhotoCache();
                 DisposeTrayIcon();
+                companions.Dispose();
                 if (airPopWindow != null && !airPopWindow.IsDisposed) {
                     airPopWindow.AllowClose();
                     airPopWindow.Close();

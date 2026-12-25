@@ -33,6 +33,11 @@ namespace MyFinderSkinWidget {
         [DataMember(Name = "startedAtUtc")] public string StartedAtUtc;
     }
 
+    [DataContract]
+    internal sealed class ApiDeviceImagePath {
+        [DataMember(Name = "path")] public string Path;
+    }
+
     internal static class LoopbackPortGuard {
         const int AF_INET = 2;
         const int TCP_TABLE_OWNER_PID_LISTENER = 3;
@@ -222,9 +227,44 @@ namespace MyFinderSkinWidget {
         }
 
         internal byte[] TryFetchDevicePhoto(string deviceId) {
-            if (disposed || String.IsNullOrWhiteSpace(deviceId) || deviceId.Length > 256) return null;
+            if (String.IsNullOrWhiteSpace(deviceId) || deviceId.Length > 256) return null;
+            byte[] bytes = TryExchange("GET", "/v1/device-image?id=" + Uri.EscapeDataString(deviceId), null, "image/png", 262144, 1500);
+            if (bytes == null || bytes.Length < 8 || bytes[0] != 0x89 || bytes[1] != 0x50 || bytes[2] != 0x4E || bytes[3] != 0x47) return null;
+            return bytes;
+        }
+
+        // The returned path is untrusted; callers must validate it with CompanionImageLoader before opening it.
+        internal string TryFetchDeviceImagePath(string deviceId) {
+            if (String.IsNullOrWhiteSpace(deviceId) || deviceId.Length > 256) return null;
+            byte[] bytes = TryExchange("GET", "/api/v1/device-image-path?id=" + Uri.EscapeDataString(deviceId), null, "application/json", 8192, 1500);
+            if (bytes == null) return null;
+            try {
+                using (var ms = new MemoryStream(bytes, false)) {
+                    var reply = new DataContractJsonSerializer(typeof(ApiDeviceImagePath)).ReadObject(ms) as ApiDeviceImagePath;
+                    return reply == null ? null : reply.Path;
+                }
+            } catch (Exception ex) {
+                Debug.WriteLine("TryFetchDeviceImagePath: " + ex.GetType().Name);
+                return null;
+            }
+        }
+
+        // True only when the main app accepted the action for execution.
+        internal bool TryPostAudioAction(string action, int? volume) {
+            string body = BuildAudioActionBody(action, volume);
+            return body != null && TryExchange("POST", "/api/v1/audio-action", body, "application/json", 8192, 4000) != null;
+        }
+
+        internal static string BuildAudioActionBody(string action, int? volume) {
+            if (action == "mute_toggle" || action == "mic_mute_toggle") return "{\"action\":\"" + action + "\"}";
+            if (action != "set_volume" || !volume.HasValue || volume.Value < 0 || volume.Value > 100) return null;
+            return "{\"action\":\"set_volume\",\"volume\":" + volume.Value.ToString(CultureInfo.InvariantCulture) + "}";
+        }
+
+        // One authenticated loopback request; returns the body only for HTTP 200 with the expected content type.
+        byte[] TryExchange(string method, string target, string jsonBody, string expectedContentType, int maxBytes, int readTimeoutMs) {
             var session = activeSession;
-            if (session == null || String.IsNullOrEmpty(session.Token) || session.Port < 1024 || session.Port > 65535) return null;
+            if (disposed || session == null || String.IsNullOrEmpty(session.Token) || session.Port < 1024 || session.Port > 65535) return null;
             try {
                 using (var tcp = new TcpClient()) {
                     var ar = tcp.BeginConnect(IPAddress.Loopback, session.Port, null, null);
@@ -234,12 +274,13 @@ namespace MyFinderSkinWidget {
                     tcp.EndConnect(ar);
                     tcp.NoDelay = true;
                     using (var stream = tcp.GetStream()) {
-                        stream.ReadTimeout = 1500;
+                        stream.ReadTimeout = readTimeoutMs;
                         stream.WriteTimeout = 1500;
-                        string req = "GET /v1/device-image?id=" + Uri.EscapeDataString(deviceId) + " HTTP/1.1\r\n"
+                        string req = method + " " + target + " HTTP/1.1\r\n"
                             + "Host: 127.0.0.1:" + session.Port.ToString(CultureInfo.InvariantCulture) + "\r\n"
                             + "Authorization: Bearer " + session.Token + "\r\n"
-                            + "Connection: close\r\n\r\n";
+                            + (jsonBody == null ? "" : "Content-Type: application/json\r\nContent-Length: " + Encoding.ASCII.GetByteCount(jsonBody).ToString(CultureInfo.InvariantCulture) + "\r\n")
+                            + "Connection: close\r\n\r\n" + jsonBody;
                         byte[] reqBytes = Encoding.ASCII.GetBytes(req);
                         stream.Write(reqBytes, 0, reqBytes.Length);
                         stream.Flush();
@@ -248,31 +289,20 @@ namespace MyFinderSkinWidget {
                         Dictionary<string, string> headers;
                         byte[] leftover;
                         string err;
-                        if (!ReadResponseHeaders(stream, out status, out headers, out leftover, out err)) return null;
-                        if (status != 200) return null;
+                        if (!ReadResponseHeaders(stream, out status, out headers, out leftover, out err) || status != 200) return null;
                         string ct;
-                        if (!headers.TryGetValue("content-type", out ct) || ct.IndexOf("image/png", StringComparison.OrdinalIgnoreCase) < 0) return null;
-                        const int MaxPhotoBytes = 262144;
+                        if (!headers.TryGetValue("content-type", out ct) || ct.IndexOf(expectedContentType, StringComparison.OrdinalIgnoreCase) < 0) return null;
                         using (var ms = new MemoryStream()) {
-                            if (leftover != null && leftover.Length > 0) {
-                                if (leftover.Length > MaxPhotoBytes) return null;
-                                ms.Write(leftover, 0, leftover.Length);
-                            }
+                            ms.Write(leftover, 0, leftover.Length);
                             byte[] buf = new byte[8192];
-                            while (ms.Length <= MaxPhotoBytes) {
-                                int n = stream.Read(buf, 0, buf.Length);
-                                if (n <= 0) break;
-                                if (ms.Length + n > MaxPhotoBytes) return null;
-                                ms.Write(buf, 0, n);
-                            }
-                            byte[] bytes = ms.ToArray();
-                            if (bytes.Length < 8 || bytes[0] != 0x89 || bytes[1] != 0x50 || bytes[2] != 0x4E || bytes[3] != 0x47) return null;
-                            return bytes;
+                            int n;
+                            while (ms.Length <= maxBytes && (n = stream.Read(buf, 0, buf.Length)) > 0) ms.Write(buf, 0, n);
+                            return ms.Length > maxBytes ? null : ms.ToArray();
                         }
                     }
                 }
             } catch (Exception ex) {
-                Debug.WriteLine("TryFetchDevicePhoto: " + ex.GetType().Name);
+                Debug.WriteLine("LocalApiClient.TryExchange: " + ex.GetType().Name);
                 return null;
             }
         }
