@@ -235,12 +235,33 @@ namespace AtkBatteryTray {
             root.Controls.Add(envCard);
             root.Controls.Add(envHeading);
             root.Controls.Add(card);
+            var testerSpacer = new BufferedPanel { Dock = DockStyle.Top, Height = S(12), BackColor = palette.WindowBackground };
+            var testerCard = BuildHardwareTesterCard();
+            root.Controls.Add(testerSpacer);
+            root.Controls.Add(testerCard);
             root.Controls.SetChildIndex(supportCard, 0);
             root.Controls.SetChildIndex(supportHeading, 1);
             root.Controls.SetChildIndex(envCard, 2);
             root.Controls.SetChildIndex(envHeading, 3);
             root.Controls.SetChildIndex(card, 4);
+            root.Controls.SetChildIndex(testerSpacer, 5);
+            root.Controls.SetChildIndex(testerCard, 6);
             return root;
+        }
+
+        Control BuildHardwareTesterCard() {
+            var testerCard = CreateCard(new Padding(16, 8, 16, 8));
+            testerCard.Name = "DiagnosticsHardwareTesterCard";
+            testerCard.Dock = DockStyle.Top;
+            var openBtn = CreateActionButton(Localization.T("diagnostics.tester.open_btn", "打开体检台"), delegate {
+                using (var dlg = new PeripheralHealthTesterDialog(palette, dark)) dlg.ShowDialog(this);
+            });
+            openBtn.Name = "OpenHardwareTesterButton";
+            testerCard.Controls.Add(CreateSettingRow(
+                Localization.T("diagnostics.tester.title", "键鼠硬件健康体检台"),
+                Localization.T("diagnostics.tester.desc", "纯只读检测鼠标实际回报率曲线、微动双击连击、键盘全键无冲与轴体连击（不写入硬件、不记录输入）"),
+                openBtn, false));
+            return testerCard;
         }
 
         Control BuildSupportCard() {
