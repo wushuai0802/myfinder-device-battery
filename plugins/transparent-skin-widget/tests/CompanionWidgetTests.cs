@@ -226,16 +226,17 @@ static partial class SkinWidgetTests {
             Check(foot.Bounds == new Rectangle(60, 40, 80, 100) && foot.ContactLeft == 60 && foot.ContactRight == 140, "alpha bounds ignore faint margins (" + foot.Bounds + ")");
             for (int rank = 0; rank <= 3; rank++) {
                 if (rank == 2) continue;
-                RectangleF seat = PedestalRenderer.SeatRect(foot, 110f, rank);
+                int midX = PedestalRenderer.LogicalSize.Width / 2;
+                RectangleF seat = PedestalRenderer.SeatRect(foot, midX, rank);
                 float lid = PedestalRenderer.LidCenterY(rank);
                 using (var shot = PedestalShot(rank, "mouse", padded)) {
                     int lowest = -1, highest = -1;
                     for (int y = 0; y < shot.Height; y++) {
-                        Color c = shot.GetPixel(110, y);
+                        Color c = shot.GetPixel(midX, y);
                         if (c.A == 255 && c.R > 240 && c.G < 12 && c.B < 12) { lowest = y; if (highest < 0) highest = y; }
                     }
-                    Check(lowest >= lid && lowest <= lid + 8 && Math.Abs(lowest + 1 - seat.Bottom) <= 1.5f, "variant " + rank + " seats the device on the lid without a gap (" + lowest + " vs lid " + lid + ")");
-                    // Pure red at every height also proves that the light cone is not painted over the device.
+                    Check(lowest >= lid && lowest <= lid + 8 && Math.Abs(lowest + 1 - seat.Bottom) <= 1.5f, "variant " + rank + " seats the device on the shelf without a gap (" + lowest + " vs shelf " + lid + ")");
+                    // Pure red at every height also proves that the backlight is not painted over the device.
                     Check(highest >= 0 && lowest - highest >= seat.Height - 4, "variant " + rank + " keeps the light behind the device");
                 }
             }

@@ -379,7 +379,15 @@ namespace MyFinderSkinWidget {
 
     internal static class PedestalRenderer {
         internal const string SampleTag = "示例外观";
-        internal static readonly Size LogicalSize = new Size(220, 262);
+        internal static readonly Size LogicalSize = new Size(236, 256);
+
+        // Unified architectural vitrine layout: casing ends at Y=230, leaving clear room for the trial watermark at Y=235..252.
+        static readonly RectangleF BodyRect = new RectangleF(6f, 4f, 224f, 226f);
+        static readonly RectangleF ChamberRect = new RectangleF(16f, 14f, 204f, 150f);
+        static readonly RectangleF TrackRect = new RectangleF(20f, 205f, 196f, 6f);
+        const float BodyRadius = 18f;
+        const float ChamberRadius = 12f;
+        const float HorizonY = 136f;
 
         internal static string NormalizeKind(string kind) {
             string k = (kind ?? "").Trim().ToLowerInvariant();
@@ -388,13 +396,13 @@ namespace MyFinderSkinWidget {
             return k == "controller" ? "gamepad" : "unknown";
         }
 
-        // The founder rim follows the reported output volume in steps of ten; muted or unknown is the dimmest step.
+        // The founder ambient light follows the reported output volume in steps of ten; muted or unknown is the dimmest step.
         internal static int RimLevel(ApiAudioState audio) {
             if (audio == null || !audio.VolumePercent.HasValue || audio.OutputMuted == true) return 0;
             return Math.Max(0, Math.Min(10, (int)Math.Round(audio.VolumePercent.Value / 10.0)));
         }
 
-        internal static void Paint(Graphics g, Bitmap composite, ApiDeviceSnapshot dev) {
+        internal static void Paint(Graphics g, Bitmap composite, ApiDeviceSnapshot dev, int variantRank = 0) {
             var saved = g.Save();
             try {
                 g.ResetTransform();
@@ -403,54 +411,123 @@ namespace MyFinderSkinWidget {
                 g.Restore(saved);
             }
             CompanionPaint.Prepare(g);
-            var plate = new RectangleF(26, 214, 168, 22);
-            CompanionPaint.FillRound(g, plate, 11, Color.FromArgb(206, 18, 20, 25));
-            CompanionPaint.Text(g, CompanionPaint.DeviceName(dev), CompanionPaint.TextFont, 11, false, Color.FromArgb(255, 232, 234, 238), new RectangleF(36, 214, 104, 22), StringAlignment.Near);
-            CompanionPaint.Text(g, CompanionPaint.PercentText(dev), CompanionPaint.MonoFont, 13, true, dev != null && dev.Online ? CompanionPaint.LevelColor(dev) : Color.FromArgb(255, 152, 156, 164), new RectangleF(138, 214, 48, 22), StringAlignment.Far);
+
+            bool free = variantRank <= 0;
+            bool founder = variantRank >= 3;
+            bool online = dev != null && dev.Online;
+            bool charging = online && dev.Charging;
+            Color levelColor = online ? CompanionPaint.LevelColor(dev) : (free ? Color.FromArgb(255, 146, 142, 134) : Color.FromArgb(255, 124, 132, 146));
+            Color inkPrimary = free ? Color.FromArgb(255, 38, 38, 36) : (founder ? Color.FromArgb(255, 248, 242, 230) : Color.FromArgb(255, 236, 240, 248));
+            Color percentInk = !online
+                ? (free ? Color.FromArgb(255, 136, 132, 124) : Color.FromArgb(255, 146, 152, 164))
+                : (charging || (dev.Low || (dev.Percent.HasValue && dev.Percent.Value <= 35)))
+                    ? levelColor
+                    : (free ? Color.FromArgb(255, 38, 38, 36) : (founder ? Color.FromArgb(255, 245, 214, 148) : levelColor));
+
+            // Status indicator dot integrated into the lower nameplate row.
+            Color dotColor = !online
+                ? (free ? Color.FromArgb(255, 168, 162, 152) : Color.FromArgb(255, 92, 98, 112))
+                : (charging ? Color.FromArgb(255, 58, 214, 134) : levelColor);
+            if (online) {
+                CompanionPaint.GlowEllipse(g, new RectangleF(16.5f, 181.5f, 14f, 14f), Color.FromArgb(charging ? 150 : 96, dotColor));
+            }
+            using (var dotBrush = new SolidBrush(dotColor)) {
+                g.FillEllipse(dotBrush, 20.5f, 185.5f, 6f, 6f);
+            }
+
+            // Device title (left) and monospace battery percentage (right).
+            string title = CompanionPaint.DeviceName(dev);
+            if (founder) {
+                CompanionPaint.Text(g, "★", CompanionPaint.TextFont, 10f, true, Color.FromArgb(255, 244, 204, 120), new RectangleF(30f, 178f, 14f, 20f), StringAlignment.Center);
+                CompanionPaint.Text(g, title, CompanionPaint.TextFont, 11.5f, true, inkPrimary, new RectangleF(44f, 178f, 118f, 20f), StringAlignment.Near);
+            } else {
+                CompanionPaint.Text(g, title, CompanionPaint.TextFont, 11.5f, true, inkPrimary, new RectangleF(31f, 178f, 131f, 20f), StringAlignment.Near);
+            }
+            CompanionPaint.Text(g, CompanionPaint.PercentText(dev), CompanionPaint.MonoFont, 14f, true, percentInk, new RectangleF(162f, 177f, 54f, 22f), StringAlignment.Far);
+
+            // Precision battery bar fill over the pre-baked recessed track.
+            if (dev != null && dev.Percent.HasValue && dev.Percent.Value > 0) {
+                int pct = Math.Max(0, Math.Min(100, dev.Percent.Value));
+                float fillW = Math.Max(6f, TrackRect.Width * pct / 100f);
+                var fillRect = new RectangleF(TrackRect.X, TrackRect.Y, fillW, TrackRect.Height);
+                if (!online) {
+                    CompanionPaint.FillRound(g, fillRect, 3f, free ? Color.FromArgb(255, 166, 160, 150) : Color.FromArgb(255, 100, 106, 120));
+                } else if (founder && !dev.Low && pct > 35 && !charging) {
+                    using (var path = SkinRenderer.RoundRect(fillRect.X, fillRect.Y, fillRect.Width, fillRect.Height, 3f))
+                    using (var br = new LinearGradientBrush(new RectangleF(fillRect.X - 1f, fillRect.Y, fillRect.Width + 2f, fillRect.Height), Color.FromArgb(255, 228, 184, 102), Color.FromArgb(255, 92, 214, 156), 0f)) {
+                        g.FillPath(br, path);
+                    }
+                } else if (!free && online) {
+                    using (var path = SkinRenderer.RoundRect(fillRect.X, fillRect.Y, fillRect.Width, fillRect.Height, 3f))
+                    using (var br = new LinearGradientBrush(new RectangleF(fillRect.X - 1f, fillRect.Y, fillRect.Width + 2f, fillRect.Height), Color.FromArgb(230, levelColor), Color.FromArgb(255, Math.Min(255, levelColor.R + 28), Math.Min(255, levelColor.G + 28), Math.Min(255, levelColor.B + 28)), 0f)) {
+                        g.FillPath(br, path);
+                    }
+                } else {
+                    CompanionPaint.FillRound(g, fillRect, 3f, levelColor);
+                }
+            }
         }
 
         internal static void PaintComposite(Graphics g, SizeF size, int variantRank, string kind, Bitmap device, int rimLevel) {
             CompanionPaint.Prepare(g);
             float cx = size.Width / 2f;
+            int clampedRim = Math.Max(0, Math.Min(10, rimLevel));
 
-            // Layer 1: contact shadow.
-            CompanionPaint.GlowEllipse(g, new RectangleF(cx - 104, 162, 208, 52), Color.FromArgb(150, 0, 0, 0));
+            // Layer 1: unified rounded architectural showcase casing (Braun Ceramic / Ink Crystal / 18K Black-Gold).
+            PaintCasing(g, variantRank);
 
-            // Layer 2: overhead light, kept behind the stand and the device.
-            PaintSpotlight(g, cx, variantRank >= 1 ? 92 : 58);
-
-            // Layer 3: stand with refraction ring, then the pool of light on its lid.
-            if (variantRank >= 3) PaintFounderStand(g, cx, rimLevel);
-            else if (variantRank >= 1) PaintAcrylicStand(g, cx);
-            else PaintBasicStand(g, cx);
-            CompanionPaint.GlowEllipse(g, new RectangleF(cx - 62, LidCenterY(variantRank) - 15, 124, 30), Color.FromArgb(variantRank >= 3 ? 120 : 150, 255, 246, 224));
-
-            // Layer 4: the device, seated on the lid.
+            // Layer 2: recessed optical chamber, ambient studio backlight, shelf horizon, and subtle reflection.
             string normalized = NormalizeKind(kind);
             var foot = device == null ? new DeviceFootprint() : DeviceFootprint.Measure(device);
             bool sample = foot.Bounds.IsEmpty;
+            Bitmap resolvedDevice = device;
             if (sample) {
-                device = DefaultStudio.Get(normalized);
-                if (device == null) return;
-                foot = DeviceFootprint.Measure(device);
+                resolvedDevice = DefaultStudio.Get(normalized);
+                if (resolvedDevice != null) foot = DeviceFootprint.Measure(resolvedDevice);
             }
-            RectangleF seat = SeatRect(foot, cx, variantRank);
-            PaintContactShadow(g, seat, foot);
-            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-            using (var edges = new ImageAttributes()) {
-                edges.SetWrapMode(WrapMode.TileFlipXY);
-                g.DrawImage(device, new[] { new PointF(seat.X, seat.Y), new PointF(seat.Right, seat.Y), new PointF(seat.X, seat.Bottom) }, foot.Bounds, GraphicsUnit.Pixel, edges);
+
+            RectangleF seat = RectangleF.Empty;
+            if (resolvedDevice != null && !foot.Bounds.IsEmpty) {
+                seat = SeatRect(foot, cx, variantRank);
             }
-            if (sample) PaintSampleTag(g, cx, variantRank);
+
+            var saved = g.Save();
+            try {
+                using (var chamberPath = SkinRenderer.RoundRect(ChamberRect.X, ChamberRect.Y, ChamberRect.Width, ChamberRect.Height, ChamberRadius)) {
+                    g.SetClip(chamberPath, CombineMode.Intersect);
+                    PaintChamberBackdrop(g, cx, variantRank, clampedRim);
+                    if (!seat.IsEmpty && variantRank >= 1) {
+                        PaintShelfReflection(g, resolvedDevice, foot, seat, variantRank >= 3 ? 0.22f : 0.14f);
+                    }
+                    if (!seat.IsEmpty) {
+                        PaintContactShadow(g, seat, foot);
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        using (var edges = new ImageAttributes()) {
+                            edges.SetWrapMode(WrapMode.TileFlipXY);
+                            g.DrawImage(resolvedDevice, new[] { new PointF(seat.X, seat.Y), new PointF(seat.Right, seat.Y), new PointF(seat.X, seat.Bottom) }, foot.Bounds, GraphicsUnit.Pixel, edges);
+                        }
+                    }
+                    if (sample && resolvedDevice != null) {
+                        PaintSampleTag(g, variantRank);
+                    }
+                }
+            } finally {
+                g.Restore(saved);
+            }
+
+            // Crisp recessed inner bezel lip around the chamber cavity.
+            PaintChamberBezel(g, variantRank, clampedRim);
+
+            // Layer 3: integrated bottom nameplate divider and recessed battery track.
+            PaintFooterChrome(g, variantRank);
         }
 
-        internal static float LidCenterY(int variantRank) { return variantRank >= 1 ? 154f : 158f; }
+        internal static float LidCenterY(int variantRank) { return 134f; }
 
-        // Destination of the cropped device pixels: lowest row just in front of the lid centre, nudged so a device
-        // photographed at an angle rests nearer the middle than its bounding box alone would put it.
+        // Fits any product silhouette (wide keyboard, tall headset, charging earbuds, or mouse) cleanly onto the full-width shelf deck.
         internal static RectangleF SeatRect(DeviceFootprint foot, float cx, int variantRank) {
-            float ground = LidCenterY(variantRank) + 7f;
-            const float maxWidth = 142f, maxHeight = 132f, maxNudge = 6f;
+            float ground = LidCenterY(variantRank) + 6f;
+            const float maxWidth = 148f, maxHeight = 104f, maxNudge = 6f;
             Rectangle visible = foot.Bounds;
             float k = Math.Min(maxWidth / Math.Max(1, visible.Width), maxHeight / Math.Max(1, visible.Height));
             float w = visible.Width * k, h = visible.Height * k;
@@ -458,80 +535,239 @@ namespace MyFinderSkinWidget {
             return new RectangleF(cx - w / 2f + Math.Max(-maxNudge, Math.Min(maxNudge, lean)), ground - h, w, h);
         }
 
-        static void PaintContactShadow(Graphics g, RectangleF seat, DeviceFootprint foot) {
-            CompanionPaint.GlowEllipse(g, new RectangleF(seat.X - 4, seat.Bottom - 15, seat.Width + 8, 22), Color.FromArgb(150, 0, 0, 0));
-            float k = seat.Width / Math.Max(1, foot.Bounds.Width);
-            float left = seat.X + (foot.ContactLeft - foot.Bounds.X) * k, width = Math.Max(16f, (foot.ContactRight - foot.ContactLeft) * k);
-            CompanionPaint.GlowEllipse(g, new RectangleF(left - 5, seat.Bottom - 6, width + 10, 10), Color.FromArgb(225, 0, 0, 0));
+        static void PaintCasing(Graphics g, int variantRank) {
+            bool free = variantRank <= 0;
+            bool founder = variantRank >= 3;
+
+            // Soft layered elevation shadow keeping the vitrine grounded cleanly on both light and dark wallpapers.
+            CompanionPaint.FillRound(g, new RectangleF(BodyRect.X + 0.5f, BodyRect.Y + 5f, BodyRect.Width - 1f, BodyRect.Height + 0.5f), BodyRadius + 0.5f, Color.FromArgb(free ? 16 : 30, 0, 0, 0));
+            CompanionPaint.FillRound(g, new RectangleF(BodyRect.X + 1.5f, BodyRect.Y + 3.5f, BodyRect.Width - 3f, BodyRect.Height - 0.5f), BodyRadius, Color.FromArgb(free ? 24 : 44, 0, 0, 0));
+            CompanionPaint.FillRound(g, new RectangleF(BodyRect.X + 2f, BodyRect.Y + 2f, BodyRect.Width - 4f, BodyRect.Height - 1f), BodyRadius, Color.FromArgb(free ? 20 : 38, 0, 0, 0));
+
+            using (var bodyPath = SkinRenderer.RoundRect(BodyRect.X, BodyRect.Y, BodyRect.Width, BodyRect.Height, BodyRadius)) {
+                Color top = free ? Color.FromArgb(255, 251, 249, 244)
+                    : (founder ? Color.FromArgb(246, 26, 22, 18) : Color.FromArgb(242, 22, 28, 42));
+                Color bottom = free ? Color.FromArgb(255, 231, 227, 218)
+                    : (founder ? Color.FromArgb(250, 14, 12, 10) : Color.FromArgb(246, 12, 16, 26));
+                using (var bg = new LinearGradientBrush(new RectangleF(BodyRect.X - 1f, BodyRect.Y - 1f, BodyRect.Width + 2f, BodyRect.Height + 2f), top, bottom, 105f)) {
+                    g.FillPath(bg, bodyPath);
+                }
+
+                // Reuse SkinTextureCache so surface grain matches built-in flagship skins; keep frosted noise ultra-subtle to avoid visible tile striping.
+                var tex = free ? SkinTextureCache.GetOrCreate("ceramic", 0.12f, true)
+                    : (founder ? SkinTextureCache.GetOrCreate("brushedmetal", 0.14f, false) : SkinTextureCache.GetOrCreate("noise", 0.055f, false));
+                if (tex != null) g.FillPath(tex, bodyPath);
+
+                // Inner specular rim for machined thickness.
+                var innerRect = new RectangleF(BodyRect.X + 1.1f, BodyRect.Y + 1.1f, BodyRect.Width - 2.2f, BodyRect.Height - 2.2f);
+                using (var innerPath = SkinRenderer.RoundRect(innerRect.X, innerRect.Y, innerRect.Width, innerRect.Height, BodyRadius - 1f))
+                using (var innerPen = new Pen(free ? Color.FromArgb(160, 255, 255, 255) : (founder ? Color.FromArgb(72, 245, 210, 138) : Color.FromArgb(46, 180, 232, 255)), 1f)) {
+                    g.DrawPath(innerPen, innerPath);
+                }
+
+                // Outer edge treatment matching tier grammar.
+                if (founder) {
+                    using (var borderBrush = new LinearGradientBrush(BodyRect, Color.FromArgb(238, 250, 224, 152), Color.FromArgb(212, 174, 128, 62), 38f)) {
+                        borderBrush.InterpolationColors = new ColorBlend(4) {
+                            Colors = new[] {
+                                Color.FromArgb(242, 252, 232, 168),
+                                Color.FromArgb(215, 214, 166, 86),
+                                Color.FromArgb(196, 146, 108, 52),
+                                Color.FromArgb(235, 246, 216, 142)
+                            },
+                            Positions = new[] { 0f, 0.36f, 0.70f, 1f }
+                        };
+                        using (var pen = new Pen(borderBrush, 1.35f)) g.DrawPath(pen, bodyPath);
+                    }
+                } else if (!free) {
+                    using (var borderBrush = new LinearGradientBrush(BodyRect, Color.FromArgb(168, 104, 214, 255), Color.FromArgb(132, 162, 142, 240), 42f)) {
+                        borderBrush.InterpolationColors = new ColorBlend(3) {
+                            Colors = new[] {
+                                Color.FromArgb(172, 114, 218, 255),
+                                Color.FromArgb(118, 146, 172, 226),
+                                Color.FromArgb(136, 168, 148, 242)
+                            },
+                            Positions = new[] { 0f, 0.55f, 1f }
+                        };
+                        using (var pen = new Pen(borderBrush, 1.15f)) g.DrawPath(pen, bodyPath);
+                    }
+                } else {
+                    using (var pen = new Pen(Color.FromArgb(190, 186, 180, 168), 1f)) g.DrawPath(pen, bodyPath);
+                }
+            }
         }
 
-        // One horizontally feathered strip per logical row: soft on both sides, fading in at the lamp and out at the lid.
-        static void PaintSpotlight(Graphics g, float cx, int peak) {
-            const int top = 2, bottom = 170;
-            var saved = g.Save();
-            try {
-                g.SmoothingMode = SmoothingMode.None;
-                g.PixelOffsetMode = PixelOffsetMode.Half;
-                for (int y = top; y < bottom; y++) {
-                    float t = (y - top) / (float)(bottom - top);
-                    float fade = Math.Min(1f, t * 9f) * (float)Math.Pow(1f - t, 0.8);
-                    int a = (int)Math.Round(peak * fade);
-                    if (a < 1) continue;
-                    float half = 22f + 78f * t;
-                    var strip = new RectangleF(cx - half, y, half * 2f, 1f);
-                    using (var brush = new LinearGradientBrush(new RectangleF(strip.X - 1, y, strip.Width + 2, 1f), Color.White, Color.White, 0f)) {
-                        brush.InterpolationColors = new ColorBlend(5) {
-                            Colors = new[] { Color.FromArgb(0, 255, 246, 224), Color.FromArgb(a * 2 / 7, 255, 246, 224), Color.FromArgb(a, 255, 250, 236), Color.FromArgb(a * 2 / 7, 255, 246, 224), Color.FromArgb(0, 255, 246, 224) },
-                            Positions = new[] { 0f, 0.25f, 0.5f, 0.75f, 1f }
-                        };
-                        g.FillRectangle(brush, strip);
+        static void PaintChamberBackdrop(Graphics g, float cx, int variantRank, int rimLevel) {
+            bool free = variantRank <= 0;
+            bool founder = variantRank >= 3;
+
+            // Back wall gradient.
+            Color wallTop = free ? Color.FromArgb(255, 50, 52, 58)
+                : (founder ? Color.FromArgb(255, 26, 22, 18) : Color.FromArgb(255, 19, 27, 42));
+            Color wallBot = free ? Color.FromArgb(255, 30, 32, 36)
+                : (founder ? Color.FromArgb(255, 12, 11, 10) : Color.FromArgb(255, 10, 15, 25));
+            using (var wallBrush = new LinearGradientBrush(new RectangleF(ChamberRect.X - 1f, ChamberRect.Y - 1f, ChamberRect.Width + 2f, HorizonY - ChamberRect.Y + 4f), wallTop, wallBot, 90f)) {
+                g.FillRectangle(wallBrush, ChamberRect.X, ChamberRect.Y, ChamberRect.Width, HorizonY - ChamberRect.Y + 2f);
+            }
+
+            // Tier-specific micro texture strictly inside the recessed rear wall.
+            if (founder) {
+                var mesh = SkinTextureCache.GetOrCreate("acousticmesh", 0.08f, false);
+                if (mesh != null) {
+                    g.FillRectangle(mesh, ChamberRect.X, ChamberRect.Y, ChamberRect.Width, HorizonY - ChamberRect.Y);
+                }
+            } else if (!free) {
+                using (var dotBrush = new SolidBrush(Color.FromArgb(24, 148, 214, 255))) {
+                    for (float y = ChamberRect.Y + 10f; y < HorizonY - 8f; y += 14f) {
+                        for (float x = ChamberRect.X + 12f; x < ChamberRect.Right - 8f; x += 14f) {
+                            g.FillEllipse(dotBrush, x, y, 1.5f, 1.5f);
+                        }
                     }
                 }
-            } finally {
-                g.Restore(saved);
+            }
+
+            // Soft radial studio backlight centered behind the product silhouette so both white defaults and black user mice pop cleanly.
+            Color haloCenter = free ? Color.FromArgb(146, 114, 118, 128)
+                : (founder ? Color.FromArgb(118 + rimLevel * 9, 212, 166, 86) : Color.FromArgb(136, 76, 150, 206));
+            CompanionPaint.GlowEllipse(g, new RectangleF(cx - 88f, ChamberRect.Y + 12f, 176f, 114f), haloCenter);
+            Color coreLift = free ? Color.FromArgb(62, 232, 228, 220)
+                : (founder ? Color.FromArgb(46 + rimLevel * 5, 255, 232, 172) : Color.FromArgb(52, 180, 232, 255));
+            CompanionPaint.GlowEllipse(g, new RectangleF(cx - 56f, ChamberRect.Y + 32f, 112f, 76f), coreLift);
+
+            // Founder hidden vertical acoustic LED strips tracking output volume (0..10), feathered cleanly at top and bottom.
+            if (founder) {
+                int stripAlpha = Math.Min(190, 38 + rimLevel * 14);
+                Color stripCol = Color.FromArgb(stripAlpha, 248, 210, 126);
+                float wallMidY = (ChamberRect.Y + HorizonY) / 2f;
+                float washH = HorizonY - ChamberRect.Y - 12f;
+                CompanionPaint.GlowEllipse(g, new RectangleF(ChamberRect.X - 24f, wallMidY - washH * 0.52f, 48f, washH * 1.04f), stripCol);
+                CompanionPaint.GlowEllipse(g, new RectangleF(ChamberRect.Right - 24f, wallMidY - washH * 0.52f, 48f, washH * 1.04f), stripCol);
+                Color railPeak = Color.FromArgb(Math.Min(235, 86 + rimLevel * 15), 255, 234, 174);
+                Color railEdge = Color.FromArgb(0, railPeak);
+                using (var railBrush = new LinearGradientBrush(new RectangleF(ChamberRect.X, ChamberRect.Y + 12f, 4f, HorizonY - ChamberRect.Y - 16f), railEdge, railEdge, 90f)) {
+                    railBrush.InterpolationColors = new ColorBlend(3) {
+                        Colors = new[] { railEdge, railPeak, railEdge },
+                        Positions = new[] { 0f, 0.5f, 1f }
+                    };
+                    using (var rail = new Pen(railBrush, 1.3f)) {
+                        g.DrawLine(rail, ChamberRect.X + 1.5f, ChamberRect.Y + 14f, ChamberRect.X + 1.5f, HorizonY - 4f);
+                        g.DrawLine(rail, ChamberRect.Right - 1.5f, ChamberRect.Y + 14f, ChamberRect.Right - 1.5f, HorizonY - 4f);
+                    }
+                }
+            }
+
+            // Full-width architectural glass shelf deck eliminating disc-overhang clipping for keyboards & headsets.
+            float deckH = ChamberRect.Bottom - HorizonY;
+            Color deckTop = free ? Color.FromArgb(255, 58, 60, 66)
+                : (founder ? Color.FromArgb(255, 28, 24, 19) : Color.FromArgb(255, 24, 34, 52));
+            Color deckBot = free ? Color.FromArgb(255, 34, 36, 40)
+                : (founder ? Color.FromArgb(255, 11, 10, 9) : Color.FromArgb(255, 10, 14, 22));
+            using (var deckBrush = new LinearGradientBrush(new RectangleF(ChamberRect.X - 1f, HorizonY - 0.5f, ChamberRect.Width + 2f, deckH + 1f), deckTop, deckBot, 90f)) {
+                g.FillRectangle(deckBrush, ChamberRect.X, HorizonY, ChamberRect.Width, deckH);
+            }
+
+            // Soft horizon bounce light along the shelf seam.
+            Color seamCore = free ? Color.FromArgb(140, 230, 226, 218)
+                : (founder ? Color.FromArgb(Math.Min(255, 140 + rimLevel * 11), 252, 222, 148) : Color.FromArgb(190, 124, 224, 255));
+            Color seamEdge = Color.FromArgb(0, seamCore);
+            using (var seamBrush = new LinearGradientBrush(new RectangleF(ChamberRect.X - 1f, HorizonY - 1f, ChamberRect.Width + 2f, 2f), seamEdge, seamEdge, 0f)) {
+                seamBrush.InterpolationColors = new ColorBlend(3) {
+                    Colors = new[] { seamEdge, seamCore, seamEdge },
+                    Positions = new[] { 0f, 0.5f, 1f }
+                };
+                using (var seamPen = new Pen(seamBrush, 1.15f)) {
+                    g.DrawLine(seamPen, ChamberRect.X, HorizonY + 0.5f, ChamberRect.Right, HorizonY + 0.5f);
+                }
+            }
+            if (founder || !free) {
+                CompanionPaint.GlowEllipse(g, new RectangleF(cx - 84f, HorizonY - 6f, 168f, 20f), Color.FromArgb(founder ? (38 + rimLevel * 5) : 44, seamCore));
             }
         }
 
-        // Small plate on the front face of the stand, so a stock render never passes for the user's own device.
-        static void PaintSampleTag(Graphics g, float cx, int variantRank) {
-            var tag = new RectangleF(cx - 27, variantRank >= 1 ? 187.5f : 178.5f, 54, 13);
-            CompanionPaint.FillRound(g, tag, 6.5f, Color.FromArgb(118, 20, 22, 28));
-            CompanionPaint.Text(g, SampleTag, CompanionPaint.TextFont, 9f, false, Color.FromArgb(216, 255, 255, 255), tag, StringAlignment.Center);
-        }
+        // Subtle vertically flipped reflection fading swiftly into the glass shelf deck.
+        static void PaintShelfReflection(Graphics g, Bitmap device, DeviceFootprint foot, RectangleF seat, float startOpacity) {
+            float maxHeight = Math.Max(0f, ChamberRect.Bottom - (seat.Bottom - 1f));
+            int reflH = (int)Math.Floor(Math.Min(22f, maxHeight));
+            int reflW = (int)Math.Ceiling(seat.Width);
+            if (reflH < 3 || reflW < 4 || foot.Bounds.Width <= 0 || foot.Bounds.Height <= 0) return;
 
-        static void PaintBasicStand(Graphics g, float cx) {
-            PaintCylinder(g, cx, 158, 78, 20, 14, Color.FromArgb(255, 236, 236, 232), Color.FromArgb(255, 178, 178, 174), Color.FromArgb(255, 244, 244, 240));
-        }
+            int srcH = Math.Max(1, Math.Min(foot.Bounds.Height, (int)Math.Round(reflH * foot.Bounds.Height / Math.Max(1f, seat.Height))));
+            var srcRect = new Rectangle(foot.Bounds.X, foot.Bounds.Bottom - srcH, foot.Bounds.Width, srcH);
 
-        static void PaintAcrylicStand(Graphics g, float cx) {
-            PaintCylinder(g, cx, 166, 86, 21, 14, Color.FromArgb(120, 214, 236, 250), Color.FromArgb(90, 120, 170, 206), Color.FromArgb(70, 232, 246, 255));
-            PaintCylinder(g, cx, 154, 72, 18, 12, Color.FromArgb(140, 226, 244, 255), Color.FromArgb(110, 140, 190, 224), Color.FromArgb(120, 240, 250, 255));
-            using (var ring = new Pen(Color.FromArgb(230, 255, 255, 255), 1.4f)) g.DrawArc(ring, cx - 72, 136, 144, 36, 20, 140);
-            using (var cyan = new Pen(Color.FromArgb(150, 96, 214, 255), 1.6f)) g.DrawArc(cyan, cx - 85, 146, 170, 42, 30, 60);
-            using (var rose = new Pen(Color.FromArgb(120, 255, 150, 200), 1.6f)) g.DrawArc(rose, cx - 85, 147, 170, 42, 100, 50);
-        }
-
-        static void PaintFounderStand(Graphics g, float cx, int rimLevel) {
-            int glow = 70 + rimLevel * 16;
-            CompanionPaint.GlowEllipse(g, new RectangleF(cx - 106, 134, 212, 78), Color.FromArgb(glow, 96, 226, 255));
-            PaintCylinder(g, cx, 166, 88, 22, 16, Color.FromArgb(255, 250, 226, 172), Color.FromArgb(255, 150, 110, 52), Color.FromArgb(255, 224, 190, 124));
-            PaintCylinder(g, cx, 154, 74, 18, 12, Color.FromArgb(255, 34, 32, 34), Color.FromArgb(255, 14, 13, 15), Color.FromArgb(255, 46, 43, 45));
-            using (var rim = new Pen(Color.FromArgb(Math.Min(255, 120 + rimLevel * 13), 96, 232, 255), 1.6f + rimLevel * 0.12f)) g.DrawEllipse(rim, cx - 74, 136, 148, 36);
-            using (var gold = new Pen(Color.FromArgb(255, 255, 238, 194), 1.4f)) g.DrawArc(gold, cx - 88, 144, 176, 44, 15, 150);
-        }
-
-        static void PaintCylinder(Graphics g, float cx, float cy, float rx, float ry, float height, Color left, Color right, Color top) {
-            var lid = new RectangleF(cx - rx, cy - ry, rx * 2, ry * 2);
-            using (var side = new GraphicsPath()) {
-                side.AddArc(lid.X, lid.Y + height, lid.Width, lid.Height, 0, 180);
-                side.AddLine(lid.X, cy + height, lid.X, cy);
-                side.AddArc(lid, 180, -180);
-                side.CloseFigure();
-                using (var brush = new LinearGradientBrush(new RectangleF(lid.X - 1, lid.Y, lid.Width + 2, lid.Height + height), left, right, 0f)) g.FillPath(brush, side);
+            using (var strip = new Bitmap(reflW, reflH, PixelFormat.Format32bppArgb)) {
+                using (var sg = Graphics.FromImage(strip)) {
+                    sg.Clear(Color.Transparent);
+                    sg.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    sg.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    // Flip vertically inside the temporary strip so the contact edge aligns cleanly at Y=0.
+                    sg.DrawImage(device, new[] { new PointF(0f, reflH), new PointF(reflW, reflH), new PointF(0f, 0f) }, srcRect, GraphicsUnit.Pixel);
+                }
+                BitmapData data = strip.LockBits(new Rectangle(0, 0, reflW, reflH), ImageLockMode.ReadWrite, PixelFormat.Format32bppArgb);
+                try {
+                    var row = new int[reflW];
+                    for (int y = 0; y < reflH; y++) {
+                        float t = y / (float)Math.Max(1, reflH - 1);
+                        float factor = startOpacity * (1f - t) * (1f - t);
+                        IntPtr ptr = new IntPtr(data.Scan0.ToInt64() + (long)y * data.Stride);
+                        Marshal.Copy(ptr, row, 0, reflW);
+                        for (int x = 0; x < reflW; x++) {
+                            int px = row[x];
+                            int a = (px >> 24) & 0xFF;
+                            if (a == 0) continue;
+                            int nextA = (int)Math.Round(a * factor);
+                            row[x] = (nextA << 24) | (px & 0x00FFFFFF);
+                        }
+                        Marshal.Copy(row, 0, ptr, reflW);
+                    }
+                } finally {
+                    strip.UnlockBits(data);
+                }
+                g.DrawImage(strip, new RectangleF(seat.X, seat.Bottom - 1f, reflW, reflH), new RectangleF(0f, 0f, reflW, reflH), GraphicsUnit.Pixel);
             }
-            using (var brush = new SolidBrush(top)) g.FillEllipse(brush, lid);
         }
 
+        static void PaintContactShadow(Graphics g, RectangleF seat, DeviceFootprint foot) {
+            CompanionPaint.GlowEllipse(g, new RectangleF(seat.X - 6f, seat.Bottom - 11f, seat.Width + 12f, 18f), Color.FromArgb(148, 0, 0, 0));
+            float k = seat.Width / Math.Max(1, foot.Bounds.Width);
+            float left = seat.X + (foot.ContactLeft - foot.Bounds.X) * k;
+            float width = Math.Max(18f, (foot.ContactRight - foot.ContactLeft) * k);
+            CompanionPaint.GlowEllipse(g, new RectangleF(left - 6f, seat.Bottom - 5f, width + 12f, 9f), Color.FromArgb(225, 0, 0, 0));
+        }
+
+        // Discreet stock micro-tag tucked in the clear top-right margin above any device silhouette.
+        static void PaintSampleTag(Graphics g, int variantRank) {
+            var tag = new RectangleF(ChamberRect.Right - 55f, ChamberRect.Y + 6f, 48f, 15f);
+            CompanionPaint.FillRound(g, tag, 7.5f, Color.FromArgb(132, 16, 18, 24));
+            CompanionPaint.StrokeRound(g, tag, 7.5f, Color.FromArgb(variantRank >= 3 ? 96 : 64, variantRank >= 3 ? Color.FromArgb(245, 214, 148) : Color.White), 0.8f);
+            CompanionPaint.Text(g, SampleTag, CompanionPaint.TextFont, 8.5f, false, Color.FromArgb(220, 240, 242, 248), tag, StringAlignment.Center);
+        }
+
+        static void PaintChamberBezel(Graphics g, int variantRank, int rimLevel) {
+            bool free = variantRank <= 0;
+            bool founder = variantRank >= 3;
+            using (var innerPath = SkinRenderer.RoundRect(ChamberRect.X, ChamberRect.Y, ChamberRect.Width, ChamberRect.Height, ChamberRadius))
+            using (var rimPen = new Pen(free ? Color.FromArgb(115, 0, 0, 0) : (founder ? Color.FromArgb(Math.Min(230, 125 + rimLevel * 9), 240, 200, 118) : Color.FromArgb(95, 114, 210, 255)), 1f)) {
+                g.DrawPath(rimPen, innerPath);
+            }
+            if (free) {
+                // Crisp outer light catch lip below the recessed cavity, mimicking milled Braun ceramic.
+                using (var outer = SkinRenderer.RoundRect(ChamberRect.X - 0.8f, ChamberRect.Y - 0.8f, ChamberRect.Width + 1.6f, ChamberRect.Height + 1.6f, ChamberRadius + 0.8f))
+                using (var pen = new Pen(Color.FromArgb(150, 255, 255, 255), 0.9f)) {
+                    g.DrawPath(pen, outer);
+                }
+            }
+        }
+
+        static void PaintFooterChrome(Graphics g, int variantRank) {
+            bool free = variantRank <= 0;
+            bool founder = variantRank >= 3;
+            Color trackFill = free ? Color.FromArgb(255, 212, 207, 197) : (founder ? Color.FromArgb(210, 14, 12, 10) : Color.FromArgb(180, 12, 18, 28));
+            Color trackRim = free ? Color.FromArgb(90, 178, 172, 160) : (founder ? Color.FromArgb(62, 240, 204, 128) : Color.FromArgb(46, 160, 224, 255));
+            CompanionPaint.FillRound(g, TrackRect, 3f, trackFill);
+            CompanionPaint.StrokeRound(g, TrackRect, 3f, trackRim, 0.7f);
+            Color lineCol = free ? Color.FromArgb(64, 172, 164, 152) : (founder ? Color.FromArgb(52, 248, 214, 138) : Color.FromArgb(36, 160, 220, 255));
+            using (var pen = new Pen(lineCol, 0.8f)) g.DrawLine(pen, 20f, 171f, 216f, 171f);
+        }
     }
 
     internal enum ConsoleRegion { None, OutputMute, MicMute, Fader }

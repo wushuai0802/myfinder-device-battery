@@ -56,7 +56,7 @@ static class CompanionPreviewGenerator {
         using (var cache = new PedestalCache()) {
             CompanionViewState state = State();
             Bitmap art = cache.Get(PedestalRenderer.LogicalSize, Scale, rank, "mouse", DefaultStudio.Get("mouse"), "studio", PedestalRenderer.RimLevel(state.Audio));
-            Save(dir, name, PedestalRenderer.LogicalSize, delegate(Graphics g, SizeF s) { PedestalRenderer.Paint(g, art, state.Primary); });
+            Save(dir, name, PedestalRenderer.LogicalSize, delegate(Graphics g, SizeF s) { PedestalRenderer.Paint(g, art, state.Primary, rank); });
         }
     }
 

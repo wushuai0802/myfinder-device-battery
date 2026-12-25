@@ -1006,7 +1006,7 @@ namespace AtkBatteryTray {
                 "✦ 支持者",
                 "¥1 / ¥5 / ¥6.60",
                 "最多绑定 3 台设备",
-                Localization.T("support.tier.supporter.desc", "6 套典藏皮肤 · 3 个 AI 皮肤槽 · 无水印海报与 4 款底纹 · 亚克力展台与经典像素伴侣 · 专属群称号"),
+                Localization.T("support.tier.supporter.desc", "6 套典藏皮肤 · 3 个 AI 皮肤槽 · 无水印海报与 4 款底纹 · 墨晶装备展匣与经典像素伴侣 · 专属群称号"),
                 supAccent,
                 VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(palette.Card, supAccent, dark ? 15 : 9),
                 VisualDesign.HighContrast ? palette.Accent : Color.FromArgb(dark ? 95 : 75, supAccent),
@@ -1028,7 +1028,7 @@ namespace AtkBatteryTray {
                 Localization.T("support.tier.founder.title", "★ 核心赞助者（曜金顶配）"),
                 "¥19.90 / ¥50",
                 "最多绑定 5 台设备",
-                Localization.T("support.tier.founder.desc", "含咖啡权益 · 香槟声学/全息棱镜皮肤（全量 26 套）· 曜金火漆印章/全彩像素猫猫/律动展台/大师音效 · 优先更新通道与三倍许愿票"),
+                Localization.T("support.tier.founder.desc", "含咖啡权益 · 香槟声学/全息棱镜皮肤（全量 26 套）· 曜金火漆印章/全彩像素猫猫/曜金装备展匣/大师音效 · 优先更新通道与三倍许愿票"),
                 founderAccent,
                 VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(palette.Card, founderAccent, dark ? 22 : 14),
                 VisualDesign.HighContrast ? palette.Accent : Color.FromArgb(dark ? 140 : 110, founderAccent),
@@ -2078,13 +2078,13 @@ namespace AtkBatteryTray {
                     : ("补差价升档（本次补差 " + selectedAmount + "）· 维护者核对历史赞赏与本次补差后签发目标新档位感谢码；原档位与原 QQ 仅存私密核验区。");
             } else if (selectedAmount == "¥1" || selectedAmount == "¥5" || selectedAmount == "¥6.60") {
                 previewAccent = dark ? Color.FromArgb(94, 234, 212) : Color.FromArgb(13, 148, 136);
-                tierPreviewLbl.Text = Localization.T("claim.preview.supporter", "✦ 支持者（最多 3 台设备）：6 套典藏皮肤 · 3 个 AI 皮肤槽 · 无水印海报与 4 款底纹 · 亚克力展台与经典像素伴侣");
+                tierPreviewLbl.Text = Localization.T("claim.preview.supporter", "✦ 支持者（最多 3 台设备）：6 套典藏皮肤 · 3 个 AI 皮肤槽 · 无水印海报与 4 款底纹 · 墨晶装备展匣与经典像素伴侣");
             } else if (selectedAmount == "¥9.90") {
                 previewAccent = dark ? Color.FromArgb(245, 166, 62) : Color.FromArgb(196, 104, 16);
                 tierPreviewLbl.Text = Localization.T("claim.preview.coffee", "☕ 咖啡支持者（最多 3 台设备）：含支持者权益 · 一键高速直连更新 · 共 24 套皮肤 · 无限 AI 槽位 · 翻页钟/双针电量表/声学控台");
             } else if (selectedAmount == "¥19.90" || selectedAmount == "¥50") {
                 previewAccent = dark ? Color.FromArgb(245, 196, 81) : Color.FromArgb(186, 126, 16);
-                tierPreviewLbl.Text = Localization.T("claim.preview.founder", "★ 核心赞助者（最多 5 台设备）：含咖啡权益 · 全量 26 套皮肤 · 曜金印章/像素猫猫/律动展台/大师音效 · 三倍许愿票");
+                tierPreviewLbl.Text = Localization.T("claim.preview.founder", "★ 核心赞助者（最多 5 台设备）：含咖啡权益 · 全量 26 套皮肤 · 曜金印章/像素猫猫/曜金装备展匣/大师音效 · 三倍许愿票");
             } else if (selectedAmount == "其他金额") {
                 previewAccent = this.palette.Accent;
                 tierPreviewLbl.Text = "将由维护者按实际到账金额核对发放对应档位感谢码（建议附微信账单截图以便快速核对）。";

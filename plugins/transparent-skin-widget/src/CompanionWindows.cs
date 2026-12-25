@@ -526,7 +526,7 @@ namespace MyFinderSkinWidget {
             using (var m = g.Transform) scale = m.Elements[0];
             var dev = State.Connected ? State.Primary : null;
             Bitmap art = cache.Get(PedestalRenderer.LogicalSize, scale, Entitlement.VariantRank, dev == null ? null : dev.Kind, deviceImage, imageSignature, PedestalRenderer.RimLevel(State.Audio));
-            PedestalRenderer.Paint(g, art, dev);
+            PedestalRenderer.Paint(g, art, dev, Entitlement.VariantRank);
         }
 
         protected override void Dispose(bool disposing) {

@@ -219,8 +219,8 @@ namespace AtkBatteryTray {
                 Localization.T("plugins.look.clock_3", "全屏游戏时自动休眠") };
             if (id == "figurine-pedestal") return new[] {
                 Localization.T("plugins.look.figurine_1", "展示你的设备真机图"),
-                Localization.T("plugins.look.figurine_2", "亚克力与香槟金展台"),
-                Localization.T("plugins.look.figurine_3", "曜金光环随音量变化") };
+                Localization.T("plugins.look.figurine_2", "暖白瓷、墨晶玻璃与黑金展匣"),
+                Localization.T("plugins.look.figurine_3", "曜金氛围光随音量呼吸") };
             if (id == "acoustic-console") return new[] {
                 Localization.T("plugins.look.console_1", "大号麦克风静音键"),
                 Localization.T("plugins.look.console_2", "拖动推子调节音量"),

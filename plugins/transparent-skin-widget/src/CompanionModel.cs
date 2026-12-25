@@ -21,7 +21,7 @@ namespace MyFinderSkinWidget {
 
         internal static string Label(string id) {
             if (id == FlipClock) return "翻页时钟 · 双针电量表";
-            if (id == Figurine) return "3D 手办展台";
+            if (id == Figurine) return "晶透装备展匣";
             if (id == AcousticConsole) return "声学微控台";
             if (id == Pixel) return "像素能量伙伴";
             return id ?? "";

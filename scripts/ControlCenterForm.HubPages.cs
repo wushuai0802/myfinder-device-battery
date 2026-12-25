@@ -274,7 +274,7 @@ namespace AtkBatteryTray {
             matchImagesBtn.Name = "StudioMatchImagesButton";
             var matchRow = CreateSettingRow(
                 "从本地素材包一键匹配真机图",
-                "扫描你自行从网盘下载的透明素材包（.zip 或已解压文件夹），按设备型号批量匹配并导入（真机图素材需自行下载；手办展台自带极简默认图）",
+                Localization.T("studio.match_images.desc", "扫描你自行从网盘下载的透明素材包（.zip 或已解压文件夹），按设备型号批量匹配并导入（真机图素材需自行下载；装备展匣自带极简默认图）"),
                 matchImagesBtn, true);
 
             posterCard.Controls.Add(matchRow);
