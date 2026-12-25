@@ -30,6 +30,36 @@ namespace AtkBatteryTray {
         internal bool ClickThrough;
         internal bool TopMost;
         internal int OpacityPercent = 100;
+        internal readonly HashSet<string> EnabledCompanions = new HashSet<string>(StringComparer.Ordinal);
+    }
+
+    internal sealed class CompanionWidgetInfo {
+        internal string Id;
+        internal string Name;
+        internal string Summary;
+        // Ascending tiers that unlock a richer look; every form also has a free look.
+        internal string[] UpgradeTiers;
+
+        internal static List<CompanionWidgetInfo> All() {
+            return new List<CompanionWidgetInfo> {
+                new CompanionWidgetInfo { Id = "flip-clock-vu", UpgradeTiers = new[] { "coffee" },
+                    Name = Localization.T("plugins.companion.clock", "翻页时钟 · 双针电量表"),
+                    Summary = Localization.T("plugins.companion.clock_desc", "免费：陶瓷极简数字钟与主外设电量条；咖啡：机械翻页钟与暖光双针电量表") },
+                new CompanionWidgetInfo { Id = "figurine-pedestal", UpgradeTiers = new[] { "supporter", "founder" },
+                    Name = Localization.T("plugins.companion.figurine", "3D 手办展台"),
+                    Summary = Localization.T("plugins.companion.figurine_desc", "免费：基础展台；支持者：透明亚克力光学台；曜金：香槟金霓虹环，随音量调节亮度。开启「优先显示设备真机图」后展示真机图") },
+                new CompanionWidgetInfo { Id = "acoustic-console", UpgradeTiers = new[] { "coffee" },
+                    Name = Localization.T("plugins.companion.console", "声学微控台"),
+                    Summary = Localization.T("plugins.companion.console_desc", "免费：系统声音与麦克风双静音键；咖啡：陶土橙麦克风静音台与黑钛音量推子") },
+                new CompanionWidgetInfo { Id = "pixel-companion", UpgradeTiers = new[] { "supporter", "founder" },
+                    Name = Localization.T("plugins.companion.pixel", "像素能量伙伴"),
+                    Summary = Localization.T("plugins.companion.pixel_desc", "免费：单色能量史莱姆；支持者：复古掌机版；曜金：全彩桌面猫与机甲宇航员，点击切换") }
+            };
+        }
+
+        internal static bool IsKnown(string id) {
+            return id == "flip-clock-vu" || id == "figurine-pedestal" || id == "acoustic-console" || id == "pixel-companion";
+        }
     }
 
     // Clock-driven policy; never touches WinForms, processes, or disk.
@@ -197,6 +227,25 @@ namespace AtkBatteryTray {
             [DataMember(Order = 6)] public bool ClickThrough;
             [DataMember(Order = 7)] public bool TopMost;
             [DataMember(Order = 8)] public int OpacityPercent = 100;
+            [DataMember(Order = 9, EmitDefaultValue = false)] public List<CompanionDto> Companions;
+
+            internal SkinPluginOptions ToOptions() {
+                var opts = new SkinPluginOptions { SkinName = SkinName, ClickThrough = ClickThrough, TopMost = TopMost, OpacityPercent = OpacityPercent };
+                if (Companions != null) {
+                    foreach (var item in Companions) if (item != null && item.Enabled && CompanionWidgetInfo.IsKnown(item.Id)) opts.EnabledCompanions.Add(item.Id);
+                }
+                return opts;
+            }
+
+            // Only the switch is owned here; position and character belong to the plugin and are carried through untouched.
+            internal void ApplyCompanions(HashSet<string> enabled) {
+                if (Companions == null) Companions = new List<CompanionDto>();
+                Companions.RemoveAll(delegate(CompanionDto item) { return item == null; });
+                foreach (var item in Companions) item.Enabled = enabled.Contains(item.Id ?? "");
+                foreach (string id in enabled) {
+                    if (CompanionWidgetInfo.IsKnown(id) && !Companions.Exists(delegate(CompanionDto item) { return item.Id == id; })) Companions.Add(new CompanionDto { Id = id, Enabled = true });
+                }
+            }
 
             [OnDeserializing]
             void OnDeserializing(StreamingContext context) {
@@ -218,6 +267,22 @@ namespace AtkBatteryTray {
                 if (MonitorDeviceName == null) MonitorDeviceName = "";
                 if (MonitorDeviceName.Length > 64) MonitorDeviceName = MonitorDeviceName.Substring(0, 64);
                 OpacityPercent = Math.Max(25, Math.Min(100, OpacityPercent));
+            }
+        }
+
+        [DataContract]
+        sealed class CompanionDto {
+            [DataMember(Order = 1)] public string Id;
+            [DataMember(Order = 2)] public bool Enabled;
+            [DataMember(Order = 3)] public double AnchorXRatio = -1;
+            [DataMember(Order = 4)] public double AnchorYRatio = -1;
+            [DataMember(Order = 5)] public string MonitorDeviceName = "";
+            [DataMember(Order = 6)] public int Character;
+
+            [OnDeserializing]
+            void OnDeserializing(StreamingContext context) {
+                AnchorXRatio = -1;
+                AnchorYRatio = -1;
             }
         }
 
@@ -492,18 +557,13 @@ namespace AtkBatteryTray {
         }
 
         internal static SkinPluginOptions ReadOptions() {
-            var dto = ReadSettingsDto();
-            return new SkinPluginOptions {
-                SkinName = dto.SkinName,
-                ClickThrough = dto.ClickThrough,
-                TopMost = dto.TopMost,
-                OpacityPercent = dto.OpacityPercent
-            };
+            return ReadSettingsDto().ToOptions();
         }
 
         internal static string ReadOptionsSignature() {
             var opts = ReadOptions();
-            return (opts.SkinName ?? DefaultSkinFileName) + ":" + (opts.ClickThrough ? "1" : "0") + ":" + (opts.TopMost ? "1" : "0") + ":" + opts.OpacityPercent;
+            return (opts.SkinName ?? DefaultSkinFileName) + ":" + (opts.ClickThrough ? "1" : "0") + ":" + (opts.TopMost ? "1" : "0") + ":" + opts.OpacityPercent
+                + ":" + String.Join(",", new List<string>(opts.EnabledCompanions).ToArray());
         }
 
         internal static string ReadSelectedSkinName() {
@@ -535,17 +595,13 @@ namespace AtkBatteryTray {
                     return false;
                 }
                 var dto = ReadSettingsDto();
-                var opts = new SkinPluginOptions {
-                    SkinName = dto.SkinName,
-                    ClickThrough = dto.ClickThrough,
-                    TopMost = dto.TopMost,
-                    OpacityPercent = dto.OpacityPercent
-                };
+                var opts = dto.ToOptions();
                 if (mutate != null) mutate(opts);
                 dto.SkinName = IsSafeSkinFileName(opts.SkinName) ? opts.SkinName : dto.SkinName;
                 dto.ClickThrough = opts.ClickThrough;
                 dto.TopMost = opts.TopMost;
                 dto.OpacityPercent = Math.Max(25, Math.Min(100, opts.OpacityPercent));
+                dto.ApplyCompanions(opts.EnabledCompanions);
                 return SaveSettingsDto(dto, out error);
             } finally {
                 if (acquired && writeLock != null) {
@@ -792,6 +848,22 @@ namespace AtkBatteryTray {
                 error = "启动插件失败：" + ex.Message;
                 return false;
             }
+        }
+
+        // Persists the switch, then reloads a running plugin or starts it when a form is being enabled.
+        internal static bool SetCompanionEnabled(string executablePath, string id, bool enabled, out string error) {
+            if (!CompanionWidgetInfo.IsKnown(id)) {
+                error = "未知的桌面伴生摆件";
+                return false;
+            }
+            if (!UpdateOptions(delegate(SkinPluginOptions o) {
+                if (enabled) o.EnabledCompanions.Add(id); else o.EnabledCompanions.Remove(id);
+            }, out error)) return false;
+            if (IsRunning()) {
+                SendReload();
+                return true;
+            }
+            return !enabled || LaunchOrSwitchSkin(executablePath, ReadSelectedSkinName(), out error);
         }
 
         internal static void SendReload() {

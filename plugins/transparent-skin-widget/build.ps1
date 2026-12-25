@@ -31,13 +31,21 @@ Write-Host ('BUILD OK: ' + $exePath + ' (' + (Get-Item -LiteralPath $exePath).Le
 if (-not $SkipTests) {
     $testOut = Join-Path $env:TEMP ('myfinder-skin-tests-' + [Guid]::NewGuid().ToString('N').Substring(0,8))
     New-Item -ItemType Directory -Path $testOut -Force | Out-Null
+    $previousDataDir = $env:MYFINDER_DATA_DIR
+    $previousSkinDataDir = $env:MYFINDER_SKIN_DATA_DIR
     try {
+        # Tests log simulated faults and exit states; keep them out of the real user data folders.
+        $env:MYFINDER_DATA_DIR = Join-Path $testOut 'data'
+        $env:MYFINDER_SKIN_DATA_DIR = Join-Path $testOut 'skin-data'
+        New-Item -ItemType Directory -Path $env:MYFINDER_DATA_DIR, $env:MYFINDER_SKIN_DATA_DIR -Force | Out-Null
         $testExe = Join-Path $testOut 'SkinWidgetTests.exe'
-        & $compiler /nologo /target:exe /platform:x64 /optimize+ /main:SkinWidgetTests $refs ("/out:" + $testExe) $sources (Join-Path $pluginRoot 'tests\SkinWidgetTests.cs')
+        & $compiler /nologo /target:exe /platform:x64 /optimize+ /main:SkinWidgetTests $refs ("/out:" + $testExe) $sources (Join-Path $pluginRoot 'tests\SkinWidgetTests.cs') (Join-Path $pluginRoot 'tests\CompanionWidgetTests.cs')
         if ($LASTEXITCODE -ne 0) { throw 'SkinWidgetTests compile failed.' }
         & $testExe $testOut $destSkins
         if ($LASTEXITCODE -ne 0) { throw 'SkinWidgetTests failed.' }
     } finally {
+        $env:MYFINDER_DATA_DIR = $previousDataDir
+        $env:MYFINDER_SKIN_DATA_DIR = $previousSkinDataDir
         if (Test-Path -LiteralPath $testOut) { Remove-Item -LiteralPath $testOut -Recurse -Force -ErrorAction SilentlyContinue }
     }
 }

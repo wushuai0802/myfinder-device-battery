@@ -11,10 +11,12 @@ using System.Security.Principal;
 using System.Text;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
+using System.Windows.Forms;
 using AtkBattery;
 
 namespace AtkBatteryTray {
-    // Opt-in localhost-only read-only JSON-RPC 2.0 + SSE server for external consumers
+    // Opt-in localhost-only JSON-RPC 2.0 + SSE server for external consumers, read-only except for one audio endpoint
     // (MyDockFinder, Rainmeter, OBS, Stream Deck, etc.).
     // Security invariants:
     // - Loopback 127.0.0.1 only (never 0.0.0.0)
@@ -22,7 +24,10 @@ namespace AtkBatteryTray {
     // - Constant-time token comparison; URL query-string tokens rejected (HTTP 400)
     // - Any browser Origin header rejected (HTTP 403)
     // - Strict read-only method whitelist: getSnapshot, listDevices, ping
-    // - Never exposes HID writes, DPI writes, file paths, serial numbers, or stack traces
+    // - Never exposes HID writes, DPI writes, serial numbers, or stack traces; snapshots and RPC never carry file paths
+    // - /api/v1/* is stricter: exact 127.0.0.1:<port> / [::1]:<port> Host, and any Origin or Referer is rejected (HTTP 403)
+    //   POST audio-action: the only state-changing call, limited to mute_toggle, mic_mute_toggle, set_volume 0..100
+    //   GET device-image-path: path of the user's own card image, only while "show device photos" is enabled
     internal sealed class LocalApiServer : IDisposable {
         const int MaxHeaderBytes = 8192;
         const uint SessionFileShareAll = 0x7;
@@ -39,6 +44,9 @@ namespace AtkBatteryTray {
         [DllImport("kernel32.dll", SetLastError = true)]
         static extern bool CloseHandle(IntPtr handle);
         const int MaxBodyBytes = 16384;
+        internal const int MaxAudioActionBodyBytes = 4096;
+        internal const string AudioActionPath = "/api/v1/audio-action";
+        internal const string DeviceImagePathPath = "/api/v1/device-image-path";
         const int MaxConcurrentConnections = 8;
         const int MaxSseClients = 4;
         const int MaxSseQueueItems = 4;
@@ -108,6 +116,9 @@ namespace AtkBatteryTray {
         readonly string sessionFilePath;
         readonly List<SseClient> sseClients = new List<SseClient>();
         internal Func<string, byte[]> DeviceImageProvider;
+        internal Func<string, string> DeviceImagePathProvider;
+        // Returns true once the main app has queued the action; volume is set only for set_volume.
+        internal Func<string, int?, bool> AudioActionHandler;
         volatile TcpListener listener;
         Thread acceptThread;
         string sessionToken;
@@ -487,6 +498,11 @@ namespace AtkBatteryTray {
                     return;
                 }
 
+                if (target.StartsWith("/api/", StringComparison.OrdinalIgnoreCase)) {
+                    HandleCompanionApi(stream, method, target, headers, body);
+                    return;
+                }
+
                 // Reject missing or non-loopback Host header (DNS rebinding defense).
                 string hostHeader;
                 int activePort;
@@ -569,6 +585,83 @@ namespace AtkBatteryTray {
                 }
                 Interlocked.Decrement(ref activeConnections);
             }
+        }
+
+        static void WriteJsonError(NetworkStream stream, int status, string code) {
+            WriteHttpResponse(stream, status, "application/json; charset=utf-8", "{\"error\":\"" + code + "\"}");
+        }
+
+        void HandleCompanionApi(NetworkStream stream, string method, string target, Dictionary<string, string> headers, byte[] body) {
+            string expectedToken;
+            int activePort;
+            lock (stateGate) {
+                expectedToken = sessionToken;
+                activePort = listeningPort;
+            }
+            string host, auth;
+            if (!headers.TryGetValue("host", out host) || !IsStrictLoopbackHost(host, activePort)) { WriteJsonError(stream, 403, "invalid_host"); return; }
+            if (headers.ContainsKey("origin") || headers.ContainsKey("referer")) { WriteJsonError(stream, 403, "browser_forbidden"); return; }
+            if (!headers.TryGetValue("authorization", out auth) || !auth.StartsWith("Bearer ", StringComparison.Ordinal)
+                || !ConstantTimeEquals(auth.Substring(7).Trim(), expectedToken)) { WriteJsonError(stream, 401, "unauthorized"); return; }
+
+            int q = target.IndexOf('?');
+            string path = q >= 0 ? target.Substring(0, q) : target;
+            if (path == DeviceImagePathPath) {
+                if (method != "GET") { WriteJsonError(stream, 405, "method_not_allowed"); return; }
+                string id = ExtractQueryParam(target, "id");
+                var provider = DeviceImagePathProvider;
+                string file = provider != null && !String.IsNullOrEmpty(id) && id.Length <= 256 ? provider(id) : null;
+                if (String.IsNullOrEmpty(file)) WriteJsonError(stream, 404, "not_found");
+                else WriteHttpResponse(stream, 200, "application/json; charset=utf-8", "{\"path\":\"" + EscapeJson(file) + "\"}");
+                return;
+            }
+            if (path != AudioActionPath) { WriteJsonError(stream, 404, "not_found"); return; }
+            if (method != "POST") { WriteJsonError(stream, 405, "method_not_allowed"); return; }
+            if (q >= 0) { WriteJsonError(stream, 400, "query_forbidden"); return; }
+            string contentType;
+            if (!headers.TryGetValue("content-type", out contentType)
+                || !String.Equals(contentType.Split(';')[0].Trim(), "application/json", StringComparison.OrdinalIgnoreCase)) { WriteJsonError(stream, 415, "content_type_required"); return; }
+            if (body.Length > MaxAudioActionBodyBytes) { WriteJsonError(stream, 413, "body_too_large"); return; }
+
+            string action, error;
+            int? volume;
+            if (!TryParseAudioAction(body, out action, out volume, out error)) { WriteJsonError(stream, 400, error); return; }
+            var handler = AudioActionHandler;
+            if (handler == null || !handler(action, volume)) { WriteJsonError(stream, 503, "audio_unavailable"); return; }
+            WriteHttpResponse(stream, 200, "application/json; charset=utf-8", "{\"ok\":true,\"action\":\"" + action + "\"}");
+        }
+
+        internal static bool IsStrictLoopbackHost(string host, int port) {
+            if (host == null || port <= 0) return false;
+            string suffix = ":" + port.ToString(CultureInfo.InvariantCulture);
+            return host == "127.0.0.1" + suffix || host == "[::1]" + suffix;
+        }
+
+        internal static bool TryParseAudioAction(byte[] body, out string action, out int? volume, out string error) {
+            action = null;
+            volume = null;
+            error = "invalid_json";
+            Dictionary<string, object> obj;
+            try {
+                obj = PackJson.Parse(body) as Dictionary<string, object>;
+            } catch (Exception) {
+                return false;
+            }
+            object raw;
+            if (obj == null) return false;
+            action = obj.TryGetValue("action", out raw) ? raw as string : null;
+            bool isVolume = action == "set_volume";
+            if (!isVolume && action != "mute_toggle" && action != "mic_mute_toggle") { error = "unknown_action"; return false; }
+            if (obj.Count != (isVolume ? 2 : 1)) { error = "invalid_arguments"; return false; }
+            if (isVolume) {
+                object rawVolume;
+                int parsed;
+                var number = obj.TryGetValue("volume", out rawVolume) ? rawVolume as PackJson.Number : null;
+                if (number == null || !Int32.TryParse(number.Text, NumberStyles.None, CultureInfo.InvariantCulture, out parsed) || parsed > 100) { error = "invalid_volume"; return false; }
+                volume = parsed;
+            }
+            error = null;
+            return true;
         }
 
         bool StartSseClient(TcpClient tcp, NetworkStream stream) {
@@ -844,7 +937,7 @@ namespace AtkBatteryTray {
         }
 
         static void WriteHttpResponse(NetworkStream stream, int statusCode, string contentType, string bodyText) {
-            string reason = statusCode == 200 ? "OK" : statusCode == 400 ? "Bad Request" : statusCode == 401 ? "Unauthorized" : statusCode == 403 ? "Forbidden" : statusCode == 404 ? "Not Found" : statusCode == 408 ? "Request Timeout" : statusCode == 413 ? "Payload Too Large" : "Service Unavailable";
+            string reason = statusCode == 200 ? "OK" : statusCode == 400 ? "Bad Request" : statusCode == 401 ? "Unauthorized" : statusCode == 403 ? "Forbidden" : statusCode == 404 ? "Not Found" : statusCode == 405 ? "Method Not Allowed" : statusCode == 408 ? "Request Timeout" : statusCode == 413 ? "Payload Too Large" : statusCode == 415 ? "Unsupported Media Type" : "Service Unavailable";
             byte[] body = Utf8NoBom.GetBytes(bodyText ?? "");
             string head = "HTTP/1.1 " + statusCode.ToString(CultureInfo.InvariantCulture) + " " + reason + "\r\n"
                 + "Content-Type: " + contentType + "\r\n"
@@ -900,10 +993,23 @@ namespace AtkBatteryTray {
         LocalApiServer server;
         int startedPort;
         string lastError;
-        bool disposed;
+        volatile bool disposed;
+
+        // UI-thread anchor for audio actions that arrive on socket threads.
+        readonly Control uiThread = new Control();
+        const int UiWaitMs = 1500;
+        const int MuteReadWaitMs = 1500;
+        internal static Func<string, bool?> EndpointMuteReaderOverride;
+        AudioReading seenAudio;
+        bool? outputMuted;
+        bool? requestedOutputMute;
+        bool audioActionPending;
+        long audioRevision;
 
         internal LocalApiController(TrayContext owner, string dataDirectory = null) {
             this.owner = owner;
+            uiThread.CreateControl();
+            GC.KeepAlive(uiThread.Handle);
             sessionFilePath = Path.Combine(dataDirectory ?? DeviceSettings.DataDirectory, "api-session.json");
         }
 
@@ -929,7 +1035,10 @@ namespace AtkBatteryTray {
             try {
                 next = new LocalApiServer(sessionFilePath);
                 next.DeviceImageProvider = ResolveDeviceImagePngBytes;
+                next.DeviceImagePathProvider = ResolveDeviceImagePath;
+                next.AudioActionHandler = ExecuteAudioAction;
                 next.Start(cfg.Port);
+                TrackAudioReading();
                 string snap, devs, visualPrefs;
                 BuildSanitizedSnapshot(next, out snap, out devs, out visualPrefs, null);
                 next.UpdateSnapshot(snap, devs, visualPrefs);
@@ -947,6 +1056,7 @@ namespace AtkBatteryTray {
 
         internal void NotifyDataChanged() {
             if (disposed || server == null || !server.IsRunning) return;
+            TrackAudioReading();
             string snap, devs, visualPrefs;
             var events = new List<string>();
             BuildSanitizedSnapshot(server, out snap, out devs, out visualPrefs, events);
@@ -956,13 +1066,119 @@ namespace AtkBatteryTray {
             }
         }
 
-        static byte[] ResolveDeviceImagePngBytes(string deviceId) {
+        // The main app reads mute only for capture endpoints, so each new audio reading is followed by one background mute read.
+        void TrackAudioReading() {
+            var audio = owner.Audio;
+            if (ReferenceEquals(audio, seenAudio)) return;
+            seenAudio = audio;
+            requestedOutputMute = null;
+            if (audioActionPending) {
+                audioActionPending = false;
+                audioRevision++;
+            }
+            string endpoint = audio == null ? null : audio.ConsoleOutputId;
+            if (String.IsNullOrEmpty(endpoint)) { outputMuted = null; return; }
+            ThreadPool.QueueUserWorkItem(delegate {
+                bool? muted = ReadEndpointMute(endpoint);
+                try {
+                    uiThread.BeginInvoke((MethodInvoker)delegate {
+                        if (disposed || !ReferenceEquals(seenAudio, audio) || outputMuted == muted) return;
+                        outputMuted = muted;
+                        NotifyDataChanged();
+                    });
+                } catch (InvalidOperationException ex) {
+                    SafeDiagnostic.Transition("local_api", "mute_dispatch:" + ex.GetType().Name);
+                }
+            });
+        }
+
+        static bool? ReadEndpointMute(string endpoint) {
+            var reader = EndpointMuteReaderOverride ?? AudioControl.TryReadEndpointMute;
+            var task = Task.Factory.StartNew(delegate { return reader(endpoint); });
+            try {
+                return task.Wait(MuteReadWaitMs) ? task.Result : null;
+            } catch (AggregateException ex) {
+                SafeDiagnostic.Transition("local_api", "mute_read:" + ex.GetBaseException().GetType().Name);
+                return null;
+            }
+        }
+
+        // Runs work on the UI thread; a timed-out request is cancelled rather than executed late.
+        bool TryRunOnUi(Func<bool> work) {
+            if (disposed) return false;
+            int claimed = 0;
+            bool result = false;
+            try {
+                var pending = uiThread.BeginInvoke((MethodInvoker)delegate {
+                    if (Interlocked.CompareExchange(ref claimed, 1, 0) == 0 && !disposed) result = work();
+                });
+                if (!pending.AsyncWaitHandle.WaitOne(UiWaitMs) && Interlocked.CompareExchange(ref claimed, 2, 0) == 0) return false;
+                return pending.AsyncWaitHandle.WaitOne(UiWaitMs) && result;
+            } catch (InvalidOperationException ex) {
+                SafeDiagnostic.Transition("local_api", "audio_dispatch:" + ex.GetType().Name);
+                return false;
+            }
+        }
+
+        // Called on a socket thread. Every change goes through the tray's existing audio queue and its verified broker.
+        bool ExecuteAudioAction(string action, int? volume) {
+            string endpoint = null;
+            if (!TryRunOnUi(delegate {
+                var audio = owner.Audio;
+                if (audio == null || !owner.AudioControlsAvailable) return false;
+                if (action == "mute_toggle") {
+                    endpoint = audio.ConsoleOutputId;
+                    return !String.IsNullOrEmpty(endpoint);
+                }
+                if (action == "mic_mute_toggle") {
+                    if (!audio.MicrophoneAvailable || String.IsNullOrEmpty(audio.MicrophoneId) || !audio.MicrophoneMuted.HasValue) return false;
+                    audioActionPending = true;
+                    owner.ToggleMicrophoneMute();
+                    return true;
+                }
+                if (!volume.HasValue || String.IsNullOrEmpty(audio.VolumeEndpointId)) return false;
+                audioActionPending = true;
+                owner.SelectOutputVolume(audio.VolumeEndpointId, volume.Value);
+                return true;
+            })) return false;
+            if (action != "mute_toggle") return true;
+
+            bool? current = ReadEndpointMute(endpoint);
+            return current.HasValue && TryRunOnUi(delegate {
+                var audio = owner.Audio;
+                if (audio == null || !owner.AudioControlsAvailable || !AudioControl.SameId(audio.ConsoleOutputId, endpoint)) return false;
+                bool next = !(requestedOutputMute ?? current.Value);
+                requestedOutputMute = next;
+                audioActionPending = true;
+                owner.ToggleAudioEndpointMute(endpoint, next);
+                return true;
+            });
+        }
+
+        string BuildAudioJson() {
+            var audio = owner.Audio;
+            bool ready = audio != null && owner.AudioControlsAvailable;
+            Func<bool?, string> flag = delegate(bool? value) { return !value.HasValue ? "null" : value.Value ? "true" : "false"; };
+            return "{\"available\":" + (ready && !String.IsNullOrEmpty(audio.ConsoleOutputId) ? "true" : "false")
+                + ",\"outputMuted\":" + flag(audio == null ? null : outputMuted)
+                + ",\"volumePercent\":" + (audio != null && audio.OutputVolumePercent.HasValue ? audio.OutputVolumePercent.Value.ToString(CultureInfo.InvariantCulture) : "null")
+                + ",\"micAvailable\":" + (ready && audio.MicrophoneAvailable && audio.MicrophoneMuted.HasValue ? "true" : "false")
+                + ",\"micMuted\":" + flag(audio == null ? null : audio.MicrophoneMuted)
+                + ",\"revision\":" + audioRevision.ToString(CultureInfo.InvariantCulture) + "}";
+        }
+
+        static string ResolveDeviceImagePath(string deviceId) {
             if (String.IsNullOrWhiteSpace(deviceId)) return null;
             var pref = DeviceSettings.Current;
             if (pref == null || !pref.SkinPluginShowDevicePhotos) return null;
             string path = CustomDeviceCardImageStore.ResolveCardImagePath(pref, deviceId);
             if (String.IsNullOrWhiteSpace(path) || !File.Exists(path)) return null;
-            if (SkinPluginLauncher.HasReparsePointInPath(path)) return null;
+            return SkinPluginLauncher.HasReparsePointInPath(path) ? null : path;
+        }
+
+        static byte[] ResolveDeviceImagePngBytes(string deviceId) {
+            string path = ResolveDeviceImagePath(deviceId);
+            if (path == null) return null;
             try {
                 var fi = new FileInfo(path);
                 if (fi.Length <= 0 || fi.Length > 8L * 1024L * 1024L) return null;
@@ -1239,6 +1455,7 @@ namespace AtkBatteryTray {
                 + "\"showDevicePhotos\":" + (pref.SkinPluginShowDevicePhotos ? "true" : "false")
                 + "}";
 
+            string audioJson = BuildAudioJson();
             devicesJson = devSb.ToString();
             snapshotJson = "{"
                 + "\"schema\":1,"
@@ -1247,15 +1464,44 @@ namespace AtkBatteryTray {
                 + "\"deviceCount\":" + count.ToString(CultureInfo.InvariantCulture) + ","
                 + "\"visualPreferences\":" + visualPrefsJson + ","
                 + "\"supporterSession\":" + supporterSessionJson + ","
+                + "\"audio\":" + audioJson + ","
                 + "\"devices\":" + devicesJson
                 + "}";
-            visualPrefsJson = visualPrefsJson + "|" + supporterKey;
+            visualPrefsJson = visualPrefsJson + "|" + supporterKey + "|" + audioJson;
         }
 
         public void Dispose() {
             if (disposed) return;
             disposed = true;
             StopServer();
+            uiThread.Dispose();
+        }
+    }
+}
+
+namespace AtkBattery {
+    public static partial class AudioControl {
+        // Read-only mute probe for the default output, which AudioReading does not report. Null when unknown.
+        internal static bool? TryReadEndpointMute(string endpointId) {
+            bool? result = null;
+            OnAudioThread(delegate {
+                using (var session = new AudioSession()) {
+                    IMMDevice device = null;
+                    object native = null;
+                    try {
+                        Guid iid = VolumeInterfaceId;
+                        bool muted;
+                        if (session.Enumerator.GetDevice(endpointId, out device) >= 0 && device != null
+                            && device.Activate(ref iid, 23, IntPtr.Zero, out native) >= 0 && native != null
+                            && ((IAudioEndpointVolume)native).GetMute(out muted) >= 0) result = muted;
+                    } finally {
+                        ReleaseCom(native);
+                        ReleaseCom(device);
+                    }
+                }
+                return null;
+            });
+            return result;
         }
     }
 }
