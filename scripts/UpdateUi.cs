@@ -566,6 +566,23 @@ namespace AtkBatteryTray {
             status.Text="已下载 "+(Math.Max(0,bytes)/1048576.0).ToString("F1",CultureInfo.InvariantCulture)+" MB"+(total>0?" / "+(total/1048576.0).ToString("F1",CultureInfo.InvariantCulture)+" MB（"+percent.ToString(CultureInfo.InvariantCulture)+"%）":"");
             progress.Indeterminate=total<=0;progress.Value=percent;
         }
+        static string FormatDownloadSpeed(long bytesPerSecond){
+            if(bytesPerSecond<=0)return "";
+            if(bytesPerSecond>=1048576L)return (bytesPerSecond/1048576.0).ToString("F1",CultureInfo.InvariantCulture)+" MB/s";
+            if(bytesPerSecond>=1024L)return (bytesPerSecond/1024L).ToString(CultureInfo.InvariantCulture)+" KB/s";
+            return bytesPerSecond.ToString(CultureInfo.InvariantCulture)+" B/s";
+        }
+        internal void Progress(long bytes,long total,long bytesPerSecond,int activeStreams){
+            if(IsDisposed)return;int percent=total>0?(int)Math.Max(0,Math.Min(100,bytes*100.0/total)):0;
+            string text="已下载 "+(Math.Max(0,bytes)/1048576.0).ToString("F1",CultureInfo.InvariantCulture)+" MB"+(total>0?" / "+(total/1048576.0).ToString("F1",CultureInfo.InvariantCulture)+" MB（"+percent.ToString(CultureInfo.InvariantCulture)+"%）":"");
+            if(total<=0||bytes<total){
+                if(activeStreams>1)text+=" · "+activeStreams.ToString(CultureInfo.InvariantCulture)+" 路";
+                string speed=FormatDownloadSpeed(bytesPerSecond);
+                if(!String.IsNullOrEmpty(speed))text+=" · "+speed;
+            }
+            status.Text=text;
+            progress.Indeterminate=total<=0;progress.Value=percent;
+        }
         internal void Finished(string text,bool showCloudMirrors=false,bool hasPartialResume=false){if(IsDisposed)return;text=text??"";downloading=false;handedOff=false;bool keepMirrors=isCloudMirrorMode||isSponsorDirectMode||showCloudMirrors;cloudMirrorsShown=keepMirrors;status.Text=text;tips.SetToolTip(status,text);status.ForeColor=text.StartsWith("已取消",StringComparison.Ordinal)||text.StartsWith("下载仍在本地等待",StringComparison.Ordinal)?Theme.Muted:Theme.Error;if(install!=null){install.Enabled=true;if(hasPartialResume)install.Text="从断点继续重试";}if(pickLocalZip!=null)pickLocalZip.Enabled=true;if(coffeeUpgradeHook!=null)coffeeUpgradeHook.Enabled=true;skip.Enabled=true;cancel.Enabled=true;if(cloudMirrors!=null){cloudMirrors.Visible=keepMirrors;cloudMirrors.Enabled=keepMirrors;}if(changeLocation!=null)changeLocation.Enabled=true;progress.Indeterminate=false;progress.Value=0;ShowProgress(false);FocusAction(isCloudMirrorMode?(Control)(primaryMirrorButton??cancel):(showCloudMirrors&&!hasPartialResume?(Control)cloudMirrors:install));}
         internal void Handoff(){if(IsDisposed)return;handedOff=true;cloudMirrorsShown=false;FocusAction(null);cancel.Enabled=false;if(pickLocalZip!=null)pickLocalZip.Enabled=false;if(coffeeUpgradeHook!=null)coffeeUpgradeHook.Enabled=false;if(cloudMirrors!=null){cloudMirrors.Visible=false;cloudMirrors.Enabled=false;}if(changeLocation!=null)changeLocation.Enabled=false;ShowProgress(true);progress.Indeterminate=false;progress.Value=100;status.ForeColor=Theme.Muted;status.Text=portableInstallMode?"签名与文件校验通过，正在退出并安装到所选目录…":IsMigratingLocation()?"签名与文件校验通过，正在退出并迁移安装…":"签名与文件校验通过，正在退出并安装…";}
         internal void Shutdown(){if(IsDisposed)return;handedOff=true;downloading=false;Close();}
@@ -984,7 +1001,8 @@ namespace AtkBatteryTray {
                     var download=new UpdateDownload(http,installer,AppRuntime.Version,targetDirectory,Path.Combine(data,"updates")) {AllowBeta=IncludeBetaPreference(),AllowPortableInstall=portableInstall,SupporterToken=release.SponsorDirectAvailable?supporterToken:null};
                     download.StatusNotice=delegate(string notice){Post(delegate{if(!form.IsDisposed)form.StatusNotice(notice);});};
                     long lastProgress=0;
-                    download.Install(release,cancellation.Token,delegate(long bytes,long total){long now=Stopwatch.GetTimestamp();if(now-lastProgress<Stopwatch.Frequency/5&&bytes!=total)return;lastProgress=now;Post(delegate{if(!form.IsDisposed)form.Progress(bytes,total);});},delegate{
+                    download.TelemetryProgress=delegate(UpdateTransferTelemetry tel){long now=Stopwatch.GetTimestamp();if(now-lastProgress<Stopwatch.Frequency*15/100&&(tel.Total<=0||tel.Bytes<tel.Total))return;lastProgress=now;Post(delegate{if(!form.IsDisposed)form.Progress(tel.Bytes,tel.Total,tel.BytesPerSecond,tel.ActiveStreams);});};
+                    download.Install(release,cancellation.Token,null,delegate{
                         if(disposed||dispatch==null||dispatch.IsDisposed||!dispatch.IsHandleCreated)throw new OperationCanceledException();
                         // Finish cancellation on the UI thread before starting the auxiliary process.
                         try{

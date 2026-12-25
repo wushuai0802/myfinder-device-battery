@@ -31,7 +31,166 @@ namespace AtkBattery {
         internal UpdateResponse(int status,Stream body,long length,string location,string retryAfter,string remaining,string reset,string etag,string contentRange,Action dispose=null){Status=status;Body=body;Length=length;Location=location;RetryAfter=retryAfter;RateLimitRemaining=remaining;RateLimitReset=reset;ETag=etag;ContentRange=contentRange;close=dispose;}
         public void Dispose(){if(Interlocked.Exchange(ref disposed,1)!=0)return;try{if(Body!=null)Body.Dispose();}finally{if(close!=null)close();}}
     }
+    internal sealed class UpdateWatchdogPolicy {
+        internal static readonly UpdateWatchdogPolicy Default=new UpdateWatchdogPolicy();
+        internal int PollIntervalMs=1000;
+        internal int NoDataTimeoutMs=10000;
+        internal int LowSpeedGraceMs=15000;
+        internal long MinAverageBytesPerSec=25600L;
+        internal int TailHedgeDelayMs=8000;
+        internal int HedgePollIntervalMs=200;
+        internal int ProgressSampleIntervalMs=150;
+        internal int SpeedWindowMs=2500;
+        internal int SpeedMinSpanMs=200;
+        internal int MaxAttemptsPerChunk=2;
+    }
+    internal struct UpdateTransferTelemetry {
+        internal readonly long Bytes,Total,BytesPerSecond;
+        internal readonly int ActiveStreams;
+        internal UpdateTransferTelemetry(long bytes,long total,long bytesPerSecond,int activeStreams){
+            Bytes=bytes;Total=total;BytesPerSecond=bytesPerSecond;ActiveStreams=activeStreams;
+        }
+    }
+    internal sealed class UpdateSpeedWindow {
+        readonly object gate=new object();
+        readonly Queue<KeyValuePair<long,long>> samples=new Queue<KeyValuePair<long,long>>();
+        readonly int windowMs,minSpanMs;
+        internal UpdateSpeedWindow(int windowMs=2500,int minSpanMs=200){
+            this.windowMs=Math.Max(200,windowMs);
+            this.minSpanMs=Math.Max(50,minSpanMs);
+        }
+        internal long Sample(long elapsedMs,long bytes){
+            lock(gate){
+                if(samples.Count>0){
+                    var last=new KeyValuePair<long,long>(-1,-1);
+                    foreach(var s in samples)last=s;
+                    if(bytes<last.Value)bytes=last.Value;
+                }
+                samples.Enqueue(new KeyValuePair<long,long>(elapsedMs,bytes));
+                while(samples.Count>1&&elapsedMs-samples.Peek().Key>windowMs)samples.Dequeue();
+                var oldest=samples.Peek();
+                long span=elapsedMs-oldest.Key;
+                long delta=bytes-oldest.Value;
+                if(span<minSpanMs||delta<0)return 0L;
+                return delta*1000L/span;
+            }
+        }
+    }
+    internal struct ZipHeaderVerifier {
+        int seen;
+        byte b0,b1;
+        internal bool IsVerified {get{return seen>=2;}}
+        internal bool CheckAndBuffer(byte[] buffer,int offset,int count,out byte[] readyBytes,out int readyOffset,out int readyCount){
+            readyBytes=buffer;readyOffset=offset;readyCount=count;
+            if(seen>=2||buffer==null||count<=0)return true;
+            int idx=0;
+            while(idx<count&&seen<2){
+                byte v=buffer[offset+idx];
+                idx++;
+                if(seen==0){b0=v;seen=1;}
+                else{
+                    b1=v;seen=2;
+                    if(b0!=0x50||b1!=0x4B)throw new InvalidDataException("Invalid ZIP package header (missing PK signature).");
+                }
+            }
+            if(seen<2)return false;
+            if(idx==count){
+                readyBytes=new[]{b0,b1};readyOffset=0;readyCount=2;return true;
+            }
+            int remaining=count-idx;
+            var merged=new byte[2+remaining];
+            merged[0]=b0;merged[1]=b1;
+            Buffer.BlockCopy(buffer,offset+idx,merged,2,remaining);
+            readyBytes=merged;readyOffset=0;readyCount=merged.Length;
+            return true;
+        }
+        internal void Check(byte[] buffer,int offset,int count){
+            if(seen>=2||buffer==null||count<=0)return;
+            for(int i=0;i<count&&seen<2;i++){
+                byte v=buffer[offset+i];
+                if(seen==0){b0=v;seen=1;}
+                else{
+                    b1=v;seen=2;
+                    if(b0!=0x50||b1!=0x4B)throw new InvalidDataException("Invalid ZIP package header (missing PK signature).");
+                }
+            }
+        }
+    }
+    internal sealed class UpdateAttemptWatchdog:IDisposable {
+        readonly CancellationToken parentToken;
+        readonly CancellationTokenSource attemptCts;
+        readonly UpdateWatchdogPolicy policy;
+        readonly Stopwatch watch=Stopwatch.StartNew();
+        readonly Timer timer;
+        long lastByteMs;
+        long bytesRead;
+        int aborted;
+        int abortedByHedge;
+        int disposed;
+        volatile string abortReason;
+        internal CancellationToken Token {get{return attemptCts.Token;}}
+        internal string AbortReason {get{return abortReason;}}
+        internal bool WasAbortedByHedge {get{return Volatile.Read(ref abortedByHedge)!=0;}}
+        internal long ElapsedMs {get{return watch.ElapsedMilliseconds;}}
+        internal UpdateAttemptWatchdog(CancellationToken parentToken,UpdateWatchdogPolicy policy){
+            this.parentToken=parentToken;
+            this.policy=policy??UpdateWatchdogPolicy.Default;
+            attemptCts=CancellationTokenSource.CreateLinkedTokenSource(parentToken);
+            int poll=Math.Max(20,this.policy.PollIntervalMs);
+            timer=new Timer(OnTick,null,poll,poll);
+        }
+        internal void RecordProgress(long totalAttemptBytes){
+            Interlocked.Exchange(ref lastByteMs,watch.ElapsedMilliseconds);
+            if(totalAttemptBytes>Interlocked.Read(ref bytesRead)){
+                Interlocked.Exchange(ref bytesRead,totalAttemptBytes);
+            }
+        }
+        internal void AbortAsHedgedLoser(){
+            Interlocked.Exchange(ref abortedByHedge,1);
+            if(Interlocked.CompareExchange(ref aborted,1,0)==0){
+                CancelQuietly();
+            }
+        }
+        void OnTick(object state){
+            if(Volatile.Read(ref disposed)!=0||Volatile.Read(ref aborted)!=0||attemptCts.IsCancellationRequested)return;
+            long nowMs=watch.ElapsedMilliseconds;
+            long idleMs=nowMs-Interlocked.Read(ref lastByteMs);
+            if(policy.NoDataTimeoutMs>0&&idleMs>=policy.NoDataTimeoutMs){
+                TriggerAbort("NO_DATA_TIMEOUT");
+                return;
+            }
+            long read=Interlocked.Read(ref bytesRead);
+            if(policy.LowSpeedGraceMs>0&&policy.MinAverageBytesPerSec>0&&nowMs>=policy.LowSpeedGraceMs){
+                if(read*1000L<policy.MinAverageBytesPerSec*nowMs){
+                    TriggerAbort("SUSTAINED_LOW_SPEED");
+                }
+            }
+        }
+        void TriggerAbort(string reason){
+            if(Interlocked.CompareExchange(ref aborted,1,0)!=0)return;
+            abortReason=reason;
+            CancelQuietly();
+        }
+        void CancelQuietly(){
+            try{attemptCts.Cancel();}catch(ObjectDisposedException){SafeDiagnostic.Transition("updates","watchdog_cancel_disposed");}
+        }
+        internal Exception MapExceptionIfWatchdog(Exception error){
+            if(parentToken.IsCancellationRequested)return new OperationCanceledException(parentToken);
+            string reason=abortReason;
+            if(!String.IsNullOrEmpty(reason)){
+                return new TimeoutException("Update download watchdog aborted ("+reason+").",error);
+            }
+            return null;
+        }
+        public void Dispose(){
+            if(Interlocked.Exchange(ref disposed,1)!=0)return;
+            try{timer.Dispose();}catch(ObjectDisposedException){SafeDiagnostic.Transition("updates","watchdog_timer_disposed");}
+            try{attemptCts.Dispose();}catch(ObjectDisposedException){SafeDiagnostic.Transition("updates","watchdog_cts_disposed");}
+        }
+    }
     internal sealed class UpdateHttp:IChunkedUpdateTransport {
+        internal const int DownloadConnectTimeoutMs=10000;
+        internal const int DownloadReadWriteTimeoutMs=15000;
         readonly string userAgent;readonly int timeout;
         internal UpdateHttp(string version,int timeoutMilliseconds=45000){userAgent="MyFinderDeviceBattery/"+UpdateVersion.Parse(version);timeout=timeoutMilliseconds>0?timeoutMilliseconds:45000;}
         internal static bool IsSafeETag(string value){
@@ -50,7 +209,7 @@ namespace AtkBattery {
             // and avoids process-wide ServicePointManager races with FeedbackHttp.
             ServicePointManager.CheckCertificateRevocationList=false;
             ServicePointManager.Expect100Continue=false;
-            if(ServicePointManager.DefaultConnectionLimit<8)ServicePointManager.DefaultConnectionLimit=8;
+            if(ServicePointManager.DefaultConnectionLimit<12)ServicePointManager.DefaultConnectionLimit=12;
         }
         public UpdateResponse Get(Uri uri,CancellationToken token){return Send(uri,null,false,null,0,-1,null,false,token);}
         public UpdateResponse Get(Uri uri,string ifNoneMatch,bool acceptCompressed,CancellationToken token){return Send(uri,ifNoneMatch,acceptCompressed,null,0,-1,null,false,token);}
@@ -61,7 +220,11 @@ namespace AtkBattery {
             if(uri==null||!uri.IsAbsoluteUri||!String.Equals(uri.Scheme,Uri.UriSchemeHttps,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException("Update HTTP transport requires an HTTPS URI.");
             ConfigureTls();
             var request=(HttpWebRequest)WebRequest.Create(uri);request.Method="GET";request.UserAgent=userAgent;
-            request.AllowAutoRedirect=false;request.Timeout=timeout;request.ReadWriteTimeout=timeout;request.UseDefaultCredentials=false;request.Credentials=null;
+            bool isDownload=rangeFrom>0||rangeEnd>=0||disableKeepAlive;
+            request.AllowAutoRedirect=false;
+            request.Timeout=isDownload?Math.Min(timeout,DownloadConnectTimeoutMs):timeout;
+            request.ReadWriteTimeout=isDownload?Math.Min(timeout,DownloadReadWriteTimeoutMs):timeout;
+            request.UseDefaultCredentials=false;request.Credentials=null;
             request.KeepAlive=!disableKeepAlive;
             request.AutomaticDecompression=acceptCompressed?(DecompressionMethods.GZip|DecompressionMethods.Deflate):DecompressionMethods.None;
             if(IsSafeETag(ifNoneMatch))request.Headers[HttpRequestHeader.IfNoneMatch]=ifNoneMatch.Trim();
@@ -345,6 +508,17 @@ namespace AtkBattery {
             if(resp!=null&&String.Equals((resp.RateLimitRemaining??"").Trim(),"0",StringComparison.Ordinal))return true;
             return false;
         }
+        sealed class ChunkAttempt {
+            internal readonly int ChunkIndex;
+            internal readonly bool IsHedge;
+            internal readonly long StartMs;
+            internal readonly UpdateAttemptWatchdog Watchdog;
+            internal long BytesRead;
+            internal bool Active=true;
+            internal ChunkAttempt(int chunkIndex,bool isHedge,long startMs,UpdateAttemptWatchdog watchdog){
+                ChunkIndex=chunkIndex;IsHedge=isHedge;StartMs=startMs;Watchdog=watchdog;
+            }
+        }
         internal static bool DownloadChunkedSponsor(
             IChunkedUpdateTransport transport,
             Uri uri,
@@ -356,10 +530,24 @@ namespace AtkBattery {
             Action<long,long> progress,
             string supporterToken,
             int chunkRetryCount,
-            int retryDelayMs){
+            int retryDelayMs,
+            UpdateWatchdogPolicy watchdogPolicy=null,
+            Action<UpdateTransferTelemetry> telemetryProgress=null){
             if(transport==null)throw new ArgumentNullException("transport");
             if(String.IsNullOrEmpty(partFilePath))throw new ArgumentNullException("partFilePath");
             if(limit<0)throw new ArgumentOutOfRangeException("limit");
+            var policy=watchdogPolicy??UpdateWatchdogPolicy.Default;
+            var speedWindow=new UpdateSpeedWindow(policy.SpeedWindowMs,policy.SpeedMinSpanMs);
+            var transferWatch=Stopwatch.StartNew();
+            long maxReported=0;
+            Action<long,long,int> emitProgress=delegate(long bytes,long total,int activeStreams){
+                if(bytes<maxReported)bytes=maxReported;
+                if(total>0&&bytes>total)bytes=total;
+                maxReported=bytes;
+                long bps=speedWindow.Sample(transferWatch.ElapsedMilliseconds,bytes);
+                if(telemetryProgress!=null)telemetryProgress(new UpdateTransferTelemetry(bytes,total,bps,Math.Max(1,activeStreams)));
+                if(progress!=null)progress(bytes,total);
+            };
             string chunksPath=ChunksMetaPath(partFilePath);
             string etag=null;long totalSize=0;long chunkSize=SponsorChunkSize;
             var done=new HashSet<int>();
@@ -376,98 +564,140 @@ namespace AtkBattery {
                 long probeEnd=Math.Min(limit-1,chunkSize-1);
                 if(probeEnd<0)return false;
                 Uri currentUri=uri;
-                for(int redirects=0;;redirects++){
-                    token.ThrowIfCancellationRequested();ValidateUri(currentUri,redirects!=0);
-                    bool sendAuth=redirects==0&&!String.IsNullOrWhiteSpace(supporterToken)&&IsAllowedSponsorEndpoint(currentUri,false);
-                    using(var resp=transport.GetBoundedRange(currentUri,0,probeEnd,null,sendAuth?supporterToken:null,false,token)){
-                        token.ThrowIfCancellationRequested();
-                        if(resp==null)throw new InvalidDataException("Empty update response.");
-                        if(resp.Status==301||resp.Status==302||resp.Status==303||resp.Status==307||resp.Status==308){
-                            Uri next;if(redirects>=5||String.IsNullOrEmpty(resp.Location)||!Uri.TryCreate(currentUri,resp.Location,out next))throw new InvalidDataException("Invalid update redirect.");ValidateUri(next,true);currentUri=next;continue;
-                        }
-                        if(resp.Status==429){
-                            long raSec;
-                            if(IsHardQuota429(resp,out raSec)){
-                                throw new UpdateHttpFailure(resp.Status,resp.RetryAfter,resp.RateLimitRemaining,resp.RateLimitReset);
-                            }
-                            if(retryDelayMs>0&&raSec>0){
-                                token.WaitHandle.WaitOne((int)Math.Min(raSec*1000L,10000L));
-                                token.ThrowIfCancellationRequested();
-                            }
-                            return false;
-                        }
-                        if(resp.Status==416){DeletePartFiles(partFilePath,metaPath);return false;}
-                        if(resp.Status==200){
-                            // Server does not support Range; stream the full body right here instead of refetching.
-                            if(resp.Length>limit)throw new InvalidDataException("Update download exceeds its limit.");
-                            if(resp.Body==null)throw new InvalidDataException("Empty update response body.");
-                            WritePartMeta(metaPath,expectedHashTag,resp.ETag);
-                            try{if(File.Exists(chunksPath))File.Delete(chunksPath);}catch(IOException ex){SafeDiagnostic.Transition("updates","chunks_del_200:"+ex.GetType().Name);}
-                            byte[] fullBuf=new byte[65536];long fullCount=0;
-                            using(var output=new FileStream(partFilePath,FileMode.Create,FileAccess.Write,FileShare.None)){
-                                while(true){
-                                    token.ThrowIfCancellationRequested();
-                                    int read=resp.Body.Read(fullBuf,0,fullBuf.Length);
-                                    token.ThrowIfCancellationRequested();if(read==0)break;
-                                    fullCount+=read;
-                                    if(fullCount>limit)throw new InvalidDataException("Update download exceeds its limit.");
-                                    output.Write(fullBuf,0,read);
-                                    if(progress!=null)progress(fullCount,resp.Length);
+                using(var probeWatchdog=new UpdateAttemptWatchdog(token,policy)){
+                    try{
+                        for(int redirects=0;;redirects++){
+                            probeWatchdog.Token.ThrowIfCancellationRequested();ValidateUri(currentUri,redirects!=0);
+                            bool sendAuth=redirects==0&&!String.IsNullOrWhiteSpace(supporterToken)&&IsAllowedSponsorEndpoint(currentUri,false);
+                            using(var resp=transport.GetBoundedRange(currentUri,0,probeEnd,null,sendAuth?supporterToken:null,false,probeWatchdog.Token)){
+                                probeWatchdog.Token.ThrowIfCancellationRequested();
+                                if(resp==null)throw new InvalidDataException("Empty update response.");
+                                if(resp.Status==301||resp.Status==302||resp.Status==303||resp.Status==307||resp.Status==308){
+                                    Uri next;if(redirects>=5||String.IsNullOrEmpty(resp.Location)||!Uri.TryCreate(currentUri,resp.Location,out next))throw new InvalidDataException("Invalid update redirect.");ValidateUri(next,true);currentUri=next;continue;
                                 }
-                                output.Flush();
-                            }
-                            if(resp.Length>=0&&resp.Length!=fullCount)throw new InvalidDataException("Truncated update download.");
-                            return true;
-                        }
-                        if(resp.Status!=206)throw new UpdateHttpFailure(resp.Status,resp.RetryAfter,resp.RateLimitRemaining,resp.RateLimitReset);
-                        long rs,re,rt;
-                        if(!TryParseContentRange(resp.ContentRange,out rs,out re,out rt)||rs!=0||rt>limit||re<rs)return false;
-                        if(resp.Body==null)throw new InvalidDataException("Empty update response body.");
-                        etag=UpdateHttp.IsSafeETag(resp.ETag)?resp.ETag.Trim():null;
-                        totalSize=rt;
-                        long gotLen=re-rs+1;
-                        if(totalSize<SponsorMinChunkedSize||re+1>=totalSize){
-                            byte[] firstBuf=new byte[65536];long fc=0;
-                            using(var output=new FileStream(partFilePath,FileMode.Create,FileAccess.Write,FileShare.None)){
-                                while(true){
-                                    token.ThrowIfCancellationRequested();
-                                    int read=resp.Body.Read(firstBuf,0,firstBuf.Length);
-                                    token.ThrowIfCancellationRequested();if(read==0)break;
-                                    fc+=read;if(fc>limit)throw new InvalidDataException("Update download exceeds its limit.");
-                                    output.Write(firstBuf,0,read);
-                                    if(progress!=null)progress(fc,totalSize);
+                                if(resp.Status==429){
+                                    long raSec;
+                                    if(IsHardQuota429(resp,out raSec)){
+                                        throw new UpdateHttpFailure(resp.Status,resp.RetryAfter,resp.RateLimitRemaining,resp.RateLimitReset);
+                                    }
+                                    if(retryDelayMs>0&&raSec>0){
+                                        token.WaitHandle.WaitOne((int)Math.Min(raSec*1000L,10000L));
+                                        token.ThrowIfCancellationRequested();
+                                    }
+                                    return false;
                                 }
-                                output.Flush();
+                                if(resp.Status==416){DeletePartFiles(partFilePath,metaPath);return false;}
+                                if(resp.Status==200){
+                                    // Server does not support Range; stream the full body right here instead of refetching.
+                                    if(resp.Length>limit)throw new InvalidDataException("Update download exceeds its limit.");
+                                    if(resp.Body==null)throw new InvalidDataException("Empty update response body.");
+                                    var headerCheck=new ZipHeaderVerifier();
+                                    byte[] fullBuf=new byte[65536];long fullCount=0;long lastEmit=0;
+                                    bool partCreated=false;
+                                    try{
+                                        FileStream output=null;
+                                        try{
+                                            while(true){
+                                                probeWatchdog.Token.ThrowIfCancellationRequested();
+                                                int read=resp.Body.Read(fullBuf,0,fullBuf.Length);
+                                                probeWatchdog.Token.ThrowIfCancellationRequested();if(read==0)break;
+                                                byte[] wBuf;int wOff,wCnt;
+                                                if(!headerCheck.CheckAndBuffer(fullBuf,0,read,out wBuf,out wOff,out wCnt))continue;
+                                                if(output==null){
+                                                    WritePartMeta(metaPath,expectedHashTag,resp.ETag);
+                                                    try{if(File.Exists(chunksPath))File.Delete(chunksPath);}catch(IOException ex){SafeDiagnostic.Transition("updates","chunks_del_200:"+ex.GetType().Name);}
+                                                    output=new FileStream(partFilePath,FileMode.Create,FileAccess.Write,FileShare.None);
+                                                    partCreated=true;
+                                                }
+                                                fullCount+=wCnt;
+                                                if(fullCount>limit)throw new InvalidDataException("Update download exceeds its limit.");
+                                                probeWatchdog.RecordProgress(fullCount);
+                                                output.Write(wBuf,wOff,wCnt);
+                                                long nowMs=transferWatch.ElapsedMilliseconds;
+                                                if(nowMs-lastEmit>=policy.ProgressSampleIntervalMs||(resp.Length>0&&fullCount==resp.Length)){
+                                                    lastEmit=nowMs;emitProgress(fullCount,resp.Length,1);
+                                                }
+                                            }
+                                            if(output!=null)output.Flush();
+                                        }finally{if(output!=null)output.Dispose();}
+                                    }catch(InvalidDataException){
+                                        if(!partCreated)DeletePartFiles(partFilePath,metaPath);
+                                        throw;
+                                    }
+                                    if(resp.Length>=0&&resp.Length!=fullCount)throw new InvalidDataException("Truncated update download.");
+                                    if(fullCount==0)throw new InvalidDataException("Empty update response body.");
+                                    return true;
+                                }
+                                if(resp.Status!=206)throw new UpdateHttpFailure(resp.Status,resp.RetryAfter,resp.RateLimitRemaining,resp.RateLimitReset);
+                                long rs,re,rt;
+                                if(!TryParseContentRange(resp.ContentRange,out rs,out re,out rt)||rs!=0||rt>limit||re<rs)return false;
+                                if(resp.Body==null)throw new InvalidDataException("Empty update response body.");
+                                etag=UpdateHttp.IsSafeETag(resp.ETag)?resp.ETag.Trim():null;
+                                totalSize=rt;
+                                long gotLen=re-rs+1;
+                                var zipHeader=new ZipHeaderVerifier();
+                                if(totalSize<SponsorMinChunkedSize||re+1>=totalSize){
+                                    byte[] firstBuf=new byte[65536];long fc=0;long lastEmit=0;
+                                    FileStream output=null;
+                                    try{
+                                        while(true){
+                                            probeWatchdog.Token.ThrowIfCancellationRequested();
+                                            int read=resp.Body.Read(firstBuf,0,firstBuf.Length);
+                                            probeWatchdog.Token.ThrowIfCancellationRequested();if(read==0)break;
+                                            byte[] wBuf;int wOff,wCnt;
+                                            if(!zipHeader.CheckAndBuffer(firstBuf,0,read,out wBuf,out wOff,out wCnt))continue;
+                                            if(output==null)output=new FileStream(partFilePath,FileMode.Create,FileAccess.Write,FileShare.None);
+                                            fc+=wCnt;if(fc>limit)throw new InvalidDataException("Update download exceeds its limit.");
+                                            probeWatchdog.RecordProgress(fc);
+                                            output.Write(wBuf,wOff,wCnt);
+                                            long nowMs=transferWatch.ElapsedMilliseconds;
+                                            if(nowMs-lastEmit>=policy.ProgressSampleIntervalMs||fc==gotLen){
+                                                lastEmit=nowMs;emitProgress(fc,totalSize,1);
+                                            }
+                                        }
+                                        if(output!=null)output.Flush();
+                                    }finally{if(output!=null)output.Dispose();}
+                                    if(fc!=gotLen)throw new InvalidDataException("Truncated update download.");
+                                    WritePartMeta(metaPath,expectedHashTag,etag);
+                                    if(re+1>=totalSize)return true;
+                                    return false;
+                                }
+                                // Read chunk 0 completely (validating PK magic before creating .part), pre-allocate, persist .chunks.
+                                byte[] chunk0=new byte[gotLen];
+                                int pos=0;long lastChunk0Emit=0;
+                                while(pos<chunk0.Length){
+                                    probeWatchdog.Token.ThrowIfCancellationRequested();
+                                    int read=resp.Body.Read(chunk0,pos,chunk0.Length-pos);
+                                    probeWatchdog.Token.ThrowIfCancellationRequested();
+                                    if(read==0)throw new InvalidDataException("Truncated update download.");
+                                    zipHeader.Check(chunk0,pos,read);
+                                    pos+=read;
+                                    probeWatchdog.RecordProgress(pos);
+                                    long nowMs=transferWatch.ElapsedMilliseconds;
+                                    if(nowMs-lastChunk0Emit>=policy.ProgressSampleIntervalMs||pos==chunk0.Length){
+                                        lastChunk0Emit=nowMs;emitProgress(pos,totalSize,1);
+                                    }
+                                }
+                                if(re+1!=chunkSize){
+                                    chunkSize=Math.Max(262144L,re+1);
+                                }
+                                using(var output=new FileStream(partFilePath,FileMode.Create,FileAccess.Write,FileShare.None)){
+                                    output.SetLength(totalSize);
+                                    output.Seek(0,SeekOrigin.Begin);
+                                    output.Write(chunk0,0,chunk0.Length);
+                                    output.Flush();
+                                }
+                                WritePartMeta(metaPath,expectedHashTag,etag);
+                                if(re+1==chunkSize)done.Add(0);
+                                SaveChunkState(chunksPath,expectedHashTag,etag,totalSize,chunkSize,done);
+                                emitProgress(chunk0.Length,totalSize,1);
+                                break;
                             }
-                            if(fc!=gotLen)throw new InvalidDataException("Truncated update download.");
-                            WritePartMeta(metaPath,expectedHashTag,etag);
-                            if(re+1>=totalSize)return true;
-                            return false;
                         }
-                        // Read chunk 0 completely, pre-allocate .part, write chunk 0, and persist .chunks manifest.
-                        byte[] chunk0=new byte[gotLen];
-                        int pos=0;
-                        while(pos<chunk0.Length){
-                            token.ThrowIfCancellationRequested();
-                            int read=resp.Body.Read(chunk0,pos,chunk0.Length-pos);
-                            if(read==0)throw new InvalidDataException("Truncated update download.");
-                            pos+=read;
-                        }
-                        if(re+1!=chunkSize){
-                            // Server capped chunk size smaller than requested; adopt server's size only if reasonable.
-                            chunkSize=Math.Max(262144L,re+1);
-                        }
-                        using(var output=new FileStream(partFilePath,FileMode.Create,FileAccess.Write,FileShare.None)){
-                            output.SetLength(totalSize);
-                            output.Seek(0,SeekOrigin.Begin);
-                            output.Write(chunk0,0,chunk0.Length);
-                            output.Flush();
-                        }
-                        WritePartMeta(metaPath,expectedHashTag,etag);
-                        if(re+1==chunkSize)done.Add(0);
-                        SaveChunkState(chunksPath,expectedHashTag,etag,totalSize,chunkSize,done);
-                        if(progress!=null)progress(chunk0.Length,totalSize);
-                        break;
+                    }catch(Exception ex){
+                        var mapped=probeWatchdog.MapExceptionIfWatchdog(ex);
+                        if(mapped!=null)throw mapped;
+                        throw;
                     }
                 }
             }
@@ -481,7 +711,8 @@ namespace AtkBattery {
                 if(done.Contains(i))completedBytes+=(e-s+1);
                 else pending.Enqueue(i);
             }
-            if(progress!=null&&completedBytes>0)progress(completedBytes,totalSize);
+            maxReported=completedBytes;
+            if(completedBytes>0&&(progress!=null||telemetryProgress!=null))emitProgress(completedBytes,totalSize,1);
             if(pending.Count==0){
                 try{if(File.Exists(chunksPath))File.Delete(chunksPath);}catch(IOException ex){SafeDiagnostic.Transition("updates","chunks_del_done:"+ex.GetType().Name);}
                 return true;
@@ -489,106 +720,256 @@ namespace AtkBattery {
 
             object queueGate=new object();
             object fileGate=new object();
+            var committedDone=new HashSet<int>(done);
+            var inFlight=new Dictionary<int,List<ChunkAttempt>>();
+            var committing=new HashSet<int>();
+            var chunkRetryCounts=new Dictionary<int,int>();
             bool fallbackToSingle=false;
             bool resetPartOnFallback=false;
+            bool hedgeDisabled=false;
             long shortRetryAfterSeconds=0;
             Exception fatalEx=null;
-            using(var linkedCts=CancellationTokenSource.CreateLinkedTokenSource(token)){
-                int workerCount=Math.Min(SponsorMaxConcurrency,pending.Count);
+            int maxChunkRetries=Math.Max(0,chunkRetryCount);
+            int maxAttemptsPerChunk=Math.Max(1,policy.MaxAttemptsPerChunk);
+
+            Action sampleAggregated=delegate(){
+                long totalNow;
+                int activeStreams=0;
+                lock(queueGate){
+                    if(fallbackToSingle||fatalEx!=null)return;
+                    long inflightMax=0;
+                    foreach(var kv in inFlight){
+                        if(done.Contains(kv.Key))continue;
+                        long best=0;
+                        var attempts=kv.Value;
+                        for(int i=0;i<attempts.Count;i++){
+                            var a=attempts[i];
+                            if(a.Active)activeStreams++;
+                            long br=Interlocked.Read(ref a.BytesRead);
+                            if(br>best)best=br;
+                        }
+                        inflightMax+=best;
+                    }
+                    totalNow=Math.Min(totalSize,Math.Max(maxReported,completedBytes+inflightMax));
+                    maxReported=totalNow;
+                }
+                if(progress!=null||telemetryProgress!=null){
+                    emitProgress(totalNow,totalSize,activeStreams);
+                }
+            };
+
+            using(var linkedCts=CancellationTokenSource.CreateLinkedTokenSource(token))
+            using(var progressTimer=(progress!=null||telemetryProgress!=null)&&policy.ProgressSampleIntervalMs>0?new Timer(delegate{sampleAggregated();},null,policy.ProgressSampleIntervalMs,policy.ProgressSampleIntervalMs):null){
+                int workerCount=Math.Min(SponsorMaxConcurrency,Math.Max(2,pending.Count));
                 var workers=new Thread[workerCount];
                 for(int w=0;w<workerCount;w++){
                     workers[w]=new Thread(delegate(){
                         while(true){
-                            int idx;
+                            int idx=-1;
+                            bool isHedge=false;
+                            bool shouldWait=false;
+                            ChunkAttempt attempt=null;
+                            UpdateAttemptWatchdog watchdog=null;
+                            long nowMs=transferWatch.ElapsedMilliseconds;
                             lock(queueGate){
-                                if(fallbackToSingle||fatalEx!=null||linkedCts.IsCancellationRequested||pending.Count==0)return;
-                                idx=pending.Dequeue();
+                                if(fallbackToSingle||fatalEx!=null||linkedCts.IsCancellationRequested||done.Count>=totalChunks)return;
+                                if(pending.Count>0){
+                                    idx=pending.Dequeue();
+                                    isHedge=false;
+                                }else if(!hedgeDisabled&&policy.TailHedgeDelayMs>=0&&maxAttemptsPerChunk>1){
+                                    long oldestStart=Int64.MaxValue;
+                                    foreach(var kv in inFlight){
+                                        int cIdx=kv.Key;
+                                        if(done.Contains(cIdx)||committing.Contains(cIdx))continue;
+                                        var list=kv.Value;
+                                        if(list.Count==0||list.Count>=maxAttemptsPerChunk)continue;
+                                        long firstStart=list[0].StartMs;
+                                        if(nowMs-firstStart>=policy.TailHedgeDelayMs&&firstStart<oldestStart){
+                                            oldestStart=firstStart;
+                                            idx=cIdx;
+                                        }
+                                    }
+                                    if(idx>=0)isHedge=true;
+                                    else shouldWait=true;
+                                }else if(inFlight.Count>0||committing.Count>0){
+                                    shouldWait=true;
+                                }else{
+                                    return;
+                                }
+                                if(idx>=0){
+                                    watchdog=new UpdateAttemptWatchdog(linkedCts.Token,policy);
+                                    attempt=new ChunkAttempt(idx,isHedge,nowMs,watchdog);
+                                    List<ChunkAttempt> list;
+                                    if(!inFlight.TryGetValue(idx,out list)){list=new List<ChunkAttempt>();inFlight[idx]=list;}
+                                    list.Add(attempt);
+                                    if(isHedge)SafeDiagnostic.Transition("updates","chunk_"+idx+"_hedge_start");
+                                }
                             }
+                            if(shouldWait){
+                                int waitMs=Math.Max(20,policy.HedgePollIntervalMs);
+                                if(linkedCts.Token.WaitHandle.WaitOne(waitMs))return;
+                                continue;
+                            }
+
                             long cStart=idx*chunkSize;
                             long cEnd=Math.Min(totalSize-1,cStart+chunkSize-1);
                             long expectedLen=cEnd-cStart+1;
-                            int maxChunkRetries=Math.Max(0,chunkRetryCount);
-                            for(int retry=0;;retry++){
-                                try{
-                                    linkedCts.Token.ThrowIfCancellationRequested();
-                                    Uri cur=uri;
-                                    byte[] buf=null;
-                                    for(int redirects=0;;redirects++){
-                                        linkedCts.Token.ThrowIfCancellationRequested();ValidateUri(cur,redirects!=0);
-                                        bool sendAuth=redirects==0&&!String.IsNullOrWhiteSpace(supporterToken)&&IsAllowedSponsorEndpoint(cur,false);
-                                        using(var resp=transport.GetBoundedRange(cur,cStart,cEnd,etag,sendAuth?supporterToken:null,retry>0,linkedCts.Token)){
-                                            linkedCts.Token.ThrowIfCancellationRequested();
-                                            if(resp==null)throw new InvalidDataException("Empty update response.");
-                                            if(resp.Status==301||resp.Status==302||resp.Status==303||resp.Status==307||resp.Status==308){
-                                                Uri next;if(redirects>=5||String.IsNullOrEmpty(resp.Location)||!Uri.TryCreate(cur,resp.Location,out next))throw new InvalidDataException("Invalid update redirect.");ValidateUri(next,true);cur=next;continue;
-                                            }
-                                            if(resp.Status==429){
-                                                long raSec;
-                                                if(IsHardQuota429(resp,out raSec)){
-                                                    lock(queueGate){if(fatalEx==null)fatalEx=new UpdateHttpFailure(resp.Status,resp.RetryAfter,resp.RateLimitRemaining,resp.RateLimitReset);}
-                                                }else{
-                                                    lock(queueGate){fallbackToSingle=true;if(raSec>shortRetryAfterSeconds)shortRetryAfterSeconds=raSec;}
-                                                }
-                                                linkedCts.Cancel();
-                                                return;
-                                            }
-                                            if(resp.Status==200||resp.Status==416){
-                                                lock(queueGate){fallbackToSingle=true;resetPartOnFallback=true;}
-                                                linkedCts.Cancel();
-                                                return;
-                                            }
-                                            if(resp.Status!=206)throw new UpdateHttpFailure(resp.Status,resp.RetryAfter,resp.RateLimitRemaining,resp.RateLimitReset);
-                                            if(etag!=null&&UpdateHttp.IsSafeETag(resp.ETag)&&!IsSameETag(etag,resp.ETag)){
-                                                lock(queueGate){fallbackToSingle=true;resetPartOnFallback=true;}
-                                                linkedCts.Cancel();
-                                                return;
-                                            }
-                                            long rs,re,rt;
-                                            if(!TryParseContentRange(resp.ContentRange,out rs,out re,out rt)||rs!=cStart||re!=cEnd||rt!=totalSize){
-                                                lock(queueGate){fallbackToSingle=true;resetPartOnFallback=true;}
-                                                linkedCts.Cancel();
-                                                return;
-                                            }
-                                            if(resp.Body==null)throw new InvalidDataException("Empty update response body.");
-                                            buf=new byte[expectedLen];
-                                            int pos=0;
-                                            while(pos<buf.Length){
-                                                linkedCts.Token.ThrowIfCancellationRequested();
-                                                int read=resp.Body.Read(buf,pos,buf.Length-pos);
-                                                if(read==0)throw new InvalidDataException("Truncated update download.");
-                                                pos+=read;
-                                            }
-                                            break;
+                            bool attemptOwnsCommit=false;
+                            try{
+                                byte[] buf=null;
+                                Uri cur=uri;
+                                for(int redirects=0;;redirects++){
+                                    watchdog.Token.ThrowIfCancellationRequested();ValidateUri(cur,redirects!=0);
+                                    int priorRetries=0;
+                                    lock(queueGate){chunkRetryCounts.TryGetValue(idx,out priorRetries);}
+                                    bool sendAuth=redirects==0&&!String.IsNullOrWhiteSpace(supporterToken)&&IsAllowedSponsorEndpoint(cur,false);
+                                    using(var resp=transport.GetBoundedRange(cur,cStart,cEnd,etag,sendAuth?supporterToken:null,isHedge||priorRetries>0,watchdog.Token)){
+                                        watchdog.Token.ThrowIfCancellationRequested();
+                                        if(resp==null)throw new InvalidDataException("Empty update response.");
+                                        if(resp.Status==301||resp.Status==302||resp.Status==303||resp.Status==307||resp.Status==308){
+                                            Uri next;if(redirects>=5||String.IsNullOrEmpty(resp.Location)||!Uri.TryCreate(cur,resp.Location,out next))throw new InvalidDataException("Invalid update redirect.");ValidateUri(next,true);cur=next;continue;
                                         }
-                                    }
-                                    lock(fileGate){
-                                        linkedCts.Token.ThrowIfCancellationRequested();
-                                        using(var output=new FileStream(partFilePath,FileMode.Open,FileAccess.Write,FileShare.None)){
-                                            output.Seek(cStart,SeekOrigin.Begin);
-                                            output.Write(buf,0,buf.Length);
-                                            output.Flush();
+                                        if(resp.Status==429){
+                                            long raSec;
+                                            if(IsHardQuota429(resp,out raSec)){
+                                                lock(queueGate){hedgeDisabled=true;if(fatalEx==null)fatalEx=new UpdateHttpFailure(resp.Status,resp.RetryAfter,resp.RateLimitRemaining,resp.RateLimitReset);}
+                                            }else{
+                                                lock(queueGate){hedgeDisabled=true;fallbackToSingle=true;if(raSec>shortRetryAfterSeconds)shortRetryAfterSeconds=raSec;}
+                                            }
+                                            linkedCts.Cancel();
+                                            return;
                                         }
-                                        done.Add(idx);
-                                        SaveChunkState(chunksPath,expectedHashTag,etag,totalSize,chunkSize,done);
-                                        completedBytes+=buf.Length;
-                                        if(progress!=null)progress(completedBytes,totalSize);
+                                        if(resp.Status==200||resp.Status==416){
+                                            lock(queueGate){fallbackToSingle=true;resetPartOnFallback=true;}
+                                            linkedCts.Cancel();
+                                            return;
+                                        }
+                                        if(resp.Status!=206)throw new UpdateHttpFailure(resp.Status,resp.RetryAfter,resp.RateLimitRemaining,resp.RateLimitReset);
+                                        if(etag!=null&&UpdateHttp.IsSafeETag(resp.ETag)&&!IsSameETag(etag,resp.ETag)){
+                                            lock(queueGate){fallbackToSingle=true;resetPartOnFallback=true;}
+                                            linkedCts.Cancel();
+                                            return;
+                                        }
+                                        long rs,re,rt;
+                                        if(!TryParseContentRange(resp.ContentRange,out rs,out re,out rt)||rs!=cStart||re!=cEnd||rt!=totalSize){
+                                            lock(queueGate){fallbackToSingle=true;resetPartOnFallback=true;}
+                                            linkedCts.Cancel();
+                                            return;
+                                        }
+                                        if(resp.Body==null)throw new InvalidDataException("Empty update response body.");
+                                        var zipHeader=new ZipHeaderVerifier();
+                                        buf=new byte[expectedLen];
+                                        int pos=0;
+                                        while(pos<buf.Length){
+                                            watchdog.Token.ThrowIfCancellationRequested();
+                                            int read=resp.Body.Read(buf,pos,buf.Length-pos);
+                                            watchdog.Token.ThrowIfCancellationRequested();
+                                            if(read==0)throw new InvalidDataException("Truncated update download.");
+                                            if(idx==0)zipHeader.Check(buf,pos,read);
+                                            pos+=read;
+                                            Interlocked.Exchange(ref attempt.BytesRead,pos);
+                                            watchdog.RecordProgress(pos);
+                                        }
+                                        break;
                                     }
-                                    break;
-                                }catch(Exception ex){
-                                    if(token.IsCancellationRequested){
-                                        lock(queueGate){if(fatalEx==null)fatalEx=new OperationCanceledException(token);}
+                                }
+
+                                List<ChunkAttempt> losers=null;
+                                lock(queueGate){
+                                    if(done.Contains(idx)||committing.Contains(idx)||fallbackToSingle||fatalEx!=null||linkedCts.IsCancellationRequested){
                                         return;
                                     }
-                                    if(linkedCts.IsCancellationRequested)return;
-                                    if(retry>=maxChunkRetries||!UpdateDownload.IsTransientDownloadError(ex)){
-                                        lock(queueGate){if(fatalEx==null)fatalEx=ex;}
+                                    committing.Add(idx);
+                                    attemptOwnsCommit=true;
+                                    List<ChunkAttempt> activeList;
+                                    if(inFlight.TryGetValue(idx,out activeList)){
+                                        for(int i=0;i<activeList.Count;i++){
+                                            if(!ReferenceEquals(activeList[i],attempt)){
+                                                if(losers==null)losers=new List<ChunkAttempt>();
+                                                losers.Add(activeList[i]);
+                                            }
+                                        }
+                                    }
+                                }
+                                if(losers!=null){
+                                    for(int i=0;i<losers.Count;i++){
+                                        losers[i].Watchdog.AbortAsHedgedLoser();
+                                    }
+                                }
+                                lock(fileGate){
+                                    linkedCts.Token.ThrowIfCancellationRequested();
+                                    using(var output=new FileStream(partFilePath,FileMode.Open,FileAccess.Write,FileShare.None)){
+                                        output.Seek(cStart,SeekOrigin.Begin);
+                                        output.Write(buf,0,buf.Length);
+                                        output.Flush();
+                                    }
+                                    committedDone.Add(idx);
+                                    SaveChunkState(chunksPath,expectedHashTag,etag,totalSize,chunkSize,committedDone);
+                                }
+                                long doneNow;
+                                lock(queueGate){
+                                    committing.Remove(idx);
+                                    attemptOwnsCommit=false;
+                                    done.Add(idx);
+                                    inFlight.Remove(idx);
+                                    completedBytes+=buf.Length;
+                                    if(completedBytes>maxReported)maxReported=completedBytes;
+                                    doneNow=maxReported;
+                                }
+                                if(progress!=null||telemetryProgress!=null)sampleAggregated();
+                            }catch(Exception ex){
+                                if(watchdog.WasAbortedByHedge)return;
+                                if(token.IsCancellationRequested){
+                                    lock(queueGate){if(fatalEx==null)fatalEx=new OperationCanceledException(token);}
+                                    return;
+                                }
+                                if(linkedCts.IsCancellationRequested)return;
+                                Exception effective=watchdog.MapExceptionIfWatchdog(ex)??ex;
+                                bool shouldRequeue=false;
+                                int retryNum=0;
+                                lock(queueGate){
+                                    if(attemptOwnsCommit){committing.Remove(idx);attemptOwnsCommit=false;}
+                                    attempt.Active=false;
+                                    List<ChunkAttempt> list;
+                                    bool otherStillActive=false;
+                                    if(inFlight.TryGetValue(idx,out list)){
+                                        list.Remove(attempt);
+                                        otherStillActive=list.Count>0;
+                                        if(list.Count==0)inFlight.Remove(idx);
+                                    }
+                                    if(done.Contains(idx)||committing.Contains(idx))return;
+                                    if(otherStillActive){
+                                        // Another racing attempt for this chunk is still alive; let it finish without burning retry budget.
+                                        return;
+                                    }
+                                    int usedRetries;
+                                    chunkRetryCounts.TryGetValue(idx,out usedRetries);
+                                    if(usedRetries>=maxChunkRetries||!UpdateDownload.IsTransientDownloadError(effective)){
+                                        if(fatalEx==null)fatalEx=effective;
                                         linkedCts.Cancel();
                                         return;
                                     }
-                                    SafeDiagnostic.Transition("updates","chunk_"+idx+"_retry_"+(retry+1)+":"+ex.GetType().Name);
-                                    int delay=Math.Min(4800,Math.Max(0,retryDelayMs)*(retry+1));
+                                    retryNum=usedRetries+1;
+                                    chunkRetryCounts[idx]=retryNum;
+                                    pending.Enqueue(idx);
+                                    shouldRequeue=true;
+                                }
+                                if(shouldRequeue){
+                                    SafeDiagnostic.Transition("updates","chunk_"+idx+"_retry_"+retryNum+":"+effective.GetType().Name);
+                                    int delay=Math.Min(4800,Math.Max(0,retryDelayMs)*retryNum);
                                     if(delay>0&&linkedCts.Token.WaitHandle.WaitOne(delay))return;
                                 }
+                            }finally{
+                                lock(queueGate){
+                                    if(attemptOwnsCommit)committing.Remove(idx);
+                                    attempt.Active=false;
+                                    List<ChunkAttempt> list;
+                                    if(inFlight.TryGetValue(idx,out list)){
+                                        list.Remove(attempt);
+                                        if(list.Count==0)inFlight.Remove(idx);
+                                    }
+                                }
+                                watchdog.Dispose();
                             }
                         }
                     });
@@ -621,13 +1002,16 @@ namespace AtkBattery {
             try{if(File.Exists(chunksPath))File.Delete(chunksPath);}catch(IOException ex){SafeDiagnostic.Transition("updates","chunks_del_fin:"+ex.GetType().Name);}
             return true;
         }
-        internal static void DownloadResumable(IUpdateTransport transport,Uri uri,string partFilePath,string metaPath,string expectedHashTag,long limit,bool disableKeepAlive,CancellationToken token,Action<long,long> progress,Func<TimeSpan> clock=null,string supporterToken=null){
+        internal static void DownloadResumable(IUpdateTransport transport,Uri uri,string partFilePath,string metaPath,string expectedHashTag,long limit,bool disableKeepAlive,CancellationToken token,Action<long,long> progress,Func<TimeSpan> clock=null,string supporterToken=null,UpdateWatchdogPolicy watchdogPolicy=null,Action<UpdateTransferTelemetry> telemetryProgress=null,bool requireZipMagic=false){
             if(transport==null)throw new ArgumentNullException("transport");
             if(String.IsNullOrEmpty(partFilePath))throw new ArgumentNullException("partFilePath");
             if(limit<0)throw new ArgumentOutOfRangeException("limit");
             var resumable=transport as IResumableUpdateTransport;
             var conditional=transport as IConditionalUpdateTransport;
             var authorized=transport as IAuthorizedUpdateTransport;
+            var policy=watchdogPolicy??UpdateWatchdogPolicy.Default;
+            var speedWindow=new UpdateSpeedWindow(policy.SpeedWindowMs,policy.SpeedMinSpanMs);
+            bool useLiveWatchdog=clock==null&&watchdogPolicy!=null||clock==null;
             bool resetDone=false;
             while(true){
                 token.ThrowIfCancellationRequested();
@@ -651,86 +1035,120 @@ namespace AtkBattery {
                     existingBytes=0;
                 }
 
-                var stopwatch=Stopwatch.StartNew();if(clock==null)clock=delegate{return stopwatch.Elapsed;};
-                var started=clock();var lastData=started;
-                Action checkTimeout=delegate{var now=clock();CheckTimeout(now-started,now-lastData,true);};
+                var stopwatch=Stopwatch.StartNew();Func<TimeSpan> activeClock=clock??delegate{return stopwatch.Elapsed;};
+                var started=activeClock();var lastData=started;
+                Action checkTimeout=delegate{var now=activeClock();CheckTimeout(now-started,now-lastData,true);};
                 Uri currentUri=uri;
                 bool restartFromZero=false;
-                for(int redirects=0;;redirects++){
-                    token.ThrowIfCancellationRequested();ValidateUri(currentUri,redirects!=0);checkTimeout();
-                    bool sendAuth=redirects==0&&!String.IsNullOrWhiteSpace(supporterToken)&&IsAllowedSponsorEndpoint(currentUri,false);
-                    UpdateResponse response;
-                    if(resumable!=null&&(existingBytes>0||disableKeepAlive)){
-                        response=resumable.GetRange(currentUri,existingBytes,savedEtag,sendAuth?supporterToken:null,disableKeepAlive,token);
-                    }else{
-                        response=SendRequest(transport,conditional,authorized,currentUri,redirects,null,false,true,supporterToken,token);
-                    }
-                    using(response){
-                        token.ThrowIfCancellationRequested();checkTimeout();
-                        if(response==null)throw new InvalidDataException("Empty update response.");
-                        if(response.Status==301||response.Status==302||response.Status==303||response.Status==307||response.Status==308){
-                            Uri next;if(redirects>=5||String.IsNullOrEmpty(response.Location)||!Uri.TryCreate(currentUri,response.Location,out next))throw new InvalidDataException("Invalid update redirect.");ValidateUri(next,true);currentUri=next;continue;
-                        }
-                        if(response.Status==416){
-                            DeletePartFiles(partFilePath,metaPath);
-                            if(!resetDone){resetDone=true;restartFromZero=true;break;}
-                            throw new UpdateHttpFailure(response.Status,response.RetryAfter,response.RateLimitRemaining,response.RateLimitReset);
-                        }
-                        if(response.Status==206){
-                            long rangeStart,rangeEnd,rangeTotal;
-                            if(existingBytes<=0||!TryParseContentRange(response.ContentRange,out rangeStart,out rangeEnd,out rangeTotal)||rangeStart!=existingBytes||rangeTotal>limit){
-                                DeletePartFiles(partFilePath,metaPath);
-                                if(!resetDone){resetDone=true;restartFromZero=true;break;}
-                                throw new InvalidDataException("Invalid partial content range.");
+                using(var watchdog=useLiveWatchdog?new UpdateAttemptWatchdog(token,policy):null){
+                    CancellationToken reqToken=watchdog!=null?watchdog.Token:token;
+                    try{
+                        for(int redirects=0;;redirects++){
+                            reqToken.ThrowIfCancellationRequested();ValidateUri(currentUri,redirects!=0);checkTimeout();
+                            bool sendAuth=redirects==0&&!String.IsNullOrWhiteSpace(supporterToken)&&IsAllowedSponsorEndpoint(currentUri,false);
+                            UpdateResponse response;
+                            if(resumable!=null&&(existingBytes>0||disableKeepAlive)){
+                                response=resumable.GetRange(currentUri,existingBytes,savedEtag,sendAuth?supporterToken:null,disableKeepAlive,reqToken);
+                            }else{
+                                response=SendRequest(transport,conditional,authorized,currentUri,redirects,null,false,true,supporterToken,reqToken);
                             }
-                            if(response.Body==null)throw new InvalidDataException("Empty update response body.");
-                            if(UpdateHttp.IsSafeETag(response.ETag))WritePartMeta(metaPath,expectedHashTag,response.ETag);
-                            long expectedChunk=rangeEnd-rangeStart+1;
-                            byte[] buffer=new byte[65536];long count=0;
-                            using(var output=new FileStream(partFilePath,FileMode.Open,FileAccess.Write,FileShare.None)){
-                                output.Seek(existingBytes,SeekOrigin.Begin);
-                                try{
-                                    while(true){
-                                        token.ThrowIfCancellationRequested();checkTimeout();
-                                        int read=response.Body.Read(buffer,0,buffer.Length);
-                                        token.ThrowIfCancellationRequested();checkTimeout();if(read==0)break;lastData=clock();
-                                        count+=read;
-                                        if(existingBytes+count>limit)throw new InvalidDataException("Update download exceeds its limit.");
-                                        output.Write(buffer,0,read);
-                                        if(progress!=null)progress(existingBytes+count,rangeTotal);
+                            using(response){
+                                reqToken.ThrowIfCancellationRequested();checkTimeout();
+                                if(response==null)throw new InvalidDataException("Empty update response.");
+                                if(response.Status==301||response.Status==302||response.Status==303||response.Status==307||response.Status==308){
+                                    Uri next;if(redirects>=5||String.IsNullOrEmpty(response.Location)||!Uri.TryCreate(currentUri,response.Location,out next))throw new InvalidDataException("Invalid update redirect.");ValidateUri(next,true);currentUri=next;continue;
+                                }
+                                if(response.Status==416){
+                                    DeletePartFiles(partFilePath,metaPath);
+                                    if(!resetDone){resetDone=true;restartFromZero=true;break;}
+                                    throw new UpdateHttpFailure(response.Status,response.RetryAfter,response.RateLimitRemaining,response.RateLimitReset);
+                                }
+                                if(response.Status==206){
+                                    long rangeStart,rangeEnd,rangeTotal;
+                                    if(existingBytes<=0||!TryParseContentRange(response.ContentRange,out rangeStart,out rangeEnd,out rangeTotal)||rangeStart!=existingBytes||rangeTotal>limit){
+                                        DeletePartFiles(partFilePath,metaPath);
+                                        if(!resetDone){resetDone=true;restartFromZero=true;break;}
+                                        throw new InvalidDataException("Invalid partial content range.");
                                     }
-                                }finally{
-                                    try{output.Flush();}catch(IOException ex){SafeDiagnostic.Transition("updates","part_flush:"+ex.GetType().Name);}
+                                    if(response.Body==null)throw new InvalidDataException("Empty update response body.");
+                                    if(UpdateHttp.IsSafeETag(response.ETag))WritePartMeta(metaPath,expectedHashTag,response.ETag);
+                                    long expectedChunk=rangeEnd-rangeStart+1;
+                                    byte[] buffer=new byte[65536];long count=0;long lastEmit=0;
+                                    using(var output=new FileStream(partFilePath,FileMode.Open,FileAccess.Write,FileShare.None)){
+                                        output.Seek(existingBytes,SeekOrigin.Begin);
+                                        try{
+                                            while(true){
+                                                reqToken.ThrowIfCancellationRequested();checkTimeout();
+                                                int read=response.Body.Read(buffer,0,buffer.Length);
+                                                reqToken.ThrowIfCancellationRequested();checkTimeout();if(read==0)break;lastData=activeClock();
+                                                count+=read;
+                                                if(existingBytes+count>limit)throw new InvalidDataException("Update download exceeds its limit.");
+                                                if(watchdog!=null)watchdog.RecordProgress(count);
+                                                output.Write(buffer,0,read);
+                                                long nowMs=stopwatch.ElapsedMilliseconds;
+                                                if(telemetryProgress!=null&&(nowMs-lastEmit>=policy.ProgressSampleIntervalMs||count==expectedChunk)){
+                                                    lastEmit=nowMs;
+                                                    telemetryProgress(new UpdateTransferTelemetry(existingBytes+count,rangeTotal,speedWindow.Sample(nowMs,existingBytes+count),1));
+                                                }
+                                                if(progress!=null)progress(existingBytes+count,rangeTotal);
+                                            }
+                                        }finally{
+                                            try{output.Flush();}catch(IOException ex){SafeDiagnostic.Transition("updates","part_flush:"+ex.GetType().Name);}
+                                        }
+                                    }
+                                    reqToken.ThrowIfCancellationRequested();
+                                    if(count!=expectedChunk)throw new InvalidDataException("Truncated update download.");
+                                    if(rangeEnd+1<rangeTotal)throw new InvalidDataException("Truncated update download.");
+                                    return;
                                 }
-                            }
-                            token.ThrowIfCancellationRequested();
-                            if(count!=expectedChunk)throw new InvalidDataException("Truncated update download.");
-                            if(rangeEnd+1<rangeTotal)throw new InvalidDataException("Truncated update download.");
-                            return;
-                        }
-                        if(response.Status!=200)throw new UpdateHttpFailure(response.Status,response.RetryAfter,response.RateLimitRemaining,response.RateLimitReset);
-                        if(response.Length>limit)throw new InvalidDataException("Update download exceeds its limit.");
-                        if(response.Body==null)throw new InvalidDataException("Empty update response body.");
-                        WritePartMeta(metaPath,expectedHashTag,response.ETag);
-                        byte[] fullBuf=new byte[65536];long fullCount=0;
-                        using(var output=new FileStream(partFilePath,FileMode.Create,FileAccess.Write,FileShare.None)){
-                            try{
-                                while(true){
-                                    token.ThrowIfCancellationRequested();checkTimeout();
-                                    int read=response.Body.Read(fullBuf,0,fullBuf.Length);
-                                    token.ThrowIfCancellationRequested();checkTimeout();if(read==0)break;lastData=clock();
-                                    fullCount+=read;
-                                    if(fullCount>limit)throw new InvalidDataException("Update download exceeds its limit.");
-                                    output.Write(fullBuf,0,read);
-                                    if(progress!=null)progress(fullCount,response.Length);
+                                if(response.Status!=200)throw new UpdateHttpFailure(response.Status,response.RetryAfter,response.RateLimitRemaining,response.RateLimitReset);
+                                if(response.Length>limit)throw new InvalidDataException("Update download exceeds its limit.");
+                                if(response.Body==null)throw new InvalidDataException("Empty update response body.");
+                                var zipHeader=new ZipHeaderVerifier();
+                                byte[] fullBuf=new byte[65536];long fullCount=0;long fullEmit=0;
+                                bool partCreated=false;
+                                try{
+                                    FileStream output=null;
+                                    try{
+                                        while(true){
+                                            reqToken.ThrowIfCancellationRequested();checkTimeout();
+                                            int read=response.Body.Read(fullBuf,0,fullBuf.Length);
+                                            reqToken.ThrowIfCancellationRequested();checkTimeout();if(read==0)break;lastData=activeClock();
+                                            byte[] wBuf=fullBuf;int wOff=0,wCnt=read;
+                                            if(requireZipMagic&&!zipHeader.CheckAndBuffer(fullBuf,0,read,out wBuf,out wOff,out wCnt))continue;
+                                            if(output==null){
+                                                WritePartMeta(metaPath,expectedHashTag,response.ETag);
+                                                output=new FileStream(partFilePath,FileMode.Create,FileAccess.Write,FileShare.None);
+                                                partCreated=true;
+                                            }
+                                            fullCount+=wCnt;
+                                            if(fullCount>limit)throw new InvalidDataException("Update download exceeds its limit.");
+                                            if(watchdog!=null)watchdog.RecordProgress(fullCount);
+                                            output.Write(wBuf,wOff,wCnt);
+                                            long nowMs=stopwatch.ElapsedMilliseconds;
+                                            if(telemetryProgress!=null&&(nowMs-fullEmit>=policy.ProgressSampleIntervalMs||(response.Length>0&&fullCount==response.Length))){
+                                                fullEmit=nowMs;
+                                                telemetryProgress(new UpdateTransferTelemetry(fullCount,response.Length,speedWindow.Sample(nowMs,fullCount),1));
+                                            }
+                                            if(progress!=null)progress(fullCount,response.Length);
+                                        }
+                                        if(output!=null)output.Flush();
+                                    }finally{if(output!=null)output.Dispose();}
+                                }catch(InvalidDataException){
+                                    if(!partCreated)DeletePartFiles(partFilePath,metaPath);
+                                    throw;
                                 }
-                            }finally{
-                                try{output.Flush();}catch(IOException ex){SafeDiagnostic.Transition("updates","part_flush:"+ex.GetType().Name);}
+                                reqToken.ThrowIfCancellationRequested();
+                                if(response.Length>=0&&response.Length!=fullCount)throw new InvalidDataException("Truncated update download.");
+                                return;
                             }
                         }
-                        token.ThrowIfCancellationRequested();
-                        if(response.Length>=0&&response.Length!=fullCount)throw new InvalidDataException("Truncated update download.");
-                        return;
+                    }catch(Exception ex){
+                        if(watchdog!=null){
+                            var mapped=watchdog.MapExceptionIfWatchdog(ex);
+                            if(mapped!=null)throw mapped;
+                        }
+                        throw;
                     }
                 }
                 if(!restartFromZero)return;
@@ -1447,6 +1865,8 @@ namespace AtkBattery {
         internal string SupporterToken;
         internal int TransientRetryCount = 5;
         internal int TransientRetryDelayMs = 1200;
+        internal UpdateWatchdogPolicy WatchdogPolicy;
+        internal Action<UpdateTransferTelemetry> TelemetryProgress;
         internal Action<string> StatusNotice;
         internal UpdateDownload(IUpdateTransport http,IUpdateInstaller runner,string version,string target,string updatesDirectory){
             if(http==null)throw new ArgumentNullException("http");
@@ -1570,7 +1990,7 @@ namespace AtkBattery {
                         StatusNotice("网络波动，已保留 "+mb+" MB，正切换连接断点续传（第 "+attempt.ToString(CultureInfo.InvariantCulture)+" 次）…");
                     }
                     if(tryChunked){
-                        bool done=UpdateNetwork.DownloadChunkedSponsor((IChunkedUpdateTransport)transport,uri,partPath,metaPath,expectedHashTag,limit,token,progress,supporterToken,UpdateNetwork.SponsorPerChunkMaxRetries,TransientRetryDelayMs);
+                        bool done=UpdateNetwork.DownloadChunkedSponsor((IChunkedUpdateTransport)transport,uri,partPath,metaPath,expectedHashTag,limit,token,progress,supporterToken,UpdateNetwork.SponsorPerChunkMaxRetries,TransientRetryDelayMs,WatchdogPolicy,TelemetryProgress);
                         if(done){
                             if(File.Exists(zipPath))File.Delete(zipPath);
                             File.Copy(partPath,zipPath,true);
@@ -1579,7 +1999,7 @@ namespace AtkBattery {
                         tryChunked=false;
                         SafeDiagnostic.Transition("updates","chunked_fallback_single");
                     }
-                    UpdateNetwork.DownloadResumable(transport,uri,partPath,metaPath,expectedHashTag,limit,attempt>0,token,progress,null,supporterToken);
+                    UpdateNetwork.DownloadResumable(transport,uri,partPath,metaPath,expectedHashTag,limit,attempt>0,token,progress,null,supporterToken,WatchdogPolicy,TelemetryProgress,true);
                     if(File.Exists(zipPath))File.Delete(zipPath);
                     File.Copy(partPath,zipPath,true);
                     return;

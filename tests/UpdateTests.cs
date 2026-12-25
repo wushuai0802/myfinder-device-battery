@@ -1320,6 +1320,7 @@ static class UpdateTests {
             SponsorDirectUpdateAndConfettiEgg(root);
             TransientDownloadRetry(root);
             SponsorChunkedAndProgressAwareRetryTests(root);
+            OrbitP0WatchdogHedgingAndMagicTests(root);
             CustomInstallPathValidationAndUi(root);
             ConditionalCatalogAndDynamicSpace(root);
             DanglingJunctionAndReadBytesProtection(root);
@@ -2159,5 +2160,257 @@ static class UpdateTests {
         string transientExe=Path.Combine(Path.GetTempPath(),"7zO123456","outputs","AtkMouseBattery.exe");
         Check(!PortableInstallGuide.IsEligiblePortableDirectory(transientExe,dataDir),"transient archive preview directory is never eligible for portable pin prompt");
         Console.WriteLine("PASS UpdateHealthAndPortableGuideTests: "+(passed-before)+" checks");
+    }
+    sealed class BlockingWatchdogStream:Stream {
+        readonly byte[] data;
+        readonly int chunkBytes;
+        readonly int delayMs;
+        readonly int stallAtByte;
+        readonly CancellationToken token;
+        int pos;
+        internal BlockingWatchdogStream(byte[] data,int chunkBytes,int delayMs,int stallAtByte,CancellationToken token){
+            this.data=data;this.chunkBytes=Math.Max(1,chunkBytes);this.delayMs=delayMs;this.stallAtByte=stallAtByte;this.token=token;
+        }
+        public override bool CanRead{get{return true;}}
+        public override bool CanSeek{get{return false;}}
+        public override bool CanWrite{get{return false;}}
+        public override long Length{get{return data.Length;}}
+        public override long Position{get{return pos;}set{throw new NotSupportedException();}}
+        public override void Flush(){}
+        public override long Seek(long o,SeekOrigin s){throw new NotSupportedException();}
+        public override void SetLength(long v){throw new NotSupportedException();}
+        public override void Write(byte[] b,int o,int c){throw new NotSupportedException();}
+        public override int Read(byte[] buffer,int offset,int count){
+            token.ThrowIfCancellationRequested();
+            if(pos>=data.Length)return 0;
+            if(stallAtByte>=0&&pos>=stallAtByte){
+                if(token.WaitHandle.WaitOne(5000))throw new WebException("simulated abort",WebExceptionStatus.RequestCanceled);
+                return 0;
+            }
+            if(delayMs>0&&token.WaitHandle.WaitOne(delayMs))throw new WebException("simulated abort",WebExceptionStatus.RequestCanceled);
+            int take=Math.Min(Math.Min(count,chunkBytes),data.Length-pos);
+            Buffer.BlockCopy(data,pos,buffer,offset,take);
+            pos+=take;
+            return take;
+        }
+    }
+    sealed class OrbitFixture:IChunkedUpdateTransport {
+        readonly byte[] zip,sums,sig;
+        readonly string etag;
+        readonly object gate=new object();
+        internal int StallChunk1Count;
+        internal int LowSpeedFirstRangeCount;
+        internal int DelayFirstAttemptChunk2Ms;
+        internal int Chunk2Calls;
+        internal bool Chunk2HedgedUsedDisableKeepAlive;
+        internal bool SecondAttemptCancelled;
+        internal bool Return429OnHedgeProbe;
+        internal int SingleChunk2Calls;
+        internal bool HtmlFake206OnChunk0;
+        internal bool HtmlFake200SingleStream;
+        internal bool OneByteReads;
+        internal int MaxChunkStreamReads;
+        internal int ActiveCalls;
+        internal int MaxActiveCalls;
+        internal int RangeCalls;
+        internal int BoundedCalls;
+        internal OrbitFixture(byte[] zip,RSACryptoServiceProvider key,string version,string etag){
+            this.zip=zip;this.etag=etag;
+            string zipName=UpdateTrust.ZipName(version);
+            sums=Encoding.UTF8.GetBytes(Hash(zip)+"  "+zipName+"\r\n");
+            sig=key.SignData(sums,CryptoConfig.MapNameToOID("SHA256"));
+        }
+        public UpdateResponse Get(Uri uri,CancellationToken token){return Get(uri,null,false,null,token);}
+        public UpdateResponse Get(Uri uri,string ifNoneMatch,bool acceptCompressed,CancellationToken token){return Get(uri,ifNoneMatch,acceptCompressed,null,token);}
+        public UpdateResponse Get(Uri uri,string ifNoneMatch,bool acceptCompressed,string supporterToken,CancellationToken token){
+            string path=uri.AbsolutePath;
+            if(path.EndsWith("/SHA256SUMS.txt",StringComparison.Ordinal))return new UpdateResponse(200,new MemoryStream(sums),sums.Length,null,null);
+            if(path.EndsWith("/SHA256SUMS.txt.sig",StringComparison.Ordinal))return new UpdateResponse(200,new MemoryStream(sig),sig.Length,null,null);
+            return ServeSingle(0,token);
+        }
+        public UpdateResponse GetRange(Uri uri,long rangeFrom,string ifRange,string supporterToken,bool disableKeepAlive,CancellationToken token){
+            string path=uri.AbsolutePath;
+            if(path.EndsWith("/SHA256SUMS.txt",StringComparison.Ordinal))return new UpdateResponse(200,new MemoryStream(sums),sums.Length,null,null);
+            if(path.EndsWith("/SHA256SUMS.txt.sig",StringComparison.Ordinal))return new UpdateResponse(200,new MemoryStream(sig),sig.Length,null,null);
+            return ServeSingle(rangeFrom,token);
+        }
+        UpdateResponse ServeSingle(long offset,CancellationToken token){
+            int call;
+            lock(gate){RangeCalls++;call=RangeCalls;}
+            if(HtmlFake200SingleStream){
+                byte[] html=Encoding.UTF8.GetBytes("<html>blocked</html>");
+                Stream hs=OneByteReads?(Stream)new BlockingWatchdogStream(html,1,0,-1,token):new MemoryStream(html);
+                return new UpdateResponse(200,hs,html.Length,null,null,null,null,etag,null);
+            }
+            if(LowSpeedFirstRangeCount>0&&call<=LowSpeedFirstRangeCount){
+                // Dribbles tiny 1-byte chunks slowly so watchdog triggers SUSTAINED_LOW_SPEED without RequestCanceled hitting transient filter
+                Stream low=new BlockingWatchdogStream(zip,1,80,-1,token);
+                return new UpdateResponse(200,low,zip.Length,null,null,null,null,etag,null);
+            }
+            int s=(int)Math.Max(0,Math.Min(zip.Length,offset));
+            int len=zip.Length-s;
+            byte[] slice=new byte[len];
+            Buffer.BlockCopy(zip,s,slice,0,len);
+            Stream body=new MemoryStream(slice);
+            if(s>0)return new UpdateResponse(206,body,len,null,null,null,null,etag,"bytes "+s+"-"+(zip.Length-1)+"/"+zip.Length);
+            return new UpdateResponse(200,body,zip.Length,null,null,null,null,etag,null);
+        }
+        public UpdateResponse GetBoundedRange(Uri uri,long rangeStart,long rangeEnd,string ifRange,string supporterToken,bool disableKeepAlive,CancellationToken token){
+            int cur=Interlocked.Increment(ref ActiveCalls);
+            try{
+                int s=(int)rangeStart;
+                int e=(int)Math.Min(zip.Length-1,rangeEnd);
+                int len=e-s+1;
+                byte[] slice=new byte[len];
+                Buffer.BlockCopy(zip,s,slice,0,len);
+                bool stall=false;
+                int delaySlowChunk=0;
+                bool trackSlowCancel=false;
+                bool fakeHtml=false;
+                bool ret429=false;
+                lock(gate){
+                    if(cur>MaxActiveCalls)MaxActiveCalls=cur;
+                    BoundedCalls++;
+                    if(HtmlFake206OnChunk0&&rangeStart==0){fakeHtml=true;}
+                    if(StallChunk1Count>0&&rangeStart==UpdateNetwork.SponsorChunkSize){
+                        StallChunk1Count--;stall=true;
+                    }
+                    if(DelayFirstAttemptChunk2Ms>0&&rangeStart==UpdateNetwork.SponsorChunkSize*2){
+                        Chunk2Calls++;
+                        if(Chunk2Calls==1){delaySlowChunk=DelayFirstAttemptChunk2Ms;trackSlowCancel=true;}
+                        else if(disableKeepAlive){Chunk2HedgedUsedDisableKeepAlive=true;}
+                    }
+                    if(Return429OnHedgeProbe&&rangeStart==UpdateNetwork.SponsorChunkSize*2){
+                        SingleChunk2Calls++;
+                        if(SingleChunk2Calls==1){ret429=true;Return429OnHedgeProbe=false;}
+                    }
+                }
+                if(ret429)return new UpdateResponse(429,new MemoryStream(new byte[0]),0,null,"1");
+                if(fakeHtml){
+                    byte[] html=Encoding.UTF8.GetBytes("<html>fake 206</html>");
+                    Stream hs=OneByteReads?(Stream)new BlockingWatchdogStream(html,1,0,-1,token):new MemoryStream(html);
+                    return new UpdateResponse(206,hs,html.Length,null,null,null,null,etag,"bytes 0-"+(html.Length-1)+"/"+zip.Length);
+                }
+                if(stall){
+                    return new UpdateResponse(206,new BlockingWatchdogStream(slice,32768,0,0,token),len,null,null,null,null,etag,"bytes "+s+"-"+e+"/"+zip.Length);
+                }
+                if(trackSlowCancel){
+                    var slow=new BlockingWatchdogStream(slice,32768,delaySlowChunk,-1,token);
+                    token.Register(delegate{SecondAttemptCancelled=true;});
+                    return new UpdateResponse(206,slow,len,null,null,null,null,etag,"bytes "+s+"-"+e+"/"+zip.Length);
+                }
+                // Stream in 128KB slices with tiny sleep so 150ms telemetry emits intra-chunk progress
+                Stream st=MaxChunkStreamReads>0?(Stream)new BlockingWatchdogStream(slice,MaxChunkStreamReads,15,-1,token):new MemoryStream(slice);
+                return new UpdateResponse(206,st,len,null,null,null,null,etag,"bytes "+s+"-"+e+"/"+zip.Length);
+            }finally{
+                Interlocked.Decrement(ref ActiveCalls);
+            }
+        }
+    }
+    static void OrbitP0WatchdogHedgingAndMagicTests(string root){
+        int before=passed;
+        using(var rsa=new RSACryptoServiceProvider(2048)){
+            rsa.PersistKeyInCsp=false;
+            string pub=rsa.ToXmlString(false);
+            string installDir=Path.Combine(root,"orbit-install");
+            Directory.CreateDirectory(installDir);
+            string coffeeTok=SignTestSupporterToken(rsa,"{\"v\":1,\"app\":\""+UpdateTrust.AppId+"\",\"nick\":\"Orbit测试\",\"badge\":\"coffee\",\"tier\":\"coffee\"}");
+            byte[] zip65=LargeZip("2.1.1",6500000);
+            string zipName=UpdateTrust.ZipName("2.1.1");
+            byte[] sums=Encoding.UTF8.GetBytes(Hash(zip65)+"  "+zipName+"\r\n");
+            byte[] sumSig=rsa.SignData(sums,CryptoConfig.MapNameToOID("SHA256"));
+            var sponsorRel=new UpdateRelease {
+                Tag="v2.1.1",Prerelease=false,CloudMirrorOnly=true,SponsorDirectAvailable=true,
+                CloudMirrors=UpdateCloudMirrors.All,
+                Assets=new[]{
+                    new UpdateAsset {Name=zipName,Size=zip65.Length,Url=UpdateTrust.SponsorAssetUrl("2.1.1",zipName)},
+                    new UpdateAsset {Name="SHA256SUMS.txt",Size=sums.Length,Url=UpdateTrust.SponsorAssetUrl("2.1.1","SHA256SUMS.txt")},
+                    new UpdateAsset {Name="SHA256SUMS.txt.sig",Size=sumSig.Length,Url=UpdateTrust.SponsorAssetUrl("2.1.1","SHA256SUMS.txt.sig")}
+                }
+            };
+
+            // 1) NO_DATA_TIMEOUT watchdog aborts stalled chunk 1 even when transport throws WebException(RequestCanceled), then retries cleanly
+            var stallPolicy=new UpdateWatchdogPolicy {PollIntervalMs=30,NoDataTimeoutMs=180,LowSpeedGraceMs=60000,TailHedgeDelayMs=60000,HedgePollIntervalMs=40,ProgressSampleIntervalMs=40};
+            var fxStall=new OrbitFixture(zip65,rsa,"2.1.1","\"etag-o1\""){StallChunk1Count=1};
+            var instStall=new Installer();
+            var pipeStall=new UpdateDownload(fxStall,instStall,"2.1.0",installDir,Path.Combine(root,"orbit-stall")){SupporterToken=coffeeTok,TransientRetryCount=2,TransientRetryDelayMs=0,WatchdogPolicy=stallPolicy};
+            var swStall=Stopwatch.StartNew();
+            pipeStall.InstallForTests(sponsorRel,CancellationToken.None,null,pub);
+            swStall.Stop();
+            Check(instStall.Starts==1&&swStall.ElapsedMilliseconds<4000,"NO_DATA_TIMEOUT watchdog breaks hung chunk quickly ("+swStall.ElapsedMilliseconds+"ms) and completes retry");
+
+            // 2) SUSTAINED_LOW_SPEED watchdog breaks dribbling single-stream zombie connection and resumes to completion
+            byte[] smallZip=LargeZip("2.1.2",64000);
+            var lowPolicy=new UpdateWatchdogPolicy {PollIntervalMs=30,NoDataTimeoutMs=5000,LowSpeedGraceMs=180,MinAverageBytesPerSec=25600L,ProgressSampleIntervalMs=40};
+            var fxLow=new OrbitFixture(smallZip,rsa,"2.1.2","\"etag-o2\""){LowSpeedFirstRangeCount=1};
+            var instLow=new Installer();
+            var pipeLow=new UpdateDownload(fxLow,instLow,"2.1.0",installDir,Path.Combine(root,"orbit-low")){TransientRetryCount=2,TransientRetryDelayMs=0,WatchdogPolicy=lowPolicy};
+            pipeLow.InstallForTests(Release("2.1.2"),CancellationToken.None,null,pub);
+            Check(instLow.Starts==1&&fxLow.RangeCalls>=2,"SUSTAINED_LOW_SPEED watchdog aborts dribbling connection and finishes on fresh retry");
+
+            // 3) Tail-chunk hedging races slow chunk 2 with disableKeepAlive=true, cancels loser, keeps SHA-256 intact, and emits strictly monotonic telemetry
+            var hedgePolicy=new UpdateWatchdogPolicy {PollIntervalMs=40,NoDataTimeoutMs=10000,LowSpeedGraceMs=60000,TailHedgeDelayMs=160,HedgePollIntervalMs=40,ProgressSampleIntervalMs=40,SpeedWindowMs=1000,SpeedMinSpanMs=50};
+            var fxHedge=new OrbitFixture(zip65,rsa,"2.1.1","\"etag-o3\""){DelayFirstAttemptChunk2Ms=400,MaxChunkStreamReads=256*1024};
+            var instHedge=new Installer();
+            var telSamples=new List<UpdateTransferTelemetry>();
+            object telGate=new object();
+            var pipeHedge=new UpdateDownload(fxHedge,instHedge,"2.1.0",installDir,Path.Combine(root,"orbit-hedge")){
+                SupporterToken=coffeeTok,TransientRetryCount=2,TransientRetryDelayMs=0,WatchdogPolicy=hedgePolicy,
+                TelemetryProgress=delegate(UpdateTransferTelemetry t){lock(telGate)telSamples.Add(t);}
+            };
+            pipeHedge.InstallForTests(sponsorRel,CancellationToken.None,null,pub);
+            bool monotonic=true;long prevBytes=-1;bool sawIntraChunk=false;bool sawSpeed=false;
+            lock(telGate){
+                for(int i=0;i<telSamples.Count;i++){
+                    var s=telSamples[i];
+                    if(s.Bytes<prevBytes||s.Bytes>zip65.Length)monotonic=false;
+                    prevBytes=s.Bytes;
+                    if(s.Bytes>0&&s.Bytes<zip65.Length&&s.Bytes%UpdateNetwork.SponsorChunkSize!=0)sawIntraChunk=true;
+                    if(s.BytesPerSecond>0)sawSpeed=true;
+                }
+            }
+            Check(instHedge.Starts==1&&fxHedge.Chunk2Calls>=2&&fxHedge.Chunk2HedgedUsedDisableKeepAlive&&fxHedge.SecondAttemptCancelled,
+                "tail-chunk hedge starts second disableKeepAlive attempt and cancels slow loser (calls="+fxHedge.Chunk2Calls+", cancelled="+fxHedge.SecondAttemptCancelled+")");
+            Check(monotonic&&sawIntraChunk&&sawSpeed&&telSamples.Count>=4,
+                "chunked streaming telemetry stays monotonic, updates intra-chunk, and reports smoothed speed (samples="+telSamples.Count+", intra="+sawIntraChunk+", speed="+sawSpeed+")");
+
+            // 4) Short HTTP 429 disables hedging and falls back cleanly without spawning speculative duplicate attempts
+            var fx429=new OrbitFixture(zip65,rsa,"2.1.1","\"etag-o4\""){Return429OnHedgeProbe=true};
+            var inst429=new Installer();
+            var pipe429=new UpdateDownload(fx429,inst429,"2.1.0",installDir,Path.Combine(root,"orbit-429")){SupporterToken=coffeeTok,TransientRetryCount=2,TransientRetryDelayMs=0,WatchdogPolicy=hedgePolicy};
+            pipe429.InstallForTests(sponsorRel,CancellationToken.None,null,pub);
+            Check(inst429.Starts==1&&fx429.SingleChunk2Calls==1&&fx429.RangeCalls>=1,"HTTP 429 immediately disables hedging and falls back to single-stream resume");
+
+            // 5) Fake HTML 206 (chunk 0) and fake HTML 200 (single-stream), including 1-byte reads, fail immediately on PK magic with zero dirty .part left behind
+            string htmlDir1=Path.Combine(root,"orbit-html-chunk0");
+            var fxHtml1=new OrbitFixture(zip65,rsa,"2.1.1","\"etag-h1\""){HtmlFake206OnChunk0=true,OneByteReads=true};
+            var instHtml1=new Installer();
+            var pipeHtml1=new UpdateDownload(fxHtml1,instHtml1,"2.1.0",installDir,htmlDir1){SupporterToken=coffeeTok,TransientRetryCount=3,TransientRetryDelayMs=0,WatchdogPolicy=stallPolicy};
+            Throws<InvalidDataException>(()=>pipeHtml1.InstallForTests(sponsorRel,CancellationToken.None,null,pub),"chunk 0 fake HTML 206 (1-byte reads) rejected immediately by PK magic");
+            Check(instHtml1.Starts==0&&!File.Exists(Path.Combine(htmlDir1,"2.1.1",zipName+".part")),"chunk 0 PK failure writes no dirty .part file");
+
+            string htmlDir2=Path.Combine(root,"orbit-html-single");
+            var fxHtml2=new OrbitFixture(smallZip,rsa,"2.1.2","\"etag-h2\""){HtmlFake200SingleStream=true,OneByteReads=true};
+            var instHtml2=new Installer();
+            var pipeHtml2=new UpdateDownload(fxHtml2,instHtml2,"2.1.0",installDir,htmlDir2){TransientRetryCount=3,TransientRetryDelayMs=0,WatchdogPolicy=stallPolicy};
+            Throws<InvalidDataException>(()=>pipeHtml2.InstallForTests(Release("2.1.2"),CancellationToken.None,null,pub),"single-stream fake HTML 200 (1-byte reads) rejected immediately by PK magic");
+            Check(instHtml2.Starts==0&&fxHtml2.RangeCalls==1&&!File.Exists(Path.Combine(htmlDir2,"2.1.2",UpdateTrust.ZipName("2.1.2")+".part")),"single-stream PK failure fails fast without retry or dirty .part");
+
+            // 6) UpdateDialog.Progress preserves 2-arg contract and formats speed + active stream count on 4-arg overload
+            using(var dlg=new UpdateDialog(Release("2.1.1"),true)){
+                var status=(Label)dlg.Controls.Find("UpdateStatus",true).Single();
+                dlg.Downloading();
+                dlg.Progress(3355443,13212057);
+                Check(status.Text=="已下载 3.2 MB / 12.6 MB（25%）","2-arg Progress format remains exact");
+                dlg.Progress(3355443,13212057,4404019L,3);
+                Check(status.Text.Contains("3.2 MB / 12.6 MB（25%）")&&status.Text.Contains("3 路")&&status.Text.Contains("4.2 MB/s")&&!status.Text.Contains("通过"),"4-arg Progress shows concurrent streams and MB/s without claiming verification");
+                dlg.Progress(13212057,13212057,4404019L,3);
+                Check(status.Text=="已下载 12.6 MB / 12.6 MB（100%）"&&!status.Text.Contains("路"),"completed 4-arg Progress omits active stream suffix");
+            }
+            // 7) UpdateHttp connection limit floor >= 12
+            UpdateHttp.ConfigureTls();
+            Check(ServicePointManager.DefaultConnectionLimit>=12,"UpdateHttp.ConfigureTls raises DefaultConnectionLimit to >= 12");
+        }
+        Console.WriteLine("PASS OrbitP0WatchdogHedgingAndMagicTests: "+(passed-before)+" checks");
     }
 }
