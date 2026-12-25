@@ -173,11 +173,12 @@ class AulaControlTests(unittest.TestCase):
                     if error:
                         self.assertEqual(self.keyboard.sent, [])
 
-    def test_battery_poll_never_sends_a_control_frame(self):
+    def test_battery_poll_never_writes_a_setting(self):
         with patch.object(aula_f87v2c.hidlist, "enumerate", lambda *_a: [self.info]):
             cards = aula_f87v2c.AulaF87V2CProvider().poll()
         self.assertEqual([c.level for c in cards], [80])
-        self.assertEqual([f[1:5] for f in self.keyboard.sent], [bytes.fromhex("AA101800")])
+        self.assertEqual(self.keyboard.sent[0][1:5], bytes.fromhex("AA101800"))
+        self.assertEqual(self.keyboard.writes(), [])
 
 
 if __name__ == "__main__":
