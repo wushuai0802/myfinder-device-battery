@@ -48,6 +48,8 @@ class DeviceStatus:
     level_unavailable: bool = False  # explicit reply invalidates any old percentage
     unconfirmed: bool = False    # the reported battery field still needs hardware validation
     family_probe: bool = False   # families: matched via probeVendorIds, not an exact devices row
+    controls: Optional[dict] = None  # public, JSON-safe device-control capabilities and live values
+    control_target: Optional[dict] = None  # internal exact identity of a controllable unit; never public JSON
 
 
 class Provider:
