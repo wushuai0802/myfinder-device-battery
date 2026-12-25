@@ -218,6 +218,8 @@ class BasiliskV4ProTests(unittest.TestCase):
                 return _make_reply(R.STATUS_OK, 0x1F, 0x07, 0x80, 0xCC)
             if cid == 0x84:
                 return _make_reply(R.STATUS_OK, 0x1F, 0x07, 0x84, 0x00)
+            if req[7] == 0x00 and cid == 0xC0:
+                return _make_reply(R.STATUS_NOT_SUPPORTED, 0x1F, 0x00, 0xC0, 0x00)
             raise AssertionError(f"unexpected command: {req[7]:02x}:{cid:02x}")
 
         bus = _ScriptedBus({mi03_feat: handler})
@@ -292,6 +294,8 @@ class BasiliskV4ProTests(unittest.TestCase):
                         ]
                     if cid == 0x84:
                         return _make_reply(R.STATUS_OK, 0x1F, 0x07, 0x84, cv, with_report_id=wr)
+                    if req[7] == 0x00 and cid == 0xC0:
+                        return _make_reply(R.STATUS_NOT_SUPPORTED, 0x1F, 0x00, 0xC0, 0x00, with_report_id=wr)
                     raise AssertionError(f"unexpected cmd {req[7]:02x}:{cid:02x}")
 
                 bus = _ScriptedBus({path: handler})
@@ -307,7 +311,8 @@ class BasiliskV4ProTests(unittest.TestCase):
                 self.assertEqual(st.verification_level, "C")
                 self.assertIsNone(st.dpi)
                 self.assertIsNone(st.dpi_target)
-                self.assertEqual(bus.sent_by_path[path], [exp_batt, exp_chg])
+                self.assertEqual(bus.sent_by_path[path][:2], [exp_batt, exp_chg])
+                self.assertTrue(len(bus.sent_by_path[path]) == 3 and bus.sent_by_path[path][2][7:9] == bytes((0x00, 0xC0)))
 
     def test_wired_hides_asleep_receiver_and_standalone_receiver_keeps_greyed(self):
         rx_inv = _basilisk_v4_iface(0x00E3, iface=3, feature_len=91, serial="RX001")

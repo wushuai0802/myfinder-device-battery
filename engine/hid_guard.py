@@ -946,7 +946,9 @@ PROVIDER_WRITE_CAPABILITIES = MappingProxyType({
         write_validator=_atk_nearlink_write_validator,
         feature_validator=_ATK_NEARLINK_FORBID_FEATURE),
     "audeze": QUERY_OUTPUT,
-    "aula_f87v2c": QUERY_OUTPUT,
+    "aula_f87v2c": replace(QUERY_OUTPUT,
+        control_write_budget=9,
+        control_ops=frozenset({"set_key_layout", "set_backlight"})),
     "aula_keyboard": QUERY_OUTPUT,
     "aula_mouse": QUERY_OUTPUT,
     "aula_sc360se": replace(QUERY_OUTPUT,
@@ -1044,7 +1046,7 @@ PROVIDER_WRITE_CAPABILITIES = MappingProxyType({
     "nzxt": QUERY_OUTPUT,
     "pmo_keyboard": QUERY_OUTPUT,
     "pulsar": CONTROL_OUTPUT,
-    "razer": CONTROL_BOTH,
+    "razer": replace(CONTROL_BOTH, control_ops=frozenset({"set_polling_rate"})),
     "sony_inzone": QUERY_OUTPUT,
     "sony_inzone_mouse": replace(QUERY_OUTPUT,
         write_validator=_sony_inzone_mouse_write_validator,
@@ -1129,6 +1131,8 @@ def _razer_poll_feature(frame: bytes) -> Optional[str]:
         tid = frame[2]
         # Match the complete packet including padding, arguments and XOR.
         for cls, cmd, size, args in ((7, 0x80, 2, b""), (7, 0x84, 2, b""),
+                                     (0, 0x85, 1, b""), (0, 0xC0, 2, b"\x00"),
+                                     (0, 0xC0, 2, b"\x01"),
                                      (4, 0x85, 7, b"\x01"), (4, 0x86, 0x26, b""),
                                      (4, 0x86, 0x50, b"")):
             if size == 0x50 and tid != 0x1F:
@@ -1154,6 +1158,14 @@ _POLL_CHECKS = {
 # validators, so they can only narrow a lane. An operation without an entry here stays closed.
 _CONTROL_CHECKS: dict[str, Callable[[str], Tuple[Optional[FrameCheck], Optional[FrameCheck]]]] = {
     "logitech": lambda op: (_logitech_control_check(op), None),
+    "razer": lambda op: (
+        _forbid_output_write("Razer"),
+        lambda f: None if len(f) == 91 and f[7] == 0 and f[8] in (0x85, 0x05, 0xC0, 0x40) else "not a Razer polling rate frame",
+    ),
+    "aula_f87v2c": lambda op: (
+        lambda f: None if len(f) == 33 and f[:2] == b"\0\xAA" and f[2] in {"set_key_layout": (0x11, 0x21), "set_backlight": (0x13, 0x23)}.get(op, ()) else "not an AULA control frame",
+        None,
+    ),
 }
 
 

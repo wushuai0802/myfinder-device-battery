@@ -130,4 +130,5 @@ Win32 without copying WPF source code.
 
 ## Motion & Tactile Interaction References
 
+- **[Qikasang/usb-checker](https://github.com/Qikasang/usb-checker)**（`MIT` License，© 2026 petter Q）：仅在概念与公开 Win32 USB Hub IOCTL 协议事实层面参考其免管理员读取 USB 端口速度/集线器层级/`bInterval` 中断端点轮询周期、前台输入高亮认亲以及回报率测试预热段/稳态稳定度思路，全部由本项目以 C# WinForms 独立 Clean-Room 实现（`scripts/UsbLinkInspector.cs`、`scripts/PeripheralHealthTesterDialog.cs`、`scripts/ControlCenterForm.Devices.cs`），未复制或捆绑上游 WPF/.NET 8 源码、图标或外部 `battery-hub` JS 包。
 - **[xiaxia-motion/xiaxia-motion-library](https://github.com/xiaxia-motion/xiaxia-motion-library)**（`MIT` License）：本项目物理控件交互手感与弹簧阻尼参数（`21-diffuse-pass` 焦点态 3D 视差倾转与全息高光、`26-switch-apple` 开关按压微拉伸与释放回弹、`28-volume-braun` 静音键下沉阻尼反馈、`33-slider-snap` 离散档位磁吸阻尼与松手提交机制）仅在概念与物理参数层面参考该 MIT 许可项目，全部由本项目在 `scripts/SpringPhysics.cs`、`scripts/ControlCenterWidgets.cs`、`scripts/DesktopWidget.cs` 与 `scripts/SupporterHonorDialog.cs` 中以纯 C# WinForms / GDI+ 独立 Clean-Room 实现，未引入或分发任何 WebView2、WebGL、JavaScript/TypeScript 或 CSS 上游源码；已依据 MIT 条款在 AGPL-3.0-only 本项目中保留归属声明。

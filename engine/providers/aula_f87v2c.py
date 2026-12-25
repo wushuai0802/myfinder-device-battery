@@ -305,12 +305,16 @@ class AulaF87V2CProvider(BatteryHidProvider):
                 reading = self._query_mode(dev, info, mode)
                 if reading is not None:
                     level, charging, approx = reading
+                    controls, control_target = None, None
+                    from providers import aula_keyboard
+                    if aula_keyboard.hfd_candidate(info):
+                        controls, control_target = aula_keyboard.read_hfd_controls(dev, info)
                     result.append(DeviceStatus(
                         self.name + ":" + physical, self.device_name(info), level, charging, True,
                         self.name, approx=approx, kind=self.kind, physical_id=physical,
                         connection_known=True, charging_known=self.charging_known,
                         verification_level=self.verification_level, level_unavailable=level is None,
-                        unconfirmed=self.unconfirmed))
+                        unconfirmed=self.unconfirmed, controls=controls, control_target=control_target))
             except (OSError, ValueError, hid_guard.HidWriteBlockedError):
                 self._diag.append("battery I/O failed; connection unknown")
             finally:
@@ -320,3 +324,7 @@ class AulaF87V2CProvider(BatteryHidProvider):
                     except (OSError, ValueError):
                         self._diag.append("HID handle close failed")
         return result
+
+    def set_control(self, target, op, value):
+        from providers import aula_keyboard
+        return aula_keyboard.set_hfd_control(hidlist.enumerate(DONGLE_VENDOR) or (), target, op, value)

@@ -148,7 +148,7 @@ class RazerForeignRecoveryTests(unittest.TestCase):
             new_reqs = bus.requests[sent:]
             self.assertEqual([(r[6], r[7]) for r in new_reqs[:2]],
                              [(7, 0x80), (7, 0x84)])
-            self.assertTrue(all((r[6], r[7]) == (0x04, 0x85) for r in new_reqs[2:]))
+            self.assertTrue(all((r[6], r[7]) in ((0x04, 0x85), (0x00, 0x85), (0x00, 0xC0)) for r in new_reqs[2:]))
             self.assertEqual((provider._foreign, provider._rediscovery, provider._failing), ({}, {}, {}))
 
     def test_persistent_foreign_reaches_next_existing_tid(self):
@@ -202,7 +202,7 @@ class RazerForeignRecoveryTests(unittest.TestCase):
                 self.assertEqual(bus.opens[opened:], [b"a"])
                 reqs = [(r[6], r[7]) for r in bus.requests[sent:]]
                 self.assertEqual(reqs[:2], [(7, 0x80), (7, 0x84)])
-                self.assertTrue(all(cmd == (0x04, 0x85) for cmd in reqs[2:]))
+                self.assertTrue(all(cmd in ((0x04, 0x85), (0x00, 0x85), (0x00, 0xC0)) for cmd in reqs[2:]))
             modes[b"a"] = "foreign_reply"
             for _ in range(2):
                 opened = len(bus.opens)
@@ -215,7 +215,7 @@ class RazerForeignRecoveryTests(unittest.TestCase):
             self.assertEqual(bus.opens[opened:], [b"a"])
             reqs = [(r[6], r[7]) for r in bus.requests[sent:]]
             self.assertEqual(reqs[:2], [(7, 0x80), (7, 0x84)])
-            self.assertTrue(all(cmd == (0x04, 0x85) for cmd in reqs[2:]))
+            self.assertTrue(all(cmd in ((0x04, 0x85), (0x00, 0x85), (0x00, 0xC0)) for cmd in reqs[2:]))
             self.assertEqual((provider._foreign, provider._rediscovery, provider._failing), ({}, {}, {}))
 
     def test_single_interface_recovers_after_bounded_walk(self):
@@ -533,7 +533,7 @@ class RazerUnavailableTests(unittest.TestCase):
                     self.assertEqual(provider.failure_code(), "")
                     reqs = [(r[1], r[6], r[7]) for r in bus.requests]
                     self.assertEqual(reqs[:2], [(0x1F, 7, 0x80), (0x1F, 7, 0x84)])
-                    self.assertTrue(all(cmd[1:] == (0x04, 0x85) for cmd in reqs[2:]))
+                    self.assertTrue(all(cmd[1:] in ((0x04, 0x85), (0x00, 0x85), (0x00, 0xC0)) for cmd in reqs[2:]))
 
     def test_failure_stages_and_status_codes_for_both_models(self):
         cases = [(s, s) for s in ("open_failed", "send_failed", "get_failed", "short_reply", "foreign_reply")]

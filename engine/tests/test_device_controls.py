@@ -444,9 +444,11 @@ class FirewallTests(unittest.TestCase):
         self.refused(dev, PROFILES, 1, 0)
 
     def test_only_registered_providers_and_operations_get_a_lane(self):
-        for name in (*HG.PASSIVE_READ_ONLY_PROVIDERS, *HG.SYSTEM_NON_HID_PROVIDERS, "razer", "unknown", None, []):
+        for name in (*HG.PASSIVE_READ_ONLY_PROVIDERS, *HG.SYSTEM_NON_HID_PROVIDERS, "unknown", None, []):
             self.assertEqual(HG.control_ops_for(name), frozenset())
-        for name, op in (("fa6x_passive", "set_polling_rate"), ("razer", "set_polling_rate"),
+        self.assertEqual(HG.control_ops_for("razer"), frozenset({"set_polling_rate"}))
+        self.assertEqual(HG.control_ops_for("aula_f87v2c"), frozenset({"set_key_layout", "set_backlight"}))
+        for name, op in (("fa6x_passive", "set_polling_rate"), ("razer", "set_backlight"),
                          ("logitech", "set_backlight"), ("logitech", "factory_reset")):
             with self.assertRaises(HG.HidWriteBlockedError):
                 with HG.explicit_user_control_context(name, allowed_paths=[LONG], control_op=op):

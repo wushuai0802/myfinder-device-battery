@@ -334,6 +334,8 @@ def select(infos: List[dict]):
             col = _int_tuple(info, "usage_page", "usage")
             if col is None or col not in family.collections:
                 continue
+            if hasattr(family, "port_matches") and not family.port_matches(info):
+                continue
             if family.interface is not None:
                 iface = info.get("interface_number")
                 if type(iface) is not int or iface != family.interface:

@@ -210,6 +210,7 @@ class FamiliesProvider(Provider):
                     kwargs["allow_prelude"] = allow_prelude
                 if read_obj.control_fallback:
                     kwargs["identity"] = (info.get("vendor_id"), info.get("product_id"))
+                kwargs["port"] = info
                 outcome = runner.run(dev, family, read_obj, **kwargs)
                 if read_obj.prelude:
                     if outcome.kind == "reading":

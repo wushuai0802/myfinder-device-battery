@@ -157,7 +157,7 @@ def read(dev, family, info, clock=None):
             return None, None, "dpi adapter returned invalid stages"
         current, stages = value["current"], list(value["stages"])
     elif family.dpi is not None:
-        kwargs = {"clock": clock} if clock else {}
+        kwargs = {"clock": clock, "port": info} if clock else {"port": info}
         value, note = runner.run_dpi(dev, family, **kwargs)
         if value is None:
             return None, None, note

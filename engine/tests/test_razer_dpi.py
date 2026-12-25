@@ -338,7 +338,7 @@ class RazerDpiTests(unittest.TestCase):
         self.assertIsNone(card.dpi["error"])
         self.assertIsInstance(card.dpi_target, dict)
         self.assertEqual([(r[6], r[7]) for r in mouse.requests],
-                         [(0x07, 0x80), (0x07, 0x84), (0x04, 0x85), (0x04, 0x86)])
+                         [(0x07, 0x80), (0x07, 0x84), (0x04, 0x85), (0x04, 0x86), (0x00, 0xC0)])
 
     def test_classic_mouse_falls_back_to_quick_stages_when_04_86_unsupported(self):
         info = classic_info(pid=0x0083, name="Razer Basilisk X HyperSpeed",

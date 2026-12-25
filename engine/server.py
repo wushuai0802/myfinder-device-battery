@@ -332,7 +332,7 @@ CONTROL_FIELDS = {
     "set_backlight": ("canSetBacklight", "backlightLevel"),
 }
 # The only hosts a provider's webDriverUrl may open.
-WEB_DRIVER_HOSTS = frozenset({"control.openmouse.app"})
+WEB_DRIVER_HOSTS = frozenset({"control.openmouse.app", "launcher.keychron.com"})
 
 
 def _headset_guidance(lines):
@@ -1951,6 +1951,14 @@ class BatteryEngine:
                 if all(type(v) is int and 0 <= v <= 65535 for v in (vid, pid)):
                     device.update(vendorId=vid, productId=pid)
             device["controls"] = self._public_controls(device)
+            if device["controls"] is None and "vendorId" in device and "productId" in device:
+                import catalog as _catalog
+                portal = _catalog.web_driver_for(device["vendorId"], device["productId"])
+                if portal is not None:
+                    device["controls"] = normalise_controls(
+                        {"supported": True, "webDriverUrl": portal[0], "webDriverLabel": portal[1]},
+                        provider="",
+                    )
             public_devices.append(device)
         public_devices, twins = fold_charging_twins(public_devices)
         public_devices, wired_twins = fold_wired_receiver_twins(public_devices)

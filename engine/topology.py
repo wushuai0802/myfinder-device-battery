@@ -669,7 +669,7 @@ def discover(paths, excluded=(), *, full=False):
             if (attrs.vendor, attrs.product) == (0x3837, 0x100C):
                 info["a5v2_descriptor_complete"] = bool(caps_complete and info["usage_page"] and info["usage"])
             if (caps_complete
-                    and (attrs.vendor, attrs.product) in ((0x3434, 0xD028), (0x3434, 0xD048))
+                    and (attrs.vendor, attrs.product) in ((0x3434, 0xD028), (0x3434, 0xD029), (0x3434, 0xD048), (0x3434, 0xD060))
                     and (caps.page, caps.usage) == (0xFFC1, 0x0001)):
                 # Keychron Ultra-Link 8K (3434:D028, #1767) & M5 (3434:D048): prove Report 0xB3/0xB4 (64B) on FFC1:0001.
                 from battery_hid import battery_caps
