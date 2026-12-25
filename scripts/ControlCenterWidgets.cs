@@ -1056,11 +1056,22 @@ namespace AtkBatteryTray {
         ThemePalette palette;
         bool dark;
         readonly float dpi;
-        readonly SpringChannel knobPos = new SpringChannel(0f, SpringParams.Snappy);
-        readonly SpringChannel knobSquish = new SpringChannel(0f, SpringParams.Snappy);
+        readonly SpringChannel knobPos = new SpringChannel(0f, SpringParams.AppleSwitch);
+        readonly SpringChannel knobSquish = new SpringChannel(0f, SpringParams.AppleSwitch);
         object motionHandle;
 
         internal event EventHandler Toggled;
+
+        internal bool IsAnimating { get { return motionHandle != null; } }
+        internal float KnobStretchPixels { get { return Math.Max(0f, Math.Min(5.2f, knobSquish.Value * 5.2f)); } }
+
+        internal void SimulatePressStateForTest(bool isDown) {
+            pressed = isDown;
+            bool anim = SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible;
+            knobSquish.SetTarget(isDown ? 1f : 0f, anim);
+            if (!knobSquish.Settled) EnsureMotion();
+            Invalidate();
+        }
 
         internal ControlCenterToggle(ThemePalette palette, bool dark, float dpi = 1f) {
             this.palette = palette;
@@ -1114,6 +1125,7 @@ namespace AtkBatteryTray {
             knobPos.SetTarget(isChecked ? 1f : 0f, animate);
             knobSquish.SetTarget(0f, animate);
             if (!knobPos.Settled || !knobSquish.Settled) EnsureMotion();
+            TactileMicroSoundEngine.TryPlay(TactileSoundId.Click);
             Invalidate();
             if (Toggled != null) Toggled(this, EventArgs.Empty);
         }
@@ -1181,7 +1193,8 @@ namespace AtkBatteryTray {
                 }
                 float inset = 3f;
                 float knobSize = Math.Max(6f, rect.Height - inset * 2f);
-                float stretch = Math.Max(0f, Math.Min(4f, knobSquish.Value * 3.4f));
+                // 26-switch-apple: press micro-stretch anchored toward active edge, elastic rebound on release
+                float stretch = Math.Max(0f, Math.Min(5.2f, knobSquish.Value * 5.2f));
                 float knobW = knobSize + stretch;
                 float travel = Math.Max(0f, (rect.Width - inset * 2f) - knobW);
                 float clampedPos = Math.Max(-0.04f, Math.Min(1.04f, rawT));
@@ -6451,6 +6464,493 @@ namespace AtkBatteryTray {
         protected override void Dispose(bool disposing) {
             if (disposing) ClearFrames();
             base.Dispose(disposing);
+        }
+    }
+
+    // Strict purpose enum for 33-slider-snap magnetic detent slider:
+    // ONLY allowed for discrete DPI stages and low-battery thresholds; continuous volume sliders are excluded by design.
+    internal enum MagneticSnapPurpose {
+        DpiStage = 0,
+        LowBatteryThreshold = 1
+    }
+
+    // XiaXia 33-slider-snap magnetic detent slider:
+    // - Drag updates live visual preview only (PreviewChanged) and NEVER commits mid-drag.
+    // - Releasing pointer commits exactly once (Committed).
+    // - Emits ceramic detent micro-sound (or free click fallback) when snapping across stops.
+    // - Stops SharedMotionDriver subscription immediately once settled (0% idle CPU).
+    internal sealed class MagneticSnapSlider : Control {
+        readonly MagneticSnapPurpose purpose;
+        readonly int[] stops;
+        readonly string unitSuffix;
+        readonly ThemePalette palette;
+        readonly bool dark;
+        readonly float dpi;
+        readonly SpringChannel thumbRatio;
+        readonly SpringChannel pressT = new SpringChannel(0f, SpringParams.SliderSnap);
+        object motionHandle;
+        int committedIndex;
+        int previewIndex;
+        bool dragging;
+        bool hovered;
+        float dragRawRatio;
+
+        internal event EventHandler<int> PreviewChanged;
+        internal event EventHandler<int> Committed;
+
+        internal MagneticSnapPurpose Purpose { get { return purpose; } }
+        internal bool IsMagneticSnapAllowed { get { return purpose == MagneticSnapPurpose.DpiStage || purpose == MagneticSnapPurpose.LowBatteryThreshold; } }
+        internal int CommittedIndex { get { return committedIndex; } }
+        internal int PreviewIndex { get { return previewIndex; } }
+        internal int CommittedValue { get { return stops[committedIndex]; } }
+        internal int PreviewValue { get { return stops[previewIndex]; } }
+        internal bool IsDragging { get { return dragging; } }
+        internal bool IsAnimating { get { return motionHandle != null; } }
+        internal float VisualRatio { get { return thumbRatio.Value; } }
+
+        internal MagneticSnapSlider(MagneticSnapPurpose purpose, int[] discreteStops, int initialValue, string unitSuffix, ThemePalette palette, bool dark, float dpi = 1f) {
+            if (purpose != MagneticSnapPurpose.DpiStage && purpose != MagneticSnapPurpose.LowBatteryThreshold) {
+                throw new ArgumentOutOfRangeException("purpose", "Magnetic snap is only permitted for DPI stages and low-battery thresholds.");
+            }
+            if (discreteStops == null || discreteStops.Length < 2) {
+                throw new ArgumentException("MagneticSnapSlider requires at least 2 discrete stops.", "discreteStops");
+            }
+            this.purpose = purpose;
+            this.stops = (int[])discreteStops.Clone();
+            this.unitSuffix = unitSuffix ?? "";
+            this.palette = palette ?? ThemePalette.Current(dark);
+            this.dark = dark;
+            this.dpi = ControlCenterTokens.ScaleFor(null, dpi);
+
+            committedIndex = NearestStopIndexForValue(this.stops, initialValue);
+            previewIndex = committedIndex;
+            float initRatio = StopRatio(committedIndex, this.stops.Length);
+            dragRawRatio = initRatio;
+            thumbRatio = new SpringChannel(initRatio, SpringParams.SliderSnap);
+
+            TabStop = true;
+            Cursor = NativeCursors.Hand;
+            AccessibleRole = AccessibleRole.Slider;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
+            Size = ControlCenterTokens.Sz(214, 34, this.dpi);
+            BackColor = VisualDesign.HighContrast ? SystemColors.Window : this.palette.Card;
+        }
+
+        internal static int NearestStopIndexForValue(int[] values, int target) {
+            if (values == null || values.Length == 0) return 0;
+            int bestIdx = 0;
+            int bestDiff = Math.Abs(values[0] - target);
+            for (int i = 1; i < values.Length; i++) {
+                int diff = Math.Abs(values[i] - target);
+                if (diff < bestDiff) {
+                    bestDiff = diff;
+                    bestIdx = i;
+                }
+            }
+            return bestIdx;
+        }
+
+        internal static float StopRatio(int index, int stopCount) {
+            if (stopCount <= 1) return 0f;
+            int clamped = Math.Max(0, Math.Min(stopCount - 1, index));
+            return clamped / (float)(stopCount - 1);
+        }
+
+        internal static int NearestStopIndexForRatio(float ratio, int stopCount) {
+            if (stopCount <= 1) return 0;
+            float c = Math.Max(0f, Math.Min(1f, ratio));
+            return Math.Max(0, Math.Min(stopCount - 1, (int)Math.Round(c * (stopCount - 1))));
+        }
+
+        // Pure 33-slider-snap magnetic attraction curve: pulls pointer softly toward nearest detent.
+        internal static float ComputeMagneticVisualRatio(float rawRatio, int stopCount) {
+            float c = Math.Max(0f, Math.Min(1f, rawRatio));
+            if (stopCount <= 1) return 0f;
+            float spacing = 1f / (stopCount - 1);
+            int nearest = NearestStopIndexForRatio(c, stopCount);
+            float center = nearest * spacing;
+            float delta = c - center;
+            float halfSpan = spacing * 0.5f;
+            if (halfSpan <= 0.0001f) return center;
+            float norm = Math.Max(-1f, Math.Min(1f, delta / halfSpan));
+            // Cubic detent gravity: stays magnetically seated near stop, resists lightly until crossing midpoint
+            float pulled = norm * norm * norm * 0.62f + norm * 0.14f;
+            return Math.Max(0f, Math.Min(1f, center + pulled * halfSpan));
+        }
+
+        void EnsureMotion() {
+            if (motionHandle != null || IsDisposed) return;
+            motionHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
+                if (IsDisposed || Disposing) { motionHandle = null; return false; }
+                bool a1 = thumbRatio.Step(dt);
+                bool a2 = pressT.Step(dt);
+                Invalidate();
+                bool keep = a1 || a2;
+                if (!keep) motionHandle = null;
+                return keep;
+            });
+        }
+
+        void StopMotionImmediate() {
+            if (motionHandle != null) {
+                SharedMotionDriver.Unsubscribe(motionHandle);
+                motionHandle = null;
+            }
+        }
+
+        float RatioFromClientX(int clientX) {
+            float scale = ControlCenterTokens.ScaleFor(this, dpi);
+            float lw = Math.Max(20f, Width / scale);
+            float trackLeft = 10f;
+            float trackRight = Math.Max(trackLeft + 16f, lw - 54f);
+            float lx = clientX / scale;
+            return Math.Max(0f, Math.Min(1f, (lx - trackLeft) / (trackRight - trackLeft)));
+        }
+
+        internal void SimulateDragStart(float ratio) {
+            if (!Enabled) return;
+            dragging = true;
+            bool anim = SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible;
+            pressT.SetTarget(1f, anim);
+            UpdateDragPreview(ratio);
+        }
+
+        internal void SimulateDragToRatio(float ratio) {
+            if (!Enabled || !dragging) return;
+            UpdateDragPreview(ratio);
+        }
+
+        internal void SimulateDragRelease() {
+            if (!dragging) return;
+            dragging = false;
+            bool anim = SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible;
+            pressT.SetTarget(0f, anim);
+            float snappedRatio = StopRatio(previewIndex, stops.Length);
+            thumbRatio.SetTarget(snappedRatio, anim);
+            if (!thumbRatio.Settled || !pressT.Settled) EnsureMotion();
+            committedIndex = previewIndex;
+            Invalidate();
+            if (Committed != null) Committed(this, stops[committedIndex]);
+        }
+
+        void UpdateDragPreview(float rawRatio) {
+            dragRawRatio = Math.Max(0f, Math.Min(1f, rawRatio));
+            int nextIdx = NearestStopIndexForRatio(dragRawRatio, stops.Length);
+            float visual = ComputeMagneticVisualRatio(dragRawRatio, stops.Length);
+            bool anim = SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible;
+            thumbRatio.SetTarget(visual, anim);
+            if (!thumbRatio.Settled || !pressT.Settled) EnsureMotion();
+            if (nextIdx != previewIndex) {
+                previewIndex = nextIdx;
+                TactileMicroSoundEngine.TryPlayWithFallback(TactileSoundId.CeramicDetent, TactileSoundId.Click);
+                if (PreviewChanged != null) PreviewChanged(this, stops[previewIndex]);
+            }
+            Invalidate();
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hovered = false; Invalidate(); base.OnMouseLeave(e); }
+
+        protected override void OnMouseDown(MouseEventArgs e) {
+            if (e.Button == MouseButtons.Left && Enabled) {
+                Focus();
+                Capture = true;
+                SimulateDragStart(RatioFromClientX(e.X));
+            }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e) {
+            if (dragging && Enabled) {
+                SimulateDragToRatio(RatioFromClientX(e.X));
+            }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e) {
+            if (e.Button == MouseButtons.Left && dragging) {
+                Capture = false;
+                SimulateDragRelease();
+            }
+            base.OnMouseUp(e);
+        }
+
+        protected override bool IsInputKey(Keys keyData) {
+            if (keyData == Keys.Left || keyData == Keys.Right || keyData == Keys.Home || keyData == Keys.End) return true;
+            return base.IsInputKey(keyData);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e) {
+            if (Enabled) {
+                int next = committedIndex;
+                if (e.KeyCode == Keys.Left) next = Math.Max(0, committedIndex - 1);
+                else if (e.KeyCode == Keys.Right) next = Math.Min(stops.Length - 1, committedIndex + 1);
+                else if (e.KeyCode == Keys.Home) next = 0;
+                else if (e.KeyCode == Keys.End) next = stops.Length - 1;
+                if (next != committedIndex) {
+                    e.Handled = true;
+                    previewIndex = next;
+                    committedIndex = next;
+                    bool anim = SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible;
+                    thumbRatio.SetTarget(StopRatio(committedIndex, stops.Length), anim);
+                    if (!thumbRatio.Settled) EnsureMotion();
+                    TactileMicroSoundEngine.TryPlayWithFallback(TactileSoundId.CeramicDetent, TactileSoundId.Click);
+                    Invalidate();
+                    if (PreviewChanged != null) PreviewChanged(this, stops[previewIndex]);
+                    if (Committed != null) Committed(this, stops[committedIndex]);
+                }
+            }
+            base.OnKeyDown(e);
+        }
+
+        protected override void OnLostFocus(EventArgs e) {
+            if (dragging) {
+                Capture = false;
+                SimulateDragRelease();
+            }
+            Invalidate();
+            base.OnLostFocus(e);
+        }
+
+        protected override void Dispose(bool disposing) {
+            if (disposing) StopMotionImmediate();
+            base.Dispose(disposing);
+        }
+
+        protected override void OnPaint(PaintEventArgs e) {
+            var g = e.Graphics;
+            Color hostBg = ControlCenterTokens.OpaqueHostColor(this, palette.Card);
+            g.Clear(hostBg);
+            float scale = ControlCenterTokens.ScaleFor(this, dpi);
+            var st = g.Save();
+            g.ScaleTransform(scale, scale);
+            try {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                float lw = Width / scale, lh = Height / scale;
+                if (lw <= 32f || lh <= 10f) return;
+
+                float trackLeft = 10f;
+                float trackRight = Math.Max(trackLeft + 16f, lw - 54f);
+                float trackW = trackRight - trackLeft;
+                float trackY = lh / 2f;
+                float trackH = 4f;
+                var trackRect = new RectangleF(trackLeft, trackY - trackH / 2f, trackW, trackH);
+
+                Color trackCol = VisualDesign.HighContrast ? SystemColors.ControlDark : palette.Track;
+                Color accentCol = VisualDesign.HighContrast ? SystemColors.Highlight : palette.Selected;
+                CompactRenderer.Fill(g, trackRect, trackCol, trackH / 2f);
+
+                float visRatio = Math.Max(0f, Math.Min(1f, thumbRatio.Value));
+                float activeW = Math.Max(0f, trackW * visRatio);
+                if (activeW > 1f) {
+                    CompactRenderer.Fill(g, new RectangleF(trackLeft, trackY - trackH / 2f, activeW, trackH), accentCol, trackH / 2f);
+                }
+
+                // Magnetic stop detents
+                for (int i = 0; i < stops.Length; i++) {
+                    float sr = StopRatio(i, stops.Length);
+                    float sx = trackLeft + trackW * sr;
+                    bool reached = sr <= visRatio + 0.01f;
+                    bool isPrev = i == previewIndex;
+                    float dotR = isPrev ? 3.1f : 2.1f;
+                    Color dotCol = VisualDesign.HighContrast
+                        ? (reached ? SystemColors.Highlight : SystemColors.WindowText)
+                        : (reached ? accentCol : Color.FromArgb(dark ? 120 : 110, palette.Muted));
+                    using (var br = new SolidBrush(dotCol)) {
+                        g.FillEllipse(br, sx - dotR, trackY - dotR, dotR * 2f, dotR * 2f);
+                    }
+                }
+
+                // Magnetic thumb with subtle press expand
+                float pt = Math.Max(0f, Math.Min(1f, pressT.Value));
+                float thumbR = 6.5f + pt * 1.4f + (hovered ? 0.5f : 0f);
+                float tx = trackLeft + trackW * visRatio;
+                var thumbRect = new RectangleF(tx - thumbR, trackY - thumbR, thumbR * 2f, thumbR * 2f);
+                Color thumbFill = VisualDesign.HighContrast ? SystemColors.HighlightText : Color.White;
+                using (var tb = new SolidBrush(thumbFill)) g.FillEllipse(tb, thumbRect);
+                using (var tp = new Pen(accentCol, dragging ? 2.1f : 1.6f)) g.DrawEllipse(tp, thumbRect);
+
+                string valText = stops[previewIndex].ToString(System.Globalization.CultureInfo.InvariantCulture) + unitSuffix;
+                var valRect = new RectangleF(trackRight + 8f, 0f, Math.Max(34f, lw - trackRight - 8f), lh);
+                using (CompactRenderer.BeginControlTextSurface(g)) {
+                    Color valFg = dragging ? accentCol : palette.Foreground;
+                    CompactRenderer.DrawLabel(g, valText, valRect, 11.5f, true, valFg, StringAlignment.Far, StringTrimming.None);
+                }
+
+                if (Focused && ShowFocusCues) {
+                    CompactRenderer.Outline(g, new RectangleF(0.5f, 0.5f, lw - 1f, lh - 1f), accentCol, 1f);
+                }
+            } finally { g.Restore(st); }
+        }
+    }
+
+    // XiaXia 28-volume-braun tactile mute button: damped vertical depression + controlled spring recovery + MuteThud sound.
+    internal sealed class BraunTactileMuteButton : Control {
+        readonly ThemePalette palette;
+        readonly bool dark;
+        readonly float dpi;
+        readonly SpringChannel pressDepth = new SpringChannel(0f, SpringParams.BraunDetent);
+        object motionHandle;
+        bool isMuted;
+        bool hovered;
+        bool pressed;
+
+        internal event EventHandler MutedToggled;
+
+        internal bool Muted {
+            get { return isMuted; }
+            set {
+                if (isMuted == value) return;
+                isMuted = value;
+                Invalidate();
+            }
+        }
+
+        internal bool IsAnimating { get { return motionHandle != null; } }
+        internal float PressDepthPixels { get { return Math.Max(0f, Math.Min(2.4f, pressDepth.Value * 2.0f)); } }
+
+        internal BraunTactileMuteButton(string text, bool muted, ThemePalette palette, bool dark, float dpi = 1f) {
+            Text = text ?? "静音"; // hygiene:allow-cjk
+            this.isMuted = muted;
+            this.palette = palette ?? ThemePalette.Current(dark);
+            this.dark = dark;
+            this.dpi = ControlCenterTokens.ScaleFor(null, dpi);
+            TabStop = true;
+            Cursor = NativeCursors.Hand;
+            AccessibleRole = AccessibleRole.PushButton;
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.Opaque | ControlStyles.SupportsTransparentBackColor, false);
+            Size = ControlCenterTokens.Sz(96, 30, this.dpi);
+            BackColor = VisualDesign.HighContrast ? SystemColors.Window : this.palette.Card;
+        }
+
+        void EnsureMotion() {
+            if (motionHandle != null || IsDisposed) return;
+            motionHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
+                if (IsDisposed || Disposing) { motionHandle = null; return false; }
+                bool active = pressDepth.Step(dt);
+                Invalidate();
+                if (!active) motionHandle = null;
+                return active;
+            });
+        }
+
+        internal void SimulatePressForTest(bool down) {
+            pressed = down;
+            bool anim = SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible;
+            pressDepth.SetTarget(down ? 1f : 0f, anim);
+            if (!pressDepth.Settled) EnsureMotion();
+            Invalidate();
+        }
+
+        void TriggerToggle() {
+            if (!Enabled) return;
+            isMuted = !isMuted;
+            TactileMicroSoundEngine.TryPlayWithFallback(TactileSoundId.MuteThud, TactileSoundId.Click);
+            Invalidate();
+            if (MutedToggled != null) MutedToggled(this, EventArgs.Empty);
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) {
+            hovered = false;
+            pressed = false;
+            pressDepth.SetTarget(0f, SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible);
+            if (!pressDepth.Settled) EnsureMotion();
+            Invalidate();
+            base.OnMouseLeave(e);
+        }
+        protected override void OnMouseDown(MouseEventArgs e) {
+            if (e.Button == MouseButtons.Left && Enabled) {
+                Focus();
+                pressed = true;
+                pressDepth.SetTarget(1f, SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible);
+                if (!pressDepth.Settled) EnsureMotion();
+                Invalidate();
+            }
+            base.OnMouseDown(e);
+        }
+        protected override void OnMouseUp(MouseEventArgs e) {
+            bool fire = e.Button == MouseButtons.Left && pressed && Enabled && ClientRectangle.Contains(e.Location);
+            pressed = false;
+            pressDepth.SetTarget(0f, SharedMotionDriver.MotionEnabled && IsHandleCreated && Visible);
+            if (!pressDepth.Settled) EnsureMotion();
+            Invalidate();
+            base.OnMouseUp(e);
+            if (fire) TriggerToggle();
+        }
+        protected override void OnKeyDown(KeyEventArgs e) {
+            if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) {
+                e.Handled = true;
+                TriggerToggle();
+            }
+            base.OnKeyDown(e);
+        }
+        protected override void Dispose(bool disposing) {
+            if (disposing && motionHandle != null) { SharedMotionDriver.Unsubscribe(motionHandle); motionHandle = null; }
+            base.Dispose(disposing);
+        }
+
+        protected override void OnPaint(PaintEventArgs e) {
+            var g = e.Graphics;
+            Color hostBg = ControlCenterTokens.OpaqueHostColor(this, palette.Card);
+            g.Clear(hostBg);
+            float scale = ControlCenterTokens.ScaleFor(this, dpi);
+            var st = g.Save();
+            g.ScaleTransform(scale, scale);
+            try {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                float lw = Width / scale, lh = Height / scale;
+                if (lw <= 8f || lh <= 8f) return;
+
+                float sinkY = PressDepthPixels;
+                var wellRect = new RectangleF(1f, 2f, lw - 2f, lh - 3f);
+                var capRect = new RectangleF(1f, 1f + sinkY, lw - 2f, lh - 3.2f);
+
+                // Recessed Braun housing bevel beneath depressed keycap
+                if (!VisualDesign.HighContrast) {
+                    CompactRenderer.Fill(g, wellRect, Color.FromArgb(dark ? 90 : 48, Color.Black), 7f);
+                }
+
+                Color muteAmber = Color.FromArgb(234, 88, 12);
+                Color activeGreen = ThemePalette.LevelColor(90, dark);
+                Color capFill = VisualDesign.HighContrast
+                    ? (isMuted ? SystemColors.Highlight : SystemColors.Window)
+                    : (isMuted
+                        ? ThemePalette.Blend(palette.RaisedSurface, muteAmber, dark ? 44 : 26)
+                        : (hovered ? ThemePalette.Blend(palette.RaisedSurface, palette.Foreground, dark ? 14 : 8) : palette.RaisedSurface));
+                if (!VisualDesign.HighContrast && sinkY > 0.1f) {
+                    capFill = ThemePalette.Blend(capFill, Color.Black, (int)Math.Round(18 * (sinkY / 2.0f)));
+                }
+                CompactRenderer.Fill(g, capRect, capFill, 6.5f);
+
+                Color borderCol = VisualDesign.HighContrast
+                    ? SystemColors.WindowText
+                    : (isMuted ? Color.FromArgb(dark ? 195 : 175, muteAmber) : palette.Border);
+                using (var p = VisualDesign.RoundRect(capRect.X, capRect.Y, capRect.Width, capRect.Height, 6.5f))
+                using (var pen = new Pen(borderCol, 1f)) g.DrawPath(pen, p);
+
+                // Physical status LED dot
+                float ledSz = 6f;
+                var ledRect = new RectangleF(capRect.X + 10f, capRect.Y + (capRect.Height - ledSz) / 2f, ledSz, ledSz);
+                Color ledCol = VisualDesign.HighContrast
+                    ? (isMuted ? SystemColors.HighlightText : SystemColors.WindowText)
+                    : (isMuted ? muteAmber : activeGreen);
+                using (var lb = new SolidBrush(ledCol)) g.FillEllipse(lb, ledRect);
+
+                using (CompactRenderer.BeginControlTextSurface(g)) {
+                    Color fg = VisualDesign.HighContrast
+                        ? (isMuted ? SystemColors.HighlightText : SystemColors.WindowText)
+                        : (isMuted ? (dark ? Color.FromArgb(255, 224, 200) : Color.FromArgb(154, 52, 18)) : palette.Foreground);
+                    CompactRenderer.DrawLabel(g, Text, new RectangleF(ledRect.Right + 6f, capRect.Y, Math.Max(20f, capRect.Width - 28f), capRect.Height), 11.5f, isMuted, fg, StringAlignment.Near, StringTrimming.EllipsisCharacter);
+                }
+                if (Focused && ShowFocusCues) {
+                    CompactRenderer.Outline(g, new RectangleF(0.5f, 0.5f, lw - 1f, lh - 1f), palette.Accent, 1f);
+                }
+            } finally { g.Restore(st); }
         }
     }
 }

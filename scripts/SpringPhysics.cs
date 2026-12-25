@@ -36,6 +36,15 @@ namespace AtkBatteryTray {
         internal static readonly SpringParams Gentle = new SpringParams(320f, 0.94f, 0.004f, 0.02f);
         // Responsive tray popup opening glide
         internal static readonly SpringParams PopupOpen = new SpringParams(440f, 0.82f, 0.002f, 0.015f);
+        // XiaXia tactile spring presets (clean-room physical parameters inspired by xiaxia-motion-library, MIT):
+        // 26-switch-apple: elastic knob micro-stretch and crisp rebound
+        internal static readonly SpringParams AppleSwitch = new SpringParams(560f, 0.72f, 0.002f, 0.015f);
+        // 33-slider-snap: magnetic detent capture and crisp settle
+        internal static readonly SpringParams SliderSnap = new SpringParams(620f, 0.74f, 0.002f, 0.015f);
+        // 28-volume-braun: damped tactile depression and controlled recovery
+        internal static readonly SpringParams BraunDetent = new SpringParams(480f, 0.84f, 0.002f, 0.015f);
+        // 21-diffuse-pass: smooth focal 3D parallax tilt for honor certificate
+        internal static readonly SpringParams CardTilt = new SpringParams(280f, 0.88f, 0.002f, 0.015f);
     }
 
     // Frame-rate independent, unconditionally stable closed-form spring channel.
@@ -673,7 +682,10 @@ namespace AtkBatteryTray {
         internal static bool MotionEnabled {
             get {
                 var pref = DeviceSettings.Current;
-                return !PopupPages.Reduced && !VisualDesign.HighContrast && (pref == null || pref.EnableMicroAnimations);
+                if (PopupPages.Reduced || VisualDesign.HighContrast) return false;
+                if (pref == null) return true;
+                if (!pref.EnableMicroAnimations) return false;
+                return AudioBindings.NormalizeVisualTactileMode(pref.VisualTactileMode) != "minimal";
             }
         }
 
@@ -759,6 +771,84 @@ namespace AtkBatteryTray {
                 (int)Math.Round(a.R + (b.R - a.R) * c),
                 (int)Math.Round(a.G + (b.G - a.G) * c),
                 (int)Math.Round(a.B + (b.B - a.B) * c));
+        }
+    }
+
+    // Unified 3-tier visual/tactile mode and 4-tier commercial entitlement policy (reusing SupporterEntitlements.TierRank).
+    // Trial state allows transient visual/sound experience but NEVER elevates permanent ownership.
+    internal static class VisualTactilePolicy {
+        internal const string ModeMinimal = "minimal";
+        internal const string ModeStandard = "standard";
+        internal const string ModeVivid = "vivid";
+
+        internal static readonly string[] AllModes = new[] { ModeMinimal, ModeStandard, ModeVivid };
+
+        internal static int PermanentRank(SupporterBadgeInfo badge) {
+            return SupporterEntitlements.TierRank(badge);
+        }
+
+        internal static int EffectiveRank(SupporterBadgeInfo badge, bool allowTrialExperience = true) {
+            int perm = SupporterEntitlements.TierRank(badge);
+            if (perm > SupporterEntitlements.RankFree) return perm;
+            if (allowTrialExperience && SupporterTrialManager.IsTrialActive) {
+                return SupporterEntitlements.RankFounder;
+            }
+            return SupporterEntitlements.RankFree;
+        }
+
+        internal static int RequiredRankForMode(string mode) {
+            string norm = AudioBindings.NormalizeVisualTactileMode(mode);
+            if (norm == ModeVivid) return SupporterEntitlements.RankSupporter;
+            return SupporterEntitlements.RankFree;
+        }
+
+        internal static bool CanPersistMode(string mode, SupporterBadgeInfo badge) {
+            return PermanentRank(badge) >= RequiredRankForMode(mode);
+        }
+
+        internal static bool CanExperienceMode(string mode, SupporterBadgeInfo badge, bool allowTrialExperience = true) {
+            return EffectiveRank(badge, allowTrialExperience) >= RequiredRankForMode(mode);
+        }
+
+        internal static string ResolveEffectiveMode(AudioBindings pref, SupporterBadgeInfo badge, bool allowTrialExperience = true) {
+            if (PopupPages.Reduced || VisualDesign.HighContrast) return ModeMinimal;
+            if (pref == null) return ModeStandard;
+            string requested = AudioBindings.NormalizeVisualTactileMode(pref.VisualTactileMode);
+            if (requested == ModeMinimal || !pref.EnableMicroAnimations) return ModeMinimal;
+            if (requested == ModeVivid && !CanExperienceMode(ModeVivid, badge, allowTrialExperience)) {
+                return ModeStandard;
+            }
+            return requested;
+        }
+
+        internal static bool CanUseChargingPulse(SupporterBadgeInfo badge, bool allowTrialExperience = true) {
+            return EffectiveRank(badge, allowTrialExperience) >= SupporterEntitlements.RankSupporter;
+        }
+
+        internal static bool CanUseChargingParticles(SupporterBadgeInfo badge, bool allowTrialExperience = true) {
+            return EffectiveRank(badge, allowTrialExperience) >= SupporterEntitlements.RankCoffee;
+        }
+
+        internal static bool CanUseFounderFullChargeFireworks(SupporterBadgeInfo badge, bool allowTrialExperience = true) {
+            return EffectiveRank(badge, allowTrialExperience) >= SupporterEntitlements.RankFounder;
+        }
+
+        internal static int HonorHoloTierRank(SupporterBadgeInfo badge, bool allowTrialExperience = true) {
+            return EffectiveRank(badge, allowTrialExperience);
+        }
+
+        internal static string ModeLabel(string mode) {
+            string norm = AudioBindings.NormalizeVisualTactileMode(mode);
+            if (norm == ModeMinimal) return "极简省电"; // hygiene:allow-cjk
+            if (norm == ModeVivid) return "炫彩满血"; // hygiene:allow-cjk
+            return "标准灵动"; // hygiene:allow-cjk
+        }
+
+        internal static string BuildUnlockNotice(int requiredRank, string featureName) {
+            string tag = SupporterEntitlements.UnlockBadgeText(requiredRank);
+            string feat = String.IsNullOrEmpty(featureName) ? "高级视效与微拟音" : featureName; // hygiene:allow-cjk
+            if (String.IsNullOrEmpty(tag)) return feat;
+            return tag + " · 激活对应支持者档位后永久解锁「" + feat + "」（试摆期间可即时体验）"; // hygiene:allow-cjk
         }
     }
 }

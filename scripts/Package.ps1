@@ -187,6 +187,7 @@ Write-DeviceBatteryProviderCount $stage
 # Hash release.json only after adding the engine-derived count.
 $manifest=New-DeviceBatteryPackageManifest $stage
 if(@($manifest.files | Where-Object {$_.path -ceq $launcherName}).Count -ne 1){throw ('Root brand launcher is missing from package manifest: '+$launcherName)}
+if(@($manifest.files | Where-Object {$_.path -ceq 'THIRD_PARTY_NOTICES.md'}).Count -ne 1){throw 'THIRD_PARTY_NOTICES.md is missing from package manifest.'}
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 Add-Type -AssemblyName System.IO.Compression
 $archive=[IO.Compression.ZipFile]::Open($zip,[IO.Compression.ZipArchiveMode]::Create)

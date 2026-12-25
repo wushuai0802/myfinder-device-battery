@@ -572,6 +572,56 @@ namespace AtkBatteryTray {
             if (Char.IsHighSurrogate(trimmed[len - 1])) len--;
             return trimmed.Substring(0, len) + "…";
         }
+
+        // Supporter+ (Rank >= 1): gentle cosine-breathing soft pulse halo during charging.
+        internal static void DrawSupporterChargePulse(Graphics g, RectangleF rect, double nowMs, Color chargeColor, float alphaScale = 1f) {
+            if (g == null || VisualDesign.HighContrast || rect.Width <= 2f || rect.Height <= 2f) return;
+            double safeMs = IsFinite(nowMs) ? nowMs : 0.0;
+            float wave = SmoothWave01(safeMs * 0.0042);
+            Color pulseCol = WithAlpha(Color.FromArgb(72, chargeColor), alphaScale * (0.35f + 0.65f * wave));
+            if (pulseCol.A <= 2) return;
+            var outer = RectangleF.Inflate(rect, 1.5f + wave * 1.4f, 1.5f + wave * 1.4f);
+            float rad = Math.Min(outer.Width, outer.Height) / 2f;
+            using (var path = VisualDesign.RoundRect(outer.X, outer.Y, outer.Width, outer.Height, rad))
+            using (var pen = new Pen(pulseCol, 1.25f)) {
+                g.DrawPath(pen, path);
+            }
+        }
+
+        // Founder exclusive (Rank >= 3, vivid mode): 18K obsidian-gold stardust full-charge celebration burst.
+        internal static void DrawFounderGoldFireworks(Graphics g, float cx, float cy, float radius, float progress, float alphaScale = 1f) {
+            if (g == null || VisualDesign.HighContrast || !IsFinite(cx) || !IsFinite(cy) || !IsFinite(radius) || radius <= 2f) return;
+            float p = Clamp01(progress);
+            float env = (float)Math.Sin(Math.PI * p);
+            if (env <= 0.02f) return;
+            float spread = EaseOutCubic(p);
+            Color[] goldShades = {
+                Color.FromArgb(255, 245, 200),
+                Color.FromArgb(245, 190, 66),
+                Color.FromArgb(217, 146, 26)
+            };
+            const int sparkCount = 8;
+            for (int i = 0; i < sparkCount; i++) {
+                double angle = (i / (double)sparkCount) * Math.PI * 2.0 - Math.PI / 4.0;
+                float dist = radius * (0.45f + 0.85f * spread);
+                float sx = cx + (float)(Math.Cos(angle) * dist);
+                float sy = cy + (float)(Math.Sin(angle) * dist);
+                Color col = WithAlpha(goldShades[i % goldShades.Length], alphaScale * env * 0.92f);
+                if (col.A <= 2) continue;
+                if ((i & 1) == 0) {
+                    float arm = 2.0f * (1f - p * 0.45f);
+                    using (var pen = new Pen(col, 1.15f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
+                        g.DrawLine(pen, sx - arm, sy, sx + arm, sy);
+                        g.DrawLine(pen, sx, sy - arm, sx, sy + arm);
+                    }
+                } else {
+                    float dot = 1.6f * (1f - p * 0.40f);
+                    using (var br = new SolidBrush(col)) {
+                        g.FillEllipse(br, sx - dot, sy - dot, dot * 2f, dot * 2f);
+                    }
+                }
+            }
+        }
     }
 
     // Event-driven 60fps micro-animation state machine for TaskbarBatteryOverlay and ControlCenter live preview.
@@ -830,6 +880,12 @@ namespace AtkBatteryTray {
             if (!MicroAnimationEngine.IsFinite(nowMs)) nowMs = 0.0;
             string s = MicroAnimationEngine.NormalizeStyle(style);
             string semMode = MicroAnimationEngine.NormalizeSemanticMode(semanticMode);
+            var curPref = AtkBattery.DeviceSettings.Current;
+            var curBadge = curPref != null ? AtkBattery.SupporterBadgeVerifier.ResolveActive(curPref) : null;
+            string effVisualMode = VisualTactilePolicy.ResolveEffectiveMode(curPref, curBadge, true);
+            bool allowVividParticles = effVisualMode == VisualTactilePolicy.ModeVivid && VisualTactilePolicy.CanUseChargingParticles(curBadge, true);
+            bool allowSupporterPulse = effVisualMode != VisualTactilePolicy.ModeMinimal && VisualTactilePolicy.CanUseChargingPulse(curBadge, true);
+            bool allowFounderFireworks = effVisualMode == VisualTactilePolicy.ModeVivid && VisualTactilePolicy.CanUseFounderFullChargeFireworks(curBadge, true);
             SurfaceBlendColors blend = BackdropColorSampler.ComputeBlendedPlate(backdrop, surfaceMode, opacityPercent, VisualDesign.HighContrast, customBgHex);
             bool darkInk = blend.DarkInk;
             var pal = MicroAnimPalette.For(!darkInk);
@@ -1165,30 +1221,37 @@ namespace AtkBatteryTray {
                     if (activeEvent == MicroAnimEventType.Charge || activeEvent == MicroAnimEventType.FullCharge) {
                         float bx = leftX + 24f;
                         float bw = Math.Max(40f, rightX - bx);
+                        bool showMotes = !isFullDone && allowVividParticles;
+                        if (allowSupporterPulse && !isFullDone) {
+                            MicroAnimationEngine.DrawSupporterChargePulse(g, new RectangleF(leftX + 1f, cy - 8f, 16f, 16f), nowMs, chInk, spotLayerAlpha);
+                        }
+                        if (isFullDone && allowFounderFireworks) {
+                            MicroAnimationEngine.DrawFounderGoldFireworks(g, leftX + 9f, cy, 11f, checkT, spotLayerAlpha);
+                        }
                         if (s == "ring") {
                             if (isFullDone) MicroAnimationEngine.DrawFlatCheck(g, leftX + 9f, cy, 7.0f, chInk, pal.CheckStroke, checkT, spotLayerAlpha);
                             else {
-                                MicroAnimationEngine.DrawPrecisionRing(g, leftX + 9f, cy, 9.2f, dispPctFloat, chInk, pal.Track, true, nowMs, spotLayerAlpha, spotLayerAlpha);
+                                MicroAnimationEngine.DrawPrecisionRing(g, leftX + 9f, cy, 9.2f, dispPctFloat, chInk, pal.Track, showMotes, nowMs, spotLayerAlpha, spotLayerAlpha);
                                 MicroAnimationEngine.DrawFlatBolt(g, leftX + 9f, cy, 7.8f, chInk, spotLayerAlpha * boltBreath);
                             }
                             string label = isFullDone ? (targetDev.ShortName + " 已充满") : (targetDev.ShortName + " 充电中");
                             CompactRenderer.DrawLabel(g, label, new RectangleF(bx + 2f, topY + 2f, Math.Max(40f, bw - 36f), 16f), 11.5f, true, fgCol, StringAlignment.Near);
                             CompactRenderer.DrawLabel(g, dispPctInt + "%", new RectangleF(rightX - 38f, topY + 2f, 38f, 16f), 11.5f, true, MicroAnimationEngine.WithAlpha(chInk, spotLayerAlpha), StringAlignment.Far);
-                            MicroAnimationEngine.DrawFlatBarWithMotes(g, bx + 2f, topY + 21.5f, Math.Max(20f, bw - 2f), 2.0f, dispPctFloat, chInk, pal.Track, !isFullDone, nowMs, spotLayerAlpha, spotLayerAlpha);
+                            MicroAnimationEngine.DrawFlatBarWithMotes(g, bx + 2f, topY + 21.5f, Math.Max(20f, bw - 2f), 2.0f, dispPctFloat, chInk, pal.Track, showMotes, nowMs, spotLayerAlpha, spotLayerAlpha);
                         } else if (s == "matrix") {
                             if (isFullDone) MicroAnimationEngine.DrawFlatCheck(g, leftX + 8f, cy, 6.8f, chInk, pal.CheckStroke, checkT, spotLayerAlpha);
                             else MicroAnimationEngine.DrawFlatBolt(g, leftX + 8f, cy, 10.2f, chInk, spotLayerAlpha * boltBreath);
                             string label = isFullDone ? ("FULL " + targetDev.ShortName) : ("CHG " + targetDev.ShortName);
                             MicroAnimationEngine.DrawMonospaceLabel(g, label, new RectangleF(bx - 2f, topY + 2f, Math.Max(40f, bw - 34f), 16f), 11.5f, true, fgCol, StringAlignment.Near);
                             MicroAnimationEngine.DrawMonospaceLabel(g, dispPctInt + "%", new RectangleF(rightX - 38f, topY + 2f, 38f, 16f), 11.5f, true, MicroAnimationEngine.WithAlpha(chInk, spotLayerAlpha), StringAlignment.Far);
-                            MicroAnimationEngine.DrawPrecisionTicks(g, bx - 2f, topY + 20f, bw + 2f, 3.8f, dispPctFloat, 14, chInk, pal.Track, !isFullDone, nowMs, spotLayerAlpha, spotLayerAlpha);
+                            MicroAnimationEngine.DrawPrecisionTicks(g, bx - 2f, topY + 20f, bw + 2f, 3.8f, dispPctFloat, 14, chInk, pal.Track, showMotes, nowMs, spotLayerAlpha, spotLayerAlpha);
                         } else {
                             if (isFullDone) MicroAnimationEngine.DrawFlatCheck(g, leftX + 8f, cy, 6.8f, chInk, pal.CheckStroke, checkT, spotLayerAlpha);
                             else MicroAnimationEngine.DrawFlatBolt(g, leftX + 8f, cy, 10.5f, chInk, spotLayerAlpha * boltBreath);
                             string label = isFullDone ? (targetDev.ShortName + " 已充满") : (targetDev.ShortName + " 充电中");
                             CompactRenderer.DrawLabel(g, label, new RectangleF(bx - 2f, topY + 2f, Math.Max(40f, bw - 36f), 16f), 11.5f, true, fgCol, StringAlignment.Near);
                             CompactRenderer.DrawLabel(g, dispPctInt + "%", new RectangleF(rightX - 38f, topY + 2f, 38f, 16f), 11.5f, true, MicroAnimationEngine.WithAlpha(chInk, spotLayerAlpha), StringAlignment.Far);
-                            MicroAnimationEngine.DrawFlatBarWithMotes(g, bx - 2f, topY + 21.5f, bw + 2f, 2.2f, dispPctFloat, chInk, pal.Track, !isFullDone, nowMs, spotLayerAlpha, spotLayerAlpha);
+                            MicroAnimationEngine.DrawFlatBarWithMotes(g, bx - 2f, topY + 21.5f, bw + 2f, 2.2f, dispPctFloat, chInk, pal.Track, showMotes, nowMs, spotLayerAlpha, spotLayerAlpha);
                         }
                     } else if (activeEvent == MicroAnimEventType.FirstAdapt) {
                         var devSem = MicroAnimationEngine.ResolveSemantics(targetDev.Percent, true, false, semMode, pal, !darkInk, targetDev.WarningThreshold, targetDev.CriticalThreshold);

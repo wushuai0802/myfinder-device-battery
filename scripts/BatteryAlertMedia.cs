@@ -1,9 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Media;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Forms;
 using AtkBattery;
 
 namespace AtkBatteryTray {
@@ -478,6 +480,324 @@ namespace AtkBatteryTray {
             lock (playerGate) {
                 disposed = true;
                 DisposeActivePlayerLocked();
+            }
+        }
+    }
+
+    internal enum TactileSoundId {
+        Click = 0,
+        CeramicDetent = 1,
+        MuteThud = 2,
+        GlassDrop = 3,
+        MechLock = 4
+    }
+
+    // Pure in-memory 16-bit mono PCM tactile micro-sound synthesizer (< 30 KB total across all 5 waveforms).
+    // Zero external .wav assets; auto-mutes under minimal mode, reduced motion, high contrast, or fullscreen apps/games.
+    internal sealed class TactileMicroSoundEngine : IDisposable {
+        internal const int SampleRate = 22050;
+        internal const short BitsPerSample = 16;
+        internal const short Channels = 1;
+        internal const int MaxTotalCachedBytes = 30720;
+
+        static readonly TactileSoundId[] AllIds = new[] {
+            TactileSoundId.Click,
+            TactileSoundId.CeramicDetent,
+            TactileSoundId.MuteThud,
+            TactileSoundId.GlassDrop,
+            TactileSoundId.MechLock
+        };
+
+        static readonly object CacheGate = new object();
+        static Dictionary<TactileSoundId, byte[]> cachedWavs;
+        static int totalCachedBytes;
+        static readonly TactileMicroSoundEngine SharedInstance = new TactileMicroSoundEngine();
+        static bool exitHooked;
+
+        readonly object playerGate = new object();
+        SoundPlayer activePlayer;
+        MemoryStream activeStream;
+        volatile bool disposed;
+
+        internal static Func<bool> FullscreenExclusiveDetectorOverride { get; set; }
+        internal static Action<TactileSoundId, byte[]> PlayObserverOverride { get; set; }
+
+        internal static TactileMicroSoundEngine Shared { get { return SharedInstance; } }
+
+        internal static int RequiredRank(TactileSoundId id) {
+            if (id == TactileSoundId.GlassDrop || id == TactileSoundId.MechLock) return SupporterEntitlements.RankFounder;
+            if (id == TactileSoundId.CeramicDetent || id == TactileSoundId.MuteThud) return SupporterEntitlements.RankCoffee;
+            return SupporterEntitlements.RankFree;
+        }
+
+        internal static string DisplayName(TactileSoundId id) {
+            switch (id) {
+                case TactileSoundId.CeramicDetent: return "博朗陶瓷拨盘棘轮"; // hygiene:allow-cjk
+                case TactileSoundId.MuteThud: return "静音键阻尼落音"; // hygiene:allow-cjk
+                case TactileSoundId.GlassDrop: return "水滴玻璃提示音"; // hygiene:allow-cjk
+                case TactileSoundId.MechLock: return "机械落锁大师音"; // hygiene:allow-cjk
+                default: return "基础轻触音"; // hygiene:allow-cjk
+            }
+        }
+
+        static void EnsureCache() {
+            if (cachedWavs != null) return;
+            lock (CacheGate) {
+                if (cachedWavs != null) return;
+                var map = new Dictionary<TactileSoundId, byte[]>(AllIds.Length);
+                int sum = 0;
+                for (int i = 0; i < AllIds.Length; i++) {
+                    byte[] wav = SynthesizeWav(AllIds[i]);
+                    map[AllIds[i]] = wav;
+                    sum += wav.Length;
+                }
+                cachedWavs = map;
+                totalCachedBytes = sum;
+                if (!exitHooked) {
+                    exitHooked = true;
+                    Application.ApplicationExit += delegate { SharedInstance.Dispose(); };
+                }
+            }
+        }
+
+        internal static int TotalCachedBytes {
+            get {
+                EnsureCache();
+                return totalCachedBytes;
+            }
+        }
+
+        internal static Dictionary<TactileSoundId, byte[]> GenerateAllBytes() {
+            EnsureCache();
+            var copy = new Dictionary<TactileSoundId, byte[]>(cachedWavs.Count);
+            foreach (var kv in cachedWavs) {
+                byte[] buf = new byte[kv.Value.Length];
+                Buffer.BlockCopy(kv.Value, 0, buf, 0, buf.Length);
+                copy[kv.Key] = buf;
+            }
+            return copy;
+        }
+
+        internal static byte[] GetWavBytes(TactileSoundId id) {
+            EnsureCache();
+            byte[] wav;
+            return cachedWavs.TryGetValue(id, out wav) ? wav : cachedWavs[TactileSoundId.Click];
+        }
+
+        static double DeterministicNoise(int index, uint seed) {
+            uint x = (uint)index * 374761393u + seed * 668265263u;
+            x = (x ^ (x >> 13)) * 1274126177u;
+            x ^= (x >> 16);
+            return ((x & 0xFFFFu) / 32767.5) - 1.0;
+        }
+
+        static byte[] SynthesizeWav(TactileSoundId id) {
+            int durationMs;
+            switch (id) {
+                case TactileSoundId.Click: durationMs = 38; break;
+                case TactileSoundId.CeramicDetent: durationMs = 62; break;
+                case TactileSoundId.MuteThud: durationMs = 95; break;
+                case TactileSoundId.GlassDrop: durationMs = 165; break;
+                case TactileSoundId.MechLock: durationMs = 125; break;
+                default: durationMs = 38; break;
+            }
+            int sampleCount = Math.Max(64, (SampleRate * durationMs) / 1000);
+            int dataBytes = sampleCount * 2;
+            byte[] wav = new byte[44 + dataBytes];
+
+            // Standard RIFF/WAVE 16-bit mono PCM header (44 bytes)
+            wav[0] = (byte)'R'; wav[1] = (byte)'I'; wav[2] = (byte)'F'; wav[3] = (byte)'F';
+            WriteInt32LE(wav, 4, 36 + dataBytes);
+            wav[8] = (byte)'W'; wav[9] = (byte)'A'; wav[10] = (byte)'V'; wav[11] = (byte)'E';
+            wav[12] = (byte)'f'; wav[13] = (byte)'m'; wav[14] = (byte)'t'; wav[15] = (byte)' ';
+            WriteInt32LE(wav, 16, 16); // PCM fmt chunk size
+            WriteInt16LE(wav, 20, 1);  // AudioFormat = 1 (PCM)
+            WriteInt16LE(wav, 22, Channels);
+            WriteInt32LE(wav, 24, SampleRate);
+            WriteInt32LE(wav, 28, SampleRate * Channels * (BitsPerSample / 8));
+            WriteInt16LE(wav, 32, (short)(Channels * (BitsPerSample / 8)));
+            WriteInt16LE(wav, 34, BitsPerSample);
+            wav[36] = (byte)'d'; wav[37] = (byte)'a'; wav[38] = (byte)'t'; wav[39] = (byte)'a';
+            WriteInt32LE(wav, 40, dataBytes);
+
+            double fadeOutSamples = Math.Max(16.0, SampleRate * 0.0025);
+            double phaseAcc = 0.0;
+
+            for (int i = 0; i < sampleCount; i++) {
+                double t = i / (double)SampleRate;
+                double s = 0.0;
+                if (id == TactileSoundId.Click) {
+                    // Crisp tactile switch click: dual-mode decaying sine + 2ms micro impulse
+                    double attack = Math.Min(1.0, t / 0.0008);
+                    double env = Math.Exp(-t * 115.0);
+                    double imp = Math.Exp(-t * 420.0) * DeterministicNoise(i, 11u) * 0.28;
+                    s = attack * ((Math.Sin(2.0 * Math.PI * 1850.0 * t) * 0.62
+                        + Math.Sin(2.0 * Math.PI * 3420.0 * t) * 0.28) * env + imp);
+                    s *= 0.62;
+                } else if (id == TactileSoundId.CeramicDetent) {
+                    // Braun ceramic dial ratchet: bright ceramic resonance + warm housing body + subtle 13ms double-tick
+                    double env1 = Math.Exp(-t * 88.0);
+                    double body = Math.Sin(2.0 * Math.PI * 960.0 * t) * Math.Exp(-t * 68.0) * 0.34;
+                    double ceramic = (Math.Sin(2.0 * Math.PI * 2920.0 * t) * 0.56
+                        + Math.Sin(2.0 * Math.PI * 5180.0 * t) * 0.24) * env1;
+                    double bounce = 0.0;
+                    if (t >= 0.013) {
+                        double tb = t - 0.013;
+                        bounce = Math.Sin(2.0 * Math.PI * 3350.0 * tb) * Math.Exp(-tb * 155.0) * 0.26;
+                    }
+                    double snap = Math.Exp(-t * 520.0) * DeterministicNoise(i, 29u) * 0.20;
+                    s = (body + ceramic + bounce + snap) * 0.66;
+                } else if (id == TactileSoundId.MuteThud) {
+                    // Braun mute key damped thud: downward pitch sweep membrane thump + muted housing click
+                    double freq = 78.0 + 128.0 * Math.Exp(-t * 52.0);
+                    phaseAcc += 2.0 * Math.PI * freq / SampleRate;
+                    double envLow = Math.Min(1.0, t / 0.0025) * Math.Exp(-t * 36.0);
+                    double thump = Math.Sin(phaseAcc) * envLow * 0.85;
+                    double shell = Math.Sin(2.0 * Math.PI * 430.0 * t) * Math.Exp(-t * 95.0) * 0.25;
+                    double tap = Math.Exp(-t * 320.0) * DeterministicNoise(i, 47u) * 0.14;
+                    s = (thump + shell + tap) * 0.72;
+                } else if (id == TactileSoundId.GlassDrop) {
+                    // Founder crystalline water-drop glass chime: rising droplet chirp + airy glass partials
+                    double dropFreq = 680.0 + 820.0 * (1.0 - Math.Exp(-t * 28.0));
+                    phaseAcc += 2.0 * Math.PI * dropFreq / SampleRate;
+                    double envDrop = Math.Min(1.0, t / 0.004) * Math.Exp(-t * 24.0);
+                    double envGlass = Math.Min(1.0, t / 0.002) * Math.Exp(-t * 17.0);
+                    double droplet = Math.Sin(phaseAcc) * envDrop * 0.56;
+                    double chime = (Math.Sin(2.0 * Math.PI * 2217.0 * t) * 0.34
+                        + Math.Sin(2.0 * Math.PI * 3520.0 * t) * 0.16) * envGlass;
+                    s = (droplet + chime) * 0.64;
+                } else {
+                    // Founder master mechanical lock: two-stage precision bolt detent (0ms + 38ms latch seat)
+                    double stage1 = (Math.Sin(2.0 * Math.PI * 2580.0 * t) * 0.50
+                        + Math.Sin(2.0 * Math.PI * 4420.0 * t) * 0.25
+                        + DeterministicNoise(i, 73u) * 0.22) * Math.Exp(-t * 120.0);
+                    double stage2 = 0.0;
+                    if (t >= 0.038) {
+                        double t2 = t - 0.038;
+                        double boltLow = Math.Sin(2.0 * Math.PI * 245.0 * t2) * Math.Exp(-t2 * 44.0) * 0.58;
+                        double boltMid = Math.Sin(2.0 * Math.PI * 1480.0 * t2) * Math.Exp(-t2 * 64.0) * 0.42;
+                        double boltHi = Math.Sin(2.0 * Math.PI * 3140.0 * t2) * Math.Exp(-t2 * 96.0) * 0.24;
+                        double boltClick = DeterministicNoise(i, 97u) * Math.Exp(-t2 * 380.0) * 0.24;
+                        stage2 = Math.Min(1.0, t2 / 0.0012) * (boltLow + boltMid + boltHi + boltClick);
+                    }
+                    s = (stage1 + stage2) * 0.66;
+                }
+
+                // Smooth tail fade-out prevents end-of-buffer DC click
+                int rem = sampleCount - 1 - i;
+                if (rem < fadeOutSamples) {
+                    s *= rem / fadeOutSamples;
+                }
+
+                double clamped = Math.Max(-0.98, Math.Min(0.98, s));
+                short pcm = (short)Math.Round(clamped * 32767.0);
+                WriteInt16LE(wav, 44 + i * 2, pcm);
+            }
+            return wav;
+        }
+
+        static void WriteInt32LE(byte[] buf, int offset, int value) {
+            buf[offset] = (byte)(value & 0xFF);
+            buf[offset + 1] = (byte)((value >> 8) & 0xFF);
+            buf[offset + 2] = (byte)((value >> 16) & 0xFF);
+            buf[offset + 3] = (byte)((value >> 24) & 0xFF);
+        }
+
+        static void WriteInt16LE(byte[] buf, int offset, short value) {
+            buf[offset] = (byte)(value & 0xFF);
+            buf[offset + 1] = (byte)((value >> 8) & 0xFF);
+        }
+
+        internal static bool IsFullscreenExclusiveActive() {
+            var ov = FullscreenExclusiveDetectorOverride;
+            if (ov != null) return ov();
+            try {
+                var snap = DesktopDisplayWatch.Capture(Screen.PrimaryScreen);
+                if (snap == null) return false;
+                if (snap.NotificationState == 2 || snap.NotificationState == 3 || snap.NotificationState == 4) return true;
+                var obs = DesktopDisplayWatch.Evaluate(snap);
+                return obs == DisplayObstruction.Fullscreen || obs == DisplayObstruction.UncertainFullscreen;
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("tactile_sound", "fs_detect_err:" + ex.GetType().Name);
+                return false;
+            }
+        }
+
+        internal static bool CanPlay(TactileSoundId id, AudioBindings pref, SupporterBadgeInfo badge, bool allowTrialExperience = true) {
+            if (pref == null || !pref.EnableMicroSounds) return false;
+            if (AudioBindings.NormalizeVisualTactileMode(pref.VisualTactileMode) == VisualTactilePolicy.ModeMinimal) return false;
+            if (!pref.EnableMicroAnimations) return false;
+            if (PopupPages.Reduced || VisualDesign.HighContrast) return false;
+            if (IsFullscreenExclusiveActive()) return false;
+            return VisualTactilePolicy.EffectiveRank(badge, allowTrialExperience) >= RequiredRank(id);
+        }
+
+        internal static bool TryPlay(TactileSoundId id, AudioBindings pref = null, SupporterBadgeInfo badge = null, bool allowTrialExperience = true) {
+            AudioBindings cur = pref ?? DeviceSettings.Current;
+            SupporterBadgeInfo curBadge = badge ?? (cur != null ? SupporterBadgeVerifier.ResolveActive(cur) : null);
+            return SharedInstance.PlayInternal(id, cur, curBadge, allowTrialExperience);
+        }
+
+        internal static bool TryPlayWithFallback(TactileSoundId preferred, TactileSoundId fallback, AudioBindings pref = null, SupporterBadgeInfo badge = null, bool allowTrialExperience = true) {
+            AudioBindings cur = pref ?? DeviceSettings.Current;
+            SupporterBadgeInfo curBadge = badge ?? (cur != null ? SupporterBadgeVerifier.ResolveActive(cur) : null);
+            if (CanPlay(preferred, cur, curBadge, allowTrialExperience)) {
+                return SharedInstance.PlayInternal(preferred, cur, curBadge, allowTrialExperience);
+            }
+            if (preferred != fallback && CanPlay(fallback, cur, curBadge, allowTrialExperience)) {
+                return SharedInstance.PlayInternal(fallback, cur, curBadge, allowTrialExperience);
+            }
+            return false;
+        }
+
+        internal bool PlayInternal(TactileSoundId id, AudioBindings pref, SupporterBadgeInfo badge, bool allowTrialExperience = true) {
+            if (disposed || !CanPlay(id, pref, badge, allowTrialExperience)) return false;
+            byte[] wav = GetWavBytes(id);
+            var observer = PlayObserverOverride;
+            if (observer != null) {
+                observer(id, wav);
+                return true;
+            }
+            try {
+                lock (playerGate) {
+                    if (disposed) return false;
+                    DisposeActiveLocked();
+                    var ms = new MemoryStream(wav, false);
+                    var sp = new SoundPlayer(ms);
+                    try {
+                        sp.Play();
+                        activePlayer = sp;
+                        activeStream = ms;
+                    } catch {
+                        sp.Dispose();
+                        ms.Dispose();
+                        throw;
+                    }
+                }
+                return true;
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("tactile_sound", "play_err:" + ex.GetType().Name);
+                return false;
+            }
+        }
+
+        void DisposeActiveLocked() {
+            if (activePlayer != null) {
+                try { activePlayer.Stop(); }
+                catch (Exception ex) { SafeDiagnostic.Transition("tactile_sound", "stop_err:" + ex.GetType().Name); }
+                activePlayer.Dispose();
+                activePlayer = null;
+            }
+            if (activeStream != null) {
+                activeStream.Dispose();
+                activeStream = null;
+            }
+        }
+
+        public void Dispose() {
+            lock (playerGate) {
+                disposed = true;
+                DisposeActiveLocked();
             }
         }
     }

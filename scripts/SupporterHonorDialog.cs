@@ -118,6 +118,9 @@ namespace AtkBatteryTray {
         readonly List<SparkParticle> particles = new List<SparkParticle>();
         readonly SpringChannel emblemPulse = new SpringChannel(0f, new SpringParams(520f, 0.56f, 0.002f, 0.01f));
         readonly SpringChannel colorMorphT = new SpringChannel(1f, new SpringParams(420f, 0.92f, 0.004f, 0.01f));
+        readonly SpringChannel tiltX = new SpringChannel(0f, SpringParams.CardTilt);
+        readonly SpringChannel tiltY = new SpringChannel(0f, SpringParams.CardTilt);
+        readonly SpringChannel focusGloss = new SpringChannel(0f, SpringParams.CardTilt);
         readonly Random rng = new Random();
 
         string activeStyle;
@@ -128,6 +131,7 @@ namespace AtkBatteryTray {
         int noteIndex;
         PointF pointerPos = new PointF(-1000f, -1000f);
         bool pointerInside;
+        bool isDialogFocused = true;
         float shimmerProgress;
         bool shimmerActive;
         float rippleProgress;
@@ -140,6 +144,65 @@ namespace AtkBatteryTray {
         internal string ActivePopupMode { get { return activePopupMode; } }
         internal int ActiveParticleCount { get { return particles.Count; } }
         internal bool IsAnimating { get { return motionHandle != null; } }
+        internal float CurrentTiltX { get { return tiltX.Value; } }
+        internal float CurrentTiltY { get { return tiltY.Value; } }
+        internal bool IsDialogFocused { get { return isDialogFocused; } }
+        internal int EffectiveHoloTierRank { get { return VisualTactilePolicy.HonorHoloTierRank(badge, true); } }
+
+        internal void SimulatePointerHover(float normX, float normY) {
+            float nx = Math.Max(-1f, Math.Min(1f, normX));
+            float ny = Math.Max(-1f, Math.Min(1f, normY));
+            float sc = ControlCenterTokens.ScaleFor(cardSurface, 1f);
+            float lw = Math.Max(40f, cardSurface.Width / sc);
+            float lh = Math.Max(40f, cardSurface.Height / sc);
+            pointerPos = new PointF((nx * 0.5f + 0.5f) * lw, (ny * 0.5f + 0.5f) * lh);
+            pointerInside = true;
+            UpdateParallaxTiltTarget(nx, ny);
+        }
+
+        internal void SimulatePointerLeave() {
+            pointerInside = false;
+            StopMotionImmediate(false);
+            if (!IsDisposed && cardSurface != null && !cardSurface.IsDisposed) cardSurface.Invalidate();
+        }
+
+        internal void SimulateFocusLost() {
+            isDialogFocused = false;
+            pointerInside = false;
+            StopMotionImmediate(true);
+            if (!IsDisposed && cardSurface != null && !cardSurface.IsDisposed) cardSurface.Invalidate();
+        }
+
+        void UpdateParallaxTiltTarget(float nx, float ny) {
+            if (!isDialogFocused || !pointerInside || !SharedMotionDriver.MotionEnabled) {
+                tiltX.Snap(0f);
+                tiltY.Snap(0f);
+                focusGloss.Snap(0f);
+                return;
+            }
+            bool anim = IsHandleCreated && Visible;
+            tiltX.SetTarget(nx, anim);
+            tiltY.SetTarget(ny, anim);
+            focusGloss.SetTarget(1f, anim);
+            if (!tiltX.Settled || !tiltY.Settled || !focusGloss.Settled) EnsureMotion();
+            if (!IsDisposed && cardSurface != null && !cardSurface.IsDisposed) cardSurface.Invalidate();
+        }
+
+        void StopMotionImmediate(bool clearCelebration) {
+            tiltX.Snap(0f);
+            tiltY.Snap(0f);
+            focusGloss.Snap(0f);
+            if (clearCelebration) {
+                particles.Clear();
+                emblemPulse.Snap(0f);
+                shimmerActive = false;
+                rippleActive = false;
+            }
+            if (motionHandle != null) {
+                SharedMotionDriver.Unsubscribe(motionHandle);
+                motionHandle = null;
+            }
+        }
 
         internal SupporterHonorDialog(
             ThemePalette palette,
@@ -292,13 +355,17 @@ namespace AtkBatteryTray {
             cardSurface.Paint += delegate(object sender, PaintEventArgs e) { PaintHonorCard(e.Graphics); };
             cardSurface.MouseMove += delegate(object sender, MouseEventArgs e) {
                 float sc = ControlCenterTokens.ScaleFor(cardSurface, 1f);
+                float lw = Math.Max(1f, cardSurface.Width / sc);
+                float lh = Math.Max(1f, cardSurface.Height / sc);
                 pointerPos = new PointF(e.X / sc, e.Y / sc);
-                if (!pointerInside) pointerInside = true;
-                cardSurface.Invalidate();
+                pointerInside = true;
+                float nx = Math.Max(-1f, Math.Min(1f, (pointerPos.X / lw - 0.5f) * 2f));
+                float ny = Math.Max(-1f, Math.Min(1f, (pointerPos.Y / lh - 0.5f) * 2f));
+                UpdateParallaxTiltTarget(nx, ny);
             };
             cardSurface.MouseLeave += delegate {
-                pointerInside = false;
-                cardSurface.Invalidate();
+                // 21-diffuse-pass guardrail: leaving card immediately halts parallax timer (0% idle CPU)
+                SimulatePointerLeave();
             };
             cardSurface.MouseUp += delegate(object sender, MouseEventArgs e) {
                 if (e.Button == MouseButtons.Left) {
@@ -721,7 +788,21 @@ namespace AtkBatteryTray {
             // instead of jumping down to the first focusable control inside the content.
             ActiveControl = closeBtn;
 
+            Activated += delegate {
+                isDialogFocused = true;
+            };
+
+            Deactivate += delegate {
+                // 21-diffuse-pass guardrail: losing focus immediately halts all timers (0% idle CPU)
+                SimulateFocusLost();
+            };
+
+            FormClosing += delegate {
+                SimulateFocusLost();
+            };
+
             Shown += delegate {
+                isDialogFocused = true;
                 if (SharedMotionDriver.MotionEnabled) {
                     shimmerProgress = 0f;
                     shimmerActive = true;
@@ -730,7 +811,7 @@ namespace AtkBatteryTray {
             };
 
             Disposed += delegate {
-                if (motionHandle != null) { SharedMotionDriver.Unsubscribe(motionHandle); motionHandle = null; }
+                StopMotionImmediate(true);
             };
 
             ConfigureLayout(root, buttons, delegate(int width) { return (int)Math.Round(474f * appliedRowScale); });
@@ -824,6 +905,7 @@ namespace AtkBatteryTray {
             if (anim) { colorMorphT.Snap(0f); colorMorphT.SetTarget(1f, true); }
             else { colorMorphT.Snap(1f); }
             TriggerCardCelebration(new PointF(60f, 94f));
+            TactileMicroSoundEngine.TryPlayWithFallback(TactileSoundId.MechLock, TactileSoundId.Click);
             if (headerBar != null && !headerBar.IsDisposed) headerBar.Invalidate();
             if (cardSurface.IsHandleCreated && !cardSurface.IsDisposed) cardSurface.Update();
             if (onStyleSelected != null) onStyleSelected(clean);
@@ -839,6 +921,7 @@ namespace AtkBatteryTray {
             if (anim) { colorMorphT.Snap(0f); colorMorphT.SetTarget(1f, true); }
             else { colorMorphT.Snap(1f); }
             TriggerCardCelebration(new PointF(240f, 94f));
+            TactileMicroSoundEngine.TryPlayWithFallback(TactileSoundId.MechLock, TactileSoundId.Click);
             ApplyThemeBorderColor();
             if (headerBar != null && !headerBar.IsDisposed) headerBar.Invalidate();
             Invalidate();
@@ -897,6 +980,7 @@ namespace AtkBatteryTray {
             shimmerActive = true;
             rippleProgress = 0f;
             rippleActive = true;
+            TactileMicroSoundEngine.TryPlayWithFallback(TactileSoundId.GlassDrop, TactileSoundId.Click);
             EnsureMotion();
             cardSurface.Invalidate();
         }
@@ -912,8 +996,8 @@ namespace AtkBatteryTray {
         void EnsureMotion() {
             if (motionHandle != null || IsDisposed) return;
             motionHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
-                if (IsDisposed || Disposing) { motionHandle = null; return false; }
-                bool alive = emblemPulse.Step(dt) | colorMorphT.Step(dt);
+                if (IsDisposed || Disposing || !isDialogFocused) { motionHandle = null; return false; }
+                bool alive = emblemPulse.Step(dt) | colorMorphT.Step(dt) | tiltX.Step(dt) | tiltY.Step(dt) | focusGloss.Step(dt);
                 for (int i = 0; i < tileHoverTs.Count; i++) {
                     if (tileHoverTs[i].Step(dt)) {
                         alive = true;
@@ -967,6 +1051,14 @@ namespace AtkBatteryTray {
 
             var cardRect = new RectangleF(2.5f, 2.5f, w - 5f, h - 7f);
             bool isFounder = badge != null && badge.IsFounder;
+            int holoRank = EffectiveHoloTierRank;
+            float parX = (isDialogFocused && SharedMotionDriver.MotionEnabled) ? (tiltX.Value * 3.8f) : 0f;
+            float parY = (isDialogFocused && SharedMotionDriver.MotionEnabled) ? (tiltY.Value * 2.6f) : 0f;
+            float glossLevel = (isDialogFocused && SharedMotionDriver.MotionEnabled) ? Math.Max(0f, Math.Min(1f, focusGloss.Value)) : 0f;
+            if (Math.Abs(parX) > 0.01f || Math.Abs(parY) > 0.01f) {
+                // 21-diffuse-pass subtle 3D parallax card perspective shift
+                g.TranslateTransform(parX * 0.45f, parY * 0.45f);
+            }
             string effTheme = SupporterBadgeVerifier.EffectiveCardTheme(activeCardTheme, badge);
             bool darkCard = dark || effTheme == "obsidian" || effTheme == "cyber";
 
@@ -1086,24 +1178,65 @@ namespace AtkBatteryTray {
                             g.FillPath(pgb, auraPath);
                         }
                     }
-                    if (pointerInside) {
+                    if (pointerInside && isDialogFocused) {
                         float relX = Math.Max(0f, Math.Min(1f, pointerPos.X / Math.Max(1f, w)));
-                        float holoX = -60f + relX * (w + 120f);
+                        float holoX = -60f + relX * (w + 120f) + parX * 6f;
                         var hPts = new[] {
                             new PointF(holoX - 55f, 0f),
                             new PointF(holoX + 35f, 0f),
                             new PointF(holoX - 35f, h),
                             new PointF(holoX - 125f, h)
                         };
-                        using (var hg = new LinearGradientBrush(new RectangleF(holoX - 125f, 0f, 160f, h),
-                            Color.FromArgb(0, 255, 255, 255), Color.FromArgb(darkCard ? 26 : 56, 255, 255, 255), 0f)) {
-                            hg.SetBlendTriangularShape(0.5f);
-                            g.FillPolygon(hg, hPts);
+                        if (holoRank >= SupporterEntitlements.RankFounder) {
+                            // Founder exclusive: 18K obsidian-gold crown holographic specular sweep
+                            int gA = (int)Math.Round((darkCard ? 66 : 86) * Math.Max(0.45f, glossLevel));
+                            using (var hg = new LinearGradientBrush(new RectangleF(holoX - 125f, 0f, 160f, h),
+                                Color.FromArgb(0, 255, 230, 163), Color.FromArgb(gA, 245, 158, 11), 0f)) {
+                                var hcb = new ColorBlend(5);
+                                hcb.Positions = new[] { 0f, 0.25f, 0.50f, 0.75f, 1f };
+                                hcb.Colors = new[] {
+                                    Color.FromArgb(0, 255, 230, 163),
+                                    Color.FromArgb(gA / 2, 255, 236, 179),
+                                    Color.FromArgb(gA, 255, 247, 219),
+                                    Color.FromArgb((int)(gA * 0.65f), 245, 158, 11),
+                                    Color.FromArgb(0, 217, 119, 6)
+                                };
+                                hg.InterpolationColors = hcb;
+                                g.FillPolygon(hg, hPts);
+                            }
+                            using (var crownRim = new Pen(Color.FromArgb((int)Math.Round(135 * Math.Max(0.4f, glossLevel)), 255, 224, 130), 1.2f)) {
+                                g.DrawLine(crownRim, cardRect.Left + 24f + parX * 2f, cardRect.Top + 1.5f, cardRect.Right - 24f + parX * 2f, cardRect.Top + 1.5f);
+                            }
+                        } else if (holoRank >= SupporterEntitlements.RankCoffee) {
+                            // Coffee tier: silver-gold dual-band holographic sheen
+                            int cA = (int)Math.Round((darkCard ? 52 : 72) * Math.Max(0.45f, glossLevel));
+                            using (var hg = new LinearGradientBrush(new RectangleF(holoX - 125f, 0f, 160f, h),
+                                Color.FromArgb(0, 226, 232, 240), Color.FromArgb(cA, 253, 230, 138), 0f)) {
+                                var hcb = new ColorBlend(5);
+                                hcb.Positions = new[] { 0f, 0.28f, 0.50f, 0.72f, 1f };
+                                hcb.Colors = new[] {
+                                    Color.FromArgb(0, 226, 232, 240),
+                                    Color.FromArgb(cA / 2, 226, 232, 240),
+                                    Color.FromArgb(cA, 255, 255, 255),
+                                    Color.FromArgb((int)(cA * 0.65f), 253, 230, 138),
+                                    Color.FromArgb(0, 253, 230, 138)
+                                };
+                                hg.InterpolationColors = hcb;
+                                g.FillPolygon(hg, hPts);
+                            }
+                        } else {
+                            using (var hg = new LinearGradientBrush(new RectangleF(holoX - 125f, 0f, 160f, h),
+                                Color.FromArgb(0, 255, 255, 255), Color.FromArgb(darkCard ? 26 : 56, 255, 255, 255), 0f)) {
+                                hg.SetBlendTriangularShape(0.5f);
+                                g.FillPolygon(hg, hPts);
+                            }
                         }
                         using (var spotPath = new GraphicsPath()) {
                             spotPath.AddEllipse(pointerPos.X - 110f, pointerPos.Y - 110f, 220f, 220f);
                             using (var pgb = new PathGradientBrush(spotPath)) {
-                                Color spotTint = darkCard ? Color.White : ThemePalette.Blend(Color.White, tone, 48);
+                                Color spotTint = holoRank >= SupporterEntitlements.RankFounder
+                                    ? Color.FromArgb(255, 240, 196)
+                                    : (darkCard ? Color.White : ThemePalette.Blend(Color.White, tone, 48));
                                 pgb.CenterColor = Color.FromArgb(darkCard ? 46 : 112, spotTint);
                                 pgb.SurroundColors = new[] { Color.FromArgb(0, spotTint) };
                                 g.FillPath(pgb, spotPath);
@@ -1140,9 +1273,9 @@ namespace AtkBatteryTray {
                     }
                 }
 
-                // Expanding dual ripple rings around medallion
-                float baseMedCenterX = 58f;
-                float baseMedCenterY = cardRect.Y + cardRect.Height * 0.5f - 4f;
+                // Expanding dual ripple rings around medallion (with parallax depth offset)
+                float baseMedCenterX = 58f + parX * 0.9f;
+                float baseMedCenterY = cardRect.Y + cardRect.Height * 0.5f - 4f + parY * 0.9f;
                 if (rippleActive && rippleProgress > 0f && rippleProgress < 1f && !VisualDesign.HighContrast) {
                     float ease = 1f - (1f - rippleProgress) * (1f - rippleProgress);
                     for (int ri = 0; ri < 2; ri++) {

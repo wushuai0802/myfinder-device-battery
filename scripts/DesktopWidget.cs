@@ -636,7 +636,7 @@ namespace AtkBatteryTray {
             Paint(g, logicalSize, entries, palette, dark, cfg, expanded, edgeStripMode, hiddenEdgeTab, null, hit, false);
         }
 
-        internal static void Paint(Graphics g, SizeF logicalSize, List<DesktopWidgetEntry> entries, ThemePalette palette, bool dark, DesktopWidgetSettings cfg, bool expanded, bool edgeStripMode, bool hiddenEdgeTab, DesktopWidgetAudioState audio, DesktopWidgetExpandedHit hoverHit, bool tempUnlocked = false, BackdropSample backdrop = null, string semanticColorMode = null, DesktopWidgetMicroAnimState microAnim = null, long animNowMs = 0) {
+        internal static void Paint(Graphics g, SizeF logicalSize, List<DesktopWidgetEntry> entries, ThemePalette palette, bool dark, DesktopWidgetSettings cfg, bool expanded, bool edgeStripMode, bool hiddenEdgeTab, DesktopWidgetAudioState audio, DesktopWidgetExpandedHit hoverHit, bool tempUnlocked = false, BackdropSample backdrop = null, string semanticColorMode = null, DesktopWidgetMicroAnimState microAnim = null, long animNowMs = 0, float micMutePressSink = 0f) {
             if (hiddenEdgeTab) {
                 string edge = DesktopWidgetGeometry.NormalizeEdge(cfg != null ? cfg.DockEdge : "right");
                 string hiddenStyle = DesktopWidgetGeometry.NormalizeHiddenStyle(cfg != null ? cfg.HiddenStyle : "handle");
@@ -654,7 +654,7 @@ namespace AtkBatteryTray {
                 using (var clipPath = VisualDesign.RoundRect(clipRect.X, clipRect.Y, clipRect.Width, clipRect.Height, Math.Max(2f, clipRadius))) {
                     g.SetClip(clipPath, CombineMode.Intersect);
                     if (expanded) {
-                        PaintExpanded(g, logicalSize, entries, audio, palette, dark, hoverHit, bgOpacity, cfg, backdrop, semMode, microAnim, animNowMs);
+                        PaintExpanded(g, logicalSize, entries, audio, palette, dark, hoverHit, bgOpacity, cfg, backdrop, semMode, microAnim, animNowMs, micMutePressSink);
                     } else {
                         string style = edgeStripMode ? "strip" : DesktopWidgetGeometry.NormalizeStyle(cfg != null ? cfg.Style : "capsule");
                         if (style == "rings") PaintRings(g, logicalSize, entries, palette, dark, cfg, bgOpacity, clickThrough, tempUnlocked, backdrop, semMode, microAnim, animNowMs);
@@ -1050,27 +1050,50 @@ namespace AtkBatteryTray {
             }
         }
 
-        static void DrawRingMicroOverlay(Graphics g, RectangleF ring, DesktopWidgetMicroAnimKind kind, float progress, Color level, Color accent, bool dark) {
+        static void DrawRingMicroOverlay(Graphics g, RectangleF ring, DesktopWidgetMicroAnimKind kind, float progress, Color level, Color accent, bool dark, double nowMs = 0.0) {
             if (kind == DesktopWidgetMicroAnimKind.None || VisualDesign.HighContrast) return;
+            var pref = DeviceSettings.Current;
+            var badge = pref != null ? SupporterBadgeVerifier.ResolveActive(pref) : null;
+            string effMode = VisualTactilePolicy.ResolveEffectiveMode(pref, badge, true);
+            if (effMode == VisualTactilePolicy.ModeMinimal) return;
             float fade = (float)Math.Sin(Math.PI * Math.Max(0f, Math.Min(1f, progress)));
             if (fade <= 0.02f) return;
             if (kind == DesktopWidgetMicroAnimKind.ChargingStarted) {
                 float sweepAngle = -90f + progress * 360f;
                 int a = (int)Math.Round(215 * fade);
                 var outer = RectangleF.Inflate(ring, 1.5f, 1.5f);
+                if (VisualTactilePolicy.CanUseChargingPulse(badge, true)) {
+                    MicroAnimationEngine.DrawSupporterChargePulse(g, ring, nowMs, level, fade);
+                }
                 using (var pen = new Pen(Color.FromArgb(a, level), 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
                     g.DrawArc(pen, outer, sweepAngle, 110f);
                 }
+                if (effMode == VisualTactilePolicy.ModeVivid && VisualTactilePolicy.CanUseChargingParticles(badge, true)) {
+                    float cx = ring.X + ring.Width / 2f;
+                    float cy = ring.Y + ring.Height / 2f;
+                    float rad = Math.Max(4f, ring.Width / 2f + 2.2f);
+                    for (int mi = 0; mi < 3; mi++) {
+                        double ang = ((nowMs * 0.0045) + mi * 2.094) % (Math.PI * 2.0);
+                        float mx = cx + (float)(Math.Cos(ang) * rad);
+                        float my = cy + (float)(Math.Sin(ang) * rad);
+                        using (var br = new SolidBrush(Color.FromArgb((int)Math.Round(210 * fade), level))) {
+                            g.FillEllipse(br, mx - 1.3f, my - 1.3f, 2.6f, 2.6f);
+                        }
+                    }
+                }
             } else if (kind == DesktopWidgetMicroAnimKind.BatteryFull) {
+                if (effMode == VisualTactilePolicy.ModeVivid && VisualTactilePolicy.CanUseFounderFullChargeFireworks(badge, true)) {
+                    MicroAnimationEngine.DrawFounderGoldFireworks(g, ring.X + ring.Width / 2f, ring.Y + ring.Height / 2f, Math.Max(8f, ring.Width * 0.65f), progress, fade);
+                }
                 int a = (int)Math.Round(235 * fade);
-                float badge = Math.Max(9f, Math.Min(12f, ring.Width * 0.45f));
-                var br = new RectangleF(ring.Right - badge * 0.72f, ring.Top - badge * 0.22f, badge, badge);
+                float badgeSz = Math.Max(9f, Math.Min(12f, ring.Width * 0.45f));
+                var br = new RectangleF(ring.Right - badgeSz * 0.72f, ring.Top - badgeSz * 0.22f, badgeSz, badgeSz);
                 using (var bg = new SolidBrush(Color.FromArgb(a, level))) g.FillEllipse(bg, br);
                 using (var cp = new Pen(Color.FromArgb(a, Color.White), 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) {
                     g.DrawLines(cp, new[] {
-                        new PointF(br.X + badge * 0.25f, br.Y + badge * 0.52f),
-                        new PointF(br.X + badge * 0.44f, br.Y + badge * 0.70f),
-                        new PointF(br.X + badge * 0.76f, br.Y + badge * 0.34f)
+                        new PointF(br.X + badgeSz * 0.25f, br.Y + badgeSz * 0.52f),
+                        new PointF(br.X + badgeSz * 0.44f, br.Y + badgeSz * 0.70f),
+                        new PointF(br.X + badgeSz * 0.76f, br.Y + badgeSz * 0.34f)
                     });
                 }
             } else {
@@ -1136,7 +1159,7 @@ namespace AtkBatteryTray {
                 }
                 DesktopWidgetMicroAnimKind evKind; float evProg;
                 if (microAnim != null && microAnim.TryGet(e.Id, animNowMs, out evKind, out evProg)) {
-                    DrawRingMicroOverlay(g, ring, evKind, evProg, level, palette.Accent, lightText);
+                    DrawRingMicroOverlay(g, ring, evKind, evProg, level, palette.Accent, lightText, animNowMs);
                 }
                 float symSize = Math.Min(VisualDesign.LargeFont ? 11f : 10f, Math.Max(4f, ringSize * 0.5f));
                 DrawContrastSymbol(g, ControlCenterTokens.SymbolForKind(e.Kind), new RectangleF(ring.X + (ring.Width - symSize) / 2f, ring.Y + (ring.Height - symSize) / 2f, symSize, symSize), charging || sem.Low ? level : inkFg, useHalo, halo, e.Id, !e.Fresh);
@@ -1198,7 +1221,7 @@ namespace AtkBatteryTray {
                 }
                 DesktopWidgetMicroAnimKind evKind; float evProg;
                 if (microAnim != null && microAnim.TryGet(e.Id, animNowMs, out evKind, out evProg)) {
-                    DrawRingMicroOverlay(g, ring, evKind, evProg, level, palette.Accent, lightText);
+                    DrawRingMicroOverlay(g, ring, evKind, evProg, level, palette.Accent, lightText, animNowMs);
                 }
                 string digits = e.Percent.HasValue ? e.Percent.Value.ToString() : "--";
                 float ringDigitPx = digits.Length >= 3 ? (VisualDesign.LargeFont ? 10.5f : 9.5f) : (VisualDesign.LargeFont ? 12f : 10.5f);
@@ -1314,7 +1337,7 @@ namespace AtkBatteryTray {
             }
         }
 
-        static void PaintExpanded(Graphics g, SizeF size, List<DesktopWidgetEntry> entries, DesktopWidgetAudioState audio, ThemePalette palette, bool dark, DesktopWidgetExpandedHit hoverHit, int bgOpacity, DesktopWidgetSettings cfg, BackdropSample backdrop, string semanticMode, DesktopWidgetMicroAnimState microAnim, long animNowMs) {
+        static void PaintExpanded(Graphics g, SizeF size, List<DesktopWidgetEntry> entries, DesktopWidgetAudioState audio, ThemePalette palette, bool dark, DesktopWidgetExpandedHit hoverHit, int bgOpacity, DesktopWidgetSettings cfg, BackdropSample backdrop, string semanticMode, DesktopWidgetMicroAnimState microAnim, long animNowMs, float micMutePressSink = 0f) {
             PaintSurface(g, size, 12f, palette, dark, bgOpacity, false, false, cfg, backdrop, true);
             if (size.Width < 140f || size.Height < 64f) return;
             var layout = DesktopWidgetExpandedLayout.Build(entries, audio, VisualDesign.LargeFont);
@@ -1357,7 +1380,7 @@ namespace AtkBatteryTray {
                     }
                     CompactRenderer.DrawDeviceIcon(g, e.Id, ControlCenterTokens.SymbolForKind(e.Kind), new RectangleF(tile.X + 6, tile.Y + 6, 16, 16), charging ? boltColor : (sem.Low ? level : palette.Foreground), !e.Fresh, true);
                     if (hasMicroEv && evKind == DesktopWidgetMicroAnimKind.BatteryFull && !VisualDesign.HighContrast) {
-                        DrawRingMicroOverlay(g, tile, evKind, evProg, boltColor, palette.Accent, dark);
+                        DrawRingMicroOverlay(g, tile, evKind, evProg, boltColor, palette.Accent, dark, animNowMs);
                     }
 
                     float nameW = Math.Max(16f, rowRect.Width - (charging ? 114 : 104));
@@ -1426,16 +1449,23 @@ namespace AtkBatteryTray {
                 if (!layout.MicMuteRect.IsEmpty && audio.MicrophoneAvailable) {
                     bool muted = audio.MicrophoneMuted == true;
                     bool micHovered = hoverHit.Kind == DesktopWidgetExpandedHitKind.MicMute;
+                    float sinkPx = Math.Max(0f, Math.Min(2.0f, micMutePressSink));
+                    var micWell = layout.MicMuteRect;
+                    var micCap = new RectangleF(micWell.X, micWell.Y + sinkPx, micWell.Width, Math.Max(8f, micWell.Height - sinkPx * 0.35f));
                     Color lowRed = ThemePalette.LevelColor(5, dark);
                     Color micBg = muted
                         ? (VisualDesign.HighContrast ? palette.Selected : Color.FromArgb(dark ? 54 : 34, lowRed))
                         : (micHovered ? palette.RaisedSurface : palette.Track);
+                    if (!VisualDesign.HighContrast && sinkPx > 0.1f) {
+                        CompactRenderer.Fill(g, micWell, Color.FromArgb(dark ? 90 : 42, Color.Black), 6f);
+                        micBg = ThemePalette.Blend(micBg, Color.Black, (int)Math.Round(16 * (sinkPx / 2.0f)));
+                    }
                     Color micBorder = muted ? lowRed : (micHovered ? palette.Accent : Color.FromArgb(dark ? 65 : 55, palette.Border));
                     Color micFg = muted ? (VisualDesign.HighContrast ? palette.SelectedForeground : lowRed) : (micHovered ? palette.Foreground : palette.Muted);
-                    CompactRenderer.Fill(g, layout.MicMuteRect, micBg, 6f);
-                    using (var path = VisualDesign.RoundRect(layout.MicMuteRect.X, layout.MicMuteRect.Y, layout.MicMuteRect.Width, layout.MicMuteRect.Height, 6f))
+                    CompactRenderer.Fill(g, micCap, micBg, 6f);
+                    using (var path = VisualDesign.RoundRect(micCap.X, micCap.Y, micCap.Width, micCap.Height, 6f))
                     using (var pen = new Pen(micBorder, 1f)) g.DrawPath(pen, path);
-                    CompactRenderer.DrawLabel(g, muted ? "静" : "麦", layout.MicMuteRect, VisualDesign.LargeFont ? 11.5f : 10.5f, muted, micFg, StringAlignment.Center);
+                    CompactRenderer.DrawLabel(g, muted ? "静" : "麦", micCap, VisualDesign.LargeFont ? 11.5f : 10.5f, muted, micFg, StringAlignment.Center);
                 }
                 if (!layout.AudioMixerRect.IsEmpty) {
                     bool mixerHovered = hoverHit.Kind == DesktopWidgetExpandedHitKind.AudioMixer;
@@ -1562,6 +1592,8 @@ namespace AtkBatteryTray {
         int startupSettleStep;
 
         bool expanded, hovered, dragging, dragMoved, disposed;
+        bool isFullscreenFrozen;
+        readonly SpringChannel micMutePressDepth = new SpringChannel(0f, SpringParams.BraunDetent);
         bool autoHiddenOnEdge;
         bool effectiveClickThrough;
         bool tempUnlockActive;
@@ -2195,12 +2227,26 @@ namespace AtkBatteryTray {
 
         bool MicroAnimationsEnabled {
             get {
+                if (isFullscreenFrozen || visibilityMode == WidgetVisibilityMode.Hidden) return false;
                 var pref = DeviceSettings.Current;
-                return pref != null && pref.EnableMicroAnimations && !PopupPages.Reduced && !VisualDesign.HighContrast;
+                var badge = pref != null ? SupporterBadgeVerifier.ResolveActive(pref) : null;
+                string effMode = VisualTactilePolicy.ResolveEffectiveMode(pref, badge, true);
+                return effMode != VisualTactilePolicy.ModeMinimal && !PopupPages.Reduced && !VisualDesign.HighContrast;
             }
         }
 
         internal bool MicroAnimTimerRunning { get { return microAnimMotionHandle != null; } }
+        internal bool IsMicroAnimationFrozen { get { return isFullscreenFrozen || visibilityMode == WidgetVisibilityMode.Hidden || !MicroAnimationsEnabled; } }
+
+        internal void ApplyFullscreenFreezeForTest(bool frozen) {
+            isFullscreenFrozen = frozen;
+            if (frozen) {
+                StopAnimation();
+                StopMicroAnimation();
+                microAnim.Clear();
+                micMutePressDepth.Snap(0f);
+            }
+        }
 
         internal void NotifyFirstAdapted(string deviceId) {
             if (disposed || IsDisposed || String.IsNullOrEmpty(deviceId)) return;
@@ -2237,11 +2283,13 @@ namespace AtkBatteryTray {
                 return false;
             }
             bool stillActive = microAnim.Prune(microAnimClock.ElapsedMilliseconds);
-            if (!stillActive) {
+            bool muteBounceActive = micMutePressDepth.Step(0.016f);
+            bool keep = stillActive || muteBounceActive;
+            if (!keep) {
                 microAnimMotionHandle = null;
             }
             if (!animating) RenderNow(true);
-            return stillActive;
+            return keep;
         }
 
         void ComputeTargetState(out DesktopWidgetSettings cfg, out bool dark, out ThemePalette palette, out bool hiddenTab, out bool stripMode, out Rectangle workArea, out Size targetLogical, out Point targetPos, out byte targetAlpha) {
@@ -2278,7 +2326,7 @@ namespace AtkBatteryTray {
             DesktopWidgetSettings cfg; bool dark, hiddenTab, stripMode; ThemePalette palette; Rectangle workArea; Size targetLogical; Point targetPos; byte targetAlpha;
             ComputeTargetState(out cfg, out dark, out palette, out hiddenTab, out stripMode, out workArea, out targetLogical, out targetPos, out targetAlpha);
 
-            if (!hasCommittedFrame || dragging || DeviceSettings.Current.ReducedMotion || durationMs <= 0 ||
+            if (!hasCommittedFrame || dragging || !SharedMotionDriver.MotionEnabled || isFullscreenFrozen || durationMs <= 0 ||
                 (currentPhysicalPos == targetPos && logicalSize == targetLogical && currentAlpha == targetAlpha)) {
                 StopAnimation();
                 RenderNow(true);
@@ -2449,11 +2497,27 @@ namespace AtkBatteryTray {
             var screen = ResolveTargetScreen(cfg);
             var snap = DesktopDisplayWatch.Capture(screen);
             var obs = DesktopDisplayWatch.Evaluate(snap);
+            bool nowFullscreen = obs == DisplayObstruction.Fullscreen || obs == DisplayObstruction.UncertainFullscreen;
+            if (nowFullscreen != isFullscreenFrozen) {
+                isFullscreenFrozen = nowFullscreen;
+                if (isFullscreenFrozen) {
+                    // 100% freeze all animations/particles on fullscreen exclusive detection (0% CPU)
+                    StopAnimation();
+                    StopMicroAnimation();
+                    microAnim.Clear();
+                    micMutePressDepth.Snap(0f);
+                }
+            }
             var nextMode = DesktopDisplayWatch.ResolveMode(obs, cfg.FullscreenPolicy, cfg.CompactOnMaximized);
             compactedByMaximized = nextMode == WidgetVisibilityMode.EdgeStrip && obs == DisplayObstruction.Maximized && cfg.CompactOnMaximized;
             if (initialEvaluation) {
                 visibilityMode = nextMode;
                 if (visibilityMode == WidgetVisibilityMode.Hidden || visibilityMode == WidgetVisibilityMode.EdgeStrip) expanded = false;
+                if (visibilityMode == WidgetVisibilityMode.Hidden) {
+                    StopAnimation();
+                    StopMicroAnimation();
+                    microAnim.Clear();
+                }
                 return;
             }
             if (nextMode != visibilityMode) {
@@ -2461,6 +2525,8 @@ namespace AtkBatteryTray {
                 visibilityMode = nextMode;
                 if (visibilityMode == WidgetVisibilityMode.Hidden) {
                     StopAnimation();
+                    StopMicroAnimation();
+                    microAnim.Clear();
                     expanded = false;
                     if (Visible) Hide();
                     return;
@@ -2510,7 +2576,7 @@ namespace AtkBatteryTray {
             long nowMs = microAnimClock.ElapsedMilliseconds;
             var animState = microAnim.HasActive ? microAnim : null;
             surface.Commit(Handle, physPos, targetLogical, currentDpiScale, alpha, delegate(Graphics g, SizeF sz) {
-                DesktopWidgetRenderer.Paint(g, sz, cachedEntries, palette, dark, cfg, expanded, stripMode, hiddenTab, cachedAudio, hoverHit, tempUnlockActive, currentBackdrop, semMode, animState, nowMs);
+                DesktopWidgetRenderer.Paint(g, sz, cachedEntries, palette, dark, cfg, expanded, stripMode, hiddenTab, cachedAudio, hoverHit, tempUnlockActive, currentBackdrop, semMode, animState, nowMs, micMutePressDepth.Value * 1.8f);
             });
             logicalSize = targetLogical;
             currentPhysicalPos = physPos;
@@ -2785,23 +2851,32 @@ namespace AtkBatteryTray {
             switch (hit.Kind) {
                 case DesktopWidgetExpandedHitKind.DpiStage:
                     if (hit.RowIndex >= 0 && hit.RowIndex < cachedEntries.Count) {
+                        TactileMicroSoundEngine.TryPlayWithFallback(TactileSoundId.CeramicDetent, TactileSoundId.Click);
                         TriggerDpiSwitch(cachedEntries[hit.RowIndex], hit.StageIndex);
                     }
                     return;
                 case DesktopWidgetExpandedHitKind.AudioSpeaker:
                     if (cachedAudio != null && cachedAudio.SpeakerAvailable) {
+                        TactileMicroSoundEngine.TryPlay(TactileSoundId.Click);
                         owner.SelectAudioOutput("speaker");
                         RenderNow(true);
                     }
                     return;
                 case DesktopWidgetExpandedHitKind.AudioHeadset:
                     if (cachedAudio != null && cachedAudio.HeadsetAvailable) {
+                        TactileMicroSoundEngine.TryPlay(TactileSoundId.Click);
                         owner.SelectAudioOutput("headset");
                         RenderNow(true);
                     }
                     return;
                 case DesktopWidgetExpandedHitKind.MicMute:
                     if (cachedAudio != null && cachedAudio.MicrophoneAvailable) {
+                        TactileMicroSoundEngine.TryPlayWithFallback(TactileSoundId.MuteThud, TactileSoundId.Click);
+                        if (MicroAnimationsEnabled) {
+                            micMutePressDepth.Snap(1f);
+                            micMutePressDepth.SetTarget(0f, true);
+                            StartMicroAnimMotion();
+                        }
                         owner.ToggleMicrophoneMute();
                         RenderNow(true);
                     }
