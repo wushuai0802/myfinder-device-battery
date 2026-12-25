@@ -440,6 +440,11 @@ static class LocalApiTests {
                 "api-session.json never stores supporter unlock flags or memory tickets on disk");
 
             // 2. BuildSupporterSessionJson transitions cleanly between free and active 5-minute trial
+            string prevTrialPath = SupporterTrialManager.TrialFilePathOverride;
+            var prevTrialClock = SupporterTrialManager.UtcNowProvider;
+            string trialTmpPath = Path.Combine(output, "trial-ticket-" + Guid.NewGuid().ToString("N") + ".dat");
+            SupporterTrialManager.TrialFilePathOverride = trialTmpPath;
+            SupporterTrialManager.UtcNowProvider = delegate { return new DateTime(2026, 12, 25, 4, 0, 0, DateTimeKind.Utc); };
             SupporterTrialManager.ResetMemoryAnchorsForTests();
             try {
                 string freeKey;
@@ -457,6 +462,9 @@ static class LocalApiTests {
                 Check(trialKey != freeKey, "supporter state key changes between free and trial so SSE pushes immediately");
             } finally {
                 SupporterTrialManager.ResetMemoryAnchorsForTests();
+                SupporterTrialManager.TrialFilePathOverride = prevTrialPath;
+                SupporterTrialManager.UtcNowProvider = prevTrialClock;
+                try { if (File.Exists(trialTmpPath)) File.Delete(trialTmpPath); } catch (IOException) { SafeDiagnostic.Transition("local_api_tests", "trial_cleanup_io"); }
             }
 
             srv.Stop();

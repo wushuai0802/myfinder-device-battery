@@ -1144,13 +1144,16 @@ namespace AtkBatteryTray {
                 string txt = e.Percent.HasValue ? (e.Percent.Value + "%") : "--";
                 float labelX = ring.Right + 3f;
                 float labelW = Math.Max(12f, itemW - ringSize - 8f);
-                if (charging && labelW >= 24f) {
-                    float boltW = 8f;
-                    float boltH = 9.5f;
-                    DrawContrastSymbol(g, "bolt", new RectangleF(labelX, (size.Height - boltH) / 2f, boltW, boltH), level, useHalo, halo);
-                    float chgFont = txt.Length >= 4 ? (VisualDesign.LargeFont ? 11.5f : 10.5f) : (VisualDesign.LargeFont ? 12.5f : 11.5f);
-                    DrawContrastLabel(g, txt, new RectangleF(labelX + boltW, 0, Math.Max(12f, labelW - boltW), size.Height), chgFont, true, sem.Text, StringAlignment.Center, useHalo, halo, StringTrimming.None);
-                } else {
+            var effMode = MicroAnimationEngine.NormalizeSemanticMode(semanticMode);
+            var boltCol = VisualDesign.HighContrast ? SystemColors.WindowText : ThemePalette.Current(lightText).Charging;
+            if (charging && labelW >= 24f) {
+                float boltW = 8f;
+                float boltH = 9.5f;
+                DrawContrastSymbol(g, "bolt", new RectangleF(labelX, (size.Height - boltH) / 2f, boltW, boltH), boltCol, useHalo, halo);
+                var chgPctCol = e.Percent.HasValue && effMode != "mono" ? ThemePalette.LevelColor(e.Percent.Value, lightText) : sem.Text;
+                float chgFont = txt.Length >= 4 ? (VisualDesign.LargeFont ? 11.5f : 10.5f) : (VisualDesign.LargeFont ? 12.5f : 11.5f);
+                DrawContrastLabel(g, txt, new RectangleF(labelX + boltW, 0, Math.Max(12f, labelW - boltW), size.Height), chgFont, true, chgPctCol, StringAlignment.Center, useHalo, halo, StringTrimming.None);
+            } else {
                     float pctFont = txt.Length >= 4 ? (VisualDesign.LargeFont ? 12f : 11.2f) : (VisualDesign.LargeFont ? 13f : 12f);
                     DrawContrastLabel(g, txt, new RectangleF(labelX, 0, labelW, size.Height), pctFont, true, charging || sem.Low ? sem.Text : inkFg, StringAlignment.Center, useHalo, halo, StringTrimming.None);
                 }
@@ -1336,37 +1339,40 @@ namespace AtkBatteryTray {
                     }
                     bool charging = e.Fresh && e.Charging;
                     var sem = MicroAnimationEngine.ResolveSemantics(e.Percent, e.Fresh, charging, semanticMode, flatPal, dark, e.WarningThreshold, e.CriticalThreshold);
-                    Color level = VisualDesign.HighContrast ? SystemColors.WindowText : sem.Gauge;
+                    bool useTrueLevel = charging && e.Percent.HasValue && !VisualDesign.HighContrast && MicroAnimationEngine.NormalizeSemanticMode(semanticMode) != "mono";
+                    Color boltColor = VisualDesign.HighContrast ? SystemColors.WindowText : ThemePalette.Current(dark).Charging;
+                    Color level = VisualDesign.HighContrast ? SystemColors.WindowText : (useTrueLevel ? ThemePalette.LevelColor(e.Percent.Value, dark) : sem.Gauge);
+                    Color pctColor = VisualDesign.HighContrast ? SystemColors.WindowText : (useTrueLevel ? ThemePalette.LevelColor(e.Percent.Value, dark) : sem.Text);
                     DesktopWidgetMicroAnimKind evKind = DesktopWidgetMicroAnimKind.None; float evProg = 0f;
                     bool hasMicroEv = microAnim != null && microAnim.TryGet(e.Id, animNowMs, out evKind, out evProg);
                     var tile = new RectangleF(rowRect.X + 6, rowRect.Y + (baseRowH - 2 - 28) / 2f, 28, 28);
-                    CompactRenderer.Fill(g, tile, charging && !VisualDesign.HighContrast ? ThemePalette.Blend(palette.RaisedSurface, level, dark ? 24 : 16) : palette.RaisedSurface, 7f);
+                    CompactRenderer.Fill(g, tile, charging && !VisualDesign.HighContrast ? ThemePalette.Blend(palette.RaisedSurface, boltColor, dark ? 24 : 16) : palette.RaisedSurface, 7f);
                     if (hasMicroEv && !VisualDesign.HighContrast) {
                         int ma = (int)Math.Round(195 * Math.Sin(Math.PI * evProg));
                         if (ma > 4) {
-                            Color mc = evKind == DesktopWidgetMicroAnimKind.FirstAdapted ? palette.Accent : level;
+                            Color mc = evKind == DesktopWidgetMicroAnimKind.FirstAdapted ? palette.Accent : boltColor;
                             using (var tp = VisualDesign.RoundRect(tile.X, tile.Y, tile.Width, tile.Height, 7f))
                             using (var pen = new Pen(Color.FromArgb(ma, mc), 1.4f)) g.DrawPath(pen, tp);
                         }
                     }
-                    CompactRenderer.DrawDeviceIcon(g, e.Id, ControlCenterTokens.SymbolForKind(e.Kind), new RectangleF(tile.X + 6, tile.Y + 6, 16, 16), charging || sem.Low ? level : palette.Foreground, !e.Fresh, true);
+                    CompactRenderer.DrawDeviceIcon(g, e.Id, ControlCenterTokens.SymbolForKind(e.Kind), new RectangleF(tile.X + 6, tile.Y + 6, 16, 16), charging ? boltColor : (sem.Low ? level : palette.Foreground), !e.Fresh, true);
                     if (hasMicroEv && evKind == DesktopWidgetMicroAnimKind.BatteryFull && !VisualDesign.HighContrast) {
-                        DrawRingMicroOverlay(g, tile, evKind, evProg, level, palette.Accent, dark);
+                        DrawRingMicroOverlay(g, tile, evKind, evProg, boltColor, palette.Accent, dark);
                     }
 
                     float nameW = Math.Max(16f, rowRect.Width - (charging ? 114 : 104));
                     CompactRenderer.DrawLabel(g, e.Name, new RectangleF(tile.Right + 8, rowRect.Y + 5, nameW, 18), 12.5f, true, palette.Foreground, StringAlignment.Near);
-                    CompactRenderer.DrawLabel(g, e.Subtitle ?? "", new RectangleF(tile.Right + 8, rowRect.Y + 23, nameW, 16), 10.5f, charging, charging ? level : palette.Muted, StringAlignment.Near);
+                    CompactRenderer.DrawLabel(g, e.Subtitle ?? "", new RectangleF(tile.Right + 8, rowRect.Y + 23, nameW, 16), 10.5f, charging, charging ? boltColor : palette.Muted, StringAlignment.Near);
 
                     string pct = e.Percent.HasValue ? e.Percent.Value + "%" : "—";
                     if (charging) {
                         float pctW = pct.Length >= 4 ? 38f : (pct.Length == 3 ? 31f : 23f);
-                        MicroAnimationEngine.DrawFlatBolt(g, rowRect.Right - 8 - pctW - 5.5f, rowRect.Y + 14f, 9.5f, level);
+                        MicroAnimationEngine.DrawFlatBolt(g, rowRect.Right - 8 - pctW - 5.5f, rowRect.Y + 14f, 9.5f, boltColor);
                     }
                     if (flatStyle == "matrix") {
-                        MicroAnimationEngine.DrawMonospaceLabel(g, pct, new RectangleF(rowRect.Right - 62, rowRect.Y + 5, 54, 19), 13.5f, true, VisualDesign.HighContrast ? SystemColors.WindowText : sem.Text, StringAlignment.Far);
+                        MicroAnimationEngine.DrawMonospaceLabel(g, pct, new RectangleF(rowRect.Right - 62, rowRect.Y + 5, 54, 19), 13.5f, true, pctColor, StringAlignment.Far);
                     } else {
-                        CompactRenderer.DrawLabel(g, pct, new RectangleF(rowRect.Right - 62, rowRect.Y + 5, 54, 19), 14f, true, VisualDesign.HighContrast ? SystemColors.WindowText : sem.Text, StringAlignment.Far);
+                        CompactRenderer.DrawLabel(g, pct, new RectangleF(rowRect.Right - 62, rowRect.Y + 5, 54, 19), 14f, true, pctColor, StringAlignment.Far);
                     }
                     var bar = new RectangleF(rowRect.Right - 54, rowRect.Y + 29, 46, flatStyle == "matrix" ? 4f : 2.5f);
                     if (flatStyle == "matrix") {

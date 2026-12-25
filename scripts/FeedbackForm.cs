@@ -678,8 +678,8 @@ namespace AtkBatteryTray {
                 bool modal=Modal;Close();
                 if(!modal)OpenRequestedHistory();
             };
-            var layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=7,Margin=Padding.Empty};layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-            for(int i=0;i<7;i++)layout.RowStyles.Add(new RowStyle(i==1?SizeType.Percent:SizeType.AutoSize,i==1?100:0));
+            var layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=6,Margin=Padding.Empty};layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+            for(int i=0;i<6;i++)layout.RowStyles.Add(new RowStyle(i==1?SizeType.Percent:SizeType.AutoSize,i==1?100:0));
             var typeCard=new ThemedSection(Theme) {Name="FeedbackTypeCard",Dock=DockStyle.Fill,Height=54};
             var typeTitle=Caption("类型",false,false,true);typeTitle.Dock=DockStyle.Top;
             categories.Dock=DockStyle.Bottom;categories.Margin=Padding.Empty;
@@ -832,7 +832,7 @@ namespace AtkBatteryTray {
             precheckLayout.Controls.Add(precheckTitle,0,0);precheckLayout.Controls.Add(dismissPrecheck,1,0);
             precheckLayout.Controls.Add(precheckBody,0,1);precheckLayout.SetColumnSpan(precheckBody,2);
             precheckCard.Controls.Add(precheckLayout);
-            layout.Controls.Add(precheckCard,0,5);
+            descriptionLayout.Controls.Add(precheckCard,0,4);
             status.Name="FeedbackStatus";status.AutoSize=true;status.Dock=DockStyle.Fill;status.Font=hint.Font;status.BackColor=Theme.Card;status.ForeColor=Theme.Foreground;status.Margin=new Padding(0,0,0,6);status.Visible=false;
             defaultSubmitText=String.IsNullOrEmpty(relay)?"在浏览器中提交":"提交";
             submit.Name="SubmitFeedback";submit.Text=defaultSubmitText;submit.AutoSize=true;submit.MinimumSize=new Size(82,30);submit.Click+=delegate{Submit();};
@@ -846,7 +846,7 @@ namespace AtkBatteryTray {
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             footer.RowStyles.Add(new RowStyle(SizeType.AutoSize));footer.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             footer.Controls.Add(status,0,0);footer.Controls.Add(actionBar,0,1);
-            layout.Controls.Add(footer,0,6);Controls.Add(layout);AcceptButton=submit;CancelButton=cancel;
+            layout.Controls.Add(footer,0,5);Controls.Add(layout);AcceptButton=submit;CancelButton=cancel;
             ConfigureLayout(layout,footer,delegate(int width){
                 int textWidth=Math.Max(1,width-descriptionCard.Padding.Horizontal);
                 int minimum=descriptionCard.Padding.Vertical;

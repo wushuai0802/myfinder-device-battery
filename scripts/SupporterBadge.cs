@@ -1392,8 +1392,51 @@ namespace AtkBattery {
 
     // 付费权益唯一判定入口：只认已验签的 SupporterBadgeInfo，典藏试装 / 登记宽限状态永不参与。
     internal static class SupporterEntitlements {
+        internal const int RankFree=0;
+        internal const int RankSupporter=1;
+        internal const int RankCoffee=2;
+        internal const int RankFounder=3;
+
+        internal static int TierRank(string tierCode) {
+            string t=(tierCode??"").Trim().ToLowerInvariant();
+            if(t=="founder")return RankFounder;
+            if(t=="coffee")return RankCoffee;
+            if(t=="supporter"||t=="basic"||t=="sponsor")return RankSupporter;
+            return RankFree;
+        }
+
+        internal static int TierRank(SupporterBadgeInfo badge) {
+            return badge==null?RankFree:TierRank(badge.TierCode);
+        }
+
+        internal static string TierCodeForRank(int rank) {
+            if(rank>=RankFounder)return "founder";
+            if(rank>=RankCoffee)return "coffee";
+            if(rank>=RankSupporter)return "supporter";
+            return "free";
+        }
+
+        internal static string UnlockBadgeText(int requiredRank) {
+            if(requiredRank>=RankFounder)return "★ 曜金独占"; // hygiene:allow-cjk
+            if(requiredRank>=RankCoffee)return "☕ 咖啡解锁"; // hygiene:allow-cjk
+            if(requiredRank>=RankSupporter)return "✦ 支持者解锁"; // hygiene:allow-cjk
+            return "";
+        }
+
+        internal static bool HasTier(SupporterBadgeInfo badge,int requiredRank) {
+            return TierRank(badge)>=requiredRank;
+        }
+
         internal static bool CanExportWatermarkFreeHdPoster(SupporterBadgeInfo badge) {
             return badge!=null;
+        }
+
+        internal static bool CanUseCoffeePosterStamp(SupporterBadgeInfo badge) {
+            return TierRank(badge)>=RankCoffee;
+        }
+
+        internal static bool CanUseFounderWaxSealStamp(SupporterBadgeInfo badge) {
+            return TierRank(badge)>=RankFounder;
         }
 
         internal static bool CanUseR2DirectUpdate(SupporterBadgeInfo badge) {

@@ -137,12 +137,13 @@ namespace AtkBatteryTray {
             // ThemedDialog scales these 96-DPI logical dimensions and pixel fonts together.
             AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
             MaximumSize=Size.Empty;
-            ClientSize=new Size(isCloudMirrorMode?540:500,showLocation?(isSponsorDirectMode?548:528):isCloudMirrorMode?536:484);
-            var layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=showLocation?6:5,Margin=Padding.Empty};layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+            bool showLocalZipCard=isCloudMirrorMode;
+            ClientSize=new Size(isCloudMirrorMode?520:480,showLocation?(isSponsorDirectMode?488:460):isCloudMirrorMode?536:404);
+            var layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=(showLocation?5:4)+(showLocalZipCard?1:0),Margin=Padding.Empty};layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             if(showLocation)layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            if(showLocalZipCard)layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             int rowIndex=0;
@@ -197,47 +198,49 @@ namespace AtkBatteryTray {
             }
             var notes=new ThemedReleaseNotes(Theme) {Name="ReleaseNotes",AccessibleName="发布说明",Text=Notes(release.Body),TabStop=true,Dock=DockStyle.Fill};
             var section=new ThemedTextBox(Theme,notes) {Name="ReleaseNotesCard",Dock=DockStyle.Fill};layout.Controls.Add(section,0,rowIndex++);
-            localZipCard=new ThemedSection(Theme) {Name="LocalZipCard",Dock=DockStyle.Fill,Height=82};
-            var zipLayout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=2,RowCount=showCoffeeHook?4:3,Margin=Padding.Empty};
-            zipLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-            zipLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            for(int zr=0;zr<(showCoffeeHook?4:3);zr++)zipLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            localZipTitle=Caption(Localization.T("update.local_zip.title","本地安装包离线验签升级"),true);
-            localZipTitle.Name="LocalZipTitle";localZipTitle.Margin=Padding.Empty;
-            localZipHint=Caption(Localization.T("update.local_zip.hint","拖入从网盘下载的 .zip 发行包，或点击选择文件；离线校验 RSA-3072 数字签名与哈希后无缝升级"),false,true);
-            localZipHint.Name="LocalZipHint";localZipHint.Dock=DockStyle.Fill;localZipHint.Margin=new Padding(0,3,8,0);
-            pickLocalZip=new ThemedButton(Theme,ThemedButtonKind.Secondary) {Name="PickLocalZipButton",Text=Localization.T("update.local_zip.pick_btn","选择本地 .zip…"),AutoSize=true,Margin=new Padding(8,0,0,0),TabIndex=6};
-            pickLocalZip.Anchor=AnchorStyles.Right;
-            pickLocalZip.Click+=delegate{ChooseLocalZipFile();};
-            preserveAssetsLabel=Caption(Localization.T("update.preserve_assets","✓ 自动保留全部自定义设备真机图、电量历史、个人设置与支持者勋章"),false,false);
-            preserveAssetsLabel.Name="UpdatePreserveAssetsLabel";
-            preserveAssetsLabel.Dock=DockStyle.Fill;
-            preserveAssetsLabel.Margin=new Padding(0,5,0,0);
-            preserveAssetsLabel.ForeColor=Theme.HighContrast?Theme.Accent:Color.FromArgb(Theme.Dark?110:21,Theme.Dark?231:128,Theme.Dark?183:61);
-            zipLayout.Controls.Add(localZipTitle,0,0);
-            zipLayout.Controls.Add(localZipHint,0,1);
-            zipLayout.Controls.Add(pickLocalZip,1,0);
-            zipLayout.SetRowSpan(pickLocalZip,2);
-            zipLayout.Controls.Add(preserveAssetsLabel,0,2);
-            zipLayout.SetColumnSpan(preserveAssetsLabel,2);
-            if(showCoffeeHook){
-                var hookRow=new FlowLayoutPanel {Name="CoffeeUpgradeHookRow",Dock=DockStyle.Fill,AutoSize=true,WrapContents=true,Margin=new Padding(0,5,0,0),Padding=Padding.Empty};
-                coffeeUpgradeHook=new ThemedButton(Theme,ThemedButtonKind.Text) {Name="CoffeeUpgradeHookButton",Text=Localization.T("update.coffee_hook_btn","☕ 咖啡支持者解锁一键直连"),AutoSize=true,Margin=new Padding(0,0,8,0),TabIndex=7};
-                var hookDesc=Caption(Localization.T("update.coffee_hook","免手动下网盘 · 程序内 R2 一键高速直连热更新"),false,true);
-                hookDesc.Name="CoffeeUpgradeHookDesc";
-                hookDesc.Margin=new Padding(0,5,0,0);
-                coffeeUpgradeHook.Click+=delegate{if(SupportRequested!=null)SupportRequested();};
-                hookRow.Controls.Add(coffeeUpgradeHook);
-                hookRow.Controls.Add(hookDesc);
-                zipLayout.Controls.Add(hookRow,0,3);
-                zipLayout.SetColumnSpan(hookRow,2);
+            if(showLocalZipCard){
+                localZipCard=new ThemedSection(Theme) {Name="LocalZipCard",Dock=DockStyle.Fill,Height=82};
+                var zipLayout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=2,RowCount=showCoffeeHook?4:3,Margin=Padding.Empty};
+                zipLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+                zipLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+                for(int zr=0;zr<(showCoffeeHook?4:3);zr++)zipLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                localZipTitle=Caption(Localization.T("update.local_zip.title","本地安装包离线验签升级"),true);
+                localZipTitle.Name="LocalZipTitle";localZipTitle.Margin=Padding.Empty;
+                localZipHint=Caption(Localization.T("update.local_zip.hint","拖入从网盘下载的 .zip 发行包，或点击选择文件；离线校验 RSA-3072 数字签名与哈希后无缝升级"),false,true);
+                localZipHint.Name="LocalZipHint";localZipHint.Dock=DockStyle.Fill;localZipHint.Margin=new Padding(0,3,8,0);
+                pickLocalZip=new ThemedButton(Theme,ThemedButtonKind.Secondary) {Name="PickLocalZipButton",Text=Localization.T("update.local_zip.pick_btn","选择本地 .zip…"),AutoSize=true,Margin=new Padding(8,0,0,0),TabIndex=6};
+                pickLocalZip.Anchor=AnchorStyles.Right;
+                pickLocalZip.Click+=delegate{ChooseLocalZipFile();};
+                preserveAssetsLabel=Caption(Localization.T("update.preserve_assets","✓ 自动保留全部自定义设备真机图、电量历史、个人设置与支持者勋章"),false,false);
+                preserveAssetsLabel.Name="UpdatePreserveAssetsLabel";
+                preserveAssetsLabel.Dock=DockStyle.Fill;
+                preserveAssetsLabel.Margin=new Padding(0,5,0,0);
+                preserveAssetsLabel.ForeColor=Theme.HighContrast?Theme.Accent:Color.FromArgb(Theme.Dark?110:21,Theme.Dark?231:128,Theme.Dark?183:61);
+                zipLayout.Controls.Add(localZipTitle,0,0);
+                zipLayout.Controls.Add(localZipHint,0,1);
+                zipLayout.Controls.Add(pickLocalZip,1,0);
+                zipLayout.SetRowSpan(pickLocalZip,2);
+                zipLayout.Controls.Add(preserveAssetsLabel,0,2);
+                zipLayout.SetColumnSpan(preserveAssetsLabel,2);
+                if(showCoffeeHook){
+                    var hookRow=new FlowLayoutPanel {Name="CoffeeUpgradeHookRow",Dock=DockStyle.Fill,AutoSize=true,WrapContents=true,Margin=new Padding(0,5,0,0),Padding=Padding.Empty};
+                    coffeeUpgradeHook=new ThemedButton(Theme,ThemedButtonKind.Text) {Name="CoffeeUpgradeHookButton",Text=Localization.T("update.coffee_hook_btn","☕ 咖啡支持者解锁一键直连"),AutoSize=true,Margin=new Padding(0,0,8,0),TabIndex=7};
+                    var hookDesc=Caption(Localization.T("update.coffee_hook","免手动下网盘 · 程序内 R2 一键高速直连热更新"),false,true);
+                    hookDesc.Name="CoffeeUpgradeHookDesc";
+                    hookDesc.Margin=new Padding(0,5,0,0);
+                    coffeeUpgradeHook.Click+=delegate{if(SupportRequested!=null)SupportRequested();};
+                    hookRow.Controls.Add(coffeeUpgradeHook);
+                    hookRow.Controls.Add(hookDesc);
+                    zipLayout.Controls.Add(hookRow,0,3);
+                    zipLayout.SetColumnSpan(hookRow,2);
+                }
+                localZipCard.Controls.Add(zipLayout);
+                layout.Controls.Add(localZipCard,0,rowIndex++);
             }
-            localZipCard.Controls.Add(zipLayout);
-            layout.Controls.Add(localZipCard,0,rowIndex++);
             DragEnter+=delegate(object s,DragEventArgs e){
                 if(!downloading&&!handedOff&&e.Data!=null&&e.Data.GetDataPresent(DataFormats.FileDrop)){
                     var files=e.Data.GetData(DataFormats.FileDrop) as string[];
-                    if(files!=null&&files.Length>0&&!String.IsNullOrWhiteSpace(files[0])&&files[0].EndsWith(".zip",StringComparison.OrdinalIgnoreCase)){
+                    if(files!=null&&files.Length>0&&!String.IsNullOrWhiteSpace(files[0])&&(files[0].EndsWith(".zip",StringComparison.OrdinalIgnoreCase)||System.IO.Directory.Exists(files[0]))){
                         e.Effect=DragDropEffects.Copy;
                         return;
                     }
@@ -544,13 +547,14 @@ namespace AtkBatteryTray {
         }
         internal void SubmitLocalZipPath(string path){
             if(IsDisposed||downloading||handedOff)return;
-            if(String.IsNullOrWhiteSpace(path)||!path.Trim().EndsWith(".zip",StringComparison.OrdinalIgnoreCase)){
+            string trimmed=path==null?"":path.Trim();
+            if(String.IsNullOrWhiteSpace(trimmed)||(!trimmed.EndsWith(".zip",StringComparison.OrdinalIgnoreCase)&&!System.IO.Directory.Exists(trimmed))){
                 status.ForeColor=Theme.Error;
                 status.Text=Localization.T("update.local_zip.err_ext","请拖入或选择 .zip 格式的官方发行压缩包。");
                 tips.SetToolTip(status,status.Text);
                 return;
             }
-            if(LocalZipRequested!=null)LocalZipRequested(path.Trim());
+            if(LocalZipRequested!=null)LocalZipRequested(trimmed);
         }
         internal void BeginSkip(){if(IsDisposed)return;skip.Enabled=false;}
         internal void VerifyingLocalZip(){if(IsDisposed)return;downloading=true;handedOff=false;cancel.Enabled=true;FocusAction(cancel);if(install!=null)install.Enabled=false;if(pickLocalZip!=null)pickLocalZip.Enabled=false;if(coffeeUpgradeHook!=null)coffeeUpgradeHook.Enabled=false;skip.Enabled=false;if(cloudMirrors!=null){cloudMirrors.Visible=false;cloudMirrors.Enabled=false;}if(changeLocation!=null)changeLocation.Enabled=false;status.ForeColor=Theme.Muted;status.Text=Localization.T("update.local_zip.verifying","正在离线校验本地安装包签名与哈希…");tips.SetToolTip(status,status.Text);ShowProgress(true);progress.Value=0;progress.Indeterminate=true;}

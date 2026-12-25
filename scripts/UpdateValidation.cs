@@ -439,6 +439,58 @@ namespace AtkBattery {
                 };
             }
         }
+        internal static LocalZipVerification VerifyAndCopyUnpackedDirectory(string sourceDirectory,string destinationDirectory,string publicKeyXml,CancellationToken token,string backupPublicKeyXml=null){
+            if(String.IsNullOrWhiteSpace(sourceDirectory))throw new InvalidDataException("Unpacked update folder path is missing.");
+            string fullSrc=Path.GetFullPath(sourceDirectory);
+            UpdatePaths.NoLinks(fullSrc);
+            if(!Directory.Exists(fullSrc))throw new DirectoryNotFoundException("Unpacked update folder was not found.");
+            string releasePath=UpdatePaths.Resolve(fullSrc,"release.json");
+            var releaseMeta=UpdateJson.ReadFile<UpdateReleaseIdentity>(releasePath,65536);
+            if(releaseMeta==null||releaseMeta.Schema!=1||releaseMeta.AppId!=UpdateTrust.AppId)throw new InvalidDataException("Unpacked update release identity is invalid.");
+            UpdateVersion.Parse(releaseMeta.Version);
+            string sigPath=UpdatePaths.Resolve(fullSrc,"package-manifest.json.sig");
+            if(!File.Exists(sigPath))throw new InvalidDataException("Unpacked update folder is missing package-manifest.json.sig.");
+            string resolvedKey=publicKeyXml??UpdateTrust.PublicKeyXml;
+            string resolvedBackup=backupPublicKeyXml??UpdateTrust.ResolveBackupFor(resolvedKey);
+            VerifyUnpackedDirectory(fullSrc,releaseMeta.Version,sigPath,token,resolvedKey,resolvedBackup);
+            string manifestPath=UpdatePaths.Resolve(fullSrc,"package-manifest.json");
+            byte[] manifestBytes=UpdateJson.ReadBytes(manifestPath,2097152);
+            byte[] sigBytes=UpdateJson.ReadBytes(sigPath,16384);
+            var manifest=UpdateJson.Read<UpdateManifest>(manifestBytes);
+            string fullDst=Path.GetFullPath(destinationDirectory);
+            UpdatePaths.NoLinks(fullDst);
+            if(Directory.Exists(fullDst)||File.Exists(fullDst))throw new InvalidDataException("Staging requires a fresh directory.");
+            Directory.CreateDirectory(fullDst);
+            try{
+                File.Copy(manifestPath,UpdatePaths.Resolve(fullDst,"package-manifest.json"),false);
+                File.Copy(sigPath,UpdatePaths.Resolve(fullDst,"package-manifest.json.sig"),false);
+                long total=0;
+                foreach(var entry in manifest.Files){
+                    token.ThrowIfCancellationRequested();
+                    if(entry==null)throw new InvalidDataException("Invalid manifest entry.");
+                    string srcFile=UpdatePaths.Resolve(fullSrc,entry.Path);
+                    string dstFile=UpdatePaths.Resolve(fullDst,entry.Path);
+                    UpdatePaths.NoLinks(srcFile);
+                    string parent=Path.GetDirectoryName(dstFile);
+                    if(!Directory.Exists(parent))Directory.CreateDirectory(parent);
+                    File.Copy(srcFile,dstFile,false);
+                    total+=entry.Length;
+                    if(total>UpdateTrust.MaxExpandedBytes)throw new InvalidDataException("Unpacked update exceeds maximum allowed size.");
+                }
+                ValidateDirectory(fullDst,releaseMeta.Version,token,allowManifestSignature:true,preverifiedManifestBytes:manifestBytes);
+                return new LocalZipVerification {
+                    Version=releaseMeta.Version,
+                    ZipSha256="",
+                    SignatureKind=LocalZipSignatureKind.SiblingManifest,
+                    ChecksumsBytes=null,
+                    SignatureBytes=sigBytes,
+                    EmbeddedManifestSignature=true
+                };
+            }catch{
+                try{UpdatePaths.DeleteTree(fullDst);}catch(Exception ex){SafeDiagnostic.Transition("update_validation","cleanup_unpacked:"+ex.GetType().Name);}
+                throw;
+            }
+        }
         internal static int RunCliVerifyLocalZip(string[] args){
             try{
                 if(args==null||(args.Length!=4&&args.Length!=5)||args[0]!="--verify-local-zip")return 1;

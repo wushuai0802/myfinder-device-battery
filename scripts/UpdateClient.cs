@@ -1659,11 +1659,12 @@ namespace AtkBattery {
                 if(!AllowPortableInstall)throw new InvalidOperationException("Portable copies cannot be updated in place.");
                 portableInstall=true;
             }
-            string fullZip=Path.GetFullPath(zipPath);
-            UpdatePaths.NoLinks(fullZip);
-            if(!File.Exists(fullZip))throw new FileNotFoundException("Local update archive was not found.",fullZip);
-            long zipSize=new FileInfo(fullZip).Length;
-            if(zipSize<1||zipSize>UpdateTrust.MaxDownloadBytes)throw new InvalidDataException("Invalid local update archive size.");
+            string fullTarget=Path.GetFullPath(zipPath);
+            UpdatePaths.NoLinks(fullTarget);
+            bool isDirectory=Directory.Exists(fullTarget);
+            if(!isDirectory&&!File.Exists(fullTarget))throw new FileNotFoundException("Local update archive or folder was not found.",fullTarget);
+            long zipSize=isDirectory?32L*1024*1024:new FileInfo(fullTarget).Length;
+            if(!isDirectory&&(zipSize<1||zipSize>UpdateTrust.MaxDownloadBytes))throw new InvalidDataException("Invalid local update archive size.");
             CheckSpace(zipSize);
             if(progress!=null)progress(0,zipSize);
             string stagingRoot=Path.Combine(UpdatesDirectory,"local-"+Guid.NewGuid().ToString("N"));
@@ -1673,7 +1674,9 @@ namespace AtkBattery {
             string work=null;
             bool handedOff=false;
             try{
-                var verified=UpdatePackageVerifier.VerifyAndExtractLocalZip(fullZip,packageDir,key,token,backupKey);
+                var verified=isDirectory
+                    ?UpdatePackageVerifier.VerifyAndCopyUnpackedDirectory(fullTarget,packageDir,key,token,backupKey)
+                    :UpdatePackageVerifier.VerifyAndExtractLocalZip(fullTarget,packageDir,key,token,backupKey);
                 if(progress!=null)progress(zipSize,zipSize);
                 string version=verified.Version;
                 var targetVersion=UpdateVersion.Parse(version);
@@ -1688,8 +1691,10 @@ namespace AtkBattery {
                 Directory.CreateDirectory(versionDirectory);
                 work=Path.Combine(versionDirectory,"run-"+Guid.NewGuid().ToString("N"));
                 Directory.CreateDirectory(work);
-                string canonicalZip=Path.Combine(work,UpdateTrust.ZipName(version));
-                File.Copy(fullZip,canonicalZip,false);
+                if(!isDirectory){
+                    string canonicalZip=Path.Combine(work,UpdateTrust.ZipName(version));
+                    File.Copy(fullTarget,canonicalZip,false);
+                }
                 if(verified.SignatureKind==UpdatePackageVerifier.LocalZipSignatureKind.ChecksumFile&&verified.ChecksumsBytes!=null&&verified.SignatureBytes!=null){
                     File.WriteAllBytes(Path.Combine(work,"SHA256SUMS.txt"),verified.ChecksumsBytes);
                     File.WriteAllBytes(Path.Combine(work,"SHA256SUMS.txt.sig"),verified.SignatureBytes);

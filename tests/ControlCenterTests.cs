@@ -4928,9 +4928,9 @@ static class ControlCenterTests {
 
                     using (var apiCtrl = new LocalApiController(f.Owner, tmpDir)) {
                         var snapMethod = typeof(LocalApiController).GetMethod("BuildSanitizedSnapshot", BindingFlags.Instance | BindingFlags.NonPublic);
-                        object[] args = new object[] { null, null, null, null };
+                        object[] args = new object[] { null, null, null, null, null };
                         snapMethod.Invoke(apiCtrl, args);
-                        string devsJson = args[1] as string ?? "";
+                        string devsJson = args[2] as string ?? "";
                         Check(!devsJson.Contains(syncAudioKey), "LocalApiController.BuildSanitizedSnapshot excludes ShowcaseAudio cards");
                     }
 
