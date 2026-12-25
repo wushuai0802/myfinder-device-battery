@@ -39,6 +39,15 @@ instead, with a short report 10 <slot> 81 <register>:
   * 0x07 status:  <level 7 full / 5 good / 3 low / 1 critical> <charging byte>
     (the byte's 0x21 flag = recharging, the 0x22 flag = full on the charger)
 Registers are only ever read, and only when no 2.0 feature answered.
+
+Device controls (`DeviceStatus.controls`, changed only through `set_control`):
+  * 0x8060 report rate, fn 0: <bitmap: bit i = i + 1 ms>, fn 1: <current ms>, fn 2 sets <ms>
+  * 0x8061 extended report rate, fn 1 <link>: <mask hi> <mask lo>, fn 2 <link>: <rate index>,
+      fn 3 sets <rate index>; index 0..6 = 125..8000 Hz, link 0 = cable, 1 = radio
+  * 0x8100 onboard profiles, see PROFILE_FN_* below
+A poll only reads these. Protocol facts: OpenMouse mouse-protocol @ da38edb5 (AGPL-3.0:
+src/drivers/logitech/onboard-profiles.ts, hidpp.ts, docs/logitech-onboard-profiles.md),
+0x8060/0x8061 function numbers also in Solaar settings_templates.py. Written independently.
 """
 from __future__ import annotations
 
@@ -72,6 +81,11 @@ F_DPI = 0x2201
 # read or written here: only 0x2201 and the read-only 0x8100 profile sector are used.
 F_EXTENDED_DPI = 0x2202
 F_PROFILES = 0x8100
+F_REPORT_RATE, F_EXTENDED_REPORT_RATE = 0x8060, 0x8061
+RATE_HZ = (125, 250, 500, 1000, 2000, 4000, 8000)     # 0x8061 rate index -> Hz
+RATE_MS = {1: 1000, 2: 500, 4: 250, 8: 125}           # 0x8060 interval, ms -> Hz
+RATE_SETTLE = 2.0        # a radio link can take a moment to run at the new rate, s
+WEB_DRIVER_URL, WEB_DRIVER_LABEL = "https://control.openmouse.app/", "OpenMouse"
 # Historic model list, kept for reference only. Since the beta it is no longer a gate:
 # any mouse with a live unit id and a readable 0x2201 gets the volatile DPI control.
 GPW_DPI_MODELS = {(0xC547, "PRO X Wireless")} | {
@@ -82,19 +96,26 @@ QUICK_DPI = (400, 800, 1600, 3200)
 DPI_MIN, DPI_MAX = 50, 65535
 
 # 0x8100 ONBOARD PROFILES. Function numbers (OpenMouse PROFILE_FN @ 93c4cc6,
-# libratbag src/hidpp20.c): 0 getInfo, 2 getMode, 3 setCurrentProfile,
+# libratbag src/hidpp20.c): 0 getInfo, 1 setMode, 2 getMode, 3 setCurrentProfile,
 # 4 getCurrentProfile, 5 memoryRead, 6 memoryAddrWrite, 7 memoryWrite,
 # 8 memoryWriteEnd, 11 getCurrentDPIIndex, 12 setCurrentDPIIndex.
-# Function 1 (setMode) and directory sector 0 are NEVER written.
-PROFILE_FN_INFO, PROFILE_FN_GET_MODE, PROFILE_FN_SET_CURRENT = 0, 2, 3
+# Function 1 is sent only by set_control("set_onboard_mode"); directory sector 0 is read,
+# NEVER written.
+PROFILE_FN_INFO, PROFILE_FN_SET_MODE, PROFILE_FN_GET_MODE, PROFILE_FN_SET_CURRENT = 0, 1, 2, 3
 PROFILE_FN_GET_CURRENT, PROFILE_FN_MEMORY_READ = 4, 5
 PROFILE_FN_MEMORY_ADDR_WRITE, PROFILE_FN_MEMORY_WRITE, PROFILE_FN_MEMORY_WRITE_END = 6, 7, 8
 PROFILE_FN_GET_DPI_INDEX, PROFILE_FN_SET_DPI_INDEX = 11, 12
 PROFILE_MODE_ONBOARD, PROFILE_MODE_HOST = 1, 2
-# profile formats whose DPI block was confirmed on hardware with a CRC-valid sector
-# (OpenMouse VERIFIED_FORMATS): 2-4 use the v1 scalar table, 7-8 the v6 X/Y/lift-off table
-PROFILE_FORMATS_V1, PROFILE_FORMATS_V6 = (2, 3, 4), (7, 8)
-PROFILE_SLOTS = 5
+# profile formats whose layout was confirmed on a real, CRC-valid sector (OpenMouse
+# VERIFIED_FORMATS): the v1 scalar DPI table, and the v6 X/Y/lift-off table. Format 6 comes
+# from a G309 dump, 5 and 10 from two G502 X PLUS dumps.
+PROFILE_FORMATS_V1, PROFILE_FORMATS_V6 = (2, 3, 4, 5, 10), (6, 7, 8)
+# Known from one or two dumps only: also need a getInfo reply with a believable geometry.
+PROFILE_FORMATS_FEW_DUMPS = (5, 6, 10)
+# Format 10 keeps X in the v1 table and Y in a table of its own (5 x LE16)
+PROFILE_Y_TABLE = {10: 0x56}
+PROFILE_SLOTS = 5              # DPI stages in one profile
+PROFILE_MAX_SECTOR = 5         # writable profile sectors are 1..5; sector n is profile slot n
 ONBOARD_TTL = 60         # how long a decoded profile sector is reused, s
 
 # HID++ 1.0 battery registers, for devices without a feature table (Solaar's
@@ -727,6 +748,10 @@ def _profile_crc(data):
     return crc
 
 
+def _crc_ok(data):
+    return len(data) > 2 and _profile_crc(data) == (data[-2] << 8 | data[-1])
+
+
 def _onboard_layout(profile_format):
     """(default_offset, slot_stride) for validated 0x8100 onboard profile formats."""
     if profile_format in PROFILE_FORMATS_V1:
@@ -736,22 +761,65 @@ def _onboard_layout(profile_format):
     raise ValueError("dpi_onboard_format_unverified")
 
 
+def _stage_axes(data, base, stride, y_table, index):
+    """Stored (x, y) of one DPI stage; y is x where the format or the stage has none."""
+    at = base + 2 + index * stride
+    x = data[at] | data[at + 1] << 8
+    if stride == 5:
+        return x, data[at + 2] | data[at + 3] << 8
+    if y_table is None:
+        return x, x
+    y = data[y_table + 2 * index] | data[y_table + 2 * index + 1] << 8
+    return x, x if y in (0, 0xFFFF) else y
+
+
+def onboard_preflight(sector, profile_format, button_count=0):
+    """Why this stored profile must not take over the mouse, or None when it may.
+
+    A mouse in onboard mode runs whatever the sector holds. An erased or half-written
+    one would leave it without a DPI or, worse, without working buttons.
+    """
+    try:
+        base, stride = _onboard_layout(profile_format)
+    except ValueError:
+        return "onboard_format_unverified"
+    data = bytes(sector)
+    # button_functions: v1 0x20 (16 records, 13 in format 10, where the Y table follows),
+    # v6 0x30 (12 records); 4 bytes each
+    start, records = (0x30, 12) if stride == 5 else (0x20, 13 if profile_format in PROFILE_Y_TABLE else 16)
+    y_table = PROFILE_Y_TABLE.get(profile_format)
+    if len(data) < 0x60 + 2 or not _crc_ok(data):
+        return "onboard_crc_invalid"
+    stages = [_stage_axes(data, base, stride, y_table, index) for index in range(PROFILE_SLOTS)]
+    # 0xFFFF is erased flash, not a DPI
+    if not any(all(DPI_MIN <= axis < 0xFFFF for axis in stage) for stage in stages):
+        return "onboard_dpi_empty"
+    if 0 < button_count < records:
+        records = button_count                 # what follows belongs to no button
+    bindings = [data[start + 4 * index:start + 4 * index + 4] for index in range(records)]
+    if all(binding in (bytes(4), b"\xff" * 4) for binding in bindings):
+        return "onboard_buttons_blank"
+    return None
+
+
 def parse_onboard_dpi(sector, profile_format):
     """(slot DPIs in order, default slot index or None) from a CRC-valid profile sector.
 
-    Layouts from OpenMouse onboard-profiles.ts @ 93c4cc6 (hardware-verified formats only):
-    v1 (formats 2-4): block at 0x01 = default index, 1 byte, 5 x LE16 DPI;
-    v6 (formats 7-8): block at 0x02 = default index, 1 byte, 5 x (LE16 x, LE16 y, lod).
+    Layouts from OpenMouse onboard-profiles.ts @ da38edb5 (hardware-verified formats only):
+    v1 (formats 2-5, 10): block at 0x01 = default index, 1 byte, 5 x LE16 DPI;
+    v6 (formats 6-8): block at 0x02 = default index, 1 byte, 5 x (LE16 x, LE16 y, lod).
+    Format 10 adds 5 x LE16 Y values at 0x56; an unwritten Y follows X.
     """
     base, stride = _onboard_layout(profile_format)
     data = bytes(sector)
-    if len(data) < base + 2 + stride * PROFILE_SLOTS + 2 or _profile_crc(data) != (data[-2] << 8 | data[-1]):
+    y_table = PROFILE_Y_TABLE.get(profile_format)
+    end = max(base + 2 + stride * PROFILE_SLOTS, (y_table or 0) + 2 * PROFILE_SLOTS)
+    if len(data) < end + 2 or not _crc_ok(data):
         raise ValueError("dpi_onboard_profile_invalid")
     slots = []
     for index in range(PROFILE_SLOTS):
-        at = base + 2 + index * stride
-        x = data[at] | data[at + 1] << 8
-        if stride == 5 and x not in (0, 0xFFFF) and x != data[at + 2] | data[at + 3] << 8:
+        x, y = _stage_axes(data, base, stride, y_table, index)
+        if x not in (0, 0xFFFF) and x != y:
             raise ValueError("dpi_onboard_stage_unsupported")      # separate X/Y: not shown
         if x in (0, 0xFFFF):
             slots.append(0)                                         # unused / erased slot
@@ -778,7 +846,10 @@ def _patch_onboard_sector_dpi(sector, profile_format, slot_index, target_value):
     lo, hi = target_value & 0xFF, (target_value >> 8) & 0xFF
     data[at], data[at + 1] = lo, hi
     if stride == 5:
-        data[at + 2], data[at + 3] = lo, hi
+        data[at + 2], data[at + 3] = lo, hi       # the lift-off byte (at + 4) stays as it is
+    y_table = PROFILE_Y_TABLE.get(profile_format)
+    if y_table is not None:
+        data[y_table + 2 * slot_index], data[y_table + 2 * slot_index + 1] = lo, hi
     crc = _profile_crc(data)
     data[-2], data[-1] = (crc >> 8) & 0xFF, crc & 0xFF
     patched = bytes(data)
@@ -801,46 +872,72 @@ def _read_profile_sector(ch, slot, feature, sector, size):
     return bytes(buffer)
 
 
-def _read_onboard_sector_info(ch, slot, feature, *, sector=None):
-    """Read active 0x8100 sector (`sector >= 1`) uncached and validate format + CRC-16."""
-    if sector is None:
-        current = _dpi_reply(ch, slot, feature, PROFILE_FN_GET_CURRENT, minimum=2)
-        sector = current[0] << 8 | current[1]
+def _write_profile_sector(ch, slot, feature, sector, data):
+    """memoryAddrWrite, memoryWrite x n, memoryWriteEnd. Never sector 0.
+
+    "refused": the address was not accepted, nothing was written. Otherwise flash may have
+    changed: "ok", "rejected" (error reply) or "lost" (no reply) - always read it back.
+    """
+    if not 0 < sector < 0xFFFF:
+        raise ValueError("dpi_onboard_profile_invalid")
+    if ch.request(slot, feature, PROFILE_FN_MEMORY_ADDR_WRITE,
+                  [sector >> 8, sector & 0xFF, 0, 0, len(data) >> 8, len(data) & 0xFF]) is None:
+        return "refused"
+    for offset in range(0, len(data), 16):
+        if ch.request(slot, feature, PROFILE_FN_MEMORY_WRITE, list(data[offset:offset + 16])) is None:
+            return "rejected" if ch.error else "lost"
+    if ch.request(slot, feature, PROFILE_FN_MEMORY_WRITE_END) is None:
+        return "rejected" if ch.error else "lost"
+    return "ok"
+
+
+def _read_profile_record(ch, slot, feature, sector):
+    """A profile sector as stored, with its format and button count. The CRC is not judged here."""
     if sector in (0, 0xFFFF):
         raise ValueError("dpi_onboard_profile_invalid")
     info = _dpi_reply(ch, slot, feature, PROFILE_FN_INFO, minimum=9)
     profile_format = info[1]
     _onboard_layout(profile_format)
+    if profile_format in PROFILE_FORMATS_FEW_DUMPS and not (info[3] and info[5]):
+        raise ValueError("dpi_onboard_format_unverified")     # claims no profiles or no buttons
     size = info[7] << 8 | info[8]
     if not 0x40 <= size <= 1024:
         size = 255                         # OpenMouse's fallback for an unreported size
-    raw = _read_profile_sector(ch, slot, feature, sector, size)
-    slots, default = parse_onboard_dpi(raw, profile_format)
-    return {
-        "sector": sector,
-        "format": profile_format,
-        "raw": raw,
-        "slots": slots,
-        "default": default,
-        "prof_feat": feature,
-    }
+    return {"sector": sector, "format": profile_format, "profiles": info[3], "buttons": info[5],
+            "raw": _read_profile_sector(ch, slot, feature, sector, size)}
+
+
+def _current_profile_sector(ch, slot, feature):
+    current = _dpi_reply(ch, slot, feature, PROFILE_FN_GET_CURRENT, minimum=2)
+    return current[0] << 8 | current[1]
+
+
+def _fetch_profile_record(ch, slot, feature, unit, cache, sector, now=None, *, valid_only=False):
+    """_read_profile_record, reused for ONBOARD_TTL. `valid_only` never reuses a bad CRC."""
+    now = _monotonic_now() if now is None else now
+    key = (unit, sector)
+    hit = cache.get(slot) if (cache is not None and unit) else None
+    if (hit and hit[0] == key and 0 <= now - hit[1] < ONBOARD_TTL
+            and not (valid_only and not _crc_ok(hit[2]["raw"]))):
+        return hit[2]
+    record = _read_profile_record(ch, slot, feature, sector)
+    if cache is not None and unit:
+        cache[slot] = (key, now, record)
+    return record
+
+
+def _read_onboard_sector_info(ch, slot, feature):
+    """Read active 0x8100 sector (`sector >= 1`) uncached and validate format + CRC-16."""
+    record = _read_profile_record(ch, slot, feature, _current_profile_sector(ch, slot, feature))
+    slots, default = parse_onboard_dpi(record["raw"], record["format"])
+    return dict(record, slots=slots, default=default, prof_feat=feature)
 
 
 def _fetch_onboard_sector(ch, slot, feature, unit, cache, now=None):
     """Read and cache (slots, default) for the active 0x8100 profile sector without writes."""
-    current = _dpi_reply(ch, slot, feature, PROFILE_FN_GET_CURRENT, minimum=2)
-    sector = current[0] << 8 | current[1]
-    if sector in (0, 0xFFFF):
-        raise ValueError("dpi_onboard_profile_invalid")
-    now = _monotonic_now() if now is None else now
-    key = (unit, sector)
-    hit = cache.get(slot) if (cache is not None and unit) else None
-    if hit and hit[0] == key and 0 <= now - hit[1] < ONBOARD_TTL:
-        return hit[2], hit[3]
-    ctx = _read_onboard_sector_info(ch, slot, feature, sector=sector)
-    if cache is not None and unit:
-        cache[slot] = (key, now, ctx["slots"], ctx["default"])
-    return ctx["slots"], ctx["default"]
+    record = _fetch_profile_record(ch, slot, feature, unit, cache,
+                                   _current_profile_sector(ch, slot, feature), now, valid_only=True)
+    return parse_onboard_dpi(record["raw"], record["format"])
 
 
 def _read_onboard_mode(ch, slot):
@@ -1144,28 +1241,13 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token,
                 return result("dpi_device_readonly", unknown=False, confirmed=current)
             if _fresh_unit(channel, slot) != target["unit"]:
                 return result("dpi_target_changed")
-            addr_reply = channel.request(
-                slot, prof_feat, PROFILE_FN_MEMORY_ADDR_WRITE,
-                [sector_id >> 8, sector_id & 0xFF, 0, 0, len(patched) >> 8, len(patched) & 0xFF],
-            )
-            if addr_reply is None:
+            attempted = True
+            written = _write_profile_sector(channel, slot, prof_feat, sector_id, patched)
+            if written == "refused":
+                attempted = False
                 view = make_view(current, stages_view, can_edit_value=False)
                 return result("dpi_device_readonly", unknown=False, confirmed=current)
-            attempted = True
-            write_ok, write_rejected = True, False
-            for offset in range(0, len(patched), 16):
-                chunk_reply = channel.request(
-                    slot, prof_feat, PROFILE_FN_MEMORY_WRITE, list(patched[offset:offset + 16])
-                )
-                if chunk_reply is None:
-                    write_ok = False
-                    write_rejected = bool(channel.error)
-                    break
-            if write_ok:
-                end_reply = channel.request(slot, prof_feat, PROFILE_FN_MEMORY_WRITE_END)
-                if end_reply is None:
-                    write_ok = False
-                    write_rejected = bool(channel.error)
+            write_ok, write_rejected = written == "ok", written == "rejected"
             if write_ok:
                 channel.request(slot, prof_feat, PROFILE_FN_SET_CURRENT, [sector_id >> 8, sector_id & 0xFF])
                 channel.request(slot, prof_feat, PROFILE_FN_SET_DPI_INDEX, [target_slot])
@@ -1276,6 +1358,421 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token,
             channel.close()
 
 
+# ---- device controls: report rate, onboard mode, profile slot, stored DPI ---------------------
+
+def _control_now():
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _wired(pid, slot):
+    return slot == 0xFF and not _is_bt_hidpp_pid(pid)
+
+
+def parse_rate_mask(reply):
+    """0x8061 rates: a big-endian mask, bit i = RATE_HZ[i]."""
+    mask = reply[0] << 8 | reply[1]
+    return tuple(hz for index, hz in enumerate(RATE_HZ) if mask >> index & 1)
+
+
+def parse_rate_bitmap(reply):
+    """0x8060 rates: bit i = an interval of i + 1 ms. Only the standard USB rates are offered."""
+    return tuple(sorted(hz for ms, hz in RATE_MS.items() if reply[0] >> (ms - 1) & 1))
+
+
+def _current_rate(ch, slot, feature, feature_id, link):
+    if feature_id == F_EXTENDED_REPORT_RATE:
+        index = _dpi_reply(ch, slot, feature, 2, [link])[0]
+        return RATE_HZ[index] if index < len(RATE_HZ) else None
+    return RATE_MS.get(_dpi_reply(ch, slot, feature, 1)[0])
+
+
+def _read_rates(ch, pid, slot):
+    """{feature, feature_id, link, rates, current}, or None without a report-rate feature."""
+    link = 0 if _wired(pid, slot) else 1
+    feature_id, feature = F_EXTENDED_REPORT_RATE, ch.feature_index(slot, F_EXTENDED_REPORT_RATE)
+    if feature:
+        rates = parse_rate_mask(_dpi_reply(ch, slot, feature, 1, [link], minimum=2))
+        if link and not any(hz > 1000 for hz in rates):
+            # Some firmware answers fn 1 with the cable's list and has the radio's in fn 0
+            reply = ch.request(slot, feature, 0, [link])
+            if reply is not None and getattr(ch, "last_reply_length", 2) >= 2:
+                wider = parse_rate_mask(reply)
+                rates = wider if any(hz > 1000 for hz in wider) else rates
+    else:
+        feature_id, feature = F_REPORT_RATE, ch.feature_index(slot, F_REPORT_RATE)
+        if not feature:
+            return None
+        rates = parse_rate_bitmap(_dpi_reply(ch, slot, feature, 0))
+    return {"feature": feature, "feature_id": feature_id, "link": link, "rates": rates,
+            "current": _current_rate(ch, slot, feature, feature_id, link)}
+
+
+def parse_profile_directory(data):
+    """Enabled flag of each profile slot from the head of directory sector 0, () if unusable.
+
+    Entries are <sector, big-endian> <enabled> <reserved>, up to an erased one. Only the plain
+    1, 2, 3 ... order is accepted, so that slot n is sector n beyond doubt.
+    """
+    flags = []
+    for at in range(0, len(data) - 3, 4):
+        sector = data[at] << 8 | data[at + 1]
+        if sector in (0, 0xFFFF):
+            return tuple(flags)
+        if sector != len(flags) + 1 or sector > PROFILE_MAX_SECTOR or data[at + 2] not in (0, 1):
+            return ()
+        flags.append(data[at + 2] == 1)
+    return ()
+
+
+def _profile_directory(ch, slot, feature, record):
+    if "directory" not in record:
+        head = b""
+        for offset in (0, 16):             # 8 entries, a mouse has at most 5
+            head += bytes(_dpi_reply(ch, slot, feature, PROFILE_FN_MEMORY_READ,
+                                     [0, 0, 0, offset], minimum=16)[:16])
+        record["directory"] = parse_profile_directory(head)
+    return record["directory"]
+
+
+def _read_onboard_control(ch, slot, unit, cache):
+    """{feature, mode, sector, record, directory, reason}, or None without 0x8100. Reads only."""
+    feature = ch.feature_index(slot, F_PROFILES)
+    if not feature:
+        return None
+    mode = {PROFILE_MODE_ONBOARD: "onboard", PROFILE_MODE_HOST: "host"}.get(
+        _dpi_reply(ch, slot, feature, PROFILE_FN_GET_MODE)[0])
+    state = {"feature": feature, "mode": mode, "sector": None, "record": None, "directory": (),
+             "reason": "onboard_profile_unknown"}
+    try:
+        sector = _current_profile_sector(ch, slot, feature)
+        if sector in (0, 0xFFFF):
+            return state
+        state["sector"] = sector
+        state["reason"] = "onboard_read_failed"
+        record = state["record"] = _fetch_profile_record(ch, slot, feature, unit, cache, sector)
+        state["reason"] = onboard_preflight(record["raw"], record["format"], record["buttons"])
+        state["directory"] = _profile_directory(ch, slot, feature, record)
+    except ValueError as error:
+        if str(error) == "dpi_onboard_format_unverified":
+            state["reason"] = "onboard_format_unverified"
+    return state
+
+
+def _enabled_slots(state):
+    """Slots the mouse may be switched to; the running one always counts."""
+    return [index for index, enabled in enumerate(state["directory"], 1)
+            if enabled or index == state["sector"]]
+
+
+def _can_persist(state, dpi):
+    if not state or not state["record"] or not 1 <= state["sector"] <= PROFILE_MAX_SECTOR:
+        return False
+    try:
+        parse_onboard_dpi(state["record"]["raw"], state["record"]["format"])
+    except ValueError:
+        return False
+    return bool(isinstance(dpi, dict) and dpi.get("canSet"))
+
+
+def _controls_view(rates=None, onboard=None, dpi=None, error=None):
+    hz = list(rates["rates"]) if rates else []
+    current = rates["current"] if rates else None
+    directory = onboard["directory"] if onboard else ()
+    enabled = _enabled_slots(onboard) if onboard else []
+    sector = onboard["sector"] if onboard else None
+    mode = onboard["mode"] if onboard else None
+    return {
+        "supported": True,
+        "pollingRatesHz": hz or None,
+        "currentPollingHz": current,
+        "canSetPollingRate": len(hz) > 1 and current in hz,
+        "onboardMode": mode,
+        "canSwitchOnboardMode": mode is not None,
+        "onboardPreflightOk": onboard["reason"] is None if onboard else None,
+        "onboardPreflightReason": onboard["reason"] if onboard else None,
+        "activeProfileSlot": sector if directory and sector in enabled else None,
+        "profileSlotCount": len(directory) or None,
+        "enabledProfileSlots": enabled or None,
+        # a mouse in host mode refuses to change the stored profile
+        "canSwitchProfileSlot": mode == "onboard" and len(enabled) > 1 and sector in enabled,
+        "canPersistOnboardDpi": mode is not None and _can_persist(onboard, dpi),
+        "keyLayoutMode": None,
+        "canSwitchKeyLayout": False,
+        "backlightLevel": None,
+        "maxBacklightLevel": None,
+        "canSetBacklight": False,
+        "webDriverUrl": WEB_DRIVER_URL,
+        "webDriverLabel": WEB_DRIVER_LABEL,
+        "checkedAtUtc": _control_now(),
+        "error": error,
+    }
+
+
+def _control_identity(pid, name, kind, unit, slot):
+    return kind in ("mouse", "keyboard") and _dpi_identity(pid, name, "mouse", unit, slot)
+
+
+def _capture_controls(ch, pid, slot, instance, paths, name, kind, unit, identity_live, cache=None, dpi=None):
+    """(public controls, internal target or None). Sends read requests only."""
+    if (not identity_live or not instance or not paths or 2 not in paths
+            or not _control_identity(pid, name, kind, unit, slot)):
+        return _controls_view(error="control_identity_unconfirmed"), None
+    target = {"provider": "logitech", "pid": pid, "instance": instance, "slot": slot, "unit": unit,
+              "name": name, "kind": kind, "long_path": paths[2], "short_path": paths.get(1)}
+    try:
+        rates = _read_rates(ch, pid, slot)
+        # the known profile layouts are mouse layouts; a keyboard's 0x8100 is left alone
+        onboard = _read_onboard_control(ch, slot, unit, cache) if kind == "mouse" else None
+    except (OSError, IOError, ValueError, TypeError, IndexError):
+        return _controls_view(error="control_read_failed"), None
+    return _controls_view(rates, onboard, dpi), target
+
+
+class ControlRefused(ValueError):
+    """A control that did not take effect; `code` is the public error."""
+
+    def __init__(self, code, *, unknown=False, confirmed=None):
+        super().__init__(code)
+        self.code, self.unknown, self.confirmed = code, unknown, confirmed
+
+
+class _ControlSession:
+    """One set_control operation on one open, re-identified device: one write, then a read-back."""
+
+    def __init__(self, ch, target, paths):
+        self.ch, self.target, self.paths = ch, target, paths
+        self.pid, self.slot, self.unit = target["pid"], target["slot"], target["unit"]
+        self.cache = _OnboardCache({}, self.slot)
+        self.attempted = False
+
+    def identify(self):
+        if self.ch.request(self.slot, F_ROOT, 1, timeout=PING_TIMEOUT) is None:
+            raise ControlRefused("control_device_unavailable")
+        if self.ch.identity(self.slot) != tuple(self.target[key] for key in ("name", "kind", "unit")):
+            raise ControlRefused("control_target_changed")
+
+    def onboard(self):
+        state = _read_onboard_control(self.ch, self.slot, self.unit, self.cache) \
+            if self.target["kind"] == "mouse" else None
+        if state is None or state["mode"] is None:
+            raise ControlRefused("control_unsupported")
+        return state
+
+    def send(self, feature, function, params):
+        """The one write. "ok", "rejected" (error reply) or "lost" (no reply)."""
+        if _fresh_unit(self.ch, self.slot) != self.unit:
+            raise ControlRefused("control_target_changed")
+        self.attempted = True
+        if self.ch.request(self.slot, feature, function, params) is not None:
+            return "ok"
+        return "rejected" if self.ch.error else "lost"
+
+    def confirm(self, sent, wanted, read, rejected="control_rejected"):
+        """`wanted` once the device itself reports it; an acknowledgement alone proves nothing."""
+        try:
+            confirmed = read()
+            same_unit = _fresh_unit(self.ch, self.slot) == self.unit
+        except (OSError, IOError, ValueError):
+            raise ControlRefused("control_readback_unconfirmed", unknown=True) from None
+        if not same_unit:
+            raise ControlRefused("control_target_changed", unknown=True)
+        if confirmed == wanted:
+            return confirmed
+        if sent == "rejected":
+            raise ControlRefused(rejected, confirmed=confirmed)
+        raise ControlRefused("control_readback_mismatch", unknown=sent == "lost", confirmed=confirmed)
+
+    def set_polling_rate(self, hz):
+        rates = _read_rates(self.ch, self.pid, self.slot)
+        if rates is None:
+            raise ControlRefused("control_unsupported")
+        if type(hz) is not int or hz not in rates["rates"]:
+            raise ControlRefused("control_invalid_value", confirmed=rates["current"])
+        if rates["current"] == hz:
+            return hz
+        extended = rates["feature_id"] == F_EXTENDED_REPORT_RATE
+        # A stored profile brings its own rate; the mode is never changed behind the user's back.
+        mode, _feature = _read_onboard_mode(self.ch, self.slot)
+        sent = self.send(rates["feature"], 3 if extended else 2,
+                         [RATE_HZ.index(hz) if extended else 1000 // hz])
+
+        def read():
+            end = _monotonic_now() + (0 if sent == "rejected" else RATE_SETTLE)
+            while True:
+                try:
+                    current = _current_rate(self.ch, self.slot, rates["feature"], rates["feature_id"], rates["link"])
+                except ValueError:
+                    current = None
+                if current == hz or _monotonic_now() >= end:
+                    if current is None:
+                        raise ValueError("control_readback_unconfirmed")
+                    return current
+                time.sleep(0.25)
+
+        return self.confirm(sent, hz, read, "control_requires_host_mode" if mode == PROFILE_MODE_ONBOARD
+                            else "control_rejected")
+
+    def set_profile_slot(self, number):
+        state = self.onboard()
+        if type(number) is not int or not 1 <= number <= len(state["directory"]):
+            raise ControlRefused("control_invalid_value", confirmed=state["sector"])
+        if state["mode"] != "onboard":
+            raise ControlRefused("control_requires_onboard_mode", confirmed=state["sector"])
+        if number == state["sector"]:
+            return number
+        if number not in _enabled_slots(state):
+            raise ControlRefused("control_profile_slot_disabled", confirmed=state["sector"])
+        # The mouse runs the new profile at once, so it has to pass the same check.
+        record = _fetch_profile_record(self.ch, self.slot, state["feature"], self.unit, self.cache, number)
+        reason = onboard_preflight(record["raw"], record["format"], record["buttons"])
+        if reason:
+            raise ControlRefused(reason, confirmed=state["sector"])
+        sent = self.send(state["feature"], PROFILE_FN_SET_CURRENT, [0, number])
+        return self.confirm(sent, number, lambda: _current_profile_sector(self.ch, self.slot, state["feature"]))
+
+    def set_onboard_mode(self, wanted):
+        if wanted not in ("onboard", "host"):
+            raise ControlRefused("control_invalid_value")
+        state = self.onboard()
+        if state["mode"] == wanted:
+            return wanted
+        if wanted == "onboard" and state["reason"]:
+            raise ControlRefused(state["reason"], confirmed=state["mode"])
+        feature = state["feature"]
+
+        def read():
+            mode = _dpi_reply(self.ch, self.slot, feature, PROFILE_FN_GET_MODE)[0]
+            return {PROFILE_MODE_ONBOARD: "onboard", PROFILE_MODE_HOST: "host"}.get(mode)
+
+        sent = self.send(feature, PROFILE_FN_SET_MODE,
+                         [PROFILE_MODE_ONBOARD if wanted == "onboard" else PROFILE_MODE_HOST])
+        self.confirm(sent, wanted, read)
+        if wanted == "onboard":
+            try:
+                after = self.onboard()
+                reason = None if after["sector"] == state["sector"] else after["reason"]
+            except (OSError, IOError, ValueError):
+                reason = "onboard_profile_unknown"
+            if reason:
+                # It started another profile than the one checked, and that one is not usable.
+                sent = self.send(feature, PROFILE_FN_SET_MODE, [PROFILE_MODE_HOST])
+                self.confirm(sent, "host", read)
+                raise ControlRefused(reason, confirmed="host")
+        return wanted
+
+    def persist_onboard_dpi(self, value):
+        state = self.onboard()
+        sector, record = state["sector"], state["record"]
+        if record is None or not 1 <= sector <= PROFILE_MAX_SECTOR:
+            raise ControlRefused(state["reason"] or "control_unsupported")
+        try:
+            slots, default = parse_onboard_dpi(record["raw"], record["format"])
+            view, _feature, supported, *_rest = _dpi_state(self.ch, self.slot, None)
+        except ValueError as error:
+            raise ControlRefused(str(error) if str(error).startswith("dpi_") else "control_read_failed") from None
+        value = view["current"] if value is None else value
+        if type(value) is not int or value not in supported or not DPI_MIN <= value <= DPI_MAX:
+            raise ControlRefused("control_invalid_value")
+        feature, index = state["feature"], None
+        if state["mode"] == "onboard":         # in host mode no stored stage is running
+            reply = self.ch.request(self.slot, feature, PROFILE_FN_GET_DPI_INDEX)
+            if reply and reply[0] < PROFILE_SLOTS and slots[reply[0]]:
+                index = reply[0]
+        if index is None:
+            index = default if default is not None else next(i for i, dpi in enumerate(slots) if dpi)
+        if slots[index] == value:
+            return value                       # already stored: spare the flash
+        patched, _slots = _patch_onboard_sector_dpi(record["raw"], record["format"], index, value)
+        # Running out of requests half way would leave a torn sector: address, data, end,
+        # read-back, reload and the two identity checks have to fit first.
+        remaining = getattr(self.ch.long, "remaining_writes", lambda: None)()
+        if remaining is not None and remaining < 2 * ((len(patched) + 15) // 16) + 8:
+            raise ControlRefused("control_budget_exceeded")
+        if _fresh_unit(self.ch, self.slot) != self.unit:
+            raise ControlRefused("control_target_changed")
+        self.attempted = True
+        written = _write_profile_sector(self.ch, self.slot, feature, sector, patched)
+        if written == "refused":
+            written = "rejected" if self.ch.error else "lost"
+        self.cache.pop(self.slot)
+        stored = {}
+
+        def read():
+            stored["raw"] = _read_profile_sector(self.ch, self.slot, feature, sector, len(patched))
+            if stored["raw"] == patched:
+                return value
+            # Untouched is a clean refusal. Anything else is a damaged profile: say so.
+            if stored["raw"] != record["raw"]:
+                raise ValueError("control_readback_unconfirmed")
+            return slots[index]
+
+        self.confirm(written, value, read)
+        self.cache[self.slot] = ((self.unit, sector), _monotonic_now(), dict(record, raw=patched))
+        if state["mode"] == "onboard":
+            # Volatile: have the mouse load the profile again and stay on the same stage.
+            self.ch.request(self.slot, feature, PROFILE_FN_SET_CURRENT, [0, sector])
+            self.ch.request(self.slot, feature, PROFILE_FN_SET_DPI_INDEX, [index])
+        return value
+
+    def refresh(self):
+        """Fresh public evidence after the operation; {} when the device stopped answering."""
+        target = self.target
+        identity = (self.paths, target["name"], target["kind"], self.unit, True)
+        try:
+            dpi, dpi_target = (_capture_dpi(self.ch, self.pid, self.slot, target["instance"], *identity, self.cache)
+                               if target["kind"] == "mouse" else (None, None))
+            controls, live = _capture_controls(self.ch, self.pid, self.slot, target["instance"], *identity,
+                                               self.cache, dpi)
+        except (OSError, IOError, ValueError, TypeError, IndexError):
+            return {}
+        return {"dpi": dpi, "dpi_target": dpi_target, "controls": controls if live else None}
+
+
+CONTROL_OPS = ("set_polling_rate", "set_profile_slot", "set_onboard_mode", "persist_onboard_dpi")
+
+
+def set_device_control(inventory, target, op, value):
+    """Run one user-requested control on the exact device of `target` and read it back."""
+    def result(error=None, *, unknown=False, confirmed=None, **evidence):
+        return {"success": error is None, "outcomeUnknown": unknown, "error": error,
+                "confirmedValue": None if unknown else confirmed, **evidence}
+
+    if op not in CONTROL_OPS:
+        return result("control_unsupported")
+    if (not isinstance(target, dict) or type(target.get("pid")) is not int or type(target.get("slot")) is not int
+            or not isinstance(target.get("instance"), str) or not target["instance"]
+            or not isinstance(target.get("long_path"), (bytes, str)) or not target["long_path"]
+            or target.get("short_path") is not None and not isinstance(target["short_path"], (bytes, str))
+            or not _control_identity(target["pid"], target.get("name"), target.get("kind"),
+                                     target.get("unit"), target["slot"])):
+        return result("control_invalid_target")
+    filtered = [entry for entry in inventory or () if isinstance(entry, dict)
+                and entry.get("vendor_id", LOGITECH_VID) == LOGITECH_VID]
+    paths = LogitechProvider._collections(filtered).get((target["pid"], target["instance"]))
+    if not paths or paths.get(2) != target["long_path"] or paths.get(1) != target.get("short_path"):
+        return result("control_receiver_changed")
+    session = None
+    channel = None
+    try:
+        channel = _Channel(paths.get(1), paths[2])
+        session = _ControlSession(channel, target, paths)
+        session.identify()
+        try:
+            confirmed = getattr(session, op)(value)
+        except ControlRefused as refused:
+            evidence = session.refresh() if session.attempted and not refused.unknown else {}
+            return result(refused.code, unknown=refused.unknown, confirmed=refused.confirmed, **evidence)
+        return result(confirmed=confirmed, **session.refresh())
+    except ControlRefused as refused:
+        return result(refused.code, unknown=refused.unknown, confirmed=refused.confirmed)
+    except (OSError, IOError, ValueError, TypeError, KeyError, IndexError):
+        attempted = session is not None and session.attempted
+        return result("control_readback_unconfirmed" if attempted else "control_read_failed", unknown=attempted)
+    finally:
+        if channel is not None:
+            channel.close()
+
+
 class LogitechProvider(Provider):
     name = "logitech"
 
@@ -1330,8 +1827,9 @@ class LogitechProvider(Provider):
         identity_live = slot not in self._ids
         if slot in self._ids:
             name, kind, unit = self._ids[slot]
-            if kind in ("mouse", "") and _dpi_slot_allowed(pid, idx):
-                # DPI controls never rely on the battery reader's cached unit.
+            live_kinds = ("mouse", "", "keyboard") if getattr(self, "_read_dpi_enabled", True) else ("mouse", "")
+            if kind in live_kinds and _dpi_slot_allowed(pid, idx):
+                # Device controls never rely on the battery reader's cached unit.
                 try:
                     fresh = ch.identity(idx)
                     if all(fresh):
@@ -1387,9 +1885,18 @@ class LogitechProvider(Provider):
                                                _OnboardCache(self._onboard, slot))
                     if isinstance(dpi, dict) and dpi.get("error"):
                         self._diag.append(f"  idx={idx} '{name}': dpi={dpi['error']}")
+                controls, control_target = None, None
+                if (getattr(self, "_read_dpi_enabled", True) and kind in ("mouse", "keyboard")
+                        and _dpi_slot_allowed(pid, idx)):
+                    controls, control_target = _capture_controls(
+                        ch, pid, idx, instance, paths, name, kind, unit, identity_live,
+                        _OnboardCache(self._onboard, slot), dpi)
+                    if controls["error"]:
+                        self._diag.append(f"  idx={idx} '{name}': controls={controls['error']}")
                 return DeviceStatus(key, name, level, chg, True, "logitech", approx=approx,
                                     kind=kind, via="bluetooth" if _is_bt_hidpp_pid(pid) else "",
                                     dpi=dpi, dpi_target=target,
+                                    controls=controls, control_target=control_target,
                                     measured_at_utc=battery_time if dpi is not None else None,
                                     queried_at_utc=battery_time if dpi is not None else None)
         # nothing from the 2.0 features: an older device may answer its
@@ -1566,6 +2073,13 @@ class LogitechProvider(Provider):
             else:
                 del self._last[key]
         return out
+
+    def set_control(self, target, op, value) -> dict:
+        """Tier-2 user control; server.py scopes hidlist and the HID guard to one device first."""
+        answer = set_device_control(hidlist.enumerate(LOGITECH_VID), target, op, value)
+        if isinstance(target, dict):           # whatever happened, read the profile anew next time
+            self._onboard.pop((target.get("pid"), target.get("instance"), target.get("slot")), None)
+        return answer
 
     def diagnostics(self) -> List[str]:
         return list(self._diag)

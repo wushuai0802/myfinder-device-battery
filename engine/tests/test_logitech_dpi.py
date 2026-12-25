@@ -578,7 +578,10 @@ def profile_sector(fmt, dpis, default, size=255, y=None, corrupt=False):
 
 
 class OnboardBus(FakeBus):
-    """Feature 13 = 0x8100. Only fn 0/2/4/5 are answered; anything else is recorded as a violation."""
+    """Feature 13 = 0x8100. Only fn 0/2/4/5 are answered; anything else is recorded as a violation.
+
+    `memory_reads` counts profile sectors, `directory_reads` the read-only directory (sector 0).
+    """
 
     def __init__(self, mouse, slot=1):
         super().__init__({LONG: ({slot: mouse}, SHORT)})
@@ -586,7 +589,8 @@ class OnboardBus(FakeBus):
         self.fmt, self.mode, self.current_sector = 7, 1, 1
         self.sector = profile_sector(7, [400, 800, 1600, 3200, 0], 1)
         self.profile_calls = []
-        self.memory_reads = 0
+        self.memory_reads = self.directory_reads = 0
+        self.directory = bytes([0, 1, 1, 0xFF, 0, 2, 1, 0xFF, 0, 3, 0, 0xFF]).ljust(255, b"\xff")
 
     def write(self, path, data):
         if data[1] == self.slot and data[2] == 13:
@@ -600,8 +604,11 @@ class OnboardBus(FakeBus):
             if fn == 4:
                 return self._reply(path, self.slot, 13, data[3], [0, self.current_sector, 0])
             if fn == 5:
-                self.memory_reads += 1
                 sector, offset = params[0] << 8 | params[1], params[2] << 8 | params[3]
+                if sector == 0:
+                    self.directory_reads += 1
+                    return self._reply(path, self.slot, 13, data[3], list(self.directory[offset:offset + 16]))
+                self.memory_reads += 1
                 assert sector == self.current_sector
                 return self._reply(path, self.slot, 13, data[3], list(self.sector[offset:offset + 16]))
             return None      # forbidden function: no answer (and recorded in profile_calls)
@@ -648,7 +655,7 @@ class OnboardDpiTests(unittest.TestCase):
         self.assertIn(status.dpi["current"], status.dpi["stages"])
         # only getMode / getCurrentProfile / getInfo / memoryRead, 255-byte sector = 16 chunks
         self.assertEqual(set(self.bus.profile_calls), {0, 2, 4, 5})
-        self.assertEqual(self.bus.memory_reads, 16)
+        self.assertEqual((self.bus.memory_reads, self.bus.directory_reads), (16, 2))
 
     def test_never_sends_any_profile_write_function_or_0x2202(self):
         for mode in (1, 2):
@@ -724,7 +731,8 @@ class OnboardDpiTests(unittest.TestCase):
         status = self.poll()
         self.assertEqual(status.dpi["stageSource"], "quick")
         self.assertTrue(status.dpi["canSet"])
-        self.assertFalse(any(data[2] == 13 for _, data in bus.writes))
+        # the device controls look at 0x8100, with read functions only
+        self.assertLessEqual({data[3] >> 4 for _, data in bus.writes if data[2] == 13}, {0, 2, 4, 5})
 
     def test_set_on_an_onboard_only_mouse_never_writes(self):
         status = self.poll()

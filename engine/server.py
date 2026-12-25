@@ -3,7 +3,7 @@
 No GUI, socket, updater or persistent service. Vendor
 readers see only one proven physical instance at a time. Two lazy child slots
 are controlled by kill-on-close jobs, including nested Bluetooth PowerShell.
-Verified Logitech DPI controls share the same bounded, identity-scoped readers.
+Verified DPI edits and device controls share the same bounded, identity-scoped readers.
 """
 from __future__ import annotations
 
@@ -14,12 +14,15 @@ import json
 import logging
 import math
 import re
+import secrets
 import sys
 import threading
 import time
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import asdict, replace
 from datetime import datetime, timezone, timedelta
+from urllib.parse import urlsplit
 
 _REAL_SLEEP = time.sleep
 
@@ -315,6 +318,21 @@ DPI_PROVIDERS = {
 from families import dpi as _family_dpi  # noqa: E402
 if _family_dpi.vendor_ids():
     DPI_PROVIDERS["families"] = _family_dpi.vendor_ids()
+
+# set_control: how long the exact unit seen by the last live read may be controlled, s
+CONTROL_LEASE_SECONDS = 90
+# operation -> (capability flag, live value field) in DeviceStatus.controls. Which provider may
+# run which operation is decided in hid_guard.control_ops_for(), next to its frame checks.
+CONTROL_FIELDS = {
+    "set_polling_rate": ("canSetPollingRate", "currentPollingHz"),
+    "set_profile_slot": ("canSwitchProfileSlot", "activeProfileSlot"),
+    "set_onboard_mode": ("canSwitchOnboardMode", "onboardMode"),
+    "persist_onboard_dpi": ("canPersistOnboardDpi", None),
+    "set_key_layout": ("canSwitchKeyLayout", "keyLayoutMode"),
+    "set_backlight": ("canSetBacklight", "backlightLevel"),
+}
+# The only hosts a provider's webDriverUrl may open.
+WEB_DRIVER_HOSTS = frozenset({"control.openmouse.app"})
 
 
 def _headset_guidance(lines):
@@ -955,6 +973,105 @@ def normalise_dpi(value, usable=False):
     }
 
 
+def _bounded_int(value, low, high):
+    return value if type(value) is int and low <= value <= high else None
+
+
+def _error_code(value, fallback=None):
+    """Machine-readable codes only; free text from a reader is never published."""
+    if not value:
+        return None
+    return value if isinstance(value, str) and re.fullmatch(r"[a-z0-9_]{1,48}", value) else fallback
+
+
+def safe_web_driver_url(value):
+    if not isinstance(value, str) or not re.fullmatch(r"https://[!-\[\]-~]{1,200}", value):
+        return None
+    try:
+        parts = urlsplit(value)
+        trusted = parts.netloc in WEB_DRIVER_HOSTS      # exact: no port, no user info
+    except ValueError:
+        return None
+    return value if trusted else None
+
+
+def normalise_controls(value, provider=""):
+    """Public projection of DeviceStatus.controls: known keys, checked types, no token.
+
+    The token belongs to a live lease and is added by BatteryEngine._public_controls, so a
+    cached copy can never authorise a write.
+    """
+    if not isinstance(value, dict) or value.get("supported") is not True:
+        return None
+    from hid_guard import control_ops_for
+    raw_rates = value.get("pollingRatesHz")
+    rates = sorted({hz for hz in raw_rates if _bounded_int(hz, 1, 8000)})[:16] if isinstance(raw_rates, (list, tuple)) else []
+    mode = value.get("onboardMode") if value.get("onboardMode") in ("onboard", "host") else None
+    count = _bounded_int(value.get("profileSlotCount"), 1, 16)
+    raw_enabled = value.get("enabledProfileSlots")
+    enabled = (sorted({n for n in raw_enabled if _bounded_int(n, 1, count or 0)})
+               if isinstance(raw_enabled, (list, tuple)) else [])
+    layout = value.get("keyLayoutMode") if value.get("keyLayoutMode") in ("win", "mac") else None
+    max_level = _bounded_int(value.get("maxBacklightLevel"), 1, 255)
+    preflight = value.get("onboardPreflightOk") if isinstance(value.get("onboardPreflightOk"), bool) else None
+    url = safe_web_driver_url(value.get("webDriverUrl"))
+    # A flag also needs the evidence it acts on, and an operation the provider is registered for.
+    evidence = {"canSetPollingRate": rates, "canSwitchOnboardMode": mode, "canSwitchProfileSlot": count,
+                "canPersistOnboardDpi": mode, "canSwitchKeyLayout": layout, "canSetBacklight": max_level}
+    ops = control_ops_for(provider)
+    can = {flag: bool(op in ops and value.get(flag) is True and evidence[flag])
+           for op, (flag, _field) in CONTROL_FIELDS.items()}
+    return {
+        "supported": True,
+        "pollingRatesHz": rates or None,
+        "currentPollingHz": _bounded_int(value.get("currentPollingHz"), 1, 8000),
+        "canSetPollingRate": can["canSetPollingRate"],
+        "onboardMode": mode,
+        "canSwitchOnboardMode": can["canSwitchOnboardMode"],
+        "onboardPreflightOk": preflight,
+        "onboardPreflightReason": _error_code(value.get("onboardPreflightReason"), "onboard_unknown"),
+        "activeProfileSlot": _bounded_int(value.get("activeProfileSlot"), 1, count or 0),
+        "profileSlotCount": count,
+        "enabledProfileSlots": enabled or None,
+        "canSwitchProfileSlot": can["canSwitchProfileSlot"],
+        "canPersistOnboardDpi": can["canPersistOnboardDpi"],
+        "keyLayoutMode": layout,
+        "canSwitchKeyLayout": can["canSwitchKeyLayout"],
+        "backlightLevel": _bounded_int(value.get("backlightLevel"), 0, max_level or 0) if max_level else None,
+        "maxBacklightLevel": max_level,
+        "canSetBacklight": can["canSetBacklight"],
+        "webDriverUrl": url,
+        "webDriverLabel": (clean_name(value["webDriverLabel"])[:32]
+                           if url and isinstance(value.get("webDriverLabel"), str) and value["webDriverLabel"] else None),
+        "targetToken": None,
+        "checkedAtUtc": valid_time(value.get("checkedAtUtc")),
+        "error": _error_code(value.get("error"), "control_error"),
+    }
+
+
+def control_request_error(controls, op, value):
+    """Why this request does not fit the device's published capabilities, or None."""
+    if controls.get(CONTROL_FIELDS[op][0]) is not True:
+        return "control_unsupported"
+    if op == "set_polling_rate":
+        valid = type(value) is int and value in controls["pollingRatesHz"]
+    elif op == "set_profile_slot":
+        valid = _bounded_int(value, 1, controls["profileSlotCount"]) is not None
+        if valid and controls["enabledProfileSlots"] and value not in controls["enabledProfileSlots"]:
+            return "control_profile_slot_disabled"
+    elif op == "set_onboard_mode":
+        valid = value in ("onboard", "host")
+        if value == "onboard" and controls["onboardMode"] != "onboard" and controls["onboardPreflightOk"] is not True:
+            return controls["onboardPreflightReason"] or "onboard_unknown"
+    elif op == "persist_onboard_dpi":
+        valid = value is None or _bounded_int(value, 50, 65535) is not None
+    elif op == "set_key_layout":
+        valid = value in ("win", "mac")
+    else:
+        valid = _bounded_int(value, 0, controls["maxBacklightLevel"]) is not None
+    return None if valid else "control_invalid_value"
+
+
 def normalise_buds(value):
     """Contract B: TWS left/right/case battery split; None for non-TWS devices."""
     if not isinstance(value, dict):
@@ -1068,6 +1185,9 @@ def normalise(status, previous, now, cached=False):
                              usable=bool(getattr(status, "dpi", None)) and online and not cached
                              and status.source in DPI_PROVIDERS and kind_of(status) == "mouse"
                              and (status.source not in ("pulsar", "families") or status.dpi.get("stageSource") == "onboard")),
+        # a live reading speaks for itself; only a silent device keeps showing its last controls
+        "controls": None if pack_model else normalise_controls(
+            getattr(status, "controls", None) if online and not cached else old.get("controls"), status.source),
     }
 
 
@@ -1195,24 +1315,37 @@ def provider_class(name):
     return getattr(importlib.import_module("providers." + name), dict(PROVIDERS)[name])
 
 
+def _path_scope(selected):
+    return frozenset(
+        (d["path"].decode("utf-8", "replace") if isinstance(d["path"], bytes) else d["path"]).lower()
+        for d in selected if d.get("path")
+    )
+
+
+@contextmanager
+def _scoped_hidlist(selected, allowed_paths):
+    """Let provider code see only these collections, whatever it enumerates."""
+    from providers import hidlist
+    original, paths = hidlist.enumerate, hidlist.interface_paths
+    hidlist.enumerate = lambda vid=0: [d for d in selected if not vid or d.get("vendor_id") == vid]
+    hidlist.interface_paths = lambda: allowed_paths
+    try:
+        yield
+    finally:
+        hidlist.enumerate, hidlist.interface_paths = original, paths
+
+
 def scoped_poll(provider, inventory, physical_id, device_pack=EMPTY_PACK):
     """Restrict the existing protocol to one physical receiver; retain slots."""
     from hid_guard import guard_hid_context
-    from providers import hidlist
-    original, paths = hidlist.enumerate, hidlist.interface_paths
     provider_name = getattr(provider, "name", "")
     selected = [d for d in inventory if d.get("physical_id") == physical_id
                 and (d.get("vendor_id"), d.get("product_id")) not in NATIVE]
     selected = device_pack.select_inventory(provider_name, selected)
     if device_pack.loaded and not selected:
         return []
-    allowed_paths = frozenset(
-        (d["path"].decode("utf-8", "replace") if isinstance(d["path"], bytes) else d["path"]).lower()
-        for d in selected if d.get("path")
-    )
-    hidlist.enumerate = lambda vid=0: [d for d in selected if not vid or d.get("vendor_id") == vid]
-    hidlist.interface_paths = lambda: allowed_paths
-    try:
+    allowed_paths = _path_scope(selected)
+    with _scoped_hidlist(selected, allowed_paths):
         result = []
         misses = getattr(provider, "_misses", {})
         with guard_hid_context(provider_name, allowed_paths=allowed_paths):
@@ -1223,8 +1356,37 @@ def scoped_poll(provider, inventory, physical_id, device_pack=EMPTY_PACK):
                                   physical_id=physical_id, legacy_key=status.key,
                                   cached=status.cached or bool(misses.get(status.key, 0)), refresh_scope=scope))
         return result
-    finally:
-        hidlist.enumerate, hidlist.interface_paths = original, paths
+
+
+def dispatch_control(provider, command, device_pack=EMPTY_PACK):
+    """Run one set_control operation in the reader child.
+
+    A provider joins by (1) a method `set_control(target, op, value)`, (2) `control_ops` in its
+    hid_guard.PROVIDER_WRITE_CAPABILITIES row and (3) a frame check in hid_guard._CONTROL_CHECKS.
+    The method writes at most once, reads the value back and returns a dict with `success`,
+    `outcomeUnknown`, `error`, `confirmedValue` (what the device reports now) and, when it could
+    read them, fresh `controls`, `dpi` and `dpi_target`.
+    """
+    from hid_guard import control_ops_for, control_write_budget, explicit_user_control_context
+    refused = {"success": False, "outcomeUnknown": False, "confirmedValue": None}
+    name, op = command.get("provider"), command.get("op")
+    handler = getattr(provider, "set_control", None)
+    if op not in control_ops_for(name) or not callable(handler):
+        return dict(refused, error="control_unsupported")
+    selected = [d for d in command.get("inventory", [])
+                if d.get("physical_id") == command.get("physicalId")
+                and (d.get("vendor_id"), d.get("product_id")) not in NATIVE]
+    selected = device_pack.select_inventory(name, selected)
+    if device_pack.loaded and any(e.provider == name and any(e.match.matches(d) for d in selected)
+                                  for e in device_pack.entries):
+        return dict(refused, error="control_unsupported")     # pack models are read-only
+    allowed_paths = _path_scope(selected)
+    if not allowed_paths:
+        return dict(refused, error="disconnected")
+    with _scoped_hidlist(selected, allowed_paths), \
+            explicit_user_control_context(name, allowed_paths=allowed_paths,
+                                          max_writes_per_scope=control_write_budget(name), control_op=op):
+        return dict(handler(command.get("target"), op, command.get("value")))
 
 
 def reader_child():
@@ -1236,6 +1398,16 @@ def reader_child():
     topology_at = -1e20
     inventory = []
     device_pack = EMPTY_PACK
+
+    def provider_for(name, physical):
+        key = (name, physical)
+        if key not in instances:
+            if len(instances) >= 128:
+                instances.clear()
+            instances[key] = (provider_class(name)(device_pack=device_pack) if name in ("razer", "pulsar")
+                              else provider_class(name)())
+        return instances[key]
+
     for line in sys.stdin.buffer:
         if len(line) > MAX_LINE:
             break
@@ -1306,13 +1478,7 @@ def reader_child():
                     response = {"inventory": inventory, "stalledDevices": _topo.stalled_device_ids()}
             elif action == "query":
                 name, physical = command["provider"], command.get("physicalId", "")
-                key = (name, physical)
-                if key not in instances:
-                    if len(instances) >= 128:
-                        instances.clear()
-                    instances[key] = (provider_class(name)(device_pack=device_pack) if name in ("razer", "pulsar")
-                                      else provider_class(name)())
-                provider = instances[key]
+                provider = provider_for(name, physical)
                 provider._read_dpi_enabled = command.get("readDpi") is not False
                 if name == "families":
                     if isinstance(command.get("familyMemory"), dict):
@@ -1418,6 +1584,12 @@ def reader_child():
                             command.get("targetToken"),
                             **extra_kwargs,
                         )
+            elif action == "set_control":
+                from hid_guard import control_ops_for
+                name = command.get("provider")
+                provider = (provider_for(name, command.get("physicalId", ""))
+                            if command.get("op") in control_ops_for(name) else None)
+                response = dispatch_control(provider, command, device_pack)
             else:
                 raise ValueError("invalid action")
             response["sequence"] = sequence
@@ -1599,6 +1771,7 @@ class BatteryEngine:
         self.idle_until = {}
         self.physical_by_id = {}
         self.dpi_targets = {}
+        self._control_targets = {}   # public device id -> {target, token, expires}
         self.provider_by_id = {}
         self._bt_mac_by_id = {}
         self._stalled_topology = {}
@@ -1713,7 +1886,7 @@ class BatteryEngine:
         for group in self.by_provider.values():
             for key in ids:
                 group.pop(key, None)
-        for table in (self.previous, self.dpi_targets, self.physical_by_id, self.provider_by_id):
+        for table in (self.previous, self.dpi_targets, self._control_targets, self.physical_by_id, self.provider_by_id):
             for key in ids:
                 table.pop(key, None)
 
@@ -1759,6 +1932,7 @@ class BatteryEngine:
         self.provider_by_id = {key: value for key, value in self.provider_by_id.items() if key in self.previous}
         self.physical_by_id = {key: value for key, value in self.physical_by_id.items() if key in self.previous}
         self.dpi_targets = {key: value for key, value in self.dpi_targets.items() if key in self.previous}
+        self._control_targets = {key: value for key, value in self._control_targets.items() if key in self.previous}
         self._bt_mac_by_id = {key: value for key, value in self._bt_mac_by_id.items() if key in self.previous}
         # Presentation only, after history is merged: no cached duplicate, and
         # retain refresh routing if the Bluetooth counterpart later disappears.
@@ -1776,6 +1950,7 @@ class BatteryEngine:
                 vid, pid = next(iter(models))
                 if all(type(v) is int and 0 <= v <= 65535 for v in (vid, pid)):
                     device.update(vendorId=vid, productId=pid)
+            device["controls"] = self._public_controls(device)
             public_devices.append(device)
         public_devices, twins = fold_charging_twins(public_devices)
         public_devices, wired_twins = fold_wired_receiver_twins(public_devices)
@@ -1813,10 +1988,45 @@ class BatteryEngine:
                 "probeFamilies": self.probe_families,
                 "familyMemory": dict(self.family_memory) if complete else None}
 
+    def _control_lease(self, device_id):
+        lease = self._control_targets.get(device_id)
+        if lease is not None and time.monotonic() >= lease["expires"]:
+            del self._control_targets[device_id]
+            return None
+        return lease
+
+    def _grant_control(self, device_id, target, held=None):
+        """Lease the exact unit just read. The same unit keeps its token from poll to poll, so a
+        card the user is looking at stays usable; another unit always gets another token."""
+        token = held["token"] if held is not None and held["target"] == target else secrets.token_hex(32)
+        self._control_targets[device_id] = {"target": dict(target), "token": token,
+                                            "expires": time.monotonic() + CONTROL_LEASE_SECONDS}
+
+    def _public_controls(self, device):
+        """Outgoing copy: the token of a live lease, or a card with every control switched off."""
+        controls = device.get("controls")
+        if not controls:
+            return None
+        lease = self._control_lease(device["id"]) if device.get("online") else None
+        if lease is not None:
+            return dict(controls, targetToken=lease["token"])
+        return dict(controls, targetToken=None, **{flag: False for flag, _field in CONTROL_FIELDS.values()})
+
+    def _drop_device_controls(self):
+        """The user switched device control off: forget every target and stop showing it."""
+        self.dpi_targets.clear()
+        self._control_targets.clear()
+        for group in (self.previous, *self.by_provider.values()):
+            for item in group.values():
+                item["dpi"] = item["controls"] = None
+
     def _accept(self, reader_key, name, statuses, now, physical="", candidate_count=0, diagnostics=(), failure_code=""):
         group = {}
+        held = {}
         for key in self.by_provider.get(reader_key, {}):
             self.dpi_targets.pop(key, None)
+            held[key] = self._control_lease(key)
+            self._control_targets.pop(key, None)
         for status in statuses:
             # Accept only allowlisted gamepad readers and read-only system readers;
             # the reporting provider and source must agree.
@@ -1836,6 +2046,13 @@ class BatteryEngine:
             group[key] = self._charge_spike_guard.observe(
                 key, group[key], now, wired=_is_wired_charging_entry(group[key], infos_for_group)
             )
+            control_target = getattr(status, "control_target", None)
+            if not self.read_dpi:
+                group[key]["controls"] = None
+            elif (group[key]["controls"] and status.online and not status.cached and physical and not self._direct
+                    and isinstance(control_target, dict)
+                    and any(group[key]["controls"][flag] for flag, _field in CONTROL_FIELDS.values())):
+                self._grant_control(key, control_target, held.get(key))
             if not self.read_dpi:
                 group[key]["dpi"] = None
             elif group[key].get("dpi", {}) and group[key]["dpi"].get("canSet") and isinstance(getattr(status, "dpi_target", None), dict):
@@ -1900,6 +2117,7 @@ class BatteryEngine:
         for key, value in self.by_provider.get(reader_key, {}).items():
             self.by_provider[reader_key][key] = historical(value)
             self.dpi_targets.pop(key, None)
+            self._control_targets.pop(key, None)
         count = self.failures.get(reader_key, 0) + 1
         self.failures[reader_key] = count
         wait = min(300, 5 * (2 ** min(count - 1, 6)))
@@ -1909,13 +2127,14 @@ class BatteryEngine:
                                   "scope": "provider", "checkedAtUtc": utcnow(),
                                   "nextRetryAtUtc": (datetime.now(timezone.utc) + timedelta(seconds=wait)).isoformat().replace("+00:00", "Z")}
 
-    def _dpi_update(self, device_id, dpi):
-        """Change only DPI evidence; a control read never renews battery time."""
-        if device_id in self.previous:
-            self.previous[device_id] = dict(self.previous[device_id], dpi=dpi)
-        for group in self.by_provider.values():
+    def _evidence_update(self, device_id, **evidence):
+        """Change only control evidence; a control read never renews battery time."""
+        for group in (self.previous, *self.by_provider.values()):
             if device_id in group:
-                group[device_id] = dict(group[device_id], dpi=dpi)
+                group[device_id] = dict(group[device_id], **evidence)
+
+    def _dpi_update(self, device_id, dpi):
+        self._evidence_update(device_id, dpi=dpi)
 
     def _wait_for_readers(self, next_deadline):
         if not self._event_wakeup or time.sleep is not _REAL_SLEEP:
@@ -2115,17 +2334,116 @@ class BatteryEngine:
             # require a fresh read before another user-initiated command.
             return finish("outcome_unknown", unknown=True)
 
+    def set_control(self, device_id, target_token, op, value, request_id=0, generation=0):
+        """One leased, provider-registered control with read-back, never a retry."""
+        self._collect_bluetooth()
+        known = value is None or type(value) is int or isinstance(value, str) and len(value) <= 16
+        result = {"deviceId": device_id if isinstance(device_id, str) else None,
+                  "targetToken": target_token if isinstance(target_token, str) else None,
+                  "op": op if isinstance(op, str) else None, "requestedValue": value if known else None,
+                  "confirmedValue": None, "success": False, "outcomeUnknown": False, "error": None,
+                  "checkedAtUtc": utcnow()}
+
+        def finish(error=None, unknown=False):
+            if error:
+                result.update(error=error, outcomeUnknown=unknown)
+            snapshot = self._snapshot(request_id, generation)
+            snapshot["controlResult"] = result
+            return snapshot
+
+        if (not isinstance(device_id, str) or not re.fullmatch(r"device-[a-f0-9]{24}", device_id)
+                or not isinstance(target_token, str) or not re.fullmatch(r"[a-f0-9]{64}", target_token)
+                or not isinstance(op, str) or not known):
+            return finish("invalid_request")
+        if op not in CONTROL_FIELDS:
+            return finish("control_unknown_op")
+        if not self.read_dpi:
+            return finish("device_control_disabled")
+        live = self._snapshot(request_id, generation)
+        device = next((d for d in live["devices"] if d["id"] == device_id), {})
+        lease = self._control_lease(device_id)
+        physical = self.physical_by_id.get(device_id)
+        provider = self.provider_by_id.get(device_id)
+        controls = device.get("controls")
+        if (self._direct or self.package_smoke or not physical or not controls or not device.get("online")
+                or device.get("modelSource") == "pack" or lease is None
+                or not secrets.compare_digest(lease["token"], target_token)):
+            return finish("stale_target")
+        from hid_guard import control_ops_for
+        if op not in control_ops_for(provider):
+            return finish("control_unsupported")
+        problem = control_request_error(controls, op, value)
+        if problem:
+            return finish(problem)
+        slot = self._affinity.get(provider + "|" + physical, 0)
+        if slot == self._bluetooth_slot:
+            # Reclaim only an unfinished read, before any control command.
+            self.children[slot].close()
+            self._bluetooth_slot = None
+        try:
+            paths = self._hidlist.interface_paths()
+            topology = self._single_reader(slot, {"action": "topology", "paths": sorted(paths) if paths is not None else None}, 6)
+            selected = [d for d in _checked_inventory(topology) if d.get("physical_id") == physical
+                        and d.get("vendor_id") in self._provider_vids(provider)]
+            selected = self.device_pack.select_inventory(provider, selected)
+        except Exception:
+            return finish("topology_unavailable")
+        if not selected:
+            self._control_targets.pop(device_id, None)
+            return finish("disconnected")
+        try:
+            response = self._single_reader(slot, {"action": "set_control", "provider": provider,
+                    "physicalId": physical, "inventory": selected, "target": lease["target"],
+                    "op": op, "value": value}, 12)
+        except Exception:
+            # A timeout after dispatch cannot prove whether the command reached the device.
+            response = {"outcomeUnknown": True, "error": "outcome_unknown"}
+        confirmed = response.get("confirmedValue")
+        confirmed = confirmed if type(confirmed) is int or isinstance(confirmed, str) and len(confirmed) <= 16 else None
+        unknown = response.get("outcomeUnknown") is True
+        # The device's own answer decides, not the provider's claim.
+        matches = type(confirmed) is int if value is None else type(confirmed) is type(value) and confirmed == value
+        success = response.get("success") is True and not unknown and matches
+        result.update(success=success, outcomeUnknown=unknown, confirmedValue=None if unknown else confirmed,
+                      error=None if success else _error_code(response.get("error")) or "control_readback_mismatch",
+                      checkedAtUtc=utcnow())
+        self._control_evidence(device_id, provider, op, response, result, lease)
+        return finish()
+
+    def _control_evidence(self, device_id, provider, op, response, result, lease):
+        old = self.previous.get(device_id, {})
+        controls = normalise_controls(response.get("controls"), provider)
+        if controls is None and result["success"]:
+            field = CONTROL_FIELDS[op][1]          # a provider without a refresh: only the confirmed value moved
+            controls = dict(old.get("controls") or {}, **({field: result["confirmedValue"]} if field else {}))
+        if controls:
+            self._grant_control(device_id, lease["target"], lease)
+        else:
+            # Nothing fresh: show no live value that may have changed, and require a new read.
+            self._control_targets.pop(device_id, None)
+            controls = dict(old.get("controls") or {}, error=result["error"])
+            if result["outcomeUnknown"]:
+                controls.update({field: None for _flag, field in CONTROL_FIELDS.values() if field})
+        self._evidence_update(device_id, controls=controls)
+        # Mode, slot and stored DPI change what the DPI card shows.
+        dpi = normalise_dpi(response.get("dpi"), usable=provider in DPI_PROVIDERS)
+        if dpi is not None:
+            self._dpi_update(device_id, dpi)
+            self.dpi_targets.pop(device_id, None)
+            if dpi["canSet"] and isinstance(response.get("dpi_target"), dict):
+                self.dpi_targets[device_id] = dict(response["dpi_target"])
+        elif old.get("dpi") and op in ("set_profile_slot", "set_onboard_mode", "persist_onboard_dpi") \
+                and (result["success"] or result["outcomeUnknown"]):
+            self._dpi_update(device_id, dict(old["dpi"], current=None, activeStageIndex=None, canSet=False,
+                                             canEditValue=False, targetToken=None))
+            self.dpi_targets.pop(device_id, None)
+
     def poll(self, force=False, device_id=None, request_id=0, generation=0, progress=None, park_empty_readers=False,
              physical_id=None, wait_bluetooth=False, read_dpi=None, skip_idle_physical_ids=None):
         if read_dpi is not None:
             self.read_dpi = bool(read_dpi)
         if not self.read_dpi:
-            self.dpi_targets.clear()
-            for group in self.by_provider.values():
-                for item in group.values():
-                    item["dpi"] = None
-            for item in self.previous.values():
-                item["dpi"] = None
+            self._drop_device_controls()
         self._collect_bluetooth()
         if (not valid_public_target(device_id) or not valid_public_target(physical_id)
                 or device_id is not None and physical_id is not None
@@ -2507,6 +2825,7 @@ class BatteryEngine:
                         for key in removed:
                             for device_key in self.by_provider.get(key, {}):
                                 self.dpi_targets.pop(device_key, None)
+                                self._control_targets.pop(device_key, None)
                         for state in states:
                             for key in removed:
                                 state.pop(key, None)
@@ -2591,7 +2910,7 @@ class BatteryEngine:
         for group in self.by_provider.values():
             for key in device_ids:
                 group.pop(key, None)
-        for table in (self.previous, self.dpi_targets, self.physical_by_id,
+        for table in (self.previous, self.dpi_targets, self._control_targets, self.physical_by_id,
                       self.provider_by_id, self._bt_mac_by_id, self._family_units):
             for key in device_ids:
                 table.pop(key, None)
@@ -2612,12 +2931,7 @@ class BatteryEngine:
         if read_dpi is not None:
             self.read_dpi = bool(read_dpi)
         if not self.read_dpi:
-            self.dpi_targets.clear()
-            for group in self.by_provider.values():
-                for item in group.values():
-                    item["dpi"] = None
-            for item in self.previous.values():
-                item["dpi"] = None
+            self._drop_device_controls()
         self._collect_bluetooth()
         if self._direct or self.package_smoke:
             snap = self._snapshot(request_id, generation)
@@ -2890,7 +3204,7 @@ def main():
                         result["generation"] = echo
                     print(json.dumps(result, ensure_ascii=True), flush=True)
                     continue
-                if action not in ("poll", "set_dpi", "ready", "hotplug_sync"):
+                if action not in ("poll", "set_dpi", "set_control", "ready", "hotplug_sync"):
                     continue
                 request_id, generation = command.get("requestId", 0), command.get("generation", 0)
                 if type(request_id) is not int or type(generation) is not int or min(request_id, generation) < 0:
@@ -2911,6 +3225,9 @@ def main():
                                             command.get("expectedDpi"), request_id, generation,
                                             mode=command.get("mode", "stage"),
                                             stage_index=command.get("stageIndex"))
+                elif action == "set_control":
+                    result = engine.set_control(target, command.get("targetToken"), command.get("op"),
+                                                command.get("value"), request_id, generation)
                 elif action == "hotplug_sync":
                     raw_read_dpi = command.get("readDpi")
                     raw_check_bt = command.get("checkBluetooth")

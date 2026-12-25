@@ -90,7 +90,8 @@ class WriteTier(IntEnum):
       onboard profile wipe, unverified blind writes, or silent background poll config writes.
     - TIER_1_BATTERY_QUERY: documented single-/multi-frame read-only battery queries.
     - TIER_2_EXPLICIT_USER_CONTROL: user-triggered non-destructive controls (e.g. hover-card
-      DPI stage switch & custom DPI value edit), strictly isolated from background poll.
+      DPI stage switch & custom DPI value edit, and the named `set_control` operations),
+      strictly isolated from background poll.
     """
 
     TIER_0_FORBIDDEN = 0
@@ -99,8 +100,21 @@ class WriteTier(IntEnum):
 
 
 DEFAULT_USER_CONTROL_WRITE_BUDGET = 8
-MAX_USER_CONTROL_WRITE_BUDGET = 80
-LOGITECH_USER_CONTROL_WRITE_BUDGET = 80
+# The budget counts every Output frame, reads included. One verified onboard sector edit needs
+# identity + DPI + profile reads (about 40), 18 write frames and a 16-frame read-back.
+MAX_USER_CONTROL_WRITE_BUDGET = 96
+LOGITECH_USER_CONTROL_WRITE_BUDGET = 96
+
+# Every operation the `set_control` IPC knows. A provider gets one only by listing it in its
+# ProviderWriteCapability.control_ops and by having a reviewed entry in _CONTROL_CHECKS.
+CONTROL_OPS: FrozenSet[str] = frozenset({
+    "set_polling_rate",
+    "set_profile_slot",
+    "set_onboard_mode",
+    "persist_onboard_dpi",
+    "set_key_layout",
+    "set_backlight",
+})
 DPI_MIN_SAFE = 100
 DPI_MAX_SAFE = 20000
 DPI_DEFAULT_STEP = 50
@@ -174,6 +188,7 @@ class WritePolicy:
     max_writes_per_scope: Optional[int] = None
     tier: WriteTier = WriteTier.TIER_1_BATTERY_QUERY
     explicit_user_control: bool = False
+    control_op: str = ""         # the one set_control operation this lane was opened for
 
 
 _UNSCOPED_DENY_POLICY = WritePolicy(
@@ -391,6 +406,117 @@ def _atk_holtek_feature_validator(frame: bytes) -> Optional[str]:
     return None
 
 
+# HID++ 2.0 features this app may look up, with the functions that only read. The lookup itself
+# is the gate: a feature that is not listed never gets an index, so firmware update
+# (0x00C0..0x00D0), device reset (0x1802), pairing and hidden features stay unreachable.
+_HIDPP_READS = MappingProxyType({
+    0x0000: frozenset((0, 1)),        # root: getFeature, ping
+    0x0003: frozenset((0,)),          # device information
+    0x0005: frozenset((0, 1, 2)),     # device name and type
+    0x1000: frozenset((0,)),          # battery status
+    0x1001: frozenset((0,)),          # battery voltage
+    0x1004: frozenset((0, 1)),        # unified battery
+    0x1F20: frozenset((0,)),          # ADC measurement
+    0x2201: frozenset((0, 1, 2)),     # adjustable DPI
+    0x2202: frozenset((0, 1, 2, 5)),  # extended adjustable DPI
+    0x8060: frozenset((0, 1)),        # report rate: list, current
+    0x8061: frozenset((0, 1, 2)),     # extended report rate: capabilities, list, current
+    0x8100: frozenset((0, 2, 4, 5)),  # onboard profiles: info, mode, current profile, memory read
+})
+# The volatile/profile DPI edit lane (set_dpi). It can never change the mode (0x8100 fn 1).
+_HIDPP_DPI_WRITES = MappingProxyType({
+    0x2201: frozenset((3,)),
+    0x2202: frozenset((6,)),
+    0x8100: frozenset((3, 6, 7, 8, 11, 12)),
+})
+# What each set_control operation adds to the reads.
+_HIDPP_CONTROL_WRITES = MappingProxyType({
+    "set_polling_rate": {0x8060: frozenset((2,)), 0x8061: frozenset((3,))},
+    "set_profile_slot": {0x8100: frozenset((3,))},
+    "set_onboard_mode": {0x8100: frozenset((1,))},
+    "persist_onboard_dpi": {0x8100: frozenset((3, 6, 7, 8, 11, 12))},
+})
+_HIDPP_MIN_DPI = 50
+
+
+def _logitech_hard_block(frame: bytes) -> Optional[str]:
+    """Tier-0 HID++ blocks for every lane, decided from the frame alone."""
+    function = frame[3] >> 4
+    if frame[2] == 0:
+        if function not in _HIDPP_READS[0]:
+            return "HID++ root feature only permits getFeature and ping"
+        feature = frame[4] << 8 | frame[5]
+        if function == 0 and feature not in _HIDPP_READS:
+            return f"HID++ feature 0x{feature:04X} forbidden (firmware, reset and unlisted features)"
+        return None
+    # 0x8100 memoryAddrWrite is fn 6 [sector, sector, offset, offset, length, length]. The other fn 6
+    # in use is 0x2202 setSensorDpi [sensor, x, x, y, y, lod], whose X is never below 50 DPI. Read as
+    # an address, X < 50 is sector 0 at any offset below 12800, past the end of every profile sector.
+    if function == 6 and frame[4] == 0 and (frame[5] << 8 | frame[6]) < _HIDPP_MIN_DPI:
+        return "HID++ onboard directory sector 0 write permanently forbidden"
+    return None
+
+
+class _HidppFeatureMap:
+    """Feature indexes negotiated on one handle.
+
+    HID++ function numbers mean different things per feature (fn 1 reads a name but sets the
+    onboard mode), so a frame alone cannot tell a read from a write. This learns the indexes
+    from the root lookups and their replies, and checks each request against its feature."""
+
+    __slots__ = ("_pending", "_features")
+
+    def __init__(self) -> None:
+        self._pending: dict = {}
+        self._features: dict = {}
+
+    def sent(self, frame: bytes) -> None:
+        if len(frame) == 20 and frame[0] == 0x11 and frame[2] == 0 and frame[3] >> 4 == 0:
+            self._pending[(frame[1], frame[3])] = frame[4] << 8 | frame[5]
+
+    def received(self, reply) -> None:
+        if len(reply) >= 5 and reply[0] == 0x11 and reply[2] == 0:
+            feature = self._pending.pop((reply[1], reply[3]), None)
+            if feature is not None and reply[4]:
+                self._features[(reply[1], reply[4])] = feature
+
+    def check(self, frame: bytes, policy: "WritePolicy") -> Optional[str]:
+        if len(frame) != 20 or frame[0] != 0x11 or frame[2] == 0:
+            return None                      # registers and root: the frame checks decide
+        feature = self._features.get((frame[1], frame[2]))
+        if feature is None:
+            # Only a named control operation needs proof here; the poll and DPI frame checks
+            # already limit what a request without a lookup on this handle can do.
+            return "HID++ control request to a feature that was not looked up" if policy.control_op else None
+        function = frame[3] >> 4
+        if function in _HIDPP_READS[feature]:
+            return None
+        if feature == 0x8100 and function == 6 and frame[4] == frame[5] == 0:
+            return "HID++ onboard directory sector 0 write permanently forbidden"
+        if policy.explicit_user_control:
+            writes = _HIDPP_CONTROL_WRITES.get(policy.control_op, {}) if policy.control_op else _HIDPP_DPI_WRITES
+            if function in writes.get(feature, ()):
+                if feature == 0x8100 and function == 1 and frame[4] not in (1, 2):
+                    return "HID++ onboard mode must be 1 (onboard) or 2 (host)"
+                if (policy.control_op and feature == 0x8100 and function == 6
+                        and not (frame[4] == 0 and 1 <= frame[5] <= 5)):
+                    return "HID++ control may only write profile sectors 1..5"
+                return None
+        lane = policy.control_op or ("DPI control" if policy.explicit_user_control else "background poll")
+        return f"HID++ feature 0x{feature:04X} function {function} forbidden in {lane}"
+
+
+def _logitech_control_check(op: str) -> FrameCheck:
+    allowed = frozenset((0, 1, 2, 4, 5)).union(*_HIDPP_CONTROL_WRITES[op].values())
+
+    def check(frame: bytes) -> Optional[str]:
+        if frame[0] != 0x11 or frame[3] >> 4 not in allowed:
+            return f"HID++ function not permitted for {op}"
+        return None
+
+    return check
+
+
 def _logitech_write_validator(frame: bytes) -> Optional[str]:
     # HID++ 1.0 is only used for the two battery registers. HID++ 2.0
     # feature indices are negotiated by the provider on the selected device.
@@ -398,7 +524,7 @@ def _logitech_write_validator(frame: bytes) -> Optional[str]:
         if frame[3] in (0x07, 0x0D) and frame[4:] == bytes(3):
             return None
     if len(frame) == 20 and frame[0] == 0x11 and (frame[3] & 0x0F) >= 0x0A:
-        return None
+        return _logitech_hard_block(frame)
     return "Logitech Output must be a battery register read or a negotiated HID++ long report"
 
 
@@ -678,6 +804,8 @@ class ProviderWriteCapability:
     supports_explicit_user_control: bool
     write_validator: Optional[FrameCheck] = None
     feature_validator: Optional[FrameCheck] = None
+    control_ops: FrozenSet[str] = frozenset()     # set_control operations; independent of DPI control
+    control_write_budget: int = DEFAULT_USER_CONTROL_WRITE_BUDGET
 
 
 def _mchose_poll_feature_validator(frame: bytes) -> Optional[str]:
@@ -882,7 +1010,9 @@ PROVIDER_WRITE_CAPABILITIES = MappingProxyType({
     "leobog_gm3": replace(QUERY_FEATURE,
         feature_validator=_leobog_feature_validator),
     "lofree": QUERY_OUTPUT,
-    "logitech": replace(CONTROL_OUTPUT, write_validator=_logitech_write_validator),
+    "logitech": replace(CONTROL_OUTPUT, write_validator=_logitech_write_validator,
+        control_ops=frozenset(_HIDPP_CONTROL_WRITES),
+        control_write_budget=LOGITECH_USER_CONTROL_WRITE_BUDGET),
     "logitech_centurion": QUERY_OUTPUT,
     "logitech_f2": replace(QUERY_OUTPUT,
         write_validator=_logitech_f2_write_validator,
@@ -1020,12 +1150,34 @@ _POLL_CHECKS = {
 }
 
 
+# provider -> (operation -> (Output check, Feature check)). These run after the provider's own
+# validators, so they can only narrow a lane. An operation without an entry here stays closed.
+_CONTROL_CHECKS: dict[str, Callable[[str], Tuple[Optional[FrameCheck], Optional[FrameCheck]]]] = {
+    "logitech": lambda op: (_logitech_control_check(op), None),
+}
+
+
+def control_ops_for(provider: object) -> FrozenSet[str]:
+    """The set_control operations a provider may run; empty for passive and unknown providers."""
+    if (not isinstance(provider, str) or provider in PASSIVE_READ_ONLY_PROVIDERS
+            or provider in SYSTEM_NON_HID_PROVIDERS or provider not in _CONTROL_CHECKS):
+        return frozenset()
+    capability = PROVIDER_WRITE_CAPABILITIES.get(provider)
+    return capability.control_ops & CONTROL_OPS if capability is not None else frozenset()
+
+
+def control_write_budget(provider: str) -> int:
+    capability = PROVIDER_WRITE_CAPABILITIES.get(provider)
+    return capability.control_write_budget if capability is not None else DEFAULT_USER_CONTROL_WRITE_BUDGET
+
+
 def policy_for(
     provider: str,
     *,
     allowed_paths: AllowedPathsArg = None,
     allow_dpi_write: bool = False,
     max_writes_per_scope: Optional[int] = None,
+    control_op: str = "",
 ) -> WritePolicy:
     name = provider.strip() if isinstance(provider, str) else ""
     paths, allow_any = _resolve_allowed_paths(allowed_paths)
@@ -1034,7 +1186,9 @@ def policy_for(
                        max_writes_per_scope=max_writes_per_scope, tier=WriteTier.TIER_0_FORBIDDEN)
     if capability is None or name in PASSIVE_READ_ONLY_PROVIDERS or name in SYSTEM_NON_HID_PROVIDERS:
         return base
-    control = allow_dpi_write and capability.supports_explicit_user_control
+    if control_op and control_op not in control_ops_for(name):
+        return base
+    control = bool(control_op) or allow_dpi_write and capability.supports_explicit_user_control
     write_validator = capability.write_validator
     feature_validator = capability.feature_validator
     if not control and name in _POLL_CHECKS:
@@ -1047,10 +1201,15 @@ def policy_for(
         write_validator = lambda frame: _asus_write_validator(frame, True)
     if control and name == "asus_omni":
         write_validator = lambda frame: _asus_omni_write_validator(frame, True)
+    if control_op:
+        output_check, feature_check = _CONTROL_CHECKS[name](control_op)
+        write_validator = _chain_validators(write_validator, output_check)
+        feature_validator = _chain_validators(feature_validator, feature_check)
     return replace(base, read_only=False, allow_write=capability.allow_write,
                    allow_feature=capability.allow_feature, write_validator=write_validator,
-                   feature_validator=feature_validator, explicit_user_control=control,
-                   tier=capability.tier if control else WriteTier.TIER_1_BATTERY_QUERY)
+                   feature_validator=feature_validator, explicit_user_control=control, control_op=control_op,
+                   tier=(WriteTier.TIER_2_EXPLICIT_USER_CONTROL if control_op
+                         else capability.tier if control else WriteTier.TIER_1_BATTERY_QUERY))
 
 
 class _WriteBudgetCounter:
@@ -1065,11 +1224,15 @@ class _WriteBudgetCounter:
             self.count += 1
             return True
 
+    def remaining(self, limit: int) -> int:
+        with self._lock:
+            return max(0, limit - self.count)
+
 
 class GuardedHidDevice:
     """Explicit-whitelist proxy around a hidapi device enforcing WritePolicy."""
 
-    __slots__ = ("_inner", "_policy", "_budget", "blocked_events", "_opened_path")
+    __slots__ = ("_inner", "_policy", "_budget", "blocked_events", "_opened_path", "_hidpp")
 
     def __init__(
         self,
@@ -1084,6 +1247,7 @@ class GuardedHidDevice:
         self._budget = budget_counter if budget_counter is not None else _WriteBudgetCounter()
         self.blocked_events: Deque[str] = deque(maxlen=64)
         self._opened_path = _snapshot_path(opened_path) if opened_path is not None else None
+        self._hidpp = _HidppFeatureMap() if policy.provider == "logitech" else None
 
     def _block(self, reason: str) -> None:
         tag = f"[{self._policy.provider or 'unknown'}] {reason}"
@@ -1154,6 +1318,12 @@ class GuardedHidDevice:
         if limit is not None and not self._budget.reserve(limit):
             self._block(f"write budget exceeded ({limit} per scope)")
 
+    def remaining_writes(self) -> Optional[int]:
+        """Output frames left in this scope, None without a limit. A multi-frame flash write
+        checks this first: running out half way would leave a torn sector."""
+        limit = self._policy.max_writes_per_scope
+        return None if limit is None else self._budget.remaining(limit)
+
     def write(self, data):
         frame = self._checked_output(data)
         self._consume_write_budget()
@@ -1173,6 +1343,11 @@ class GuardedHidDevice:
             reason = self._policy.write_validator(frame)
             if reason:
                 self._block(reason)
+        if self._hidpp is not None:
+            reason = self._hidpp.check(frame, self._policy)
+            if reason:
+                self._block(reason)
+            self._hidpp.sent(frame)
         return frame
 
     def set_output_report(self, data):
@@ -1207,7 +1382,10 @@ class GuardedHidDevice:
         return self._inner.send_feature_report(frame)
 
     def read(self, *args, **kwargs):
-        return self._inner.read(*args, **kwargs)
+        reply = self._inner.read(*args, **kwargs)
+        if self._hidpp is not None and reply:
+            self._hidpp.received(reply)
+        return reply
 
     def get_feature_report(self, *args, **kwargs):
         return self._inner.get_feature_report(*args, **kwargs)
@@ -1449,6 +1627,7 @@ def explicit_user_control_context(
     write_validator: Optional[FrameCheck] = None,
     feature_validator: Optional[FrameCheck] = None,
     strict: bool = False,
+    control_op: str = "",
 ):
     """Tier-2 explicit user-control write lane, physically isolated from background poll.
 
@@ -1458,6 +1637,8 @@ def explicit_user_control_context(
     3. Concrete non-empty target `allowed_paths` are required (no wildcard opens).
     4. Bounded per-click write budget (`1 <= max_writes_per_scope <= MAX_USER_CONTROL_WRITE_BUDGET`).
     5. All Tier-0 provider hard blocks remain enforced ahead of any caller validator.
+    6. With `control_op`, only that one set_control operation's frames pass, and only for a
+       provider that registered it (`control_ops_for`).
     """
     current = active_policy()
     if current is not None and not current.explicit_user_control:
@@ -1479,6 +1660,7 @@ def explicit_user_control_context(
         allowed_paths=allowed_paths,
         allow_dpi_write=True,
         max_writes_per_scope=max_writes_per_scope,
+        control_op=control_op,
     )
     if not base.explicit_user_control or not base.allowed_paths:
         raise HidWriteBlockedError(
