@@ -7412,6 +7412,205 @@ static class ControlCenterTests {
         }
     }
 
+    static int CountBitmapPixelDiffs(Bitmap a, Bitmap b, Rectangle region, int step) {
+        int diffs = 0;
+        int x0 = Math.Max(0, region.Left);
+        int y0 = Math.Max(0, region.Top);
+        int x1 = Math.Min(Math.Min(a.Width, b.Width), region.Right);
+        int y1 = Math.Min(Math.Min(a.Height, b.Height), region.Bottom);
+        for (int y = y0; y < y1; y += step) {
+            for (int x = x0; x < x1; x += step) {
+                if (a.GetPixel(x, y).ToArgb() != b.GetPixel(x, y).ToArgb()) diffs++;
+            }
+        }
+        return diffs;
+    }
+
+    static void Wp11CommunityHonorAndFourTierPosterRegression() {
+        // 1. Free Open-Source Co-Creator Honor Card (emerald-jade / geek-silver + 3D parallax + zero-idle focus stop)
+        Color ossBgA, ossBgB, ossBgC, ossTone, ossFg, ossSub;
+        Color goldBgA, goldBgB, goldBgC, goldTone, goldFg, goldSub;
+        SupporterHonorDialog.ResolveOpenSourceContributorColors(true, out ossBgA, out ossBgB, out ossBgC, out ossTone, out ossFg, out ossSub);
+        SupporterBadgeVerifier.ResolveCardThemeColors("gold", true, null, SupporterBadgeVerifier.AccentColorForStyle("star", true),
+            out goldBgA, out goldBgB, out goldBgC, out goldTone, out goldFg, out goldSub);
+        Check(ossTone.G > ossTone.R && ossTone.ToArgb() != goldTone.ToArgb(),
+            "open-source contributor card uses distinct emerald-jade metallic tone instead of paid gold");
+
+        using (var ossDlg = SupporterHonorDialog.CreateOpenSourceContributorPreview(ThemePalette.Current(true), true, 1f, "AliceDev")) {
+            Check(ossDlg.OpenSourceContributorMode, "CreateOpenSourceContributorPreview enables OpenSourceContributorMode");
+            Check(ossDlg.ContributorDisplayName == "AliceDev", "contributor display name is preserved");
+            Check(ossDlg.EffectiveHoloTierRank == SupporterEntitlements.RankFree,
+                "open-source contributor honor mode does not grant paid tier holo rank");
+            var grat = FindByName(ossDlg, "SupporterGratitudeLabel") as Label;
+            Check(grat != null && grat.Text.Contains("不解锁付费 R2 直连与高档典藏皮肤"),
+                "open-source contributor card clearly states free badge scope without paid R2/collector skins");
+            var railToggle = FindByName(ossDlg, "SupporterRailVisibleToggle");
+            Check(railToggle != null && !railToggle.Enabled, "open-source preview keeps paid rail toggle disabled");
+
+            ossDlg.Opacity = 0;
+            ossDlg.ShowInTaskbar = false;
+            ossDlg.Show();
+            Application.DoEvents();
+
+            var cardSurf = FindByName(ossDlg, "SupporterHonorCardSurface");
+            Check(cardSurf != null && cardSurf.Width > 200 && cardSurf.Height > 100, "open-source honor card surface renders cleanly");
+            using (var bmp = new Bitmap(cardSurf.Width, cardSurf.Height)) {
+                cardSurf.DrawToBitmap(bmp, new Rectangle(Point.Empty, cardSurf.Size));
+                int emeraldPixels = 0;
+                for (int y = 8; y < bmp.Height - 8; y += 3) {
+                    for (int x = 8; x < bmp.Width - 8; x += 4) {
+                        Color c = bmp.GetPixel(x, y);
+                        if (c.G > c.R + 12 && c.G > 30) emeraldPixels++;
+                    }
+                }
+                Check(emeraldPixels > 80, "open-source honor card renders visible emerald-jade / geek-silver surface (pixels=" + emeraldPixels + ")");
+            }
+
+            // Inherited WP-09 focus 3D parallax tilt stops immediately on leave / focus lost (0% CPU)
+            ossDlg.SimulatePointerHover(0.8f, -0.5f);
+            ossDlg.SimulatePointerLeave();
+            Check(!ossDlg.IsAnimating && Math.Abs(ossDlg.CurrentTiltX) < 0.001f && Math.Abs(ossDlg.CurrentTiltY) < 0.001f,
+                "open-source honor card halts parallax timer immediately on pointer leave");
+            ossDlg.SimulatePointerHover(-0.6f, 0.7f);
+            ossDlg.SimulateFocusLost();
+            Check(!ossDlg.IsAnimating && !ossDlg.IsDialogFocused && Math.Abs(ossDlg.CurrentTiltX) < 0.001f,
+                "open-source honor card halts parallax timer immediately on focus lost");
+            ossDlg.Close();
+        }
+
+        // Light mode open-source honor preview sanity check
+        using (var ossLight = SupporterHonorDialog.CreateOpenSourceContributorPreview(ThemePalette.Current(false), false, 1f)) {
+            Check(ossLight.OpenSourceContributorMode && ossLight.ContributorDisplayName == "开源共创贡献者",
+                "default open-source contributor name falls back cleanly");
+        }
+
+        // Diagnostics page exposes lightweight OpenSourceContributorHonorButton without regressing support card
+        using (var f = new Fixture("wp11-diag-oss-btn", "dark")) {
+            f.Owner.ShowControlCenter(ControlCenterPage.Diagnostics);
+            var form = f.Owner.ActiveControlCenter;
+            Application.DoEvents();
+            Check(FindByName(form, "OpenSourceContributorHonorButton") != null,
+                "Diagnostics support card exposes OpenSourceContributorHonorButton preview entry");
+            Check(FindByName(form, "SupportPerksComparisonPanel") != null
+                && FindByName(form, "SupportTierSupporter") != null
+                && FindByName(form, "SupportTierCoffee") != null
+                && FindByName(form, "SupportTierFounder") != null,
+                "existing 3-tier support perks layout remains intact");
+            form.Close();
+        }
+
+        // 2. Four-tier desk setup poster entitlements, stamps & 18K gold double frame
+        var supporterBadge = new SupporterBadgeInfo("SupUser", "star", "supporter", "支持者", "2026-12-25", "sup-1001");
+        var coffeeBadge = new SupporterBadgeInfo("CoffeeUser", "coffee", "coffee", "咖啡支持者", "2026-12-25", "cof-2008");
+        var founderBadge = new SupporterBadgeInfo("FounderUser", "star", "founder", "核心赞助者", "2026-12-25", "fnd-042");
+
+        Check(DeskSetupPosterRenderer.FormatFounderStampSerial(founderBadge) == "FOUNDER " + LocalApiController.FormatSupporterMemberNo(founderBadge)
+            && DeskSetupPosterRenderer.FormatFounderStampSerial(founderBadge) == "FOUNDER NO.042",
+            "founder stamp serial reuses masked member number format FOUNDER NO.xxx");
+
+        // Watermark & stamp export enforcement (AllowStampPreview=false)
+        Check(DeskSetupPosterRenderer.ResolveEffectiveWatermark(new DeskSetupPosterOptions { SupporterBadge = null, ShowWatermark = false }),
+            "free tier always retains restrained watermark even when ShowWatermark=false");
+        Check(!DeskSetupPosterRenderer.ResolveEffectiveWatermark(new DeskSetupPosterOptions { SupporterBadge = supporterBadge, ShowWatermark = false }),
+            "supporter tier can disable poster watermark");
+        Check(DeskSetupPosterRenderer.ResolveEffectiveStampMode(new DeskSetupPosterOptions { SupporterBadge = null, StampMode = "founder", AllowStampPreview = false }) == DeskSetupPosterRenderer.StampNone,
+            "free tier cannot export founder wax seal stamp");
+        Check(DeskSetupPosterRenderer.ResolveEffectiveStampMode(new DeskSetupPosterOptions { SupporterBadge = supporterBadge, StampMode = "coffee", AllowStampPreview = false }) == DeskSetupPosterRenderer.StampNone,
+            "supporter tier cannot export coffee commemorative stamp");
+        Check(DeskSetupPosterRenderer.ResolveEffectiveStampMode(new DeskSetupPosterOptions { SupporterBadge = coffeeBadge, StampMode = "auto", AllowStampPreview = false }) == DeskSetupPosterRenderer.StampCoffee,
+            "coffee tier defaults to coffee commemorative stamp");
+        Check(DeskSetupPosterRenderer.ResolveEffectiveStampMode(new DeskSetupPosterOptions { SupporterBadge = coffeeBadge, StampMode = "founder", AllowStampPreview = false }) == DeskSetupPosterRenderer.StampNone,
+            "coffee tier cannot export founder-exclusive wax seal stamp");
+        Check(DeskSetupPosterRenderer.ResolveEffectiveStampMode(new DeskSetupPosterOptions { SupporterBadge = founderBadge, StampMode = "auto", AllowStampPreview = false }) == DeskSetupPosterRenderer.StampFounder,
+            "founder tier defaults to 18K gilded wax seal stamp + double gold frame");
+        Check(DeskSetupPosterRenderer.ResolveEffectiveStampMode(new DeskSetupPosterOptions { SupporterBadge = founderBadge, StampMode = "coffee", AllowStampPreview = false }) == DeskSetupPosterRenderer.StampCoffee,
+            "founder tier can also choose coffee stamp");
+        Check(DeskSetupPosterRenderer.ResolveEffectiveStampMode(new DeskSetupPosterOptions { SupporterBadge = founderBadge, StampMode = "none", AllowStampPreview = false }) == DeskSetupPosterRenderer.StampNone,
+            "founder tier can toggle stamp off");
+
+        var posterItems = new List<DeskSetupPosterItem> {
+            new DeskSetupPosterItem { Key = "m1", Name = "ATK A9 Air+", Kind = "mouse", Percent = 88, Online = true },
+            new DeskSetupPosterItem { Key = "k1", Name = "INFI 75", Kind = "keyboard", Percent = 76, Online = true }
+        };
+        var fixedTime = new DateTime(2026, 12, 25, 11, 30, 0);
+        uint gdiBefore = CustomDeviceCardImageStore.GetProcessGdiHandleCount();
+        using (var freeBmp = DeskSetupPosterRenderer.Render(posterItems, new DeskSetupPosterOptions {
+            AspectMode = "landscape", LayoutMode = "bento", ThemeId = "obsidian", ShowWatermark = false, StampMode = "auto", SupporterBadge = null, GeneratedAtLocal = fixedTime
+        }, 960, 540))
+        using (var supBmp = DeskSetupPosterRenderer.Render(posterItems, new DeskSetupPosterOptions {
+            AspectMode = "landscape", LayoutMode = "bento", ThemeId = "obsidian", ShowWatermark = false, StampMode = "auto", SupporterBadge = supporterBadge, GeneratedAtLocal = fixedTime
+        }, 960, 540))
+        using (var coffeeBmp = DeskSetupPosterRenderer.Render(posterItems, new DeskSetupPosterOptions {
+            AspectMode = "landscape", LayoutMode = "bento", ThemeId = "obsidian", ShowWatermark = false, StampMode = "coffee", SupporterBadge = coffeeBadge, GeneratedAtLocal = fixedTime
+        }, 960, 540))
+        using (var founderBmp = DeskSetupPosterRenderer.Render(posterItems, new DeskSetupPosterOptions {
+            AspectMode = "landscape", LayoutMode = "bento", ThemeId = "obsidian", ShowWatermark = false, StampMode = "founder", SupporterBadge = founderBadge, GeneratedAtLocal = fixedTime
+        }, 960, 540))
+        using (var founderPort = DeskSetupPosterRenderer.Render(posterItems, new DeskSetupPosterOptions {
+            AspectMode = "portrait", LayoutMode = "bento", ThemeId = "gold", ShowWatermark = false, StampMode = "founder", SupporterBadge = founderBadge, GeneratedAtLocal = fixedTime
+        }, 360, 640)) {
+            // Free keeps bottom-right watermark while supporter removes it
+            int wmDiff = CountBitmapPixelDiffs(freeBmp, supBmp, new Rectangle(640, 480, 300, 50), 2);
+            Check(wmDiff > 25, "free tier keeps bottom-right watermark compared to watermark-free supporter poster (diff=" + wmDiff + ")");
+
+            // Coffee stamp renders visibly in the header stamp region compared to supporter (no stamp)
+            int coffeeStampDiff = CountBitmapPixelDiffs(supBmp, coffeeBmp, new Rectangle(680, 10, 170, 95), 2);
+            Check(coffeeStampDiff > 40, "coffee tier renders visible amber commemorative stamp (diff=" + coffeeStampDiff + ")");
+
+            // Founder renders distinct 18K gilded wax seal stamp AND outer gold double frame compared to coffee
+            int founderStampDiff = CountBitmapPixelDiffs(coffeeBmp, founderBmp, new Rectangle(670, 10, 180, 95), 2);
+            int founderFrameDiff = CountBitmapPixelDiffs(coffeeBmp, founderBmp, new Rectangle(18, 10, 924, 18), 2);
+            Check(founderStampDiff > 40, "founder tier renders distinct 18K wax seal stamp vs coffee stamp (diff=" + founderStampDiff + ")");
+            Check(founderFrameDiff > 40, "founder tier renders exclusive 18K obsidian-gold double hairline frame (diff=" + founderFrameDiff + ")");
+            Check(founderPort.Width == 360 && founderPort.Height == 640, "portrait founder poster renders cleanly");
+        }
+        uint gdiAfter = CustomDeviceCardImageStore.GetProcessGdiHandleCount();
+        Check(gdiBefore == 0 || gdiAfter <= gdiBefore + 14, "four-tier poster rendering leaves no GDI leak (delta=" + ((long)gdiAfter - (long)gdiBefore) + ")");
+
+        // 3. DeskSetupPosterDialog four-tier stamp switcher & upgrade hint behavior
+        int openSupportCalls = 0;
+        using (var freeDlg = new DeskSetupPosterDialog(ThemePalette.Current(true), true, posterItems, null, delegate { openSupportCalls++; })) {
+            freeDlg.Opacity = 0;
+            freeDlg.ShowInTaskbar = false;
+            freeDlg.Show();
+            Application.DoEvents();
+            Check(freeDlg.ActiveStampMode == DeskSetupPosterRenderer.StampNone, "free poster dialog defaults to StampNone");
+            Check(FindByName(freeDlg, "PosterStampCoffeeButton") != null && FindByName(freeDlg, "PosterStampFounderButton") != null,
+                "poster dialog exposes Coffee and Founder stamp buttons");
+            freeDlg.SelectStampMode(DeskSetupPosterRenderer.StampCoffee);
+            Check(freeDlg.IsCollectorHintVisible && freeDlg.CollectorHintText.Contains("咖啡支持者"),
+                "selecting coffee stamp on free tier shows coffee upgrade hint");
+            freeDlg.SelectStampMode(DeskSetupPosterRenderer.StampFounder);
+            Check(freeDlg.IsCollectorHintVisible && freeDlg.CollectorHintText.Contains("18K 鎏金火漆"),
+                "selecting founder stamp on free tier shows founder upgrade hint");
+            var hintLbl = FindByName(freeDlg, "DeskSetupPosterCollectorHint");
+            Check(hintLbl != null, "collector hint label is exposed");
+            InvokeClick(hintLbl);
+            Check(openSupportCalls == 1, "clicking locked stamp upgrade hint navigates directly to Support page");
+            if (!freeDlg.IsDisposed) freeDlg.Close();
+        }
+        using (var coffeeDlg = new DeskSetupPosterDialog(ThemePalette.Current(true), true, posterItems, coffeeBadge, null)) {
+            coffeeDlg.Opacity = 0;
+            coffeeDlg.ShowInTaskbar = false;
+            coffeeDlg.Show();
+            Application.DoEvents();
+            Check(coffeeDlg.ActiveStampMode == DeskSetupPosterRenderer.StampCoffee && !coffeeDlg.IsCollectorHintVisible,
+                "coffee poster dialog defaults to Coffee stamp with no lock hint");
+            coffeeDlg.SelectStampMode(DeskSetupPosterRenderer.StampFounder);
+            Check(coffeeDlg.IsCollectorHintVisible, "coffee tier previewing founder stamp displays upgrade hint");
+            coffeeDlg.Close();
+        }
+        using (var founderDlg = new DeskSetupPosterDialog(ThemePalette.Current(true), true, posterItems, founderBadge, null)) {
+            founderDlg.Opacity = 0;
+            founderDlg.ShowInTaskbar = false;
+            founderDlg.Show();
+            Application.DoEvents();
+            Check(founderDlg.ActiveStampMode == DeskSetupPosterRenderer.StampFounder && !founderDlg.IsCollectorHintVisible,
+                "founder poster dialog defaults to Founder 18K wax seal stamp with no lock hint");
+            founderDlg.Close();
+        }
+    }
+
     [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-cc-tests");
@@ -7476,6 +7675,7 @@ static class ControlCenterTests {
         Run("supporter upgrade button visibility and claim dialog prefill", SupporterUpgradeButtonAndPrefillRegression);
         Run("diagnostics support card scroll rebuild integrity without tearing", DiagnosticsSupportCardScrollRebuildIntegrityRegression);
         Run("WP-07 collision flip-and-shift clamping, floating pill anti-collision, light stage contact shadow & crosshair", Wp07ControlCenterUiLeapRegression);
+        Run("WP-11 open-source contributor honor card & 4-tier desk setup poster stamps", Wp11CommunityHonorAndFourTierPosterRegression);
         Run("real WinForms screenshots (graphite dark/light)", RenderVerificationScreenshots);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");

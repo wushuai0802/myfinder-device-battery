@@ -17,10 +17,14 @@ jobs:
           python-version: '3.14'
       - name: Validate device-pack source and complete snapshot (no private key)
         run: python -I -B scripts/validate_device_pack.py
+      - name: Validate community device families and Schema v1.2 skins
+        run: python -X utf8 -I -B tools/validate_community_contributions.py --check-repo
       - name: Run static hygiene and version alignment gate
         run: python -I -B tools/check_code_hygiene.py
       - name: Run device protocol fixtures without hidapi
         run: python -I -B -m unittest discover -s ./engine/tests -q
+      - name: Run community contribution validator tests
+        run: python -X utf8 -I -B -m unittest discover -s ./tests -p 'test_community_contributions.py' -v
       - name: Run engine bridge regressions without hidapi
         run: python -I -B -m unittest discover -s ./tests -p 'test_*.py' -q
   windows-build:

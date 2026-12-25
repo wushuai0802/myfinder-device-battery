@@ -50,6 +50,19 @@ namespace AtkBatteryTray {
             return record != null && record.Comments != null && record.Comments.Exists(delegate(FeedbackComment c) { return c != null && c.Author == "maintainer"; });
         }
 
+        void OpenOpenSourceContributorHonorPreview() {
+            if (closing || IsDisposed) return;
+            using (var dlg = SupporterHonorDialog.CreateOpenSourceContributorPreview(
+                palette,
+                dark,
+                uiScale,
+                null,
+                null,
+                delegate { OpenSupporterTokenDialog(); })) {
+                dlg.ShowDialog(this);
+            }
+        }
+
         void OpenSupporterClaimDialog(bool startUpgrade = false) {
             if (closing || IsDisposed) return;
             string code = CurrentSupporterClaimCode;
@@ -607,6 +620,10 @@ namespace AtkBatteryTray {
                     unbindBtn.Margin = Sp(0, 0, 8, 4);
                     actionRow.Controls.Add(unbindBtn);
                 }
+                var ossHonorBtn = CreateActionButton("开源共创荣誉证", delegate { OpenOpenSourceContributorHonorPreview(); }); // hygiene:allow-cjk
+                ossHonorBtn.Name = "OpenSourceContributorHonorButton";
+                ossHonorBtn.Margin = Sp(0, 0, 8, 4);
+                actionRow.Controls.Add(ossHonorBtn);
                 var clearTokenBtn = CreateActionButton("仅清除本地记录", delegate {
                     if (!ConfirmAction(
                         "仅清除本地记录",
@@ -699,8 +716,12 @@ namespace AtkBatteryTray {
                 }
                 var activateBtn = CreateActionButton("已有感谢码？点此激活", delegate { OpenSupporterTokenDialog(); });
                 activateBtn.Name = "ActivateSupporterTokenButton";
-                activateBtn.Margin = Sp(0, 0, 0, 4);
+                activateBtn.Margin = Sp(0, 0, 8, 4);
                 activateRow.Controls.Add(activateBtn);
+                var ossHonorBtn = CreateActionButton("开源共创荣誉证", delegate { OpenOpenSourceContributorHonorPreview(); }); // hygiene:allow-cjk
+                ossHonorBtn.Name = "OpenSourceContributorHonorButton";
+                ossHonorBtn.Margin = Sp(0, 0, 0, 4);
+                activateRow.Controls.Add(ossHonorBtn);
                 footBar.Controls.Add(activateRow, 0, 1);
 
                 inner.RowCount++;

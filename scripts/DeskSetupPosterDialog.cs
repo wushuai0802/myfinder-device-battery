@@ -21,6 +21,7 @@ namespace AtkBatteryTray {
         readonly CheckBox watermarkCheck;
         readonly List<ControlCenterButton> themeButtons = new List<ControlCenterButton>();
         readonly List<ControlCenterButton> layoutButtons = new List<ControlCenterButton>();
+        readonly List<ControlCenterButton> stampButtons = new List<ControlCenterButton>();
         readonly ControlCenterButton landscapeBtn;
         readonly ControlCenterButton card34Btn;
         readonly ControlCenterButton portraitBtn;
@@ -29,8 +30,14 @@ namespace AtkBatteryTray {
         string aspectMode = "landscape";
         string layoutMode = "bento";
         string themeId = "obsidian";
+        string stampMode = DeskSetupPosterRenderer.StampNone;
         string customTitle = "";
+        bool updatingWatermarkCheck;
         Bitmap previewBitmap;
+
+        internal string ActiveStampMode { get { return stampMode; } }
+        internal bool IsCollectorHintVisible { get { return collectorHintLabel != null && collectorHintLabel.Visible; } }
+        internal string CollectorHintText { get { return collectorHintLabel != null ? collectorHintLabel.Text : ""; } }
 
         internal DeskSetupPosterDialog(
             ThemePalette palette,
@@ -45,10 +52,17 @@ namespace AtkBatteryTray {
             this.items = items ?? new List<DeskSetupPosterItem>();
             this.supporterBadge = supporterBadge;
             this.openSupportRequested = openSupportRequested;
+            if (SupporterEntitlements.CanUseFounderWaxSealStamp(supporterBadge)) {
+                this.stampMode = DeskSetupPosterRenderer.StampFounder;
+            } else if (SupporterEntitlements.CanUseCoffeePosterStamp(supporterBadge)) {
+                this.stampMode = DeskSetupPosterRenderer.StampCoffee;
+            } else {
+                this.stampMode = DeskSetupPosterRenderer.StampNone;
+            }
 
             Text = "生成桌搭电量分享海报";
             Name = "DeskSetupPosterDialog";
-            ClientSize = new Size(880, 690);
+            ClientSize = new Size(880, 728);
             BackColor = this.palette.WindowBackground;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
@@ -61,12 +75,13 @@ namespace AtkBatteryTray {
             var root = new TableLayoutPanel {
                 Dock = DockStyle.Fill,
                 ColumnCount = 1,
-                RowCount = 7,
+                RowCount = 8,
                 Padding = new Padding(18, 14, 18, 14),
                 BackColor = this.palette.WindowBackground
             };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -179,9 +194,20 @@ namespace AtkBatteryTray {
             card34Btn.Click += delegate { aspectMode = "card34"; UpdateOptionButtons(); RebuildPreview(); };
             portraitBtn.Click += delegate { aspectMode = "portrait"; UpdateOptionButtons(); RebuildPreview(); };
             detailsCheck = new CheckBox { Text = "显示实时电量（取消即纯配置单模式）", Checked = true, AutoSize = true, ForeColor = this.palette.Foreground, BackColor = this.palette.WindowBackground, Margin = new Padding(0, 5, 16, 0) };
-            watermarkCheck = new CheckBox { Text = "显示底部水印", Checked = true, AutoSize = true, ForeColor = this.palette.Foreground, BackColor = this.palette.WindowBackground, Margin = new Padding(0, 5, 0, 0) };
+            bool canRemoveWatermark = SupporterEntitlements.CanExportWatermarkFreeHdPoster(this.supporterBadge);
+            string wmText = canRemoveWatermark ? "显示底部水印" : "显示底部水印（支持者可去水印）"; // hygiene:allow-cjk
+            watermarkCheck = new CheckBox { Name = "PosterWatermarkCheckBox", Text = wmText, Checked = true, AutoSize = true, ForeColor = this.palette.Foreground, BackColor = this.palette.WindowBackground, Margin = new Padding(0, 5, 0, 0) };
             detailsCheck.CheckedChanged += delegate { RebuildPreview(); };
-            watermarkCheck.CheckedChanged += delegate { RebuildPreview(); };
+            watermarkCheck.CheckedChanged += delegate {
+                if (updatingWatermarkCheck) return;
+                if (!SupporterEntitlements.CanExportWatermarkFreeHdPoster(this.supporterBadge) && !watermarkCheck.Checked) {
+                    updatingWatermarkCheck = true;
+                    try { watermarkCheck.Checked = true; } finally { updatingWatermarkCheck = false; }
+                    UpdateCollectorHint(true);
+                    return;
+                }
+                RebuildPreview();
+            };
             optRow.Controls.AddRange(new Control[] { aspLbl, landscapeBtn, card34Btn, portraitBtn, detailsCheck, watermarkCheck });
             root.Controls.Add(optRow, 0, 2);
 
@@ -201,7 +227,8 @@ namespace AtkBatteryTray {
             for (int i = 0; i < DeskSetupPosterRenderer.AllThemes.Length; i++) {
                 string tid = DeskSetupPosterRenderer.AllThemes[i];
                 bool isCol = DeskSetupPosterRenderer.IsSupporterOnlyTheme(tid);
-                string lbl = DeskSetupPosterRenderer.LabelForTheme(tid) + (isCol && supporterBadge == null ? " ★" : "");
+                bool themeLocked = isCol && !SupporterEntitlements.CanExportWatermarkFreeHdPoster(this.supporterBadge);
+                string lbl = DeskSetupPosterRenderer.LabelForTheme(tid) + (themeLocked ? " ✦" : "");
                 var btn = new ControlCenterButton(lbl, this.palette, dark, dlgBtnFont, tid == themeId ? ControlCenterButtonVariant.Primary : ControlCenterButtonVariant.Secondary, null, 1f);
                 btn.Tag = tid;
                 btn.Margin = new Padding(0, 0, 6, 4);
@@ -215,8 +242,44 @@ namespace AtkBatteryTray {
             }
             root.Controls.Add(themeRow, 0, 3);
 
-            // Row 4: gentle supporter hint
-            collectorHintLabel = Caption("当前预览支持者典藏质感；免费底纹「晨雾白 / 深空曜石」随时可高清导出，支持项目后解锁全部典藏底纹与专属落款。", false, true);
+            // Row 4: 4-tier commemorative stamp & gold frame selector
+            var stampRow = new FlowLayoutPanel {
+                Name = "DeskSetupPosterStampRow",
+                Dock = DockStyle.Fill,
+                AutoSize = true,
+                WrapContents = true,
+                FlowDirection = FlowDirection.LeftToRight,
+                BackColor = this.palette.WindowBackground,
+                Margin = new Padding(0, 0, 0, 6)
+            };
+            var stLbl = Caption("印章：", false, false); // hygiene:allow-cjk
+            stLbl.BackColor = this.palette.WindowBackground;
+            stLbl.Margin = new Padding(0, 6, 6, 0);
+            stampRow.Controls.Add(stLbl);
+            for (int i = 0; i < DeskSetupPosterRenderer.AllStampModes.Length; i++) {
+                string sm = DeskSetupPosterRenderer.AllStampModes[i];
+                bool locked = !DeskSetupPosterRenderer.CanUseStampMode(this.supporterBadge, sm);
+                int reqRank = DeskSetupPosterRenderer.RequiredTierRankForStamp(sm);
+                string lockSuffix = locked ? (" · " + SupporterEntitlements.UnlockBadgeText(reqRank)) : "";
+                string btnName = sm == DeskSetupPosterRenderer.StampFounder
+                    ? "PosterStampFounderButton"
+                    : (sm == DeskSetupPosterRenderer.StampCoffee ? "PosterStampCoffeeButton" : "PosterStampNoneButton");
+                var btn = new ControlCenterButton(DeskSetupPosterRenderer.LabelForStampMode(sm) + lockSuffix, this.palette, dark, dlgBtnFont, sm == stampMode ? ControlCenterButtonVariant.Primary : ControlCenterButtonVariant.Secondary, null, 1f) {
+                    Name = btnName,
+                    Tag = sm,
+                    Margin = new Padding(0, 0, 6, 4)
+                };
+                btn.Click += delegate {
+                    SelectStampMode(sm);
+                };
+                stampButtons.Add(btn);
+                stampRow.Controls.Add(btn);
+            }
+            root.Controls.Add(stampRow, 0, 4);
+
+            // Row 5: gentle supporter upgrade hint (clickable -> Support page)
+            collectorHintLabel = Caption("当前预览典藏质感；点击此处前往支持页了解并解锁对应档位权益。", false, true); // hygiene:allow-cjk
+            collectorHintLabel.Name = "DeskSetupPosterCollectorHint";
             collectorHintLabel.BackColor = this.palette.WindowBackground;
             collectorHintLabel.AutoSize = true;
             collectorHintLabel.ForeColor = dark ? Color.FromArgb(245, 196, 81) : Color.FromArgb(148, 92, 10);
@@ -229,12 +292,12 @@ namespace AtkBatteryTray {
                     this.openSupportRequested();
                 }
             };
-            root.Controls.Add(collectorHintLabel, 0, 4);
+            root.Controls.Add(collectorHintLabel, 0, 5);
 
-            // Row 5: spacer reserved cleanly
-            root.Controls.Add(new Panel { Height = 0, Dock = DockStyle.Top, BackColor = this.palette.WindowBackground, Margin = Padding.Empty }, 0, 5);
+            // Row 6: spacer reserved cleanly
+            root.Controls.Add(new Panel { Height = 0, Dock = DockStyle.Top, BackColor = this.palette.WindowBackground, Margin = Padding.Empty }, 0, 6);
 
-            // Row 6: footer actions
+            // Row 7: footer actions
             var foot = new FlowLayoutPanel {
                 Dock = DockStyle.Fill,
                 AutoSize = true,
@@ -251,24 +314,55 @@ namespace AtkBatteryTray {
             foot.Controls.Add(closeBtn);
             foot.Controls.Add(saveBtn);
             foot.Controls.Add(copyBtn);
-            root.Controls.Add(foot, 0, 6);
+            root.Controls.Add(foot, 0, 7);
 
             CancelButton = closeBtn;
             Controls.Add(root);
             RebuildPreview();
         }
 
-        DeskSetupPosterOptions BuildOptions() {
+        internal void SelectStampMode(string mode) {
+            stampMode = DeskSetupPosterRenderer.NormalizeStampMode(mode);
+            if (stampMode == DeskSetupPosterRenderer.StampAuto) stampMode = DeskSetupPosterRenderer.StampNone;
+            UpdateOptionButtons();
+            RebuildPreview();
+        }
+
+        DeskSetupPosterOptions BuildOptions(bool allowLockedPreview) {
             return new DeskSetupPosterOptions {
                 AspectMode = aspectMode,
                 LayoutMode = layoutMode,
                 ThemeId = themeId,
+                StampMode = stampMode,
+                AllowStampPreview = allowLockedPreview,
                 CustomTitle = customTitle,
                 ShowBatteryDetails = detailsCheck.Checked,
                 ShowWatermark = watermarkCheck.Checked,
                 SupporterBadge = supporterBadge,
                 GeneratedAtLocal = DateTime.Now
             };
+        }
+
+        void UpdateCollectorHint(bool fromWatermarkAttempt) {
+            bool themeLocked = !SupporterEntitlements.CanExportWatermarkFreeHdPoster(supporterBadge)
+                && DeskSetupPosterRenderer.IsSupporterOnlyTheme(themeId);
+            bool stampLocked = !DeskSetupPosterRenderer.CanUseStampMode(supporterBadge, stampMode);
+            if (stampLocked) {
+                if (stampMode == DeskSetupPosterRenderer.StampFounder) {
+                    collectorHintLabel.Text = "★ 18K 鎏金火漆编号印章与曜金双细线画框为核心赞助者（曜金顶配）独占预览；点击此处直达支持页升档解锁。"; // hygiene:allow-cjk
+                } else {
+                    collectorHintLabel.Text = "☕ 咖啡支持者纪念印章需「咖啡支持者（¥9.90）」及以上档位解锁导出；点击此处直达支持页升档。"; // hygiene:allow-cjk
+                }
+                collectorHintLabel.Visible = true;
+            } else if (themeLocked) {
+                collectorHintLabel.Text = "当前预览支持者典藏底纹；免费底纹「晨雾白 / 深空曜石」随时可高清导出，点击此处直达支持页解锁全部典藏底纹与去水印。"; // hygiene:allow-cjk
+                collectorHintLabel.Visible = true;
+            } else if (fromWatermarkAttempt && !SupporterEntitlements.CanExportWatermarkFreeHdPoster(supporterBadge)) {
+                collectorHintLabel.Text = "免费版海报保留克制项目水印；成为支持者（¥1 起）即可关闭水印并解锁 4 套典藏底纹，点击此处直达支持页。"; // hygiene:allow-cjk
+                collectorHintLabel.Visible = true;
+            } else {
+                collectorHintLabel.Visible = false;
+            }
         }
 
         void UpdateOptionButtons() {
@@ -289,7 +383,14 @@ namespace AtkBatteryTray {
                     ? ControlCenterButtonVariant.Primary
                     : ControlCenterButtonVariant.Secondary);
             }
-            collectorHintLabel.Visible = supporterBadge == null && DeskSetupPosterRenderer.IsSupporterOnlyTheme(themeId);
+            for (int i = 0; i < stampButtons.Count; i++) {
+                var btn = stampButtons[i];
+                string sm = btn.Tag as string;
+                btn.SetVariant(String.Equals(sm, stampMode, StringComparison.OrdinalIgnoreCase)
+                    ? ControlCenterButtonVariant.Primary
+                    : ControlCenterButtonVariant.Secondary);
+            }
+            UpdateCollectorHint(false);
         }
 
         void RebuildPreview() {
@@ -297,21 +398,34 @@ namespace AtkBatteryTray {
             bool card34 = aspectMode == "card34";
             int pw = portrait ? 405 : (card34 ? 480 : 768);
             int ph = portrait ? 720 : (card34 ? 640 : 432);
-            var next = DeskSetupPosterRenderer.Render(items, BuildOptions(), pw, ph);
+            var next = DeskSetupPosterRenderer.Render(items, BuildOptions(true), pw, ph);
             var old = previewBitmap;
             previewBitmap = next;
             if (old != null) old.Dispose();
-            collectorHintLabel.Visible = supporterBadge == null && DeskSetupPosterRenderer.IsSupporterOnlyTheme(themeId);
+            UpdateCollectorHint(false);
             previewPanel.Invalidate();
         }
 
         void ExportPoster(bool copyToClipboard) {
-            if (supporterBadge == null && DeskSetupPosterRenderer.IsSupporterOnlyTheme(themeId)) {
-                MessageBox.Show(this, "当前选中的是支持者典藏质感底纹。\n\n你可以切换至免费的「晨雾白 / 深空曜石」直接高清导出，或在「诊断与反馈」支持项目解锁全部典藏质感与专属荣誉落款。", "典藏质感提示", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            bool themeLocked = !SupporterEntitlements.CanExportWatermarkFreeHdPoster(supporterBadge)
+                && DeskSetupPosterRenderer.IsSupporterOnlyTheme(themeId);
+            bool stampLocked = !DeskSetupPosterRenderer.CanUseStampMode(supporterBadge, stampMode);
+            if (themeLocked || stampLocked) {
+                string lockedPrompt = stampLocked
+                    ? (stampMode == DeskSetupPosterRenderer.StampFounder
+                        ? "当前预览的是核心赞助者独占「★ 18K 鎏金火漆编号印章 + 曜金双细线画框」。\n\n你可以切回已解锁印章直接高清导出，或前往「支持项目」升档解锁。是否立即前往支持页？" // hygiene:allow-cjk
+                        : "当前预览的是咖啡支持者专属「☕ 咖啡纪念印章」。\n\n你可以切回「无印章」直接高清导出，或前往「支持项目」升档至咖啡支持者解锁。是否立即前往支持页？") // hygiene:allow-cjk
+                    : "当前选中的是支持者典藏质感底纹。\n\n你可以切换至免费的「晨雾白 / 深空曜石」直接高清导出，或前往「诊断与反馈 -> 支持项目」解锁全部典藏质感与去水印。是否立即前往支持页？"; // hygiene:allow-cjk
+                var buttons = this.openSupportRequested != null ? MessageBoxButtons.YesNo : MessageBoxButtons.OK;
+                var res = MessageBox.Show(this, lockedPrompt, "典藏质感提示", buttons, MessageBoxIcon.Information);
+                if (res == DialogResult.Yes && this.openSupportRequested != null) {
+                    Close();
+                    this.openSupportRequested();
+                }
                 return;
             }
             try {
-                using (var full = DeskSetupPosterRenderer.Render(items, BuildOptions())) {
+                using (var full = DeskSetupPosterRenderer.Render(items, BuildOptions(false))) {
                     if (copyToClipboard) {
                         Clipboard.SetImage(full);
                         MessageBox.Show(this, "高清桌搭海报已复制到剪贴板，可直接粘贴发送！", "复制成功", MessageBoxButtons.OK, MessageBoxIcon.Information);

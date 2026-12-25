@@ -89,6 +89,12 @@ namespace AtkBatteryTray {
             "点击上方荣誉徽章可重播星芒礼花，也可自由搭配徽章图标与卡片质感。"
         };
 
+        static readonly string[] OpenSourceGratitudeNotes = {
+            "PR / 适配 / 皮肤被采纳即可获赠开源徽章，不解锁付费 R2 直连与高档典藏皮肤。", // hygiene:allow-cjk
+            "✦ 开源共创贡献者 · 感谢共建设备协议 / 桌面皮肤生态（只读安全与声明式皮肤同享致谢）。", // hygiene:allow-cjk
+            "点击翡翠银卡片可重播星芒礼花；开源荣誉证面向社区 PR、设备协议与皮肤作者免费发放。" // hygiene:allow-cjk
+        };
+
         readonly ThemePalette palette;
         readonly bool dark;
         readonly float uiScale;
@@ -103,6 +109,8 @@ namespace AtkBatteryTray {
         readonly Action onOpenSponsorPage;
         readonly Action onOpenVipQqGroup;
         readonly bool isPreviewMode;
+        readonly bool isOpenSourceContributorMode;
+        readonly string contributorDisplayName;
 
         readonly TableLayoutPanel root;
         float appliedRowScale = 1f;
@@ -147,7 +155,62 @@ namespace AtkBatteryTray {
         internal float CurrentTiltX { get { return tiltX.Value; } }
         internal float CurrentTiltY { get { return tiltY.Value; } }
         internal bool IsDialogFocused { get { return isDialogFocused; } }
-        internal int EffectiveHoloTierRank { get { return VisualTactilePolicy.HonorHoloTierRank(badge, true); } }
+        internal bool OpenSourceContributorMode { get { return isOpenSourceContributorMode; } }
+        internal string ContributorDisplayName { get { return contributorDisplayName; } }
+        internal int EffectiveHoloTierRank { get { return isOpenSourceContributorMode ? SupporterEntitlements.RankFree : VisualTactilePolicy.HonorHoloTierRank(badge, true); } }
+
+        internal static SupporterHonorDialog CreateOpenSourceContributorPreview(
+            ThemePalette palette,
+            bool dark,
+            float uiScale,
+            string contributorName = null,
+            Action onOpenSponsorPage = null,
+            Action onReplaceToken = null) {
+            return new SupporterHonorDialog(
+                palette,
+                dark,
+                uiScale,
+                null,
+                false,
+                null,
+                null,
+                onReplaceToken,
+                "aurora",
+                null,
+                "card",
+                null,
+                onOpenSponsorPage,
+                null,
+                true,
+                contributorName);
+        }
+
+        internal static void ResolveOpenSourceContributorColors(
+            bool dark,
+            out Color bgA,
+            out Color bgB,
+            out Color bgC,
+            out Color tone,
+            out Color fgMain,
+            out Color fgSub) {
+            if (dark) {
+                // 翡翠青 / 极客银深色金属质感（与付费金/极光/黑曜/樱霞/赛博显著区隔）
+                bgA = Color.FromArgb(11, 38, 34);
+                bgB = Color.FromArgb(18, 52, 49);
+                bgC = Color.FromArgb(24, 33, 42);
+                tone = Color.FromArgb(52, 211, 153);
+                fgMain = Color.FromArgb(236, 253, 245);
+                fgSub = Color.FromArgb(186, 230, 218);
+            } else {
+                // 翡翠青 / 极客银浅色金属质感
+                bgA = Color.FromArgb(236, 253, 245);
+                bgB = Color.FromArgb(218, 246, 238);
+                bgC = Color.FromArgb(224, 234, 244);
+                tone = Color.FromArgb(5, 150, 105);
+                fgMain = Color.FromArgb(6, 78, 59);
+                fgSub = Color.FromArgb(15, 118, 110);
+            }
+        }
 
         internal void SimulatePointerHover(float normX, float normY) {
             float nx = Math.Max(-1f, Math.Min(1f, normX));
@@ -218,16 +281,25 @@ namespace AtkBatteryTray {
             string initialPopupMode = "card",
             Action<string> onPopupModeSelected = null,
             Action onOpenSponsorPage = null,
-            Action onOpenVipQqGroup = null)
+            Action onOpenVipQqGroup = null,
+            bool openSourceContributorMode = false,
+            string contributorName = null)
             : base(dark) {
             this.palette = palette ?? ThemePalette.Current(dark);
             this.dark = dark;
             this.uiScale = 1f;
-            this.badge = badge;
-            this.isPreviewMode = badge == null;
-            this.activeStyle = SupporterBadgeVerifier.NormalizeBadgeStyle(badge != null ? badge.BadgeStyle : "star");
+            this.isOpenSourceContributorMode = openSourceContributorMode;
+            this.badge = openSourceContributorMode ? null : badge;
+            this.isPreviewMode = this.badge == null;
+            string cleanContributor = DeviceSettings.CleanBoundedText(contributorName, 24);
+            this.contributorDisplayName = !String.IsNullOrEmpty(cleanContributor)
+                ? cleanContributor
+                : "开源共创贡献者"; // hygiene:allow-cjk
+            this.activeStyle = openSourceContributorMode
+                ? "star"
+                : SupporterBadgeVerifier.NormalizeBadgeStyle(this.badge != null ? this.badge.BadgeStyle : "star");
             if (String.IsNullOrEmpty(this.activeStyle)) this.activeStyle = "star";
-            this.activeCardTheme = SupporterBadgeVerifier.EffectiveCardTheme(initialCardTheme, badge);
+            this.activeCardTheme = SupporterBadgeVerifier.EffectiveCardTheme(initialCardTheme, this.badge);
             this.activePopupMode = AudioBindings.NormalizePopupSupporterMode(initialPopupMode);
             this.onStyleSelected = onStyleSelected;
             this.onThemeSelected = onThemeSelected;
@@ -242,7 +314,9 @@ namespace AtkBatteryTray {
                 ? SystemColors.Window
                 : (dark ? ThemePalette.Blend(this.palette.Card, Color.White, 12) : Color.White);
 
-            Text = isPreviewMode ? "典藏质感预览" : "支持者荣誉卡片";
+            Text = isOpenSourceContributorMode
+                ? "开源共创贡献者荣誉证" // hygiene:allow-cjk
+                : (isPreviewMode ? "典藏质感预览" : "支持者荣誉卡片");
             Name = "SupporterHonorDialog";
             ClientSize = new Size(504, 570);
             Padding = new Padding(16, 10, 16, 14);
@@ -326,7 +400,10 @@ namespace AtkBatteryTray {
                     }
                     CompactRenderer.DrawSymbol(g, isPreviewMode ? "star" : activeStyle, new RectangleF(2f, (lh - 15f) / 2f, 15f, 15f), accent);
                     using (CompactRenderer.BeginControlTextSurface(g)) {
-                        CompactRenderer.DrawLabel(g, isPreviewMode ? "支持者典藏质感预览" : "支持者荣誉卡片", new RectangleF(22f, 0f, Math.Max(80f, lw - 60f), lh), 13f, true, this.palette.Foreground, StringAlignment.Near);
+                        string headerTitle = isOpenSourceContributorMode
+                            ? "✦ 开源共创贡献者荣誉证" // hygiene:allow-cjk
+                            : (isPreviewMode ? "支持者典藏质感预览" : "支持者荣誉卡片");
+                        CompactRenderer.DrawLabel(g, headerTitle, new RectangleF(22f, 0f, Math.Max(80f, lw - 60f), lh), 13f, true, this.palette.Foreground, StringAlignment.Near);
                     }
                     var cr = new RectangleF(lw - 28f, (lh - 26f) / 2f, 26f, 26f);
                     Color circleBg = VisualDesign.HighContrast
@@ -374,7 +451,8 @@ namespace AtkBatteryTray {
                 }
             };
 
-            gratitudeLabel = Caption("“" + GratitudeNotes[0] + "”", false, true);
+            string initialGratitude = isOpenSourceContributorMode ? OpenSourceGratitudeNotes[0] : GratitudeNotes[0];
+            gratitudeLabel = Caption("“" + initialGratitude + "”", false, true);
             gratitudeLabel.Name = "SupporterGratitudeLabel";
             gratitudeLabel.AutoSize = false;
             gratitudeLabel.AutoEllipsis = true;
@@ -626,7 +704,10 @@ namespace AtkBatteryTray {
                     using (var dpen = new Pen(divCol, 1f)) g.DrawLine(dpen, 12f, lh / 2f, Math.Max(14f, lw - 12f), lh / 2f);
                 } finally { g.Restore(st); }
             };
-            var visLbl = Caption(isPreviewMode ? "赞赏激活后可常驻侧栏支持者勋章" : "在左侧导航栏显示支持者勋章", false, false);
+            string visText = isOpenSourceContributorMode
+                ? "PR / 适配 / 皮肤被采纳即可获赠开源徽章，不解锁付费 R2 直连与高档典藏皮肤" // hygiene:allow-cjk
+                : (isPreviewMode ? "赞赏激活后可常驻侧栏支持者勋章" : "在左侧导航栏显示支持者勋章");
+            var visLbl = Caption(visText, false, false);
             visLbl.BackColor = panelSurface;
             visLbl.Dock = DockStyle.Fill;
             visLbl.TextAlign = ContentAlignment.MiddleLeft;
@@ -890,8 +971,12 @@ namespace AtkBatteryTray {
         }
 
         void SnapshotCurrentColors() {
-            SupporterBadgeVerifier.ResolveCardThemeColors(activeCardTheme, dark, badge, HonorAccentColor(),
-                out prevBgA, out prevBgB, out prevBgC, out prevTone, out prevFgMain, out prevFgSub);
+            if (isOpenSourceContributorMode) {
+                ResolveOpenSourceContributorColors(dark, out prevBgA, out prevBgB, out prevBgC, out prevTone, out prevFgMain, out prevFgSub);
+            } else {
+                SupporterBadgeVerifier.ResolveCardThemeColors(activeCardTheme, dark, badge, HonorAccentColor(),
+                    out prevBgA, out prevBgB, out prevBgC, out prevTone, out prevFgMain, out prevFgSub);
+            }
             hasPrevPalette = true;
         }
 
@@ -931,8 +1016,9 @@ namespace AtkBatteryTray {
         }
 
         internal void TriggerCardCelebration(PointF? origin = null) {
-            noteIndex = (noteIndex + 1) % GratitudeNotes.Length;
-            gratitudeLabel.Text = "“" + GratitudeNotes[noteIndex] + "”";
+            string[] notes = isOpenSourceContributorMode ? OpenSourceGratitudeNotes : GratitudeNotes;
+            noteIndex = (noteIndex + 1) % notes.Length;
+            gratitudeLabel.Text = "“" + notes[noteIndex] + "”";
 
             if (!SharedMotionDriver.MotionEnabled) {
                 particles.Clear();
@@ -987,6 +1073,9 @@ namespace AtkBatteryTray {
 
         Color HonorAccentColor() {
             if (VisualDesign.HighContrast) return SystemColors.Highlight;
+            if (isOpenSourceContributorMode) {
+                return dark ? Color.FromArgb(52, 211, 153) : Color.FromArgb(5, 150, 105);
+            }
             Color bgA, bgB, bgC, tone, fgMain, fgSub;
             SupporterBadgeVerifier.ResolveCardThemeColors(activeCardTheme, dark, badge, SupporterBadgeVerifier.AccentColorForStyle(activeStyle, dark),
                 out bgA, out bgB, out bgC, out tone, out fgMain, out fgSub);
@@ -1059,7 +1148,7 @@ namespace AtkBatteryTray {
                 // 21-diffuse-pass subtle 3D parallax card perspective shift
                 g.TranslateTransform(parX * 0.45f, parY * 0.45f);
             }
-            string effTheme = SupporterBadgeVerifier.EffectiveCardTheme(activeCardTheme, badge);
+            string effTheme = isOpenSourceContributorMode ? "oss_emerald" : SupporterBadgeVerifier.EffectiveCardTheme(activeCardTheme, badge);
             bool darkCard = dark || effTheme == "obsidian" || effTheme == "cyber";
 
             Color bgA, bgB, bgC, tone, fgMain, fgSub;
@@ -1071,9 +1160,13 @@ namespace AtkBatteryTray {
                 fgMain = SystemColors.WindowText;
                 fgSub = SystemColors.WindowText;
             } else {
-                SupporterBadgeVerifier.ResolveCardThemeColors(activeCardTheme, dark, badge,
-                    SupporterBadgeVerifier.AccentColorForStyle(activeStyle, dark),
-                    out bgA, out bgB, out bgC, out tone, out fgMain, out fgSub);
+                if (isOpenSourceContributorMode) {
+                    ResolveOpenSourceContributorColors(dark, out bgA, out bgB, out bgC, out tone, out fgMain, out fgSub);
+                } else {
+                    SupporterBadgeVerifier.ResolveCardThemeColors(activeCardTheme, dark, badge,
+                        SupporterBadgeVerifier.AccentColorForStyle(activeStyle, dark),
+                        out bgA, out bgB, out bgC, out tone, out fgMain, out fgSub);
+                }
                 float mt = Math.Max(0f, Math.Min(1f, colorMorphT.Value));
                 if (hasPrevPalette && mt < 0.999f) {
                     bgA = SharedMotionDriver.LerpColor(prevBgA, bgA, mt);
@@ -1103,7 +1196,25 @@ namespace AtkBatteryTray {
 
                 // Finish-specific procedural background texture
                 if (!VisualDesign.HighContrast) {
-                    if (effTheme == "obsidian") {
+                    if (isOpenSourceContributorMode) {
+                        // 翡翠青 / 极客银精密切片网格 + 银色斜切反光带
+                        using (var silverPen = new Pen(Color.FromArgb(darkCard ? 20 : 28, 203, 213, 225), 1f)) {
+                            for (float x = 20f; x < w; x += 24f) g.DrawLine(silverPen, x, 0f, x, h);
+                            for (float y = 20f; y < h; y += 24f) g.DrawLine(silverPen, 0f, y, w, y);
+                        }
+                        using (var diagPen = new Pen(Color.FromArgb(darkCard ? 28 : 34, 52, 211, 153), 1.1f)) {
+                            g.DrawLine(diagPen, w * 0.62f, 0f, w, h * 0.62f);
+                            g.DrawLine(diagPen, w * 0.72f, 0f, w, h * 0.44f);
+                        }
+                        using (var orb = new GraphicsPath()) {
+                            orb.AddEllipse(w * 0.56f, -56f, 210f, 185f);
+                            using (var pgb = new PathGradientBrush(orb)) {
+                                pgb.CenterColor = Color.FromArgb(darkCard ? 58 : 72, 16, 185, 129);
+                                pgb.SurroundColors = new[] { Color.Transparent };
+                                g.FillPath(pgb, orb);
+                            }
+                        }
+                    } else if (effTheme == "obsidian") {
                         // Subtle carbon-fiber weave grid
                         using (var p1 = new Pen(Color.FromArgb(14, 255, 255, 255), 1f))
                         using (var p2 = new Pen(Color.FromArgb(14, 0, 0, 0), 1f)) {
@@ -1224,6 +1335,23 @@ namespace AtkBatteryTray {
                                 hg.InterpolationColors = hcb;
                                 g.FillPolygon(hg, hPts);
                             }
+                        } else if (isOpenSourceContributorMode) {
+                            // Open-source contributor exclusive: emerald-jade & geek-silver holographic sheen
+                            int eA = (int)Math.Round((darkCard ? 54 : 74) * Math.Max(0.45f, glossLevel));
+                            using (var hg = new LinearGradientBrush(new RectangleF(holoX - 125f, 0f, 160f, h),
+                                Color.FromArgb(0, 167, 243, 208), Color.FromArgb(eA, 226, 232, 240), 0f)) {
+                                var hcb = new ColorBlend(5);
+                                hcb.Positions = new[] { 0f, 0.28f, 0.50f, 0.72f, 1f };
+                                hcb.Colors = new[] {
+                                    Color.FromArgb(0, 52, 211, 153),
+                                    Color.FromArgb(eA / 2, 167, 243, 208),
+                                    Color.FromArgb(eA, 241, 245, 249),
+                                    Color.FromArgb((int)(eA * 0.60f), 52, 211, 153),
+                                    Color.FromArgb(0, 148, 163, 184)
+                                };
+                                hg.InterpolationColors = hcb;
+                                g.FillPolygon(hg, hPts);
+                            }
                         } else {
                             using (var hg = new LinearGradientBrush(new RectangleF(holoX - 125f, 0f, 160f, h),
                                 Color.FromArgb(0, 255, 255, 255), Color.FromArgb(darkCard ? 26 : 56, 255, 255, 255), 0f)) {
@@ -1314,29 +1442,42 @@ namespace AtkBatteryTray {
 
                 float tx = 114f;
                 float tw = Math.Max(80f, w - tx - 22f);
-                string tierText = badge != null ? badge.TierLabel : "典藏预览";
-                float tierW = Math.Max(60f, Math.Min(164f, CompactRenderer.MeasureSingleLineWidth(g, tierText, 11f, true) + 26f));
+                string tierText = isOpenSourceContributorMode
+                    ? "✦ 开源共创贡献者" // hygiene:allow-cjk
+                    : (badge != null ? badge.TierLabel : "典藏预览");
+                float tierW = Math.Max(60f, Math.Min(176f, CompactRenderer.MeasureSingleLineWidth(g, tierText, 11f, true) + 26f));
                 var tierPill = new RectangleF(tx, 20f, tierW, 22f);
                 CompactRenderer.Fill(g, tierPill, Color.FromArgb(darkCard ? 56 : 38, tone), 11f);
                 using (var tp = VisualDesign.RoundRect(tierPill.X, tierPill.Y, tierPill.Width, tierPill.Height, 11f))
                 using (var tpen = new Pen(Color.FromArgb(darkCard ? 152 : 128, tone), 1f)) g.DrawPath(tpen, tp);
 
-                string nick = badge != null ? badge.Nickname : "你的专属昵称";
-                string issuedLine = (badge != null && !String.IsNullOrEmpty(badge.IssuedDate))
-                    ? ("签发日期 · " + badge.IssuedDate)
-                    : (isPreviewMode ? "赞赏后解锁全套 5 款质感 · 8 款徽章 · 直连更新" : "感谢支持开源维护");
+                string nick = isOpenSourceContributorMode
+                    ? contributorDisplayName
+                    : (badge != null ? badge.Nickname : "你的专属昵称");
+                string issuedLine = isOpenSourceContributorMode
+                    ? "✦ 开源共创贡献者 · 感谢共建设备协议 / 桌面皮肤生态" // hygiene:allow-cjk
+                    : ((badge != null && !String.IsNullOrEmpty(badge.IssuedDate))
+                        ? ("签发日期 · " + badge.IssuedDate)
+                        : (isPreviewMode ? "赞赏后解锁全套 5 款质感 · 8 款徽章 · 直连更新" : "感谢支持开源维护"));
 
                 using (CompactRenderer.BeginControlTextSurface(g)) {
                     if (!VisualDesign.HighContrast) {
-                        CompactRenderer.DrawLabel(g, "MYFINDER · HONOR", new RectangleF(w - 150f, 14f, 130f, 14f), 9f, true, Color.FromArgb(darkCard ? 96 : 92, tone), StringAlignment.Far);
+                        string stampMark = isOpenSourceContributorMode ? "MYFINDER · OSS CO-CREATOR" : "MYFINDER · HONOR";
+                        CompactRenderer.DrawLabel(g, stampMark, new RectangleF(w - 178f, 14f, 158f, 14f), 9f, true, Color.FromArgb(darkCard ? 112 : 100, isOpenSourceContributorMode ? Color.FromArgb(203, 213, 225) : tone), StringAlignment.Far);
                     }
-                    CompactRenderer.DrawLabel(g, tierText, tierPill, 11f, true, VisualDesign.HighContrast ? fgMain : (darkCard ? Color.FromArgb(255, 244, 210) : fgSub), StringAlignment.Center);
+                    CompactRenderer.DrawLabel(g, tierText, tierPill, 11f, true, VisualDesign.HighContrast ? fgMain : (darkCard ? (isOpenSourceContributorMode ? Color.FromArgb(236, 253, 245) : Color.FromArgb(255, 244, 210)) : fgSub), StringAlignment.Center);
                     CompactRenderer.DrawLabel(g, nick, new RectangleF(tx, 46f, tw, 30f), 21f, true, fgMain, StringAlignment.Near);
                     CompactRenderer.DrawLabel(g, issuedLine, new RectangleF(tx, 78f, tw, 18f), 11f, false, fgSub, StringAlignment.Near);
 
-                    var perks = new List<string> { "专属侧栏勋章", "典藏皮肤" };
-                    if (badge != null && badge.CanDirectUpdate) perks.Add("直连更新");
-                    else if (isPreviewMode) perks.Add("直连更新");
+                    var perks = isOpenSourceContributorMode
+                        ? new List<string> {
+                            "设备协议共创", // hygiene:allow-cjk
+                            "皮肤共创致谢", // hygiene:allow-cjk
+                            "免费开源徽章" // hygiene:allow-cjk
+                        }
+                        : new List<string> { "专属侧栏勋章", "典藏皮肤" };
+                    if (!isOpenSourceContributorMode && badge != null && badge.CanDirectUpdate) perks.Add("直连更新");
+                    else if (!isOpenSourceContributorMode && isPreviewMode) perks.Add("直连更新");
                     float px = tx;
                     float chipY = Math.Max(104f, cardRect.Bottom - 32f);
                     for (int i = 0; i < perks.Count; i++) {
@@ -1388,7 +1529,7 @@ namespace AtkBatteryTray {
                 g.Restore(saved);
                 using (var rimGrad = new LinearGradientBrush(cardRect,
                     VisualDesign.HighContrast ? fgMain : Color.FromArgb(darkCard ? 215 : 195, tone),
-                    VisualDesign.HighContrast ? fgMain : Color.FromArgb(darkCard ? 96 : 112, effTheme == "cyber" ? Color.FromArgb(192, 132, 252) : tone), 135f))
+                    VisualDesign.HighContrast ? fgMain : Color.FromArgb(darkCard ? 128 : 138, isOpenSourceContributorMode ? Color.FromArgb(203, 213, 225) : (effTheme == "cyber" ? Color.FromArgb(192, 132, 252) : tone)), 135f))
                 using (var borderPen = new Pen(rimGrad, 1.5f)) {
                     g.DrawPath(borderPen, clip);
                 }

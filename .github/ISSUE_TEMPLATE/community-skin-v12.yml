@@ -1,0 +1,64 @@
+name: 社区桌面皮肤投稿（Schema v1.2）
+description: 提交零脚本声明式 Schema v1.2 桌面皮肤（plugins/transparent-skin-widget/skins/*.json），采纳后可获赠免费「✦ 开源共创贡献者荣誉证」
+title: "[皮肤共创] 皮肤名称（Schema v1.2）"
+labels:
+  - community-contribution
+  - skin-v12
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎参与 **MyFinder Transparent Skin Widget (Schema v1.2)** 桌面皮肤共创！
+        - 所有社区皮肤均为**纯声明式、零脚本 JSON**，遵循 `plugins/transparent-skin-widget/skins/skin.schema.json`。
+        - 严禁在皮肤 JSON 中包含 `<script>`、`javascript:`、`http://` / `https://` 外部链接、路径穿越（`..`）或任何可执行字段。
+        - 投稿或 PR 经 `tools/validate_community_contributions.py` 校验并采纳后，将为您署名致谢并开放免费的 **「✦ 开源共创贡献者荣誉证」**（开源荣誉徽章不解锁付费 R2 直连与高档典藏皮肤）。
+  - type: input
+    id: skin_id
+    attributes:
+      label: 皮肤唯一 ID
+      description: 仅限小写字母、数字、短横线或下划线（1–48 字符），需与现有内置皮肤 ID 不重复。
+      placeholder: 例如 emerald-desk-glass
+    validations:
+      required: true
+  - type: input
+    id: skin_name
+    attributes:
+      label: 皮肤名称与作者署名
+      description: 展示在皮肤画廊中的中文/英文名称，以及希望显示的作者名或 GitHub ID。
+      placeholder: 例如 翡翠微光玻璃 · by @your-handle
+    validations:
+      required: true
+  - type: dropdown
+    id: category
+    attributes:
+      label: 皮肤形态分类
+      options:
+        - card（多设备卡片 / 桌搭组件）
+        - compact（紧凑胶囊 / 单行条）
+    validations:
+      required: true
+  - type: textarea
+    id: skin_json
+    attributes:
+      label: Schema v1.2 皮肤 JSON（含配色 / OpenUI 语义令牌）
+      description: 请粘贴完整的 JSON 皮肤定义（建议优先使用 $surface / $accent / $textPrimary 等 OpenUI 语义令牌，minTier 保持 free）。提交前可运行 python -X utf8 -I -B tools/validate_community_contributions.py --skins-dir <dir> 预检。
+      render: json
+    validations:
+      required: true
+  - type: textarea
+    id: preview_notes
+    attributes:
+      label: 效果截图与深浅壁纸说明
+      description: 请拖入深色/浅色壁纸下的实际渲染截图，并简述配色灵感、推荐尺寸或适配设备数量。
+      placeholder: 在此粘贴预览截图与设计说明…
+    validations:
+      required: true
+  - type: checkboxes
+    id: license_and_safety
+    attributes:
+      label: 安全与开源协议确认（必选）
+      options:
+        - label: 我确认皮肤 JSON 仅使用 Schema v1.2 白名单字段，不包含任何脚本（<script> / eval / javascript:）、外部 URL（http:// / https://）或路径穿越（..）。
+          required: true
+        - label: 我确认本皮肤为本人原创或具备合法开源授权，同意以项目开源协议合入 MyFinder Device Battery 社区皮肤库并署名展示。
+          required: true

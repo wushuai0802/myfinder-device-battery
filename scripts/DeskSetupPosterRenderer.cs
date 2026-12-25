@@ -29,6 +29,8 @@ namespace AtkBatteryTray {
         internal string AspectMode = "landscape"; // "landscape" (1920x1080) | "card34" (1200x1600) | "portrait" (1080x1920)
         internal string LayoutMode = "bento";     // "bento" | "desk" | "shelf" | "grid"
         internal string ThemeId = "obsidian";     // "mist" | "obsidian" | "gold" | "aurora" | "sakura" | "cyber"
+        internal string StampMode = "auto";       // "auto" | "none" | "coffee" | "founder"
+        internal bool AllowStampPreview = false;  // true only for in-dialog locked-tier preview; exports always false
         internal string CustomTitle = null;
         internal bool ShowBatteryDetails = true;  // false = 纯配置单模式（隐藏所有电量与续航信息）
         internal bool ShowWatermark = true;
@@ -39,9 +41,14 @@ namespace AtkBatteryTray {
     // Pure off-screen GDI+ desk setup poster generator (Poster 2.0).
     // Supports 16:9 / 3:4 / 9:16; Bento / Desk (Gear Loadout zones) / Shelf / Grid layouts up to 12 items;
     // dot-grid backdrop, viewfinder brackets, specular card top edges, monospace indices, spec chip tags,
-    // glowing icon pedestals for showcase/specs-only items, and pure specs-only privacy mode. Zero GDI leaks.
+    // glowing icon pedestals for showcase/specs-only items, 4-tier supporter stamps (free/supporter/coffee/founder),
+    // and pure specs-only privacy mode. Zero GDI leaks.
     internal static class DeskSetupPosterRenderer {
         internal const int MaxItems = 12;
+        internal const string StampAuto = "auto";
+        internal const string StampNone = "none";
+        internal const string StampCoffee = "coffee";
+        internal const string StampFounder = "founder";
 
         internal static readonly string[] AllThemes = new[] {
             "mist", "obsidian", "gold", "aurora", "sakura", "cyber"
@@ -50,6 +57,75 @@ namespace AtkBatteryTray {
         internal static readonly string[] AllLayouts = new[] {
             "bento", "desk", "shelf", "grid"
         };
+
+        internal static readonly string[] AllStampModes = new[] {
+            StampNone, StampCoffee, StampFounder
+        };
+
+        internal static string NormalizeStampMode(string stampMode) {
+            if (String.IsNullOrWhiteSpace(stampMode)) return StampAuto;
+            string s = stampMode.Trim().ToLowerInvariant();
+            if (s == StampNone || s == StampCoffee || s == StampFounder || s == StampAuto) return s;
+            return StampAuto;
+        }
+
+        internal static string LabelForStampMode(string stampMode) {
+            switch (NormalizeStampMode(stampMode)) {
+                case StampCoffee: return "☕ 咖啡纪念印章"; // hygiene:allow-cjk
+                case StampFounder: return "★ 18K 鎏金火漆"; // hygiene:allow-cjk
+                case StampNone: return "无印章"; // hygiene:allow-cjk
+                default: return "按档位自动"; // hygiene:allow-cjk
+            }
+        }
+
+        internal static int RequiredTierRankForStamp(string stampMode) {
+            string norm = NormalizeStampMode(stampMode);
+            if (norm == StampFounder) return SupporterEntitlements.RankFounder;
+            if (norm == StampCoffee) return SupporterEntitlements.RankCoffee;
+            return SupporterEntitlements.RankFree;
+        }
+
+        internal static bool CanUseStampMode(SupporterBadgeInfo badge, string stampMode) {
+            string norm = NormalizeStampMode(stampMode);
+            if (norm == StampFounder) return SupporterEntitlements.CanUseFounderWaxSealStamp(badge);
+            if (norm == StampCoffee) return SupporterEntitlements.CanUseCoffeePosterStamp(badge);
+            return true;
+        }
+
+        internal static string ResolveEffectiveStampMode(DeskSetupPosterOptions options) {
+            var opt = options ?? new DeskSetupPosterOptions();
+            string requested = NormalizeStampMode(opt.StampMode);
+            if (requested == StampNone) return StampNone;
+            if (opt.AllowStampPreview && (requested == StampCoffee || requested == StampFounder)) {
+                return requested;
+            }
+            if (requested == StampFounder) {
+                if (SupporterEntitlements.CanUseFounderWaxSealStamp(opt.SupporterBadge)) return StampFounder;
+                return StampNone;
+            }
+            if (requested == StampCoffee) {
+                if (SupporterEntitlements.CanUseCoffeePosterStamp(opt.SupporterBadge)) return StampCoffee;
+                return StampNone;
+            }
+            // auto mode: derive strictly from SupporterEntitlements
+            if (SupporterEntitlements.CanUseFounderWaxSealStamp(opt.SupporterBadge)) return StampFounder;
+            if (SupporterEntitlements.CanUseCoffeePosterStamp(opt.SupporterBadge)) return StampCoffee;
+            return StampNone;
+        }
+
+        internal static bool ResolveEffectiveWatermark(DeskSetupPosterOptions options) {
+            var opt = options ?? new DeskSetupPosterOptions();
+            if (!SupporterEntitlements.CanExportWatermarkFreeHdPoster(opt.SupporterBadge)) {
+                return true;
+            }
+            return opt.ShowWatermark;
+        }
+
+        internal static string FormatFounderStampSerial(SupporterBadgeInfo badge) {
+            string memberNo = LocalApiController.FormatSupporterMemberNo(badge);
+            if (String.IsNullOrEmpty(memberNo)) memberNo = "NO.001";
+            return "FOUNDER " + memberNo;
+        }
 
         internal static bool IsSupporterOnlyTheme(string themeId) {
             string id = NormalizeThemeId(themeId);
@@ -242,6 +318,8 @@ namespace AtkBatteryTray {
             float scale = Math.Min(outW / baseW, outH / baseH);
 
             var pal = ResolvePalette(opt.ThemeId);
+            string effectiveStamp = ResolveEffectiveStampMode(opt);
+            bool effectiveWatermark = ResolveEffectiveWatermark(opt);
             var list = new List<IndexedItem>();
             if (items != null) {
                 for (int i = 0; i < items.Count && list.Count < MaxItems; i++) {
@@ -274,7 +352,11 @@ namespace AtkBatteryTray {
                 float padX = vertical ? 58f : 80f;
                 float padTop = vertical ? 64f : 56f;
                 float padBot = vertical ? 56f : 48f;
-                DrawViewfinderBrackets(g, new RectangleF(padX - 24f, padTop - 22f, baseW - (padX - 24f) * 2f, baseH - (padTop - 22f) - (padBot - 18f)), pal);
+                var frameRect = new RectangleF(padX - 24f, padTop - 22f, baseW - (padX - 24f) * 2f, baseH - (padTop - 22f) - (padBot - 18f));
+                DrawViewfinderBrackets(g, frameRect, pal);
+                if (effectiveStamp == StampFounder) {
+                    DrawFounderGoldDoubleFrame(g, frameRect, pal);
+                }
 
                 // 2. Header band
                 int onlineCount = 0;
@@ -314,7 +396,8 @@ namespace AtkBatteryTray {
                     using (var accentBar = VisualDesign.RoundRect(padX, padTop + 18f, 9f, vertical ? 48f : 48f, 4.5f)) {
                         g.FillPath(accentBrush, accentBar);
                     }
-                    float maxTitleW = vertical ? (baseW - padX * 2f - 28f) : (baseW - padX * 2f - 340f);
+                    float stampReserve = effectiveStamp != StampNone ? (vertical ? 124f : 136f) : 0f;
+                    float maxTitleW = vertical ? (baseW - padX * 2f - 28f - stampReserve) : (baseW - padX * 2f - 340f - stampReserve);
                     g.DrawString(titleText, titleFont, titleBrush, new RectangleF(padX + 24f, padTop + 13f, maxTitleW, 56f), titleSf);
                     string dateLine = opt.GeneratedAtLocal.ToString("yyyy-MM-dd HH:mm") + "  ·  " + LabelForLayout(layout) + "  ·  " + LabelForTheme(opt.ThemeId);
                     g.DrawString(dateLine, subFont, subBrush, padX + 26f, padTop + (vertical ? 72f : 70f));
@@ -333,6 +416,16 @@ namespace AtkBatteryTray {
                     }
                     using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center }) {
                         g.DrawString(statsText, chipFont, accentBrush, chipRect, sf);
+                    }
+
+                    if (effectiveStamp == StampCoffee) {
+                        float sx = vertical ? (baseW - padX - 54f) : (chipX - 66f);
+                        float sy = vertical ? (padTop + 52f) : (padTop + 44f);
+                        DrawCoffeeSupporterStamp(g, new PointF(sx, sy), vertical ? 46f : 44f, pal, opt.SupporterBadge, opt.GeneratedAtLocal);
+                    } else if (effectiveStamp == StampFounder) {
+                        float sx = vertical ? (baseW - padX - 56f) : (chipX - 70f);
+                        float sy = vertical ? (padTop + 54f) : (padTop + 44f);
+                        DrawFounderWaxSealStamp(g, new PointF(sx, sy), vertical ? 49f : 47f, pal, opt.SupporterBadge);
                     }
                 }
 
@@ -374,11 +467,14 @@ namespace AtkBatteryTray {
                     using (var sigSub = new Font("Microsoft YaHei UI", 15f, FontStyle.Regular, GraphicsUnit.Pixel))
                     using (var sb1 = new SolidBrush(pal.TextMain))
                     using (var sb2 = new SolidBrush(pal.TextSub)) {
-                        g.DrawString(opt.SupporterBadge.Nickname + " · " + opt.SupporterBadge.TierLabel, sigFont, sb1, padX + 52f, footY + 1f);
+                        string serialSuffix = effectiveStamp == StampFounder
+                            ? (" · " + FormatFounderStampSerial(opt.SupporterBadge))
+                            : "";
+                        g.DrawString(opt.SupporterBadge.Nickname + " · " + opt.SupporterBadge.TierLabel + serialSuffix, sigFont, sb1, padX + 52f, footY + 1f);
                         g.DrawString("签发于 " + opt.SupporterBadge.IssuedDate, sigSub, sb2, padX + 52f, footY + 25f);
                     }
                 }
-                if (opt.ShowWatermark) {
+                if (effectiveWatermark) {
                     using (var wmFont = new Font("Microsoft YaHei UI", vertical ? 17f : 19f, FontStyle.Regular, GraphicsUnit.Pixel))
                     using (var wmBrush = new SolidBrush(Color.FromArgb(pal.Dark ? 175 : 155, pal.TextSub)))
                     using (var sf = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center }) {
@@ -387,6 +483,181 @@ namespace AtkBatteryTray {
                 }
             }
             return bmp;
+        }
+
+        // Founder exclusive: 18K obsidian-gold double hairline gallery border around the poster frame.
+        static void DrawFounderGoldDoubleFrame(Graphics g, RectangleF outerRect, PosterPalette pal) {
+            var r1 = RectangleF.Inflate(outerRect, 6f, 6f);
+            var r2 = RectangleF.Inflate(outerRect, -2f, -2f);
+            Color goldBright = pal.Dark ? Color.FromArgb(228, 250, 212, 114) : Color.FromArgb(215, 184, 134, 11);
+            Color goldDeep = pal.Dark ? Color.FromArgb(148, 217, 152, 42) : Color.FromArgb(150, 146, 94, 12);
+            using (var grad = new LinearGradientBrush(r1, goldBright, goldDeep, 135f)) {
+                var cb = new ColorBlend(3);
+                cb.Positions = new[] { 0f, 0.5f, 1f };
+                cb.Colors = new[] { goldBright, Color.FromArgb(240, 255, 238, 178), goldDeep };
+                grad.InterpolationColors = cb;
+                using (var p1 = new Pen(grad, 1.8f)) {
+                    g.DrawRectangle(p1, r1.X, r1.Y, r1.Width, r1.Height);
+                }
+            }
+            using (var p2 = new Pen(Color.FromArgb(pal.Dark ? 128 : 112, 234, 186, 86), 1.0f)) {
+                g.DrawRectangle(p2, r2.X, r2.Y, r2.Width, r2.Height);
+            }
+            // Subtle corner diamond accents
+            float d = 4.5f;
+            PointF[] corners = {
+                new PointF(r1.Left, r1.Top),
+                new PointF(r1.Right, r1.Top),
+                new PointF(r1.Left, r1.Bottom),
+                new PointF(r1.Right, r1.Bottom)
+            };
+            using (var br = new SolidBrush(goldBright)) {
+                for (int i = 0; i < corners.Length; i++) {
+                    var c = corners[i];
+                    var dia = new[] {
+                        new PointF(c.X, c.Y - d),
+                        new PointF(c.X + d, c.Y),
+                        new PointF(c.X, c.Y + d),
+                        new PointF(c.X - d, c.Y)
+                    };
+                    g.FillPolygon(br, dia);
+                }
+            }
+        }
+
+        // Coffee tier (rank >= 2): Amber coffee circular commemorative stamp.
+        static void DrawCoffeeSupporterStamp(Graphics g, PointF center, float radius, PosterPalette pal, SupporterBadgeInfo badge, DateTime generatedAt) {
+            var st = g.Save();
+            try {
+                g.TranslateTransform(center.X, center.Y);
+                g.RotateTransform(-10f);
+                var outer = new RectangleF(-radius, -radius, radius * 2f, radius * 2f);
+                var inner = new RectangleF(-radius + 6f, -radius + 6f, (radius - 6f) * 2f, (radius - 6f) * 2f);
+
+                Color amberCore = pal.Dark ? Color.FromArgb(245, 166, 62) : Color.FromArgb(180, 92, 16);
+                Color amberFillA = pal.Dark ? Color.FromArgb(62, 120, 62, 14) : Color.FromArgb(34, 217, 119, 6);
+                Color amberFillB = pal.Dark ? Color.FromArgb(36, 78, 38, 10) : Color.FromArgb(18, 180, 83, 9);
+
+                using (var bg = new LinearGradientBrush(outer, amberFillA, amberFillB, 135f)) {
+                    g.FillEllipse(bg, outer);
+                }
+                using (var pOuter = new Pen(Color.FromArgb(pal.Dark ? 225 : 210, amberCore), 2.1f)) {
+                    g.DrawEllipse(pOuter, outer);
+                }
+                using (var pInner = new Pen(Color.FromArgb(pal.Dark ? 155 : 145, amberCore), 1.1f) { DashStyle = DashStyle.Dot }) {
+                    g.DrawEllipse(pInner, inner);
+                }
+
+                // Coffee emblem at top center
+                float iconSz = radius * 0.44f;
+                CompactRenderer.DrawSymbol(g, "coffee", new RectangleF(-iconSz / 2f, -radius * 0.62f, iconSz, iconSz), amberCore);
+
+                using (var topFont = new Font("Consolas", Math.Max(8.5f, radius * 0.19f), FontStyle.Bold, GraphicsUnit.Pixel))
+                using (var zhFont = new Font("Microsoft YaHei UI", Math.Max(9.5f, radius * 0.21f), FontStyle.Bold, GraphicsUnit.Pixel))
+                using (var yearFont = new Font("Consolas", Math.Max(8f, radius * 0.17f), FontStyle.Regular, GraphicsUnit.Pixel))
+                using (var tb = new SolidBrush(pal.Dark ? Color.FromArgb(255, 232, 190) : Color.FromArgb(136, 64, 10)))
+                using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center }) {
+                    g.DrawString("COFFEE", topFont, tb, new RectangleF(-radius, -radius * 0.12f, radius * 2f, radius * 0.30f), sf);
+                    g.DrawString("咖啡支持者", zhFont, tb, new RectangleF(-radius, radius * 0.16f, radius * 2f, radius * 0.32f), sf); // hygiene:allow-cjk
+                    string yr = (badge != null && !String.IsNullOrEmpty(badge.IssuedDate) && badge.IssuedDate.Length >= 4)
+                        ? badge.IssuedDate.Substring(0, 4)
+                        : generatedAt.ToString("yyyy");
+                    g.DrawString("EST · " + yr, yearFont, tb, new RectangleF(-radius, radius * 0.48f, radius * 2f, radius * 0.26f), sf);
+                }
+            } finally {
+                g.Restore(st);
+            }
+        }
+
+        // Founder tier (rank >= 3): Exclusive 18K gilded wax-seal serial stamp with crown crest.
+        static void DrawFounderWaxSealStamp(Graphics g, PointF center, float radius, PosterPalette pal, SupporterBadgeInfo badge) {
+            var st = g.Save();
+            try {
+                g.TranslateTransform(center.X, center.Y);
+                g.RotateTransform(-7f);
+
+                // 16-lobe organic scalloped wax seal silhouette
+                int points = 64;
+                var sealPts = new PointF[points];
+                for (int i = 0; i < points; i++) {
+                    double a = (i / (double)points) * Math.PI * 2.0;
+                    float wave = (float)(Math.Sin(a * 16.0) * (radius * 0.055));
+                    float rr = radius + wave;
+                    sealPts[i] = new PointF((float)(Math.Cos(a) * rr), (float)(Math.Sin(a) * rr));
+                }
+
+                // Soft drop shadow beneath wax seal
+                using (var shadowPath = new GraphicsPath()) {
+                    shadowPath.AddClosedCurve(sealPts, 0.35f);
+                    var shM = new Matrix();
+                    shM.Translate(2.5f, 3.5f);
+                    shadowPath.Transform(shM);
+                    using (var shBr = new SolidBrush(Color.FromArgb(pal.Dark ? 108 : 54, 18, 10, 4))) {
+                        g.FillPath(shBr, shadowPath);
+                    }
+                }
+
+                var sealRect = new RectangleF(-radius - 3f, -radius - 3f, (radius + 3f) * 2f, (radius + 3f) * 2f);
+                using (var sealPath = new GraphicsPath()) {
+                    sealPath.AddClosedCurve(sealPts, 0.35f);
+                    // Deep royal obsidian-gold wax fill
+                    using (var waxGrad = new LinearGradientBrush(sealRect,
+                        Color.FromArgb(245, 224, 174, 68),
+                        Color.FromArgb(245, 146, 92, 16), 132f)) {
+                        var cb = new ColorBlend(3);
+                        cb.Positions = new[] { 0f, 0.45f, 1f };
+                        cb.Colors = new[] {
+                            Color.FromArgb(248, 250, 214, 118),
+                            Color.FromArgb(248, 196, 134, 28),
+                            Color.FromArgb(248, 128, 78, 12)
+                        };
+                        waxGrad.InterpolationColors = cb;
+                        g.FillPath(waxGrad, sealPath);
+                    }
+                    using (var rimPen = new Pen(Color.FromArgb(230, 255, 240, 186), 1.5f)) {
+                        g.DrawPath(rimPen, sealPath);
+                    }
+                }
+
+                // Inner debossed metallic core disc
+                float coreR = radius * 0.77f;
+                var coreRect = new RectangleF(-coreR, -coreR, coreR * 2f, coreR * 2f);
+                using (var coreGrad = new LinearGradientBrush(coreRect,
+                    Color.FromArgb(245, 42, 32, 16),
+                    Color.FromArgb(245, 22, 17, 10), 140f)) {
+                    g.FillEllipse(coreGrad, coreRect);
+                }
+                using (var coreRim = new Pen(Color.FromArgb(235, 250, 208, 102), 1.6f)) {
+                    g.DrawEllipse(coreRim, coreRect);
+                }
+                var innerHairline = RectangleF.Inflate(coreRect, -3.5f, -3.5f);
+                using (var hiPen = new Pen(Color.FromArgb(120, 255, 238, 175), 0.9f)) {
+                    g.DrawEllipse(hiPen, innerHairline);
+                }
+
+                // Crown crest + FOUNDER + NO.xxx serial
+                Color goldInk = Color.FromArgb(255, 232, 152);
+                float crownSz = radius * 0.44f;
+                CompactRenderer.DrawSymbol(g, "crown", new RectangleF(-crownSz / 2f, -coreR * 0.74f, crownSz, crownSz), goldInk);
+
+                string fullSerial = FormatFounderStampSerial(badge); // "FOUNDER NO.xxx"
+                string noPart = fullSerial.StartsWith("FOUNDER ", StringComparison.Ordinal)
+                    ? fullSerial.Substring("FOUNDER ".Length)
+                    : fullSerial;
+
+                using (var fTitle = new Font("Consolas", Math.Max(8.5f, radius * 0.19f), FontStyle.Bold, GraphicsUnit.Pixel))
+                using (var fNo = new Font("Consolas", Math.Max(8.5f, radius * 0.21f), FontStyle.Bold, GraphicsUnit.Pixel))
+                using (var fSub = new Font("Microsoft YaHei UI", Math.Max(7.5f, radius * 0.15f), FontStyle.Bold, GraphicsUnit.Pixel))
+                using (var gBr = new SolidBrush(goldInk))
+                using (var gSubBr = new SolidBrush(Color.FromArgb(235, 214, 168)))
+                using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center }) {
+                    g.DrawString("FOUNDER", fTitle, gBr, new RectangleF(-coreR, -coreR * 0.06f, coreR * 2f, coreR * 0.34f), sf);
+                    g.DrawString(noPart, fNo, gBr, new RectangleF(-coreR, coreR * 0.24f, coreR * 2f, coreR * 0.34f), sf);
+                    g.DrawString("18K 曜金", fSub, gSubBr, new RectangleF(-coreR, coreR * 0.54f, coreR * 2f, coreR * 0.28f), sf); // hygiene:allow-cjk
+                }
+            } finally {
+                g.Restore(st);
+            }
         }
 
         static void DrawArchitecturalDotGrid(Graphics g, float w, float h, PosterPalette pal) {

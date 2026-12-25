@@ -1,0 +1,72 @@
+name: 社区设备适配投稿（只读声明式）
+description: 提交只读声明式设备电量协议（engine/families/builtin/*.json），采纳后可获赠免费「✦ 开源共创贡献者荣誉证」
+title: "[设备共创] 品牌与型号（只读声明式适配）"
+labels:
+  - community-contribution
+  - device-pack
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢参与 **MyFinder Device Battery** 只读设备生态共创！
+        - 本模板用于提交**只读声明式设备适配**（仅查询电量/充电/在线状态，严禁包含任何未经签名的主动 HID 写操作）。
+        - 投稿或 PR 经安全校验（`tools/validate_community_contributions.py`）与实机复核采纳后，将为您署名致谢并开放免费的 **「✦ 开源共创贡献者荣誉证」**（开源荣誉徽章不解锁付费 R2 直连与高档典藏皮肤）。
+        - 提交前请务必对抓包/回包做脱敏处理，移除序列号、个人用户名或本机路径。
+  - type: input
+    id: brand_model
+    attributes:
+      label: 品牌与完整型号
+      description: 请写明品牌、完整型号及连接模式（2.4G 接收器 / 有线 / 蓝牙），如有固件版本可一并补充。
+      placeholder: 例如 Ausdom G04 Pro（2.4G 接收器）
+    validations:
+      required: true
+  - type: input
+    id: vid_pid
+    attributes:
+      label: VID:PID 标识（16 进制）
+      description: 多个 PID 请用逗号或换行分隔，格式如 363C:FF9B。
+      placeholder: 例如 363C:FF9B（接收器）、363C:FF9A（有线）
+    validations:
+      required: true
+  - type: textarea
+    id: interface_reports
+    attributes:
+      label: HID 接口、UsagePage/Usage 与报告长度
+      description: 请提供目标 HID Collection 的 Interface 编号、UsagePage/Usage（需 >= FF00 厂商页）、Input/Output/Feature 报告 ID 与字节长度。
+      placeholder: |
+        Interface: MI_02 (interface: 2)
+        Collection: usagePage=FFA0, usage=0002
+        Reports: input id=0B len=64, output id=0B len=64
+        Transport: output (read-only query)
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: sanitized_samples
+    attributes:
+      label: 脱敏回包样本与官方电量对照
+      description: 请附上至少 2 组脱敏十六进制请求/回包样本（如正常放电与充电中），并标注官方驱动同步显示的电量百分比与充电状态。请勿包含序列号或个人路径。
+      placeholder: |
+        Request : 0B 13 00 ...
+        Reply #1: 0B 13 05 00 ... (官方显示 82%，未充电)
+        Reply #2: 0B 13 05 00 ... (官方显示 83%，充电中)
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: family_json
+    attributes:
+      label: 只读声明式家族 JSON 草案（可选）
+      description: 如已按 engine/families/builtin/*.json 规范整理草案，可直接粘贴；提交 PR 前请先本地运行 python -X utf8 -I -B tools/validate_community_contributions.py --check-repo 校验。
+      render: json
+    validations:
+      required: false
+  - type: checkboxes
+    id: safety_attestation
+    attributes:
+      label: 安全与开源协议声明（必选）
+      options:
+        - label: 我确认本适配仅包含只读电量查询（output / feature / featureGet / listen），不包含任何未经签名的主动 HID 写操作（如写 DPI、改灯效、刷写固件或非只读控制帧），且不进行高频轮询探测。
+          required: true
+        - label: 我确认所提交样本已完整脱敏（不含设备序列号、个人用户名或本机路径），协议事实来源于独立观察或合法开源参考，且同意以项目 AGPL-3.0-only 许可合并。
+          required: true
