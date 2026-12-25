@@ -38,6 +38,7 @@ namespace AtkBatteryTray {
         const string CardFolder = "custom-card-images/";
         const string IconFolder = "custom-device-icons/";
         const string SkinFolder = "custom-skins/";
+        const string ThemeFolder = "custom-themes/";
 
         internal static bool IsSafeArchiveEntryName(string fullName) {
             if (String.IsNullOrWhiteSpace(fullName)) return false;
@@ -157,27 +158,14 @@ namespace AtkBatteryTray {
                     settingsBytes = ms.ToArray();
                 }
 
-                var skinFiles = new List<KeyValuePair<string, string>>();
-                try {
-                    string skinDir = SkinPluginLauncher.UserSkinsDirectory;
-                    if (!String.IsNullOrEmpty(skinDir) && Directory.Exists(skinDir) && !SkinPluginLauncher.HasReparsePointInPath(skinDir)) {
-                        string[] jsons = Directory.GetFiles(skinDir, "*.json", SearchOption.TopDirectoryOnly);
-                        for (int i = 0; i < jsons.Length && skinFiles.Count < 40; i++) {
-                            var fi = new FileInfo(jsons[i]);
-                            if ((fi.Attributes & FileAttributes.ReparsePoint) != 0 || fi.Length > MaxSkinEntryBytes) continue;
-                            string sName = fi.Name;
-                            if (IsSafeArchiveEntryName(SkinFolder + sName)) {
-                                skinFiles.Add(new KeyValuePair<string, string>(sName, jsons[i]));
-                            }
-                        }
-                    }
-                } catch (Exception ex) {
-                    SafeDiagnostic.Transition("config_backup", "scan_skins_err:" + ex.GetType().Name);
-                }
+                int skinJsonCount = 0;
+                int skinPngCount = 0;
+                var skinFiles = UserAssetPackArchive.CollectSafeSkinFiles(SkinPluginLauncher.UserSkinsDirectory, out skinJsonCount, out skinPngCount);
+                var themeFiles = UserAssetPackArchive.CollectSafeThemeFiles(UserAssetPackArchive.CustomThemesDirectory);
 
                 summary.CardImageCount = cardFiles.Count;
                 summary.IconCount = iconFiles.Count;
-                summary.SkinCount = skinFiles.Count;
+                summary.SkinCount = skinJsonCount;
                 summary.ShowcaseCount = portable.ShowcaseDevices != null ? portable.ShowcaseDevices.Count : 0;
 
                 var manifest = new ConfigBackupManifest {
@@ -186,7 +174,7 @@ namespace AtkBatteryTray {
                     ExportedUtc = DateTime.UtcNow.ToString("o"),
                     CardImageCount = cardFiles.Count,
                     IconCount = iconFiles.Count,
-                    SkinCount = skinFiles.Count
+                    SkinCount = skinJsonCount
                 };
 
                 using (var fs = new FileStream(tempZip, FileMode.Create, FileAccess.Write, FileShare.None))
@@ -199,7 +187,11 @@ namespace AtkBatteryTray {
                     foreach (var kv in cardFiles) WriteFileEntry(zip, CardFolder + kv.Key, kv.Value, MaxSingleEntryBytes);
                     foreach (var kv in iconFiles) WriteFileEntry(zip, IconFolder + kv.Key, kv.Value, MaxSingleEntryBytes);
                     for (int i = 0; i < skinFiles.Count; i++) {
-                        WriteFileEntry(zip, SkinFolder + skinFiles[i].Key, skinFiles[i].Value, MaxSkinEntryBytes);
+                        long limit = skinFiles[i].Key.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ? MaxSkinEntryBytes : MaxSingleEntryBytes;
+                        WriteFileEntry(zip, SkinFolder + skinFiles[i].Key, skinFiles[i].Value, limit);
+                    }
+                    for (int i = 0; i < themeFiles.Count; i++) {
+                        WriteFileEntry(zip, ThemeFolder + themeFiles[i].Key, themeFiles[i].Value, MaxSingleEntryBytes);
                     }
                 }
 
@@ -269,7 +261,7 @@ namespace AtkBatteryTray {
                         }
                         entryCount++;
                         string normEntry = entry.FullName.Replace('\\', '/');
-                        long singleLimit = normEntry.StartsWith(SkinFolder, StringComparison.OrdinalIgnoreCase) ? MaxSkinEntryBytes : MaxSingleEntryBytes;
+                        long singleLimit = (normEntry.StartsWith(SkinFolder, StringComparison.OrdinalIgnoreCase) && normEntry.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) ? MaxSkinEntryBytes : MaxSingleEntryBytes;
                         string outPath = Path.GetFullPath(Path.Combine(stageDir, normEntry.Replace('/', Path.DirectorySeparatorChar)));
                         if (!outPath.StartsWith(stageRoot, StringComparison.OrdinalIgnoreCase)) {
                             error = "备份包路径越界，已拒绝恢复。";
@@ -365,18 +357,57 @@ namespace AtkBatteryTray {
                 restoredBindings = DeviceSettings.LoadBindings(stagedSettingsPath);
                 summary.ShowcaseCount = restoredBindings.ShowcaseDevices != null ? restoredBindings.ShowcaseDevices.Count : 0;
 
-                // Restore custom JSON skins safely
+                // Restore custom JSON skins and accompanying relative PNG assets safely
                 string stagedSkinsDir = Path.Combine(stageDir, SkinFolder.TrimEnd('/'));
                 if (Directory.Exists(stagedSkinsDir)) {
                     string targetSkinsDir = SkinPluginLauncher.UserSkinsDirectory;
                     if (!String.IsNullOrEmpty(targetSkinsDir) && !SkinPluginLauncher.HasReparsePointInPath(targetSkinsDir)) {
                         Directory.CreateDirectory(targetSkinsDir);
+                        string targetSkinRoot = Path.GetFullPath(targetSkinsDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                        string srcSkinRoot = Path.GetFullPath(stagedSkinsDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
                         string[] jsons = Directory.GetFiles(stagedSkinsDir, "*.json", SearchOption.TopDirectoryOnly);
                         for (int i = 0; i < jsons.Length; i++) {
                             string name = Path.GetFileName(jsons[i]);
                             if (!IsSafeArchiveEntryName(SkinFolder + name)) continue;
                             File.Copy(jsons[i], Path.Combine(targetSkinsDir, name), true);
                             summary.SkinCount++;
+                        }
+                        string[] pngs = Directory.GetFiles(stagedSkinsDir, "*.png", SearchOption.AllDirectories);
+                        for (int i = 0; i < pngs.Length; i++) {
+                            string full = Path.GetFullPath(pngs[i]);
+                            if (!full.StartsWith(srcSkinRoot, StringComparison.OrdinalIgnoreCase)) continue;
+                            string rel = full.Substring(srcSkinRoot.Length).Replace('\\', '/');
+                            if (!UserAssetPackArchive.IsSafeRelativePath(rel, UserAssetPackArchive.MaxRelativeDepth) || !UserAssetPackArchive.HasPngMagic(full)) continue;
+                            string dst = Path.GetFullPath(Path.Combine(targetSkinsDir, rel.Replace('/', Path.DirectorySeparatorChar)));
+                            if (!dst.StartsWith(targetSkinRoot, StringComparison.OrdinalIgnoreCase)) continue;
+                            Directory.CreateDirectory(Path.GetDirectoryName(dst));
+                            if (SkinPluginLauncher.HasReparsePointInPath(dst)) continue;
+                            File.Copy(full, dst, true);
+                        }
+                    }
+                }
+
+                // Restore reserved custom themes directory safely
+                string stagedThemesDir = Path.Combine(stageDir, ThemeFolder.TrimEnd('/'));
+                if (Directory.Exists(stagedThemesDir)) {
+                    string targetThemesDir = UserAssetPackArchive.CustomThemesDirectory;
+                    if (!String.IsNullOrEmpty(targetThemesDir) && !SkinPluginLauncher.HasReparsePointInPath(targetThemesDir)) {
+                        Directory.CreateDirectory(targetThemesDir);
+                        string targetThemeRoot = Path.GetFullPath(targetThemesDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                        string srcThemeRoot = Path.GetFullPath(stagedThemesDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+                        string[] files = Directory.GetFiles(stagedThemesDir, "*", SearchOption.AllDirectories);
+                        for (int i = 0; i < files.Length; i++) {
+                            string full = Path.GetFullPath(files[i]);
+                            if (!full.StartsWith(srcThemeRoot, StringComparison.OrdinalIgnoreCase)) continue;
+                            string rel = full.Substring(srcThemeRoot.Length).Replace('\\', '/');
+                            string ext = Path.GetExtension(rel).ToLowerInvariant();
+                            if (!UserAssetPackArchive.IsSafeRelativePath(rel, UserAssetPackArchive.MaxRelativeDepth) || (ext != ".json" && ext != ".png" && ext != ".theme")) continue;
+                            if (ext == ".png" && !UserAssetPackArchive.HasPngMagic(full)) continue;
+                            string dst = Path.GetFullPath(Path.Combine(targetThemesDir, rel.Replace('/', Path.DirectorySeparatorChar)));
+                            if (!dst.StartsWith(targetThemeRoot, StringComparison.OrdinalIgnoreCase)) continue;
+                            Directory.CreateDirectory(Path.GetDirectoryName(dst));
+                            if (SkinPluginLauncher.HasReparsePointInPath(dst)) continue;
+                            File.Copy(full, dst, true);
                         }
                     }
                 }
