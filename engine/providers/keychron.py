@@ -6,6 +6,12 @@ Protocol from csutcliff/keychron-battery-dkms, which implements it for these ids
   * 3434:d048  Keychron M5, over the cable
   * 3434:d028  the Ultra-Link 8K receiver
 
+OpenMouse mouse-protocol da38edb5 (src/keychron/index.ts) confirms the same status exchange
+on hardware, as an *output* report on FFC1:0001, for:
+
+  * 3434:d060  Keychron M6, over the cable
+  * 3434:d029  the Link-KM Type C receiver (also sold with the Nape Pro, which uses FF60)
+
 Keychron does not expose a standard HID battery report, so the level comes from the
 vendor protocol:
 
@@ -54,7 +60,11 @@ MAX_READS_PER_ATTEMPT = 8
 PIDS = {
     0xD028: "Keychron Ultra-Link 8K",
     0xD048: "Keychron M5",
+    0xD060: "Keychron M6",
+    0xD029: "Keychron Link-KM Type C",
 }
+# Only the output exchange is documented for these: without descriptor proof send nothing.
+OUTPUT_ONLY_PIDS = frozenset({0xD060, 0xD029})
 
 
 def make_request() -> List[int]:
@@ -119,12 +129,15 @@ class KeychronProvider(Provider):
             proven = [d for d in ffc1 if _ffc1_output_proven(d)]
             if len(proven) == 1:
                 return proven[0], True
+            if infos[0].get("product_id") in OUTPUT_ONLY_PIDS:
+                self._public_diag.append("FFC1:0001 Report B3/B4 unproven: nothing sent")
+                return None, False
             if len(ffc1) == 1 and ffc1[0].get("interface_number") == VENDOR_INTERFACE:
                 return ffc1[0], False
             self._public_diag.append("FFC1:0001 Report B3/B4 unproven: nothing sent")
             return None, False
         for d in infos:
-            if d.get("interface_number") == VENDOR_INTERFACE:
+            if d.get("interface_number") == VENDOR_INTERFACE and d.get("product_id") not in OUTPUT_ONLY_PIDS:
                 return d, False
         self._diag.append(f"  no FFC1:0001 or interface {VENDOR_INTERFACE} collection; nothing sent")
         self._public_diag.append("FFC1:0001 vendor collection missing: nothing sent")

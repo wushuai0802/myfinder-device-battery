@@ -369,6 +369,17 @@ def _control_retry(dev, family: Family, read: Read, first: Outcome, take, clock,
     return Outcome("silent", note="no reply to write or control transfer")
 
 
+def port_refusal(family: Family, identity=None, port: Optional[dict] = None) -> Optional[str]:
+    """Why this collection may not be used, or None. A family that pins port lengths needs
+    ``port`` (the enumerated HID info) as evidence; without it nothing is sent."""
+    product_id = port.get("product_id") if isinstance(port, dict) else identity[1] if identity else None
+    if product_id is not None and product_id in family.exclude_product_ids:
+        return "excluded product id (bootloader)"
+    if (family.pins_ports or port is not None) and not family.port_matches(port):
+        return "port report length not proven"
+    return None
+
+
 def run(
     dev,
     family: Family,
@@ -378,7 +389,11 @@ def run(
     allow_prelude: bool = True,
     output_length: Optional[int] = None,
     identity: Optional[Tuple[int, int]] = None,
+    port: Optional[dict] = None,
 ) -> Outcome:
+    refusal = port_refusal(family, identity, port)
+    if refusal:
+        return Outcome("rejected", note=refusal + "; nothing sent")
     try:
         def take(frame):
             outcome = parse(read.reply, frame)
@@ -425,7 +440,7 @@ def _value(frames, field: DpiValue, offset=0):
     return (raw & field.mask) * field.scale
 
 
-def run_dpi(dev, family: Family, clock=time.monotonic, sleep=None):
+def run_dpi(dev, family: Family, clock=time.monotonic, sleep=None, port: Optional[dict] = None):
     """Read-only DPI evidence: (dict(current=, stages=, stageSource=), note).
 
     Each exchange is sent once in order on the open handle; any rejected,
@@ -433,6 +448,9 @@ def run_dpi(dev, family: Family, clock=time.monotonic, sleep=None):
     """
     if family is None or family.dpi is None or not family.dpi.exchanges:
         return None, "dpi unsupported"
+    refusal = port_refusal(family, port=port)
+    if refusal:
+        return None, "dpi: " + refusal
     spec: DpiSpec = family.dpi
     frames = {}
     try:
