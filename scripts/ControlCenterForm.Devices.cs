@@ -1309,7 +1309,7 @@ namespace AtkBatteryTray {
 
             var header = new Panel { Dock = DockStyle.Top, Height = S(32), BackColor = palette.Card, Margin = Padding.Empty };
             var title = new Label {
-                Text = "欢迎使用 MyFinder 2.0 · 3 步快速打造外设电量中心",
+                Text = "欢迎使用 MyFinder · 3 步快速打造外设电量中心",
                 Font = boldFont,
                 ForeColor = palette.Foreground,
                 BackColor = palette.Card,
@@ -2612,7 +2612,7 @@ namespace AtkBatteryTray {
 
             var head = new Panel { Dock = DockStyle.Top, Height = S(32), BackColor = palette.Card };
             var titleLbl = new Label { Text = "电量趋势与续航", Font = boldFont, ForeColor = palette.Foreground, BackColor = palette.Card, AutoSize = true, Location = new Point(0, S(5)) };
-            var reportBtn = CreateActionButton("健康报告", delegate {
+            var reportBtn = CreateActionButton(BatteryEstimate.ReportTitle, delegate {
                 OpenBatteryHealthReportDialog();
             });
             reportBtn.Name = "BatteryHealthReportButton";
@@ -3196,7 +3196,7 @@ namespace AtkBatteryTray {
                             OpenSupporterHonorDialog();
                             return;
                         }
-                        ShowNotice("今日 3 分钟典藏流光体验已使用，赞赏即可永久常驻全部 5 套质感", ControlCenterToastTone.Info);
+                        ShowNotice("今日 5 分钟典藏流光体验已使用，赞赏即可永久使用全部 5 款卡片流光质感", ControlCenterToastTone.Info);
                         OpenSupporterHonorDialog();
                         return;
                     }
@@ -3226,8 +3226,8 @@ namespace AtkBatteryTray {
                 : (SupporterTrialManager.IsTrialActive
                     ? ("典藏体验中（剩余 " + SupporterTrialManager.RemainingSeconds + " 秒），体验期内可任意切换全部 5 款典藏质感")
                     : (SupporterTrialManager.CanStartTodayTrial
-                        ? "「无 / 柔光」免费使用；每日可点击任意 ★ 典藏质感免费体验 3 分钟（赞赏永久解锁）"
-                        : "今日 3 分钟典藏体验已用完，明日刷新；赞赏可永久解锁全部质感与荣誉徽章"));
+                        ? "「无 / 柔光」免费使用；每日可点击任意 ★ 典藏质感免费体验 5 分钟（赞赏永久解锁）"
+                        : "今日 5 分钟典藏体验已用完，明日刷新；赞赏可永久解锁全部质感与荣誉徽章"));
             rows.Add(CreateSettingRow("卡片氛围流光", ambSub, ambFlow, true));
 
             // Re-bind audio endpoint selector (dark-themed picker button + ThemedContextMenu; preserves offline state clearly)
@@ -3518,7 +3518,7 @@ namespace AtkBatteryTray {
             }
             var badge = SupporterBadgeVerifier.ResolveActive(pref);
             using (var dlg = new DeskSetupPosterDialog(palette, dark, posterItems, badge, delegate {
-                if (!closing && !IsDisposed) SelectPage(ControlCenterPage.Diagnostics);
+                if (!closing && !IsDisposed) OpenSupportSection();
             })) {
                 dlg.ShowDialog(this);
             }

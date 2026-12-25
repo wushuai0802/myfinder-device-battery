@@ -91,7 +91,7 @@ namespace AtkBatteryTray {
                 editRuleBtn.Margin = Padding.Empty;
                 btns.Controls.Add(toggleSceneBtn);
                 btns.Controls.Add(editRuleBtn);
-                sceneRows.Add(CreateSettingRow("  " + rule.Name, desc, btns, true));
+                sceneRows.Add(CreateSettingRow(rule.Name, desc, btns, true));
             }
             for (int i = sceneRows.Count - 1; i >= 0; i--) sceneCard.Controls.Add(sceneRows[i]);
 
@@ -161,7 +161,7 @@ namespace AtkBatteryTray {
         Control BuildStudioPage() {
             var root = CreatePageRoot(
                 Localization.T("studio.title", "桌搭与报告"),
-                Localization.T("studio.subtitle", "一键生成高清桌搭电量海报、查看电池健康周期报告，或导出备份包跨设备迁移"));
+                Localization.T("studio.subtitle", "一键生成高清桌搭电量海报、查看续航与耗电统计，或导出备份包跨设备迁移"));
 
             var allItems = BuildDeviceItems();
             var displaySupported = new List<ControlCenterDeviceItem>();
@@ -262,7 +262,7 @@ namespace AtkBatteryTray {
             }, false, true, "sparkles");
             genPosterBtn.Name = "StudioOpenPosterButton";
             string posterSub = displaySupported.Count > 0
-                ? String.Format("当前可展示 {0} 台装备/展示卡（其中 {1} 台已配自定义真机图）· 支持 Bento 展墙 / 铭牌陈列 / 经典网格三大版式与最多 12 台装备", displaySupported.Count, photoCount)
+                ? String.Format("当前可展示 {0} 台装备/展示卡（其中 {1} 台已配自定义真机图）· 4 种版式，最多 12 件装备", displaySupported.Count, photoCount)
                 : "连接外设或添加展示卡后，即可一键生成高清桌搭分享海报";
             var posterInfo = CreateSettingRow("桌搭电量分享海报", posterSub, genPosterBtn, false);
             posterInfo.Dock = DockStyle.Fill;
@@ -274,7 +274,7 @@ namespace AtkBatteryTray {
             matchImagesBtn.Name = "StudioMatchImagesButton";
             var matchRow = CreateSettingRow(
                 "从本地素材包一键匹配真机图",
-                "扫描你自行从网盘下载的透明素材包（.zip 或已解压文件夹），按设备型号批量匹配并导入（不内置素材，不占安装包体积）",
+                "扫描你自行从网盘下载的透明素材包（.zip 或已解压文件夹），按设备型号批量匹配并导入（真机图素材需自行下载；手办展台自带极简默认图）",
                 matchImagesBtn, true);
 
             posterCard.Controls.Add(matchRow);
@@ -285,7 +285,7 @@ namespace AtkBatteryTray {
             var healthCard = CreateCard(new Padding(16, 8, 16, 8));
             healthCard.Dock = DockStyle.Top;
             healthCard.Name = "StudioHealthCard";
-            var openHealthBtn = CreateActionButton("打开健康报告", delegate {
+            var openHealthBtn = CreateActionButton("查看统计", delegate {
                 OpenBatteryHealthReportDialog();
             });
             openHealthBtn.Name = "StudioOpenHealthReportButton";
@@ -294,7 +294,7 @@ namespace AtkBatteryTray {
                 ? String.Format("近 7 天：统计 {0} 台无线外设 · 充电 {1} 次 · 续航冠军：{2} · 异常 {3} 项",
                     report7d.Devices.Count, report7d.TotalChargeCount, champ, report7d.AnomalyCount)
                 : "连接无线外设并持续使用后，自动生成日均耗电、充电频次与异常掉电分析";
-            healthCard.Controls.Add(CreateSettingRow("外设续航与电池健康报告", healthSub, openHealthBtn, false));
+            healthCard.Controls.Add(CreateSettingRow(BatteryEstimate.ReportTitle, healthSub, openHealthBtn, false));
 
             // 3. Portable backup & migration card (moved here from Settings)
             var backupCard = CreateCard(new Padding(16, 8, 16, 8));
@@ -341,7 +341,7 @@ namespace AtkBatteryTray {
             backupCard.Controls.Add(bRow1);
 
             var hPoster = CreateSectionHeading("桌搭分享", 2);
-            var hHealth = CreateSectionHeading("续航与健康分析", 16);
+            var hHealth = CreateSectionHeading("续航与耗电", 16);
             var hBackup = CreateSectionHeading("备份与迁移", 16);
 
             root.Controls.Add(backupCard);

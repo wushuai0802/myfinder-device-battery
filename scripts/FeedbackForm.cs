@@ -705,8 +705,8 @@ namespace AtkBatteryTray {
             typeCard.Controls.Add(categories);typeCard.Controls.Add(typeTitle);layout.Controls.Add(typeCard,0,0);
             sizeTypeCard();
             var descriptionCard=new ThemedSection(Theme) {Name="FeedbackDescriptionCard",Dock=DockStyle.Fill};
-            var descriptionLayout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=5,Margin=Padding.Empty};descriptionLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-            for(int i=0;i<5;i++)descriptionLayout.RowStyles.Add(new RowStyle(i==2?SizeType.Percent:SizeType.AutoSize,i==2?100:0));
+            var descriptionLayout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=6,Margin=Padding.Empty};descriptionLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+            for(int i=0;i<6;i++)descriptionLayout.RowStyles.Add(new RowStyle(i==2?SizeType.Percent:SizeType.AutoSize,i==2?100:0));
             descriptionLayout.Controls.Add(Caption("描述",false,false,true),0,0);
             var hint=Caption("发生了什么？用的是什么设备、怎么连接的？",false,true);descriptionLayout.Controls.Add(hint,0,1);
             description.Name="Description";description.AccessibleName="描述";description.Multiline=true;description.AcceptsReturn=true;description.Dock=DockStyle.Fill;
@@ -832,7 +832,7 @@ namespace AtkBatteryTray {
             precheckLayout.Controls.Add(precheckTitle,0,0);precheckLayout.Controls.Add(dismissPrecheck,1,0);
             precheckLayout.Controls.Add(precheckBody,0,1);precheckLayout.SetColumnSpan(precheckBody,2);
             precheckCard.Controls.Add(precheckLayout);
-            descriptionLayout.Controls.Add(precheckCard,0,4);
+            descriptionLayout.Controls.Add(precheckCard,0,5);
             status.Name="FeedbackStatus";status.AutoSize=true;status.Dock=DockStyle.Fill;status.Font=hint.Font;status.BackColor=Theme.Card;status.ForeColor=Theme.Foreground;status.Margin=new Padding(0,0,0,6);status.Visible=false;
             defaultSubmitText=String.IsNullOrEmpty(relay)?"在浏览器中提交":"提交";
             submit.Name="SubmitFeedback";submit.Text=defaultSubmitText;submit.AutoSize=true;submit.MinimumSize=new Size(82,30);submit.Click+=delegate{Submit();};
@@ -851,15 +851,15 @@ namespace AtkBatteryTray {
                 int textWidth=Math.Max(1,width-descriptionCard.Padding.Horizontal);
                 int minimum=descriptionCard.Padding.Vertical;
                 foreach(Control child in descriptionLayout.Controls){
+                    // The precheck card is measured here with its own row, only while it is shown.
+                    if(child==precheckCard&&!precheckCard.Visible)continue;
                     minimum+=child.Margin.Vertical;
                     minimum+=child is ThemedTextBox?3*description.Font.Height+child.Padding.Vertical+4:child.GetPreferredSize(new Size(textWidth,0)).Height;
                 }
-                int precheckH=precheckCard.Visible?(precheckCard.GetPreferredSize(new Size(width,0)).Height+precheckCard.Margin.Vertical):0;
                 return typeCard.Height+typeCard.Margin.Vertical+minimum+descriptionCard.Margin.Vertical
                     +diagnosticCard.GetPreferredSize(new Size(width,0)).Height+diagnosticCard.Margin.Vertical
                     +imagesCard.GetPreferredSize(new Size(width,0)).Height+imagesCard.Margin.Vertical
-                    +noticeCard.GetPreferredSize(new Size(width,0)).Height+noticeCard.Margin.Vertical
-                    +precheckH;
+                    +noticeCard.GetPreferredSize(new Size(width,0)).Height+noticeCard.Margin.Vertical;
             });
             string initialCategory=FeedbackInput.DefaultCategory(deviceMissing);
             draftInitialCategory=initialCategory;draftReady=true;
@@ -1067,7 +1067,7 @@ namespace AtkBatteryTray {
             int total=SubmittedDescription.Trim().Length;
             remaining.Text=length<5?"还需输入 "+(5-length)+" 字（必填 5–2000 字）；还可输入 "+(2000-total)+" 字":total>2000?"已超出 "+(total-2000)+" 字（最多 2000 字）":"必填，5–2000 字 · 还可输入 "+(2000-total)+" 字";
             if(comparison.SelectedIndex==2&&DifferenceValue==0)remaining.Text+="。相差请输入 1–100 的整数。";
-            submit.Enabled=!busy;
+            submit.Enabled=!busy;submit.Softened=length==0;
             mine.Enabled=!busy&&openHistory!=null;
             fallback.Enabled=copyReport.Enabled=!busy&&InputValid;
         }

@@ -137,6 +137,8 @@ namespace AtkBatteryTray {
             RefreshReport();
         }
 
+        float scaledFontScale;
+
         float EffectiveScale() {
             return Math.Max(ControlCenterTokens.ScaleFor(this, 1f), appliedScale);
         }
@@ -147,17 +149,22 @@ namespace AtkBatteryTray {
             root.RowStyles[1].Height = (float)Math.Ceiling(90f * sc);
             topBar.Height = (int)Math.Ceiling(40f * sc);
 
-            Font btnFont = dlgBtnFont;
-            if (Math.Abs(sc - 1f) > 0.02f) {
-                if (scaledBtnFont != null) scaledBtnFont.Dispose();
-                scaledBtnFont = new Font("Microsoft YaHei UI", 9.5f * sc, FontStyle.Regular, GraphicsUnit.Point);
-                btnFont = scaledBtnFont;
-                if (scaledHeadFont != null) scaledHeadFont.Dispose();
-                scaledHeadFont = new Font("Microsoft YaHei UI", 10f * sc, FontStyle.Bold, GraphicsUnit.Point);
+            // WinForms ignores an equal font, so replacing one at the same scale would leave
+            // the controls holding the disposed instance.
+            Font oldBtnFont = null, oldHeadFont = null;
+            if (Math.Abs(sc - 1f) > 0.02f && Math.Abs(sc - scaledFontScale) > 0.001f) {
+                oldBtnFont = scaledBtnFont;
+                oldHeadFont = scaledHeadFont;
+                scaledBtnFont = new Font("Microsoft YaHei UI", 9.5f * 96f / 72f * sc, FontStyle.Regular, GraphicsUnit.Pixel);
+                scaledHeadFont = new Font("Microsoft YaHei UI", 10f * 96f / 72f * sc, FontStyle.Bold, GraphicsUnit.Pixel);
+                scaledFontScale = sc;
                 headLbl.Font = scaledHeadFont;
             }
+            Font btnFont = Math.Abs(sc - 1f) > 0.02f ? scaledBtnFont : dlgBtnFont;
             ResizePeriodButton(btn7d, btnFont, sc);
             ResizePeriodButton(btn30d, btnFont, sc);
+            if (oldBtnFont != null) oldBtnFont.Dispose();
+            if (oldHeadFont != null) oldHeadFont.Dispose();
             if (layoutTopBar != null) layoutTopBar();
         }
 
@@ -181,6 +188,14 @@ namespace AtkBatteryTray {
             }
         }
 
+        // Children are scaled after ScaleControl returns, which would scale the metrics above twice.
+        protected override void OnDpiScaled(float scale) {
+            base.OnDpiScaled(scale);
+            if (root == null || IsDisposed) return;
+            ApplyScaledMetrics();
+            RefreshReport();
+        }
+
         void RefreshReport() {
             float sc = EffectiveScale();
             btn7d.SetVariant(windowDays == 7 ? ControlCenterButtonVariant.Primary : ControlCenterButtonVariant.Secondary);
@@ -189,6 +204,7 @@ namespace AtkBatteryTray {
 
             kpiStrip.Controls.Clear();
             var kpiGrid = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, BackColor = palette.WindowBackground };
+            kpiGrid.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
             for (int c = 0; c < 4; c++) kpiGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25f));
             kpiGrid.Controls.Add(MakeKpiTile("统计外设", currentReport.Devices.Count + " 台", palette.Accent), 0, 0);
             kpiGrid.Controls.Add(MakeKpiTile("周期充电", currentReport.TotalChargeCount + " 次", ThemePalette.LevelColor(90, dark)), 1, 0);
@@ -199,12 +215,24 @@ namespace AtkBatteryTray {
             listHost.SuspendLayout();
             listHost.Controls.Clear();
             if (currentReport.Devices.Count == 0) {
-                var emptyLbl = Caption("暂无无线外设读数，连接外设并持续使用后即可生成健康洞察。", false, true);
+                var emptyLbl = Caption("暂无无线外设读数，连接外设并持续使用后即可生成统计。", false, true);
+                emptyLbl.AutoSize = false;
                 emptyLbl.BackColor = palette.WindowBackground;
                 emptyLbl.ForeColor = ControlCenterTokens.SecondaryText(palette, dark);
                 emptyLbl.Dock = DockStyle.Top;
                 emptyLbl.Height = (int)Math.Ceiling(60f * sc);
                 emptyLbl.TextAlign = ContentAlignment.MiddleCenter;
+                if (!DeviceSettings.Current.RememberReadings) {
+                    var tipLbl = Caption(Localization.T("battery_report.remember_tip", "想在重启后继续累积历史？可在「设置」中开启「跨重启保留读数」。"), false, true);
+                    tipLbl.Name = "HealthReportRememberTip";
+                    tipLbl.AutoSize = false;
+                    tipLbl.BackColor = palette.WindowBackground;
+                    tipLbl.ForeColor = ControlCenterTokens.SecondaryText(palette, dark);
+                    tipLbl.Dock = DockStyle.Top;
+                    tipLbl.Height = (int)Math.Ceiling(28f * sc);
+                    tipLbl.TextAlign = ContentAlignment.MiddleCenter;
+                    listHost.Controls.Add(tipLbl);
+                }
                 listHost.Controls.Add(emptyLbl);
             } else {
                 for (int i = currentReport.Devices.Count - 1; i >= 0; i--) {

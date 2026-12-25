@@ -762,6 +762,16 @@ static class FeedbackFormTests {
                 var body=Find<Label>(form,"FeedbackPrecheckBody");
                 var submit=Find<Button>(form,"SubmitFeedback");
                 Check(card.Visible&&body.Text.Contains("2.2.0")&&body.Text.Contains("1532:0577"),"FeedbackForm displays concise precheck card with version and device status hints");
+                var comparison=Find<Control>(form,"FeedbackComparison");var rows=(TableLayoutPanel)card.Parent;
+                Check(rows==comparison.Parent&&rows.RowCount==6&&rows.RowStyles.Count==6&&rows.GetRow(comparison)==4&&rows.GetRow(card)==5,"battery comparison and precheck card use separate rows");
+                form.RefreshPrecheck();Application.DoEvents();
+                Check(card.Visible&&(!comparison.Visible||!card.Bounds.IntersectsWith(comparison.Bounds)),"precheck card never overlaps the battery comparison");
+                var images=Find<Control>(form,"FeedbackImagesCard");var noticeCard=Find<Control>(form,"FeedbackNoticeCard");
+                Check(images.Height>=images.GetPreferredSize(new Size(images.Width,0)).Height&&noticeCard.Height>=noticeCard.GetPreferredSize(new Size(noticeCard.Width,0)).Height&&card.Bottom<=rows.ClientSize.Height,"add-image row and privacy notice keep their full height with the precheck card shown");
+                var themedSubmit=(ThemedButton)submit;string typed=desc.Text;
+                desc.Text="";Check(submit.Enabled&&themedSubmit.Softened&&themedSubmit.FillFor(false,false)==form.Theme.Track,"empty description softens submit without disabling it");
+                desc.Text=typed;Check(!themedSubmit.Softened&&themedSubmit.FillFor(false,false)==form.Theme.Selected,"typing restores the primary submit button");
+                form.RefreshPrecheck();
                 Check(submit.Enabled&&submit.Text=="仍要提交反馈","bottom-right submit button switches to non-blocking '仍要提交反馈' and remains enabled");
                 submit.PerformClick();
                 Pump(delegate{return Find<Label>(form,"FeedbackStatus").Text==Submitted;});

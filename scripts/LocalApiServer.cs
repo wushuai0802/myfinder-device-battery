@@ -1538,26 +1538,29 @@ namespace AtkBatteryTray {
             DateTime nowUtc = DateTime.UtcNow;
 
             var badge = SupporterBadgeVerifier.ResolveActive(pref);
-            if (badge != null) {
-                tier = ResolveSupporterTier(badge);
-                tierRank = LocalApiServer.TierRank(tier);
-                memberNo = FormatSupporterMemberNo(badge);
+            string permanentTier = ResolveSupporterTier(badge);
+            int permanentRank = LocalApiServer.TierRank(permanentTier);
+            // An active trial temporarily replaces any tier below founder, so paid users can preview higher tiers too.
+            // The session is signed as "trial" and expires with it; the permanent badge is never elevated.
+            int trialRemaining = permanentRank < SupporterEntitlements.RankFounder && SupporterTrialManager.IsTrialActive
+                ? SupporterTrialManager.RemainingSeconds
+                : 0;
+            if (badge != null) memberNo = FormatSupporterMemberNo(badge);
+            if (trialRemaining > 0) {
+                tier = "trial";
+                remainingSeconds = trialRemaining;
+                badgeText = SupporterTrialManager.FormatTrialBadgeText(trialRemaining);
+                style = SupporterTrialManager.ActiveTrialStyle ?? "gold";
+                DateTime exp = nowUtc.AddSeconds(trialRemaining);
+                expiresAtUnix = (long)(exp - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+                expiresAtUtc = exp.ToString("o", CultureInfo.InvariantCulture);
+            } else if (badge != null) {
+                tier = permanentTier;
+                tierRank = permanentRank;
                 style = badge.BadgeStyle ?? "gold";
                 DateTime exp = nowUtc.AddHours(12);
                 expiresAtUnix = (long)(exp - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
                 expiresAtUtc = exp.ToString("o", CultureInfo.InvariantCulture);
-            } else if (SupporterTrialManager.IsTrialActive) {
-                int rem = SupporterTrialManager.RemainingSeconds;
-                if (rem > 0) {
-                    tier = "trial";
-                    tierRank = 0;
-                    remainingSeconds = rem;
-                    badgeText = SupporterTrialManager.FormatTrialBadgeText(rem);
-                    style = SupporterTrialManager.ActiveTrialStyle ?? "gold";
-                    DateTime exp = nowUtc.AddSeconds(rem);
-                    expiresAtUnix = (long)(exp - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
-                    expiresAtUtc = exp.ToString("o", CultureInfo.InvariantCulture);
-                }
             }
 
             string ticket = (activeServer != null && tier != "free")

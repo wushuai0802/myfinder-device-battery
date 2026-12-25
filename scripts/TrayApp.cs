@@ -1429,6 +1429,15 @@ namespace AtkBatteryTray {
                 controlCenter.ActiveForm.OpenSupporterEntry();
             }
         }
+        // Update dialogs link straight to the tier comparison and prices.
+        internal void OpenSupportSectionFromUpdate(){
+            if(disposed||controlCenter==null)return;
+            if(!controlCenter.IsOpen)controlCenter.Show(ControlCenterPage.Diagnostics);
+            var form=controlCenter.ActiveForm;
+            if(form==null||form.IsDisposed)return;
+            form.OpenSupportSection();
+            controlCenter.Activate();
+        }
         public void ShowControlCenterForDevice(ControlCenterPage page,string deviceKey=null){
             if(disposed||controlCenter==null)return;
             bool alreadyOpen=controlCenter.IsOpen;
@@ -2179,7 +2188,7 @@ namespace AtkBatteryTray {
             return list;
         }
         public TrayContext(bool showPanel=false) : this(showPanel,ReadWithRetry,MouseBattery.SetActiveDpiStage,HeadsetBattery.Read,AudioBrokerClient.Read,true,AudioBrokerClient.Switch,AudioBrokerClient.Mute,AudioBrokerClient.Volume,null,AudioBrokerClient.Execute,null,null,MouseBattery.SetActiveDpiStage,null,true) {
-            updates=new UpdateController(dispatch,UpdateIcon,delegate(string title,string message,bool update){balloonRoute.Set(update?TrayBalloonKind.Update:TrayBalloonKind.LowBattery);ShowBalloonIfTrayVisible(5000,title,SafeTruncate(message,240),ToolTipIcon.Info);}) {OpenSupportPage=OpenSupporterHonorFromPopup};
+            updates=new UpdateController(dispatch,UpdateIcon,delegate(string title,string message,bool update){balloonRoute.Set(update?TrayBalloonKind.Update:TrayBalloonKind.LowBattery);ShowBalloonIfTrayVisible(5000,title,SafeTruncate(message,240),ToolTipIcon.Info);}) {OpenSupportPage=OpenSupportSectionFromUpdate};
             BeginStartupHealthHandshake();
             // Program.Main already holds Local\ATK-A9-Air-Battery-Tray for this lifetime.
             FeedbackReplies=new FeedbackReplies(FeedbackStore.Current,new FeedbackHttp());
@@ -2271,7 +2280,7 @@ namespace AtkBatteryTray {
             menu.Items.Add(audioSettingsMenu);
             var settingsItem=new ToolStripMenuItem(Localization.T("tray.settings","设置"));settingsItem.Click+=delegate {ShowSettings();};menu.Items.Add(settingsItem);
             var checkUpdates=new ToolStripMenuItem(Localization.T("tray.check_updates","检查更新"));checkUpdates.Click+=delegate{if(UpdateAvailable)OpenUpdate();else CheckUpdates();};menu.Items.Add(checkUpdates);
-            var localZipUpgradeItem=new ToolStripMenuItem(Localization.T("tray.local_zip_upgrade","本地 .zip 离线验签升级…")) {Name="TrayLocalZipUpgradeMenuItem"};localZipUpgradeItem.Click+=delegate{if(updates!=null)updates.OpenLocalZipUpgrade();};menu.Items.Add(localZipUpgradeItem);
+            var localZipUpgradeItem=new ToolStripMenuItem(Localization.T("tray.local_zip_upgrade","从本地安装包更新…")) {Name="TrayLocalZipUpgradeMenuItem"};localZipUpgradeItem.Click+=delegate{if(updates!=null)updates.OpenLocalZipUpgrade();};menu.Items.Add(localZipUpgradeItem);
             var pinInstallItem=new ToolStripMenuItem(Localization.T("tray.pin_install","固定安装到本机程序目录…")) {Name="TrayPinInstallMenuItem",Visible=false};pinInstallItem.Click+=delegate{PromptOneClickFixedInstall();};menu.Items.Add(pinInstallItem);
             var myFeedback=new ToolStripMenuItem(Localization.T("tray.my_feedback","我的反馈"));myFeedback.Click+=delegate{OpenMyFeedback();};menu.Items.Add(myFeedback);
             menu.Items.Add(new ToolStripSeparator());
@@ -2286,7 +2295,7 @@ namespace AtkBatteryTray {
                 audioSettingsMenu.Text=Localization.T("tray.audio_settings","音源设置");
                 settingsItem.Text=Localization.T("tray.settings","设置");
                 checkUpdates.Text=UpdateAvailable?Localization.Format("tray.view_update","查看新版本 {0}",updates.Version):Localization.T("tray.check_updates","检查更新");
-                localZipUpgradeItem.Text=Localization.T("tray.local_zip_upgrade","本地 .zip 离线验签升级…");
+                localZipUpgradeItem.Text=Localization.T("tray.local_zip_upgrade","从本地安装包更新…");
                 localZipUpgradeItem.Visible=updates!=null;
                 pinInstallItem.Text=Localization.T("tray.pin_install","固定安装到本机程序目录…");
                 pinInstallItem.Visible=persistStatus&&PortableInstallGuide.IsPromptReady(Application.ExecutablePath,DeviceSettings.DataDirectory);

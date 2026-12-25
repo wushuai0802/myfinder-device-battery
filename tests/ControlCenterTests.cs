@@ -34,6 +34,105 @@ static class ControlCenterTests {
         return SupporterActivationLeaseVerifier.LeasePrefix + EncodeSupporterBase64Url(payload) + "." + EncodeSupporterBase64Url(sig);
     }
 
+    // Every amount must leave the image strip, privacy hint and pill labels fully visible at 100-200% DPI.
+    static void ClaimDialogRefitAcrossDpi() {
+        var prevDpi = DialogDpi.DeviceDpiReader;
+        var prevArea = ThemedDialog.WorkingAreaProvider;
+        try {
+            ThemedDialog.WorkingAreaProvider = delegate { return new Rectangle(0, 0, 3840, 2160); };
+            foreach (int dpi in new[] { 96, 120, 144, 192 }) {
+                DialogDpi.DeviceDpiReader = delegate { return dpi; };
+                float scale = dpi / 96f;
+                using (var dlg = new SupporterClaimDialog(ThemePalette.Current(false), false, "MF-1600", null)) {
+                    dlg.Opacity = 0;
+                    dlg.ShowInTaskbar = false;
+                    dlg.Show();
+                    Application.DoEvents();
+                    var viewport = (Panel)FindByName(dlg, "DialogContentViewport");
+                    var strip = FindByName(dlg, "ClaimImagesSection");
+                    var hint = (Label)FindByName(dlg, "ClaimStatusLabel");
+                    var preview = (Label)FindByName(dlg, "ClaimTierPreviewLabel");
+                    foreach (string amount in new[] { "¥1", "¥5", "¥6.60", "¥9.90", "¥19.90", "¥50", "其他金额" }) {
+                        dlg.SelectAmount(amount);
+                        string at = amount + " at " + dpi + " DPI";
+                        var stripRect = viewport.RectangleToClient(strip.RectangleToScreen(strip.ClientRectangle));
+                        Check(!viewport.AutoScroll && stripRect.Top >= 0 && stripRect.Bottom <= viewport.ClientSize.Height && strip.Height >= strip.GetPreferredSize(new Size(strip.Width, 0)).Height,
+                            "add-image row stays fully visible after selecting " + at + " (" + stripRect + " in " + viewport.ClientSize + ")");
+                        var hintRect = dlg.RectangleToClient(hint.RectangleToScreen(hint.ClientRectangle));
+                        Check(hintRect.Top >= 0 && hintRect.Bottom <= dlg.ClientSize.Height && hint.Height >= hint.GetPreferredSize(new Size(hint.Width, 0)).Height,
+                            "privacy hint stays fully visible after selecting " + at);
+                        Check(preview.Height <= preview.Font.Height * 2 + 6 * scale, "tier preview is at most two lines for " + at + " (h=" + preview.Height + ", line=" + preview.Font.Height + ")");
+                    }
+                    dlg.SetUpgradeMode(true);
+                    Application.DoEvents();
+                    var payer = (Label)FindByName(dlg, "ClaimPayerNameLabel");
+                    Check(payer.Width >= TextRenderer.MeasureText(payer.Text, payer.Font).Width - 2 && payer.Right <= FindByName(dlg, "ClaimPayerNameBox").Parent.Parent.Left,
+                        "payer label is not clipped at " + dpi + " DPI");
+                    foreach (string boxName in new[] { "ClaimNicknameBox", "ClaimPayerNameBox", "ClaimOldQqBox", "ClaimPayTimeBox", "ClaimCodeBox" }) {
+                        var box = (TextBox)FindByName(dlg, boxName);
+                        Check(box.Parent.Height <= box.PreferredHeight + box.Parent.Padding.Vertical + 6 * scale, boxName + " keeps a single-line height at " + dpi + " DPI (h=" + box.Parent.Height + ")");
+                    }
+                    foreach (string pillName in new[] { "ClaimOldTierCoffee", "ClaimModeUpgrade", "ClaimAmount_other", "ClaimAmount_1990" }) {
+                        var pill = FindByName(dlg, pillName);
+                        var need = TextRenderer.MeasureText(pill.Text, pill.Font, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+                        Check(pill.Width >= need.Width && pill.Height >= need.Height, pillName + " text fits at " + dpi + " DPI (" + pill.Size + " vs " + need + ")");
+                    }
+                    Check(Math.Abs(FindByName(dlg, "ClaimAmount_1990").Font.Size - FindByName(dlg, "ClaimModeNew").Font.Size) < 0.01f
+                        && FindByName(dlg, "ClaimModeNew").Font.Unit == GraphicsUnit.Pixel, "amount pills share one DPI-scaled font");
+                    dlg.Close();
+                }
+            }
+        } finally {
+            DialogDpi.DeviceDpiReader = prevDpi;
+            ThemedDialog.WorkingAreaProvider = prevArea;
+        }
+    }
+
+    static void SupportSectionRoutingAndPlainCopy() {
+        using (var f = new Fixture("ocean", "light"))
+        using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Devices, delegate { }, delegate { })) {
+            form.Opacity = 0;
+            form.Size = new Size(980, 760);
+            form.Show();
+            Application.DoEvents();
+            for (int round = 0; round < 2; round++) {
+                form.OpenSupportSection(round == 1);
+                var until = DateTime.UtcNow.AddSeconds(2);
+                while (DateTime.UtcNow < until && FindByName(form, "SupportDonationCard") == null) { Application.DoEvents(); System.Threading.Thread.Sleep(10); }
+                Application.DoEvents();
+                var card = FindByName(form, "SupportDonationCard");
+                Check(card != null, "OpenSupportSection opens the page with the support card");
+                var host = (Panel)typeof(ControlCenterForm).GetField("pageHost", Private).GetValue(form);
+                int top = host.PointToClient(card.PointToScreen(Point.Empty)).Y;
+                int maxScroll = Math.Max(0, host.AutoScrollMinSize.Height - host.ClientSize.Height);
+                Check(-host.AutoScrollPosition.Y > 0 && ((top >= 0 && top <= 12) || -host.AutoScrollPosition.Y >= maxScroll - 1),
+                    "support card is scrolled to the top of the viewport (top=" + top + ", scroll=" + host.AutoScrollPosition.Y + ", max=" + maxScroll + ")");
+            }
+            form.Close();
+        }
+
+        // Light-mode price pills stay readable on every palette
+        foreach (string style in ThemePalette.Keys) {
+            var pal = ThemePalette.For(style, false);
+            foreach (Color accent in new[] { Color.FromArgb(196, 104, 16), Color.FromArgb(186, 126, 16) }) {
+                Color surface = ThemePalette.Blend(pal.Card, accent, 14);
+                double ratio = UpdateBadge.Contrast(ControlCenterForm.TierPillForeground(accent, surface, false), ThemePalette.Blend(surface, accent, 28));
+                Check(ratio >= 4.8, "light price pill contrast >= 4.8 on " + style + " (" + ratio.ToString("F2") + ")");
+            }
+        }
+
+        // Tier copy carries no internal names in either language
+        string langDir = FindBundledLangDir();
+        foreach (string file in new[] { "zh-CN.lang", "en-US.lang" }) {
+            var map = Localization.ParseFile(Path.Combine(langDir, file));
+            foreach (var kv in map) {
+                if (!kv.Key.StartsWith("support.tier.", StringComparison.Ordinal) && !kv.Key.StartsWith("claim.preview.", StringComparison.Ordinal)) continue;
+                foreach (string slug in new[] { "split-flap", "neo-brutal", "champagne-acoustic", "holo-prism", "Air-Pop", "R2", "NO.", "v2.1.0", "VU" })
+                    Check(kv.Value.IndexOf(slug, StringComparison.OrdinalIgnoreCase) < 0, file + " " + kv.Key + " has no internal name " + slug);
+            }
+        }
+    }
+
     static void SupporterActivationSchemeALifecycleRegression() {
         var origPref = DeviceSettings.Current.Clone();
         var origPub = SupporterBadgeVerifier.PublicKeyOverride;
@@ -6319,6 +6418,11 @@ static class ControlCenterTests {
             Check(pack.InUse && pack.Version == 2026122402L && pack.PublishedDate == new DateTime(2026, 12, 24) && pack.BuildOfDay == 2 &&
                 pack.LastSuccessCheck == "2026-12-24 10:00:00 UTC" && pack.BadgeText == "v2026122402", "device pack diagnostic parsed into version, publish date and last check");
             Check(pack.DescriptionText.Contains("2026122402") && pack.DescriptionText.Contains("2026-12-24"), "device pack description shows version and publish date");
+            var packEn = DevicePackDisplayInfo.Parse("Device pack: 2026122402 | Source: GitHub | Disabled entries: 0 | Last check source: GitHub | Last successful check: 2026-12-24 10:00:00 UTC | Quarantined versions: none");
+            Check(packEn.InUse && packEn.Version == pack.Version && packEn.PublishedDate == pack.PublishedDate && packEn.BuildOfDay == 2 && packEn.LastSuccessCheck == pack.LastSuccessCheck && packEn.BadgeText == pack.BadgeText,
+                "English device pack diagnostic parses exactly like the Chinese one");
+            var unusedEn = DevicePackDisplayInfo.Parse("Device pack not used | Last successful check: never | Quarantined versions: none");
+            Check(!unusedEn.InUse && unusedEn.LastSuccessCheck == "", "English unused device pack diagnostic parses cleanly");
             var unused = DevicePackDisplayInfo.Parse(DevicePackManager.NotUsedDiagnostic + " | 上次成功检查：未成功");
             Check(!unused.InUse && unused.BadgeText == "—" && !String.IsNullOrEmpty(unused.DescriptionText) && DevicePackDisplayInfo.Parse(null).BadgeText == "—", "device pack row handles unused / missing diagnostics");
 
@@ -6962,6 +7066,13 @@ static class ControlCenterTests {
                     "#3906 BatteryHealthReportDialog device card height scales at " + sc + "x (got " + (card != null ? card.Height : -1) + ")");
                 Check(head != null && head.Parent != null && head.Parent.Height >= (int)Math.Floor(38f * sc),
                     "#3906 BatteryHealthReportDialog topBar scales at " + sc + "x");
+                Check(card.Height <= (int)Math.Ceiling(112f * sc) + 1 && head.Parent.Height <= (int)Math.Ceiling(40f * sc) + 1,
+                    "BatteryHealthReportDialog metrics are scaled once at " + sc + "x (card=" + card.Height + ", topBar=" + head.Parent.Height + ")");
+                foreach (Control period in head.Parent.Controls) {
+                    if (!(period is ControlCenterButton)) continue;
+                    Check(period.Left >= head.Right && period.Right <= head.Parent.ClientSize.Width && period.Top >= 0 && period.Bottom <= head.Parent.ClientSize.Height,
+                        "health report period button stays visible at " + sc + "x (" + period.Bounds + " in " + head.Parent.ClientSize + ")");
+                }
                 hr.Close();
             }
         }
@@ -7014,6 +7125,9 @@ static class ControlCenterTests {
         } finally {
             ThemedDialog.WorkingAreaProvider = origWorkArea;
         }
+
+        ClaimDialogRefitAcrossDpi();
+        SupportSectionRoutingAndPlainCopy();
 
         // 3. Upgrade claim mode UI toggle & structured description
         using (var dlg = new SupporterClaimDialog(ThemePalette.Current(true), true, "MF-8888", null)) {
@@ -7442,8 +7556,8 @@ static class ControlCenterTests {
             Check(ossDlg.EffectiveHoloTierRank == SupporterEntitlements.RankFree,
                 "open-source contributor honor mode does not grant paid tier holo rank");
             var grat = FindByName(ossDlg, "SupporterGratitudeLabel") as Label;
-            Check(grat != null && grat.Text.Contains("不解锁付费 R2 直连与高档典藏皮肤"),
-                "open-source contributor card clearly states free badge scope without paid R2/collector skins");
+            Check(grat != null && grat.Text.Contains("不包含高速直连更新与高档典藏皮肤") && !grat.Text.Contains("R2"),
+                "open-source contributor card clearly states free badge scope without paid direct updates/collector skins");
             var railToggle = FindByName(ossDlg, "SupporterRailVisibleToggle");
             Check(railToggle != null && !railToggle.Enabled, "open-source preview keeps paid rail toggle disabled");
 

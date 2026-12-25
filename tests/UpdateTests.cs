@@ -1500,6 +1500,7 @@ static class UpdateTests {
             // Supporter 401/403 status error copy stays sanitized and friendly, and device header/activation URLs match contract.
             var dlFailureMethod=typeof(UpdateController).GetMethod("SponsorDownloadFailure",System.Reflection.BindingFlags.Static|System.Reflection.BindingFlags.NonPublic);
             string msg401=(string)dlFailureMethod.Invoke(null,new object[]{new UpdateHttpFailure(401,null),new UpdateBackoffInfo(DateTime.MinValue,"none",0),now});
+            Check(msg401.Contains("诊断与反馈")&&!msg401.Contains("关于与支持"),"sponsor 401 copy names the real navigation page");
             string msg403=(string)dlFailureMethod.Invoke(null,new object[]{new UpdateHttpFailure(403,null),new UpdateBackoffInfo(DateTime.MinValue,"none",0),now});
             Check(msg401.Contains("感谢码")&&msg403.Contains("咖啡支持者")&&msg403.Contains("设备绑定"),"sponsor HTTP 401/403 copy guides user without leaking token and mentions device binding");
             Check(UpdateTrust.SupporterDeviceHeader=="X-MyFinder-Device"&&UpdateTrust.SupporterActivateUrl.StartsWith("https://fb.ugnas.cc/supporter/v1/")&&UpdateTrust.SupporterDeactivateUrl.StartsWith("https://fb.ugnas.cc/supporter/v1/"),"supporter activation URLs and device header match relay contract");
@@ -2126,6 +2127,22 @@ static class UpdateTests {
                 dlg.SubmitLocalZipPath(embedZipPath);
                 Check(droppedPath==embedZipPath,"valid .zip path fires LocalZipRequested");
                 dlg.Close();
+            }
+            foreach(string tier in new[]{"supporter","coffee","founder"}){
+                bool owns=tier!="supporter";
+                using(var dlg=new UpdateDialog(cloudRel,true,false,null,null,null,null,false,null,true,null,new SupporterBadgeInfo("Tester","star",tier,"",""))){
+                    Check(dlg.HasCoffeeUpgradeHook==!owns&&(dlg.Controls.Find("CoffeeUpgradeHookButton",true).Length==0)==owns,tier+" sees the direct-update upgrade hook only when direct updates are not owned yet");
+                    var status=(Label)dlg.Controls.Find("UpdateStatus",true).Single();
+                    dlg.Opacity=0;dlg.ShowInTaskbar=false;dlg.Show();Application.DoEvents();
+                    Check(status.Text.Contains("MyFinder Device Battery.exe")&&!status.Text.Contains("启动.bat")&&!status.AutoEllipsis,"cloud mirror status names the current launcher and never truncates");
+                    var flags=TextFormatFlags.WordBreak|TextFormatFlags.TextBoxControl|TextFormatFlags.NoPrefix;
+                    int needed=TextRenderer.MeasureText(status.Text,status.Font,new System.Drawing.Size(status.ClientSize.Width,Int32.MaxValue),flags).Height;
+                    Check(needed>status.Font.Height*3/2&&status.ClientSize.Height>=needed-2,"wrapped status text fits its card (needs "+needed+", has "+status.ClientSize.Height+")");
+                    int wrapped=status.Height;
+                    dlg.StatusNotice("短提示");Application.DoEvents();
+                    Check(status.Height<wrapped,"status card shrinks back for a one-line message");
+                    dlg.Close();
+                }
             }
         }
         Console.WriteLine("PASS LocalZipOfflineVerificationAndDialogTests: "+(passed-before)+" checks");

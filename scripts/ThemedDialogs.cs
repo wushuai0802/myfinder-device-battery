@@ -465,10 +465,13 @@ namespace AtkBatteryTray {
         }
     }
     internal sealed class ThemedButton:Button {
-        readonly DialogTheme theme;readonly ThemedButtonKind kind;
-        bool hovered,pressed;
+        readonly DialogTheme theme;readonly ThemedButtonKind baseKind;
+        bool hovered,pressed,softened;
+        // A softened primary stays clickable but paints like a secondary until its input is ready.
+        internal bool Softened {get{return softened;}set{if(softened==value)return;softened=value;Invalidate();}}
+        ThemedButtonKind kind {get{return softened&&baseKind==ThemedButtonKind.Primary?ThemedButtonKind.Secondary:baseKind;}}
         internal ThemedButton(DialogTheme theme,ThemedButtonKind kind=ThemedButtonKind.Secondary){
-            this.theme=theme;this.kind=kind;
+            this.theme=theme;baseKind=kind;
             FlatStyle=theme.HighContrast?FlatStyle.Standard:FlatStyle.Flat;FlatAppearance.BorderSize=0;UseVisualStyleBackColor=theme.HighContrast;
             SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw,!theme.HighContrast);
             SetStyle(ControlStyles.Opaque|ControlStyles.SupportsTransparentBackColor,false);
@@ -477,7 +480,7 @@ namespace AtkBatteryTray {
         }
         float ScaleFactor {get{return DialogDpi.Scale(this);}}
         public override Size GetPreferredSize(Size proposedSize){
-            Size text;using(var font=new Font(Font.FontFamily,VisualDesign.DeviceNameFontSize*ScaleFactor,kind==ThemedButtonKind.Primary?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel))text=TextRenderer.MeasureText(Text,font,Size.Empty,TextFormatFlags.SingleLine);
+            Size text;using(var font=new Font(Font.FontFamily,VisualDesign.DeviceNameFontSize*ScaleFactor,baseKind==ThemedButtonKind.Primary?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel))text=TextRenderer.MeasureText(Text,font,Size.Empty,TextFormatFlags.SingleLine);
             int width=Math.Max(MinimumSize.Width,text.Width+Padding.Horizontal),height=Math.Max(MinimumSize.Height,(int)Math.Round(VisualDesign.SelectionHeight*ScaleFactor));
             return new Size(MaximumSize.Width>0?Math.Min(width,MaximumSize.Width):width,MaximumSize.Height>0?Math.Min(height,MaximumSize.Height):height);
         }
@@ -490,6 +493,7 @@ namespace AtkBatteryTray {
             }
             return Enabled&&(hover||down)?theme.Interaction(fill,down):fill;
         }
+        internal static Color OutlineColor(DialogTheme theme){return ThemePalette.Blend(theme.Track,theme.Foreground,theme.Dark?96:84);}
         internal Color TextFor(bool hover,bool down){
             if(!Enabled)return theme.Muted;
             if(theme.HighContrast&&(hover||down))return theme.SelectedForeground;
@@ -504,6 +508,11 @@ namespace AtkBatteryTray {
                 // Solid accent call-to-action: Selected fill with SelectedForeground text; hover/pressed tint the fill, disabled falls back to the track.
                 CompactRenderer.Fill(e.Graphics,rect,FillFor(hovered,pressed),VisualDesign.SelectionRadius);
                 if(rect.Width>=12f&&rect.Height>4f)InteractionLayout.Paint(e.Graphics,DialogInteraction.Card(this,scale,rect),rect,0,Enabled?new PanelFeedback {HoverAction=hovered?0:-1,PressedAction=pressed?0:-1,KeyboardFocus=Focused&&ShowFocusCues?0:-1}:null,theme.Dark,true,delegate{CompactRenderer.DrawLabel(e.Graphics,Text,VisualDesign.SelectionTextRect(rect),VisualDesign.DeviceNameFontSize,true,TextFor(hovered,pressed),StringAlignment.Center);},false,1,2,VisualDesign.SelectionFocusRect(rect));
+            }else if(kind==ThemedButtonKind.Secondary&&Enabled){
+                // Enabled: outlined with full-strength text. Disabled falls through to the flat, muted track below.
+                CompactRenderer.Fill(e.Graphics,rect,FillFor(hovered,pressed),VisualDesign.SelectionRadius);
+                CompactRenderer.Outline(e.Graphics,rect,OutlineColor(theme),1);
+                if(rect.Width>=12f&&rect.Height>4f)InteractionLayout.Paint(e.Graphics,DialogInteraction.Card(this,scale,rect),rect,0,new PanelFeedback {HoverAction=-1,PressedAction=-1,KeyboardFocus=Focused&&ShowFocusCues?0:-1},theme.Dark,false,delegate{CompactRenderer.DrawLabel(e.Graphics,Text,VisualDesign.SelectionTextRect(rect),VisualDesign.DeviceNameFontSize,false,TextFor(hovered,pressed),StringAlignment.Center);},false,1,2,VisualDesign.SelectionFocusRect(rect));
             }else if(kind!=ThemedButtonKind.Text){
                 CompactRenderer.Fill(e.Graphics,rect,theme.Track,VisualDesign.SelectionRadius);
                 if(rect.Width>=12f&&rect.Height>4f)CompactRenderer.Selection(e.Graphics,rect,Text,null,kind==ThemedButtonKind.Primary,Enabled,hovered,pressed,false,theme.Dark,Focused&&ShowFocusCues,DialogInteraction.Card(this,scale,rect));

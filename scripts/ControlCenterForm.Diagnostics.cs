@@ -127,7 +127,7 @@ namespace AtkBatteryTray {
 
             var r1 = CreateSettingRow(
                 Localization.T("diagnostics.engine.title", "读取组件状态"),
-                healthText + " · 型号数据包：" + owner.DevicePackDiagnostic,
+                healthText + " · " + owner.DevicePackDiagnostic,
                 CreateActionButton(Localization.T("diagnostics.engine.refresh_btn", "重新刷新"), delegate {
                     owner.RefreshBattery(true);
                     ShowNotice("已触发设备与组件刷新");
@@ -155,7 +155,9 @@ namespace AtkBatteryTray {
 
             var r3 = CreateSettingRow(
                 Localization.T("diagnostics.my_feedback.title", "我的反馈"),
-                owner.FeedbackReplies.Store.MenuText,
+                owner.FeedbackReplies.Store.Unread > 0
+                    ? Localization.Format("diagnostics.my_feedback.desc_unread", "{0} 条新回复 · 查看进度与回复", owner.FeedbackReplies.Store.Unread)
+                    : Localization.T("diagnostics.my_feedback.desc", "查看进度与回复"),
                 CreateActionButton(Localization.T("diagnostics.my_feedback.btn", "查看"), delegate {
                     owner.OpenMyFeedback();
                 }), true);
@@ -207,7 +209,7 @@ namespace AtkBatteryTray {
             var envCard = CreateCard(new Padding(16, 8, 16, 8));
             envCard.Dock = DockStyle.Top;
             string envSub = "版本 " + AppRuntime.Version +
-                " · 开机启动：" + PopupPages.StartupState() +
+                " · 开机启动：" + PopupPages.StartupState().Replace("目标失效", "自启路径已变") +
                 " · 配置：" + (DeviceSettings.UsingDefaults ? "读取失败（使用默认）" : "正常") +
                 " · 诊断写入：" + owner.StorageHealthText;
             var verBadge = new ControlCenterBadge(AppRuntime.Version, palette, dark, subFont, ControlCenterBadgeTone.Muted, false, true, uiScale);
@@ -733,6 +735,17 @@ namespace AtkBatteryTray {
             return supportCard;
         }
 
+        // Light mode darkens the tier accent until the price is readable (>= 5:1) on its tinted pill.
+        internal static Color TierPillForeground(Color accent, Color surface, bool dark) {
+            if (dark) return ThemePalette.Blend(accent, Color.White, 85);
+            Color pill = ThemePalette.Blend(surface, accent, 28);
+            for (int a = 0; a < 255; a += 8) {
+                Color ink = ThemePalette.Blend(accent, Color.Black, a);
+                if (UpdateBadge.Contrast(ink, pill) >= 5.0) return ink;
+            }
+            return Color.Black;
+        }
+
         Control BuildSupportPerksComparisonPanel() {
             Color cardSurface = VisualDesign.HighContrast ? SystemColors.Window : palette.Card;
             int availTierW = (pageHost != null && !pageHost.IsDisposed && pageHost.ClientSize.Width > S(520))
@@ -925,7 +938,7 @@ namespace AtkBatteryTray {
                             var pr = new RectangleF(0.5f, 0.5f, pw, ph);
                             Color pillBg = VisualDesign.HighContrast ? SystemColors.Window : Color.FromArgb(dark ? 48 : 28, accent);
                             Color pillBorder = VisualDesign.HighContrast ? palette.Accent : Color.FromArgb(dark ? 156 : 122, accent);
-                            Color pillFg = VisualDesign.HighContrast ? palette.Accent : (dark ? ThemePalette.Blend(accent, Color.White, 85) : accent);
+                            Color pillFg = VisualDesign.HighContrast ? palette.Accent : TierPillForeground(accent, bg, dark);
                             CompactRenderer.Fill(pg, pr, pillBg, ph / 2f);
                             using (var pp = VisualDesign.RoundRect(pr.X, pr.Y, pr.Width, pr.Height, ph / 2f))
                             using (var ppen = new Pen(pillBorder, 1f)) pg.DrawPath(ppen, pp);
@@ -993,7 +1006,7 @@ namespace AtkBatteryTray {
                 "✦ 支持者",
                 "¥1 / ¥5 / ¥6.60",
                 "最多绑定 3 台设备",
-                Localization.T("support.tier.supporter.desc", "经典 6 套典藏皮肤 · AI 皮肤 3 槽位 · Air-Pop 柔和呼吸框与星标 · 无水印海报与 4 套典藏底纹 · 8 款徽章 × 5 套荣誉卡 · 专属 VIP QQ 群「项目支持者」称号 · 手办亚克力底座/经典像素伴侣（v2.1.0）"),
+                Localization.T("support.tier.supporter.desc", "6 套典藏皮肤 · 3 个 AI 皮肤槽 · 无水印海报与 4 款底纹 · 亚克力展台与经典像素伴侣 · 专属群称号"),
                 supAccent,
                 VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(palette.Card, supAccent, dark ? 15 : 9),
                 VisualDesign.HighContrast ? palette.Accent : Color.FromArgb(dark ? 95 : 75, supAccent),
@@ -1004,7 +1017,7 @@ namespace AtkBatteryTray {
                 "☕ 咖啡支持者（推荐）",
                 "¥9.90",
                 "最多绑定 3 台设备",
-                Localization.T("support.tier.coffee.desc", "含支持者全部权益 + 一键高速 R2 直连更新 + 新增 split-flap/neo-brutal 高定皮肤（共 24 套） + AI 皮肤无限槽位与金属/碳纤维材质 + Air-Pop 棱镜流光与 NO.xxx 铭牌 + 3D 倾转荣誉证 & 机械翻牌钟/VU 电表/博朗闭麦控台 & 全套微拟音（v2.1.0） + 群双倍许愿票"),
+                Localization.T("support.tier.coffee.desc", "含支持者权益 · 一键高速直连更新 · 机械翻页牌/撞色海报皮肤（共 24 套）· 无限 AI 槽位 · 翻页钟/双针电量表/声学控台 · 立体荣誉证与操作音效"),
                 coffeeAccent,
                 VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(palette.Card, coffeeAccent, dark ? 18 : 11),
                 VisualDesign.HighContrast ? palette.Accent : Color.FromArgb(dark ? 115 : 92, coffeeAccent),
@@ -1015,7 +1028,7 @@ namespace AtkBatteryTray {
                 Localization.T("support.tier.founder.title", "★ 核心赞助者（曜金顶配）"),
                 "¥19.90 / ¥50",
                 "最多绑定 5 台设备",
-                Localization.T("support.tier.founder.desc", "含咖啡全部权益 + 独占 champagne-acoustic/holo-prism 全量 26 套皮肤 + 独占 18K 曜金流光/全息棱镜材质与「曜金创作者」角标 + Air-Pop 曜金充能微粒与皇冠铭牌 + R2 最高优先配额 & Beta 抢先体验标识 + 独占曜金火漆印章/全彩像素猫猫伴侣/律动手办底座/大师拟音（v2.1.0） + 群三倍许愿票"),
+                Localization.T("support.tier.founder.desc", "含咖啡权益 · 香槟声学/全息棱镜皮肤（全量 26 套）· 曜金火漆印章/全彩像素猫猫/律动展台/大师音效 · 优先更新通道与三倍许愿票"),
                 founderAccent,
                 VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(palette.Card, founderAccent, dark ? 22 : 14),
                 VisualDesign.HighContrast ? palette.Accent : Color.FromArgb(dark ? 140 : 110, founderAccent),
@@ -1337,7 +1350,9 @@ namespace AtkBatteryTray {
         readonly bool dark;
         readonly string claimCode;
         readonly FeedbackStore feedbackStore;
-        readonly Font pillBoldFont;
+        Font pillBoldFont;
+        readonly float pillFontPx;
+        readonly TableLayoutPanel formGrid, modeGrid, upgradeGrid, oldTierGrid, amountGrid;
         readonly TextBox nickBox;
         readonly TextBox payerBox;
         readonly Label amountRowLbl;
@@ -1412,6 +1427,10 @@ namespace AtkBatteryTray {
                 }
             }
             UpdateTierPreview();
+            if (!IsDisposed) {
+                PerformLayout();
+                FitToWorkingArea(false);
+            }
         }
 
         internal static string BuildClaimDescription(string code, string displayNick, string channel, string payerName, string amountTier, string payTime, string appVersion) {
@@ -1503,7 +1522,9 @@ namespace AtkBatteryTray {
             StartPosition = FormStartPosition.CenterParent;
             HandleCreated += delegate { ThemedTitleBar.Apply(Handle, Theme, this.palette.WindowBackground); };
 
-            pillBoldFont = new Font(Font.FontFamily, Font.Size, FontStyle.Bold);
+            // Pixel units, so the DPI pass below controls the size on every monitor.
+            pillFontPx = Font.Size * 96f / 72f;
+            pillBoldFont = new Font(Font.FontFamily, pillFontPx, FontStyle.Bold, GraphicsUnit.Pixel);
 
             Color weChatGreen = Color.FromArgb(7, 193, 96);
             Color winBg = this.palette.WindowBackground;
@@ -1888,6 +1909,11 @@ namespace AtkBatteryTray {
             grid.Controls.Add(lCode, 0, 7);
             grid.Controls.Add(codePanel, 1, 7);
 
+            formGrid = grid;
+            modeGrid = modeRow;
+            upgradeGrid = upgradePanel;
+            oldTierGrid = oldTierRow;
+            amountGrid = amtGrid;
             formCard.Controls.Add(grid);
             root.Controls.Add(formCard, 0, 1);
 
@@ -1926,7 +1952,7 @@ namespace AtkBatteryTray {
             footWrap.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             footWrap.RowStyles.Add(new RowStyle(SizeType.AutoSize));
 
-            statusLbl = Caption("推荐：直接 Ctrl+V 粘贴或拖拽微信赞赏账单截图（自动去 EXIF、仅私密核验可见），无需 GitHub 账号即可提交。", false, true);
+            statusLbl = Caption("推荐：直接 Ctrl+V 粘贴或拖拽微信赞赏账单截图（截图仅供核对，请遮住订单号），无需 GitHub 账号即可提交。", false, true);
             statusLbl.Name = "ClaimStatusLabel";
             statusLbl.BackColor = winBg;
             statusLbl.ForeColor = ControlCenterTokens.SecondaryText(this.palette, dark);
@@ -2010,6 +2036,29 @@ namespace AtkBatteryTray {
             using (var probe = Caption("", false, true)) return probe.Font;
         }
 
+        // Absolute cell sizes are set from their 96-DPI values, so repeated scale passes never compound.
+        protected override void OnDpiScaled(float scale) {
+            base.OnDpiScaled(scale);
+            if (formGrid == null) return;
+            formGrid.ColumnStyles[0].Width = 106f * scale;
+            modeGrid.RowStyles[0].Height = 32f * scale;
+            upgradeGrid.ColumnStyles[0].Width = 102f * scale;
+            upgradeGrid.ColumnStyles[1].Width = 186f * scale;
+            oldTierGrid.RowStyles[0].Height = 32f * scale;
+            for (int i = 0; i < amountGrid.RowStyles.Count; i++) amountGrid.RowStyles[i].Height = 36f * scale;
+            // The new font already sized these boxes; the scale pass that followed enlarged them a second time.
+            foreach (TextBox box in new[] { nickBox, payerBox, oldQqBox, payTimeBox, codeBox }) {
+                var wrap = box.Parent as ThemedTextBox;
+                if (wrap != null) wrap.Height = box.PreferredHeight + wrap.Padding.Vertical;
+            }
+            var oldFont = pillBoldFont;
+            pillBoldFont = new Font(oldFont.FontFamily, pillFontPx * scale, FontStyle.Bold, GraphicsUnit.Pixel);
+            modeNewPill.Font = pillBoldFont;
+            modeUpgradePill.Font = pillBoldFont;
+            for (int i = 0; i < amountPills.Length; i++) amountPills[i].Font = pillBoldFont;
+            oldFont.Dispose();
+        }
+
         Color PreviewFillColor() {
             return VisualDesign.HighContrast ? SystemColors.Window : ThemePalette.Blend(this.palette.Card, previewAccent, dark ? 16 : 9);
         }
@@ -2029,13 +2078,13 @@ namespace AtkBatteryTray {
                     : ("补差价升档（本次补差 " + selectedAmount + "）· 维护者核对历史赞赏与本次补差后签发目标新档位感谢码；原档位与原 QQ 仅存私密核验区。");
             } else if (selectedAmount == "¥1" || selectedAmount == "¥5" || selectedAmount == "¥6.60") {
                 previewAccent = dark ? Color.FromArgb(94, 234, 212) : Color.FromArgb(13, 148, 136);
-                tierPreviewLbl.Text = Localization.T("claim.preview.supporter", "匹配档位：✦ 支持者 · 经典 6 套典藏皮肤 · AI 皮肤 3 槽位 · Air-Pop 呼吸框与星标 · 无水印海报与 4 套底纹 · 8 款徽章 × 5 套荣誉卡 · 手办底座/像素伴侣（v2.1.0） · 最多绑定 3 台设备");
+                tierPreviewLbl.Text = Localization.T("claim.preview.supporter", "✦ 支持者（最多 3 台设备）：6 套典藏皮肤 · 3 个 AI 皮肤槽 · 无水印海报与 4 款底纹 · 亚克力展台与经典像素伴侣");
             } else if (selectedAmount == "¥9.90") {
                 previewAccent = dark ? Color.FromArgb(245, 166, 62) : Color.FromArgb(196, 104, 16);
-                tierPreviewLbl.Text = Localization.T("claim.preview.coffee", "匹配档位：☕ 咖啡支持者（推荐） · 含支持者全部权益 + 一键高速 R2 直连更新 + split-flap/neo-brutal 共 24 套高定皮肤 + AI 无限槽位/金属碳纤维 + Air-Pop 棱镜流光与 NO.xxx 铭牌 + 3D 荣誉证/翻牌钟/VU 表/闭麦控台/微拟音（v2.1.0） + 双倍许愿票 · 最多绑定 3 台设备");
+                tierPreviewLbl.Text = Localization.T("claim.preview.coffee", "☕ 咖啡支持者（最多 3 台设备）：含支持者权益 · 一键高速直连更新 · 共 24 套皮肤 · 无限 AI 槽位 · 翻页钟/双针电量表/声学控台");
             } else if (selectedAmount == "¥19.90" || selectedAmount == "¥50") {
                 previewAccent = dark ? Color.FromArgb(245, 196, 81) : Color.FromArgb(186, 126, 16);
-                tierPreviewLbl.Text = Localization.T("claim.preview.founder", "匹配档位：★ 核心赞助者（曜金顶配） · 含咖啡全部权益 + 独占 champagne-acoustic/holo-prism 全量 26 套皮肤 + 18K 曜金/全息棱镜材质与曜金创作者角标 + Air-Pop 曜金微粒与皇冠铭牌 + R2 最高优先配额 & Beta 标识 + 火漆印章/全彩像素猫猫/律动底座/大师拟音（v2.1.0） + 三倍许愿票 · 最多绑定 5 台设备");
+                tierPreviewLbl.Text = Localization.T("claim.preview.founder", "★ 核心赞助者（最多 5 台设备）：含咖啡权益 · 全量 26 套皮肤 · 曜金印章/像素猫猫/律动展台/大师音效 · 三倍许愿票");
             } else if (selectedAmount == "其他金额") {
                 previewAccent = this.palette.Accent;
                 tierPreviewLbl.Text = "将由维护者按实际到账金额核对发放对应档位感谢码（建议附微信账单截图以便快速核对）。";
@@ -2631,7 +2680,7 @@ namespace AtkBatteryTray {
         internal static DevicePackDisplayInfo Parse(string diagnostic) {
             var info = new DevicePackDisplayInfo();
             string text = diagnostic ?? "";
-            var ver = System.Text.RegularExpressions.Regex.Match(text, @"型号数据包：(\d{1,10})(?:\s|\||$)");
+            var ver = System.Text.RegularExpressions.Regex.Match(text, @"(?:型号数据包：|Device pack:)\s*(\d{1,10})(?:\s|\||$)");
             long version;
             if (ver.Success && Int64.TryParse(ver.Groups[1].Value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out version) && version > 0) {
                 info.Version = version;
@@ -2643,8 +2692,10 @@ namespace AtkBatteryTray {
                     info.BuildOfDay = Int32.Parse(digits.Substring(8, 2), System.Globalization.CultureInfo.InvariantCulture);
                 }
             }
-            var check = System.Text.RegularExpressions.Regex.Match(text, @"上次成功检查：([^|]+)");
+            var check = System.Text.RegularExpressions.Regex.Match(text, @"(?:上次成功检查：|Last successful check:)\s*([^|]+)");
             if (check.Success) info.LastSuccessCheck = check.Groups[1].Value.Trim();
+            // DescriptionText shows its own localized text when no check has succeeded yet.
+            if (info.LastSuccessCheck == "未成功" || info.LastSuccessCheck == "never") info.LastSuccessCheck = "";
             return info;
         }
 
