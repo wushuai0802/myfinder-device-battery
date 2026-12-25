@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "id": "example_vendor_mouse",
+  "name": "EXAMPLE ONLY - replace every value",
+  "kind": "mouse",
+  "verificationLevel": "C",
+  "source": {
+    "project": "EXAMPLE: project or capture the protocol facts come from",
+    "url": "https://example.invalid/replace-with-the-real-source",
+    "revision": "EXAMPLE: exact commit, version or capture date",
+    "license": "EXAMPLE: licence of that source, or 'own capture'",
+    "evidence": "EXAMPLE: VID:PID, interface, usage page/usage, report ID and length seen on the real device, and which byte moved together with the battery level. The FFFF:0001 identity and all bytes in this template are placeholders."
+  },
+  "devices": [
+    {
+      "vendorId": "FFFF",
+      "productId": "0001",
+      "name": "EXAMPLE Mouse 2.4G",
+      "productString": "EXAMPLE 2.4G Receiver"
+    }
+  ],
+  "interface": 1,
+  "collections": [
+    {"usagePage": "FF00", "usage": "0001"}
+  ],
+  "reports": {
+    "input": {"id": "05", "length": 16}
+  },
+  "reads": [
+    {
+      "name": "battery",
+      "transport": "listen",
+      "timeoutMs": 800,
+      "maxReads": 8,
+      "reply": {
+        "length": 16,
+        "match": [
+          {"at": 0, "eq": "05"},
+          {"at": 1, "eq": "A1"}
+        ],
+        "checksum": {"sum": [0, 16], "equals": "55"},
+        "percent": {"at": 4, "min": 1, "max": 100},
+        "charging": {"at": 5, "eq": "01"}
+      }
+    }
+  ],
+  "standAsideFor": []
+}
