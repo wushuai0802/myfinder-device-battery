@@ -896,9 +896,20 @@ namespace AtkBatteryTray {
             EvaluatePageTransition(nav,null,out slideX,out fadeAlpha);
             bool useTransitionFade=!InteractionLayout.Measuring&&fadeAlpha<0.995f&&size.Width>0&&size.Height>0;
             if(useTransitionFade){
-                using(var layer=new Bitmap(size.Width,size.Height,PixelFormat.Format32bppPArgb))
+                float scaleX=1f,scaleY=1f;
+                using(var matrix=g.Transform){
+                    var el=matrix.Elements;
+                    float sx=(float)Math.Sqrt(el[0]*el[0]+el[1]*el[1]);
+                    float sy=(float)Math.Sqrt(el[2]*el[2]+el[3]*el[3]);
+                    if(sx>0.01f&&!Single.IsNaN(sx)&&!Single.IsInfinity(sx))scaleX=sx;
+                    if(sy>0.01f&&!Single.IsNaN(sy)&&!Single.IsInfinity(sy))scaleY=sy;
+                }
+                int bmpW=Math.Max(1,(int)Math.Ceiling(size.Width*scaleX));
+                int bmpH=Math.Max(1,(int)Math.Ceiling(size.Height*scaleY));
+                using(var layer=new Bitmap(bmpW,bmpH,PixelFormat.Format32bppPArgb))
                 using(var lg=Graphics.FromImage(layer)){
                     lg.Clear(Color.Transparent);
+                    lg.ScaleTransform(scaleX,scaleY);
                     lg.SmoothingMode=SmoothingMode.AntiAlias;lg.PixelOffsetMode=PixelOffsetMode.HighQuality;lg.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
                     lg.TranslateTransform(slideX,0f);
                     PaintSubpageContent(lg,owner,nav,controls,size,palette,dark,hover,pressed,focus);
@@ -1084,11 +1095,29 @@ namespace AtkBatteryTray {
                     CompactRenderer.DrawWrappedLabel(g,WrappedText(row),new RectangleF(x,rect.Y+6,rect.Right-x-23,rect.Height-12),VisualDesign.DeviceNameFontSize,color);
                 }else {
                     int titleHeight=VisualDesign.LargeFont?24:22,detailStep=VisualDesign.LargeFont?20:18;
-                    float maxTitleWidth=VisualDesign.LargeFont?142:118,valueReserve=VisualDesign.LargeFont?96:84;
-                    float textWidth=String.IsNullOrEmpty(row.Value)?rect.Right-x-23:Math.Min(maxTitleWidth,rect.Right-x-valueReserve);
+                    float availRowW=Math.Max(56f,rect.Right-x-19f);
+                    float textWidth;
+                    float valGap=0f;
+                    if(String.IsNullOrEmpty(row.Value)){
+                        textWidth=Math.Max(32f,rect.Right-x-23f);
+                    }else{
+                        valGap=6f;
+                        float natTitleW=CompactRenderer.MeasureSingleLineWidth(g,row.Text??"",VisualDesign.DeviceNameFontSize,false)+4f;
+                        float natValW=CompactRenderer.MeasureSingleLineWidth(g,row.Value,VisualDesign.SubtitleFontSize,false)+4f;
+                        if(natTitleW+valGap+natValW<=availRowW){
+                            textWidth=availRowW-valGap-natValW;
+                        }else if(natValW<=availRowW*0.42f){
+                            textWidth=Math.Max(40f,availRowW-valGap-natValW);
+                        }else if(natTitleW<=availRowW*0.54f){
+                            textWidth=Math.Max(40f,natTitleW);
+                        }else{
+                            float share=natTitleW/Math.Max(1f,natTitleW+natValW);
+                            textWidth=(float)Math.Round((availRowW-valGap)*Math.Max(0.46f,Math.Min(0.64f,share)));
+                        }
+                    }
                     VisualDesign.DrawLabel(g,row.Text,new RectangleF(x,rect.Y+(String.IsNullOrEmpty(row.Detail)?0:1),textWidth,String.IsNullOrEmpty(row.Detail)?rect.Height:titleHeight),VisualDesign.DeviceNameFontSize,false,row.Id==204&&!(VisualDesign.HighContrast&&highlighted)?ThemePalette.LevelColor(10,dark):color,StringAlignment.Near);
                     if(!String.IsNullOrEmpty(row.Detail)){var lines=row.Detail.Split('\n');for(int i=0;i<lines.Length;i++)VisualDesign.DrawLabel(g,lines[i],new RectangleF(x,rect.Y+titleHeight+detailStep*i,rect.Right-x-24,detailStep),VisualDesign.SubtitleFontSize,false,detailColor,StringAlignment.Near);}
-                    if(!String.IsNullOrEmpty(row.Value))VisualDesign.DrawLabel(g,row.Value,new RectangleF(x+textWidth,rect.Y,rect.Right-x-textWidth-19,rect.Height),VisualDesign.SubtitleFontSize,false,detailColor,StringAlignment.Far);
+                    if(!String.IsNullOrEmpty(row.Value))VisualDesign.DrawLabel(g,row.Value,new RectangleF(x+textWidth+valGap,rect.Y,Math.Max(22f,availRowW-textWidth-valGap),rect.Height),VisualDesign.SubtitleFontSize,false,detailColor,StringAlignment.Far);
                     if(row.Selected)VisualDesign.DrawSymbol(g,"check",new RectangleF(rect.Right-22,rect.Y+(float)Math.Floor((rect.Height-14)/2),14,14),palette.SelectedForeground);
                     else if(row.Id==200||row.Id==201||row.Id==202||row.Id==203||row.Id==VolumeMixerEntryId||row.Id==ControlCenterEntryId||row.Id==DesktopPlacementEntryId||row.Id==7||row.Id==8)VisualDesign.DrawSymbol(g,row.Id==7?"back":"chevron",new RectangleF(rect.Right-18,rect.Y+(float)Math.Floor((rect.Height-12)/2),12,12),detailColor);
                 }
@@ -1120,7 +1149,12 @@ namespace AtkBatteryTray {
                 Form=form;Owner=owner;
             }
             public bool PreFilterMessage(ref Message m) {
-                if(Disposed||Form==null||Form.IsDisposed||!Form.Visible)return false;
+                if(Disposed||Form==null||Form.IsDisposed)return false;
+                if(Form.IsClosing)CloseActiveInlineDpiPopups();
+                if(!Form.Visible)return false;
+                if(m.Msg==0x020A){
+                    CloseActiveInlineDpiPopups();
+                }
                 if(m.Msg==0x0100&&Form.IsHandleCreated&&m.HWnd==Form.Handle) {
                     Keys key=(Keys)(m.WParam.ToInt64()&0xFFFF);
                     if(key==Keys.Enter||key==Keys.Space) {
@@ -1201,6 +1235,18 @@ namespace AtkBatteryTray {
             Attachments.Add(details,att);
             activeDetailsRef=new WeakReference(details);
             try{Application.AddMessageFilter(att);}catch(Exception ex){SafeDiagnostic.Transition("popup_bridge","add_filter:"+ex.GetType().Name);}
+            details.MouseWheel+=delegate{
+                CloseActiveInlineDpiPopups();
+            };
+            details.LocationChanged+=delegate{
+                CloseActiveInlineDpiPopups();
+            };
+            details.SizeChanged+=delegate{
+                CloseActiveInlineDpiPopups();
+            };
+            details.VisibleChanged+=delegate{
+                if(details.IsDisposed||!details.Visible||details.IsClosing)CloseActiveInlineDpiPopups();
+            };
             details.MouseUp+=delegate(object sender,MouseEventArgs e){
                 if(e.Button!=MouseButtons.Left||details.IsDisposed||details.IsClosing)return;
                 HandlePointerUp(details,owner,e.Location);
@@ -1234,10 +1280,6 @@ namespace AtkBatteryTray {
                 if(hit.Id==PopupPages.PinToggleActionId){TogglePin(details);return;}
                 if(hit.Id==PopupPages.CopySummaryActionId){CopySummary(details,owner);return;}
                 if(hit.Id==0){CompactRenderer.TriggerRefreshSync(details);return;}
-            }
-            if(nav!=null&&nav.Page==PopupPage.Main&&PopupPages.MainHeaderPinHotspot().Contains(logical)){
-                TogglePin(details);
-                return;
             }
             if(nav!=null&&nav.Page!=PopupPage.Main&&PopupPages.SubpagePinRect().Contains(logical)){
                 TogglePin(details);
@@ -1285,6 +1327,19 @@ namespace AtkBatteryTray {
             att.ToastTimer.Stop();
             att.ToastTimer.Start();
             ForceLayeredRepaint(details);
+        }
+
+        internal static void CloseActiveInlineDpiPopups() {
+            try{
+                var toClose=new List<InlineDpiEditPopup>();
+                foreach(Form f in Application.OpenForms){
+                    var pop=f as InlineDpiEditPopup;
+                    if(pop!=null&&!pop.IsDisposed)toClose.Add(pop);
+                }
+                for(int i=0;i<toClose.Count;i++){
+                    toClose[i].CancelAndClose();
+                }
+            }catch(Exception ex){SafeDiagnostic.Transition("popup_bridge","close_inline_dpi:"+ex.GetType().Name);}
         }
 
         internal static void ForceLayeredRepaint(Details details) {

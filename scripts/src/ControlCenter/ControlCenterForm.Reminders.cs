@@ -395,13 +395,24 @@ namespace AtkBatteryTray {
                 dlg.MinimizeBox = false;
                 dlg.ShowInTaskbar = false;
                 dlg.StartPosition = FormStartPosition.CenterParent;
+                dlg.Padding = new Padding(18, 14, 18, 14);
                 dlg.HandleCreated += delegate { ThemedTitleBar.Apply(dlg.Handle, dlg.Theme, palette.WindowBackground); };
 
-                var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = new Padding(18, 14, 18, 12), BackColor = palette.WindowBackground };
-                layout.Controls.Add(new Label { Text = "请输入公网 https:// Webhook 地址（仅保存在本机配置中，绝不上传）", Font = subFont, AutoSize = true, ForeColor = palette.Foreground, BackColor = palette.WindowBackground, Margin = new Padding(0, 0, 0, 8) }, 0, 0);
+                var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3, Padding = Padding.Empty, Margin = Padding.Empty, BackColor = palette.WindowBackground };
+                layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+                layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+                var descLbl = dlg.Caption(Localization.T("reminders.webhook.url_prompt", "请输入公网 https:// Webhook 地址（仅保存在本机配置中，绝不上传）"), false, true);
+                descLbl.ForeColor = palette.Foreground;
+                descLbl.BackColor = palette.WindowBackground;
+                descLbl.Margin = new Padding(0, 0, 0, 8);
+                layout.Controls.Add(descLbl, 0, 0);
+
                 var box = new TextBox {
                     Text = cur.Url ?? "",
-                    Font = bodyFont,
+                    Font = dlg.Font,
                     MaxLength = 512,
                     Dock = DockStyle.Top,
                     BackColor = dark ? palette.Card : SystemColors.Window,
@@ -410,10 +421,10 @@ namespace AtkBatteryTray {
                 };
                 layout.Controls.Add(box, 0, 1);
 
-                var foot = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, AutoSize = true, BackColor = palette.WindowBackground, Margin = new Padding(0, 12, 0, 0) };
-                var saveBtn = new ThemedButton(dlg.Theme, ThemedButtonKind.Primary) { Text = "保存", DialogResult = DialogResult.OK, AutoSize = true };
-                var clearBtn = new ThemedButton(dlg.Theme) { Text = "清空地址", AutoSize = true };
-                var cancelBtn = new ThemedButton(dlg.Theme) { Text = "取消", DialogResult = DialogResult.Cancel, AutoSize = true };
+                var foot = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, AutoSize = true, WrapContents = false, BackColor = palette.WindowBackground, Margin = new Padding(0, 12, 0, 0) };
+                var saveBtn = new ThemedButton(dlg.Theme, ThemedButtonKind.Primary) { Text = Localization.T("dialog.save", "保存"), DialogResult = DialogResult.OK, AutoSize = true };
+                var clearBtn = new ThemedButton(dlg.Theme) { Text = Localization.T("reminders.webhook.clear_btn", "清空地址"), AutoSize = true };
+                var cancelBtn = new ThemedButton(dlg.Theme) { Text = Localization.T("dialog.cancel", "取消"), DialogResult = DialogResult.Cancel, AutoSize = true };
                 clearBtn.Click += delegate { box.Text = ""; };
                 saveBtn.Click += delegate {
                     string raw = (box.Text ?? "").Trim();
@@ -421,7 +432,7 @@ namespace AtkBatteryTray {
                         Uri u;
                         string err;
                         if (!WebhookNotifier.TryValidateWebhookUrl(raw, out u, out err)) {
-                            MessageBox.Show(dlg, err, "地址校验未通过", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                            ThemedMessage.Show(dlg, Localization.T("reminders.webhook.invalid_title", "地址校验未通过"), err, MessageBoxButtons.OK);
                             dlg.DialogResult = DialogResult.None;
                         }
                     }
@@ -432,7 +443,14 @@ namespace AtkBatteryTray {
                 layout.Controls.Add(foot, 0, 2);
                 dlg.AcceptButton = saveBtn;
                 dlg.CancelButton = cancelBtn;
+                dlg.ActiveControl = box;
                 dlg.Controls.Add(layout);
+                Func<int, int> measureH = delegate(int width) {
+                    int safeW = Math.Max(200, width);
+                    descLbl.MaximumSize = new Size(safeW, 0);
+                    return descLbl.GetPreferredSize(new Size(safeW, 0)).Height + descLbl.Margin.Vertical + box.PreferredHeight + box.Margin.Vertical + 8;
+                };
+                dlg.ConfigureLayout(layout, foot, measureH, measureH);
 
                 if (dlg.ShowDialog(this) == DialogResult.OK) {
                     string raw = (box.Text ?? "").Trim();

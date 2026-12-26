@@ -84,7 +84,7 @@ namespace AtkBatteryTray {
         }
 
         internal ThemedToastPopup(ThemedToastRequest req, bool darkTheme, float scale, Action<ToastActionKind, ThemedToastRequest> handler) {
-            request = req ?? new ThemedToastRequest { Severity = BatteryAlertSeverity.Warning, Title = "外设电量提醒", Body = "" };
+            request = req ?? new ThemedToastRequest { Severity = BatteryAlertSeverity.Warning, Title = Localization.T("toast.default_title", "外设电量提醒"), Body = "" };
             dark = darkTheme;
             uiScale = ClampScale(scale);
             onAction = handler;
@@ -151,10 +151,8 @@ namespace AtkBatteryTray {
         static string NormalizeKindSymbol(string kind) {
             if (String.IsNullOrEmpty(kind)) return null;
             string k = kind.Trim().ToLowerInvariant();
-            if (k == "mouse" || k == "keyboard" || k == "headset" || k == "earbuds" || k == "gamepad" || k == "phone" || k == "speaker") {
-                return k;
-            }
-            return null;
+            string sym = ControlCenterTokens.SymbolForKind(k);
+            return (sym == "power" && k != "power") ? null : sym;
         }
 
         static string FormatStatusPill(ThemedToastRequest req) {
@@ -165,13 +163,13 @@ namespace AtkBatteryTray {
             }
             if (req.Severity == BatteryAlertSeverity.ChargeGuardTarget) {
                 if (req.Percent.HasValue) return Math.Max(0, Math.Min(100, req.Percent.Value)) + "%";
-                return "护电";
+                return Localization.T("toast.guard_pill", "护电");
             }
             if (req.Percent.HasValue) {
                 int p = Math.Max(0, Math.Min(100, req.Percent.Value));
                 return (req.Approximate ? "≈" : "") + p + "%";
             }
-            if (req.Severity == BatteryAlertSeverity.StartedCharging) return "充电中";
+            if (req.Severity == BatteryAlertSeverity.StartedCharging) return Localization.T("toast.charging_pill", "充电中");
             return "";
         }
 
@@ -215,10 +213,10 @@ namespace AtkBatteryTray {
             bool includeSnooze = request.Severity == BatteryAlertSeverity.Warning || request.Severity == BatteryAlertSeverity.Critical;
             var specs = new List<ActionButtonHit>();
             if (includeSnooze) {
-                specs.Add(new ActionButtonHit { Kind = ToastActionKind.SnoozeOneHour, Label = "1 小时后提醒", Primary = false });
+                specs.Add(new ActionButtonHit { Kind = ToastActionKind.SnoozeOneHour, Label = Localization.T("toast.btn.snooze_1h", "1 小时后提醒"), Primary = false });
             }
-            specs.Add(new ActionButtonHit { Kind = ToastActionKind.MuteToday, Label = "今日免打扰", Primary = false });
-            specs.Add(new ActionButtonHit { Kind = ToastActionKind.ViewDetails, Label = "查看详情", Primary = true });
+            specs.Add(new ActionButtonHit { Kind = ToastActionKind.MuteToday, Label = Localization.T("toast.btn.mute_today", "今日免打扰"), Primary = false });
+            specs.Add(new ActionButtonHit { Kind = ToastActionKind.ViewDetails, Label = Localization.T("toast.btn.view_details", "查看详情"), Primary = true });
 
             float gap = S(8);
             float totalBtnsW = 0f;
@@ -253,7 +251,7 @@ namespace AtkBatteryTray {
                     }
                 }
                 using (var titleFont = new Font("Microsoft YaHei UI", 14f * uiScale, FontStyle.Bold, GraphicsUnit.Pixel)) {
-                    float titleW = (float)Math.Ceiling(g.MeasureString(request.Title ?? "外设电量提醒", titleFont).Width);
+                    float titleW = (float)Math.Ceiling(g.MeasureString(request.Title ?? Localization.T("toast.default_title", "外设电量提醒"), titleFont).Width);
                     float maxRight = closeHitRect.Left - S(8);
                     float pillX = contentX + titleW + S(8);
                     if (pillW > 0f && pillX + pillW <= maxRight) {

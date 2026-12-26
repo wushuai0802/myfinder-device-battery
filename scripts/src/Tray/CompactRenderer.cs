@@ -1184,7 +1184,6 @@ namespace AtkBatteryTray {
                 RingHeader(g,audioCard==null?pref.HeadsetAlias:(audioCard.Title??"耳机"),audioCard==null?HeadsetSubtitle(ear):audioCard.Subtitle,audioCard==null?"headset":(audioCard.Kind??"headset"),audioCard==null?ear:null,top,dark,feedback,audioCard==null?3:200,audioCard!=null,false,batteryProgress,audioCard==null?"native:headset":null,false,0f,audioCard==null?ResolveTransportBadge(null,false,true):null);AudioControls(g,top,audio,audioCard,dark,feedback);g.Restore(clip);
             }
             if(!hideVol){RingSeparator(g,volume.Top,dark);SystemVolume(g,volume,audio,dark,feedback,false);}g.Restore(saved);
-            DrawMainPinnedCornerBadge(g,dark);
             string failure=feedback.DpiFailure??feedback.AudioFailure;
             string status=!String.IsNullOrEmpty(failure)?failure:feedback.ManualRefreshing?"正在同步…":feedback.ShowPendingHints&&feedback.PendingStage>=0?Localization.T("popup.dpi.pending","DPI 等待确认…"):feedback.ShowPendingHints&&!String.IsNullOrEmpty(feedback.PendingOutput)?Localization.T("popup.audio.output_pending","音源等待确认…"):mouse.Percent.HasValue&&!mouse.Fresh?"上次确认 "+mouse.TimeText:visible&&ear.Percent.HasValue&&!ear.Fresh?"耳机上次 "+ear.TimeText:UiState.SyncText(mouse,DateTime.UtcNow);
             float footer=volume.Bottom+VisualDesign.MainFooterGap;DrawFooterCard(g,footer,dark);DrawSync(g,status,footer,PopupPages.NativeFooterTextRight(footer),dark,!String.IsNullOrEmpty(failure),feedback);DrawFooterUtilities(g,footer,false,RectangleF.Empty,dark,feedback);DrawMore(g,footer,dark,feedback);
@@ -1489,7 +1488,7 @@ namespace AtkBatteryTray {
             Color ringAccent = richFinish ? tone : (effStyle == "none" ? palette.Accent : c1);
             Color titleFg = richFinish ? fgMain : Fg(dark);
             Color subFg = richFinish ? fgSub : Muted(dark);
-            string icon = card.Kind == "keyboard" ? "keyboard" : card.Kind == "headset" ? "headset" : card.Kind == "earbuds" ? "earbuds" : card.Kind == "mic" ? "mic" : card.Kind == "phone" ? "phone" : card.Kind == "speaker" ? "speaker" : card.Kind == "mouse" ? "mouse" : card.Kind == "gamepad" ? "gamepad" : "info";
+            string icon = (card.Id == "empty" || String.IsNullOrEmpty(card.Kind) || card.Kind == "info") ? "info" : ControlCenterTokens.SymbolForKind(card.Kind);
             if (ringStyle) {
                 var outer = VisualDesign.BatteryRingRect(card.Top);
                 if (!VisualDesign.HighContrast) {
@@ -1706,7 +1705,7 @@ namespace AtkBatteryTray {
             if(card.IsShowcase&&card.Showcase!=null)DrawShowcaseAmbientBorder(g,surface,card.Showcase,feedback,dark,active,feedback.PressedAction==action,10f,null,null,card.ShowcaseDisplay);
             var focus=surface;focus.Inflate(-2,-2);
             InteractionLayout.Paint(g,tile,tile,action,feedback,dark,false,delegate{
-                string icon=card.Kind=="keyboard"?"keyboard":card.Kind=="headset"?"headset":card.Kind=="earbuds"?"earbuds":card.Kind=="mic"?"mic":card.Kind=="phone"?"phone":card.Kind=="speaker"?"speaker":card.Kind=="mouse"?"mouse":card.Kind=="gamepad"?"gamepad":"info";
+                string icon=(card.Id=="empty"||String.IsNullOrEmpty(card.Kind)||card.Kind=="info")?"info":ControlCenterTokens.SymbolForKind(card.Kind);
                 string iconKey=card.NativeMouse?"native:mouse":card.NativeHeadset?"native:headset":card.AudioOnly?null:card.Id;
                 bool wide=tile.Width>GridLayout.TileWidth;
                 if(card.ShowcaseDisplay){
@@ -1808,7 +1807,6 @@ namespace AtkBatteryTray {
         }
         static void PaintGrid(Graphics g,BatteryReading current,BatteryReading lastGood,DpiConfig dpi,string dpiError,HeadsetReading headset,AudioReading audio,bool dark,PanelFeedback feedback,float batteryProgress) {
             var layout=GridLayout.Native(current,lastGood,dpi,headset,audio);PaintGridContent(g,layout,dpi,audio,VisualDesign.AudioCardFor(headset,audio),dark,feedback,null,batteryProgress);
-            DrawMainPinnedCornerBadge(g,dark);
             var mouse=UiState.Mouse(current,lastGood,DateTime.UtcNow);string failure=feedback.DpiFailure??feedback.AudioFailure;
             string status=failure??(feedback.ManualRefreshing?"正在同步…":feedback.ShowPendingHints&&feedback.PendingStage>=0?Localization.T("popup.dpi.pending","DPI 等待确认…"):feedback.ShowPendingHints&&!String.IsNullOrEmpty(feedback.PendingOutput)?Localization.T("popup.audio.output_pending","音源等待确认…"):mouse.Percent.HasValue&&!mouse.Fresh?"上次确认 "+mouse.TimeText:UiState.SyncText(mouse,DateTime.UtcNow));
             DrawFooterCard(g,layout.Footer,dark);DrawSync(g,status,layout.Footer,PopupPages.NativeFooterTextRight(layout.Footer),dark,!String.IsNullOrEmpty(failure),feedback);DrawFooterUtilities(g,layout.Footer,false,RectangleF.Empty,dark,feedback);DrawMore(g,layout.Footer,dark,feedback);
@@ -1822,7 +1820,7 @@ namespace AtkBatteryTray {
                 if(card.NativeMouse){subtitle=MouseSubtitle(view,owner.Dpi,owner.DpiError);RingHeader(g,card.Name,subtitle,"mouse",view,card.Top,dark,feedback,2,false,false,batteryProgress,"native:mouse",false,0f,ResolveTransportBadge(null,true,false));NativeDpiControls(g,owner.Dpi,card.Top,dark,feedback);}
                 else if(card.NativeHeadset||card.AudioOnly){RingHeader(g,card.Name,card.AudioOnly?card.Subtitle:HeadsetSubtitle(view),card.AudioOnly?(card.Kind??"headset"):"headset",view,card.Top,dark,feedback,card.AudioOnly?200:3,card.AudioOnly,false,batteryProgress,card.NativeHeadset?"native:headset":null,false,0f,card.NativeHeadset?ResolveTransportBadge(null,false,true):null);AudioControls(g,card.Top,owner.Audio,card.AudioOnly?UiState.AudioCard(owner.Audio,DeviceSettings.Current,owner.Headset,owner.WirelessDevices):null,dark,feedback);}
                 else if(card.ShowcaseAudio){
-                    string sIcon=card.Kind=="keyboard"?"keyboard":card.Kind=="headset"?"headset":card.Kind=="earbuds"?"earbuds":card.Kind=="mic"?"mic":card.Kind=="phone"?"phone":card.Kind=="speaker"?"speaker":card.Kind=="mouse"?"mouse":card.Kind=="gamepad"?"gamepad":"info";
+                    string sIcon=(String.IsNullOrEmpty(card.Kind)||card.Kind=="info")?"info":ControlCenterTokens.SymbolForKind(card.Kind);
                     var cardBox=new RectangleF(5f,card.Top+3f,VisualDesign.PanelWidth-10f,card.Height-6f);
                     DrawShowcaseAmbientBorder(g,cardBox,card.Showcase,feedback,dark,feedback.HoverAction==1000+index,feedback.PressedAction==1000+index,10f);
                     RingHeader(g,card.Name,card.Subtitle??"音频控制",sIcon,null,card.Top,dark,feedback,1000+index,true,false,batteryProgress,card.Id,true,28f);
@@ -1836,14 +1834,13 @@ namespace AtkBatteryTray {
                 else {
                     if(subtitle==null)subtitle=WirelessLayout.Subtitle(card.Device,view);
                     if(WirelessLayout.DpiStageCount(card.Device)>0)subtitle=WirelessLayout.DpiSubtitle(card.Device,owner.DesiredWirelessDpi(card.Id,card.Device.Dpi.TargetToken),owner.WirelessDpiFailure(card.Id,card.Device.Dpi.TargetToken)??card.Device.Dpi.Error);
-                    string icon=card.Kind=="keyboard"?"keyboard":card.Kind=="headset"?"headset":card.Kind=="earbuds"?"earbuds":card.Kind=="phone"?"phone":card.Kind=="speaker"?"speaker":card.Kind=="mouse"?"mouse":card.Kind=="gamepad"?"gamepad":"info";
+                    string icon=(String.IsNullOrEmpty(card.Kind)||card.Kind=="info")?"info":ControlCenterTokens.SymbolForKind(card.Kind);
                     RingHeader(g,card.Name,subtitle,icon,view,card.Top,dark,feedback,1000+index,false,RingSleeping(card.Device),batteryProgress,card.Id,false,0f,ResolveTransportBadge(card.Device,false,false));WirelessDpiControls(g,owner,card,index,dark,feedback);
                 }
             }
             if(layout.HasVolume){if(layout.Cards.Count==0||!HasFramedShowcaseBorder(layout.Cards[layout.Cards.Count-1],feedback.ActiveSupporterBadge))RingSeparator(g,layout.VolumeTop,dark);SystemVolume(g,layout.VolumeRect,owner.Audio,dark,feedback,false);}
             if(layout.InlineApps){RingSeparator(g,layout.InlineAppsTop,dark);InlineAppVolume(g,owner,layout,dark,feedback);}
             g.Restore(saved);
-            DrawMainPinnedCornerBadge(g,dark);
             if(layout.HasSupporterStrip)DrawSupporterStrip(g,layout,dark,feedback);
             WirelessFooter(g,owner,layout,dark,feedback);
         }
@@ -1944,7 +1941,6 @@ namespace AtkBatteryTray {
             float cardBottom=mouseHeight+VisualDesign.SecondCardStep*progress;
             var volume=hideVol?new RectangleF(0,cardBottom,panelWidth,0):new RectangleF(0,cardBottom+VisualDesign.CardGap,panelWidth,VisualDesign.CurrentSystemVolumeHeight);
             if(!hideVol)SystemVolume(g,volume,audio,dark,feedback);
-            DrawMainPinnedCornerBadge(g,dark);
             float footer=hideVol?cardBottom:volume.Bottom;string status;
             string failure=feedback==null?null:feedback.DpiFailure??feedback.AudioFailure;
             if(!String.IsNullOrEmpty(failure))status=failure;
@@ -1977,7 +1973,7 @@ namespace AtkBatteryTray {
                 }else if(card.ShowcaseAudio) {
                     int index=layout.All.IndexOf(card);
                     DrawPanelCard(g,card.Top,card.Height,dark,null);
-                    string sIcon=card.Kind=="keyboard"?"keyboard":card.Kind=="headset"?"headset":card.Kind=="earbuds"?"earbuds":card.Kind=="mic"?"mic":card.Kind=="phone"?"phone":card.Kind=="speaker"?"speaker":card.Kind=="mouse"?"mouse":card.Kind=="gamepad"?"gamepad":"info";
+                    string sIcon=(String.IsNullOrEmpty(card.Kind)||card.Kind=="info")?"info":ControlCenterTokens.SymbolForKind(card.Kind);
                     Header(g,card.Name,card.Subtitle??"音频控制",sIcon,card.Top,card.Height,dark,feedback,1000+index,true,card.Id);
                     bool sMuted=card.Subtitle!=null&&card.Subtitle.Contains("已静音");
                     DrawMiniAudioWaveform(g,new RectangleF(VisualDesign.PanelWidth-34f,card.Top+VisualDesign.HeaderHeight/2f-7f,22f,14f),LookupShowcasePeak(card,feedback),sMuted,ThemePalette.Current(dark).Accent,dark,feedback.AmbientPhase);
@@ -1993,7 +1989,7 @@ namespace AtkBatteryTray {
                     int[] effectiveStages=WirelessLayout.EffectiveDpiStages(card.Device);
                     int dpiCount=effectiveStages.Length;
                     if(dpiCount>0)subtitle=WirelessLayout.DpiSubtitle(card.Device,owner.DesiredWirelessDpi(card.Id,card.Device.Dpi.TargetToken),owner.WirelessDpiFailure(card.Id,card.Device.Dpi.TargetToken)??card.Device.Dpi.Error);
-                    string icon=card.Kind=="keyboard"?"keyboard":card.Kind=="headset"?"headset":card.Kind=="earbuds"?"earbuds":card.Kind=="phone"?"phone":card.Kind=="speaker"?"speaker":card.Kind=="mouse"?"mouse":card.Kind=="gamepad"?"gamepad":"info";
+                    string icon=(String.IsNullOrEmpty(card.Kind)||card.Kind=="info")?"info":ControlCenterTokens.SymbolForKind(card.Kind);
                     Header(g,card.Name,subtitle,icon,card.Top,card.Height,dark,feedback,1000+index,false,card.Id,ResolveTransportBadge(card.Device,false,false));Meter(g,card.Battery,card.Top,card.Height,dark,feedback,2000+index,batteryProgress);
                     if(dpiCount>0) {
                         var dpi=card.Device.Dpi;bool enabled=owner.CanSetWirelessDpi(card.Id,dpi.TargetToken);int? pending=owner.DesiredWirelessDpi(card.Id,dpi.TargetToken);bool confirmed=WirelessLayout.DpiFresh(card.Device)&&String.IsNullOrEmpty(owner.WirelessDpiFailure(card.Id,dpi.TargetToken));
@@ -2036,26 +2032,24 @@ namespace AtkBatteryTray {
             }
             if(includeReaderNotice)RingSeparator(g,top+VisualDesign.FooterHeight,dark);
         }
-        static void DrawMainPinnedCornerBadge(Graphics g,bool dark) {
-            if(InteractionLayout.Measuring)return;
-            if(!PopupHostBridge.IsActivePopupPinned())return;
-            var hot=PopupPages.MainHeaderPinHotspot();
-            var palette=ThemePalette.Current(dark);
-            if(!VisualDesign.HighContrast)Fill(g,hot,Color.FromArgb(dark?48:28,palette.Accent),6f);
-            else Outline(g,hot,palette.Accent,1f);
-            DrawSymbol(g,"pin-filled",VisualDesign.CenteredRect(hot,11f,11f),palette.Accent);
-        }
         static void DrawFooterUtilities(Graphics g,float top,bool paged,RectangleF compactSupporterRect,bool dark,PanelFeedback feedback) {
             if(feedback!=null)PopupHostBridge.RecordFocus(feedback.KeyboardFocus);
             var palette=ThemePalette.Current(dark);
             var pinRect=PopupPages.FooterPinRect(top,paged,compactSupporterRect);
             if(pinRect.Width>0f){
                 bool pinned=PopupHostBridge.IsActivePopupPinned();
-                bool active=feedback!=null&&(feedback.HoverAction==PopupPages.PinToggleActionId||feedback.PressedAction==PopupPages.PinToggleActionId);
-                if(pinned&&!VisualDesign.HighContrast){
-                    Fill(g,pinRect,Color.FromArgb(dark?52:30,palette.Accent),7f);
-                    using(var p=VisualDesign.RoundRect(pinRect.X+0.5f,pinRect.Y+0.5f,pinRect.Width-1f,pinRect.Height-1f,7f))
-                    using(var pen=new Pen(Color.FromArgb(dark?130:95,palette.Accent),1f))g.DrawPath(pen,p);
+                bool active=feedback!=null&&(feedback.HoverAction==PopupPages.PinToggleActionId||feedback.PressedAction==PopupPages.PinToggleActionId||feedback.KeyboardFocus==PopupPages.PinToggleActionId);
+                if(pinned){
+                    if(VisualDesign.HighContrast){
+                        Outline(g,pinRect,palette.Accent,1.5f);
+                    }else{
+                        var haloRect=new RectangleF(pinRect.X-1f,pinRect.Y-1f,pinRect.Width+2f,pinRect.Height+2f);
+                        using(var hp=VisualDesign.RoundRect(haloRect.X,haloRect.Y,haloRect.Width,haloRect.Height,8f))
+                        using(var hpen=new Pen(Color.FromArgb(dark?38:24,palette.Accent),1.5f))g.DrawPath(hpen,hp);
+                        Fill(g,pinRect,Color.FromArgb(active?(dark?78:48):(dark?58:36),palette.Accent),7f);
+                        using(var p=VisualDesign.RoundRect(pinRect.X+0.5f,pinRect.Y+0.5f,pinRect.Width-1f,pinRect.Height-1f,7f))
+                        using(var pen=new Pen(Color.FromArgb(dark?175:135,palette.Accent),1.2f))g.DrawPath(pen,p);
+                    }
                 }
                 FooterButton(g,pinRect,top,pinned?"pin-filled":"pin",PopupPages.PinToggleActionId,feedback,dark,pinned?palette.Accent:(active?Fg(dark):Muted(dark)));
             }

@@ -2604,6 +2604,7 @@ namespace AtkBatteryTray {
         readonly Bitmap source;
         readonly ReceiptRedactionState state;
         readonly ReceiptRedactionCanvas canvas;
+        readonly Label hint;
         readonly ThemedButton undoBtn;
         readonly ThemedButton resetBtn;
         readonly ThemedButton applyBtn;
@@ -2618,9 +2619,22 @@ namespace AtkBatteryTray {
             ClientSize = new Size(760, 600);
             Padding = new Padding(16);
 
-            var hint = Caption(Localization.T("claim.redact.hint", "按住鼠标左键拖动框选订单号、交易单号或手机号，松开即覆盖深色遮罩；遮罩会直接烧录进上传的图片，可随时撤销或重置。"), false, true);
+            var root = new TableLayoutPanel {
+                Dock = DockStyle.Fill,
+                ColumnCount = 1,
+                RowCount = 3,
+                Padding = Padding.Empty,
+                Margin = Padding.Empty,
+                BackColor = Theme.Card
+            };
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+            hint = Caption(Localization.T("claim.redact.hint", "按住鼠标左键拖动框选订单号、交易单号或手机号，松开即覆盖深色遮罩；遮罩会直接烧录进上传的图片，可随时撤销或重置。"), false, true);
             hint.Name = "ReceiptRedactionHint";
-            hint.Dock = DockStyle.Top;
+            hint.Dock = DockStyle.Fill;
             hint.AutoSize = true;
             hint.MaximumSize = new Size(720, 0);
             hint.Margin = new Padding(0, 0, 0, 8);
@@ -2628,15 +2642,18 @@ namespace AtkBatteryTray {
             canvas = new ReceiptRedactionCanvas(source, state) {
                 Dock = DockStyle.Fill,
                 BackColor = Theme.Card,
-                ForeColor = Theme.Foreground
+                ForeColor = Theme.Foreground,
+                Margin = Padding.Empty
             };
 
             var buttons = new FlowLayoutPanel {
                 Name = "ReceiptRedactionButtons",
-                Dock = DockStyle.Bottom,
+                Dock = DockStyle.Fill,
                 AutoSize = true,
+                WrapContents = false,
                 FlowDirection = FlowDirection.RightToLeft,
                 Padding = new Padding(0, 10, 0, 0),
+                Margin = Padding.Empty,
                 BackColor = Theme.Card
             };
             var cancelBtn = new ThemedButton(Theme) { Name = "ReceiptRedactionCancel", Text = Localization.T("claim.redact.cancel", "取消"), AutoSize = true, DialogResult = DialogResult.Cancel };
@@ -2651,12 +2668,25 @@ namespace AtkBatteryTray {
             buttons.Controls.Add(undoBtn);
 
             canvas.MasksChanged += delegate { UpdateButtons(); };
-            Controls.Add(hint);
-            Controls.Add(buttons);
-            Controls.Add(canvas);
-            canvas.BringToFront();
+            root.Controls.Add(hint, 0, 0);
+            root.Controls.Add(canvas, 0, 1);
+            root.Controls.Add(buttons, 0, 2);
+            Controls.Add(root);
             AcceptButton = applyBtn;
             CancelButton = cancelBtn;
+            ConfigureLayout(root, buttons, delegate(int width) {
+                int safeW = Math.Max(260, width);
+                hint.MaximumSize = new Size(safeW, 0);
+                return hint.GetPreferredSize(new Size(safeW, 0)).Height + hint.Margin.Vertical + (int)Math.Round(220f * Math.Max(1f, DialogDpi.Scale(this)));
+            });
+        }
+
+        protected override void OnDpiScaled(float scale) {
+            base.OnDpiScaled(scale);
+            if (hint != null && !hint.IsDisposed) {
+                float sc = Math.Max(1f, Math.Min(5f, scale));
+                hint.MaximumSize = new Size(Math.Max(320, (int)Math.Round(720f * sc)), 0);
+            }
         }
 
         internal ReceiptRedactionState State { get { return state; } }

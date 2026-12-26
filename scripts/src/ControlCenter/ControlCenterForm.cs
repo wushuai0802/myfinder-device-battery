@@ -137,11 +137,13 @@ namespace AtkBatteryTray {
             pageTransitionOverlay.InteractionInterrupted += delegate { EndPageSlideAnimation(); };
             innerHost.ViewportScrolled += delegate {
                 if (IsDisposed || Disposing || closing) return;
+                CloseInlineDpiPopup();
                 SyncPageViewportLayout();
                 overlayScrollBar.PokeVisible();
             };
             pageViewport.Resize += delegate {
                 if (IsDisposed || Disposing || closing) return;
+                CloseInlineDpiPopup();
                 SyncPageViewportLayout();
             };
             pageHost.MouseDown += delegate { if (globalSearchExpanded) CollapseGlobalSearch(); };
@@ -167,12 +169,18 @@ namespace AtkBatteryTray {
             LayoutToast();
             Resize += delegate {
                 if (IsDisposed || Disposing || closing) return;
+                CloseInlineDpiPopup();
                 EndPageSlideAnimation();
                 LayoutGlobalSearch();
                 LayoutToast();
             };
+            LocationChanged += delegate {
+                if (IsDisposed || Disposing || closing) return;
+                CloseInlineDpiPopup();
+            };
             Deactivate += delegate {
                 if (IsDisposed || Disposing || closing) return;
+                CloseInlineDpiPopup();
                 if (capturingHotkeySlot != null) StopHotkeyCapture(true);
                 if (globalSearchExpanded) CollapseGlobalSearch();
             };
@@ -684,6 +692,12 @@ namespace AtkBatteryTray {
                     }
                 }
                 CompactRenderer.Fill(g, rect, fill, radius);
+                if (globalSearchInput != null && !globalSearchInput.IsDisposed && globalSearchInput.Visible) {
+                    Color opaqueInputFill = Color.FromArgb(255, fill.R, fill.G, fill.B);
+                    if (globalSearchInput.BackColor != opaqueInputFill) {
+                        globalSearchInput.BackColor = opaqueInputFill;
+                    }
+                }
                 using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius))
                 using (var pen = new Pen(border, 1f + 0.35f * et)) g.DrawPath(pen, path);
 
@@ -1449,6 +1463,7 @@ namespace AtkBatteryTray {
             bool changed = currentPage != page;
             pendingPageSwitchEpoch++;
             int switchEpoch = pendingPageSwitchEpoch;
+            CloseInlineDpiPopup();
             StopHotkeyCapture(false);
             Bitmap oldSnap = null;
             bool playFloatSettle = changed && IsHandleCreated && Visible && Opacity > 0.01
@@ -1551,7 +1566,7 @@ namespace AtkBatteryTray {
 
         bool IsPointerButtonHeld() {
             if (PointerPressedReader != null) return PointerPressedReader();
-            return Visible && IsHandleCreated && ContainsFocus && ((Control.MouseButtons & MouseButtons.Left) != 0);
+            return Visible && Opacity > 0.01 && IsHandleCreated && ContainsFocus && ((Control.MouseButtons & MouseButtons.Left) != 0) && (Capture || Bounds.Contains(Cursor.Position));
         }
 
         bool ShouldDeferDataRefresh() {
@@ -1772,6 +1787,14 @@ namespace AtkBatteryTray {
 
         internal void ShowExternalNotice(string text) {
             ShowNotice(text);
+        }
+
+        internal void ShowToast(string text) {
+            ShowNotice(text, ControlCenterToast.InferTone(text));
+        }
+
+        internal void ShowToast(string text, ControlCenterToastTone tone) {
+            ShowNotice(text, tone);
         }
 
         internal void ShowNotice(string text) {

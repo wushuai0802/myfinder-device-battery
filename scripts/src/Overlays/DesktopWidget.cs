@@ -1384,20 +1384,29 @@ namespace AtkBatteryTray {
                     }
 
                     float nameW = Math.Max(16f, rowRect.Width - (charging ? 114 : 104));
-                    CompactRenderer.DrawLabel(g, e.Name, new RectangleF(tile.Right + 8, rowRect.Y + 5, nameW, 18), 12.5f, true, palette.Foreground, StringAlignment.Near);
-                    CompactRenderer.DrawLabel(g, e.Subtitle ?? "", new RectangleF(tile.Right + 8, rowRect.Y + 23, nameW, 16), 10.5f, charging, charging ? boltColor : palette.Muted, StringAlignment.Near);
+                    bool largeRow = VisualDesign.LargeFont;
+                    float nameFontPx = largeRow ? 13.5f : 12.5f;
+                    float subFontPx = largeRow ? 11.5f : 10.5f;
+                    float nameY = rowRect.Y + (largeRow ? 6f : 5f);
+                    float nameH = largeRow ? 20f : 18f;
+                    float subY = rowRect.Y + (largeRow ? 26f : 23f);
+                    float subH = largeRow ? 18f : 16f;
+                    CompactRenderer.DrawLabel(g, e.Name, new RectangleF(tile.Right + 8, nameY, nameW, nameH), nameFontPx, true, palette.Foreground, StringAlignment.Near);
+                    CompactRenderer.DrawLabel(g, e.Subtitle ?? "", new RectangleF(tile.Right + 8, subY, nameW, subH), subFontPx, charging, charging ? boltColor : palette.Muted, StringAlignment.Near);
 
                     string pct = e.Percent.HasValue ? e.Percent.Value + "%" : "—";
+                    float pctY = rowRect.Y + (largeRow ? 6f : 5f);
+                    float pctH = largeRow ? 21f : 19f;
                     if (charging) {
-                        float pctW = pct.Length >= 4 ? 38f : (pct.Length == 3 ? 31f : 23f);
-                        MicroAnimationEngine.DrawFlatBolt(g, rowRect.Right - 8 - pctW - 5.5f, rowRect.Y + 14f, 9.5f, boltColor);
+                        float pctW = pct.Length >= 4 ? (largeRow ? 42f : 38f) : (pct.Length == 3 ? (largeRow ? 34f : 31f) : (largeRow ? 26f : 23f));
+                        MicroAnimationEngine.DrawFlatBolt(g, rowRect.Right - 8 - pctW - 5.5f, rowRect.Y + (largeRow ? 16.5f : 14f), 9.5f, boltColor);
                     }
                     if (flatStyle == "matrix") {
-                        MicroAnimationEngine.DrawMonospaceLabel(g, pct, new RectangleF(rowRect.Right - 62, rowRect.Y + 5, 54, 19), 13.5f, true, pctColor, StringAlignment.Far);
+                        MicroAnimationEngine.DrawMonospaceLabel(g, pct, new RectangleF(rowRect.Right - 64, pctY, 56, pctH), largeRow ? 14.5f : 13.5f, true, pctColor, StringAlignment.Far);
                     } else {
-                        CompactRenderer.DrawLabel(g, pct, new RectangleF(rowRect.Right - 62, rowRect.Y + 5, 54, 19), 14f, true, pctColor, StringAlignment.Far);
+                        CompactRenderer.DrawLabel(g, pct, new RectangleF(rowRect.Right - 64, pctY, 56, pctH), largeRow ? 15f : 14f, true, pctColor, StringAlignment.Far);
                     }
-                    var bar = new RectangleF(rowRect.Right - 54, rowRect.Y + 29, 46, flatStyle == "matrix" ? 4f : 2.5f);
+                    var bar = new RectangleF(rowRect.Right - 54, rowRect.Y + (largeRow ? 32.5f : 29f), 46, flatStyle == "matrix" ? 4f : 2.5f);
                     if (flatStyle == "matrix") {
                         bool flowTicks = charging && hasMicroEv && evKind == DesktopWidgetMicroAnimKind.ChargingStarted;
                         MicroAnimationEngine.DrawPrecisionTicks(g, bar.X, bar.Y, bar.Width, bar.Height, e.Percent ?? 0, 8, level, flatPal.Track, flowTicks, animNowMs, 1f);
@@ -1548,6 +1557,16 @@ namespace AtkBatteryTray {
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern short GetAsyncKeyState(int vKey);
 
+        static class ExpandedFocusNative {
+            [DllImport("user32.dll")]
+            [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+            internal static extern IntPtr GetForegroundWindow();
+        }
+
+        const int VK_LBUTTON = 0x01;
+        const int VK_RBUTTON = 0x02;
+        const int VK_ESCAPE = 0x1B;
+
         [DllImport("user32.dll", SetLastError = true)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
@@ -1592,6 +1611,11 @@ namespace AtkBatteryTray {
         int startupSettleStep;
 
         bool expanded, hovered, dragging, dragMoved, disposed;
+        bool sceneSuppressed;
+        IntPtr expandedInitialForeground;
+        bool expandedSawMouseReleased;
+        bool expandedSawEscReleased;
+        ExpandedDismissMessageFilter expandedFilter;
         bool isFullscreenFrozen;
         readonly SpringChannel micMutePressDepth = new SpringChannel(0f, SpringParams.BraunDetent);
         bool autoHiddenOnEdge;
@@ -1647,6 +1671,7 @@ namespace AtkBatteryTray {
             watchTimer.Tick += delegate { EvaluateDisplayState(); };
             hoverWatchTimer.Tick += delegate {
                 EvaluateClickThroughTick(IsCtrlAltHeld() && IsPointNearWidget(Cursor.Position, 10));
+                EvaluateExpandedDismissTick();
                 EvaluateEdgeAutoHideTick(Cursor.Position, DateTime.UtcNow);
             };
             backdropSettleTimer.Tick += delegate {
@@ -1743,12 +1768,96 @@ namespace AtkBatteryTray {
             return hit.Contains(screenPoint);
         }
 
+        sealed class ExpandedDismissMessageFilter : IMessageFilter {
+            readonly DesktopWidgetForm host;
+            internal ExpandedDismissMessageFilter(DesktopWidgetForm host) { this.host = host; }
+            public bool PreFilterMessage(ref Message m) {
+                if (host == null || host.disposed || host.IsDisposed || !host.expanded || host.dragging || host.menu.Visible) return false;
+                if (m.Msg == 0x0100 && ((int)(m.WParam.ToInt64() & 0xFFFF)) == VK_ESCAPE) {
+                    host.CollapseExpanded();
+                    return true;
+                }
+                if ((m.Msg == 0x0201 || m.Msg == 0x0204 || m.Msg == 0x00A1 || m.Msg == 0x00A4) && (!host.IsHandleCreated || m.HWnd != host.Handle)) {
+                    if (!host.IsPointNearWidget(Cursor.Position, 2)) {
+                        host.CollapseExpanded();
+                    }
+                }
+                return false;
+            }
+        }
+
+        void EnsureExpandedFilter(bool active) {
+            if (active && !disposed && !IsDisposed) {
+                if (expandedFilter == null) {
+                    expandedFilter = new ExpandedDismissMessageFilter(this);
+                    try { Application.AddMessageFilter(expandedFilter); }
+                    catch (Exception ex) { SafeDiagnostic.Transition("desktop_widget", "add_filter:" + ex.GetType().Name); }
+                }
+            } else if (expandedFilter != null) {
+                try { Application.RemoveMessageFilter(expandedFilter); }
+                catch (Exception ex) { SafeDiagnostic.Transition("desktop_widget", "rem_filter:" + ex.GetType().Name); }
+                expandedFilter = null;
+            }
+        }
+
+        void BeginExpandedWatch() {
+            expandedInitialForeground = ExpandedFocusNative.GetForegroundWindow();
+            bool mouseDown = ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) || ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0);
+            expandedSawMouseReleased = !mouseDown;
+            expandedSawEscReleased = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) == 0;
+            EnsureExpandedFilter(true);
+            SyncHoverWatch();
+        }
+
+        void EvaluateExpandedDismissTick() {
+            if (disposed || IsDisposed || !expanded || dragging || menu.Visible) return;
+            bool escDown = (GetAsyncKeyState(VK_ESCAPE) & 0x8000) != 0;
+            if (!escDown) expandedSawEscReleased = true;
+            else if (expandedSawEscReleased) {
+                CollapseExpanded();
+                return;
+            }
+            bool mouseDown = ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0) || ((GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0);
+            if (!mouseDown) {
+                expandedSawMouseReleased = true;
+            } else if (expandedSawMouseReleased && !IsPointNearWidget(Cursor.Position, 4)) {
+                CollapseExpanded();
+                return;
+            }
+            IntPtr curFg = ExpandedFocusNative.GetForegroundWindow();
+            if (curFg != IntPtr.Zero && (!IsHandleCreated || curFg != Handle)) {
+                if (expandedInitialForeground == IntPtr.Zero) {
+                    expandedInitialForeground = curFg;
+                } else if (curFg != expandedInitialForeground) {
+                    CollapseExpanded();
+                }
+            }
+        }
+
+        internal void SetSceneSuppressed(bool suppressed) {
+            sceneSuppressed = suppressed;
+            if (suppressed) {
+                EnsureExpandedFilter(false);
+                expanded = false;
+                hoverHit = DesktopWidgetExpandedHit.Empty;
+                StopAnimation();
+                StopMicroAnimation();
+                if (Visible) Hide();
+                SyncHoverWatch();
+            }
+        }
+
         void SyncHoverWatch() {
             if (disposed || IsDisposed) return;
+            if (sceneSuppressed) {
+                if (hoverWatchTimer.Enabled) hoverWatchTimer.Stop();
+                return;
+            }
             var cfg = DeviceSettings.Current.DesktopWidget;
             bool shouldWatchEdge = cfg != null && cfg.AutoHideOnEdge && !cfg.ClickThrough && DesktopWidgetGeometry.NormalizeEdge(cfg.DockEdge) != "none" && !autoHiddenOnEdge && !dragging;
             bool shouldWatchClickThrough = cfg != null && cfg.ClickThrough && !dragging;
-            bool shouldWatch = shouldWatchEdge || shouldWatchClickThrough;
+            bool shouldWatchExpanded = expanded && !dragging;
+            bool shouldWatch = shouldWatchEdge || shouldWatchClickThrough || shouldWatchExpanded;
             if (shouldWatch) {
                 if (!hoverWatchTimer.Enabled) hoverWatchTimer.Start();
             } else {
@@ -2501,6 +2610,10 @@ namespace AtkBatteryTray {
 
         void EvaluateDisplayState(bool initialEvaluation = false) {
             if (disposed || IsDisposed || dragging) return;
+            if (sceneSuppressed) {
+                if (Visible) Hide();
+                return;
+            }
             var cfg = DeviceSettings.Current.DesktopWidget;
             var screen = ResolveTargetScreen(cfg);
             var snap = DesktopDisplayWatch.Capture(screen);
@@ -2555,7 +2668,7 @@ namespace AtkBatteryTray {
 
         internal void RenderNow(bool force) {
             if (disposed || IsDisposed || !IsHandleCreated) return;
-            if (visibilityMode == WidgetVisibilityMode.Hidden) return;
+            if (sceneSuppressed || visibilityMode == WidgetVisibilityMode.Hidden) return;
 
             DesktopWidgetSettings cfg; bool dark, hiddenTab, stripMode; ThemePalette palette; Rectangle workArea; Size targetLogical; Point physPos; byte alpha;
             ComputeTargetState(out cfg, out dark, out palette, out hiddenTab, out stripMode, out workArea, out targetLogical, out physPos, out alpha);
@@ -2576,16 +2689,21 @@ namespace AtkBatteryTray {
 
             string sig = BuildRenderSignature(cfg, dark, hiddenTab, stripMode, physPos, physSize);
             if (!force && sig == lastRenderSignature) return;
-            lastRenderSignature = sig;
 
             // UpdateLayeredWindow atomically commits physical position, size and alpha.
             // Avoid redundant WinForms Location/Size writes that can trigger double-DPI scaling.
+            // Only update signature, bounds, and committed state when Commit() returns true (Astra P1-21).
             string semMode = DeviceSettings.Current != null ? DeviceSettings.Current.BatterySemanticColorMode : "neutral";
             long nowMs = microAnimClock.ElapsedMilliseconds;
             var animState = microAnim.HasActive ? microAnim : null;
-            surface.Commit(Handle, physPos, targetLogical, currentDpiScale, alpha, delegate(Graphics g, SizeF sz) {
+            bool committed = surface.Commit(Handle, physPos, targetLogical, currentDpiScale, alpha, delegate(Graphics g, SizeF sz) {
                 DesktopWidgetRenderer.Paint(g, sz, cachedEntries, palette, dark, cfg, expanded, stripMode, hiddenTab, cachedAudio, hoverHit, tempUnlockActive, currentBackdrop, semMode, animState, nowMs, micMutePressDepth.Value * 1.8f);
             });
+            if (!committed) {
+                lastRenderSignature = null;
+                return;
+            }
+            lastRenderSignature = sig;
             logicalSize = targetLogical;
             currentPhysicalPos = physPos;
             currentAlpha = alpha;
@@ -2836,6 +2954,7 @@ namespace AtkBatteryTray {
 
         void CollapseExpanded() {
             ClearWidgetTip();
+            EnsureExpandedFilter(false);
             expanded = false;
             hoverHit = DesktopWidgetExpandedHit.Empty;
             lastCursorInsideUtc = DateTime.UtcNow;
@@ -2851,6 +2970,7 @@ namespace AtkBatteryTray {
                 expanded = true;
                 autoHiddenOnEdge = false;
                 SyncClickThroughStyle();
+                BeginExpandedWatch();
                 TransitionToCurrentState(270, true, 1.35);
                 return;
             }
@@ -2897,9 +3017,19 @@ namespace AtkBatteryTray {
                     owner.RefreshBattery(true);
                     return;
                 case DesktopWidgetExpandedHitKind.ControlCenter:
-                case DesktopWidgetExpandedHitKind.DeviceRow:
                     CollapseExpanded();
                     owner.ShowControlCenter(ControlCenterPage.Devices);
+                    return;
+                case DesktopWidgetExpandedHitKind.DeviceRow:
+                    string targetDeviceId = (cachedEntries != null && hit.RowIndex >= 0 && hit.RowIndex < cachedEntries.Count && cachedEntries[hit.RowIndex] != null)
+                        ? cachedEntries[hit.RowIndex].Id
+                        : null;
+                    CollapseExpanded();
+                    if (!String.IsNullOrEmpty(targetDeviceId)) {
+                        owner.ShowControlCenterForDevice(ControlCenterPage.Devices, targetDeviceId);
+                    } else {
+                        owner.ShowControlCenter(ControlCenterPage.Devices);
+                    }
                     return;
                 default:
                     CollapseExpanded();
@@ -2911,6 +3041,7 @@ namespace AtkBatteryTray {
             if (disposed) return;
             disposed = true;
             if (disposing) {
+                EnsureExpandedFilter(false);
                 StopAnimation();
                 watchTimer.Stop();
                 watchTimer.Dispose();
@@ -2947,14 +3078,20 @@ namespace AtkBatteryTray {
             if (disposed || sceneSuppressed == suppressed) return;
             sceneSuppressed = suppressed;
             if (suppressed) {
-                if (active != null && !active.IsDisposed && active.Visible) {
-                    active.Hide();
+                if (active != null && !active.IsDisposed) {
+                    active.SetSceneSuppressed(true);
                 }
             } else {
+                if (active != null && !active.IsDisposed) {
+                    active.SetSceneSuppressed(false);
+                }
                 ApplySettings();
-                if (active != null && !active.IsDisposed && active.CurrentVisibilityMode != WidgetVisibilityMode.Hidden && !active.Visible) {
-                    active.RenderNow(true);
-                    active.Show();
+                if (active != null && !active.IsDisposed) {
+                    active.SetSceneSuppressed(false);
+                    if (active.CurrentVisibilityMode != WidgetVisibilityMode.Hidden && !active.Visible) {
+                        active.RenderNow(true);
+                        active.Show();
+                    }
                 }
             }
         }
@@ -2967,7 +3104,7 @@ namespace AtkBatteryTray {
                 return;
             }
             if (sceneSuppressed) {
-                if (active != null && !active.IsDisposed && active.Visible) active.Hide();
+                if (active != null && !active.IsDisposed) active.SetSceneSuppressed(true);
                 return;
             }
             if (active == null || active.IsDisposed) {

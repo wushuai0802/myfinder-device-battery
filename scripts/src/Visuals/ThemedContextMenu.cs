@@ -429,14 +429,37 @@ namespace AtkBatteryTray {
                 var state = g.Save();
                 try {
                     g.SmoothingMode = SmoothingMode.AntiAlias;
-                    float cx = Math.Max(16f, menuW - 16f - e.Item.Bounds.X);
-                    float cy = e.Item.Height / 2f;
+                    float cy = e.ArrowRectangle.Height > 0 ? (e.ArrowRectangle.Top + e.ArrowRectangle.Height / 2f) : (e.Item.Height / 2f);
                     using (var pen = new Pen(fg, 1.5f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) {
-                        g.DrawLines(pen, new[] {
-                            new PointF(cx - 2.2f, cy - 3.6f),
-                            new PointF(cx + 1.8f, cy),
-                            new PointF(cx - 2.2f, cy + 3.6f)
-                        });
+                        if (e.Direction == ArrowDirection.Up) {
+                            float cx = e.ArrowRectangle.Width > 0 ? (e.ArrowRectangle.Left + e.ArrowRectangle.Width / 2f) : (e.Item.Width / 2f);
+                            g.DrawLines(pen, new[] {
+                                new PointF(cx - 3.6f, cy + 1.8f),
+                                new PointF(cx, cy - 2.0f),
+                                new PointF(cx + 3.6f, cy + 1.8f)
+                            });
+                        } else if (e.Direction == ArrowDirection.Down) {
+                            float cx = e.ArrowRectangle.Width > 0 ? (e.ArrowRectangle.Left + e.ArrowRectangle.Width / 2f) : (e.Item.Width / 2f);
+                            g.DrawLines(pen, new[] {
+                                new PointF(cx - 3.6f, cy - 1.8f),
+                                new PointF(cx, cy + 2.0f),
+                                new PointF(cx + 3.6f, cy - 1.8f)
+                            });
+                        } else if (e.Direction == ArrowDirection.Left) {
+                            float cx = e.ArrowRectangle.Width > 0 ? (e.ArrowRectangle.Left + e.ArrowRectangle.Width / 2f) : 14f;
+                            g.DrawLines(pen, new[] {
+                                new PointF(cx + 2.0f, cy - 3.6f),
+                                new PointF(cx - 2.0f, cy),
+                                new PointF(cx + 2.0f, cy + 3.6f)
+                            });
+                        } else {
+                            float cx = Math.Max(16f, menuW - 16f - e.Item.Bounds.X);
+                            g.DrawLines(pen, new[] {
+                                new PointF(cx - 2.2f, cy - 3.6f),
+                                new PointF(cx + 1.8f, cy),
+                                new PointF(cx - 2.2f, cy + 3.6f)
+                            });
+                        }
                     }
                 } finally {
                     g.Restore(state);
