@@ -1,4 +1,4 @@
-"""Security & schema validator for community declarative device families and Schema v1.2 skins.
+"""Security & schema validator for community declarative device families and Schema v1.0-v1.3 skins.
 
 Enforces two-track community contribution guardrails:
 1. Declarative device families (read-only HID specs):
@@ -7,9 +7,10 @@ Enforces two-track community contribution guardrails:
    - Rejects duplicate (VID:PID, interface, productString) collisions within or across families.
    - Enforces rate-gate / polling interval floors (forbids high-frequency active probing).
    - Validates full structure against engine/families/spec.py parse_family().
-2. Community Schema v1.2 desktop skins:
+2. Community Schema v1.0-v1.3 desktop skins:
    - Strict field allowlist aligned with plugins/transparent-skin-widget/skins/skin.schema.json.
    - Rejects <script>, javascript:, http://, https://, file://, path traversal, eval, or executable fields.
+   - Accepts v1.3 fields and tokens only when schemaVersion is "1.3"; older versions keep their own rules.
    - Validates required metadata, unique skin IDs, legal color/token syntax, and canvas/layout bounds.
 
 Usage:
@@ -165,7 +166,7 @@ AUDITED_ACTIVE_FAMILY_FINGERPRINTS: dict[str, str] = {
     "xiberia_k03s_c001": "82714d91d2b5f391b52bc1890b2ff9d1821c5b1026a5f28c9f45bfcb7e485592",
 }
 
-# Schema v1.2 strict allowlists (derived from plugins/transparent-skin-widget/skins/skin.schema.json)
+# Schema v1.0-v1.2 strict allowlists (derived from plugins/transparent-skin-widget/skins/skin.schema.json)
 SKIN_TOP_ALLOWED_KEYS = frozenset({
     "$schema",
     "schema",
@@ -280,7 +281,15 @@ SKIN_ELEMENT_ALLOWED_KEYS = frozenset({
 
 SKIN_COLOR_STOP_ALLOWED_KEYS = frozenset({"at", "color"})
 
-SKIN_SCHEMA_VERSIONS = frozenset({"1.0", "1.1", "1.2"})
+SKIN_SCHEMA_VERSIONS = frozenset({"1.0", "1.1", "1.2", "1.3"})
+# Schema v1.3 additions
+SKIN_V13_TOP_KEYS = frozenset({"lightTokens", "darkTokens"})
+SKIN_V13_TOKEN_KEYS = frozenset({"track", "halo"})
+SKIN_V13_CANVAS_KEYS = frozenset({"borderGradient"})
+SKIN_V13_ELEMENT_KEYS = frozenset({"innerShadow", "lip", "barStyle", "valueSource"})
+SKIN_V13_ELEMENT_TYPES = frozenset({"haze"})
+SKIN_BAR_STYLES = frozenset({"flat", "tube", "segments"})
+SKIN_VALUE_SOURCES = frozenset({"percent", "budsLeft", "budsRight", "budsCase"})
 SKIN_TIERS = frozenset({"free", "supporter", "coffee", "founder"})
 SKIN_CATEGORIES = frozenset({"card", "compact"})
 SKIN_TEXTURES = frozenset({"none", "noise", "ceramic", "brushedMetal", "carbon", "acousticMesh", "splitFlap"})
@@ -772,16 +781,71 @@ def _check_num_range(obj: dict[str, Any], key: str, lo: float, hi: float, rel: s
         errors.append(f"{rel}: '{where}.{key}' must be a number in {lo}..{hi} (got {val!r})")
 
 
-def _validate_skin_element(elem: Any, rel: str, where: str, defined_tokens: set[str], errors: list[str]) -> None:
+def _validate_border_gradient(ring: Any, rel: str, defined_tokens: set[str], errors: list[str]) -> None:
+    where = "canvas.borderGradient"
+    if not isinstance(ring, dict):
+        errors.append(f"{rel}: '{where}' must be an object")
+        return
+    extra = sorted(set(ring) - {"angle", "width", "stops"})
+    if extra:
+        errors.append(f"{rel}: '{where}' has disallowed field(s): {extra}")
+    if "angle" in ring and not _is_number(ring["angle"]):
+        errors.append(f"{rel}: '{where}.angle' must be a finite number")
+    _check_num_range(ring, "width", 0.5, 4, rel, where, errors)
+    stops = ring.get("stops")
+    if not isinstance(stops, list) or not 2 <= len(stops) <= 8:
+        errors.append(f"{rel}: '{where}.stops' must list 2..8 color stops")
+        return
+    positions = []
+    for idx, stop in enumerate(stops):
+        if not isinstance(stop, dict) or set(stop) != SKIN_COLOR_STOP_ALLOWED_KEYS:
+            errors.append(f"{rel}: '{where}.stops[{idx}]' must have exactly 'at' and 'color'")
+            return
+        _check_int_range(stop, "at", 0, 100, rel, f"{where}.stops[{idx}]", errors)
+        _validate_color_value(stop["color"], rel, f"{where}.stops[{idx}].color", defined_tokens, False, True, errors)
+        if not _is_int(stop["at"]):
+            return
+        positions.append(stop["at"])
+    if positions[0] != 0 or positions[-1] != 100 or any(a >= b for a, b in zip(positions, positions[1:])):
+        errors.append(f"{rel}: '{where}.stops' must increase strictly from 0 to 100 (got {positions})")
+
+
+def _validate_v13_element_fields(elem: dict[str, Any], rel: str, where: str, defined_tokens: set[str], errors: list[str]) -> None:
+    if "lip" in elem and type(elem["lip"]) is not bool:
+        errors.append(f"{rel}: '{where}.lip' must be a boolean")
+    for key, allowed in (("barStyle", SKIN_BAR_STYLES), ("valueSource", SKIN_VALUE_SOURCES)):
+        if key in elem and (not isinstance(elem[key], str) or elem[key] not in allowed):
+            errors.append(f"{rel}: '{where}.{key}' must be one of {sorted(allowed)} (got {elem[key]!r})")
+    if "innerShadow" in elem:
+        shade = elem["innerShadow"]
+        if not isinstance(shade, dict):
+            errors.append(f"{rel}: '{where}.innerShadow' must be an object")
+            return
+        extra = sorted(set(shade) - {"dx", "dy", "blur", "color"})
+        if extra:
+            errors.append(f"{rel}: '{where}.innerShadow' has disallowed field(s): {extra}")
+        _check_num_range(shade, "dx", -12, 12, rel, f"{where}.innerShadow", errors)
+        _check_num_range(shade, "dy", -12, 12, rel, f"{where}.innerShadow", errors)
+        _check_num_range(shade, "blur", 0, 12, rel, f"{where}.innerShadow", errors)
+        if "color" in shade:
+            _validate_color_value(shade["color"], rel, f"{where}.innerShadow.color", defined_tokens, False, True, errors)
+
+
+def _validate_skin_element(
+    elem: Any, rel: str, where: str, defined_tokens: set[str], errors: list[str], v13: bool = False
+) -> None:
     if not isinstance(elem, dict):
         errors.append(f"{rel}: '{where}' must be an object")
         return
-    extra = sorted(set(elem) - SKIN_ELEMENT_ALLOWED_KEYS)
+    extra = sorted(set(elem) - SKIN_ELEMENT_ALLOWED_KEYS - (SKIN_V13_ELEMENT_KEYS if v13 else frozenset()))
     if extra:
         errors.append(f"{rel}: '{where}' has disallowed field(s): {extra}")
     etype = elem.get("type")
-    if etype not in SKIN_ELEMENT_TYPES:
-        errors.append(f"{rel}: '{where}.type' must be one of {sorted(SKIN_ELEMENT_TYPES)} (got {etype!r})")
+    types = SKIN_ELEMENT_TYPES | SKIN_V13_ELEMENT_TYPES if v13 else SKIN_ELEMENT_TYPES
+    if etype not in types:
+        errors.append(f"{rel}: '{where}.type' must be one of {sorted(types)} (got {etype!r})")
+    if v13:
+        _validate_v13_element_fields(elem, rel, where, defined_tokens, errors)
     if "anchor" in elem and elem["anchor"] not in SKIN_ANCHORS:
         errors.append(f"{rel}: '{where}.anchor' invalid ({elem['anchor']!r})")
     if "align" in elem and elem["align"] not in SKIN_ALIGNS:
@@ -848,7 +912,7 @@ def _validate_skin_element(elem: Any, rel: str, where: str, defined_tokens: set[
 
 
 def validate_skin_document(data: Any, rel: str) -> tuple[str | None, list[str]]:
-    """Validate one Schema v1.2 skin JSON object. Returns (skin_id, errors)."""
+    """Validate one Schema v1.0-v1.3 skin JSON object. Returns (skin_id, errors)."""
     errors: list[str] = []
     if not isinstance(data, dict):
         return None, [f"{rel}: top-level JSON must be an object"]
@@ -857,7 +921,8 @@ def validate_skin_document(data: Any, rel: str) -> tuple[str | None, list[str]]:
     _scan_skin_strings(data, rel, "", errors)
 
     # 2. Strict top-level allowlist
-    extra_top = sorted(set(data) - SKIN_TOP_ALLOWED_KEYS)
+    v13 = data.get("schemaVersion") == "1.3"
+    extra_top = sorted(set(data) - SKIN_TOP_ALLOWED_KEYS - (SKIN_V13_TOP_KEYS if v13 else frozenset()))
     if extra_top:
         errors.append(f"{rel}: disallowed top-level field(s): {extra_top}")
 
@@ -898,23 +963,27 @@ def validate_skin_document(data: Any, rel: str) -> tuple[str | None, list[str]]:
             errors.append(f"{rel}: '$schema' must be local './skin.schema.json' (got {sv!r})")
 
     # 4. Tokens
-    defined_tokens: set[str] = set()
-    if "tokens" in data:
-        tokens = data["tokens"]
+    # track and halo have built-in defaults in v1.3, so a reference is valid even when the skin leaves them out.
+    defined_tokens: set[str] = set(SKIN_V13_TOKEN_KEYS) if v13 else set()
+    token_keys = SKIN_TOKEN_ALLOWED_KEYS | SKIN_V13_TOKEN_KEYS if v13 else SKIN_TOKEN_ALLOWED_KEYS
+    for block in ("tokens", "lightTokens", "darkTokens") if v13 else ("tokens",):
+        if block not in data:
+            continue
+        tokens = data[block]
         if not isinstance(tokens, dict):
-            errors.append(f"{rel}: 'tokens' must be an object")
+            errors.append(f"{rel}: '{block}' must be an object")
         else:
-            extra_tok = sorted(set(tokens) - SKIN_TOKEN_ALLOWED_KEYS)
+            extra_tok = sorted(set(tokens) - token_keys)
             if extra_tok:
-                errors.append(f"{rel}: 'tokens' has disallowed key(s): {extra_tok}")
+                errors.append(f"{rel}: '{block}' has disallowed key(s): {extra_tok}")
             for tk, tv in tokens.items():
                 defined_tokens.add(tk)
-                _validate_color_value(tv, rel, f"tokens.{tk}", defined_tokens, False, False, errors)
+                _validate_color_value(tv, rel, f"{block}.{tk}", defined_tokens, False, False, errors)
 
     # 5. Canvas
     canvas = data.get("canvas")
     if isinstance(canvas, dict):
-        extra_c = sorted(set(canvas) - SKIN_CANVAS_ALLOWED_KEYS)
+        extra_c = sorted(set(canvas) - SKIN_CANVAS_ALLOWED_KEYS - (SKIN_V13_CANVAS_KEYS if v13 else frozenset()))
         if extra_c:
             errors.append(f"{rel}: 'canvas' has disallowed field(s): {extra_c}")
         _check_int_range(canvas, "width", 0, 2048, rel, "canvas", errors)
@@ -932,6 +1001,8 @@ def validate_skin_document(data: Any, rel: str) -> tuple[str | None, list[str]]:
             errors.append(f"{rel}: 'canvas.effect' invalid ({canvas['effect']!r})")
         if "prismBorder" in canvas and type(canvas["prismBorder"]) is not bool:
             errors.append(f"{rel}: 'canvas.prismBorder' must be a boolean")
+        if v13 and "borderGradient" in canvas:
+            _validate_border_gradient(canvas["borderGradient"], rel, defined_tokens, errors)
         for ck in ("background", "backgroundEnd", "innerHighlightColor", "innerRimColor", "borderColor"):
             if ck in canvas:
                 _validate_color_value(canvas[ck], rel, f"canvas.{ck}", defined_tokens, False, True, errors)
@@ -978,7 +1049,7 @@ def validate_skin_document(data: Any, rel: str) -> tuple[str | None, list[str]]:
             errors.append(f"{rel}: '{arr_key}' exceeds maxItems=64 (got {len(arr)})")
             continue
         for idx, elem in enumerate(arr):
-            _validate_skin_element(elem, rel, f"{arr_key}[{idx}]", defined_tokens, errors)
+            _validate_skin_element(elem, rel, f"{arr_key}[{idx}]", defined_tokens, errors, v13)
 
     if isinstance(elems_list, list) or isinstance(tpl_list, list):
         elem_count = len(elems_list) if isinstance(elems_list, list) else 0
@@ -998,7 +1069,7 @@ def validate_skin_document(data: Any, rel: str) -> tuple[str | None, list[str]]:
 
 
 def validate_skins_dir(skins_dir: Path) -> tuple[int, list[str]]:
-    """Validate every Schema v1.2 skin JSON in skins_dir (skipping skin.schema.json)."""
+    """Validate every skin JSON in skins_dir (skipping skin.schema.json)."""
     errors: list[str] = []
     if not skins_dir.is_dir():
         return 0, [f"skins directory does not exist: {skins_dir}"]

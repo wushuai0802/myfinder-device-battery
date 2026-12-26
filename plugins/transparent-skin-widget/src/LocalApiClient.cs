@@ -145,10 +145,16 @@ namespace MyFinderSkinWidget {
         volatile ApiSessionInfo activeSession;
         volatile bool activeSessionLoadedFromFile;
         string verifiedTicketCacheKey;
+        // Advances whenever a connection starts or ends, so work begun on an earlier connection can be recognised and dropped.
+        long sessionGeneration;
+        long audioAuthEpoch;
+        const int TicketVerifyAttempts = 3;
 
         internal event Action<ApiSnapshot> SnapshotReceived;
         internal event Action<ApiMicroEvent> MicroEventReceived;
         internal event Action<ApiConnectionState, string> StateChanged;
+        // Raised off the UI thread when the main app saves its settings; matters only while its theme is not being pushed.
+        internal event Action MainSettingsChanged;
 
         internal static string DefaultSessionPath {
             get {
@@ -159,6 +165,9 @@ namespace MyFinderSkinWidget {
         }
 
         internal string SessionFilePath { get { return sessionFilePath; } }
+        internal long SessionGeneration { get { return Interlocked.Read(ref sessionGeneration); } }
+        // The main app instance this client is, or was last, connected to; 0 when it never connected.
+        internal int LastHostPid { get; private set; }
 
         internal LocalApiClient(string sessionFilePath = null) {
             this.sessionFilePath = String.IsNullOrWhiteSpace(sessionFilePath) ? DefaultSessionPath : sessionFilePath;
@@ -214,6 +223,12 @@ namespace MyFinderSkinWidget {
                 lastUnauthorizedToken = null;
                 SignalWake();
             }
+            if (e != null) RaiseIfMainSettings(e.Name);
+        }
+
+        void RaiseIfMainSettings(string name) {
+            var handler = MainSettingsChanged;
+            if (handler != null && String.Equals(name, "audio-settings.json", StringComparison.OrdinalIgnoreCase)) handler();
         }
 
         void OnSessionDirRenamed(object sender, RenamedEventArgs e) {
@@ -223,6 +238,7 @@ namespace MyFinderSkinWidget {
                 lastUnauthorizedToken = null;
                 SignalWake();
             }
+            if (e != null) RaiseIfMainSettings(e.Name);
         }
 
         void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e) {
@@ -236,6 +252,7 @@ namespace MyFinderSkinWidget {
         }
 
         void ClearActiveSession() {
+            if (activeSession != null) Interlocked.Increment(ref sessionGeneration);
             activeSession = null;
             activeSessionLoadedFromFile = false;
             verifiedTicketCacheKey = null;
@@ -315,7 +332,15 @@ namespace MyFinderSkinWidget {
             if (session == null || supporter == null || session.Pid <= 0 || supporter.Pid != session.Pid) return false;
             string body = BuildVerifyTicketBody(supporter);
             if (body == null) return false;
-            byte[] bytes = TryExchangeForSession(session, "POST", "/api/v1/verify-ticket", body, "application/json", 4096, 2000, false);
+            // An answer is final either way; only a request that got no answer is worth repeating.
+            byte[] bytes = null;
+            for (int attempt = 0; attempt < TicketVerifyAttempts && bytes == null; attempt++) {
+                if (attempt > 0) {
+                    if (disposed || !Object.ReferenceEquals(activeSession, session)) return false;
+                    Thread.Sleep(120);
+                }
+                bytes = TryExchangeForSession(session, "POST", "/api/v1/verify-ticket", body, "application/json", 4096, 2000, false);
+            }
             if (bytes == null) return false;
             try {
                 using (var ms = new MemoryStream(bytes, false)) {
@@ -385,7 +410,6 @@ namespace MyFinderSkinWidget {
         byte[] TryExchangeForSession(ApiSessionInfo session, string method, string target, string jsonBody, string expectedContentType, int maxBytes, int readTimeoutMs, bool useAudioToken) {
             if (disposed || session == null || session.Port < 1024 || session.Port > 65535 || session.Pid <= 0) return null;
             string bearerToken = useAudioToken ? session.AudioToken : session.Token;
-            if (String.IsNullOrEmpty(bearerToken)) return null;
 
             // Re-verify session file consistency when the session came from disk (or a session file exists on disk).
             if (activeSessionLoadedFromFile || (!String.IsNullOrWhiteSpace(sessionFilePath) && File.Exists(sessionFilePath))) {
@@ -398,12 +422,13 @@ namespace MyFinderSkinWidget {
                     if (Object.ReferenceEquals(activeSession, session)) ClearActiveSession();
                     return null;
                 }
+                // The audio token can be granted, revoked or replaced while the connection stays up, so the file is what counts.
                 if (useAudioToken) {
-                    if (String.IsNullOrEmpty(diskSession.AudioToken)) return null;
                     bearerToken = diskSession.AudioToken;
                     session.AudioToken = diskSession.AudioToken;
                 }
             }
+            if (String.IsNullOrEmpty(bearerToken)) return null;
 
             // Re-verify OS TCP listener PID ownership immediately before opening socket and transmitting Bearer credentials.
             string ownerErr;
@@ -526,6 +551,9 @@ namespace MyFinderSkinWidget {
                     activeSession = session;
                     activeSessionLoadedFromFile = true;
                     verifiedTicketCacheKey = null;
+                    Interlocked.Increment(ref sessionGeneration);
+                    LastHostPid = session.Pid;
+                    audioAuthEpoch = 0;
                     RaiseState(ApiConnectionState.Connecting, "正在连接 MyFinder 本机接口…");
                     bool receivedValidSnapshot = false;
                     int httpStatus = 0;
@@ -690,18 +718,30 @@ namespace MyFinderSkinWidget {
                                         if (String.IsNullOrEmpty(eventName) || String.Equals(eventName, "snapshot", StringComparison.OrdinalIgnoreCase)) {
                                             ApiSnapshot snap;
                                             if (TryParseSnapshot(payload, out snap)) {
+                                                long generation = SessionGeneration;
                                                 VerifySnapshotSupporterWithHost(session, snap);
+                                                if (!Object.ReferenceEquals(activeSession, session)) {
+                                                    // The session was replaced or withdrawn while the ticket was being checked.
+                                                    error = "session_changed";
+                                                    return;
+                                                }
+                                                // The token held in memory belongs to an earlier grant; it is read from the file again when needed.
+                                                if (snap.AudioAuthEpoch != audioAuthEpoch) {
+                                                    audioAuthEpoch = snap.AudioAuthEpoch;
+                                                    session.AudioToken = null;
+                                                }
+                                                snap.SessionGeneration = generation;
                                                 receivedValidSnapshot = true;
                                                 lastUnauthorizedToken = null;
-                                                RaiseState(ApiConnectionState.Connected, "已连接 MyFinder 本机接口");
+                                                // Snapshot first: it carries the connection with it, so nobody sees "connected" together with old data.
                                                 var handler = SnapshotReceived;
                                                 if (handler != null) handler(snap);
+                                                RaiseState(ApiConnectionState.Connected, "已连接 MyFinder 本机接口");
                                             }
                                         } else if (String.Equals(eventName, "micro_event", StringComparison.OrdinalIgnoreCase)) {
                                             ApiMicroEvent microEv;
-                                            if (TryParseMicroEvent(payload, out microEv)) {
-                                                lastUnauthorizedToken = null;
-                                                RaiseState(ApiConnectionState.Connected, "已连接 MyFinder 本机接口");
+                                            // A micro event never marks the session as connected; only a full, verified snapshot does.
+                                            if (receivedValidSnapshot && TryParseMicroEvent(payload, out microEv)) {
                                                 var handler = MicroEventReceived;
                                                 if (handler != null) handler(microEv);
                                             }

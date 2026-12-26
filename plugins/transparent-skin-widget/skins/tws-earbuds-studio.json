@@ -1,27 +1,93 @@
 {
   "$schema": "./skin.schema.json",
   "schema": 1,
-  "schemaVersion": "1.2",
+  "schemaVersion": "1.3",
   "minTier": "free",
   "id": "tws-earbuds-studio",
   "name": "TWS 声学舱",
   "category": "card",
   "tag": "TWS 三电量 · 圆环",
   "author": "MyFinder",
-  "description": "面向真无线耳机与主力键鼠的深邃声学玻璃卡：圆环电量环绕图标，TWS 自动展开左/右/充电仓三枚独立电量胶囊，鼠标自动显示只读 DPI。",
+  "description": "面向真无线耳机与主力键鼠的声学玻璃卡：圆环电量环绕图标，TWS 自动展开左/右/充电仓三支实时电量玻璃管，鼠标自动显示只读 DPI，昼夜自适应。",
+  "lightTokens": {
+    "surface": "#F7F9FBF2",
+    "surfaceElevated": "#E6ECF1F0",
+    "surfaceSubtle": "#FFFFFFA8",
+    "border": "#33415524",
+    "borderStrong": "#0F766E4A",
+    "textPrimary": "#111827FF",
+    "textSecondary": "#334155FF",
+    "textMuted": "#55606FFF",
+    "accent": "#0C655EFF",
+    "accentSoft": "#0F766E14",
+    "track": "#64748B33",
+    "halo": "#A7D8CE73",
+    "glassHighlight": "#FFFFFFFF",
+    "glassInnerRim": "#FFFFFF70",
+    "success": "#15803DFF",
+    "warning": "#B45309FF",
+    "danger": "#C81E1EFF",
+    "charging": "#0369A1FF"
+  },
+  "darkTokens": {
+    "surface": "#0F172AF0",
+    "surfaceElevated": "#090D1AF4",
+    "surfaceSubtle": "#FFFFFF10",
+    "border": "#FFFFFF22",
+    "borderStrong": "#6EE7B742",
+    "textPrimary": "#F8FAFCFF",
+    "textSecondary": "#D1DAE6FF",
+    "textMuted": "#9AA8BBFF",
+    "accent": "#6EE7B7FF",
+    "accentSoft": "#34D3991E",
+    "track": "#FFFFFF1E",
+    "halo": "#34D3993D",
+    "glassHighlight": "#FFFFFF52",
+    "glassInnerRim": "#FFFFFF18",
+    "success": "#34D399FF",
+    "warning": "#FBBF24FF",
+    "danger": "#FB7185FF",
+    "charging": "#38BDF8FF"
+  },
   "canvas": {
     "padding": 12,
     "cornerRadius": 20,
-    "background": "#0F172AE6",
-    "backgroundEnd": "#090D1AF0",
+    "background": "$surface",
+    "backgroundEnd": "$surfaceElevated",
     "gradientAngle": 150,
-    "innerHighlightColor": "#FFFFFF34",
-    "borderColor": "#FFFFFF24",
+    "innerHighlightColor": "$glassHighlight",
+    "borderColor": "$border",
     "borderWidth": 1.0,
     "shadowOpacity": 56,
-    "innerRimColor": "#FFFFFF18",
+    "innerRimColor": "$glassInnerRim",
     "texture": "noise",
-    "textureOpacity": 0.08
+    "textureOpacity": 0.07,
+    "borderGradient": {
+      "angle": 32,
+      "width": 1.0,
+      "stops": [
+        {
+          "at": 0,
+          "color": "$glassHighlight"
+        },
+        {
+          "at": 21,
+          "color": "$border"
+        },
+        {
+          "at": 43,
+          "color": "$glassInnerRim"
+        },
+        {
+          "at": 82,
+          "color": "$border"
+        },
+        {
+          "at": 100,
+          "color": "$glassHighlight"
+        }
+      ]
+    }
   },
   "layout": {
     "mode": "vertical",
@@ -34,12 +100,21 @@
   },
   "elements": [
     {
+      "type": "haze",
+      "anchor": "bottomRight",
+      "x": -70,
+      "y": -80,
+      "width": 300,
+      "height": 240,
+      "color": "$halo"
+    },
+    {
       "type": "pill",
       "x": 14,
       "y": 17,
       "width": 7,
       "height": 7,
-      "fill": "#34D399FF"
+      "fill": "$success"
     },
     {
       "type": "text",
@@ -48,11 +123,11 @@
       "width": 116,
       "height": 20,
       "text": "声学与外设",
-      "fontFamily": "Segoe UI",
+      "fontFamily": "Microsoft YaHei UI",
       "fontSize": 12,
       "bold": true,
       "align": "left",
-      "color": "#F8FAFCF5"
+      "color": "$textPrimary"
     },
     {
       "type": "pill",
@@ -61,8 +136,8 @@
       "y": 10,
       "width": 118,
       "height": 20,
-      "fill": "#34D3991E",
-      "stroke": "#6EE7B742",
+      "fill": "$accentSoft",
+      "stroke": "$borderStrong",
       "strokeWidth": 1.0
     },
     {
@@ -73,11 +148,11 @@
       "width": 118,
       "height": 20,
       "text": "{onlineCount} 台在线 · {minPercentText}",
-      "fontFamily": "Segoe UI",
+      "fontFamily": "Microsoft YaHei UI",
       "fontSize": 10,
       "bold": true,
       "align": "center",
-      "color": "#A7F3D0FF"
+      "color": "$accent"
     }
   ],
   "deviceTemplate": [
@@ -88,10 +163,8 @@
       "width": 272,
       "height": 68,
       "cornerRadius": 14,
-      "fill": "#FFFFFF16",
-      "fillEnd": "#FFFFFF08",
-      "gradientAngle": 170,
-      "stroke": "#FFFFFF22",
+      "fill": "$surfaceSubtle",
+      "stroke": "$border",
       "strokeWidth": 1.0
     },
     {
@@ -101,7 +174,7 @@
       "width": 40,
       "height": 40,
       "strokeWidth": 3.2,
-      "trackColor": "#FFFFFF1E",
+      "trackColor": "$track",
       "fill": "auto"
     },
     {
@@ -124,7 +197,7 @@
       "fontSize": 11.5,
       "bold": true,
       "align": "left",
-      "color": "#F8FAFCFF"
+      "color": "$textPrimary"
     },
     {
       "type": "text",
@@ -137,87 +210,96 @@
       "fontSize": 13,
       "bold": true,
       "align": "right",
-      "color": "#F8FAFCFF",
+      "color": "$textPrimary",
       "colorStops": [
         {
           "at": 15,
-          "color": "#FB7185FF"
+          "color": "$danger"
         }
       ]
     },
     {
-      "type": "pill",
+      "type": "bar",
       "x": 62,
-      "y": 35,
+      "y": 46,
       "width": 62,
-      "height": 21,
-      "fill": "#38BDF81C",
-      "stroke": "#7DD3FC40",
-      "strokeWidth": 0.9,
-      "visibleWhen": "hasBuds"
+      "height": 10,
+      "cornerRadius": 5,
+      "barStyle": "tube",
+      "valueSource": "budsLeft",
+      "fill": "$accent",
+      "visibleWhen": "hasBuds",
+      "chargingColor": "$charging",
+      "lowColor": "$danger"
     },
     {
       "type": "text",
       "x": 62,
-      "y": 35,
+      "y": 29,
       "width": 62,
-      "height": 21,
+      "height": 15,
       "text": "L {budsLeft}",
       "fontFamily": "Segoe UI",
       "fontSize": 9.5,
       "bold": true,
       "align": "center",
-      "color": "#BAE6FDFF",
+      "color": "$textSecondary",
       "visibleWhen": "hasBuds"
     },
     {
-      "type": "pill",
+      "type": "bar",
       "x": 129,
-      "y": 35,
+      "y": 46,
       "width": 62,
-      "height": 21,
-      "fill": "#38BDF81C",
-      "stroke": "#7DD3FC40",
-      "strokeWidth": 0.9,
-      "visibleWhen": "hasBuds"
+      "height": 10,
+      "cornerRadius": 5,
+      "barStyle": "tube",
+      "valueSource": "budsRight",
+      "fill": "$accent",
+      "visibleWhen": "hasBuds",
+      "chargingColor": "$charging",
+      "lowColor": "$danger"
     },
     {
       "type": "text",
       "x": 129,
-      "y": 35,
+      "y": 29,
       "width": 62,
-      "height": 21,
+      "height": 15,
       "text": "R {budsRight}",
       "fontFamily": "Segoe UI",
       "fontSize": 9.5,
       "bold": true,
       "align": "center",
-      "color": "#BAE6FDFF",
+      "color": "$textSecondary",
       "visibleWhen": "hasBuds"
     },
     {
-      "type": "pill",
+      "type": "bar",
       "x": 196,
-      "y": 35,
+      "y": 46,
       "width": 64,
-      "height": 21,
-      "fill": "#A78BFA1E",
-      "stroke": "#C4B5FD44",
-      "strokeWidth": 0.9,
-      "visibleWhen": "hasBuds"
+      "height": 10,
+      "cornerRadius": 5,
+      "barStyle": "tube",
+      "valueSource": "budsCase",
+      "fill": "$accent",
+      "visibleWhen": "hasBuds",
+      "chargingColor": "$charging",
+      "lowColor": "$danger"
     },
     {
       "type": "text",
       "x": 196,
-      "y": 35,
+      "y": 29,
       "width": 64,
-      "height": 21,
+      "height": 15,
       "text": "仓 {budsCase}",
-      "fontFamily": "Segoe UI",
+      "fontFamily": "Microsoft YaHei UI",
       "fontSize": 9.5,
       "bold": true,
       "align": "center",
-      "color": "#DDD6FEFF",
+      "color": "$textSecondary",
       "visibleWhen": "hasBuds"
     },
     {
@@ -231,7 +313,7 @@
       "fontSize": 9.5,
       "bold": false,
       "align": "left",
-      "color": "#94A3B8EB",
+      "color": "$textMuted",
       "visibleWhen": "noBuds"
     },
     {
@@ -240,8 +322,8 @@
       "y": 30,
       "width": 56,
       "height": 16,
-      "fill": "#0EA5E928",
-      "stroke": "#38BDF855",
+      "fill": "$accentSoft",
+      "stroke": "$borderStrong",
       "strokeWidth": 0.8,
       "visibleWhen": "hasDpi"
     },
@@ -256,19 +338,19 @@
       "fontSize": 8.5,
       "bold": true,
       "align": "center",
-      "color": "#7DD3FCFF",
+      "color": "$accent",
       "visibleWhen": "hasDpi"
     },
     {
       "type": "bar",
       "x": 62,
-      "y": 51,
+      "y": 49,
       "width": 198,
-      "height": 6,
-      "cornerRadius": 3,
-      "trackColor": "#FFFFFF1C",
+      "height": 9,
+      "cornerRadius": 4.5,
       "fill": "auto",
-      "visibleWhen": "noBuds"
+      "visibleWhen": "noBuds",
+      "barStyle": "tube"
     }
   ]
 }

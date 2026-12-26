@@ -19,6 +19,12 @@ namespace MyFinderSkinWidget {
         [DataMember(Name="reason")] public string Reason;
         [DataMember(Name="pid")] public int Pid;
         [DataMember(Name="utc")] public string Utc;
+        // The main app this plugin belonged to, so a restarted main app does not take the old one's goodbye for its own.
+        [DataMember(Name="hostPid",EmitDefaultValue=false)] public int HostPid;
+        internal static int LaunchingHostPid() {
+            int pid;
+            return Int32.TryParse(Environment.GetEnvironmentVariable("MYFINDER_HOST_PID"),out pid)&&pid>0?pid:0;
+        }
         internal static string DataRoot {
             get {
                 string custom=Environment.GetEnvironmentVariable("MYFINDER_SKIN_DATA_DIR");
@@ -42,12 +48,15 @@ namespace MyFinderSkinWidget {
             catch(Exception ex){Debug.WriteLine("exit_state_clear: "+ex);}
         }
         internal static void Write(string reason) {
+            Write(reason,LaunchingHostPid());
+        }
+        internal static void Write(string reason,int hostPid) {
             try {
                 if(reason!="user_exit"&&reason!="host_exit")throw new ArgumentException("reason");
                 Directory.CreateDirectory(DataRoot);
                 string temp=PathName+".tmp";
                 using(var stream=new FileStream(temp,FileMode.Create,FileAccess.Write,FileShare.None)) {
-                    var value=new PluginExitState {Reason=reason,Pid=Process.GetCurrentProcess().Id,Utc=DateTime.UtcNow.ToString("o")};
+                    var value=new PluginExitState {Reason=reason,Pid=Process.GetCurrentProcess().Id,Utc=DateTime.UtcNow.ToString("o"),HostPid=Math.Max(0,hostPid)};
                     new DataContractJsonSerializer(typeof(PluginExitState)).WriteObject(stream,value);stream.Flush(true);
                 }
                 if(File.Exists(PathName))File.Replace(temp,PathName,null);else File.Move(temp,PathName);
@@ -66,6 +75,7 @@ namespace MyFinderSkinWidget {
         [DataMember(Order = 7)] public bool TopMost;
         [DataMember(Order = 8)] public int OpacityPercent = 100;
         [DataMember(Order = 9)] public List<CompanionSettings> Companions = CompanionSettings.NormalizeList(null);
+        [DataMember(Order = 10)] public string ThemeOverride = PluginThemeResolver.Auto;
 
         [OnDeserializing]
         void OnDeserializing(StreamingContext context) {
@@ -75,6 +85,7 @@ namespace MyFinderSkinWidget {
             AnchorYRatio = 0.08;
             MonitorDeviceName = "";
             OpacityPercent = 100;
+            ThemeOverride = PluginThemeResolver.Auto;
         }
 
         internal void Normalize() {
@@ -89,6 +100,7 @@ namespace MyFinderSkinWidget {
             MonitorDeviceName = SkinSecurity.SanitizeUntrustedText(MonitorDeviceName ?? "", 64);
             OpacityPercent = Math.Max(25, Math.Min(100, OpacityPercent));
             Companions = CompanionSettings.NormalizeList(Companions);
+            ThemeOverride = PluginThemeResolver.NormalizeOverride(ThemeOverride);
         }
 
         // Adopts external enable/disable switches in place: open windows keep referencing these entries.
@@ -265,6 +277,8 @@ namespace MyFinderSkinWidget {
         readonly LocalApiClient apiClient;
         readonly System.Windows.Forms.Timer reloadDebounceTimer = new System.Windows.Forms.Timer { Interval = 220 };
         readonly System.Windows.Forms.Timer settingsDebounceTimer = new System.Windows.Forms.Timer { Interval = 180 };
+        // One shot at the moment the current ticket runs out; stopped whenever there is nothing to expire.
+        readonly System.Windows.Forms.Timer ticketExpiryTimer = new System.Windows.Forms.Timer();
         FileSystemWatcher builtInSkinWatcher;
         FileSystemWatcher userSkinWatcher;
         FileSystemWatcher settingsWatcher;
@@ -283,6 +297,8 @@ namespace MyFinderSkinWidget {
         readonly LinkedList<string> devicePhotoLru = new LinkedList<string>();
         readonly HashSet<string> devicePhotoFetching = new HashSet<string>(StringComparer.Ordinal);
         readonly Dictionary<string, DateTime> devicePhotoNegativeUtc = new Dictionary<string, DateTime>(StringComparer.Ordinal);
+        // The image revision each cached, failed or running fetch belongs to.
+        readonly Dictionary<string, int> devicePhotoRevision = new Dictionary<string, int>(StringComparer.Ordinal);
         const int MaxDevicePhotoCache = 32;
         ApiConnectionState connectionState = ApiConnectionState.WaitingForApi;
         string statusHint = "正在检测 MyFinder 本机接口…";
@@ -312,8 +328,10 @@ namespace MyFinderSkinWidget {
 
             BuildContextMenu();
             window = new LayeredSkinWindow(menu, settings.ClickThrough, settings.TopMost, settings.AnchorXRatio, settings.AnchorYRatio, settings.MonitorDeviceName, settings.OpacityPercent);
-            airPopWindow = new AirPopWindow();
-            companions = new CompanionHost(menu, delegate { return apiClient; }, MarshalToUiThread);
+            window.AppearanceSource = ResolveAppearance;
+            airPopWindow = new AirPopWindow { AppearanceSource = ResolveAppearance };
+            companions = new CompanionHost(menu, delegate { return apiClient; }, MarshalToUiThread, ResolveAppearance);
+            PluginContextMenu.DarkSource = delegate { return ResolveAppearance().Dark; };
             companions.ConfigChanged += SaveSettingsSafe;
             window.PositionCommitted += OnPositionCommitted;
             window.RescueRequested += OnRescueRequested;
@@ -332,6 +350,11 @@ namespace MyFinderSkinWidget {
                 SyncExternalSettingsIfChanged();
             };
 
+            ticketExpiryTimer.Tick += delegate {
+                ticketExpiryTimer.Stop();
+                PushViewState();
+            };
+
             LoadInitialSkin();
             StartSkinWatchers();
             StartSettingsWatcher();
@@ -348,7 +371,24 @@ namespace MyFinderSkinWidget {
             apiClient.SnapshotReceived += OnSnapshotReceived;
             apiClient.MicroEventReceived += OnMicroEventReceived;
             apiClient.StateChanged += OnConnectionStateChanged;
+            apiClient.MainSettingsChanged += delegate { MarshalToUiThread(SyncAppearance); };
             apiClient.Start();
+        }
+
+        internal PluginAppearance ResolveAppearance() {
+            return PluginThemeResolver.Resolve(settings, latestSnapshot, connectionState);
+        }
+
+        void SyncAppearance() {
+            window.SyncAppearance();
+            airPopWindow.SyncAppearance();
+            companions.SyncAppearance();
+        }
+
+        internal void SetThemeOverride(string value) {
+            settings.ThemeOverride = PluginThemeResolver.NormalizeOverride(value);
+            SaveSettingsSafe();
+            SyncAppearance();
         }
 
         void StartCommandListener() {
@@ -449,6 +489,10 @@ namespace MyFinderSkinWidget {
         void SyncExternalSettingsIfChanged() {
             var refreshed = PluginSettings.Load(settingsPath);
             if (settings.AdoptCompanionSwitches(refreshed)) companions.ApplySettings(settings);
+            if (settings.ThemeOverride != refreshed.ThemeOverride) {
+                settings.ThemeOverride = refreshed.ThemeOverride;
+                SyncAppearance();
+            }
             bool changed = !String.Equals(settings.SkinName, refreshed.SkinName, StringComparison.OrdinalIgnoreCase)
                 || settings.ClickThrough != refreshed.ClickThrough
                 || settings.TopMost != refreshed.TopMost
@@ -470,6 +514,7 @@ namespace MyFinderSkinWidget {
         void OnExternalReloadRequested() {
             var refreshed = PluginSettings.Load(settingsPath);
             settings.AdoptCompanionSwitches(refreshed);
+            settings.ThemeOverride = refreshed.ThemeOverride;
             settings.SkinName = refreshed.SkinName;
             settings.ClickThrough = refreshed.ClickThrough;
             settings.TopMost = refreshed.TopMost;
@@ -490,13 +535,31 @@ namespace MyFinderSkinWidget {
             ReloadActiveSkin();
         }
 
+        // Skins that were merged into another one. The old name keeps working wherever it was saved.
+        internal static readonly Dictionary<string, string> LegacySkinAliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) {
+            { "ice-neumorph.json", "ink-crystal.json" },
+            { "daylight-glass.json", "pro-telemetry-dock.json" }
+        };
+
+        // A file that really exists under the old name always wins, in the user's folder first and then in the package.
+        internal static string CanonicalSkinName(string name, string userDir, string builtInDir) {
+            string target;
+            if (String.IsNullOrEmpty(name) || !LegacySkinAliases.TryGetValue(name, out target)) return name;
+            foreach (string dir in new[] { userDir, builtInDir }) {
+                if (String.IsNullOrEmpty(dir)) continue;
+                string path = Path.Combine(dir, name);
+                if (!SkinSecurity.IsLeafReparsePoint(path) && File.Exists(path)) return name;
+            }
+            return target;
+        }
+
         string ResolveSkinPath(string skinFileName) {
             bool isBuiltIn;
             return ResolveSkinPath(skinFileName, out isBuiltIn);
         }
 
         string ResolveSkinPath(string skinFileName, out bool isBuiltIn) {
-            string name = skinFileName ?? "glass-minimal.json";
+            string name = CanonicalSkinName(skinFileName ?? "glass-minimal.json", userSkinsDir, builtInSkinsDir);
             if (!String.IsNullOrEmpty(userSkinsDir) && !String.Equals(userSkinsDir, builtInSkinsDir, StringComparison.OrdinalIgnoreCase)) {
                 string userPath = Path.Combine(userSkinsDir, name);
                 if (!SkinSecurity.IsLeafReparsePoint(userPath) && File.Exists(userPath)) {
@@ -570,6 +633,8 @@ namespace MyFinderSkinWidget {
 
         void ReloadActiveSkin() {
             bool isBuiltIn;
+            // Written to disk with the next ordinary save.
+            settings.SkinName = CanonicalSkinName(settings.SkinName, userSkinsDir, builtInSkinsDir);
             string path = ResolveSkinPath(settings.SkinName, out isBuiltIn);
             LoadedSkin next;
             string err;
@@ -628,6 +693,8 @@ namespace MyFinderSkinWidget {
 
         void OnSnapshotReceived(ApiSnapshot snap) {
             MarshalToUiThread(delegate {
+                // Queued before its connection ended: the ticket and permissions it carries no longer apply.
+                if (snap == null || (apiClient != null && snap.SessionGeneration != apiClient.SessionGeneration)) return;
                 latestSnapshot = snap;
                 connectionState = ApiConnectionState.Connected;
                 statusHint = "已连接";
@@ -644,6 +711,31 @@ namespace MyFinderSkinWidget {
             devicePhotoCache.Clear();
             devicePhotoLru.Clear();
             devicePhotoNegativeUtc.Clear();
+            devicePhotoRevision.Clear();
+        }
+
+        void DropDevicePhoto(string id) {
+            Bitmap old;
+            if (devicePhotoCache.TryGetValue(id, out old) && old != null) old.Dispose();
+            devicePhotoCache.Remove(id);
+            devicePhotoLru.Remove(id);
+            devicePhotoNegativeUtc.Remove(id);
+        }
+
+        static ApiDeviceSnapshot FindDevice(ApiSnapshot snap, string id) {
+            if (snap == null || snap.Devices == null || String.IsNullOrEmpty(id)) return null;
+            for (int i = 0; i < snap.Devices.Count; i++) {
+                if (snap.Devices[i] != null && String.Equals(snap.Devices[i].Id, id, StringComparison.Ordinal)) return snap.Devices[i];
+            }
+            return null;
+        }
+
+        // Asked again when a fetch finishes: the user may have withdrawn the permission or picked another picture meanwhile.
+        bool IsDevicePhotoStillWanted(string id, int revision, long generation) {
+            if (connectionState != ApiConnectionState.Connected || latestSnapshot == null || latestSnapshot.SessionGeneration != generation) return false;
+            if (latestSnapshot.VisualPreferences == null || !latestSnapshot.VisualPreferences.ShowDevicePhotos) return false;
+            var dev = FindDevice(latestSnapshot, id);
+            return dev != null && (dev.ImageRevision ?? -1) == revision;
         }
 
         void SyncDevicePhotoCache(ApiSnapshot snap) {
@@ -657,6 +749,13 @@ namespace MyFinderSkinWidget {
                 var dev = snap.Devices[i];
                 if (dev == null || String.IsNullOrEmpty(dev.Id)) continue;
                 string id = dev.Id;
+                // -1 stands for a main app that does not report revisions; the cache then behaves as it always has.
+                int revision = dev.ImageRevision ?? -1;
+                int known;
+                if (devicePhotoRevision.TryGetValue(id, out known) && known != revision) DropDevicePhoto(id);
+                devicePhotoRevision[id] = revision;
+                if (revision == 0) continue;
+                long generation = snap.SessionGeneration;
                 if (devicePhotoCache.ContainsKey(id)) {
                     devicePhotoLru.Remove(id);
                     devicePhotoLru.AddLast(id);
@@ -690,8 +789,9 @@ namespace MyFinderSkinWidget {
                     Bitmap ready = decoded;
                     bool queued = MarshalToUiThread(delegate {
                         devicePhotoFetching.Remove(id);
-                        if (disposed) {
+                        if (disposed || !IsDevicePhotoStillWanted(id, revision, generation)) {
                             if (ready != null) ready.Dispose();
+                            if (!disposed && connectionState == ApiConnectionState.Connected) SyncDevicePhotoCache(latestSnapshot);
                             return;
                         }
                         if (ready == null) {
@@ -727,7 +827,7 @@ namespace MyFinderSkinWidget {
                     window.ApplyMicroEvent(ev);
                 }
                 if (airPopWindow != null && !airPopWindow.IsDisposed && AirPopStateMachine.ShouldTriggerForMicroEvent(ev.Type)) {
-                    bool microEnabled = latestSnapshot == null || latestSnapshot.VisualPreferences == null || latestSnapshot.VisualPreferences.EnableMicroAnimations;
+                    bool microEnabled = latestSnapshot == null || latestSnapshot.VisualPreferences == null || (latestSnapshot.VisualPreferences.EnableMicroAnimations && !latestSnapshot.VisualPreferences.ReducedMotion);
                     if (microEnabled) {
                         var payload = BuildAirPopPayload(ev);
                         if (payload != null) {
@@ -742,19 +842,11 @@ namespace MyFinderSkinWidget {
 
         AirPopPayload BuildAirPopPayload(ApiMicroEvent ev) {
             if (ev == null) return null;
-            ApiDeviceSnapshot matchedDev = null;
-            if (latestSnapshot != null && latestSnapshot.Devices != null && !String.IsNullOrEmpty(ev.DeviceId)) {
-                for (int i = 0; i < latestSnapshot.Devices.Count; i++) {
-                    var d = latestSnapshot.Devices[i];
-                    if (d != null && String.Equals(d.Id, ev.DeviceId, StringComparison.Ordinal)) {
-                        matchedDev = d;
-                        break;
-                    }
-                }
-            }
+            ApiDeviceSnapshot matchedDev = FindDevice(latestSnapshot, ev.DeviceId);
             Bitmap photo = null;
             Bitmap cachedPhoto;
-            if (!String.IsNullOrEmpty(ev.DeviceId) && devicePhotoCache.TryGetValue(ev.DeviceId, out cachedPhoto) && cachedPhoto != null) {
+            bool photosAllowed = latestSnapshot != null && latestSnapshot.VisualPreferences != null && latestSnapshot.VisualPreferences.ShowDevicePhotos;
+            if (photosAllowed && !String.IsNullOrEmpty(ev.DeviceId) && devicePhotoCache.TryGetValue(ev.DeviceId, out cachedPhoto) && cachedPhoto != null) {
                 try { photo = new Bitmap(cachedPhoto); } catch (Exception ex) { Debug.WriteLine("AirPopClonePhoto: " + ex.GetType().Name); photo = null; }
             }
             string tier = "free";
@@ -793,6 +885,10 @@ namespace MyFinderSkinWidget {
 
         void OnConnectionStateChanged(ApiConnectionState state, string hint) {
             MarshalToUiThread(delegate {
+                // The snapshot that made the connection good has already been applied together with this state.
+                if (state == ApiConnectionState.Connected) return;
+                // A ticket is only good on the connection that verified it.
+                if (latestSnapshot != null) latestSnapshot.SupporterSession = null;
                 connectionState = state;
                 statusHint = hint ?? "";
                 UpdateTrayTooltip();
@@ -833,6 +929,15 @@ namespace MyFinderSkinWidget {
                 airPopWindow.RefreshEntitlement(tier, trialRem, trialBadge, memberNo, nowUtc);
             }
             companions.UpdateState(latestSnapshot, connectionState);
+            ArmTicketExpiry(nowUtc);
+        }
+
+        void ArmTicketExpiry(DateTime nowUtc) {
+            ticketExpiryTimer.Stop();
+            int? left = connectionState == ApiConnectionState.Connected ? SkinEntitlementGate.MillisecondsToExpiry(latestSnapshot, nowUtc) : null;
+            if (!left.HasValue || disposed || exitRequested) return;
+            ticketExpiryTimer.Interval = left.Value;
+            ticketExpiryTimer.Start();
         }
 
         void SaveSettingsSafe() {
@@ -894,6 +999,7 @@ namespace MyFinderSkinWidget {
                     companionSub.DropDownItems.Add(item);
                 }
                 menu.Items.Add(companionSub);
+                menu.Items.Add(BuildAppearanceMenu());
 
                 var reloadItem = new ToolStripMenuItem("重新加载皮肤");
                 reloadItem.Click += delegate { ReloadActiveSkin(); };
@@ -963,6 +1069,30 @@ namespace MyFinderSkinWidget {
                 menu.Items.Add(exitItem);
                 PluginContextMenu.SyncMenuTheme(menu);
             };
+        }
+
+        ToolStripMenuItem BuildAppearanceMenu() {
+            var sub = new ToolStripMenuItem("外观与不透明度");
+            string[] values = { PluginThemeResolver.Auto, PluginThemeResolver.Light, PluginThemeResolver.Dark };
+            string[] labels = { "跟随主程序/系统（默认）", "始终浅色外观", "始终深色外观" };
+            for (int i = 0; i < values.Length; i++) {
+                string value = values[i];
+                var item = new ToolStripMenuItem(labels[i]) { Checked = settings.ThemeOverride == value };
+                item.Click += delegate { SetThemeOverride(value); };
+                sub.DropDownItems.Add(item);
+            }
+            sub.DropDownItems.Add(new ToolStripSeparator());
+            foreach (int step in new[] { 100, 85, 70, 55 }) {
+                int percent = step;
+                var item = new ToolStripMenuItem("不透明度 " + percent + "%") { Checked = settings.OpacityPercent == percent };
+                item.Click += delegate {
+                    settings.OpacityPercent = percent;
+                    SaveSettingsSafe();
+                    ApplyWindowOptions();
+                };
+                sub.DropDownItems.Add(item);
+            }
+            return sub;
         }
 
         void RecreateTrayIcon() {
@@ -1040,7 +1170,9 @@ namespace MyFinderSkinWidget {
 
         internal void RequestExit(string reason) {
             exitRequested = true;
-            PluginExitState.Write(reason);
+            ticketExpiryTimer.Stop();
+            int hostPid = apiClient != null ? apiClient.LastHostPid : 0;
+            PluginExitState.Write(reason, hostPid > 0 ? hostPid : PluginExitState.LaunchingHostPid());
             // Release the single-instance mutex before blocking Dispose() joins (~1.7s) so host
             // restart/--takeover or quick stop->relaunch never collides with a dying instance.
             ReleaseSingleInstance();
@@ -1072,6 +1204,8 @@ namespace MyFinderSkinWidget {
                 reloadDebounceTimer.Dispose();
                 settingsDebounceTimer.Stop();
                 settingsDebounceTimer.Dispose();
+                ticketExpiryTimer.Dispose();
+                PluginContextMenu.DarkSource = null;
                 if (settingsWatcher != null) {
                     settingsWatcher.EnableRaisingEvents = false;
                     settingsWatcher.Dispose();
@@ -1266,7 +1400,7 @@ namespace MyFinderSkinWidget {
             };
 
             string[] preferredCards = {
-                "bento-glass.json", "daylight-glass.json", "nothing-matrix.json",
+                "bento-glass.json", "pro-telemetry-dock.json", "nothing-matrix.json",
                 "analog-rack.json", "cyber-telemetry.json", "mond-minimal.json"
             };
             var cardSkins = new List<LoadedSkin>();
@@ -1332,7 +1466,7 @@ namespace MyFinderSkinWidget {
                             Size lsz = SkinRenderer.ComputeLogicalSize(sk.Document, sampleSnap, ApiConnectionState.Connected);
                             float scale = Math.Min(1.35f, Math.Min((cellW - 36f) / Math.Max(1f, lsz.Width), (cellH - 82f) / Math.Max(1f, lsz.Height)));
                             using (var bmp = DibLayeredSurface.RenderToBitmap(lsz, scale, delegate(Graphics sg, SizeF sz) {
-                                SkinRenderer.Paint(sg, sz, sk, sampleSnap, ApiConnectionState.Connected, "", true, false, "");
+                                SkinRenderer.Paint(sg, sz, sk, sampleSnap, ApiConnectionState.Connected, "", true, false, "", null, null, null, new PluginAppearance(!lightBackdrop, false));
                             })) {
                                 int ox = x + (cellW - bmp.Width) / 2;
                                 int oy = y + 60 + Math.Max(0, (cellH - 72 - bmp.Height) / 2);
@@ -1371,7 +1505,7 @@ namespace MyFinderSkinWidget {
                             Size lsz = SkinRenderer.ComputeLogicalSize(sk.Document, sampleSnap, ApiConnectionState.Connected);
                             float scale = Math.Min(1.0f, (rect.Width - 24f) / Math.Max(1f, lsz.Width));
                             using (var bmp = DibLayeredSurface.RenderToBitmap(lsz, scale, delegate(Graphics sg, SizeF sz) {
-                                SkinRenderer.Paint(sg, sz, sk, sampleSnap, ApiConnectionState.Connected, "", true, s == 0 && col == 2, "");
+                                SkinRenderer.Paint(sg, sz, sk, sampleSnap, ApiConnectionState.Connected, "", true, s == 0 && col == 2, "", null, null, null, new PluginAppearance(col != 0, false));
                             })) {
                                 g.DrawImageUnscaled(bmp, rect.X + 12, y + 18);
                                 y += bmp.Height + 34;

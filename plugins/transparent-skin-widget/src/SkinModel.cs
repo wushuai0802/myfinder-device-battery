@@ -50,6 +50,8 @@ namespace MyFinderSkinWidget {
         [DataMember(Name = "confirmedAtUtc")] public string ConfirmedAtUtc;
         [DataMember(Name = "buds")] public ApiBudsSnapshot Buds;
         [DataMember(Name = "dpi")] public ApiDpiSnapshot Dpi;
+        // Changes with the user's card image; 0 means there is none, null means the main app is too old to say.
+        [DataMember(Name = "imageRevision")] public int? ImageRevision;
     }
 
     [DataContract]
@@ -60,6 +62,12 @@ namespace MyFinderSkinWidget {
         [DataMember(Name = "taskbarSurfaceMode")] public string TaskbarSurfaceMode = "auto";
         [DataMember(Name = "widgetSurfaceMode")] public string WidgetSurfaceMode = "auto";
         [DataMember(Name = "showDevicePhotos")] public bool ShowDevicePhotos;
+        // Empty when the main app predates the theme contract; the plugin then resolves the theme itself.
+        [DataMember(Name = "themeMode")] public string ThemeMode = "";
+        [DataMember(Name = "resolvedTheme")] public string ResolvedTheme = "";
+        [DataMember(Name = "themeStyle")] public string ThemeStyle = "";
+        [DataMember(Name = "highContrast")] public bool HighContrast;
+        [DataMember(Name = "reducedMotion")] public bool ReducedMotion;
 
         [OnDeserializing]
         void OnDeserializing(StreamingContext context) {
@@ -69,6 +77,11 @@ namespace MyFinderSkinWidget {
             TaskbarSurfaceMode = "auto";
             WidgetSurfaceMode = "auto";
             ShowDevicePhotos = false;
+            ThemeMode = "";
+            ResolvedTheme = "";
+            ThemeStyle = "";
+            HighContrast = false;
+            ReducedMotion = false;
         }
 
         [OnDeserialized]
@@ -81,6 +94,10 @@ namespace MyFinderSkinWidget {
             SemanticColorMode = SkinColorParser.NormalizeSemanticColorMode(SemanticColorMode);
             TaskbarSurfaceMode = String.IsNullOrWhiteSpace(TaskbarSurfaceMode) ? "auto" : TaskbarSurfaceMode.Trim().ToLowerInvariant();
             WidgetSurfaceMode = String.IsNullOrWhiteSpace(WidgetSurfaceMode) ? "auto" : WidgetSurfaceMode.Trim().ToLowerInvariant();
+            ThemeMode = (ThemeMode ?? "").Trim().ToLowerInvariant();
+            ThemeStyle = (ThemeStyle ?? "").Trim().ToLowerInvariant();
+            ResolvedTheme = (ResolvedTheme ?? "").Trim().ToLowerInvariant();
+            if (ResolvedTheme != "light" && ResolvedTheme != "dark") ResolvedTheme = "";
         }
     }
 
@@ -144,6 +161,12 @@ namespace MyFinderSkinWidget {
         [DataMember(Name = "supporterSession")] public ApiSupporterSession SupporterSession;
         [DataMember(Name = "devices")] public List<ApiDeviceSnapshot> Devices;
         [DataMember(Name = "audio")] public ApiAudioState Audio;
+        [DataMember(Name = "snapshotSeq")] public long SnapshotSeq;
+        [DataMember(Name = "audioControlAuthorized")] public bool? AudioControlAuthorized;
+        [DataMember(Name = "audioAuthEpoch")] public long AudioAuthEpoch;
+
+        // The connection this snapshot arrived on; stamped by LocalApiClient, never serialized.
+        internal long SessionGeneration;
     }
 
     [DataContract]
@@ -176,6 +199,37 @@ namespace MyFinderSkinWidget {
         [DataMember(Name = "charging")] public string Charging;
         [DataMember(Name = "glassHighlight")] public string GlassHighlight;
         [DataMember(Name = "glassInnerRim")] public string GlassInnerRim;
+        // Schema v1.3
+        [DataMember(Name = "track")] public string Track;
+        [DataMember(Name = "halo")] public string Halo;
+
+        static string Pick(string over, string under) { return String.IsNullOrWhiteSpace(over) ? under : over; }
+
+        // Field by field: the tone block wins, the shared tokens fill the gaps.
+        internal static SkinTokens Overlay(SkinTokens over, SkinTokens under, bool dark) {
+            over = over ?? new SkinTokens();
+            under = under ?? new SkinTokens();
+            return new SkinTokens {
+                Surface = Pick(over.Surface, under.Surface),
+                SurfaceElevated = Pick(over.SurfaceElevated, under.SurfaceElevated),
+                SurfaceSubtle = Pick(over.SurfaceSubtle, under.SurfaceSubtle),
+                Border = Pick(over.Border, under.Border),
+                BorderStrong = Pick(over.BorderStrong, under.BorderStrong),
+                TextPrimary = Pick(over.TextPrimary, under.TextPrimary),
+                TextSecondary = Pick(over.TextSecondary, under.TextSecondary),
+                TextMuted = Pick(over.TextMuted, under.TextMuted),
+                Accent = Pick(over.Accent, under.Accent),
+                AccentSoft = Pick(over.AccentSoft, under.AccentSoft),
+                Success = Pick(over.Success, under.Success),
+                Warning = Pick(over.Warning, under.Warning),
+                Danger = Pick(over.Danger, under.Danger),
+                Charging = Pick(over.Charging, under.Charging),
+                GlassHighlight = Pick(over.GlassHighlight, under.GlassHighlight),
+                GlassInnerRim = Pick(over.GlassInnerRim, under.GlassInnerRim),
+                Track = Pick(Pick(over.Track, under.Track), dark ? "#FFFFFF1C" : "#0F172A1A"),
+                Halo = Pick(Pick(over.Halo, under.Halo), dark ? "#020617C8" : "#FFFFFFD8")
+            };
+        }
 
         internal bool TryGetToken(string name, out string rawValue) {
             rawValue = null;
@@ -198,6 +252,8 @@ namespace MyFinderSkinWidget {
                 case "charging": rawValue = Charging; break;
                 case "glasshighlight": rawValue = GlassHighlight; break;
                 case "glassinnerrim": rawValue = GlassInnerRim; break;
+                case "track": rawValue = Track; break;
+                case "halo": rawValue = Halo; break;
                 default: return false;
             }
             return !String.IsNullOrWhiteSpace(rawValue);
@@ -208,6 +264,35 @@ namespace MyFinderSkinWidget {
     internal sealed class SkinColorStop {
         [DataMember(Name = "at")] public int At;
         [DataMember(Name = "color")] public string Color;
+    }
+
+    // Schema v1.3: a multi-stop specular ring around the card. Offsets are 0-100.
+    [DataContract]
+    internal sealed class SkinBorderGradient {
+        [DataMember(Name = "angle")] public float Angle;
+        [DataMember(Name = "width")] public float Width;
+        [DataMember(Name = "stops")] public List<SkinColorStop> Stops;
+
+        [OnDeserializing]
+        void OnDeserializing(StreamingContext context) {
+            Angle = 34f;
+            Width = 1.1f;
+        }
+    }
+
+    // Schema v1.3: shade cast inside a recess.
+    [DataContract]
+    internal sealed class SkinInnerShadow {
+        [DataMember(Name = "dx")] public float Dx;
+        [DataMember(Name = "dy")] public float Dy;
+        [DataMember(Name = "blur")] public float Blur;
+        [DataMember(Name = "color")] public string Color;
+
+        [OnDeserializing]
+        void OnDeserializing(StreamingContext context) {
+            Dy = 1.5f;
+            Blur = 3f;
+        }
     }
 
     [DataContract]
@@ -223,6 +308,7 @@ namespace MyFinderSkinWidget {
         [DataMember(Name = "innerRimColor")] public string InnerRimColor;
         [DataMember(Name = "borderColor")] public string BorderColor;
         [DataMember(Name = "borderWidth")] public float BorderWidth;
+        [DataMember(Name = "borderGradient")] public SkinBorderGradient BorderGradient;
         [DataMember(Name = "shadowOpacity")] public int ShadowOpacity;
         [DataMember(Name = "texture")] public string Texture;
         [DataMember(Name = "textureOpacity")] public float TextureOpacity;
@@ -316,6 +402,11 @@ namespace MyFinderSkinWidget {
         [DataMember(Name = "src")] public string Src;
         [DataMember(Name = "visibleWhen")] public string VisibleWhen;
         [DataMember(Name = "opacity")] public float Opacity;
+        // Schema v1.3
+        [DataMember(Name = "innerShadow")] public SkinInnerShadow InnerShadow;
+        [DataMember(Name = "lip")] public bool Lip;
+        [DataMember(Name = "barStyle")] public string BarStyle;
+        [DataMember(Name = "valueSource")] public string ValueSource;
 
         [OnDeserializing]
         void OnDeserializing(StreamingContext context) {
@@ -356,6 +447,8 @@ namespace MyFinderSkinWidget {
         [DataMember(Name = "author")] public string Author;
         [DataMember(Name = "description")] public string Description;
         [DataMember(Name = "tokens")] public SkinTokens Tokens;
+        [DataMember(Name = "lightTokens")] public SkinTokens LightTokens;
+        [DataMember(Name = "darkTokens")] public SkinTokens DarkTokens;
         [DataMember(Name = "canvas")] public SkinCanvas Canvas;
         [DataMember(Name = "layout")] public SkinLayout Layout;
         [DataMember(Name = "elements")] public List<SkinElement> Elements;
@@ -374,9 +467,21 @@ namespace MyFinderSkinWidget {
             Elements = new List<SkinElement>();
             DeviceTemplate = new List<SkinElement>();
         }
+
+        // Set by the loader for schemaVersion 1.3 and later.
+        internal bool IsV13;
+        internal bool IsAdaptive { get { return IsV13 && (LightTokens != null || DarkTokens != null); } }
+
+        // Skins older than v1.3 keep their own token block untouched.
+        internal SkinTokens EffectiveTokens(bool dark) {
+            return IsV13 ? SkinTokens.Overlay(dark ? DarkTokens : LightTokens, Tokens, dark || !IsAdaptive) : Tokens;
+        }
     }
 
     internal sealed class LoadedSkin : IDisposable {
+        static int nextSerial;
+        // Identifies this load, so cached artwork of an edited skin file is never reused.
+        internal readonly int Serial = System.Threading.Interlocked.Increment(ref nextSerial);
         internal SkinDocument Document;
         internal string SourcePath;
         internal string SkinDirectory;
@@ -922,9 +1027,11 @@ namespace MyFinderSkinWidget {
 
     internal static class SkinLoader {
         static readonly string[] ValidLayoutModes = { "horizontal", "vertical", "grid", "absolute" };
-        static readonly string[] ValidElementTypes = { "rect", "pill", "text", "bar", "ring", "icon", "image", "line", "brackets", "dots" };
+        static readonly string[] ValidElementTypes = { "rect", "pill", "text", "bar", "ring", "icon", "image", "line", "brackets", "dots", "haze" };
         static readonly string[] ValidAnchors = { "topleft", "topright", "bottomleft", "bottomright" };
         static readonly string[] ValidVisibleWhen = { "any", "online", "offline", "charging", "notcharging", "low", "notfirst", "hasbuds", "nobuds", "hasdpi", "nodpi" };
+        static readonly string[] ValidBarStyles = { "flat", "tube", "segments" };
+        static readonly string[] ValidValueSources = { "percent", "budsleft", "budsright", "budscase" };
         static readonly string[] ValidCanvasTextures = { "none", "noise", "ceramic", "brushedmetal", "carbon", "acousticmesh", "splitflap" };
         static readonly string[] ValidCanvasEffects = { "none", "champagnegold", "prismsweep", "starpetals", "hudreticle", "acousticwave", "holoprism", "splitflaprail", "neobrutalframe" };
 
@@ -1013,7 +1120,9 @@ namespace MyFinderSkinWidget {
         internal static int EstimateElementSubPrimitives(SkinElement el) {
             if (el == null) return 0;
             string t = (el.Type ?? "").Trim().ToLowerInvariant();
-            if (t == "bar" && el.Segments > 0) return Math.Min(SkinSecurity.MaxBarSegments, el.Segments);
+            if (t == "bar" && el.Segments > 0) return Math.Min(SkinSecurity.MaxBarSegments, el.Segments) * (el.BarStyle == "segments" ? 2 : 1);
+            if (t == "bar" && el.BarStyle == "tube") return 8;
+            if (el.InnerShadow != null) return 6;
             if (t == "ring" && el.Ticks > 0) return 1 + Math.Min(SkinSecurity.MaxRingTicks, el.Ticks);
             if (t == "dots") return Math.Max(1, Math.Min(SkinSecurity.MaxDotCols, el.Cols)) * Math.Max(1, Math.Min(SkinSecurity.MaxDotRows, el.Rows));
             if (t == "brackets") return 8;
@@ -1025,21 +1134,23 @@ namespace MyFinderSkinWidget {
             bool isV12 = false;
             if (!String.IsNullOrWhiteSpace(doc.SchemaVersion)) {
                 string sv = SkinSecurity.SanitizeUntrustedText(doc.SchemaVersion, 16).Trim();
-                if (sv != "1" && sv != "1.0" && sv != "1.1" && sv != "1.2") {
+                if (sv != "1" && sv != "1.0" && sv != "1.1" && sv != "1.2" && sv != "1.3") {
                     if (sv.StartsWith("1.", StringComparison.Ordinal)) {
                         warnings.Add("schemaVersion 前向降级兼容: " + sv);
                         isV12 = true;
+                        doc.IsV13 = true;
                     } else {
                         error = "不支持的皮肤 Schema 版本: " + sv;
                         return false;
                     }
                 } else {
-                    isV12 = sv == "1.2";
+                    doc.IsV13 = sv == "1.3";
+                    isV12 = sv == "1.2" || doc.IsV13;
                 }
                 doc.SchemaVersion = sv;
             }
             if (doc.Schema != 1 && !(doc.Schema == 0 && isV12)) {
-                error = "不支持的皮肤 Schema 版本（仅支持 schema: 1 或 schemaVersion: 1.2）";
+                error = "不支持的皮肤 Schema 版本（仅支持 schema: 1 或 schemaVersion: 1.2 / 1.3）";
                 return false;
             }
             if (doc.Schema == 0) doc.Schema = 1;
@@ -1073,7 +1184,12 @@ namespace MyFinderSkinWidget {
             if (doc.Elements == null) doc.Elements = new List<SkinElement>();
             if (doc.DeviceTemplate == null) doc.DeviceTemplate = new List<SkinElement>();
 
-            if (!ValidateTokens(doc.Tokens, out error)) return false;
+            if (!doc.IsV13) DropV13Fields(doc);
+            if (!ValidateTokens(doc.Tokens, "tokens", out error)) return false;
+            if (!ValidateTokens(doc.LightTokens, "lightTokens", out error)) return false;
+            if (!ValidateTokens(doc.DarkTokens, "darkTokens", out error)) return false;
+            // Both tones know the same token names, so one of them is enough to check references.
+            SkinTokens tokens = doc.EffectiveTokens(true);
 
             // Strict finite float check on canvas
             if (!SkinSecurity.IsFinite(doc.Canvas.CornerRadius) || !SkinSecurity.IsFinite(doc.Canvas.BorderWidth) || !SkinSecurity.IsFinite(doc.Canvas.GradientAngle) || !SkinSecurity.IsFinite(doc.Canvas.TextureOpacity)) {
@@ -1101,26 +1217,27 @@ namespace MyFinderSkinWidget {
             doc.Canvas.Effect = eff;
 
             Color tmp;
-            if (!String.IsNullOrWhiteSpace(doc.Canvas.Background) && !SkinColorParser.TryParseColorOrToken(doc.Canvas.Background, doc.Tokens, out tmp)) {
+            if (!String.IsNullOrWhiteSpace(doc.Canvas.Background) && !SkinColorParser.TryParseColorOrToken(doc.Canvas.Background, tokens, out tmp)) {
                 error = "canvas.background 颜色格式无效（请使用 #RRGGBB、#RRGGBBAA、transparent 或 $token）: " + doc.Canvas.Background;
                 return false;
             }
-            if (!String.IsNullOrWhiteSpace(doc.Canvas.BackgroundEnd) && !SkinColorParser.TryParseColorOrToken(doc.Canvas.BackgroundEnd, doc.Tokens, out tmp)) {
+            if (!String.IsNullOrWhiteSpace(doc.Canvas.BackgroundEnd) && !SkinColorParser.TryParseColorOrToken(doc.Canvas.BackgroundEnd, tokens, out tmp)) {
                 error = "canvas.backgroundEnd 颜色格式无效: " + doc.Canvas.BackgroundEnd;
                 return false;
             }
-            if (!String.IsNullOrWhiteSpace(doc.Canvas.InnerHighlightColor) && !SkinColorParser.TryParseColorOrToken(doc.Canvas.InnerHighlightColor, doc.Tokens, out tmp)) {
+            if (!String.IsNullOrWhiteSpace(doc.Canvas.InnerHighlightColor) && !SkinColorParser.TryParseColorOrToken(doc.Canvas.InnerHighlightColor, tokens, out tmp)) {
                 error = "canvas.innerHighlightColor 颜色格式无效: " + doc.Canvas.InnerHighlightColor;
                 return false;
             }
-            if (!String.IsNullOrWhiteSpace(doc.Canvas.InnerRimColor) && !SkinColorParser.TryParseColorOrToken(doc.Canvas.InnerRimColor, doc.Tokens, out tmp)) {
+            if (!String.IsNullOrWhiteSpace(doc.Canvas.InnerRimColor) && !SkinColorParser.TryParseColorOrToken(doc.Canvas.InnerRimColor, tokens, out tmp)) {
                 error = "canvas.innerRimColor 颜色格式无效: " + doc.Canvas.InnerRimColor;
                 return false;
             }
-            if (!String.IsNullOrWhiteSpace(doc.Canvas.BorderColor) && !SkinColorParser.TryParseColorOrToken(doc.Canvas.BorderColor, doc.Tokens, out tmp)) {
+            if (!String.IsNullOrWhiteSpace(doc.Canvas.BorderColor) && !SkinColorParser.TryParseColorOrToken(doc.Canvas.BorderColor, tokens, out tmp)) {
                 error = "canvas.borderColor 颜色格式无效: " + doc.Canvas.BorderColor;
                 return false;
             }
+            if (!ValidateBorderGradient(doc.Canvas.BorderGradient, tokens, out error)) return false;
 
             string mode = (doc.Layout.Mode ?? "horizontal").Trim().ToLowerInvariant();
             if (Array.IndexOf(ValidLayoutModes, mode) < 0) {
@@ -1170,8 +1287,8 @@ namespace MyFinderSkinWidget {
                 return false;
             }
 
-            if (!ValidateElementList(doc.Elements, "elements", doc.Tokens, isV12, warnings, out error)) return false;
-            if (!ValidateElementList(doc.DeviceTemplate, "deviceTemplate", doc.Tokens, isV12, warnings, out error)) return false;
+            if (!ValidateElementList(doc.Elements, "elements", tokens, isV12, doc.IsV13, warnings, out error)) return false;
+            if (!ValidateElementList(doc.DeviceTemplate, "deviceTemplate", tokens, isV12, doc.IsV13, warnings, out error)) return false;
 
             // Global sub-primitive DoS budget check (accounts for bar.segments, ring.ticks, dots cols*rows, brackets)
             int rootSubCost = 0;
@@ -1186,33 +1303,81 @@ namespace MyFinderSkinWidget {
             return true;
         }
 
-        static bool ValidateTokens(SkinTokens tokens, out string error) {
+        // Earlier schemas ignored these names, so a skin that declares an earlier version keeps rendering as it did.
+        static void DropV13Fields(SkinDocument doc) {
+            doc.LightTokens = null;
+            doc.DarkTokens = null;
+            doc.Canvas.BorderGradient = null;
+            if (doc.Tokens != null) {
+                doc.Tokens.Track = null;
+                doc.Tokens.Halo = null;
+            }
+            foreach (var list in new[] { doc.Elements, doc.DeviceTemplate }) {
+                foreach (var el in list) {
+                    if (el == null) continue;
+                    el.InnerShadow = null;
+                    el.Lip = false;
+                    el.BarStyle = null;
+                    el.ValueSource = null;
+                }
+            }
+        }
+
+        static bool ValidateBorderGradient(SkinBorderGradient ring, SkinTokens tokens, out string error) {
             error = null;
-            if (tokens == null) return true;
-            string[] names = {
-                "surface", "surfaceElevated", "surfaceSubtle", "border", "borderStrong",
-                "textPrimary", "textSecondary", "textMuted", "accent", "accentSoft",
-                "success", "warning", "danger", "charging", "glassHighlight", "glassInnerRim"
-            };
-            for (int i = 0; i < names.Length; i++) {
-                string raw;
-                if (!tokens.TryGetToken(names[i], out raw)) continue;
+            if (ring == null) return true;
+            if (!SkinSecurity.IsFinite(ring.Angle) || !SkinSecurity.IsFinite(ring.Width)) {
+                error = "canvas.borderGradient 包含非法的 NaN/Infinity 数值";
+                return false;
+            }
+            ring.Width = Math.Max(0.5f, Math.Min(4f, ring.Width));
+            if (ring.Stops == null || ring.Stops.Count < 2 || ring.Stops.Count > 8) {
+                error = "canvas.borderGradient.stops 需要 2 到 8 个色标";
+                return false;
+            }
+            int last = ring.Stops.Count - 1;
+            for (int i = 0; i <= last; i++) {
+                var stop = ring.Stops[i];
                 Color c;
-                if (!SkinColorParser.TryParseHex(raw, out c)) {
-                    error = "tokens." + names[i] + " 颜色格式无效（请使用 #RRGGBB、#RRGGBBAA 或 transparent）: " + raw;
+                if (stop == null || !SkinColorParser.TryParseColorOrToken(stop.Color, tokens, out c)) {
+                    error = "canvas.borderGradient.stops[" + i + "].color 无效";
+                    return false;
+                }
+                if ((i == 0 && stop.At != 0) || (i == last && stop.At != 100) || (i > 0 && stop.At <= ring.Stops[i - 1].At)) {
+                    error = "canvas.borderGradient.stops 必须从 0 递增到 100";
                     return false;
                 }
             }
             return true;
         }
 
-        static bool ValidateElementList(List<SkinElement> list, string field, SkinTokens tokens, bool allowForwardDegrade, List<string> warnings, out string error) {
+        static bool ValidateTokens(SkinTokens tokens, string block, out string error) {
+            error = null;
+            if (tokens == null) return true;
+            string[] names = {
+                "surface", "surfaceElevated", "surfaceSubtle", "border", "borderStrong",
+                "textPrimary", "textSecondary", "textMuted", "accent", "accentSoft",
+                "success", "warning", "danger", "charging", "glassHighlight", "glassInnerRim", "track", "halo"
+            };
+            for (int i = 0; i < names.Length; i++) {
+                string raw;
+                if (!tokens.TryGetToken(names[i], out raw)) continue;
+                Color c;
+                if (!SkinColorParser.TryParseHex(raw, out c)) {
+                    error = block + "." + names[i] + " 颜色格式无效（请使用 #RRGGBB、#RRGGBBAA 或 transparent）: " + raw;
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        static bool ValidateElementList(List<SkinElement> list, string field, SkinTokens tokens, bool allowForwardDegrade, bool isV13, List<string> warnings, out string error) {
             error = null;
             for (int i = 0; i < list.Count; i++) {
                 var el = list[i];
                 if (el == null) { error = field + "[" + i + "] 不能为空"; return false; }
                 string t = (el.Type ?? "").Trim().ToLowerInvariant();
-                if (Array.IndexOf(ValidElementTypes, t) < 0) {
+                if (Array.IndexOf(ValidElementTypes, t) < 0 || (t == "haze" && !isV13)) {
                     if (allowForwardDegrade && !String.IsNullOrWhiteSpace(t)) {
                         warnings.Add(field + "[" + i + "].type 未知，已前向静默降级忽略: " + el.Type);
                         el.Type = "noop";
@@ -1263,6 +1428,34 @@ namespace MyFinderSkinWidget {
                     vw = "any";
                 }
                 el.VisibleWhen = vw;
+
+                if (el.BarStyle != null) {
+                    string style = el.BarStyle.Trim().ToLowerInvariant();
+                    if (Array.IndexOf(ValidBarStyles, style) < 0) {
+                        warnings.Add(field + "[" + i + "].barStyle 未知，已回退为 flat: " + el.BarStyle);
+                        style = "flat";
+                    }
+                    el.BarStyle = style;
+                }
+                if (el.ValueSource != null) {
+                    string source = el.ValueSource.Trim().ToLowerInvariant();
+                    if (Array.IndexOf(ValidValueSources, source) < 0) {
+                        warnings.Add(field + "[" + i + "].valueSource 未知，已回退为 percent: " + el.ValueSource);
+                        source = "percent";
+                    }
+                    el.ValueSource = source;
+                }
+                if (el.InnerShadow != null) {
+                    var shade = el.InnerShadow;
+                    if (!SkinSecurity.IsFinite(shade.Dx) || !SkinSecurity.IsFinite(shade.Dy) || !SkinSecurity.IsFinite(shade.Blur)) {
+                        error = field + "[" + i + "].innerShadow 包含非法的 NaN/Infinity 数值";
+                        return false;
+                    }
+                    shade.Dx = Math.Max(-12f, Math.Min(12f, shade.Dx));
+                    shade.Dy = Math.Max(-12f, Math.Min(12f, shade.Dy));
+                    shade.Blur = Math.Max(0f, Math.Min(12f, shade.Blur));
+                    if (!ValidateOptionalColor(shade.Color, field + "[" + i + "].innerShadow.color", tokens, out error)) return false;
+                }
 
                 if (!ValidateOptionalColor(el.Fill, field + "[" + i + "].fill", tokens, out error)) return false;
                 if (!ValidateOptionalColor(el.FillEnd, field + "[" + i + "].fillEnd", tokens, out error)) return false;
@@ -1514,6 +1707,26 @@ namespace MyFinderSkinWidget {
             return true;
         }
 
+        // Time until the current ticket stops counting, by whichever of the wall and monotonic clocks runs out first.
+        // Null when there is no valid ticket, so callers arm a timer only while one can expire.
+        internal static int? MillisecondsToExpiry(ApiSnapshot snapshot, DateTime nowUtc) {
+            string tier, badge, memberNo;
+            int rank, remaining;
+            if (!HasValidMemoryTicket(snapshot, nowUtc, out tier, out rank, out remaining, out badge, out memberNo)) return null;
+            double left = remaining * 1000.0;
+            if (tier != "trial") {
+                var sess = snapshot.SupporterSession;
+                DateTime expiresUtc = DateTime.Parse(sess.ExpiresAtUtc, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal);
+                left = (expiresUtc - nowUtc).TotalMilliseconds;
+                if (sess.ReceivedAtStopwatch > 0 && System.Diagnostics.Stopwatch.Frequency > 0) {
+                    double used = Math.Max(0.0, (CurrentStopwatchTimestamp() - sess.ReceivedAtStopwatch) * 1000.0 / System.Diagnostics.Stopwatch.Frequency);
+                    left = Math.Min(left, MaxPaidTicketLifetimeSeconds * 1000.0 - used);
+                    if (sess.ReceivedAtUtc != DateTime.MinValue) left = Math.Min(left, (expiresUtc - sess.ReceivedAtUtc).TotalMilliseconds - used);
+                }
+            }
+            return (int)Math.Max(250.0, Math.Min(MaxPaidTicketLifetimeSeconds * 1000.0, left + 100.0));
+        }
+
         internal static SkinEntitlementDecision Evaluate(LoadedSkin skin, ApiSnapshot snapshot, ApiConnectionState connectionState, DateTime nowUtc) {
             int requiredRank = RequiredRankForSkin(skin);
             string requiredTier = TierFromRank(requiredRank);
@@ -1600,8 +1813,8 @@ namespace MyFinderSkinWidget {
             string safeName = dev != null ? SkinSecurity.SanitizeUntrustedText(dev.Name ?? "设备", 32) : "";
             string shortName = safeName.Length > 10 ? (SkinSecurity.TruncateSurrogateSafe(safeName, 9) + "…") : safeName;
             string kind = dev != null ? (dev.Kind ?? "device").ToLowerInvariant() : "device";
-            string kindLabel = kind == "mouse" ? "鼠标" : kind == "keyboard" ? "键盘" : kind == "headset" ? "耳机" : kind == "speaker" ? "音箱" : kind == "gamepad" ? "手柄" : "外设";
-            string kindUpper = kind == "mouse" ? "MOUSE" : kind == "keyboard" ? "KEYBD" : (kind == "headset" || kind == "speaker") ? "AUDIO" : kind == "gamepad" ? "PAD" : "DEV";
+            string kindLabel = kind == "mouse" ? "鼠标" : kind == "keyboard" ? "键盘" : (kind == "headset" || kind == "earbuds") ? "耳机" : (kind == "mic" || kind == "microphone") ? "麦克风" : kind == "speaker" ? "音箱" : kind == "gamepad" ? "手柄" : "外设";
+            string kindUpper = kind == "mouse" ? "MOUSE" : kind == "keyboard" ? "KEYBD" : (kind == "headset" || kind == "speaker") ? "AUDIO" : kind == "earbuds" ? "BUDS" : (kind == "mic" || kind == "microphone") ? "MIC" : kind == "gamepad" ? "PAD" : "DEV";
             string pctNum = (dev != null && dev.Percent.HasValue) ? dev.Percent.Value.ToString(CultureInfo.InvariantCulture) : "--";
             string pctText = (dev != null && dev.Percent.HasValue) ? (dev.Percent.Value.ToString(CultureInfo.InvariantCulture) + "%") : "--";
             string status = dev == null ? "离线" : dev.Charging ? "充电中" : !dev.Online ? "离线" : dev.Low ? "低电量" : "在线";

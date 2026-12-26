@@ -164,6 +164,9 @@ namespace MyFinderSkinWidget {
         static extern int SetWindowLong32(IntPtr hWnd, int index, int value);
 
         readonly DibLayeredSurface surface = new DibLayeredSurface();
+        // The unchanging part of the current look; released with the window or when the widget is switched off.
+        protected readonly ChassisCache Chassis = new ChassisCache();
+        internal int ChassisBuilds { get { return Chassis.BuildCount; } }
         readonly System.Windows.Forms.Timer trialTimer = new System.Windows.Forms.Timer { Interval = 1000 };
         readonly ContextMenuStrip menu;
         bool allowClose;
@@ -183,12 +186,19 @@ namespace MyFinderSkinWidget {
         internal float DpiScale { get; private set; }
         internal bool Frozen { get; private set; }
         internal int RenderCount { get; private set; }
+        internal Func<PluginAppearance> AppearanceSource;
+        // Stands in for the window manager's answer in tests (null in production).
+        internal Func<bool> CommitResultForTest;
+        internal PluginAppearance Look { get; private set; }
+        readonly CommitRetry commitRetry;
         internal Func<DateTime> UtcNow = delegate { return DateTime.UtcNow; };
         internal event Action ConfigChanged;
 
         protected CompanionWindow(ContextMenuStrip sharedMenu, CompanionSettings config) {
             menu = sharedMenu;
             Config = config;
+            Look = new PluginAppearance(true, false);
+            commitRetry = new CommitRetry(RenderNow);
             DpiScale = 1f;
             FormBorderStyle = FormBorderStyle.None;
             StartPosition = FormStartPosition.Manual;
@@ -207,7 +217,7 @@ namespace MyFinderSkinWidget {
         protected virtual void EndPress(PointF logical, bool cancelled) { }
         protected virtual void ClickAt(PointF logical) { }
         protected virtual void SyncOwnTimers(bool active) { }
-        internal virtual int ActiveTimerCount { get { return trialTimer.Enabled ? 1 : 0; } }
+        internal virtual int ActiveTimerCount { get { return (trialTimer.Enabled ? 1 : 0) + (commitRetry.Pending ? 1 : 0); } }
 
         internal bool Active { get { return !disposed && !IsDisposed && Visible && !Frozen; } }
         internal void AllowClose() { allowClose = true; }
@@ -284,11 +294,23 @@ namespace MyFinderSkinWidget {
         internal void RefreshView() {
             if (disposed || IsDisposed) return;
             Entitlement = CompanionEntitlement.Resolve(Config.Id, State.Snapshot, State.Connection, UtcNow());
+            Look = ResolveLook();
             OnEntitlementOrStateRefreshed();
             bool active = Active;
             SetTimer(trialTimer, active && Entitlement.IsTrial);
             SyncOwnTimers(active);
             if (active) RenderNow();
+        }
+
+        PluginAppearance ResolveLook() {
+            var source = AppearanceSource;
+            return source != null ? source() : PluginThemeResolver.Resolve(null, State.Snapshot, State.Connection);
+        }
+
+        // Windows sends these messages for many unrelated settings, so only an actual change of look costs a repaint.
+        internal void SyncAppearance() {
+            if (disposed || IsDisposed || ResolveLook().SameAs(Look)) return;
+            RefreshView();
         }
 
         protected static void SetTimer(System.Windows.Forms.Timer timer, bool run) {
@@ -307,7 +329,7 @@ namespace MyFinderSkinWidget {
 
         void PaintAll(Graphics g, SizeF size) {
             PaintContent(g, size);
-            if (Entitlement.IsTrial) CompanionPaint.TrialWatermark(g, size, Entitlement.TrialBadge);
+            if (Entitlement.IsTrial) CompanionPaint.TrialWatermark(g, size, Entitlement.TrialBadge, Look);
         }
 
         protected void RenderNow() {
@@ -323,13 +345,19 @@ namespace MyFinderSkinWidget {
                     area.Left + (int)Math.Round(Math.Max(0, area.Width - physical.Width) * Config.AnchorXRatio),
                     area.Top + (int)Math.Round(Math.Max(0, area.Height - physical.Height) * Config.AnchorYRatio)), physical, area);
             }
+            bool committed = false;
             try {
-                surface.Commit(Handle, pos, logical, DpiScale, masterAlpha, PaintAll);
-                PhysicalBounds = new Rectangle(pos, physical);
-                RenderCount++;
+                committed = surface.Commit(Handle, pos, logical, DpiScale, masterAlpha, PaintAll);
+                if (CommitResultForTest != null) committed = committed && CommitResultForTest();
             } catch (Exception ex) {
                 SkinPluginContext.LogPluginError("companion_render_" + Config.Id, ex);
             }
+            // A refused frame leaves the previous one on screen, so its bounds stay the ones that count.
+            if (committed) {
+                PhysicalBounds = new Rectangle(pos, physical);
+                RenderCount++;
+            }
+            commitRetry.Report(committed);
         }
 
         Screen ResolveScreen() {
@@ -419,6 +447,7 @@ namespace MyFinderSkinWidget {
             }
             base.WndProc(ref m);
             if (m.Msg == WmDisplayChange || m.Msg == WmTimeChange || m.Msg == WmPowerBroadcast) RefreshView();
+            else if (PluginThemeResolver.IsAppearanceMessage(m.Msg)) SyncAppearance();
         }
 
         protected override void Dispose(bool disposing) {
@@ -426,6 +455,8 @@ namespace MyFinderSkinWidget {
             disposed = true;
             if (disposing) {
                 trialTimer.Dispose();
+                commitRetry.Dispose();
+                Chassis.Dispose();
                 surface.Dispose();
             }
             base.Dispose(disposing);
@@ -490,7 +521,7 @@ namespace MyFinderSkinWidget {
 
         protected override void PaintContent(Graphics g, SizeF size) {
             float progress = flipTimer.Enabled ? SkinAnimationMath.EaseInOutSine(SkinAnimationMath.Clamp01(flipClock.ElapsedMilliseconds / (float)FlipMilliseconds)) : 1f;
-            FlipClockRenderer.Paint(g, size, State, Entitlement.VariantRank, UtcNow().ToLocalTime(), previousTime, progress);
+            FlipClockRenderer.Paint(g, size, State, Entitlement.VariantRank, UtcNow().ToLocalTime(), previousTime, progress, Look, Chassis);
         }
 
         protected override void Dispose(bool disposing) {
@@ -525,8 +556,8 @@ namespace MyFinderSkinWidget {
             float scale;
             using (var m = g.Transform) scale = m.Elements[0];
             var dev = State.Connected ? State.Primary : null;
-            Bitmap art = cache.Get(PedestalRenderer.LogicalSize, scale, Entitlement.VariantRank, dev == null ? null : dev.Kind, deviceImage, imageSignature, PedestalRenderer.RimLevel(State.Audio));
-            PedestalRenderer.Paint(g, art, dev, Entitlement.VariantRank);
+            Bitmap art = cache.Get(PedestalRenderer.LogicalSize, scale, Entitlement.VariantRank, dev == null ? null : dev.Kind, deviceImage, imageSignature, PedestalRenderer.RimLevel(State.Audio), Look);
+            PedestalRenderer.Paint(g, art, dev, Entitlement.VariantRank, Look);
         }
 
         protected override void Dispose(bool disposing) {
@@ -661,7 +692,7 @@ namespace MyFinderSkinWidget {
         }
 
         protected override void PaintContent(Graphics g, SizeF size) {
-            ConsoleRenderer.Paint(g, size, State, Entitlement.VariantRank, previewVolume, pressed, ShowsAudioDenied);
+            ConsoleRenderer.Paint(g, size, State, Entitlement.VariantRank, previewVolume, pressed, ShowsAudioDenied, Look, Chassis);
         }
     }
 
@@ -680,7 +711,7 @@ namespace MyFinderSkinWidget {
         }
 
         protected override void PaintContent(Graphics g, SizeF size) {
-            PixelCompanionRenderer.Paint(g, size, State, Entitlement.VariantRank, Config.Character);
+            PixelCompanionRenderer.Paint(g, size, State, Entitlement.VariantRank, Config.Character, Look, Chassis);
         }
     }
 
@@ -690,6 +721,7 @@ namespace MyFinderSkinWidget {
         readonly ContextMenuStrip menu;
         readonly Func<LocalApiClient> client;
         readonly Func<Action, bool> marshal;
+        readonly Func<PluginAppearance> appearance;
         readonly Dictionary<string, CompanionWindow> windows = new Dictionary<string, CompanionWindow>(StringComparer.Ordinal);
         readonly FullscreenWatcher fullscreen = new FullscreenWatcher();
         CompanionViewState state = new CompanionViewState();
@@ -704,7 +736,8 @@ namespace MyFinderSkinWidget {
         internal FullscreenWatcher Fullscreen { get { return fullscreen; } }
         internal ICollection<CompanionWindow> Windows { get { return windows.Values; } }
 
-        internal CompanionHost(ContextMenuStrip menu, Func<LocalApiClient> client, Func<Action, bool> marshal) {
+        internal CompanionHost(ContextMenuStrip menu, Func<LocalApiClient> client, Func<Action, bool> marshal, Func<PluginAppearance> appearance = null) {
+            this.appearance = appearance;
             this.menu = menu;
             this.client = client;
             this.marshal = marshal;
@@ -734,6 +767,7 @@ namespace MyFinderSkinWidget {
                 }
                 if (window == null) {
                     window = Create(menu, config);
+                    window.AppearanceSource = appearance;
                     windows[config.Id] = window;
                     window.ConfigChanged += delegate {
                         var handler = ConfigChanged;
@@ -761,6 +795,11 @@ namespace MyFinderSkinWidget {
             foreach (var window in windows.Values) window.UpdateState(state);
             SyncDeviceImage();
             SyncAudioGrant();
+        }
+
+        internal void SyncAppearance() {
+            if (disposed) return;
+            foreach (var window in windows.Values) window.SyncAppearance();
         }
 
         void SyncFrozen() {
@@ -792,7 +831,13 @@ namespace MyFinderSkinWidget {
 
         void SyncAudioGrant() {
             var console = Find(CompanionIds.AcousticConsole) as AcousticConsoleWindow;
-            LocalApiClient api = console == null || !state.Connected || grantCheckPending ? null : client();
+            if (console == null || !state.Connected) return;
+            if (state.Snapshot.AudioControlAuthorized.HasValue) {
+                console.SetAudioDenied(!state.Snapshot.AudioControlAuthorized.Value);
+                return;
+            }
+            // Main apps that do not publish the permission: look for the token in the session file.
+            LocalApiClient api = grantCheckPending ? null : client();
             if (api == null) return;
             string path = api.SessionFilePath;
             grantCheckPending = true;
@@ -813,6 +858,12 @@ namespace MyFinderSkinWidget {
             return dev != null && String.Equals(dev.Id ?? "", expectedDeviceId, StringComparison.Ordinal);
         }
 
+        // Identifies one picture on one connection. A main app without revisions gets the old timed re-check instead.
+        static string ImageTargetKey(ApiSnapshot snapshot, ApiDeviceSnapshot dev) {
+            if (dev == null || String.IsNullOrEmpty(dev.Id)) return "";
+            return dev.Id + (dev.ImageRevision.HasValue ? "|" + dev.ImageRevision.Value + "|" + snapshot.SessionGeneration : "");
+        }
+
         void SyncDeviceImage() {
             var figurine = Find(CompanionIds.Figurine) as FigurineWindow;
             if (figurine == null) {
@@ -822,14 +873,16 @@ namespace MyFinderSkinWidget {
             }
             var prefs = state.Snapshot == null ? null : state.Snapshot.VisualPreferences;
             var dev = state.Connected && prefs != null && prefs.ShowDevicePhotos ? state.Primary : null;
-            string id = dev == null ? "" : dev.Id ?? "";
+            string id = dev == null || dev.ImageRevision == 0 ? "" : dev.Id ?? "";
+            string key = id.Length == 0 ? "" : ImageTargetKey(state.Snapshot, dev);
             DateTime now = DateTime.UtcNow;
-            bool changed = !String.Equals(id, imageDeviceId, StringComparison.Ordinal);
+            bool changed = !String.Equals(key, imageDeviceId, StringComparison.Ordinal);
             if (!changed) {
                 if (activeLoadGeneration == imageLoadGeneration && activeLoadGeneration != 0) return;
+                if (dev != null && dev.ImageRevision.HasValue && figurine.ImageSignature.Length > 0) return;
                 if (Math.Abs((now - imageCheckedUtc).TotalSeconds) < ImageRefreshSeconds) return;
             }
-            imageDeviceId = id;
+            imageDeviceId = key;
             imageCheckedUtc = now;
             if (changed) {
                 imageLoadGeneration++;
@@ -852,7 +905,7 @@ namespace MyFinderSkinWidget {
                     string path = api.TryFetchDeviceImagePath(id);
                     string error = null;
                     if (!String.IsNullOrEmpty(path) && CompanionImageLoader.IsAcceptablePath(path, out error)) {
-                        signature = path + "|" + File.GetLastWriteTimeUtc(path).Ticks;
+                        signature = path + "|" + File.GetLastWriteTimeUtc(path).Ticks + "|" + new FileInfo(path).Length;
                         if (signature != current && !CompanionImageLoader.TryLoad(path, out loaded, out error)) signature = "";
                     }
                     if (!String.IsNullOrEmpty(error)) Debug.WriteLine("companion_image: " + error);
@@ -863,7 +916,8 @@ namespace MyFinderSkinWidget {
                 Bitmap ready = loaded;
                 bool queued = marshal(delegate {
                     if (activeLoadGeneration == gen) activeLoadGeneration = 0;
-                    if (disposed || figurine.IsDisposed || gen != imageLoadGeneration || !IsCurrentImageTarget(id)) {
+                    if (disposed || figurine.IsDisposed || gen != imageLoadGeneration || !IsCurrentImageTarget(id)
+                        || !String.Equals(ImageTargetKey(state.Snapshot, state.Primary), key, StringComparison.Ordinal)) {
                         if (ready != null) ready.Dispose();
                         return;
                     }

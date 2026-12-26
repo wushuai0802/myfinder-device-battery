@@ -1,7 +1,7 @@
 {
   "$schema": "./skin.schema.json",
   "schema": 1,
-  "schemaVersion": "1.2",
+  "schemaVersion": "1.3",
   "minTier": "founder",
   "tier": "founder",
   "id": "supporter-champagne-acoustic",
@@ -9,20 +9,44 @@
   "category": "card",
   "tag": "支持者典藏 · 声学香槟金",
   "author": "MyFinder",
-  "description": "高定典藏皮肤：胡桃暗棕金属面板 + 声学微孔网纹 + 香槟金声波刻度与精密圆环，Hi-Fi 声学桌搭专属。",
-  "tokens": {
-    "surface": "#1A1511EA",
-    "surfaceElevated": "#292019EE",
+  "description": "高定典藏皮肤：白昼香槟铝声学面板、暗夜胡桃暗棕金属 + 声学微孔网纹 + 声波刻度与精密内凹圆环，Hi-Fi 声学桌搭专属。",
+  "lightTokens": {
+    "surface": "#FAF3E6F4",
+    "surfaceElevated": "#EBDDC2F4",
+    "surfaceSubtle": "#FFFFFF94",
+    "border": "#6B4A1530",
+    "borderStrong": "#7A551873",
+    "textPrimary": "#2A1E10FF",
+    "textSecondary": "#4F3B20FF",
+    "textMuted": "#654F30FF",
+    "accent": "#744A0BFF",
+    "accentSoft": "#C9993A24",
+    "track": "#5B3F141F",
+    "glassHighlight": "#FFFFFFFF",
+    "glassInnerRim": "#FFF8E78C",
+    "success": "#15803DFF",
+    "warning": "#B45309FF",
+    "danger": "#C81E1EFF",
+    "charging": "#0F6B4AFF"
+  },
+  "darkTokens": {
+    "surface": "#1A1511F2",
+    "surfaceElevated": "#292019F4",
     "surfaceSubtle": "#F5D08A12",
-    "border": "#E5C15858",
+    "border": "#E5C15840",
     "borderStrong": "#F5D08A72",
     "textPrimary": "#FEF7E7FF",
-    "textSecondary": "#E7D5B3E0",
-    "textMuted": "#BFA886CC",
+    "textSecondary": "#E7D5B3FF",
+    "textMuted": "#C7B08EFF",
     "accent": "#F5D08AFF",
     "accentSoft": "#E5C15824",
-    "glassHighlight": "#FEF3C74E",
-    "glassInnerRim": "#D4AF372C"
+    "track": "#FFFFFF1E",
+    "glassHighlight": "#FEF3C780",
+    "glassInnerRim": "#D4AF372C",
+    "success": "#34D399FF",
+    "warning": "#FBBF24FF",
+    "danger": "#FB788BFF",
+    "charging": "#5EEAB5FF"
   },
   "canvas": {
     "padding": 14,
@@ -36,8 +60,34 @@
     "borderWidth": 1.1,
     "shadowOpacity": 64,
     "texture": "acousticMesh",
-    "textureOpacity": 0.22,
-    "effect": "acousticWave"
+    "textureOpacity": 0.18,
+    "effect": "acousticWave",
+    "borderGradient": {
+      "angle": 30,
+      "width": 1.2,
+      "stops": [
+        {
+          "at": 0,
+          "color": "$glassHighlight"
+        },
+        {
+          "at": 21,
+          "color": "$border"
+        },
+        {
+          "at": 43,
+          "color": "$glassInnerRim"
+        },
+        {
+          "at": 82,
+          "color": "$border"
+        },
+        {
+          "at": 100,
+          "color": "$glassHighlight"
+        }
+      ]
+    }
   },
   "layout": {
     "mode": "vertical",
@@ -65,7 +115,7 @@
       "width": 124,
       "height": 20,
       "text": "♪ 香槟声学舱",
-      "fontFamily": "Segoe UI",
+      "fontFamily": "Microsoft YaHei UI",
       "fontSize": 12.5,
       "bold": true,
       "align": "left",
@@ -90,7 +140,7 @@
       "width": 116,
       "height": 20,
       "text": "{onlineCount} 台在线 · {minPercentText}",
-      "fontFamily": "Segoe UI",
+      "fontFamily": "Microsoft YaHei UI",
       "fontSize": 10,
       "bold": true,
       "align": "center",
@@ -106,8 +156,22 @@
       "height": 58,
       "cornerRadius": 14,
       "fill": "$surfaceSubtle",
-      "stroke": "#E5C15832",
+      "stroke": "$border",
       "strokeWidth": 1.0
+    },
+    {
+      "type": "pill",
+      "x": 11,
+      "y": 11,
+      "width": 36,
+      "height": 36,
+      "fill": "$track",
+      "innerShadow": {
+        "dx": 0,
+        "dy": 1.5,
+        "blur": 3
+      },
+      "lip": true
     },
     {
       "type": "ring",
@@ -117,11 +181,11 @@
       "height": 36,
       "strokeWidth": 3.4,
       "ticks": 12,
-      "stroke": "#F5D08A55",
-      "trackColor": "#FFFFFF1E",
+      "stroke": "$borderStrong",
+      "trackColor": "$track",
       "fill": "$accent",
-      "chargingColor": "#34D399FF",
-      "lowColor": "#FB7185FF"
+      "chargingColor": "$charging",
+      "lowColor": "$danger"
     },
     {
       "type": "icon",
@@ -160,7 +224,7 @@
       "colorStops": [
         {
           "at": 15,
-          "color": "#FB7185FF"
+          "color": "$danger"
         }
       ]
     },

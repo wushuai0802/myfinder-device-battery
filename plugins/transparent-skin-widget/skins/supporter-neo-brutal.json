@@ -1,7 +1,7 @@
 {
   "$schema": "./skin.schema.json",
   "schema": 1,
-  "schemaVersion": "1.2",
+  "schemaVersion": "1.3",
   "minTier": "coffee",
   "tier": "coffee",
   "id": "supporter-neo-brutal",
@@ -9,8 +9,8 @@
   "category": "card",
   "tag": "支持者典藏 · 酸性粗框",
   "author": "MyFinder",
-  "description": "高定典藏皮肤：Neo-Brutalism 酸性黄与电光青撞色硬框 + 粗体几何排版，极高辨识度的潮流桌搭海报卡片。",
-  "tokens": {
+  "description": "高定典藏皮肤：Neo-Brutalism 撞色硬框海报，白昼奶油底粗黑框、暗夜炭黑底荧光黄青硬框 + 粗体几何排版，极高辨识度。",
+  "lightTokens": {
     "surface": "#FFFDF0F6",
     "surfaceElevated": "#FFF9DBF8",
     "surfaceSubtle": "#FFFFFFFF",
@@ -21,8 +21,30 @@
     "textMuted": "#4B5563FF",
     "accent": "#FACC15FF",
     "accentSoft": "#22D3EEFF",
+    "track": "#1118271E",
     "glassHighlight": "#FFFFFFFF",
-    "glassInnerRim": "#11182722"
+    "success": "#15803DFF",
+    "warning": "#B45309FF",
+    "danger": "#C81E1EFF",
+    "charging": "#0F766EFF"
+  },
+  "darkTokens": {
+    "surface": "#17181BF8",
+    "surfaceElevated": "#0E0F11F8",
+    "surfaceSubtle": "#24262BFF",
+    "border": "#F5F2E4FF",
+    "borderStrong": "#22D3EEFF",
+    "textPrimary": "#FBF9EEFF",
+    "textSecondary": "#E3E0D2FF",
+    "textMuted": "#BDBAADFF",
+    "accent": "#FDE047FF",
+    "accentSoft": "#22D3EEFF",
+    "track": "#FFFFFF24",
+    "glassHighlight": "#FFFFFF30",
+    "success": "#34D399FF",
+    "warning": "#FBBF24FF",
+    "danger": "#FB7185FF",
+    "charging": "#4ADE80FF"
   },
   "canvas": {
     "padding": 13,
@@ -35,7 +57,7 @@
     "borderWidth": 2.2,
     "shadowOpacity": 48,
     "texture": "noise",
-    "textureOpacity": 0.08,
+    "textureOpacity": 0.07,
     "effect": "neoBrutalFrame"
   },
   "layout": {
@@ -70,7 +92,7 @@
       "fontSize": 10.5,
       "bold": true,
       "align": "center",
-      "color": "$textPrimary"
+      "color": "#111827FF"
     },
     {
       "type": "rect",
@@ -96,7 +118,7 @@
       "fontSize": 9.5,
       "bold": true,
       "align": "center",
-      "color": "$textPrimary"
+      "color": "#111827FF"
     }
   ],
   "deviceTemplate": [
@@ -107,7 +129,7 @@
       "width": 269,
       "height": 55,
       "cornerRadius": 7,
-      "fill": "#111827FF"
+      "fill": "$borderStrong"
     },
     {
       "type": "rect",
@@ -157,7 +179,7 @@
       "colorStops": [
         {
           "at": 15,
-          "color": "#DC2626FF"
+          "color": "$danger"
         }
       ]
     },
@@ -170,10 +192,10 @@
       "cornerRadius": 3,
       "segments": 10,
       "segmentGap": 2.5,
-      "trackColor": "#1118271E",
+      "trackColor": "$track",
       "fill": "$accent",
-      "chargingColor": "#16A34AFF",
-      "lowColor": "#DC2626FF"
+      "chargingColor": "$charging",
+      "lowColor": "$danger"
     }
   ]
 }

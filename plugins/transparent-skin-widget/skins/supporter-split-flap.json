@@ -1,7 +1,7 @@
 {
   "$schema": "./skin.schema.json",
   "schema": 1,
-  "schemaVersion": "1.2",
+  "schemaVersion": "1.3",
   "minTier": "coffee",
   "tier": "coffee",
   "id": "supporter-split-flap",
@@ -9,20 +9,42 @@
   "category": "card",
   "tag": "支持者典藏 · 航站翻页牌",
   "author": "MyFinder",
-  "description": "高定典藏皮肤：复刻经典机场机械翻页指示牌，深石墨翻页格 + 中缝切线 + 暖琥珀等宽数字，机械发烧友挚爱。",
-  "tokens": {
-    "surface": "#141518F2",
-    "surfaceElevated": "#1E2025F4",
+  "description": "高定典藏皮肤：复刻经典机场机械翻页指示牌，白昼浅铝白牌面、暗夜深石墨牌面 + 贯穿中缝切线 + 琥珀等宽数字，机械发烧友挚爱。",
+  "lightTokens": {
+    "surface": "#ECEDEDF6",
+    "surfaceElevated": "#FBFBFAF8",
+    "surfaceSubtle": "#D9DCDDF0",
+    "border": "#2023272E",
+    "borderStrong": "#8A4B0855",
+    "textPrimary": "#1D1A15FF",
+    "textSecondary": "#2F3338FF",
+    "textMuted": "#474C53FF",
+    "accent": "#7E4205FF",
+    "accentSoft": "#D9770618",
+    "glassHighlight": "#FFFFFFB8",
+    "glassInnerRim": "#0000004D",
+    "success": "#15803DFF",
+    "warning": "#B45309FF",
+    "danger": "#B41B1BFF",
+    "charging": "#0B5C8AFF"
+  },
+  "darkTokens": {
+    "surface": "#141518F6",
+    "surfaceElevated": "#26292FF8",
     "surfaceSubtle": "#0A0B0DE6",
-    "border": "#FFFFFF2C",
-    "borderStrong": "#F59E0B5C",
+    "border": "#FFFFFF24",
+    "borderStrong": "#F59E0B4D",
     "textPrimary": "#FEF3C7FF",
-    "textSecondary": "#E5E7EBE0",
-    "textMuted": "#9CA3AFCC",
+    "textSecondary": "#E5E7EBFF",
+    "textMuted": "#A5ACB8FF",
     "accent": "#FBBF24FF",
     "accentSoft": "#F59E0B22",
-    "glassHighlight": "#FFFFFF2E",
-    "glassInnerRim": "#00000080"
+    "glassHighlight": "#FFFFFF1C",
+    "glassInnerRim": "#000000C8",
+    "success": "#34D399FF",
+    "warning": "#FBBF24FF",
+    "danger": "#FB7185FF",
+    "charging": "#38BDF8FF"
   },
   "canvas": {
     "padding": 13,
@@ -31,12 +53,11 @@
     "backgroundEnd": "$surfaceElevated",
     "gradientAngle": 180,
     "innerHighlightColor": "$glassHighlight",
-    "innerRimColor": "$glassInnerRim",
     "borderColor": "$border",
     "borderWidth": 1.2,
     "shadowOpacity": 66,
     "texture": "splitFlap",
-    "textureOpacity": 0.24,
+    "textureOpacity": 0.1,
     "effect": "splitFlapRail"
   },
   "layout": {
@@ -97,17 +118,13 @@
       "height": 54,
       "cornerRadius": 8,
       "fill": "$surfaceSubtle",
-      "stroke": "#FFFFFF24",
-      "strokeWidth": 1.0
-    },
-    {
-      "type": "line",
-      "x": 4,
-      "y": 27,
-      "width": 268,
-      "height": 0,
-      "color": "#FFFFFF18",
-      "strokeWidth": 1.0
+      "stroke": "$border",
+      "strokeWidth": 1.0,
+      "innerShadow": {
+        "dx": 0,
+        "dy": 2,
+        "blur": 4
+      }
     },
     {
       "type": "rect",
@@ -116,9 +133,11 @@
       "width": 62,
       "height": 38,
       "cornerRadius": 6,
-      "fill": "#1F2229FF",
-      "stroke": "#F59E0B44",
-      "strokeWidth": 1.0
+      "fill": "$surfaceElevated",
+      "stroke": "$borderStrong",
+      "strokeWidth": 1.0,
+      "fillEnd": "$surface",
+      "gradientAngle": 90
     },
     {
       "type": "icon",
@@ -132,7 +151,7 @@
     {
       "type": "text",
       "x": 33,
-      "y": 8,
+      "y": 7,
       "width": 166,
       "height": 18,
       "text": "{nameUpper}",
@@ -145,7 +164,7 @@
     {
       "type": "text",
       "x": 33,
-      "y": 31,
+      "y": 32,
       "width": 166,
       "height": 15,
       "text": "{kindUpper} · {transportShort} · {status}",
@@ -170,9 +189,27 @@
       "colorStops": [
         {
           "at": 15,
-          "color": "#FB7185FF"
+          "color": "$danger"
         }
       ]
+    },
+    {
+      "type": "line",
+      "x": 4,
+      "y": 27,
+      "width": 268,
+      "height": 0,
+      "color": "$glassInnerRim",
+      "strokeWidth": 1.0
+    },
+    {
+      "type": "line",
+      "x": 4,
+      "y": 28,
+      "width": 268,
+      "height": 0,
+      "color": "$glassHighlight",
+      "strokeWidth": 1.0
     }
   ]
 }

@@ -1,28 +1,54 @@
 {
   "$schema": "./skin.schema.json",
   "schema": 1,
-  "schemaVersion": "1.2",
+  "schemaVersion": "1.3",
   "minTier": "free",
   "tier": "free",
   "id": "ink-crystal",
-  "name": "墨晶悬浮坞",
+  "name": "墨晶 / 冰川悬浮坞",
   "category": "card",
-  "tag": "免费旗舰 · 墨晶双层玻璃",
+  "tag": "免费旗舰 · 昼夜双层玻璃",
   "author": "MyFinder",
-  "description": "极简深邃墨晶双层高光玻璃坞，墨晶磨砂质感搭配细腻微噪点底纹，清晰呈现外设电量与 DPI/TWS 摘要。",
-  "tokens": {
-    "surface": "#0E131CE4",
-    "surfaceElevated": "#18202FEC",
-    "surfaceSubtle": "#FFFFFF12",
-    "border": "#FFFFFF26",
+  "description": "昼夜自适应旗舰玻璃坞：白昼是冰川柔光玻璃，暗夜是墨晶五段高光暗玻璃；角落柔光、内凹图标槽与玻璃管电量条，清晰呈现电量与 DPI/TWS 摘要。",
+  "lightTokens": {
+    "surface": "#F4F6F8F2",
+    "surfaceElevated": "#E9EFF5F2",
+    "surfaceSubtle": "#FFFFFF8C",
+    "border": "#30384024",
+    "borderStrong": "#0369A14A",
+    "textPrimary": "#16191EFF",
+    "textSecondary": "#3C434CFF",
+    "textMuted": "#525A64FF",
+    "accent": "#035F91FF",
+    "accentSoft": "#0369A114",
+    "track": "#C9D3DC8C",
+    "halo": "#A9C4E873",
+    "glassHighlight": "#FFFFFFFF",
+    "glassInnerRim": "#FFFFFF59",
+    "success": "#15803DFF",
+    "warning": "#B45309FF",
+    "danger": "#C81E1EFF",
+    "charging": "#0F766EFF"
+  },
+  "darkTokens": {
+    "surface": "#121416F2",
+    "surfaceElevated": "#17191DF2",
+    "surfaceSubtle": "#FFFFFF08",
+    "border": "#FFFFFF27",
     "borderStrong": "#38BDF84A",
-    "textPrimary": "#F8FAFCFF",
-    "textSecondary": "#CBD5E1DC",
-    "textMuted": "#94A3B8CC",
+    "textPrimary": "#F5F6F8FF",
+    "textSecondary": "#C9CDD3FF",
+    "textMuted": "#A3A7ADFF",
     "accent": "#38BDF8FF",
-    "accentSoft": "#38BDF820",
-    "glassHighlight": "#FFFFFF3E",
-    "glassInnerRim": "#FFFFFF16"
+    "accentSoft": "#38BDF81C",
+    "track": "#050607C8",
+    "halo": "#D9E3F85C",
+    "glassHighlight": "#FFFFFF72",
+    "glassInnerRim": "#FFFFFF16",
+    "success": "#34D399FF",
+    "warning": "#FBBF24FF",
+    "danger": "#FB7185FF",
+    "charging": "#38BDF8FF"
   },
   "canvas": {
     "padding": 13,
@@ -30,13 +56,37 @@
     "background": "$surface",
     "backgroundEnd": "$surfaceElevated",
     "gradientAngle": 146,
-    "innerHighlightColor": "$glassHighlight",
-    "innerRimColor": "$glassInnerRim",
     "borderColor": "$border",
     "borderWidth": 1.0,
-    "shadowOpacity": 58,
+    "shadowOpacity": 54,
     "texture": "noise",
-    "textureOpacity": 0.11
+    "textureOpacity": 0.07,
+    "borderGradient": {
+      "angle": 34,
+      "width": 1.1,
+      "stops": [
+        {
+          "at": 0,
+          "color": "$glassHighlight"
+        },
+        {
+          "at": 21,
+          "color": "$border"
+        },
+        {
+          "at": 43,
+          "color": "$glassInnerRim"
+        },
+        {
+          "at": 82,
+          "color": "$border"
+        },
+        {
+          "at": 100,
+          "color": "$glassHighlight"
+        }
+      ]
+    }
   },
   "layout": {
     "mode": "vertical",
@@ -48,6 +98,15 @@
     "emptyText": "暂无在线外设"
   },
   "elements": [
+    {
+      "type": "haze",
+      "anchor": "bottomRight",
+      "x": -70,
+      "y": -64,
+      "width": 300,
+      "height": 240,
+      "color": "$halo"
+    },
     {
       "type": "pill",
       "x": 15,
@@ -62,8 +121,8 @@
       "y": 12,
       "width": 116,
       "height": 20,
-      "text": "墨晶悬浮坞",
-      "fontFamily": "Segoe UI",
+      "text": "外设电量",
+      "fontFamily": "Microsoft YaHei UI",
       "fontSize": 12.5,
       "bold": true,
       "align": "left",
@@ -88,7 +147,7 @@
       "width": 118,
       "height": 20,
       "text": "{onlineCount} 台在线 · {minPercentText}",
-      "fontFamily": "Segoe UI",
+      "fontFamily": "Microsoft YaHei UI",
       "fontSize": 10,
       "bold": true,
       "align": "center",
@@ -102,25 +161,38 @@
       "y": 0,
       "width": 274,
       "height": 56,
-      "cornerRadius": 13,
-      "fill": "$surfaceSubtle",
-      "stroke": "$border",
-      "strokeWidth": 1.0
+      "cornerRadius": 14,
+      "fill": "$surfaceSubtle"
+    },
+    {
+      "type": "rect",
+      "x": 9,
+      "y": 9,
+      "width": 38,
+      "height": 38,
+      "cornerRadius": 11,
+      "fill": "$track",
+      "innerShadow": {
+        "dx": 0,
+        "dy": 2,
+        "blur": 5
+      },
+      "lip": true
     },
     {
       "type": "icon",
       "icon": "auto",
-      "x": 11,
-      "y": 10,
-      "width": 18,
-      "height": 18,
+      "x": 18,
+      "y": 18,
+      "width": 20,
+      "height": 20,
       "color": "$textPrimary"
     },
     {
       "type": "text",
-      "x": 35,
-      "y": 8,
-      "width": 170,
+      "x": 56,
+      "y": 6,
+      "width": 146,
       "height": 18,
       "text": "{name}",
       "fontFamily": "Segoe UI",
@@ -131,28 +203,28 @@
     },
     {
       "type": "text",
-      "x": 206,
-      "y": 7,
-      "width": 58,
+      "x": 204,
+      "y": 5,
+      "width": 60,
       "height": 19,
       "text": "{chargingIcon}{percentText}",
       "fontFamily": "Segoe UI",
-      "fontSize": 12.5,
+      "fontSize": 13,
       "bold": true,
       "align": "right",
       "color": "$textPrimary",
       "colorStops": [
         {
           "at": 15,
-          "color": "#FB7185FF"
+          "color": "$danger"
         }
       ]
     },
     {
       "type": "text",
-      "x": 35,
-      "y": 26,
-      "width": 228,
+      "x": 56,
+      "y": 23,
+      "width": 208,
       "height": 14,
       "text": "{detailLine}",
       "fontFamily": "Segoe UI",
@@ -163,17 +235,16 @@
     },
     {
       "type": "bar",
-      "x": 11,
-      "y": 44,
-      "width": 252,
-      "height": 5,
-      "cornerRadius": 2.5,
-      "trackColor": "#FFFFFF1C",
+      "x": 56,
+      "y": 40,
+      "width": 208,
+      "height": 9,
+      "cornerRadius": 4.5,
+      "barStyle": "tube",
       "fill": "$accent",
-      "fillEnd": "#818CF8FF",
       "gradientAngle": 0,
-      "chargingColor": "#34D399FF",
-      "lowColor": "#FB7185FF"
+      "chargingColor": "$charging",
+      "lowColor": "$danger"
     }
   ]
 }

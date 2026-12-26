@@ -62,9 +62,11 @@ foreach ($res in $donateResources) {
 }
 # Companion previews are rendered from the plugin's own drawing code by tools/Render-CompanionPreviews.ps1.
 $companionPreviews = @(Get-ChildItem -LiteralPath (Join-Path $projectRoot 'assets\companions') -Filter '*.png' -File | Sort-Object Name)
-if ($companionPreviews.Count -ne 11) { throw ('Expected 11 companion preview images in assets/companions, found ' + $companionPreviews.Count + '. Run tools/Render-CompanionPreviews.ps1.') }
+if ($companionPreviews.Count -ne 22) { throw ('Expected 22 companion preview images in assets/companions, found ' + $companionPreviews.Count + '. Run tools/Render-CompanionPreviews.ps1.') }
 foreach ($preview in $companionPreviews) {
     $uiSources += ('/resource:' + $preview.FullName + ',CompanionPreview.' + $preview.Name)
+    # CompanionPreviewDialog still asks for the name without a tone; drop this line once it asks for -light or -dark.
+    if ($preview.Name -like '*-dark.png') { $uiSources += ('/resource:' + $preview.FullName + ',CompanionPreview.' + ($preview.Name -replace '-dark\.png$', '.png')) }
     $donateExtraSources += [pscustomobject]@{path=('assets/companions/' + $preview.Name);sha256=(Get-FileHash -LiteralPath $preview.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
 }
 & $compiler /nologo /target:winexe /platform:x64 /optimize+ /debug:pdbonly "/win32icon:$iconPath" "/win32manifest:$manifestPath" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:Accessibility.dll /reference:System.Runtime.Serialization.dll "/out:$(Join-Path $buildOutput 'AtkMouseBattery.exe')" $uiSources $assembly

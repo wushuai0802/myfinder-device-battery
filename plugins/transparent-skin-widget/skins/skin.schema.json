@@ -1,13 +1,13 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "MyFinder Transparent Skin Widget Schema v1.2 (100% v1 Compatible)",
-  "description": "Declarative, zero-script JSON skin format for MyFinder Transparent Skin Widget. Supports OpenUI semantic design tokens ($surface, $accent, $textPrimary, ...), static pre-composited textures, dual-rim glass highlights, and forward-compatible graceful degradation. Colors use CSS hex (#RRGGBB or #RRGGBBAA), 'transparent', semantic tokens ('auto', 'level', 'charging', 'low'), or '$tokenName'.",
+  "title": "MyFinder Transparent Skin Widget Schema v1.3 (100% v1.0-v1.2 Compatible)",
+  "description": "Declarative, zero-script JSON skin format for MyFinder Transparent Skin Widget. Supports OpenUI semantic design tokens ($surface, $accent, $textPrimary, ...), day and night token overrides (lightTokens / darkTokens), static pre-composited textures, dual-rim glass highlights, and forward-compatible graceful degradation. Colors use CSS hex (#RRGGBB or #RRGGBBAA), 'transparent', semantic tokens ('auto', 'level', 'charging', 'low'), or '$tokenName'.",
   "type": "object",
   "required": ["schema", "id", "name", "canvas", "layout"],
   "properties": {
     "$schema": { "type": "string" },
     "schema": { "type": "integer", "const": 1 },
-    "schemaVersion": { "type": "string", "enum": ["1.0", "1.1", "1.2"], "default": "1.2" },
+    "schemaVersion": { "type": "string", "enum": ["1.0", "1.1", "1.2", "1.3"], "default": "1.3", "description": "Fields and tokens marked v1.3 are only read when this is 1.3." },
     "minTier": { "type": "string", "enum": ["free", "supporter", "coffee", "founder"], "default": "free", "description": "Minimum entitlement tier required for full textures/effects (free < supporter < coffee < founder)." },
     "tier": { "type": "string", "enum": ["free", "supporter", "coffee", "founder"], "default": "free" },
     "id": { "type": "string", "minLength": 1, "maxLength": 48 },
@@ -16,28 +16,9 @@
     "tag": { "type": "string", "maxLength": 32 },
     "author": { "type": "string", "maxLength": 64 },
     "description": { "type": "string", "maxLength": 160 },
-    "tokens": {
-      "type": "object",
-      "description": "OpenUI-style semantic design tokens referenced via '$tokenName' in color properties.",
-      "properties": {
-        "surface": { "type": "string" },
-        "surfaceElevated": { "type": "string" },
-        "surfaceSubtle": { "type": "string" },
-        "border": { "type": "string" },
-        "borderStrong": { "type": "string" },
-        "textPrimary": { "type": "string" },
-        "textSecondary": { "type": "string" },
-        "textMuted": { "type": "string" },
-        "accent": { "type": "string" },
-        "accentSoft": { "type": "string" },
-        "success": { "type": "string" },
-        "warning": { "type": "string" },
-        "danger": { "type": "string" },
-        "charging": { "type": "string" },
-        "glassHighlight": { "type": "string" },
-        "glassInnerRim": { "type": "string" }
-      }
-    },
+    "tokens": { "$ref": "#/definitions/tokens", "description": "OpenUI-style semantic design tokens referenced via '$tokenName' in color properties." },
+    "lightTokens": { "$ref": "#/definitions/tokens", "description": "v1.3: overrides 'tokens' while the day appearance is active. A skin with lightTokens or darkTokens follows day and night." },
+    "darkTokens": { "$ref": "#/definitions/tokens", "description": "v1.3: overrides 'tokens' while the night appearance is active." },
     "canvas": {
       "type": "object",
       "properties": {
@@ -51,6 +32,7 @@
         "innerHighlightColor": { "type": "string", "description": "Optional 1px glass top inner specular highlight" },
         "innerRimColor": { "type": "string", "description": "Optional 1px full-perimeter inner glass rim highlight (v1.2)" },
         "borderColor": { "type": "string", "default": "transparent" },
+        "borderGradient": { "$ref": "#/definitions/borderGradient", "description": "v1.3: specular ring along the card edge, drawn over borderColor" },
         "borderWidth": { "type": "number", "minimum": 0, "maximum": 8, "default": 0 },
         "shadowOpacity": { "type": "integer", "minimum": 0, "maximum": 100, "default": 0 },
         "texture": { "type": "string", "enum": ["none", "noise", "ceramic", "brushedMetal", "carbon", "acousticMesh", "splitFlap"], "default": "none", "description": "Static pre-composited cached tile texture (collector textures require active memory session ticket)" },
@@ -89,6 +71,47 @@
     }
   },
   "definitions": {
+    "tokens": {
+      "type": "object",
+      "properties": {
+        "surface": { "type": "string" },
+        "surfaceElevated": { "type": "string" },
+        "surfaceSubtle": { "type": "string" },
+        "border": { "type": "string" },
+        "borderStrong": { "type": "string" },
+        "textPrimary": { "type": "string" },
+        "textSecondary": { "type": "string" },
+        "textMuted": { "type": "string" },
+        "accent": { "type": "string" },
+        "accentSoft": { "type": "string" },
+        "success": { "type": "string" },
+        "warning": { "type": "string" },
+        "danger": { "type": "string" },
+        "charging": { "type": "string" },
+        "glassHighlight": { "type": "string" },
+        "glassInnerRim": { "type": "string" },
+        "track": { "type": "string", "description": "v1.3: empty part of a gauge" },
+        "halo": { "type": "string", "description": "v1.3: outline behind text on see-through skins" }
+      }
+    },
+    "borderGradient": {
+      "type": "object",
+      "required": ["stops"],
+      "properties": {
+        "angle": { "type": "number", "default": 34 },
+        "width": { "type": "number", "minimum": 0.5, "maximum": 4, "default": 1.1 },
+        "stops": { "type": "array", "minItems": 2, "maxItems": 8, "items": { "$ref": "#/definitions/colorStop" }, "description": "Strictly increasing positions; the first is 0 and the last is 100." }
+      }
+    },
+    "innerShadow": {
+      "type": "object",
+      "properties": {
+        "dx": { "type": "number", "minimum": -12, "maximum": 12, "default": 0 },
+        "dy": { "type": "number", "minimum": -12, "maximum": 12, "default": 1.5 },
+        "blur": { "type": "number", "minimum": 0, "maximum": 12, "default": 3 },
+        "color": { "type": "string" }
+      }
+    },
     "colorStop": {
       "type": "object",
       "required": ["at", "color"],
@@ -101,7 +124,7 @@
       "type": "object",
       "required": ["type"],
       "properties": {
-        "type": { "type": "string", "enum": ["rect", "pill", "text", "bar", "ring", "icon", "image", "line", "brackets", "dots"] },
+        "type": { "type": "string", "enum": ["rect", "pill", "text", "bar", "ring", "icon", "image", "line", "brackets", "dots", "haze"], "description": "haze (v1.3) is a soft radial glow clipped to the card" },
         "anchor": { "type": "string", "enum": ["topLeft", "topRight", "bottomLeft", "bottomRight"], "default": "topLeft" },
         "x": { "type": "number" },
         "y": { "type": "number" },
@@ -139,7 +162,11 @@
         "icon": { "type": "string", "enum": ["auto", "mouse", "keyboard", "headset", "speaker", "gamepad", "bolt", "device"] },
         "src": { "type": "string", "description": "Relative PNG path inside the skin folder (<= 2 MiB, <= 2048x2048)" },
         "visibleWhen": { "type": "string", "enum": ["any", "online", "offline", "charging", "notCharging", "low", "notFirst", "hasBuds", "noBuds", "hasDpi", "noDpi"], "default": "any" },
-        "opacity": { "type": "number", "minimum": 0, "maximum": 1, "default": 1 }
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1, "default": 1 },
+        "innerShadow": { "$ref": "#/definitions/innerShadow", "description": "v1.3: recessed edge for rect, pill and bar" },
+        "lip": { "type": "boolean", "default": false, "description": "v1.3: thin bevel around the recess" },
+        "barStyle": { "type": "string", "enum": ["flat", "tube", "segments"], "default": "flat", "description": "v1.3: bar material; segments also needs a segments count" },
+        "valueSource": { "type": "string", "enum": ["percent", "budsLeft", "budsRight", "budsCase"], "default": "percent", "description": "v1.3: which battery a bar or ring shows" }
       }
     }
   }

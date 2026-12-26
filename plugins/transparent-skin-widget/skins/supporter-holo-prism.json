@@ -1,7 +1,7 @@
 {
   "$schema": "./skin.schema.json",
   "schema": 1,
-  "schemaVersion": "1.2",
+  "schemaVersion": "1.3",
   "minTier": "founder",
   "tier": "founder",
   "id": "supporter-holo-prism",
@@ -9,20 +9,46 @@
   "category": "card",
   "tag": "支持者典藏 · 全息棱镜",
   "author": "MyFinder",
-  "description": "高定典藏皮肤：冰晶暗夜玻璃 + 全息彩虹棱镜扫掠高光与流光外框，2×2 环形矩阵呈现光影折射质感。",
-  "tokens": {
-    "surface": "#0E1226E4",
-    "surfaceElevated": "#191538EC",
-    "surfaceSubtle": "#FFFFFF14",
-    "border": "#38BDF854",
+  "description": "高定典藏皮肤：白昼冰晶白棱镜、暗夜深空全息玻璃 + 彩虹棱镜扫掠高光与流光外框，2×2 环形矩阵呈现光影折射质感。",
+  "lightTokens": {
+    "surface": "#F8FAFFF2",
+    "surfaceElevated": "#EFEBFDF2",
+    "surfaceSubtle": "#FFFFFFA0",
+    "border": "#4F46E52B",
+    "borderStrong": "#7C3AED4D",
+    "textPrimary": "#1A1A3DFF",
+    "textSecondary": "#3A3A66FF",
+    "textMuted": "#565680FF",
+    "accent": "#4338CAFF",
+    "accentSoft": "#818CF81F",
+    "track": "#4F46E51F",
+    "halo": "#C4B5FD80",
+    "glassHighlight": "#FFFFFFFF",
+    "glassInnerRim": "#FFFFFF80",
+    "success": "#15803DFF",
+    "warning": "#B45309FF",
+    "danger": "#C81E1EFF",
+    "charging": "#0F766EFF"
+  },
+  "darkTokens": {
+    "surface": "#0E1226EE",
+    "surfaceElevated": "#191538F2",
+    "surfaceSubtle": "#FFFFFF10",
+    "border": "#A5F3FC33",
     "borderStrong": "#C084FC5A",
     "textPrimary": "#F8FAFCFF",
-    "textSecondary": "#E0E7FFE0",
-    "textMuted": "#A5B4FCCC",
+    "textSecondary": "#E0E7FFFF",
+    "textMuted": "#B4C0F5FF",
     "accent": "#67E8F9FF",
-    "accentSoft": "#818CF826",
-    "glassHighlight": "#E0F2FE52",
-    "glassInnerRim": "#C084FC32"
+    "accentSoft": "#818CF822",
+    "track": "#FFFFFF1E",
+    "halo": "#C084FC52",
+    "glassHighlight": "#E0F2FE60",
+    "glassInnerRim": "#C084FC32",
+    "success": "#34D399FF",
+    "warning": "#FBBF24FF",
+    "danger": "#FB7185FF",
+    "charging": "#38BDF8FF"
   },
   "canvas": {
     "padding": 14,
@@ -36,7 +62,7 @@
     "borderWidth": 1.4,
     "shadowOpacity": 62,
     "texture": "noise",
-    "textureOpacity": 0.14,
+    "textureOpacity": 0.07,
     "effect": "holoPrism",
     "prismBorder": true
   },
@@ -52,6 +78,15 @@
   },
   "elements": [
     {
+      "type": "haze",
+      "anchor": "bottomRight",
+      "x": -90,
+      "y": -90,
+      "width": 360,
+      "height": 300,
+      "color": "$halo"
+    },
+    {
       "type": "pill",
       "x": 16,
       "y": 20,
@@ -66,7 +101,7 @@
       "width": 120,
       "height": 20,
       "text": "◈ 全息棱镜",
-      "fontFamily": "Segoe UI",
+      "fontFamily": "Microsoft YaHei UI",
       "fontSize": 12.5,
       "bold": true,
       "align": "left",
@@ -91,7 +126,7 @@
       "width": 124,
       "height": 20,
       "text": "{onlineCount} 台在线 · {minPercentText}",
-      "fontFamily": "Segoe UI",
+      "fontFamily": "Microsoft YaHei UI",
       "fontSize": 10,
       "bold": true,
       "align": "center",
@@ -107,10 +142,24 @@
       "height": 118,
       "cornerRadius": 16,
       "fill": "$surfaceSubtle",
-      "fillEnd": "#C084FC12",
+      "fillEnd": "$accentSoft",
       "gradientAngle": 155,
-      "stroke": "#A5F3FC32",
+      "stroke": "$border",
       "strokeWidth": 1.0
+    },
+    {
+      "type": "pill",
+      "x": 47,
+      "y": 11,
+      "width": 50,
+      "height": 50,
+      "fill": "$track",
+      "innerShadow": {
+        "dx": 0,
+        "dy": 2,
+        "blur": 4
+      },
+      "lip": true
     },
     {
       "type": "ring",
@@ -119,10 +168,10 @@
       "width": 50,
       "height": 50,
       "strokeWidth": 4.4,
-      "trackColor": "#FFFFFF20",
+      "trackColor": "$track",
       "fill": "$accent",
-      "chargingColor": "#34D399FF",
-      "lowColor": "#FB7185FF"
+      "chargingColor": "$charging",
+      "lowColor": "$danger"
     },
     {
       "type": "icon",
@@ -148,7 +197,7 @@
       "colorStops": [
         {
           "at": 15,
-          "color": "#FB7185FF"
+          "color": "$danger"
         }
       ]
     },
