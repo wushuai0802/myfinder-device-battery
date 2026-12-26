@@ -250,7 +250,7 @@ class WindowsInventory:
                     try:
                         close_handle(handle)
                     except OSError:
-                        return
+                        pass
 
         thread = threading.Thread(target=_worker, daemon=True)
         thread.start()

@@ -2370,7 +2370,7 @@ namespace AtkBatteryTray {
                         return;
                     }
                     if (item.IsNativeMouse) owner.SelectDpiStage(idx, item.DpiTargetToken);
-                    else owner.SelectWirelessDpi(item.Key, item.DpiTargetToken, item.DpiStages[idx]);
+                    else owner.SelectWirelessDpi(item.Key, item.DpiTargetToken, item.DpiStages[idx], idx);
                     ShowNotice("已请求切换 DPI 至 " + item.DpiStages[idx]);
                 });
                 Control dpiRightCtrl = dpiCtrl;

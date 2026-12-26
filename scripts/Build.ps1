@@ -65,8 +65,6 @@ $companionPreviews = @(Get-ChildItem -LiteralPath (Join-Path $projectRoot 'asset
 if ($companionPreviews.Count -ne 22) { throw ('Expected 22 companion preview images in assets/companions, found ' + $companionPreviews.Count + '. Run tools/Render-CompanionPreviews.ps1.') }
 foreach ($preview in $companionPreviews) {
     $uiSources += ('/resource:' + $preview.FullName + ',CompanionPreview.' + $preview.Name)
-    # CompanionPreviewDialog still asks for the name without a tone; drop this line once it asks for -light or -dark.
-    if ($preview.Name -like '*-dark.png') { $uiSources += ('/resource:' + $preview.FullName + ',CompanionPreview.' + ($preview.Name -replace '-dark\.png$', '.png')) }
     $donateExtraSources += [pscustomobject]@{path=('assets/companions/' + $preview.Name);sha256=(Get-FileHash -LiteralPath $preview.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
 }
 & $compiler /nologo /target:winexe /platform:x64 /optimize+ /debug:pdbonly "/win32icon:$iconPath" "/win32manifest:$manifestPath" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:Accessibility.dll /reference:System.Runtime.Serialization.dll "/out:$(Join-Path $buildOutput 'AtkMouseBattery.exe')" $uiSources $assembly
@@ -80,15 +78,15 @@ if ($LASTEXITCODE -ne 0) { throw 'Brand launcher build failed.' }
 if ($LASTEXITCODE -ne 0) { throw 'Offline tests failed.' }
 & (Join-Path $buildOutput 'AtkMouseBattery.exe') --preview $buildOutput
 if ($LASTEXITCODE -ne 0) { throw 'Appearance preview failed.' }
-if (-not $SkipTests) {
-    & (Join-Path $projectRoot 'tests\Run.ps1') -OutputDirectory (Join-Path $buildOutput 'tests')
-    if(-not $?){throw 'Regression checks failed.'}
-}
 $skinPluginBuild = Join-Path $projectRoot 'plugins\transparent-skin-widget\build.ps1'
 $skinPluginOut = Join-Path $buildOutput 'plugins\transparent-skin-widget'
 if (Test-Path -LiteralPath $skinPluginBuild -PathType Leaf) {
     & $skinPluginBuild -OutputDirectory $skinPluginOut
     if ($LASTEXITCODE -ne 0) { throw 'Transparent skin widget plugin build or tests failed.' }
+}
+if (-not $SkipTests) {
+    & (Join-Path $projectRoot 'tests\Run.ps1') -OutputDirectory (Join-Path $buildOutput 'tests')
+    if(-not $?){throw 'Regression checks failed.'}
 }
 $builtFiles = @('AtkMouseBattery.exe','AtkBatteryProbe.exe',$launcherName)
 $extraSources = @($donateExtraSources) + @([pscustomobject]@{

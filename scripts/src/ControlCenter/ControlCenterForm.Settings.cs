@@ -939,8 +939,8 @@ namespace AtkBatteryTray {
             });
             openPluginsBtn.Name = "SettingsOpenDesktopPluginsButton";
             string pluginsLinkSub = skinRunningLink
-                ? Localization.T("settings.plugins_link.desc_running", "运行中 · 26 套透明桌面皮肤（16 套免费、10 套典藏）与 4 款桌面摆件，在左侧「桌面插件」中切换")
-                : Localization.T("settings.plugins_link.desc", "26 套透明桌面皮肤（16 套免费、10 套典藏）与 4 款桌面摆件，在左侧「桌面插件」中管理");
+                ? Localization.T("settings.plugins_link.desc_running", "运行中 · 24 套昼夜自适应桌面皮肤（14 套免费、10 套典藏）与 4 款桌面摆件，在左侧「桌面插件」中切换")
+                : Localization.T("settings.plugins_link.desc", "24 套昼夜自适应桌面皮肤（14 套免费、10 套典藏）与 4 款桌面摆件，在左侧「桌面插件」中管理");
             var pluginsLinkRow = CreateSettingRow(Localization.T("settings.plugins_link.title", "常驻桌面插件（透明皮肤与摆件）"), pluginsLinkSub, openPluginsBtn, true);
             pluginsLinkRow.Name = "SettingsDesktopPluginsLinkRow";
             extRows.Add(pluginsLinkRow);

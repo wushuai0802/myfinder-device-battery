@@ -8082,13 +8082,38 @@ static class ControlCenterTests {
 
             var source = new MouseActivitySource(Wp22Receiver, false, 0x046d, 0xc54d);
             form.PulseInputSource(source);
-            var pulses = new List<Control>();
-            CollectControls(form, delegate(Control c) { return c.Name == "InputPulseBadge"; }, pulses);
-            Check(pulses.Count == 1 && pulses[0].Parent.Name.EndsWith(Wp22Mouse, StringComparison.Ordinal), "only the card of the moved mouse is highlighted");
+            var pulsedRaw = new List<Control>();
+            CollectControls(form, delegate(Control c) {
+                var oc = c as ControlCenterOverviewCard;
+                return oc != null && oc.HasActiveInputPulse;
+            }, pulsedRaw);
+            var pulsedCard = pulsedRaw.Count == 1 ? pulsedRaw[0] as ControlCenterOverviewCard : null;
+            Check(pulsedCard != null && pulsedCard.Name.EndsWith(Wp22Mouse, StringComparison.Ordinal) && pulsedCard.ActiveInputPulseKind == "mouse", "only the card of the moved mouse is highlighted");
+            var strayBadges = new List<Control>();
+            CollectControls(form, delegate(Control c) { return c.Name == "InputPulseBadge" || c.Name == "SkinTierBadgeOverlay"; }, strayBadges);
+            Check(strayBadges.Count == 0, "no child badge overlay controls punch rectangular boxes over cards");
             form.ExpireInputPulses(DateTime.UtcNow);
-            Check(!pulses[0].IsDisposed, "the highlight stays for a moment");
+            Check(pulsedCard != null && pulsedCard.HasActiveInputPulse, "the highlight stays for a moment");
             form.ExpireInputPulses(DateTime.UtcNow.AddMilliseconds(ControlCenterForm.InputPulseMilliseconds + 50));
-            Check(pulses[0].IsDisposed, "the highlight disappears after 1.5 seconds");
+            Check(pulsedCard != null && !pulsedCard.HasActiveInputPulse, "the highlight disappears after 1.5 seconds");
+            string inkSkinPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "..", "..", "plugins", "transparent-skin-widget", "skins", "ink-crystal.json");
+            if (!File.Exists(inkSkinPath)) inkSkinPath = Path.Combine(Environment.CurrentDirectory, "plugins", "transparent-skin-widget", "skins", "ink-crystal.json");
+            if (File.Exists(inkSkinPath)) {
+                var previewDevices = new List<SkinJsonLivePreviewRenderer.PreviewDeviceData> {
+                    new SkinJsonLivePreviewRenderer.PreviewDeviceData { Id = Wp22Mouse, Name = "ATK A9 Air+", Kind = "mouse", Percent = 65, Online = true }
+                };
+                using (var dayBmp = SkinJsonLivePreviewRenderer.RenderSkinOnWallpaper(inkSkinPath, 260, 140, "light", previewDevices, "ink-crystal.json", 100, false, 1f))
+                using (var nightBmp = SkinJsonLivePreviewRenderer.RenderSkinOnWallpaper(inkSkinPath, 260, 140, "dark", previewDevices, "ink-crystal.json", 100, true, 1f)) {
+                    Check(dayBmp != null && nightBmp != null, "Schema v1.3 tokenized skin renders in both day and night");
+                    if (dayBmp != null && nightBmp != null) {
+                        var dayCenter = dayBmp.GetPixel(dayBmp.Width / 2, dayBmp.Height / 2);
+                        var nightCenter = nightBmp.GetPixel(nightBmp.Width / 2, nightBmp.Height / 2);
+                        int lumaDay = (dayCenter.R * 299 + dayCenter.G * 587 + dayCenter.B * 114) / 1000;
+                        int lumaNight = (nightCenter.R * 299 + nightCenter.G * 587 + nightCenter.B * 114) / 1000;
+                        Check(Math.Abs(lumaDay - lumaNight) >= 40, "Schema v1.3 day and night previews are visually distinct (day=" + lumaDay + ", night=" + lumaNight + ")");
+                    }
+                }
+            }
             var twins = new[] { Wp22Device(Wp22Mouse, null, "mouse", 80, null), Wp22Device(Wp22Keyboard, Wp22KeyboardReceiver, "keyboard", 80, null) };
             Check(ControlCenterForm.MatchInputDevices(source, twins).Count == 1 && ControlCenterForm.MatchInputDevices(source, twins)[0] == Wp22Mouse, "VID and PID match only devices without a known receiver");
 

@@ -35,7 +35,7 @@ static class WirelessTests {
                     using(var card=Scene(owner,layout,new PanelFeedback(),dark))using(var expected=new Bitmap(icon.Width,icon.Height,PixelFormat.Format32bppPArgb)) {
                         using(var g=Graphics.FromImage(expected)) {
                             g.Clear(ThemePalette.Current(dark).Track);g.SmoothingMode=System.Drawing.Drawing2D.SmoothingMode.AntiAlias;g.PixelOffsetMode=System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
-                            CompactRenderer.DrawSymbol(g,kind=="gamepad"?"gamepad":"info",new RectangleF(0,0,icon.Width,icon.Height),ThemePalette.Current(dark).Foreground);
+                            CompactRenderer.DrawSymbol(g,kind=="gamepad"?"gamepad":(kind=="info"?"info":"power"),new RectangleF(0,0,icon.Width,icon.Height),ThemePalette.Current(dark).Foreground);
                         }
                         using(var actual=card.Clone(icon,PixelFormat.Format32bppPArgb))
                             Check(!Changed(actual,expected,new RectangleF(0,0,icon.Width,icon.Height)),kind+" card uses its symbol and theme foreground in "+style+" / "+dark+" / "+contrast);

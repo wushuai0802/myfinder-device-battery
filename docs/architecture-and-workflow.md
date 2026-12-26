@@ -31,7 +31,7 @@ flowchart TB
 
     subgraph Plugin["独立桌面皮肤与伴生摆件进程（plugins/transparent-skin-widget/）"]
         PH["PluginHost.cs\nSSE 回环只读消费 · 独立写权限凭据"]
-        REN["SkinRenderer / CompanionRenderers\n26 套皮肤 · 4 大伴生摆件"]
+        REN["SkinRenderer / CompanionRenderers\n24 套昼夜自适应皮肤 · 4 大工业级伴生摆件"]
     end
 
     CC --> TR & OV & SP & FB & UP & AU & DV & VS & CR

@@ -90,7 +90,6 @@ namespace AtkBatteryTray {
         readonly Dictionary<string, int> companionLooks = new Dictionary<string, int>(StringComparer.Ordinal);
         // 0 = follow current Control Center theme, 1 = Day (light), 2 = Night (dark)
         int pluginsPreviewThemeMode;
-        // MERGE_HOOK: pass previewDark into SkinJsonLivePreviewRenderer.DrawCachedPreview
         bool previewDark;
         internal bool PluginsPreviewDark { get { return previewDark; } }
 
@@ -363,7 +362,6 @@ namespace AtkBatteryTray {
                 int reqRank = item.IsUserCustom ? 0 : LocalApiServer.TierRank(item.MinTier);
                 bool lockedForTier = !item.IsUserCustom && reqRank > userRank && !trialActive;
                 bool isSel = !lockedForTier && String.Equals(item.FileName, selectedSkin, StringComparison.OrdinalIgnoreCase);
-                // MERGE_HOOK: pass previewDark into SkinJsonLivePreviewRenderer.DrawCachedPreview
                 var card = new ControlCenterSkinGalleryCard(item, palette, dark, isSel, skinRunning, uiScale, liveDevices, lockedForTier, previewDark);
                 int col = i % 2;
                 int row = i / 2;

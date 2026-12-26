@@ -2242,7 +2242,7 @@ namespace AtkBatteryTray {
             if (entry.IsNativeDpi) {
                 owner.SelectDpiStage(stageIndex, entry.DpiTargetToken);
             } else {
-                owner.SelectWirelessDpi(entry.Id, entry.DpiTargetToken, entry.DpiStages[stageIndex]);
+                owner.SelectWirelessDpi(entry.Id, entry.DpiTargetToken, entry.DpiStages[stageIndex], stageIndex);
             }
             RenderNow(true);
         }

@@ -30,6 +30,7 @@ $exePath = Join-Path $OutputDirectory 'MyFinderSkinWidget.exe'
 if ($LASTEXITCODE -ne 0) { throw 'MyFinderSkinWidget.exe build failed.' }
 
 $destSkins = Join-Path $OutputDirectory 'skins'
+if (Test-Path -LiteralPath $destSkins) { Remove-Item -LiteralPath $destSkins -Recurse -Force }
 New-Item -ItemType Directory -Path $destSkins -Force | Out-Null
 Copy-Item -Path (Join-Path $pluginRoot 'skins\*') -Destination $destSkins -Force
 

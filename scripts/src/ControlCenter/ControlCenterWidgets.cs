@@ -4601,8 +4601,7 @@ namespace AtkBatteryTray {
                     }
                 } else {
                     string previewWallpaper = previewDark ? "dark" : "light";
-                    // MERGE_HOOK: pass previewDark into SkinJsonLivePreviewRenderer.DrawCachedPreview
-                    if (!SkinJsonLivePreviewRenderer.DrawCachedPreview(g, thumbRect, entry.FullPath, previewWallpaper, liveDevices, entry.FileName, 8f)) {
+                    if (!SkinJsonLivePreviewRenderer.DrawCachedPreview(g, thumbRect, entry.FullPath, previewWallpaper, liveDevices, entry.FileName, 8f, previewDark, scale)) {
                         Color fbTop = previewDark ? ThemePalette.Blend(palette.RaisedSurface, Color.Black, 34) : ThemePalette.Blend(palette.RaisedSurface, Color.White, 90);
                         Color fbBot = previewDark ? ThemePalette.Blend(palette.Card, Color.Black, 74) : ThemePalette.Blend(palette.RaisedSurface, palette.Border, 68);
                         using (var bg = new LinearGradientBrush(thumbRect, fbTop, fbBot, 135f)) {
