@@ -16,10 +16,14 @@ namespace AtkBatteryTray {
         const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
         const int DWMWCP_ROUND = 2;
         const int DWMWA_BORDER_COLOR = 34;
+        const int EM_SETCUEBANNER = 0x1501;
 
-        [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
-        [DllImport("user32.dll")] static extern bool ReleaseCapture();
-        [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+        [DllImport("dwmapi.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+        [DllImport("user32.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern bool ReleaseCapture();
+        [DllImport("user32.dll")] [DefaultDllImportSearchPaths(DllImportSearchPath.System32)] static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+        [DllImport("user32.dll", EntryPoint = "SendMessageW", CharSet = CharSet.Unicode)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern IntPtr SendMessageCueBanner(IntPtr hWnd, int msg, IntPtr wParam, [MarshalAs(UnmanagedType.LPWStr)] string lParam);
 
         enum StatusTone { Normal, Success, Error }
 
@@ -67,6 +71,14 @@ namespace AtkBatteryTray {
                 inner.BackColor = bg;
                 inner.Margin = Padding.Empty;
                 Controls.Add(inner);
+
+                Action applyCue = delegate {
+                    if (!disposed && inner != null && !inner.IsDisposed && inner.IsHandleCreated) {
+                        SendMessageCueBanner(inner.Handle, EM_SETCUEBANNER, new IntPtr(1), Localization.T("supporter.qq.placeholder", "输入 5–12 位纯数字 QQ 号"));
+                    }
+                };
+                inner.HandleCreated += delegate { applyCue(); };
+                if (inner.IsHandleCreated) applyCue();
 
                 inner.GotFocus += delegate { Invalidate(); };
                 inner.LostFocus += delegate { Invalidate(); };
@@ -151,19 +163,6 @@ namespace AtkBatteryTray {
                 float divX = badgeRect.Right + 7f * sc;
                 using (var divPen = new Pen(VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(dark ? 48 : 34, fgSub), 1f)) {
                     g.DrawLine(divPen, divX, rect.Y + 9f * sc, divX, rect.Bottom - 9f * sc);
-                }
-
-                // 占位文字（当输入为空时在 inner 上方或左侧提示，避免遮挡输入光标）
-                if (inner != null && !inner.IsDisposed && String.IsNullOrEmpty(inner.Text) && !inner.ContainsFocus) {
-                    var phRect = new Rectangle(Padding.Left, 0, Math.Max(40, Width - Padding.Left - Padding.Right), Height);
-                    Color phColor = VisualDesign.HighContrast ? SystemColors.GrayText : Color.FromArgb(dark ? 132 : 120, fgSub);
-                    TextRenderer.DrawText(
-                        g,
-                        "输入 5–12 位纯数字 QQ 号",
-                        placeholderFont,
-                        phRect,
-                        phColor,
-                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
                 }
             }
 
@@ -395,13 +394,12 @@ namespace AtkBatteryTray {
             root = new TableLayoutPanel {
                 Dock = DockStyle.Fill,
                 ColumnCount = 1,
-                RowCount = 7,
+                RowCount = 6,
                 BackColor = canvasBg,
                 Margin = Padding.Empty,
                 Padding = Padding.Empty
             };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 34f)); // 自定义可拖拽顶栏
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 顶部档位身份头卡
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 中部 QQ 绑定表单卡
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 高亮结果卡
@@ -409,11 +407,12 @@ namespace AtkBatteryTray {
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f)); // 吸收剩余空间
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize)); // 底部关闭按钮条
 
-            // 0. 无边框可拖拽顶栏（对齐 SupporterHonorDialog）
+            // 0. 无边框可拖拽顶栏（固定在 DialogContentViewport 上方，滚动时永不滚走）
             string sym = (badge != null && badge.TierCode == "founder" && badge.BadgeStyle == "star") ? "crown" : (badge != null && !String.IsNullOrEmpty(badge.BadgeStyle) ? badge.BadgeStyle : "star");
             headerBar = new BufferedPanel {
                 Name = "SupporterQqHeaderBar",
-                Dock = DockStyle.Fill,
+                Dock = DockStyle.Top,
+                Height = (int)Math.Round(34f * sc),
                 Margin = new Padding(0, 0, 0, 6),
                 BackColor = canvasBg,
                 Cursor = Cursors.SizeAll
@@ -682,7 +681,7 @@ namespace AtkBatteryTray {
                 new Padding(16, 13, 16, 12),
                 new Padding(0, 0, 0, 12),
                 false,
-                true);
+                false);
             resultCard.Visible = false;
 
             var resTbl = new TableLayoutPanel {
@@ -690,13 +689,14 @@ namespace AtkBatteryTray {
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
                 ColumnCount = 2,
-                RowCount = 3,
+                RowCount = 4,
                 BackColor = resultFill,
                 Margin = Padding.Empty,
                 Padding = Padding.Empty
             };
             resTbl.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             resTbl.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            resTbl.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             resTbl.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             resTbl.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             resTbl.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -754,11 +754,21 @@ namespace AtkBatteryTray {
                 Margin = new Padding(0, 6, 0, 0)
             };
 
+            var resDivider = new Panel {
+                Name = "SupporterQqResultDivider",
+                Dock = DockStyle.Fill,
+                Height = Math.Max(1, (int)Math.Round(1f * sc)),
+                BackColor = VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(dark ? 54 : 38, accent),
+                Margin = new Padding(0, 0, 0, 6)
+            };
+
             resTbl.Controls.Add(groupValueLabel, 0, 0);
             resTbl.Controls.Add(copyGroupBtn, 1, 0);
             resTbl.Controls.Add(codeValueLabel, 0, 1);
             resTbl.Controls.Add(copyCodeBtn, 1, 1);
-            resTbl.Controls.Add(expiryLabel, 0, 2);
+            resTbl.Controls.Add(resDivider, 0, 2);
+            resTbl.SetColumnSpan(resDivider, 2);
+            resTbl.Controls.Add(expiryLabel, 0, 3);
             resTbl.SetColumnSpan(expiryLabel, 2);
             resultCard.Controls.Add(resTbl);
             resultCard.SizeChanged += delegate { UpdateWrapWidths(resultCard.Width); };
@@ -840,18 +850,17 @@ namespace AtkBatteryTray {
             };
             buttons.Controls.Add(closeBtn);
 
-            root.Controls.Add(headerBar, 0, 0);
-            root.Controls.Add(headerCard, 0, 1);
-            root.Controls.Add(formCard, 0, 2);
-            root.Controls.Add(resultCard, 0, 3);
-            root.Controls.Add(guideCard, 0, 4);
-            root.Controls.Add(buttons, 0, 6);
+            root.Controls.Add(headerCard, 0, 0);
+            root.Controls.Add(formCard, 0, 1);
+            root.Controls.Add(resultCard, 0, 2);
+            root.Controls.Add(guideCard, 0, 3);
+            root.Controls.Add(buttons, 0, 5);
             Controls.Add(root);
             CancelButton = null;
             AcceptButton = null;
             ActiveControl = qqInput;
 
-            ConfigureLayout(root, buttons, ComputeContentHeight, ComputeContentHeight);
+            ConfigureLayout(root, buttons, ComputeContentHeight, ComputeContentHeight, headerBar);
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData) {
@@ -948,20 +957,15 @@ namespace AtkBatteryTray {
                 var g = e.Graphics;
                 g.Clear(canvasBg);
                 g.SmoothingMode = SmoothingMode.AntiAlias;
+                float sc = customDpiScale > 0f ? customDpiScale : ControlCenterTokens.ScaleFor(panel, 1f);
                 var rect = new RectangleF(0.5f, 0.5f, Math.Max(4f, panel.Width - 1f), Math.Max(4f, panel.Height - 1f));
-                CompactRenderer.Fill(g, rect, fillColor, 10f);
+                CompactRenderer.Fill(g, rect, fillColor, 10f * sc);
                 if (accentDot && !VisualDesign.HighContrast) {
                     using (var dot = new SolidBrush(accent)) {
-                        g.FillEllipse(dot, rect.Left + 13f, rect.Top + 18f, 8f, 8f);
+                        g.FillEllipse(dot, rect.Left + 13f * sc, rect.Top + 18f * sc, 8f * sc, 8f * sc);
                     }
                 }
-                if (resultDivider && expiryLabel != null && !expiryLabel.IsDisposed && expiryLabel.Top > 20) {
-                    float dy = expiryLabel.Top - 5f;
-                    using (var dp = new Pen(VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(dark ? 54 : 38, accent), 1f)) {
-                        g.DrawLine(dp, rect.Left + 16f, dy, rect.Right - 16f, dy);
-                    }
-                }
-                using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, 10f))
+                using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, 10f * sc))
                 using (var pen = new Pen(borderColor, 1f)) {
                     g.DrawPath(pen, path);
                 }
@@ -1048,8 +1052,8 @@ namespace AtkBatteryTray {
                 closeBtn.SetFontAndScale(fBody, sc);
                 closeBtn.Size = new Size((int)Math.Round(78f * sc), (int)Math.Round(32f * sc));
             }
-            if (root != null && root.RowStyles.Count > 0) {
-                root.RowStyles[0].Height = (float)Math.Round(34f * sc);
+            if (headerBar != null && !headerBar.IsDisposed) {
+                headerBar.Height = (int)Math.Round(34f * sc);
             }
 
             if (oldTitle != null) oldTitle.Dispose();
@@ -1064,7 +1068,6 @@ namespace AtkBatteryTray {
 
         int ComputeContentHeight(int bodyWidth) {
             int safeBody = Math.Max(220, bodyWidth);
-            int hBar = Math.Max(headerBar.Height, (int)Math.Round(34f * customDpiScale)) + headerBar.Margin.Vertical;
 
             int hHeader = MeasureLabel(headerTitleLabel, safeBody - headerCard.Padding.Horizontal - 4)
                 + MeasureLabel(introLabel, safeBody - headerCard.Padding.Horizontal - 4)
@@ -1098,7 +1101,7 @@ namespace AtkBatteryTray {
                 + stepsH
                 + guideCard.Padding.Vertical + guideCard.Margin.Vertical;
 
-            return Math.Max(280, hBar + hHeader + hForm + hResult + hGuide + 4);
+            return Math.Max(240, hHeader + hForm + hResult + hGuide + 4);
         }
 
         void SetStatus(string message, StatusTone tone) {

@@ -17,7 +17,7 @@ namespace AtkBatteryTray {
             bool urgentSort = pref.DeviceSortMode == "urgent";
             bool overviewMode = !String.Equals(pref.DevicesOverviewLayout, "list", StringComparison.OrdinalIgnoreCase);
             var refreshBtn = CreateActionButton(Localization.T("devices.refresh_btn", "刷新电量"), delegate {
-                usbLinks.Clear();
+                ClearUsbLinkCache();
                 owner.RefreshBattery(true);
                 ShowNotice(Localization.T("devices.refresh_notice", "正在刷新全部设备电量…"));
             }, false, false, "refresh");
@@ -1625,7 +1625,7 @@ namespace AtkBatteryTray {
             bool isCharging = isFresh && item.Battery.Charging;
             bool isOffline = item.Battery != null && !isFresh && item.Battery.Percent.HasValue;
             Color chargeCol = ThemePalette.LevelColor(100, dark);
-            var row = new Panel {
+            var row = new DeviceListRow {
                 Name = "DeviceListRow-" + item.Key,
                 Width = S(286),
                 Height = S(64),
@@ -1665,16 +1665,34 @@ namespace AtkBatteryTray {
                     }
 
                     var tile = new RectangleF(12, 14, 36, 36);
-                    bool showTileBox = dark || isSelected || hoveredRow || isCharging || VisualDesign.HighContrast;
+                    float rowPulseA = row.EffectivePulseAlpha();
+                    Color rowPulseCol = InputPulseVisuals.AccentColor(dark);
+                    bool showTileBox = dark || isSelected || hoveredRow || isCharging || rowPulseA > 0.01f || VisualDesign.HighContrast;
                     if (showTileBox) {
                         Color tileFill = isCharging && !VisualDesign.HighContrast
                             ? ThemePalette.Blend(palette.RaisedSurface, chargeCol, dark ? 28 : 20)
                             : palette.RaisedSurface;
+                        if (rowPulseA > 0.01f && !VisualDesign.HighContrast && !isCharging) {
+                            tileFill = ThemePalette.Blend(tileFill, rowPulseCol, (int)Math.Round((dark ? 28f : 18f) * rowPulseA));
+                        }
                         CompactRenderer.Fill(g, tile, tileFill, 8f);
                         if (!VisualDesign.HighContrast) {
                             Color tileBorder = isCharging ? Color.FromArgb(dark ? 95 : 110, chargeCol) : Color.FromArgb(dark ? 45 : 35, palette.Border);
                             using (var tp = VisualDesign.RoundRect(tile.X, tile.Y, tile.Width, tile.Height, 8f))
                             using (var tpen = new Pen(tileBorder, 1f)) g.DrawPath(tpen, tp);
+                        }
+                        if (rowPulseA > 0.01f) {
+                            if (VisualDesign.HighContrast) {
+                                using (var tp = VisualDesign.RoundRect(tile.X, tile.Y, tile.Width, tile.Height, 8f))
+                                using (var tpen = new Pen(SystemColors.Highlight, 1.5f)) g.DrawPath(tpen, tp);
+                            } else {
+                                int pBrdA = (int)Math.Round((dark ? 210f : 185f) * rowPulseA);
+                                if (pBrdA > 0) {
+                                    var er = new RectangleF(tile.X + 0.6f, tile.Y + 0.6f, tile.Width - 1.2f, tile.Height - 1.2f);
+                                    using (var tp = VisualDesign.RoundRect(er.X, er.Y, er.Width, er.Height, 7.4f))
+                                    using (var tpen = new Pen(Color.FromArgb(pBrdA, rowPulseCol), 1.2f)) g.DrawPath(tpen, tp);
+                                }
+                            }
                         }
                     }
                     Color symColor = isCharging
@@ -1682,6 +1700,9 @@ namespace AtkBatteryTray {
                         : (isFresh && ThemePalette.IsLow(item.Battery, DeviceSettings.Current.EffectiveWarningThreshold(item.Key))
                             ? ThemePalette.LevelColor(10, dark)
                             : (isOffline ? Color.FromArgb(165, secondary) : (isSelected ? palette.Foreground : ThemePalette.Blend(secondary, palette.Foreground, 110))));
+                    if (rowPulseA > 0.5f && !isCharging && !VisualDesign.HighContrast) {
+                        symColor = SharedMotionDriver.LerpColor(symColor, rowPulseCol, (rowPulseA - 0.5f) * 1.1f);
+                    }
                     bool drewListPhoto = false;
                     if (CustomDeviceCardImageStore.HasCustomCardImage(item.Key)) {
                         var thumbRect = new RectangleF(tile.X + 2f, tile.Y + 2f, tile.Width - 4f, tile.Height - 4f);
@@ -1689,6 +1710,9 @@ namespace AtkBatteryTray {
                     }
                     if (!drewListPhoto) {
                         CompactRenderer.DrawDeviceIcon(g, item.Key, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(tile.X + 9, tile.Y + 9, 18, 18), symColor, isOffline);
+                    }
+                    if (rowPulseA > 0.01f) {
+                        InputPulseVisuals.DrawJewel(g, tile.Right - 1.5f, tile.Top + 1.5f, 2.6f, rowPulseCol, rowPulseA, dark);
                     }
 
                     Color nameCol = isOffline && !isSelected ? ThemePalette.Blend(palette.Foreground, secondary, 130) : palette.Foreground;
@@ -1713,7 +1737,29 @@ namespace AtkBatteryTray {
                     } else {
                         subText = item.Transport;
                     }
-                    CompactRenderer.DrawLabel(g, subText, new RectangleF(58, 34, 148, 18), 12f, isCharging, subCol, StringAlignment.Near);
+                    var subRect = new RectangleF(58, 34, 148, 18);
+                    if (rowPulseA > 0.01f && !isCharging) {
+                        string actText = InputPulseVisuals.LabelForKind(row.CurrentPulseKind);
+                        Color actCol = InputPulseVisuals.TextColor(dark);
+                        if (rowPulseA >= 0.99f) {
+                            CompactRenderer.DrawLabel(g, actText, subRect, 12f, true, actCol, StringAlignment.Near);
+                        } else {
+                            var prevHint = g.TextRenderingHint;
+                            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                            try {
+                                using (CompactRenderer.BeginOffscreenAlphaText()) {
+                                    int baseA = Math.Max(0, Math.Min(255, (int)Math.Round(subCol.A * (1f - rowPulseA))));
+                                    int actA = Math.Max(0, Math.Min(255, (int)Math.Round(255f * rowPulseA)));
+                                    if (baseA > 4) CompactRenderer.DrawLabel(g, subText, subRect, 12f, false, Color.FromArgb(baseA, subCol), StringAlignment.Near);
+                                    if (actA > 4) CompactRenderer.DrawLabel(g, actText, subRect, 12f, true, Color.FromArgb(actA, actCol), StringAlignment.Near);
+                                }
+                            } finally {
+                                g.TextRenderingHint = prevHint;
+                            }
+                        }
+                    } else {
+                        CompactRenderer.DrawLabel(g, subText, subRect, 12f, isCharging, subCol, StringAlignment.Near);
+                    }
 
                     if (item.Capability == DeviceBatteryCapability.NoBatteryPlaceholder) {
                         CompactRenderer.DrawLabel(g, item.NoBatteryReason ?? "无电量", new RectangleF(206, 21, 68, 20), 12f, false, secondary, StringAlignment.Far);
@@ -2167,9 +2213,16 @@ namespace AtkBatteryTray {
             hero.Controls.Add(ring);
 
             int textStartX = hasCustomHeroImg ? S(138) : S(118);
-            var hName = new Label { Text = item.Name, Font = headingFont, ForeColor = palette.Foreground, BackColor = palette.Card, AutoSize = true, Location = new Point(textStartX, S(12)) };
-            string kindCn = item.Kind == "mouse" ? "鼠标" : item.Kind == "headset" ? "耳机" : item.Kind == "speaker" ? "扬声器" : item.Kind == "keyboard" ? "键盘" : item.Kind == "gamepad" ? "手柄" : "外设";
-            var hMeta = new Label { Text = kindCn + " · " + item.Transport, Font = subFont, ForeColor = secondary, BackColor = palette.Card, AutoSize = true, Location = new Point(textStartX, S(40)) };
+            var hName = new Label { Text = item.Name, Font = headingFont, ForeColor = palette.Foreground, BackColor = palette.Card, AutoSize = false, AutoEllipsis = true, UseMnemonic = false, Location = new Point(textStartX, S(12)), Size = new Size(S(200), S(28)) };
+            string kindCn = item.Kind == "mouse" ? Localization.T("devices.kind.mouse", "鼠标")
+                : item.Kind == "headset" ? Localization.T("devices.kind.headset", "耳机")
+                : item.Kind == "earbuds" ? Localization.T("devices.kind.earbuds", "真无线耳机")
+                : item.Kind == "mic" ? Localization.T("devices.kind.mic", "麦克风")
+                : item.Kind == "speaker" ? Localization.T("devices.kind.speaker", "扬声器")
+                : item.Kind == "keyboard" ? Localization.T("devices.kind.keyboard", "键盘")
+                : item.Kind == "gamepad" ? Localization.T("devices.kind.gamepad", "手柄")
+                : Localization.T("devices.kind.other", "外设");
+            var hMeta = new Label { Text = kindCn + " · " + item.Transport, Font = subFont, ForeColor = secondary, BackColor = palette.Card, AutoSize = false, AutoEllipsis = true, UseMnemonic = false, Location = new Point(textStartX, S(40)), Size = new Size(S(200), S(20)) };
 
             var badgeRow = new FlowLayoutPanel {
                 Location = new Point(textStartX, S(66)),
@@ -2245,14 +2298,13 @@ namespace AtkBatteryTray {
                 heroMoreBtn.Location = new Point(bx, S(10));
                 int textRight = bx;
                 if (heroShowcase != null) {
-                    // Unified hero alignment: real device photo anchors left (116x88) just like Showcase cards; battery ring sits on the right.
+                    // Unified hero alignment: real device photo anchors left (116x88) just like Showcase cards; hide duplicate right ring in narrow split view (<540px).
                     heroShowcase.Visible = true;
                     heroShowcase.Location = new Point(S(8), S(10));
-                    bool showRightRing = cw >= S(470);
+                    bool showRightRing = cw >= S(540);
                     ring.Visible = showRightRing;
                     if (showRightRing) {
                         int rx = Math.Max(S(280), bx - ring.Width - S(12));
-                        ring.Location = new Point(rx, Math.Max(S(6), (hero.Height - ring.Height) / 2));
                         textRight = rx;
                     }
                 } else {
@@ -2260,9 +2312,19 @@ namespace AtkBatteryTray {
                     ring.Location = new Point(S(8), S(6));
                 }
                 int maxHeaderW = Math.Max(S(110), textRight - textStartX - S(8));
-                hName.MaximumSize = new Size(maxHeaderW, S(28));
-                hMeta.MaximumSize = new Size(maxHeaderW, S(20));
-                badgeRow.MaximumSize = new Size(Math.Max(S(140), textRight - textStartX - S(8)), S(48));
+                hName.Size = new Size(maxHeaderW, S(28));
+                hMeta.Size = new Size(maxHeaderW, S(20));
+                int maxBadgeW = Math.Max(S(140), (ring.Visible && heroShowcase != null ? textRight : cw - S(12)) - textStartX);
+                badgeRow.MaximumSize = new Size(maxBadgeW, 0);
+                int badgePrefH = badgeRow.Controls.Count > 0 ? badgeRow.GetPreferredSize(new Size(maxBadgeW, 0)).Height : S(22);
+                int neededHeroH = Math.Max(S(116), badgeRow.Top + badgePrefH + S(12));
+                if (hero.Height != neededHeroH) {
+                    hero.Height = neededHeroH;
+                }
+                if (heroShowcase != null && ring.Visible) {
+                    int rx = Math.Max(S(280), bx - ring.Width - S(12));
+                    ring.Location = new Point(rx, Math.Max(S(6), (hero.Height - ring.Height) / 2));
+                }
             };
             hero.Resize += delegate { layoutHero(); };
             layoutHero();
@@ -2351,7 +2413,7 @@ namespace AtkBatteryTray {
                                 if (closing || IsDisposed) return;
                                 owner.EditWirelessDpiValue(item.Key, item.DpiTargetToken, val, stageIdx);
                                 ShowNotice(snapped ? ("已对齐并请求设置 DPI 至 " + val) : ("已请求设置 DPI 至 " + val));
-                            }, null);
+                            }, null, TopMost);
                             activeInlineDpiPopup = pop;
                             pop.FormClosed += delegate { if (ReferenceEquals(activeInlineDpiPopup, pop)) activeInlineDpiPopup = null; };
                             pop.Show(this);
@@ -2777,7 +2839,15 @@ namespace AtkBatteryTray {
         // ==================== USB receiver link ====================
         // Read once when a device is selected and again after a manual refresh; never on a timer.
         readonly Dictionary<string, UsbLinkSnapshot> usbLinks = new Dictionary<string, UsbLinkSnapshot>(StringComparer.Ordinal);
+        readonly HashSet<string> usbLinksInFlight = new HashSet<string>(StringComparer.Ordinal);
         string usbLinkSelection;
+        int usbLinkEpoch;
+
+        void ClearUsbLinkCache() {
+            usbLinkEpoch++;
+            usbLinks.Clear();
+            usbLinksInFlight.Clear();
+        }
 
         // The engine reports cables and receivers with the same transport, so only positive evidence counts.
         internal static bool IsUsbReceiver(WirelessDevice device, UsbLinkSnapshot link) {
@@ -2801,7 +2871,12 @@ namespace AtkBatteryTray {
         Control BuildUsbLinkRow(WirelessDevice device) {
             string physical = device.PhysicalId;
             if (owner.UsbLinkReader == null || !device.Online || device.Provider == "bluetooth" || device.Transport == "Bluetooth" || !GenericBatteryWorker.IsValidDeviceId(physical)) return null;
-            if (usbLinkSelection != physical) { usbLinkSelection = physical; usbLinks.Remove(physical); }
+            if (usbLinkSelection != physical) {
+                usbLinkSelection = physical;
+                usbLinkEpoch++;
+                usbLinks.Remove(physical);
+                usbLinksInFlight.Remove(physical);
+            }
             UsbLinkSnapshot link;
             if (!usbLinks.TryGetValue(physical, out link)) { QueueUsbLinkRead(physical); return null; }
             var health = UsbLinkInspector.EvaluateLinkHealth(link, PollingTargetHz(device.Controls, link), IsUsbReceiver(device, link));
@@ -2813,14 +2888,27 @@ namespace AtkBatteryTray {
         }
 
         void QueueUsbLinkRead(string physical) {
+            if (String.IsNullOrEmpty(physical) || usbLinksInFlight.Contains(physical)) return;
             var read = owner.UsbLinkReader;
+            if (read == null) return;
+            int requestEpoch = usbLinkEpoch;
+            usbLinksInFlight.Add(physical);
             usbLinks[physical] = UsbLinkSnapshot.Empty;
             System.Threading.ThreadPool.QueueUserWorkItem(delegate {
-                var link = read(physical) ?? UsbLinkSnapshot.Empty;
-                if (!link.HasData || IsDisposed || !IsHandleCreated) return;
+                UsbLinkSnapshot link = UsbLinkSnapshot.Empty;
+                try {
+                    link = read(physical) ?? UsbLinkSnapshot.Empty;
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("usb_link", "read:" + ex.GetType().Name);
+                }
+                if (IsDisposed || !IsHandleCreated) return;
                 try {
                     BeginInvoke((MethodInvoker)delegate {
-                        if (IsDisposed || Disposing || closing) return;
+                        if (requestEpoch == usbLinkEpoch) {
+                            usbLinksInFlight.Remove(physical);
+                        }
+                        if (IsDisposed || Disposing || closing || requestEpoch != usbLinkEpoch || usbLinkSelection != physical) return;
+                        if (!link.HasData) return;
                         usbLinks[physical] = link;
                         if (currentPage == ControlCenterPage.Devices) RefreshSmartControls();
                     });
@@ -2884,30 +2972,46 @@ namespace AtkBatteryTray {
         }
 
         internal static List<string> MatchInputDevices(MouseActivitySource source, IEnumerable<WirelessDevice> devices) {
-            var exact = new List<string>(); var sameReceiver = new List<string>(); var sameModel = new List<string>();
-            if (source.IsNativeAtk) { exact.Add("native:mouse"); return exact; }
+            var exact = new List<string>();
+            var sameModel = new List<string>();
+            if (source == null) return exact;
+            string srcKind = InputPulseVisuals.NormalizeKind(source.Kind);
+            if (source.IsNativeAtk) {
+                if (String.Equals(srcKind, "mouse", StringComparison.OrdinalIgnoreCase)) exact.Add("native:mouse");
+                return exact;
+            }
+            if (devices == null) return exact;
             foreach (var d in devices) {
                 if (d == null || String.IsNullOrEmpty(d.Id)) continue;
-                if (d.PhysicalId == source.PhysicalId) (d.Kind == source.Kind ? exact : sameReceiver).Add(d.Id);
-                else if (String.IsNullOrEmpty(d.PhysicalId) && d.VendorId == source.VendorId && d.ProductId == source.ProductId) sameModel.Add(d.Id);
+                if (!String.Equals(d.Kind, srcKind, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!String.IsNullOrEmpty(source.PhysicalId) && d.PhysicalId == source.PhysicalId) {
+                    exact.Add(d.Id);
+                } else if (String.IsNullOrEmpty(d.PhysicalId) && d.VendorId == source.VendorId && d.ProductId == source.ProductId) {
+                    sameModel.Add(d.Id);
+                }
             }
-            return exact.Count > 0 ? exact : sameReceiver.Count > 0 ? sameReceiver : sameModel;
+            return exact.Count > 0 ? exact : sameModel;
         }
 
         internal void PulseInputSource(MouseActivitySource source) {
-            if (currentPage != ControlCenterPage.Devices || pageHost == null || pageHost.IsDisposed) return;
+            if (source == null || currentPage != ControlCenterPage.Devices || pageHost == null || pageHost.IsDisposed) return;
             DateTime until = DateTime.UtcNow.AddMilliseconds(InputPulseMilliseconds);
+            string kind = InputPulseVisuals.NormalizeKind(source.Kind);
             foreach (string id in MatchInputDevices(source, owner.WirelessDevices)) {
                 foreach (string prefix in new[] { "OverviewCard-", "DeviceListRow-" }) {
                     foreach (var card in pageHost.Controls.Find(prefix + id, true)) {
-                        var badge = card.Controls["InputPulseBadge"];
-                        if (badge == null) {
-                            badge = new ControlCenterBadge(Localization.T("controls.highlight.input", "正在输入"), palette, dark, subFont, ControlCenterBadgeTone.Positive, true, false, uiScale) { Name = "InputPulseBadge", Enabled = false };
-                            badge.Location = prefix == "OverviewCard-" ? new Point(Math.Max(0, (card.Width - badge.Width) / 2), S(8)) : new Point(S(58), S(35));
-                            card.Controls.Add(badge);
-                            badge.BringToFront();
+                        if (card == null || card.IsDisposed) continue;
+                        var ov = card as ControlCenterOverviewCard;
+                        if (ov != null) {
+                            ov.SetInputPulse(until, kind);
+                            inputPulses[ov] = until;
+                            continue;
                         }
-                        inputPulses[badge] = until;
+                        var lr = card as DeviceListRow;
+                        if (lr != null) {
+                            lr.SetInputPulse(until, kind);
+                            inputPulses[lr] = until;
+                        }
                     }
                 }
             }
@@ -2920,10 +3024,19 @@ namespace AtkBatteryTray {
         }
 
         internal void ExpireInputPulses(DateTime now) {
-            foreach (var badge in new List<Control>(inputPulses.Keys)) {
-                if (!badge.IsDisposed && inputPulses[badge] > now) continue;
-                inputPulses.Remove(badge);
-                badge.Dispose();
+            foreach (var card in new List<Control>(inputPulses.Keys)) {
+                if (card == null || card.IsDisposed) {
+                    inputPulses.Remove(card);
+                    continue;
+                }
+                if (inputPulses[card] > now) continue;
+                inputPulses.Remove(card);
+                var ov = card as ControlCenterOverviewCard;
+                if (ov != null) ov.ExpireInputPulse(now);
+                else {
+                    var lr = card as DeviceListRow;
+                    if (lr != null) lr.ExpireInputPulse(now);
+                }
             }
             if (inputPulses.Count == 0 && inputPulseTimer != null) inputPulseTimer.Stop();
         }
@@ -2958,7 +3071,11 @@ namespace AtkBatteryTray {
                         bool dimmed = !pct.HasValue || inCase;
                         Color fgCol = dimmed ? secondary : palette.Foreground;
                         Color accentCol = !pct.HasValue ? palette.Muted : (chg ? ThemePalette.LevelColor(100, dark) : (inCase ? secondary : ThemePalette.LevelColor(pct, dark)));
-                        string stateTag = chg ? " ⚡充电" : (inCase ? " · 入盒" : (!pct.HasValue ? " · 离线" : ""));
+                        string stateTag = chg
+                            ? (" " + Localization.T("devices.tws.charging_tag", "⚡充电"))
+                            : (inCase
+                                ? Localization.T("devices.tws.in_case_tag", " · 入盒")
+                                : (!pct.HasValue ? Localization.T("devices.tws.offline_tag", " · 离线") : ""));
                         using (CompactRenderer.BeginControlTextSurface(g)) {
                             CompactRenderer.DrawLabel(g, label + stateTag, new RectangleF(8f, 6f, lw - 16f, 16f), 11f, false, dimmed ? secondary : palette.Muted, StringAlignment.Near);
                             CompactRenderer.DrawLabel(g, pct.HasValue ? (pct.Value + "%") : "--", new RectangleF(8f, 22f, lw - 16f, 24f), 17f, true, fgCol, StringAlignment.Near);
@@ -2973,9 +3090,9 @@ namespace AtkBatteryTray {
                 };
                 return tile;
             };
-            panel.Controls.Add(makeTile("左耳 L", buds.Left, buds.LeftCharging, buds.LeftInCase), 0, 0);
-            panel.Controls.Add(makeTile("右耳 R", buds.Right, buds.RightCharging, buds.RightInCase), 1, 0);
-            panel.Controls.Add(makeTile("充电盒", buds.Case, buds.CaseCharging, false), 2, 0);
+            panel.Controls.Add(makeTile(Localization.T("devices.tws.left", "左耳 L"), buds.Left, buds.LeftCharging, buds.LeftInCase), 0, 0);
+            panel.Controls.Add(makeTile(Localization.T("devices.tws.right", "右耳 R"), buds.Right, buds.RightCharging, buds.RightInCase), 1, 0);
+            panel.Controls.Add(makeTile(Localization.T("devices.tws.case", "充电盒"), buds.Case, buds.CaseCharging, false), 2, 0);
             return panel;
         }
 
@@ -3306,12 +3423,12 @@ namespace AtkBatteryTray {
             }
 
             int textX = thumbControl.Right + S(14);
-            var hName = new Label { Text = item.Name, Font = headingFont, ForeColor = palette.Foreground, BackColor = palette.Card, AutoSize = true, Location = new Point(textX, S(12)) };
-            var hSub = new Label { Text = item.StateText ?? "桌面展示", Font = subFont, ForeColor = secondary, BackColor = palette.Card, AutoSize = true, Location = new Point(textX, S(40)) };
-            var pickImgBtn = CreateActionButton(hasImg ? "更换展示图" : "设置展示图", delegate { OpenCustomCardImageFlow(item, null, false); }, false, false, "sparkles");
+            var hName = new Label { Text = item.Name, Font = headingFont, ForeColor = palette.Foreground, BackColor = palette.Card, AutoSize = false, AutoEllipsis = true, UseMnemonic = false, Location = new Point(textX, S(12)), Size = new Size(S(200), S(26)) };
+            var hSub = new Label { Text = item.StateText ?? Localization.T("showcase.default_subtitle", "桌面展示"), Font = subFont, ForeColor = secondary, BackColor = palette.Card, AutoSize = false, AutoEllipsis = true, UseMnemonic = false, Location = new Point(textX, S(40)), Size = new Size(S(200), S(20)) };
+            var pickImgBtn = CreateActionButton(hasImg ? Localization.T("showcase.change_image_btn", "更换展示图") : Localization.T("showcase.set_image_btn", "设置展示图"), delegate { OpenCustomCardImageFlow(item, null, false); }, false, false, "sparkles");
             pickImgBtn.Name = "ShowcasePickImageButton";
             pickImgBtn.Location = new Point(textX, S(68));
-            var removeBtn = CreateActionButton("从设备墙移除", delegate { RemoveShowcaseCard(item); }, false, true);
+            var removeBtn = CreateActionButton(Localization.T("showcase.remove_btn", "从设备墙移除"), delegate { RemoveShowcaseCard(item); }, false, true);
             removeBtn.Name = "RemoveShowcaseButton";
             removeBtn.Location = new Point(pickImgBtn.Right + S(8), S(68));
             var moreBtn = CreateActionButton("", delegate { ShowDeviceContextMenu(item, hero, new Point(Math.Max(0, hero.ClientSize.Width - S(160)), S(42))); }, false, false, "more");
@@ -3328,12 +3445,17 @@ namespace AtkBatteryTray {
                 thumbControl.Location = new Point(S(8), S(10));
                 int tx = thumbControl.Right + S(14);
                 moreBtn.Location = new Point(Math.Max(tx + S(60), cw - moreBtn.Width - S(4)), S(12));
-                hName.Location = new Point(tx, S(12));
-                hSub.Location = new Point(tx, S(40));
-                hName.MaximumSize = new Size(Math.Max(S(100), moreBtn.Left - tx - S(10)), S(26));
-                hSub.MaximumSize = new Size(Math.Max(S(100), moreBtn.Left - tx - S(10)), S(20));
+                int maxTitleW = Math.Max(S(100), moreBtn.Left - tx - S(10));
+                hName.Bounds = new Rectangle(tx, S(12), maxTitleW, S(26));
+                hSub.Bounds = new Rectangle(tx, S(40), maxTitleW, S(20));
                 pickImgBtn.Location = new Point(tx, S(68));
-                removeBtn.Location = new Point(pickImgBtn.Right + S(8), S(68));
+                if (pickImgBtn.Right + S(8) + removeBtn.Width > cw - S(8)) {
+                    removeBtn.Location = new Point(tx, pickImgBtn.Bottom + S(6));
+                } else {
+                    removeBtn.Location = new Point(pickImgBtn.Right + S(8), S(68));
+                }
+                int neededH = Math.Max(S(116), removeBtn.Bottom + S(10));
+                if (hero.Height != neededH) hero.Height = neededH;
             };
             hero.Resize += delegate { layoutHero(); };
             layoutHero();
@@ -3377,7 +3499,9 @@ namespace AtkBatteryTray {
             };
             kindBtn.Click += delegate {
                 if (rebuilding || closing || IsDisposed) return;
-                var menu = new ContextMenuStrip { MaximumSize = new Size(240, 380) };
+                Screen scr = Screen.FromControl(this) ?? Screen.PrimaryScreen;
+                int maxMenuH = scr != null ? Math.Max(420, scr.WorkingArea.Height - S(64)) : 640;
+                var menu = new ContextMenuStrip { MaximumSize = new Size(Math.Max(240, S(260)), maxMenuH) };
                 for (int ki = 0; ki < kindLabels.Length; ki++) {
                     int idx = ki;
                     var mi = new ToolStripMenuItem(kindLabels[ki]) { Checked = idx == kSel };

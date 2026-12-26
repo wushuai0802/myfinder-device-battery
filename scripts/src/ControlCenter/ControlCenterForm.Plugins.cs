@@ -88,6 +88,29 @@ namespace AtkBatteryTray {
 
         // Chosen preview per companion, kept so a page rebuild does not jump back to the default look.
         readonly Dictionary<string, int> companionLooks = new Dictionary<string, int>(StringComparer.Ordinal);
+        // 0 = follow current Control Center theme, 1 = Day (light), 2 = Night (dark)
+        int pluginsPreviewThemeMode;
+        // MERGE_HOOK: pass previewDark into SkinJsonLivePreviewRenderer.DrawCachedPreview
+        bool previewDark;
+        internal bool PluginsPreviewDark { get { return previewDark; } }
+
+        void ApplyPluginsPreviewThemeInPlace(Control root) {
+            previewDark = pluginsPreviewThemeMode == 1 ? false : (pluginsPreviewThemeMode == 2 ? true : dark);
+            if (root == null || root.IsDisposed) return;
+            PropagatePluginsPreviewTheme(root);
+        }
+
+        void PropagatePluginsPreviewTheme(Control parent) {
+            if (parent == null || parent.IsDisposed) return;
+            var stage = parent as CompanionStage;
+            if (stage != null) stage.SetPreviewDark(previewDark);
+            var galleryCard = parent as ControlCenterSkinGalleryCard;
+            if (galleryCard != null) galleryCard.PreviewDarkTheme = previewDark;
+            var children = parent.Controls;
+            for (int i = 0; i < children.Count; i++) {
+                PropagatePluginsPreviewTheme(children[i]);
+            }
+        }
 
         void OpenSupportFromPlugins(bool hasBadge) {
             OpenSupportSection(hasBadge);
@@ -146,14 +169,14 @@ namespace AtkBatteryTray {
 
             int shown;
             if (!companionLooks.TryGetValue(item.Id, out shown) || shown < 0 || shown >= looks.Count) shown = item.Id == "pixel-companion" ? looks.Count - 2 : looks.Count - 1;
-            var stage = new CompanionStage(palette, dark, uiScale, true) { Name = "CompanionStage_" + item.Id, TabIndex = 0, AccessibleName = item.Name };
+            var stage = new CompanionStage(palette, previewDark, uiScale, true) { Name = "CompanionStage_" + item.Id, TabIndex = 0, AccessibleName = item.Name };
             Action<int> showLook = delegate(int index) {
                 companionLooks[item.Id] = shown = index;
                 stage.SetLook(looks[index], looks[index].Label);
             };
             showLook(shown);
             stage.Click += delegate {
-                using (var dlg = new CompanionPreviewDialog(palette, dark, item, userTierRank, hasBadge, trialUnlocked, active, skinExe != null,
+                using (var dlg = new CompanionPreviewDialog(palette, previewDark, item, userTierRank, hasBadge, trialUnlocked, active, skinExe != null,
                     delegate { SetCompanionFromControlCenter(skinExe, item, true, false); },
                     delegate { SetCompanionFromControlCenter(skinExe, item, true, true); },
                     delegate { OpenSupportFromPlugins(hasBadge); },
@@ -316,38 +339,6 @@ namespace AtkBatteryTray {
             return "";
         }
 
-        // Opaque, and at least as large as the badge the card paints in the same corner, so exactly one badge shows.
-        void AttachTierBadgeOverlay(Control card, string text, Color bgColor, Color fgColor, EventHandler onClick) {
-            if (card == null || String.IsNullOrEmpty(text)) return;
-            const float textPx = 10.5f;
-            int width;
-            using (var probe = new Bitmap(1, 1))
-            using (var g = Graphics.FromImage(probe)) width = Math.Max(78, (int)Math.Ceiling(CompactRenderer.MeasureSingleLineWidth(g, text, textPx, true)) + 12);
-            var badge = new BufferedPanel { Name = "SkinTierBadgeOverlay", AccessibleName = text, Size = new Size(S(width), S(24)), BackColor = palette.Card, Cursor = NativeCursors.Hand, TabStop = false };
-            float scale = uiScale;
-            Color solidBg = Color.FromArgb(255, bgColor);
-            badge.Paint += delegate(object sender, PaintEventArgs e) {
-                var g = e.Graphics;
-                g.ScaleTransform(scale, scale);
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-                var pill = new RectangleF(0.5f, 1.5f, badge.Width / scale - 1f, badge.Height / scale - 3f);
-                bool contrast = VisualDesign.HighContrast;
-                CompactRenderer.Fill(g, pill, contrast ? SystemColors.WindowText : solidBg, 10f);
-                using (CompactRenderer.BeginControlTextSurface(g)) CompactRenderer.DrawLabel(g, text, pill, textPx, true, contrast ? SystemColors.Window : fgColor, StringAlignment.Center, StringTrimming.None);
-            };
-            card.Controls.Add(badge);
-            // The card lifts its surface on hover; the corners around the pill follow it.
-            card.MouseEnter += delegate { badge.BackColor = VisualDesign.HighContrast ? palette.Card : palette.RaisedSurface; };
-            card.MouseLeave += delegate { badge.BackColor = palette.Card; };
-            Action reposition = delegate {
-                if (!badge.IsDisposed) badge.Location = new Point(Math.Max(S(8), card.ClientSize.Width - badge.Width - S(10)), S(11));
-            };
-            card.SizeChanged += delegate { reposition(); };
-            reposition();
-            if (onClick != null) badge.Click += onClick;
-        }
-
         Control CreateSkinGalleryGrid(string name, List<SkinPluginEntry> entries, string selectedSkin, bool skinRunning, string skinExe, IList<SkinJsonLivePreviewRenderer.PreviewDeviceData> liveDevices, string userTier, bool hasBadge, bool trialActive) {
             int userRank = LocalApiServer.TierRank(userTier);
             int rows = (entries.Count + 1) / 2;
@@ -372,7 +363,8 @@ namespace AtkBatteryTray {
                 int reqRank = item.IsUserCustom ? 0 : LocalApiServer.TierRank(item.MinTier);
                 bool lockedForTier = !item.IsUserCustom && reqRank > userRank && !trialActive;
                 bool isSel = !lockedForTier && String.Equals(item.FileName, selectedSkin, StringComparison.OrdinalIgnoreCase);
-                var card = new ControlCenterSkinGalleryCard(item, palette, dark, isSel, skinRunning, uiScale, liveDevices, lockedForTier);
+                // MERGE_HOOK: pass previewDark into SkinJsonLivePreviewRenderer.DrawCachedPreview
+                var card = new ControlCenterSkinGalleryCard(item, palette, dark, isSel, skinRunning, uiScale, liveDevices, lockedForTier, previewDark);
                 int col = i % 2;
                 int row = i / 2;
                 card.Margin = Sp(col == 0 ? 0 : 6, 0, col == 0 ? 6 : 0, 10);
@@ -384,7 +376,7 @@ namespace AtkBatteryTray {
                     } else {
                         ShowNotice(Localization.Format("plugins.lock.upgrade_prompt", "「{0}」需 {1}：已购支持者可直接补差升档解锁，点击前往支持页", item.DisplayName, lockLabel));
                     }
-                    using (var dlg = new SkinLivePreviewDialog(palette, dark, item, liveDevices, null, true, null, userRank, hasBadge,
+                    using (var dlg = new SkinLivePreviewDialog(palette, previewDark, item, liveDevices, null, true, null, userRank, hasBadge,
                         skinExe != null ? delegate { StartSkinTrial(skinExe, item); } : (Action)null,
                         delegate { OpenSupportFromPlugins(hasBadge); })) {
                         dlg.ShowDialog(this);
@@ -405,7 +397,7 @@ namespace AtkBatteryTray {
                     }
                     using (var dlg = new SkinLivePreviewDialog(
                         palette,
-                        dark,
+                        previewDark,
                         item,
                         liveDevices,
                         delegate { LaunchOrSwitchSkinFromControlCenter(skinExe, item.FileName, item.DisplayName); },
@@ -423,14 +415,14 @@ namespace AtkBatteryTray {
                     Color bFg = reqRank >= 3
                         ? Color.FromArgb(255, 254, 240, 138)
                         : (reqRank == 2 ? Color.FromArgb(255, 216, 180, 254) : Color.FromArgb(255, 253, 230, 138));
-                    AttachTierBadgeOverlay(card, lockBadge, bBg, bFg, delegate { openLockedHook(); });
+                    card.SetTierBadge(lockBadge, bBg, bFg);
+                    card.TierBadgeClicked += delegate { openLockedHook(); };
                 } else if (item.IsUserCustom && userRank >= 3 && !isSel) {
-                    AttachTierBadgeOverlay(
-                        card,
+                    card.SetTierBadge(
                         Localization.T("plugins.badge.founder_creator", "★ 曜金创作者"),
                         Color.FromArgb(230, 56, 40, 12),
-                        Color.FromArgb(255, 254, 240, 138),
-                        delegate { LaunchOrSwitchSkinFromControlCenter(skinExe, item.FileName, item.DisplayName); });
+                        Color.FromArgb(255, 254, 240, 138));
+                    card.TierBadgeClicked += delegate { LaunchOrSwitchSkinFromControlCenter(skinExe, item.FileName, item.DisplayName); };
                 }
 
                 grid.Controls.Add(card, col, row);
@@ -741,7 +733,7 @@ namespace AtkBatteryTray {
                     cm.Items.Add(new ToolStripSeparator());
                     addPreset(Localization.T("plugins.ai.preset.founder_gold", "★ 18K 曜金声学殿堂（曜金独占）"), "founder-gold", true);
                     addPreset(Localization.T("plugins.ai.preset.holo_prism", "★ 全息棱镜流光矩阵（曜金独占）"), "holo-prism", true);
-                    cm.Show(presetBtn, new Point(0, presetBtn.Height));
+                    ThemedDropdownHelper.ShowToggleMenu(this, presetBtn, cm, "ai_preset_menu");
                 };
                 aiBtns.Controls.Add(presetBtn);
             }
@@ -893,9 +885,60 @@ namespace AtkBatteryTray {
             for (int i = behaviorRows.Count - 1; i >= 0; i--) behaviorCard.Controls.Add(behaviorRows[i]);
 
             // Assemble sections top-to-bottom
+            previewDark = pluginsPreviewThemeMode == 1 ? false : (pluginsPreviewThemeMode == 2 ? true : dark);
             var sections = new List<Control>();
             var livePreviewDevices = BuildSkinPreviewDevices();
-            sections.Add(CreateSectionHeading(Localization.T("plugins.section.companions", "桌面伴生摆件"), 2));
+
+            var topPreviewBar = new TableLayoutPanel {
+                Name = "PluginsTopPreviewHeader",
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 2,
+                RowCount = 1,
+                BackColor = palette.WindowBackground,
+                Margin = Padding.Empty,
+                Padding = Sp(2, 2, 2, 8)
+            };
+            topPreviewBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            topPreviewBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            topPreviewBar.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            var compHeadingLabel = new Label {
+                Text = Localization.T("plugins.section.companions", "桌面伴生摆件"),
+                Font = subBoldFont,
+                ForeColor = secondary,
+                BackColor = palette.WindowBackground,
+                AutoSize = true,
+                Anchor = AnchorStyles.Left,
+                Margin = Padding.Empty
+            };
+            var previewSwitchWrap = new FlowLayoutPanel {
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                WrapContents = false,
+                FlowDirection = FlowDirection.LeftToRight,
+                BackColor = palette.WindowBackground,
+                Anchor = AnchorStyles.Right,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty
+            };
+            var previewThemeLabels = new[] {
+                Localization.T("plugins.preview.follow", "跟随当前"),
+                Localization.T("plugins.preview.day", "☀ 白昼"),
+                Localization.T("plugins.preview.night", "🌙 暗夜")
+            };
+            var previewThemeSegments = (ControlCenterSegments)CreateSegmentedChoices(previewThemeLabels, pluginsPreviewThemeMode, delegate(int idx) {
+                pluginsPreviewThemeMode = idx;
+                ApplyPluginsPreviewThemeInPlace(root);
+            });
+            previewThemeSegments.Name = "PluginsPreviewThemeSegments";
+            previewThemeSegments.BackColor = palette.WindowBackground;
+            previewThemeSegments.Margin = Padding.Empty;
+            previewSwitchWrap.Controls.Add(previewThemeSegments);
+            topPreviewBar.Controls.Add(compHeadingLabel, 0, 0);
+            topPreviewBar.Controls.Add(previewSwitchWrap, 1, 0);
+
+            sections.Add(topPreviewBar);
             sections.Add(CreateCompanionGallery(skinExe, skinRunning, pluginOpts, userTierRank, activeBadge != null, trialUnlocked));
             sections.Add(CreateSectionHeading(Localization.T("plugins.section.status", "运行状态与启动"), 6));
             sections.Add(statusCard);

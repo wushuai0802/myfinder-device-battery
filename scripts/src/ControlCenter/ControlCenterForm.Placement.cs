@@ -744,7 +744,7 @@ namespace AtkBatteryTray {
                             RebuildCurrentPage();
                         }
                     };
-                    rows.Add(CreateSettingRow(Localization.T("placement.taskbar.mirror.title", "镜像其他屏幕"), Localization.T("placement.taskbar.mirror.desc", "默认仅在上方所选单屏显示；关闭后可在所有已连接显示器的任务栏同时显示，并独立配置偏移、排版与风格"), tbMirrorToggle, true));
+                    rows.Add(CreateSettingRow(Localization.T("placement.taskbar.mirror.title", "仅在所选屏幕显示"), Localization.T("placement.taskbar.mirror.desc", "默认仅在上方所选单屏显示；关闭后可在所有已连接显示器的任务栏同时显示，并独立配置偏移、排版与风格"), tbMirrorToggle, true));
 
                     if (!tb.MirrorOtherMonitors && screens.Length > 0) {
                         int secLayoutNum = 0;
@@ -754,6 +754,7 @@ namespace AtkBatteryTray {
                             string devName = sc.DeviceName;
                             if (!sc.Primary) secLayoutNum++;
                             string scrLabel = FormatMonitorLayoutLabel(sc.Primary, secLayoutNum);
+                            string friendlyDisplay = FormatFriendlyMonitorName(sc, mi + 1);
                             string curLm = tb.EffectiveLayoutMode(devName);
                             int lmIdx = curLm == "stacked" ? 1 : 0;
                             var monLmSeg = CreateSegmentedChoices(new[] {
@@ -767,7 +768,7 @@ namespace AtkBatteryTray {
                                     RebuildCurrentPage();
                                 }
                             });
-                            rows.Add(CreateSettingRow(scrLabel, Localization.Format("placement.taskbar.monitor_layout.desc", "{0} · 拖动该屏浮层可独立保存偏移量", devName), monLmSeg, true));
+                            rows.Add(CreateSettingRow(scrLabel, Localization.Format("placement.taskbar.monitor_layout.desc", "{0} · 拖动该屏浮层可独立保存偏移量", friendlyDisplay), monLmSeg, true));
                         }
                     }
                 }
@@ -1238,7 +1239,20 @@ namespace AtkBatteryTray {
             rightBtn.Click += delegate { applyOffset(current + 20); };
             resetBtn.Click += delegate { applyOffset(0); };
             valBtn.MakeStatic();
-            leftBtn.Width = S(74); valBtn.Width = S(108); rightBtn.Width = S(74); resetBtn.Width = S(52);
+
+            Func<string, int> measureStepperText = delegate(string txt) {
+                return TextRenderer.MeasureText(txt ?? "", subFont, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width;
+            };
+            int stepSideW = Math.Max(S(74), Math.Max(measureStepperText(leftBtn.Text), measureStepperText(rightBtn.Text)) + S(20));
+            int maxValTextW = Math.Max(
+                measureStepperText(Localization.T("placement.taskbar.offset.default", "0 px (默认)")),
+                Math.Max(
+                    measureStepperText(Localization.Format("placement.taskbar.offset.right_shift", "右移 {0} px", 1200)),
+                    measureStepperText(Localization.Format("placement.taskbar.offset.left_shift", "左移 {0} px", 1200))));
+            int stepValW = Math.Max(S(108), maxValTextW + S(22));
+            int stepResetW = Math.Max(S(52), measureStepperText(resetBtn.Text) + S(20));
+
+            leftBtn.Width = stepSideW; valBtn.Width = stepValW; rightBtn.Width = stepSideW; resetBtn.Width = stepResetW;
             foreach (var seg in new[] { leftBtn, valBtn, rightBtn }) { seg.Height = btnH; seg.FrameOwner = frame; }
             rightBtn.SegmentLast = true;
             leftBtn.Location = new Point(0, 0);
@@ -1255,6 +1269,27 @@ namespace AtkBatteryTray {
             panel.Controls.Add(resetBtn);
             syncUi();
             return panel;
+        }
+
+        internal static string FormatFriendlyMonitorName(Screen sc, int fallbackIndex1Based) {
+            int displayNum = Math.Max(1, fallbackIndex1Based);
+            string raw = sc != null ? (sc.DeviceName ?? "") : "";
+            int idx = raw.IndexOf("DISPLAY", StringComparison.OrdinalIgnoreCase);
+            if (idx >= 0) {
+                int p = idx + 7;
+                int n = 0;
+                bool hasDigit = false;
+                while (p < raw.Length && raw[p] >= '0' && raw[p] <= '9') {
+                    n = n * 10 + (raw[p] - '0');
+                    hasDigit = true;
+                    p++;
+                }
+                if (hasDigit && n > 0) displayNum = n;
+            }
+            if (sc != null && sc.Bounds.Width > 0 && sc.Bounds.Height > 0) {
+                return Localization.Format("placement.monitor.friendly_res", "显示器 {0} ({1}×{2})", displayNum, sc.Bounds.Width, sc.Bounds.Height);
+            }
+            return Localization.Format("placement.monitor.friendly", "显示器 {0}", displayNum);
         }
 
         string PickHexColorDialog(string currentHex, Color fallbackColor) {

@@ -332,9 +332,8 @@ namespace AtkBatteryTray {
                 ApplyFramelessChrome();
             };
 
-            root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 9, Margin = Padding.Empty, BackColor = canvasBg };
+            root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 8, Margin = Padding.Empty, BackColor = canvasBg };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));  // frameless drag header + circular close button
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 168)); // collector metallic honor card
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));  // gratitude quote band (>=24px)
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 18));  // section label ("徽章图标")
@@ -344,11 +343,12 @@ namespace AtkBatteryTray {
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 76));  // rail visibility toggle + tray popup display mode
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));      // footer buttons
 
-            // Frameless draggable header bar with circular subtle close button
+            // Frameless draggable header bar with circular subtle close button (pinned above DialogContentViewport)
             headerBar = new BufferedPanel {
                 Name = "SupporterHonorHeaderBar",
-                Dock = DockStyle.Fill,
-                Margin = Padding.Empty,
+                Dock = DockStyle.Top,
+                Height = 32,
+                Margin = new Padding(0, 0, 0, 2),
                 BackColor = canvasBg,
                 Cursor = Cursors.SizeAll
             };
@@ -853,15 +853,14 @@ namespace AtkBatteryTray {
                 buttons.Controls.AddRange(new Control[] { closeBtn, replaceBtn });
             }
 
-            root.Controls.Add(headerBar, 0, 0);
-            root.Controls.Add(cardSurface, 0, 1);
-            root.Controls.Add(gratitudeLabel, 0, 2);
-            root.Controls.Add(sectionLbl, 0, 3);
-            root.Controls.Add(stylesRow, 0, 4);
-            root.Controls.Add(themeLbl, 0, 5);
-            root.Controls.Add(themesRow, 0, 6);
-            root.Controls.Add(visRow, 0, 7);
-            root.Controls.Add(buttons, 0, 8);
+            root.Controls.Add(cardSurface, 0, 0);
+            root.Controls.Add(gratitudeLabel, 0, 1);
+            root.Controls.Add(sectionLbl, 0, 2);
+            root.Controls.Add(stylesRow, 0, 3);
+            root.Controls.Add(themeLbl, 0, 4);
+            root.Controls.Add(themesRow, 0, 5);
+            root.Controls.Add(visRow, 0, 6);
+            root.Controls.Add(buttons, 0, 7);
             Controls.Add(root);
             AcceptButton = closeBtn;
             CancelButton = closeBtn;
@@ -895,7 +894,7 @@ namespace AtkBatteryTray {
                 StopMotionImmediate(true);
             };
 
-            ConfigureLayout(root, buttons, delegate(int width) { return (int)Math.Round(474f * appliedRowScale); });
+            ConfigureLayout(root, buttons, delegate(int width) { return (int)Math.Round(442f * appliedRowScale); }, null, headerBar);
         }
 
         protected override void ScaleControl(SizeF factor, BoundsSpecified specified) {

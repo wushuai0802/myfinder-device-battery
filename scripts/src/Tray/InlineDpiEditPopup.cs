@@ -17,11 +17,11 @@ namespace AtkBatteryTray {
             string trimmed = (raw ?? "").Trim();
             int parsed;
             if (trimmed.Length == 0 || !Int32.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsed)) {
-                error = "请输入有效整数（" + lo + "–" + hi + "）";
+                error = Localization.Format("dpi.inline.err_int", "请输入有效整数（{0}–{1}）", lo, hi);
                 return false;
             }
             if (parsed < lo || parsed > hi) {
-                error = "范围：" + lo + "–" + hi + " DPI";
+                error = Localization.Format("dpi.inline.err_range", "范围：{0}–{1} DPI", lo, hi);
                 return false;
             }
             int snapped = parsed;
@@ -97,7 +97,8 @@ namespace AtkBatteryTray {
             bool dark,
             float dpiScale,
             Action<int, bool> onCommit,
-            Action onCancel) {
+            Action onCancel,
+            bool topMost = true) {
             this.minDpi = Math.Max(50, Math.Min(20000, minDpi));
             this.maxDpi = Math.Max(this.minDpi, Math.Min(65535, maxDpi));
             this.stepDpi = Math.Max(1, Math.Min(1000, stepDpi));
@@ -107,19 +108,19 @@ namespace AtkBatteryTray {
             this.onCancel = onCancel;
 
             float scale = NormalizeDpiScale(dpiScale);
-            int w = Math.Max((int)Math.Round(124 * scale), Math.Min((int)Math.Round(180 * scale), screenAnchorBounds.Width + (int)Math.Round(42 * scale)));
+            int w = Math.Max((int)Math.Round(152 * scale), Math.Min((int)Math.Round(196 * scale), screenAnchorBounds.Width + (int)Math.Round(42 * scale)));
             int h = (int)Math.Round(48 * scale);
 
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
             AutoScaleMode = AutoScaleMode.None;
-            TopMost = true;
+            TopMost = topMost;
             DoubleBuffered = true;
             BackColor = palette.Card;
             Size = new Size(w, h);
             Name = "InlineDpiEditPopup";
-            AccessibleName = "自定义 DPI 数值输入";
+            AccessibleName = Localization.T("dpi.inline.accessible_name", "自定义 DPI 数值输入");
 
             // Position centered horizontally on the DPI chip and clamped safely inside current screen working area.
             int x = screenAnchorBounds.Left + (screenAnchorBounds.Width - w) / 2;
@@ -150,6 +151,7 @@ namespace AtkBatteryTray {
                     Location = new Point(pad, pad),
                     Width = Math.Max(40, w - pad * 2)
                 };
+                int gap = Math.Max(2, (int)Math.Round(3 * scale));
                 hint = new Label {
                     Name = "InlineDpiHintLabel",
                     BackColor = palette.Card,
@@ -157,9 +159,9 @@ namespace AtkBatteryTray {
                     Font = hintFont,
                     TextAlign = ContentAlignment.MiddleCenter,
                     AutoEllipsis = true,
-                    Text = this.minDpi + "–" + this.maxDpi + " (Enter 确认)",
-                    Location = new Point(pad, input.Bottom + Math.Max(2, (int)Math.Round(3 * scale))),
-                    Size = new Size(Math.Max(40, w - pad * 2), Math.Max(14, h - input.Bottom - pad))
+                    Text = Localization.Format("dpi.inline.range_hint", "{0}–{1} (Enter 确认)", this.minDpi, this.maxDpi),
+                    Location = new Point(pad, input.Bottom + gap),
+                    Size = new Size(Math.Max(40, w - pad * 2), Math.Max(12, h - input.Bottom - gap - pad))
                 };
                 Controls.Add(input);
                 Controls.Add(hint);
@@ -205,10 +207,12 @@ namespace AtkBatteryTray {
             inputValid = InlineDpiEditValidator.TryValidate(input.Text, minDpi, maxDpi, stepDpi, out snapped, out wasSnapped, out err);
             if (inputValid) {
                 hint.ForeColor = palette.Muted;
-                hint.Text = wasSnapped ? ("将对齐至 " + snapped + " (Enter)") : (minDpi + "–" + maxDpi + " (Enter 确认)");
+                hint.Text = wasSnapped
+                    ? Localization.Format("dpi.inline.snap_hint", "将对齐至 {0} (Enter)", snapped)
+                    : Localization.Format("dpi.inline.range_hint", "{0}–{1} (Enter 确认)", minDpi, maxDpi);
             } else {
                 hint.ForeColor = ThemePalette.LevelColor(10, dark);
-                hint.Text = err ?? "数值无效";
+                hint.Text = err ?? Localization.T("dpi.inline.err_invalid", "数值无效");
             }
             Invalidate();
         }

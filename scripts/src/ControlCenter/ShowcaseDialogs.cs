@@ -129,8 +129,9 @@ namespace AtkBatteryTray {
             var contentHost = new Panel { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 0, 10), BackColor = Theme.Card };
 
             // Panel 0: Hardware quick import (read-only monitors / GPUs / CPU)
-            hardwareModePanel = new Panel { Name = "ShowcaseHardwareImportPanel", Dock = DockStyle.Fill, BackColor = cardSurface };
+            hardwareModePanel = new Panel { Name = "ShowcaseHardwareImportPanel", Dock = DockStyle.Fill, BackColor = Theme.Card, Padding = new Padding(2) };
             hardwareModePanel.Paint += delegate(object sender, PaintEventArgs e) {
+                e.Graphics.Clear(Theme.Card);
                 float sc = ControlCenterTokens.ScaleFor(hardwareModePanel, 1f);
                 var st = e.Graphics.Save();
                 e.Graphics.ScaleTransform(sc, sc);
@@ -189,8 +190,9 @@ namespace AtkBatteryTray {
             hardwareModePanel.Controls.Add(hwHead);
 
             // Panel 1: Audio quick import
-            audioModePanel = new Panel { Name = "ShowcaseAudioImportPanel", Dock = DockStyle.Fill, BackColor = cardSurface };
+            audioModePanel = new Panel { Name = "ShowcaseAudioImportPanel", Dock = DockStyle.Fill, BackColor = Theme.Card, Padding = new Padding(2) };
             audioModePanel.Paint += delegate(object sender, PaintEventArgs e) {
+                e.Graphics.Clear(Theme.Card);
                 float sc = ControlCenterTokens.ScaleFor(audioModePanel, 1f);
                 var st = e.Graphics.Save();
                 e.Graphics.ScaleTransform(sc, sc);
@@ -219,9 +221,10 @@ namespace AtkBatteryTray {
             audioModePanel.Controls.Add(audioListHost);
             audioModePanel.Controls.Add(audioHint);
 
-            // Panel 1: Manual desk setup device
-            manualModePanel = new Panel { Name = "ShowcaseManualPanel", Dock = DockStyle.Fill, BackColor = cardSurface, Padding = new Padding(16, 14, 16, 14) };
+            // Panel 2: Manual desk setup device
+            manualModePanel = new Panel { Name = "ShowcaseManualPanel", Dock = DockStyle.Fill, BackColor = Theme.Card, Padding = new Padding(16, 14, 16, 14) };
             manualModePanel.Paint += delegate(object sender, PaintEventArgs e) {
+                e.Graphics.Clear(Theme.Card);
                 float sc = ControlCenterTokens.ScaleFor(manualModePanel, 1f);
                 var st = e.Graphics.Save();
                 e.Graphics.ScaleTransform(sc, sc);
@@ -260,7 +263,11 @@ namespace AtkBatteryTray {
                 Margin = new Padding(0, 6, 0, 6)
             };
             kindBtn.Click += delegate {
-                var menu = new ContextMenuStrip { MaximumSize = new Size(240, 380) };
+                Screen scr = Screen.FromControl(this) ?? Screen.PrimaryScreen;
+                float curSc = ControlCenterTokens.ScaleFor(this, this.uiScale);
+                int maxMenuH = scr != null ? Math.Max(420, scr.WorkingArea.Height - (int)Math.Round(64 * curSc)) : 640;
+                int maxMenuW = Math.Max(240, (int)Math.Round(260 * curSc));
+                var menu = new ContextMenuStrip { MaximumSize = new Size(maxMenuW, maxMenuH) };
                 for (int ki = 0; ki < ShowcaseKindCatalog.AllLabels.Length; ki++) {
                     int idx = ki;
                     var mi = new ToolStripMenuItem(ShowcaseKindCatalog.AllLabels[ki]) { Checked = idx == selectedKindIndex };

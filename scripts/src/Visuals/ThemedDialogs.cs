@@ -268,7 +268,7 @@ namespace AtkBatteryTray {
             var form=control as Form;
             return (control.Visible?Screen.FromControl(control):form!=null&&form.Owner!=null?Screen.FromControl(form.Owner):Screen.FromPoint(Cursor.Position)).WorkingArea;
         };
-        TableLayoutPanel content,frame;Panel viewport;Control buttons;
+        TableLayoutPanel content,frame;Panel viewport;Control buttons,fixedHeader;
         Func<int,int> minimumContentHeight,preferredContentHeight;
         Size preferredClientSize,baseLogicalClientSize;Rectangle lastWorkArea;bool fitting,layingOut,loaded,scaling,movingOrSizing;
         float appliedDpiScale=1f,appliedFontScale=1f;
@@ -287,19 +287,32 @@ namespace AtkBatteryTray {
             var appIcon=ControlCenterIconLoader.LoadWindowIcon(out ownsIcon);
             if(appIcon!=null){Icon=appIcon;if(ownsIcon)ownedWindowIcon=appIcon;}
         }
-        // Keep the button bar fixed; only the content regions scroll on small screens.
-        internal void ConfigureLayout(TableLayoutPanel body,Control buttonBar,Func<int,int> minimum,Func<int,int> preferred=null){
+        // Keep the optional frameless header and button bar fixed; only the content regions scroll on small screens.
+        internal void ConfigureLayout(TableLayoutPanel body,Control buttonBar,Func<int,int> minimum,Func<int,int> preferred=null,Control headerBar=null){
             var accept=AcceptButton;var cancel=CancelButton;var active=ActiveControl;
-            content=body;buttons=buttonBar;minimumContentHeight=minimum;preferredContentHeight=preferred;
+            content=body;buttons=buttonBar;fixedHeader=headerBar;minimumContentHeight=minimum;preferredContentHeight=preferred;
             if(VisualDesign.LargeFont)ClientSize=new Size((int)Math.Round(ClientSize.Width*VisualDesign.DialogScale),(int)Math.Round(ClientSize.Height*VisualDesign.DialogScale));
             preferredClientSize=ClientSize;baseLogicalClientSize=ClientSize;StartPosition=FormStartPosition.Manual;
             content.Controls.Remove(buttons);content.RowStyles.RemoveAt(content.RowStyles.Count-1);content.RowCount--;
             Controls.Remove(content);content.Dock=DockStyle.None;content.Anchor=AnchorStyles.Top|AnchorStyles.Left;
             viewport=new Panel {Name="DialogContentViewport",Dock=DockStyle.Fill,Margin=Padding.Empty};
             DialogScrollbars.Track(viewport,Theme);viewport.Controls.Add(content);
-            frame=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,Margin=Padding.Empty};
-            frame.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));frame.RowStyles.Add(new RowStyle(SizeType.Percent,100));frame.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            frame.Controls.Add(viewport,0,0);frame.Controls.Add(buttons,0,1);Controls.Add(frame);AcceptButton=accept;CancelButton=cancel;ActiveControl=active;
+            if(fixedHeader!=null){
+                frame=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=3,Margin=Padding.Empty,BackColor=BackColor};
+                frame.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+                frame.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                frame.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+                frame.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                fixedHeader.Dock=DockStyle.Top;
+                frame.Controls.Add(fixedHeader,0,0);
+                frame.Controls.Add(viewport,0,1);
+                frame.Controls.Add(buttons,0,2);
+            }else{
+                frame=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,Margin=Padding.Empty};
+                frame.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));frame.RowStyles.Add(new RowStyle(SizeType.Percent,100));frame.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                frame.Controls.Add(viewport,0,0);frame.Controls.Add(buttons,0,1);
+            }
+            Controls.Add(frame);AcceptButton=accept;CancelButton=cancel;ActiveControl=active;
             frame.Layout+=delegate{LayoutClientArea();};
         }
         internal void FitToWorkingArea(bool center){
@@ -314,7 +327,8 @@ namespace AtkBatteryTray {
                 int height=preferredClientSize.Height>0?preferredClientSize.Height:ClientSize.Height;
                 if(content!=null&&preferredContentHeight!=null){
                     int bodyWidth=Math.Max(1,width-Padding.Horizontal);
-                    height=Padding.Vertical+buttons.GetPreferredSize(new Size(bodyWidth,0)).Height+buttons.Margin.Vertical+preferredContentHeight(bodyWidth);
+                    int headerHeight=fixedHeader!=null?(fixedHeader.Height+fixedHeader.Margin.Vertical):0;
+                    height=Padding.Vertical+headerHeight+buttons.GetPreferredSize(new Size(bodyWidth,0)).Height+buttons.Margin.Vertical+preferredContentHeight(bodyWidth);
                 }
                 height=Math.Max(1,Math.Min(height,area.Height-chromeHeight));
                 if(ClientSize!=new Size(width,height))ClientSize=new Size(width,height);
@@ -892,8 +906,8 @@ namespace AtkBatteryTray {
             var input=new ThemedTextBox(Theme,Input) {Dock=DockStyle.Top,Margin=Padding.Empty};
             var card=new ThemedSection(Theme) {Name="AliasCard",Dock=DockStyle.Fill};card.Controls.Add(input);
             var buttons=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft,WrapContents=false,Margin=Padding.Empty};
-            var save=new ThemedButton(Theme,ThemedButtonKind.Primary) {Text="保存",DialogResult=DialogResult.OK,AutoSize=true,TabIndex=2};
-            var cancel=new ThemedButton(Theme) {Text="取消",DialogResult=DialogResult.Cancel,AutoSize=true,TabIndex=1};
+            var save=new ThemedButton(Theme,ThemedButtonKind.Primary) {Text=Localization.T("dialog.save","保存"),DialogResult=DialogResult.OK,AutoSize=true,TabIndex=2};
+            var cancel=new ThemedButton(Theme) {Text=Localization.T("dialog.cancel","取消"),DialogResult=DialogResult.Cancel,AutoSize=true,TabIndex=1};
             buttons.Controls.AddRange(new Control[]{save,cancel});layout.Controls.Add(card,0,0);layout.Controls.Add(buttons,0,1);Controls.Add(layout);AcceptButton=save;CancelButton=cancel;ActiveControl=Input;
             ConfigureLayout(layout,buttons,delegate(int width){return card.Padding.Vertical+card.Margin.Vertical+input.Height;});
         }
@@ -928,7 +942,7 @@ namespace AtkBatteryTray {
             int selected=Math.Min(results.Length-1,(int)defaultButton/256);
             ThemedButton defaultControl=null,cancelControl=null;
             for(int i=results.Length-1;i>=0;i--){
-                var result=results[i];string label=result==DialogResult.OK?"确定":result==DialogResult.Cancel?"取消":result==DialogResult.Yes?"是":result==DialogResult.No?"否":result==DialogResult.Retry?"重试":result==DialogResult.Abort?"中止":"忽略";
+                var result=results[i];string label=result==DialogResult.OK?Localization.T("dialog.ok","确定"):result==DialogResult.Cancel?Localization.T("dialog.cancel","取消"):result==DialogResult.Yes?Localization.T("dialog.yes","是"):result==DialogResult.No?Localization.T("dialog.no","否"):result==DialogResult.Retry?Localization.T("dialog.retry","重试"):result==DialogResult.Abort?Localization.T("dialog.abort","中止"):Localization.T("dialog.ignore","忽略");
                 var button=new ThemedButton(dialog.Theme,i==0?ThemedButtonKind.Primary:ThemedButtonKind.Secondary) {Name="Message"+result,Text=label,DialogResult=result,AutoSize=true,TabIndex=i};
                 bar.Controls.Add(button);if(i==selected)defaultControl=button;
                 if(result==DialogResult.Cancel||buttons==MessageBoxButtons.OK)cancelControl=button;

@@ -17,38 +17,58 @@ namespace AtkBatteryTray {
         readonly Label status=new Label {AutoSize=true,MaximumSize=new Size(420,0),Margin=new Padding(0,8,0,8)};
         readonly CheckBox notify=new CheckBox {Text="低电量提醒（20%及以下，每轮放电一次）",AutoSize=true};
         readonly Button refreshDevices=new Button {Text="刷新设备",AutoSize=true};
+        readonly bool darkTheme;
+        readonly ThemePalette palette;
+        readonly DialogTheme dialogTheme;
         AudioBindings settings;
         bool pendingList;
+        Color NormalStatusColor {get{return VisualDesign.HighContrast?SystemColors.WindowText:palette.Foreground;}}
+        Color ErrorStatusColor {get{return VisualDesign.HighContrast?SystemColors.WindowText:ThemePalette.LevelColor(10,darkTheme);}}
         public SettingsForm(TrayContext context) {
             if(context==null)throw new ArgumentNullException("context");
-            owner=context;Text="设备电量 · 设置";ShowInTaskbar=false;StartPosition=FormStartPosition.CenterScreen;
+            owner=context;Text=Localization.T("settings.legacy.title","设备电量 · 设置");ShowInTaskbar=false;StartPosition=FormStartPosition.CenterScreen;
+            darkTheme=Style.Dark;
+            palette=ThemePalette.Current(darkTheme);
+            dialogTheme=new DialogTheme(darkTheme);
             AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);
             formFont=new Font("Microsoft YaHei UI",VisualDesign.LargeFont?10.5f:9f);
             try {
                 Font=formFont;FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;MinimizeBox=false;
+                BackColor=VisualDesign.HighContrast?SystemColors.Window:palette.WindowBackground;
+                ForeColor=VisualDesign.HighContrast?SystemColors.WindowText:palette.Foreground;
+                HandleCreated+=delegate{ThemedTitleBar.Apply(Handle,dialogTheme,BackColor,palette.Border);};
                 ClientSize=new Size(484,480);Padding=new Padding(20);AutoSize=true;AutoSizeMode=AutoSizeMode.GrowAndShrink;MinimumSize=new Size(500,490);
-                layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=2,RowCount=9,AutoSize=true};
+                layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=2,RowCount=9,AutoSize=true,BackColor=BackColor};
                 layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,94));layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
                 Controls.Add(layout);
-                AddRow(layout,0,"扬声器按钮",speaker);AddRow(layout,1,"耳机按钮",headset);AddRow(layout,2,"麦克风按钮",microphone);
+                foreach(var pk in new[]{speaker,headset,microphone,traySource}){
+                    pk.BackColor=VisualDesign.HighContrast?SystemColors.Window:(darkTheme?palette.Card:SystemColors.Window);
+                    pk.ForeColor=ForeColor;
+                    if(darkTheme&&!VisualDesign.HighContrast)pk.FlatStyle=FlatStyle.Flat;
+                }
+                actual.ForeColor=ForeColor;actual.BackColor=BackColor;
+                status.ForeColor=NormalStatusColor;status.BackColor=BackColor;
+                notify.ForeColor=ForeColor;notify.BackColor=BackColor;
+                AddRow(layout,0,"扬声器按钮",speaker,ForeColor,BackColor);AddRow(layout,1,"耳机按钮",headset,ForeColor,BackColor);AddRow(layout,2,"麦克风按钮",microphone,ForeColor,BackColor);
                 layout.Controls.Add(actual,0,3);layout.SetColumnSpan(actual,2);
-                AddRow(layout,4,"托盘电量",traySource);
+                AddRow(layout,4,"托盘电量",traySource,ForeColor,BackColor);
                 traySource.Items.AddRange(new object[]{new Choice {Id="active",Name="当前使用的设备"},new Choice {Id="auto",Name="自动选择有数据的设备"},new Choice {Id="mouse",Name="鼠标优先"},new Choice {Id="headset",Name="耳机优先"},new Choice {Id="keyboard",Name="键盘优先"},new Choice {Id="lowest",Name="新鲜读数中的最低电量"}});
                 layout.Controls.Add(notify,0,5);layout.SetColumnSpan(notify,2);
-                var help=new Label {Text="当前使用的设备：仅跟随 USB 鼠标活动，固定设备优先。\n保存不会切换音源或改变静音。\n全屏、演示或系统不允许通知时延后提醒。",AutoSize=true,ForeColor=SystemColors.GrayText,Margin=new Padding(0,8,0,4)};
+                var help=new Label {Text="当前使用的设备：仅跟随 USB 鼠标活动，固定设备优先。\n保存不会切换音源或改变静音。\n全屏、演示或系统不允许通知时延后提醒。",AutoSize=true,ForeColor=VisualDesign.HighContrast?SystemColors.GrayText:ControlCenterTokens.SecondaryText(palette,darkTheme),BackColor=BackColor,Margin=new Padding(0,8,0,4)};
                 layout.Controls.Add(help,0,6);layout.SetColumnSpan(help,2);
                 layout.Controls.Add(status,0,7);layout.SetColumnSpan(status,2);
-                var actions=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft,WrapContents=false};
-                var save=new Button {Text="保存",AutoSize=true};var close=new Button {Text="关闭",AutoSize=true,DialogResult=DialogResult.Cancel};
+                var actions=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft,WrapContents=false,BackColor=BackColor};
+                var save=new Button {Text=Localization.T("dialog.save","保存"),AutoSize=true};var close=new Button {Text=Localization.T("plugins.look.close","关闭"),AutoSize=true,DialogResult=DialogResult.Cancel};
                 var reset=new Button {Text="重置音源",AutoSize=true};
+                StyleActionButton(save,true);StyleActionButton(close,false);StyleActionButton(reset,false);StyleActionButton(refreshDevices,false);
                 actions.Controls.Add(save);actions.Controls.Add(close);actions.Controls.Add(reset);actions.Controls.Add(refreshDevices);
                 layout.Controls.Add(actions,0,8);layout.SetColumnSpan(actions,2);AcceptButton=save;CancelButton=close;
                 save.Click+=delegate {Save();};close.Click+=delegate {Close();};
-                reset.Click+=delegate {if(speaker.Items.Count>0)speaker.SelectedIndex=0;if(headset.Items.Count>0)headset.SelectedIndex=0;if(microphone.Items.Count>0)microphone.SelectedIndex=0;status.Text="默认音源识别将在保存后生效。";};
+                reset.Click+=delegate {if(speaker.Items.Count>0)speaker.SelectedIndex=0;if(headset.Items.Count>0)headset.SelectedIndex=0;if(microphone.Items.Count>0)microphone.SelectedIndex=0;status.ForeColor=NormalStatusColor;status.Text="默认音源识别将在保存后生效。";};
                 refreshDevices.Click+=delegate {
-                    refreshDevices.Enabled=false;status.ForeColor=SystemColors.ControlText;status.Text="正在读取音频设备…";
+                    refreshDevices.Enabled=false;status.ForeColor=NormalStatusColor;status.Text="正在读取音频设备…";
                     try{owner.RefreshAudioDevices();}
-                    catch(Exception error){refreshDevices.Enabled=true;status.ForeColor=Color.Firebrick;status.Text="刷新失败："+error.Message;}
+                    catch(Exception error){refreshDevices.Enabled=true;status.ForeColor=ErrorStatusColor;status.Text="刷新失败："+error.Message;}
                 };
                 foreach(var picker in new[]{speaker,headset,microphone})picker.DropDownClosed+=delegate {if(pendingList)AudioUpdated();};
                 bool loadedOk=false;
@@ -57,7 +77,7 @@ namespace AtkBatteryTray {
                     loadedOk=true;
                 } catch(Exception error) {
                     settings=new AudioBindings();
-                    status.ForeColor=Color.Firebrick;status.Text="设置读取失败："+error.Message;
+                    status.ForeColor=ErrorStatusColor;status.Text="设置读取失败："+error.Message;
                 }
                 traySource.SelectedIndex=0;
                 for(int i=0;i<traySource.Items.Count;i++)if(((Choice)traySource.Items[i]).Id==settings.TraySource)traySource.SelectedIndex=i;
@@ -67,11 +87,28 @@ namespace AtkBatteryTray {
                     if(loadedOk)Populate(false);
                     else {Fill(speaker,null,0);Fill(headset,null,0);Fill(microphone,null,1);}
                 } catch(Exception error) {
-                    status.ForeColor=Color.Firebrick;status.Text="设备列表加载失败："+error.Message;
+                    status.ForeColor=ErrorStatusColor;status.Text="设备列表加载失败："+error.Message;
                 }
             } catch {
                 formFont.Dispose();
                 throw;
+            }
+        }
+        void StyleActionButton(Button btn,bool primary){
+            if(btn==null||VisualDesign.HighContrast)return;
+            btn.UseVisualStyleBackColor=false;
+            btn.FlatStyle=FlatStyle.Flat;
+            btn.Padding=new Padding(8,2,8,2);
+            if(primary){
+                btn.BackColor=palette.Accent;
+                btn.ForeColor=palette.SelectedForeground;
+                btn.FlatAppearance.BorderColor=palette.Accent;
+                btn.FlatAppearance.MouseOverBackColor=ThemePalette.Blend(palette.Accent,Color.White,28);
+            }else{
+                btn.BackColor=palette.Card;
+                btn.ForeColor=palette.Foreground;
+                btn.FlatAppearance.BorderColor=palette.Border;
+                btn.FlatAppearance.MouseOverBackColor=palette.RaisedSurface;
             }
         }
         static int SafeScaleDim(int value,float factor){
@@ -100,7 +137,7 @@ namespace AtkBatteryTray {
             finally { if(disposing&&formFont!=null)formFont.Dispose(); }
         }
         static ComboBox Picker(){return new ComboBox {DropDownStyle=ComboBoxStyle.DropDownList,Dock=DockStyle.Top,Margin=new Padding(0,4,0,10)};}
-        static void AddRow(TableLayoutPanel layout,int row,string text,Control control){layout.Controls.Add(new Label {Text=text,AutoSize=true,Margin=new Padding(0,8,8,8)},0,row);layout.Controls.Add(control,1,row);}
+        static void AddRow(TableLayoutPanel layout,int row,string text,Control control,Color fg,Color bg){layout.Controls.Add(new Label {Text=text,AutoSize=true,ForeColor=fg,BackColor=bg,Margin=new Padding(0,8,8,8)},0,row);layout.Controls.Add(control,1,row);}
         static string SelectedId(ComboBox picker){var choice=picker.SelectedItem as Choice;return choice==null?null:choice.Id;}
         static string SanitizeDisplayText(string value){
             if(String.IsNullOrEmpty(value))return "";
@@ -134,7 +171,7 @@ namespace AtkBatteryTray {
             actual.Text="当前系统输出："+UiState.EndpointName(audio,audio==null?null:audio.ConsoleOutputId)+
                 (audio!=null&&audio.OutputRolesDiffer?"\n媒体输出："+UiState.EndpointName(audio,audio.MultimediaOutputId):"");
             refreshDevices.Enabled=true;
-            status.ForeColor=audio!=null&&!String.IsNullOrEmpty(audio.Error)?Color.Firebrick:SystemColors.ControlText;
+            status.ForeColor=audio!=null&&!String.IsNullOrEmpty(audio.Error)?ErrorStatusColor:NormalStatusColor;
             status.Text=audio!=null&&!String.IsNullOrEmpty(audio.Error)?"读取失败："+audio.Error:"绑定设备与当前输出可以不同；点击卡片按钮才切换。";
         }
         public void AudioUpdated() {

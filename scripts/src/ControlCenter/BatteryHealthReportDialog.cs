@@ -126,7 +126,7 @@ namespace AtkBatteryTray {
             copyBtn.Click += delegate {
                 string txt = BatteryHealthAnalyzer.FormatTextSummary(currentReport);
                 ControlCenterTokens.SafeCopyToClipboard(txt);
-                MessageBox.Show(this, "已复制" + BatteryEstimate.ReportTitle + "到剪贴板。", "复制成功", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                ThemedMessage.Show(this, Localization.T("health.copy_ok_title", "复制成功"), Localization.Format("health.copy_ok_body", "已复制{0}到剪贴板。", BatteryEstimate.ReportTitle), MessageBoxButtons.OK);
             };
             foot.Controls.Add(closeBtn);
             foot.Controls.Add(copyBtn);

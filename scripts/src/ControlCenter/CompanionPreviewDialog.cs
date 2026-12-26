@@ -16,6 +16,7 @@ namespace AtkBatteryTray {
         internal string Tier;
         internal string Label;
         internal string ResourceName;
+        internal bool IsPixelArt;
 
         internal int Rank { get { return LocalApiServer.TierRank(Tier); } }
 
@@ -29,8 +30,14 @@ namespace AtkBatteryTray {
         // Free first, then ascending tiers. The founder pixel companion has two characters.
         internal static List<CompanionLook> For(CompanionWidgetInfo info) {
             var looks = new List<CompanionLook>();
+            bool pixel = String.Equals(info.Id, "pixel-companion", StringComparison.Ordinal);
             Action<string, string, string> add = delegate(string tier, string suffix, string label) {
-                looks.Add(new CompanionLook { Tier = tier, Label = label, ResourceName = "CompanionPreview." + info.Id + "-" + suffix + ".png" });
+                looks.Add(new CompanionLook {
+                    Tier = tier,
+                    Label = label,
+                    ResourceName = "CompanionPreview." + info.Id + "-" + suffix + ".png",
+                    IsPixelArt = pixel
+                });
             };
             add("free", "free", TierLabel("free"));
             foreach (string tier in info.UpgradeTiers) {
@@ -50,8 +57,10 @@ namespace AtkBatteryTray {
         // The embedded renders are drawn at 200%.
         const float SourceScale = 2f;
         readonly ThemePalette palette;
-        readonly bool dark;
-        readonly float dpi;
+        float dpi;
+        bool previewDark;
+        CompanionLook currentLook;
+        string loadedResourceKey;
         Bitmap image;
         Rectangle visible;
         string wallpaper;
@@ -64,7 +73,7 @@ namespace AtkBatteryTray {
 
         internal CompanionStage(ThemePalette palette, bool dark, float dpi, bool interactive) {
             this.palette = palette;
-            this.dark = dark;
+            this.previewDark = dark;
             this.dpi = dpi;
             wallpaper = dark ? "dark" : "light";
             Interactive = interactive;
@@ -76,25 +85,75 @@ namespace AtkBatteryTray {
             BackColor = palette.Card;
         }
 
-        internal void SetWallpaper(string mode) {
-            wallpaper = mode;
+        internal void SetScale(float nextDpi) {
+            dpi = ControlCenterTokens.ScaleFor(null, nextDpi);
             Invalidate();
         }
 
-        internal void SetLook(CompanionLook look, string captionText) {
-            caption = captionText ?? "";
-            if (ResourceName != look.ResourceName) {
+        internal void SetPreviewDark(bool isDark) {
+            if (previewDark == isDark && wallpaper == (isDark ? "dark" : "light")) return;
+            previewDark = isDark;
+            wallpaper = isDark ? "dark" : "light";
+            if (currentLook != null) ReloadCurrentLook();
+            Invalidate();
+        }
+
+        internal void SetWallpaper(string mode) {
+            wallpaper = mode;
+            if (mode == "dark") previewDark = true;
+            else if (mode == "light") previewDark = false;
+            if (currentLook != null) ReloadCurrentLook();
+            Invalidate();
+        }
+
+        static Stream OpenLookResourceStream(string baseResourceName, bool isDark, out string resolvedName) {
+            resolvedName = baseResourceName;
+            if (String.IsNullOrEmpty(baseResourceName)) return null;
+            Assembly asm = Assembly.GetExecutingAssembly();
+            if (baseResourceName.EndsWith(".png", StringComparison.OrdinalIgnoreCase)) {
+                string stem = baseResourceName.Substring(0, baseResourceName.Length - 4);
+                string primaryCandidate = stem + (isDark ? "-dark.png" : "-light.png");
+                Stream s1 = asm.GetManifestResourceStream(primaryCandidate);
+                if (s1 != null) {
+                    resolvedName = primaryCandidate;
+                    return s1;
+                }
+                string secondaryCandidate = stem + (isDark ? "-night.png" : "-day.png");
+                Stream s2 = asm.GetManifestResourceStream(secondaryCandidate);
+                if (s2 != null) {
+                    resolvedName = secondaryCandidate;
+                    return s2;
+                }
+            }
+            return asm.GetManifestResourceStream(baseResourceName);
+        }
+
+        void ReloadCurrentLook() {
+            if (currentLook == null) return;
+            string resolved;
+            using (Stream stream = OpenLookResourceStream(currentLook.ResourceName, previewDark, out resolved)) {
+                if (loadedResourceKey == resolved && image != null) {
+                    ResourceName = resolved;
+                    return;
+                }
                 Bitmap next = null;
-                using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(look.ResourceName)) {
-                    if (stream != null) {
-                        // Copied out, because GDI+ keeps reading a decoded bitmap from its stream.
-                        using (var decoded = new Bitmap(stream)) next = decoded.Clone(new Rectangle(0, 0, decoded.Width, decoded.Height), PixelFormat.Format32bppPArgb);
-                    }
+                if (stream != null) {
+                    // Copied out, because GDI+ keeps reading a decoded bitmap from its stream.
+                    using (var decoded = new Bitmap(stream)) next = decoded.Clone(new Rectangle(0, 0, decoded.Width, decoded.Height), PixelFormat.Format32bppPArgb);
                 }
                 if (image != null) image.Dispose();
                 image = next;
                 visible = next == null ? Rectangle.Empty : VisibleBounds(next);
-                ResourceName = look.ResourceName;
+                loadedResourceKey = resolved;
+                ResourceName = resolved;
+            }
+        }
+
+        internal void SetLook(CompanionLook look, string captionText) {
+            caption = captionText ?? "";
+            currentLook = look;
+            if (look != null) {
+                ReloadCurrentLook();
             }
             Invalidate();
         }
@@ -162,17 +221,70 @@ namespace AtkBatteryTray {
                     }
                     using (var pen = new Pen(VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(hovered && Interactive ? 150 : 70, hovered && Interactive ? palette.Accent : palette.Border), 1f)) g.DrawPath(pen, path);
                 }
-                if (image != null) {
+                if (image != null && visible.Width > 0 && visible.Height > 0) {
                     float room = caption.Length > 0 ? 28f : 5f;
-                    float vw = visible.Width / SourceScale, vh = visible.Height / SourceScale;
-                    float k = Math.Min(1f, Math.Min((lw - 16f) / vw, (lh - room - 5f) / vh));
-                    // Placed on whole device pixels, so pixel art drawn at its real size stays sharp.
-                    int pw = Math.Max(1, (int)Math.Round(vw * k * scale)), ph = Math.Max(1, (int)Math.Round(vh * k * scale));
+                    bool isPixel = currentLook != null && currentLook.IsPixelArt;
+                    int pw, ph;
+                    if (isPixel) {
+                        int maxPw = Math.Max(1, (int)Math.Floor((lw - 16f) * scale));
+                        int maxPh = Math.Max(1, (int)Math.Floor((lh - room - 5f) * scale));
+                        int baseW = Math.Max(1, (int)Math.Round(visible.Width / SourceScale));
+                        int baseH = Math.Max(1, (int)Math.Round(visible.Height / SourceScale));
+                        int fitMult = Math.Min(maxPw / baseW, maxPh / baseH);
+                        int capMult = Math.Max(1, (int)Math.Floor(scale + 0.01f));
+                        int mult = Math.Min(fitMult, capMult);
+                        if (mult >= 1) {
+                            pw = baseW * mult;
+                            ph = baseH * mult;
+                        } else {
+                            int div = Math.Max(2, (int)Math.Ceiling(Math.Max((double)baseW / maxPw, (double)baseH / maxPh)));
+                            pw = Math.Max(1, baseW / div);
+                            ph = Math.Max(1, baseH / div);
+                        }
+                    } else {
+                        float vw = visible.Width / SourceScale, vh = visible.Height / SourceScale;
+                        float k = Math.Min(1f, Math.Min((lw - 16f) / vw, (lh - room - 5f) / vh));
+                        pw = Math.Max(1, (int)Math.Round(vw * k * scale));
+                        ph = Math.Max(1, (int)Math.Round(vh * k * scale));
+                    }
                     int px = (Width - pw) / 2, py = (int)Math.Round(room * scale + ((lh - room - 5f) * scale - ph) / 2f);
+
+                    if (!VisualDesign.HighContrast) {
+                        float destLw = pw / scale, destLh = ph / scale;
+                        float destLx = px / scale, destLy = py / scale;
+                        float shCx = destLx + destLw / 2f;
+                        float shCy = destLy + destLh - (isPixel ? 1.5f : 2.5f);
+                        float shRx = Math.Max(16f, destLw * (isPixel ? 0.38f : 0.44f));
+                        float shRy = Math.Max(3.5f, Math.Min(9f, destLh * 0.065f));
+                        using (var shPath = new GraphicsPath()) {
+                            shPath.AddEllipse(shCx - shRx, shCy - shRy, shRx * 2f, shRy * 2f);
+                            using (var shBrush = new PathGradientBrush(shPath)) {
+                                shBrush.CenterPoint = new PointF(shCx, shCy);
+                                Color sc = Color.FromArgb(wallpaper == "light" ? 72 : 118, 10, 14, 22);
+                                shBrush.InterpolationColors = new ColorBlend(4) {
+                                    Positions = new[] { 0f, 0.36f, 0.72f, 1f },
+                                    Colors = new[] {
+                                        Color.FromArgb(0, sc),
+                                        Color.FromArgb((int)Math.Round(sc.A * 0.18f), sc),
+                                        Color.FromArgb((int)Math.Round(sc.A * 0.58f), sc),
+                                        sc
+                                    }
+                                };
+                                g.FillPath(shBrush, shPath);
+                            }
+                        }
+                    }
+
                     var inner = g.Save();
                     g.ResetTransform();
-                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    if (isPixel) {
+                        g.SmoothingMode = SmoothingMode.None;
+                        g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                        g.PixelOffsetMode = PixelOffsetMode.Half;
+                    } else {
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    }
                     g.DrawImage(image, new Rectangle(px, py, pw, ph), visible, GraphicsUnit.Pixel);
                     g.Restore(inner);
                 }
@@ -208,6 +320,8 @@ namespace AtkBatteryTray {
         readonly CompanionStage freeStage;
         readonly CompanionStage paidStage;
         readonly List<CompanionLook> paidLooks;
+        readonly ControlCenterSegments wallpaperSegments;
+        readonly ControlCenterSegments tierSegments;
         Font segmentFont, segmentBoldFont;
 
         internal string PaidLookResource { get { return paidStage.ResourceName; } }
@@ -265,7 +379,7 @@ namespace AtkBatteryTray {
             var head = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 1, BackColor = palette.Card, Margin = new Padding(0, 0, 0, 12) };
             head.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
             head.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
-            var wallpaperSegments = new ControlCenterSegments(
+            wallpaperSegments = new ControlCenterSegments(
                 new[] { Localization.T("plugins.look.wall_dark", "深色桌面"), Localization.T("plugins.look.wall_light", "浅色桌面"), Localization.T("plugins.look.wall_color", "彩色桌面") },
                 dark ? 0 : 1,
                 delegate(int idx) { freeStage.SetWallpaper(Wallpapers[idx]); paidStage.SetWallpaper(Wallpapers[idx]); },
@@ -274,7 +388,7 @@ namespace AtkBatteryTray {
             if (paidLooks.Count > 1) {
                 var labels = new string[paidLooks.Count];
                 for (int i = 0; i < labels.Length; i++) labels[i] = paidLooks[i].Label;
-                var tierSegments = new ControlCenterSegments(labels, initial, ShowPaidLook, palette, segmentFont, segmentBoldFont, 1f) { Name = "CompanionPreviewTiers", Margin = Padding.Empty, Anchor = AnchorStyles.Right };
+                tierSegments = new ControlCenterSegments(labels, initial, ShowPaidLook, palette, segmentFont, segmentBoldFont, 1f) { Name = "CompanionPreviewTiers", Margin = Padding.Empty, Anchor = AnchorStyles.Right };
                 head.Controls.Add(tierSegments, 1, 0);
             }
             ShowPaidLook(initial);
@@ -326,6 +440,26 @@ namespace AtkBatteryTray {
             ConfigureLayout(root, foot, delegate(int width) {
                 return head.Height + head.Margin.Vertical + points.GetPreferredSize(new Size(width, 0)).Height + points.Margin.Vertical + (int)Math.Round(180 * DialogDpi.Scale(this));
             });
+        }
+
+        protected override void OnDpiScaled(float scale) {
+            base.OnDpiScaled(scale);
+            float sc = Math.Max(1f, Math.Min(5f, scale));
+            var oldReg = segmentFont;
+            var oldBold = segmentBoldFont;
+            float px = (VisualDesign.LargeFont ? 13f : 12f) * sc;
+            segmentFont = new Font("Microsoft YaHei UI", px, FontStyle.Regular, GraphicsUnit.Pixel);
+            segmentBoldFont = new Font("Microsoft YaHei UI", px, FontStyle.Bold, GraphicsUnit.Pixel);
+            if (wallpaperSegments != null && !wallpaperSegments.IsDisposed) {
+                wallpaperSegments.SetFontAndScale(segmentFont, segmentBoldFont, sc);
+            }
+            if (tierSegments != null && !tierSegments.IsDisposed) {
+                tierSegments.SetFontAndScale(segmentFont, segmentBoldFont, sc);
+            }
+            if (freeStage != null && !freeStage.IsDisposed) freeStage.SetScale(sc);
+            if (paidStage != null && !paidStage.IsDisposed) paidStage.SetScale(sc);
+            if (oldReg != null) oldReg.Dispose();
+            if (oldBold != null) oldBold.Dispose();
         }
 
         void ShowPaidLook(int index) {

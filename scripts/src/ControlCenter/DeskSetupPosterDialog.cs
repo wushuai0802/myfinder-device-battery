@@ -10,7 +10,7 @@ namespace AtkBatteryTray {
     internal sealed class DeskSetupPosterDialog : ThemedDialog {
         readonly ThemePalette palette;
         readonly bool dark;
-        readonly Font dlgBtnFont;
+        Font dlgBtnFont;
         readonly IList<DeskSetupPosterItem> items;
         readonly SupporterBadgeInfo supporterBadge;
         readonly Action openSupportRequested;
@@ -48,7 +48,7 @@ namespace AtkBatteryTray {
             : base(dark) {
             this.palette = palette ?? ThemePalette.Current(dark);
             this.dark = dark;
-            this.dlgBtnFont = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular, GraphicsUnit.Point);
+            this.dlgBtnFont = new Font("Microsoft YaHei UI", VisualDesign.LargeFont ? 13.5f : 12.5f, FontStyle.Regular, GraphicsUnit.Pixel);
             this.items = items ?? new List<DeskSetupPosterItem>();
             this.supporterBadge = supporterBadge;
             this.openSupportRequested = openSupportRequested;
@@ -60,9 +60,10 @@ namespace AtkBatteryTray {
                 this.stampMode = DeskSetupPosterRenderer.StampNone;
             }
 
-            Text = "生成桌搭电量分享海报";
+            Text = Localization.T("poster.dialog.title", "生成桌搭电量分享海报");
             Name = "DeskSetupPosterDialog";
             ClientSize = new Size(880, 728);
+            Padding = new Padding(18, 14, 18, 14);
             BackColor = this.palette.WindowBackground;
             FormBorderStyle = FormBorderStyle.FixedDialog;
             MaximizeBox = false;
@@ -76,7 +77,8 @@ namespace AtkBatteryTray {
                 Dock = DockStyle.Fill,
                 ColumnCount = 1,
                 RowCount = 8,
-                Padding = new Padding(18, 14, 18, 14),
+                Padding = Padding.Empty,
+                Margin = Padding.Empty,
                 BackColor = this.palette.WindowBackground
             };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
@@ -318,7 +320,40 @@ namespace AtkBatteryTray {
 
             CancelButton = closeBtn;
             Controls.Add(root);
+            ConfigureLayout(root, foot, delegate(int width) {
+                float sc = Math.Max(1f, DialogDpi.Scale(this));
+                int safeW = Math.Max(260, width);
+                int optsH = layoutRow.GetPreferredSize(new Size(safeW, 0)).Height + layoutRow.Margin.Vertical
+                    + optRow.GetPreferredSize(new Size(safeW, 0)).Height + optRow.Margin.Vertical
+                    + themeRow.GetPreferredSize(new Size(safeW, 0)).Height + themeRow.Margin.Vertical
+                    + stampRow.GetPreferredSize(new Size(safeW, 0)).Height + stampRow.Margin.Vertical
+                    + (collectorHintLabel.Visible ? (collectorHintLabel.GetPreferredSize(new Size(safeW, 0)).Height + collectorHintLabel.Margin.Vertical) : 0);
+                return optsH + (int)Math.Round(240f * sc);
+            });
             RebuildPreview();
+        }
+
+        protected override void OnDpiScaled(float scale) {
+            base.OnDpiScaled(scale);
+            float sc = Math.Max(1f, Math.Min(5f, scale));
+            var oldFont = dlgBtnFont;
+            dlgBtnFont = new Font("Microsoft YaHei UI", (VisualDesign.LargeFont ? 13.5f : 12.5f) * sc, FontStyle.Regular, GraphicsUnit.Pixel);
+            if (landscapeBtn != null && !landscapeBtn.IsDisposed) landscapeBtn.SetFontAndScale(dlgBtnFont, sc);
+            if (card34Btn != null && !card34Btn.IsDisposed) card34Btn.SetFontAndScale(dlgBtnFont, sc);
+            if (portraitBtn != null && !portraitBtn.IsDisposed) portraitBtn.SetFontAndScale(dlgBtnFont, sc);
+            for (int i = 0; i < layoutButtons.Count; i++) {
+                if (layoutButtons[i] != null && !layoutButtons[i].IsDisposed) layoutButtons[i].SetFontAndScale(dlgBtnFont, sc);
+            }
+            for (int i = 0; i < themeButtons.Count; i++) {
+                if (themeButtons[i] != null && !themeButtons[i].IsDisposed) themeButtons[i].SetFontAndScale(dlgBtnFont, sc);
+            }
+            for (int i = 0; i < stampButtons.Count; i++) {
+                if (stampButtons[i] != null && !stampButtons[i].IsDisposed) stampButtons[i].SetFontAndScale(dlgBtnFont, sc);
+            }
+            if (customTitleInput != null && !customTitleInput.IsDisposed) {
+                customTitleInput.SetFontAndScale(dlgBtnFont, 210, sc);
+            }
+            if (oldFont != null) oldFont.Dispose();
         }
 
         internal void SelectStampMode(string mode) {
@@ -417,7 +452,7 @@ namespace AtkBatteryTray {
                         : "当前预览的是咖啡支持者专属「☕ 咖啡纪念印章」。\n\n你可以切回「无印章」直接高清导出，或前往「支持项目」升档至咖啡支持者解锁。是否立即前往支持页？") // hygiene:allow-cjk
                     : "当前选中的是支持者典藏质感底纹。\n\n你可以切换至免费的「晨雾白 / 深空曜石」直接高清导出，或前往「诊断与反馈 -> 支持项目」解锁全部典藏质感与去水印。是否立即前往支持页？"; // hygiene:allow-cjk
                 var buttons = this.openSupportRequested != null ? MessageBoxButtons.YesNo : MessageBoxButtons.OK;
-                var res = MessageBox.Show(this, lockedPrompt, "典藏质感提示", buttons, MessageBoxIcon.Information);
+                var res = ThemedMessage.Show(this, Localization.T("poster.collector.prompt_title", "典藏质感提示"), lockedPrompt, buttons);
                 if (res == DialogResult.Yes && this.openSupportRequested != null) {
                     Close();
                     this.openSupportRequested();
@@ -428,23 +463,23 @@ namespace AtkBatteryTray {
                 using (var full = DeskSetupPosterRenderer.Render(items, BuildOptions(false))) {
                     if (copyToClipboard) {
                         Clipboard.SetImage(full);
-                        MessageBox.Show(this, "高清桌搭海报已复制到剪贴板，可直接粘贴发送！", "复制成功", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        ThemedMessage.Show(this, Localization.T("poster.export.copy_ok_title", "复制成功"), Localization.T("poster.export.copy_ok_body", "高清桌搭海报已复制到剪贴板，可直接粘贴发送！"), MessageBoxButtons.OK);
                     } else {
                         using (var dlg = new SaveFileDialog {
-                            Title = "保存桌搭电量分享海报",
-                            Filter = "PNG 图片 (*.png)|*.png",
+                            Title = Localization.T("poster.export.save_title", "保存桌搭电量分享海报"),
+                            Filter = "PNG (*.png)|*.png",
                             FileName = "MyFinder-DeskSetup-" + DateTime.Now.ToString("yyyyMMdd-HHmm") + ".png"
                         }) {
                             if (dlg.ShowDialog(this) == DialogResult.OK) {
                                 full.Save(dlg.FileName, ImageFormat.Png);
-                                MessageBox.Show(this, "已保存高清桌搭海报：\n" + dlg.FileName, "保存成功", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                                ThemedMessage.Show(this, Localization.T("poster.export.save_ok_title", "保存成功"), Localization.Format("poster.export.save_ok_body", "已保存高清桌搭海报：\n{0}", dlg.FileName), MessageBoxButtons.OK);
                             }
                         }
                     }
                 }
             } catch (Exception ex) {
                 SafeDiagnostic.Transition("desk_poster", "export_err:" + ex.GetType().Name);
-                MessageBox.Show(this, "导出海报失败：" + ex.Message, "导出失败", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                ThemedMessage.Show(this, Localization.T("poster.export.err_title", "导出失败"), Localization.Format("poster.export.err_body", "导出海报失败：{0}", ex.Message), MessageBoxButtons.OK);
             }
         }
 

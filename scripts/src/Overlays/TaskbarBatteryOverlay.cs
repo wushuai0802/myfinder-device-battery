@@ -1636,7 +1636,7 @@ namespace AtkBatteryTray {
             if (items != null && items.Count > 0) {
                 for (int i = 0; i < items.Count; i++) {
                     var it = items[i];
-                    bool isInlineBuds = it != null && it.Kind == "earbuds" && it.Buds != null && it.Buds.HasAnyReading && ebMode == "inline";
+                    bool isInlineBuds = it != null && it.Fresh && it.Kind == "earbuds" && it.Buds != null && it.Buds.HasAnyReading && ebMode == "inline";
                     sumW += it != null && it.IsMonitor
                         ? (int)Math.Ceiling(MonitorItemWidth(it.Id, stdItemW, showIcons, false, false))
                         : (isInlineBuds ? (showIcons ? 84 : 66) : stdItemW);
@@ -1857,6 +1857,13 @@ namespace AtkBatteryTray {
             float itemW = showIcons ? 66f : 46f;
             float hGap = 6f;
             float x = 8f;
+            if (!String.IsNullOrEmpty(style)) {
+                string hNormStyle = MicroAnimationEngine.NormalizeStyle(style);
+                itemW = showIcons
+                    ? (hNormStyle == "ring" ? 66f : (hNormStyle == "matrix" ? 72f : 68f))
+                    : (hNormStyle == "matrix" ? 50f : 48f);
+                x = hNormStyle == "ring" ? 11f : 9f;
+            }
             for (int i = 0; i < items.Count; i++) {
                 var it = items[i];
                 if (it == null) continue;
@@ -3108,8 +3115,8 @@ namespace AtkBatteryTray {
                 && String.Equals(flatStyle, "native", StringComparison.OrdinalIgnoreCase)
                 && !microAnim.IsAnimating
                 && !items.Exists(delegate(TaskbarOverlayRenderer.Item it) {
-                    return it != null && it.Kind == "earbuds" && it.Buds != null && it.Buds.HasAnyReading
-                        && String.Equals(ebMode, "inline", StringComparison.OrdinalIgnoreCase);
+                    return it != null && it.Fresh && it.Kind == "earbuds" && it.Buds != null && it.Buds.HasAnyReading
+                        && !String.Equals(ebMode, "lowest", StringComparison.OrdinalIgnoreCase);
                 });
             bool committed = CommitPixels(commitHandle, physicalLocation, logicalSize, dpiScale, 255, delegate(Graphics g, SizeF sz) {
                 if (!vertical && !usePrecisionHorizontal) {
