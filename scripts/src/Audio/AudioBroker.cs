@@ -61,7 +61,10 @@ namespace AtkBattery {
                 }
             }
             command=new AudioCommand {Operation=command.Operation,Target=command.Target,Endpoint=command.Endpoint,Percent=command.Percent,Mute=command.Mute,SessionKey=command.SessionKey,TargetEndpoint=command.TargetEndpoint,IncludeSessions=command.IncludeSessions,Settings=captured};
-            lock(gate){
+            var clock=Stopwatch.StartNew();
+            int budget=testBudget>0?testBudget:command.Operation=="read"?3500:6000;
+            if(!Monitor.TryEnter(gate,budget))return Unknown("音频组件暂不可用，结果未确认。",false);
+            try{
             if(disposed||shuttingDown||isSystemShuttingDown())return Unknown("音频组件已退出。",false);
             try{
                 if(quarantined&&!Stop())return Unknown("上次音频进程仍未退出，控制继续停用。",true);
@@ -76,13 +79,21 @@ namespace AtkBattery {
                     if(prevJob!=null)prevJob.Dispose();
                     if(disposed||shuttingDown||isSystemShuttingDown()){Stop();return Unknown("音频组件已退出。",false);}
                 }
-                command.Id=++sequence;inputWriter.WriteLine(Encode(command));
-                var input=process.StandardOutput;var line=Task.Factory.StartNew(delegate{try{return AppRuntime.ReadLineBounded(input,262144);}catch(Exception ex){SafeDiagnostic.Transition("audio_broker","read_line:"+ex.GetType().Name);return null;}});
-                if(!line.Wait(testBudget>0?testBudget:command.Operation=="read"?3500:6000)){bool stopped=Stop();return Unknown(stopped?"音频响应超时，结果未确认；正在重新核对。":"音频操作仍未退出，暂停新的控制请求。",command.Operation!="read");}
+                command.Id=++sequence;
+                var writer=inputWriter;var input=process.StandardOutput;
+                var line=Task.Factory.StartNew(delegate{
+                    try{
+                        string request=Encode(command);
+                        if(clock.ElapsedMilliseconds>=budget||disposed||shuttingDown)return null;
+                        writer.WriteLine(request);
+                        return AppRuntime.ReadLineBounded(input,262144);
+                    }catch(Exception ex){SafeDiagnostic.Transition("audio_broker","exchange:"+ex.GetType().Name);return null;}
+                },CancellationToken.None,TaskCreationOptions.None,TaskScheduler.Default);
+                if(!line.Wait(Math.Max(0,budget-(int)clock.ElapsedMilliseconds))||clock.ElapsedMilliseconds>=budget){bool stopped=Stop();return Unknown(stopped?"音频响应超时，结果未确认；正在重新核对。":"音频操作仍未退出，暂停新的控制请求。",command.Operation!="read");}
                 var response=Decode<AudioResponse>(line.Result);if(response==null||response.Id!=command.Id||response.Reading==null){Stop();return Unknown("音频返回结果无效，正在重新核对。",command.Operation!="read");}
                 return response.Reading;
             }catch(Exception ex){SafeDiagnostic.Transition("audio_broker","query:"+ex.GetType().Name);Stop();return Unknown("音频组件暂不可用，结果未确认。",command.Operation!="read");}
-        }}
+        }finally{Monitor.Exit(gate);}}
         static AudioReading Unknown(string message,bool outcome){return new AudioReading {Error=message,OutcomeUnknown=outcome,OperationSucceeded=false,TimestampUtc=DateTime.UtcNow};}
         void DisposeInputWriter(){
             if(inputWriter==null)return;
@@ -92,13 +103,13 @@ namespace AtkBattery {
         bool Stop(){
             DisposeJob();
             if(process==null){DisposeInputWriter();quarantined=false;return true;}
-            try{if(!process.HasExited)process.Kill();if(!process.WaitForExit(2500)){DisposeInputWriter();quarantined=true;return false;}}
+            try{if(!process.HasExited)process.Kill();if(!process.WaitForExit(2500)){quarantined=true;return false;}}
             catch(InvalidOperationException ex){SafeDiagnostic.Transition("audio_broker","kill:"+ex.GetType().Name);}
             catch(System.ComponentModel.Win32Exception ex){
                 SafeDiagnostic.Transition("audio_broker","kill:"+ex.GetType().Name);
                 bool alreadyExited=false;
                 try{alreadyExited=process.HasExited||process.WaitForExit(250);}catch(Exception exitEx){SafeDiagnostic.Transition("audio_broker","kill_check:"+exitEx.GetType().Name);}
-                if(!alreadyExited){DisposeInputWriter();quarantined=true;return false;}
+                if(!alreadyExited){quarantined=true;return false;}
             }
             DisposeInputWriter();
             process.Dispose();process=null;quarantined=false;return true;

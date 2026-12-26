@@ -73,7 +73,9 @@ namespace AtkBattery {
             if(display.Stages[stage]==null)throw new ArgumentException("A current receiver identity is required.");
             DeviceKey=display.DeviceKey;Stage=stage;StageCount=display.Stages.Count;XDpi=display.Stages[stage].XDpi;YDpi=display.Stages[stage].YDpi;Epoch=epoch;stillCurrent=current;
         }
-        public void CheckCurrent(){if(stillCurrent!=null&&!stillCurrent())throw new OperationCanceledException("Mouse connection changed; the old DPI request was cancelled.");}
+        // "current" is the live write permission: the owner checks the DPI switch and the control epoch in it.
+        // It runs again directly before the EEPROM write, so a revoked request never reaches the mouse.
+        public void CheckCurrent(){if(stillCurrent!=null&&!stillCurrent())throw new OperationCanceledException("Mouse connection or DPI permission changed; the old DPI request was cancelled.");}
         public void Validate(DpiConfig actual) {
             CheckCurrent();
             if(actual==null||actual.DeviceKey!=DeviceKey||actual.Stages==null||actual.Stages.Count!=StageCount||actual.Stages[Stage]==null||actual.Stages[Stage].XDpi!=XDpi||actual.Stages[Stage].YDpi!=YDpi)

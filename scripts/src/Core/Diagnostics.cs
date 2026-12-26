@@ -135,7 +135,7 @@ namespace AtkBattery {
         }
     }
     internal sealed class SnapshotWriter:IDisposable {
-        sealed class Item {internal string Text;internal int Retries;internal Item(string text){Text=text;}}
+        sealed class Item {internal string Text;internal int Retries;internal Action Saved;internal Item(string text,Action saved){Text=text;Saved=saved;}}
         readonly object gate=new object();
         readonly Dictionary<string,Item> pending=new Dictionary<string,Item>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string,string> written=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
@@ -144,20 +144,24 @@ namespace AtkBattery {
         readonly ManualResetEvent idle=new ManualResetEvent(true);
         string writingPath;bool running,disposed,idleDisposed;int flushWaiters;
         internal SnapshotWriter(Action<string,string> writer=null){write=writer??AtomicText.Write;}
-        internal void Enqueue(string path,string text){if(String.IsNullOrWhiteSpace(path))return;lock(gate){
+        internal void Enqueue(string path,string text){Enqueue(path,text,null);}
+        // "saved" runs once this exact text is on disk, on the writer thread and outside the lock. A newer
+        // text replaces it, so only the last queued version is ever acknowledged.
+        internal void Enqueue(string path,string text,Action saved){if(String.IsNullOrWhiteSpace(path))return;bool stored=false;lock(gate){
             if(disposed||!health.ContainsKey(path)&&health.Count>=16)return;
             if(!health.ContainsKey(path))health[path]=new SnapshotHealth();
             string old;
             // A previous committed A cannot suppress a new A while B is in flight.
-            if(!String.Equals(writingPath,path,StringComparison.OrdinalIgnoreCase)&&written.TryGetValue(path,out old)&&old==text&&!pending.ContainsKey(path)&&String.IsNullOrEmpty(health[path].ErrorCode))return;
-            pending[path]=new Item(text);
-            if(!running){
+            if(!String.Equals(writingPath,path,StringComparison.OrdinalIgnoreCase)&&written.TryGetValue(path,out old)&&old==text&&!pending.ContainsKey(path)&&String.IsNullOrEmpty(health[path].ErrorCode))stored=true;
+            else pending[path]=new Item(text,saved);
+            if(!stored&&!running){
                 running=true;
                 idle.Reset();
                 try{ThreadPool.QueueUserWorkItem(delegate{Run();});}
                 catch(Exception ex){running=false;idle.Set();SafeDiagnostic.Transition("snapshot_writer","queue_error:"+ex.GetType().Name);}
             }
-        }}
+        }if(stored)Acknowledge(saved);}
+        static void Acknowledge(Action saved){if(saved!=null)try{saved();}catch(Exception ex){SafeDiagnostic.Transition("snapshot_writer","saved_callback:"+ex.GetType().Name);}}
         internal SnapshotHealth GetHealth(string path){if(String.IsNullOrWhiteSpace(path))return new SnapshotHealth();lock(gate){
             SnapshotHealth value;if(!health.TryGetValue(path,out value))return new SnapshotHealth();
             return new SnapshotHealth {LastAttemptUtc=value.LastAttemptUtc,LastSuccessUtc=value.LastSuccessUtc,LastFailureUtc=value.LastFailureUtc,FailureCount=value.FailureCount,ErrorCode=value.ErrorCode,InFlight=String.Equals(path,writingPath,StringComparison.OrdinalIgnoreCase),Pending=pending.ContainsKey(path)};
@@ -177,6 +181,7 @@ namespace AtkBattery {
                     if(!disposed&&!pending.ContainsKey(path)&&item.Retries<2){item.Retries++;pending[path]=item;retryDelay=100*item.Retries;}
                 }
             }
+            if(failure==null)Acknowledge(item.Saved);
             if(retryDelay>0)Thread.Sleep(retryDelay);
         }}
         internal bool Flush(int milliseconds){
@@ -189,12 +194,15 @@ namespace AtkBattery {
             }
         }
         internal void Forget(string path){if(String.IsNullOrWhiteSpace(path))return;lock(gate){if(String.Equals(writingPath,path,StringComparison.OrdinalIgnoreCase))throw new InvalidOperationException("Flush pending writes before clearing history.");pending.Remove(path);written.Remove(path);health.Remove(path);}}
-        public void Dispose(){
-            lock(gate){if(disposed)return;disposed=true;}
-            Flush(2000);
+        public void Dispose(){Close(2000);}
+        // False when queued writes were still running at the deadline.
+        internal bool Close(int milliseconds){
+            lock(gate){if(disposed)return idleDisposed||!running;disposed=true;}
+            bool drained=Flush(milliseconds);
             bool disposeIdle=false;
             lock(gate){if(!running&&flushWaiters==0&&!idleDisposed){idleDisposed=true;disposeIdle=true;}}
             if(disposeIdle)idle.Dispose();
+            return drained;
         }
     }
     internal static class SafeDiagnostic {

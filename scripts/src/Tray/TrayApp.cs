@@ -510,7 +510,7 @@ namespace AtkBatteryTray {
             if(id==0||id==4||id==5){owner.RefreshDevice(id==4?"mouse":id==5?"headset":"all");return;}
             if(id==1){Go(PopupPage.More);return;}if(id==6){Back();return;}
             if(id>=10&&id<18){owner.SelectDpiStage(id-10,control.TargetToken);SchedulePendingHint();return;}
-            if(id>=3000&&control.DpiValue>0){owner.SelectWirelessDpi(control.DeviceKey,control.TargetToken,control.DpiValue);SchedulePendingHint();return;}
+            if(id>=3000&&control.DpiValue>0){owner.SelectWirelessDpi(control.DeviceKey,control.TargetToken,control.DpiValue,control.StageIndex>=0?(int?)control.StageIndex:null);SchedulePendingHint();return;}
             if(id==100||id==101){owner.SelectAudioOutput(id==100?"speaker":"headset");SchedulePendingHint();return;}
             if(id==102){owner.ToggleMicrophoneMute();SchedulePendingHint();return;}
             if(id>=PopupPages.InputDeviceIdBase&&id<PopupPages.InputDeviceIdBase+16&&!String.IsNullOrEmpty(control.EndpointId)){owner.SelectAudioInput(control.EndpointId);SchedulePendingHint();return;}
@@ -1933,13 +1933,36 @@ namespace AtkBatteryTray {
         DateTime lastAnyKeyboardInputUtc=DateTime.MinValue;
         long lastObservedKeyboardPackets;
         readonly Dictionary<string,DateTime> activeInputUtc=new Dictionary<string,DateTime>(StringComparer.Ordinal);
+        // Wireless keyboards whose own input source has been seen since the last topology change.
+        readonly HashSet<string> observedKeyboardSources=new HashSet<string>(StringComparer.Ordinal);
+        // Input that names its keyboard goes through HandleMouseActivity. Only input from a source that could not
+        // be identified may stand in for the single wireless keyboard, and only until that keyboard shows its own.
         void SyncKeyboardActivityClock() {
             if(mouseActivity==null)return;
-            long count=mouseActivity.KeyboardPackets;
+            long count=mouseActivity.UnresolvedKeyboardPackets;
             if(count>lastObservedKeyboardPackets){
                 lastObservedKeyboardPackets=count;
-                lastAnyKeyboardInputUtc=activityClock();
+                var keyboard=SingleWirelessKeyboard();
+                if(keyboard!=null&&!observedKeyboardSources.Contains(keyboard.PhysicalId??""))lastAnyKeyboardInputUtc=activityClock();
             }
+        }
+        WirelessDevice SingleWirelessKeyboard() {
+            WirelessDevice only=null;
+            foreach(var device in WirelessDevices)if(device!=null&&device.Kind=="keyboard"&&device.SourceQuality!="system_property"){
+                if(only!=null)return null;
+                only=device;
+            }
+            return only;
+        }
+        // The same keyboard can answer under another physical id (cable, second receiver). Any evidence that the
+        // source is a different keyboard rules it out, so a laptop keyboard never keeps a wireless one alive.
+        internal bool MayStandInForKeyboard(MouseActivitySource source,WirelessDevice keyboard) {
+            if(source==null||keyboard==null||source.Kind!="keyboard")return false;
+            if(source.PhysicalId==keyboard.PhysicalId)return true;
+            if(observedKeyboardSources.Contains(keyboard.PhysicalId??""))return false;
+            if(keyboard.VendorId.HasValue&&keyboard.VendorId.Value!=source.VendorId)return false;
+            foreach(var device in WirelessDevices)if(device!=null&&!Object.ReferenceEquals(device,keyboard)&&device.PhysicalId==source.PhysicalId)return false;
+            return true;
         }
         internal static string[] CollectIdleKeyboardPhysicalIds(WirelessDevice[] devices,Func<string,DateTime> perDeviceInputUtc,DateTime lastGlobalKeyboardInputUtc,DateTime now,double idleThresholdSeconds=15.0,double maxSkipSeconds=1800.0) {
             if(devices==null||devices.Length==0)return null;
@@ -2513,8 +2536,13 @@ namespace AtkBatteryTray {
             if(localApi!=null)localApi.ApplySettings();
             if(taskbarOverlay!=null)taskbarOverlay.ApplySettings();
             ApplyAudioHotkeys();
-            ApplySceneAutomationSettings();
-            if(!DeviceSettings.Current.DpiControlEnabled){
+            bool dpiEnabled=DeviceSettings.Current.DpiControlEnabled;
+            if(!dpiEnabled&&dpiControlWasEnabled){
+                // Requests already taken by a worker thread carry the old epoch and stop before their write.
+                Interlocked.Increment(ref nativeEpoch);Interlocked.Increment(ref wirelessDpiEpoch);
+            }
+            dpiControlWasEnabled=dpiEnabled;
+            if(!dpiEnabled){
                 pendingStage=-1;pendingNativeDpi=null;pendingWirelessDpi.Clear();ClearPendingControls();dpiActionFailure=null;
             }else{
                 if(NativeMousePresent&&Dpi==null)RequestRead(false,true);
@@ -2526,6 +2554,8 @@ namespace AtkBatteryTray {
                 audioTargetInFlight=null;inputTargetInFlight=null;microphoneTargetInFlight=null;volumeTargetInFlight=null;audioActionFailure=null;
                 if(audioEvents!=null)audioEvents.SetMicrophoneTarget(null);RequestAudioRead(true);
             }
+            // Last: a scene that ends here queues its restores behind the invalidation above, not in front of it.
+            ApplySceneAutomationSettings();
             UpdateIcon();
             RecordCurrentAppearanceState();
         }
@@ -2535,7 +2565,7 @@ namespace AtkBatteryTray {
             bool enabled=cfg!=null&&cfg.Enabled;
             if(!enabled){
                 if(sceneWatchTimer!=null){sceneWatchTimer.Stop();sceneWatchTimer.Dispose();sceneWatchTimer=null;}
-                var exitAct=sceneEngine.Evaluate(cfg,null,false,null,null,DateTime.UtcNow);
+                var exitAct=sceneEngine.ForceExit(Audio==null?null:Audio.ActiveOutput,null);
                 if(exitAct.Changed)ApplySceneAction(exitAct);
                 return;
             }
@@ -2553,51 +2583,173 @@ namespace AtkBatteryTray {
             if(cfg!=null&&cfg.Enabled&&String.IsNullOrEmpty(cfg.ActiveManualSceneId)){
                 DesktopDisplayWatch.TryGetForegroundProcessInfo(out fgExe,out isFs);
             }
-            string curOut=Audio==null?null:Audio.ActiveOutput;
-            int? curDpi=null;
-            if(Dpi!=null&&Dpi.Stages!=null&&Dpi.ActiveStage>=0&&Dpi.ActiveStage<Dpi.Stages.Count)curDpi=Dpi.Stages[Dpi.ActiveStage].XDpi;
-            else if(WirelessDevices!=null){
-                for(int wi=0;wi<WirelessDevices.Length;wi++){
-                    var wd=WirelessDevices[wi];
-                    if(wd!=null&&wd.Kind=="mouse"&&wd.Dpi!=null&&wd.Dpi.Current.HasValue&&CanSetWirelessDpi(wd.Id,wd.Dpi.TargetToken)){
-                        curDpi=wd.Dpi.Current.Value;
-                        break;
-                    }
-                }
-            }
-            var action=sceneEngine.Evaluate(cfg,fgExe,isFs,curOut,curDpi,DateTime.UtcNow);
+            // Restoring devices is decided by the scene records below, never by a loose DPI number.
+            var action=sceneEngine.Evaluate(cfg,fgExe,isFs,Audio==null?null:Audio.ActiveOutput,null,DateTime.UtcNow);
             if(action.Changed){
                 ApplySceneAction(action);
                 if(controlCenter!=null)controlCenter.NotifyDataChanged();
-            }
+            }else if(desktopWidget!=null)desktopWidget.SetSceneSuppressed(sceneEngine.HideDesktopOverlays);
         }
         void ApplySceneAction(SceneTransitionAction action) {
             if(action==null)return;
             try {
                 if(desktopWidget!=null)desktopWidget.SetSceneSuppressed(action.HideDesktopOverlays);
-                if(!String.IsNullOrEmpty(action.TargetAudioOutput)){
-                    SelectAudioOutput(action.TargetAudioOutput);
+                if(action.IsRestoring){
+                    if(action.RestoreDevices){RestoreSceneAudio();RestoreSceneDpi();}
+                    else{sceneDpi=null;sceneDpiPending=null;sceneAudio=null;sceneAudioPending=null;}
+                    return;
                 }
-                if(action.TargetMouseDpi.HasValue&&DeviceSettings.Current.DpiControlEnabled){
-                    int targetDpi=action.TargetMouseDpi.Value;
-                    if(CanSetNativeDpi&&Dpi!=null&&Dpi.Stages!=null){
-                        for(int i=0;i<Dpi.Stages.Count;i++){
-                            if(Dpi.Stages[i].XDpi==targetDpi){SelectDpiStage(i,NativeDpiToken);return;}
-                        }
-                    }
-                    if(WirelessDevices!=null){
-                        for(int wi=0;wi<WirelessDevices.Length;wi++){
-                            var wd=WirelessDevices[wi];
-                            if(wd!=null&&wd.Kind=="mouse"&&wd.Dpi!=null&&CanSetWirelessDpi(wd.Id,wd.Dpi.TargetToken)&&wd.Dpi.HasStage(targetDpi)){
-                                SelectWirelessDpi(wd.Id,wd.Dpi.TargetToken,targetDpi);
-                                return;
-                            }
-                        }
-                    }
-                }
+                if(!String.IsNullOrEmpty(action.TargetAudioOutput))ApplySceneAudio(action.TargetAudioOutput);
+                if(action.TargetMouseDpi.HasValue)ApplySceneDpi(action.TargetMouseDpi.Value);
             } catch(Exception ex){
                 SafeDiagnostic.Transition("scene_auto","apply_err:"+ex.GetType().Name);
             }
+        }
+        // ---- What a scene changed. Only a confirmed write creates a record, and only its record can undo it. ----
+        const double SceneRestoreWindowSeconds=120;
+        sealed class SceneAudioRecord {internal string Original,OriginalEndpoint,Written,WrittenEndpoint;internal AudioCommand Command;internal DateTime RestoreUntilUtc=DateTime.MinValue;}
+        SceneDpiRecord sceneDpi,sceneDpiPending;
+        SceneAudioRecord sceneAudio,sceneAudioPending;
+        NativeDpiRequest nativeDpiInFlight;
+        AudioCommand outputCommandInFlight;
+        bool dpiControlWasEnabled=true;
+        static bool SceneRestoreExpired(DateTime until){double left=(until-DateTime.UtcNow).TotalSeconds;return left<0||left>SceneRestoreWindowSeconds+5;}
+        int? NativeDpiValue {get{return Dpi!=null&&Dpi.Stages!=null&&Dpi.ActiveStage>=0&&Dpi.ActiveStage<Dpi.Stages.Count?(int?)Dpi.Stages[Dpi.ActiveStage].XDpi:null;}}
+        // Is the scene's last confirmed value still in place on the unit it was written to?
+        bool SceneStillOwnsDpi(){
+            if(sceneDpi==null)return false;
+            if(sceneDpi.Native)return Dpi!=null&&sceneDpi.MayRestore(true,Dpi.DeviceKey,null,"native",Thread.VolatileRead(ref nativeEpoch),NativeDpiValue,Dpi.ActiveStage);
+            var device=FindWirelessDpiDevice(sceneDpi.DeviceKey);
+            return device!=null&&device.Dpi!=null&&sceneDpi.MayRestore(false,device.Id,device.PhysicalId,device.Provider,wirelessDpiGeneration,device.Dpi.Current,device.Dpi.ActiveStageIndex);
+        }
+        bool SceneDpiRunning(SceneDpiRecord record){return record.Request!=null&&(record.Native?Object.ReferenceEquals(nativeDpiInFlight,record.Request):Object.ReferenceEquals(wirelessDpiInFlight,record.Request));}
+        bool SceneDpiQueued(SceneDpiRecord record){
+            if(record.Request==null)return false;
+            if(record.Native)return Object.ReferenceEquals(pendingNativeDpi,record.Request);
+            foreach(var request in pendingWirelessDpi)if(Object.ReferenceEquals(request,record.Request))return true;
+            return false;
+        }
+        void ApplySceneDpi(int target){
+            if(!DeviceSettings.Current.DpiControlEnabled)return;
+            var owned=SceneStillOwnsDpi()?sceneDpi:null;
+            sceneDpi=owned;
+            if(owned!=null)owned.RestoreUntilUtc=DateTime.MinValue;
+            // A scene is active again: the write still under way belongs to it and is not undone on arrival.
+            if(sceneDpiPending!=null)sceneDpiPending.RestoreUntilUtc=DateTime.MinValue;
+            if((owned==null||owned.Native)&&CanSetNativeDpi){
+                for(int i=0;i<Dpi.Stages.Count;i++)if(Dpi.Stages[i].XDpi==target){
+                    if(NativeDpiValue==target)return;
+                    var next=new SceneDpiRecord {Native=true,DeviceKey=Dpi.DeviceKey,Provider="native",Generation=Thread.VolatileRead(ref nativeEpoch),
+                        OriginalDpi=owned!=null?owned.OriginalDpi:NativeDpiValue.Value,OriginalStage=owned!=null?owned.OriginalStage:Dpi.ActiveStage,WrittenDpi=target,WrittenStage=i};
+                    var before=pendingNativeDpi??nativeDpiInFlight;
+                    SelectDpiStage(i,NativeDpiToken);
+                    var request=pendingNativeDpi??nativeDpiInFlight;
+                    if(request!=null&&!Object.ReferenceEquals(request,before)){next.Request=request;sceneDpiPending=next;}
+                    return;
+                }
+            }
+            // One mouse at a time: a scene write that is still open must not be forgotten for another mouse.
+            if(sceneDpiPending!=null&&(SceneDpiQueued(sceneDpiPending)||SceneDpiRunning(sceneDpiPending)))return;
+            sceneDpiPending=null;
+            foreach(var device in WirelessDevices){
+                if(device==null||device.Kind!="mouse"||device.Dpi==null||owned!=null&&(owned.Native||device.Id!=owned.DeviceKey))continue;
+                if(!CanSetWirelessDpi(device.Id,device.Dpi.TargetToken)||!device.Dpi.HasStage(target))continue;
+                if(device.Dpi.Current==target)return;
+                var next=new SceneDpiRecord {DeviceKey=device.Id,PhysicalId=device.PhysicalId,Provider=device.Provider,Generation=wirelessDpiGeneration,
+                    OriginalDpi=owned!=null?owned.OriginalDpi:device.Dpi.Current.Value,OriginalStage=owned!=null?owned.OriginalStage:device.Dpi.ActiveStageIndex,WrittenDpi=target};
+                next.Request=QueueWirelessDpi(device.Id,device.Dpi.TargetToken,target,null);
+                if(next.Request!=null)sceneDpiPending=next;
+                return;
+            }
+        }
+        void FinishSceneDpi(object request,bool confirmed,int? value,int? stage){
+            var record=sceneDpiPending;
+            if(record==null||request==null||!Object.ReferenceEquals(record.Request,request))return;
+            sceneDpiPending=null;record.Request=null;
+            if(confirmed){
+                record.Confirmed=true;if(value.HasValue)record.WrittenDpi=value.Value;record.WrittenStage=stage;
+                sceneDpi=record;
+            }else if(record.RestoreWanted&&sceneDpi!=null)sceneDpi.RestoreUntilUtc=record.RestoreUntilUtc;
+        }
+        void RestoreSceneDpi(){
+            DateTime until=DateTime.UtcNow.AddSeconds(SceneRestoreWindowSeconds);
+            var pending=sceneDpiPending;
+            if(pending!=null){
+                // Running: its confirmation decides. Still queued: it never needs to reach the mouse.
+                if(SceneDpiRunning(pending)){pending.RestoreUntilUtc=until;return;}
+                if(SceneDpiQueued(pending)){
+                    if(pending.Native){pendingNativeDpi=null;pendingStage=-1;}
+                    else{
+                        var keep=pendingWirelessDpi.ToArray();pendingWirelessDpi.Clear();
+                        foreach(var request in keep)if(!Object.ReferenceEquals(request,pending.Request))pendingWirelessDpi.Enqueue(request);
+                    }
+                }
+                sceneDpiPending=null;
+            }
+            if(sceneDpi==null)return;
+            sceneDpi.RestoreUntilUtc=until;ContinueSceneDpiRestore(true);
+        }
+        // Waits for a live reading (polling may have been paused by the game), then restores once or lets go.
+        void ContinueSceneDpiRestore(bool requestRead=false){
+            var record=sceneDpi;
+            if(record==null||!record.RestoreWanted)return;
+            if(SceneRestoreExpired(record.RestoreUntilUtc)||!DeviceSettings.Current.DpiControlEnabled){sceneDpi=null;return;}
+            if(record.Native){
+                if(record.Generation!=Thread.VolatileRead(ref nativeEpoch)||pendingStage>=0||switching){sceneDpi=null;return;}
+                if(!CanSetNativeDpi){if(requestRead)RequestRead(false,true);return;}
+                bool restore=SceneStillOwnsDpi();sceneDpi=null;
+                int index=record.OriginalStage??-1;
+                if(restore&&index>=0&&index<Dpi.Stages.Count&&Dpi.Stages[index].XDpi==record.OriginalDpi)SelectDpiStage(index,NativeDpiToken);
+                return;
+            }
+            if(record.Generation!=wirelessDpiGeneration||HasPendingWirelessDpi(record.DeviceKey)){sceneDpi=null;return;}
+            var device=FindWirelessDpiDevice(record.DeviceKey);
+            if(device==null||device.Dpi==null||!CanSetWirelessDpi(device.Id,device.Dpi.TargetToken)){if(requestRead)RequestWirelessRead(true,record.DeviceKey);return;}
+            bool owns=SceneStillOwnsDpi();sceneDpi=null;
+            // A value outside the stored slots may only be put back when that does not rewrite a slot.
+            if(owns&&(device.Dpi.HasStage(record.OriginalDpi)||device.Dpi.StageSource=="quick"))QueueWirelessDpi(device.Id,device.Dpi.TargetToken,record.OriginalDpi,record.OriginalStage);
+        }
+        static string EndpointFor(AudioReading audio,string output){return audio==null?null:output=="speaker"?audio.SpeakerId:output=="headset"?audio.HeadsetId:null;}
+        bool SceneStillOwnsAudio(){
+            return sceneAudio!=null&&Audio!=null&&Audio.ActiveOutput==sceneAudio.Written&&!String.IsNullOrEmpty(sceneAudio.WrittenEndpoint)
+                &&AudioControl.SameId(EndpointFor(Audio,sceneAudio.Written),sceneAudio.WrittenEndpoint)&&AudioControl.SameId(EndpointFor(Audio,sceneAudio.Original),sceneAudio.OriginalEndpoint);
+        }
+        void ApplySceneAudio(string target){
+            string current=Audio==null?null:Audio.ActiveOutput;
+            if(!SceneStillOwnsAudio())sceneAudio=null;else sceneAudio.RestoreUntilUtc=DateTime.MinValue;
+            if(sceneAudioPending!=null)sceneAudioPending.RestoreUntilUtc=DateTime.MinValue;
+            string original=sceneAudio!=null?sceneAudio.Original:current,originalId=sceneAudio!=null?sceneAudio.OriginalEndpoint:EndpointFor(Audio,current);
+            if(current==target&&pendingAudioOutput==null&&audioTargetInFlight==null)return;
+            var before=pendingOutputCommand??outputCommandInFlight;
+            SelectAudioOutput(target);
+            var command=pendingOutputCommand??outputCommandInFlight;
+            if(command==null||Object.ReferenceEquals(command,before)||command.Target!=target||String.IsNullOrEmpty(originalId))return;
+            sceneAudioPending=new SceneAudioRecord {Original=original,OriginalEndpoint=originalId,Written=target,WrittenEndpoint=command.Endpoint,Command=command};
+        }
+        void FinishSceneAudio(AudioCommand command,AudioReading result){
+            var record=sceneAudioPending;
+            if(record==null||!Object.ReferenceEquals(record.Command,command))return;
+            sceneAudioPending=null;record.Command=null;
+            if(result!=null&&result.OperationSucceeded&&!result.OutcomeUnknown&&result.ActiveOutput==record.Written)sceneAudio=record.Written==record.Original?null:record;
+            else if(record.RestoreUntilUtc!=DateTime.MinValue&&sceneAudio!=null)sceneAudio.RestoreUntilUtc=record.RestoreUntilUtc;
+        }
+        void RestoreSceneAudio(){
+            DateTime until=DateTime.UtcNow.AddSeconds(SceneRestoreWindowSeconds);
+            if(sceneAudioPending!=null){
+                if(Object.ReferenceEquals(outputCommandInFlight,sceneAudioPending.Command)){sceneAudioPending.RestoreUntilUtc=until;return;}
+                if(Object.ReferenceEquals(pendingOutputCommand,sceneAudioPending.Command)){pendingAudioOutput=null;pendingOutputCommand=null;}
+                sceneAudioPending=null;
+            }
+            if(sceneAudio==null)return;
+            sceneAudio.RestoreUntilUtc=until;ContinueSceneAudioRestore();
+        }
+        void ContinueSceneAudioRestore(){
+            var record=sceneAudio;
+            if(record==null||record.RestoreUntilUtc==DateTime.MinValue)return;
+            if(SceneRestoreExpired(record.RestoreUntilUtc)||pendingAudioOutput!=null||audioTargetInFlight!=null){sceneAudio=null;return;}
+            if(Audio==null||audioNeedsReconcile)return;
+            bool restore=SceneStillOwnsAudio();sceneAudio=null;
+            if(restore)SelectAudioOutput(record.Original);
         }
         internal void SavePreferences(AudioBindings preferences){saveConfiguration(preferences);}
         internal void SetVolumeCollapsed(bool collapsed) {
@@ -2925,10 +3077,15 @@ namespace AtkBatteryTray {
                 fileWriter.Enqueue(Path.Combine(DeviceSettings.DataDirectory,"low-battery-state.txt"),saved.ToString());
             }catch(IOException ex){SafeDiagnostic.Transition("low_battery_state","save_io:"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("low_battery_state","save_auth:"+ex.GetType().Name);}
 
+            // The native receiver only reports charging through its cable; other devices say which kind it is.
+            Func<string,bool> isWired=delegate(string key){
+                var view=effectiveMergedView(key,key,viewByKey(key));
+                return view!=null&&view.Charging&&(view.WiredCharging||key=="native:mouse");
+            };
             if(batch.Items.Count>0){
                 lowBatterySound.TriggerForBatch(batch,pref.LowBatterySoundAlert);
                 gamepadVibration.TriggerForBatch(batch,pref.GamepadVibrationAlert);
-                if(pref.WebhookAlert!=null&&pref.WebhookAlert.Enabled)WebhookNotifier.SendForBatch(batch,pref.WebhookAlert);
+                if(pref.WebhookAlert!=null&&pref.WebhookAlert.Enabled)WebhookNotifier.SendForBatch(batch,pref.WebhookAlert,isWired);
             }
 
             if(batch.CriticalMessages.Count>0) {
@@ -2942,7 +3099,10 @@ namespace AtkBatteryTray {
                 balloonRoute.Set(TrayBalloonKind.LowBattery);
                 ShowThemedBatteryToast(BatteryAlertSeverity.Warning,"外设电量较低",text,batch,ToolTipIcon.Warning);
             } else if(batch.ChargeGuardMessages.Count>0) {
-                string text=String.Join(" · ",batch.ChargeGuardMessages.ToArray())+" 已达护电池目标电量，建议拔线";
+                bool allWired=batch.Items.TrueForAll(delegate(BatteryAlertItem item){return item==null||item.Severity!=BatteryAlertSeverity.ChargeGuardTarget||isWired(item.DeviceKey);});
+                string guarded=String.Join(" · ",batch.ChargeGuardMessages.ToArray());
+                string text=allWired?Localization.Format("alert.charge_guard.toast.wired","{0} 已达护电池目标电量，建议拔线",guarded)
+                    :Localization.Format("alert.charge_guard.toast.dock","{0} 已达护电池目标电量，建议停止充电或从充电底座取下",guarded);
                 if(text.Length>240)text=SafeTruncate(text,237)+"…";
                 balloonRoute.Set(TrayBalloonKind.LowBattery);
                 ShowThemedBatteryToast(BatteryAlertSeverity.ChargeGuardTarget,"已达护电池目标电量",text,batch,ToolTipIcon.Info);
@@ -3027,15 +3187,7 @@ namespace AtkBatteryTray {
                         lastNativeCacheWriteUtc=now;
                         fileWriter.Enqueue(nativePath,ReadingCache.EncodeNative(nativeMouse,nativeHeadset));
                     }
-                    if(batteryHistory.IsDirty) {
-                        int histVer=batteryHistory.Version;
-                        fileWriter.Enqueue(batteryHistoryPath,batteryHistory.EncodeJson(activityClock()));
-                        batteryHistory.MarkSaved(histVer);
-                    }
-                    if(dailySummary.IsDirty) {
-                        fileWriter.Enqueue(dailySummaryPath,dailySummary.EncodeJson());
-                        dailySummary.MarkSaved();
-                    }
+                    QueueHistorySaves();
                 }
                 string statusPath=Path.Combine(DeviceSettings.DataDirectory,"status.json");
                 string semanticKey;
@@ -3047,6 +3199,30 @@ namespace AtkBatteryTray {
                     fileWriter.Enqueue(statusPath,statusJson);
                 }
             } catch(IOException ex) {SafeDiagnostic.Transition("status_snapshot","save:"+ex.GetType().Name);}catch(UnauthorizedAccessException ex){SafeDiagnostic.Transition("status_snapshot","save:"+ex.GetType().Name);}
+        }
+        int historyQueuedVersion=-1,summaryQueuedVersion=-1;
+        // The same version is queued once; it is queued again only after the writer gave up on it.
+        bool SaveAlreadyQueued(string path,int version,int queuedVersion){
+            if(version!=queuedVersion)return false;
+            var health=fileWriter.GetHealth(path);
+            return health.Pending||health.InFlight||String.IsNullOrEmpty(health.ErrorCode);
+        }
+        // The dirty flag falls only when that version really reached the disk.
+        void QueueHistorySaves() {
+            if(batteryHistory.IsDirty) {
+                int version=batteryHistory.Version;
+                if(!SaveAlreadyQueued(batteryHistoryPath,version,historyQueuedVersion)) {
+                    historyQueuedVersion=version;
+                    fileWriter.Enqueue(batteryHistoryPath,batteryHistory.EncodeJson(activityClock()),delegate{batteryHistory.MarkSaved(version);});
+                }
+            }
+            if(dailySummary.IsDirty) {
+                int version=dailySummary.Version;
+                if(!SaveAlreadyQueued(dailySummaryPath,version,summaryQueuedVersion)) {
+                    summaryQueuedVersion=version;
+                    fileWriter.Enqueue(dailySummaryPath,dailySummary.EncodeJson(),delegate{dailySummary.MarkSaved(version);});
+                }
+            }
         }
         void EnqueueWirelessCache(bool force=false) {
             if(clearingHistory||!persistWirelessCache||!DeviceSettings.Current.RememberReadings)return;
@@ -3107,7 +3283,7 @@ namespace AtkBatteryTray {
                 string lastDpiUnk=lastWirelessDpi==null?"null":lastWirelessDpi.OutcomeUnknown.ToString().ToLowerInvariant();
                 string lastDpiErr=Escape(lastWirelessDpi==null?"":SafeDiagnostic.Clean(lastWirelessDpi.Error));
                 string lastDpiAt=Escape(lastWirelessDpi==null?"":lastWirelessDpi.CheckedAtUtc);
-                semanticKey=pageName+"|"+liveVerified+"|"+percentJson+"|"+chargingJson+"|"+NativeDpiVerified+"|"+nativeNeedsReconcile+"|"+discardedNativeResults
+                semanticKey=pageName+"|"+(busy!=0)+"|"+liveVerified+"|"+percentJson+"|"+chargingJson+"|"+NativeDpiVerified+"|"+nativeNeedsReconcile+"|"+discardedNativeResults
                     +"|"+dpiJson+"|"+activeStageJson+"|"+stages+"|"+panelOpen+"|"+syncInterval+"|"+pendingStage+"|"+completedSwitches
                     +"|"+safe+"|"+dpiErr+"|"+hReceiver+"|"+hVerified+"|"+hConnected+"|"+hPercent+"|"+hDetailEsc
                     +"|"+audioOutput+"|"+(audio!=null&&audio.HeadsetAvailable)+"|"+(audio!=null&&audio.SpeakerAvailable)+"|"+audioVol+"|"+audioMute+"|"+audioErr
@@ -3191,7 +3367,9 @@ namespace AtkBatteryTray {
                 nativeMouseInputUtc=now;
                 revived=!before&&UiState.Mouse(Current,LastGood,now,nativeMouseInputUtc).Fresh;
             }else if(!String.IsNullOrEmpty(source.PhysicalId)){
-                bool singleWirelessKb=source.Kind=="keyboard"&&CountWirelessKeyboards()==1;
+                var onlyKeyboard=source.Kind=="keyboard"?SingleWirelessKeyboard():null;
+                bool singleWirelessKb=MayStandInForKeyboard(source,onlyKeyboard);
+                if(source.Kind=="keyboard")observedKeyboardSources.Add(source.PhysicalId);
                 bool anyStaleBefore=false;
                 foreach(var d in WirelessDevices){
                     if(d==null)continue;
@@ -3200,7 +3378,7 @@ namespace AtkBatteryTray {
                     if(match&&!ViewWirelessDevice(d,now).Fresh){anyStaleBefore=true;break;}
                 }
                 activeInputUtc[source.PhysicalId+":"+source.Kind]=now;
-                if(source.Kind=="keyboard")lastAnyKeyboardInputUtc=now;
+                if(singleWirelessKb)lastAnyKeyboardInputUtc=now;
                 if(anyStaleBefore){
                     foreach(var d in WirelessDevices){
                         if(d==null)continue;
@@ -3226,7 +3404,7 @@ namespace AtkBatteryTray {
             // Non-destructive hotplug invalidation: protect DPI targets & raw-input maps
             // without wiping sessionConfirmedDevices / activeInputUtc of other unaffected online devices.
             Interlocked.Increment(ref nativeEpoch);pendingNativeDpi=null;pendingStage=-1;nativeNeedsReconcile=true;
-            idleSkippedKeyboardPhysicalIds.Clear();idleSkippedStampUtc=DateTime.MinValue;
+            idleSkippedKeyboardPhysicalIds.Clear();idleSkippedStampUtc=DateTime.MinValue;observedKeyboardSources.Clear();
             if(mouseActivity!=null)mouseActivity.InvalidateTopology();
             activityRefresh.TopologyChanged();
             nativeActivityInFlight=null;genericActivityInFlight=null;activityTimer.Stop();
@@ -3234,7 +3412,7 @@ namespace AtkBatteryTray {
         internal void ActivityTopologyChanged(){
             if(disposed)return;Interlocked.Increment(ref nativeEpoch);pendingNativeDpi=null;pendingStage=-1;nativeNeedsReconcile=true;
             DpiError="设备连接已变化，等待重新确认";
-            sessionConfirmedDevices.Clear();idleSkippedKeyboardPhysicalIds.Clear();idleSkippedStampUtc=DateTime.MinValue;activeInputUtc.Clear();nativeMouseInputUtc=DateTime.MinValue;
+            sessionConfirmedDevices.Clear();idleSkippedKeyboardPhysicalIds.Clear();idleSkippedStampUtc=DateTime.MinValue;observedKeyboardSources.Clear();activeInputUtc.Clear();nativeMouseInputUtc=DateTime.MinValue;
             if(mouseActivity!=null)mouseActivity.InvalidateTopology();activityRefresh.TopologyChanged();nativeActivityInFlight=null;genericActivityInFlight=null;activityTimer.Stop();UpdateIcon();
         }
         bool FreshActivitySource(string physicalId,bool native){
@@ -3270,7 +3448,7 @@ namespace AtkBatteryTray {
         // ---- Device controls (polling rate, onboard memory, key layout, backlight) ----
         enum EcoStep {None,Apply,Restore}
         sealed class DeviceControlRequest {
-            internal string DeviceId,TargetToken,Provider,Op;internal object Value;internal int Epoch;internal EcoStep Eco;internal bool ByUser;internal Action<bool,string> Completed;
+            internal string DeviceId,PhysicalId,TargetToken,Provider,Op;internal object Value;internal int Epoch;internal int? ExpectedLive;internal EcoStep Eco;internal bool ByUser,RecordSaved,Sent;internal Action<bool,string> Completed;
         }
         sealed class ControlFailureState {internal string Op,Error;internal DateTime At;}
         readonly Queue<DeviceControlRequest> pendingControls=new Queue<DeviceControlRequest>();
@@ -3289,6 +3467,8 @@ namespace AtkBatteryTray {
                 case "control_requires_onboard_mode":return Localization.T("controls.error.needs_onboard","请先开启板载内存，再切换配置槽。");
                 case "control_profile_slot_disabled":return Localization.T("controls.error.slot_disabled","这个配置槽没有启用。");
                 case "control_unsupported":case "control_unsupported_op":case "control_unknown_op":case "control_unsupported_value":case "control_invalid_value":case "invalid_request":return Localization.T("controls.error.unsupported","设备当前不支持这个选项。");
+                case "control_current_changed":return Localization.T("controls.error.changed","设备上的设置刚被改过，已保留现在的值。");
+                case "control_budget_exceeded":return Localization.T("controls.error.budget","这次更改需要的写入次数超出安全上限，已停止。");
                 case "eco_save_failed":return Localization.T("controls.error.eco_save","原设置没有保存成功，已取消省电切换。");
                 case "onboard_buttons_blank":return Localization.T("controls.preflight.buttons","板载内存里没有按键设置，开启后按键会失灵。请先用官方驱动保存一次配置。");
                 case "onboard_dpi_empty":return Localization.T("controls.preflight.dpi","板载内存里没有 DPI 档位。请先用官方驱动保存一次配置。");
@@ -3322,7 +3502,7 @@ namespace AtkBatteryTray {
                 var device=FindWirelessDpiDevice(deviceId);object live=device.Controls.LiveValue(op);
                 if(live!=null&&live.Equals(value))return false;
                 controlFailures.Remove(deviceId);
-                pendingControls.Enqueue(new DeviceControlRequest {DeviceId=deviceId,TargetToken=targetToken,Provider=device.Provider,Op=op,Value=value,Epoch=wirelessDpiEpoch,ByUser=true,Completed=completed});
+                pendingControls.Enqueue(new DeviceControlRequest {DeviceId=deviceId,PhysicalId=device.PhysicalId,TargetToken=targetToken,Provider=device.Provider,Op=op,Value=value,Epoch=wirelessDpiEpoch,ByUser=true,Completed=completed});
                 RunPendingControls();UpdateIcon();RefreshSmartControls();return true;
             }
             if(HasPendingControl(deviceId))return false;
@@ -3348,21 +3528,43 @@ namespace AtkBatteryTray {
             var dropped=pendingControls.ToArray();pendingControls.Clear();
             foreach(var request in dropped)if(request.ByUser)controlFailures[request.DeviceId]=new ControlFailureState {Op=request.Op,Error="stale_target",At=DateTime.UtcNow};
         }
+        // A queued request was decided on an older reading. The unit, its token, its value and (for eco) the
+        // reason to act are all checked again right before the write.
+        string QueuedControlProblem(DeviceControlRequest request,WirelessDevice device){
+            if(request.Epoch!=wirelessDpiEpoch||device==null||device.Provider!=request.Provider||device.PhysicalId!=request.PhysicalId
+                ||!HasControlLease(device,request.Eco==EcoStep.Restore)||request.TargetToken!=null&&device.Controls.TargetToken!=request.TargetToken)return "stale_target";
+            if(request.ExpectedLive.HasValue){
+                object live=device.Controls.LiveValue(request.Op);
+                if(live==null)return "stale_target";
+                if(!live.Equals(request.ExpectedLive.Value))return "control_current_changed";
+            }
+            if(request.Eco!=EcoStep.None&&!EcoStillWanted(request,device,DeviceSettings.Current))return "stale_target";
+            return device.Controls.RequestError(request.Op,request.Value);
+        }
+        bool EcoStillWanted(DeviceControlRequest request,WirelessDevice device,AudioBindings pref){
+            var eco=pref.LowBatteryEco;if(eco==null)return false;
+            if(request.Eco==EcoStep.Restore){
+                int saved;
+                return EcoRecords(eco,request.Op).TryGetValue(device.Id,out saved)&&request.Value is int&&saved==(int)request.Value&&EcoRestoreDue(device,pref);
+            }
+            if(!EcoLow(device,pref))return false;
+            return request.ByUser||eco.Enabled&&!ecoGuard.Suppressed(device.Id)&&(request.Op==WirelessControls.SetPollingRate?eco.DropHighPollingTo1000Hz:eco.TurnOffKeyboardBacklight);
+        }
         void RunPendingControls(){
             if(disposed||clearingHistory||genericBusy!=0||wirelessDpiNeedsReconcile||genericWorker==null)return;
             while(pendingControls.Count>0){
                 var request=pendingControls.Dequeue();var device=FindWirelessDpiDevice(request.DeviceId);
-                var ecoNow=DeviceSettings.Current.LowBatteryEco;
-                bool allowNoDpi=request.Eco==EcoStep.Restore;
-                bool ecoStillWanted=request.ByUser||request.Eco!=EcoStep.Apply
-                    ||(ecoNow!=null&&ecoNow.Enabled&&EcoLow(device,DeviceSettings.Current)&&(request.Op==WirelessControls.SetPollingRate?ecoNow.DropHighPollingTo1000Hz:ecoNow.TurnOffKeyboardBacklight));
-                string problem=!ecoStillWanted||request.Epoch!=wirelessDpiEpoch||device==null||device.Provider!=request.Provider||!HasControlLease(device,allowNoDpi)||request.TargetToken!=null&&device.Controls.TargetToken!=request.TargetToken?"stale_target":device.Controls.RequestError(request.Op,request.Value);
-                if(problem==null&&request.Eco==EcoStep.Apply&&!SaveEcoState(request.DeviceId,request.Op,(int?)device.Controls.LiveValue(request.Op)))problem="eco_save_failed";
+                string problem=QueuedControlProblem(request,device);
+                if(problem==null&&request.Eco==EcoStep.Apply){
+                    request.RecordSaved=SaveEcoState(request.DeviceId,request.Op,request.ExpectedLive);
+                    if(!request.RecordSaved)problem="eco_save_failed";
+                }
                 if(problem!=null){CompleteControl(request,problem,false);continue;}
+                request.Sent=true;
                 string token=device.Controls.TargetToken;controlInFlight=request;genericBusy=1;genericTarget=request.DeviceId;
                 ThreadPool.QueueUserWorkItem(delegate{
                     WirelessSnapshot snapshot;
-                    try{snapshot=Thread.VolatileRead(ref wirelessDpiEpoch)==request.Epoch?genericWorker.SetControl(request.DeviceId,token,request.Op,request.Value):new WirelessSnapshot {Error="stale_target",ControlResult=new WirelessControlResult {Error="stale_target"}};}
+                    try{snapshot=Thread.VolatileRead(ref wirelessDpiEpoch)==request.Epoch?genericWorker.SetControl(request.DeviceId,token,request.Op,request.Value,request.ExpectedLive,delegate{return !disposed&&Thread.VolatileRead(ref wirelessDpiEpoch)==request.Epoch;}):new WirelessSnapshot {Error="stale_target",ControlResult=new WirelessControlResult {Error="stale_target"}};}
                     catch(Exception ex){SafeDiagnostic.Transition("device_control","set:"+ex.GetType().Name);snapshot=new WirelessSnapshot {Error="outcome_unknown",ControlResult=new WirelessControlResult {OutcomeUnknown=true,Error="outcome_unknown"}};}
                     if(disposed)return;
                     try{dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed)FinishControl(request,snapshot);});}
@@ -3381,26 +3583,31 @@ namespace AtkBatteryTray {
             bool ok=result.Success&&!result.OutcomeUnknown&&String.IsNullOrEmpty(snapshot.Error);
             string error=ok?null:String.IsNullOrEmpty(result.Error)?"control_error":result.Error;
             if(!current||result.OutcomeUnknown){BlockWirelessDpi();genericQueued=true;genericQueuedTarget=null;}
-            else if(error=="stale_target"||error=="disconnected"||error=="control_device_unavailable"){genericQueued=true;genericQueuedTarget=null;}
+            else if(error=="stale_target"||error=="disconnected"||error=="control_device_unavailable"||error=="control_current_changed"){genericQueued=true;genericQueuedTarget=null;}
             CompleteControl(request,error,!ok&&result.OutcomeUnknown);
             UpdateIcon();ContinueWirelessQueue();RefreshSmartControls();
         }
         void CompleteControl(DeviceControlRequest request,string error,bool unknown){
             bool ok=error==null;DateTime now=DateTime.UtcNow;
+            // Withdrawn because the situation changed: not the device's fault, so it is no strike against it.
+            bool cancelled=!ok&&!unknown&&(error=="stale_target"||error=="control_current_changed"||error=="device_paused"||error=="device_control_disabled");
             if(request.Eco==EcoStep.Apply){
                 if(ok)ecoGuard.Succeeded(request.DeviceId,request.Op);
-                else{ecoGuard.Failed(request.DeviceId,request.Op,now);if(!unknown)ForgetEcoState(request.DeviceId,request.Op);}
+                else{
+                    if(!cancelled||request.Sent)ecoGuard.Failed(request.DeviceId,request.Op,now,!cancelled);
+                    if(!unknown&&request.RecordSaved)ForgetEcoState(request.DeviceId,request.Op);
+                }
             }else if(request.Eco==EcoStep.Restore){
                 // A value the device no longer offers can never be restored, so the record would only mislead.
                 if(ok||error=="control_invalid_value"||error=="control_unsupported"){ecoGuard.Succeeded(request.DeviceId,request.Op);ForgetEcoState(request.DeviceId,request.Op);}
-                else ecoGuard.Failed(request.DeviceId,request.Op,now,false);
+                else if(!cancelled||request.Sent)ecoGuard.Failed(request.DeviceId,request.Op,now,false);
                 if(!HasPendingControl(request.DeviceId)&&!IsDeviceInEco(request.DeviceId))SetEcoRestoreRequested(request.DeviceId,false);
             }else if(ok&&(request.Op==WirelessControls.SetPollingRate||request.Op==WirelessControls.SetBacklight)){
                 // The user picked a value: it replaces the remembered one, and eco leaves the device alone until it recovers.
                 ForgetEcoState(request.DeviceId,request.Op);ecoGuard.Suppress(request.DeviceId);
             }
             if(ok)controlFailures.Remove(request.DeviceId);
-            else controlFailures[request.DeviceId]=new ControlFailureState {Op=request.Op,Error=error,At=now};
+            else if(!cancelled||request.ByUser)controlFailures[request.DeviceId]=new ControlFailureState {Op=request.Op,Error=error,At=now};
             if(!ok&&request.ByUser)NotifyControl(DeviceControlMessage(error));
             if(request.Completed!=null)request.Completed(ok,error);
         }
@@ -3412,10 +3619,15 @@ namespace AtkBatteryTray {
         // ---- Web configurator yield ----
         readonly System.Windows.Forms.Timer webYieldTimer=new System.Windows.Forms.Timer {Interval=1000};
         readonly HashSet<string> webYieldDevices=new HashSet<string>(StringComparer.Ordinal);
-        readonly Dictionary<string,KeyValuePair<DateTime,Action>> webYieldPendingOpens=new Dictionary<string,KeyValuePair<DateTime,Action>>(StringComparer.Ordinal);
+        // One operation may use its full 45-second budget and the stop that follows it; after that the page is not opened.
+        internal const int WebYieldReleaseWaitSeconds=60;
+        sealed class WebYieldOpen {internal int Seconds;internal DateTime GiveUpUtc;internal Action Ready;}
+        readonly Dictionary<string,WebYieldOpen> webYieldPendingOpens=new Dictionary<string,WebYieldOpen>(StringComparer.Ordinal);
+        bool DeviceAccessReleased {get{return genericBusy==0&&!probeToggleBusy&&!familyOpBusy&&genericWorker!=null&&genericWorker.DeviceAccessReleased;}}
         bool webYieldTimerWired;
         public int GetWebYieldRemainingSeconds(string deviceId){return genericWorker==null?0:genericWorker.GetWebYieldRemainingSeconds(deviceId);}
-        // "ready" runs once no read is in flight, so the page opens on a receiver that is really free.
+        // "ready" runs once no read is in flight, so the page opens on a receiver that is really free, and the
+        // countdown starts at that moment. If the receiver never becomes free the page is not opened at all.
         public bool PauseDeviceForWebDriver(string deviceId,int seconds=90,Action ready=null){
             var device=FindWirelessDpiDevice(deviceId);
             if(disposed||genericWorker==null||device==null||seconds<=0)return false;
@@ -3424,7 +3636,11 @@ namespace AtkBatteryTray {
             webYieldDevices.Add(deviceId);
             if(!webYieldTimerWired){webYieldTimerWired=true;webYieldTimer.Tick+=delegate{TickWebYield();};}
             webYieldTimer.Start();
-            if(ready!=null){if(genericBusy==0)ready();else webYieldPendingOpens[deviceId]=new KeyValuePair<DateTime,Action>(DateTime.UtcNow.AddSeconds(15),ready);}
+            webYieldPendingOpens.Remove(deviceId);
+            if(ready!=null){
+                if(DeviceAccessReleased)ready();
+                else webYieldPendingOpens[deviceId]=new WebYieldOpen {Seconds=seconds,GiveUpUtc=DateTime.UtcNow.AddSeconds(WebYieldReleaseWaitSeconds),Ready=ready};
+            }
             RefreshSmartControls();return true;
         }
         public void ResumeDeviceFromWebDriver(string deviceId){
@@ -3436,22 +3652,31 @@ namespace AtkBatteryTray {
             RefreshSmartControls();
         }
         void OpenPendingWebDriver(){
-            if(webYieldPendingOpens.Count==0)return;
-            var entries=new List<KeyValuePair<string,KeyValuePair<DateTime,Action>>>(webYieldPendingOpens);
+            if(webYieldPendingOpens.Count==0||!DeviceAccessReleased)return;
+            var entries=new List<KeyValuePair<string,WebYieldOpen>>(webYieldPendingOpens);
             webYieldPendingOpens.Clear();
-            foreach(var entry in entries)if(genericWorker!=null&&genericWorker.GetWebYieldRemainingSeconds(entry.Key)>0&&entry.Value.Value!=null)entry.Value.Value();
+            foreach(var entry in entries){
+                if(genericWorker.GetWebYieldRemainingSeconds(entry.Key)==0)continue;
+                HoldWebYield(entry.Key,entry.Value.Seconds);entry.Value.Ready();
+            }
+            RefreshSmartControls();
+        }
+        void HoldWebYield(string deviceId,int seconds){
+            var device=FindWirelessDpiDevice(deviceId);
+            genericWorker.PauseDevicePollingUntil(deviceId,DateTime.UtcNow.AddSeconds(seconds),device==null?null:device.PhysicalId);
         }
         internal void TickWebYield(){
             if(disposed||genericWorker==null)return;
             if(webYieldPendingOpens.Count>0){
-                if(genericBusy==0)OpenPendingWebDriver();
+                if(DeviceAccessReleased)OpenPendingWebDriver();
                 else{
                     DateTime now=DateTime.UtcNow;
-                    var due=new List<string>();
-                    foreach(var entry in webYieldPendingOpens)if(now>=entry.Value.Key)due.Add(entry.Key);
-                    foreach(string id in due){
-                        var ready=webYieldPendingOpens[id].Value;webYieldPendingOpens.Remove(id);
-                        if(genericWorker.GetWebYieldRemainingSeconds(id)>0&&ready!=null)ready();
+                    foreach(var entry in new List<KeyValuePair<string,WebYieldOpen>>(webYieldPendingOpens)){
+                        double left=(entry.Value.GiveUpUtc-now).TotalSeconds;
+                        // Still waiting: the pause must outlive the wait.
+                        if(left>0&&left<=WebYieldReleaseWaitSeconds+5){HoldWebYield(entry.Key,entry.Value.Seconds);continue;}
+                        ResumeDeviceFromWebDriver(entry.Key);
+                        NotifyControl(Localization.T("controls.web.not_released","设备还在被读取，这次没有打开网页配置，请稍后再试。"));
                     }
                 }
             }
@@ -3472,8 +3697,14 @@ namespace AtkBatteryTray {
             try{saveConfiguration(pref);return true;}
             catch(Exception ex){SafeDiagnostic.Transition("low_battery_eco","save:"+ex.GetType().Name);return false;}
         }
-        // The original value is on disk before the device changes, so a restart can still put it back.
-        bool SaveEcoState(string deviceId,string op,int? original){return original.HasValue&&UpdateEcoRecord(deviceId,op,original);}
+        // The original value is on disk before the device changes, so a restart can still put it back. Settings
+        // drop values they cannot store, so the record is read back; without it the device is left alone.
+        bool SaveEcoState(string deviceId,string op,int? original){
+            if(!original.HasValue||original.Value<=EcoValue(op)||!UpdateEcoRecord(deviceId,op,original))return false;
+            int stored;
+            return EcoRecords(DeviceSettings.Current.LowBatteryEco,op).TryGetValue(deviceId,out stored)&&stored==original.Value;
+        }
+        static int EcoValue(string op){return op==WirelessControls.SetPollingRate?LowBatteryEcoSettings.EcoPollingHz:0;}
         void ForgetEcoState(string deviceId,string op){UpdateEcoRecord(deviceId,op,null);}
         void SetEcoRestoreRequested(string deviceId,bool wanted){
             if(wanted)ecoRestoreRequested.Add(deviceId);else ecoRestoreRequested.Remove(deviceId);
@@ -3493,7 +3724,16 @@ namespace AtkBatteryTray {
         static bool EcoCanDimBacklight(WirelessControls controls){return controls.BacklightLevel>0&&controls.RequestError(WirelessControls.SetBacklight,0)==null;}
         bool QueueEco(WirelessDevice device,string op,int value,EcoStep step,bool byUser){
             if(HasPendingControl(device.Id,op)||!byUser&&!ecoGuard.Allows(device.Id,op,DateTime.UtcNow))return false;
-            pendingControls.Enqueue(new DeviceControlRequest {DeviceId=device.Id,Provider=device.Provider,Op=op,Value=value,Epoch=wirelessDpiEpoch,Eco=step,ByUser=byUser});return true;
+            // Eco only ever lowers a value, and restoring only ever leaves the eco value.
+            object live=device.Controls.LiveValue(op);
+            if(!(live is int)||(step==EcoStep.Apply?(int)live<=value:(int)live!=EcoValue(op)||value<=EcoValue(op)))return false;
+            pendingControls.Enqueue(new DeviceControlRequest {DeviceId=device.Id,PhysicalId=device.PhysicalId,TargetToken=device.Controls.TargetToken,Provider=device.Provider,Op=op,Value=value,ExpectedLive=(int)live,Epoch=wirelessDpiEpoch,Eco=step,ByUser=byUser});return true;
+        }
+        bool EcoRestoreRequested(string deviceId,LowBatteryEcoSettings eco){return ecoRestoreRequested.Contains(deviceId)||eco.IsRestoreRequested(deviceId);}
+        bool EcoRestoreDue(WirelessDevice device,AudioBindings pref){
+            var eco=pref.LowBatteryEco;if(!EcoReadingUsable(device))return false;
+            int restoreAt=Math.Max(eco.RestoreThresholdPercent,Math.Min(100,pref.EffectiveWarningThreshold(device.Id)+5));
+            return EcoRestoreRequested(device.Id,eco)||eco.AutoRestoreOnCharge&&(device.Charging==true||device.Percent.Value>=restoreAt);
         }
         bool QueueEcoApply(WirelessDevice device,bool polling,bool backlight,bool byUser){
             bool queued=false;
@@ -3534,17 +3774,16 @@ namespace AtkBatteryTray {
             bool changed=false;DateTime now=DateTime.UtcNow;
             foreach(var device in devices){
                 if(!EcoReadingUsable(device))continue;
-                bool savedBefore=eco.HasSaved(device.Id),requestedBefore=ecoRestoreRequested.Contains(device.Id)||eco.IsRestoreRequested(device.Id);
+                bool savedBefore=eco.HasSaved(device.Id),requestedBefore=EcoRestoreRequested(device.Id,eco);
                 if(!HasControlLease(device,savedBefore&&(requestedBefore||eco.AutoRestoreOnCharge)))continue;
                 bool low=EcoLow(device,pref);if(!low)ecoGuard.ClearSuppression(device.Id);
                 if(HasPendingControl(device.Id))continue;
                 // Another program or a wake-up changed the value away from the eco value: never overwrite the user's new setting.
                 if(eco.SavedPollingHz.ContainsKey(device.Id)&&device.Controls.CurrentPollingHz.HasValue&&device.Controls.CurrentPollingHz.Value!=LowBatteryEcoSettings.EcoPollingHz){eco.SavedPollingHz.Remove(device.Id);ForgetEcoState(device.Id,WirelessControls.SetPollingRate);ecoGuard.CoolDown(device.Id,WirelessControls.SetPollingRate,now);changed=true;}
                 if(eco.SavedBacklightLevel.ContainsKey(device.Id)&&device.Controls.BacklightLevel.HasValue&&device.Controls.BacklightLevel.Value!=0){eco.SavedBacklightLevel.Remove(device.Id);ForgetEcoState(device.Id,WirelessControls.SetBacklight);ecoGuard.CoolDown(device.Id,WirelessControls.SetBacklight,now);changed=true;}
-                bool saved=eco.HasSaved(device.Id),requested=ecoRestoreRequested.Contains(device.Id)||eco.IsRestoreRequested(device.Id);
+                bool saved=eco.HasSaved(device.Id),requested=EcoRestoreRequested(device.Id,eco);
                 if(!saved)SetEcoRestoreRequested(device.Id,false);
-                int restoreAt=Math.Max(eco.RestoreThresholdPercent,Math.Min(100,pref.EffectiveWarningThreshold(device.Id)+5));
-                if(saved&&(requested||eco.AutoRestoreOnCharge&&(device.Charging==true||device.Percent.Value>=restoreAt)))changed|=QueueEcoRestore(device,eco,requested);
+                if(saved&&EcoRestoreDue(device,pref))changed|=QueueEcoRestore(device,eco,requested);
                 else if(eco.Enabled&&low&&!ecoGuard.Suppressed(device.Id))changed|=QueueEcoApply(device,eco.DropHighPollingTo1000Hz&&!eco.SavedPollingHz.ContainsKey(device.Id),eco.TurnOffKeyboardBacklight&&!eco.SavedBacklightLevel.ContainsKey(device.Id),false);
             }
             if(changed){RunPendingControls();RefreshSmartControls();}
@@ -3574,15 +3813,17 @@ namespace AtkBatteryTray {
         static string DpiFailureText(string error){
             if(String.IsNullOrEmpty(error))return null;
             switch(error){
-                case "current_changed":return "DPI已被其他程序更改，请重新同步。";
-                case "invalid_target":case "target_changed":case "stale_target":case "stale_snapshot":return "设备或接收器已改变，请重新同步。";
-                case "unsupported":case "unsupported_dpi":case "invalid_dpi":return "此设备不支持该DPI值。";
+                case "current_changed":case "dpi_current_changed":return "DPI已被其他程序更改，请重新同步。";
+                case "invalid_target":case "target_changed":case "stale_target":case "stale_snapshot":case "dpi_target_changed":case "dpi_receiver_changed":case "dpi_stale_target":case "dpi_invalid_target":case "dpi_request_cancelled":return "设备或接收器已改变，请重新同步。";
+                case "unsupported":case "unsupported_dpi":case "invalid_dpi":case "dpi_invalid_value":case "dpi_unsupported_value":return "此设备不支持该DPI值。";
                 case "dpi_out_of_range":return "输入的 DPI 超出设备支持范围。";
                 case "dpi_device_readonly":return "设备板载配置已锁定（只读），无法直接修改 DPI 数值。";
+                case "device_paused":return DeviceControlMessage("device_paused");
+                case "control_budget_exceeded":return DeviceControlMessage("control_budget_exceeded");
                 case "dpi_step_adjusted":return "已自动对齐至设备支持的最近 DPI 步进值。";
                 case "offline":case "device_offline":case "device_missing":return "鼠标未连接或正在休眠。";
                 case "timeout":case "write_timeout":case "outcome_unknown":return "DPI结果未确认，请先同步；未自动重试。";
-                case "read_failed":case "write_failed":case "verify_failed":case "dpi_read_failed":return "DPI读写未能确认，请先同步。";
+                case "read_failed":case "write_failed":case "verify_failed":case "dpi_read_failed":case "dpi_readback_mismatch":case "dpi_readback_unconfirmed":return "DPI读写未能确认，请先同步。";
                 default:return System.Text.RegularExpressions.Regex.IsMatch(error,@"^[a-z][a-z0-9_:-]*$")?"DPI控制暂不可用，请重新同步。":error;
             }
         }
@@ -3591,31 +3832,48 @@ namespace AtkBatteryTray {
             foreach(var device in WirelessDevices)if(device.Dpi!=null)key.Append('|').Append(device.Id).Append(':').Append(DesiredWirelessDpi(device.Id,device.Dpi.TargetToken)).Append(':').Append(WirelessDpiFailure(device.Id,device.Dpi.TargetToken)).Append(':').Append(CanSetWirelessDpi(device.Id,device.Dpi.TargetToken));
             return key.ToString();
         }}
-        public void SelectWirelessDpi(string deviceId,string targetToken,int dpi){
-            if(genericWorker==null||!genericWorker.Available||!CanSetWirelessDpi(deviceId,targetToken))return;
-            var device=FindWirelessDpiDevice(deviceId);
-            if(device==null||device.Dpi==null||!WirelessDpi.ValidValue(dpi)||device.Dpi.Current==dpi)return;
-            if(device.Dpi.HasStage(dpi)){
-                pendingWirelessDpi.Enqueue(new WirelessDpiRequest(device.Id,targetToken,dpi,device.Dpi.Current.Value,device.Provider,device.Kind,wirelessDpiEpoch,"stage",null));
-                wirelessDpiFailures.Remove(deviceId);RunPendingWirelessDpi();UpdateIcon();
-                return;
-            }
-            if(device.Dpi.CanEditValue&&device.Dpi.IsInEditableRange(dpi)){
-                EditWirelessDpiValue(deviceId,targetToken,dpi,null);
-            }
+        public void SelectWirelessDpi(string deviceId,string targetToken,int dpi){QueueWirelessDpi(deviceId,targetToken,dpi,null);}
+        internal void SelectWirelessDpi(string deviceId,string targetToken,int dpi,int? stageIndex){QueueWirelessDpi(deviceId,targetToken,dpi,stageIndex);}
+        // The value names the slot unless two onboard slots share it. Only then is the index sent along: readers
+        // without slot addressing refuse any index, and they never offer repeated values.
+        internal static int? StageSlot(WirelessDpi dpi,int value,int? stageIndex){
+            if(dpi==null||dpi.Stages==null||dpi.StageSource!="onboard"||!stageIndex.HasValue||stageIndex.Value<0||stageIndex.Value>=dpi.Stages.Length||dpi.Stages[stageIndex.Value]!=value)return null;
+            return Array.IndexOf(dpi.Stages,value)!=Array.LastIndexOf(dpi.Stages,value)?stageIndex:null;
         }
-        public void EditWirelessDpiValue(string deviceId,string targetToken,int dpi,int? stageIndex=null){
-            if(genericWorker==null||!genericWorker.Available||!CanEditWirelessDpiValue(deviceId,targetToken))return;
+        WirelessDpiRequest QueueWirelessDpi(string deviceId,string targetToken,int dpi,int? stageIndex){
+            if(genericWorker==null||!genericWorker.Available||!CanSetWirelessDpi(deviceId,targetToken))return null;
             var device=FindWirelessDpiDevice(deviceId);
-            if(device==null||device.Dpi==null||!device.Dpi.Current.HasValue)return;
+            if(device==null||device.Dpi==null||!WirelessDpi.ValidValue(dpi))return null;
+            int? slot=StageSlot(device.Dpi,dpi,stageIndex);
+            if(device.Dpi.Current==dpi&&(!slot.HasValue||slot==device.Dpi.ActiveStageIndex))return null;
+            if(device.Dpi.HasStage(dpi)){
+                var request=new WirelessDpiRequest(device.Id,targetToken,dpi,device.Dpi.Current.Value,device.Provider,device.Kind,wirelessDpiEpoch,"stage",slot);
+                pendingWirelessDpi.Enqueue(request);
+                wirelessDpiFailures.Remove(deviceId);RunPendingWirelessDpi();UpdateIcon();
+                return request;
+            }
+            return device.Dpi.CanEditValue&&device.Dpi.IsInEditableRange(dpi)?QueueWirelessDpiEdit(deviceId,targetToken,dpi,null):null;
+        }
+        public void EditWirelessDpiValue(string deviceId,string targetToken,int dpi,int? stageIndex=null){QueueWirelessDpiEdit(deviceId,targetToken,dpi,stageIndex);}
+        WirelessDpiRequest QueueWirelessDpiEdit(string deviceId,string targetToken,int dpi,int? stageIndex){
+            if(genericWorker==null||!genericWorker.Available||!CanEditWirelessDpiValue(deviceId,targetToken))return null;
+            var device=FindWirelessDpiDevice(deviceId);
+            if(device==null||device.Dpi==null||!device.Dpi.Current.HasValue)return null;
+            // Shortcut values are not slots: editing one sets the sensor value and has no slot to name.
+            if(device.Dpi.StageSource!="onboard")stageIndex=null;
+            if(stageIndex.HasValue&&(stageIndex.Value<0||stageIndex.Value>=device.Dpi.Stages.Length)){
+                FailWirelessDpi(new WirelessDpiRequest(device.Id,targetToken,dpi,device.Dpi.Current.Value,device.Provider,device.Kind,wirelessDpiEpoch,"value",stageIndex),"dpi_target_changed");
+                UpdateIcon();return null;
+            }
             if(!device.Dpi.IsInEditableRange(dpi)){
                 FailWirelessDpi(new WirelessDpiRequest(device.Id,targetToken,dpi,device.Dpi.Current.Value,device.Provider,device.Kind,wirelessDpiEpoch,"value",stageIndex),"dpi_out_of_range");
                 UpdateIcon();
-                return;
+                return null;
             }
-            int snapped=device.Dpi.SnapToStep(dpi);
-            pendingWirelessDpi.Enqueue(new WirelessDpiRequest(device.Id,targetToken,snapped,device.Dpi.Current.Value,device.Provider,device.Kind,wirelessDpiEpoch,"value",stageIndex));
+            var edit=new WirelessDpiRequest(device.Id,targetToken,device.Dpi.SnapToStep(dpi),device.Dpi.Current.Value,device.Provider,device.Kind,wirelessDpiEpoch,"value",stageIndex);
+            pendingWirelessDpi.Enqueue(edit);
             wirelessDpiFailures.Remove(deviceId);RunPendingWirelessDpi();UpdateIcon();
+            return edit;
         }
         void FailWirelessDpi(WirelessDpiRequest request,string error){wirelessDpiFailures[request.DeviceId]=new DpiFailureState {Token=request.TargetToken,Error=error,At=DateTime.UtcNow};}
         void BlockWirelessDpi(){
@@ -3627,6 +3885,7 @@ namespace AtkBatteryTray {
             OpenPendingWebDriver();
             if(genericQueued){string target=genericQueuedTarget;bool hotplug=genericQueuedHotplug;genericQueued=false;genericQueuedTarget=null;genericQueuedHotplug=false;if(hotplug&&target==null)RequestWirelessHotplugSync();else RequestWirelessRead(true,target);}
             else{
+                ContinueSceneDpiRestore();
                 RunPendingWirelessDpi();RunPendingControls();
                 if(genericBusy==0&&genericQueuedBackground){genericQueuedBackground=false;RequestWirelessRead(false);}
                 if(genericBusy==0)DrainActivityRefresh();
@@ -3637,30 +3896,41 @@ namespace AtkBatteryTray {
             while(pendingWirelessDpi.Count>0){
                 var request=pendingWirelessDpi.Dequeue();var device=FindWirelessDpiDevice(request.DeviceId);
                 bool isValMode=request.Mode=="value";
-                bool reqAllowed=request.Epoch==wirelessDpiEpoch&&device!=null&&device.Provider==request.Provider&&device.Kind==request.Kind&&device.Dpi!=null&&device.Dpi.CanWrite(device,request.TargetToken)&&device.Dpi.Current==request.ExpectedDpi&&(isValMode?(device.Dpi.CanEditValue&&device.Dpi.IsInEditableRange(request.Dpi)):device.Dpi.HasStage(request.Dpi));
+                bool reqAllowed=request.Epoch==wirelessDpiEpoch&&device!=null&&device.Provider==request.Provider&&device.Kind==request.Kind&&device.Dpi!=null&&device.Dpi.CanWrite(device,request.TargetToken)&&device.Dpi.Current==request.ExpectedDpi&&(isValMode?(device.Dpi.CanEditValue&&device.Dpi.IsInEditableRange(request.Dpi)):device.Dpi.HasStage(request.Dpi))
+                    &&(!request.StageIndex.HasValue||request.StageIndex.Value<device.Dpi.Stages.Length&&(isValMode||device.Dpi.Stages[request.StageIndex.Value]==request.Dpi));
                 if(!reqAllowed){
+                    FinishSceneDpi(request,false,null,null);
                     FailWirelessDpi(request,"设备或DPI状态已改变，请重新同步后选择。");continue;
                 }
                 wirelessDpiInFlight=request;genericBusy=1;genericTarget=request.DeviceId;
                 ThreadPool.QueueUserWorkItem(delegate{
                     WirelessSnapshot snapshot;
-                    try {snapshot=Thread.VolatileRead(ref wirelessDpiEpoch)==request.Epoch?genericWorker.SetDpi(request.DeviceId,request.TargetToken,request.Dpi,request.ExpectedDpi,request.Mode,request.StageIndex):new WirelessSnapshot {Error="读取组件已重置，DPI操作已取消。"};}
+                    try {snapshot=Thread.VolatileRead(ref wirelessDpiEpoch)==request.Epoch?genericWorker.SetDpi(request.DeviceId,request.TargetToken,request.Dpi,request.ExpectedDpi,request.Mode,request.StageIndex,delegate{return !disposed&&Thread.VolatileRead(ref wirelessDpiEpoch)==request.Epoch;}):new WirelessSnapshot {Error="读取组件已重置，DPI操作已取消。"};}
                     catch(Exception){snapshot=new WirelessSnapshot {Error="DPI控制结果未确认。",DpiResult=new WirelessDpiResult {DeviceId=request.DeviceId,TargetToken=request.TargetToken,RequestedDpi=request.Dpi,OutcomeUnknown=true,Error="DPI控制结果未确认。"}};}
                     if(disposed)return;
                     try{dispatch.BeginInvoke((MethodInvoker)delegate{
-                        if(disposed)return;genericBusy=0;genericTarget=null;wirelessDpiInFlight=null;
+                        if(disposed)return;genericBusy=0;genericTarget=null;wirelessDpiInFlight=null;bool confirmed=false;
                         if(request.Epoch==wirelessDpiEpoch){
                             lastWirelessDpiResult=snapshot.DpiResult;
-                            ApplyWireless(snapshot,true);
+                            // A refused or unconfirmed write carries no device list: it says something about this
+                            // mouse only and must not wipe the readings of every other device.
+                            if(String.IsNullOrEmpty(snapshot.Error)||snapshot.DpiResult==null)ApplyWireless(snapshot,true);
                             bool stepAdjusted=snapshot.DpiResult!=null&&snapshot.DpiResult.Success&&!snapshot.DpiResult.OutcomeUnknown&&snapshot.DpiResult.Error=="dpi_step_adjusted";
                             if(snapshot.DpiResult==null||!snapshot.DpiResult.Success||snapshot.DpiResult.OutcomeUnknown||(!stepAdjusted&&!String.IsNullOrEmpty(snapshot.Error))){
                                 string error=snapshot.DpiResult==null?snapshot.Error:snapshot.DpiResult.Error;FailWirelessDpi(request,String.IsNullOrEmpty(error)?"DPI操作未确认，请先同步。":error);
-                                if(error!="dpi_device_readonly"&&error!="dpi_out_of_range"){BlockWirelessDpi();genericQueued=true;genericQueuedTarget=null;}
+                                if(snapshot.DpiResult==null||snapshot.DpiResult.OutcomeUnknown){BlockWirelessDpi();genericQueued=true;genericQueuedTarget=null;}
+                                else if(error!="dpi_device_readonly"&&error!="dpi_out_of_range"){
+                                    var refused=FindWirelessDpiDevice(request.DeviceId);if(refused!=null)GenericBatteryWorker.DisableDpi(refused.Dpi);
+                                    genericQueuedTarget=genericQueued&&genericQueuedTarget!=request.DeviceId?null:request.DeviceId;genericQueued=true;
+                                }
                             }else {
+                                confirmed=true;
                                 wirelessDpiFailures.Remove(request.DeviceId);
                                 if(stepAdjusted&&details!=null&&!details.IsDisposed)details.Notice("已对齐至 "+(snapshot.DpiResult.ConfirmedDpi??request.Dpi)+" DPI");
                             }
                         }else{BlockWirelessDpi();genericQueued=true;genericQueuedTarget=null;}
+                        var written=confirmed?FindWirelessDpiDevice(request.DeviceId):null;
+                        FinishSceneDpi(request,confirmed,confirmed?snapshot.DpiResult.ConfirmedDpi:null,written==null||written.Dpi==null?null:written.Dpi.ActiveStageIndex);
                         UpdateIcon();ContinueWirelessQueue();
                     });}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("wireless_dpi","dispatch:"+ex.GetType().Name);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("wireless_dpi","dispatch:"+ex.GetType().Name);}
                 });
@@ -4209,6 +4479,7 @@ namespace AtkBatteryTray {
                         if(result.OperationSucceeded&&!result.OutcomeUnknown&&details!=null&&!details.IsDisposed&&(details.IsVolumeMixerOpen||details.IsInlineAppVolumeOpen)&&!result.AppSessionsLoaded)pendingSessionRead=true;
                     }
                     microphoneTargetInFlight=null;audioTargetInFlight=null;inputTargetInFlight=null;volumeTargetInFlight=null;sessionKeyInFlight=null;sessionVolumeInFlight=null;sessionMuteInFlight=null;audioCheckedUtc=DateTime.UtcNow;
+                    outputCommandInFlight=null;FinishSceneAudio(request,result);
                     int queuedHotkey=pendingAudioHotkeyId;DateTime queuedHotkeyAt=pendingAudioHotkeyAtUtc;
                     if(queuedHotkey!=0) {
                         pendingAudioHotkeyId=0;pendingAudioHotkeyAtUtc=DateTime.MinValue;
@@ -4239,6 +4510,7 @@ namespace AtkBatteryTray {
                             }
                         }
                     }
+                    ContinueSceneAudioRestore();
                     EvaluateHeadsetAutoSwitch();
                     UpdateIcon();RunPendingAudio();
                 });}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("audio_read","dispatch:"+ex.GetType().Name);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("audio_read","dispatch:"+ex.GetType().Name);}
@@ -4475,7 +4747,7 @@ namespace AtkBatteryTray {
             if(disposed||audioBusy!=0)return;
             if(audioNeedsReconcile){if(pendingAudioRefresh||pendingSessionRead){bool wantSessions=pendingSessionRead;pendingAudioRefresh=false;pendingSessionRead=false;var cmd=AudioRequest("read",null);cmd.IncludeSessions=wantSessions;RunAudioOperation(wantSessions?(writeAudioCommand!=null?(Func<AudioReading>)delegate{return writeAudioCommand(cmd);}:readAudio):readAudio,cmd);}return;}
             if(pendingAudioOutput!=null) {
-                string target=pendingAudioOutput;var command=pendingOutputCommand;pendingAudioOutput=null;pendingOutputCommand=null;audioTargetInFlight=target;
+                string target=pendingAudioOutput;var command=pendingOutputCommand;pendingAudioOutput=null;pendingOutputCommand=null;audioTargetInFlight=target;outputCommandInFlight=command;
                 RunAudioOperation(delegate {return writeOutput(target);},command);
             } else if(pendingAudioInput!=null) {
                 string target=pendingAudioInput;var command=pendingInputCommand;pendingAudioInput=null;pendingInputCommand=null;inputTargetInFlight=target;
@@ -4558,7 +4830,7 @@ namespace AtkBatteryTray {
             if(pendingStage==stage||stageInFlight==stage&&pendingStage<0)return;
             dpiActionFailure=null;actionRequestedAt=DateTime.UtcNow;
             int epoch=Thread.VolatileRead(ref nativeEpoch);
-            pendingNativeDpi=new NativeDpiRequest(Dpi,stage,epoch,delegate{return !disposed&&Thread.VolatileRead(ref nativeEpoch)==epoch;});
+            pendingNativeDpi=new NativeDpiRequest(Dpi,stage,epoch,delegate{return !disposed&&DeviceSettings.Current.DpiControlEnabled&&Thread.VolatileRead(ref nativeEpoch)==epoch;});
             pendingStage=stage;RunNext();if(details!=null&&!details.IsDisposed)details.Invalidate();SaveStatus();
         }
         void RunNext() {
@@ -4566,7 +4838,7 @@ namespace AtkBatteryTray {
             int stage=pendingStage,epoch=Thread.VolatileRead(ref nativeEpoch);bool includeBattery=pendingBattery;var request=pendingNativeDpi;
             if(stage>=0){pendingStage=-1;pendingNativeDpi=null;}
             else {pendingRead=false;pendingBattery=false;}
-            busy=1;switching=stage>=0;stageInFlight=stage;
+            busy=1;switching=stage>=0;stageInFlight=stage;nativeDpiInFlight=stage>=0?request:null;
             if(details!=null&&!details.IsDisposed)details.Invalidate();SaveStatus();
             ThreadPool.QueueUserWorkItem(delegate {
                 MouseSnapshot snapshot=null;DpiConfig switched=null;string failure=null;
@@ -4574,13 +4846,16 @@ namespace AtkBatteryTray {
                 if(disposed)return;
                 try {dispatch.BeginInvoke((MethodInvoker)delegate {
                     if(disposed)return;
+                    nativeDpiInFlight=null;
                     if(epoch!=Thread.VolatileRead(ref nativeEpoch)){
+                        FinishSceneDpi(request,false,null,null);
                         discardedNativeResults++;busy=0;switching=false;stageInFlight=-1;nativeNeedsReconcile=true;pendingRead=true;pendingBattery=true;UpdateIcon();RunNext();DrainActivityRefresh();return;
                     }
                     if(stage>=0) {
                         bool matched=switched!=null&&request!=null&&switched.DeviceKey==request.DeviceKey&&switched.ActiveStage==request.Stage&&switched.Stages!=null&&switched.Stages.Count==request.StageCount&&switched.Stages[request.Stage].XDpi==request.XDpi&&switched.Stages[request.Stage].YDpi==request.YDpi&&UiState.Recent(switched.TimestampUtc,DateTime.UtcNow,90);
                         if(matched){Dpi=switched;DpiError=switched.RefreshError??"";completedSwitches++;nativeNeedsReconcile=!String.IsNullOrEmpty(DpiError);}
                         else {DpiError=failure??"DPI switch did not return a verified target result";dpiActionFailure=DpiError;dpiFailureAt=DateTime.UtcNow;nativeNeedsReconcile=true;pendingStage=-1;pendingNativeDpi=null;}
+                        FinishSceneDpi(request,matched,null,stage);
                         pendingRead=true;pendingBattery=true;
                     } else {
                         completedReads++;
@@ -4603,7 +4878,7 @@ namespace AtkBatteryTray {
                             nativeNeedsReconcile=snapshot.Dpi==null||!MouseBattery.ValidDeviceKey(snapshot.Dpi.DeviceKey)||!String.IsNullOrEmpty(DpiError);
                         } else {if(includeBattery){nativeChargeSpikeGuard.MarkOffline();Current=null;ErrorMessage=failure;}DpiError=failure;nativeNeedsReconcile=true;}
                     }
-                    busy=0;switching=false;stageInFlight=-1;lastSyncUtc=DateTime.UtcNow;if(stage<0&&includeBattery)CompleteNativeActivity();UpdateIcon();RunNext();DrainActivityRefresh();
+                    busy=0;switching=false;stageInFlight=-1;lastSyncUtc=DateTime.UtcNow;if(stage<0&&includeBattery)CompleteNativeActivity();ContinueSceneDpiRestore();UpdateIcon();RunNext();DrainActivityRefresh();
                 });}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("native_read","dispatch:"+ex.GetType().Name);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("native_read","dispatch:"+ex.GetType().Name);}
             });
         }
@@ -4623,6 +4898,7 @@ namespace AtkBatteryTray {
             if(genericWorker!=null)genericWorker.CancelShutdown();
             if(persistStatus)AudioBrokerClient.CancelShutdown();
             refresh.Start();
+            if(panelOpen&&details!=null&&!details.IsDisposed&&details.Visible)liveSync.Start();
         }
         protected override void ExitThreadCore() {
             if(persistStatus&&!systemShuttingDown){try{DeviceSettings.FlushLoadedConfiguration();}catch(Exception){SafeDiagnostic.Transition("settings","exit_flush_failed");}}
@@ -4647,8 +4923,12 @@ namespace AtkBatteryTray {
             if(genericWorker!=null)genericWorker.Dispose();
             if(skinWatchdogTimer!=null){skinWatchdogTimer.Stop();skinWatchdogTimer.Dispose();skinWatchdogTimer=null;}
             if(sceneWatchTimer!=null){sceneWatchTimer.Stop();sceneWatchTimer.Dispose();sceneWatchTimer=null;}
-            if(persistStatus&&!systemShuttingDown&&dailySummary.IsDirty){try{fileWriter.Enqueue(dailySummaryPath,dailySummary.EncodeJson());dailySummary.MarkSaved();}catch(Exception ex){SafeDiagnostic.Transition("daily_summary","exit_save:"+ex.GetType().Name);}}
-            if(persistStatus){AudioBrokerClient.Shutdown();if(SkinPluginLauncher.IsRunning())SkinPluginLauncher.SendExit();}fileWriter.Dispose();
+            bool keepHistory=persistStatus&&!clearingHistory&&DeviceSettings.Current.RememberReadings;
+            if(keepHistory&&!systemShuttingDown){try{QueueHistorySaves();}catch(Exception ex){SafeDiagnostic.Transition("history_exit","encode:"+ex.GetType().Name);}}
+            if(persistStatus){AudioBrokerClient.Shutdown();if(SkinPluginLauncher.IsRunning())SkinPluginLauncher.SendExit();}
+            // Flushed before closing: a closed writer no longer retries.
+            bool drained=fileWriter.Flush(2000);fileWriter.Close(drained?2000:0);
+            if(keepHistory)SafeDiagnostic.Transition("history_exit",!drained?"flush_timeout":batteryHistory.IsDirty||dailySummary.IsDirty?"not_saved":"saved");
             if(details!=null)details.Close();var menu=tray.ContextMenuStrip;trayIcons.Dispose();if(menu!=null)menu.Dispose();dispatch.Dispose();base.ExitThreadCore();
         }
     }

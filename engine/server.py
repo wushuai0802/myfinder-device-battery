@@ -1364,7 +1364,7 @@ def dispatch_control(provider, command, device_pack=EMPTY_PACK):
     `outcomeUnknown`, `error`, `confirmedValue` (what the device reports now) and, when it could
     read them, fresh `controls`, `dpi` and `dpi_target`.
     """
-    from hid_guard import control_ops_for, control_write_budget, explicit_user_control_context
+    from hid_guard import ControlValueChanged, control_ops_for, control_write_budget, explicit_user_control_context
     refused = {"success": False, "outcomeUnknown": False, "confirmedValue": None}
     name, op = command.get("provider"), command.get("op")
     handler = getattr(provider, "set_control", None)
@@ -1380,10 +1380,19 @@ def dispatch_control(provider, command, device_pack=EMPTY_PACK):
     allowed_paths = _path_scope(selected)
     if not allowed_paths:
         return dict(refused, error="disconnected")
+    target = command.get("target")
+    expected = command.get("expectedLiveValue")
+    if expected is not None:
+        if type(expected) is not int or op not in ("set_polling_rate", "set_backlight"):
+            return dict(refused, error="control_invalid_value")
+        target = dict(target, expectedLiveValue=expected)
     with _scoped_hidlist(selected, allowed_paths), \
-            explicit_user_control_context(name, allowed_paths=allowed_paths,
+            explicit_user_control_context(name, allowed_paths=allowed_paths, expected_backlight=expected,
                                           max_writes_per_scope=control_write_budget(name), control_op=op):
-        return dict(handler(command.get("target"), op, command.get("value")))
+        try:
+            return dict(handler(target, op, command.get("value")))
+        except ControlValueChanged as changed:
+            return dict(refused, error="control_current_changed", confirmedValue=changed.args[0])
 
 
 def reader_child():
@@ -1453,11 +1462,12 @@ def reader_child():
                             ttl = ttls.get(tag) if isinstance(tag, str) else None
                             if type(ttl) in (int, float) and 0 < ttl <= 300:
                                 _topo.mark_stalled_devices([tag], now=at, cooldown=ttl)
+                paused = _sanitize_skip_idle_ids(command.get("pausedPhysicalIds"))
                 _topo.prune_absent_stalled(current)
                 if physical is not None:
                     if not valid_public_target(physical):
                         raise ValueError("invalid physical target")
-                    selected = physical_topology(current, physical)
+                    selected = [] if physical in paused else physical_topology(current, physical)
                     present = {d["physical_id"] for d in selected}
                     # A partial discovery cannot replace the full topology cache
                     # or evict another receiver's provider/identity instance.
@@ -1467,9 +1477,9 @@ def reader_child():
                 else:
                     # Retry inaccessible descriptors at a bounded rate. Ordinary
                     # polls share one topology and do not enumerate repeatedly.
-                    if current != topology_paths or time.monotonic() - topology_at >= 30:
-                        inventory = discover(current, NATIVE, full=True)
-                        topology_paths, topology_at = current, time.monotonic()
+                    if (current, paused) != topology_paths or time.monotonic() - topology_at >= 30:
+                        inventory = discover(current, NATIVE, full=True, paused_physical_ids=paused)
+                        topology_paths, topology_at = (current, paused), time.monotonic()
                     present = {d["physical_id"] for d in inventory}
                     instances = {k: v for k, v in instances.items() if k[1] in present or k[0] in SYSTEM_PROVIDERS}
                     response = {"inventory": inventory, "stalledDevices": _topo.stalled_device_ids()}
@@ -1478,8 +1488,10 @@ def reader_child():
                 provider = provider_for(name, physical)
                 provider._read_dpi_enabled = command.get("readDpi") is not False
                 if name == "families":
-                    if isinstance(command.get("familyMemory"), dict):
-                        provider.memory.restore(command["familyMemory"])
+                    from families.memory import ReadMemory
+                    provider.memory = ReadMemory()
+                    provider.memory.restore(command.get("familyMemory"))
+                    before = provider.memory.snapshot()
                     provider._force_poll = command.get("force") is True
                 if name in SYSTEM_PROVIDERS:
                     statuses = provider.poll()
@@ -1497,7 +1509,12 @@ def reader_child():
                 if name in READER_DIAGNOSTICS:
                     response["diagnostics"] = reader_diagnostics(provider)
                 if name == "families":
-                    response["familyMemory"] = provider.memory.snapshot()
+                    # The unit this child was asked to read, plus anything it changed. Never an
+                    # untouched copy of another unit: a parallel reader may hold newer evidence.
+                    from families import memory_key
+                    own = "|" + memory_key(physical) if physical else None
+                    response["familyMemory"] = {k: v for k, v in provider.memory.snapshot().items()
+                                                if before.get(k) != v or own and k.endswith(own)}
             elif action == "set_dpi":
                 # Only the selected physical receiver reaches the provider. The
                 # provider revalidates identity/current/stages before one write.
@@ -1568,6 +1585,7 @@ def reader_child():
                             name,
                             allowed_paths=dpi_paths,
                             max_writes_per_scope=write_budget,
+                            allow_profile_edit=name == "logitech" and mode == "value",
                         )
                         if dpi_paths
                         else guard_hid_context(name, allowed_paths=frozenset(), allow_dpi_write=False)
@@ -1778,6 +1796,8 @@ class BatteryEngine:
         self._deferred = set()
         self._ambiguous_providers = set()
         self._bluetooth_empty_polls = 0
+        self.paused_physical_ids = frozenset()
+        self._bluetooth_epoch = self._bluetooth_query_epoch = 0
         self._bluetooth_paths = None
         self._bluetooth_slot = None
         self._wakeup = threading.Event()
@@ -1808,19 +1828,32 @@ class BatteryEngine:
         command = dict(command, devicePack=self.device_pack.document) if self.device_pack.loaded else dict(command)
         command["probeFamilies"] = self.probe_families
         command["readDpi"] = self.read_dpi
+        if command.get("action") == "topology" and self.paused_physical_ids:
+            command["pausedPhysicalIds"] = sorted(self.paused_physical_ids)
         if command.get("provider") == "families":
-            command["familyMemory"] = self.family_memory
+            command["familyMemory"] = self._memory_for(command.get("physicalId"))
         return command
 
     FAMILY_MEMORY_LIMIT = 256   # keeps the snapshot line far below the host's 512 KiB frame cap
 
-    def _merge_family_memory(self, snapshot):
+    def _memory_for(self, physical):
+        if not physical:
+            return dict(self.family_memory)
+        from families import memory_key
+        suffix = "|" + memory_key(physical)
+        return {k: v for k, v in self.family_memory.items() if k.endswith(suffix)}
+
+    def _merge_family_memory(self, snapshot, physical=None):
         if not isinstance(snapshot, dict) or len(snapshot) > 4 * self.FAMILY_MEMORY_LIMIT:
             return
         from families.memory import ReadMemory
         checked = ReadMemory()
         checked.restore(snapshot)               # drops malformed entries
         merged = checked.snapshot()
+        if physical:
+            from families import memory_key
+            suffix = "|" + memory_key(physical)
+            merged = {k: v for k, v in merged.items() if k.endswith(suffix)}
         for key, value in merged.items():
             if key not in self.family_memory and len(self.family_memory) >= self.FAMILY_MEMORY_LIMIT:
                 continue
@@ -2182,6 +2215,12 @@ class BatteryEngine:
             child.close()
             raise
 
+    def _invalidate_bluetooth(self):
+        self._bluetooth_epoch += 1
+        if self._bluetooth_slot is not None:
+            self.children[self._bluetooth_slot].close()
+            self._bluetooth_slot = None
+
     def _collect_bluetooth(self):
         """Harvest a bounded query without waiting or changing its evidence."""
         from isolation import IsolationError
@@ -2189,6 +2228,9 @@ class BatteryEngine:
         if self._bluetooth_slot is None:
             return False
         try:
+            if self._bluetooth_query_epoch != self._bluetooth_epoch:
+                self._invalidate_bluetooth()
+                return False
             result = self.children[self._bluetooth_slot].result()
             if result is None:
                 return False
@@ -2260,8 +2302,12 @@ class BatteryEngine:
                 or not physical or not target or not device.get("online")
                 or dpi.get("canSet") is not True or dpi.get("targetToken") != target_token):
             return finish("stale_target")
+        if public_id(physical) in self.paused_physical_ids:
+            return finish("device_paused")
         if dpi.get("current") != expected_dpi:
             return finish("current_changed")
+        if stage_index is not None and stage_index >= len(dpi.get("stages", [])):
+            return finish("dpi_invalid_value")
         dispatch_value = value
         step_adjusted = False
         if mode == "value":
@@ -2315,10 +2361,16 @@ class BatteryEngine:
             if mode == "value":
                 token_ok = bool(updated and updated.get("targetToken"))
                 value_ok = (type(confirmed) is int and updated is not None
-                            and (updated.get("current") == confirmed or stage_index is not None))
+                            and (confirmed == dispatch_value or provider_adjusted)
+                            and (updated.get("current") == confirmed if stage_index is None
+                                 else stage_index < len(updated["stages"])
+                                 and updated["stages"][stage_index] == confirmed))
             else:
                 token_ok = updated is not None and updated.get("targetToken") == target_token
-                value_ok = updated is not None and updated.get("current") == dispatch_value and confirmed == dispatch_value
+                value_ok = (updated is not None and updated.get("current") == dispatch_value
+                            and confirmed == dispatch_value and (stage_index is None or
+                            (response["dpi"].get("activeStageIndex") == stage_index
+                             and stage_index < len(updated["stages"]) and updated["stages"][stage_index] == confirmed)))
             success = (response.get("success") is True and response.get("outcomeUnknown") is not True
                        and token_ok and value_ok)
             if updated:
@@ -2339,7 +2391,7 @@ class BatteryEngine:
             # require a fresh read before another user-initiated command.
             return finish("outcome_unknown", unknown=True)
 
-    def set_control(self, device_id, target_token, op, value, request_id=0, generation=0):
+    def set_control(self, device_id, target_token, op, value, request_id=0, generation=0, expected_live_value=None):
         """One leased, provider-registered control with read-back, never a retry."""
         self._collect_bluetooth()
         known = value is None or type(value) is int or isinstance(value, str) and len(value) <= 16
@@ -2375,8 +2427,14 @@ class BatteryEngine:
                 or not secrets.compare_digest(lease["token"], target_token)):
             return finish("stale_target")
         from hid_guard import control_ops_for
+        if public_id(physical) in self.paused_physical_ids:
+            return finish("device_paused")
         if op not in control_ops_for(provider):
             return finish("control_unsupported")
+        if expected_live_value is not None and (
+                type(expected_live_value) is not int or op not in ("set_polling_rate", "set_backlight")
+                or controls.get(CONTROL_FIELDS[op][1]) != expected_live_value):
+            return finish("control_current_changed")
         problem = control_request_error(controls, op, value)
         if problem:
             return finish(problem)
@@ -2400,7 +2458,7 @@ class BatteryEngine:
             control_timeout = 25 if op == "persist_onboard_dpi" else 12
             response = self._single_reader(slot, {"action": "set_control", "provider": provider,
                     "physicalId": physical, "inventory": selected, "target": lease["target"],
-                    "op": op, "value": value}, control_timeout)
+                    "op": op, "value": value, "expectedLiveValue": expected_live_value}, control_timeout)
         except Exception:
             # A timeout after dispatch cannot prove whether the command reached the device.
             response = {"outcomeUnknown": True, "error": "outcome_unknown"}
@@ -2666,6 +2724,9 @@ class BatteryEngine:
                     minimum = AIRPODS_BLE_POLL_SECONDS
                 elif name == "phone_link":
                     minimum = PHONE_LINK_POLL_SECONDS
+                if action == "query" and physical and public_id(physical) in self.paused_physical_ids:
+                    pending.remove(item)
+                    continue
                 if action == "query" and not force:
                     if (device_id is None and physical_id is None and physical
                             and public_id(physical) in skip_idle_set):
@@ -2717,6 +2778,7 @@ class BatteryEngine:
                         child.start(self._reader_command(command), budget if action == "query" else min(budget, max(0.01, deadline - time.monotonic())))
                         self._affinity[reader_key] = slot
                         if name == "bluetooth":
+                            self._bluetooth_query_epoch = self._bluetooth_epoch
                             self._bluetooth_slot = slot
                         else:
                             active[slot] = item
@@ -2748,6 +2810,9 @@ class BatteryEngine:
                         if full_round:
                             full_inventory = inventory
                         groups = dict(list(physical_groups(inventory).items())[:MAX_DEVICES])
+                        if self.paused_physical_ids:
+                            groups.update({p: rows for p, rows in self._inventory_groups.items()
+                                           if public_id(p) in self.paused_physical_ids})
                         if physical_id is not None:
                             groups = {key: infos for key, infos in groups.items() if public_id(key) == physical_id}
                         if full_round:
@@ -2853,7 +2918,7 @@ class BatteryEngine:
                             # legacy identity or authorise a cache migration.
                             statuses = [replace(status, legacy_key="") for status in statuses]
                         if name == "families":
-                            self._merge_family_memory(result.get("familyMemory"))
+                            self._merge_family_memory(result.get("familyMemory"), physical)
                         self._accept(reader_key, name, statuses, valid_time(result.get("checkedAtUtc")) or utcnow(), physical,
                                      candidate_count=max(0, min(512, int(result.get("candidateCount", 0)))),
                                      diagnostics=result.get("diagnostics", ()),
@@ -2938,7 +3003,11 @@ class BatteryEngine:
             self.read_dpi = bool(read_dpi)
         if not self.read_dpi:
             self._drop_device_controls()
-        self._collect_bluetooth()
+        if check_bluetooth and self._bluetooth_slot is not None:
+            # Device change invalidates the old search even if no MAC was known yet.
+            self._invalidate_bluetooth()
+        else:
+            self._collect_bluetooth()
         if self._direct or self.package_smoke:
             snap = self._snapshot(request_id, generation)
             snap["hotplug"] = {"removed": 0, "added": 0, "bluetoothRemoved": 0}
@@ -2977,9 +3046,21 @@ class BatteryEngine:
             phys for dev_id, phys in self.physical_by_id.items()
             if phys and self.provider_by_id.get(dev_id) not in SYSTEM_PROVIDERS
         }
+        groups.update({p: rows for p, rows in self._inventory_groups.items()
+                       if public_id(p) in self.paused_physical_ids})
         present_physicals = set(groups)
         removed_physicals = prev_physicals - present_physicals
         added_physicals = present_physicals - prev_physicals
+        from topology import collection_fingerprint
+        changed = {key for key in present_physicals.intersection(self._inventory_groups)
+                   if collection_fingerprint(groups[key]) != collection_fingerprint(self._inventory_groups[key])}
+        for device_id, physical in self.physical_by_id.items():
+            if physical in changed:
+                self.dpi_targets.pop(device_id, None)
+                self._control_targets.pop(device_id, None)
+                self._evidence_update(device_id, dpi=None, controls=None)
+        added_physicals.update(changed)
+        added_physicals = {p for p in added_physicals if public_id(p) not in self.paused_physical_ids}
         self._inventory_groups = dict(groups)
         if removed_physicals or added_physicals:
             self.idle_misses.clear()
@@ -3043,6 +3124,7 @@ class BatteryEngine:
                             # clear poll cooldown so WinRT verifies promptly on next poll.
                             self.last_poll.pop("bluetooth", None)
                     if bt_removed_ids:
+                        self._invalidate_bluetooth()
                         self._evict_device_ids(bt_removed_ids)
                         # Clear Bluetooth cooldown so a reconnected device is picked up
                         # on the next poll instead of waiting out the 60-300s interval.
@@ -3129,7 +3211,7 @@ class BatteryEngine:
                             raise IsolationError("invalid_response")
                         statuses = [DeviceStatus(**value) for value in raw]
                         if name == "families":
-                            self._merge_family_memory(result.get("familyMemory"))
+                            self._merge_family_memory(result.get("familyMemory"), physical)
                         self._accept(reader_key, name, statuses, valid_time(result.get("checkedAtUtc")) or utcnow(), physical,
                                      candidate_count=max(0, min(512, int(result.get("candidateCount", 0)))),
                                      diagnostics=result.get("diagnostics", ()),
@@ -3223,6 +3305,7 @@ def main():
                         or "physicalId" in command and (physical is None or "deviceId" in command or action != "poll")):
                     continue
                 emit = lambda result: print(json.dumps(result, ensure_ascii=True), flush=True)
+                engine.paused_physical_ids = _sanitize_skip_idle_ids(command.get("pausedPhysicalIds"))
                 if action == "ready":
                     # Explicit startup probe; does not enumerate/open hardware.
                     result = engine._snapshot(request_id, generation)
@@ -3233,7 +3316,7 @@ def main():
                                             stage_index=command.get("stageIndex"))
                 elif action == "set_control":
                     result = engine.set_control(target, command.get("targetToken"), command.get("op"),
-                                                command.get("value"), request_id, generation)
+                                                command.get("value"), request_id, generation, command.get("expectedLiveValue"))
                 elif action == "hotplug_sync":
                     raw_read_dpi = command.get("readDpi")
                     raw_check_bt = command.get("checkBluetooth")

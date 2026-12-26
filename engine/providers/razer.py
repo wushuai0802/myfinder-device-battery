@@ -251,7 +251,7 @@ def _capture_dpi(dev, info, tid: int, skip_table: bool = False):
     else:
         stages = _quick_stages(current)
     target.update(stages=list(stages), stageSource=source)
-    return dpi_view(target, current, stages, source, can_edit_value=True), target, table_status
+    return dpi_view(target, current, stages, source, can_edit_value=source == "quick"), target, table_status
 
 
 def set_device_dpi(inventory, target, value, expected_dpi, target_token,
@@ -292,6 +292,9 @@ def _set_classic_dpi(inventory, target, value, expected_dpi, target_token,
             return result("dpi_invalid_value")
         if type(value) is not int or type(expected_dpi) is not int or not DPI_MIN <= expected_dpi <= DPI_MAX:
             return result("dpi_invalid_value")
+        # Classic writes select a sensor value. They cannot address a table slot.
+        if stage_index is not None:
+            return result("dpi_device_readonly")
         offered = target.get("stages")
         step_adjusted = False
         aligned = value
@@ -344,7 +347,7 @@ def _set_classic_dpi(inventory, target, value, expected_dpi, target_token,
                 return result("dpi_device_readonly" if mode == "value" else "dpi_write_rejected")
             return result("dpi_readback_mismatch", unknown=True)
         stages = (_quick_stages(aligned) if fresh["stageSource"] == "quick" else fresh["stages"])
-        view = dpi_view(fresh, aligned, stages, fresh["stageSource"], can_edit_value=True)
+        view = dpi_view(fresh, aligned, stages, fresh["stageSource"], can_edit_value=fresh["stageSource"] == "quick")
         return result("dpi_step_adjusted" if step_adjusted else None, success=True)
     except Exception:
         return result("dpi_readback_unconfirmed" if attempted else "dpi_read_failed", unknown=attempted)
@@ -457,7 +460,7 @@ def set_control(inventory, target, op, value):
         dev = hid_guard.open_device("razer", allowed_paths=(matches[0]["path"],), allow_dpi_write=True)
         dev.open_path(matches[0]["path"])
         return razer_v4.change_rate(value, rates, lambda: read_polling_rate(dev, tid, pid)[1],
-                                    lambda: _write_polling_rate(dev, tid, pid, value))
+                                    lambda: _write_polling_rate(dev, tid, pid, value), target.get("expectedLiveValue"))
     except (OSError, ValueError):
         return fail("control_read_failed")
     finally:

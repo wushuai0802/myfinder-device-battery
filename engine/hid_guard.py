@@ -36,6 +36,10 @@ except ImportError:  # pragma: no cover
 _LOG = logging.getLogger("halo_battery")
 
 
+class ControlValueChanged(Exception):
+    """The pre-write read no longer matches a queued automatic control."""
+
+
 class HidWriteBlockedError(PermissionError):
     """Raised when GuardedHidDevice blocks an unauthorized HID open or write."""
 
@@ -188,6 +192,8 @@ class WritePolicy:
     max_writes_per_scope: Optional[int] = None
     tier: WriteTier = WriteTier.TIER_1_BATTERY_QUERY
     explicit_user_control: bool = False
+    allow_profile_edit: bool = False
+    expected_backlight: Optional[int] = None
     control_op: str = ""         # the one set_control operation this lane was opened for
 
 
@@ -427,7 +433,7 @@ _HIDPP_READS = MappingProxyType({
 _HIDPP_DPI_WRITES = MappingProxyType({
     0x2201: frozenset((3,)),
     0x2202: frozenset((6,)),
-    0x8100: frozenset((3, 6, 7, 8, 11, 12)),
+    0x8100: frozenset((11, 12)),
 })
 # What each set_control operation adds to the reads.
 _HIDPP_CONTROL_WRITES = MappingProxyType({
@@ -485,9 +491,8 @@ class _HidppFeatureMap:
             return None                      # registers and root: the frame checks decide
         feature = self._features.get((frame[1], frame[2]))
         if feature is None:
-            # Only a named control operation needs proof here; the poll and DPI frame checks
-            # already limit what a request without a lookup on this handle can do.
-            return "HID++ control request to a feature that was not looked up" if policy.control_op else None
+            # Do not let an unnegotiated index bypass the profile write restrictions.
+            return "HID++ control request to a feature that was not looked up" if policy.explicit_user_control else None
         function = frame[3] >> 4
         if function in _HIDPP_READS[feature]:
             return None
@@ -495,10 +500,12 @@ class _HidppFeatureMap:
             return "HID++ onboard directory sector 0 write permanently forbidden"
         if policy.explicit_user_control:
             writes = _HIDPP_CONTROL_WRITES.get(policy.control_op, {}) if policy.control_op else _HIDPP_DPI_WRITES
+            if policy.allow_profile_edit and not policy.control_op and feature == 0x8100:
+                writes = _HIDPP_CONTROL_WRITES["persist_onboard_dpi"]
             if function in writes.get(feature, ()):
                 if feature == 0x8100 and function == 1 and frame[4] not in (1, 2):
                     return "HID++ onboard mode must be 1 (onboard) or 2 (host)"
-                if (policy.control_op and feature == 0x8100 and function == 6
+                if (feature == 0x8100 and function == 6
                         and not (frame[4] == 0 and 1 <= frame[5] <= 5)):
                     return "HID++ control may only write profile sectors 1..5"
                 return None
@@ -809,7 +816,28 @@ class ProviderWriteCapability:
 
 
 def _mchose_poll_feature_validator(frame: bytes) -> Optional[str]:
-    return _mchose_feature_validator(frame, False)
+    from providers.mchose import POLL_FEATURE_FRAMES
+    return None if frame in POLL_FEATURE_FRAMES else "not a MCHOSE poll feature query"
+
+
+def _mchose_poll_output(frame: bytes) -> Optional[str]:
+    from providers import mchose
+    if frame not in (mchose.G7_REQUEST, mchose.G7_FREQ_C_REQUEST,
+                     mchose.EWEADN_FREQ_A_REQUEST, mchose.make_v3_request()):
+        return "not a MCHOSE poll output query"
+    return None
+
+
+def _razer_dpi_feature(frame: bytes) -> Optional[str]:
+    if len(frame) != 91 or frame[0] or frame[6] > 80:
+        return "invalid Razer report length"
+    if frame[7:9] == b"\x04\x06":
+        from providers.razer_v4 import valid_stage_table
+        size = frame[6]
+        if (frame[9] != 1 or any(frame[9 + size:89])
+                or not valid_stage_table(frame[9:9 + size])):
+            return "invalid Razer V4 stage table"
+    return None
 
 
 def _aula_sc580_feature(frame: bytes) -> Optional[str]:
@@ -1158,6 +1186,7 @@ def _unbound_family(frame: bytes) -> str:
 _POLL_CHECKS = {
     "aula_f87v2c": (_aula_f87v2c_poll, None),
     "logitech": (_logitech_poll, None),
+    "mchose": (_mchose_poll_output, _mchose_poll_feature_validator),
     "pulsar": (_pulsar_poll, None),
     "razer": (_razer_poll_output, _razer_poll_feature),
     "families": (_unbound_family, _unbound_family),
@@ -1215,6 +1244,8 @@ def policy_for(
     feature_validator = capability.feature_validator
     if not control and name in _POLL_CHECKS:
         write_validator, feature_validator = _POLL_CHECKS[name]
+    if control and name == "razer":
+        feature_validator = _razer_dpi_feature
     if control and name == "mchose":
         feature_validator = lambda frame: _mchose_feature_validator(frame, True)
     if control and name == "valkyrie":
@@ -1254,7 +1285,7 @@ class _WriteBudgetCounter:
 class GuardedHidDevice:
     """Explicit-whitelist proxy around a hidapi device enforcing WritePolicy."""
 
-    __slots__ = ("_inner", "_policy", "_budget", "blocked_events", "_opened_path", "_hidpp")
+    __slots__ = ("_inner", "_policy", "_budget", "blocked_events", "_opened_path", "_hidpp", "_backlight")
 
     def __init__(
         self,
@@ -1269,6 +1300,7 @@ class GuardedHidDevice:
         self._budget = budget_counter if budget_counter is not None else _WriteBudgetCounter()
         self.blocked_events: Deque[str] = deque(maxlen=64)
         self._opened_path = _snapshot_path(opened_path) if opened_path is not None else None
+        self._backlight = None
         self._hidpp = _HidppFeatureMap() if policy.provider == "logitech" else None
 
     def _block(self, reason: str) -> None:
@@ -1365,6 +1397,10 @@ class GuardedHidDevice:
             reason = self._policy.write_validator(frame)
             if reason:
                 self._block(reason)
+        if self._policy.expected_backlight is not None and frame[2] == 0x23:
+            if self._backlight != self._policy.expected_backlight:
+                raise ControlValueChanged(self._backlight)
+            self._backlight = None
         if self._hidpp is not None:
             reason = self._hidpp.check(frame, self._policy)
             if reason:
@@ -1405,6 +1441,10 @@ class GuardedHidDevice:
 
     def read(self, *args, **kwargs):
         reply = self._inner.read(*args, **kwargs)
+        # AULA HFD backlight read: the 16-byte block starts at 8, level at offset 9.
+        if (self._policy.expected_backlight is not None and reply and len(reply) == 32
+                and bytes(reply[:2]) == b"\x55\x13" and reply[2] >= 16 and reply[3] == reply[4] == 0):
+            self._backlight = reply[17]
         if self._hidpp is not None and reply:
             self._hidpp.received(reply)
         return reply
@@ -1650,6 +1690,8 @@ def explicit_user_control_context(
     feature_validator: Optional[FrameCheck] = None,
     strict: bool = False,
     control_op: str = "",
+    allow_profile_edit: bool = False,
+    expected_backlight: Optional[int] = None,
 ):
     """Tier-2 explicit user-control write lane, physically isolated from background poll.
 
@@ -1690,6 +1732,8 @@ def explicit_user_control_context(
         )
     pol = replace(
         base,
+        allow_profile_edit=provider == "logitech" and allow_profile_edit is True,
+        expected_backlight=expected_backlight if provider == "aula_f87v2c" and control_op == "set_backlight" else None,
         write_validator=_chain_validators(base.write_validator, write_validator),
         feature_validator=_chain_validators(base.feature_validator, feature_validator),
     )

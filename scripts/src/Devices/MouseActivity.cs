@@ -77,18 +77,21 @@ namespace AtkBatteryTray {
         readonly bool includeKeyboard;
         ActivityWindow window;
         long epoch;
-        long rawInputMessages,mousePackets,keyboardPackets,headerReadFailures,resolvedSourceCount,unresolvedSourceCount;
+        long rawInputMessages,mousePackets,keyboardPackets,unresolvedKeyboardPackets,headerReadFailures,resolvedSourceCount,unresolvedSourceCount;
         bool disposed,resolverRunning,registered;
         internal bool Registered {get{lock(gate)return registered&&!disposed;}}
         internal long RawInputMessages {get{return Interlocked.Read(ref rawInputMessages);}}
         internal long MousePackets {get{return Interlocked.Read(ref mousePackets);}}
         internal long KeyboardPackets {get{return Interlocked.Read(ref keyboardPackets);}}
+        // Keyboard packets whose source is still unknown after resolution. Built-in and virtual keyboards are known
+        // not to be wireless and are left out, so this is the only count that may stand in for a wireless keyboard.
+        internal long UnresolvedKeyboardPackets {get{return Interlocked.Read(ref unresolvedKeyboardPackets);}}
         internal long HeaderReadFailures {get{return Interlocked.Read(ref headerReadFailures);}}
         internal long ResolvedSourceCount {get{return Interlocked.Read(ref resolvedSourceCount);}}
         internal long UnresolvedSourceCount {get{return Interlocked.Read(ref unresolvedSourceCount);}}
         sealed class HandleEntry {
             internal readonly IntPtr Handle;internal readonly long Epoch;internal readonly uint InputType;
-            internal MouseActivitySource Source;internal PhysicalEntry Physical;
+            internal MouseActivitySource Source;internal PhysicalEntry Physical;internal bool UnknownKeyboard;
             internal HandleEntry(IntPtr handle,long epoch,uint inputType){Handle=handle;Epoch=epoch;InputType=inputType;}
         }
         sealed class PhysicalEntry {
@@ -151,6 +154,7 @@ namespace AtkBatteryTray {
                     entry=new HandleEntry(device,epoch,inputType);handles.Add(device,entry);unresolved.Enqueue(entry);
                     if(!resolverRunning){resolverRunning=true;startResolver=true;}
                 }else if(entry.Physical!=null)notification=Prepare(entry.Physical);
+                else if(entry.UnknownKeyboard)Interlocked.Increment(ref unresolvedKeyboardPackets);
             }
             if(startResolver) {
                 try{queueWork(resolveLoop);}
@@ -175,11 +179,13 @@ namespace AtkBatteryTray {
                 MouseActivitySource source=null;try{source=native.Resolve(entry.Handle);}catch(Exception ex){AtkBattery.SafeDiagnostic.Transition("mouse_activity","resolve:"+ex.GetType().Name);}
                 if(source!=null)source=source.WithKind(entry.InputType==1?"keyboard":"mouse");
                 if(source==null)Interlocked.Increment(ref unresolvedSourceCount);else Interlocked.Increment(ref resolvedSourceCount);
+                bool unknownKeyboard=source==null&&entry.InputType==1&&!IsUnrelatedKeyboard(entry.Handle);
                 Action notification=null;
                 lock(gate) {
                     HandleEntry current;
                     if(disposed||entry.Epoch!=epoch||!handles.TryGetValue(entry.Handle,out current)||!Object.ReferenceEquals(entry,current))continue;
-                    entry.Source=source;if(source==null)continue;
+                    entry.Source=source;
+                    if(source==null){if(unknownKeyboard){entry.UnknownKeyboard=true;Interlocked.Increment(ref unresolvedKeyboardPackets);}continue;}
                     string groupKey=source.PhysicalId+":"+source.Kind;
                     PhysicalEntry group;
                     if(!physical.TryGetValue(groupKey,out group)){group=new PhysicalEntry(this,groupKey,source,epoch);physical.Add(groupKey,group);}
@@ -188,6 +194,11 @@ namespace AtkBatteryTray {
                 }
                 if(notification!=null)Post(notification);
             }
+        }
+        bool IsUnrelatedKeyboard(IntPtr device){
+            var system=native as MouseActivityNative;
+            try{return system!=null&&MouseActivityNative.IsUnrelatedKeyboardPath(system.DevicePath(device));}
+            catch(Exception ex){AtkBattery.SafeDiagnostic.Transition("mouse_activity","built_in:"+ex.GetType().Name);return false;}
         }
         void Deliver(PhysicalEntry entry) {
             MouseActivitySource source;
@@ -290,13 +301,21 @@ namespace AtkBatteryTray {
                 type=(uint)Marshal.ReadInt32(header);device=Marshal.ReadIntPtr(header,8);return true;
             }
         }
-        public MouseActivitySource Resolve(IntPtr device) {
+        internal string DevicePath(IntPtr device) {
             if(device==IntPtr.Zero)return null;uint count=0;
             if(GetRawInputDeviceInfoW(device,DeviceNameCommand,IntPtr.Zero,ref count)==UInt32.MaxValue||count<1||count>32768)return null;
             var path=new StringBuilder((int)count+1);uint capacity=(uint)path.Capacity;
             if(GetRawInputDeviceInfoW(device,DeviceNameCommand,path,ref capacity)==UInt32.MaxValue||capacity>path.Capacity)return null;
-            string name=path.ToString();if(name.StartsWith(@"\??\",StringComparison.Ordinal))name=@"\\?\"+name.Substring(4);
-            if(!name.StartsWith(@"\\?\HID#",StringComparison.OrdinalIgnoreCase))return null;
+            string name=path.ToString();return name.StartsWith(@"\??\",StringComparison.Ordinal)?@"\\?\"+name.Substring(4):name;
+        }
+        // Built-in (PS/2, I2C, converted) and virtual keyboards have no USB parent either, but they are known
+        // not to be wireless. USB and Bluetooth HID paths stay candidates.
+        internal static bool IsUnrelatedKeyboardPath(string path){
+            return path!=null&&Regex.IsMatch(path,@"\A\\[\\?]\?\\(?:ACPI#|ROOT#|HID#(?!VID_|\{00001124-|\{00001812-))",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant);
+        }
+        public MouseActivitySource Resolve(IntPtr device) {
+            string name=DevicePath(device);
+            if(name==null||!name.StartsWith(@"\\?\HID#",StringComparison.OrdinalIgnoreCase))return null;
             string parent=UsbParent(name);return parent==null?null:MouseActivitySource.FromUsbParent(name,parent);
         }
         static string UsbParent(string path) {

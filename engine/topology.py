@@ -104,6 +104,14 @@ def enrich(inventory, excluded=()):
     return out
 
 
+def collection_fingerprint(infos):
+    """Order-independent, including report IDs as well as maximum lengths."""
+    fields = ("path", "vendor_id", "product_id", "interface_number", "usage_page", "usage")
+    return frozenset(tuple(info.get(k) for k in fields) + tuple(
+        (info.get(kind + "_report_length"), tuple(sorted((info.get(kind + "_report_sizes") or {}).items())))
+        for kind in ("feature", "output", "input")) for info in infos)
+
+
 def physical_groups(inventory):
     groups = {}
     for info in inventory:
@@ -470,7 +478,7 @@ def _single_id_windows_feature_proof(hid, data, caps, report_id, length):
     return {str(report_id): length}
 
 
-def discover(paths, excluded=(), *, full=False):
+def discover(paths, excluded=(), *, full=False, paused_physical_ids=()):
     """Serialized descriptor discovery with native paths excluded BEFORE open.
 
     hidapi's global enumeration opens every HID collection, even when its
@@ -522,6 +530,12 @@ def discover(paths, excluded=(), *, full=False):
         getattr(hid, getter).restype = c.c_ubyte
     inventory = []
     for path in selected_paths:
+        if paused_physical_ids:
+            # PnP parent resolution uses SetupAPI only, before cache eviction or CreateFile.
+            import hashlib
+            physical = physical_instance({"path": path})
+            if "device-" + hashlib.sha256(physical.encode("utf-8")).hexdigest()[:24] in paused_physical_ids:
+                continue
         vp = _path_vid_pid(path)
         if vp is not None and vp in excluded:
             with _state_lock:
@@ -668,6 +682,12 @@ def discover(paths, excluded=(), *, full=False):
                     and max(sizes.values()) == caps.feature)
             if (attrs.vendor, attrs.product) == (0x3837, 0x100C):
                 info["a5v2_descriptor_complete"] = bool(caps_complete and info["usage_page"] and info["usage"])
+            if (caps_complete and attrs.vendor == 0x3434 and attrs.product in (0xD028, 0xD048)
+                    and info["interface_number"] == 4 and caps.page >= 0xFF00):
+                # Recorded even when it does not fit, so the provider can tell "probed and wrong" from "not probed".
+                from battery_hid import byte_report_sizes
+                info.update(feature_report_length=caps.feature, feature_report_sizes=(
+                    byte_report_sizes(hid, data, caps, 2, allow_fixed_usage=True) or {}) if caps.feature == 64 else {})
             if (caps_complete
                     and (attrs.vendor, attrs.product) in ((0x3434, 0xD028), (0x3434, 0xD029), (0x3434, 0xD048), (0x3434, 0xD060))
                     and (caps.page, caps.usage) == (0xFFC1, 0x0001)):

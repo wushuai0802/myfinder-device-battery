@@ -805,6 +805,13 @@ class OnboardDpiTests(unittest.TestCase):
 
             class _Ch:
                 def __init__(self, _s, _l):
+                    self.long = self
+                    self.reset_error()
+
+                def remaining_writes(self):
+                    return state.get("budget", 60)
+
+                def reset_error(self):
                     self.error = False
                     self.error_code = 0
                     self.last_reply_length = 0
@@ -881,6 +888,11 @@ class OnboardDpiTests(unittest.TestCase):
 
         ch_sparse, st_sparse = make_channel(sparse_sector, 800, 2)
         with patch.object(L, "_Channel", ch_sparse):
+            st_sparse["budget"] = 33
+            short = L.set_device_dpi(self.inventory, target_ob, 1200, 800, tok_ob, mode="value", stage_index=1)
+            self.assertEqual(short["error"], "control_budget_exceeded")
+            self.assertIsNone(st_sparse["write_buf"])
+            st_sparse["budget"] = 60
             # Out-of-bounds stage_index against 3 active stages is rejected without flash write
             res_oob = L.set_device_dpi(self.inventory, target_ob, 1200, 800, tok_ob, mode="value", stage_index=3)
             self.assertEqual(res_oob["error"], "dpi_invalid_value")
@@ -904,7 +916,7 @@ class OnboardDpiTests(unittest.TestCase):
         with patch.object(L, "_Channel", ch_edit):
             view = L._dpi_view(target_ob, 1600, [800, 1600, 2000], can_set=True,
                                stages=[v for v in L.parse_onboard_dpi(dup_sector, 7)[0] if v], source="onboard")
-            self.assertEqual(view["stages"], [800, 1600])
+            self.assertEqual(view["stages"], [800, 800, 1600])
             displayed = view["stages"].index(1600)
             out_of_view = L.set_device_dpi(self.inventory, target_ob, 2000, 1600, tok_ob,
                                            mode="value", stage_index=len(view["stages"]))

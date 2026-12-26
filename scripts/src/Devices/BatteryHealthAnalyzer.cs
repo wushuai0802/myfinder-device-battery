@@ -41,8 +41,11 @@ namespace AtkBatteryTray {
         readonly object gate = new object();
         readonly Dictionary<string, List<DailyBatteryRecord>> data = new Dictionary<string, List<DailyBatteryRecord>>(StringComparer.Ordinal);
         bool dirty;
+        int version;
 
+        void MarkDirtyLocked() { dirty = true; version++; }
         internal bool IsDirty { get { lock (gate) return dirty; } }
+        internal int Version { get { lock (gate) return version; } }
 
         internal void RecordSample(string deviceId, int percent, bool charging, DateTime utcNow) {
             string key = BatteryHistoryStore.NormalizeKey(deviceId);
@@ -81,7 +84,7 @@ namespace AtkBatteryTray {
                     days.Add(rec);
                     days.Sort(delegate(DailyBatteryRecord a, DailyBatteryRecord b) { return String.CompareOrdinal(a.DateKey, b.DateKey); });
                     while (days.Count > MaxDaysPerDevice) days.RemoveAt(0);
-                    dirty = true;
+                    MarkDirtyLocked();
                     return;
                 }
                 if (percent < rec.MinPercent) rec.MinPercent = percent;
@@ -94,7 +97,7 @@ namespace AtkBatteryTray {
                 rec.LastPercent = percent;
                 rec.LastCharging = charging;
                 rec.Samples++;
-                dirty = true;
+                MarkDirtyLocked();
             }
         }
 
@@ -138,7 +141,8 @@ namespace AtkBatteryTray {
             }
         }
 
-        internal void MarkSaved() { lock (gate) dirty = false; }
+        // Clears the dirty flag only when nothing changed since that version was encoded.
+        internal void MarkSaved(int savedVersion) { lock (gate) { if (version == savedVersion) dirty = false; } }
 
         internal void LoadFromFile(string path) {
             if (String.IsNullOrWhiteSpace(path) || !File.Exists(path)) return;
@@ -176,7 +180,7 @@ namespace AtkBatteryTray {
         }
 
         internal void Clear() {
-            lock (gate) { data.Clear(); dirty = true; }
+            lock (gate) { data.Clear(); MarkDirtyLocked(); }
         }
     }
 

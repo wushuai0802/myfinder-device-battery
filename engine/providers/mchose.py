@@ -848,6 +848,17 @@ def make_a5_dpi_request(length: int, page: int, command: int, data: Tuple[int, .
     return head + [0x00] * (65 - len(head))
 
 
+# Byte-exact poll frames. Neither malformed reads nor a stage write can match.
+POLL_FEATURE_FRAMES = frozenset([
+    make_short_status_request(21), make_short_status_request(65),
+    make_request(V2_CMD_CONFIG, LONG_REPORT, LONG_LEN), bytes(make_a5_request()),
+    bytes(make_a5_dpi_request(1, A5_PAGE, A5_CMD_ACTIVE_PROFILE)),
+] + [bytes(make_a5_dpi_request(length, A5_PAGE_DPI, cmd, data))
+     for profile in range(1, 4)
+     for length, cmd, data in ((10, A5_CMD_READ_STAGES, (profile, A5_MAX_STAGES)),
+                               (2, A5_CMD_READ_ACTIVE_STAGE, (profile,)))])
+
+
 def parse_a5_dpi_reply(resp, page: int, command: int) -> Optional[bytes]:
     if not resp or len(resp) < 8:
         return None

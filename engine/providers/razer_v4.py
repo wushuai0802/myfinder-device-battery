@@ -167,6 +167,8 @@ def _command(device, cls, cid, size, args=b"", resend=True):
     """One exchange -> (status, reply args). Foreign packets (e.g. Synapse lighting frames)
     are skipped. A request is only sent again for reads, never for a write.
     status None: I/O failure; 0x100: only foreign packets came back."""
+    if (cls, cid) == DPI_WRITE and (size != len(args) or not valid_stage_table(args) or args[0] != DPI_STORE):
+        raise ValueError("dpi_invalid_stages")
     request = b"\x00" + _frame(cls, cid, size, bytes(args))
     sends, foreign = 1, 0
     if not _write_ok(device.send_feature_report(request), 91):
@@ -195,8 +197,22 @@ def _command(device, cls, cid, size, args=b"", resend=True):
             continue
         if body[0] != _OK:
             return body[0], None
-        return _OK, bytes(body[8:8 + min(body[5], 80)])
+        if body[5] > 80:
+            return None, None
+        return _OK, bytes(body[8:8 + body[5]])
     return 0x100, None
+
+
+def valid_stage_table(args):
+    if len(args) < STAGE_OFFSET or not 1 <= args[2] <= MAX_STAGES:
+        return False
+    if len(args) != STAGE_OFFSET + args[2] * STAGE_LENGTH or not 1 <= args[1] <= args[2]:
+        return False
+    for i in range(args[2]):
+        off = STAGE_OFFSET + i * STAGE_LENGTH
+        if args[off] != i or any(int.from_bytes(args[j:j + 2], "big") < 50 for j in (off + 1, off + 3)):
+            return False
+    return True
 
 
 def read_dpi_state(device):
@@ -204,16 +220,16 @@ def read_dpi_state(device):
     status, args = _command(device, *DPI_READ)
     if status != _OK or args is None or len(args) < STAGE_OFFSET:
         return None
-    count = min(args[2], MAX_STAGES)
+    count = args[2]
+    if not 1 <= count <= MAX_STAGES:
+        return None
     end = STAGE_OFFSET + count * STAGE_LENGTH
-    if count < 1 or len(args) < end or not 1 <= args[1] <= count:
+    if len(args) not in (end, DPI_READ[2]) or not valid_stage_table(args[:end]):
         return None
     axes = []
     for index in range(count):
         o = STAGE_OFFSET + index * STAGE_LENGTH
         axes.append(((args[o + 1] << 8) | args[o + 2], (args[o + 3] << 8) | args[o + 4]))
-    if any(not 50 <= v <= 65535 for pair in axes for v in pair):
-        return None
     return {"axes": axes, "active": args[1] - 1, "raw": bytes(args[:end])}
 
 
@@ -285,11 +301,13 @@ def control_result(op, value, error=None, confirmed=None, unknown=False):
             "checkedAtUtc": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")}
 
 
-def change_rate(value, rates, read, write):
+def change_rate(value, rates, read, write, expected=None):
     """Read, write once, read back. ``read`` -> Hz or None; ``write`` -> reply status or None."""
     before = read()
     if before not in rates:
         return control_result(SET_POLLING_RATE, value, "control_read_failed")
+    if expected is not None and before != expected:
+        return control_result(SET_POLLING_RATE, value, "control_current_changed", confirmed=before)
     if before == value:
         return control_result(SET_POLLING_RATE, value, confirmed=before)
     try:
@@ -340,7 +358,7 @@ def set_polling_rate(inventory, target, value):
         device = hid_guard.open_device("razer", allowed_paths=(target["path"],), allow_dpi_write=True)
         device.open_path(target["path"])
         return change_rate(value, rates, lambda: read_polling_rate(device),
-                           lambda: _write_polling_rate(device, value))
+                           lambda: _write_polling_rate(device, value), target.get("expectedLiveValue"))
     except (OSError, ValueError):
         return control_result(SET_POLLING_RATE, value, "control_read_failed")
     finally:

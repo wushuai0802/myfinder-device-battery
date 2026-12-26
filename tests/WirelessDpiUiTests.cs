@@ -360,11 +360,12 @@ static class WirelessDpiUiTests {
         string now=DateTime.UtcNow.ToString("o");
         return "{\"id\":"+Q(id)+",\"physicalId\":"+Q(physical)+",\"name\":\"Fixture Pro\",\"kind\":\"mouse\",\"provider\":\"logitech\",\"transport\":\"USB / 2.4G\",\"percent\":"+percent+",\"charging\":"+(charging?"true":"false")+",\"fresh\":true,\"online\":true,\"sourceQuality\":\"device\",\"connectionState\":\"connected\",\"confirmedAtUtc\":"+Q(now)+extra+(controls==null?"":",\"controls\":"+controls)+"}";
     }
-    static string ControlFrame(string devices,long request=1,int generation=1,string result=null){return "{\"schema\":2,\"requestId\":"+request+",\"generation\":"+generation+",\"complete\":true,\"devices\":["+devices+"],\"health\":[],\"errors\":[]"+(result==null?"":",\"controlResult\":"+result)+"}";}
+    static string ControlFrame(string devices,long request=1,int generation=1,string result=null,string dpiResult=null){return "{\"schema\":2,\"requestId\":"+request+",\"generation\":"+generation+",\"complete\":true,\"devices\":["+devices+"],\"health\":[],\"errors\":[]"+(result==null?"":",\"controlResult\":"+result)+(dpiResult==null?"":",\"dpiResult\":"+dpiResult)+"}";}
+    static string DpiJson(int current,string stages,string token,string stamp){return ",\"dpi\":{\"supported\":true,\"canSet\":true,\"canEditValue\":false,\"current\":"+current+",\"stages\":["+stages+"],\"stageSource\":\"onboard\",\"checkedAtUtc\":"+Q(stamp)+",\"targetToken\":"+Q(token)+",\"error\":null}";}
     static WirelessDevice ParseControls(string controls,string extra=""){return GenericBatteryWorker.Parse(ControlFrame(ControlDevice(CtlA,PhysShared,controls,15,false,extra))).Devices[0];}
     static string Match(string json,string pattern){return System.Text.RegularExpressions.Regex.Match(json,pattern).Groups[1].Value;}
     static void FakeControlWorker() {
-        string folder=Directory.GetParent(AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)).FullName,mode=Path.GetFileName(folder);int hz=4000,backlight=3;
+        string folder=Directory.GetParent(AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)).FullName,mode=Path.GetFileName(folder);int hz=4000,backlight=3,dpiA=800,dpiC=1200;
         string state=Path.Combine(folder,"state.txt");
         using(var input=new StreamReader(Console.OpenStandardInput(),System.Text.Encoding.UTF8))using(var output=new StreamWriter(Console.OpenStandardOutput(),new System.Text.UTF8Encoding(false)){AutoFlush=true}) {
             string line;while((line=input.ReadLine())!=null) {
@@ -373,12 +374,21 @@ static class WirelessDpiUiTests {
                 int percent=15;bool charging=false;if(File.Exists(state)){string text=File.ReadAllText(state);charging=text.StartsWith("+");percent=Int32.Parse(text.TrimStart('+'));}
                 if(line.Contains("\"command\":\"set_control\"")) {
                     if(mode.StartsWith("timeout")){Thread.Sleep(30000);return;}
-                    string op=Match(line,"\"op\":\"([a-z_]+)\""),raw=Match(line,"\"value\":([^}]+)\\}");
+                    string op=Match(line,"\"op\":\"([a-z_]+)\""),raw=Match(line,"\"value\":([^,}]+)[,}]");
                     bool unknown=mode.StartsWith("unknown"),refuse=mode.StartsWith("refuse");string confirmed=mode.StartsWith("mismatch")?"500":raw;
                     if(!refuse&&!unknown){if(op=="set_polling_rate")hz=Int32.Parse(raw);if(op=="set_backlight")backlight=Int32.Parse(raw);}
                     result="{\"deviceId\":"+Q(Match(line,"\"deviceId\":\"([^\"]+)\""))+",\"targetToken\":"+Q(Match(line,"\"targetToken\":\"([^\"]+)\""))+",\"op\":"+Q(op)+",\"requestedValue\":"+raw+",\"confirmedValue\":"+(unknown||refuse?"null":confirmed)+",\"success\":"+(unknown||refuse?"false":"true")+",\"outcomeUnknown\":"+(unknown?"true":"false")+",\"error\":"+(unknown?"\"outcome_unknown\"":refuse?"\"control_rejected\"":"null")+",\"checkedAtUtc\":"+Q(DateTime.UtcNow.ToString("o"))+"}";
                 }
                 string stamp=DateTime.UtcNow.ToString("o");
+                if(mode.StartsWith("dpi")) {
+                    string dpiResult=null;
+                    if(line.Contains("\"command\":\"set_dpi\"")) {
+                        string id=Match(line,"\"deviceId\":\"([^\"]+)\"");int dpi=Int32.Parse(Match(line,"\"dpi\":([0-9]+)"));if(id==CtlA)dpiA=dpi;else dpiC=dpi;
+                        dpiResult="{\"deviceId\":"+Q(id)+",\"targetToken\":"+Q(Match(line,"\"targetToken\":\"([^\"]+)\""))+",\"requestedDpi\":"+dpi+",\"confirmedDpi\":"+dpi+",\"success\":true,\"outcomeUnknown\":false,\"error\":null,\"checkedAtUtc\":"+Q(stamp)+"}";
+                    }
+                    output.WriteLine(ControlFrame(ControlDevice(CtlA,PhysShared,null,70,false,DpiJson(dpiA,"400,800",CtlToken,stamp))+","+ControlDevice(CtlC,PhysOther,null,80,false,DpiJson(dpiC,"800,1200,1600",CtlToken,stamp)),request,generation,null,dpiResult));
+                    continue;
+                }
                 output.WriteLine(ControlFrame(ControlDevice(CtlA,PhysShared,ControlsJson(hz,backlight,CtlToken,stamp),percent,charging)+","+ControlDevice(CtlB,PhysShared,null,80)+","+ControlDevice(CtlC,PhysOther,null,80),request,generation,result));
             }
         }
@@ -551,6 +561,110 @@ static class WirelessDpiUiTests {
             }
         } finally {DeviceSettings.UseTransientConfiguration(before);}
     }
+    static void SetPrivate(TrayContext tray,string name,object value){typeof(TrayContext).GetField(name,Private).SetValue(tray,value);}
+    static void Continue(TrayContext tray){SetPrivate(tray,"genericBusy",0);typeof(TrayContext).GetMethod("ContinueWirelessQueue",Private).Invoke(tray,null);Settle(tray);}
+    // Decisions made on an older reading must not survive a change that arrives before the write.
+    static void QueuedEcoIsRechecked(string output) {
+        var before=DeviceSettings.Current;
+        try {
+            var pref=new AudioBindings {RememberReadings=false,LowBatteryNotifications=false,ReducedMotion=true};pref.LowBatteryEco.Enabled=true;pref.LowBatteryEco.TurnOffKeyboardBacklight=false;DeviceSettings.UseTransientConfiguration(pref);
+            string folder=ControlFolder(output,"normal"),state=Path.Combine(folder,"state.txt");File.WriteAllText(state,"60");
+            using(var worker=new GenericBatteryWorker(folder,false,4000)) {
+                TrayContext tray=null;try {
+                    tray=ControlTray(worker);PumpLong(delegate{return tray.WirelessDevices.Length==3;},"tray reads the fixture");Settle(tray);
+                    SetPrivate(tray,"genericBusy",1);var device=tray.WirelessDevices[0];device.Percent=15;tray.EvaluateLowBatteryEco(tray.WirelessDevices);
+                    Check(tray.IsControlPending(CtlA),"eco waits behind the running operation");
+                    device.Controls.CurrentPollingHz=500;Continue(tray);
+                    Check(Commands(folder,"set_control").Length==0&&!tray.IsDeviceInEco(CtlA)&&tray.DeviceControlFailure(CtlA)==null,"a 500 Hz choice made meanwhile is neither raised to 1000 Hz nor recorded");
+                    SetPrivate(tray,"genericBusy",1);device=tray.WirelessDevices[0];device.Percent=15;device.Controls.CurrentPollingHz=4000;tray.EvaluateLowBatteryEco(tray.WirelessDevices);
+                    Check(tray.IsControlPending(CtlA),"a cancelled step is no strike against the device");device.Charging=true;Continue(tray);
+                    Check(Commands(folder,"set_control").Length==0,"eco is dropped when the device starts charging first");
+                    File.WriteAllText(state,"15");Reread(tray);Check(Commands(folder,"set_control").Length==1&&tray.IsDeviceInEco(CtlA)&&Commands(folder,"set_control")[0].Contains("\"expectedLiveValue\":4000"),"the write names the value it expects to replace");
+                    SetPrivate(tray,"genericBusy",1);device=tray.WirelessDevices[0];device.Charging=true;tray.EvaluateLowBatteryEco(tray.WirelessDevices);Check(tray.IsControlPending(CtlA),"a restore waits behind the running operation");
+                    device.Controls.CurrentPollingHz=2000;Continue(tray);Check(Commands(folder,"set_control").Length==1,"a restore never overwrites a value that is no longer the eco value");
+                } finally {if(tray!=null)tray.ExitThread();}
+            }
+            folder=ControlFolder(output,"normal");DeviceSettings.UseTransientConfiguration(pref);
+            using(var worker=new GenericBatteryWorker(folder,false,4000)) {
+                TrayContext tray=null;try {
+                    tray=new TrayContext(false,delegate(bool battery){return new MouseSnapshot();},delegate(int stage){throw new Exception("Unexpected native DPI write");},null,null,false,null,null,null,delegate{return false;},null,worker,null,null,
+                        delegate(AudioBindings next){next.LowBatteryEco.SavedPollingHz.Clear();DeviceSettings.UseTransientConfiguration(next);});
+                    PumpLong(delegate{return tray.WirelessDevices.Length==3;},"tray reads the fixture");Settle(tray);
+                    Check(Commands(folder,"set_control").Length==0,"without a stored way back the device is left alone");
+                } finally {if(tray!=null)tray.ExitThread();}
+            }
+        } finally {DeviceSettings.UseTransientConfiguration(before);}
+    }
+    static void WebYieldWaitsForRelease(string output) {
+        var before=DeviceSettings.Current;
+        try {
+            DeviceSettings.UseTransientConfiguration(new AudioBindings {RememberReadings=false,LowBatteryNotifications=false,ReducedMotion=true});
+            string folder=ControlFolder(output,"normal");
+            using(var worker=new GenericBatteryWorker(folder,false,4000)) {
+                TrayContext tray=null;try {
+                    tray=ControlTray(worker);PumpLong(delegate{return tray.WirelessDevices.Length==3;},"tray reads the fixture");Settle(tray);
+                    int opened=0;SetPrivate(tray,"genericBusy",1);
+                    Check(tray.PauseDeviceForWebDriver(CtlA,90,delegate{opened++;})&&opened==0,"the page waits for the running operation");
+                    worker.PauseDevicePollingUntil(CtlA,DateTime.UtcNow.AddSeconds(5),PhysShared);tray.TickWebYield();
+                    Check(opened==0&&tray.GetWebYieldRemainingSeconds(CtlA)>80,"waiting does not use up the browser's time");
+                    worker.PauseDevicePollingUntil(CtlA,DateTime.UtcNow.AddSeconds(5),PhysShared);Continue(tray);
+                    Check(opened==1&&tray.GetWebYieldRemainingSeconds(CtlA)>80,"the countdown starts when the receiver is released");
+                    tray.ResumeDeviceFromWebDriver(CtlA);Settle(tray);SetPrivate(tray,"genericBusy",1);tray.PauseDeviceForWebDriver(CtlA,90,delegate{opened++;});
+                    foreach(object entry in ((System.Collections.IDictionary)Private_(tray,"webYieldPendingOpens")).Values)entry.GetType().GetField("GiveUpUtc",Private).SetValue(entry,DateTime.UtcNow.AddSeconds(-1));
+                    tray.TickWebYield();Check(opened==1&&tray.GetWebYieldRemainingSeconds(CtlA)==0,"a receiver that is never released is not handed to the browser");Continue(tray);
+                } finally {if(tray!=null)tray.ExitThread();}
+            }
+        } finally {DeviceSettings.UseTransientConfiguration(before);}
+    }
+    static void UseScene(TrayContext tray,bool enabled,int? dpi) {
+        var pref=DeviceSettings.Current;pref.SceneAutomation=new SceneAutomationSettings {Enabled=enabled,ActiveManualSceneId=enabled?"game":null};
+        pref.SceneAutomation.Presets.Add(new ScenePresetRule {Id="game",Name="Game",Enabled=true,RestoreOnExit=true,TargetDpi=dpi});
+        DeviceSettings.UseTransientConfiguration(pref);tray.ConfigurationChanged(false);Settle(tray);
+    }
+    static void SceneDpiOwnership(string output) {
+        var before=DeviceSettings.Current;
+        try {
+            DeviceSettings.UseTransientConfiguration(new AudioBindings {RememberReadings=false,LowBatteryNotifications=false,ReducedMotion=true});
+            string folder=ControlFolder(output,"dpi");
+            using(var worker=new GenericBatteryWorker(folder,false,4000)) {
+                TrayContext tray=null;try {
+                    tray=ControlTray(worker);PumpLong(delegate{return tray.WirelessDevices.Length==2;},"tray reads two mice");Settle(tray);
+                    UseScene(tray,true,null);UseScene(tray,false,null);Check(Commands(folder,"set_dpi").Length==0,"a scene without DPI writes nothing, on entry or exit");
+                    UseScene(tray,true,1600);var sets=Commands(folder,"set_dpi");Check(sets.Length==1&&sets[0].Contains(CtlC)&&sets[0].Contains("\"dpi\":1600"),"the scene changes the only mouse with that slot");
+                    UseScene(tray,false,null);sets=Commands(folder,"set_dpi");
+                    Check(sets.Length==2&&sets[1].Contains(CtlC)&&sets[1].Contains("\"dpi\":1200"),"switching the feature off restores the same mouse to its own former value");
+                    UseScene(tray,true,1600);tray.SelectWirelessDpi(CtlC,CtlToken,800);Settle(tray);UseScene(tray,false,null);sets=Commands(folder,"set_dpi");
+                    Check(sets.Length==4&&sets[3].Contains("\"dpi\":800"),"a value the user picked during the scene stays");
+
+                    // A refusal inside the client says something about one mouse only.
+                    var leases=(System.Collections.IDictionary)Private_(worker,"dpiLeases");leases.Remove(CtlC);int polls=Commands(folder,"poll").Length;
+                    tray.SelectWirelessDpi(CtlC,CtlToken,1600);PumpLong(delegate{return !tray.DesiredWirelessDpi(CtlC,CtlToken).HasValue;},"the refusal returns");
+                    Check(tray.WirelessDevices.Length==2&&tray.WirelessDevices[0].Fresh&&tray.WirelessDevices[1].Fresh&&String.IsNullOrEmpty(tray.GenericError)&&tray.CanSetWirelessDpi(CtlA,CtlToken)&&tray.WirelessDpiFailure(CtlC,CtlToken)!=null,"a local refusal keeps every other device fresh and writable");
+                    Settle(tray);var after=Commands(folder,"poll");Check(after.Length==polls+1&&after[polls].Contains(CtlC)&&Commands(folder,"set_dpi").Length==4,"only the refused mouse is read again");
+                } finally {if(tray!=null)tray.ExitThread();}
+            }
+        } finally {DeviceSettings.UseTransientConfiguration(before);}
+    }
+    static void DisabledDpiStopsStartedRequest() {
+        var before=DeviceSettings.Current;TrayContext tray=null;int writes=0;var entered=new ManualResetEvent(false);var release=new ManualResetEvent(false);
+        try {
+            DeviceSettings.UseTransientConfiguration(new AudioBindings {RememberReadings=false,ReducedMotion=true});
+            Func<DpiConfig> table=delegate{var dpi=new DpiConfig {DeviceKey=MouseBattery.DeviceKey("fixture-native"),ActiveStage=0,TimestampUtc=DateTime.UtcNow};foreach(int value in new[]{400,800})dpi.Stages.Add(new DpiStage {XDpi=value,YDpi=value});return dpi;};
+            tray=new TrayContext(false,delegate(bool battery){return new MouseSnapshot {Dpi=table()};},delegate(int stage){throw new Exception("Unbound writer");},null,null,false,null,null,null,delegate{return false;},null,null,null,
+                delegate(NativeDpiRequest request){entered.Set();release.WaitOne(4000);request.CheckCurrent();writes++;var done=table();done.ActiveStage=request.Stage;return done;});
+            Pump(delegate{return tray.CanSetNativeDpi&&!tray.IsRefreshing;});tray.SelectDpiStage(1);Pump(delegate{return entered.WaitOne(0);});
+            var pref=DeviceSettings.Current;pref.DpiControlEnabled=false;DeviceSettings.UseTransientConfiguration(pref);tray.ConfigurationChanged(false);
+            pref=DeviceSettings.Current;pref.DpiControlEnabled=true;DeviceSettings.UseTransientConfiguration(pref);tray.ConfigurationChanged(false);
+            release.Set();Pump(delegate{return !tray.IsRefreshing;});Check(writes==0,"switching DPI control off revokes a started request, even if it is switched on again");
+        } finally {release.Set();if(tray!=null)tray.ExitThread();DeviceSettings.UseTransientConfiguration(before);}
+    }
+    static void StageSlots() {
+        var dpi=new WirelessDpi {Stages=new[]{800,800,1600},StageSource="onboard"};
+        Check(TrayContext.StageSlot(dpi,800,1)==1&&TrayContext.StageSlot(dpi,800,0)==0,"repeated onboard values name their slot");
+        Check(TrayContext.StageSlot(dpi,1600,2)==null&&TrayContext.StageSlot(dpi,800,null)==null&&TrayContext.StageSlot(dpi,1600,1)==null&&TrayContext.StageSlot(dpi,800,9)==null,"a unique value needs no slot and a wrong slot is never sent");
+        dpi.StageSource="quick";Check(TrayContext.StageSlot(dpi,800,1)==null,"shortcut values are not slots");
+        Check(GenericBatteryWorker.MatchesDpiReadback(new WirelessDpi {Current=800,Stages=new[]{800,800},ActiveStageIndex=0,StageSource="onboard"},800,false,1)==false,"the right value in the wrong slot is not a confirmation");
+    }
     static void SmartCardWrites(string output) {
         var before=DeviceSettings.Current;
         try {
@@ -582,7 +696,7 @@ static class WirelessDpiUiTests {
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);NativeDisplay.EnableDpiAwareness();Application.EnableVisualStyles();owner=Owner();
             string root=args.Length==0?AppDomain.CurrentDomain.BaseDirectory:Path.GetFullPath(args[0]);string output=Path.Combine(root,"wireless-dpi-ui-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(output);
             CapabilityAndGeometry(owner);FreshnessAndSource(owner);IdentityAndAccessibility(owner);PendingPresentation(owner,output);Rendering(owner,output);DpiControlToggle(owner,output);CustomDpiStagesAndSync(owner,output);
-            ControlsParsing();ControlTransport(output);WebYield(output);UsbLink();EcoSettings(output);EcoLoop(output);SmartCardWrites(output);
+            ControlsParsing();ControlTransport(output);WebYield(output);UsbLink();EcoSettings(output);EcoLoop(output);QueuedEcoIsRechecked(output);WebYieldWaitsForRelease(output);SceneDpiOwnership(output);DisabledDpiStopsStartedRequest();StageSlots();SmartCardWrites(output);
             Console.WriteLine("PASS "+checks+" generic DPI UI checks; isolated fake snapshots, hidden owned accessibility host, no hardware or settings writes");Console.WriteLine("Generic DPI previews: "+output);return 0;
         }catch(Exception error){Console.Error.WriteLine(error);return 1;}
         finally {VisualDesign.HighContrastOverride=null;if(owner!=null){owner.ExitThread();owner.Dispose();}cached.SetValue(null,previous);}

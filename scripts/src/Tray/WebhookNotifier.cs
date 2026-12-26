@@ -240,7 +240,21 @@ namespace AtkBatteryTray {
             });
         }
 
-        internal static void SendForBatch(BatteryAlertBatch batch, WebhookAlertSettings cfg) {
+        // "Unplug" is only said for a proven cable; docks, wireless pads and unknown sources get the other wording.
+        internal static string FullChargeText(string name, bool wired) {
+            return wired
+                ? Localization.Format("alert.full_charge.wired", "{0} 已充满至 100%，可放心拔线。", name)
+                : Localization.Format("alert.full_charge.dock", "{0} 已充满至 100%，可以停止充电或从充电底座取下。", name);
+        }
+
+        internal static string ChargeGuardText(string name, int? percent, bool wired) {
+            string level = percent.HasValue ? percent.Value + "%" : Localization.T("alert.charge_guard.target", "目标电量");
+            return wired
+                ? Localization.Format("alert.charge_guard.wired", "{0} 已充至 {1}，建议及时拔线延长电池寿命。", name, level)
+                : Localization.Format("alert.charge_guard.dock", "{0} 已充至 {1}，建议停止充电或从充电底座取下，延长电池寿命。", name, level);
+        }
+
+        internal static void SendForBatch(BatteryAlertBatch batch, WebhookAlertSettings cfg, Func<string, bool> isWired = null) {
             if (batch == null || batch.Items == null || batch.Items.Count == 0 || cfg == null || !cfg.Enabled) return;
             Uri unused;
             string err;
@@ -267,12 +281,12 @@ namespace AtkBatteryTray {
                     shouldSend = true;
                     evType = "full_charge";
                     title = "外设已充满电";
-                    msg = item.DisplayName + " 已充满至 100%，可放心拔线。";
+                    msg = FullChargeText(item.DisplayName, isWired == null || isWired(item.DeviceKey));
                 } else if (item.Severity == BatteryAlertSeverity.ChargeGuardTarget && cfg.NotifyFullCharge) {
                     shouldSend = true;
                     evType = "charge_guard";
                     title = "已达护电池目标电量";
-                    msg = item.DisplayName + " 已充至 " + (item.Percent.HasValue ? item.Percent.Value + "%" : "目标电量") + "，建议及时拔线延长电池寿命。";
+                    msg = ChargeGuardText(item.DisplayName, item.Percent, isWired == null || isWired(item.DeviceKey));
                 } else if (item.Severity == BatteryAlertSeverity.StartedCharging && cfg.NotifyCharging) {
                     shouldSend = true;
                     evType = "charging";

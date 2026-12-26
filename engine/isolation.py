@@ -98,6 +98,9 @@ class ReaderProcess:
         self.serial = 0
         self.quarantined = False
         self._wakeup = wakeup
+        self._lock = threading.RLock()
+        self._timer = None
+        self._expired = False
 
     def attach_wakeup(self, event):
         self._wakeup = event
@@ -117,7 +120,7 @@ class ReaderProcess:
                     if wakeup is not None:
                         wakeup.set()
                     return
-                target.put_nowait(line)
+                target.put_nowait((time.monotonic(), line))
                 if wakeup is not None:
                     wakeup.set()
         except (OSError, ValueError, queue.Full):
@@ -151,6 +154,10 @@ class ReaderProcess:
             raise IsolationError("worker_unavailable")
 
     def start(self, command, budget):
+        with self._lock:
+            self._start(command, time.monotonic() + budget)
+
+    def _start(self, command, deadline):
         if self.pending is not None:
             raise IsolationError("reader_busy")
         self._ensure()
@@ -165,16 +172,50 @@ class ReaderProcess:
         if len(data) > MAX_LINE:
             raise IsolationError("invalid_request")
         self.serial = next_serial
-        self.pending = (self.serial, time.monotonic() + budget)
-        try:
-            self.process.stdin.write(data)
-            self.process.stdin.flush()
-        except (OSError, ValueError):
-            self.close()
-            raise IsolationError("worker_unavailable")
+        if time.monotonic() >= deadline:
+            raise IsolationError("timeout")
+        self._expired = False
+        self.pending = (self.serial, deadline)
+        stream, target, wakeup = self.process.stdin, self.queue, self._wakeup
+
+        def send():
+            try:
+                if time.monotonic() >= deadline:
+                    return
+                stream.write(data)
+                stream.flush()
+            except (OSError, ValueError):
+                try:
+                    target.put_nowait(IsolationError("worker_unavailable"))
+                except queue.Full:
+                    pass
+                if wakeup is not None:
+                    wakeup.set()
+
+        threading.Thread(target=send, daemon=True).start()
+        if command.get("provider") == "bluetooth":
+            # This reader can outlive the poll and the server may be idle on stdin.
+            self._timer = threading.Timer(max(0, deadline - time.monotonic()), self._expire, (self.pending,))
+            self._timer.daemon = True
+            self._timer.start()
+
+    def _expire(self, pending):
+        with self._lock:
+            if self.pending is pending and self.queue.empty():
+                self.close()
+                self._expired = True
+                if self._wakeup is not None:
+                    self._wakeup.set()
 
     def result(self):
         """None while pending; result dict, or IsolationError on a hard boundary."""
+        with self._lock:
+            if self._expired:
+                self._expired = False
+                raise IsolationError("timeout")
+            return self._result()
+
+    def _result(self):
         if self.pending is None:
             return None
         sequence, deadline = self.pending
@@ -194,6 +235,10 @@ class ReaderProcess:
             except queue.Empty:
                 self.close()
                 raise IsolationError("worker_exited")
+        arrived, item = item if isinstance(item, tuple) else (time.monotonic(), item)
+        if arrived >= deadline:
+            self.close()
+            raise IsolationError("timeout")
         if item is None or isinstance(item, Exception):
             self.close()
             raise IsolationError("invalid_response" if item else "worker_exited")
@@ -205,11 +250,23 @@ class ReaderProcess:
             self.close()
             raise IsolationError("invalid_response")
         self.pending = None
+        self._cancel_timer()
         if data.get("errorCode"):
             raise IsolationError(data["errorCode"] if data["errorCode"] in ("read_failed", "invalid_request", "load_failed") else "read_failed")
         return data
 
+    def _cancel_timer(self):
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
+
     def close(self):
+        with self._lock:
+            self._cancel_timer()
+            self._expired = False
+            self._close()
+
+    def _close(self):
         process, job, reader = self.process, self.job, self.reader
         self.process = self.job = self.reader = self.queue = self.pending = None
         if process is None:

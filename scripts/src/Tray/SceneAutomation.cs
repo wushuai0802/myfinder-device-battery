@@ -12,6 +12,40 @@ namespace AtkBatteryTray {
         internal bool MuteBatteryPopups;
         internal bool HideDesktopOverlays;
         internal bool IsRestoring;
+        internal bool RestoreDevices;      // only meaningful while IsRestoring: the scene allows undoing its writes
+    }
+
+    // One DPI change made by a scene. It is the only authority for undoing that change: the restore
+    // goes back to this exact unit, and only while the unit still shows the value the scene wrote.
+    internal sealed class SceneDpiRecord {
+        internal bool Native;
+        internal string DeviceKey;         // native receiver key or wireless device id
+        internal string PhysicalId;
+        internal string Provider;
+        internal int Generation;           // native epoch or reader generation the evidence belongs to
+        internal int OriginalDpi;
+        internal int? OriginalStage;
+        internal int WrittenDpi;
+        internal int? WrittenStage;
+        internal bool Confirmed;           // the device read back the scene value
+        internal object Request;           // the write that is still queued or running
+        internal DateTime RestoreUntilUtc = DateTime.MinValue;
+        internal bool RestoreWanted { get { return RestoreUntilUtc != DateTime.MinValue; } }
+
+        internal bool SameUnit(bool native, string deviceKey, string physicalId, string provider) {
+            return Native == native && !String.IsNullOrEmpty(deviceKey)
+                && String.Equals(DeviceKey, deviceKey, StringComparison.Ordinal)
+                && String.Equals(PhysicalId, physicalId, StringComparison.Ordinal)
+                && String.Equals(Provider, provider, StringComparison.Ordinal);
+        }
+        internal bool StillWritten(int? currentDpi, int? currentStage) {
+            return currentDpi == WrittenDpi
+                && (!WrittenStage.HasValue || !currentStage.HasValue || WrittenStage.Value == currentStage.Value);
+        }
+        internal bool MayRestore(bool native, string deviceKey, string physicalId, string provider, int generation, int? currentDpi, int? currentStage) {
+            return Confirmed && Generation == generation && SameUnit(native, deviceKey, physicalId, provider)
+                && StillWritten(currentDpi, currentStage);
+        }
     }
 
     // Pure testable state machine for Game / Meeting / Focus automatic scene switching.
@@ -25,8 +59,9 @@ namespace AtkBatteryTray {
         bool activeMutePopups;
         bool activeHideOverlays;
         bool activeRestoreOnExit = true;
-        string savedAudioOutput;
-        int? savedMouseDpi;
+        // A value is remembered only when a scene really replaces it, next to the value the scene wrote.
+        string savedAudioOutput, writtenAudioOutput;
+        int? savedMouseDpi, writtenMouseDpi;
         DateTime? pendingExitSinceUtc;
 
         internal string ActiveSceneId { get { return activeSceneId; } }
@@ -111,16 +146,7 @@ namespace AtkBatteryTray {
                         };
                     }
                 }
-                var exitAct = new SceneTransitionAction {
-                    Changed = true,
-                    IsRestoring = true,
-                    MuteBatteryPopups = false,
-                    HideDesktopOverlays = false,
-                    TargetAudioOutput = activeRestoreOnExit ? savedAudioOutput : null,
-                    TargetMouseDpi = activeRestoreOnExit ? savedMouseDpi : null
-                };
-                ResetInternal();
-                return exitAct;
+                return ForceExit(currentAudioOutput, currentMouseDpi);
             }
 
             // Desired scene matches the currently active one -> cancel any pending exit
@@ -140,10 +166,18 @@ namespace AtkBatteryTray {
                 };
             }
 
-            // Entering a brand-new scene (capture restore snapshot only when entering from idle)
-            if (activeSceneId == null) {
-                savedAudioOutput = (currentAudioOutput == "headset" || currentAudioOutput == "speaker") ? currentAudioOutput : null;
-                savedMouseDpi = currentMouseDpi;
+            // Take a baseline only for what this scene changes. A value the user changed since the previous
+            // scene wrote it is the user's, so it becomes the new baseline.
+            if (desired.TargetAudioOutput != null) {
+                bool ownsAudio = savedAudioOutput != null && currentAudioOutput == writtenAudioOutput;
+                if (!ownsAudio) savedAudioOutput = (currentAudioOutput == "headset" || currentAudioOutput == "speaker")
+                    && currentAudioOutput != desired.TargetAudioOutput ? currentAudioOutput : null;
+                writtenAudioOutput = savedAudioOutput == null ? null : desired.TargetAudioOutput;
+            }
+            if (desired.TargetDpi.HasValue) {
+                bool ownsDpi = savedMouseDpi.HasValue && currentMouseDpi == writtenMouseDpi;
+                if (!ownsDpi) savedMouseDpi = currentMouseDpi != desired.TargetDpi ? currentMouseDpi : null;
+                writtenMouseDpi = savedMouseDpi.HasValue ? desired.TargetDpi : null;
             }
             pendingExitSinceUtc = null;
             activeSceneId = desired.Id;
@@ -163,6 +197,26 @@ namespace AtkBatteryTray {
             };
         }
 
+        // Leaves the active scene now, whatever the exit debounce says. Used when the feature is switched
+        // off: the watch timer is gone by then, so a pending exit would never be evaluated again.
+        internal SceneTransitionAction ForceExit(string currentAudioOutput, int? currentMouseDpi) {
+            if (activeSceneId == null) {
+                pendingExitSinceUtc = null;
+                return new SceneTransitionAction { Changed = false };
+            }
+            var action = new SceneTransitionAction {
+                Changed = true,
+                IsRestoring = true,
+                RestoreDevices = activeRestoreOnExit,
+                MuteBatteryPopups = false,
+                HideDesktopOverlays = false,
+                TargetAudioOutput = activeRestoreOnExit && savedAudioOutput != null && currentAudioOutput == writtenAudioOutput ? savedAudioOutput : null,
+                TargetMouseDpi = activeRestoreOnExit && savedMouseDpi.HasValue && currentMouseDpi == writtenMouseDpi ? savedMouseDpi : null
+            };
+            ResetInternal();
+            return action;
+        }
+
         void ResetInternal() {
             activeSceneId = null;
             activeSceneName = null;
@@ -171,7 +225,9 @@ namespace AtkBatteryTray {
             activeHideOverlays = false;
             activeRestoreOnExit = true;
             savedAudioOutput = null;
+            writtenAudioOutput = null;
             savedMouseDpi = null;
+            writtenMouseDpi = null;
             pendingExitSinceUtc = null;
         }
     }

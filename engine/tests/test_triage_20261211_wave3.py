@@ -265,6 +265,8 @@ class Logitech0x2202OnboardAndReadonly2736Tests(unittest.TestCase):
                     elif func == L.PROFILE_FN_MEMORY_READ:
                         off = (params[2] << 8) | params[3]
                         reply = list(sector[off:off + 16])
+                    elif func == L.PROFILE_FN_GET_DPI_INDEX:
+                        reply = [slots.index(state["dpi"])]
                     elif func == L.PROFILE_FN_SET_DPI_INDEX:
                         idx = params[0]
                         state["fn12_calls"].append(idx)
@@ -312,11 +314,11 @@ class Logitech0x2202OnboardAndReadonly2736Tests(unittest.TestCase):
             self.assertEqual(res["dpi"]["stages"], [400, 800, 1200, 1600])
             self.assertTrue(res["dpi"]["canEditValue"])
 
-            # When firmware leaves 0x8100 fn 6 unimplemented/rejected, missing stages stop cleanly as readonly
+            # A disappeared stage is never an implicit flash edit.
             res_missing = L.set_device_dpi(inventory, st.dpi_target, 2400, 1200, st.dpi["targetToken"], mode="stage")
             self.assertFalse(res_missing["success"])
             self.assertFalse(res_missing["outcomeUnknown"])
-            self.assertEqual(res_missing["error"], "dpi_device_readonly")
+            self.assertEqual(res_missing["error"], "dpi_target_changed")
             self.assertEqual(state["fn6_calls"], 0)
 
     def test_fn12_timeout_or_reject_never_falls_through_to_second_fn6_write(self):
@@ -416,7 +418,11 @@ class Logitech0x2202OnboardAndReadonly2736Tests(unittest.TestCase):
                 tester = self
 
                 class _PatchChannel:
+                    def remaining_writes(self):
+                        return 60
+
                     def __init__(self, _short, _long):
+                        self.long = self
                         self.error = False
                         self.error_code = 0
                         self.last_reply_length = 0
@@ -531,6 +537,12 @@ class Logitech0x2202OnboardAndReadonly2736Tests(unittest.TestCase):
                         mode="value" if use_extended else "stage",
                     )
                     [st_after] = provider.poll()
+                if not use_extended:
+                    self.assertFalse(res["success"])
+                    self.assertEqual(res["error"], "dpi_target_changed")
+                    self.assertIsNone(state["write_buf"])
+                    self.assertEqual(state["sector"], bytes(raw_sector))
+                    continue
                 self.assertTrue(res["success"])
                 self.assertEqual(res["confirmedDpi"], new_target)
                 self.assertEqual(st_after.dpi["current"], new_target)

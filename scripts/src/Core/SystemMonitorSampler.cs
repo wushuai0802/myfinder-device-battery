@@ -17,6 +17,8 @@ namespace AtkBatteryTray {
         static bool wantDisk;
         static bool netInitialized;
         static bool diskInitialized;
+        internal const int InitRetrySeconds = 30;
+        static DateTime netRetryUtc = DateTime.MinValue, diskRetryUtc = DateTime.MinValue;
         static int sampling;
         static List<PerformanceCounter> netRxCounters;
         static List<PerformanceCounter> netTxCounters;
@@ -95,12 +97,12 @@ namespace AtkBatteryTray {
                             DisposeCounters(netTxCounters);
                             netRxCounters = null;
                             netTxCounters = null;
-                            netInitialized = false;
+                            netInitialized = false; netRetryUtc = DateTime.MinValue;
                         }
                         if (releaseDisk && !wantDisk) {
                             DisposeCounters(diskReadCounters);
                             diskReadCounters = null;
-                            diskInitialized = false;
+                            diskInitialized = false; diskRetryUtc = DateTime.MinValue;
                         }
                     }
                 }
@@ -150,8 +152,8 @@ namespace AtkBatteryTray {
                     netRxCounters = null;
                     netTxCounters = null;
                     diskReadCounters = null;
-                    netInitialized = false;
-                    diskInitialized = false;
+                    netInitialized = false; netRetryUtc = DateTime.MinValue;
+                    diskInitialized = false; diskRetryUtc = DateTime.MinValue;
                 }
                 DisposeCounters(rx);
                 DisposeCounters(tx);
@@ -192,18 +194,26 @@ namespace AtkBatteryTray {
                 if (!started) return;
                 doNet = wantNet;
                 doDisk = wantDisk;
-                if (doNet && !netInitialized) {
-                    netInitialized = true;
-                    needInitNet = true;
-                }
-                if (doDisk && !diskInitialized) {
-                    diskInitialized = true;
-                    needInitDisk = true;
-                }
+                DateTime now = DateTime.UtcNow;
+                needInitNet = doNet && !netInitialized && InitDue(netRetryUtc, now);
+                needInitDisk = doDisk && !diskInitialized && InitDue(diskRetryUtc, now);
             }
 
-            if (needInitNet) InitializeNetwork();
-            if (needInitDisk) InitializeDisk();
+            // Only a successful open counts as initialized; a failed one is tried again after a pause.
+            if (needInitNet) {
+                bool ready = InitializeNetwork();
+                lock (Gate) {
+                    netInitialized = ready;
+                    netRetryUtc = ready || !started || !wantNet ? DateTime.MinValue : DateTime.UtcNow.AddSeconds(InitRetrySeconds);
+                }
+            }
+            if (needInitDisk) {
+                bool ready = InitializeDisk();
+                lock (Gate) {
+                    diskInitialized = ready;
+                    diskRetryUtc = ready || !started || !wantDisk ? DateTime.MinValue : DateTime.UtcNow.AddSeconds(InitRetrySeconds);
+                }
+            }
 
             List<PerformanceCounter> rx = null;
             List<PerformanceCounter> tx = null;
@@ -276,7 +286,25 @@ namespace AtkBatteryTray {
             }
         }
 
-        static void InitializeNetwork() {
+        // A clock set back must not postpone the retry for longer than one interval.
+        internal static bool InitDue(DateTime retryUtc, DateTime nowUtc) {
+            return nowUtc >= retryUtc || (retryUtc - nowUtc).TotalSeconds > InitRetrySeconds;
+        }
+
+        // A counter that cannot be primed is disposed here; the caller owns what is returned.
+        static PerformanceCounter OpenCounter(string category, string counter, string instance) {
+            var created = new PerformanceCounter(category, counter, instance, true);
+            bool primed = false;
+            try {
+                created.NextValue();
+                primed = true;
+                return created;
+            } finally {
+                if (!primed) created.Dispose();
+            }
+        }
+
+        static bool InitializeNetwork() {
             List<PerformanceCounter> rx = new List<PerformanceCounter>();
             List<PerformanceCounter> tx = new List<PerformanceCounter>();
             try {
@@ -288,15 +316,19 @@ namespace AtkBatteryTray {
                     if (name.IndexOf("Loopback", StringComparison.OrdinalIgnoreCase) >= 0) continue;
                     if (name.IndexOf("isatap", StringComparison.OrdinalIgnoreCase) >= 0) continue;
                     if (name.IndexOf("Teredo", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                    PerformanceCounter rxCounter = null, txCounter = null;
                     try {
-                        PerformanceCounter rxCounter = new PerformanceCounter("Network Interface", "Bytes Received/sec", name, true);
-                        PerformanceCounter txCounter = new PerformanceCounter("Network Interface", "Bytes Sent/sec", name, true);
-                        rxCounter.NextValue();
-                        txCounter.NextValue();
+                        rxCounter = OpenCounter("Network Interface", "Bytes Received/sec", name);
+                        txCounter = OpenCounter("Network Interface", "Bytes Sent/sec", name);
                         rx.Add(rxCounter);
+                        rxCounter = null;
                         tx.Add(txCounter);
+                        txCounter = null;
                     } catch (Exception ex) {
                         SafeDiagnostic.Transition("system_monitor", "net_instance_open:" + ex.GetType().Name);
+                    } finally {
+                        if (rxCounter != null) rxCounter.Dispose();
+                        if (txCounter != null) txCounter.Dispose();
                     }
                 }
             } catch (Exception ex) {
@@ -312,8 +344,6 @@ namespace AtkBatteryTray {
                     netRxCounters = rx;
                     netTxCounters = tx;
                     adopt = true;
-                } else if (!wantNet) {
-                    netAvailable = false;
                 } else {
                     netAvailable = false;
                 }
@@ -322,9 +352,10 @@ namespace AtkBatteryTray {
                 DisposeCounters(rx);
                 DisposeCounters(tx);
             }
+            return adopt;
         }
 
-        static void InitializeDisk() {
+        static bool InitializeDisk() {
             List<PerformanceCounter> list = new List<PerformanceCounter>();
             try {
                 string[] names = new PerformanceCounterCategory("PhysicalDisk").GetInstanceNames();
@@ -334,9 +365,7 @@ namespace AtkBatteryTray {
                 }
                 if (hasTotal) {
                     try {
-                        PerformanceCounter total = new PerformanceCounter("PhysicalDisk", "Disk Read Bytes/sec", "_Total", true);
-                        total.NextValue();
-                        list.Add(total);
+                        list.Add(OpenCounter("PhysicalDisk", "Disk Read Bytes/sec", "_Total"));
                     } catch (Exception ex) {
                         SafeDiagnostic.Transition("system_monitor", "disk_total_open:" + ex.GetType().Name);
                     }
@@ -346,9 +375,7 @@ namespace AtkBatteryTray {
                         string name = names[i];
                         if (String.IsNullOrEmpty(name) || String.Equals(name, "_Total", StringComparison.OrdinalIgnoreCase)) continue;
                         try {
-                            PerformanceCounter counter = new PerformanceCounter("PhysicalDisk", "Disk Read Bytes/sec", name, true);
-                            counter.NextValue();
-                            list.Add(counter);
+                            list.Add(OpenCounter("PhysicalDisk", "Disk Read Bytes/sec", name));
                         } catch (Exception ex) {
                             SafeDiagnostic.Transition("system_monitor", "disk_instance_open:" + ex.GetType().Name);
                         }
@@ -371,6 +398,7 @@ namespace AtkBatteryTray {
             if (!adopt) {
                 DisposeCounters(list);
             }
+            return adopt;
         }
 
         // 紧凑人类可读速率：0K/s、512K/s、12.3M/s、1.2G/s。

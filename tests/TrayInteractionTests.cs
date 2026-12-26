@@ -566,6 +566,25 @@ static class TrayInteractionTests {
         }
     }
 
+    static void CanceledShutdown() {
+        using(var f=new Fixture()) {
+            var live=(System.Windows.Forms.Timer)typeof(TrayContext).GetField("liveSync",PrivateInstance).GetValue(f.Context);
+            var refresh=(System.Windows.Forms.Timer)typeof(TrayContext).GetField("refresh",PrivateInstance).GetValue(f.Context);
+            var ending=typeof(TrayContext).GetMethod("HandleSessionEnding",PrivateInstance);var end=typeof(TrayContext).GetMethod("HandleEndSession",PrivateInstance);
+            f.Open();Check(live.Enabled,"an open panel refreshes live");
+            ending.Invoke(f.Context,null);Check(!live.Enabled&&!refresh.Enabled,"a shutdown query stops both timers");
+            end.Invoke(f.Context,new object[]{false});Check(live.Enabled&&refresh.Enabled,"a canceled shutdown resumes both timers while the panel is open");
+            Until(delegate{return !f.Context.IsRefreshing;},"reads settle");
+            var key=typeof(TrayContext).GetMethod("BuildStatusJsonWithKey",PrivateInstance);var busy=typeof(TrayContext).GetField("busy",PrivateInstance);
+            var idle=new object[]{null};key.Invoke(f.Context,idle);busy.SetValue(f.Context,1);var active=new object[]{null};key.Invoke(f.Context,active);busy.SetValue(f.Context,0);
+            Check((string)idle[0]!=(string)active[0],"a busy change is written to status.json at once");
+        }
+        using(var f=new Fixture()) {
+            var live=(System.Windows.Forms.Timer)typeof(TrayContext).GetField("liveSync",PrivateInstance).GetValue(f.Context);
+            typeof(TrayContext).GetMethod("HandleSessionEnding",PrivateInstance).Invoke(f.Context,null);typeof(TrayContext).GetMethod("HandleEndSession",PrivateInstance).Invoke(f.Context,new object[]{false});
+            Check(!live.Enabled,"without a panel the live timer stays off");
+        }
+    }
     [STAThread]
     static int Main(string[] args) {
         var cached=typeof(DeviceSettings).GetField("current",BindingFlags.Static|BindingFlags.NonPublic);
@@ -590,6 +609,7 @@ static class TrayInteractionTests {
             Run("press during closing reveals with activation probe",ReopenDuringClose);
             Run("right-button isolation and menu reveal",RightButtonAndMenu);
             Run("reduced motion",ReducedMotion);
+            Run("canceled Windows shutdown resumes live refresh",CanceledShutdown);
             Run("outside click release",ExternalClickRelease);
             Run("keyboard focus loss",KeyboardDeactivation);
             Run("tray callbacks delayed beyond physical release",DelayedReleasedTrayCallbacks);

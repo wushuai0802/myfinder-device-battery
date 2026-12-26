@@ -196,10 +196,41 @@ namespace AtkBattery {
         }
     }
 
+    // What really happened to every session of one app. A session that ended on its own is not a failure;
+    // one that is still there and refused the change always is, even if its siblings accepted it.
+    internal sealed class SessionMutationTally {
+        internal int Found, Succeeded, Failed, Vanished;
+        internal string Error;             // the list itself could not be read, so nothing can be concluded
+        internal string LastFailure;
+        internal bool Ok { get { return Error == null && Failed == 0; } }
+        internal void Record(int hr, bool stillThere) {
+            Found++;
+            if (hr >= 0) Succeeded++;
+            else if (!stillThere || IsVanished(hr)) Vanished++;
+            else {
+                Failed++;
+                LastFailure = "Windows 拒绝修改应用音量 (0x" + hr.ToString("X8") + ")。";
+            }
+        }
+        internal static bool IsVanished(int hr) {
+            // AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_E_SERVICE_NOT_RUNNING, RPC_E_DISCONNECTED
+            return hr == unchecked((int)0x88890004) || hr == unchecked((int)0x88890010) || hr == unchecked((int)0x80010108);
+        }
+        internal string Describe() {
+            if (Error != null) return Error;
+            if (Failed == 0) return null;
+            return Succeeded == 0 ? LastFailure : PartialText(Succeeded, Failed);
+        }
+        internal static string PartialText(int succeeded, int failed) {
+            return AtkBatteryTray.Localization.Format("audio.session.partial", "该应用有 {0} 个音频会话已更改，另有 {1} 个未能更改。", succeeded, failed);
+        }
+    }
+
     public static partial class AudioControl {
         static readonly Guid SessionManager2InterfaceId = new Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F");
         const uint ProcessQueryLimitedInformation = 0x1000;
         const int AudioSessionStateActive = 1;
+        const int AudioSessionStateExpired = 2;
 
         [DllImport("kernel32.dll", SetLastError = true)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
@@ -326,15 +357,13 @@ namespace AtkBattery {
                         before.OperationSucceeded = false;
                         return before;
                     }
-                    int matched;
-                    string applyError;
-                    bool ok = ApplySessionMutation(session, expectedEndpointId, sessionKey, percent, null, out matched, out applyError);
+                    var tally = ApplySessionMutation(session, expectedEndpointId, sessionKey, percent, null);
                     AudioReading after = ReadCore(session);
                     PopulateActiveSessions(session, after);
-                    if (!ok) {
-                        after.Error = AddError(after.Error, applyError ?? "调整应用音量失败。");
+                    if (!tally.Ok) {
+                        after.Error = AddError(after.Error, tally.Describe() ?? "调整应用音量失败。");
                         after.OperationSucceeded = false;
-                    } else if (matched == 0) {
+                    } else if (tally.Succeeded == 0) {
                         after.SessionNotice = "该应用刚停止发声，列表已刷新。";
                         after.OperationSucceeded = !after.HasOperationalError;
                     } else {
@@ -358,15 +387,13 @@ namespace AtkBattery {
                         before.OperationSucceeded = false;
                         return before;
                     }
-                    int matched;
-                    string applyError;
-                    bool ok = ApplySessionMutation(session, expectedEndpointId, sessionKey, null, mute, out matched, out applyError);
+                    var tally = ApplySessionMutation(session, expectedEndpointId, sessionKey, null, mute);
                     AudioReading after = ReadCore(session);
                     PopulateActiveSessions(session, after);
-                    if (!ok) {
-                        after.Error = AddError(after.Error, applyError ?? "更改应用静音失败。");
+                    if (!tally.Ok) {
+                        after.Error = AddError(after.Error, tally.Describe() ?? "更改应用静音失败。");
                         after.OperationSucceeded = false;
-                    } else if (matched == 0) {
+                    } else if (tally.Succeeded == 0) {
                         after.SessionNotice = "该应用刚停止发声，列表已刷新。";
                         after.OperationSucceeded = !after.HasOperationalError;
                     } else {
@@ -392,15 +419,22 @@ namespace AtkBattery {
                         return before;
                     }
 
-                    var targetPids = CollectMatchingSessionPids(session, before, sourceEndpointId, sessionKey);
+                    bool enumerated;
+                    var targetPids = CollectMatchingSessionPids(session, before, sourceEndpointId, sessionKey, out enumerated);
                     if (targetPids.Count == 0) {
                         PopulateActiveSessions(session, before);
+                        if (!enumerated) {
+                            before.Error = AddError(before.Error, "无法枚举音频会话。");
+                            before.OperationSucceeded = false;
+                            return before;
+                        }
                         before.SessionNotice = "该应用当前未发声，无法立即切换输出。";
                         before.OperationSucceeded = !before.HasOperationalError;
                         return before;
                     }
 
                     int appliedCount = 0;
+                    int failedCount = 0;
                     int lastHr = 0;
                     using (var policy = AppAudioPolicy.TryCreate()) {
                         if (policy == null || !policy.Available) {
@@ -416,8 +450,10 @@ namespace AtkBattery {
                                 : policy.TrySetPersistedRenderEndpoint(targetPids[i], normalizedTarget, out hr);
                             if (ok) {
                                 appliedCount++;
-                            } else if (hr != 0) {
-                                lastHr = hr;
+                            } else {
+                                // A process without audio left on its own; anything else is a real refusal.
+                                if (hr != AppAudioPolicy.HrProcessNoAudio) failedCount++;
+                                if (hr != 0) lastHr = hr;
                             }
                         }
                     }
@@ -434,6 +470,11 @@ namespace AtkBattery {
                         after.OperationSucceeded = false;
                         return after;
                     }
+                    if (failedCount > 0) {
+                        after.Error = AddError(after.Error, SessionMutationTally.PartialText(appliedCount, failedCount));
+                        after.OperationSucceeded = false;
+                        return after;
+                    }
                     string targetName = normalizedTarget == null
                         ? "系统默认输出"
                         : FindRenderEndpointName(after, normalizedTarget);
@@ -447,7 +488,8 @@ namespace AtkBattery {
             });
         }
 
-        static List<uint> CollectMatchingSessionPids(AudioSession audioSession, AudioReading reading, string preferredEndpointId, string targetKey) {
+        static List<uint> CollectMatchingSessionPids(AudioSession audioSession, AudioReading reading, string preferredEndpointId, string targetKey, out bool enumerated) {
+            enumerated = true;
             var pids = new List<uint>();
             var seenPids = new HashSet<uint>();
             var endpointsToScan = new List<string>();
@@ -464,7 +506,9 @@ namespace AtkBattery {
                 }
             }
             for (int e = 0; e < endpointsToScan.Count; e++) {
-                var raw = EnumerateActiveRawSessions(audioSession, endpointsToScan[e]);
+                bool listed;
+                var raw = EnumerateActiveRawSessions(audioSession, endpointsToScan[e], out listed);
+                if (!listed) enumerated = false;
                 for (int i = 0; i < raw.Count; i++) {
                     var item = raw[i];
                     if (item == null || item.ProcessId == 0 || !item.Active || item.IsSystemSounds) continue;
@@ -504,7 +548,11 @@ namespace AtkBattery {
                 for (int e = 0; e < endpointOrder.Count && e < 16; e++) {
                     string epId = endpointOrder[e];
                     string epName = FindRenderEndpointName(reading, epId);
-                    var raw = EnumerateActiveRawSessions(session, epId);
+                    bool listed;
+                    var raw = EnumerateActiveRawSessions(session, epId, out listed);
+                    // An unreadable list must not look like "no app is playing".
+                    if (!listed && e == 0 && String.IsNullOrEmpty(reading.SessionNotice))
+                        reading.SessionNotice = AtkBatteryTray.Localization.T("audio.session.list_unavailable", "暂时读不到应用音量列表，请稍后刷新。");
                     if (raw.Count == 0) continue;
                     var grouped = AggregateActiveSessions(raw, epId);
                     for (int i = 0; i < grouped.Length; i++) {
@@ -541,7 +589,8 @@ namespace AtkBattery {
             reading.AppSessions = merged.ToArray();
         }
 
-        static List<RawAudioSession> EnumerateActiveRawSessions(AudioSession audioSession, string endpointId) {
+        static List<RawAudioSession> EnumerateActiveRawSessions(AudioSession audioSession, string endpointId, out bool listed) {
+            listed = false;
             var list = new List<RawAudioSession>();
             IMMDevice device = null;
             object mgrObj = null;
@@ -553,7 +602,9 @@ namespace AtkBattery {
                 var manager = (IAudioSessionManager2)mgrObj;
                 if (manager.GetSessionEnumerator(out enumerator) < 0 || enumerator == null) return list;
                 int count;
-                if (enumerator.GetCount(out count) < 0 || count <= 0) return list;
+                if (enumerator.GetCount(out count) < 0) return list;
+                listed = true;
+                if (count <= 0) return list;
                 int limit = Math.Min(count, 128);
                 for (int i = 0; i < limit; i++) {
                     object ctrlObj = null;
@@ -614,41 +665,51 @@ namespace AtkBattery {
             return list;
         }
 
-        static bool ApplySessionMutation(AudioSession audioSession, string endpointId, string targetKey, int? percent, bool? mute, out int matchedCount, out string error) {
-            matchedCount = 0;
-            error = null;
+        static SessionMutationTally ApplySessionMutation(AudioSession audioSession, string endpointId, string targetKey, int? percent, bool? mute) {
+            var tally = new SessionMutationTally();
+            int unreadable = 0;
             IMMDevice device = null;
             object mgrObj = null;
             IAudioSessionEnumerator enumerator = null;
             try {
                 if (audioSession.Enumerator.GetDevice(endpointId, out device) < 0 || device == null) {
-                    error = "无法打开当前音频输出设备。";
-                    return false;
+                    tally.Error = "无法打开当前音频输出设备。";
+                    return tally;
                 }
                 Guid iid = SessionManager2InterfaceId;
                 if (device.Activate(ref iid, 23, IntPtr.Zero, out mgrObj) < 0 || mgrObj == null) {
-                    error = "无法访问音频会话管理器。";
-                    return false;
+                    tally.Error = "无法访问音频会话管理器。";
+                    return tally;
                 }
                 var manager = (IAudioSessionManager2)mgrObj;
                 if (manager.GetSessionEnumerator(out enumerator) < 0 || enumerator == null) {
-                    error = "无法枚举音频会话。";
-                    return false;
+                    tally.Error = "无法枚举音频会话。";
+                    return tally;
                 }
                 int count;
-                if (enumerator.GetCount(out count) < 0 || count <= 0) return true;
+                if (enumerator.GetCount(out count) < 0) {
+                    tally.Error = "无法枚举音频会话。";
+                    return tally;
+                }
                 int limit = Math.Min(count, 128);
                 Guid context = ChangeContext;
                 for (int i = 0; i < limit; i++) {
                     object ctrlObj = null;
+                    bool matched = false;
                     try {
-                        if (enumerator.GetSession(i, out ctrlObj) < 0 || ctrlObj == null) continue;
+                        int openHr = enumerator.GetSession(i, out ctrlObj);
+                        if (openHr < 0 || ctrlObj == null) {
+                            if (!SessionMutationTally.IsVanished(openHr)) unreadable++;
+                            continue;
+                        }
                         var ctrl2 = ctrlObj as IAudioSessionControl2;
                         var simpleVol = ctrlObj as ISimpleAudioVolume;
                         if (ctrl2 == null || simpleVol == null) continue;
 
                         int state;
-                        if (ctrl2.GetState(out state) < 0 || state != AudioSessionStateActive) continue;
+                        int stateHr = ctrl2.GetState(out state);
+                        if (stateHr < 0 && !SessionMutationTally.IsVanished(stateHr)) unreadable++;
+                        if (stateHr < 0 || state != AudioSessionStateActive) continue;
                         if (ctrl2.IsSystemSoundsSession() == 0) continue;
 
                         uint pid;
@@ -664,6 +725,7 @@ namespace AtkBattery {
                         string key = BuildSessionGroupKey(exePath, grouping, pid, sessionId);
                         if (!String.Equals(key, targetKey, StringComparison.OrdinalIgnoreCase)) continue;
 
+                        matched = true;
                         int hr = 0;
                         if (percent.HasValue) {
                             float scalar = Math.Max(0f, Math.Min(1f, percent.Value / 100f));
@@ -678,19 +740,22 @@ namespace AtkBattery {
                         if (hr >= 0 && mute.HasValue) {
                             hr = simpleVol.SetMute(mute.Value, ref context);
                         }
-                        if (hr >= 0) matchedCount++;
-                        else error = "Windows 拒绝修改应用音量 (0x" + hr.ToString("X8") + ")。";
+                        tally.Record(hr, hr >= 0 || ctrl2.GetState(out state) >= 0 && state != AudioSessionStateExpired);
                     } catch (Exception ex) {
+                        if (matched) tally.Record(System.Runtime.InteropServices.Marshal.GetHRForException(ex), true);
+                        else unreadable++;
                         SafeDiagnostic.Transition("audio_sessions", "mutate_item_error:" + ex.GetType().Name);
                     } finally {
                         ReleaseCom(ctrlObj);
                     }
                 }
-                return matchedCount > 0 || error == null;
+                // The app was not found, but part of the list could not be read: that is not "it stopped playing".
+                if (tally.Found == 0 && unreadable > 0) tally.Error = "无法枚举音频会话。";
+                return tally;
             } catch (Exception ex) {
                 SafeDiagnostic.Transition("audio_sessions", "mutate_error:" + ex.GetType().Name);
-                error = "修改应用音量失败：" + ex.Message;
-                return false;
+                tally.Error = "修改应用音量失败：" + ex.Message;
+                return tally;
             } finally {
                 ReleaseCom(enumerator);
                 ReleaseCom(mgrObj);

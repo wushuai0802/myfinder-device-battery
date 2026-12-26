@@ -672,7 +672,7 @@ namespace AtkBattery {
                 ReleaseOwner();
             }
         }
-        int generation;long sequence;
+        int generation,externalResetEpoch;long sequence;
         Process process;
         ProcessStdoutPump stdoutPump;
         IntPtr job;
@@ -697,9 +697,9 @@ namespace AtkBattery {
         readonly Dictionary<string,string> physicalByDevice=new Dictionary<string,string>(StringComparer.Ordinal);
         internal GenericBatteryWorker(string engineRoot=null,bool packageSmoke=false,int timeoutMilliseconds=45000,Func<Process,bool> terminateProcess=null,string devicePackPath=null,long devicePackVersion=0,Func<bool> shutdownCheck=null){root=engineRoot??Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"..","engine"));smoke=packageSmoke;queryBudget=Math.Max(100,Math.Min(45000,timeoutMilliseconds));terminate=terminateProcess??TryTerminate;isSystemShuttingDown=shutdownCheck??new Func<bool>(delegate{return SystemShutdown.IsShuttingDown;});explicitPackPath=devicePackPath;explicitPackVersion=devicePackVersion;}
         bool ShuttingDown {get{return disposed||shuttingDown||isSystemShuttingDown();}}
-        internal void MarkShuttingDown(){shuttingDown=true;}
+        internal void MarkShuttingDown(){shuttingDown=true;Interlocked.Increment(ref externalResetEpoch);}
         internal void StopIfShuttingDown(){lock(lifecycle){if(shuttingDown)Stop();}}
-        internal void BeginShutdown(){lock(lifecycle){shuttingDown=true;Stop();}}
+        internal void BeginShutdown(){lock(lifecycle){shuttingDown=true;externalResetEpoch++;Stop();}}
         internal void CancelShutdown(){lock(lifecycle){if(!disposed)shuttingDown=false;}}
         internal void UseDevicePacks(DevicePackManager manager){lock(query){if(process!=null)throw new InvalidOperationException("Attach device packs before starting the worker.");packManager=manager;}}
         internal void UseFamilyMemory(FamilyMemoryStore store){lock(query){if(process!=null)throw new InvalidOperationException("Attach family memory before starting the worker.");familyMemory=store;}}
@@ -735,7 +735,7 @@ namespace AtkBattery {
             }
             for(int attempt=0;attempt<3;attempt++)using(var lease=packManager==null?null:packManager.OpenForStart()){
                 Process child;
-                int childGen;
+                int childGen,resetEpoch;
                 long childPackVer;
                 lock(lifecycle){
                     if(disposed)throw new ObjectDisposedException("GenericBatteryWorker");
@@ -758,13 +758,23 @@ namespace AtkBattery {
                     generation++;
                     hotplugSyncSupported=false;
                     child=process;
-                    childGen=generation;
+                    childGen=generation;resetEpoch=externalResetEpoch;
                 }
                 // Release lifecycle before synchronous IPC waits so BeginShutdown/Reset/Dispose can stop immediately.
                 // A handshake failure caused by Reset() (superseded child) must not roll back a good device pack.
                 if(lease!=null){
-                    try{var ready=ReadyCore(child,childPackVer,20000,CancellationToken.None,childGen);packManager.SetLoaded(childPackVer,ready.DevicePack.Disabled==null?0:ready.DevicePack.Disabled.Length);}
-                    catch(Exception error){bool superseded;lock(lifecycle)superseded=process!=child||generation!=childGen||failedPackGeneration==childGen;if(!Stop())throw new IOException("pack_engine_stop_failed");if(disposed)throw new ObjectDisposedException("GenericBatteryWorker");if(ShuttingDown)throw new OperationCanceledException("System is shutting down.");if(superseded)throw new IOException("读取组件已重置，请重新同步。");packManager.StartupRejected(childPackVer,IsPackRefusal(error));continue;}
+                    try{var ready=ReadyCore(child,childPackVer,Math.Min(20000,queryBudget),CancellationToken.None,childGen);packManager.SetLoaded(childPackVer,ready.DevicePack.Disabled==null?0:ready.DevicePack.Disabled.Length);}
+                    catch(Exception error){
+                        lock(lifecycle){
+                            if(!Stop())throw new IOException("pack_engine_stop_failed");
+                            if(disposed)throw new ObjectDisposedException("GenericBatteryWorker");
+                            if(ShuttingDown)throw new OperationCanceledException("System is shutting down.");
+                            // Receive may already have reaped this child on timeout or EOF.
+                            if(resetEpoch!=externalResetEpoch||generation!=childGen)throw new IOException("读取组件已重置，请重新同步。");
+                            packManager.StartupRejected(childPackVer,IsPackRefusal(error));
+                        }
+                        continue;
+                    }
                 }
                 if(familyMemory!=null&&familyMemory.HasEntries){
                     FamilyMemoryResult restore;
@@ -781,14 +791,32 @@ namespace AtkBattery {
             }
             throw new IOException("pack_startup_failed");
         }
+        // A stuck writer owns only this child's pipe. Receive uses the same clock.
+        Stopwatch Send(Process child,string message,int timeout=0,CancellationToken token=default(CancellationToken),Func<bool> permitted=null){
+            int budget=timeout>0?timeout:queryBudget;
+            var clock=Stopwatch.StartNew();
+            string line=message;
+            var ids=GetPausedSkipIds(DateTime.UtcNow);
+            if(ids.Length>0)line=message.Substring(0,message.Length-1)+",\"pausedPhysicalIds\":[\""+String.Join("\",\"",ids)+"\"]}";
+            var send=Task.Factory.StartNew(delegate{
+                if(clock.ElapsedMilliseconds>=budget||token.IsCancellationRequested||permitted!=null&&!permitted())return false;
+                child.StandardInput.WriteLine(line);
+                child.StandardInput.Flush();
+                return true;
+            },CancellationToken.None,TaskCreationOptions.None,TaskScheduler.Default);
+            if(!send.Wait(Math.Max(0,budget-(int)clock.ElapsedMilliseconds),token)||clock.ElapsedMilliseconds>=budget)
+                throw new TimeoutException("ipc_send_timeout");
+            if(!send.Result)throw new OperationCanceledException();
+            return clock;
+        }
         internal WirelessSnapshot Ready(long version,int timeoutMilliseconds,CancellationToken token){lock(query){try{return ReadyCore(Start(),version,Math.Min(20000,timeoutMilliseconds),token);}catch{Stop();throw;}}}
         WirelessSnapshot ReadyCore(Process child,long version,int timeoutMilliseconds,CancellationToken token,int? expectedGeneration=null){
             token.ThrowIfCancellationRequested();long request=Interlocked.Increment(ref sequence);
             int currentGeneration;
             if(expectedGeneration.HasValue)currentGeneration=expectedGeneration.Value;
             else lock(lifecycle)currentGeneration=generation;
-            child.StandardInput.WriteLine("{\"command\":\"ready\",\"requestId\":"+request+",\"generation\":"+currentGeneration+"}");child.StandardInput.Flush();
-            var result=Receive(child,request,currentGeneration,null,null,timeoutMilliseconds,token);
+            var clock=Send(child,"{\"command\":\"ready\",\"requestId\":"+request+",\"generation\":"+currentGeneration+"}",timeoutMilliseconds,token);
+            var result=Receive(child,request,currentGeneration,null,null,clock,timeoutMilliseconds,token);
             // No reply, timeout or exit is not evidence against the pack (Receive reports those as Error on a
             // snapshot without a ready schema-2 frame): report them as an unresponsive engine.
             if(result.Schema!=2||!result.Ready||result.DevicePack==null)throw new TimeoutException("pack_engine_unresponsive");
@@ -865,18 +893,17 @@ namespace AtkBattery {
             cmd.Append('}');
             string line=cmd.ToString();
             if(Encoding.UTF8.GetByteCount(line)>FamilyMemoryJson.MaxFileBytes)return new FamilyMemoryResult {Ok=false,ErrorCode="payload_too_large"};
-            child.StandardInput.WriteLine(line);child.StandardInput.Flush();
-            return ReceiveFamilyMemory(child,request,currentGeneration,timeoutMilliseconds);
+            var clock=Send(child,line,timeoutMilliseconds);
+            return ReceiveFamilyMemory(child,request,currentGeneration,clock,timeoutMilliseconds);
         }
-        FamilyMemoryResult ReceiveFamilyMemory(Process child,long request,int currentGeneration,int timeoutMilliseconds=0){
+        FamilyMemoryResult ReceiveFamilyMemory(Process child,long request,int currentGeneration,Stopwatch clock,int timeoutMilliseconds=0){
             int budget=timeoutMilliseconds>0?timeoutMilliseconds:queryBudget;
-            var clock=Stopwatch.StartNew();
             ProcessStdoutPump pump;lock(lifecycle)pump=process==child?stdoutPump:null;
             if(pump==null){Stop();return new FamilyMemoryResult {Ok=false,ErrorCode="engine_not_ready"};}
             for(int frames=0;frames<128;frames++){
                 int remaining=Math.Max(1,budget-(int)clock.ElapsedMilliseconds);
                 StdoutFrame frame;
-                if(!pump.TryTake(remaining,CancellationToken.None,out frame)){Stop();return new FamilyMemoryResult {Ok=false,ErrorCode="timeout"};}
+                if(clock.ElapsedMilliseconds>=budget||!pump.TryTake(remaining,CancellationToken.None,out frame)||clock.ElapsedMilliseconds>=budget){Stop();return new FamilyMemoryResult {Ok=false,ErrorCode="timeout"};}
                 if(frame==null||frame.Error!=null||frame.Eof||frame.Line==null){Stop();return new FamilyMemoryResult {Ok=false,ErrorCode="engine_not_ready"};}
                 FamilyMemoryResult parsed;bool matches;
                 if(!TryParseFamilyMemoryReply(frame.Line,request,currentGeneration,out parsed,out matches)||!matches){
@@ -940,6 +967,8 @@ namespace AtkBattery {
             }
             return false;
         }
+        // False while a stopped engine process could not be confirmed dead: it may still hold a receiver open.
+        internal bool DeviceAccessReleased {get{lock(lifecycle)return !quarantined;}}
         internal bool HotplugSyncSupported {get{lock(lifecycle)return hotplugSyncSupported;}}
         // ---- Web configurator yield: one exact receiver is left alone while a browser owns it. ----
         internal void PauseDevicePollingUntil(string deviceId,DateTime untilUtc,string physicalId=null){
@@ -1007,12 +1036,13 @@ namespace AtkBattery {
                 lock(lifecycle){currentGeneration=generation;useHotplug=hotplugSyncSupported;}
                 long request=Interlocked.Increment(ref sequence);
                 bool readDpi=DeviceSettings.Current.DpiControlEnabled;
+                Stopwatch clock;
                 if(!useHotplug){
-                    child.StandardInput.WriteLine("{\"command\":\"poll\",\"requestId\":"+request+",\"generation\":"+currentGeneration+",\"force\":true,\"parkEmptyReaders\":"+(parkEmptyReaders?"true":"false")+",\"readDpi\":"+(readDpi?"true":"false")+"}");child.StandardInput.Flush();
+                    clock=Send(child,"{\"command\":\"poll\",\"requestId\":"+request+",\"generation\":"+currentGeneration+",\"force\":true,\"parkEmptyReaders\":"+(parkEmptyReaders?"true":"false")+",\"readDpi\":"+(readDpi?"true":"false")+"}");
                 }else{
-                    child.StandardInput.WriteLine("{\"command\":\"hotplug_sync\",\"requestId\":"+request+",\"generation\":"+currentGeneration+",\"parkEmptyReaders\":"+(parkEmptyReaders?"true":"false")+",\"readDpi\":"+(readDpi?"true":"false")+"}");child.StandardInput.Flush();
+                    clock=Send(child,"{\"command\":\"hotplug_sync\",\"requestId\":"+request+",\"generation\":"+currentGeneration+",\"parkEmptyReaders\":"+(parkEmptyReaders?"true":"false")+",\"readDpi\":"+(readDpi?"true":"false")+"}");
                 }
-                var result=Receive(child,request,currentGeneration,progress,null);
+                var result=Receive(child,request,currentGeneration,progress,null,clock);
                 if(!String.IsNullOrEmpty(result.Error)){
                     if(useHotplug){lock(lifecycle)hotplugSyncSupported=false;}
                     ReportEngineExit();
@@ -1058,12 +1088,12 @@ namespace AtkBattery {
                     sb.Append(']');
                     if(added>0)skipJson=sb.ToString();
                 }
-                child.StandardInput.WriteLine("{\"command\":\"poll\",\"requestId\":"+request+",\"generation\":"+currentGeneration+",\"force\":"+(force?"true":"false")+",\"parkEmptyReaders\":"+(parkEmptyReaders?"true":"false")+",\"readDpi\":"+(readDpi?"true":"false")+(deviceId==null?"":",\"deviceId\":\""+deviceId+"\"")+(physicalId==null?"":",\"physicalId\":\""+physicalId+"\"")+skipJson+"}");child.StandardInput.Flush();
-                var result=Receive(child,request,currentGeneration,progress,null);if(!String.IsNullOrEmpty(result.Error))ReportEngineExit();return result;
+                var clock=Send(child,"{\"command\":\"poll\",\"requestId\":"+request+",\"generation\":"+currentGeneration+",\"force\":"+(force?"true":"false")+",\"parkEmptyReaders\":"+(parkEmptyReaders?"true":"false")+",\"readDpi\":"+(readDpi?"true":"false")+(deviceId==null?"":",\"deviceId\":\""+deviceId+"\"")+(physicalId==null?"":",\"physicalId\":\""+physicalId+"\"")+skipJson+"}");
+                var result=Receive(child,request,currentGeneration,progress,null,clock);if(!String.IsNullOrEmpty(result.Error))ReportEngineExit();return result;
             }catch(OperationCanceledException){Stop();return new WirelessSnapshot {Error="系统正在关机，已停止设备读取。"};}
             catch(Exception){ReportEngineExit();Stop();return new WirelessSnapshot {Error="设备读取组件暂不可用，保留最近数据。"};}
         }}
-        internal WirelessSnapshot SetDpi(string deviceId,string targetToken,int dpi,int expectedDpi,string mode="stage",int? stageIndex=null) {
+        internal WirelessSnapshot SetDpi(string deviceId,string targetToken,int dpi,int expectedDpi,string mode="stage",int? stageIndex=null,Func<bool> permitted=null) {
             int submittedGeneration;lock(lifecycle)submittedGeneration=generation;
             bool isValueMode=String.Equals(mode,"value",StringComparison.OrdinalIgnoreCase);
             lock(query){
@@ -1076,21 +1106,26 @@ namespace AtkBattery {
                 lock(lifecycle){
                     DpiLease lease=null;child=process;currentGeneration=generation;
                     bool leaseValid=!(disposed||quarantined||child==null||child.HasExited||generation!=submittedGeneration||!dpiLeases.TryGetValue(deviceId,out lease)||lease.Generation!=submittedGeneration||lease.Token!=targetToken||lease.Current!=expectedDpi||(DateTime.UtcNow-lease.Checked).TotalSeconds>90||lease.Checked>DateTime.UtcNow.AddSeconds(5));
+                    if(stageIndex.HasValue&&(!leaseValid||stageIndex.Value<0||stageIndex.Value>=lease.Stages.Length
+                        ||!isValueMode&&lease.Stages[stageIndex.Value]!=dpi))return DpiFailure(write,"dpi_target_changed",false);
                     bool targetAllowed=leaseValid&&(isValueMode?(lease.CanEditValue&&dpi>=lease.MinDpi&&dpi<=lease.MaxDpi):(Array.IndexOf(lease.Stages,dpi)>=0));
                     if(!targetAllowed)return DpiFailure(write,isValueMode&&leaseValid&&!lease.CanEditValue?"此设备暂不支持自定义 DPI 数值修改。":(isValueMode&&leaseValid?"dpi_out_of_range":"DPI状态或设备已改变，请先同步。"),false);
                     expectedProvider=lease.Provider;dpiLeases.Remove(deviceId);
                 }
                 long request=Interlocked.Increment(ref sequence);
                 attempted=true;
-                string extraMode=isValueMode?(",\"mode\":\"value\""+(stageIndex.HasValue&&stageIndex.Value>=0&&stageIndex.Value<8?(",\"stageIndex\":"+stageIndex.Value):"")):"";
-                child.StandardInput.WriteLine("{\"command\":\"set_dpi\",\"requestId\":"+request+",\"generation\":"+currentGeneration+",\"deviceId\":\""+deviceId+"\",\"dpi\":"+dpi+",\"targetToken\":\""+targetToken+"\",\"expectedDpi\":"+expectedDpi+extraMode+"}");child.StandardInput.Flush();
+                string extraMode=(isValueMode?",\"mode\":\"value\"":"")+(stageIndex.HasValue?",\"stageIndex\":"+stageIndex.Value:"");
+                var clock=Send(child,"{\"command\":\"set_dpi\",\"requestId\":"+request+",\"generation\":"+currentGeneration+",\"deviceId\":\""+deviceId+"\",\"dpi\":"+dpi+",\"targetToken\":\""+targetToken+"\",\"expectedDpi\":"+expectedDpi+extraMode+"}",permitted:delegate{return DeviceSettings.Current.DpiControlEnabled&&(permitted==null||permitted());});
                 // A DPI result that is unknown or refused is a device-side outcome, never a device-pack failure.
-                return Receive(child,request,currentGeneration,null,write,expectedProvider:expectedProvider,valueMode:isValueMode,stageIndex:stageIndex);
+                return Receive(child,request,currentGeneration,null,write,clock,expectedProvider:expectedProvider,valueMode:isValueMode,stageIndex:stageIndex);
+            }catch(OperationCanceledException){
+                // Withdrawn before the request was written: nothing reached the device.
+                return DpiFailure(write,DeviceSettings.Current.DpiControlEnabled?"dpi_request_cancelled":"DPI 控制已在设置中关闭。",false);
             }catch(Exception){Stop();return DpiFailure(write,attempted?"DPI操作结果未确认，请先同步；未自动重试。":"DPI控制暂不可用，请先同步。",attempted);}
         }}
         // One leased change with read-back. Never retried: an unconfirmed outcome removes the lease and
         // the next write needs a fresh poll.
-        internal WirelessSnapshot SetControl(string deviceId,string targetToken,string op,object value){
+        internal WirelessSnapshot SetControl(string deviceId,string targetToken,string op,object value,int? expectedLiveValue=null,Func<bool> permitted=null){
             int submittedGeneration;lock(lifecycle)submittedGeneration=generation;
             lock(query){
             object clean;bool knownValue=WirelessControls.NormalizeValue(value,out clean);
@@ -1104,6 +1139,8 @@ namespace AtkBattery {
                 lock(lifecycle){
                     child=process;currentGeneration=generation;DateTime now=DateTime.UtcNow;
                     if(disposed||quarantined||child==null||child.HasExited||generation!=submittedGeneration||!controlLeases.TryGetValue(deviceId,out lease)||lease.Generation!=submittedGeneration||lease.Token!=targetToken||(now-lease.Checked).TotalSeconds>WirelessControls.LeaseSeconds||lease.Checked>now.AddSeconds(5))return ControlFailure(write,"stale_target",false);
+                    if(expectedLiveValue.HasValue&&!Object.Equals(lease.Controls.LiveValue(op),expectedLiveValue.Value))
+                        return ControlFailure(write,"control_current_changed",false);
                     string problem=lease.Controls.RequestError(op,clean);
                     if(problem!=null)return ControlFailure(write,problem,false);
                     controlLeases.Remove(deviceId);
@@ -1111,8 +1148,9 @@ namespace AtkBattery {
                 long request=Interlocked.Increment(ref sequence);
                 string valueJson=clean==null?"null":clean is int?((int)clean).ToString(System.Globalization.CultureInfo.InvariantCulture):"\""+(string)clean+"\"";
                 attempted=true;
-                child.StandardInput.WriteLine("{\"command\":\"set_control\",\"requestId\":"+request+",\"generation\":"+currentGeneration+",\"deviceId\":\""+deviceId+"\",\"targetToken\":\""+targetToken+"\",\"op\":\""+op+"\",\"value\":"+valueJson+"}");child.StandardInput.Flush();
-                return Receive(child,request,currentGeneration,null,null,expectedProvider:lease.Provider,control:write);
+                var clock=Send(child,"{\"command\":\"set_control\",\"requestId\":"+request+",\"generation\":"+currentGeneration+",\"deviceId\":\""+deviceId+"\",\"targetToken\":\""+targetToken+"\",\"op\":\""+op+"\",\"value\":"+valueJson+(expectedLiveValue.HasValue?",\"expectedLiveValue\":"+expectedLiveValue.Value:"")+"}",permitted:delegate{return DeviceSettings.Current.DpiControlEnabled&&(permitted==null||permitted());});
+                return Receive(child,request,currentGeneration,null,null,clock,expectedProvider:lease.Provider,control:write);
+            }catch(OperationCanceledException){return ControlFailure(write,DeviceSettings.Current.DpiControlEnabled?"stale_target":"device_control_disabled",false);
             }catch(Exception ex){SafeDiagnostic.Transition("device_control","write:"+ex.GetType().Name);Stop();return ControlFailure(write,attempted?"outcome_unknown":"control_error",attempted);}
         }}
         WirelessSnapshot ControlFailure(WirelessControlResult write,string code,bool unknown){
@@ -1140,14 +1178,21 @@ namespace AtkBattery {
             }
         }}
         static WirelessSnapshot Unfinished(string readError,WirelessDpiResult write,string dpiError){return write==null?new WirelessSnapshot {Error=readError}:DpiFailure(write,dpiError,true);}
-        WirelessSnapshot Receive(Process child,long request,int currentGeneration,Action<WirelessSnapshot> progress,WirelessDpiResult write,int timeoutMilliseconds=0,CancellationToken token=default(CancellationToken),string expectedProvider=null,bool valueMode=false,int? stageIndex=null,WirelessControlResult control=null){
+        internal static bool MatchesDpiReadback(WirelessDpi dpi,int? confirmed,bool valueMode,int? stageIndex){
+            if(dpi==null||!confirmed.HasValue)return false;
+            // Shortcut values are not device slots, so an edit made from one is proven by the sensor value alone.
+            if(!stageIndex.HasValue||valueMode&&dpi.StageSource=="quick")return dpi.Current==confirmed;
+            int index=stageIndex.Value;
+            return index>=0&&dpi.Stages!=null&&index<dpi.Stages.Length&&dpi.Stages[index]==confirmed
+                &&(valueMode||dpi.Current==confirmed&&dpi.ActiveStageIndex==index);
+        }
+        WirelessSnapshot Receive(Process child,long request,int currentGeneration,Action<WirelessSnapshot> progress,WirelessDpiResult write,Stopwatch clock,int timeoutMilliseconds=0,CancellationToken token=default(CancellationToken),string expectedProvider=null,bool valueMode=false,int? stageIndex=null,WirelessControlResult control=null){
             int budget=timeoutMilliseconds>0?timeoutMilliseconds:queryBudget;
-            var clock=Stopwatch.StartNew();
             ProcessStdoutPump pump;lock(lifecycle)pump=process==child?stdoutPump:null;
             if(pump==null){Stop();return control!=null?ControlFailure(control,"outcome_unknown",true):Unfinished("读取组件已重置，请重新同步。",write,"读取组件已重置，DPI结果未确认。");}
             for(int frames=0;frames<128;frames++){
                 StdoutFrame frame;
-                if(!pump.TryTake(Math.Max(1,budget-(int)clock.ElapsedMilliseconds),token,out frame)){Stop();return control!=null?ControlFailure(control,"outcome_unknown",true):Unfinished("设备读取超时，保留最近数据。",write,"DPI响应超时，结果未确认；未自动重试。");}
+                if(clock.ElapsedMilliseconds>=budget||!pump.TryTake(Math.Max(1,budget-(int)clock.ElapsedMilliseconds),token,out frame)||clock.ElapsedMilliseconds>=budget){Stop();return control!=null?ControlFailure(control,"outcome_unknown",true):Unfinished("设备读取超时，保留最近数据。",write,"DPI响应超时，结果未确认；未自动重试。");}
                 if(frame!=null&&(frame.Error!=null||frame.Eof))lock(lifecycle)if(process==child)exitedGeneration=currentGeneration;
                 if(frame!=null&&frame.Error!=null){Stop();throw frame.Error;}
                 var snapshot=Parse(frame==null||frame.Eof?null:frame.Line);
@@ -1173,7 +1218,7 @@ namespace AtkBattery {
                             bool resultFresh=TryParseUtcTimestamp(result.CheckedAtUtc,out checkedTime)&&FreshDpiTime(checkedTime);
                             bool stepAdjusted=valueMode&&result.Error=="dpi_step_adjusted"&&result.ConfirmedDpi.HasValue&&WirelessDpi.ValidValue(result.ConfirmedDpi.Value);
                             bool confirmedMatches=stepAdjusted||(String.IsNullOrEmpty(result.Error)&&result.ConfirmedDpi==write.RequestedDpi);
-                            bool valueConfirmedOnDevice=device!=null&&device.Dpi!=null&&(device.Dpi.Current==result.ConfirmedDpi||(valueMode&&stageIndex.HasValue&&stageIndex.Value>=0&&device.Dpi.Stages!=null&&stageIndex.Value<device.Dpi.Stages.Length&&device.Dpi.Stages[stageIndex.Value]==result.ConfirmedDpi));
+                            bool valueConfirmedOnDevice=MatchesDpiReadback(device==null?null:device.Dpi,result.ConfirmedDpi,valueMode,stageIndex);
                             bool deviceDpiOk=device!=null&&device.Provider==expectedProvider&&device.Kind=="mouse"&&device.Dpi!=null&&valueConfirmedOnDevice&&(valueMode?(WirelessDpi.ValidToken(device.Dpi.TargetToken)&&device.Dpi.CanWrite(device,device.Dpi.TargetToken)):(device.Dpi.TargetToken==write.TargetToken&&device.Dpi.CanWrite(device,write.TargetToken)&&device.Dpi.HasStage(write.RequestedDpi)));
                             if(result.OutcomeUnknown||!resultFresh||!confirmedMatches||!deviceDpiOk){Stop();return DpiFailure(write,"DPI重新读取未能确认目标值。",true);}
                         }else foreach(var device in snapshot.Devices)if(device.Id==write.DeviceId){
@@ -1294,7 +1339,7 @@ namespace AtkBattery {
         }
         static bool IsAllowedModelSource(string source){return source=="pack"||source!=null&&Regex.IsMatch(source,@"\Afamily:[a-z0-9_-]{1,48}\z");}
         static string Clean(string value,int max,string fallback){string clean=FeedbackReport.AppendBoundedClean(value,max,false);return clean.Length==0?fallback:clean;}
-        internal void Reset(){lock(lifecycle){failedPackGeneration=generation;Stop();}}
+        internal void Reset(){lock(lifecycle){externalResetEpoch++;failedPackGeneration=generation;Stop();}}
         static bool TryTerminate(Process value){
             try{if(value.HasExited)return true;value.Kill();return value.WaitForExit(2000)||value.HasExited;}
             catch(InvalidOperationException){try{return value.HasExited;}catch(InvalidOperationException){return false;}catch(System.ComponentModel.Win32Exception){return false;}}
@@ -1304,10 +1349,12 @@ namespace AtkBattery {
             dpiLeases.Clear();controlLeases.Clear();
             hotplugSyncSupported=false;
             var pump=stdoutPump;stdoutPump=null;
-            if(process!=null){try{process.StandardInput.Close();}catch(InvalidOperationException ex){SafeDiagnostic.Transition("generic_battery","stdin_close:"+ex.GetType().Name);}catch(IOException ex){SafeDiagnostic.Transition("generic_battery","stdin_close:"+ex.GetType().Name);} }
+            // Terminate before disposing any stream that could flush a full pipe.
             if(job!=IntPtr.Zero){CloseHandle(job);job=IntPtr.Zero;}
             if(process!=null){bool confirmed=false;try{confirmed=terminate(process);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("generic_battery","terminate:"+ex.GetType().Name);}catch(System.ComponentModel.Win32Exception ex){SafeDiagnostic.Transition("generic_battery","terminate:"+ex.GetType().Name);}
-                if(!confirmed){if(pump!=null)pump.Dispose();quarantined=true;return false;}process.Dispose();process=null;}
+                if(!confirmed){if(pump!=null)pump.Dispose();quarantined=true;return false;}
+                try{process.StandardInput.BaseStream.Close();}catch(Exception ex){SafeDiagnostic.Transition("generic_battery","stdin_close:"+ex.GetType().Name);}
+                process.Dispose();process=null;}
             if(pump!=null)pump.Dispose();
             quarantined=false;return true;
         }}

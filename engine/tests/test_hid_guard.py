@@ -304,6 +304,20 @@ class GuardedHidDeviceTests(unittest.TestCase):
         with self.assertRaises(HG.HidWriteBlockedError):
             dpi_dev.send_feature_report([0x11, 0x0B ^ 0xFF] + [0xFF] * 19)
 
+    def test_mchose_a5_poll_allows_only_registered_reads(self):
+        from providers import mchose as m
+        raw = FakeRawHid()
+        dev = HG.GuardedHidDevice(raw, HG.policy_for("mchose", allowed_paths=HG.UNRESTRICTED_PATHS))
+        for read in m.POLL_FEATURE_FRAMES:
+            dev.send_feature_report(read)
+        for profile in (1, 2, 3):
+            for stage in range(1, 7):
+                write = m.make_a5_dpi_request(2, m.A5_PAGE_DPI, m.A5_CMD_SET_ACTIVE_STAGE, (profile, stage))
+                for send in (dev.send_feature_report, dev.write):
+                    with self.assertRaises(HG.HidWriteBlockedError):
+                        send(write)
+        self.assertEqual(set(map(bytes, raw.features)), m.POLL_FEATURE_FRAMES)
+
     def test_valkyrie_guard_allows_battery_and_dpi_reads_but_only_explicit_stage_writes(self):
         raw = FakeRawHid()
         battery = bytes((0x03, 0x22, 0x50, 0x00, 0x02, 0x4F, 0x81)) + bytes(57)
@@ -663,6 +677,9 @@ class GuardedHidDeviceTests(unittest.TestCase):
             scoped = HG.GuardedHidDevice(FakeRawHid(), pol, budget_counter=counter)
             scoped.open_path(path)
             frame = [0x11, 0xFF, 0x07, 0x7A] + [0x00] * 16
+            with self.assertRaises(HG.HidWriteBlockedError):
+                scoped.write(frame)
+            frame = [0x11, 0xFF, 0, 0x1A] + [0] * 16  # root ping
             for _ in range(HG.LOGITECH_USER_CONTROL_WRITE_BUDGET):
                 self.assertEqual(scoped.write(frame), 20)
             self.assertEqual(counter.count, HG.LOGITECH_USER_CONTROL_WRITE_BUDGET)

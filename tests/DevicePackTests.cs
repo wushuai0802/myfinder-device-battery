@@ -223,9 +223,14 @@ internal static class DevicePackTests {
         // of the console code page. The signed pack parser remains strict.
         using(var input=new StreamReader(Console.OpenStandardInput(),Encoding.UTF8))using(var output=new StreamWriter(Console.OpenStandardOutput(),new UTF8Encoding(false)){AutoFlush=true}){
         string line;while((line=input.ReadLine())!=null){var request=PackJson.Object(PackJson.Parse(Bytes(line)));string command=(string)request["command"];
+            if(version==2&&command=="ready"&&mode.StartsWith("startup-")){
+                File.WriteAllText(Path.Combine(root,"waiting"),mode);
+                if(mode=="startup-eof")return 0;
+                if(mode!="startup-refuse"){Thread.Sleep(30000);return 0;}
+            }
             if((mode=="hang"&&command=="ready")||(mode=="hang-poll"&&command=="poll")){Thread.Sleep(30000);return 0;}if(mode=="crash"&&command=="poll")return 0;
             if(mode=="poll-error"&&command=="poll"){output.WriteLine("{\"schema\":2,\"requestId\":"+PackJson.Integer(request["requestId"])+",\"generation\":"+PackJson.Integer(request["generation"])+",\"complete\":true,\"error\":\"Battery query did not complete\",\"devices\":[]}");continue;}
-            bool loaded=pack!=null&&mode!="false"&&!(mode=="formal-false"&&version==4&&pack.Contains(Path.DirectorySeparatorChar+"current"+Path.DirectorySeparatorChar));
+            bool loaded=pack!=null&&!(version==2&&mode=="startup-refuse")&&mode!="false"&&!(mode=="formal-false"&&version==4&&pack.Contains(Path.DirectorySeparatorChar+"current"+Path.DirectorySeparatorChar));
             output.WriteLine("{\"schema\":2,\"requestId\":"+PackJson.Integer(request["requestId"])+",\"generation\":"+PackJson.Integer(request["generation"])+",\"complete\":true,\"ready\":true,\"devices\":[],\"devicePack\":{\"loaded\":"+(loaded?"true":"false")+",\"version\":"+(pack==null?"null":version.ToString())+",\"disabled\":[]}}");
         }}return 0;
     }
@@ -268,6 +273,27 @@ internal static class DevicePackTests {
             var afterTrial=worker.Poll();Check(manager.StateForTests.Current.Version==1&&manager.StateForTests.Quarantine.Any(x=>x.Version==3)&&afterTrial.Error==null&&afterTrial.DevicePack.Version==1&&afterTrial.Generation==beforeTrial.Generation&&File.ReadAllLines(Path.Combine(engine,"starts.txt")).Length==beforeTrialStarts+1,"loaded=false trial keeps existing engine without restart");
             File.WriteAllText(Path.Combine(engine,"mode"),"formal-false");Feed(http,key,4);manager.Check(false,DateTime.UtcNow,CancellationToken.None);
             Check(manager.StateForTests.Quarantine.Any(x=>x.Version==4)&&!manager.StateForTests.Quarantine.Any(x=>x.Version==1),"formal startup failure does not quarantine healthy previous");
+        }
+        foreach(string scenario in new[]{"timeout","eof","reset","refuse"}){
+            string fixture=MakeWorker(root,"startup-"+scenario);
+            var upgraded=Upgraded(Path.Combine(root,"packs-"+scenario),key,keys);
+            File.WriteAllText(Path.Combine(fixture,"mode"),"startup-"+scenario);
+            using(var worker=new GenericBatteryWorker(fixture,false,scenario=="reset"?5000:1200)){
+                worker.UseDevicePacks(upgraded);
+                var task=Task.Factory.StartNew(()=>worker.Poll());
+                if(scenario=="reset"){
+                    Check(SpinWait.SpinUntil(()=>File.Exists(Path.Combine(fixture,"waiting")),3000),"reset while formal handshake is pending");
+                    worker.Reset();
+                }
+                Check(task.Wait(7000),"formal startup completes within deadline "+scenario);
+                var state=upgraded.StateForTests;
+                if(scenario=="reset"){
+                    Check(task.Result.Error!=null&&state.Current.Version==2&&state.Quarantine.Count==0,"external reset preserves current pack");
+                }else{
+                    Check(task.Result.Error==null&&task.Result.DevicePack.Version==1&&state.Current.Version==1,"real handshake fallback "+scenario);
+                    Check(scenario=="refuse"?state.Quarantine.Any(x=>x.Version==2):state.Quarantine.Count==0&&state.RetrySha256!=null,"formal startup classification "+scenario);
+                }
+            }
         }
         engine=MakeWorker(root,"broken-engine");http=new Http();directory=Path.Combine(root,"broken-worker-packs");
         using(var worker=new GenericBatteryWorker(engine,false,2000)){

@@ -263,7 +263,10 @@ class RazerDpiEditTests(unittest.TestCase):
                 patch.object(R.hid, "device", bus.factory()), \
                 patch.object(R.time, "sleep"):
             [card] = R.RazerProvider().poll()
-            self.assertTrue(card.dpi["canEditValue"])
+            self.assertFalse(card.dpi["canEditValue"])
+            refused = R.set_device_dpi([info], card.dpi_target, 1600, 1600, card.dpi["targetToken"],
+                                       mode="value", stage_index=1)
+            self.assertEqual(refused["error"], "dpi_device_readonly")
             self.assertEqual(len(mouse.dpi_writes), 0)
 
             res_oor = R.set_device_dpi([info], card.dpi_target, 50, 1600, card.dpi["targetToken"], mode="value")

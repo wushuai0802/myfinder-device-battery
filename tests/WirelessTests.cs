@@ -93,6 +93,72 @@ static class WirelessTests {
             }
         }finally{VisualDesign.HighContrastOverride=null;DeviceSettings.UseTransientConfiguration(previous);}
     }
+    // ---- Track A hardening: pure rules behind scene restores, saves, audio mutations and keyboard evidence ----
+    static void SceneOwnership() {
+        var scene=new ScenePresetRule {Id="focus",Name="Focus",Enabled=true,AutoTrigger=true,ProcessNames="app.exe",RestoreOnExit=true,MuteBatteryPopups=true,HideDesktopOverlays=true};
+        var cfg=new SceneAutomationSettings {Enabled=true};cfg.Presets.Add(scene);DateTime t=DateTime.UtcNow;
+        var engine=new SceneAutomationEngine();engine.Evaluate(cfg,"app.exe",false,"speaker",1200,t);
+        var exit=engine.ForceExit("speaker",1200);
+        Check(exit.Changed&&exit.IsRestoring&&exit.TargetAudioOutput==null&&!exit.TargetMouseDpi.HasValue,"a scene without DPI or audio actions restores neither");
+        Check(engine.ActiveSceneId==null&&!engine.MuteBatteryPopups&&!engine.HideDesktopOverlays&&!engine.ForceExit(null,null).Changed,"a forced exit clears mute and hide at once, and only once");
+        scene.TargetDpi=800;scene.TargetAudioOutput="headset";
+        engine.Evaluate(cfg,"app.exe",false,"speaker",1200,t);
+        engine.Evaluate(cfg,"other.exe",false,"headset",800,t.AddSeconds(1));
+        exit=engine.ForceExit("headset",800);Check(exit.TargetAudioOutput=="speaker"&&exit.TargetMouseDpi==1200,"a forced exit does not wait for the running exit debounce");
+        engine.Evaluate(cfg,"app.exe",false,"speaker",1200,t);
+        exit=engine.ForceExit("speaker",1600);Check(exit.TargetAudioOutput==null&&!exit.TargetMouseDpi.HasValue,"values the user changed during the scene are kept");
+        var record=new SceneDpiRecord {DeviceKey="a",PhysicalId="p",Provider="logitech",Generation=4,OriginalDpi=800,WrittenDpi=1600,WrittenStage=2};
+        Check(!record.MayRestore(false,"a","p","logitech",4,1600,2),"an unconfirmed scene write is never undone");record.Confirmed=true;
+        Check(record.MayRestore(false,"a","p","logitech",4,1600,2),"the exact unit with the scene value may be restored");
+        Check(!record.MayRestore(false,"b","p","logitech",4,1600,2)&&!record.MayRestore(false,"a","q","logitech",4,1600,2)&&!record.MayRestore(true,"a","p","logitech",4,1600,2)&&!record.MayRestore(false,"a","p","razer",4,1600,2),"another device, receiver or reader is never restored");
+        Check(!record.MayRestore(false,"a","p","logitech",5,1600,2)&&!record.MayRestore(false,"a","p","logitech",4,1200,2)&&!record.MayRestore(false,"a","p","logitech",4,1600,1),"a new generation, value or slot ends the scene's ownership");
+    }
+    static void VersionedSaves(string output) {
+        int failures=0,saved=0;bool fail=true;string path=Path.Combine(output,"versioned.json");
+        var store=new BatteryDailySummaryStore();store.RecordSample("device-000000000000000000000001",80,false,DateTime.UtcNow);
+        using(var writer=new SnapshotWriter(delegate(string p,string text){if(fail){Interlocked.Increment(ref failures);throw new IOException("disk full");}})) {
+            int version=store.Version;writer.Enqueue(path,store.EncodeJson(),delegate{Interlocked.Increment(ref saved);store.MarkSaved(version);});
+            Check(writer.Flush(4000)&&failures==3&&saved==0&&store.IsDirty,"a failed save is never acknowledged and the data stays dirty");
+            fail=false;writer.Enqueue(path,store.EncodeJson(),delegate{Interlocked.Increment(ref saved);store.MarkSaved(version);});
+            Check(writer.Flush(4000)&&saved==1&&!store.IsDirty,"the dirty flag falls once the text is on disk");
+            writer.Enqueue(path,store.EncodeJson(),delegate{Interlocked.Increment(ref saved);});Check(saved==2,"text that is already on disk is acknowledged directly");
+            store.RecordSample("device-000000000000000000000001",79,false,DateTime.UtcNow);store.MarkSaved(version);Check(store.IsDirty,"an older version cannot acknowledge newer samples");
+            int old=0,latest=0;writer.Enqueue(path,"old",delegate{old++;});writer.Enqueue(path,"new",delegate{latest++;});
+            Check(writer.Flush(4000)&&old==0&&latest==1,"only the version that was written is acknowledged");
+        }
+        var release=new ManualResetEvent(false);var slow=new SnapshotWriter(delegate{release.WaitOne(4000);});
+        slow.Enqueue(path,"slow");Check(!slow.Close(150),"closing reports writes that did not finish");release.Set();
+    }
+    static void SessionTally() {
+        var tally=new SessionMutationTally();tally.Record(0,true);Check(tally.Ok&&tally.Succeeded==1,"one changed session is a success");
+        tally.Record(unchecked((int)0x88890004),true);tally.Record(unchecked((int)0x80004005),false);Check(tally.Ok&&tally.Vanished==2&&tally.Found==3,"sessions that ended on their own are not failures");
+        tally.Record(unchecked((int)0x80070005),true);Check(!tally.Ok&&tally.Failed==1&&tally.Describe()==SessionMutationTally.PartialText(1,1),"one refused session makes the result a partial failure");
+        var refused=new SessionMutationTally();refused.Record(unchecked((int)0x80070005),true);Check(!refused.Ok&&refused.Describe().Contains("80070005"),"a full refusal names its reason");
+        Check(new SessionMutationTally().Ok&&!new SessionMutationTally {Error="list"}.Ok,"an empty list is fine, an unreadable one is not");
+    }
+    static void KeyboardEvidence(TrayContext owner) {
+        foreach(string path in new[]{@"\\?\ACPI#PNP0303#4&1",@"\??\ACPI#PNP0303#4&1",@"\\?\HID#ConvertedDevice&Col01#5&1",@"\\?\HID#INTC816&Col01#3&1",@"\\?\ROOT#RDP_KBD#0000"})Check(MouseActivityNative.IsUnrelatedKeyboardPath(path),"built-in or virtual keyboard: "+path);
+        foreach(string path in new[]{@"\\?\HID#VID_3151&PID_4011&MI_00#7&1",@"\\?\HID#{00001812-0000-1000-8000-00805f9b34fb}_Dev_VID&02046d#8&1",@"\\?\HID#{00001124-0000-1000-8000-00805f9b34fb}_VID&0002046d#8&1",null})Check(!MouseActivityNative.IsUnrelatedKeyboardPath(path),"possible wireless keyboard: "+path);
+        var before=owner.WirelessDevices;
+        try {
+            string own="device-0000000000000000000000c1",other="device-0000000000000000000000c2";
+            var keyboard=Device("k1","keyboard",60);keyboard.PhysicalId=own;owner.WirelessDevices=new[]{keyboard};
+            var foreign=new MouseActivitySource(other,false,0x17EF,0x6099,"keyboard");
+            Check(owner.MayStandInForKeyboard(foreign,keyboard),"an unidentified single keyboard keeps the compatibility path");
+            keyboard.VendorId=0x3151;keyboard.ProductId=0x4011;
+            Check(!owner.MayStandInForKeyboard(foreign,keyboard)&&owner.MayStandInForKeyboard(new MouseActivitySource(other,false,0x3151,0x4011,"keyboard"),keyboard),"another vendor's keyboard cannot keep it alive");
+            owner.HandleMouseActivity(foreign);
+            Check(owner.LastActiveInputUtc(own,"keyboard")==DateTime.MinValue&&(DateTime)typeof(TrayContext).GetField("lastAnyKeyboardInputUtc",BindingFlags.Instance|BindingFlags.NonPublic).GetValue(owner)==DateTime.MinValue,"unrelated typing leaves the wireless keyboard idle");
+            keyboard.VendorId=null;keyboard.ProductId=null;owner.HandleMouseActivity(new MouseActivitySource(own,false,0x3151,0x4011,"keyboard"));
+            Check(!owner.MayStandInForKeyboard(foreign,keyboard),"once the keyboard's own source is known, nothing stands in for it");
+        } finally {owner.WirelessDevices=before;}
+    }
+    static void ChargeWordingAndSampler() {
+        Check(WebhookNotifier.FullChargeText("M",true).Contains("拔线")&&!WebhookNotifier.FullChargeText("M",false).Contains("拔线"),"only a cable is unplugged after a full charge");
+        Check(WebhookNotifier.ChargeGuardText("M",80,true).Contains("80%")&&WebhookNotifier.ChargeGuardText("M",80,true).Contains("拔线")&&!WebhookNotifier.ChargeGuardText("M",80,false).Contains("拔线"),"the charge guard follows the same rule");
+        DateTime now=DateTime.UtcNow;
+        Check(SystemMonitorSampler.InitDue(DateTime.MinValue,now)&&!SystemMonitorSampler.InitDue(now.AddSeconds(20),now)&&SystemMonitorSampler.InitDue(now,now)&&SystemMonitorSampler.InitDue(now.AddHours(1),now),"counter opening backs off after a failure and survives a clock change");
+    }
     [STAThread] static int Main(string[] args) {
         if(args.Length>0&&args[0]=="-I") {
             string line;while((line=Console.ReadLine())!=null){if(line.Contains("exit"))break;Console.WriteLine("{\"schema\":1,\"devices\":[],\"nativeMousePresent\":false,\"providerCount\":26}");Console.Out.Flush();}return 0;
@@ -101,6 +167,7 @@ static class WirelessTests {
         try {
             NativeDisplay.EnableDpiAwareness();Application.EnableVisualStyles();current.SetValue(null,new AudioBindings {PanelLayout="bar",VolumeCollapsed=false});
             string output=Path.Combine(Path.GetFullPath(args[0]),"wireless-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(output);
+            SceneOwnership();VersionedSaves(output);SessionTally();ChargeWordingAndSampler();
             Check(GenericBatteryWorker.Parse("{broken").Error!=null,"invalid worker output cannot replace verified data");
             string json="{\"schema\":1,\"devices\":[{\"id\":\"device-000000000000000000000001\",\"name\":\"Keyboard\\nInjected\",\"kind\":\"keyboard\",\"percent\":42,\"online\":true,\"fresh\":true,\"confirmedAtUtc\":\""+DateTime.UtcNow.ToString("o")+"\"}]}";
             var snapshot=GenericBatteryWorker.Parse(json);Check(snapshot.Devices.Length==1&&snapshot.Devices[0].Percent==42&&snapshot.Devices[0].Fresh,"valid integer battery reports are accepted");
@@ -130,7 +197,7 @@ static class WirelessTests {
             var cache=Path.Combine(output,"wireless-cache.json");ReadingCache.SaveWireless(cache,snapshot.Devices);var restored=ReadingCache.LoadWireless(cache);
             Check(restored.Length==1&&restored[0].Percent==42&&!restored[0].Fresh&&!restored[0].Online,"disk cache cannot claim a connected device");
             owner=new TrayContext(false,delegate(bool include){return new MouseSnapshot();},delegate(int stage){return null;});
-            owner.NativeMousePresent=false;owner.GenericReady=true;GamepadPresentation(owner,output);UnconfirmedReadings(owner,output,json);
+            owner.NativeMousePresent=false;owner.GenericReady=true;KeyboardEvidence(owner);GamepadPresentation(owner,output);UnconfirmedReadings(owner,output,json);
             owner.NativeMousePresent=false;owner.GenericReady=true;owner.WirelessDevices=new[]{Device("1","mouse",75),Device("2","keyboard",42,true),Device("3","headset",19)};
             var navigation=new PopupNavigation();var layout=WirelessLayout.Build(owner,0,500);
             Check(layout.Cards.Count==3&&layout.Size==new Size(260,296),"three generic cards retain their compact geometry above one shared volume row and footer card");

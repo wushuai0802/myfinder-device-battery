@@ -100,6 +100,21 @@ def parse_level(r) -> Optional[int]:
     return None
 
 
+def _legacy_feature_proven(info):
+    """One vendor collection able to carry Feature B3; never the standard mouse collection."""
+    page, sizes = info.get("usage_page"), info.get("feature_report_sizes")
+    vendor_page = isinstance(page, int) and 0xFF00 <= page <= 0xFFFF
+    if (info.get("product_id") not in (0xD028, 0xD048) or info.get("interface_number") != VENDOR_INTERFACE
+            or not vendor_page and page not in (None, 0)):
+        return False
+    if "feature_report_length" not in info and sizes is None:
+        # An inventory without descriptor probing: only the vendor usage page can vouch for it.
+        # topology.discover always records the length, so a probed mismatch never gets here.
+        return vendor_page
+    return (info.get("feature_report_length") == REPORT_SIZE
+            and isinstance(sizes, dict) and sizes.get(str(REPORT_ID_CMD)) == REPORT_SIZE)
+
+
 def _ffc1_output_proven(info: dict) -> bool:
     out_sizes = info.get("output_report_sizes")
     in_sizes = info.get("input_report_sizes")
@@ -132,13 +147,13 @@ class KeychronProvider(Provider):
             if infos[0].get("product_id") in OUTPUT_ONLY_PIDS:
                 self._public_diag.append("FFC1:0001 Report B3/B4 unproven: nothing sent")
                 return None, False
-            if len(ffc1) == 1 and ffc1[0].get("interface_number") == VENDOR_INTERFACE:
+            if len(ffc1) == 1 and _legacy_feature_proven(ffc1[0]):
                 return ffc1[0], False
             self._public_diag.append("FFC1:0001 Report B3/B4 unproven: nothing sent")
             return None, False
-        for d in infos:
-            if d.get("interface_number") == VENDOR_INTERFACE and d.get("product_id") not in OUTPUT_ONLY_PIDS:
-                return d, False
+        legacy = [d for d in infos if d.get("interface_number") == VENDOR_INTERFACE]
+        if len(legacy) == 1 and _legacy_feature_proven(legacy[0]):
+            return legacy[0], False
         self._diag.append(f"  no FFC1:0001 or interface {VENDOR_INTERFACE} collection; nothing sent")
         self._public_diag.append("FFC1:0001 vendor collection missing: nothing sent")
         return None, False

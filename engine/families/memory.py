@@ -147,6 +147,7 @@ class ReadMemory:
             if memory.working == read_name:
                 memory.silent_polls += 1
                 if memory.silent_polls >= STALE_POLLS and not memory.relearned:
+                    memory.working_anomalies = 0
                     memory.working, memory.rounds, memory.silent_polls, memory.relearned = None, 0, 0, True
 
     def disable(self, family_id: str, device_key: str, disabled: bool = True):
@@ -156,6 +157,7 @@ class ReadMemory:
     def snapshot(self) -> dict:
         with self._lock:
             return {f"{f}|{d}": {"working": m.working, "rounds": m.rounds, "retired": sorted(m.retired),
+                                 **({"workingAnomalies": m.working_anomalies} if m.working_anomalies else {}),
                                  "silentPolls": m.silent_polls, "relearned": m.relearned, "disabled": m.disabled}
                     for (f, d), m in self._devices.items()}
 
@@ -186,6 +188,7 @@ class ReadMemory:
                                 break
                 self._devices[pair] = DeviceMemory(
                     working=working,
+                    working_anomalies=_bounded(value.get("workingAnomalies"), MAX_WORKING_ANOMALIES - 1) if working else 0,
                     rounds=_bounded(value.get("rounds"), MAX_TRIAL_ROUNDS),
                     silent_polls=_bounded(value.get("silentPolls"), STALE_POLLS),
                     retired=retired,

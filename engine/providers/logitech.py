@@ -524,6 +524,8 @@ class _OnboardCache:
 
 def _target_token(target):
     identity = {key: target.get(key) for key in ("pid", "instance", "slot", "unit", "name", "sensor")}
+    if "profile" in target:
+        identity["profile"] = target["profile"]
     for key in ("long_path", "short_path"):
         path = target.get(key)
         identity[key] = (bytes(path).hex() if isinstance(path, (bytes, bytearray)) else path)
@@ -548,11 +550,8 @@ def _dpi_bounds(supported):
 
 def _visible_slots(slots):
     """Physical slot of each value, in the exact order shown by _dpi_view."""
-    first = {}
-    for index, value in enumerate(slots):
-        if type(value) is int and DPI_MIN <= value <= DPI_MAX:
-            first.setdefault(value, index)
-    return list(first.values())[:8]
+    return [index for index, value in enumerate(slots)
+            if type(value) is int and DPI_MIN <= value <= DPI_MAX][:8]
 
 
 def _dpi_view(target=None, current=None, supported=(), error=None, can_set=False,
@@ -878,7 +877,7 @@ def _write_profile_sector(ch, slot, feature, sector, data):
     "refused": the address was not accepted, nothing was written. Otherwise flash may have
     changed: "ok", "rejected" (error reply) or "lost" (no reply) - always read it back.
     """
-    if not 0 < sector < 0xFFFF:
+    if not 1 <= sector <= PROFILE_MAX_SECTOR:
         raise ValueError("dpi_onboard_profile_invalid")
     if ch.request(slot, feature, PROFILE_FN_MEMORY_ADDR_WRITE,
                   [sector >> 8, sector & 0xFF, 0, 0, len(data) >> 8, len(data) & 0xFF]) is None:
@@ -966,13 +965,17 @@ def _read_onboard_context(ch, slot):
         return mode, None, prof_feat, None
 
 
-def _read_onboard_active_slots(ch, slot, unit="", cache=None, now=None):
+def _read_onboard_active_slots(ch, slot, unit="", cache=None, now=None, target=None):
     """Read active 0x8100 mode and decoded 5 DPI slots without failing on transport/format errors."""
     mode, prof_feat = _read_onboard_mode(ch, slot)
     if mode != PROFILE_MODE_ONBOARD:
         return mode, None, prof_feat
     try:
-        slots, _default = _fetch_onboard_sector(ch, slot, prof_feat, unit, cache, now=now)
+        sector = _current_profile_sector(ch, slot, prof_feat)
+        record = _fetch_profile_record(ch, slot, prof_feat, unit, cache, sector, now, valid_only=True)
+        slots, _default = parse_onboard_dpi(record["raw"], record["format"])
+        if target is not None:
+            target["profile"] = [sector, record["format"], *slots]
         return mode, slots, prof_feat
     except (OSError, IOError, ValueError, TypeError, IndexError):
         return mode, None, prof_feat
@@ -1010,12 +1013,12 @@ def _capture_dpi(ch, pid, slot, instance, paths, name, kind, unit, identity_live
     try:
         view, _feature, supported, feature_id, _hy, _hl, _lod = _dpi_state(ch, slot, target)
         if feature_id == F_EXTENDED_DPI:
-            mode, slots, _prof = _read_onboard_active_slots(ch, slot, unit=unit, cache=onboard_cache)
+            mode, slots, _prof = _read_onboard_active_slots(ch, slot, unit=unit, cache=onboard_cache, target=target)
             if mode == PROFILE_MODE_ONBOARD:
                 target["onboard_mode"] = True
                 if slots and onboard_cache is not None and view["current"] not in slots:
                     onboard_cache.pop(slot, None)
-                    mode, slots, _prof = _read_onboard_active_slots(ch, slot, unit=unit, cache=onboard_cache)
+                    mode, slots, _prof = _read_onboard_active_slots(ch, slot, unit=unit, cache=onboard_cache, target=target)
                 if slots:
                     onboard_stages = [value for value in slots if value]
                     if len(onboard_stages) >= 2:
@@ -1162,7 +1165,7 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token,
         if current != expected_dpi:
             view = _dpi_view(target, current, supported, can_set=current in supported)
             return result("dpi_current_changed", confirmed=current)
-        if target_value == current:
+        if target_value == current and not target.get("onboard_mode") and stage_index is None:
             return result("dpi_step_adjusted" if step_adjusted else None, success=True, confirmed=current)
         def make_view(dpi_val, onboard_stages=None, can_edit_value=True):
             if onboard_stages:
@@ -1180,7 +1183,7 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token,
                 return None, False, result("dpi_target_changed", unknown=True)
             return confirmed, (not has_lod) or (after_lod == live_lod), None
 
-        def execute_onboard_switch(pre_read, stages_view, target_slot=None):
+        def execute_onboard_switch(pre_read, stages_view, target_slot):
             nonlocal view, attempted
             if _fresh_unit(channel, slot) != target["unit"]:
                 return result("dpi_target_changed")
@@ -1196,6 +1199,11 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token,
                 return unit_err
             view = make_view(confirmed, stages_view)
             if confirmed == target_value and lod_ok:
+                if stage_index is not None or pre_read[1].count(target_value) > 1:
+                    actual = _dpi_reply(channel, slot, pre_read[2], PROFILE_FN_GET_DPI_INDEX)[0]
+                    if actual != target_slot:
+                        return result("dpi_readback_mismatch", unknown=True)
+                    view["activeStageIndex"] = _visible_slots(pre_read[1]).index(actual)
                 return result("dpi_step_adjusted" if step_adjusted else None, success=True, confirmed=confirmed)
             if not lod_ok or confirmed != expected_dpi:
                 return result("dpi_readback_mismatch", unknown=True, confirmed=confirmed)
@@ -1210,28 +1218,18 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token,
             prof_feat = ob_ctx["prof_feat"]
             sector_id = ob_ctx["sector"]
             slots_ctx = ob_ctx["slots"]
-            if not 0 < sector_id < 0xFFFF:
+            if mode != "value" or not 1 <= sector_id <= PROFILE_MAX_SECTOR:
                 return result("dpi_device_readonly", unknown=False, confirmed=current)
             if explicit_slot is not None:
                 target_slot = explicit_slot
-            elif stage_index is not None:
-                active_indices = _visible_slots(slots_ctx)
-                if stage_index >= len(active_indices):
-                    return result("dpi_invalid_value", confirmed=current)
-                target_slot = active_indices[stage_index]
             else:
-                curr_reply = channel.request(slot, prof_feat, PROFILE_FN_GET_DPI_INDEX)
-                curr_idx = curr_reply[0] if (curr_reply and 0 <= curr_reply[0] < PROFILE_SLOTS) else None
-                if curr_idx is not None and slots_ctx[curr_idx] == expected_dpi:
-                    target_slot = curr_idx
-                elif expected_dpi in slots_ctx:
+                reply = channel.request(slot, prof_feat, PROFILE_FN_GET_DPI_INDEX)
+                if reply and reply[0] < PROFILE_SLOTS and slots_ctx[reply[0]] == expected_dpi:
+                    target_slot = reply[0]
+                elif slots_ctx.count(expected_dpi) == 1:
                     target_slot = slots_ctx.index(expected_dpi)
-                elif curr_idx is not None and slots_ctx[curr_idx]:
-                    target_slot = curr_idx
-                elif ob_ctx["default"] is not None:
-                    target_slot = ob_ctx["default"]
                 else:
-                    target_slot = next((i for i, v in enumerate(slots_ctx) if v), 0)
+                    return result("dpi_target_changed", confirmed=current)
             try:
                 patched, new_slots = _patch_onboard_sector_dpi(
                     ob_ctx["raw"], ob_ctx["format"], target_slot, target_value
@@ -1239,68 +1237,61 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token,
             except ValueError:
                 view = make_view(current, stages_view, can_edit_value=False)
                 return result("dpi_device_readonly", unknown=False, confirmed=current)
-            if _fresh_unit(channel, slot) != target["unit"]:
+            # Two complete passes plus address/end, sector and unit checks,
+            # reload, selection, live DPI and index. Never start a partial transaction.
+            remaining = getattr(getattr(channel, "long", None), "remaining_writes", lambda: None)()
+            if remaining is None or remaining < 2 * ((len(patched) + 15) // 16) + 14:
+                return result("control_budget_exceeded", confirmed=current)
+            if (_current_profile_sector(channel, slot, prof_feat) != sector_id
+                    or _fresh_unit(channel, slot) != target["unit"]):
                 return result("dpi_target_changed")
             attempted = True
             written = _write_profile_sector(channel, slot, prof_feat, sector_id, patched)
-            if written == "refused":
-                attempted = False
-                view = make_view(current, stages_view, can_edit_value=False)
-                return result("dpi_device_readonly", unknown=False, confirmed=current)
-            write_ok, write_rejected = written == "ok", written == "rejected"
-            if write_ok:
-                channel.request(slot, prof_feat, PROFILE_FN_SET_CURRENT, [sector_id >> 8, sector_id & 0xFF])
-                channel.request(slot, prof_feat, PROFILE_FN_SET_DPI_INDEX, [target_slot])
-            try:
-                confirmed, lod_ok, unit_err = readback()
-            except (OSError, IOError, ValueError):
-                return result("dpi_readback_unconfirmed", unknown=True)
+            stored = _read_profile_sector(channel, slot, prof_feat, sector_id, len(patched))
+            if _fresh_unit(channel, slot) != target["unit"]:
+                return result("dpi_target_changed", unknown=True)
+            if stored != patched:
+                if stored == ob_ctx["raw"] and written == "rejected":
+                    return result("dpi_device_readonly", confirmed=current)
+                return result("dpi_readback_mismatch", unknown=True)
+            if _current_profile_sector(channel, slot, prof_feat) != sector_id:
+                return result("dpi_target_changed", unknown=True)
+            channel.request(slot, prof_feat, PROFILE_FN_SET_CURRENT, [0, sector_id])
+            channel.request(slot, prof_feat, PROFILE_FN_SET_DPI_INDEX, [target_slot])
+            actual = _dpi_reply(channel, slot, prof_feat, PROFILE_FN_GET_DPI_INDEX)[0]
+            confirmed, lod_ok, unit_err = readback()
             if unit_err is not None:
                 return unit_err
-            patched_stages = [v for v in new_slots if v]
-            next_stages = patched_stages if (write_ok and confirmed == target_value and len(patched_stages) >= 2) else stages_view
-            view = make_view(confirmed, next_stages)
-            if confirmed == target_value and lod_ok:
-                return result("dpi_step_adjusted" if step_adjusted else None, success=True, confirmed=confirmed)
-            if not lod_ok:
-                return result("dpi_readback_mismatch", unknown=True, confirmed=confirmed)
-            if not write_ok and confirmed == expected_dpi:
-                if write_rejected:
-                    return result("dpi_device_readonly", unknown=False, confirmed=confirmed)
-                return result("dpi_readback_mismatch", unknown=True, confirmed=confirmed)
-            return result("dpi_readback_mismatch", unknown=not write_ok, confirmed=confirmed)
+            if actual != target_slot or confirmed != target_value or not lod_ok:
+                return result("dpi_readback_mismatch", unknown=True)
+            updated = dict(target, profile=[sector_id, ob_ctx["format"], *new_slots])
+            view = _dpi_view(updated, confirmed, supported, can_set=True, stages=new_slots, source="onboard")
+            view["activeStageIndex"] = _visible_slots(new_slots).index(actual)
+            return dict(result("dpi_step_adjusted" if step_adjusted else None,
+                               success=True, confirmed=confirmed), target=updated)
 
         def dispatch_onboard(ob_mode, ob_slots, ob_feat, ob_ctx, *, dpi_for_view):
             nonlocal ob_stages_for_view, view
             if ob_mode != PROFILE_MODE_ONBOARD or not ob_slots:
                 return None
+            if target.get("profile") and target["profile"] != [ob_ctx["sector"], ob_ctx["format"], *ob_slots]:
+                return result("dpi_target_changed", confirmed=dpi_for_view)
             active_indices = _visible_slots(ob_slots)
-            ob_list = [value for value in ob_slots if value]
-            ob_stages_for_view = ob_list if len(ob_list) >= 2 else None
+            ob_stages_for_view = [ob_slots[i] for i in active_indices]
             view = make_view(dpi_for_view, ob_stages_for_view)
             if stage_index is not None:
                 if stage_index >= len(active_indices):
                     return result("dpi_invalid_value", confirmed=dpi_for_view)
                 mapped_slot = active_indices[stage_index]
-                # A legacy stage switch may specify the second identical slot.
-                # Honor it only for a matching volatile switch, never an edit.
-                if mode == "stage" and ob_list[stage_index] == target_value:
-                    mapped_slot = [i for i, v in enumerate(ob_slots) if v][stage_index]
-                if ob_slots[mapped_slot] == target_value:
-                    return execute_onboard_switch(
-                        (ob_mode, ob_slots, ob_feat), ob_stages_for_view, target_slot=mapped_slot
-                    )
-                if mode == "value" and ob_ctx is not None:
-                    return execute_onboard_patch(ob_ctx, ob_stages_for_view, explicit_slot=mapped_slot)
-                if target_value in ob_slots:
-                    return execute_onboard_switch((ob_mode, ob_slots, ob_feat), ob_stages_for_view)
-                # An out-of-date switch cannot implicitly become a flash edit.
-                return result("dpi_invalid_value", confirmed=dpi_for_view)
-            if target_value in ob_slots:
-                return execute_onboard_switch((ob_mode, ob_slots, ob_feat), ob_stages_for_view)
-            if ob_ctx is not None:
-                return execute_onboard_patch(ob_ctx, ob_stages_for_view)
-            return None
+            else:
+                mapped_slot = ob_slots.index(target_value) if target_value in ob_slots else None
+            if mapped_slot is not None and ob_slots[mapped_slot] == target_value:
+                return execute_onboard_switch((ob_mode, ob_slots, ob_feat), ob_stages_for_view, mapped_slot)
+            if mode == "stage":
+                return result("dpi_target_changed", confirmed=dpi_for_view)
+            if ob_ctx is None or not target.get("onboard_mode"):
+                return result("dpi_device_readonly", confirmed=dpi_for_view)
+            return execute_onboard_patch(ob_ctx, ob_stages_for_view, mapped_slot)
 
         ob_stages_for_view = None
         onboard_checked = False
@@ -1313,9 +1304,15 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token,
                 if handled is not None:
                     return handled
                 onboard_checked = True
+            if not ob_slots and not target.get("profile"):
+                return result("dpi_device_readonly", confirmed=current)
+            if target.get("profile") or stage_index is not None or mode == "stage":
+                return result("dpi_target_changed", confirmed=current)
             if _fresh_unit(channel, slot) != target["unit"]:
                 return result("dpi_target_changed")
 
+        if stage_index is not None:
+            return result("dpi_target_changed", confirmed=current)
         attempted = True
         if feature_id == F_EXTENDED_DPI:
             # Solaar ExtendedAdjustableDpi (0x2202): fn 6 (0x60), preserve existing LOD byte verbatim.
@@ -1589,11 +1586,18 @@ class _ControlSession:
             raise ControlRefused("control_unsupported")
         if type(hz) is not int or hz not in rates["rates"]:
             raise ControlRefused("control_invalid_value", confirmed=rates["current"])
+        expected = self.target.get("expectedLiveValue")
+        if expected is not None and rates["current"] != expected:
+            raise ControlRefused("control_current_changed", confirmed=rates["current"])
         if rates["current"] == hz:
             return hz
         extended = rates["feature_id"] == F_EXTENDED_REPORT_RATE
         # A stored profile brings its own rate; the mode is never changed behind the user's back.
         mode, _feature = _read_onboard_mode(self.ch, self.slot)
+        if expected is not None:
+            live = _current_rate(self.ch, self.slot, rates["feature"], rates["feature_id"], rates["link"])
+            if live != expected:
+                raise ControlRefused("control_current_changed", confirmed=live)
         sent = self.send(rates["feature"], 3 if extended else 2,
                          [RATE_HZ.index(hz) if extended else 1000 // hz])
 

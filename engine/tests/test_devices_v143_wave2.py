@@ -321,6 +321,7 @@ class KeychronUltraLink8KTests(unittest.TestCase):
         feat_col = {
             "vendor_id": 0x3434,
             "product_id": 0xD048,
+            "feature_report_length": 64, "feature_report_sizes": {"179": 64},
             "interface_number": 4,
             "usage_page": None,
             "usage": None,
