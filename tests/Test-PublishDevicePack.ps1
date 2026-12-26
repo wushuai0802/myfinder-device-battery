@@ -75,10 +75,10 @@ function Must-Fail([scriptblock]$Action,[string]$Message){$failed=$false;try{& $
 function Uploads {return @($global:calls | Where-Object {$_[0] -eq 'release' -and $_[1] -eq 'upload'})}
 function Mutations {return @($global:calls | Where-Object {$_[0] -eq 'release'})}
 try {
-    New-Item -ItemType Directory -Path $fixture,$publisherTemp,(Join-Path $fixture 'scripts/device-pack'),(Join-Path $fixture 'engine/providers'),(Join-Path $fixture 'devices/pack'),(Join-Path $fixture 'remote') -Force | Out-Null
+    New-Item -ItemType Directory -Path $fixture,$publisherTemp,(Join-Path $fixture 'scripts/device-pack'),(Join-Path $fixture 'scripts/src/Devices'),(Join-Path $fixture 'engine/providers'),(Join-Path $fixture 'devices/pack'),(Join-Path $fixture 'remote') -Force | Out-Null
     $global:remoteRoot=Join-Path $fixture 'remote';$source=Join-Path $fixture 'devices/pack/source.json'
     $publisher=Join-Path $fixture 'scripts/Publish-DevicePack.ps1';$key=Join-Path $fixture 'test-private.xml'
-    foreach($name in @('Publish-DevicePack.ps1','Sign-DevicePack.ps1','validate_device_pack.py','DevicePackTrust.cs','DevicePackValidation.cs','DevicePackUnicode.cs','device-pack/PublishCheck.cs')){
+    foreach($name in @('Publish-DevicePack.ps1','Sign-DevicePack.ps1','validate_device_pack.py','src/Devices/DevicePackTrust.cs','src/Devices/DevicePackValidation.cs','src/Devices/DevicePackUnicode.cs','device-pack/PublishCheck.cs')){
         Copy-Item -LiteralPath (Join-Path $project ('scripts/'+$name)) -Destination (Join-Path $fixture ('scripts/'+$name))
     }
     foreach($name in @('device_pack.py','device_pack_schema.json','providers/__init__.py','providers/base.py','providers/profiles.py','providers/razer_profiles.py')){
@@ -88,7 +88,7 @@ try {
     $rsa=New-Object Security.Cryptography.RSACryptoServiceProvider(2048);$rsa.PersistKeyInCsp=$false
     try{
         [IO.File]::WriteAllText($key,$rsa.ToXmlString($true),$utf8)
-        $trust=Join-Path $fixture 'scripts/DevicePackTrust.cs'
+        $trust=Join-Path $fixture 'scripts/src/Devices/DevicePackTrust.cs'
         # Replace only the public key in the disposable source copy; production
         # signer and trust have no runtime override and are never edited here.
         $text=[IO.File]::ReadAllText($trust)

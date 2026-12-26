@@ -40,7 +40,7 @@ New-Item -ItemType Directory -Path $work | Out-Null
 try {
     $script:checker=Join-Path $work 'PublishCheck.exe'
     $compiler=Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-    $sources=@('DevicePackTrust.cs','DevicePackValidation.cs','DevicePackUnicode.cs','device-pack/PublishCheck.cs') | ForEach-Object {Join-Path $PSScriptRoot $_}
+    $sources=@('src/Devices/DevicePackTrust.cs','src/Devices/DevicePackValidation.cs','src/Devices/DevicePackUnicode.cs','device-pack/PublishCheck.cs') | ForEach-Object {Join-Path $PSScriptRoot $_}
     & $compiler /nologo /target:exe /platform:x64 ("/out:"+$script:checker) ("/resource:"+(Join-Path $root 'engine/device_pack_schema.json')+',DevicePackSchema') $sources
     if($LASTEXITCODE -ne 0){throw 'Publish validator build failed.'}
     $urls=@(Invoke-PackCheck @('sources'))

@@ -1,4 +1,5 @@
-﻿$projectRoot = Split-Path -Parent $PSScriptRoot
+﻿param([switch]$Detached)
+$projectRoot = Split-Path -Parent $PSScriptRoot
 $required = @(
     'outputs\AtkMouseBattery.exe',
     'engine\server.py',
@@ -13,6 +14,22 @@ if ($missing.Count -gt 0) {
     exit 1
 }
 $trayExe = Join-Path $projectRoot 'outputs\AtkMouseBattery.exe'
+$trayDir = Split-Path -Parent $trayExe
+$hasEnvOverride = @(Get-ChildItem Env:MYFINDER_* -ErrorAction SilentlyContinue).Count -gt 0
+$useDetached = ($Detached -or ([Console]::IsInputRedirected -and [Environment]::UserInteractive)) -and -not $hasEnvOverride
+if ($useDetached) {
+    # Break away from caller Job Objects (e.g. automation shells) so the tray app stays alive after exit.
+    $cmdLine = '"' + $trayExe + '" --show --takeover'
+    try {
+        $res = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+            CommandLine = $cmdLine
+            CurrentDirectory = $trayDir
+        } -ErrorAction Stop
+        if ($res.ReturnValue -eq 0) { exit 0 }
+    } catch {
+        Write-Warning ('Detached launch via WMI failed, falling back to Start-Process: ' + $_.Exception.Message)
+    }
+}
 # This is a GUI-subsystem tray application: no console is created. Normal lets
 # the user-opened details panel remain visible instead of inheriting Hidden.
-Start-Process -FilePath $trayExe -ArgumentList '--show','--takeover' -WindowStyle Normal
+Start-Process -FilePath $trayExe -ArgumentList '--show','--takeover' -WorkingDirectory $trayDir -WindowStyle Normal

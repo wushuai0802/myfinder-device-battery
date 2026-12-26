@@ -73,10 +73,12 @@ function Test-ReleaseManifestSignatures {
     $keyPath=Join-Path $testRoot 'ephemeral.xml'
     try {
         # Test-only copy trusts this process's generated public key. Production trust is untouched.
-        $validation=[IO.File]::ReadAllText((Join-Path $project 'scripts\UpdateValidation.cs'))
+        $validation=[IO.File]::ReadAllText((Join-Path $project 'scripts\src\Updates\UpdateValidation.cs'))
         $pattern='internal const string PublicKeyXml = @"[^"]+";'
         $validation=[regex]::Replace($validation,$pattern,('internal const string PublicKeyXml = @"'+$key.ToXmlString($false)+'";'))
-        [IO.File]::WriteAllText((Join-Path $scripts 'UpdateValidation.cs'),$validation)
+        $scriptsUpdates=Join-Path $scripts 'src\Updates'
+        New-Item -ItemType Directory -Path $scriptsUpdates -Force|Out-Null
+        [IO.File]::WriteAllText((Join-Path $scriptsUpdates 'UpdateValidation.cs'),$validation)
         [IO.File]::WriteAllText($keyPath,$key.ToXmlString($true))
         $oid=[Security.Cryptography.CryptoConfig]::MapNameToOID('SHA256')
         $manifestBytes=[IO.File]::ReadAllBytes((Join-Path $candidate 'package-manifest.json'))

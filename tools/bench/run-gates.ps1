@@ -19,8 +19,8 @@ if (Test-Path -LiteralPath $metricsPath) { Remove-Item -LiteralPath $metricsPath
 
 $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path -LiteralPath $compiler)) { throw 'Windows .NET Framework compiler is unavailable.' }
-$sources = @(Get-ChildItem -LiteralPath (Join-Path $root 'scripts') -Filter '*.cs' -File |
-    Where-Object { $_.Name -notin @('Probe.cs', 'Tests.cs', 'AssemblyInfo.cs') } | Sort-Object Name | ForEach-Object { $_.FullName })
+. (Join-Path $root 'scripts\Manifest.Common.ps1')
+$sources = @(Get-DeviceBatteryCSharpSources $root | ForEach-Object { $_.FullName })
 $sources += Join-Path $root 'tests\StressAndHandleGateTests.cs'
 $resources = @('/resource:' + (Join-Path $root 'engine\device_pack_schema.json') + ',DevicePackSchema')
 foreach ($res in @(@{ Name = 'SupportConfig'; File = 'support-config.json' }, @{ Name = 'SupportWeChatQr'; File = 'wechat-qr.png' })) {
@@ -32,6 +32,19 @@ $binary = Join-Path $OutputDirectory 'StressAndHandleGateTests.exe'
     /reference:System.Runtime.Serialization.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:Accessibility.dll `
     /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll "/out:$binary" $resources $sources
 if ($LASTEXITCODE -ne 0) { throw 'Stress gate build failed.' }
+
+function Get-HostFileFingerprint([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return 'ABSENT' }
+    $info = Get-Item -LiteralPath $Path -Force
+    $hash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    return "$($info.Length):$hash"
+}
+$hostDataDir = Join-Path $env:LOCALAPPDATA 'MyFinderDeviceBattery'
+$hostTrialPath = Join-Path $hostDataDir 'supporter-trial.dat'
+$hostDiagPath = Join-Path $hostDataDir 'diagnostics.log'
+$hostAppRunning = @(Get-Process -Name 'AtkMouseBattery' -ErrorAction SilentlyContinue).Count -gt 0
+$beforeTrialFp = Get-HostFileFingerprint $hostTrialPath
+$beforeDiagFp = Get-HostFileFingerprint $hostDiagPath
 
 $isolated = Join-Path $OutputDirectory ('data-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $isolated | Out-Null
@@ -48,6 +61,19 @@ try {
     $env:MYFINDER_DATA_DIR = $previousDataDir
     $env:MYFINDER_SKIN_DATA_DIR = $previousSkinDataDir
     Remove-Item -LiteralPath $isolated -Recurse -Force -ErrorAction SilentlyContinue
+}
+$afterTrialFp = Get-HostFileFingerprint $hostTrialPath
+$afterDiagFp = Get-HostFileFingerprint $hostDiagPath
+if ($afterTrialFp -cne $beforeTrialFp) {
+    throw "GATE FAIL: Host supporter-trial.dat was modified during stress gates ($beforeTrialFp -> $afterTrialFp)"
+}
+if ($hostAppRunning) {
+    Write-Host "GATE INFO: Skipped strict diagnostics.log byte check because resident AtkMouseBattery.exe is running (trial=$afterTrialFp)."
+} else {
+    if ($afterDiagFp -cne $beforeDiagFp) {
+        throw "GATE FAIL: Host diagnostics.log was modified during stress gates ($beforeDiagFp -> $afterDiagFp)"
+    }
+    Write-Host "GATE OK: Host %LocalAppData% zero-pollution verified (trial=$afterTrialFp, diag unchanged)."
 }
 if (-not (Test-Path -LiteralPath $metricsPath -PathType Leaf)) { throw ('Gates ended without metrics (exit code ' + $exitCode + ').') }
 Get-Content -LiteralPath $metricsPath -Raw -Encoding UTF8

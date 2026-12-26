@@ -1,4 +1,4 @@
-"""Generate scripts/Localization.Generated.cs from lang/zh-CN.lang + lang/en-US.lang.
+"""Generate scripts/src/Core/Localization.Generated.cs from lang/zh-CN.lang + lang/en-US.lang.
 
 The .lang files are the single source of UI text. The generated C# keeps the same text
 compiled into the executable, so a lone AtkMouseBattery.exe still works without lang/.
@@ -18,7 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ZH_PATH = ROOT / "lang" / "zh-CN.lang"
 EN_PATH = ROOT / "lang" / "en-US.lang"
-OUTPUT_PATH = ROOT / "scripts" / "Localization.Generated.cs"
+OUTPUT_PATH = ROOT / "scripts" / "src" / "Core" / "Localization.Generated.cs"
 
 # Keep in sync with Localization.MaxPackBytes / MaxPackEntries / MaxEntryValueLength / ParseContent.
 MAX_PACK_BYTES = 512 * 1024
@@ -148,7 +148,7 @@ def check(errors: list[str]) -> int:
     zh, en = load_catalogs(errors)
     if len(errors) == before and not _is_current(render(zh, en)):
         errors.append(
-            "scripts/Localization.Generated.cs is out of date with lang/*.lang; "
+            "scripts/src/Core/Localization.Generated.cs is out of date with lang/*.lang; "
             "run python -X utf8 -I -B tools/generate_localization.py"
         )
     return len(zh)
@@ -175,7 +175,7 @@ def main(argv: list[str] | None = None) -> int:
         for item in errors:
             print(f"LOCALIZATION FAIL: {item}", file=sys.stderr)
         return 1
-    print(f"LOCALIZATION OK: {count} keys, scripts/Localization.Generated.cs {status}")
+    print(f"LOCALIZATION OK: {count} keys, scripts/src/Core/Localization.Generated.cs {status}")
     return 0
 
 

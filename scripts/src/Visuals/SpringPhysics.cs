@@ -681,11 +681,7 @@ namespace AtkBatteryTray {
 
         internal static bool MotionEnabled {
             get {
-                var pref = DeviceSettings.Current;
-                if (PopupPages.Reduced || VisualDesign.HighContrast) return false;
-                if (pref == null) return true;
-                if (!pref.EnableMicroAnimations) return false;
-                return AudioBindings.NormalizeVisualTactileMode(pref.VisualTactileMode) != "minimal";
+                return !PopupPages.Reduced && !VisualDesign.HighContrast;
             }
         }
 
@@ -750,6 +746,7 @@ namespace AtkBatteryTray {
                 try { keep = entry.Step(dt); }
                 catch (ObjectDisposedException) { keep = false; }
                 catch (InvalidOperationException) { keep = false; }
+                catch (Exception ex) { SafeDiagnostic.Transition("motion_driver", "step_err:" + ex.GetType().Name); keep = false; }
                 if (!keep || entry.Cancelled) {
                     entry.Cancelled = true;
                     entries.Remove(entry);
@@ -782,6 +779,22 @@ namespace AtkBatteryTray {
         internal const string ModeVivid = "vivid";
 
         internal static readonly string[] AllModes = new[] { ModeMinimal, ModeStandard, ModeVivid };
+        static volatile bool trialVividRequested;
+
+        // In-memory only: lets active trial users experience vivid particles/fireworks without persisting ownership.
+        internal static bool TrialVividRequested {
+            get {
+                if (!SupporterTrialManager.IsTrialActive) {
+                    trialVividRequested = false;
+                    return false;
+                }
+                return trialVividRequested;
+            }
+        }
+
+        internal static void SetTrialVivid(bool enabled) {
+            trialVividRequested = enabled && SupporterTrialManager.IsTrialActive;
+        }
 
         internal static int PermanentRank(SupporterBadgeInfo badge) {
             return SupporterEntitlements.TierRank(badge);
@@ -810,11 +823,24 @@ namespace AtkBatteryTray {
             return EffectiveRank(badge, allowTrialExperience) >= RequiredRankForMode(mode);
         }
 
+        internal static bool AreTransitionsReduced(AudioBindings pref) {
+            if (VisualDesign.HighContrast || !SystemInformation.IsMenuAnimationEnabled) return true;
+            if (pref == null) return false;
+            return pref.ReducedMotion || AudioBindings.NormalizeVisualTactileMode(pref.VisualTactileMode) == ModeMinimal;
+        }
+
+        internal static bool AreMicroAnimationsEnabled(AudioBindings pref) {
+            if (VisualDesign.HighContrast || !SystemInformation.IsMenuAnimationEnabled) return false;
+            if (pref == null) return true;
+            return pref.EnableMicroAnimations && !pref.ReducedMotion && AudioBindings.NormalizeVisualTactileMode(pref.VisualTactileMode) != ModeMinimal;
+        }
+
         internal static string ResolveEffectiveMode(AudioBindings pref, SupporterBadgeInfo badge, bool allowTrialExperience = true) {
             if (PopupPages.Reduced || VisualDesign.HighContrast) return ModeMinimal;
             if (pref == null) return ModeStandard;
             string requested = AudioBindings.NormalizeVisualTactileMode(pref.VisualTactileMode);
-            if (requested == ModeMinimal || !pref.EnableMicroAnimations) return ModeMinimal;
+            if (requested == ModeMinimal) return ModeMinimal;
+            if (allowTrialExperience && TrialVividRequested) return ModeVivid;
             if (requested == ModeVivid && !CanExperienceMode(ModeVivid, badge, allowTrialExperience)) {
                 return ModeStandard;
             }

@@ -78,7 +78,7 @@ namespace AtkBatteryTray {
         internal static Color Blue(bool dark){return ThemePalette.Current(dark).Accent;}
         internal static Color SelectedForeground(bool dark){return ThemePalette.Current(dark).SelectedForeground;}
         internal static bool? ReducedOverride;
-        internal static bool Reduced {get{if(ReducedOverride.HasValue)return ReducedOverride.Value;var s=DeviceSettings.Current;return (s!=null&&s.ReducedMotion)||!System.Windows.Forms.SystemInformation.IsMenuAnimationEnabled;}}
+        internal static bool Reduced {get{if(ReducedOverride.HasValue)return ReducedOverride.Value;var s=DeviceSettings.ReadFastVisual();return s.ReducedMotion||AudioBindings.NormalizeVisualTactileMode(s.VisualTactileMode)==VisualTactilePolicy.ModeMinimal||!System.Windows.Forms.SystemInformation.IsMenuAnimationEnabled;}}
         static int PageHeaderHeight {get{return VisualDesign.LargeFont?48:44;}}
         static int PageFooterHeight {get{return VisualDesign.LargeFont?32:28;}}
         static int OrdinaryRowHeight {get{return VisualDesign.LargeFont?38:34;}}
@@ -1052,7 +1052,7 @@ namespace AtkBatteryTray {
                         float line1Y=rect.Y+(VisualDesign.LargeFont?36:34);
                         float line2Y=rect.Y+(VisualDesign.LargeFont?60:54);
                         VisualDesign.DrawLabel(g,row.Text,new RectangleF(rect.X+8,line1Y,rect.Width-16,VisualDesign.LargeFont?22:19),VisualDesign.DeviceNameFontSize,false,muted,StringAlignment.Center);
-                        if(!String.IsNullOrEmpty(row.Detail))VisualDesign.DrawLabel(g,row.Detail,new RectangleF(rect.X+4,line2Y,rect.Width-8,VisualDesign.LargeFont?20:18),VisualDesign.SubtitleFontSize,false,VisualDesign.HighContrast?muted:palette.Tertiary,StringAlignment.Center);
+                        if(!String.IsNullOrEmpty(row.Detail))VisualDesign.DrawLabel(g,row.Detail,new RectangleF(rect.X+4,line2Y,rect.Width-8,VisualDesign.LargeFont?20:18),VisualDesign.SubtitleFontSize,false,muted,StringAlignment.Center);
                     }
                 }else if(row.Slider) {
                     var paintAudio=nav.AudioDeviceKey!=null&&!owner.AudioControlsAvailable?null:owner.Audio;

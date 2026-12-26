@@ -51,7 +51,7 @@ $compiler=Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.ex
 $testRelease=Read-DeviceBatteryRelease $root
 $testMetadata=Join-Path $OutputDirectory 'AssemblyInfo.tests.cs'
 [IO.File]::WriteAllText($testMetadata,('[assembly:System.Reflection.AssemblyInformationalVersion("'+$testRelease.version+'")]'),(New-Object Text.UTF8Encoding($false)))
-$appSources=@(Get-ChildItem -LiteralPath (Join-Path $root 'scripts') -Filter '*.cs' -File | Where-Object {$_.Name -notin @('Probe.cs','Tests.cs','AssemblyInfo.cs')} | Sort-Object Name | ForEach-Object {$_.FullName})
+$appSources=@(Get-DeviceBatteryCSharpSources $root | ForEach-Object {$_.FullName})
 $appSources+=$testMetadata
 $appSources+='/define:MYFINDER_TESTS'
 $appSources+=@('/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll')

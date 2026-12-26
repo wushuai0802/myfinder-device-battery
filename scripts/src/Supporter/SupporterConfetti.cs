@@ -124,8 +124,7 @@ namespace AtkBatteryTray {
         internal static bool LaunchFromControl(Form owner, Control originControl, SupporterConfettiStyle style) {
             LaunchCount++;
             LastLaunchedStyle = style;
-            bool reduced = (DeviceSettings.Current != null && DeviceSettings.Current.ReducedMotion)
-                || !SystemInformation.IsMenuAnimationEnabled;
+            bool reduced = PopupPages.Reduced;
             if (SuppressAnimationForTests || VisualDesign.HighContrast || reduced) return false;
             if (owner == null || owner.IsDisposed || !owner.IsHandleCreated) return false;
 

@@ -81,8 +81,8 @@ namespace AtkBatteryTray {
             });
             visualModeSeg.Name = "PopupDeviceVisualModeSegments";
             var visualModeRow = CreateSettingRow(
-                "弹出卡片与浮层设备图标",
-                "已配置真机图时，可自由选择托盘弹出卡片与任务栏显示简笔图标还是真机缩略图（控制中心设备墙与左侧列表始终显示真机图）",
+                Localization.T("appearance.popup_device_visual.title", "弹出卡片与浮层设备图标"),
+                Localization.T("appearance.popup_device_visual.desc", "已配置真机图时，可自由选择托盘弹出卡片与任务栏显示简笔图标还是真机缩略图（控制中心设备墙与左侧列表始终显示真机图）"),
                 visualModeSeg, true);
             visualModeRow.Name = "PopupDeviceVisualModeRow";
 
@@ -99,9 +99,16 @@ namespace AtkBatteryTray {
                     }
                 }), true);
 
-            var motionToggle = new ControlCenterToggle(palette, dark, uiScale) { Checked = pref.ReducedMotion };
+            var motionToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "ReducedMotionToggle", Checked = pref.ReducedMotion || AudioBindings.NormalizeVisualTactileMode(pref.VisualTactileMode) == VisualTactilePolicy.ModeMinimal };
             motionToggle.Toggled += delegate {
-                UpdatePreferenceInPlace(delegate(AudioBindings p) { p.ReducedMotion = motionToggle.Checked; });
+                bool nextReduced = motionToggle.Checked;
+                if (nextReduced) VisualTactilePolicy.SetTrialVivid(false);
+                UpdatePreferenceInPlace(delegate(AudioBindings p) {
+                    p.ReducedMotion = nextReduced;
+                    if (!nextReduced && AudioBindings.NormalizeVisualTactileMode(p.VisualTactileMode) == VisualTactilePolicy.ModeMinimal) {
+                        p.VisualTactileMode = VisualTactilePolicy.ModeStandard;
+                    }
+                });
             };
             var motionRow = CreateSettingRow(
                 Localization.T("appearance.reduced_motion.title", "减弱动画效果"),
@@ -385,13 +392,22 @@ namespace AtkBatteryTray {
                     UpdatePreferenceInPlace(delegate(AudioBindings p) { p.BatterySemanticColorMode = semanticKeys[idx]; }, refreshPreview);
                 });
                 dwSemSeg.Name = "WidgetSemanticColorSegments";
-                rows.Add(CreateSettingRow(Localization.T("placement.widget.semantic.title", "电量语义色"), "中性静谧仅在充电与低电时着色；经典三色按绿/黄/红区分；极简单色全黑白灰", dwSemSeg, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.widget.semantic.title", "电量语义色"), Localization.T("placement.semantic.desc", "中性静谧仅在充电与低电时着色；经典三色按绿/黄/红区分；极简单色全黑白灰"), dwSemSeg, true));
 
                 var dwMicroToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "WidgetMicroAnimToggle", Checked = pref.EnableMicroAnimations };
                 dwMicroToggle.Toggled += delegate {
-                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.EnableMicroAnimations = dwMicroToggle.Checked; }, refreshPreview);
+                    bool nextOn = dwMicroToggle.Checked;
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) {
+                        p.EnableMicroAnimations = nextOn;
+                    }, delegate {
+                        refreshPreview();
+                        var cur = DeviceSettings.Current;
+                        if (nextOn && (cur.ReducedMotion || AudioBindings.NormalizeVisualTactileMode(cur.VisualTactileMode) == VisualTactilePolicy.ModeMinimal)) {
+                            ShowNotice(Localization.T("placement.micro_anim.pending_reduced", "已开启微动画；当前处于「减弱动画 / 极简省电」模式，退出后自动生效"));
+                        }
+                    });
                 };
-                rows.Add(CreateSettingRow(Localization.T("placement.widget.micro_anim.title", "趣味状态微动画"), "插入充电、外设连断与新设备首次适配时展示克制的纯平微动效（静置 0% CPU）", dwMicroToggle, true));
+                rows.Add(CreateSettingRow(Localization.T("placement.widget.micro_anim.title", "趣味状态微动画"), Localization.T("placement.widget.micro_anim.desc", "插入充电、外设连断与新设备首次适配时展示克制的纯平微动效（静置 0% CPU）"), dwMicroToggle, true));
 
                 var clickThroughToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "WidgetClickThroughToggle", Checked = w.ClickThrough };
                 clickThroughToggle.Toggled += delegate {
@@ -561,7 +577,16 @@ namespace AtkBatteryTray {
 
                 var tbMicroToggle = new ControlCenterToggle(palette, dark, uiScale) { Name = "TaskbarMicroAnimToggle", Checked = pref.EnableMicroAnimations };
                 tbMicroToggle.Toggled += delegate {
-                    UpdatePreferenceInPlace(delegate(AudioBindings p) { p.EnableMicroAnimations = tbMicroToggle.Checked; }, refreshPreview);
+                    bool nextOn = tbMicroToggle.Checked;
+                    UpdatePreferenceInPlace(delegate(AudioBindings p) {
+                        p.EnableMicroAnimations = nextOn;
+                    }, delegate {
+                        refreshPreview();
+                        var cur = DeviceSettings.Current;
+                        if (nextOn && (cur.ReducedMotion || AudioBindings.NormalizeVisualTactileMode(cur.VisualTactileMode) == VisualTactilePolicy.ModeMinimal)) {
+                            ShowNotice(Localization.T("placement.micro_anim.pending_reduced", "已开启微动画；当前处于「减弱动画 / 极简省电」模式，退出后自动生效"));
+                        }
+                    });
                 };
                 rows.Add(CreateSettingRow(Localization.T("placement.widget.micro_anim.title", "趣味状态微动画"), Localization.T("placement.taskbar.micro_anim.desc", "插入充电、外设连断、首次适配与充满时呈现克制的临界阻尼微动效（静置 0% CPU）"), tbMicroToggle, true));
 

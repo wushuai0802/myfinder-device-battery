@@ -731,8 +731,7 @@ namespace AtkBatteryTray {
 
         internal static bool CanPlay(TactileSoundId id, AudioBindings pref, SupporterBadgeInfo badge, bool allowTrialExperience = true) {
             if (pref == null || !pref.EnableMicroSounds) return false;
-            if (AudioBindings.NormalizeVisualTactileMode(pref.VisualTactileMode) == VisualTactilePolicy.ModeMinimal) return false;
-            if (!pref.EnableMicroAnimations) return false;
+            if (pref.ReducedMotion || AudioBindings.NormalizeVisualTactileMode(pref.VisualTactileMode) == VisualTactilePolicy.ModeMinimal) return false;
             if (PopupPages.Reduced || VisualDesign.HighContrast) return false;
             if (IsFullscreenExclusiveActive()) return false;
             return VisualTactilePolicy.EffectiveRank(badge, allowTrialExperience) >= RequiredRank(id);

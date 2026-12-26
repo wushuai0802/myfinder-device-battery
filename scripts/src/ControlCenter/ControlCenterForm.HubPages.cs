@@ -36,27 +36,30 @@ namespace AtkBatteryTray {
             };
             string curActiveScene = owner.ActiveSceneName;
             string sceneStatusSub = sceneCfg.Enabled
-                ? (!String.IsNullOrEmpty(curActiveScene) ? ("当前生效场景：「" + curActiveScene + "」") : "监听中：满足预设进程或全屏条件时自动切换，退出 3 秒后还原")
-                : "默认关闭；开启后可根据全屏/指定进程或手动一键联动切换音频输出、鼠标 DPI 与免打扰";
-            sceneRows.Add(CreateSettingRow("启用场景联动（游戏 / 会议 / 专注）", sceneStatusSub, sceneToggle, false));
+                ? (!String.IsNullOrEmpty(curActiveScene) ? Localization.Format("scenes.status.active", "当前生效场景：「{0}」", curActiveScene) : Localization.T("scenes.status.listening", "监听中：满足预设进程或全屏条件时自动切换，退出 3 秒后还原"))
+                : Localization.T("scenes.status.off", "默认关闭；开启后可根据全屏/指定进程或手动一键联动切换音频输出、鼠标 DPI 与免打扰");
+            sceneRows.Add(CreateSettingRow(Localization.T("scenes.master.title", "启用场景联动（游戏 / 会议 / 专注）"), sceneStatusSub, sceneToggle, false));
 
             for (int si = 0; si < sceneCfg.Presets.Count; si++) {
                 var rule = sceneCfg.Presets[si];
                 if (rule == null) continue;
                 string ruleId = rule.Id;
                 bool isManualOn = sceneCfg.Enabled && String.Equals(sceneCfg.ActiveManualSceneId, ruleId, StringComparison.OrdinalIgnoreCase);
+                bool ruleHasDpi = rule.TargetDpi.HasValue;
+                bool dpiDisabledWarning = ruleHasDpi && !pref.DpiControlEnabled;
                 var parts = new List<string>();
-                if (rule.AutoTrigger && rule.TriggerOnFullscreen) parts.Add("全屏自动");
-                if (rule.AutoTrigger && !String.IsNullOrEmpty(rule.ProcessNames)) parts.Add("进程自动");
-                if (rule.TargetAudioOutput == "headset") parts.Add("切耳机");
-                else if (rule.TargetAudioOutput == "speaker") parts.Add("切扬声器");
+                if (rule.AutoTrigger && rule.TriggerOnFullscreen) parts.Add(Localization.T("scenes.tag.fullscreen", "全屏自动"));
+                if (rule.AutoTrigger && !String.IsNullOrEmpty(rule.ProcessNames)) parts.Add(Localization.T("scenes.tag.process", "进程自动"));
+                if (rule.TargetAudioOutput == "headset") parts.Add(Localization.T("scenes.tag.headset", "切耳机"));
+                else if (rule.TargetAudioOutput == "speaker") parts.Add(Localization.T("scenes.tag.speaker", "切扬声器"));
                 if (rule.TargetDpi.HasValue) parts.Add(rule.TargetDpi.Value + " DPI");
-                if (rule.MuteBatteryPopups) parts.Add("弹窗免打扰");
-                if (rule.HideDesktopOverlays) parts.Add("隐藏桌面组件");
-                string desc = parts.Count > 0 ? String.Join(" · ", parts.ToArray()) : "手动场景（点击右侧「编辑规则」自定义）";
+                if (rule.MuteBatteryPopups) parts.Add(Localization.T("scenes.tag.mute_popups", "弹窗免打扰"));
+                if (rule.HideDesktopOverlays) parts.Add(Localization.T("scenes.tag.hide_overlays", "隐藏桌面组件"));
+                string desc = parts.Count > 0 ? String.Join(" · ", parts.ToArray()) : Localization.T("scenes.tag.manual_empty", "手动场景（点击右侧「编辑规则」自定义）");
+                if (dpiDisabledWarning) desc += Localization.T("scenes.tag.dpi_needs_control", "（DPI 需先开启硬件控制）");
 
                 var btns = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = palette.Card, Margin = Padding.Empty, Padding = Padding.Empty };
-                var toggleSceneBtn = CreateActionButton(isManualOn ? "退出" : "一键开启", delegate {
+                var toggleSceneBtn = CreateActionButton(isManualOn ? Localization.T("scenes.btn.exit", "退出") : Localization.T("scenes.btn.enable", "一键开启"), delegate {
                     UpdatePreference(delegate(AudioBindings p) {
                         p.SceneAutomation.EnsurePresets();
                         if (isManualOn) {
@@ -66,11 +69,17 @@ namespace AtkBatteryTray {
                             p.SceneAutomation.ActiveManualSceneId = ruleId;
                         }
                     });
-                    ShowNotice(isManualOn ? ("已退出「" + rule.Name + "」") : ("已手动开启「" + rule.Name + "」"));
+                    if (isManualOn) {
+                        ShowNotice(Localization.Format("scenes.notice.exited", "已退出「{0}」", rule.Name));
+                    } else if (ruleHasDpi && !DeviceSettings.Current.DpiControlEnabled) {
+                        ShowNotice(Localization.Format("scenes.notice.enabled_no_dpi", "已开启「{0}」（鼠标 DPI 未切换：请先在设置页开启「悬浮卡显示并允许调节鼠标 DPI」）", rule.Name));
+                    } else {
+                        ShowNotice(Localization.Format("scenes.notice.enabled", "已手动开启「{0}」", rule.Name));
+                    }
                 }, false, isManualOn);
                 toggleSceneBtn.Name = "SceneToggleBtn_" + ruleId;
                 toggleSceneBtn.Margin = Sp(0, 0, 6, 0);
-                var editRuleBtn = CreateActionButton("编辑规则", delegate {
+                var editRuleBtn = CreateActionButton(Localization.T("scenes.btn.edit", "编辑规则"), delegate {
                     var snapshotRule = rule.Clone();
                     using (var dlg = new ScenePresetDialog(palette, dark, snapshotRule)) {
                         if (dlg.ShowDialog(this) == DialogResult.OK && dlg.ResultRule != null) {
@@ -83,7 +92,7 @@ namespace AtkBatteryTray {
                                     }
                                 }
                             });
-                            ShowNotice("已保存场景规则：「" + dlg.ResultRule.Name + "」");
+                            ShowNotice(Localization.Format("scenes.notice.saved", "已保存场景规则：「{0}」", dlg.ResultRule.Name));
                         }
                     }
                 });
@@ -100,49 +109,53 @@ namespace AtkBatteryTray {
             headsetAutoCard.Dock = DockStyle.Top;
             headsetAutoCard.Name = "ScenesHeadsetAutoCard";
             string[] autoSwKeys = { "off", "connect", "connect_and_restore" };
-            string[] autoSwLabels = { "关闭", "连入切耳机", "连入切换 · 断开切回" };
+            string[] autoSwLabels = {
+                Localization.T("scenes.headset.off", "关闭"),
+                Localization.T("scenes.headset.connect", "连入切耳机"),
+                Localization.T("scenes.headset.connect_restore", "连入切换 · 断开切回")
+            };
             int autoSwIdx = Math.Max(0, Array.IndexOf(autoSwKeys, AudioBindings.NormalizeAutoSwitchHeadsetAudio(pref.AutoSwitchHeadsetAudio)));
             var autoSwSeg = CreateSegmentedChoices(autoSwLabels, autoSwIdx, delegate(int idx) {
                 string nextMode = autoSwKeys[idx];
                 UpdatePreferenceInPlace(delegate(AudioBindings p) { p.AutoSwitchHeadsetAudio = nextMode; }, delegate {
                     owner.ResetHeadsetAutoSwitchBaseline();
-                    ShowNotice("已更新无线耳机自动切换音源策略");
+                    ShowNotice(Localization.T("scenes.headset.updated", "已更新无线耳机自动切换音源策略"));
                 });
             });
             autoSwSeg.Name = "ScenesAutoSwitchHeadsetSegments";
             headsetAutoCard.Controls.Add(CreateSettingRow(
-                "连接耳机自动切换音频输出",
-                "检测到无线或蓝牙耳机上线时自动切至耳机输出，可选断开后自动切回扬声器（与「设置 → 音频」实时同步）",
+                Localization.T("scenes.headset.title", "连接耳机自动切换音频输出"),
+                Localization.T("scenes.headset.desc", "检测到无线或蓝牙耳机上线时自动切至耳机输出，可选断开后自动切回扬声器（与「设置 → 音频」实时同步）"),
                 autoSwSeg, false));
 
             // Related audio & quiet-mode shortcuts
             var linkCard = CreateCard(new Padding(16, 8, 16, 8));
             linkCard.Dock = DockStyle.Top;
             linkCard.Name = "ScenesShortcutsCard";
-            var openAudioBtn = CreateActionButton("前往配置", delegate {
+            var openAudioBtn = CreateActionButton(Localization.T("scenes.shortcuts.audio_btn", "前往配置"), delegate {
                 SelectPage(ControlCenterPage.Settings);
             });
             openAudioBtn.Name = "ScenesOpenAudioSettingsButton";
             var linkRow1 = CreateSettingRow(
-                "音源设备与全局快捷键",
-                "为扬声器、耳机与麦克风绑定首选输出端与快捷键，场景联动将复用这些设备",
+                Localization.T("scenes.shortcuts.audio_title", "音源设备与全局快捷键"),
+                Localization.T("scenes.shortcuts.audio_desc", "为扬声器、耳机与麦克风绑定首选输出端与快捷键，场景联动将复用这些设备"),
                 openAudioBtn, false);
-            var openAlertsBtn = CreateActionButton("前往设置", delegate {
+            var openAlertsBtn = CreateActionButton(Localization.T("scenes.shortcuts.alerts_btn", "前往设置"), delegate {
                 SelectPage(ControlCenterPage.Reminders);
             });
             openAlertsBtn.Name = "ScenesOpenAlertsButton";
             var linkRow2 = CreateSettingRow(
-                "全屏游戏免打扰与手机推送",
-                "配置低电桌面弹窗静默、以及游戏时仍可转发至手机的 HTTPS Webhook 提醒",
+                Localization.T("scenes.shortcuts.alerts_title", "全屏游戏免打扰与手机推送"),
+                Localization.T("scenes.shortcuts.alerts_desc", "配置低电桌面弹窗静默、以及游戏时仍可转发至手机的 HTTPS Webhook 提醒"),
                 openAlertsBtn, true);
             linkCard.Controls.Add(linkRow2);
             linkCard.Controls.Add(linkRow1);
 
             var ecoCard = BuildLowBatteryEcoCard();
             var hEco = CreateSectionHeading(Localization.T("controls.eco.section", "低电量省电"), 16);
-            var h1 = CreateSectionHeading("自动化预设与手动切换", 2);
-            var hHeadset = CreateSectionHeading("耳机上线自动切音源", 16);
-            var h2 = CreateSectionHeading("关联音源与提醒入口", 16);
+            var h1 = CreateSectionHeading(Localization.T("scenes.section.presets", "自动化预设与手动切换"), 2);
+            var hHeadset = CreateSectionHeading(Localization.T("scenes.section.headset", "耳机上线自动切音源"), 16);
+            var h2 = CreateSectionHeading(Localization.T("scenes.section.shortcuts", "关联音源与提醒入口"), 16);
 
             root.Controls.Add(linkCard);
             root.Controls.Add(h2);
@@ -195,7 +208,9 @@ namespace AtkBatteryTray {
                 right = restoreBtn;
             }
             var status = CreateSettingRow(Localization.T("controls.eco.status", "当前状态"), active > 0
-                ? Localization.Format("controls.eco.status_active", "{0} 台设备正在省电运行", active)
+                ? (!DeviceSettings.Current.DpiControlEnabled
+                    ? Localization.Format("controls.eco.status_paused_no_dpi", "{0} 台设备有省电记录待恢复（开启「悬浮卡显示并允许调节鼠标 DPI」后自动还原）", active)
+                    : Localization.Format("controls.eco.status_active", "{0} 台设备正在省电运行", active))
                 : Localization.T("controls.eco.status_none", "没有设备处于省电状态"), right, true);
             status.Name = "LowBatteryEcoStatusRow";
             rows.Add(status);

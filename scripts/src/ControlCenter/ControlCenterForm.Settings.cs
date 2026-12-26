@@ -114,7 +114,7 @@ namespace AtkBatteryTray {
             };
             var dpiControlRow = CreateSettingRow(
                 Localization.T("settings.dpi.title", "悬浮卡显示并允许调节鼠标 DPI"),
-                Localization.T("settings.dpi.desc", "关闭后隐藏 DPI 档位并暂停回报率、背光与板载等主动硬件控制（已触发的低电量省电恢复仍会照常完成）"),
+                Localization.T("settings.dpi.desc", "关闭后隐藏 DPI 档位并暂停回报率、背光与板载等主动硬件控制（已有省电记录会在重新开启后自动还原）"),
                 dpiControlToggle, true);
             dpiControlRow.Name = "DpiControlSettingRow";
             genRows.Add(dpiControlRow);
@@ -279,8 +279,8 @@ namespace AtkBatteryTray {
                 }
             };
             var keepOfflineRow = CreateSettingRow(
-                "断连/休眠设备继续留在主面板",
-                "配合「跨重启保留读数」使用，无线外设关机或休眠后仍以柔和暗色常驻显示上次电量",
+                Localization.T("settings.keep_offline.title", "断连/休眠设备继续留在主面板"),
+                Localization.T("settings.keep_offline.desc", "配合「跨重启保留读数」使用，无线外设关机或休眠后仍以柔和暗色常驻显示上次电量"),
                 keepOfflineToggle, true);
             keepOfflineRow.Name = "KeepOfflineDevicesRow";
             genRows.Add(keepOfflineRow);
@@ -301,7 +301,10 @@ namespace AtkBatteryTray {
             var tactileRows = new List<Control>();
             var activeSupporter = SupporterBadgeVerifier.ResolveActive(pref);
             string curVisualMode = AudioBindings.NormalizeVisualTactileMode(pref.VisualTactileMode);
-            int visualModeIdx = curVisualMode == VisualTactilePolicy.ModeMinimal ? 0 : (curVisualMode == VisualTactilePolicy.ModeVivid ? 2 : 1);
+            string effVisualMode = (pref.ReducedMotion || curVisualMode == VisualTactilePolicy.ModeMinimal)
+                ? VisualTactilePolicy.ModeMinimal
+                : (VisualTactilePolicy.TrialVividRequested ? VisualTactilePolicy.ModeVivid : VisualTactilePolicy.ResolveEffectiveMode(pref, activeSupporter, true));
+            int visualModeIdx = effVisualMode == VisualTactilePolicy.ModeMinimal ? 0 : (effVisualMode == VisualTactilePolicy.ModeVivid ? 2 : 1);
             ControlCenterSegments visualModeSeg = null;
             visualModeSeg = new ControlCenterSegments(
                 new[] { Localization.T("settings.tactile.mode_minimal", "极简省电"), Localization.T("settings.tactile.mode_standard", "标准灵动"), Localization.T("settings.tactile.mode_vivid", "炫彩满血") },
@@ -310,22 +313,32 @@ namespace AtkBatteryTray {
                     string chosen = idx == 0 ? VisualTactilePolicy.ModeMinimal : (idx == 2 ? VisualTactilePolicy.ModeVivid : VisualTactilePolicy.ModeStandard);
                     var curBadge = SupporterBadgeVerifier.ResolveActive(DeviceSettings.Current);
                     if (chosen == VisualTactilePolicy.ModeVivid && !VisualTactilePolicy.CanPersistMode(chosen, curBadge)) {
-                        bool openSupport = false;
                         if (SupporterTrialManager.IsTrialActive) {
-                            ShowNotice(Localization.T("settings.tactile.trial_notice", "试用中：可即时感受炫彩粒子与大师音效，试用结束自动恢复标准灵动。"));
-                        } else {
-                            ShowNotice(VisualTactilePolicy.BuildUnlockNotice(SupporterEntitlements.RankSupporter, Localization.T("settings.tactile.vivid_feature", "炫彩满血视效")));
-                            openSupport = true;
+                            VisualTactilePolicy.SetTrialVivid(true);
+                            UpdatePreferenceInPlace(delegate(AudioBindings p) {
+                                p.ReducedMotion = false;
+                                if (AudioBindings.NormalizeVisualTactileMode(p.VisualTactileMode) == VisualTactilePolicy.ModeMinimal) {
+                                    p.VisualTactileMode = VisualTactilePolicy.ModeStandard;
+                                }
+                            }, delegate {
+                                TactileMicroSoundEngine.TryPlayWithFallback(TactileSoundId.CeramicDetent, TactileSoundId.Click);
+                                ShowNotice(Localization.T("settings.tactile.trial_notice", "试用中：可即时感受炫彩粒子与大师音效，试用结束自动恢复标准灵动。"));
+                            });
+                            return;
                         }
-                        string fallbackMode = AudioBindings.NormalizeVisualTactileMode(DeviceSettings.Current.VisualTactileMode);
-                        int fallbackIdx = fallbackMode == VisualTactilePolicy.ModeMinimal ? 0 : (fallbackMode == VisualTactilePolicy.ModeVivid ? 2 : 1);
+                        ShowNotice(VisualTactilePolicy.BuildUnlockNotice(SupporterEntitlements.RankSupporter, Localization.T("settings.tactile.vivid_feature", "炫彩满血视效")));
+                        var latest = DeviceSettings.Current;
+                        string fbNorm = AudioBindings.NormalizeVisualTactileMode(latest.VisualTactileMode);
+                        string fbEff = (latest.ReducedMotion || fbNorm == VisualTactilePolicy.ModeMinimal) ? VisualTactilePolicy.ModeMinimal : VisualTactilePolicy.ModeStandard;
+                        int fallbackIdx = fbEff == VisualTactilePolicy.ModeMinimal ? 0 : 1;
                         if (visualModeSeg != null && !visualModeSeg.IsDisposed) visualModeSeg.SetSelectedIndex(fallbackIdx);
-                        if (openSupport) OpenSupportSection(true);
+                        OpenSupportSection(true);
                         return;
                     }
+                    VisualTactilePolicy.SetTrialVivid(false);
                     UpdatePreferenceInPlace(delegate(AudioBindings p) {
                         p.VisualTactileMode = chosen;
-                        p.EnableMicroAnimations = chosen != VisualTactilePolicy.ModeMinimal;
+                        p.ReducedMotion = (chosen == VisualTactilePolicy.ModeMinimal);
                     }, delegate {
                         if (chosen == VisualTactilePolicy.ModeVivid) {
                             TactileMicroSoundEngine.TryPlayWithFallback(TactileSoundId.CeramicDetent, TactileSoundId.Click);

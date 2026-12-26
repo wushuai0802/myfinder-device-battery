@@ -38,7 +38,7 @@ namespace AtkBatteryTray {
             if(VisualDesign.HighContrast)return new ThemePalette();
             return Palettes[Array.IndexOf(Keys,Normalize(style))*2+(dark?0:1)];
         }
-        internal static ThemePalette Current(bool dark){return For(DeviceSettings.Current.ThemeStyle,dark);}
+        internal static ThemePalette Current(bool dark){return For(DeviceSettings.ReadFastVisual().ThemeStyle,dark);}
         internal Color WindowBackground {get{if(VisualDesign.HighContrast)return SystemColors.Window;if(StyleKey=="graphite")return Rgb(dark?0x1C1C1C:0xF3F3F3);return Blend(Card,dark?Color.Black:Track,dark?46:85);}}
         internal Color RailBackground {get{if(VisualDesign.HighContrast)return SystemColors.Control;if(StyleKey=="graphite")return Rgb(dark?0x191919:0xEBEBEB);return Blend(WindowBackground,dark?Color.Black:Border,dark?28:55);}}
         internal Color RaisedSurface {get{if(VisualDesign.HighContrast)return SystemColors.Control;if(StyleKey=="graphite")return Rgb(dark?0x2C2C2C:0xF6F6F6);return dark?Blend(Card,Track,130):Blend(Card,Track,120);}}
@@ -57,7 +57,7 @@ namespace AtkBatteryTray {
             return Rgb(percent.Value<20?0xC92A22:percent.Value<50?0xD97706:0x1A8A50);
         }
         internal static Color LevelColor(int? percent,bool dark) {
-            return LevelColorFor(DeviceSettings.Current.ThemeStyle,percent,dark);
+            return LevelColorFor(DeviceSettings.ReadFastVisual().ThemeStyle,percent,dark);
         }
         internal static bool IsLow(BatteryView reading,int threshold){
             if(reading==null||!reading.Fresh||!reading.Percent.HasValue)return false;

@@ -21,8 +21,8 @@ if(-not (Test-Path -LiteralPath $compiler)){throw 'Windows .NET Framework compil
 $compileDirectory=Join-Path $env:TEMP ('myfinder-render-themes-'+[Guid]::NewGuid().ToString('N'))
 if($UpdateBadgesOnly){$compileDirectory=Join-Path $previewOutput '.build'}
 New-Item -ItemType Directory -Path $compileDirectory -Force | Out-Null
-$sources=@(Get-ChildItem -LiteralPath (Join-Path $root 'scripts') -Filter '*.cs' -File | Where-Object {$_.Name -notin @('Probe.cs','Tests.cs','AssemblyInfo.cs')} | Sort-Object Name | ForEach-Object {$_.FullName})
 . (Join-Path $root 'scripts\Manifest.Common.ps1')
+$sources=@(Get-DeviceBatteryCSharpSources $root | ForEach-Object {$_.FullName})
 $previewRelease=Read-DeviceBatteryRelease $root
 $previewMetadata=Join-Path $compileDirectory 'AssemblyInfo.preview.cs'
 [IO.File]::WriteAllText($previewMetadata,('[assembly:System.Reflection.AssemblyInformationalVersion("'+$previewRelease.version+'")]'),(New-Object Text.UTF8Encoding($false)))

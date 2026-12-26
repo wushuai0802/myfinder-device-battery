@@ -2516,8 +2516,9 @@ namespace AtkBatteryTray {
             ApplySceneAutomationSettings();
             if(!DeviceSettings.Current.DpiControlEnabled){
                 pendingStage=-1;pendingNativeDpi=null;pendingWirelessDpi.Clear();ClearPendingControls();dpiActionFailure=null;
-            }else if(NativeMousePresent&&Dpi==null){
-                RequestRead(false,true);
+            }else{
+                if(NativeMousePresent&&Dpi==null)RequestRead(false,true);
+                if(WirelessDevices!=null&&WirelessDevices.Length>0)EvaluateLowBatteryEco(WirelessDevices);
             }
             refresh.Interval=sessionLocked?Math.Max(300000,DeviceSettings.Current.BackgroundSeconds*1000):DeviceSettings.Current.BackgroundSeconds*1000;
             if(refreshAudio){
@@ -3304,7 +3305,7 @@ namespace AtkBatteryTray {
         internal bool IsControlPending(string deviceId){return HasPendingControl(deviceId);}
         bool WebYieldActive(string deviceId){return genericWorker!=null&&genericWorker.GetWebYieldRemainingSeconds(deviceId)>0;}
         bool HasControlLease(WirelessDevice device,bool allowWhenDpiDisabled=false){
-            return !disposed&&!clearingHistory&&!wirelessDpiNeedsReconcile&&genericWorker!=null&&genericWorker.Available&&(allowWhenDpiDisabled||DeviceSettings.Current.DpiControlEnabled)
+            return !disposed&&!clearingHistory&&!wirelessDpiNeedsReconcile&&genericWorker!=null&&genericWorker.Available&&DeviceSettings.Current.DpiControlEnabled
                 &&device!=null&&device.Controls!=null&&device.Controls.HasLease(device,device.Controls.TargetToken)&&!WebYieldActive(device.Id);
         }
         public bool CanControlDevice(string deviceId,string targetToken){

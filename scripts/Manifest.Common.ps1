@@ -70,17 +70,35 @@ function Write-DeviceBatteryProviderCount([string]$Root) {
     [IO.File]::WriteAllText((Join-Path $Root 'release.json'),($release | ConvertTo-Json -Depth 6),(New-Object Text.UTF8Encoding($false)))
 }
 
+function Get-DeviceBatteryCSharpSources([string]$Root,[switch]$IncludeStandalone) {
+    $srcRoot=Join-Path $Root 'scripts\src'
+    if(-not (Test-Path -LiteralPath $srcRoot -PathType Container)){throw 'Vertical C# source directory scripts/src is missing.'}
+    $rootFull=[IO.Path]::GetFullPath($Root).TrimEnd([char]92,[char]47)
+    $excluded=@('Probe.cs','Tests.cs','AssemblyInfo.cs')
+    $files=@(Get-ChildItem -LiteralPath $srcRoot -Recurse -Filter '*.cs' -File | Where-Object {
+        $IncludeStandalone -or ($_.Name -notin $excluded)
+    } | Sort-Object { $_.FullName.Substring($rootFull.Length+1).Replace('\','/') })
+    if($files.Count -eq 0){throw 'No C# source files found under scripts/src.'}
+    return $files
+}
+
 function Get-DeviceBatteryEngineFiles([string]$EngineDirectory) {
     $pending=New-Object 'System.Collections.Generic.Stack[string]'
     $pending.Push([IO.Path]::GetFullPath($EngineDirectory))
     $count=0
+    $excludedRootFiles=@('upstream-protocols.md','upstream-devices.md','python314._pth.in')
+    $engineRoot=[IO.Path]::GetFullPath($EngineDirectory).TrimEnd([char]92,[char]47)
     while($pending.Count -gt 0) {
         $directory=$pending.Pop()
         if(((Get-Item -LiteralPath $directory).Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'Linked engine directories are not supported.'}
         foreach($item in (Get-ChildItem -LiteralPath $directory -Force)) {
             if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0){throw 'Linked engine payload entries are not supported.'}
-            if($item.PSIsContainer){if($item.Name -notin @('tests','__pycache__','.git')){$pending.Push($item.FullName)}}
-            elseif($item.Extension -ne '.pyc'){$count++;if($count -gt 5000){throw 'Engine payload exceeds the file limit.'};$item}
+            if($item.PSIsContainer){if($item.Name -notin @('tests','__pycache__','.git','research')){$pending.Push($item.FullName)}}
+            elseif($item.Extension -ne '.pyc'){
+                $rel=$item.FullName.Substring($engineRoot.Length+1).Replace('\','/')
+                if($rel -in $excludedRootFiles){continue}
+                $count++;if($count -gt 5000){throw 'Engine payload exceeds the file limit.'};$item
+            }
         }
     }
 }

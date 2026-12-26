@@ -20,7 +20,7 @@ class DevicePackContractTests(unittest.TestCase):
 
     def test_csharp_unicode_table_matches_runtime(self):
         import re
-        source = (ROOT / "scripts/DevicePackUnicode.cs").read_text(encoding="utf-8")
+        source = (ROOT / "scripts/src/Devices/DevicePackUnicode.cs").read_text(encoding="utf-8")
         table = source.split("Ranges={", 1)[1].split("};", 1)[0]
         values = [int(value, 16) for value in re.findall(r"0x[0-9A-F]+", table)]
         ranges = iter(zip(values[::2], values[1::2]))
@@ -33,7 +33,7 @@ class DevicePackContractTests(unittest.TestCase):
     def test_csharp_profile_revisions_match_engine(self):
         import re
         from providers.profiles import profiles
-        source = (ROOT / "scripts/DevicePackValidation.cs").read_text(encoding="utf-8")
+        source = (ROOT / "scripts/src/Devices/DevicePackValidation.cs").read_text(encoding="utf-8")
         names = set(re.findall(r'"([a-z0-9-]+)"', source.split("RazerProfiles=", 1)[1].split(";", 1)[0]))
         self.assertEqual({(p.provider, p.name, p.revision) for p in profiles()}, {("razer", name, 1) for name in names})
         for profile in profiles():

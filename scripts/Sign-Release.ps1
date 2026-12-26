@@ -13,7 +13,7 @@ $release=[IO.Path]::GetFullPath($ReleaseDirectory)
 $sums=Join-Path $release 'SHA256SUMS.txt'
 if(-not (Test-Path -LiteralPath $sums -PathType Leaf) -or (Get-Item -LiteralPath $sums).Length -gt 262144){throw 'Release checksums are missing or too large.'}
 if(-not (Test-Path -LiteralPath $PrivateKeyPath -PathType Leaf) -or (Get-Item -LiteralPath $PrivateKeyPath).Length -gt 65536){throw 'A private key XML file is required.'}
-$source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'UpdateValidation.cs'))
+$source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'src\Updates\UpdateValidation.cs'))
 $match=[regex]::Match($source,'internal const string PublicKeyXml = @"([^"]+)";')
 if(-not $match.Success){throw 'The application public key constant could not be read.'}
 

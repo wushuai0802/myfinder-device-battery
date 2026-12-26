@@ -24,10 +24,12 @@ Local changes include marking voltage-derived Logitech levels as estimates,
 preserving source timestamps and measurement quality, isolating reader calls
 and physical receivers, and binding child process lifetimes to their parent.
 
-Upstream protocol references and model verification notes are retained in
-`engine/upstream-protocols.md`, `engine/upstream-devices.md` and
-`engine/upstream-credits.md`. A protocol implementation or a listed USB ID does
-not by itself establish hardware validation.
+Upstream attribution summaries are retained in `engine/upstream-credits.md` in
+the release package. Full protocol research and model verification working notes
+(`engine/upstream-protocols.md` and `engine/upstream-devices.md`) are maintained
+in the public source repository rather than bundled into end-user packages. A
+protocol implementation or a listed USB ID does not by itself establish hardware
+validation.
 
 The CHERRY battery-only provider is an independent project implementation.
 Protocol facts reference [zcmk123/cherry-battery-state](https://github.com/zcmk123/cherry-battery-state/tree/af82d4d98cbad872a586302ba44e6a6b75ba65f4),

@@ -453,6 +453,10 @@ namespace AtkBattery {
             return dark?Color.FromArgb(251,191,36):Color.FromArgb(161,98,7);
         }
 
+        static readonly object VerifyCacheGate=new object();
+        static readonly System.Collections.Generic.Dictionary<string,SupporterBadgeInfo> VerifyCache=new System.Collections.Generic.Dictionary<string,SupporterBadgeInfo>(StringComparer.Ordinal);
+        const int MaxVerifyCacheEntries=8;
+
         internal static bool TryVerify(string rawToken,out SupporterBadgeInfo info,out string error,string publicKeyOverride=null) {
             info=null;
             error=null;
@@ -509,6 +513,14 @@ namespace AtkBattery {
                 error="未识别的感谢码签名密钥标识。";
                 return false;
             }
+            string verifyCacheKey=trimmed+"\n"+effectiveKey;
+            lock(VerifyCacheGate) {
+                SupporterBadgeInfo cachedInfo;
+                if(VerifyCache.TryGetValue(verifyCacheKey,out cachedInfo)) {
+                    info=cachedInfo;
+                    return true;
+                }
+            }
 
             try {
                 using(var rsa=new RSACryptoServiceProvider()) {
@@ -562,6 +574,10 @@ namespace AtkBattery {
             int maxDevices=payload.MaxDevices;
 
             info=new SupporterBadgeInfo(nick,style,tierCode,tierLabel,issued,tokenId,maxDevices,0,0);
+            lock(VerifyCacheGate) {
+                if(VerifyCache.Count>=MaxVerifyCacheEntries)VerifyCache.Clear();
+                VerifyCache[verifyCacheKey]=info;
+            }
             return true;
         }
 
@@ -1541,6 +1557,14 @@ namespace AtkBattery {
             }
             bool hasOverride=!String.IsNullOrWhiteSpace(LeasePublicKeyOverride);
             string pubXml=hasOverride?LeasePublicKeyOverride:LeasePublicKeyXml;
+            string leaseCacheKey=clean+"\n"+pubXml+"\n"+(normalizedToken??"")+"\n"+(expectedDeviceId??"");
+            lock(LeaseVerifyCacheGate) {
+                SupporterActivationLeaseInfo cachedLease;
+                if(LeaseVerifyCache.TryGetValue(leaseCacheKey,out cachedLease)) {
+                    leaseInfo=cachedLease;
+                    return true;
+                }
+            }
             try {
                 using(var rsa=new RSACryptoServiceProvider()) {
                     rsa.PersistKeyInCsp=false;
@@ -1581,8 +1605,15 @@ namespace AtkBattery {
                 return false;
             }
             leaseInfo=new SupporterActivationLeaseInfo(payload.TokenHash,payload.DeviceId,payload.Tier,payload.MaxDevices,payload.UsedDevices,payload.BoundAt);
+            lock(LeaseVerifyCacheGate) {
+                if(LeaseVerifyCache.Count>=MaxLeaseVerifyCacheEntries)LeaseVerifyCache.Clear();
+                LeaseVerifyCache[leaseCacheKey]=leaseInfo;
+            }
             return true;
         }
+        static readonly object LeaseVerifyCacheGate=new object();
+        static readonly System.Collections.Generic.Dictionary<string,SupporterActivationLeaseInfo> LeaseVerifyCache=new System.Collections.Generic.Dictionary<string,SupporterActivationLeaseInfo>(StringComparer.Ordinal);
+        const int MaxLeaseVerifyCacheEntries=8;
     }
 
     // 支持者联网 POST 共用助手：启动 TLS 1.2/1.3、关闭 CRL 阻塞与 Expect:100-continue、瞬态错误自动重试并细分网络诊断。

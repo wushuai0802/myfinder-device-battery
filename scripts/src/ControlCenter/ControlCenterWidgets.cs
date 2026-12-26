@@ -1187,6 +1187,15 @@ namespace AtkBatteryTray {
                     track = ThemePalette.Blend(track, overlay, overlay.A);
                 }
                 CompactRenderer.Fill(g, rect, track, radius);
+                if (!VisualDesign.HighContrast && colorT < 0.85f) {
+                    int borderAlpha = (int)Math.Round((1f - colorT) * (dark ? 70f : 135f));
+                    if (borderAlpha > 4) {
+                        using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius))
+                        using (var pen = new Pen(Color.FromArgb(borderAlpha, palette.Muted), 1f)) {
+                            g.DrawPath(pen, path);
+                        }
+                    }
+                }
                 if (VisualDesign.HighContrast) {
                     using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius))
                     using (var pen = new Pen(palette.Foreground, 1)) g.DrawPath(pen, path);
@@ -2605,31 +2614,51 @@ namespace AtkBatteryTray {
             base.OnKeyDown(e);
         }
 
+        bool HostFormMinimized() {
+            var f = FindForm();
+            return f != null && f.WindowState == FormWindowState.Minimized;
+        }
+        float ambientRefreshElapsed;
+        float ambientFrameElapsed;
+        string cachedAmbientStyle = "none";
+
         void SyncAmbientMotion() {
-            bool need = !IsDisposed && !Disposing && Visible && IsHandleCreated && !suppressInteractiveChrome && !hideAnimating && !dragSource && !PopupPages.Reduced && item != null && item.IsShowcase && item.Card != null && item.Card.Showcase != null;
+            bool need = !IsDisposed && !Disposing && Visible && IsHandleCreated && !suppressInteractiveChrome && !hideAnimating && !dragSource && SharedMotionDriver.MotionEnabled && !HostFormMinimized() && item != null && item.IsShowcase && item.Card != null && item.Card.Showcase != null;
             if (need) {
                 var badge = SupporterBadgeVerifier.ResolveActive(DeviceSettings.Current);
-                string eff = SupporterTrialManager.EffectiveAmbientStyleForUser(item.Card.Showcase, badge);
-                need = eff != "none";
+                cachedAmbientStyle = SupporterTrialManager.EffectiveAmbientStyleForUser(item.Card.Showcase, badge);
+                need = cachedAmbientStyle != "none";
+            } else {
+                cachedAmbientStyle = "none";
             }
             if (need) {
                 if (ambientMotionHandle == null) {
+                    ambientRefreshElapsed = 0f;
+                    ambientFrameElapsed = 0f;
                     ambientMotionHandle = SharedMotionDriver.Subscribe(delegate(float dt) {
-                        if (IsDisposed || Disposing || !Visible || hideAnimating || PopupPages.Reduced) {
-                            ambientMotionHandle = null;
-                            return false;
-                        }
-                        var badgeNow = SupporterBadgeVerifier.ResolveActive(DeviceSettings.Current);
-                        string effNow = (item != null && item.Card != null && item.Card.Showcase != null)
-                            ? SupporterTrialManager.EffectiveAmbientStyleForUser(item.Card.Showcase, badgeNow)
-                            : "none";
-                        if (effNow == "none") {
+                        if (IsDisposed || Disposing || !Visible || hideAnimating || !SharedMotionDriver.MotionEnabled || HostFormMinimized()) {
                             ambientMotionHandle = null;
                             return false;
                         }
                         float clamped = Math.Min(0.05f, Math.Max(0.001f, dt));
+                        ambientRefreshElapsed += clamped;
+                        if (ambientRefreshElapsed >= 0.5f) {
+                            ambientRefreshElapsed = 0f;
+                            var badgeNow = SupporterBadgeVerifier.ResolveActive(DeviceSettings.Current);
+                            cachedAmbientStyle = (item != null && item.Card != null && item.Card.Showcase != null)
+                                ? SupporterTrialManager.EffectiveAmbientStyleForUser(item.Card.Showcase, badgeNow)
+                                : "none";
+                            if (cachedAmbientStyle == "none") {
+                                ambientMotionHandle = null;
+                                return false;
+                            }
+                        }
                         ambientPhase = (ambientPhase + clamped / 4.4f) % 1f;
-                        Invalidate();
+                        ambientFrameElapsed += clamped;
+                        if (ambientFrameElapsed >= 0.032f) {
+                            ambientFrameElapsed = 0f;
+                            Invalidate();
+                        }
                         return true;
                     });
                 }
@@ -6431,23 +6460,15 @@ namespace AtkBatteryTray {
                     return;
                 }
                 if (oldFrame != null) {
-                    float oldAlpha = 1f - Math.Min(1f, t * 1.35f);
-                    if (oldAlpha > 0.01f) {
-                        using (var ia = new System.Drawing.Imaging.ImageAttributes()) {
-                            var cm = new System.Drawing.Imaging.ColorMatrix();
-                            cm.Matrix33 = oldAlpha;
-                            ia.SetColorMatrix(cm, System.Drawing.Imaging.ColorMatrixFlag.Default, System.Drawing.Imaging.ColorAdjustType.Bitmap);
-                            int dyOld = -(int)Math.Round(t * slidePx * 0.45f);
-                            g.DrawImage(oldFrame, new Rectangle(0, dyOld, oldFrame.Width, oldFrame.Height), 0, 0, oldFrame.Width, oldFrame.Height, GraphicsUnit.Pixel, ia);
-                        }
-                    }
+                    int dyOld = -(int)Math.Round(t * slidePx * 0.35f);
+                    g.DrawImageUnscaled(oldFrame, 0, dyOld);
                 }
                 if (newFrame != null) {
-                    float newAlpha = Math.Max(0f, Math.Min(1f, (t - 0.08f) / 0.92f));
-                    if (newAlpha > 0.01f) {
+                    float smoothAlpha = t * t * (3f - 2f * t);
+                    if (smoothAlpha > 0.01f) {
                         using (var ia = new System.Drawing.Imaging.ImageAttributes()) {
                             var cm = new System.Drawing.Imaging.ColorMatrix();
-                            cm.Matrix33 = newAlpha;
+                            cm.Matrix33 = smoothAlpha;
                             ia.SetColorMatrix(cm, System.Drawing.Imaging.ColorMatrixFlag.Default, System.Drawing.Imaging.ColorAdjustType.Bitmap);
                             int dyNew = (int)Math.Round((1f - t) * slidePx);
                             g.DrawImage(newFrame, new Rectangle(0, dyNew, newFrame.Width, newFrame.Height), 0, 0, newFrame.Width, newFrame.Height, GraphicsUnit.Pixel, ia);

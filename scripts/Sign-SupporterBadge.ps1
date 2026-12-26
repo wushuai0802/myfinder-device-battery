@@ -37,9 +37,9 @@ if(-not (Test-Path -LiteralPath $PrivateKeyPath -PathType Leaf) -or (Get-Item -L
 
 $publicKey = $ExpectedPublicKeyXml
 if([string]::IsNullOrWhiteSpace($publicKey)) {
-    $source = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'UpdateValidation.cs'))
+    $source = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'src\Updates\UpdateValidation.cs'))
     $match = [regex]::Match($source,'internal const string PublicKeyXml = @"([^"]+)";')
-    if(-not $match.Success) { throw 'Could not read PublicKeyXml from scripts\UpdateValidation.cs.' }
+    if(-not $match.Success) { throw 'Could not read PublicKeyXml from scripts\src\Updates\UpdateValidation.cs.' }
     $publicKey = $match.Groups[1].Value
 }
 

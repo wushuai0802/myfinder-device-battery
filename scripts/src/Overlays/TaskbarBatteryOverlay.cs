@@ -1487,8 +1487,8 @@ namespace AtkBatteryTray {
         // 在设备条目末尾追加只读系统监控条目（不计入 MaxDevices，空间拥挤时优先被裁减）。
         internal static void AppendMonitorItems(List<Item> list, TaskbarOverlaySettings cfg) {
             if (list == null) return;
-            bool showNet = cfg != null && cfg.ShowNetworkSpeed;
-            bool showDisk = cfg != null && cfg.ShowDiskRead;
+            bool showNet = cfg != null && cfg.Enabled && cfg.ShowNetworkSpeed;
+            bool showDisk = cfg != null && cfg.Enabled && cfg.ShowDiskRead;
             SystemMonitorSampler.SetEnabled(showNet, showDisk);
             if (!showNet && !showDisk) return;
             if (showNet && SystemMonitorSampler.NetworkAvailable) {
@@ -2272,7 +2272,7 @@ namespace AtkBatteryTray {
         }
 
         static bool CanRunMicroAnimations(AudioBindings pref) {
-            return pref != null && pref.EnableMicroAnimations && !pref.ReducedMotion && !VisualDesign.HighContrast && IsSystemAnimationEnabled();
+            return VisualTactilePolicy.AreMicroAnimationsEnabled(pref) && IsSystemAnimationEnabled();
         }
         string ActiveMonitorKey(TaskbarOverlaySettings cfg) {
             if (!String.IsNullOrEmpty(fixedMonitorDeviceName)) return fixedMonitorDeviceName;
@@ -3334,6 +3334,7 @@ namespace AtkBatteryTray {
                 recoveryPolicy.ResetForManualRecreate();
                 ResetSecondaryPolicies();
                 CloseForm();
+                SystemMonitorSampler.SetEnabled(false, false);
                 return;
             }
             bool independent = !cfg.MirrorOtherMonitors;

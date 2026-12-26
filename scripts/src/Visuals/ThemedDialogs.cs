@@ -862,7 +862,7 @@ namespace AtkBatteryTray {
             SetStyle(ControlStyles.Opaque|ControlStyles.SupportsTransparentBackColor,false);BackColor=theme.HighContrast?SystemColors.Control:theme.Card;
             animation.Tick+=delegate{UpdateAnimation();Invalidate();};
         }
-        bool Reduced {get{return DeviceSettings.Current.ReducedMotion||!SystemInformation.IsMenuAnimationEnabled||theme.HighContrast;}}
+        bool Reduced {get{return PopupPages.Reduced||theme.HighContrast;}}
         internal bool AnimationRunning {get{return animation.Enabled;}}
         internal bool Indeterminate {get{return indeterminate;}set{if(indeterminate==value)return;indeterminate=value;AccessibleDescription=value?"进度未知":this.value+"%";clock.Restart();if(theme.HighContrast)base.Value=value?100:this.value;UpdateAnimation();Invalidate();}}
         internal new int Value {get{return value;}set{this.value=Math.Max(0,Math.Min(100,value));base.Value=indeterminate&&theme.HighContrast?100:this.value;AccessibleDescription=indeterminate?"进度未知":this.value+"%";Invalidate();}}

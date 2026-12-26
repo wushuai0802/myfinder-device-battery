@@ -25,10 +25,8 @@ try {
     # No real tray app, settings, updater, clipboard, browser or feedback transport.
     $build=Join-Path $output ('build-'+[Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $build -Force | Out-Null
-    $sources=@(Get-ChildItem -LiteralPath (Join-Path $root 'scripts') -Filter '*.cs' -File |
-        Where-Object {$_.Name -notin @('Probe.cs','Tests.cs','AssemblyInfo.cs')} |
-        Sort-Object Name | ForEach-Object {$_.FullName})
     . (Join-Path $root 'scripts\Manifest.Common.ps1')
+    $sources=@(Get-DeviceBatteryCSharpSources $root | ForEach-Object {$_.FullName})
     $release=Read-DeviceBatteryRelease $root
     $metadata=Join-Path $build 'AssemblyInfo.capture.cs'
     [IO.File]::WriteAllText($metadata,('[assembly:System.Reflection.AssemblyInformationalVersion("'+$release.version+'")]'),(New-Object Text.UTF8Encoding($false)))

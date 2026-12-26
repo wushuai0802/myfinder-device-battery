@@ -18,7 +18,8 @@ function Optimize-DeviceBatteryStagedRuntime([string]$StageRoot) {
         '_decimal.pyd','libtommath.dll',
         '_remote_debugging.pyd',
         '_multiprocessing.pyd','_asyncio.pyd','_overlapped.pyd',
-        'winsound.pyd','_zoneinfo.pyd','_uuid.pyd'
+        'winsound.pyd','_zoneinfo.pyd','_uuid.pyd',
+        'python.cat','pythonw.exe'
     )
     $removedBinaryCount=0
     foreach($name in $removeBinaries) {
@@ -41,7 +42,17 @@ function Optimize-DeviceBatteryStagedRuntime([string]$StageRoot) {
         'dbm/','ensurepip/','idlelib/','lib2to3/','tkinter/',
         'turtledemo/','venv/','wsgiref/','zoneinfo/',
         'compression/zstd/','compression/bz2/','compression/lzma/',
-        'html/','_pyrepl/'
+        'html/','_pyrepl/','concurrent/'
+    )
+    $pruneStdlibExact=@(
+        'pdb.pyc','bdb.pyc','pydoc.pyc','_pydecimal.pyc','decimal.pyc',
+        'tarfile.pyc','mailbox.pyc','doctest.pyc','_pyio.pyc',
+        'imaplib.pyc','poplib.pyc','smtplib.pyc','ftplib.pyc',
+        'telnetlib.pyc','nntplib.pyc','pickletools.pyc','optparse.pyc',
+        'ssl.pyc','statistics.pyc','profile.pyc',
+        'pstats.pyc','cProfile.pyc','cmd.pyc','code.pyc',
+        'compileall.pyc','py_compile.pyc','tabnanny.pyc','modulefinder.pyc',
+        'symtable.pyc','trace.pyc','timeit.pyc','webbrowser.pyc'
     )
     $tempZip=$pyZipPath+'.slim.tmp'
     if(Test-Path -LiteralPath $tempZip){Remove-Item -LiteralPath $tempZip -Force -ErrorAction Stop}
@@ -51,9 +62,11 @@ function Optimize-DeviceBatteryStagedRuntime([string]$StageRoot) {
         $dst=[IO.Compression.ZipFile]::Open($tempZip,[IO.Compression.ZipArchiveMode]::Create)
         foreach($entry in $src.Entries) {
             $normName=$entry.FullName.Replace('\','/')
-            $skip=$false
-            foreach($prefix in $pruneStdlibPrefixes) {
-                if($normName.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)){$skip=$true;break}
+            $skip=$normName -in $pruneStdlibExact
+            if(-not $skip){
+                foreach($prefix in $pruneStdlibPrefixes) {
+                    if($normName.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)){$skip=$true;break}
+                }
             }
             if($skip){$prunedEntryCount++;continue}
             if($normName.EndsWith('/')) {
@@ -103,6 +116,7 @@ function Optimize-DeviceBatteryStagedRuntime([string]$StageRoot) {
     $updated['slimmed']=$true
     $updated['removedBinaries']=$removeBinaries
     $updated['prunedStdlibPrefixes']=$pruneStdlibPrefixes
+    $updated['prunedStdlibExact']=$pruneStdlibExact
     $updated['files']=$files
     [IO.File]::WriteAllText($manifestPath,($updated | ConvertTo-Json -Depth 6),(New-Object Text.UTF8Encoding($false)))
 }
@@ -155,7 +169,15 @@ if(Test-Path -LiteralPath (Join-Path $builtSkinPlugin 'MyFinderSkinWidget.exe') 
 }
 foreach($file in @('Install.Common.ps1','Manifest.Common.ps1','Install-Startup.ps1','Uninstall-Startup.ps1','Start.ps1','Apply-Update.ps1','Update.Common.ps1')){Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination (Join-Path $stage 'scripts')}
 foreach($file in @('README.md','CHANGELOG.md','THIRD_PARTY_NOTICES.md','LICENSE','release.json')){Copy-Item -LiteralPath (Join-Path $root $file) -Destination $stage}
-Copy-Item -LiteralPath $buildInfoPath -Destination (Join-Path $stage 'build-info.json')
+$stageReadme=Join-Path $stage 'README.md'
+if(Test-Path -LiteralPath $stageReadme -PathType Leaf){
+    $readmeText=[IO.File]::ReadAllText($stageReadme,[Text.Encoding]::UTF8)
+    $rawImagesBase='https://raw.githubusercontent.com/wushuai0802/myfinder-device-battery/main/docs/images/'
+    $readmeRewritten=$readmeText.Replace('(docs/images/',('('+$rawImagesBase)).Replace('src="docs/images/',('src="'+$rawImagesBase))
+    if($readmeRewritten -cne $readmeText){
+        [IO.File]::WriteAllText($stageReadme,$readmeRewritten,(New-Object Text.UTF8Encoding($false)))
+    }
+}
 foreach($file in (Get-DeviceBatteryEngineFiles (Join-Path $root 'engine'))) {
     $relative=$file.FullName.Substring($root.Length+1).Replace('\','/')
     $destination=Resolve-DeviceBatteryPayloadPath $stage $relative
@@ -163,10 +185,6 @@ foreach($file in (Get-DeviceBatteryEngineFiles (Join-Path $root 'engine'))) {
     Copy-Item -LiteralPath $file.FullName -Destination $destination
 }
 Get-ChildItem -LiteralPath $root -Filter '*.bat' -File | Copy-Item -Destination $stage
-if(Test-Path -LiteralPath (Join-Path $root 'docs\images')){
-    New-Item -ItemType Directory -Path (Join-Path $stage 'docs')|Out-Null
-    Copy-Item -LiteralPath (Join-Path $root 'docs\images') -Destination (Join-Path $stage 'docs') -Recurse
-}
 foreach($document in @('compatibility.md','verification.md','cherry-mx2-pro.md','lingbao-m1pro.md','zhuaudio-zg4.md','rog-omni-ghelper.md')) {
     if(Test-Path -LiteralPath (Join-Path $root ('docs\'+$document))){
         New-Item -ItemType Directory -Path (Join-Path $stage 'docs') -Force | Out-Null
@@ -188,6 +206,13 @@ Write-DeviceBatteryProviderCount $stage
 $manifest=New-DeviceBatteryPackageManifest $stage
 if(@($manifest.files | Where-Object {$_.path -ceq $launcherName}).Count -ne 1){throw ('Root brand launcher is missing from package manifest: '+$launcherName)}
 if(@($manifest.files | Where-Object {$_.path -ceq 'THIRD_PARTY_NOTICES.md'}).Count -ne 1){throw 'THIRD_PARTY_NOTICES.md is missing from package manifest.'}
+# Package hygiene & size budget gate: keep internal research notes and README screenshots out of user releases.
+$forbiddenPayload=@($manifest.files | Where-Object {
+    $_.path -like 'engine/research/*' -or $_.path -ceq 'engine/upstream-protocols.md' -or
+    $_.path -ceq 'engine/upstream-devices.md' -or
+    $_.path -like 'docs/images/*' -or $_.path -ceq 'build-info.json'
+})
+if($forbiddenPayload.Count -gt 0){throw ('Package contains excluded internal file(s): '+(($forbiddenPayload | Select-Object -ExpandProperty path) -join ', '))}
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 Add-Type -AssemblyName System.IO.Compression
 $archive=[IO.Compression.ZipFile]::Open($zip,[IO.Compression.ZipArchiveMode]::Create)
@@ -201,6 +226,8 @@ try {
         $null=[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$item.FullName,$relative,[IO.Compression.CompressionLevel]::Optimal)
     }
 } finally {$archive.Dispose()}
+$zipBytes=(Get-Item -LiteralPath $zip).Length
+if($zipBytes -ge 10485760){throw ('Package ZIP exceeds 10.0 MB size budget: '+$zipBytes+' bytes')}
 $sum=Join-Path $OutputDirectory 'SHA256SUMS.txt'
 [IO.File]::WriteAllText($sum,((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()+'  '+[IO.Path]::GetFileName($zip)+[Environment]::NewLine),(New-Object Text.UTF8Encoding($false)))
-[pscustomobject]@{Version=$release.version;Zip=$zip;Checksums=$sum;Stage=$stage;Manifest=(Join-Path $stage 'package-manifest.json');Files=@($manifest.files).Count}
+[pscustomobject]@{Version=$release.version;Zip=$zip;Bytes=$zipBytes;Checksums=$sum;Stage=$stage;Manifest=(Join-Path $stage 'package-manifest.json');Files=@($manifest.files).Count}

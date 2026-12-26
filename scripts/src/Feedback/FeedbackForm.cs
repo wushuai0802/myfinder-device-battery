@@ -315,9 +315,7 @@ namespace AtkBatteryTray {
         }
         internal static string DraftPath {
             get {
-                string dir=Environment.GetEnvironmentVariable("MYFINDER_DATA_DIR");
-                if(String.IsNullOrWhiteSpace(dir))dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"MyFinderDeviceBattery");
-                return Path.Combine(dir,"feedback-draft.json");
+                return Path.Combine(DeviceSettings.DataDirectory,"feedback-draft.json");
             }
         }
         static bool IsReparseOrDirectory(string path) {

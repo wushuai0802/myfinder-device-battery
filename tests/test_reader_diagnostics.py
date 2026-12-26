@@ -20,7 +20,7 @@ class ReaderDiagnosticsTests(unittest.TestCase):
         temp = tempfile.TemporaryDirectory(prefix="reader-diagnostics-", dir=ROOT)
         cls.addClassCleanup(temp.cleanup)
         cls.exe = Path(temp.name) / "ReaderDiagnosticsTests.exe"
-        sources = sorted(str(p) for p in (ROOT / "scripts").glob("*.cs")
+        sources = sorted(str(p) for p in (ROOT / "scripts" / "src").rglob("*.cs")
                          if p.name not in ("Probe.cs", "Tests.cs", "AssemblyInfo.cs"))
         refs = ("System.Runtime.Serialization", "System.Windows.Forms", "System.Drawing",
                 "Accessibility", "System.IO.Compression", "System.IO.Compression.FileSystem")

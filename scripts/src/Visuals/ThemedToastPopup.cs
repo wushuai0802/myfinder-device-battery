@@ -353,9 +353,7 @@ namespace AtkBatteryTray {
                 PositionInWorkArea(screen.WorkingArea);
             }
             if (!SuppressLiveShow) {
-                bool reduced = VisualDesign.HighContrast
-                    || (DeviceSettings.Current != null && DeviceSettings.Current.ReducedMotion)
-                    || !SystemInformation.IsMenuAnimationEnabled;
+                bool reduced = VisualDesign.HighContrast || PopupPages.Reduced;
                 animateCountdown = !reduced;
                 autoCloseStepMs = reduced ? AutoCloseReducedTickMs : AutoCloseTickMs;
                 autoCloseTimer.Interval = autoCloseStepMs;

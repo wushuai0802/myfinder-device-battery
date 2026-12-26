@@ -83,13 +83,28 @@ namespace AtkBattery {
         [DllImport("kernel32.dll",SetLastError=true,CharSet=CharSet.Unicode,ExactSpelling=true)]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         static extern bool MoveFileExW(string existingFileName,string newFileName,uint flags);
+        static bool IsDeterministicAccessDenied(string destinationPath){
+            try{
+                if(Directory.Exists(destinationPath))return true;
+                if(File.Exists(destinationPath)&&(File.GetAttributes(destinationPath)&FileAttributes.ReadOnly)!=0)return true;
+            }catch(IOException){return false;}
+            catch(UnauthorizedAccessException){return false;}
+            return false;
+        }
         internal static void ReplaceFile(string sourcePath,string destinationPath){
             if(String.IsNullOrEmpty(sourcePath))throw new ArgumentNullException("sourcePath");
             if(String.IsNullOrEmpty(destinationPath))throw new ArgumentNullException("destinationPath");
             string fullSource=Path.GetFullPath(sourcePath);
             string fullDestination=Path.GetFullPath(destinationPath);
-            if(MoveFileExW(fullSource,fullDestination,MoveFileReplaceExisting))return;
-            int error=Marshal.GetLastWin32Error();
+            int[] backoffMs={4,8,16,32};
+            int error=0;
+            for(int attempt=0;;attempt++){
+                if(MoveFileExW(fullSource,fullDestination,MoveFileReplaceExisting))return;
+                error=Marshal.GetLastWin32Error();
+                bool transient=(error==5||error==32)&&!IsDeterministicAccessDenied(fullDestination);
+                if(!transient||attempt>=backoffMs.Length)break;
+                Thread.Sleep(backoffMs[attempt]);
+            }
             if(error==5)throw new UnauthorizedAccessException("Access to the path is denied.");
             if(error==2)throw new FileNotFoundException("Could not find file.",fullSource);
             if(error==3)throw new DirectoryNotFoundException("Could not find part of the path.");

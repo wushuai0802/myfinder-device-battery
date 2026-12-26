@@ -37,7 +37,7 @@ class LowBatteryReadingCorrectnessTests(unittest.TestCase):
         output = tempfile.TemporaryDirectory(prefix="reading-correctness-")
         cls.addClassCleanup(output.cleanup)
         cls.probe = Path(output.name) / "T14LowBatteryProbe.exe"
-        sources = sorted(str(path) for path in (ROOT / "scripts").glob("*.cs")
+        sources = sorted(str(path) for path in (ROOT / "scripts" / "src").rglob("*.cs")
                          if path.name not in ("Probe.cs", "Tests.cs", "AssemblyInfo.cs"))
         references = ("System.Runtime.Serialization", "System.Windows.Forms", "System.Drawing",
                       "Accessibility", "System.IO.Compression", "System.IO.Compression.FileSystem")

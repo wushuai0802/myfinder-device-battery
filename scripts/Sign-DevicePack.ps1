@@ -16,7 +16,7 @@ $signature=$pack+'.sig'
 if($private -ieq $pack -or $private -ieq $signature){throw 'Private-key input must be separate from pack and signature output.'}
 foreach($path in @($pack,$private,$signature)){Assert-NoPackLink $path}
 if(-not ('AtkBattery.DevicePackSigning' -as [type])) {
-    Add-Type -Path @((Join-Path $PSScriptRoot 'DevicePackTrust.cs'),(Join-Path $PSScriptRoot 'DevicePackValidation.cs'),(Join-Path $PSScriptRoot 'DevicePackUnicode.cs'))
+    Add-Type -Path @((Join-Path $PSScriptRoot 'src\Devices\DevicePackTrust.cs'),(Join-Path $PSScriptRoot 'src\Devices\DevicePackValidation.cs'),(Join-Path $PSScriptRoot 'src\Devices\DevicePackUnicode.cs'))
 }
 $rsa=New-Object Security.Cryptography.RSACryptoServiceProvider
 $rsa.PersistKeyInCsp=$false

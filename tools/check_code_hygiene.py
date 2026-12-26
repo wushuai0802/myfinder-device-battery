@@ -28,13 +28,17 @@ CATALOG_END = "<!-- END GENERATED COMPATIBILITY CATALOG -->"
 # CardImagePackMatcher brand coverage floor locked to actual measured counts (>= 120); never lower these numbers.
 MIN_CARD_MATCHER_BRAND_TOKENS = 168
 MIN_CARD_MATCHER_BRAND_ALIASES = 149
-# Ratchet ceiling for user-visible hardcoded CJK string literals in scripts/*.cs (lower over time).
+# Ratchet ceiling for user-visible hardcoded CJK string literals in scripts/src/**/*.cs (lower over time).
 # Excluded: Localization.T/Format fallbacks, diagnostics/logs/exceptions, search aliases/keywords,
 # string comparisons/regex/protocol markers and lines tagged with `hygiene:allow-cjk`.
-MAX_UI_CJK_LITERALS = 3253
+MAX_UI_CJK_LITERALS = 3202
 CJK_ALLOW_MARKER = "hygiene:allow-cjk"
 CS_UI_LITERAL_EXCLUDED_FILES = frozenset({"Localization.cs", "Localization.Generated.cs", "Probe.cs", "Tests.cs", "AssemblyInfo.cs"})
 SKIN_SCHEMA_FILE = "skin.schema.json"
+VERTICAL_CS_MODULES = frozenset({
+    "Core", "Devices", "Audio", "Visuals", "Tray",
+    "ControlCenter", "Overlays", "Supporter", "Feedback", "Updates",
+})
 
 # Non-HID writer modules and delegated helper sub-modules registered under another capability key.
 NON_HID_WRITERS = frozenset({"atk_n9_serial"})
@@ -116,9 +120,35 @@ def check_release_version(errors: list[str]) -> None:
         )
 
 
+def _iter_cs_sources() -> list[Path]:
+    src_root = ROOT / "scripts" / "src"
+    if src_root.is_dir():
+        return sorted(src_root.rglob("*.cs"))
+    return sorted((ROOT / "scripts").glob("*.cs"))
+
+
+def check_vertical_module_layout(errors: list[str]) -> int:
+    """Enforce vertical module layout under scripts/src/<Module>/ with no stray root scripts/*.cs."""
+    stray = sorted(p.name for p in (ROOT / "scripts").glob("*.cs"))
+    if stray:
+        errors.append(f"scripts/ root contains stray .cs files (move into scripts/src/<Module>/): {', '.join(stray[:10])}")
+    src_root = ROOT / "scripts" / "src"
+    if not src_root.is_dir():
+        errors.append("scripts/src directory is missing")
+        return 0
+    root_files = sorted(p.name for p in src_root.iterdir() if p.is_file())
+    if root_files:
+        errors.append(f"scripts/src/ must contain only module folders, found files: {', '.join(root_files[:10])}")
+    modules = sorted(p.name for p in src_root.iterdir() if p.is_dir())
+    unexpected = [m for m in modules if m not in VERTICAL_CS_MODULES]
+    if unexpected:
+        errors.append(f"scripts/src/ contains unexpected module folder(s): {', '.join(unexpected)}")
+    return len(modules)
+
+
 def check_exception_baselines(errors: list[str]) -> tuple[int, int]:
     cs_count = 0
-    for path in sorted((ROOT / "scripts").glob("*.cs")):
+    for path in _iter_cs_sources():
         text = path.read_text(encoding="utf-8", errors="replace")
         cs_count += len(CS_EMPTY_CATCH_RE.findall(text))
     if cs_count > MAX_CS_EMPTY_CATCH:
@@ -474,7 +504,7 @@ def _cs_array_block(source: str, declaration: str) -> str:
 
 
 def measure_card_matcher_brands() -> tuple[int, int]:
-    source = _read_text(ROOT / "scripts" / "CardImagePackMatcher.cs")
+    source = _read_text(ROOT / "scripts" / "src" / "Devices" / "CardImagePackMatcher.cs")
     tokens = {t.lower() for t in re.findall(r'"([^"\\]+)"', _cs_array_block(source, "string[] BrandTokens"))}
     aliases: set[str] = set()
     for pair in re.finditer(r'new\s*\[\]\s*\{\s*"([^"\\]+)"\s*,\s*"([^"\\]+)"\s*\}', _cs_array_block(source, "string[][] AliasMap")):
@@ -611,12 +641,13 @@ def _alias_block_lines(lines: list[str]) -> set[int]:
 
 def collect_ui_cjk_literals() -> list[tuple[str, int, str]]:
     found: list[tuple[str, int, str]] = []
-    for path in sorted((ROOT / "scripts").glob("*.cs")):
+    for path in _iter_cs_sources():
         if path.name in CS_UI_LITERAL_EXCLUDED_FILES:
             continue
         source = _read_text(path)
         lines = source.split("\n")
         alias_lines = _alias_block_lines(lines)
+        rel_name = path.relative_to(ROOT).as_posix()
         for lineno, column, value in iter_cs_string_literals(source):
             if not CJK_RE.search(value) or lineno in alias_lines:
                 continue
@@ -627,7 +658,7 @@ def collect_ui_cjk_literals() -> list[tuple[str, int, str]]:
             prefix = text[:column]
             if LOCALIZED_FALLBACK_PREFIX.search(prefix) or NON_DISPLAY_PREFIX.search(prefix):
                 continue
-            found.append((path.name, lineno, value))
+            found.append((rel_name, lineno, value))
     return found
 
 
@@ -645,11 +676,12 @@ def check_ui_cjk_literals(errors: list[str]) -> int:
 
 def main() -> int:
     if "--list-cjk" in sys.argv[1:]:
-        for name, lineno, value in collect_ui_cjk_literals():
-            print(f"scripts/{name}:{lineno}: {value}")
+        for rel_name, lineno, value in collect_ui_cjk_literals():
+            print(f"{rel_name}:{lineno}: {value}")
         return 0
     errors: list[str] = []
     check_release_version(errors)
+    module_count = check_vertical_module_layout(errors)
     cs_count, py_count = check_exception_baselines(errors)
     raw_hid_count = check_provider_stdout_clean(errors)
     notices_ok = check_third_party_notices(errors)
@@ -669,7 +701,7 @@ def main() -> int:
         f"third_party_notices={notices_ok}/{len(REQUIRED_THIRD_PARTY_ATTRIBUTIONS)}, "
         f"catalog_readers={catalog_readers}, docs_version={version}, builtin_skins={skins}, "
         f"card_brands={brand_tokens}/{MIN_CARD_MATCHER_BRAND_TOKENS}+aliases={brand_aliases}/{MIN_CARD_MATCHER_BRAND_ALIASES}, "
-        f"lang_keys={lang_keys}, ui_cjk_literals={ui_cjk}/{MAX_UI_CJK_LITERALS}"
+        f"lang_keys={lang_keys}, ui_cjk_literals={ui_cjk}/{MAX_UI_CJK_LITERALS}, cs_modules={module_count}"
     )
     return 0
 

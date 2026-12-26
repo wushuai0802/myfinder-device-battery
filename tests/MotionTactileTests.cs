@@ -66,15 +66,25 @@ static class MotionTactileTests {
             Check(loaded.VisualTactileMode == "vivid", "VisualTactileMode round-trips through JSON");
             Check(loaded.EnableMicroSounds, "EnableMicroSounds round-trips through JSON");
 
-            // Minimal mode disables SharedMotionDriver.MotionEnabled
+            // Minimal mode disables SharedMotionDriver.MotionEnabled and reduces PopupPages transitions
             var minPref = new AudioBindings { VisualTactileMode = "minimal", EnableMicroAnimations = true, ReducedMotion = false };
             DeviceSettings.UseTransientConfiguration(minPref);
             Check(!SharedMotionDriver.MotionEnabled, "minimal mode disables SharedMotionDriver.MotionEnabled");
+            Check(!VisualTactilePolicy.AreMicroAnimationsEnabled(minPref), "minimal mode disables unified micro animations");
+            if (PopupPages.ReducedOverride == null) {
+                Check(VisualTactilePolicy.AreTransitionsReduced(minPref), "minimal mode reduces unified transitions");
+            }
+
+            // ReducedMotion overrides VisualTactileMode=vivid for unified policy
+            var reducedVividPref = new AudioBindings { VisualTactileMode = "vivid", EnableMicroAnimations = true, ReducedMotion = true };
+            Check(!VisualTactilePolicy.AreMicroAnimationsEnabled(reducedVividPref), "ReducedMotion disables unified micro animations even in vivid mode");
+            Check(VisualTactilePolicy.AreTransitionsReduced(reducedVividPref), "ReducedMotion reduces unified transitions even in vivid mode");
 
             var stdPref = new AudioBindings { VisualTactileMode = "standard", EnableMicroAnimations = true, ReducedMotion = false };
             DeviceSettings.UseTransientConfiguration(stdPref);
             if (!PopupPages.Reduced && !VisualDesign.HighContrast) {
                 Check(SharedMotionDriver.MotionEnabled, "standard mode enables SharedMotionDriver.MotionEnabled");
+                Check(VisualTactilePolicy.AreMicroAnimationsEnabled(stdPref), "standard mode enables unified micro animations");
             }
 
             // Malformed JSON field types do not break settings load

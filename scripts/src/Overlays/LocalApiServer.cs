@@ -1701,7 +1701,7 @@ namespace AtkBatteryTray {
             visualPrefsJson = "{"
                 + "\"style\":\"" + LocalApiServer.EscapeJson(style) + "\","
                 + "\"semanticColorMode\":\"" + LocalApiServer.EscapeJson(semanticMode) + "\","
-                + "\"enableMicroAnimations\":" + (pref.EnableMicroAnimations ? "true" : "false") + ","
+                + "\"enableMicroAnimations\":" + (VisualTactilePolicy.AreMicroAnimationsEnabled(pref) ? "true" : "false") + ","
                 + "\"taskbarSurfaceMode\":\"" + LocalApiServer.EscapeJson(tbSurface) + "\","
                 + "\"widgetSurfaceMode\":\"" + LocalApiServer.EscapeJson(dwSurface) + "\","
                 + "\"hideOfflineDevices\":" + (hideOffline ? "true" : "false") + ","

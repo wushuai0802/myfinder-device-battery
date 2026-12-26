@@ -1398,6 +1398,7 @@ namespace AtkBattery {
         static bool transientConfiguration;
 #if MYFINDER_TESTS
         internal static string DataDirectoryOverride {get;set;}
+        static string testFallbackDataDirectory;
 #endif
         public static bool UsingDefaults {get{lock(Gate)return usingDefaults;}}
         internal static bool UsingTransientConfiguration {get{lock(Gate)return transientConfiguration;}}
@@ -1414,13 +1415,48 @@ namespace AtkBattery {
                         } catch(Exception ex) { SafeDiagnostic.Transition("settings","invalid_data_dir:"+ex.GetType().Name); }
                     }
                 }
-#endif
+                lock(Gate){
+                    if(String.IsNullOrEmpty(testFallbackDataDirectory)){
+                        int pid=0;
+                        try{using(var proc=System.Diagnostics.Process.GetCurrentProcess())pid=proc.Id;}catch(Exception){pid=AppDomain.CurrentDomain.Id;}
+                        testFallbackDataDirectory=Path.Combine(Path.GetTempPath(),"myfinder-test-appdata-"+pid.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    }
+                    return testFallbackDataDirectory;
+                }
+#else
                 return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"MyFinderDeviceBattery");
+#endif
             }
         }
         public static string SettingsPath {get{return Path.Combine(DataDirectory,"audio-settings.json");}}
         public static AudioBindings Current {
             get {bool ignored;return ReadSnapshot(out ignored);}
+        }
+        internal struct FastVisualSnapshot {
+            internal string Theme;
+            internal string ThemeStyle;
+            internal string FontSize;
+            internal string VisualTactileMode;
+            internal bool ReducedMotion;
+            internal bool EnableMicroAnimations;
+            internal bool EnableMicroSounds;
+        }
+        internal static FastVisualSnapshot ReadFastVisual() {
+            lock(Gate) {
+                if(current==null){
+                    try{current=LoadBindings(SettingsPath);usingDefaults=false;transientConfiguration=false;}
+                    catch(InvalidDataException){UseDefaults();}catch(IOException){UseDefaults();}catch(UnauthorizedAccessException){UseDefaults();}catch(SerializationException){UseDefaults();}catch(ArgumentException){UseDefaults();}
+                }
+                return new FastVisualSnapshot {
+                    Theme=current.Theme,
+                    ThemeStyle=current.ThemeStyle,
+                    FontSize=current.FontSize,
+                    VisualTactileMode=current.VisualTactileMode,
+                    ReducedMotion=current.ReducedMotion,
+                    EnableMicroAnimations=current.EnableMicroAnimations,
+                    EnableMicroSounds=current.EnableMicroSounds
+                };
+            }
         }
         internal static AudioBindings ReadSnapshot(out bool defaults) {
             lock(Gate){if(current==null){try{current=LoadBindings(SettingsPath);usingDefaults=false;transientConfiguration=false;}

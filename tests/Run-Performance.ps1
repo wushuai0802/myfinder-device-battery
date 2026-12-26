@@ -10,7 +10,7 @@ $compiler=Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.ex
 $release=Read-DeviceBatteryRelease $root
 $metadata=Join-Path $OutputDirectory 'AssemblyInfo.performance.cs'
 [IO.File]::WriteAllText($metadata,('[assembly:System.Reflection.AssemblyInformationalVersion("'+$release.version+'")]'),(New-Object Text.UTF8Encoding($false)))
-$sources=@(Get-ChildItem -LiteralPath (Join-Path $root 'scripts') -Filter '*.cs' -File | Where-Object {$_.Name -notin @('Probe.cs','Tests.cs','AssemblyInfo.cs')} | Sort-Object Name | ForEach-Object {$_.FullName})
+$sources=@(Get-DeviceBatteryCSharpSources $root | ForEach-Object {$_.FullName})
 $sources+=@('/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll')
 $sources+=$metadata
 $binary=Join-Path $OutputDirectory 'InteractionPerformanceTests.exe'

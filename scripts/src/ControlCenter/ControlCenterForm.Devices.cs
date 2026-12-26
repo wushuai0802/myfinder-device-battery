@@ -47,7 +47,7 @@ namespace AtkBatteryTray {
                     Name = "VendorStepAsideTitle",
                     Text = Localization.Format("devices.step_aside.title", "已自动避让正在运行的官方驱动（{0}）", apps),
                     Font = boldFont,
-                    ForeColor = VisualDesign.HighContrast ? SystemColors.WindowText : ThemePalette.LevelColor(35, dark),
+                    ForeColor = VisualDesign.HighContrast ? SystemColors.WindowText : (dark ? ThemePalette.LevelColor(35, true) : Color.FromArgb(0xB4, 0x53, 0x09)),
                     BackColor = palette.Card,
                     Dock = DockStyle.Top,
                     AutoSize = true

@@ -14,24 +14,21 @@ $localizationGenerator = Join-Path $projectRoot 'tools\generate_localization.py'
 $python = Join-Path $projectRoot 'engine\runtime\python.exe'
 if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
     $pythonCommand = Get-Command python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $pythonCommand) { throw 'Python is required to generate scripts/Localization.Generated.cs. Install Python 3 or run scripts/Build-Backend.ps1 first.' }
+    if (-not $pythonCommand) { throw 'Python is required to generate scripts/src/Core/Localization.Generated.cs. Install Python 3 or run scripts/Build-Backend.ps1 first.' }
     $python = $pythonCommand.Source
 }
 & $python -X utf8 -I -B $localizationGenerator
 if ($LASTEXITCODE -ne 0) { throw 'Localization generation failed.' }
-$hidSource = Join-Path $PSScriptRoot 'HidBattery.cs'
-$headsetSource = Join-Path $PSScriptRoot 'HeadsetBattery.cs'
-$audioSource = Join-Path $PSScriptRoot 'AudioControl.cs'
-$visualSource = Join-Path $PSScriptRoot 'VisualDesign.cs'
-$traySource = Join-Path $PSScriptRoot 'TrayGlyph.cs'
-$settingsSource = Join-Path $PSScriptRoot 'DeviceSettings.cs'
+$hidSource = Join-Path $PSScriptRoot 'src\Devices\HidBattery.cs'
+$probeSource = Join-Path $PSScriptRoot 'src\Devices\Probe.cs'
+$testsSource = Join-Path $PSScriptRoot 'src\Devices\Tests.cs'
 $iconRelative = 'assets/app-icon.ico'
 $iconPath = Join-Path $projectRoot $iconRelative
 if (-not (Test-Path -LiteralPath $iconPath -PathType Leaf)) { throw 'The application icon is missing. Restore assets/app-icon.ico or rebuild it with tools/Build-AppIcon.cjs.' }
 $manifestRelative = 'scripts/app.manifest'
 $manifestPath = Join-Path $PSScriptRoot 'app.manifest'
 if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw 'The application DPI manifest is missing. Restore scripts/app.manifest.' }
-& $compiler /nologo /target:exe /platform:x64 /optimize+ /debug:pdbonly "/out:$(Join-Path $buildOutput 'AtkBatteryProbe.exe')" $hidSource (Join-Path $PSScriptRoot 'Probe.cs') (Join-Path $PSScriptRoot 'Tests.cs')
+& $compiler /nologo /target:exe /platform:x64 /optimize+ /debug:pdbonly "/out:$(Join-Path $buildOutput 'AtkBatteryProbe.exe')" $hidSource $probeSource $testsSource
 if ($LASTEXITCODE -ne 0) { throw 'Probe build failed.' }
 $assembly=Join-Path $buildOutput 'AssemblyInfo.generated.cs'
 $metadata=@'
@@ -44,7 +41,7 @@ using System.Reflection;
 [assembly: AssemblyInformationalVersion("{VERSION}")]
 '@
 [IO.File]::WriteAllText($assembly,$metadata.Replace('{ASSEMBLY}',$release.assemblyVersion).Replace('{VERSION}',$release.version),(New-Object Text.UTF8Encoding($false)))
-$uiSources=@(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' -File | Where-Object {$_.Name -notin @('Probe.cs','Tests.cs','AssemblyInfo.cs')} | Sort-Object Name | ForEach-Object {$_.FullName})
+$uiSources=@(Get-DeviceBatteryCSharpSources $projectRoot | ForEach-Object {$_.FullName})
 $uiSources+=@('/reference:System.IO.Compression.dll','/reference:System.IO.Compression.FileSystem.dll')
 $uiSources+=('/resource:'+(Join-Path $projectRoot 'engine\device_pack_schema.json')+',DevicePackSchema')
 $donateDir = Join-Path $projectRoot 'assets\donate'
@@ -112,7 +109,8 @@ if (Test-Path -LiteralPath (Join-Path $skinPluginOut 'MyFinderSkinWidget.exe') -
 foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $projectRoot 'lang') -Filter '*.lang' -File | Sort-Object Name) + @(Get-Item -LiteralPath $localizationGenerator)) {
     $extraSources += [pscustomobject]@{path=($f.Directory.Name + '/' + $f.Name);sha256=(Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
 }
+$projectRootFull=[IO.Path]::GetFullPath($projectRoot).TrimEnd([char]92,[char]47)
 $buildInfo=[ordered]@{schema=2;version=$release.version;releaseSha256=(Get-FileHash -LiteralPath (Join-Path $projectRoot 'release.json') -Algorithm SHA256).Hash.ToLowerInvariant();
     files=@($builtFiles | ForEach-Object {[pscustomobject]@{path=$_;sha256=(Get-FileHash -LiteralPath (Join-Path $buildOutput ($_.Replace('/','\'))) -Algorithm SHA256).Hash.ToLowerInvariant()}});
-    sources=@(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' -File | Sort-Object Name | ForEach-Object {[pscustomobject]@{path=('scripts/'+$_.Name);sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}})+@([pscustomobject]@{path=$iconRelative;sha256=(Get-FileHash -LiteralPath $iconPath -Algorithm SHA256).Hash.ToLowerInvariant()},[pscustomobject]@{path=$manifestRelative;sha256=(Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant()},[pscustomobject]@{path='engine/device_pack_schema.json';sha256=(Get-FileHash -LiteralPath (Join-Path $projectRoot 'engine\device_pack_schema.json') -Algorithm SHA256).Hash.ToLowerInvariant()})+$extraSources}
+    sources=@(Get-DeviceBatteryCSharpSources $projectRoot -IncludeStandalone | ForEach-Object {[pscustomobject]@{path=$_.FullName.Substring($projectRootFull.Length+1).Replace('\','/');sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}})+@([pscustomobject]@{path=$iconRelative;sha256=(Get-FileHash -LiteralPath $iconPath -Algorithm SHA256).Hash.ToLowerInvariant()},[pscustomobject]@{path=$manifestRelative;sha256=(Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant()},[pscustomobject]@{path='engine/device_pack_schema.json';sha256=(Get-FileHash -LiteralPath (Join-Path $projectRoot 'engine\device_pack_schema.json') -Algorithm SHA256).Hash.ToLowerInvariant()})+$extraSources}
 [IO.File]::WriteAllText((Join-Path $buildOutput 'build-info.json'),($buildInfo | ConvertTo-Json -Depth 6),(New-Object Text.UTF8Encoding($false)))

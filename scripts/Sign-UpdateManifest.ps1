@@ -78,9 +78,9 @@ if(-not [string]::IsNullOrWhiteSpace($XunleiUrl)) {
 
 $publicKey=$ExpectedPublicKeyXml
 if([string]::IsNullOrWhiteSpace($publicKey)) {
-    $source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'UpdateValidation.cs'))
+    $source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'src\Updates\UpdateValidation.cs'))
     $match=[regex]::Match($source,'internal const string PublicKeyXml = @"([^"]+)";')
-    if(-not $match.Success) { throw 'The application public key constant could not be read from UpdateValidation.cs.' }
+    if(-not $match.Success) { throw 'The application public key constant could not be read from scripts/src/Updates/UpdateValidation.cs.' }
     $publicKey=$match.Groups[1].Value
 }
 

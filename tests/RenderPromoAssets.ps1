@@ -28,12 +28,12 @@ $sourceCommit=(& git -C $root rev-parse HEAD).Trim()
 if($LASTEXITCODE -ne 0 -or $sourceCommit -notmatch '^[a-f0-9]{40}$'){throw 'Cannot identify the source commit.'}
 & git -C $root diff --quiet HEAD -- scripts release.json
 if($LASTEXITCODE -ne 0){throw 'Production source differs from HEAD; source-commit provenance would be inaccurate.'}
-$untrackedSources=@(& git -C $root ls-files --others --exclude-standard -- 'scripts/*.cs')
+$untrackedSources=@(& git -C $root ls-files --others --exclude-standard -- 'scripts/src/*.cs' 'scripts/*.cs')
 if($LASTEXITCODE -ne 0 -or $untrackedSources.Count){throw 'Untracked production C# sources would invalidate provenance.'}
 $compileDirectory=Join-Path $temporaryRoot ('myfinder-render-promo-'+[Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $compileDirectory | Out-Null
-$sources=@(Get-ChildItem -LiteralPath (Join-Path $root 'scripts') -Filter '*.cs' -File |
-    Where-Object {$_.Name -notin @('Probe.cs','Tests.cs','AssemblyInfo.cs')} | Sort-Object Name | ForEach-Object {$_.FullName})
+. (Join-Path $root 'scripts\Manifest.Common.ps1')
+$sources=@(Get-DeviceBatteryCSharpSources $root | ForEach-Object {$_.FullName})
 $metadata=Join-Path $compileDirectory 'AssemblyInfo.promo.cs'
 [IO.File]::WriteAllText($metadata,'[assembly:System.Reflection.AssemblyInformationalVersion("1.3.5")]',(New-Object Text.UTF8Encoding($false)))
 $sources+=$metadata
