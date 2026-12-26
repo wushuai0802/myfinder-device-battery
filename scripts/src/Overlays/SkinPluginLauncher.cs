@@ -90,6 +90,10 @@ namespace AtkBatteryTray {
             stopped=true;armed=false;healthySince=null;nextAttempt=null;startupGraceUntil=null;
             Status=reason=="user_exit"?"用户已退出桌面插件，自动重启已暂停":"宿主已停止桌面插件，自动重启已暂停";
         }
+        // The plugin of the previous main app was still closing when autostart looked, so nothing was launched yet.
+        internal void ArmAfterHostRestart() {
+            if(!stopped)armed=true;
+        }
         internal bool Observe(DateTime now,bool running,string reason) {
             if(reason=="user_exit"||reason=="host_exit"){Stop(reason);return false;}
             while(restarts.Count>0&&now-restarts.Peek()>=TimeSpan.FromMinutes(10))restarts.Dequeue();
@@ -138,9 +142,17 @@ namespace AtkBatteryTray {
             [DataMember(Name="reason")] public string Reason;
             [DataMember(Name="pid")] public int Pid;
             [DataMember(Name="utc")] public string Utc;
+            [DataMember(Name="hostPid")] public int HostPid;
         }
-        internal static string ExitStatePath {get{return Path.Combine(DefaultUserRoot,"exit-state.json");}}
+        // Set when this main app asked the plugin to close, which makes the next host_exit its own whatever it says.
+        static bool exitRequested;
         internal static string ReadExitReason() {
+            bool otherHost;
+            return ReadExitReason(out otherHost);
+        }
+        // otherHost: the plugin followed another main app instance out, which must not hold back this one.
+        internal static string ReadExitReason(out bool otherHost) {
+            otherHost=false;
             try {
                 string exitPath=ExitStatePath;
                 byte[] raw;
@@ -153,15 +165,24 @@ namespace AtkBatteryTray {
                         DateTime stateUtc=utc.ToUniversalTime();
                         DateTime minValidUtc=LastLaunchUtc.HasValue?LastLaunchUtc.Value.AddSeconds(-2):HostStartUtc.AddSeconds(-2);
                         if(stateUtc<minValidUtc)return null;
-                        if(stateUtc<=DateTime.UtcNow.AddMinutes(1)&&(state.Reason=="user_exit"||state.Reason=="host_exit"))return state.Reason;
+                        if(stateUtc<=DateTime.UtcNow.AddMinutes(1)&&(state.Reason=="user_exit"||state.Reason=="host_exit")) {
+                            int self;
+                            using(var me=Process.GetCurrentProcess())self=me.Id;
+                            otherHost=state.Reason=="host_exit"&&state.HostPid>0&&state.HostPid!=self&&!exitRequested;
+                            return otherHost?null:state.Reason;
+                        }
                     }
                 }
             } catch(Exception ex){SafeDiagnostic.Transition("skin_plugin","exit_state:"+ex.GetType().Name);}
             return null;
         }
+        internal static string ExitStatePath {get{return Path.Combine(DefaultUserRoot,"exit-state.json");}}
         internal static void PollWatchdog(DateTime now) {
             bool running=IsRunning();
-            if(!Watchdog.Observe(now,running,running?null:ReadExitReason()))return;
+            bool otherHost=false;
+            string reason=running?null:ReadExitReason(out otherHost);
+            if(otherHost&&!LastLaunchUtc.HasValue&&DeviceSettings.Current!=null&&DeviceSettings.Current.SkinPluginAutoStart)Watchdog.ArmAfterHostRestart();
+            if(!Watchdog.Observe(now,running,reason))return;
             string error;string exe=FindExecutable();
             if(!LaunchOrSwitchSkin(exe,ReadSelectedSkinName(),out error,true))SafeDiagnostic.Transition("skin_plugin","watchdog_launch_failed:"+error);
         }
@@ -228,6 +249,8 @@ namespace AtkBatteryTray {
             [DataMember(Order = 7)] public bool TopMost;
             [DataMember(Order = 8)] public int OpacityPercent = 100;
             [DataMember(Order = 9, EmitDefaultValue = false)] public List<CompanionDto> Companions;
+            // Chosen in the plugin's own menu; carried through untouched.
+            [DataMember(Order = 10, EmitDefaultValue = false)] public string ThemeOverride;
 
             internal SkinPluginOptions ToOptions() {
                 var opts = new SkinPluginOptions { SkinName = SkinName, ClickThrough = ClickThrough, TopMost = TopMost, OpacityPercent = OpacityPercent };
@@ -557,7 +580,28 @@ namespace AtkBatteryTray {
         }
 
         internal static SkinPluginOptions ReadOptions() {
-            return ReadSettingsDto().ToOptions();
+            var opts = ReadSettingsDto().ToOptions();
+            opts.SkinName = CanonicalSkinName(opts.SkinName);
+            return opts;
+        }
+
+        // Skins that were merged into another one; the plugin keeps the same table.
+        internal static readonly Dictionary<string, string> LegacySkinAliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) {
+            { "ice-neumorph.json", "ink-crystal.json" },
+            { "daylight-glass.json", "pro-telemetry-dock.json" }
+        };
+
+        // A file that really exists under the old name wins, in the user's folder first and then in the package.
+        internal static string CanonicalSkinName(string name) {
+            string target;
+            if (String.IsNullOrEmpty(name) || !LegacySkinAliases.TryGetValue(name, out target)) return name;
+            string exe = FindExecutable();
+            foreach (string dir in new[] { UserSkinsDirectory, exe != null ? Path.Combine(Path.GetDirectoryName(exe) ?? "", "skins") : null }) {
+                if (!IsLocalAbsolutePath(dir)) continue;
+                string path = Path.Combine(dir, name);
+                if (!HasReparsePointInPath(path) && File.Exists(path)) return name;
+            }
+            return target;
         }
 
         internal static string ReadOptionsSignature() {
@@ -787,7 +831,8 @@ namespace AtkBatteryTray {
                 error = "非法皮肤文件名";
                 return false;
             }
-            string safeSkin = String.IsNullOrEmpty(skinFileName) ? null : skinFileName;
+            string safeSkin = String.IsNullOrEmpty(skinFileName) ? null : CanonicalSkinName(skinFileName);
+            exitRequested = false;
             if (LaunchActionOverride != null) {
                 if (safeSkin != null) {
                     string persistErr;
@@ -839,6 +884,9 @@ namespace AtkBatteryTray {
                     UseShellExecute = false
                 };
                 psi.EnvironmentVariables["MYFINDER_SKIN_DATA_DIR"] = DefaultUserRoot;
+                using (var self = Process.GetCurrentProcess()) {
+                    psi.EnvironmentVariables["MYFINDER_HOST_PID"] = self.Id.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                }
                 using (Process.Start(psi)) {
                     // Fire-and-forget companion process
                 }
@@ -884,6 +932,7 @@ namespace AtkBatteryTray {
 
         internal static void SendExit() {
             Watchdog.Stop("host_exit");
+            exitRequested = true;
             if (ExitActionOverride != null) {
                 ExitActionOverride();
                 return;
@@ -1020,14 +1069,14 @@ namespace AtkBatteryTray {
         }
     }
 
-    // OpenUI-style declarative Skin Schema v1.2 prompt generator & zero-script clipboard JSON importer.
+    // OpenUI-style declarative Skin Schema v1.3 prompt generator & zero-script clipboard JSON importer.
     internal static class SkinClipboardImporter {
         const int MaxSkinJsonBytes = 256 * 1024;
         const int MaxTemplateElements = 64;
         const int MaxExpandedPrimitives = 256;
 
         static readonly string[] AllowedModes = { "horizontal", "vertical", "grid", "absolute" };
-        static readonly string[] AllowedElementTypes = { "rect", "pill", "text", "bar", "ring", "icon", "image", "line", "brackets", "dots" };
+        static readonly string[] AllowedElementTypes = { "rect", "pill", "text", "bar", "ring", "icon", "image", "line", "brackets", "dots", "haze" };
         static readonly string[] ForbiddenTokens = {
             "<script", "</script", "javascript:", "vbscript:", "eval(", "function(", "new function",
             "http://", "https://", "file://", "data:", "webview", "webgl"
@@ -1087,13 +1136,13 @@ namespace AtkBatteryTray {
                 tierGuidance = "6. [FREE TIER] Use clean static glass with textures \"none\" | \"noise\" | \"ceramic\" (textureOpacity 0..0.25). Advanced metal/carbon/prism effects auto-downgrade on Free tier.\n";
             }
 
-            return "You are designing a declarative, zero-script JSON skin for MyFinder Transparent Skin Widget (Schema v1.2).\n"
+            return "You are designing a declarative, zero-script JSON skin for MyFinder Transparent Skin Widget (Schema v1.3, a superset of Schema v1.2).\n"
                 + "STYLE TARGET: " + presetNote + "\n"
                 + "STRICT RULES:\n"
                 + "1. Return ONLY a single valid JSON object (you may wrap it in ```json ... ```). NO scripts, NO expressions, NO URLs, NO HTML/WebView.\n"
-                + "2. Use schema: 1 and schemaVersion: \"1.2\". Define OpenUI semantic color tokens under \"tokens\" and reference them via \"$tokenName\".\n"
+                + "2. Use schema: 1 and schemaVersion: \"1.3\". Define OpenUI semantic color tokens under \"tokens\", override them per appearance in \"lightTokens\" (day) and \"darkTokens\" (night), and reference them via \"$tokenName\". Both appearances must be easy to read: dark text on the light surface, light text on the dark surface.\n"
                 + "3. Allowed layout.mode: horizontal | vertical | grid | absolute. maxDevices: 1..8.\n"
-                + "4. Allowed element types: rect, pill, text, bar (segments 0..32), ring (ticks 0..60), icon, line, brackets, dots.\n"
+                + "4. Allowed element types: rect, pill, text, bar (segments 0..32), ring (ticks 0..60), icon, line, brackets, dots, haze (soft radial glow). A bar or rect may add innerShadow {dx,dy,blur,color} and lip: true; a bar may set barStyle: flat | tube | segments. canvas.borderGradient {angle,width,stops:[{at:0,color},...,{at:100,color}]} draws a specular edge.\n"
                 + "5. Colors must be #RRGGBB, #RRGGBBAA, \"transparent\", semantic (\"auto\", \"level\", \"charging\", \"low\"), or \"$token\".\n"
                 + tierGuidance
                 + "7. Text placeholders: {name}, {shortName}, {percentText}, {chargingIcon}, {transportShort}, {status}, {detailLine}, {budsSummary}, {dpiText}, {onlineCount}, {minPercentText}.\n\n"
@@ -1101,14 +1150,28 @@ namespace AtkBatteryTray {
                 + "```json\n"
                 + "{\n"
                 + "  \"schema\": 1,\n"
-                + "  \"schemaVersion\": \"1.2\",\n"
+                + "  \"schemaVersion\": \"1.3\",\n"
                 + "  \"id\": \"my-custom-glass\",\n"
                 + "  \"name\": \"My Custom Glass\",\n"
                 + "  \"category\": \"card\",\n"
-                + "  \"tag\": \"AI Custom · v1.2\",\n"
+                + "  \"tag\": \"AI Custom · v1.3\",\n"
                 + "  \"author\": \"User\",\n"
-                + "  \"description\": \"Custom translucent battery card generated with Schema v1.2\",\n"
+                + "  \"description\": \"Custom translucent battery card generated with Schema v1.3\",\n"
                 + "  \"tokens\": {\n"
+                + "    \"glassHighlight\": \"#FFFFFF3C\",\n"
+                + "    \"glassInnerRim\": \"#FFFFFF16\"\n"
+                + "  },\n"
+                + "  \"lightTokens\": {\n"
+                + "    \"surface\": \"#F8FAFCF0\",\n"
+                + "    \"surfaceElevated\": \"#E8EEF6F0\",\n"
+                + "    \"surfaceSubtle\": \"#FFFFFFA8\",\n"
+                + "    \"border\": \"#0F172A24\",\n"
+                + "    \"textPrimary\": \"#0F172AFF\",\n"
+                + "    \"textMuted\": \"#475569FF\",\n"
+                + "    \"accent\": \"#0369A1FF\",\n"
+                + "    \"track\": \"#0F172A1A\"\n"
+                + "  },\n"
+                + "  \"darkTokens\": {\n"
                 + "    \"surface\": \"#101828E2\",\n"
                 + "    \"surfaceElevated\": \"#1D2939EC\",\n"
                 + "    \"surfaceSubtle\": \"#FFFFFF14\",\n"
@@ -1116,8 +1179,7 @@ namespace AtkBatteryTray {
                 + "    \"textPrimary\": \"#F8FAFCFF\",\n"
                 + "    \"textMuted\": \"#94A3B8D8\",\n"
                 + "    \"accent\": \"" + sampleAccent + "\",\n"
-                + "    \"glassHighlight\": \"#FFFFFF3C\",\n"
-                + "    \"glassInnerRim\": \"#FFFFFF16\"\n"
+                + "    \"track\": \"#FFFFFF1E\"\n"
                 + "  },\n"
                 + "  \"canvas\": {\n"
                 + "    \"padding\": 12,\n"
@@ -1152,7 +1214,7 @@ namespace AtkBatteryTray {
                 + "    { \"type\": \"text\", \"x\": 34, \"y\": 8, \"width\": 166, \"height\": 18, \"text\": \"{name}\", \"fontSize\": 11.5, \"bold\": true, \"color\": \"$textPrimary\" },\n"
                 + "    { \"type\": \"text\", \"x\": 202, \"y\": 8, \"width\": 56, \"height\": 18, \"text\": \"{chargingIcon}{percentText}\", \"fontSize\": 12.5, \"bold\": true, \"align\": \"right\", \"color\": \"$accent\" },\n"
                 + "    { \"type\": \"text\", \"x\": 34, \"y\": 26, \"width\": 224, \"height\": 13, \"text\": \"{detailLine}\", \"fontSize\": 9.5, \"color\": \"$textMuted\" },\n"
-                + "    { \"type\": \"bar\", \"x\": 10, \"y\": 43, \"width\": 248, \"height\": 5, \"cornerRadius\": 2.5, \"trackColor\": \"#FFFFFF1E\", \"fill\": \"$accent\" }\n"
+                + "    { \"type\": \"bar\", \"x\": 10, \"y\": 43, \"width\": 248, \"height\": 5, \"cornerRadius\": 2.5, \"trackColor\": \"$track\", \"fill\": \"$accent\" }\n"
                 + "  ]\n"
                 + "}\n"
                 + "```\n"
@@ -1249,7 +1311,7 @@ namespace AtkBatteryTray {
                 var num = schemaObj as PackJson.Number;
                 if (num != null && num.Text == "1") schemaOk = true;
                 else {
-                    error = Localization.T("plugins.ai.err.bad_schema", "不支持的皮肤 Schema 版本（仅支持 schema: 1 / schemaVersion: 1.2）");
+                    error = Localization.T("plugins.ai.err.bad_schema", "不支持的皮肤 Schema 版本（仅支持 schema: 1 / schemaVersion: 1.x）");
                     return false;
                 }
             }
@@ -1258,12 +1320,12 @@ namespace AtkBatteryTray {
                 string sv = ((string)svObj).Trim();
                 if (sv == "1" || sv.StartsWith("1.", StringComparison.Ordinal)) schemaOk = true;
                 else {
-                    error = Localization.T("plugins.ai.err.bad_schema", "不支持的皮肤 Schema 版本（仅支持 schema: 1 / schemaVersion: 1.2）");
+                    error = Localization.T("plugins.ai.err.bad_schema", "不支持的皮肤 Schema 版本（仅支持 schema: 1 / schemaVersion: 1.x）");
                     return false;
                 }
             }
             if (!schemaOk) {
-                error = Localization.T("plugins.ai.err.bad_schema", "不支持的皮肤 Schema 版本（仅支持 schema: 1 / schemaVersion: 1.2）");
+                error = Localization.T("plugins.ai.err.bad_schema", "不支持的皮肤 Schema 版本（仅支持 schema: 1 / schemaVersion: 1.x）");
                 return false;
             }
 
@@ -1284,11 +1346,16 @@ namespace AtkBatteryTray {
                 return false;
             }
 
-            if (!ValidateElementArray(elements, out error)) return false;
-            if (!ValidateElementArray(deviceTemplate, out error)) return false;
+            string version = GetString(doc, "schemaVersion", "1.0").Trim();
+            bool v13 = version != "1" && version != "1.0" && version != "1.1" && version != "1.2";
+            if (!ValidateElementArray(elements, v13, out error)) return false;
+            if (!ValidateElementArray(deviceTemplate, v13, out error)) return false;
 
-            var tokens = GetDict(doc, "tokens");
-            if (tokens != null) {
+            bool hasTokens = false;
+            foreach (string block in new[] { "tokens", "lightTokens", "darkTokens" }) {
+                var tokens = GetDict(doc, block);
+                if (tokens == null) continue;
+                hasTokens = true;
                 foreach (var kv in tokens) {
                     string val = kv.Value as string;
                     if (!String.IsNullOrWhiteSpace(val) && !IsValidColorOrToken(val, false)) {
@@ -1303,10 +1370,24 @@ namespace AtkBatteryTray {
                 string[] colorKeys = { "background", "backgroundEnd", "innerHighlightColor", "innerRimColor", "borderColor" };
                 for (int ci = 0; ci < colorKeys.Length; ci++) {
                     string cv = GetString(canvasObj, colorKeys[ci], "");
-                    if (!String.IsNullOrWhiteSpace(cv) && !IsValidColorOrToken(cv, tokens != null)) {
+                    if (!String.IsNullOrWhiteSpace(cv) && !IsValidColorOrToken(cv, hasTokens)) {
                         error = Localization.T("plugins.ai.err.bad_color", "皮肤包含非法颜色格式（仅允许 #RRGGBB、#RRGGBBAA、transparent、语义色或 $token）");
                         return false;
                     }
+                }
+            }
+
+            var ring = canvasObj != null ? GetDict(canvasObj, "borderGradient") : null;
+            if (ring != null) {
+                var stops = GetList(ring, "stops");
+                bool ok = stops != null && stops.Count >= 2 && stops.Count <= 8;
+                for (int si = 0; ok && si < stops.Count; si++) {
+                    var stop = stops[si] as Dictionary<string, object>;
+                    ok = stop != null && IsValidColorOrToken(GetString(stop, "color", ""), hasTokens);
+                }
+                if (!ok) {
+                    error = Localization.T("plugins.ai.err.bad_color", "皮肤包含非法颜色格式（仅允许 #RRGGBB、#RRGGBBAA、transparent、语义色或 $token）");
+                    return false;
                 }
             }
 
@@ -1435,7 +1516,7 @@ namespace AtkBatteryTray {
             }
         }
 
-        static bool ValidateElementArray(List<object> list, out string error) {
+        static bool ValidateElementArray(List<object> list, bool v13, out string error) {
             error = null;
             if (list == null) return true;
             string[] colorKeys = { "fill", "fillEnd", "stroke", "color", "trackColor", "lowColor", "chargingColor", "haloColor" };
@@ -1446,7 +1527,7 @@ namespace AtkBatteryTray {
                     return false;
                 }
                 string type = GetString(el, "type", "").Trim().ToLowerInvariant();
-                if (Array.IndexOf(AllowedElementTypes, type) < 0) {
+                if (Array.IndexOf(AllowedElementTypes, type) < 0 || (type == "haze" && !v13)) {
                     error = Localization.T("plugins.ai.err.bad_element", "皮肤包含非法元素定义");
                     return false;
                 }
@@ -1456,6 +1537,12 @@ namespace AtkBatteryTray {
                         error = Localization.T("plugins.ai.err.bad_image_src", "皮肤 image.src 仅允许皮肤目录内安全相对 PNG 路径");
                         return false;
                     }
+                }
+                var shade = GetDict(el, "innerShadow");
+                string shadeColor = shade != null ? GetString(shade, "color", null) : null;
+                if (!String.IsNullOrWhiteSpace(shadeColor) && !IsValidColorOrToken(shadeColor, true)) {
+                    error = Localization.T("plugins.ai.err.bad_color", "皮肤包含非法颜色格式（仅允许 #RRGGBB、#RRGGBBAA、transparent、语义色或 $token）");
+                    return false;
                 }
                 for (int c = 0; c < colorKeys.Length; c++) {
                     string col = GetString(el, colorKeys[c], null);

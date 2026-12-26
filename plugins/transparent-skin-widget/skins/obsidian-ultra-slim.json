@@ -1,27 +1,57 @@
 {
   "$schema": "./skin.schema.json",
   "schema": 1,
-  "schemaVersion": "1.2",
+  "schemaVersion": "1.3",
   "minTier": "free",
   "id": "obsidian-ultra-slim",
-  "name": "曜石极窄条",
+  "name": "极窄状态条",
   "category": "compact",
   "tag": "横向窄条 · DPI",
   "author": "MyFinder",
-  "description": "适合停靠在显示器顶边或底边的超窄哑光曜石横向电量条，内置纤细进度条与只读 DPI / 传输标签。",
+  "description": "适合停靠在显示器顶边或底边的超窄横向电量条：白昼云白、暗夜曜石，内置纤细进度条与只读 DPI / 传输标签。",
+  "lightTokens": {
+    "surface": "#F8FAFCF2",
+    "surfaceElevated": "#EAEFF5F2",
+    "border": "#33415530",
+    "textPrimary": "#0F172AFF",
+    "textSecondary": "#1F2A3AFF",
+    "textMuted": "#526077FF",
+    "accent": "#036499FF",
+    "glassHighlight": "#FFFFFFFF",
+    "glassInnerRim": "#FFFFFF70",
+    "success": "#15803DFF",
+    "warning": "#B45309FF",
+    "danger": "#BE1C1CFF",
+    "charging": "#0F766EFF"
+  },
+  "darkTokens": {
+    "surface": "#0D1017EC",
+    "surfaceElevated": "#141926F0",
+    "border": "#FFFFFF24",
+    "textPrimary": "#F8FAFCFF",
+    "textSecondary": "#E2E8F0FF",
+    "textMuted": "#A3B1C4FF",
+    "accent": "#7DD3FCFF",
+    "glassHighlight": "#FFFFFF2C",
+    "glassInnerRim": "#FFFFFF16",
+    "success": "#34D399FF",
+    "warning": "#FBBF24FF",
+    "danger": "#FB7185FF",
+    "charging": "#38BDF8FF"
+  },
   "canvas": {
     "padding": 6,
     "cornerRadius": 16,
-    "background": "#0D1017DF",
-    "backgroundEnd": "#141926E6",
+    "background": "$surface",
+    "backgroundEnd": "$surfaceElevated",
     "gradientAngle": 90,
-    "innerHighlightColor": "#FFFFFF2C",
-    "borderColor": "#FFFFFF24",
+    "innerHighlightColor": "$glassHighlight",
+    "borderColor": "$border",
     "borderWidth": 1.0,
     "shadowOpacity": 42,
-    "innerRimColor": "#FFFFFF16",
+    "innerRimColor": "$glassInnerRim",
     "texture": "noise",
-    "textureOpacity": 0.08
+    "textureOpacity": 0.07
   },
   "layout": {
     "mode": "horizontal",
@@ -38,7 +68,7 @@
       "y": 6,
       "width": 1,
       "height": 22,
-      "color": "#FFFFFF1E",
+      "color": "$border",
       "visibleWhen": "notFirst"
     },
     {
@@ -61,7 +91,7 @@
       "fontSize": 9.5,
       "bold": true,
       "align": "left",
-      "color": "#E2E8F0F2"
+      "color": "$textSecondary"
     },
     {
       "type": "text",
@@ -74,23 +104,23 @@
       "fontSize": 10.5,
       "bold": true,
       "align": "right",
-      "color": "#F8FAFCFF",
+      "color": "$textPrimary",
       "colorStops": [
         {
           "at": 15,
-          "color": "#FCA5A5FF"
+          "color": "$danger"
         }
       ]
     },
     {
       "type": "bar",
       "x": 26,
-      "y": 21,
+      "y": 20,
       "width": 54,
-      "height": 5,
-      "cornerRadius": 2.5,
-      "trackColor": "#FFFFFF20",
-      "fill": "auto"
+      "height": 7,
+      "cornerRadius": 3.5,
+      "fill": "auto",
+      "barStyle": "tube"
     },
     {
       "type": "text",
@@ -103,7 +133,7 @@
       "fontSize": 8.5,
       "bold": true,
       "align": "right",
-      "color": "#7DD3FCFF",
+      "color": "$accent",
       "visibleWhen": "hasDpi"
     },
     {
@@ -117,7 +147,7 @@
       "fontSize": 8.5,
       "bold": false,
       "align": "right",
-      "color": "#94A3B8CC",
+      "color": "$textMuted",
       "visibleWhen": "noDpi"
     }
   ]

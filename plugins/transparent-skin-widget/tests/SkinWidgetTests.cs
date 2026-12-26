@@ -57,10 +57,11 @@ static partial class SkinWidgetTests {
 
     static void SkinSchemaAndSecurity() {
         string[] expectedSkins = {
-            "bento-glass.json", "daylight-glass.json", "nothing-matrix.json", "analog-rack.json", "cyber-telemetry.json", "mond-minimal.json",
+            "bento-glass.json", "ink-crystal.json", "braun-ceramic.json", "nothing-matrix.json", "analog-rack.json", "cyber-telemetry.json", "mond-minimal.json",
             "pro-telemetry-dock.json", "tws-earbuds-studio.json",
-            "supporter-amber-glass.json", "supporter-aurora-pulse.json",
-            "glass-minimal.json", "neon-hud-rings.json", "vertical-bars-card.json", "desktop-corner-grid.json", "obsidian-ultra-slim.json"
+            "glass-minimal.json", "neon-hud-rings.json", "vertical-bars-card.json", "desktop-corner-grid.json", "obsidian-ultra-slim.json",
+            "supporter-obsidian-carbon.json", "supporter-aurora-pulse.json", "supporter-champagne-acoustic.json", "supporter-holo-prism.json", "supporter-split-flap.json",
+            "supporter-neo-brutal.json", "supporter-amber-glass.json", "supporter-sakura-bloom.json", "supporter-starlit-ink.json", "supporter-cyber-hud.json"
         };
         for (int i = 0; i < expectedSkins.Length; i++) {
             string path = Path.Combine(skinsDir, expectedSkins[i]);
@@ -506,7 +507,7 @@ static partial class SkinWidgetTests {
 
             // 1. External skin switch via settings.json + ReloadEventName
             PluginSettings.SaveAtomic(settingsFile, new PluginSettings {
-                SkinName = "daylight-glass.json",
+                SkinName = "pro-telemetry-dock.json",
                 ClickThrough = true,
                 TopMost = true,
                 OpacityPercent = 85
@@ -514,11 +515,11 @@ static partial class SkinWidgetTests {
             using (var ev = EventWaitHandle.OpenExisting(SkinPluginContext.ReloadEventName, EventWaitHandleRights.Modify)) {
                 Check(ev.Set(), "signal ReloadEventName");
             }
-            for (int i = 0; i < 40 && !String.Equals(curSettings.SkinName, "daylight-glass.json", StringComparison.OrdinalIgnoreCase); i++) {
+            for (int i = 0; i < 40 && !String.Equals(curSettings.SkinName, "pro-telemetry-dock.json", StringComparison.OrdinalIgnoreCase); i++) {
                 Thread.Sleep(25);
                 Application.DoEvents();
             }
-            Check(String.Equals(curSettings.SkinName, "daylight-glass.json", StringComparison.OrdinalIgnoreCase) && curSettings.TopMost && curSettings.OpacityPercent == 85,
+            Check(String.Equals(curSettings.SkinName, "pro-telemetry-dock.json", StringComparison.OrdinalIgnoreCase) && curSettings.TopMost && curSettings.OpacityPercent == 85,
                 "named reload event switches active skin and options immediately");
 
             // 2. External rescue unlocks click-through
@@ -554,7 +555,7 @@ static partial class SkinWidgetTests {
                 PluginContextMenu.Apply(menu);
                 var skinsSub = new ToolStripMenuItem("切换透明皮肤");
                 skinsSub.DropDownItems.Add(new ToolStripMenuItem("bento-glass") { Checked = true });
-                skinsSub.DropDownItems.Add(new ToolStripMenuItem("daylight-glass"));
+                skinsSub.DropDownItems.Add(new ToolStripMenuItem("pro-telemetry-dock"));
                 skinsSub.DropDownItems.Add(new ToolStripMenuItem("mond-minimal"));
                 menu.Items.Add(skinsSub);
                 menu.Items.Add(new ToolStripMenuItem("重新加载皮肤"));
@@ -727,19 +728,23 @@ static partial class SkinWidgetTests {
         LoadedSkin bento, rack;
         Check(SkinLoader.TryLoadFromFile(Path.Combine(skinsDir, "bento-glass.json"), out bento, out err), "load bento-glass for narrow overlap check");
         Check(SkinLoader.TryLoadFromFile(Path.Combine(skinsDir, "analog-rack.json"), out rack, out err), "load analog-rack for narrow overlap check");
+        Func<LoadedSkin, string, int> title = delegate(LoadedSkin s, string start) { return s.Document.Elements.FindIndex(delegate(SkinElement e) { return e.Type == "text" && (e.Text ?? "").StartsWith(start, StringComparison.Ordinal); }); };
+        Func<LoadedSkin, string, int> badge = delegate(LoadedSkin s, string type) { return s.Document.Elements.FindIndex(delegate(SkinElement e) { return e.Type == type && String.Equals(e.Anchor, "topRight", StringComparison.OrdinalIgnoreCase); }); };
+        int bentoTitle = title(bento, "外设"), bentoPill = badge(bento, "pill"), bentoSummary = badge(bento, "text"), rackTitle = title(rack, "PWR"), rackBadge = badge(rack, "rect");
+        Check(bentoTitle >= 0 && bentoPill >= 0 && bentoSummary >= 0 && rackTitle >= 0 && rackBadge >= 0, "both headers still have a title and a right-hand badge");
         using (var probeBmp = new Bitmap(16, 16, PixelFormat.Format32bppArgb))
         using (var pg = Graphics.FromImage(probeBmp)) {
             Size bento1Sz = SkinRenderer.ComputeLogicalSize(bento.Document, oneDevSnap, ApiConnectionState.Connected);
             var bento1Plan = SkinRenderer.ResolveRootElementLayout(pg, bento.Document.Elements, bento1Sz, bento.Document.Canvas.Padding, oneDevSnap.Devices[0], oneDevSnap);
-            Check(!bento1Plan[0].Skip && !bento1Plan[1].Skip && bento1Plan[2].Skip && bento1Plan[3].Skip, "bento-glass 1-device hides colliding right summary pill while keeping header title clean");
+            Check(!bento1Plan[bentoTitle].Skip && bento1Plan[bentoPill].Skip && bento1Plan[bentoSummary].Skip, "bento-glass 1-device hides colliding right summary pill while keeping header title clean");
 
             Size bento2Sz = SkinRenderer.ComputeLogicalSize(bento.Document, twoDevSnap, ApiConnectionState.Connected);
             var bento2Plan = SkinRenderer.ResolveRootElementLayout(pg, bento.Document.Elements, bento2Sz, bento.Document.Canvas.Padding, twoDevSnap.Devices[0], twoDevSnap);
-            Check(!bento2Plan[0].Skip && !bento2Plan[1].Skip && !bento2Plan[2].Skip && !bento2Plan[3].Skip && bento2Plan[1].Rect.Right <= bento2Plan[2].Rect.Left - 5.5f, "bento-glass 2-device keeps both header title and right summary pill with clean gap");
+            Check(!bento2Plan[bentoTitle].Skip && !bento2Plan[bentoPill].Skip && !bento2Plan[bentoSummary].Skip && bento2Plan[bentoTitle].Rect.Right <= bento2Plan[bentoPill].Rect.Left - 5.5f, "bento-glass 2-device keeps both header title and right summary pill with clean gap");
 
             Size rack1Sz = SkinRenderer.ComputeLogicalSize(rack.Document, oneDevSnap, ApiConnectionState.Connected);
             var rack1Plan = SkinRenderer.ResolveRootElementLayout(pg, rack.Document.Elements, rack1Sz, rack.Document.Canvas.Padding, oneDevSnap.Devices[0], oneDevSnap);
-            Check(!rack1Plan[1].Skip && !rack1Plan[2].Skip && rack1Plan[1].Rect.Right <= rack1Plan[2].Rect.Left - 5.5f, "analog-rack 1-device clamps left header title so it never collides with LIVE badge");
+            Check(!rack1Plan[rackTitle].Skip && !rack1Plan[rackBadge].Skip && rack1Plan[rackTitle].Rect.Right <= rack1Plan[rackBadge].Rect.Left - 5.5f, "analog-rack 1-device clamps left header title so it never collides with LIVE badge");
         }
         using (var narrowBmp = new Bitmap(760, 260, PixelFormat.Format32bppArgb))
         using (var g = Graphics.FromImage(narrowBmp)) {
@@ -1315,6 +1320,17 @@ static partial class SkinWidgetTests {
             }
             Check(!File.Exists(PluginExitState.PathName+".tmp"),"atomic write consumes temporary file");
         }
+        string savedHost=Environment.GetEnvironmentVariable("MYFINDER_HOST_PID");
+        try {
+            Environment.SetEnvironmentVariable("MYFINDER_HOST_PID","4242");
+            PluginExitState.Write("host_exit");
+            Check(File.ReadAllText(PluginExitState.PathName).Contains("\"hostPid\":4242"),"the exit receipt names the main app the plugin belonged to");
+            foreach(string bad in new[]{null,"","-3","x"}) {
+                Environment.SetEnvironmentVariable("MYFINDER_HOST_PID",bad);
+                PluginExitState.Write("host_exit");
+                Check(!File.ReadAllText(PluginExitState.PathName).Contains("hostPid"),"an unknown main app leaves the receipt untagged");
+            }
+        } finally {Environment.SetEnvironmentVariable("MYFINDER_HOST_PID",savedHost);}
         // Startup clears a previous deliberate exit so a new crash is not misclassified.
         using(var context=new SkinPluginContext(skinsDir,null,Path.Combine(outputDir,"exit-state-settings.json"),Path.Combine(outputDir,"absent-session.json"),null,false)) {
             Check(!File.Exists(PluginExitState.PathName),"plugin startup clears stale exit receipt");
@@ -1406,10 +1422,12 @@ static partial class SkinWidgetTests {
                     }
                 };
                 Size lsz = SkinRenderer.ComputeLogicalSize(sk.Document, snap, ApiConnectionState.Connected);
-                using (var bmp = DibLayeredSurface.RenderToBitmap(lsz, 1.0f, delegate(Graphics rg, SizeF sz) {
-                    SkinRenderer.Paint(rg, sz, sk, snap, ApiConnectionState.Connected, "", false, false, "");
-                })) {
-                    Check(bmp != null && bmp.Width > 0 && bmp.Height > 0, "#3793 renders " + Path.GetFileName(sf) + " charging=" + charging);
+                foreach (bool dark in new[] { false, true }) {
+                    using (var bmp = DibLayeredSurface.RenderToBitmap(lsz, 1.0f, delegate(Graphics rg, SizeF sz) {
+                        SkinRenderer.Paint(rg, sz, sk, snap, ApiConnectionState.Connected, "", false, false, "", null, null, null, new PluginAppearance(dark, false));
+                    })) {
+                        Check(bmp != null && bmp.Width > 0 && bmp.Height > 0, "#3793 renders " + Path.GetFileName(sf) + " charging=" + charging + " dark=" + dark);
+                    }
                 }
                 using (var measBmp = new Bitmap(16, 16))
                 using (var g = Graphics.FromImage(measBmp))
@@ -1432,11 +1450,313 @@ static partial class SkinWidgetTests {
                 }
             }
         }
-        Check(tested == 26, "#3793 audited all 26 built-in skins (count=" + tested + ")");
+        Check(tested == 24, "#3793 audited all 24 built-in skins (count=" + tested + ")");
+    }
+
+    static LoadedSkin SkinFromJson(string json, out string error) {
+        LoadedSkin skin;
+        SkinLoader.TryLoadFromBytes(Encoding.UTF8.GetBytes(json), "probe.json", outputDir, out skin, out error);
+        return skin;
+    }
+
+    static string ProbeSkin(string version, string blocks, string canvas, string element) {
+        return "{\"schema\":1,\"schemaVersion\":\"" + version + "\",\"id\":\"probe\",\"name\":\"Probe\"," + blocks
+            + "\"canvas\":{\"background\":\"$surface\",\"cornerRadius\":0" + canvas + "},\"layout\":{\"mode\":\"vertical\",\"itemWidth\":200,\"itemHeight\":60},"
+            + "\"deviceTemplate\":[" + element + "]}";
+    }
+
+    static void SchemaV13RulesAndCascade() {
+        string err;
+        string text = "{\"type\":\"text\",\"x\":4,\"y\":4,\"width\":100,\"height\":20,\"text\":\"{name}\",\"color\":\"$textPrimary\"}";
+        string blocks = "\"tokens\":{\"surface\":\"#101010FF\",\"accent\":\"#FF0000FF\"},\"lightTokens\":{\"surface\":\"#FFFFFFFF\"},\"darkTokens\":{\"track\":\"#11223344\"},";
+        using (var skin = SkinFromJson(ProbeSkin("1.3", blocks, "", text), out err)) {
+            Check(skin != null && skin.Warnings.Count == 0 && skin.Document.IsAdaptive, "a v1.3 skin with tone tokens loads cleanly: " + err);
+            var day = skin.Document.EffectiveTokens(false);
+            var night = skin.Document.EffectiveTokens(true);
+            Check(day.Surface == "#FFFFFFFF" && night.Surface == "#101010FF" && day.Accent == "#FF0000FF" && night.Accent == "#FF0000FF", "a tone block overrides the shared tokens one by one");
+            Check(night.Track == "#11223344" && day.Track == "#0F172A1A" && day.Halo == "#FFFFFFD8" && night.Halo == "#020617C8", "track and halo have a default for each tone");
+        }
+
+        string bar = "{\"type\":\"bar\",\"x\":4,\"y\":30,\"width\":100,\"height\":8,\"trackColor\":\"$track\",\"barStyle\":\"tube\",\"valueSource\":\"budsLeft\",\"lip\":true,\"innerShadow\":{\"blur\":4}}";
+        string haze = "{\"type\":\"haze\",\"x\":0,\"y\":0,\"width\":80,\"height\":60,\"color\":\"#FF000080\"}";
+        string ring = ",\"borderGradient\":{\"stops\":[{\"at\":0,\"color\":\"#FFFFFF80\"},{\"at\":100,\"color\":\"#FFFFFF10\"}]}";
+        using (var skin = SkinFromJson(ProbeSkin("1.3", "", ring, bar + "," + haze), out err)) {
+            Check(skin != null && skin.Warnings.Count == 0, "every v1.3 addition loads: " + err);
+            var el = skin.Document.DeviceTemplate[0];
+            Check(el.BarStyle == "tube" && el.Lip && el.InnerShadow != null && skin.Document.DeviceTemplate[1].Type == "haze" && skin.Document.Canvas.BorderGradient != null, "v1.3 fields reach the renderer");
+        }
+        // The same document marked v1.2 behaves as it did before v1.3 existed.
+        Check(SkinFromJson(ProbeSkin("1.2", "", "", bar), out err) == null, "$track is still an unknown token in v1.2");
+        using (var skin = SkinFromJson(ProbeSkin("1.2", blocks, ring, bar.Replace("$track", "#FFFFFF20") + "," + haze), out err)) {
+            var el = skin.Document.DeviceTemplate[0];
+            Check(!skin.Document.IsAdaptive && el.BarStyle == null && !el.Lip && el.InnerShadow == null && skin.Document.Canvas.BorderGradient == null && skin.Document.DeviceTemplate[1].Type == "noop",
+                "v1.2 ignores every v1.3 field");
+            Check(skin.Document.EffectiveTokens(false).Surface == "#101010FF", "v1.2 ignores tone tokens");
+        }
+        foreach (string stops in new[] { "", "{\"at\":0,\"color\":\"#FFFFFF80\"}", "{\"at\":0,\"color\":\"#FFFFFF80\"},{\"at\":90,\"color\":\"#FFFFFF10\"}", "{\"at\":0,\"color\":\"#FFFFFF80\"},{\"at\":60,\"color\":\"#FFFFFF80\"},{\"at\":60,\"color\":\"#FFFFFF80\"},{\"at\":100,\"color\":\"#FFFFFF10\"}" }) {
+            Check(SkinFromJson(ProbeSkin("1.3", "", ",\"borderGradient\":{\"stops\":[" + stops + "]}", text), out err) == null && !String.IsNullOrEmpty(err), "a malformed border gradient is refused");
+        }
+
+        // One earbud, not the average, drives a bar with a value source; charging uses the charging colour.
+        string gauge = "{\"type\":\"bar\",\"x\":0,\"y\":20,\"width\":200,\"height\":20,\"trackColor\":\"#000000FF\",\"fill\":\"#0000FFFF\",\"fillEnd\":\"#0000FFFF\",\"chargingColor\":\"#00FF00FF\",\"valueSource\":\"budsLeft\"}";
+        using (var skin = SkinFromJson(ProbeSkin("1.3", "", "", gauge), out err)) {
+            Check(skin != null, "gauge probe loads: " + err);
+            foreach (bool charging in new[] { false, true }) {
+                var snap = new ApiSnapshot { Schema = 1, DeviceCount = 1, Devices = new List<ApiDeviceSnapshot> { new ApiDeviceSnapshot {
+                    Id = "b", Name = "Buds", Kind = "earbuds", Capability = "battery", Percent = 20, Online = true, Buds = new ApiBudsSnapshot { Left = 80, Right = 20, LeftCharging = charging } } } };
+                Size size = SkinRenderer.ComputeLogicalSize(skin.Document, snap, ApiConnectionState.Connected);
+                using (var shot = DibLayeredSurface.RenderToBitmap(size, 1f, delegate(Graphics g, SizeF sz) { SkinRenderer.Paint(g, sz, skin, snap, ApiConnectionState.Connected, "", false, false, ""); })) {
+                    int pad = skin.Document.Canvas.Padding;
+                    Color filled = shot.GetPixel(pad + 100, pad + 30), empty = shot.GetPixel(pad + 185, pad + 30);
+                    Check((charging ? filled.G : filled.B) > 200 && empty.G < 60 && empty.B < 60, "a left-earbud bar shows 80%, charging=" + charging + " (" + filled + ")");
+                }
+            }
+        }
+        var kinds = new ApiSnapshot { Schema = 1, Devices = new List<ApiDeviceSnapshot>() };
+        Check(SkinTemplateEngine.Expand("{kindLabel}/{kindUpper}", new ApiDeviceSnapshot { Kind = "earbuds" }, kinds, 0) == "\u8033\u673a/BUDS"
+            && SkinTemplateEngine.Expand("{kindLabel}/{kindUpper}", new ApiDeviceSnapshot { Kind = "mic" }, kinds, 0) == "\u9ea6\u514b\u98ce/MIC", "earbuds and microphones have their own labels");
+
+        // Noise must not line up in columns: with the low bits of the generator every column was one shade.
+        using (var tile = SkinTextureCache.BuildTileBitmap("noise", 80, false)) {
+            Check(tile.Width == SkinTextureCache.TextureTile && tile.Height == SkinTextureCache.TextureTile, "noise uses a 128 px tile");
+            int[] perColumn = new int[tile.Width];
+            int painted = 0;
+            for (int x = 0; x < tile.Width; x++) for (int y = 0; y < tile.Height; y++) if (tile.GetPixel(x, y).A > 0) { perColumn[x]++; painted++; }
+            double mean = painted / (double)tile.Width, spread = 0;
+            foreach (int n in perColumn) spread += (n - mean) * (n - mean);
+            spread = Math.Sqrt(spread / tile.Width);
+            Check(painted > 500 && spread < mean * 0.5, "noise is spread evenly over the columns (mean " + mean.ToString("0.0") + ", deviation " + spread.ToString("0.0") + ")");
+        }
+    }
+
+    static ApiSnapshot FourDevices(DateTime now) {
+        return new ApiSnapshot {
+            Schema = 1, DeviceCount = 4, VisualPreferences = new ApiVisualPreferences(),
+            Devices = new List<ApiDeviceSnapshot> {
+                new ApiDeviceSnapshot { Id = "m", Name = "ATK A9 Air+", Kind = "mouse", Transport = "2.4G", Capability = "battery", Percent = 100, Online = true, Dpi = new ApiDpiSnapshot { Current = 1600 } },
+                new ApiDeviceSnapshot { Id = "b", Name = "TWS Pro", Kind = "earbuds", Transport = "BLE", Capability = "battery", Percent = 58, Online = true, Buds = new ApiBudsSnapshot { Left = 100, Right = 58, Case = 36, CaseCharging = true } },
+                new ApiDeviceSnapshot { Id = "k", Name = "INFI 75", Kind = "keyboard", Transport = "2.4G", Capability = "battery", Percent = 46, Online = true, Charging = true },
+                new ApiDeviceSnapshot { Id = "c", Name = "Desk Mic", Kind = "mic", Transport = "USB", Capability = "battery", Percent = 8, Low = true, Online = true }
+            },
+            SupporterSession = new ApiSupporterSession {
+                Tier = "founder", Ticket = new string('a', 32), Pid = 1234, VerifiedServerPid = 1234, HostVerified = true, RemainingSeconds = 300,
+                ExpiresAtUtc = now.AddSeconds(300).ToString("o"), ReceivedAtUtc = now
+            }
+        };
+    }
+
+    static void AllSkinsDayAndNight() {
+        DateTime now = new DateTime(2026, 5, 20, 2, 0, 0, DateTimeKind.Utc);
+        var snap = FourDevices(now);
+        int tested = 0;
+        foreach (string path in Directory.GetFiles(skinsDir, "*.json")) {
+            string name = Path.GetFileName(path);
+            if (name == "skin.schema.json") continue;
+            LoadedSkin skin;
+            string err;
+            Check(SkinLoader.TryLoadFromFile(path, out skin, out err), name + " loads: " + err);
+            using (skin) {
+                var doc = skin.Document;
+                Check(doc.SchemaVersion == "1.3" && doc.IsAdaptive && doc.LightTokens != null && doc.DarkTokens != null, name + " is a v1.3 skin with day and night tokens");
+                Size size = SkinRenderer.ComputeLogicalSize(doc, snap, ApiConnectionState.Connected);
+                foreach (var el in doc.DeviceTemplate) {
+                    // A glow is clipped to the card, and a line may be the divider that stands in the gap between two tiles.
+                    if (el.Type == "haze" || el.Type == "line") continue;
+                    bool right = (el.Anchor ?? "").EndsWith("Right", StringComparison.OrdinalIgnoreCase);
+                    float edge = Math.Max(0f, el.X) + el.Width;
+                    Check(edge <= doc.Layout.ItemWidth + 3f && (right || el.X >= -2f) && el.Y + el.Height <= doc.Layout.ItemHeight + 3f,
+                        name + ": '" + el.Type + " " + (el.Text ?? "") + "' stays inside its tile");
+                }
+                var shots = new Bitmap[2];
+                try {
+                    foreach (bool dark in new[] { false, true }) {
+                        var look = new PluginAppearance(dark, false);
+                        Action<Graphics, SizeF, ChassisCache> paint = delegate(Graphics g, SizeF sz, ChassisCache cache) {
+                            SkinRenderer.Paint(g, sz, skin, snap, ApiConnectionState.Connected, "", false, false, "", null, null, now, look, cache);
+                        };
+                        var direct = DibLayeredSurface.RenderToBitmap(size, 1f, delegate(Graphics g, SizeF sz) { paint(g, sz, null); });
+                        shots[dark ? 1 : 0] = direct;
+                        using (var cache = new ChassisCache())
+                        using (var first = DibLayeredSurface.RenderToBitmap(size, 1f, delegate(Graphics g, SizeF sz) { paint(g, sz, cache); }))
+                        using (var second = DibLayeredSurface.RenderToBitmap(size, 1f, delegate(Graphics g, SizeF sz) { paint(g, sz, cache); })) {
+                            Check(cache.BuildCount == 1 && PixelDifferences(first, second) == 0, name + " reuses one chassis for the next frame, dark=" + dark);
+                        }
+                        // Nothing may be cut off at the window edge except the card itself: a see-through skin keeps its border clear.
+                        Color corner = direct.GetPixel(0, 0);
+                        Check(corner.A < 255, name + " keeps its corner free, dark=" + dark);
+                        if (doc.Canvas.Background == "transparent") {
+                            int touched = 0;
+                            for (int x = 0; x < direct.Width; x++) if (direct.GetPixel(x, 0).A > 24 || direct.GetPixel(x, direct.Height - 1).A > 24) touched++;
+                            for (int y = 0; y < direct.Height; y++) if (direct.GetPixel(0, y).A > 24 || direct.GetPixel(direct.Width - 1, y).A > 24) touched++;
+                            Check(touched == 0, name + " draws nothing across the window edge, dark=" + dark + " (" + touched + " px)");
+                        }
+                    }
+                    Check(PixelDifferences(shots[0], shots[1]) > 200, name + " looks different in Day and Night");
+                } finally {
+                    foreach (var shot in shots) if (shot != null) shot.Dispose();
+                }
+            }
+            tested++;
+        }
+        Check(tested == 24, "all 24 skins were rendered in both tones (" + tested + ")");
+    }
+
+    static void LegacySkinAliasRedirect() {
+        string user = Path.Combine(outputDir, "alias-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+        string absentSession = Path.Combine(user, "no-session.json");
+        Directory.CreateDirectory(user);
+        try {
+            var field = typeof(SkinPluginContext).GetField("settings", BindingFlags.Instance | BindingFlags.NonPublic);
+            string[] old = { "ice-neumorph.json", "daylight-glass.json" }, target = { "ink-crystal.json", "pro-telemetry-dock.json" };
+            for (int i = 0; i < old.Length; i++) {
+                Check(!File.Exists(Path.Combine(skinsDir, old[i])) && File.Exists(Path.Combine(skinsDir, target[i])), old[i] + " was merged into " + target[i]);
+                Check(SkinPluginContext.CanonicalSkinName(old[i], user, skinsDir) == target[i] && SkinPluginContext.CanonicalSkinName(old[i].ToUpperInvariant(), user, skinsDir) == target[i], old[i] + " redirects");
+                string config = Path.Combine(user, "settings-" + i + ".cfg");
+                PluginSettings.SaveAtomic(config, new PluginSettings { SkinName = old[i] });
+                using (var ctx = new SkinPluginContext(skinsDir, user, config, absentSession, null, false)) {
+                    Check(((PluginSettings)field.GetValue(ctx)).SkinName == target[i], "saved settings that name " + old[i] + " open " + target[i]);
+                    ctx.RequestExit("host_exit");
+                }
+                File.Copy(Path.Combine(skinsDir, "bento-glass.json"), Path.Combine(user, old[i]));
+                Check(SkinPluginContext.CanonicalSkinName(old[i], user, skinsDir) == old[i], "a user's own " + old[i] + " wins over the redirect");
+            }
+            Check(SkinPluginContext.CanonicalSkinName("bento-glass.json", user, skinsDir) == "bento-glass.json" && SkinPluginContext.CanonicalSkinName(null, user, skinsDir) == null, "other names pass through");
+        } finally {
+            PluginExitState.Clear();
+            Directory.Delete(user, true);
+        }
+    }
+
+    static void AppearanceCommitAndRestingTimers() {
+        var savedOffline = PluginThemeResolver.OfflineDarkOverrideForTest;
+        try {
+            // Order: this plugin's own setting, the connected main app, then the offline answer.
+            var host = new ApiSnapshot { VisualPreferences = new ApiVisualPreferences { ResolvedTheme = "light" } };
+            PluginThemeResolver.OfflineDarkOverrideForTest = true;
+            Check(!PluginThemeResolver.ResolveIsDark(new PluginSettings(), host, ApiConnectionState.Connected), "a connected main app decides the tone");
+            Check(PluginThemeResolver.ResolveIsDark(new PluginSettings(), host, ApiConnectionState.Offline), "a stale snapshot does not");
+            Check(PluginThemeResolver.ResolveIsDark(new PluginSettings { ThemeOverride = "dark" }, host, ApiConnectionState.Connected)
+                && !PluginThemeResolver.ResolveIsDark(new PluginSettings { ThemeOverride = "light" }, null, ApiConnectionState.Offline), "the user's own choice beats both");
+            host.VisualPreferences.ResolvedTheme = "sepia";
+            Check(PluginThemeResolver.ResolveIsDark(new PluginSettings { ThemeOverride = "nonsense" }, host, ApiConnectionState.Connected), "unknown values fall through to the offline answer");
+
+            DateTime now = DateTime.UtcNow;
+            LoadedSkin skin;
+            string err;
+            Check(SkinLoader.TryLoadFromFile(Path.Combine(skinsDir, "ink-crystal.json"), out skin, out err), "ink-crystal loads: " + err);
+            using (skin)
+            using (var window = new LayeredSkinWindow(null, false, false, 0.5, 0.5, "", 100)) {
+                bool dark = true;
+                window.AppearanceSource = delegate { return new PluginAppearance(dark, false); };
+                window.Show();
+                window.ApplyViewState(skin, FourDevices(now), ApiConnectionState.Connected, "", "");
+                PumpUntil(delegate { return !window.IsAnimationTimerEnabled; }, 3000);
+                int renders = window.RenderCount, builds = window.ChassisBuilds;
+                Check(renders > 0 && builds == 1, "the skin is on screen from one chassis build");
+                foreach (int message in new[] { 0x001A, 0x031A }) SendMessage(window.Handle, message, IntPtr.Zero, IntPtr.Zero);
+                Check(window.RenderCount == renders, "a settings message without a tone change costs no repaint");
+                dark = false;
+                SendMessage(window.Handle, 0x001A, IntPtr.Zero, IntPtr.Zero);
+                Check(window.RenderCount == renders + 1 && window.ChassisBuilds == builds + 1 && !window.Appearance.Dark, "WM_SETTINGCHANGE repaints once when the tone changed");
+                dark = true;
+                SendMessage(window.Handle, 0x031A, IntPtr.Zero, IntPtr.Zero);
+                Check(window.RenderCount == renders + 2 && window.Appearance.Dark, "WM_THEMECHANGED does the same");
+
+                // At rest nothing ticks; the 50 ms unlock watcher exists only while click-through is on.
+                Check(!window.IsUnlockWatchTimerEnabled && !window.IsAnimationTimerEnabled && !window.IsCommitRetryPending, "an ordinary skin window rests with zero timers");
+                renders = window.RenderCount;
+                PumpFor(300);
+                Check(window.RenderCount == renders, "an idle skin window does not repaint");
+                window.ApplyWindowOptions(true, false, 100);
+                Check(window.IsUnlockWatchTimerEnabled, "click-through arms the Ctrl+LeftAlt watcher");
+                window.ApplyWindowOptions(false, false, 100);
+                Check(!window.IsUnlockWatchTimerEnabled, "and turning it off stops the watcher at once");
+                window.ApplyWindowOptions(true, false, 100);
+                window.Hide();
+                Check(!window.IsUnlockWatchTimerEnabled, "a hidden window does not watch either");
+                window.ApplyWindowOptions(false, false, 100);
+                window.Show();
+
+                // A frame Windows refuses is retried a few times and never counts as shown.
+                bool accept = false;
+                int asked = 0;
+                window.CommitResultForTest = delegate { asked++; return accept; };
+                renders = window.RenderCount;
+                Rectangle bounds = window.CurrentPhysicalBounds;
+                window.ResetPositionAndUnlock();
+                Check(asked == 1 && window.RenderCount == renders && window.CurrentPhysicalBounds == bounds && window.IsCommitRetryPending, "a refused frame keeps the old bounds and schedules a retry");
+                PumpUntil(delegate { return !window.IsCommitRetryPending && asked >= 1 + CommitRetry.MaxAttempts; }, 4000);
+                PumpFor(500);
+                Check(asked == 1 + CommitRetry.MaxAttempts && !window.IsCommitRetryPending, "retries stop after " + CommitRetry.MaxAttempts + " (" + asked + ")");
+                window.RenderNow();
+                Check(window.IsCommitRetryPending, "the next real update starts over");
+                accept = true;
+                PumpUntil(delegate { return window.RenderCount > renders; }, 2000);
+                Check(window.RenderCount == renders + 1 && window.CurrentPhysicalBounds != bounds && !window.IsCommitRetryPending, "an accepted retry commits the new bounds and rests");
+                window.AllowClose();
+            }
+
+            // A paid ticket ends on its own; the reminder is a one-shot that exists only while a ticket can expire.
+            Check(!SkinEntitlementGate.MillisecondsToExpiry(new ApiSnapshot(), now).HasValue && !SkinEntitlementGate.MillisecondsToExpiry(null, now).HasValue, "without a ticket there is nothing to wait for");
+            int? left = SkinEntitlementGate.MillisecondsToExpiry(FourDevices(now), now);
+            Check(left.HasValue && left.Value > 290000 && left.Value <= 300100, "a fresh ticket is due when it says (" + left + " ms)");
+        } finally {
+            PluginThemeResolver.OfflineDarkOverrideForTest = savedOffline;
+        }
+    }
+
+    static void ThemeSwitchHandleSafety() {
+        DateTime now = DateTime.UtcNow;
+        var self = Process.GetCurrentProcess();
+        IntPtr process = self.Handle;
+        LoadedSkin skin;
+        string err;
+        Check(SkinLoader.TryLoadFromFile(Path.Combine(skinsDir, "pro-telemetry-dock.json"), out skin, out err), "pro-telemetry-dock loads: " + err);
+        bool dark = false;
+        Func<PluginAppearance> source = delegate { return new PluginAppearance(dark, false); };
+        var companions = new List<CompanionWindow>();
+        using (skin)
+        using (var window = new LayeredSkinWindow(null, false, false, 0.5, 0.5, "", 100))
+        using (var air = new AirPopWindow { AppearanceSource = source }) {
+            try {
+                window.AppearanceSource = source;
+                window.Show();
+                window.ApplyViewState(skin, FourDevices(now), ApiConnectionState.Connected, "", "");
+                foreach (string id in CompanionIds.All) {
+                    var companion = CompanionHost.Create(null, new CompanionSettings { Id = id, AnchorXRatio = 0.5, AnchorYRatio = 0.5 });
+                    companion.AppearanceSource = source;
+                    companion.UpdateState(CompanionState("founder"));
+                    companion.Show();
+                    companions.Add(companion);
+                }
+                Action flip = delegate {
+                    dark = !dark;
+                    window.SyncAppearance();
+                    air.SyncAppearance();
+                    foreach (var companion in companions) companion.SyncAppearance();
+                    Application.DoEvents();
+                };
+                for (int i = 0; i < 4; i++) flip();
+                GC.Collect(); GC.WaitForPendingFinalizers(); Application.DoEvents();
+                int gdi = GetGuiResources(process, 0), users = GetGuiResources(process, 1), renders = window.RenderCount;
+                var counts = companions.ConvertAll(delegate(CompanionWindow c) { return c.RenderCount; });
+                for (int i = 0; i < 48; i++) flip();
+                Check(window.RenderCount >= renders + 48 && window.Appearance.Dark == dark, "every switch repaints the skin");
+                for (int i = 0; i < companions.Count; i++) Check(companions[i].RenderCount >= counts[i] + 48, companions[i].Config.Id + " repaints on every switch");
+                GC.Collect(); GC.WaitForPendingFinalizers(); Application.DoEvents();
+                int gdiAfter = GetGuiResources(process, 0), usersAfter = GetGuiResources(process, 1);
+                GC.KeepAlive(self);
+                Check(gdi > 0 && gdiAfter - gdi <= 8 && usersAfter - users <= 8, "48 day/night switches leak no handles (GDI " + gdi + "->" + gdiAfter + ", USER " + users + "->" + usersAfter + ")");
+                Console.WriteLine("  theme switches: GDI " + gdi + "->" + gdiAfter + ", USER " + users + "->" + usersAfter);
+            } finally {
+                foreach (var companion in companions) { companion.AllowClose(); companion.Dispose(); }
+                window.AllowClose();
+            }
+        }
     }
 
     static void SchemaV12TokensForwardDegradeAndAntiRenameGate() {
-        // 1. All 26 built-in skins load with zero warnings (16 free + 10 supporter)
+        // 1. All 24 built-in skins load with zero warnings (14 free + 10 supporter)
         string[] allFiles = Directory.GetFiles(skinsDir, "*.json", SearchOption.TopDirectoryOnly);
         int freeCount = 0, supporterCount = 0;
         for (int i = 0; i < allFiles.Length; i++) {
@@ -1455,7 +1775,7 @@ static partial class SkinWidgetTests {
             }
             sk.Dispose();
         }
-        Check(freeCount == 16 && supporterCount == 10, "exact 26 built-in skins: 16 free + 10 supporter (actual " + freeCount + "+" + supporterCount + ")");
+        Check(freeCount == 14 && supporterCount == 10, "exact 24 built-in skins: 14 free + 10 supporter (actual " + freeCount + "+" + supporterCount + ")");
 
         // 2. Schema v1.2 OpenUI tokens + forward-compatible degradation (unknown future element/field/texture/effect + clamped values)
         string tmpDir = Path.Combine(outputDir, "wp08-v12");
@@ -1619,7 +1939,7 @@ static partial class SkinWidgetTests {
         }
         stolenSkin.Dispose();
 
-        // 5. 4-tier minTier distribution (16 free + 6 supporter + 2 coffee + 2 founder) & cross-tier downgrade checks
+        // 5. 4-tier minTier distribution (14 free + 6 supporter + 2 coffee + 2 founder) & cross-tier downgrade checks
         int tFree = 0, tSup = 0, tCoffee = 0, tFounder = 0;
         for (int i = 0; i < allFiles.Length; i++) {
             string fn = Path.GetFileName(allFiles[i]);
@@ -1635,8 +1955,8 @@ static partial class SkinWidgetTests {
             else tFounder++;
             sk.Dispose();
         }
-        Check(tFree == 16 && tSup == 6 && tCoffee == 2 && tFounder == 2,
-            "4-tier skin distribution is 16 free + 6 supporter + 2 coffee + 2 founder (actual " + tFree + "/" + tSup + "/" + tCoffee + "/" + tFounder + ")");
+        Check(tFree == 14 && tSup == 6 && tCoffee == 2 && tFounder == 2,
+            "4-tier skin distribution is 14 free + 6 supporter + 2 coffee + 2 founder (actual " + tFree + "/" + tSup + "/" + tCoffee + "/" + tFounder + ")");
 
         Func<string, ApiSnapshot> makeTierSnap = delegate(string tierName) {
             return new ApiSnapshot {
@@ -1825,10 +2145,16 @@ static partial class SkinWidgetTests {
         Run("TWS buds triple battery and read-only dpi.current skin tokens", TwsBudsAndReadOnlyDpiSkinTokens);
         Run("session file validation, LocalApiClient disposal safety, and menu handle cleanup", SessionHardeningAndClientLifecycle);
         Run("SkinRenderer non-finite float, overflow, clock-rollback, and RoundRect guards", SkinRendererHardeningGuards);
-        Run("#3793 all 26 skins fit 100% and charging 100% without ellipsis", AllSkinsFit100PercentWithoutEllipsis);
+        Run("#3793 all 24 skins fit 100% and charging 100% without ellipsis", AllSkinsFit100PercentWithoutEllipsis);
         Run("WP-08 Schema v1.2 tokens, forward degradation, texture cache, and anti-rename entitlement gate", SchemaV12TokensForwardDegradeAndAntiRenameGate);
+        Run("Schema v1.3 day/night tokens, new elements, and unchanged v1.0-v1.2 rules", SchemaV13RulesAndCascade);
+        Run("all 24 skins in Day and Night: distinct, unclipped, repeatable through the chassis cache", AllSkinsDayAndNight);
+        Run("merged skins keep their old names, and a user's own file always wins", LegacySkinAliasRedirect);
+        Run("theme resolver order, appearance messages, refused commits, and resting timers", AppearanceCommitAndRestingTimers);
+        Run("48 theme switches leak no GDI or USER handles", ThemeSwitchHandleSafety);
         Run("WP-08 Air-Pop Collision Flip & Shift, Pause-on-Hover, 0-timer idle, and TWS render", AirPopPlacementHoverPauseAndTwsRender);
         Run("WP-10 companion tier gating, anti-tamper downgrade, and settings", CompanionTierGatingAndAntiTamper);
+        Run("companions in Day and Night at every tier, and refused frames", CompanionDayAndNight);
         Run("WP-10 companion rendering, trial watermark, moods, and crisp pixels", CompanionRenderingAndWatermark);
         Run("WP-10 static pedestal cache and untrusted image path rejection", CompanionPedestalCacheAndImageSafety);
         Run("WP-10 zero-timer idle, 220ms flap, fullscreen freeze, and host lifecycle", CompanionTimersFreezeAndHost);

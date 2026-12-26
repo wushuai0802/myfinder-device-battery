@@ -131,6 +131,56 @@ static partial class SkinWidgetTests {
         Check(loaded.Companions[3].Enabled && loaded.Companions[3].Character == 1 && loaded.Companions[3].AnchorXRatio == 0.25, "form switch, position and character persist");
     }
 
+    // Every variant of every form, in both tones: distinct, inside its window, and on one cached chassis.
+    static void CompanionDayAndNight() {
+        string[] tiers = { "free", "supporter", "coffee", "founder" };
+        int variants = 0;
+        foreach (string id in CompanionIds.All) {
+            foreach (string tier in tiers) {
+                var shots = new Bitmap[2];
+                try {
+                    foreach (bool night in new[] { false, true }) {
+                        bool dark = night;
+                        using (var window = CompanionHost.Create(null, new CompanionSettings { Id = id })) {
+                            window.AppearanceSource = delegate { return new PluginAppearance(dark, false); };
+                            window.UtcNow = delegate { return DateTime.UtcNow; };
+                            window.UpdateState(CompanionState(tier));
+                            window.UtcNow = delegate { return FixedMinute; };
+                            var shot = window.RenderPreview(1f);
+                            shots[dark ? 1 : 0] = shot;
+                            int edge = 0, solid = 0;
+                            for (int x = 0; x < shot.Width; x++) { if (shot.GetPixel(x, 0).A > 96) edge++; if (shot.GetPixel(x, shot.Height - 1).A > 96) edge++; if (shot.GetPixel(x, shot.Height / 2).A > 150) solid++; }
+                            for (int y = 0; y < shot.Height; y++) { if (shot.GetPixel(0, y).A > 96) edge++; if (shot.GetPixel(shot.Width - 1, y).A > 96) edge++; }
+                            Check(edge == 0 && solid > shot.Width / 4, id + "/" + tier + " is drawn inside its window, dark=" + dark + " (" + edge + " edge px)");
+                            int builds = window.ChassisBuilds;
+                            using (var again = window.RenderPreview(1f)) Check(PixelDifferences(shot, again) == 0 && window.ChassisBuilds == builds, id + "/" + tier + " repaints from the same chassis, dark=" + dark);
+                        }
+                    }
+                    Check(PixelDifferences(shots[0], shots[1]) > 300, id + "/" + tier + " looks different in Day and Night");
+                    variants++;
+                } finally {
+                    foreach (var shot in shots) if (shot != null) shot.Dispose();
+                }
+            }
+        }
+        Check(variants == 16, "all forms were checked at all tiers");
+
+        using (var window = CompanionHost.Create(null, new CompanionSettings { Id = CompanionIds.AcousticConsole, AnchorXRatio = 0.5, AnchorYRatio = 0.5 })) {
+            window.UpdateState(CompanionState("free"));
+            window.ApplyOptions(false, false, 100);
+            window.Show();
+            int renders = window.RenderCount, asked = 0;
+            Rectangle bounds = window.PhysicalBounds;
+            window.CommitResultForTest = delegate { asked++; return false; };
+            window.UpdateState(CompanionState("coffee"));
+            Check(asked == 1 && window.RenderCount == renders && window.PhysicalBounds == bounds, "a refused companion frame does not count as shown");
+            PumpFor(2600);
+            Check(asked == 1 + CommitRetry.MaxAttempts, "a refused companion frame is retried " + CommitRetry.MaxAttempts + " times, then left alone (" + asked + ")");
+            window.CommitResultForTest = null;
+            window.AllowClose();
+        }
+    }
+
     static void CompanionRenderingAndWatermark() {
         for (int i = 0; i < CompanionIds.All.Length; i++) {
             string id = CompanionIds.All[i];

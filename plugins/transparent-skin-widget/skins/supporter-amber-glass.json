@@ -1,7 +1,7 @@
 {
   "$schema": "./skin.schema.json",
   "schema": 1,
-  "schemaVersion": "1.2",
+  "schemaVersion": "1.3",
   "minTier": "supporter",
   "tier": "supporter",
   "id": "supporter-amber-glass",
@@ -9,21 +9,87 @@
   "category": "card",
   "tag": "支持者典藏 · 暗金玻璃",
   "author": "MyFinder",
-  "description": "支持者典藏皮肤：深炭曜石半透玻璃底 + 琥珀鎏金微光边框 + 环形设备电量与充电指示。",
+  "description": "支持者典藏皮肤：白昼暖香槟玻璃、暗夜炭曜石琥珀玻璃 + 鎏金五段高光边框 + 内凹环形电量与充电指示。",
+  "lightTokens": {
+    "surface": "#FDF9F0F2",
+    "surfaceElevated": "#F3E7CFF2",
+    "surfaceSubtle": "#FFFFFFA0",
+    "border": "#92400E2B",
+    "borderStrong": "#92400E4D",
+    "textPrimary": "#2B1D0CFF",
+    "textSecondary": "#523C1FFF",
+    "textMuted": "#6B5433FF",
+    "accent": "#8A4B08FF",
+    "accentSoft": "#F59E0B1F",
+    "track": "#78350F1F",
+    "halo": "#F8CF7D73",
+    "glassHighlight": "#FFFFFFFF",
+    "glassInnerRim": "#FFF7E08C",
+    "success": "#15803DFF",
+    "warning": "#B45309FF",
+    "danger": "#C81E1EFF",
+    "charging": "#0B5C8AFF"
+  },
+  "darkTokens": {
+    "surface": "#1B1612EE",
+    "surfaceElevated": "#0E0C0AF4",
+    "surfaceSubtle": "#FFFFFF0E",
+    "border": "#FBBF242E",
+    "borderStrong": "#FCD34D4D",
+    "textPrimary": "#FFFBEBFF",
+    "textSecondary": "#FDE68AFF",
+    "textMuted": "#CFC7BDFF",
+    "accent": "#FBBF24FF",
+    "accentSoft": "#F59E0B1C",
+    "track": "#FDE68A20",
+    "halo": "#F59E0B4D",
+    "glassHighlight": "#FDE68A80",
+    "glassInnerRim": "#F59E0B28",
+    "success": "#34D399FF",
+    "warning": "#FBBF24FF",
+    "danger": "#FB7185FF",
+    "charging": "#38BDF8FF"
+  },
   "canvas": {
     "padding": 14,
     "cornerRadius": 22,
-    "background": "#1B1612E2",
-    "backgroundEnd": "#0E0C0AEF",
+    "background": "$surface",
+    "backgroundEnd": "$surfaceElevated",
     "gradientAngle": 152,
-    "innerHighlightColor": "#FDE68A52",
-    "innerRimColor": "#F59E0B28",
-    "borderColor": "#F59E0B5C",
+    "innerHighlightColor": "$glassHighlight",
+    "innerRimColor": "$glassInnerRim",
+    "borderColor": "$border",
     "borderWidth": 1.1,
     "shadowOpacity": 62,
     "texture": "noise",
-    "textureOpacity": 0.14,
-    "effect": "prismSweep"
+    "textureOpacity": 0.07,
+    "effect": "prismSweep",
+    "borderGradient": {
+      "angle": 30,
+      "width": 1.2,
+      "stops": [
+        {
+          "at": 0,
+          "color": "$glassHighlight"
+        },
+        {
+          "at": 21,
+          "color": "$border"
+        },
+        {
+          "at": 43,
+          "color": "$glassInnerRim"
+        },
+        {
+          "at": 82,
+          "color": "$border"
+        },
+        {
+          "at": 100,
+          "color": "$glassHighlight"
+        }
+      ]
+    }
   },
   "layout": {
     "mode": "grid",
@@ -37,12 +103,21 @@
   },
   "elements": [
     {
+      "type": "haze",
+      "anchor": "bottomRight",
+      "x": -90,
+      "y": -90,
+      "width": 360,
+      "height": 300,
+      "color": "$halo"
+    },
+    {
       "type": "pill",
       "x": 16,
       "y": 21,
       "width": 7,
       "height": 7,
-      "fill": "#FBBF24FF"
+      "fill": "$accent"
     },
     {
       "type": "text",
@@ -51,11 +126,11 @@
       "width": 116,
       "height": 22,
       "text": "✦ 外设电量",
-      "fontFamily": "Segoe UI",
+      "fontFamily": "Microsoft YaHei UI",
       "fontSize": 13,
       "bold": true,
       "align": "left",
-      "color": "#FEF3C7F8"
+      "color": "$textPrimary"
     },
     {
       "type": "pill",
@@ -64,8 +139,8 @@
       "y": 14,
       "width": 136,
       "height": 22,
-      "fill": "#F59E0B22",
-      "stroke": "#FCD34D4C",
+      "fill": "$accentSoft",
+      "stroke": "$borderStrong",
       "strokeWidth": 1.0
     },
     {
@@ -76,11 +151,11 @@
       "width": 136,
       "height": 22,
       "text": "{onlineCount} 台在线 · {minPercentText}",
-      "fontFamily": "Segoe UI",
+      "fontFamily": "Microsoft YaHei UI",
       "fontSize": 10.5,
       "bold": true,
       "align": "center",
-      "color": "#FDE68AFF"
+      "color": "$accent"
     }
   ],
   "deviceTemplate": [
@@ -91,10 +166,10 @@
       "width": 144,
       "height": 120,
       "cornerRadius": 16,
-      "fill": "#FFFFFF14",
-      "fillEnd": "#F59E0B0A",
+      "fill": "$surfaceSubtle",
+      "fillEnd": "$accentSoft",
       "gradientAngle": 170,
-      "stroke": "#FBBF242C",
+      "stroke": "$border",
       "strokeWidth": 1.0
     },
     {
@@ -103,7 +178,13 @@
       "y": 11,
       "width": 50,
       "height": 50,
-      "fill": "#1C191766"
+      "fill": "$track",
+      "innerShadow": {
+        "dx": 0,
+        "dy": 2,
+        "blur": 4
+      },
+      "lip": true
     },
     {
       "type": "ring",
@@ -112,10 +193,10 @@
       "width": 50,
       "height": 50,
       "strokeWidth": 4.4,
-      "trackColor": "#FDE68A24",
-      "fill": "#F59E0BFF",
-      "chargingColor": "#38BDF8FF",
-      "lowColor": "#FB7185FF"
+      "trackColor": "$track",
+      "fill": "$accent",
+      "chargingColor": "$charging",
+      "lowColor": "$danger"
     },
     {
       "type": "icon",
@@ -124,7 +205,7 @@
       "y": 26,
       "width": 20,
       "height": 20,
-      "color": "#FEF3C7FF"
+      "color": "$textPrimary"
     },
     {
       "type": "text",
@@ -137,11 +218,11 @@
       "fontSize": 16,
       "bold": true,
       "align": "center",
-      "color": "#FFFBEBFA",
+      "color": "$textPrimary",
       "colorStops": [
         {
           "at": 15,
-          "color": "#FB7185FF"
+          "color": "$danger"
         }
       ]
     },
@@ -156,7 +237,7 @@
       "fontSize": 10.5,
       "bold": true,
       "align": "center",
-      "color": "#FDE68AE8"
+      "color": "$textSecondary"
     },
     {
       "type": "text",
@@ -169,7 +250,7 @@
       "fontSize": 9.5,
       "bold": false,
       "align": "center",
-      "color": "#D6D3D1D8"
+      "color": "$textMuted"
     }
   ]
 }

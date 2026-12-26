@@ -147,7 +147,7 @@ class CommunityContributionsValidatorTests(unittest.TestCase):
         self.assertEqual(fam_errors, [], f"Builtin family errors: {fam_errors}")
         self.assertEqual(skin_errors, [], f"Builtin skin errors: {skin_errors}")
         self.assertGreaterEqual(fam_count, 64)
-        self.assertGreaterEqual(skin_count, 26)
+        self.assertEqual(skin_count, 24)
         self.assertEqual(vcc.main(["--check-repo"]), 0)
 
     def test_family_rejects_unsigned_active_hid_write_fields(self) -> None:
@@ -317,6 +317,60 @@ class CommunityContributionsValidatorTests(unittest.TestCase):
             _, errs = vcc.validate_skins_dir(Path(tmp))
             self.assertTrue(any("canvas.width" in e for e in errs), f"Got errors: {errs}")
             self.assertTrue(any("canvas.background" in e for e in errs), f"Got errors: {errs}")
+
+    @staticmethod
+    def _sample_v13_skin() -> dict:
+        doc = _sample_valid_skin("community-adaptive-test")
+        doc["schemaVersion"] = "1.3"
+        doc["lightTokens"] = {"surface": "#F8FAFCF0", "textPrimary": "#0F172AFF", "track": "#0F172A1A", "halo": "#FFFFFFD8"}
+        doc["darkTokens"] = {"surface": "#101828E2", "textPrimary": "#F8FAFCFF"}
+        doc["canvas"]["borderGradient"] = {
+            "angle": 34, "width": 1.1,
+            "stops": [{"at": 0, "color": "#FFFFFF80"}, {"at": 48, "color": "$border"}, {"at": 100, "color": "#FFFFFF40"}],
+        }
+        doc["elements"] = [{"type": "haze", "x": 0, "y": 0, "width": 200, "height": 120, "color": "$accentSoft"}]
+        doc["deviceTemplate"].append({
+            "type": "bar", "x": 8, "y": 40, "width": 100, "height": 8, "trackColor": "$track", "barStyle": "tube",
+            "valueSource": "budsLeft", "lip": True, "innerShadow": {"dx": 0, "dy": 1.5, "blur": 3, "color": "#00000080"},
+        })
+        return doc
+
+    def test_skin_v13_valid_passes_and_same_fields_are_rejected_in_v12(self) -> None:
+        doc = self._sample_v13_skin()
+        self.assertEqual(vcc.validate_skin_document(doc, "adaptive.json")[1], [])
+
+        doc["schemaVersion"] = "1.2"
+        text = "\n".join(vcc.validate_skin_document(doc, "adaptive.json")[1])
+        for needle in ("lightTokens", "darkTokens", "borderGradient", "haze", "innerShadow", "barStyle", "valueSource", "unknown design token '$track'"):
+            self.assertIn(needle, text)
+
+        # A v1.2 skin may still not define the v1.3 token names.
+        old = _sample_valid_skin()
+        old["tokens"] = dict(old.get("tokens", {}), track="#FFFFFF1C")
+        self.assertTrue(any("disallowed key(s): ['track']" in e for e in vcc.validate_skin_document(old, "old.json")[1]))
+
+    def test_skin_v13_rejects_malformed_additions(self) -> None:
+        ring = lambda *ats: [{"at": at, "color": "#FFFFFFFF"} for at in ats]
+        mutations = {
+            "one_stop": lambda s: s["canvas"]["borderGradient"].__setitem__("stops", ring(0)),
+            "not_from_zero": lambda s: s["canvas"]["borderGradient"].__setitem__("stops", ring(10, 100)),
+            "not_increasing": lambda s: s["canvas"]["borderGradient"].__setitem__("stops", ring(0, 50, 50, 100)),
+            "ring_width": lambda s: s["canvas"]["borderGradient"].__setitem__("width", 9),
+            "ring_extra_key": lambda s: s["canvas"]["borderGradient"].__setitem__("onClick", "x"),
+            "unknown_light_token": lambda s: s["lightTokens"].__setitem__("glow", "#FFFFFFFF"),
+            "bad_dark_color": lambda s: s["darkTokens"].__setitem__("surface", "red"),
+            "bar_style": lambda s: s["deviceTemplate"][-1].__setitem__("barStyle", "liquid"),
+            "value_source": lambda s: s["deviceTemplate"][-1].__setitem__("valueSource", ["percent"]),
+            "lip": lambda s: s["deviceTemplate"][-1].__setitem__("lip", 1),
+            "shadow_blur": lambda s: s["deviceTemplate"][-1]["innerShadow"].__setitem__("blur", 99),
+            "shadow_shape": lambda s: s["deviceTemplate"][-1].__setitem__("innerShadow", "#000000FF"),
+            "unknown_token_ref": lambda s: s["elements"][0].__setitem__("color", "$glow"),
+        }
+        for label, mutate in mutations.items():
+            with self.subTest(case=label):
+                doc = self._sample_v13_skin()
+                mutate(doc)
+                self.assertTrue(vcc.validate_skin_document(doc, "bad.json")[1], f"Expected an error for {label}")
 
     def test_skin_v12_rejects_non_finite_floats_bad_src_segments_and_schemes(self) -> None:
         # 1. Non-finite floats (NaN / Infinity) rejected directly in validate_skin_document

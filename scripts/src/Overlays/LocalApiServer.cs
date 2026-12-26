@@ -59,7 +59,9 @@ namespace AtkBatteryTray {
             internal readonly TcpClient Tcp;
             internal readonly NetworkStream Stream;
             readonly object gate = new object();
+            // Micro events are bounded and may be dropped; the latest full snapshot has its own slot and only a newer snapshot replaces it.
             readonly Queue<string> queue = new Queue<string>();
+            string latestPendingSnapshot;
             readonly ManualResetEventSlim signal = new ManualResetEventSlim(false);
             bool closed;
 
@@ -77,6 +79,14 @@ namespace AtkBatteryTray {
                 }
             }
 
+            internal void EnqueueSnapshot(string payload) {
+                lock (gate) {
+                    if (closed) return;
+                    latestPendingSnapshot = payload;
+                    signal.Set();
+                }
+            }
+
             internal bool TryTake(int waitMs, out string payload) {
                 payload = null;
                 try {
@@ -86,8 +96,13 @@ namespace AtkBatteryTray {
                 }
                 lock (gate) {
                     if (closed) return false;
-                    if (queue.Count > 0) payload = queue.Dequeue();
-                    if (queue.Count == 0) {
+                    if (latestPendingSnapshot != null) {
+                        payload = latestPendingSnapshot;
+                        latestPendingSnapshot = null;
+                    } else if (queue.Count > 0) {
+                        payload = queue.Dequeue();
+                    }
+                    if (queue.Count == 0 && latestPendingSnapshot == null) {
                         try { signal.Reset(); } catch (ObjectDisposedException) { return false; }
                     }
                     return payload != null;
@@ -101,6 +116,7 @@ namespace AtkBatteryTray {
                     if (closed) return;
                     closed = true;
                     queue.Clear();
+                    latestPendingSnapshot = null;
                     signal.Set();
                 }
                 try { Stream.Dispose(); } catch (Exception ex) { SafeDiagnostic.Transition("local_api", "sse_stream_dispose:" + ex.GetType().Name); }
@@ -120,11 +136,20 @@ namespace AtkBatteryTray {
         internal Func<string, string> DeviceImagePathProvider;
         // Returns true once the main app has queued the action; volume is set only for set_volume.
         internal Func<string, int?, bool> AudioActionHandler;
+        // Preferred over AudioActionHandler. The callback re-checks that the permission this request was accepted under still stands,
+        // and must be called on the thread that performs the write.
+        internal Func<string, int?, Func<bool>, bool> GuardedAudioActionHandler;
+        // Process-wide, so epochs and snapshot numbers never run backwards when the server is restarted.
+        static long lastAudioPermissionEpoch;
+        static long lastSnapshotSequence;
         volatile TcpListener listener;
         Thread acceptThread;
         string sessionToken;
         string audioControlToken;
         bool audioControlEnabled;
+        long audioPermissionEpoch;
+        // Set when the token on disk may no longer match memory, so the next settings pass writes the file again.
+        bool sessionFileStale;
         byte[] sessionTicketSecret;
         bool hasSnapshot;
         string currentSnapshotJson = "{\"schema\":1,\"generatedAtUtc\":\"\",\"appVersion\":\"\",\"deviceCount\":0,\"devices\":[]}";
@@ -143,6 +168,15 @@ namespace AtkBatteryTray {
         internal int Port { get { return listeningPort; } }
         internal string SessionFilePath { get { return sessionFilePath; } }
         internal bool AudioControlEnabled { get { lock (stateGate) return audioControlEnabled; } }
+        internal long AudioPermissionEpoch { get { lock (stateGate) return audioPermissionEpoch; } }
+
+        internal bool IsAudioPermissionCurrent(long epoch) {
+            lock (stateGate) return running && !disposed && audioControlEnabled && audioPermissionEpoch == epoch;
+        }
+
+        void AdvanceAudioPermissionEpoch() {
+            audioPermissionEpoch = Interlocked.Increment(ref lastAudioPermissionEpoch);
+        }
 
         static string GenerateDistinctToken(string other) {
             string candidate = GenerateToken();
@@ -163,6 +197,8 @@ namespace AtkBatteryTray {
                 sessionToken = GenerateToken();
                 audioControlEnabled = enableAudioControl;
                 audioControlToken = enableAudioControl ? GenerateDistinctToken(sessionToken) : null;
+                AdvanceAudioPermissionEpoch();
+                sessionFileStale = false;
                 sessionTicketSecret = GenerateSecretBytes(32);
                 var tcp = new TcpListener(IPAddress.Loopback, port);
                 tcp.Start(16);
@@ -175,6 +211,7 @@ namespace AtkBatteryTray {
                     sessionToken = null;
                     audioControlToken = null;
                     audioControlEnabled = false;
+                    AdvanceAudioPermissionEpoch();
                     sessionTicketSecret = null;
                     throw;
                 }
@@ -189,18 +226,26 @@ namespace AtkBatteryTray {
         internal void SetAudioControlEnabled(bool enabled) {
             lock (stateGate) {
                 if (disposed || !running) return;
-                if (audioControlEnabled == enabled) return;
-                string prevToken = audioControlToken;
-                bool prevEnabled = audioControlEnabled;
-                audioControlEnabled = enabled;
-                audioControlToken = enabled ? GenerateDistinctToken(sessionToken) : null;
-                try {
-                    WriteProtectedSessionFile(sessionFilePath, listeningPort, sessionToken, audioControlToken);
-                } catch {
-                    audioControlEnabled = prevEnabled;
-                    audioControlToken = prevToken;
-                    throw;
+                if (audioControlEnabled == enabled && !sessionFileStale) return;
+                if (!enabled) {
+                    // Revocation takes effect in memory first and is never rolled back; a failed write only leaves a dead token on disk.
+                    if (audioControlEnabled) AdvanceAudioPermissionEpoch();
+                    audioControlEnabled = false;
+                    audioControlToken = null;
+                    sessionFileStale = true;
+                    WriteProtectedSessionFile(sessionFilePath, listeningPort, sessionToken, null);
+                    sessionFileStale = false;
+                    return;
                 }
+                // A grant is the reverse: it only takes effect once the token has reached the session file.
+                string nextToken = audioControlEnabled ? audioControlToken : GenerateDistinctToken(sessionToken);
+                sessionFileStale = true;
+                WriteProtectedSessionFile(sessionFilePath, listeningPort, sessionToken, nextToken);
+                sessionFileStale = false;
+                if (audioControlEnabled) return;
+                audioControlToken = nextToken;
+                audioControlEnabled = true;
+                AdvanceAudioPermissionEpoch();
             }
         }
 
@@ -211,13 +256,21 @@ namespace AtkBatteryTray {
             lock (stateGate) {
                 if (hasSnapshot && currentSnapshotKey == nextKey) return;
                 hasSnapshot = true;
+                snapshotJson = WithSnapshotSequence(snapshotJson, Interlocked.Increment(ref lastSnapshotSequence));
                 currentSnapshotJson = snapshotJson;
                 currentDevicesJson = normalizedDevices;
                 currentSnapshotKey = nextKey;
                 if (!running || sseClients.Count == 0) return;
                 string frame = FormatSseFrame("snapshot", snapshotJson);
-                for (int i = 0; i < sseClients.Count; i++) sseClients[i].Enqueue(frame);
+                for (int i = 0; i < sseClients.Count; i++) sseClients[i].EnqueueSnapshot(frame);
             }
+        }
+
+        // Adds the number as the first member, so the caller's JSON does not have to be parsed again.
+        internal static string WithSnapshotSequence(string snapshotJson, long sequence) {
+            if (String.IsNullOrEmpty(snapshotJson) || snapshotJson[0] != '{') return snapshotJson;
+            string rest = snapshotJson.Substring(1);
+            return "{\"snapshotSeq\":" + sequence.ToString(CultureInfo.InvariantCulture) + (rest.TrimStart().StartsWith("}", StringComparison.Ordinal) ? "" : ",") + rest;
         }
 
         internal void BroadcastMicroEvent(string eventJson) {
@@ -276,6 +329,7 @@ namespace AtkBatteryTray {
                 sessionToken = null;
                 audioControlToken = null;
                 audioControlEnabled = false;
+                AdvanceAudioPermissionEpoch();
                 sessionTicketSecret = null;
                 clients = new List<SseClient>(sseClients);
                 sseClients.Clear();
@@ -639,11 +693,13 @@ namespace AtkBatteryTray {
             string expectedToken;
             string expectedAudioToken;
             bool audioEnabled;
+            long audioEpoch;
             int activePort;
             lock (stateGate) {
                 expectedToken = sessionToken;
                 expectedAudioToken = audioControlToken;
                 audioEnabled = audioControlEnabled;
+                audioEpoch = audioPermissionEpoch;
                 activePort = listeningPort;
             }
             string host, auth;
@@ -670,8 +726,16 @@ namespace AtkBatteryTray {
                 string action, error;
                 int? volume;
                 if (!TryParseAudioAction(body, out action, out volume, out error)) { WriteJsonError(stream, 400, error); return; }
+                var guarded = GuardedAudioActionHandler;
                 var handler = AudioActionHandler;
-                if (handler == null || !handler(action, volume)) { WriteJsonError(stream, 503, "audio_unavailable"); return; }
+                bool done = guarded != null
+                    ? guarded(action, volume, delegate { return IsAudioPermissionCurrent(audioEpoch); })
+                    : handler != null && IsAudioPermissionCurrent(audioEpoch) && handler(action, volume);
+                if (!done) {
+                    if (IsAudioPermissionCurrent(audioEpoch)) WriteJsonError(stream, 503, "audio_unavailable");
+                    else WriteJsonError(stream, 403, "audio_control_disabled");
+                    return;
+                }
                 WriteHttpResponse(stream, 200, "application/json; charset=utf-8", "{\"ok\":true,\"action\":\"" + action + "\"}");
                 return;
             }
@@ -1151,17 +1215,37 @@ namespace AtkBatteryTray {
         internal static Func<string, bool?> EndpointMuteReaderOverride;
         internal static int MuteReadWaitMsOverride;
         int endpointMuteReadInFlight;
+        int muteFollowUpWanted;
+        // Everything below is touched on the UI thread only.
         AudioReading seenAudio;
         bool? outputMuted;
+        string outputMutedEndpoint;
+        long muteReadGeneration;
         bool? requestedOutputMute;
-        bool audioActionPending;
+        // Each accepted action gets its own number. The published revision is the number of the last action whose outcome is known,
+        // so an older read that finishes late cannot be mistaken for a receipt.
+        sealed class AudioOperation {
+            internal long Sequence;
+            internal string Action;
+            internal int? Volume;
+            internal bool? Mute;
+            internal DateTime RequestedUtc;
+        }
+        const int AudioReceiptTimeoutMs = 2500;
+        AudioOperation pendingOperation;
+        long audioOperationSequence;
         long audioRevision;
+        readonly System.Windows.Forms.Timer audioReceiptTimer = new System.Windows.Forms.Timer { Interval = AudioReceiptTimeoutMs };
 
         internal LocalApiController(TrayContext owner, string dataDirectory = null) {
             this.owner = owner;
             uiThread.CreateControl();
             GC.KeepAlive(uiThread.Handle);
             sessionFilePath = Path.Combine(dataDirectory ?? DeviceSettings.DataDirectory, "api-session.json");
+            audioReceiptTimer.Tick += delegate {
+                CompleteAudioOperation();
+                NotifyDataChanged();
+            };
         }
 
         internal bool IsRunning { get { return !disposed && server != null && server.IsRunning; } }
@@ -1193,7 +1277,7 @@ namespace AtkBatteryTray {
                 next = new LocalApiServer(sessionFilePath);
                 next.DeviceImageProvider = ResolveDeviceImagePngBytes;
                 next.DeviceImagePathProvider = ResolveDeviceImagePath;
-                next.AudioActionHandler = ExecuteAudioAction;
+                next.GuardedAudioActionHandler = ExecuteAudioAction;
                 next.Start(cfg.Port, current.AllowCompanionAudioControl);
                 TrackAudioReading();
                 string snap, devs, visualPrefs;
@@ -1228,20 +1312,45 @@ namespace AtkBatteryTray {
             var audio = owner.Audio;
             if (ReferenceEquals(audio, seenAudio)) return;
             seenAudio = audio;
-            requestedOutputMute = null;
-            if (audioActionPending) {
-                audioActionPending = false;
-                audioRevision++;
-            }
+            if (ConfirmsPendingOperation(audio)) CompleteAudioOperation();
             string endpoint = audio == null ? null : audio.ConsoleOutputId;
-            if (String.IsNullOrEmpty(endpoint)) { outputMuted = null; return; }
+            muteReadGeneration++;
+            if (String.IsNullOrEmpty(endpoint) || !AudioControl.SameId(endpoint, outputMutedEndpoint)) {
+                // The cached value belongs to the previous output; it is unknown until the new one has been read.
+                outputMuted = null;
+                requestedOutputMute = null;
+                outputMutedEndpoint = String.IsNullOrEmpty(endpoint) ? null : endpoint;
+            }
+            QueueMuteRead();
+        }
+
+        void QueueMuteRead() {
+            string endpoint = outputMutedEndpoint;
+            long generation = muteReadGeneration;
+            if (disposed || String.IsNullOrEmpty(endpoint)) return;
             ThreadPool.QueueUserWorkItem(delegate {
-                bool? muted = ReadEndpointMute(endpoint);
+                bool throttled;
+                DateTime startedUtc = DateTime.UtcNow;
+                bool? muted = ReadEndpointMuteCore(endpoint, out throttled);
+                if (throttled) {
+                    // One follow-up is remembered however many readings arrive meanwhile; the probe in flight starts it when it ends.
+                    Interlocked.Exchange(ref muteFollowUpWanted, 1);
+                    if (Thread.VolatileRead(ref endpointMuteReadInFlight) == 0) StartMuteFollowUp();
+                    return;
+                }
                 try {
                     uiThread.BeginInvoke((MethodInvoker)delegate {
-                        if (disposed || !ReferenceEquals(seenAudio, audio) || outputMuted == muted) return;
+                        if (disposed || generation != muteReadGeneration || !AudioControl.SameId(endpoint, outputMutedEndpoint)) return;
+                        bool changed = outputMuted != muted;
                         outputMuted = muted;
-                        NotifyDataChanged();
+                        if (muted.HasValue && requestedOutputMute == muted) requestedOutputMute = null;
+                        var operation = pendingOperation;
+                        if (operation != null && operation.Mute.HasValue && operation.Action == "mute_toggle"
+                            && muted == operation.Mute && startedUtc >= operation.RequestedUtc) {
+                            CompleteAudioOperation();
+                            changed = true;
+                        }
+                        if (changed) NotifyDataChanged();
                     });
                 } catch (InvalidOperationException ex) {
                     SafeDiagnostic.Transition("local_api", "mute_dispatch:" + ex.GetType().Name);
@@ -1249,9 +1358,51 @@ namespace AtkBatteryTray {
             });
         }
 
+        void StartMuteFollowUp() {
+            if (Interlocked.Exchange(ref muteFollowUpWanted, 0) == 0 || disposed) return;
+            try {
+                uiThread.BeginInvoke((MethodInvoker)QueueMuteRead);
+            } catch (InvalidOperationException ex) {
+                SafeDiagnostic.Transition("local_api", "mute_followup:" + ex.GetType().Name);
+            }
+        }
+
+        void BeginAudioOperation(string action, int? volume, bool? mute) {
+            pendingOperation = new AudioOperation {
+                Sequence = ++audioOperationSequence, Action = action, Volume = volume, Mute = mute, RequestedUtc = DateTime.UtcNow
+            };
+            audioReceiptTimer.Stop();
+            audioReceiptTimer.Start();
+        }
+
+        // A reading counts only if it began after the request, and then only if it shows the requested value or reports a failure.
+        // Output mute is not part of the reading, so its receipt comes from the mute probe instead.
+        bool ConfirmsPendingOperation(AudioReading audio) {
+            var operation = pendingOperation;
+            if (operation == null || audio == null || audio.TimestampUtc < operation.RequestedUtc) return false;
+            if (!audio.OperationSucceeded || audio.OutcomeUnknown) return true;
+            if (operation.Volume.HasValue) return audio.OutputVolumePercent == operation.Volume;
+            return operation.Action == "mic_mute_toggle" && operation.Mute.HasValue && audio.MicrophoneMuted == operation.Mute;
+        }
+
+        void CompleteAudioOperation() {
+            audioReceiptTimer.Stop();
+            var operation = pendingOperation;
+            if (operation == null) return;
+            pendingOperation = null;
+            audioRevision = operation.Sequence;
+            requestedOutputMute = null;
+        }
+
         bool? ReadEndpointMute(string endpoint) {
+            bool throttled;
+            return ReadEndpointMuteCore(endpoint, out throttled);
+        }
+
+        bool? ReadEndpointMuteCore(string endpoint, out bool throttled) {
             // Single-flight guard: refuse piling up background audio probes while a prior read is still in flight.
-            if (Interlocked.CompareExchange(ref endpointMuteReadInFlight, 1, 0) != 0) {
+            throttled = Interlocked.CompareExchange(ref endpointMuteReadInFlight, 1, 0) != 0;
+            if (throttled) {
                 SafeDiagnostic.Transition("local_api", "mute_read_throttled");
                 return null;
             }
@@ -1264,6 +1415,7 @@ namespace AtkBatteryTray {
                         return reader(endpoint);
                     } finally {
                         Interlocked.Exchange(ref endpointMuteReadInFlight, 0);
+                        StartMuteFollowUp();
                     }
                 });
             } catch (Exception ex) {
@@ -1313,9 +1465,11 @@ namespace AtkBatteryTray {
         }
 
         // Called on a socket thread. Every change goes through the tray's existing audio queue and its verified broker.
-        bool ExecuteAudioAction(string action, int? volume) {
+        // Permission is checked again inside each UI callback: revoking it also happens on the UI thread, so nothing can slip in between.
+        bool ExecuteAudioAction(string action, int? volume, Func<bool> stillPermitted) {
             string endpoint = null;
             if (!TryRunOnUi(delegate {
+                if (!stillPermitted()) return false;
                 var audio = owner.Audio;
                 if (audio == null || !owner.AudioControlsAvailable) return false;
                 if (action == "mute_toggle") {
@@ -1324,12 +1478,12 @@ namespace AtkBatteryTray {
                 }
                 if (action == "mic_mute_toggle") {
                     if (!audio.MicrophoneAvailable || String.IsNullOrEmpty(audio.MicrophoneId) || !audio.MicrophoneMuted.HasValue) return false;
-                    audioActionPending = true;
+                    BeginAudioOperation(action, null, !audio.MicrophoneMuted.Value);
                     owner.ToggleMicrophoneMute();
                     return true;
                 }
                 if (!volume.HasValue || String.IsNullOrEmpty(audio.VolumeEndpointId)) return false;
-                audioActionPending = true;
+                BeginAudioOperation(action, volume, null);
                 owner.SelectOutputVolume(audio.VolumeEndpointId, volume.Value);
                 return true;
             })) return false;
@@ -1337,11 +1491,12 @@ namespace AtkBatteryTray {
 
             bool? current = ReadEndpointMute(endpoint);
             return current.HasValue && TryRunOnUi(delegate {
+                if (!stillPermitted()) return false;
                 var audio = owner.Audio;
                 if (audio == null || !owner.AudioControlsAvailable || !AudioControl.SameId(audio.ConsoleOutputId, endpoint)) return false;
                 bool next = !(requestedOutputMute ?? current.Value);
                 requestedOutputMute = next;
-                audioActionPending = true;
+                BeginAudioOperation(action, null, next);
                 owner.ToggleAudioEndpointMute(endpoint, next);
                 return true;
             });
@@ -1352,7 +1507,7 @@ namespace AtkBatteryTray {
             bool ready = audio != null && owner.AudioControlsAvailable;
             Func<bool?, string> flag = delegate(bool? value) { return !value.HasValue ? "null" : value.Value ? "true" : "false"; };
             return "{\"available\":" + (ready && !String.IsNullOrEmpty(audio.ConsoleOutputId) ? "true" : "false")
-                + ",\"outputMuted\":" + flag(audio == null ? null : outputMuted)
+                + ",\"outputMuted\":" + flag(audio != null && AudioControl.SameId(audio.ConsoleOutputId, outputMutedEndpoint) ? outputMuted : null)
                 + ",\"volumePercent\":" + (audio != null && audio.OutputVolumePercent.HasValue ? audio.OutputVolumePercent.Value.ToString(CultureInfo.InvariantCulture) : "null")
                 + ",\"micAvailable\":" + (ready && audio.MicrophoneAvailable && audio.MicrophoneMuted.HasValue ? "true" : "false")
                 + ",\"micMuted\":" + flag(audio == null ? null : audio.MicrophoneMuted)
@@ -1405,6 +1560,28 @@ namespace AtkBatteryTray {
             } catch (Exception ex) {
                 SafeDiagnostic.Transition("local_api", "img_magic_err:" + ex.GetType().Name);
                 return false;
+            }
+        }
+
+        // Changes whenever the user's card image for this device changes. It carries no path, and stays 0 while photos are not shared.
+        static int ResolveImageRevision(AudioBindings pref, string deviceId) {
+            if (pref == null || !pref.SkinPluginShowDevicePhotos || String.IsNullOrEmpty(deviceId)) return 0;
+            string path = CustomDeviceCardImageStore.ResolveCardImagePath(pref, deviceId);
+            if (String.IsNullOrEmpty(path) || path.StartsWith(@"\\", StringComparison.Ordinal)) return 0;
+            try {
+                var file = new FileInfo(path);
+                if (!file.Exists) return 0;
+                uint h = 2166136261u;
+                string seed = path.ToUpperInvariant() + "|" + file.LastWriteTimeUtc.Ticks.ToString(CultureInfo.InvariantCulture) + "|" + file.Length.ToString(CultureInfo.InvariantCulture);
+                for (int i = 0; i < seed.Length; i++) {
+                    h ^= seed[i];
+                    h *= 16777619u;
+                }
+                int revision = (int)(h & 0x7FFFFFFF);
+                return revision == 0 ? 1 : revision;
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("local_api", "img_revision:" + ex.GetType().Name);
+                return 0;
             }
         }
 
@@ -1644,7 +1821,8 @@ namespace AtkBatteryTray {
                 devSb.Append("\"low\":").Append(low ? "true" : "false").Append(",");
                 devSb.Append("\"online\":").Append(online ? "true" : "false").Append(",");
                 devSb.Append("\"connectionState\":\"").Append(LocalApiServer.EscapeJson(connState)).Append("\",");
-                devSb.Append("\"confirmedAtUtc\":").Append(hasBattery && bv != null ? FormatConfirmedUtc(bv.ConfirmedAt) : "null");
+                devSb.Append("\"confirmedAtUtc\":").Append(hasBattery && bv != null ? FormatConfirmedUtc(bv.ConfirmedAt) : "null").Append(",");
+                devSb.Append("\"imageRevision\":").Append(ResolveImageRevision(pref, card.Id).ToString(CultureInfo.InvariantCulture));
                 // Contract B: expose read-only buds triple battery for TWS earbuds.
                 var buds = card.Buds ?? (card.Device != null ? card.Device.Buds : null);
                 if (buds != null && buds.HasAnyReading) {
@@ -1660,11 +1838,12 @@ namespace AtkBatteryTray {
                     devSb.Append("}");
                 }
                 // Contract A/B: expose strictly read-only dpi.current (NEVER expose targetToken or write methods).
+                // It is left out while the reading is stale or failed, using the same rules as the main app's own DPI controls.
                 if (pref.DpiControlEnabled) {
                     int? curDpi = null;
-                    if (card.NativeMouse && card.Dpi != null && card.Dpi.Stages != null && card.Dpi.ActiveStage >= 0 && card.Dpi.ActiveStage < card.Dpi.Stages.Count) {
+                    if (card.NativeMouse && owner.NativeDpiVerified && card.Dpi != null && card.Dpi.Stages != null && card.Dpi.ActiveStage >= 0 && card.Dpi.ActiveStage < card.Dpi.Stages.Count) {
                         curDpi = card.Dpi.Stages[card.Dpi.ActiveStage].XDpi;
-                    } else if (card.Device != null && card.Device.Dpi != null && card.Device.Dpi.Supported && card.Device.Dpi.Current.HasValue) {
+                    } else if (!card.NativeMouse && WirelessLayout.DpiFresh(card.Device)) {
                         curDpi = card.Device.Dpi.Current.Value;
                     }
                     if (curDpi.HasValue && WirelessDpi.ValidValue(curDpi.Value)) {
@@ -1706,8 +1885,16 @@ namespace AtkBatteryTray {
                 + "\"widgetSurfaceMode\":\"" + LocalApiServer.EscapeJson(dwSurface) + "\","
                 + "\"hideOfflineDevices\":" + (hideOffline ? "true" : "false") + ","
                 + "\"taskbarScaleMode\":\"" + LocalApiServer.EscapeJson(tbScale) + "\","
-                + "\"showDevicePhotos\":" + (pref.SkinPluginShowDevicePhotos ? "true" : "false")
+                + "\"showDevicePhotos\":" + (pref.SkinPluginShowDevicePhotos ? "true" : "false") + ","
+                // resolvedTheme is what this process draws with right now, so plugins never have to work out "auto" themselves.
+                + "\"themeMode\":\"" + (pref.Theme == "dark" || pref.Theme == "light" ? pref.Theme : "auto") + "\","
+                + "\"resolvedTheme\":\"" + (Style.Dark ? "dark" : "light") + "\","
+                + "\"themeStyle\":\"" + LocalApiServer.EscapeJson(ThemePalette.Normalize(pref.ThemeStyle)) + "\","
+                + "\"highContrast\":" + (VisualDesign.HighContrast ? "true" : "false") + ","
+                + "\"reducedMotion\":" + (PopupPages.Reduced ? "true" : "false")
                 + "}";
+            string audioAuthJson = "\"audioControlAuthorized\":" + (activeServer != null && activeServer.AudioControlEnabled ? "true" : "false")
+                + ",\"audioAuthEpoch\":" + (activeServer != null ? activeServer.AudioPermissionEpoch : 0L).ToString(CultureInfo.InvariantCulture);
 
             string audioJson = BuildAudioJson();
             devicesJson = devSb.ToString();
@@ -1718,15 +1905,17 @@ namespace AtkBatteryTray {
                 + "\"deviceCount\":" + count.ToString(CultureInfo.InvariantCulture) + ","
                 + "\"visualPreferences\":" + visualPrefsJson + ","
                 + "\"supporterSession\":" + supporterSessionJson + ","
+                + audioAuthJson + ","
                 + "\"audio\":" + audioJson + ","
                 + "\"devices\":" + devicesJson
                 + "}";
-            visualPrefsJson = visualPrefsJson + "|" + supporterKey + "|" + audioJson;
+            visualPrefsJson = visualPrefsJson + "|" + supporterKey + "|" + audioAuthJson + "|" + audioJson;
         }
 
         public void Dispose() {
             if (disposed) return;
             disposed = true;
+            audioReceiptTimer.Dispose();
             StopServer();
             uiThread.Dispose();
         }

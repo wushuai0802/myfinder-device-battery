@@ -357,6 +357,7 @@ namespace MyFinderSkinWidget {
         internal static readonly uint TaskbarCreatedMessageId = RegisterWindowMessage("TaskbarCreated");
 
         readonly DibLayeredSurface surface = new DibLayeredSurface();
+        readonly ChassisCache chassis = new ChassisCache();
         readonly Timer unlockWatchTimer = new Timer { Interval = 50 };
         readonly Timer animTimer = new Timer { Interval = 16 };
         readonly Timer trialBadgeTimer = new Timer { Interval = 1000 };
@@ -390,6 +391,8 @@ namespace MyFinderSkinWidget {
         Point dragStartLocation;
         Point dragPhysicalLocation;
         Rectangle currentPhysicalBounds;
+        PluginAppearance appearance = new PluginAppearance(true, false);
+        readonly CommitRetry commitRetry;
         Size logicalSize = new Size(240, 48);
         float currentDpiScale = 1f;
 
@@ -405,9 +408,18 @@ namespace MyFinderSkinWidget {
         internal Rectangle CurrentPhysicalBounds { get { return currentPhysicalBounds; } }
         internal bool HasActiveAnimations { get { return animController.HasActiveAnimations; } }
         internal bool IsAnimationTimerEnabled { get { return animTimer.Enabled; } }
+        internal bool IsUnlockWatchTimerEnabled { get { return unlockWatchTimer.Enabled; } }
+        internal bool IsCommitRetryPending { get { return commitRetry.Pending; } }
+        internal PluginAppearance Appearance { get { return appearance; } }
+        internal int RenderCount { get; private set; }
+        internal int ChassisBuilds { get { return chassis.BuildCount; } }
+        internal Func<PluginAppearance> AppearanceSource;
+        // Stands in for the window manager's answer in tests (null in production).
+        internal Func<bool> CommitResultForTest;
 
         internal LayeredSkinWindow(ContextMenuStrip sharedMenu, bool clickThrough, bool topMost, double xRatio, double yRatio, string monitorName, int opacityPercent) {
             contextMenu = sharedMenu;
+            commitRetry = new CommitRetry(RenderNow);
             configuredClickThrough = clickThrough;
             anchorXRatio = Clamp01(xRatio);
             anchorYRatio = Clamp01(yRatio);
@@ -511,8 +523,23 @@ namespace MyFinderSkinWidget {
 
         internal bool IsMicroAnimationsEnabled() {
             if (currentSnapshot != null && currentSnapshot.VisualPreferences != null) {
-                return currentSnapshot.VisualPreferences.EnableMicroAnimations;
+                return currentSnapshot.VisualPreferences.EnableMicroAnimations && !currentSnapshot.VisualPreferences.ReducedMotion;
             }
+            return true;
+        }
+
+        PluginAppearance ResolveAppearance() {
+            var source = AppearanceSource;
+            return source != null ? source() : PluginThemeResolver.Resolve(null, currentSnapshot, connectionState);
+        }
+
+        // Windows sends these messages for many unrelated settings, so only an actual change of look costs a repaint.
+        internal bool SyncAppearance() {
+            if (disposed || IsDisposed) return false;
+            var next = ResolveAppearance();
+            if (next.SameAs(appearance)) return false;
+            appearance = next;
+            RenderNow();
             return true;
         }
 
@@ -528,6 +555,7 @@ namespace MyFinderSkinWidget {
             connectionState = state;
             statusHint = hint ?? "";
             reloadError = errorText ?? "";
+            appearance = ResolveAppearance();
             animController.SyncSnapshot(snapshot, nowUtc, IsMicroAnimationsEnabled());
             SyncAnimationTimer();
             SyncTrialBadgeTimer(nowUtc);
@@ -679,14 +707,21 @@ namespace MyFinderSkinWidget {
 
             bool ctForPaint = configuredClickThrough && !tempUnlockActive && !dragging;
             var animFrame = IsMicroAnimationsEnabled() ? animController.CaptureFrame() : null;
+            bool committed = false;
             try {
-                surface.Commit(Handle, physPos, logicalSize, currentDpiScale, masterAlpha, delegate(Graphics g, SizeF sz) {
-                    SkinRenderer.Paint(g, sz, currentSkin, currentSnapshot, connectionState, statusHint, ctForPaint, tempUnlockActive, reloadError, animFrame, currentDevicePhotos);
+                committed = surface.Commit(Handle, physPos, logicalSize, currentDpiScale, masterAlpha, delegate(Graphics g, SizeF sz) {
+                    SkinRenderer.Paint(g, sz, currentSkin, currentSnapshot, connectionState, statusHint, ctForPaint, tempUnlockActive, reloadError, animFrame, currentDevicePhotos, null, appearance, chassis);
                 });
-                currentPhysicalBounds = new Rectangle(physPos, physSize);
+                if (CommitResultForTest != null) committed = committed && CommitResultForTest();
             } catch (Exception ex) {
                 SkinPluginContext.LogPluginError("render_now", ex);
             }
+            // A refused frame leaves the previous one on screen, so hit testing and dragging keep using its bounds.
+            if (committed) {
+                currentPhysicalBounds = new Rectangle(physPos, physSize);
+                RenderCount++;
+            }
+            commitRetry.Report(committed);
         }
 
         Screen ResolveTargetScreen() {
@@ -835,6 +870,11 @@ namespace MyFinderSkinWidget {
                 if (!dragging) RenderNow();
                 return;
             }
+            if (PluginThemeResolver.IsAppearanceMessage(m.Msg)) {
+                base.WndProc(ref m);
+                SyncAppearance();
+                return;
+            }
             base.WndProc(ref m);
         }
 
@@ -856,7 +896,9 @@ namespace MyFinderSkinWidget {
                 animController.Clear();
                 unlockWatchTimer.Stop();
                 unlockWatchTimer.Dispose();
+                commitRetry.Dispose();
                 surface.Dispose();
+                chassis.Dispose();
             }
             base.Dispose(disposing);
         }

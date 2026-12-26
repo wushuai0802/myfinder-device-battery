@@ -1,4 +1,5 @@
 # Renders the companion preview thumbnails in assets/companions from the plugin's own drawing code.
+# Every variant is written twice: <name>-light.png (day) and <name>-dark.png (night), 22 images in all.
 # Output is deterministic: fixed time, fixed battery levels, embedded studio images, no user data.
 param([string]$OutputDirectory)
 $ErrorActionPreference = 'Stop'
@@ -38,8 +39,14 @@ static class CompanionPreviewGenerator {
         };
     }
 
-    static void Save(string dir, string name, Size size, Action<Graphics, SizeF> paint) {
+    static void Save(string dir, string name, Size size, Action<Graphics, SizeF, PluginAppearance> paint) {
+        SaveTone(dir, name + "-light", size, PluginAppearance.Day, paint);
+        SaveTone(dir, name + "-dark", size, PluginAppearance.Night, paint);
+    }
+
+    static void SaveTone(string dir, string name, Size size, PluginAppearance look, Action<Graphics, SizeF, PluginAppearance> tonePaint) {
         string path = Path.Combine(dir, name + ".png");
+        Action<Graphics, SizeF> paint = delegate(Graphics g, SizeF s) { tonePaint(g, s, look); };
         using (Bitmap shot = DibLayeredSurface.RenderToBitmap(size, Scale, paint))
         using (Bitmap flat = shot.Clone(new Rectangle(0, 0, shot.Width, shot.Height), PixelFormat.Format32bppArgb)) {
             flat.SetResolution(96f, 96f);
@@ -49,23 +56,25 @@ static class CompanionPreviewGenerator {
     }
 
     static void Clock(string dir, string name, int rank) {
-        Save(dir, name, FlipClockRenderer.Measure(rank), delegate(Graphics g, SizeF s) { FlipClockRenderer.Paint(g, s, State(), rank, Shown, null, 1f); });
+        Save(dir, name, FlipClockRenderer.Measure(rank), delegate(Graphics g, SizeF s, PluginAppearance look) { FlipClockRenderer.Paint(g, s, State(), rank, Shown, null, 1f, look); });
     }
 
     static void Figurine(string dir, string name, int rank) {
-        using (var cache = new PedestalCache()) {
-            CompanionViewState state = State();
-            Bitmap art = cache.Get(PedestalRenderer.LogicalSize, Scale, rank, "mouse", DefaultStudio.Get("mouse"), "studio", PedestalRenderer.RimLevel(state.Audio));
-            Save(dir, name, PedestalRenderer.LogicalSize, delegate(Graphics g, SizeF s) { PedestalRenderer.Paint(g, art, state.Primary, rank); });
-        }
+        CompanionViewState state = State();
+        Save(dir, name, PedestalRenderer.LogicalSize, delegate(Graphics g, SizeF s, PluginAppearance look) {
+            using (var cache = new PedestalCache()) {
+                Bitmap art = cache.Get(PedestalRenderer.LogicalSize, Scale, rank, "mouse", DefaultStudio.Get("mouse"), "studio", PedestalRenderer.RimLevel(state.Audio), look);
+                PedestalRenderer.Paint(g, art, state.Primary, rank, look);
+            }
+        });
     }
 
     static void ConsolePanel(string dir, string name, int rank) {
-        Save(dir, name, ConsoleRenderer.Measure(rank), delegate(Graphics g, SizeF s) { ConsoleRenderer.Paint(g, s, State(), rank, null, ConsoleRegion.None); });
+        Save(dir, name, ConsoleRenderer.Measure(rank), delegate(Graphics g, SizeF s, PluginAppearance look) { ConsoleRenderer.Paint(g, s, State(), rank, null, ConsoleRegion.None, false, look); });
     }
 
     static void Pixel(string dir, string name, int rank, int character) {
-        Save(dir, name, PixelCompanionRenderer.LogicalSize, delegate(Graphics g, SizeF s) { PixelCompanionRenderer.Paint(g, s, State(), rank, character); });
+        Save(dir, name, PixelCompanionRenderer.LogicalSize, delegate(Graphics g, SizeF s, PluginAppearance look) { PixelCompanionRenderer.Paint(g, s, State(), rank, character, look); });
     }
 
     static int Main(string[] args) {

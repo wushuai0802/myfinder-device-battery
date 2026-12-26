@@ -1,14 +1,36 @@
 {
   "$schema": "./skin.schema.json",
   "schema": 1,
-  "schemaVersion": "1.2",
+  "schemaVersion": "1.3",
   "minTier": "free",
   "id": "desktop-corner-grid",
   "name": "双列透明药丸网格",
   "category": "compact",
   "tag": "经典紧凑 · 药丸网格",
   "author": "MyFinder",
-  "description": "无整体大底板，每台设备独立半透明小药丸按 2 列整齐排布，多外设桌面更清爽。",
+  "description": "无整体大底板，每台设备独立半透明小药丸按 2 列整齐排布；白昼冰白药丸、暗夜曜石药丸，多外设桌面更清爽。",
+  "lightTokens": {
+    "surfaceSubtle": "#F8FAFCE0",
+    "border": "#0F172A24",
+    "textPrimary": "#0F172AFF",
+    "textSecondary": "#334155FF",
+    "accent": "#0369A1FF",
+    "success": "#15803DFF",
+    "warning": "#B45309FF",
+    "danger": "#C81E1EFF",
+    "charging": "#0F766EFF"
+  },
+  "darkTokens": {
+    "surfaceSubtle": "#0F172AD0",
+    "border": "#F8FAFC30",
+    "textPrimary": "#F8FAFCFF",
+    "textSecondary": "#CBD5E1FF",
+    "accent": "#7DD3FCFF",
+    "success": "#34D399FF",
+    "warning": "#FBBF24FF",
+    "danger": "#FB7185FF",
+    "charging": "#38BDF8FF"
+  },
   "canvas": {
     "padding": 6,
     "cornerRadius": 12,
@@ -33,8 +55,8 @@
       "y": 0,
       "width": 132,
       "height": 34,
-      "fill": "#0F172A8E",
-      "stroke": "#F8FAFC30",
+      "fill": "$surfaceSubtle",
+      "stroke": "$border",
       "strokeWidth": 1.0
     },
     {
@@ -57,17 +79,17 @@
       "fontSize": 10.5,
       "bold": false,
       "align": "left",
-      "color": "#CBD5E1EE"
+      "color": "$textSecondary"
     },
     {
       "type": "bar",
       "x": 30,
-      "y": 21,
+      "y": 20,
       "width": 42,
-      "height": 5,
-      "cornerRadius": 2.5,
-      "trackColor": "#FFFFFF28",
-      "fill": "auto"
+      "height": 7,
+      "cornerRadius": 3.5,
+      "fill": "auto",
+      "barStyle": "tube"
     },
     {
       "type": "text",
@@ -80,11 +102,11 @@
       "fontSize": 13,
       "bold": true,
       "align": "right",
-      "color": "#F8FAFCFF",
+      "color": "$textPrimary",
       "colorStops": [
         {
           "at": 15,
-          "color": "#FCA5A5FF"
+          "color": "$danger"
         }
       ]
     },
@@ -95,9 +117,7 @@
       "y": 11,
       "width": 12,
       "height": 12,
-      "color": "#38BDF8FF",
-      "haloColor": "#0A0E16D0",
-      "haloWidth": 0.8,
+      "color": "$charging",
       "visibleWhen": "charging"
     }
   ]

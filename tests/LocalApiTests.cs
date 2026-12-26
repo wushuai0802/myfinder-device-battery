@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -823,6 +824,210 @@ static class LocalApiTests {
         }
     }
 
+    // Reads SSE lines until the predicate accepts one; returns null when the stream stays silent.
+    static string ReadSseLine(StreamReader reader, Func<string, bool> accept) {
+        try {
+            for (string line = reader.ReadLine(); line != null; line = reader.ReadLine()) if (accept(line)) return line;
+        } catch (IOException) { return null; }
+        return null;
+    }
+
+    static void PermissionRevocationAndSnapshotDelivery() {
+        const string mute = "{\"action\":\"mute_toggle\"}";
+        int status;
+        string dir = Path.Combine(output, "revoke-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        string sessionFile = Path.Combine(dir, "api-session.json");
+        using (var srv = new LocalApiServer(sessionFile)) {
+            int calls = 0;
+            bool revokeBeforeWrite = false;
+            srv.GuardedAudioActionHandler = delegate(string action, int? volume, Func<bool> permitted) {
+                if (revokeBeforeWrite) { try { srv.SetAudioControlEnabled(false); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
+                if (!permitted()) return false;
+                calls++;
+                return true;
+            };
+            srv.Start(0, true);
+            string audioToken = (string)Field(srv, "audioControlToken");
+            long firstEpoch = srv.AudioPermissionEpoch;
+            PostAudio(srv.Port, audioToken, mute, out status);
+            Check(status == 200 && calls == 1, "an authorised action reaches the guarded handler");
+
+            // The session file cannot be replaced, so writing the revocation fails.
+            bool threw = false;
+            using (var hold = new FileStream(sessionFile, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+                try { srv.SetAudioControlEnabled(false); } catch (Exception) { threw = true; }
+                Check(threw, "a failed session write is still reported");
+                Check(!srv.AudioControlEnabled && Field(srv, "audioControlToken") == null, "P0-07 a failed session write never restores a revoked permission");
+                PostAudio(srv.Port, audioToken, mute, out status);
+                Check(status == 403 && calls == 1, "P0-07 the old token is refused although it is still on disk");
+            }
+            Check(srv.AudioPermissionEpoch > firstEpoch, "revoking advances the permission epoch");
+            srv.SetAudioControlEnabled(false);
+            Check(!File.ReadAllText(sessionFile, Encoding.UTF8).Contains("audioToken"), "the next settings pass removes the stale token from disk");
+
+            srv.SetAudioControlEnabled(true);
+            string secondToken = (string)Field(srv, "audioControlToken");
+            long secondEpoch = srv.AudioPermissionEpoch;
+            Check(secondToken != audioToken && secondEpoch > firstEpoch, "a new grant mints a new token and epoch");
+            Check(!srv.IsAudioPermissionCurrent(firstEpoch) && srv.IsAudioPermissionCurrent(secondEpoch), "only the current epoch is accepted");
+            revokeBeforeWrite = true;
+            PostAudio(srv.Port, secondToken, mute, out status);
+            Check(status == 403 && calls == 1, "P0-07 a permission revoked between the request and the write stops the write");
+
+            // P1-16: a stalled subscriber loses micro events before it ever loses a full snapshot.
+            string token = (string)Field(srv, "sessionToken");
+            var sseType = typeof(LocalApiServer).GetNestedType("SseClient", BindingFlags.NonPublic);
+            object queued = Activator.CreateInstance(sseType, BindingFlags.Instance | BindingFlags.NonPublic, null, new object[] { new TcpClient(), null }, null);
+            Action<string, string> call = delegate(string name, string arg) { sseType.GetMethod(name, Private).Invoke(queued, new object[] { arg }); };
+            call("EnqueueSnapshot", "snap-1");
+            for (int i = 0; i < 40; i++) call("Enqueue", "micro-" + i);
+            call("EnqueueSnapshot", "snap-2");
+            for (int i = 40; i < 80; i++) call("Enqueue", "micro-" + i);
+            var drained = new List<string>();
+            while (true) {
+                var args = new object[] { 0, null };
+                if (!(bool)sseType.GetMethod("TryTake", Private).Invoke(queued, args)) break;
+                drained.Add((string)args[1]);
+            }
+            Check(String.Join(",", drained.ToArray()) == "snap-2,micro-76,micro-77,micro-78,micro-79", "P1-16 a micro-event burst never evicts the latest snapshot: " + String.Join(",", drained.ToArray()));
+
+            using (var client = new TcpClient()) {
+                client.Connect(IPAddress.Loopback, srv.Port);
+                client.ReceiveTimeout = 4000;
+                using (var stream = client.GetStream())
+                using (var reader = new StreamReader(stream, Encoding.UTF8)) {
+                    byte[] req = Encoding.ASCII.GetBytes("GET /events HTTP/1.1\r\nHost: 127.0.0.1:" + srv.Port + "\r\nAuthorization: Bearer " + token + "\r\n\r\n");
+                    stream.Write(req, 0, req.Length);
+                    Check(ReadSseLine(reader, delegate(string l) { return l.StartsWith("data: ", StringComparison.Ordinal); }) != null, "subscriber receives the initial snapshot");
+                    long last = 0;
+                    for (int i = 1; i <= 3; i++) {
+                        srv.UpdateSnapshot("{\"schema\":1,\"round\":" + i + "}", "[" + i + "]");
+                        string wanted = "\"round\":" + i;
+                        string line = ReadSseLine(reader, delegate(string l) { return l.Contains(wanted); });
+                        var match = System.Text.RegularExpressions.Regex.Match(line ?? "", "\"snapshotSeq\":(\\d+)");
+                        Check(match.Success && Int64.Parse(match.Groups[1].Value) > last, "snapshotSeq increases with every pushed snapshot");
+                        last = Int64.Parse(match.Groups[1].Value);
+                    }
+                }
+            }
+            Check(LocalApiServer.WithSnapshotSequence("{}", 7) == "{\"snapshotSeq\":7}" && LocalApiServer.WithSnapshotSequence("[]", 7) == "[]", "the sequence number is added without breaking other JSON");
+        }
+    }
+
+    static void SnapshotThemeDpiImageAndAudioBinding() {
+        string dataDir = Path.Combine(output, "contract-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dataDir);
+        var pref = new AudioBindings { RememberReadings = false, Theme = "dark", ThemeStyle = "ocean", DpiControlEnabled = true, SkinPluginShowDevicePhotos = true };
+        pref.LocalApi.Enabled = true;
+        DeviceSettings.UseTransientConfiguration(pref);
+        int reads = 0;
+        var gate = new ManualResetEventSlim(true);
+        LocalApiController.EndpointMuteReaderOverride = delegate(string endpoint) {
+            Interlocked.Increment(ref reads);
+            gate.Wait(4000);
+            return endpoint == "out-1";
+        };
+        try {
+            using (var owner = new TrayContext(false,
+                delegate(bool b) { return new MouseSnapshot(); }, delegate(int s) { return null; }, null, delegate { return FakeReading(40, false); }, false,
+                delegate(string t) { return null; }, delegate(bool m) { return null; }, delegate(string e, int v) { return null; }, delegate { return false; },
+                delegate(AudioCommand c) { return FakeReading(40, false); }, null, null, null, delegate(AudioBindings s) { DeviceSettings.UseTransientConfiguration(s); }, false, null, dataDir)) {
+                ((System.Windows.Forms.Timer)Field(owner, "refresh")).Stop();
+                owner.SavePreferences(pref);
+                var controller = Field(owner, "localApi");
+                var server = (LocalApiServer)Field(controller, "server");
+                Func<string> snapshot = delegate { return (string)Field(server, "currentSnapshotJson"); };
+                foreach (string theme in new[] { "dark", "light" }) {
+                    pref = DeviceSettings.Current;
+                    pref.Theme = theme;
+                    owner.SavePreferences(pref);
+                    owner.NotifyLocalApiDataChanged();
+                    Check(snapshot().Contains("\"themeMode\":\"" + theme + "\",\"resolvedTheme\":\"" + (Style.Dark ? "dark" : "light") + "\",\"themeStyle\":\"ocean\"")
+                        && Style.Dark == (theme == "dark"), "the snapshot carries the host's resolved theme for " + theme);
+                }
+                pref = DeviceSettings.Current;
+                pref.Theme = "auto";
+                owner.SavePreferences(pref);
+                owner.NotifyLocalApiDataChanged();
+                Check(snapshot().Contains("\"themeMode\":\"auto\",\"resolvedTheme\":\"" + (Style.Dark ? "dark" : "light") + "\""), "auto is published with the value the host resolved");
+                Check(snapshot().Contains("\"highContrast\":") && snapshot().Contains("\"reducedMotion\":")
+                    && snapshot().Contains("\"audioControlAuthorized\":false,\"audioAuthEpoch\":" + server.AudioPermissionEpoch), "accessibility and audio permission state are published");
+
+                // P1-20: only a fresh DPI reading is "current".
+                Func<DateTime, string, WirelessDevice> mouse = delegate(DateTime checkedAt, string error) {
+                    return new WirelessDevice { Id = "dpi-mouse", Name = "Mouse", Kind = "mouse", Percent = 80, Fresh = true, Online = true, ConnectionState = "connected",
+                        Dpi = new WirelessDpi { Supported = true, Current = 1600, TargetToken = new string('f', 64), CheckedAtUtc = checkedAt.ToString("o"), Error = error } };
+                };
+                owner.WirelessDevices = new[] { mouse(DateTime.UtcNow, null) };
+                owner.NotifyLocalApiDataChanged();
+                Check(snapshot().Contains("\"dpi\":{\"current\":1600}"), "a fresh DPI reading is published");
+                owner.WirelessDevices = new[] { mouse(DateTime.UtcNow.AddMinutes(-10), null) };
+                owner.NotifyLocalApiDataChanged();
+                Check(!snapshot().Contains("\"dpi\":"), "P1-20 a stale DPI reading is left out");
+                owner.WirelessDevices = new[] { mouse(DateTime.UtcNow, "read failed") };
+                owner.NotifyLocalApiDataChanged();
+                Check(!snapshot().Contains("\"dpi\":"), "P1-20 a failed DPI reading is left out");
+
+                // P1-19: replacing the picture behind the same path changes the revision, and no path is published.
+                string image = Path.Combine(dataDir, "card.png");
+                File.WriteAllBytes(image, new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 1, 0, 0 });
+                pref = DeviceSettings.Current;
+                pref.DeviceCustomCardImages["dpi-mouse"] = image;
+                DeviceSettings.UseTransientConfiguration(pref);
+                Func<string> revision = delegate {
+                    owner.NotifyLocalApiDataChanged();
+                    return System.Text.RegularExpressions.Regex.Match(snapshot(), "\"id\":\"dpi-mouse\".*?\"imageRevision\":(\\d+)").Groups[1].Value;
+                };
+                string before = revision();
+                File.SetLastWriteTimeUtc(image, DateTime.UtcNow.AddMinutes(-3));
+                string after = revision();
+                Check(before.Length > 1 && after.Length > 1 && before != after && !snapshot().Contains("card.png"), "P1-19 imageRevision follows the picture without exposing its path (" + before + " -> " + after + ")");
+                pref.SkinPluginShowDevicePhotos = false;
+                DeviceSettings.UseTransientConfiguration(pref);
+                Check(revision() == "0", "P1-19 no revision is published while photos are not shared");
+
+                // P1-15: the cached mute state belongs to one endpoint, and a reading that arrives while the probe is busy is read afterwards.
+                owner.Audio = FakeReading(40, false);
+                owner.NotifyLocalApiDataChanged();
+                PumpUntil(delegate { return snapshot().Contains("\"outputMuted\":true"); }, "mute of the first endpoint is read");
+                PumpUntil(delegate { return (int)Field(controller, "endpointMuteReadInFlight") == 0; }, "probe is idle");
+                gate.Reset();
+                owner.Audio = FakeReading(41, false);
+                owner.NotifyLocalApiDataChanged();
+                PumpUntil(delegate { return (int)Field(controller, "endpointMuteReadInFlight") == 1; }, "a probe is in flight");
+                int readsBefore = reads;
+                var other = FakeReading(42, false);
+                other.ConsoleOutputId = "out-2";
+                owner.Audio = other;
+                owner.NotifyLocalApiDataChanged();
+                Check(snapshot().Contains("\"outputMuted\":null") && snapshot().Contains("\"volumePercent\":42"), "P1-15 the previous endpoint's mute state is not combined with the new endpoint's volume");
+                PumpUntil(delegate { return (int)Field(controller, "muteFollowUpWanted") == 1; }, "the busy probe is followed up");
+                gate.Set();
+                PumpUntil(delegate { return snapshot().Contains("\"outputMuted\":false"); }, "P1-15 the follow-up read reports the new endpoint");
+                Check(reads == readsBefore + 1, "P1-15 exactly one follow-up read runs");
+
+                // Receipts: a reading taken before the request does not complete it.
+                Action<string, int?, bool?> begin = delegate(string action, int? volume, bool? muted) {
+                    typeof(LocalApiController).GetMethod("BeginAudioOperation", Private).Invoke(controller, new object[] { action, volume, muted });
+                };
+                begin("set_volume", 55, null);
+                long revisionBefore = (long)Field(controller, "audioRevision");
+                var stale = FakeReading(42, false);
+                stale.TimestampUtc = DateTime.UtcNow.AddSeconds(-5);
+                owner.Audio = stale;
+                owner.NotifyLocalApiDataChanged();
+                Check((long)Field(controller, "audioRevision") == revisionBefore, "P1-15 an older reading is not a receipt");
+                owner.Audio = FakeReading(55, false);
+                owner.NotifyLocalApiDataChanged();
+                Check((long)Field(controller, "audioRevision") > revisionBefore && Field(controller, "pendingOperation") == null, "P1-15 the confirming reading completes the action");
+            }
+        } finally {
+            gate.Set();
+            LocalApiController.EndpointMuteReaderOverride = null;
+        }
+    }
+
     static bool StartReading(TrayContext owner) {
         owner.Audio = FakeReading(40, false);
         return true;
@@ -864,6 +1069,204 @@ static class LocalApiTests {
     }
 
     [STAThread]
+    static void SkinPluginHostIdentityAndAliases() {
+        string dir = Path.Combine(output, "skin-host");
+        string built = Path.Combine(dir, "app"), user = Path.Combine(dir, "data");
+        Directory.CreateDirectory(Path.Combine(built, "skins"));
+        Directory.CreateDirectory(Path.Combine(user, "skins"));
+        string savedRoot = Environment.GetEnvironmentVariable("MYFINDER_SKIN_DATA_DIR");
+        var savedExe = SkinPluginLauncher.ExecutableOverride;
+        var savedRunning = SkinPluginLauncher.RunningStateOverride;
+        var savedLaunch = SkinPluginLauncher.LaunchActionOverride;
+        var savedExit = SkinPluginLauncher.ExitActionOverride;
+        var savedLast = SkinPluginLauncher.LastLaunchUtc;
+        bool savedAuto = DeviceSettings.Current.SkinPluginAutoStart;
+        try {
+            Environment.SetEnvironmentVariable("MYFINDER_SKIN_DATA_DIR", user);
+            int launches = 0;
+            string launched = null;
+            SkinPluginLauncher.ExecutableOverride = delegate { return Path.Combine(built, "MyFinderSkinWidget.exe"); };
+            SkinPluginLauncher.RunningStateOverride = delegate { return false; };
+            SkinPluginLauncher.LaunchActionOverride = delegate(string exe, string skin) { launches++; launched = skin; };
+            SkinPluginLauncher.ExitActionOverride = delegate { };
+            SkinPluginLauncher.LastLaunchUtc = null;
+            int self = System.Diagnostics.Process.GetCurrentProcess().Id;
+            Action<string, string> receipt = delegate(string reason, string host) {
+                File.WriteAllText(SkinPluginLauncher.ExitStatePath, "{\"reason\":\"" + reason + "\",\"pid\":77,\"utc\":\"" + DateTime.UtcNow.ToString("o") + "\"" + host + "}");
+            };
+            receipt("host_exit", "");
+            Check(SkinPluginLauncher.ReadExitReason() == "host_exit", "an untagged host_exit from an older plugin still counts");
+            receipt("host_exit", ",\"hostPid\":" + self);
+            Check(SkinPluginLauncher.ReadExitReason() == "host_exit", "a host_exit that names this main app counts");
+            receipt("host_exit", ",\"hostPid\":" + (self + 1));
+            bool otherHost;
+            Check(SkinPluginLauncher.ReadExitReason(out otherHost) == null && otherHost, "a host_exit that names the previous main app does not");
+            receipt("user_exit", ",\"hostPid\":" + (self + 1));
+            Check(SkinPluginLauncher.ReadExitReason(out otherHost) == "user_exit" && !otherHost, "closing the plugin by hand is always respected");
+
+            // Quick restart: the old plugin was still closing when autostart looked, then it leaves the old app's receipt behind.
+            receipt("host_exit", ",\"hostPid\":" + (self + 1));
+            SkinPluginLauncher.Watchdog.ManualReset();
+            SkinPluginLauncher.Watchdog.Stop("host_exit");
+            SkinPluginLauncher.Watchdog.NoteLaunch(DateTime.UtcNow.AddMinutes(-5), 0);
+            DeviceSettings.Current.SkinPluginAutoStart = true;
+            DateTime clock = DateTime.UtcNow;
+            SkinPluginLauncher.PollWatchdog(clock);
+            SkinPluginLauncher.PollWatchdog(clock.AddSeconds(4));
+            Check(launches == 1, "the plugin comes back once after a quick restart of the main app (" + launches + ")");
+            SkinPluginLauncher.SendExit();
+            Check(SkinPluginLauncher.ReadExitReason() == "host_exit", "a close this main app asked for counts whatever the receipt names");
+
+            var fresh = new SkinPluginWatchdog();
+            fresh.Observe(clock, false, null);
+            Check(!fresh.Observe(clock.AddSeconds(60), false, null), "a watchdog nobody armed never launches");
+            fresh.ArmAfterHostRestart();
+            fresh.Observe(clock, false, null);
+            Check(fresh.Observe(clock.AddSeconds(4), false, null), "one armed for a host restart does");
+            fresh.Stop("user_exit");
+            fresh.ArmAfterHostRestart();
+            Check(!fresh.Observe(clock.AddSeconds(60), false, null), "a deliberate stop outranks it");
+
+            // Merged skins.
+            SkinPluginLauncher.LastLaunchUtc = null;
+            string settings = SkinPluginLauncher.PluginSettingsPath;
+            File.WriteAllText(settings, "{\"Schema\":1,\"SkinName\":\"ice-neumorph.json\",\"ThemeOverride\":\"light\"}");
+            Check(SkinPluginLauncher.ReadSelectedSkinName() == "ink-crystal.json", "a saved ice-neumorph selection shows as ink-crystal");
+            string error;
+            Check(SkinPluginLauncher.LaunchOrSwitchSkin(null, "daylight-glass.json", out error) && launched == "pro-telemetry-dock.json", "launching daylight-glass opens pro-telemetry-dock");
+            Check(File.ReadAllText(settings).Contains("\"ThemeOverride\":\"light\""), "saving host options keeps the plugin's own theme choice");
+            File.WriteAllText(Path.Combine(user, "skins", "daylight-glass.json"), "{}");
+            Check(SkinPluginLauncher.LaunchOrSwitchSkin(null, "daylight-glass.json", out error) && launched == "daylight-glass.json", "a user's own daylight-glass file wins");
+        } finally {
+            DeviceSettings.Current.SkinPluginAutoStart = savedAuto;
+            SkinPluginLauncher.Watchdog.Stop("host_exit");
+            SkinPluginLauncher.ExecutableOverride = savedExe;
+            SkinPluginLauncher.RunningStateOverride = savedRunning;
+            SkinPluginLauncher.LaunchActionOverride = savedLaunch;
+            SkinPluginLauncher.ExitActionOverride = savedExit;
+            SkinPluginLauncher.LastLaunchUtc = savedLast;
+            Environment.SetEnvironmentVariable("MYFINDER_SKIN_DATA_DIR", savedRoot);
+        }
+    }
+
+    static string FindRepoSkins() {
+        foreach (string start in new[] { Environment.CurrentDirectory, AppDomain.CurrentDomain.BaseDirectory }) {
+            for (var dir = new DirectoryInfo(start); dir != null; dir = dir.Parent) {
+                string skins = Path.Combine(dir.FullName, "plugins", "transparent-skin-widget", "skins");
+                if (Directory.Exists(skins)) return skins;
+            }
+        }
+        throw new Exception("repo skins directory not found");
+    }
+
+    static double Difference(Bitmap a, Bitmap b) {
+        double sum = 0;
+        int n = 0;
+        for (int y = 0; y < a.Height; y += 3) for (int x = 0; x < a.Width; x += 3) {
+            Color p = a.GetPixel(x, y), q = b.GetPixel(x, y);
+            sum += Math.Abs(p.R - q.R) + Math.Abs(p.G - q.G) + Math.Abs(p.B - q.B);
+            n++;
+        }
+        return sum / n;
+    }
+
+    static Color CenterOf(string json, bool dark) {
+        string path = Path.Combine(output, "preview-probe.json");
+        File.WriteAllText(path, json);
+        using (var shot = SkinJsonLivePreviewRenderer.RenderSkinOnWallpaper(path, 300, 200, "dark", null, null, 100, dark)) return shot.GetPixel(150, 100);
+    }
+
+    static void SkinPreviewTokensToneAndScale() {
+        string skins = FindRepoSkins();
+        var devices = new List<SkinJsonLivePreviewRenderer.PreviewDeviceData> {
+            new SkinJsonLivePreviewRenderer.PreviewDeviceData { Id = "m", Name = "Mouse", Kind = "mouse", Transport = "2.4G", Percent = 82, Online = true },
+            new SkinJsonLivePreviewRenderer.PreviewDeviceData { Id = "b", Name = "Buds", Kind = "earbuds", Transport = "BLE", Percent = 40, Online = true, BudsLeft = 90, BudsRight = 40, BudsCase = 60 }
+        };
+        int seen = 0;
+        foreach (string path in Directory.GetFiles(skins, "*.json")) {
+            string name = Path.GetFileName(path);
+            if (name == "skin.schema.json") continue;
+            using (var day = SkinJsonLivePreviewRenderer.RenderSkinOnWallpaper(path, 320, 220, "auto", devices, name, 100, false))
+            using (var night = SkinJsonLivePreviewRenderer.RenderSkinOnWallpaper(path, 320, 220, "auto", devices, name, 100, true)) {
+                Check(day.Width == 320 && Difference(day, night) > 60, name + " previews differ between Day and Night");
+            }
+            seen++;
+        }
+        Check(seen == 24, "all 24 built-in skins were previewed (" + seen + ")");
+
+        const string Head = "{\"schema\":1,\"schemaVersion\":\"";
+        const string Tail = "\"canvas\":{\"background\":\"$surface\",\"cornerRadius\":0},\"layout\":{\"mode\":\"vertical\",\"itemWidth\":200,\"itemHeight\":60},\"elements\":[],\"deviceTemplate\":[{\"type\":\"rect\",\"x\":0,\"y\":0,\"width\":1,\"height\":1}]}";
+        const string Tokens = "\"tokens\":{\"surface\":\"#FF0000FF\"},\"lightTokens\":{\"surface\":\"#00FF00FF\"},";
+        Color v12 = CenterOf(Head + "1.2\"," + Tokens + Tail, false), light = CenterOf(Head + "1.3\"," + Tokens + Tail, false), dark = CenterOf(Head + "1.3\"," + Tokens + Tail, true);
+        Check(v12.R > 200 && v12.G < 60, "a v1.2 preview resolves $tokens and ignores the v1.3 blocks (" + v12 + ")");
+        Check(light.G > 200 && light.R < 60 && dark.R > 200 && dark.G < 60, "a v1.3 preview overlays the block of its tone (" + light + ", " + dark + ")");
+
+        // On a large target a compact skin stops growing at 1.65 logical pixels per unit, so it must follow the monitor scale.
+        Func<float, int> cardWidth = delegate(float scale) {
+            string path = Path.Combine(output, "preview-probe.json");
+            using (var shot = SkinJsonLivePreviewRenderer.RenderSkinOnWallpaper(path, 1300, 1700, "dark", null, null, 100, true, scale)) {
+                int width = 0;
+                for (int x = 0; x < shot.Width; x++) { Color c = shot.GetPixel(x, 850); if (c.R > 200 && c.G < 60) width++; }
+                return width;
+            }
+        };
+        int one = cardWidth(1f), two = cardWidth(2f);
+        Check(one > 100 && Math.Abs(two - 2 * one) <= 6, "a preview doubles in pixels at 200% DPI (" + one + " -> " + two + ")");
+
+        string skin = Path.Combine(skins, "ink-crystal.json");
+        SkinJsonLivePreviewRenderer.ClearCache();
+        using (var target = new Bitmap(200, 140))
+        using (var g = Graphics.FromImage(target)) {
+            var rect = new RectangleF(0, 0, 180, 120);
+            foreach (bool? tone in new bool?[] { true, false, true, null }) Check(SkinJsonLivePreviewRenderer.DrawCachedPreview(g, rect, skin, "auto", devices, "ink-crystal.json", 8f, tone), "cached preview draws, tone " + tone);
+            Check(SkinJsonLivePreviewRenderer.CachedEntryCount == 2, "Day and Night are cached side by side, and no choice means the app's own tone");
+            SkinJsonLivePreviewRenderer.DrawCachedPreview(g, rect, skin, "auto", devices, "ink-crystal.json", 8f);
+            Check(SkinJsonLivePreviewRenderer.CachedEntryCount == 2, "the older overload shares the same cache");
+        }
+        SkinJsonLivePreviewRenderer.ClearCache();
+
+        var entry = new SkinPluginEntry { FileName = "ink-crystal.json", FullPath = skin, DisplayName = "Ink", Description = "" };
+        using (var dialog = new SkinLivePreviewDialog(ThemePalette.Current(false), false, entry, devices, null)) {
+            dialog.Opacity = 0;
+            dialog.Show();
+            Application.DoEvents();
+            var light1 = dialog.Controls.Find("SkinPreviewToneBtn_light", true);
+            var dark1 = dialog.Controls.Find("SkinPreviewToneBtn_dark", true);
+            var stage = dialog.Controls.Find("SkinLivePreviewStage", true);
+            Check(light1.Length == 1 && dark1.Length == 1 && stage.Length == 1, "the preview dialog has a Day/Night toggle");
+            Point day = dialog.PointToClient(light1[0].PointToScreen(Point.Empty)), top = dialog.PointToClient(stage[0].PointToScreen(Point.Empty));
+            Check(day.X < dialog.ClientSize.Width / 4 && day.Y < top.Y, "the toggle sits at the top left, above the preview");
+            var click = typeof(Control).GetMethod("OnClick", Private);
+            using (var before = new Bitmap((Bitmap)Field(dialog, "previewBitmap"))) {
+                click.Invoke(dark1[0], new object[] { EventArgs.Empty });
+                using (var after = new Bitmap((Bitmap)Field(dialog, "previewBitmap"))) Check(Difference(before, after) > 60, "switching to Night redraws the preview in the night palette");
+                click.Invoke(light1[0], new object[] { EventArgs.Empty });
+                using (var back = new Bitmap((Bitmap)Field(dialog, "previewBitmap"))) Check(Difference(before, back) == 0, "and switching back restores it exactly");
+            }
+        }
+    }
+
+    static void SkinImporterSchemaV13() {
+        const string Body = "\"id\":\"probe\",\"name\":\"Probe\",\"lightTokens\":{\"surface\":\"#FFFFFFFF\"},\"canvas\":{\"background\":\"$surface\"RING},\"layout\":{\"mode\":\"vertical\"},\"deviceTemplate\":[{\"type\":\"KIND\",\"x\":0,\"y\":0,\"width\":10,\"height\":10,\"color\":\"$track\"SHADE}]}";
+        Func<string, string, string, string, bool> valid = delegate(string version, string kind, string ring, string shade) {
+            string file, name, error;
+            return SkinClipboardImporter.ValidateDeclarativeSkinJson("{\"schema\":1,\"schemaVersion\":\"" + version + "\"," + Body.Replace("KIND", kind).Replace("RING", ring).Replace("SHADE", shade), out file, out name, out error);
+        };
+        const string Ring = ",\"borderGradient\":{\"stops\":[{\"at\":0,\"color\":\"#FFFFFF80\"},{\"at\":100,\"color\":\"$border\"}]}";
+        Check(valid("1.3", "haze", Ring, ",\"innerShadow\":{\"color\":\"#00000080\"}"), "v1.3 additions import");
+        Check(!valid("1.2", "haze", "", "") && valid("1.2", "rect", "", ""), "haze needs v1.3; a v1.2 skin imports as before");
+        Check(!valid("1.3", "rect", ",\"borderGradient\":{\"stops\":[]}", ""), "an empty border gradient is refused");
+        Check(!valid("1.3", "rect", Ring.Replace("$border", "red"), "") && !valid("1.3", "rect", "", ",\"innerShadow\":{\"color\":\"red\"}"), "colours inside the new blocks are checked");
+
+        string prompt = SkinClipboardImporter.BuildAiSkinPrompt();
+        string imported, title, problem;
+        Check(prompt.Contains("lightTokens") && prompt.Contains("darkTokens") && SkinClipboardImporter.ValidateDeclarativeSkinJson(SkinClipboardImporter.ExtractJsonFromClipboard(prompt.Substring(prompt.IndexOf("TEMPLATE:", StringComparison.Ordinal))), out imported, out title, out problem), "the template in the AI prompt passes its own check");
+        foreach (string id in new[] { "ice-neumorph", "daylight-glass" }) {
+            Check(SkinClipboardImporter.ValidateDeclarativeSkinJson("{\"schema\":1,\"schemaVersion\":\"1.3\"," + Body.Replace("KIND", "rect").Replace("RING", "").Replace("SHADE", "").Replace("probe", id), out imported, out title, out problem) && imported == "custom-" + id + ".json", "the retired name " + id + " stays reserved");
+        }
+    }
+
+    [STAThread]
     static int Main(string[] args) {
         output = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-api-tests");
         Directory.CreateDirectory(output);
@@ -877,7 +1280,12 @@ static class LocalApiTests {
         Func<string> trialStamp = delegate { return File.Exists(hostTrial) ? File.GetLastWriteTimeUtc(hostTrial).Ticks + ":" + Convert.ToBase64String(File.ReadAllBytes(hostTrial)) : "absent"; };
         string trialBefore = trialStamp();
         Run("WP-10 audio-action endpoint security and dispatch", AudioActionEndpointSecurityAndDispatch);
+        Run("API sync: permission revocation, epochs and lossless snapshots", PermissionRevocationAndSnapshotDelivery);
+        Run("API sync: theme contract, DPI freshness, image revision and audio endpoint binding", SnapshotThemeDpiImageAndAudioBinding);
         Run("WP-10 companion switches survive both settings writers", CompanionSettingsRoundTrip);
+        Run("skin plugin: exit receipts are tied to the main app, merged skins keep their names", SkinPluginHostIdentityAndAliases);
+        Run("skin previews: tokens, day/night, DPI scale and the preview dialog", SkinPreviewTokensToneAndScale);
+        Run("skin importer accepts Schema v1.3 and keeps older versions strict", SkinImporterSchemaV13);
         Run("host supporter-trial.dat untouched", delegate { Check(trialStamp() == trialBefore, "host trial ledger changed during tests"); });
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
         return failures == 0 ? 0 : 1;

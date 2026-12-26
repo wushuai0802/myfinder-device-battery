@@ -1,14 +1,38 @@
 {
   "$schema": "./skin.schema.json",
   "schema": 1,
-  "schemaVersion": "1.2",
+  "schemaVersion": "1.3",
   "minTier": "free",
   "id": "glass-minimal",
   "name": "极简全透明浮标",
   "category": "compact",
   "tag": "经典紧凑 · 全透明背景",
   "author": "MyFinder",
-  "description": "全透明背景、无底板，仅保留彩色外设图标与带深色反差描边的清晰电量百分比。",
+  "description": "全透明背景、无底板，仅保留外设图标与电量百分比；白昼深墨字配柔白描边，暗夜亮白字配深色描边。",
+  "lightTokens": {
+    "textPrimary": "#10151DFF",
+    "textSecondary": "#27303CFF",
+    "textMuted": "#323C4AFF",
+    "accent": "#075985FF",
+    "track": "#33415566",
+    "halo": "#FFFFFFE6",
+    "success": "#15803DFF",
+    "warning": "#B45309FF",
+    "danger": "#B91C1CFF",
+    "charging": "#0B5C8AFF"
+  },
+  "darkTokens": {
+    "textPrimary": "#F8FAFCFF",
+    "textSecondary": "#E2E8F0FF",
+    "textMuted": "#D5DDE7FF",
+    "accent": "#7DD3FCFF",
+    "track": "#CBD5E15C",
+    "halo": "#05080EDC",
+    "success": "#34D399FF",
+    "warning": "#FBBF24FF",
+    "danger": "#FDA4AFFF",
+    "charging": "#7DD3FCFF"
+  },
   "canvas": {
     "padding": 8,
     "cornerRadius": 18,
@@ -33,7 +57,7 @@
       "width": 24,
       "height": 24,
       "strokeWidth": 2.4,
-      "trackColor": "#64748B88",
+      "trackColor": "$track",
       "fill": "auto"
     },
     {
@@ -43,8 +67,8 @@
       "y": 9,
       "width": 12,
       "height": 12,
-      "color": "#F8FAFCFF",
-      "haloColor": "#0B0F18CC",
+      "color": "$textPrimary",
+      "haloColor": "$halo",
       "haloWidth": 1.0
     },
     {
@@ -58,14 +82,14 @@
       "fontSize": 15,
       "bold": true,
       "align": "left",
-      "color": "#F8FAFCFF",
+      "color": "$textPrimary",
       "colorStops": [
         {
           "at": 15,
-          "color": "#FCA5A5FF"
+          "color": "$danger"
         }
       ],
-      "haloColor": "#0A0E16D8",
+      "haloColor": "$halo",
       "haloWidth": 1.3
     },
     {
@@ -75,8 +99,8 @@
       "y": 9,
       "width": 11,
       "height": 11,
-      "color": "#38BDF8FF",
-      "haloColor": "#0A0E16D0",
+      "color": "$charging",
+      "haloColor": "$halo",
       "haloWidth": 0.9,
       "visibleWhen": "charging"
     }

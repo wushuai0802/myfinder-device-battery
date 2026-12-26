@@ -27,6 +27,8 @@ namespace MyFinderSkinWidget {
         static bool cachedLargeFont;
 
         internal static bool? DarkOverrideForTest;
+        // Set by the running plugin, so the menu always has the same tone as its windows.
+        internal static Func<bool> DarkSource;
         internal static string StyleOverrideForTest;
         internal static string SettingsPathOverrideForTest;
 
@@ -79,9 +81,12 @@ namespace MyFinderSkinWidget {
                     if (!String.IsNullOrEmpty(SettingsPathOverrideForTest)) {
                         path = SettingsPathOverrideForTest;
                     } else {
-                        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-                        if (String.IsNullOrWhiteSpace(localAppData)) return;
-                        string dataDir = Path.Combine(localAppData, "MyFinderDeviceBattery");
+                        string dataDir = Environment.GetEnvironmentVariable("MYFINDER_DATA_DIR");
+                        if (String.IsNullOrWhiteSpace(dataDir)) {
+                            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                            if (String.IsNullOrWhiteSpace(localAppData)) return;
+                            dataDir = Path.Combine(localAppData, "MyFinderDeviceBattery");
+                        }
                         if (!Directory.Exists(dataDir)) return;
                         path = Path.Combine(dataDir, "audio-settings.json");
                     }
@@ -125,11 +130,21 @@ namespace MyFinderSkinWidget {
             }
         }
 
+        // The main app's own theme setting, or the Windows setting when it says "auto". Used while the main app is not connected.
+        internal static bool ResolveMainAppDark() {
+            RefreshMainSettingsCache();
+            string theme;
+            lock (SettingsGate) theme = cachedTheme;
+            if (theme == "dark") return true;
+            if (theme == "light") return false;
+            return IsSystemDark();
+        }
+
         static bool IsSystemDark() {
             try {
                 using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", false)) {
                     if (key != null) {
-                        object v = key.GetValue("AppsUseLightTheme");
+                        object v = key.GetValue("AppsUseLightTheme") ?? key.GetValue("SystemUsesLightTheme");
                         if (v is int) return ((int)v) == 0;
                     }
                 }
@@ -141,16 +156,13 @@ namespace MyFinderSkinWidget {
 
         static bool ResolveDark(out string styleKey, out bool largeFont) {
             RefreshMainSettingsCache();
-            string theme;
             lock (SettingsGate) {
                 styleKey = !String.IsNullOrEmpty(StyleOverrideForTest) ? StyleOverrideForTest : cachedStyle;
                 largeFont = cachedLargeFont;
-                theme = cachedTheme;
             }
             if (DarkOverrideForTest.HasValue) return DarkOverrideForTest.Value;
-            if (theme == "dark") return true;
-            if (theme == "light") return false;
-            return IsSystemDark();
+            var source = DarkSource;
+            return source != null ? source() : ResolveMainAppDark();
         }
 
         internal static MenuPalette ResolvePalette(out bool dark, out bool largeFont) {

@@ -49,6 +49,33 @@ namespace AtkBatteryTray {
         }
 
         [DataContract]
+        sealed class SkinBorderGradientDto {
+            [DataMember(Name = "angle")] public float Angle;
+            [DataMember(Name = "width")] public float Width;
+            [DataMember(Name = "stops")] public List<SkinColorStopDto> Stops;
+
+            [OnDeserializing]
+            void OnDeserializing(StreamingContext context) {
+                Angle = 34f;
+                Width = 1.1f;
+            }
+        }
+
+        [DataContract]
+        sealed class SkinInnerShadowDto {
+            [DataMember(Name = "dx")] public float Dx;
+            [DataMember(Name = "dy")] public float Dy;
+            [DataMember(Name = "blur")] public float Blur;
+            [DataMember(Name = "color")] public string Color;
+
+            [OnDeserializing]
+            void OnDeserializing(StreamingContext context) {
+                Dy = 1.5f;
+                Blur = 3f;
+            }
+        }
+
+        [DataContract]
         sealed class SkinCanvasDto {
             [DataMember(Name = "width")] public int Width;
             [DataMember(Name = "height")] public int Height;
@@ -58,6 +85,12 @@ namespace AtkBatteryTray {
             [DataMember(Name = "backgroundEnd")] public string BackgroundEnd;
             [DataMember(Name = "gradientAngle")] public float GradientAngle;
             [DataMember(Name = "innerHighlightColor")] public string InnerHighlightColor;
+            [DataMember(Name = "innerRimColor")] public string InnerRimColor;
+            [DataMember(Name = "borderGradient")] public SkinBorderGradientDto BorderGradient;
+            [DataMember(Name = "texture")] public string Texture;
+            [DataMember(Name = "textureOpacity")] public float TextureOpacity;
+            [DataMember(Name = "effect")] public string Effect;
+            [DataMember(Name = "prismBorder")] public bool PrismBorder;
             [DataMember(Name = "borderColor")] public string BorderColor;
             [DataMember(Name = "borderWidth")] public float BorderWidth;
             [DataMember(Name = "shadowOpacity")] public int ShadowOpacity;
@@ -69,6 +102,7 @@ namespace AtkBatteryTray {
                 Background = "transparent";
                 GradientAngle = 135f;
                 BorderColor = "transparent";
+                TextureOpacity = 0.16f;
             }
         }
 
@@ -137,6 +171,10 @@ namespace AtkBatteryTray {
             [DataMember(Name = "icon")] public string Icon;
             [DataMember(Name = "visibleWhen")] public string VisibleWhen;
             [DataMember(Name = "opacity")] public float Opacity;
+            [DataMember(Name = "innerShadow")] public SkinInnerShadowDto InnerShadow;
+            [DataMember(Name = "lip")] public bool Lip;
+            [DataMember(Name = "barStyle")] public string BarStyle;
+            [DataMember(Name = "valueSource")] public string ValueSource;
 
             [OnDeserializing]
             void OnDeserializing(StreamingContext context) {
@@ -163,6 +201,10 @@ namespace AtkBatteryTray {
         [DataContract]
         sealed class SkinDocDto {
             [DataMember(Name = "name")] public string Name;
+            [DataMember(Name = "schemaVersion")] public string SchemaVersion;
+            [DataMember(Name = "tokens")] public SkinTokensDto Tokens;
+            [DataMember(Name = "lightTokens")] public SkinTokensDto LightTokens;
+            [DataMember(Name = "darkTokens")] public SkinTokensDto DarkTokens;
             [DataMember(Name = "canvas")] public SkinCanvasDto Canvas;
             [DataMember(Name = "layout")] public SkinLayoutDto Layout;
             [DataMember(Name = "elements")] public List<SkinElementDto> Elements;
@@ -175,6 +217,98 @@ namespace AtkBatteryTray {
                 Elements = new List<SkinElementDto>();
                 DeviceTemplate = new List<SkinElementDto>();
             }
+
+            // Filled in by ApplyTokens.
+            internal bool IsV13;
+            internal bool Adaptive;
+            internal bool Dark;
+            internal Color? Foreground;
+        }
+
+        // The 18 design tokens a skin may define. Field names match the JSON names.
+        [DataContract]
+        sealed class SkinTokensDto {
+            [DataMember] public string surface, surfaceElevated, surfaceSubtle, border, borderStrong, textPrimary, textSecondary, textMuted,
+                accent, accentSoft, success, warning, danger, charging, glassHighlight, glassInnerRim, track, halo;
+        }
+
+        static readonly System.Reflection.FieldInfo[] TokenFields = typeof(SkinTokensDto).GetFields();
+        static readonly Dictionary<string, string> TokenDefaults = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) {
+            { "surface", "#12161FE4" }, { "surfaceElevated", "#1C2332EC" }, { "surfaceSubtle", "#FFFFFF12" }, { "border", "#FFFFFF24" }, { "borderStrong", "#FFFFFF42" },
+            { "textPrimary", "#F8FAFCFF" }, { "textSecondary", "#CBD5E1E6" }, { "textMuted", "#94A3B8CC" }, { "accent", "#38BDF8FF" }, { "accentSoft", "#38BDF824" },
+            { "success", "#22C55EFF" }, { "warning", "#F59E0BFF" }, { "danger", "#EF4444FF" }, { "charging", "#34D399FF" }, { "glassHighlight", "#FFFFFF34" }, { "glassInnerRim", "#FFFFFF18" }
+        };
+
+        // Same cascade as the plugin: tone block, then shared tokens, then built-in defaults.
+        // The document is parsed for every render, so its colours can be resolved in place once.
+        static void ApplyTokens(SkinDocDto doc, bool dark) {
+            if (doc == null) return;
+            int minor;
+            string version = (doc.SchemaVersion ?? "").Trim();
+            doc.IsV13 = version.StartsWith("1.", StringComparison.Ordinal) && Int32.TryParse(version.Substring(2), out minor) && minor >= 3;
+            doc.Adaptive = doc.IsV13 && (doc.LightTokens != null || doc.DarkTokens != null);
+            doc.Dark = dark;
+            var tone = !doc.Adaptive ? null : dark ? doc.DarkTokens : doc.LightTokens;
+            var own = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var field in TokenFields) {
+                bool late = field.Name == "track" || field.Name == "halo";
+                if (late && !doc.IsV13) continue;
+                string value = tone != null ? field.GetValue(tone) as string : null;
+                if (String.IsNullOrWhiteSpace(value) && doc.Tokens != null) value = field.GetValue(doc.Tokens) as string;
+                if (String.IsNullOrWhiteSpace(value) && late) {
+                    bool night = dark || !doc.Adaptive;
+                    value = field.Name == "track" ? (night ? "#FFFFFF1C" : "#0F172A1A") : (night ? "#020617C8" : "#FFFFFFD8");
+                }
+                if (!String.IsNullOrWhiteSpace(value)) own[field.Name] = value;
+            }
+            Func<string, string> resolve = delegate(string raw) {
+                string key = (raw ?? "").Trim();
+                if (key.Length < 2 || key[0] != '$') return raw;
+                string value;
+                key = key.Substring(1);
+                return own.TryGetValue(key, out value) || TokenDefaults.TryGetValue(key, out value) ? value : null;
+            };
+
+            var canvas = doc.Canvas;
+            canvas.Background = resolve(canvas.Background);
+            canvas.BackgroundEnd = resolve(canvas.BackgroundEnd);
+            canvas.InnerHighlightColor = resolve(canvas.InnerHighlightColor);
+            canvas.InnerRimColor = resolve(canvas.InnerRimColor);
+            canvas.BorderColor = resolve(canvas.BorderColor);
+            if (!doc.IsV13) canvas.BorderGradient = null;
+            if (canvas.BorderGradient != null && canvas.BorderGradient.Stops != null) {
+                foreach (var stop in canvas.BorderGradient.Stops) if (stop != null) stop.Color = resolve(stop.Color);
+            }
+            if (doc.Adaptive && !dark) canvas.ShadowOpacity = Math.Min(canvas.ShadowOpacity, 28);
+            foreach (var list in new[] { doc.Elements, doc.DeviceTemplate }) {
+                foreach (var el in list) {
+                    if (el == null) continue;
+                    el.Fill = resolve(el.Fill);
+                    el.FillEnd = resolve(el.FillEnd);
+                    el.Stroke = resolve(el.Stroke);
+                    el.Color = resolve(el.Color);
+                    el.TrackColor = resolve(el.TrackColor);
+                    el.LowColor = resolve(el.LowColor);
+                    el.ChargingColor = resolve(el.ChargingColor);
+                    el.HaloColor = resolve(el.HaloColor);
+                    if (el.ColorStops != null) foreach (var stop in el.ColorStops) if (stop != null) stop.Color = resolve(stop.Color);
+                    if (!doc.IsV13) {
+                        el.InnerShadow = null;
+                        el.Lip = false;
+                        el.BarStyle = null;
+                        el.ValueSource = null;
+                        continue;
+                    }
+                    if (el.InnerShadow != null) el.InnerShadow.Color = resolve(el.InnerShadow.Color);
+                    // State colours a skin leaves out come from its tokens.
+                    string state;
+                    if (String.IsNullOrWhiteSpace(el.ChargingColor) && own.TryGetValue("charging", out state)) el.ChargingColor = state;
+                    if (String.IsNullOrWhiteSpace(el.LowColor) && own.TryGetValue("danger", out state)) el.LowColor = state;
+                }
+            }
+            string ink;
+            Color parsed;
+            if (doc.IsV13 && own.TryGetValue("textPrimary", out ink) && TryParseHex(ink, out parsed)) doc.Foreground = Color.FromArgb(255, parsed);
         }
 
         sealed class CachedPreview {
@@ -194,6 +328,8 @@ namespace AtkBatteryTray {
                 }
                 CacheList.Clear();
                 CacheMap.Clear();
+                foreach (var tile in Tiles.Values) tile.Dispose();
+                Tiles.Clear();
             }
         }
 
@@ -216,11 +352,11 @@ namespace AtkBatteryTray {
 
         internal static string LabelForWallpaperMode(string mode) {
             switch (ResolveWallpaperMode(mode)) {
-                case "dark": return "深色壁纸";
-                case "light": return "浅色壁纸";
-                case "aurora": return "极光桌面";
-                case "checker": return "透明棋盘";
-                default: return "自动适配";
+                case "dark": return Localization.T("plugins.skin_preview.wall_dark", "深色壁纸");
+                case "light": return Localization.T("plugins.skin_preview.wall_light", "浅色壁纸");
+                case "aurora": return Localization.T("plugins.skin_preview.wall_aurora", "极光桌面");
+                case "checker": return Localization.T("plugins.skin_preview.wall_checker", "透明棋盘");
+                default: return Localization.T("plugins.skin_preview.wall_auto", "自动适配");
             }
         }
 
@@ -232,11 +368,28 @@ namespace AtkBatteryTray {
             IList<PreviewDeviceData> liveDevices,
             string fallbackFileName,
             float cornerRadius) {
+            return DrawCachedPreview(g, destRect, skinJsonPath, wallpaperMode, liveDevices, fallbackFileName, cornerRadius, null);
+        }
+
+        // overrideDark: true previews the night palette, false the day palette, null follows the app theme.
+        // dpiScale: pixels per logical pixel of the target; 0 or less reads it from the graphics.
+        internal static bool DrawCachedPreview(
+            Graphics g,
+            RectangleF destRect,
+            string skinJsonPath,
+            string wallpaperMode,
+            IList<PreviewDeviceData> liveDevices,
+            string fallbackFileName,
+            float cornerRadius,
+            bool? overrideDark,
+            float dpiScale = 0f) {
             if (g == null || destRect.Width < 16f || destRect.Height < 16f) return false;
             int pw = Math.Max(32, Math.Min(MaxRenderDim, (int)Math.Round(destRect.Width * 1.25f)));
             int ph = Math.Max(24, Math.Min(MaxRenderDim, (int)Math.Round(destRect.Height * 1.25f)));
             string mode = ResolveWallpaperMode(wallpaperMode);
-            string sig = BuildCacheKey(skinJsonPath, fallbackFileName, pw, ph, mode, liveDevices);
+            bool dark = overrideDark ?? Style.Dark;
+            float scale = NormalizeScale(dpiScale > 0f ? dpiScale : g.DpiX / 96f);
+            string sig = BuildCacheKey(skinJsonPath, fallbackFileName, pw, ph, mode, liveDevices) + (dark ? "|night|" : "|day|") + scale.ToString("0.##", CultureInfo.InvariantCulture);
 
             Bitmap bmp = null;
             lock (CacheGate) {
@@ -248,7 +401,7 @@ namespace AtkBatteryTray {
                     bmp = node.Value.Image;
                 }
                 if (bmp == null) {
-                    bmp = RenderSkinOnWallpaper(skinJsonPath, pw, ph, mode, liveDevices, fallbackFileName);
+                    bmp = RenderSkinOnWallpaper(skinJsonPath, pw, ph, mode, liveDevices, fallbackFileName, 100, dark, scale);
                     if (bmp != null) {
                         var entry = new CachedPreview { Key = sig, Image = bmp };
                         var newNode = CacheList.AddFirst(entry);
@@ -303,7 +456,7 @@ namespace AtkBatteryTray {
                     var d = liveDevices[i];
                     if (d == null) continue;
                     sb.Append(d.Kind ?? "").Append(':').Append(d.Percent.HasValue ? d.Percent.Value.ToString(CultureInfo.InvariantCulture) : "n")
-                      .Append(d.Charging ? "c" : "").Append(d.HasBuds ? "b" : "").Append(d.DpiCurrent.HasValue ? ("d" + d.DpiCurrent.Value) : "").Append(',');
+                      .Append(d.Charging ? "c" : "").Append(d.Online ? "" : "x").Append(d.Low ? "l" : "").Append(d.Name ?? "").Append(d.HasBuds ? "b" : "").Append(d.DpiCurrent.HasValue ? ("d" + d.DpiCurrent.Value) : "").Append(',');
                 }
             } else {
                 sb.Append("sample");
@@ -311,6 +464,11 @@ namespace AtkBatteryTray {
             return sb.ToString();
         }
 
+        static float NormalizeScale(float scale) {
+            return Single.IsNaN(scale) || scale <= 0f ? 1f : Math.Max(1f, Math.Min(4f, scale));
+        }
+
+        // See DrawCachedPreview for overrideDark and dpiScale. A plain bool works for overrideDark too.
         internal static Bitmap RenderSkinOnWallpaper(
             string skinJsonPath,
             int width,
@@ -318,7 +476,9 @@ namespace AtkBatteryTray {
             string wallpaperMode,
             IList<PreviewDeviceData> liveDevices,
             string fallbackFileName = null,
-            int skinOpacityPercent = 100) {
+            int skinOpacityPercent = 100,
+            bool? overrideDark = null,
+            float dpiScale = 1f) {
             int outW = Math.Max(32, Math.Min(MaxRenderDim, width));
             int outH = Math.Max(24, Math.Min(MaxRenderDim, height));
             string mode = ResolveWallpaperMode(wallpaperMode);
@@ -328,6 +488,7 @@ namespace AtkBatteryTray {
             if (doc == null && !String.IsNullOrEmpty(fallbackFileName)) {
                 doc = BuildMinimalFallbackDoc(fallbackFileName);
             }
+            ApplyTokens(doc, overrideDark ?? Style.Dark);
 
             bool isLightSkin = IsLightSkinSurface(doc);
             string effectiveWall = mode == "auto" ? (isLightSkin ? "light" : "dark") : mode;
@@ -355,7 +516,7 @@ namespace AtkBatteryTray {
                         float availW = Math.Max(16f, hiW - padX * 2f);
                         float availH = Math.Max(16f, hiH - padY * 2f);
                         float scale = Math.Min(availW / Math.Max(1f, logical.Width), availH / Math.Max(1f, logical.Height));
-                        float maxScale = 1.65f * ss;
+                        float maxScale = 1.65f * ss * NormalizeScale(dpiScale);
                         if (scale > maxScale) scale = maxScale;
                         float drawW = logical.Width * scale;
                         float drawH = logical.Height * scale;
@@ -437,13 +598,17 @@ namespace AtkBatteryTray {
         static SkinDocDto BuildMinimalFallbackDoc(string fallbackFileName) {
             return new SkinDocDto {
                 Name = Path.GetFileNameWithoutExtension(fallbackFileName ?? "skin"),
+                SchemaVersion = "1.3",
+                LightTokens = new SkinTokensDto { surface = "#F7F9FCF2", surfaceElevated = "#EAEFF6F2", surfaceSubtle = "#FFFFFFB0", border = "#33415530", textPrimary = "#0F172AFF" },
+                DarkTokens = new SkinTokensDto { surface = "#131C2CE0", surfaceElevated = "#0E1420ED", surfaceSubtle = "#FFFFFF14", border = "#FFFFFF28", textPrimary = "#F8FAFCFF" },
+                Elements = new List<SkinElementDto>(),
                 Canvas = new SkinCanvasDto {
                     Padding = 12,
                     CornerRadius = 14f,
-                    Background = "#131C2CE0",
-                    BackgroundEnd = "#0E1420ED",
+                    Background = "$surface",
+                    BackgroundEnd = "$surfaceElevated",
                     GradientAngle = 140f,
-                    BorderColor = "#FFFFFF28",
+                    BorderColor = "$border",
                     BorderWidth = 1f,
                     ShadowOpacity = 42
                 },
@@ -455,11 +620,11 @@ namespace AtkBatteryTray {
                     MaxDevices = 3
                 },
                 DeviceTemplate = new List<SkinElementDto> {
-                    new SkinElementDto { Type = "rect", X = 0, Y = 0, Width = 220, Height = 40, CornerRadius = 9, Fill = "#FFFFFF14" },
-                    new SkinElementDto { Type = "icon", Icon = "auto", X = 10, Y = 11, Width = 18, Height = 18, Color = "auto" },
-                    new SkinElementDto { Type = "text", X = 34, Y = 6, Width = 128, Height = 16, Text = "{name}", FontSize = 11.5f, Bold = true, Color = "#F8FAFCFF" },
-                    new SkinElementDto { Type = "text", X = 164, Y = 6, Width = 46, Height = 16, Text = "{percentText}", FontSize = 11.5f, Bold = true, Align = "right", Color = "#F8FAFCFF" },
-                    new SkinElementDto { Type = "bar", X = 34, Y = 26, Width = 176, Height = 5, CornerRadius = 2.5f, TrackColor = "#FFFFFF22", Fill = "auto" }
+                    new SkinElementDto { Type = "rect", X = 0, Y = 0, Width = 220, Height = 40, CornerRadius = 9, Opacity = 1f, Fill = "$surfaceSubtle" },
+                    new SkinElementDto { Type = "icon", Icon = "auto", X = 10, Y = 11, Width = 18, Height = 18, Opacity = 1f, Color = "auto" },
+                    new SkinElementDto { Type = "text", X = 34, Y = 6, Width = 128, Height = 16, Text = "{name}", FontSize = 11.5f, Bold = true, Opacity = 1f, Color = "$textPrimary" },
+                    new SkinElementDto { Type = "text", X = 164, Y = 6, Width = 46, Height = 16, Text = "{percentText}", FontSize = 11.5f, Bold = true, Align = "right", Opacity = 1f, Color = "$textPrimary" },
+                    new SkinElementDto { Type = "bar", X = 34, Y = 26, Width = 176, Height = 5, CornerRadius = 2.5f, Opacity = 1f, TrackColor = "$track", Fill = "auto" }
                 }
             };
         }
@@ -573,6 +738,7 @@ namespace AtkBatteryTray {
 
         static bool IsLightSkinSurface(SkinDocDto doc) {
             if (doc == null || doc.Canvas == null) return false;
+            if (doc.Adaptive) return !doc.Dark;
             Color bg;
             if (TryParseHex(doc.Canvas.Background, out bg) && bg.A >= 110) {
                 int luma = (bg.R * 299 + bg.G * 587 + bg.B * 114) / 1000;
@@ -652,7 +818,7 @@ namespace AtkBatteryTray {
             float radius = Math.Max(0f, Math.Min(canvas.CornerRadius, Math.Min(rect.Width, rect.Height) / 2f));
 
             bool isLightSurface = IsLightSkinSurface(doc);
-            Color primaryFg = isLightSurface ? Color.FromArgb(255, 15, 23, 42) : Color.FromArgb(255, 248, 250, 252);
+            Color primaryFg = doc.Foreground ?? (isLightSurface ? Color.FromArgb(255, 15, 23, 42) : Color.FromArgb(255, 248, 250, 252));
 
             Color bg = Color.Transparent;
             TryParseHex(canvas.Background, out bg);
@@ -675,7 +841,15 @@ namespace AtkBatteryTray {
             if (bg.A > 0 || (hasBgGrad && bgEnd.A > 0)) {
                 using (var p = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius)) {
                     FillPathSolidOrGradient(g, p, rect, bg, hasBgGrad ? (Color?)bgEnd : null, canvas.GradientAngle);
+                    DrawTexture(g, p, canvas, isLightSurface);
+                    DrawCanvasEffect(g, p, rect, (canvas.Effect ?? "").Trim().ToLowerInvariant(), isLightSurface);
                 }
+            }
+
+            Color innerRim;
+            if (!String.IsNullOrWhiteSpace(canvas.InnerRimColor) && TryParseHex(canvas.InnerRimColor, out innerRim) && innerRim.A > 0 && rect.Width > 8f && rect.Height > 8f) {
+                using (var p = VisualDesign.RoundRect(rect.X + 1f, rect.Y + 1f, rect.Width - 2f, rect.Height - 2f, Math.Max(0f, radius - 1f)))
+                using (var pen = new Pen(innerRim, 1f)) g.DrawPath(pen, p);
             }
 
             if (hasInnerHighlight && rect.Width > 8f && rect.Height > 8f) {
@@ -692,16 +866,27 @@ namespace AtkBatteryTray {
                 } finally { g.Restore(saved); }
             }
 
-            if (border.A > 0 && canvas.BorderWidth > 0f) {
+            if (canvas.PrismBorder) {
+                EdgeRing(g, RectangleF.Inflate(rect, 0.7f, 0.7f), radius + 0.7f, 35f, Math.Max(1.2f, Math.Min(3f, canvas.BorderWidth)), new[] { 0f, 0.36f, 0.72f, 1f },
+                    Argb(1f, 0xD738BDF8, 0xDCA78BFA, 0xD7F472B6, 0xDCFACC15));
+            } else if (border.A > 0 && canvas.BorderWidth > 0f) {
                 using (var p = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius))
                 using (var pen = new Pen(border, Math.Min(8f, canvas.BorderWidth))) {
                     g.DrawPath(pen, p);
                 }
             }
 
+            DrawBorderGradient(g, rect, radius, canvas.BorderGradient);
+
             PreviewDeviceData firstDev = devices.Count > 0 ? devices[0] : null;
             if (doc.Elements != null) {
+                bool[] skip = ResolveHeaderCollisions(doc.Elements, size, firstDev);
                 for (int i = 0; i < doc.Elements.Count; i++) {
+                    if (skip[i]) continue;
+                    if (doc.Elements[i] != null && String.Equals(doc.Elements[i].Type, "haze", StringComparison.OrdinalIgnoreCase)) {
+                        DrawHaze(g, doc.Elements[i], rect, radius, ResolveElementRect(doc.Elements[i], 0f, 0f, size, true));
+                        continue;
+                    }
                     DrawElement(g, doc.Elements[i], 0f, 0f, size, true, firstDev, devices, 0, primaryFg, isLightSurface);
                 }
             }
@@ -744,6 +929,9 @@ namespace AtkBatteryTray {
 
             string t = (el.Type ?? "").ToLowerInvariant();
             switch (t) {
+                case "haze":
+                    DrawHaze(g, el, new RectangleF(ox, oy, containerSize.Width, containerSize.Height), Math.Min(12f, containerSize.Height / 4f), rect);
+                    break;
                 case "rect":
                 case "pill": {
                     float rad = t == "pill" ? Math.Min(rect.Width, rect.Height) / 2f : Math.Min(el.CornerRadius, Math.Min(rect.Width, rect.Height) / 2f);
@@ -758,6 +946,7 @@ namespace AtkBatteryTray {
                             if (fill.A > 0 || (fillEnd.HasValue && fillEnd.Value.A > 0)) {
                                 FillPathSolidOrGradient(g, path, rect, fill, fillEnd, el.GradientAngle);
                             }
+                            DrawRecess(g, el, rect, rad, alphaMul, isLightSurface);
                             if (stroke.A > 0 && el.StrokeWidth > 0f) {
                                 using (var pen = new Pen(stroke, el.StrokeWidth)) g.DrawPath(pen, path);
                             }
@@ -811,20 +1000,37 @@ namespace AtkBatteryTray {
                 case "bar": {
                     if (rect.Width < 2f || rect.Height < 2f) break;
                     Color track = ScaleAlpha(ResolveColor(el.TrackColor, dev, null, Color.FromArgb(90, 148, 163, 184)), alphaMul);
-                    Color fill = ScaleAlpha(ResolveMetricColor(el, dev, isLightSurface, primaryFg), alphaMul);
-                    Color? fillEnd = !String.IsNullOrWhiteSpace(el.FillEnd) ? (Color?)ScaleAlpha(ResolveColor(el.FillEnd, dev, null, fill), alphaMul) : null;
-                    float ratio = (dev != null && dev.Percent.HasValue) ? Math.Max(0f, Math.Min(100, dev.Percent.Value)) / 100f : 0f;
+                    PreviewDeviceData metric = MetricSource(el, dev);
+                    bool ownColor;
+                    Color fill = ScaleAlpha(ResolveMetricColor(el, metric, isLightSurface, primaryFg, out ownColor), alphaMul);
+                    Color lit = Mix(fill, Color.FromArgb(fill.A, Color.White), 0.28f);
+                    Color? fillEnd = null;
+                    if (!String.IsNullOrWhiteSpace(el.FillEnd)) fillEnd = ownColor ? ScaleAlpha(ResolveColor(el.FillEnd, metric, null, fill), alphaMul) : lit;
+                    float ratio = (metric != null && metric.Percent.HasValue) ? Math.Max(0f, Math.Min(100, metric.Percent.Value)) / 100f : 0f;
+                    string barStyle = (el.BarStyle ?? "").Trim().ToLowerInvariant();
+                    if (barStyle == "tube") {
+                        DrawTubeBar(g, el, rect, ratio, fill, fillEnd ?? lit, track, alphaMul, isLightSurface);
+                        break;
+                    }
                     if (el.Segments > 1) {
                         int segCount = Math.Min(32, el.Segments);
                         float gap = Math.Min(Math.Max(0f, el.SegmentGap), rect.Width / Math.Max(2, segCount * 2));
                         float segW = (rect.Width - gap * (segCount - 1)) / segCount;
                         if (segW < 1.2f) break;
-                        int lit = ratio <= 0f ? 0 : Math.Max(1, (int)Math.Round(ratio * segCount));
+                        int litCount = ratio <= 0f ? 0 : Math.Max(1, (int)Math.Round(ratio * segCount));
                         float segRad = Math.Min(el.CornerRadius, Math.Min(segW, rect.Height) / 2f);
                         for (int s = 0; s < segCount; s++) {
                             var sr = new RectangleF(rect.X + s * (segW + gap), rect.Y, segW, rect.Height);
                             using (var sp = VisualDesign.RoundRect(sr.X, sr.Y, sr.Width, sr.Height, segRad)) {
-                                if (s < lit) FillPathSolidOrGradient(g, sp, sr, fill, fillEnd, el.GradientAngle);
+                                if (barStyle == "segments") {
+                                    if (s < litCount) {
+                                        Color hi = fillEnd ?? lit;
+                                        FillStops(g, sp, 90f, new[] { 0f, 0.45f, 1f }, new[] { Mix(hi, Color.FromArgb(hi.A, Color.White), 0.35f), hi, fill });
+                                    } else {
+                                        using (var well = new SolidBrush(String.IsNullOrWhiteSpace(el.TrackColor) ? Argb(alphaMul, isLightSurface ? 0xFFD3D9DFu : 0xFF08090Bu)[0] : track)) g.FillPath(well, sp);
+                                        InnerShade(g, sp, 0f, 1f, 1.5f, Argb(alphaMul, isLightSurface ? 0x4D303C4Cu : 0xB3000000u)[0]);
+                                    }
+                                } else if (s < litCount) FillPathSolidOrGradient(g, sp, sr, fill, fillEnd, el.GradientAngle);
                                 else using (var tb = new SolidBrush(track)) g.FillPath(tb, sp);
                             }
                         }
@@ -833,6 +1039,7 @@ namespace AtkBatteryTray {
                     float rad = Math.Min(el.CornerRadius > 0f ? el.CornerRadius : Math.Min(rect.Width, rect.Height) / 2f, Math.Min(rect.Width, rect.Height) / 2f);
                     using (var tp = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, rad))
                     using (var tb = new SolidBrush(track)) g.FillPath(tb, tp);
+                    DrawRecess(g, el, rect, rad, alphaMul, isLightSurface);
                     if (ratio > 0.005f) {
                         string dir = (el.Direction ?? "ltr").ToLowerInvariant();
                         RectangleF fr;
@@ -858,12 +1065,14 @@ namespace AtkBatteryTray {
                     float stroke = Math.Max(1.5f, Math.Min(diameter / 3f, el.StrokeWidth > 0f ? el.StrokeWidth : 3.5f));
                     var arcRect = new RectangleF(rect.X + (rect.Width - diameter) / 2f + stroke / 2f, rect.Y + (rect.Height - diameter) / 2f + stroke / 2f, diameter - stroke, diameter - stroke);
                     Color track = ScaleAlpha(ResolveColor(el.TrackColor, dev, null, Color.FromArgb(95, 148, 163, 184)), alphaMul);
-                    Color fill = ScaleAlpha(ResolveMetricColor(el, dev, isLightSurface, primaryFg), alphaMul);
+                    PreviewDeviceData metric = MetricSource(el, dev);
+                    bool ownColor;
+                    Color fill = ScaleAlpha(ResolveMetricColor(el, metric, isLightSurface, primaryFg, out ownColor), alphaMul);
                     using (var tPen = new Pen(track, stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
                         g.DrawArc(tPen, arcRect, el.StartAngle, el.SweepAngle);
                     }
-                    if (dev != null && dev.Percent.HasValue) {
-                        float sweep = el.SweepAngle * Math.Max(0f, Math.Min(100, dev.Percent.Value)) / 100f;
+                    if (metric != null && metric.Percent.HasValue) {
+                        float sweep = el.SweepAngle * Math.Max(0f, Math.Min(100, metric.Percent.Value)) / 100f;
                         if (Math.Abs(sweep) >= 1f) {
                             using (var fPen = new Pen(fill, stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
                                 g.DrawArc(fPen, arcRect, el.StartAngle, sweep);
@@ -891,7 +1100,9 @@ namespace AtkBatteryTray {
                     string kind = !String.IsNullOrWhiteSpace(el.Icon) && !String.Equals(el.Icon, "auto", StringComparison.OrdinalIgnoreCase)
                         ? el.Icon.Trim().ToLowerInvariant()
                         : (dev != null ? (dev.Kind ?? "device").ToLowerInvariant() : "device");
-                    Color fg = ScaleAlpha(IsSemanticToken(el.Color) ? ResolveMetricColor(el, dev, isLightSurface, primaryFg) : ResolveColor(el.Color, dev, el.ColorStops, primaryFg), alphaMul);
+                    bool calm = dev != null && dev.Online && dev.Percent.HasValue && !dev.Charging && !dev.Low && dev.Percent.Value > 15;
+                    bool unused;
+                    Color fg = ScaleAlpha(IsSemanticToken(el.Color) ? (calm ? primaryFg : ResolveMetricColor(el, dev, isLightSurface, primaryFg, out unused)) : ResolveColor(el.Color, dev, el.ColorStops, primaryFg), alphaMul);
                     CompactRenderer.DrawDeviceIcon(g, dev != null ? dev.Id : null, kind, rect, fg);
                     break;
                 }
@@ -900,7 +1111,9 @@ namespace AtkBatteryTray {
                     if (String.IsNullOrEmpty(txt)) break;
                     Color fg = ScaleAlpha(ResolveColor(el.Color, dev, el.ColorStops, primaryFg), alphaMul);
                     if (!isRoot && el.Text != null && el.Text.IndexOf("{percent", StringComparison.OrdinalIgnoreCase) >= 0 && dev != null && dev.Charging) {
-                        fg = ScaleAlpha(isLightSurface ? Color.FromArgb(21, 128, 61) : Color.FromArgb(52, 211, 153), alphaMul);
+                        Color charge;
+                        if (!TryParseHex(el.ChargingColor, out charge)) charge = isLightSurface ? Color.FromArgb(21, 128, 61) : Color.FromArgb(52, 211, 153);
+                        fg = ScaleAlpha(charge, alphaMul);
                     }
                     Color halo = ScaleAlpha(ResolveColor(el.HaloColor, dev, null, Color.Transparent), alphaMul);
                     StringAlignment align = String.Equals(el.Align, "center", StringComparison.OrdinalIgnoreCase) ? StringAlignment.Center
@@ -997,8 +1210,8 @@ namespace AtkBatteryTray {
             string safeName = dev != null ? (dev.Name ?? "外设") : "";
             string shortName = safeName.Length > 10 ? (safeName.Substring(0, 9) + "…") : safeName;
             string kind = dev != null ? (dev.Kind ?? "device").ToLowerInvariant() : "device";
-            string kindLabel = kind == "mouse" ? "鼠标" : kind == "keyboard" ? "键盘" : kind == "headset" ? "耳机" : kind == "speaker" ? "音箱" : kind == "gamepad" ? "手柄" : "外设";
-            string kindUpper = kind == "mouse" ? "MOUSE" : kind == "keyboard" ? "KEYBD" : (kind == "headset" || kind == "speaker") ? "AUDIO" : kind == "gamepad" ? "PAD" : "DEV";
+            string kindLabel = kind == "mouse" ? "鼠标" : kind == "keyboard" ? "键盘" : (kind == "headset" || kind == "earbuds") ? "耳机" : (kind == "mic" || kind == "microphone") ? "麦克风" : kind == "speaker" ? "音箱" : kind == "gamepad" ? "手柄" : "外设";
+            string kindUpper = kind == "mouse" ? "MOUSE" : kind == "keyboard" ? "KEYBD" : (kind == "headset" || kind == "speaker") ? "AUDIO" : kind == "earbuds" ? "BUDS" : (kind == "mic" || kind == "microphone") ? "MIC" : kind == "gamepad" ? "PAD" : "DEV";
             string pctNum = (dev != null && dev.Percent.HasValue) ? dev.Percent.Value.ToString(CultureInfo.InvariantCulture) : "--";
             string pctText = (dev != null && dev.Percent.HasValue) ? (pctNum + "%") : "--";
             string status = dev == null ? "离线" : dev.Charging ? "充电中" : !dev.Online ? "离线" : dev.Low ? "低电量" : "在线";
@@ -1074,7 +1287,20 @@ namespace AtkBatteryTray {
             return s == "auto" || s == "level" || s == "charging" || s == "low";
         }
 
-        static Color ResolveMetricColor(SkinElementDto el, PreviewDeviceData dev, bool isLightSurface, Color primaryFg) {
+        // A gauge reads the device by default; valueSource points it at one earbud or the charging case.
+        static PreviewDeviceData MetricSource(SkinElementDto el, PreviewDeviceData dev) {
+            string source = (el.ValueSource ?? "percent").Trim().ToLowerInvariant();
+            if (dev == null || (source != "budsleft" && source != "budsright" && source != "budscase")) return dev;
+            return new PreviewDeviceData {
+                Id = dev.Id,
+                Online = dev.Online,
+                Percent = source == "budsleft" ? dev.BudsLeft : source == "budsright" ? dev.BudsRight : dev.BudsCase,
+                Charging = source == "budsleft" ? dev.BudsLeftCharging : source == "budsright" ? dev.BudsRightCharging : dev.BudsCaseCharging
+            };
+        }
+
+        static Color ResolveMetricColor(SkinElementDto el, PreviewDeviceData dev, bool isLightSurface, Color primaryFg, out bool ownColor) {
+            ownColor = false;
             if (dev == null || !dev.Online || !dev.Percent.HasValue) {
                 return isLightSurface ? Color.FromArgb(200, 100, 116, 139) : Color.FromArgb(200, 148, 163, 184);
             }
@@ -1089,7 +1315,10 @@ namespace AtkBatteryTray {
                 return isLightSurface ? Color.FromArgb(220, 38, 38) : Color.FromArgb(239, 68, 68);
             }
             Color fc;
-            if (!String.IsNullOrWhiteSpace(el.Fill) && !IsSemanticToken(el.Fill) && TryParseHex(el.Fill, out fc)) return fc;
+            if (!String.IsNullOrWhiteSpace(el.Fill) && !IsSemanticToken(el.Fill) && TryParseHex(el.Fill, out fc)) {
+                ownColor = true;
+                return fc;
+            }
             if (!String.IsNullOrWhiteSpace(el.Color) && !IsSemanticToken(el.Color) && TryParseHex(el.Color, out fc)) return fc;
             return isLightSurface ? Color.FromArgb(51, 65, 85) : Color.FromArgb(203, 213, 225);
         }
@@ -1159,6 +1388,261 @@ namespace AtkBatteryTray {
                 }
             } else {
                 using (var br = new SolidBrush(startCol)) g.FillPath(br, path);
+            }
+        }
+
+        static readonly Dictionary<string, TextureBrush> Tiles = new Dictionary<string, TextureBrush>(StringComparer.Ordinal);
+
+        static Color Mix(Color a, Color b, float t) {
+            return Color.FromArgb((int)(a.A + (b.A - a.A) * t), (int)(a.R + (b.R - a.R) * t), (int)(a.G + (b.G - a.G) * t), (int)(a.B + (b.B - a.B) * t));
+        }
+
+        static Color[] Argb(float alpha, params uint[] values) {
+            var colors = new Color[values.Length];
+            for (int i = 0; i < values.Length; i++) colors[i] = ScaleAlpha(Color.FromArgb(unchecked((int)values[i])), alpha);
+            return colors;
+        }
+
+        static LinearGradientBrush StopsBrush(RectangleF bounds, float angle, float[] positions, Color[] colors) {
+            bounds.Inflate(1f, 1f);
+            var brush = new LinearGradientBrush(bounds, colors[0], colors[colors.Length - 1], angle);
+            brush.InterpolationColors = new ColorBlend(colors.Length) { Colors = colors, Positions = positions };
+            return brush;
+        }
+
+        static void FillStops(Graphics g, GraphicsPath path, float angle, float[] positions, Color[] colors) {
+            using (var brush = StopsBrush(path.GetBounds(), angle, positions, colors)) g.FillPath(brush, path);
+        }
+
+        static void EdgeRing(Graphics g, RectangleF r, float radius, float angle, float width, float[] positions, Color[] colors) {
+            r.Inflate(-width / 2f, -width / 2f);
+            if (r.Width <= 0f || r.Height <= 0f) return;
+            using (var path = VisualDesign.RoundRect(r.X, r.Y, r.Width, r.Height, Math.Max(0.5f, radius - width / 2f)))
+            using (var brush = StopsBrush(r, angle, positions, colors))
+            using (var pen = new Pen(brush, width)) g.DrawPath(pen, path);
+        }
+
+        static void DrawBorderGradient(Graphics g, RectangleF rect, float radius, SkinBorderGradientDto ring) {
+            if (ring == null || ring.Stops == null || ring.Stops.Count < 2 || ring.Stops.Count > 8) return;
+            var positions = new float[ring.Stops.Count];
+            var colors = new Color[positions.Length];
+            for (int i = 0; i < positions.Length; i++) {
+                if (ring.Stops[i] == null || !TryParseHex(ring.Stops[i].Color, out colors[i])) return;
+                positions[i] = ring.Stops[i].At / 100f;
+                if (i > 0 && positions[i] <= positions[i - 1]) return;
+            }
+            if (positions[0] != 0f || positions[positions.Length - 1] != 1f) return;
+            EdgeRing(g, rect, radius, ring.Angle, Math.Max(0.5f, Math.Min(4f, ring.Width)), positions, colors);
+        }
+
+        static void DrawHaze(Graphics g, SkinElementDto el, RectangleF card, float radius, RectangleF bounds) {
+            Color glow = ScaleAlpha(ResolveColor(!String.IsNullOrWhiteSpace(el.Color) ? el.Color : el.Fill, null, null, Color.Transparent), el.Opacity);
+            if (glow.A == 0 || bounds.Width < 2f || bounds.Height < 2f || card.Width < 2f || card.Height < 2f) return;
+            using (var area = VisualDesign.RoundRect(card.X, card.Y, card.Width, card.Height, radius))
+            using (var ellipse = new GraphicsPath()) {
+                ellipse.AddEllipse(bounds);
+                using (var brush = new PathGradientBrush(ellipse)) {
+                    brush.InterpolationColors = new ColorBlend(4) {
+                        Positions = new[] { 0f, 0.36f, 0.72f, 1f },
+                        Colors = new[] { Color.FromArgb(0, glow), Color.FromArgb((int)(glow.A * 0.16f), glow), Color.FromArgb((int)(glow.A * 0.56f), glow), glow }
+                    };
+                    g.FillPath(brush, area);
+                }
+            }
+        }
+
+        // Soft shade along the inside edge, built from stacked strokes; the 2x supersampling smooths the steps.
+        static void InnerShade(Graphics g, GraphicsPath path, float dx, float dy, float blur, Color shade) {
+            if (shade.A == 0) return;
+            const int Steps = 6;
+            var saved = g.Save();
+            try {
+                g.SetClip(path, CombineMode.Intersect);
+                using (var edge = (GraphicsPath)path.Clone())
+                using (var move = new Matrix()) {
+                    move.Translate(dx, dy);
+                    edge.Transform(move);
+                    using (var outside = new GraphicsPath(FillMode.Alternate)) {
+                        outside.AddRectangle(RectangleF.Inflate(path.GetBounds(), 16f, 16f));
+                        outside.AddPath(edge, false);
+                        using (var brush = new SolidBrush(ScaleAlpha(shade, 0.7f))) g.FillPath(brush, outside);
+                    }
+                    for (int i = 1; i <= Steps; i++) {
+                        using (var pen = new Pen(ScaleAlpha(shade, 0.6f / Steps), Math.Max(0.4f, blur * 2f * i / Steps))) g.DrawPath(pen, edge);
+                    }
+                }
+            } finally { g.Restore(saved); }
+        }
+
+        static void DrawRecess(Graphics g, SkinElementDto el, RectangleF rect, float radius, float alphaMul, bool day) {
+            if (el.InnerShadow != null) {
+                Color shade;
+                if (!TryParseHex(el.InnerShadow.Color, out shade)) shade = Argb(1f, day ? 0x40303C4Cu : 0xB3000000u)[0];
+                using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius)) {
+                    InnerShade(g, path, Math.Max(-12f, Math.Min(12f, el.InnerShadow.Dx)), Math.Max(-12f, Math.Min(12f, el.InnerShadow.Dy)), Math.Max(0f, Math.Min(12f, el.InnerShadow.Blur)), ScaleAlpha(shade, alphaMul));
+                }
+            }
+            if (el.Lip && alphaMul > 0.9f) {
+                EdgeRing(g, RectangleF.Inflate(rect, 0.8f, 0.8f), radius + 0.8f, 90f, 0.8f, new[] { 0f, 0.5f, 1f },
+                    day ? Argb(1f, 0x382A2620, 0x142A2620, 0xF2FFFFFF) : Argb(1f, 0x80000000, 0x30000000, 0x40FFFFFF));
+            }
+        }
+
+        // Mirrors SkinRenderer.DrawTubeBar in the plugin.
+        static void DrawTubeBar(Graphics g, SkinElementDto el, RectangleF rect, float ratio, Color lo, Color hi, Color track, float alphaMul, bool day) {
+            string dir = (el.Direction ?? "ltr").Trim().ToLowerInvariant();
+            bool vertical = dir == "btt";
+            float across = vertical ? 0f : 90f;
+            float thickness = vertical ? rect.Width : rect.Height;
+            float rad = Math.Min(el.CornerRadius > 0f ? el.CornerRadius : thickness / 2f, Math.Min(rect.Width, rect.Height) / 2f);
+            using (var cavity = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, rad)) {
+                FillStops(g, cavity, across, new[] { 0f, 0.48f, 1f }, day ? Argb(alphaMul, 0xFFC7D1DB, 0xFFE6ECF2, 0xFFD3DCE5) : Argb(alphaMul, 0xFF050607, 0xFF121417, 0xFF1E2125));
+                if (!String.IsNullOrWhiteSpace(el.TrackColor)) using (var brush = new SolidBrush(track)) g.FillPath(brush, cavity);
+                InnerShade(g, cavity, vertical ? 1.5f : 0f, vertical ? 0f : 1.5f, Math.Min(3f, thickness * 0.35f), Argb(alphaMul, day ? 0x59304058u : 0xD9000000u)[0]);
+            }
+            float inset = Math.Min(1.2f, thickness * 0.16f);
+            var bore = RectangleF.Inflate(rect, -inset, -inset);
+            float boreThickness = vertical ? bore.Width : bore.Height, length = vertical ? bore.Height : bore.Width;
+            if (ratio > 0.005f && length > 1f && boreThickness > 0.5f) {
+                float filled = Math.Min(length, Math.Max(boreThickness, length * ratio));
+                RectangleF fluid = vertical ? new RectangleF(bore.X, bore.Bottom - filled, bore.Width, filled)
+                    : dir == "rtl" ? new RectangleF(bore.Right - filled, bore.Y, filled, bore.Height)
+                    : new RectangleF(bore.X, bore.Y, filled, bore.Height);
+                using (var path = VisualDesign.RoundRect(fluid.X, fluid.Y, fluid.Width, fluid.Height, Math.Min(Math.Max(0f, rad - inset), Math.Min(fluid.Width, fluid.Height) / 2f))) {
+                    FillStops(g, path, vertical ? 270f : dir == "rtl" ? 180f : 0f, new[] { 0f, 1f }, new[] { lo, hi });
+                    FillStops(g, path, across, new[] { 0f, 0.42f, 0.5f, 1f }, Argb(lo.A / 255f, 0x8CFFFFFF, 0x1FFFFFFF, 0x00FFFFFF, 0x33000000));
+                }
+                if (ratio >= 0.15f && filled < length - 1f && boreThickness >= 4f) {
+                    float r = boreThickness * 0.32f, back = boreThickness * 0.5f;
+                    float cx = vertical ? fluid.X + fluid.Width / 2f : dir == "rtl" ? fluid.X + back : fluid.Right - back;
+                    float cy = vertical ? fluid.Y + back : fluid.Y + fluid.Height / 2f;
+                    using (var pen = new Pen(Argb(alphaMul, 0xBEEBFFF5)[0], 1.1f)) g.DrawArc(pen, cx - r, cy - r, r * 2f, r * 2f, vertical ? 200f : dir == "rtl" ? 110f : -70f, 140f);
+                }
+            }
+            EdgeRing(g, rect, rad, 90f, 0.8f, new[] { 0f, 0.5f, 1f }, day ? Argb(alphaMul, 0x1F304058, 0x33FFFFFF, 0xFFFFFFFF) : Argb(alphaMul, 0x00FFFFFF, 0x0FFFFFFF, 0x40FFFFFF));
+        }
+
+        // On a narrow card the right-hand header badge would cover the title, so it is dropped, as in the plugin.
+        static bool[] ResolveHeaderCollisions(List<SkinElementDto> elements, SizeF size, PreviewDeviceData first) {
+            var skip = new bool[elements.Count];
+            for (int i = 0; i < elements.Count; i++) {
+                if (!IsRightAnchored(elements[i])) continue;
+                var right = ResolveElementRect(elements[i], 0f, 0f, size, true);
+                foreach (var other in elements) {
+                    if (other == null || IsRightAnchored(other) || !MatchesCondition(other.VisibleWhen, first, 0)) continue;
+                    string type = (other.Type ?? "").ToLowerInvariant();
+                    if (type == "brackets" || type == "line" || type == "haze") continue;
+                    var left = ResolveElementRect(other, 0f, 0f, size, true);
+                    if (Math.Min(right.Bottom, left.Bottom) - Math.Max(right.Top, left.Top) <= 2f) continue;
+                    float edge = type == "text" ? left.X + Math.Min(left.Width, 56f) : left.Right;
+                    if (right.Left < edge + 6f) skip[i] = true;
+                }
+            }
+            return skip;
+        }
+
+        static bool IsRightAnchored(SkinElementDto el) {
+            return el != null && (el.Anchor ?? "").EndsWith("Right", StringComparison.OrdinalIgnoreCase) && !String.Equals(el.Type, "haze", StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Tiles are small, shared under CacheGate, and live until ClearCache.
+        static void DrawTexture(Graphics g, GraphicsPath path, SkinCanvasDto canvas, bool day) {
+            string kind = (canvas.Texture ?? "none").Trim().ToLowerInvariant();
+            int alpha = Math.Max(0, Math.Min(165, (int)(canvas.TextureOpacity * 255f)));
+            if (kind == "none" || kind.Length == 0 || alpha < 2) return;
+            lock (CacheGate) {
+                string key = kind + "|" + alpha.ToString(CultureInfo.InvariantCulture) + (day ? "|L" : "|D");
+                TextureBrush brush;
+                if (!Tiles.TryGetValue(key, out brush)) {
+                    using (var tile = BuildTile(kind, alpha, day)) {
+                        if (tile == null) return;
+                        brush = new TextureBrush(tile, WrapMode.Tile);
+                    }
+                    Tiles[key] = brush;
+                }
+                g.FillPath(brush, path);
+            }
+        }
+
+        static Bitmap BuildTile(string kind, int alpha, bool day) {
+            int w = kind == "carbon" ? 16 : kind == "acousticmesh" ? 12 : kind == "splitflap" ? 32 : 128;
+            int h = kind == "splitflap" ? 16 : w;
+            if (w == 128 && kind != "noise" && kind != "ceramic" && kind != "brushedmetal") return null;
+            var tile = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
+            using (var g = Graphics.FromImage(tile))
+            using (var white = new SolidBrush(Color.FromArgb(alpha / 2, Color.White)))
+            using (var black = new SolidBrush(Color.FromArgb(Math.Min(150, alpha), Color.Black))) {
+                if (kind == "carbon") {
+                    for (int y = 0; y < 16; y += 4) for (int x = 0; x < 16; x += 8) {
+                        g.FillRectangle(white, (x + y % 8) % 16, y, 4, 2);
+                        g.FillRectangle(black, (x + y % 8 + 4) % 16, y + 2, 4, 2);
+                    }
+                } else if (kind == "splitflap") {
+                    g.FillRectangle(black, 0, 7, 32, 1);
+                    g.FillRectangle(white, 0, 8, 32, 1);
+                } else if (kind == "acousticmesh") {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    using (var dot = new SolidBrush(day ? Color.FromArgb(alpha, 55, 48, 38) : Color.FromArgb(alpha, 245, 214, 148))) {
+                        g.FillEllipse(dot, 2f, 2f, 2.2f, 2.2f);
+                        g.FillEllipse(dot, 8f, 8f, 2.2f, 2.2f);
+                    }
+                } else {
+                    uint seed = 0x9E3779B9u;
+                    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+                        if (kind != "brushedmetal" || x == 0) seed = unchecked(seed * 1664525u + 1013904223u);
+                        if (kind != "brushedmetal" && (seed >> 30) != 0) continue;
+                        int a = Math.Max(2, (int)(((seed >> 20) & 0x7F) / 127.0 * alpha * 0.7));
+                        bool bright = ((seed >> 28) & 1) != 0;
+                        tile.SetPixel(x, y, Color.FromArgb(a, bright ? Color.White : kind == "ceramic" ? Color.FromArgb(180, 165, 145) : Color.FromArgb(24, 26, 32)));
+                    }
+                }
+            }
+            return tile;
+        }
+
+        // Mirrors the plugin's canvas effects; unknown names draw nothing.
+        static void DrawCanvasEffect(Graphics g, GraphicsPath card, RectangleF rect, string effect, bool day) {
+            if (effect == "prismsweep" || effect == "holoprism") {
+                float k = effect == "holoprism" ? 1.5f : 1f;
+                FillStops(g, card, 24f, new[] { 0f, 0.18f, 0.34f, 0.5f, 1f }, new[] {
+                    Color.FromArgb(0, 56, 189, 248), Color.FromArgb((int)(20 * k), 56, 189, 248), Color.FromArgb((int)(28 * k), 167, 139, 250),
+                    Color.FromArgb((int)(16 * k), 244, 114, 182), Color.FromArgb(0, 244, 114, 182) });
+            } else if (effect == "starpetals") {
+                float[,] spots = { { rect.Right - 137f, rect.Top + 16f, 3f }, { rect.Right - 143f, rect.Top + 25f, 1.8f }, { rect.Right - 6f, rect.Top + 40f, 1.8f }, { rect.Left + 6f, rect.Bottom - 30f, 2f } };
+                using (var petal = new SolidBrush(day ? Color.FromArgb(120, 219, 39, 119) : Color.FromArgb(140, 251, 207, 232)))
+                using (var star = new SolidBrush(day ? Color.FromArgb(150, 202, 138, 4) : Color.FromArgb(170, 254, 240, 138))) {
+                    for (int i = 0; i < 4; i++) {
+                        float x = spots[i, 0], y = spots[i, 1], s = spots[i, 2];
+                        g.FillEllipse(i % 2 == 0 ? petal : star, x - s, y - s * 0.42f, s * 2f, s * 0.84f);
+                        g.FillEllipse(i % 2 == 0 ? petal : star, x - s * 0.42f, y - s, s * 0.84f, s * 2f);
+                    }
+                }
+            } else if (effect == "hudreticle") {
+                using (var pen = new Pen(day ? Color.FromArgb(120, 15, 23, 42) : Color.FromArgb(130, 226, 232, 240), 1f)) {
+                    foreach (float x in new[] { rect.Left + 7.5f, rect.Right - 7.5f }) foreach (float y in new[] { rect.Top + 46.5f, rect.Bottom - 25.5f }) {
+                        g.DrawLine(pen, x - 2.5f, y, x + 2.5f, y);
+                        g.DrawLine(pen, x, y - 2.5f, x, y + 2.5f);
+                    }
+                }
+            } else if (effect == "champagnegold" || effect == "acousticwave") {
+                using (var pen = new Pen(day ? Color.FromArgb(120, 122, 78, 12) : Color.FromArgb(80, 245, 208, 138), 1f)) {
+                    if (effect == "champagnegold") {
+                        for (float x = rect.Left + 18f; x < rect.Right - 18f; x += 8f) g.DrawLine(pen, x, rect.Top + 3f, x, rect.Top + ((int)x % 24 == 0 ? 7f : 5f));
+                    } else {
+                        for (int i = 0; i < 14; i++) g.DrawLine(pen, rect.Left + 18f + i * 6f, rect.Bottom - 11f - (float)Math.Abs(Math.Sin(i * 0.65)) * 5.5f, rect.Left + 18f + i * 6f, rect.Bottom - 9f);
+                    }
+                }
+            } else if (effect == "splitflaprail") {
+                using (var pen = new Pen(day ? Color.FromArgb(56, 20, 24, 30) : Color.FromArgb(120, 0, 0, 0), 1.4f)) {
+                    g.DrawLine(pen, rect.Left + 6f, rect.Top + 40f, rect.Left + 6f, rect.Bottom - 14f);
+                    g.DrawLine(pen, rect.Right - 6f, rect.Top + 40f, rect.Right - 6f, rect.Bottom - 14f);
+                }
+            } else if (effect == "neobrutalframe") {
+                var saved = g.Save();
+                try {
+                    g.SetClip(card, CombineMode.Intersect);
+                    using (var brush = new SolidBrush(Color.FromArgb(220, 250, 204, 21))) g.FillRectangle(brush, rect.Left, rect.Top, rect.Width, 4f);
+                } finally { g.Restore(saved); }
             }
         }
 

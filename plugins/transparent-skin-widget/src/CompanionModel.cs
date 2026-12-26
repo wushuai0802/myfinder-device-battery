@@ -123,7 +123,7 @@ namespace MyFinderSkinWidget {
         internal bool Connected { get { return Connection == ApiConnectionState.Connected && Snapshot != null; } }
 
         internal bool MicroAnimations {
-            get { return Snapshot == null || Snapshot.VisualPreferences == null || Snapshot.VisualPreferences.EnableMicroAnimations; }
+            get { return Snapshot == null || Snapshot.VisualPreferences == null || (Snapshot.VisualPreferences.EnableMicroAnimations && !Snapshot.VisualPreferences.ReducedMotion); }
         }
 
         internal ApiAudioState Audio { get { return Connected ? Snapshot.Audio : null; } }
