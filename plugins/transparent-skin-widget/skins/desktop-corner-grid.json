@@ -8,28 +8,32 @@
   "category": "compact",
   "tag": "经典紧凑 · 药丸网格",
   "author": "MyFinder",
-  "description": "无整体大底板，每台设备独立半透明小药丸按 2 列整齐排布；白昼冰白药丸、暗夜曜石药丸，多外设桌面更清爽。",
+  "description": "无整体底板的贴角半透磨砂药丸 2×2 网格，强化边框、$track 管轨与 $halo 描边，在花哨渐变壁纸上高清晰辨识。",
   "lightTokens": {
-    "surfaceSubtle": "#F8FAFCE0",
-    "border": "#0F172A24",
-    "textPrimary": "#0F172AFF",
+    "surfaceSubtle": "#FFFFFFD8",
+    "border": "#0F172A4C",
+    "textPrimary": "#111827FF",
     "textSecondary": "#334155FF",
-    "accent": "#0369A1FF",
-    "success": "#15803DFF",
+    "accent": "#0B5CABFF",
+    "track": "#0F172A42",
+    "halo": "#FFFFFFEB",
+    "success": "#066844FF",
     "warning": "#B45309FF",
-    "danger": "#C81E1EFF",
-    "charging": "#0F766EFF"
+    "danger": "#B42318FF",
+    "charging": "#066844FF"
   },
   "darkTokens": {
-    "surfaceSubtle": "#0F172AD0",
-    "border": "#F8FAFC30",
+    "surfaceSubtle": "#0F172AD4",
+    "border": "#FFFFFF52",
     "textPrimary": "#F8FAFCFF",
     "textSecondary": "#CBD5E1FF",
     "accent": "#7DD3FCFF",
-    "success": "#34D399FF",
+    "track": "#FFFFFF46",
+    "halo": "#020617E0",
+    "success": "#5EE7ADFF",
     "warning": "#FBBF24FF",
-    "danger": "#FB7185FF",
-    "charging": "#38BDF8FF"
+    "danger": "#FCA5A5FF",
+    "charging": "#5EE7ADFF"
   },
   "canvas": {
     "padding": 6,
@@ -42,7 +46,7 @@
   "layout": {
     "mode": "grid",
     "columns": 2,
-    "itemWidth": 132,
+    "itemWidth": 134,
     "itemHeight": 34,
     "gap": 8,
     "maxDevices": 6,
@@ -53,11 +57,11 @@
       "type": "pill",
       "x": 0,
       "y": 0,
-      "width": 132,
+      "width": 134,
       "height": 34,
       "fill": "$surfaceSubtle",
       "stroke": "$border",
-      "strokeWidth": 1.0
+      "strokeWidth": 1.1
     },
     {
       "type": "icon",
@@ -66,18 +70,18 @@
       "y": 9,
       "width": 16,
       "height": 16,
-      "color": "auto"
+      "color": "$accent"
     },
     {
       "type": "text",
       "x": 30,
-      "y": 4,
-      "width": 44,
+      "y": 3,
+      "width": 46,
       "height": 14,
-      "text": "{kindLabel}",
+      "text": "{shortName}",
       "fontFamily": "Segoe UI",
-      "fontSize": 10.5,
-      "bold": false,
+      "fontSize": 9.5,
+      "bold": true,
       "align": "left",
       "color": "$textSecondary"
     },
@@ -88,35 +92,37 @@
       "width": 42,
       "height": 7,
       "cornerRadius": 3.5,
-      "fill": "auto",
+      "trackColor": "$track",
+      "fill": "$accent",
+      "chargingColor": "$charging",
+      "lowColor": "$danger",
       "barStyle": "tube"
     },
     {
       "type": "text",
-      "x": 72,
+      "x": 74,
       "y": 5,
       "width": 42,
       "height": 24,
       "text": "{percentText}",
-      "fontFamily": "Segoe UI",
-      "fontSize": 13,
+      "fontFamily": "Consolas",
+      "fontSize": 12.5,
       "bold": true,
       "align": "right",
       "color": "$textPrimary",
       "colorStops": [
-        {
-          "at": 15,
-          "color": "$danger"
-        }
-      ]
+        { "at": 15, "color": "$danger" }
+      ],
+      "haloColor": "$halo",
+      "haloWidth": 0.8
     },
     {
       "type": "icon",
       "icon": "bolt",
-      "x": 115,
+      "x": 117,
       "y": 11,
-      "width": 12,
-      "height": 12,
+      "width": 11,
+      "height": 11,
       "color": "$charging",
       "visibleWhen": "charging"
     }

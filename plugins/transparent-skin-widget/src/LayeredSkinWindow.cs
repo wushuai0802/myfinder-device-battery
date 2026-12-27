@@ -655,6 +655,7 @@ namespace MyFinderSkinWidget {
                     SyncClickThroughStyle();
                     RenderNow();
                 }
+                SyncWatchTimer();
                 return;
             }
             bool menuOpen = contextMenu != null && contextMenu.Visible;
@@ -666,11 +667,14 @@ namespace MyFinderSkinWidget {
             } else {
                 SyncClickThroughStyle();
             }
+            SyncWatchTimer();
         }
 
         void SyncWatchTimer() {
             if (disposed || IsDisposed) return;
-            bool shouldRun = Visible && configuredClickThrough && !dragging;
+            bool menuOpen = contextMenu != null && contextMenu.Visible;
+            // Keep 0% idle CPU while resting in click-through mode; only run the 50ms watcher during active temporary unlock or menu interaction.
+            bool shouldRun = Visible && configuredClickThrough && !dragging && (tempUnlockActive || menuOpen);
             if (shouldRun) {
                 if (!unlockWatchTimer.Enabled) unlockWatchTimer.Start();
             } else {

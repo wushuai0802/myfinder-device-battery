@@ -129,6 +129,16 @@ static partial class SkinWidgetTests {
         PluginSettings.SaveAtomic(path, loaded);
         loaded = PluginSettings.Load(path);
         Check(loaded.Companions[3].Enabled && loaded.Companions[3].Character == 1 && loaded.Companions[3].AnchorXRatio == 0.25, "form switch, position and character persist");
+
+        // P7 6-character support (0..5 preserved, out-of-range clamped safely to 0)
+        for (int ch = 0; ch <= 5; ch++) {
+            var norm = CompanionSettings.NormalizeList(new List<CompanionSettings> { new CompanionSettings { Id = CompanionIds.Pixel, Character = ch } });
+            Check(CompanionSettings.Find(norm, CompanionIds.Pixel).Character == ch, "CompanionSettings.NormalizeList preserves character " + ch);
+        }
+        foreach (int badCh in new[] { -1, 6, 77 }) {
+            var norm = CompanionSettings.NormalizeList(new List<CompanionSettings> { new CompanionSettings { Id = CompanionIds.Pixel, Character = badCh } });
+            Check(CompanionSettings.Find(norm, CompanionIds.Pixel).Character == 0, "CompanionSettings.NormalizeList resets out-of-range character " + badCh + " to 0");
+        }
     }
 
     // Every variant of every form, in both tones: distinct, inside its window, and on one cached chassis.
@@ -208,6 +218,13 @@ static partial class SkinWidgetTests {
         }
 
         Check(FlipClockRenderer.VuAngle(null) == -FlipClockRenderer.VuSweep && FlipClockRenderer.VuAngle(50) == 0f && FlipClockRenderer.VuAngle(250) == FlipClockRenderer.VuSweep, "VU needle angle is linear and clamped");
+        Size flipTrialSize = FlipClockRenderer.Measure(2);
+        RectangleF flipChassis = FlipClockRenderer.ChassisBounds(2);
+        RectangleF flipWatermark = CompanionPaint.WatermarkRect(flipTrialSize);
+        Check(flipTrialSize.Height == 222 + FlipClockRenderer.TrialClearancePx
+            && flipWatermark.Top >= flipChassis.Bottom
+            && !flipWatermark.IntersectsWith(flipChassis),
+            "FlipClock reserves +22px bottom clearance so trial watermark never overlaps chassis (" + flipChassis.Bottom + " vs " + flipWatermark.Top + ")");
         int? max, average; bool charging;
         CompanionState("free", 80, true).GetOnlineLevels(out max, out average, out charging);
         Check(max == 80 && average == 60 && charging && CompanionState("free").Primary.Id == "m", "VU meter reports max/average and the mouse is the primary device");
@@ -542,7 +559,9 @@ static partial class SkinWidgetTests {
         Check(ConsoleRenderer.HitTest(new PointF(40, 30), 0) == ConsoleRegion.OutputMute && ConsoleRenderer.HitTest(new PointF(120, 30), 0) == ConsoleRegion.MicMute
             && ConsoleRenderer.HitTest(new PointF(60, 60), 2) == ConsoleRegion.MicMute && ConsoleRenderer.HitTest(new PointF(266, 36), 2) == ConsoleRegion.OutputMute
             && ConsoleRenderer.HitTest(new PointF(200, 80), 2) == ConsoleRegion.Fader && ConsoleRenderer.HitTest(new PointF(200, 80), 0) == ConsoleRegion.None, "console hit regions match each variant");
+        Check(ConsoleRenderer.DetentStep == 1, "P6 ConsoleRenderer.DetentStep uses 1% precision");
         Check(ConsoleRenderer.VolumeAt(-50, 2) == 0 && ConsoleRenderer.VolumeAt(999, 2) == 100 && ConsoleRenderer.VolumeAt(203, 2) % ConsoleRenderer.DetentStep == 0, "fader clamps and snaps to detents");
+        Check(ConsoleRenderer.StepVolumeByWheel(50, 120) == 51 && ConsoleRenderer.StepVolumeByWheel(50, -120) == 49 && ConsoleRenderer.StepVolumeByWheel(0, -120) == 0 && ConsoleRenderer.StepVolumeByWheel(100, 120) == 100, "wheel step adjusts volume by 1% within 0..100");
 
         using (var console = new AcousticConsoleWindow(null, new CompanionSettings { Id = CompanionIds.AcousticConsole, AnchorXRatio = 0.5, AnchorYRatio = 0.5 })) {
             var actions = new List<string>();

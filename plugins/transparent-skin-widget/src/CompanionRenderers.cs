@@ -160,8 +160,15 @@ namespace MyFinderSkinWidget {
         static readonly float[] FlapX = { 20, 84, 0, 168, 232 };
         static readonly float[] PinX = { 19, 82, 145, 167, 230, 293 };
 
+        internal const int TrialClearancePx = 22;
+
+        internal static RectangleF ChassisBounds(int variantRank) {
+            return variantRank >= 2 ? WideBody : Body;
+        }
+
         internal static Size Measure(int variantRank) {
-            return variantRank >= 2 ? new Size(316, 222) : new Size(248, 116);
+            // Reserve +22px bottom clearance on the trial-eligible wide clock so the trial watermark never overlaps the chassis.
+            return variantRank >= 2 ? new Size(316, 222 + TrialClearancePx) : new Size(248, 116);
         }
 
         internal static string TimeText(DateTime local) {
@@ -809,7 +816,7 @@ namespace MyFinderSkinWidget {
 
     // Shared geometry so painting and hit-testing can never disagree.
     internal static class ConsoleRenderer {
-        internal const int DetentStep = 5;
+        internal const int DetentStep = 1;
 
         internal static Size Measure(int variantRank) {
             return variantRank >= 2 ? new Size(304, 142) : new Size(232, 72);
@@ -848,6 +855,13 @@ namespace MyFinderSkinWidget {
         internal static int VolumeAt(float x, int variantRank) {
             int volume;
             return TryVolumeAt(x, variantRank, out volume) ? volume : 0;
+        }
+
+        internal static int StepVolumeByWheel(int currentVolume, int wheelDelta) {
+            int clamped = Math.Max(0, Math.Min(100, currentVolume));
+            if (wheelDelta == 0) return clamped;
+            int step = wheelDelta > 0 ? DetentStep : -DetentStep;
+            return Math.Max(0, Math.Min(100, clamped + step));
         }
 
         internal static void Paint(Graphics g, SizeF size, CompanionViewState state, int variantRank, int? previewVolume, ConsoleRegion pressed, bool audioDenied = false) {

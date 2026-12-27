@@ -8,45 +8,51 @@
   "category": "compact",
   "tag": "经典紧凑 · 竖条",
   "author": "MyFinder",
-  "description": "轻透明玻璃卡片竖排展示设备名称、玻璃管电量条与百分比，白昼浅雾、暗夜石墨，适合屏幕角落常驻。",
+  "description": "紧凑竖排透明电量条：高可见度 $track 玻璃管底轨与强对比 $halo 文本描边，复杂壁纸与屏幕角落常驻依然清晰。",
   "lightTokens": {
-    "surface": "#F7F9FBE6",
-    "surfaceElevated": "#EBF0F5E6",
-    "border": "#33415530",
+    "surface": "#FAFCFFE4",
+    "surfaceElevated": "#EDF3FAE6",
+    "border": "#0F172A48",
     "textPrimary": "#111827FF",
     "textSecondary": "#334155FF",
-    "accent": "#0369A1FF",
-    "glassHighlight": "#FFFFFFF0",
-    "glassInnerRim": "#FFFFFF66",
+    "accent": "#0B5CABFF",
+    "track": "#0F172A42",
+    "halo": "#FFFFFFEC",
+    "glassHighlight": "#FFFFFFF2",
+    "glassInnerRim": "#FFFFFF6C",
     "success": "#15803DFF",
     "warning": "#B45309FF",
     "danger": "#B41B1BFF",
-    "charging": "#0C655EFF"
+    "charging": "#0A7C55FF"
   },
   "darkTokens": {
-    "surface": "#111827D2",
-    "surfaceElevated": "#0C111BD8",
-    "border": "#E2E8F030",
+    "surface": "#0F1724D0",
+    "surfaceElevated": "#0B111CD8",
+    "border": "#FFFFFF46",
     "textPrimary": "#F8FAFCFF",
     "textSecondary": "#CBD5E1FF",
     "accent": "#7DD3FCFF",
-    "glassHighlight": "#FFFFFF2E",
-    "glassInnerRim": "#FFFFFF12",
+    "track": "#FFFFFF42",
+    "halo": "#020617DC",
+    "glassHighlight": "#FFFFFF34",
+    "glassInnerRim": "#FFFFFF16",
     "success": "#34D399FF",
     "warning": "#FBBF24FF",
-    "danger": "#FB91A0FF",
-    "charging": "#38BDF8FF"
+    "danger": "#EF4444FF",
+    "charging": "#34D399FF"
   },
   "canvas": {
     "padding": 12,
-    "cornerRadius": 14,
+    "cornerRadius": 12,
     "background": "$surface",
+    "backgroundEnd": "$surfaceElevated",
     "borderColor": "$border",
     "borderWidth": 1.0,
-    "shadowOpacity": 35,
+    "shadowOpacity": 34,
     "innerHighlightColor": "$glassHighlight",
     "innerRimColor": "$glassInnerRim",
-    "backgroundEnd": "$surfaceElevated"
+    "texture": "none",
+    "textureOpacity": 0.0
   },
   "layout": {
     "mode": "vertical",
@@ -77,7 +83,9 @@
       "fontSize": 12,
       "bold": true,
       "align": "left",
-      "color": "$textPrimary"
+      "color": "$textPrimary",
+      "haloColor": "$halo",
+      "haloWidth": 0.9
     },
     {
       "type": "text",
@@ -86,17 +94,16 @@
       "width": 56,
       "height": 18,
       "text": "{chargingIcon}{percentText}",
-      "fontFamily": "Segoe UI",
+      "fontFamily": "Consolas",
       "fontSize": 12,
       "bold": true,
       "align": "right",
       "color": "$textPrimary",
       "colorStops": [
-        {
-          "at": 15,
-          "color": "$danger"
-        }
-      ]
+        { "at": 15, "color": "$danger" }
+      ],
+      "haloColor": "$halo",
+      "haloWidth": 0.9
     },
     {
       "type": "bar",
@@ -105,6 +112,7 @@
       "width": 212,
       "height": 9,
       "cornerRadius": 4.5,
+      "trackColor": "$track",
       "fill": "auto",
       "chargingColor": "$charging",
       "lowColor": "$danger",
