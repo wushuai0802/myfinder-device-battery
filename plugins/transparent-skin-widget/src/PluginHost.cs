@@ -332,6 +332,7 @@ namespace MyFinderSkinWidget {
             airPopWindow = new AirPopWindow { AppearanceSource = ResolveAppearance };
             companions = new CompanionHost(menu, delegate { return apiClient; }, MarshalToUiThread, ResolveAppearance);
             PluginContextMenu.DarkSource = delegate { return ResolveAppearance().Dark; };
+            PluginContextMenu.ThemeKeySource = delegate { return ResolveAppearance().Theme; };
             companions.ConfigChanged += SaveSettingsSafe;
             window.PositionCommitted += OnPositionCommitted;
             window.RescueRequested += OnRescueRequested;
@@ -1206,6 +1207,7 @@ namespace MyFinderSkinWidget {
                 settingsDebounceTimer.Dispose();
                 ticketExpiryTimer.Dispose();
                 PluginContextMenu.DarkSource = null;
+            PluginContextMenu.ThemeKeySource = null;
                 if (settingsWatcher != null) {
                     settingsWatcher.EnableRaisingEvents = false;
                     settingsWatcher.Dispose();

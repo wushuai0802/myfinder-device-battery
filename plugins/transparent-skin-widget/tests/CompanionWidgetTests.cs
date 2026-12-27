@@ -606,12 +606,28 @@ static partial class SkinWidgetTests {
             console.AllowClose();
         }
         using (var pixel = new PixelCompanionWindow(null, new CompanionSettings { Id = CompanionIds.Pixel })) {
+            // v2.3 P7 roster: 0 slime, 1 panda, 2 crab free; 3 dino supporter; 4 felikit coffee; 5 drakling founder.
+            pixel.UpdateState(CompanionState("free"));
+            var seen = new List<int>();
+            for (int i = 0; i < 4; i++) { pixel.ToggleCharacter(); seen.Add(pixel.Config.Character); }
+            Check(String.Join(",", seen.ConvertAll(delegate(int c) { return c.ToString(); }).ToArray()) == "1,2,0,1", "free click cycles the three free characters (" + String.Join(",", seen.ConvertAll(delegate(int c) { return c.ToString(); }).ToArray()) + ")");
+            pixel.Config.Character = 0;
             pixel.UpdateState(CompanionState("supporter"));
-            pixel.ToggleCharacter();
-            Check(pixel.Config.Character == 0, "character switching is locked below founder");
+            seen.Clear();
+            for (int i = 0; i < 4; i++) { pixel.ToggleCharacter(); seen.Add(pixel.Config.Character); }
+            Check(String.Join(",", seen.ConvertAll(delegate(int c) { return c.ToString(); }).ToArray()) == "1,2,3,0", "supporter unlocks the dino and nothing above it");
+            pixel.Config.Character = 0;
             pixel.UpdateState(CompanionState("founder"));
             pixel.ToggleCharacter();
             Check(pixel.Config.Character == 1, "founder click toggles the character");
+            seen.Clear();
+            for (int i = 0; i < 5; i++) { pixel.ToggleCharacter(); seen.Add(pixel.Config.Character); }
+            Check(String.Join(",", seen.ConvertAll(delegate(int c) { return c.ToString(); }).ToArray()) == "2,3,4,5,0", "founder cycles all six characters");
+            pixel.Config.Character = 5;
+            pixel.UpdateState(CompanionState("coffee"));
+            Check(pixel.EffectiveCharacter == 0 && pixel.Config.Character == 5, "a saved founder character shows the slime after a downgrade without being forgotten");
+            pixel.UpdateState(CompanionState("trial"));
+            Check(pixel.EffectiveCharacter == 5, "a trial previews the whole roster");
         }
 
         Check(LocalApiClient.BuildAudioActionBody("set_volume", 101) == null && LocalApiClient.BuildAudioActionBody("set_volume", null) == null && LocalApiClient.BuildAudioActionBody("shutdown", null) == null, "client refuses to send unknown or out-of-range actions");
@@ -766,5 +782,421 @@ static partial class SkinWidgetTests {
             imgListener.Stop();
             if (Directory.Exists(staleImgDir)) Directory.Delete(staleImgDir, true);
         }
+    }
+
+    static string uiV2Dir;
+
+    static int CountDifferences(Bitmap a, Bitmap b) {
+        if (a.Size != b.Size) return Int32.MaxValue;
+        int diff = 0;
+        for (int y = 0; y < a.Height; y += 2)
+            for (int x = 0; x < a.Width; x += 2)
+                if (a.GetPixel(x, y) != b.GetPixel(x, y)) diff++;
+        return diff;
+    }
+
+    static ApiSnapshot SwitchSnapshot(string tier, string activeOutput, bool pending) {
+        var snap = CompanionSnapshot(tier, 60, false, true);
+        snap.ContractVersion = 6;
+        snap.Capabilities = new[] { "output_toggle" };
+        snap.AudioControlAuthorized = true;
+        snap.Audio.SpeakerAvailable = true;
+        snap.Audio.HeadsetAvailable = true;
+        snap.Audio.ActiveOutput = activeOutput;
+        snap.Audio.SwitchPending = pending;
+        return snap;
+    }
+
+    static void ClickLogical(Form window, float dpi, PointF p) {
+        IntPtr pos = new IntPtr(((int)(p.Y * dpi) << 16) | ((int)(p.X * dpi) & 0xFFFF));
+        SendMessage(window.Handle, 0x0201, new IntPtr(1), pos);
+        SendMessage(window.Handle, 0x0202, IntPtr.Zero, pos);
+    }
+
+    static void Wheel(Form window, int delta) {
+        SendMessage(window.Handle, 0x020A, new IntPtr((delta & 0xFFFF) << 16), IntPtr.Zero);
+    }
+
+    static PointF Center(RectangleF r) { return new PointF(r.X + r.Width / 2f, r.Y + r.Height / 2f); }
+
+    static void SharedUiFoundationWiring() {
+        // 1. ThemeTokens6: the six frozen themes, legacy migration, donor gate and day/night parity.
+        var snap = CompanionSnapshot("free", 60, false, true);
+        snap.VisualPreferences.ThemeStyle = "retro";
+        Check(PluginThemeResolver.ResolveThemeKey(snap, ApiConnectionState.Connected) == "retro", "a connected main app's theme is mirrored as reported");
+        snap.VisualPreferences.ThemeStyle = "amber";
+        Check(PluginThemeResolver.ResolveThemeKey(snap, ApiConnectionState.Connected) == "leica", "legacy amber migrates to leica via ThemeTokens6");
+        snap.VisualPreferences.ThemeStyle = "";
+        string prevOffline = PluginThemeResolver.OfflineThemeStyleOverrideForTest;
+        try {
+            PluginThemeResolver.OfflineThemeStyleOverrideForTest = "retro";
+            Check(PluginThemeResolver.ResolveThemeKey(snap, ApiConnectionState.Offline) == "nordic", "the settings file alone never unlocks a donor theme");
+            var paid = CompanionSnapshot("supporter", 60, false, true);
+            paid.VisualPreferences.ThemeStyle = "";
+            Check(PluginThemeResolver.ResolveThemeKey(paid, ApiConnectionState.Connected) == "retro", "a verified in-memory ticket unlocks the stored donor theme");
+            PluginThemeResolver.OfflineThemeStyleOverrideForTest = "mist";
+            Check(PluginThemeResolver.ResolveThemeKey(snap, ApiConnectionState.Offline) == "mica", "legacy mist migrates to mica");
+            PluginThemeResolver.OfflineThemeStyleOverrideForTest = "graphite";
+            Check(PluginThemeResolver.ResolveThemeKey(snap, ApiConnectionState.Offline) == "nordic", "legacy graphite migrates to nordic");
+        } finally {
+            PluginThemeResolver.OfflineThemeStyleOverrideForTest = prevOffline;
+        }
+        Check(!new PluginAppearance(true, false, "nordic").SameAs(new PluginAppearance(true, false, "retro"))
+            && new PluginAppearance(true, false, "nordic").SameAs(new PluginAppearance(true, false, null)), "appearance changes with the normalized theme key");
+        foreach (string key in MyFinder.SharedUi.ThemeTokens6.Keys) {
+            var day = PluginContextMenu.PaletteFor(key, false);
+            var night = PluginContextMenu.PaletteFor(key, true);
+            Check(day.Card.A == 255 && night.Card.A == 255
+                && MyFinder.SharedUi.ThemeTokens6.MeetsAa(day.Foreground, day.Card) && MyFinder.SharedUi.ThemeTokens6.MeetsAa(night.Foreground, night.Card)
+                && MyFinder.SharedUi.ThemeTokens6.ContrastRatio(day.Border, day.Card) >= 1.2 && MyFinder.SharedUi.ThemeTokens6.ContrastRatio(night.Border, night.Card) >= 1.2
+                && MyFinder.SharedUi.ThemeTokens6.RelativeLuminance(day.Card) > MyFinder.SharedUi.ThemeTokens6.RelativeLuminance(night.Card),
+                key + " menu palette is opaque, AA-legible, edged and keeps day/night parity");
+        }
+        var prevSource = PluginContextMenu.ThemeKeySource;
+        var prevDark = PluginContextMenu.DarkOverrideForTest;
+        var prevStyle = PluginContextMenu.StyleOverrideForTest;
+        try {
+            PluginContextMenu.StyleOverrideForTest = null;
+            PluginContextMenu.DarkOverrideForTest = false;
+            PluginContextMenu.ThemeKeySource = delegate { return "nothing"; };
+            bool d, large;
+            var pal = PluginContextMenu.ResolvePalette(out d, out large);
+            Check(SystemInformation.HighContrast || pal.Card.ToArgb() == PluginContextMenu.PaletteFor("nothing", false).Card.ToArgb(), "the menu follows the plugin's resolved theme");
+        } finally {
+            PluginContextMenu.ThemeKeySource = prevSource;
+            PluginContextMenu.DarkOverrideForTest = prevDark;
+            PluginContextMenu.StyleOverrideForTest = prevStyle;
+        }
+
+        // 2. NoActivateMenuHost: D2 placement and outside-click watcher routing.
+        var screen = new Rectangle(0, 0, 1920, 1080);
+        var work = new Rectangle(0, 0, 1920, 1040);
+        var menuSize = new Size(220, 300);
+        Point at = PluginContextMenu.ComputeShowPoint(new Point(600, 12), menuSize, screen, work, 40);
+        Check(at.X == 600 && at.Y >= 44, "a menu opens below the host's safe top inset (bar.Bottom + 4 px): " + at);
+        at = PluginContextMenu.ComputeShowPoint(new Point(600, 12), menuSize, screen, work, 0);
+        Check(at.Y >= 28, "a top-strip cursor pushes the menu 16 px down: " + at);
+        at = PluginContextMenu.ComputeShowPoint(new Point(1900, 1030), menuSize, screen, work, 0);
+        Check(at.X <= 1920 - 220 - 2 && at.Y <= 1040 - 300 - 4, "the menu is clamped into the work area: " + at);
+        Check(PluginContextMenu.ComputeShowPoint(new Point(600, 500), menuSize, screen, work, 40) == new Point(600, 500), "an ordinary placement is left alone");
+        var prevActivator = MyFinder.SharedUi.NoActivateMenuHost.ForegroundActivator;
+        int activations = 0;
+        try {
+            MyFinder.SharedUi.NoActivateMenuHost.ForegroundActivator = delegate(IntPtr hwnd) { activations++; };
+            using (var menu = new ContextMenuStrip()) {
+                PluginContextMenu.Apply(menu);
+                menu.Items.Add(new ToolStripMenuItem("item"));
+                Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+                PluginContextMenu.ShowFromNoActivate(menu, new Point(wa.Left + 40, wa.Top + 200), 40);
+                Application.DoEvents();
+                Check(MyFinder.SharedUi.NoActivateMenuHost.IsAttached(menu) && menu.Visible && activations == 1 && MyFinder.SharedUi.NoActivateMenuHost.ActiveWatcherCount >= 1,
+                    "no-activate menus are foregrounded once and watched for outside clicks");
+                menu.Close();
+                Application.DoEvents();
+                Check(MyFinder.SharedUi.NoActivateMenuHost.ActiveWatcherCount == 0, "closing the menu stops its outside-click watcher");
+            }
+        } finally {
+            MyFinder.SharedUi.NoActivateMenuHost.ForegroundActivator = prevActivator;
+        }
+
+        // 3. assets/ui-v2 locator: packaged layout first, repository walk second, null when absent.
+        Check(uiV2Dir != null && Directory.Exists(uiV2Dir), "assets/ui-v2 is available to the test run (" + uiV2Dir + ")");
+        string repoRoot = Path.GetFullPath(Path.Combine(uiV2Dir, Path.Combine("..", "..")));
+        if (skinsDir.StartsWith(repoRoot, StringComparison.OrdinalIgnoreCase)) {
+            Check(String.Equals(UiV2Assets.Locate(skinsDir), uiV2Dir, StringComparison.OrdinalIgnoreCase), "the dev layout walks up to the repository assets/ui-v2");
+        }
+        string fakeApp = Path.Combine(outputDir, "fake-app-" + Guid.NewGuid().ToString("N"));
+        try {
+            string fakeAssets = Path.Combine(fakeApp, Path.Combine("assets", "ui-v2"));
+            string fakePlugin = Path.Combine(fakeApp, Path.Combine("plugins", "transparent-skin-widget"));
+            Directory.CreateDirectory(fakeAssets);
+            Directory.CreateDirectory(fakePlugin);
+            Check(String.Equals(UiV2Assets.Locate(fakePlugin), Path.GetFullPath(fakeAssets), StringComparison.OrdinalIgnoreCase), "the packaged layout resolves <pluginExeDir>\\..\\..\\assets\\ui-v2 first");
+            string orphan = Path.Combine(outputDir, "orphan-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(orphan);
+            Check(UiV2Assets.Locate(orphan) == null || !UiV2Assets.Locate(orphan).StartsWith(outputDir, StringComparison.OrdinalIgnoreCase), "an unrelated folder finds no assets");
+            Directory.Delete(orphan, true);
+        } finally {
+            if (Directory.Exists(fakeApp)) Directory.Delete(fakeApp, true);
+        }
+        Check(UiV2Assets.Directory == null && ShellCatalog.Available(ShellCatalog.ConsoleFor(3)) == null, "with no folder every surface falls back to its vector renderer");
+
+        Process self = Process.GetCurrentProcess();
+        IntPtr process = self.Handle;
+        UiV2Assets.SetDirectoryOverride(uiV2Dir);
+        try {
+            // 4. Every shipped shell, sheet and badge decodes natively through ShellAssetCache (JPEG + alpha mask, PNG-8).
+            string[] stems = {
+                "p2-pop-s1-titanium-2x", "p2-pop-g1-walnut-2x", "p2-pop-g2-obsidian-2x", "p2-tws-s1-titanium-2x", "p2-tws-g1-walnut-2x", "p2-tws-g2-obsidian-2x",
+                "p4-chassis-r3-leica-2x", "p4-chassis-r1-walnut-2x", "p4-chassis-r2-obsidian-2x",
+                "p5-cardframe-s1-titanium-2x", "p5-cardframe-g1-walnut-2x", "p5-cardframe-g2-obsidian-2x",
+                "p6-console-5cav-c1-silver-2x", "p6-console-5cav-c2-walnut-2x", "p6-console-5cav-c3-obsidian-2x"
+            };
+            for (int i = 0; i < stems.Length; i++) {
+                var bmp = UiV2Assets.TryGet(stems[i]) as Bitmap;
+                Check(bmp != null && bmp.GetPixel(0, 0).A == 0 && bmp.GetPixel(bmp.Width - 1, bmp.Height - 1).A == 0 && bmp.GetPixel(bmp.Width / 2, bmp.Height / 2).A == 255,
+                    stems[i] + " composes JPEG + alpha into a transparent-cornered shell");
+            }
+            for (int tier = 1; tier <= 3; tier++) {
+                ShellSpec[] specs = { ShellCatalog.ConsoleFor(tier), ShellCatalog.ClockFor(tier), ShellCatalog.PedestalFor(tier), ShellCatalog.AirPopFor(tier, false), ShellCatalog.AirPopFor(tier, true) };
+                foreach (ShellSpec spec in specs) {
+                    Image img = UiV2Assets.TryGet(spec.Stem);
+                    bool inside = img != null && img.Width == spec.Source.Width && img.Height == spec.Source.Height;
+                    foreach (Rectangle cavity in spec.Cavities) inside &= new Rectangle(Point.Empty, spec.Source).Contains(cavity);
+                    Check(inside, spec.Stem + " matches its manifest size and every cavity lies inside it");
+                }
+                Check(UiV2Assets.TryGet(ShellCatalog.BadgeStem(tier)) != null, "B1 18 px titanium badge for tier " + tier + " decodes");
+            }
+            for (int c = 0; c <= CompanionSettings.MaxCharacterIndex; c++) {
+                Image sheet = PixelCompanionRenderer.Sheet(c);
+                Check(sheet != null && sheet.Width == 384 && sheet.Height == 256, ShellCatalog.PetIds[c] + " voxel sheet is a 6 x 4 grid of 64 px frames");
+            }
+            Check(UiV2Assets.TryGet("p6-no-such-shell") == null && UiV2Assets.CachedCount <= UiV2Assets.CacheEntries, "missing files fall back and the shell cache stays bounded (" + UiV2Assets.CachedCount + ")");
+
+            // 5. Tier -> material on P4 / P5 / P6 (supporter, coffee, founder, trial previews founder; free stays vector).
+            string[] tiers = { "free", "supporter", "coffee", "founder", "trial" };
+            int[] material = { -1, 0, 1, 2, 2 };
+            string[] clockStems = { "p4-chassis-r3-leica-2x", "p4-chassis-r1-walnut-2x", "p4-chassis-r2-obsidian-2x" };
+            string[] pedestalStems = { "p5-cardframe-s1-titanium-2x", "p5-cardframe-g1-walnut-2x", "p5-cardframe-g2-obsidian-2x" };
+            string[] consoleStems = { "p6-console-5cav-c1-silver-2x", "p6-console-5cav-c2-walnut-2x", "p6-console-5cav-c3-obsidian-2x" };
+            var shots = new List<Bitmap>();
+            try {
+                for (int t = 0; t < tiers.Length; t++) {
+                    var state = CompanionState(tiers[t]);
+                    using (var clock = (FlipClockWindow)CompanionHost.Create(null, new CompanionSettings { Id = CompanionIds.FlipClock }))
+                    using (var figurine = (FigurineWindow)CompanionHost.Create(null, new CompanionSettings { Id = CompanionIds.Figurine }))
+                    using (var console = (AcousticConsoleWindow)CompanionHost.Create(null, new CompanionSettings { Id = CompanionIds.AcousticConsole })) {
+                        clock.UtcNow = delegate { return FixedMinute; };
+                        clock.UpdateState(state);
+                        figurine.UpdateState(state);
+                        console.UpdateState(state);
+                        if (material[t] < 0) {
+                            Check(clock.Shell == null && figurine.Shell == null && console.DeskLayout.Shell == null && clock.LayoutRank == 0 && console.LayoutRank == 0, "free companions keep the vector chassis");
+                        } else {
+                            Check(clock.Shell != null && clock.Shell.Stem == clockStems[material[t]] && clock.LayoutRank == 2 && clock.Measure(clock.LayoutRank).Height == 222 + FlipClockRenderer.TrialClearancePx,
+                                tiers[t] + " flip clock wears " + clockStems[material[t]] + " with the +22 px trial clearance");
+                            Check(figurine.Shell != null && figurine.Shell.Stem == pedestalStems[material[t]], tiers[t] + " pedestal wears " + pedestalStems[material[t]]);
+                            Check(console.DeskLayout.Shell != null && console.DeskLayout.Shell.Stem == consoleStems[material[t]] && console.LayoutRank == 2, tiers[t] + " console wears " + consoleStems[material[t]]);
+                            RectangleF shellRect = FlipClockRenderer.ShellRect(clock.Shell);
+                            Check(shellRect.Bottom <= FlipClockRenderer.Measure(2).Height - FlipClockRenderer.TrialClearancePx + 0.5f, tiers[t] + " clock shell stays clear of the trial watermark band");
+                            Check(PedestalRenderer.ShellRect(figurine.Shell).Bottom <= CompanionPaint.WatermarkRect(PedestalRenderer.LogicalSize).Y, tiers[t] + " card frame stays clear of the trial watermark");
+                            ConsoleLayout desk = console.DeskLayout;
+                            ConsoleRegion[] regions = { ConsoleRegion.MicMute, ConsoleRegion.OutputMute, ConsoleRegion.OutputSwitch, ConsoleRegion.Fader };
+                            for (int a = 0; a < regions.Length; a++) {
+                                for (int b = a + 1; b < regions.Length; b++) Check(!desk.Bounds(regions[a]).IntersectsWith(desk.Bounds(regions[b])), tiers[t] + " shell cavities " + regions[a] + "/" + regions[b] + " never overlap");
+                                Check(ConsoleRenderer.HitTest(Center(desk.Bounds(regions[a])), desk, true) == regions[a], tiers[t] + " shell hit-test finds " + regions[a]);
+                            }
+                        }
+                        shots.Add(clock.RenderPreview(1f));
+                        shots.Add(figurine.RenderPreview(1f));
+                        shots.Add(console.RenderPreview(1f));
+                    }
+                }
+                Check(CountDifferences(shots[0], shots[3]) > 2000 && CountDifferences(shots[3], shots[6]) > 1000 && CountDifferences(shots[6], shots[9]) > 1000, "each paid tier's P4 chassis renders visibly different from the next");
+                Check(CountDifferences(shots[1], shots[4]) > 2000 && CountDifferences(shots[2], shots[5]) > 1000, "P5 / P6 shells replace the vector chassis");
+                int sheetW = 0, sheetH = 0;
+                for (int i = 0; i < shots.Count; i++) { sheetW = Math.Max(sheetW, shots[i].Width); sheetH = Math.Max(sheetH, shots[i].Height); }
+                using (var sheet = new Bitmap(sheetW * 3 + 40, (sheetH + 10) * tiers.Length + 10))
+                using (var g = Graphics.FromImage(sheet)) {
+                    g.Clear(Color.FromArgb(255, 92, 98, 110));
+                    for (int i = 0; i < shots.Count; i++) g.DrawImageUnscaled(shots[i], 10 + (i % 3) * (sheetW + 10), 10 + (i / 3) * (sheetH + 10));
+                    string file = Path.Combine(outputDir, "v23-shell-companions.png");
+                    sheet.Save(file, ImageFormat.Png);
+                    Check(new FileInfo(file).Length > 4096, "rendered the v2.3 shell companion showcase");
+                }
+            } finally {
+                foreach (Bitmap b in shots) b.Dispose();
+            }
+
+            // 6. P6 Mode 2 output switch and 1% wheel detents, in the shell desk and the vector desk.
+            using (var console = new AcousticConsoleWindow(null, new CompanionSettings { Id = CompanionIds.AcousticConsole, AnchorXRatio = 0.02, AnchorYRatio = 0.02 })) {
+                var actions = new List<string>();
+                console.ActionRequested += delegate(string action, int? volume) { actions.Add(action + (volume.HasValue ? ":" + volume.Value : "")); };
+                console.UpdateState(new CompanionViewState { Connection = ApiConnectionState.Connected, Snapshot = SwitchSnapshot("supporter", "speaker", false) });
+                console.ApplyOptions(false, false, 100);
+                console.Show();
+                Check(console.DeskLayout.Shell != null && console.OutputSwitchOffered && console.OutputSwitchEnabled, "a supporter desk offers the output switch in the silver shell's spare cavity");
+                ClickLogical(console, console.DpiScale, Center(console.DeskLayout.Bounds(ConsoleRegion.OutputSwitch)));
+                Wheel(console, 120);
+                Wheel(console, -120);
+                Wheel(console, -120);
+                Check(String.Join(",", actions.ToArray()) == "output_toggle,set_volume:41,set_volume:40,set_volume:39", "switch click and wheel notches map to single whitelisted actions (" + String.Join(",", actions.ToArray()) + ")");
+                Check(console.PreviewVolume == 39, "wheel notches accumulate on the optimistic fader position");
+                actions.Clear();
+                var headsetSnap = SwitchSnapshot("supporter", "headset", true);
+                console.UpdateState(new CompanionViewState { Connection = ApiConnectionState.Connected, Snapshot = headsetSnap });
+                ClickLogical(console, console.DpiScale, Center(console.DeskLayout.Bounds(ConsoleRegion.OutputSwitch)));
+                Check(actions.Count == 0 && console.OutputSwitchOffered && !console.OutputSwitchEnabled, "a pending switch cannot be repeated");
+                Check(ConsoleRenderer.OutputSwitchCaption(headsetSnap) == "切换中" && ConsoleRenderer.OutputSwitchCaption(SwitchSnapshot("supporter", "headset", false)) == "耳机 40%"
+                    && ConsoleRenderer.OutputSwitchCaption(SwitchSnapshot("supporter", "speaker", false)) == "扬声器", "the switch names the active output and the headset battery");
+                var older = SwitchSnapshot("supporter", "speaker", false);
+                older.ContractVersion = 5;
+                older.Capabilities = null;
+                Check(!ConsoleRenderer.OutputSwitchOffered(older), "older main apps without the contract get no switch");
+                older.Capabilities = new[] { "output_toggle" };
+                older.Audio.HeadsetAvailable = false;
+                Check(!ConsoleRenderer.OutputSwitchOffered(older), "the switch needs both a speaker and a headset");
+                console.AllowClose();
+            }
+            UiV2Assets.SetDirectoryOverride(null);
+            using (var console = new AcousticConsoleWindow(null, new CompanionSettings { Id = CompanionIds.AcousticConsole, AnchorXRatio = 0.02, AnchorYRatio = 0.02 })) {
+                var actions = new List<string>();
+                console.ActionRequested += delegate(string action, int? volume) { actions.Add(action + (volume.HasValue ? ":" + volume.Value : "")); };
+                console.UpdateState(new CompanionViewState { Connection = ApiConnectionState.Connected, Snapshot = SwitchSnapshot("coffee", "speaker", false) });
+                console.ApplyOptions(false, false, 100);
+                console.Show();
+                RectangleF sw = ConsoleRenderer.Bounds(ConsoleRegion.OutputSwitch, 2);
+                Check(console.DeskLayout.Shell == null && !sw.IntersectsWith(ConsoleRenderer.Bounds(ConsoleRegion.OutputMute, 2)) && !sw.IntersectsWith(ConsoleRenderer.Bounds(ConsoleRegion.MicMute, 2))
+                    && !sw.IntersectsWith(ConsoleRenderer.Bounds(ConsoleRegion.Fader, 2)), "the vector desk's switch pill clears every other control");
+                ClickLogical(console, console.DpiScale, Center(sw));
+                Wheel(console, 120);
+                Check(String.Join(",", actions.ToArray()) == "output_toggle,set_volume:41", "the vector desk wires the same switch and wheel (" + String.Join(",", actions.ToArray()) + ")");
+                console.OnActionFinished(false);
+                console.UpdateState(CompanionState("free"));
+                actions.Clear();
+                Wheel(console, 120);
+                Check(actions.Count == 1 && actions[0] == "set_volume:41" && !console.OutputSwitchOffered, "the intercom still takes wheel detents but never shows the Mode 2 switch");
+                console.AllowClose();
+            }
+            UiV2Assets.SetDirectoryOverride(uiV2Dir);
+
+            // 7. P7 baked voxel sheets: crisp nearest-neighbour cells, event-driven animation that stops by itself.
+            Image panda = PixelCompanionRenderer.Sheet(1);
+            using (var crisp = DibLayeredSurface.RenderToBitmap(PixelCompanionRenderer.LogicalSize, 2f, delegate(Graphics g, SizeF size) {
+                PixelCompanionRenderer.BlitSheet(g, panda, 0, 0, 69f);
+            })) {
+                int zoom = PixelCompanionRenderer.SheetZoom(2f), side = PixelCompanionRenderer.SheetCell * zoom;
+                int x0 = (int)Math.Round((PixelCompanionRenderer.LogicalSize.Width * 2f - side) / 2f), y0 = (int)Math.Round(69f * 2f - side / 2f);
+                int blocks = 0, broken = 0, opaque = 0;
+                for (int y = y0; y < y0 + side; y += zoom) {
+                    for (int x = x0; x < x0 + side; x += zoom) {
+                        Color c = crisp.GetPixel(x, y);
+                        if (c.A > 0) opaque++;
+                        blocks++;
+                        if (crisp.GetPixel(x + 1, y) != c || crisp.GetPixel(x, y + 1) != c || crisp.GetPixel(x + 1, y + 1) != c) broken++;
+                    }
+                }
+                Check(zoom == 2 && opaque > 200 && broken == 0, "voxel cells stay whole 2 x 2 blocks at 200% (" + broken + "/" + blocks + " broken, " + opaque + " opaque)");
+            }
+            using (var slimeShot = CompanionShot(CompanionIds.Pixel, CompanionState("founder"), 0))
+            using (var drakShot = CompanionShot(CompanionIds.Pixel, CompanionState("founder"), 5))
+            using (var lockedShot = CompanionShot(CompanionIds.Pixel, CompanionState("supporter"), 5))
+            using (var supporterSlime = CompanionShot(CompanionIds.Pixel, CompanionState("supporter"), 0)) {
+                Check(CountDifferences(slimeShot, drakShot) > 150, "the founder drakling renders from its own sheet");
+                Check(CountDifferences(lockedShot, supporterSlime) == 0, "a locked character shows the slime");
+            }
+            using (var pixel = new PixelCompanionWindow(null, new CompanionSettings { Id = CompanionIds.Pixel, AnchorXRatio = 0.02, AnchorYRatio = 0.02 })) {
+                pixel.UpdateState(CompanionState("founder", 60));
+                pixel.ApplyOptions(false, false, 100);
+                pixel.Show();
+                PumpFor(40);
+                Check(!pixel.IsAnimating && pixel.ActiveTimerCount == 0, "the pixel companion rests on a static frame with no timer");
+                int renders = pixel.RenderCount;
+                pixel.UpdateState(CompanionState("founder", 95));
+                Check(pixel.IsAnimating && pixel.ActiveTimerCount == 1, "a mood change plays one short sheet animation");
+                var clock = Stopwatch.StartNew();
+                PumpUntil(delegate { return !pixel.IsAnimating; }, 3000);
+                Check(!pixel.IsAnimating && clock.ElapsedMilliseconds < 2500 && pixel.ActiveTimerCount == 0 && pixel.AnimationFrame == 0 && pixel.RenderCount > renders + 3,
+                    "the animation stops by itself and returns to the rest frame (" + clock.ElapsedMilliseconds + " ms)");
+                renders = pixel.RenderCount;
+                PumpFor(300);
+                Check(pixel.RenderCount == renders, "no repaint while resting");
+                var calm = CompanionState("founder", 10);
+                calm.Snapshot.VisualPreferences.ReducedMotion = true;
+                pixel.UpdateState(calm);
+                Check(!pixel.IsAnimating, "reduced motion suppresses the reaction");
+                pixel.SetFrozen(true);
+                pixel.UpdateState(CompanionState("founder", 95));
+                Check(!pixel.IsAnimating && pixel.ActiveTimerCount == 0, "a frozen companion never animates");
+                pixel.SetFrozen(false);
+                pixel.AllowClose();
+            }
+
+            // 8. P2 Air-Pop shells: material per tier, close hotspot inside the glass panel, free stays themed vector.
+            var pop = new AirPopPayload { EventType = "device_connected", DeviceId = "g", DeviceName = "DualSense", DeviceKind = "gamepad", Percent = 72, EntitlementTier = "supporter" };
+            Size popSize = AirPopRenderer.ComputeLogicalSize(pop);
+            var popLayout = AirPopRenderer.ComputeLayout(popSize, pop);
+            RectangleF popPanel = popLayout.Shell == null ? RectangleF.Empty : popLayout.Shell.Cavity(ShellCatalog.PopPanel, popLayout.Card);
+            Check(popLayout.Shell != null && popLayout.Shell.Stem == "p2-pop-s1-titanium-2x" && popPanel.Contains(popLayout.Close) && popPanel.Contains(popLayout.Plaque)
+                && AirPopRenderer.GetCloseButtonRect(popSize, pop) == popLayout.Close, "supporter Air-Pop wears titanium with its close hotspot and plaque inside the glass panel");
+            var buds = new AirPopPayload { EventType = "charging_started", DeviceId = "b", DeviceName = "Buds", DeviceKind = "earbuds", EntitlementTier = "founder", Buds = new ApiBudsSnapshot { Left = 80, Right = 70, Case = 50 } };
+            var budsLayout = AirPopRenderer.ComputeLayout(AirPopRenderer.ComputeLogicalSize(buds), buds);
+            Check(budsLayout.Shell != null && budsLayout.Shell.Stem == "p2-tws-g2-obsidian-2x" && budsLayout.RingY + 44f <= budsLayout.Shell.Cavity(ShellCatalog.PopPanel, budsLayout.Card).Bottom + 1f
+                && budsLayout.TextX + budsLayout.RingStep * 2f + 58f <= budsLayout.Shell.Cavity(ShellCatalog.PopPanel, budsLayout.Card).Right,
+                "founder TWS Air-Pop wears obsidian and its three rings fit the panel");
+            var freePop = new AirPopPayload { EventType = "device_connected", DeviceId = "g", DeviceName = "DualSense", DeviceKind = "gamepad", Percent = 72, EntitlementTier = "free" };
+            Check(AirPopRenderer.ComputeLayout(popSize, freePop).Shell == null && AirPopRenderer.GetCloseButtonRect(popSize, freePop) == AirPopRenderer.GetCloseButtonRect(popSize), "free Air-Pop keeps the vector card");
+            using (var popShot = DibLayeredSurface.RenderToBitmap(popSize, 1f, delegate(Graphics g, SizeF size) { AirPopRenderer.Paint(g, size, pop, false, 0f, new PluginAppearance(false, false, "nordic")); }))
+            using (var freeDay = DibLayeredSurface.RenderToBitmap(popSize, 1f, delegate(Graphics g, SizeF size) { AirPopRenderer.Paint(g, size, freePop, false, 0f, new PluginAppearance(false, false, "nordic")); }))
+            using (var freeRetro = DibLayeredSurface.RenderToBitmap(popSize, 1f, delegate(Graphics g, SizeF size) { AirPopRenderer.Paint(g, size, freePop, false, 0f, new PluginAppearance(false, false, "retro")); }))
+            using (var freeNight = DibLayeredSurface.RenderToBitmap(popSize, 1f, delegate(Graphics g, SizeF size) { AirPopRenderer.Paint(g, size, freePop, false, 0f, new PluginAppearance(true, false, "retro")); })) {
+                Check(popShot.GetPixel(popSize.Width / 2, popSize.Height / 2).A > 200 && CountDifferences(popShot, freeDay) > 1500, "the titanium shell replaces the vector card");
+                Check(CountDifferences(freeDay, freeRetro) > 400 && CountDifferences(freeRetro, freeNight) > 1500, "free Air-Pop follows the ThemeTokens6 theme and tone");
+            }
+            var gallery = new List<Bitmap>();
+            try {
+                string[] popTiers = { "supporter", "coffee", "founder" };
+                foreach (string tier in popTiers) {
+                    var single = new AirPopPayload { EventType = "device_connected", DeviceId = "g", DeviceName = "DualSense", DeviceKind = "gamepad", Percent = 72, EntitlementTier = tier, MemberNo = "NO.042" };
+                    var tws = new AirPopPayload { EventType = "charging_started", DeviceId = "b", DeviceName = "Buds Pro", DeviceKind = "earbuds", EntitlementTier = tier, MemberNo = "NO.042", Buds = new ApiBudsSnapshot { Left = 80, Right = 64, Case = 35, CaseCharging = true } };
+                    gallery.Add(DibLayeredSurface.RenderToBitmap(AirPopRenderer.ComputeLogicalSize(single), 1f, delegate(Graphics g, SizeF size) { AirPopRenderer.Paint(g, size, single, false, 0f, new PluginAppearance(false, false, "nordic")); }));
+                    gallery.Add(DibLayeredSurface.RenderToBitmap(AirPopRenderer.ComputeLogicalSize(tws), 1f, delegate(Graphics g, SizeF size) { AirPopRenderer.Paint(g, size, tws, true, 0f, new PluginAppearance(true, false, "nordic")); }));
+                    var desk = new CompanionViewState { Connection = ApiConnectionState.Connected, Snapshot = SwitchSnapshot(tier, tier == "coffee" ? "headset" : "speaker", false) };
+                    ConsoleLayout layout = ConsoleLayout.For(2, ShellCatalog.Available(ShellCatalog.ConsoleFor(ShellCatalog.RankForTier(tier))));
+                    gallery.Add(DibLayeredSurface.RenderToBitmap(ConsoleRenderer.Measure(2), 1f, delegate(Graphics g, SizeF size) { ConsoleRenderer.Paint(g, size, desk, layout, null, ConsoleRegion.None, false, true, true, new PluginAppearance(tier == "founder", false, "nordic"), null); }));
+                }
+                for (int c = 0; c <= CompanionSettings.MaxCharacterIndex; c++) {
+                    int character = c;
+                    gallery.Add(DibLayeredSurface.RenderToBitmap(PixelCompanionRenderer.LogicalSize, 1f, delegate(Graphics g, SizeF size) { PixelCompanionRenderer.Paint(g, size, CompanionState("founder", 60 + character * 7, character == 2), character % 2 == 0 ? 3 : 0, character, new PluginAppearance(character % 2 == 1, false, "nordic"), null, 0, false); }));
+                }
+                int cellW = 0, cellH = 0;
+                foreach (Bitmap b in gallery) { cellW = Math.Max(cellW, b.Width); cellH = Math.Max(cellH, b.Height); }
+                using (var sheet = new Bitmap(cellW * 3 + 40, (cellH + 10) * ((gallery.Count + 2) / 3) + 10))
+                using (var g = Graphics.FromImage(sheet)) {
+                    g.Clear(Color.FromArgb(255, 92, 98, 110));
+                    for (int i = 0; i < gallery.Count; i++) g.DrawImageUnscaled(gallery[i], 10 + (i % 3) * (cellW + 10), 10 + (i / 3) * (cellH + 10));
+                    string file = Path.Combine(outputDir, "v23-shell-airpop-console-pets.png");
+                    sheet.Save(file, ImageFormat.Png);
+                    Check(new FileInfo(file).Length > 4096, "rendered the v2.3 Air-Pop / console / pixel showcase");
+                }
+            } finally {
+                foreach (Bitmap b in gallery) b.Dispose();
+            }
+
+            // 9. Shell and day/night render cycles leak no GDI or USER handles.
+            Action cycle = delegate {
+                string[] cycleTiers = { "supporter", "coffee", "founder" };
+                for (int i = 0; i < CompanionIds.All.Length; i++) {
+                    using (var window = CompanionHost.Create(null, new CompanionSettings { Id = CompanionIds.All[i], AnchorXRatio = 0.5, AnchorYRatio = 0.5, Character = 4 })) {
+                        bool dark = false;
+                        window.AppearanceSource = delegate { return new PluginAppearance(dark, false, "leica"); };
+                        window.UpdateState(CompanionState("founder"));
+                        window.Show();
+                        for (int n = 0; n < 6; n++) {
+                            dark = n % 2 == 0;
+                            window.UpdateState(CompanionState(cycleTiers[n % 3], 20 + n * 12));
+                        }
+                        window.AllowClose();
+                        window.Close();
+                    }
+                }
+                foreach (string tier in cycleTiers) {
+                    pop.EntitlementTier = tier;
+                    using (var b = DibLayeredSurface.RenderToBitmap(popSize, 1.5f, delegate(Graphics g, SizeF size) { AirPopRenderer.Paint(g, size, pop, false, 0.3f, new PluginAppearance(tier == "coffee", false, "mica")); })) GC.KeepAlive(b);
+                }
+            };
+            cycle();
+            GC.Collect(); GC.WaitForPendingFinalizers(); Application.DoEvents();
+            int gdiBefore = GetGuiResources(process, 0), userBefore = GetGuiResources(process, 1);
+            for (int i = 0; i < 8; i++) cycle();
+            GC.Collect(); GC.WaitForPendingFinalizers(); Application.DoEvents();
+            int gdiAfter = GetGuiResources(process, 0), userAfter = GetGuiResources(process, 1);
+            Console.WriteLine("  shell + day/night cycles: GDI " + gdiBefore + "->" + gdiAfter + ", USER " + userBefore + "->" + userAfter + ", shells cached " + UiV2Assets.CachedCount + ", loads " + UiV2Assets.LoadCount);
+            Check(gdiBefore > 0 && userBefore > 0 && gdiAfter - gdiBefore <= 0 && userAfter - userBefore <= 0, "32 shell/day-night open-render-close cycles leak no GDI or USER handles");
+        } finally {
+            UiV2Assets.SetDirectoryOverride(null);
+            GC.KeepAlive(self);
+        }
+        Check(UiV2Assets.CachedCount == 0 && UiV2Assets.DisposedCount > 0, "dropping the folder disposes every cached shell deterministically");
     }
 }

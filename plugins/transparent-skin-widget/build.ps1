@@ -11,6 +11,15 @@ $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.
 if (-not (Test-Path -LiteralPath $compiler)) { throw 'Windows .NET Framework 4.x csc.exe is unavailable.' }
 
 $sources = @(Get-ChildItem -LiteralPath (Join-Path $pluginRoot 'src') -Filter '*.cs' -File | Sort-Object Name | ForEach-Object { $_.FullName })
+# v2.3 shared zero-DLL UI foundation (ThemeTokens6, VectorIconRegistry, ThreeSlicePainter/ShellAssetCache,
+# NoActivateMenuHost). Compiled read-only from the main app tree straight into both executables; no extra DLL ships.
+$sharedDir = [System.IO.Path]::GetFullPath((Join-Path $pluginRoot '..\..\scripts\src\Shared'))
+if (-not (Test-Path -LiteralPath $sharedDir)) { throw ('Missing shared UI sources: ' + $sharedDir) }
+$sharedSources = @(Get-ChildItem -LiteralPath $sharedDir -Filter '*.cs' -File | Sort-Object Name | ForEach-Object { $_.FullName })
+foreach ($required in 'ThemeTokens6.cs', 'VectorIconRegistry.cs', 'ThreeSlicePainter.cs', 'NoActivateMenuHost.cs') {
+    if (-not ($sharedSources | Where-Object { (Split-Path -Leaf $_) -eq $required })) { throw ('Missing shared UI source: ' + $required) }
+}
+$sources = @($sources + $sharedSources)
 $manifest = Join-Path $pluginRoot 'src\app.manifest'
 $refs = @(
     '/reference:System.Windows.Forms.dll',
@@ -49,7 +58,9 @@ if (-not $SkipTests) {
         $testExe = Join-Path $testOut 'SkinWidgetTests.exe'
         & $compiler /nologo /target:exe /platform:x64 /optimize+ /main:SkinWidgetTests $refs $studio ("/out:" + $testExe) $sources (Join-Path $pluginRoot 'tests\SkinWidgetTests.cs') (Join-Path $pluginRoot 'tests\CompanionWidgetTests.cs')
         if ($LASTEXITCODE -ne 0) { throw 'SkinWidgetTests compile failed.' }
-        & $testExe $testOut $destSkins
+        # Third argument: the repository's assets/ui-v2, so the shell tests exercise the shipped bitmaps.
+        $uiV2Dir = [System.IO.Path]::GetFullPath((Join-Path $pluginRoot '..\..\assets\ui-v2'))
+        & $testExe $testOut $destSkins $uiV2Dir
         if ($LASTEXITCODE -ne 0) { throw 'SkinWidgetTests failed.' }
     } finally {
         $env:MYFINDER_DATA_DIR = $previousDataDir

@@ -618,7 +618,8 @@ static partial class SkinWidgetTests {
                 File.WriteAllText(probeFile, "{\"Theme\":\"light\",\"ThemeStyle\":\"amber\",\"FontSize\":\"large\"}", new UTF8Encoding(true));
                 bool resolvedDark, resolvedLarge;
                 var pal = PluginContextMenu.ResolvePalette(out resolvedDark, out resolvedLarge);
-                Check(!resolvedDark && resolvedLarge && pal.Card.ToArgb() == Color.FromArgb(0xFF, 0xFF, 0xFD, 0xFA).ToArgb(),
+                // v2.3: the legacy v2.2 "amber" key migrates to the frozen "leica" theme (ThemeTokens6).
+                Check(!resolvedDark && resolvedLarge && pal.Card.ToArgb() == MyFinder.SharedUi.ThemeTokens6.Get("leica", false).OpaqueSurface.ToArgb(),
                     "PluginContextMenu reads UTF-8 BOM theme/style/fontSize from settings file");
 
                 // Oversized file (>64KB) must be rejected without clobbering previously valid cached theme
@@ -2249,6 +2250,9 @@ static partial class SkinWidgetTests {
     static int Main(string[] args) {
         outputDir = args.Length > 0 ? Path.GetFullPath(args[0]) : Path.Combine(Path.GetTempPath(), "myfinder-skin-widget-tests");
         skinsDir = args.Length > 1 ? Path.GetFullPath(args[1]) : Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "skins"));
+        uiV2Dir = args.Length > 2 ? Path.GetFullPath(args[2]) : UiV2Assets.Locate(skinsDir);
+        // Every legacy group renders the vector fallback deterministically; SharedUiFoundationWiring opts in to the shells.
+        UiV2Assets.SetDirectoryOverride(null);
         Directory.CreateDirectory(outputDir);
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
         Application.EnableVisualStyles();
@@ -2281,6 +2285,7 @@ static partial class SkinWidgetTests {
         Run("WP-10 static pedestal cache and untrusted image path rejection", CompanionPedestalCacheAndImageSafety);
         Run("WP-10 zero-timer idle, 220ms flap, fullscreen freeze, and host lifecycle", CompanionTimersFreezeAndHost);
         Run("WP-10 console input and audio-action client", CompanionConsoleInputAndClient);
+        Run("v2.3 shared UI: ThemeTokens6, NoActivateMenuHost, ui-v2 shells, P6 switch/wheel, P7 sheets", SharedUiFoundationWiring);
         Run("WP-10 companion GDI/USER handle safety", CompanionGdiHandleSafety);
 
         Console.WriteLine(checks + " checks, " + failures + " failed groups");
