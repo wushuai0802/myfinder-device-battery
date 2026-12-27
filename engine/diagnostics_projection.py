@@ -94,6 +94,19 @@ ASUS_OMNI_DIAGNOSTICS = {
     "OMNI enumeration failed": "OMNI enumeration failed",
     "OMNI HID handle close failed": "OMNI HID handle close failed",
 }
+HYPERX_FLIGHT2_DIAGNOSTICS = {
+    # #4249: distinguish passive waiting for headset push from collection/I/O failures.
+    "opened; receiving dongle heartbeats; awaiting headset battery push": "Flight 2 heartbeats ok; awaiting battery push",
+    "opened; listening passively; awaiting headset battery push": "Flight 2 listening; awaiting battery push",
+    "opened; cached battery reading; awaiting headset push": "Flight 2 cached; awaiting battery push",
+    "03F0:0AC1 FF90:FF00 64B collection not uniquely present": "Flight 2 FF90:FF00 64B collection missing",
+    "HyperX Flight 2 enumeration failed": "Flight 2 enumeration failed",
+    "HyperX Flight 2 HID open failed": "Flight 2 HID open failed",
+    "HyperX Flight 2 HID read failed": "Flight 2 HID read failed",
+    "HyperX Flight 2 frame parse failed": "Flight 2 frame parse failed",
+    "read stopped: repeated empty fast returns": "Flight 2 read stopped (fast empty returns)",
+    "HyperX Flight 2 HID close failed": "Flight 2 HID close failed",
+}
 ZHUAUDIO_DIAGNOSTICS = frozenset({
     "ZG4 collection missing or ambiguous", "ZG4 parent/path unproven",
     "ZG4 interface/product unverified", "ZG4 CE/CD byte reports unproven",
@@ -133,7 +146,7 @@ PROJECTED_DIAGNOSTIC_PROVIDERS = frozenset({
     "mchose_headset", "atk_headset", "atk_n9_serial", "atk_hechi", "atk_hfd_keyboard", "vgn_kc2", "vgn_v4_keyboard", "sony_gamepad", "ikf_headset", "pmo_keyboard", "darmoshark_m3", "am_infinity_97", "mchose",
     "rapoo", "rapoo_mt560", "rapoo_vt9", "moondrop", "pulsar", "fa6x_passive", "eweadn_x23",
     "rainyrt", "inphic", "ajazz_ak980", "aula_keyboard", "aula_f87v2c", "cherry", "cherry_mw5500",
-    "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max", "langtu_m8led", "leobog_gm3", "aula_sc360se", "lingbao", "zhuaudio", "asus_azoth", "asus_omni", "darkrim_headset", "eweadn_s9pro", "lunafury",
+    "hyperx_flight2", "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max", "langtu_m8led", "leobog_gm3", "aula_sc360se", "lingbao", "zhuaudio", "asus_azoth", "asus_omni", "darkrim_headset", "eweadn_s9pro", "lunafury",
     "vaxee", "nuphy_io", "atk_holtek", "logitech_f2", "nintendo_switch",
     "dareu_hs", "dareu_headset", "eweadn_x98_8k", "eightbitdo", "incott",
     "atk_axe_gamepad", "atk_mercury", "vgn_zhou", "bloody_r72pro", "acer_okr239", "atk_nearlink",
@@ -374,6 +387,8 @@ def filter_provider_diagnostics(name, lines):
         lines = [line for line in lines if isinstance(line, str) and line in LINGBAO_DIAGNOSTICS]
     elif name == "asus_omni":
         lines = [line for line in lines if isinstance(line, str) and line in ASUS_OMNI_DIAGNOSTICS]
+    elif name == "hyperx_flight2":
+        lines = [line for line in lines if isinstance(line, str) and line in HYPERX_FLIGHT2_DIAGNOSTICS]
     elif name == "darkrim_headset":
         lines = [line for line in lines if isinstance(line, str)
                  and any(line == prefix or line.startswith(prefix) for prefix, _ in _DARKRIM_RULES)]
@@ -467,6 +482,10 @@ def apply_reader_diagnostics(health_entry, name, measured, diagnostics, statuses
             diagnostics = [line for line in diagnostics if isinstance(line, str) and line in ASUS_OMNI_DIAGNOSTICS]
             if diagnostics and not measured:
                 health_entry["diagnosticSummary"] = ASUS_OMNI_DIAGNOSTICS[diagnostics[0]]
+        elif name == "hyperx_flight2":
+            diagnostics = [line for line in diagnostics if isinstance(line, str) and line in HYPERX_FLIGHT2_DIAGNOSTICS]
+            if diagnostics and not measured:
+                health_entry["diagnosticSummary"] = HYPERX_FLIGHT2_DIAGNOSTICS[diagnostics[0]]
         elif name == "darkrim_headset":
             diagnostics = filter_provider_diagnostics("darkrim_headset", diagnostics)
             if not measured and diagnostics:

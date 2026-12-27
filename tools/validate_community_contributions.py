@@ -166,8 +166,8 @@ AUDITED_ACTIVE_FAMILY_FINGERPRINTS: dict[str, str] = {
     "vgn_v98pro_v3_wired": "96ca62eb1d48f3939ddeddfc8235b43ab3d5b29442652223030b3c7ddf6870c2",
     "waizowl_ogm_8k": "6f9c9535c9b3c304ab31e5dcc840869b1c7b741f5f59188940014868d1d09816",
     "xiaomi_gaming2": "55fc2c3e0abcb7668d7d733f8ff5db63b2980c2ae8297bae3f19d8f318bf84f2",
-    "xiberia": "80a6ee9a21fac44a9422ef6939ade9a0182ffafaa1b169be17521da32d145197",
-    "xiberia_actions_4801": "218cd9878a73090fb477232bcd53b19eb29aa2291532bdc3cf6a2ce8e9c2a66d",
+    "xiberia": "dfc9b5eeef456338cb767d5d9ea5cb095d122b8d48cca3fc2915619272f52e2c",
+    "xiberia_actions_4801": "e57156ddb69afc23a655e5d6e19e242b650615bc46a3b6edfddda2e02a5afee5",
     "xiberia_k03s_c001": "82714d91d2b5f391b52bc1890b2ff9d1821c5b1026a5f28c9f45bfcb7e485592",
     "yjx_mouse_f0": "01a632ad21eaf4342f41583ea0e960fa60c3402bb6e462460ae81a510f525113",
 }

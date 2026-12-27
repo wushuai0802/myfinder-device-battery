@@ -10,7 +10,7 @@
     "revision": "issue-2230-2363",
     "license": "Protocol facts only (identical Actions FF90:0001 Report 0x55/64 layout to XIBERIA 36F9:F002 / C001)",
     "origin": "MyFinder diagnostics #2230/#2363 (36F9:F039/C009), #3626 (36F9:F009), #2864 (10D6:4801 K03S 56%), #4278 (36F9:C010 K03S ver=1507 FF90 0x55 64B constant-only Output; ver=1528 Output=0B fails closed), #3349/#2851 (36F9:F027 K03S V2 PRO FF90 0x55 64B).",
-    "evidence": "Windows caps prove 36F9:F039/C009/F009 FF90:0001 Input 0x55 = 64B with constant-only Output 64B (companion FF82:0001 0x41 = 64B ignored). Sends read-only 55 65 00 00, 55 65 01 (charging states 03/00/04), and 55 10 01 with 55 AA 55 AA 55 prelude (PR #2122). Unverified alias PID rows lacking confirmed replies were retired to compatibility.json observedUnsupported (Grade D, zero writes). Grade C pending real-hardware verification."
+    "evidence": "Windows caps prove 36F9:F039/C009/F009 FF90:0001 Input 0x55 = 64B with constant-only Output 64B (companion FF82:0001 0x41 = 64B ignored). Retired 55 65 00 00 (receiver false 100%, #3396/#3266/#2259/#3857); sends read-only 55 65 01 (real headset level, states 02/03/00/04/1A) first, then 55 10 01 with 55 AA 55 AA 55 prelude (PR #2122). Stage-2 probeVendorIds=[36F9] (FF90:0001 0x55 64B only) excludes all exact 36F9 PIDs of xiberia/xiberia_k03s_c001/crociris_x7; 10D6 stays exact-only. Grade C pending real-hardware verification."
   },
   "devices": [
     {"vendorId": "36F9", "productId": "F039", "name": "XIBERIA S21GS", "productString": "S21GS"},
@@ -20,6 +20,8 @@
     {"vendorId": "36F9", "productId": "F027", "name": "XIBERIA K03S V2 PRO", "productString": "XIBERIA K03S V2 PRO"},
     {"vendorId": "10D6", "productId": "4801", "name": "XIBERIA K03S", "productString": "XIBERIA K03S"}
   ],
+  "probeVendorIds": ["36F9"],
+  "excludeProductIds": ["AA20", "AA22", "C001", "F001", "F002", "F008", "F016"],
   "collections": [
     {"usagePage": "FF90", "usage": "0001"}
   ],
@@ -28,22 +30,6 @@
     "output": {"id": "55", "length": 64}
   },
   "reads": [
-    {
-      "name": "battery",
-      "transport": "output",
-      "request": "55 65 00 00",
-      "timeoutMs": 800,
-      "maxReads": 32,
-      "reply": {
-        "length": 64,
-        "match": [
-          {"at": 0, "eq": "55"},
-          {"at": 1, "eq": "65"},
-          {"at": 2, "eq": "00"}
-        ],
-        "percent": {"at": 3, "min": 1, "max": 100}
-      }
-    },
     {
       "name": "battery_556501",
       "transport": "output",

@@ -88,6 +88,14 @@ def jm_frame17(head_hex):
     return raw
 
 
+PROBE_ENABLED_FAMILIES = frozenset({
+    "rongyuan",
+    "dareu_jm_24g_ext",
+    "mchose_qhw_wired",
+    "xiberia_actions_4801",
+})
+
+
 class GlobalContractTests(unittest.TestCase):
     def test_loaded_from_worktree_and_all_touched_families_valid(self):
         self.assertTrue(
@@ -100,7 +108,10 @@ class GlobalContractTests(unittest.TestCase):
                 self.assertIn(fid, loaded)
                 fam = loaded[fid]
                 self.assertEqual(fam.level, "C")
-                self.assertFalse(fam.probe)
+                if fid in PROBE_ENABLED_FAMILIES:
+                    self.assertTrue(fam.probe)
+                else:
+                    self.assertFalse(fam.probe)
                 self.assertFalse(fam.pins_ports)
                 self.assertTrue(fam.source.get("evidence"))
                 self.assertTrue(fam.source.get("license"))
@@ -293,7 +304,8 @@ class MchoseQhwWiredTests(unittest.TestCase):
             0x1012, 0x1017, 0x200F, 0x2010, 0x2019, 0x201F, 0x2022, 0x2024, 0x2026,
             0x3009, 0x300B, 0x3014, 0x301F, 0x3027, 0x3029, 0x3034, 0x303D, 0x6008,
         }
-        self.assertEqual(set(self.family.exclude_product_ids), expected_excluded)
+        self.assertEqual(self.family.probe_vendor_ids, (0x3837,))
+        self.assertTrue(expected_excluded.issubset(set(self.family.exclude_product_ids)))
         for pid in sorted(expected_excluded):
             with self.subTest(pid=f"{pid:04X}"):
                 untouchable = UntouchableDevice()
@@ -433,8 +445,9 @@ class ExtendedFamiliesTests(unittest.TestCase):
         listed = {(d.vendor_id, d.product_id) for d in fam.devices}
         for pair in ((0x3151, 0x5029), (0x3151, 0x4007), (0x391D, 0x1A34), (0x391D, 0x2017), (0x39AB, 0x7000), (0x39AB, 0x9019)):
             self.assertIn(pair, listed)
-        self.assertEqual(set(fam.exclude_product_ids), {0x4015, 0x4026, 0x5007})
-        for pid in (0x4015, 0x4026, 0x5007):
+        self.assertEqual(fam.probe_vendor_ids, (0x3151, 0x391D))
+        self.assertTrue({0x3020, 0x4015, 0x4026, 0x5007, 0x5026}.issubset(set(fam.exclude_product_ids)))
+        for pid in (0x3020, 0x4015, 0x4026, 0x5007, 0x5026):
             row = collection(
                 vendor_id=0x3151, product_id=pid, product_string="Wired USB",
                 usage_page=0xFFFF, usage=0x0002, path=b"ry-excl",
@@ -458,7 +471,8 @@ class ExtendedFamiliesTests(unittest.TestCase):
 
     def test_xiberia_actions_c010_and_f027_fail_closed_when_output_zero(self):
         fam = self.loaded["xiberia_actions_4801"]
-        self.assertEqual([r.name for r in fam.reads], ["battery", "battery_556501", "t10_status"])
+        self.assertEqual([r.name for r in fam.reads], ["battery_556501", "t10_status"])
+        self.assertEqual(fam.probe_vendor_ids, (0x36F9,))
         by_pid = {(d.vendor_id, d.product_id): d for d in fam.devices}
         self.assertEqual(by_pid[(0x36F9, 0xC010)].product_string, "XIBERIA K03S")
         self.assertEqual(by_pid[(0x36F9, 0xF027)].product_string, "XIBERIA K03S V2 PRO")
@@ -472,9 +486,12 @@ class ExtendedFamiliesTests(unittest.TestCase):
             input_report_sizes={"85": 64}, output_report_sizes=None,
             output_constant_only=True,
         )
-        statuses, _ = poll_family(fam, [row_1507], FakeDevice([frame("55 65 00 4E", 64)]))
+        statuses, _ = poll_family(fam, [row_1507], FakeDevice([frame("55 65 4E 02", 64)]))
         self.assertEqual(len(statuses), 1)
         self.assertEqual(statuses[0].level, 78)
+
+        # Receiver false-100% frame (55 65 00 64) must be rejected by battery_556501
+        self.assertEqual(runner.parse(fam.reads[0].reply, frame("55 65 00 64", 64)).kind, "rejected")
 
         # ver=1528 (#4020): Output=0B -> MUST fail closed with zero HID writes!
         row_1528 = dict(row_1507, path=b"xib-c010-1528", physical_id=r"pnp:usb\vid_36f9&pid_c010\1528",

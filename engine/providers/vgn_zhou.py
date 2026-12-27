@@ -1,7 +1,8 @@
-"""VGN OMNISOUND (ZHOUTING / VGN ZHOU) 2.4 GHz headset receiver (372E:10BB), read-only, grade C.
+"""VGN OMNISOUND (ZHOUTING / VGN ZHOU) 2.4 GHz headset receiver (372E:10BB), read-only, grade A (#4175).
 
 Protocol facts from VGN V HUB 4.0.8 renderer bundle (HdServe.getBattery, pid 4283 branch)
-corroborated across Wireless-Device-Battery-Monitor and TaskbarVitals (vgn.cpp):
+corroborated across Wireless-Device-Battery-Monitor and TaskbarVitals (vgn.cpp),
+hardware-verified matching V HUB 80% in #4175:
   - Target collection: 372E:10BB, 000C:0001 with descriptor-proven Report ID 0x55
     (64-byte Output report, 3..64-byte Input report; distinguishes the control collection
     from sibling consumer-key 000C:0001 collections).
@@ -268,8 +269,8 @@ class VgnZhouProvider(Provider):
                 physical_id=physical,
                 connection_known=True,
                 charging_known=False,
-                verification_level="C",
-                unconfirmed=True,
+                verification_level="A",
+                unconfirmed=False,
                 measured_at_utc=now,
                 queried_at_utc=now,
             ))

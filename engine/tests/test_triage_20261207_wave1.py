@@ -74,15 +74,17 @@ class XiberiaActions4801PreludeTests(unittest.TestCase):
     def test_xiberia_actions_4801_has_charging_variants_and_t10_prelude(self):
         fam = families.builtin_families()["xiberia_actions_4801"]
         read_names = [r.name for r in fam.reads]
-        self.assertEqual(read_names, ["battery", "battery_556501", "t10_status"])
-        t10 = fam.reads[2]
+        self.assertEqual(read_names, ["battery_556501", "t10_status"])
+        t10 = fam.reads[1]
         self.assertEqual(t10.request, bytes([0x55, 0x10, 0x01]))
         self.assertEqual(t10.prelude, (bytes([0x55, 0xAA, 0x55, 0xAA, 0x55]),))
         self.assertEqual(t10.prelude_delay_ms, 2500)
-        # Verify charging state 0x03 on 55 65 01
+        # Verify charging state 0x03 on 55 65 01 (now primary read[0])
         r_chg = bytes([0x55, 0x65, 64, 0x03]) + bytes(60)
-        parsed = runner.parse(fam.reads[1].reply, r_chg)
+        parsed = runner.parse(fam.reads[0].reply, r_chg)
         self.assertEqual((parsed.kind, parsed.level, parsed.charging), ("reading", 64, True))
+        # Verify receiver false-100% frame 55 65 00 64 is rejected
+        self.assertEqual(runner.parse(fam.reads[0].reply, bytes([0x55, 0x65, 0x00, 0x64]) + bytes(60)).kind, "rejected")
         # Verify t10_status online reply (byte[4]=01, byte[7]=0x80|82 -> 82%)
         r_t10 = bytes([0x55, 0x10, 0x01, 0x00, 0x01, 0x00, 0x00, 0x80 | 82]) + bytes(56)
         out_t10 = runner.parse(t10.reply, r_t10)

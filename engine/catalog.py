@@ -219,8 +219,18 @@ def load_catalog():
     return data
 
 
+# Single-device readers promoted to Grade A after project hardware verification (#4175)
+# while compatibility.json["readers"] preserves its conservative upstream-claim contract.
+VERIFIED_READER_LEVELS = {
+    "vgn_zhou": "A",  # #4175: 372E:10BB user hardware verification matches V HUB 80%
+}
+
+
 def verification_for(provider):
     data = load_catalog()
+    if provider in VERIFIED_READER_LEVELS:
+        level = VERIFIED_READER_LEVELS[provider]
+        return level, data["levels"][level]
     for entry in data["readers"] + data["nativeProfiles"]:
         if entry["provider"] == provider:
             level = entry["verificationLevel"]
@@ -278,7 +288,7 @@ def markdown():
         boundary = "`" + match["vendorId"] + ":" + match["productId"] + "` / `" + match["usagePage"] + ":" + match["usage"] + "` / " + str(match["inputBytes"]) + "字节；固件版本未记录"
         lines.append("| " + entry["name"] + " | " + entry["kind"] + " | A | " + boundary + " |")
     for entry in data["readers"]:
-        level = entry["verificationLevel"]
+        level = VERIFIED_READER_LEVELS.get(entry["provider"], entry["verificationLevel"])
         lines.append("| " + entry["name"] + " | " + ", ".join(entry["kinds"]) + " | " + level + " | " + data["levels"][level] + "；" + entry.get("matchScope", "限代码内既有匹配表") + " |")
     for entry in data["observedUnsupported"]:
         lines.append("| " + entry["name"] + " | " + entry["kind"] + " | " + entry["verificationLevel"] + " | 已发现但未取得电量，不列为兼容 |")

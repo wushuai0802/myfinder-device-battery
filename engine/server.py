@@ -738,7 +738,7 @@ def inventory_safe_name(name, inventory):
     return name
 
 
-# Exact devices observed in feedback, not whole vendors (ASUS/ITE also make peripherals).
+# Exact devices observed in feedback, not whole vendors (ASUS/ITE/ELAN also make peripherals).
 UNADAPTED_NOISE_IDS = frozenset({
     (0xFFAA, 0xAAFF),  # Tecent Virtual Hid Device
     (0xDEED, 0xFEED),  # UMDF Virtual vhidev device
@@ -746,8 +746,38 @@ UNADAPTED_NOISE_IDS = frozenset({
     (0x048D, 0xC100),  # ITE Device(8910), lighting controller
     (0x0B05, 0x19AF),  # AURA LED Controller
     (0x0CF2, 0x7750),  # MS-ARGB
+    (0x04F3, 0x319A),  # ELAN built-in I2C touchpad (#4225/#4226)
 })
 UNADAPTED_NOISE_NAME = re.compile(r"\b(?:virtual|argb|led\s+controller|aura)\b", re.I)
+_UNADAPTED_WIRELESS_OR_USB_BUS_RE = re.compile(r"^(?:pnp:(?:usb|bthenum|bthledevice)\\|\\\\\?\\hid#(?:vid_|bth))", re.I)
+_UNADAPTED_I2C_BUS_RE = re.compile(r"(?:^pnp:(?:acpi|hidi2c)\\|[\\#&](?:hidi2c|acpi)[\\#&]|\\hidi2c\b|\bi2c[_ -]?hid\b)", re.I)
+_UNADAPTED_TOUCHPAD_NAME_RE = re.compile(r"\b(?:touchpad|clickpad|trackpad|hidi2c\s+device)\b", re.I)
+
+
+def _is_builtin_i2c_touchpad(physical, infos):
+    """Filter non-battery built-in HIDI2C/ACPI touchpads from unadapted diagnostics only.
+
+    Requires ACPI/HIDI2C bus or path evidence (not product_string alone) combined with
+    touchpad usage (0x000D:0x0005) or touchpad/HIDI2C name. Never suppresses USB/Bluetooth
+    peripherals (such as 04F3:026F wireless mice).
+    """
+    phys = str(physical or "")
+    if _UNADAPTED_WIRELESS_OR_USB_BUS_RE.search(phys):
+        return False
+    is_i2c_bus = bool(_UNADAPTED_I2C_BUS_RE.search(phys))
+    has_touchpad_usage = False
+    has_touchpad_name = False
+    for row in infos:
+        raw_path = row.get("path")
+        path_text = raw_path.decode("utf-8", "replace") if isinstance(raw_path, bytes) else str(raw_path or "")
+        prod_text = str(row.get("product_string") or "")
+        if _UNADAPTED_I2C_BUS_RE.search(path_text) or "hidi2c" in path_text.lower():
+            is_i2c_bus = True
+        if (row.get("usage_page"), row.get("usage")) == (0x000D, 0x0005):
+            has_touchpad_usage = True
+        if _UNADAPTED_TOUCHPAD_NAME_RE.search(prod_text):
+            has_touchpad_name = True
+    return is_i2c_bus and (has_touchpad_usage or has_touchpad_name)
 
 
 def _valid_hid_row(row):
@@ -777,6 +807,8 @@ def unadapted_devices(inventory, previous):
             continue
         # Filter only diagnostic rows, leaving discovery and provider routing intact.
         # A lighting function must not hide a different peripheral in the same group.
+        if _is_builtin_i2c_touchpad(physical, infos):
+            continue
         infos = [d for d in infos
                  if (d["vendor_id"], d["product_id"]) not in UNADAPTED_NOISE_IDS
                  and not UNADAPTED_NOISE_NAME.search(str(d.get("product_string") or ""))]

@@ -11,7 +11,7 @@
     "revision": "2026-12-27-main",
     "license": "Apache-2.0 (BrimDeck); proprietary dr.dareu.com protocol facts only, no code copied",
     "origin": "Official DAREU web driver (dr.dareu.com jmdevice.js) corroborated by BrimDeck DeviceProtocols.cs L2439-2447 (sibling 260D CompX/JM 2.4G mouse receivers sharing identical FF02:0002 Report 0x08 17B protocol with dareu_jm_24g.json).",
-    "evidence": "260D:1108/1115/1135/1163/1219/1227/1238/1246/1258/1288/1333 FF02:0002 Report 0x08 17B: online gate 08 03..4A (sum=55, byte[6]=01/00), then read-only battery 08 04..49 (sum=55, percent@6, charging@7 in {01,02}). Kept separate from dareu_jm_24g.json to preserve existing strict test invariants. Grade C."
+    "evidence": "260D:1108/1115/1135/1163/1219/1227/1238/1246/1258/1288/1333 FF02:0002 Report 0x08 17B: online gate 08 03..4A (sum=55, byte[6]=01/00), then read-only battery 08 04..49 (sum=55, percent@6, charging@7 in {01,02}). Stage-2 probeVendorIds=[260D] (FF02:0002 Report 0x08 17B + online gate) excludes dareu_jm_24g exact PIDs and all non-family 260D provider PIDs (dareu/dareu_hs/dareu_headset). Grade C."
   },
   "devices": [
     {"vendorId": "260D", "productId": "1108", "name": "Dareu 2.4G 鼠标"},
@@ -25,6 +25,11 @@
     {"vendorId": "260D", "productId": "1258", "name": "Dareu 2.4G 鼠标"},
     {"vendorId": "260D", "productId": "1288", "name": "Dareu 2.4G 鼠标"},
     {"vendorId": "260D", "productId": "1333", "name": "Dareu 2.4G 鼠标"}
+  ],
+  "probeVendorIds": ["260D"],
+  "excludeProductIds": [
+    "0037", "0042", "0046", "0211", "1016", "1026", "1074", "1090", "1114",
+    "1125", "1131", "1148", "1156", "1175", "1257", "1261", "2033"
   ],
   "collections": [
     {"usagePage": "FF02", "usage": "0002"}

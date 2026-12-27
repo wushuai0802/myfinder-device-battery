@@ -29,8 +29,8 @@ class Wave8Tests(unittest.TestCase):
         loaded = families.load()
         spec = loaded["xiberia"]
         reads = {r.name: r for r in spec.reads}
-        self.assertIn("battery_55_65_01", reads)
-        r = reads["battery_55_65_01"].reply
+        self.assertIn("battery_556501", reads)
+        r = reads["battery_556501"].reply
 
         dis = family_runner.parse(r, bytes([0x55, 0x65, 79, 0x02]) + bytes(60))
         self.assertEqual((dis.kind, dis.level, dis.charging), ("reading", 79, False))

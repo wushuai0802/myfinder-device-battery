@@ -10,7 +10,7 @@
     "revision": "f1510d0",
     "license": "Apache-2.0 (BrimDeck legacy); MIT (Voltide legacy); T10 status: no license declared, protocol facts only",
     "origin": "Voltide XiberiaT7Provider.cs (MIT), derived from XIBERIA HUB ActHID.dll; T10 status facts: https://github.com/sumyunq/CMAKE_K03/blob/1305c673ab808af7920bd0e8d224698cc4d1c778/src/LoadLib.cpp#L247-L289",
-    "evidence": "Legacy: T7 F008 HW check; HUB binds 36F9 55/41. MyFinder F016(#56/#259), F002(#846/#852, FF90 replied 55 65 00 64), F001(#225/#271/#1070). #1070 caps show FF90 Input 0x55 64B, OutputReportByteLength=64 with zero output caps (Constant item), FF82 has 0x41 64B. T10: CMAKE_K03 LoadLib.cpp:247-289. T10 verified 2026-12-06 (#1070/PR #2115): 55 10 01 -> byte[4] 1 online/0 offline/2 wired, byte[7]&7F %. Cold receiver stays byte[4]=00 until one 55 AA 55 AA 55 prelude. 36F9:C001 is in xiberia_k03s_c001.json (#1226)."
+    "evidence": "T7 F008(#2259/#3396), F016(#56/#259/#3266), F002(#846/#852/#3857), F001(#225/#271/#1070/#4019). #1070 caps: FF90 In 0x55 64B, constant-only Out 64B, FF82 0x41 64B. Index 00 (55 65 00 00) returns receiver constant 100% and is retired; primary read is index 01 (55 65 01 -> 55 65 <pct> <state>, 02 discharging / 03,00,04 charging / 1A asleep). T10 (#1070/PR #2115): 55 10 01 with 55 AA 55 AA 55 prelude -> byte[4] 1 online/0 offline/2 wired, byte[7]&7F %. C001 is in xiberia_k03s_c001.json."
   },
   "devices": [
     {"vendorId": "36F9", "productId": "F008", "name": "XIBERIA T7"},
@@ -28,50 +28,7 @@
   },
   "reads": [
     {
-      "name": "battery",
-      "transport": "output",
-      "request": "55 65 00 00",
-      "timeoutMs": 800,
-      "maxReads": 32,
-      "reply": {
-        "length": 64,
-        "match": [
-          {"at": 0, "eq": "55"},
-          {"at": 1, "eq": "65"},
-          {"at": 2, "eq": "00"}
-        ],
-        "percent": {"at": 3, "min": 1, "max": 100}
-      }
-    },
-    {
-      "name": "t10_status",
-      "transport": "output",
-      "request": "55 10 01",
-      "timeoutMs": 800,
-      "maxReads": 32,
-      "prelude": ["55 AA 55 AA 55"],
-      "preludeDelayMs": 2500,
-      "reply": {
-        "length": 64,
-        "match": [
-          {"at": 0, "eq": "55"},
-          {"at": 1, "eq": "10"},
-          {"at": 2, "eq": "01"}
-        ],
-        "asleep": [
-          {"at": 4, "eq": "00"},
-          {"at": 4, "eq": "02"}
-        ],
-        "variants": [
-          {
-            "require": [{"at": 4, "eq": "01"}],
-            "percent": {"at": 7, "min": 0, "max": 100, "mask": "7F"}
-          }
-        ]
-      }
-    },
-    {
-      "name": "battery_55_65_01",
+      "name": "battery_556501",
       "transport": "output",
       "request": "55 65 01",
       "timeoutMs": 800,
@@ -104,6 +61,33 @@
             "when": [{"at": 3, "eq": "04"}],
             "percent": {"at": 2, "min": 100, "max": 100},
             "chargingAlways": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "t10_status",
+      "transport": "output",
+      "request": "55 10 01",
+      "timeoutMs": 800,
+      "maxReads": 32,
+      "prelude": ["55 AA 55 AA 55"],
+      "preludeDelayMs": 2500,
+      "reply": {
+        "length": 64,
+        "match": [
+          {"at": 0, "eq": "55"},
+          {"at": 1, "eq": "10"},
+          {"at": 2, "eq": "01"}
+        ],
+        "asleep": [
+          {"at": 4, "eq": "00"},
+          {"at": 4, "eq": "02"}
+        ],
+        "variants": [
+          {
+            "require": [{"at": 4, "eq": "01"}],
+            "percent": {"at": 7, "min": 0, "max": 100, "mask": "7F"}
           }
         ]
       }
