@@ -204,7 +204,16 @@ namespace MyFinderSkinWidget {
         internal bool IsHovered { get { return hovered; } }
         internal float SlideProgress { get; private set; }
         internal float OpacityProgress { get; private set; }
-        internal bool NeedsTimer { get { return Phase != AirPopPhase.Hidden; } }
+        internal bool NeedsAnimationFrame { get { return Phase == AirPopPhase.Entering || Phase == AirPopPhase.Exiting; } }
+        internal bool NeedsTimer { get { return Phase == AirPopPhase.Entering || Phase == AirPopPhase.Exiting || (Phase == AirPopPhase.Visible && !hovered); } }
+
+        internal int MillisecondsUntilDismiss(DateTime nowUtc) {
+            if (Phase != AirPopPhase.Visible || hovered) return 0;
+            double remaining = (dismissDeadlineUtc - nowUtc).TotalMilliseconds;
+            if (remaining <= 16.0) return 16;
+            if (remaining > 60000.0) return 60000;
+            return (int)Math.Ceiling(remaining);
+        }
 
         internal static bool ShouldTriggerForMicroEvent(string eventType) {
             if (String.IsNullOrWhiteSpace(eventType)) return false;
@@ -594,7 +603,7 @@ namespace MyFinderSkinWidget {
             DrawText(g, foot, new RectangleF(area.X, area.Y + 30f, area.Width, 14f), 9f, false, inkSoft, StringAlignment.Center);
         }
 
-        static void DrawDeviceGlyph(Graphics g, string kind, RectangleF r, Color color) {
+        internal static void DrawDeviceGlyph(Graphics g, string kind, RectangleF r, Color color) {
             string k = (kind ?? "device").Trim().ToLowerInvariant();
             using (var pen = new Pen(color, 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) {
                 if (k == "mouse") {
@@ -607,6 +616,22 @@ namespace MyFinderSkinWidget {
                     g.DrawArc(pen, r.X + 3f, r.Y + 3f, r.Width - 6f, r.Height - 6f, 180f, 180f);
                     using (var lp = SkinRenderer.RoundRect(r.X + 3f, r.Y + 14f, 6f, 10f, 2f)) g.DrawPath(pen, lp);
                     using (var rp = SkinRenderer.RoundRect(r.Right - 9f, r.Y + 14f, 6f, 10f, 2f)) g.DrawPath(pen, rp);
+                } else if (k == "gamepad" || k == "controller") {
+                    float bodyX = r.X + r.Width * 0.08f;
+                    float bodyY = r.Y + r.Height * 0.22f;
+                    float bodyW = r.Width * 0.84f;
+                    float bodyH = r.Height * 0.56f;
+                    using (var p = SkinRenderer.RoundRect(bodyX, bodyY, bodyW, bodyH, bodyH * 0.48f)) g.DrawPath(pen, p);
+                    float dpadCx = r.X + r.Width * 0.32f;
+                    float dpadCy = r.Y + r.Height * 0.50f;
+                    float arm = Math.Max(2f, r.Width * 0.09f);
+                    g.DrawLine(pen, dpadCx - arm, dpadCy, dpadCx + arm, dpadCy);
+                    g.DrawLine(pen, dpadCx, dpadCy - arm, dpadCx, dpadCy + arm);
+                    float dot = Math.Max(1.8f, r.Width * 0.095f);
+                    using (var br = new SolidBrush(color)) {
+                        g.FillEllipse(br, r.X + r.Width * 0.65f - dot / 2f, r.Y + r.Height * 0.42f - dot / 2f, dot, dot);
+                        g.FillEllipse(br, r.X + r.Width * 0.74f - dot / 2f, r.Y + r.Height * 0.56f - dot / 2f, dot, dot);
+                    }
                 } else {
                     g.DrawArc(pen, r.X + 4f, r.Y + 4f, r.Width - 8f, r.Height - 8f, -50f, 280f);
                     g.DrawLine(pen, r.X + r.Width / 2f, r.Y + 2f, r.X + r.Width / 2f, r.Y + 13f);
@@ -643,6 +668,7 @@ namespace MyFinderSkinWidget {
         bool disposed;
 
         internal bool IsTimerRunning { get { return tickTimer.Enabled; } }
+        internal int CurrentTimerInterval { get { return tickTimer.Interval; } }
         internal AirPopPhase CurrentPhase { get { return stateMachine.Phase; } }
         internal AirPopStateMachine StateMachine { get { return stateMachine; } }
         internal Func<PluginAppearance> AppearanceSource;
@@ -704,7 +730,7 @@ namespace MyFinderSkinWidget {
             stateMachine.Show(payload, nowUtc);
             if (cursorInside) stateMachine.SetHovered(true, nowUtc);
             if (!Visible) Show();
-            if (!tickTimer.Enabled) tickTimer.Start();
+            SyncTimerForPhase(nowUtc);
             RenderFrame();
         }
 
@@ -763,13 +789,39 @@ namespace MyFinderSkinWidget {
 
         void DisposePayloadPhoto() { stateMachine.ReleasePhoto(); }
 
+        void SyncTimerForPhase(DateTime nowUtc) {
+            if (disposed || IsDisposed || stateMachine.Phase == AirPopPhase.Hidden) {
+                if (tickTimer.Enabled) tickTimer.Stop();
+                return;
+            }
+            if (stateMachine.NeedsAnimationFrame) {
+                if (tickTimer.Interval != 16) tickTimer.Interval = 16;
+                if (!tickTimer.Enabled) tickTimer.Start();
+                return;
+            }
+            if (stateMachine.IsHovered) {
+                if (tickTimer.Enabled) tickTimer.Stop();
+                return;
+            }
+            int waitMs = stateMachine.MillisecondsUntilDismiss(nowUtc);
+            if (tickTimer.Enabled) tickTimer.Stop();
+            tickTimer.Interval = Math.Max(16, waitMs);
+            tickTimer.Start();
+        }
+
+        internal void ApplyHoverState(bool isHovered, DateTime nowUtc) {
+            if (disposed || IsDisposed) return;
+            stateMachine.SetHovered(isHovered, nowUtc);
+            SyncTimerForPhase(nowUtc);
+        }
+
         internal void StepFrame(DateTime nowUtc) {
             if (disposed || IsDisposed) {
                 if (tickTimer.Enabled) tickTimer.Stop();
                 DisposePayloadPhoto();
                 return;
             }
-            dustPhase = (dustPhase + 0.015f) % 1f;
+            AirPopPhase prevPhase = stateMachine.Phase;
             bool active = stateMachine.Step(nowUtc);
             if (!active) {
                 if (tickTimer.Enabled) tickTimer.Stop();
@@ -777,7 +829,13 @@ namespace MyFinderSkinWidget {
                 if (Visible) Hide();
                 return;
             }
-            RenderFrame();
+            if (stateMachine.NeedsAnimationFrame) {
+                dustPhase = (dustPhase + 0.015f) % 1f;
+            }
+            SyncTimerForPhase(nowUtc);
+            if (stateMachine.NeedsAnimationFrame || prevPhase != stateMachine.Phase) {
+                RenderFrame();
+            }
         }
 
         void RenderFrame() {
@@ -801,19 +859,19 @@ namespace MyFinderSkinWidget {
 
         protected override void OnMouseEnter(EventArgs e) {
             base.OnMouseEnter(e);
-            stateMachine.SetHovered(true, DateTime.UtcNow);
+            ApplyHoverState(true, DateTime.UtcNow);
         }
 
         protected override void OnMouseLeave(EventArgs e) {
             base.OnMouseLeave(e);
             closeHovered = false;
-            stateMachine.SetHovered(false, DateTime.UtcNow);
+            ApplyHoverState(false, DateTime.UtcNow);
             RenderFrame();
         }
 
         protected override void OnMouseMove(MouseEventArgs e) {
             base.OnMouseMove(e);
-            stateMachine.SetHovered(true, DateTime.UtcNow);
+            ApplyHoverState(true, DateTime.UtcNow);
             bool nextClose = AirPopRenderer.GetCloseButtonRect(logicalSize).Contains(ScreenToLogical(e.Location));
             if (nextClose != closeHovered) {
                 closeHovered = nextClose;
@@ -825,7 +883,9 @@ namespace MyFinderSkinWidget {
         protected override void OnMouseDown(MouseEventArgs e) {
             base.OnMouseDown(e);
             if (e.Button == MouseButtons.Left && AirPopRenderer.GetCloseButtonRect(logicalSize).Contains(ScreenToLogical(e.Location))) {
-                stateMachine.DismissNow(DateTime.UtcNow);
+                DateTime now = DateTime.UtcNow;
+                stateMachine.DismissNow(now);
+                SyncTimerForPhase(now);
                 RenderFrame();
             }
         }

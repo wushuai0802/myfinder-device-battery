@@ -1662,20 +1662,24 @@ static partial class SkinWidgetTests {
                 SendMessage(window.Handle, 0x031A, IntPtr.Zero, IntPtr.Zero);
                 Check(window.RenderCount == renders + 2 && window.Appearance.Dark, "WM_THEMECHANGED does the same");
 
-                // At rest nothing ticks; the 50 ms unlock watcher exists only while click-through is on.
+                // At rest nothing ticks — even with click-through enabled, the 50 ms watcher stays stopped until a real unlock/menu interaction occurs.
                 Check(!window.IsUnlockWatchTimerEnabled && !window.IsAnimationTimerEnabled && !window.IsCommitRetryPending, "an ordinary skin window rests with zero timers");
                 renders = window.RenderCount;
                 PumpFor(300);
                 Check(window.RenderCount == renders, "an idle skin window does not repaint");
                 window.ApplyWindowOptions(true, false, 100);
-                Check(window.IsUnlockWatchTimerEnabled, "click-through arms the Ctrl+LeftAlt watcher");
-                window.ApplyWindowOptions(false, false, 100);
-                Check(!window.IsUnlockWatchTimerEnabled, "and turning it off stops the watcher at once");
-                window.ApplyWindowOptions(true, false, 100);
+                Check(!window.IsUnlockWatchTimerEnabled, "idle click-through window stays at 0% CPU with unlock watcher stopped");
+                window.EvaluateTempUnlockTick(true);
+                Check(window.IsTempUnlocked && window.IsUnlockWatchTimerEnabled, "active temporary unlock starts the 50 ms watcher");
+                window.EvaluateTempUnlockTick(false);
+                Check(!window.IsTempUnlocked && !window.IsUnlockWatchTimerEnabled, "exiting temporary unlock stops the 50 ms watcher immediately");
+                window.EvaluateTempUnlockTick(true);
                 window.Hide();
-                Check(!window.IsUnlockWatchTimerEnabled, "a hidden window does not watch either");
-                window.ApplyWindowOptions(false, false, 100);
+                Check(!window.IsUnlockWatchTimerEnabled, "a hidden window stops the watcher immediately");
                 window.Show();
+                window.EvaluateTempUnlockTick(true);
+                window.ApplyWindowOptions(false, false, 100);
+                Check(!window.IsUnlockWatchTimerEnabled, "turning click-through off stops the watcher at once");
 
                 // A frame Windows refuses is retried a few times and never counts as shown.
                 bool accept = false;
@@ -1939,7 +1943,66 @@ static partial class SkinWidgetTests {
         }
         stolenSkin.Dispose();
 
-        // 5. 4-tier minTier distribution (14 free + 6 supporter + 2 coffee + 2 founder) & cross-tier downgrade checks
+        // 5. P3-Skins-24 regression: exact 24 IDs/tiers, zero haze/prismBorder/starPetals/prismSweep, layout diversity & polish
+        var expectedTierById = new Dictionary<string, string>(StringComparer.Ordinal) {
+            { "analog-rack", "free" }, { "bento-glass", "free" }, { "braun-ceramic", "free" }, { "cyber-telemetry", "free" },
+            { "desktop-corner-grid", "free" }, { "glass-minimal", "free" }, { "ink-crystal", "free" }, { "mond-minimal", "free" },
+            { "neon-hud-rings", "free" }, { "nothing-matrix", "free" }, { "obsidian-ultra-slim", "free" }, { "pro-telemetry-dock", "free" },
+            { "tws-earbuds-studio", "free" }, { "vertical-bars-card", "free" },
+            { "supporter-obsidian-carbon", "supporter" }, { "supporter-amber-glass", "supporter" }, { "supporter-aurora-pulse", "supporter" },
+            { "supporter-cyber-hud", "supporter" }, { "supporter-sakura-bloom", "supporter" }, { "supporter-starlit-ink", "supporter" },
+            { "supporter-split-flap", "coffee" }, { "supporter-neo-brutal", "coffee" },
+            { "supporter-champagne-acoustic", "founder" }, { "supporter-holo-prism", "founder" }
+        };
+        int legacyCloneCount = 0;
+        var seenIds = new HashSet<string>(StringComparer.Ordinal);
+        for (int i = 0; i < allFiles.Length; i++) {
+            string fn = Path.GetFileName(allFiles[i]);
+            if (String.Equals(fn, "skin.schema.json", StringComparison.OrdinalIgnoreCase)) continue;
+            LoadedSkin sk;
+            string e3;
+            Check(SkinLoader.TryLoadFromFile(allFiles[i], out sk, out e3) && sk != null, "P3 reload skin: " + fn);
+            using (sk) {
+                sk.IsBuiltIn = true;
+                var d = sk.Document;
+                seenIds.Add(d.Id);
+                string expTier;
+                Check(expectedTierById.TryGetValue(d.Id, out expTier) && d.MinTier == expTier && d.SchemaVersion == "1.3",
+                    "P3 exact ID & minTier preserved: " + d.Id + " (" + d.MinTier + ")");
+                Check(!d.Canvas.PrismBorder && d.Canvas.Effect != "starpetals" && d.Canvas.Effect != "prismsweep",
+                    "P3 retired prismBorder/starPetals/prismSweep in " + d.Id);
+                bool hasHaze = false;
+                if (d.Elements != null) {
+                    for (int k = 0; k < d.Elements.Count; k++) if (d.Elements[k] != null && d.Elements[k].Type == "haze") hasHaze = true;
+                }
+                if (d.DeviceTemplate != null) {
+                    for (int k = 0; k < d.DeviceTemplate.Count; k++) if (d.DeviceTemplate[k] != null && d.DeviceTemplate[k].Type == "haze") hasHaze = true;
+                }
+                Check(!hasHaze, "P3 removed muddy haze element in " + d.Id);
+                if (d.Id.StartsWith("supporter-", StringComparison.Ordinal) && d.Layout.Mode == "vertical" && d.Layout.ItemWidth == 270 && d.Layout.ItemHeight == 58) {
+                    legacyCloneCount++;
+                }
+                if (d.Id == "nothing-matrix") {
+                    Check(d.LightTokens.Accent == "#111317FF" && d.DarkTokens.Accent == "#F5F7FAFF", "nothing-matrix uses monochrome ink accent with red dot only");
+                }
+                if (d.Id == "tws-earbuds-studio") {
+                    int budRings = 0;
+                    for (int k = 0; k < d.DeviceTemplate.Count; k++) {
+                        var el = d.DeviceTemplate[k];
+                        if (el != null && el.Type == "ring" && el.Width == 36f && el.Height == 36f && (el.ValueSource == "budsleft" || el.ValueSource == "budsright" || el.ValueSource == "budscase")) budRings++;
+                    }
+                    Check(budRings == 3, "tws-earbuds-studio defines 36px precision triple rings for L/R/Case");
+                }
+                if (d.Category == "compact") {
+                    Check(!String.IsNullOrWhiteSpace(d.LightTokens.Track) && !String.IsNullOrWhiteSpace(d.DarkTokens.Track)
+                        && !String.IsNullOrWhiteSpace(d.LightTokens.Halo) && !String.IsNullOrWhiteSpace(d.DarkTokens.Halo),
+                        "compact skin defines explicit $track and $halo tokens for complex wallpapers: " + d.Id);
+                }
+            }
+        }
+        Check(seenIds.Count == 24 && legacyCloneCount == 0, "P3 preserves all 24 exact IDs and eliminates legacy 270x58 supporter clones");
+
+        // 5b. 4-tier minTier distribution (14 free + 6 supporter + 2 coffee + 2 founder) & cross-tier downgrade checks
         int tFree = 0, tSup = 0, tCoffee = 0, tFounder = 0;
         for (int i = 0; i < allFiles.Length; i++) {
             string fn = Path.GetFileName(allFiles[i]);
@@ -2120,6 +2183,65 @@ static partial class SkinWidgetTests {
             };
             Check(countDiff(bFree, bSup) > 40 && countDiff(bSup, bCof) > 80 && countDiff(bCof, bFnd) > 150,
                 "Air-Pop 4 tiers (free/supporter/coffee/founder) render visibly distinct visual evolutions");
+        }
+
+        // 5. Air-Pop gamepad vector glyph renders non-empty pixels distinct from generic device glyph
+        using (var padBmp = new Bitmap(32, 32, PixelFormat.Format32bppPArgb))
+        using (var devBmp = new Bitmap(32, 32, PixelFormat.Format32bppPArgb)) {
+            using (var g1 = Graphics.FromImage(padBmp)) AirPopRenderer.DrawDeviceGlyph(g1, "gamepad", new RectangleF(2, 2, 28, 28), Color.White);
+            using (var g2 = Graphics.FromImage(devBmp)) AirPopRenderer.DrawDeviceGlyph(g2, "device", new RectangleF(2, 2, 28, 28), Color.White);
+            int padOpaque = 0, diffPadVsDev = 0;
+            for (int y = 0; y < 32; y++) {
+                for (int x = 0; x < 32; x++) {
+                    Color c1 = padBmp.GetPixel(x, y);
+                    Color c2 = devBmp.GetPixel(x, y);
+                    if (c1.A > 40) padOpaque++;
+                    if (c1 != c2) diffPadVsDev++;
+                }
+            }
+            Check(padOpaque > 30 && diffPadVsDev > 30, "AirPopRenderer draws distinct non-empty vector gamepad glyph (" + padOpaque + " px, diff=" + diffPadVsDev + ")");
+        }
+        var padPayload = new AirPopPayload {
+            EventType = "device_connected", DeviceId = "gp1", DeviceName = "Xbox Controller", DeviceKind = "gamepad",
+            Percent = 76, Charging = false, EntitlementTier = "free"
+        };
+        using (var padCard = DibLayeredSurface.RenderToBitmap(AirPopRenderer.ComputeLogicalSize(padPayload), 1f, delegate(Graphics g, SizeF sz) {
+            AirPopRenderer.Paint(g, sz, padPayload, false, 0f);
+        })) {
+            Check(padCard.GetPixel(42, 42).A > 40, "AirPopRenderer.Paint renders gamepad card without error");
+        }
+
+        // 6. AirPopWindow timer convergence: 16ms during enter/exit, single-shot wait when Visible, stopped on hover & Hidden (0% idle CPU)
+        using (var airWin = new AirPopWindow()) {
+            DateTime wt0 = new DateTime(2026, 12, 27, 9, 0, 0, DateTimeKind.Utc);
+            Check(!airWin.IsTimerRunning && airWin.CurrentPhase == AirPopPhase.Hidden, "AirPopWindow rests with timer stopped before show");
+            airWin.ShowForPayload(new AirPopPayload {
+                EventType = "device_connected", DeviceId = "gp2", DeviceName = "DualSense", DeviceKind = "gamepad",
+                Percent = 88, EntitlementTier = "free"
+            }, Screen.PrimaryScreen, null, AirPopEdge.RightBottom, wt0);
+            Check(airWin.IsTimerRunning && airWin.CurrentTimerInterval == 16 && airWin.CurrentPhase == AirPopPhase.Entering,
+                "AirPopWindow uses 16ms timer during Entering slide animation");
+
+            airWin.StepFrame(wt0.AddMilliseconds(240));
+            Check(airWin.CurrentPhase == AirPopPhase.Visible && airWin.IsTimerRunning && airWin.CurrentTimerInterval > 500,
+                "AirPopWindow switches out of 16ms loop to single-shot dismiss wait once Visible (interval=" + airWin.CurrentTimerInterval + "ms)");
+
+            airWin.ApplyHoverState(true, wt0.AddMilliseconds(600));
+            Check(airWin.CurrentPhase == AirPopPhase.Visible && !airWin.IsTimerRunning,
+                "AirPopWindow stops timer completely during Pause-on-Hover (0% idle CPU)");
+
+            airWin.ApplyHoverState(false, wt0.AddSeconds(10));
+            Check(airWin.CurrentPhase == AirPopPhase.Visible && airWin.IsTimerRunning && airWin.CurrentTimerInterval >= 1000,
+                "AirPopWindow arms 1.2s leave-grace wait after mouse leave (interval=" + airWin.CurrentTimerInterval + "ms)");
+
+            airWin.StepFrame(wt0.AddSeconds(10).AddMilliseconds(1250));
+            Check(airWin.CurrentPhase == AirPopPhase.Exiting && airWin.IsTimerRunning && airWin.CurrentTimerInterval == 16,
+                "AirPopWindow resumes 16ms timer for smooth Exiting animation");
+
+            airWin.StepFrame(wt0.AddSeconds(10).AddMilliseconds(1500));
+            Check(airWin.CurrentPhase == AirPopPhase.Hidden && !airWin.IsTimerRunning,
+                "AirPopWindow stops timer and hides cleanly once Exiting finishes");
+            airWin.AllowClose();
         }
     }
 

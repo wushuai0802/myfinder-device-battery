@@ -43,6 +43,8 @@ namespace MyFinderSkinWidget {
 
     [DataContract]
     internal sealed class CompanionSettings {
+        internal const int MaxCharacterIndex = 5;
+
         [DataMember(Order = 1)] public string Id = "";
         [DataMember(Order = 2)] public bool Enabled;
         [DataMember(Order = 3)] public double AnchorXRatio = -1;
@@ -73,7 +75,7 @@ namespace MyFinderSkinWidget {
                 item.AnchorXRatio = NormalizeRatio(item.AnchorXRatio, def.X);
                 item.AnchorYRatio = NormalizeRatio(item.AnchorYRatio, def.Y);
                 item.MonitorDeviceName = SkinSecurity.SanitizeUntrustedText(item.MonitorDeviceName ?? "", 64);
-                item.Character = item.Character == 1 ? 1 : 0;
+                item.Character = (item.Character >= 0 && item.Character <= MaxCharacterIndex) ? item.Character : 0;
                 result.Add(item);
             }
             return result;

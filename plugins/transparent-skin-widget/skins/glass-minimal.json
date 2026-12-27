@@ -6,36 +6,36 @@
   "id": "glass-minimal",
   "name": "极简全透明浮标",
   "category": "compact",
-  "tag": "经典紧凑 · 全透明背景",
+  "tag": "经典紧凑 · 全透明浮环",
   "author": "MyFinder",
-  "description": "全透明背景、无底板，仅保留外设图标与电量百分比；白昼深墨字配柔白描边，暗夜亮白字配深色描边。",
+  "description": "无底全透明横向浮环：升级高反差 $halo 描边与高可见度 $track 环轨，在复杂亮暗渐变壁纸上依然清晰锐利。",
   "lightTokens": {
-    "textPrimary": "#10151DFF",
+    "textPrimary": "#111827FF",
     "textSecondary": "#27303CFF",
-    "textMuted": "#323C4AFF",
-    "accent": "#075985FF",
-    "track": "#33415566",
-    "halo": "#FFFFFFE6",
-    "success": "#15803DFF",
+    "textMuted": "#334155FF",
+    "accent": "#0B5CABFF",
+    "track": "#0F172A6E",
+    "halo": "#FFFFFFF5",
+    "success": "#066844FF",
     "warning": "#B45309FF",
-    "danger": "#B91C1CFF",
-    "charging": "#0B5C8AFF"
+    "danger": "#B42318FF",
+    "charging": "#066844FF"
   },
   "darkTokens": {
     "textPrimary": "#F8FAFCFF",
     "textSecondary": "#E2E8F0FF",
-    "textMuted": "#D5DDE7FF",
+    "textMuted": "#CBD5E1FF",
     "accent": "#7DD3FCFF",
-    "track": "#CBD5E15C",
-    "halo": "#05080EDC",
-    "success": "#34D399FF",
+    "track": "#FFFFFF6E",
+    "halo": "#020617F0",
+    "success": "#5EE7ADFF",
     "warning": "#FBBF24FF",
-    "danger": "#FDA4AFFF",
-    "charging": "#7DD3FCFF"
+    "danger": "#FCA5A5FF",
+    "charging": "#5EE7ADFF"
   },
   "canvas": {
     "padding": 8,
-    "cornerRadius": 18,
+    "cornerRadius": 16,
     "background": "transparent",
     "borderColor": "transparent",
     "borderWidth": 0,
@@ -43,8 +43,8 @@
   },
   "layout": {
     "mode": "horizontal",
-    "itemWidth": 90,
-    "itemHeight": 30,
+    "itemWidth": 96,
+    "itemHeight": 34,
     "gap": 10,
     "maxDevices": 4,
     "emptyText": "暂无在线外设"
@@ -54,54 +54,53 @@
       "type": "ring",
       "x": 2,
       "y": 3,
-      "width": 24,
-      "height": 24,
-      "strokeWidth": 2.4,
+      "width": 28,
+      "height": 28,
+      "strokeWidth": 3.0,
       "trackColor": "$track",
-      "fill": "auto"
+      "fill": "$accent",
+      "chargingColor": "$charging",
+      "lowColor": "$danger"
     },
     {
       "type": "icon",
       "icon": "auto",
-      "x": 8,
-      "y": 9,
+      "x": 10,
+      "y": 11,
       "width": 12,
       "height": 12,
       "color": "$textPrimary",
       "haloColor": "$halo",
-      "haloWidth": 1.0
+      "haloWidth": 1.3
     },
     {
       "type": "text",
-      "x": 30,
-      "y": 2,
+      "x": 34,
+      "y": 4,
       "width": 50,
       "height": 26,
       "text": "{percentText}",
-      "fontFamily": "Segoe UI",
-      "fontSize": 15,
+      "fontFamily": "Consolas",
+      "fontSize": 14,
       "bold": true,
       "align": "left",
       "color": "$textPrimary",
       "colorStops": [
-        {
-          "at": 15,
-          "color": "$danger"
-        }
+        { "at": 15, "color": "$danger" }
       ],
       "haloColor": "$halo",
-      "haloWidth": 1.3
+      "haloWidth": 1.6
     },
     {
       "type": "icon",
       "icon": "bolt",
-      "x": 78,
-      "y": 9,
+      "x": 84,
+      "y": 11,
       "width": 11,
       "height": 11,
       "color": "$charging",
       "haloColor": "$halo",
-      "haloWidth": 0.9,
+      "haloWidth": 1.1,
       "visibleWhen": "charging"
     }
   ]

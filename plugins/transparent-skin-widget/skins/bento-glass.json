@@ -8,84 +8,69 @@
   "category": "card",
   "tag": "macOS / Bento",
   "author": "MyFinder",
-  "description": "顶栏状态摘要胶囊 + 2×2 微玻璃独立子卡 + 50px 粗圆环内嵌设备图标，白昼磨砂白玻璃与暗夜深蓝玻璃自动切换，新安装默认推荐。",
+  "description": "清澈磨砂便当盒：2×2 独立子卡 + 48px 内凹精密圆环 + 1px 顶高光，白昼清透冷白、暗夜深蓝玻璃自动切换。",
   "lightTokens": {
-    "surface": "#FBFCFEEE",
-    "surfaceElevated": "#E8EEF7EC",
-    "surfaceSubtle": "#FFFFFFB8",
-    "border": "#33415524",
-    "borderStrong": "#0369A142",
-    "textPrimary": "#111827FF",
-    "textSecondary": "#2F3B4CFF",
-    "textMuted": "#566274FF",
-    "accent": "#075985FF",
-    "accentSoft": "#0284C716",
-    "track": "#64748B2E",
-    "halo": "#B9CCF07A",
+    "surface": "#FAFCFEF4",
+    "surfaceElevated": "#EDF3FAF4",
+    "surfaceSubtle": "#FFFFFFD2",
+    "border": "#7F9AB85A",
+    "borderStrong": "#145A887A",
+    "textPrimary": "#111B28FF",
+    "textSecondary": "#2F3E52FF",
+    "textMuted": "#41546BFF",
+    "accent": "#0F5B8FFF",
+    "accentSoft": "#0F5B8F18",
+    "track": "#BAC8D9B8",
+    "halo": "#FFFFFFDC",
     "glassHighlight": "#FFFFFFFF",
-    "glassInnerRim": "#FFFFFF80",
-    "success": "#15803DFF",
+    "glassInnerRim": "#FFFFFF84",
+    "success": "#0A6B48FF",
     "warning": "#B45309FF",
-    "danger": "#C81E1EFF",
-    "charging": "#0F766EFF"
+    "danger": "#B42318FF",
+    "charging": "#0A6B48FF"
   },
   "darkTokens": {
-    "surface": "#1A253CEC",
-    "surfaceElevated": "#0B111FF2",
-    "surfaceSubtle": "#FFFFFF12",
-    "border": "#FFFFFF24",
-    "borderStrong": "#7DD3FC48",
-    "textPrimary": "#F8FAFCFF",
-    "textSecondary": "#E2E8F0FF",
-    "textMuted": "#A3B1C4FF",
-    "accent": "#BAE6FDFF",
-    "accentSoft": "#38BDF824",
-    "track": "#FFFFFF1A",
-    "halo": "#5B8DEF42",
-    "glassHighlight": "#FFFFFF5C",
-    "glassInnerRim": "#FFFFFF18",
-    "success": "#34D399FF",
+    "surface": "#182336F4",
+    "surfaceElevated": "#121A28F6",
+    "surfaceSubtle": "#FFFFFF0E",
+    "border": "#4964856E",
+    "borderStrong": "#89C7F880",
+    "textPrimary": "#F2F7FCFF",
+    "textSecondary": "#D4E1F0FF",
+    "textMuted": "#AEBFD4FF",
+    "accent": "#84C4F7FF",
+    "accentSoft": "#84C4F722",
+    "track": "#31455FC8",
+    "halo": "#080E18D8",
+    "glassHighlight": "#FFFFFF64",
+    "glassInnerRim": "#FFFFFF1C",
+    "success": "#5EE7ADFF",
     "warning": "#FBBF24FF",
-    "danger": "#FB96A5FF",
-    "charging": "#42C0F8FF"
+    "danger": "#FCA5A5FF",
+    "charging": "#5EE7ADFF"
   },
   "canvas": {
     "padding": 14,
-    "cornerRadius": 22,
+    "cornerRadius": 18,
     "background": "$surface",
     "backgroundEnd": "$surfaceElevated",
-    "gradientAngle": 152,
+    "gradientAngle": 155,
     "innerHighlightColor": "$glassHighlight",
+    "innerRimColor": "$glassInnerRim",
     "borderColor": "$border",
     "borderWidth": 1.0,
-    "shadowOpacity": 58,
-    "innerRimColor": "$glassInnerRim",
+    "shadowOpacity": 54,
     "texture": "noise",
-    "textureOpacity": 0.07,
+    "textureOpacity": 0.06,
     "borderGradient": {
       "angle": 36,
       "width": 1.1,
       "stops": [
-        {
-          "at": 0,
-          "color": "$glassHighlight"
-        },
-        {
-          "at": 21,
-          "color": "$border"
-        },
-        {
-          "at": 43,
-          "color": "$glassInnerRim"
-        },
-        {
-          "at": 82,
-          "color": "$border"
-        },
-        {
-          "at": 100,
-          "color": "$glassHighlight"
-        }
+        { "at": 0, "color": "$glassHighlight" },
+        { "at": 24, "color": "$borderStrong" },
+        { "at": 48, "color": "$glassInnerRim" },
+        { "at": 80, "color": "$border" },
+        { "at": 100, "color": "$glassHighlight" }
       ]
     }
   },
@@ -101,21 +86,12 @@
   },
   "elements": [
     {
-      "type": "haze",
-      "anchor": "bottomRight",
-      "x": -90,
-      "y": -90,
-      "width": 340,
-      "height": 280,
-      "color": "$halo"
-    },
-    {
       "type": "pill",
       "x": 16,
       "y": 21,
       "width": 7,
       "height": 7,
-      "fill": "$success"
+      "fill": "$accent"
     },
     {
       "type": "text",
@@ -163,45 +139,41 @@
       "y": 0,
       "width": 142,
       "height": 120,
-      "cornerRadius": 16,
+      "cornerRadius": 14,
       "fill": "$surfaceSubtle",
       "stroke": "$border",
       "strokeWidth": 1.0
     },
     {
       "type": "pill",
-      "x": 46,
-      "y": 11,
-      "width": 50,
-      "height": 50,
+      "x": 47,
+      "y": 12,
+      "width": 48,
+      "height": 48,
       "fill": "$track",
-      "innerShadow": {
-        "dx": 0,
-        "dy": 2,
-        "blur": 4
-      },
+      "innerShadow": { "dx": 0, "dy": 2, "blur": 4 },
       "lip": true
     },
     {
       "type": "ring",
-      "x": 46,
-      "y": 11,
-      "width": 50,
-      "height": 50,
-      "strokeWidth": 4.4,
+      "x": 47,
+      "y": 12,
+      "width": 48,
+      "height": 48,
+      "strokeWidth": 4.2,
       "trackColor": "$track",
-      "fill": "auto",
+      "fill": "$accent",
       "chargingColor": "$charging",
       "lowColor": "$danger"
     },
     {
       "type": "icon",
       "icon": "auto",
-      "x": 61,
-      "y": 26,
-      "width": 20,
-      "height": 20,
-      "color": "auto"
+      "x": 62,
+      "y": 27,
+      "width": 18,
+      "height": 18,
+      "color": "$textPrimary"
     },
     {
       "type": "text",
@@ -211,15 +183,12 @@
       "height": 20,
       "text": "{chargingIcon}{percentText}",
       "fontFamily": "Segoe UI",
-      "fontSize": 16,
+      "fontSize": 15.5,
       "bold": true,
       "align": "center",
       "color": "$textPrimary",
       "colorStops": [
-        {
-          "at": 15,
-          "color": "$danger"
-        }
+        { "at": 15, "color": "$danger" }
       ]
     },
     {

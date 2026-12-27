@@ -9,48 +9,50 @@
   "category": "card",
   "tag": "免费旗舰 · 工业陶瓷",
   "author": "MyFinder",
-  "description": "致敬 Dieter Rams 工业设计：白昼暖白陶瓷釉面，暗夜哑光黑陶瓷；内凹机械刻度表盘与经典信号橙指针随主题切换。",
+  "description": "致敬 Dieter Rams 工业设计：白昼暖白陶瓷釉面，暗夜哑光石墨陶瓷；内凹瓷环表盘与博朗橙语义高亮。",
   "lightTokens": {
-    "surface": "#F6F3ECF4",
-    "surfaceElevated": "#ECE7DCF4",
-    "surfaceSubtle": "#FFFFFFB8",
-    "border": "#27231E26",
-    "borderStrong": "#B8420A55",
+    "surface": "#F6F3ECF6",
+    "surfaceElevated": "#ECE7DCF6",
+    "surfaceSubtle": "#FCFBF7F0",
+    "border": "#857F7358",
+    "borderStrong": "#9C35087A",
     "textPrimary": "#1F1D1AFF",
-    "textSecondary": "#4A4640FF",
-    "textMuted": "#655F57FF",
-    "accent": "#CA480AFF",
-    "accentSoft": "#EA580C1C",
-    "track": "#27231E1C",
-    "glassHighlight": "#FFFFFFD8",
+    "textSecondary": "#454039FF",
+    "textMuted": "#575148FF",
+    "accent": "#9C3508FF",
+    "accentSoft": "#9C350816",
+    "track": "#CFC8BAB4",
+    "halo": "#FFFFFFDC",
+    "glassHighlight": "#FFFFFFDF",
     "glassInnerRim": "#FFFFFF78",
-    "success": "#15803DFF",
+    "success": "#0A6B48FF",
     "warning": "#B45309FF",
-    "danger": "#C81E1EFF",
-    "charging": "#0F766EFF"
+    "danger": "#B42318FF",
+    "charging": "#0A6B48FF"
   },
   "darkTokens": {
-    "surface": "#2B2D31F4",
-    "surfaceElevated": "#1A1B1EF6",
-    "surfaceSubtle": "#111214B0",
-    "border": "#FFFFFF22",
-    "borderStrong": "#F0704F66",
+    "surface": "#26282CF6",
+    "surfaceElevated": "#1A1C20F8",
+    "surfaceSubtle": "#1C1E22E4",
+    "border": "#52565E76",
+    "borderStrong": "#EE765688",
     "textPrimary": "#F4EFE2FF",
-    "textSecondary": "#D2CDC1FF",
-    "textMuted": "#A9A59BFF",
-    "accent": "#F0704FFF",
-    "accentSoft": "#F0704F20",
-    "track": "#FFFFFF1C",
+    "textSecondary": "#D4CFC2FF",
+    "textMuted": "#BBB5A8FF",
+    "accent": "#F28264FF",
+    "accentSoft": "#F2826422",
+    "track": "#42464FCC",
+    "halo": "#0C0D0FD8",
     "glassHighlight": "#FFFFFF3C",
-    "glassInnerRim": "#FFFFFF12",
-    "success": "#34D399FF",
+    "glassInnerRim": "#FFFFFF14",
+    "success": "#5EE7ADFF",
     "warning": "#FBBF24FF",
-    "danger": "#FB7185FF",
-    "charging": "#38BDF8FF"
+    "danger": "#FCA5A5FF",
+    "charging": "#5EE7ADFF"
   },
   "canvas": {
     "padding": 14,
-    "cornerRadius": 18,
+    "cornerRadius": 16,
     "background": "$surface",
     "backgroundEnd": "$surfaceElevated",
     "gradientAngle": 150,
@@ -58,7 +60,7 @@
     "innerRimColor": "$glassInnerRim",
     "borderColor": "$border",
     "borderWidth": 1.0,
-    "shadowOpacity": 40,
+    "shadowOpacity": 42,
     "texture": "ceramic",
     "textureOpacity": 0.12
   },
@@ -87,9 +89,9 @@
       "y": 13,
       "width": 124,
       "height": 20,
-      "text": "BRAUN · POWER",
-      "fontFamily": "Consolas",
-      "fontSize": 11.5,
+      "text": "博朗昼夜陶瓷",
+      "fontFamily": "Microsoft YaHei UI",
+      "fontSize": 12,
       "bold": true,
       "align": "left",
       "color": "$textPrimary"
@@ -99,7 +101,7 @@
       "anchor": "topRight",
       "x": 14,
       "y": 13,
-      "width": 118,
+      "width": 106,
       "height": 20,
       "fill": "$accentSoft",
       "stroke": "$borderStrong",
@@ -110,14 +112,14 @@
       "anchor": "topRight",
       "x": 14,
       "y": 13,
-      "width": 118,
+      "width": 106,
       "height": 20,
-      "text": "{onlineCount2} UNIT · {minPercentText}",
+      "text": "{onlineCount} ON · {minPercentText}",
       "fontFamily": "Consolas",
       "fontSize": 9.5,
       "bold": true,
       "align": "center",
-      "color": "$textPrimary"
+      "color": "$accent"
     }
   ],
   "deviceTemplate": [
@@ -139,11 +141,7 @@
       "width": 50,
       "height": 50,
       "fill": "$track",
-      "innerShadow": {
-        "dx": 0,
-        "dy": 2,
-        "blur": 4
-      },
+      "innerShadow": { "dx": 0, "dy": 2, "blur": 4 },
       "lip": true
     },
     {
@@ -184,10 +182,7 @@
       "align": "center",
       "color": "$textPrimary",
       "colorStops": [
-        {
-          "at": 15,
-          "color": "$danger"
-        }
+        { "at": 15, "color": "$danger" }
       ]
     },
     {

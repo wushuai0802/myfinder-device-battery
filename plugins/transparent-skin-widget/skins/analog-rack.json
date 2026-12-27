@@ -8,48 +8,50 @@
   "category": "card",
   "tag": "Braun 工业风",
   "author": "MyFinder",
-  "description": "暖灰象牙与哑光黑两套机架外观随昼夜切换 + 通道丝印编号 + 220° 内凹模拟表盘 + 工业安全橙高亮。",
+  "description": "暖灰象牙与哑光黑两套机架外观随昼夜切换 + 通道丝印编号 + 220° 内凹模拟表盘 + 安全橙 LIVE 徽标。",
   "lightTokens": {
-    "surface": "#F1EFE9F6",
-    "surfaceElevated": "#E3DFD5F4",
-    "surfaceSubtle": "#FFFFFFA8",
-    "border": "#1C191724",
-    "borderStrong": "#B0400A55",
+    "surface": "#F0EEE7F6",
+    "surfaceElevated": "#E4E0D6F6",
+    "surfaceSubtle": "#FFFFFFC8",
+    "border": "#7D786E58",
+    "borderStrong": "#A83B0A7A",
     "textPrimary": "#1C1917FF",
     "textSecondary": "#44403CFF",
-    "textMuted": "#5F5852FF",
-    "accent": "#C2410CFF",
-    "accentSoft": "#EA580C14",
-    "track": "#1C191714",
+    "textMuted": "#544D46FF",
+    "accent": "#B23D0AFF",
+    "accentSoft": "#B23D0A1A",
+    "track": "#C9C4B8B0",
+    "halo": "#FFFFFFDC",
     "glassHighlight": "#FFFFFFFF",
     "glassInnerRim": "#FFFFFF8A",
-    "success": "#15803DFF",
+    "success": "#0A6B48FF",
     "warning": "#B45309FF",
-    "danger": "#C81E1EFF",
-    "charging": "#B0400AFF"
+    "danger": "#B42318FF",
+    "charging": "#0A6B48FF"
   },
   "darkTokens": {
-    "surface": "#26272BF6",
-    "surfaceElevated": "#151618F8",
-    "surfaceSubtle": "#0C0D0FA8",
-    "border": "#FFFFFF20",
-    "borderStrong": "#FB8B5A66",
+    "surface": "#202226F6",
+    "surfaceElevated": "#15171AF8",
+    "surfaceSubtle": "#141619D8",
+    "border": "#4B4F5778",
+    "borderStrong": "#F0804D88",
     "textPrimary": "#F3EFE6FF",
     "textSecondary": "#D6D1C6FF",
-    "textMuted": "#A8A297FF",
-    "accent": "#FB8B5AFF",
-    "accentSoft": "#FB8B5A20",
-    "track": "#FFFFFF18",
+    "textMuted": "#B5AFA4FF",
+    "accent": "#F68E5EFF",
+    "accentSoft": "#F68E5E24",
+    "track": "#3C4048C8",
+    "halo": "#0A0B0DD8",
     "glassHighlight": "#FFFFFF38",
-    "glassInnerRim": "#FFFFFF10",
-    "success": "#34D399FF",
+    "glassInnerRim": "#FFFFFF12",
+    "success": "#5EE7ADFF",
     "warning": "#FBBF24FF",
-    "danger": "#FB7185FF",
-    "charging": "#FB8B5AFF"
+    "danger": "#FCA5A5FF",
+    "charging": "#5EE7ADFF"
   },
   "canvas": {
     "padding": 14,
-    "cornerRadius": 16,
+    "cornerRadius": 14,
     "background": "$surface",
     "backgroundEnd": "$surfaceElevated",
     "gradientAngle": 180,
@@ -132,7 +134,7 @@
       "y": 0,
       "width": 114,
       "height": 126,
-      "cornerRadius": 11,
+      "cornerRadius": 10,
       "fill": "$surfaceSubtle",
       "stroke": "$border",
       "strokeWidth": 1.0
@@ -157,11 +159,7 @@
       "width": 60,
       "height": 60,
       "fill": "$track",
-      "innerShadow": {
-        "dx": 0,
-        "dy": 2,
-        "blur": 5
-      },
+      "innerShadow": { "dx": 0, "dy": 2, "blur": 5 },
       "lip": true
     },
     {
@@ -173,7 +171,7 @@
       "strokeWidth": 4.4,
       "startAngle": 160,
       "sweepAngle": 220,
-      "ticks": 13,
+      "ticks": 11,
       "stroke": "$textMuted",
       "trackColor": "$track",
       "fill": "$textPrimary",
@@ -193,10 +191,7 @@
       "align": "center",
       "color": "$textPrimary",
       "colorStops": [
-        {
-          "at": 15,
-          "color": "$danger"
-        }
+        { "at": 15, "color": "$danger" }
       ]
     },
     {
