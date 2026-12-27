@@ -56,6 +56,8 @@ FIRMWARE_REQUEST = [0xAA, 0x01, 0x01] + [0] * 61
 FIRMWARE_READ_DELAY_SECONDS = 0.3
 ORIGINAL_PRODUCT_NAME = "mchose v9 pro"
 G9_PRO_PRODUCT_NAME = "mchose g9 pro"
+VK_S1_PRODUCT_PREFIXES = ("vk s1", "valkyrie vk s1")
+VALKYRIE_VK_S1_ID = (0x10D6, 0xB011)
 # Official M HUB FIXED_P1_MODEL_KEYS / BLK_P1_MODEL_KEYS on 291D:385D:
 # M HUB itself throws "属于 BLK P1，不支持该能力" on battery reads (#1766).
 FIXED_P1_PRODUCT_NAMES = frozenset({"mchose s9 pro", "mchose g9", "mchose v9"})
@@ -106,10 +108,29 @@ def _is_g9_pro(info):
     )
 
 
+def _is_vk_s1(info):
+    if (info.get("vendor_id"), info.get("product_id")) != PRO_ID:
+        return False
+    name = _normalized_product_name(info)
+    return any(name == prefix or name.startswith(prefix + " ") for prefix in VK_S1_PRODUCT_PREFIXES)
+
+
 def _is_fixed_p1(info):
     return (
         (info.get("vendor_id"), info.get("product_id")) == PRO_ID
         and _normalized_product_name(info) in FIXED_P1_PRODUCT_NAMES
+    )
+
+
+def _allow_charging_level(info):
+    # Newer 291D:385D receivers (#4253 VK S1 Naruto ver=0009, #4274 V9 PRO ver=0012,
+    # #4222 G9 Pro ver=0007) and Valkyrie VK S1 report real 1..100% while state == 0x00.
+    # Unnamed/generic 291D:385D and Turbo+ keep frozen-level hiding; BLK P1 is blocked earlier.
+    return (
+        _is_original_v9_pro(info)
+        or _is_g9_pro(info)
+        or _is_vk_s1(info)
+        or (info.get("vendor_id"), info.get("product_id")) == VALKYRIE_VK_S1_ID
     )
 
 
@@ -122,17 +143,24 @@ def _min_receiver_firmware(info):
 def _device_name(info):
     if _is_g9_pro(info):
         return "MCHOSE G9 PRO"
+    if _is_vk_s1(info):
+        raw = info.get("product_string").strip()
+        return "Valkyrie VK S1" if raw.casefold() == "vk s1" else raw
     return PIDS[info["vendor_id"], info["product_id"]]
 
 
-def parse_reply(reply, *, allow_full=False):
+def parse_reply(reply, *, allow_full=False, allow_charging_level=False):
     """Return (level, external power, online), or reject malformed evidence."""
     if len(reply) != REPORT_LEN or list(reply[:2]) != [0x55, 0x65]:
         return None
     level, state = reply[2:4]
     if state == 0x02 and 0 <= level <= 100:
         return level, False, True
-    if state in (0x00, 0x03):
+    if state == 0x00:
+        if allow_charging_level and 1 <= level <= 100:
+            return level, True, True
+        return None, True, True
+    if state == 0x03:
         return None, True, True
     if state == 0x04 and allow_full:
         if level == 100:
@@ -232,7 +260,7 @@ class MchoseHeadsetProvider(Provider):
                 pass
         return None
 
-    def _query(self, path, *, allow_full=False):
+    def _query(self, path, *, allow_full=False, allow_charging_level=False):
         dev = hid_guard.open_device(self.name, allowed_paths=(path,))
         try:
             dev.open_path(path)
@@ -253,7 +281,11 @@ class MchoseHeadsetProvider(Provider):
                 if len(reply) != REPORT_LEN:
                     self._diag.append(f"  rejected battery frame length {len(reply)} (expected 64)")
                     continue
-                parsed = parse_reply(reply, allow_full=allow_full)
+                parsed = parse_reply(
+                    reply,
+                    allow_full=allow_full,
+                    allow_charging_level=allow_charging_level,
+                )
                 if parsed is None:
                     self._diag.append(f"  rejected battery state=0x{reply[3]:02x} level={reply[2]}")
                     continue
@@ -309,10 +341,20 @@ class MchoseHeadsetProvider(Provider):
                 if version is None:
                     self._diag.append("  接收器固件版本未知，按原方式查询")
                 elif version < min_version:
-                    self._diag.append(FIRMWARE_GUIDANCE[_device_name(info).casefold(), version])
+                    fallback_model = G9_PRO_PRODUCT_NAME if _is_g9_pro(info) else ORIGINAL_PRODUCT_NAME
+                    guidance = (
+                        FIRMWARE_GUIDANCE.get((_device_name(info).casefold(), version))
+                        or FIRMWARE_GUIDANCE.get((fallback_model, version))
+                    )
+                    if guidance:
+                        self._diag.append(guidance)
                     self._diag.append(f"  接收器固件低于 {min_version:04d}，官方驱动也不支持电量")
                     continue
-            reading = self._query(info["path"], allow_full=_is_original_v9_pro(info))
+            reading = self._query(
+                info["path"],
+                allow_full=_is_original_v9_pro(info),
+                allow_charging_level=_allow_charging_level(info),
+            )
             if reading is None:
                 continue
             level, charging, online = reading

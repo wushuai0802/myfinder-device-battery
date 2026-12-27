@@ -1,8 +1,11 @@
 """Sora V2 / Sora V2 8K battery via read-only feature requests.
 
 - 1K receiver and cable (1915:AE1C/AE11, #2904): one 32-byte report 5 status query.
-- Other wired USB (1915:AE12..AE16, product "Ninjutso Sora V2"):
-  Report 5 profile read (32B) + Report 4 settings read (704B, sum[:701] == u16le[702:704]).
+- Other wired USB (1915:AE12..AE16):
+  - Legacy 704B firmware (product "Ninjutso Sora V2"):
+    Report 5 profile read (32B) + Report 4 settings read (704B, sum[:701] == u16le[702:704]).
+  - 8K 74B firmware (e.g. #4178 1915:AE15, product "Ninjutso Sora V2 8K"):
+    Report 5 profile read (32B) + Report 4 compact settings read (74B, sum[:71] == u16le[72:74]).
 - 8K receiver (1915:AE8A / 1915:AE8C, product "Ninjutso Sora V2 8K", #2143):
   Report 5 profile read (32B) + Report 4 compact settings read (74B, sum[:71] == u16le[72:74]).
 Report-6 battery commands belong to the newer 093A protocol and are never used here.
@@ -125,6 +128,11 @@ class NinjutsoLegacyProvider(BatteryHidProvider):
     kind = "mouse"
     charging_known = True
 
+    def device_name(self, info):
+        if isinstance(info, dict) and info.get("_ninjutso_compact"):
+            return COMPACT_NAME
+        return self.pids[info["product_id"]]
+
     def _pick(self, infos):
         candidates = [info for info in infos
                       if isinstance(info, dict)
@@ -138,13 +146,19 @@ class NinjutsoLegacyProvider(BatteryHidProvider):
         info = candidates[0]
         pid = info["product_id"]
         product = info.get("product_string")
+        feat_len = info.get("feature_report_length")
         sizes = info.get("feature_report_sizes")
-        # AE1C/AE11 retain the full descriptor fingerprint but never read report 4.
-        if isinstance(product, str) and pid in COMPACT_PIDS and product == COMPACT_NAME:
+        # Route dynamically by actual feature_report_length (74B Compact vs 704B Full):
+        # - 8K receivers (AE8A/AE8C) and 8K-firmware wired USB (e.g. #4178 AE15) use 74B compact.
+        # - Legacy wired USB (AE12..AE16) and 1K receiver/cable (AE1C/AE11) use 704B full.
+        if (type(feat_len) is int and feat_len == COMPACT_REPORT_LEN
+                and isinstance(product, str) and product == COMPACT_NAME
+                and (pid in COMPACT_PIDS or pid in WIRED_PIDS)):
             expected_len = COMPACT_REPORT_LEN
             compact = True
-        elif isinstance(product, str) and product == LEGACY_NAME and (
-                pid in WIRED_PIDS or pid in (RECEIVER_PID, CABLE_PID)):
+        elif (type(feat_len) is int and feat_len == FULL_REPORT_LEN
+                and isinstance(product, str) and product == LEGACY_NAME
+                and (pid in WIRED_PIDS or pid in (RECEIVER_PID, CABLE_PID))):
             # #2904: the 05/15 status query needs its own endpoint proof. Without it,
             # keep the beta.1 profile/settings read instead of dropping the device.
             if pid in (RECEIVER_PID, CABLE_PID) and not _state_endpoint(info):
@@ -154,9 +168,7 @@ class NinjutsoLegacyProvider(BatteryHidProvider):
         else:
             self._diag.append("legacy variant/report IDs/lengths unknown or incompatible: nothing sent")
             return None
-        if (type(info.get("feature_report_length")) is not int
-                or info["feature_report_length"] != expected_len
-                or not isinstance(sizes, dict) or not sizes
+        if (not isinstance(sizes, dict) or not sizes
                 or any(not isinstance(k, str) or type(n) is not int or not 2 <= n <= expected_len
                        for k, n in sizes.items())
                 or sizes.get("4") != expected_len or sizes.get("5") != 32):
