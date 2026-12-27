@@ -91,7 +91,7 @@ namespace AtkBatteryTray {
             uiScale = ResolveInitialDpiScale();
             LoadTheme();
             RebuildFonts();
-            MinimumSize = Sz(860, 580);
+            MinimumSize = Sz(MinLogicalWidth, MinLogicalHeight);
             ApplyInitialBounds();
 
             rail = new ControlCenterRail(palette, dark, uiScale);
@@ -155,14 +155,15 @@ namespace AtkBatteryTray {
 
             InitializeGlobalSearch();
 
+            pageViewport.Controls.Add(globalSearchDropdown);
             Controls.Add(pageViewport);
             Controls.Add(globalSearchTopStrip);
             Controls.Add(rail);
             Controls.Add(noticeBar);
-            Controls.Add(globalSearchDropdown);
             noticeBar.BringToFront();
             globalSearchDropdown.BringToFront();
 
+            SyncResponsiveLayout();
             ApplyChromeColors();
             RebuildCurrentPage();
             LayoutGlobalSearch();
@@ -171,6 +172,7 @@ namespace AtkBatteryTray {
                 if (IsDisposed || Disposing || closing) return;
                 CloseInlineDpiPopup();
                 EndPageSlideAnimation();
+                SyncResponsiveLayout();
                 LayoutGlobalSearch();
                 LayoutToast();
             };
@@ -388,14 +390,16 @@ namespace AtkBatteryTray {
                 Visible = false,
                 Padding = Sp(10, 8, 10, 10)
             };
+            globalSearchDropdown.SizeChanged += delegate { UpdateGlobalSearchDropdownRegion(); };
             globalSearchDropdown.Paint += delegate(object sender, PaintEventArgs e) {
                 var g = e.Graphics;
-                g.Clear(palette.WindowBackground);
+                g.Clear(palette.Card);
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                var rect = new RectangleF(1f, 1f, Math.Max(10f, globalSearchDropdown.Width - 2f), Math.Max(10f, globalSearchDropdown.Height - 2f));
-                CompactRenderer.Fill(g, rect, palette.Card, S(12));
+                var rect = new RectangleF(0.5f, 0.5f, Math.Max(8f, globalSearchDropdown.Width - 1f), Math.Max(8f, globalSearchDropdown.Height - 1f));
+                float radius = S(12);
+                CompactRenderer.Fill(g, rect, palette.Card, radius);
                 Color border = VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(dark ? 160 : 120, palette.Border);
-                using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, S(12)))
+                using (var path = VisualDesign.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius))
                 using (var pen = new Pen(border, 1f)) g.DrawPath(pen, path);
             };
 
@@ -609,19 +613,61 @@ namespace AtkBatteryTray {
             globalSearchDropdown.Invalidate();
         }
 
+        void UpdateGlobalSearchDropdownRegion() {
+            if (globalSearchDropdown == null || globalSearchDropdown.IsDisposed) return;
+            int w = globalSearchDropdown.Width;
+            int h = globalSearchDropdown.Height;
+            if (w <= 4 || h <= 4) return;
+            float rad = Math.Min(S(12), Math.Min(w, h) / 2f);
+            Region oldRegion = globalSearchDropdown.Region;
+            using (var gp = VisualDesign.RoundRect(0f, 0f, w, h, rad)) {
+                globalSearchDropdown.Region = new Region(gp);
+            }
+            if (oldRegion != null) oldRegion.Dispose();
+        }
+
+        internal static Rectangle ComputeSearchDropdownBoundsInViewport(Size viewportSize, int searchBarWidth, int cachedContentHeight, float dropT, float dpiScale) {
+            float s = NormalizeDpiScale(dpiScale);
+            int vpW = Math.Max(ControlCenterTokens.Px(200, s), viewportSize.Width);
+            int vpH = Math.Max(ControlCenterTokens.Px(140, s), viewportSize.Height);
+            int minPad = ControlCenterTokens.Px(8, s);
+            int idealPad = ControlCenterTokens.Px(16, s);
+            int pad = Math.Max(minPad, Math.Min(idealPad, Math.Max(minPad, (vpW - ControlCenterTokens.Px(220, s)) / 2)));
+            int maxSafeW = Math.Max(ControlCenterTokens.Px(180, s), vpW - pad * 2);
+            int preferredW = Math.Max(searchBarWidth, Math.Min(ControlCenterTokens.Px(500, s), maxSafeW));
+            int ddW = Math.Min(ControlCenterTokens.Px(500, s), Math.Min(maxSafeW, preferredW));
+            int ddX = Math.Max(pad, Math.Min(vpW - pad - ddW, (vpW - ddW) / 2));
+            int baseDdY = ControlCenterTokens.Px(4, s);
+            float t = Math.Max(0f, Math.Min(1f, dropT));
+            int ddY = Math.Max(0, baseDdY - (int)Math.Round((1f - t) * ControlCenterTokens.Px(8, s)));
+            int maxH = Math.Max(ControlCenterTokens.Px(120, s), Math.Min(ControlCenterTokens.Px(400, s), vpH - baseDdY - ControlCenterTokens.Px(16, s)));
+            int contentH = Math.Max(ControlCenterTokens.Px(116, s), cachedContentHeight);
+            int targetDdH = Math.Max(ControlCenterTokens.Px(116, s), Math.Min(maxH, contentH));
+            int ddH = Math.Max(ControlCenterTokens.Px(24, s), (int)Math.Round(targetDdH * (0.25f + 0.75f * t)));
+            if (ddY + ddH > vpH - ControlCenterTokens.Px(8, s)) {
+                ddH = Math.Max(ControlCenterTokens.Px(24, s), vpH - ControlCenterTokens.Px(8, s) - ddY);
+            }
+            return new Rectangle(ddX, ddY, ddW, ddH);
+        }
+
+        internal static int ComputeRailOverlapPx(Rectangle railBoundsOnForm, Rectangle dropdownBoundsOnForm) {
+            int overlap = Math.Min(railBoundsOnForm.Right, dropdownBoundsOnForm.Right) - Math.Max(railBoundsOnForm.Left, dropdownBoundsOnForm.Left);
+            return overlap > 0 ? overlap : 0;
+        }
+
         void LayoutGlobalSearch() {
             if (globalSearchBar == null || globalSearchBar.IsDisposed || rail == null || globalSearchTopStrip == null) return;
             int contentLeft = rail.Right;
-            int contentW = Math.Max(S(320), ClientSize.Width - contentLeft);
-            int stripW = Math.Max(S(320), globalSearchTopStrip.ClientSize.Width > 0 ? globalSearchTopStrip.ClientSize.Width : contentW);
+            int contentW = Math.Max(S(240), ClientSize.Width - contentLeft);
+            int stripW = Math.Max(S(240), globalSearchTopStrip.ClientSize.Width > 0 ? globalSearchTopStrip.ClientSize.Width : contentW);
             int stripH = globalSearchTopStrip.Height > 0 ? globalSearchTopStrip.Height : S(48);
-            int collapsedW = Math.Min(S(280), Math.Max(S(210), stripW - S(260)));
-            int expandedW = Math.Min(S(480), Math.Max(S(320), stripW - S(64)));
+            int collapsedW = Math.Min(S(280), Math.Max(S(180), stripW - S(120)));
+            int expandedW = Math.Min(S(480), Math.Max(S(220), stripW - S(32)));
             float expandT = Math.Max(0f, Math.Min(1f, searchExpandT.Value));
             float dropT = Math.Max(0f, Math.Min(1f, searchDropT.Value));
-            int barW = Math.Max(S(180), Math.Min(stripW - S(32), (int)Math.Round(collapsedW + (expandedW - collapsedW) * expandT)));
+            int barW = Math.Max(S(160), Math.Min(stripW - S(24), (int)Math.Round(collapsedW + (expandedW - collapsedW) * expandT)));
             int barH = S(34);
-            int barX = Math.Max(S(16), (stripW - barW) / 2);
+            int barX = Math.Max(S(12), (stripW - barW) / 2);
             int barY = Math.Max(S(4), (stripH - barH) / 2);
             var targetBarBounds = new Rectangle(barX, barY, barW, barH);
             if (globalSearchBar.Bounds != targetBarBounds) {
@@ -640,18 +686,15 @@ namespace AtkBatteryTray {
             }
 
             if (globalSearchDropdown != null && !globalSearchDropdown.IsDisposed && (globalSearchDropdown.Visible || globalSearchExpanded)) {
-                int ddW = Math.Max(barW, Math.Min(S(500), contentW - S(48)));
-                int ddX = contentLeft + Math.Max(S(16), (contentW - ddW) / 2);
-                int baseDdY = globalSearchTopStrip.Bottom + S(4);
-                int ddY = baseDdY - (int)Math.Round((1f - dropT) * S(8));
-                int maxH = Math.Max(S(180), Math.Min(S(400), ClientSize.Height - baseDdY - S(20)));
-                int contentH = Math.Max(S(116), cachedSearchContentH);
-                int targetDdH = Math.Max(S(116), Math.Min(maxH, contentH));
-                int ddH = Math.Max(S(24), (int)Math.Round(targetDdH * (0.25f + 0.75f * dropT)));
-                var targetDdBounds = new Rectangle(ddX, ddY, ddW, ddH);
+                Size vpSz = (pageViewport != null && !pageViewport.IsDisposed && pageViewport.ClientSize.Width > 0 && pageViewport.ClientSize.Height > 0)
+                    ? pageViewport.ClientSize
+                    : new Size(contentW, Math.Max(S(180), ClientSize.Height - globalSearchTopStrip.Bottom));
+                var targetDdBounds = ComputeSearchDropdownBoundsInViewport(vpSz, barW, cachedSearchContentH, dropT, uiScale);
                 if (globalSearchDropdown.Bounds != targetDdBounds) {
                     globalSearchDropdown.SetBounds(targetDdBounds.X, targetDdBounds.Y, targetDdBounds.Width, targetDdBounds.Height);
+                    UpdateGlobalSearchDropdownRegion();
                 }
+                if (globalSearchDropdown.Visible) globalSearchDropdown.BringToFront();
                 if (layoutGlobalSearchHeader != null) layoutGlobalSearchHeader();
             }
         }
@@ -1091,6 +1134,9 @@ namespace AtkBatteryTray {
                 var ovRect = new Rectangle(0, 0, vw, vh);
                 if (pageTransitionOverlay.Bounds != ovRect) pageTransitionOverlay.Bounds = ovRect;
             }
+            if (globalSearchDropdown != null && !globalSearchDropdown.IsDisposed && globalSearchDropdown.Visible) {
+                globalSearchDropdown.BringToFront();
+            }
         }
 
         void ApplyChromeColors() {
@@ -1128,6 +1174,47 @@ namespace AtkBatteryTray {
             noticeBar.SetBounds(x, y, toastW, toastH);
         }
 
+        internal const int MinLogicalWidth = 560;
+        internal const int MinLogicalHeight = 500;
+        internal const int CompactBreakpointLogicalWidth = 780;
+        internal const int WideBreakpointLogicalWidth = 960;
+
+        internal static string ResolveLayoutBreakpoint(int logicalWidth) {
+            if (logicalWidth < CompactBreakpointLogicalWidth) return "compact";
+            if (logicalWidth < WideBreakpointLogicalWidth) return "standard";
+            return "wide";
+        }
+
+        internal static int ResolveSidebarLogicalWidth(int logicalWidth) {
+            return logicalWidth < CompactBreakpointLogicalWidth
+                ? ControlCenterRail.CollapsedSidebarWidth
+                : ControlCenterTokens.SidebarWidth;
+        }
+
+        internal static int ResolvePageHorizontalPadding(int logicalWidth) {
+            if (logicalWidth < CompactBreakpointLogicalWidth) return 16;
+            if (logicalWidth < WideBreakpointLogicalWidth) return 22;
+            return 28;
+        }
+
+        void SyncResponsiveLayout() {
+            if (IsDisposed || Disposing || rail == null || rail.IsDisposed) return;
+            float scale = NormalizeDpiScale(uiScale);
+            int refPx = ClientSize.Width > 0 ? ClientSize.Width : Width;
+            int logicalW = Math.Max(MinLogicalWidth, (int)Math.Round(refPx / scale));
+            bool nextCompact = logicalW < CompactBreakpointLogicalWidth;
+            if (rail.CompactMode != nextCompact) {
+                rail.CompactMode = nextCompact;
+            }
+            if (pageHost != null && !pageHost.IsDisposed) {
+                int padX = ResolvePageHorizontalPadding(logicalW);
+                Padding nextPad = Sp(padX, 14, padX, 24);
+                if (pageHost.Padding != nextPad) {
+                    pageHost.Padding = nextPad;
+                }
+            }
+        }
+
         internal static Size ResolveMinimumSize(Rectangle workArea) {
             return ResolveMinimumSize(workArea, 1f);
         }
@@ -1136,7 +1223,7 @@ namespace AtkBatteryTray {
             float s = NormalizeDpiScale(dpiScale);
             int maxW = Math.Min(Math.Max(ControlCenterTokens.Px(480, s), workArea.Width - ControlCenterTokens.Px(24, s)), Math.Max(320, workArea.Width - 24));
             int maxH = Math.Min(Math.Max(ControlCenterTokens.Px(360, s), workArea.Height - ControlCenterTokens.Px(24, s)), Math.Max(240, workArea.Height - 24));
-            return new Size(Math.Min(ControlCenterTokens.Px(860, s), maxW), Math.Min(ControlCenterTokens.Px(580, s), maxH));
+            return new Size(Math.Min(ControlCenterTokens.Px(MinLogicalWidth, s), maxW), Math.Min(ControlCenterTokens.Px(MinLogicalHeight, s), maxH));
         }
 
         internal static Rectangle ResolveDpiChangedSuggestedBounds(Rectangle suggested, Rectangle targetWorkArea, float dpiScale, out Size minSize) {
@@ -1159,7 +1246,7 @@ namespace AtkBatteryTray {
                 var initialScreen = Screen.FromPoint(Cursor.Position) ?? Screen.PrimaryScreen;
                 Rectangle area = initialScreen != null ? initialScreen.WorkingArea : new Rectangle(0, 0, 1280, 720);
                 Rectangle target;
-                if (saved != null && saved.HasPosition && saved.Width >= 600 && saved.Height >= 420) {
+                if (saved != null && saved.HasPosition && saved.Width >= MinLogicalWidth && saved.Height >= 420) {
                     var savedRect = new Rectangle(saved.X, saved.Y, saved.Width, saved.Height);
                     var savedScreen = Screen.FromRectangle(savedRect) ?? initialScreen;
                     if (savedScreen != null) area = savedScreen.WorkingArea;
@@ -1178,7 +1265,7 @@ namespace AtkBatteryTray {
         }
 
         void PersistBounds() {
-            if (loadingBounds || WindowState != FormWindowState.Normal || Width < S(600) || Height < S(420)) return;
+            if (loadingBounds || WindowState != FormWindowState.Normal || Width < S(MinLogicalWidth) || Height < S(420)) return;
             bool defaults;
             var pref = DeviceSettings.ReadSnapshot(out defaults);
             if (defaults) return;
@@ -1223,9 +1310,7 @@ namespace AtkBatteryTray {
                     noticeBar.ApplyTheme(palette, dark, uiScale);
                     LayoutToast();
                 }
-                if (pageHost != null && !pageHost.IsDisposed) {
-                    pageHost.Padding = Sp(30, 14, 30, 24);
-                }
+                SyncResponsiveLayout();
                 if (IsHandleCreated) {
                     var curScreen = Screen.FromHandle(Handle) ?? Screen.PrimaryScreen;
                     if (curScreen != null) {
@@ -1236,11 +1321,12 @@ namespace AtkBatteryTray {
                             Bounds = ClampToWorkArea(scaled, area, MinimumSize);
                         }
                     } else {
-                        MinimumSize = Sz(860, 580);
+                        MinimumSize = Sz(MinLogicalWidth, MinLogicalHeight);
                     }
                 } else {
-                    MinimumSize = Sz(860, 580);
+                    MinimumSize = Sz(MinLogicalWidth, MinLogicalHeight);
                 }
+                SyncResponsiveLayout();
                 ApplyChromeColors();
                 lastDataSignature = null;
                 RebuildCurrentPage();
@@ -2843,6 +2929,11 @@ namespace AtkBatteryTray {
                 deferredRefreshTimer.Stop();
                 deferredRefreshTimer.Dispose();
                 installTip.Dispose();
+                if (globalSearchDropdown != null && !globalSearchDropdown.IsDisposed && globalSearchDropdown.Region != null) {
+                    Region rgn = globalSearchDropdown.Region;
+                    globalSearchDropdown.Region = null;
+                    rgn.Dispose();
+                }
                 if (supportAssets != null) { supportAssets.Dispose(); supportAssets = null; }
             }
             try {

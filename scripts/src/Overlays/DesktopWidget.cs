@@ -1577,7 +1577,23 @@ namespace AtkBatteryTray {
         const uint SWP_NOACTIVATE = 0x0010;
         const uint SWP_FRAMECHANGED = 0x0020;
         const int WM_SETTINGCHANGE = 0x001A;
+        const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
+        const uint EVENT_SYSTEM_MOVESIZEEND = 0x000B;
+        const uint EVENT_OBJECT_LOCATIONCHANGE = 0x800B;
+        const int OBJID_WINDOW = 0;
+        const uint WINEVENT_OUTOFCONTEXT = 0x0000;
+        const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
         static readonly int[] StartupSettleIntervalsMs = new int[] { 2000, 5000, 10000 };
+
+        delegate void WinEventDelegate(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime);
+
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr hmodWinEventProc, WinEventDelegate lpfnWinEventProc, uint idProcess, uint idThread, uint dwFlags);
+
+        [DllImport("user32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        static extern bool UnhookWinEvent(IntPtr hWinEventHook);
 
         static IntPtr GetWindowLongPtrCompat(IntPtr hWnd, int nIndex) {
             return IntPtr.Size == 8 ? GetWindowLongPtr64(hWnd, nIndex) : new IntPtr(GetWindowLong32(hWnd, nIndex));
@@ -1597,7 +1613,12 @@ namespace AtkBatteryTray {
         readonly TrayContext owner;
         readonly LayeredSurface surface = new LayeredSurface();
         readonly Timer watchTimer = new Timer { Interval = 650 };
+        readonly Timer displayEventTimer = new Timer { Interval = 120 };
         readonly Timer hoverWatchTimer = new Timer { Interval = 100 };
+        readonly WinEventDelegate displayWinEventProc;
+        IntPtr foregroundHookHandle;
+        IntPtr moveSizeHookHandle;
+        IntPtr locationHookHandle;
         object animMotionHandle;
         readonly Stopwatch animClock = new Stopwatch();
         object microAnimMotionHandle;
@@ -1668,7 +1689,12 @@ namespace AtkBatteryTray {
             Name = "MyFinderDesktopWidgetForm";
 
             BuildContextMenu();
+            displayWinEventProc = HandleDisplayWinEvent;
             watchTimer.Tick += delegate { EvaluateDisplayState(); };
+            displayEventTimer.Tick += delegate {
+                displayEventTimer.Stop();
+                if (!disposed && !IsDisposed && !dragging) EvaluateDisplayState();
+            };
             hoverWatchTimer.Tick += delegate {
                 EvaluateClickThroughTick(IsCtrlAltHeld() && IsPointNearWidget(Cursor.Position, 10));
                 EvaluateExpandedDismissTick();
@@ -1718,6 +1744,112 @@ namespace AtkBatteryTray {
         }
 
         internal bool IsExpanded { get { return expanded; } }
+        internal bool IsWatchTimerRunningForTest { get { return watchTimer.Enabled; } }
+        internal bool IsHoverWatchTimerRunningForTest { get { return hoverWatchTimer.Enabled; } }
+        internal bool HasDisplayEventHookForTest { get { return foregroundHookHandle != IntPtr.Zero; } }
+        internal bool IsIdleStoppedForTest {
+            get {
+                return !watchTimer.Enabled
+                    && !hoverWatchTimer.Enabled
+                    && animMotionHandle == null
+                    && microAnimMotionHandle == null;
+            }
+        }
+
+        void InstallDisplayWinEventHooks() {
+            if (disposed || IsDisposed || !IsHandleCreated) return;
+            if (foregroundHookHandle == IntPtr.Zero) {
+                try {
+                    foregroundHookHandle = SetWinEventHook(
+                        EVENT_SYSTEM_FOREGROUND,
+                        EVENT_SYSTEM_FOREGROUND,
+                        IntPtr.Zero,
+                        displayWinEventProc,
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("desktop_widget", "fg_hook_err:" + ex.GetType().Name);
+                }
+            }
+            if (moveSizeHookHandle == IntPtr.Zero) {
+                try {
+                    moveSizeHookHandle = SetWinEventHook(
+                        EVENT_SYSTEM_MOVESIZEEND,
+                        EVENT_SYSTEM_MOVESIZEEND,
+                        IntPtr.Zero,
+                        displayWinEventProc,
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("desktop_widget", "ms_hook_err:" + ex.GetType().Name);
+                }
+            }
+            if (locationHookHandle == IntPtr.Zero) {
+                try {
+                    locationHookHandle = SetWinEventHook(
+                        EVENT_OBJECT_LOCATIONCHANGE,
+                        EVENT_OBJECT_LOCATIONCHANGE,
+                        IntPtr.Zero,
+                        displayWinEventProc,
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("desktop_widget", "loc_hook_err:" + ex.GetType().Name);
+                }
+            }
+        }
+
+        void UninstallDisplayWinEventHooks() {
+            IntPtr h1 = foregroundHookHandle; foregroundHookHandle = IntPtr.Zero;
+            if (h1 != IntPtr.Zero) { try { UnhookWinEvent(h1); } catch (Exception) { } }
+            IntPtr h2 = moveSizeHookHandle; moveSizeHookHandle = IntPtr.Zero;
+            if (h2 != IntPtr.Zero) { try { UnhookWinEvent(h2); } catch (Exception) { } }
+            IntPtr h3 = locationHookHandle; locationHookHandle = IntPtr.Zero;
+            if (h3 != IntPtr.Zero) { try { UnhookWinEvent(h3); } catch (Exception) { } }
+        }
+
+        void HandleDisplayWinEvent(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime) {
+            if (disposed || IsDisposed || dragging || sceneSuppressed) return;
+            if (eventType == EVENT_OBJECT_LOCATIONCHANGE) {
+                if (idObject != OBJID_WINDOW || hwnd == IntPtr.Zero || hwnd != ExpandedFocusNative.GetForegroundWindow()) return;
+            }
+            if (!displayEventTimer.Enabled) {
+                displayEventTimer.Start();
+            }
+        }
+
+        // Event-driven display watch: stop the 650ms polling timer whenever native WinEvent hooks are active
+        // so idle desktop widgets consume strictly 0% CPU. Fall back to watchTimer only if hooks fail.
+        void SyncDisplayWatch() {
+            if (disposed || IsDisposed || sceneSuppressed) {
+                if (watchTimer.Enabled) watchTimer.Stop();
+                if (displayEventTimer.Enabled) displayEventTimer.Stop();
+                return;
+            }
+            bool needFallbackPoll = foregroundHookHandle == IntPtr.Zero;
+            if (needFallbackPoll) {
+                if (!watchTimer.Enabled) watchTimer.Start();
+            } else {
+                if (watchTimer.Enabled) watchTimer.Stop();
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e) {
+            base.OnHandleCreated(e);
+            InstallDisplayWinEventHooks();
+            SyncDisplayWatch();
+        }
+
+        protected override void OnHandleDestroyed(EventArgs e) {
+            if (watchTimer.Enabled) watchTimer.Stop();
+            if (displayEventTimer.Enabled) displayEventTimer.Stop();
+            if (hoverWatchTimer.Enabled) hoverWatchTimer.Stop();
+            UninstallDisplayWinEventHooks();
+            base.OnHandleDestroyed(e);
+        }
         internal bool IsAutoHiddenOnEdge { get { return autoHiddenOnEdge; } }
         internal bool IsClickThroughActive { get { return effectiveClickThrough; } }
         internal bool IsTempUnlocked { get { return tempUnlockActive; } }
@@ -1851,6 +1983,7 @@ namespace AtkBatteryTray {
             if (disposed || IsDisposed) return;
             if (sceneSuppressed) {
                 if (hoverWatchTimer.Enabled) hoverWatchTimer.Stop();
+                SyncDisplayWatch();
                 return;
             }
             var cfg = DeviceSettings.Current.DesktopWidget;
@@ -1863,6 +1996,7 @@ namespace AtkBatteryTray {
             } else {
                 if (hoverWatchTimer.Enabled) hoverWatchTimer.Stop();
             }
+            SyncDisplayWatch();
         }
 
         // Exposed internally so deterministic tests can verify auto-hide even when Windows drops WM_MOUSELEAVE.
@@ -2266,11 +2400,12 @@ namespace AtkBatteryTray {
             if (disposed) return;
             var cfg = DeviceSettings.Current.DesktopWidget;
             autoHiddenOnEdge = cfg.AutoHideOnEdge && !cfg.ClickThrough && DesktopWidgetGeometry.NormalizeEdge(cfg.DockEdge) != "none";
+            InstallDisplayWinEventHooks();
             SyncClickThroughStyle();
             EvaluateDisplayState(true);
             RenderNow(true);
             SyncHoverWatch();
-            if (!watchTimer.Enabled) watchTimer.Start();
+            SyncDisplayWatch();
             // Bounded cold-boot shell/wallpaper settle (#2484): re-evaluate workArea and backdrop
             // after Explorer finishes initializing taskbar & wallpaper, then stop (0% idle CPU).
             startupSettleStep = 0;
@@ -3041,10 +3176,13 @@ namespace AtkBatteryTray {
             if (disposed) return;
             disposed = true;
             if (disposing) {
+                UninstallDisplayWinEventHooks();
                 EnsureExpandedFilter(false);
                 StopAnimation();
                 watchTimer.Stop();
                 watchTimer.Dispose();
+                displayEventTimer.Stop();
+                displayEventTimer.Dispose();
                 hoverWatchTimer.Stop();
                 hoverWatchTimer.Dispose();
                 StopMicroAnimation();
