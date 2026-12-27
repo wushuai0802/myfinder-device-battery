@@ -10,6 +10,7 @@ using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
 using System.Security.AccessControl;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
 
@@ -246,19 +247,64 @@ namespace MyFinderSkinWidget {
         readonly string userSkinsDir;
         readonly string settingsPath;
         static readonly object ErrorLogGate = new object();
+        static readonly TimeSpan ErrorRedactTimeout = TimeSpan.FromMilliseconds(200);
+
+        static bool IsBidiOrLineSeparator(char c) {
+            return c == '\u061C' || c == '\u200E' || c == '\u200F' || c == '\u2028' || c == '\u2029' ||
+                (c >= '\u202A' && c <= '\u202E') || (c >= '\u2066' && c <= '\u2069');
+        }
+
+        internal static string SanitizeErrorText(string raw, int maxLen = 280) {
+            if (String.IsNullOrEmpty(raw) || maxLen <= 0) return "";
+            string value = raw;
+            try {
+                const string start = @"(?<![A-Za-z0-9_-])", end = @"(?![A-Za-z0-9_-])";
+                const string credential = @"[A-Za-z0-9._~+/\-]+=*";
+                value = Regex.Replace(value, @"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)", "[redacted-token]", RegexOptions.CultureInvariant, ErrorRedactTimeout);
+                value = Regex.Replace(value, start + @"((?i:Authorization)\s*[:=：]\s*)(?:(?i:Bearer|Basic|Token)\s+)?" + credential + end, "$1[redacted-token]", RegexOptions.CultureInvariant, ErrorRedactTimeout);
+                value = Regex.Replace(value, start + @"(?i:Bearer)(?:(?:\s+|%20|\+)+|\s*[:=：]\s*)" + credential + end, "[redacted-token]", RegexOptions.CultureInvariant, ErrorRedactTimeout);
+                value = Regex.Replace(value, @"(?i)(Authorization%3A(?:%20|\+)*(?:(?:Bearer|Basic|Token)(?:%20|\+)+)?|token%3D)[A-Za-z0-9._~%\-]+", "[redacted-token]", RegexOptions.CultureInvariant, ErrorRedactTimeout);
+                value = Regex.Replace(value, @"(?i)(?<![A-Za-z0-9_-])((?:Set-Cookie|Cookie|X-Api-Key)\s*[:=：]\s*)[^\r\n]+", "$1[redacted-token]", RegexOptions.CultureInvariant, ErrorRedactTimeout);
+                value = Regex.Replace(value, @"(?i)((?:^|[?&;\s])(?:X-Amz-(?:Signature|Credential|Security-Token)|X-Goog-Signature|sig|Signature|Key-Pair-Id|token|access_token|password|auth)=)[^&\s""'#]+", "$1[redacted-token]", RegexOptions.CultureInvariant, ErrorRedactTimeout);
+                value = Regex.Replace(value, start + @"(?:(?i:MF-SUP1|MF-LEASE1)\.[A-Za-z0-9._-]+|(?i:MFQQ|MF2F)(?:-|%2D)[A-Za-z0-9]+(?:(?:-|%2D)[A-Za-z0-9]+)*|gh[pousr]_[A-Za-z0-9_-]+|github_pat_[A-Za-z0-9_-]+|sk-[A-Za-z0-9_-]{6,})" + end, "[redacted-token]", RegexOptions.CultureInvariant, ErrorRedactTimeout);
+                value = Regex.Replace(value, @"(?i)(?:(?<![A-Za-z0-9_])[a-z]:[\\/]|\\\\|(?:hid|usb|bthenum|bthledevice)[\\#])[^\r\n""'|]*", "[path]", RegexOptions.CultureInvariant, ErrorRedactTimeout);
+            } catch (RegexMatchTimeoutException) {
+                return "[redacted]";
+            }
+            var sb = new StringBuilder(Math.Min(value.Length, maxLen));
+            for (int i = 0; i < value.Length && sb.Length < maxLen; i++) {
+                char c = value[i];
+                if (c == '\r' || c == '\n' || c == '\t') { sb.Append(' '); continue; }
+                if (Char.IsControl(c) || IsBidiOrLineSeparator(c)) continue;
+                if (Char.IsHighSurrogate(c)) {
+                    if (i + 1 < value.Length && Char.IsLowSurrogate(value[i + 1])) {
+                        if (sb.Length + 2 > maxLen) break;
+                        sb.Append(c);
+                        sb.Append(value[++i]);
+                    }
+                    continue;
+                }
+                if (Char.IsLowSurrogate(c)) continue;
+                sb.Append(c);
+            }
+            return sb.ToString();
+        }
 
         internal static void LogPluginError(string stage, Exception ex) {
             try {
-                string msg = ex != null ? (ex.GetType().Name + ": " + ex.Message) : "unknown";
-                if (msg.Length > 280) msg = msg.Substring(0, 280);
-                msg = msg.Replace('\r', ' ').Replace('\n', ' ');
-                Debug.WriteLine("SkinPlugin [" + (stage ?? "unknown") + "] " + msg);
+                string safeStage = SanitizeErrorText(String.IsNullOrWhiteSpace(stage) ? "unknown" : stage, 64);
+                string msg = SanitizeErrorText(ex != null ? (ex.GetType().Name + ": " + ex.Message) : "unknown", 280);
+                Debug.WriteLine("SkinPlugin [" + safeStage + "] " + msg);
                 string dir = Environment.GetEnvironmentVariable("MYFINDER_DATA_DIR");
-                if(String.IsNullOrWhiteSpace(dir))dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyFinderDeviceBattery");
+                if (String.IsNullOrWhiteSpace(dir)) dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MyFinderDeviceBattery");
+                if (SkinSecurity.IsLeafReparsePoint(dir)) return;
                 Directory.CreateDirectory(dir);
+                if (SkinSecurity.IsLeafReparsePoint(dir)) return;
                 string path = Path.Combine(dir, "skin-plugin-errors.log");
-                string line = DateTime.UtcNow.ToString("o") + " [" + (stage ?? "unknown") + "] " + msg + Environment.NewLine;
+                if (SkinSecurity.IsLeafReparsePoint(path)) return;
+                string line = DateTime.UtcNow.ToString("o") + " [" + safeStage + "] " + msg + Environment.NewLine;
                 lock (ErrorLogGate) {
+                    if (SkinSecurity.IsLeafReparsePoint(path)) return;
                     if (File.Exists(path) && new FileInfo(path).Length > 65536) {
                         File.WriteAllText(path, line, Encoding.UTF8);
                     } else {
@@ -266,7 +312,7 @@ namespace MyFinderSkinWidget {
                     }
                 }
             } catch (Exception logEx) {
-                Debug.WriteLine("LogPluginError: " + logEx.Message);
+                Debug.WriteLine("LogPluginError: " + logEx.GetType().Name);
             }
         }
         readonly PluginSettings settings;

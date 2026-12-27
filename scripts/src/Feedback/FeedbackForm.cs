@@ -644,6 +644,7 @@ namespace AtkBatteryTray {
         string draftInitialCategory;
         readonly TextBox difference = new TextBox { Name="BatteryComparisonDifference", AccessibleName="相差百分比", MaxLength=3, TextAlign=HorizontalAlignment.Right };
         readonly Label remaining=new Label(),status=new Label(),precheckTitle=new Label(),precheckBody=new Label();
+        readonly Font precheckTitleFont;
         readonly ThemedSection precheckCard;
         readonly ThemedButton submit,cancel,fallback,copyReport,view,mine,dismissPrecheck;
         readonly FeedbackActionBar actionBar;
@@ -823,7 +824,8 @@ namespace AtkBatteryTray {
             precheckLayout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             precheckLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             precheckLayout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            precheckTitle.Name="FeedbackPrecheckTitle";precheckTitle.AutoSize=true;precheckTitle.Font=new Font(hint.Font,FontStyle.Bold);precheckTitle.BackColor=Theme.Card;precheckTitle.ForeColor=Theme.Accent;precheckTitle.Text=Localization.T("feedback.precheck.title","提交前本地排查提示（不阻断提交）");precheckTitle.Margin=Padding.Empty;
+            precheckTitleFont=new Font(hint.Font,FontStyle.Bold);
+            precheckTitle.Name="FeedbackPrecheckTitle";precheckTitle.AutoSize=true;precheckTitle.Font=precheckTitleFont;precheckTitle.BackColor=Theme.Card;precheckTitle.ForeColor=Theme.Accent;precheckTitle.Text=Localization.T("feedback.precheck.title","提交前本地排查提示（不阻断提交）");precheckTitle.Margin=Padding.Empty;
             dismissPrecheck=new ThemedButton(Theme,ThemedButtonKind.Text) {Name="DismissPrecheck",Text=Localization.T("feedback.precheck.dismiss","知道了"),AutoSize=true,Margin=Padding.Empty};
             dismissPrecheck.Click+=delegate{precheckDismissed=true;precheckCard.Visible=false;LayoutFooter();};
             precheckBody.Name="FeedbackPrecheckBody";precheckBody.AutoSize=true;precheckBody.MaximumSize=new Size(480,0);precheckBody.Font=hint.Font;precheckBody.BackColor=Theme.Card;precheckBody.ForeColor=Theme.Foreground;precheckBody.Margin=new Padding(0,4,0,0);
@@ -1226,6 +1228,6 @@ namespace AtkBatteryTray {
                 if(cancellation!=null)try{cancellation.Cancel();}catch(ObjectDisposedException){SafeDiagnostic.Transition("feedback_form","abort_disposed");}
             }
         }
-        protected override void Dispose(bool disposing){if(disposing){DisposeDraftTimer();AbortSubmission();}base.Dispose(disposing);}
+        protected override void Dispose(bool disposing){if(disposing){DisposeDraftTimer();AbortSubmission();if(precheckTitleFont!=null)precheckTitleFont.Dispose();}base.Dispose(disposing);}
     }
 }

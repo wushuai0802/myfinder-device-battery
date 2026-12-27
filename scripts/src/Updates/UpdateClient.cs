@@ -213,7 +213,7 @@ namespace AtkBattery {
             try{ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12|(SecurityProtocolType)12288;}
             catch(NotSupportedException){ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;}
             catch(ArgumentException){ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;}
-            // Both app updates and device packs verify offline RSA-2048 signatures before activation;
+            // Both app updates and device packs verify offline RSA-3072 signatures before activation;
             // disabling blocking CRL fetches prevents 15s overseas OCSP/CRL stalls in Mainland China
             // and avoids process-wide ServicePointManager races with FeedbackHttp.
             ServicePointManager.CheckCertificateRevocationList=false;
@@ -2186,7 +2186,7 @@ namespace AtkBattery {
             string baseUrl=UpdateTrust.Repository+"/releases/download/"+Uri.EscapeDataString(tag)+"/";
             string zip=UpdateTrust.ZipName(version);
             // Conservative placeholder sizes for disk preflight; real download enforces Content-Length,
-            // RSA-2048 signature verification and exact SHA-256 checksum verification before extraction.
+            // RSA-3072 signature verification and exact SHA-256 checksum verification before extraction.
             return new[]{
                 new UpdateAsset {Name=zip,Url=baseUrl+Uri.EscapeDataString(zip),Size=25L*1024*1024},
                 new UpdateAsset {Name="SHA256SUMS.txt",Url=baseUrl+"SHA256SUMS.txt",Size=4096},

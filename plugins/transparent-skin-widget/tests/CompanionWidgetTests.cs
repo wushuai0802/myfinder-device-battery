@@ -342,6 +342,24 @@ static partial class SkinWidgetTests {
         } finally {
             Directory.Delete(skins, true);
         }
+
+        string cleanErr = SkinPluginContext.SanitizeErrorText(
+            "Err C:\\Users\\John Doe\\file.txt | Bearer tok_999 MF-SUP1.abc_123 MFQQ-AA-11 MF2F-BB-22 Cookie: sid=xyz https://ex.test/f?X-Amz-Signature=deadbeef&ok=1\u202e\nend",
+            280);
+        Check(!cleanErr.Contains("John Doe") && !cleanErr.Contains("tok_999") && !cleanErr.Contains("abc_123") && !cleanErr.Contains("MFQQ-AA-11") && !cleanErr.Contains("MF2F-BB-22") && !cleanErr.Contains("sid=xyz") && !cleanErr.Contains("deadbeef") && !cleanErr.Contains("\u202e") && cleanErr.Contains("[path]") && cleanErr.Contains("[redacted-token]"), "plugin error sanitizer scrubs paths, tokens, cookies and bidi controls");
+        string surrogateCut = SkinPluginContext.SanitizeErrorText("abcd\uD83D\uDE00ef", 5);
+        Check(surrogateCut.Length == 4 && surrogateCut == "abcd", "plugin error sanitizer never splits a UTF-16 surrogate pair");
+        string prevDataDir = Environment.GetEnvironmentVariable("MYFINDER_DATA_DIR");
+        string errDir = Path.Combine(outputDir, "plugin-err-" + Guid.NewGuid().ToString("N"));
+        try {
+            Environment.SetEnvironmentVariable("MYFINDER_DATA_DIR", errDir);
+            SkinPluginContext.LogPluginError("load", new InvalidOperationException("C:/Users/Alice/cfg.json | Authorization: Bearer secret_123 MF-SUP1.xyz"));
+            string logText = File.ReadAllText(Path.Combine(errDir, "skin-plugin-errors.log"), Encoding.UTF8);
+            Check(logText.Contains("[path]") && logText.Contains("[redacted-token]") && !logText.Contains("Alice") && !logText.Contains("secret_123") && !logText.Contains("MF-SUP1.xyz"), "LogPluginError persists redacted diagnostics");
+        } finally {
+            Environment.SetEnvironmentVariable("MYFINDER_DATA_DIR", prevDataDir);
+            if (Directory.Exists(errDir)) Directory.Delete(errDir, true);
+        }
     }
 
     static void ConsoleExplainsMissingGrant() {

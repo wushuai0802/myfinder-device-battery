@@ -705,19 +705,25 @@ namespace AtkBattery {
         IntPtr job;
         bool disposed,quarantined,hotplugSyncSupported;
         volatile bool shuttingDown;
-        volatile bool fullscreenFrozen;
-        int fullscreenFreezeGeneration = -1;
+        long fullscreenFreezeState = -1L; // <0: unset; >=0: ((long)generation << 1) | (frozen ? 1L : 0L)
         int freezeRevision;
-        internal bool FullscreenFrozen { get { return fullscreenFrozen; } }
+        internal bool FullscreenFrozen { get { long s = Interlocked.Read(ref fullscreenFreezeState); return s >= 0 && (s & 1L) != 0; } }
 
         // A one-way notification must neither start the engine nor wait behind a long poll.
-        // Every subsequent command also carries the state and generation, including after a restart
-        // or a timed-out notification, so the engine self-heals without stale False overriding True.
+        // Generation and state are packed into one 64-bit word so Send never observes a torn pair.
+        // Every subsequent command also carries the paired state and generation so the engine self-heals.
         internal void SetFullscreenFreeze(bool frozen,int generation){
-            int prevGen=Volatile.Read(ref fullscreenFreezeGeneration);
-            if(generation>=0&&generation>prevGen)Volatile.Write(ref fullscreenFreezeGeneration,generation);
-            if(fullscreenFrozen==frozen)return;
-            fullscreenFrozen=frozen;
+            if(generation<0)return;
+            long next=((long)generation<<1)|(frozen?1L:0L);
+            long prev;
+            while(true){
+                prev=Interlocked.Read(ref fullscreenFreezeState);
+                int prevGen=prev<0?-1:(int)(prev>>1);
+                if(generation<=prevGen)return;
+                if(Interlocked.CompareExchange(ref fullscreenFreezeState,next,prev)==prev)break;
+            }
+            bool prevFrozen=prev>=0&&(prev&1L)!=0;
+            if(prevFrozen==frozen)return;
             int revision=Interlocked.Increment(ref freezeRevision);
             Process child=process;
             if(child==null||ShuttingDown)return;
@@ -872,8 +878,9 @@ namespace AtkBattery {
                 if(!Monitor.TryEnter(writer,Math.Max(0,budget-(int)clock.ElapsedMilliseconds)))return false;
                 try{
                     if(clock.ElapsedMilliseconds>=budget||token.IsCancellationRequested||permitted!=null&&!permitted())return false;
-                    bool frozen=fullscreenFrozen&&!manualRead;
-                    int freezeGen=Volatile.Read(ref fullscreenFreezeGeneration);
+                    long packedFreeze=Interlocked.Read(ref fullscreenFreezeState);
+                    int freezeGen=packedFreeze<0?-1:(int)(packedFreeze>>1);
+                    bool frozen=packedFreeze>=0&&(packedFreeze&1L)!=0&&!manualRead;
                     string freezeSuffix=",\"fullscreenFrozen\":"+(frozen?"true":"false")+((!manualRead&&freezeGen>=0)?",\"freezeGeneration\":"+freezeGen:"")+"}";
                     writer.WriteLine(line.Substring(0,line.Length-1)+freezeSuffix);
                     writer.Flush();

@@ -13,6 +13,7 @@ namespace AtkBatteryTray {
         readonly ThemePalette palette;
         readonly bool dark;
         readonly Font dlgBtnFont;
+        readonly Font headFont;
         readonly IList<DeviceHealthInput> inputs;
         readonly BatteryHistoryStore history;
         readonly BatteryDailySummaryStore dailyStore;
@@ -41,6 +42,7 @@ namespace AtkBatteryTray {
             this.palette = palette ?? ThemePalette.Current(dark);
             this.dark = dark;
             this.dlgBtnFont = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Regular, GraphicsUnit.Point);
+            this.headFont = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold, GraphicsUnit.Point);
             this.inputs = inputs ?? new List<DeviceHealthInput>();
             this.history = history;
             this.dailyStore = dailyStore;
@@ -75,7 +77,7 @@ namespace AtkBatteryTray {
             headLbl.Name = "HealthReportHeaderLabel";
             headLbl.BackColor = this.palette.WindowBackground;
             headLbl.ForeColor = this.palette.Foreground;
-            headLbl.Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold, GraphicsUnit.Point);
+            headLbl.Font = headFont;
             headLbl.AutoEllipsis = true;
             btn7d = new ControlCenterButton("近 7 天", this.palette, dark, dlgBtnFont, ControlCenterButtonVariant.Primary, null, 1f);
             btn30d = new ControlCenterButton("近 30 天", this.palette, dark, dlgBtnFont, ControlCenterButtonVariant.Secondary, null, 1f);
@@ -376,6 +378,7 @@ namespace AtkBatteryTray {
             if (disposing) {
                 if (scaledBtnFont != null) { scaledBtnFont.Dispose(); scaledBtnFont = null; }
                 if (scaledHeadFont != null) { scaledHeadFont.Dispose(); scaledHeadFont = null; }
+                if (headFont != null) headFont.Dispose();
                 if (dlgBtnFont != null) dlgBtnFont.Dispose();
             }
             base.Dispose(disposing);

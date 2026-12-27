@@ -41,21 +41,41 @@ static class AdaptationEvidenceTests {
         Check(PackJson.Integer(corpus["schema"]) == 1, "shared redaction schema");
         var vectors = PackJson.Array(corpus["vectors"]);
         Check(vectors.Count > 0, "shared redaction vectors present");
+        var vectorReport = new FeedbackReport("2.3.0", "11", null, null, null, null, null);
         foreach (var item in vectors) {
             var vector = PackJson.Object(item);
             string id = PackJson.String(vector["id"]);
-            string clean = redact(PackJson.String(vector["input"]));
-            foreach (var forbidden in PackJson.Array(vector["mustNotContain"]))
-                Check(!clean.Contains(PackJson.String(forbidden)), id + " removes sensitive text");
-            foreach (var retained in PackJson.Array(vector["mustContain"]))
-                Check(clean.Contains(PackJson.String(retained)), id + " preserves diagnostics");
-
-            string diag = SafeDiagnostic.Clean(PackJson.String(vector["input"]));
-            foreach (var forbidden in PackJson.Array(vector["mustNotContain"]))
-                Check(!diag.Contains(PackJson.String(forbidden)), id + " SafeDiagnostic removes sensitive text");
+            string input = PackJson.String(vector["input"]);
+            string clean = redact(input);
+            string diag = SafeDiagnostic.Clean(input);
+            string field = FeedbackReport.CleanField(input);
+            string desc = input.Trim().Length < 5 ? ("ctx: " + input) : input;
+            if (desc.Length > 1900) {
+                int cut = 1900;
+                if (Char.IsHighSurrogate(desc[cut - 1])) cut--;
+                desc = desc.Substring(0, cut);
+            }
+            var vecBrowser = vectorReport.BrowserSubmission("other", desc, false, null);
+            foreach (var forbidden in PackJson.Array(vector["mustNotContain"])) {
+                string secret = PackJson.String(forbidden);
+                Check(!clean.Contains(secret), id + " removes sensitive text");
+                Check(!diag.Contains(secret), id + " SafeDiagnostic removes sensitive text");
+                Check(!field.Contains(secret), id + " FeedbackReport.CleanField removes sensitive text");
+                Check(!vecBrowser.Text.Contains(secret), id + " BrowserSubmission.Text removes sensitive text");
+                Check(!vecBrowser.Url.Contains(secret) && !vecBrowser.Url.Contains(Uri.EscapeDataString(secret)), id + " BrowserSubmission.Url removes sensitive text");
+            }
+            foreach (var retained in PackJson.Array(vector["mustContain"])) {
+                string keep = PackJson.String(retained);
+                Check(clean.Contains(keep), id + " preserves diagnostics");
+                Check(diag.Contains(keep), id + " SafeDiagnostic preserves diagnostics");
+            }
         }
         string sampleDiag = SafeDiagnostic.Clean("2026-12-28T04:00:00Z VID:PID 373B:1278 密钥MF-SUP1.abc_123结尾\r\nAuthorization: Bearer tok_987654\r\nghp_abcdef123456");
         Check(sampleDiag.Contains("2026-12-28T04:00:00Z") && sampleDiag.Contains("373B:1278") && !sampleDiag.Contains("MF-SUP1.abc_123") && !sampleDiag.Contains("tok_987654") && !sampleDiag.Contains("ghp_abcdef123456"), "SafeDiagnostic preserves timestamp/VID:PID and scrubs secrets");
+        string pathDiag = SafeDiagnostic.Clean("C:/Users/Alice/AppData/file.txt \\\\NAS\\share\\secret.txt C:\\Users\\John Doe\\AppData\\foo.txt | at App.Run() https://example.com/status 400/800/1600/3200");
+        Check(!pathDiag.Contains("Alice") && !pathDiag.Contains("\\\\NAS") && !pathDiag.Contains("John Doe") && pathDiag.Contains("at App.Run()") && pathDiag.Contains("https://example.com/status") && pathDiag.Contains("400/800/1600/3200"), "SafeDiagnostic scrubs forward-slash, UNC and spaced paths without harming URLs or stack traces");
+        string unhandled = SafeDiagnostic.FormatUnhandledException(new InvalidOperationException("Failed C:\\Users\\John Doe\\cfg.json | Bearer tok_unhandled MF-SUP1.unh_123"));
+        Check(!unhandled.Contains("John Doe") && !unhandled.Contains("tok_unhandled") && !unhandled.Contains("unh_123") && unhandled.Contains("[path]") && unhandled.Contains("[redacted-token]"), "SafeDiagnostic.FormatUnhandledException scrubs paths and tokens");
         string cleanField = FeedbackReport.CleanField("Device MFQQ-ABCD-1234 sk-abcdef123456");
         Check(!cleanField.Contains("MFQQ-ABCD-1234") && !cleanField.Contains("sk-abcdef123456"), "FeedbackReport.CleanField scrubs project codes and sk- keys");
         var report = new FeedbackReport("2.3.0", "11", null, null, null, null, null);

@@ -70,8 +70,12 @@ static class ActivityRefreshTests {
             worker.SetFullscreenFreeze(true,3);
             Pump(delegate{return FreezeRequests(folder).Length==1;});
             Check(FreezeRequests(folder)[0].Contains("\"frozen\":true,\"generation\":3")&&FreezeRequests(folder)[0].Contains("\"fullscreenFrozen\":true"),"one-way freeze carries the transition generation and state");
+            worker.SetFullscreenFreeze(false,2);
+            worker.SetFullscreenFreeze(false,3);
+            Check(worker.FullscreenFrozen,"stale or duplicate freeze generations are ignored");
             worker.Poll(false);
-            Check(Requests(folder)[1].Contains("\"fullscreenFrozen\":true"),"ordinary commands inherit the active freeze");
+            Check(Requests(folder)[1].Contains("\"fullscreenFrozen\":true")&&Requests(folder)[1].Contains("\"freezeGeneration\":3"),"ordinary commands inherit the paired freeze state and generation");
+            Check(FreezeRequests(folder).Length==1,"stale or duplicate freeze generations emit no IPC notification");
             Check(snapshot.Error==null&&snapshot.Devices[0].PhysicalId==PhysA&&snapshot.Health[0].PhysicalId==PhysA&&request.Contains("\"physicalId\":"+Q(PhysA))&&!request.Contains("\"deviceId\""),"typed physical poll transports only its opaque receiver target and parses matching health");
             var invalid=GenericBatteryWorker.Parse(Frame(1,1,Device(IdA,"raw-path",false),Health("invalid","ok")));
             Check(invalid.Devices[0].PhysicalId==null&&invalid.Health[0].PhysicalId==null,"invalid device and health physical identifiers are removed");

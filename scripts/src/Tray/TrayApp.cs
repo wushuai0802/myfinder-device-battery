@@ -4436,7 +4436,7 @@ namespace AtkBatteryTray {
             string headsetSummary=wHeadset!=null?ViewWirelessDevice(wHeadset,now).Tooltip:headset.Tooltip;
             bool headsetConnected=nativeHeadsetShown||(wHeadset!=null&&wHeadset.Online&&wHeadset.ConnectionState=="connected");
             string startupWarn=StartupDiagnostics.DescribeWarning();
-            var text="MyFinder Device Battery "+AppRuntime.Version+"\r\nWindows "+WindowsVersion.Read()+"\r\n当前实例："+processId+" / "+processStartedAtUtc.ToString("o")+"\r\n诊断写入："+StorageHealthText+"\r\n鼠标："+mouseSummary+"\r\n耳机："+headsetSummary+
+            var text="MyFinder Device Battery "+AppRuntime.Version+"\r\nWindows "+WindowsVersion.Read()+"\r\n诊断写入："+StorageHealthText+"\r\n鼠标："+mouseSummary+"\r\n耳机："+headsetSummary+
                 "\r\n耳机无线："+(headsetConnected?"已确认连接":"未确认连接")+"\r\n音源："+(Audio==null?"未确认":Audio.ActiveOutput)+
                 "\r\n鼠标DPI控制："+(DeviceSettings.Current.DpiControlEnabled?"已开启":"已关闭")+
                 "\r\n后台间隔："+DeviceSettings.Current.BackgroundSeconds+"秒\r\n自启："+PopupPages.StartupState()+(String.IsNullOrEmpty(startupWarn)?"":"（"+startupWarn+"）");
@@ -5364,16 +5364,7 @@ namespace AtkBatteryTray {
             }
         }
         static void LogUnhandledException(string kind,Exception ex) {
-            try {
-                string dataDir=DeviceSettings.DataDirectory;
-                string logPath=Path.Combine(dataDir,"diagnostics.log");
-                if(ReadingCache.HasReparsePointInPath(dataDir)||ReadingCache.HasReparsePointInPath(logPath))return;
-                Directory.CreateDirectory(dataDir);
-                if(ReadingCache.HasReparsePointInPath(logPath))return;
-                string msg=ex==null?"(null)":(ex.GetType().FullName+": "+ex.Message+" | "+(ex.StackTrace??"").Replace("\r"," ").Replace("\n"," "));
-                if(msg.Length>1800)msg=msg.Substring(0,1800);
-                File.AppendAllText(logPath,DateTime.UtcNow.ToString("o")+" "+kind+" "+msg+Environment.NewLine,new UTF8Encoding(false));
-            } catch(Exception logEx) { Debug.WriteLine("LogUnhandledException: " + logEx.GetType().Name); }
+            SafeDiagnostic.LogUnhandled(kind,ex);
         }
     }
 }

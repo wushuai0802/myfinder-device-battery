@@ -212,9 +212,18 @@ namespace AtkBattery {
         static bool IsBidiOrLineSeparator(char c){return c=='\u061C'||c=='\u200E'||c=='\u200F'||c=='\u2028'||c=='\u2029'||(c>='\u202A'&&c<='\u202E')||(c>='\u2066'&&c<='\u2069');}
         static string ClampMessage(string value,int maxLen){if(String.IsNullOrEmpty(value)||value.Length<=maxLen)return value??"";int cut=maxLen;if(cut>0&&Char.IsHighSurrogate(value[cut-1]))cut--;return value.Substring(0,cut);}
         internal static string Clean(string value){
-            value=Regex.Replace(value??"",@"(?i)(?:[a-z]:\\|\\\\\?\\)[^\r\n ]+","[path]");
-            value=AdaptationEvidence.RedactSensitiveTokens(value);
-            value=Regex.Replace(value,@"(?i)\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b","[device]");
+            value=AdaptationEvidence.RedactSensitiveTokens(value??"");
+            try{
+                value=Regex.Replace(
+                    value,
+                    @"(?i)(?:(?<![A-Za-z0-9_])[a-z]:[\\/]|\\\\|(?:hid|usb|bthenum|bthledevice)[\\#])(?:[^\r\n""'|\s]| (?!(?:[A-Za-z][A-Za-z0-9+.-]*://|\\\\|[A-Za-z]:[\\/]))[^\r\n""'|\s]*[\\/])*",
+                    "[path]",
+                    RegexOptions.CultureInvariant,
+                    TimeSpan.FromSeconds(1));
+                value=Regex.Replace(value,@"(?i)\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b","[device]",RegexOptions.CultureInvariant,TimeSpan.FromSeconds(1));
+            }catch(RegexMatchTimeoutException){
+                return "[redacted]";
+            }
             var sb=new StringBuilder(value.Length);
             for(int i=0;i<value.Length;i++){
                 char c=value[i];
@@ -229,8 +238,35 @@ namespace AtkBattery {
             }
             return sb.ToString();
         }
+        internal static string FormatUnhandledException(Exception ex){
+            string raw=ex==null?"(null)":(ex.GetType().FullName+": "+ex.Message+" | "+(ex.StackTrace??""));
+            return ClampMessage(Clean(raw),1800);
+        }
+        static void AppendLogLineUnsafe(string category,string message,int maxLen){
+            string dataDir=DeviceSettings.DataDirectory;
+            string path=Path.Combine(dataDir,"diagnostics.log");
+            if(ReadingCache.HasReparsePointInPath(dataDir)||ReadingCache.HasReparsePointInPath(path))return;
+            Directory.CreateDirectory(dataDir);
+            if(ReadingCache.HasReparsePointInPath(path)||IsReparse(path))return;
+            if(File.Exists(path)&&new FileInfo(path).Length>1048576){
+                string two=path+".2",one=path+".1";
+                if(IsReparse(two)||IsReparse(one))return;
+                if(File.Exists(two))File.Delete(two);
+                if(File.Exists(one))File.Move(one,two);
+                File.Move(path,one);
+            }
+            File.AppendAllText(path,DateTime.UtcNow.ToString("o")+" "+category+" "+ClampMessage(message,maxLen)+Environment.NewLine,new UTF8Encoding(false));
+        }
+        internal static void LogUnhandled(string kind,Exception ex){
+            string category=String.IsNullOrWhiteSpace(kind)?"unhandled":Clean(kind);
+            string message=FormatUnhandledException(ex);
+            lock(gate){
+                try{AppendLogLineUnsafe(category,message,1800);}
+                catch(Exception logEx){System.Diagnostics.Debug.WriteLine("SafeDiagnostic.LogUnhandled: "+logEx.GetType().Name);}
+            }
+        }
         internal static void Transition(string category,string state){category=String.IsNullOrWhiteSpace(category)?"general":Clean(category);state=Clean(state);lock(gate){string old;if(last.TryGetValue(category,out old)&&old==state)return;if(!last.ContainsKey(category)&&last.Count>=MaxCategories)last.Clear();last[category]=state;
-            try{string path=Path.Combine(DeviceSettings.DataDirectory,"diagnostics.log");Directory.CreateDirectory(DeviceSettings.DataDirectory);if(IsReparse(path))return;if(File.Exists(path)&&new FileInfo(path).Length>1048576){string two=path+".2",one=path+".1";if(IsReparse(two)||IsReparse(one))return;if(File.Exists(two))File.Delete(two);if(File.Exists(one))File.Move(one,two);File.Move(path,one);}File.AppendAllText(path,DateTime.UtcNow.ToString("o")+" "+category+" "+ClampMessage(state,320)+Environment.NewLine,new UTF8Encoding(false));}catch(IOException ex){System.Diagnostics.Debug.WriteLine("SafeDiagnostic: "+ex.GetType().Name);}catch(UnauthorizedAccessException ex){System.Diagnostics.Debug.WriteLine("SafeDiagnostic: "+ex.GetType().Name);}
+            try{AppendLogLineUnsafe(category,state,320);}catch(IOException ex){System.Diagnostics.Debug.WriteLine("SafeDiagnostic: "+ex.GetType().Name);}catch(UnauthorizedAccessException ex){System.Diagnostics.Debug.WriteLine("SafeDiagnostic: "+ex.GetType().Name);}
         }}
     }
     public static class StartupDiagnostics {
