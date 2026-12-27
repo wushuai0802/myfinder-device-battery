@@ -69,6 +69,32 @@ class CatalogGuardsTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "linked compatibility documentation"):
                         catalog.sync_docs()
 
+    def test_builtin_families_all_64_synced_into_compatibility_json_and_docs(self):
+        import families
+
+        builtins = families.builtin_families()
+        self.assertGreaterEqual(len(builtins), 64)
+        self.assertIn("ninjutso_sora_v3", builtins)
+
+        data = catalog.load_catalog()
+        indexed = {entry["id"]: entry for entry in data.get("builtinFamilies", [])}
+        self.assertEqual(set(indexed), set(builtins))
+        sora = indexed["ninjutso_sora_v3"]
+        self.assertIn(("093A", "EB02"), {(d["vendorId"], d["productId"]) for d in sora["devices"]})
+
+        fam_reader = next(r for r in data["readers"] if r["provider"] == "families")
+        scope = fam_reader["matchScope"]
+        doc_text = catalog.docs_path().read_text(encoding="utf-8")
+        # Handwritten header before generated marker is intact.
+        self.assertTrue(doc_text.startswith("# 通用版兼容范围"))
+        for fid, fam in builtins.items():
+            self.assertIn(fid, scope)
+            self.assertIn(fid, doc_text)
+            for dev in fam.devices:
+                vp = f"{dev.vendor_id:04X}:{dev.product_id:04X}"
+                self.assertIn(vp, scope)
+                self.assertIn(vp, doc_text)
+
 
 if __name__ == "__main__":
     unittest.main()

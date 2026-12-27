@@ -31,7 +31,7 @@ You are adapting one peripheral to MyFinder's declarative family format (Schema 
    - `interface`: set it when it is known.
    - `collections`: exact `usagePage` and `usage`; only vendor-defined pages (`FF00` and above).
    - `reports`: exact report `id` and `length`. The length includes the report ID byte.
-   - `excludeProductIds`: optional list of known bootloader/IAP product IDs that must never be opened. It needs an engine with this field (planned for 2.2.0); list only IDs that appear in the evidence.
+   - `excludeProductIds`: optional list of up to 64 4-digit hex bootloader/IAP/DFU product IDs that must never be matched or opened (implemented and enforced by `engine/families/spec.py` and across whole-vendor probes; a listed `devices` PID cannot also appear here). List only IDs that appear in the evidence.
 4. **严格校验回复 / Verify every reply.** Use `match` for the header, `length` when it is fixed and `checksum` when the protocol has one. `percent.min` is 1 unless the evidence shows a genuine 0%. Add `charging` only when the evidence shows which byte changes.
 5. **不泄露隐私 / No private data.** No serial numbers, device paths, names, accounts, tokens or typed text in the JSON, the samples or your answer.
 6. **来源清楚 / State the source.** Fill in every `source` field. Restate protocol facts in your own words, do not copy code, and do not extract protocols from closed web apps or bundles. `verificationLevel` stays `C` until a maintainer has checked it on real hardware.

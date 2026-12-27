@@ -72,9 +72,138 @@ def docs_path():
     return Path(__file__).parent.parent / "docs" / "compatibility.md"
 
 
+def catalog_path():
+    return Path(__file__).with_name("compatibility.json")
+
+
+def builtin_families_dir():
+    return Path(__file__).parent / "families" / "builtin"
+
+
+def _md_safe(text: str) -> str:
+    cleaned = " ".join(str(text).replace("\r", " ").replace("\n", " ").split())
+    return cleaned.replace("|", "/")
+
+
+def _format_family_reports(family) -> dict[str, str]:
+    reports: dict[str, str] = {}
+    for key, rep in (
+        ("input", family.input_report),
+        ("output", family.output_report),
+        ("feature", family.feature_report),
+    ):
+        if rep is not None:
+            reports[key] = f"{rep.report_id:02X}/{rep.length}B"
+    return reports
+
+
+def _family_file_revision(path: Path) -> str:
+    import hashlib
+    from families import _read_family_json
+
+    document = _read_family_json(path)
+    canonical = json.dumps(document, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(canonical.encode("ascii")).hexdigest()[:12]
+
+
+def build_builtin_families_summary(families_dir: Path | None = None) -> tuple[list[dict], list[str], str]:
+    """Deterministically build (structured_families, sorted_kinds, match_scope) from builtin/*.json."""
+    from families import load as load_families
+
+    target_dir = Path(families_dir) if families_dir is not None else builtin_families_dir()
+    loaded = load_families(target_dir)
+    ordered = [loaded[fid] for fid in sorted(loaded)]
+
+    kinds_set: set[str] = set()
+    structured: list[dict] = []
+    scope_items: list[str] = []
+
+    for fam in ordered:
+        kinds_set.add(fam.kind)
+        for dev in fam.devices:
+            if dev.kind:
+                kinds_set.add(dev.kind)
+
+        collections = [f"{page:04X}:{usage:04X}" for page, usage in fam.collections]
+        reports = _format_family_reports(fam)
+        transports = list(dict.fromkeys(r.transport for r in fam.reads))
+        devices_json = []
+        dev_tokens = []
+        for dev in fam.devices:
+            vp = f"{dev.vendor_id:04X}:{dev.product_id:04X}"
+            row = {
+                "vendorId": f"{dev.vendor_id:04X}",
+                "productId": f"{dev.product_id:04X}",
+                "name": dev.name,
+            }
+            if dev.product_string is not None:
+                row["productString"] = dev.product_string
+            if dev.kind is not None:
+                row["kind"] = dev.kind
+            devices_json.append(row)
+
+            label = f"{vp} {_md_safe(dev.name)}"
+            if dev.product_string is not None and dev.product_string.casefold() != dev.name.casefold():
+                label += f' ("{_md_safe(dev.product_string)}")'
+            elif dev.product_string is not None:
+                label += " [精确产品串]"
+            dev_tokens.append(label)
+
+        rev = _family_file_revision(target_dir / f"{fam.id}.json")
+        entry = {
+            "id": fam.id,
+            "name": fam.name,
+            "kind": fam.kind,
+            "verificationLevel": fam.level,
+            "revision": rev,
+            "collections": collections,
+            "reports": reports,
+            "transports": transports,
+            "devices": devices_json,
+        }
+        if fam.interface is not None:
+            entry["interface"] = fam.interface
+        if fam.probe_vendor_ids:
+            entry["probeVendorIds"] = [f"{vid:04X}" for vid in fam.probe_vendor_ids]
+        if fam.exclude_product_ids:
+            entry["excludeProductIds"] = [f"{pid:04X}" for pid in fam.exclude_product_ids]
+        if fam.stand_aside_for:
+            entry["standAsideFor"] = list(fam.stand_aside_for)
+        structured.append(entry)
+
+        gates = []
+        if dev_tokens:
+            gates.append("、".join(dev_tokens))
+        if fam.probe_vendor_ids:
+            gates.append("泛探VID " + "/".join(f"{v:04X}" for v in fam.probe_vendor_ids))
+        if fam.exclude_product_ids:
+            gates.append("排除PID " + "/".join(f"{p:04X}" for p in fam.exclude_product_ids))
+        if fam.interface is not None:
+            gates.append(f"MI_{fam.interface:02d}")
+        gates.append("/".join(collections))
+        rep_short = []
+        for k_short, k_full in (("i", "input"), ("o", "output"), ("f", "feature")):
+            if k_full in reports:
+                rep_short.append(f"{k_short}:{reports[k_full]}")
+        if rep_short:
+            gates.append(" ".join(rep_short))
+        gates.append("+".join(transports))
+        scope_items.append(f"{_md_safe(fam.name)}（{fam.id}：{'; '.join(gates)}）")
+
+    prefix = (
+        "仅 engine/families/builtin 中逐项列出的 VID/PID（有产品名的须产品名一致，有接口号的须接口一致），"
+        "且候选厂商集合在同一物理设备上唯一、按 Windows 报告能力证明了规格书声明的报告 ID 与长度后才发送；"
+        "只发送规格书中的只读请求（可带只读前置在线查询），按字节、校验和与布局规则校验回复。"
+        f"已同步全部 {len(structured)} 个内置方案族："
+    )
+    suffix = "。均保持 C 级。整品牌试读族默认关闭。"
+    match_scope = prefix + "；".join(scope_items) + suffix
+    return structured, sorted(kinds_set), match_scope
+
+
 @lru_cache(maxsize=1)
 def load_catalog():
-    text = _read_bounded_text(Path(__file__).with_name("compatibility.json"), MAX_CATALOG_BYTES)
+    text = _read_bounded_text(catalog_path(), MAX_CATALOG_BYTES)
     data = json.loads(text, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
     if type(data) is not dict or type(data.get("schema")) is not int or data.get("schema") != 1:
         raise ValueError("unsupported compatibility schema")
@@ -104,6 +233,15 @@ def validate_catalog():
             raise ValueError("invalid verification level")
     if any(entry.get("compatible") for entry in data["observedUnsupported"]):
         raise ValueError("observed-only device incorrectly declared compatible")
+    fam_dir = builtin_families_dir()
+    fam_readers = [entry for entry in data["readers"] if entry.get("provider") == "families"]
+    if fam_dir.is_dir() and fam_readers:
+        expected_families, expected_kinds, expected_scope = build_builtin_families_summary(fam_dir)
+        fam_reader = fam_readers[0]
+        if fam_reader.get("kinds") != expected_kinds or fam_reader.get("matchScope") != expected_scope:
+            raise ValueError("builtin families matchScope differs; run tools/sync_compatibility.py")
+        if data.get("builtinFamilies") != expected_families:
+            raise ValueError("builtinFamilies catalog differs; run tools/sync_compatibility.py")
     target = docs_path()
     if _is_link_or_junction(target):
         raise ValueError("linked compatibility documentation is not allowed")
@@ -116,6 +254,7 @@ def validate_catalog():
             if section != markdown():
                 raise ValueError("generated compatibility section differs; run --sync-docs")
     return {"schema": 1, "readerCount": len(names), "nativeProfileCount": len(data["nativeProfiles"]),
+            "builtinFamilyCount": len(data.get("builtinFamilies", [])),
             "observedUnsupportedCount": len(data["observedUnsupported"]), "errors": []}
 
 
@@ -137,6 +276,59 @@ def markdown():
     lines += ["", "通用读取器基础来源为 HaloBattery `" + data["upstream"]["commit"] + "`；标准HID字段及 MCHOSE V9 PRO / V9 Turbo+、G98 V3、G87 V2、G3M PRO、EWEADN S9、Flydigi APEX5 读取为本项目实现，协议来源与许可证见 engine/upstream-protocols.md。",
               END]
     return "\n".join(lines)
+
+
+def sync_catalog():
+    """Deterministically sync builtin declarative families into engine/compatibility.json."""
+    target = catalog_path()
+    if _is_link_or_junction(target):
+        raise ValueError("linked compatibility catalog is not allowed")
+    raw_text = _read_bounded_text(target, MAX_CATALOG_BYTES)
+    newline = "\r\n" if "\r\n" in raw_text else "\n"
+    data = json.loads(raw_text, object_pairs_hook=_unique_object, parse_constant=_reject_constant)
+    if type(data) is not dict or type(data.get("schema")) is not int or data.get("schema") != 1:
+        raise ValueError("unsupported compatibility schema")
+
+    structured, kinds, match_scope = build_builtin_families_summary()
+    found_families_reader = False
+    for entry in data.get("readers", []):
+        if entry.get("provider") == "families":
+            entry["kinds"] = kinds
+            entry["matchScope"] = match_scope
+            found_families_reader = True
+            break
+    if not found_families_reader:
+        raise ValueError("families provider entry missing from engine/compatibility.json")
+    data["builtinFamilies"] = structured
+
+    serialized = json.dumps(data, ensure_ascii=False, indent=2).replace("\n", newline) + newline
+    if serialized == raw_text:
+        load_catalog.cache_clear()
+        return False
+
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="",
+            dir=target.parent,
+            prefix=".compatibility.json.",
+            suffix=".tmp",
+            delete=False,
+        ) as stream:
+            tmp_path = Path(stream.name)
+            stream.write(serialized)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp_path, target)
+    except BaseException:
+        if tmp_path is not None:
+            with contextlib.suppress(OSError):
+                tmp_path.unlink(missing_ok=True)
+        raise
+    load_catalog.cache_clear()
+    return True
 
 
 def sync_docs():
@@ -181,8 +373,11 @@ def main():
     parser = argparse.ArgumentParser(description="Validate/print offline compatibility evidence")
     parser.add_argument("--validate", action="store_true")
     parser.add_argument("--markdown", action="store_true")
+    parser.add_argument("--sync-families", action="store_true")
     parser.add_argument("--sync-docs", action="store_true")
     args = parser.parse_args()
+    if args.sync_families:
+        sync_catalog()
     if args.sync_docs:
         sync_docs()
     result = validate_catalog()
