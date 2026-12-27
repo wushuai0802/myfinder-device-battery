@@ -4197,20 +4197,40 @@ namespace AtkBatteryTray {
             pendingAutoAudioAtUtc=DateTime.MinValue;
             headsetAutoSwitch.Reset(IsHeadsetConnectedForAutoSwitch());
         }
-        static readonly HashSet<string> WirelessHeadsetProviders = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+        internal static readonly HashSet<string> WirelessHeadsetProviders = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
             "zhuaudio", "atk_headset", "mchose_headset", "hyperx_cloud3", "hyperx_cloud_flight",
             "hyperx_flight2", "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max",
             "darkrim_headset", "barracuda_x", "dareu_headset", "ikf_headset", "edifier_audio",
             "sony_inzone", "sony_inzone_h9", "razer_kraken_v3pro", "vgn_siren_v2",
-            "moondrop", "asus_headset"
+            "moondrop", "asus_headset", "vgn_zhou",
+            // #4241: readers that serve headsets AND mice/keyboards (see MixedKindHeadsetProviders).
+            "families", "logitech", "razer", "steelseries", "corsair"
         };
-        static bool IsWirelessHeadsetProviderHealth(ReaderHealth h) {
+        // These providers also read mice/keyboards, so their receiver health only stands for a
+        // headset when that receiver was seen carrying one; otherwise a sleeping mouse receiver
+        // would hide a real USB headset from the fallback below.
+        internal static readonly HashSet<string> MixedKindHeadsetProviders = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+            "families", "logitech", "razer", "steelseries", "corsair"
+        };
+        static bool IsWirelessHeadsetProviderHealth(ReaderHealth h, ICollection<string> knownHeadsetPhysicalIds) {
             if (h == null) return false;
             string provider = (h.Provider ?? "").Trim();
-            if (!String.IsNullOrEmpty(provider) && WirelessHeadsetProviders.Contains(provider)) return true;
+            if (!String.IsNullOrEmpty(provider) && WirelessHeadsetProviders.Contains(provider)) {
+                if (!MixedKindHeadsetProviders.Contains(provider)) return true;
+                if (!String.IsNullOrEmpty(h.PhysicalId) && knownHeadsetPhysicalIds != null && knownHeadsetPhysicalIds.Contains(h.PhysicalId)) return true;
+            }
             string err = h.ErrorCode ?? "";
             return err.IndexOf("headset", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 err.IndexOf("ZG4", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+        // Reader states that prove the receiver is NOT carrying a reachable headset right now
+        // (as opposed to ok / no receiver / no matching model).
+        static bool IsOfflineReaderState(string state) {
+            return String.Equals(state, "unavailable", StringComparison.OrdinalIgnoreCase)
+                || String.Equals(state, "error", StringComparison.OrdinalIgnoreCase)
+                || String.Equals(state, "timeout", StringComparison.OrdinalIgnoreCase)
+                || String.Equals(state, "backoff", StringComparison.OrdinalIgnoreCase)
+                || String.Equals(state, "deferred", StringComparison.OrdinalIgnoreCase);
         }
         internal static bool IsTrackedHeadsetConnected(
             HeadsetReading headset,
@@ -4218,6 +4238,15 @@ namespace AtkBatteryTray {
             WirelessDevice[] wirelessDevices,
             ReaderHealth[] genericHealth,
             AudioReading audio) {
+            return IsTrackedHeadsetConnected(headset, nowUtc, wirelessDevices, genericHealth, audio, null);
+        }
+        internal static bool IsTrackedHeadsetConnected(
+            HeadsetReading headset,
+            DateTime nowUtc,
+            WirelessDevice[] wirelessDevices,
+            ReaderHealth[] genericHealth,
+            AudioReading audio,
+            ICollection<string> knownHeadsetPhysicalIds) {
             bool hasTrackedWirelessHeadset = false;
             bool wirelessHeadsetOnline = false;
             if (headset != null && headset.ReceiverPresent) {
@@ -4238,10 +4267,11 @@ namespace AtkBatteryTray {
             if (!hasTrackedWirelessHeadset && genericHealth != null) {
                 for (int i = 0; i < genericHealth.Length; i++) {
                     var h = genericHealth[i];
-                    if (h == null || h.DeviceCount <= 0) continue;
-                    if (String.Equals(h.State, "ok", StringComparison.OrdinalIgnoreCase) ||
-                        String.Equals(h.State, "no_devices", StringComparison.OrdinalIgnoreCase)) continue;
-                    if (IsWirelessHeadsetProviderHealth(h)) {
+                    // #4241: an offline 2.4G headset's receiver reports deviceCount=0 (no card), so the
+                    // old `DeviceCount <= 0` skip let the always-present dongle endpoint
+                    // (audio.HeadsetAvailable) masquerade as "headset connected".
+                    if (h == null || !IsOfflineReaderState(h.State)) continue;
+                    if (IsWirelessHeadsetProviderHealth(h, knownHeadsetPhysicalIds)) {
                         hasTrackedWirelessHeadset = true;
                         break;
                     }
@@ -4250,8 +4280,20 @@ namespace AtkBatteryTray {
             if (hasTrackedWirelessHeadset) return wirelessHeadsetOnline;
             return audio != null && audio.HeadsetAvailable && !String.IsNullOrEmpty(audio.HeadsetId);
         }
+        readonly HashSet<string> headsetPhysicalIds=new HashSet<string>(StringComparer.Ordinal);
+        // Opt-in: switch to a wireless headset that is already connected when the app starts.
+        // Off by default (the silent startup baseline never hijacks audio). Persistence lives in
+        // DeviceSettings (Wave 2); the policy and this hook are ready.
+        internal bool AutoSwitchConnectedHeadsetAtStartup{get{return headsetAutoSwitch.SwitchConnectedAtStartup;}set{headsetAutoSwitch.SwitchConnectedAtStartup=value;}}
         bool IsHeadsetConnectedForAutoSwitch(){
-            return IsTrackedHeadsetConnected(Headset, activityClock(), WirelessDevices, GenericHealth, Audio);
+            var devices=WirelessDevices;
+            if(devices!=null){
+                for(int i=0;i<devices.Length;i++){
+                    var d=devices[i];
+                    if(d!=null&&String.Equals(d.Kind,"headset",StringComparison.OrdinalIgnoreCase)&&!String.IsNullOrEmpty(d.PhysicalId)&&headsetPhysicalIds.Count<64)headsetPhysicalIds.Add(d.PhysicalId);
+                }
+            }
+            return IsTrackedHeadsetConnected(Headset, activityClock(), WirelessDevices, GenericHealth, Audio, headsetPhysicalIds);
         }
         void EvaluateHeadsetAutoSwitch(){
             if(disposed||systemShuttingDown||sessionLocked||clearingHistory||writeOutput==null)return;
@@ -4414,7 +4456,7 @@ namespace AtkBatteryTray {
                         }
                         if(!result.ReceiverPresent&&result.ReceiverPresenceVerified)lastKnownHeadset=null;
                     }
-                    Headset=result;UpdateIcon();if(pendingHeadsetRefresh){pendingHeadsetRefresh=false;RequestHeadsetRead(true);}
+                    Headset=result;UpdateIcon();EvaluateHeadsetAutoSwitch();if(pendingHeadsetRefresh){pendingHeadsetRefresh=false;RequestHeadsetRead(true);}
                 });}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("headset_read","dispatch:"+ex.GetType().Name);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("headset_read","dispatch:"+ex.GetType().Name);}
             });
         }
@@ -4950,8 +4992,10 @@ namespace AtkBatteryTray {
     internal sealed class HeadsetAutoSwitchPolicy {
         internal const double CooldownSeconds = 3.0;
         bool initialized;
-        bool wasConnected;
+        bool wasConnected;   // the last connection state that was acted on (or deliberately ignored)
         DateTime lastSwitchUtc = DateTime.MinValue;
+        // Opt-in: a headset already connected at startup counts as a connect edge.
+        internal bool SwitchConnectedAtStartup;
 
         internal void Reset(bool currentlyConnected) {
             initialized = true;
@@ -4976,20 +5020,29 @@ namespace AtkBatteryTray {
             endpointMissingForConnect = false;
             string normalized = AudioBindings.NormalizeAutoSwitchHeadsetAudio(mode);
             if (!initialized) {
-                // Silent startup baseline: never hijack audio when the app launches.
+                // Silent startup baseline: never hijack audio when the app launches, unless the
+                // user explicitly opted in to switching to an already-connected headset.
                 initialized = true;
-                wasConnected = headsetConnected;
-                return null;
+                wasConnected = SwitchConnectedAtStartup && normalized != "off" ? false : headsetConnected;
+                if (wasConnected == headsetConnected) return null;
             }
             bool connectedEdge = !wasConnected && headsetConnected;
             bool disconnectedEdge = wasConnected && !headsetConnected;
-            wasConnected = headsetConnected;
+            if (!connectedEdge && !disconnectedEdge) return null;
 
-            if (normalized == "off" || sameEndpoint || userBusy) return null;
+            // Deliberately ignored edges are consumed; edges that are only postponed (user busy,
+            // cooldown, CoreAudio not ready yet) stay pending so the rising edge is never lost (#4241).
+            if (normalized == "off" || sameEndpoint) { wasConnected = headsetConnected; return null; }
+            // A disconnect is only acted on in connect_and_restore; elsewhere consume it at once so a
+            // quick reconnect still produces its own rising edge.
+            if (disconnectedEdge && normalized != "connect_and_restore") { wasConnected = false; return null; }
+            if (userBusy) return null;
             if (TrayContext.WithinCooldown(nowUtc, lastSwitchUtc, CooldownSeconds)) return null;
 
             if (connectedEdge) {
+                wasConnected = true;
                 if (!audioReady || !headsetEndpointAvailable) {
+                    // The caller queues a deferred retry (pendingAutoAudioTarget) for this edge.
                     endpointMissingForConnect = true;
                     return null;
                 }
@@ -4997,12 +5050,11 @@ namespace AtkBatteryTray {
                 lastSwitchUtc = nowUtc;
                 return "headset";
             }
-            if (disconnectedEdge && normalized == "connect_and_restore") {
-                if (!audioReady || !speakerEndpointAvailable || currentActiveOutput == "speaker") return null;
-                lastSwitchUtc = nowUtc;
-                return "speaker";
-            }
-            return null;
+            if (!audioReady) return null;
+            wasConnected = false;
+            if (!speakerEndpointAvailable || currentActiveOutput == "speaker") return null;
+            lastSwitchUtc = nowUtc;
+            return "speaker";
         }
     }
 

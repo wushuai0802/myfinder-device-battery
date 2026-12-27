@@ -927,6 +927,43 @@ static class BackdropAndMicroAnimTests {
         Check(TrayContext.IsTrackedHeadsetConnected(null, t0.AddSeconds(215), new WirelessDevice[0], new ReaderHealth[0], alwaysOnAudio),
             "#3061 falls back to Audio.HeadsetAvailable when no wireless headset or receiver health is tracked");
 
+        // #4241: offline 2.4G headset receiver reports deviceCount=0; the always-present dongle endpoint must not win.
+        var offlineNoCard = new[] { new ReaderHealth { Provider = "zhuaudio", State = "unavailable", Reason = "no_measurement", DeviceCount = 0 } };
+        Check(!TrayContext.IsTrackedHeadsetConnected(null, t0, new WirelessDevice[0], offlineNoCard, alwaysOnAudio),
+            "#4241 offline wireless headset receiver with deviceCount=0 is not reported connected");
+        var okNoCard = new[] { new ReaderHealth { Provider = "zhuaudio", State = "no_devices", DeviceCount = 0 } };
+        Check(TrayContext.IsTrackedHeadsetConnected(null, t0, new WirelessDevice[0], okNoCard, alwaysOnAudio),
+            "#4241 no receiver at all still falls back to the audio endpoint");
+        foreach (string prov in new[] { "families", "logitech", "razer", "vgn_zhou", "steelseries", "corsair" })
+            Check(TrayContext.WirelessHeadsetProviders.Contains(prov), "#4241 wireless headset providers include " + prov);
+        var mixedOffline = new[] { new ReaderHealth { Provider = "logitech", PhysicalId = "rx-g", State = "unavailable", DeviceCount = 0 } };
+        Check(TrayContext.IsTrackedHeadsetConnected(null, t0, new WirelessDevice[0], mixedOffline, alwaysOnAudio, new HashSet<string>()),
+            "#4241 mixed-kind receiver never seen with a headset does not hide a USB headset");
+        Check(!TrayContext.IsTrackedHeadsetConnected(null, t0, new WirelessDevice[0], mixedOffline, alwaysOnAudio, new HashSet<string> { "rx-g" }),
+            "#4241 mixed-kind receiver known to carry a headset reports it offline");
+        // #4241: a rising edge postponed by userBusy / cooldown is kept, not swallowed.
+        var edge = new HeadsetAutoSwitchPolicy();
+        edge.Evaluate("connect", false, true, true, true, false, "speaker", false, t0, out missing);
+        Check(edge.Evaluate("connect", true, true, true, true, false, "speaker", true, t0.AddSeconds(1), out missing) == null,
+            "#4241 connect edge postponed while the user switch is busy");
+        Check(edge.Evaluate("connect", true, true, true, true, false, "speaker", false, t0.AddSeconds(2), out missing) == "headset",
+            "#4241 postponed connect edge fires once the user switch finishes");
+        edge.RecordSwitch(t0.AddSeconds(10));
+        edge.Evaluate("connect", false, true, true, true, false, "headset", false, t0.AddSeconds(10), out missing);
+        Check(edge.Evaluate("connect", true, true, true, true, false, "speaker", false, t0.AddSeconds(11), out missing) == null,
+            "#4241 reconnect inside cooldown is postponed");
+        Check(edge.Evaluate("connect", true, true, true, true, false, "speaker", false, t0.AddSeconds(14), out missing) == "headset",
+            "#4241 reconnect inside cooldown still switches after the cooldown");
+        Check(edge.Evaluate("connect", true, true, true, true, false, "speaker", false, t0.AddSeconds(20), out missing) == null,
+            "#4241 a consumed edge never repeats");
+        // Opt-in boot-time switch to an already connected wireless headset.
+        var boot = new HeadsetAutoSwitchPolicy { SwitchConnectedAtStartup = true };
+        Check(boot.Evaluate("connect", true, true, true, true, false, "speaker", false, t0, out missing) == "headset",
+            "#4241 opt-in startup switch to an already connected headset");
+        var bootOff = new HeadsetAutoSwitchPolicy { SwitchConnectedAtStartup = true };
+        Check(bootOff.Evaluate("off", true, true, true, true, false, "speaker", false, t0, out missing) == null,
+            "#4241 startup switch never fires while auto-switch is off");
+
         // 2. Hex color normalization & custom blended plate (including HighContrast safety)
         Check(BackdropColorSampler.NormalizeHexColor(" #38bdf8 ") == "#38BDF8", "NormalizeHexColor trims & uppercases");
         Check(BackdropColorSampler.NormalizeHexColor("1e293b") == "#1E293B", "NormalizeHexColor accepts bare 6 hex");
