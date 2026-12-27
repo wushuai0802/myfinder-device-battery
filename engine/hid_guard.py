@@ -1144,9 +1144,12 @@ def _pulsar_poll(frame: bytes) -> Optional[str]:
 
 
 def _razer_poll_output(frame: bytes) -> Optional[str]:
-    from providers import blackshark as bs
+    from providers import blackshark as bs, blackshark_hyperspeed as hs
     if frame in (bs.frame_query(bs.CMD_BATTERY), bs.frame_query(bs.CMD_CHARGING),
                  bs.frame_remote(True), bs.frame_remote(False)):
+        return None
+    # BlackShark V2 HyperSpeed receiver: the one fixed battery query (control transfer).
+    if len(frame) == hs.REPORT_LENGTH and frame == hs.build_request(frame[2] & 0x1F):
         return None
     return "not a BlackShark poll request"
 
@@ -1183,6 +1186,84 @@ def _unbound_family(frame: bytes) -> str:
     return "family query set not bound"
 
 
+# --- CompX (LAMZU / WLmouse / G-Wolves) 65B Feature report 0 --------------------------------
+# Layout: 00 | 00 00 <target 02> <len> <page> <cmd> <args...>. Only the documented reads may run
+# in the background lane; the one write (page 1 cmd 0x02 set active stage) is explicit-control only.
+_COMPX_READS = frozenset(((0x00, 0x83), (0x00, 0x85), (0x01, 0x81), (0x01, 0x82)))
+
+
+def _compx_feature_check(frame: bytes, allow_stage_write: bool) -> Optional[str]:
+    if len(frame) == 65 and frame[0] == 0:
+        if frame[1:3] == b"\0\0" and frame[3] == 0x02 and not any(frame[9:]):
+            length, page, cmd = frame[4], frame[5], frame[6]
+            if (page, cmd) in _COMPX_READS and length <= 0x0A:
+                return None
+            if (allow_stage_write and (page, cmd) == (0x01, 0x02) and length == 0x02
+                    and 1 <= frame[7] <= 4 and 1 <= frame[8] <= 16):
+                return None
+        # Legacy G-Wolves getOldBattery: 00 | 00 02 8F <wired 00|01> 00...
+        if frame[1:4] == b"\0\x02\x8f" and frame[4] in (0, 1) and not any(frame[5:]):
+            return None
+    lane = "explicit control" if allow_stage_write else "background poll"
+    return f"CompX feature frame forbidden in {lane} (allowlist: battery/profile/stage reads)"
+
+
+def _compx_poll_feature(frame: bytes) -> Optional[str]:
+    return _compx_feature_check(frame, False)
+
+
+def _compx_control_feature(frame: bytes) -> Optional[str]:
+    return _compx_feature_check(frame, True)
+
+
+def _wlmouse_poll_output(frame: bytes) -> Optional[str]:
+    # The WLmouse 4K receiver's single Report 0x04 battery query (cmd 0x1A).
+    if len(frame) == 64 and frame[0] == 0x04 and frame[3] == 0x1A and not any(frame[1:3]) and not any(frame[4:]):
+        return None
+    return "WLmouse Output frame forbidden (allowlist: 64B 04 00 00 1A 00...)"
+
+
+# --- Corsair legacy + Bragi/Slipstream get-property requests ---------------------------------
+_CORSAIR_PROPS = frozenset((0x0F, 0x10, 0x12, 0x13))   # battery, charge, heartbeat, firmware
+_CORSAIR_ROUTES = frozenset((0x08, 0x09))
+
+
+def _corsair_poll_output(frame: bytes) -> Optional[str]:
+    body = frame[1:] if len(frame) == 65 and frame[0] == 0 else frame
+    if len(body) == 64:
+        # Bragi framed/bare: <route> 02(GET) <prop> 00...
+        if body[0] in _CORSAIR_ROUTES and body[1] == 0x02 and body[2] in _CORSAIR_PROPS and not any(body[3:]):
+            return None
+        # Legacy / SE receiver: 02 <route|endpoint> 02(GET) <prop> 00...
+        if (body[0] == 0x02 and body[1] in _CORSAIR_ROUTES and body[2] == 0x02
+                and body[3] in _CORSAIR_PROPS and not any(body[4:])):
+            return None
+    return "Corsair non-readonly command forbidden (allowlist: GET 0x0F/0x10/0x12/0x13 on route 08/09)"
+
+
+# --- SteelSeries battery/status queries --------------------------------------------------------
+_STEELSERIES_QUERIES = frozenset((
+    (0x00, 0xB0), (0x00, 0xD2), (0x00, 0x92), (0x00, 0x20),
+    (0x06, 0x12), (0x06, 0x14), (0x06, 0x18), (0x06, 0xB0),
+    (0x40, 0xAA), (0x41, 0xAA),
+))
+
+
+def _steelseries_poll_output(frame: bytes) -> Optional[str]:
+    if 2 <= len(frame) <= 65:
+        if (frame[0], frame[1]) in _STEELSERIES_QUERIES and not any(frame[2:]):
+            return None
+        if frame[:3] == b"\x00\xaa\x01" and not any(frame[3:]):
+            return None
+    return "SteelSeries non-readonly command forbidden (allowlist: documented battery/status queries)"
+
+
+def _steelseries_elite_poll_output(frame: bytes) -> Optional[str]:
+    if len(frame) == 64 and frame[:2] == b"\x01\xb0" and not any(frame[2:]):
+        return None
+    return "SteelSeries Arctis Nova Elite non-readonly command forbidden (allowlist: 64B 01 B0 00...)"
+
+
 _POLL_CHECKS = {
     "aula_f87v2c": (_aula_f87v2c_poll, None),
     "logitech": (_logitech_poll, None),
@@ -1190,7 +1271,61 @@ _POLL_CHECKS = {
     "pulsar": (_pulsar_poll, None),
     "razer": (_razer_poll_output, _razer_poll_feature),
     "families": (_unbound_family, _unbound_family),
+    "lamzu": (_forbid_output_write("LAMZU"), _compx_poll_feature),
+    "wlmouse": (_wlmouse_poll_output, _compx_poll_feature),
+    "gwolves": (_gwolves_write_validator, _compx_poll_feature),
+    "corsair": (_corsair_poll_output, _forbid_feature_write("Corsair")),
+    "steelseries": (_steelseries_poll_output, _forbid_feature_write("SteelSeries")),
+    "steelseries_elite": (_steelseries_elite_poll_output, _forbid_feature_write("SteelSeries Elite")),
 }
+
+
+# --- Default-deny background poll floor --------------------------------------------------------
+# Every other registered reader sends a handful of fixed, documented battery queries per poll
+# (measured across the engine suite: at most 23 distinct frames in one scope). A channel without a
+# reviewed frame allowlist is therefore held to that shape: a bounded number of distinct frames and
+# a bounded total per scope. A blind multi-chunk flash/EEPROM sweep, a scanning loop or a runaway
+# retry is stopped at the HID boundary instead of reaching the device.
+POLL_FLOOR_MAX_DISTINCT_FRAMES = 40
+POLL_FLOOR_MAX_FRAMES = 512
+POLL_FLOOR_MAX_FRAME_BYTES = 1024
+
+
+class _PollFloor:
+    """Per-scope state for the default-deny poll floor (one instance per policy)."""
+
+    __slots__ = ("_lock", "_seen", "_count", "label")
+
+    def __init__(self, label: str) -> None:
+        self._lock = threading.Lock()
+        self._seen: set = set()
+        self._count = 0
+        self.label = label
+
+    def __call__(self, frame: bytes) -> Optional[str]:
+        if not frame:
+            return f"{self.label} poll floor: empty frame"
+        if len(frame) > POLL_FLOOR_MAX_FRAME_BYTES:
+            return f"{self.label} poll floor: frame longer than {POLL_FLOOR_MAX_FRAME_BYTES} bytes"
+        with self._lock:
+            if self._count >= POLL_FLOOR_MAX_FRAMES:
+                return f"{self.label} poll floor: more than {POLL_FLOOR_MAX_FRAMES} frames in one scope"
+            if frame not in self._seen and len(self._seen) >= POLL_FLOOR_MAX_DISTINCT_FRAMES:
+                return (f"{self.label} poll floor: more than {POLL_FLOOR_MAX_DISTINCT_FRAMES} distinct frames "
+                        "in one scope (blind sweep / flash write pattern)")
+            self._seen.add(frame)
+            self._count += 1
+        return None
+
+
+def poll_floor_gaps() -> Tuple[str, ...]:
+    """Write-capable providers whose background lane relies on the floor (no reviewed allowlist)."""
+    gaps = []
+    for name, cap in PROVIDER_WRITE_CAPABILITIES.items():
+        out, feat = _POLL_CHECKS.get(name, (cap.write_validator, cap.feature_validator))
+        if (cap.allow_write and out is None) or (cap.allow_feature and feat is None):
+            gaps.append(name)
+    return tuple(sorted(gaps))
 
 
 # provider -> (operation -> (Output check, Feature check)). These run after the provider's own
@@ -1244,6 +1379,16 @@ def policy_for(
     feature_validator = capability.feature_validator
     if not control and name in _POLL_CHECKS:
         write_validator, feature_validator = _POLL_CHECKS[name]
+    if not control:
+        # Default-deny floor: no background channel is ever left without a frame check.
+        floor = None
+        if capability.allow_write and write_validator is None:
+            floor = _PollFloor(name)
+            write_validator = floor
+        if capability.allow_feature and feature_validator is None:
+            feature_validator = floor if floor is not None else _PollFloor(name)
+    if control and name in ("lamzu", "wlmouse", "gwolves"):
+        feature_validator = _compx_control_feature
     if control and name == "razer":
         feature_validator = _razer_dpi_feature
     if control and name == "mchose":
@@ -1420,7 +1565,7 @@ class GuardedHidDevice:
         if callable(inner):
             return inner(frame)
         import hid_control
-        return len(frame) if hid_control.set_output_report(path, frame) else -1
+        return len(frame) if hid_control._raw_set_output_report(path, frame) else -1
 
     def send_feature_report(self, data):
         if self._policy.read_only:

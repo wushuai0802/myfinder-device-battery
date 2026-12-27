@@ -3,8 +3,13 @@
 Some receivers ignore an interrupt-OUT write and answer only when the same Output
 report arrives as a control transfer (1EA7:0064 Inphic M1: mouse-battery-tray
 c94144b README.md:54, MouseBatteryTray.cs:717-739; battery-hub 679d47d hs6209.js).
-Callers must already have validated ``frame``; this module only performs the I/O,
-following the pattern of ``providers/blackshark_hyperspeed._set_output_report``.
+
+``set_output_report`` is the only public entry point. It never touches the device
+directly: the frame goes through ``hid_guard.GuardedHidDevice.set_output_report`` under
+the active policy (``hid_guard.active_policy()``), so the path scope, the provider's
+Output capability and frame validators, the Tier-0 blocks and the write budget all
+apply exactly as they do for ``write()``. Without an active policy the call fails
+closed. ``_raw_set_output_report`` performs the I/O and is reserved for the guard.
 """
 from __future__ import annotations
 
@@ -14,7 +19,51 @@ import os
 MAX_FRAME = 4096
 
 
-def set_output_report(path, frame: bytes) -> bool:
+class _ControlTransferHandle:
+    """Inner 'device' for GuardedHidDevice: open_path() records the target, and
+    set_output_report() is the raw control transfer on a fresh write-only handle."""
+
+    __slots__ = ("_path",)
+
+    def __init__(self) -> None:
+        self._path = None
+
+    def open_path(self, path):
+        self._path = path
+
+    def set_output_report(self, frame: bytes) -> int:
+        return len(frame) if _raw_set_output_report(self._path, frame) else -1
+
+    def close(self):
+        self._path = None
+
+
+def set_output_report(path, frame) -> bool:
+    """Send one Output report as a control transfer, through the HID write firewall."""
+    import hid_guard
+
+    entry = hid_guard._active_entry()
+    if entry is None:
+        policy, budget = hid_guard._UNSCOPED_DENY_POLICY, hid_guard._WriteBudgetCounter()
+    else:
+        policy, budget = entry
+    dev = hid_guard.GuardedHidDevice(_ControlTransferHandle(), policy, budget_counter=budget)
+    try:
+        dev.open_path(path)
+        written = dev.set_output_report(frame)
+    except hid_guard.HidWriteBlockedError:
+        return False
+    except (TypeError, ValueError):
+        return False
+    finally:
+        try:
+            dev.close()
+        except (OSError, ValueError):
+            pass
+    return type(written) is int and written > 0
+
+
+def _raw_set_output_report(path, frame: bytes) -> bool:
     if os.name != "nt" or not isinstance(frame, bytes) or not 1 <= len(frame) <= MAX_FRAME:
         return False
     if isinstance(path, bytes):

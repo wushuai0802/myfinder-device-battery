@@ -820,5 +820,177 @@ class GuardedHidDeviceTests(unittest.TestCase):
                 omni_ctrl.write(blocked)
 
 
+
+class PollFloorTests(unittest.TestCase):
+    """Tier-0 floor: every background channel has a frame check; reads still pass."""
+
+    def test_no_write_capable_provider_leaves_a_background_channel_unchecked(self):
+        for name, cap in HG.PROVIDER_WRITE_CAPABILITIES.items():
+            with self.subTest(name=name):
+                policy = HG.policy_for(name, allowed_paths=HG.UNRESTRICTED_PATHS)
+                self.assertFalse(policy.explicit_user_control)
+                if cap.allow_write:
+                    self.assertIsNotNone(policy.write_validator)
+                if cap.allow_feature:
+                    self.assertIsNotNone(policy.feature_validator)
+        # The named high-risk control providers now have reviewed allowlists, not just the floor.
+        gaps = set(HG.poll_floor_gaps())
+        for name in ("lamzu", "wlmouse", "gwolves", "corsair", "steelseries", "steelseries_elite"):
+            self.assertNotIn(name, gaps)
+
+    def test_floor_passes_fixed_battery_queries_and_stops_blind_sweeps(self):
+        raw = FakeRawHid()
+        dev = HG.GuardedHidDevice(raw, HG.policy_for("ajazz_ak980", allowed_paths=HG.UNRESTRICTED_PATHS))
+        query = bytes((0x06, 0x05)) + bytes(62)
+        for _ in range(20):                       # repeated documented query: unaffected
+            self.assertEqual(dev.write(query), 64)
+        sweep = [bytes((0xAA, i & 0xFF, i >> 8)) + bytes(61) for i in range(HG.POLL_FLOOR_MAX_DISTINCT_FRAMES)]
+        with self.assertRaises(HG.HidWriteBlockedError):
+            for frame in sweep:                   # 1 + 40 distinct frames exceeds the floor
+                dev.write(frame)
+        with self.assertRaises(HG.HidWriteBlockedError):
+            dev.write(bytes(HG.POLL_FLOOR_MAX_FRAME_BYTES + 1))
+        self.assertEqual(len(raw.writes), 20 + HG.POLL_FLOOR_MAX_DISTINCT_FRAMES - 1)
+
+    def test_floor_caps_total_frames_per_scope(self):
+        raw = FakeRawHid()
+        dev = HG.GuardedHidDevice(raw, HG.policy_for("keychron", allowed_paths=HG.UNRESTRICTED_PATHS))
+        frame = b"\xb3\x06" + bytes(62)
+        for _ in range(HG.POLL_FLOOR_MAX_FRAMES):
+            dev.write(frame)
+        with self.assertRaises(HG.HidWriteBlockedError):
+            dev.send_feature_report(frame)        # Output and Feature share one floor per scope
+        self.assertEqual(raw.features, [])
+
+    def test_compx_poll_allows_battery_and_dpi_reads_but_never_the_stage_write(self):
+        def compx(length, page, cmd, *args):
+            head = bytes((0, 0, 0, 2, length, page, cmd, *args))
+            return head + bytes(65 - len(head))
+        reads = (compx(0, 0, 0x83), compx(1, 0, 0x85), compx(0x0A, 1, 0x81, 1, 6), compx(2, 1, 0x82, 1))
+        stage_write = compx(2, 1, 0x02, 1, 3)
+        for name in ("lamzu", "wlmouse", "gwolves"):
+            with self.subTest(name=name):
+                raw = FakeRawHid()
+                poll = HG.GuardedHidDevice(raw, HG.policy_for(name, allowed_paths=HG.UNRESTRICTED_PATHS))
+                for frame in reads:
+                    self.assertEqual(poll.send_feature_report(frame), 65)
+                for bad in (stage_write, compx(2, 1, 0x03, 1, 3), compx(0, 2, 0x00), b"\x00\x0b" + bytes(63)):
+                    with self.assertRaises(HG.HidWriteBlockedError):
+                        poll.send_feature_report(bad)
+                self.assertEqual(len(raw.features), len(reads))
+                with HG.explicit_user_control_context(name, allowed_paths=["\\\\?\\hid#compx"]) as pol:
+                    ctl = HG.GuardedHidDevice(FakeRawHid(), pol)
+                    self.assertEqual(ctl.send_feature_report(stage_write), 65)
+                    with self.assertRaises(HG.HidWriteBlockedError):
+                        ctl.send_feature_report(compx(2, 1, 0x03, 1, 3))
+        gw = HG.GuardedHidDevice(FakeRawHid(), HG.policy_for("gwolves", allowed_paths=HG.UNRESTRICTED_PATHS))
+        self.assertEqual(gw.send_feature_report(b"\x00\x00\x02\x8f\x01" + bytes(60)), 65)
+        wl = HG.GuardedHidDevice(FakeRawHid(), HG.policy_for("wlmouse", allowed_paths=HG.UNRESTRICTED_PATHS))
+        self.assertEqual(wl.write(b"\x04\x00\x00\x1a" + bytes(60)), 64)
+        with self.assertRaises(HG.HidWriteBlockedError):
+            wl.write(b"\x04\x00\x00\x1b" + bytes(60))
+
+    def test_corsair_and_steelseries_poll_allow_only_get_queries(self):
+        from providers import corsair, steelseries, steelseries_elite
+        cor = HG.GuardedHidDevice(FakeRawHid(), HG.policy_for("corsair", allowed_paths=HG.UNRESTRICTED_PATHS))
+        for prop in (0x0F, 0x10, 0x12, 0x13):
+            for route in (0x08, 0x09):
+                req = corsair.bragi_request(prop, route)
+                cor.write(req)
+                cor.write(req[1:])
+                cor.write(corsair.bragi_se_request(prop, route))
+            cor.write(corsair.make_request(0x09, 0x02, prop))
+        for bad in (b"\x00\x09\x01\x0f" + bytes(61), b"\x00\x09\x02\x05" + bytes(61),
+                    b"\x00\x02\x09\x02\x0f\x01" + bytes(59)):
+            with self.assertRaises(HG.HidWriteBlockedError):
+                cor.write(bad)
+        with self.assertRaises(HG.HidWriteBlockedError):
+            cor.send_feature_report(b"\x00\x09\x02\x0f" + bytes(61))
+        ss = HG.GuardedHidDevice(FakeRawHid(), HG.policy_for("steelseries", allowed_paths=HG.UNRESTRICTED_PATHS))
+        for req in (steelseries.REQUEST, steelseries.MOUSE_REQUEST + [0] * 61, steelseries.AEROX_REQUEST + [0] * 62,
+                    steelseries.RIVAL_PRO_REQUEST + [0] * 63, steelseries.NOVA_PRO_REQUEST, [0x41, 0xAA] + [0] * 29):
+            ss.write(req)
+        for bad in ([0x00, 0xB1], [0x00, 0xAA, 0x02], [0x06, 0x20], [0x00, 0xB0, 0x01]):
+            with self.assertRaises(HG.HidWriteBlockedError):
+                ss.write(bad)
+        el = HG.GuardedHidDevice(FakeRawHid(), HG.policy_for("steelseries_elite", allowed_paths=HG.UNRESTRICTED_PATHS))
+        el.write(steelseries_elite.REQUEST)
+        with self.assertRaises(HG.HidWriteBlockedError):
+            el.write([0x01, 0xB1] + [0] * 62)
+
+    def test_explicit_user_control_lane_is_not_held_to_the_poll_floor(self):
+        with HG.explicit_user_control_context("razer", allowed_paths=["\\\\?\\hid#razer"],
+                                              control_op="set_polling_rate") as pol:
+            self.assertTrue(pol.explicit_user_control)
+            self.assertNotIsInstance(pol.write_validator, HG._PollFloor)
+            self.assertNotIsInstance(pol.feature_validator, HG._PollFloor)
+        # A background scope can never open the control lane.
+        with HG.guard_hid_context("razer", allowed_paths=["\\\\?\\hid#razer"]):
+            with self.assertRaises(HG.HidWriteBlockedError):
+                with HG.explicit_user_control_context("razer", allowed_paths=["\\\\?\\hid#razer"],
+                                                      control_op="set_polling_rate"):
+                    self.fail("control lane opened inside background poll")
+
+
+class ControlTransferBypassTests(unittest.TestCase):
+    """hid_control / HyperSpeed / VGN ZHOU control transfers must go through active_policy()."""
+
+    def setUp(self):
+        import hid_control
+        self.hid_control = hid_control
+        self.sent = []
+        self.raw = patch.object(hid_control, "_raw_set_output_report",
+                                side_effect=lambda path, frame: self.sent.append((path, frame)) or True)
+        self.raw.start()
+        self.addCleanup(self.raw.stop)
+
+    def test_unscoped_control_transfer_fails_closed(self):
+        self.assertFalse(self.hid_control.set_output_report(b"\\\\?\\hid#x", b"\x55\x65\x01" + bytes(61)))
+        self.assertEqual(self.sent, [])
+
+    def test_scope_capability_and_validator_apply(self):
+        path = b"\\\\?\\hid#vid_372e&pid_10bb#zhou"
+        query = b"\x55\x65\x01" + bytes(61)
+        with HG.guard_hid_context("vgn_zhou", allowed_paths=[path]):
+            self.assertTrue(self.hid_control.set_output_report(path, query))
+            self.assertFalse(self.hid_control.set_output_report(path, b"\x55\x66\x01" + bytes(61)))
+            self.assertFalse(self.hid_control.set_output_report(b"\\\\?\\hid#other", query))
+        with HG.guard_hid_context("inphic", allowed_paths=[path]):        # passive: never writes
+            self.assertFalse(self.hid_control.set_output_report(path, query))
+        with HG.guard_hid_context("am_infinity", allowed_paths=[path]):   # Feature-only provider
+            self.assertFalse(self.hid_control.set_output_report(path, query))
+        self.assertEqual(self.sent, [(path, query)])
+
+    def test_control_transfer_shares_the_scope_write_budget(self):
+        path = b"\\\\?\\hid#vid_372e&pid_10bb#zhou"
+        query = b"\x55\x65\x01" + bytes(61)
+        with HG.guard_hid_context("vgn_zhou", allowed_paths=[path], max_writes_per_scope=2):
+            self.assertTrue(self.hid_control.set_output_report(path, query))
+            self.assertTrue(self.hid_control.set_output_report(path, query))
+            self.assertFalse(self.hid_control.set_output_report(path, query))
+        self.assertEqual(len(self.sent), 2)
+
+    def test_hyperspeed_and_vgn_zhou_route_through_the_guard(self):
+        from providers import blackshark_hyperspeed as hs, vgn_zhou
+        hs_path = b"\\\\?\\hid#vid_1532&pid_0565&mi_03#7&abc&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}"
+        frame = hs.build_request(3)
+        self.assertFalse(hs._set_output_report(hs_path, frame))                 # unscoped
+        with HG.guard_hid_context("razer", allowed_paths=[hs_path]):
+            self.assertTrue(hs._set_output_report(hs_path, frame))
+        with HG.guard_hid_context("blackshark_hyperspeed_unregistered", allowed_paths=[hs_path]):
+            self.assertFalse(hs._set_output_report(hs_path, frame))
+        self.assertEqual(self.sent, [(hs_path, frame)])
+        source = Path(vgn_zhou.__file__).read_text(encoding="utf-8") + Path(hs.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("HidD_SetOutputReport(", source)
+        self.assertNotIn("CreateFileW(", source)
+        hc = Path(self.hid_control.__file__).read_text(encoding="utf-8")
+        # Exactly one raw call site, reachable only through GuardedHidDevice.
+        self.assertEqual(hc.count("HidD_SetOutputReport(handle"), 1)
+        engine = Path(HG.__file__).resolve().parent
+        callers = [p.name for p in list((engine / "providers").glob("*.py")) + list((engine / "families").rglob("*.py"))
+                   if "_raw_set_output_report" in p.read_text(encoding="utf-8-sig")]
+        self.assertEqual(callers, [])
+
+
 if __name__ == "__main__":
     unittest.main()

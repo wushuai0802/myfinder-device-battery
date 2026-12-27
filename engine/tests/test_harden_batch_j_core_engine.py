@@ -133,7 +133,7 @@ class BatchJCoreEngineTests(unittest.TestCase):
 
         with patch.object(hid_control.os, "name", "nt"), \
                 patch.object(hid_control.ctypes, "WinDLL", side_effect=record_dll, create=True):
-            self.assertFalse(hid_control.set_output_report("\\\\?\\hid#ok", b"\x01"))
+            self.assertFalse(hid_control._raw_set_output_report("\\\\?\\hid#ok", b"\x01"))
         self.assertEqual(calls[-1], ("kernel32", 0x00000800))
 
         with patch.object(topology.os, "name", "nt"), \

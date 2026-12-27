@@ -159,6 +159,8 @@ class BlackSharkHyperSpeedTests(unittest.TestCase):
 
     def test_windows_output_boundary_sends_only_the_fixed_battery_query(self):
         from ctypes import wintypes
+        import hid_control
+        import hid_guard
         kernel, hid_dll = Mock(), Mock()
         kernel.CreateFileW.return_value = 123
         calls = []
@@ -168,10 +170,18 @@ class BlackSharkHyperSpeedTests(unittest.TestCase):
         hid_dll.HidD_SetOutputReport.side_effect = send
         path = receiver()["path"]
         frame = helper.build_request(17)
-        with patch.object(helper.os, "name", "nt"), patch.object(
-                helper.ctypes, "WinDLL", side_effect=[kernel, hid_dll], create=True):
+        with patch.object(hid_control.os, "name", "nt"), patch.object(
+                hid_control.ctypes, "WinDLL", side_effect=[kernel, hid_dll], create=True):
             self.assertFalse(helper._set_output_report(path, bytes(64)))
-            self.assertTrue(helper._set_output_report(path, frame))
+            # No active guard scope: the control transfer fails closed.
+            self.assertFalse(helper._set_output_report(path, frame))
+            self.assertEqual(calls, [])
+            # Outside the scoped receiver: blocked by the guard before any I/O.
+            with hid_guard.guard_hid_context("razer", allowed_paths=[b"\\\\?\\hid#other"]):
+                self.assertFalse(helper._set_output_report(path, frame))
+            self.assertEqual(calls, [])
+            with hid_guard.guard_hid_context("razer", allowed_paths=[path]):
+                self.assertTrue(helper._set_output_report(path, frame))
         self.assertEqual(kernel.CreateFileW.call_args.args,
                          (path.decode(), 0x40000000, 3, None, 3, 0x80, None))
         self.assertEqual(calls, [(123, frame, 64)])

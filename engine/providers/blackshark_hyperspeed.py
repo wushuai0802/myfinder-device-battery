@@ -1,9 +1,7 @@
 """Dedicated reader for the Razer BlackShark V2 HyperSpeed receiver."""
 from __future__ import annotations
 
-import ctypes
 import hashlib
-import os
 import re
 import threading
 import time
@@ -124,59 +122,15 @@ def device_path(info: Mapping[str, object]) -> Optional[bytes]:
 
 
 def _set_output_report(path: bytes, frame: bytes) -> bool:
-    if os.name != "nt" or len(frame) != REPORT_LENGTH or frame != build_request(frame[2] & 0x1F):
+    """Send the fixed battery query as a control transfer through the HID firewall.
+
+    The raw CreateFileW + HidD_SetOutputReport I/O lives in ``hid_control`` and is only
+    reachable through ``hid_guard.GuardedHidDevice.set_output_report``, so the active
+    policy (path scope, Razer poll allowlist, write budget) is never bypassed."""
+    if len(frame) != REPORT_LENGTH or frame != build_request(frame[2] & 0x1F):
         return False
-
-    try:
-        from ctypes import wintypes
-
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        hid_dll = ctypes.WinDLL("hid", use_last_error=True)
-
-
-        kernel32.CreateFileW.argtypes = (
-            wintypes.LPCWSTR,
-            wintypes.DWORD,
-            wintypes.DWORD,
-            wintypes.LPVOID,
-            wintypes.DWORD,
-            wintypes.DWORD,
-            wintypes.HANDLE,
-        )
-        kernel32.CreateFileW.restype = wintypes.HANDLE
-        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
-        kernel32.CloseHandle.restype = wintypes.BOOL
-
-        handle = kernel32.CreateFileW(
-            os.fsdecode(path),
-            0x40000000,  # GENERIC_WRITE for the output-only second handle
-            0x00000001 | 0x00000002,
-            None,  # default security, non-inheritable handle
-            3,
-            0x00000080,
-            None,
-        )
-        handle_value = getattr(handle, "value", handle)
-        invalid = ctypes.c_void_p(-1).value
-        if not handle_value or handle_value == invalid:
-            return False
-
-        try:
-            hid_dll.HidD_SetOutputReport.argtypes = (
-                wintypes.HANDLE,
-                ctypes.POINTER(ctypes.c_ubyte),
-                wintypes.ULONG,
-            )
-            hid_dll.HidD_SetOutputReport.restype = ctypes.c_ubyte  # HID BOOLEAN
-            buffer_type = ctypes.c_ubyte * REPORT_LENGTH
-            buffer = buffer_type.from_buffer_copy(frame)
-            return bool(
-                hid_dll.HidD_SetOutputReport(handle, buffer, REPORT_LENGTH)
-            )
-        finally:
-            kernel32.CloseHandle(handle)
-    except (OSError, TypeError, ValueError, AttributeError):
-        return False
+    import hid_control
+    return hid_control.set_output_report(path, bytes(frame))
 
 
 def _reader_factory(path: Optional[bytes] = None):
