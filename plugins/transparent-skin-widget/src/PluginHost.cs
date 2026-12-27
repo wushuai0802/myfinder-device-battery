@@ -301,7 +301,7 @@ namespace MyFinderSkinWidget {
         readonly Dictionary<string, int> devicePhotoRevision = new Dictionary<string, int>(StringComparer.Ordinal);
         const int MaxDevicePhotoCache = 32;
         ApiConnectionState connectionState = ApiConnectionState.WaitingForApi;
-        string statusHint = "正在检测 MyFinder 本机接口…";
+        string statusHint = PluginText.T("正在检测 MyFinder 本机接口…");
         string reloadError = "";
         Action releaseSingleInstanceAction;
         bool exitRequested;
@@ -610,11 +610,11 @@ namespace MyFinderSkinWidget {
             } catch (Exception ex) {
                 Debug.WriteLine("skin_display_name: " + ex.GetType().Name);
             }
-            if (name.Length > 0) return name;
+            if (name.Length > 0) return PluginText.T(name);
             string stem = Path.GetFileNameWithoutExtension(path) ?? "";
             if (stem.StartsWith("supporter-", StringComparison.OrdinalIgnoreCase)) stem = stem.Substring(10);
             stem = SkinSecurity.SanitizeUntrustedText(stem.Replace('-', ' ').Replace('_', ' '), 48);
-            return stem.Length > 0 ? stem : "未命名皮肤";
+            return stem.Length > 0 ? stem : PluginText.T("未命名皮肤");
         }
 
         static void CollectSkinFiles(string dir, HashSet<string> seen, List<string> names, int limit) {
@@ -646,7 +646,7 @@ namespace MyFinderSkinWidget {
                 reloadError = "";
                 if (prev != null) prev.Dispose();
             } else {
-                reloadError = err ?? "皮肤加载失败";
+                reloadError = err ?? PluginText.T("皮肤加载失败");
             }
             UpdateTrayTooltip();
             PushViewState();
@@ -696,10 +696,12 @@ namespace MyFinderSkinWidget {
             MarshalToUiThread(delegate {
                 // Queued before its connection ended: the ticket and permissions it carries no longer apply.
                 if (snap == null || (apiClient != null && snap.SessionGeneration != apiClient.SessionGeneration)) return;
+                bool languageChanged = PluginText.Apply(snap.VisualPreferences);
                 latestSnapshot = snap;
                 connectionState = ApiConnectionState.Connected;
-                statusHint = "已连接";
+                statusHint = PluginText.T("已连接");
                 SyncDevicePhotoCache(snap);
+                if (languageChanged && airPopWindow != null) airPopWindow.RefreshLanguage();
                 UpdateTrayTooltip();
                 PushViewState();
             });
@@ -861,7 +863,7 @@ namespace MyFinderSkinWidget {
             return new AirPopPayload {
                 EventType = ev.Type,
                 DeviceId = ev.DeviceId,
-                DeviceName = !String.IsNullOrWhiteSpace(ev.Name) ? ev.Name : (matchedDev != null ? matchedDev.Name : "无线外设"),
+                DeviceName = !String.IsNullOrWhiteSpace(ev.Name) ? ev.Name : (matchedDev != null ? matchedDev.Name : PluginText.T("无线外设")),
                 DeviceKind = !String.IsNullOrWhiteSpace(ev.Kind) ? ev.Kind : (matchedDev != null ? matchedDev.Kind : "device"),
                 Percent = ev.Percent.HasValue ? ev.Percent : (matchedDev != null ? matchedDev.Percent : (int?)null),
                 Charging = ev.Charging || (matchedDev != null && matchedDev.Charging),
@@ -969,7 +971,7 @@ namespace MyFinderSkinWidget {
             menu.Opening += delegate {
                 DisposeMenuItems(menu.Items);
 
-                var skinsSub = new ToolStripMenuItem("切换透明皮肤");
+                var skinsSub = new ToolStripMenuItem(PluginText.T("切换透明皮肤"));
                 string[] allSkins = DiscoverSkins();
                 for (int i = 0; i < allSkins.Length; i++) {
                     string file = allSkins[i];
@@ -984,11 +986,11 @@ namespace MyFinderSkinWidget {
                     skinsSub.DropDownItems.Add(item);
                 }
                 if (allSkins.Length == 0) {
-                    skinsSub.DropDownItems.Add(new ToolStripMenuItem("（skins 目录暂无皮肤）") { Enabled = false });
+                    skinsSub.DropDownItems.Add(new ToolStripMenuItem(PluginText.T("（skins 目录暂无皮肤）")) { Enabled = false });
                 }
                 menu.Items.Add(skinsSub);
 
-                var companionSub = new ToolStripMenuItem("桌面伴生摆件");
+                var companionSub = new ToolStripMenuItem(PluginText.T("桌面伴生摆件"));
                 for (int i = 0; i < settings.Companions.Count; i++) {
                     CompanionSettings companion = settings.Companions[i];
                     var item = new ToolStripMenuItem(CompanionIds.Label(companion.Id)) { Checked = companion.Enabled };
@@ -1002,11 +1004,11 @@ namespace MyFinderSkinWidget {
                 menu.Items.Add(companionSub);
                 menu.Items.Add(BuildAppearanceMenu());
 
-                var reloadItem = new ToolStripMenuItem("重新加载皮肤");
+                var reloadItem = new ToolStripMenuItem(PluginText.T("重新加载皮肤"));
                 reloadItem.Click += delegate { ReloadActiveSkin(); };
                 menu.Items.Add(reloadItem);
 
-                var openDirItem = new ToolStripMenuItem("打开自定义皮肤目录");
+                var openDirItem = new ToolStripMenuItem(PluginText.T("打开自定义皮肤目录"));
                 openDirItem.Click += delegate {
                     try {
                         string dirToOpen = !String.IsNullOrEmpty(userSkinsDir) ? userSkinsDir : builtInSkinsDir;
@@ -1024,7 +1026,7 @@ namespace MyFinderSkinWidget {
 
                 menu.Items.Add(new ToolStripSeparator());
 
-                var ctItem = new ToolStripMenuItem("锁定位置（鼠标穿透）") { Checked = settings.ClickThrough };
+                var ctItem = new ToolStripMenuItem(PluginText.T("锁定位置（鼠标穿透）")) { Checked = settings.ClickThrough };
                 ctItem.Click += delegate {
                     settings.ClickThrough = !settings.ClickThrough;
                     SaveSettingsSafe();
@@ -1033,7 +1035,7 @@ namespace MyFinderSkinWidget {
                 };
                 menu.Items.Add(ctItem);
 
-                var topItem = new ToolStripMenuItem("总在最前") { Checked = settings.TopMost };
+                var topItem = new ToolStripMenuItem(PluginText.T("总在最前")) { Checked = settings.TopMost };
                 topItem.Click += delegate {
                     settings.TopMost = !settings.TopMost;
                     SaveSettingsSafe();
@@ -1041,31 +1043,31 @@ namespace MyFinderSkinWidget {
                 };
                 menu.Items.Add(topItem);
 
-                var resetItem = new ToolStripMenuItem("归位并解锁");
+                var resetItem = new ToolStripMenuItem(PluginText.T("归位并解锁"));
                 resetItem.Click += delegate { OnRescueRequested(); };
                 menu.Items.Add(resetItem);
 
                 menu.Items.Add(new ToolStripSeparator());
 
-                var reconnectItem = new ToolStripMenuItem("重连 MyFinder 本机接口");
+                var reconnectItem = new ToolStripMenuItem(PluginText.T("重连 MyFinder 本机接口"));
                 reconnectItem.Click += delegate { if (apiClient != null) apiClient.TriggerReconnect(); };
                 menu.Items.Add(reconnectItem);
 
-                var helpItem = new ToolStripMenuItem("如何开启本机只读开放接口…");
+                var helpItem = new ToolStripMenuItem(PluginText.T("如何开启本机只读开放接口…"));
                 helpItem.Click += delegate {
                     MessageBox.Show(
-                        "本插件通过 MyFinder 主程序的本机只读开放接口（127.0.0.1 SSE）获取实时电量，不触碰外设驱动。\n\n"
-                        + "开启步骤：\n"
-                        + "1. 打开 MyFinder Device Battery「控制中心 → 设置」\n"
-                        + "2. 开启「本机只读开放接口（JSON-RPC 2.0）」\n"
-                        + "3. 本插件会在 1–3 秒内自动连接并刷新皮肤。\n\n"
-                        + "鼠标穿透时，按住 Ctrl + 左 Alt 悬停在皮肤上可临时拖动，或右键本托盘图标解锁。",
-                        "MyFinder 透明皮肤插件", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                        PluginText.T("本插件通过 MyFinder 主程序的本机只读开放接口（127.0.0.1 SSE）获取实时电量，不触碰外设驱动。\n\n")
+                        + PluginText.T("开启步骤：\n")
+                        + PluginText.T("1. 打开 MyFinder Device Battery「控制中心 → 设置」\n")
+                        + PluginText.T("2. 开启「本机只读开放接口（JSON-RPC 2.0）」\n")
+                        + PluginText.T("3. 本插件会在 1–3 秒内自动连接并刷新皮肤。\n\n")
+                        + PluginText.T("鼠标穿透时，按住 Ctrl + 左 Alt 悬停在皮肤上可临时拖动，或右键本托盘图标解锁。"),
+                        PluginText.T("MyFinder 透明皮肤插件"), MessageBoxButtons.OK, MessageBoxIcon.Information);
                 };
                 menu.Items.Add(helpItem);
 
                 menu.Items.Add(new ToolStripSeparator());
-                var exitItem = new ToolStripMenuItem("退出透明皮肤插件");
+                var exitItem = new ToolStripMenuItem(PluginText.T("退出透明皮肤插件"));
                 exitItem.Click += delegate { RequestExit("user_exit"); };
                 menu.Items.Add(exitItem);
                 PluginContextMenu.SyncMenuTheme(menu);
@@ -1073,9 +1075,9 @@ namespace MyFinderSkinWidget {
         }
 
         ToolStripMenuItem BuildAppearanceMenu() {
-            var sub = new ToolStripMenuItem("外观与不透明度");
+            var sub = new ToolStripMenuItem(PluginText.T("外观与不透明度"));
             string[] values = { PluginThemeResolver.Auto, PluginThemeResolver.Light, PluginThemeResolver.Dark };
-            string[] labels = { "跟随主程序/系统（默认）", "始终浅色外观", "始终深色外观" };
+            string[] labels = { PluginText.T("跟随主程序/系统（默认）"), PluginText.T("始终浅色外观"), PluginText.T("始终深色外观") };
             for (int i = 0; i < values.Length; i++) {
                 string value = values[i];
                 var item = new ToolStripMenuItem(labels[i]) { Checked = settings.ThemeOverride == value };
@@ -1085,7 +1087,7 @@ namespace MyFinderSkinWidget {
             sub.DropDownItems.Add(new ToolStripSeparator());
             foreach (int step in new[] { 100, 85, 70, 55 }) {
                 int percent = step;
-                var item = new ToolStripMenuItem("不透明度 " + percent + "%") { Checked = settings.OpacityPercent == percent };
+                var item = new ToolStripMenuItem(PluginText.T("不透明度 ") + percent + "%") { Checked = settings.OpacityPercent == percent };
                 item.Click += delegate {
                     settings.OpacityPercent = percent;
                     SaveSettingsSafe();
@@ -1111,13 +1113,13 @@ namespace MyFinderSkinWidget {
 
         void UpdateTrayTooltip() {
             if (trayIcon == null) return;
-            string skinLabel = activeSkin != null && activeSkin.Document != null ? activeSkin.Document.Name : settings.SkinName;
-            string stateLabel = connectionState == ApiConnectionState.Connected ? "已连接"
-                : connectionState == ApiConnectionState.WaitingForApi ? "等待本机接口"
-                : connectionState == ApiConnectionState.Unauthorized ? "令牌失效"
-                : "离线重连中";
-            string text = "MyFinder 皮肤 · " + skinLabel + " (" + stateLabel + ")";
-            if (!String.IsNullOrEmpty(reloadError)) text = "MyFinder 皮肤错误 · " + skinLabel;
+            string skinLabel = activeSkin != null && activeSkin.Document != null ? PluginText.T(activeSkin.Document.Name) : settings.SkinName;
+            string stateLabel = connectionState == ApiConnectionState.Connected ? PluginText.T("已连接")
+                : connectionState == ApiConnectionState.WaitingForApi ? PluginText.T("等待本机接口")
+                : connectionState == ApiConnectionState.Unauthorized ? PluginText.T("令牌失效")
+                : PluginText.T("离线重连中");
+            string text = PluginText.T("MyFinder 皮肤 · ") + skinLabel + " (" + stateLabel + ")";
+            if (!String.IsNullOrEmpty(reloadError)) text = PluginText.T("MyFinder 皮肤错误 · ") + skinLabel;
             if (text.Length > 63) text = text.Substring(0, 62) + "…";
             trayIcon.Text = text;
         }

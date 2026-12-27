@@ -1908,6 +1908,7 @@ namespace AtkBatteryTray {
             string supporterKey;
             string supporterSessionJson = BuildSupporterSessionJson(activeServer, pref, out supporterKey);
             visualPrefsJson = "{"
+                + "\"language\":\"" + (Localization.CurrentLanguage == "en-US" ? "en-US" : "zh-CN") + "\","
                 + "\"style\":\"" + LocalApiServer.EscapeJson(style) + "\","
                 + "\"semanticColorMode\":\"" + LocalApiServer.EscapeJson(semanticMode) + "\","
                 + "\"enableMicroAnimations\":" + (VisualTactilePolicy.AreMicroAnimationsEnabled(pref) ? "true" : "false") + ","

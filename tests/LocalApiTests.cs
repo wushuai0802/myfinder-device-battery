@@ -958,6 +958,14 @@ static class LocalApiTests {
                 var controller = Field(owner, "localApi");
                 var server = (LocalApiServer)Field(controller, "server");
                 Func<string> snapshot = delegate { return (string)Field(server, "currentSnapshotJson"); };
+                string originalLanguage = Localization.CurrentLanguage;
+                try {
+                    foreach (string language in new[] { "en-US", "zh-CN" }) {
+                        Localization.SetLanguage(language);
+                        owner.NotifyLocalApiDataChanged();
+                        Check(snapshot().Contains("\"language\":\"" + language + "\""), "snapshot follows host language " + language);
+                    }
+                } finally { Localization.SetLanguage(originalLanguage); }
                 foreach (string theme in new[] { "dark", "light" }) {
                     pref = DeviceSettings.Current;
                     pref.Theme = theme;
@@ -1292,6 +1300,11 @@ static class LocalApiTests {
         Directory.CreateDirectory(output);
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
         NativeDisplay.EnableDpiAwareness();
+        if (args.Length == 2 && args[1] == "--snapshot-only") {
+            Run("API snapshot preferences and device state", SnapshotThemeDpiImageAndAudioBinding);
+            Console.WriteLine(checks + " checks, " + failures + " failed groups");
+            return failures == 0 ? 0 : 1;
+        }
 
         Run("LocalApiServer lifecycle, ACL, security gates, JSON-RPC 2.0 and live SSE", LifecycleAuthAclRpcAndSse);
         Run("LocalApiServer SSE framing, atomic session ACL rewrite, and concurrent stop", SseFramingAtomicSessionAndDisposeRegressions);

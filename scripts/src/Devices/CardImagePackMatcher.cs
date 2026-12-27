@@ -4,6 +4,7 @@ using System.Drawing;
 using System.IO;
 using System.IO.Compression;
 using System.Text;
+using System.Threading;
 using System.Windows.Forms;
 using AtkBattery;
 
@@ -257,35 +258,61 @@ namespace AtkBatteryTray {
             return false;
         }
 
-        internal static List<CardImageMatchCandidate> MatchFolder(string folderPath, IList<ControlCenterDeviceItem> devices) {
-            var assets = new List<AssetRef>();
-            if (!String.IsNullOrWhiteSpace(folderPath) && Directory.Exists(folderPath)) {
+        // Charge directories and unsuitable files to the same budget. An empty or unrelated
+        // tree must not be able to force an unbounded walk before we find the first image.
+        internal static List<string> ScanFolder(string folderPath, CancellationToken token) {
+            var files = new List<string>();
+            token.ThrowIfCancellationRequested();
+            if (String.IsNullOrWhiteSpace(folderPath)) return files;
+            var pending = new Stack<string>();
+            pending.Push(folderPath);
+            int visited = 0;
+            while (pending.Count != 0) {
+                token.ThrowIfCancellationRequested();
+                string folder = pending.Pop();
                 try {
-                    string[] files = Directory.GetFiles(folderPath, "*.*", SearchOption.AllDirectories);
-                    for (int i = 0; i < files.Length && assets.Count < MaxScanEntries; i++) {
-                        string fp = files[i];
-                        if (!IsSupportedImageName(fp)) continue;
-                        if (SkinPluginLauncher.HasReparsePointInPath(fp)) continue;
-                        long len = 0;
-                        try { len = new FileInfo(fp).Length; } catch (Exception) { continue; }
-                        if (len <= 0 || len > MaxEntryBytes) continue;
-                        string stem = Path.GetFileNameWithoutExtension(fp);
-                        if (stem.StartsWith("通用", StringComparison.OrdinalIgnoreCase)) continue;
-                        assets.Add(BuildAssetRef(fp, Path.GetFileName(fp), fp, false));
+                    // Check again on entry in case a directory has been replaced since enumeration.
+                    if (SkinPluginLauncher.HasReparsePointInPath(folder) ||
+                        (File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0) continue;
+                    foreach (var entry in new DirectoryInfo(folder).EnumerateFileSystemInfos()) {
+                        token.ThrowIfCancellationRequested();
+                        var attributes = entry.Attributes;
+                        if ((attributes & FileAttributes.ReparsePoint) == 0) {
+                            if ((attributes & FileAttributes.Directory) != 0) {
+                                pending.Push(entry.FullName);
+                            } else if (IsSupportedImageName(entry.Name) && !entry.Name.StartsWith("通用", StringComparison.Ordinal)) {
+                                long length = ((FileInfo)entry).Length;
+                                if (length > 0 && length <= MaxEntryBytes) files.Add(entry.FullName);
+                            }
+                        }
+                        if (++visited >= MaxScanEntries) return files;
                     }
-                } catch (Exception ex) {
-                    SafeDiagnostic.Transition("card_match", "folder_scan:" + ex.GetType().Name);
+                } catch (IOException) {
+                    // A disappearing directory should not invalidate its siblings.
+                } catch (UnauthorizedAccessException) {
+                    // Skip inaccessible subtrees.
                 }
             }
-            return ScoreMatches(devices, assets);
+            return files;
         }
 
-        internal static List<CardImageMatchCandidate> MatchZip(string zipPath, IList<ControlCenterDeviceItem> devices) {
+        internal static List<CardImageMatchCandidate> MatchFolder(string folderPath, IList<ControlCenterDeviceItem> devices, CancellationToken token = default(CancellationToken)) {
+            var assets = new List<AssetRef>();
+            foreach (string path in ScanFolder(folderPath, token)) {
+                token.ThrowIfCancellationRequested();
+                assets.Add(BuildAssetRef(path, Path.GetFileName(path), path, false));
+            }
+            return ScoreMatches(devices, assets, token);
+        }
+
+        internal static List<CardImageMatchCandidate> MatchZip(string zipPath, IList<ControlCenterDeviceItem> devices, CancellationToken token = default(CancellationToken)) {
+            token.ThrowIfCancellationRequested();
             var assets = new List<AssetRef>();
             if (!String.IsNullOrWhiteSpace(zipPath) && File.Exists(zipPath) && !SkinPluginLauncher.HasReparsePointInPath(zipPath)) {
                 try {
                     using (var archive = ZipFile.OpenRead(zipPath)) {
-                        for (int i = 0; i < archive.Entries.Count && assets.Count < MaxScanEntries; i++) {
+                        for (int i = 0; i < archive.Entries.Count && i < MaxScanEntries; i++) {
+                            token.ThrowIfCancellationRequested();
                             var entry = archive.Entries[i];
                             if (entry == null || String.IsNullOrEmpty(entry.Name)) continue;
                             if (!IsSafeZipEntryName(entry.FullName)) continue;
@@ -296,11 +323,12 @@ namespace AtkBatteryTray {
                             assets.Add(BuildAssetRef(entry.FullName, entry.Name, entry.FullName, true));
                         }
                     }
-                } catch (Exception ex) {
+                } catch (OperationCanceledException) { throw; }
+                catch (Exception ex) {
                     SafeDiagnostic.Transition("card_match", "zip_scan:" + ex.GetType().Name);
                 }
             }
-            return ScoreMatches(devices, assets);
+            return ScoreMatches(devices, assets, token);
         }
 
         internal static bool IsSafeZipEntryName(string fullName) {
@@ -709,7 +737,8 @@ namespace AtkBatteryTray {
             }
         }
 
-        static List<CardImageMatchCandidate> ScoreMatches(IList<ControlCenterDeviceItem> devices, List<AssetRef> assets) {
+        static List<CardImageMatchCandidate> ScoreMatches(IList<ControlCenterDeviceItem> devices, List<AssetRef> assets, CancellationToken token) {
+            token.ThrowIfCancellationRequested();
             var results = new List<CardImageMatchCandidate>();
             if (devices == null || assets.Count == 0) return results;
             for (int i = 0; i < devices.Count; i++) {
@@ -718,6 +747,7 @@ namespace AtkBatteryTray {
                 AssetRef best = null;
                 int bestScore = 0;
                 for (int a = 0; a < assets.Count; a++) {
+                    token.ThrowIfCancellationRequested();
                     var asset = assets[a];
                     int s = ComputeMatchScore(dev.Name, dev.Kind, asset.StemLower, asset.KindHint, asset.AllowedKinds);
                     if (s > bestScore) {

@@ -59,6 +59,13 @@ namespace AtkBatteryTray {
             if(disposed||canStart==null)return null;DateTime? result=null;foreach(var state in sources.Values)if(state.Pending&&!state.InFlight&&canStart(state.Native)&&(!result.HasValue||state.Due<result.Value))result=state.Due;return result;
         }
         internal int Pending {get{int count=0;foreach(var state in sources.Values)if(state.Pending||state.InFlight)count++;return count;}}
+        // The resume poll covers all sources. Keep negative caches and genuine in-flight work.
+        internal void MergePendingIntoFullPoll(ActivityRefreshRequest unstarted=null){
+            foreach(var state in sources.Values){
+                if(unstarted!=null&&state.Id==unstarted.PhysicalId&&state.Epoch==unstarted.Epoch)state.InFlight=false;
+                state.Pending=state.RetryAvailable=false;
+            }
+        }
         internal void TopologyChanged(){if(disposed)return;epoch++;sources.Clear();}
         public void Dispose(){disposed=true;epoch++;sources.Clear();}
     }

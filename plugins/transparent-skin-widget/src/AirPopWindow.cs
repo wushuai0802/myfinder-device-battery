@@ -557,10 +557,10 @@ namespace MyFinderSkinWidget {
             }
 
             // Header name & subtitle
-            string title = SkinSecurity.SanitizeUntrustedText(payload.DeviceName ?? "无线外设", 28);
-            string eventLabel = String.Equals(payload.EventType, "charging_started", StringComparison.OrdinalIgnoreCase) ? "⚡ 已接通电源 · 充电中"
-                : String.Equals(payload.EventType, "battery_full", StringComparison.OrdinalIgnoreCase) ? "✓ 电量已充满"
-                : "● 设备已连接";
+            string title = SkinSecurity.SanitizeUntrustedText(payload.DeviceName ?? PluginText.T("无线外设"), 28);
+            string eventLabel = String.Equals(payload.EventType, "charging_started", StringComparison.OrdinalIgnoreCase) ? PluginText.T("⚡ 已接通电源 · 充电中")
+                : String.Equals(payload.EventType, "battery_full", StringComparison.OrdinalIgnoreCase) ? PluginText.T("✓ 电量已充满")
+                : PluginText.T("● 设备已连接");
             float textX = layout.TextX;
             float textW = layout.TitleRight - textX;
             DrawText(g, title, new RectangleF(textX, layout.TitleY, textW, 20f), 13f, true, ink, StringAlignment.Near);
@@ -575,7 +575,7 @@ namespace MyFinderSkinWidget {
                 float ringY = layout.RingY;
                 DrawBudRing(g, new RectangleF(textX, ringY, 58f, 44f), "L", payload.Buds.Left, payload.Buds.LeftCharging, day, ink, inkSoft, sky);
                 DrawBudRing(g, new RectangleF(textX + layout.RingStep, ringY, 58f, 44f), "R", payload.Buds.Right, payload.Buds.RightCharging, day, ink, inkSoft, sky);
-                DrawBudRing(g, new RectangleF(textX + layout.RingStep * 2f, ringY, 58f, 44f), "仓", payload.Buds.Case, payload.Buds.CaseCharging, day, ink, inkSoft, sky);
+                DrawBudRing(g, new RectangleF(textX + layout.RingStep * 2f, ringY, 58f, 44f), PluginText.T("仓"), payload.Buds.Case, payload.Buds.CaseCharging, day, ink, inkSoft, sky);
             } else {
                 int pct = payload.Percent.HasValue ? Math.Max(0, Math.Min(100, payload.Percent.Value)) : 0;
                 string pctStr = payload.Percent.HasValue ? (pct.ToString(CultureInfo.InvariantCulture) + "%") : "--";
@@ -626,7 +626,7 @@ namespace MyFinderSkinWidget {
             string raw = FormatTierPlaqueText(payload);
             if (raw.Length == 0) return "";
             string tier = (payload.EntitlementTier ?? "").Trim().ToLowerInvariant();
-            return tier == "founder" ? "曜金会员" : tier == "coffee" ? "咖啡会员" : raw;
+            return tier == "founder" ? PluginText.T("曜金会员") : tier == "coffee" ? PluginText.T("咖啡会员") : raw;
         }
 
         internal static string FormatTierPlaqueText(AirPopPayload payload) {
@@ -640,7 +640,7 @@ namespace MyFinderSkinWidget {
             string num = !String.IsNullOrWhiteSpace(payload.MemberNo) ? payload.MemberNo.Trim().ToUpperInvariant() : "NO.001";
             if (tier == "founder") return "FOUNDER " + num;
             if (tier == "coffee") return num;
-            if (tier == "supporter") return "支持者";
+            if (tier == "supporter") return PluginText.T("支持者");
             return "";
         }
 
@@ -878,6 +878,10 @@ namespace MyFinderSkinWidget {
             foreach (Screen s in Screen.AllScreens) if (String.Equals(s.DeviceName, placementMonitor, StringComparison.OrdinalIgnoreCase)) target = s;
             Place(stateMachine.Payload, target ?? Screen.PrimaryScreen);
             RenderFrame();
+        }
+
+        internal void RefreshLanguage() {
+            if (!disposed && !IsDisposed && stateMachine.Phase != AirPopPhase.Hidden) RenderFrame();
         }
 
         internal void RefreshEntitlement(string tier, int trialRemSeconds, string trialBadgeText, string memberNo, DateTime nowUtc) {

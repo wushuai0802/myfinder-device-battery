@@ -808,6 +808,20 @@ static partial class SkinWidgetTests {
             && legacySnap.VisualPreferences.Style == "native",
             "legacy snapshot without visualPreferences initializes safe defaults");
 
+        ApiSnapshot english;
+        Check(LocalApiClient.TryParseSnapshot("{\"schema\":1,\"visualPreferences\":{\"language\":\"en-US\"},\"devices\":[]}", out english),
+            "host snapshot carries the plugin locale");
+        try {
+            PluginText.Apply(english.VisualPreferences);
+            Check(AirPopRenderer.FormatPlaqueLabel(new AirPopPayload { EntitlementTier = "founder" }) == "Founder"
+                && CompanionIds.Label(CompanionIds.AcousticConsole) == "Audio console"
+                && ConsoleRenderer.ActiveOutputLabel(new ApiAudioState { ActiveOutput = "speaker" }) == "Speaker",
+                "English Air-Pop and companion labels follow the host snapshot");
+        } finally { PluginText.Apply(legacySnap.VisualPreferences); }
+        Check(CompanionIds.Label(CompanionIds.AcousticConsole) == "声学微控台"
+            && AirPopRenderer.FormatPlaqueLabel(new AirPopPayload { EntitlementTier = "coffee" }) == "咖啡会员",
+            "a legacy host restores Chinese even after an English session");
+
         // 2. TryParseMicroEvent unit checks
         ApiMicroEvent badEv;
         Check(!LocalApiClient.TryParseMicroEvent("{\"schema\":1}", out badEv), "TryParseMicroEvent rejects missing type");
@@ -1354,6 +1368,14 @@ static partial class SkinWidgetTests {
         string absentSession = Path.Combine(outputDir, "lifecycle-absent-session.json");
         using (var context = new SkinPluginContext(skinsDir, null, cfgPath, absentSession, null, false, delegate { releaseCount++; })) {
             Check(releaseCount == 0, "single-instance mutex stays held while plugin context is active");
+            try {
+                PluginText.Apply(new ApiVisualPreferences { Language = "en-US" });
+                var build = typeof(SkinPluginContext).GetMethod("BuildAppearanceMenu", BindingFlags.NonPublic | BindingFlags.Instance);
+                using (var appearance = (ToolStripMenuItem)build.Invoke(context, null)) {
+                    Check(appearance.Text == "Appearance and opacity" && appearance.DropDownItems[1].Text == "Always light",
+                        "native appearance menu and submenu switch to English");
+                }
+            } finally { PluginText.Apply(null); }
             context.RequestExit("host_exit");
             Check(releaseCount == 1, "RequestExit releases single-instance mutex before blocking Dispose()");
         }

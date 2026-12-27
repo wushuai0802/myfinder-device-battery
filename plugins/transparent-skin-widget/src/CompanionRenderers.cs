@@ -124,7 +124,7 @@ namespace MyFinderSkinWidget {
         }
 
         internal static string DeviceName(ApiDeviceSnapshot dev) {
-            return dev == null ? "暂无外设" : SkinSecurity.SanitizeUntrustedText(dev.Name ?? "", 24);
+            return dev == null ? PluginText.T("暂无外设") : SkinSecurity.SanitizeUntrustedText(dev.Name ?? "", 24);
         }
 
         internal static string PercentText(ApiDeviceSnapshot dev) {
@@ -670,7 +670,7 @@ namespace MyFinderSkinWidget {
     }
 
     internal static class PedestalRenderer {
-        internal const string SampleTag = "示例外观";
+        internal static string SampleTag { get { return PluginText.T("示例外观"); } }
         internal static readonly Size LogicalSize = new Size(236, 256);
 
         // Unified architectural vitrine layout: casing ends at Y=230, leaving clear room for the trial watermark at Y=235..252.
@@ -1067,10 +1067,10 @@ namespace MyFinderSkinWidget {
         }
 
         internal static string ActiveOutputLabel(ApiAudioState audio) {
-            if (audio == null) return "输出";
-            if (audio.SwitchPending) return "切换中";
-            if (IsHeadsetActive(audio)) return "耳机";
-            return String.Equals(audio.ActiveOutput, "speaker", StringComparison.OrdinalIgnoreCase) ? "扬声器" : "输出";
+            if (audio == null) return PluginText.T("输出");
+            if (audio.SwitchPending) return PluginText.T("切换中");
+            if (IsHeadsetActive(audio)) return PluginText.T("耳机");
+            return String.Equals(audio.ActiveOutput, "speaker", StringComparison.OrdinalIgnoreCase) ? PluginText.T("扬声器") : PluginText.T("输出");
         }
 
         // The battery of the online headset, when the main app reports one.
@@ -1116,11 +1116,18 @@ namespace MyFinderSkinWidget {
             return TryVolumeAt(x, variantRank, out volume) ? volume : 0;
         }
 
+        const int WheelDelta = 120;
         internal static int StepVolumeByWheel(int currentVolume, int wheelDelta) {
+            int remainder = 0;
+            return StepVolumeByWheel(currentVolume, wheelDelta, ref remainder);
+        }
+
+        internal static int StepVolumeByWheel(int currentVolume, int wheelDelta, ref int remainder) {
+            long total = (long)remainder + wheelDelta;
+            remainder = (int)(total % WheelDelta);
+            long steps = total / WheelDelta;
             int clamped = Math.Max(0, Math.Min(100, currentVolume));
-            if (wheelDelta == 0) return clamped;
-            int step = wheelDelta > 0 ? DetentStep : -DetentStep;
-            return Math.Max(0, Math.Min(100, clamped + step));
+            return (int)Math.Max(0L, Math.Min(100L, clamped + steps * DetentStep));
         }
 
         internal static void Paint(Graphics g, SizeF size, CompanionViewState state, int variantRank, int? previewVolume, ConsoleRegion pressed, bool audioDenied = false) {
@@ -1155,7 +1162,7 @@ namespace MyFinderSkinWidget {
             CompanionPaint.Text(g, DeniedText, CompanionPaint.TextFont, 10f, false, CompanionMaterial.C(look.Dark ? 0xFFFFE2ACu : 0xFF6E4712u), strip, StringAlignment.Center);
         }
 
-        internal const string DeniedText = "需在设置开启音量控制";
+        internal static string DeniedText { get { return PluginText.T("需在设置开启音量控制"); } }
 
         // Below the controls and clear of the trial watermark in both layouts.
         internal static RectangleF DeniedStripRect(int variantRank) {
@@ -1224,7 +1231,7 @@ namespace MyFinderSkinWidget {
             if (!available) ink = Color.FromArgb(120, ink);
             var icon = new RectangleF(cap.X + cap.Width / 2f - 10f, cap.Y + 2f, 20f, 20f);
             if (mic) MicIcon(g, icon, ink, muted); else SpeakerIcon(g, icon, ink, muted);
-            CompanionPaint.Text(g, mic ? "麦克风" : "系统声音", CompanionPaint.TextFont, 10f, false, ink, new RectangleF(cap.X, cap.Y + 22f, cap.Width, 13f), StringAlignment.Center);
+            CompanionPaint.Text(g, mic ? PluginText.T("麦克风") : PluginText.T("系统声音"), CompanionPaint.TextFont, 10f, false, ink, new RectangleF(cap.X, cap.Y + 22f, cap.Width, 13f), StringAlignment.Center);
         }
 
         // Broadcast desk: brushed silver by day, obsidian and brass by night.
@@ -1332,7 +1339,7 @@ namespace MyFinderSkinWidget {
         static void PaintReadout(Graphics g, ApiAudioState audio, int? volume, bool outMuted, Color ink, Color quiet, float titleWidth) {
             bool micOk = audio != null && audio.MicAvailable;
             bool micMuted = micOk && audio.MicMuted == true;
-            string title = !micOk ? "麦克风不可用" : micMuted ? "麦克风已静音" : "麦克风开启";
+            string title = !micOk ? PluginText.T("麦克风不可用") : micMuted ? PluginText.T("麦克风已静音") : PluginText.T("麦克风开启");
             var titleRect = new RectangleF(120, 18, titleWidth, 20);
             if (titleWidth >= 124f) CompanionPaint.Text(g, title, CompanionPaint.TextFont, 11f, true, ink, titleRect, StringAlignment.Near);
             else CompanionPaint.FitText(g, title, CompanionPaint.TextFont, 11f, 8.5f, true, ink, titleRect, StringAlignment.Near);
@@ -1508,10 +1515,10 @@ namespace MyFinderSkinWidget {
         }
 
         static string MoodText(PixelMood mood) {
-            if (mood == PixelMood.Asleep) return "离线休眠中";
-            if (mood == PixelMood.Sleepy) return "困了，该充电了";
-            if (mood == PixelMood.Charging) return "充电中";
-            return mood == PixelMood.Happy ? "电量充沛" : "状态良好";
+            if (mood == PixelMood.Asleep) return PluginText.T("离线休眠中");
+            if (mood == PixelMood.Sleepy) return PluginText.T("困了，该充电了");
+            if (mood == PixelMood.Charging) return PluginText.T("充电中");
+            return mood == PixelMood.Happy ? PluginText.T("电量充沛") : PluginText.T("状态良好");
         }
 
         // Largest whole-number zoom that fits, computed in device pixels so sprites stay crisp at any DPI.

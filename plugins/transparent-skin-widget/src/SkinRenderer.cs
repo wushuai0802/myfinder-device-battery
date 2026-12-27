@@ -743,7 +743,7 @@ namespace MyFinderSkinWidget {
 
             var doc = skin != null ? skin.Document : null;
             if (doc == null) {
-                PaintOnboardingCard(g, size, ApiConnectionState.WaitingForApi, "未加载皮肤文件", clickThrough, tempUnlocked, look ?? PluginAppearance.Night);
+                PaintOnboardingCard(g, size, ApiConnectionState.WaitingForApi, PluginText.T("未加载皮肤文件"), clickThrough, tempUnlocked, look ?? PluginAppearance.Night);
                 return;
             }
 
@@ -916,7 +916,7 @@ namespace MyFinderSkinWidget {
                 float startY = pad + headerH;
 
                 if (devices.Count == 0) {
-                    string msg = staleOffline ? "MyFinder 主程序离线" : (layout.EmptyText ?? "暂无在线外设");
+                    string msg = staleOffline ? PluginText.T("MyFinder 主程序离线") : PluginText.T(layout.EmptyText ?? "暂无在线外设");
                     Color emptyFg = bg.A > 140 && (bg.R * 299 + bg.G * 587 + bg.B * 114) / 1000 > 165
                         ? Color.FromArgb(220, 30, 41, 59)
                         : Color.FromArgb(235, 241, 245, 249);
@@ -972,9 +972,9 @@ namespace MyFinderSkinWidget {
             }
 
             if (staleOffline) {
-                DrawStatusFooter(g, size, "主程序离线 · 显示上次快照", Color.FromArgb(210, 220, 38, 38));
+                DrawStatusFooter(g, size, PluginText.T("主程序离线 · 显示上次快照"), Color.FromArgb(210, 220, 38, 38));
             } else if (!String.IsNullOrEmpty(reloadError)) {
-                DrawStatusFooter(g, size, "皮肤 JSON 有误 · 已保留旧版", Color.FromArgb(215, 217, 119, 6));
+                DrawStatusFooter(g, size, PluginText.T("皮肤 JSON 有误 · 已保留旧版"), Color.FromArgb(215, 217, 119, 6));
             }
 
             if (tempUnlocked) {
@@ -992,8 +992,8 @@ namespace MyFinderSkinWidget {
                 using (var bg = new SolidBrush(day ? Color.FromArgb(232, 247, 249, 252) : Color.FromArgb(205, 18, 24, 34))) g.FillPath(bg, path);
                 using (var pen = new Pen(day ? Color.FromArgb(170, 2, 132, 199) : Color.FromArgb(140, 56, 189, 248), 1.2f)) g.DrawPath(pen, path);
             }
-            string title = state == ApiConnectionState.Unauthorized ? "MyFinder 接口令牌已失效" : "等待 MyFinder 本机开放接口";
-            string sub = !String.IsNullOrEmpty(hint) ? hint : "请在「控制中心 → 设置」开启本机只读开放接口";
+            string title = state == ApiConnectionState.Unauthorized ? PluginText.T("MyFinder 接口令牌已失效") : PluginText.T("等待 MyFinder 本机开放接口");
+            string sub = !String.IsNullOrEmpty(hint) ? hint : PluginText.T("请在「控制中心 → 设置」开启本机只读开放接口");
             DrawContrastText(g, title, new RectangleF(14f, 8f, Math.Max(20f, size.Width - 28f), 20f), "Segoe UI", 12.5f, true, day ? Color.FromArgb(15, 23, 42) : Color.FromArgb(248, 250, 252), StringAlignment.Near, day ? Color.Transparent : Color.FromArgb(160, 0, 0, 0), 1f);
             DrawContrastText(g, sub, new RectangleF(14f, 29f, Math.Max(20f, size.Width - 28f), 18f), "Segoe UI", 10.5f, false, day ? Color.FromArgb(235, 71, 85, 105) : Color.FromArgb(210, 148, 163, 184), StringAlignment.Near, Color.Transparent, 0f);
             if (tempUnlocked) {

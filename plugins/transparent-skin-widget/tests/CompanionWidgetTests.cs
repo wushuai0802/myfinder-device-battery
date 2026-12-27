@@ -561,6 +561,12 @@ static partial class SkinWidgetTests {
             && ConsoleRenderer.HitTest(new PointF(200, 80), 2) == ConsoleRegion.Fader && ConsoleRenderer.HitTest(new PointF(200, 80), 0) == ConsoleRegion.None, "console hit regions match each variant");
         Check(ConsoleRenderer.DetentStep == 1, "P6 ConsoleRenderer.DetentStep uses 1% precision");
         Check(ConsoleRenderer.VolumeAt(-50, 2) == 0 && ConsoleRenderer.VolumeAt(999, 2) == 100 && ConsoleRenderer.VolumeAt(203, 2) % ConsoleRenderer.DetentStep == 0, "fader clamps and snaps to detents");
+        int residual = 0;
+        Check(ConsoleRenderer.StepVolumeByWheel(50, -90, ref residual) == 50 && residual == -90
+            && ConsoleRenderer.StepVolumeByWheel(50, -160, ref residual) == 48 && residual == -10,
+            "negative high-resolution deltas carry signed remainder");
+        Check(ConsoleRenderer.StepVolumeByWheel(99, 360) == 100 && ConsoleRenderer.StepVolumeByWheel(1, -360) == 0
+            && ConsoleRenderer.StepVolumeByWheel(50, 119) == 50, "multi-notch wheel clamps at endpoints and ignores incomplete notches");
         Check(ConsoleRenderer.StepVolumeByWheel(50, 120) == 51 && ConsoleRenderer.StepVolumeByWheel(50, -120) == 49 && ConsoleRenderer.StepVolumeByWheel(0, -120) == 0 && ConsoleRenderer.StepVolumeByWheel(100, 120) == 100, "wheel step adjusts volume by 1% within 0..100");
 
         using (var console = new AcousticConsoleWindow(null, new CompanionSettings { Id = CompanionIds.AcousticConsole, AnchorXRatio = 0.5, AnchorYRatio = 0.5 })) {
@@ -1022,6 +1028,12 @@ static partial class SkinWidgetTests {
                 Wheel(console, -120);
                 Check(String.Join(",", actions.ToArray()) == "output_toggle,set_volume:41,set_volume:40,set_volume:39", "switch click and wheel notches map to single whitelisted actions (" + String.Join(",", actions.ToArray()) + ")");
                 Check(console.PreviewVolume == 39, "wheel notches accumulate on the optimistic fader position");
+                actions.Clear();
+                Wheel(console, 30); Wheel(console, 60); Wheel(console, -10);
+                Check(actions.Count == 0 && console.PreviewVolume == 39, "fractional wheel input accumulates with direction");
+                Wheel(console, 40); Wheel(console, 300); Wheel(console, 60); Wheel(console, -480);
+                Check(String.Join(",", actions.ToArray()) == "set_volume:40,set_volume:42,set_volume:43,set_volume:39",
+                    "combined detents emit one command per event and preserve the remainder");
                 actions.Clear();
                 var headsetSnap = SwitchSnapshot("supporter", "headset", true);
                 console.UpdateState(new CompanionViewState { Connection = ApiConnectionState.Connected, Snapshot = headsetSnap });

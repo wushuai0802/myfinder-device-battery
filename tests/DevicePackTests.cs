@@ -243,8 +243,11 @@ internal static class DevicePackTests {
             }
             if((mode=="hang"&&command=="ready")||(mode=="hang-poll"&&command=="poll")){Thread.Sleep(30000);return 0;}if(mode=="crash"&&command=="poll")return 0;
             if(mode=="poll-error"&&command=="poll"){output.WriteLine("{\"schema\":2,\"requestId\":"+PackJson.Integer(request["requestId"])+",\"generation\":"+PackJson.Integer(request["generation"])+",\"complete\":true,\"error\":\"Battery query did not complete\",\"devices\":[]}");continue;}
+            string verdict=mode=="partial"||mode=="empty"
+                ?",\"accepted\":"+(mode=="partial"?"1":"0")+",\"rejected\":[\"entries[0]: unsupported_provider\"],\"disabled\":[]"
+                :mode=="disabled"?",\"accepted\":1,\"rejected\":[],\"disabled\":[{}]":",\"disabled\":[]";
             bool loaded=pack!=null&&!(version==2&&mode=="startup-refuse")&&mode!="false"&&!(mode=="formal-false"&&version==4&&pack.Contains(Path.DirectorySeparatorChar+"current"+Path.DirectorySeparatorChar));
-            output.WriteLine("{\"schema\":2,\"requestId\":"+PackJson.Integer(request["requestId"])+",\"generation\":"+PackJson.Integer(request["generation"])+",\"complete\":true,\"ready\":true,\"devices\":[],\"devicePack\":{\"loaded\":"+(loaded?"true":"false")+",\"version\":"+(pack==null?"null":version.ToString())+",\"disabled\":[]}}");
+            output.WriteLine("{\"schema\":2,\"requestId\":"+PackJson.Integer(request["requestId"])+",\"generation\":"+PackJson.Integer(request["generation"])+",\"complete\":true,\"ready\":true,\"devices\":[],\"devicePack\":{\"loaded\":"+(loaded?"true":"false")+",\"version\":"+(pack==null?"null":version.ToString())+verdict+"}}");
         }}return 0;
     }
     static void WorkerInputEncodings(string root,RSACryptoServiceProvider key,IDictionary<string,string> keys){
@@ -334,6 +337,19 @@ internal static class DevicePackTests {
             string realPack=Path.Combine(root,"real-ready.json");File.WriteAllText(realPack,Pack(1).Replace("\"disabled\":[]","\"disabled\":[{\"provider\":\"razer\",\"vendorId\":\"1532\",\"productId\":\"FE01\",\"reason\":\"fixture\"}]"),new UTF8Encoding(false));
             using(var worker=new GenericBatteryWorker(Path.Combine(source,"engine"),true,2000,null,realPack,1)){var ready=worker.Ready(1,20000,CancellationToken.None);Check(ready.DevicePack.Disabled.Length==1,"real Python ready contract parsed by C# without polling hardware");}
         }else Console.WriteLine("UNAVAILABLE real Python ready: portable runtime absent; fake process lifecycle tested");
+    }
+    static void ReadyVerdicts(string root){
+        string engine=MakeWorker(root,"ready-verdict-engine"),pack=Path.Combine(root,"verdict.json");
+        File.WriteAllText(pack,Pack(1),new UTF8Encoding(false));
+        foreach(string verdict in new[]{"partial","empty","disabled"}){
+            File.WriteAllText(Path.Combine(engine,"mode"),verdict);
+            using(var worker=new GenericBatteryWorker(engine,false,2000,null,pack,1)){
+                bool refused=false;
+                try{worker.Ready(1,2000,CancellationToken.None);}
+                catch(InvalidDataException ex){if(ex.Message!="pack_ready_rejected")throw;refused=true;}
+                Check(refused==(verdict!="disabled"),"ready verdict for "+verdict+" pack");
+            }
+        }
     }
     static void LinkedPaths(string root,RSACryptoServiceProvider key,IDictionary<string,string> keys){
         string directory=Path.Combine(root,"linked"),target=Path.Combine(root,"link-target");Directory.CreateDirectory(directory);Directory.CreateDirectory(target);File.WriteAllText(Path.Combine(target,"sentinel"),"preserve");
@@ -724,6 +740,8 @@ internal static class DevicePackTests {
                 Console.WriteLine("PASS "+checks+" device-pack hardening checks");return 0;}catch(Exception error){Console.Error.WriteLine(error);Console.Error.WriteLine("Fixture retained: "+root);return 1;}
         }
         try{
+            ReadyVerdicts(root);
+            if(args.Length==3&&args[2]=="--ready-only"){Console.WriteLine("PASS "+checks+" device-pack ready checks");return 0;}
             Contract(args[1]);Network();
             using(var key=new RSACryptoServiceProvider(2048)){
                 key.PersistKeyInCsp=false;var keys=new Dictionary<string,string>{{"test",key.ToXmlString(false)}};

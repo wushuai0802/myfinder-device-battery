@@ -592,6 +592,7 @@ namespace MyFinderSkinWidget {
         ConsoleRegion pressed;
         int? previewVolume;
         long previewRevision;
+        int wheelRemainder;
         bool audioDenied;
         ConsoleLayout layout = ConsoleLayout.For(0, null);
 
@@ -691,14 +692,14 @@ namespace MyFinderSkinWidget {
             WheelBy(e.Delta);
         }
 
-        // One wheel notch moves one 1% detent (ConsoleRenderer.DetentStep) and sends one whitelisted set_volume.
+        // Accumulate fractional notches per window and send at most one action per event.
         internal bool WheelBy(int wheelDelta) {
             if (wheelDelta == 0 || pressed != ConsoleRegion.None || !State.Connected || State.Audio == null
                 || !State.Audio.Available || !State.Audio.VolumePercent.HasValue) {
                 return false;
             }
             int current = previewVolume ?? State.Audio.VolumePercent.Value;
-            int next = ConsoleRenderer.StepVolumeByWheel(current, wheelDelta);
+            int next = ConsoleRenderer.StepVolumeByWheel(current, wheelDelta, ref wheelRemainder);
             if (next == current) return false;
             previewVolume = next;
             previewRevision = State.Audio.Revision;
@@ -724,6 +725,7 @@ namespace MyFinderSkinWidget {
             bool faderAvailable = State.Connected && State.Audio != null && State.Audio.Available
                 && State.Audio.VolumePercent.HasValue
                 && !layout.Bounds(ConsoleRegion.Fader).IsEmpty;
+            if (!State.Connected || State.Audio == null || !State.Audio.Available || !State.Audio.VolumePercent.HasValue) wheelRemainder = 0;
             if (pressed != ConsoleRegion.None) {
                 bool invalidPress = !State.Connected || State.Audio == null
                     || (pressed == ConsoleRegion.Fader && !faderAvailable)
