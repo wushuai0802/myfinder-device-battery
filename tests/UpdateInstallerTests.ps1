@@ -451,6 +451,8 @@ Install-DeviceBattery -SourceRoot (Split-Path -Parent $PSScriptRoot) -InstallDir
     $expectedArguments=if($ValidationFailure){''}else{'--show-updated'}
     Assert ((Test-Path -LiteralPath $started) -and [IO.File]::ReadAllText($started) -ceq ($expectedVersion+'|'+$expectedArguments)) ('isolated helper launches fixture version '+$expectedVersion+' with the correct success/recovery arguments')
     Assert (-not (Test-Path -LiteralPath $work)) 'isolated helper cleans its staging directory'
+    $exitClock=[Diagnostics.Stopwatch]::StartNew()
+    while(@(Get-DeviceBatteryOwnedProcesses $target).Count -gt 0 -and $exitClock.ElapsedMilliseconds -lt 5000){Start-Sleep -Milliseconds 25}
 }
 function Test-RecoveryRestart([string]$Fault,[switch]$LaunchFailure,[switch]$ResultFailure) {
     $null=Install-DeviceBattery @install
