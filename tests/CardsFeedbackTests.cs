@@ -432,7 +432,10 @@ static class CardsFeedbackTests {
             new[] { "洛斐 小顺 Flow84", "keyboard", "Lofree Flow84" },
             new[] { "飞智 八爪鱼4", "gamepad", "Flydigi Apex 4" },
             new[] { "八位堂 猎户座", "gamepad", "8BitDo Ultimate" },
-            new[] { "水月雨 Aria 2", "headset", "Moondrop Aria 2" }
+            new[] { "水月雨 Aria 2", "headset", "Moondrop Aria 2" },
+            new[] { "仁魔 ES21 Pro 无线鼠标", "mouse", "RAWM ES21 Pro" },
+            new[] { "造品 Z2 Mini 鼠标", "mouse", "Zaopin Z2 Mini" },
+            new[] { "盈科特 G23 Pro", "mouse", "Incott G23 Pro" }
         };
         for (int i = 0; i < positivePairs.Length; i++) {
             int s = CardImagePackMatcher.ComputeMatchScore(positivePairs[i][0], positivePairs[i][1], positivePairs[i][2]);
@@ -451,20 +454,73 @@ static class CardsFeedbackTests {
         Check(CardImagePackMatcher.ComputeMatchScore("华硕 ROG 龙鳞 Ace", "mouse", "ASUS Harpe Ace") >= 60,
             "ASUS ROG sibling brand family stays compatible");
 
-        // 3. Local-only unmatched brand category pack hints (01..08, 10-35 MB)
+        // 3. Local-only V2.3 unmatched brand category pack hints (01..09) & priority/WebP guards
+        Check(CardImagePackMatcher.CategoryPackCatalog.Length == 9
+            && CardImagePackMatcher.CategoryPackCatalog[0].Code == "01"
+            && CardImagePackMatcher.CategoryPackCatalog[8].Code == "09",
+            "V2.3 CategoryPackCatalog exposes all 01..09 official packs");
         var devItems = new List<ControlCenterDeviceItem> {
-            new ControlCenterDeviceItem { Key = "k-mouse", Name = "英菲克 IN9", Kind = "mouse" },
+            new ControlCenterDeviceItem { Key = "k-mouse-cn", Name = "英菲克 IN9", Kind = "mouse" },
+            new ControlCenterDeviceItem { Key = "k-mouse-intl", Name = "罗技 GPW 3", Kind = "mouse" },
             new ControlCenterDeviceItem { Key = "k-kb", Name = "洛斐 Flow84", Kind = "keyboard" },
             new ControlCenterDeviceItem { Key = "k-pad", Name = "盖世小鸡 G7 SE", Kind = "gamepad" }
         };
         var emptyPref = new AudioBindings();
         var hints = CardImagePackMatcher.BuildUnmatchedPackHints(devItems, emptyPref);
-        Check(hints.Count == 3 && hints[0].Pack.Code == "01" && hints[1].Pack.Code == "02" && hints[2].Pack.Code == "04",
-            "unmatched devices map deterministically to 01/02/04 category packs");
-        Check(hints[0].Brands.Contains("inphic") && hints[1].Brands.Contains("lofree") && hints[2].Brands.Contains("gamesir"),
-            "local brand detector identifies inphic/lofree/gamesir offline");
+        Check(hints.Count == 4
+            && hints[0].Pack.Code == "02" && hints[0].Pack.DefaultTitle.Contains("国产热门")
+            && hints[1].Pack.Code == "03" && hints[1].Pack.DefaultTitle.Contains("国际大牌")
+            && hints[2].Pack.Code == "04" && hints[2].Pack.DefaultTitle.Contains("键盘")
+            && hints[3].Pack.Code == "05" && hints[3].Pack.DefaultTitle.Contains("耳机与手柄"),
+            "unmatched devices map deterministically to V2.3 02/03/04/05 category packs");
+        Check(hints[0].Brands.Contains("inphic") && hints[1].Brands.Contains("logitech")
+            && hints[2].Brands.Contains("lofree") && hints[3].Brands.Contains("gamesir"),
+            "local brand detector identifies inphic/logitech/lofree/gamesir offline");
+        Check(CardImagePackMatcher.RecommendCategoryPack("mic", "Fifine AM8").Code == "06"
+            && CardImagePackMatcher.RecommendCategoryPack("gpu", "RTX 5090").Code == "07"
+            && CardImagePackMatcher.RecommendCategoryPack("chair", "Sihoo X5").Code == "08"
+            && CardImagePackMatcher.RecommendCategoryPack("generic", null).Code == "01"
+            && CardImagePackMatcher.RecommendCategoryPack("all", null).Code == "09",
+            "RecommendCategoryPack covers V2.3 01..09 buckets accurately");
+        var brandDetectCheck = CardImagePackMatcher.DetectBrandTokens("仁魔 RAWM 造品 Zaopin 盈科特 Incott");
+        Check(brandDetectCheck.Contains("rawm") && brandDetectCheck.Contains("zaopin") && brandDetectCheck.Contains("incott"),
+            "DetectBrandTokens recognizes rawm, zaopin, and incott aliases");
         string summary = CardImagePackMatcher.FormatUnmatchedPackSummary(hints);
-        Check(summary.Contains("01") && summary.Contains("MB"), "category pack summary includes pack code and 10-35 MB range");
+        Check(summary.Contains("02") && summary.Contains("MB"), "category pack summary includes V2.3 pack code and MB size");
+
+        // 3b. WebP extension filtering aligned with CustomDeviceCardImageStore (.NET 4.x GDI+ has no WebP decoder)
+        string[] sampleExts = { "a.png", "b.jpg", "c.jpeg", "d.bmp", "e.webp", "f.WEBP", "g.gif" };
+        for (int eIdx = 0; eIdx < sampleExts.Length; eIdx++) {
+            string fn = sampleExts[eIdx];
+            Check(CardImagePackMatcher.IsSupportedImageName(fn) == CustomDeviceCardImageStore.IsSupportedImportExtension(fn),
+                "IsSupportedImageName and CustomDeviceCardImageStore.IsSupportedImportExtension agree on " + fn);
+        }
+        Check(!CardImagePackMatcher.IsSupportedImageName("hero.webp"), "CardImagePackMatcher rejects .webp files");
+
+        // 3c. V2.3 bundle path category collision regressions (0/481 misclassifications)
+        Check(CardImagePackMatcher.InferKindFromPath("05-耳机与手柄/HyperX/HyperX-Cloud-III-Gaming-Headset.png") == "headset",
+            "headset inside 05-耳机与手柄 is not hijacked by 手柄");
+        Check(CardImagePackMatcher.InferKindFromPath("05-耳机与手柄/Microsoft/Xbox-Wireless-Controller-Carbon-Black.png") == "gamepad",
+            "Microsoft controller inside 05-耳机与手柄 is not misclassified as mic");
+        Check(CardImagePackMatcher.InferKindFromPath("06-独立麦克风与桌面音箱/Creative/Creative-Pebble-Pro-Speakers.png") == "speaker"
+            && CardImagePackMatcher.InferKindFromPath("06-独立麦克风与桌面音箱/Edifier/MR4.5-Bi-amped-Studio-Monitor.png") == "speaker",
+            "speakers and studio monitors inside 06-独立麦克风与桌面音箱 are not hijacked by mic or monitor");
+        Check(CardImagePackMatcher.InferKindFromPath("06-独立麦克风与桌面音箱/Fifine/FIFINE-K669C-XLR-Condenser-Microphone.png") == "mic"
+            && CardImagePackMatcher.InferKindFromPath("08-桌搭配件与声卡工学椅/Elgato/Elgato-Wave-XLR-Pro-Microphone-Interface.png") == "audio_interface",
+            "XLR microphone stays mic while XLR microphone interface resolves to audio_interface");
+        Check(CardImagePackMatcher.InferKindFromPath("07-显示器与显卡核心硬件/NVIDIA/NVIDIA-RTX-5090-FE.png") == "gpu"
+            && CardImagePackMatcher.InferKindFromPath("07-显示器与显卡核心硬件/AMD/AMD-Ryzen-7-9800X3D-Processor.png") == "cpu"
+            && CardImagePackMatcher.InferKindFromPath("07-显示器与显卡核心硬件/Lian-Li/Lian-Li-O11-Vision-Case.png") == "pc_case",
+            "GPU, CPU, and PC case inside 07-显示器与显卡核心硬件 are not hijacked by 显示器");
+        Check(CardImagePackMatcher.InferKindFromPath("08-桌搭配件与声卡工学椅/SteelSeries/SteelSeries-QcK-Heavy-Mouse-Pad.png") == "mousepad"
+            && CardImagePackMatcher.InferKindFromPath("08-桌搭配件与声卡工学椅/Lumivida/Lumivida-Monitor-Light-Bar-with-Touch-Control.png") == "lightbar"
+            && CardImagePackMatcher.InferKindFromPath("08-桌搭配件与声卡工学椅/Razer/Razer-Iskur-V2-Gaming-Chair.png") == "chair"
+            && CardImagePackMatcher.InferKindFromPath("08-桌搭配件与声卡工学椅/UGREEN/UGREEN-Revodok-Max-Thunderbolt-Dock.png") == "dock",
+            "mousepad, lightbar, chair, and dock inside 08-桌搭配件与声卡工学椅 are not hijacked by mouse or audio_interface");
+        Check(CardImagePackMatcher.ComputeMatchScore("Corsair HS80 MAX", "headset", "05-耳机与手柄/Corsair/Corsair-HS80-MAX-Wireless.png") >= 60
+            && CardImagePackMatcher.ComputeMatchScore("Corsair HS80 MAX", "mouse", "05-耳机与手柄/Corsair/Corsair-HS80-MAX-Wireless.png") == 0
+            && CardImagePackMatcher.ComputeMatchScore("SteelSeries Arctis GameBuds", "earbuds", "05-耳机与手柄/SteelSeries/SteelSeries-Arctis-GameBuds.png") >= 60,
+            "mixed bundle directory allows matching headset/earbuds while blocking unrelated mouse category");
 
         // 4. OpenUI AI skin prompt & safe clipboard importer (Markdown fence strip + zero-script whitelist + atomic write)
         string prompt = SkinClipboardImporter.BuildAiSkinPrompt();
