@@ -134,3 +134,39 @@ Win32 without copying WPF source code.
 
 - **[Qikasang/usb-checker](https://github.com/Qikasang/usb-checker)**（`MIT` License，© 2026 petter Q）：仅在概念与公开 Win32 USB Hub IOCTL 协议事实层面参考其免管理员读取 USB 端口速度/集线器层级/`bInterval` 中断端点轮询周期、前台输入高亮认亲以及回报率测试预热段/稳态稳定度思路，全部由本项目以 C# WinForms 独立 Clean-Room 实现（`scripts/UsbLinkInspector.cs`、`scripts/PeripheralHealthTesterDialog.cs`、`scripts/ControlCenterForm.Devices.cs`），未复制或捆绑上游 WPF/.NET 8 源码、图标或外部 `battery-hub` JS 包。
 - **[xiaxia-motion/xiaxia-motion-library](https://github.com/xiaxia-motion/xiaxia-motion-library)**（`MIT` License）：本项目物理控件交互手感与弹簧阻尼参数（`21-diffuse-pass` 焦点态 3D 视差倾转与全息高光、`26-switch-apple` 开关按压微拉伸与释放回弹、`28-volume-braun` 静音键下沉阻尼反馈、`33-slider-snap` 离散档位磁吸阻尼与松手提交机制）仅在概念与物理参数层面参考该 MIT 许可项目，全部由本项目在 `scripts/SpringPhysics.cs`、`scripts/ControlCenterWidgets.cs`、`scripts/DesktopWidget.cs` 与 `scripts/SupporterHonorDialog.cs` 中以纯 C# WinForms / GDI+ 独立 Clean-Room 实现，未引入或分发任何 WebView2、WebGL、JavaScript/TypeScript 或 CSS 上游源码；已依据 MIT 条款在 AGPL-3.0-only 本项目中保留归属声明。
+
+## Pixel Companion Sprites (v2.3 P7 voxel sheets)
+
+The six P7 v5 pixel-companion sprite sheets shipped as `assets/ui-v2/p7-pet-<id>-voxel64-sheet.png`
+(384x256 RGBA, 6 states x 4 frames, re-modelled as coarse 64x64 voxel renders with the Lospec
+`Cyberpunk Neons` / `Endesga 32` / `Sweetie 16` palettes) are derivative works of the characters below.
+Each keeps its upstream license; the project's AGPL-3.0-only license does not replace it.
+Source record: P7 `ATTRIBUTION-V5.md` (2026-12-27).
+
+| Sprite | Character | Upstream | License | Changes |
+| --- | --- | --- | --- | --- |
+| `slime` | Plasma slime | [Animated Slime](https://opengameart.org/content/animated-slime) by **Calciumtrice** (OpenGameArt) | [`CC-BY 3.0`](https://creativecommons.org/licenses/by/3.0/) | Re-voxelised (12x10x9), recoloured, re-rendered as a 6-state sprite sheet |
+| `panda` | Neon panda | [tonybaloney/vscode-pets](https://github.com/tonybaloney/vscode-pets), artwork by **Jessie Ferris** | `MIT` | Re-voxelised (24x32x11), recoloured, re-rendered |
+| `crab` | Rust crab | [tonybaloney/vscode-pets](https://github.com/tonybaloney/vscode-pets), artwork by **Marc Duiker** | `MIT` | Re-voxelised (23x11x7), recoloured, re-rendered |
+| `dino` | Dungeon dino | [kaplayjs/kaplay](https://github.com/kaplayjs/kaplay), **KAPLAY Team** | `MIT` | Re-voxelised (15x19x10), recoloured, re-rendered |
+| `felikit` | Ice-blue cat | [jieyefriic/mochi](https://github.com/jieyefriic/mochi) | `MIT` | Re-voxelised (26x29x10), recoloured, re-rendered |
+| `drakling` | Ice-blue drakling | [jieyefriic/mochi](https://github.com/jieyefriic/mochi) | `MIT` | Re-voxelised (23x27x9), recoloured, re-rendered |
+
+- **CC-BY 3.0 attribution** (`slime`): "Animated Slime" by Calciumtrice, https://opengameart.org/content/animated-slime,
+  licensed under Creative Commons Attribution 3.0 (https://creativecommons.org/licenses/by/3.0/). Modified: converted to a
+  voxel model, recoloured and re-rendered by this project. No endorsement by the author is implied.
+- **MIT notice** (`panda`, `crab`, `dino`, `felikit`, `drakling`): the copyright lines of each upstream repository's
+  `LICENSE` file apply to the derived sprites, together with the MIT permission notice:
+
+  > Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+  > documentation files (the "Software"), to deal in the Software without restriction, including without limitation the
+  > rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit
+  > persons to whom the Software is furnished to do so, subject to the following conditions:
+  >
+  > The above copyright notice and this permission notice shall be included in all copies or substantial portions of the
+  > Software.
+  >
+  > THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+  > WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
+  > COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+  > OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
