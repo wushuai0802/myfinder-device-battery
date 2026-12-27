@@ -11,6 +11,8 @@ jmdevice.js protocol facts). Report 0x08 (17 bytes, CompX sum & 0xFF == 0x55):
 from __future__ import annotations
 
 REVISION = 1
+# Exact familyRef identities may only activate an existing stage.
+PACK_VOLATILE_OPS = frozenset({"set_dpi"})
 MAX_WRITES = 1
 MAX_QUERY_WRITES = 3
 

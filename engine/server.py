@@ -1102,7 +1102,7 @@ def normalise_buds(value):
     }
 
 
-def normalise(status, previous, now, cached=False):
+def normalise(status, previous, now, cached=False, device_pack=EMPTY_PACK):
     """Keep measurement evidence: querying history cannot renew sample time."""
     old = previous or {}
     value = status.level
@@ -1147,11 +1147,26 @@ def normalise(status, previous, now, cached=False):
         quality = "cached"
     from catalog import verification_for
     verification_level, verification_label = verification_for(status.source)
-    pack_model = status.model_source == "pack"
+    pack_model = status.model_source == "pack" or status.pack_version is not None
+    pack_ops = set()
+    if (pack_model and online and not cached and not status.family_probe
+            and status.pack_version == device_pack.version and status.physical_id):
+        for target, allowed in ((status.dpi_target, {"set_dpi"}), (status.control_target, set(CONTROL_FIELDS))):
+            if (isinstance(target, dict) and target.get("physical_id") == status.physical_id
+                    and status.model_reference == "family:" + str(target.get("family"))):
+                pack_ops.update(_family_dpi.pack_operations(device_pack, status.source, target) & allowed)
     if pack_model:
         from catalog import load_catalog
         verification_level = status.verification_level or "C"
         verification_label = load_catalog()["levels"].get(verification_level, "")
+    controls = normalise_controls(
+        getattr(status, "controls", None) if online and not cached else old.get("controls"), status.source)
+    if pack_model and controls:
+        if not pack_ops.intersection(CONTROL_FIELDS):
+            controls = None
+        else:
+            for op, (flag, _) in CONTROL_FIELDS.items():
+                controls[flag] = controls[flag] and op in pack_ops
     raw_buds = getattr(status, "buds", None)
     buds = None if unavailable else (normalise_buds(raw_buds) if acquired else normalise_buds(raw_buds or old.get("buds")))
     transport = (
@@ -1185,13 +1200,13 @@ def normalise(status, previous, now, cached=False):
                          else "device" if status.physical_id else "provider"),
         **({"modelSource": "pack", "packVersion": status.pack_version,
             "modelReference": status.model_reference} if pack_model else {}),
-        "dpi": None if pack_model else normalise_dpi(getattr(status, "dpi", None) or old.get("dpi"),
+        **({"packControlOps": sorted(pack_ops)} if pack_ops else {}),
+        "dpi": None if pack_model and "set_dpi" not in pack_ops else normalise_dpi(getattr(status, "dpi", None) or old.get("dpi"),
                              usable=bool(getattr(status, "dpi", None)) and online and not cached
                              and status.source in DPI_PROVIDERS and kind_of(status) == "mouse"
                              and (status.source not in ("pulsar", "families") or status.dpi.get("stageSource") == "onboard")),
         # a live reading speaks for itself; only a silent device keeps showing its last controls
-        "controls": None if pack_model else normalise_controls(
-            getattr(status, "controls", None) if online and not cached else old.get("controls"), status.source),
+        "controls": controls,
     }
 
 
@@ -1362,6 +1377,21 @@ def scoped_poll(provider, inventory, physical_id, device_pack=EMPTY_PACK):
         return result
 
 
+def _pack_command_allowed(pack, name, selected, target, op):
+    """Recheck the signed binding in the isolated child before entering the write lane."""
+    if not isinstance(target, dict):
+        return False
+    if "packVersion" in target:
+        if op not in _family_dpi.pack_operations(pack, name, target):
+            return False
+        identity = {k: target.get(k) for k in _family_dpi.IDENTITY_KEYS}
+        return sum(_family_dpi.identity(info) == identity for info in selected) == 1
+    # A legacy profile or an attempt to strip the binding never inherits a write path.
+    return not any((e.provider == name and e.match.matches(info)) for e in pack.entries for info in selected) and not any(
+        (info.get("vendor_id"), info.get("product_id")) in ref.pairs
+        for ref in pack.family_refs for info in selected)
+
+
 def dispatch_control(provider, command, device_pack=EMPTY_PACK):
     """Run one set_control operation in the reader child.
 
@@ -1381,9 +1411,8 @@ def dispatch_control(provider, command, device_pack=EMPTY_PACK):
                 if d.get("physical_id") == command.get("physicalId")
                 and (d.get("vendor_id"), d.get("product_id")) not in NATIVE]
     selected = device_pack.select_inventory(name, selected)
-    if device_pack.loaded and any(e.provider == name and any(e.match.matches(d) for d in selected)
-                                  for e in device_pack.entries):
-        return dict(refused, error="control_unsupported")     # pack models are read-only
+    if not _pack_command_allowed(device_pack, name, selected, command.get("target"), op):
+        return dict(refused, error="control_unsupported")
     allowed_paths = _path_scope(selected)
     if not allowed_paths:
         return dict(refused, error="disconnected")
@@ -1537,10 +1566,9 @@ def reader_child():
                             if d.get("physical_id") == command.get("physicalId")
                             and d.get("vendor_id") in DPI_PROVIDERS[name]]
                 selected = device_pack.select_inventory(name, selected)
-                if device_pack.loaded and (not selected or any(
-                        e.provider == name and any(e.match.matches(d) for d in selected)
-                        for e in device_pack.entries)):
-                    raise ValueError("pack writes forbidden")
+                if not selected or not _pack_command_allowed(
+                        device_pack, name, selected, command.get("target"), "set_dpi"):
+                    raise ValueError("invalid control binding")
                 from hid_guard import (
                     DEFAULT_USER_CONTROL_WRITE_BUDGET,
                     LOGITECH_USER_CONTROL_WRITE_BUDGET,
@@ -2169,7 +2197,7 @@ class BatteryEngine:
             previous = self.previous.get(key)
             if previous is None and status.legacy_key:
                 previous = self.previous.get(public_id(status.legacy_key))
-            group[key] = normalise(status, previous, now)
+            group[key] = normalise(status, previous, now, device_pack=self.device_pack)
             infos_for_group = self._inventory_groups.get(physical, ())
             group[key] = self._charge_spike_guard.observe(
                 key, group[key], now, wired=_is_wired_charging_entry(group[key], infos_for_group)
@@ -2387,7 +2415,8 @@ class BatteryEngine:
         physical = self.physical_by_id.get(device_id)
         provider = self.provider_by_id.get(device_id)
         if (self._direct or self.package_smoke or not self.read_dpi or provider not in DPI_PROVIDERS
-                or device.get("modelSource") == "pack"
+                or device.get("modelSource") == "pack" and (
+                    mode != "stage" or "set_dpi" not in _family_dpi.pack_operations(self.device_pack, provider, target))
                 or provider in ("pulsar", "families") and dpi.get("stageSource") != "onboard"
                 or not physical or not target or not device.get("online")
                 or dpi.get("canSet") is not True or dpi.get("targetToken") != target_token):
@@ -2513,7 +2542,8 @@ class BatteryEngine:
         provider = self.provider_by_id.get(device_id)
         controls = device.get("controls")
         if (self._direct or self.package_smoke or not physical or not controls or not device.get("online")
-                or device.get("modelSource") == "pack" or lease is None
+                or lease is None or device.get("modelSource") == "pack" and (
+                    op not in _family_dpi.pack_operations(self.device_pack, provider, lease["target"]))
                 or not secrets.compare_digest(lease["token"], target_token)):
             return finish("stale_target")
         from hid_guard import control_ops_for

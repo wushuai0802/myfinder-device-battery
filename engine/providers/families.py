@@ -254,13 +254,14 @@ class FamiliesProvider(Provider):
                 if outcome.kind == "reading":
                     stamp = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
                     dpi, dpi_target = (self._read_dpi(dev, family, info, unit)
-                                       if getattr(self, "_read_dpi_enabled", True) else (None, None))
+                                       if not probed and getattr(self, "_read_dpi_enabled", True) else (None, None))
                     from_pack = (device.vendor_id, device.product_id) in family.pack_device_pairs
                     status = DeviceStatus(
                         f"{NAME}:{family.id}:{physical}",
                         ((info.get("product_string") or "").strip() or device.name) if family.prefer_product_name else device.name, outcome.level, outcome.charging, True, NAME,
                         kind=device.kind or family.kind, physical_id=physical, connection_known=True,
-                        charging_known=outcome.charging_known, verification_level=family.level,
+                        charging_known=outcome.charging_known, verification_level="C" if from_pack else family.level,
+                        model_reference="family:" + family.id if from_pack else "",
                         model_source="family:" + family.id, dpi=dpi, dpi_target=dpi_target,
                         family_probe=probed, measured_at_utc=stamp, queried_at_utc=stamp,
                         pack_version=family.pack_version if from_pack else None)
@@ -320,6 +321,13 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token, clock=N
         return dict(failure, error="dpi_invalid_target")
     if family.stand_aside_for and running(family.stand_aside_for):
         return dict(failure, error="dpi_vendor_software")   # never race the vendor tool
+    if "packVersion" in target:
+        policy = hid_guard.active_policy()
+        if (policy is None or not policy.explicit_user_control or policy.provider != NAME
+                or policy.control_op or mode != "stage"):
+            return dict(failure, error="dpi_device_readonly")
+        selected, _ = families.select(inventory)
+        inventory = [row for f, _, row in selected if f is family]
     wanted = {key: target.get(key) for key in dpi_framework.IDENTITY_KEYS}
     matches = [info for info in inventory if isinstance(info, dict)
                and dpi_framework.identity(info) == wanted

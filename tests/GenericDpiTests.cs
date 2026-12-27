@@ -43,6 +43,10 @@ static class GenericDpiTests {
         Check(!pack.Dpi.Supported&&!pack.Dpi.CanSet&&pack.Dpi.TargetToken==null,"pack-origin pulsar devices cannot expose a DPI write lease");
         Check(!GenericBatteryWorker.Parse(Frame(devices:Device(IdA,TokenA,provider:"pulsar"))).Devices[0].Dpi.CanSet,"pulsar cannot advertise software quick DPI");
         string familiesOnboard=Device(IdA,TokenA,provider:"families").Replace("\"stageSource\":\"quick\"","\"stageSource\":\"onboard\"");
+        string bound=Frame(devices:familiesOnboard.Replace("\"dpi\":","\"modelSource\":\"pack\",\"packVersion\":4,\"modelReference\":\"family:dareu_jm_24g\",\"packControlOps\":[\"set_dpi\"],\"dpi\":"))
+            .Replace("\"schema\":2","\"schema\":2,\"devicePack\":{\"loaded\":true,\"loader\":2,\"version\":4}");
+        Check(GenericBatteryWorker.Parse(bound).Devices[0].Dpi.CanSet,"bound pack adapter may activate onboard stage");
+        Check(!GenericBatteryWorker.Parse(bound.Replace("\"version\":4","\"version\":5")).Devices[0].Dpi.CanSet,"stale pack adapter cannot switch");
         Check(GenericBatteryWorker.Parse(Frame(devices:familiesOnboard)).Devices[0].Dpi.CanSet,"families onboard stages survive the generic parser and write gate");
         Check(!GenericBatteryWorker.Parse(Frame(devices:Device(IdA,TokenA,provider:"families"))).Devices[0].Dpi.CanSet,"families cannot advertise software quick DPI");
         foreach(string brand in new[]{"razer","mchose","asus","asus_omni","lamzu","gwolves"}){

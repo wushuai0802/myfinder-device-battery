@@ -93,3 +93,45 @@ class PackRefs(unittest.TestCase):
         self.assertEqual(copy.plan("mix", "unit-y", ["a"]), ["a"])
         copy.disable("mix", "unit-x", False)
         self.assertEqual(copy.plan("mix", "unit-x", ["a", "b"]), ["a", "b"])
+
+    def test_bound_stage_switch_has_one_write_and_requires_readback(self):
+        import hid_guard
+        import server
+        from providers import families as provider
+        from test_dareu_jm_24g import receiver, gate_reply, battery_reply
+        from test_families import FakeDevice, poll
+        from families.dpi import dareu_jm_24g as jm
+
+        def replies(active):
+            return [list(jm._frame(8, 2, 4, [2, 83, active, 85-active])),
+                    list(jm._frame(8, 12, 8, [7, 7, 0, 71, 15, 15, 0, 55]))]
+
+        pack = parse(ref())
+        families.set_pack_families(pack.families, pack.family_refs)
+        info = receiver(product_id=0xFEEE, physical_id="fixture", path=b"test-path")
+        dev = FakeDevice([gate_reply(), battery_reply()] + replies(0))
+        statuses, _ = poll([info], dev)
+        status, = statuses
+        self.assertFalse(any(w[1] == 7 for w in dev.writes))
+        target = status.dpi_target
+        view = server.normalise(status, {}, server.utcnow(), device_pack=pack)
+        self.assertEqual((view["modelSource"], view["packControlOps"]), ("pack", ["set_dpi"]))
+        self.assertTrue(view["dpi"]["canSet"])
+        self.assertFalse(view["dpi"]["canEditValue"])
+        self.assertIsNone(server.normalise(status, {}, server.utcnow())["dpi"])
+        self.assertTrue(server._pack_command_allowed(pack, "families", [info], target, "set_dpi"))
+        for wrong in [dict(target, packVersion=4), dict(target, familyRevision="invalid"),
+                      dict(target, path="bad"), dict(target, adapter="unreviewed")]:
+            self.assertFalse(server._pack_command_allowed(pack, "families", [info], wrong, "set_dpi"))
+        self.assertFalse(server._pack_command_allowed(pack, "families", [info], target, "set_backlight"))
+        self.assertFalse(server._pack_command_allowed(pack, "families", [info, info], target, "set_dpi"))
+        args = ([info], target, 800, 400, view["dpi"]["targetToken"])
+        self.assertFalse(provider.set_device_dpi(*args, running=lambda _: False)["success"])
+        for active in [1, 0]:
+            dev = FakeDevice(replies(0) + [list(jm._frame(7, 4, 2, [1, 84]))] + replies(active))
+            with patch.object(provider.hid, "device", return_value=dev), \
+                    hid_guard.explicit_user_control_context("families", allowed_paths=[info["path"]], max_writes_per_scope=7):
+                result = provider.set_device_dpi(*args, running=lambda _: False)
+            self.assertEqual(result["success"], active == 1, result)
+            self.assertEqual(result["outcomeUnknown"], active == 0)
+            self.assertEqual([w[1] for w in dev.writes], [8, 8, 7, 8, 8])
