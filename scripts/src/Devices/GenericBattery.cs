@@ -1057,7 +1057,7 @@ namespace AtkBattery {
         internal static bool IsValidDeviceId(string value){
             return value!=null&&Regex.IsMatch(value,@"\Adevice-[a-f0-9]{24}\z");
         }
-        internal WirelessSnapshot Poll(bool force=false,string deviceId=null,Action<WirelessSnapshot> progress=null,bool parkEmptyReaders=false,string physicalId=null,string[] skipIdlePhysicalIds=null) {lock(query){
+        internal WirelessSnapshot Poll(bool force=false,string deviceId=null,Action<WirelessSnapshot> progress=null,bool parkEmptyReaders=false,string physicalId=null,string[] skipIdlePhysicalIds=null,bool manualRefresh=false) {lock(query){
             try {
                 if(ShuttingDown)return new WirelessSnapshot {Error="系统正在关机，已停止设备读取。"};
                 if(deviceId!=null&&physicalId!=null||deviceId!=null&&!IsValidDeviceId(deviceId)||physicalId!=null&&!IsValidDeviceId(physicalId))return new WirelessSnapshot {Error="无效或冲突的设备刷新目标。"};
@@ -1088,7 +1088,7 @@ namespace AtkBattery {
                     sb.Append(']');
                     if(added>0)skipJson=sb.ToString();
                 }
-                var clock=Send(child,"{\"command\":\"poll\",\"requestId\":"+request+",\"generation\":"+currentGeneration+",\"force\":"+(force?"true":"false")+",\"parkEmptyReaders\":"+(parkEmptyReaders?"true":"false")+",\"readDpi\":"+(readDpi?"true":"false")+(deviceId==null?"":",\"deviceId\":\""+deviceId+"\"")+(physicalId==null?"":",\"physicalId\":\""+physicalId+"\"")+skipJson+"}");
+                var clock=Send(child,"{\"command\":\"poll\",\"requestId\":"+request+",\"generation\":"+currentGeneration+",\"force\":"+(force?"true":"false")+",\"parkEmptyReaders\":"+(parkEmptyReaders?"true":"false")+",\"readDpi\":"+(readDpi?"true":"false")+(manualRefresh&&force&&deviceId==null&&physicalId==null?",\"manualRefresh\":true":"")+(deviceId==null?"":",\"deviceId\":\""+deviceId+"\"")+(physicalId==null?"":",\"physicalId\":\""+physicalId+"\"")+skipJson+"}");
                 var result=Receive(child,request,currentGeneration,progress,null,clock);if(!String.IsNullOrEmpty(result.Error))ReportEngineExit();return result;
             }catch(OperationCanceledException){Stop();return new WirelessSnapshot {Error="系统正在关机，已停止设备读取。"};}
             catch(Exception){ReportEngineExit();Stop();return new WirelessSnapshot {Error="设备读取组件暂不可用，保留最近数据。"};}

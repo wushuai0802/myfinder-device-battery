@@ -271,6 +271,8 @@ MAX_PARTIALS = 96
 MAX_READER_TASKS = 96
 BLUETOOTH_EMPTY_POLL_THRESHOLD = 3
 BLUETOOTH_POLL_SECONDS = 60
+# A healthy watcher prints a snapshot at least once a minute; older means it is wedged.
+BLUETOOTH_WATCHER_FRESH_SECONDS = 150
 BLUETOOTH_EMPTY_POLL_SECONDS = 300
 AIRPODS_BLE_POLL_SECONDS = 8
 PHONE_LINK_POLL_SECONDS = 12
@@ -1160,7 +1162,9 @@ def normalise(status, previous, now, cached=False):
         "unitId": public_id(status.physical_id + ":" + status.unit_id) if status.physical_id and status.unit_id else None,
         "name": clean_name(status.name), "kind": kind_of(status), "percent": value,
         "charging": charging, "chargingKnown": charging is not None,
-        "online": online, "connectionState": ("connected" if online else "disconnected") if connection_known else "unconfirmed",
+        "online": online,
+        "connectionState": ("sleeping" if system and not online and status.wake_on_input and status.kind in ("mouse", "keyboard")
+                            else ("connected" if online else "disconnected") if connection_known else "unconfirmed"),
         "fresh": fresh, "approximate": bool(status.approx), "provider": status.source or "unknown",
         "familyProbe": bool(getattr(status, "family_probe", False)), "canDisable": False,
         **({"unconfirmed": True} if status.unconfirmed or not acquired and old.get("unconfirmed") else {}),
@@ -1800,6 +1804,11 @@ class BatteryEngine:
         self._bluetooth_epoch = self._bluetooth_query_epoch = 0
         self._bluetooth_paths = None
         self._bluetooth_slot = None
+        self._bluetooth_repoll = False        # a hotplug cancelled an in-flight Bluetooth query
+        self._bt_watcher = None               # optional long-lived PowerShell watcher (#3959)
+        self._bt_watch_lock = threading.Lock()
+        self._bt_watch_feed = None            # (statuses, diagnostics, monotonic time, sequence)
+        self._bt_watch_consumed = 0
         self._wakeup = threading.Event()
         self.children = [(process_factory or ReaderProcess)(), (process_factory or ReaderProcess)()]
         self._event_wakeup = all(hasattr(child, "attach_wakeup") for child in self.children)
@@ -1815,6 +1824,75 @@ class BatteryEngine:
         self._bluetooth_slot = None
         for child in self.children:
             child.close()
+
+    # --- Bluetooth watcher (#3959) ---------------------------------------------------------
+    # The watcher is a system-property reader (one PowerShell process, no HID access), so it
+    # runs in the manager. Its event-driven snapshots replace the once-a-minute child query
+    # while it is healthy; once it fails or goes silent the child query takes over again.
+    def start_bluetooth_watcher(self, watcher_factory=None):
+        if (self._bt_watcher is not None or self._direct or self.package_smoke
+                or "bluetooth" not in self.providers or (watcher_factory is None and sys.platform != "win32")):
+            return False
+        try:
+            if watcher_factory is None:
+                from providers.bluetooth import BluetoothProvider, BluetoothWatcher
+                provider = BluetoothProvider()
+                watcher = BluetoothWatcher(provider, lambda statuses: self._on_bluetooth_watch(statuses, provider))
+            else:
+                watcher = watcher_factory(self._on_bluetooth_watch)
+            self._bt_watcher = watcher.start()
+            return True
+        except Exception:
+            self._bt_watcher = None
+            return False
+
+    def stop_bluetooth_watcher(self):
+        watcher, self._bt_watcher = self._bt_watcher, None
+        if watcher is not None:
+            try:
+                watcher.stop()
+            except Exception:
+                pass
+
+    def _on_bluetooth_watch(self, statuses, provider=None):
+        diagnostics = ()
+        if provider is not None:
+            try:
+                diagnostics = tuple(provider.diagnostics())
+            except Exception:
+                diagnostics = ()
+        with self._bt_watch_lock:
+            seq = (self._bt_watch_feed[3] if self._bt_watch_feed else 0) + 1
+            self._bt_watch_feed = (list(statuses or [])[:MAX_DEVICES], diagnostics, time.monotonic(), seq)
+        self._wakeup.set()
+
+    def _bluetooth_watcher_fresh(self):
+        watcher = self._bt_watcher
+        if watcher is None:
+            return False
+        try:
+            if not watcher.running():
+                return False
+        except Exception:
+            return False
+        with self._bt_watch_lock:
+            feed = self._bt_watch_feed
+        return feed is not None and time.monotonic() - feed[2] < BLUETOOTH_WATCHER_FRESH_SECONDS
+
+    def _consume_bluetooth_watch(self):
+        """Accept a new watcher snapshot; True while the watcher is a healthy source."""
+        if not self._bluetooth_watcher_fresh():
+            return False
+        with self._bt_watch_lock:
+            feed = self._bt_watch_feed
+            new = feed is not None and feed[3] != self._bt_watch_consumed
+            if new:
+                self._bt_watch_consumed = feed[3]
+        if new:
+            statuses, diagnostics = feed[0], feed[1]
+            self._accept("bluetooth", "bluetooth", statuses, utcnow(), candidate_count=len(statuses),
+                         diagnostics=diagnostics)
+        return True
 
     def _provider_vids(self, name):
         vids = PROVIDER_VIDS.get(name, ())
@@ -1954,8 +2032,10 @@ class BatteryEngine:
                 live[key] = value = dict(value, dpi=normalise_dpi(value["dpi"], usable=value["dpi"].get("canSet") is True))
             stamp = value.get("confirmedAtUtc")
             valid = valid_time(stamp, now)
-            if value.get("measurementState") == "cached" and (not valid or
-                    (now - datetime.fromisoformat(valid.replace("Z", "+00:00"))).total_seconds() >= MAX_RETAIN_SECONDS):
+            if (value.get("measurementState") == "cached" and value.get("connectionState") != "sleeping"
+                    and (not valid or
+                    (now - datetime.fromisoformat(valid.replace("Z", "+00:00"))).total_seconds() >= MAX_RETAIN_SECONDS)):
+                # A paired Bluetooth mouse/keyboard asleep keeps the level Windows still holds.
                 live[key] = dict(value, percent=None, measurementState="unknown", fresh=False,
                                  charging=None, chargingKnown=False, chargingCheckedAtUtc=None)
         self.previous = dict(list(live.items())[:MAX_DEVICES])
@@ -2503,7 +2583,7 @@ class BatteryEngine:
             self.dpi_targets.pop(device_id, None)
 
     def poll(self, force=False, device_id=None, request_id=0, generation=0, progress=None, park_empty_readers=False,
-             physical_id=None, wait_bluetooth=False, read_dpi=None, skip_idle_physical_ids=None):
+             physical_id=None, wait_bluetooth=False, read_dpi=None, skip_idle_physical_ids=None, manual=False):
         if read_dpi is not None:
             self.read_dpi = bool(read_dpi)
         if not self.read_dpi:
@@ -2541,7 +2621,7 @@ class BatteryEngine:
             return self._snapshot(request_id, generation)
         try:
             result = self._isolated_poll(force, device_id, request_id, generation, progress, physical_id, wait_bluetooth,
-                                         skip_idle_physical_ids=skip_idle_physical_ids)
+                                         skip_idle_physical_ids=skip_idle_physical_ids, manual=manual)
             # Closed-panel, native-only PCs do not need two idle Python readers.
             # Never discard protocol grace/cached state or a known candidate
             # waiting for a usable reply. Foreground polls retain discovery
@@ -2613,7 +2693,7 @@ class BatteryEngine:
                     self._stalled_topology[tag] = until
 
     def _isolated_poll(self, force, device_id, request_id, generation, progress, physical_id=None, wait_bluetooth=False,
-                       skip_idle_physical_ids=None):
+                       skip_idle_physical_ids=None, manual=False):
         from isolation import IsolationError
         from providers.base import DeviceStatus
         from topology import physical_groups
@@ -2650,9 +2730,22 @@ class BatteryEngine:
                 # wait: opening the panel also forces a round, and a slow Bluetooth query
                 # would block DPI and then age a good reading into history on timeout.
                 or device_id is None and bt_health_state in ("error", "timeout", "backoff")
+                # An explicit user refresh (not a panel-open round) always waits for a fresh
+                # Bluetooth answer, even when the reader is healthy (#3959).
+                or device_id is None and manual
             )
         )
         wait_bluetooth = wait_bluetooth or target_name == "bluetooth" or force_wait_bt
+        # A healthy watcher already delivers event-driven snapshots; only an explicit refresh,
+        # a targeted Bluetooth read or a recovery forces a child query on top of it.
+        bluetooth_from_watcher = (physical_id is None and not force_wait_bt and target_name != "bluetooth"
+                                  and (not device_id) and self._consume_bluetooth_watch())
+        if bluetooth_from_watcher:
+            wait_bluetooth = False
+        if self._bluetooth_repoll and physical_id is None and (not device_id or target_name == "bluetooth"):
+            self._bluetooth_repoll = False
+            self.last_poll.pop("bluetooth", None)
+            self.retry_after.pop("bluetooth", None)
         pending, active = [], {}
         priority = set(self._deferred)
         partial_count = 0
@@ -2704,7 +2797,8 @@ class BatteryEngine:
                 enqueue(("query", "airpods_ble", "", {"action": "query", "provider": "airpods_ble"}, 8))
             if "phone_link" in self.providers and physical_id is None and (not device_id or target_name == "phone_link"):
                 enqueue(("query", "phone_link", "", {"action": "query", "provider": "phone_link"}, 4))
-            if self._bluetooth_slot is None and physical_id is None and (not device_id or target_name == "bluetooth"):
+            if (self._bluetooth_slot is None and physical_id is None and not bluetooth_from_watcher
+                    and (not device_id or target_name == "bluetooth")):
                 if force:
                     self.retry_after.pop("bluetooth", None)
                 enqueue(("query", "bluetooth", "", {"action": "query", "provider": "bluetooth"}, 14))
@@ -2986,6 +3080,27 @@ class BatteryEngine:
             for key in device_ids:
                 table.pop(key, None)
 
+    def _start_bluetooth_repoll(self):
+        """Re-run a Bluetooth query that a hotplug cancelled, detached like a round's query."""
+        from isolation import IsolationError
+        if not self._bluetooth_repoll or self._bluetooth_slot is not None or "bluetooth" not in self.providers:
+            return False
+        if self._consume_bluetooth_watch():
+            self._bluetooth_repoll = False
+            return True
+        slot = self._affinity.get("bluetooth", 1)
+        if not 0 <= slot < len(self.children):
+            slot = len(self.children) - 1
+        try:
+            self.children[slot].start(self._reader_command({"action": "query", "provider": "bluetooth"}), 14)
+        except (IsolationError, AttributeError, TypeError):
+            return False
+        self._bluetooth_repoll = False
+        self._affinity["bluetooth"] = slot
+        self._bluetooth_query_epoch = self._bluetooth_epoch
+        self._bluetooth_slot = slot
+        return True
+
     def hotplug_sync(self, request_id=0, generation=0, progress=None, read_dpi=None, check_bluetooth=True):
         """Fast incremental hotplug sync: evict removed physicals & query only newly added ones.
 
@@ -3006,6 +3121,10 @@ class BatteryEngine:
         if check_bluetooth and self._bluetooth_slot is not None:
             # Device change invalidates the old search even if no MAC was known yet.
             self._invalidate_bluetooth()
+            # ...and the cancelled search is re-run straight after this sync (#3959).
+            self._bluetooth_repoll = True
+            self.last_poll.pop("bluetooth", None)
+            self.retry_after.pop("bluetooth", None)
         else:
             self._collect_bluetooth()
         if self._direct or self.package_smoke:
@@ -3098,6 +3217,7 @@ class BatteryEngine:
 
         # 2. Fast Bluetooth PnP disconnect check (~3 ms cfgmgr32, zero PowerShell).
         bt_removed_ids = set()
+        bt_sleeping_ids = set()
         if check_bluetooth:
             tracked_bt = {
                 dev_id for dev_id in (set(self.by_provider.get("bluetooth", {})) | set(self.previous))
@@ -3114,7 +3234,11 @@ class BatteryEngine:
                         if not mac:
                             continue
                         entry = self.by_provider.get("bluetooth", {}).get(dev_id) or self.previous.get(dev_id) or {}
-                        if mac not in present_macs or (
+                        if mac in present_macs and conn.get(mac) is False and entry.get("kind") in ("mouse", "keyboard"):
+                            # Still paired, link dropped: a BLE mouse/keyboard asleep (#3959).
+                            # Keep the card greyed as sleeping instead of deleting it.
+                            bt_sleeping_ids.add(dev_id)
+                        elif mac not in present_macs or (
                             conn.get(mac) is False
                             and (entry.get("kind") != "headset" or mac not in status_ok_macs)
                         ):
@@ -3123,6 +3247,12 @@ class BatteryEngine:
                             # Protect audio headsets against transient K_CONN flicker:
                             # clear poll cooldown so WinRT verifies promptly on next poll.
                             self.last_poll.pop("bluetooth", None)
+                    for dev_id in bt_sleeping_ids:
+                        for table in (self.by_provider.get("bluetooth", {}), self.previous):
+                            if dev_id in table:
+                                table[dev_id] = dict(historical(table[dev_id]), connectionState="sleeping")
+                    if bt_sleeping_ids:
+                        self.last_poll.pop("bluetooth", None)
                     if bt_removed_ids:
                         self._invalidate_bluetooth()
                         self._evict_device_ids(bt_removed_ids)
@@ -3131,7 +3261,7 @@ class BatteryEngine:
                         self.last_poll.pop("bluetooth", None)
 
         partial_count = 0
-        if (removed_usb_ids or bt_removed_ids) and progress and partial_count < MAX_PARTIALS:
+        if (removed_usb_ids or bt_removed_ids or bt_sleeping_ids) and progress and partial_count < MAX_PARTIALS:
             partial_count += 1
             progress(self._snapshot(request_id, generation, False))
 
@@ -3232,6 +3362,7 @@ class BatteryEngine:
                     break
                 if pending or active:
                     self._wait_for_readers(self._next_reader_deadline(deadline, list(active)))
+        self._start_bluetooth_repoll()
         snap = self._snapshot(request_id, generation, unadapted_inventory=inventory)
         snap["hotplug"] = {
             "removed": len(removed_usb_ids),
@@ -3253,6 +3384,8 @@ def main():
     parser.add_argument("--reader-child", action="store_true")
     parser.add_argument("--package-smoke", action="store_true")
     parser.add_argument("--once", action="store_true")
+    parser.add_argument("--bluetooth-watch", choices=("on", "off"), default="on",
+                        help="event-driven Bluetooth watcher; falls back to polling when it fails")
     parser.add_argument("--probe-families", choices=("on", "off"), default="on",
                         help="whole-vendor family probing (default on; the user can switch it off)")
     args = parser.parse_args()
@@ -3265,6 +3398,8 @@ def main():
         if args.once:
             print(json.dumps(engine.poll(wait_bluetooth=True), ensure_ascii=True), flush=True)
             return
+        if args.bluetooth_watch == "on" and callable(getattr(engine, "start_bluetooth_watcher", None)):
+            engine.start_bluetooth_watcher()
         for line in stdin_lines(sys.stdin, STDIN_LINE_LIMIT):
             if line is None:
                 # Too large to parse; answer and keep serving instead of exiting.
@@ -3330,7 +3465,8 @@ def main():
                                          park_empty_readers=command.get("parkEmptyReaders") is True, physical_id=physical,
                                          wait_bluetooth=command.get("parkEmptyReaders") is True,
                                          read_dpi=raw_read_dpi if isinstance(raw_read_dpi, bool) else None,
-                                         skip_idle_physical_ids=command.get("skipIdlePhysicalIds"))
+                                         skip_idle_physical_ids=command.get("skipIdlePhysicalIds"),
+                                         manual=command.get("manualRefresh") is True)
                 emit(result)
             except Exception:
                 print(json.dumps({"schema": 2, "requestId": 0, "generation": 0, "complete": True,
@@ -3338,6 +3474,8 @@ def main():
                                   "error": "Battery query did not complete", "devices": [],
                                   "errors": ["manager: invalid_request"]}), flush=True)
     finally:
+        if callable(getattr(engine, "stop_bluetooth_watcher", None)):
+            engine.stop_bluetooth_watcher()
         engine.close()
 
 
