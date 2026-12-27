@@ -18,6 +18,7 @@ namespace AtkBatteryTray {
     internal static class SkinJsonLivePreviewRenderer {
         const int MaxJsonBytes = 262144;
         const int MaxCacheEntries = 48;
+        internal const int MaxTileCacheEntries = 32;
         const int MaxRenderDim = 1600;
 
         internal sealed class PreviewDeviceData {
@@ -316,9 +317,16 @@ namespace AtkBatteryTray {
             internal Bitmap Image;
         }
 
+        sealed class CachedTile {
+            internal string Key;
+            internal TextureBrush Brush;
+        }
+
         static readonly object CacheGate = new object();
         static readonly LinkedList<CachedPreview> CacheList = new LinkedList<CachedPreview>();
         static readonly Dictionary<string, LinkedListNode<CachedPreview>> CacheMap = new Dictionary<string, LinkedListNode<CachedPreview>>(StringComparer.Ordinal);
+        static readonly LinkedList<CachedTile> TileList = new LinkedList<CachedTile>();
+        static readonly Dictionary<string, LinkedListNode<CachedTile>> TileMap = new Dictionary<string, LinkedListNode<CachedTile>>(StringComparer.Ordinal);
         static bool processExitHooked;
 
         internal static void ClearCache() {
@@ -328,13 +336,20 @@ namespace AtkBatteryTray {
                 }
                 CacheList.Clear();
                 CacheMap.Clear();
-                foreach (var tile in Tiles.Values) tile.Dispose();
-                Tiles.Clear();
+                for (var tn = TileList.First; tn != null; tn = tn.Next) {
+                    if (tn.Value != null && tn.Value.Brush != null) tn.Value.Brush.Dispose();
+                }
+                TileList.Clear();
+                TileMap.Clear();
             }
         }
 
         internal static int CachedEntryCount {
             get { lock (CacheGate) return CacheMap.Count; }
+        }
+
+        internal static int CachedTileCount {
+            get { lock (CacheGate) return TileMap.Count; }
         }
 
         static void EnsureProcessExitHook() {
@@ -436,6 +451,10 @@ namespace AtkBatteryTray {
             }
         }
 
+        internal static string BuildCacheKeyForTest(string skinJsonPath, string fallbackFileName, int w, int h, string mode, IList<PreviewDeviceData> liveDevices) {
+            return BuildCacheKey(skinJsonPath, fallbackFileName, w, h, mode, liveDevices);
+        }
+
         static string BuildCacheKey(string skinJsonPath, string fallbackFileName, int w, int h, string mode, IList<PreviewDeviceData> liveDevices) {
             long ticks = 0L;
             if (!String.IsNullOrEmpty(skinJsonPath)) {
@@ -456,7 +475,20 @@ namespace AtkBatteryTray {
                     var d = liveDevices[i];
                     if (d == null) continue;
                     sb.Append(d.Kind ?? "").Append(':').Append(d.Percent.HasValue ? d.Percent.Value.ToString(CultureInfo.InvariantCulture) : "n")
-                      .Append(d.Charging ? "c" : "").Append(d.Online ? "" : "x").Append(d.Low ? "l" : "").Append(d.Name ?? "").Append(d.HasBuds ? "b" : "").Append(d.DpiCurrent.HasValue ? ("d" + d.DpiCurrent.Value) : "").Append(',');
+                      .Append(d.Charging ? "c" : "").Append(d.Online ? "" : "x").Append(d.Low ? "l" : "").Append(d.Name ?? "");
+                    if (d.HasBuds) {
+                        sb.Append("b(")
+                          .Append(d.BudsLeft.HasValue ? d.BudsLeft.Value.ToString(CultureInfo.InvariantCulture) : "-")
+                          .Append(d.BudsLeftCharging ? "c" : "")
+                          .Append('/')
+                          .Append(d.BudsRight.HasValue ? d.BudsRight.Value.ToString(CultureInfo.InvariantCulture) : "-")
+                          .Append(d.BudsRightCharging ? "c" : "")
+                          .Append('/')
+                          .Append(d.BudsCase.HasValue ? d.BudsCase.Value.ToString(CultureInfo.InvariantCulture) : "-")
+                          .Append(d.BudsCaseCharging ? "c" : "")
+                          .Append(')');
+                    }
+                    sb.Append(d.DpiCurrent.HasValue ? ("d" + d.DpiCurrent.Value) : "").Append(',');
                 }
             } else {
                 sb.Append("sample");
@@ -1206,9 +1238,21 @@ namespace AtkBatteryTray {
             return sb.ToString();
         }
 
+        internal static string SafeTruncate(string text, int maxChars, string ellipsis) {
+            if (String.IsNullOrEmpty(text) || maxChars <= 0) return "";
+            if (text.Length <= maxChars) return text;
+            string suffix = ellipsis ?? "";
+            int cut = suffix.Length > 0 ? Math.Max(0, maxChars - suffix.Length) : maxChars;
+            if (cut <= 0) return suffix.Length <= maxChars ? suffix : "";
+            if (cut < text.Length && Char.IsHighSurrogate(text[cut - 1])) {
+                cut--;
+            }
+            return cut > 0 ? (text.Substring(0, cut) + suffix) : suffix;
+        }
+
         static string ResolveToken(string key, PreviewDeviceData dev, List<PreviewDeviceData> allDevs, int deviceIndex) {
             string safeName = dev != null ? (dev.Name ?? "外设") : "";
-            string shortName = safeName.Length > 10 ? (safeName.Substring(0, 9) + "…") : safeName;
+            string shortName = SafeTruncate(safeName, 10, "…");
             string kind = dev != null ? (dev.Kind ?? "device").ToLowerInvariant() : "device";
             string kindLabel = kind == "mouse" ? "鼠标" : kind == "keyboard" ? "键盘" : (kind == "headset" || kind == "earbuds") ? "耳机" : (kind == "mic" || kind == "microphone") ? "麦克风" : kind == "speaker" ? "音箱" : kind == "gamepad" ? "手柄" : "外设";
             string kindUpper = kind == "mouse" ? "MOUSE" : kind == "keyboard" ? "KEYBD" : (kind == "headset" || kind == "speaker") ? "AUDIO" : kind == "earbuds" ? "BUDS" : (kind == "mic" || kind == "microphone") ? "MIC" : kind == "gamepad" ? "PAD" : "DEV";
@@ -1278,7 +1322,7 @@ namespace AtkBatteryTray {
             if (s.IndexOf("2.4", StringComparison.Ordinal) >= 0) return "2.4G";
             if (s.IndexOf("blue", StringComparison.Ordinal) >= 0 || s.IndexOf("ble", StringComparison.Ordinal) >= 0 || s.IndexOf("蓝牙", StringComparison.Ordinal) >= 0) return "BLE";
             if (s.IndexOf("usb", StringComparison.Ordinal) >= 0 || s.IndexOf("wired", StringComparison.Ordinal) >= 0 || s.IndexOf("有线", StringComparison.Ordinal) >= 0) return "USB";
-            return raw.Length > 5 ? raw.Substring(0, 5).ToUpperInvariant() : raw.ToUpperInvariant();
+            return SafeTruncate(raw, 5, "").ToUpperInvariant();
         }
 
         static bool IsSemanticToken(string raw) {
@@ -1390,8 +1434,6 @@ namespace AtkBatteryTray {
                 using (var br = new SolidBrush(startCol)) g.FillPath(br, path);
             }
         }
-
-        static readonly Dictionary<string, TextureBrush> Tiles = new Dictionary<string, TextureBrush>(StringComparer.Ordinal);
 
         static Color Mix(Color a, Color b, float t) {
             return Color.FromArgb((int)(a.A + (b.A - a.A) * t), (int)(a.R + (b.R - a.R) * t), (int)(a.G + (b.G - a.G) * t), (int)(a.B + (b.B - a.B) * t));
@@ -1545,20 +1587,41 @@ namespace AtkBatteryTray {
             return el != null && (el.Anchor ?? "").EndsWith("Right", StringComparison.OrdinalIgnoreCase) && !String.Equals(el.Type, "haze", StringComparison.OrdinalIgnoreCase);
         }
 
-        // Tiles are small, shared under CacheGate, and live until ClearCache.
+        // Procedural tile brushes are bounded by an LRU cap (MaxTileCacheEntries) with deterministic disposal.
+        internal static void DrawTextureForTest(Graphics g, GraphicsPath path, string textureKind, float textureOpacity, bool day) {
+            DrawTexture(g, path, new SkinCanvasDto { Texture = textureKind, TextureOpacity = textureOpacity }, day);
+        }
+
         static void DrawTexture(Graphics g, GraphicsPath path, SkinCanvasDto canvas, bool day) {
             string kind = (canvas.Texture ?? "none").Trim().ToLowerInvariant();
             int alpha = Math.Max(0, Math.Min(165, (int)(canvas.TextureOpacity * 255f)));
             if (kind == "none" || kind.Length == 0 || alpha < 2) return;
             lock (CacheGate) {
+                EnsureProcessExitHook();
                 string key = kind + "|" + alpha.ToString(CultureInfo.InvariantCulture) + (day ? "|L" : "|D");
-                TextureBrush brush;
-                if (!Tiles.TryGetValue(key, out brush)) {
+                LinkedListNode<CachedTile> node;
+                TextureBrush brush = null;
+                if (TileMap.TryGetValue(key, out node) && node != null && node.Value != null && node.Value.Brush != null) {
+                    TileList.Remove(node);
+                    TileList.AddFirst(node);
+                    brush = node.Value.Brush;
+                } else {
                     using (var tile = BuildTile(kind, alpha, day)) {
                         if (tile == null) return;
                         brush = new TextureBrush(tile, WrapMode.Tile);
                     }
-                    Tiles[key] = brush;
+                    var entry = new CachedTile { Key = key, Brush = brush };
+                    var newNode = TileList.AddFirst(entry);
+                    TileMap[key] = newNode;
+                    while (TileList.Count > MaxTileCacheEntries) {
+                        var last = TileList.Last;
+                        if (last == null) break;
+                        TileList.RemoveLast();
+                        if (last.Value != null) {
+                            TileMap.Remove(last.Value.Key);
+                            if (last.Value.Brush != null) last.Value.Brush.Dispose();
+                        }
+                    }
                 }
                 g.FillPath(brush, path);
             }

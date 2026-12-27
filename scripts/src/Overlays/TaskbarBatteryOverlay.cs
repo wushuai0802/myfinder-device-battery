@@ -584,9 +584,99 @@ namespace AtkBatteryTray {
         }
         static readonly object buttonProbeGate=new object();
         static readonly System.Diagnostics.Stopwatch buttonProbeClock=System.Diagnostics.Stopwatch.StartNew();
+        static readonly System.Threading.AutoResetEvent buttonProbeSignal=new System.Threading.AutoResetEvent(false);
         static ButtonBounds buttonBounds;
+        static ButtonBounds buttonProbePendingRequest;
+        static System.Threading.Thread buttonProbeWorker;
         static bool buttonProbeBusy;
+        static bool buttonBoundsDirty=true;
         static long buttonProbeStartedMs=-10000;
+        static int buttonProbeThreadSpawnCount;
+        static int buttonProbeRunCount;
+
+        internal static int ButtonProbeThreadSpawnCountForTest { get { lock(buttonProbeGate) return buttonProbeThreadSpawnCount; } }
+        internal static int ButtonProbeRunCountForTest { get { lock(buttonProbeGate) return buttonProbeRunCount; } }
+
+        internal static void InvalidateButtonBoundsCache() {
+            lock(buttonProbeGate) {
+                buttonBoundsDirty=true;
+            }
+        }
+
+        internal static void ResetButtonProbeStatsForTest() {
+            lock(buttonProbeGate) {
+                buttonBounds=null;
+                buttonBoundsDirty=true;
+                buttonProbeStartedMs=-10000;
+                buttonProbeRunCount=0;
+            }
+        }
+
+        static void EnsureButtonProbeWorkerLocked() {
+            if(buttonProbeWorker!=null&&buttonProbeWorker.IsAlive)return;
+            var worker=new System.Threading.Thread(ButtonProbeWorkerLoop);
+            worker.Name="MyFinderTaskbarOleaccWorker";
+            worker.IsBackground=true;
+            worker.SetApartmentState(System.Threading.ApartmentState.STA);
+            try {
+                worker.Start();
+                buttonProbeWorker=worker;
+                buttonProbeThreadSpawnCount++;
+            } catch(Exception ex) {
+                buttonProbeWorker=null;
+                buttonProbeBusy=false;
+                SafeDiagnostic.Transition("taskbar_overlay","buttons_worker:"+ex.GetType().Name);
+            }
+        }
+
+        static void ButtonProbeWorkerLoop() {
+            while(true) {
+                buttonProbeSignal.WaitOne();
+                while(true) {
+                    ButtonBounds result;
+                    lock(buttonProbeGate) {
+                        result=buttonProbePendingRequest;
+                        buttonProbePendingRequest=null;
+                        if(result==null) {
+                            buttonProbeBusy=false;
+                            break;
+                        }
+                    }
+                    try {
+                        var watch=System.Diagnostics.Stopwatch.StartNew();int windows=0;
+                        EnumChildWindows(result.Hwnd,delegate(IntPtr hwnd,IntPtr unused) {
+                            if(++windows>256||watch.ElapsedMilliseconds>180)return false;
+                            if(!IsWindowVisible(hwnd))return true;
+                            string cls=ReadClassName(hwnd);NativeRect nr;
+                            if((cls=="Start"||cls=="Widgets")&&GetWindowRect(hwnd,out nr)) {
+                                Rectangle rect=nr.ToRectangle();
+                                if(result.Centered&&rect.Right<=result.Bar.Left+result.Bar.Width/4)result.Reserved.Add(rect);else result.Buttons.Add(rect);
+                            }
+                            if(cls!="MSTaskListWClass"&&cls!="Windows.UI.Input.InputSite.WindowClass")return true;
+                            int beforeCount=result.Buttons.Count;
+                            Accessibility.IAccessible acc=null;
+                            try {
+                                Guid iid=new Guid("618736e0-3c3d-11cf-810c-00aa00389b71");
+                                int hr=AccessibleObjectFromWindow(hwnd,0xFFFFFFFC,ref iid,out acc);
+                                if(hr>=0&&acc!=null){int budget=256;ReadAccessibleButtons(acc,0,0,result,ref budget,watch);}
+                                else SafeDiagnostic.Transition("taskbar_overlay","accessible_unavailable:"+hr);
+                            } catch(Exception ex){SafeDiagnostic.Transition("taskbar_overlay","accessible_probe:"+ex.GetType().Name);}
+                            finally {if(acc!=null&&Marshal.IsComObject(acc))Marshal.ReleaseComObject(acc);}
+                            int added=result.Buttons.Count-beforeCount;
+                            if(cls=="MSTaskListWClass"&&GetWindowRect(hwnd,out nr)&&ShouldUseTaskListContainerFallback(nr.ToRectangle(),result.Bar,result.TrayLeft,added))
+                                result.Buttons.Add(nr.ToRectangle());
+                            return true;
+                        },IntPtr.Zero);
+                        result.CapturedMs=buttonProbeClock.ElapsedMilliseconds;
+                        lock(buttonProbeGate) {
+                            buttonBounds=result;
+                            buttonBoundsDirty=false;
+                            buttonProbeRunCount++;
+                        }
+                    } catch(Exception ex){SafeDiagnostic.Transition("taskbar_overlay","buttons_probe:"+ex.GetType().Name);}
+                }
+            }
+        }
         internal static bool ResolveCenteredAlignment(int build,object alignment) {
             return build>=22000&&(alignment==null||Convert.ToString(alignment,System.Globalization.CultureInfo.InvariantCulture)=="1");
         }
@@ -702,51 +792,29 @@ namespace AtkBatteryTray {
             snap.CenteredAlignment=ReadCenteredAlignment();
             snap.AlignmentKnown=true;
             if(snap.TaskbarHwnd==IntPtr.Zero||!IsHorizontalEdge(snap.TaskbarEdge))return;
+            int trayLeft=snap.HasTrayNotifyRect?snap.TrayNotifyRect.Left:snap.TaskbarRect.Right;
             ButtonBounds cached;
             long nowMs=buttonProbeClock.ElapsedMilliseconds;
+            bool shouldWake=false;
             lock(buttonProbeGate) {
                 cached=buttonBounds;
-                if(!buttonProbeBusy&&nowMs-buttonProbeStartedMs>=2000) {
-                    buttonProbeBusy=true;buttonProbeStartedMs=nowMs;
-                    var result=new ButtonBounds {Hwnd=snap.TaskbarHwnd,Bar=snap.TaskbarRect,TrayLeft=snap.HasTrayNotifyRect?snap.TrayNotifyRect.Left:snap.TaskbarRect.Right,Centered=snap.CenteredAlignment};
-                    // A single background worker contains even a hung cross-process COM provider.
-                    // UI never waits; native rectangles and the previous conservative guards remain available.
-                    var worker=new System.Threading.Thread(delegate() {
-                        try {
-                            var watch=System.Diagnostics.Stopwatch.StartNew();int windows=0;
-                            EnumChildWindows(result.Hwnd,delegate(IntPtr hwnd,IntPtr unused) {
-                                if(++windows>256||watch.ElapsedMilliseconds>180)return false;
-                                if(!IsWindowVisible(hwnd))return true;
-                                string cls=ReadClassName(hwnd);NativeRect nr;
-                                if((cls=="Start"||cls=="Widgets")&&GetWindowRect(hwnd,out nr)) {
-                                    Rectangle rect=nr.ToRectangle();
-                                    if(result.Centered&&rect.Right<=result.Bar.Left+result.Bar.Width/4)result.Reserved.Add(rect);else result.Buttons.Add(rect);
-                                }
-                                if(cls!="MSTaskListWClass"&&cls!="Windows.UI.Input.InputSite.WindowClass")return true;
-                                int beforeCount=result.Buttons.Count;
-                                Accessibility.IAccessible acc=null;
-                                try {
-                                    Guid iid=new Guid("618736e0-3c3d-11cf-810c-00aa00389b71");
-                                    int hr=AccessibleObjectFromWindow(hwnd,0xFFFFFFFC,ref iid,out acc);
-                                    if(hr>=0&&acc!=null){int budget=256;ReadAccessibleButtons(acc,0,0,result,ref budget,watch);}
-                                    else SafeDiagnostic.Transition("taskbar_overlay","accessible_unavailable:"+hr);
-                                } catch(Exception ex){SafeDiagnostic.Transition("taskbar_overlay","accessible_probe:"+ex.GetType().Name);}
-                                finally {if(acc!=null&&Marshal.IsComObject(acc))Marshal.ReleaseComObject(acc);}
-                                int added=result.Buttons.Count-beforeCount;
-                                if(cls=="MSTaskListWClass"&&GetWindowRect(hwnd,out nr)&&ShouldUseTaskListContainerFallback(nr.ToRectangle(),result.Bar,result.TrayLeft,added))
-                                    result.Buttons.Add(nr.ToRectangle());
-                                return true;
-                            },IntPtr.Zero);
-                            result.CapturedMs=buttonProbeClock.ElapsedMilliseconds;
-                            lock(buttonProbeGate)buttonBounds=result;
-                        } catch(Exception ex){SafeDiagnostic.Transition("taskbar_overlay","buttons_probe:"+ex.GetType().Name);}
-                        finally {lock(buttonProbeGate)buttonProbeBusy=false;}
-                    });
-                    worker.IsBackground=true;worker.SetApartmentState(System.Threading.ApartmentState.STA);
-                    try {worker.Start();}catch(Exception ex){buttonProbeBusy=false;SafeDiagnostic.Transition("taskbar_overlay","buttons_worker:"+ex.GetType().Name);}
-                } else if(buttonProbeBusy&&nowMs-buttonProbeStartedMs>2000)SafeDiagnostic.Transition("taskbar_overlay","accessible_pending_using_fallback");
+                bool geometryChanged=cached==null||cached.Hwnd!=snap.TaskbarHwnd||cached.Bar!=snap.TaskbarRect||cached.TrayLeft!=trayLeft||cached.Centered!=snap.CenteredAlignment;
+                bool needRefresh=geometryChanged||buttonBoundsDirty;
+                // Event-driven & geometry-change debounced: reuse a single persistent STA worker thread
+                // instead of allocating a new Thread every 2s while idle.
+                if(needRefresh&&!buttonProbeBusy&&(geometryChanged||nowMs-buttonProbeStartedMs>=2000)) {
+                    buttonProbeBusy=true;
+                    buttonProbeStartedMs=nowMs;
+                    buttonProbePendingRequest=new ButtonBounds {Hwnd=snap.TaskbarHwnd,Bar=snap.TaskbarRect,TrayLeft=trayLeft,Centered=snap.CenteredAlignment};
+                    EnsureButtonProbeWorkerLocked();
+                    shouldWake=buttonProbeWorker!=null;
+                    if(!shouldWake){buttonProbePendingRequest=null;buttonProbeBusy=false;}
+                } else if(buttonProbeBusy&&nowMs-buttonProbeStartedMs>2000) {
+                    SafeDiagnostic.Transition("taskbar_overlay","accessible_pending_using_fallback");
+                }
             }
-            if(cached!=null&&cached.Hwnd==snap.TaskbarHwnd&&cached.Bar==snap.TaskbarRect&&cached.Centered==snap.CenteredAlignment&&buttonProbeClock.ElapsedMilliseconds-cached.CapturedMs<5000)
+            if(shouldWake)buttonProbeSignal.Set();
+            if(cached!=null&&cached.Hwnd==snap.TaskbarHwnd&&cached.Bar==snap.TaskbarRect&&cached.Centered==snap.CenteredAlignment)
                 ApplyButtonBounds(snap,cached.Buttons,cached.Reserved);
         }
 
@@ -1081,6 +1149,25 @@ namespace AtkBatteryTray {
         }
 
         internal const int CrowdRecoveryHysteresisPx = 24;
+        internal const int MinVerticalLogicalWidth = 18;
+
+        // Clamps vertical taskbar overlay width safely inside narrow bars (e.g. DisplayFusion 48px vertical @ 200% DPI -> <= 23 logical px).
+        internal static int ResolveClampedVerticalLogicalWidth(int requestedLogicalWidth, int taskbarPhysicalWidth, float dpiScale) {
+            float safeScale = (Single.IsNaN(dpiScale) || Single.IsInfinity(dpiScale) || dpiScale < 1f) ? 1f : dpiScale;
+            int minW = MinVerticalLogicalWidth;
+            int req = Math.Max(minW, requestedLogicalWidth);
+            if (taskbarPhysicalWidth <= 0) return req;
+            int maxPhys = Math.Max(16, taskbarPhysicalWidth - 2);
+            int maxLogical = Math.Max(minW, (int)Math.Floor(maxPhys / safeScale));
+            int clamped = Math.Min(req, maxLogical);
+            while (clamped > minW && LayeredSurface.ComputePhysicalSize(new Size(clamped, 1), safeScale).Width > taskbarPhysicalWidth) {
+                clamped--;
+            }
+            if (LayeredSurface.ComputePhysicalSize(new Size(clamped, 1), safeScale).Width > taskbarPhysicalWidth) {
+                clamped = Math.Max(12, (int)Math.Floor(taskbarPhysicalWidth / safeScale));
+            }
+            return clamped;
+        }
 
         internal static TaskbarOverlayPlacement EvaluateFittingItems(
             TaskbarEnvironmentSnapshot snap,
@@ -1116,7 +1203,7 @@ namespace AtkBatteryTray {
                 logicalSize = TaskbarOverlayRenderer.ComputeLogicalSize(fittedItems, showIcons, vertical, taskbarLogicalThickness, layoutMode, style);
                 physicalSize = LayeredSurface.ComputePhysicalSize(logicalSize, safeScale);
                 if (vertical && snap != null && snap.TaskbarRect.Width > 0 && physicalSize.Width > snap.TaskbarRect.Width - 2) {
-                    int clampedLogicalW = Math.Max(26, (int)Math.Floor((snap.TaskbarRect.Width - 2) / safeScale));
+                    int clampedLogicalW = ResolveClampedVerticalLogicalWidth(logicalSize.Width, snap.TaskbarRect.Width, safeScale);
                     logicalSize = new Size(clampedLogicalW, logicalSize.Height);
                     physicalSize = LayeredSurface.ComputePhysicalSize(logicalSize, safeScale);
                 }
@@ -1578,8 +1665,10 @@ namespace AtkBatteryTray {
             if (Single.IsNaN(taskbarLogicalThickness) || Single.IsInfinity(taskbarLogicalThickness) || taskbarLogicalThickness <= 0f) taskbarLogicalThickness = 56f;
             int count = items == null || items.Count == 0 ? 1 : items.Count;
             if (vertical) {
-                int maxAllowed = Math.Max(26, (int)Math.Floor(taskbarLogicalThickness) - 4);
-                int width = Math.Min(64, Math.Max(26, Math.Min(maxAllowed, (int)Math.Floor(Math.Max(26f, taskbarLogicalThickness)) - 6)));
+                int minVerticalW = TaskbarOverlayEvaluator.MinVerticalLogicalWidth;
+                int maxAllowed = Math.Max(minVerticalW, (int)Math.Floor(taskbarLogicalThickness) - 2);
+                int preferred = (int)Math.Floor(taskbarLogicalThickness) - (taskbarLogicalThickness < 32f ? 2 : 6);
+                int width = Math.Min(64, Math.Max(minVerticalW, Math.Min(maxAllowed, preferred)));
                 if (width > maxAllowed) width = maxAllowed;
                 int itemH = showIcons ? 42 : 26;
                 int padY = 6;
@@ -1737,8 +1826,10 @@ namespace AtkBatteryTray {
                 float itemH = showIcons ? 42f : 26f;
                 float gap = 4f;
                 float y = 6f;
-                float fontSize = size.Width < 40f ? 9.5f : (size.Width < 46f ? 10f : 11f);
-                float sideMargin = size.Width < 40f ? 3f : 6f;
+                bool ultraNarrow = size.Width < 28f;
+                float fontSize = ultraNarrow ? 8.2f : (size.Width < 40f ? 9.5f : (size.Width < 46f ? 10f : 11f));
+                float sideMargin = ultraNarrow ? 2f : (size.Width < 40f ? 3f : 6f);
+                float sepMargin = ultraNarrow ? 3f : 7f;
                 string verticalStyle = MicroAnimationEngine.NormalizeStyle(style);
                 for (int i = 0; i < items.Count; i++) {
                     var it = items[i];
@@ -1746,14 +1837,14 @@ namespace AtkBatteryTray {
                     if (it.IsMonitor) {
                         Color monValFg = VisualDesign.HighContrast ? SystemColors.WindowText : (hasCustomFg ? customFg : flatPal.Foreground);
                         Color monLblFg = VisualDesign.HighContrast ? SystemColors.WindowText : (hasCustomFg ? MicroAnimationEngine.WithAlpha(customFg, 0.72f) : flatPal.Muted);
-                        CompactRenderer.DrawLabel(g, it.Name ?? "", new RectangleF(1f, y, Math.Max(1f, size.Width - 2f), 12f), Math.Max(7.2f, fontSize - 2.6f), false, monLblFg, StringAlignment.Center, StringTrimming.None);
+                        CompactRenderer.DrawLabel(g, it.Name ?? "", new RectangleF(1f, y, Math.Max(1f, size.Width - 2f), 12f), Math.Max(6.5f, fontSize - 2.2f), false, monLblFg, StringAlignment.Center, StringTrimming.None);
                         string monText = MonitorValueCompact(it.ValueText);
-                        float monFont = Math.Max(6.2f, Math.Min(fontSize - 0.8f, (size.Width - 4f) / Math.Max(1f, monText.Length) * 1.55f));
+                        float monFont = Math.Max(6.0f, Math.Min(fontSize - 0.6f, (size.Width - 3f) / Math.Max(1f, monText.Length) * 1.55f));
                         CompactRenderer.DrawLabel(g, monText, new RectangleF(1f, y + (showIcons ? 15f : 12f), Math.Max(1f, size.Width - 2f), 14f), monFont, true, monValFg, StringAlignment.Center, StringTrimming.None);
-                        if (i < items.Count - 1 && size.Width > 14f) {
+                        if (i < items.Count - 1 && size.Width > sepMargin * 2f + 2f) {
                             float monSepY = y + itemH + gap / 2f;
                             using (var pen = new Pen(flatPal.Divider, 1f)) {
-                                g.DrawLine(pen, 7f, monSepY, size.Width - 7f, monSepY);
+                                g.DrawLine(pen, sepMargin, monSepY, size.Width - sepMargin, monSepY);
                             }
                         }
                         y += itemH + gap;
@@ -1782,58 +1873,68 @@ namespace AtkBatteryTray {
                         ? SystemColors.WindowText
                         : (showDimmedPercent ? MicroAnimationEngine.WithAlpha(flatPal.Muted, effectiveDark ? 0.48f : 0.42f) : dualBarCol);
                     float gaugePct = (it.Fresh || showDimmedPercent) && it.Percent.HasValue ? Math.Max(0, Math.Min(100, it.Percent.Value)) : 0f;
-                    string pct = !it.Fresh ? (showDimmedPercent ? (it.Percent.Value + "%") : "休眠") : (it.Percent.HasValue ? (it.Percent.Value + "%") : "--");
+                    string pct = !it.Fresh
+                        ? (showDimmedPercent ? (ultraNarrow ? it.Percent.Value.ToString() : (it.Percent.Value + "%")) : (ultraNarrow ? "—" : "休眠"))
+                        : (it.Percent.HasValue ? ((ultraNarrow && it.Percent.Value >= 100) ? "100" : (ultraNarrow ? it.Percent.Value.ToString() : (it.Percent.Value + "%"))) : "--");
 
                     if (verticalStyle == "ring" && !showIcons) {
                         // Numbers only: digits sit inside the ring, with the charging bolt below them.
-                        float ringR = Math.Min(11.5f, (size.Width - 5f) / 2f);
+                        float ringR = Math.Max(5.5f, Math.Min(11.5f, (size.Width - 4f) / 2f));
                         float ringCx = size.Width / 2f;
                         float ringCy = y + itemH / 2f;
                         MicroAnimationEngine.DrawPrecisionRing(g, ringCx, ringCy, ringR, gaugePct, gaugeColor, trackColor, false, 0.0, 0f);
                         string shortPct = !it.Fresh && !showDimmedPercent ? "—" : (it.Percent.HasValue ? it.Percent.Value.ToString() : "--");
-                        float digitShift = charging ? 3f : 0f;
-                        CompactRenderer.DrawTabularLabel(g, shortPct, new RectangleF(ringCx - ringR, ringCy - 7f - digitShift, ringR * 2f, 14f), shortPct.Length >= 3 ? 8.5f : 9.5f, true, fg, StringAlignment.Center, StringTrimming.None);
-                        if (charging) MicroAnimationEngine.DrawFlatBolt(g, ringCx, ringCy + ringR - 5f, 7f, boltCol);
+                        float digitShift = charging ? (ultraNarrow ? 2f : 3f) : 0f;
+                        float ringFont = ultraNarrow ? (shortPct.Length >= 3 ? 6.8f : 7.8f) : (shortPct.Length >= 3 ? 8.5f : 9.5f);
+                        CompactRenderer.DrawTabularLabel(g, shortPct, new RectangleF(ringCx - ringR, ringCy - 7f - digitShift, ringR * 2f, 14f), ringFont, true, fg, StringAlignment.Center, StringTrimming.None);
+                        if (charging) MicroAnimationEngine.DrawFlatBolt(g, ringCx, ringCy + ringR - (ultraNarrow ? 3.5f : 5f), ultraNarrow ? 5.5f : 7f, boltCol);
                     } else {
                         float textTop = y;
                         if (showIcons && verticalStyle == "ring") {
                             float ringCx = size.Width / 2f;
                             float ringCy = y + 11.5f;
-                            MicroAnimationEngine.DrawPrecisionRing(g, ringCx, ringCy, 10f, gaugePct, gaugeColor, trackColor, false, 0.0, 0f);
-                            if (charging) MicroAnimationEngine.DrawFlatBolt(g, ringCx, ringCy, 9f, boltCol);
-                            else CompactRenderer.DrawDeviceIcon(g, it.Id, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF(ringCx - 5.5f, ringCy - 5.5f, 11f, 11f), iconFg, !it.Fresh, true, true);
+                            float iconRingR = Math.Max(5.5f, Math.Min(10f, (size.Width - 4f) / 2f));
+                            MicroAnimationEngine.DrawPrecisionRing(g, ringCx, ringCy, iconRingR, gaugePct, gaugeColor, trackColor, false, 0.0, 0f);
+                            float innerSym = Math.Max(7f, iconRingR * 1.1f);
+                            if (charging) MicroAnimationEngine.DrawFlatBolt(g, ringCx, ringCy, Math.Min(9f, innerSym), boltCol);
+                            else CompactRenderer.DrawDeviceIcon(g, it.Id, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF(ringCx - innerSym / 2f, ringCy - innerSym / 2f, innerSym, innerSym), iconFg, !it.Fresh, true, true);
                             textTop = y + 24f;
                         } else if (showIcons) {
-                            float iconSize = size.Width < 40f ? 11.5f : 13f;
+                            float iconSize = ultraNarrow ? Math.Max(8.5f, Math.Min(11f, size.Width - 8f)) : (size.Width < 40f ? 11.5f : 13f);
                             float iconX = (size.Width - iconSize) / 2f;
                             CompactRenderer.DrawDeviceIcon(g, it.Id, ControlCenterTokens.SymbolForKind(it.Kind), new RectangleF(iconX, y + 2f, iconSize, iconSize), iconFg, !it.Fresh, true);
                             if (charging) {
-                                float boltSize = 7.5f;
-                                float boltX = Math.Min(size.Width - boltSize - 1.5f, iconX + iconSize - 0.5f);
+                                float boltSize = ultraNarrow ? 6f : 7.5f;
+                                float boltX = Math.Min(size.Width - boltSize - 1f, iconX + iconSize - 0.5f);
                                 MicroAnimationEngine.DrawFlatBolt(g, boltX + boltSize / 2f, y + 1f + boltSize / 2f, boltSize, boltCol);
                             }
                             textTop = y + 17f;
                         }
 
-                        float itemFont = (!it.Fresh && !showDimmedPercent) ? Math.Max(8.5f, fontSize - 0.8f) : (pct.Length >= 4 && !showIcons && charging ? Math.Max(8.0f, fontSize - 1.2f) : fontSize);
-                        if (pct.Length >= 4 && size.Width <= 46f) {
+                        float itemFont = (!it.Fresh && !showDimmedPercent) ? Math.Max(7.2f, fontSize - 0.8f) : (pct.Length >= 4 && !showIcons && charging ? Math.Max(7.0f, fontSize - 1.2f) : fontSize);
+                        if (ultraNarrow && pct.Length >= 3) {
+                            itemFont = Math.Min(itemFont, 7.4f);
+                        } else if (pct.Length >= 4 && size.Width <= 46f) {
                             itemFont = (charging && !showIcons) ? Math.Min(itemFont, 9.5f) : Math.Min(itemFont, 10.5f);
                         }
                         if (!showIcons && charging) {
                             // Next to the bolt, narrow bars have room for the digits but not the percent sign.
                             if (size.Width < 32f) pct = pct.TrimEnd('%');
-                            MicroAnimationEngine.DrawFlatBolt(g, 5.5f, textTop + 7.5f, 7.5f, boltCol);
-                            CompactRenderer.DrawTabularLabel(g, pct, new RectangleF(9f, textTop, Math.Max(1f, size.Width - 10f), 16f), itemFont, true, fg, StringAlignment.Center, StringTrimming.None);
+                            float bSz = ultraNarrow ? 5.5f : 7.5f;
+                            float bCx = ultraNarrow ? 3.8f : 5.5f;
+                            float lblX = ultraNarrow ? 6.5f : 9f;
+                            MicroAnimationEngine.DrawFlatBolt(g, bCx, textTop + 7.5f, bSz, boltCol);
+                            CompactRenderer.DrawTabularLabel(g, pct, new RectangleF(lblX, textTop, Math.Max(1f, size.Width - lblX - 1f), 16f), itemFont, true, fg, StringAlignment.Center, StringTrimming.None);
                         } else {
                             CompactRenderer.DrawTabularLabel(g, pct, new RectangleF(1f, textTop, Math.Max(1f, size.Width - 2f), 16f), itemFont, true, fg, StringAlignment.Center, StringTrimming.None);
                         }
 
-                        float gaugeW = Math.Max(14f, size.Width - sideMargin * 2f);
+                        float gaugeW = Math.Max(8f, size.Width - sideMargin * 2f);
                         if (verticalStyle == "matrix") {
                             // Whole-pixel cells with 2px gaps stay crisp at 100% and never overflow narrow bars.
                             float cellW = gaugeW >= 33f ? 3f : 2f;
-                            int ticks = Math.Max(4, Math.Min(10, (int)Math.Floor((gaugeW + 2f) / (cellW + 2f))));
-                            float ticksW = ticks * (cellW + 2f) - 2f;
+                            int ticks = Math.Max(3, Math.Min(10, (int)Math.Floor((gaugeW + 2f) / (cellW + 2f))));
+                            float ticksW = Math.Min(gaugeW, ticks * (cellW + 2f) - 2f);
                             MicroAnimationEngine.DrawPrecisionTicks(g, (float)Math.Round((size.Width - ticksW) / 2f), y + itemH - 6f, ticksW, 4f, gaugePct, ticks, gaugeColor, trackColor, false, 0.0, 0f);
                         } else if (verticalStyle != "ring") {
                             var barRect = new RectangleF(sideMargin, showIcons ? (y + itemH - 5.5f) : (y + itemH - 5f), gaugeW, 2.5f);
@@ -1843,10 +1944,10 @@ namespace AtkBatteryTray {
                         }
                     }
 
-                    if (i < items.Count - 1 && size.Width > 14f) {
+                    if (i < items.Count - 1 && size.Width > sepMargin * 2f + 2f) {
                         float sepY = y + itemH + gap / 2f;
                         using (var pen = new Pen(flatPal.Divider, 1f)) {
-                            g.DrawLine(pen, 7f, sepY, size.Width - 7f, sepY);
+                            g.DrawLine(pen, sepMargin, sepY, size.Width - sepMargin, sepY);
                         }
                     }
                     y += itemH + gap;
@@ -2075,6 +2176,7 @@ namespace AtkBatteryTray {
         const uint SWP_NOSENDCHANGING = 0x0400;
         const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
         const uint EVENT_OBJECT_REORDER = 0x8004;
+        const uint EVENT_OBJECT_LOCATIONCHANGE = 0x800B;
         const int OBJID_WINDOW = 0;
         const uint WINEVENT_OUTOFCONTEXT = 0x0000;
         const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
@@ -2116,6 +2218,7 @@ namespace AtkBatteryTray {
         readonly TrayContext owner;
         readonly LayeredSurface surface = new LayeredSurface();
         readonly System.Windows.Forms.Timer watchTimer = new System.Windows.Forms.Timer { Interval = 400 };
+        readonly System.Windows.Forms.Timer eventRefreshTimer = new System.Windows.Forms.Timer { Interval = 80 };
         readonly System.Windows.Forms.Timer startupVerifyTimer = new System.Windows.Forms.Timer { Interval = 1500 };
         readonly System.Windows.Forms.Timer flyoutSettleTimer = new System.Windows.Forms.Timer { Interval = 25 };
         readonly System.Windows.Forms.Timer fullscreenSettleTimer = new System.Windows.Forms.Timer { Interval = 140 };
@@ -2140,6 +2243,7 @@ namespace AtkBatteryTray {
         readonly WinEventDelegate foregroundHookProc;
         IntPtr foregroundHookHandle;
         IntPtr reorderHookHandle;
+        IntPtr locationHookHandle;
         bool watching;
         long lastImmediateLiftMs = -1;
         readonly System.Diagnostics.Stopwatch animClock = System.Diagnostics.Stopwatch.StartNew();
@@ -2208,6 +2312,10 @@ namespace AtkBatteryTray {
 
             BuildContextMenu();
             watchTimer.Tick += delegate { if (!IsDisposed && !Disposing) EvaluateAndRender(); };
+            eventRefreshTimer.Tick += delegate {
+                eventRefreshTimer.Stop();
+                if (!IsDisposed && !Disposing && !dragging) EvaluateAndRender();
+            };
             startupVerifyTimer.Tick += delegate {
                 if (IsDisposed || Disposing) return;
                 startupVerifyTimer.Stop();
@@ -2321,6 +2429,38 @@ namespace AtkBatteryTray {
         internal void ArmFlyoutExitGraceForTest() { flyoutExitGraceUntilMs = animClock.ElapsedMilliseconds + FlyoutExitGraceMs; }
         internal void ExpireFlyoutExitGraceForTest() { flyoutExitGraceUntilMs = -1; }
         internal int WatchTimerIntervalForTest { get { return watchTimer.Interval; } }
+        internal bool IsWatchTimerRunningForTest { get { return watchTimer.Enabled; } }
+
+        internal static bool ShouldKeepWatchTimerRunning(
+            TaskbarEnvironmentSnapshot snap,
+            bool overlayVisible,
+            bool flyoutOrTaskbarActive,
+            bool inFlyoutExitGrace,
+            bool inFullscreenExitGrace,
+            bool behindTaskbar,
+            int consecutiveBehindTaskbar,
+            bool fullscreenExitPending) {
+            if (flyoutOrTaskbarActive || inFlyoutExitGrace || inFullscreenExitGrace || fullscreenExitPending) return true;
+            if (behindTaskbar || consecutiveBehindTaskbar > 0) return true;
+            if (snap != null && snap.AutoHideEnabled) return true;
+            if (overlayVisible && snap != null && snap.SelfCloaked) return true;
+            return false;
+        }
+
+        void SyncWatchTimer(int desiredIntervalMs, bool keepRunning) {
+            if (watchTimer.Interval != desiredIntervalMs) watchTimer.Interval = desiredIntervalMs;
+            if (keepRunning && watching && !IsDisposed && !Disposing) {
+                if (!watchTimer.Enabled) watchTimer.Start();
+            } else {
+                if (watchTimer.Enabled) watchTimer.Stop();
+            }
+        }
+
+        void ScheduleEventRefresh() {
+            if (IsDisposed || Disposing || dragging || !watching) return;
+            eventRefreshTimer.Stop();
+            eventRefreshTimer.Start();
+        }
 
         protected override bool ShowWithoutActivation { get { return true; } }
 
@@ -2333,6 +2473,8 @@ namespace AtkBatteryTray {
 
         protected override void OnHandleDestroyed(EventArgs e) {
             StopMicroAnimMotion();
+            if (watchTimer.Enabled) watchTimer.Stop();
+            if (eventRefreshTimer.Enabled) eventRefreshTimer.Stop();
             if (startupVerifyTimer.Enabled) startupVerifyTimer.Stop();
             if (flyoutSettleTimer.Enabled) flyoutSettleTimer.Stop();
             if (fullscreenSettleTimer.Enabled) fullscreenSettleTimer.Stop();
@@ -2404,6 +2546,20 @@ namespace AtkBatteryTray {
                     SafeDiagnostic.Transition("taskbar_overlay", "reorder_hook_err:" + ex.GetType().Name);
                 }
             }
+            if (locationHookHandle == IntPtr.Zero) {
+                try {
+                    locationHookHandle = SetWinEventHook(
+                        EVENT_OBJECT_LOCATIONCHANGE,
+                        EVENT_OBJECT_LOCATIONCHANGE,
+                        IntPtr.Zero,
+                        foregroundHookProc,
+                        0,
+                        0,
+                        WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+                } catch (Exception ex) {
+                    SafeDiagnostic.Transition("taskbar_overlay", "location_hook_err:" + ex.GetType().Name);
+                }
+            }
         }
 
         void UninstallForegroundHook() {
@@ -2416,6 +2572,11 @@ namespace AtkBatteryTray {
             reorderHookHandle = IntPtr.Zero;
             if (rh != IntPtr.Zero) {
                 try { UnhookWinEvent(rh); } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "reorder_unhook_err:" + ex.GetType().Name); }
+            }
+            IntPtr lh = locationHookHandle;
+            locationHookHandle = IntPtr.Zero;
+            if (lh != IntPtr.Zero) {
+                try { UnhookWinEvent(lh); } catch (Exception ex) { SafeDiagnostic.Transition("taskbar_overlay", "location_unhook_err:" + ex.GetType().Name); }
             }
         }
 
@@ -2464,6 +2625,12 @@ namespace AtkBatteryTray {
         void HandleForegroundWinEvent(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime) {
             try {
                 if (IsDisposed || Disposing || dragging || !IsHandleCreated) return;
+                if (eventType == EVENT_OBJECT_LOCATIONCHANGE) {
+                    if (idObject != OBJID_WINDOW || hwnd == IntPtr.Zero || hwnd != lastKnownTaskbarHwnd) return;
+                    TaskbarEnvironmentProbe.InvalidateButtonBoundsCache();
+                    ScheduleEventRefresh();
+                    return;
+                }
                 if (eventType == EVENT_OBJECT_REORDER) {
                     if (idObject != OBJID_WINDOW || !overlayVisible) return;
                     if (hwnd != IntPtr.Zero && hwnd != lastKnownTaskbarHwnd) {
@@ -2475,18 +2642,23 @@ namespace AtkBatteryTray {
                     long nowReorderMs = animClock.ElapsedMilliseconds;
                     if (lastReorderLiftMs >= 0 && (nowReorderMs - lastReorderLiftMs) < 25) return;
                     lastReorderLiftMs = nowReorderMs;
+                    TaskbarEnvironmentProbe.InvalidateButtonBoundsCache();
                     if (IsTaskbarAboveSelf()) {
                         TryImmediateLiftAboveTaskbar(true);
                         ArmSettleTimer(FlyoutSettleIntervalsMs);
                     }
+                    ScheduleEventRefresh();
                     return;
                 }
+                TaskbarEnvironmentProbe.InvalidateButtonBoundsCache();
                 if (!overlayVisible) {
                     string st = lastPlacement != null ? lastPlacement.StatusCode : null;
                     if (watching && (st == "fullscreen_hidden" || st == "taskbar_hidden")) {
                         // Exiting fullscreen to a windowed app fires foreground changes while Explorer
                         // restores Shell_TrayWnd asynchronously; coalesce a short settle check instead of ignoring it.
                         ScheduleFullscreenSettle();
+                    } else if (watching) {
+                        ScheduleEventRefresh();
                     }
                     return;
                 }
@@ -2498,11 +2670,13 @@ namespace AtkBatteryTray {
                     // Shell_TrayWnd ahead of our overlay 20-100ms asynchronously (#1815, #3432).
                     if (!IsTaskbarAboveSelf()) {
                         ArmSettleTimer(AppFocusSettleIntervalsMs);
-                        return;
                     }
+                    ScheduleEventRefresh();
+                    return;
                 }
                 TryImmediateLiftAboveTaskbar(true);
                 ArmSettleTimer(FlyoutSettleIntervalsMs);
+                ScheduleEventRefresh();
             } catch (Exception ex) {
                 SafeDiagnostic.Transition("taskbar_overlay", "fg_event_err:" + ex.GetType().Name);
             }
@@ -2530,11 +2704,13 @@ namespace AtkBatteryTray {
             if (m.Msg == WM_DISPLAYCHANGE || m.Msg == WM_SETTINGCHANGE || m.Msg == WM_DPICHANGED || m.Msg == BackdropColorSampler.WmDwmColorizationColorChanged || m.Msg == BackdropColorSampler.WmThemeChanged) {
                 if (!IsDisposed) {
                     if (m.Msg == WM_DISPLAYCHANGE || m.Msg == WM_DPICHANGED) {
+                        TaskbarEnvironmentProbe.InvalidateButtonBoundsCache();
                         recoveryPolicy.ResetForManualRecreate();
                         lastCrowdTier = TaskbarCrowdTier.Normal;
                         fullscreenExitConfirmed = false;
                     }
                     if (m.Msg == WM_SETTINGCHANGE || m.Msg == BackdropColorSampler.WmDwmColorizationColorChanged || m.Msg == BackdropColorSampler.WmThemeChanged) {
+                        TaskbarEnvironmentProbe.InvalidateButtonBoundsCache();
                         Style.InvalidateTheme();
                         BackdropColorSampler.InvalidateTaskbarCache();
                         InvalidateBackdrop();
@@ -2622,7 +2798,7 @@ namespace AtkBatteryTray {
             dpiScale = ComputeEffectiveScale(baseDpi, cfg.ScaleMode, snap, vertical, logicalSize);
             Size physicalSize = LayeredSurface.ComputePhysicalSize(logicalSize, dpiScale);
             if (vertical && snap != null && snap.TaskbarRect.Width > 0 && physicalSize.Width > snap.TaskbarRect.Width - 2) {
-                int clampedLogicalW = Math.Max(26, (int)Math.Floor((snap.TaskbarRect.Width - 2) / Math.Max(1f, dpiScale)));
+                int clampedLogicalW = TaskbarOverlayEvaluator.ResolveClampedVerticalLogicalWidth(logicalSize.Width, snap.TaskbarRect.Width, dpiScale);
                 logicalSize = new Size(clampedLogicalW, logicalSize.Height);
                 physicalSize = LayeredSurface.ComputePhysicalSize(logicalSize, dpiScale);
             }
@@ -2728,11 +2904,12 @@ namespace AtkBatteryTray {
             var unused = Handle;
             InstallForegroundHook();
             EvaluateAndRender();
-            watchTimer.Start();
-            startupVerifyStep = 0;
-            startupVerifyTimer.Stop();
-            startupVerifyTimer.Interval = StartupSettleIntervalsMs[0];
-            startupVerifyTimer.Start();
+            if (useNativeForegroundHook) {
+                startupVerifyStep = 0;
+                startupVerifyTimer.Stop();
+                startupVerifyTimer.Interval = StartupSettleIntervalsMs[0];
+                startupVerifyTimer.Start();
+            }
         }
 
         internal void InvalidateBackdrop() {
@@ -2907,12 +3084,15 @@ namespace AtkBatteryTray {
             lastEffectiveStyle = effectiveStyle;
             if (!placement.CanDisplay) {
                 HideOverlayWindow();
+                bool keepHiddenWatch = ShouldKeepWatchTimerRunning(snap, false, false, false, false, false, 0, false);
+                SyncWatchTimer((snap != null && snap.AutoHideEnabled && snap.AutoHideRevealed) ? 160 : 400, keepHiddenWatch);
                 UpdatePlacement(placement);
                 return;
             }
 
             if (recoveryPolicy.IsPersistentlyDegraded) {
                 HideOverlayWindow();
+                SyncWatchTimer(400, false);
                 if (recoveryPolicy.IsDegradedOccluded) {
                     UpdatePlacement(new TaskbarOverlayPlacement {
                         CanDisplay = false,
@@ -2934,6 +3114,7 @@ namespace AtkBatteryTray {
                 // DWM cloaked the window (e.g. shell/virtual-desktop transition). Do not treat as healthy
                 // or spin recreations; restore tray icon via fail-safe status and force repaint once uncloaked.
                 lastRenderKey = null;
+                SyncWatchTimer(400, true);
                 UpdatePlacement(new TaskbarOverlayPlacement {
                     CanDisplay = false,
                     StatusCode = "dwm_cloaked",
@@ -2984,10 +3165,13 @@ namespace AtkBatteryTray {
             int activeWatchMs = (flyoutOrTaskbarActive || inFlyoutExitGrace)
                 ? 120
                 : ((snap != null && snap.AutoHideEnabled && snap.AutoHideRevealed) ? 160 : 400);
-            if (watchTimer.Interval != activeWatchMs) watchTimer.Interval = activeWatchMs;
             bool inFullscreenExitGrace = IsInFullscreenExitGrace;
             bool autoHideRevealed = snap != null && snap.AutoHideEnabled && snap.AutoHideRevealed;
             bool behindTaskbar = overlayVisible && snap != null && snap.SelfBehindTaskbar;
+            bool keepWatchRunning = ShouldKeepWatchTimerRunning(
+                snap, overlayVisible, flyoutOrTaskbarActive, inFlyoutExitGrace, inFullscreenExitGrace,
+                behindTaskbar, recoveryPolicy.ConsecutiveBehindTaskbar, fullscreenExitPendingSinceMs >= 0);
+            SyncWatchTimer(activeWatchMs, keepWatchRunning);
             bool forceZBounce = recoveringFromCloak;
             bool gentleLiftOnly = false;
             if (behindTaskbar) {
@@ -3194,6 +3378,7 @@ namespace AtkBatteryTray {
             if (recoveringFromFullscreen) {
                 fullscreenExitGraceUntilMs = animClock.ElapsedMilliseconds + FullscreenExitGraceMs;
                 backdropDebouncer.Request(DateTime.UtcNow);
+                SyncWatchTimer(activeWatchMs, true);
                 if (useNativeForegroundHook) {
                     ArmSettleTimer(FullscreenSettleIntervalsMs);
                 }
@@ -3206,6 +3391,7 @@ namespace AtkBatteryTray {
             if (disposing) {
                 UninstallForegroundHook();
                 watchTimer.Stop();
+                eventRefreshTimer.Stop();
                 startupVerifyTimer.Stop();
                 flyoutSettleTimer.Stop();
                 fullscreenSettleTimer.Stop();
@@ -3214,6 +3400,7 @@ namespace AtkBatteryTray {
             base.Dispose(disposing);
             if (disposing) {
                 watchTimer.Dispose();
+                eventRefreshTimer.Dispose();
                 startupVerifyTimer.Dispose();
                 flyoutSettleTimer.Dispose();
                 fullscreenSettleTimer.Dispose();

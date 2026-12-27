@@ -49,6 +49,7 @@ namespace AtkBatteryTray {
         readonly Label statusLabel;
         readonly ThemedButton pickImageBtn;
         readonly ThemedButton addBtn;
+        readonly Font modeBoldFont;
 
         int activeMode; // 0 = hardware quick import, 1 = audio quick import, 2 = manual
         int selectedAudioIndex = -1;
@@ -110,6 +111,7 @@ namespace AtkBatteryTray {
 
             // Mode segments (same surface as dialog Theme.Card to eliminate patchwork bands)
             var segWrap = new Panel { Dock = DockStyle.Fill, Height = 38, Margin = new Padding(0, 0, 0, 8), BackColor = Theme.Card };
+            modeBoldFont = new Font(bodyFont.FontFamily, bodyFont.Size, FontStyle.Bold, bodyFont.Unit);
             modeSegments = new ControlCenterSegments(
                 new[] { "本机硬件快导", "本机音频快导", "手动添加设备" },
                 activeMode,
@@ -119,7 +121,7 @@ namespace AtkBatteryTray {
                 },
                 this.palette,
                 bodyFont,
-                new Font(bodyFont.FontFamily, bodyFont.Size, FontStyle.Bold, bodyFont.Unit),
+                modeBoldFont,
                 this.uiScale);
             modeSegments.Name = "ShowcaseAddModeSegments";
             modeSegments.Location = new Point(0, 2);
@@ -841,6 +843,16 @@ namespace AtkBatteryTray {
             DialogResult = DialogResult.OK;
             Close();
         }
+
+        protected override void Dispose(bool disposing) {
+            try {
+                base.Dispose(disposing);
+            } finally {
+                if (disposing && modeBoldFont != null) {
+                    modeBoldFont.Dispose();
+                }
+            }
+        }
     }
 
     // Non-activating transparent layered preview window that floats smoothly beneath the pointer during card drag-reorder.
@@ -966,12 +978,15 @@ namespace AtkBatteryTray {
         void Present(Point screenPos, byte alpha) {
             if (IsDisposed || !IsHandleCreated || snapshot == null) return;
             IntPtr screen = GetDC(IntPtr.Zero);
+            if (screen == IntPtr.Zero) return;
             IntPtr mem = IntPtr.Zero;
             IntPtr hBmp = IntPtr.Zero;
             IntPtr prev = IntPtr.Zero;
             try {
                 mem = CreateCompatibleDC(screen);
+                if (mem == IntPtr.Zero) return;
                 hBmp = snapshot.GetHbitmap(Color.FromArgb(0));
+                if (hBmp == IntPtr.Zero) return;
                 prev = SelectObject(mem, hBmp);
                 var dst = new NativePoint(screenPos.X, screenPos.Y);
                 var sz = new NativeSize(snapshot.Width, snapshot.Height);
@@ -981,7 +996,7 @@ namespace AtkBatteryTray {
             } catch (Exception ex) {
                 SafeDiagnostic.Transition("drag_preview", "present_err:" + ex.GetType().Name);
             } finally {
-                if (prev != IntPtr.Zero) SelectObject(mem, prev);
+                if (prev != IntPtr.Zero && mem != IntPtr.Zero) SelectObject(mem, prev);
                 if (hBmp != IntPtr.Zero) DeleteObject(hBmp);
                 if (mem != IntPtr.Zero) DeleteDC(mem);
                 if (screen != IntPtr.Zero) ReleaseDC(IntPtr.Zero, screen);
@@ -1002,6 +1017,8 @@ namespace AtkBatteryTray {
         readonly SupporterBadgeInfo badge;
         readonly ThemePalette palette;
         readonly bool dark;
+        Font titleFont;
+        Label titleLabel;
 
         internal ShowcaseInspectorDialog(ShowcaseDeviceEntry entry, string imagePath, string imageFit, SupporterBadgeInfo badge, bool dark, Action openSupportRequested = null)
             : base(dark) {
@@ -1068,15 +1085,16 @@ namespace AtkBatteryTray {
                 BackColor = Theme.Card,
                 Margin = new Padding(4, 0, 4, 8)
             };
-            var titleLbl = new Label {
+            titleFont = new Font(Font.FontFamily, Font.Size + 3f, FontStyle.Bold);
+            titleLabel = new Label {
                 Text = this.entry.Name + (!String.IsNullOrWhiteSpace(this.entry.BadgeTag) ? "  [" + this.entry.BadgeTag.Trim() + "]" : ""),
-                Font = new Font(Font.FontFamily, Font.Size + 3f, FontStyle.Bold),
+                Font = titleFont,
                 ForeColor = this.palette.Foreground,
                 BackColor = Theme.Card,
                 AutoSize = true,
                 Margin = new Padding(0, 0, 0, 4)
             };
-            infoPanel.Controls.Add(titleLbl);
+            infoPanel.Controls.Add(titleLabel);
             string specsLine = !String.IsNullOrWhiteSpace(this.entry.SpecsText) ? this.entry.SpecsText.Trim() : (this.entry.Subtitle ?? "桌面外设收藏");
             infoPanel.Controls.Add(Caption(specsLine, false, true));
             string daysText = this.entry.FormatCompanionDays(DateTime.Now);
@@ -1117,6 +1135,20 @@ namespace AtkBatteryTray {
             Controls.Add(root);
             CancelButton = closeBtn;
             ConfigureLayout(root, buttons, delegate(int w) { return 360; });
+        }
+
+        protected override void Dispose(bool disposing) {
+            if (disposing && titleLabel != null && !titleLabel.IsDisposed) {
+                titleLabel.Font = null;
+            }
+            try {
+                base.Dispose(disposing);
+            } finally {
+                if (disposing && titleFont != null) {
+                    titleFont.Dispose();
+                    titleFont = null;
+                }
+            }
         }
     }
 }
