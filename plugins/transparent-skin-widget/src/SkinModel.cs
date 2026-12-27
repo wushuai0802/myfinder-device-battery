@@ -1585,7 +1585,8 @@ namespace MyFinderSkinWidget {
             if (String.IsNullOrWhiteSpace(texture)) return 0;
             string t = texture.Trim().ToLowerInvariant();
             if (t == "acousticmesh") return 3; // founder exclusive
-            if (t == "carbon" || t == "brushedmetal" || t == "splitflap") return 2; // coffee+
+            if (t == "carbon") return 1; // supporter+ (v2.3 P3: carbon weave ships on the supporter obsidian card)
+            if (t == "brushedmetal" || t == "splitflap") return 2; // coffee+
             return 0; // none, noise, ceramic
         }
 

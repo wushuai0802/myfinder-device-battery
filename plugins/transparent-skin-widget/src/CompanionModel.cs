@@ -93,6 +93,9 @@ namespace MyFinderSkinWidget {
     // Tier decision for a companion form. Derived only from the live in-memory ticket, never from settings.json.
     internal struct CompanionEntitlement {
         internal int VariantRank;
+        // The verified tier itself (0 free, 1 supporter, 2 coffee, 3 founder; a trial previews founder).
+        // Picks v2.3 shell materials and unlocked pixel characters; VariantRank still picks the layout.
+        internal int TierRank;
         internal bool IsTrial;
         internal string TrialBadge;
 
@@ -109,8 +112,10 @@ namespace MyFinderSkinWidget {
                 result.IsTrial = true;
                 result.TrialBadge = badge;
                 result.VariantRank = ranks[ranks.Length - 1];
+                result.TierRank = 3;
                 return result;
             }
+            result.TierRank = Math.Max(0, Math.Min(3, rank));
             for (int i = 0; i < ranks.Length; i++) {
                 if (rank >= ranks[i]) result.VariantRank = ranks[i];
             }

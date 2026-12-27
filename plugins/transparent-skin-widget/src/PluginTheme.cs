@@ -1,23 +1,32 @@
 using System;
 using System.Windows.Forms;
+using MyFinder.SharedUi;
 
 namespace MyFinderSkinWidget {
     // What a window should look like right now. Tone (day or night) is independent of the supporter tier.
     internal struct PluginAppearance {
         internal bool Dark;
         internal bool HighContrast;
+        // One of the six frozen v2.3 theme keys (ThemeTokens6); null reads as the default (nordic).
+        internal string ThemeKey;
 
-        internal PluginAppearance(bool dark, bool highContrast) {
+        internal PluginAppearance(bool dark, bool highContrast) : this(dark, highContrast, null) { }
+
+        internal PluginAppearance(bool dark, bool highContrast, string themeKey) {
             Dark = dark;
             HighContrast = highContrast;
+            ThemeKey = themeKey;
         }
 
         internal static PluginAppearance Night { get { return new PluginAppearance(true, false); } }
         internal static PluginAppearance Day { get { return new PluginAppearance(false, false); } }
         internal CompanionTone Tone { get { return Dark ? CompanionTone.Night : CompanionTone.Day; } }
+        internal string Theme { get { return ThemeTokens6.Normalize(ThemeKey); } }
+        // The resolved token row for this theme and tone (day/night parity comes from the same Dark flag).
+        internal ThemeTokenSet Tokens { get { return ThemeTokens6.Get(Theme, Dark); } }
 
         internal bool SameAs(PluginAppearance other) {
-            return Dark == other.Dark && HighContrast == other.HighContrast;
+            return Dark == other.Dark && HighContrast == other.HighContrast && Theme == other.Theme;
         }
     }
 
@@ -52,7 +61,28 @@ namespace MyFinderSkinWidget {
         internal static PluginAppearance Resolve(PluginSettings settings, ApiSnapshot snapshot, ApiConnectionState connection) {
             bool contrast = SystemInformation.HighContrast
                 || (connection == ApiConnectionState.Connected && snapshot != null && snapshot.VisualPreferences != null && snapshot.VisualPreferences.HighContrast);
-            return new PluginAppearance(ResolveIsDark(settings, snapshot, connection), contrast);
+            return new PluginAppearance(ResolveIsDark(settings, snapshot, connection), contrast, ResolveThemeKey(snapshot, connection));
+        }
+
+        // Which of the six v2.3 themes the main app shows. A connected main app's own report wins (it already
+        // applied its donor gate); otherwise the plugin reads audio-settings.json and, without a verified
+        // in-memory ticket, never lands on a donor theme. Legacy v2.2 keys migrate via ThemeTokens6.
+        internal static string ResolveThemeKey(ApiSnapshot snapshot, ApiConnectionState connection) {
+            bool connected = connection == ApiConnectionState.Connected && snapshot != null;
+            if (connected && snapshot.VisualPreferences != null && !String.IsNullOrEmpty(snapshot.VisualPreferences.ThemeStyle)) {
+                return ThemeTokens6.Normalize(snapshot.VisualPreferences.ThemeStyle);
+            }
+            string stored = OfflineThemeStyleOverrideForTest ?? PluginContextMenu.ResolveMainAppThemeStyle();
+            return ThemeTokens6.ResolveEntitled(stored, connected && HasDonorTicket(snapshot));
+        }
+
+        // Deterministic test seam for the settings-file branch (null in production).
+        internal static string OfflineThemeStyleOverrideForTest;
+
+        static bool HasDonorTicket(ApiSnapshot snapshot) {
+            string tier, badge, memberNo;
+            int rank, remaining;
+            return SkinEntitlementGate.HasValidMemoryTicket(snapshot, DateTime.UtcNow, out tier, out rank, out remaining, out badge, out memberNo);
         }
 
         internal static bool IsAppearanceMessage(int message) {

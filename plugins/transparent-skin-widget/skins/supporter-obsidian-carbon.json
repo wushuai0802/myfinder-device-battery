@@ -61,7 +61,7 @@
     "borderColor": "$border",
     "borderWidth": 1.1,
     "shadowOpacity": 58,
-    "texture": "noise",
+    "texture": "carbon",
     "textureOpacity": 0.09,
     "effect": "hudReticle",
     "prismBorder": false,

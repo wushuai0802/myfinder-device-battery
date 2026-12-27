@@ -8,11 +8,14 @@ using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
 using System.Windows.Forms;
 using Microsoft.Win32;
+using MyFinder.SharedUi;
 
 namespace MyFinderSkinWidget {
     // Fluent-styled theme-aware ContextMenuStrip renderer for the standalone skin widget plugin.
-    // Mirrors MyFinder's main ThemedContextMenu (5 palettes, dark/light/auto sync, large font,
-    // Win11 rounded corners, hairline border, symmetric hover pill, and zero legacy left gutter).
+    // Mirrors MyFinder's main ThemedContextMenu: the six frozen v2.3 themes (ThemeTokens6, legacy v2.2 keys
+    // migrated), dark/light/auto sync, large font, Win11 rounded corners, hairline border, symmetric hover
+    // pill and zero legacy left gutter. Menus opened from WS_EX_NOACTIVATE windows go through
+    // NoActivateMenuHost so they dismiss on outside clicks and stay below a MyDockFinder top bar.
     internal static class PluginContextMenu {
         static readonly PluginMenuRenderer SharedRenderer = new PluginMenuRenderer();
         static readonly object FontGate = new object();
@@ -29,6 +32,8 @@ namespace MyFinderSkinWidget {
         internal static bool? DarkOverrideForTest;
         // Set by the running plugin, so the menu always has the same tone as its windows.
         internal static Func<bool> DarkSource;
+        // Set by the running plugin: the resolved ThemeTokens6 key its windows use (snapshot first, then settings file).
+        internal static Func<string> ThemeKeySource;
         internal static string StyleOverrideForTest;
         internal static string SettingsPathOverrideForTest;
 
@@ -71,8 +76,6 @@ namespace MyFinderSkinWidget {
             internal Color Muted;
             internal Color Selected;
         }
-
-        static Color Rgb(int rgb) { return Color.FromArgb(unchecked((int)0xFF000000) | rgb); }
 
         static void RefreshMainSettingsCache() {
             lock (SettingsGate) {
@@ -140,6 +143,12 @@ namespace MyFinderSkinWidget {
             return IsSystemDark();
         }
 
+        // The raw ThemeStyle from the main app's audio-settings.json (v2.3 six-theme key or a legacy v2.2 key).
+        internal static string ResolveMainAppThemeStyle() {
+            RefreshMainSettingsCache();
+            lock (SettingsGate) return cachedStyle;
+        }
+
         static bool IsSystemDark() {
             try {
                 using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", false)) {
@@ -156,13 +165,33 @@ namespace MyFinderSkinWidget {
 
         static bool ResolveDark(out string styleKey, out bool largeFont) {
             RefreshMainSettingsCache();
+            string fileStyle;
             lock (SettingsGate) {
-                styleKey = !String.IsNullOrEmpty(StyleOverrideForTest) ? StyleOverrideForTest : cachedStyle;
+                fileStyle = cachedStyle;
                 largeFont = cachedLargeFont;
             }
+            var themeSource = ThemeKeySource;
+            styleKey = !String.IsNullOrEmpty(StyleOverrideForTest) ? StyleOverrideForTest : themeSource != null ? themeSource() : fileStyle;
             if (DarkOverrideForTest.HasValue) return DarkOverrideForTest.Value;
             var source = DarkSource;
             return source != null ? source() : ResolveMainAppDark();
+        }
+
+        // Menu colours straight from the frozen S1-Style-Preview-v2 tokens of the active theme and tone.
+        internal static MenuPalette PaletteFor(string themeKey, bool dark) {
+            ThemeTokenSet t = ThemeTokens6.Get(ThemeTokens6.Normalize(themeKey), dark);
+            Color surface = t.OpaqueSurface;
+            Color border = t.Get(ThemeColor.WindowBorder);
+            if (border.A == 0) border = t.Get(ThemeColor.CardBorder);
+            if (border.A == 0) border = t.Get(ThemeColor.Rule);
+            border = ThemeTokens6.Composite(border, surface);
+            // Glass themes carry near-invisible hairlines; a menu over arbitrary windows needs a readable edge.
+            if (ThemeTokens6.ContrastRatio(border, surface) < 1.25) border = ThemeTokens6.Composite(Color.FromArgb(dark ? 70 : 46, t.Ink), surface);
+            Color ink = ThemeTokens6.MeetsAa(t.Ink, surface) ? t.Ink : ThemeTokens6.BestInk(surface, Color.FromArgb(255, 20, 24, 30), Color.FromArgb(255, 245, 247, 250));
+            Color muted = ThemeTokens6.MeetsAaLarge(ThemeTokens6.Composite(t.SubInk, surface), surface) ? ThemeTokens6.Composite(t.SubInk, surface) : ink;
+            Color accent = ThemeTokens6.Composite(t.Accent, surface);
+            if (!ThemeTokens6.MeetsAaLarge(accent, surface)) accent = ink;
+            return new MenuPalette { Card = surface, Border = border, Foreground = ink, Muted = muted, Selected = accent };
         }
 
         internal static MenuPalette ResolvePalette(out bool dark, out bool largeFont) {
@@ -177,30 +206,7 @@ namespace MyFinderSkinWidget {
                     Selected = SystemColors.Highlight
                 };
             }
-            if (styleKey == "graphite") {
-                return dark
-                    ? new MenuPalette { Card = Rgb(0x232323), Border = Rgb(0x363636), Foreground = Rgb(0xF2F2F2), Muted = Rgb(0x9B9B9B), Selected = Rgb(0xE9E9E9) }
-                    : new MenuPalette { Card = Rgb(0xFFFFFF), Border = Rgb(0xEAEAEA), Foreground = Rgb(0x1A1A1A), Muted = Rgb(0x666666), Selected = Rgb(0x1F1F1F) };
-            }
-            if (styleKey == "native") {
-                return dark
-                    ? new MenuPalette { Card = Rgb(0x2B2B2B), Border = Rgb(0x3E3E3E), Foreground = Rgb(0xFFFFFF), Muted = Rgb(0xABABAB), Selected = Rgb(0x0067C0) }
-                    : new MenuPalette { Card = Rgb(0xFFFFFF), Border = Rgb(0xE5E5E5), Foreground = Rgb(0x1A1A1A), Muted = Rgb(0x666666), Selected = Rgb(0x005FB8) };
-            }
-            if (styleKey == "amber") {
-                return dark
-                    ? new MenuPalette { Card = Rgb(0x231F1C), Border = Rgb(0x38322D), Foreground = Rgb(0xF3EFEA), Muted = Rgb(0xA89E95), Selected = Rgb(0xE89150) }
-                    : new MenuPalette { Card = Rgb(0xFFFDFA), Border = Rgb(0xE6DFD5), Foreground = Rgb(0x2A241F), Muted = Rgb(0x6F665C), Selected = Rgb(0xA3521E) };
-            }
-            if (styleKey == "mist") {
-                return dark
-                    ? new MenuPalette { Card = Rgb(0x242B33), Border = Rgb(0x323C47), Foreground = Rgb(0xDDE3EA), Muted = Rgb(0x98A4B3), Selected = Rgb(0x5CC2C4) }
-                    : new MenuPalette { Card = Rgb(0xFAFCFD), Border = Rgb(0xD9E2EC), Foreground = Rgb(0x1E293B), Muted = Rgb(0x5A6A80), Selected = Rgb(0x1F7A7C) };
-            }
-            // Default: ocean
-            return dark
-                ? new MenuPalette { Card = Rgb(0x2C3038), Border = Rgb(0x4B535E), Foreground = Rgb(0xF4F6F8), Muted = Rgb(0xA7B1C1), Selected = Rgb(0x1F6FEB) }
-                : new MenuPalette { Card = Rgb(0xFFFFFF), Border = Rgb(0xDCE2EB), Foreground = Rgb(0x1B2430), Muted = Rgb(0x5F6B7C), Selected = Rgb(0x0865D6) };
+            return PaletteFor(styleKey, dark);
         }
 
         static Font MenuFontFor(bool large) {
@@ -235,6 +241,31 @@ namespace MyFinderSkinWidget {
             menu.HandleCreated -= HandleMenuHandleCreated;
             menu.HandleCreated += HandleMenuHandleCreated;
             SyncMenuTheme(menu);
+        }
+
+        // D2 placement before the menu exists on screen: inside the work area, below the host's reported safe top
+        // inset (MyDockFinder top bar, bar.Bottom + 4 px) and 16 px below a cursor in the top strip.
+        internal static Point ComputeShowPoint(Point cursor, Size menuSize, Rectangle screenBounds, Rectangle workArea, int safeTopInsetPx) {
+            Rectangle? reportedBar = null;
+            int inset = Math.Max(0, Math.Min(NoActivateMenuHost.TopBarMaxHeight, safeTopInsetPx));
+            if (inset > 0) reportedBar = new Rectangle(screenBounds.Left, screenBounds.Top, screenBounds.Width, inset);
+            return NoActivateMenuHost.ComputeSafeTopLevelLocation(new Rectangle(cursor, menuSize), cursor, screenBounds, workArea, reportedBar, true);
+        }
+
+        // Opens a menu for a WS_EX_NOACTIVATE layered window: themed, safely placed, dismissed by an outside click.
+        internal static void ShowFromNoActivate(ContextMenuStrip menu, Point cursor, int safeTopInsetPx) {
+            if (menu == null || menu.IsDisposed || menu.Disposing) return;
+            Point at = cursor;
+            try {
+                SyncMenuTheme(menu);
+                Screen screen = Screen.FromPoint(cursor);
+                if (screen != null && screen.WorkingArea.Width > 0 && screen.WorkingArea.Height > 0) {
+                    at = ComputeShowPoint(cursor, menu.GetPreferredSize(Size.Empty), screen.Bounds, screen.WorkingArea, safeTopInsetPx);
+                }
+            } catch (Exception ex) {
+                Debug.WriteLine("PluginContextMenu.ShowFromNoActivate: " + ex.GetType().Name);
+            }
+            NoActivateMenuHost.ShowFromNoActivateWindow(menu, at);
         }
 
         static void HandleMenuOpening(object sender, System.ComponentModel.CancelEventArgs e) {

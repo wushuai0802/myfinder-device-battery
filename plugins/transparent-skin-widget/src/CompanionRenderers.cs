@@ -8,6 +8,7 @@ using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using MyFinder.SharedUi;
 
 namespace MyFinderSkinWidget {
     internal static class CompanionPaint {
@@ -198,6 +199,117 @@ namespace MyFinderSkinWidget {
                 ChassisCache.Draw(g, size, cache, "clock", 0, look, null, delegate(Graphics cg, SizeF cs) { PaintCeramicChassis(cg, look); });
                 PaintCeramic(g, state, local, look);
             }
+        }
+
+        // v2.3 P4: the tier's photographic chassis (leica / walnut / obsidian) carries the four-flap layout for every
+        // paid tier. Live digits flip on the chassis' own flap faces and the VU reading becomes a linear dial in the
+        // lower window. A null shell is exactly the vector clock above.
+        internal static void Paint(Graphics g, SizeF size, CompanionViewState state, int variantRank, DateTime local, string previousTime, float progress, PluginAppearance look, ChassisCache cache, ShellSpec shell, int tierRank) {
+            if (shell == null) {
+                Paint(g, size, state, variantRank, local, previousTime, progress, look, cache);
+                return;
+            }
+            CompanionPaint.Prepare(g);
+            int? max, average;
+            bool charging;
+            state.GetOnlineLevels(out max, out average, out charging);
+            RectangleF dest = ShellRect(shell);
+            bool lit = max.HasValue;
+            ChassisCache.Draw(g, size, cache, "clock-shell", tierRank, look, shell.Stem, delegate(Graphics cg, SizeF cs) {
+                if (ShellCatalog.Draw(cg, shell, dest, look)) ShellCatalog.DrawBadge(cg, tierRank, dest, 9f);
+                else PaintSplitFlapChassis(cg, look, lit);
+            });
+            PaintShellFace(g, shell, dest, local, previousTime, progress, look, max, average, charging);
+        }
+
+        // Where the shell sits: the wide chassis box, the shell's own aspect, top-aligned (trial clearance stays below).
+        internal static RectangleF ShellRect(ShellSpec shell) {
+            return shell.FitInto(WideBody);
+        }
+
+        // Characters of "HH:mm" -> flap cavity (the colon is part of the chassis art).
+        static readonly int[] ShellFlapOf = { 0, 1, -1, 2, 3 };
+
+        static void PaintShellFace(Graphics g, ShellSpec shell, RectangleF dest, DateTime local, string previousTime, float progress, PluginAppearance look, int? max, int? average, bool charging) {
+            string now = TimeText(local);
+            string prev = previousTime != null && previousTime.Length == now.Length ? previousTime : now;
+            Color ink = look.HighContrast ? (shell.DarkFaces ? Color.White : Color.Black) : CompanionMaterial.C(shell.DarkFaces ? 0xFFF3EBDAu : 0xFF1E1C19u);
+            Color face = CompanionMaterial.C(shell.DarkFaces ? 0xFF25272Cu : 0xFFF1EADBu);
+            for (int i = 0; i < now.Length && i < ShellFlapOf.Length; i++) {
+                int flap = ShellFlapOf[i];
+                if (flap < 0) continue;
+                RectangleF r = shell.Cavity(flap, dest);
+                if (r.Width < 4f || r.Height < 4f) continue;
+                PaintShellFlap(g, r, prev[i], now[i], prev[i] == now[i] ? 1f : progress, ink, face);
+            }
+            PaintShellDial(g, shell.Cavity(ShellCatalog.ClockWindow, dest), look, max, average, charging);
+        }
+
+        // Same half-card mechanics as PaintFlap, but the resting halves are the chassis' own printed flaps:
+        // only the moving half carries an opaque face, so the two digits never overlap.
+        static void PaintShellFlap(Graphics g, RectangleF r, char from, char to, float progress, Color ink, Color face) {
+            PaintShellFlapHalf(g, r, to, true, 1f, ink, null);
+            if (progress >= 1f) {
+                PaintShellFlapHalf(g, r, to, false, 1f, ink, null);
+                return;
+            }
+            PaintShellFlapHalf(g, r, from, false, 1f, ink, null);
+            bool falling = progress < 0.5f;
+            float reach = falling ? 1f - 2f * Math.Max(0f, progress) : 2f * progress - 1f;
+            PaintFlapShadow(g, r, falling, reach);
+            PaintShellFlapHalf(g, r, falling ? from : to, falling, reach, ink, face);
+        }
+
+        static void PaintShellFlapHalf(Graphics g, RectangleF r, char digit, bool top, float scaleY, Color ink, Color? face) {
+            if (scaleY < 0.03f) return;
+            float mid = r.Y + r.Height / 2f;
+            var saved = g.Save();
+            try {
+                g.TranslateTransform(0, mid);
+                g.ScaleTransform(1f, scaleY);
+                g.TranslateTransform(0, -mid);
+                g.SetClip(top ? new RectangleF(r.X - 1, r.Y - 1, r.Width + 2, r.Height / 2f + 1f) : new RectangleF(r.X - 1, mid, r.Width + 2, r.Height / 2f + 1), CombineMode.Intersect);
+                if (face.HasValue) {
+                    using (var card = CompanionMaterial.Round(r, Math.Min(6f, r.Width * 0.1f))) {
+                        CompanionMaterial.Fill(g, card, face.Value);
+                        if (scaleY < 1f) CompanionMaterial.Fill(g, card, top ? Color.FromArgb((int)(150 * (1f - scaleY)), 9, 12, 23) : Color.FromArgb((int)(70 * (1f - scaleY)), 255, 253, 246));
+                    }
+                }
+                CompanionPaint.Text(g, digit.ToString(), "Segoe UI", r.Height * 0.74f, true, ink, new RectangleF(r.X - r.Width * 0.2f, r.Y - r.Height * 0.06f, r.Width * 1.4f, r.Height * 1.1f), StringAlignment.Center);
+            } finally {
+                g.Restore(saved);
+            }
+        }
+
+        // Linear tuning-dial reading of the two VU values (MAX red, AVG ink) across the chassis' lower window.
+        static void PaintShellDial(Graphics g, RectangleF w, PluginAppearance look, int? max, int? average, bool charging) {
+            if (w.Width < 40f || w.Height < 16f) return;
+            Color ink = look.HighContrast ? Color.Black : CompanionMaterial.C(0xFF2A2118u);
+            Color red = look.HighContrast ? Color.Black : CompanionMaterial.C(0xFFB8301Cu);
+            float padX = Math.Max(10f, w.Width * 0.06f);
+            float left = w.X + padX, right = w.Right - padX;
+            float rowH = Math.Max(10f, w.Height * 0.36f);
+            float baseY = w.Bottom - Math.Max(7f, w.Height * 0.24f);
+            for (int i = 0; i <= 20; i++) {
+                bool major = i % 5 == 0;
+                float x = left + (right - left) * i / 20f;
+                using (var pen = new Pen(Color.FromArgb(major ? 210 : 120, ink), major ? 1.1f : 0.7f)) g.DrawLine(pen, x, baseY - (major ? w.Height * 0.2f : w.Height * 0.11f), x, baseY);
+                if (major) CompanionPaint.Text(g, (i * 5).ToString(CultureInfo.InvariantCulture), CompanionPaint.DisplayFont, 6.5f, false, ink, new RectangleF(x - 12f, baseY, 24f, w.Bottom - baseY), StringAlignment.Center);
+            }
+            float textPx = Math.Min(11f, rowH * 0.78f);
+            float half = (right - left) / 2f;
+            CompanionPaint.Text(g, "MAX " + Number(max), CompanionPaint.DisplayFont, textPx, false, red, new RectangleF(left, w.Y + 1f, half, rowH), StringAlignment.Near);
+            CompanionPaint.Text(g, "AVG " + Number(average), CompanionPaint.DisplayFont, textPx, false, ink, new RectangleF(left + half, w.Y + 1f, half - 8f, rowH), StringAlignment.Far);
+            DialPointer(g, left, right, w.Y + 1f + rowH, baseY, average, ink, 1.6f);
+            DialPointer(g, left, right, w.Y + 1f + rowH, baseY, max, red, 1.3f);
+            CompanionMaterial.Jewel(g, w.Right - padX * 0.45f, w.Y + rowH * 0.6f, 2.6f, CompanionMaterial.C(charging ? 0xFF54E28Cu : 0xFFFF5C30u), max.HasValue);
+        }
+
+        static void DialPointer(Graphics g, float left, float right, float top, float bottom, int? value, Color color, float width) {
+            if (!value.HasValue || bottom - top < 3f) return;
+            float x = left + (right - left) * Math.Max(0, Math.Min(100, value.Value)) / 100f;
+            using (var pen = new Pen(color, width)) g.DrawLine(pen, x, top + 2f, x, bottom);
+            using (var head = new SolidBrush(color)) g.FillPolygon(head, new[] { new PointF(x - 3f, top), new PointF(x + 3f, top), new PointF(x, top + 4f) });
         }
 
         // Braun desk clock: pressed ceramic shell, recessed glass lens, engraved scale and a milled channel.
@@ -474,9 +586,14 @@ namespace MyFinderSkinWidget {
         }
 
         internal Bitmap Get(Size logicalSize, float scale, int variantRank, string kind, Bitmap device, string deviceSignature, int rimLevel, PluginAppearance look) {
-            string extra = PedestalRenderer.NormalizeKind(kind) + "|" + (deviceSignature ?? "") + "|" + (variantRank >= 3 ? rimLevel : 0);
+            return Get(logicalSize, scale, variantRank, kind, device, deviceSignature, rimLevel, look, null, 0);
+        }
+
+        internal Bitmap Get(Size logicalSize, float scale, int variantRank, string kind, Bitmap device, string deviceSignature, int rimLevel, PluginAppearance look, ShellSpec shell, int tierRank) {
+            string extra = PedestalRenderer.NormalizeKind(kind) + "|" + (deviceSignature ?? "") + "|" + (variantRank >= 3 ? rimLevel : 0)
+                + "|" + (shell == null ? "" : shell.Stem + "|" + tierRank.ToString(CultureInfo.InvariantCulture));
             return cache.Get(ChassisCache.Key("pedestal", logicalSize, scale, variantRank, look, extra), logicalSize, scale, delegate(Graphics g, SizeF size) {
-                PedestalRenderer.PaintComposite(g, size, variantRank, kind, device, rimLevel, look);
+                PedestalRenderer.PaintComposite(g, size, variantRank, kind, device, rimLevel, look, shell, tierRank);
             });
         }
 
@@ -582,7 +699,26 @@ namespace MyFinderSkinWidget {
 
         // Everything that follows the battery sits in the nameplate pocket, over the cached vitrine.
         internal static void Paint(Graphics g, Bitmap composite, ApiDeviceSnapshot dev, int variantRank, PluginAppearance look) {
+            Paint(g, composite, dev, variantRank, look, null);
+        }
+
+        // With a v2.3 P5 card frame the same nameplate is laid into the frame's lower window (always dark glass).
+        internal static void Paint(Graphics g, Bitmap composite, ApiDeviceSnapshot dev, int variantRank, PluginAppearance look, ShellSpec shell) {
             ChassisCache.Blit(g, composite);
+            if (shell == null) {
+                PaintPlate(g, dev, variantRank, look);
+                return;
+            }
+            RectangleF lower = shell.Cavity(ShellCatalog.PedestalLower, ShellRect(shell));
+            var glass = new PluginAppearance(true, look.HighContrast, look.ThemeKey);
+            ShellCatalog.PaintMapped(g, PocketRect, lower, false, delegate(Graphics mg) { PaintPlate(mg, dev, variantRank, glass); });
+        }
+
+        internal static RectangleF ShellRect(ShellSpec shell) {
+            return shell.FitInto(BodyRect);
+        }
+
+        static void PaintPlate(Graphics g, ApiDeviceSnapshot dev, int variantRank, PluginAppearance look) {
             CompanionPaint.Prepare(g);
             bool founder = variantRank >= 3;
             CompanionPaint.StatusJewel(g, 28f, 189f, 2.8f, dev);
@@ -604,12 +740,18 @@ namespace MyFinderSkinWidget {
         }
 
         internal static void PaintComposite(Graphics g, SizeF size, int variantRank, string kind, Bitmap device, int rimLevel, PluginAppearance look) {
+            PaintComposite(g, size, variantRank, kind, device, rimLevel, look, null, 0);
+        }
+
+        internal static void PaintComposite(Graphics g, SizeF size, int variantRank, string kind, Bitmap device, int rimLevel, PluginAppearance look, ShellSpec shell, int tierRank) {
             CompanionPaint.Prepare(g);
             float cx = size.Width / 2f;
             int rim = Math.Max(0, Math.Min(10, rimLevel));
             bool night = look.Dark;
+            RectangleF frame = shell == null ? RectangleF.Empty : ShellRect(shell);
+            bool framed = shell != null && ShellCatalog.Draw(g, shell, frame, look);
 
-            PaintCasing(g, variantRank, look);
+            if (!framed) PaintCasing(g, variantRank, look);
 
             var foot = device == null ? new DeviceFootprint() : DeviceFootprint.Measure(device);
             bool sample = foot.Bounds.IsEmpty;
@@ -620,6 +762,34 @@ namespace MyFinderSkinWidget {
             }
             bool seated = shown != null && !foot.Bounds.IsEmpty;
 
+            if (framed) {
+                // The vitrine interior is scaled to cover the frame's upper window and clipped to it.
+                RectangleF upper = shell.Cavity(ShellCatalog.PedestalUpper, frame);
+                using (var window = CompanionMaterial.Round(upper, Math.Min(6f, upper.Width * 0.04f))) {
+                    var saved = g.Save();
+                    try {
+                        g.SetClip(window, CombineMode.Intersect);
+                        ShellCatalog.PaintMapped(g, ChamberRect, upper, true, delegate(Graphics mg) {
+                            PaintChamberWindow(mg, cx, variantRank, rim, night, shown, foot, seated, false, false);
+                        });
+                    } finally {
+                        g.Restore(saved);
+                    }
+                }
+                // The stock tag is placed against the real window, so the cover crop never cuts it.
+                if (sample && seated) PaintSampleTag(g, variantRank, night, upper);
+                RectangleF lower = shell.Cavity(ShellCatalog.PedestalLower, frame);
+                ShellCatalog.PaintMapped(g, PocketRect, lower, false, delegate(Graphics mg) { CompanionPaint.MilledTrack(mg, TrackRect, true); });
+                ShellCatalog.DrawBadge(g, tierRank, frame, 7f, true);
+                return;
+            }
+
+            PaintChamberWindow(g, cx, variantRank, rim, night, shown, foot, seated, sample, true);
+            PaintChamberBezel(g, variantRank, rim, night);
+            PaintNameplate(g, variantRank, look);
+        }
+
+        static void PaintChamberWindow(Graphics g, float cx, int variantRank, int rim, bool night, Bitmap shown, DeviceFootprint foot, bool seated, bool sample, bool stroke) {
             using (var chamber = CompanionMaterial.Round(ChamberRect, ChamberRadius)) {
                 var saved = g.Save();
                 try {
@@ -637,14 +807,12 @@ namespace MyFinderSkinWidget {
                     }
                     PaintFrontGlass(g, night);
                     CompanionMaterial.InnerShadow(g, chamber, 0, 3, 8, night ? 0xD9000000u : 0x73202830u);
-                    if (sample && seated) PaintSampleTag(g, variantRank, night);
+                    if (sample && seated) PaintSampleTag(g, variantRank, night, ChamberRect);
                 } finally {
                     g.Restore(saved);
                 }
-                CompanionMaterial.Stroke(g, chamber, night ? 0xCC000000u : 0x73303840u, 0.9f);
+                if (stroke) CompanionMaterial.Stroke(g, chamber, night ? 0xCC000000u : 0x73303840u, 0.9f);
             }
-            PaintChamberBezel(g, variantRank, rim, night);
-            PaintNameplate(g, variantRank, look);
         }
 
         internal static float LidCenterY(int variantRank) { return 134f; }
@@ -783,8 +951,8 @@ namespace MyFinderSkinWidget {
         }
 
         // Discreet stock micro-tag tucked in the clear top-right margin above any device silhouette.
-        static void PaintSampleTag(Graphics g, int variantRank, bool night) {
-            var tag = new RectangleF(ChamberRect.Right - 55f, ChamberRect.Y + 6f, 48f, 15f);
+        static void PaintSampleTag(Graphics g, int variantRank, bool night, RectangleF chamber) {
+            var tag = new RectangleF(chamber.Right - 55f, chamber.Y + 6f, 48f, 15f);
             bool founder = variantRank >= 3;
             CompanionPaint.FillRound(g, tag, 7.5f, CompanionMaterial.C(night ? 0x99101218u : 0xD9FFFFFFu));
             CompanionPaint.StrokeRound(g, tag, 7.5f, CompanionMaterial.C(night ? (founder ? 0x60F5D694u : 0x40FFFFFFu) : (founder ? 0x99B98A48u : 0x59303840u)), 0.8f);
@@ -812,21 +980,59 @@ namespace MyFinderSkinWidget {
         }
     }
 
-    internal enum ConsoleRegion { None, OutputMute, MicMute, Fader }
+    internal enum ConsoleRegion { None, OutputMute, MicMute, Fader, OutputSwitch }
+
+    // Console geometry for one frame: the vector intercom (0) / broadcast desk (2), or the v2.3 P6 five-cavity
+    // shell (always the broadcast family). Painting and hit-testing both read it, so they can never disagree.
+    internal sealed class ConsoleLayout {
+        internal readonly int VariantRank;
+        internal readonly ShellSpec Shell;
+        internal readonly RectangleF ShellRect;
+
+        ConsoleLayout(int variantRank, ShellSpec shell) {
+            Shell = shell;
+            VariantRank = shell != null || variantRank >= 2 ? 2 : 0;
+            if (shell != null) ShellRect = new RectangleF(5f, 4f, 294f, Math.Min(118f, 294f / shell.Aspect));
+        }
+
+        internal static ConsoleLayout For(int variantRank, ShellSpec shell) { return new ConsoleLayout(variantRank, shell); }
+
+        internal bool Wide { get { return VariantRank >= 2; } }
+
+        internal RectangleF Bounds(ConsoleRegion region) {
+            if (Shell == null) return ConsoleRenderer.VectorBounds(region, VariantRank);
+            switch (region) {
+                case ConsoleRegion.MicMute: return Shell.Cavity(ShellCatalog.ConsoleCircle, ShellRect);
+                case ConsoleRegion.OutputMute: return Shell.Cavity(ShellCatalog.ConsoleSpeaker, ShellRect);
+                case ConsoleRegion.OutputSwitch: return Shell.Cavity(ShellCatalog.ConsoleSwitch, ShellRect);
+                case ConsoleRegion.Fader: {
+                    RectangleF slot = Shell.Cavity(ShellCatalog.ConsoleSlot, ShellRect);
+                    return new RectangleF(slot.X, slot.Y + slot.Height / 2f - 16f, slot.Width, 32f);
+                }
+                default: return RectangleF.Empty;
+            }
+        }
+    }
 
     // Shared geometry so painting and hit-testing can never disagree.
     internal static class ConsoleRenderer {
         internal const int DetentStep = 1;
+        internal const string OutputToggleCapability = "output_toggle";
 
         internal static Size Measure(int variantRank) {
             return variantRank >= 2 ? new Size(304, 142) : new Size(232, 72);
         }
 
         internal static RectangleF Bounds(ConsoleRegion region, int variantRank) {
+            return VectorBounds(region, variantRank);
+        }
+
+        internal static RectangleF VectorBounds(ConsoleRegion region, int variantRank) {
             if (variantRank >= 2) {
                 if (region == ConsoleRegion.MicMute) return new RectangleF(20, 20, 84, 84);
                 if (region == ConsoleRegion.OutputMute) return new RectangleF(250, 20, 34, 34);
                 if (region == ConsoleRegion.Fader) return new RectangleF(122, 64, 162, 40);
+                if (region == ConsoleRegion.OutputSwitch) return new RectangleF(196, 17, 50, 20);
             } else {
                 if (region == ConsoleRegion.OutputMute) return new RectangleF(12, 11, 70, 44);
                 if (region == ConsoleRegion.MicMute) return new RectangleF(90, 11, 70, 44);
@@ -835,21 +1041,78 @@ namespace MyFinderSkinWidget {
         }
 
         internal static ConsoleRegion HitTest(PointF p, int variantRank) {
-            ConsoleRegion[] regions = { ConsoleRegion.MicMute, ConsoleRegion.OutputMute, ConsoleRegion.Fader };
+            return HitTest(p, ConsoleLayout.For(variantRank, null), false);
+        }
+
+        internal static ConsoleRegion HitTest(PointF p, ConsoleLayout layout, bool outputSwitch) {
+            ConsoleRegion[] regions = { ConsoleRegion.MicMute, ConsoleRegion.OutputMute, ConsoleRegion.OutputSwitch, ConsoleRegion.Fader };
             for (int i = 0; i < regions.Length; i++) {
-                RectangleF r = Bounds(regions[i], variantRank);
+                if (regions[i] == ConsoleRegion.OutputSwitch && !outputSwitch) continue;
+                RectangleF r = layout.Bounds(regions[i]);
                 if (!r.IsEmpty && r.Contains(p)) return regions[i];
             }
             return ConsoleRegion.None;
         }
 
+        // P6 Mode 2: offered while the host has both a speaker and a headset and speaks the output-switch contract.
+        internal static bool OutputSwitchOffered(ApiSnapshot snapshot) {
+            if (snapshot == null || snapshot.Audio == null) return false;
+            if (!snapshot.Audio.SpeakerAvailable || !snapshot.Audio.HeadsetAvailable) return false;
+            return snapshot.ContractVersion >= 6 || (snapshot.Capabilities != null && Array.IndexOf(snapshot.Capabilities, OutputToggleCapability) >= 0);
+        }
+
+        // Clickable unless a switch is already in flight or the user has revoked audio control.
+        internal static bool OutputSwitchEnabled(ApiSnapshot snapshot) {
+            return OutputSwitchOffered(snapshot) && !snapshot.Audio.SwitchPending && snapshot.AudioControlAuthorized != false;
+        }
+
+        internal static bool IsHeadsetActive(ApiAudioState audio) {
+            return audio != null && String.Equals(audio.ActiveOutput, "headset", StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static string ActiveOutputLabel(ApiAudioState audio) {
+            if (audio == null) return "输出";
+            if (audio.SwitchPending) return "切换中";
+            if (IsHeadsetActive(audio)) return "耳机";
+            return String.Equals(audio.ActiveOutput, "speaker", StringComparison.OrdinalIgnoreCase) ? "扬声器" : "输出";
+        }
+
+        // The battery of the online headset, when the main app reports one.
+        internal static int? HeadsetBattery(ApiSnapshot snapshot) {
+            if (snapshot == null || snapshot.Devices == null) return null;
+            for (int i = 0; i < snapshot.Devices.Count; i++) {
+                var dev = snapshot.Devices[i];
+                if (dev == null || !dev.Online || !dev.Percent.HasValue) continue;
+                if (!String.Equals(dev.Kind, "headset", StringComparison.OrdinalIgnoreCase)) continue;
+                if (String.Equals(dev.Capability, "none", StringComparison.OrdinalIgnoreCase)) continue;
+                return Math.Max(0, Math.Min(100, dev.Percent.Value));
+            }
+            return null;
+        }
+
+        internal static string OutputSwitchCaption(ApiSnapshot snapshot) {
+            ApiAudioState audio = snapshot == null ? null : snapshot.Audio;
+            string label = ActiveOutputLabel(audio);
+            int? battery = audio != null && !audio.SwitchPending && IsHeadsetActive(audio) ? HeadsetBattery(snapshot) : null;
+            return battery.HasValue ? label + " " + battery.Value.ToString(CultureInfo.InvariantCulture) + "%" : label;
+        }
+
         internal static bool TryVolumeAt(float x, int variantRank, out int volume) {
+            return TryVolumeAt(x, ConsoleLayout.For(variantRank, null), out volume);
+        }
+
+        internal static bool TryVolumeAt(float x, ConsoleLayout layout, out int volume) {
             volume = 0;
-            RectangleF r = Bounds(ConsoleRegion.Fader, variantRank);
+            RectangleF r = layout.Bounds(ConsoleRegion.Fader);
             if (r.IsEmpty || r.Width <= 20f) return false;
             float t = SkinAnimationMath.Clamp01((x - r.X - 10f) / (r.Width - 20f));
             volume = Math.Max(0, Math.Min(100, (int)Math.Round(t * 100f / DetentStep) * DetentStep));
             return true;
+        }
+
+        // Saddle centre for a volume: the inverse of TryVolumeAt.
+        internal static float FaderX(RectangleF fader, int volume) {
+            return fader.X + 10f + (fader.Width - 20f) * Math.Max(0, Math.Min(100, volume)) / 100f;
         }
 
         internal static int VolumeAt(float x, int variantRank) {
@@ -869,16 +1132,28 @@ namespace MyFinderSkinWidget {
         }
 
         internal static void Paint(Graphics g, SizeF size, CompanionViewState state, int variantRank, int? previewVolume, ConsoleRegion pressed, bool audioDenied, PluginAppearance look, ChassisCache cache = null) {
+            Paint(g, size, state, ConsoleLayout.For(variantRank, null), previewVolume, pressed, audioDenied, false, false, look, cache);
+        }
+
+        internal static void Paint(Graphics g, SizeF size, CompanionViewState state, ConsoleLayout layout, int? previewVolume, ConsoleRegion pressed, bool audioDenied, bool switchOffered, bool switchEnabled, PluginAppearance look, ChassisCache cache) {
             CompanionPaint.Prepare(g);
-            if (variantRank >= 2) {
+            if (layout.Shell != null) {
+                ShellSpec shell = layout.Shell;
+                RectangleF dest = layout.ShellRect;
+                ChassisCache.Draw(g, size, cache, "console-shell", 2, look, shell.Stem, delegate(Graphics cg, SizeF cs) {
+                    if (!ShellCatalog.Draw(cg, shell, dest, look)) PaintBroadcastChassis(cg, look);
+                });
+                PaintShellDesk(g, layout, state, previewVolume, pressed, switchOffered, switchEnabled, look);
+            } else if (layout.Wide) {
                 ChassisCache.Draw(g, size, cache, "console", 2, look, null, delegate(Graphics cg, SizeF cs) { PaintBroadcastChassis(cg, look); });
-                PaintBroadcast(g, state.Audio, previewVolume, pressed, look);
+                PaintBroadcast(g, state.Audio, previewVolume, pressed, look, switchOffered);
+                if (switchOffered) PaintOutputSwitch(g, VectorBounds(ConsoleRegion.OutputSwitch, 2), state.Snapshot, switchEnabled, pressed == ConsoleRegion.OutputSwitch, look, false);
             } else {
                 ChassisCache.Draw(g, size, cache, "console", 0, look, null, delegate(Graphics cg, SizeF cs) { PaintIntercomChassis(cg, look); });
                 PaintIntercom(g, state.Audio, pressed, look);
             }
             if (!audioDenied) return;
-            RectangleF strip = DeniedStripRect(variantRank);
+            RectangleF strip = DeniedStripRect(layout.VariantRank);
             CompanionPaint.FillRound(g, strip, strip.Height / 2f, CompanionMaterial.C(look.Dark ? 0xFF42341Eu : 0xFFFFF0CEu));
             CompanionPaint.StrokeRound(g, strip, strip.Height / 2f, CompanionMaterial.C(look.Dark ? 0x96E8B868u : 0xFFB98A48u), 1f);
             CompanionPaint.Text(g, DeniedText, CompanionPaint.TextFont, 10f, false, CompanionMaterial.C(look.Dark ? 0xFFFFE2ACu : 0xFF6E4712u), strip, StringAlignment.Center);
@@ -1007,8 +1282,29 @@ namespace MyFinderSkinWidget {
             }
         }
 
-        static void PaintBroadcast(Graphics g, ApiAudioState audio, int? previewVolume, ConsoleRegion pressed, PluginAppearance look) {
+        static int? DisplayVolume(ApiAudioState audio, int? previewVolume) {
+            int? volume = previewVolume.HasValue ? previewVolume : (audio != null ? audio.VolumePercent : null);
+            if (volume.HasValue) volume = Math.Max(0, Math.Min(100, volume.Value));
+            return volume;
+        }
+
+        static void PaintBroadcast(Graphics g, ApiAudioState audio, int? previewVolume, ConsoleRegion pressed, PluginAppearance look, bool switchOffered) {
             bool n = look.Dark;
+            PaintMicDome(g, audio, pressed);
+            Color ink = look.HighContrast ? CompanionPaint.Ink(look) : CompanionMaterial.C(n ? 0xFFECE8DEu : 0xFF24282Eu);
+            Color quiet = CompanionMaterial.C(n ? 0xFF8E9097u : 0xFF656B73u);
+            bool outOk = audio != null && audio.Available;
+            bool outMuted = outOk && audio.OutputMuted == true;
+            int? volume = DisplayVolume(audio, previewVolume);
+            // The title gives way to the Mode 2 output switch when the host offers one.
+            PaintReadout(g, audio, volume, outMuted, ink, quiet, switchOffered ? 74f : 124f);
+            PaintSpeakerKey(g, audio, pressed == ConsoleRegion.OutputMute, n, ink);
+            if (!volume.HasValue) return;
+            PaintFader(g, VectorBounds(ConsoleRegion.Fader, 2), 128f, 81f, volume.Value, outMuted, pressed == ConsoleRegion.Fader, n);
+        }
+
+        // Microphone dome with its live ring, in broadcast-desk coordinates (centre 62, 62).
+        static void PaintMicDome(Graphics g, ApiAudioState audio, ConsoleRegion pressed) {
             bool micOk = audio != null && audio.MicAvailable;
             bool micMuted = micOk && audio.MicMuted == true;
             bool sunk = micMuted || pressed == ConsoleRegion.MicMute;
@@ -1034,15 +1330,16 @@ namespace MyFinderSkinWidget {
             }
             CompanionMaterial.EdgeRing(g, new RectangleF(62f - r + 0.9f, cy - r + 0.9f, r * 2f - 1.8f, r * 2f - 1.8f), r, 90f, 1f, CompanionMaterial.P(0f, 0.35f, 1f), CompanionMaterial.Cs(sunk ? 0x40FFE2CEu : 0xA6FFE2CEu, 0x1AFFE2CE, 0x00FFE2CE));
             MicIcon(g, new RectangleF(48f, cy - 15f, 28f, 28f), Color.FromArgb(micOk ? 255 : 150, 255, 246, 238), micMuted);
+        }
 
-            Color ink = look.HighContrast ? CompanionPaint.Ink(look) : CompanionMaterial.C(n ? 0xFFECE8DEu : 0xFF24282Eu);
-            CompanionPaint.Text(g, !micOk ? "麦克风不可用" : micMuted ? "麦克风已静音" : "麦克风开启", CompanionPaint.TextFont, 11f, true, ink, new RectangleF(120, 18, 124, 20), StringAlignment.Near);
-
-            bool outOk = audio != null && audio.Available;
-            bool outMuted = outOk && audio.OutputMuted == true;
-            int? volume = previewVolume.HasValue ? previewVolume : (audio != null ? audio.VolumePercent : null);
-            if (volume.HasValue) volume = Math.Max(0, Math.Min(100, volume.Value));
-            Color quiet = CompanionMaterial.C(n ? 0xFF8E9097u : 0xFF656B73u);
+        // Mic status line, volume number and the two 16-cell level rows (broadcast-desk coordinates).
+        static void PaintReadout(Graphics g, ApiAudioState audio, int? volume, bool outMuted, Color ink, Color quiet, float titleWidth) {
+            bool micOk = audio != null && audio.MicAvailable;
+            bool micMuted = micOk && audio.MicMuted == true;
+            string title = !micOk ? "麦克风不可用" : micMuted ? "麦克风已静音" : "麦克风开启";
+            var titleRect = new RectangleF(120, 18, titleWidth, 20);
+            if (titleWidth >= 124f) CompanionPaint.Text(g, title, CompanionPaint.TextFont, 11f, true, ink, titleRect, StringAlignment.Near);
+            else CompanionPaint.FitText(g, title, CompanionPaint.TextFont, 11f, 8.5f, true, ink, titleRect, StringAlignment.Near);
             CompanionPaint.Text(g, volume.HasValue ? volume.Value.ToString(CultureInfo.InvariantCulture) : "--", CompanionPaint.DisplayFont, 18f, false, outMuted ? quiet : ink, new RectangleF(118, 38, 44, 23), StringAlignment.Near);
 
             // Both rows show the set volume; this is a level display, not a signal meter.
@@ -1053,8 +1350,12 @@ namespace MyFinderSkinWidget {
                     CompanionPaint.FillRound(g, new RectangleF(164.4f + i * 5f, 44.4f + row * 5.8f, 4f, 4.4f), 0.9f, CompanionMaterial.C(cell));
                 }
             }
+        }
 
-            bool speakerDown = pressed == ConsoleRegion.OutputMute;
+        // The latching speaker key (broadcast-desk coordinates, well at 250, 20, 34 x 34).
+        static void PaintSpeakerKey(Graphics g, ApiAudioState audio, bool speakerDown, bool n, Color ink) {
+            bool outOk = audio != null && audio.Available;
+            bool outMuted = outOk && audio.OutputMuted == true;
             var cap = new RectangleF(252.6f, 22f + (speakerDown ? 2f : outMuted ? 1.4f : 0f), 28.8f, 28.8f);
             if (!speakerDown) for (int k = 3; k >= 1; k--) CompanionPaint.FillRound(g, new RectangleF(cap.X - k * 0.4f, cap.Y + k * 0.9f, cap.Width + k * 0.8f, cap.Height), 7.5f, CompanionMaterial.C(n ? 0x40000000u : 0x1F1A1E24u));
             using (var key = CompanionMaterial.Round(cap, 7f)) {
@@ -1063,14 +1364,76 @@ namespace MyFinderSkinWidget {
                 CompanionMaterial.Stroke(g, key, 0x66000000, 0.7f);
             }
             SpeakerIcon(g, new RectangleF(cap.X + 5.4f, cap.Y + 5.4f, 18f, 18f), Color.FromArgb(outOk ? 255 : 110, outMuted ? CompanionMaterial.C(0xFFFFF9F4) : ink), outMuted);
+        }
 
-            if (!volume.HasValue) return;
-            float vx = 132f + 142f * volume.Value / 100f;
-            using (var fill = CompanionMaterial.Round(new RectangleF(128f, 79.2f, Math.Max(4f, vx - 128f), 3.6f), 1.8f)) {
+        // Lit travel from the slot's left end to the saddle, then the milled saddle on the track line.
+        static void PaintFader(Graphics g, RectangleF fader, float slotLeft, float trackY, int volume, bool outMuted, bool held, bool n) {
+            float vx = FaderX(fader, volume);
+            using (var fill = CompanionMaterial.Round(new RectangleF(slotLeft, trackY - 1.8f, Math.Max(4f, vx - slotLeft), 3.6f), 1.8f)) {
                 CompanionMaterial.FillStops(g, fill, 0f, CompanionMaterial.P(0f, 0.75f, 1f), outMuted ? CompanionMaterial.Cs(0xFF6A6D74, 0xFF7A7D84, 0xFF7A7D84)
                     : n ? CompanionMaterial.Cs(0xFFB6945A, 0xFFE4C88E, 0xFFF5E9CE) : CompanionMaterial.Cs(0xFFB5371D, 0xFFD64527, 0xFFEE6A4A));
             }
-            PaintSaddle(g, vx, 81f, n, outMuted, pressed == ConsoleRegion.Fader);
+            PaintSaddle(g, vx, trackY, n, outMuted, held);
+        }
+
+        // Canonical broadcast-desk groups that the v2.3 shell cavities receive.
+        static readonly RectangleF MicGroup = new RectangleF(24f, 23f, 76f, 76f);
+        static readonly RectangleF ReadoutGroup = new RectangleF(116f, 15f, 132f, 44f);
+        static readonly RectangleF SpeakerGroup = new RectangleF(250f, 20f, 34f, 34f);
+
+        // v2.3 P6: the live controls are laid into the shell's five cavities (dark glass in every material).
+        static void PaintShellDesk(Graphics g, ConsoleLayout layout, CompanionViewState state, int? previewVolume, ConsoleRegion pressed, bool switchOffered, bool switchEnabled, PluginAppearance look) {
+            ApiAudioState audio = state.Audio;
+            bool n = look.Dark;
+            Color lcdInk = look.HighContrast ? Color.White : CompanionMaterial.C(0xFFECE8DEu);
+            Color lcdQuiet = look.HighContrast ? Color.White : CompanionMaterial.C(0xFF8E9097u);
+            Color capInk = look.HighContrast ? CompanionPaint.Ink(look) : CompanionMaterial.C(n ? 0xFFECE8DEu : 0xFF24282Eu);
+            bool outMuted = audio != null && audio.Available && audio.OutputMuted == true;
+            int? volume = DisplayVolume(audio, previewVolume);
+            RectangleF circle = layout.Bounds(ConsoleRegion.MicMute);
+            ShellCatalog.PaintMapped(g, MicGroup, RectangleF.Inflate(circle, -circle.Width * 0.03f, -circle.Height * 0.03f), false, delegate(Graphics mg) { PaintMicDome(mg, audio, pressed); });
+            RectangleF display = layout.Shell.Cavity(ShellCatalog.ConsoleDisplay, layout.ShellRect);
+            ShellCatalog.PaintMapped(g, ReadoutGroup, RectangleF.Inflate(display, -3f, -2f), false, delegate(Graphics mg) { PaintReadout(mg, audio, volume, outMuted, lcdInk, lcdQuiet, 124f); });
+            ShellCatalog.PaintMapped(g, SpeakerGroup, layout.Bounds(ConsoleRegion.OutputMute), false, delegate(Graphics mg) { PaintSpeakerKey(mg, audio, pressed == ConsoleRegion.OutputMute, n, capInk); });
+            if (switchOffered) PaintOutputSwitch(g, layout.Bounds(ConsoleRegion.OutputSwitch), state.Snapshot, switchEnabled, pressed == ConsoleRegion.OutputSwitch, look, true);
+            if (!volume.HasValue) return;
+            RectangleF slot = layout.Shell.Cavity(ShellCatalog.ConsoleSlot, layout.ShellRect);
+            PaintFader(g, layout.Bounds(ConsoleRegion.Fader), slot.X + 2f, slot.Y + slot.Height / 2f, volume.Value, outMuted, pressed == ConsoleRegion.Fader, n);
+        }
+
+        // P6 Mode 2 output switch: active output glyph plus its name (and the headset battery when known).
+        static void PaintOutputSwitch(Graphics g, RectangleF r, ApiSnapshot snapshot, bool enabled, bool down, PluginAppearance look, bool inCavity) {
+            if (r.Width < 8f || r.Height < 8f || snapshot == null || snapshot.Audio == null) return;
+            bool n = look.Dark;
+            ApiAudioState audio = snapshot.Audio;
+            RectangleF cap = inCavity ? RectangleF.Inflate(r, -r.Width * 0.1f, -r.Height * 0.1f) : r;
+            if (down) cap.Offset(0f, 1.2f);
+            float radius = inCavity ? Math.Min(cap.Width, cap.Height) * 0.2f : cap.Height / 2f;
+            if (!down) CompanionPaint.FillRound(g, new RectangleF(cap.X - 0.4f, cap.Y + 1f, cap.Width + 0.8f, cap.Height), radius + 0.4f, CompanionMaterial.C(n ? 0x40000000u : 0x1F1A1E24u));
+            using (var path = CompanionMaterial.Round(cap, radius)) {
+                CompanionMaterial.FillStops(g, path, 90f, CompanionMaterial.P(0f, 0.08f, 1f), n ? CompanionMaterial.Cs(0xFF5A5D64, 0xFF44474D, 0xFF2C2E33) : CompanionMaterial.Cs(0xFFFFFFFF, 0xFFF6F7F8, 0xFFD8DBDF));
+                CompanionMaterial.Stroke(g, path, 0x66000000, 0.7f);
+                if (look.HighContrast) CompanionMaterial.Stroke(g, path, n ? 0xFFFFFFFFu : 0xFF000000u, 1.2f);
+            }
+            Color ink = look.HighContrast ? CompanionPaint.Ink(look) : CompanionMaterial.C(n ? 0xFFECE8DEu : 0xFF24282Eu);
+            if (!enabled) ink = Color.FromArgb(120, ink);
+            string icon = IsHeadsetActive(audio) ? "headset" : "speaker";
+            string caption = OutputSwitchCaption(snapshot);
+            RectangleF iconRect, textRect;
+            float textPx;
+            if (inCavity) {
+                float side = Math.Min(cap.Width * 0.52f, cap.Height * 0.48f);
+                iconRect = new RectangleF(cap.X + (cap.Width - side) / 2f, cap.Y + cap.Height * 0.1f, side, side);
+                textRect = new RectangleF(cap.X + 1f, iconRect.Bottom, cap.Width - 2f, Math.Max(6f, cap.Bottom - iconRect.Bottom - 1f));
+                textPx = Math.Max(6.5f, Math.Min(9f, cap.Height * 0.24f));
+            } else {
+                float side = cap.Height - 6f;
+                iconRect = new RectangleF(cap.X + 5f, cap.Y + 3f, side, side);
+                textRect = new RectangleF(iconRect.Right + 1f, cap.Y, cap.Right - iconRect.Right - 4f, cap.Height);
+                textPx = 8.5f;
+            }
+            if (!VectorIconRegistry.Draw(g, icon, iconRect, ink, IconRenderMode.Duotone)) SpeakerIcon(g, iconRect, ink, false);
+            CompanionPaint.FitText(g, caption, CompanionPaint.TextFont, textPx, 5.5f, false, ink, textRect, StringAlignment.Center);
         }
 
         // Milled fader cap with a concave grip: the hard break in the middle is the bottom of the saddle.
@@ -1162,8 +1525,63 @@ namespace MyFinderSkinWidget {
 
         internal static void Paint(Graphics g, SizeF size, CompanionViewState state, int variantRank, int character) { Paint(g, size, state, variantRank, character, PluginAppearance.Night, null); }
 
-        // Housings end at y = 143, above the trial watermark. Glass and light always sit under the sprite, never over it.
         internal static void Paint(Graphics g, SizeF size, CompanionViewState state, int variantRank, int character, PluginAppearance look, ChassisCache cache = null) {
+            Paint(g, size, state, variantRank, character, look, cache, 0, false);
+        }
+
+        // v2.3 P7 baked voxel sheets: 6 states (columns) x 4 frames (rows) of 64 x 64.
+        internal const int SheetCell = 64;
+        internal const int SheetStates = 6;
+        internal const int SheetFrames = 4;
+
+        // The character's sheet from assets/ui-v2, or null (vector sprites are drawn instead).
+        internal static Image Sheet(int character) {
+            Image sheet = UiV2Assets.TryGet(ShellCatalog.PetSheetStem(character));
+            if (sheet == null || sheet.Width < SheetCell * SheetStates || sheet.Height < SheetCell * SheetFrames) return null;
+            return sheet;
+        }
+
+        // Sheet columns: 0 idle, 1 happy, 2 charging (cyan rim), 3 low battery (red rim), 4 asleep, 5 hover/click reaction.
+        internal static int SheetColumn(PixelMood mood, bool reacting) {
+            if (reacting) return 5;
+            switch (mood) {
+                case PixelMood.Happy: return 1;
+                case PixelMood.Charging: return 2;
+                case PixelMood.Sleepy: return 3;
+                case PixelMood.Asleep: return 4;
+                default: return 0;
+            }
+        }
+
+        // Whole-number zoom of a 64 px cell, so every voxel stays a crisp square block.
+        internal static int SheetZoom(float dpiScale) {
+            return Math.Max(1, (int)Math.Floor(dpiScale + 0.5f));
+        }
+
+        // Draws one sheet cell on whole device pixels with nearest-neighbour sampling. Returns the device rectangle.
+        internal static Rectangle BlitSheet(Graphics g, Image sheet, int column, int frame, float centerY) {
+            float dpi;
+            using (Matrix m = g.Transform) dpi = m.Elements[0];
+            int zoom = SheetZoom(dpi), side = SheetCell * zoom;
+            int x = (int)Math.Round((LogicalSize.Width * dpi - side) / 2f), y = (int)Math.Round(centerY * dpi - side / 2f);
+            var target = new Rectangle(x, y, side, side);
+            int col = Math.Max(0, Math.Min(SheetStates - 1, column)), row = Math.Max(0, Math.Min(SheetFrames - 1, frame));
+            var saved = g.Save();
+            try {
+                g.ResetTransform();
+                g.SmoothingMode = SmoothingMode.None;
+                g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                g.PixelOffsetMode = PixelOffsetMode.Half;
+                g.DrawImage(sheet, target, col * SheetCell, row * SheetCell, SheetCell, SheetCell, GraphicsUnit.Pixel);
+            } finally {
+                g.Restore(saved);
+            }
+            return target;
+        }
+
+        // Housings end at y = 143, above the trial watermark. Glass and light always sit under the sprite, never over it.
+        // frame/reacting only matter while an event-driven animation runs; at rest frame 0 of the mood column is shown.
+        internal static void Paint(Graphics g, SizeF size, CompanionViewState state, int variantRank, int character, PluginAppearance look, ChassisCache cache, int frame, bool reacting) {
             CompanionPaint.Prepare(g);
             PixelMood mood = ResolveMood(state);
             var dev = state.Connected ? state.Primary : null;
@@ -1176,22 +1594,38 @@ namespace MyFinderSkinWidget {
                 else if (variantRank == 1) PaintHandheld(cg, look);
                 else PaintKeycapStand(cg, look);
             });
-            using (Bitmap sprite = BuildSprite(variantRank, character, mood, percent, look)) {
+            Image sheet = Sheet(character);
+            int column = SheetColumn(mood, reacting);
+            using (Bitmap sprite = sheet == null ? BuildSprite(variantRank, character, mood, percent, look) : null) {
                 if (variantRank == 1) {
-                    PaintLcd(g, sprite, charging);
+                    if (sheet != null) PaintLcdSheet(g, sheet, column, frame, charging);
+                    else PaintLcd(g, sprite, charging);
                     CompanionMaterial.Jewel(g, 16.5f, 46f, 1.9f, charging ? CompanionPaint.LevelGood : CompanionMaterial.C(0xFFFF3B30), mood != PixelMood.Asleep);
                     CompanionPaint.FitText(g, text, CompanionPaint.TextFont, 10f, 8f, true, MoodInk(mood, look, n ? 0xFFE4E5EAu : 0xFF33353Fu), new RectangleF(8, 102.5f, 112, 16), StringAlignment.Center);
                 } else if (variantRank >= 3) {
                     if (charging) CompanionMaterial.Haze(g, 64, 58, 48, 42, CompanionMaterial.C(n ? 0x96FFD65Cu : 0xB4FFE08Au));
-                    BlitSprite(g, sprite, 58f, 1f, 0);
+                    if (sheet != null) BlitSheet(g, sheet, column, frame, 58f);
+                    else BlitSprite(g, sprite, 58f, 1f, 0);
                     CompanionPaint.StatusJewel(g, 21.5f, 125.5f, 2.2f, dev);
                     CompanionPaint.FitText(g, text, CompanionPaint.TextFont, 10.5f, 8f, true, MoodInk(mood, look, n ? 0xFFF5DDA8u : 0xFF2B2E33u), new RectangleF(26, 115, 88, 21), StringAlignment.Center);
                 } else {
                     if (charging) CompanionMaterial.Haze(g, 64, 66, 54, 46, CompanionMaterial.C(n ? 0x82FFFFFFu : 0x6E45C48Au));
-                    BlitSprite(g, sprite, 69f, 1f, 0);
+                    if (sheet != null) BlitSheet(g, sheet, column, frame, 69f);
+                    else BlitSprite(g, sprite, 69f, 1f, 0);
                     CompanionPaint.StatusJewel(g, 20f, 130.5f, 2.2f, dev);
                     CompanionPaint.FitText(g, text, CompanionPaint.TextFont, 10.5f, 8f, true, MoodInk(mood, look, n ? 0xFFECEEF2u : 0xFF2A2E35u), new RectangleF(24, 120.5f, 94, 20), StringAlignment.Center);
                 }
+            }
+        }
+
+        static void PaintLcdSheet(Graphics g, Image sheet, int column, int frame, bool charging) {
+            var saved = g.Save();
+            try {
+                g.SetClip(Lcd, CombineMode.Intersect);
+                if (charging) CompanionMaterial.Haze(g, 64, 54.5f, 46, 46, CompanionMaterial.C(0x96E0F880));
+                BlitSheet(g, sheet, column, frame, 54.5f);
+            } finally {
+                g.Restore(saved);
             }
         }
 

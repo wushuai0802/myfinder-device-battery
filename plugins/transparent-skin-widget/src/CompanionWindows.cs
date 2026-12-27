@@ -210,6 +210,9 @@ namespace MyFinderSkinWidget {
 
         internal abstract Size Measure(int variantRank);
         protected abstract void PaintContent(Graphics g, SizeF size);
+        // The layout family actually drawn. Usually the entitled variant; forms whose v2.3 shell carries the
+        // richer layout for every paid tier (P4 clock, P6 console) widen it while that shell is available.
+        internal virtual int LayoutRank { get { return Entitlement.VariantRank; } }
         // Clicks stay enabled under click-through for forms whose whole purpose is to be clicked.
         protected virtual bool AlwaysInteractive { get { return false; } }
         protected virtual bool BeginPress(PointF logical) { return false; }
@@ -324,7 +327,7 @@ namespace MyFinderSkinWidget {
         }
 
         internal Bitmap RenderPreview(float scale) {
-            return DibLayeredSurface.RenderToBitmap(Measure(Entitlement.VariantRank), scale, PaintAll);
+            return DibLayeredSurface.RenderToBitmap(Measure(LayoutRank), scale, PaintAll);
         }
 
         void PaintAll(Graphics g, SizeF size) {
@@ -334,7 +337,7 @@ namespace MyFinderSkinWidget {
 
         protected void RenderNow() {
             if (!Active || !IsHandleCreated) return;
-            Size logical = Measure(Entitlement.VariantRank);
+            Size logical = Measure(LayoutRank);
             Screen screen = ResolveScreen();
             Rectangle area = screen.WorkingArea;
             DpiScale = NativeDpi.ScaleAt(dragging ? dragLocation : new Point(area.Left + area.Width / 2, area.Top + area.Height / 2));
@@ -377,7 +380,7 @@ namespace MyFinderSkinWidget {
         protected override void OnMouseDown(MouseEventArgs e) {
             base.OnMouseDown(e);
             if (e.Button == MouseButtons.Right && menu != null) {
-                menu.Show(Cursor.Position);
+                PluginContextMenu.ShowFromNoActivate(menu, Cursor.Position, State.Snapshot != null ? State.Snapshot.SafeTopInsetPx : 0);
                 return;
             }
             if (e.Button != MouseButtons.Left) return;
@@ -487,6 +490,14 @@ namespace MyFinderSkinWidget {
         internal bool IsMinuteWakeArmed { get { return minuteTimer.Enabled; } }
         internal override int ActiveTimerCount { get { return base.ActiveTimerCount + (minuteTimer.Enabled ? 1 : 0) + (flipTimer.Enabled ? 1 : 0); } }
         internal override Size Measure(int variantRank) { return FlipClockRenderer.Measure(variantRank); }
+        // The v2.3 P4 chassis (leica / walnut / obsidian) for the verified tier, or null for the vector clock.
+        internal ShellSpec Shell { get { return shell; } }
+        internal override int LayoutRank { get { return shell != null ? 2 : Entitlement.VariantRank; } }
+        ShellSpec shell;
+
+        protected override void OnEntitlementOrStateRefreshed() {
+            shell = ShellCatalog.Available(ShellCatalog.ClockFor(Entitlement.TierRank));
+        }
 
         internal static int MillisecondsToNextMinute(DateTime now) {
             return Math.Max(1, 60000 - now.Second * 1000 - now.Millisecond + 15);
@@ -507,12 +518,12 @@ namespace MyFinderSkinWidget {
             }
             DateTime local = UtcNow().ToLocalTime();
             string now = FlipClockRenderer.TimeText(local);
-            if (shownTime != null && shownTime != now && Entitlement.VariantRank >= 2 && State.MicroAnimations) {
+            if (shownTime != null && shownTime != now && LayoutRank >= 2 && State.MicroAnimations) {
                 previousTime = shownTime;
                 flipClock.Restart();
                 flipTimer.Start();
             }
-            if (Entitlement.VariantRank < 2 && flipTimer.Enabled) StopFlip();
+            if (LayoutRank < 2 && flipTimer.Enabled) StopFlip();
             shownTime = now;
             minuteTimer.Stop();
             minuteTimer.Interval = MillisecondsToNextMinute(local);
@@ -521,7 +532,7 @@ namespace MyFinderSkinWidget {
 
         protected override void PaintContent(Graphics g, SizeF size) {
             float progress = flipTimer.Enabled ? SkinAnimationMath.EaseInOutSine(SkinAnimationMath.Clamp01(flipClock.ElapsedMilliseconds / (float)FlipMilliseconds)) : 1f;
-            FlipClockRenderer.Paint(g, size, State, Entitlement.VariantRank, UtcNow().ToLocalTime(), previousTime, progress, Look, Chassis);
+            FlipClockRenderer.Paint(g, size, State, LayoutRank, UtcNow().ToLocalTime(), previousTime, progress, Look, Chassis, shell, Entitlement.TierRank);
         }
 
         protected override void Dispose(bool disposing) {
@@ -543,6 +554,13 @@ namespace MyFinderSkinWidget {
         internal int CompositeBuilds { get { return cache.BuildCount; } }
         internal string ImageSignature { get { return imageSignature; } }
         internal override Size Measure(int variantRank) { return PedestalRenderer.LogicalSize; }
+        // The v2.3 P5 card frame (titanium / walnut / obsidian) for the verified tier, or null for the vector vitrine.
+        internal ShellSpec Shell { get { return shell; } }
+        ShellSpec shell;
+
+        protected override void OnEntitlementOrStateRefreshed() {
+            shell = ShellCatalog.Available(ShellCatalog.PedestalFor(Entitlement.TierRank));
+        }
 
         // Takes ownership of the bitmap; null falls back to the embedded studio render.
         internal void SetDeviceImage(Bitmap image, string signature) {
@@ -556,8 +574,8 @@ namespace MyFinderSkinWidget {
             float scale;
             using (var m = g.Transform) scale = m.Elements[0];
             var dev = State.Connected ? State.Primary : null;
-            Bitmap art = cache.Get(PedestalRenderer.LogicalSize, scale, Entitlement.VariantRank, dev == null ? null : dev.Kind, deviceImage, imageSignature, PedestalRenderer.RimLevel(State.Audio), Look);
-            PedestalRenderer.Paint(g, art, dev, Entitlement.VariantRank, Look);
+            Bitmap art = cache.Get(PedestalRenderer.LogicalSize, scale, Entitlement.VariantRank, dev == null ? null : dev.Kind, deviceImage, imageSignature, PedestalRenderer.RimLevel(State.Audio), Look, shell, Entitlement.TierRank);
+            PedestalRenderer.Paint(g, art, dev, Entitlement.VariantRank, Look, shell);
         }
 
         protected override void Dispose(bool disposing) {
@@ -575,6 +593,7 @@ namespace MyFinderSkinWidget {
         int? previewVolume;
         long previewRevision;
         bool audioDenied;
+        ConsoleLayout layout = ConsoleLayout.For(0, null);
 
         internal event Action<string, int?> ActionRequested;
 
@@ -583,6 +602,12 @@ namespace MyFinderSkinWidget {
         protected override bool AlwaysInteractive { get { return true; } }
         internal int? PreviewVolume { get { return previewVolume; } }
         internal bool ShowsAudioDenied { get { return audioDenied && State.Connected; } }
+        // Geometry shared by painting and hit-testing: the vector desk or the v2.3 P6 five-cavity shell.
+        internal ConsoleLayout DeskLayout { get { return layout; } }
+        internal override int LayoutRank { get { return layout.VariantRank; } }
+        // Mode 2 (broadcast desk) output switch: shown when the host can switch between two present outputs.
+        internal bool OutputSwitchOffered { get { return layout.Wide && State.Connected && ConsoleRenderer.OutputSwitchOffered(State.Snapshot); } }
+        internal bool OutputSwitchEnabled { get { return OutputSwitchOffered && ConsoleRenderer.OutputSwitchEnabled(State.Snapshot); } }
 
         // Whether the main app withholds the audio-control grant; the panel then says why clicks have no effect.
         internal void SetAudioDenied(bool denied) {
@@ -592,16 +617,19 @@ namespace MyFinderSkinWidget {
         }
         internal override Size Measure(int variantRank) { return ConsoleRenderer.Measure(variantRank); }
 
+        ConsoleRegion HitAt(PointF logical) { return ConsoleRenderer.HitTest(logical, layout, OutputSwitchOffered); }
+
         protected override bool BeginPress(PointF logical) {
             if (!State.Connected || State.Audio == null) return false;
-            ConsoleRegion hit = ConsoleRenderer.HitTest(logical, Entitlement.VariantRank);
+            ConsoleRegion hit = HitAt(logical);
             if (hit == ConsoleRegion.None) return false;
             if (hit == ConsoleRegion.OutputMute && !State.Audio.Available) return false;
             if (hit == ConsoleRegion.MicMute && !State.Audio.MicAvailable) return false;
+            if (hit == ConsoleRegion.OutputSwitch && !OutputSwitchEnabled) return false;
             if (hit == ConsoleRegion.Fader) {
                 int initialVol;
                 if (!State.Audio.Available || !State.Audio.VolumePercent.HasValue
-                    || !ConsoleRenderer.TryVolumeAt(logical.X, Entitlement.VariantRank, out initialVol)) {
+                    || !ConsoleRenderer.TryVolumeAt(logical.X, layout, out initialVol)) {
                     return false;
                 }
                 pressed = ConsoleRegion.Fader;
@@ -618,7 +646,7 @@ namespace MyFinderSkinWidget {
             if (pressed != ConsoleRegion.Fader) return;
             int next;
             if (!State.Connected || State.Audio == null || !State.Audio.Available
-                || !ConsoleRenderer.TryVolumeAt(logical.X, Entitlement.VariantRank, out next)) {
+                || !ConsoleRenderer.TryVolumeAt(logical.X, layout, out next)) {
                 CancelActivePress();
                 return;
             }
@@ -638,7 +666,7 @@ namespace MyFinderSkinWidget {
                 int releaseVol;
                 // A fast drag can release past the last move message, so the release position decides;
                 // if the fader rect vanished on downgrade, cancel cleanly instead of submitting 0%.
-                if (!ConsoleRenderer.TryVolumeAt(logical.X, Entitlement.VariantRank, out releaseVol)) {
+                if (!ConsoleRenderer.TryVolumeAt(logical.X, layout, out releaseVol)) {
                     previewVolume = null;
                     return;
                 }
@@ -647,11 +675,36 @@ namespace MyFinderSkinWidget {
                 previewRevision = State.Audio.Revision;
                 Raise("set_volume", previewVolume);
             } else if (!cancelled && State.Connected && State.Audio != null && region != ConsoleRegion.None
-                && ConsoleRenderer.HitTest(logical, Entitlement.VariantRank) == region) {
+                && HitAt(logical) == region) {
                 if (region == ConsoleRegion.MicMute && !State.Audio.MicAvailable) return;
                 if (region == ConsoleRegion.OutputMute && !State.Audio.Available) return;
+                if (region == ConsoleRegion.OutputSwitch) {
+                    if (OutputSwitchEnabled) Raise("output_toggle", null);
+                    return;
+                }
                 Raise(region == ConsoleRegion.MicMute ? "mic_mute_toggle" : "mute_toggle", null);
             }
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e) {
+            base.OnMouseWheel(e);
+            WheelBy(e.Delta);
+        }
+
+        // One wheel notch moves one 1% detent (ConsoleRenderer.DetentStep) and sends one whitelisted set_volume.
+        internal bool WheelBy(int wheelDelta) {
+            if (wheelDelta == 0 || pressed != ConsoleRegion.None || !State.Connected || State.Audio == null
+                || !State.Audio.Available || !State.Audio.VolumePercent.HasValue) {
+                return false;
+            }
+            int current = previewVolume ?? State.Audio.VolumePercent.Value;
+            int next = ConsoleRenderer.StepVolumeByWheel(current, wheelDelta);
+            if (next == current) return false;
+            previewVolume = next;
+            previewRevision = State.Audio.Revision;
+            RenderNow();
+            Raise("set_volume", next);
+            return true;
         }
 
         void Raise(string action, int? volume) {
@@ -667,14 +720,16 @@ namespace MyFinderSkinWidget {
         }
 
         protected override void OnEntitlementOrStateRefreshed() {
+            layout = ConsoleLayout.For(Entitlement.VariantRank, ShellCatalog.Available(ShellCatalog.ConsoleFor(Entitlement.TierRank)));
             bool faderAvailable = State.Connected && State.Audio != null && State.Audio.Available
                 && State.Audio.VolumePercent.HasValue
-                && !ConsoleRenderer.Bounds(ConsoleRegion.Fader, Entitlement.VariantRank).IsEmpty;
+                && !layout.Bounds(ConsoleRegion.Fader).IsEmpty;
             if (pressed != ConsoleRegion.None) {
                 bool invalidPress = !State.Connected || State.Audio == null
                     || (pressed == ConsoleRegion.Fader && !faderAvailable)
                     || (pressed == ConsoleRegion.OutputMute && !State.Audio.Available)
-                    || (pressed == ConsoleRegion.MicMute && !State.Audio.MicAvailable);
+                    || (pressed == ConsoleRegion.MicMute && !State.Audio.MicAvailable)
+                    || (pressed == ConsoleRegion.OutputSwitch && !OutputSwitchEnabled);
                 if (invalidPress) {
                     CancelActivePress();
                     return;
@@ -692,26 +747,122 @@ namespace MyFinderSkinWidget {
         }
 
         protected override void PaintContent(Graphics g, SizeF size) {
-            ConsoleRenderer.Paint(g, size, State, Entitlement.VariantRank, previewVolume, pressed, ShowsAudioDenied, Look, Chassis);
+            ConsoleRenderer.Paint(g, size, State, layout, previewVolume, pressed, ShowsAudioDenied, OutputSwitchOffered, OutputSwitchEnabled, Look, Chassis);
         }
     }
 
     internal sealed class PixelCompanionWindow : CompanionWindow {
-        internal PixelCompanionWindow(ContextMenuStrip menu, CompanionSettings config) : base(menu, config) { }
+        internal const int AnimationFrameMs = 120;
+        // Two passes over a 4-frame sheet row, then back to the static rest frame.
+        internal const int AnimationTicks = 8;
+        readonly System.Windows.Forms.Timer animTimer = new System.Windows.Forms.Timer { Interval = AnimationFrameMs };
+        int animTick;
+        bool reacting;
+        bool moodReactionPending;
+        PixelMood? lastMood;
 
+        internal PixelCompanionWindow(ContextMenuStrip menu, CompanionSettings config) : base(menu, config) {
+            animTimer.Tick += delegate { StepAnimation(); };
+        }
+
+        internal bool IsAnimating { get { return animTimer.Enabled; } }
+        internal int AnimationFrame { get { return animTick <= 0 ? 0 : animTick % PixelCompanionRenderer.SheetFrames; } }
+        internal override int ActiveTimerCount { get { return base.ActiveTimerCount + (animTimer.Enabled ? 1 : 0); } }
         internal override Size Measure(int variantRank) { return PixelCompanionRenderer.LogicalSize; }
 
-        protected override void ClickAt(PointF logical) { ToggleCharacter(); }
+        // 0 slime, 1 panda, 2 crab are free; 3 dino needs supporter, 4 felikit coffee, 5 drakling founder.
+        internal static bool IsUnlocked(int character, int tierRank) {
+            if (character < 0 || character > CompanionSettings.MaxCharacterIndex) return false;
+            return character <= 2 || tierRank >= character - 2;
+        }
 
+        // A saved character the current tier no longer covers shows the slime until the tier returns.
+        internal int EffectiveCharacter { get { return IsUnlocked(Config.Character, Entitlement.TierRank) ? Config.Character : 0; } }
+
+        protected override void ClickAt(PointF logical) {
+            ToggleCharacter();
+            StartAnimation(true);
+        }
+
+        protected override void OnMouseEnter(EventArgs e) {
+            base.OnMouseEnter(e);
+            if (StartAnimation(true)) RenderNow();
+        }
+
+        // Steps forward through the unlocked part of the six-character roster.
         internal void ToggleCharacter() {
-            if (Entitlement.VariantRank < 3) return;
-            Config.Character = Config.Character == 1 ? 0 : 1;
+            int count = CompanionSettings.MaxCharacterIndex + 1;
+            int current = EffectiveCharacter, next = current;
+            for (int step = 1; step <= count; step++) {
+                int candidate = (current + step) % count;
+                if (IsUnlocked(candidate, Entitlement.TierRank)) {
+                    next = candidate;
+                    break;
+                }
+            }
+            if (next == Config.Character) return;
+            Config.Character = next;
             NotifyConfigChanged();
             RefreshView();
         }
 
+        // Event-driven only (hover, click, mood change); never while reduced motion is requested or no sheet exists.
+        bool StartAnimation(bool reaction) {
+            if (!Active || !State.MicroAnimations || PixelCompanionRenderer.Sheet(EffectiveCharacter) == null) return false;
+            reacting = reaction;
+            animTick = 1;
+            if (!animTimer.Enabled) animTimer.Start();
+            return true;
+        }
+
+        void StepAnimation() {
+            if (!Active) {
+                StopAnimation();
+                return;
+            }
+            animTick++;
+            if (animTick > AnimationTicks) {
+                StopAnimation();
+                RenderNow();
+                return;
+            }
+            RenderNow();
+        }
+
+        void StopAnimation() {
+            animTimer.Stop();
+            animTick = 0;
+            reacting = false;
+        }
+
+        protected override void OnStateUpdated() {
+            PixelMood mood = PixelCompanionRenderer.ResolveMood(State);
+            if (lastMood.HasValue && lastMood.Value != mood) moodReactionPending = true;
+            lastMood = mood;
+        }
+
+        protected override void SyncOwnTimers(bool active) {
+            if (!active) {
+                StopAnimation();
+                moodReactionPending = false;
+                return;
+            }
+            if (moodReactionPending) {
+                moodReactionPending = false;
+                StartAnimation(false);
+            }
+        }
+
         protected override void PaintContent(Graphics g, SizeF size) {
-            PixelCompanionRenderer.Paint(g, size, State, Entitlement.VariantRank, Config.Character, Look, Chassis);
+            PixelCompanionRenderer.Paint(g, size, State, Entitlement.VariantRank, EffectiveCharacter, Look, Chassis, AnimationFrame, reacting);
+        }
+
+        protected override void Dispose(bool disposing) {
+            if (disposing) {
+                animTimer.Stop();
+                animTimer.Dispose();
+            }
+            base.Dispose(disposing);
         }
     }
 

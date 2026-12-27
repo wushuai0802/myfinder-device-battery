@@ -6,6 +6,7 @@ using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Globalization;
 using System.Windows.Forms;
+using MyFinder.SharedUi;
 
 namespace MyFinderSkinWidget {
     internal enum AirPopEdge {
@@ -334,18 +335,78 @@ namespace MyFinderSkinWidget {
             return normal;
         }
 
+        // Where every part of the card goes. The vector card uses the frozen v2.2 geometry; a v2.3 P2 shell lays the
+        // photo tile into its left cavity and the text, battery and close hotspot into its right glass panel.
+        internal struct AirPopLayout {
+            internal RectangleF Card;
+            internal ShellSpec Shell;
+            internal RectangleF Stage;
+            internal float TextX;
+            internal float TitleRight;
+            internal float TitleY;
+            internal float SubY;
+            internal RectangleF BarTrack;
+            internal RectangleF PercentRect;
+            internal float RingY;
+            // Horizontal pitch of the three TWS rings (58 px wide each).
+            internal float RingStep;
+            internal RectangleF Close;
+            internal RectangleF Plaque;
+        }
+
+        internal static AirPopLayout ComputeLayout(SizeF size, AirPopPayload payload) {
+            bool hasBuds = payload != null && payload.Buds != null && payload.Buds.HasAnyReading;
+            string tier = payload == null ? "free" : (payload.EntitlementTier ?? "free").Trim().ToLowerInvariant();
+            var l = new AirPopLayout();
+            l.Card = new RectangleF(
+                SkinRenderer.AlignHalfPixel(1f),
+                SkinRenderer.AlignHalfPixel(1f),
+                Math.Max(4f, (float)Math.Floor(size.Width) - 2f),
+                Math.Max(4f, (float)Math.Floor(size.Height) - 2f));
+            l.Shell = ShellCatalog.Available(ShellCatalog.AirPopFor(ShellCatalog.RankForTier(tier), hasBuds));
+            if (l.Shell == null) {
+                l.Stage = new RectangleF(14f, hasBuds ? 18f : 14f, 56f, 56f);
+                l.TextX = 82f;
+                l.TitleRight = size.Width - 32f;
+                l.TitleY = 13f;
+                l.SubY = 33f;
+                l.BarTrack = new RectangleF(l.TextX, 58f, size.Width - l.TextX - 32f - 46f, 7f);
+                l.PercentRect = new RectangleF(size.Width - 60f, 51f, 46f, 20f);
+                l.RingY = 55f;
+                l.RingStep = 66f;
+                l.Close = GetCloseButtonRect(size);
+                l.Plaque = PlaqueRect(size, tier);
+                return l;
+            }
+            RectangleF stage = l.Shell.Cavity(ShellCatalog.PopStage, l.Card);
+            RectangleF panel = l.Shell.Cavity(ShellCatalog.PopPanel, l.Card);
+            l.Stage = RectangleF.Inflate(stage, -4f, -4f);
+            l.Close = new RectangleF(panel.Right - 21f, panel.Y + 4f, 16f, 16f);
+            l.TextX = panel.X + 10f;
+            l.TitleRight = l.Close.X - 4f;
+            l.TitleY = panel.Y + 2f;
+            l.SubY = l.TitleY + 17f;
+            float barY = panel.Bottom - 15f;
+            l.PercentRect = new RectangleF(panel.Right - 56f, barY - 7f, 46f, 20f);
+            l.BarTrack = new RectangleF(l.TextX, barY, Math.Max(20f, l.PercentRect.X - 4f - l.TextX), 7f);
+            l.RingY = l.SubY + 15f;
+            l.RingStep = Math.Max(48f, Math.Min(66f, (panel.Right - 8f - l.TextX - 58f) / 2f));
+            float w = tier == "trial" ? 94f : tier == "founder" ? 72f : 64f;
+            l.Plaque = new RectangleF(panel.Right - 10f - w, l.SubY, w, 16f);
+            return l;
+        }
+
+        // Close hotspot for hit-testing the card actually shown (shell cards keep it inside the glass panel).
+        internal static RectangleF GetCloseButtonRect(SizeF size, AirPopPayload payload) {
+            return ComputeLayout(size, payload).Close;
+        }
+
         internal static void Paint(Graphics g, SizeF size, AirPopPayload payload, bool closeHovered, float animPhase, PluginAppearance look) {
             if (g == null || payload == null) return;
             bool day = !look.Dark;
             bool solid = look.HighContrast;
-            Color ink = solid ? (day ? Color.Black : Color.White) : day ? Color.FromArgb(255, 15, 23, 42) : Color.FromArgb(255, 248, 250, 252);
-            Color inkSoft = solid ? ink : day ? Color.FromArgb(255, 71, 85, 105) : Color.FromArgb(220, 148, 163, 184);
-            Color gold = day ? Color.FromArgb(255, 161, 98, 7) : Color.FromArgb(255, 245, 208, 138);
-            Color sky = day ? Color.FromArgb(255, 2, 132, 199) : Color.FromArgb(255, 56, 189, 248);
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            AirPopLayout layout = ComputeLayout(size, payload);
+            bool shellCard = layout.Shell != null;
 
             string tier = (payload.EntitlementTier ?? "free").Trim().ToLowerInvariant();
             bool isTrial = tier == "trial";
@@ -355,100 +416,144 @@ namespace MyFinderSkinWidget {
             bool isPaidOrTrial = isTrial || isSupporter || isCoffee || isFounder;
             bool hasPrismSweep = isTrial || isCoffee || isFounder;
             bool hasBuds = payload.Buds != null && payload.Buds.HasAnyReading;
+            // Free cards follow the main app's v2.3 theme (ThemeTokens6); paid cards keep their collector materials.
+            bool themed = !isPaidOrTrial && !solid;
+            ThemeTokenSet tokens = look.Tokens;
+            Color themedSurface = tokens.OpaqueSurface;
 
-            var rect = new RectangleF(
-                SkinRenderer.AlignHalfPixel(1f),
-                SkinRenderer.AlignHalfPixel(1f),
-                Math.Max(4f, (float)Math.Floor(size.Width) - 2f),
-                Math.Max(4f, (float)Math.Floor(size.Height) - 2f));
+            Color ink = solid ? (day ? Color.Black : Color.White) : day ? Color.FromArgb(255, 15, 23, 42) : Color.FromArgb(255, 248, 250, 252);
+            Color inkSoft = solid ? ink : day ? Color.FromArgb(255, 71, 85, 105) : Color.FromArgb(220, 148, 163, 184);
+            Color gold = day ? Color.FromArgb(255, 161, 98, 7) : Color.FromArgb(255, 245, 208, 138);
+            Color sky = day ? Color.FromArgb(255, 2, 132, 199) : Color.FromArgb(255, 56, 189, 248);
+            if (themed) {
+                ink = ThemeTokens6.MeetsAa(tokens.Ink, themedSurface) ? tokens.Ink : ink;
+                Color sub = ThemeTokens6.Composite(tokens.SubInk, themedSurface);
+                if (ThemeTokens6.MeetsAa(sub, themedSurface)) inkSoft = sub;
+                Color blue = ThemeTokens6.Composite(tokens.Get(ThemeColor.Blue), themedSurface);
+                if (ThemeTokens6.MeetsAaLarge(blue, themedSurface)) sky = blue;
+            }
+            if (shellCard && !solid) {
+                // The shell's right panel is dark glass in every material, whatever the tone.
+                ink = Color.FromArgb(255, 246, 243, 236);
+                inkSoft = Color.FromArgb(230, 176, 184, 196);
+                gold = Color.FromArgb(255, 245, 208, 138);
+                sky = Color.FromArgb(255, 56, 189, 248);
+                day = false;
+            }
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+
+            var rect = layout.Card;
             float radius = 16f;
 
-            using (var path = SkinRenderer.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius)) {
-                Color bg1 = solid ? (day ? Color.White : Color.Black)
-                    : day ? (isFounder ? Color.FromArgb(246, 255, 252, 244) : hasPrismSweep ? Color.FromArgb(244, 253, 253, 255) : Color.FromArgb(242, 252, 253, 255))
-                    : isFounder ? Color.FromArgb(240, 22, 18, 12)
-                    : (hasPrismSweep ? Color.FromArgb(236, 16, 19, 30) : Color.FromArgb(232, 18, 24, 34));
-                Color bg2 = solid ? bg1
-                    : day ? (isFounder ? Color.FromArgb(248, 240, 226, 198) : hasPrismSweep ? Color.FromArgb(246, 233, 233, 246) : Color.FromArgb(244, 228, 235, 243))
-                    : isFounder ? Color.FromArgb(244, 36, 28, 16)
-                    : (hasPrismSweep ? Color.FromArgb(240, 26, 22, 42) : Color.FromArgb(236, 24, 32, 46));
-                using (var lgb = new LinearGradientBrush(rect, bg1, bg2, 138f)) {
-                    g.FillPath(lgb, path);
+            if (shellCard) {
+                ShellCatalog.Draw(g, layout.Shell, rect, look);
+                RectangleF panel = layout.Shell.Cavity(ShellCatalog.PopPanel, rect);
+                using (var panelPath = SkinRenderer.RoundRect(panel.X, panel.Y, panel.Width, panel.Height, Math.Min(8f, panel.Height * 0.12f))) {
+                    if (hasPrismSweep) DrawPrismSweepBand(g, panelPath, panel, animPhase, isFounder);
+                    if (isFounder || (isTrial && payload.Charging)) DrawFounderAscendingGoldParticles(g, panelPath, panel, animPhase, payload.Charging || isFounder);
                 }
-
-                // Subtle frosted noise texture cached once
-                var tex = SkinTextureCache.GetOrCreate("noise", isPaidOrTrial ? 0.14f : 0.10f, day);
-                if (tex != null && !solid) g.FillPath(tex, path);
-
-                // Coffee / Trial prism diagonal sweep sheen; Founder exclusive 18K ascending gold particles
-                if (hasPrismSweep) {
-                    DrawPrismSweepBand(g, path, rect, animPhase, isFounder);
-                }
-                if (isFounder || (isTrial && payload.Charging)) {
-                    DrawFounderAscendingGoldParticles(g, path, rect, animPhase, payload.Charging || isFounder);
-                }
-
-                // Dual-layer inner glass highlight
-                var innerRect = new RectangleF(rect.X + 1f, rect.Y + 1f, rect.Width - 2f, rect.Height - 2f);
-                using (var innerPath = SkinRenderer.RoundRect(innerRect.X, innerRect.Y, innerRect.Width, innerRect.Height, Math.Max(0f, radius - 1f)))
-                using (var rimPen = new Pen(day ? Color.FromArgb(200, 255, 255, 255) : isFounder ? Color.FromArgb(78, 245, 208, 138) : (isPaidOrTrial ? Color.FromArgb(48, 165, 243, 252) : Color.FromArgb(34, 255, 255, 255)), 1f)) {
-                    g.DrawPath(rimPen, innerPath);
-                }
-
-                if (solid) {
-                    using (var pen = new Pen(ink, 2f)) g.DrawPath(pen, path);
-                } else if (isFounder) {
-                    using (var borderBrush = new LinearGradientBrush(rect, Color.FromArgb(240, 250, 204, 21), Color.FromArgb(235, 192, 132, 252), 24f + animPhase * 60f)) {
-                        var cb = new ColorBlend(4) {
-                            Colors = new[] {
-                                Color.FromArgb(245, 254, 240, 138),
-                                Color.FromArgb(240, 245, 158, 11),
-                                Color.FromArgb(235, 56, 189, 248),
-                                Color.FromArgb(245, 253, 224, 71)
-                            },
-                            Positions = new[] { 0f, 0.34f, 0.68f, 1f }
-                        };
-                        borderBrush.InterpolationColors = cb;
-                        using (var pen = new Pen(borderBrush, 1.6f)) g.DrawPath(pen, path);
+            } else {
+                using (var path = SkinRenderer.RoundRect(rect.X, rect.Y, rect.Width, rect.Height, radius)) {
+                    Color bg1 = solid ? (day ? Color.White : Color.Black)
+                        : themed ? Color.FromArgb(day ? 242 : 232, themedSurface)
+                        : day ? (isFounder ? Color.FromArgb(246, 255, 252, 244) : hasPrismSweep ? Color.FromArgb(244, 253, 253, 255) : Color.FromArgb(242, 252, 253, 255))
+                        : isFounder ? Color.FromArgb(240, 22, 18, 12)
+                        : (hasPrismSweep ? Color.FromArgb(236, 16, 19, 30) : Color.FromArgb(232, 18, 24, 34));
+                    Color bg2 = solid ? bg1
+                        : themed ? Color.FromArgb(day ? 244 : 236, ThemeTokens6.Composite(tokens.Get(ThemeColor.WellBackground), themedSurface))
+                        : day ? (isFounder ? Color.FromArgb(248, 240, 226, 198) : hasPrismSweep ? Color.FromArgb(246, 233, 233, 246) : Color.FromArgb(244, 228, 235, 243))
+                        : isFounder ? Color.FromArgb(244, 36, 28, 16)
+                        : (hasPrismSweep ? Color.FromArgb(240, 26, 22, 42) : Color.FromArgb(236, 24, 32, 46));
+                    using (var lgb = new LinearGradientBrush(rect, bg1, bg2, 138f)) {
+                        g.FillPath(lgb, path);
                     }
-                } else if (isCoffee || isTrial) {
-                    using (var borderBrush = new LinearGradientBrush(rect, Color.FromArgb(220, 56, 189, 248), Color.FromArgb(220, 244, 114, 182), 28f + animPhase * 90f)) {
-                        var cb = new ColorBlend(4) {
-                            Colors = new[] {
-                                Color.FromArgb(225, 56, 189, 248),
-                                Color.FromArgb(225, 167, 139, 250),
-                                Color.FromArgb(225, 244, 114, 182),
-                                Color.FromArgb(230, 245, 208, 138)
-                            },
-                            Positions = new[] { 0f, 0.35f, 0.70f, 1f }
-                        };
-                        borderBrush.InterpolationColors = cb;
-                        using (var pen = new Pen(borderBrush, 1.4f)) g.DrawPath(pen, path);
+
+                    // Subtle frosted noise texture cached once
+                    var tex = SkinTextureCache.GetOrCreate("noise", isPaidOrTrial ? 0.14f : 0.10f, day);
+                    if (tex != null && !solid) g.FillPath(tex, path);
+
+                    // Coffee / Trial prism diagonal sweep sheen; Founder exclusive 18K ascending gold particles
+                    if (hasPrismSweep) {
+                        DrawPrismSweepBand(g, path, rect, animPhase, isFounder);
                     }
-                } else if (isSupporter) {
-                    // Supporter tier: gentle breathing theme border
-                    float breath = 0.55f + 0.45f * (float)(0.5 + 0.5 * Math.Sin(animPhase * Math.PI * 2.0));
-                    Color supBorder = Color.FromArgb((int)Math.Round(130 + 90 * breath), day ? Color.FromArgb(202, 138, 4) : Color.FromArgb(245, 208, 138));
-                    using (var pen = new Pen(supBorder, 1.3f)) g.DrawPath(pen, path);
-                } else {
-                    using (var pen = new Pen(day ? Veil(true, 44) : Veil(false, 72), 1f)) g.DrawPath(pen, path);
+                    if (isFounder || (isTrial && payload.Charging)) {
+                        DrawFounderAscendingGoldParticles(g, path, rect, animPhase, payload.Charging || isFounder);
+                    }
+
+                    // Dual-layer inner glass highlight
+                    var innerRect = new RectangleF(rect.X + 1f, rect.Y + 1f, rect.Width - 2f, rect.Height - 2f);
+                    using (var innerPath = SkinRenderer.RoundRect(innerRect.X, innerRect.Y, innerRect.Width, innerRect.Height, Math.Max(0f, radius - 1f)))
+                    using (var rimPen = new Pen(day ? Color.FromArgb(200, 255, 255, 255) : isFounder ? Color.FromArgb(78, 245, 208, 138) : (isPaidOrTrial ? Color.FromArgb(48, 165, 243, 252) : Color.FromArgb(34, 255, 255, 255)), 1f)) {
+                        g.DrawPath(rimPen, innerPath);
+                    }
+
+                    if (solid) {
+                        using (var pen = new Pen(ink, 2f)) g.DrawPath(pen, path);
+                    } else if (isFounder) {
+                        using (var borderBrush = new LinearGradientBrush(rect, Color.FromArgb(240, 250, 204, 21), Color.FromArgb(235, 192, 132, 252), 24f + animPhase * 60f)) {
+                            var cb = new ColorBlend(4) {
+                                Colors = new[] {
+                                    Color.FromArgb(245, 254, 240, 138),
+                                    Color.FromArgb(240, 245, 158, 11),
+                                    Color.FromArgb(235, 56, 189, 248),
+                                    Color.FromArgb(245, 253, 224, 71)
+                                },
+                                Positions = new[] { 0f, 0.34f, 0.68f, 1f }
+                            };
+                            borderBrush.InterpolationColors = cb;
+                            using (var pen = new Pen(borderBrush, 1.6f)) g.DrawPath(pen, path);
+                        }
+                    } else if (isCoffee || isTrial) {
+                        using (var borderBrush = new LinearGradientBrush(rect, Color.FromArgb(220, 56, 189, 248), Color.FromArgb(220, 244, 114, 182), 28f + animPhase * 90f)) {
+                            var cb = new ColorBlend(4) {
+                                Colors = new[] {
+                                    Color.FromArgb(225, 56, 189, 248),
+                                    Color.FromArgb(225, 167, 139, 250),
+                                    Color.FromArgb(225, 244, 114, 182),
+                                    Color.FromArgb(230, 245, 208, 138)
+                                },
+                                Positions = new[] { 0f, 0.35f, 0.70f, 1f }
+                            };
+                            borderBrush.InterpolationColors = cb;
+                            using (var pen = new Pen(borderBrush, 1.4f)) g.DrawPath(pen, path);
+                        }
+                    } else if (isSupporter) {
+                        // Supporter tier: gentle breathing theme border
+                        float breath = 0.55f + 0.45f * (float)(0.5 + 0.5 * Math.Sin(animPhase * Math.PI * 2.0));
+                        Color supBorder = Color.FromArgb((int)Math.Round(130 + 90 * breath), day ? Color.FromArgb(202, 138, 4) : Color.FromArgb(245, 208, 138));
+                        using (var pen = new Pen(supBorder, 1.3f)) g.DrawPath(pen, path);
+                    } else if (themed) {
+                        Color edge = tokens.Get(ThemeColor.CardBorder);
+                        if (edge.A == 0) edge = tokens.Get(ThemeColor.Rule);
+                        using (var pen = new Pen(edge.A == 0 ? (day ? Veil(true, 44) : Veil(false, 72)) : Color.FromArgb(Math.Max(72, (int)edge.A), edge), 1f)) g.DrawPath(pen, path);
+                    } else {
+                        using (var pen = new Pen(day ? Veil(true, 44) : Veil(false, 72), 1f)) g.DrawPath(pen, path);
+                    }
                 }
             }
 
             // Left device photo / vector icon stage
-            var stageRect = new RectangleF(14f, hasBuds ? 18f : 14f, 56f, 56f);
-            using (var stagePath = SkinRenderer.RoundRect(stageRect.X, stageRect.Y, stageRect.Width, stageRect.Height, 12f)) {
-                using (var br = new SolidBrush(day ? Veil(true, 16) : Veil(false, 30))) g.FillPath(br, stagePath);
-                using (var pen = new Pen(day ? (isPaidOrTrial ? Color.FromArgb(120, 202, 138, 4) : Veil(true, 30))
-                    : isFounder ? Color.FromArgb(92, 250, 204, 21) : (isPaidOrTrial ? Color.FromArgb(62, 245, 208, 138) : Color.FromArgb(32, 255, 255, 255)), 1f)) g.DrawPath(pen, stagePath);
+            var stageRect = layout.Stage;
+            if (!shellCard) {
+                using (var stagePath = SkinRenderer.RoundRect(stageRect.X, stageRect.Y, stageRect.Width, stageRect.Height, 12f)) {
+                    using (var br = new SolidBrush(day ? Veil(true, 16) : Veil(false, 30))) g.FillPath(br, stagePath);
+                    using (var pen = new Pen(day ? (isPaidOrTrial ? Color.FromArgb(120, 202, 138, 4) : Veil(true, 30))
+                        : isFounder ? Color.FromArgb(92, 250, 204, 21) : (isPaidOrTrial ? Color.FromArgb(62, 245, 208, 138) : Color.FromArgb(32, 255, 255, 255)), 1f)) g.DrawPath(pen, stagePath);
+                }
             }
+            float photoSide = Math.Max(8f, Math.Min(stageRect.Width, stageRect.Height) - 10f);
             if (payload.DevicePhoto != null && payload.DevicePhoto.Width > 0 && payload.DevicePhoto.Height > 0) {
-                double sc = Math.Min(46.0 / payload.DevicePhoto.Width, 46.0 / payload.DevicePhoto.Height);
+                double sc = Math.Min(photoSide / payload.DevicePhoto.Width, photoSide / payload.DevicePhoto.Height);
                 float dw = Math.Max(1f, (float)(payload.DevicePhoto.Width * sc));
                 float dh = Math.Max(1f, (float)(payload.DevicePhoto.Height * sc));
                 g.DrawImage(payload.DevicePhoto, new RectangleF(stageRect.X + (stageRect.Width - dw) / 2f, stageRect.Y + (stageRect.Height - dh) / 2f, dw, dh));
             } else {
-                DrawDeviceGlyph(g, payload.DeviceKind, new RectangleF(stageRect.X + 14f, stageRect.Y + 14f, 28f, 28f), isPaidOrTrial ? gold : day ? Color.FromArgb(255, 51, 65, 85) : Color.FromArgb(255, 226, 232, 240));
+                float glyph = Math.Max(8f, Math.Min(stageRect.Width, stageRect.Height) / 2f);
+                DrawDeviceGlyph(g, payload.DeviceKind, new RectangleF(stageRect.X + (stageRect.Width - glyph) / 2f, stageRect.Y + (stageRect.Height - glyph) / 2f, glyph, glyph),
+                    isPaidOrTrial ? gold : shellCard ? ink : themed ? ink : day ? Color.FromArgb(255, 51, 65, 85) : Color.FromArgb(255, 226, 232, 240));
             }
 
             // Header name & subtitle
@@ -456,26 +561,26 @@ namespace MyFinderSkinWidget {
             string eventLabel = String.Equals(payload.EventType, "charging_started", StringComparison.OrdinalIgnoreCase) ? "⚡ 已接通电源 · 充电中"
                 : String.Equals(payload.EventType, "battery_full", StringComparison.OrdinalIgnoreCase) ? "✓ 电量已充满"
                 : "● 设备已连接";
-            float textX = 82f;
-            float textW = size.Width - textX - 32f;
-            DrawText(g, title, new RectangleF(textX, 13f, textW, 20f), 13f, true, ink, StringAlignment.Near);
+            float textX = layout.TextX;
+            float textW = layout.TitleRight - textX;
+            DrawText(g, title, new RectangleF(textX, layout.TitleY, textW, 20f), 13f, true, ink, StringAlignment.Near);
             Color subCol = payload.Charging ? LevelColor(day, true, 100, sky) : inkSoft;
             string plaqueText = FormatPlaqueLabel(payload);
-            RectangleF plaqueRect = PlaqueRect(size, tier);
+            RectangleF plaqueRect = layout.Plaque;
             float subW = plaqueText.Length == 0 ? textW : plaqueRect.X - 6f - textX;
-            DrawText(g, eventLabel, new RectangleF(textX, 33f, subW, 16f), 10.5f, false, subCol, StringAlignment.Near);
+            DrawText(g, eventLabel, new RectangleF(textX, layout.SubY, subW, 16f), 10.5f, false, subCol, StringAlignment.Near);
 
             // Battery content: TWS triple rings OR single progress bar + percent
             if (hasBuds) {
-                float ringY = 55f;
+                float ringY = layout.RingY;
                 DrawBudRing(g, new RectangleF(textX, ringY, 58f, 44f), "L", payload.Buds.Left, payload.Buds.LeftCharging, day, ink, inkSoft, sky);
-                DrawBudRing(g, new RectangleF(textX + 66f, ringY, 58f, 44f), "R", payload.Buds.Right, payload.Buds.RightCharging, day, ink, inkSoft, sky);
-                DrawBudRing(g, new RectangleF(textX + 132f, ringY, 58f, 44f), "仓", payload.Buds.Case, payload.Buds.CaseCharging, day, ink, inkSoft, sky);
+                DrawBudRing(g, new RectangleF(textX + layout.RingStep, ringY, 58f, 44f), "R", payload.Buds.Right, payload.Buds.RightCharging, day, ink, inkSoft, sky);
+                DrawBudRing(g, new RectangleF(textX + layout.RingStep * 2f, ringY, 58f, 44f), "仓", payload.Buds.Case, payload.Buds.CaseCharging, day, ink, inkSoft, sky);
             } else {
                 int pct = payload.Percent.HasValue ? Math.Max(0, Math.Min(100, payload.Percent.Value)) : 0;
                 string pctStr = payload.Percent.HasValue ? (pct.ToString(CultureInfo.InvariantCulture) + "%") : "--";
                 Color barCol = LevelColor(day, payload.Charging, pct, isPaidOrTrial ? gold : sky);
-                var barTrack = new RectangleF(textX, 58f, textW - 46f, 7f);
+                var barTrack = layout.BarTrack;
                 using (var tp = SkinRenderer.RoundRect(barTrack.X, barTrack.Y, barTrack.Width, barTrack.Height, 3.5f))
                 using (var tb = new SolidBrush(day ? Veil(true, 34) : Veil(false, 52))) g.FillPath(tb, tp);
                 if (payload.Percent.HasValue && pct > 0) {
@@ -483,7 +588,7 @@ namespace MyFinderSkinWidget {
                     using (var fp = SkinRenderer.RoundRect(barTrack.X, barTrack.Y, fw, barTrack.Height, 3.5f))
                     using (var fb = new SolidBrush(barCol)) g.FillPath(fb, fp);
                 }
-                DrawText(g, pctStr, new RectangleF(size.Width - 60f, 51f, 46f, 20f), 13.5f, true, barCol, StringAlignment.Far);
+                DrawText(g, pctStr, layout.PercentRect, 13.5f, true, barCol, StringAlignment.Far);
             }
 
             // Tier plaque at the right end of the status row: clear of the photo tile, close button and battery bar.
@@ -498,7 +603,7 @@ namespace MyFinderSkinWidget {
             }
 
             // Subtle top-right '×' close hotspot
-            var closeRect = GetCloseButtonRect(size);
+            var closeRect = layout.Close;
             if (closeHovered) {
                 using (var cb = new SolidBrush(Veil(day, day ? 32 : 58))) {
                     g.FillEllipse(cb, closeRect);
@@ -604,6 +709,10 @@ namespace MyFinderSkinWidget {
         }
 
         internal static void DrawDeviceGlyph(Graphics g, string kind, RectangleF r, Color color) {
+            // v2.3 D1 icon library first (mouse / keyboard / headset / earbuds / gamepad / speaker / ...), so the card
+            // matches the main app; unknown kinds keep the hand-drawn glyphs below.
+            string iconId = VectorIconRegistry.ForDeviceKind(kind);
+            if (iconId != null && VectorIconRegistry.Draw(g, iconId, r, color, IconRenderMode.Duotone)) return;
             string k = (kind ?? "device").Trim().ToLowerInvariant();
             using (var pen = new Pen(color, 1.8f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) {
                 if (k == "mouse") {
@@ -872,7 +981,7 @@ namespace MyFinderSkinWidget {
         protected override void OnMouseMove(MouseEventArgs e) {
             base.OnMouseMove(e);
             ApplyHoverState(true, DateTime.UtcNow);
-            bool nextClose = AirPopRenderer.GetCloseButtonRect(logicalSize).Contains(ScreenToLogical(e.Location));
+            bool nextClose = AirPopRenderer.GetCloseButtonRect(logicalSize, stateMachine.Payload).Contains(ScreenToLogical(e.Location));
             if (nextClose != closeHovered) {
                 closeHovered = nextClose;
                 Cursor = closeHovered ? Cursors.Hand : Cursors.Default;
@@ -882,7 +991,7 @@ namespace MyFinderSkinWidget {
 
         protected override void OnMouseDown(MouseEventArgs e) {
             base.OnMouseDown(e);
-            if (e.Button == MouseButtons.Left && AirPopRenderer.GetCloseButtonRect(logicalSize).Contains(ScreenToLogical(e.Location))) {
+            if (e.Button == MouseButtons.Left && AirPopRenderer.GetCloseButtonRect(logicalSize, stateMachine.Payload).Contains(ScreenToLogical(e.Location))) {
                 DateTime now = DateTime.UtcNow;
                 stateMachine.DismissNow(now);
                 SyncTimerForPhase(now);

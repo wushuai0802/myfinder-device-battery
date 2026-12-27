@@ -772,7 +772,7 @@ namespace MyFinderSkinWidget {
         protected override void OnMouseDown(MouseEventArgs e) {
             base.OnMouseDown(e);
             if (e.Button == MouseButtons.Right && contextMenu != null) {
-                contextMenu.Show(Cursor.Position);
+                PluginContextMenu.ShowFromNoActivate(contextMenu, Cursor.Position, currentSnapshot != null ? currentSnapshot.SafeTopInsetPx : 0);
                 return;
             }
             if (e.Button == MouseButtons.Left) {
