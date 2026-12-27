@@ -707,8 +707,11 @@ class RazerProvider(Provider):
                 self._last_charging_known = charging_ok
                 charging = (craw == 1) if charging_ok else False
             else:
-                self._last_charging_known = None
-                charging = bool(craw) if cst == STATUS_OK and craw is not None else False
+                # #4244: a failed or empty charging reply is "unknown", not "not
+                # charging"; the card must not claim a discharge it never measured.
+                charging_ok = cst == STATUS_OK and craw is not None
+                self._last_charging_known = charging_ok
+                charging = bool(craw) if charging_ok else False
             self._read_dpi(dev, path, tid)
             self._read_controls(dev, path, tid)
             return status, level, charging
@@ -904,7 +907,7 @@ class RazerProvider(Provider):
                             if ctl is not None and not is_headset and not pack_entry
                             and any(d["path"] == ctl[0] for d in ifaces) else {})
                 extra = {"verification_level": "C"} if (pid in blackshark2020.NARI_PIDS or pid in BASILISK_V4_PRO_PIDS) else {}
-                if pid in BASILISK_V4_PRO_PIDS and self._last_charging_known is not None:
+                if self._last_charging_known is not None:
                     extra["charging_known"] = self._last_charging_known
                 out.append(DeviceStatus(key, name, level, bool(charging), True, "razer",
                                         approx=approx, kind=kind, dpi=dpi, dpi_target=dpi_target, **controls, **extra))

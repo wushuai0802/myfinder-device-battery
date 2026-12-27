@@ -1809,6 +1809,7 @@ namespace AtkBatteryTray {
         readonly ToolStripMenuItem audioSettingsMenu=new ToolStripMenuItem("音源设置");
         readonly System.Windows.Forms.Timer deviceDebounce=new System.Windows.Forms.Timer();
         readonly System.Windows.Forms.Timer hotplugDebounce=new System.Windows.Forms.Timer();
+        readonly System.Windows.Forms.Timer settleRepoll=new System.Windows.Forms.Timer();
         readonly System.Windows.Forms.Timer expiryTimer=new System.Windows.Forms.Timer(),audioDebounce=new System.Windows.Forms.Timer(),operationTimer=new System.Windows.Forms.Timer();
         readonly SnapshotWriter fileWriter=new SnapshotWriter();
         const double StatusHeartbeatSeconds=60.0,CacheHeartbeatSeconds=300.0;
@@ -1964,7 +1965,10 @@ namespace AtkBatteryTray {
             foreach(var device in WirelessDevices)if(device!=null&&!Object.ReferenceEquals(device,keyboard)&&device.PhysicalId==source.PhysicalId)return false;
             return true;
         }
-        internal static string[] CollectIdleKeyboardPhysicalIds(WirelessDevice[] devices,Func<string,DateTime> perDeviceInputUtc,DateTime lastGlobalKeyboardInputUtc,DateTime now,double idleThresholdSeconds=15.0,double maxSkipSeconds=1800.0) {
+        // #4244: an idle keyboard is re-read at least every 4 minutes so a charging
+        // state change is not hidden behind a 30-minute skip.
+        internal const double IdleKeyboardMaxSkipSeconds=240.0;
+        internal static string[] CollectIdleKeyboardPhysicalIds(WirelessDevice[] devices,Func<string,DateTime> perDeviceInputUtc,DateTime lastGlobalKeyboardInputUtc,DateTime now,double idleThresholdSeconds=15.0,double maxSkipSeconds=IdleKeyboardMaxSkipSeconds) {
             if(devices==null||devices.Length==0)return null;
             int wirelessKbCount=0;
             HashSet<string> sharedWithNonKeyboard=null;
@@ -2218,6 +2222,7 @@ namespace AtkBatteryTray {
             feedbackChecks=new FeedbackReplyController(FeedbackReplies,dispatch,delegate(FeedbackBalloon balloon){balloonRoute.Set(TrayBalloonKind.Feedback,balloon.Number);ShowBalloonIfTrayVisible(5000,balloon.Title,balloon.Text,ToolTipIcon.Info);});
             deviceDebounce.Interval=1200;deviceDebounce.Tick+=delegate {if(disposed)return;deviceDebounce.Stop();RefreshBattery(false);};
             hotplugDebounce.Interval=HotplugDebouncePolicy.DefaultDebounceMs;hotplugDebounce.Tick+=delegate {if(disposed)return;hotplugDebounce.Stop();RefreshHotplug();};
+            settleRepoll.Tick+=delegate {if(disposed)return;settleRepoll.Stop();RequestWirelessRead(false,null,null,true);};
             deviceEvents=new DeviceEventsWindow(
                 delegate {if(!disposed&&!systemShuttingDown){ActivityTopologyChanged();deviceDebounce.Stop();deviceDebounce.Start();}},
                 HandleSystemAppearanceChanged,
@@ -4053,11 +4058,18 @@ namespace AtkBatteryTray {
                 try{dispatch.BeginInvoke((MethodInvoker)delegate {
                     if(disposed)return;genericBusy=0;genericTarget=null;genericPhysicalTarget=null;genericFullCompleted=DateTime.UtcNow;
                     if(epoch==historyGeneration&&currentFamilyEpoch==familyEpoch)ApplyWirelessRead(snapshot,true,false);
+                    int settleMs=WirelessSettleDelayMs(snapshot);
+                    if(settleMs>0){settleRepoll.Stop();settleRepoll.Interval=settleMs;settleRepoll.Start();}
                     UpdateIcon();ContinueWirelessQueue();
                 });}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("wireless_hotplug","complete_dispatch:"+ex.GetType().Name);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("wireless_hotplug","complete_dispatch:"+ex.GetType().Name);}
             });
         }
-        void RequestWirelessRead(bool force,string deviceId=null,string physicalId=null) {
+        // #4244: bounded PMIC settle delay from a hotplug snapshot; 0 = no re-poll.
+        internal static int WirelessSettleDelayMs(WirelessSnapshot snapshot){
+            if(snapshot==null||snapshot.SettleRepollMs<=0)return 0;
+            return Math.Max(500,Math.Min(10000,snapshot.SettleRepollMs));
+        }
+        void RequestWirelessRead(bool force,string deviceId=null,string physicalId=null,bool settle=false) {
             if(disposed||systemShuttingDown||SystemShutdown.IsShuttingDown||genericWorker==null)return;
             if(clearingHistory){genericQueued=true;genericQueuedTarget=null;return;}
             if(!genericWorker.Available){GenericError="请使用完整发行包以启用通用设备识别。";return;}
@@ -4069,10 +4081,10 @@ namespace AtkBatteryTray {
             }
             double minWirelessInterval=panelOpen?7.5:Math.Max(5.0,DeviceSettings.Current.BackgroundSeconds-5.0);
             DateTime cooldownRef=panelOpen?(genericFullCompleted!=DateTime.MinValue?genericFullCompleted:genericChecked):genericChecked;
-            if(!force&&WithinCooldown(DateTime.UtcNow,cooldownRef,minWirelessInterval))return;
+            if(!force&&!settle&&WithinCooldown(DateTime.UtcNow,cooldownRef,minWirelessInterval))return;
             if(!force&&!panelOpen&&fullPoll&&DeviceSettings.Current.PausePollingInFullscreen&&IsFullscreenBusy!=null&&IsFullscreenBusy()){wasFullscreenBusy=true;return;}
             SyncKeyboardActivityClock();
-            string[] skipIdle=(!force&&!panelOpen&&fullPoll)
+            string[] skipIdle=(!force&&!settle&&!panelOpen&&fullPoll)
                 ?CollectIdleKeyboardPhysicalIds(WirelessDevices,delegate(string pid){return LastActiveInputUtc(pid,"keyboard");},lastAnyKeyboardInputUtc,activityClock())
                 :null;
             if(fullPoll) {
@@ -4928,7 +4940,7 @@ namespace AtkBatteryTray {
             systemShuttingDown=true;
             SystemShutdown.NotifySessionEnding();
             if(disposed)return;
-            activityTimer.Stop();refresh.Stop();liveSync.Stop();deviceDebounce.Stop();hotplugDebounce.Stop();audioDebounce.Stop();
+            activityTimer.Stop();refresh.Stop();liveSync.Stop();deviceDebounce.Stop();hotplugDebounce.Stop();settleRepoll.Stop();audioDebounce.Stop();
             if(genericWorker!=null){var worker=genericWorker;worker.MarkShuttingDown();ThreadPool.QueueUserWorkItem(delegate{worker.StopIfShuttingDown();});}
             if(persistStatus)AudioBrokerClient.BeginShutdown();
         }
@@ -4961,7 +4973,7 @@ namespace AtkBatteryTray {
             if(updatedPanelRequest!=null)updatedPanelRequest.Dispose();
             IDisposable audioListenerToDispose;
             lock(audioEventsGate){disposed=true;audioListenerToDispose=audioEvents;audioEvents=null;}
-            audioHotkeys.Dispose();SystemMonitorSampler.Shutdown();if(mouseActivity!=null)mouseActivity.Dispose();activityTimer.Stop();activityTimer.Dispose();activityRefresh.Dispose();refresh.Stop();refresh.Dispose();liveSync.Stop();liveSync.Dispose();deviceDebounce.Stop();deviceDebounce.Dispose();hotplugDebounce.Stop();hotplugDebounce.Dispose();expiryTimer.Stop();expiryTimer.Dispose();audioDebounce.Stop();audioDebounce.Dispose();operationTimer.Stop();operationTimer.Dispose();audioOperationClock.Stop();if(deviceEvents!=null)deviceEvents.Dispose();if(audioListenerToDispose!=null){var listener=audioListenerToDispose;ThreadPool.QueueUserWorkItem(delegate{listener.Dispose();});}tray.Visible=false;
+            audioHotkeys.Dispose();SystemMonitorSampler.Shutdown();if(mouseActivity!=null)mouseActivity.Dispose();activityTimer.Stop();activityTimer.Dispose();activityRefresh.Dispose();refresh.Stop();refresh.Dispose();liveSync.Stop();liveSync.Dispose();deviceDebounce.Stop();deviceDebounce.Dispose();hotplugDebounce.Stop();hotplugDebounce.Dispose();settleRepoll.Stop();settleRepoll.Dispose();expiryTimer.Stop();expiryTimer.Dispose();audioDebounce.Stop();audioDebounce.Dispose();operationTimer.Stop();operationTimer.Dispose();audioOperationClock.Stop();if(deviceEvents!=null)deviceEvents.Dispose();if(audioListenerToDispose!=null){var listener=audioListenerToDispose;ThreadPool.QueueUserWorkItem(delegate{listener.Dispose();});}tray.Visible=false;
             if(genericWorker!=null)genericWorker.Dispose();
             if(skinWatchdogTimer!=null){skinWatchdogTimer.Stop();skinWatchdogTimer.Dispose();skinWatchdogTimer=null;}
             if(sceneWatchTimer!=null){sceneWatchTimer.Stop();sceneWatchTimer.Dispose();sceneWatchTimer=null;}

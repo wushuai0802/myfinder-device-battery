@@ -589,6 +589,8 @@ namespace AtkBattery {
         [DataMember(Name="controlResult",EmitDefaultValue=false)] public WirelessControlResult ControlResult;
         [DataMember(Name="probeFamilies",EmitDefaultValue=false)] public bool? ProbeFamilies;
         [DataMember(Name="supportsHotplugSync",EmitDefaultValue=false)] public bool SupportsHotplugSync;
+        // #4244: the engine asks for one PMIC settle re-poll this many ms after attach/detach.
+        [DataMember(Name="settleRepollMs",EmitDefaultValue=false)] public int SettleRepollMs;
         [DataMember(Name="capabilities",EmitDefaultValue=false)] public string[] Capabilities;
         public string FamilyMemoryJson;
     }

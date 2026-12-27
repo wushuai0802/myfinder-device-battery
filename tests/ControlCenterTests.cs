@@ -2356,7 +2356,26 @@ static class ControlCenterTests {
             new WirelessDevice { Id = "kb-stale", Kind = "keyboard", PhysicalId = idleKbPid, Percent = 80, ConfirmedAtUtc = now.AddMinutes(-31).ToString("o"), SourceQuality = "device_reply", Charging = false }
         };
         var skipStale = TrayContext.CollectIdleKeyboardPhysicalIds(staleKb, null, DateTime.MinValue, now);
-        Check(skipStale == null, "CollectIdleKeyboardPhysicalIds probes once after 30-min max skip TTL");
+        Check(skipStale == null, "CollectIdleKeyboardPhysicalIds probes once after max skip TTL");
+        // #4244: the max skip TTL is 240 s so a charging flip on an idle keyboard shows within ~4 min.
+        Check(TrayContext.IdleKeyboardMaxSkipSeconds == 240.0, "#4244: idle keyboard max skip TTL is 240 s");
+        var lagKb = new[] {
+            new WirelessDevice { Id = "kb-lag", Kind = "keyboard", PhysicalId = idleKbPid, Percent = 80, ConfirmedAtUtc = now.AddMinutes(-5).ToString("o"), SourceQuality = "device_reply", Charging = false }
+        };
+        Check(TrayContext.CollectIdleKeyboardPhysicalIds(lagKb, null, DateTime.MinValue, now) == null,
+            "#4244: idle keyboard last confirmed 5 min ago is probed again (no 30-min charging lag)");
+        var freshIdleKb = new[] {
+            new WirelessDevice { Id = "kb-idle", Kind = "keyboard", PhysicalId = idleKbPid, Percent = 80, ConfirmedAtUtc = now.AddMinutes(-3).ToString("o"), SourceQuality = "device_reply", Charging = false }
+        };
+        var skipFreshIdle = TrayContext.CollectIdleKeyboardPhysicalIds(freshIdleKb, null, DateTime.MinValue, now);
+        Check(skipFreshIdle != null && skipFreshIdle.Length == 1, "#4244: idle keyboard confirmed 3 min ago is still skipped");
+        Check(TrayContext.WirelessSettleDelayMs(null) == 0 && TrayContext.WirelessSettleDelayMs(new WirelessSnapshot()) == 0,
+            "#4244: no settle re-poll without an engine request");
+        Check(TrayContext.WirelessSettleDelayMs(new WirelessSnapshot { SettleRepollMs = 3500 }) == 3500,
+            "#4244: engine-requested 3.5 s PMIC settle re-poll is honoured");
+        Check(TrayContext.WirelessSettleDelayMs(new WirelessSnapshot { SettleRepollMs = 1 }) == 500
+            && TrayContext.WirelessSettleDelayMs(new WirelessSnapshot { SettleRepollMs = 999999 }) == 10000,
+            "#4244: settle re-poll delay is clamped to 0.5-10 s");
 
         // 3b. #2250: Intentionally poll-skipped online wireless keyboard must stay Fresh within 30-min skip TTL
         // instead of flipping between "休眠" and online every 150s, while true sleep/disconnect still goes stale immediately.
@@ -4002,7 +4021,8 @@ static class ControlCenterTests {
                 Id = "kb-a87", Name = "ATK A87 PRO", Kind = "keyboard", PhysicalId = kbPid,
                 Percent = 67, Online = false, Fresh = false,
                 ConnectionState = "unconfirmed", MeasurementState = "cached", SourceQuality = "device_reply",
-                ConfirmedAtUtc = now.AddMinutes(-5).ToString("o"), Charging = false
+                // inside the #4244 240 s max-skip TTL, so only input attribution decides
+                ConfirmedAtUtc = now.AddMinutes(-3).ToString("o"), Charging = false
             }
         };
         var skipWhileTyping = TrayContext.CollectIdleKeyboardPhysicalIds(singleKb, delegate(string pid) {

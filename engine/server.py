@@ -273,6 +273,9 @@ BLUETOOTH_EMPTY_POLL_THRESHOLD = 3
 BLUETOOTH_POLL_SECONDS = 60
 # A healthy watcher prints a snapshot at least once a minute; older means it is wedged.
 BLUETOOTH_WATCHER_FRESH_SECONDS = 150
+# #4244: after a cable/receiver attach or detach the battery PMIC needs a few
+# seconds before its charging flag flips; one settle re-poll reads it again.
+PMIC_SETTLE_SECONDS = 3.5
 BLUETOOTH_EMPTY_POLL_SECONDS = 300
 AIRPODS_BLE_POLL_SECONDS = 8
 PHONE_LINK_POLL_SECONDS = 12
@@ -1809,6 +1812,7 @@ class BatteryEngine:
         self._bluetooth_paths = None
         self._bluetooth_slot = None
         self._bluetooth_repoll = False        # a hotplug cancelled an in-flight Bluetooth query
+        self._settle_repoll_at = None         # monotonic time of the #4244 PMIC settle re-poll
         self._bt_watcher = None               # optional long-lived PowerShell watcher (#3959)
         self._bt_watch_lock = threading.Lock()
         self._bt_watch_feed = None            # (statuses, diagnostics, monotonic time, sequence)
@@ -2703,7 +2707,14 @@ class BatteryEngine:
         from isolation import IsolationError
         from providers.base import DeviceStatus
         from topology import physical_groups
-        skip_idle_set = frozenset() if (force or device_id is not None or physical_id is not None) else _sanitize_skip_idle_ids(skip_idle_physical_ids)
+        settle_at = getattr(self, "_settle_repoll_at", None)
+        settle = (device_id is None and physical_id is None and settle_at is not None
+                  and time.monotonic() >= settle_at)
+        if settle:
+            # PMIC settle round (#4244): every remaining physical is read again so a
+            # charging flag that flipped after attach/detach is not left stale.
+            self._settle_repoll_at = None
+        skip_idle_set = frozenset() if (force or settle or device_id is not None or physical_id is not None) else _sanitize_skip_idle_ids(skip_idle_physical_ids)
         if device_id and device_id not in self.provider_by_id:
             self._failure("selection", "selection", "unknown_target")
             return self._snapshot(request_id, generation)
@@ -2834,7 +2845,7 @@ class BatteryEngine:
                         # while the keyboard has had no recent keystrokes. Retain existing card state.
                         pending.remove(item)
                         continue
-                    if (device_id is None and physical_id is None
+                    if (device_id is None and physical_id is None and not settle
                             and time.monotonic() < self.idle_until.get(reader_key, 0)):
                         # Idle back-off keeps the last health; it is not a failure.
                         pending.remove(item)
@@ -3369,12 +3380,22 @@ class BatteryEngine:
                 if pending or active:
                     self._wait_for_readers(self._next_reader_deadline(deadline, list(active)))
         self._start_bluetooth_repoll()
+        settle = bool(removed_physicals or added_physicals or bt_removed_ids or bt_sleeping_ids)
+        if settle:
+            # Attach/detach (including a charging cable on a mouse whose receiver
+            # stays plugged): the still-present devices' charging flag lags the
+            # PMIC, so schedule one settle re-poll of everything that remains.
+            self._settle_repoll_at = time.monotonic() + PMIC_SETTLE_SECONDS
+            for reader_key in list(self.idle_until):
+                self.idle_until.pop(reader_key, None)
         snap = self._snapshot(request_id, generation, unadapted_inventory=inventory)
         snap["hotplug"] = {
             "removed": len(removed_usb_ids),
             "added": len(added_physicals),
             "bluetoothRemoved": len(bt_removed_ids),
         }
+        if settle:
+            snap["settleRepollMs"] = int(PMIC_SETTLE_SECONDS * 1000)
         return snap
 
 
