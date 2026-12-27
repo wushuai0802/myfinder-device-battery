@@ -197,7 +197,7 @@ def word(value):
     return result
 
 
-def build_index(root=None, *, engine_root=None):
+def build_index(root=None, *, engine_root=None, include_packs=True):
     # An external snapshot must never inherit the running checkout's registry or
     # import its own Python modules. Only the local, audited helpers run here.
     external = engine_root is not None
@@ -416,7 +416,7 @@ def build_index(root=None, *, engine_root=None):
     disabled = set()
     # source.json is the human-maintained publication input, not a signed
     # complete pack and must not enter the triage index.
-    for path in sorted((root / "devices/pack").glob("*.json")):
+    for path in sorted((root / "devices/pack").glob("*.json")) if include_packs else ():
         if path.name == "source.json":
             continue
         pack = load_pack(path)

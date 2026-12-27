@@ -10,7 +10,7 @@ validated by the same parser and safety rules as the builtin family files.
 from __future__ import annotations
 
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import lru_cache
 import json
@@ -116,6 +116,8 @@ class DevicePack:
     document: str = ""
     # Loader 2: accepted families.spec.Family objects, never overriding builtins.
     families: tuple = ()
+    family_refs: tuple = ()
+    loader: int | None = None
 
     def is_disabled(self, provider, vendor_id, product_id):
         return self.loaded and any((d.provider, d.vendor_id, d.product_id) ==
@@ -123,7 +125,11 @@ class DevicePack:
 
     def diagnostic(self):
         return {"version": self.version, "entries": len(self.entries),
+                "loader": self.loader,
+                "accepted": len(self.entries) + len(self.disabled) + len(self.families) + len(self.family_refs),
                 "families": [f.id for f in self.families],
+                "familyRefs": [{"familyRef": r.family_id, "familyRevision": r.revision,
+                                "devices": len(r.devices)} for r in self.family_refs],
                 "disabled": [d.diagnostic() for d in self.disabled],
                 "rejected": list(self.rejected), "loaded": self.loaded}
 
@@ -267,9 +273,9 @@ def parse_pack(document):
                 continue
             disabled.append(Disabled(item["provider"], int(item["vendorId"], 16),
                                      int(item["productId"], 16), item["reason"]))
-        families = _pack_families(data.get("families", []), accepted, rejected)
+        families, refs = _pack_families(data.get("families", []), accepted, rejected, data["packVersion"])
         return DevicePack(data["packVersion"], tuple(accepted), tuple(disabled), tuple(rejected), True,
-                          document=text, families=families)
+                          document=text, families=families, family_refs=refs, loader=data["loader"])
     except (ValueError, TypeError, UnicodeError, RecursionError, OSError) as error:
         # No untrusted names, paths or JSON payloads in diagnostic exceptions.
         reason = str(error) if type(error) is ValueError else type(error).__name__
@@ -281,48 +287,90 @@ def _claimed_ids():
     """(vid, pid) already read by any builtin reader or builtin family."""
     from known_ids import build_index
     import families as registry
-    claimed = {(d["vendorId"], d["productId"]) for d in build_index()["devices"]}
+    claimed = {(d["vendorId"], d["productId"]) for d in build_index(include_packs=False)["devices"]}
     claimed |= {(vid, pid) for vid, pid, *_ in registry.builtin_listed_ids()}
     return frozenset(claimed) | builtin_ids()
 
 
-def _pack_families(rows, entries, rejected):
-    """Row-level semantics for loader-2 families; any doubt rejects the row."""
-    if not rows:
-        return ()
+def _family_ref(row, builtin, version):
     import families as registry
-    from families.spec import SpecError, parse_family
+    from families.spec import parse_devices, SpecError
+    fid = row["familyRef"]
+    if not isinstance(fid, str) or fid not in builtin:
+        raise ValueError("unknown_family_ref")
+    if set(row) != {"familyRef", "familyRevision", "devices"}:
+        raise ValueError("invalid_family_ref_fields")
+    revision = registry.family_revision(fid)
+    if not revision or row["familyRevision"] != revision:
+        raise ValueError("family_revision_mismatch")
+    try:
+        devices = parse_devices(row["devices"])
+    except SpecError:
+        raise ValueError("invalid_family_devices") from None
+    base = builtin[fid]
+    if not devices or any(d.vendor_id not in base.vendor_ids or
+                          (d.kind and d.kind != base.kind) for d in devices):
+        raise ValueError("family_identity_mismatch")
+    return registry.PackRef(fid, revision, devices, version, "family:" + fid)
+
+
+def _pack_families(rows, entries, rejected, version):
+    """Loader 2 accepts identity-only references and legacy read-only family specs."""
+    if not rows:
+        return (), ()
+    import families as registry
+    from families.spec import parse_family
     try:
         claimed = _claimed_ids()
-        builtin = set(registry.builtin_families())
-    except Exception:  # an index we cannot build proves nothing: add no family
+        builtin = registry.builtin_families()
+    except Exception:
         rejected.extend(f"families[{i}]: claimed_ids_unavailable" for i in range(len(rows)))
-        return ()
+        return (), ()
     claimed = claimed | {(e.match.vendor_id, e.match.product_id) for e in entries}
     parsed = []
     for index, row in enumerate(rows):
-        try:
-            parsed.append((index, parse_family(row)))
-        except (SpecError, ValueError, TypeError, KeyError):
-            rejected.append(f"families[{index}]: invalid_family")
-    ids = Counter(f.id for _, f in parsed)
-    owners = Counter(p for _, f in parsed for p in {(d.vendor_id, d.product_id) for d in f.devices})
-    claimed_vendors = {vid for vid, _ in claimed}
-    accepted = []
-    for index, family in parsed:
-        pairs = {(d.vendor_id, d.product_id) for d in family.devices}
-        reason = ("builtin_family_conflict" if family.id in builtin else
-                  "duplicate_family_id" if ids[family.id] > 1 else
+        if "familyRef" in row:
+            try:
+                ref = _family_ref(row, builtin, version)
+            except ValueError as error:
+                rejected.append(f"families[{index}]: {error}")
+                continue
+            parsed.append((index, ref.family_id, ref, ref.pairs))
+        else:
+            try:
+                family = parse_family(row)
+            except (ValueError, TypeError, KeyError):
+                rejected.append(f"families[{index}]: invalid_family")
+                continue
+            if family.id in builtin:
+                rejected.append(f"families[{index}]: builtin_family_conflict")
+                continue
+            # A schema-valid byte string is not evidence that a command is a
+            # query. Legacy transmitting specs must reuse an audited protocol.
+            if (any(r.transport in ("feature", "output") for r in family.reads) or family.dpi) and not any(
+                    family.reads == base.reads and family.dpi == base.dpi
+                    and family.input_report == base.input_report and family.output_report == base.output_report
+                    and family.feature_report == base.feature_report for base in builtin.values()):
+                rejected.append(f"families[{index}]: unreviewed_query")
+                continue
+            parsed.append((index, family.id, family, family.listed_pairs()))
+    ids = Counter(fid for _, fid, _, _ in parsed)
+    owners = Counter(p for _, _, _, pairs in parsed for p in pairs)
+    excluded = {(vid, pid) for f in builtin.values() for vid in f.vendor_ids for pid in f.exclude_product_ids}
+    accepted, refs = [], []
+    for index, fid, family, pairs in parsed:
+        reason = ("duplicate_family_id" if ids[fid] > 1 else
                   "builtin_id_conflict" if pairs & claimed else
-                  # Remote packs may not open whole-vendor probing on a brand an
-                  # existing reader owns; that needs a reviewed builtin family.
-                  "probe_vendor_claimed" if set(family.probe_vendor_ids) & claimed_vendors else
+                  "excluded_product_id" if pairs & excluded else
                   "duplicate_id" if any(owners[p] > 1 for p in pairs) else "")
         if reason:
             rejected.append(f"families[{index}]: {reason}")
+        elif isinstance(family, registry.PackRef):
+            refs.append(family)
         else:
-            accepted.append(family)
-    return tuple(accepted)
+            reserved = frozenset(p for p in claimed if p[0] in family.probe_vendor_ids)
+            accepted.append(replace(family, probe_exclude_pairs=reserved))
+    return tuple(accepted), tuple(refs)
 
 
 def _is_link_or_reparse(path: Path) -> bool:

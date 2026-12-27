@@ -12,7 +12,10 @@ docs/zh-CN/devices.md "读取方式与安全"), reimplemented here:
   once, so the trial can run again (firmware updates change answers);
 * a device that never answered its trial is not abandoned: every
   ``RETRY_POLLS`` polls it gets one more trial round;
-* the user can switch reading off per device (``disable``).
+* the user can switch reading off per device (``disable``);
+* a device matched only by a whole-vendor probe is quarantined after
+  ``PROBE_QUARANTINE_ANOMALIES`` I/O anomalies: nothing is sent to it again,
+  not even on a forced refresh, until the user re-enables it (``disable(False)``).
 
 ``snapshot``/``restore`` carry the whole state: the engine manager keeps the
 authoritative copy, hands it to the reader child with every families query and
@@ -34,6 +37,7 @@ MAX_RETIRED = 64
 MAX_FAMILY_ID_LEN = 64
 MAX_DEVICE_KEY_LEN = 128
 MAX_READ_NAME_LEN = 64
+PROBE_QUARANTINE_ANOMALIES = 2
 
 
 @dataclass
@@ -45,6 +49,8 @@ class DeviceMemory:
     relearned: bool = False
     disabled: bool = False
     working_anomalies: int = 0
+    probe_anomalies: int = 0
+    quarantined: bool = False
 
 
 def _bounded(value, limit: int) -> int:
@@ -68,7 +74,7 @@ class ReadMemory:
     def _evict_if_full(self) -> None:
         if len(self._devices) < MAX_DEVICES:
             return
-        victim = next((k for k, v in self._devices.items() if not v.disabled), None)
+        victim = next((k for k, v in self._devices.items() if not v.disabled and not v.quarantined), None)
         if victim is None:
             victim = next(iter(self._devices))
         del self._devices[victim]
@@ -97,11 +103,14 @@ class ReadMemory:
             memory.retired &= set(valid_names)
             if memory.working not in valid_names:
                 memory.working = None
-            if memory.disabled:
+            if memory.disabled or memory.quarantined:
                 return []
             all_retired = (len(memory.retired) >= MAX_ANOMALIES
                            or not any(name not in memory.retired for name in valid_names))
             if all_retired:
+                if memory.probe_anomalies:
+                    memory.quarantined = True
+                    return []
                 if not (force and allow_retire_recovery):
                     return []
                 memory.retired.clear()
@@ -124,11 +133,17 @@ class ReadMemory:
             memory.rounds += 1
             return [name for name in valid_names if name not in memory.retired]
 
-    def record(self, family_id: str, device_key: str, read_name: str, outcome_kind: str):
+    def record(self, family_id: str, device_key: str, read_name: str, outcome_kind: str, *, probe: bool = False):
         if not _valid_token(read_name, MAX_READ_NAME_LEN):
             return
         with self._lock:
             memory = self.entry(family_id, device_key)
+            if outcome_kind == "anomaly" and probe:
+                memory.probe_anomalies = min(PROBE_QUARANTINE_ANOMALIES, memory.probe_anomalies + 1)
+                if memory.probe_anomalies >= PROBE_QUARANTINE_ANOMALIES:
+                    memory.quarantined = True
+            elif outcome_kind == "reading" and probe:
+                memory.probe_anomalies = 0
             if outcome_kind == "anomaly":
                 if memory.working == read_name:
                     memory.working_anomalies += 1
@@ -152,12 +167,27 @@ class ReadMemory:
 
     def disable(self, family_id: str, device_key: str, disabled: bool = True):
         with self._lock:
-            self.entry(family_id, device_key).disabled = bool(disabled)
+            memory = self.entry(family_id, device_key)
+            memory.disabled = bool(disabled)
+            if not disabled:
+                # The user's explicit re-enable is the override for a probe quarantine.
+                if memory.quarantined or memory.probe_anomalies:
+                    memory.retired.clear()
+                    memory.rounds = memory.working_anomalies = 0
+                memory.quarantined = False
+                memory.probe_anomalies = 0
+
+    def quarantined(self, family_id: str, device_key: str) -> bool:
+        with self._lock:
+            memory = self._devices.get((family_id, device_key))
+            return bool(memory is not None and memory.quarantined)
 
     def snapshot(self) -> dict:
         with self._lock:
             return {f"{f}|{d}": {"working": m.working, "rounds": m.rounds, "retired": sorted(m.retired),
                                  **({"workingAnomalies": m.working_anomalies} if m.working_anomalies else {}),
+                                 **({"probeAnomalies": m.probe_anomalies} if m.probe_anomalies else {}),
+                                 **({"quarantined": True} if m.quarantined else {}),
                                  "silentPolls": m.silent_polls, "relearned": m.relearned, "disabled": m.disabled}
                     for (f, d), m in self._devices.items()}
 
@@ -194,4 +224,8 @@ class ReadMemory:
                     retired=retired,
                     relearned=value.get("relearned") is True,
                     disabled=value.get("disabled") is True,
+                    probe_anomalies=_bounded(value.get("probeAnomalies"), PROBE_QUARANTINE_ANOMALIES),
+                    quarantined=(value.get("quarantined") is True or
+                                 _bounded(value.get("probeAnomalies"), PROBE_QUARANTINE_ANOMALIES)
+                                 >= PROBE_QUARANTINE_ANOMALIES),
                 )

@@ -6,14 +6,20 @@ offline questions the rest of the engine asks (which IDs, which collections
 need report proof) and selects the one collection a family may read on a
 physical device. Importing it never opens a device.
 
-Probe families (whole-vendor identity) stay inert unless ``set_probe_enabled``
-was called, which the host does only for users who opted in to beta probing.
+Identity is two-stage. Stage 1, the exact VID:PID rows of every family, is
+always active. Stage 2, whole-vendor ``probeVendorIds`` matching, stays inert
+unless ``set_probe_enabled`` was called (beta probing opt-in), and even then it
+never claims a pair that any family lists exactly, that any family excludes
+(``excludeProductIds``) or that the pack arbitration reserved for another reader.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import threading
+from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
@@ -25,6 +31,7 @@ _registry_lock = threading.RLock()
 _families: Optional[Dict[str, Family]] = None   # merged view: builtin + pack
 _builtin: Optional[Dict[str, Family]] = None
 _pack: Tuple[Family, ...] = ()
+_pack_refs: Tuple["PackRef", ...] = ()
 _probe_enabled = False
 _RECEIVER_PARENTS = {
     ("durgod_k330w_passive", 0x2F68, 0x8041),
@@ -116,6 +123,43 @@ def load(directory: Path = BUILTIN) -> Dict[str, Family]:
     return result
 
 
+@dataclass(frozen=True)
+class PackRef:
+    """Loader-2 ``familyRef`` row: extra exact devices for one audited builtin family.
+
+    It carries identities and names only. The protocol (collections, reports, reads,
+    DPI and any reviewed adapter) is always the builtin family object itself, bound
+    by ``revision`` (``family_revision``) so a pack never runs against a protocol it
+    was not reviewed for."""
+    family_id: str
+    revision: str
+    devices: tuple
+    pack_version: Optional[int] = None
+    reference: str = ""
+
+    @property
+    def pairs(self):
+        return frozenset((d.vendor_id, d.product_id) for d in self.devices)
+
+
+@lru_cache(maxsize=None)
+def family_revision(family_id: str) -> Optional[str]:
+    """Content revision of one builtin family: 12 hex digits of the SHA-256 of its
+    canonical JSON (sorted keys, no whitespace), independent of line endings."""
+    if not isinstance(family_id, str) or _FAMILY_FILE_RE.match(family_id) is None:
+        return None
+    path = BUILTIN / (family_id + ".json")
+    try:
+        document = _read_family_json(path)
+    except (OSError, UnicodeError, ValueError):
+        return None
+    canonical = json.dumps(document, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(canonical.encode("ascii")).hexdigest()[:12]
+
+
+_FAMILY_FILE_RE = re.compile(r"\A[a-z0-9_]{1,48}\Z")
+
+
 def builtin_families() -> Dict[str, Family]:
     global _builtin
     with _registry_lock:
@@ -131,17 +175,38 @@ def families() -> Dict[str, Family]:
             merged = builtin_families()
             for family in _pack:
                 merged.setdefault(family.id, family)   # a pack never overrides a builtin
+            builtin = builtin_families()
+            for ref in _pack_refs:
+                base = builtin.get(ref.family_id)
+                if (base is None or merged.get(ref.family_id) is not base
+                        or family_revision(ref.family_id) != ref.revision):
+                    continue
+                # Same protocol objects as the audited builtin; only identities are added.
+                merged[ref.family_id] = replace(
+                    base, devices=base.devices + tuple(ref.devices),
+                    pack_device_pairs=ref.pairs, pack_version=ref.pack_version)
             _families = merged
         return dict(_families)
 
 
-def set_pack_families(pack_families) -> None:
-    """Install the families of the current signed device pack (already validated
-    by device_pack.parse_pack); an empty tuple removes them again."""
-    global _pack, _families
+def set_pack_families(pack_families, family_refs=()) -> None:
+    """Atomically replace both parts of the signed snapshot, including on unload."""
+    global _pack, _pack_refs, _families
     with _registry_lock:
         _pack = tuple(pack_families or ())
+        _pack_refs = tuple(family_refs or ())
         _families = None
+
+
+def bound_to_builtin(family: Family) -> bool:
+    """Only the registered instance inherits the builtin adapter, never a copy."""
+    if not isinstance(family, Family):
+        return False
+    with _registry_lock:
+        base = builtin_families().get(family.id)
+        return base is not None and (family is base or (
+            bool(family.pack_device_pairs) and families().get(family.id) is family
+            and family.reads is base.reads and family.dpi is base.dpi))
 
 
 def builtin_listed_ids():
@@ -167,10 +232,37 @@ def probe_enabled() -> bool:
 
 
 def active() -> List[Family]:
+    """Every family whose exact rows may be read. Disabling probing only turns off
+    stage 2 (whole-vendor matching); exact VID:PID devices of a probe family stay."""
     with _registry_lock:
-        probe_on = _probe_enabled
         current = families()
-    return [f for f in current.values() if not f.probe or probe_on]
+    return [f for f in current.values() if f.devices or (f.probe and probe_enabled())]
+
+
+def _arbitration(current: List[Family]):
+    """(exactly listed pairs, excluded pairs) across all families.
+
+    Cross-family arbitration for the probe stage: an exact row anywhere beats a
+    whole-vendor guess, and one family's bootloader/IAP/DFU blacklist protects that
+    pair from every other family's probe too."""
+    listed, excluded = set(), set()
+    for family in current:
+        listed |= family.listed_pairs()
+        for vid in family.vendor_ids:
+            excluded.update((vid, pid) for pid in family.exclude_product_ids)
+    return frozenset(listed), frozenset(excluded)
+
+
+def probe_device_for(family: Family, info: dict, probe_on: bool, listed, excluded):
+    """Two-stage identity of one collection for one family (see Family.device_for)."""
+    vid, pid = info.get("vendor_id"), info.get("product_id")
+    device = family.device_for(vid, pid, info.get("product_string"), probe=probe_on)
+    if device is None or any(device is row for row in family.devices):
+        return device
+    # Probe-stage row: arbitration may still refuse it.
+    if (vid, pid) in listed or (vid, pid) in excluded:
+        return None
+    return device
 
 
 def vendor_ids() -> Tuple[int, ...]:
@@ -189,12 +281,18 @@ def wants_caps(vendor_id: int, product_id: int, usage_page: int, usage: int) -> 
     if (type(vendor_id) is not int or type(product_id) is not int
             or type(usage_page) is not int or type(usage) is not int):
         return False
-    for family in active():
+    current = active()
+    probe_on = probe_enabled()
+    listed, excluded = _arbitration(current) if probe_on else (frozenset(), frozenset())
+    for family in current:
         if (usage_page, usage) not in family.collections:
             continue
         if any((d.vendor_id, d.product_id) == (vendor_id, product_id) for d in family.devices):
             return True
-        if family.probe and vendor_id in family.probe_vendor_ids:
+        if (probe_on and family.probe and vendor_id in family.probe_vendor_ids
+                and product_id not in family.exclude_product_ids
+                and (vendor_id, product_id) not in family.probe_exclude_pairs
+                and (vendor_id, product_id) not in listed and (vendor_id, product_id) not in excluded):
             return True
     return False
 
@@ -328,7 +426,10 @@ def select(infos: List[dict]):
         return [], []
     chosen, notes = [], []
     ff90_by_pid = {}
-    for family in active():
+    current = active()
+    probe_on = probe_enabled()
+    listed, excluded = _arbitration(current)
+    for family in current:
         matches = []
         for info in rows:
             col = _int_tuple(info, "usage_page", "usage")
@@ -340,7 +441,7 @@ def select(infos: List[dict]):
                 iface = info.get("interface_number")
                 if type(iface) is not int or iface != family.interface:
                     continue
-            device = family.device_for(info.get("vendor_id"), info.get("product_id"), info.get("product_string"))
+            device = probe_device_for(family, info, probe_on, listed, excluded)
             if device is None:
                 continue
             if (family.id, device.vendor_id, device.product_id) in _RECEIVER_PARENTS:
@@ -385,4 +486,11 @@ def select(infos: List[dict]):
             notes.append(f"{family.id}: {len(matches)} candidate collection(s), {len(proved)} with report proof; nothing sent")
             continue
         chosen.append((family, proved[0][0], proved[0][1]))
+    # Two proven whole-vendor guesses for one pair are ambiguous. Do not
+    # send competing protocols to the same device even on different ports.
+    probes = [(d.vendor_id, d.product_id) for f, d, _ in chosen
+              if (d.vendor_id, d.product_id) not in listed]
+    if len(probes) != len(set(probes)):
+        notes.append("ambiguous vendor probes for the same device; nothing sent to that pair")
+        chosen = [(f, d, i) for f, d, i in chosen if probes.count((d.vendor_id, d.product_id)) <= 1]
     return chosen, notes

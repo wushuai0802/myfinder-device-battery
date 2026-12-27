@@ -66,20 +66,23 @@ try {
     }
     # Include orphaned immutable uploads from an interrupted prior publication.
     foreach($asset in $assets){
-        if($asset.name -cmatch '^device-pack-v1-([0-9]{10})\.json(?:\.sig)?$'){$maximum=[Math]::Max($maximum,[long]$Matches[1])}
+        if($asset.name -cmatch '^device-pack-v[12]-([0-9]{10})\.json(?:\.sig)?$'){$maximum=[Math]::Max($maximum,[long]$Matches[1])}
     }
     [long]$day=[long]([DateTime]::UtcNow.ToString('yyyyMMdd',[Globalization.CultureInfo]::InvariantCulture)+'00')
     [long]$version=[Math]::Max($day+1,$maximum+1)
     if($version -gt $day+99){throw 'No yyyyMMddNN version remains today (or remote version is in the future). Check clock / retry on a later UTC date.'}
-    $name='device-pack-v1-'+$version+'.json'
-    $pack=Join-Path $work $name
+    $pack=Join-Path $work 'validated.json'
     & $python -I -B (Join-Path $PSScriptRoot 'validate_device_pack.py') --version $version --output $pack
     if($LASTEXITCODE -ne 0){throw 'Complete device pack validation failed.'}
+    $loader=(Get-Content -LiteralPath $pack -Raw -Encoding UTF8 | ConvertFrom-Json).loader
+    $name='device-pack-v'+$loader+'-'+$version+'.json'
+    Rename-Item -LiteralPath $pack -NewName $name
+    $pack=Join-Path $work $name
     $null=Invoke-PackCheck @('validate',$pack)
     & (Join-Path $PSScriptRoot 'Sign-DevicePack.ps1') -PackPath $pack -PrivateKeyPath $PrivateKeyPath
     $hash=(Get-FileHash -LiteralPath $pack -Algorithm SHA256).Hash.ToLowerInvariant()
     $pointer=Join-Path $work $pointerName
-    $metadata=[ordered]@{format='myfinder-device-pack-pointer';loader=1;packVersion=$version;file=$name;sha256=$hash;size=(Get-Item -LiteralPath $pack).Length}
+    $metadata=[ordered]@{format='myfinder-device-pack-pointer';loader=$loader;packVersion=$version;file=$name;sha256=$hash;size=(Get-Item -LiteralPath $pack).Length}
     [IO.File]::WriteAllText($pointer,($metadata | ConvertTo-Json -Compress)+"`n",$utf8)
     $null=Invoke-PackCheck @('verify',$pointer,$pack,($pack+'.sig'))
     if($DryRun){Write-Output "DryRun validated version $version; sha256=$hash; no uploads. Temporary files will be deleted.";return}

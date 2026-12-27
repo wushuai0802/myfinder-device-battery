@@ -26,7 +26,9 @@ namespace AtkBattery {
         [DataMember] public int Disabled;
         // Quarantine entries only: start of the automatic release window (TTL). Older clients ignore it.
         [DataMember(EmitDefaultValue=false)] public DateTime QuarantinedUtc;
-        internal string FileName {get{return "device-pack-v1-"+Version.ToString(CultureInfo.InvariantCulture)+".json";}}
+        [DataMember(EmitDefaultValue=false)] public long Loader;
+        internal long EffectiveLoader {get{return Loader==0?1:Loader;}} // Existing state predates loader 2.
+        internal string FileName {get{return (EffectiveLoader==2?"device-pack-v2-":"device-pack-v1-")+Version.ToString(CultureInfo.InvariantCulture)+".json";}}
     }
     [DataContract] internal sealed class DevicePackState {
         [DataMember] public int Schema=1;
@@ -130,7 +132,7 @@ namespace AtkBattery {
         internal DevicePackState StateForTests {get{lock(gate)return UpdateJson.Read<DevicePackState>(Encoding.UTF8.GetBytes(UpdateJson.Text(state)));}}
 #endif
         void ValidateRecord(DevicePackRecord record){
-            if(record==null||record.Version<1||record.Version>9999999999L||!Regex.IsMatch(record.Sha256??"",@"\A[a-f0-9]{64}\z")||
+            if(record==null||record.Loader<0||record.Loader>2||record.Version<1||record.Version>9999999999L||!Regex.IsMatch(record.Sha256??"",@"\A[a-f0-9]{64}\z")||
                 (record.Source!="mirror"&&record.Source!="github")||record.Disabled<0||record.Disabled>2000||
                 record.MirrorSource!=null&&(record.Source!="mirror"||record.MirrorSource!="cloudflare"))throw new InvalidDataException("pack_state_record");
         }
@@ -185,11 +187,11 @@ namespace AtkBattery {
         DevicePackLease Open(string slot,DevicePackRecord record){
             if(record==null||Quarantined(record))return null;
             var lease=DevicePackLease.Open(Slot(slot,record),keys);
-            if(lease.Document.Version!=record.Version||DevicePackTrust.Hash(lease.Raw)!=record.Sha256){lease.Dispose();throw new InvalidDataException("pack_local_identity");}
+            if(lease.Document.Loader!=record.EffectiveLoader||lease.Document.Version!=record.Version||DevicePackTrust.Hash(lease.Raw)!=record.Sha256){lease.Dispose();throw new InvalidDataException("pack_local_identity");}
             lease.Record=record;return lease;
         }
         void Quarantine(DevicePackRecord record,string reason,DateTime now){
-            if(record!=null&&!Quarantined(record))state.Quarantine.Add(new DevicePackRecord {Version=record.Version,Sha256=record.Sha256,Source=record.Source,MirrorSource=record.MirrorSource,Disabled=record.Disabled,Reason=reason,QuarantinedUtc=NormalizeUtc(now)});
+            if(record!=null&&!Quarantined(record))state.Quarantine.Add(new DevicePackRecord {Loader=record.Loader,Version=record.Version,Sha256=record.Sha256,Source=record.Source,MirrorSource=record.MirrorSource,Disabled=record.Disabled,Reason=reason,QuarantinedUtc=NormalizeUtc(now)});
         }
         void Backoff(DevicePackRecord record,string reason,DateTime now){
             if(record==null||!BacksOff(reason))return;
@@ -338,9 +340,9 @@ namespace AtkBattery {
                             if(raw.Length!=pointer.Size||DevicePackTrust.Hash(raw)!=pointer.Hash)throw new InvalidDataException("pack_digest_mismatch");
                             DevicePackTrust.Verify(raw,sig,keys);
                             var document=DevicePackValidation.Validate(raw);
-                            if(document.Version!=pointer.Version)throw new InvalidDataException("pack_version_mismatch");
+                            if(document.Loader!=pointer.Loader||document.Version!=pointer.Version)throw new InvalidDataException("pack_version_mismatch");
                             sourceToken.ThrowIfCancellationRequested();
-                            candidate=new DevicePackRecord {Version=document.Version,Sha256=pointer.Hash,Source=github?"github":"mirror",MirrorSource=cloudflare?"cloudflare":null,Disabled=document.Disabled};
+                            candidate=new DevicePackRecord {Loader=document.Loader,Version=document.Version,Sha256=pointer.Hash,Source=github?"github":"mirror",MirrorSource=cloudflare?"cloudflare":null,Disabled=document.Disabled};
                         }
                         break;
                     }catch(OperationCanceledException){token.ThrowIfCancellationRequested();lastError="pack_timeout";lock(gate)RememberFailure(lastError);}
@@ -392,7 +394,7 @@ namespace AtkBattery {
         void CleanSlot(string slot,DevicePackRecord keep){
             string directory=Path.Combine(root,slot);DevicePackFiles.NoLinks(directory);if(!Directory.Exists(directory))return;
             foreach(string path in Directory.GetFiles(directory)){
-                string name=Path.GetFileName(path);if(!Regex.IsMatch(name,@"\Adevice-pack-v1-[0-9]{1,10}\.json(?:\.sig)?\z"))continue;
+                string name=Path.GetFileName(path);if(!Regex.IsMatch(name,@"\Adevice-pack-v[12]-[0-9]{1,10}\.json(?:\.sig)?\z"))continue;
                 if(keep!=null&&(name==keep.FileName||name==keep.FileName+".sig"))continue;
                 DevicePackFiles.NoLinks(path);File.Delete(path);
             }

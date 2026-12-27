@@ -136,6 +136,11 @@ try {
         Must-Fail {Publish} 'invalid source rejected'
         Assert ($global:calls.Count -eq 0) 'validation failure makes no gh calls'
     }
+    Reset-Remote
+    Write-Json $source ([ordered]@{entries=@();disabled=@();families=@()})
+    Publish | Out-Null
+    $v2=Get-Content -Raw -LiteralPath (Join-Path $remoteRoot 'device-pack-v2-latest.json') | ConvertFrom-Json
+    Assert ($v2.loader -eq 2 -and $v2.file -eq ('device-pack-v2-'+$v2.packVersion+'.json')) 'families select a v2 pointer and asset'
     Reset-Remote;$global:apiFail=$true
     Must-Fail {Publish} 'API error is not mistaken for absent release'
     Assert (@(Mutations).Count -eq 0) 'API failure causes no mutation'

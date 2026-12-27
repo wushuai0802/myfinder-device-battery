@@ -722,11 +722,14 @@ class PackFamilyTests(unittest.TestCase):
         ]
         result = parse_pack(self.document(rows))
         self.assertTrue(result.loaded)
-        self.assertEqual([f.id for f in result.families], ["good"])
+        self.assertEqual([f.id for f in result.families], ["probe_claimed", "good"])
+        probe = result.families[0]
+        self.assertIsNone(probe.device_for(0x046D, 0xC539, ""))
+        self.assertIsNotNone(probe.device_for(0x046D, 0xFEFE, ""))
         reasons = sorted(r.split(": ", 1)[1] for r in result.rejected)
         self.assertEqual(reasons, sorted(["builtin_family_conflict", "duplicate_family_id", "duplicate_family_id",
                                           "builtin_id_conflict", "builtin_id_conflict", "duplicate_id", "duplicate_id",
-                                          "probe_vendor_claimed", "invalid_family"]))
+                                          "invalid_family"]))
 
     def test_family_may_repeat_its_own_pid_with_product_strings(self):
         from device_pack import parse_pack

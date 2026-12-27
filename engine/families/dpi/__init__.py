@@ -95,10 +95,14 @@ def _budgeted(dev, budget):
 
 
 def adapter_for(family):
-    """The reviewed adapter module of a *builtin* family, else None."""
+    """The reviewed adapter module of a *builtin* family, else None.
+
+    A builtin family extended by signed-pack ``familyRef`` devices keeps its adapter:
+    the pack only adds identities, the protocol objects stay the audited builtin ones
+    (``families.bound_to_builtin``). A pack-defined family never reaches an adapter."""
     import families as registry
     name = ADAPTERS.get(getattr(family, "id", None))
-    if name is None or registry.builtin_families().get(family.id) is not family:
+    if name is None or not registry.bound_to_builtin(family):
         return None
     module = importlib.import_module(f"{__name__}.{name}")
     if not callable(getattr(module, "select_stage", None)):

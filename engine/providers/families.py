@@ -168,6 +168,9 @@ class FamiliesProvider(Provider):
                 reads[k03s_read.name] = k03s_read
         now = self._clock() if self._clock else time.monotonic()
         entry = self.memory._devices.get((family.id, unit))
+        if entry is not None and entry.quarantined:
+            self._diag.append(f"{family.id}: probe device quarantined; nothing sent")
+            return None
         if entry is not None and not entry.disabled and entry.working is None:
             for candidate_name in reads:
                 if candidate_name in entry.retired:
@@ -243,19 +246,24 @@ class FamiliesProvider(Provider):
                         self._prelude_cooldown.pop((family.id, unit, name), None)
                     elif outcome.kind in ("asleep", "anomaly") and kwargs.get("allow_prelude", True):
                         self._prelude_cooldown[(family.id, unit, name)] = now
-                self.memory.record(family.id, unit, name, outcome.kind)
+                self.memory.record(family.id, unit, name, outcome.kind, probe=probed)
+                if probed and self.memory.quarantined(family.id, unit):
+                    self._diag.append(f"{family.id}: probe device quarantined after repeated anomalies; "
+                                      "nothing is sent until the user re-enables it")
                 self._diag.append(f"{family.id}.{name}: {outcome.kind}" + (f" ({outcome.note})" if outcome.note else ""))
                 if outcome.kind == "reading":
                     stamp = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
                     dpi, dpi_target = (self._read_dpi(dev, family, info, unit)
                                        if getattr(self, "_read_dpi_enabled", True) else (None, None))
+                    from_pack = (device.vendor_id, device.product_id) in family.pack_device_pairs
                     status = DeviceStatus(
                         f"{NAME}:{family.id}:{physical}",
                         ((info.get("product_string") or "").strip() or device.name) if family.prefer_product_name else device.name, outcome.level, outcome.charging, True, NAME,
                         kind=device.kind or family.kind, physical_id=physical, connection_known=True,
                         charging_known=outcome.charging_known, verification_level=family.level,
                         model_source="family:" + family.id, dpi=dpi, dpi_target=dpi_target,
-                        family_probe=probed, measured_at_utc=stamp, queried_at_utc=stamp)
+                        family_probe=probed, measured_at_utc=stamp, queried_at_utc=stamp,
+                        pack_version=family.pack_version if from_pack else None)
                     if cooldown is not None:
                         self._cooldown_status[(family.id, unit)] = (name, status)
                     return status
@@ -300,7 +308,14 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token, clock=N
                    *, mode="stage", stage_index=None):
     """Engine set_dpi entry: one adapter-guarded stage switch or DPI edit on one exact collection."""
     failure = {"dpi": None, "success": False, "outcomeUnknown": False, "confirmedDpi": None}
+    # families() includes signed-pack familyRef devices; adapter_for still requires the
+    # audited builtin protocol, so a pack can add identities but never a write path.
     family = families.builtin_families().get(target.get("family")) if isinstance(target, dict) else None
+    if family is not None and "packVersion" in target:
+        family = families.families().get(target["family"])
+        if (family is None or family.pack_version != target["packVersion"] or
+                (target.get("vendor_id"), target.get("product_id")) not in family.pack_device_pairs):
+            return dict(failure, error="dpi_target_changed")
     if family is None or dpi_framework.adapter_for(family) is None:
         return dict(failure, error="dpi_invalid_target")
     if family.stand_aside_for and running(family.stand_aside_for):
@@ -308,7 +323,7 @@ def set_device_dpi(inventory, target, value, expected_dpi, target_token, clock=N
     wanted = {key: target.get(key) for key in dpi_framework.IDENTITY_KEYS}
     matches = [info for info in inventory if isinstance(info, dict)
                and dpi_framework.identity(info) == wanted
-               and family.device_for(info.get("vendor_id"), info.get("product_id"), info.get("product_string"))
+               and family.device_for(info.get("vendor_id"), info.get("product_id"), info.get("product_string"), probe=False)
                and families.proven(family, info)]
     if len(matches) != 1 or hid is None:
         return dict(failure, error="dpi_target_changed")

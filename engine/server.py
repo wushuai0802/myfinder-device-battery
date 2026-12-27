@@ -1441,7 +1441,7 @@ def reader_child():
                 if document and not candidate_pack.loaded:
                     raise ValueError("invalid child pack")
                 device_pack = candidate_pack
-                family_registry.set_pack_families(device_pack.families)
+                family_registry.set_pack_families(device_pack.families, device_pack.family_refs)
                 instances.clear()
             if action == "smoke":
                 from catalog import validate_catalog
