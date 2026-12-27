@@ -236,9 +236,84 @@ function Test-ReleaseManifestSignatures {
         $staleRejected=$false
         try{& (Join-Path $scripts 'Sign-Release.ps1') -ReleaseDirectory $staleRelease -PrivateKeyPath $keyPath -CreateOfflineSignedZip|Out-Null}catch{$staleRejected=($_.Exception.Message -like '*not listed exactly once*')}
         Assert ($staleRejected -and -not (Test-Path -LiteralPath (Join-Path $staleRelease 'offline-signed'))) 'offline ZIP path refuses a ZIP whose SHA-256 is not in SHA256SUMS.txt'
+
+        # RC4: a release directory with several ZIPs is ambiguous and refused before any signature.
+        $zipName='myfinder-device-battery-v1.3.6-windows-x64.zip'
+        $newSingleZipRelease={param($name)
+            $dir=Join-Path $testRoot $name;New-Item -ItemType Directory -Path $dir -Force|Out-Null
+            $path=Join-Path $dir $zipName
+            [IO.Compression.ZipFile]::CreateFromDirectory($candidate,$path)
+            [IO.File]::WriteAllText((Join-Path $dir 'SHA256SUMS.txt'),((Get-DeviceBatteryFileHash $path).ToLowerInvariant()+'  '+$zipName+[Environment]::NewLine))
+            return $dir}
+        $noSignatureWritten={param($dir)-not (Test-Path -LiteralPath (Join-Path $dir 'SHA256SUMS.txt.sig')) -and -not (Test-Path -LiteralPath (Join-Path $dir 'package-manifest.json.sig')) -and -not (Test-Path -LiteralPath (Join-Path $dir 'release-lock.json'))}
+        $multiRelease=& $newSingleZipRelease 'multi-zip'
+        Copy-Item -LiteralPath (Join-Path $multiRelease $zipName) -Destination (Join-Path $multiRelease 'myfinder-device-battery-v1.3.6-extra.zip')
+        $multiRejected=$false
+        try{& (Join-Path $scripts 'Sign-Release.ps1') -ReleaseDirectory $multiRelease -PrivateKeyPath $keyPath|Out-Null}catch{$multiRejected=($_.Exception.Message -like '*Multiple ZIP files*ambiguous*')}
+        Assert ($multiRejected -and (& $noSignatureWritten $multiRelease)) 'a multi-ZIP release directory is refused before any signature or release-lock.json'
+
+        # RC4: build-lock.json written by Package.ps1 must describe exactly the ZIP being signed.
+        $writeBuildLock={param($dir,$override)
+            $zipPath=Join-Path $dir $zipName
+            $lockZip=[ordered]@{path=$zipName;bytes=(Get-Item -LiteralPath $zipPath).Length;sha256=(Get-DeviceBatteryFileHash $zipPath).ToLowerInvariant()}
+            $lock=[ordered]@{schema=1;kind='build-lock';appId='myfinder-device-battery';version='1.3.6';gitHead=$null;zip=$lockZip
+                budget=[ordered]@{warnBytes=13500000;maxBytes=16000000}
+                manifestSha256=(Get-DeviceBatteryFileHash (Join-Path $candidate 'package-manifest.json')).ToLowerInvariant();fileCount=1
+                timestampUtc='2026-12-25T00:00:00Z'}
+            foreach($field in @($override.Keys)){
+                if($field -like 'zip.*'){$lock.zip[$field.Substring(4)]=$override[$field]}else{$lock[$field]=$override[$field]}
+            }
+            $null=Write-DeviceBatteryLockFile (Join-Path $dir 'build-lock.json') $lock}
+        $mismatches=[ordered]@{
+            'version'=@{version='1.3.7'}
+            'zip sha256'=@{'zip.sha256'=('f'*64)}
+            'zip bytes'=@{'zip.bytes'=1}
+            'manifest sha256'=@{manifestSha256=('e'*64)}
+        }
+        $caseIndex=0
+        foreach($case in $mismatches.Keys){
+            $caseIndex++
+            $mismatchRelease=& $newSingleZipRelease ('build-lock-mismatch-'+$caseIndex)
+            & $writeBuildLock $mismatchRelease $mismatches[$case]
+            $mismatchRejected=$false
+            try{& (Join-Path $scripts 'Sign-Release.ps1') -ReleaseDirectory $mismatchRelease -PrivateKeyPath $keyPath|Out-Null}catch{$mismatchRejected=($_.Exception.Message -like '*does not match build-lock.json*')}
+            Assert ($mismatchRejected -and (& $noSignatureWritten $mismatchRelease)) ('build-lock.json '+$case+' mismatch is refused before any signature or release-lock.json')
+        }
+        $lockedRelease=& $newSingleZipRelease 'build-lock-match'
+        & $writeBuildLock $lockedRelease @{}
+        & (Join-Path $scripts 'Sign-Release.ps1') -ReleaseDirectory $lockedRelease -PrivateKeyPath $keyPath|Out-Null
+        $lockedZipHash=(Get-DeviceBatteryFileHash (Join-Path $lockedRelease $zipName)).ToLowerInvariant()
+        $matchLock=Get-Content -LiteralPath (Join-Path $lockedRelease 'release-lock.json') -Raw -Encoding UTF8|ConvertFrom-Json
+        Assert ((Test-Path -LiteralPath (Join-Path $lockedRelease 'SHA256SUMS.txt.sig')) -and $matchLock.onlineZip.sha256 -ceq $lockedZipHash -and $null -eq $matchLock.offlineSignedZip) 'a ZIP matching build-lock.json is signed and always gets release-lock.json'
+        $plainRelease=& $newSingleZipRelease 'single-zip-no-build-lock'
+        & (Join-Path $scripts 'Sign-Release.ps1') -ReleaseDirectory $plainRelease -PrivateKeyPath $keyPath|Out-Null
+        Assert (Test-Path -LiteralPath (Join-Path $plainRelease 'release-lock.json') -PathType Leaf) 'signing a single release ZIP without build-lock.json still writes release-lock.json'
+        $orphanRelease=Join-Path $testRoot 'build-lock-no-zip';New-Item -ItemType Directory -Path $orphanRelease -Force|Out-Null
+        [IO.File]::WriteAllBytes((Join-Path $orphanRelease 'SHA256SUMS.txt'),$offlineSums)
+        $null=Write-DeviceBatteryLockFile (Join-Path $orphanRelease 'build-lock.json') ([ordered]@{schema=1;kind='build-lock';version='1.3.6'})
+        $orphanRejected=$false
+        try{& (Join-Path $scripts 'Sign-Release.ps1') -ReleaseDirectory $orphanRelease -PrivateKeyPath $keyPath|Out-Null}catch{$orphanRejected=($_.Exception.Message -like '*build-lock.json exists but*no release ZIP*')}
+        Assert ($orphanRejected -and (& $noSignatureWritten $orphanRelease)) 'build-lock.json without its ZIP is refused before any signature'
     }finally{
         $key.Dispose()
         if(Test-Path -LiteralPath $keyPath){Remove-Item -LiteralPath $keyPath -Force}
+    }
+}
+function Test-PackagedDocsAllowlist {
+    # RC4: every relative docs/*.md link in README.md ships inside the ZIP (Package.ps1 allowlist).
+    $packageText=[IO.File]::ReadAllText((Join-Path $project 'scripts\Package.ps1'))
+    $allow=[regex]::Match($packageText,'foreach\(\$document in @\(([^)]*)\)\)')
+    Assert $allow.Success 'Package.ps1 has a docs allowlist'
+    $allowed=@([regex]::Matches($allow.Groups[1].Value,"'([^']+)'")|ForEach-Object {$_.Groups[1].Value})
+    foreach($required in @('privacy.md','antivirus.md','antivirus-faq.md','compatibility.md','verification.md')){
+        Assert ($allowed -contains $required) ('packaged docs allowlist includes '+$required)
+    }
+    $readme=[IO.File]::ReadAllText((Join-Path $project 'README.md'),[Text.Encoding]::UTF8)
+    $links=@([regex]::Matches($readme,'\]\(docs/([^)#\s/]+\.md)(#[^)]*)?\)')|ForEach-Object {$_.Groups[1].Value}|Sort-Object -Unique)
+    Assert ($links.Count -ge 5) 'README.md links the packaged docs'
+    foreach($link in $links){
+        Assert ($allowed -contains $link) ('README.md link docs/'+$link+' resolves inside the shipped ZIP')
+        Assert (Test-Path -LiteralPath (Join-Path $project ('docs\'+$link)) -PathType Leaf) ('README.md link docs/'+$link+' exists in the repository')
     }
 }
 function Test-ReleaseSizeBudget {
@@ -904,6 +979,7 @@ function Install-DeviceBattery {
     foreach($regression in @(
         {Test-ModuleIndependentHashes},
         {Test-ReleaseSizeBudget},
+        {Test-PackagedDocsAllowlist},
         {Test-PackageVerificationRouting},
         {Test-IsolatedHelperEnvironment},
         {Test-IsolatedHelperEnvironment -ValidationFailure},

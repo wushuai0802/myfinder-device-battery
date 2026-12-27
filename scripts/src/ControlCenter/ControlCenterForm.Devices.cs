@@ -2601,32 +2601,39 @@ namespace AtkBatteryTray {
             }
 
             string verText = item.VerificationText ?? "";
-            var verBadge = new ControlCenterBadge(verText, palette, dark, subFont, verText.Contains("A 级") ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Muted, false, true, uiScale);
+            // Structured tiers, never the (translated) badge text: A-grade = native ATK cards or a
+            // generic device reporting level "A"; C-grade = a non-probe generic device below B.
+            var verDevice = item.Card != null ? item.Card.Device : null;
+            bool verifiedGradeA = item.IsNativeMouse || item.IsNativeHeadset
+                || verDevice != null && !verDevice.FamilyProbe && verDevice.VerificationLevel == "A";
+            bool pendingGradeC = verDevice != null && !verDevice.FamilyProbe
+                && verDevice.VerificationLevel != "A" && verDevice.VerificationLevel != "B";
+            var verBadge = new ControlCenterBadge(verText, palette, dark, subFont, verifiedGradeA ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Muted, false, true, uiScale);
             rows.Add(CreateSettingRow("适配验证", "设备电量协议的实机校验等级", verBadge, true));
 
             if (item.Capability == DeviceBatteryCapability.NoBatteryPlaceholder) {
-                var quickFbBtn = CreateActionButton("一键反馈此设备", delegate { OpenDeviceQuickFeedback(item); });
+                var quickFbBtn = CreateActionButton(Localization.T("devices.quick_feedback.title", "一键反馈此设备"), delegate { OpenDeviceQuickFeedback(item); });
                 quickFbBtn.Name = "DeviceQuickFeedbackButton";
-                rows.Add(CreateSettingRow("一键反馈此设备", "自动带入该设备型号、连接信息与脱敏适配资料，无需手动复制", quickFbBtn, true));
+                rows.Add(CreateSettingRow(Localization.T("devices.quick_feedback.title", "一键反馈此设备"), Localization.T("devices.quick_feedback.desc", "自动带入该设备型号、连接信息与脱敏适配资料，无需手动复制"), quickFbBtn, true));
             }
 
-            if (item.Capability == DeviceBatteryCapability.Supported && item.Card != null && item.Card.Device != null && verText.Contains("C 级")) {
-                var fbBtn = CreateActionButton("一键带资料反馈", delegate {
+            if (item.Capability == DeviceBatteryCapability.Supported && item.Card != null && item.Card.Device != null && pendingGradeC) {
+                var fbBtn = CreateActionButton(Localization.T("devices.cgrade_feedback.btn", "一键带资料反馈"), delegate {
                     owner.OpenFeedbackFromHost(this, true, copyText ?? ControlCenterTokens.SafeCopyToClipboard, openLink ?? ControlCenterTokens.SafeOpenWebUrl);
                 });
                 fbBtn.Name = "CGradePositiveFeedbackButton";
-                rows.Add(CreateSettingRow("实机校验反馈", "实机电量准不准、充电亮不亮？一键附带脱敏适配资料反馈，助力完善适配", fbBtn, true));
+                rows.Add(CreateSettingRow(Localization.T("devices.cgrade_feedback.title", "实机校验反馈"), Localization.T("devices.cgrade_feedback.desc", "实机电量准不准、充电亮不亮？一键附带脱敏适配资料反馈，助力完善适配"), fbBtn, true));
             }
 
             if (item.CanStopFamily) {
-                var stopBtn = CreateActionButton("停止读取…", delegate {
-                    var confirm = MessageBox.Show(this, "停止读取后将不再向「" + item.Name + "」发送查询。\n之后可随时在「设置 → 已停止读取的设备」中恢复。", "停止读取此设备", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning);
+                var stopBtn = CreateActionButton(Localization.T("devices.stop_read.btn", "停止读取…"), delegate {
+                    var confirm = MessageBox.Show(this, Localization.Format("devices.stop_read.confirm", "停止读取后将不再向「{0}」发送查询。\n之后可随时在「设置 → 已停止读取的设备」中恢复。", item.Name), Localization.T("devices.stop_read.title", "停止读取此设备"), MessageBoxButtons.OKCancel, MessageBoxIcon.Warning);
                     if (confirm != DialogResult.OK) return;
                     owner.StopFamilyDevice(item.Key, item.Name, delegate(bool ok, string msg) {
                         if (!IsDisposed) { ShowNotice(msg); RebuildCurrentPage(); }
                     });
                 }, true);
-                rows.Add(CreateSettingRow("停止读取此设备", "不再向它发送查询，可在「设置」里随时恢复", stopBtn, true));
+                rows.Add(CreateSettingRow(Localization.T("devices.stop_read.title", "停止读取此设备"), Localization.T("devices.stop_read.desc", "不再向它发送查询，可在「设置」里随时恢复"), stopBtn, true));
             }
 
             for (int i = rows.Count - 1; i >= 0; i--) card.Controls.Add(rows[i]);

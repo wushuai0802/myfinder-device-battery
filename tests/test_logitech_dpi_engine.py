@@ -41,7 +41,7 @@ class DpiEngine(BatteryEngine):
         self._accept("logitech|" + PHYSICAL, "logitech", [self.status], utcnow(), PHYSICAL)
         self._snapshot()
 
-    def _single_reader(self, slot, command, budget):
+    def _single_reader(self, slot, command, budget, **_freeze):
         self.commands.append(command)
         if command["action"] == "topology":
             return {"inventory": [{"physical_id": PHYSICAL, "vendor_id": 0x046D}]

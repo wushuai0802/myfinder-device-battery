@@ -2,7 +2,7 @@
 
 ## v2.3.0（2026-12-27）
 
-本版基于全栈三模型盲审与两轮进化合议完成架构收口、共享零 DLL 基础层接线、全档位拟物壳体实装、旧资产原生 PNG-8 / Vista ICO 瘦身（包预算调整为 `13.5 MB` 预警 / `16.0 MB` 硬上限，当前 RC3 仍低于 `10.0 MB`）及大批近期设备适配与安全性加固。内置 **134 个读取器、70 个声明式方案族**，双语词典扩展至 **1,126 键**，素材库为 **V2.3（481 张）**。
+本版基于全栈三模型盲审与两轮进化合议完成架构收口、共享零 DLL 基础层接线、全档位拟物壳体实装、旧资产原生 PNG-8 / Vista ICO 瘦身（包预算调整为 `13.5 MB` 预警 / `16.0 MB` 硬上限，当前 RC3 仍低于 `10.0 MB`）及大批近期设备适配与安全性加固。内置 **134 个读取器、70 个声明式方案族**，双语词典扩展至 **1,144 键**，素材库为 **V2.3（481 张）**。
 
 ### 共享 UI 基础层、主题体系与资产升级
 
@@ -21,7 +21,7 @@
 
 - **私密领码与全链路脱敏**：赞赏登记迁入私密 R2 Claim Vault 并标记 `triage:supporter`（公开 Issue 零明文感谢码）；中继支持 `device-pack-v2-latest.json`；QQ 群发包校验与客户端本地诊断摘要补齐 `MF-SUP1.` / `MFQQ-` / `MF2F-` 脱敏及 `highlights[]` 过滤；修复发布运维脚本 `$repoRoot` 路径兼容与 `V2.3` `01..09` 真机图匹配器（`0/481` 误分类）。
 - **更新安全与包门禁升级**：移除非直连镜像源，修复 `304` 过期缓存复活与解压目录校验，`Sign-Release.ps1` 支持主启动器签名与 `-CreateOfflineSignedZip` 并对在线/离线双包统一执行终检；原位量化 `companions`、`wechat-qr.png`、`app-icon.ico`（Vista PNG 帧）与插件 `default-*.png` 并清理 `python314.zip` 4 个开发辅助文件，发布门禁定为 **`13.5 MB` 预警 / `16.0 MB` 硬上限**；打包与签名产出不可变 `build-lock.json` / `release-lock.json`。
-- **阶段一信任闭环加固（RC3）**：封死 `TrayApp` 热插拔/定向/settle 全屏旁路并在 Python Worker 实现跨进程全屏零主动 HID I/O 硬冻结；`hid_guard.py` 为全部 59 个 `_PollFloor` 策略（62 通道）注入全局 Tier-0 危险命令黑名单、收紧单作用域上限 `40 → 24` 并固化 CI 棘轮门禁；`GenericBattery.ReadyCore` 拦截未批准 `Rejected` / 空生效设备包；新增跨语言 `contracts/redaction-vectors.json`（144 条正负黄金向量），`AdaptationEvidence` 改为 ASCII 边界并覆盖中文紧邻令牌、通用认证头与预签名 URL 参数（`VID:PID` 保留不被误伤）；`CardImagePackMatcher` 改为后台可取消逐层有界扫盘（先拦重解析点与 2500 上限）；更新弹窗与 `MyFinderSkinWidget.exe` 接入中英双语（`1,126` 键）并补齐高精度滚轮余数累加器。
+- **阶段一信任闭环加固（RC3）**：封死 `TrayApp` 热插拔/定向/settle 全屏旁路并在 Python Worker 实现跨进程全屏硬冻结（RC4 补齐：轮询中途进入全屏时在拓扑前与每个读取器派发前复查并整轮 `fullscreenDeferred` 延后、不计错误；后台读取命令携带 `fullscreenFrozen`，`set_dpi` / `set_control` 与手动刷新不受影响；`GuardedHidDevice` 冻结期间拦截 Output / Feature 写入与 `get_feature_report` / `get_input_report` 主动控制传输，仅保留被动 `read()` 消费系统已缓冲的输入报告；Kraken V3 Pro / N9 串口与 Misiom IOCTL 三个非 HID 原始通道冻结时零 I/O 早退）；`hid_guard.py` 为全部 59 个 `_PollFloor` 策略（62 通道）注入全局 Tier-0 危险命令黑名单、收紧单作用域上限 `40 → 24` 并固化 CI 棘轮门禁；`GenericBattery.ReadyCore` 拒绝未加载、版本不符或含任意非空 `Rejected` 行的设备包（合法空包即 `0` 条目且 `0` 条拒绝仍可加载，用于撤销）；新增跨语言 `contracts/redaction-vectors.json`（144 条正负黄金向量），`AdaptationEvidence` 改为 ASCII 边界并覆盖中文紧邻令牌、通用认证头与预签名 URL 参数（`VID:PID` 保留不被误伤）；`CardImagePackMatcher` 改为后台可取消逐层有界扫盘（先拦重解析点与 2500 上限）；更新弹窗与 `MyFinderSkinWidget.exe` 接入中英双语（`1,144` 键，RC4 补齐设备详情验证等级、停止读取确认与托盘更新提示）并补齐高精度滚轮余数累加器。
 
 ## v2.2.0（2026-12-26）
 

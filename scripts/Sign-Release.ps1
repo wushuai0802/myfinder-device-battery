@@ -235,13 +235,20 @@ try {
         if($directories.Count -gt 1){throw 'Multiple unpacked packages require an explicit UnpackedDirectory.'}
         if($directories.Count -eq 1){$unpacked=$directories[0].FullName}
     }
+    # A release directory holds exactly one online ZIP. Several ZIPs are ambiguous: the final gate,
+    # build-lock.json and release-lock.json would describe only one of them, so refuse up front.
+    if(@(Get-ChildItem -LiteralPath $release -File -Filter '*.zip').Count -gt 1){
+        throw 'Multiple ZIP files in the release directory are ambiguous; keep exactly one release ZIP. No signature was written.'
+    }
     $authTarget=$release;if($unpacked){$authTarget=$unpacked}
+    $authenticodeRebuild=[bool]($AuthenticodePfxPath -or $AuthenticodeThumbprint)
     Invoke-ReleaseAuthenticode $authTarget $release
     # Read checksums only after Authenticode, which may have rebuilt the ZIP and refreshed SHA256SUMS.txt.
     $bytes=[IO.File]::ReadAllBytes($sums)
     $signature=$private.SignData($bytes,$oid)
     if(-not $public.VerifyData($bytes,$oid,$signature)){throw 'The signing key does not match the application public key; no signature was written.'}
     $zips=@(Get-ChildItem -LiteralPath $release -File -Filter '*.zip')
+    if($zips.Count -gt 1){throw 'Multiple ZIP files in the release directory are ambiguous; keep exactly one release ZIP. No signature was written.'}
     if($unpacked){$manifestBytes=[IO.File]::ReadAllBytes((Join-Path $unpacked 'package-manifest.json'))}
     elseif($zips.Count -eq 1){$manifestBytes=Read-ReleaseZipManifest $zips[0].FullName}
     $offlineZipManifest=$null
@@ -254,6 +261,22 @@ try {
     $onlineFinal=$null
     if($zips.Count -eq 1){
         $onlineFinal=Assert-ReleaseFinalZip $zips[0].FullName $unpacked $sums -Label 'Online release ZIP'
+    }
+    # Package.ps1 pins the ZIP it built in build-lock.json. Unless Authenticode just rebuilt that ZIP
+    # here, the ZIP being signed must be exactly the locked build.
+    $buildLockPath=Join-Path $release 'build-lock.json'
+    if((Test-Path -LiteralPath $buildLockPath) -and -not $authenticodeRebuild){
+        if(-not $onlineFinal){throw 'build-lock.json exists but the release directory has no release ZIP; no signature was written.'}
+        try{$buildLock=Get-Content -LiteralPath $buildLockPath -Raw -Encoding UTF8 | ConvertFrom-Json}catch{throw 'build-lock.json is unreadable; no signature was written.'}
+        if($buildLock.schema -ne 1 -or $buildLock.kind -cne 'build-lock' -or $null -eq $buildLock.zip){throw 'build-lock.json has an unknown schema; no signature was written.'}
+        $lockedZipName=[string]$buildLock.zip.path
+        if([string]$buildLock.version -cne $onlineFinal.Version -or
+            [string]$buildLock.zip.sha256 -cne $onlineFinal.Sha256 -or
+            [long]$buildLock.zip.bytes -ne [long]$onlineFinal.Bytes -or
+            [string]$buildLock.manifestSha256 -cne $onlineFinal.ManifestSha256 -or
+            ($lockedZipName -and $lockedZipName -cne [IO.Path]::GetFileName($onlineFinal.Path))){
+            throw 'The release ZIP does not match build-lock.json (version, ZIP SHA-256/bytes or manifest SHA-256); no signature was written.'
+        }
     }
     $checksumsSha=(Get-DeviceBatteryFileHash $sums).ToLowerInvariant()
     if($existingLock -and (-not $onlineFinal -or $existingLock.onlineZip.sha256 -cne $onlineFinal.Sha256 -or

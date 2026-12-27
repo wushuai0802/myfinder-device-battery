@@ -16,6 +16,7 @@ import struct
 import sys
 import uuid
 
+import hid_guard
 from topology import physical_groups, usb_parent
 from . import hidlist
 from .base import DeviceStatus, Provider
@@ -93,6 +94,8 @@ def battery_level(reply):
 def _read_battery(path):
     if not isinstance(path, str) or not path or "\0" in path:
         return None
+    if hid_guard.fullscreen_io_frozen():
+        return None   # fullscreen freeze: no handle, no IOCTL
     kernel = _get_kernel32()
     if kernel is None:
         return None
@@ -105,6 +108,9 @@ def _read_battery(path):
         request = ctypes.create_string_buffer(_BATTERY_REQUEST, _BUFFER_SIZE)
         reply = ctypes.create_string_buffer(_BUFFER_SIZE)
         returned = wintypes.DWORD()
+        if hid_guard.fullscreen_io_frozen():
+            # Defence in depth: this raw USB control IOCTL is outside GuardedHidDevice.
+            return None
         if kernel.DeviceIoControl(
                 handle, _USB_CONTROL_IOCTL, request, _BUFFER_SIZE,
                 reply, _BUFFER_SIZE, ctypes.byref(returned), None):

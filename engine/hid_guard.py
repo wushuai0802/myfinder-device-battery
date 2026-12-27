@@ -1695,8 +1695,9 @@ class GuardedHidDevice:
         return self._inner.write(frame)
 
     def _check_fullscreen_freeze(self, op: str) -> None:
-        # Fullscreen freeze: background (Tier-0/1) Output and Feature writes never leave the
-        # process. Only an explicit user control lane (set_dpi / set_control) stays open.
+        # Fullscreen freeze: background (Tier-0/1) Output/Feature writes and GET_REPORT control
+        # transfers never leave the process. Only an explicit user control lane (set_dpi /
+        # set_control) stays open.
         if not self._policy.explicit_user_control and fullscreen_io_frozen():
             self._block(f"{op} deferred: fullscreen freeze active (background I/O paused)")
 
@@ -1758,6 +1759,11 @@ class GuardedHidDevice:
         return self._inner.send_feature_report(frame)
 
     def read(self, *args, **kwargs):
+        # Fullscreen-freeze invariant: read() is deliberately NOT blocked. It only drains Input
+        # reports that the OS HID class driver already pulled from the interrupt-IN pipe, so it
+        # never emits a request to the device. Every active transfer (write / set_output_report /
+        # send_feature_report / get_feature_report / get_input_report) is blocked while frozen,
+        # so a frozen background reader can at most consume an already queued reply.
         reply = self._inner.read(*args, **kwargs)
         # AULA HFD backlight read: the 16-byte block starts at 8, level at offset 9.
         if (self._policy.expected_backlight is not None and reply and len(reply) == 32
@@ -1768,9 +1774,13 @@ class GuardedHidDevice:
         return reply
 
     def get_feature_report(self, *args, **kwargs):
+        # HidD_GetFeature is an active GET_REPORT control transfer on the device's endpoint 0.
+        self._check_fullscreen_freeze("get_feature_report()")
         return self._inner.get_feature_report(*args, **kwargs)
 
     def get_input_report(self, *args, **kwargs):
+        # HidD_GetInputReport is an active GET_REPORT control transfer as well.
+        self._check_fullscreen_freeze("get_input_report()")
         return self._inner.get_input_report(*args, **kwargs)
 
     def get_report_descriptor(self, *args, **kwargs):

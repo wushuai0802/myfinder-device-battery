@@ -177,7 +177,7 @@ namespace AtkBatteryTray {
             copyText=copy??Clipboard.SetText;openLink=open??new Action<string>(TrayContext.OpenExternalUrl);
             owner=context;FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;StartPosition=FormStartPosition.Manual;AutoScaleMode=AutoScaleMode.None;
             dpiScale=NativeDisplay.ScaleAt(Cursor.Position);
-            Text="设备电量与音频控制";AccessibleName=Text;
+            Text=Localization.T("tray.details_title","设备电量与音频控制");AccessibleName=Text;
             displayHeadset=owner.Headset;displayAudio=owner.Audio;
             volumeCollapsed=DeviceSettings.Current.VolumeCollapsed;
             hideMainPanelVolume=DeviceSettings.Current.HideMainPanelVolume;
@@ -686,7 +686,7 @@ namespace AtkBatteryTray {
         }
         void SchedulePendingHint(){feedbackTimer.Stop();feedbackTimer.Start();}
         internal void Notice(string text){navigation.Notice=text;Invalidate();}
-        internal void NoticeUpdated(){if(disposingPopup||Disposing||IsDisposed)return;updatedNotice="已更新到 "+AppRuntime.Version;updatedNoticeTimer.Stop();updatedNoticeTimer.Start();Invalidate();}
+        internal void NoticeUpdated(){if(disposingPopup||Disposing||IsDisposed)return;updatedNotice=Localization.Format("tray.updated_notice","已更新到 {0}",AppRuntime.Version);updatedNoticeTimer.Stop();updatedNoticeTimer.Start();Invalidate();}
         void ShowFeedback(){
             using(var dialog=new FeedbackForm(owner.CreateFeedbackReport(),false,Style.Dark,copyText,openLink,feedbackReplies:owner.FeedbackReplies,openMyFeedback:owner.OpenMyFeedback)){
                 feedbackDialog=dialog;feedbackModal=true;ignoreDeactivate=true;CancelDeferredDeactivation();

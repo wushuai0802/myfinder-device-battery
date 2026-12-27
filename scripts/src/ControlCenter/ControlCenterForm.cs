@@ -1958,16 +1958,16 @@ namespace AtkBatteryTray {
                     if (reading != null) item.LastReadingUtc = reading.TimestampUtc;
                     if (card.Battery != null && card.Battery.Fresh) {
                         item.StateText = card.Battery.ExternalChargeSpike
-                            ? "外接充电中 · 电压虚高（拔线后更新真实电量）"
+                            ? Localization.T("devices.state.external_charge_spike", "外接充电中 · 电压虚高（拔线后更新真实电量）")
                             : (card.Battery.Charging ? card.Battery.ChargingLabel + " · " + card.Battery.TimeText : "在线 · " + card.Battery.TimeText);
                     } else {
                         string offlineText = FormatOfflineState("mouse", item.LastReadingUtc, "暂未取得读数");
                         var wiredCandidate = findSameVendorUnadapted(0x373B, 0x1278);
                         item.StateText = wiredCandidate != null
-                            ? offlineText + String.Format(" · 检测到同品牌有线接入 ({0:X4}:{1:X4})，暂未适配有线协议", wiredCandidate.VendorId, wiredCandidate.ProductId)
+                            ? offlineText + " · " + Localization.Format("devices.state.wired_candidate", "检测到同品牌有线接入 ({0:X4}:{1:X4})，暂未适配有线协议", wiredCandidate.VendorId, wiredCandidate.ProductId)
                             : offlineText;
                     }
-                    item.VerificationText = "本项目已实机验证（A 级）";
+                    item.VerificationText = Localization.T("devices.verify.a", "本项目已实机验证（A 级）");
                     if (pref != null && pref.DpiControlEnabled && owner.Dpi != null && owner.Dpi.Stages != null && owner.Dpi.Stages.Count > 0) {
                         var arr = new int[owner.Dpi.Stages.Count];
                         for (int i = 0; i < owner.Dpi.Stages.Count; i++) arr[i] = owner.Dpi.Stages[i].XDpi;
@@ -1983,27 +1983,27 @@ namespace AtkBatteryTray {
                     item.StateText = card.Battery != null && card.Battery.Fresh
                         ? (card.Battery.Charging ? "充电中 · " + card.Battery.TimeText : "在线 · " + card.Battery.TimeText)
                         : FormatOfflineState("headset", item.LastReadingUtc, "暂未取得读数");
-                    item.VerificationText = "本项目已实机验证（A 级）";
+                    item.VerificationText = Localization.T("devices.verify.a", "本项目已实机验证（A 级）");
                 } else if (card.Device != null) {
                     var dev = card.Device;
                     item.Transport = String.IsNullOrEmpty(dev.Transport) ? "无线设备" : dev.Transport;
                     if (dev.ConfirmedTime != DateTime.MinValue) item.LastReadingUtc = dev.ConfirmedTime;
                     if (card.Battery != null && card.Battery.Fresh && card.Battery.ExternalChargeSpike) {
-                        item.StateText = "外接充电中 · 电压虚高（拔线后更新真实电量）";
+                        item.StateText = Localization.T("devices.state.external_charge_spike", "外接充电中 · 电压虚高（拔线后更新真实电量）");
                     } else if (card.Battery != null && !card.Battery.Fresh && card.Battery.Percent.HasValue) {
                         string offlineText = FormatOfflineState(item.Kind, item.LastReadingUtc, WirelessLayout.Subtitle(dev, card.Battery));
                         var wiredCandidate = (item.Kind == "mouse" || item.Kind == "keyboard") ? findSameVendorUnadapted(dev.VendorId, dev.ProductId) : null;
                         item.StateText = wiredCandidate != null
-                            ? offlineText + String.Format(" · 检测到同品牌有线接入 ({0:X4}:{1:X4})，暂未适配有线协议", wiredCandidate.VendorId, wiredCandidate.ProductId)
+                            ? offlineText + " · " + Localization.Format("devices.state.wired_candidate", "检测到同品牌有线接入 ({0:X4}:{1:X4})，暂未适配有线协议", wiredCandidate.VendorId, wiredCandidate.ProductId)
                             : offlineText;
                     } else {
                         item.StateText = WirelessLayout.Subtitle(dev, card.Battery);
                     }
-                    item.VerificationText = dev.FamilyProbe ? "自动识别（实验），待确认" :
-                        dev.VerificationLevel == "A" ? "本项目已实机验证（A 级）" :
-                        dev.VerificationLevel == "B" ? "多方验证（B 级）" : "C 级，待实机验证";
+                    item.VerificationText = dev.FamilyProbe ? Localization.T("devices.verify.probe", "自动识别（实验），待确认") :
+                        dev.VerificationLevel == "A" ? Localization.T("devices.verify.a", "本项目已实机验证（A 级）") :
+                        dev.VerificationLevel == "B" ? Localization.T("devices.verify.b", "多方验证（B 级）") : Localization.T("devices.verify.c", "C 级，待实机验证");
                     if (card.Battery != null && card.Battery.Approximate && !card.Battery.ExternalChargeSpike) {
-                        item.VerificationText += " · 硬件按档位/电压估算";
+                        item.VerificationText += " · " + Localization.T("devices.verify.estimated", "硬件按档位/电压估算");
                     }
                     item.CanStopFamily = dev.CanDisable;
                     item.Buds = dev.Buds;

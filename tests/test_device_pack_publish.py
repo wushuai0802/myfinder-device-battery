@@ -20,7 +20,10 @@ class PublishValidationTests(unittest.TestCase):
             return publish.build(path, 2026110401)
 
     def test_empty_and_registered_profile(self):
-        self.validate({"entries": [], "disabled": []})
+        # A valid empty pack (0 accepted, 0 rejected) is publishable: it revokes earlier rows.
+        empty = publish.parse_pack(self.validate({"entries": [], "disabled": []}))
+        self.assertTrue(empty.loaded)
+        self.assertEqual((empty.diagnostic()["accepted"], empty.rejected), (0, ()))
         self.validate(self.source())
 
     @staticmethod

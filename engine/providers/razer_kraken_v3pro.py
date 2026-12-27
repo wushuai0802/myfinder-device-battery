@@ -26,6 +26,7 @@ import sys
 import time
 from typing import Callable, FrozenSet, List, Optional, Tuple
 
+import hid_guard
 from families import processes
 from .base import DeviceStatus, Provider
 
@@ -251,6 +252,8 @@ def _win32_query_port(com_port: str) -> Tuple[str, Optional[Tuple[int, bool]]]:
     """Query one verified 1532:052C COM port. Returns (status_tag, (pct, charging)|None)."""
     if sys.platform != "win32" or not isinstance(com_port, str) or COM_NAME_RE.fullmatch(com_port) is None:
         return "unsupported", None
+    if hid_guard.fullscreen_io_frozen():
+        return "frozen", None   # fullscreen freeze: do not even open (SET_LINE_CODING) the port
     k32 = ctypes.WinDLL("kernel32.dll", winmode=_LOAD_LIBRARY_SEARCH_SYSTEM32, use_last_error=True)
     k32.CreateFileW.argtypes = [
         ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p,
@@ -293,6 +296,9 @@ def _win32_query_port(com_port: str) -> Tuple[str, Optional[Tuple[int, bool]]]:
         k32.PurgeComm(handle, _PURGE_RX_TX)
 
         req = make_battery_request()
+        if hid_guard.fullscreen_io_frozen():
+            # Defence in depth: raw serial is outside GuardedHidDevice; no write while frozen.
+            return "frozen", None
         written = ctypes.c_uint32(0)
         if not k32.WriteFile(handle, req, len(req), ctypes.byref(written), None) or written.value != len(req):
             return "io_error", None

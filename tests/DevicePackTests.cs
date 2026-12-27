@@ -243,9 +243,11 @@ internal static class DevicePackTests {
             }
             if((mode=="hang"&&command=="ready")||(mode=="hang-poll"&&command=="poll")){Thread.Sleep(30000);return 0;}if(mode=="crash"&&command=="poll")return 0;
             if(mode=="poll-error"&&command=="poll"){output.WriteLine("{\"schema\":2,\"requestId\":"+PackJson.Integer(request["requestId"])+",\"generation\":"+PackJson.Integer(request["generation"])+",\"complete\":true,\"error\":\"Battery query did not complete\",\"devices\":[]}");continue;}
+            // "empty" = nothing accepted because a row was rejected; "revoked" = a valid empty pack (0 rows, 0 rejected).
             string verdict=mode=="partial"||mode=="empty"
                 ?",\"accepted\":"+(mode=="partial"?"1":"0")+",\"rejected\":[\"entries[0]: unsupported_provider\"],\"disabled\":[]"
-                :mode=="disabled"?",\"accepted\":1,\"rejected\":[],\"disabled\":[{}]":",\"disabled\":[]";
+                :mode=="disabled"?",\"accepted\":1,\"rejected\":[],\"disabled\":[{}]"
+                :mode=="revoked"?",\"accepted\":0,\"rejected\":[],\"disabled\":[]":",\"disabled\":[]";
             bool loaded=pack!=null&&!(version==2&&mode=="startup-refuse")&&mode!="false"&&!(mode=="formal-false"&&version==4&&pack.Contains(Path.DirectorySeparatorChar+"current"+Path.DirectorySeparatorChar));
             output.WriteLine("{\"schema\":2,\"requestId\":"+PackJson.Integer(request["requestId"])+",\"generation\":"+PackJson.Integer(request["generation"])+",\"complete\":true,\"ready\":true,\"devices\":[],\"devicePack\":{\"loaded\":"+(loaded?"true":"false")+",\"version\":"+(pack==null?"null":version.ToString())+verdict+"}}");
         }}return 0;
@@ -341,13 +343,14 @@ internal static class DevicePackTests {
     static void ReadyVerdicts(string root){
         string engine=MakeWorker(root,"ready-verdict-engine"),pack=Path.Combine(root,"verdict.json");
         File.WriteAllText(pack,Pack(1),new UTF8Encoding(false));
-        foreach(string verdict in new[]{"partial","empty","disabled"}){
+        foreach(string verdict in new[]{"partial","empty","disabled","revoked"}){
             File.WriteAllText(Path.Combine(engine,"mode"),verdict);
             using(var worker=new GenericBatteryWorker(engine,false,2000,null,pack,1)){
                 bool refused=false;
                 try{worker.Ready(1,2000,CancellationToken.None);}
                 catch(InvalidDataException ex){if(ex.Message!="pack_ready_rejected")throw;refused=true;}
-                Check(refused==(verdict!="disabled"),"ready verdict for "+verdict+" pack");
+                // Any non-empty Rejected row refuses the pack; a clean empty (revocation) pack is accepted.
+                Check(refused==(verdict=="partial"||verdict=="empty"),"ready verdict for "+verdict+" pack");
             }
         }
     }

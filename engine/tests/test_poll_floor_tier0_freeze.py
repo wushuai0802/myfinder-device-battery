@@ -453,5 +453,239 @@ class ReaderChildFreezeTests(unittest.TestCase):
         self.assertFalse(HG.fullscreen_io_frozen())   # scope fully unwound
 
 
+# --- RC4 (P1-04 / P2-2): mid-poll freeze, reader commands, GET_REPORT and raw non-HID I/O ----
+
+_KEYCHRON_PHYS = "pnp:usb\\vid_3434&pid_d030\\rc4"
+
+
+class _MidPollChild(_CountingChild):
+    """Topology finds one Keychron receiver; optionally flips the host freeze while it runs."""
+
+    def __init__(self, on_topology=None):
+        super().__init__()
+        self.on_topology = on_topology
+
+    def start(self, command, budget):
+        super().start(command, budget)
+        if command.get("action") == "topology":
+            self.pending = {"inventory": [{"vendor_id": 0x3434, "product_id": 0xD030,
+                                           "physical_id": _KEYCHRON_PHYS, "path": "\\?\\hid#rc4"}],
+                            "stalledDevices": []}
+
+    def result(self):
+        out = super().result()
+        if out is not None and "inventory" in out and self.on_topology:
+            self.on_topology()
+        return out
+
+
+class MidPollFreezeTests(unittest.TestCase):
+    def _engine(self, freeze_during_topology):
+        holder = {}
+
+        def flip():
+            holder["engine"].set_fullscreen_freeze(True, 1)
+
+        engine = server.BatteryEngine(
+            process_factory=lambda: _MidPollChild(flip if freeze_during_topology else None))
+        holder["engine"] = engine
+        engine.providers = ["keychron", "bluetooth"]
+        engine.native_mouse = False
+        engine._hidlist = type("H", (), {"interface_paths": staticmethod(lambda: frozenset({"p"}))})()
+        self.addCleanup(engine.close)
+        return engine
+
+    def test_1_freeze_during_topology_defers_round_without_dispatch_or_aging(self):
+        engine = self._engine(freeze_during_topology=True)
+        with patch.object(engine, "_wait_for_readers", lambda _dl: None):
+            snap = engine.poll(force=True, request_id=3, generation=1)
+        self.assertIs(snap.get("fullscreenDeferred"), True)
+        started = [cmd for child in engine.children for cmd in child.started]
+        # Only the topology ran (started before the freeze); the Keychron query it produced and
+        # the Bluetooth launch were never dispatched.
+        self.assertEqual([c["action"] for c in started], ["topology"])
+        self.assertIs(started[0]["fullscreenFrozen"], False)
+        self.assertEqual(snap["errors"], [])
+        self.assertIsNone(engine._bluetooth_slot)
+        for key, state in engine.health.items():
+            self.assertNotIn(state.get("state"), ("error", "timeout", "backoff", "deferred"), key)
+        self.assertEqual((engine.failures, engine.retry_after), ({}, {}))
+        self.assertNotIn("keychron|" + _KEYCHRON_PHYS, engine._deferred)
+        # The next unfrozen round resumes the queries normally.
+        engine.set_fullscreen_freeze(False, 2)
+        with patch.object(engine, "_wait_for_readers", lambda _dl: None):
+            snap = engine.poll(force=True, request_id=4, generation=1)
+        self.assertNotIn("fullscreenDeferred", snap)
+        started = [cmd for child in engine.children for cmd in child.started]
+        self.assertIn(("query", "keychron"), [(c["action"], c.get("provider")) for c in started])
+        self.assertTrue(all(c["fullscreenFrozen"] is False for c in started))
+
+    def test_1_freeze_before_dispatch_is_rechecked_by_isolated_poll(self):
+        engine = self._engine(freeze_during_topology=False)
+        with patch.object(engine, "io_frozen", side_effect=[False, True, True]):
+            snap = engine.poll(force=True, request_id=5, generation=1)
+        self.assertIs(snap.get("fullscreenDeferred"), True)
+        self.assertEqual([c.started for c in engine.children], [[], []])
+
+    def test_1_manual_refresh_ignores_a_mid_poll_freeze(self):
+        engine = self._engine(freeze_during_topology=True)
+        with patch.object(engine, "_wait_for_readers", lambda _dl: None):
+            snap = engine.poll(force=True, request_id=6, generation=1, manual=True)
+        self.assertNotIn("fullscreenDeferred", snap)
+        started = [cmd for child in engine.children for cmd in child.started]
+        self.assertIn(("query", "keychron"), [(c["action"], c.get("provider")) for c in started])
+        self.assertTrue(all(c["fullscreenFrozen"] is False for c in started))
+
+    def test_1_direct_mode_rechecks_before_every_provider(self):
+        polled = []
+
+        class _P:
+            def __init__(self, name, engine_ref):
+                self.name, self.engine_ref = name, engine_ref
+
+            def poll(self):
+                polled.append(self.name)
+                self.engine_ref["engine"].set_fullscreen_freeze(True, 1)   # freeze after the first
+                return []
+
+        ref = {}
+        engine = server.BatteryEngine(providers=[_P("first", ref), _P("second", ref)])
+        ref["engine"] = engine
+        self.addCleanup(engine.close)
+        snap = engine.poll(request_id=1, generation=1)
+        self.assertEqual(polled, ["first"])
+        self.assertIs(snap.get("fullscreenDeferred"), True)
+        self.assertNotIn("second", engine.health)
+
+
+class ReaderCommandFreezeTests(unittest.TestCase):
+    def test_2_background_commands_carry_the_freeze_and_user_actions_never_do(self):
+        engine = _manager()
+        self.addCleanup(engine.close)
+        background = ({"action": "topology", "paths": []}, {"action": "query", "provider": "keychron"},
+                      {"action": "query", "provider": "bluetooth"})
+        for command in background:
+            self.assertIs(engine._reader_command(command)["fullscreenFrozen"], False)
+        engine.set_fullscreen_freeze(True, 1)
+        for command in background:
+            with self.subTest(command=command):
+                self.assertIs(engine._reader_command(command)["fullscreenFrozen"], True)
+                self.assertIs(engine._reader_command(command, manual=True)["fullscreenFrozen"], False)
+                self.assertIs(engine._reader_command(command, False)["fullscreenFrozen"], False)
+        for action in ("set_dpi", "set_control"):
+            self.assertIs(engine._reader_command({"action": action, "provider": "razer"})["fullscreenFrozen"], False)
+        engine.set_fullscreen_freeze(False, 2)
+        self.assertIs(engine._reader_command({"action": "query"}, True)["fullscreenFrozen"], True)
+
+    def test_2_child_blocks_inner_io_for_a_frozen_manager_command(self):
+        engine = _manager()
+        self.addCleanup(engine.close)
+        engine.set_fullscreen_freeze(True, 1)
+        command = engine._reader_command({"action": "query", "provider": "keychron", "physicalId": "phys",
+                                          "inventory": [], "sequence": 1})
+        frames, reply = ReaderChildFreezeTests._run_child(self, command)
+        self.assertEqual((frames, reply.get("sequence")), (["blocked"], 1))
+        self.assertFalse(HG.fullscreen_io_frozen())
+
+    def test_2_set_dpi_and_set_control_stay_unblocked_inside_a_frozen_child(self):
+        engine = _manager()
+        self.addCleanup(engine.close)
+        engine.set_fullscreen_freeze(True, 1)
+        for action in ("set_dpi", "set_control"):
+            with self.subTest(action=action):
+                command = engine._reader_command({"action": action, "provider": "razer", "sequence": 2})
+                self.assertIs(command["fullscreenFrozen"], False)
+                command["fullscreenFrozen"] = True     # even a stray frozen flag keeps the user lane open
+                seen = []
+                out = io.StringIO()
+                stdin = type("In", (), {"buffer": [json.dumps(command).encode() + b"\n"]})()
+
+                def probe(*_a, **_k):
+                    seen.append(HG.fullscreen_io_frozen())
+                    raise ValueError("stop after probing the scope")
+
+                with patch.object(server.importlib, "import_module", probe), \
+                        patch.object(server, "dispatch_control", probe), \
+                        patch.object(sys, "stdin", stdin), patch.object(sys, "stdout", out):
+                    server.reader_child()
+                self.assertEqual(seen, [False])
+
+
+class ControlTransferFreezeTests(unittest.TestCase):
+    def test_3_get_feature_and_input_reports_are_blocked_while_frozen(self):
+        class _Raw(_RawHid):
+            def __init__(self):
+                super().__init__()
+                self.gets = []
+
+            def get_feature_report(self, rid, length):
+                self.gets.append(("feature", rid))
+                return [rid, 0x00]
+
+            def get_input_report(self, rid, length):
+                self.gets.append(("input", rid))
+                return [rid, 0x00]
+
+        raw = _Raw()
+        dev = HG.GuardedHidDevice(raw, HG.policy_for("keychron", allowed_paths=UNRESTRICTED))
+        with HG.fullscreen_freeze_context(True):
+            with self.assertRaises(HG.HidWriteBlockedError):
+                dev.get_feature_report(0x06, 64)
+            with self.assertRaises(HG.HidWriteBlockedError):
+                dev.get_input_report(0x06, 64)
+            self.assertEqual(dev.read(64), [0x01, 0x02])   # passive drain of a queued report stays open
+        self.assertEqual(raw.gets, [])
+        self.assertEqual(dev.get_feature_report(0x06, 64), [0x06, 0x00])
+        self.assertEqual(dev.get_input_report(0x06, 64), [0x06, 0x00])
+        with HG.fullscreen_freeze_context(True):
+            with HG.explicit_user_control_context("razer", allowed_paths=["\\\\?\\hid#razer"],
+                                                  control_op="set_polling_rate") as pol:
+                ctl = HG.GuardedHidDevice(raw, pol)
+                self.assertEqual(ctl.get_feature_report(0x00, 91), [0x00, 0x00])
+        self.assertEqual(len(raw.gets), 3)
+
+
+class RawProviderFreezeTests(unittest.TestCase):
+    def _frozen(self):
+        return patch.object(HG, "fullscreen_io_frozen", return_value=True)
+
+    def test_4_razer_kraken_v3pro_opens_no_port_and_writes_nothing(self):
+        from providers import razer_kraken_v3pro as K
+        calls = []
+        fake_k32 = type("K", (), {"__getattr__": lambda self, name: calls.append(name) or (lambda *a, **k: 0)})()
+        with self._frozen(), patch.object(K.sys, "platform", "win32"), \
+                patch.object(K.ctypes, "WinDLL", lambda *a, **k: calls.append("WinDLL") or fake_k32, create=True):
+            self.assertEqual(K._win32_query_port("COM7"), ("frozen", None))
+        self.assertEqual(calls, [])
+
+    def test_4_misiom_scorpio_issues_no_ioctl(self):
+        from providers import misiom_scorpio as M
+        calls = []
+
+        class _Kernel:
+            def __getattr__(self, name):
+                return lambda *a, **k: calls.append(name) or 1
+
+        with self._frozen(), patch.object(M, "_get_kernel32", lambda: _Kernel()):
+            self.assertIsNone(M._read_battery(M._USB_PREFIX + "a\\xmosctl"))
+        self.assertEqual(calls, [])
+
+    def test_4_atk_n9_serial_opens_no_port_and_writes_nothing(self):
+        from providers import atk_n9_serial as N
+        opened, writes = [], []
+        physical = r"pnp:usb\vid_373b&pid_1204\rc4"
+        provider = N.AtkN9SerialProvider(enumerate_ports=lambda: [(physical, "COM4")],
+                                         open_port=lambda name: opened.append(name))
+        with self._frozen(), patch.object(N.hidlist, "enumerate", return_value=[]):
+            self.assertEqual(provider.poll(), [])
+        self.assertEqual(opened, [])
+        port = object.__new__(N._Win32SerialPort)
+        port._handle = 1
+        port._k32 = type("K", (), {"WriteFile": lambda *a: writes.append(a) or 1})()
+        with self._frozen():
+            self.assertEqual(port.write(b"\x00" * N.FRAME_BYTES), 0)
+        self.assertEqual(writes, [])
+
+
 if __name__ == "__main__":
     unittest.main()

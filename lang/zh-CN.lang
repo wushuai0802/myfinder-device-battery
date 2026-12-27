@@ -1147,3 +1147,23 @@ update.mirror_alt = 也可点击「网盘下载」获取。
 update.partial = 已保留已下载分片，可点击「从断点继续重试」或切换「网盘下载」。
 update.mirror_offer = 可点击「网盘下载」获取安装包。
 card_img.scan_failed = 无法扫描所选素材，请检查文件和访问权限。
+
+# RC4: device detail rows, verification tiers and tray notices (P2-05)
+devices.verify.probe = 自动识别（实验），待确认
+devices.verify.a = 本项目已实机验证（A 级）
+devices.verify.b = 多方验证（B 级）
+devices.verify.c = C 级，待实机验证
+devices.verify.estimated = 硬件按档位/电压估算
+devices.state.external_charge_spike = 外接充电中 · 电压虚高（拔线后更新真实电量）
+devices.state.wired_candidate = 检测到同品牌有线接入 ({0:X4}:{1:X4})，暂未适配有线协议
+devices.quick_feedback.title = 一键反馈此设备
+devices.quick_feedback.desc = 自动带入该设备型号、连接信息与脱敏适配资料，无需手动复制
+devices.cgrade_feedback.btn = 一键带资料反馈
+devices.cgrade_feedback.title = 实机校验反馈
+devices.cgrade_feedback.desc = 实机电量准不准、充电亮不亮？一键附带脱敏适配资料反馈，助力完善适配
+devices.stop_read.btn = 停止读取…
+devices.stop_read.title = 停止读取此设备
+devices.stop_read.desc = 不再向它发送查询，可在「设置」里随时恢复
+devices.stop_read.confirm = 停止读取后将不再向「{0}」发送查询。\n之后可随时在「设置 → 已停止读取的设备」中恢复。
+tray.details_title = 设备电量与音频控制
+tray.updated_notice = 已更新到 {0}

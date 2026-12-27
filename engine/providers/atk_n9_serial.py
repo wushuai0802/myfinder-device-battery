@@ -26,6 +26,7 @@ import sys
 import time
 from typing import Callable, List, Optional, Tuple
 
+import hid_guard
 from . import hidlist
 from .base import DeviceStatus, Provider
 
@@ -391,6 +392,9 @@ class _Win32SerialPort:
     def write(self, data: bytes) -> int:
         if not self._handle:
             raise OSError("serial port closed")
+        if hid_guard.fullscreen_io_frozen():
+            # Defence in depth: raw serial is outside GuardedHidDevice; no WriteFile while frozen.
+            return 0
         written = ctypes.c_uint32(0)
         buf = ctypes.create_string_buffer(data, len(data))
         if not self._k32.WriteFile(self._handle, buf, len(data), ctypes.byref(written), None):
@@ -527,6 +531,8 @@ class AtkN9SerialProvider(Provider):
 
     def _query_port(self, com_name: str) -> Optional[Tuple[int, bool]]:
         port = None
+        if hid_guard.fullscreen_io_frozen():
+            return None   # fullscreen freeze: do not open (SET_LINE_CODING) the COM port
         try:
             port = self._open_port(com_name)
         except SerialPortBusyError:

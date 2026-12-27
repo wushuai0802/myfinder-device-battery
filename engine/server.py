@@ -1989,9 +1989,14 @@ class BatteryEngine:
             vids = tuple(set(vids).union(*(f.vendor_ids for f in self.device_pack.families)))
         return vids
 
-    def _reader_command(self, command):
+    def _reader_command(self, command, request_frozen=None, manual=False):
         # Carry the immutable startup snapshot, including after child restarts.
         command = dict(command, devicePack=self.device_pack.document) if self.device_pack.loaded else dict(command)
+        # Fullscreen freeze travels with every background reader command, so a child that still
+        # receives one while frozen cannot emit device I/O. Explicit user actions (set_dpi /
+        # set_control and their helper topology) and manual reads are never frozen.
+        explicit = manual is True or command.get("action") in ("set_dpi", "set_control")
+        command["fullscreenFrozen"] = False if explicit else bool(self.io_frozen(request_frozen))
         command["probeFamilies"] = self.probe_families
         command["readDpi"] = self.read_dpi
         if self.vendor_app_overrides:
@@ -2364,12 +2369,12 @@ class BatteryEngine:
                 earliest = child_deadline
         return earliest
 
-    def _single_reader(self, slot, command, budget):
+    def _single_reader(self, slot, command, budget, request_frozen=None, manual=False):
         from isolation import IsolationError
         child = self.children[slot]
         deadline = time.monotonic() + budget
         try:
-            child.start(self._reader_command(command), budget)
+            child.start(self._reader_command(command, request_frozen, manual), budget)
             while True:
                 if self._event_wakeup:
                     self._wakeup.clear()
@@ -2510,7 +2515,8 @@ class BatteryEngine:
             self._bluetooth_slot = None
         try:
             paths = self._hidlist.interface_paths()
-            topology = self._single_reader(slot, {"action": "topology", "paths": sorted(paths) if paths is not None else None}, 6)
+            topology = self._single_reader(slot, {"action": "topology", "paths": sorted(paths) if paths is not None else None}, 6,
+                                           manual=True)
             inventory = topology.get("inventory", [])
             if not isinstance(inventory, list) or len(inventory) > 512:
                 return finish("invalid_topology")
@@ -2617,7 +2623,8 @@ class BatteryEngine:
             self._bluetooth_slot = None
         try:
             paths = self._hidlist.interface_paths()
-            topology = self._single_reader(slot, {"action": "topology", "paths": sorted(paths) if paths is not None else None}, 6)
+            topology = self._single_reader(slot, {"action": "topology", "paths": sorted(paths) if paths is not None else None}, 6,
+                                           manual=True)
             selected = [d for d in _checked_inventory(topology) if d.get("physical_id") == physical
                         and d.get("vendor_id") in self._provider_vids(provider)]
             selected = self.device_pack.select_inventory(provider, selected)
@@ -2712,9 +2719,14 @@ class BatteryEngine:
             self._failure("selection", "selection", "unknown_target")
             return self._snapshot(request_id, generation)
         if self._direct:
+            deferred = False
             for provider in self.providers:
                 if device_id and self.provider_by_id.get(device_id) != provider.name:
                     continue
+                if self.io_frozen(fullscreen_frozen, manual):
+                    # Fullscreen started mid-poll: stop before this provider touches a device.
+                    deferred = True
+                    break
                 key = provider.name
                 try:
                     original = self._hidlist.enumerate
@@ -2735,10 +2747,14 @@ class BatteryEngine:
                     self._failure(key, provider.name, "read_failed")
                 if progress:
                     progress(self._snapshot(request_id, generation, False))
-            return self._snapshot(request_id, generation)
+            snap = self._snapshot(request_id, generation)
+            if deferred:
+                snap["fullscreenDeferred"] = True
+            return snap
         try:
             result = self._isolated_poll(force, device_id, request_id, generation, progress, physical_id, wait_bluetooth,
-                                         skip_idle_physical_ids=skip_idle_physical_ids, manual=manual)
+                                         skip_idle_physical_ids=skip_idle_physical_ids, manual=manual,
+                                         fullscreen_frozen=fullscreen_frozen)
             # Closed-panel, native-only PCs do not need two idle Python readers.
             # Never discard protocol grace/cached state or a known candidate
             # waiting for a usable reply. Foreground polls retain discovery
@@ -2810,10 +2826,13 @@ class BatteryEngine:
                     self._stalled_topology[tag] = until
 
     def _isolated_poll(self, force, device_id, request_id, generation, progress, physical_id=None, wait_bluetooth=False,
-                       skip_idle_physical_ids=None, manual=False):
+                       skip_idle_physical_ids=None, manual=False, fullscreen_frozen=None):
         from isolation import IsolationError
         from providers.base import DeviceStatus
         from topology import physical_groups
+        if self.io_frozen(fullscreen_frozen, manual):
+            # Re-checked before topology: nothing is enumerated or dispatched.
+            return self._fullscreen_deferred(request_id, generation)
         settle_at = getattr(self, "_settle_repoll_at", None)
         settle = (device_id is None and physical_id is None and settle_at is not None
                   and time.monotonic() >= settle_at)
@@ -2895,6 +2914,22 @@ class BatteryEngine:
             else:
                 isolated_seconds += elapsed
 
+        freeze_deferred = False
+
+        def halt_for_freeze():
+            # Fullscreen started mid-poll: drop the remaining queue without dispatching it and
+            # without aging any reader (no failure, back-off or "deferred" health is recorded).
+            # Readers already running finish under the flag they were started with.
+            nonlocal freeze_deferred, wait_bluetooth
+            if not freeze_deferred and self.io_frozen(fullscreen_frozen, manual):
+                freeze_deferred = True
+            if freeze_deferred:
+                for item in pending:
+                    queued_at.pop(task_key(item), None)
+                pending.clear()
+                wait_bluetooth = False
+            return freeze_deferred
+
         def defer(item):
             nonlocal queue_seconds
             reader_key = task_key(item)
@@ -2932,6 +2967,8 @@ class BatteryEngine:
             # Choose tasks before slots so affinity cannot let a new query
             # overtake an eligible query deferred from the previous round.
             for item in sorted(pending, key=lambda item: (item[0] == "query", task_key(item) not in priority)):
+                if halt_for_freeze():
+                    break
                 action, name, physical, command, budget = item
                 reader_key = task_key(item)
                 minimum = 30 if name == "standard_hid" else 0
@@ -2984,6 +3021,9 @@ class BatteryEngine:
                             continue
                     if physical and any(v[2] == physical for v in active.values()):
                         continue
+                    if halt_for_freeze():
+                        # Re-checked right before child.start / Bluetooth launch or promotion.
+                        break
                     pending.remove(item)
                     if action == "query" and deadline - time.monotonic() < budget:
                         defer(item)
@@ -2993,7 +3033,8 @@ class BatteryEngine:
                     running_since[slot] = (action, dispatch)
                     self._deferred.discard(reader_key)
                     try:
-                        child.start(self._reader_command(command), budget if action == "query" else min(budget, max(0.01, deadline - time.monotonic())))
+                        child.start(self._reader_command(command, fullscreen_frozen, manual),
+                                    budget if action == "query" else min(budget, max(0.01, deadline - time.monotonic())))
                         self._affinity[reader_key] = slot
                         if name == "bluetooth":
                             self._bluetooth_query_epoch = self._bluetooth_epoch
@@ -3177,6 +3218,8 @@ class BatteryEngine:
             finish_slot(slot)
         merge_started = time.perf_counter()
         result = self._snapshot(request_id, generation, unadapted_inventory=full_inventory)
+        if freeze_deferred:
+            result["fullscreenDeferred"] = True
         finished = time.perf_counter()
         result["pollTiming"] = {
             "force": bool(force),
@@ -3204,11 +3247,13 @@ class BatteryEngine:
             for key in device_ids:
                 table.pop(key, None)
 
-    def _start_bluetooth_repoll(self):
+    def _start_bluetooth_repoll(self, request_frozen=None):
         """Re-run a Bluetooth query that a hotplug cancelled, detached like a round's query."""
         from isolation import IsolationError
         if not self._bluetooth_repoll or self._bluetooth_slot is not None or "bluetooth" not in self.providers:
             return False
+        if self.io_frozen(request_frozen):
+            return False   # fullscreen began during the sync: keep the repoll pending, launch nothing
         if self._consume_bluetooth_watch():
             self._bluetooth_repoll = False
             return True
@@ -3216,7 +3261,7 @@ class BatteryEngine:
         if not 0 <= slot < len(self.children):
             slot = len(self.children) - 1
         try:
-            self.children[slot].start(self._reader_command({"action": "query", "provider": "bluetooth"}), 14)
+            self.children[slot].start(self._reader_command({"action": "query", "provider": "bluetooth"}, request_frozen), 14)
         except (IsolationError, AttributeError, TypeError):
             return False
         self._bluetooth_repoll = False
@@ -3278,7 +3323,7 @@ class BatteryEngine:
         try:
             topo_cmd = {"action": "topology", "paths": sorted(paths) if paths is not None else None}
             self._add_stalled_skip(topo_cmd)
-            topology = self._single_reader(slot, topo_cmd, 6)
+            topology = self._single_reader(slot, topo_cmd, 6, request_frozen=fullscreen_frozen)
             inventory = _checked_inventory(topology)
             stalled = topology.get("stalledDevices") or []
             self._record_stalled_topology(stalled, paths, skipped=topo_cmd.get("stalledSkip") or ())
@@ -3298,6 +3343,7 @@ class BatteryEngine:
         removed_physicals = prev_physicals - present_physicals
         added_physicals = present_physicals - prev_physicals
         from topology import collection_fingerprint
+        hotplug_frozen = False
         changed = {key for key in present_physicals.intersection(self._inventory_groups)
                    if collection_fingerprint(groups[key]) != collection_fingerprint(self._inventory_groups[key])}
         for device_id, physical in self.physical_by_id.items():
@@ -3427,6 +3473,13 @@ class BatteryEngine:
             while pending or active:
                 if self._event_wakeup:
                     self._wakeup.clear()
+                if pending and self.io_frozen(fullscreen_frozen):
+                    # Fullscreen began mid-sync: queue new physicals for the next round, start nothing.
+                    hotplug_frozen = True
+                    for item in pending:
+                        self._deferred.add(item[1] + "|" + item[2])
+                    pending.clear()
+                    continue
                 dispatchable_slots = [idx for idx in range(len(self.children)) if idx != self._bluetooth_slot]
                 if not dispatchable_slots and not active:
                     for item in pending:
@@ -3448,7 +3501,7 @@ class BatteryEngine:
                         pending.remove(item)
                         self._deferred.discard(reader_key)
                         try:
-                            self.children[child_slot].start(self._reader_command(command), budget)
+                            self.children[child_slot].start(self._reader_command(command, fullscreen_frozen), budget)
                             self._affinity[reader_key] = child_slot
                             active[child_slot] = item
                         except IsolationError as error:
@@ -3489,7 +3542,7 @@ class BatteryEngine:
                     break
                 if pending or active:
                     self._wait_for_readers(self._next_reader_deadline(deadline, list(active)))
-        self._start_bluetooth_repoll()
+        self._start_bluetooth_repoll(fullscreen_frozen)
         settle = bool(removed_physicals or added_physicals or bt_removed_ids or bt_sleeping_ids)
         if settle:
             # Attach/detach (including a charging cable on a mouse whose receiver
@@ -3506,6 +3559,8 @@ class BatteryEngine:
         }
         if settle:
             snap["settleRepollMs"] = int(PMIC_SETTLE_SECONDS * 1000)
+        if hotplug_frozen:
+            snap["fullscreenDeferred"] = True
         return snap
 
 

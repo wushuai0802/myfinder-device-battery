@@ -52,7 +52,7 @@ class Engine(server.BatteryEngine):
         self._accept("pulsar|" + self.physical, "pulsar", [status], server.utcnow(), self.physical)
         self._snapshot()
 
-    def _single_reader(self, slot, command, budget):
+    def _single_reader(self, slot, command, budget, **_freeze):
         self.commands.append(command)
         if command["action"] == "topology":
             # An unrelated receiver and another provider must never be dispatched.

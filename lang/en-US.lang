@@ -1147,3 +1147,23 @@ update.mirror_alt = You can also use Cloud download.
 update.partial = Your progress is saved. Choose Resume download or Cloud download.
 update.mirror_offer = Use Cloud download to get the package.
 card_img.scan_failed = Could not scan the selected assets. Check the files and access permissions.
+
+# RC4: device detail rows, verification tiers and tray notices (P2-05)
+devices.verify.probe = Auto-detected (experimental), awaiting confirmation
+devices.verify.a = Verified on real hardware by this project (Grade A)
+devices.verify.b = Verified by multiple users (Grade B)
+devices.verify.c = Grade C, awaiting real-hardware verification
+devices.verify.estimated = Estimated by the hardware from level steps/voltage
+devices.state.external_charge_spike = Charging externally · voltage reads high (true level updates after unplugging)
+devices.state.wired_candidate = Same-brand wired connection detected ({0:X4}:{1:X4}); wired protocol not supported yet
+devices.quick_feedback.title = Report This Device
+devices.quick_feedback.desc = Automatically includes this device's model, connection info and redacted adaptation details; no manual copying needed
+devices.cgrade_feedback.btn = Send Feedback with Details
+devices.cgrade_feedback.title = Real-Hardware Check Feedback
+devices.cgrade_feedback.desc = Is the battery level accurate and does charging show up? Send feedback with redacted adaptation details in one click to help improve support
+devices.stop_read.btn = Stop reading…
+devices.stop_read.title = Stop Reading This Device
+devices.stop_read.desc = No more queries are sent to it; resume anytime in Settings
+devices.stop_read.confirm = After you stop reading, no more queries are sent to "{0}".\nYou can re-enable it anytime in Settings -> Disabled Devices.
+tray.details_title = Device Battery & Audio Control
+tray.updated_notice = Updated to {0}
