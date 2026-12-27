@@ -20,8 +20,31 @@ if(-not (Test-Path -LiteralPath $PrivateKeyPath -PathType Leaf) -or (Get-Item -L
 $source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'src\Updates\UpdateValidation.cs'))
 $match=[regex]::Match($source,'internal const string PublicKeyXml = @"([^"]+)";')
 if(-not $match.Success){throw 'The application public key constant could not be read.'}
-# Same decimal budget as Package.ps1 (< 10.0 MB as shown by mirrors and the QQ group file list).
-$maxZipBytes=10000000
+# Same decimal budget as Package.ps1 (warn >= 13.5 MB, hard cap 16.0 MB as shown by mirrors and the
+# QQ group file list). Update.Common.ps1 holds the shared final gate used for every ZIP below.
+$maxZipBytes=16000000
+$warnZipBytes=13500000
+# Fail closed: the shared gate is required, so no ZIP is ever signed with a weaker check.
+$updateCommon=Join-Path $PSScriptRoot 'Update.Common.ps1'
+if(-not (Test-Path -LiteralPath $updateCommon -PathType Leaf)){throw 'Update.Common.ps1 (shared release gate) is required next to Sign-Release.ps1.'}
+. $updateCommon
+if($maxZipBytes -ne (Get-DeviceBatteryZipBudget).MaxBytes -or $warnZipBytes -ne (Get-DeviceBatteryZipBudget).WarnBytes){throw 'Release size budget drifted from Update.Common.ps1.'}
+# Final consistency gate for every ZIP this script publishes or rebuilds: identical for the online,
+# the Authenticode-rebuilt and the offline-signed ZIP (budget, manifest, SHA-256, stage, checksums).
+function Assert-ReleaseFinalZip([string]$ZipPath,[string]$StageDirectory,[string]$ChecksumsPath,[switch]$Offline,[string]$Label){
+    return Assert-StagedRelease -ZipPath $ZipPath -StageDirectory $StageDirectory -ChecksumsPath $ChecksumsPath -AllowEmbeddedSignature:$Offline -Label $Label
+}
+# release-lock.json is immutable: a re-run may only re-sign the identical release (RSA PKCS#1 v1.5
+# signatures are deterministic). Anything that would change locked bytes is refused before any write.
+$releaseLockPath=Join-Path $release 'release-lock.json'
+$existingLock=$null
+if(Test-Path -LiteralPath $releaseLockPath){
+    try{$existingLock=Get-Content -LiteralPath $releaseLockPath -Raw -Encoding UTF8 | ConvertFrom-Json}catch{throw 'release-lock.json is unreadable; restore it or use a fresh release directory.'}
+    if($existingLock.schema -ne 1 -or $existingLock.kind -cne 'release-lock'){throw 'release-lock.json has an unknown schema.'}
+    if($AuthenticodePfxPath -or $AuthenticodeThumbprint -or $CreateOfflineSignedZip){
+        throw 'This release is already locked (release-lock.json); Authenticode or a new offline ZIP needs a fresh release directory.'
+    }
+}
 # Root brand launcher; Manifest.Common.ps1 is the source of truth when it is available.
 $launcherName='MyFinder Device Battery.exe'
 $manifestCommon=Join-Path $PSScriptRoot 'Manifest.Common.ps1'
@@ -161,8 +184,7 @@ function Invoke-ReleaseAuthenticode([string]$Directory,[string]$ReleaseDir){
         $temporaryZip=$rebuildZip+'.'+[Guid]::NewGuid().ToString('N')+'.tmp'
         try {
             New-ReleaseZipFromDirectory $Directory $temporaryZip
-            $zipBytes=(Get-Item -LiteralPath $temporaryZip).Length
-            if($zipBytes -ge $maxZipBytes){throw ('Re-signed package ZIP exceeds 10.0 MB size budget: '+$zipBytes+' bytes')}
+            $null=Assert-ReleaseFinalZip $temporaryZip $Directory $null -Label 'Re-signed package ZIP'
             [IO.File]::Replace($temporaryZip,$rebuildZip,[NullString]::Value)
         }finally{if(Test-Path -LiteralPath $temporaryZip){Remove-Item -LiteralPath $temporaryZip -Force}}
         Update-ReleaseChecksumLine (Join-Path $ReleaseDir 'SHA256SUMS.txt') $rebuildZip
@@ -185,6 +207,8 @@ function New-OfflineSignedZip([string]$OnlineZip,[byte[]]$ZipManifestBytes,[byte
             $entryStream=$entry.Open();try{$entryStream.Write($Signature,0,$Signature.Length)}finally{$entryStream.Dispose()}
         }finally{if($zip){$zip.Dispose()};if($stream){$stream.Dispose()}}
         if(-not (Test-ReleaseBytesEqual (Read-ReleaseZipManifest $temporary) $ZipManifestBytes)){throw 'Offline ZIP manifest does not match the online ZIP.'}
+        # Same final gate as the online ZIP, plus exactly one embedded signature entry.
+        $null=Assert-ReleaseFinalZip $temporary $null $null -Offline -Label 'Offline signed ZIP'
         if(Test-Path -LiteralPath $destination){[IO.File]::Replace($temporary,$destination,[NullString]::Value)}else{[IO.File]::Move($temporary,$destination)}
     }finally{if(Test-Path -LiteralPath $temporary){Remove-Item -LiteralPath $temporary -Force}}
     return $destination
@@ -226,6 +250,16 @@ try {
         $offlineZipManifest=Read-ReleaseZipManifest $zips[0].FullName
         if($offlineZipManifest.Length -eq 0 -or $offlineZipManifest.Length -gt 2097152){throw 'The package manifest is empty or too large.'}
     }
+    # Online ZIP final gate before any signature is written (same gate as Package.ps1).
+    $onlineFinal=$null
+    if($zips.Count -eq 1){
+        $onlineFinal=Assert-ReleaseFinalZip $zips[0].FullName $unpacked $sums -Label 'Online release ZIP'
+    }
+    $checksumsSha=(Get-DeviceBatteryFileHash $sums).ToLowerInvariant()
+    if($existingLock -and (-not $onlineFinal -or $existingLock.onlineZip.sha256 -cne $onlineFinal.Sha256 -or
+        $existingLock.manifestSha256 -cne $onlineFinal.ManifestSha256 -or $existingLock.checksumsSha256 -cne $checksumsSha)){
+        throw 'release-lock.json describes a different release; no signature was written. Use a fresh release directory.'
+    }
     $checks=New-Object 'System.Collections.Generic.List[object]'
     Write-ReleaseSignature ($sums+'.sig') $signature
     $checks.Add(@{Path=($sums+'.sig');Bytes=$bytes})
@@ -247,6 +281,40 @@ try {
     }
     foreach($check in $checks){
         if(-not $public.VerifyData($check.Bytes,$oid,[IO.File]::ReadAllBytes($check.Path))){throw 'Persisted release signature verification failed.'}
+    }
+    if($onlineFinal){
+        $signatureFiles=New-Object 'System.Collections.Generic.List[object]'
+        foreach($check in $checks){
+            $location=[IO.Path]::GetFileName($check.Path)
+            if($check.Path.StartsWith($release+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)){$location=$check.Path.Substring($release.Length+1).Replace([string][char]92,'/')}
+            $signatureFiles.Add([ordered]@{path=$location;sha256=(Get-DeviceBatteryFileHash $check.Path).ToLowerInvariant()})
+        }
+        $offlineLock=$null
+        if($offlineZip){
+            $offlineFinal=Assert-ReleaseFinalZip $offlineZip $null $null -Offline -Label 'Offline signed ZIP'
+            $offlineLock=[ordered]@{path=('offline-signed/'+[IO.Path]::GetFileName($offlineZip));bytes=$offlineFinal.Bytes;sha256=$offlineFinal.Sha256}
+        }
+        if($existingLock){
+            # Identical re-sign: the deterministic signatures must reproduce the locked hashes.
+            $locked=@{};foreach($row in @($existingLock.signatureFiles)){$locked[[string]$row.path]=[string]$row.sha256}
+            if($locked.Count -ne $signatureFiles.Count -or @($signatureFiles | Where-Object {$locked[$_.path] -cne $_.sha256}).Count -ne 0){
+                throw 'Re-signed files differ from release-lock.json; the lock was left unchanged.'
+            }
+            Write-Output ('Release lock unchanged (identical re-sign): '+$releaseLockPath)
+        }else{
+            $releaseLock=[ordered]@{
+                schema=1;kind='release-lock';appId=$onlineFinal.AppId;version=$onlineFinal.Version
+                gitHead=(Get-DeviceBatteryGitHead (Split-Path -Parent $PSScriptRoot))
+                onlineZip=[ordered]@{path=[IO.Path]::GetFileName($onlineFinal.Path);bytes=$onlineFinal.Bytes;sha256=$onlineFinal.Sha256}
+                offlineSignedZip=$offlineLock
+                budget=[ordered]@{warnBytes=$warnZipBytes;maxBytes=$maxZipBytes}
+                manifestSha256=$onlineFinal.ManifestSha256;checksumsSha256=$checksumsSha
+                signatureFiles=$signatureFiles.ToArray()
+                timestampUtc=[DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ',[Globalization.CultureInfo]::InvariantCulture)
+            }
+            $null=Write-DeviceBatteryLockFile $releaseLockPath $releaseLock
+            Write-Output ('Release lock written: '+$releaseLockPath)
+        }
     }
     Write-Output 'SHA256SUMS.txt.sig and available package-manifest.json.sig files created and verified with the built-in public key.'
     if($offlineZip){Write-Output ('Offline signed ZIP (embedded package-manifest.json.sig, not for online mirrors): '+$offlineZip)}

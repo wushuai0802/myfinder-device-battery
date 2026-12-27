@@ -68,7 +68,8 @@ function Test-ReleaseManifestSignatures {
     $testRoot=Join-Path $fixture 'ephemeral release signing'
     $scripts=Join-Path $testRoot 'scripts'
     New-Item -ItemType Directory -Path $scripts -Force|Out-Null
-    Copy-Item -LiteralPath (Join-Path $project 'scripts\Sign-Release.ps1') -Destination $scripts
+    # Sign-Release.ps1 fails closed without its shared release gate (Update.Common.ps1 and its imports).
+    foreach($name in @('Sign-Release.ps1','Update.Common.ps1','Install.Common.ps1','Manifest.Common.ps1')){Copy-Item -LiteralPath (Join-Path $project ('scripts\'+$name)) -Destination $scripts}
     $key=New-Object Security.Cryptography.RSACryptoServiceProvider -ArgumentList 2048
     $key.PersistKeyInCsp=$false
     $keyPath=Join-Path $testRoot 'ephemeral.xml'
@@ -91,7 +92,10 @@ function Test-ReleaseManifestSignatures {
                 [IO.Compression.ZipFile]::CreateFromDirectory($candidate,$zipPath)
                 $zipHash=Get-DeviceBatteryFileHash $zipPath
             }
-            $sumBytes=[Text.Encoding]::UTF8.GetBytes(('0'*64)+'  fixture.zip'+[Environment]::NewLine)
+            # Real checksums: the shared final gate requires the ZIP to be listed exactly once.
+            $sumLine=('0'*64)+'  fixture.zip'
+            if($mode -ne 'legacy'){$sumLine=$zipHash.ToLowerInvariant()+'  '+[IO.Path]::GetFileName($zipPath)}
+            $sumBytes=[Text.Encoding]::UTF8.GetBytes($sumLine+[Environment]::NewLine)
             [IO.File]::WriteAllBytes((Join-Path $release 'SHA256SUMS.txt'),$sumBytes)
             $parameters=@{ReleaseDirectory=$release;PrivateKeyPath=$keyPath}
             $unpacked=$null
@@ -193,9 +197,78 @@ function Test-ReleaseManifestSignatures {
         $offlineRejected=$false
         try{& (Join-Path $scripts 'Sign-Release.ps1') -ReleaseDirectory $offlineNoZip -PrivateKeyPath $keyPath -CreateOfflineSignedZip|Out-Null}catch{$offlineRejected=($_.Exception.Message -like '*exactly one online release ZIP*')}
         Assert $offlineRejected 'offline ZIP option requires one online ZIP'
+
+        # RC3: release-lock.json records the online + offline ZIP, manifest and signature hashes.
+        $lockPath=Join-Path $offlineRelease 'release-lock.json'
+        Assert (Test-Path -LiteralPath $lockPath -PathType Leaf) 'signing writes release-lock.json'
+        $lock=Get-Content -LiteralPath $lockPath -Raw -Encoding UTF8|ConvertFrom-Json
+        $onlineBytes=(Get-Item -LiteralPath $onlineZip).Length
+        Assert ($lock.schema -eq 1 -and $lock.kind -ceq 'release-lock' -and $lock.appId -ceq 'myfinder-device-battery' -and $lock.version -ceq '1.3.6') 'release lock identity'
+        Assert ($lock.onlineZip.sha256 -ceq $onlineHash.ToLowerInvariant() -and $lock.onlineZip.bytes -eq $onlineBytes) 'release lock pins the online ZIP bytes and SHA-256'
+        Assert ($lock.offlineSignedZip.sha256 -ceq (Get-DeviceBatteryFileHash $offlineZip).ToLowerInvariant() -and $lock.offlineSignedZip.bytes -eq (Get-Item -LiteralPath $offlineZip).Length) 'release lock pins the offline signed ZIP'
+        Assert ($lock.manifestSha256 -ceq (Get-DeviceBatteryFileHash (Join-Path $candidate 'package-manifest.json')).ToLowerInvariant()) 'release lock pins the manifest SHA-256'
+        # Raw text: PowerShell 7 ConvertFrom-Json turns ISO strings into DateTime objects.
+        Assert ($lock.budget.maxBytes -eq 16000000 -and $lock.budget.warnBytes -eq 13500000 -and [IO.File]::ReadAllText($lockPath) -match '"timestampUtc":\s*"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"') 'release lock records budget and UTC time'
+        $sigRow=@($lock.signatureFiles|Where-Object {$_.path -ceq 'SHA256SUMS.txt.sig'})
+        Assert ($sigRow.Count -eq 1 -and $sigRow[0].sha256 -ceq (Get-DeviceBatteryFileHash (Join-Path $offlineRelease 'SHA256SUMS.txt.sig')).ToLowerInvariant()) 'release lock pins signature file hashes'
+        $lockHash=Get-DeviceBatteryFileHash $lockPath
+        & (Join-Path $scripts 'Sign-Release.ps1') -ReleaseDirectory $offlineRelease -PrivateKeyPath $keyPath|Out-Null
+        Assert ((Get-DeviceBatteryFileHash $lockPath) -ceq $lockHash) 'identical re-sign leaves release-lock.json byte-identical'
+        $relockRejected=$false
+        try{& (Join-Path $scripts 'Sign-Release.ps1') -ReleaseDirectory $offlineRelease -PrivateKeyPath $keyPath -CreateOfflineSignedZip|Out-Null}catch{$relockRejected=($_.Exception.Message -like '*already locked*')}
+        Assert ($relockRejected -and (Get-DeviceBatteryFileHash $lockPath) -ceq $lockHash) 'a locked release refuses a new offline ZIP and keeps the lock'
+
+        # RC3: the online and offline paths share one final gate (manifest/SHA-256/checksum consistency).
+        $tamperRelease=Join-Path $testRoot 'tampered-zip';New-Item -ItemType Directory -Path $tamperRelease -Force|Out-Null
+        $tamperZip=Join-Path $tamperRelease 'myfinder-device-battery-v1.3.6-windows-x64.zip'
+        [IO.Compression.ZipFile]::CreateFromDirectory($candidate,$tamperZip)
+        $tamperArchive=[IO.Compression.ZipFile]::Open($tamperZip,[IO.Compression.ZipArchiveMode]::Update)
+        try{$extra=$tamperArchive.CreateEntry('engine/unlisted.py');$w=New-Object IO.StreamWriter($extra.Open());try{$w.Write('# not in manifest')}finally{$w.Dispose()}}finally{$tamperArchive.Dispose()}
+        [IO.File]::WriteAllText((Join-Path $tamperRelease 'SHA256SUMS.txt'),((Get-DeviceBatteryFileHash $tamperZip).ToLowerInvariant()+'  '+[IO.Path]::GetFileName($tamperZip)+[Environment]::NewLine))
+        foreach($offlineFlag in @($false,$true)){
+            $tamperRejected=$false
+            try{& (Join-Path $scripts 'Sign-Release.ps1') -ReleaseDirectory $tamperRelease -PrivateKeyPath $keyPath -CreateOfflineSignedZip:$offlineFlag|Out-Null}catch{$tamperRejected=($_.Exception.Message -like '*unlisted entry*')}
+            Assert ($tamperRejected -and -not (Test-Path -LiteralPath (Join-Path $tamperRelease 'SHA256SUMS.txt.sig')) -and -not (Test-Path -LiteralPath (Join-Path $tamperRelease 'release-lock.json')) -and -not (Test-Path -LiteralPath (Join-Path $tamperRelease 'offline-signed'))) ('unlisted ZIP entry is refused before any signature (offline='+$offlineFlag+')')
+        }
+        $staleRelease=Join-Path $testRoot 'stale-checksum';New-Item -ItemType Directory -Path $staleRelease -Force|Out-Null
+        [IO.Compression.ZipFile]::CreateFromDirectory($candidate,(Join-Path $staleRelease 'myfinder-device-battery-v1.3.6-windows-x64.zip'))
+        [IO.File]::WriteAllText((Join-Path $staleRelease 'SHA256SUMS.txt'),(('1'*64)+'  myfinder-device-battery-v1.3.6-windows-x64.zip'+[Environment]::NewLine))
+        $staleRejected=$false
+        try{& (Join-Path $scripts 'Sign-Release.ps1') -ReleaseDirectory $staleRelease -PrivateKeyPath $keyPath -CreateOfflineSignedZip|Out-Null}catch{$staleRejected=($_.Exception.Message -like '*not listed exactly once*')}
+        Assert ($staleRejected -and -not (Test-Path -LiteralPath (Join-Path $staleRelease 'offline-signed'))) 'offline ZIP path refuses a ZIP whose SHA-256 is not in SHA256SUMS.txt'
     }finally{
         $key.Dispose()
         if(Test-Path -LiteralPath $keyPath){Remove-Item -LiteralPath $keyPath -Force}
+    }
+}
+function Test-ReleaseSizeBudget {
+    $budget=Get-DeviceBatteryZipBudget
+    Assert ($budget.MaxBytes -eq 16000000 -and $budget.WarnBytes -eq 13500000) 'shared ZIP budget is 13.5 MB warn / 16.0 MB hard cap (decimal)'
+    $root=Join-Path $fixture ('budget-'+[Guid]::NewGuid().ToString('N'));New-Item -ItemType Directory -Path $root -Force|Out-Null
+    try {
+        $small=Join-Path $root 'small.zip';$fs=[IO.File]::Create($small);try{$fs.SetLength(1024)}finally{$fs.Dispose()}
+        $budgetWarnings={param($out)@($out|Where-Object {$_ -is [Management.Automation.WarningRecord]})}
+        $out=@(Assert-DeviceBatteryZipBudget $small 'fixture ZIP' 3>&1)
+        Assert ((@($out|Where-Object {$_ -is [long]}) -contains 1024) -and (& $budgetWarnings $out).Count -eq 0) 'small ZIP passes without a warning'
+        $warn=Join-Path $root 'warn.zip';$fs=[IO.File]::Create($warn);try{$fs.SetLength(13500000)}finally{$fs.Dispose()}
+        $warnings=& $budgetWarnings @(Assert-DeviceBatteryZipBudget $warn 'fixture ZIP' 3>&1)
+        Assert ($warnings.Count -eq 1 -and $warnings[0].Message -like '*13.5 MB*') 'ZIP at 13.5 MB emits one budget warning'
+        $edge=Join-Path $root 'edge.zip';$fs=[IO.File]::Create($edge);try{$fs.SetLength(15999999)}finally{$fs.Dispose()}
+        $edgeOut=@(Assert-DeviceBatteryZipBudget $edge 'fixture ZIP' 3>&1)
+        Assert ((@($edgeOut|Where-Object {$_ -is [long]}) -contains 15999999) -and (& $budgetWarnings $edgeOut).Count -eq 1) 'ZIP one byte under 16.0 MB passes the hard cap with a warning'
+        $big=Join-Path $root 'big.zip';$fs=[IO.File]::Create($big);try{$fs.SetLength(16000000)}finally{$fs.Dispose()}
+        $capRejected=$false
+        try{$null=Assert-DeviceBatteryZipBudget $big 'fixture ZIP' 3>$null}catch{$capRejected=($_.Exception.Message -like '*16.0 MB size budget*')}
+        Assert $capRejected 'ZIP at 16.0 MB fails the hard cap'
+        $lockPath=Join-Path $root 'build-lock.json'
+        $null=Write-DeviceBatteryLockFile $lockPath ([ordered]@{schema=1;kind='build-lock'})
+        $lockRejected=$false
+        try{$null=Write-DeviceBatteryLockFile $lockPath ([ordered]@{schema=1;kind='other'})}catch{$lockRejected=($_.Exception.Message -like '*immutable*')}
+        Assert ($lockRejected -and (Get-Content -LiteralPath $lockPath -Raw|ConvertFrom-Json).kind -ceq 'build-lock') 'lock files are written once and never overwritten'
+        $head=Get-DeviceBatteryGitHead $project
+        Assert ($null -eq $head -or $head -match '^[0-9a-f]{40}$') 'git HEAD helper returns a full hash or null without invoking git'
+    } finally {
+        if(Test-Path -LiteralPath $root){Remove-Item -LiteralPath $root -Recurse -Force}
     }
 }
 function Test-PackageVerificationRouting {
@@ -830,6 +903,7 @@ function Install-DeviceBattery {
     $regressionFailures=@()
     foreach($regression in @(
         {Test-ModuleIndependentHashes},
+        {Test-ReleaseSizeBudget},
         {Test-PackageVerificationRouting},
         {Test-IsolatedHelperEnvironment},
         {Test-IsolatedHelperEnvironment -ValidationFailure},

@@ -581,3 +581,165 @@ function Invoke-DeviceBatteryUpdate {
         }
     }finally{if(-not $retainWork){Remove-DeviceBatteryUpdateWork $work}}
 }
+
+# --- Release size budget, staged-release gate and immutable lock files -------------------------
+# Shared by Package.ps1 and Sign-Release.ps1 (online, Authenticode-rebuilt and offline-signed ZIPs),
+# so every ZIP that leaves the build passes the exact same final checks. Decimal megabytes, matching
+# how mirrors and the QQ group file list show the size.
+$script:DeviceBatteryZipWarnBytes=13500000
+$script:DeviceBatteryZipMaxBytes=16000000
+
+function Get-DeviceBatteryZipBudget {
+    return [pscustomobject]@{WarnBytes=$script:DeviceBatteryZipWarnBytes;MaxBytes=$script:DeviceBatteryZipMaxBytes}
+}
+
+function Assert-DeviceBatteryZipBudget([string]$ZipPath,[string]$Label='Package ZIP') {
+    if(-not (Test-Path -LiteralPath $ZipPath -PathType Leaf)){throw ($Label+' is missing: '+$ZipPath)}
+    $bytes=(Get-Item -LiteralPath $ZipPath).Length
+    if($bytes -le 0){throw ($Label+' is empty.')}
+    if($bytes -ge $script:DeviceBatteryZipMaxBytes){throw ($Label+' exceeds 16.0 MB size budget: '+$bytes+' bytes')}
+    if($bytes -ge $script:DeviceBatteryZipWarnBytes){
+        Write-Warning ($Label+' is '+$bytes+' bytes, at or above the 13.5 MB warning budget (hard cap 16.0 MB).')
+    }
+    return $bytes
+}
+
+function Read-DeviceBatteryZipEntryBytes([string]$ZipPath,[string]$EntryName,[int]$MaxBytes=2097152) {
+    Add-Type -AssemblyName System.IO.Compression
+    $zipInput=$null;$zip=$null;$stream=$null;$memory=$null
+    try {
+        $zipInput=[IO.File]::OpenRead($ZipPath)
+        $zip=New-Object IO.Compression.ZipArchive($zipInput,[IO.Compression.ZipArchiveMode]::Read,$true)
+        $entries=@($zip.Entries | Where-Object {$_.FullName.Replace('\','/') -ieq $EntryName})
+        if($entries.Count -ne 1 -or $entries[0].Length -gt $MaxBytes){throw ('The ZIP must contain exactly one '+$EntryName+' within the size limit.')}
+        $stream=$entries[0].Open();$memory=New-Object IO.MemoryStream
+        $stream.CopyTo($memory);return ,$memory.ToArray()
+    }finally{
+        if($memory){$memory.Dispose()};if($stream){$stream.Dispose()};if($zip){$zip.Dispose()};if($zipInput){$zipInput.Dispose()}
+    }
+}
+
+# Final gate for any release ZIP: size budget, exactly one root manifest, every manifest file present
+# with matching length and SHA-256, no unlisted payload (only an optional embedded signature), the
+# manifest identical to the staged copy when one is given, and the ZIP listed in SHA256SUMS.txt.
+function Assert-StagedRelease {
+    param(
+        [Parameter(Mandatory=$true)][string]$ZipPath,
+        [string]$StageDirectory,
+        [string]$ChecksumsPath,
+        [switch]$AllowEmbeddedSignature,
+        [string]$Label='Package ZIP'
+    )
+    $zipFull=[IO.Path]::GetFullPath($ZipPath)
+    $bytes=Assert-DeviceBatteryZipBudget $zipFull $Label
+    $manifestBytes=Read-DeviceBatteryZipEntryBytes $zipFull 'package-manifest.json'
+    $manifest=[Text.Encoding]::UTF8.GetString($manifestBytes).TrimStart([char]0xFEFF) | ConvertFrom-Json
+    if($manifest.schema -ne 1 -or [string]::IsNullOrWhiteSpace([string]$manifest.version) -or @($manifest.files).Count -eq 0 -or @($manifest.files).Count -gt 5000){
+        throw ($Label+' manifest identity or file list is invalid.')
+    }
+    $expected=@{}
+    foreach($entry in @($manifest.files)){
+        $path=[string]$entry.path
+        if($expected.ContainsKey($path) -or [string]$entry.sha256 -notmatch '^[a-fA-F0-9]{64}$'){throw ($Label+' manifest has a duplicate or invalid entry: '+$path)}
+        $expected[$path]=$entry
+    }
+    Add-Type -AssemblyName System.IO.Compression
+    $zipInput=$null;$zip=$null;$sha=$null;$fileCount=0;$signatureCount=0
+    try {
+        $zipInput=[IO.File]::OpenRead($zipFull)
+        $zip=New-Object IO.Compression.ZipArchive($zipInput,[IO.Compression.ZipArchiveMode]::Read,$true)
+        $sha=[Security.Cryptography.SHA256]::Create()
+        $seen=@{}
+        foreach($item in $zip.Entries){
+            $name=$item.FullName.Replace('\','/')
+            if($name.EndsWith('/')){continue}
+            if($seen.ContainsKey($name)){throw ($Label+' contains a duplicate entry: '+$name)}
+            $seen[$name]=$true
+            if($name -ceq 'package-manifest.json'){continue}
+            if($name -ceq 'package-manifest.json.sig'){
+                if(-not $AllowEmbeddedSignature){throw ($Label+' must not embed package-manifest.json.sig.')}
+                $signatureCount++;continue
+            }
+            if(-not $expected.ContainsKey($name)){throw ($Label+' contains an unlisted entry: '+$name)}
+            $want=$expected[$name]
+            if($item.Length -ne [long]$want.length){throw ($Label+' entry length differs from the manifest: '+$name)}
+            $stream=$item.Open()
+            try{$hash=[BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-','')}finally{$stream.Dispose()}
+            if($hash -ine [string]$want.sha256){throw ($Label+' entry SHA-256 differs from the manifest: '+$name)}
+            $fileCount++
+        }
+        foreach($path in $expected.Keys){if(-not $seen.ContainsKey($path)){throw ($Label+' is missing manifest file: '+$path)}}
+    }finally{if($sha){$sha.Dispose()};if($zip){$zip.Dispose()};if($zipInput){$zipInput.Dispose()}}
+    if($AllowEmbeddedSignature -and $signatureCount -ne 1){throw ($Label+' must embed exactly one package-manifest.json.sig.')}
+    if($StageDirectory){
+        $stagedManifest=Join-Path $StageDirectory 'package-manifest.json'
+        if(-not (Test-Path -LiteralPath $stagedManifest -PathType Leaf)){throw ($Label+' staged manifest is missing.')}
+        $stagedBytes=[IO.File]::ReadAllBytes($stagedManifest)
+        if($stagedBytes.Length -ne $manifestBytes.Length -or [Convert]::ToBase64String($stagedBytes) -cne [Convert]::ToBase64String($manifestBytes)){
+            throw ($Label+' manifest differs from the staged package manifest.')
+        }
+    }
+    $zipHash=(Get-DeviceBatteryFileHash $zipFull).ToLowerInvariant()
+    if($ChecksumsPath){
+        $line=$zipHash+'  '+[IO.Path]::GetFileName($zipFull)
+        $lines=@([IO.File]::ReadAllText($ChecksumsPath).Replace("`r",'').Split("`n") | Where-Object {$_.Length -gt 0})
+        if(@($lines | Where-Object {$_ -ceq $line}).Count -ne 1){throw ($Label+' SHA-256 is not listed exactly once in SHA256SUMS.txt.')}
+    }
+    $manifestSha=$null
+    $hasher=[Security.Cryptography.SHA256]::Create()
+    try{$manifestSha=[BitConverter]::ToString($hasher.ComputeHash($manifestBytes)).Replace('-','').ToLowerInvariant()}finally{$hasher.Dispose()}
+    return [pscustomobject][ordered]@{
+        Path=$zipFull;Bytes=$bytes;Sha256=$zipHash;ManifestSha256=$manifestSha
+        Version=[string]$manifest.version;AppId=[string]$manifest.appId;FileCount=$fileCount
+    }
+}
+
+function Get-DeviceBatteryGitHead([string]$Root) {
+    # Read-only: resolves HEAD without invoking git, so packaging stays offline and side-effect free.
+    try {
+        $gitDir=Join-Path $Root '.git'
+        if(Test-Path -LiteralPath $gitDir -PathType Leaf){
+            $pointer=([IO.File]::ReadAllText($gitDir)).Trim()
+            if($pointer -notmatch '^gitdir:\s*(.+)$'){return $null}
+            $gitDir=$Matches[1].Trim()
+            if(-not [IO.Path]::IsPathRooted($gitDir)){$gitDir=[IO.Path]::GetFullPath((Join-Path $Root $gitDir))}
+        }
+        $headPath=Join-Path $gitDir 'HEAD'
+        if(-not (Test-Path -LiteralPath $headPath -PathType Leaf)){return $null}
+        $head=([IO.File]::ReadAllText($headPath)).Trim()
+        if($head -match '^[0-9a-f]{40}$'){return $head}
+        if($head -notmatch '^ref:\s*(refs/.+)$'){return $null}
+        $ref=$Matches[1].Trim()
+        $common=$gitDir
+        $commonFile=Join-Path $gitDir 'commondir'
+        if(Test-Path -LiteralPath $commonFile -PathType Leaf){
+            $common=([IO.File]::ReadAllText($commonFile)).Trim()
+            if(-not [IO.Path]::IsPathRooted($common)){$common=[IO.Path]::GetFullPath((Join-Path $gitDir $common))}
+        }
+        foreach($dir in @($gitDir,$common)){
+            $refPath=Join-Path $dir $ref.Replace('/',[IO.Path]::DirectorySeparatorChar)
+            if(Test-Path -LiteralPath $refPath -PathType Leaf){
+                $value=([IO.File]::ReadAllText($refPath)).Trim()
+                if($value -match '^[0-9a-f]{40}$'){return $value}
+            }
+            $packed=Join-Path $dir 'packed-refs'
+            if(Test-Path -LiteralPath $packed -PathType Leaf){
+                foreach($line in [IO.File]::ReadAllLines($packed)){
+                    if($line -match ('^([0-9a-f]{40}) '+[regex]::Escape($ref)+'$')){return $Matches[1]}
+                }
+            }
+        }
+    }catch{return $null}
+    return $null
+}
+
+function Write-DeviceBatteryLockFile([string]$Path,$Lock) {
+    # Immutable: a lock is written once per output directory and never silently overwritten.
+    if(Test-Path -LiteralPath $Path){throw ('Lock file already exists and is immutable: '+$Path)}
+    $temporary=$Path+'.'+[Guid]::NewGuid().ToString('N')+'.tmp'
+    try {
+        [IO.File]::WriteAllText($temporary,(($Lock | ConvertTo-Json -Depth 6)+[Environment]::NewLine),(New-Object Text.UTF8Encoding($false)))
+        [IO.File]::Move($temporary,$Path)
+    }finally{if(Test-Path -LiteralPath $temporary){Remove-Item -LiteralPath $temporary -Force}}
+    return $Path
+}

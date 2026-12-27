@@ -1486,6 +1486,7 @@ def reader_child():
         if len(line) > MAX_LINE:
             break
         sequence = None
+        freeze_scope = None
         try:
             command = json.loads(line, object_hook=wire_decode)
             sequence = command.get("sequence")
@@ -1496,6 +1497,13 @@ def reader_child():
             family_registry.set_probe_enabled(command.get("probeFamilies") is True)
             import vendor_coexist
             vendor_coexist.set_overrides(command.get("vendorAppOverrides"))
+            import hid_guard as _guard
+            # Defence in depth for the manager's fullscreen short-circuit: a background command that
+            # still reaches a child while frozen cannot emit Output/Feature writes. set_dpi /
+            # set_control are explicit user actions and keep their own Tier-2 lane.
+            freeze_scope = _guard.fullscreen_freeze_context(
+                command.get("fullscreenFrozen") is True and action not in ("set_dpi", "set_control"))
+            freeze_scope.__enter__()
             document = command.get("devicePack", "")
             if document != device_pack.document:
                 candidate_pack = parse_pack(document) if document else EMPTY_PACK
@@ -1679,6 +1687,10 @@ def reader_child():
             response["sequence"] = sequence
         except Exception:
             response = {"sequence": sequence, "errorCode": "read_failed"}
+        finally:
+            if freeze_scope is not None:
+                freeze_scope.__exit__(None, None, None)
+                freeze_scope = None
         print(json.dumps(response, ensure_ascii=True, default=wire_encode), flush=True)
 
 
@@ -1870,6 +1882,10 @@ class BatteryEngine:
         self._ambiguous_providers = set()
         self._bluetooth_empty_polls = 0
         self.paused_physical_ids = frozenset()
+        # Fullscreen freeze (host `set_fullscreen_freeze`, generation-ordered). A frozen poll or
+        # hotplug never reaches a child; reader_child also honours a per-command flag.
+        from hid_guard import FullscreenFreezeGate
+        self.fullscreen = FullscreenFreezeGate()
         # #3416 per-device user override for reading next to vendor software: {public id: bool}
         self.vendor_app_overrides = {}
         self._bluetooth_epoch = self._bluetooth_query_epoch = 0
@@ -2658,13 +2674,38 @@ class BatteryEngine:
                                              canEditValue=False, targetToken=None))
             self.dpi_targets.pop(device_id, None)
 
+    def set_fullscreen_freeze(self, frozen, generation):
+        """Host transition; a stale or repeated generation is ignored. Never does I/O."""
+        return self.fullscreen.apply(frozen, generation)
+
+    def io_frozen(self, request_frozen=None, manual=False):
+        """Effective freeze for one request: a manual read always runs; an explicit per-request
+        flag wins over the standing host state."""
+        if manual is True:
+            return False
+        if isinstance(request_frozen, bool):
+            return request_frozen
+        return self.fullscreen.frozen
+
+    def _fullscreen_deferred(self, request_id, generation, hotplug=False):
+        # Cached state only: no topology, child query, Bluetooth start or health change, so a
+        # long fullscreen session neither touches devices nor ages readers into errors.
+        snap = self._snapshot(request_id, generation)
+        snap["fullscreenDeferred"] = True
+        if hotplug:
+            snap["hotplug"] = {"removed": 0, "added": 0, "bluetoothRemoved": 0}
+        return snap
+
     def poll(self, force=False, device_id=None, request_id=0, generation=0, progress=None, park_empty_readers=False,
-             physical_id=None, wait_bluetooth=False, read_dpi=None, skip_idle_physical_ids=None, manual=False):
+             physical_id=None, wait_bluetooth=False, read_dpi=None, skip_idle_physical_ids=None, manual=False,
+             fullscreen_frozen=None):
         if read_dpi is not None:
             self.read_dpi = bool(read_dpi)
         if not self.read_dpi:
             self._drop_device_controls()
         self._collect_bluetooth()
+        if self.io_frozen(fullscreen_frozen, manual):
+            return self._fullscreen_deferred(request_id, generation)
         if (not valid_public_target(device_id) or not valid_public_target(physical_id)
                 or device_id is not None and physical_id is not None
                 or physical_id is not None and (self._direct or self.package_smoke)):
@@ -3184,7 +3225,8 @@ class BatteryEngine:
         self._bluetooth_slot = slot
         return True
 
-    def hotplug_sync(self, request_id=0, generation=0, progress=None, read_dpi=None, check_bluetooth=True):
+    def hotplug_sync(self, request_id=0, generation=0, progress=None, read_dpi=None, check_bluetooth=True,
+                     fullscreen_frozen=None):
         """Fast incremental hotplug sync: evict removed physicals & query only newly added ones.
 
         - Unplugged USB cables/receivers are removed immediately from live and cached state
@@ -3201,6 +3243,8 @@ class BatteryEngine:
             self.read_dpi = bool(read_dpi)
         if not self.read_dpi:
             self._drop_device_controls()
+        if self.io_frozen(fullscreen_frozen):
+            return self._fullscreen_deferred(request_id, generation, hotplug=True)
         if check_bluetooth and self._bluetooth_slot is not None:
             # Device change invalidates the old search even if no MAC was known yet.
             self._invalidate_bluetooth()
@@ -3506,6 +3550,13 @@ def main():
                 if command.get("command") == "exit":
                     break
                 action = command.get("command")
+                if action == "set_fullscreen_freeze":
+                    # One-way notification: the host never reads a reply, so nothing is printed
+                    # (a stray line would be parsed as the next poll's snapshot). Invalid or stale
+                    # transitions are ignored by the generation gate.
+                    if callable(getattr(engine, "set_fullscreen_freeze", None)):
+                        engine.set_fullscreen_freeze(command.get("frozen"), command.get("generation"))
+                    continue
                 if action == "family_memory":
                     # Host API for probe read memory (C1). Replies carry "reply" so
                     # the host never mistakes them for a battery snapshot.
@@ -3533,6 +3584,10 @@ def main():
                         or "physicalId" in command and (physical is None or "deviceId" in command or action != "poll")):
                     continue
                 emit = lambda result: print(json.dumps(result, ensure_ascii=True), flush=True)
+                # Per-request fullscreen state; an explicit manual read is never frozen.
+                raw_frozen = command.get("fullscreenFrozen")
+                request_frozen = raw_frozen if isinstance(raw_frozen, bool) else None
+                manual_read = command.get("manualRead") is True or command.get("manualRefresh") is True
                 engine.paused_physical_ids = _sanitize_skip_idle_ids(command.get("pausedPhysicalIds"))
                 if "allowReadWithVendorApp" in command and hasattr(engine, "vendor_app_overrides"):
                     from vendor_coexist import sanitize_overrides
@@ -3551,9 +3606,13 @@ def main():
                 elif action == "hotplug_sync":
                     raw_read_dpi = command.get("readDpi")
                     raw_check_bt = command.get("checkBluetooth")
+                    hotplug_kwargs = {}
+                    if request_frozen is not None or manual_read:
+                        hotplug_kwargs["fullscreen_frozen"] = False if manual_read else request_frozen
                     result = engine.hotplug_sync(request_id=request_id, generation=generation, progress=emit,
                                                  read_dpi=raw_read_dpi if isinstance(raw_read_dpi, bool) else None,
-                                                 check_bluetooth=raw_check_bt if isinstance(raw_check_bt, bool) else True)
+                                                 check_bluetooth=raw_check_bt if isinstance(raw_check_bt, bool) else True,
+                                                 **hotplug_kwargs)
                 else:
                     raw_read_dpi = command.get("readDpi")
                     result = engine.poll(force=command.get("force") is True, device_id=target,
@@ -3562,7 +3621,9 @@ def main():
                                          wait_bluetooth=command.get("parkEmptyReaders") is True,
                                          read_dpi=raw_read_dpi if isinstance(raw_read_dpi, bool) else None,
                                          skip_idle_physical_ids=command.get("skipIdlePhysicalIds"),
-                                         manual=command.get("manualRefresh") is True)
+                                         manual=command.get("manualRefresh") is True,
+                                         **({"fullscreen_frozen": False if manual_read else request_frozen}
+                                            if request_frozen is not None or manual_read else {}))
                 emit(result)
             except Exception:
                 print(json.dumps({"schema": 2, "requestId": 0, "generation": 0, "complete": True,

@@ -1,0 +1,457 @@
+"""v2.3.0-rc3 S1-B: Tier-0 floor denylist, tightened floor, gap ratchet and fullscreen freeze gate."""
+from __future__ import annotations
+
+import importlib.util
+import io
+import json
+from pathlib import Path
+import sys
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import _hidstub  # noqa: F401
+import hid_guard as HG
+import server
+
+ROOT = Path(__file__).resolve().parents[2]
+UNRESTRICTED = HG.UNRESTRICTED_PATHS
+
+
+class _RawHid:
+    def __init__(self):
+        self.writes, self.features = [], []
+
+    def open_path(self, path):
+        pass
+
+    def write(self, data):
+        self.writes.append(bytes(data))
+        return len(data)
+
+    def send_feature_report(self, data):
+        self.features.append(bytes(data))
+        return len(data)
+
+    def read(self, length, timeout_ms=0):
+        return [0x01, 0x02]
+
+    def get_feature_report(self, rid, length):
+        return [rid, 0x00]
+
+    def close(self):
+        pass
+
+
+def _floor_device(provider):
+    raw = _RawHid()
+    return raw, HG.GuardedHidDevice(raw, HG.policy_for(provider, allowed_paths=UNRESTRICTED))
+
+
+def _load_hygiene():
+    spec = importlib.util.spec_from_file_location("check_code_hygiene_s1b", ROOT / "tools" / "check_code_hygiene.py")
+    module = importlib.util.module_from_spec(spec)
+    previous = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = previous
+    return module
+
+
+# (d) Synthetic dangerous frames (all fake, never sent to hardware), one per signature family.
+DANGEROUS_FRAMES = {
+    "mchose_v2_factory_reset": b"\x11\xf4" + bytes(18),
+    "mchose_v2_factory_reset_raw": b"\x11\x0b" + bytes(18),
+    "mchose_v2_config_write": b"\x12\xa8" + bytes(18),
+    "v2_headset_factory_reset": b"\x00\x55\x22\x01" + bytes(60),
+    "v2_headset_enter_update": b"\x55\x55\x01\x00" + bytes(60),
+    "nordic_factory_reset": b"\x06\xa5\xad\x52\x3d" + bytes(59),
+    "nordic_factory_reset_body": b"\x00\xa5\xad\x52\x3d" + bytes(59),
+    "rs7_factory_reset": b"\x03\x96\x15" + bytes(29),
+    "zowie_reboot_unpair": b"\x00\xa5\x09" + bytes(62),
+    "hx_pairing": b"\x0b\x89\x00",
+    "hx_factory_reset": b"\x0b\x93\x00",
+    "pulsar_enter_pair": b"\x08\x05" + bytes(15),
+    "pulsar_clear_setting": b"\x08\x09" + bytes(15),
+    "pulsar_write_flash": b"\x08\x07" + bytes(15),
+    "pulsar_set_vid_pid": b"\x08\x0b" + bytes(15),
+    "pulsar_set_descriptor": b"\x08\x0c" + bytes(15),
+    "pulsar_usb_update_mode": b"\x08\x0d" + bytes(15),
+    "pulsar_mtk_mode": b"\x08\x11" + bytes(15),
+    "updater_prepare_download": b"\x08\xb0" + bytes(15),
+    "updater_download_file": b"\x08\xb1" + bytes(15),
+    "hidpp10_receiver_unpair": b"\x10\xff\x80\xb2\x03\x01\x00",
+}
+
+# Documented battery queries sent by floor readers (taken from their provider modules / tests).
+LEGIT_FLOOR_QUERIES = (
+    ("ajazz_ak980", bytes((0x06, 0x05)) + bytes(62)),
+    ("keychron", b"\xb3\x06" + bytes(62)),
+    ("atk_hechi", b"\x0b\x13" + bytes(62)),
+    ("hyperx_cloud3", b"\x66\x89" + bytes(60)),
+    ("mchose_headset", b"\x55\x65\x01" + bytes(61)),
+    ("mchose_headset", b"\xaa\x01\x01" + bytes(61)),
+    ("logitech_centurion", b"\x51\x03\x00\x01" + bytes(60)),
+    ("asus_headset", b"\xcc\x12\x07" + bytes(61)),
+    ("delux", b"\x08\x04" + bytes(15)),
+    ("lofree", b"\x04\x00\x00\x01" + bytes(60)),
+)
+
+
+class Tier0DenylistTests(unittest.TestCase):
+    def test_every_signature_has_a_synthetic_frame_and_names_are_unique(self):
+        names = [s.name for s in HG.TIER0_FLOOR_DENYLIST]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertEqual(set(names), set(DANGEROUS_FRAMES))
+        for sig in HG.TIER0_FLOOR_DENYLIST:
+            self.assertGreaterEqual(len(sig.prefix), 2, sig.name)   # never a lone opcode byte
+            self.assertTrue(set(sig.offsets) <= {0, 1}, sig.name)
+            self.assertTrue(sig.source, sig.name)
+        summary = HG.tier0_denylist_summary()
+        self.assertEqual(summary, HG.tier0_denylist_summary())    # deterministic
+        self.assertEqual(len(summary), len(names))
+
+    def test_d_denylist_blocks_dangerous_frames_on_every_floor_channel(self):
+        register = dict(HG.poll_floor_gap_register())
+        self.assertEqual(len(register), 59)
+        for provider, channels in register.items():
+            for name, frame in DANGEROUS_FRAMES.items():
+                with self.subTest(provider=provider, signature=name):
+                    raw, dev = _floor_device(provider)
+                    send = dev.write if "output" in channels else dev.send_feature_report
+                    with self.assertRaises(HG.HidWriteBlockedError) as caught:
+                        send(frame)
+                    self.assertIn("Tier-0", str(caught.exception))
+                    self.assertEqual(raw.writes + raw.features, [])
+
+    def test_denylisted_frame_never_consumes_a_floor_slot(self):
+        raw, dev = _floor_device("keychron")
+        for frame in DANGEROUS_FRAMES.values():
+            with self.assertRaises(HG.HidWriteBlockedError):
+                dev.write(frame)
+        query = b"\xb3\x06" + bytes(62)
+        for _ in range(HG.POLL_FLOOR_MAX_DISTINCT_FRAMES):
+            dev.write(query)
+        self.assertEqual(len(raw.writes), HG.POLL_FLOOR_MAX_DISTINCT_FRAMES)
+
+    def test_documented_battery_queries_are_not_denylisted(self):
+        for provider, frame in LEGIT_FLOOR_QUERIES:
+            with self.subTest(provider=provider, frame=frame[:4].hex()):
+                self.assertIsNone(HG.tier0_denylist_reason(frame))
+                raw, dev = _floor_device(provider)
+                channels = dict(HG.poll_floor_gap_register())[provider]
+                (dev.write if "output" in channels else dev.send_feature_report)(frame)
+                self.assertEqual(len(raw.writes) + len(raw.features), 1)
+
+    def test_report_id_offset_only_applies_behind_a_zero_report_byte(self):
+        self.assertEqual(HG.tier0_denylist_reason(b"\x00\xa5\x09\x00"), "zowie_reboot_unpair")
+        self.assertIsNone(HG.tier0_denylist_reason(b"\x01\xa5\x09\x00"))   # offset 1 needs 0x00 lead
+        self.assertIsNone(HG.tier0_denylist_reason(b"\x00\x08\x05\x00"))   # Pulsar opcodes are offset 0 only
+
+
+class PollFloorTighteningTests(unittest.TestCase):
+    def test_distinct_frame_cap_is_24(self):
+        self.assertEqual(HG.POLL_FLOOR_MAX_DISTINCT_FRAMES, 24)
+        raw, dev = _floor_device("logitech_centurion")
+        frames = [bytes((0x51, 0x03, i, 0x01)) + bytes(60) for i in range(24)]
+        for frame in frames:
+            dev.write(frame)
+        with self.assertRaises(HG.HidWriteBlockedError):
+            dev.write(bytes((0x51, 0x03, 0xFF, 0x01)) + bytes(60))
+        dev.write(frames[0])                          # a repeated frame is still fine
+        self.assertEqual(len(raw.writes), 25)
+
+
+class PollFloorRatchetTests(unittest.TestCase):
+    def test_register_matches_frozen_debt_exactly(self):
+        hygiene = _load_hygiene()
+        register = HG.poll_floor_gap_register()
+        self.assertEqual(len(register), hygiene.FROZEN_POLL_FLOOR_POLICIES)
+        self.assertEqual(sum(len(c) for _, c in register), hygiene.FROZEN_POLL_FLOOR_CHANNELS)
+        self.assertEqual(dict(register), hygiene.FROZEN_POLL_FLOOR_DEBT)
+        self.assertEqual(tuple(n for n, _ in register), HG.poll_floor_gaps())
+        errors = []
+        self.assertEqual(hygiene.check_poll_floor_ratchet(errors), (59, 62))
+        self.assertEqual(errors, [])
+
+    def test_ratchet_rejects_new_providers_and_channels_but_allows_removals(self):
+        hygiene = _load_hygiene()
+        base = tuple(HG.poll_floor_gap_register())
+        cases = (
+            (base + (("zz_new_reader", ("output",)),), 1),
+            (tuple((n, ("output", "feature")) if n == "ajazz_ak980" else (n, c) for n, c in base), 1),
+            (base[1:], 0),                                  # a retired gap is fine
+        )
+        for register, expected in cases:
+            errors = []
+            with patch.object(hygiene, "load_poll_floor_register", return_value=register):
+                hygiene.check_poll_floor_ratchet(errors)
+            self.assertEqual(len(errors), expected, errors)
+
+    def test_summary_is_deterministic_and_tier2_lanes_are_never_floor_channels(self):
+        summary = HG.poll_floor_gap_summary()
+        self.assertEqual(summary, HG.poll_floor_gap_summary())
+        self.assertTrue(summary.endswith("total\tpolicies=59 channels=62"))
+        for name in HG.poll_floor_gaps():
+            cap = HG.PROVIDER_WRITE_CAPABILITIES[name]
+            self.assertEqual(cap.tier, HG.WriteTier.TIER_1_BATTERY_QUERY, name)
+            self.assertFalse(cap.supports_explicit_user_control or cap.control_ops, name)
+        with HG.explicit_user_control_context("razer", allowed_paths=["\\\\?\\hid#razer"],
+                                              control_op="set_polling_rate") as pol:
+            self.assertNotIsInstance(pol.write_validator, HG._PollFloor)
+            self.assertNotIsInstance(pol.feature_validator, HG._PollFloor)
+
+
+class FullscreenFreezeGateTests(unittest.TestCase):
+    def test_a_generation_ordering_is_monotonic(self):
+        gate = HG.FullscreenFreezeGate()
+        self.assertFalse(gate.frozen)
+        self.assertTrue(gate.apply(True, 1))
+        self.assertTrue(gate.frozen)
+        self.assertFalse(gate.apply(False, 1))         # repeated generation ignored
+        self.assertFalse(gate.apply(False, 0))         # stale generation ignored
+        self.assertTrue(gate.frozen)
+        self.assertTrue(gate.apply(False, 5))
+        self.assertFalse(gate.apply(True, 4))
+        self.assertFalse(gate.frozen)
+        for bad in ((1, 6), ("true", 6), (True, -1), (True, True), (True, 7.0), (None, 8)):
+            self.assertFalse(gate.apply(*bad), bad)
+        self.assertEqual((gate.frozen, gate.generation), (False, 5))
+
+    def test_b_frozen_scope_blocks_all_background_output_and_feature_writes(self):
+        query = b"\xb3\x06" + bytes(62)
+        raw, dev = _floor_device("keychron")
+        with HG.fullscreen_freeze_context(True):
+            with self.assertRaises(HG.HidWriteBlockedError):
+                dev.write(query)
+            with self.assertRaises(HG.HidWriteBlockedError):
+                dev.send_feature_report(query)
+            with self.assertRaises(HG.HidWriteBlockedError):
+                dev.set_output_report(query)
+            self.assertIsNotNone(dev.read(64))          # reading a pending reply is not I/O emission
+        self.assertEqual((raw.writes, raw.features), ([], []))
+        dev.write(query)                                # (c) leaving the scope resumes cleanly
+        self.assertEqual(len(raw.writes), 1)
+
+    def test_b_process_wide_freeze_covers_reviewed_lanes_and_helper_threads(self):
+        gate = HG.FULLSCREEN_FREEZE
+        before = (gate._frozen, gate._generation)
+        raws = []
+        try:
+            gate._frozen, gate._generation = False, -1
+            self.assertTrue(gate.apply(True, 1))
+            raw, dev = _floor_device("corsair")       # reviewed _POLL_CHECKS lane, not floor
+            with self.assertRaises(HG.HidWriteBlockedError):
+                dev.write(b"\x00\x09\x02\x0f" + bytes(61))
+            raws.append(raw)
+            errors = []
+
+            def worker():
+                r, d = _floor_device("keychron")
+                raws.append(r)
+                try:
+                    d.write(b"\xb3\x06" + bytes(62))
+                except HG.HidWriteBlockedError as exc:
+                    errors.append(exc)
+
+            thread = threading.Thread(target=worker)
+            thread.start()
+            thread.join()
+            self.assertEqual(len(errors), 1)
+            self.assertEqual(sum(len(r.writes) + len(r.features) for r in raws), 0)
+        finally:
+            gate._frozen, gate._generation = before
+
+    def test_scoped_freeze_follows_plain_helper_threads(self):
+        errors = []
+
+        def worker():
+            _, d = _floor_device("keychron")
+            try:
+                d.write(b"\xb3\x06" + bytes(62))
+            except HG.HidWriteBlockedError as exc:
+                errors.append(exc)
+
+        with HG.fullscreen_freeze_context(True):
+            thread = threading.Thread(target=worker)
+            thread.start()
+            thread.join()
+        self.assertEqual(len(errors), 1)
+
+    def test_c_explicit_user_control_and_manual_read_stay_open_while_frozen(self):
+        with HG.fullscreen_freeze_context(True):
+            with HG.explicit_user_control_context("razer", allowed_paths=["\\\\?\\hid#razer"],
+                                                  control_op="set_polling_rate") as pol:
+                raw = _RawHid()
+                ctl = HG.GuardedHidDevice(raw, pol)
+                frame = bytes(7) + bytes((0x00, 0x05)) + bytes(82)
+                self.assertEqual(ctl.send_feature_report(frame), 91)
+                self.assertEqual(len(raw.features), 1)
+            with HG.fullscreen_freeze_context(False):   # manual read override inside a frozen scope
+                raw, dev = _floor_device("keychron")
+                dev.write(b"\xb3\x06" + bytes(62))
+                self.assertEqual(len(raw.writes), 1)
+
+
+class _CountingChild:
+    """Answers every command at once (empty topology / no statuses) and records it."""
+
+    def __init__(self):
+        self.started, self.pending = [], None
+
+    def start(self, command, budget):
+        self.started.append(dict(command))
+        self.pending = ({"inventory": [], "stalledDevices": []} if command.get("action") == "topology"
+                        else {"statuses": [], "candidateCount": 0, "diagnostics": []})
+
+    def result(self):
+        out, self.pending = self.pending, None
+        return out
+
+    def pending_deadline(self):
+        return time.monotonic() + 5 if self.pending is not None else None
+
+    def close(self):
+        self.pending = None
+
+
+def _manager():
+    engine = server.BatteryEngine(process_factory=_CountingChild)
+    engine.providers = ["bluetooth"]
+    engine.native_mouse = False
+    engine._hidlist = type("H", (), {"interface_paths": staticmethod(lambda: frozenset({"p"}))})()
+    return engine
+
+
+class ServerFullscreenFreezeTests(unittest.TestCase):
+    def test_a_set_fullscreen_freeze_is_generation_ordered(self):
+        engine = _manager()
+        self.assertTrue(engine.set_fullscreen_freeze(True, 3))
+        self.assertFalse(engine.set_fullscreen_freeze(False, 2))
+        self.assertTrue(engine.io_frozen())
+        self.assertTrue(engine.set_fullscreen_freeze(False, 4))
+        self.assertFalse(engine.io_frozen())
+
+    def test_b_frozen_poll_and_hotplug_short_circuit_without_any_child_io(self):
+        engine = _manager()
+        engine.previous["device-" + "a" * 24] = {"provider": "keychron"}
+        engine.set_fullscreen_freeze(True, 1)
+        snap = engine.poll(force=True, request_id=7, generation=2)
+        hot = engine.hotplug_sync(request_id=8, generation=2)
+        self.assertTrue(snap["fullscreenDeferred"] and snap["complete"])
+        self.assertEqual((snap["requestId"], snap["generation"], snap["errors"]), (7, 2, []))
+        self.assertTrue(hot["fullscreenDeferred"])
+        self.assertEqual(hot["hotplug"], {"removed": 0, "added": 0, "bluetoothRemoved": 0})
+        self.assertEqual([c.started for c in engine.children], [[], []])
+        self.assertEqual(engine.health, {})
+        # A per-request flag overrides the standing state in both directions.
+        engine.set_fullscreen_freeze(False, 2)
+        self.assertTrue(engine.poll(request_id=9, generation=2, fullscreen_frozen=True)["fullscreenDeferred"])
+        self.assertEqual([c.started for c in engine.children], [[], []])
+
+    def test_c_manual_read_and_unfreeze_resume_child_queries(self):
+        for kwargs, freeze in (({"manual": True}, True), ({"fullscreen_frozen": False}, True), ({}, False)):
+            with self.subTest(kwargs=kwargs, freeze=freeze):
+                engine = _manager()
+                engine.set_fullscreen_freeze(True, 1)
+                if not freeze:
+                    engine.set_fullscreen_freeze(False, 2)
+                with patch.object(engine, "_wait_for_readers", lambda _dl: None):
+                    snap = engine.poll(force=True, request_id=1, generation=1, **kwargs)
+                self.assertNotIn("fullscreenDeferred", snap)
+                started = [cmd for child in engine.children for cmd in child.started]
+                self.assertTrue(started)
+                self.assertTrue(all(cmd.get("fullscreenFrozen") is not True for cmd in started))
+
+    def _run_main(self, lines):
+        out = io.StringIO()
+        seen = []
+
+        class _Stub:
+            device_pack = type("P", (), {"diagnostic": staticmethod(lambda: {})})()
+            paused_physical_ids = frozenset()
+
+            def __init__(self):
+                self.freeze = HG.FullscreenFreezeGate()
+
+            def set_fullscreen_freeze(self, frozen, generation):
+                return self.freeze.apply(frozen, generation)
+
+            def poll(self, **kwargs):
+                seen.append(kwargs)
+                return {"schema": 2, "requestId": kwargs["request_id"]}
+
+            def hotplug_sync(self, **kwargs):
+                seen.append(kwargs)
+                return {"schema": 2, "requestId": kwargs["request_id"]}
+
+            def close(self):
+                pass
+
+        stub = _Stub()
+        with patch.object(server, "BatteryEngine", lambda **_k: stub), \
+                patch.object(server, "load_pack", lambda _p: None), \
+                patch.object(sys, "argv", ["server.py", "--bluetooth-watch", "off"]), \
+                patch.object(server, "stdin_lines", lambda *_a: iter(lines + ['{"command":"exit"}'])), \
+                patch.object(sys, "stdout", out):
+            server.main()
+        return stub, seen, [json.loads(x) for x in out.getvalue().splitlines() if x.strip()]
+
+    def test_main_handles_freeze_command_silently_and_forwards_request_flags(self):
+        stub, seen, replies = self._run_main([
+            '{"command":"set_fullscreen_freeze","frozen":true,"generation":4}',
+            '{"command":"set_fullscreen_freeze","frozen":false,"generation":3}',
+            '{"command":"set_fullscreen_freeze","frozen":"yes","generation":9}',
+            '{"command":"poll","requestId":1,"generation":1,"fullscreenFrozen":true}',
+            '{"command":"poll","requestId":2,"generation":1,"force":true,"manualRefresh":true,"fullscreenFrozen":true}',
+            '{"command":"hotplug_sync","requestId":3,"generation":1,"fullscreenFrozen":true}',
+            '{"command":"poll","requestId":4,"generation":1,"manualRead":true}',
+            '{"command":"poll","requestId":5,"generation":1}',
+        ])
+        self.assertEqual((stub.freeze.frozen, stub.freeze.generation), (True, 4))
+        self.assertEqual([r["requestId"] for r in replies], [1, 2, 3, 4, 5])   # no freeze replies
+        self.assertIs(seen[0]["fullscreen_frozen"], True)
+        self.assertIs(seen[1]["fullscreen_frozen"], False)
+        self.assertIs(seen[2]["fullscreen_frozen"], True)
+        self.assertIs(seen[3]["fullscreen_frozen"], False)
+        self.assertNotIn("fullscreen_frozen", seen[4])
+
+
+class ReaderChildFreezeTests(unittest.TestCase):
+    def _run_child(self, command):
+        frames = []
+
+        class _Provider:
+            def poll(self):
+                _, dev = _floor_device("keychron")
+                try:
+                    dev.write(b"\xb3\x06" + bytes(62))
+                    frames.append("sent")
+                except HG.HidWriteBlockedError:
+                    frames.append("blocked")
+                return []
+
+        out = io.StringIO()
+        stdin = type("In", (), {"buffer": [json.dumps(command).encode() + b"\n"]})()
+        with patch.object(server, "provider_class", lambda _n: _Provider), \
+                patch.object(server, "scoped_poll", lambda provider, *_a, **_k: provider.poll()), \
+                patch.object(server, "recognized_candidate_count", lambda *_a, **_k: 0), \
+                patch.object(sys, "stdin", stdin), patch.object(sys, "stdout", out):
+            server.reader_child()
+        return frames, json.loads(out.getvalue())
+
+    def test_child_query_is_frozen_only_when_the_command_says_so(self):
+        base = {"action": "query", "provider": "keychron", "physicalId": "phys", "inventory": [], "sequence": 1}
+        frames, reply = self._run_child(dict(base, fullscreenFrozen=True))
+        self.assertEqual((frames, reply.get("sequence")), (["blocked"], 1))
+        frames, _ = self._run_child(dict(base, fullscreenFrozen=False))
+        self.assertEqual(frames, ["sent"])
+        self.assertFalse(HG.fullscreen_io_frozen())   # scope fully unwound
+
+
+if __name__ == "__main__":
+    unittest.main()

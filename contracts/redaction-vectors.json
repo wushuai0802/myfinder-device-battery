@@ -1,0 +1,1304 @@
+{
+  "schema": 1,
+  "vectors": [
+    {
+      "id": "pos-cjk-token-001",
+      "input": "密钥MFQQ-ABCD-1234-EFGH结尾",
+      "mustNotContain": [
+        "MFQQ-ABCD-1234-EFGH",
+        "ABCD-1234-EFGH"
+      ],
+      "mustContain": [
+        "密钥",
+        "结尾"
+      ]
+    },
+    {
+      "id": "pos-cjk-token-002",
+      "input": "支持者MF-SUP1.fake_payload_123456谢谢",
+      "mustNotContain": [
+        "fake_payload_123456"
+      ],
+      "mustContain": [
+        "支持者",
+        "谢谢"
+      ]
+    },
+    {
+      "id": "pos-cjk-token-003",
+      "input": "离线MF2F-1234-5678-90AB完成",
+      "mustNotContain": [
+        "MF2F-1234-5678-90AB",
+        "1234-5678-90AB"
+      ],
+      "mustContain": [
+        "离线",
+        "完成"
+      ]
+    },
+    {
+      "id": "pos-cjk-token-004",
+      "input": "【MFQQ-WXYZ-0000-FAKE】",
+      "mustNotContain": [
+        "WXYZ-0000-FAKE"
+      ],
+      "mustContain": [
+        "【",
+        "】"
+      ]
+    },
+    {
+      "id": "pos-cjk-token-005",
+      "input": "「MF-SUP1.FAKEabcdefgh.FAKEijklmnop」",
+      "mustNotContain": [
+        "FAKEabcdefgh",
+        "FAKEijklmnop"
+      ],
+      "mustContain": [
+        "「",
+        "」"
+      ]
+    },
+    {
+      "id": "pos-cjk-token-006",
+      "input": "感谢码：MF-SUP1.Zm9vYmFyZmFrZQ.c2lnbmF0dXJlZmFrZQ已激活",
+      "mustNotContain": [
+        "Zm9vYmFyZmFrZQ",
+        "c2lnbmF0dXJlZmFrZQ"
+      ],
+      "mustContain": [
+        "感谢码：",
+        "已激活"
+      ]
+    },
+    {
+      "id": "pos-cjk-token-007",
+      "input": "群码MFQQ-QQQQ-1111-TEST，请勿外传",
+      "mustNotContain": [
+        "QQQQ-1111-TEST"
+      ],
+      "mustContain": [
+        "群码",
+        "请勿外传"
+      ]
+    },
+    {
+      "id": "pos-cjk-token-008",
+      "input": "离线码:MF2F-FAKE-0000-0001",
+      "mustNotContain": [
+        "FAKE-0000-0001"
+      ],
+      "mustContain": [
+        "离线码"
+      ]
+    },
+    {
+      "id": "pos-cjk-token-009",
+      "input": "离线码：MF2F-ABCD-EF01-2345。",
+      "mustNotContain": [
+        "ABCD-EF01-2345"
+      ],
+      "mustContain": [
+        "离线码：",
+        "。"
+      ]
+    },
+    {
+      "id": "pos-cjk-token-010",
+      "input": "用户反馈：我的码是mfqq-abcd-1234-efgh不能用",
+      "mustNotContain": [
+        "abcd-1234-efgh"
+      ],
+      "mustContain": [
+        "用户反馈",
+        "不能用"
+      ]
+    },
+    {
+      "id": "pos-cjk-token-011",
+      "input": "多个码 MFQQ-AAAA-1111-BBBB 和 MF2F-CCCC-2222-DDDD 都失效",
+      "mustNotContain": [
+        "AAAA-1111-BBBB",
+        "CCCC-2222-DDDD"
+      ],
+      "mustContain": [
+        "多个码",
+        "都失效"
+      ]
+    },
+    {
+      "id": "pos-cjk-token-012",
+      "input": "支持者码MF-SUP1.fake_payload_654321\n第二行正常",
+      "mustNotContain": [
+        "fake_payload_654321"
+      ],
+      "mustContain": [
+        "支持者码",
+        "第二行正常"
+      ]
+    },
+    {
+      "id": "pos-cjk-token-013",
+      "input": "密钥（MFQQ-ABCD-5678-WXYZ）已复制",
+      "mustNotContain": [
+        "ABCD-5678-WXYZ"
+      ],
+      "mustContain": [
+        "密钥（",
+        "）已复制"
+      ]
+    },
+    {
+      "id": "pos-cjk-token-014",
+      "input": "{\"note\":\"码MF-SUP1.FAKE_json_payload_000001已失效\"}",
+      "mustNotContain": [
+        "FAKE_json_payload_000001"
+      ],
+      "mustContain": [
+        "已失效"
+      ]
+    },
+    {
+      "id": "pos-cjk-token-015",
+      "input": "日志[supporter] token=MF-SUP1.FAKEtokenvalue000002 ok",
+      "mustNotContain": [
+        "FAKEtokenvalue000002"
+      ],
+      "mustContain": [
+        "日志[supporter]"
+      ]
+    },
+    {
+      "id": "pos-cjk-token-016",
+      "input": "激活失败 MF2F-0000-1111-2222，原因：网络超时",
+      "mustNotContain": [
+        "0000-1111-2222"
+      ],
+      "mustContain": [
+        "激活失败",
+        "原因：网络超时"
+      ]
+    },
+    {
+      "id": "pos-auth-header-001",
+      "input": "Authorization: Bearer FAKEtoken0123456789abcdef",
+      "mustNotContain": [
+        "FAKEtoken0123456789abcdef"
+      ],
+      "mustContain": [
+        "Authorization"
+      ]
+    },
+    {
+      "id": "pos-auth-header-002",
+      "input": "authorization: bearer fake-lowercase-token-000111",
+      "mustNotContain": [
+        "fake-lowercase-token-000111"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-auth-header-003",
+      "input": "Authorization:Bearer FAKEnospace0000111122223333",
+      "mustNotContain": [
+        "FAKEnospace0000111122223333"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-auth-header-004",
+      "input": "请求头 Authorization: Bearer FAKEcjkprefix000111222 已发送",
+      "mustNotContain": [
+        "FAKEcjkprefix000111222"
+      ],
+      "mustContain": [
+        "请求头",
+        "已发送"
+      ]
+    },
+    {
+      "id": "pos-auth-header-005",
+      "input": "请求头Authorization: Bearer FAKEadjacent000111222结束",
+      "mustNotContain": [
+        "FAKEadjacent000111222"
+      ],
+      "mustContain": [
+        "请求头",
+        "结束"
+      ]
+    },
+    {
+      "id": "pos-auth-header-006",
+      "input": "{\"Authorization\": \"Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.ZmFrZV9zaWduYXR1cmU\"}",
+      "mustNotContain": [
+        "eyJzdWIiOiJmYWtlIn0",
+        "ZmFrZV9zaWduYXR1cmU"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-auth-header-007",
+      "input": "Proxy-Authorization: Bearer FAKEproxytoken000999",
+      "mustNotContain": [
+        "FAKEproxytoken000999"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-auth-header-008",
+      "input": "Authorization: Bearer   FAKEmultispace0001112223",
+      "mustNotContain": [
+        "FAKEmultispace0001112223"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-auth-header-009",
+      "input": "Authorization: Basic ZmFrZXVzZXI6ZmFrZXBhc3M=",
+      "mustNotContain": [
+        "ZmFrZXVzZXI6ZmFrZXBhc3M="
+      ],
+      "mustContain": [
+        "Authorization"
+      ]
+    },
+    {
+      "id": "pos-auth-header-010",
+      "input": "Authorization: token ghp_FAKE00000000000000000000000000000000",
+      "mustNotContain": [
+        "FAKE00000000000000000000000000000000"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-auth-header-011",
+      "input": "curl -H \"Authorization: Bearer FAKEcurltoken000123\" api.example.com",
+      "mustNotContain": [
+        "FAKEcurltoken000123"
+      ],
+      "mustContain": [
+        "curl -H"
+      ]
+    },
+    {
+      "id": "pos-bare-bearer-001",
+      "input": "Bearer FAKEbaretoken0123456789",
+      "mustNotContain": [
+        "FAKEbaretoken0123456789"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-bare-bearer-002",
+      "input": "使用 Bearer FAKEbarecjk0123456789 访问",
+      "mustNotContain": [
+        "FAKEbarecjk0123456789"
+      ],
+      "mustContain": [
+        "使用",
+        "访问"
+      ]
+    },
+    {
+      "id": "pos-bare-bearer-003",
+      "input": "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlIn0.ZmFrZV9zaWduYXR1cmU",
+      "mustNotContain": [
+        "eyJzdWIiOiJmYWtlIn0",
+        "ZmFrZV9zaWduYXR1cmU"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-bare-bearer-004",
+      "input": "bearer FAKElowercasebare000123",
+      "mustNotContain": [
+        "FAKElowercasebare000123"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-bare-bearer-005",
+      "input": "BEARER FAKEuppercasebare000123",
+      "mustNotContain": [
+        "FAKEuppercasebare000123"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-bare-bearer-006",
+      "input": "(Bearer FAKEparenbare000123)",
+      "mustNotContain": [
+        "FAKEparenbare000123"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-http-multiline-001",
+      "input": "GET /v1/devices HTTP/1.1\r\nHost: api.example.com\r\nAuthorization: Bearer FAKEmultiline000111\r\nAccept: application/json\r\n",
+      "mustNotContain": [
+        "FAKEmultiline000111"
+      ],
+      "mustContain": [
+        "Host: api.example.com",
+        "Accept: application/json"
+      ]
+    },
+    {
+      "id": "pos-http-multiline-002",
+      "input": "Host: api.example.com\nCookie: session=FAKEsessioncookie000; theme=dark\nAccept: */*",
+      "mustNotContain": [
+        "FAKEsessioncookie000"
+      ],
+      "mustContain": [
+        "Host: api.example.com"
+      ]
+    },
+    {
+      "id": "pos-http-multiline-003",
+      "input": "POST /upload HTTP/1.1\nX-Api-Key: FAKEapikey000111222333\nContent-Type: application/json",
+      "mustNotContain": [
+        "FAKEapikey000111222333"
+      ],
+      "mustContain": [
+        "Content-Type: application/json"
+      ]
+    },
+    {
+      "id": "pos-http-multiline-004",
+      "input": "Authorization: Bearer\r\n FAKEfoldedtoken000111\r\nConnection: close",
+      "mustNotContain": [
+        "FAKEfoldedtoken000111"
+      ],
+      "mustContain": [
+        "Connection: close"
+      ]
+    },
+    {
+      "id": "pos-http-multiline-005",
+      "input": "HTTP/1.1 302 Found\r\nLocation: https://cdn.example.com/a.zip?X-Amz-Signature=deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef\r\nServer: test",
+      "mustNotContain": [
+        "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+      ],
+      "mustContain": [
+        "HTTP/1.1 302 Found",
+        "Server: test"
+      ]
+    },
+    {
+      "id": "pos-http-multiline-006",
+      "input": "Set-Cookie: auth=FAKEsetcookie000111; Path=/; HttpOnly",
+      "mustNotContain": [
+        "FAKEsetcookie000111"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-github-token-001",
+      "input": "ghp_FAKE00000000000000000000000000000000",
+      "mustNotContain": [
+        "ghp_FAKE00000000000000000000000000000000"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-github-token-002",
+      "input": "令牌ghp_FAKEcjkAdjacent00000000000000000000过期",
+      "mustNotContain": [
+        "ghp_FAKEcjkAdjacent00000000000000000000"
+      ],
+      "mustContain": [
+        "令牌",
+        "过期"
+      ]
+    },
+    {
+      "id": "pos-github-token-003",
+      "input": "github_pat_11FAKE0000000000_FAKEfinegrained000000000000",
+      "mustNotContain": [
+        "github_pat_11FAKE0000000000_FAKEfinegrained000000000000"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-github-token-004",
+      "input": "gho_FAKEoauth0000000000000000000000000000",
+      "mustNotContain": [
+        "gho_FAKEoauth0000000000000000000000000000"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-github-token-005",
+      "input": "ghs_FAKEserver000000000000000000000000000",
+      "mustNotContain": [
+        "ghs_FAKEserver000000000000000000000000000"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-github-token-006",
+      "input": "remote https://ghp_FAKEurlcred00000000000000000000000000@github.com/owner/repo.git",
+      "mustNotContain": [
+        "ghp_FAKEurlcred00000000000000000000000000"
+      ],
+      "mustContain": [
+        "remote"
+      ]
+    },
+    {
+      "id": "pos-github-token-007",
+      "input": "GITHUB_TOKEN=ghp_FAKEenv000000000000000000000000000000",
+      "mustNotContain": [
+        "ghp_FAKEenv000000000000000000000000000000"
+      ],
+      "mustContain": [
+        "GITHUB_TOKEN"
+      ]
+    },
+    {
+      "id": "pos-api-key-001",
+      "input": "sk-FAKE00000000000000000000000000000000000000000000",
+      "mustNotContain": [
+        "sk-FAKE00000000000000000000000000000000000000000000"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-api-key-002",
+      "input": "OPENAI_API_KEY=sk-proj-FAKEproject000000000000000000000000",
+      "mustNotContain": [
+        "sk-proj-FAKEproject000000000000000000000000"
+      ],
+      "mustContain": [
+        "OPENAI_API_KEY"
+      ]
+    },
+    {
+      "id": "pos-api-key-003",
+      "input": "x-api-key: sk-ant-api03-FAKEanthropic00000000000000000000-FAKEAA",
+      "mustNotContain": [
+        "sk-ant-api03-FAKEanthropic00000000000000000000-FAKEAA"
+      ],
+      "mustContain": [
+        "x-api-key"
+      ]
+    },
+    {
+      "id": "pos-api-key-004",
+      "input": "密钥sk-FAKEcjkadjacent00000000000000000000结束",
+      "mustNotContain": [
+        "sk-FAKEcjkadjacent00000000000000000000"
+      ],
+      "mustContain": [
+        "密钥",
+        "结束"
+      ]
+    },
+    {
+      "id": "pos-api-key-005",
+      "input": "\"apiKey\": \"sk-FAKEjson000000000000000000000000\"",
+      "mustNotContain": [
+        "sk-FAKEjson000000000000000000000000"
+      ],
+      "mustContain": [
+        "\"apiKey\""
+      ]
+    },
+    {
+      "id": "pos-api-key-006",
+      "input": "Bearer sk-FAKEbearer000000000000000000000000",
+      "mustNotContain": [
+        "sk-FAKEbearer000000000000000000000000"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-api-key-007",
+      "input": "api_key=sk-FAKEquery000000000000000000000&v=2",
+      "mustNotContain": [
+        "sk-FAKEquery000000000000000000000"
+      ],
+      "mustContain": [
+        "&v=2"
+      ]
+    },
+    {
+      "id": "pos-presigned-url-001",
+      "input": "https://bucket.example.com/release.zip?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20261227%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20261227T000000Z&X-Amz-Expires=900&X-Amz-SignedHeaders=host&X-Amz-Signature=deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+      "mustNotContain": [
+        "AKIAIOSFODNN7EXAMPLE",
+        "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-presigned-url-002",
+      "input": "https://bucket.example.com/a.zip?X-Amz-Security-Token=FAKEsessiontoken%2B%2F000111&X-Amz-Signature=feedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedface",
+      "mustNotContain": [
+        "FAKEsessiontoken%2B%2F000111",
+        "feedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedface"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-presigned-url-003",
+      "input": "下载链接：https://r2.example.com/a.zip?X-Amz-Signature=0123abcd0123abcd0123abcd0123abcd0123abcd0123abcd0123abcd0123abcd",
+      "mustNotContain": [
+        "0123abcd0123abcd0123abcd0123abcd0123abcd0123abcd0123abcd0123abcd"
+      ],
+      "mustContain": [
+        "下载链接："
+      ]
+    },
+    {
+      "id": "pos-presigned-url-004",
+      "input": "https://acct.blob.example.net/c/b.zip?sv=2022-11-02&se=2026-12-28&sr=b&sp=r&sig=FAKEazureSig%2B000%3D",
+      "mustNotContain": [
+        "FAKEazureSig%2B000%3D"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-presigned-url-005",
+      "input": "https://storage.example.com/b/o?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Signature=feedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedface",
+      "mustNotContain": [
+        "feedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedfacefeedface"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-presigned-url-006",
+      "input": "https://dxxxx.example.net/a.zip?Expires=1766880000&Signature=FAKEcloudfrontSig~000__&Key-Pair-Id=APKAFAKE000",
+      "mustNotContain": [
+        "FAKEcloudfrontSig~000__",
+        "APKAFAKE000"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-presigned-url-007",
+      "input": "https://mirror.example.com/a.zip?token=FAKEquerytoken000111&expires=1766880000",
+      "mustNotContain": [
+        "FAKEquerytoken000111"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-presigned-url-008",
+      "input": "callback?access_token=FAKEaccesstoken000111&state=ok",
+      "mustNotContain": [
+        "FAKEaccesstoken000111"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-presigned-url-009",
+      "input": "https://bucket.example.com/a.zip?X-Amz-Signature=DEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEF&foo=bar",
+      "mustNotContain": [
+        "DEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEF"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-url-encoded-001",
+      "input": "h=Authorization%3A%20Bearer%20FAKEurlencoded000111222",
+      "mustNotContain": [
+        "FAKEurlencoded000111222"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-url-encoded-002",
+      "input": "redirect=https%3A%2F%2Fexample.com%2Fcb%3Ftoken%3DFAKEnestedtoken000111",
+      "mustNotContain": [
+        "FAKEnestedtoken000111"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-url-encoded-003",
+      "input": "q=MFQQ%2DABCD%2D1234%2DEFGH",
+      "mustNotContain": [
+        "ABCD%2D1234%2DEFGH"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-url-encoded-004",
+      "input": "code=MF-SUP1.fake_payload_777777%E8%B0%A2%E8%B0%A2",
+      "mustNotContain": [
+        "fake_payload_777777"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-url-encoded-005",
+      "input": "auth=Bearer+FAKEplusencoded000111",
+      "mustNotContain": [
+        "FAKEplusencoded000111"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-url-encoded-006",
+      "input": "t=ghp_FAKEencoded00000000000000000000000000%0A",
+      "mustNotContain": [
+        "ghp_FAKEencoded00000000000000000000000000"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "pos-mixed-001",
+      "input": "用户 MFQQ-AAAA-BBBB-CCCC 使用 Authorization: Bearer FAKEmixed000111 访问",
+      "mustNotContain": [
+        "AAAA-BBBB-CCCC",
+        "FAKEmixed000111"
+      ],
+      "mustContain": [
+        "用户"
+      ]
+    },
+    {
+      "id": "pos-mixed-002",
+      "input": "重试 MF2F-9999-8888-7777 / MF2F-9999-8888-7777",
+      "mustNotContain": [
+        "9999-8888-7777"
+      ],
+      "mustContain": [
+        "重试"
+      ]
+    },
+    {
+      "id": "pos-mixed-003",
+      "input": "'MF2F-QUOT-0000-FAKE' 已粘贴",
+      "mustNotContain": [
+        "QUOT-0000-FAKE"
+      ],
+      "mustContain": [
+        "已粘贴"
+      ]
+    },
+    {
+      "id": "pos-mixed-004",
+      "input": "password=FAKEpassword123&user=demo",
+      "mustNotContain": [
+        "FAKEpassword123"
+      ],
+      "mustContain": []
+    },
+    {
+      "id": "neg-hw-benign-001",
+      "input": "罗技 G Pro X Superlight 2 电量 87%",
+      "mustNotContain": [],
+      "mustContain": [
+        "G Pro X Superlight 2",
+        "87%"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-002",
+      "input": "Razer Viper V3 Pro battery 64% (charging)",
+      "mustNotContain": [],
+      "mustContain": [
+        "Viper V3 Pro",
+        "64%"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-003",
+      "input": "VID:PID 373B:1278",
+      "mustNotContain": [],
+      "mustContain": [
+        "373B:1278"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-004",
+      "input": "VID_373B&PID_1278 MI_02",
+      "mustNotContain": [],
+      "mustContain": [
+        "VID_373B&PID_1278"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-005",
+      "input": "ATK X1 Ultimate 8K 接收器已连接",
+      "mustNotContain": [],
+      "mustContain": [
+        "ATK X1 Ultimate 8K",
+        "接收器已连接"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-006",
+      "input": "MCHOSE A5 Pro Max 电量 100% 已充满",
+      "mustNotContain": [],
+      "mustContain": [
+        "MCHOSE A5 Pro Max",
+        "100%"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-007",
+      "input": "HID usage page 0xFF00 usage 0x0001",
+      "mustNotContain": [],
+      "mustContain": [
+        "0xFF00",
+        "0x0001"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-008",
+      "input": "Report ID 0x55 length 65 bytes",
+      "mustNotContain": [],
+      "mustContain": [
+        "Report ID 0x55",
+        "65 bytes"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-009",
+      "input": "固件版本 v2.3.0 (build 2026.12)",
+      "mustNotContain": [],
+      "mustContain": [
+        "v2.3.0"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-010",
+      "input": "Feature 0x11 0x0B 为出厂重置命令，已永久禁止",
+      "mustNotContain": [],
+      "mustContain": [
+        "0x11 0x0B",
+        "已永久禁止"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-011",
+      "input": "电池电压 3.85V，估算电量 72%",
+      "mustNotContain": [],
+      "mustContain": [
+        "3.85V",
+        "72%"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-012",
+      "input": "AirPods Pro 左耳 80% 右耳 75% 充电盒 60%",
+      "mustNotContain": [],
+      "mustContain": [
+        "左耳 80%",
+        "充电盒 60%"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-013",
+      "input": "risk-free mode enabled",
+      "mustNotContain": [],
+      "mustContain": [
+        "risk-free"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-014",
+      "input": "desk-mount stand, task-bar icon",
+      "mustNotContain": [],
+      "mustContain": [
+        "desk-mount",
+        "task-bar"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-015",
+      "input": "请粘贴 MF-SUP1. 开头的感谢码",
+      "mustNotContain": [],
+      "mustContain": [
+        "MF-SUP1.",
+        "开头的感谢码"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-016",
+      "input": "MFQQ 群码格式说明",
+      "mustNotContain": [],
+      "mustContain": [
+        "MFQQ 群码格式说明"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-017",
+      "input": "Polling rate 4000 Hz, DPI 1600",
+      "mustNotContain": [],
+      "mustContain": [
+        "4000 Hz",
+        "DPI 1600"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-018",
+      "input": "回报率 8000Hz，DPI 档位 400/800/1600/3200",
+      "mustNotContain": [],
+      "mustContain": [
+        "8000Hz",
+        "400/800/1600/3200"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-019",
+      "input": "Keychron Q1 Pro wireless 2.4G, battery 55%",
+      "mustNotContain": [],
+      "mustContain": [
+        "Keychron Q1 Pro",
+        "55%"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-020",
+      "input": "SteelSeries Arctis Nova Pro 电量 3/4",
+      "mustNotContain": [],
+      "mustContain": [
+        "Arctis Nova Pro",
+        "3/4"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-021",
+      "input": "HyperX Cloud III Wireless battery 90%",
+      "mustNotContain": [],
+      "mustContain": [
+        "Cloud III Wireless",
+        "90%"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-022",
+      "input": "Corsair HARPOON RGB WIRELESS 低电量 15%",
+      "mustNotContain": [],
+      "mustContain": [
+        "HARPOON RGB WIRELESS",
+        "15%"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-023",
+      "input": "Bluetooth LE Battery Service 0x180F level=42",
+      "mustNotContain": [],
+      "mustContain": [
+        "0x180F",
+        "level=42"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-024",
+      "input": "VGN 蜻蜓 F1 MOBA 电量 66%",
+      "mustNotContain": [],
+      "mustContain": [
+        "蜻蜓 F1 MOBA",
+        "66%"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-025",
+      "input": "雷柏 VT9 被动读取，未发送任何写入",
+      "mustNotContain": [],
+      "mustContain": [
+        "雷柏 VT9",
+        "未发送任何写入"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-026",
+      "input": "Xbox Wireless Controller 电池 中",
+      "mustNotContain": [],
+      "mustContain": [
+        "Xbox Wireless Controller"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-027",
+      "input": "DualSense 电量 70% 充电中",
+      "mustNotContain": [],
+      "mustContain": [
+        "DualSense",
+        "70%"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-028",
+      "input": "Topology: 1 receiver, 2 collections, 0 errors",
+      "mustNotContain": [],
+      "mustContain": [
+        "2 collections"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-029",
+      "input": "Reader health: ok (23 ms)",
+      "mustNotContain": [],
+      "mustContain": [
+        "Reader health: ok"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-030",
+      "input": "Engine schema 2, providers 134",
+      "mustNotContain": [],
+      "mustContain": [
+        "providers 134"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-031",
+      "input": "skins=24 families=70",
+      "mustNotContain": [],
+      "mustContain": [
+        "skins=24",
+        "families=70"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-032",
+      "input": "下载 12.8 MB / 16.0 MB",
+      "mustNotContain": [],
+      "mustContain": [
+        "12.8 MB",
+        "16.0 MB"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-033",
+      "input": "Windows 11 26300 x64",
+      "mustNotContain": [],
+      "mustContain": [
+        "Windows 11 26300 x64"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-034",
+      "input": "Mouse sleeping, last seen 5 min ago",
+      "mustNotContain": [],
+      "mustContain": [
+        "last seen 5 min ago"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-035",
+      "input": "接收器 2.4G 信号强度良好",
+      "mustNotContain": [],
+      "mustContain": [
+        "信号强度良好"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-036",
+      "input": "键盘 Fn+F1 切换蓝牙通道 1",
+      "mustNotContain": [],
+      "mustContain": [
+        "Fn+F1"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-037",
+      "input": "Lamzu Maya X 8K, battery 81%",
+      "mustNotContain": [],
+      "mustContain": [
+        "Maya X 8K",
+        "81%"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-038",
+      "input": "Pulsar X2V2 Mini 电量 45%",
+      "mustNotContain": [],
+      "mustContain": [
+        "X2V2 Mini",
+        "45%"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-039",
+      "input": "Zowie EC2-CW receiver battery 100%",
+      "mustNotContain": [],
+      "mustContain": [
+        "EC2-CW",
+        "100%"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-040",
+      "input": "Sony INZONE Mouse-A 电量 33%",
+      "mustNotContain": [],
+      "mustContain": [
+        "INZONE Mouse-A",
+        "33%"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-041",
+      "input": "Audeze Maxwell battery 77%",
+      "mustNotContain": [],
+      "mustContain": [
+        "Audeze Maxwell",
+        "77%"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-042",
+      "input": "Astro A50 Gen 5 base station charging",
+      "mustNotContain": [],
+      "mustContain": [
+        "A50 Gen 5"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-043",
+      "input": "NZXT Function 2 MiniTKL 已连接",
+      "mustNotContain": [],
+      "mustContain": [
+        "Function 2 MiniTKL"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-044",
+      "input": "Edifier W820NB 电量 50%",
+      "mustNotContain": [],
+      "mustContain": [
+        "W820NB",
+        "50%"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-045",
+      "input": "Moondrop Space Travel 电量 80%",
+      "mustNotContain": [],
+      "mustContain": [
+        "Space Travel",
+        "80%"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-046",
+      "input": "Cherry MW 5500 电量 3 格",
+      "mustNotContain": [],
+      "mustContain": [
+        "MW 5500"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-047",
+      "input": "AULA F87 Pro 电量 93%",
+      "mustNotContain": [],
+      "mustContain": [
+        "F87 Pro",
+        "93%"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-048",
+      "input": "电量低于 20% 时提醒",
+      "mustNotContain": [],
+      "mustContain": [
+        "电量低于 20% 时提醒"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-049",
+      "input": "Charging: yes, Full: no",
+      "mustNotContain": [],
+      "mustContain": [
+        "Charging: yes"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-050",
+      "input": "Token budget 8 writes per scope",
+      "mustNotContain": [],
+      "mustContain": [
+        "Token budget 8"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-051",
+      "input": "Signature verified with built-in public key",
+      "mustNotContain": [],
+      "mustContain": [
+        "Signature verified"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-052",
+      "input": "Authorization required: please sign in",
+      "mustNotContain": [],
+      "mustContain": [
+        "Authorization required"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-053",
+      "input": "github.com/openrazer/openrazer 协议参考",
+      "mustNotContain": [],
+      "mustContain": [
+        "openrazer",
+        "协议参考"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-054",
+      "input": "Solaar HID++ 2.0 feature 0x1004 unified battery",
+      "mustNotContain": [],
+      "mustContain": [
+        "0x1004",
+        "unified battery"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-055",
+      "input": "libratbag ratbagd 设备数据库",
+      "mustNotContain": [],
+      "mustContain": [
+        "ratbagd"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-056",
+      "input": "Model: G502 X PLUS, Firmware: 1.2.4",
+      "mustNotContain": [],
+      "mustContain": [
+        "G502 X PLUS",
+        "1.2.4"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-057",
+      "input": "Status=OK Level=High",
+      "mustNotContain": [],
+      "mustContain": [
+        "Status=OK",
+        "Level=High"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-058",
+      "input": "温度 36°C，风扇转速 1200 RPM",
+      "mustNotContain": [],
+      "mustContain": [
+        "36°C",
+        "1200 RPM"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-059",
+      "input": "接收器 LED 闪烁 3 次表示配对模式",
+      "mustNotContain": [],
+      "mustContain": [
+        "配对模式"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-060",
+      "input": "电量：85％",
+      "mustNotContain": [],
+      "mustContain": [
+        "85％"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-061",
+      "input": "设备名称：「我的鼠标」",
+      "mustNotContain": [],
+      "mustContain": [
+        "「我的鼠标」"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-062",
+      "input": "mouse_battery_level 88",
+      "mustNotContain": [],
+      "mustContain": [
+        "mouse_battery_level 88"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-063",
+      "input": "Profile 2 active, onboard memory mode",
+      "mustNotContain": [],
+      "mustContain": [
+        "onboard memory mode"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-064",
+      "input": "Hotplug: added 1, removed 0",
+      "mustNotContain": [],
+      "mustContain": [
+        "added 1"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-065",
+      "input": "Battery 100%\r\nCharging\r\nConnected",
+      "mustNotContain": [],
+      "mustContain": [
+        "Battery 100%",
+        "Connected"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-066",
+      "input": "队列等待 0.2 s，读取耗时 41 ms",
+      "mustNotContain": [],
+      "mustContain": [
+        "41 ms"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-067",
+      "input": "Fullscreen freeze active, polling deferred",
+      "mustNotContain": [],
+      "mustContain": [
+        "polling deferred"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-068",
+      "input": "skipIdle=true parkEmptyReaders=false",
+      "mustNotContain": [],
+      "mustContain": [
+        "skipIdle=true"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-069",
+      "input": "ASUS ROG Harpe Ace 电量 58%",
+      "mustNotContain": [],
+      "mustContain": [
+        "ROG Harpe Ace",
+        "58%"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-070",
+      "input": "Logitech Lightspeed receiver C547",
+      "mustNotContain": [],
+      "mustContain": [
+        "Lightspeed receiver C547"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-071",
+      "input": "Bearer 模式说明：未配置",
+      "mustNotContain": [],
+      "mustContain": [
+        "Bearer 模式说明"
+      ]
+    },
+    {
+      "id": "neg-hw-benign-072",
+      "input": "sk- 前缀密钥会被脱敏",
+      "mustNotContain": [],
+      "mustContain": [
+        "sk- 前缀密钥会被脱敏"
+      ]
+    }
+  ]
+}

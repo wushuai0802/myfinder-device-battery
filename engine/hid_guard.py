@@ -1282,13 +1282,85 @@ _POLL_CHECKS = {
 
 # --- Default-deny background poll floor --------------------------------------------------------
 # Every other registered reader sends a handful of fixed, documented battery queries per poll
-# (measured across the engine suite: at most 23 distinct frames in one scope). A channel without a
-# reviewed frame allowlist is therefore held to that shape: a bounded number of distinct frames and
-# a bounded total per scope. A blind multi-chunk flash/EEPROM sweep, a scanning loop or a runaway
-# retry is stopped at the HID boundary instead of reaching the device.
-POLL_FLOOR_MAX_DISTINCT_FRAMES = 40
+# (measured 2026-12 with a frame probe over engine/tests + tests: at most 20 distinct frames in one
+# scope, logitech_centurion's HID++ identity/battery walk). A channel without a reviewed frame
+# allowlist is therefore held to that shape: a bounded number of distinct frames and a bounded
+# total per scope. A blind multi-chunk flash/EEPROM sweep, a scanning loop or a runaway retry is
+# stopped at the HID boundary instead of reaching the device. 24 = measured maximum + 4 margin.
+POLL_FLOOR_MAX_DISTINCT_FRAMES = 24
 POLL_FLOOR_MAX_FRAMES = 512
 POLL_FLOOR_MAX_FRAME_BYTES = 1024
+
+
+@dataclass(frozen=True)
+class Tier0Signature:
+    """One known-destructive command prefix, matched at an exact offset of the raw frame.
+
+    `offsets` lists the frame positions where `prefix` may start: 0 for a numbered report and 1
+    for the same payload behind hidapi's leading 0x00 report-ID byte. Only background floor
+    channels (no reviewed allowlist) are checked, so a reviewed reader is never second-guessed.
+    """
+
+    name: str
+    prefix: bytes
+    offsets: Tuple[int, ...]
+    source: str
+
+
+# Tier-0 floor denylist. Every entry is a documented factory-reset / pairing-wipe / bootloader /
+# firmware-update / flash-erase / flash-write prefix taken from the cited driver analysis. Each was
+# checked against every frame a registered floor reader sends in engine/tests + tests (zero hits),
+# and the long multi-byte prefixes keep generic battery queries (single opcode bytes) out of reach.
+TIER0_FLOOR_DENYLIST: Tuple[Tier0Signature, ...] = (
+    # MCHOSE / M HUB RealTek V2 receivers: inverted opcode on Report 0x11 (0x0B ^ 0xFF = 0xF4).
+    Tier0Signature("mchose_v2_factory_reset", b"\x11\xf4", (0,), "MCHOSE M HUB setCommand('0x11 0x0B')"),
+    Tier0Signature("mchose_v2_factory_reset_raw", b"\x11\x0b", (0,), "MCHOSE M HUB setCommand('0x11 0x0B')"),
+    Tier0Signature("mchose_v2_config_write", b"\x12\xa8", (0,), "MCHOSE V2 0x12 0x57 config write"),
+    # MCHOSE/ATK N9 V2 headset class (report 0x55): factory reset and firmware-update mode.
+    Tier0Signature("v2_headset_factory_reset", b"\x55\x22\x01", (0, 1), "upstream-protocols.md N9 V2 factoryReset"),
+    Tier0Signature("v2_headset_enter_update", b"\x55\x55", (0, 1), "upstream-protocols.md N9 V2 enterUpdate"),
+    # Nordic dongle class: Output 0x06 'A5 AD 52 3D' = wireless factory reset (init_default_flash).
+    Tier0Signature("nordic_factory_reset", b"\x06\xa5\xad\x52\x3d", (0, 1), "upstream-protocols.md Nordic initAllConfigs"),
+    Tier0Signature("nordic_factory_reset_body", b"\xa5\xad\x52\x3d", (0, 1), "upstream-protocols.md Nordic initAllConfigs"),
+    # RS7 keyboards: factory reset 03 96 15.
+    Tier0Signature("rs7_factory_reset", b"\x03\x96\x15", (0, 1), "upstream-protocols.md RS7 (DD 29659)"),
+    # ZOWIE receivers: A5 09 reboots/unpairs the receiver or enters the bootloader.
+    Tier0Signature("zowie_reboot_unpair", b"\xa5\x09", (0, 1), "zowie_daemon.py / ferloom zowie.rs"),
+    # HX headset SDK (report 0x0B): pairing 0x89, factory reset 0x93.
+    Tier0Signature("hx_pairing", b"\x0b\x89", (0,), "upstream-protocols.md HX SDK H table"),
+    Tier0Signature("hx_factory_reset", b"\x0b\x93", (0,), "upstream-protocols.md HX SDK H table"),
+    # Pulsar Link 8K (report 0x08): DongleEnterPair 05, ClearSetting 09, WriteFlashData 07,
+    # SetDeviceVidPid 0B, SetDeviceDescriptorString 0C, EnterUsbUpdateMode 0D, EnterMTKMode 11.
+    Tier0Signature("pulsar_enter_pair", b"\x08\x05", (0,), "upstream-protocols.md Pulsar ut map"),
+    Tier0Signature("pulsar_clear_setting", b"\x08\x09", (0,), "upstream-protocols.md Pulsar ut map"),
+    Tier0Signature("pulsar_write_flash", b"\x08\x07", (0,), "upstream-protocols.md Pulsar ut map"),
+    Tier0Signature("pulsar_set_vid_pid", b"\x08\x0b", (0,), "upstream-protocols.md Pulsar ut map"),
+    Tier0Signature("pulsar_set_descriptor", b"\x08\x0c", (0,), "upstream-protocols.md Pulsar ut map"),
+    Tier0Signature("pulsar_usb_update_mode", b"\x08\x0d", (0,), "upstream-protocols.md Pulsar ut map"),
+    Tier0Signature("pulsar_mtk_mode", b"\x08\x11", (0,), "upstream-protocols.md Pulsar ut map"),
+    # Pulsar `oe` updater map on the same report: B0 Cmd_PrepareDownLoad, B1 Cmd_DownLoadFile.
+    Tier0Signature("updater_prepare_download", b"\x08\xb0", (0,), "upstream-protocols.md Pulsar oe updater"),
+    Tier0Signature("updater_download_file", b"\x08\xb1", (0,), "upstream-protocols.md Pulsar oe updater"),
+    # Logitech receivers (Solaar): HID++ 1.0 short SET_REGISTER 0xB2 (receiver pairing) op 0x03 =
+    # unpair a device slot. Reads of 0xB2 use sub-id 0x81 and stay allowed.
+    Tier0Signature("hidpp10_receiver_unpair", b"\x10\xff\x80\xb2\x03", (0,), "Solaar HID++1.0 receiver_pairing unpair"),
+)
+
+
+def tier0_denylist_reason(frame: bytes) -> Optional[str]:
+    """Name of the Tier-0 signature a raw frame carries at a documented offset, else None."""
+    for sig in TIER0_FLOOR_DENYLIST:
+        for offset in sig.offsets:
+            if offset == 1 and (len(frame) < 1 or frame[0] != 0x00):
+                continue
+            if frame[offset:offset + len(sig.prefix)] == sig.prefix:
+                return sig.name
+    return None
+
+
+def tier0_denylist_summary() -> Tuple[Tuple[str, str, str], ...]:
+    """Deterministic (name, hex prefix, source) rows for review and release notes."""
+    return tuple((s.name, s.prefix.hex(" "), s.source) for s in TIER0_FLOOR_DENYLIST)
 
 
 class _PollFloor:
@@ -1307,6 +1379,9 @@ class _PollFloor:
             return f"{self.label} poll floor: empty frame"
         if len(frame) > POLL_FLOOR_MAX_FRAME_BYTES:
             return f"{self.label} poll floor: frame longer than {POLL_FLOOR_MAX_FRAME_BYTES} bytes"
+        signature = tier0_denylist_reason(frame)
+        if signature is not None:
+            return f"{self.label} poll floor: Tier-0 command {signature} permanently forbidden"
         with self._lock:
             if self._count >= POLL_FLOOR_MAX_FRAMES:
                 return f"{self.label} poll floor: more than {POLL_FLOOR_MAX_FRAMES} frames in one scope"
@@ -1320,12 +1395,31 @@ class _PollFloor:
 
 def poll_floor_gaps() -> Tuple[str, ...]:
     """Write-capable providers whose background lane relies on the floor (no reviewed allowlist)."""
-    gaps = []
+    return tuple(name for name, _ in poll_floor_gap_register())
+
+
+def poll_floor_gap_register() -> Tuple[Tuple[str, Tuple[str, ...]], ...]:
+    """Deterministic (provider, channels) rows for every background channel held only by the floor.
+
+    Channels are "output" and/or "feature", in that order; rows are sorted by provider. The CI
+    ratchet (tools/check_code_hygiene.py FROZEN_POLL_FLOOR_DEBT) compares against this register.
+    """
+    rows = []
     for name, cap in PROVIDER_WRITE_CAPABILITIES.items():
         out, feat = _POLL_CHECKS.get(name, (cap.write_validator, cap.feature_validator))
-        if (cap.allow_write and out is None) or (cap.allow_feature and feat is None):
-            gaps.append(name)
-    return tuple(sorted(gaps))
+        channels = tuple(ch for ch, open_ in (("output", cap.allow_write and out is None),
+                                               ("feature", cap.allow_feature and feat is None)) if open_)
+        if channels:
+            rows.append((name, channels))
+    return tuple(sorted(rows))
+
+
+def poll_floor_gap_summary() -> str:
+    """Human-readable gap register: one `provider<TAB>channels` line plus a totals line."""
+    rows = poll_floor_gap_register()
+    lines = [f"{name}\t{'+'.join(channels)}" for name, channels in rows]
+    lines.append(f"total\tpolicies={len(rows)} channels={sum(len(c) for _, c in rows)}")
+    return "\n".join(lines)
 
 
 # provider -> (operation -> (Output check, Feature check)). These run after the provider's own
@@ -1425,6 +1519,77 @@ class _WriteBudgetCounter:
     def remaining(self, limit: int) -> int:
         with self._lock:
             return max(0, limit - self.count)
+
+
+class FullscreenFreezeGate:
+    """Generation-ordered fullscreen freeze state shared by the worker's threads.
+
+    The host numbers every transition; a stale or repeated generation is ignored, so an
+    out-of-order pipe write can never re-freeze (or thaw) after a newer transition.
+    """
+
+    __slots__ = ("_lock", "_frozen", "_generation")
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._frozen = False
+        self._generation = -1
+
+    def apply(self, frozen: object, generation: object) -> bool:
+        if type(frozen) is not bool or type(generation) is not int or generation < 0:
+            return False
+        with self._lock:
+            if generation <= self._generation:
+                return False
+            self._frozen, self._generation = frozen, generation
+            return True
+
+    @property
+    def frozen(self) -> bool:
+        with self._lock:
+            return self._frozen
+
+    @property
+    def generation(self) -> int:
+        with self._lock:
+            return self._generation
+
+
+# Per-request override (context-scoped like the policy stack): True freezes background writes,
+# False is an explicit manual read / user action, None defers to the process-wide state.
+FULLSCREEN_FREEZE = FullscreenFreezeGate()
+_FULLSCREEN_OVERRIDE: ContextVar[Optional[bool]] = ContextVar("myfinder_fullscreen_freeze", default=None)
+# A ContextVar does not follow work into a plain threading.Thread, so a frozen scope also counts
+# itself process-wide: a provider helper thread started inside it is frozen too (fail closed).
+_frozen_scope_lock = threading.Lock()
+_frozen_scope_depth = 0
+
+
+def fullscreen_io_frozen() -> bool:
+    override = _FULLSCREEN_OVERRIDE.get()
+    if override is not None:
+        return override
+    with _frozen_scope_lock:
+        scoped = _frozen_scope_depth > 0
+    return scoped or FULLSCREEN_FREEZE.frozen
+
+
+@contextmanager
+def fullscreen_freeze_context(frozen: Optional[bool]):
+    """Scope the fullscreen freeze for one request; None keeps the process-wide state."""
+    global _frozen_scope_depth
+    value = None if frozen is None else frozen is True
+    token = _FULLSCREEN_OVERRIDE.set(value)
+    if value:
+        with _frozen_scope_lock:
+            _frozen_scope_depth += 1
+    try:
+        yield
+    finally:
+        if value:
+            with _frozen_scope_lock:
+                _frozen_scope_depth -= 1
+        _FULLSCREEN_OVERRIDE.reset(token)
 
 
 class GuardedHidDevice:
@@ -1529,7 +1694,14 @@ class GuardedHidDevice:
         # Forward immutable snapshot to prevent mutable-buffer / iterator TOCTOU.
         return self._inner.write(frame)
 
+    def _check_fullscreen_freeze(self, op: str) -> None:
+        # Fullscreen freeze: background (Tier-0/1) Output and Feature writes never leave the
+        # process. Only an explicit user control lane (set_dpi / set_control) stays open.
+        if not self._policy.explicit_user_control and fullscreen_io_frozen():
+            self._block(f"{op} deferred: fullscreen freeze active (background I/O paused)")
+
     def _checked_output(self, data) -> bytes:
+        self._check_fullscreen_freeze("write()")
         if self._policy.read_only:
             self._block("write() forbidden on read-only/unregistered provider")
         if not self._policy.allow_write:
@@ -1568,6 +1740,7 @@ class GuardedHidDevice:
         return len(frame) if hid_control._raw_set_output_report(path, frame) else -1
 
     def send_feature_report(self, data):
+        self._check_fullscreen_freeze("send_feature_report()")
         if self._policy.read_only:
             self._block("send_feature_report() forbidden on read-only/unregistered provider")
         if not self._policy.allow_feature:
