@@ -42,18 +42,18 @@ namespace AtkBatteryTray {
 
         internal static List<CompanionWidgetInfo> All() {
             return new List<CompanionWidgetInfo> {
-                new CompanionWidgetInfo { Id = "flip-clock-vu", UpgradeTiers = new[] { "coffee" },
+                new CompanionWidgetInfo { Id = "flip-clock-vu", UpgradeTiers = new[] { "supporter", "coffee", "founder" },
                     Name = Localization.T("plugins.companion.clock", "翻页时钟 · 双针电量表"),
-                    Summary = Localization.T("plugins.companion.clock_desc", "免费：陶瓷极简数字钟与主外设电量条；咖啡：机械翻页钟与暖光双针电量表") },
-                new CompanionWidgetInfo { Id = "figurine-pedestal", UpgradeTiers = new[] { "supporter", "founder" },
+                    Summary = Localization.T("plugins.companion.clock_desc", "免费：陶瓷极简数字钟与主外设电量条；支持者：徕卡银黑宽版翻页钟；咖啡：胡桃木宽版翻页钟；曜金：黑曜石宽版翻页钟") },
+                new CompanionWidgetInfo { Id = "figurine-pedestal", UpgradeTiers = new[] { "supporter", "coffee", "founder" },
                     Name = Localization.T("plugins.companion.figurine", "晶透装备展匣"),
-                    Summary = Localization.T("plugins.companion.figurine_desc", "免费：博朗暖白瓷展匣；支持者：墨晶毛玻璃折射展匣；曜金：18K 黑金声学展匣，氛围光随音量呼吸。开启「优先显示设备真机图」后陈列真机大图") },
-                new CompanionWidgetInfo { Id = "acoustic-console", UpgradeTiers = new[] { "coffee" },
+                    Summary = Localization.T("plugins.companion.figurine_desc", "免费：博朗暖白瓷展匣；支持者：钛金属拟物展匣；咖啡：胡桃木拟物展匣；曜金：黑曜石声学展匣，氛围光随音量呼吸。开启「优先显示设备真机图」后陈列真机大图") },
+                new CompanionWidgetInfo { Id = "acoustic-console", UpgradeTiers = new[] { "supporter", "coffee", "founder" },
                     Name = Localization.T("plugins.companion.console", "声学微控台"),
-                    Summary = Localization.T("plugins.companion.console_desc", "免费：系统声音与麦克风双静音键；咖啡：陶土橙麦克风静音台与黑钛音量推子") },
-                new CompanionWidgetInfo { Id = "pixel-companion", UpgradeTiers = new[] { "supporter", "founder" },
+                    Summary = Localization.T("plugins.companion.console_desc", "免费：系统声音与麦克风双静音键；支持者：阳极银五腔微控台（推子 / 1% 滚轮 / 切源）；咖啡：胡桃木五腔微控台；曜金：黑曜石五腔微控台") },
+                new CompanionWidgetInfo { Id = "pixel-companion", UpgradeTiers = new[] { "supporter", "coffee", "founder" },
                     Name = Localization.T("plugins.companion.pixel", "像素能量伙伴"),
-                    Summary = Localization.T("plugins.companion.pixel_desc", "免费：单色能量史莱姆；支持者：复古掌机版；曜金：全彩桌面猫与机甲宇航员，点击切换") }
+                    Summary = Localization.T("plugins.companion.pixel_desc", "免费：史莱姆 / 熊猫 / 螃蟹 3 角色点击切换；支持者：新增小恐龙；咖啡：新增小猫；曜金：全量 6 角色（新增小龙）") }
             };
         }
 

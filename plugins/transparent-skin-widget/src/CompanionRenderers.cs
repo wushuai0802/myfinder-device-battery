@@ -725,10 +725,6 @@ namespace MyFinderSkinWidget {
             Color ink = CompanionPaint.Ink(look);
             Color gold = look.HighContrast ? ink : CompanionMaterial.C(look.Dark ? 0xFFF5D694u : 0xFF7A5318u);
             float nameX = 35f;
-            if (founder) {
-                CompanionPaint.Text(g, "★", CompanionPaint.TextFont, 10.5f, true, gold, new RectangleF(33f, 179f, 17f, 20f), StringAlignment.Center);
-                nameX = 48f;
-            }
             CompanionPaint.Text(g, CompanionPaint.DeviceName(dev), CompanionPaint.TextFont, 11.5f, true, ink, new RectangleF(nameX, 179f, 160f - nameX, 20f), StringAlignment.Near);
             Color percentInk = CompanionPaint.PercentInk(dev, look);
             CompanionPaint.Text(g, CompanionPaint.PercentText(dev), CompanionPaint.DisplayFont, 14.5f, false, founder && percentInk == ink ? gold : percentInk, new RectangleF(156f, 178f, 58f, 22f), StringAlignment.Far);

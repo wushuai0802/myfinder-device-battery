@@ -27,7 +27,7 @@ namespace AtkBatteryTray {
             return Localization.T("plugins.look.free", "免费");
         }
 
-        // Free first, then ascending tiers. The founder pixel companion has two characters.
+        // Free first, then ascending tiers (supporter, coffee, founder).
         internal static List<CompanionLook> For(CompanionWidgetInfo info) {
             var looks = new List<CompanionLook>();
             bool pixel = String.Equals(info.Id, "pixel-companion", StringComparison.Ordinal);
@@ -41,12 +41,7 @@ namespace AtkBatteryTray {
             };
             add("free", "free", TierLabel("free"));
             foreach (string tier in info.UpgradeTiers) {
-                if (info.Id == "pixel-companion" && tier == "founder") {
-                    add(tier, "founder-cat", Localization.T("plugins.look.founder_cat", "曜金 · 小猫"));
-                    add(tier, "founder-astro", Localization.T("plugins.look.founder_astro", "曜金 · 宇航员"));
-                } else {
-                    add(tier, tier, TierLabel(tier));
-                }
+                add(tier, tier, TierLabel(tier));
             }
             return looks;
         }
@@ -54,8 +49,8 @@ namespace AtkBatteryTray {
 
     // Wallpaper-like backdrop with one companion render centred at its real desktop size, or smaller when space is short.
     internal sealed class CompanionStage : Control {
-        // The embedded renders are drawn at 200%.
-        const float SourceScale = 2f;
+        // The embedded renders are drawn at 150% to fit all 32 previews inside the 10 MB budget.
+        const float SourceScale = 1.5f;
         readonly ThemePalette palette;
         float dpi;
         bool previewDark;

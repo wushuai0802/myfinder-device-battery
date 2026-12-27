@@ -34,9 +34,25 @@ $studio = @(foreach ($kind in 'mouse', 'keyboard', 'headset', 'earbuds', 'gamepa
     '/resource:' + $png + ',DefaultStudio.' + $kind
 })
 
+$repoRoot = [System.IO.Path]::GetFullPath((Join-Path $pluginRoot '..\..'))
+$release = Get-Content -LiteralPath (Join-Path $repoRoot 'release.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$iconPath = Join-Path $repoRoot 'assets\app-icon.ico'
+$assemblyInfo = Join-Path $OutputDirectory 'AssemblyInfo.plugin.generated.cs'
+$assemblyText = @'
+using System.Reflection;
+[assembly: AssemblyTitle("MyFinder Transparent Skin Widget")]
+[assembly: AssemblyProduct("MyFinder Device Battery")]
+[assembly: AssemblyDescription("Desktop skin and companion widget plugin for MyFinder Device Battery")]
+[assembly: AssemblyVersion("{ASSEMBLY}")]
+[assembly: AssemblyFileVersion("{ASSEMBLY}")]
+[assembly: AssemblyInformationalVersion("{VERSION}")]
+'@
+[IO.File]::WriteAllText($assemblyInfo, $assemblyText.Replace('{ASSEMBLY}', $release.assemblyVersion).Replace('{VERSION}', $release.version), (New-Object Text.UTF8Encoding($false)))
 $exePath = Join-Path $OutputDirectory 'MyFinderSkinWidget.exe'
-& $compiler /nologo /target:winexe /platform:x64 /optimize+ /debug:pdbonly ("/win32manifest:" + $manifest) $refs $studio ("/out:" + $exePath) $sources
+$iconArg = if (Test-Path -LiteralPath $iconPath -PathType Leaf) { @('/win32icon:' + $iconPath) } else { @() }
+& $compiler /nologo /target:winexe /platform:x64 /optimize+ /debug:pdbonly $iconArg ("/win32manifest:" + $manifest) $refs $studio ("/out:" + $exePath) $sources $assemblyInfo
 if ($LASTEXITCODE -ne 0) { throw 'MyFinderSkinWidget.exe build failed.' }
+Remove-Item -LiteralPath $assemblyInfo -Force -ErrorAction SilentlyContinue
 
 $destSkins = Join-Path $OutputDirectory 'skins'
 if (Test-Path -LiteralPath $destSkins) { Remove-Item -LiteralPath $destSkins -Recurse -Force }

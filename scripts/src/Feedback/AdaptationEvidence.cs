@@ -568,6 +568,7 @@ namespace AtkBattery {
             if (String.IsNullOrEmpty(value)) return value ?? "";
             try {
                 value = Regex.Replace(value, @"(?i)(?:[a-z]:[\\/]|\\\\|(?:hid|usb|bthenum|bthledevice)[\\#]|(?<!\w)/(?:[^\s/]+/))[^\r\n""']*", "[path]", RegexOptions.None, RedactRegexTimeout);
+                value = Regex.Replace(value, @"(?i)\b(?:MF-SUP1\.[A-Za-z0-9._-]+|MFQQ-[A-Za-z0-9-]+|MF2F-[A-Za-z0-9-]+)", "[redacted-token]", RegexOptions.None, RedactRegexTimeout);
                 value = Regex.Replace(value, @"(?i)(?:\b(?:serial(?:[_ -]?number)?|s/n|sn|physical[_ -]?id|process[_ -]?id|pid|instance[_ -]?(?:id|time)|endpoint[_ -]?(?:id|name))\b|序列号|进程号)(?:\s*[:=#：]\s*|\s+)(?:""[^""]*""|'[^']*'|[^\s]+)", "[private]", RegexOptions.None, RedactRegexTimeout);
                 value = Regex.Replace(value, @"(?i)\bdevice-[a-f0-9]{24}\b|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b|\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b|\b\d{4}-\d{2}-\d{2}T\S+", "[device]", RegexOptions.None, RedactRegexTimeout);
             } catch (RegexMatchTimeoutException) {

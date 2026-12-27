@@ -444,6 +444,12 @@ README_VERSION_PATTERNS = (
 )
 CHANGELOG_RELEASE_HEADING = re.compile(r"^## v?(\d+\.\d+\.\d+(?:-beta\.\d+)?)\b", re.MULTILINE)
 SKIN_COUNT_PATTERN = re.compile(r"(\d+) 套内置")
+FAMILY_COUNT_PATTERN = re.compile(r"(\d+) 个声明式方案族")
+
+
+def count_builtin_families() -> int:
+    families_dir = ROOT / "engine" / "families" / "builtin"
+    return sum(1 for p in families_dir.glob("*.json") if p.is_file())
 
 
 def check_docs_version_alignment(errors: list[str]) -> tuple[str, int]:
@@ -481,6 +487,25 @@ def check_docs_version_alignment(errors: list[str]) -> tuple[str, int]:
                 errors.append(
                     f"{rel.as_posix()}: built-in skin count {value} does not match {skins} skins on disk "
                     f"(plugins/transparent-skin-widget/skins/*.json excluding {SKIN_SCHEMA_FILE})"
+                )
+
+    families = count_builtin_families()
+    readme_family_counts = [int(m.group(1)) for m in FAMILY_COUNT_PATTERN.finditer(readme)]
+    if not readme_family_counts:
+        errors.append("README.md: missing built-in family count statement ('N 个声明式方案族')")
+    for value in readme_family_counts:
+        if value != families:
+            errors.append(
+                f"README.md: built-in family count {value} does not match {families} files in engine/families/builtin"
+            )
+    if top is not None:
+        next_heading = CHANGELOG_RELEASE_HEADING.search(changelog, top.end())
+        top_section = changelog[top.start() : next_heading.start() if next_heading else len(changelog)]
+        for match in FAMILY_COUNT_PATTERN.finditer(top_section):
+            value = int(match.group(1))
+            if value != families:
+                errors.append(
+                    f"CHANGELOG.md: top release family count {value} does not match {families} files in engine/families/builtin"
                 )
     return version, skins
 

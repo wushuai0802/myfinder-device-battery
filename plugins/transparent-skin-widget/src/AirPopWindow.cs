@@ -626,7 +626,7 @@ namespace MyFinderSkinWidget {
             string raw = FormatTierPlaqueText(payload);
             if (raw.Length == 0) return "";
             string tier = (payload.EntitlementTier ?? "").Trim().ToLowerInvariant();
-            return tier == "founder" ? "★ 曜金会员" : tier == "coffee" ? "咖啡会员" : raw;
+            return tier == "founder" ? "曜金会员" : tier == "coffee" ? "咖啡会员" : raw;
         }
 
         internal static string FormatTierPlaqueText(AirPopPayload payload) {
@@ -638,9 +638,9 @@ namespace MyFinderSkinWidget {
                     : SkinEntitlementGate.FormatTrialBadge(payload.TrialRemainingSeconds);
             }
             string num = !String.IsNullOrWhiteSpace(payload.MemberNo) ? payload.MemberNo.Trim().ToUpperInvariant() : "NO.001";
-            if (tier == "founder") return "★ FOUNDER " + num;
+            if (tier == "founder") return "FOUNDER " + num;
             if (tier == "coffee") return num;
-            if (tier == "supporter") return "✦ 支持者";
+            if (tier == "supporter") return "支持者";
             return "";
         }
 

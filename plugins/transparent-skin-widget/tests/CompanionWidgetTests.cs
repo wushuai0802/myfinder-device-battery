@@ -317,7 +317,7 @@ static partial class SkinWidgetTests {
         var user = new AirPopPayload { EntitlementTier = "free" };
         Check(AirPopRenderer.FormatPlaqueLabel(user) == "", "free Air-Pop shows no plaque");
         string[] tiers = { "supporter", "coffee", "founder", "trial" };
-        string[] labels = { "✦ 支持者", "咖啡会员", "★ 曜金会员", "典藏试装 · 04:59" };
+        string[] labels = { "支持者", "咖啡会员", "曜金会员", "典藏试装 · 04:59" };
         SizeF[] cards = { new SizeF(302, 86), new SizeF(318, 114) };
         for (int i = 0; i < tiers.Length; i++) {
             user.EntitlementTier = tiers[i];

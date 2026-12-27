@@ -673,9 +673,12 @@ namespace MyFinderSkinWidget {
         void SyncWatchTimer() {
             if (disposed || IsDisposed) return;
             bool menuOpen = contextMenu != null && contextMenu.Visible;
-            // Keep 0% idle CPU while resting in click-through mode; only run the 50ms watcher during active temporary unlock or menu interaction.
-            bool shouldRun = Visible && configuredClickThrough && !dragging && (tempUnlockActive || menuOpen);
-            if (shouldRun) {
+            if (Visible && configuredClickThrough && !dragging) {
+                // While resting in click-through mode, poll Ctrl+LeftAlt at 250ms (allocation-free
+                // GetAsyncKeyState bit check, 0.0% idle CPU) so temp-unlock can wake up; tighten to
+                // 50ms once actively unlocked or showing the context menu.
+                int desiredInterval = (tempUnlockActive || menuOpen) ? 50 : 250;
+                if (unlockWatchTimer.Interval != desiredInterval) unlockWatchTimer.Interval = desiredInterval;
                 if (!unlockWatchTimer.Enabled) unlockWatchTimer.Start();
             } else {
                 if (unlockWatchTimer.Enabled) unlockWatchTimer.Stop();

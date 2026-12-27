@@ -1435,7 +1435,7 @@ namespace AtkBatteryTray {
             if (sd == null) return "展示";
             string act = ShowcaseDeviceEntry.NormalizeActionType(sd.ActionType);
             if (act == "url" && ShowcaseDeviceEntry.IsSafeActionUrl(sd.ActionTarget)) return "驱动 ↗";
-            if (act == "photo") return "铭牌 ✦";
+            if (act == "photo") return "铭牌";
             if (act == "scene" && !String.IsNullOrWhiteSpace(sd.ActionTarget)) {
                 string label = sd.ActionTarget.Trim();
                 var pref = DeviceSettings.Current;

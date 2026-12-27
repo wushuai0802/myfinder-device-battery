@@ -410,15 +410,20 @@ static partial class SkinWidgetTests {
             win.ApplyViewState(minimal, snap, ApiConnectionState.Connected, "", "");
             Application.DoEvents();
             Check(win.IsClickThroughActive && (ReadNativeExStyle(win.Handle) & WS_EX_TRANSPARENT) != 0, "LayeredSkinWindow enables native WS_EX_TRANSPARENT when click-through is configured");
+            var watchField = win.GetType().GetField("unlockWatchTimer", BindingFlags.Instance | BindingFlags.NonPublic);
+            var watchTimer = (System.Windows.Forms.Timer)watchField.GetValue(win);
+            Check(watchTimer.Enabled && watchTimer.Interval == 250, "click-through keeps Ctrl+LeftAlt watch timer armed at 250ms while resting");
             Check(SendMessage(win.Handle, 0x0084, IntPtr.Zero, IntPtr.Zero) == new IntPtr(-1), "WM_NCHITTEST returns HTTRANSPARENT while click-through is active");
 
             win.EvaluateTempUnlockTick(true);
             Application.DoEvents();
             Check(win.IsTempUnlocked && !win.IsClickThroughActive && (ReadNativeExStyle(win.Handle) & WS_EX_TRANSPARENT) == 0, "Ctrl+LeftAlt near window clears WS_EX_TRANSPARENT temporarily");
+            Check(watchTimer.Enabled && watchTimer.Interval == 50, "active temp-unlock tightens watch timer to 50ms");
 
             win.EvaluateTempUnlockTick(false);
             Application.DoEvents();
             Check(!win.IsTempUnlocked && win.IsClickThroughActive && (ReadNativeExStyle(win.Handle) & WS_EX_TRANSPARENT) != 0, "releasing Ctrl+LeftAlt restores native WS_EX_TRANSPARENT");
+            Check(watchTimer.Enabled && watchTimer.Interval == 250, "releasing temp-unlock relaxes watch timer back to 250ms");
 
             // Stuck drag cleared by WM_CANCELMODE
             win.GetType().GetField("dragging", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(win, true);
@@ -430,7 +435,7 @@ static partial class SkinWidgetTests {
 
             win.ResetPositionAndUnlock();
             Application.DoEvents();
-            Check(!win.IsClickThroughActive && (ReadNativeExStyle(win.Handle) & WS_EX_TRANSPARENT) == 0, "ResetPositionAndUnlock unlocks click-through cleanly");
+            Check(!win.IsClickThroughActive && (ReadNativeExStyle(win.Handle) & WS_EX_TRANSPARENT) == 0 && !watchTimer.Enabled, "ResetPositionAndUnlock unlocks click-through and stops watch timer cleanly");
 
             // Verify ReloadRequested and ExitRequested named Win32 messages dispatch cleanly
             int reloadCount = 0;
@@ -1663,17 +1668,19 @@ static partial class SkinWidgetTests {
                 SendMessage(window.Handle, 0x031A, IntPtr.Zero, IntPtr.Zero);
                 Check(window.RenderCount == renders + 2 && window.Appearance.Dark, "WM_THEMECHANGED does the same");
 
-                // At rest nothing ticks — even with click-through enabled, the 50 ms watcher stays stopped until a real unlock/menu interaction occurs.
+                // Ordinary windows rest with zero timers; click-through windows arm a 250 ms Ctrl+LeftAlt watcher (0.0% idle CPU)
+                // and tighten to 50 ms during active temporary unlock or context menu interaction.
                 Check(!window.IsUnlockWatchTimerEnabled && !window.IsAnimationTimerEnabled && !window.IsCommitRetryPending, "an ordinary skin window rests with zero timers");
                 renders = window.RenderCount;
                 PumpFor(300);
                 Check(window.RenderCount == renders, "an idle skin window does not repaint");
+                var restingWatch = (System.Windows.Forms.Timer)window.GetType().GetField("unlockWatchTimer", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(window);
                 window.ApplyWindowOptions(true, false, 100);
-                Check(!window.IsUnlockWatchTimerEnabled, "idle click-through window stays at 0% CPU with unlock watcher stopped");
+                Check(window.IsUnlockWatchTimerEnabled && restingWatch.Interval == 250, "idle click-through window keeps Ctrl+LeftAlt wake watcher armed at 250 ms");
                 window.EvaluateTempUnlockTick(true);
-                Check(window.IsTempUnlocked && window.IsUnlockWatchTimerEnabled, "active temporary unlock starts the 50 ms watcher");
+                Check(window.IsTempUnlocked && window.IsUnlockWatchTimerEnabled && restingWatch.Interval == 50, "active temporary unlock tightens the watcher to 50 ms");
                 window.EvaluateTempUnlockTick(false);
-                Check(!window.IsTempUnlocked && !window.IsUnlockWatchTimerEnabled, "exiting temporary unlock stops the 50 ms watcher immediately");
+                Check(!window.IsTempUnlocked && window.IsUnlockWatchTimerEnabled && restingWatch.Interval == 250, "exiting temporary unlock relaxes the watcher back to 250 ms");
                 window.EvaluateTempUnlockTick(true);
                 window.Hide();
                 Check(!window.IsUnlockWatchTimerEnabled, "a hidden window stops the watcher immediately");
@@ -2165,9 +2172,9 @@ static partial class SkinWidgetTests {
         var pCof = new AirPopPayload { EventType = "device_connected", DeviceId = "m1", DeviceName = "ATK A9", DeviceKind = "mouse", Percent = 80, EntitlementTier = "coffee", MemberNo = "NO.088" };
         var pFnd = new AirPopPayload { EventType = "charging_started", DeviceId = "m1", DeviceName = "ATK A9", DeviceKind = "mouse", Percent = 80, Charging = true, EntitlementTier = "founder", MemberNo = "NO.007" };
         Check(AirPopRenderer.FormatTierPlaqueText(pFree) == "", "Air-Pop free tier renders no collector plaque");
-        Check(AirPopRenderer.FormatTierPlaqueText(pSup) == "✦ 支持者", "Air-Pop supporter tier renders ✦ 支持者 star badge");
+        Check(AirPopRenderer.FormatTierPlaqueText(pSup) == "支持者", "Air-Pop supporter tier renders 支持者 plaque");
         Check(AirPopRenderer.FormatTierPlaqueText(pCof) == "NO.088", "Air-Pop coffee tier renders NO.xxx owner plaque");
-        Check(AirPopRenderer.FormatTierPlaqueText(pFnd) == "★ FOUNDER NO.007", "Air-Pop founder tier renders ★ FOUNDER NO.xxx crown plaque");
+        Check(AirPopRenderer.FormatTierPlaqueText(pFnd) == "FOUNDER NO.007", "Air-Pop founder tier renders FOUNDER NO.xxx plaque");
         Check(AirPopRenderer.FormatTierPlaqueText(twsPayload) == "典藏试装 · 04:20", "Air-Pop trial tier renders 典藏试装 · MM:SS watermark");
 
         Size sSingle = AirPopRenderer.ComputeLogicalSize(pFree);

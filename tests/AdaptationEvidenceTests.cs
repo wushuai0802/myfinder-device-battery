@@ -217,6 +217,10 @@ static class AdaptationEvidenceTests {
             bool uncWrote = (bool)tryWrite.Invoke(null, badArgs);
             Check(!uncWrote && (string)badArgs[3] == "invalid_path",
                 "TryWriteExportFromHost rejects UNC fallback target paths");
+            var redact = typeof(AdaptationEvidence).GetMethod("RedactValueString", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            string redacted = (string)redact.Invoke(null, new object[] { "tok=MF-SUP1.abc123.def456 q=MFQQ-ABCDEFGHJK t=MF2F-CA1B2C3D4E5-VKH4SXHL" });
+            Check(!redacted.Contains("MF-SUP1.") && !redacted.Contains("MFQQ-") && !redacted.Contains("MF2F-") && redacted.Contains("[redacted-token]"),
+                "RedactValueString redacts MF-SUP1, MFQQ, and MF2F supporter/join tokens");
         } finally {
             if (created && Directory.Exists(juncDir)) {
                 try { Directory.Delete(juncDir, false); } catch (IOException) { /* temp junction cleanup */ }

@@ -162,8 +162,8 @@ namespace AtkBatteryTray {
             int versionRow=2;
             if(showSponsorBanner){
                 string honorText=activeSponsorBadge.IsFounder
-                    ?("✦ 核心赞助者「"+activeSponsorBadge.Nickname+"」 · 尊享高速直连更新通道")
-                    :("☕ 咖啡支持者「"+activeSponsorBadge.Nickname+"」 · 一键直连更新通道已解锁");
+                    ?("核心赞助者「"+activeSponsorBadge.Nickname+"」 · 尊享高速直连更新通道")
+                    :("咖啡支持者「"+activeSponsorBadge.Nickname+"」 · 一键直连更新通道已解锁");
                 sponsorBanner=Caption(honorText,true);
                 sponsorBanner.Name="SponsorDirectBanner";
                 sponsorBanner.Dock=DockStyle.Fill;
@@ -225,7 +225,7 @@ namespace AtkBatteryTray {
                 zipLayout.SetColumnSpan(preserveAssetsLabel,2);
                 if(showCoffeeHook){
                     var hookRow=new FlowLayoutPanel {Name="CoffeeUpgradeHookRow",Dock=DockStyle.Fill,AutoSize=true,WrapContents=true,Margin=new Padding(0,5,0,0),Padding=Padding.Empty};
-                    coffeeUpgradeHook=new ThemedButton(Theme,ThemedButtonKind.Text) {Name="CoffeeUpgradeHookButton",Text=Localization.T("update.coffee_hook_btn","☕ 咖啡支持者解锁一键直连"),AutoSize=true,Margin=new Padding(0,0,8,0),TabIndex=7};
+                    coffeeUpgradeHook=new ThemedButton(Theme,ThemedButtonKind.Text) {Name="CoffeeUpgradeHookButton",Text=Localization.T("update.coffee_hook_btn","咖啡支持者解锁一键直连"),AutoSize=true,Margin=new Padding(0,0,8,0),TabIndex=7};
                     var hookDesc=Caption(Localization.T("update.coffee_hook","免手动下网盘 · 程序内一键高速直连更新"),false,true);
                     hookDesc.Name="CoffeeUpgradeHookDesc";
                     hookDesc.Margin=new Padding(0,5,0,0);
@@ -265,8 +265,8 @@ namespace AtkBatteryTray {
                     ?(portableInstallMode?Localization.T("update.status.direct_founder_portable","尊享直连通道已就绪：点击后高速下载，自动检查安装包安全性并安装到上方目录。"):Localization.T("update.status.direct_founder","尊享直连通道已就绪：点击后高速下载，自动检查安装包安全性并更新。"))
                     :(portableInstallMode?Localization.T("update.status.direct_coffee_portable","专属直连通道已就绪：点击后高速下载，自动检查安装包安全性并安装到上方目录。"):Localization.T("update.status.direct_coffee","专属直连通道已就绪：点击后高速下载，自动检查安装包安全性并更新。"));
                 supporterFinishPrefix=activeSponsorBadge.IsFounder
-                    ?("✦ 致敬核心赞助者「"+activeSponsorBadge.Nickname+"」的鼎力支持！")
-                    :("☕ 感谢咖啡支持者「"+activeSponsorBadge.Nickname+"」请的一杯咖啡！");
+                    ?("致敬核心赞助者「"+activeSponsorBadge.Nickname+"」的鼎力支持！")
+                    :("感谢咖啡支持者「"+activeSponsorBadge.Nickname+"」请的一杯咖啡！");
                 cloudMirrorsShown=true;
             }else{
                 defaultStatusText=cached?"这是已缓存的官方发布版本；下载时仍会重新校验签名和附件。":portableInstallMode?"绿色模式：将下载并检查安装包，安装到上方目录后重启（不强制开启自启，原解压目录不会删除）。":stable&&beta?"测试版含待实机验证的功能，不想试用可跳过此版本。":stable?"点击更新后下载，签名与文件校验通过后安装。":"绿色模式：请打开发布页面下载安装。";
@@ -306,8 +306,8 @@ namespace AtkBatteryTray {
                 string primaryText;
                 if(isSponsorDirectMode&&activeSponsorBadge!=null){
                     primaryText=activeSponsorBadge.IsFounder
-                        ?(stable?"✦ 尊享一键更新":portableInstallMode?"✦ 尊享下载并安装":"打开发布页面")
-                        :(stable?"☕ 一键直连更新":portableInstallMode?"☕ 直连下载并安装":"打开发布页面");
+                        ?(stable?"尊享一键更新":portableInstallMode?"尊享下载并安装":"打开发布页面")
+                        :(stable?"一键直连更新":portableInstallMode?"直连下载并安装":"打开发布页面");
                 }else{
                     primaryText=stable?"更新并重启":portableInstallMode?"下载并安装":"打开发布页面";
                 }

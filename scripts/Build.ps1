@@ -62,7 +62,7 @@ foreach ($res in $donateResources) {
 }
 # Companion previews are rendered from the plugin's own drawing code by tools/Render-CompanionPreviews.ps1.
 $companionPreviews = @(Get-ChildItem -LiteralPath (Join-Path $projectRoot 'assets\companions') -Filter '*.png' -File | Sort-Object Name)
-if ($companionPreviews.Count -ne 22) { throw ('Expected 22 companion preview images in assets/companions, found ' + $companionPreviews.Count + '. Run tools/Render-CompanionPreviews.ps1.') }
+if ($companionPreviews.Count -ne 32) { throw ('Expected 32 companion preview images in assets/companions, found ' + $companionPreviews.Count + '. Run tools/Render-CompanionPreviews.ps1.') }
 foreach ($preview in $companionPreviews) {
     $uiSources += ('/resource:' + $preview.FullName + ',CompanionPreview.' + $preview.Name)
     $donateExtraSources += [pscustomobject]@{path=('assets/companions/' + $preview.Name);sha256=(Get-FileHash -LiteralPath $preview.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}

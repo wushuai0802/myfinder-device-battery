@@ -21,7 +21,7 @@ using System.IO;
 using MyFinderSkinWidget;
 
 static class CompanionPreviewGenerator {
-    const float Scale = 2f;
+    const float Scale = 1.5f;
     static readonly DateTime Shown = new DateTime(2026, 5, 20, 10, 8, 0);
 
     static CompanionViewState State() {
@@ -85,40 +85,53 @@ static class CompanionPreviewGenerator {
     }
 
     static void Clock(string dir, string name, int rank) {
-        Save(dir, name, FlipClockRenderer.Measure(rank), delegate(Graphics g, SizeF s, PluginAppearance look) { FlipClockRenderer.Paint(g, s, State(), rank, Shown, null, 1f, look); });
+        ShellSpec shell = ShellCatalog.Available(ShellCatalog.ClockFor(rank));
+        int layoutRank = shell != null ? 2 : rank;
+        Save(dir, name, FlipClockRenderer.Measure(layoutRank), delegate(Graphics g, SizeF s, PluginAppearance look) { FlipClockRenderer.Paint(g, s, State(), layoutRank, Shown, null, 1f, look, null, shell, rank); });
     }
 
     static void Figurine(string dir, string name, int rank) {
         CompanionViewState state = State();
+        ShellSpec shell = ShellCatalog.Available(ShellCatalog.PedestalFor(rank));
         Save(dir, name, PedestalRenderer.LogicalSize, delegate(Graphics g, SizeF s, PluginAppearance look) {
             using (var cache = new PedestalCache()) {
-                Bitmap art = cache.Get(PedestalRenderer.LogicalSize, Scale, rank, "mouse", DefaultStudio.Get("mouse"), "studio", PedestalRenderer.RimLevel(state.Audio), look);
-                PedestalRenderer.Paint(g, art, state.Primary, rank, look);
+                Bitmap art = cache.Get(PedestalRenderer.LogicalSize, Scale, rank, "mouse", DefaultStudio.Get("mouse"), "studio", PedestalRenderer.RimLevel(state.Audio), look, shell, rank);
+                PedestalRenderer.Paint(g, art, state.Primary, rank, look, shell);
             }
         });
     }
 
     static void ConsolePanel(string dir, string name, int rank) {
-        Save(dir, name, ConsoleRenderer.Measure(rank), delegate(Graphics g, SizeF s, PluginAppearance look) { ConsoleRenderer.Paint(g, s, State(), rank, null, ConsoleRegion.None, false, look); });
+        ShellSpec shell = ShellCatalog.Available(ShellCatalog.ConsoleFor(rank));
+        ConsoleLayout layout = ConsoleLayout.For(rank, shell);
+        Save(dir, name, ConsoleRenderer.Measure(layout.VariantRank), delegate(Graphics g, SizeF s, PluginAppearance look) { ConsoleRenderer.Paint(g, s, State(), layout, null, ConsoleRegion.None, false, false, false, look, null); });
     }
 
     static void Pixel(string dir, string name, int rank, int character) {
-        Save(dir, name, PixelCompanionRenderer.LogicalSize, delegate(Graphics g, SizeF s, PluginAppearance look) { PixelCompanionRenderer.Paint(g, s, State(), rank, character, look); });
+        Save(dir, name, PixelCompanionRenderer.LogicalSize, delegate(Graphics g, SizeF s, PluginAppearance look) { PixelCompanionRenderer.Paint(g, s, State(), rank, character, look, null, 0, false); });
     }
 
     static int Main(string[] args) {
         string dir = args[0];
+        if (args.Length > 1 && Directory.Exists(args[1])) {
+            UiV2Assets.SetDirectoryOverride(args[1]);
+        }
         Clock(dir, "flip-clock-vu-free", 0);
+        Clock(dir, "flip-clock-vu-supporter", 1);
         Clock(dir, "flip-clock-vu-coffee", 2);
+        Clock(dir, "flip-clock-vu-founder", 3);
         Figurine(dir, "figurine-pedestal-free", 0);
         Figurine(dir, "figurine-pedestal-supporter", 1);
+        Figurine(dir, "figurine-pedestal-coffee", 2);
         Figurine(dir, "figurine-pedestal-founder", 3);
         ConsolePanel(dir, "acoustic-console-free", 0);
+        ConsolePanel(dir, "acoustic-console-supporter", 1);
         ConsolePanel(dir, "acoustic-console-coffee", 2);
+        ConsolePanel(dir, "acoustic-console-founder", 3);
         Pixel(dir, "pixel-companion-free", 0, 0);
-        Pixel(dir, "pixel-companion-supporter", 1, 0);
-        Pixel(dir, "pixel-companion-founder-cat", 3, 0);
-        Pixel(dir, "pixel-companion-founder-astro", 3, 1);
+        Pixel(dir, "pixel-companion-supporter", 1, 3);
+        Pixel(dir, "pixel-companion-coffee", 2, 4);
+        Pixel(dir, "pixel-companion-founder", 3, 5);
         return 0;
     }
 }
@@ -130,13 +143,15 @@ try {
     $generatorPath = Join-Path $work 'CompanionPreviewGenerator.cs'
     Set-Content -LiteralPath $generatorPath -Value $generator -Encoding ASCII
     $sources = @(Get-ChildItem -LiteralPath (Join-Path $plugin 'src') -Filter '*.cs' -File | Sort-Object Name | ForEach-Object { $_.FullName })
+    $sharedSources = @(Get-ChildItem -LiteralPath (Join-Path $root 'scripts\src\Shared') -Filter '*.cs' -File | Sort-Object Name | ForEach-Object { $_.FullName })
     $studio = @(foreach ($kind in 'mouse', 'keyboard', 'headset', 'earbuds', 'gamepad') {
         '/resource:' + (Join-Path $plugin ('assets\defaults\default-' + $kind + '.png')) + ',DefaultStudio.' + $kind
     })
     $exe = Join-Path $work 'CompanionPreviewGenerator.exe'
-    & $compiler /nologo /target:exe /platform:x64 /optimize+ /warn:0 /main:CompanionPreviewGenerator /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Runtime.Serialization.dll $studio ('/out:' + $exe) $generatorPath $sources
+    & $compiler /nologo /target:exe /platform:x64 /optimize+ /warn:0 /main:CompanionPreviewGenerator /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Runtime.Serialization.dll $studio ('/out:' + $exe) $generatorPath $sources $sharedSources
     if ($LASTEXITCODE -ne 0) { throw 'Companion preview generator compile failed.' }
-    & $exe $work
+    $uiV2Dir = Join-Path $root 'assets\ui-v2'
+    & $exe $work $uiV2Dir
     if ($LASTEXITCODE -ne 0) { throw 'Companion preview generator failed.' }
     $python = Join-Path $root 'engine\runtime\python.exe'
     if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { $python = (Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source }
@@ -147,23 +162,39 @@ from pathlib import Path
 
 codec = runpy.run_path(sys.argv[1])
 previews = sorted(Path(sys.argv[2]).glob("*.png"))
-if len(previews) != 22:
-    raise ValueError("Expected 22 day/night companion previews")
+if len(previews) != 32:
+    raise ValueError("Expected 32 day/night companion previews, got %d" % len(previews))
 total = 0
 for path in previews:
     w, h, pixels = codec["decode_png_rgba"](path.read_bytes())
-    # Keep more shades on the fine clock lettering, gold trim and pixel art.
-    detail = path.name.startswith(("acoustic-console-coffee", "figurine-pedestal-founder",
-                                   "flip-clock-vu-coffee-dark", "pixel-companion-founder"))
-    palette, indices = codec["quantize"](w, h, pixels, 48 if detail else 32, iterations=5)
+    # Keep rich shades on shells and voxel pets; 1.5x previews fit 32 PNG-8 images cleanly inside <= 340 KB.
+    if path.name.startswith("pixel-companion-"):
+        colors = 40
+    elif "-coffee-" in path.name or "-founder-" in path.name or "-supporter-" in path.name:
+        colors = 32
+    else:
+        colors = 24
+    palette, indices = codec["quantize"](w, h, pixels, colors, iterations=5)
     png = codec["encode_png8"](w, h, palette, indices)
     if not codec["corners_transparent_rgba"](*codec["decode_png_rgba"](png)):
         raise ValueError("Opaque corner in " + path.name)
     path.write_bytes(png)
     total += len(png)
 print("PNG-8: %d previews, %d bytes" % (len(previews), total))
-if total > 320000:
-    raise ValueError("Companion preview budget exceeded")
+if total > 340000:
+    total = 0
+    for path in previews:
+        w, h, pixels = codec["decode_png_rgba"](path.read_bytes())
+        colors = 32 if path.name.startswith("pixel-companion-") else 24
+        palette, indices = codec["quantize"](w, h, pixels, colors, iterations=5)
+        png = codec["encode_png8"](w, h, palette, indices)
+        if not codec["corners_transparent_rgba"](*codec["decode_png_rgba"](png)):
+            raise ValueError("Opaque corner in " + path.name)
+        path.write_bytes(png)
+        total += len(png)
+    print("PNG-8 pass 2: %d previews, %d bytes" % (len(previews), total))
+if total > 340000:
+    raise ValueError("Companion preview budget exceeded: %d > 340000" % total)
 '@
     $optPy | & $python -X utf8 -I -B - (Join-Path $PSScriptRoot 'prepare_v23_ui_assets.py') $work
     if ($LASTEXITCODE -ne 0) { throw 'Companion preview PNG optimization failed.' }
