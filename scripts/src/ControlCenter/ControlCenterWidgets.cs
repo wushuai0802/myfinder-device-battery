@@ -1707,7 +1707,9 @@ namespace AtkBatteryTray {
             try {
                 if (IsHandleCreated) railTip.Hide(this);
                 railTip.SetToolTip(this, null);
-            } catch (Exception) { }
+            } catch (Exception ex) {
+                SafeDiagnostic.Transition("control_center", "rail_tip_clear:" + ex.GetType().Name);
+            }
         }
 
         internal void RefreshLocalizedLabels() {

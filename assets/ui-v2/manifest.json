@@ -1029,7 +1029,7 @@
     {
       "file": "p4-chassis-r3-leica-2x.jpg",
       "group": "p4-chassis",
-      "tier": "free",
+      "tier": "supporter",
       "format": "jpeg-q85-420+png8-alpha",
       "width": 680,
       "height": 407,
@@ -1133,7 +1133,7 @@
     {
       "file": "p6-console-5cav-c1-silver-2x.jpg",
       "group": "p6-console-5cav",
-      "tier": "free",
+      "tier": "supporter",
       "format": "jpeg-q85-420+png8-alpha",
       "width": 608,
       "height": 207,

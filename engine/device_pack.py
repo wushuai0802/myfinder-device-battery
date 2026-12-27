@@ -23,7 +23,7 @@ from providers.profiles import builtin_ids, profiles
 
 MAX_BYTES = 256 * 1024
 MAX_ENTRIES = 2000
-MAX_FAMILIES = 64
+MAX_FAMILIES = 128
 BRAND_PROVIDERS = frozenset((
     "families",
     "atk_headset", "atk_n9_serial", "atk_hechi", "atk_hfd_keyboard", "atk_axe_gamepad", "atk_holtek",

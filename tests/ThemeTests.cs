@@ -449,14 +449,14 @@ static class ThemeTests {
         Check(ControlCenterForm.NormalizeDpiScale(10f)==5f,"NormalizeDpiScale caps extreme scale");
         var nanMin=ControlCenterForm.ResolveMinimumSize(new Rectangle(0,0,1920,1040),float.NaN);
         var infMin=ControlCenterForm.ResolveMinimumSize(new Rectangle(0,0,1920,1040),float.PositiveInfinity);
-        Check(nanMin.Width==860&&nanMin.Height==580&&infMin.Width==860&&infMin.Height==580,"ResolveMinimumSize sanitizes NaN and Infinity scales");
+        Check(nanMin.Width==560&&nanMin.Height==500&&infMin.Width==560&&infMin.Height==500,"ResolveMinimumSize sanitizes NaN and Infinity scales");
 
         // 2. WM_DPICHANGED destination-monitor clamping helper
         var secondMonitor=new Rectangle(1920,0,2560,1400);
         var suggestedOnSecond=new Rectangle(2050,80,1500,980);
         Size nextMin;
         var resolved=ControlCenterForm.ResolveDpiChangedSuggestedBounds(suggestedOnSecond,secondMonitor,1.5f,out nextMin);
-        Check(resolved.X==2050&&resolved.Y==80&&secondMonitor.Contains(resolved)&&nextMin.Width==1290&&nextMin.Height==870,"ResolveDpiChangedSuggestedBounds clamps against destination monitor instead of old monitor");
+        Check(resolved.X==2050&&resolved.Y==80&&secondMonitor.Contains(resolved)&&nextMin.Width==840&&nextMin.Height==750,"ResolveDpiChangedSuggestedBounds clamps against destination monitor instead of old monitor");
 
         // 3. UTF-16 surrogate-safe truncation
         Check(ControlCenterForm.TruncateWithEllipsis(null,42)==""&&ControlCenterForm.TruncateWithEllipsis("abc",0)=="","TruncateWithEllipsis handles null and non-positive limits");

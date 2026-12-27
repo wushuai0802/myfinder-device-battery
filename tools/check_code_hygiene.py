@@ -38,6 +38,7 @@ SKIN_SCHEMA_FILE = "skin.schema.json"
 VERTICAL_CS_MODULES = frozenset({
     "Core", "Devices", "Audio", "Visuals", "Tray",
     "ControlCenter", "Overlays", "Supporter", "Feedback", "Updates",
+    "Shared",
 })
 
 # Non-HID writer modules and delegated helper sub-modules registered under another capability key.

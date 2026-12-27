@@ -7,6 +7,7 @@ from functools import lru_cache
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 
@@ -97,13 +98,19 @@ def _format_family_reports(family) -> dict[str, str]:
     return reports
 
 
-def _family_file_revision(path: Path) -> str:
+def _family_file_metadata(path: Path) -> tuple[str, list[str]]:
     import hashlib
     from families import _read_family_json
 
     document = _read_family_json(path)
     canonical = json.dumps(document, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
-    return hashlib.sha256(canonical.encode("ascii")).hexdigest()[:12]
+    rev = hashlib.sha256(canonical.encode("ascii")).hexdigest()[:12]
+    evidence = ""
+    source = document.get("source")
+    if isinstance(source, dict) and isinstance(source.get("evidence"), str):
+        evidence = source["evidence"]
+    verified = re.findall(r"用户实机验证，#\d+", evidence)
+    return rev, list(dict.fromkeys(verified))
 
 
 def build_builtin_families_summary(families_dir: Path | None = None) -> tuple[list[dict], list[str], str]:
@@ -149,7 +156,7 @@ def build_builtin_families_summary(families_dir: Path | None = None) -> tuple[li
                 label += " [精确产品串]"
             dev_tokens.append(label)
 
-        rev = _family_file_revision(target_dir / f"{fam.id}.json")
+        rev, verified_notes = _family_file_metadata(target_dir / f"{fam.id}.json")
         entry = {
             "id": fam.id,
             "name": fam.name,
@@ -188,6 +195,8 @@ def build_builtin_families_summary(families_dir: Path | None = None) -> tuple[li
         if rep_short:
             gates.append(" ".join(rep_short))
         gates.append("+".join(transports))
+        if verified_notes:
+            gates.extend(verified_notes)
         scope_items.append(f"{_md_safe(fam.name)}（{fam.id}：{'; '.join(gates)}）")
 
     prefix = (

@@ -1689,10 +1689,14 @@ def recognized_candidate_count(name, inventory, device_pack=EMPTY_PACK):
         return len(pack_matches | {(d.get("vendor_id"), d.get("product_id")) for d in inventory
                                    if d.get("vendor_id") == module.VID and d.get("product_id") in module.PIDS
                                    and d.get("product_string") in module.PRODUCTS})
-    if name in ("eweadn_x87", "veekos_shine60"):
+    if name == "eweadn_x87":
         return len(pack_matches | {(d.get("vendor_id"), d.get("product_id")) for d in inventory
                                    if d.get("vendor_id") == module.VID and d.get("product_id") in module.PIDS
                                    and d.get("product_string") == module.PRODUCT})
+    if name == "veekos_shine60":
+        return len(pack_matches | {(d.get("vendor_id"), d.get("product_id")) for d in inventory
+                                   if d.get("vendor_id") == module.VID and d.get("product_id") in module.PIDS
+                                   and isinstance(d.get("product_string"), str) and bool(d.get("product_string").strip())})
     if name == "leobog_gm3":
         return len(pack_matches | {(d.get("vendor_id"), d.get("product_id")) for d in inventory
                                    if d.get("vendor_id") == module.VID and d.get("product_id") in module.PIDS
@@ -1887,8 +1891,8 @@ class BatteryEngine:
         if watcher is not None:
             try:
                 watcher.stop()
-            except Exception:
-                pass
+            except Exception as exc:
+                self._bt_watch_stop_error = type(exc).__name__
 
     def _on_bluetooth_watch(self, statuses, provider=None):
         diagnostics = ()

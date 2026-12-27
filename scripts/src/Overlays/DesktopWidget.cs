@@ -1804,11 +1804,11 @@ namespace AtkBatteryTray {
 
         void UninstallDisplayWinEventHooks() {
             IntPtr h1 = foregroundHookHandle; foregroundHookHandle = IntPtr.Zero;
-            if (h1 != IntPtr.Zero) { try { UnhookWinEvent(h1); } catch (Exception) { } }
+            if (h1 != IntPtr.Zero) { try { UnhookWinEvent(h1); } catch (Exception ex) { SafeDiagnostic.Transition("desktop_widget", "unhook_fg_err:" + ex.GetType().Name); } }
             IntPtr h2 = moveSizeHookHandle; moveSizeHookHandle = IntPtr.Zero;
-            if (h2 != IntPtr.Zero) { try { UnhookWinEvent(h2); } catch (Exception) { } }
+            if (h2 != IntPtr.Zero) { try { UnhookWinEvent(h2); } catch (Exception ex) { SafeDiagnostic.Transition("desktop_widget", "unhook_ms_err:" + ex.GetType().Name); } }
             IntPtr h3 = locationHookHandle; locationHookHandle = IntPtr.Zero;
-            if (h3 != IntPtr.Zero) { try { UnhookWinEvent(h3); } catch (Exception) { } }
+            if (h3 != IntPtr.Zero) { try { UnhookWinEvent(h3); } catch (Exception ex) { SafeDiagnostic.Transition("desktop_widget", "unhook_loc_err:" + ex.GetType().Name); } }
         }
 
         void HandleDisplayWinEvent(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild, uint dwEventThread, uint dwmsEventTime) {

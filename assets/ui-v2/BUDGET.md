@@ -117,11 +117,11 @@ PSNR is premultiplied RGBA over all pixels (JPEG: encoder-side reconstruction wi
 | `p2-tws-s1-titanium-2x.jpg + p2-tws-s1-titanium-2x.alpha.png` | JPEG+alpha | supporter | 712x275 | - | 310,433 | 17,600 | 16,643 | 46.34 |
 | `p4-chassis-r1-walnut-2x.jpg + p4-chassis-r1-walnut-2x.alpha.png` | JPEG+alpha | coffee | 680x461 | - | 554,405 | 48,033 | 46,766 | 42.20 |
 | `p4-chassis-r2-obsidian-2x.jpg + p4-chassis-r2-obsidian-2x.alpha.png` | JPEG+alpha | founder | 680x469 | - | 527,145 | 44,613 | 42,340 | 42.25 |
-| `p4-chassis-r3-leica-2x.jpg + p4-chassis-r3-leica-2x.alpha.png` | JPEG+alpha | free | 680x407 | - | 527,360 | 54,869 | 53,500 | 39.69 |
+| `p4-chassis-r3-leica-2x.jpg + p4-chassis-r3-leica-2x.alpha.png` | JPEG+alpha | supporter | 680x407 | - | 527,360 | 54,869 | 53,500 | 39.69 |
 | `p5-cardframe-g1-walnut-2x.jpg + p5-cardframe-g1-walnut-2x.alpha.png` | JPEG+alpha | coffee | 472x605 | - | 565,831 | 47,737 | 46,378 | 40.33 |
 | `p5-cardframe-g2-obsidian-2x.jpg + p5-cardframe-g2-obsidian-2x.alpha.png` | JPEG+alpha | founder | 472x553 | - | 448,832 | 28,854 | 27,906 | 42.61 |
 | `p5-cardframe-s1-titanium-2x.jpg + p5-cardframe-s1-titanium-2x.alpha.png` | JPEG+alpha | supporter | 472x538 | - | 389,096 | 20,765 | 19,386 | 46.25 |
-| `p6-console-5cav-c1-silver-2x.jpg + p6-console-5cav-c1-silver-2x.alpha.png` | JPEG+alpha | free | 608x207 | - | 223,718 | 16,145 | 15,535 | 44.11 |
+| `p6-console-5cav-c1-silver-2x.jpg + p6-console-5cav-c1-silver-2x.alpha.png` | JPEG+alpha | supporter | 608x207 | - | 223,718 | 16,145 | 15,535 | 44.11 |
 | `p6-console-5cav-c2-walnut-2x.jpg + p6-console-5cav-c2-walnut-2x.alpha.png` | JPEG+alpha | coffee | 608x247 | - | 315,972 | 28,309 | 27,548 | 38.88 |
 | `p6-console-5cav-c3-obsidian-2x.jpg + p6-console-5cav-c3-obsidian-2x.alpha.png` | JPEG+alpha | founder | 608x246 | - | 279,850 | 21,726 | 20,577 | 39.33 |
 | `p7-pet-crab-voxel64-sheet.png` | PNG-8 | any | 384x256 | 39 | 18,032 | 4,896 | 4,754 | 99.00 |

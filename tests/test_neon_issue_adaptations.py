@@ -261,12 +261,32 @@ class MchoseQhwWiredTests(unittest.TestCase):
         bad = runner.run(FakeDevice([frame("4D 01 03 02 04 09 00 02 00 50", 64)]), self.family, self.read, clock=lambda: 0.0)
         self.assertNotEqual(bad.kind, "reading")
 
-        # Vendor app stand-aside steps aside and sends zero writes
-        untouchable = UntouchableDevice()
-        statuses, provider = poll_family(self.family, [self._row()], untouchable, running=lambda names: "m hub.exe" in names)
-        self.assertEqual(statuses, [])
-        self.assertTrue(any("stepping aside" in d for d in provider.diagnostics()))
-        self.assertEqual(untouchable.calls, [])
+        # Vendor app coexist (#3416): default read-only battery poll runs with contended diagnostic;
+        # per-device user opt-out (allowReadWithVendorApp=False) stands aside with zero I/O.
+        import vendor_coexist
+        row = self._row()
+        device_key = f"families:{self.family.id}:{row['physical_id']}"
+        vendor_coexist.reset()
+        vendor_coexist.set_overrides({vendor_coexist.public_id(device_key): False})
+        try:
+            untouchable = UntouchableDevice()
+            statuses, provider = poll_family(self.family, [row], untouchable, running=lambda names: "m hub.exe" in names)
+            self.assertEqual(statuses, [])
+            self.assertTrue(any("user chose to stand aside" in d for d in provider.diagnostics()), provider.diagnostics())
+            self.assertEqual(untouchable.calls, [])
+        finally:
+            vendor_coexist.set_overrides({})
+            vendor_coexist.reset()
+        # Default coexist path reads next to vendor software with a contended diagnostic.
+        try:
+            dev = FakeDevice([frame("4D 01 03 02 04 09 00 01 00 55", 64)])
+            statuses, provider = poll_family(self.family, [row], dev, running=lambda names: "m hub.exe" in names)
+            self.assertTrue(any("reading with conflict backoff" in d for d in provider.diagnostics()), provider.diagnostics())
+            self.assertEqual(len(statuses), 1)
+            self.assertEqual(statuses[0].level, 85)
+        finally:
+            vendor_coexist.set_overrides({})
+            vendor_coexist.reset()
 
     def test_all_18_bootloader_and_non_battery_pids_excluded_without_io(self):
         expected_excluded = {

@@ -1540,7 +1540,7 @@ def discover(paths, excluded=(), *, full=False, paused_physical_ids=()):
                 caps_complete = all(info[key] is not None for key in ("input_report_sizes", "output_report_sizes"))
             if (caps_complete and (attrs.vendor, attrs.product, caps.page, caps.usage) ==
                     (0x3151, 0x5026, 0xFFFF, 2) and info["interface_number"] == 2
-                    and info["product_string"] == "Veekos 2.4G Wireless Keyboard"
+                    and isinstance(info["product_string"], str) and bool(info["product_string"].strip())
                     and caps.input == caps.output == 0 and caps.feature == 65):
                 from battery_hid import byte_report_sizes
                 sizes = byte_report_sizes(hid, data, caps, 2)

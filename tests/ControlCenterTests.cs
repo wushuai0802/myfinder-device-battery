@@ -730,10 +730,10 @@ static class ControlCenterTests {
         var smallClamped = ControlCenterForm.ClampToWorkArea(new Rectangle(-50, -50, 1000, 660), smallArea, new Size(820, 560));
         Check(smallArea.Contains(smallClamped) && smallClamped.Width == 800 && smallClamped.Height == 500, "small screen bounds never overflow work area");
         var lowResMin = ControlCenterForm.ResolveMinimumSize(new Rectangle(0, 0, 1092, 560));
-        Check(lowResMin.Width <= 860 && lowResMin.Height <= 536 && lowResMin.Width <= 1092 - 24 && lowResMin.Height <= 560 - 24,
-            "ResolveMinimumSize adapts below 580px on low-resolution 1366x768@125% work areas");
+        Check(lowResMin.Width <= 560 && lowResMin.Height <= 500 && lowResMin.Width <= 1092 - 24 && lowResMin.Height <= 560 - 24,
+            "ResolveMinimumSize adapts cleanly on low-resolution 1366x768@125% work areas");
         var normalMin = ControlCenterForm.ResolveMinimumSize(new Rectangle(0, 0, 1920, 1040));
-        Check(normalMin.Width == 860 && normalMin.Height == 580, "ResolveMinimumSize keeps 860x580 default on standard displays");
+        Check(normalMin.Width == 560 && normalMin.Height == 500, "ResolveMinimumSize uses D2 560x500 default on standard displays");
 
         // Bounds persistence round-trip
         string boundsPath = Path.Combine(output, "cc-bounds.json");
@@ -1712,7 +1712,7 @@ static class ControlCenterTests {
         if (ownHandleField != null) Check(!(bool)ownHandleField.GetValue(NativeDisplay.HandCursor), "NativeDisplay.HandCursor does not own shared Win32 cursor handle");
 
         var min200 = ControlCenterForm.ResolveMinimumSize(new Rectangle(0, 0, 2880, 1728), 2.0f);
-        Check(min200.Width == 1720 && min200.Height == 1160, "200% DPI on 2880x1728 resolves 1720x1160 minimum size");
+        Check(min200.Width == 1120 && min200.Height == 1000, "200% DPI on 2880x1728 resolves 1120x1000 minimum size");
         var min200Tight = ControlCenterForm.ResolveMinimumSize(new Rectangle(0, 0, 1920, 1032), 2.0f);
         Check(min200Tight.Width <= 1896 && min200Tight.Height <= 1008, "200% DPI clamps minimum size inside tight work area");
 
@@ -2638,10 +2638,12 @@ static class ControlCenterTests {
                         var box = FindByName(sForm, "CompatibilitySearchTextBox") as TextBox;
                         var railCtrl = typeof(ControlCenterForm).GetField("rail", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(sForm) as Control;
                         string modeLabel = reducedCase ? "ReducedMotion=true" : "animated";
+                        var viewportCtrl = FindByName(sForm, "PageViewportHost");
                         sForm.ExpandGlobalSearch(true);
                         Application.DoEvents();
-                        Check(dd.Visible && dd.Left >= railCtrl.Right && dd.Top >= strip.Bottom - 12 && dd.Width >= 380,
-                            "Search dropdown stays inside content pane (never at 0,0) on open (" + modeLabel + "): " + dd.Bounds);
+                        Rectangle ddInForm = sForm.RectangleToClient(dd.RectangleToScreen(dd.ClientRectangle));
+                        Check(dd.Visible && dd.Parent == viewportCtrl && ddInForm.Left >= railCtrl.Right && ddInForm.Top >= strip.Bottom - 12 && ddInForm.Width >= 380,
+                            "Search dropdown stays inside viewport content pane (never at 0,0) on open (" + modeLabel + "): " + ddInForm);
                         if (reducedCase) {
                             Check(dd.Height >= 180, "Search dropdown renders full height immediately under ReducedMotion=true: " + dd.Height);
                             Check(hdr != null && badge != null && req != null && badge.Right <= req.Left - 4 && req.Right <= hdr.ClientSize.Width,
@@ -2649,8 +2651,9 @@ static class ControlCenterTests {
                         }
                         box.Text = "罗技";
                         Application.DoEvents();
-                        Check(dd.Visible && dd.Left >= railCtrl.Right && dd.Width >= 380,
-                            "Search dropdown keeps valid bounds after typing query (" + modeLabel + "): " + dd.Bounds);
+                        ddInForm = sForm.RectangleToClient(dd.RectangleToScreen(dd.ClientRectangle));
+                        Check(dd.Visible && dd.Parent == viewportCtrl && ddInForm.Left >= railCtrl.Right && ddInForm.Width >= 380,
+                            "Search dropdown keeps valid bounds after typing query (" + modeLabel + "): " + ddInForm);
                         sForm.CollapseGlobalSearch();
                         Application.DoEvents();
                         if (reducedCase) {

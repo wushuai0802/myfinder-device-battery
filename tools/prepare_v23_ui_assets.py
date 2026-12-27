@@ -959,10 +959,8 @@ def tier_for(name: str, default: str) -> str:
         return default
     lower = name.lower()
     if "titanium" in lower or "-s1-" in lower or "silver" in lower or "leica" in lower:
-        # P4 r3-leica and P6 c1-silver are the free/neutral chassis; titanium is supporter.
-        if "titanium" in lower or "-s1-" in lower:
-            return "supporter"
-        return "free"
+        # P4 r3-leica and P6 c1-silver realistic metallic shells belong to supporter tier (F1/F2 vector editions are free).
+        return "supporter"
     if "walnut" in lower or "coffee" in lower or "-g1-" in lower:
         return "coffee"
     if "obsidian" in lower or "founder" in lower or "-g2-" in lower:

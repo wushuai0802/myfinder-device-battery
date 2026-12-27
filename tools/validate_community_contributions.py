@@ -100,8 +100,8 @@ ACTIVE_READ_MAX_READS = family_spec.MAX_READS
 MAX_FAMILY_POLL_BUDGET_MS = 10000
 MAX_FAMILY_TOTAL_READS = 128
 
-# Deterministic SHA-256 baseline of audited active outbound HID frames across the 59 built-in
-# active families (out of 64 built-in families; the remaining 5 are passive listen-only).
+# Deterministic SHA-256 baseline of audited active outbound HID frames across the 65 built-in
+# active families (out of 70 built-in families; the remaining 5 are passive listen-only).
 # Any newly added or modified outbound query/gate/prelude/DPI frame outside this baseline is
 # blocked until a maintainer manually audits the protocol evidence and refreshes this table.
 AUDITED_ACTIVE_FAMILY_FINGERPRINTS: dict[str, str] = {
@@ -109,6 +109,7 @@ AUDITED_ACTIVE_FAMILY_FINGERPRINTS: dict[str, str] = {
     "akko_ff1c": "46e561b7a9c67564b53877671f82821676254be0eaef460a1896bc5cb0aef819",
     "alienware_aw610m": "bac86b7cba5585eb21f308d417d87f881148331e63321b21acf040d2990b529b",
     "asus_rog_falchion": "ca70e9e57efec8b95e93ec8840ddfd4822947a459042b8e8b8306c0ba3b4c369",
+    "asus_rog_harpe2_mini": "9faa742c89ef9c19f05b0305b835973d065a1c71ee448b9f007fdfb50ec3b31d",
     "asus_rog_keyboard": "a56a602036498cf2756dde388e53cdcd11868e0e699d484b98789b52f4dbe2f0",
     "atk_z87_ff1c": "d45adf536f06966f47b4bef440ec63d7b1df58007c123160469b818b0cb0e01a",
     "aula_headset_38a6": "fe3e928000899440127192968769047995a5d0f58b613e065bb9950a0223fcd8",
@@ -119,8 +120,10 @@ AUDITED_ACTIVE_FAMILY_FINGERPRINTS: dict[str, str] = {
     "cherry_m50": "e6e33d7b4ce34b7c00574ef1a09335c6b63e9ce28dec462d105847d812e2d4ce",
     "cherry_mx2s_ff1c": "9d1473d5d3118670768af72259ee0b40453318218711b69b98c64128a07b2649",
     "cherry_mx3s_ff1c": "5126bc20c9beb20f20689aa649e74f5f04dd089cdbf47bf7a10b251626c3c0f6",
+    "cherry_pixiu75_ff1c": "afc7adebe1123ea6facff62dd65781644bb3d2beddd2094ec42c03db11c043bd",
     "crociris_x7": "338b1e552e9e5ca6fca4f0fa0117bc66c9f2e5636d09ce26b8d77545f3a5807c",
     "dareu_jm_24g": "28f199924d5610bcfa53aade6aaf6418e912d416edd62efa8cd4816f7ccad43f",
+    "dareu_jm_24g_ext": "8b52bbd50e9e3bb38f6fff6fd3827a81c47e9018fe3aee2a04b2e5f0dda5faa4",
     "darmoshark_n5_wired": "dc0e2fe0bd6ccde8ac6c091a1e492f385175b4261ccac70e65b2e72b557a6a38",
     "delux_m800_pro": "eef83d427d85f89a408d3f24f30facb611be7d5f88ed175b6da0fdbb33421750",
     "epos_h3pro_dongle": "8ef155d22b322c9ff6962574731018f011f3ddd532a188df5ef0ab1486b8e868",
@@ -136,6 +139,7 @@ AUDITED_ACTIVE_FAMILY_FINGERPRINTS: dict[str, str] = {
     "lofree_flow": "c71003b626dfaacba262573e5ab7e3de6ee5145188213e619d5dcdda14be4e43",
     "logitech_g325": "075c65135ba8ecf209f3ab4be6e35fa6f0d82947b7a4447b5f1646546bccb532",
     "machenike_l7_air": "3a856deb3dbd0a1d65b8b2d8637ed2e5c4ef83278efe89643c29501f1763d184",
+    "mchose_qhw_wired": "f22c07e99e8d1270fa885d59f5b45336d704f3c02e339dfbe277d406aee6fb12",
     "misiom_aries_pro": "435b11d9b117be3850b329aaf28e9e974c0d711a65d004781659ad54887df1d6",
     "ninjutso_sora_v3": "dfdcd5a990088d64243b1b19723998aecf0ffa49463b7b99db57101468f0f68b",
     "raigor_1ea7": "b303563ae636287fc38e59c5b0858ce0491f155334031b4e95ca7f23fbc08cf7",
@@ -150,6 +154,7 @@ AUDITED_ACTIVE_FAMILY_FINGERPRINTS: dict[str, str] = {
     "rongyuan": "6e4aca2bb63ae6890ef40612e2112c8355068dd1f8f0a98d7a567a2a75760c91",
     "rongyuan_checksum": "d0fda463d544b5aff00c3df0a4b690b4440cbcea75dd65ecf7a611439546f91f",
     "rongyuan_mouse": "c6437ea8e03c2cb5804c9d090ba5b62e78d1a13f0f95514f5875b1d5631f6a65",
+    "rongyuan_mouse_402d": "f5c82e0d745b6fd7f7dc6738ea1211389344754e92f78fa64f7a205bd008a991",
     "rongyuan_mouse_gs01": "5f41fbd68af709f5f5708ffffcd57ece268fdfbe954786223b6cacebc058d8fd",
     "royal_kludge_mg6": "81716f208994ec9061572f0463fc2a42c910eaea5a257dad76e571370a80f4f4",
     "savage_sg": "73e23a1dec08f995550c0ba1e873db825a0df2033be4f30b3b7e692991d98525",
@@ -164,6 +169,7 @@ AUDITED_ACTIVE_FAMILY_FINGERPRINTS: dict[str, str] = {
     "xiberia": "80a6ee9a21fac44a9422ef6939ade9a0182ffafaa1b169be17521da32d145197",
     "xiberia_actions_4801": "218cd9878a73090fb477232bcd53b19eb29aa2291532bdc3cf6a2ce8e9c2a66d",
     "xiberia_k03s_c001": "82714d91d2b5f391b52bc1890b2ff9d1821c5b1026a5f28c9f45bfcb7e485592",
+    "yjx_mouse_f0": "01a632ad21eaf4342f41583ea0e960fa60c3402bb6e462460ae81a510f525113",
 }
 
 # Schema v1.0-v1.2 strict allowlists (derived from plugins/transparent-skin-widget/skins/skin.schema.json)
