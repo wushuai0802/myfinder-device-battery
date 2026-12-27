@@ -236,7 +236,11 @@ G7_VID = 0xA8A5
 G7_PID = 0x2255
 G7_REQUEST = bytes([0x00, 0x55, 0x30, 0xA5, 0x0B, 0x2E, 0x01, 0x01, 0x01]).ljust(65, b"\x00")
 G7_FREQ_C_REPORT_ID = 0xF0
-G7_FREQ_C_REQUEST = bytes([G7_FREQ_C_REPORT_ID, 0x30, 0xA5, 0x0B, 0x2E, 0x01, 0x01, 0x01]).ljust(64, b"\x00")
+# YJX Protocol C (Report 0xF0, 64B) read-only mouse battery query (#4246/#4018/#4060).
+# EWEADN freq-c models stay strictly blocked before open; this frame is only sent to
+# non-EWEADN, non-MCHOSE-G7 A8A5:2255 mice proving FF01:0010 Report 0xF0 64B.
+YJX_PROTOCOL_C_REQUEST = bytes([G7_FREQ_C_REPORT_ID, 0x30, 0x01]).ljust(64, b"\x00")
+G7_FREQ_C_REQUEST = YJX_PROTOCOL_C_REQUEST
 # Official EWEADN Hub (main.cad5a43275d2ac4192ca.js + main.sdk-mouse-freq) splits some
 # A8A5:2255 models into scheme "a" (unnumbered Report 0/65B, battery query enabled) vs
 # scheme "c" (Report 0xF0/64B, skipped due to static 100%). #3781 X23SE exposes 0x00/65B.
@@ -390,8 +394,14 @@ def parse_g7(resp, *, allow_f0: bool = False, allow_freq_a: bool = False) -> Opt
     elif allow_f0:
         if not r.startswith(G7_FREQ_C_HEADER):
             return None
-        # Reject an echo of our own outgoing F0 30 A5 0B 2E 01 01 01 request frame.
-        if r[:8] == G7_FREQ_C_REQUEST[:8]:
+        # YJX Protocol C mouse target must be 0x00 or 0x01 (reject keyboard target 0x02 et al.).
+        if r[2] not in (0x00, 0x01):
+            return None
+        # Reject an echo of our own outgoing F0 30 01 00... request frame.
+        if r[2] == 0x01 and not any(r[3:]):
+            return None
+        # YJX Protocol C charging flag at byte 9 must be explicit 0 or 1.
+        if r[G7_CHARGE_BYTE] not in (0, 1):
             return None
     elif not r.startswith(G7_HEADER):
         return None
@@ -402,8 +412,8 @@ def parse_g7(resp, *, allow_f0: bool = False, allow_freq_a: bool = False) -> Opt
     # treating arbitrary non-1 status flags as charging (#1753).
     charging = r[off + G7_CHARGE_BYTE] == 1
     # Receiver replies with level=0 when the mouse enters power-save sleep (#2453);
-    # treat 0% while not charging as standby/no-reading so the last reading is kept.
-    if level == 0 and not charging:
+    # YJX Protocol C also treats 0% as asleep/no-reading regardless of charging flag.
+    if level == 0 and (allow_f0 or not charging):
         return None
     return level, charging
 
@@ -429,6 +439,29 @@ def _is_eweadn_freq_c_proven(info: dict) -> bool:
     """True only for official EWEADN freq-c A8A5:2255 products with proven Report 0xF0/64."""
     product = (info.get("product_string") or "").strip().casefold()
     if product not in EWEADN_FREQ_C_PRODUCTS:
+        return False
+    if (info.get("usage_page"), info.get("usage")) != (CONFIG_PAGE, 0x0010):
+        return False
+    key = str(G7_FREQ_C_REPORT_ID)
+    in_sizes = info.get("input_report_sizes")
+    out_sizes = info.get("output_report_sizes")
+    return (
+        info.get("input_report_length") == 64
+        and info.get("output_report_length") == 64
+        and isinstance(in_sizes, dict) and in_sizes.get(key) == 64
+        and isinstance(out_sizes, dict) and out_sizes.get(key) == 64
+    )
+
+
+def _is_yjx_f0_proven(info: dict) -> bool:
+    """True for non-EWEADN, non-MCHOSE-G7 A8A5:2255 mice proving FF01:0010 Report 0xF0/64."""
+    product = (info.get("product_string") or "").strip().casefold()
+    if (
+        product in EWEADN_FREQ_C_PRODUCTS
+        or product in G7_STATIC_FULL_PRODUCTS
+        or product == "mchose g7"
+        or product.startswith("mchose g7 ")
+    ):
         return False
     if (info.get("usage_page"), info.get("usage")) != (CONFIG_PAGE, 0x0010):
         return False
@@ -1892,9 +1925,15 @@ class MchoseProvider(Provider):
                     )
                     continue
                 else:
-                    # the G7 answers on 0xFF01 only; the other vendor collections are left
-                    # alone (nothing off the documented path is written to)
-                    cols = [d for d in cols if (d.get("usage_page") or 0) == CONFIG_PAGE]
+                    yjx_f0_cols = [c for c in cols if _is_yjx_f0_proven(c)]
+                    if yjx_f0_cols:
+                        # #4246/#4018/#4060: non-EWEADN A8A5:2255 YJX Protocol C mice proving
+                        # FF01:0010 Report 0xF0 64B use read-only F0 30 01 on that collection only.
+                        cols = yjx_f0_cols
+                    else:
+                        # the G7 answers on 0xFF01 only; the other vendor collections are left
+                        # alone (nothing off the documented path is written to)
+                        cols = [d for d in cols if (d.get("usage_page") or 0) == CONFIG_PAGE]
             elif vid == A5_VID:
                 # The A5 reference opens its 0xFFFF page only; 0xFFA0 next to it is
                 # never where the answer comes from, so it is not written to at all
@@ -1923,7 +1962,7 @@ class MchoseProvider(Provider):
                 if vid == G7_VID:
                     got_g7 = self._read_g7(
                         d["path"],
-                        freq_c=_is_eweadn_freq_c_proven(d),
+                        freq_c=_is_yjx_f0_proven(d),
                         freq_a=_is_eweadn_freq_a_proven(d),
                     )
                     if got_g7:

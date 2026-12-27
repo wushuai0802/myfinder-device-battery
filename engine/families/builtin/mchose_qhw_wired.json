@@ -11,7 +11,7 @@
     "revision": "2026-12-27-main",
     "license": "Apache-2.0 (BrimDeck); protocol facts only (aligned with engine/providers/mchose_qhw_keyboard.py), no code copied",
     "origin": "BrimDeck DeviceProtocols.cs L3866-3950 (mchose.com.cn/cizhou QHW channel 3837:2025/2023 and MchoseUpdateProducts bootloader/DFU exclusion list); MyFinder user diagnostic #4230 (3837:2025 MCHOSE G98 V3 (8K) MI_02 FF80:0001 Report 0x4D 64B).",
-    "evidence": "3837:2025/2023 FF80:0001 numbered 64B Report 0x4D: read-only QHW getBattery (cmd 0x0904, seq=01, xor=0F) 4D 01 03 00 04 09 00 01 0F -> 4D 01 03 02 04 09 00 01 <charge@8: 0=bat,1=chg,2=full> <percent@9: 0..100>. Excludes 16 M HUB 3837 bootloader/update PIDs plus 1012 (MagDock) & 6008 (WCH LED). Grade C."
+    "evidence": "3837:2025/2023 FF80:0001 numbered 64B Report 0x4D: read-only QHW getBattery (cmd 0x0904, seq=01, xor=0F) 4D 01 03 00 04 09 00 01 0F -> 4D 01 03 02 04 09 00 01 <charge@8: 0=bat,1=chg,2=full> <percent@9: 0..100>. Stage-2 probeVendorIds=[3837] (FF80:0001 0x4D/64B only) excludes all 18 M HUB DFU/update/non-battery PIDs plus all 46 non-family 3837 provider PIDs (mchose/mchose_*_keyboard/headset/g3v2/v9pro2/driver_queries). Grade C."
   },
   "devices": [
     {
@@ -25,9 +25,16 @@
       "name": "MCHOSE K87 V3"
     }
   ],
+  "probeVendorIds": ["3837"],
   "excludeProductIds": [
-    "1012", "1017", "200F", "2010", "2019", "201F", "2022", "2024", "2026",
-    "3009", "300B", "3014", "301F", "3027", "3029", "3034", "303D", "6008"
+    "1001", "100A", "100B", "100C", "1012", "1014", "1015", "1016", "1017",
+    "1018", "101C", "101D", "1020", "200E", "200F", "2010", "2019", "201B",
+    "201F", "2020", "2022", "2024", "2026", "3009", "300B", "3014", "3016",
+    "301F", "3027", "3029", "3033", "3034", "303D", "4015", "4018", "4019",
+    "4021", "4022", "4023", "4026", "4027", "4028", "4029", "402A", "4030",
+    "4031", "4032", "4033", "4034", "4035", "4037", "4038", "403A", "403B",
+    "403D", "403E", "4041", "4245", "6008", "600A", "600D", "6011", "6013",
+    "6045"
   ],
   "collections": [
     {
