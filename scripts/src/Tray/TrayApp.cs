@@ -1836,7 +1836,7 @@ namespace AtkBatteryTray {
         int genericBusy,familyEpoch;
         bool probeToggleBusy,familyOpBusy;
         string enablingMemoryKey;
-        bool genericQueued,genericQueuedHotplug,genericQueuedBackground;string genericQueuedTarget,genericTarget;
+        bool genericQueued,genericQueuedHotplug,genericQueuedBackground,genericQueuedManual;string genericQueuedTarget,genericTarget;
         readonly Queue<WirelessDpiRequest> pendingWirelessDpi=new Queue<WirelessDpiRequest>();
         WirelessDpiRequest wirelessDpiInFlight;
         bool wirelessDpiNeedsReconcile;
@@ -2014,6 +2014,28 @@ namespace AtkBatteryTray {
         internal DateTime NativeMouseLastInputUtc {get{return nativeMouseInputUtc;}}
         internal Func<bool> IsFullscreenBusy = NativeDisplay.IsFullscreenAppActive;
         bool wasFullscreenBusy;
+        int freezeGeneration;
+
+        // UI thread. Force also means startup, hotplug or activity, so only the originating
+        // click can exempt a read. The progress indicator manualRefresh can outlive that click.
+        bool FullscreenPaused(){
+            bool frozen=!panelOpen&&DeviceSettings.Current.PausePollingInFullscreen&&IsFullscreenBusy!=null&&IsFullscreenBusy();
+            if(genericWorker!=null&&genericWorker.FullscreenFrozen!=frozen)
+                genericWorker.SetFullscreenFreeze(frozen,++freezeGeneration);
+            if(frozen){
+                wasFullscreenBusy=true;
+                settleRepoll.Stop();
+                activityTimer.Stop();
+                activityRefresh.MergePendingIntoFullPoll();
+            }
+            return frozen;
+        }
+        bool ResumeFullscreenPolling(){
+            if(!wasFullscreenBusy)return false;
+            wasFullscreenBusy=false;
+            RefreshBattery(false);
+            return true;
+        }
         ThemedToastPopup activeToast;
         internal ThemedToastRequest LastToastRequest {get; private set;}
 
@@ -2069,7 +2091,7 @@ namespace AtkBatteryTray {
         readonly Action<AudioBindings> saveConfiguration;
         internal Func<Point> CursorPosition=delegate{return Cursor.Position;};
         readonly Stopwatch audioOperationClock=new Stopwatch();
-        bool pendingHeadsetRefresh,manualRefresh;
+        bool pendingHeadsetRefresh,pendingHeadsetManual,pendingNativeManual,manualRefresh;
         int stageInFlight=-1;
         string audioTargetInFlight,inputTargetInFlight,dpiActionFailure,audioActionFailure,sessionActionNotice;
         DateTime dpiFailureAt,audioFailureAt,sessionNoticeAt;
@@ -2383,6 +2405,8 @@ namespace AtkBatteryTray {
                 skinWatchdogTimer=new System.Windows.Forms.Timer {Interval=1000};
                 skinWatchdogTimer.Tick+=delegate {
                     if(disposed||systemShuttingDown||sessionLocked)return;
+                    // Reuse the one-second heartbeat even when the background poll interval is long.
+                    if(!FullscreenPaused())ResumeFullscreenPolling();
                     try {
                         string previous=SkinWatchdogStatus;
                         SkinPluginLauncher.PollWatchdog(DateTime.UtcNow);
@@ -2397,11 +2421,8 @@ namespace AtkBatteryTray {
             ApplySceneAutomationSettings();
             refresh.Interval=DeviceSettings.Current.BackgroundSeconds*1000;refresh.Tick+=delegate {
                 if(disposed)return;
-                bool fsBusy=DeviceSettings.Current.PausePollingInFullscreen&&IsFullscreenBusy!=null&&IsFullscreenBusy();
-                if(fsBusy){wasFullscreenBusy=true;if(!panelOpen)RequestAudioRead(false);return;}
-                bool exitedFullscreen=wasFullscreenBusy;
-                wasFullscreenBusy=false;
-                if(!panelOpen){RequestRead(true,exitedFullscreen);RequestHeadsetRead(false);RequestAudioRead(false);RequestWirelessRead(exitedFullscreen);}
+                if(FullscreenPaused()){RequestAudioRead(false);return;}
+                if(!ResumeFullscreenPolling()&&!panelOpen){RequestRead(true,false);RequestHeadsetRead(false);RequestAudioRead(false);RequestWirelessRead(false);}
             };refresh.Start();
             expiryTimer.Tick+=delegate{if(disposed)return;expiryTimer.Stop();UpdateIcon();};
             operationTimer.Interval=500;operationTimer.Tick+=delegate{if(disposed)return;if(audioBusy!=0&&audioOperationClock.IsRunning&&audioOperationClock.Elapsed.TotalSeconds>4){audioActionFailure="音频响应较慢，结果尚未确认";audioFailureAt=DateTime.UtcNow;if(details!=null&&!details.Disposing&&!details.IsDisposed)details.Invalidate();}};
@@ -2778,11 +2799,11 @@ namespace AtkBatteryTray {
                 ManualRefreshing=manualRefresh&&(busy!=0||headsetBusy!=0||audioBusy!=0||pendingRead||genericBusy!=0)};
         }
         public void PanelOpened() {
-            panelOpen=true;liveSync.Start();RefreshBattery(false);
+            panelOpen=true;wasFullscreenBusy=false;liveSync.Start();RefreshBattery(false);
             if(WirelessLayout.CanShowInlineAppVolume(this))RefreshAudioSessions();
         }
         public void PanelClosed() {
-            if(disposed)return;panelOpen=false;liveSync.Stop();SaveStatus();
+            if(disposed)return;panelOpen=false;liveSync.Stop();FullscreenPaused();SaveStatus();
             if(taskbarOverlay!=null)taskbarOverlay.NotifyPopupStateChanged();
         }
         void ShowBalloonIfTrayVisible(int timeout,string title,string text,ToolTipIcon icon) {
@@ -3348,9 +3369,9 @@ namespace AtkBatteryTray {
         static string JsonTime(DateTime value){return value==DateTime.MinValue?"null":"\""+value.ToString("o")+"\"";}
         public void RefreshBattery(bool manual=true) {
             manualRefresh|=manual;
-            RequestRead(true,true);
-            RequestHeadsetRead(true);RequestAudioRead(true);
-            RequestWirelessRead(true);
+            RequestRead(true,true,manual);
+            RequestHeadsetRead(true,manual);RequestAudioRead(true);
+            QueueWirelessRead(true,null,null,false,manual);
         }
         internal void RefreshHotplug() {
             if(disposed||systemShuttingDown||SystemShutdown.IsShuttingDown)return;
@@ -3360,12 +3381,12 @@ namespace AtkBatteryTray {
         }
         public void RefreshDevice(string device) {
             manualRefresh=true;
-            if(device=="mouse")RequestRead(true,true);
-            else if(device=="headset")RequestHeadsetRead(true);
+            if(device=="mouse")RequestRead(true,true,true);
+            else if(device=="headset")RequestHeadsetRead(true,true);
             else RefreshBattery();
             UpdateIcon();
         }
-        public void RefreshWireless(string deviceId=null){manualRefresh=true;RequestWirelessRead(true,deviceId);UpdateIcon();}
+        public void RefreshWireless(string deviceId=null){manualRefresh=true;QueueWirelessRead(true,deviceId,null,false,true);UpdateIcon();}
         internal void HandleMouseActivity(MouseActivitySource source){
             if(disposed||sessionLocked||source==null)return;
             if(source.IsNativeAtk)NativeMousePresent=true;
@@ -3405,6 +3426,9 @@ namespace AtkBatteryTray {
                 if(pref.TraySource=="active"||pref.TrayGroups.Exists(delegate(TrayGroup group){return group.Source=="active";})) {UpdateIcon();switchedIcon=true;}
             }
             if(revived&&!switchedIcon)UpdateIcon();
+            // The heartbeat will refresh every receiver on exit. Avoid rechecking the foreground
+            // window for every raw input packet while the application is frozen.
+            if(wasFullscreenBusy&&!panelOpen&&DeviceSettings.Current.PausePollingInFullscreen)return;
             if(!source.IsNativeAtk&&genericWorker!=null&&genericWorker.IsPollingPaused(null,source.PhysicalId,DateTime.UtcNow))return;
             if(activityRefresh.Record(source.PhysicalId,source.IsNativeAtk,FreshActivitySource(source.PhysicalId,source.IsNativeAtk),activityClock()))DrainActivityRefresh();
         }
@@ -3436,6 +3460,7 @@ namespace AtkBatteryTray {
         bool ActivityCanStart(bool native){return !disposed&&!sessionLocked&&!clearingHistory&&(native?busy==0&&pendingStage<0&&!pendingRead:genericWorker!=null&&genericWorker.Available&&genericBusy==0&&!genericQueued&&pendingWirelessDpi.Count==0&&pendingControls.Count==0);}
         void DrainActivityRefresh(){
             if(disposed)return;activityTimer.Stop();
+            if(activityRefresh.Pending>0&&FullscreenPaused())return;
             ActivityRefreshRequest request;while((request=activityRefresh.Take(activityClock(),FreshActivitySource,ActivityCanStart))!=null){
                 if(request.IsNativeAtk){NativeMousePresent=true;nativeActivityInFlight=request;RequestRead(true,true);}
                 else{genericActivityInFlight=request;RequestWirelessRead(true,null,request.PhysicalId);}
@@ -3892,7 +3917,13 @@ namespace AtkBatteryTray {
         void ContinueWirelessQueue(){
             if(disposed||clearingHistory||genericBusy!=0)return;
             OpenPendingWebDriver();
-            if(genericQueued){string target=genericQueuedTarget;bool hotplug=genericQueuedHotplug;genericQueued=false;genericQueuedTarget=null;genericQueuedHotplug=false;if(hotplug&&target==null)RequestWirelessHotplugSync();else RequestWirelessRead(true,target);}
+            if(genericQueued){
+                string target=genericQueuedTarget;
+                bool hotplug=genericQueuedHotplug,manual=genericQueuedManual;
+                genericQueued=false;genericQueuedTarget=null;genericQueuedHotplug=false;genericQueuedManual=false;
+                if(hotplug&&target==null&&!manual)RequestWirelessHotplugSync();
+                else QueueWirelessRead(true,target,null,false,manual);
+            }
             else{
                 ContinueSceneDpiRestore();
                 RunPendingWirelessDpi();RunPendingControls();
@@ -4045,6 +4076,7 @@ namespace AtkBatteryTray {
         }
         void RequestWirelessHotplugSync() {
             if(disposed||systemShuttingDown||SystemShutdown.IsShuttingDown||genericWorker==null)return;
+            if(FullscreenPaused())return;
             if(clearingHistory){genericQueued=true;genericQueuedHotplug=true;genericQueuedTarget=null;return;}
             if(!genericWorker.Available){GenericError="请使用完整发行包以启用通用设备识别。";return;}
             if(genericBusy!=0){genericQueued=true;genericQueuedHotplug=true;genericQueuedTarget=null;return;}
@@ -4074,19 +4106,28 @@ namespace AtkBatteryTray {
             return Math.Max(500,Math.Min(10000,snapshot.SettleRepollMs));
         }
         void RequestWirelessRead(bool force,string deviceId=null,string physicalId=null,bool settle=false) {
+            QueueWirelessRead(force,deviceId,physicalId,settle,false);
+        }
+        void QueueWirelessRead(bool force,string deviceId,string physicalId,bool settle,bool manualRead) {
             if(disposed||systemShuttingDown||SystemShutdown.IsShuttingDown||genericWorker==null)return;
-            if(clearingHistory){genericQueued=true;genericQueuedTarget=null;return;}
+            if(FullscreenPaused()&&!manualRead){
+                if(physicalId!=null&&genericActivityInFlight!=null){
+                    activityRefresh.MergePendingIntoFullPoll(genericActivityInFlight);
+                    genericActivityInFlight=null;
+                }
+                return;
+            }
+            if(clearingHistory){genericQueued=true;genericQueuedTarget=null;genericQueuedManual|=manualRead;return;}
             if(!genericWorker.Available){GenericError="请使用完整发行包以启用通用设备识别。";return;}
             bool fullPoll=deviceId==null&&physicalId==null;
             if(genericBusy!=0){
-                if(force){genericQueuedTarget=genericQueued&&genericQueuedTarget!=deviceId?null:deviceId;genericQueued=true;}
+                if(force){genericQueuedManual|=manualRead;genericQueuedTarget=genericQueued&&genericQueuedTarget!=deviceId?null:deviceId;genericQueued=true;}
                 else if(fullPoll&&(genericTarget!=null||genericPhysicalTarget!=null||wirelessDpiInFlight!=null)){genericQueuedBackground=true;}
                 return;
             }
             double minWirelessInterval=panelOpen?7.5:Math.Max(5.0,DeviceSettings.Current.BackgroundSeconds-5.0);
             DateTime cooldownRef=panelOpen?(genericFullCompleted!=DateTime.MinValue?genericFullCompleted:genericChecked):genericChecked;
             if(!force&&!settle&&WithinCooldown(DateTime.UtcNow,cooldownRef,minWirelessInterval))return;
-            if(!force&&!panelOpen&&fullPoll&&DeviceSettings.Current.PausePollingInFullscreen&&IsFullscreenBusy!=null&&IsFullscreenBusy()){wasFullscreenBusy=true;return;}
             SyncKeyboardActivityClock();
             string[] skipIdle=(!force&&!settle&&!panelOpen&&fullPoll)
                 ?CollectIdleKeyboardPhysicalIds(WirelessDevices,delegate(string pid){return LastActiveInputUtc(pid,"keyboard");},lastAnyKeyboardInputUtc,activityClock())
@@ -4104,7 +4145,7 @@ namespace AtkBatteryTray {
             }else if(!String.IsNullOrEmpty(physicalId)){
                 idleSkippedKeyboardPhysicalIds.Remove(physicalId);
             }
-            genericBusy=1;genericTarget=deviceId;genericPhysicalTarget=physicalId;int epoch=historyGeneration;int currentFamilyEpoch=familyEpoch;bool parkEmptyReaders=!panelOpen;var activity=genericActivityInFlight;bool manualRead=manualRefresh&&force&&deviceId==null&&physicalId==null;
+            genericBusy=1;genericTarget=deviceId;genericPhysicalTarget=physicalId;int epoch=historyGeneration;int currentFamilyEpoch=familyEpoch;bool parkEmptyReaders=!panelOpen;var activity=genericActivityInFlight;
             ThreadPool.QueueUserWorkItem(delegate {
                 WirelessSnapshot snapshot;
                 try {
@@ -4384,7 +4425,7 @@ namespace AtkBatteryTray {
             foreach(var device in WirelessDevices)if(!device.Fresh){device.Percent=null;device.ConfirmedAtUtc=null;device.Charging=null;device.SourceQuality="unknown";}
             if(Headset!=null&&!UiState.Recent(Headset.BatteryTimestampUtc,DateTime.UtcNow,clearWindow))Headset.Percent=null;
             ThreadPool.QueueUserWorkItem(delegate{bool ok=fileWriter.Flush(5000);if(ok)foreach(string path in new[]{Path.Combine(DeviceSettings.DataDirectory,"readings-cache.json"),wirelessCachePath,batteryHistoryPath,dailySummaryPath}){try{fileWriter.Forget(path);if(File.Exists(path))File.Delete(path);}catch(IOException){ok=false;}catch(UnauthorizedAccessException){ok=false;}catch(InvalidOperationException){ok=false;}}
-                if(genericWorker!=null)genericWorker.Reset();if(!disposed)try{dispatch.BeginInvoke((MethodInvoker)delegate{if(disposed)return;clearingHistory=false;genericQueued=false;genericQueuedHotplug=false;genericQueuedBackground=false;genericQueuedTarget=null;if(details!=null&&!details.Disposing&&!details.IsDisposed)details.Notice(ok?"历史读数已清除":"本地缓存仍被占用，请稍后重试");RefreshBattery(false);});}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("clear_history","dispatch:"+ex.GetType().Name);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("clear_history","dispatch:"+ex.GetType().Name);}});UpdateIcon();
+                if(genericWorker!=null)genericWorker.Reset();if(!disposed)try{dispatch.BeginInvoke((MethodInvoker)delegate{if(disposed)return;clearingHistory=false;genericQueued=false;genericQueuedHotplug=false;genericQueuedManual=false;genericQueuedBackground=false;genericQueuedTarget=null;if(details!=null&&!details.Disposing&&!details.IsDisposed)details.Notice(ok?"历史读数已清除":"本地缓存仍被占用，请稍后重试");RefreshBattery(false);});}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("clear_history","dispatch:"+ex.GetType().Name);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("clear_history","dispatch:"+ex.GetType().Name);}});UpdateIcon();
         }
         public string DiagnosticSummary() {
             var now=DateTime.UtcNow;var mouse=UiState.Mouse(Current,LastGood,now,nativeMouseInputUtc);var headset=UiState.Headset(Headset,now);
@@ -4441,9 +4482,9 @@ namespace AtkBatteryTray {
         internal static bool ShowHeadset(HeadsetReading headset,AudioReading audio) {
             return VisualDesign.ShouldShowHeadset(headset);
         }
-        void RequestHeadsetRead(bool force) {
-            if(disposed||readHeadset==null)return;
-            if(headsetBusy!=0){if(force)pendingHeadsetRefresh=true;return;}
+        void RequestHeadsetRead(bool force,bool manualRead=false) {
+            if(disposed||readHeadset==null||(!manualRead&&FullscreenPaused()))return;
+            if(headsetBusy!=0){if(force){pendingHeadsetRefresh=true;pendingHeadsetManual|=manualRead;}return;}
             double bgHeadset=Math.Max(5.0,DeviceSettings.Current.BackgroundSeconds-5.0);
             double interval=panelOpen?(headsetFailures==0?5.5:Math.Min(60,10*Math.Pow(2,Math.Min(headsetFailures-1,3)))):bgHeadset;
             if(!force&&WithinCooldown(DateTime.UtcNow,headsetCheckedUtc,interval))return;
@@ -4472,7 +4513,7 @@ namespace AtkBatteryTray {
                         }
                         if(!result.ReceiverPresent&&result.ReceiverPresenceVerified)lastKnownHeadset=null;
                     }
-                    Headset=result;UpdateIcon();EvaluateHeadsetAutoSwitch();if(pendingHeadsetRefresh){pendingHeadsetRefresh=false;RequestHeadsetRead(true);}
+                    Headset=result;UpdateIcon();EvaluateHeadsetAutoSwitch();if(pendingHeadsetRefresh){bool manual=pendingHeadsetManual;pendingHeadsetRefresh=pendingHeadsetManual=false;RequestHeadsetRead(true,manual);}
                 });}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("headset_read","dispatch:"+ex.GetType().Name);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("headset_read","dispatch:"+ex.GetType().Name);}
             });
         }
@@ -4877,10 +4918,10 @@ namespace AtkBatteryTray {
             if(controlCenter!=null&&controlCenter.IsOpen&&controlCenter.ActiveForm!=null&&!controlCenter.ActiveForm.IsDisposed)controlCenter.ActiveForm.ShowExternalNotice(message);
             ShowBalloonIfTrayVisible(5000,"设备电量",message.Length>240?message.Substring(0,240):message,ToolTipIcon.Warning);
         }
-        void RequestRead(bool includeBattery,bool queueWhenBusy) {
+        void RequestRead(bool includeBattery,bool queueWhenBusy,bool manualRead=false) {
             if(persistStatus&&!NativeMousePresent)return;
             if(disposed||busy!=0&&!queueWhenBusy)return;
-            pendingRead=true;pendingBattery|=includeBattery;RunNext();
+            pendingRead=true;pendingNativeManual|=manualRead;pendingBattery|=includeBattery;RunNext();
         }
         public void SelectDpiStage(int stage,string expectedToken=null) {
             if(!CanSetNativeDpi||Dpi.Stages==null||stage<0||stage>=Dpi.Stages.Count||expectedToken!=null&&expectedToken!=NativeDpiToken)return;
@@ -4895,7 +4936,15 @@ namespace AtkBatteryTray {
             if(disposed||busy!=0||pendingStage<0&&!pendingRead)return;
             int stage=pendingStage,epoch=Thread.VolatileRead(ref nativeEpoch);bool includeBattery=pendingBattery;var request=pendingNativeDpi;
             if(stage>=0){pendingStage=-1;pendingNativeDpi=null;}
-            else {pendingRead=false;pendingBattery=false;}
+            else {
+                bool manual=pendingNativeManual;
+                pendingRead=pendingBattery=pendingNativeManual=false;
+                if(!manual&&FullscreenPaused()){
+                    activityRefresh.MergePendingIntoFullPoll(nativeActivityInFlight);
+                    nativeActivityInFlight=null;
+                    return;
+                }
+            }
             busy=1;switching=stage>=0;stageInFlight=stage;nativeDpiInFlight=stage>=0?request:null;
             if(details!=null&&!details.IsDisposed)details.Invalidate();SaveStatus();
             ThreadPool.QueueUserWorkItem(delegate {

@@ -1197,7 +1197,8 @@ static class UpdateTests {
         Console.WriteLine("PASS ClientLifecycleAndRollbackGuards: "+(passed-before)+" checks");
     }
     [STAThread] static int Main(string[] args){
-        string root=Path.Combine(Path.GetFullPath(args[0]),"update-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
+        // Leave room under MAX_PATH for .part.meta.<guid>.tmp in nested worktrees.
+        string root=Path.Combine(Path.GetFullPath(args[0]),"update-"+Guid.NewGuid().ToString("N").Substring(0,16));Directory.CreateDirectory(root);
         try {
             DeviceSettings.UseTransientConfiguration(new AudioBindings());
             HelperEnvironment(root);FailureNotification(root);

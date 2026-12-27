@@ -214,7 +214,7 @@ namespace MyFinderSkinWidget {
                     } catch (Exception ex) { Debug.WriteLine("Dispose watcher: " + ex.Message); }
                 }
             } catch (Exception ex) {
-                RaiseState(ApiConnectionState.WaitingForApi, "目录监听回退轮询: " + ex.GetType().Name);
+                RaiseState(ApiConnectionState.WaitingForApi, PluginText.T("目录监听回退轮询: ") + ex.GetType().Name);
             }
         }
 
@@ -534,7 +534,7 @@ namespace MyFinderSkinWidget {
                     string readErr;
                     if (!TryReadSessionFile(sessionFilePath, out session, out readErr)) {
                         ClearActiveSession();
-                        RaiseState(ApiConnectionState.WaitingForApi, readErr ?? "等待 MyFinder 开启本机只读接口");
+                        RaiseState(ApiConnectionState.WaitingForApi, readErr ?? PluginText.T("等待 MyFinder 开启本机只读接口"));
                         WaitInterruptible(3000);
                         continue;
                     }
@@ -542,7 +542,7 @@ namespace MyFinderSkinWidget {
                     // Prevent 401 hot-loop when token has not rotated yet
                     if (!String.IsNullOrEmpty(lastUnauthorizedToken) && lastUnauthorizedToken == session.Token) {
                         ClearActiveSession();
-                        RaiseState(ApiConnectionState.Unauthorized, "本机接口令牌已失效，等待刷新");
+                        RaiseState(ApiConnectionState.Unauthorized, PluginText.T("本机接口令牌已失效，等待刷新"));
                         WaitInterruptible(10000);
                         continue;
                     }
@@ -550,7 +550,7 @@ namespace MyFinderSkinWidget {
                     string ownerErr;
                     if (!LoopbackPortGuard.VerifyLoopbackPortOwner(session.Port, session.Pid, out ownerErr)) {
                         ClearActiveSession();
-                        RaiseState(ApiConnectionState.Offline, "主程序接口未就绪 (" + (ownerErr ?? "stale_session") + ")");
+                        RaiseState(ApiConnectionState.Offline, PluginText.T("主程序接口未就绪 (") + (ownerErr ?? "stale_session") + ")");
                         WaitInterruptible(Math.Min(backoffMs, 5000));
                         backoffMs = NextBackoff(backoffMs);
                         continue;
@@ -562,7 +562,7 @@ namespace MyFinderSkinWidget {
                     Interlocked.Increment(ref sessionGeneration);
                     LastHostPid = session.Pid;
                     audioAuthEpoch = 0;
-                    RaiseState(ApiConnectionState.Connecting, "正在连接 MyFinder 本机接口…");
+                    RaiseState(ApiConnectionState.Connecting, PluginText.T("正在连接 MyFinder 本机接口…"));
                     bool receivedValidSnapshot = false;
                     int httpStatus = 0;
                     string streamErr = null;
@@ -576,7 +576,7 @@ namespace MyFinderSkinWidget {
                     }
 
                     if (!running || disposed) {
-                        RaiseState(ApiConnectionState.Offline, "接口连接已停止");
+                        RaiseState(ApiConnectionState.Offline, PluginText.T("接口连接已停止"));
                         break;
                     }
 
@@ -584,21 +584,21 @@ namespace MyFinderSkinWidget {
                         backoffMs = 1000;
                     } else if (httpStatus == 401) {
                         lastUnauthorizedToken = session.Token;
-                        RaiseState(ApiConnectionState.Unauthorized, "接口令牌认证失败 (401)，等待会话更新");
+                        RaiseState(ApiConnectionState.Unauthorized, PluginText.T("接口令牌认证失败 (401)，等待会话更新"));
                         WaitInterruptible(10000);
                         continue;
                     } else {
                         backoffMs = NextBackoff(backoffMs);
                     }
 
-                    RaiseState(ApiConnectionState.Offline, String.IsNullOrEmpty(streamErr) ? "连接已断开，准备重连" : "连接断开 (" + streamErr + ")");
+                    RaiseState(ApiConnectionState.Offline, String.IsNullOrEmpty(streamErr) ? PluginText.T("连接已断开，准备重连") : PluginText.T("连接断开 (") + streamErr + ")");
                     WaitInterruptible(backoffMs + jitter.Next(0, 350));
                 } catch (Exception ex) {
                     ClearActiveSession();
                     SkinPluginContext.LogPluginError("api_run_loop", ex);
                     if (!running || disposed) break;
                     try {
-                        RaiseState(ApiConnectionState.Offline, "接口轮询异常 (" + ex.GetType().Name + ")，准备重连");
+                        RaiseState(ApiConnectionState.Offline, PluginText.T("接口轮询异常 (") + ex.GetType().Name + PluginText.T(")，准备重连"));
                     } catch (Exception stateEx) {
                         SkinPluginContext.LogPluginError("api_state_callback", stateEx);
                     }
@@ -745,7 +745,7 @@ namespace MyFinderSkinWidget {
                                                 // Snapshot first: it carries the connection with it, so nobody sees "connected" together with old data.
                                                 var handler = SnapshotReceived;
                                                 if (handler != null) handler(snap);
-                                                RaiseState(ApiConnectionState.Connected, "已连接 MyFinder 本机接口");
+                                                RaiseState(ApiConnectionState.Connected, PluginText.T("已连接 MyFinder 本机接口"));
                                             }
                                         } else if (String.Equals(eventName, "micro_event", StringComparison.OrdinalIgnoreCase)) {
                                             ApiMicroEvent microEv;
@@ -852,20 +852,20 @@ namespace MyFinderSkinWidget {
             session = null;
             error = null;
             if (String.IsNullOrWhiteSpace(path) || !File.Exists(path)) {
-                error = "未找到 api-session.json（请先在控制中心开启本机只读开放接口）";
+                error = PluginText.T("未找到 api-session.json（请先在控制中心开启本机只读开放接口）");
                 return false;
             }
             for (int attempt = 0; attempt < 3; attempt++) {
                 try {
                     var attrs = File.GetAttributes(path);
                     if ((attrs & FileAttributes.ReparsePoint) != 0 && !SkinSecurity.IsCloudPlaceholderReparsePoint(path)) {
-                        error = "拒绝符号链接会话文件";
+                        error = PluginText.T("拒绝符号链接会话文件");
                         return false;
                     }
                     byte[] raw;
                     using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) {
                         if (fs.Length <= 2 || fs.Length > 8192) {
-                            error = "会话文件尺寸异常";
+                            error = PluginText.T("会话文件尺寸异常");
                             return false;
                         }
                         raw = new byte[(int)fs.Length];
@@ -882,15 +882,15 @@ namespace MyFinderSkinWidget {
                     using (var ms = new MemoryStream(raw, start, raw.Length - start, false)) {
                         var parsed = ser.ReadObject(ms) as ApiSessionInfo;
                         if (parsed == null || parsed.Schema != 1 || parsed.Port < 1024 || parsed.Port > 65535 || String.IsNullOrWhiteSpace(parsed.Token)) {
-                            error = "会话文件字段不完整";
+                            error = PluginText.T("会话文件字段不完整");
                             return false;
                         }
                         if (!IsAllowedLoopbackHost(parsed.Host)) {
-                            error = "会话文件非本机回环地址";
+                            error = PluginText.T("会话文件非本机回环地址");
                             return false;
                         }
                         if (!IsValidBearerToken(parsed.Token)) {
-                            error = "会话令牌包含非法字符";
+                            error = PluginText.T("会话令牌包含非法字符");
                             return false;
                         }
                         if (!String.IsNullOrEmpty(parsed.AudioToken) && !IsValidBearerToken(parsed.AudioToken)) {
@@ -901,14 +901,14 @@ namespace MyFinderSkinWidget {
                     }
                 } catch (IOException) {
                     if (attempt < 2) { Thread.Sleep(60); continue; }
-                    error = "会话文件读取冲突";
+                    error = PluginText.T("会话文件读取冲突");
                     return false;
                 } catch (SerializationException) {
                     if (attempt < 2) { Thread.Sleep(60); continue; }
-                    error = "会话文件正在写入中";
+                    error = PluginText.T("会话文件正在写入中");
                     return false;
                 } catch (Exception ex) {
-                    error = "无法读取会话文件 (" + ex.GetType().Name + ")";
+                    error = PluginText.T("无法读取会话文件 (") + ex.GetType().Name + ")";
                     return false;
                 }
             }
@@ -994,7 +994,7 @@ namespace MyFinderSkinWidget {
             SystemEvents.PowerModeChanged -= OnPowerModeChanged;
             CloseActiveSocket();
             SignalWake();
-            try { RaiseState(ApiConnectionState.Offline, "接口客户端已停止"); }
+            try { RaiseState(ApiConnectionState.Offline, PluginText.T("接口客户端已停止")); }
             catch (Exception ex) { Debug.WriteLine("Dispose RaiseState: " + ex.Message); }
             FileSystemWatcher watcher;
             lock (watcherGate) {

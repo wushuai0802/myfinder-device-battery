@@ -367,10 +367,24 @@ static class UpdateBadgeTests {
         }
         Console.WriteLine("PASS UpdateUiGuards");
     }
+    static void LocalizedUpdateDialog(){
+        string old=Localization.CurrentLanguage;
+        try{
+            Localization.SetLanguage("en-US");
+            using(var dialog=new UpdateDialog(Release("99.0.1"),true)){
+                Check(dialog.Text.Contains("Software update")&&dialog.Controls.Find("UpdateTitle",true)[0].Text=="New version available"
+                    &&dialog.Controls.Find("SkipUpdate",true)[0].Text=="Skip this version","English update title and actions");
+                dialog.Downloading();
+                dialog.Progress(1048576,2097152,1024,3);
+                string text=dialog.Controls.Find("UpdateStatus",true)[0].Text;
+                Check(text.Contains("Downloaded 1.0 MB / 2.0 MB (50%)")&&text.Contains("3 streams"),"English progress values and units");
+            }
+        }finally{Localization.SetLanguage(old);}
+    }
     [STAThread] static int Main(string[] args){
         bool render=args[0]=="--render";output=Path.Combine(Path.GetFullPath(args[render?1:0]),"update-badge");if(Directory.Exists(output))Directory.Delete(output,true);Directory.CreateDirectory(output);
         DeviceSettings.UseTransientConfiguration(new AudioBindings());var previous=DeviceSettings.Current;VisualDesign.HighContrastOverride=false;
-        try{if(!render){CompletionStatus();State();AutomaticDiscovery();Tooltips();Ui();BoundaryGuards();UpdateUiGuards();}Drawings();Console.WriteLine("PASS "+checks+" update badge checks; fake HTTP/hardware and isolated state only");return 0;}
+        try{if(!render){CompletionStatus();State();AutomaticDiscovery();Tooltips();Ui();BoundaryGuards();UpdateUiGuards();LocalizedUpdateDialog();}Drawings();Console.WriteLine("PASS "+checks+" update badge checks; fake HTTP/hardware and isolated state only");return 0;}
         catch(Exception error){Console.Error.WriteLine(error);return 1;}
         finally{DeviceSettings.UseTransientConfiguration(previous);VisualDesign.HighContrastOverride=null;}
     }

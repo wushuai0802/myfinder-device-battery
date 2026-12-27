@@ -56,6 +56,7 @@ namespace MyFinderSkinWidget {
 
     [DataContract]
     internal sealed class ApiVisualPreferences {
+        [DataMember(Name = "language")] public string Language = "zh-CN";
         [DataMember(Name = "style")] public string Style = "native";
         [DataMember(Name = "semanticColorMode")] public string SemanticColorMode = "neutral";
         [DataMember(Name = "enableMicroAnimations")] public bool EnableMicroAnimations = true;
@@ -90,6 +91,7 @@ namespace MyFinderSkinWidget {
         }
 
         internal void Normalize() {
+            Language = String.Equals((Language ?? "").Trim(), "en-US", StringComparison.OrdinalIgnoreCase) ? "en-US" : "zh-CN";
             Style = String.IsNullOrWhiteSpace(Style) ? "native" : Style.Trim().ToLowerInvariant();
             SemanticColorMode = SkinColorParser.NormalizeSemanticColorMode(SemanticColorMode);
             TaskbarSurfaceMode = String.IsNullOrWhiteSpace(TaskbarSurfaceMode) ? "auto" : TaskbarSurfaceMode.Trim().ToLowerInvariant();
@@ -1647,7 +1649,7 @@ namespace MyFinderSkinWidget {
             int s = Math.Max(0, remainingSeconds);
             string mm = (s / 60).ToString("00", CultureInfo.InvariantCulture);
             string ss = (s % 60).ToString("00", CultureInfo.InvariantCulture);
-            return "典藏试装 · " + mm + ":" + ss;
+            return PluginText.T("典藏试装 · ") + mm + ":" + ss;
         }
 
         internal const double MaxPaidTicketLifetimeSeconds = 12.0 * 3600.0;
@@ -1826,14 +1828,14 @@ namespace MyFinderSkinWidget {
         }
 
         static string ResolveToken(string key, ApiDeviceSnapshot dev, ApiSnapshot snap, int deviceIndex) {
-            string safeName = dev != null ? SkinSecurity.SanitizeUntrustedText(dev.Name ?? "设备", 32) : "";
+            string safeName = dev != null ? SkinSecurity.SanitizeUntrustedText(dev.Name ?? PluginText.T("设备"), 32) : "";
             string shortName = safeName.Length > 10 ? (SkinSecurity.TruncateSurrogateSafe(safeName, 9) + "…") : safeName;
             string kind = dev != null ? (dev.Kind ?? "device").ToLowerInvariant() : "device";
-            string kindLabel = kind == "mouse" ? "鼠标" : kind == "keyboard" ? "键盘" : (kind == "headset" || kind == "earbuds") ? "耳机" : (kind == "mic" || kind == "microphone") ? "麦克风" : kind == "speaker" ? "音箱" : kind == "gamepad" ? "手柄" : "外设";
+            string kindLabel = kind == "mouse" ? PluginText.T("鼠标") : kind == "keyboard" ? PluginText.T("键盘") : (kind == "headset" || kind == "earbuds") ? PluginText.T("耳机") : (kind == "mic" || kind == "microphone") ? PluginText.T("麦克风") : kind == "speaker" ? PluginText.T("音箱") : kind == "gamepad" ? PluginText.T("手柄") : PluginText.T("外设");
             string kindUpper = kind == "mouse" ? "MOUSE" : kind == "keyboard" ? "KEYBD" : (kind == "headset" || kind == "speaker") ? "AUDIO" : kind == "earbuds" ? "BUDS" : (kind == "mic" || kind == "microphone") ? "MIC" : kind == "gamepad" ? "PAD" : "DEV";
             string pctNum = (dev != null && dev.Percent.HasValue) ? dev.Percent.Value.ToString(CultureInfo.InvariantCulture) : "--";
             string pctText = (dev != null && dev.Percent.HasValue) ? (dev.Percent.Value.ToString(CultureInfo.InvariantCulture) + "%") : "--";
-            string status = dev == null ? "离线" : dev.Charging ? "充电中" : !dev.Online ? "离线" : dev.Low ? "低电量" : "在线";
+            string status = dev == null ? PluginText.T("离线") : dev.Charging ? PluginText.T("充电中") : !dev.Online ? PluginText.T("离线") : dev.Low ? PluginText.T("低电量") : PluginText.T("在线");
             string rawTransport = dev != null ? SkinSecurity.SanitizeUntrustedText(dev.Transport ?? "", 16) : "";
             string transportShort = FormatShortTransport(rawTransport);
 

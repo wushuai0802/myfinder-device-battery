@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using AtkBattery;
 
@@ -668,11 +670,42 @@ namespace AtkBatteryTray {
             }
         }
 
-        void RunCardImageBatchMatch(string sourcePath, bool fromZip, IList<ControlCenterDeviceItem> targets) {
-            if (closing || IsDisposed || String.IsNullOrWhiteSpace(sourcePath)) return;
-            var candidates = fromZip
-                ? CardImagePackMatcher.MatchZip(sourcePath, targets)
-                : CardImagePackMatcher.MatchFolder(sourcePath, targets);
+        CancellationTokenSource cardImageScan;
+
+        void CancelCardImageScan() {
+            if (cardImageScan != null) cardImageScan.Cancel();
+        }
+
+        async void RunCardImageBatchMatch(string sourcePath, bool fromZip, IList<ControlCenterDeviceItem> targets) {
+            if (closing || Disposing || IsDisposed || !IsHandleCreated || String.IsNullOrWhiteSpace(sourcePath)) return;
+            CancelCardImageScan();
+            // Only immutable strings cross the UI thread boundary. Await resumes on the WinForms context.
+            var snapshot = new List<ControlCenterDeviceItem>();
+            foreach (var item in targets) {
+                if (item != null) snapshot.Add(new ControlCenterDeviceItem { Key = item.Key, Name = item.Name, Kind = item.Kind });
+            }
+            List<CardImageMatchCandidate> candidates;
+            using (var scan = new CancellationTokenSource()) {
+                cardImageScan = scan;
+                var token = scan.Token;
+                try {
+                    candidates = await Task.Run(delegate {
+                        return fromZip ? CardImagePackMatcher.MatchZip(sourcePath, snapshot, token)
+                            : CardImagePackMatcher.MatchFolder(sourcePath, snapshot, token);
+                    }, token);
+                    if (scan != cardImageScan || token.IsCancellationRequested || closing || Disposing || IsDisposed || !IsHandleCreated) return;
+                } catch (OperationCanceledException) {
+                    return;
+                } catch (Exception ex) {
+                    if (!token.IsCancellationRequested && !closing && !Disposing && !IsDisposed) {
+                        SafeDiagnostic.Transition("card_match", "scan:" + ex.GetType().Name);
+                        ShowNotice(Localization.T("card_img.scan_failed", "无法扫描所选素材，请检查文件和访问权限。"));
+                    }
+                    return;
+                } finally {
+                    if (cardImageScan == scan) cardImageScan = null;
+                }
+            }
             using (var dlg = new CardImageBatchMatchDialog(palette, dark, Path.GetFileName(sourcePath), candidates)) {
                 if (dlg.ShowDialog(this) != DialogResult.OK || dlg.SelectedCandidates.Count == 0) return;
                 if (closing || IsDisposed) return;

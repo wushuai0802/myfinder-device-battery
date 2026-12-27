@@ -704,6 +704,28 @@ namespace AtkBattery {
         IntPtr job;
         bool disposed,quarantined,hotplugSyncSupported;
         volatile bool shuttingDown;
+        volatile bool fullscreenFrozen;
+        int freezeRevision;
+        internal bool FullscreenFrozen { get { return fullscreenFrozen; } }
+
+        // A one-way notification must neither start the engine nor wait behind a long poll.
+        // Every subsequent command also carries the state, including after a restart.
+        internal void SetFullscreenFreeze(bool frozen,int generation){
+            if(fullscreenFrozen==frozen)return;
+            fullscreenFrozen=frozen;
+            int revision=Interlocked.Increment(ref freezeRevision);
+            Process child=process;
+            if(child==null||ShuttingDown)return;
+            ThreadPool.QueueUserWorkItem(delegate{
+                try{
+                    Send(child,"{\"command\":\"set_fullscreen_freeze\",\"frozen\":"+(frozen?"true":"false")+",\"generation\":"+generation+"}",500,
+                        permitted:delegate{return revision==Volatile.Read(ref freezeRevision)&&process==child&&!ShuttingDown;});
+                }catch(TimeoutException){return;} // The next command repeats the state.
+                catch(OperationCanceledException){return;} // Superseded by a newer transition.
+                catch(AggregateException){return;} // The worker may have closed its pipe.
+                catch(InvalidOperationException){return;}
+            });
+        }
         DevicePackManager packManager;
         FamilyMemoryStore familyMemory;
         Func<bool> probeFamiliesReader;
@@ -832,7 +854,7 @@ namespace AtkBattery {
             throw new IOException("pack_startup_failed");
         }
         // A stuck writer owns only this child's pipe. Receive uses the same clock.
-        Stopwatch Send(Process child,string message,int timeout=0,CancellationToken token=default(CancellationToken),Func<bool> permitted=null){
+        Stopwatch Send(Process child,string message,int timeout=0,CancellationToken token=default(CancellationToken),Func<bool> permitted=null,bool manualRead=false){
             int budget=timeout>0?timeout:queryBudget;
             var clock=Stopwatch.StartNew();
             string line=message;
@@ -840,10 +862,16 @@ namespace AtkBattery {
             if(ids.Length>0)line=message.Substring(0,message.Length-1)+",\"pausedPhysicalIds\":[\""+String.Join("\",\"",ids)+"\"]}";
             if(line.EndsWith("}",StringComparison.Ordinal))line=line.Substring(0,line.Length-1)+",\"allowReadWithVendorApp\":"+VendorAppOverridesJson()+"}";
             var send=Task.Factory.StartNew(delegate{
-                if(clock.ElapsedMilliseconds>=budget||token.IsCancellationRequested||permitted!=null&&!permitted())return false;
-                child.StandardInput.WriteLine(line);
-                child.StandardInput.Flush();
-                return true;
+                // Serialize just the writes for this child. A wedged pipe cannot block its replacement.
+                var writer=child.StandardInput;
+                if(!Monitor.TryEnter(writer,Math.Max(0,budget-(int)clock.ElapsedMilliseconds)))return false;
+                try{
+                    if(clock.ElapsedMilliseconds>=budget||token.IsCancellationRequested||permitted!=null&&!permitted())return false;
+                    bool frozen=fullscreenFrozen&&!manualRead;
+                    writer.WriteLine(line.Substring(0,line.Length-1)+",\"fullscreenFrozen\":"+(frozen?"true":"false")+"}");
+                    writer.Flush();
+                    return true;
+                }finally{Monitor.Exit(writer);}
             },CancellationToken.None,TaskCreationOptions.None,TaskScheduler.Default);
             if(!send.Wait(Math.Max(0,budget-(int)clock.ElapsedMilliseconds),token)||clock.ElapsedMilliseconds>=budget)
                 throw new TimeoutException("ipc_send_timeout");
@@ -862,7 +890,9 @@ namespace AtkBattery {
             // snapshot without a ready schema-2 frame): report them as an unresponsive engine.
             if(result.Schema!=2||!result.Ready||result.DevicePack==null)throw new TimeoutException("pack_engine_unresponsive");
             // A ready reply that did not load exactly this pack is the engine's deterministic verdict on the pack.
-            if(!String.IsNullOrEmpty(result.Error)||!result.DevicePack.Loaded||result.DevicePack.Version!=version)throw new InvalidDataException("pack_ready_rejected");
+            if(!String.IsNullOrEmpty(result.Error)||!result.DevicePack.Loaded||result.DevicePack.Version!=version
+                // No rejected row is currently allowlisted. Disabled rules are accepted independently.
+                ||(result.DevicePack.Rejected!=null&&Array.Exists(result.DevicePack.Rejected,delegate(string reason){return !String.IsNullOrEmpty(reason);})))throw new InvalidDataException("pack_ready_rejected");
             return result;
         }
         static bool IsPackRefusal(Exception error){var data=error as InvalidDataException;return data!=null&&data.Message=="pack_ready_rejected";}
@@ -1129,7 +1159,7 @@ namespace AtkBattery {
                     sb.Append(']');
                     if(added>0)skipJson=sb.ToString();
                 }
-                var clock=Send(child,"{\"command\":\"poll\",\"requestId\":"+request+",\"generation\":"+currentGeneration+",\"force\":"+(force?"true":"false")+",\"parkEmptyReaders\":"+(parkEmptyReaders?"true":"false")+",\"readDpi\":"+(readDpi?"true":"false")+(manualRefresh&&force&&deviceId==null&&physicalId==null?",\"manualRefresh\":true":"")+(deviceId==null?"":",\"deviceId\":\""+deviceId+"\"")+(physicalId==null?"":",\"physicalId\":\""+physicalId+"\"")+skipJson+"}");
+                var clock=Send(child,"{\"command\":\"poll\",\"requestId\":"+request+",\"generation\":"+currentGeneration+",\"force\":"+(force?"true":"false")+",\"parkEmptyReaders\":"+(parkEmptyReaders?"true":"false")+",\"readDpi\":"+(readDpi?"true":"false")+(manualRefresh&&force&&deviceId==null&&physicalId==null?",\"manualRefresh\":true":"")+(deviceId==null?"":",\"deviceId\":\""+deviceId+"\"")+(physicalId==null?"":",\"physicalId\":\""+physicalId+"\"")+skipJson+"}",manualRead:manualRefresh);
                 var result=Receive(child,request,currentGeneration,progress,null,clock);if(!String.IsNullOrEmpty(result.Error))ReportEngineExit();return result;
             }catch(OperationCanceledException){Stop();return new WirelessSnapshot {Error="系统正在关机，已停止设备读取。"};}
             catch(Exception){ReportEngineExit();Stop();return new WirelessSnapshot {Error="设备读取组件暂不可用，保留最近数据。"};}

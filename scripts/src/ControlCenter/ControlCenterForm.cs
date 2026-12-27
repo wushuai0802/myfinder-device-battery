@@ -1419,6 +1419,7 @@ namespace AtkBatteryTray {
             EndPageSlideAnimation();
             PersistBounds();
             closing = true;
+            CancelCardImageScan();
             inSizeMove = false;
             noticeTimer.Stop();
             skinStateTimer.Stop();
@@ -2911,6 +2912,7 @@ namespace AtkBatteryTray {
         protected override void Dispose(bool disposing) {
             if (disposing) {
                 closing = true;
+                CancelCardImageScan();
                 globalSearchExpanded = false;
                 inSizeMove = false;
                 CloseInlineDpiPopup();

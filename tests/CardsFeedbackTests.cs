@@ -239,6 +239,7 @@ static class CardsFeedbackTests {
             ControlCenterDevicesGuards();
             PopupPagesGuards();
             CardMatcher78AliasesPackHintsAndAiClipboardImport();
+            CardFolderScan(owner, Path.Combine(args[0], "scan-" + Guid.NewGuid().ToString("N")));
             Console.WriteLine("PASS "+checks+" cards/feedback checks; no HID or browser");return 0;
         }catch(Exception e){Console.Error.WriteLine(e);return 1;}finally{if(owner!=null)owner.ExitThread();}
     }
@@ -410,6 +411,77 @@ static class CardsFeedbackTests {
             DeviceSettings.UseTransientConfiguration(origPref);
             if(ppOwner!=null)ppOwner.ExitThread();
         }
+    }
+
+    static void CardFolderScan(TrayContext owner, string root) {
+        string source = Directory.CreateDirectory(Path.Combine(root, "source")).FullName;
+        string outside = Directory.CreateDirectory(Path.Combine(root, "outside")).FullName;
+        string valid = Directory.CreateDirectory(Path.Combine(source, "valid")).FullName;
+        string link = Path.Combine(source, "link");
+        string image = Path.Combine(valid, "mouse.png");
+        File.WriteAllText(image, "fixture");
+        File.WriteAllText(Path.Combine(outside, "outside.png"), "fixture");
+        var none = System.Threading.CancellationToken.None;
+        var mk = new System.Diagnostics.ProcessStartInfo("cmd.exe", "/d /c mklink /J \"" + link + "\" \"" + outside + "\"") {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true
+        };
+        using (var process = System.Diagnostics.Process.Start(mk)) {
+            Check(process.WaitForExit(5000) && process.ExitCode == 0, "create isolated scan junction");
+        }
+        try {
+            var files = CardImagePackMatcher.ScanFolder(source, none);
+            Check(files.Count == 1 && files[0] == image && CardImagePackMatcher.ScanFolder(link, none).Count == 0,
+                "neither nested nor root reparse points are followed");
+        } finally { Directory.Delete(link, false); }
+        using (var cancel = new System.Threading.CancellationTokenSource()) {
+            var saved = SkinPluginLauncher.ReparsePointOverride;
+            bool stopped = false;
+            try {
+                SkinPluginLauncher.ReparsePointOverride = delegate(string path) { if (path == valid) cancel.Cancel(); return false; };
+                CardImagePackMatcher.MatchFolder(source, null, cancel.Token);
+            } catch (OperationCanceledException) { stopped = true; }
+            finally { SkinPluginLauncher.ReparsePointOverride = saved; }
+            Check(stopped, "cancellation during nested traversal propagates instead of returning partial matches");
+        }
+        using (var form = new ControlCenterForm(owner, ControlCenterPage.Devices, delegate {}, delegate {}))
+        using (var started = new System.Threading.ManualResetEventSlim())
+        using (var release = new System.Threading.ManualResetEventSlim()) {
+            var saved = SkinPluginLauncher.ReparsePointOverride;
+            var queued = typeof(ControlCenterForm).GetField("cardImageScan", BindingFlags.Instance | BindingFlags.NonPublic);
+            int uiThread = System.Threading.Thread.CurrentThread.ManagedThreadId, workerThread = uiThread;
+            var targets = new List<ControlCenterDeviceItem> { new ControlCenterDeviceItem { Key = A, Name = "mouse", Kind = "mouse" } };
+            try {
+                Check(form.Handle != IntPtr.Zero, "scan has a live UI handle");
+                SkinPluginLauncher.ReparsePointOverride = delegate(string path) {
+                    if (path == source) {
+                        workerThread = System.Threading.Thread.CurrentThread.ManagedThreadId;
+                        started.Set();
+                        release.Wait(5000);
+                    }
+                    return false;
+                };
+                Call(form, "RunCardImageBatchMatch", source, false, targets);
+                Check(started.Wait(3000) && workerThread != uiThread, "folder access runs off the UI thread");
+                var first = (System.Threading.CancellationTokenSource)queued.GetValue(form);
+                Call(form, "RunCardImageBatchMatch", source, false, targets);
+                var second = (System.Threading.CancellationTokenSource)queued.GetValue(form);
+                Check(first != second && first.IsCancellationRequested, "re-entry cancels the previous scan");
+                form.Dispose();
+                Check(second.IsCancellationRequested, "disposing the owner cancels the active scan");
+            } finally {
+                release.Set();
+                SkinPluginLauncher.ReparsePointOverride = saved;
+                var until = DateTime.UtcNow.AddSeconds(5);
+                while (queued.GetValue(form) != null && DateTime.UtcNow < until) {
+                    Application.DoEvents();
+                    System.Threading.Thread.Sleep(5);
+                }
+            }
+            Check(queued.GetValue(form) == null, "cancelled continuation releases the scan without opening a dialog");
+        }
+        string many = Directory.CreateDirectory(Path.Combine(root, "many")).FullName;
+        for (int i = 0; i < 2501; i++) File.WriteAllText(Path.Combine(many, i + ".png"), "x");
+        Check(CardImagePackMatcher.ScanFolder(many, none).Count == 2500, "directory traversal stops at 2500 entries");
     }
 
     static void CardMatcher78AliasesPackHintsAndAiClipboardImport() {

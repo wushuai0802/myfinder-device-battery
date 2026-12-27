@@ -53,12 +53,25 @@ static class ActivityRefreshTests {
     static string Health(string physical,string state){return "{\"physicalId\":"+Q(physical)+",\"provider\":\"logitech\",\"state\":"+Q(state)+",\"scope\":\"device\",\"deviceCount\":0}";}
     static string MakeWorker(string root,string mode){string path=Path.Combine(root,mode+"-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(Path.Combine(path,"runtime"));File.Copy(Assembly.GetExecutingAssembly().Location,Path.Combine(path,"runtime","python.exe"));File.WriteAllText(Path.Combine(path,"server.py"),"# fake JSON reader; no HID");return path;}
     static string[] Requests(string root){string path=Path.Combine(root,"requests.log");return File.Exists(path)?File.ReadAllLines(path):new string[0];}
+    static string[] FreezeRequests(string root){
+        string path=Path.Combine(root,"freeze.log");
+        try{return File.Exists(path)?File.ReadAllLines(path):new string[0];}catch(IOException){return new string[0];}
+    }
     static int PhysicalRequests(string root,string physical=null){return Array.FindAll(Requests(root),delegate(string line){return line.Contains("\"physicalId\":")&&(physical==null||line.Contains(Q(physical)));}).Length;}
     static void Transport(string root){
         string folder=MakeWorker(root,"stale");using(var worker=new GenericBatteryWorker(folder,false,2000)){
             Check(worker.Poll(true,IdA,null,false,PhysA).Error!=null&&Field(worker,"process")==null,"mutually exclusive refresh targets are rejected without starting a reader");
             Check(worker.Poll(true,null,null,false,"USB raw path").Error!=null&&Field(worker,"process")==null,"raw physical paths are never accepted as IPC targets");
+            worker.SetFullscreenFreeze(true,1);
+            Check(Field(worker,"process")==null,"freeze never starts a worker");
+            worker.SetFullscreenFreeze(false,2);
             var snapshot=worker.Poll(true,null,null,false,PhysA);string request=Requests(folder)[0];
+            Check(request.Contains("\"fullscreenFrozen\":false"),"Send includes an explicit default freeze state");
+            worker.SetFullscreenFreeze(true,3);
+            Pump(delegate{return FreezeRequests(folder).Length==1;});
+            Check(FreezeRequests(folder)[0].Contains("\"frozen\":true,\"generation\":3")&&FreezeRequests(folder)[0].Contains("\"fullscreenFrozen\":true"),"one-way freeze carries the transition generation and state");
+            worker.Poll(false);
+            Check(Requests(folder)[1].Contains("\"fullscreenFrozen\":true"),"ordinary commands inherit the active freeze");
             Check(snapshot.Error==null&&snapshot.Devices[0].PhysicalId==PhysA&&snapshot.Health[0].PhysicalId==PhysA&&request.Contains("\"physicalId\":"+Q(PhysA))&&!request.Contains("\"deviceId\""),"typed physical poll transports only its opaque receiver target and parses matching health");
             var invalid=GenericBatteryWorker.Parse(Frame(1,1,Device(IdA,"raw-path",false),Health("invalid","ok")));
             Check(invalid.Devices[0].PhysicalId==null&&invalid.Health[0].PhysicalId==null,"invalid device and health physical identifiers are removed");
@@ -110,6 +123,35 @@ static class ActivityRefreshTests {
                 Call(timer,"OnTick",EventArgs.Empty);
                 Check((bool)Field(context,"wasFullscreenBusy")&&!context.IsRefreshing&&!context.GenericScanning
                       &&nativeReads==reads&&Requests(folder).Length==total,"fullscreen pauses both background reads");
+                int frozenReads=total;
+                context.RefreshHotplug();
+                Call(context,"RequestWirelessHotplugSync");
+                Call(context,"RequestWirelessRead",true,null,PhysA,false);
+                Call(context,"RequestWirelessRead",false,null,null,true);
+                context.WirelessDevices[0].Fresh=false;
+                context.HandleMouseActivity(Source(PhysA));
+                Pump(delegate{return FreezeRequests(folder).Length==1;});
+                Check(!context.GenericScanning&&nativeReads==reads&&Requests(folder).Length==frozenReads&&Policy(context).Pending==0,
+                      "fullscreen coalesces hotplug, forced physical activity and settle without starting I/O");
+                context.RefreshWireless();
+                Call(context,"RequestWirelessRead",true,null,PhysA,false);
+                Pump(delegate{return !context.GenericScanning;});
+                Check(Requests(folder).Length==frozenReads+1&&Requests(folder)[frozenReads].Contains("\"manualRefresh\":true")
+                    &&Requests(folder)[frozenReads].Contains("\"fullscreenFrozen\":false"),"only the explicit click bypasses freeze");
+                context.IsFullscreenBusy=delegate{return false;};
+                Call(timer,"OnTick",EventArgs.Empty);
+                Pump(delegate{return !context.GenericScanning&&!context.IsRefreshing&&FreezeRequests(folder).Length==2;});
+                Check(!(bool)Field(context,"wasFullscreenBusy")&&Requests(folder).Length==frozenReads+2&&nativeReads==reads+1
+                    &&FreezeRequests(folder)[1].Contains("\"frozen\":false")&&Requests(folder)[frozenReads+1].Contains("\"force\":true"),
+                    "exit thaws the worker and runs one merged full refresh despite cooldown");
+                context.IsFullscreenBusy=delegate{return true;};Set(context,"panelOpen",true);
+                Call(context,"RequestWirelessRead",false,null,null,true);
+                Pump(delegate{return !context.GenericScanning;});
+                Check(Requests(folder).Length==frozenReads+3,"open panel stays interactive");
+                Set(context,"panelOpen",false);context.IsFullscreenBusy=delegate{return false;};
+                Call(context,"RequestWirelessHotplugSync");Pump(delegate{return !context.GenericScanning;});
+                Call(context,"RequestWirelessRead",true,null,PhysA,false);Pump(delegate{return !context.GenericScanning;});
+                Check(Requests(folder).Length==frozenReads+5&&Requests(folder)[frozenReads+4].Contains(PhysA),"hotplug and activity resume");
                 reads=nativeReads;total=Requests(folder).Length;context.ExitThread();context.HandleMouseActivity(Source(PhysNative,true));context.HandleMouseActivity(Source(PhysA));Call(context,"DrainActivityRefresh");
                 Check(nativeReads==reads&&Requests(folder).Length==total,"disposed context rejects late activity and deferred work");context=null;
             }finally{if(context!=null)context.ExitThread();}
@@ -153,7 +195,9 @@ static class ActivityRefreshTests {
     static void FakeWorker(){
         string root=Directory.GetParent(AppDomain.CurrentDomain.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar)).FullName;string mode=Path.GetFileName(root);bool a=false,b=false;int dpi=400;
         using(var input=new StreamReader(Console.OpenStandardInput(),Encoding.UTF8))using(var output=new StreamWriter(Console.OpenStandardOutput(),new UTF8Encoding(false)){AutoFlush=true}){
-            string line;while((line=input.ReadLine())!=null){File.AppendAllText(Path.Combine(root,"requests.log"),line+Environment.NewLine);long id=Number(line,"requestId");int generation=(int)Number(line,"generation");string physical=Text(line,"physicalId"),result=null;
+            string line;while((line=input.ReadLine())!=null){
+                if(Text(line,"command")=="set_fullscreen_freeze"){File.AppendAllText(Path.Combine(root,"freeze.log"),line+Environment.NewLine);continue;}
+                File.AppendAllText(Path.Combine(root,"requests.log"),line+Environment.NewLine);long id=Number(line,"requestId");int generation=(int)Number(line,"generation");string physical=Text(line,"physicalId"),result=null;
                 if(Text(line,"command")=="set_dpi"){
                     File.WriteAllText(Path.Combine(root,"write-entered"),"ready");var end=DateTime.UtcNow.AddSeconds(6);while(!File.Exists(Path.Combine(root,"release-write"))&&DateTime.UtcNow<end)Thread.Sleep(5);
                     dpi=(int)Number(line,"dpi");result="{\"deviceId\":"+Q(IdA)+",\"targetToken\":"+Q(Token)+",\"requestedDpi\":"+dpi+",\"confirmedDpi\":"+dpi+",\"success\":true,\"outcomeUnknown\":false,\"error\":null,\"checkedAtUtc\":"+Q(DateTime.UtcNow.ToString("o"))+"}";
