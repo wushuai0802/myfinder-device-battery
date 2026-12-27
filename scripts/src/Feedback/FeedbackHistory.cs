@@ -46,7 +46,7 @@ namespace AtkBattery {
         [DataMember] public FeedbackSupplement Pending;
         internal bool MaySupplement {get{return ReplyKey!=null&&CanSupplement&&!Locked&&State=="open";}}
         internal int Unread {get{return Comments.FindAll(delegate(FeedbackComment c){return !ReadIds.Contains(c.Id);}).Count;}}
-        internal string ListText {get{return "#"+Number+" · "+FeedbackInput.CategoryLabel(Category)+" · "+Summary+" · "+(State=="closed"?"已关闭":"处理中")+(Unread>0?" · ●":"");}}
+        internal string ListText {get{return "#"+Number+" · "+FeedbackInput.CategoryLabel(Category)+" · "+Summary+" · "+(State=="closed"?AtkBatteryTray.Localization.T("feedback.history.state_closed","已关闭"):AtkBatteryTray.Localization.T("feedback.history.state_open","处理中"))+(Unread>0?" · ●":"");}}
     }
     [DataContract] internal sealed class FeedbackData {
         [DataMember] public int Schema=1;
@@ -65,14 +65,14 @@ namespace AtkBattery {
         }
         internal static string Comments(FeedbackRecord record){
             var text=new StringBuilder();
-            if(record.ReplyKey==null)text.AppendLine("此历史反馈缺少本地回复凭证，如需补充请重新提交反馈并在描述里写上 #"+record.Number).AppendLine();
-            if(record.Comments.Count==0)text.AppendLine("暂无回复。");
+            if(record.ReplyKey==null)text.AppendLine(AtkBatteryTray.Localization.Format("feedback.history.missing_key","此历史反馈缺少本地回复凭证，如需补充请重新提交反馈并在描述里写上 #{0}",record.Number)).AppendLine();
+            if(record.Comments.Count==0)text.AppendLine(AtkBatteryTray.Localization.T("feedback.history.no_replies","暂无回复。"));
             foreach(var comment in record.Comments){
                 DateTimeOffset time;
-                string local=DateTimeOffset.TryParse(comment.CreatedAt,CultureInfo.InvariantCulture,DateTimeStyles.None,out time)?time.ToLocalTime().ToString("yyyy-MM-dd HH:mm"):"时间未知";
-                text.AppendLine((comment.Author=="maintainer"?"维护者":"自动初筛")+" · "+local);
+                string local=DateTimeOffset.TryParse(comment.CreatedAt,CultureInfo.InvariantCulture,DateTimeStyles.None,out time)?time.ToLocalTime().ToString("yyyy-MM-dd HH:mm"):AtkBatteryTray.Localization.T("feedback.history.time_unknown","时间未知");
+                text.AppendLine((comment.Author=="maintainer"?AtkBatteryTray.Localization.T("feedback.history.author_maintainer","维护者"):AtkBatteryTray.Localization.T("feedback.history.author_automation","自动初筛"))+" · "+local);
                 text.AppendLine(Plain(comment.Text).Replace("\n",Environment.NewLine));
-                if(comment.Truncated)text.AppendLine("（内容过长，已截断）");
+                if(comment.Truncated)text.AppendLine(AtkBatteryTray.Localization.T("feedback.history.truncated","（内容过长，已截断）"));
                 text.AppendLine();
             }
             return text.ToString();
@@ -90,7 +90,7 @@ namespace AtkBattery {
         internal FeedbackData Snapshot(){lock(gate)return Clone(data);}
         internal FeedbackRecord Find(long number){return Snapshot().Records.Find(delegate(FeedbackRecord r){return r.Number==number&&number>0;});}
         internal int Unread {get{lock(gate){int count=0;foreach(var r in data.Records)if(r.Number>0)count+=r.Unread;return count;}}}
-        internal string MenuText {get{int count=Unread;return "我的反馈"+(count>0?"（"+count+"）":"");}}
+        internal string MenuText {get{int count=Unread;return count>0?AtkBatteryTray.Localization.Format("feedback.history.menu_unread","我的反馈（{0}）",count):AtkBatteryTray.Localization.T("feedback.history.menu_title","我的反馈");}}
         internal bool Unreadable {get{lock(gate)return unreadable;}}
         internal bool Writable {get{lock(gate)return writable;}}
         internal bool BackedUp {get{lock(gate)return backedUp;}}
@@ -98,12 +98,12 @@ namespace AtkBattery {
         internal string LoadFailureKind {get{lock(gate)return resetReason;}}
         internal string LoadWarning {get{lock(gate){
             if(!unreadable)return "";
-            return backedUp?"之前的反馈记录无法读取，已另存为备份。已提交给维护者的反馈不受影响。":"之前的反馈记录无法读取，未能另存为备份。暂时无法保存本地记录。已提交给维护者的反馈不受影响。";
+            return backedUp?AtkBatteryTray.Localization.T("feedback.history.warn_backed_up","之前的反馈记录无法读取，已另存为备份。已提交给维护者的反馈不受影响。"):AtkBatteryTray.Localization.T("feedback.history.warn_unbacked","之前的反馈记录无法读取，未能另存为备份。暂时无法保存本地记录。已提交给维护者的反馈不受影响。");
         }}}
         internal string Diagnostic {get{lock(gate){
             int count=0;foreach(var record in data.Records)if(record.Number>0)count++;
-            string state=!writable?"不可写":resetReason==null?"正常":"已重置（"+resetReason+"）";
-            return "反馈记录："+count.ToString(CultureInfo.InvariantCulture)+" 条 | 存储："+state;
+            string state=!writable?AtkBatteryTray.Localization.T("feedback.history.diag_unwritable","不可写"):resetReason==null?AtkBatteryTray.Localization.T("feedback.history.diag_healthy","正常"):AtkBatteryTray.Localization.Format("feedback.history.diag_reset","已重置（{0}）",resetReason);
+            return AtkBatteryTray.Localization.Format("feedback.history.diag_summary","反馈记录：{0} 条 | 存储：{1}",count.ToString(CultureInfo.InvariantCulture),state);
         }}}
         internal void Change(Action<FeedbackData> change){lock(gate){
             if(!writable)throw new IOException("Feedback storage is unavailable.");

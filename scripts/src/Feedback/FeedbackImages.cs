@@ -23,7 +23,7 @@ namespace AtkBattery {
         bool disposed;
 
         internal FeedbackImageAttachment(string mime,string base64Data,int byteLength,int width,int height,string name,Bitmap thumbnail){
-            Mime=mime;Base64Data=base64Data;ByteLength=byteLength;Width=width;Height=height;Name=name??"图片";Thumbnail=thumbnail;
+            Mime=mime;Base64Data=base64Data;ByteLength=byteLength;Width=width;Height=height;Name=name??AtkBatteryTray.Localization.T("feedback.image.default_name","图片");Thumbnail=thumbnail;
         }
 
         internal FeedbackImageDto ToDto(){
@@ -84,61 +84,61 @@ namespace AtkBattery {
 
         internal static FeedbackImageEncodeResult EncodeFile(string path){
             if(String.IsNullOrWhiteSpace(path))
-                return new FeedbackImageEncodeResult(null,"找不到指定的图片文件。");
+                return new FeedbackImageEncodeResult(null,AtkBatteryTray.Localization.T("feedback.image.err_not_found","找不到指定的图片文件。"));
             string trimmed=path.Trim();
             if(trimmed.StartsWith(@"\\",StringComparison.Ordinal)||trimmed.StartsWith("//",StringComparison.Ordinal))
-                return new FeedbackImageEncodeResult(null,"仅支持本地图片文件，请先保存到本地磁盘后再添加。");
+                return new FeedbackImageEncodeResult(null,AtkBatteryTray.Localization.T("feedback.image.err_local_only","仅支持本地图片文件，请先保存到本地磁盘后再添加。"));
             for(int i=0;i<trimmed.Length;i++)if(Char.IsControl(trimmed[i]))
-                return new FeedbackImageEncodeResult(null,"图片文件路径无效。");
+                return new FeedbackImageEncodeResult(null,AtkBatteryTray.Localization.T("feedback.image.err_invalid_path","图片文件路径无效。"));
             try{
                 string fullPath=Path.GetFullPath(trimmed);
                 if(!File.Exists(fullPath)){
                     if(Directory.Exists(fullPath))
-                        return new FeedbackImageEncodeResult(null,"不支持读取符号链接或文件夹，请选择普通本地图片文件。");
-                    return new FeedbackImageEncodeResult(null,"找不到指定的图片文件。");
+                        return new FeedbackImageEncodeResult(null,AtkBatteryTray.Localization.T("feedback.image.err_symlink_or_dir","不支持读取符号链接或文件夹，请选择普通本地图片文件。"));
+                    return new FeedbackImageEncodeResult(null,AtkBatteryTray.Localization.T("feedback.image.err_not_found","找不到指定的图片文件。"));
                 }
                 if(IsDisallowedTargetFile(fullPath))
-                    return new FeedbackImageEncodeResult(null,"不支持读取符号链接或文件夹，请选择普通本地图片文件。");
+                    return new FeedbackImageEncodeResult(null,AtkBatteryTray.Localization.T("feedback.image.err_symlink_or_dir","不支持读取符号链接或文件夹，请选择普通本地图片文件。"));
                 byte[] raw;
                 using(var fs=new FileStream(fullPath,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
                 using(var buffer=new MemoryStream()){
-                    if(fs.Length<=0)return new FeedbackImageEncodeResult(null,"图片文件为空。");
-                    if(fs.Length>MaxInputFileBytes)return new FeedbackImageEncodeResult(null,"图片文件过大（不能超过 20 MB）。");
+                    if(fs.Length<=0)return new FeedbackImageEncodeResult(null,AtkBatteryTray.Localization.T("feedback.image.err_empty","图片文件为空。"));
+                    if(fs.Length>MaxInputFileBytes)return new FeedbackImageEncodeResult(null,AtkBatteryTray.Localization.T("feedback.image.err_too_large_input","图片文件过大（不能超过 20 MB）。"));
                     byte[] chunk=new byte[8192];
                     int read;
                     while((read=fs.Read(chunk,0,chunk.Length))>0){
-                        if(buffer.Length+read>MaxInputFileBytes)return new FeedbackImageEncodeResult(null,"图片文件过大（不能超过 20 MB）。");
+                        if(buffer.Length+read>MaxInputFileBytes)return new FeedbackImageEncodeResult(null,AtkBatteryTray.Localization.T("feedback.image.err_too_large_input","图片文件过大（不能超过 20 MB）。"));
                         buffer.Write(chunk,0,read);
                     }
-                    if(buffer.Length<=0)return new FeedbackImageEncodeResult(null,"图片文件为空。");
+                    if(buffer.Length<=0)return new FeedbackImageEncodeResult(null,AtkBatteryTray.Localization.T("feedback.image.err_empty","图片文件为空。"));
                     raw=buffer.ToArray();
                 }
                 if(IsDisallowedTargetFile(fullPath))
-                    return new FeedbackImageEncodeResult(null,"不支持读取符号链接或文件夹，请选择普通本地图片文件。");
+                    return new FeedbackImageEncodeResult(null,AtkBatteryTray.Localization.T("feedback.image.err_symlink_or_dir","不支持读取符号链接或文件夹，请选择普通本地图片文件。"));
                 using(var ms=new MemoryStream(raw,false))
                 using(var image=Image.FromStream(ms,false,true)){
                     return EncodeImage(image,Path.GetFileName(fullPath));
                 }
             }catch(OutOfMemoryException){
-                return new FeedbackImageEncodeResult(null,"无法解析该图片文件，请换用常见 PNG/JPG 格式。");
+                return new FeedbackImageEncodeResult(null,AtkBatteryTray.Localization.T("feedback.image.err_decode_failed","无法解析该图片文件，请换用常见 PNG/JPG 格式。"));
             }catch(ArgumentException){
-                return new FeedbackImageEncodeResult(null,"不支持的图片格式，请选择 PNG、JPG、BMP 或 GIF 图片。");
+                return new FeedbackImageEncodeResult(null,AtkBatteryTray.Localization.T("feedback.image.err_unsupported_format","不支持的图片格式，请选择 PNG、JPG、BMP 或 GIF 图片。"));
             }catch(NotSupportedException){
-                return new FeedbackImageEncodeResult(null,"图片文件路径格式无效。");
+                return new FeedbackImageEncodeResult(null,AtkBatteryTray.Localization.T("feedback.image.err_path_format","图片文件路径格式无效。"));
             }catch(PathTooLongException){
-                return new FeedbackImageEncodeResult(null,"图片文件路径过长。");
+                return new FeedbackImageEncodeResult(null,AtkBatteryTray.Localization.T("feedback.image.err_path_too_long","图片文件路径过长。"));
             }catch(IOException){
-                return new FeedbackImageEncodeResult(null,"读取图片文件失败，请确认文件未被占用。");
+                return new FeedbackImageEncodeResult(null,AtkBatteryTray.Localization.T("feedback.image.err_read_failed","读取图片文件失败，请确认文件未被占用。"));
             }catch(UnauthorizedAccessException){
-                return new FeedbackImageEncodeResult(null,"没有权限读取该图片文件。");
+                return new FeedbackImageEncodeResult(null,AtkBatteryTray.Localization.T("feedback.image.err_access_denied","没有权限读取该图片文件。"));
             }
         }
 
         internal static FeedbackImageEncodeResult EncodeImage(Image source,string name=null){
-            if(source==null)return new FeedbackImageEncodeResult(null,"没有可添加的图片。");
+            if(source==null)return new FeedbackImageEncodeResult(null,AtkBatteryTray.Localization.T("feedback.image.err_no_image","没有可添加的图片。"));
             try{
                 if(source.Width<=0||source.Height<=0||source.Width>MaxDimension||source.Height>MaxDimension||(long)source.Width*source.Height>MaxInputPixels)
-                    return new FeedbackImageEncodeResult(null,"图片分辨率过高或无效，请先裁剪后再添加。");
+                    return new FeedbackImageEncodeResult(null,AtkBatteryTray.Localization.T("feedback.image.err_bad_resolution","图片分辨率过高或无效，请先裁剪后再添加。"));
                 // Copying into a fresh Bitmap normalizes orientation and strips all EXIF/metadata.
                 using(var clean=NormalizeAndScale(source,MaxLongEdge)){
                     byte[] encoded=null;
@@ -177,11 +177,11 @@ namespace AtkBattery {
                         }
                     }
                     if(encoded==null||encoded.Length<16||encoded.Length>MaxEncodedBytes)
-                        return new FeedbackImageEncodeResult(null,"图片压缩后仍超过 512 KB，请先裁剪后再添加。");
+                        return new FeedbackImageEncodeResult(null,AtkBatteryTray.Localization.T("feedback.image.err_too_large_encoded","图片压缩后仍超过 512 KB，请先裁剪后再添加。"));
 
                     var thumb=CreateThumbnail(clean,96,72);
                     try{
-                        var attachment=new FeedbackImageAttachment(mime,Convert.ToBase64String(encoded),encoded.Length,finalWidth,finalHeight,name??"截图",thumb);
+                        var attachment=new FeedbackImageAttachment(mime,Convert.ToBase64String(encoded),encoded.Length,finalWidth,finalHeight,name??AtkBatteryTray.Localization.T("feedback.image.default_screenshot_name","截图"),thumb);
                         thumb=null;
                         return new FeedbackImageEncodeResult(attachment,null);
                     }finally{
@@ -190,7 +190,7 @@ namespace AtkBattery {
                 }
             }catch(Exception ex){
                 SafeDiagnostic.Transition("feedback_images","encode:"+ex.GetType().Name);
-                return new FeedbackImageEncodeResult(null,"处理图片失败，请尝试换一张图片。");
+                return new FeedbackImageEncodeResult(null,AtkBatteryTray.Localization.T("feedback.image.err_process_failed","处理图片失败，请尝试换一张图片。"));
             }
         }
 
@@ -378,7 +378,7 @@ namespace AtkBatteryTray {
                     using(var img=Clipboard.GetImage()){
                         if(img==null)return false;
                         string error;
-                        strip.TryAddImage(img,"剪贴板截图",out error);
+                        strip.TryAddImage(img,Localization.T("feedback.image.clipboard_name","剪贴板截图"),out error);
                         return true;
                     }
                 }
@@ -426,7 +426,7 @@ namespace AtkBatteryTray {
             this.theme=theme;
             browseFiles=filePicker;
             Name="FeedbackImages";
-            AccessibleName="附带图片";
+            AccessibleName=Localization.T("feedback.image.accessible_name","附带图片");
             DoubleBuffered=true;
             TabStop=true;
             BackColor=theme.Card;
@@ -472,11 +472,11 @@ namespace AtkBatteryTray {
             bool added=false;
             for(int i=0;i<paths.Length;i++){
                 if(items.Count>=FeedbackImageEncoder.MaxImages){
-                    error="最多只能附带 "+FeedbackImageEncoder.MaxImages+" 张图片。";
+                    error=Localization.Format("feedback.image.err_max_count","最多只能附带 {0} 张图片。",FeedbackImageEncoder.MaxImages);
                     break;
                 }
                 if(!FeedbackImageEncoder.IsSupportedFile(paths[i])){
-                    error="仅支持 PNG、JPG、BMP、GIF、TIFF 格式的图片。";
+                    error=Localization.T("feedback.image.err_supported_exts","仅支持 PNG、JPG、BMP、GIF、TIFF 格式的图片。");
                     continue;
                 }
                 var encoded=FeedbackImageEncoder.EncodeFile(paths[i]);
@@ -496,13 +496,13 @@ namespace AtkBatteryTray {
         internal bool TryAddImage(Image image,string name,out string error){
             error=null;
             if(items.Count>=FeedbackImageEncoder.MaxImages){
-                error="最多只能附带 "+FeedbackImageEncoder.MaxImages+" 张图片。";
+                error=Localization.Format("feedback.image.err_max_count","最多只能附带 {0} 张图片。",FeedbackImageEncoder.MaxImages);
                 RaiseStatus(error);
                 return false;
             }
             var encoded=FeedbackImageEncoder.EncodeImage(image,name);
             if(encoded.Attachment==null){
-                error=encoded.Error??"无法添加该图片。";
+                error=encoded.Error??Localization.T("feedback.image.err_add_failed","无法添加该图片。");
                 RaiseStatus(error);
                 return false;
             }
@@ -560,7 +560,7 @@ namespace AtkBatteryTray {
                 }
             }
             if(items.Count<FeedbackImageEncoder.MaxImages){
-                string label=items.Count==0?"+ 添加图片":"+ 添加 ("+items.Count+"/"+FeedbackImageEncoder.MaxImages+")";
+                string label=items.Count==0?Localization.T("feedback.image.add_btn","+ 添加图片"):Localization.Format("feedback.image.add_count_fmt","+ 添加 ({0}/{1})",items.Count,FeedbackImageEncoder.MaxImages);
                 Size textSize=TextRenderer.MeasureText(label,Font,Size.Empty,TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding);
                 float btnH=Math.Min(h,Math.Max(textSize.Height+10f*scale,28f*scale));
                 float btnW=textSize.Width+20f*scale;
@@ -634,7 +634,7 @@ namespace AtkBatteryTray {
                 using(var btnPath=RoundedPath(addRect,radius))
                 using(var btnPen=new Pen(border,Math.Max(1f,scale)))
                     g.DrawPath(btnPen,btnPath);
-                string label=items.Count==0?"+ 添加图片":"+ 添加 ("+items.Count+"/"+FeedbackImageEncoder.MaxImages+")";
+                string label=items.Count==0?Localization.T("feedback.image.add_btn","+ 添加图片"):Localization.Format("feedback.image.add_count_fmt","+ 添加 ({0}/{1})",items.Count,FeedbackImageEncoder.MaxImages);
                 var textBounds=Rectangle.Round(addRect);
                 TextRenderer.DrawText(g,label,Font,textBounds,textCol,TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding);
                 if(Focused&&ShowFocusCues)CompactRenderer.FocusRing(g,addRect,theme.Accent,radius,scale);
@@ -643,9 +643,9 @@ namespace AtkBatteryTray {
             float hintLeft=!addRect.IsEmpty?addRect.Right+10f*scale:(thumbRects.Count>0?thumbRects[thumbRects.Count-1].Right+10f*scale:0);
             int hintWidth=(int)Math.Floor(ClientSize.Width-hintLeft);
             if(hintWidth>36){
-                string hint=items.Count==0?"可选，最多 3 张，支持拖入或 Ctrl+V 粘贴截图"
-                    :items.Count>=FeedbackImageEncoder.MaxImages?"已选 3/3 张，点击缩略图可预览"
-                    :"点击缩略图可预览，支持拖入或 Ctrl+V";
+                string hint=items.Count==0?Localization.T("feedback.image.hint_empty","可选，最多 3 张，支持拖入或 Ctrl+V 粘贴截图")
+                    :items.Count>=FeedbackImageEncoder.MaxImages?Localization.T("feedback.image.hint_full","已选 3/3 张，点击缩略图可预览")
+                    :Localization.T("feedback.image.hint_some","点击缩略图可预览，支持拖入或 Ctrl+V");
                 var hintRect=new Rectangle((int)Math.Ceiling(hintLeft),0,hintWidth,ClientSize.Height);
                 TextRenderer.DrawText(g,hint,Font,hintRect,theme.Muted,TextFormatFlags.Left|TextFormatFlags.VerticalCenter|TextFormatFlags.SingleLine|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix|TextFormatFlags.NoPadding);
             }
@@ -741,8 +741,8 @@ namespace AtkBatteryTray {
                 chosen=browseFiles();
             }else{
                 using(var dialog=new OpenFileDialog {
-                    Title="选择要附带的图片（最多 3 张）",
-                    Filter="图片文件 (*.png;*.jpg;*.jpeg;*.bmp;*.gif)|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff",
+                    Title=Localization.T("feedback.image.picker_title","选择要附带的图片（最多 3 张）"),
+                    Filter=Localization.T("feedback.image.picker_filter","图片文件 (*.png;*.jpg;*.jpeg;*.bmp;*.gif)|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff"),
                     Multiselect=true,
                     CheckFileExists=true,
                 }){
@@ -761,7 +761,7 @@ namespace AtkBatteryTray {
             using(var bmp=FeedbackImageEncoder.CreatePreviewBitmap(item)){
                 if(bmp==null)return;
                 using(var dialog=new ThemedDialog(theme.Dark) {
-                    Text="图片预览 · "+item.Name+" ("+item.Width+"×"+item.Height+", "+Math.Max(1,(item.ByteLength+1023)/1024)+" KB)",
+                    Text=Localization.Format("feedback.image.preview_title","图片预览 · {0} ({1}×{2}, {3} KB)",item.Name,item.Width,item.Height,Math.Max(1,(item.ByteLength+1023)/1024)),
                     ClientSize=new Size(640,460),
                     FormBorderStyle=FormBorderStyle.Sizable,
                 }){
@@ -773,7 +773,7 @@ namespace AtkBatteryTray {
                     var box=new PictureBox {Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom,Image=bmp,BackColor=dialog.Theme.Card};
                     card.Controls.Add(box);
                     layout.Controls.Add(card,0,0);
-                    var close=new ThemedButton(dialog.Theme,ThemedButtonKind.Primary) {Text="关闭",DialogResult=DialogResult.Cancel,AutoSize=true,Anchor=AnchorStyles.Right,Margin=Padding.Empty};
+                    var close=new ThemedButton(dialog.Theme,ThemedButtonKind.Primary) {Text=Localization.T("feedback.form.close","关闭"),DialogResult=DialogResult.Cancel,AutoSize=true,Anchor=AnchorStyles.Right,Margin=Padding.Empty};
                     layout.Controls.Add(close,0,1);
                     dialog.Controls.Add(layout);
                     dialog.AcceptButton=close;dialog.CancelButton=close;

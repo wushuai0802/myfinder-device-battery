@@ -499,6 +499,34 @@ static class FeedbackImagesTests {
         }
     }
 
+    static bool HasCjk(string text){
+        if(String.IsNullOrEmpty(text))return false;
+        foreach(char c in text)if((c>='\u3400'&&c<='\u4dbf')||(c>='\u4e00'&&c<='\u9fff'))return true;
+        return false;
+    }
+    static void EnglishLocalizationNoCjkLeak(string output){
+        try{
+            Localization.SetLanguage("en-US");
+            Check(!HasCjk(FeedbackImageEncoder.EncodeFile("").Error),"en-US empty path error has no CJK");
+            Check(!HasCjk(FeedbackImageEncoder.EncodeFile(@"\\192.0.2.1\share\a.png").Error),"en-US UNC error has no CJK");
+            Check(!HasCjk(FeedbackImageEncoder.EncodeFile(output).Error),"en-US directory error has no CJK");
+            Check(!HasCjk(FeedbackImageEncoder.EncodeImage(null).Error),"en-US null image error has no CJK");
+            using(var bmp=new Bitmap(16,16))
+            using(var att=FeedbackImageEncoder.EncodeImage(bmp).Attachment){
+                Check(att!=null&&!HasCjk(att.Name),"en-US default screenshot name has no CJK");
+            }
+            using(var strip=new FeedbackImageStrip(new DialogTheme(false)))
+            using(var bmp=new Bitmap(16,16)){
+                Check(!HasCjk(strip.AccessibleName),"en-US strip AccessibleName has no CJK");
+                string err;
+                Check(!strip.TryAddFiles(new[]{"not-an-image.txt"},out err)&&!HasCjk(err),"en-US unsupported extension error has no CJK");
+                for(int i=0;i<3;i++)Check(strip.TryAddImage(bmp,"p"+i+".png",out err),"add image "+i);
+                Check(!strip.TryAddImage(bmp,"p4.png",out err)&&!HasCjk(err),"en-US max image error has no CJK");
+            }
+        }finally{
+            Localization.SetLanguage("zh-CN");
+        }
+    }
     [STAThread] static int Main(string[] args){
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
@@ -511,6 +539,7 @@ static class FeedbackImagesTests {
         Run("file guards, corrupt preview safety, and clipped thumbnail repaints",delegate{HardeningFileGuardsAndPreviewSafety(output);});
         Run("CustomDeviceIconStore clock rollback and post-open handle guards",delegate{CustomIconStoreHardeningChecks(output);});
         Run("CustomDeviceCardImageStore trim, EXIF, header guards, and GDI safety",delegate{CustomCardImageStoreChecks(output);});
+        Run("en-US feedback images localization has no CJK leaks",delegate{EnglishLocalizationNoCjkLeak(output);});
         Console.WriteLine(checks+" feedback-image checks, "+failures+" failed groups");
         return failures==0?0:1;
     }

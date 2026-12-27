@@ -1854,6 +1854,7 @@ static class TaskbarOverlayTests {
         Run("#3994 slim taskbar right-click menu", SlimTaskbarMenuAndSettingsPage3994);
         Run("#3815 left-aligned taskbar isolates detached right-side cluster", Issue3815DetachedRightCluster);
         Run("WP-07 taskbar low-battery charging dual-channel colors and fractional DPI 0.5f hairline alignment", Wp07TaskbarDualColorAndDpiAlignment);
+        Run("en-US taskbar overlay and skin watchdog localization has no CJK leaks", EnglishLocalizationNoCjkLeak);
         Run("#3735 third-party vertical secondary taskbar probe and placement", ThirdPartyVerticalSecondaryTaskbar3735);
         Run("#4106 vertical taskbar renders native, matrix, and ring styles distinctly", VerticalGeometricStyles4106);
         Run("#4106 overlay form applies the selected style on a vertical taskbar", VerticalStyleReachesOverlayForm4106);
@@ -2980,6 +2981,53 @@ static class TaskbarOverlayTests {
             }
         } finally {
             DeviceSettings.UseTransientConfiguration(prevPref);
+        }
+    }
+
+    static bool HasCjk(string text) {
+        if (String.IsNullOrEmpty(text)) return false;
+        foreach (char c in text) if ((c >= '\u3400' && c <= '\u4dbf') || (c >= '\u4e00' && c <= '\u9fff')) return true;
+        return false;
+    }
+
+    static void EnglishLocalizationNoCjkLeak() {
+        try {
+            Localization.SetLanguage("en-US");
+            Size sz = new Size(180, 28);
+            var bottom = MakeValidBottomBar();
+            Check(!HasCjk(TaskbarOverlayEvaluator.Evaluate(bottom, sz, 0).StatusMessage), "en-US ready bottom status has no CJK");
+            Check(!HasCjk(TaskbarOverlayEvaluator.Evaluate(MakeValidTopBar(), sz, 0).StatusMessage), "en-US ready top status has no CJK");
+            Check(!HasCjk(TaskbarOverlayEvaluator.Evaluate(MakeValidLeftBar(), new Size(56, 100), 0).StatusMessage), "en-US ready left status has no CJK");
+            Check(!HasCjk(TaskbarOverlayEvaluator.Evaluate(MakeValidRightBar(), new Size(56, 100), 0).StatusMessage), "en-US ready right status has no CJK");
+
+            var missing = MakeValidBottomBar(); missing.HasTaskbarWindow = false;
+            Check(!HasCjk(TaskbarOverlayEvaluator.Evaluate(missing, sz, 0).StatusMessage), "en-US missing taskbar status has no CJK");
+            var autoHide = MakeValidBottomBar(); autoHide.AutoHideEnabled = true;
+            Check(!HasCjk(TaskbarOverlayEvaluator.Evaluate(autoHide, sz, 0).StatusMessage), "en-US auto-hide status has no CJK");
+            var full = MakeValidBottomBar(); full.TaskbarCoveredByFullscreen = true;
+            Check(!HasCjk(TaskbarOverlayEvaluator.Evaluate(full, sz, 0).StatusMessage), "en-US fullscreen status has no CJK");
+            var crowded = MakeValidBottomBar(); crowded.TrayNotifyRect = new Rectangle(720, 1032, 1200, 48);
+            var items = new List<TaskbarOverlayRenderer.Item> { new TaskbarOverlayRenderer.Item { Id = "m1", Kind = "mouse", Percent = 80, Fresh = true } };
+            List<TaskbarOverlayRenderer.Item> fitted; Size ls, ps; string elm, es; TaskbarCrowdTier tier;
+            var crowdRes = TaskbarOverlayEvaluator.EvaluateWithCrowdFallback(crowded, items, true, false, 48f, 1f, 0, "standard", "native", true, TaskbarCrowdTier.Normal, out fitted, out ls, out ps, out elm, out es, out tier);
+            Check(!HasCjk(crowdRes.StatusMessage), "en-US crowded fallback status has no CJK");
+
+            using (var ctrl = new TaskbarBatteryOverlayController(null, delegate { return MakeValidBottomBar(); })) {
+                Check(!HasCjk(ctrl.StatusMessage) && !HasCjk(ctrl.ShortStatusLabel) && !HasCjk(ctrl.DiagnosticText),
+                    "en-US disabled controller StatusMessage, ShortStatusLabel, and DiagnosticText have no CJK");
+            }
+
+            var wd = new SkinPluginWatchdog();
+            DateTime t0 = new DateTime(2026, 12, 28, 0, 0, 0, DateTimeKind.Utc);
+            wd.ManualReset(); Check(!HasCjk(wd.Status), "en-US watchdog reset status has no CJK");
+            wd.NoteLaunch(t0, 10.0); Check(!HasCjk(wd.Status), "en-US watchdog starting status has no CJK");
+            wd.Observe(t0.AddSeconds(1), true, null); Check(!HasCjk(wd.Status), "en-US watchdog running status has no CJK");
+            wd.Observe(t0.AddSeconds(2), false, null); Check(!HasCjk(wd.Status), "en-US watchdog backoff status has no CJK");
+            wd.Observe(t0.AddSeconds(6), false, null); Check(!HasCjk(wd.Status), "en-US watchdog restarting status has no CJK");
+            wd.Stop("user_exit"); Check(!HasCjk(wd.Status), "en-US watchdog user_exit status has no CJK");
+            wd.Stop("host_exit"); Check(!HasCjk(wd.Status), "en-US watchdog host_exit status has no CJK");
+        } finally {
+            Localization.SetLanguage("zh-CN");
         }
     }
 }

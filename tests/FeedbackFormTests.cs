@@ -783,6 +783,130 @@ static class FeedbackFormTests {
         }
     }
 
+    static bool HasCjk(string text){
+        if(String.IsNullOrEmpty(text))return false;
+        foreach(char c in text)if((c>='\u3400'&&c<='\u4dbf')||(c>='\u4e00'&&c<='\u9fff'))return true;
+        return false;
+    }
+    static void DraftDpapiEncryptionAndLegacyUpgrade(){
+        FeedbackDraft.Clear();
+        string prevDir=Environment.GetEnvironmentVariable("MYFINDER_DATA_DIR");
+        string root=Path.Combine(Path.GetTempPath(),"mf-draft-dpapi-"+Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        try{
+            Environment.SetEnvironmentVariable("MYFINDER_DATA_DIR",root);
+            string secretText="我的敏感反馈正文 SECRET-DRAFT-987654";
+            string imgB64;
+            using(var bmp=new Bitmap(4,4))using(var ms=new MemoryStream()){
+                bmp.Save(ms,System.Drawing.Imaging.ImageFormat.Png);
+                byte[] imgBytes=ms.ToArray();
+                imgB64=Convert.ToBase64String(imgBytes);
+                using(var att=new FeedbackImageAttachment("image/png",imgB64,imgBytes.Length,4,4,"shot.png",new Bitmap(bmp))){
+                    FeedbackDraft.SaveIfChanged("other",secretText,false,"other",2,19,new[]{att});
+                }
+            }
+            string draftPath=FeedbackDraft.DraftPath;
+            Check(File.Exists(draftPath),"DPAPI draft file created");
+            byte[] diskBytes=File.ReadAllBytes(draftPath);
+            Check(FeedbackDraft.HasDpapiHeader(diskBytes),"DPAPI draft starts with MFDRFT1 header");
+            string diskUtf8=Encoding.UTF8.GetString(diskBytes);
+            Check(!diskUtf8.Contains("SECRET-DRAFT-987654")&&!diskUtf8.Contains("我的敏感反馈正文"),"DPAPI draft file contains no plaintext description");
+            Check(!diskUtf8.Contains(imgB64.Substring(0,Math.Min(24,imgB64.Length))),"DPAPI draft file contains no plaintext base64 image data");
+
+            // Clear in-memory fields without deleting the file, then reload from disk.
+            typeof(FeedbackDraft).GetField("Category",BindingFlags.Static|BindingFlags.NonPublic).SetValue(null,null);
+            typeof(FeedbackDraft).GetField("Description",BindingFlags.Static|BindingFlags.NonPublic).SetValue(null,null);
+            FeedbackDraft.LoadFromDisk();
+            Check(FeedbackDraft.Description==secretText&&!FeedbackDraft.Diagnostics&&FeedbackDraft.ComparisonChoice==2&&FeedbackDraft.ComparisonDifference==19&&FeedbackDraft.HasImages,"DPAPI draft reloads all text, flags, comparison and image losslessly");
+
+            // Backward compatibility: legacy plaintext JSON loads and auto-upgrades to DPAPI on next save.
+            FeedbackDraft.Clear();
+            string legacyJson="{\"Category\":\"battery\",\"Description\":\"旧版明文草稿 LEGACY-PLAIN-123\",\"EntryCategory\":\"other\",\"Diagnostics\":true,\"ComparisonChoice\":0,\"ComparisonDifference\":0}";
+            File.WriteAllText(draftPath,legacyJson,new UTF8Encoding(false));
+            FeedbackDraft.LoadFromDisk();
+            Check(FeedbackDraft.Category=="battery"&&FeedbackDraft.Description=="旧版明文草稿 LEGACY-PLAIN-123","legacy plaintext JSON draft loads cleanly");
+            FeedbackDraft.SaveIfChanged(FeedbackDraft.Category,FeedbackDraft.Description,true,"other");
+            byte[] upgradedBytes=File.ReadAllBytes(draftPath);
+            Check(FeedbackDraft.HasDpapiHeader(upgradedBytes)&&!Encoding.UTF8.GetString(upgradedBytes).Contains("LEGACY-PLAIN-123"),"next save upgrades legacy plaintext draft to DPAPI ciphertext");
+
+            // Fail-closed: if DPAPI protection throws, never write plaintext or leave .tmp files.
+            FeedbackDraft.Clear();
+            var prevOverride=FeedbackDraft.DpapiProtectOverride;
+            try{
+                FeedbackDraft.DpapiProtectOverride=delegate{throw new System.Security.Cryptography.CryptographicException("simulated failure");};
+                FeedbackDraft.SaveIfChanged("ui","绝不应以明文落盘 SECRET-FAIL-CLOSED",true,"other");
+                Check(!File.Exists(draftPath),"DPAPI failure never falls back to writing plaintext draft");
+                Check(Directory.GetFiles(root,"*.tmp").Length==0,"DPAPI failure leaves no temp files");
+            }finally{
+                FeedbackDraft.DpapiProtectOverride=prevOverride;
+            }
+        }finally{
+            Environment.SetEnvironmentVariable("MYFINDER_DATA_DIR",prevDir);
+            FeedbackDraft.Clear();
+            try{if(Directory.Exists(root))Directory.Delete(root,true);}catch(Exception ex){SafeDiagnostic.Transition("feedback_draft_test","dpapi_cleanup:"+ex.GetType().Name);}
+        }
+    }
+    static void CustomRelayClientPreRedaction(){
+        string ghTok="ghp_"+"1234567890abcdefghijklmnop";
+        string skTok="sk-"+"testsecret987654";
+        string supTok="MF-SUP1."+"deadbeef.sigtoken";
+        string bearerTok="tok_secret_value_12345";
+        string desc="Device issue "+ghTok+" and "+skTok;
+        string diag="Authorization: Bearer "+bearerTok+"\r\nCode: "+supTok+"\r\nNormal: Mouse 72%";
+
+        // Custom relay client Submit must pre-redact both description and diagnostics.
+        var http=new FakeHttp();
+        var client=new FeedbackClient("https://custom-relay.invalid/svc",http,new FeedbackSession());
+        var res=client.Submit("device",desc,diag,CancellationToken.None);
+        Check(res.Kind==FeedbackResultKind.Success&&http.Calls==1,"custom relay submit succeeds with fake transport");
+        var customFields=UpdateJson.Read<Dictionary<string,object>>(http.Body,true);
+        string sentDesc=(string)customFields["description"];
+        string sentDiag=(string)customFields["diagnostics"];
+        Check(!sentDesc.Contains(ghTok)&&!sentDesc.Contains(skTok)&&sentDesc.Contains("[redacted-token]"),"custom relay redacts sensitive tokens in description");
+        Check(!sentDiag.Contains(bearerTok)&&!sentDiag.Contains(supTok)&&sentDiag.Contains("[redacted-token]")&&sentDiag.Contains("Normal: Mouse 72%"),"custom relay redacts sensitive tokens in diagnostics while preserving normal text");
+
+        // Direct CreateForRelay matches Submit policy; official relay keeps default non-redacting payload path.
+        var shippedFields=UpdateJson.Read<Dictionary<string,object>>(FeedbackPayload.CreateForRelay(FeedbackRelay.Url,"device",desc,diag),true);
+        Check(((string)shippedFields["description"]).Contains(ghTok),"shipped relay CreateForRelay keeps original description");
+        var customDirect=UpdateJson.Read<Dictionary<string,object>>(FeedbackPayload.CreateForRelay("https://thirdparty.invalid","device",desc,diag),true);
+        Check(!((string)customDirect["description"]).Contains(ghTok)&&!((string)customDirect["diagnostics"]).Contains(bearerTok),"custom relay CreateForRelay pre-redacts before sending");
+    }
+    static void EnglishLocalizationNoCjkLeak(){
+        FeedbackDraft.Clear();
+        try{
+            Localization.SetLanguage("en-US");
+            foreach(string cat in new[]{"device","battery","ui","other"}){
+                Check(!HasCjk(FeedbackInput.CategoryLabel(cat)),"en-US category label has no CJK: "+cat);
+            }
+            Check(!HasCjk(FeedbackInput.ComparisonQuestionText),"en-US comparison question has no CJK");
+            Check(!HasCjk(FeedbackInput.WithComparison("Mouse battery mismatch",1,0)),"en-US comparison agree has no CJK");
+            Check(!HasCjk(FeedbackInput.WithComparison("Mouse battery mismatch",2,15)),"en-US comparison diff has no CJK");
+            Check(!HasCjk(FeedbackInput.WithComparison("Mouse battery mismatch",3,0)),"en-US comparison unavailable has no CJK");
+            Check(!HasCjk(FeedbackPayload.LimitDiagnostics(new string('A',20050))),"en-US truncation marker has no CJK");
+
+            var browserSub=new FeedbackBrowserSubmission("body","https://example.invalid",true);
+            Check(!HasCjk(browserSub.Open(delegate{},delegate{})),"en-US browser submission notice has no CJK");
+            var webSub=new FeedbackBrowserSubmission("body","https://example.invalid",false);
+            Check(!HasCjk(webSub.Open(delegate{throw new IOException("no clip");},delegate{throw new IOException("no browser");})),"en-US web submission error notice has no CJK");
+
+            using(var form=Form(new FakeHttp())){
+                form.Opacity=0;form.Show();Application.DoEvents();
+                Check(!HasCjk(form.Text),"en-US FeedbackForm title has no CJK");
+                foreach(string name in new[]{"SubmitFeedback","CancelFeedback","BrowserFallback","CopyFeedbackReport","ViewIssue","MyFeedback","FeedbackNotice","FeedbackRemaining"}){
+                    Check(!HasCjk(Find<Control>(form,name).Text),"en-US control "+name+" has no CJK");
+                }
+                Check(!HasCjk(Find<CheckBox>(form,"IncludeDiagnostics").Text)&&!HasCjk(Find<CheckBox>(form,"IncludeAdaptationEvidence").Text),"en-US checkboxes have no CJK");
+                Find<Button>(form,"SubmitFeedback").PerformClick();Application.DoEvents();
+                Check(!HasCjk(Find<Label>(form,"FeedbackStatus").Text),"en-US short description validation error has no CJK");
+                using(var diag=form.CreateDiagnosticsDialog())Check(!HasCjk(diag.Text),"en-US diagnostics dialog title has no CJK");
+                using(var adapt=form.CreateAdaptationEvidenceDialog(false))Check(!HasCjk(adapt.Text),"en-US adaptation dialog title has no CJK");
+                form.Close();
+            }
+        }finally{
+            Localization.SetLanguage("zh-CN");
+            FeedbackDraft.Clear();
+        }
+    }
     [STAThread] static int Main(string[] args){
         if(args.Length==1&&args[0].StartsWith("--draft-",StringComparison.Ordinal))return DraftChild(args[0].Substring(8));
         Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);NativeDisplay.EnableDpiAwareness();Application.EnableVisualStyles();
@@ -802,6 +926,9 @@ static class FeedbackFormTests {
         Run("adaptation evidence attachment defaults, redaction and budget",AdaptationEvidenceAttachment);
         Run("worker recovery, clock rollback and null guards",WorkerRecoveryClockRollbackAndNullGuards);
         Run("local precheck hints and non-blocking submit",LocalPrecheckNonBlocking);
+        Run("DPAPI draft encryption, legacy upgrade and fail-closed guard",DraftDpapiEncryptionAndLegacyUpgrade);
+        Run("custom relay client pre-redaction",CustomRelayClientPreRedaction);
+        Run("en-US feedback form localization has no CJK leaks",EnglishLocalizationNoCjkLeak);
         Console.WriteLine(checks+" feedback checks, "+failures+" failed groups; no network or real clipboard/browser/configuration");return failures==0?0:1;
     }
 }

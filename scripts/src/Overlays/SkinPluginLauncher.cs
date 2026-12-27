@@ -74,21 +74,21 @@ namespace AtkBatteryTray {
         internal string Status {get;private set;}
         internal void ManualReset() {
             restarts.Clear();healthySince=null;nextAttempt=null;startupGraceUntil=null;backoff=0;
-            armed=true;stopped=false;CircuitOpen=false;Status="看门狗已复位，正在等待插件运行";
+            armed=true;stopped=false;CircuitOpen=false;Status=Localization.T("plugins.watchdog.reset","看门狗已复位，正在等待插件运行");
         }
         internal void NoteLaunch(DateTime launchUtc,double graceSeconds=DefaultStartupGraceSeconds) {
             armed=true;stopped=false;nextAttempt=null;
             if(graceSeconds>0&&!Double.IsNaN(graceSeconds)&&!Double.IsInfinity(graceSeconds)) {
                 double bounded=Math.Min(60.0,graceSeconds);
                 startupGraceUntil=(DateTime.MaxValue-launchUtc).TotalSeconds>=bounded?launchUtc.AddSeconds(bounded):DateTime.MaxValue;
-                Status="桌面插件正在启动…";
+                Status=Localization.T("plugins.watchdog.starting","桌面插件正在启动…");
             } else {
                 startupGraceUntil=null;
             }
         }
         internal void Stop(string reason) {
             stopped=true;armed=false;healthySince=null;nextAttempt=null;startupGraceUntil=null;
-            Status=reason=="user_exit"?"用户已退出桌面插件，自动重启已暂停":"宿主已停止桌面插件，自动重启已暂停";
+            Status=reason=="user_exit"?Localization.T("plugins.watchdog.user_exit","用户已退出桌面插件，自动重启已暂停"):Localization.T("plugins.watchdog.host_exit","宿主已停止桌面插件，自动重启已暂停");
         }
         // The plugin of the previous main app was still closing when autostart looked, so nothing was launched yet.
         internal void ArmAfterHostRestart() {
@@ -105,29 +105,29 @@ namespace AtkBatteryTray {
                 armed=true;nextAttempt=null;startupGraceUntil=null;
                 if(!healthySince.HasValue||(healthySince.Value-now).TotalSeconds>5)healthySince=now;
                 if(now-healthySince.Value>=TimeSpan.FromSeconds(120)){restarts.Clear();backoff=0;CircuitOpen=false;}
-                Status="桌面插件运行正常";return false;
+                Status=Localization.T("plugins.watchdog.running","桌面插件运行正常");return false;
             }
             healthySince=null;
             if(!armed||CircuitOpen)return false;
             if(startupGraceUntil.HasValue) {
                 double remaining=(startupGraceUntil.Value-now).TotalSeconds;
                 if(remaining>0&&remaining<=60.0) {
-                    Status="桌面插件正在启动…";
+                    Status=Localization.T("plugins.watchdog.starting","桌面插件正在启动…");
                     return false;
                 }
                 startupGraceUntil=null;
             }
             if(restarts.Count>=3) {
-                CircuitOpen=true;nextAttempt=null;Status="桌面插件 10 分钟内已自动重启 3 次，已停止自动重启；请点击恢复并重启";return false;
+                CircuitOpen=true;nextAttempt=null;Status=Localization.T("plugins.watchdog.circuit_open","桌面插件 10 分钟内已自动重启 3 次，已停止自动重启；请点击恢复并重启");return false;
             }
             int delay=backoff==0?3:backoff==1?10:30;
             if(!nextAttempt.HasValue||(nextAttempt.Value-now).TotalSeconds>delay+5) {
                 nextAttempt=(DateTime.MaxValue-now).TotalSeconds>=delay?now.AddSeconds(delay):DateTime.MaxValue;
-                Status="桌面插件意外退出，"+delay+" 秒后自动重启";return false;
+                Status=Localization.Format("plugins.watchdog.backoff","桌面插件意外退出，{0} 秒后自动重启",delay);return false;
             }
             if(now<nextAttempt.Value)return false;
             restarts.Enqueue(now);backoff=Math.Min(2,backoff+1);nextAttempt=null;
-            Status="正在自动重启桌面插件（"+restarts.Count+"/3）";return true;
+            Status=Localization.Format("plugins.watchdog.restarting","正在自动重启桌面插件（{0}/3）",restarts.Count);return true;
         }
     }
 
@@ -512,15 +512,15 @@ namespace AtkBatteryTray {
             error = null;
             string path = PluginSettingsPath;
             if (String.IsNullOrWhiteSpace(path)) {
-                error = "未配置插件设置文件路径";
+                error = Localization.T("plugins.err.settings_path_missing", "未配置插件设置文件路径");
                 return false;
             }
             if (!IsLocalAbsolutePath(path)) {
-                error = "拒绝写入非本地绝对路径设置文件";
+                error = Localization.T("plugins.err.settings_non_local", "拒绝写入非本地绝对路径设置文件");
                 return false;
             }
             if (HasReparsePointInPath(path)) {
-                error = "拒绝写入符号链接设置文件";
+                error = Localization.T("plugins.err.settings_symlink", "拒绝写入符号链接设置文件");
                 return false;
             }
             dto.Normalize();
@@ -529,7 +529,7 @@ namespace AtkBatteryTray {
                 string dir = Path.GetDirectoryName(path);
                 if (!String.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
                 if (HasReparsePointInPath(path) || HasReparsePointInPath(tmp)) {
-                    error = "拒绝写入符号链接设置文件";
+                    error = Localization.T("plugins.err.settings_symlink", "拒绝写入符号链接设置文件");
                     return false;
                 }
                 var ser = new DataContractJsonSerializer(typeof(PluginSettingsDto));
@@ -540,7 +540,7 @@ namespace AtkBatteryTray {
                 }
                 using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
                     if (!TryVerifyOpenedLocalHandle(fs.SafeFileHandle)) {
-                        error = "拒绝写入符号链接设置文件";
+                        error = Localization.T("plugins.err.settings_symlink", "拒绝写入符号链接设置文件");
                         return false;
                     }
                     fs.Write(payload, 0, payload.Length);
@@ -550,7 +550,7 @@ namespace AtkBatteryTray {
                 bool replaced = false;
                 for (int attempt = 0; attempt < 3; attempt++) {
                     if (HasReparsePointInPath(path)) {
-                        error = "拒绝写入符号链接设置文件";
+                        error = Localization.T("plugins.err.settings_symlink", "拒绝写入符号链接设置文件");
                         return false;
                     }
                     try {
@@ -568,7 +568,7 @@ namespace AtkBatteryTray {
                 return true;
             } catch (Exception ex) {
                 SafeDiagnostic.Transition("skin_plugin", "save_settings_error:" + ex.GetType().Name);
-                error = "写入插件设置失败：" + ex.Message;
+                error = Localization.Format("plugins.err.settings_write_failed", "写入插件设置失败：{0}", ex.Message);
                 return false;
             } finally {
                 try {
@@ -630,12 +630,12 @@ namespace AtkBatteryTray {
                     }
                 } catch (Exception ex) {
                     SafeDiagnostic.Transition("skin_plugin", "settings_lock_error:" + ex.GetType().Name);
-                    error = "无法获取插件设置写入锁";
+                    error = Localization.T("plugins.err.lock_unavailable", "无法获取插件设置写入锁");
                     return false;
                 }
                 if (!acquired) {
                     SafeDiagnostic.Transition("skin_plugin", "settings_lock_timeout");
-                    error = "插件设置正在被其他进程写入，请稍后重试";
+                    error = Localization.T("plugins.err.lock_busy", "插件设置正在被其他进程写入，请稍后重试");
                     return false;
                 }
                 var dto = ReadSettingsDto();
@@ -788,7 +788,7 @@ namespace AtkBatteryTray {
                 FullPath = path,
                 DisplayName = fallbackName,
                 Category = DefaultCategoryFor(fileName),
-                Tag = isUser ? "自定义皮肤" : "",
+                Tag = isUser ? Localization.T("plugins.tag.custom_skin", "自定义皮肤") : "",
                 Description = "",
                 MinTier = isUser ? "free" : DefaultMinTierFor(fileName),
                 IsUserCustom = isUser
@@ -828,7 +828,7 @@ namespace AtkBatteryTray {
         internal static bool LaunchOrSwitchSkin(string executablePath, string skinFileName, out string error, bool automaticRestart = false) {
             error = null;
             if (!String.IsNullOrEmpty(skinFileName) && !IsSafeSkinFileName(skinFileName)) {
-                error = "非法皮肤文件名";
+                error = Localization.T("plugins.err.bad_skin_name", "非法皮肤文件名");
                 return false;
             }
             string safeSkin = String.IsNullOrEmpty(skinFileName) ? null : CanonicalSkinName(skinFileName);
@@ -848,22 +848,22 @@ namespace AtkBatteryTray {
             if (safeSkin != null && IsRunning()) {
                 string persistErr;
                 if (!UpdateOptions(delegate(SkinPluginOptions o) { o.SkinName = safeSkin; }, out persistErr)) {
-                    error = persistErr ?? "写入皮肤配置失败";
+                    error = persistErr ?? Localization.T("plugins.err.skin_config_write_failed", "写入皮肤配置失败");
                     return false;
                 }
                 SendReload();
                 return true;
             }
             if (String.IsNullOrWhiteSpace(executablePath)) {
-                error = "未找到透明皮肤插件程序（MyFinderSkinWidget.exe）";
+                error = Localization.T("plugins.err.exe_missing", "未找到透明皮肤插件程序（MyFinderSkinWidget.exe）");
                 return false;
             }
             if (!IsLocalAbsolutePath(executablePath) || HasReparsePointInPath(executablePath)) {
-                error = "拒绝启动非本地绝对路径或符号链接插件程序";
+                error = Localization.T("plugins.err.exe_non_local", "拒绝启动非本地绝对路径或符号链接插件程序");
                 return false;
             }
             if (!File.Exists(executablePath)) {
-                error = "未找到透明皮肤插件程序（MyFinderSkinWidget.exe）";
+                error = Localization.T("plugins.err.exe_missing", "未找到透明皮肤插件程序（MyFinderSkinWidget.exe）");
                 return false;
             }
             if (safeSkin != null) {
@@ -893,7 +893,7 @@ namespace AtkBatteryTray {
                 return true;
             } catch (Exception ex) {
                 SafeDiagnostic.Transition("skin_plugin", "launch_failed:" + ex.GetType().Name);
-                error = "启动插件失败：" + ex.Message;
+                error = Localization.Format("plugins.err.launch_failed", "启动插件失败：{0}", ex.Message);
                 return false;
             }
         }
@@ -901,7 +901,7 @@ namespace AtkBatteryTray {
         // Persists the switch, then reloads a running plugin or starts it when a form is being enabled.
         internal static bool SetCompanionEnabled(string executablePath, string id, bool enabled, out string error) {
             if (!CompanionWidgetInfo.IsKnown(id)) {
-                error = "未知的桌面伴生摆件";
+                error = Localization.T("plugins.err.unknown_companion", "未知的桌面伴生摆件");
                 return false;
             }
             if (!UpdateOptions(delegate(SkinPluginOptions o) {

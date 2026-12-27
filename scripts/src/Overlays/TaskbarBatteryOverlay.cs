@@ -961,7 +961,7 @@ namespace AtkBatteryTray {
                 safeMinX = 0;
                 maxAllowedX = 0;
                 y = 0;
-                failure = Fail("non_horizontal_taskbar", "当前任务栏为垂直侧边模式。");
+                failure = Fail("non_horizontal_taskbar", Localization.T("taskbar.status.vertical_mode", "当前任务栏为垂直侧边模式。"));
                 return false;
             }
             return true;
@@ -973,33 +973,33 @@ namespace AtkBatteryTray {
             maxAllowedAxis = 0;
             crossPos = 0;
             if (snap == null || !snap.HasTaskbarWindow) {
-                failure = Fail("no_explorer_taskbar", "未检测到 Windows 任务栏（可能使用第三方 Shell），已自动隐藏。");
+                failure = Fail("no_explorer_taskbar", Localization.T("taskbar.status.no_explorer", "未检测到 Windows 任务栏（可能使用第三方 Shell），已自动隐藏。"));
                 return false;
             }
             if (!snap.TaskbarVisible) {
-                failure = Fail("taskbar_hidden", "当前任务栏不可见，叠加层已自动隐藏。");
+                failure = Fail("taskbar_hidden", Localization.T("taskbar.status.taskbar_hidden", "当前任务栏不可见，叠加层已自动隐藏。"));
                 return false;
             }
             if (snap.AutoHideEnabled && !snap.AutoHideRevealed) {
-                failure = Fail("auto_hide_taskbar", "系统已开启自动隐藏任务栏，任务栏收起时已避让隐藏；鼠标移至边缘滑出任务栏时将自动显示。");
+                failure = Fail("auto_hide_taskbar", Localization.T("taskbar.status.auto_hide", "系统已开启自动隐藏任务栏，任务栏收起时已避让隐藏；鼠标移至边缘滑出任务栏时将自动显示。"));
                 return false;
             }
             bool horizontal = TaskbarEnvironmentProbe.IsHorizontalEdge(snap.TaskbarEdge);
             bool vertical = TaskbarEnvironmentProbe.IsVerticalEdge(snap.TaskbarEdge);
             if (!horizontal && !vertical) {
-                failure = Fail("unsupported_taskbar_edge", "未识别的任务栏停靠边缘，已自动降级隐藏。");
+                failure = Fail("unsupported_taskbar_edge", Localization.T("taskbar.status.unsupported_edge", "未识别的任务栏停靠边缘，已自动降级隐藏。"));
                 return false;
             }
             isVertical = vertical;
             Rectangle bar = snap.TaskbarRect;
             if (vertical) {
                 if (bar.Height < 320 || bar.Width < 40 || bar.Width > 220) {
-                    failure = Fail("invalid_taskbar_bounds", "当前侧边任务栏尺寸异常，已自动隐藏以防止错位。");
+                    failure = Fail("invalid_taskbar_bounds", Localization.T("taskbar.status.invalid_bounds_side", "当前侧边任务栏尺寸异常，已自动隐藏以防止错位。"));
                     return false;
                 }
             } else {
                 if (bar.Width < 320 || bar.Height < 24 || bar.Height > 220) {
-                    failure = Fail("invalid_taskbar_bounds", "当前任务栏尺寸异常，已自动隐藏以防止错位。");
+                    failure = Fail("invalid_taskbar_bounds", Localization.T("taskbar.status.invalid_bounds", "当前任务栏尺寸异常，已自动隐藏以防止错位。"));
                     return false;
                 }
             }
@@ -1010,7 +1010,7 @@ namespace AtkBatteryTray {
                 uncertainFullscreenHides ||
                 snap.TaskbarCoveredByFullscreen ||
                 globalFullscreenState) {
-                failure = Fail("fullscreen_hidden", "检测到全屏应用或游戏，任务栏电量已自动隐藏。");
+                failure = Fail("fullscreen_hidden", Localization.T("taskbar.status.fullscreen_hidden", "检测到全屏应用或游戏，任务栏电量已自动隐藏。"));
                 return false;
             }
 
@@ -1018,7 +1018,7 @@ namespace AtkBatteryTray {
             int h = Math.Max(1, overlayPhysicalSize.Height);
             if (vertical) {
                 if (w > bar.Width) {
-                    failure = Fail("invalid_taskbar_bounds", "侧边任务栏宽度不足以容纳电量条，已自动隐藏。");
+                    failure = Fail("invalid_taskbar_bounds", Localization.T("taskbar.status.side_too_narrow", "侧边任务栏宽度不足以容纳电量条，已自动隐藏。"));
                     return false;
                 }
                 int bottomAnchor = (snap.HasTrayNotifyRect && snap.TrayNotifyRect.Top > bar.Top + 80 && snap.TrayNotifyRect.Top < bar.Bottom)
@@ -1029,13 +1029,13 @@ namespace AtkBatteryTray {
                 safeMinAxis = bar.Top + Math.Max(120, bar.Height / MinLeftGuardRatioDenominator);
                 maxAllowedAxis = bottomAnchor - h;
                 if (maxAllowedAxis < safeMinAxis) {
-                    failure = Fail("insufficient_space", "侧边任务栏通知区上方空间不足，已自动隐藏以避免遮挡图标。");
+                    failure = Fail("insufficient_space", Localization.T("taskbar.status.side_no_space", "侧边任务栏通知区上方空间不足，已自动隐藏以避免遮挡图标。"));
                     return false;
                 }
                 crossPos = bar.Left + (bar.Width - w) / 2;
             } else {
                 if (h > bar.Height) {
-                    failure = Fail("invalid_taskbar_bounds", "任务栏高度不足以容纳电量条，已自动隐藏。");
+                    failure = Fail("invalid_taskbar_bounds", Localization.T("taskbar.status.bar_too_short", "任务栏高度不足以容纳电量条，已自动隐藏。"));
                     return false;
                 }
                 int rightAnchor = (snap.HasTrayNotifyRect && snap.TrayNotifyRect.Left > bar.Left + 80 && snap.TrayNotifyRect.Left < bar.Right)
@@ -1055,7 +1055,7 @@ namespace AtkBatteryTray {
                     safeMinAxis = leftAnchor;
                     maxAllowedAxis = rightGuard - w;
                     if (maxAllowedAxis < safeMinAxis) {
-                        failure = Fail("insufficient_space", "任务栏左侧可用空间不足，已自动隐藏以避免遮挡居中图标。");
+                        failure = Fail("insufficient_space", Localization.T("taskbar.status.left_no_space", "任务栏左侧可用空间不足，已自动隐藏以避免遮挡居中图标。"));
                         return false;
                     }
                 } else {
@@ -1065,7 +1065,7 @@ namespace AtkBatteryTray {
                     }
                     maxAllowedAxis = rightAnchor - w;
                     if (maxAllowedAxis < safeMinAxis) {
-                        failure = Fail("insufficient_space", "任务栏通知区左侧空间不足，已自动隐藏以避免遮挡图标。");
+                        failure = Fail("insufficient_space", Localization.T("taskbar.status.notify_left_no_space", "任务栏通知区左侧空间不足，已自动隐藏以避免遮挡图标。"));
                         return false;
                     }
                 }
@@ -1120,33 +1120,33 @@ namespace AtkBatteryTray {
                 }
                 if (dockLeft ? pos > maxAllowedAxis : pos < safeMinAxis) {
                     return Fail("plugin_conflict", isVertical
-                        ? "检测到侧边任务栏其他插件占用空间且上方余量不足，已自动避让隐藏。"
+                        ? Localization.T("taskbar.status.conflict_side", "检测到侧边任务栏其他插件占用空间且上方余量不足，已自动避让隐藏。")
                         : (dockLeft
-                            ? "检测到任务栏左侧其他插件占用空间且右侧余量不足，已自动避让隐藏。"
-                            : "检测到任务栏其他插件占用空间且左侧余量不足，已自动避让隐藏。"));
+                            ? Localization.T("taskbar.status.conflict_left", "检测到任务栏左侧其他插件占用空间且右侧余量不足，已自动避让隐藏。")
+                            : Localization.T("taskbar.status.conflict_right", "检测到任务栏其他插件占用空间且左侧余量不足，已自动避让隐藏。")));
                 }
             }
 
-            string edgeText = snap.TaskbarEdge == TaskbarEnvironmentProbe.EdgeTop ? "顶部"
-                : snap.TaskbarEdge == TaskbarEnvironmentProbe.EdgeLeft ? "左侧"
-                : snap.TaskbarEdge == TaskbarEnvironmentProbe.EdgeRight ? "右侧"
-                : "底部";
-            string anchorText = isVertical ? "通知区上方" : (dockLeft ? "左侧边缘" : "通知区左侧");
+            string edgeText = snap.TaskbarEdge == TaskbarEnvironmentProbe.EdgeTop ? Localization.T("taskbar.edge.top", "顶部")
+                : snap.TaskbarEdge == TaskbarEnvironmentProbe.EdgeLeft ? Localization.T("taskbar.edge.left", "左侧")
+                : snap.TaskbarEdge == TaskbarEnvironmentProbe.EdgeRight ? Localization.T("taskbar.edge.right", "右侧")
+                : Localization.T("taskbar.edge.bottom", "底部");
+            string anchorText = isVertical ? Localization.T("taskbar.anchor.above_notify", "通知区上方") : (dockLeft ? Localization.T("taskbar.anchor.left_edge", "左侧边缘") : Localization.T("taskbar.anchor.left_of_notify", "通知区左侧"));
             string statusCode = (avoided || fallbackLeftToRight) ? "ready_avoided" : "ready";
             string statusMessage;
             if (fallbackLeftToRight) {
                 statusMessage = avoided
-                    ? "运行正常 · 当前任务栏为左对齐，已自动改在通知区左侧并避让其他插件"
-                    : "运行正常 · 当前任务栏为左对齐，已自动改在通知区左侧显示（任务栏左侧仅居中对齐适用）";
+                    ? Localization.T("taskbar.status.ready_left_fallback_avoided", "运行正常 · 当前任务栏为左对齐，已自动改在通知区左侧并避让其他插件")
+                    : Localization.T("taskbar.status.ready_left_fallback", "运行正常 · 当前任务栏为左对齐，已自动改在通知区左侧显示（任务栏左侧仅居中对齐适用）");
             } else if (snap.IsThirdPartyTaskbar) {
-                string screenLabel = snap.IsSecondaryTaskbar ? "副屏" : "主屏";
+                string screenLabel = snap.IsSecondaryTaskbar ? Localization.T("taskbar.screen.secondary", "副屏") : Localization.T("taskbar.screen.primary", "主屏");
                 statusMessage = avoided
-                    ? "运行正常 · 已适配" + screenLabel + "第三方" + edgeText + "任务栏并避让其他插件"
-                    : "运行正常 · 已适配" + screenLabel + "第三方" + edgeText + "任务栏（独立无焦点层）";
+                    ? Localization.Format("taskbar.status.ready_third_party_avoided", "运行正常 · 已适配{0}第三方{1}任务栏并避让其他插件", screenLabel, edgeText)
+                    : Localization.Format("taskbar.status.ready_third_party", "运行正常 · 已适配{0}第三方{1}任务栏（独立无焦点层）", screenLabel, edgeText);
             } else {
                 statusMessage = avoided
-                    ? "运行正常 · 已自动避让" + edgeText + "任务栏其他插件"
-                    : "运行正常 · 已贴合在主屏" + edgeText + "任务栏" + anchorText + "（独立无焦点层）";
+                    ? Localization.Format("taskbar.status.ready_avoided", "运行正常 · 已自动避让{0}任务栏其他插件", edgeText)
+                    : Localization.Format("taskbar.status.ready", "运行正常 · 已贴合在主屏{0}任务栏{1}（独立无焦点层）", edgeText, anchorText);
             }
             return new TaskbarOverlayPlacement {
                 CanDisplay = true,
@@ -1218,7 +1218,7 @@ namespace AtkBatteryTray {
                 var placement = Evaluate(snap, physicalSize, offsetX, dockSide);
                 if (placement.CanDisplay) {
                     if (allItems != null && fittedItems.Count < allItems.Count) {
-                        placement.StatusMessage = (placement.StatusMessage ?? "") + "（任务栏空间有限，已自动展示前 " + fittedItems.Count + " / " + allItems.Count + " 台）";
+                        placement.StatusMessage = (placement.StatusMessage ?? "") + Localization.Format("taskbar.status.trimmed_suffix", "（任务栏空间有限，已自动展示前 {0} / {1} 台）", fittedItems.Count, allItems.Count);
                     }
                     placement.EffectiveLayoutMode = layoutMode ?? "standard";
                     return placement;
@@ -1319,7 +1319,7 @@ namespace AtkBatteryTray {
                     effectiveStyle = normStyle;
                     crowdTier = TaskbarCrowdTier.StackedNarrow;
                     exact1.StatusCode = "ready_crowded_stacked";
-                    exact1.StatusMessage = "任务栏较拥挤 · 已自动退避为上下窄版（空间空出后自动恢复）";
+                    exact1.StatusMessage = Localization.T("taskbar.status.crowded_stacked", "任务栏较拥挤 · 已自动退避为上下窄版（空间空出后自动恢复）");
                     exact1.CrowdTier = crowdTier;
                     exact1.EffectiveLayoutMode = effectiveLayoutMode;
                     exact1.EffectiveStyle = effectiveStyle;
@@ -1346,7 +1346,7 @@ namespace AtkBatteryTray {
                         effectiveStyle = "ring";
                         crowdTier = TaskbarCrowdTier.RingCompact;
                         exact2.StatusCode = "ready_crowded_compact";
-                        exact2.StatusMessage = "任务栏拥挤 · 已自动退避为极简微环" + (ringItems.Count < fullItems.Count ? "（显示前 " + ringItems.Count + " / " + fullItems.Count + " 台）" : "");
+                        exact2.StatusMessage = Localization.T("taskbar.status.crowded_compact", "任务栏拥挤 · 已自动退避为极简微环") + (ringItems.Count < fullItems.Count ? Localization.Format("taskbar.status.crowded_compact_trimmed", "（显示前 {0} / {1} 台）", ringItems.Count, fullItems.Count) : "");
                         exact2.CrowdTier = crowdTier;
                         exact2.EffectiveLayoutMode = effectiveLayoutMode;
                         exact2.EffectiveStyle = effectiveStyle;
@@ -1367,7 +1367,7 @@ namespace AtkBatteryTray {
             return new TaskbarOverlayPlacement {
                 CanDisplay = false,
                 StatusCode = "crowded_hidden",
-                StatusMessage = "任务栏应用图标较拥挤，电量浮层已自动隐藏并回落托盘通知区图标（空间空出后自动恢复）。",
+                StatusMessage = Localization.T("taskbar.status.crowded_hidden", "任务栏应用图标较拥挤，电量浮层已自动隐藏并回落托盘通知区图标（空间空出后自动恢复）。"),
                 PhysicalLocation = Point.Empty,
                 CrowdTier = TaskbarCrowdTier.HiddenTrayFallback,
                 EffectiveLayoutMode = normLayout,
@@ -1459,7 +1459,7 @@ namespace AtkBatteryTray {
                 foreach (var cached in cachedList) {
                     if (cached == null || String.IsNullOrEmpty(cached.Id) || !cached.Percent.HasValue) continue;
                     string targetId = cached.Id;
-                    string displayName = !String.IsNullOrWhiteSpace(cached.Name) ? cached.Name : "无线设备";
+                    string displayName = !String.IsNullOrWhiteSpace(cached.Name) ? cached.Name : Localization.T("taskbar.renderer.wireless_device", "无线设备");
                     string alias;
                     DeviceMergePair mergedPair;
                     if (pairPrimaryBySecondary.TryGetValue(cached.Id, out mergedPair)) {
@@ -1540,7 +1540,7 @@ namespace AtkBatteryTray {
                 if (bv != null && bv.Approximate && !bv.ExternalChargeSpike && warnThresh < 34) warnThresh = 34;
                 list.Add(new Item {
                     Id = card.Id,
-                    Name = card.Name ?? "设备",
+                    Name = card.Name ?? Localization.T("taskbar.renderer.device", "设备"),
                     Kind = card.Kind ?? "device",
                     Percent = bv != null ? bv.Percent : (int?)null,
                     Fresh = fresh,
@@ -1589,7 +1589,7 @@ namespace AtkBatteryTray {
             if (showNet && SystemMonitorSampler.NetworkAvailable) {
                 list.Add(new Item {
                     Id = "monitor_net",
-                    Name = "网速",
+                    Name = Localization.T("taskbar.renderer.net_speed", "网速"),
                     Kind = "monitor",
                     ValueText = "↓" + SystemMonitorSampler.FormatRate(SystemMonitorSampler.NetworkDownBytesPerSecond)
                         + "\n↑" + SystemMonitorSampler.FormatRate(SystemMonitorSampler.NetworkUpBytesPerSecond),
@@ -1600,7 +1600,7 @@ namespace AtkBatteryTray {
             if (showDisk && SystemMonitorSampler.DiskAvailable) {
                 list.Add(new Item {
                     Id = "monitor_disk_read",
-                    Name = "硬盘读",
+                    Name = Localization.T("taskbar.renderer.disk_read", "硬盘读"),
                     Kind = "monitor",
                     ValueText = SystemMonitorSampler.FormatRate(SystemMonitorSampler.DiskReadBytesPerSecond),
                     IsMonitor = true,
@@ -1830,7 +1830,7 @@ namespace AtkBatteryTray {
 
             if (items == null || items.Count == 0) {
                 Color emptyFg = hasCustomFg ? MicroAnimationEngine.WithAlpha(customFg, 0.72f) : flatPal.Muted;
-                CompactRenderer.DrawLabel(g, vertical ? "—" : "外设 —", new RectangleF(4, 0, size.Width - 8, size.Height), vertical ? 11f : 11.5f, false, emptyFg, StringAlignment.Center);
+                CompactRenderer.DrawLabel(g, vertical ? "—" : Localization.T("taskbar.renderer.empty", "外设 —"), new RectangleF(4, 0, size.Width - 8, size.Height), vertical ? 11f : 11.5f, false, emptyFg, StringAlignment.Center);
                 return;
             }
 
@@ -1886,7 +1886,7 @@ namespace AtkBatteryTray {
                         : (showDimmedPercent ? MicroAnimationEngine.WithAlpha(flatPal.Muted, effectiveDark ? 0.48f : 0.42f) : dualBarCol);
                     float gaugePct = (it.Fresh || showDimmedPercent) && it.Percent.HasValue ? Math.Max(0, Math.Min(100, it.Percent.Value)) : 0f;
                     string pct = !it.Fresh
-                        ? (showDimmedPercent ? (ultraNarrow ? it.Percent.Value.ToString() : (it.Percent.Value + "%")) : (ultraNarrow ? "—" : "休眠"))
+                        ? (showDimmedPercent ? (ultraNarrow ? it.Percent.Value.ToString() : (it.Percent.Value + "%")) : (ultraNarrow ? "—" : Localization.T("taskbar.renderer.sleeping", "休眠")))
                         : (it.Percent.HasValue ? ((ultraNarrow && it.Percent.Value >= 100) ? "100" : (ultraNarrow ? it.Percent.Value.ToString() : (it.Percent.Value + "%"))) : "--");
 
                     if (verticalStyle == "ring" && !showIcons) {
@@ -2020,7 +2020,7 @@ namespace AtkBatteryTray {
                     textW = itemW - 21f;
                 }
 
-                string pct = !it.Fresh ? (showDimmedPercent ? (it.Percent.Value + "%") : "休眠") : (it.Percent.HasValue ? (it.Percent.Value + "%") : "--");
+                string pct = !it.Fresh ? (showDimmedPercent ? (it.Percent.Value + "%") : Localization.T("taskbar.renderer.sleeping", "休眠")) : (it.Percent.HasValue ? (it.Percent.Value + "%") : "--");
                 float itemFont = (!it.Fresh && !showDimmedPercent) ? 10.5f : (charging && pct.Length >= 4 ? 10.4f : 11.5f);
                 if (charging) {
                     float boltSize = 8.5f;
@@ -2270,7 +2270,7 @@ namespace AtkBatteryTray {
         readonly ContextMenuStrip contextMenu = new ContextMenuStrip();
 
         List<TaskbarOverlayRenderer.Item> items = new List<TaskbarOverlayRenderer.Item>();
-        TaskbarOverlayPlacement lastPlacement = new TaskbarOverlayPlacement { CanDisplay = false, StatusCode = "disabled", StatusMessage = "任务栏电量未启用" };
+        TaskbarOverlayPlacement lastPlacement = new TaskbarOverlayPlacement { CanDisplay = false, StatusCode = "disabled", StatusMessage = Localization.T("taskbar.status.disabled_initial", "任务栏电量未启用") };
         TaskbarCrowdTier lastCrowdTier = TaskbarCrowdTier.Normal;
         string lastEffectiveLayoutMode = "standard";
         string lastEffectiveStyle = "native";
@@ -2319,7 +2319,7 @@ namespace AtkBatteryTray {
             StartPosition = FormStartPosition.Manual;
             AutoScaleMode = AutoScaleMode.None;
             TopMost = true;
-            Text = "MyFinder 任务栏电量";
+            Text = Localization.T("taskbar.overlay.window_title", "MyFinder 任务栏电量");
             AccessibleName = Text;
             Cursor = NativeCursors.Hand;
 
@@ -3140,14 +3140,14 @@ namespace AtkBatteryTray {
                     UpdatePlacement(new TaskbarOverlayPlacement {
                         CanDisplay = false,
                         StatusCode = "zorder_occluded",
-                        StatusMessage = "任务栏浮层多次被系统任务栏遮挡，已自动恢复托盘图标；可在「诊断与反馈」点击「重建浮层」重试。"
+                        StatusMessage = Localization.T("taskbar.status.zorder_occluded", "任务栏浮层多次被系统任务栏遮挡，已自动恢复托盘图标；可在「诊断与反馈」点击「重建浮层」重试。")
                     });
                 } else {
                     lastCommitError = recoveryPolicy.LastWin32Error;
                     UpdatePlacement(new TaskbarOverlayPlacement {
                         CanDisplay = false,
                         StatusCode = "commit_failed",
-                        StatusMessage = "任务栏浮层像素提交失败（Win32 错误 " + lastCommitError + "），已自动恢复托盘图标；可在「诊断与反馈」点击「重建浮层」重试。"
+                        StatusMessage = Localization.Format("taskbar.status.commit_failed", "任务栏浮层像素提交失败（Win32 错误 {0}），已自动恢复托盘图标；可在「诊断与反馈」点击「重建浮层」重试。", lastCommitError)
                     });
                 }
                 return;
@@ -3161,7 +3161,7 @@ namespace AtkBatteryTray {
                 UpdatePlacement(new TaskbarOverlayPlacement {
                     CanDisplay = false,
                     StatusCode = "dwm_cloaked",
-                    StatusMessage = "任务栏浮层当前被系统桌面合成器隐藏（Cloaked），已自动恢复托盘图标并等待恢复。"
+                    StatusMessage = Localization.T("taskbar.status.dwm_cloaked", "任务栏浮层当前被系统桌面合成器隐藏（Cloaked），已自动恢复托盘图标并等待恢复。")
                 });
                 return;
             }
@@ -3240,7 +3240,7 @@ namespace AtkBatteryTray {
                     UpdatePlacement(new TaskbarOverlayPlacement {
                         CanDisplay = false,
                         StatusCode = "zorder_occluded",
-                        StatusMessage = "任务栏浮层多次被系统任务栏遮挡，已自动恢复托盘图标；可在「诊断与反馈」点击「重建浮层」重试。"
+                        StatusMessage = Localization.T("taskbar.status.zorder_occluded", "任务栏浮层多次被系统任务栏遮挡，已自动恢复托盘图标；可在「诊断与反馈」点击「重建浮层」重试。")
                     });
                     return;
                 }
@@ -3367,7 +3367,7 @@ namespace AtkBatteryTray {
                 UpdatePlacement(new TaskbarOverlayPlacement {
                     CanDisplay = false,
                     StatusCode = "commit_failed",
-                    StatusMessage = "任务栏浮层像素提交失败（Win32 错误 " + commitErr + "），已自动恢复托盘图标；可在「诊断与反馈」点击「重建浮层」重试。"
+                    StatusMessage = Localization.Format("taskbar.status.commit_failed", "任务栏浮层像素提交失败（Win32 错误 {0}），已自动恢复托盘图标；可在「诊断与反馈」点击「重建浮层」重试。", commitErr)
                 });
                 return;
             }
@@ -3399,7 +3399,7 @@ namespace AtkBatteryTray {
                     UpdatePlacement(new TaskbarOverlayPlacement {
                         CanDisplay = false,
                         StatusCode = "commit_failed",
-                        StatusMessage = "任务栏浮层像素提交失败（Win32 错误 " + retryErr + "），已自动恢复托盘图标；可在「诊断与反馈」点击「重建浮层」重试。"
+                        StatusMessage = Localization.Format("taskbar.status.commit_failed", "任务栏浮层像素提交失败（Win32 错误 {0}），已自动恢复托盘图标；可在「诊断与反馈」点击「重建浮层」重试。", retryErr)
                     });
                     return;
                 }
@@ -3494,25 +3494,25 @@ namespace AtkBatteryTray {
 
         internal string StatusMessage {
             get {
-                if (disposed || form == null || form.IsDisposed) return "默认关闭 · 开启后在主屏任务栏通知区旁以独立无焦点浮层显示（支持底部/顶部/左/右侧）";
-                return form.LastPlacement != null ? form.LastPlacement.StatusMessage : "初始化中";
+                if (disposed || form == null || form.IsDisposed) return Localization.T("taskbar.status.default_off", "默认关闭 · 开启后在主屏任务栏通知区旁以独立无焦点浮层显示（支持底部/顶部/左/右侧）");
+                return form.LastPlacement != null ? form.LastPlacement.StatusMessage : Localization.T("taskbar.status.initializing", "初始化中");
             }
         }
 
         internal string ShortStatusLabel {
             get {
                 string code = StatusCode;
-                if (code == "disabled") return "未开启";
-                if (code == "ready") return "正常绘制";
-                if (code == "ready_avoided") return "正常绘制（已避让）";
-                if (code == "ready_crowded_stacked") return "拥挤退避（上下窄版）";
-                if (code == "ready_crowded_compact") return "拥挤退避（极简微环）";
-                if (code == "crowded_hidden") return "拥挤隐藏（已回落托盘）";
-                if (code == "fullscreen_hidden") return "全屏自动隐藏";
-                if (code == "commit_failed") return "像素提交失败";
-                if (code == "zorder_occluded") return "被任务栏遮挡";
-                if (code == "dwm_cloaked") return "被系统合成隐藏";
-                return "已自动降级";
+                if (code == "disabled") return Localization.T("taskbar.short.disabled", "未开启");
+                if (code == "ready") return Localization.T("taskbar.short.ready", "正常绘制");
+                if (code == "ready_avoided") return Localization.T("taskbar.short.ready_avoided", "正常绘制（已避让）");
+                if (code == "ready_crowded_stacked") return Localization.T("taskbar.short.crowded_stacked", "拥挤退避（上下窄版）");
+                if (code == "ready_crowded_compact") return Localization.T("taskbar.short.crowded_compact", "拥挤退避（极简微环）");
+                if (code == "crowded_hidden") return Localization.T("taskbar.short.crowded_hidden", "拥挤隐藏（已回落托盘）");
+                if (code == "fullscreen_hidden") return Localization.T("taskbar.short.fullscreen_hidden", "全屏自动隐藏");
+                if (code == "commit_failed") return Localization.T("taskbar.short.commit_failed", "像素提交失败");
+                if (code == "zorder_occluded") return Localization.T("taskbar.short.zorder_occluded", "被任务栏遮挡");
+                if (code == "dwm_cloaked") return Localization.T("taskbar.short.dwm_cloaked", "被系统合成隐藏");
+                return Localization.T("taskbar.short.degraded", "已自动降级");
             }
         }
 
@@ -3546,16 +3546,16 @@ namespace AtkBatteryTray {
             get {
                 var cfg = DeviceSettings.Current.TaskbarOverlay;
                 bool enabled = cfg != null && cfg.Enabled;
-                if (!enabled && StatusCode == "disabled") return "未启用";
+                if (!enabled && StatusCode == "disabled") return Localization.T("taskbar.diag.not_enabled", "未启用");
                 var sb = new System.Text.StringBuilder();
-                sb.Append(enabled ? "已启用" : "已关闭")
-                  .Append(" | 状态=").Append(StatusCode)
-                  .Append(" | 可见=").Append(ActiveForm != null && ActiveForm.OverlayVisible ? "是" : "否");
+                sb.Append(enabled ? Localization.T("taskbar.diag.enabled", "已启用") : Localization.T("taskbar.diag.disabled", "已关闭"))
+                  .Append(" | ").Append(Localization.T("taskbar.diag.state_prefix", "状态=")).Append(StatusCode)
+                  .Append(" | ").Append(Localization.T("taskbar.diag.visible_prefix", "可见=")).Append(ActiveForm != null && ActiveForm.OverlayVisible ? Localization.T("taskbar.diag.yes", "是") : Localization.T("taskbar.diag.no", "否"));
                 if (ActiveForm != null && ActiveForm.LastCommitError != 0) {
-                    sb.Append(" | Win32错误=").Append(ActiveForm.LastCommitError);
+                    sb.Append(" | ").Append(Localization.T("taskbar.diag.win32_error_prefix", "Win32错误=")).Append(ActiveForm.LastCommitError);
                 }
                 if (recreateCount > 0) {
-                    sb.Append(" | 重建=").Append(recreateCount);
+                    sb.Append(" | ").Append(Localization.T("taskbar.diag.recreate_prefix", "重建=")).Append(recreateCount);
                     if (!String.IsNullOrEmpty(lastRecoveryReason)) sb.Append("(").Append(lastRecoveryReason).Append(")");
                 }
                 sb.Append(" | ").Append(StatusMessage);

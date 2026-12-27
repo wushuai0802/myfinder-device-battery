@@ -31,7 +31,7 @@ MIN_CARD_MATCHER_BRAND_ALIASES = 149
 # Ratchet ceiling for user-visible hardcoded CJK string literals in scripts/src/**/*.cs (lower over time).
 # Excluded: Localization.T/Format fallbacks, diagnostics/logs/exceptions, search aliases/keywords,
 # string comparisons/regex/protocol markers and lines tagged with `hygiene:allow-cjk`.
-MAX_UI_CJK_LITERALS = 2912
+MAX_UI_CJK_LITERALS = 2647
 CJK_ALLOW_MARKER = "hygiene:allow-cjk"
 CS_UI_LITERAL_EXCLUDED_FILES = frozenset({"Localization.cs", "Localization.Generated.cs", "Probe.cs", "Tests.cs", "AssemblyInfo.cs"})
 SKIN_SCHEMA_FILE = "skin.schema.json"

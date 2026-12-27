@@ -7,6 +7,7 @@ using System.IO;
 using System.Net;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -56,24 +57,26 @@ namespace AtkBattery {
     }
     internal static class FeedbackInput {
         static readonly string[] categories={"device","battery","ui","other"};
-        static readonly string[] labels={"设备不识别","电量或 DPI 不对","界面或操作","其他"};
+        static readonly string[] categoryKeys={"feedback.category.device","feedback.category.battery","feedback.category.ui","feedback.category.other"};
+        static readonly string[] labels={"设备不识别","电量或 DPI 不对","界面或操作","其他"}; // hygiene:allow-cjk
         internal static string CategoryAt(int index){return categories[index];}
-        internal static string CategoryLabel(string category){int index=Array.IndexOf(categories,category);if(index<0)throw new ArgumentException("Invalid feedback category.");return labels[index];}
+        internal static string CategoryLabel(string category){int index=Array.IndexOf(categories,category);if(index<0)throw new ArgumentException("Invalid feedback category.");return AtkBatteryTray.Localization.T(categoryKeys[index],labels[index]);}
         internal static string DefaultCategory(bool deviceMissing){return deviceMissing?"device":"other";}
         internal static bool Valid(string category,string description){int length=(description??"").Trim().Length;return Array.IndexOf(categories,category)>=0&&length>=5&&length<=2000;}
-        internal const string ComparisonQuestion = "MyFinder 显示的电量和官方软件一致吗？";
+        internal const string ComparisonQuestion = "MyFinder 显示的电量和官方软件一致吗？"; // hygiene:allow-cjk
+        internal static string ComparisonQuestionText { get { return AtkBatteryTray.Localization.T("feedback.comparison.question", ComparisonQuestion); } }
         internal static string WithComparison(string description, int choice, int difference) {
             string answer;
             switch (choice) {
-                case 1: answer = "一致"; break;
+                case 1: answer = AtkBatteryTray.Localization.T("feedback.comparison.agree", "一致"); break;
                 case 2:
                     if (difference < 1 || difference > 100) return description;
-                    answer = "相差 " + difference.ToString(CultureInfo.InvariantCulture) + "%";
+                    answer = AtkBatteryTray.Localization.Format("feedback.comparison.diff_fmt", "相差 {0}%", difference.ToString(CultureInfo.InvariantCulture));
                     break;
-                case 3: answer = "官方读不到"; break;
+                case 3: answer = AtkBatteryTray.Localization.T("feedback.comparison.unavailable", "官方读不到"); break;
                 default: return description;
             }
-            return (description??"").TrimEnd() + "\r\n" + ComparisonQuestion + answer;
+            return (description??"").TrimEnd() + "\r\n" + ComparisonQuestionText + answer;
         }
         internal static string Prefix(string text,int length){if(String.IsNullOrEmpty(text)||length<=0)return "";if(length>=text.Length)return text;if(Char.IsHighSurrogate(text[length-1]))length--;return text.Substring(0,length);}
     }
@@ -86,7 +89,7 @@ namespace AtkBattery {
         [DataMember(Name="replyKey",EmitDefaultValue=false)] public string ReplyKey;
         [DataMember(Name="images",EmitDefaultValue=false)] public FeedbackImageDto[] Images;
         internal static string LimitDiagnostics(string diagnostics){
-            const string marker="[已截断]";
+            string marker=AtkBatteryTray.Localization.T("feedback.diagnostics.truncated_marker","[已截断]");
             return diagnostics!=null&&diagnostics.Length>20000?FeedbackInput.Prefix(diagnostics,20000-marker.Length)+marker:diagnostics;
         }
         internal static FeedbackImageDto[] ToDtos(IList<FeedbackImageAttachment> images){
@@ -100,12 +103,24 @@ namespace AtkBattery {
             return dtos;
         }
         internal static byte[] Create(string category,string description,string diagnostics,string replyKey=null){
-            return Create(category,description,diagnostics,replyKey,null);
+            return Create(category,description,diagnostics,replyKey,null,false);
         }
         internal static byte[] Create(string category,string description,string diagnostics,string replyKey,IList<FeedbackImageAttachment> images){
+            return Create(category,description,diagnostics,replyKey,images,false);
+        }
+        internal static byte[] CreateForRelay(string relayAddress,string category,string description,string diagnostics,string replyKey=null,IList<FeedbackImageAttachment> images=null){
+            return Create(category,description,diagnostics,replyKey,images,!FeedbackRelay.IsShippedRelay(relayAddress));
+        }
+        internal static byte[] Create(string category,string description,string diagnostics,string replyKey,IList<FeedbackImageAttachment> images,bool redactSensitiveTokens){
             if(!FeedbackInput.Valid(category,description))throw new ArgumentException("Invalid feedback input.");
             if(replyKey!=null&&!FeedbackProtocol.ValidKey(replyKey))throw new ArgumentException("Invalid feedback key.");
-            var payload=new FeedbackPayload {Schema=replyKey==null?1:2,ReplyKey=replyKey,Category=category,Description=description.Trim(),Diagnostics=LimitDiagnostics(diagnostics),AppVersion=AppRuntime.Version,Images=ToDtos(images)};
+            string safeDesc=description.Trim();
+            string safeDiag=diagnostics;
+            if(redactSensitiveTokens){
+                safeDesc=FeedbackInput.Prefix(AdaptationEvidence.RedactSensitiveTokens(safeDesc),2000);
+                if(safeDiag!=null)safeDiag=AdaptationEvidence.RedactSensitiveTokens(safeDiag);
+            }
+            var payload=new FeedbackPayload {Schema=replyKey==null?1:2,ReplyKey=replyKey,Category=category,Description=safeDesc,Diagnostics=LimitDiagnostics(safeDiag),AppVersion=AppRuntime.Version,Images=ToDtos(images)};
             using(var stream=new MemoryStream()){new DataContractJsonSerializer(typeof(FeedbackPayload)).WriteObject(stream,payload);return stream.ToArray();}
         }
     }
@@ -225,7 +240,7 @@ namespace AtkBattery {
                     // A legacy custom relay may explicitly reject schema 2 before creating anything.
                     int attempts=production||hasImages?1:2;
                     for(int attempt=0;attempt<attempts;attempt++){
-                        var payload=FeedbackPayload.Create(category,description,diagnostics,attempt==0?key:null,images);
+                        var payload=FeedbackPayload.Create(category,description,diagnostics,attempt==0?key:null,images,!production);
                         cancel.ThrowIfCancellationRequested();
                         mayHaveCreated=true;
                         using(var response=FeedbackRelay.PostWithFailover(relay,subPath,hasImages,payload,http,cancel)){
@@ -290,10 +305,10 @@ namespace AtkBattery {
         readonly bool requiresAccount;
         internal FeedbackBrowserSubmission(string text,string url,bool requiresGitHubAccount=true){Text=text;Url=url;requiresAccount=requiresGitHubAccount;}
         internal string Open(Action<string> copy,Action<string> open){
-            string review=requiresAccount?"提交前可检查内容；提交需要 GitHub 账号。":"提交前可检查内容；网页端免 GitHub 账号。";bool copied=false;
+            string review=requiresAccount?AtkBatteryTray.Localization.T("feedback.browser.review_github","提交前可检查内容；提交需要 GitHub 账号。"):AtkBatteryTray.Localization.T("feedback.browser.review_web","提交前可检查内容；网页端免 GitHub 账号。");bool copied=false;
             try{copy(Text);copied=true;}catch(Exception ex){SafeDiagnostic.Transition("feedback_form","copy_text:"+ex.GetType().Name);}
-            try{open(Url);return (copied?"完整报告已复制。":"剪贴板不可用，请检查浏览器预填内容。")+review;}
-            catch(Exception ex){SafeDiagnostic.Transition("feedback_form","open_browser:"+ex.GetType().Name);return (copied?"无法打开浏览器，完整报告已复制。":"无法打开浏览器或复制报告，请稍后重试。")+review;}
+            try{open(Url);return (copied?AtkBatteryTray.Localization.T("feedback.browser.copied_prefix","完整报告已复制。"):AtkBatteryTray.Localization.T("feedback.browser.copy_failed_prefix","剪贴板不可用，请检查浏览器预填内容。"))+review;}
+            catch(Exception ex){SafeDiagnostic.Transition("feedback_form","open_browser:"+ex.GetType().Name);return (copied?AtkBatteryTray.Localization.T("feedback.browser.open_failed_copied","无法打开浏览器，完整报告已复制。"):AtkBatteryTray.Localization.T("feedback.browser.open_failed_both","无法打开浏览器或复制报告，请稍后重试。"))+review;}
         }
     }
 }
@@ -306,12 +321,38 @@ namespace AtkBatteryTray {
         internal static int ComparisonChoice, ComparisonDifference;
         static List<FeedbackImageAttachment> images;
         const int MaxDraftBytes = 3 * 1024 * 1024;
+        static readonly byte[] DraftDpapiEntropy = Encoding.UTF8.GetBytes("MyFinderDeviceBattery/feedback-draft-v1");
+        static readonly byte[] DraftDpapiHeader = Encoding.ASCII.GetBytes("MFDRFT1\0");
+        internal static Func<byte[], byte[]> DpapiProtectOverride;
+        internal static Func<byte[], byte[]> DpapiUnprotectOverride;
         [DataContract]
         sealed class DiskDraft {
             [DataMember] public string Category,Description,EntryCategory;
             [DataMember] public bool Diagnostics,AdaptationEvidence,AdaptationEvidenceTouched;
             [DataMember] public int ComparisonChoice,ComparisonDifference;
             [DataMember] public List<FeedbackImageDto> Images;
+        }
+        internal static bool HasDpapiHeader(byte[] raw) {
+            if(raw==null||raw.Length<=DraftDpapiHeader.Length)return false;
+            for(int i=0;i<DraftDpapiHeader.Length;i++)if(raw[i]!=DraftDpapiHeader[i])return false;
+            return true;
+        }
+        static bool LooksLikePlaintextJson(byte[] raw) {
+            if(raw==null||raw.Length==0)return false;
+            int i=0;
+            if(raw.Length>=3&&raw[0]==0xEF&&raw[1]==0xBB&&raw[2]==0xBF)i=3;
+            while(i<raw.Length&&(raw[i]==' '||raw[i]=='\t'||raw[i]=='\r'||raw[i]=='\n'))i++;
+            return i<raw.Length&&raw[i]=='{';
+        }
+        static byte[] ProtectBytes(byte[] plain) {
+            return DpapiProtectOverride!=null
+                ?DpapiProtectOverride(plain)
+                :ProtectedData.Protect(plain,DraftDpapiEntropy,DataProtectionScope.CurrentUser);
+        }
+        static byte[] UnprotectBytes(byte[] cipher) {
+            return DpapiUnprotectOverride!=null
+                ?DpapiUnprotectOverride(cipher)
+                :ProtectedData.Unprotect(cipher,DraftDpapiEntropy,DataProtectionScope.CurrentUser);
         }
         internal static string DraftPath {
             get {
@@ -354,7 +395,19 @@ namespace AtkBatteryTray {
                     if(IsReparseOrDirectory(fullPath))throw new InvalidDataException("draft_reparse");
                     raw=buffer.ToArray();
                 }
-                using(var payloadStream=new MemoryStream(raw,false)) {
+                byte[] jsonBytes;
+                if(HasDpapiHeader(raw)) {
+                    byte[] cipher=new byte[raw.Length-DraftDpapiHeader.Length];
+                    Buffer.BlockCopy(raw,DraftDpapiHeader.Length,cipher,0,cipher.Length);
+                    jsonBytes=UnprotectBytes(cipher);
+                    if(jsonBytes==null||jsonBytes.Length==0||jsonBytes.Length>MaxDraftBytes)throw new InvalidDataException("draft_decrypt");
+                } else if(LooksLikePlaintextJson(raw)) {
+                    // Backward compatibility: load legacy plaintext JSON draft; next Persist() upgrades it to DPAPI ciphertext.
+                    jsonBytes=raw;
+                } else {
+                    throw new InvalidDataException("draft_format");
+                }
+                using(var payloadStream=new MemoryStream(jsonBytes,false)) {
                     var value=(DiskDraft)new DataContractJsonSerializer(typeof(DiskDraft)).ReadObject(payloadStream);
                     if(value==null||value.Category==null||(value.Description!=null&&value.Description.Length>8000))throw new InvalidDataException("draft_content");
                     if(value.Images!=null) {
@@ -367,7 +420,7 @@ namespace AtkBatteryTray {
                                 if(decoded.Width<=0||decoded.Height<=0||decoded.Width>FeedbackImageEncoder.MaxLongEdge||decoded.Height>FeedbackImageEncoder.MaxLongEdge)throw new InvalidDataException("draft_dimensions");
                                 var thumb=new Bitmap(decoded,new Size(Math.Max(1,Math.Min(160,decoded.Width)),Math.Max(1,Math.Min(120,decoded.Height))));
                                 try {
-                                    restored.Add(new FeedbackImageAttachment(image.Mime,image.Data,bytes.Length,decoded.Width,decoded.Height,"草稿图片",thumb));
+                                    restored.Add(new FeedbackImageAttachment(image.Mime,image.Data,bytes.Length,decoded.Width,decoded.Height,Localization.T("feedback.image.draft_name","草稿图片"),thumb));
                                     thumb=null;
                                 } finally {
                                     if(thumb!=null)thumb.Dispose();
@@ -390,12 +443,24 @@ namespace AtkBatteryTray {
                     AdaptationEvidence=AdaptationEvidence,AdaptationEvidenceTouched=AdaptationEvidenceTouched,ComparisonChoice=ComparisonChoice,ComparisonDifference=ComparisonDifference,
                     Images=new List<FeedbackImageDto>()};
                 if(images!=null)foreach(var image in images)value.Images.Add(image.ToDto());
-                byte[] payload;
+                byte[] plain;
                 using(var ms=new MemoryStream()) {
                     new DataContractJsonSerializer(typeof(DiskDraft)).WriteObject(ms,value);
                     if(ms.Length>MaxDraftBytes)throw new InvalidDataException("draft_size");
-                    payload=ms.ToArray();
+                    plain=ms.ToArray();
                 }
+                byte[] cipher;
+                try {
+                    cipher=ProtectBytes(plain);
+                } catch(Exception ex) {
+                    // Fail closed: never fall back to writing plaintext draft or image base64 to disk.
+                    SafeDiagnostic.Transition("feedback_draft","protect:"+ex.GetType().Name);
+                    return;
+                }
+                if(cipher==null||cipher.Length==0||DraftDpapiHeader.Length+cipher.Length>MaxDraftBytes)throw new InvalidDataException("draft_size");
+                byte[] payload=new byte[DraftDpapiHeader.Length+cipher.Length];
+                Buffer.BlockCopy(DraftDpapiHeader,0,payload,0,DraftDpapiHeader.Length);
+                Buffer.BlockCopy(cipher,0,payload,DraftDpapiHeader.Length,cipher.Length);
                 string path=DraftPath;
                 if(String.IsNullOrWhiteSpace(path))return;
                 string fullPath=Path.GetFullPath(path);
@@ -642,7 +707,7 @@ namespace AtkBatteryTray {
         readonly System.Windows.Forms.Timer draftTimer=new System.Windows.Forms.Timer {Interval=400};
         bool draftReady,draftTimerDisposed;
         string draftInitialCategory;
-        readonly TextBox difference = new TextBox { Name="BatteryComparisonDifference", AccessibleName="相差百分比", MaxLength=3, TextAlign=HorizontalAlignment.Right };
+        readonly TextBox difference = new TextBox { Name="BatteryComparisonDifference", AccessibleName=Localization.T("feedback.comparison.diff_label","相差百分比"), MaxLength=3, TextAlign=HorizontalAlignment.Right };
         readonly Label remaining=new Label(),status=new Label(),precheckTitle=new Label(),precheckBody=new Label();
         readonly Font precheckTitleFont;
         readonly ThemedSection precheckCard;
@@ -662,12 +727,12 @@ namespace AtkBatteryTray {
             precheckVersion=precheckVersionOverride??AppRuntime.Version;
             adaptationCollector=collectAdaptationEvidence??AdaptationEvidence.CollectCompactForReport;
             copy=copyText??Clipboard.SetText;open=openLink??delegate(string url){using(Process.Start(new ProcessStartInfo(url) {UseShellExecute=true})){}};
-            confirm=confirmation??delegate(string question){return ThemedMessage.Show(this,"反馈问题",question,MessageBoxButtons.YesNo,MessageBoxDefaultButton.Button2)==DialogResult.Yes;};
+            confirm=confirmation??delegate(string question){return ThemedMessage.Show(this,Localization.T("feedback.form.title","反馈问题"),question,MessageBoxButtons.YesNo,MessageBoxDefaultButton.Button2)==DialogResult.Yes;};
             replies=feedbackReplies??new FeedbackReplies(new FeedbackStore(null),transport??new FeedbackHttp(),relay);
             client=new FeedbackClient(relay,transport??new FeedbackHttp(),session,20000,replies.Store);
             FeedbackDraft.LoadFromDisk();
-            Text="反馈问题";ShowInTaskbar=true;StartPosition=FormStartPosition.CenterParent;FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;MinimizeBox=false;
-            ClientSize=new Size(540,656);AllowDrop=true;categories=new ThemedSegments(Theme) {Name="Categories",AccessibleName="类型"};diagnostics=new ThemedSwitch(Theme);adaptationEvidence=new ThemedSwitch(Theme);
+            Text=Localization.T("feedback.form.title","反馈问题");ShowInTaskbar=true;StartPosition=FormStartPosition.CenterParent;FormBorderStyle=FormBorderStyle.FixedDialog;MaximizeBox=false;MinimizeBox=false;
+            ClientSize=new Size(540,656);AllowDrop=true;categories=new ThemedSegments(Theme) {Name="Categories",AccessibleName=Localization.T("feedback.form.type","类型")};diagnostics=new ThemedSwitch(Theme);adaptationEvidence=new ThemedSwitch(Theme);
             imageStrip=new FeedbackImageStrip(Theme);
             submit=new ThemedButton(Theme,ThemedButtonKind.Primary);cancel=new ThemedButton(Theme);fallback=new ThemedButton(Theme);copyReport=new ThemedButton(Theme);view=new ThemedButton(Theme,ThemedButtonKind.Text);
             mine=new ThemedButton(Theme,ThemedButtonKind.Text) {Name="MyFeedback",Text=replies.Store.MenuText,AutoSize=true,Enabled=openMyFeedback!=null};
@@ -680,20 +745,20 @@ namespace AtkBatteryTray {
             var layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=6,Margin=Padding.Empty};layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             for(int i=0;i<6;i++)layout.RowStyles.Add(new RowStyle(i==1?SizeType.Percent:SizeType.AutoSize,i==1?100:0));
             var typeCard=new ThemedSection(Theme) {Name="FeedbackTypeCard",Dock=DockStyle.Fill,Height=54};
-            var typeTitle=Caption("类型",false,false,true);typeTitle.Dock=DockStyle.Top;
+            var typeTitle=Caption(Localization.T("feedback.form.type","类型"),false,false,true);typeTitle.Dock=DockStyle.Top;
             categories.Dock=DockStyle.Bottom;categories.Margin=Padding.Empty;
             for(int i=0;i<4;i++){
                 string category=FeedbackInput.CategoryAt(i);categories.AddOption("Category-"+category,FeedbackInput.CategoryLabel(category),category);
                 if(category==FeedbackInput.DefaultCategory(deviceMissing))categories.SelectedIndex=i;
             }
             comparison=new ThemedSegments(Theme) {
-                Name="BatteryComparison",AccessibleName=FeedbackInput.ComparisonQuestion,
+                Name="BatteryComparison",AccessibleName=FeedbackInput.ComparisonQuestionText,
                 Anchor=AnchorStyles.Left|AnchorStyles.Right,Margin=Padding.Empty
             };
-            comparison.AddOption("Comparison-Unanswered","不填","unanswered");
-            comparison.AddOption("Comparison-Agreement","一致","agreement");
-            comparison.AddOption("Comparison-Difference","有差异","difference");
-            comparison.AddOption("Comparison-Unavailable","官方读不到","unavailable");
+            comparison.AddOption("Comparison-Unanswered",Localization.T("feedback.comparison.unanswered","不填"),"unanswered");
+            comparison.AddOption("Comparison-Agreement",Localization.T("feedback.comparison.agree","一致"),"agreement");
+            comparison.AddOption("Comparison-Difference",Localization.T("feedback.comparison.diff","有差异"),"difference");
+            comparison.AddOption("Comparison-Unavailable",Localization.T("feedback.comparison.unavailable","官方读不到"),"unavailable");
             bool hasInitialDescription=!String.IsNullOrWhiteSpace(initialDescription);
             bool restoreDraft=!hasInitialDescription&&(FeedbackDraft.Description!=null||FeedbackDraft.HasImages)&&FeedbackDraft.EntryCategory==FeedbackInput.DefaultCategory(deviceMissing);
             if(restoreDraft){
@@ -706,9 +771,9 @@ namespace AtkBatteryTray {
             var descriptionCard=new ThemedSection(Theme) {Name="FeedbackDescriptionCard",Dock=DockStyle.Fill};
             var descriptionLayout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=6,Margin=Padding.Empty};descriptionLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             for(int i=0;i<6;i++)descriptionLayout.RowStyles.Add(new RowStyle(i==2?SizeType.Percent:SizeType.AutoSize,i==2?100:0));
-            descriptionLayout.Controls.Add(Caption("描述",false,false,true),0,0);
-            var hint=Caption("发生了什么？用的是什么设备、怎么连接的？",false,true);descriptionLayout.Controls.Add(hint,0,1);
-            description.Name="Description";description.AccessibleName="描述";description.Multiline=true;description.AcceptsReturn=true;description.Dock=DockStyle.Fill;
+            descriptionLayout.Controls.Add(Caption(Localization.T("feedback.form.description","描述"),false,false,true),0,0);
+            var hint=Caption(Localization.T("feedback.form.description_hint","发生了什么？用的是什么设备、怎么连接的？"),false,true);descriptionLayout.Controls.Add(hint,0,1);
+            description.Name="Description";description.AccessibleName=Localization.T("feedback.form.description","描述");description.Multiline=true;description.AcceptsReturn=true;description.Dock=DockStyle.Fill;
             description.TextChanged+=delegate{InputChanged();};descriptionLayout.Controls.Add(new ThemedTextBox(Theme,description) {Dock=DockStyle.Fill,Margin=new Padding(0,5,0,4)},0,2);
             remaining.Name="FeedbackRemaining";remaining.AutoSize=true;remaining.Font=hint.Font;remaining.BackColor=Theme.Card;remaining.ForeColor=Theme.Muted;remaining.Margin=Padding.Empty;descriptionLayout.Controls.Add(remaining,0,3);
             descriptionCard.Controls.Add(descriptionLayout);layout.Controls.Add(descriptionCard,0,1);
@@ -718,17 +783,17 @@ namespace AtkBatteryTray {
             diagnosticRows.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             diagnosticRows.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             var diagnosticRow=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,Margin=Padding.Empty,WrapContents=true};
-            diagnostics.Name="IncludeDiagnostics";diagnostics.Text="附带诊断信息（推荐）";diagnostics.AccessibleName=diagnostics.Text;diagnostics.Checked=true;diagnostics.Margin=new Padding(0,0,12,0);
+            diagnostics.Name="IncludeDiagnostics";diagnostics.Text=Localization.T("feedback.form.include_diagnostics","附带诊断信息（推荐）");diagnostics.AccessibleName=diagnostics.Text;diagnostics.Checked=true;diagnostics.Margin=new Padding(0,0,12,0);
             if(hasInitialDescription){
                 string prefill=FeedbackInput.Prefix(initialDescription,2000);
                 description.Text=prefill;
                 description.SelectionStart=description.Text.Length;
                 description.SelectionLength=0;
             }else if(restoreDraft){description.Text=FeedbackDraft.Description??"";diagnostics.Checked=FeedbackDraft.Diagnostics;}
-            preview.Name="ViewDiagnostics";preview.Text="查看内容";preview.AutoSize=true;preview.BackColor=Theme.Card;preview.LinkColor=Theme.Accent;preview.ActiveLinkColor=preview.LinkColor;preview.VisitedLinkColor=preview.LinkColor;preview.DisabledLinkColor=Theme.Muted;preview.Margin=new Padding(0,4,0,3);preview.LinkClicked+=delegate{ShowDiagnostics();};
+            preview.Name="ViewDiagnostics";preview.Text=Localization.T("feedback.form.view_diagnostics","查看内容");preview.AutoSize=true;preview.BackColor=Theme.Card;preview.LinkColor=Theme.Accent;preview.ActiveLinkColor=preview.LinkColor;preview.VisitedLinkColor=preview.LinkColor;preview.DisabledLinkColor=Theme.Muted;preview.Margin=new Padding(0,4,0,3);preview.LinkClicked+=delegate{ShowDiagnostics();};
             diagnosticRow.Controls.Add(diagnostics);diagnosticRow.Controls.Add(preview);
             var adaptationRow=new FlowLayoutPanel {AutoSize=true,Dock=DockStyle.Top,Margin=new Padding(0,4,0,0),WrapContents=true};
-            adaptationEvidence.Name="IncludeAdaptationEvidence";adaptationEvidence.Text="附带外设适配资料（已脱敏，不含序列号）";adaptationEvidence.AccessibleName=adaptationEvidence.Text;adaptationEvidence.Margin=new Padding(0,0,12,0);
+            adaptationEvidence.Name="IncludeAdaptationEvidence";adaptationEvidence.Text=Localization.T("feedback.form.include_adaptation","附带外设适配资料（已脱敏，不含序列号）");adaptationEvidence.AccessibleName=adaptationEvidence.Text;adaptationEvidence.Margin=new Padding(0,0,12,0);
             suppressAdaptationToggle=true;
             if(restoreDraft&&FeedbackDraft.AdaptationEvidenceTouched){
                 adaptationEvidence.Checked=FeedbackDraft.AdaptationEvidence;
@@ -753,7 +818,7 @@ namespace AtkBatteryTray {
                     try{adaptationEvidence.Checked=true;}finally{suppressAdaptationToggle=false;}
                 }
             };
-            previewAdaptation.Name="ViewAdaptationEvidence";previewAdaptation.Text="查看/重检";previewAdaptation.AutoSize=true;previewAdaptation.BackColor=Theme.Card;previewAdaptation.LinkColor=Theme.Accent;previewAdaptation.ActiveLinkColor=previewAdaptation.LinkColor;previewAdaptation.VisitedLinkColor=previewAdaptation.LinkColor;previewAdaptation.DisabledLinkColor=Theme.Muted;previewAdaptation.Margin=new Padding(0,4,0,3);previewAdaptation.LinkClicked+=delegate{ShowAdaptationEvidence();};
+            previewAdaptation.Name="ViewAdaptationEvidence";previewAdaptation.Text=Localization.T("feedback.form.view_adaptation","查看/重检");previewAdaptation.AutoSize=true;previewAdaptation.BackColor=Theme.Card;previewAdaptation.LinkColor=Theme.Accent;previewAdaptation.ActiveLinkColor=previewAdaptation.LinkColor;previewAdaptation.VisitedLinkColor=previewAdaptation.LinkColor;previewAdaptation.DisabledLinkColor=Theme.Muted;previewAdaptation.Margin=new Padding(0,4,0,3);previewAdaptation.LinkClicked+=delegate{ShowAdaptationEvidence();};
             adaptationRow.Controls.Add(adaptationEvidence);adaptationRow.Controls.Add(previewAdaptation);
             diagnosticRows.Controls.Add(diagnosticRow,0,0);diagnosticRows.Controls.Add(adaptationRow,0,1);
             diagnosticCard.Controls.Add(diagnosticRows);layout.Controls.Add(diagnosticCard,0,2);
@@ -780,7 +845,7 @@ namespace AtkBatteryTray {
             comparisonPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
             comparisonPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             comparisonPanel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            var comparisonCaption=Caption(FeedbackInput.ComparisonQuestion+"（可选）",false,true);
+            var comparisonCaption=Caption(FeedbackInput.ComparisonQuestionText+Localization.T("feedback.comparison.optional_suffix","（可选）"),false,true);
             comparisonCaption.Dock=DockStyle.Fill;
             comparison.SelectedIndex=restoreDraft?FeedbackDraft.ComparisonChoice:0;
             if(restoreDraft&&FeedbackDraft.ComparisonDifference>0)
@@ -811,7 +876,7 @@ namespace AtkBatteryTray {
             comparisonPanel.Controls.Add(comparisonCaption,0,0);
             comparisonPanel.Controls.Add(comparisonRow,0,1);
             descriptionLayout.Controls.Add(comparisonPanel,0,4);
-            var notice=Caption(String.IsNullOrEmpty(relay)?"将打开 GitHub 提交，需要 GitHub 账号":"反馈将经加密中继提交到公开 GitHub Issue（可在「我的反馈」查看回复）。诊断不含序列号和路径，请勿包含个人隐私、感谢码或密码。",false,true);
+            var notice=Caption(String.IsNullOrEmpty(relay)?Localization.T("feedback.form.notice_github","将打开 GitHub 提交，需要 GitHub 账号"):Localization.T("feedback.form.notice_relay","反馈将经加密中继提交到公开 GitHub Issue（可在「我的反馈」查看回复）。诊断不含序列号和路径，请勿包含个人隐私、感谢码或密码。"),false,true);
             notice.Name="FeedbackNotice";
             notice.AutoSize=false;
             notice.Margin=Padding.Empty;
@@ -834,13 +899,13 @@ namespace AtkBatteryTray {
             precheckCard.Controls.Add(precheckLayout);
             descriptionLayout.Controls.Add(precheckCard,0,5);
             status.Name="FeedbackStatus";status.AutoSize=true;status.Dock=DockStyle.Fill;status.Font=hint.Font;status.BackColor=Theme.Card;status.ForeColor=Theme.Foreground;status.Margin=new Padding(0,0,0,6);status.Visible=false;
-            defaultSubmitText=String.IsNullOrEmpty(relay)?"在浏览器中提交":"提交";
+            defaultSubmitText=String.IsNullOrEmpty(relay)?Localization.T("feedback.form.submit_browser","在浏览器中提交"):Localization.T("feedback.form.submit","提交");
             submit.Name="SubmitFeedback";submit.Text=defaultSubmitText;submit.AutoSize=true;submit.MinimumSize=new Size(82,30);submit.Click+=delegate{Submit();};
-            cancel.Name="CancelFeedback";cancel.Text="取消";cancel.AutoSize=true;cancel.MinimumSize=new Size(82,30);cancel.Click+=delegate{Close();};
-            fallback.Name="BrowserFallback";fallback.Text="改用浏览器提交";fallback.AutoSize=true;fallback.MinimumSize=new Size(132,30);fallback.Visible=false;fallback.Click+=delegate{if(ConfirmRepeat())OpenBrowser();};
-            copyReport.Name="CopyFeedbackReport";copyReport.Text="复制报告";copyReport.AutoSize=true;copyReport.MinimumSize=new Size(82,30);copyReport.Visible=false;copyReport.Click+=delegate{CopyReport();};
-            view.Name="ViewIssue";view.Text="在浏览器中查看";view.AutoSize=true;view.MinimumSize=new Size(132,30);view.Visible=false;view.Enabled=false;
-            view.Click+=delegate{SetStatus("请通过「我的反馈」查看进展与维护者回复。");};
+            cancel.Name="CancelFeedback";cancel.Text=Localization.T("feedback.form.cancel","取消");cancel.AutoSize=true;cancel.MinimumSize=new Size(82,30);cancel.Click+=delegate{Close();};
+            fallback.Name="BrowserFallback";fallback.Text=Localization.T("feedback.form.fallback_browser","改用浏览器提交");fallback.AutoSize=true;fallback.MinimumSize=new Size(132,30);fallback.Visible=false;fallback.Click+=delegate{if(ConfirmRepeat())OpenBrowser();};
+            copyReport.Name="CopyFeedbackReport";copyReport.Text=Localization.T("feedback.form.copy_report","复制报告");copyReport.AutoSize=true;copyReport.MinimumSize=new Size(82,30);copyReport.Visible=false;copyReport.Click+=delegate{CopyReport();};
+            view.Name="ViewIssue";view.Text=Localization.T("feedback.form.view_issue","在浏览器中查看");view.AutoSize=true;view.MinimumSize=new Size(132,30);view.Visible=false;view.Enabled=false;
+            view.Click+=delegate{SetStatus(Localization.T("feedback.form.view_issue_hint","请通过「我的反馈」查看进展与维护者回复。"));};
             actionBar=new FeedbackActionBar(mine,submit,cancel,view,fallback,copyReport) {Dock=DockStyle.Fill,Margin=Padding.Empty};
             var footer=new TableLayoutPanel {AutoSize=true,Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,Margin=Padding.Empty};
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
@@ -1065,13 +1130,13 @@ namespace AtkBatteryTray {
         void UpdateValidation(){
             int length=description.Text.Trim().Length;
             int total=SubmittedDescription.Trim().Length;
-            remaining.Text=length<5?"还需输入 "+(5-length)+" 字（必填 5–2000 字）；还可输入 "+(2000-total)+" 字":total>2000?"已超出 "+(total-2000)+" 字（最多 2000 字）":"必填，5–2000 字 · 还可输入 "+(2000-total)+" 字";
-            if(comparison.SelectedIndex==2&&DifferenceValue==0)remaining.Text+="。相差请输入 1–100 的整数。";
+            remaining.Text=length<5?Localization.Format("feedback.form.remaining_short","还需输入 {0} 字（必填 5–2000 字）；还可输入 {1} 字",(5-length),(2000-total)):total>2000?Localization.Format("feedback.form.remaining_over","已超出 {0} 字（最多 2000 字）",(total-2000)):Localization.Format("feedback.form.remaining_ok","必填，5–2000 字 · 还可输入 {0} 字",(2000-total));
+            if(comparison.SelectedIndex==2&&DifferenceValue==0)remaining.Text+=Localization.T("feedback.form.diff_range_suffix","。相差请输入 1–100 的整数。");
             submit.Enabled=!busy;submit.Softened=length==0;
             mine.Enabled=!busy&&openHistory!=null;
             fallback.Enabled=copyReport.Enabled=!busy&&InputValid;
         }
-        bool ConfirmRepeat(){return !session.NeedsConfirmation||confirm("刚刚已提交过一次，确定还要再提交吗？");}
+        bool ConfirmRepeat(){return !session.NeedsConfirmation||confirm(Localization.T("feedback.form.confirm_repeat","刚刚已提交过一次，确定还要再提交吗？"));}
         void EnableInputs(bool enabled){categories.Enabled=enabled;description.Enabled=enabled;diagnostics.Enabled=enabled;preview.Enabled=enabled;adaptationEvidence.Enabled=enabled;previewAdaptation.Enabled=enabled;comparison.Enabled=enabled;difference.Enabled=enabled;imageStrip.Enabled=enabled;}
         string ResolveAdaptationJson(bool forceRefresh,bool includeBase){
             if(!forceRefresh&&adaptationCollected)return cachedAdaptationJson;
@@ -1095,13 +1160,13 @@ namespace AtkBatteryTray {
                 inputError=true;
                 int length=description.Text.Trim().Length;
                 if(length<5){
-                    SetStatus("描述至少 5 个字，还差 "+(5-length)+" 个字");
+                    SetStatus(Localization.Format("feedback.form.err_too_short","描述至少 5 个字，还差 {0} 个字",(5-length)));
                     description.Focus();
                 }else if(comparison.SelectedIndex==2&&DifferenceValue==0){
-                    SetStatus("相差请输入 1–100 的整数。");
+                    SetStatus(Localization.T("feedback.form.err_diff_range","相差请输入 1–100 的整数。"));
                     difference.Focus();
                 }else{
-                    SetStatus("描述最多 2000 个字，请缩短后再提交。");
+                    SetStatus(Localization.T("feedback.form.err_too_long","描述最多 2000 个字，请缩短后再提交。"));
                     description.Focus();
                 }
                 return;
@@ -1115,7 +1180,7 @@ namespace AtkBatteryTray {
             string reportText=report!=null?report.FullText:null;
             IList<string> unadapted=report!=null?report.UnadaptedVidPids:null;
             var attachedImages=imageStrip.CloneAttachments();
-            busy=true;EnableInputs(false);fallback.Visible=copyReport.Visible=false;SetStatus(attachedImages.Count>0?"正在上传图片并提交…":"正在提交…");UpdateValidation();
+            busy=true;EnableInputs(false);fallback.Visible=copyReport.Visible=false;SetStatus(attachedImages.Count>0?Localization.T("feedback.form.submitting_images","正在上传图片并提交…"):Localization.T("feedback.form.submitting","正在提交…"));UpdateValidation();
             var cancellation=new CancellationTokenSource();
             lock(pendingGate){pending=cancellation;}
             var token=cancellation.Token;
@@ -1151,7 +1216,7 @@ namespace AtkBatteryTray {
                     for(int i=0;i<attachedImages.Count;i++)attachedImages[i].Dispose();
                     lock(pendingGate){if(pending==cancellation)pending=null;}
                     cancellation.Dispose();
-                    busy=false;EnableInputs(true);SetStatus("无法启动提交任务，请稍后再试。");UpdateValidation();
+                    busy=false;EnableInputs(true);SetStatus(Localization.T("feedback.form.err_start_failed","无法启动提交任务，请稍后再试。"));UpdateValidation();
                 }
             }
         }
@@ -1160,57 +1225,58 @@ namespace AtkBatteryTray {
             lock(pendingGate){pending=null;}busy=false;
             if(result.Kind==FeedbackResultKind.Success){
                 FeedbackDraft.Clear();receipt=result;
-                submit.Text="关闭";mine.Text="查看我的反馈";view.Visible=false;view.Enabled=false;cancel.Visible=false;CancelButton=submit;
-                SetStatus("已提交，编号 #"+result.Number.ToString(CultureInfo.InvariantCulture)+"。"+(result.Saved?"":"本地记录未保存，请记下编号并通过「我的反馈」或重新提交跟进。"));
+                submit.Text=Localization.T("feedback.form.close","关闭");mine.Text=Localization.T("feedback.form.view_my_feedback","查看我的反馈");view.Visible=false;view.Enabled=false;cancel.Visible=false;CancelButton=submit;
+                SetStatus(Localization.Format("feedback.form.submitted","已提交，编号 #{0}。",result.Number.ToString(CultureInfo.InvariantCulture))+(result.Saved?"":Localization.T("feedback.form.submitted_unsaved","本地记录未保存，请记下编号并通过「我的反馈」或重新提交跟进。")));
             }
             else{
                 EnableInputs(true);
                 fallback.Visible=copyReport.Visible=true;
-                if(result.Kind==FeedbackResultKind.RateLimited)SetStatus("提交太频繁，请过一会儿再试。");
-                else if(result.Failure==FeedbackFailure.ImagesUnavailable)SetStatus("提交失败：当前图片上传暂时不可用（可能已达本月限额或维护中），请先移除图片后再提交，或改用浏览器提交。");
+                if(result.Kind==FeedbackResultKind.RateLimited)SetStatus(Localization.T("feedback.form.rate_limited","提交太频繁，请过一会儿再试。"));
+                else if(result.Failure==FeedbackFailure.ImagesUnavailable)SetStatus(Localization.T("feedback.form.fail_images_unavailable","提交失败：当前图片上传暂时不可用（可能已达本月限额或维护中），请先移除图片后再提交，或改用浏览器提交。"));
                 else{
-                    string reason="暂时无法提交";
-                    if(result.Failure==FeedbackFailure.Connection)reason="连不上反馈服务";
-                    else if(result.Failure==FeedbackFailure.Disabled)reason="反馈服务已停用";
-                    else if(result.Failure==FeedbackFailure.Service)reason="反馈服务暂时不可用";
-                    SetStatus("提交失败："+reason+"。可点「改用浏览器提交」（免账号），或走群公告收集表。");
+                    string reason=Localization.T("feedback.form.fail_reason_default","暂时无法提交");
+                    if(result.Failure==FeedbackFailure.Connection)reason=Localization.T("feedback.form.fail_reason_connection","连不上反馈服务");
+                    else if(result.Failure==FeedbackFailure.Disabled)reason=Localization.T("feedback.form.fail_reason_disabled","反馈服务已停用");
+                    else if(result.Failure==FeedbackFailure.Service)reason=Localization.T("feedback.form.fail_reason_service","反馈服务暂时不可用");
+                    SetStatus(Localization.Format("feedback.form.fail_fmt","提交失败：{0}。可点「改用浏览器提交」（免账号），或走群公告收集表。",reason));
                 }
             }
             UpdateValidation();
         }
         void OpenBrowser(){
             if(busy||!InputValid)return;
-            if(report==null){SetStatus("诊断报告不可用，请关闭后重试。");return;}
+            if(report==null){SetStatus(Localization.T("feedback.form.err_report_unavailable","诊断报告不可用，请关闭后重试。"));return;}
             string extra=adaptationEvidence.Checked?ResolveAdaptationJson(false,diagnostics.Checked):null;
             var submission=String.IsNullOrEmpty(relay)
                 ?report.BrowserSubmission(SelectedCategory,SubmittedDescription,diagnostics.Checked,extra)
                 :report.WebSubmission(SelectedCategory,SubmittedDescription,diagnostics.Checked,extra);
             string msg=submission.Open(copy,open);
-            if(imageStrip.ImageCount>0)msg+="（浏览器提交需手动粘贴或上传图片）";
+            if(imageStrip.ImageCount>0)msg+=Localization.T("feedback.browser.image_manual_note","（浏览器提交需手动粘贴或上传图片）");
             SetStatus(msg);
         }
         void CopyReport(){
             if(busy||!InputValid)return;
-            if(report==null){SetStatus("无法复制报告，请稍后再试。");return;}
+            if(report==null){SetStatus(Localization.T("feedback.form.err_copy_failed","无法复制报告，请稍后再试。"));return;}
             try{
                 string extra=adaptationEvidence.Checked?ResolveAdaptationJson(false,diagnostics.Checked):null;
                 copy(report.BrowserSubmission(SelectedCategory,SubmittedDescription,diagnostics.Checked,extra).Text);
-                SetStatus("已复制");
-            }catch(Exception ex){SafeDiagnostic.Transition("feedback_form","copy_report:"+ex.GetType().Name);SetStatus("无法复制报告，请稍后再试。");}
+                SetStatus(Localization.T("feedback.form.copied","已复制"));
+            }catch(Exception ex){SafeDiagnostic.Transition("feedback_form","copy_report:"+ex.GetType().Name);SetStatus(Localization.T("feedback.form.err_copy_failed","无法复制报告，请稍后再试。"));}
         }
         internal ThemedDialog CreateDiagnosticsDialog(){return CreateDiagnosticsDialog(Theme.Dark,report!=null?report.FullText:"");}
         internal ThemedDialog CreateAdaptationEvidenceDialog(bool forceRefresh=true){
             string json=ResolveAdaptationJson(forceRefresh,diagnostics.Checked);
             string text=String.IsNullOrEmpty(json)?AdaptationEvidence.UnavailableNote:AdaptationEvidence.SectionHeader+"\r\n"+json;
-            return CreateDiagnosticsDialog(Theme.Dark,text,"外设接口适配资料（已脱敏）");
+            return CreateDiagnosticsDialog(Theme.Dark,text,Localization.T("feedback.dialog.adaptation_title","外设接口适配资料（已脱敏）"));
         }
-        internal static ThemedDialog CreateDiagnosticsDialog(bool dark,string contents,string title="诊断信息"){
-            var dialog=new ThemedDialog(dark) {Text=title,ClientSize=new Size(620,420),FormBorderStyle=FormBorderStyle.Sizable};
+        internal static ThemedDialog CreateDiagnosticsDialog(bool dark,string contents,string title=null){
+            string dialogTitle=title??Localization.T("feedback.dialog.diagnostics_title","诊断信息");
+            var dialog=new ThemedDialog(dark) {Text=dialogTitle,ClientSize=new Size(620,420),FormBorderStyle=FormBorderStyle.Sizable};
             var layout=new TableLayoutPanel {Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,Margin=Padding.Empty};layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            var text=new TextBox {Name="DiagnosticText",AccessibleName=title,Text=contents,ReadOnly=true,Multiline=true,WordWrap=false,HideSelection=true,SelectionLength=0,TabStop=true};
+            var text=new TextBox {Name="DiagnosticText",AccessibleName=dialogTitle,Text=contents,ReadOnly=true,Multiline=true,WordWrap=false,HideSelection=true,SelectionLength=0,TabStop=true};
             new DialogCaret(text);
             var card=new ThemedTextBox(dialog.Theme,text) {Name="DiagnosticsCard",Dock=DockStyle.Fill};layout.Controls.Add(card,0,0);
-            var close=new ThemedButton(dialog.Theme,ThemedButtonKind.Primary) {Text="关闭",DialogResult=DialogResult.Cancel,AutoSize=true,Anchor=AnchorStyles.Right,Margin=Padding.Empty};layout.Controls.Add(close,0,1);
+            var close=new ThemedButton(dialog.Theme,ThemedButtonKind.Primary) {Text=Localization.T("feedback.form.close","关闭"),DialogResult=DialogResult.Cancel,AutoSize=true,Anchor=AnchorStyles.Right,Margin=Padding.Empty};layout.Controls.Add(close,0,1);
             dialog.Controls.Add(layout);dialog.AcceptButton=close;dialog.CancelButton=close;dialog.ActiveControl=close;
             dialog.ConfigureLayout(layout,close,delegate(int width){return card.Padding.Vertical+card.Margin.Vertical+5*text.Font.Height+SystemInformation.HorizontalScrollBarHeight+4;});return dialog;
         }

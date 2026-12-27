@@ -100,17 +100,17 @@ namespace AtkBattery {
         internal SupplementResult(SupplementKind kind,DateTime? retry=null){Kind=kind;RetryAt=retry;}
         internal string Message {get{
             switch(Kind){
-                case SupplementKind.Success:return "补充资料已提交。";
-                case SupplementKind.Denied:return "无法补充此反馈，请重新提交反馈并在描述中注明原编号。";
-                case SupplementKind.Closed:return "此反馈已关闭、锁定或无法继续补充。";
-                case SupplementKind.RateLimited:return "补充太频繁，请稍后再试。";
-                case SupplementKind.Unavailable:return "补充服务暂不可用，请稍后重试。";
-                case SupplementKind.Invalid:return "补充内容不符合要求，请检查后重试。";
-                case SupplementKind.TooLarge:return "补充内容过长，请缩短描述或取消附带诊断信息。";
-                case SupplementKind.LocalFailure:return "无法保存本地记录，请稍后重试。";
-                case SupplementKind.Busy:return "正在处理，请稍后重试。";
-                case SupplementKind.ImagesUnavailable:return "当前图片上传暂时不可用（可能已达本月限额或维护中），请先移除图片后再提交。";
-                default:return "正在确认，请稍后重试";
+                case SupplementKind.Success:return AtkBatteryTray.Localization.T("feedback.supplement.success","补充资料已提交。");
+                case SupplementKind.Denied:return AtkBatteryTray.Localization.T("feedback.supplement.denied","无法补充此反馈，请重新提交反馈并在描述中注明原编号。");
+                case SupplementKind.Closed:return AtkBatteryTray.Localization.T("feedback.supplement.closed","此反馈已关闭、锁定或无法继续补充。");
+                case SupplementKind.RateLimited:return AtkBatteryTray.Localization.T("feedback.supplement.rate_limited","补充太频繁，请稍后再试。");
+                case SupplementKind.Unavailable:return AtkBatteryTray.Localization.T("feedback.supplement.unavailable","补充服务暂不可用，请稍后重试。");
+                case SupplementKind.Invalid:return AtkBatteryTray.Localization.T("feedback.supplement.invalid","补充内容不符合要求，请检查后重试。");
+                case SupplementKind.TooLarge:return AtkBatteryTray.Localization.T("feedback.supplement.too_large","补充内容过长，请缩短描述或取消附带诊断信息。");
+                case SupplementKind.LocalFailure:return AtkBatteryTray.Localization.T("feedback.supplement.local_failure","无法保存本地记录，请稍后重试。");
+                case SupplementKind.Busy:return AtkBatteryTray.Localization.T("feedback.supplement.busy","正在处理，请稍后重试。");
+                case SupplementKind.ImagesUnavailable:return AtkBatteryTray.Localization.T("feedback.supplement.images_unavailable","当前图片上传暂时不可用（可能已达本月限额或维护中），请先移除图片后再提交。");
+                default:return AtkBatteryTray.Localization.T("feedback.supplement.unknown","正在确认，请稍后重试");
             }
         }}
     }
@@ -148,11 +148,11 @@ namespace AtkBattery {
     internal sealed class FeedbackBalloon {
         internal readonly long Number;internal readonly int Count;
         internal FeedbackBalloon(long number,int count){Number=number;Count=count;}
-        internal string Title {get{return "反馈有新回复";}}
-        internal string Text {get{return Count==1?"#"+Number+" 有维护者回复":Count+" 条反馈有新回复";}}
+        internal string Title {get{return AtkBatteryTray.Localization.T("feedback.balloon.title","反馈有新回复");}}
+        internal string Text {get{return Count==1?AtkBatteryTray.Localization.Format("feedback.balloon.single","#{0} 有维护者回复",Number):AtkBatteryTray.Localization.Format("feedback.balloon.multiple","{0} 条反馈有新回复",Count);}}
     }
     internal sealed class FeedbackPollResult {
-        internal string Message="已刷新。";internal FeedbackBalloon Balloon;
+        internal string Message=AtkBatteryTray.Localization.T("feedback.replies.refreshed","已刷新。");internal FeedbackBalloon Balloon;
     }
     internal sealed class FeedbackReplies {
         internal readonly FeedbackStore Store;
@@ -193,10 +193,10 @@ namespace AtkBattery {
             var result=new FeedbackPollResult();var now=clock();
             bool startupReady=now>=firstCheck||(startedAt-now)>FeedbackProtocol.ClockRollbackTolerance;
             if(automatic&&(!enabled()||!startupReady))return result;
-            if(Interlocked.CompareExchange(ref polling,1,0)!=0){result.Message="正在刷新，请稍候。";return result;}
+            if(Interlocked.CompareExchange(ref polling,1,0)!=0){result.Message=AtkBatteryTray.Localization.T("feedback.replies.refreshing","正在刷新，请稍候。");return result;}
             try{
                 var data=Store.Snapshot();
-                if(data.PollNotBefore.HasValue&&now<data.PollNotBefore.Value&&(data.PollNotBefore.Value-now)<=FeedbackProtocol.MaxRetryHorizon){result.Message="检查暂缓，请稍后刷新。";return result;}
+                if(data.PollNotBefore.HasValue&&now<data.PollNotBefore.Value&&(data.PollNotBefore.Value-now)<=FeedbackProtocol.MaxRetryHorizon){result.Message=AtkBatteryTray.Localization.T("feedback.replies.deferred","检查暂缓，请稍后刷新。");return result;}
                 var due=data.Records.FindAll(delegate(FeedbackRecord r){return r.Number>0&&(!number.HasValue||r.Number==number.Value)&&(!automatic||FeedbackSchedule.Due(r,now));});
                 bool checkedAny=false,failedBatch=false;
                 // Each due record occurs once. Dates are advanced from completion, never replayed from an old deadline.
@@ -228,7 +228,7 @@ namespace AtkBattery {
                         token.ThrowIfCancellationRequested();reply=null;
                     }
                     now=clock();checkedAny=true;
-                    if(reply==null){failedBatch=true;result.Message="暂时无法检查回复，请稍后重试。";}
+                    if(reply==null){failedBatch=true;result.Message=AtkBatteryTray.Localization.T("feedback.replies.check_failed","暂时无法检查回复，请稍后重试。");}
                     Store.Change(delegate(FeedbackData next){
                         if(pause)next.PollNotBefore=retry;
                         for(int i=0;i<numbers.Length;i++){
@@ -236,7 +236,7 @@ namespace AtkBattery {
                             if(reply!=null&&reply.Items[i].Status=="ok")Merge(record,reply.Items[i],now,random());
                             else{
                                 FeedbackSchedule.Failed(record,now,retry);
-                                if(reply!=null){if(!failedBatch)result.Message="部分反馈暂时无法读取，请稍后重试。";if(reply.Items[i].Status=="unavailable"){record.CanSupplement=false;if(record.State=="closed"){record.ClosedFollowupDone=true;record.NextCheckAt=null;}}}
+                                if(reply!=null){if(!failedBatch)result.Message=AtkBatteryTray.Localization.T("feedback.replies.partial_failed","部分反馈暂时无法读取，请稍后重试。");if(reply.Items[i].Status=="unavailable"){record.CanSupplement=false;if(record.State=="closed"){record.ClosedFollowupDone=true;record.NextCheckAt=null;}}}
                             }
                         }
                     });
@@ -247,7 +247,7 @@ namespace AtkBattery {
                     var notify=BalloonReady;if(result.Balloon!=null&&notify!=null)notify(result.Balloon);
                 }
             }catch(OperationCanceledException){throw;}
-            catch(Exception ex){SafeDiagnostic.Transition("feedback_replies","poll_store:"+ex.GetType().Name);result.Message="无法读取或保存反馈记录，请稍后重试。";result.Balloon=null;}
+            catch(Exception ex){SafeDiagnostic.Transition("feedback_replies","poll_store:"+ex.GetType().Name);result.Message=AtkBatteryTray.Localization.T("feedback.replies.store_failed","无法读取或保存反馈记录，请稍后重试。");result.Balloon=null;}
             finally{Interlocked.Exchange(ref polling,0);}
             return result;
         }
@@ -272,7 +272,10 @@ namespace AtkBattery {
                 if(record==null||record.Pending==null)return new SupplementResult(SupplementKind.LocalFailure);
                 var saved=record.Pending;var now=clock();
                 if(saved.RetryAt.HasValue&&now<saved.RetryAt.Value&&(saved.RetryAt.Value-now)<=FeedbackProtocol.MaxRetryHorizon)return new SupplementResult(SupplementKind.RateLimited,saved.RetryAt);
-                var request=new FeedbackSupplementRequest {Number=number,ReplyKey=record.ReplyKey,RequestId=saved.RequestId,Description=saved.Description,Diagnostics=saved.Diagnostics,AppVersion=saved.AppVersion,Images=imageDtos};
+                bool redactForCustomRelay=!FeedbackRelay.IsShippedRelay(relay);
+                string sendDesc=redactForCustomRelay?FeedbackInput.Prefix(AdaptationEvidence.RedactSensitiveTokens(saved.Description??""),2000):saved.Description;
+                string sendDiag=redactForCustomRelay&&saved.Diagnostics!=null?FeedbackPayload.LimitDiagnostics(AdaptationEvidence.RedactSensitiveTokens(saved.Diagnostics)):saved.Diagnostics;
+                var request=new FeedbackSupplementRequest {Number=number,ReplyKey=record.ReplyKey,RequestId=saved.RequestId,Description=sendDesc,Diagnostics=sendDiag,AppVersion=saved.AppVersion,Images=imageDtos};
                 var result=new SupplementResult(SupplementKind.Unknown);
                 byte[] body=FeedbackProtocol.Json(request);
                 int effectiveTimeout=hasImages&&timeoutMilliseconds==20000?45000:timeoutMilliseconds;

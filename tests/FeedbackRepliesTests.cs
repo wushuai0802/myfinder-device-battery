@@ -1183,6 +1183,49 @@ static class FeedbackRepliesTests {
             dialog.Close();
         }
     }
+    static bool HasCjk(string text){
+        if(String.IsNullOrEmpty(text))return false;
+        foreach(char c in text)if((c>='\u3400'&&c<='\u4dbf')||(c>='\u4e00'&&c<='\u9fff'))return true;
+        return false;
+    }
+    static void CustomRelaySupplementPreRedaction(){
+        string ghTok="ghp_"+"abcdef0123456789abcdef01";
+        string bearerTok="sup_secret_token_7788";
+        var store=Store(Record(77,true));
+        var http=new Http {Reply=delegate{return Response(201,"{\"number\":77,\"commentId\":\"501\",\"duplicate\":false}");}};
+        var replies=new FeedbackReplies(store,http,"https://custom-relay.invalid/svc",delegate{return Start;},delegate{return 0.5;},delegate{return true;});
+        var res=replies.Supplement(77,"follow-up "+ghTok,"Authorization: Bearer "+bearerTok+"\r\nDevice OK",CancellationToken.None);
+        Check(res.Kind==SupplementKind.Success&&http.Bodies.Count==1,"custom relay supplement succeeds");
+        var fields=Fields(http.Bodies[0]);
+        Check(!((string)fields["description"]).Contains(ghTok)&&((string)fields["description"]).Contains("[redacted-token]"),"custom relay supplement redacts description tokens");
+        Check(!((string)fields["diagnostics"]).Contains(bearerTok)&&((string)fields["diagnostics"]).Contains("[redacted-token]")&&((string)fields["diagnostics"]).Contains("Device OK"),"custom relay supplement redacts diagnostics tokens");
+    }
+    static void EnglishLocalizationNoCjkLeak(){
+        try{
+            Localization.SetLanguage("en-US");
+            var rec=new FeedbackRecord {Number=88,Url=FeedbackClient.IssueUrl(88),Category="device",Summary="Dongle issue",State="open",ReplyKey=null,CanSupplement=false,CreatedAt=Start,LastActivityAt=Start};
+            rec.Comments.Add(new FeedbackComment {Id="1",Author="maintainer",CreatedAt=Start.ToString("o"),UpdatedAt=Start.ToString("o"),Text="Checked.",Truncated=true});
+            rec.Comments.Add(new FeedbackComment {Id="2",Author="automation",CreatedAt=Start.ToString("o"),UpdatedAt=Start.ToString("o"),Text="Auto reply",Truncated=false});
+            var store=Store(rec);
+            rec.Comments[1].CreatedAt="bad-date";
+            Check(!HasCjk(rec.ListText),"en-US record ListText has no CJK");
+            Check(!HasCjk(FeedbackText.Comments(rec)),"en-US FeedbackText.Comments has no CJK");
+            Check(!HasCjk(store.MenuText)&&!HasCjk(store.Diagnostic),"en-US store MenuText and Diagnostic have no CJK");
+            foreach(SupplementKind kind in Enum.GetValues(typeof(SupplementKind))){
+                Check(!HasCjk(new SupplementResult(kind).Message),"en-US SupplementResult message has no CJK: "+kind);
+            }
+            var b1=new FeedbackBalloon(88,1);var b2=new FeedbackBalloon(88,3);
+            Check(!HasCjk(b1.Title)&&!HasCjk(b1.Text)&&!HasCjk(b2.Text),"en-US FeedbackBalloon has no CJK");
+            Check(!HasCjk(new FeedbackPollResult().Message),"en-US FeedbackPollResult default message has no CJK");
+
+            string badPath=Path.Combine(output,"feedback-en-bad-"+Guid.NewGuid().ToString("N")+".dat");
+            File.WriteAllBytes(badPath,new byte[]{1,2,3});
+            var badStore=new FeedbackStore(badPath);
+            Check(!HasCjk(badStore.LoadWarning)&&!HasCjk(badStore.Diagnostic),"en-US recovery warning and diagnostic have no CJK");
+        }finally{
+            Localization.SetLanguage("zh-CN");
+        }
+    }
     [STAThread] static int Main(string[] args){
         output=Path.GetFullPath(args[0]);Directory.CreateDirectory(output);Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);NativeDisplay.EnableDpiAwareness();Application.EnableVisualStyles();
         Run("store changes and no-op read persistence",StoreChanges);
@@ -1199,6 +1242,8 @@ static class FeedbackRepliesTests {
         Run("history UI worker exception recovery and null guards",HistoryUiExceptionAndNullGuards);
         Run("protocol read limits, retry horizon, NaN jitter, clock rollback and supplement validation",RepliesProtocolAndClockRollbackHardening);
         Run("supporter claim fast schedule, fresh manual refresh and auto-refresh UX",SupporterClaimRefreshAndFastSchedule);
+        Run("custom relay supplement pre-redaction",CustomRelaySupplementPreRedaction);
+        Run("en-US feedback history and replies localization has no CJK leaks",EnglishLocalizationNoCjkLeak);
         Console.WriteLine(checks+" feedback reply checks, "+failures+" failed groups; fake transport only");return failures==0?0:1;
     }
 }
