@@ -29,8 +29,8 @@ static class AdaptationEvidenceTests {
         string result = redact("密钥MFQQ-ABCD-1234-EFGH结尾和MF2F-A1-B2中文MF-SUP1.abc.def结束");
         Check(result == "密钥[redacted-token]结尾和[redacted-token]中文[redacted-token]结束", "Chinese adjacency on both sides");
         result = redact("头Authorization:Bearer abc.def-9==\r\nAuthorization: Basic QWxwaGE=\n后续Bearer XYZ_456尾ghp_abcdef结尾sk-test_1234完");
-        Check(result == "头[redacted-token]  [redacted-token] 后续[redacted-token]尾[redacted-token]结尾[redacted-token]完", "multiple headers, padding and adjacent credentials");
-        Check(redact("Authorization: Bearer\r\n abcdef123456\r\n电量 82%").EndsWith("[redacted-token]  电量 82%"), "folded bearer header preserves the next diagnostic");
+        Check(result == "头Authorization:[redacted-token]  Authorization: [redacted-token] 后续[redacted-token]尾[redacted-token]结尾[redacted-token]完", "multiple headers, padding and adjacent credentials");
+        Check(redact("Authorization: Bearer\r\n abcdef123456\r\n电量 82%").EndsWith("Authorization: [redacted-token]  电量 82%"), "folded bearer header preserves the next diagnostic");
         string benign = "Logitech G Pro X / Razer SK-650 电池 82% 3.8V VID_046D&PID_C547 desk-stand firmware-MFQQ-board BearerMode";
         Check(redact(benign) == benign, "hardware, embedded prefixes and ordinary diagnostics survive");
 

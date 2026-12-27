@@ -571,13 +571,25 @@ namespace AtkBattery {
                 // Unicode word boundaries treat adjacent Chinese characters as part of the token.
                 const string start = @"(?<![A-Za-z0-9_-])", end = @"(?![A-Za-z0-9_-])";
                 const string credential = @"[A-Za-z0-9._~+/\-]+=*";
+                // Preserve Authorization header name so diagnostics keep context while erasing credentials.
                 value = Regex.Replace(value, start +
-                    @"(?:(?i:Authorization)\s*[:=：]\s*(?:(?i:Bearer|Basic|Token)\s+)?|(?i:Bearer)(?:\s+|\s*[:=：]\s*))" +
+                    @"((?i:Authorization)\s*[:=：]\s*)(?:(?i:Bearer|Basic|Token)\s+)?" +
+                    credential + end, "$1[redacted-token]", RegexOptions.CultureInvariant, RedactRegexTimeout);
+                // Bare Bearer (including whitespace, folded line, %20 or + encoded).
+                value = Regex.Replace(value, start +
+                    @"(?i:Bearer)(?:(?:\s+|%20|\+)+|\s*[:=：]\s*)" +
                     credential + end, "[redacted-token]", RegexOptions.CultureInvariant, RedactRegexTimeout);
+                // URL-encoded Authorization%3A%20Bearer%20... and nested token%3D...
+                value = Regex.Replace(value, @"(?i)(Authorization%3A(?:%20|\+)*(?:(?:Bearer|Basic|Token)(?:%20|\+)+)?|token%3D)[A-Za-z0-9._~%\-]+", "[redacted-token]", RegexOptions.CultureInvariant, RedactRegexTimeout);
+                // Sensitive HTTP headers (Cookie, Set-Cookie, X-Api-Key).
+                value = Regex.Replace(value, @"(?im)^((?:Set-Cookie|Cookie|X-Api-Key)\s*[:=：]\s*)[^\r\n]+", "$1[redacted-token]", RegexOptions.CultureInvariant, RedactRegexTimeout);
+                // Query/assignment secrets (presigned URLs, OAuth tokens, passwords, generic auth).
+                value = Regex.Replace(value, @"(?i)((?:^|[?&;\s])(?:X-Amz-(?:Signature|Credential|Security-Token)|X-Goog-Signature|sig|Signature|Key-Pair-Id|token|access_token|password|auth)=)[^&\s""'#]+", "$1[redacted-token]", RegexOptions.CultureInvariant, RedactRegexTimeout);
+                // Project codes (plain & URL-encoded dashes), GitHub tokens, sk- keys.
                 value = Regex.Replace(value, start +
-                    @"(?:(?i:MF-SUP1)\.[A-Za-z0-9._-]+|(?i:MFQQ|MF2F)-[A-Za-z0-9_-]+|ghp_[A-Za-z0-9_-]+|sk-[A-Za-z0-9_-]{6,})" +
+                    @"(?:(?i:MF-SUP1)\.[A-Za-z0-9._-]+|(?i:MFQQ|MF2F)(?:-|%2D)[A-Za-z0-9]+(?:(?:-|%2D)[A-Za-z0-9]+)*|gh[pousr]_[A-Za-z0-9_-]+|github_pat_[A-Za-z0-9_-]+|sk-[A-Za-z0-9_-]{6,})" +
                     end, "[redacted-token]", RegexOptions.CultureInvariant, RedactRegexTimeout);
-                value = Regex.Replace(value, @"(?i)(?:\b(?:serial(?:[_ -]?number)?|s/n|sn|physical[_ -]?id|process[_ -]?id|pid|instance[_ -]?(?:id|time)|endpoint[_ -]?(?:id|name))\b|序列号|进程号)(?:\s*[:=#：]\s*|\s+)(?:""[^""]*""|'[^']*'|[^\s]+)", "[private]", RegexOptions.None, RedactRegexTimeout);
+                value = Regex.Replace(value, @"(?i)(?:\b(?:serial(?:[_ -]?number)?|s/n|sn|physical[_ -]?id|process[_ -]?id|(?<!VID:)pid|instance[_ -]?(?:id|time)|endpoint[_ -]?(?:id|name))\b|序列号|进程号)(?:\s*[:=#：]\s*|\s+)(?:""[^""]*""|'[^']*'|[^\s]+)", "[private]", RegexOptions.None, RedactRegexTimeout);
                 value = Regex.Replace(value, @"(?i)\bdevice-[a-f0-9]{24}\b|\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b|\b(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}\b|\b\d{4}-\d{2}-\d{2}T\S+", "[device]", RegexOptions.None, RedactRegexTimeout);
             } catch (RegexMatchTimeoutException) {
                 value = "[redacted]";
