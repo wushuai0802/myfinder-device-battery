@@ -1151,6 +1151,8 @@ namespace AtkBatteryTray {
                 { "devices.stop_read.title", "停止读取此设备" },
                 { "devices.stop_read.desc", "不再向它发送查询，可在「设置」里随时恢复" },
                 { "devices.stop_read.confirm", "停止读取后将不再向「{0}」发送查询。\n之后可随时在「设置 → 已停止读取的设备」中恢复。" },
+                { "devices.verification.title", "适配验证" },
+                { "devices.verification.desc", "设备电量协议的实机校验等级" },
                 { "tray.details_title", "设备电量与音频控制" },
                 { "tray.updated_notice", "已更新到 {0}" },
             };
@@ -2300,6 +2302,8 @@ namespace AtkBatteryTray {
                 { "devices.stop_read.title", "Stop Reading This Device" },
                 { "devices.stop_read.desc", "No more queries are sent to it; resume anytime in Settings" },
                 { "devices.stop_read.confirm", "After you stop reading, no more queries are sent to \"{0}\".\nYou can re-enable it anytime in Settings -> Disabled Devices." },
+                { "devices.verification.title", "Verification" },
+                { "devices.verification.desc", "Real-hardware verification level for this device's battery protocol" },
                 { "tray.details_title", "Device Battery & Audio Control" },
                 { "tray.updated_notice", "Updated to {0}" },
             };

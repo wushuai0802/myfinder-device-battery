@@ -1165,5 +1165,7 @@ devices.stop_read.btn = Stop reading…
 devices.stop_read.title = Stop Reading This Device
 devices.stop_read.desc = No more queries are sent to it; resume anytime in Settings
 devices.stop_read.confirm = After you stop reading, no more queries are sent to "{0}".\nYou can re-enable it anytime in Settings -> Disabled Devices.
+devices.verification.title = Verification
+devices.verification.desc = Real-hardware verification level for this device's battery protocol
 tray.details_title = Device Battery & Audio Control
 tray.updated_notice = Updated to {0}

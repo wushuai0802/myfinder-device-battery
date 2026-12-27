@@ -13,6 +13,7 @@ import importlib
 import json
 import logging
 import math
+import queue
 import re
 import secrets
 import sys
@@ -2683,16 +2684,18 @@ class BatteryEngine:
 
     def set_fullscreen_freeze(self, frozen, generation):
         """Host transition; a stale or repeated generation is ignored. Never does I/O."""
-        return self.fullscreen.apply(frozen, generation)
+        changed = self.fullscreen.apply(frozen, generation)
+        if changed and frozen is True:
+            self._wakeup.set()
+        return changed
 
     def io_frozen(self, request_frozen=None, manual=False):
-        """Effective freeze for one request: a manual read always runs; an explicit per-request
-        flag wins over the standing host state."""
+        """Effective freeze for one request: a manual read always runs; otherwise either a
+        per-request True flag or a live standing freeze pauses background I/O (a stale
+        per-request False sent before a freeze transition never overrides live freeze state)."""
         if manual is True:
             return False
-        if isinstance(request_frozen, bool):
-            return request_frozen
-        return self.fullscreen.frozen
+        return bool(request_frozen is True or self.fullscreen.frozen)
 
     def _fullscreen_deferred(self, request_id, generation, hotplug=False):
         # Cached state only: no topology, child query, Bluetooth start or health change, so a
@@ -3564,6 +3567,54 @@ class BatteryEngine:
         return snap
 
 
+_STDIN_EOF = object()
+
+
+class StdinCommandPump:
+    """Dedicated stdin reader thread so one-way freeze transitions take effect immediately
+    while a poll is executing. All other commands preserve strict FIFO order."""
+
+    def __init__(self, stream, limit, on_freeze=None):
+        self._stream = stream
+        self._limit = limit
+        self._on_freeze = on_freeze
+        self._queue = queue.Queue()
+        self._thread = threading.Thread(target=self._run, name="stdin-command-pump", daemon=True)
+
+    def start(self):
+        self._thread.start()
+        return self
+
+    def _run(self):
+        try:
+            for line in stdin_lines(self._stream, self._limit):
+                if line is not None and self._on_freeze is not None:
+                    try:
+                        parsed = json.loads(line.lstrip("\ufeff"))
+                    except ValueError:
+                        parsed = None
+                    if isinstance(parsed, dict) and parsed.get("command") == "set_fullscreen_freeze":
+                        try:
+                            self._on_freeze(parsed.get("frozen"), parsed.get("generation"))
+                        except Exception:
+                            self._queue.put(line)
+                        continue
+                self._queue.put(line)
+        finally:
+            self._queue.put(_STDIN_EOF)
+
+    def __iter__(self):
+        while True:
+            item = self._queue.get()
+            if item is _STDIN_EOF:
+                return
+            yield item
+
+    def close(self, timeout=1.0):
+        if self._thread.is_alive():
+            self._thread.join(timeout=timeout)
+
+
 def main():
     logging.getLogger("halo_battery").addHandler(logging.NullHandler())
     logging.getLogger("halo_battery").propagate = False
@@ -3592,99 +3643,104 @@ def main():
             return
         if args.bluetooth_watch == "on" and callable(getattr(engine, "start_bluetooth_watcher", None)):
             engine.start_bluetooth_watcher()
-        for line in stdin_lines(sys.stdin, STDIN_LINE_LIMIT):
-            if line is None:
-                # Too large to parse; answer and keep serving instead of exiting.
-                print(json.dumps({"reply": "family_memory", "requestId": 0, "ok": False,
-                                  "error": "payload_too_large"}, ensure_ascii=True), flush=True)
-                continue
-            try:
-                # Some Windows .NET hosts prefix redirected UTF-8 stdin with
-                # a BOM. It is stream metadata, not part of the JSON command.
-                command = json.loads(line.lstrip("\ufeff"))
-                if command.get("command") == "exit":
-                    break
-                action = command.get("command")
-                if action == "set_fullscreen_freeze":
-                    # One-way notification: the host never reads a reply, so nothing is printed
-                    # (a stray line would be parsed as the next poll's snapshot). Invalid or stale
-                    # transitions are ignored by the generation gate.
-                    if callable(getattr(engine, "set_fullscreen_freeze", None)):
-                        engine.set_fullscreen_freeze(command.get("frozen"), command.get("generation"))
+        on_freeze = engine.set_fullscreen_freeze if callable(getattr(engine, "set_fullscreen_freeze", None)) else None
+        pump = StdinCommandPump(sys.stdin, STDIN_LINE_LIMIT, on_freeze=on_freeze).start()
+        try:
+            for line in pump:
+                if line is None:
+                    # Too large to parse; answer and keep serving instead of exiting.
+                    print(json.dumps({"reply": "family_memory", "requestId": 0, "ok": False,
+                                      "error": "payload_too_large"}, ensure_ascii=True), flush=True)
                     continue
-                if action == "family_memory":
-                    # Host API for probe read memory (C1). Replies carry "reply" so
-                    # the host never mistakes them for a battery snapshot.
-                    request_id = command.get("requestId", 0)
-                    if type(request_id) is not int or request_id < 0 or not valid_public_target(command.get("deviceId")):
+                try:
+                    # Some Windows .NET hosts prefix redirected UTF-8 stdin with
+                    # a BOM. It is stream metadata, not part of the JSON command.
+                    command = json.loads(line.lstrip("\ufeff"))
+                    if command.get("command") == "exit":
+                        break
+                    action = command.get("command")
+                    if action == "set_fullscreen_freeze":
+                        # One-way notification: the host never reads a reply, so nothing is printed
+                        # (a stray line would be parsed as the next poll's snapshot). Invalid or stale
+                        # transitions are ignored by the generation gate.
+                        if callable(getattr(engine, "set_fullscreen_freeze", None)):
+                            engine.set_fullscreen_freeze(command.get("frozen"), command.get("generation"))
                         continue
-                    result = engine.family_memory_command(command.get("op"), command.get("deviceId"),
-                                                          command.get("memoryKey"), command.get("familyMemory"))
-                    result.update(reply="family_memory", requestId=request_id)
-                    echo = command.get("generation")
-                    if type(echo) is int and echo >= 0:
-                        result["generation"] = echo
-                    print(json.dumps(result, ensure_ascii=True), flush=True)
-                    continue
-                if action not in ("poll", "set_dpi", "set_control", "ready", "hotplug_sync"):
-                    continue
-                request_id, generation = command.get("requestId", 0), command.get("generation", 0)
-                if type(request_id) is not int or type(generation) is not int or min(request_id, generation) < 0:
-                    continue
-                target = command.get("deviceId")
-                physical = command.get("physicalId")
-                if (not valid_public_target(target) or not valid_public_target(physical)
-                        or target is not None and physical is not None
-                        or action == "hotplug_sync" and (target is not None or physical is not None)
-                        or "physicalId" in command and (physical is None or "deviceId" in command or action != "poll")):
-                    continue
-                emit = lambda result: print(json.dumps(result, ensure_ascii=True), flush=True)
-                # Per-request fullscreen state; an explicit manual read is never frozen.
-                raw_frozen = command.get("fullscreenFrozen")
-                request_frozen = raw_frozen if isinstance(raw_frozen, bool) else None
-                manual_read = command.get("manualRead") is True or command.get("manualRefresh") is True
-                engine.paused_physical_ids = _sanitize_skip_idle_ids(command.get("pausedPhysicalIds"))
-                if "allowReadWithVendorApp" in command and hasattr(engine, "vendor_app_overrides"):
-                    from vendor_coexist import sanitize_overrides
-                    engine.vendor_app_overrides = sanitize_overrides(command.get("allowReadWithVendorApp"))
-                if action == "ready":
-                    # Explicit startup probe; does not enumerate/open hardware.
-                    result = engine._snapshot(request_id, generation)
-                elif action == "set_dpi":
-                    result = engine.set_dpi(target, command.get("dpi"), command.get("targetToken"),
-                                            command.get("expectedDpi"), request_id, generation,
-                                            mode=command.get("mode", "stage"),
-                                            stage_index=command.get("stageIndex"))
-                elif action == "set_control":
-                    result = engine.set_control(target, command.get("targetToken"), command.get("op"),
-                                                command.get("value"), request_id, generation, command.get("expectedLiveValue"))
-                elif action == "hotplug_sync":
-                    raw_read_dpi = command.get("readDpi")
-                    raw_check_bt = command.get("checkBluetooth")
-                    hotplug_kwargs = {}
-                    if request_frozen is not None or manual_read:
-                        hotplug_kwargs["fullscreen_frozen"] = False if manual_read else request_frozen
-                    result = engine.hotplug_sync(request_id=request_id, generation=generation, progress=emit,
-                                                 read_dpi=raw_read_dpi if isinstance(raw_read_dpi, bool) else None,
-                                                 check_bluetooth=raw_check_bt if isinstance(raw_check_bt, bool) else True,
-                                                 **hotplug_kwargs)
-                else:
-                    raw_read_dpi = command.get("readDpi")
-                    result = engine.poll(force=command.get("force") is True, device_id=target,
-                                         request_id=request_id, generation=generation, progress=emit,
-                                         park_empty_readers=command.get("parkEmptyReaders") is True, physical_id=physical,
-                                         wait_bluetooth=command.get("parkEmptyReaders") is True,
-                                         read_dpi=raw_read_dpi if isinstance(raw_read_dpi, bool) else None,
-                                         skip_idle_physical_ids=command.get("skipIdlePhysicalIds"),
-                                         manual=command.get("manualRefresh") is True,
-                                         **({"fullscreen_frozen": False if manual_read else request_frozen}
-                                            if request_frozen is not None or manual_read else {}))
-                emit(result)
-            except Exception:
-                print(json.dumps({"schema": 2, "requestId": 0, "generation": 0, "complete": True,
-                                  "ready": True, "devicePack": engine.device_pack.diagnostic(),
-                                  "error": "Battery query did not complete", "devices": [],
-                                  "errors": ["manager: invalid_request"]}), flush=True)
+                    if action == "family_memory":
+                        # Host API for probe read memory (C1). Replies carry "reply" so
+                        # the host never mistakes them for a battery snapshot.
+                        request_id = command.get("requestId", 0)
+                        if type(request_id) is not int or request_id < 0 or not valid_public_target(command.get("deviceId")):
+                            continue
+                        result = engine.family_memory_command(command.get("op"), command.get("deviceId"),
+                                                              command.get("memoryKey"), command.get("familyMemory"))
+                        result.update(reply="family_memory", requestId=request_id)
+                        echo = command.get("generation")
+                        if type(echo) is int and echo >= 0:
+                            result["generation"] = echo
+                        print(json.dumps(result, ensure_ascii=True), flush=True)
+                        continue
+                    if action not in ("poll", "set_dpi", "set_control", "ready", "hotplug_sync"):
+                        continue
+                    request_id, generation = command.get("requestId", 0), command.get("generation", 0)
+                    if type(request_id) is not int or type(generation) is not int or min(request_id, generation) < 0:
+                        continue
+                    target = command.get("deviceId")
+                    physical = command.get("physicalId")
+                    if (not valid_public_target(target) or not valid_public_target(physical)
+                            or target is not None and physical is not None
+                            or action == "hotplug_sync" and (target is not None or physical is not None)
+                            or "physicalId" in command and (physical is None or "deviceId" in command or action != "poll")):
+                        continue
+                    emit = lambda result: print(json.dumps(result, ensure_ascii=True), flush=True)
+                    # Per-request fullscreen state; an explicit manual read is never frozen.
+                    raw_frozen = command.get("fullscreenFrozen")
+                    request_frozen = raw_frozen if isinstance(raw_frozen, bool) else None
+                    manual_read = command.get("manualRead") is True or command.get("manualRefresh") is True
+                    engine.paused_physical_ids = _sanitize_skip_idle_ids(command.get("pausedPhysicalIds"))
+                    if "allowReadWithVendorApp" in command and hasattr(engine, "vendor_app_overrides"):
+                        from vendor_coexist import sanitize_overrides
+                        engine.vendor_app_overrides = sanitize_overrides(command.get("allowReadWithVendorApp"))
+                    if action == "ready":
+                        # Explicit startup probe; does not enumerate/open hardware.
+                        result = engine._snapshot(request_id, generation)
+                    elif action == "set_dpi":
+                        result = engine.set_dpi(target, command.get("dpi"), command.get("targetToken"),
+                                                command.get("expectedDpi"), request_id, generation,
+                                                mode=command.get("mode", "stage"),
+                                                stage_index=command.get("stageIndex"))
+                    elif action == "set_control":
+                        result = engine.set_control(target, command.get("targetToken"), command.get("op"),
+                                                    command.get("value"), request_id, generation, command.get("expectedLiveValue"))
+                    elif action == "hotplug_sync":
+                        raw_read_dpi = command.get("readDpi")
+                        raw_check_bt = command.get("checkBluetooth")
+                        hotplug_kwargs = {}
+                        if request_frozen is not None or manual_read:
+                            hotplug_kwargs["fullscreen_frozen"] = False if manual_read else request_frozen
+                        result = engine.hotplug_sync(request_id=request_id, generation=generation, progress=emit,
+                                                     read_dpi=raw_read_dpi if isinstance(raw_read_dpi, bool) else None,
+                                                     check_bluetooth=raw_check_bt if isinstance(raw_check_bt, bool) else True,
+                                                     **hotplug_kwargs)
+                    else:
+                        raw_read_dpi = command.get("readDpi")
+                        result = engine.poll(force=command.get("force") is True, device_id=target,
+                                             request_id=request_id, generation=generation, progress=emit,
+                                             park_empty_readers=command.get("parkEmptyReaders") is True, physical_id=physical,
+                                             wait_bluetooth=command.get("parkEmptyReaders") is True,
+                                             read_dpi=raw_read_dpi if isinstance(raw_read_dpi, bool) else None,
+                                             skip_idle_physical_ids=command.get("skipIdlePhysicalIds"),
+                                             manual=command.get("manualRefresh") is True,
+                                             **({"fullscreen_frozen": False if manual_read else request_frozen}
+                                                if request_frozen is not None or manual_read else {}))
+                    emit(result)
+                except Exception:
+                    print(json.dumps({"schema": 2, "requestId": 0, "generation": 0, "complete": True,
+                                      "ready": True, "devicePack": engine.device_pack.diagnostic(),
+                                      "error": "Battery query did not complete", "devices": [],
+                                      "errors": ["manager: invalid_request"]}), flush=True)
+        finally:
+            pump.close()
     finally:
         if callable(getattr(engine, "stop_bluetooth_watcher", None)):
             engine.stop_bluetooth_watcher()

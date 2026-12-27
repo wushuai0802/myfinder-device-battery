@@ -49,7 +49,8 @@ using System.Reflection;
 '@
 [IO.File]::WriteAllText($assemblyInfo, $assemblyText.Replace('{ASSEMBLY}', $release.assemblyVersion).Replace('{VERSION}', $release.version), (New-Object Text.UTF8Encoding($false)))
 $exePath = Join-Path $OutputDirectory 'MyFinderSkinWidget.exe'
-$iconArg = if (Test-Path -LiteralPath $iconPath -PathType Leaf) { @('/win32icon:' + $iconPath) } else { @() }
+if (-not (Test-Path -LiteralPath $iconPath -PathType Leaf)) { throw ('Missing widget icon: ' + $iconPath) }
+$iconArg = @('/win32icon:' + $iconPath)
 & $compiler /nologo /target:winexe /platform:x64 /optimize+ /debug:pdbonly $iconArg ("/win32manifest:" + $manifest) $refs $studio ("/out:" + $exePath) $sources $assemblyInfo
 if ($LASTEXITCODE -ne 0) { throw 'MyFinderSkinWidget.exe build failed.' }
 Remove-Item -LiteralPath $assemblyInfo -Force -ErrorAction SilentlyContinue

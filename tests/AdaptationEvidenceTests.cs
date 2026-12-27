@@ -35,6 +35,7 @@ static class AdaptationEvidenceTests {
         Check(redact(benign) == benign, "hardware, embedded prefixes and ordinary diagnostics survive");
 
         string path = Path.Combine("contracts", "redaction-vectors.json");
+        Check(File.Exists(path), "redaction-vectors.json corpus exists: " + path);
         if (!File.Exists(path)) return;
         var corpus = PackJson.Object(PackJson.Parse(Encoding.UTF8.GetBytes(File.ReadAllText(path, Encoding.UTF8))));
         Check(PackJson.Integer(corpus["schema"]) == 1, "shared redaction schema");

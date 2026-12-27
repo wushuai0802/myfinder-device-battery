@@ -199,6 +199,44 @@ foreach($document in @('compatibility.md','verification.md','privacy.md','antivi
         Copy-Item -LiteralPath (Join-Path $root ('docs\'+$document)) -Destination (Join-Path $stage ('docs\'+$document))
     }
 }
+# Rewrite relative links in all shipped Markdown files that point to repo files not shipped in the ZIP.
+$stagePrefix=[IO.Path]::GetFullPath($stage).TrimEnd([char]92,[char]47)+[IO.Path]::DirectorySeparatorChar
+$rootPrefix=[IO.Path]::GetFullPath($root).TrimEnd([char]92,[char]47)+[IO.Path]::DirectorySeparatorChar
+$mdLinkRx=[regex]'(?<!`)\]\(([^)\s]+)\)'
+$blobBase='https://github.com/wushuai0802/myfinder-device-battery/blob/main/'
+$rawBase='https://raw.githubusercontent.com/wushuai0802/myfinder-device-battery/main/'
+foreach($mdFile in Get-ChildItem -LiteralPath $stage -Filter '*.md' -Recurse -File){
+    $mdText=[IO.File]::ReadAllText($mdFile.FullName,[Text.Encoding]::UTF8)
+    $mdDir=$mdFile.DirectoryName
+    $rewritten=$mdLinkRx.Replace($mdText,{
+        param($m)
+        $target=$m.Groups[1].Value
+        if($target -match '^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|//|#|<)'){return $m.Value}
+        $qIdx=$target.IndexOf('?'); $hIdx=$target.IndexOf('#')
+        $split=$target.Length
+        if($qIdx -ge 0 -and $qIdx -lt $split){$split=$qIdx}
+        if($hIdx -ge 0 -and $hIdx -lt $split){$split=$hIdx}
+        $relPath=$target.Substring(0,$split)
+        $suffix=$target.Substring($split)
+        if([string]::IsNullOrEmpty($relPath)){return $m.Value}
+        $decoded=[Uri]::UnescapeDataString($relPath).Replace('/',[IO.Path]::DirectorySeparatorChar)
+        try{$candidate=[IO.Path]::GetFullPath([IO.Path]::Combine($mdDir,$decoded))}catch{return $m.Value}
+        if(-not $candidate.StartsWith($stagePrefix,[StringComparison]::OrdinalIgnoreCase)){
+            return $m.Value
+        }
+        $relFromStage=$candidate.Substring($stagePrefix.Length)
+        if(Test-Path -LiteralPath $candidate){return $m.Value}
+        $repoCandidate=[IO.Path]::GetFullPath([IO.Path]::Combine($root,$relFromStage))
+        if(-not $repoCandidate.StartsWith($rootPrefix,[StringComparison]::OrdinalIgnoreCase)){return $m.Value}
+        if(-not (Test-Path -LiteralPath $repoCandidate)){return $m.Value}
+        $posix=$relFromStage.Replace('\','/')
+        $base=if($posix -match '\.(?:png|jpe?g|gif|webp|svg|bmp|ico)$'){$rawBase}else{$blobBase}
+        return ']('+$base+$posix+$suffix+')'
+    })
+    if($rewritten -cne $mdText){
+        [IO.File]::WriteAllText($mdFile.FullName,$rewritten,(New-Object Text.UTF8Encoding($false)))
+    }
+}
 # Copy the exact build-verified set once at the install root, shared with the widget.
 $uiAssets=@($info.sources | Where-Object {$_.path -cmatch '^assets/ui-v2/(manifest\.json|[^/\\]+\.(png|jpg))$'})
 $uiManifest=Get-Content -LiteralPath (Join-Path $root 'assets\ui-v2\manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json

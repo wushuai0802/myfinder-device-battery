@@ -2609,7 +2609,7 @@ namespace AtkBatteryTray {
             bool pendingGradeC = verDevice != null && !verDevice.FamilyProbe
                 && verDevice.VerificationLevel != "A" && verDevice.VerificationLevel != "B";
             var verBadge = new ControlCenterBadge(verText, palette, dark, subFont, verifiedGradeA ? ControlCenterBadgeTone.Positive : ControlCenterBadgeTone.Muted, false, true, uiScale);
-            rows.Add(CreateSettingRow("适配验证", "设备电量协议的实机校验等级", verBadge, true));
+            rows.Add(CreateSettingRow(Localization.T("devices.verification.title", "适配验证"), Localization.T("devices.verification.desc", "设备电量协议的实机校验等级"), verBadge, true));
 
             if (item.Capability == DeviceBatteryCapability.NoBatteryPlaceholder) {
                 var quickFbBtn = CreateActionButton(Localization.T("devices.quick_feedback.title", "一键反馈此设备"), delegate { OpenDeviceQuickFeedback(item); });

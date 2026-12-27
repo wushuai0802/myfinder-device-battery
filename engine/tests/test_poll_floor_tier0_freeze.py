@@ -354,7 +354,13 @@ class ServerFullscreenFreezeTests(unittest.TestCase):
         self.assertEqual([c.started for c in engine.children], [[], []])
 
     def test_c_manual_read_and_unfreeze_resume_child_queries(self):
-        for kwargs, freeze in (({"manual": True}, True), ({"fullscreen_frozen": False}, True), ({}, False)):
+        # A stale per-request fullscreen_frozen=False never overrides an active standing freeze.
+        frozen_engine = _manager()
+        frozen_engine.set_fullscreen_freeze(True, 1)
+        snap = frozen_engine.poll(force=True, request_id=99, generation=1, fullscreen_frozen=False)
+        self.assertIs(snap.get("fullscreenDeferred"), True)
+        self.assertEqual([c.started for c in frozen_engine.children], [[], []])
+        for kwargs, freeze in (({"manual": True}, True), ({}, False)):
             with self.subTest(kwargs=kwargs, freeze=freeze):
                 engine = _manager()
                 engine.set_fullscreen_freeze(True, 1)
@@ -557,6 +563,83 @@ class MidPollFreezeTests(unittest.TestCase):
         self.assertIs(snap.get("fullscreenDeferred"), True)
         self.assertNotIn("second", engine.health)
 
+    def test_2_mid_poll_freeze_overrides_explicit_request_false(self):
+        engine = self._engine(freeze_during_topology=True)
+        with patch.object(engine, "_wait_for_readers", lambda _dl: None):
+            snap = engine.poll(force=True, request_id=7, generation=1, fullscreen_frozen=False)
+        self.assertIs(snap.get("fullscreenDeferred"), True)
+        started = [cmd for child in engine.children for cmd in child.started]
+        self.assertEqual([c["action"] for c in started], ["topology"])
+        self.assertIsNone(engine._bluetooth_slot)
+
+    def test_3_stdin_command_pump_freezes_in_flight_poll_immediately(self):
+        import queue as _q
+
+        topo_entered = threading.Event()
+        release_topo = threading.Event()
+        holder = {}
+
+        def wait_for_freeze():
+            topo_entered.set()
+            release_topo.wait(timeout=5.0)
+
+        class _BlockingChild(_MidPollChild):
+            pass
+
+        engine = server.BatteryEngine(
+            process_factory=lambda: _BlockingChild(wait_for_freeze))
+        holder["engine"] = engine
+        engine.providers = ["keychron", "bluetooth"]
+        engine.native_mouse = False
+        engine._hidlist = type("H", (), {"interface_paths": staticmethod(lambda: frozenset({"p"}))})()
+        self.addCleanup(engine.close)
+
+        feed = _q.Queue()
+
+        def stream():
+            while True:
+                item = feed.get()
+                if item is None:
+                    return
+                yield item
+
+        out = io.StringIO()
+        orig_apply = engine.set_fullscreen_freeze
+
+        def tracking_apply(frozen, generation):
+            changed = orig_apply(frozen, generation)
+            if frozen is True:
+                release_topo.set()
+            return changed
+
+        def run_main():
+            with patch.object(server, "BatteryEngine", lambda **_k: engine), \
+                    patch.object(server, "load_pack", lambda _p: None), \
+                    patch.object(sys, "argv", ["server.py", "--bluetooth-watch", "off"]), \
+                    patch.object(server, "stdin_lines", lambda *_a: stream()), \
+                    patch.object(engine, "set_fullscreen_freeze", tracking_apply), \
+                    patch.object(engine, "_wait_for_readers", lambda _dl: None), \
+                    patch.object(sys, "stdout", out):
+                server.main()
+
+        worker = threading.Thread(target=run_main, daemon=True)
+        worker.start()
+        feed.put('{"command":"poll","requestId":10,"generation":1,"force":true,"fullscreenFrozen":false}\n')
+        self.assertTrue(topo_entered.wait(timeout=5.0), "poll did not reach topology")
+        # While topology is still blocked, the pump thread applies the freeze immediately.
+        feed.put('{"command":"set_fullscreen_freeze","frozen":true,"generation":1}\n')
+        feed.put('{"command":"exit"}\n')
+        feed.put(None)
+        worker.join(timeout=5.0)
+        self.assertFalse(worker.is_alive(), "server.main did not exit cleanly")
+        replies = [json.loads(line) for line in out.getvalue().splitlines() if line.strip()]
+        self.assertGreaterEqual(len(replies), 1)
+        self.assertEqual(replies[-1].get("requestId"), 10)
+        self.assertIs(replies[-1].get("fullscreenDeferred"), True)
+        started = [cmd for child in engine.children for cmd in child.started]
+        self.assertEqual([c["action"] for c in started], ["topology"])
+        self.assertIsNone(engine._bluetooth_slot)
+
 
 class ReaderCommandFreezeTests(unittest.TestCase):
     def test_2_background_commands_carry_the_freeze_and_user_actions_never_do(self):
@@ -571,7 +654,8 @@ class ReaderCommandFreezeTests(unittest.TestCase):
             with self.subTest(command=command):
                 self.assertIs(engine._reader_command(command)["fullscreenFrozen"], True)
                 self.assertIs(engine._reader_command(command, manual=True)["fullscreenFrozen"], False)
-                self.assertIs(engine._reader_command(command, False)["fullscreenFrozen"], False)
+                # Stale per-request False never overrides an active standing freeze.
+                self.assertIs(engine._reader_command(command, False)["fullscreenFrozen"], True)
         for action in ("set_dpi", "set_control"):
             self.assertIs(engine._reader_command({"action": action, "provider": "razer"})["fullscreenFrozen"], False)
         engine.set_fullscreen_freeze(False, 2)
