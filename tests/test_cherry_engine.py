@@ -329,7 +329,9 @@ class CherryBridgeTests(unittest.TestCase):
         self.assertEqual(again["measurementState"], "cached")
         self.assertIsNone(again["charging"])
         data["aep"][0]["conn"] = data["props"][0]["data"] = False
-        self.assertEqual(provider.parse(json.dumps(data)), [])
+        asleep, = provider.parse(json.dumps(data))
+        self.assertEqual((asleep.level, asleep.online, asleep.cached, asleep.connection_known, asleep.wake_on_input),
+                         (64, False, True, False, True))
 
 
 if __name__ == "__main__":
