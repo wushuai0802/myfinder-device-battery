@@ -32,6 +32,7 @@ except ImportError:  # pragma: no cover
 
 from battery_hid import report_proof_summary
 import hid_guard
+import vendor_coexist
 from . import hidlist
 from .base import DeviceStatus, Provider
 
@@ -224,9 +225,7 @@ class DarkrimHeadsetProvider(Provider):
         if not groups:
             return []
 
-        if self._client_running():
-            self._diag.append("DARKRIM.exe running: standing aside to avoid receiver link reset")
-            return []
+        client_running = self._client_running()
 
         results: List[DeviceStatus] = []
         for (physical, pid), entries in sorted(groups.items()):
@@ -242,7 +241,15 @@ class DarkrimHeadsetProvider(Provider):
                     + ": nothing sent"
                 )
                 continue
+            # DARKRIM.exe resets the receiver link when another app talks to it, so the read
+            # stands aside by default; the per-device user override can still allow it (#3416).
+            decision = vendor_coexist.decide(self.name, physical, client_running, hazard=True,
+                                             device_keys=(f"{self.name}:{physical}",))
+            if decision.stand_aside:
+                self._diag.append("DARKRIM.exe running: standing aside to avoid receiver link reset")
+                continue
             reading = self._query(info["path"])
+            vendor_coexist.record(self.name, physical, decision, reading is not None)
             if reading is None:
                 continue
             level, charging = reading

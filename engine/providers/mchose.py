@@ -92,6 +92,7 @@ from typing import Dict, List, Optional, Tuple
 import hid
 
 import hid_guard
+import vendor_coexist
 from battery_hid import report_proof_summary
 from families import processes
 from . import hidlist
@@ -1716,13 +1717,27 @@ class MchoseProvider(Provider):
                 identity = (A5_ULTRA_VID, A5_ULTRA_PID)
             groups.setdefault(identity, []).append(d)
 
-        mhub_running = bool(self._running(MCHOSE_STAND_ASIDE_PROCESSES))
+        vendor_running = bool(self._running(MCHOSE_STAND_ASIDE_PROCESSES))
         found: Dict[str, List[Tuple[int, bool, int, int, Optional[dict]]]] = {}   # key -> readings
+        contended: Dict[str, Tuple[str, object]] = {}   # key -> (physical, decision) read next to M HUB
+
+        def stands_aside(key: str, ifaces: List[dict]) -> bool:
+            # #3416: the documented read-only battery query runs next to M HUB with
+            # per-unit conflict backoff/quarantine and the per-device user override.
+            physical = next((d.get("physical_id") for d in ifaces if isinstance(d.get("physical_id"), str)), "")
+            decision = vendor_coexist.decide("mchose", physical, vendor_running, device_keys=(key,))
+            if decision.stand_aside:
+                return True
+            if decision.contended:
+                contended[key] = (physical, decision)
+                self._diag.append(f"[MCHOSE] {decision.reason}")
+            return False
+
         for (vid, pid), ifaces in groups.items():
             if (vid, pid) == (A5V2_VID, A5V2_PID):
                 key = device_key(A5V2_VID, A5V2_PID)
                 self._names[key] = A5V2_NAME
-                if mhub_running:
+                if stands_aside(key, ifaces):
                     message = "M HUB running; stepping aside"
                     self._diag.append(message)
                     self._a5v2_diag.append(message)
@@ -1740,7 +1755,7 @@ class MchoseProvider(Provider):
             if (vid, pid) == (A5V2_41E4_VID, A5V2_41E4_PID):
                 key = device_key(A5V2_41E4_VID, A5V2_41E4_PID)
                 self._names[key] = A5V2_NAME
-                if mhub_running:
+                if stands_aside(key, ifaces):
                     message = "M HUB running; stepping aside"
                     self._diag.append(message)
                     self._a5v2_diag.append(message)
@@ -1756,7 +1771,7 @@ class MchoseProvider(Provider):
             if (vid, pid) == (K7_ULTRA_VID, K7_ULTRA_PID):
                 key = device_key(K7_ULTRA_VID, K7_ULTRA_PID)
                 self._names[key] = K7_ULTRA_NAME
-                if mhub_running:
+                if stands_aside(key, ifaces):
                     message = "M HUB running; stepping aside"
                     self._diag.append(message)
                     self._a5v2_diag.append(message)
@@ -1773,7 +1788,7 @@ class MchoseProvider(Provider):
                                 if (d.get("product_string") or "").strip().casefold() in A5_ULTRA_PRODUCT_DISPLAY),
                                A5_ULTRA_NAME)
                 self._names[key] = display
-                if mhub_running:
+                if stands_aside(key, ifaces):
                     message = "M HUB running; stepping aside"
                     self._diag.append(message)
                     self._a5v2_diag.append(message)
@@ -1816,7 +1831,7 @@ class MchoseProvider(Provider):
                     found.setdefault(key, []).append((got_v7[0], got_v7[1], pid, 0, None))
                 continue
             if vid == V3_VID and pid in V3_PIDS:
-                if mhub_running:
+                if stands_aside(key, ifaces):
                     self._note_v3("M HUB running; stepping aside（本轮跳过 V3 电量查询）")
                     continue
                 self._note_v3(f"[MCHOSE] 3837:{pid:04x} V3 power reader (C / 待实机验证)")
@@ -1886,7 +1901,7 @@ class MchoseProvider(Provider):
                 # (the G7's rule; review by @ahmedkhursheed23).
                 cols = [d for d in cols if (d.get("usage_page") or 0) == A5_USAGE_PAGE]
             else:
-                if mhub_running:
+                if stands_aside(key, ifaces):
                     message = "M HUB running; stepping aside"
                     self._diag.append(message)
                     self._legacy_diag.append(message)
@@ -1929,6 +1944,8 @@ class MchoseProvider(Provider):
                 if found.get(key):
                     break
 
+        for key, (physical, decision) in contended.items():
+            vendor_coexist.record("mchose", physical, decision, bool(found.get(key)))
         out: List[DeviceStatus] = []
         now = time.time() if (found or self._last) else 0.0
         for key, readings in found.items():

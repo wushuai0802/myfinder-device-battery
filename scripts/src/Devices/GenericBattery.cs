@@ -693,6 +693,20 @@ namespace AtkBattery {
         internal const int MaxYieldSeconds=300;
         sealed class YieldEntry {internal DateTime Until;internal string PhysicalId;}
         readonly object yieldGate=new object();
+        // #3416 per-device override for reading next to vendor software: public id -> allow.
+        // true = keep reading (conflict backoff still applies), false = always stand aside.
+        readonly Dictionary<string,bool> vendorAppOverrides=new Dictionary<string,bool>(StringComparer.Ordinal);
+        internal void SetAllowReadWithVendorApp(string id,bool? allow){
+            if(!IsValidDeviceId(id))return;
+            lock(yieldGate){if(allow.HasValue){if(vendorAppOverrides.Count<64||vendorAppOverrides.ContainsKey(id))vendorAppOverrides[id]=allow.Value;}else vendorAppOverrides.Remove(id);}
+        }
+        internal string VendorAppOverridesJson(){
+            lock(yieldGate){
+                var sb=new StringBuilder("{");bool first=true;
+                foreach(var pair in vendorAppOverrides){if(!first)sb.Append(',');first=false;sb.Append('"').Append(pair.Key).Append("\":").Append(pair.Value?"true":"false");}
+                return sb.Append('}').ToString();
+            }
+        }
         readonly Dictionary<string,YieldEntry> pausedDevices=new Dictionary<string,YieldEntry>(StringComparer.Ordinal);
         readonly Dictionary<string,string> physicalByDevice=new Dictionary<string,string>(StringComparer.Ordinal);
         internal GenericBatteryWorker(string engineRoot=null,bool packageSmoke=false,int timeoutMilliseconds=45000,Func<Process,bool> terminateProcess=null,string devicePackPath=null,long devicePackVersion=0,Func<bool> shutdownCheck=null){root=engineRoot??Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"..","engine"));smoke=packageSmoke;queryBudget=Math.Max(100,Math.Min(45000,timeoutMilliseconds));terminate=terminateProcess??TryTerminate;isSystemShuttingDown=shutdownCheck??new Func<bool>(delegate{return SystemShutdown.IsShuttingDown;});explicitPackPath=devicePackPath;explicitPackVersion=devicePackVersion;}
@@ -798,6 +812,7 @@ namespace AtkBattery {
             string line=message;
             var ids=GetPausedSkipIds(DateTime.UtcNow);
             if(ids.Length>0)line=message.Substring(0,message.Length-1)+",\"pausedPhysicalIds\":[\""+String.Join("\",\"",ids)+"\"]}";
+            if(line.EndsWith("}",StringComparison.Ordinal))line=line.Substring(0,line.Length-1)+",\"allowReadWithVendorApp\":"+VendorAppOverridesJson()+"}";
             var send=Task.Factory.StartNew(delegate{
                 if(clock.ElapsedMilliseconds>=budget||token.IsCancellationRequested||permitted!=null&&!permitted())return false;
                 child.StandardInput.WriteLine(line);

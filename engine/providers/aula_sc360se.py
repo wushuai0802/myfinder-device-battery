@@ -33,6 +33,7 @@ except ImportError:  # pragma: no cover
 from battery_hid import report_proof_summary
 from families import processes
 from hid_guard import open_device
+import vendor_coexist
 from . import hidlist
 from .base import DeviceStatus, Provider
 
@@ -253,9 +254,7 @@ class AulaSc360SeProvider(Provider):
         ]
         if not matching:
             return []
-        if self._running(STAND_ASIDE_PROCESSES):
-            self._diag.append("AULA SC360SE official driver running; stepping aside")
-            return []
+        vendor_running = bool(self._running(STAND_ASIDE_PROCESSES))
         groups: Dict[str, List[dict]] = {}
         for info in matching:
             physical = info.get("physical_id") or ""
@@ -267,7 +266,17 @@ class AulaSc360SeProvider(Provider):
             picked = self._pick(mine)
             if picked is None:
                 continue
+            # #3416: the 33B read-only status query runs next to the official driver with
+            # conflict backoff/quarantine and the per-device user override.
+            decision = vendor_coexist.decide(self.name, physical, vendor_running,
+                                             device_keys=(f"{self.name}:{physical}",))
+            if decision.stand_aside:
+                self._diag.append(f"AULA SC360SE official driver running; stepping aside ({decision.reason})")
+                continue
+            if decision.contended:
+                self._diag.append(f"AULA SC360SE: {decision.reason}")
             result = self._query(picked)
+            vendor_coexist.record(self.name, physical, decision, result is not None)
             if result is None:
                 continue
             level, charging = result

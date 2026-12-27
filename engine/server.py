@@ -1430,6 +1430,8 @@ def reader_child():
             # every command carries them so restarted children stay consistent.
             import families as family_registry
             family_registry.set_probe_enabled(command.get("probeFamilies") is True)
+            import vendor_coexist
+            vendor_coexist.set_overrides(command.get("vendorAppOverrides"))
             document = command.get("devicePack", "")
             if document != device_pack.document:
                 candidate_pack = parse_pack(document) if document else EMPTY_PACK
@@ -1801,6 +1803,8 @@ class BatteryEngine:
         self._ambiguous_providers = set()
         self._bluetooth_empty_polls = 0
         self.paused_physical_ids = frozenset()
+        # #3416 per-device user override for reading next to vendor software: {public id: bool}
+        self.vendor_app_overrides = {}
         self._bluetooth_epoch = self._bluetooth_query_epoch = 0
         self._bluetooth_paths = None
         self._bluetooth_slot = None
@@ -1906,6 +1910,8 @@ class BatteryEngine:
         command = dict(command, devicePack=self.device_pack.document) if self.device_pack.loaded else dict(command)
         command["probeFamilies"] = self.probe_families
         command["readDpi"] = self.read_dpi
+        if self.vendor_app_overrides:
+            command["vendorAppOverrides"] = dict(self.vendor_app_overrides)
         if command.get("action") == "topology" and self.paused_physical_ids:
             command["pausedPhysicalIds"] = sorted(self.paused_physical_ids)
         if command.get("provider") == "families":
@@ -3441,6 +3447,9 @@ def main():
                     continue
                 emit = lambda result: print(json.dumps(result, ensure_ascii=True), flush=True)
                 engine.paused_physical_ids = _sanitize_skip_idle_ids(command.get("pausedPhysicalIds"))
+                if "allowReadWithVendorApp" in command and hasattr(engine, "vendor_app_overrides"):
+                    from vendor_coexist import sanitize_overrides
+                    engine.vendor_app_overrides = sanitize_overrides(command.get("allowReadWithVendorApp"))
                 if action == "ready":
                     # Explicit startup probe; does not enumerate/open hardware.
                     result = engine._snapshot(request_id, generation)

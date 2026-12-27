@@ -314,6 +314,16 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(statuses[0].level, 20)
 
     def test_stand_aside_for_vendor_software(self):
+        # #3416: the read-only query now coexists with the vendor tool by default ...
+        import vendor_coexist
+        vendor_coexist.reset()
+        self.addCleanup(vendor_coexist.reset)
+        device = FakeDevice([frame("55 65 00 3c")])
+        provider = provider_module.FamiliesProvider(running=lambda names: "xiberia hub.exe" in names)
+        statuses, _ = poll([collection()], device, provider)
+        self.assertEqual(statuses[0].level, 60)
+        # ... and still stands aside, sending nothing, when the user opts out for this device.
+        vendor_coexist.set_overrides({vendor_coexist.public_id(collection()["physical_id"]): False})
         device = FakeDevice([frame("55 65 00 3c")])
         provider = provider_module.FamiliesProvider(running=lambda names: "xiberia hub.exe" in names)
         statuses, _ = poll([collection()], device, provider)

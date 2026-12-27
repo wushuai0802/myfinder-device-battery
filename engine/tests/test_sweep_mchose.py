@@ -164,6 +164,13 @@ class MchoseSweepCollectionAndIdentityTests(unittest.TestCase):
         self.addCleanup(self.time_patch.stop)
 
     def _poll(self, infos, dev, *, running_procs=frozenset()):
+        import vendor_coexist
+        vendor_coexist.reset()
+        self.addCleanup(vendor_coexist.reset)
+        if running_procs:
+            # #3416: these cases assert the per-device opt-out (stand aside for M HUB).
+            vendor_coexist.set_overrides({vendor_coexist.public_id(d["physical_id"]): False
+                                          for d in infos if d.get("physical_id")})
         with patch.object(
             M.hidlist,
             "enumerate",

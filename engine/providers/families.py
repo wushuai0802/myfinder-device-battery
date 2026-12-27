@@ -16,6 +16,7 @@ import families
 from families import dpi as dpi_framework, processes, runner
 from families.memory import ReadMemory
 import hid_guard
+import vendor_coexist
 
 from . import hidlist
 from .base import DeviceStatus, Provider
@@ -105,11 +106,36 @@ class FamiliesProvider(Provider):
         return replace(cached[1]) if cached is not None and cached[0] == read_name else None
 
     def _read(self, family, device, info, physical, force=False):
+        """Battery poll of one unit, coexisting with the family's vendor software (#3416).
+
+        Passive listen-only families never stand aside. Active read-only queries run next to
+        the vendor tool with per-unit conflict backoff/auto-quarantine and the per-device
+        user override (allowReadWithVendorApp). The write/control lane (set_device_dpi)
+        keeps standing aside unconditionally."""
         unit = families.memory_key(physical)
-        if family.stand_aside_for and self._running(family.stand_aside_for):
+        vendor_running = bool(family.stand_aside_for) and bool(self._running(family.stand_aside_for))
+        passive = bool(family.reads) and all(r.transport == "listen" for r in family.reads)
+        decision = vendor_coexist.decide("families:" + family.id, physical, vendor_running, passive=passive,
+                                         device_keys=(f"{NAME}:{family.id}:{physical}",))
+        if decision.stand_aside:
             self._cooldown_status.pop((family.id, unit), None)
-            self._diag.append(f"{family.id}: vendor software running; stepping aside")
+            self._diag.append(f"{family.id}: {decision.reason}")
             return None
+        if decision.contended:
+            self._diag.append(f"{family.id}: {decision.reason}")
+        read_dpi = getattr(self, "_read_dpi_enabled", True)
+        if vendor_running:
+            # No extra DPI traffic next to the vendor tool; battery only.
+            self._read_dpi_enabled = False
+        try:
+            status = self._read_unit(family, device, info, physical, force, unit)
+        finally:
+            self._read_dpi_enabled = read_dpi
+        vendor_coexist.record("families:" + family.id, physical, decision,
+                              status is not None and status.online and not status.cached)
+        return status
+
+    def _read_unit(self, family, device, info, physical, force, unit):
         # device_for returns the listed row itself for an exact match and a generic
         # row for a whole-vendor probe match.
         probed = all(device is not listed for listed in family.devices)
