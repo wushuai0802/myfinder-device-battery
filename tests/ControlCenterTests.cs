@@ -4,6 +4,8 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
+using MyFinder.SharedUi;
 using System.Threading;
 using System.Windows.Forms;
 using AtkBattery;
@@ -3552,7 +3554,7 @@ static class ControlCenterTests {
                     var bannerLbl = FindByName(form, "SupportSupporterBannerLabel") as Label;
                     Check(banner != null && bannerLbl != null && bannerLbl.Text.Contains("胖子赞助友"),
                         "activated Diagnostics card displays personalized SupportSupporterBanner");
-                    Check(rail.ActiveSupporterBadge != null && rail.ActiveSupporterBadge.Glyph == "✦" && !rail.ActiveSupporterBadge.IsFounder && rail.ActiveSupporterBadge.RailText == "支持者 · 胖子赞助友",
+                    Check(rail.ActiveSupporterBadge != null && rail.ActiveSupporterBadge.BadgeStyle == "star" && !rail.ActiveSupporterBadge.IsFounder && rail.ActiveSupporterBadge.RailText == "支持者 · 胖子赞助友",
                         "activated ControlCenterRail renders regular supporter tier pill");
 
                     var coffeeBtn = FindByName(form, "SupporterStyle_coffee");
@@ -3562,8 +3564,8 @@ static class ControlCenterTests {
                         "all 4 supporter badge style buttons are rendered");
                     InvokeClick(coffeeBtn);
                     Application.DoEvents();
-                    Check(DeviceSettings.Current.SupporterBadgeStyle == "coffee" && rail.ActiveSupporterBadge != null && rail.ActiveSupporterBadge.Glyph == "☕",
-                        "clicking SupporterStyle_coffee switches badge style and sidebar pill glyph");
+                    Check(DeviceSettings.Current.SupporterBadgeStyle == "coffee" && rail.ActiveSupporterBadge != null && rail.ActiveSupporterBadge.BadgeStyle == "coffee",
+                        "clicking SupporterStyle_coffee switches badge style and sidebar icon");
 
                     var keyBadge = FindByName(form, "SupporterStyle_bolt");
                     ScrollCardIntoView(keyBadge);
@@ -3620,7 +3622,7 @@ static class ControlCenterTests {
                     CollectControls(form, delegate(Control c) { return c is ControlCenterRail; }, rails);
                     var rail = (ControlCenterRail)rails[0];
                     var darkBannerLbl = FindByName(form, "SupportSupporterBannerLabel") as Label;
-                    Check(rail.ActiveSupporterBadge != null && rail.ActiveSupporterBadge.IsFounder && rail.ActiveSupporterBadge.Glyph == "⚡" && rail.ActiveSupporterBadge.RailText == "核心赞助者 · 胖子核心",
+                    Check(rail.ActiveSupporterBadge != null && rail.ActiveSupporterBadge.IsFounder && rail.ActiveSupporterBadge.BadgeStyle == "bolt" && rail.ActiveSupporterBadge.RailText == "核心赞助者 · 胖子核心",
                         "dark theme founder tier pill displays 核心赞助者 title and bolt glyph");
                     Check(darkBannerLbl != null && darkBannerLbl.Text.Contains("核心赞助者"),
                         "dark theme founder banner highlights 核心赞助者 recognition");
@@ -4141,7 +4143,7 @@ static class ControlCenterTests {
         checkSys32(typeof(DialogScrollbars), 3, "DialogScrollbars");
         checkSys32(typeof(DialogCaret), 1, "DialogCaret");
         checkSys32(typeof(ThemedReleaseNotes), 1, "ThemedReleaseNotes");
-        checkSys32(typeof(DesktopWidgetForm), 6, "DesktopWidgetForm");
+        checkSys32(typeof(DesktopWidgetForm), 8, "DesktopWidgetForm");
         checkSys32(typeof(ControlCenterForm), 3, "ControlCenterForm");
         checkSys32(typeof(ControlCenterIconLoader), 1, "ControlCenterIconLoader");
         checkSys32(typeof(ControlCenterTextBox), 1, "ControlCenterTextBox");
@@ -7342,8 +7344,97 @@ static class ControlCenterTests {
         }
     }
 
+    static void ThemePicker() {
+        using (var f = new Fixture("mist", "light"))
+        using (var form = new ControlCenterForm(f.Owner, ControlCenterPage.Appearance, delegate { }, delegate { })) {
+            form.Show();
+            Application.DoEvents();
+            var swatches = new List<Control>();
+            CollectControls(form, delegate(Control c) { return c is ControlCenterSwatchCard; }, swatches);
+            Check(swatches.Count == 6, "appearance shows all six theme swatches");
+            int saves = f.Saves;
+            var keys = new HashSet<string>();
+            foreach (ControlCenterSwatchCard card in swatches) {
+                string key = card.StyleKey;
+                Check(keys.Add(key) && ThemeTokens6.IsKnown(key) && card.Width > 40 && card.Height > 36, "unique usable swatch " + key);
+                Check((bool)Field(card, "selected") == (key == "mica"), "legacy mist selects Mica");
+                Check((bool)Field(card, "locked") == ThemeTokens6.IsDonorOnly(key), "tier badge " + key);
+                if (ThemeTokens6.IsDonorOnly(key)) {
+                    PressKey(card, Keys.Space);
+                    Check(f.Saves == saves && ThemePalette.ActiveStyle() == "mica", "locked swatch leaves preferences untouched");
+                }
+            }
+            var free = swatches.Find(delegate(Control c) { return ((ControlCenterSwatchCard)c).StyleKey == "leica"; });
+            PressKey(free, Keys.Enter);
+            Check(f.Saves == saves + 1 && DeviceSettings.Current.ThemeStyle == "leica", "free swatch saves its v2.3 key");
+            form.Close();
+        }
+    }
+
+    [DllImport("user32.dll")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    static extern uint GetGuiResources(IntPtr process, uint flags);
+
+    static void UiV2AssetRendering() {
+        string root = Directory.GetCurrentDirectory();
+        string assets = Path.Combine(root, "assets", "ui-v2");
+        Check(UiV2Assets.FindDirectory(Path.Combine(root, "outputs", "tests")) == assets, "walk up from nested output");
+        string broken = Path.Combine(output, "art-" + Guid.NewGuid().ToString("N"));
+        string files = Path.Combine(broken, "assets", "ui-v2");
+        Directory.CreateDirectory(files);
+        File.WriteAllBytes(Path.Combine(files, "invalid.png"), new byte[] { 0, 1, 2 });
+        var bounds = new RectangleF(0, 0, 200, 36);
+        var badge = new SupporterBadgeInfo("test", "star", "supporter", "supporter", "2026-12-25");
+        using (var image = new Bitmap(216, 216))
+        using (var g = Graphics.FromImage(image))
+        using (var process = System.Diagnostics.Process.GetCurrentProcess()) {
+            using (var cache = new UiV2Assets(broken)) {
+                Check(!cache.TryDraw(g, "invalid", bounds) && !cache.TryDraw(g, "invalid", bounds), "corrupt PNG falls back on repeated paints");
+                Check(!cache.TryDrawShell(g, bounds, "bar", false, badge, "card", 100, null, null), "missing JPEG pair falls back");
+            }
+            using (var cache = new UiV2Assets(root)) {
+                Check(!cache.TryDrawShell(g, bounds, "bar", false, null, "card", 100, null, null), "no donor material for free accounts");
+                Check(!cache.TryDrawShell(g, bounds, "bar", false, badge, "card", 75, null, null)
+                    && !cache.TryDrawShell(g, bounds, "bar", false, badge, "card", 100, "#abcdef", null)
+                    && !cache.TryDrawShell(g, bounds, "bar", false, badge, "auto_blend", 100, null, null), "preserve opacity, custom colors and backdrop");
+                var previous = VisualDesign.HighContrastOverride;
+                try {
+                    VisualDesign.HighContrastOverride = true;
+                    Check(!cache.TryDraw(g, "b3-stamp-founder-2x", bounds)
+                        && !cache.TryDrawShell(g, bounds, "bar", false, badge, "card", 100, null, null), "system colors take priority over artwork");
+                } finally { VisualDesign.HighContrastOverride = previous; }
+            }
+            uint gdi = GetGuiResources(process.Handle, 0), user = GetGuiResources(process.Handle, 1);
+            for (int round = 0; round < 8; round++) {
+                using (var cache = new UiV2Assets(root)) {
+                    foreach (string path in Directory.GetFiles(assets, "b*.png")) {
+                        string stem = Path.GetFileNameWithoutExtension(path);
+                        if (!stem.StartsWith("b1-") && !stem.StartsWith("b3-")) continue;
+                        Check(cache.TryDraw(g, stem, new RectangleF(0, 0, 96, 96)), "draw " + stem);
+                    }
+                    foreach (string tier in new[] { "supporter", "coffee", "founder" }) {
+                        var userBadge = new SupporterBadgeInfo("test", "star", tier, tier, "2026-12-25");
+                        foreach (string shape in new[] { "bar", "rings", "strip" }) {
+                            bool vertical = shape == "strip";
+                            g.Clear(Color.Transparent);
+                            Check(cache.TryDrawShell(g, vertical ? new RectangleF(0, 0, 36, 200) : bounds, shape, vertical,
+                                userBadge, "card", 100, null, null), "P1 JPEG + alpha " + tier + " " + shape);
+                            Check(image.GetPixel(vertical ? 18 : 100, vertical ? 100 : 18).A > 240 && image.GetPixel(210, 210).A == 0,
+                                "painted live well inside bounds");
+                            using (var matrix = g.Transform) Check(matrix.IsIdentity, "restore shell orientation");
+                        }
+                    }
+                }
+            }
+            uint gdiAfter = GetGuiResources(process.Handle, 0), userAfter = GetGuiResources(process.Handle, 1);
+            Console.WriteLine("B1/B3/P1 8 cache cycles before GC: GDI {0} -> {1}, USER {2} -> {3}", gdi, gdiAfter, user, userAfter);
+            Check(gdiAfter <= gdi + 2 && userAfter <= user + 2, "bounded shell and badge handles before GC");
+        }
+    }
+
     static void Wave2FixesAndAliasesTests() {
         // 1. #3934 ShowFromNoActivateWindow enables AutoClose and activates menu HWND.
+        int watchers = MyFinder.SharedUi.NoActivateMenuHost.ActiveWatcherCount;
         var origActivator = ThemedContextMenu.ForegroundActivator;
         try {
             IntPtr activatedHwnd = IntPtr.Zero;
@@ -7351,11 +7442,14 @@ static class ControlCenterTests {
             using (var menu = new ContextMenuStrip()) {
                 menu.AutoClose = false;
                 menu.Items.Add("打开面板");
+                ThemedContextMenu.Apply(menu);
                 ThemedContextMenu.ShowFromNoActivateWindow(menu, new Point(-2000, -2000));
-                Application.DoEvents();
                 Check(menu.AutoClose, "ShowFromNoActivateWindow enforces AutoClose = true");
                 Check(menu.IsHandleCreated && activatedHwnd == menu.Handle, "ShowFromNoActivateWindow activates the popup menu handle");
+                Check(MyFinder.SharedUi.NoActivateMenuHost.IsAttached(menu) && MyFinder.SharedUi.NoActivateMenuHost.ActiveWatcherCount == watchers + 1,
+                    "no-activate menu attaches exactly one outside-click watcher");
                 menu.Close();
+                Check(MyFinder.SharedUi.NoActivateMenuHost.ActiveWatcherCount == watchers, "closing the menu stops its watcher");
             }
             ThemedContextMenu.ShowFromNoActivateWindow(null, Point.Empty);
         } finally {
@@ -8160,6 +8254,8 @@ static class ControlCenterTests {
         DialogVisibility.ConsumeStartupShowCommand();
         VisualDesign.HighContrastOverride = false;
 
+        Run("six swatches and tier gates", ThemePicker);
+        Run("B1/B3/P1 artwork and fallback", UiV2AssetRendering);
         Run("large desktop test precondition helper", LargeDesktopPreconditionHelper);
         Run("Wave 3A watchdog backoff, breaker and recovery UI",WatchdogPolicyAndRecovery);
         Run("#2846 keyboard active wake and #3111 control lifecycle guards", KeyboardActiveWakeAndControlLifecycle);

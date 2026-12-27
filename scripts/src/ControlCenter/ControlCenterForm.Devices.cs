@@ -1523,7 +1523,7 @@ namespace AtkBatteryTray {
                     float reasonW = Math.Min(72f, Math.Max(0f, lw - 48f - (hasQuickEye ? 22f : 0f)));
                     float reasonX = lw - reasonW - rightReserve;
                     float nameW = Math.Max(0f, reasonX - 32f - 6f);
-                    CompactRenderer.DrawDeviceIcon(g, item.Key, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(12f, (lh - 14f) / 2f, 14f, 14f), iconCol, false);
+                    ControlCenterTokens.DrawDeviceIcon(g, item.Key, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(9f, (lh - 20f) / 2f, 20f, 20f), iconCol, false);
                     using (fadingOut ? CompactRenderer.BeginOffscreenAlphaText() : CompactRenderer.BeginControlTextSurface(g)) {
                         if (nameW > 4f) CompactRenderer.DrawLabel(g, item.Name, new RectangleF(32f, 0f, nameW, lh), 12f, isSelected, nameCol, StringAlignment.Near);
                         if (reasonW > 4f) CompactRenderer.DrawLabel(g, item.NoBatteryReason ?? "无电量", new RectangleF(reasonX, 0f, reasonW, lh), 12f, false, reasonCol, StringAlignment.Far);
@@ -1709,7 +1709,7 @@ namespace AtkBatteryTray {
                         drewListPhoto = CustomDeviceCardImageStore.TryDrawCompactThumbnail(g, item.Key, thumbRect, isOffline, false);
                     }
                     if (!drewListPhoto) {
-                        CompactRenderer.DrawDeviceIcon(g, item.Key, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(tile.X + 9, tile.Y + 9, 18, 18), symColor, isOffline);
+                        ControlCenterTokens.DrawDeviceIcon(g, item.Key, ControlCenterTokens.SymbolForKind(item.Kind), new RectangleF(tile.X + 9, tile.Y + 9, 18, 18), symColor, isOffline);
                     }
                     if (rowPulseA > 0.01f) {
                         InputPulseVisuals.DrawJewel(g, tile.Right - 1.5f, tile.Top + 1.5f, 2.6f, rowPulseCol, rowPulseA, dark);
@@ -2235,7 +2235,7 @@ namespace AtkBatteryTray {
                 Padding = Padding.Empty
             };
             if (isCharging) {
-                var chargeBadge = new ControlCenterBadge("⚡ " + item.Battery.ChargingLabel, palette, dark, subFont, ControlCenterBadgeTone.Positive, false, false, uiScale) {
+                var chargeBadge = new ControlCenterBadge(item.Battery.ChargingLabel, palette, dark, subFont, ControlCenterBadgeTone.Positive, false, false, uiScale) {
                     Name = "DeviceChargingBadge",
                     Margin = Sp(0, 0, 6, 0),
                     SurfaceColor = palette.Card
@@ -3072,7 +3072,7 @@ namespace AtkBatteryTray {
                         Color fgCol = dimmed ? secondary : palette.Foreground;
                         Color accentCol = !pct.HasValue ? palette.Muted : (chg ? ThemePalette.LevelColor(100, dark) : (inCase ? secondary : ThemePalette.LevelColor(pct, dark)));
                         string stateTag = chg
-                            ? (" " + Localization.T("devices.tws.charging_tag", "⚡充电"))
+                            ? (" " + Localization.T("devices.tws.charging_tag", "充电"))
                             : (inCase
                                 ? Localization.T("devices.tws.in_case_tag", " · 入盒")
                                 : (!pct.HasValue ? Localization.T("devices.tws.offline_tag", " · 离线") : ""));
@@ -3693,8 +3693,8 @@ namespace AtkBatteryTray {
                 string aCode = ambCodes[mi];
                 string aLabel = ambLabels[mi];
                 bool isPaid = ShowcaseDeviceEntry.IsSupporterOnlyAmbientStyle(aCode);
-                string btnText = aLabel + (isPaid && activeSupporter == null ? " ★" : "");
-                var ambBtn = CreateActionButton(btnText, null, curAmb == aCode, false);
+                var ambBtn = CreateActionButton(aLabel, null, curAmb == aCode, false,
+                    isPaid && activeSupporter == null ? "lock" : null);
                 ambBtn.Click += delegate {
                     if (isPaid && activeSupporter == null) {
                         if (SupporterTrialManager.IsTrialActive || SupporterTrialManager.CanStartTodayTrial) {
@@ -3752,7 +3752,7 @@ namespace AtkBatteryTray {
                 : (SupporterTrialManager.IsTrialActive
                     ? ("典藏体验中（剩余 " + SupporterTrialManager.RemainingSeconds + " 秒），体验期内可任意切换全部 5 款典藏质感")
                     : (SupporterTrialManager.CanStartTodayTrial
-                        ? "「无 / 柔光」免费使用；每日可点击任意 ★ 典藏质感免费体验 5 分钟（赞赏永久解锁）"
+                        ? "「无 / 柔光」免费使用；每日可点击任意典藏质感免费体验 5 分钟（赞赏永久解锁）"
                         : "今日 5 分钟典藏体验已用完，明日刷新；赞赏可永久解锁全部质感与荣誉徽章"));
             rows.Add(CreateSettingRow("卡片氛围流光", ambSub, ambFlow, true));
 
@@ -3942,7 +3942,7 @@ namespace AtkBatteryTray {
                 true,
                 null,
                 !String.IsNullOrEmpty(existingPath),
-                pref.ThemeStyle ?? "ocean",
+                ThemePalette.ActiveStyle(),
                 OpenDiagnosticLinkSafely)) {
                 if (previewDlg.ShowDialog(this) != DialogResult.OK) return;
                 if (closing || IsDisposed) return;

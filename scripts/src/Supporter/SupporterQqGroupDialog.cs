@@ -485,7 +485,6 @@ namespace AtkBatteryTray {
             // 1. 顶部档位身份头卡
             string tierName = badge != null ? badge.TierLabel : "项目支持者";
             string nick = badge != null ? badge.Nickname : "";
-            string glyph = badge != null && !String.IsNullOrEmpty(badge.Glyph) ? (badge.Glyph + " ") : "";
             headerCard = CreateRoundedCard(
                 "SupporterQqHeaderCard",
                 headerFill,
@@ -510,7 +509,7 @@ namespace AtkBatteryTray {
 
             headerTitleLabel = new Label {
                 Name = "SupporterQqHeaderTitleLabel",
-                Text = glyph + tierName + (String.IsNullOrEmpty(nick) ? "" : ("  ·  " + nick)),
+                Text = tierName + (String.IsNullOrEmpty(nick) ? "" : ("  ·  " + nick)),
                 AutoSize = true,
                 UseMnemonic = false,
                 Font = fHeroTitle,

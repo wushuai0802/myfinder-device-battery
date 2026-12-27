@@ -136,93 +136,38 @@ try {
     $exe = Join-Path $work 'CompanionPreviewGenerator.exe'
     & $compiler /nologo /target:exe /platform:x64 /optimize+ /warn:0 /main:CompanionPreviewGenerator /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.Runtime.Serialization.dll $studio ('/out:' + $exe) $generatorPath $sources
     if ($LASTEXITCODE -ne 0) { throw 'Companion preview generator compile failed.' }
-    & $exe $OutputDirectory
+    & $exe $work
     if ($LASTEXITCODE -ne 0) { throw 'Companion preview generator failed.' }
     $python = Join-Path $root 'engine\runtime\python.exe'
-    if (Test-Path -LiteralPath $python -PathType Leaf) {
-        $optPy = @'
-import struct, sys, zlib
+    if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { $python = (Get-Command python.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source }
+    # Use the same dependency-free PNG-8 encoder as the loose UI assets. Publish only a complete set.
+    $optPy = @'
+import runpy, sys
 from pathlib import Path
 
-def chunk(ctype: bytes, data: bytes) -> bytes:
-    crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
-    return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", crc)
-
-def repack_png(path: Path) -> tuple[int, int]:
-    raw_file = path.read_bytes()
-    orig = len(raw_file)
-    pos = 8
-    w = h = 0
-    idat = bytearray()
-    while pos < len(raw_file):
-        length, ctype = struct.unpack(">I4s", raw_file[pos:pos+8])
-        data = raw_file[pos+8:pos+8+length]
-        pos += 12 + length
-        if ctype == b"IHDR":
-            w, h, bd, ct, comp, flt, inter = struct.unpack(">IIBBBBB", data)
-            if bd != 8 or ct != 6 or inter != 0:
-                return orig, orig
-        elif ctype == b"IDAT":
-            idat.extend(data)
-    raw = zlib.decompress(bytes(idat))
-    stride = w * 4
-    rows = []
-    prev = bytearray(stride)
-    i = 0
-    for _ in range(h):
-        f = raw[i]
-        row = bytearray(raw[i+1:i+1+stride])
-        i += 1 + stride
-        if f == 1:
-            for x in range(4, stride): row[x] = (row[x] + row[x-4]) & 0xFF
-        elif f == 2:
-            for x in range(stride): row[x] = (row[x] + prev[x]) & 0xFF
-        elif f == 3:
-            for x in range(stride):
-                a = row[x-4] if x >= 4 else 0
-                row[x] = (row[x] + ((a + prev[x]) >> 1)) & 0xFF
-        elif f == 4:
-            for x in range(stride):
-                a = row[x-4] if x >= 4 else 0
-                b = prev[x]
-                c = prev[x-4] if x >= 4 else 0
-                p = a + b - c
-                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
-                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
-                row[x] = (row[x] + pr) & 0xFF
-        rows.append(bytes(row))
-        prev = row
-    out = bytearray()
-    prev = bytes(stride)
-    for r in rows:
-        sub = bytearray(stride)
-        for x in range(stride):
-            a = r[x-4] if x >= 4 else 0
-            sub[x] = (r[x] - a) & 0xFF
-        up = bytearray((r[x] - prev[x]) & 0xFF for x in range(stride))
-        if sum(b if b < 128 else 256 - b for b in up) < sum(b if b < 128 else 256 - b for b in sub):
-            out.append(2); out.extend(up)
-        else:
-            out.append(1); out.extend(sub)
-        prev = r
-    comp_bytes = zlib.compress(bytes(out), 9)
-    ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
-    rebuilt = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", comp_bytes) + chunk(b"IEND", b"")
-    if len(rebuilt) < orig:
-        path.write_bytes(rebuilt)
-        return orig, len(rebuilt)
-    return orig, orig
-
-target_dir = Path(sys.argv[1])
-tot_o = tot_n = 0
-for p in sorted(target_dir.glob("*.png")):
-    o, n = repack_png(p)
-    tot_o += o; tot_n += n
-print(f"PNG OPTIMIZED: {tot_o:,} -> {tot_n:,} bytes (saved {tot_o - tot_n:,})")
+codec = runpy.run_path(sys.argv[1])
+previews = sorted(Path(sys.argv[2]).glob("*.png"))
+if len(previews) != 22:
+    raise ValueError("Expected 22 day/night companion previews")
+total = 0
+for path in previews:
+    w, h, pixels = codec["decode_png_rgba"](path.read_bytes())
+    # Keep more shades on the fine clock lettering, gold trim and pixel art.
+    detail = path.name.startswith(("acoustic-console-coffee", "figurine-pedestal-founder",
+                                   "flip-clock-vu-coffee-dark", "pixel-companion-founder"))
+    palette, indices = codec["quantize"](w, h, pixels, 48 if detail else 32, iterations=5)
+    png = codec["encode_png8"](w, h, palette, indices)
+    if not codec["corners_transparent_rgba"](*codec["decode_png_rgba"](png)):
+        raise ValueError("Opaque corner in " + path.name)
+    path.write_bytes(png)
+    total += len(png)
+print("PNG-8: %d previews, %d bytes" % (len(previews), total))
+if total > 320000:
+    raise ValueError("Companion preview budget exceeded")
 '@
-        $optPy | & $python -X utf8 -I -B - $OutputDirectory
-        if ($LASTEXITCODE -ne 0) { throw 'Companion preview PNG optimization failed.' }
-    }
+    $optPy | & $python -X utf8 -I -B - (Join-Path $PSScriptRoot 'prepare_v23_ui_assets.py') $work
+    if ($LASTEXITCODE -ne 0) { throw 'Companion preview PNG optimization failed.' }
+    Get-ChildItem -LiteralPath $work -File -Filter '*.png' | Copy-Item -Destination $OutputDirectory -Force
 } finally {
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
 }

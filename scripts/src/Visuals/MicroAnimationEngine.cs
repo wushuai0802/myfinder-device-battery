@@ -887,7 +887,9 @@ namespace AtkBatteryTray {
             bool allowSupporterPulse = effVisualMode != VisualTactilePolicy.ModeMinimal && VisualTactilePolicy.CanUseChargingPulse(curBadge, true);
             bool allowFounderFireworks = effVisualMode == VisualTactilePolicy.ModeVivid && VisualTactilePolicy.CanUseFounderFullChargeFireworks(curBadge, true);
             SurfaceBlendColors blend = BackdropColorSampler.ComputeBlendedPlate(backdrop, surfaceMode, opacityPercent, VisualDesign.HighContrast, customBgHex);
-            bool darkInk = blend.DarkInk;
+            bool shell = UiV2Assets.Shared.TryDrawShell(g, bounds, s == "ring" ? "rings" : "bar",
+                false, curBadge, surfaceMode, opacityPercent, customBgHex, customTextHex);
+            bool darkInk = !shell && blend.DarkInk;
             var pal = MicroAnimPalette.For(!darkInk);
             Color chInk = MicroAnimationEngine.ChargeInk(pal, semMode, !darkInk);
             Color customFg = Color.Empty;
@@ -903,7 +905,10 @@ namespace AtkBatteryTray {
                 ? MicroAnimationEngine.LerpColor(baseBorder, targetBorder, spotP)
                 : baseBorder;
 
-            MicroAnimationEngine.DrawPrecisionSurface(g, bounds.X, bounds.Y, bounds.Width, bounds.Height, rad, blend.PlateFill, pillBorder, blend.TopRim, settled);
+            if (!shell)
+                MicroAnimationEngine.DrawPrecisionSurface(g, bounds.X, bounds.Y, bounds.Width, bounds.Height, rad, blend.PlateFill, pillBorder, blend.TopRim, settled);
+            else if (activeEvent != MicroAnimEventType.None && spotP > 0f)
+                CompactRenderer.Outline(g, bounds, MicroAnimationEngine.WithAlpha(targetBorder, spotP), 1f);
 
             if (slots.Count == 0) {
                 Color emptyFg = hasCustomFg ? MicroAnimationEngine.WithAlpha(customFg, 0.72f) : pal.Muted;

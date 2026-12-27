@@ -6,6 +6,8 @@ using System.Runtime.Serialization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using AtkBatteryTray;
+using MyFinder.SharedUi;
 
 namespace AtkBattery {
     [DataContract] internal sealed class SupporterTokenPayload {
@@ -238,6 +240,7 @@ namespace AtkBattery {
             get { return IsCoffeeOrHigher; }
         }
 
+        // Legacy data contract only. Visible controls draw the badge separately from their text.
         internal string Glyph {
             get { return SupporterBadgeVerifier.GlyphForStyle(BadgeStyle); }
         }
@@ -252,9 +255,9 @@ namespace AtkBattery {
 
         internal string BannerText {
             get {
-                if(TierCode=="founder")return Glyph+" 感谢核心赞助者「"+Nickname+"」的鼎力支持！已激活专属小勋章、典藏桌面皮肤与尊享一键直连更新。";
-                if(TierCode=="coffee")return Glyph+" 感谢咖啡支持者「"+Nickname+"」请的一杯咖啡！已激活支持者小勋章、典藏桌面皮肤与一键直连更新。";
-                return Glyph+" 感谢支持项目维护，"+Nickname+"！已激活支持者小勋章与典藏桌面皮肤。";
+                if(TierCode=="founder")return "感谢核心赞助者「"+Nickname+"」的鼎力支持！已激活专属小勋章、典藏桌面皮肤与尊享一键直连更新。";
+                if(TierCode=="coffee")return "感谢咖啡支持者「"+Nickname+"」请的一杯咖啡！已激活支持者小勋章、典藏桌面皮肤与一键直连更新。";
+                return "感谢支持项目维护，"+Nickname+"！已激活支持者小勋章与典藏桌面皮肤。";
             }
         }
 
@@ -417,16 +420,17 @@ namespace AtkBattery {
             return "✦";
         }
 
+        internal static void DrawBadge(Graphics g, string style, RectangleF bounds, Color ink, bool large) {
+            string id = style == "crown" ? "founder" : style == "opensource" ? style : NormalizeBadgeStyle(style);
+            string stem = (large ? "b1-titanium-96-" : "b1-titanium-18-") + id + "-2x";
+            if (UiV2Assets.Shared.TryDraw(g, stem, bounds)) return;
+            string fallback = id == "founder" ? "crown" : id == "opensource" ? "star" : id;
+            if (!VectorIconRegistry.Draw(g, fallback, bounds, ink, IconRenderMode.Outline))
+                CompactRenderer.DrawSymbol(g, fallback, bounds, ink);
+        }
+
         internal static string LabelForStyle(string style) {
-            string clean=NormalizeBadgeStyle(style);
-            if(clean=="coffee")return "☕ 咖啡";
-            if(clean=="bolt")return "⚡ 闪电";
-            if(clean=="heart")return "♥ 爱心";
-            if(clean=="diamond")return "◆ 棱钻";
-            if(clean=="flame")return "🔥 炽焰";
-            if(clean=="shield")return "🛡 守护盾";
-            if(clean=="rocket")return "🚀 领航箭";
-            return "✦ 星芒";
+            return ShortNameForStyle(style);
         }
 
         internal static string ShortNameForStyle(string style) {
@@ -1433,9 +1437,9 @@ namespace AtkBattery {
         }
 
         internal static string UnlockBadgeText(int requiredRank) {
-            if(requiredRank>=RankFounder)return "★ 曜金独占"; // hygiene:allow-cjk
-            if(requiredRank>=RankCoffee)return "☕ 咖啡解锁"; // hygiene:allow-cjk
-            if(requiredRank>=RankSupporter)return "✦ 支持者解锁"; // hygiene:allow-cjk
+            if(requiredRank>=RankFounder)return "曜金独占"; // hygiene:allow-cjk
+            if(requiredRank>=RankCoffee)return "咖啡解锁"; // hygiene:allow-cjk
+            if(requiredRank>=RankSupporter)return "支持者解锁"; // hygiene:allow-cjk
             return "";
         }
 

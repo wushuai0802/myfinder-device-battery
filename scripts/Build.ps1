@@ -109,6 +109,16 @@ if (Test-Path -LiteralPath (Join-Path $skinPluginOut 'MyFinderSkinWidget.exe') -
 foreach ($f in @(Get-ChildItem -LiteralPath (Join-Path $projectRoot 'lang') -Filter '*.lang' -File | Sort-Object Name) + @(Get-Item -LiteralPath $localizationGenerator)) {
     $extraSources += [pscustomobject]@{path=($f.Directory.Name + '/' + $f.Name);sha256=(Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
 }
+# Pin the loose, shared UI artwork to this build without embedding it in either executable.
+$uiAssetDir = Join-Path $projectRoot 'assets\ui-v2'
+$uiManifest = Get-Item -LiteralPath (Join-Path $uiAssetDir 'manifest.json') -ErrorAction Stop
+$uiImages = @(Get-ChildItem -LiteralPath $uiAssetDir -File | Where-Object { $_.Extension -in @('.png','.jpg') } | Sort-Object Name)
+if ($uiImages.Count -ne (Get-Content -LiteralPath $uiManifest.FullName -Raw -Encoding UTF8 | ConvertFrom-Json).totals.fileCount) {
+    throw 'UI image count does not match assets/ui-v2/manifest.json.'
+}
+foreach ($f in @($uiManifest) + $uiImages) {
+    $extraSources += [pscustomobject]@{path=('assets/ui-v2/' + $f.Name);sha256=(Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
+}
 $projectRootFull=[IO.Path]::GetFullPath($projectRoot).TrimEnd([char]92,[char]47)
 $buildInfo=[ordered]@{schema=2;version=$release.version;releaseSha256=(Get-FileHash -LiteralPath (Join-Path $projectRoot 'release.json') -Algorithm SHA256).Hash.ToLowerInvariant();
     files=@($builtFiles | ForEach-Object {[pscustomobject]@{path=$_;sha256=(Get-FileHash -LiteralPath (Join-Path $buildOutput ($_.Replace('/','\'))) -Algorithm SHA256).Hash.ToLowerInvariant()}});

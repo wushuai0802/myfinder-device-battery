@@ -8,6 +8,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
 using AtkBattery;
+using MyFinder.SharedUi;
 
 namespace AtkBatteryTray {
     internal sealed partial class ControlCenterForm : Form {
@@ -294,6 +295,13 @@ namespace AtkBatteryTray {
 
         internal bool GlobalSearchExpanded { get { return globalSearchExpanded; } }
 
+        static string SearchCatalogText() {
+            int readers = CompatibilityCatalog.ReaderCount;
+            return readers > 0
+                ? Localization.Format("search.readers", "已内置 {0} 个读取器 · {1} 个方案族（断网可用）", readers, CompatibilityCatalog.FamilyCount)
+                : Localization.T("search.title", "全局智能检索（设备 · 设置 · 离线兼容库）");
+        }
+
         void InitializeGlobalSearch() {
             globalSearchTopStrip = new BufferedPanel {
                 Name = "GlobalSearchTopStrip",
@@ -404,13 +412,9 @@ namespace AtkBatteryTray {
             };
 
             globalSearchHeader = new Panel { Name = "GlobalSearchHeader", Dock = DockStyle.Top, Height = S(30), BackColor = palette.Card, Margin = Padding.Empty };
-            int readerCount = CompatibilityCatalog.ReaderCount;
-            int familyCount = CompatibilityCatalog.FamilyCount;
             globalSearchCatalogBadge = new Label {
                 Name = "GlobalSearchCatalogBadge",
-                Text = readerCount > 0
-                    ? ("已内置 " + readerCount + " 个读取器 · " + familyCount + " 个方案族（断网可用）")
-                    : "全局智能检索（设备 · 设置 · 离线兼容库）",
+                Text = SearchCatalogText(),
                 Font = subFont,
                 ForeColor = secondary,
                 BackColor = palette.Card,
@@ -420,7 +424,7 @@ namespace AtkBatteryTray {
             };
             var reqBtn = new ThemedLinkLabel {
                 Name = "RequestDeviceSupportButton",
-                Text = "申请新设备适配 →",
+                Text = Localization.T("search.request", "申请新设备适配 →"),
                 Font = subFont,
                 AutoSize = true,
                 BackColor = palette.Card,
@@ -586,6 +590,7 @@ namespace AtkBatteryTray {
             globalSearchResults.BackColor = palette.Card;
             if (globalSearchCatalogBadge != null) {
                 AssignFont(globalSearchCatalogBadge, subFont);
+                globalSearchCatalogBadge.Text = SearchCatalogText();
                 globalSearchCatalogBadge.ForeColor = secondary;
                 globalSearchCatalogBadge.BackColor = palette.Card;
             }
@@ -593,6 +598,7 @@ namespace AtkBatteryTray {
             if (reqControls != null && reqControls.Length > 0 && reqControls[0] is LinkLabel) {
                 var lnk = (LinkLabel)reqControls[0];
                 AssignFont(lnk, subFont);
+                lnk.Text = Localization.T("search.request", "申请新设备适配 →");
                 lnk.BackColor = palette.Card;
                 lnk.LinkColor = VisualDesign.HighContrast ? SystemColors.HotTrack : palette.Accent;
                 lnk.ActiveLinkColor = palette.Selected;
@@ -748,11 +754,7 @@ namespace AtkBatteryTray {
                 Color idleIconCol = VisualDesign.HighContrast ? SystemColors.WindowText : Color.FromArgb(globalSearchHovered ? 245 : 205, secondary);
                 Color focusIconCol = VisualDesign.HighContrast ? SystemColors.Highlight : palette.Accent;
                 Color iconCol = SharedMotionDriver.LerpColor(idleIconCol, focusIconCol, et);
-                float cx = 16.5f, cy = lh / 2f - 0.5f, r = 4.6f;
-                using (var pen = new Pen(iconCol, 1.55f) { StartCap = LineCap.Round, EndCap = LineCap.Round }) {
-                    g.DrawEllipse(pen, cx - r, cy - r, r * 2f, r * 2f);
-                    g.DrawLine(pen, cx + r * 0.72f, cy + r * 0.72f, cx + r + 3.0f, cy + r + 3.0f);
-                }
+                VectorIconRegistry.Draw(g, "search", new RectangleF(8f, (lh - 20f) / 2f, 20f, 20f), iconCol, IconRenderMode.Outline);
 
                 if (!globalSearchExpanded && et < 0.7f) {
                     float hintFade = Math.Max(0f, Math.Min(1f, 1f - et * 1.45f));
@@ -760,7 +762,7 @@ namespace AtkBatteryTray {
                     if (txtAlpha > 8) {
                         Color baseTxt = VisualDesign.HighContrast ? SystemColors.WindowText : (globalSearchHovered ? palette.Foreground : secondary);
                         Color txtCol = Color.FromArgb(txtAlpha, baseTxt);
-                        string hint = String.IsNullOrWhiteSpace(compatibilitySearchQuery) ? "搜索设备、型号或设置…" : compatibilitySearchQuery.Trim();
+                        string hint = String.IsNullOrWhiteSpace(compatibilitySearchQuery) ? Localization.T("search.hint", "搜索设备、型号或设置…") : compatibilitySearchQuery.Trim();
                         CompactRenderer.DrawLabel(g, hint, new RectangleF(30f, 0f, Math.Max(40f, lw - 84f), lh), 12f, false, txtCol, StringAlignment.Near);
                         // Clean keycap badge fades smoothly as bar expands
                         var kbdRect = new RectangleF(lw - 50f, (lh - 18f) / 2f, 38f, 18f);
@@ -777,11 +779,7 @@ namespace AtkBatteryTray {
                         CompactRenderer.Fill(g, clrRect, Color.FromArgb(dark ? 32 : 20, palette.Foreground), 10f);
                     }
                     Color xCol = globalSearchClearHovered ? palette.Foreground : secondary;
-                    using (var xp = new Pen(xCol, 1.4f) { StartCap = LineCap.Round }) {
-                        float mx = clrRect.X + clrRect.Width / 2f, my = clrRect.Y + clrRect.Height / 2f;
-                        g.DrawLine(xp, mx - 3.5f, my - 3.5f, mx + 3.5f, my + 3.5f);
-                        g.DrawLine(xp, mx + 3.5f, my - 3.5f, mx - 3.5f, my + 3.5f);
-                    }
+                    VectorIconRegistry.Draw(g, "close", clrRect, xCol, IconRenderMode.Outline);
                 }
                 }
             } finally { g.Restore(st); }
@@ -2249,7 +2247,7 @@ namespace AtkBatteryTray {
             string suffix = badge.RequiresDeviceActivation
                 ? ("（已绑定 " + badge.BoundUsedDevices + "/" + badge.BoundMaxDevices + " 台，同步解锁典藏桌面皮肤）")
                 : "（同步解锁典藏桌面皮肤）";
-            ShowNotice("已激活「" + badge.TierLabel + "」：" + badge.Glyph + " " + badge.Nickname + suffix + "。若你已在 VIP QQ 群，打开「VIP QQ 群」用原 QQ 点一次获取口令关联新档位（无需退群），再回群发 /同步名片 立即升级。");
+            ShowNotice("已激活「" + badge.TierLabel + "」：" + badge.Nickname + suffix + "。若你已在 VIP QQ 群，打开「VIP QQ 群」用原 QQ 点一次获取口令关联新档位（无需退群），再回群发 /同步名片 立即升级。");
             return true;
         }
 
@@ -2450,7 +2448,7 @@ namespace AtkBatteryTray {
                     string suffix = dlg.VerifiedBadge.RequiresDeviceActivation
                         ? ("（已绑定 " + dlg.VerifiedBadge.BoundUsedDevices + "/" + dlg.VerifiedBadge.BoundMaxDevices + " 台，同步解锁典藏桌面皮肤）")
                         : "（同步解锁典藏桌面皮肤）";
-                    ShowNotice("已激活「" + dlg.VerifiedBadge.TierLabel + "」：" + dlg.VerifiedBadge.Glyph + " " + dlg.VerifiedBadge.Nickname + suffix + "。若你已在 VIP QQ 群，打开「VIP QQ 群」用原 QQ 点一次获取口令关联新档位（无需退群），再回群发 /同步名片 立即升级。");
+                    ShowNotice("已激活「" + dlg.VerifiedBadge.TierLabel + "」：" + dlg.VerifiedBadge.Nickname + suffix + "。若你已在 VIP QQ 群，打开「VIP QQ 群」用原 QQ 点一次获取口令关联新档位（无需退群），再回群发 /同步名片 立即升级。");
                 }
             }
         }
@@ -2848,8 +2846,8 @@ namespace AtkBatteryTray {
             return row;
         }
 
-        Control CreateSegmentedChoices(string[] labels, int selectedIndex, Action<int> onSelect) {
-            return new ControlCenterSegments(labels, selectedIndex, onSelect, palette, subFont, subBoldFont, uiScale);
+        Control CreateSegmentedChoices(string[] labels, int selectedIndex, Action<int> onSelect, string[] icons = null) {
+            return new ControlCenterSegments(labels, selectedIndex, onSelect, palette, subFont, subBoldFont, uiScale, icons);
         }
 
         ControlCenterButton CreateActionButton(string text, EventHandler onClick, bool danger = false, bool primary = false, string symbolName = null) {

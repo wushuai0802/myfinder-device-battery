@@ -963,7 +963,7 @@ static class LocalApiTests {
                     pref.Theme = theme;
                     owner.SavePreferences(pref);
                     owner.NotifyLocalApiDataChanged();
-                    Check(snapshot().Contains("\"themeMode\":\"" + theme + "\",\"resolvedTheme\":\"" + (Style.Dark ? "dark" : "light") + "\",\"themeStyle\":\"ocean\"")
+                    Check(snapshot().Contains("\"themeMode\":\"" + theme + "\",\"resolvedTheme\":\"" + (Style.Dark ? "dark" : "light") + "\",\"themeStyle\":\"nordic\"")
                         && Style.Dark == (theme == "dark"), "the snapshot carries the host's resolved theme for " + theme);
                 }
                 pref = DeviceSettings.Current;

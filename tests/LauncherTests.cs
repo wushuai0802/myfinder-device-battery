@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Drawing;
 using System.IO;
 using System.Text;
 using MyFinderLauncher;
@@ -17,6 +18,45 @@ static class LauncherTests {
         File.WriteAllText(Path.Combine(root, "outputs", "AtkMouseBattery.exe"), "stub-exe");
         File.WriteAllText(Path.Combine(root, "engine", "server.py"), "# stub");
         File.WriteAllText(Path.Combine(root, "engine", "runtime", "python.exe"), "stub-py");
+    }
+
+    static void CheckFrame(Bitmap frame, int size) {
+        int hi = size - 1;
+        Check(frame.Size == new Size(size, size) && frame.GetPixel(size / 2, size / 2).A != 0,
+            "nonempty app icon " + size);
+        Check(frame.GetPixel(0, 0).A == 0 && frame.GetPixel(hi, 0).A == 0 &&
+            frame.GetPixel(0, hi).A == 0 && frame.GetPixel(hi, hi).A == 0, "transparent icon corners " + size);
+    }
+
+    static void TestAppIcon(string repoRoot) {
+        string path = Path.Combine(repoRoot, "assets", "app-icon.ico");
+        byte[] ico = File.ReadAllBytes(path);
+        int[] sizes = { 16, 20, 24, 32, 40, 48, 64, 96, 128, 256 };
+        Check(ico.Length <= 110000 && BitConverter.ToUInt16(ico, 4) == sizes.Length, "ICO frame count and budget");
+        for (int i = 0; i < sizes.Length; i++) {
+            int size = sizes[i], entry = 6 + 16 * i;
+            int length = BitConverter.ToInt32(ico, entry + 8), offset = BitConverter.ToInt32(ico, entry + 12);
+            Check(ico[entry] == (size % 256) && ico[entry + 1] == ico[entry] &&
+                BitConverter.ToUInt16(ico, entry + 6) == 32 && offset + length <= ico.Length, "ICO entry " + size);
+            // Framework Icon may choose 128 for a 256 request (directory width byte 0).
+            // Also decode each large PNG directly so a bad 256 payload cannot go unnoticed.
+            using (var icon = new Icon(path, size, size))
+            // The Framework file-backed ToBitmap fast path assumes DIB bytes even for a PNG.
+            // Use the actual Win32 icon handle for those frames, as the shell and Form.Icon do.
+            using (var native = Icon.FromHandle(icon.Handle))
+            using (Bitmap frame = size >= 96 ? native.ToBitmap() : icon.ToBitmap()) {
+                Check(frame.Width == size || (size == 256 && frame.Width == 128), "native icon selection " + size);
+                CheckFrame(frame, frame.Width);
+            }
+            if (size <= 64) {
+                Check(BitConverter.ToInt32(ico, offset) == 40 && BitConverter.ToUInt16(ico, offset + 14) == 32,
+                    "classic 32-bit DIB " + size);
+            } else {
+                Check(BitConverter.ToUInt32(ico, offset) == 0x474e5089 && ico[offset + 25] == 6, "RGBA PNG " + size);
+                using (var stream = new MemoryStream(ico, offset, length, false))
+                using (var png = new Bitmap(stream)) CheckFrame(png, size);
+            }
+        }
     }
 
     static void TestTransientDetection(string root) {
@@ -150,7 +190,7 @@ static class LauncherTests {
             while (!File.Exists(markerPath) && wait.ElapsedMilliseconds < 5000) System.Threading.Thread.Sleep(25);
             Check(File.Exists(markerPath) && File.ReadAllText(markerPath) == "--show --takeover", "launched outputs\\AtkMouseBattery.exe received --show --takeover");
         } finally {
-            try { if (Directory.Exists(fixtureRoot)) Directory.Delete(fixtureRoot, true); } catch (Exception) { }
+            try { if (Directory.Exists(fixtureRoot)) Directory.Delete(fixtureRoot, true); } catch (Exception ex) { Console.Error.WriteLine("Launcher fixture cleanup: " + ex.Message); }
         }
     }
 
@@ -175,6 +215,7 @@ static class LauncherTests {
         string root = Path.Combine(outputDir, "launcher-tests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         try {
+            TestAppIcon(repoRoot);
             TestTransientDetection(root);
             TestForwardArguments();
             TestDecisions(root);
@@ -185,7 +226,7 @@ static class LauncherTests {
             Console.Error.WriteLine(ex);
             return 1;
         } finally {
-            try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch (Exception) { }
+            try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch (Exception ex) { Console.Error.WriteLine("Launcher fixture cleanup: " + ex.Message); }
         }
     }
 }

@@ -105,7 +105,7 @@ namespace AtkBatteryTray {
         bool deferredDeactivation;
         int deactivationEpoch;
         long trayOpenGuardUntilMs;
-        bool lastTrialActiveInPopup;
+        bool showcaseCountdown;
         IntPtr lastNativeDeactivatePeer;
         long lastNativeDeactivateMs=-10000;
         long trayOpenedAtMs;
@@ -144,7 +144,7 @@ namespace AtkBatteryTray {
         readonly Dictionary<string,float> showcasePeaks=new Dictionary<string,float>(StringComparer.OrdinalIgnoreCase);
         float showcaseAmbientPhase;
         int showcasePeakBusy;
-        int showcasePeakTick;
+        readonly List<string> showcaseEndpoints = new List<string>();
         object showcaseMotionHandle;
         float showcaseFrameAccum;
         object pageMotionHandle;
@@ -415,7 +415,7 @@ namespace AtkBatteryTray {
             return controls;
         }
         void Go(PopupPage page) {
-            pageStartHeight=targetSize.Height;string stable=keyboardFocusKey;int focus=keyboardFocus>=0?keyboardFocus:hoverAction;if(stable==null){var hovered=ControlsForPage().Find(delegate(PopupControl c){return c.Id==focus;});if(hovered!=null)stable=hovered.StableKey;}navigation.Go(page,focus,stable);SyncAudioScope();keyboardFocus=-1;keyboardFocusKey=null;SyncShowcaseAnimTimer();StartPageMotion();
+            pageStartHeight=targetSize.Height;string stable=keyboardFocusKey;int focus=keyboardFocus>=0?keyboardFocus:hoverAction;if(stable==null){var hovered=ControlsForPage().Find(delegate(PopupControl c){return c.Id==focus;});if(hovered!=null)stable=hovered.StableKey;}navigation.Go(page,focus,stable);SyncAudioScope();keyboardFocus=-1;keyboardFocusKey=null;StartPageMotion();
         }
         void OpenControlCenterAndClose(ControlCenterPage page,string deviceKey=null) {
             if(!disposingPopup&&!Disposing&&!IsDisposed&&Visible)CloseAnimated();
@@ -428,7 +428,7 @@ namespace AtkBatteryTray {
         internal bool IsDraggingSessionVolume {get{return !IsDisposed&&draggingSessionVolume;}}
         internal void ClearSessionPreview(){if(draggingSessionVolume)CancelPointerInteraction();else{navigation.SessionVolumePreviewKey=null;navigation.SessionVolumePreviewValue=-1;}}
         internal string CurrentPage {get{return navigation.Page.ToString();}}
-        void Back() {pageStartHeight=targetSize.Height;int returnedFocus=navigation.Back();string returnedKey=navigation.ReturnedFocusKey;SyncAudioScope();SyncShowcaseAnimTimer();StartPageMotion();var controls=ControlsForPage();if(keyboardFocusVisible){keyboardFocus=returnedFocus;keyboardFocusKey=returnedKey;ReconcileKeyboardFocus(controls);if(navigation.Page==PopupPage.Main&&VisualDesign.GridLayout&&keyboardFocusKey!=null)FocusControl(PopupPages.FindStable(controls,keyboardFocusKey));}else{keyboardFocus=-1;keyboardFocusKey=null;}}
+        void Back() {pageStartHeight=targetSize.Height;int returnedFocus=navigation.Back();string returnedKey=navigation.ReturnedFocusKey;SyncAudioScope();StartPageMotion();var controls=ControlsForPage();if(keyboardFocusVisible){keyboardFocus=returnedFocus;keyboardFocusKey=returnedKey;ReconcileKeyboardFocus(controls);if(navigation.Page==PopupPage.Main&&VisualDesign.GridLayout&&keyboardFocusKey!=null)FocusControl(PopupPages.FindStable(controls,keyboardFocusKey));}else{keyboardFocus=-1;keyboardFocusKey=null;}}
         void EnsurePopupMotion(){
             if(popupMotionHandle!=null||disposingPopup||Disposing||IsDisposed)return;
             popupMotionHandle=SharedMotionDriver.Subscribe(delegate(float dt){
@@ -812,13 +812,14 @@ namespace AtkBatteryTray {
             if(gridFocusNeedsReveal){gridFocusNeedsReveal=false;if(keyboardFocusVisible&&keyboardFocusKey!=null)FocusControl(PopupPages.FindStable(controls,keyboardFocusKey));}
             AccessibilityNotifyClients(AccessibleEvents.Reorder,-1);
             if(layoutChanged&&!layeredRendering)UpdateFallbackRegion();
-            SyncShowcaseAnimTimer();
             Invalidate();
         }
         void UpdateLayoutSize() {
             Size mouse=VisualDesign.PanelSizeFor(false,owner.Dpi),both=VisualDesign.PanelSizeFor(true,owner.Dpi);
             targetSize=new Size(mouse.Width,mouse.Height+(int)Math.Round((both.Height-mouse.Height)*headsetProgress));
-            if(navigation.Page==PopupPage.Main&&MainUsesDeviceLayout)targetSize=MainWireless().Size;
+            var layout = navigation.Page == PopupPage.Main && MainUsesDeviceLayout ? MainWireless() : null;
+            if (layout != null) targetSize = layout.Size;
+            SyncShowcaseForLayout(layout);
             if(navigation.Page!=PopupPage.Main)targetSize=PopupPages.SizeFor(ControlsForPage());
             if(pageProgress<1f)targetSize.Height=(int)Math.Round(pageStartHeight+(targetSize.Height-pageStartHeight)*pageProgress);
             Size physical=UiState.ScaleSize(targetSize,dpiScale);
@@ -965,9 +966,9 @@ namespace AtkBatteryTray {
             if(disposingPopup||Disposing||IsDisposed)return;
             presentationDepth++;
             try {
-                BeginPresentation();trayOpenedAtMs=NowMonotonicMs();trayOpenGuardUntilMs=trayOpenedAtMs+600;openRefocusRetries=0;lastNativeDeactivatePeer=IntPtr.Zero;lastNativeDeactivateMs=-10000;lastTrialActiveInPopup=SupporterTrialManager.IsTrialActive;updatedAnchor=placement;anchor=placement.HasValue?placement.Value.Point:click??owner.CursorPosition();
+                BeginPresentation();trayOpenedAtMs=NowMonotonicMs();trayOpenGuardUntilMs=trayOpenedAtMs+600;openRefocusRetries=0;lastNativeDeactivatePeer=IntPtr.Zero;lastNativeDeactivateMs=-10000;updatedAnchor=placement;anchor=placement.HasValue?placement.Value.Point:click??owner.CursorPosition();
                 if(!placement.HasValue&&fromLauncher){var screen=PanelWorkArea;anchor=new Point(screen.Right-24,screen.Top+16);}
-                dpiScale=NativeDisplay.ScaleAt(anchor);ResetPage();UpdateLayoutSize();closing=false;ignoreDeactivate=true;TopMost=true;pinnedOpen=DeviceSettings.Current.PinHoverCardOnClick;animationProgress=0;BeginBatteryOpening();
+                dpiScale=NativeDisplay.ScaleAt(anchor);closing=false;ResetPage();ignoreDeactivate=true;TopMost=true;pinnedOpen=DeviceSettings.Current.PinHoverCardOnClick;animationProgress=0;BeginBatteryOpening();
                 frameAlpha=3;PositionForSize(6);Show();Activate();if(IsHandleCreated){SetWindowPos(Handle,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);SetForegroundWindow(Handle);}if(owner.DiagnosticsEnabled)SafeDiagnostic.Transition("tray_popup","open ccOpen="+owner.ControlCenterOpen+" pinned="+pinnedOpen);owner.PanelOpened();AnimateTo(1f,190f);
             } finally {
                 // Native Show/Activate can pump HandleCreated callbacks before setup finishes.
@@ -991,9 +992,9 @@ namespace AtkBatteryTray {
             if(disposingPopup||Disposing||IsDisposed)return;
             presentationDepth++;
             try {
-                BeginPresentation();trayOpenedAtMs=NowMonotonicMs();trayOpenGuardUntilMs=trayOpenedAtMs+600;openRefocusRetries=0;lastNativeDeactivatePeer=IntPtr.Zero;lastNativeDeactivateMs=-10000;lastTrialActiveInPopup=SupporterTrialManager.IsTrialActive;ResetPage();TopMost=true;
+                BeginPresentation();trayOpenedAtMs=NowMonotonicMs();trayOpenGuardUntilMs=trayOpenedAtMs+600;openRefocusRetries=0;lastNativeDeactivatePeer=IntPtr.Zero;lastNativeDeactivateMs=-10000;ResetPage();TopMost=true;
                 pinnedOpen=DeviceSettings.Current.PinHoverCardOnClick;
-                if(closing){closing=false;BeginBatteryOpening();owner.PanelOpened();AnimateTo(1f,190f);}
+                if(closing){closing=false;SyncShowcaseAnimTimer();BeginBatteryOpening();owner.PanelOpened();AnimateTo(1f,190f);}
                 Show();Activate();if(IsHandleCreated){SetWindowPos(Handle,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_SHOWWINDOW);SetForegroundWindow(Handle);}if(owner.DiagnosticsEnabled)SafeDiagnostic.Transition("tray_popup","reveal ccOpen="+owner.ControlCenterOpen+" pinned="+pinnedOpen);
             } finally {presentationDepth--;if(presentationDepth==0)QueueOpeningGuardRelease(presentationEpoch);}
         }
@@ -1103,7 +1104,7 @@ namespace AtkBatteryTray {
         }
         public void CloseAnimated() {
             if(disposingPopup||Disposing||IsDisposed)return;
-            pinnedOpen=false;CloseAppSessionRouteMenu();CancelPointerInteraction();HidePointerTip();CancelDeferredDeactivation();if(closing)return;closing=true;batteryOpening=false;batteryProgress=1;owner.SetAudioScope(null);owner.PanelClosed();AnimateTo(0f,135f);
+            pinnedOpen=false;CloseAppSessionRouteMenu();CancelPointerInteraction();HidePointerTip();CancelDeferredDeactivation();if(closing)return;closing=true;SyncShowcaseAnimTimer();batteryOpening=false;batteryProgress=1;owner.SetAudioScope(null);owner.PanelClosed();AnimateTo(0f,135f);
         }
         public void ToggleAnimated() {
             if(closing)Reveal();
@@ -1166,85 +1167,88 @@ namespace AtkBatteryTray {
             var h=showcaseMotionHandle;showcaseMotionHandle=null;
             if(h!=null)SharedMotionDriver.Unsubscribe(h);
         }
-        void SyncShowcaseAnimTimer(){
-            if(disposingPopup||Disposing||IsDisposed){showcaseAnimTimer.Stop();StopShowcaseMotion();return;}
-            bool pageEligible=Visible&&!closing&&navigation.Page==PopupPage.Main&&MainUsesDeviceLayout;
-            bool needTimer=false;
-            bool needGlow=false;
-            if(pageEligible){
-                var pref=DeviceSettings.Current;
-                var badge=SupporterBadgeVerifier.ResolveActive(pref);
-                bool hasAmbientOrTrial=false;
-                bool hasAudio=false;
-                if(pref!=null&&pref.ShowcaseDevices!=null){
-                    for(int i=0;i<pref.ShowcaseDevices.Count;i++){
-                        var sd=pref.ShowcaseDevices[i];
-                        if(sd==null||sd.Hidden||!sd.ShowInTrayPanel)continue;
-                        if(sd.HasAudioCapability)hasAudio=true;
-                        if(!PopupPages.Reduced&&SupporterTrialManager.EffectiveAmbientStyleForUser(sd,badge)!="none")hasAmbientOrTrial=true;
-                    }
-                }
-                if(!hasAmbientOrTrial&&badge==null&&SupporterTrialManager.IsTrialActive)hasAmbientOrTrial=true;
-                needTimer=hasAudio||hasAmbientOrTrial;
-                needGlow=hasAmbientOrTrial&&!PopupPages.Reduced&&SharedMotionDriver.MotionEnabled;
-            }
-            if(needGlow)StartShowcaseMotion();
-            else StopShowcaseMotion();
-            if(needTimer){if(!showcaseAnimTimer.Enabled)showcaseAnimTimer.Start();}
-            else showcaseAnimTimer.Stop();
+        void SyncShowcaseAnimTimer() {
+            SyncShowcaseForLayout(!disposingPopup && !Disposing && !IsDisposed && Visible && !closing &&
+                navigation.Page == PopupPage.Main && MainUsesDeviceLayout ? MainWireless() : null);
         }
-        void TickShowcaseAnimation(){
-            if(disposingPopup||Disposing||IsDisposed||!Visible||closing||navigation.Page!=PopupPage.Main){showcaseAnimTimer.Stop();StopShowcaseMotion();return;}
-            bool changed=false;
-            bool trialNow=SupporterTrialManager.IsTrialActive;
-            if(trialNow!=lastTrialActiveInPopup){
-                lastTrialActiveInPopup=trialNow;
-                UpdateLayoutSize();
-                changed=true;
-            }
-            if(showcaseMotionHandle==null&&!PopupPages.Reduced&&!SharedMotionDriver.MotionEnabled){
-                showcaseAmbientPhase=(showcaseAmbientPhase+0.022f)%1f;
-                changed=true;
-            }
-            showcasePeakTick++;
-            if(showcasePeakTick>=1&&Interlocked.CompareExchange(ref showcasePeakBusy,1,0)==0){
-                showcasePeakTick=0;
-                var pref=DeviceSettings.Current;
-                var ids=new List<string>();
-                if(pref!=null&&pref.ShowcaseDevices!=null){
-                    for(int i=0;i<pref.ShowcaseDevices.Count;i++){
-                        var sd=pref.ShowcaseDevices[i];
-                        if(sd==null||sd.Hidden||!sd.ShowInTrayPanel||!sd.HasAudioCapability)continue;
-                        if(!String.IsNullOrWhiteSpace(sd.InputEndpointId))ids.Add(sd.InputEndpointId.Trim());
-                        if(!String.IsNullOrWhiteSpace(sd.OutputEndpointId))ids.Add(sd.OutputEndpointId.Trim());
-                    }
+
+        void SyncShowcaseForLayout(WirelessLayout layout) {
+            showcaseEndpoints.Clear();
+            bool glow = false;
+            bool countdown = false;
+            if (layout != null && Visible && !closing && !disposingPopup && !Disposing && !IsDisposed) {
+                var badge = SupporterBadgeVerifier.ResolveActive(DeviceSettings.Current);
+                countdown = layout.HasSupporterStrip && badge == null && SupporterTrialManager.IsTrialActive;
+                bool motion = !PopupPages.Reduced && SharedMotionDriver.MotionEnabled;
+                // Cards excludes hidden, merged and off-page entries. Only visible meters need samples.
+                foreach (var card in layout.Cards) {
+                    var sd = card.Showcase;
+                    if (sd == null || card.Hidden) continue;
+                    if (motion && SupporterTrialManager.EffectiveAmbientStyleForUser(sd, badge) != "none") glow = true;
+                    if (!card.ShowcaseAudio || !sd.HasAudioCapability) continue;
+                    string role = ShowcaseDeviceEntry.NormalizeAudioRole(sd.AudioRole);
+                    var input = role == "output" ? null : WirelessLayout.FindAudioEndpoint(owner.Audio, sd.InputEndpointId, 1);
+                    var output = role == "input" ? null : WirelessLayout.FindAudioEndpoint(owner.Audio, sd.OutputEndpointId, 0);
+                    // The renderer shows a static muted glyph even for a combo device.
+                    if (input != null && input.Muted == true) continue;
+                    if (input != null) AddShowcaseEndpoint(sd.InputEndpointId);
+                    if (output != null && output.Muted != true) AddShowcaseEndpoint(sd.OutputEndpointId);
                 }
-                if(ids.Count>0){
-                    ThreadPool.QueueUserWorkItem(delegate{
-                        Dictionary<string,float> raw=null;
-                        try{raw=AudioControl.TryReadEndpointPeaks(ids);}
-                        catch(Exception){raw=null;}
-                        finally{Interlocked.Exchange(ref showcasePeakBusy,0);}
-                        if(raw==null||disposingPopup||Disposing||IsDisposed)return;
-                        try{
-                            BeginInvoke((MethodInvoker)delegate{
-                                if(disposingPopup||Disposing||IsDisposed||!Visible)return;
-                                foreach(var kv in raw){
-                                    float prev;
-                                    showcasePeaks.TryGetValue(kv.Key,out prev);
-                                    float smoothed=Math.Max(kv.Value,prev*0.72f);
-                                    if(smoothed<0.01f)smoothed=0f;
-                                    showcasePeaks[kv.Key]=smoothed;
-                                }
-                                Invalidate();
-                            });
-                        }catch(Exception ex){SafeDiagnostic.Transition("showcase_peak","invoke:"+ex.GetType().Name);}
+            }
+            if (glow) StartShowcaseMotion();
+            else StopShowcaseMotion();
+            if (showcaseEndpoints.Count == 0) showcasePeaks.Clear();
+            showcaseCountdown = countdown;
+            // Motion already has a frame driver. A trial with no meters needs only whole seconds.
+            if (showcaseEndpoints.Count == 0 && !countdown) {
+                showcaseAnimTimer.Stop();
+                return;
+            }
+            showcaseAnimTimer.Interval = showcaseEndpoints.Count > 0 ? 100 : 1000;
+            if (!showcaseAnimTimer.Enabled) showcaseAnimTimer.Start();
+        }
+
+        void AddShowcaseEndpoint(string id) {
+            if (!String.IsNullOrWhiteSpace(id) && !showcaseEndpoints.Contains(id.Trim())) showcaseEndpoints.Add(id.Trim());
+        }
+
+        void TickShowcaseAnimation() {
+            if (disposingPopup || Disposing || IsDisposed || !Visible || closing ||
+                navigation.Page != PopupPage.Main || !MainUsesDeviceLayout) {
+                SyncShowcaseForLayout(null);
+                return;
+            }
+            if (showcaseCountdown) {
+                if (!SupporterTrialManager.IsTrialActive) UpdateLayoutSize();
+                Invalidate();
+            }
+            if (showcaseEndpoints.Count == 0 || Interlocked.CompareExchange(ref showcasePeakBusy, 1, 0) != 0) return;
+            var ids = new List<string>(showcaseEndpoints);
+            ThreadPool.QueueUserWorkItem(delegate {
+                Dictionary<string, float> raw = null;
+                try { raw = AudioControl.TryReadEndpointPeaks(ids); }
+                catch (Exception ex) { SafeDiagnostic.Transition("showcase_peak", "read:" + ex.GetType().Name); }
+                finally { Interlocked.Exchange(ref showcasePeakBusy, 0); }
+                if (raw == null || disposingPopup || Disposing || IsDisposed) return;
+                try {
+                    BeginInvoke((MethodInvoker)delegate {
+                        if (disposingPopup || Disposing || IsDisposed || !Visible || closing || navigation.Page != PopupPage.Main) return;
+                        bool changed = false;
+                        foreach (var kv in raw) {
+                            if (!showcaseEndpoints.Contains(kv.Key)) continue;
+                            float prev;
+                            showcasePeaks.TryGetValue(kv.Key, out prev);
+                            float smoothed = Math.Max(kv.Value, prev * 0.72f);
+                            if (smoothed < 0.01f) smoothed = 0f;
+                            if (prev != smoothed) {
+                                showcasePeaks[kv.Key] = smoothed;
+                                changed = true;
+                            }
+                        }
+                        if (changed) Invalidate();
                     });
-                }else{
-                    Interlocked.Exchange(ref showcasePeakBusy,0);
-                }
-            }
-            if(changed)Invalidate();
+                } catch (Exception ex) { SafeDiagnostic.Transition("showcase_peak", "invoke:" + ex.GetType().Name); }
+            });
         }
         protected override void Dispose(bool disposing) {
             bool ownedCleanup=disposing&&!disposingPopup;

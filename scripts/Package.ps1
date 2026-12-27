@@ -191,6 +191,17 @@ foreach($document in @('compatibility.md','verification.md','cherry-mx2-pro.md',
         Copy-Item -LiteralPath (Join-Path $root ('docs\'+$document)) -Destination (Join-Path $stage ('docs\'+$document))
     }
 }
+# Copy the exact build-verified set once at the install root, shared with the widget.
+$uiAssets=@($info.sources | Where-Object {$_.path -cmatch '^assets/ui-v2/(manifest\.json|[^/\\]+\.(png|jpg))$'})
+$uiManifest=Get-Content -LiteralPath (Join-Path $root 'assets\ui-v2\manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+if(@($uiAssets | Where-Object {$_.path -ceq 'assets/ui-v2/manifest.json'}).Count -ne 1 -or $uiAssets.Count -ne (1 + $uiManifest.totals.fileCount)){
+    throw 'Missing UI assets in build metadata. Build again before packaging.'
+}
+$stageUi=Join-Path $stage 'assets\ui-v2'
+New-Item -ItemType Directory -Path $stageUi -Force | Out-Null
+foreach($entry in $uiAssets){
+    Copy-Item -LiteralPath (Resolve-DeviceBatteryPayloadPath $root $entry.path) -Destination $stageUi
+}
 $langSource=Join-Path $root 'lang'
 if(Test-Path -LiteralPath $langSource -PathType Container){
     $langFiles=@(Get-ChildItem -LiteralPath $langSource -Filter '*.lang' -File)
@@ -206,10 +217,12 @@ Write-DeviceBatteryProviderCount $stage
 $manifest=New-DeviceBatteryPackageManifest $stage
 if(@($manifest.files | Where-Object {$_.path -ceq $launcherName}).Count -ne 1){throw ('Root brand launcher is missing from package manifest: '+$launcherName)}
 if(@($manifest.files | Where-Object {$_.path -ceq 'THIRD_PARTY_NOTICES.md'}).Count -ne 1){throw 'THIRD_PARTY_NOTICES.md is missing from package manifest.'}
+if(@($manifest.files | Where-Object {$_.path -like 'assets/ui-v2/*'}).Count -ne $uiAssets.Count){throw 'UI asset payload is incomplete.'}
 # Package hygiene & size budget gate: keep internal research notes and README screenshots out of user releases.
 $forbiddenPayload=@($manifest.files | Where-Object {
     $_.path -like 'engine/research/*' -or $_.path -ceq 'engine/upstream-protocols.md' -or
     $_.path -ceq 'engine/upstream-devices.md' -or
+    $_.path -like '*/assets/ui-v2/*' -or $_.path -eq 'assets/ui-v2/BUDGET.md' -or
     $_.path -like 'docs/images/*' -or $_.path -ceq 'build-info.json'
 })
 if($forbiddenPayload.Count -gt 0){throw ('Package contains excluded internal file(s): '+(($forbiddenPayload | Select-Object -ExpandProperty path) -join ', '))}

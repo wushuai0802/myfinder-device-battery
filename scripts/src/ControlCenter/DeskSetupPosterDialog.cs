@@ -230,8 +230,8 @@ namespace AtkBatteryTray {
                 string tid = DeskSetupPosterRenderer.AllThemes[i];
                 bool isCol = DeskSetupPosterRenderer.IsSupporterOnlyTheme(tid);
                 bool themeLocked = isCol && !SupporterEntitlements.CanExportWatermarkFreeHdPoster(this.supporterBadge);
-                string lbl = DeskSetupPosterRenderer.LabelForTheme(tid) + (themeLocked ? " ✦" : "");
-                var btn = new ControlCenterButton(lbl, this.palette, dark, dlgBtnFont, tid == themeId ? ControlCenterButtonVariant.Primary : ControlCenterButtonVariant.Secondary, null, 1f);
+                string lbl = DeskSetupPosterRenderer.LabelForTheme(tid);
+                var btn = new ControlCenterButton(lbl, this.palette, dark, dlgBtnFont, tid == themeId ? ControlCenterButtonVariant.Primary : ControlCenterButtonVariant.Secondary, themeLocked ? "lock" : null, 1f);
                 btn.Tag = tid;
                 btn.Margin = new Padding(0, 0, 6, 4);
                 btn.Click += delegate {
@@ -384,9 +384,9 @@ namespace AtkBatteryTray {
             bool stampLocked = !DeskSetupPosterRenderer.CanUseStampMode(supporterBadge, stampMode);
             if (stampLocked) {
                 if (stampMode == DeskSetupPosterRenderer.StampFounder) {
-                    collectorHintLabel.Text = "★ 18K 鎏金火漆编号印章与曜金双细线画框为核心赞助者（曜金顶配）独占预览；点击此处直达支持页升档解锁。"; // hygiene:allow-cjk
+                    collectorHintLabel.Text = "18K 鎏金火漆编号印章与曜金双细线画框为核心赞助者（曜金顶配）独占预览；点击此处直达支持页升档解锁。"; // hygiene:allow-cjk
                 } else {
-                    collectorHintLabel.Text = "☕ 咖啡支持者纪念印章需「咖啡支持者（¥9.90）」及以上档位解锁导出；点击此处直达支持页升档。"; // hygiene:allow-cjk
+                    collectorHintLabel.Text = "咖啡支持者纪念印章需「咖啡支持者（¥9.90）」及以上档位解锁导出；点击此处直达支持页升档。"; // hygiene:allow-cjk
                 }
                 collectorHintLabel.Visible = true;
             } else if (themeLocked) {
@@ -448,8 +448,8 @@ namespace AtkBatteryTray {
             if (themeLocked || stampLocked) {
                 string lockedPrompt = stampLocked
                     ? (stampMode == DeskSetupPosterRenderer.StampFounder
-                        ? "当前预览的是核心赞助者独占「★ 18K 鎏金火漆编号印章 + 曜金双细线画框」。\n\n你可以切回已解锁印章直接高清导出，或前往「支持项目」升档解锁。是否立即前往支持页？" // hygiene:allow-cjk
-                        : "当前预览的是咖啡支持者专属「☕ 咖啡纪念印章」。\n\n你可以切回「无印章」直接高清导出，或前往「支持项目」升档至咖啡支持者解锁。是否立即前往支持页？") // hygiene:allow-cjk
+                        ? "当前预览的是核心赞助者独占「18K 鎏金火漆编号印章 + 曜金双细线画框」。\n\n你可以切回已解锁印章直接高清导出，或前往「支持项目」升档解锁。是否立即前往支持页？" // hygiene:allow-cjk
+                        : "当前预览的是咖啡支持者专属「咖啡纪念印章」。\n\n你可以切回「无印章」直接高清导出，或前往「支持项目」升档至咖啡支持者解锁。是否立即前往支持页？") // hygiene:allow-cjk
                     : "当前选中的是支持者典藏质感底纹。\n\n你可以切换至免费的「晨雾白 / 深空曜石」直接高清导出，或前往「诊断与反馈 -> 支持项目」解锁全部典藏质感与去水印。是否立即前往支持页？"; // hygiene:allow-cjk
                 var buttons = this.openSupportRequested != null ? MessageBoxButtons.YesNo : MessageBoxButtons.OK;
                 var res = ThemedMessage.Show(this, Localization.T("poster.collector.prompt_title", "典藏质感提示"), lockedPrompt, buttons);

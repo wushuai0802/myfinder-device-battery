@@ -1809,12 +1809,14 @@ namespace AtkBatteryTray {
             var pill = AlignHairlineRectForDpi(size, effectiveDpiScale);
             BackdropSample effectiveBackdrop = backdrop ?? BackdropColorSampler.FromSolidColor(dark ? Color.FromArgb(24, 25, 29) : Color.FromArgb(246, 247, 249));
             SurfaceBlendColors blend = BackdropColorSampler.ComputeBlendedPlate(effectiveBackdrop, surfaceMode, opacityPercent, VisualDesign.HighContrast, customBgHex);
-            bool effectiveDark = !blend.DarkInk;
+            bool shell = UiV2Assets.Shared.TryDrawShell(g, pill, vertical ? "strip" : style == "ring" ? "rings" : "bar",
+                vertical, SupporterBadgeVerifier.ResolveActive(DeviceSettings.Current), surfaceMode, opacityPercent, customBgHex, customTextHex);
+            bool effectiveDark = shell || !blend.DarkInk;
             var flatPal = MicroAnimPalette.For(effectiveDark);
             string semMode = MicroAnimationEngine.NormalizeSemanticMode(semanticColorMode);
             Color customFg = Color.Empty;
             bool hasCustomFg = !VisualDesign.HighContrast && BackdropColorSampler.TryParseHexColor(customTextHex, out customFg);
-            MicroAnimationEngine.DrawPrecisionSurface(g, pill.X, pill.Y, pill.Width, pill.Height, 7f, blend.PlateFill, blend.PlateBorder, blend.TopRim, true);
+            if (!shell) MicroAnimationEngine.DrawPrecisionSurface(g, pill.X, pill.Y, pill.Width, pill.Height, 7f, blend.PlateFill, blend.PlateBorder, blend.TopRim, true);
 
             if (items == null || items.Count == 0) {
                 Color emptyFg = hasCustomFg ? MicroAnimationEngine.WithAlpha(customFg, 0.72f) : flatPal.Muted;
@@ -3273,6 +3275,7 @@ namespace AtkBatteryTray {
 
             string renderKey = BuildRenderKey(physicalLocation, logicalSize, dpiScale, dark, pref.ThemeStyle, cfg.ShowIcons, VisualDesign.HighContrast, vertical, flatStyle, semanticMode, surfaceMode, cfg.OpacityPercent, currentBackdrop, cfg.CustomBackgroundColor, cfg.CustomTextColor, effectiveLayoutMode, ebMode, effectiveDockSide, offlineMode, items);
             if (microAnim.IsAnimating) renderKey = null;
+            else renderKey += "|" + UiV2Assets.ShellMaterial(SupporterBadgeVerifier.ResolveActive(pref));
 
             IntPtr currentHandle = IsHandleCreated ? Handle : IntPtr.Zero;
             bool nativeVisible = currentHandle != IntPtr.Zero && IsWindowVisible(currentHandle);
