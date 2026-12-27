@@ -8,7 +8,7 @@ Only the listed wireless/wired IDs below are supported, at evidence level C.
   wireless receiver & 24AE:4824 cable): passive input only on the unique
   proven FF00:0002 or FF00:000E collection (report 0xBD sub 0x01 or fallback
   0x07, >=9 bytes); strictly zero writes (never send 0xBA mouse queries).
-- VPR8 RT MASTER dock (`DOCK_PIDS`, #4001): A HUB hands the dock's report 07
+- VPR8 RT MASTER dock (`DOCK_PIDS`, #3975/#4001): A HUB hands the dock's report 07
   unchanged to the paired mouse's Ik/dy parser when the low nibble of its first
   byte is 0, and treats 2 as "mouse disconnected". Same passive input only.
 
@@ -346,7 +346,8 @@ class RapooProvider(Provider):
 
     def _decode_dock_frame(self, raw):
         # A HUB forwards only link type 0 (2.4 GHz) to the mouse; 2 means the mouse left the dock.
-        if type(raw[1]) is not int or raw[1] & 0x0F != 0:
+        if (not isinstance(raw, (bytes, bytearray, list, tuple))
+                or len(raw) < 2 or type(raw[1]) is not int or raw[1] & 0x0F != 0):
             return None
         return self._decode_frame(raw)
 

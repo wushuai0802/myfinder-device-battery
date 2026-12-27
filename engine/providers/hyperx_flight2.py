@@ -43,8 +43,10 @@ COLLECTION = (0xFF90, 0xFF00)
 REPORT_LEN = 64
 READ_TIMEOUT_MS = 500
 MAX_FAST_FAILS = 10
-STALE_SECONDS = 120.0
+STALE_SECONDS = 600.0
+CACHE_STALE_SECONDS = 600.0
 FIRST_LISTEN_S = 0.12
+MAX_HEARTBEAT_COUNT = 1_000_000
 
 
 def _now_utc() -> str:
@@ -58,9 +60,17 @@ class _HeadsetState:
     charging_known: bool = False
     off: bool = False
     measured_at: Optional[str] = None
+    measured_monotonic: Optional[float] = None
+    heartbeats: int = 0
 
 
-def apply_pushed_frame(state: _HeadsetState, raw: object, now_utc: Optional[str] = None) -> bool:
+def apply_pushed_frame(
+    state: _HeadsetState,
+    raw: object,
+    now_utc: Optional[str] = None,
+    *,
+    now_monotonic: Optional[float] = None,
+) -> bool:
     """Fold one pushed 64-byte HID frame into `state`. Returns True if battery/power updated."""
     if not isinstance(raw, (bytes, bytearray, list, tuple)) or len(raw) < 3:
         return False
@@ -70,15 +80,18 @@ def apply_pushed_frame(state: _HeadsetState, raw: object, now_utc: Optional[str]
     buf = bytes(raw)
     if buf[0] == 0x45:
         return False
+    mono = time.monotonic() if now_monotonic is None else now_monotonic
     if len(buf) >= 4 and buf[0] == 0xFB and buf[1] == 0x13 and buf[3] <= 100:
         state.level = buf[3]
         state.off = False
         state.measured_at = now_utc or _now_utc()
+        state.measured_monotonic = mono if isinstance(mono, (int, float)) and math.isfinite(mono) else None
         return True
     if buf[0] == 0x51 and buf[1] == 0x02 and buf[2] <= 100:
         state.level = buf[2]
         state.off = False
         state.measured_at = now_utc or _now_utc()
+        state.measured_monotonic = mono if isinstance(mono, (int, float)) and math.isfinite(mono) else None
         return True
     if buf[0] == 0xFB and buf[1] == 0x09 and buf[2] in (0, 1):
         state.charging = (buf[2] == 1)
@@ -138,7 +151,11 @@ class _ListenerSlot:
                     break
                 if isinstance(raw, (bytes, bytearray, list, tuple)) and raw:
                     fast_fails = 0
-                    if raw[0] != 0x45:
+                    if raw[0] == 0x45:
+                        with self.lock:
+                            if self.state.heartbeats < MAX_HEARTBEAT_COUNT:
+                                self.state.heartbeats += 1
+                    else:
                         try:
                             with self.lock:
                                 updated = apply_pushed_frame(self.state, raw)
@@ -246,6 +263,8 @@ class HyperxFlight2Provider(Provider):
                 snap_charging = state.charging
                 snap_charging_known = state.charging_known
                 snap_measured = state.measured_at
+                snap_measured_mono = state.measured_monotonic
+                snap_heartbeats = state.heartbeats
 
             if snap_off:
                 out.append(DeviceStatus(
@@ -254,12 +273,28 @@ class HyperxFlight2Provider(Provider):
                     physical_id=physical, verification_level="C", level_unavailable=True,
                 ))
             elif snap_level is not None:
+                now_mono = time.monotonic()
+                is_cached = (
+                    snap_measured_mono is None
+                    or not math.isfinite(now_mono)
+                    or not math.isfinite(snap_measured_mono)
+                    or (now_mono - snap_measured_mono) < 0
+                    or (now_mono - snap_measured_mono) >= CACHE_STALE_SECONDS
+                )
+                if is_cached:
+                    self._diag.append("opened; cached battery reading; awaiting headset push")
                 out.append(DeviceStatus(
                     f"hyperx_flight2:{physical}", PIDS[0x0AC1], snap_level, snap_charging, True,
                     self.name, kind="headset", measured_at_utc=snap_measured,
-                    connection_known=True, charging_known=snap_charging_known,
+                    cached=is_cached, wake_on_input=is_cached,
+                    connection_known=not is_cached, charging_known=(snap_charging_known and not is_cached),
                     physical_id=physical, verification_level="C",
                 ))
+            elif not slot.error:
+                if snap_heartbeats > 0:
+                    self._diag.append("opened; receiving dongle heartbeats; awaiting headset battery push")
+                else:
+                    self._diag.append("opened; listening passively; awaiting headset battery push")
         return out
 
     def diagnostics(self) -> List[str]:
