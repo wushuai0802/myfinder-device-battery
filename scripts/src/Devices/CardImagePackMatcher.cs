@@ -20,10 +20,10 @@ namespace AtkBatteryTray {
     }
 
     internal sealed class CardImageCategoryPackInfo {
-        internal string Code;          // "01" .. "08"
-        internal string PackKey;       // e.g. "pack.01"
+        internal string Code;          // "01" .. "09"
+        internal string PackKey;       // e.g. "card_pack.01"
         internal string DefaultTitle;  // Localized via Localization.T
-        internal string SizeRange;     // "10–35 MB" range label
+        internal string SizeRange;     // V2.3 package size label
         internal string[] Kinds;
     }
 
@@ -39,7 +39,8 @@ namespace AtkBatteryTray {
         const long MaxEntryBytes = 8L * 1024L * 1024L;
         const int MaxScanEntries = 2500;
 
-        static readonly string[] SupportedExts = { ".png", ".jpg", ".jpeg", ".webp" };
+        // Aligned with CustomDeviceCardImageStore.IsSupportedImportExtension (.NET 4.x GDI+ has no native WebP decoder).
+        static readonly string[] SupportedExts = { ".png", ".jpg", ".jpeg", ".bmp" };
         static readonly string[] NoiseTokens = {
             "wireless", "mouse", "keyboard", "headset", "earbuds", "gamepad", "gaming", "dongle",
             "receiver", "usb", "24g", "2.4g", "ble", "bluetooth", "tri", "mode", "wired",
@@ -138,8 +139,11 @@ namespace AtkBatteryTray {
             new[] { "前行者", "eweadn" },
             new[] { "雷柏", "rapoo" },
             new[] { "达摩鲨", "darmoshark" },
+            new[] { "盈科特", "incott" },
             new[] { "英科特", "incott" },
             new[] { "因科特", "incott" },
+            new[] { "仁魔", "rawm" },
+            new[] { "造品", "zaopin" },
             new[] { "杜伽", "durgod" },
             new[] { "腹灵", "flsports" },
             new[] { "黑峡谷", "hyeku" },
@@ -238,12 +242,15 @@ namespace AtkBatteryTray {
             internal string Compact;
             internal string[] Tokens;
             internal string KindHint;
+            internal string[] AllowedKinds;
             internal bool FromZip;
         }
 
         internal static bool IsSupportedImageName(string name) {
             if (String.IsNullOrWhiteSpace(name)) return false;
-            string ext = Path.GetExtension(name).ToLowerInvariant();
+            string ext;
+            try { ext = Path.GetExtension(name.Trim()).ToLowerInvariant(); }
+            catch (ArgumentException) { return false; }
             for (int i = 0; i < SupportedExts.Length; i++) {
                 if (ext == SupportedExts[i]) return true;
             }
@@ -312,7 +319,7 @@ namespace AtkBatteryTray {
             "asus", "rog", "msi", "gigabyte", "colorful", "galax", "zotac", "nvidia", "amd",
             "intel", "ryzen", "geforce", "radeon", "core", "redmi", "xiaomi", "benq", "artisan",
             "steelseries", "hyperx", "corsair", "keychron", "akko", "rapoo", "vxe", "eweadn",
-            "darmoshark", "incott", "ninjutso", "pulsar", "wlmouse", "lamzu", "finalmouse",
+            "darmoshark", "incott", "rawm", "zaopin", "ninjutso", "pulsar", "wlmouse", "lamzu", "finalmouse",
             "cherry", "edifier", "moondrop", "sony", "apple", "bose", "sennheiser", "hp", "dell",
             "lg", "samsung", "aoc", "ktc", "titan", "hkc",
             // WP-08 expanded peripheral / audio / controller / hardware / desk brands
@@ -344,16 +351,24 @@ namespace AtkBatteryTray {
             new[] { "intel", "core" }
         };
 
-        // Local-only category pack catalog (01..08, 10-35 MB each; never auto-downloads single images).
+        static readonly string[] IntlMouseBrands = {
+            "logitech", "razer", "asus", "rog", "steelseries", "corsair", "hyperx",
+            "zowie", "benq", "cherry", "alienware", "madcatz", "roccat", "glorious",
+            "endgamegear", "finalmouse", "sony", "keychron", "nzxt", "apple",
+            "hp", "dell", "lenovo", "samsung", "lg", "kensington"
+        };
+
+        // Local-only V2.3 category pack catalog (01..09; never auto-downloads single images).
         internal static readonly CardImageCategoryPackInfo[] CategoryPackCatalog = {
-            new CardImageCategoryPackInfo { Code = "01", PackKey = "card_pack.01", DefaultTitle = "01 鼠标精选分包", SizeRange = "18–32 MB", Kinds = new[] { "mouse" } }, // hygiene:allow-cjk
-            new CardImageCategoryPackInfo { Code = "02", PackKey = "card_pack.02", DefaultTitle = "02 键盘客制化分包", SizeRange = "20–35 MB", Kinds = new[] { "keyboard" } }, // hygiene:allow-cjk
-            new CardImageCategoryPackInfo { Code = "03", PackKey = "card_pack.03", DefaultTitle = "03 耳机与 TWS 分包", SizeRange = "15–28 MB", Kinds = new[] { "headset", "earbuds" } }, // hygiene:allow-cjk
-            new CardImageCategoryPackInfo { Code = "04", PackKey = "card_pack.04", DefaultTitle = "04 手柄与主机外设分包", SizeRange = "12–22 MB", Kinds = new[] { "gamepad" } }, // hygiene:allow-cjk
-            new CardImageCategoryPackInfo { Code = "05", PackKey = "card_pack.05", DefaultTitle = "05 麦克风声卡音箱分包", SizeRange = "12–25 MB", Kinds = new[] { "mic", "speaker", "audio_interface" } }, // hygiene:allow-cjk
-            new CardImageCategoryPackInfo { Code = "06", PackKey = "card_pack.06", DefaultTitle = "06 显示器与挂灯分包", SizeRange = "14–26 MB", Kinds = new[] { "monitor", "lightbar" } }, // hygiene:allow-cjk
-            new CardImageCategoryPackInfo { Code = "07", PackKey = "card_pack.07", DefaultTitle = "07 显卡 CPU 机箱分包", SizeRange = "18–34 MB", Kinds = new[] { "gpu", "cpu", "pc_case" } }, // hygiene:allow-cjk
-            new CardImageCategoryPackInfo { Code = "08", PackKey = "card_pack.08", DefaultTitle = "08 桌垫拓展坞桌搭分包", SizeRange = "10–22 MB", Kinds = new[] { "mousepad", "dock", "chair", "phone", "device" } } // hygiene:allow-cjk
+            new CardImageCategoryPackInfo { Code = "01", PackKey = "card_pack.01", DefaultTitle = "01-通用极简与赛博风格模板", SizeRange = "11 MB", Kinds = new[] { "generic" } }, // hygiene:allow-cjk
+            new CardImageCategoryPackInfo { Code = "02", PackKey = "card_pack.02", DefaultTitle = "02-鼠标-国产热门品牌合集", SizeRange = "32 MB", Kinds = new[] { "mouse" } }, // hygiene:allow-cjk
+            new CardImageCategoryPackInfo { Code = "03", PackKey = "card_pack.03", DefaultTitle = "03-鼠标-国际大牌合集", SizeRange = "12 MB", Kinds = new[] { "mouse" } }, // hygiene:allow-cjk
+            new CardImageCategoryPackInfo { Code = "04", PackKey = "card_pack.04", DefaultTitle = "04-键盘-热门无线机械键盘合集", SizeRange = "28 MB", Kinds = new[] { "keyboard" } }, // hygiene:allow-cjk
+            new CardImageCategoryPackInfo { Code = "05", PackKey = "card_pack.05", DefaultTitle = "05-耳机与手柄合集", SizeRange = "33 MB", Kinds = new[] { "headset", "earbuds", "gamepad" } }, // hygiene:allow-cjk
+            new CardImageCategoryPackInfo { Code = "06", PackKey = "card_pack.06", DefaultTitle = "06-独立麦克风与桌面音箱合集", SizeRange = "10 MB", Kinds = new[] { "mic", "speaker" } }, // hygiene:allow-cjk
+            new CardImageCategoryPackInfo { Code = "07", PackKey = "card_pack.07", DefaultTitle = "07-显示器与显卡核心硬件合集", SizeRange = "14 MB", Kinds = new[] { "monitor", "gpu", "cpu", "pc_case" } }, // hygiene:allow-cjk
+            new CardImageCategoryPackInfo { Code = "08", PackKey = "card_pack.08", DefaultTitle = "08-桌搭配件与声卡工学椅合集", SizeRange = "6 MB", Kinds = new[] { "mousepad", "lightbar", "audio_interface", "dock", "chair", "phone", "device" } }, // hygiene:allow-cjk
+            new CardImageCategoryPackInfo { Code = "09", PackKey = "card_pack.09", DefaultTitle = "09-全量外设与硬件卡片图片合集（一键打包）", SizeRange = "147 MB", Kinds = new[] { "all" } } // hygiene:allow-cjk
         };
 
         internal static List<string> DetectBrandTokens(string text) {
@@ -387,15 +402,30 @@ namespace AtkBatteryTray {
             return false;
         }
 
+        static bool IsIntlMouseBrand(string deviceName) {
+            if (String.IsNullOrWhiteSpace(deviceName)) return false;
+            var brands = DetectBrandTokens(deviceName);
+            for (int i = 0; i < brands.Count; i++) {
+                for (int j = 0; j < IntlMouseBrands.Length; j++) {
+                    if (String.Equals(brands[i], IntlMouseBrands[j], StringComparison.OrdinalIgnoreCase)) return true;
+                }
+            }
+            return false;
+        }
+
         internal static CardImageCategoryPackInfo RecommendCategoryPack(string deviceKind, string deviceName = null) {
             string kind = !String.IsNullOrWhiteSpace(deviceKind) ? deviceKind.Trim().ToLowerInvariant() : (InferKindFromPath(deviceName) ?? "device");
+            if (String.Equals(kind, "mouse", StringComparison.OrdinalIgnoreCase)) {
+                return IsIntlMouseBrand(deviceName) ? CategoryPackCatalog[2] : CategoryPackCatalog[1];
+            }
             for (int i = 0; i < CategoryPackCatalog.Length; i++) {
                 var pack = CategoryPackCatalog[i];
                 for (int k = 0; k < pack.Kinds.Length; k++) {
                     if (String.Equals(pack.Kinds[k], kind, StringComparison.OrdinalIgnoreCase)) return pack;
                 }
             }
-            return CategoryPackCatalog[CategoryPackCatalog.Length - 1];
+            // Unknown peripheral/desk categories fall back to pack 08 (desk accessories) rather than the 147 MB full archive 09.
+            return CategoryPackCatalog[7];
         }
 
         internal static List<CardImageUnmatchedPackHint> BuildUnmatchedPackHints(IList<ControlCenterDeviceItem> devices, AudioBindings pref) {
@@ -436,7 +466,7 @@ namespace AtkBatteryTray {
             }
             string list = String.Join(" / ", parts.ToArray());
             if (hints.Count > 3) list += " …";
-            return Localization.Format("card_pack.unmatched_hint", "检测到未配图设备，推荐按需下载对应品类分包（10–35 MB）并用 ZIP 免解压导入：{0}", list);
+            return Localization.Format("card_pack.unmatched_hint", "检测到未配图设备，推荐按需下载对应品类分包（6–35 MB）并用 ZIP 免解压导入：{0}", list);
         }
 
         static readonly string[] TierOnlyTokens = {
@@ -445,19 +475,58 @@ namespace AtkBatteryTray {
             "he", "rt", "gt", "rgb", "turbo", "neo", "gen"
         };
 
+        static bool AreKindsCompatible(string deviceKind, string hintKind) {
+            if (String.IsNullOrEmpty(deviceKind) || String.IsNullOrEmpty(hintKind)) return true;
+            if (String.Equals(deviceKind, hintKind, StringComparison.OrdinalIgnoreCase)) return true;
+            bool devHeadsetFamily = String.Equals(deviceKind, "headset", StringComparison.OrdinalIgnoreCase)
+                || String.Equals(deviceKind, "earbuds", StringComparison.OrdinalIgnoreCase);
+            bool hintHeadsetFamily = String.Equals(hintKind, "headset", StringComparison.OrdinalIgnoreCase)
+                || String.Equals(hintKind, "earbuds", StringComparison.OrdinalIgnoreCase);
+            return devHeadsetFamily && hintHeadsetFamily;
+        }
+
+        static bool IsDeviceKindAllowed(string deviceKind, string[] allowedKinds) {
+            if (String.IsNullOrEmpty(deviceKind) || allowedKinds == null || allowedKinds.Length == 0) return true;
+            for (int i = 0; i < allowedKinds.Length; i++) {
+                if (AreKindsCompatible(deviceKind, allowedKinds[i])) return true;
+            }
+            return false;
+        }
+
         internal static int ComputeMatchScore(string deviceName, string deviceKind, string assetStem) {
-            return ComputeMatchScore(deviceName, deviceKind, assetStem, null);
+            return ComputeMatchScore(deviceName, deviceKind, assetStem, null, null);
         }
 
         internal static int ComputeMatchScore(string deviceName, string deviceKind, string assetStem, string assetKindHint) {
+            return ComputeMatchScore(deviceName, deviceKind, assetStem, assetKindHint, null);
+        }
+
+        static int ComputeMatchScore(string deviceName, string deviceKind, string assetStem, string assetKindHint, string[] assetAllowedKinds) {
             if (String.IsNullOrWhiteSpace(deviceName) || String.IsNullOrWhiteSpace(assetStem)) return 0;
-            string effectiveHintKind = !String.IsNullOrEmpty(assetKindHint) ? assetKindHint : InferKindFromPath(assetStem);
-            if (!String.IsNullOrEmpty(deviceKind) && !String.IsNullOrEmpty(effectiveHintKind) &&
-                !String.Equals(deviceKind, effectiveHintKind, StringComparison.OrdinalIgnoreCase)) {
+            string[] effectiveAllowed = assetAllowedKinds;
+            string effectiveHintKind = assetKindHint;
+            if (!String.IsNullOrEmpty(effectiveHintKind)) {
+                if (effectiveAllowed == null || effectiveAllowed.Length == 0) effectiveAllowed = new[] { effectiveHintKind };
+            } else if (effectiveAllowed == null) {
+                effectiveAllowed = InferAllowedKindsFromPath(assetStem);
+                if (effectiveAllowed != null && effectiveAllowed.Length == 1) effectiveHintKind = effectiveAllowed[0];
+            } else if (effectiveAllowed.Length == 1) {
+                effectiveHintKind = effectiveAllowed[0];
+            }
+            if (!String.IsNullOrEmpty(deviceKind) && !IsDeviceKindAllowed(deviceKind, effectiveAllowed)) {
                 return 0;
             }
+            // Strip directory segments if caller passed a relative path as assetStem.
+            string stemOnly = assetStem;
+            int lastSlash = Math.Max(stemOnly.LastIndexOf('/'), stemOnly.LastIndexOf('\\'));
+            if (lastSlash >= 0 && lastSlash + 1 < stemOnly.Length) {
+                stemOnly = stemOnly.Substring(lastSlash + 1);
+            }
+            if (IsSupportedImageName(stemOnly)) {
+                stemOnly = Path.GetFileNameWithoutExtension(stemOnly);
+            }
             string dClean = NormalizeCompact(deviceName);
-            string aClean = NormalizeCompact(assetStem);
+            string aClean = NormalizeCompact(stemOnly);
             if (dClean.Length < 2 || aClean.Length < 2) return 0;
 
             int score = 0;
@@ -472,7 +541,7 @@ namespace AtkBatteryTray {
             }
 
             string[] dToks = ExtractCoreTokens(deviceName);
-            string[] aToks = ExtractCoreTokens(assetStem);
+            string[] aToks = ExtractCoreTokens(stemOnly);
             bool hasDistinctDeviceModel = false;
             bool hasDistinctAssetModel = false;
             bool matchedDistinctModel = false;
@@ -506,14 +575,14 @@ namespace AtkBatteryTray {
 
             // 型号数字码冲突惩罚（如 7800X3D vs 9800X3D、RTX 4070 vs RTX 4080）：双方均含 >=3 位数字且完全无交集时扣 35 分
             string[] dNums = ExtractModelNumbers(deviceName);
-            string[] aNums = ExtractModelNumbers(assetStem);
+            string[] aNums = ExtractModelNumbers(stemOnly);
             if (dNums.Length > 0 && aNums.Length > 0 && !HasIntersection(dNums, aNums)) {
                 score -= 35;
             }
 
             // 代差词一致性小幅加权/扣分（例如 A9 Air+ 与 A9 Pro、RTX 4070 Ti 与 RTX 4070 区分）
             string aliasedDev = NormalizeAliasText(deviceName);
-            string aliasedAsset = NormalizeAliasText(assetStem);
+            string aliasedAsset = NormalizeAliasText(stemOnly);
             string[] tierWords = { "pro", "max", "ultra", "mini", "air", "se", "plus", "lite", "v2", "v3", "ti", "super", "xt", "xtx", "x3d", "oled", "miniled", "4k", "2k" };
             for (int t = 0; t < tierWords.Length; t++) {
                 string w = tierWords[t];
@@ -523,15 +592,16 @@ namespace AtkBatteryTray {
                 else if (dHas != aHas && score >= 45) score -= 5;
             }
 
-            if (!String.IsNullOrEmpty(deviceKind) && !String.IsNullOrEmpty(effectiveHintKind) &&
-                String.Equals(deviceKind, effectiveHintKind, StringComparison.OrdinalIgnoreCase)) {
+            if (!String.IsNullOrEmpty(deviceKind) &&
+                ((!String.IsNullOrEmpty(effectiveHintKind) && AreKindsCompatible(deviceKind, effectiveHintKind)) ||
+                 (effectiveAllowed != null && effectiveAllowed.Length > 0 && IsDeviceKindAllowed(deviceKind, effectiveAllowed)))) {
                 score += 6;
             }
 
             // 若双方都识别到明确品牌且品牌家族零交集（如漫步者电竞 vs 漫步者、北通 vs 盖世小鸡、机械师 vs 机械革命），
             // 强制封顶 35 分杜绝跨品牌同名型号误配。
             var dBrands = DetectBrandTokens(deviceName);
-            var aBrands = DetectBrandTokens(assetStem);
+            var aBrands = DetectBrandTokens(stemOnly);
             if (dBrands.Count > 0 && aBrands.Count > 0 && !AreBrandsCompatible(dBrands, aBrands) && score > 35) {
                 score = 35;
             }
@@ -649,7 +719,7 @@ namespace AtkBatteryTray {
                 int bestScore = 0;
                 for (int a = 0; a < assets.Count; a++) {
                     var asset = assets[a];
-                    int s = ComputeMatchScore(dev.Name, dev.Kind, asset.StemLower, asset.KindHint);
+                    int s = ComputeMatchScore(dev.Name, dev.Kind, asset.StemLower, asset.KindHint, asset.AllowedKinds);
                     if (s > bestScore) {
                         bestScore = s;
                         best = asset;
@@ -671,38 +741,201 @@ namespace AtkBatteryTray {
             return results;
         }
 
+        static readonly string[] LeafKindPriority = {
+            "mousepad", "lightbar", "audio_interface", "gpu", "cpu", "pc_case", "dock", "chair",
+            "speaker", "headset", "mic", "gamepad", "keyboard", "mouse", "monitor"
+        };
+
         static AssetRef BuildAssetRef(string sourcePath, string displayName, string fullHint, bool fromZip) {
             string stem = Path.GetFileNameWithoutExtension(displayName ?? "");
+            string[] allowed = InferAllowedKindsFromPath(fullHint);
             return new AssetRef {
                 SourcePath = sourcePath,
                 DisplayName = displayName,
                 StemLower = stem.ToLowerInvariant(),
                 Compact = NormalizeCompact(stem),
                 Tokens = ExtractCoreTokens(stem),
-                KindHint = InferKindFromPath(fullHint),
+                KindHint = allowed.Length == 1 ? allowed[0] : null,
+                AllowedKinds = allowed,
                 FromZip = fromZip
             };
         }
 
-        static string InferKindFromPath(string text) {
-            if (String.IsNullOrEmpty(text)) return null;
-            string s = text.ToLowerInvariant();
-            if (s.Contains("mousepad") || s.Contains("鼠标垫") || s.Contains("桌垫")) return "mousepad";
-            if (s.Contains("mouse") || s.Contains("鼠标")) return "mouse";
-            if (s.Contains("keyboard") || s.Contains("键盘")) return "keyboard";
-            if (s.Contains("lightbar") || s.Contains("挂灯") || s.Contains("screenbar")) return "lightbar";
-            if (s.Contains("audio_interface") || s.Contains("声卡") || s.Contains("耳放") || ContainsWord(s, "dac")) return "audio_interface";
-            if (s.Contains("dock") || s.Contains("拓展坞") || s.Contains("扩展坞") || s.Contains("分线器") || s.Contains("usb hub") || s.Contains("thunderbolt hub")) return "dock";
-            if (s.Contains("chair") || s.Contains("工学椅") || s.Contains("电竞椅")) return "chair";
-            if (s.Contains("monitor") || s.Contains("显示器")) return "monitor";
-            if (s.Contains("gpu") || s.Contains("显卡") || s.Contains("geforce") || s.Contains("radeon") || ContainsWord(s, "rtx") || ContainsWord(s, "gtx") || s.Contains("rx 7") || s.Contains("rx 6") || s.Contains("rx 9")) return "gpu";
-            if (s.Contains("cpu") || s.Contains("处理器") || s.Contains("ryzen") || s.Contains("core i") || s.Contains("core ultra") || s.Contains("x3d")) return "cpu";
-            if (s.Contains("pc_case") || s.Contains("pc case") || s.Contains("机箱") || s.Contains("主机") || s.Contains("chassis")) return "pc_case";
-            if (s.Contains("mic") || s.Contains("麦克风") || s.Contains("话筒")) return "mic";
-            if (s.Contains("speaker") || s.Contains("音箱") || s.Contains("音响")) return "speaker";
-            if (s.Contains("gamepad") || s.Contains("手柄") || s.Contains("controller")) return "gamepad";
-            if (s.Contains("headset") || s.Contains("earbud") || s.Contains("tws") || s.Contains("耳机")) return "headset";
-            return null;
+        internal static string InferKindFromPath(string text) {
+            string[] allowed = InferAllowedKindsFromPath(text);
+            return allowed.Length == 1 ? allowed[0] : null;
+        }
+
+        internal static string[] InferAllowedKindsFromPath(string text) {
+            if (String.IsNullOrWhiteSpace(text)) return new string[0];
+            string[] rawParts = text.Split(new[] { '/', '\\' }, StringSplitOptions.RemoveEmptyEntries);
+            if (rawParts.Length == 0) return new string[0];
+
+            // 1. Always inspect the leaf filename stem first so mixed bundle folder names
+            // (e.g. "05-耳机与手柄", "07-显示器与显卡核心硬件", "08-桌搭配件与声卡工学椅") never hijack single-item names.
+            string leaf = rawParts[rawParts.Length - 1].Trim();
+            int dot = leaf.LastIndexOf('.');
+            if (dot > 0 && leaf.Length - dot <= 6) leaf = leaf.Substring(0, dot);
+            List<string> leafKinds = DetectSegmentKinds(leaf);
+            if (leafKinds.Count == 1) return leafKinds.ToArray();
+            if (leafKinds.Count > 1) {
+                for (int i = 0; i < LeafKindPriority.Length; i++) {
+                    if (leafKinds.Contains(LeafKindPriority[i])) return new[] { LeafKindPriority[i] };
+                }
+                return new[] { leafKinds[0] };
+            }
+
+            // 2. Walk ancestor directory segments from inner to outer; preserve multi-category bundle scopes without false single-kind locking.
+            for (int p = rawParts.Length - 2; p >= 0; p--) {
+                string seg = rawParts[p].Trim();
+                if (seg.Length == 0) continue;
+                if (seg.Contains("全量外设")) return new string[0];
+                List<string> segKinds = DetectSegmentKinds(seg);
+                if (segKinds.Count > 0) return segKinds.ToArray();
+            }
+            return new string[0];
+        }
+
+        static void AddKindUnique(List<string> kinds, string kind) {
+            if (!kinds.Contains(kind)) kinds.Add(kind);
+        }
+
+        static List<string> DetectSegmentKinds(string segment) {
+            var kinds = new List<string>();
+            if (String.IsNullOrWhiteSpace(segment)) return kinds;
+            string s = segment.ToLowerInvariant();
+
+            // 1. Mousepad BEFORE mouse ("Mouse-Pad", "Mouse-Mat", "Desk-Mat" contain "mouse")
+            bool isMousepad = s.Contains("mousepad") || s.Contains("deskpad") || s.Contains("鼠标垫") || s.Contains("桌垫")
+                || ContainsPhrase(s, "mouse", "pad") || ContainsPhrase(s, "mouse", "mat")
+                || ContainsPhrase(s, "desk", "mat") || ContainsPhrase(s, "desk", "pad");
+            if (isMousepad) {
+                AddKindUnique(kinds, "mousepad");
+            } else if (ContainsWord(s, "mouse") || ContainsWord(s, "mice") || s.Contains("鼠标")) {
+                AddKindUnique(kinds, "mouse");
+            }
+
+            // 2. Keyboard
+            if (s.Contains("keyboard") || s.Contains("keypad") || s.Contains("numpad") || s.Contains("键盘")) {
+                AddKindUnique(kinds, "keyboard");
+            }
+
+            // 3. Lightbar BEFORE monitor & gamepad ("Monitor-Light-Bar with Wireless Controller")
+            bool isLightbar = s.Contains("lightbar") || s.Contains("screenbar") || s.Contains("挂灯")
+                || ContainsPhrase(s, "light", "bar") || ContainsPhrase(s, "monitor", "light")
+                || ContainsPhrase(s, "screen", "bar");
+            if (isLightbar) {
+                AddKindUnique(kinds, "lightbar");
+            }
+
+            // 4. Audio interface BEFORE mic ("Elgato-Wave-XLR-Pro-Microphone-Interface")
+            bool isAudioInterface = s.Contains("audio_interface") || s.Contains("rodecaster") || s.Contains("声卡") || s.Contains("耳放")
+                || ContainsWord(s, "dac") || ContainsPhrase(s, "audio", "interface")
+                || ContainsPhrase(s, "microphone", "interface") || ContainsPhrase(s, "xlr", "interface")
+                || ContainsPhrase(s, "audio", "mixer");
+            if (isAudioInterface) {
+                AddKindUnique(kinds, "audio_interface");
+            }
+
+            // 5. Speaker BEFORE monitor ("Bookshelf-Studio-Monitor-Speakers", "Bi-amped-Studio-Monitor", "Soundbar")
+            bool isSpeaker = s.Contains("speaker") || s.Contains("soundbar") || s.Contains("音箱") || s.Contains("音响")
+                || ContainsPhrase(s, "sound", "bar") || ContainsPhrase(s, "studio", "monitor")
+                || ContainsPhrase(s, "studio", "monitors");
+            if (isSpeaker) {
+                AddKindUnique(kinds, "speaker");
+            }
+
+            // 6. Dock / Hub / Stream Deck
+            if (s.Contains("dock") || s.Contains("拓展坞") || s.Contains("扩展坞") || s.Contains("分线器")
+                || ContainsPhrase(s, "usb", "hub") || ContainsPhrase(s, "usb-c", "hub")
+                || ContainsPhrase(s, "thunderbolt", "hub") || ContainsPhrase(s, "stream", "deck")) {
+                AddKindUnique(kinds, "dock");
+            }
+
+            // 7. Chair
+            if (ContainsWord(s, "chair") || s.Contains("工学椅") || s.Contains("电竞椅")) {
+                AddKindUnique(kinds, "chair");
+            }
+
+            // 8. Core PC hardware: GPU / CPU / PC Case BEFORE monitor
+            if (ContainsWord(s, "gpu") || s.Contains("显卡") || s.Contains("geforce") || s.Contains("radeon")
+                || ContainsWord(s, "rtx") || ContainsWord(s, "gtx")
+                || s.Contains("rx 7") || s.Contains("rx 6") || s.Contains("rx 9")
+                || s.Contains("rx-7") || s.Contains("rx-6") || s.Contains("rx-9")) {
+                AddKindUnique(kinds, "gpu");
+            }
+            if (ContainsWord(s, "cpu") || s.Contains("处理器") || s.Contains("ryzen") || ContainsWord(s, "processor")
+                || s.Contains("core i") || s.Contains("core-i") || s.Contains("core ultra") || s.Contains("core-ultra") || s.Contains("x3d")) {
+                AddKindUnique(kinds, "cpu");
+            }
+            if (s.Contains("pc_case") || s.Contains("机箱") || s.Contains("主机") || s.Contains("chassis")
+                || ContainsPhrase(s, "pc", "case")
+                || (ContainsWord(s, "case") && !s.Contains("earbud") && !s.Contains("airpod") && !s.Contains("charging"))
+                || ContainsPhrase(s, "mid", "tower") || ContainsPhrase(s, "full", "tower") || s.Contains("airflow")) {
+                AddKindUnique(kinds, "pc_case");
+            }
+
+            // 9. Monitor (only when not a monitor lightbar or studio monitor speaker)
+            if (!isLightbar && !isSpeaker && (s.Contains("monitor") || ContainsWord(s, "monit") || s.Contains("显示器"))) {
+                AddKindUnique(kinds, "monitor");
+            }
+
+            // 10. Microphone (word-bounded "mic" so "Microsoft" / "Dynamic" / "Ceramic" never false-match)
+            if (!isAudioInterface && (ContainsWord(s, "mic") || s.Contains("microphone") || s.Contains("麦克风") || s.Contains("话筒"))) {
+                AddKindUnique(kinds, "mic");
+            }
+
+            // 11. Headset / Earbuds / TWS
+            if (s.Contains("headset") || s.Contains("headphon") || s.Contains("earbud") || s.Contains("earphone")
+                || s.Contains("airpods") || s.Contains("gamebuds") || s.Contains("joybuds") || ContainsWord(s, "buds")
+                || ContainsWord(s, "tws") || ContainsWord(s, "iem") || s.Contains("耳机") || s.Contains("耳麦")) {
+                AddKindUnique(kinds, "headset");
+            }
+
+            // 12. Gamepad / Controller (after lightbar so "ScreenBar with Wireless Controller" stays lightbar)
+            if (s.Contains("gamepad") || s.Contains("手柄") || s.Contains("joycon") || s.Contains("joy-con")
+                || s.Contains("dualsense") || s.Contains("dualshock")
+                || (ContainsWord(s, "controller") && !isLightbar)) {
+                AddKindUnique(kinds, "gamepad");
+            }
+
+            // V2.3 composite bundle folder keywords
+            if (s.Contains("核心硬件")) {
+                AddKindUnique(kinds, "gpu");
+                AddKindUnique(kinds, "cpu");
+                AddKindUnique(kinds, "pc_case");
+            }
+            if (s.Contains("桌搭配件") || s.Contains("桌搭")) {
+                AddKindUnique(kinds, "mousepad");
+                AddKindUnique(kinds, "lightbar");
+                AddKindUnique(kinds, "dock");
+                AddKindUnique(kinds, "audio_interface");
+                AddKindUnique(kinds, "chair");
+            }
+            return kinds;
+        }
+
+        static bool ContainsPhrase(string text, string first, string second) {
+            if (String.IsNullOrEmpty(text) || String.IsNullOrEmpty(first) || String.IsNullOrEmpty(second)) return false;
+            string lower = text.ToLowerInvariant();
+            int idx = lower.IndexOf(first, StringComparison.Ordinal);
+            while (idx >= 0) {
+                bool leftOk = idx == 0 || !Char.IsLetterOrDigit(lower[idx - 1]);
+                int afterFirst = idx + first.Length;
+                if (leftOk && afterFirst < lower.Length && !Char.IsLetterOrDigit(lower[afterFirst])) {
+                    int cursor = afterFirst;
+                    while (cursor < lower.Length && (lower[cursor] == ' ' || lower[cursor] == '-' || lower[cursor] == '_')) {
+                        cursor++;
+                    }
+                    if (cursor > afterFirst && cursor + second.Length <= lower.Length &&
+                        String.CompareOrdinal(lower, cursor, second, 0, second.Length) == 0) {
+                        int afterSecond = cursor + second.Length;
+                        if (afterSecond >= lower.Length || !Char.IsLetterOrDigit(lower[afterSecond])) return true;
+                    }
+                }
+                idx = lower.IndexOf(first, idx + 1, StringComparison.Ordinal);
+            }
+            return false;
         }
 
         static string NormalizeAliasText(string raw) {

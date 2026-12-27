@@ -204,7 +204,7 @@ namespace AtkBattery {
                 if(!ValidValue(stage))return false;
                 if(!CanEditValue&&!seen.Add(stage))return false;
             }
-            return device!=null&&device.Kind=="mouse"&&device.ModelSource!="pack"&&!String.IsNullOrEmpty(device.Provider)&&device.Provider!="bluetooth"&&device.Provider!="xinput"&&device.Provider!="standard_hid"&&device.Provider!="unknown"&&device.Online&&device.ConnectionState=="connected"&&Supported&&CanSet&&Current.HasValue&&ValidValue(Current.Value)&&String.IsNullOrEmpty(Error)&&ValidToken(token)&&String.Equals(TargetToken,token,StringComparison.Ordinal)&&(StageSource=="onboard"||StageSource=="quick"&&device.Provider!="pulsar"&&device.Provider!="families")&&time!=DateTime.MinValue&&time<=now.AddSeconds(5)&&(now-time).TotalSeconds<=90;
+            return device!=null&&device.Kind=="mouse"&&device.AllowsOperation("set_dpi")&&!String.IsNullOrEmpty(device.Provider)&&device.Provider!="bluetooth"&&device.Provider!="xinput"&&device.Provider!="standard_hid"&&device.Provider!="unknown"&&device.Online&&device.ConnectionState=="connected"&&Supported&&CanSet&&Current.HasValue&&ValidValue(Current.Value)&&String.IsNullOrEmpty(Error)&&ValidToken(token)&&String.Equals(TargetToken,token,StringComparison.Ordinal)&&(StageSource=="onboard"||StageSource=="quick"&&device.Provider!="pulsar"&&device.Provider!="families")&&time!=DateTime.MinValue&&time<=now.AddSeconds(5)&&(now-time).TotalSeconds<=90;
         }
         internal bool CanEditCustomValue(WirelessDevice device,string token){
             return CanEditValue&&CanWrite(device,token);
@@ -324,7 +324,7 @@ namespace AtkBattery {
         internal bool SlotEnabled(int slot){return EnabledProfileSlots==null||EnabledProfileSlots.Length==0||Array.IndexOf(EnabledProfileSlots,slot)>=0;}
         internal bool HasLease(WirelessDevice device,string token){
             DateTime time=CheckedTime,now=DateTime.UtcNow;
-            return device!=null&&device.ModelSource!="pack"&&!String.IsNullOrEmpty(device.Provider)&&device.Provider!="bluetooth"&&device.Provider!="xinput"&&device.Provider!="standard_hid"&&device.Provider!="unknown"&&device.Online&&device.ConnectionState=="connected"
+            return device!=null&&device.AllowsControls&&!String.IsNullOrEmpty(device.Provider)&&device.Provider!="bluetooth"&&device.Provider!="xinput"&&device.Provider!="standard_hid"&&device.Provider!="unknown"&&device.Online&&device.ConnectionState=="connected"
                 &&Supported&&String.IsNullOrEmpty(Error)&&WirelessDpi.ValidToken(token)&&String.Equals(TargetToken,token,StringComparison.Ordinal)
                 &&time!=DateTime.MinValue&&time<=now.AddSeconds(5)&&(now-time).TotalSeconds<=LeaseSeconds;
         }
@@ -354,6 +354,12 @@ namespace AtkBattery {
             WebDriverLabel=WebDriverUrl==null?null:FeedbackReport.AppendBoundedClean(WebDriverLabel,32,false);
             CanSetPollingRate&=PollingRatesHz!=null;CanSwitchOnboardMode&=OnboardMode!=null;CanPersistOnboardDpi&=OnboardMode!=null;
             CanSwitchProfileSlot&=ProfileSlotCount.HasValue;CanSwitchKeyLayout&=KeyLayoutMode!=null;CanSetBacklight&=MaxBacklightLevel.HasValue;
+            if(device!=null&&device.ModelSource=="pack"){
+                CanSetPollingRate&=device.AllowsOperation(SetPollingRate);
+                CanSwitchProfileSlot&=device.AllowsOperation(SetProfileSlot);
+                CanSetBacklight&=device.AllowsOperation(SetBacklight);
+                CanSwitchOnboardMode=CanPersistOnboardDpi=CanSwitchKeyLayout=false;
+            }
             if(!liveSnapshot||!HasLease(device,TargetToken))DisableWrites();
         }
         public string Key {get{return Supported+"|"+String.Join(",",PollingRatesHz??new int[0])+"|"+CurrentPollingHz+"|"+CanSetPollingRate+"|"+OnboardMode+"|"+CanSwitchOnboardMode+"|"+OnboardPreflightOk+"|"+OnboardPreflightReason+"|"+ActiveProfileSlot+"|"+ProfileSlotCount+"|"+String.Join(",",EnabledProfileSlots??new int[0])+"|"+CanSwitchProfileSlot+"|"+CanPersistOnboardDpi+"|"+KeyLayoutMode+"|"+CanSwitchKeyLayout+"|"+BacklightLevel+"|"+MaxBacklightLevel+"|"+CanSetBacklight+"|"+WebDriverUrl+"|"+WebDriverLabel+"|"+CheckedAtUtc+"|"+TargetToken+"|"+Error;}}
@@ -401,6 +407,21 @@ namespace AtkBattery {
         [DataMember(Name="transport")] public string Transport;
         [DataMember(Name="modelSource",EmitDefaultValue=false)] public string ModelSource;
         [DataMember(Name="familyProbe",EmitDefaultValue=false)] public bool FamilyProbe;
+        [DataMember(Name="packVersion",EmitDefaultValue=false)] public long? PackVersion;
+        [DataMember(Name="modelReference",EmitDefaultValue=false)] public string ModelReference;
+        string[] packControlOps;
+        // Leases are live-engine evidence. Never serialize them into cached cards.
+        [DataMember(Name="packControlOps",EmitDefaultValue=false)] string[] WirePackOps {get{return null;}set{packControlOps=value;}}
+        internal void BindPack(WirelessDevicePack pack){
+            if(pack==null||!pack.Loaded||pack.Loader!=2||!pack.Version.HasValue||pack.Version!=PackVersion||
+                Provider!="families"||FamilyProbe||!Regex.IsMatch(ModelReference??"",@"\Afamily:[a-z0-9_]{1,48}\z"))
+                packControlOps=null;
+        }
+        internal bool AllowsOperation(string op){
+            return ModelSource!="pack"||packControlOps!=null&&Array.IndexOf(packControlOps,op)>=0;
+        }
+        internal bool AllowsControls {get{return AllowsOperation(WirelessControls.SetPollingRate)||
+            AllowsOperation(WirelessControls.SetProfileSlot)||AllowsOperation(WirelessControls.SetBacklight);}}
         [DataMember(Name="canDisable",EmitDefaultValue=false)] public bool CanDisable;
         [DataMember(Name="confirmedAtUtc")] public string ConfirmedAtUtc;
         [DataMember(Name="measuredAtUtc")] public string MeasuredAtUtc;
@@ -566,6 +587,9 @@ namespace AtkBattery {
     [DataContract] public sealed class WirelessDevicePack {
         [DataMember(Name="version")] public long? Version;
         [DataMember(Name="loaded")] public bool Loaded;
+        [DataMember(Name="loader")] public int? Loader;
+        [DataMember(Name="accepted")] public int Accepted;
+        [DataMember(Name="rejected")] public string[] Rejected;
         [DataMember(Name="disabled")] public object[] Disabled;
     }
     [DataContract] public sealed class WirelessSnapshot {
@@ -589,6 +613,8 @@ namespace AtkBattery {
         [DataMember(Name="controlResult",EmitDefaultValue=false)] public WirelessControlResult ControlResult;
         [DataMember(Name="probeFamilies",EmitDefaultValue=false)] public bool? ProbeFamilies;
         [DataMember(Name="supportsHotplugSync",EmitDefaultValue=false)] public bool SupportsHotplugSync;
+        // #4244: the engine asks for one PMIC settle re-poll this many ms after attach/detach.
+        [DataMember(Name="settleRepollMs",EmitDefaultValue=false)] public int SettleRepollMs;
         [DataMember(Name="capabilities",EmitDefaultValue=false)] public string[] Capabilities;
         public string FamilyMemoryJson;
     }
@@ -693,6 +719,20 @@ namespace AtkBattery {
         internal const int MaxYieldSeconds=300;
         sealed class YieldEntry {internal DateTime Until;internal string PhysicalId;}
         readonly object yieldGate=new object();
+        // #3416 per-device override for reading next to vendor software: public id -> allow.
+        // true = keep reading (conflict backoff still applies), false = always stand aside.
+        readonly Dictionary<string,bool> vendorAppOverrides=new Dictionary<string,bool>(StringComparer.Ordinal);
+        internal void SetAllowReadWithVendorApp(string id,bool? allow){
+            if(!IsValidDeviceId(id))return;
+            lock(yieldGate){if(allow.HasValue){if(vendorAppOverrides.Count<64||vendorAppOverrides.ContainsKey(id))vendorAppOverrides[id]=allow.Value;}else vendorAppOverrides.Remove(id);}
+        }
+        internal string VendorAppOverridesJson(){
+            lock(yieldGate){
+                var sb=new StringBuilder("{");bool first=true;
+                foreach(var pair in vendorAppOverrides){if(!first)sb.Append(',');first=false;sb.Append('"').Append(pair.Key).Append("\":").Append(pair.Value?"true":"false");}
+                return sb.Append('}').ToString();
+            }
+        }
         readonly Dictionary<string,YieldEntry> pausedDevices=new Dictionary<string,YieldEntry>(StringComparer.Ordinal);
         readonly Dictionary<string,string> physicalByDevice=new Dictionary<string,string>(StringComparer.Ordinal);
         internal GenericBatteryWorker(string engineRoot=null,bool packageSmoke=false,int timeoutMilliseconds=45000,Func<Process,bool> terminateProcess=null,string devicePackPath=null,long devicePackVersion=0,Func<bool> shutdownCheck=null){root=engineRoot??Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"..","engine"));smoke=packageSmoke;queryBudget=Math.Max(100,Math.Min(45000,timeoutMilliseconds));terminate=terminateProcess??TryTerminate;isSystemShuttingDown=shutdownCheck??new Func<bool>(delegate{return SystemShutdown.IsShuttingDown;});explicitPackPath=devicePackPath;explicitPackVersion=devicePackVersion;}
@@ -798,6 +838,7 @@ namespace AtkBattery {
             string line=message;
             var ids=GetPausedSkipIds(DateTime.UtcNow);
             if(ids.Length>0)line=message.Substring(0,message.Length-1)+",\"pausedPhysicalIds\":[\""+String.Join("\",\"",ids)+"\"]}";
+            if(line.EndsWith("}",StringComparison.Ordinal))line=line.Substring(0,line.Length-1)+",\"allowReadWithVendorApp\":"+VendorAppOverridesJson()+"}";
             var send=Task.Factory.StartNew(delegate{
                 if(clock.ElapsedMilliseconds>=budget||token.IsCancellationRequested||permitted!=null&&!permitted())return false;
                 child.StandardInput.WriteLine(line);
@@ -1057,7 +1098,7 @@ namespace AtkBattery {
         internal static bool IsValidDeviceId(string value){
             return value!=null&&Regex.IsMatch(value,@"\Adevice-[a-f0-9]{24}\z");
         }
-        internal WirelessSnapshot Poll(bool force=false,string deviceId=null,Action<WirelessSnapshot> progress=null,bool parkEmptyReaders=false,string physicalId=null,string[] skipIdlePhysicalIds=null) {lock(query){
+        internal WirelessSnapshot Poll(bool force=false,string deviceId=null,Action<WirelessSnapshot> progress=null,bool parkEmptyReaders=false,string physicalId=null,string[] skipIdlePhysicalIds=null,bool manualRefresh=false) {lock(query){
             try {
                 if(ShuttingDown)return new WirelessSnapshot {Error="系统正在关机，已停止设备读取。"};
                 if(deviceId!=null&&physicalId!=null||deviceId!=null&&!IsValidDeviceId(deviceId)||physicalId!=null&&!IsValidDeviceId(physicalId))return new WirelessSnapshot {Error="无效或冲突的设备刷新目标。"};
@@ -1088,7 +1129,7 @@ namespace AtkBattery {
                     sb.Append(']');
                     if(added>0)skipJson=sb.ToString();
                 }
-                var clock=Send(child,"{\"command\":\"poll\",\"requestId\":"+request+",\"generation\":"+currentGeneration+",\"force\":"+(force?"true":"false")+",\"parkEmptyReaders\":"+(parkEmptyReaders?"true":"false")+",\"readDpi\":"+(readDpi?"true":"false")+(deviceId==null?"":",\"deviceId\":\""+deviceId+"\"")+(physicalId==null?"":",\"physicalId\":\""+physicalId+"\"")+skipJson+"}");
+                var clock=Send(child,"{\"command\":\"poll\",\"requestId\":"+request+",\"generation\":"+currentGeneration+",\"force\":"+(force?"true":"false")+",\"parkEmptyReaders\":"+(parkEmptyReaders?"true":"false")+",\"readDpi\":"+(readDpi?"true":"false")+(manualRefresh&&force&&deviceId==null&&physicalId==null?",\"manualRefresh\":true":"")+(deviceId==null?"":",\"deviceId\":\""+deviceId+"\"")+(physicalId==null?"":",\"physicalId\":\""+physicalId+"\"")+skipJson+"}");
                 var result=Receive(child,request,currentGeneration,progress,null,clock);if(!String.IsNullOrEmpty(result.Error))ReportEngineExit();return result;
             }catch(OperationCanceledException){Stop();return new WirelessSnapshot {Error="系统正在关机，已停止设备读取。"};}
             catch(Exception){ReportEngineExit();Stop();return new WirelessSnapshot {Error="设备读取组件暂不可用，保留最近数据。"};}
@@ -1262,6 +1303,7 @@ namespace AtkBattery {
                 if(!IsValidDeviceId(value.PhysicalId))value.PhysicalId=null;
                 value.Name=Clean(value.Name,80,"无线设备");value.Provider=Clean(value.Provider,48,"");value.Transport=Clean(value.Transport,32,"");
                 value.ModelSource=IsAllowedModelSource(value.ModelSource)?value.ModelSource:null;
+                value.BindPack(snapshot.DevicePack);
                 if(!value.VendorId.HasValue||!value.ProductId.HasValue||!UnadaptedDevice.Word(value.VendorId.Value)||!UnadaptedDevice.Word(value.ProductId.Value)){value.VendorId=null;value.ProductId=null;}
                 if(value.Kind!="mouse"&&value.Kind!="headset"&&value.Kind!="keyboard"&&value.Kind!="gamepad"&&value.Kind!="earbuds"&&value.Kind!="phone")value.Kind="device";
                 if(value.Buds!=null){value.Buds.Sanitize();if(!value.Buds.HasAnyReading)value.Buds=null;}
@@ -1283,14 +1325,15 @@ namespace AtkBattery {
                     dpi.Stages=stages.ToArray();if(dpi.Current.HasValue&&!WirelessDpi.ValidValue(dpi.Current.Value))dpi.Current=null;
                     if(dpi.ActiveStageIndex.HasValue&&(dpi.ActiveStageIndex.Value<0||dpi.ActiveStageIndex.Value>=dpi.Stages.Length))dpi.ActiveStageIndex=null;
                     dpi.Error=Clean(dpi.Error,160,"");if(dpi.StageSource!="onboard"&&dpi.StageSource!="quick")dpi.StageSource=null;
-                    if(snapshot.Schema!=2||value.Kind!="mouse"||value.ModelSource=="pack")dpi.Supported=false;
+                    if(snapshot.Schema!=2||value.Kind!="mouse"||!value.AllowsOperation("set_dpi"))dpi.Supported=false;
+                    if(value.ModelSource=="pack")dpi.CanEditValue=false;
                     dpi.CanSet=dpi.CanSet&&snapshot.RequestId>0&&snapshot.Generation>0&&validStages&&dpi.CanWrite(value,dpi.TargetToken);
                     bool validRangeMeta=(!dpi.MinDpi.HasValue||!dpi.MaxDpi.HasValue||dpi.MinDpi.Value<=dpi.MaxDpi.Value)&&(!dpi.StepDpi.HasValue||dpi.StepDpi.Value>0);
                     dpi.CanEditValue=dpi.CanEditValue&&dpi.CanSet&&validRangeMeta;
                     if(!dpi.CanSet)DisableDpi(dpi);
                 }
                 if(value.Controls!=null){
-                    if(snapshot.Schema!=2||value.ModelSource=="pack"||!value.Controls.Supported)value.Controls=null;
+                    if(snapshot.Schema!=2||!value.AllowsControls||!value.Controls.Supported)value.Controls=null;
                     else value.Controls.Sanitize(value,snapshot.RequestId>0&&snapshot.Generation>0);
                 }
                 devices.Add(value);

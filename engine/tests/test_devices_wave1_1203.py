@@ -50,6 +50,14 @@ def _sc_info(vid=0x249A, pid=0x5C2F, usage_page=0xFF01, usage=0x0010, **override
     return info
 
 
+
+def _vendor_opt_out(*physicals):
+    """#3416: the per-device user override that restores the old stand-aside."""
+    import vendor_coexist
+    vendor_coexist.reset()
+    vendor_coexist.set_overrides({vendor_coexist.public_id(p): False for p in physicals})
+    return vendor_coexist
+
 class FakeScDevice:
     def __init__(self, reads=()):
         self._reads = list(reads)
@@ -138,6 +146,9 @@ class AulaSc360SeTests(unittest.TestCase):
         self.assertEqual(sc.parse_status_reply(noise), ("ignored", None, False))
 
     def test_stands_aside_when_official_driver_running(self):
+        # #3416: stand-aside is now the per-device opt-out (default reads with conflict backoff).
+        coexist = _vendor_opt_out(_sc_info()["physical_id"])
+        self.addCleanup(coexist.reset)
         statuses, diags, dev = self._poll([_sc_info()], reads=[], running=True)
         self.assertEqual(statuses, [])
         self.assertEqual(dev.opened, [])

@@ -15,7 +15,6 @@ corroborated across Wireless-Device-Battery-Monitor and TaskbarVitals (vgn.cpp):
 """
 from __future__ import annotations
 
-import ctypes
 from datetime import datetime, timezone
 import math
 import os
@@ -137,67 +136,16 @@ def parse_reply(raw: object) -> Optional[int]:
 
 
 def _set_output_report(path: bytes, frame: bytes) -> bool:
-    """Dispatch the exact read-only 0x55 battery query via Windows HidD_SetOutputReport."""
+    """Dispatch the exact read-only 0x55 battery query via Windows HidD_SetOutputReport.
+
+    The control transfer goes through ``hid_control.set_output_report`` and therefore
+    ``hid_guard.GuardedHidDevice.set_output_report``: path scope, the VGN ZHOU frame
+    allowlist and the write budget of the active policy apply, and with no active
+    policy the call fails closed."""
     if os.name != "nt" or frame != BATTERY_REQUEST or _valid_path(path) is None:
         return False
-    policy = hid_guard.active_policy()
-    if policy is not None:
-        if policy.read_only:
-            raise hid_guard.HidWriteBlockedError("[vgn_zhou] SetOutputReport blocked by read-only policy")
-        if not policy.allow_any_path:
-            norm = os.fsdecode(path).lower()
-            if norm not in policy.allowed_paths:
-                raise hid_guard.HidWriteBlockedError("[vgn_zhou] SetOutputReport path outside scoped inventory")
-        if policy.write_validator is not None:
-            reason = policy.write_validator(frame)
-            if reason:
-                raise hid_guard.HidWriteBlockedError(f"[vgn_zhou] {reason}")
-    try:
-        from ctypes import wintypes
-
-        kernel32 = ctypes.WinDLL("kernel32", winmode=0x00000800, use_last_error=True)
-        hid_dll = ctypes.WinDLL("hid", winmode=0x00000800, use_last_error=True)
-
-        kernel32.CreateFileW.argtypes = (
-            wintypes.LPCWSTR,
-            wintypes.DWORD,
-            wintypes.DWORD,
-            wintypes.LPVOID,
-            wintypes.DWORD,
-            wintypes.DWORD,
-            wintypes.HANDLE,
-        )
-        kernel32.CreateFileW.restype = wintypes.HANDLE
-        kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
-        kernel32.CloseHandle.restype = wintypes.BOOL
-
-        handle = kernel32.CreateFileW(
-            os.fsdecode(path),
-            0x40000000,  # GENERIC_WRITE
-            0x00000001 | 0x00000002,  # FILE_SHARE_READ | FILE_SHARE_WRITE
-            None,
-            3,  # OPEN_EXISTING
-            0x00000080,  # FILE_ATTRIBUTE_NORMAL
-            None,
-        )
-        handle_value = getattr(handle, "value", handle)
-        invalid = ctypes.c_void_p(-1).value
-        if not handle_value or handle_value == invalid:
-            return False
-        try:
-            hid_dll.HidD_SetOutputReport.argtypes = (
-                wintypes.HANDLE,
-                ctypes.POINTER(ctypes.c_ubyte),
-                wintypes.ULONG,
-            )
-            hid_dll.HidD_SetOutputReport.restype = ctypes.c_ubyte
-            buffer_type = ctypes.c_ubyte * OUTPUT_LENGTH
-            buffer = buffer_type.from_buffer_copy(frame)
-            return bool(hid_dll.HidD_SetOutputReport(handle, buffer, OUTPUT_LENGTH))
-        finally:
-            kernel32.CloseHandle(handle)
-    except (OSError, TypeError, ValueError, AttributeError):
-        return False
+    import hid_control
+    return hid_control.set_output_report(path, bytes(frame))
 
 
 def _device_name(info: dict) -> str:

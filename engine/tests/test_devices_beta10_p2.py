@@ -209,8 +209,14 @@ class HotplugSyncTests(unittest.TestCase):
         }
         with patch.object(engine, "_fast_bt_pnp_state", return_value=fake_bt_state):
             snap = engine.hotplug_sync(request_id=4, generation=1)
-        self.assertEqual([d["name"] for d in snap["devices"]], ["BT Headset"])
-        self.assertEqual(snap["hotplug"]["bluetoothRemoved"], 2)
+        # #3959: the still-paired BLE mouse with K_CONN=False is asleep, not gone: its card stays,
+        # greyed as sleeping. Only the keyboard that left PnP entirely is evicted.
+        by_name = {d["name"]: d for d in snap["devices"]}
+        self.assertEqual(sorted(by_name), ["BT Headset", "BT Mouse"])
+        self.assertEqual(by_name["BT Mouse"]["connectionState"], "sleeping")
+        self.assertFalse(by_name["BT Mouse"]["online"])
+        self.assertEqual(by_name["BT Mouse"]["percent"], 70)
+        self.assertEqual(snap["hotplug"]["bluetoothRemoved"], 1)
         # Headset audio-flicker safeguard clears last_poll so WinRT verifies promptly.
         self.assertNotIn("bluetooth", engine.last_poll)
 

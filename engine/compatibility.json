@@ -1108,7 +1108,7 @@
       "verificationLevel": "C",
       "source": "engine/providers/families.py",
       "reference": "docs/design/architecture-v2.md",
-      "matchScope": "仅 engine/families/builtin 中逐项列出的 VID/PID（有产品名的须产品名一致，有接口号的须接口一致），且候选厂商集合在同一物理设备上唯一、按 Windows 报告能力证明了规格书声明的报告 ID 与长度后才发送；只发送规格书中的只读请求（可带只读前置在线查询），按字节、校验和与布局规则校验回复。方案族：杜伽 K330W（2F68:8041，限定 Infinite Link MI_02 FFC2:0002，仅读取含逻辑型号 01C1 的主动上报，零发送，静默无卡）、VGN 猎鹰 3 探索版 64B（vgn_ldms_64 391D:1A2A，用户实机验证，#912，2026-12-11 beta.9 100% 并独立 hidapi 复核）、XIBERIA（BrimDeck→Voltide→XIBERIA HUB；含 T7 F008、K03S F016、K03S/K02S PRO/K05S/S21 36F9:C001［#1226/#2035/#2072/#2284/#2928，走 FF90 唯一集合 55 65 01 布局，0x02 放电/0x04 满电/0x1A 离线］、K03S 10D6:4801（仅产品串 XIBERIA K03S，#2864 在 1.4.3 读到 56%；K02BS/K01S 等其他产品串零发送）、S21GS 36F9:F039 与 K03S 36F9:C009（#2053/#2074/#2282/#2363 Actions 同构 FF90 0x55/64）、K06S F002 与 T10 F001；T10 仅用 55 10 01 状态查询，静默/冷启动不再回退 55 65 00 00（#4019 固定 55 65 00 64 假 100%），旧记忆中的 battery 工作项会被清理）、Lofree Flow Lite84（BrimDeck→HaloBattery，05AC:024F 仅产品名 2.4G Wireless Receiver、接口1、FF02 报告08/17）、EWEADN beiyin 接收器（BrimDeck→vigil-watt）、容源接收器 F7 状态查询（BrimDeck→HaloBattery/mousedock/vigil-watt/YesCharge；含瓦尔基里 VK 87 Max V2 374A:A272 #2554）、西伯利亚 T10、机械师 L7 Air 1K（320F:226F）、雷蛇 BlackShark V3 / V3 Pro / V3 Pro PS / V3 Xbox / V3 Pro Xbox（1532:0576 / 0577 / 0579 / 057A / 101B #1892 / 0A55 / 0A58 #3241 / 0A51 #3992；其中 0576/0579/0A51 USB 有线直连拆至 razer_blackshark_v3_wired，被动监听静默后优先发 transport 0x00 / XOR 0x47，再回退 0x80 / 0xC7，#3418）、达尔优 2.4G 鼠标接收器（260D:1156 / 1175 / 1261 #1858）、EPOS H3PRO Hybrid（1395:0303 无线接收器与 1395:0101 有线，#1390，源自 HeadsetControl）、AKKO 灵动 V9 MAX / Wobkey FF1C 鼠标（38EE:0024 #1479 与 38EE:000F）、CHERRY XTRFY K63W Pro（046A:0144）与 CHERRY MX 3.0S Wireless（046A:00EA #1111 / 046A:00E3）、CHERRY XTRFY M50 Wireless（046A:01D3 #2085，FFA0:0002 64B Output A0 02 / Input A1 02，源自 ferloom/Wireless-Device-Battery-Monitor cherry_m50.rs）、容源 2.4G 鼠标新增 EWEADN GS01（3151:5031 #2081/#2280，new-hub.eweadn.cn + ferloom rongyuan.rs）、野蛮部落 SAVAGE SG5/SG6/SG7 Pro / SG5 Ultra Dock（38C4:C795/C746/C747/C748/C750 #1388，ESAPI.dll 静态反汇编 FF02:0001 65B Output 00 8B .. 74）、狼蛛 38A6 无线耳机系列（A7Pro 0001 / G7Pro V2 & A7Max 001A / G7 V2 0025 / G7Max 0027 / G7L 0029 及 4C4A:4155 AULA-G7Pro #2911，AULA_Driver_v0.9.45 静态反汇编 + ferloom headsets_55.rs FF90:0001 55 65 01）、狼蛛 AULA X5 / L9（38A6:28F9 与 #2719 38A6:28FD \"AULA Receiver\"，鼠标，ferloom aula_x5.rs FFA8:0002 0B D0/0B 81）、1EA7 / 32C2 FFB5:0001 无线鼠标（1EA7:0066/0064、#2524/#2730 32C2:0066 \"M2 MAX-2.4G\" / \"2.4G Wireless\" 与 #2991 32C2:0064，只读状态命令 B5 01 取 [3] 电量；仅 1EA7:0064 在普通写入无回包时把同一条 B5 01 改用 HidD_SetOutputReport 控制传输重发一次（mouse-battery-tray 实机做法，#2974）；心跳与寄存器字节为连接标志，不作电量，#2969）、狼蛛 AULA G9（38A6:0021/0030 #1818/#2257/#2258，用户实机验证，#2368 80% 与官方一致；AULA_Driver_v0.9.45 静态反汇编 FFAB:0000 纯被动零发送监听周期推送 AB 47 4D 86，绝不发送音效写入命令 06 且不误报充电）、阿斯盾 AUSDOM G04 Pro（363C:FF9B，用户实机验证，#2367 92% 与官方一致）、黑爵 AJAZZ AK992（320F:50C3 #2100，FF1C:0092 Report 04）、Royal Kludge MG6 Pro（2E3C:00A5/00A6/00E5/00E6，ferloom royal_kludge.rs）、达摩鲨 Darmoshark M3 PRO（1915:0725/0734/072D，ferloom darmoshark_m3pro.rs）、以及 Sony PULSE 3D / Gold / Platinum 无线耳机（054C:0D5E / 12BA:0035 / 12BA:0050 纯被动零发送监听）、以及 SKN / 京造 Ultra-Link 8K 系列（362D:D028 与 #2695 京造 JZ M5 362D:D107 \"Wireless Link-KM\" FFC1:0001 B3/B4/B6 64B；用户实机验证，#2833，与驱动网页电量一致，保持 C 级）、以及 IPI 雾（bytech_mouse_uni，372E:10F9 2.4G 与 372E:10F8 有线，MI_03 FF04:0001 Report 0x08 64B，08 FD 00 FA 握手 + 08 02 00 00 00 F5 查电量，协议帧经 #2862 实机抓包验证）、以及 VGN N75 V2 有线 USB（vgn_beiying_wired，391D:2003，MI_01 FF02:0002 唯一集合且证明 Feature 0x09=520B，SendFeature 09 87 00 00 01 00 02 +30ms GetFeature，byte[8] 为 1..100%，byte[9] 高四位==1 充电；源自 BrimDeck Bytech916.cs@572e678 / Octans@498c9ba / #2176，C 级待实机验证）、以及 Darmoshark M3 Micro Pro / M2 PRO 有线版（darmoshark_n5_wired 新增 1915:073E #1307 与 1915:073F #1315，FF0A:0001 无编号双向 65B Output 00 01 00 81 01..1E / Input 64B，dms_v2 byte[6..7]==15 19 取 byte[11] 电量与 byte[10]==01 充电［3 视作未充］，dms v1 取 byte[6] 电量与 byte[5] 位［1/3］充电，源自官网 main.47068c4b56a18ed4.js + ferloom@63125a93，C 级待实机验证）、以及银雕 YD-Y95 及 Bytech 916 平台有线键盘（bytech_916_wired，258A:019D #2669 实机描述符 / MI_01 FF02:0002；证明 Input 0x09 8B 与 Feature 0x09 520B；只读 SET_FEATURE 09 87 00 00 01 00 02 +25ms GET_FEATURE，byte[8]=1..100%，充电态暂置未知；来源 BrimDeck@572e678）、以及 CHERRY MX 2.0S Wireless（cherry_mx2s_ff1c 046A:01AC，Col04 / FF1C:0092 Output/Input Report 0x04 64B，只读 04 20 00 1A 06 查电量，校验 byte[1]=0x20、byte[7]=0x00、byte[8]=1..100%、byte[9]=0/1，源自 zcmk123/cherry-battery-state@af82d4d9 与 1gcat/BatteryTool@cd7dc1ad）、以及达摩鲨 M3 Ultra 8K（waizowl_ogm_8k 新增 1915:0805 \"8K NRF Receiver\" #1625，唯一 FF0A:0001 65B In/Out 00 41 00 81 01 .. DE，dms_v2 bytes[6..7]==15 19 解析 byte[11] 电量及 byte[10]==01 充电）、以及狼途 T75 有线（langtu_keyboard 新增 1A2C:A071 #2073，FF02:0002 无编号 65B 查询 00 AA 55 CC 33 0E，第 6 字节为连接模式 01/03 而非充电位，保持 charging_known=False）、以及 OnMicro HS6219 / BYKC6239 2.4G 鼠标接收器（inphic_hs6219，32C2:0027 接口2 FF0F:0001 Report 0x0E 16B out / 32B in，只读 0E 20 查电量与充电，b[9]&0x80 离线门控，拒绝 00 80 瞬态；源自 open-inphic-driver@834ee5f5 与 Octans#144/BatteryHub#1141，#1396/#2139/#2274/#2800/#900）、以及狼蛛昆仑 L5 / L5 Ultra 2.4G 接收器（aula_x5 新增 38A6:2F1A，精确产品名 \"AULA Receiver\" 门控，MI_02 Col03 FFA8:0002 64B Output 0B D0/0B 81 → Input 0A D0/0A 81；#2287/#2957/#1595/#1301）、以及瓦尔基里 VK 99 Max V2 2.4G 接收器（rongyuan 新增 374A:A281，MI_02 FFFF:0002 Feature 00=65B，preferProductName 显示产品名，#360/#367/#1530/#1998）、以及 Alienware AW610M（alienware_aw610m，0461:4EC0 2.4G 与 0461:4E9D USB 有线，MI_02 FF00:0001 Report 0x00 双向 65B，只读 00 C0 0A 00 查询，回复 C0 0A 04 校验 byte[6]<=1 充电位与 byte[10]=1..100 电量；ferloom#1069 + #2737/#2271）、以及华为星跃鼠标 GT 竞技版 / HUAWEI Mouse CD28S（huawei_cd28s，12D1:10DB，MI_01 FFB3:0001 Report 0x05/64B 双向，补齐内存 HidP_InitializeReportForID + single_id_caps_maximum 证明，只读 05 20 00 1A 06 查电，state=0 未充电/1 充电/2 满电，源自 battery-hub@380f3ff5 HUAWEI GoPlay 13.0.5.185 与 #1980，用户实机验证），以及 ROG Azoth 96 HE 有线模式（asus_rog_keyboard，0B05:1C10，#3557，MI_01 FF00:0001 无编号 65B 双向只读 00 12 01 查电，待实机验证）。均保持 C 级。整品牌试读族默认关闭。"
+      "matchScope": "仅 engine/families/builtin 中逐项列出的 VID/PID（有产品名的须产品名一致，有接口号的须接口一致），且候选厂商集合在同一物理设备上唯一、按 Windows 报告能力证明了规格书声明的报告 ID 与长度后才发送；只发送规格书中的只读请求（可带只读前置在线查询），按字节、校验和与布局规则校验回复。已同步全部 64 个内置方案族：AJAZZ AJ200 / 阿斯盾 Ausdom G02–G04 & M05–M06 (363C HECHI)（ajazz_aj200：363C:EA00 AUSDOM M06 Pro、363C:EA01 AUSDOM M06 Pro、363C:EA03 AUSDOM M05 Pro、363C:ED00 AJAZZ AJ200、363C:ED05 AJAZZ AJ200、363C:ED08 AJAZZ AJ200、363C:ED0A AJAZZ AJ200、363C:ED0C AJAZZ AJ200、363C:ED1C AJAZZ AJ200P、363C:ED1E AJAZZ AJ200、363C:ED26 AJAZZ AJ200、363C:FC08 AJAZZ AJ200、363C:FC0A AJAZZ AJ200、363C:FC0C AJAZZ AJ200、363C:FC1C AJAZZ AJ200P、363C:FC1E AJAZZ AJ200、363C:FC26 AJAZZ AJ200、363C:FD01 AUSDOM G03 SE、363C:FD02 AUSDOM G03 SE、363C:FD05 AUSDOM G03 GT、363C:FD06 AUSDOM G03 GT、363C:FD07 AUSDOM G02、363C:FD08 AUSDOM G02、363C:FD09 AUSDOM G02 Max、363C:FD0A AUSDOM G02 Max、363C:FF92 AUSDOM G04 AIR Nearlink、363C:FF93 AUSDOM G04 AIR、363C:FF94 AUSDOM G03 AIR、363C:FF95 AUSDOM G03 AIR、363C:FF98 AUSDOM G03 Pro、363C:FF99 AUSDOM G03 Pro、363C:FF9A AUSDOM G04 Pro、363C:FF9B AUSDOM G04 Pro、363C:FF9C AUSDOM G04 Ultra、363C:FF9D AUSDOM G04 Ultra、363C:FF9E AUSDOM G03 Ultra、363C:FF9F AUSDOM G03 Ultra; FFA0:0002; i:0B/64B o:0B/64B; output）；Akko / Wobkey 2.4G (FF1C:0092)（akko_ff1c：38EE:0024 Akko V9 MAX、38EE:000F Akko / Wobkey 2.4G、320F:50C3 AJAZZ AK992 (\"2.4G Receiver\")、320F:2260 Delux M900 Pro 4K (\"DELUX 4K Receive\"); FF1C:0092; i:04/64B o:04/64B; output）；Alienware AW610M（alienware_aw610m：0461:4EC0 Alienware AW610M (2.4G)、0461:4E9D Alienware AW610M (USB); MI_02; FF00:0001; i:00/65B o:00/65B; output）；ASUS ROG Falchion Wireless Keyboard（asus_rog_falchion：0B05:193C ROG Falchion、0B05:193E ROG Falchion、0B05:1B04 ROG Falchion RX Low Profile; FF00:0001; i:00/65B o:00/65B; output）；ASUS ROG Claymore II / Azoth / Strix Scope Wireless（asus_rog_keyboard：0B05:196B ROG Claymore II、0B05:1A83 ROG Azoth、0B05:1C24 ROG Azoth X、0B05:1C25 ROG Azoth X、0B05:1C10 ROG Azoth 96 HE、0B05:1B3F ROG Azoth Extreme、0B05:1CEF ROG Azoth Extreme SE、0B05:1AAE ROG Strix Scope II 96 Wireless、0B05:1B78 ROG Strix Scope II 96 RX Wireless、0B05:1A07 ROG Strix Scope RX TKL Wireless; FF00:0001; i:00/65B o:00/65B; output）；ATK Z87 键盘 (FF1C:0092)（atk_z87_ff1c：373B:1012 ATK Z87、373B:1013 ATK Z87; FF1C:0092; i:04/64B o:04/64B; output）；AULA G9 Wireless Headset (38A6 FFAB:0000)（aula_g9：38A6:0021 AULA G9、38A6:0030 AULA G9; FFAB:0000; i:AB/64B; listen）；AULA Wireless Headsets (38A6 FF90:0001)（aula_headset_38a6：38A6:0001 AULA A7Pro、38A6:001A AULA G7Pro V2 / A7Max、38A6:0025 AULA G7 V2、38A6:0027 AULA G7Max、38A6:0029 AULA G7L、4C4A:4155 AULA G7Pro (\"AULA-G7Pro\"); FF90:0001; i:55/64B o:55/64B; output）；AULA Wireless Mice (38A6 FFA8:0002)（aula_x5：38A6:28F9 AULA X5、38A6:28FD 狼蛛 L9 (\"AULA Receiver\")、38A6:2F1A 狼蛛昆仑 L5 / L5 Ultra (\"AULA Receiver\"); FFA8:0002; i:0A/64B o:0B/64B; output）；银雕 YD-Y95 / Bytech 916 有线键盘（bytech_916_wired：258A:019D 银雕 YD-Y95; MI_01; FF02:0002; i:09/8B f:09/520B; feature）；BY-tech MouseUni Wireless/Wired Mice (372E FF04:0001 Report 08)（bytech_mouse_uni：372E:10F9 IPI 雾、372E:10F8 IPI 雾; MI_03; FF04:0001; i:08/64B o:08/64B; output）；CHERRY XTRFY K63W Pro (FF1C:0092)（cherry_evision_ff1c：046A:0144 CHERRY XTRFY K63W Pro; FF1C:0092; i:04/64B o:04/64B; output）；CHERRY XTRFY M50 Wireless (FFA0:0002)（cherry_m50：046A:01D3 CHERRY XTRFY M50 Wireless; FFA0:0002; i:A1/64B o:A0/64B; output）；CHERRY MX 2.0S Wireless (FF1C:0092)（cherry_mx2s_ff1c：046A:01AC CHERRY MX 2.0S Wireless; FF1C:0092; i:04/64B o:04/64B; output）；CHERRY MX 3.0S Wireless (FF1C:0092)（cherry_mx3s_ff1c：046A:00EA CHERRY MX 3.0S Wireless、046A:00E3 CHERRY MX 3.0S Wireless、046A:01C3 CHERRY MX 8.2 Xaga、046A:01CF CHERRY MX 3.0S Pokemon、046A:01DA CHERRY MX 8.3、046A:01DB CHERRY MX 8.3; FF1C:0092; i:04/64B o:04/64B; output）；CROCIRIS X7 8K 2.4G Receiver（crociris_x7：36F9:AA20 CROCIRIS X7; FF0A:0001; i:00/65B o:00/65B; output）；Dareu 2.4G 鼠标（匠盟协议）（dareu_jm_24g：260D:1156 Dareu 2.4G 鼠标 (\"2.4G Wireless Receiver\")、260D:1114 Dareu 2.4G 鼠标 (\"2.4G Wireless Receiver\")、260D:1175 Dareu A950 Air (\"DAREU Receiver\")、260D:1257 Dareu 2.4G 鼠标 (\"DAREU Receiver\")、260D:1261 Dareu TM290 (\"DAREU Receiver\"); FF02:0002; i:08/17B o:08/17B; output）；Darmoshark N5 (USB)（darmoshark_n5_wired：1915:072D Darmoshark M3 PRO (USB)、1915:073C Darmoshark N5、1915:073E Darmoshark M3 Micro Pro (USB)、1915:073F Darmoshark M2 PRO (USB); FF0A:0001; i:00/65B o:00/65B; output）；248A 2.4G Wireless Mouse (Delux M800 Pro / Inphic IN9)（delux_m800_pro：248A:5B2F 2.4G 无线鼠标（248A）、248A:5B2E 2.4G 无线鼠标（248A）; FF00:0001; f:0C/33B; feature）；DURGOD K330W via Infinite Link V2 (passive)（durgod_k330w_passive：2F68:8041 DURGOD K330W (\"DURGOD Infinite Link\"); MI_02; FFC2:0002; i:00/65B; listen）；EPOS H3PRO Hybrid (2.4G Dongle)（epos_h3pro_dongle：1395:0303 EPOS H3PRO Hybrid; MI_03; FFFF:0001; i:01/107B o:01/107B; output）；EPOS H3PRO Hybrid (Wired USB)（epos_h3pro_wired：1395:0101 EPOS H3PRO Hybrid; MI_03; FFFF:0001; i:01/107B o:01/107B; output）；EWEADN S7/S9 系列 beiyin 接收器（eweadn_beiyin：372E:1027 EWEADN 2.4G 接收器、372E:1029 EWEADN 2.4G 接收器、372E:103D EWEADN 2.4G 接收器、372E:105E EWEADN 2.4G 接收器、372E:106E EWEADN 2.4G 接收器、372E:107B EWEADN 2.4G 接收器、372E:107C EWEADN 2.4G 接收器、372E:108A EWEADN 2.4G 接收器、372E:108D EWEADN 2.4G 接收器; FF00:0001; f:03/64B; feature）；EWEADN 有线鼠标（eweadn_wired_identify：088D:062E EWEADN 有线鼠标; FF02:0000; i:00/33B o:00/33B; output）；FIFINE HT6 Wireless（fifine_ht6：3142:00C3 FIFINE HT6 Wireless; FF90:0001; i:55/64B o:55/64B; output）；Glorious Model O Wireless 2.4G 接收器（glorious_model_o_wireless：258A:2022 Glorious Model O Wireless (\"Model O Wireless\"); MI_02; FFFF:0000; f:00/65B; feature）；华为星跃鼠标 GT 竞技版 / HUAWEI Mouse CD28S (FFB3:0001)（huawei_cd28s：12D1:10DB 华为星跃鼠标 GT 竞技版（CD28S）; MI_01; FFB3:0001; i:05/64B o:05/64B; output）；Incott 8K Wireless（incott_8k_passive：093A:522C Incott 8K Wireless (\"incott 8K wireless mouse\"); MI_03; FF05:0001; i:09/8B; listen）；OnMicro HS6219 / BYKC6239 2.4G Wireless Mouse (32C2:0027)（inphic_hs6219：32C2:0027 2.4G 无线鼠标（HS6219）; MI_02; FF0F:0001; i:0E/32B o:0E/16B; output）；Keychron Nape Pro (Wired USB)（keychron_nape_pro_wired：3434:0440 Keychron Nape Pro; FF60:0061; i:00/33B o:00/33B; output）；狼途 / AOC GKM100 / 1A2C:8FFF 2.4G 无线键盘（langtu_keyboard：1A2C:8FFF 2.4G 无线键盘（1A2C:8FFF）、1A2C:A034 Attack Shark X98、1A2C:A036 AJAZZ AK820 Max Plus、1A2C:A071 LANGTU T75 (Wired); FF02:0002; i:00/65B o:00/65B; output）；LEOBOG GM5 SE (248A:5B4A)（leobog_gm5_se：248A:5B4A LEOBOG GM5 SE; MI_02; FF05:0001; i:09/9B; listen）；Lofree Flow Lite84 2.4G（lofree_flow：05AC:024F Lofree Flow Lite84 (\"2.4G Wireless Receiver\"); MI_01; FF02:0002; i:08/17B o:08/17B; output）；Logitech G325 LIGHTSPEED（logitech_g325：046D:0B21 Logitech G325 LIGHTSPEED; MI_03; FFA0:0001; i:50/64B o:50/64B; output）；MACHENIKE L7 Air 1K（machenike_l7_air：320F:226F MACHENIKE L7 Air 1K (\"2.4G Wireless Receiver\"); FF1C:0092; i:04/64B o:04/64B; output）；Misiom 觅声白羊座 Pro（39A5:3D21）（misiom_aries_pro：39A5:3D21 Misiom-Aries Pro [精确产品串]; FF90:0001; i:55/64B o:55/64B; output）；Ninjutso Sora V3 Wireless Mouse（ninjutso_sora_v3：093A:EB02 Ninjutso Sora V3 [精确产品串]、093A:E010 Ninjutso Sora V3; FF01:0001; f:06/16B; feature）；1EA7 / 32C2 2.4G Wireless Mouse（raigor_1ea7：1EA7:0066 2.4G 无线鼠标（1EA7）、1EA7:0064 2.4G 无线鼠标（1EA7）、32C2:0066 2.4G 无线鼠标（32C2）、32C2:0064 2.4G 无线鼠标（32C2）; FFB5:0001; i:B5/8B o:B5/8B; output）；Razer Kraken V4 / Barracuda X Chroma Receiver（razer_blackshark_v2_hs_rx：1532:056C Razer Kraken V4、1532:0574 Razer Barracuda X Chroma; FF14:0001; i:02/64B o:02/64B; listen+output）；Razer BlackShark V2 HyperSpeed / Kraken V4 (USB)（razer_blackshark_v2_hs_wired：1532:056E Razer BlackShark V2 HyperSpeed、1532:056B Razer Kraken V4、1532:0567 Razer Kraken V4 Pro; FF14:0001; i:02/64B o:02/64B; listen+output）；Razer BlackShark V3 Wireless Headset（razer_blackshark_v3：1532:057A Razer BlackShark V3、1532:101B Razer BlackShark V3 Pro PS; FF14:0001; i:02/64B o:02/64B; listen+output）；Razer BlackShark V3 Pro 2.4G Receiver（razer_blackshark_v3_pro_rx：1532:0577 Razer BlackShark V3 Pro 2.4G Receiver; MI_05; FF14:0001; i:02/64B o:02/64B; listen+output）；Razer BlackShark V3 Pro Xbox 2.4G Receiver（razer_blackshark_v3_pro_xbox_rx：1532:0A55 Razer BlackShark V3 Pro Xbox 2.4G Receiver、1532:0A58 Razer BlackShark V3 Xbox 2.4G Receiver; MI_05; FF14:0001; i:02/64B o:02/64B; listen+output）；Razer BlackShark V3 / V3 Pro / V3 Xbox (USB)（razer_blackshark_v3_wired：1532:0576 Razer BlackShark V3 Pro、1532:0579 Razer BlackShark V3、1532:0A51 Razer BlackShark V3 Xbox; FF14:0001; i:02/64B o:02/64B; listen+output）；Razer BlackShark V3 X HyperSpeed（razer_blackshark_v3x：1532:057D Razer BlackShark V3 X HyperSpeed、1532:057C Razer BlackShark V3 X HyperSpeed; FF82:0001; f:07/64B; feature）；Redragon M690 PRO Wireless Mouse（redragon_m690_pro：258A:002F Redragon M690 PRO; MI_01; FF00:0001; f:05/8B; feature）；容源 2.4G 接收器（MonsGeek/Akko 驱动列表）（rongyuan：3151:5038 MonsGeek M2 V5 HE、3151:4014 2.4G 接收器、3151:4017 2.4G 接收器、3151:4021 2.4G 接收器、3151:4027 2.4G 接收器、3151:4038 2.4G 接收器、3151:5006 2.4G 接收器、3151:5008 2.4G 接收器、3151:502D MonsGeek 2.4G 键盘、3151:5037 2.4G 接收器、3151:503D 2.4G 接收器、3151:503F 2.4G 接收器、3151:5040 2.4G 接收器、3151:5042 2.4G 接收器、3151:5045 2.4G 无线鼠标、3151:504E 2.4G 接收器、3151:5050 2.4G 接收器、3151:5052 2.4G 接收器、3151:505A 2.4G 接收器、3151:5072 2.4G 接收器、342D:E3E0 2.4G 接收器、342D:E3E1 2.4G 接收器、342D:E3E2 2.4G 接收器、342D:E3E6 2.4G 接收器、342D:E3E7 2.4G 接收器、342D:E3E8 2.4G 接收器、342D:E3F5 2.4G 接收器、342D:E3F6 2.4G 接收器、342D:E3F7 2.4G 接收器、342D:E3FB 2.4G 接收器、342D:E3FC 2.4G 接收器、342D:E3FD 2.4G 接收器、374A:A205 2.4G 接收器、374A:A217 2.4G 接收器、374A:A220 2.4G 接收器、374A:A223 2.4G 接收器、374A:A226 2.4G 接收器、374A:A229 2.4G 接收器、374A:A234 2.4G 接收器、374A:A237 2.4G 接收器、374A:A251 2.4G 接收器、374A:A263 2.4G 接收器、374A:A268 2.4G 接收器、374A:A272 2.4G 接收器、374A:A281 2.4G 接收器、374A:A311 2.4G 接收器、374A:A314 2.4G 接收器、374A:A319 2.4G 接收器、374A:A322 2.4G 接收器、374A:A355 2.4G 接收器、374A:A364 2.4G 接收器、38EE:0000 2.4G 接收器、38EE:0002 2.4G 接收器、38EE:0004 2.4G 接收器、38EE:0039 2.4G 接收器、347A:A302 2.4G 接收器、347A:A305 2.4G 接收器、379A:1804 2.4G 接收器、379A:1807 2.4G 接收器、38A9:0002 2.4G 接收器、25AA:2008 2.4G 接收器、25AA:4008 2.4G 接收器、25AA:4018 2.4G 接收器、0DB0:197E 2.4G 接收器、0DB0:8E9A 2.4G 接收器、145F:0376 2.4G 接收器、145F:038D 2.4G 接收器、145F:03B5 2.4G 接收器、145F:03B6 2.4G 接收器、14A5:C045 2.4G 接收器、046A:012F 2.4G 接收器; FFFF:0002; f:00/65B; feature）；容源 2.4G 接收器（带校验的状态查询）（rongyuan_checksum：3151:4011 AJAZZ AK870、3151:502B CAROTMAS Mars68、3151:502F ZAP68、391D:2A05 VGN Neon75 Air、391D:2A07 VGN Neon75 Turbo、3151:5055 VGN Neon75 Extreme; FFFF:0002; f:00/65B; feature）；容源 2.4G 鼠标接收器（rongyuan_mouse：3151:5020 2.4G 鼠标接收器、3151:504B 2.4G 鼠标接收器、374A:A329 2.4G 鼠标接收器、391D:1A0E 2.4G 鼠标接收器; FFFF:0002; f:00/65B; feature）；前行者 GS01 2.4G 鼠标接收器（rongyuan_mouse_gs01：3151:5031 EWEADN GS01; FFFF:0002; f:00/65B; feature）；Royal Kludge MG6 Pro (2E3C FF00/FFF2:0001)（royal_kludge_mg6：2E3C:00A5 Royal Kludge MG6 Pro (USB)、2E3C:00E5 Royal Kludge MG6 Pro (USB)、2E3C:00A6 Royal Kludge MG6 Pro、2E3C:00E6 Royal Kludge MG6 Pro; FF00:0001/FFF2:0001; i:00/65B o:00/65B; output）；SAVAGE SG5/SG6/SG7 Pro (FF02:0001)（savage_sg：38C4:C795 SAVAGE SG5/SG6/SG7 Pro (2.4G)、38C4:C746 SAVAGE SG5 Pro、38C4:C747 SAVAGE SG6 Pro、38C4:C748 SAVAGE SG7 Pro、38C4:C750 SAVAGE SG5 Ultra Dock; FF02:0001; i:00/65B o:00/65B; output）；SKN / VGN Keychron-Platform 8K Wireless Mouse（skn_ultralink_8k：362D:D028 SKN Ultra-Link 8K、362D:D107 京造 JZ M5 (\"Wireless Link-KM\")、391D:1023 VGN Dragonfly 3 Turbo、391D:1024 VGN Dragonfly 3 Turbo+、391D:1025 VGN Dragonfly F1 V5 Turbo、391D:1026 VGN Dragonfly F1 V5 Turbo+、391D:103C VGN Dragonfly 3 MINI Turbo、391D:103D VGN Dragonfly 3 MINI Turbo+、391D:1042 VGN Dragonfly F1 V5 Air Turbo、391D:1043 VGN Dragonfly F1 V5 Air Turbo+、391D:1045 VGN Dragonfly 3 RT+; FFC1:0001; i:B4/64B o:B3/64B; output）；Sony PULSE 3D / Gold / Platinum (Passive)（sony_pulse3d_passive：054C:0D5E Sony PULSE 3D、12BA:0035 Sony Wireless Stereo Headset (Gold)、12BA:0050 Sony Platinum Wireless Headset; FF01:0020; i:B0/8B; listen）；URX Core75（urx_core75：36B0:3002 URX Core75 (\"URX Core75 Wireless\"); MI_01; FF60:0061; i:00/33B o:00/33B; output）；VGN N75 V2（有线 USB）（vgn_beiying_wired：391D:2003 VGN N75 V2; MI_01; FF02:0002; f:09/520B; feature）；VGN Dragonfly F1 V2 Extreme / Falcon 3 Extreme（vgn_ldms：391D:101B VGN Dragonfly F1 V2 Extreme、391D:1A18 VGN Dragonfly F1 V2 Extreme、391D:102E VGN Falcon 3 Extreme、391D:1A2A VGN Falcon 3 Extreme、391D:1037 VGN Falcon 3 Extreme+、391D:1A29 VGN Falcon 3 Extreme+; FFA0:0002; i:A0/33B o:A0/33B; output）；VGN Falcon 3 Extreme (64B A0/A1)（vgn_ldms_64：391D:1A2A VGN Falcon 3 Extreme (\"Falcon 3 Extreme\"); FFA0:0002; i:A1/64B o:A0/64B; output）；VGN V98Pro V3 有线（vgn_v98pro_v3_wired：258A:024E VGN V98Pro V3 [精确产品串]; MI_01; FF02:0001; f:09/520B; feature）；Waizowl OGM 8K / Darmoshark N5 Receiver（waizowl_ogm_8k：1915:0723 Darmoshark N5 / M3 PRO 鼠标、1915:0725 Darmoshark M3 PRO (2.4G)、1915:0728 Waizowl OGM 8K、1915:0734 Darmoshark M3 PRO (4K)、1915:0805 Darmoshark M3 Ultra (8K); FF0A:0001; i:00/65B o:00/65B; output）；Xiaomi Gaming Mouse 2（2717:5111 / 5110）（xiaomi_gaming2：2717:5110 Xiaomi Gaming Mouse 2、2717:5111 Xiaomi Gaming Mouse 2; FFEF:0001/FFEF:0000; f:05/64B; feature）；XIBERIA 2.4G 耳机（xiberia：36F9:F008 XIBERIA T7、36F9:F016 XIBERIA K03S [精确产品串]、36F9:F002 XIBERIA K06S (\"XIBERIA K06S Wireless\")、36F9:F001 XIBERIA T10 (\"XIBERIA T10 Wireless\"); FF90:0001/FF82:0001; i:55/64B o:55/64B; output）；XIBERIA / CROCIRIS Actions 2.4G 耳机（36F9 / 10D6:4801 K03S）（xiberia_actions_4801：36F9:F039 XIBERIA S21GS (\"S21GS\")、36F9:C009 XIBERIA K03S [精确产品串]、36F9:F009 CROCIRIS T7 GT [精确产品串]、10D6:4801 XIBERIA K03S [精确产品串]; FF90:0001; i:55/64B o:55/64B; output）；XIBERIA K03S Wireless 7.1 (36F9:C001)（xiberia_k03s_c001：36F9:C001 XIBERIA K03S (\"XIBERIA K03S Wireless 7.1\")、36F9:C001 XIBERIA K02S Pro (\"K02S PRO\")、36F9:C001 XIBERIA K05S (\"K05S\")、36F9:C001 XIBERIA S21 (\"XIBERIA S21 Wireless 7.1\"); FF90:0001; i:55/64B o:55/64B; output）。均保持 C 级。整品牌试读族默认关闭。"
     },
     {
       "provider": "aula_f87v2c",
@@ -1618,7 +1618,12 @@
       "match": {
         "vendorId": "10D6",
         "productId": "4801",
-        "productName": ["K02BS", "XIBERIA WG500S", "S21GS", "K01S"]
+        "productName": [
+          "K02BS",
+          "XIBERIA WG500S",
+          "S21GS",
+          "K01S"
+        ]
       },
       "transport": "2.4G 接收器（Actions 炬芯，FF90:0001 / FF82:0001）及蓝牙模式均未取得可用电量",
       "capabilities": [],
@@ -1782,6 +1787,2688 @@
       ],
       "reference": "engine/upstream-protocols.md#zhuaudio-zg2-4c4a4155",
       "notes": "#2890 / #2891：MI_03 仅暴露媒体键输入 i:01=3B，无厂商 HID 集合或已知电量通道。仅限该产品名。"
+    }
+  ],
+  "builtinFamilies": [
+    {
+      "id": "ajazz_aj200",
+      "name": "AJAZZ AJ200 / 阿斯盾 Ausdom G02–G04 & M05–M06 (363C HECHI)",
+      "kind": "mouse",
+      "verificationLevel": "C",
+      "revision": "119306e53e47",
+      "collections": [
+        "FFA0:0002"
+      ],
+      "reports": {
+        "input": "0B/64B",
+        "output": "0B/64B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "363C",
+          "productId": "EA00",
+          "name": "AUSDOM M06 Pro"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "EA01",
+          "name": "AUSDOM M06 Pro"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "EA03",
+          "name": "AUSDOM M05 Pro"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "ED00",
+          "name": "AJAZZ AJ200"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "ED05",
+          "name": "AJAZZ AJ200"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "ED08",
+          "name": "AJAZZ AJ200"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "ED0A",
+          "name": "AJAZZ AJ200"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "ED0C",
+          "name": "AJAZZ AJ200"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "ED1C",
+          "name": "AJAZZ AJ200P"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "ED1E",
+          "name": "AJAZZ AJ200"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "ED26",
+          "name": "AJAZZ AJ200"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "FC08",
+          "name": "AJAZZ AJ200"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "FC0A",
+          "name": "AJAZZ AJ200"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "FC0C",
+          "name": "AJAZZ AJ200"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "FC1C",
+          "name": "AJAZZ AJ200P"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "FC1E",
+          "name": "AJAZZ AJ200"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "FC26",
+          "name": "AJAZZ AJ200"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "FD01",
+          "name": "AUSDOM G03 SE"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "FD02",
+          "name": "AUSDOM G03 SE"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "FD05",
+          "name": "AUSDOM G03 GT"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "FD06",
+          "name": "AUSDOM G03 GT"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "FD07",
+          "name": "AUSDOM G02"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "FD08",
+          "name": "AUSDOM G02"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "FD09",
+          "name": "AUSDOM G02 Max"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "FD0A",
+          "name": "AUSDOM G02 Max"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "FF92",
+          "name": "AUSDOM G04 AIR Nearlink"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "FF93",
+          "name": "AUSDOM G04 AIR"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "FF94",
+          "name": "AUSDOM G03 AIR"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "FF95",
+          "name": "AUSDOM G03 AIR"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "FF98",
+          "name": "AUSDOM G03 Pro"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "FF99",
+          "name": "AUSDOM G03 Pro"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "FF9A",
+          "name": "AUSDOM G04 Pro"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "FF9B",
+          "name": "AUSDOM G04 Pro"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "FF9C",
+          "name": "AUSDOM G04 Ultra"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "FF9D",
+          "name": "AUSDOM G04 Ultra"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "FF9E",
+          "name": "AUSDOM G03 Ultra"
+        },
+        {
+          "vendorId": "363C",
+          "productId": "FF9F",
+          "name": "AUSDOM G03 Ultra"
+        }
+      ]
+    },
+    {
+      "id": "akko_ff1c",
+      "name": "Akko / Wobkey 2.4G (FF1C:0092)",
+      "kind": "mouse",
+      "verificationLevel": "C",
+      "revision": "ae21c14e8074",
+      "collections": [
+        "FF1C:0092"
+      ],
+      "reports": {
+        "input": "04/64B",
+        "output": "04/64B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "38EE",
+          "productId": "0024",
+          "name": "Akko V9 MAX"
+        },
+        {
+          "vendorId": "38EE",
+          "productId": "000F",
+          "name": "Akko / Wobkey 2.4G"
+        },
+        {
+          "vendorId": "320F",
+          "productId": "50C3",
+          "name": "AJAZZ AK992",
+          "productString": "2.4G Receiver",
+          "kind": "keyboard"
+        },
+        {
+          "vendorId": "320F",
+          "productId": "2260",
+          "name": "Delux M900 Pro 4K",
+          "productString": "DELUX 4K Receive"
+        }
+      ]
+    },
+    {
+      "id": "alienware_aw610m",
+      "name": "Alienware AW610M",
+      "kind": "mouse",
+      "verificationLevel": "C",
+      "revision": "4a5e643719e7",
+      "collections": [
+        "FF00:0001"
+      ],
+      "reports": {
+        "input": "00/65B",
+        "output": "00/65B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "0461",
+          "productId": "4EC0",
+          "name": "Alienware AW610M (2.4G)"
+        },
+        {
+          "vendorId": "0461",
+          "productId": "4E9D",
+          "name": "Alienware AW610M (USB)"
+        }
+      ],
+      "interface": 2
+    },
+    {
+      "id": "asus_rog_falchion",
+      "name": "ASUS ROG Falchion Wireless Keyboard",
+      "kind": "keyboard",
+      "verificationLevel": "C",
+      "revision": "156e77bd4a08",
+      "collections": [
+        "FF00:0001"
+      ],
+      "reports": {
+        "input": "00/65B",
+        "output": "00/65B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "0B05",
+          "productId": "193C",
+          "name": "ROG Falchion"
+        },
+        {
+          "vendorId": "0B05",
+          "productId": "193E",
+          "name": "ROG Falchion"
+        },
+        {
+          "vendorId": "0B05",
+          "productId": "1B04",
+          "name": "ROG Falchion RX Low Profile"
+        }
+      ]
+    },
+    {
+      "id": "asus_rog_keyboard",
+      "name": "ASUS ROG Claymore II / Azoth / Strix Scope Wireless",
+      "kind": "keyboard",
+      "verificationLevel": "C",
+      "revision": "84eb0862fba3",
+      "collections": [
+        "FF00:0001"
+      ],
+      "reports": {
+        "input": "00/65B",
+        "output": "00/65B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "0B05",
+          "productId": "196B",
+          "name": "ROG Claymore II"
+        },
+        {
+          "vendorId": "0B05",
+          "productId": "1A83",
+          "name": "ROG Azoth"
+        },
+        {
+          "vendorId": "0B05",
+          "productId": "1C24",
+          "name": "ROG Azoth X"
+        },
+        {
+          "vendorId": "0B05",
+          "productId": "1C25",
+          "name": "ROG Azoth X"
+        },
+        {
+          "vendorId": "0B05",
+          "productId": "1C10",
+          "name": "ROG Azoth 96 HE"
+        },
+        {
+          "vendorId": "0B05",
+          "productId": "1B3F",
+          "name": "ROG Azoth Extreme"
+        },
+        {
+          "vendorId": "0B05",
+          "productId": "1CEF",
+          "name": "ROG Azoth Extreme SE"
+        },
+        {
+          "vendorId": "0B05",
+          "productId": "1AAE",
+          "name": "ROG Strix Scope II 96 Wireless"
+        },
+        {
+          "vendorId": "0B05",
+          "productId": "1B78",
+          "name": "ROG Strix Scope II 96 RX Wireless"
+        },
+        {
+          "vendorId": "0B05",
+          "productId": "1A07",
+          "name": "ROG Strix Scope RX TKL Wireless"
+        }
+      ]
+    },
+    {
+      "id": "atk_z87_ff1c",
+      "name": "ATK Z87 键盘 (FF1C:0092)",
+      "kind": "keyboard",
+      "verificationLevel": "C",
+      "revision": "618c63b22cda",
+      "collections": [
+        "FF1C:0092"
+      ],
+      "reports": {
+        "input": "04/64B",
+        "output": "04/64B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "373B",
+          "productId": "1012",
+          "name": "ATK Z87"
+        },
+        {
+          "vendorId": "373B",
+          "productId": "1013",
+          "name": "ATK Z87"
+        }
+      ]
+    },
+    {
+      "id": "aula_g9",
+      "name": "AULA G9 Wireless Headset (38A6 FFAB:0000)",
+      "kind": "headset",
+      "verificationLevel": "C",
+      "revision": "f98f4bc9d1c0",
+      "collections": [
+        "FFAB:0000"
+      ],
+      "reports": {
+        "input": "AB/64B"
+      },
+      "transports": [
+        "listen"
+      ],
+      "devices": [
+        {
+          "vendorId": "38A6",
+          "productId": "0021",
+          "name": "AULA G9"
+        },
+        {
+          "vendorId": "38A6",
+          "productId": "0030",
+          "name": "AULA G9"
+        }
+      ],
+      "standAsideFor": [
+        "aula-headset-driver.exe",
+        "aula headset.exe"
+      ]
+    },
+    {
+      "id": "aula_headset_38a6",
+      "name": "AULA Wireless Headsets (38A6 FF90:0001)",
+      "kind": "headset",
+      "verificationLevel": "C",
+      "revision": "8618976af80c",
+      "collections": [
+        "FF90:0001"
+      ],
+      "reports": {
+        "input": "55/64B",
+        "output": "55/64B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "38A6",
+          "productId": "0001",
+          "name": "AULA A7Pro"
+        },
+        {
+          "vendorId": "38A6",
+          "productId": "001A",
+          "name": "AULA G7Pro V2 / A7Max"
+        },
+        {
+          "vendorId": "38A6",
+          "productId": "0025",
+          "name": "AULA G7 V2"
+        },
+        {
+          "vendorId": "38A6",
+          "productId": "0027",
+          "name": "AULA G7Max"
+        },
+        {
+          "vendorId": "38A6",
+          "productId": "0029",
+          "name": "AULA G7L"
+        },
+        {
+          "vendorId": "4C4A",
+          "productId": "4155",
+          "name": "AULA G7Pro",
+          "productString": "AULA-G7Pro"
+        }
+      ],
+      "standAsideFor": [
+        "aula-headset-driver.exe",
+        "aula headset.exe"
+      ]
+    },
+    {
+      "id": "aula_x5",
+      "name": "AULA Wireless Mice (38A6 FFA8:0002)",
+      "kind": "mouse",
+      "verificationLevel": "C",
+      "revision": "994cd4c4ee0a",
+      "collections": [
+        "FFA8:0002"
+      ],
+      "reports": {
+        "input": "0A/64B",
+        "output": "0B/64B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "38A6",
+          "productId": "28F9",
+          "name": "AULA X5"
+        },
+        {
+          "vendorId": "38A6",
+          "productId": "28FD",
+          "name": "狼蛛 L9",
+          "productString": "AULA Receiver"
+        },
+        {
+          "vendorId": "38A6",
+          "productId": "2F1A",
+          "name": "狼蛛昆仑 L5 / L5 Ultra",
+          "productString": "AULA Receiver"
+        }
+      ]
+    },
+    {
+      "id": "bytech_916_wired",
+      "name": "银雕 YD-Y95 / Bytech 916 有线键盘",
+      "kind": "keyboard",
+      "verificationLevel": "C",
+      "revision": "ef614697572b",
+      "collections": [
+        "FF02:0002"
+      ],
+      "reports": {
+        "input": "09/8B",
+        "feature": "09/520B"
+      },
+      "transports": [
+        "feature"
+      ],
+      "devices": [
+        {
+          "vendorId": "258A",
+          "productId": "019D",
+          "name": "银雕 YD-Y95"
+        }
+      ],
+      "interface": 1
+    },
+    {
+      "id": "bytech_mouse_uni",
+      "name": "BY-tech MouseUni Wireless/Wired Mice (372E FF04:0001 Report 08)",
+      "kind": "mouse",
+      "verificationLevel": "C",
+      "revision": "912a66bd5c61",
+      "collections": [
+        "FF04:0001"
+      ],
+      "reports": {
+        "input": "08/64B",
+        "output": "08/64B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "372E",
+          "productId": "10F9",
+          "name": "IPI 雾"
+        },
+        {
+          "vendorId": "372E",
+          "productId": "10F8",
+          "name": "IPI 雾"
+        }
+      ],
+      "interface": 3
+    },
+    {
+      "id": "cherry_evision_ff1c",
+      "name": "CHERRY XTRFY K63W Pro (FF1C:0092)",
+      "kind": "keyboard",
+      "verificationLevel": "C",
+      "revision": "4d41ff5119bd",
+      "collections": [
+        "FF1C:0092"
+      ],
+      "reports": {
+        "input": "04/64B",
+        "output": "04/64B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "046A",
+          "productId": "0144",
+          "name": "CHERRY XTRFY K63W Pro"
+        }
+      ]
+    },
+    {
+      "id": "cherry_m50",
+      "name": "CHERRY XTRFY M50 Wireless (FFA0:0002)",
+      "kind": "mouse",
+      "verificationLevel": "C",
+      "revision": "93963c246234",
+      "collections": [
+        "FFA0:0002"
+      ],
+      "reports": {
+        "input": "A1/64B",
+        "output": "A0/64B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "046A",
+          "productId": "01D3",
+          "name": "CHERRY XTRFY M50 Wireless"
+        }
+      ]
+    },
+    {
+      "id": "cherry_mx2s_ff1c",
+      "name": "CHERRY MX 2.0S Wireless (FF1C:0092)",
+      "kind": "keyboard",
+      "verificationLevel": "C",
+      "revision": "290a7c6ccd60",
+      "collections": [
+        "FF1C:0092"
+      ],
+      "reports": {
+        "input": "04/64B",
+        "output": "04/64B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "046A",
+          "productId": "01AC",
+          "name": "CHERRY MX 2.0S Wireless"
+        }
+      ]
+    },
+    {
+      "id": "cherry_mx3s_ff1c",
+      "name": "CHERRY MX 3.0S Wireless (FF1C:0092)",
+      "kind": "keyboard",
+      "verificationLevel": "C",
+      "revision": "ed6572cfd146",
+      "collections": [
+        "FF1C:0092"
+      ],
+      "reports": {
+        "input": "04/64B",
+        "output": "04/64B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "046A",
+          "productId": "00EA",
+          "name": "CHERRY MX 3.0S Wireless"
+        },
+        {
+          "vendorId": "046A",
+          "productId": "00E3",
+          "name": "CHERRY MX 3.0S Wireless"
+        },
+        {
+          "vendorId": "046A",
+          "productId": "01C3",
+          "name": "CHERRY MX 8.2 Xaga"
+        },
+        {
+          "vendorId": "046A",
+          "productId": "01CF",
+          "name": "CHERRY MX 3.0S Pokemon"
+        },
+        {
+          "vendorId": "046A",
+          "productId": "01DA",
+          "name": "CHERRY MX 8.3"
+        },
+        {
+          "vendorId": "046A",
+          "productId": "01DB",
+          "name": "CHERRY MX 8.3"
+        }
+      ]
+    },
+    {
+      "id": "crociris_x7",
+      "name": "CROCIRIS X7 8K 2.4G Receiver",
+      "kind": "mouse",
+      "verificationLevel": "C",
+      "revision": "f45ee3ca19d6",
+      "collections": [
+        "FF0A:0001"
+      ],
+      "reports": {
+        "input": "00/65B",
+        "output": "00/65B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "36F9",
+          "productId": "AA20",
+          "name": "CROCIRIS X7"
+        }
+      ]
+    },
+    {
+      "id": "dareu_jm_24g",
+      "name": "Dareu 2.4G 鼠标（匠盟协议）",
+      "kind": "mouse",
+      "verificationLevel": "C",
+      "revision": "b5e9682a64b0",
+      "collections": [
+        "FF02:0002"
+      ],
+      "reports": {
+        "input": "08/17B",
+        "output": "08/17B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "260D",
+          "productId": "1156",
+          "name": "Dareu 2.4G 鼠标",
+          "productString": "2.4G Wireless Receiver"
+        },
+        {
+          "vendorId": "260D",
+          "productId": "1114",
+          "name": "Dareu 2.4G 鼠标",
+          "productString": "2.4G Wireless Receiver"
+        },
+        {
+          "vendorId": "260D",
+          "productId": "1175",
+          "name": "Dareu A950 Air",
+          "productString": "DAREU Receiver"
+        },
+        {
+          "vendorId": "260D",
+          "productId": "1257",
+          "name": "Dareu 2.4G 鼠标",
+          "productString": "DAREU Receiver"
+        },
+        {
+          "vendorId": "260D",
+          "productId": "1261",
+          "name": "Dareu TM290",
+          "productString": "DAREU Receiver"
+        }
+      ]
+    },
+    {
+      "id": "darmoshark_n5_wired",
+      "name": "Darmoshark N5 (USB)",
+      "kind": "mouse",
+      "verificationLevel": "C",
+      "revision": "02056bcaee0a",
+      "collections": [
+        "FF0A:0001"
+      ],
+      "reports": {
+        "input": "00/65B",
+        "output": "00/65B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "1915",
+          "productId": "072D",
+          "name": "Darmoshark M3 PRO (USB)"
+        },
+        {
+          "vendorId": "1915",
+          "productId": "073C",
+          "name": "Darmoshark N5"
+        },
+        {
+          "vendorId": "1915",
+          "productId": "073E",
+          "name": "Darmoshark M3 Micro Pro (USB)"
+        },
+        {
+          "vendorId": "1915",
+          "productId": "073F",
+          "name": "Darmoshark M2 PRO (USB)"
+        }
+      ]
+    },
+    {
+      "id": "delux_m800_pro",
+      "name": "248A 2.4G Wireless Mouse (Delux M800 Pro / Inphic IN9)",
+      "kind": "mouse",
+      "verificationLevel": "C",
+      "revision": "c9c61253a8a8",
+      "collections": [
+        "FF00:0001"
+      ],
+      "reports": {
+        "feature": "0C/33B"
+      },
+      "transports": [
+        "feature"
+      ],
+      "devices": [
+        {
+          "vendorId": "248A",
+          "productId": "5B2F",
+          "name": "2.4G 无线鼠标（248A）"
+        },
+        {
+          "vendorId": "248A",
+          "productId": "5B2E",
+          "name": "2.4G 无线鼠标（248A）"
+        }
+      ]
+    },
+    {
+      "id": "durgod_k330w_passive",
+      "name": "DURGOD K330W via Infinite Link V2 (passive)",
+      "kind": "keyboard",
+      "verificationLevel": "C",
+      "revision": "2b31291243de",
+      "collections": [
+        "FFC2:0002"
+      ],
+      "reports": {
+        "input": "00/65B"
+      },
+      "transports": [
+        "listen"
+      ],
+      "devices": [
+        {
+          "vendorId": "2F68",
+          "productId": "8041",
+          "name": "DURGOD K330W",
+          "productString": "DURGOD Infinite Link"
+        }
+      ],
+      "interface": 2
+    },
+    {
+      "id": "epos_h3pro_dongle",
+      "name": "EPOS H3PRO Hybrid (2.4G Dongle)",
+      "kind": "headset",
+      "verificationLevel": "C",
+      "revision": "a0ef235d5681",
+      "collections": [
+        "FFFF:0001"
+      ],
+      "reports": {
+        "input": "01/107B",
+        "output": "01/107B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "1395",
+          "productId": "0303",
+          "name": "EPOS H3PRO Hybrid"
+        }
+      ],
+      "interface": 3
+    },
+    {
+      "id": "epos_h3pro_wired",
+      "name": "EPOS H3PRO Hybrid (Wired USB)",
+      "kind": "headset",
+      "verificationLevel": "C",
+      "revision": "f5ecc4daf1db",
+      "collections": [
+        "FFFF:0001"
+      ],
+      "reports": {
+        "input": "01/107B",
+        "output": "01/107B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "1395",
+          "productId": "0101",
+          "name": "EPOS H3PRO Hybrid"
+        }
+      ],
+      "interface": 3
+    },
+    {
+      "id": "eweadn_beiyin",
+      "name": "EWEADN S7/S9 系列 beiyin 接收器",
+      "kind": "mouse",
+      "verificationLevel": "C",
+      "revision": "fba5afc392cb",
+      "collections": [
+        "FF00:0001"
+      ],
+      "reports": {
+        "feature": "03/64B"
+      },
+      "transports": [
+        "feature"
+      ],
+      "devices": [
+        {
+          "vendorId": "372E",
+          "productId": "1027",
+          "name": "EWEADN 2.4G 接收器"
+        },
+        {
+          "vendorId": "372E",
+          "productId": "1029",
+          "name": "EWEADN 2.4G 接收器"
+        },
+        {
+          "vendorId": "372E",
+          "productId": "103D",
+          "name": "EWEADN 2.4G 接收器"
+        },
+        {
+          "vendorId": "372E",
+          "productId": "105E",
+          "name": "EWEADN 2.4G 接收器"
+        },
+        {
+          "vendorId": "372E",
+          "productId": "106E",
+          "name": "EWEADN 2.4G 接收器"
+        },
+        {
+          "vendorId": "372E",
+          "productId": "107B",
+          "name": "EWEADN 2.4G 接收器"
+        },
+        {
+          "vendorId": "372E",
+          "productId": "107C",
+          "name": "EWEADN 2.4G 接收器"
+        },
+        {
+          "vendorId": "372E",
+          "productId": "108A",
+          "name": "EWEADN 2.4G 接收器"
+        },
+        {
+          "vendorId": "372E",
+          "productId": "108D",
+          "name": "EWEADN 2.4G 接收器"
+        }
+      ]
+    },
+    {
+      "id": "eweadn_wired_identify",
+      "name": "EWEADN 有线鼠标",
+      "kind": "mouse",
+      "verificationLevel": "C",
+      "revision": "04cfc51db604",
+      "collections": [
+        "FF02:0000"
+      ],
+      "reports": {
+        "input": "00/33B",
+        "output": "00/33B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "088D",
+          "productId": "062E",
+          "name": "EWEADN 有线鼠标"
+        }
+      ]
+    },
+    {
+      "id": "fifine_ht6",
+      "name": "FIFINE HT6 Wireless",
+      "kind": "headset",
+      "verificationLevel": "C",
+      "revision": "a55e6e8385bf",
+      "collections": [
+        "FF90:0001"
+      ],
+      "reports": {
+        "input": "55/64B",
+        "output": "55/64B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "3142",
+          "productId": "00C3",
+          "name": "FIFINE HT6 Wireless"
+        }
+      ]
+    },
+    {
+      "id": "glorious_model_o_wireless",
+      "name": "Glorious Model O Wireless 2.4G 接收器",
+      "kind": "mouse",
+      "verificationLevel": "C",
+      "revision": "f8489a1060de",
+      "collections": [
+        "FFFF:0000"
+      ],
+      "reports": {
+        "feature": "00/65B"
+      },
+      "transports": [
+        "feature"
+      ],
+      "devices": [
+        {
+          "vendorId": "258A",
+          "productId": "2022",
+          "name": "Glorious Model O Wireless",
+          "productString": "Model O Wireless"
+        }
+      ],
+      "interface": 2
+    },
+    {
+      "id": "huawei_cd28s",
+      "name": "华为星跃鼠标 GT 竞技版 / HUAWEI Mouse CD28S (FFB3:0001)",
+      "kind": "mouse",
+      "verificationLevel": "C",
+      "revision": "7adb2ed7eab6",
+      "collections": [
+        "FFB3:0001"
+      ],
+      "reports": {
+        "input": "05/64B",
+        "output": "05/64B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "12D1",
+          "productId": "10DB",
+          "name": "华为星跃鼠标 GT 竞技版（CD28S）"
+        }
+      ],
+      "interface": 1
+    },
+    {
+      "id": "incott_8k_passive",
+      "name": "Incott 8K Wireless",
+      "kind": "mouse",
+      "verificationLevel": "C",
+      "revision": "f6a92f42c5d4",
+      "collections": [
+        "FF05:0001"
+      ],
+      "reports": {
+        "input": "09/8B"
+      },
+      "transports": [
+        "listen"
+      ],
+      "devices": [
+        {
+          "vendorId": "093A",
+          "productId": "522C",
+          "name": "Incott 8K Wireless",
+          "productString": "incott 8K wireless mouse"
+        }
+      ],
+      "interface": 3
+    },
+    {
+      "id": "inphic_hs6219",
+      "name": "OnMicro HS6219 / BYKC6239 2.4G Wireless Mouse (32C2:0027)",
+      "kind": "mouse",
+      "verificationLevel": "C",
+      "revision": "362b3aa8cded",
+      "collections": [
+        "FF0F:0001"
+      ],
+      "reports": {
+        "input": "0E/32B",
+        "output": "0E/16B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "32C2",
+          "productId": "0027",
+          "name": "2.4G 无线鼠标（HS6219）"
+        }
+      ],
+      "interface": 2
+    },
+    {
+      "id": "keychron_nape_pro_wired",
+      "name": "Keychron Nape Pro (Wired USB)",
+      "kind": "mouse",
+      "verificationLevel": "C",
+      "revision": "706a32be0625",
+      "collections": [
+        "FF60:0061"
+      ],
+      "reports": {
+        "input": "00/33B",
+        "output": "00/33B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "3434",
+          "productId": "0440",
+          "name": "Keychron Nape Pro"
+        }
+      ]
+    },
+    {
+      "id": "langtu_keyboard",
+      "name": "狼途 / AOC GKM100 / 1A2C:8FFF 2.4G 无线键盘",
+      "kind": "keyboard",
+      "verificationLevel": "C",
+      "revision": "359beec72e28",
+      "collections": [
+        "FF02:0002"
+      ],
+      "reports": {
+        "input": "00/65B",
+        "output": "00/65B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "1A2C",
+          "productId": "8FFF",
+          "name": "2.4G 无线键盘（1A2C:8FFF）"
+        },
+        {
+          "vendorId": "1A2C",
+          "productId": "A034",
+          "name": "Attack Shark X98"
+        },
+        {
+          "vendorId": "1A2C",
+          "productId": "A036",
+          "name": "AJAZZ AK820 Max Plus"
+        },
+        {
+          "vendorId": "1A2C",
+          "productId": "A071",
+          "name": "LANGTU T75 (Wired)"
+        }
+      ]
+    },
+    {
+      "id": "leobog_gm5_se",
+      "name": "LEOBOG GM5 SE (248A:5B4A)",
+      "kind": "mouse",
+      "verificationLevel": "C",
+      "revision": "cebcefdabba4",
+      "collections": [
+        "FF05:0001"
+      ],
+      "reports": {
+        "input": "09/9B"
+      },
+      "transports": [
+        "listen"
+      ],
+      "devices": [
+        {
+          "vendorId": "248A",
+          "productId": "5B4A",
+          "name": "LEOBOG GM5 SE"
+        }
+      ],
+      "interface": 2
+    },
+    {
+      "id": "lofree_flow",
+      "name": "Lofree Flow Lite84 2.4G",
+      "kind": "keyboard",
+      "verificationLevel": "C",
+      "revision": "98769d3f7b54",
+      "collections": [
+        "FF02:0002"
+      ],
+      "reports": {
+        "input": "08/17B",
+        "output": "08/17B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "05AC",
+          "productId": "024F",
+          "name": "Lofree Flow Lite84",
+          "productString": "2.4G Wireless Receiver"
+        }
+      ],
+      "interface": 1,
+      "standAsideFor": [
+        "lofree control hub.exe"
+      ]
+    },
+    {
+      "id": "logitech_g325",
+      "name": "Logitech G325 LIGHTSPEED",
+      "kind": "headset",
+      "verificationLevel": "C",
+      "revision": "3cf3ec295a20",
+      "collections": [
+        "FFA0:0001"
+      ],
+      "reports": {
+        "input": "50/64B",
+        "output": "50/64B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "046D",
+          "productId": "0B21",
+          "name": "Logitech G325 LIGHTSPEED"
+        }
+      ],
+      "interface": 3
+    },
+    {
+      "id": "machenike_l7_air",
+      "name": "MACHENIKE L7 Air 1K",
+      "kind": "mouse",
+      "verificationLevel": "C",
+      "revision": "93293c1967de",
+      "collections": [
+        "FF1C:0092"
+      ],
+      "reports": {
+        "input": "04/64B",
+        "output": "04/64B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "320F",
+          "productId": "226F",
+          "name": "MACHENIKE L7 Air 1K",
+          "productString": "2.4G Wireless Receiver"
+        }
+      ],
+      "standAsideFor": [
+        "machenike l7 air 1k gaming mouse.exe"
+      ]
+    },
+    {
+      "id": "misiom_aries_pro",
+      "name": "Misiom 觅声白羊座 Pro（39A5:3D21）",
+      "kind": "headset",
+      "verificationLevel": "C",
+      "revision": "21db88fb805b",
+      "collections": [
+        "FF90:0001"
+      ],
+      "reports": {
+        "input": "55/64B",
+        "output": "55/64B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "39A5",
+          "productId": "3D21",
+          "name": "Misiom-Aries Pro",
+          "productString": "Misiom-Aries Pro"
+        }
+      ],
+      "standAsideFor": [
+        "o hub.exe",
+        "ohub.exe"
+      ]
+    },
+    {
+      "id": "ninjutso_sora_v3",
+      "name": "Ninjutso Sora V3 Wireless Mouse",
+      "kind": "mouse",
+      "verificationLevel": "C",
+      "revision": "c0c3a2f61d29",
+      "collections": [
+        "FF01:0001"
+      ],
+      "reports": {
+        "feature": "06/16B"
+      },
+      "transports": [
+        "feature"
+      ],
+      "devices": [
+        {
+          "vendorId": "093A",
+          "productId": "EB02",
+          "name": "Ninjutso Sora V3",
+          "productString": "Ninjutso Sora V3"
+        },
+        {
+          "vendorId": "093A",
+          "productId": "E010",
+          "name": "Ninjutso Sora V3"
+        }
+      ]
+    },
+    {
+      "id": "raigor_1ea7",
+      "name": "1EA7 / 32C2 2.4G Wireless Mouse",
+      "kind": "mouse",
+      "verificationLevel": "C",
+      "revision": "ddf69bd518a4",
+      "collections": [
+        "FFB5:0001"
+      ],
+      "reports": {
+        "input": "B5/8B",
+        "output": "B5/8B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "1EA7",
+          "productId": "0066",
+          "name": "2.4G 无线鼠标（1EA7）"
+        },
+        {
+          "vendorId": "1EA7",
+          "productId": "0064",
+          "name": "2.4G 无线鼠标（1EA7）"
+        },
+        {
+          "vendorId": "32C2",
+          "productId": "0066",
+          "name": "2.4G 无线鼠标（32C2）"
+        },
+        {
+          "vendorId": "32C2",
+          "productId": "0064",
+          "name": "2.4G 无线鼠标（32C2）"
+        }
+      ]
+    },
+    {
+      "id": "razer_blackshark_v2_hs_rx",
+      "name": "Razer Kraken V4 / Barracuda X Chroma Receiver",
+      "kind": "headset",
+      "verificationLevel": "C",
+      "revision": "9b50ac4edb35",
+      "collections": [
+        "FF14:0001"
+      ],
+      "reports": {
+        "input": "02/64B",
+        "output": "02/64B"
+      },
+      "transports": [
+        "listen",
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "1532",
+          "productId": "056C",
+          "name": "Razer Kraken V4"
+        },
+        {
+          "vendorId": "1532",
+          "productId": "0574",
+          "name": "Razer Barracuda X Chroma"
+        }
+      ]
+    },
+    {
+      "id": "razer_blackshark_v2_hs_wired",
+      "name": "Razer BlackShark V2 HyperSpeed / Kraken V4 (USB)",
+      "kind": "headset",
+      "verificationLevel": "C",
+      "revision": "b458f669f704",
+      "collections": [
+        "FF14:0001"
+      ],
+      "reports": {
+        "input": "02/64B",
+        "output": "02/64B"
+      },
+      "transports": [
+        "listen",
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "1532",
+          "productId": "056E",
+          "name": "Razer BlackShark V2 HyperSpeed"
+        },
+        {
+          "vendorId": "1532",
+          "productId": "056B",
+          "name": "Razer Kraken V4"
+        },
+        {
+          "vendorId": "1532",
+          "productId": "0567",
+          "name": "Razer Kraken V4 Pro"
+        }
+      ]
+    },
+    {
+      "id": "razer_blackshark_v3",
+      "name": "Razer BlackShark V3 Wireless Headset",
+      "kind": "headset",
+      "verificationLevel": "C",
+      "revision": "9851be7c8d92",
+      "collections": [
+        "FF14:0001"
+      ],
+      "reports": {
+        "input": "02/64B",
+        "output": "02/64B"
+      },
+      "transports": [
+        "listen",
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "1532",
+          "productId": "057A",
+          "name": "Razer BlackShark V3"
+        },
+        {
+          "vendorId": "1532",
+          "productId": "101B",
+          "name": "Razer BlackShark V3 Pro PS"
+        }
+      ]
+    },
+    {
+      "id": "razer_blackshark_v3_pro_rx",
+      "name": "Razer BlackShark V3 Pro 2.4G Receiver",
+      "kind": "headset",
+      "verificationLevel": "C",
+      "revision": "29fb47320f7a",
+      "collections": [
+        "FF14:0001"
+      ],
+      "reports": {
+        "input": "02/64B",
+        "output": "02/64B"
+      },
+      "transports": [
+        "listen",
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "1532",
+          "productId": "0577",
+          "name": "Razer BlackShark V3 Pro 2.4G Receiver"
+        }
+      ],
+      "interface": 5
+    },
+    {
+      "id": "razer_blackshark_v3_pro_xbox_rx",
+      "name": "Razer BlackShark V3 Pro Xbox 2.4G Receiver",
+      "kind": "headset",
+      "verificationLevel": "C",
+      "revision": "08dbe1f7040a",
+      "collections": [
+        "FF14:0001"
+      ],
+      "reports": {
+        "input": "02/64B",
+        "output": "02/64B"
+      },
+      "transports": [
+        "listen",
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "1532",
+          "productId": "0A55",
+          "name": "Razer BlackShark V3 Pro Xbox 2.4G Receiver"
+        },
+        {
+          "vendorId": "1532",
+          "productId": "0A58",
+          "name": "Razer BlackShark V3 Xbox 2.4G Receiver"
+        }
+      ],
+      "interface": 5
+    },
+    {
+      "id": "razer_blackshark_v3_wired",
+      "name": "Razer BlackShark V3 / V3 Pro / V3 Xbox (USB)",
+      "kind": "headset",
+      "verificationLevel": "C",
+      "revision": "981f90140c4c",
+      "collections": [
+        "FF14:0001"
+      ],
+      "reports": {
+        "input": "02/64B",
+        "output": "02/64B"
+      },
+      "transports": [
+        "listen",
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "1532",
+          "productId": "0576",
+          "name": "Razer BlackShark V3 Pro"
+        },
+        {
+          "vendorId": "1532",
+          "productId": "0579",
+          "name": "Razer BlackShark V3"
+        },
+        {
+          "vendorId": "1532",
+          "productId": "0A51",
+          "name": "Razer BlackShark V3 Xbox"
+        }
+      ]
+    },
+    {
+      "id": "razer_blackshark_v3x",
+      "name": "Razer BlackShark V3 X HyperSpeed",
+      "kind": "headset",
+      "verificationLevel": "C",
+      "revision": "4739efb03ba4",
+      "collections": [
+        "FF82:0001"
+      ],
+      "reports": {
+        "feature": "07/64B"
+      },
+      "transports": [
+        "feature"
+      ],
+      "devices": [
+        {
+          "vendorId": "1532",
+          "productId": "057D",
+          "name": "Razer BlackShark V3 X HyperSpeed"
+        },
+        {
+          "vendorId": "1532",
+          "productId": "057C",
+          "name": "Razer BlackShark V3 X HyperSpeed"
+        }
+      ]
+    },
+    {
+      "id": "redragon_m690_pro",
+      "name": "Redragon M690 PRO Wireless Mouse",
+      "kind": "mouse",
+      "verificationLevel": "C",
+      "revision": "242e478c9a9a",
+      "collections": [
+        "FF00:0001"
+      ],
+      "reports": {
+        "feature": "05/8B"
+      },
+      "transports": [
+        "feature"
+      ],
+      "devices": [
+        {
+          "vendorId": "258A",
+          "productId": "002F",
+          "name": "Redragon M690 PRO"
+        }
+      ],
+      "interface": 1
+    },
+    {
+      "id": "rongyuan",
+      "name": "容源 2.4G 接收器（MonsGeek/Akko 驱动列表）",
+      "kind": "keyboard",
+      "verificationLevel": "C",
+      "revision": "b639d25cef53",
+      "collections": [
+        "FFFF:0002"
+      ],
+      "reports": {
+        "feature": "00/65B"
+      },
+      "transports": [
+        "feature"
+      ],
+      "devices": [
+        {
+          "vendorId": "3151",
+          "productId": "5038",
+          "name": "MonsGeek M2 V5 HE"
+        },
+        {
+          "vendorId": "3151",
+          "productId": "4014",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "3151",
+          "productId": "4017",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "3151",
+          "productId": "4021",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "3151",
+          "productId": "4027",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "3151",
+          "productId": "4038",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "3151",
+          "productId": "5006",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "3151",
+          "productId": "5008",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "3151",
+          "productId": "502D",
+          "name": "MonsGeek 2.4G 键盘"
+        },
+        {
+          "vendorId": "3151",
+          "productId": "5037",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "3151",
+          "productId": "503D",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "3151",
+          "productId": "503F",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "3151",
+          "productId": "5040",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "3151",
+          "productId": "5042",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "3151",
+          "productId": "5045",
+          "name": "2.4G 无线鼠标",
+          "kind": "mouse"
+        },
+        {
+          "vendorId": "3151",
+          "productId": "504E",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "3151",
+          "productId": "5050",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "3151",
+          "productId": "5052",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "3151",
+          "productId": "505A",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "3151",
+          "productId": "5072",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "342D",
+          "productId": "E3E0",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "342D",
+          "productId": "E3E1",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "342D",
+          "productId": "E3E2",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "342D",
+          "productId": "E3E6",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "342D",
+          "productId": "E3E7",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "342D",
+          "productId": "E3E8",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "342D",
+          "productId": "E3F5",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "342D",
+          "productId": "E3F6",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "342D",
+          "productId": "E3F7",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "342D",
+          "productId": "E3FB",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "342D",
+          "productId": "E3FC",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "342D",
+          "productId": "E3FD",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "374A",
+          "productId": "A205",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "374A",
+          "productId": "A217",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "374A",
+          "productId": "A220",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "374A",
+          "productId": "A223",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "374A",
+          "productId": "A226",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "374A",
+          "productId": "A229",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "374A",
+          "productId": "A234",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "374A",
+          "productId": "A237",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "374A",
+          "productId": "A251",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "374A",
+          "productId": "A263",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "374A",
+          "productId": "A268",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "374A",
+          "productId": "A272",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "374A",
+          "productId": "A281",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "374A",
+          "productId": "A311",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "374A",
+          "productId": "A314",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "374A",
+          "productId": "A319",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "374A",
+          "productId": "A322",
+          "name": "2.4G 接收器",
+          "kind": "mouse"
+        },
+        {
+          "vendorId": "374A",
+          "productId": "A355",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "374A",
+          "productId": "A364",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "38EE",
+          "productId": "0000",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "38EE",
+          "productId": "0002",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "38EE",
+          "productId": "0004",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "38EE",
+          "productId": "0039",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "347A",
+          "productId": "A302",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "347A",
+          "productId": "A305",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "379A",
+          "productId": "1804",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "379A",
+          "productId": "1807",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "38A9",
+          "productId": "0002",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "25AA",
+          "productId": "2008",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "25AA",
+          "productId": "4008",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "25AA",
+          "productId": "4018",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "0DB0",
+          "productId": "197E",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "0DB0",
+          "productId": "8E9A",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "145F",
+          "productId": "0376",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "145F",
+          "productId": "038D",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "145F",
+          "productId": "03B5",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "145F",
+          "productId": "03B6",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "14A5",
+          "productId": "C045",
+          "name": "2.4G 接收器"
+        },
+        {
+          "vendorId": "046A",
+          "productId": "012F",
+          "name": "2.4G 接收器"
+        }
+      ]
+    },
+    {
+      "id": "rongyuan_checksum",
+      "name": "容源 2.4G 接收器（带校验的状态查询）",
+      "kind": "keyboard",
+      "verificationLevel": "C",
+      "revision": "f901954513ea",
+      "collections": [
+        "FFFF:0002"
+      ],
+      "reports": {
+        "feature": "00/65B"
+      },
+      "transports": [
+        "feature"
+      ],
+      "devices": [
+        {
+          "vendorId": "3151",
+          "productId": "4011",
+          "name": "AJAZZ AK870"
+        },
+        {
+          "vendorId": "3151",
+          "productId": "502B",
+          "name": "CAROTMAS Mars68"
+        },
+        {
+          "vendorId": "3151",
+          "productId": "502F",
+          "name": "ZAP68"
+        },
+        {
+          "vendorId": "391D",
+          "productId": "2A05",
+          "name": "VGN Neon75 Air"
+        },
+        {
+          "vendorId": "391D",
+          "productId": "2A07",
+          "name": "VGN Neon75 Turbo"
+        },
+        {
+          "vendorId": "3151",
+          "productId": "5055",
+          "name": "VGN Neon75 Extreme"
+        }
+      ]
+    },
+    {
+      "id": "rongyuan_mouse",
+      "name": "容源 2.4G 鼠标接收器",
+      "kind": "mouse",
+      "verificationLevel": "C",
+      "revision": "c8ca42841a87",
+      "collections": [
+        "FFFF:0002"
+      ],
+      "reports": {
+        "feature": "00/65B"
+      },
+      "transports": [
+        "feature"
+      ],
+      "devices": [
+        {
+          "vendorId": "3151",
+          "productId": "5020",
+          "name": "2.4G 鼠标接收器"
+        },
+        {
+          "vendorId": "3151",
+          "productId": "504B",
+          "name": "2.4G 鼠标接收器"
+        },
+        {
+          "vendorId": "374A",
+          "productId": "A329",
+          "name": "2.4G 鼠标接收器"
+        },
+        {
+          "vendorId": "391D",
+          "productId": "1A0E",
+          "name": "2.4G 鼠标接收器"
+        }
+      ]
+    },
+    {
+      "id": "rongyuan_mouse_gs01",
+      "name": "前行者 GS01 2.4G 鼠标接收器",
+      "kind": "mouse",
+      "verificationLevel": "C",
+      "revision": "d636d4fd6030",
+      "collections": [
+        "FFFF:0002"
+      ],
+      "reports": {
+        "feature": "00/65B"
+      },
+      "transports": [
+        "feature"
+      ],
+      "devices": [
+        {
+          "vendorId": "3151",
+          "productId": "5031",
+          "name": "EWEADN GS01"
+        }
+      ]
+    },
+    {
+      "id": "royal_kludge_mg6",
+      "name": "Royal Kludge MG6 Pro (2E3C FF00/FFF2:0001)",
+      "kind": "mouse",
+      "verificationLevel": "C",
+      "revision": "ecb0df807dcc",
+      "collections": [
+        "FF00:0001",
+        "FFF2:0001"
+      ],
+      "reports": {
+        "input": "00/65B",
+        "output": "00/65B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "2E3C",
+          "productId": "00A5",
+          "name": "Royal Kludge MG6 Pro (USB)"
+        },
+        {
+          "vendorId": "2E3C",
+          "productId": "00E5",
+          "name": "Royal Kludge MG6 Pro (USB)"
+        },
+        {
+          "vendorId": "2E3C",
+          "productId": "00A6",
+          "name": "Royal Kludge MG6 Pro"
+        },
+        {
+          "vendorId": "2E3C",
+          "productId": "00E6",
+          "name": "Royal Kludge MG6 Pro"
+        }
+      ]
+    },
+    {
+      "id": "savage_sg",
+      "name": "SAVAGE SG5/SG6/SG7 Pro (FF02:0001)",
+      "kind": "mouse",
+      "verificationLevel": "C",
+      "revision": "bb1e5d98f2c6",
+      "collections": [
+        "FF02:0001"
+      ],
+      "reports": {
+        "input": "00/65B",
+        "output": "00/65B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "38C4",
+          "productId": "C795",
+          "name": "SAVAGE SG5/SG6/SG7 Pro (2.4G)"
+        },
+        {
+          "vendorId": "38C4",
+          "productId": "C746",
+          "name": "SAVAGE SG5 Pro"
+        },
+        {
+          "vendorId": "38C4",
+          "productId": "C747",
+          "name": "SAVAGE SG6 Pro"
+        },
+        {
+          "vendorId": "38C4",
+          "productId": "C748",
+          "name": "SAVAGE SG7 Pro"
+        },
+        {
+          "vendorId": "38C4",
+          "productId": "C750",
+          "name": "SAVAGE SG5 Ultra Dock"
+        }
+      ],
+      "standAsideFor": [
+        "savage.exe",
+        "savage_wireless_8km_esport.exe"
+      ]
+    },
+    {
+      "id": "skn_ultralink_8k",
+      "name": "SKN / VGN Keychron-Platform 8K Wireless Mouse",
+      "kind": "mouse",
+      "verificationLevel": "C",
+      "revision": "2fa40ecb7d2e",
+      "collections": [
+        "FFC1:0001"
+      ],
+      "reports": {
+        "input": "B4/64B",
+        "output": "B3/64B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "362D",
+          "productId": "D028",
+          "name": "SKN Ultra-Link 8K"
+        },
+        {
+          "vendorId": "362D",
+          "productId": "D107",
+          "name": "京造 JZ M5",
+          "productString": "Wireless Link-KM"
+        },
+        {
+          "vendorId": "391D",
+          "productId": "1023",
+          "name": "VGN Dragonfly 3 Turbo"
+        },
+        {
+          "vendorId": "391D",
+          "productId": "1024",
+          "name": "VGN Dragonfly 3 Turbo+"
+        },
+        {
+          "vendorId": "391D",
+          "productId": "1025",
+          "name": "VGN Dragonfly F1 V5 Turbo"
+        },
+        {
+          "vendorId": "391D",
+          "productId": "1026",
+          "name": "VGN Dragonfly F1 V5 Turbo+"
+        },
+        {
+          "vendorId": "391D",
+          "productId": "103C",
+          "name": "VGN Dragonfly 3 MINI Turbo"
+        },
+        {
+          "vendorId": "391D",
+          "productId": "103D",
+          "name": "VGN Dragonfly 3 MINI Turbo+"
+        },
+        {
+          "vendorId": "391D",
+          "productId": "1042",
+          "name": "VGN Dragonfly F1 V5 Air Turbo"
+        },
+        {
+          "vendorId": "391D",
+          "productId": "1043",
+          "name": "VGN Dragonfly F1 V5 Air Turbo+"
+        },
+        {
+          "vendorId": "391D",
+          "productId": "1045",
+          "name": "VGN Dragonfly 3 RT+"
+        }
+      ]
+    },
+    {
+      "id": "sony_pulse3d_passive",
+      "name": "Sony PULSE 3D / Gold / Platinum (Passive)",
+      "kind": "headset",
+      "verificationLevel": "C",
+      "revision": "76d5ca105804",
+      "collections": [
+        "FF01:0020"
+      ],
+      "reports": {
+        "input": "B0/8B"
+      },
+      "transports": [
+        "listen"
+      ],
+      "devices": [
+        {
+          "vendorId": "054C",
+          "productId": "0D5E",
+          "name": "Sony PULSE 3D"
+        },
+        {
+          "vendorId": "12BA",
+          "productId": "0035",
+          "name": "Sony Wireless Stereo Headset (Gold)"
+        },
+        {
+          "vendorId": "12BA",
+          "productId": "0050",
+          "name": "Sony Platinum Wireless Headset"
+        }
+      ]
+    },
+    {
+      "id": "urx_core75",
+      "name": "URX Core75",
+      "kind": "keyboard",
+      "verificationLevel": "C",
+      "revision": "d3a9d75cdd90",
+      "collections": [
+        "FF60:0061"
+      ],
+      "reports": {
+        "input": "00/33B",
+        "output": "00/33B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "36B0",
+          "productId": "3002",
+          "name": "URX Core75",
+          "productString": "URX Core75 Wireless"
+        }
+      ],
+      "interface": 1
+    },
+    {
+      "id": "vgn_beiying_wired",
+      "name": "VGN N75 V2（有线 USB）",
+      "kind": "keyboard",
+      "verificationLevel": "C",
+      "revision": "5370cd28bf70",
+      "collections": [
+        "FF02:0002"
+      ],
+      "reports": {
+        "feature": "09/520B"
+      },
+      "transports": [
+        "feature"
+      ],
+      "devices": [
+        {
+          "vendorId": "391D",
+          "productId": "2003",
+          "name": "VGN N75 V2"
+        }
+      ],
+      "interface": 1
+    },
+    {
+      "id": "vgn_ldms",
+      "name": "VGN Dragonfly F1 V2 Extreme / Falcon 3 Extreme",
+      "kind": "mouse",
+      "verificationLevel": "C",
+      "revision": "d1967f320bcd",
+      "collections": [
+        "FFA0:0002"
+      ],
+      "reports": {
+        "input": "A0/33B",
+        "output": "A0/33B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "391D",
+          "productId": "101B",
+          "name": "VGN Dragonfly F1 V2 Extreme"
+        },
+        {
+          "vendorId": "391D",
+          "productId": "1A18",
+          "name": "VGN Dragonfly F1 V2 Extreme"
+        },
+        {
+          "vendorId": "391D",
+          "productId": "102E",
+          "name": "VGN Falcon 3 Extreme"
+        },
+        {
+          "vendorId": "391D",
+          "productId": "1A2A",
+          "name": "VGN Falcon 3 Extreme"
+        },
+        {
+          "vendorId": "391D",
+          "productId": "1037",
+          "name": "VGN Falcon 3 Extreme+"
+        },
+        {
+          "vendorId": "391D",
+          "productId": "1A29",
+          "name": "VGN Falcon 3 Extreme+"
+        }
+      ]
+    },
+    {
+      "id": "vgn_ldms_64",
+      "name": "VGN Falcon 3 Extreme (64B A0/A1)",
+      "kind": "mouse",
+      "verificationLevel": "C",
+      "revision": "205c6732a98e",
+      "collections": [
+        "FFA0:0002"
+      ],
+      "reports": {
+        "input": "A1/64B",
+        "output": "A0/64B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "391D",
+          "productId": "1A2A",
+          "name": "VGN Falcon 3 Extreme",
+          "productString": "Falcon 3 Extreme"
+        }
+      ]
+    },
+    {
+      "id": "vgn_v98pro_v3_wired",
+      "name": "VGN V98Pro V3 有线",
+      "kind": "keyboard",
+      "verificationLevel": "C",
+      "revision": "186265047a6f",
+      "collections": [
+        "FF02:0001"
+      ],
+      "reports": {
+        "feature": "09/520B"
+      },
+      "transports": [
+        "feature"
+      ],
+      "devices": [
+        {
+          "vendorId": "258A",
+          "productId": "024E",
+          "name": "VGN V98Pro V3",
+          "productString": "VGN V98Pro V3"
+        }
+      ],
+      "interface": 1
+    },
+    {
+      "id": "waizowl_ogm_8k",
+      "name": "Waizowl OGM 8K / Darmoshark N5 Receiver",
+      "kind": "mouse",
+      "verificationLevel": "C",
+      "revision": "9d3e0aec8e24",
+      "collections": [
+        "FF0A:0001"
+      ],
+      "reports": {
+        "input": "00/65B",
+        "output": "00/65B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "1915",
+          "productId": "0723",
+          "name": "Darmoshark N5 / M3 PRO 鼠标"
+        },
+        {
+          "vendorId": "1915",
+          "productId": "0725",
+          "name": "Darmoshark M3 PRO (2.4G)"
+        },
+        {
+          "vendorId": "1915",
+          "productId": "0728",
+          "name": "Waizowl OGM 8K"
+        },
+        {
+          "vendorId": "1915",
+          "productId": "0734",
+          "name": "Darmoshark M3 PRO (4K)"
+        },
+        {
+          "vendorId": "1915",
+          "productId": "0805",
+          "name": "Darmoshark M3 Ultra (8K)"
+        }
+      ]
+    },
+    {
+      "id": "xiaomi_gaming2",
+      "name": "Xiaomi Gaming Mouse 2（2717:5111 / 5110）",
+      "kind": "mouse",
+      "verificationLevel": "C",
+      "revision": "3f98f82a414f",
+      "collections": [
+        "FFEF:0001",
+        "FFEF:0000"
+      ],
+      "reports": {
+        "feature": "05/64B"
+      },
+      "transports": [
+        "feature"
+      ],
+      "devices": [
+        {
+          "vendorId": "2717",
+          "productId": "5110",
+          "name": "Xiaomi Gaming Mouse 2"
+        },
+        {
+          "vendorId": "2717",
+          "productId": "5111",
+          "name": "Xiaomi Gaming Mouse 2"
+        }
+      ]
+    },
+    {
+      "id": "xiberia",
+      "name": "XIBERIA 2.4G 耳机",
+      "kind": "headset",
+      "verificationLevel": "C",
+      "revision": "7882b9d09caa",
+      "collections": [
+        "FF90:0001",
+        "FF82:0001"
+      ],
+      "reports": {
+        "input": "55/64B",
+        "output": "55/64B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "36F9",
+          "productId": "F008",
+          "name": "XIBERIA T7"
+        },
+        {
+          "vendorId": "36F9",
+          "productId": "F016",
+          "name": "XIBERIA K03S",
+          "productString": "XIBERIA K03S"
+        },
+        {
+          "vendorId": "36F9",
+          "productId": "F002",
+          "name": "XIBERIA K06S",
+          "productString": "XIBERIA K06S Wireless"
+        },
+        {
+          "vendorId": "36F9",
+          "productId": "F001",
+          "name": "XIBERIA T10",
+          "productString": "XIBERIA T10 Wireless"
+        }
+      ],
+      "standAsideFor": [
+        "xiberia hub.exe",
+        "xiberia x hub.exe"
+      ]
+    },
+    {
+      "id": "xiberia_actions_4801",
+      "name": "XIBERIA / CROCIRIS Actions 2.4G 耳机（36F9 / 10D6:4801 K03S）",
+      "kind": "headset",
+      "verificationLevel": "C",
+      "revision": "0b0bc9e6f669",
+      "collections": [
+        "FF90:0001"
+      ],
+      "reports": {
+        "input": "55/64B",
+        "output": "55/64B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "36F9",
+          "productId": "F039",
+          "name": "XIBERIA S21GS",
+          "productString": "S21GS"
+        },
+        {
+          "vendorId": "36F9",
+          "productId": "C009",
+          "name": "XIBERIA K03S",
+          "productString": "XIBERIA K03S"
+        },
+        {
+          "vendorId": "36F9",
+          "productId": "F009",
+          "name": "CROCIRIS T7 GT",
+          "productString": "crociris T7 GT"
+        },
+        {
+          "vendorId": "10D6",
+          "productId": "4801",
+          "name": "XIBERIA K03S",
+          "productString": "XIBERIA K03S"
+        }
+      ],
+      "standAsideFor": [
+        "xiberia hub.exe",
+        "xiberia x hub.exe"
+      ]
+    },
+    {
+      "id": "xiberia_k03s_c001",
+      "name": "XIBERIA K03S Wireless 7.1 (36F9:C001)",
+      "kind": "headset",
+      "verificationLevel": "C",
+      "revision": "3302789848e1",
+      "collections": [
+        "FF90:0001"
+      ],
+      "reports": {
+        "input": "55/64B",
+        "output": "55/64B"
+      },
+      "transports": [
+        "output"
+      ],
+      "devices": [
+        {
+          "vendorId": "36F9",
+          "productId": "C001",
+          "name": "XIBERIA K03S",
+          "productString": "XIBERIA K03S Wireless 7.1"
+        },
+        {
+          "vendorId": "36F9",
+          "productId": "C001",
+          "name": "XIBERIA K02S Pro",
+          "productString": "K02S PRO"
+        },
+        {
+          "vendorId": "36F9",
+          "productId": "C001",
+          "name": "XIBERIA K05S",
+          "productString": "K05S"
+        },
+        {
+          "vendorId": "36F9",
+          "productId": "C001",
+          "name": "XIBERIA S21",
+          "productString": "XIBERIA S21 Wireless 7.1"
+        }
+      ],
+      "standAsideFor": [
+        "xiberia hub.exe",
+        "xiberia x hub.exe"
+      ]
     }
   ]
 }

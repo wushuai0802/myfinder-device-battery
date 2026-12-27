@@ -95,10 +95,14 @@ def _budgeted(dev, budget):
 
 
 def adapter_for(family):
-    """The reviewed adapter module of a *builtin* family, else None."""
+    """The reviewed adapter module of a *builtin* family, else None.
+
+    A builtin family extended by signed-pack ``familyRef`` devices keeps its adapter:
+    the pack only adds identities, the protocol objects stay the audited builtin ones
+    (``families.bound_to_builtin``). A pack-defined family never reaches an adapter."""
     import families as registry
     name = ADAPTERS.get(getattr(family, "id", None))
-    if name is None or registry.builtin_families().get(family.id) is not family:
+    if name is None or not registry.bound_to_builtin(family):
         return None
     module = importlib.import_module(f"{__name__}.{name}")
     if not callable(getattr(module, "select_stage", None)):
@@ -108,6 +112,32 @@ def adapter_for(family):
     if type(budget) is not int or not 1 <= budget <= 2 or type(queries) is not int or not 0 <= queries <= 4:
         return None
     return module
+
+
+def pack_operations(pack, provider, target):
+    """Resolve only code-reviewed volatile operations on this snapshot's exact identity."""
+    import families as registry
+    from hid_guard import control_ops_for
+    if (not pack.loaded or pack.loader != 2 or provider != "families" or not isinstance(target, dict)
+            or target.get("provider") != provider or target.get("packVersion") != pack.version
+            or not target.get("physical_id") or not target.get("path")):
+        return frozenset()
+    pair = target.get("vendor_id"), target.get("product_id")
+    if not all(type(v) is int for v in pair) or pack.is_disabled(provider, *pair):
+        return frozenset()
+    for ref in pack.family_refs:
+        if (ref.family_id != target.get("family") or pair not in ref.pairs
+                or ref.revision != target.get("familyRevision")):
+            continue
+        base = registry.builtin_families().get(ref.family_id)
+        adapter = adapter_for(base)
+        if (adapter is None or target.get("adapter") != ADAPTERS[ref.family_id]
+                or target.get("revision") != getattr(adapter, "REVISION", 1)):
+            break
+        ops = getattr(adapter, "PACK_VOLATILE_OPS", frozenset())
+        volatile = control_ops_for(provider) & {"set_polling_rate", "set_backlight", "set_profile_slot"}
+        return frozenset(ops) & (volatile | {"set_dpi"})
+    return frozenset()
 
 
 def vendor_ids():
@@ -166,7 +196,11 @@ def read(dev, family, info, clock=None):
         return None, None, "no dpi read"
     target = None
     writable = adapter is not None and source == "onboard" and current in stages
-    can_edit = bool(writable and callable(getattr(adapter, "set_dpi_value", None)))
+    from_pack = (info.get("vendor_id"), info.get("product_id")) in family.pack_device_pairs
+    if from_pack:
+        writable = (writable and "set_dpi" in getattr(adapter, "PACK_VOLATILE_OPS", ())
+                    and len(stages) == len(set(stages)))
+    can_edit = bool(writable and not from_pack and callable(getattr(adapter, "set_dpi_value", None)))
     active_idx = stages.index(current) if current in stages else None
     min_dpi = getattr(adapter, "MIN_DPI", 100) if adapter is not None else 100
     max_dpi = getattr(adapter, "MAX_DPI", 20000) if adapter is not None else 20000
@@ -175,6 +209,9 @@ def read(dev, family, info, clock=None):
         target = identity(info)
         target.update(provider="families", family=family.id, adapter=ADAPTERS[family.id],
                       revision=getattr(adapter, "REVISION", 1), stages=stages)
+        if from_pack:
+            import families as registry
+            target.update(packVersion=family.pack_version, familyRevision=registry.family_revision(family.id))
     view = {
         "supported": True,
         "canSet": writable,
@@ -224,6 +261,12 @@ def select(dev, family, info, target, value, expected_dpi, target_token, clock=N
         return result("dpi_invalid_target")
     if not isinstance(target_token, str) or not hmac.compare_digest(expected_token, target_token):
         return result("dpi_stale_target")
+    if "packVersion" in target:
+        from hid_guard import active_policy
+        policy = active_policy()
+        if (mode != "stage" or policy is None or policy.provider != "families"
+                or not policy.explicit_user_control or policy.control_op):
+            return result("dpi_device_readonly")
     if mode not in ("stage", "value"):
         return result("dpi_invalid_value")
     if type(value) is not int or type(expected_dpi) is not int:

@@ -314,6 +314,16 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(statuses[0].level, 20)
 
     def test_stand_aside_for_vendor_software(self):
+        # #3416: the read-only query now coexists with the vendor tool by default ...
+        import vendor_coexist
+        vendor_coexist.reset()
+        self.addCleanup(vendor_coexist.reset)
+        device = FakeDevice([frame("55 65 00 3c")])
+        provider = provider_module.FamiliesProvider(running=lambda names: "xiberia hub.exe" in names)
+        statuses, _ = poll([collection()], device, provider)
+        self.assertEqual(statuses[0].level, 60)
+        # ... and still stands aside, sending nothing, when the user opts out for this device.
+        vendor_coexist.set_overrides({vendor_coexist.public_id(collection()["physical_id"]): False})
         device = FakeDevice([frame("55 65 00 3c")])
         provider = provider_module.FamiliesProvider(running=lambda names: "xiberia hub.exe" in names)
         statuses, _ = poll([collection()], device, provider)
@@ -712,11 +722,14 @@ class PackFamilyTests(unittest.TestCase):
         ]
         result = parse_pack(self.document(rows))
         self.assertTrue(result.loaded)
-        self.assertEqual([f.id for f in result.families], ["good"])
+        self.assertEqual([f.id for f in result.families], ["probe_claimed", "good"])
+        probe = result.families[0]
+        self.assertIsNone(probe.device_for(0x046D, 0xC539, ""))
+        self.assertIsNotNone(probe.device_for(0x046D, 0xFEFE, ""))
         reasons = sorted(r.split(": ", 1)[1] for r in result.rejected)
         self.assertEqual(reasons, sorted(["builtin_family_conflict", "duplicate_family_id", "duplicate_family_id",
                                           "builtin_id_conflict", "builtin_id_conflict", "duplicate_id", "duplicate_id",
-                                          "probe_vendor_claimed", "invalid_family"]))
+                                          "invalid_family"]))
 
     def test_family_may_repeat_its_own_pid_with_product_strings(self):
         from device_pack import parse_pack

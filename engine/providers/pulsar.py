@@ -1056,8 +1056,9 @@ def pick_strict_report8(infos, target_id):
     for direction in ("input", "output"):
         maximum = info.get(direction + "_report_length")
         sizes = info.get(direction + "_report_sizes")
+        # Only report 8 is used; other report IDs on the collection do not disqualify it.
         if (type(maximum) is not int or maximum != PAYLOAD_LEN or not isinstance(sizes, dict)
-                or sizes != {"8": PAYLOAD_LEN} or type(sizes["8"]) is not int):
+                or type(sizes.get("8")) is not int or sizes.get("8") != PAYLOAD_LEN):
             return None
     return info
 

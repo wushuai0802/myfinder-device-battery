@@ -24,7 +24,8 @@ internal static class PublishCheck {
                 byte[] raw=Read(args[2],DevicePackTrust.MaxPackBytes);
                 if(raw.Length!=pointer.Size||DevicePackTrust.Hash(raw)!=pointer.Hash)throw new InvalidDataException("publish_digest_mismatch");
                 DevicePackTrust.Verify(raw,Read(args[3],DevicePackTrust.MaxMetadataBytes),DevicePackTrust.Keys());
-                if(DevicePackValidation.Validate(raw).Version!=pointer.Version)throw new InvalidDataException("publish_version_mismatch");
+                var document=DevicePackValidation.Validate(raw);
+                if(document.Loader!=pointer.Loader||document.Version!=pointer.Version)throw new InvalidDataException("publish_version_mismatch");
             }else if(args[0]!="pointer")throw new InvalidDataException("publish_operation");
             Console.WriteLine(pointer.Version.ToString(CultureInfo.InvariantCulture));return 0;
         }catch(Exception){Console.Error.WriteLine("Client device-pack validation failed.");return 1;}

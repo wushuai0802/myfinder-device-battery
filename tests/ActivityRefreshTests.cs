@@ -333,7 +333,7 @@ static class ActivityRefreshTests {
                 Set(context,"panelOpen",true);
                 Set(context,"genericChecked",DateTime.UtcNow.AddSeconds(-12));
                 Set(context,"genericFullCompleted",DateTime.UtcNow.AddSeconds(-2));
-                Call(context,"RequestWirelessRead",false,null,null);
+                Call(context,"RequestWirelessRead",false,null,null,false);
                 Check(!context.GenericScanning&&FullPollRequests(folder)==fullBefore,"open-panel cooldown still waits 7.5s after genericFullCompleted");
                 Set(context,"panelOpen",false);
             }finally{if(context!=null)context.ExitThread();}

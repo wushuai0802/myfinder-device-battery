@@ -247,6 +247,12 @@ class Family:
     exclude_product_ids: Tuple[int, ...] = ()
     # Parallel to ``collections``: (input, feature) maximum report bytes, None = not pinned.
     port_lengths: Tuple[Tuple[Optional[int], Optional[int]], ...] = ()
+    # (vid, pid) pairs the whole-vendor probe stage must never claim: set by the registry
+    # for loader-2 pack families on vendors other readers own (pair-level arbitration).
+    probe_exclude_pairs: frozenset = field(default=frozenset(), compare=False, hash=False)
+    # (vid, pid) rows a signed loader-2 pack added to this builtin family via familyRef.
+    pack_device_pairs: frozenset = field(default=frozenset(), compare=False, hash=False)
+    pack_version: Optional[int] = field(default=None, compare=False, hash=False)
 
     @property
     def pins_ports(self):
@@ -275,22 +281,36 @@ class Family:
     def vendor_ids(self):
         return tuple(sorted({d.vendor_id for d in self.devices} | set(self.probe_vendor_ids)))
 
-    def device_for(self, vendor_id, product_id, product_string):
-        """The listed device this identity is, or None. Probe vendors return a generic row."""
+    def listed_pairs(self):
+        return frozenset((d.vendor_id, d.product_id) for d in self.devices)
+
+    def device_for(self, vendor_id, product_id, product_string, *, probe=True):
+        """The listed device this identity is, or None. Probe vendors return a generic row.
+
+        Two stages. Stage 1 is the exact VID:PID table and never depends on probing.
+        Stage 2 (whole-vendor probe) runs only when ``probe`` is true and only for a
+        VID:PID that no row of this family lists: an exact pair whose productString
+        gate fails is a *different* device on a shared ID, never a probe candidate.
+        """
         if type(vendor_id) is not int or type(product_id) is not int:
             return None
         if product_id in self.exclude_product_ids:
             return None   # bootloader/IAP/DFU: never matched, so never opened
         text = product_string.strip() if isinstance(product_string, str) else ""
         actual = text.casefold()
+        pair_listed = False
         for device in self.devices:
             if (device.vendor_id, device.product_id) != (vendor_id, product_id):
                 continue
+            pair_listed = True
             if device.product_string is not None:
                 if actual != device.product_string.casefold():
                     continue
             return device
-        if self.probe and vendor_id in self.probe_vendor_ids:
+        if pair_listed:
+            return None
+        if (probe and self.probe and vendor_id in self.probe_vendor_ids
+                and (vendor_id, product_id) not in self.probe_exclude_pairs):
             return Device(vendor_id, product_id, text or self.name)
         return None
 
@@ -556,6 +576,25 @@ def _dpi(obj, where, reports):
     return DpiSpec(tuple(exchanges), stage_count, fixed, first, stride, current, current_stage, base, source)
 
 
+def parse_devices(raw_devices):
+    _check(isinstance(raw_devices, list), "family.devices: list expected")
+    devices = []
+    for i, row in enumerate(raw_devices):
+        w = f"family.devices[{i}]"
+        _fields(row, ("vendorId", "productId", "name"), ("productString", "kind"), w)
+        dev_kind = None
+        if "kind" in row:
+            dev_kind = row["kind"]
+            _check(dev_kind in KINDS, f"{w}.kind: unsupported kind")
+        devices.append(Device(_word(row["vendorId"], w + ".vendorId"), _word(row["productId"], w + ".productId"),
+                              _text(row["name"], w + ".name", 80),
+                              _text(row["productString"], w + ".productString", 126) if "productString" in row else None,
+                              dev_kind))
+    _check(len({(d.vendor_id, d.product_id, d.product_string.casefold() if d.product_string is not None else None)
+                for d in devices}) == len(devices), "family: duplicate device")
+    return tuple(devices)
+
+
 def parse_family(document):
     where = "family"
     _fields(document, ("schema", "id", "name", "kind", "verificationLevel", "source", "collections", "reports", "reads"),
@@ -578,27 +617,12 @@ def parse_family(document):
             _text(source[key], f"family.source.{key}", 600)
 
     raw_devices = document.get("devices", [])
-    _check(isinstance(raw_devices, list), "family.devices: list expected")
-    devices = []
-    for i, row in enumerate(raw_devices):
-        w = f"family.devices[{i}]"
-        _fields(row, ("vendorId", "productId", "name"), ("productString", "kind"), w)
-        dev_kind = None
-        if "kind" in row:
-            dev_kind = row["kind"]
-            _check(dev_kind in KINDS, f"{w}.kind: unsupported kind")
-        devices.append(Device(_word(row["vendorId"], w + ".vendorId"), _word(row["productId"], w + ".productId"),
-                              _text(row["name"], w + ".name", 80),
-                              _text(row["productString"], w + ".productString", 126) if "productString" in row else None,
-                              dev_kind))
+    devices = parse_devices(raw_devices)
     raw_probe = document.get("probeVendorIds", [])
     _check(isinstance(raw_probe, list), "family.probeVendorIds: list expected")
     probe_vendors = tuple(_word(v, f"family.probeVendorIds[{i}]")
                           for i, v in enumerate(raw_probe))
     _check(devices or probe_vendors, "family: devices or probeVendorIds required")
-    _check(len({(d.vendor_id, d.product_id, d.product_string.casefold() if d.product_string is not None else None)
-                for d in devices}) == len(devices), "family: duplicate device")
-
     raw_exclude = document.get("excludeProductIds", [])
     _check(isinstance(raw_exclude, list) and len(raw_exclude) <= 64, "family.excludeProductIds: 0..64 IDs expected")
     excluded = tuple(_word(v, f"family.excludeProductIds[{i}]") for i, v in enumerate(raw_exclude))

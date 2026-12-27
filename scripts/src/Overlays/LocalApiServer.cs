@@ -862,7 +862,7 @@ namespace AtkBatteryTray {
             if (obj == null) return false;
             action = obj.TryGetValue("action", out raw) ? raw as string : null;
             bool isVolume = action == "set_volume";
-            if (!isVolume && action != "mute_toggle" && action != "mic_mute_toggle") { error = "unknown_action"; return false; }
+            if (!isVolume && action != "mute_toggle" && action != "mic_mute_toggle" && action != "output_toggle") { error = "unknown_action"; return false; }
             if (obj.Count != (isVolume ? 2 : 1)) { error = "invalid_arguments"; return false; }
             if (isVolume) {
                 object rawVolume;
@@ -1229,6 +1229,7 @@ namespace AtkBatteryTray {
             internal string Action;
             internal int? Volume;
             internal bool? Mute;
+            internal string Output;
             internal DateTime RequestedUtc;
         }
         const int AudioReceiptTimeoutMs = 2500;
@@ -1381,6 +1382,7 @@ namespace AtkBatteryTray {
             var operation = pendingOperation;
             if (operation == null || audio == null || audio.TimestampUtc < operation.RequestedUtc) return false;
             if (!audio.OperationSucceeded || audio.OutcomeUnknown) return true;
+            if (operation.Output != null) return audio.ActiveOutput == operation.Output;
             if (operation.Volume.HasValue) return audio.OutputVolumePercent == operation.Volume;
             return operation.Action == "mic_mute_toggle" && operation.Mute.HasValue && audio.MicrophoneMuted == operation.Mute;
         }
@@ -1472,6 +1474,17 @@ namespace AtkBatteryTray {
                 if (!stillPermitted()) return false;
                 var audio = owner.Audio;
                 if (audio == null || !owner.AudioControlsAvailable) return false;
+                if (SwitchPending) return false;
+                if (action == "output_toggle") {
+                    // Use the tray queue and broker (AudioControl.SwitchOutput with expected endpoint).
+                    string next = audio.ActiveOutput == "headset" ? "speaker" :
+                        audio.ActiveOutput == "speaker" || (audio.HeadsetAvailable && !String.IsNullOrEmpty(audio.HeadsetId)) ? "headset" : "speaker";
+                    if (!owner.ToggleAudioOutput()) return false;
+                    BeginAudioOperation(action, null, null);
+                    pendingOperation.Output = next;
+                    NotifyDataChanged();
+                    return true;
+                }
                 if (action == "mute_toggle") {
                     endpoint = audio.ConsoleOutputId;
                     return !String.IsNullOrEmpty(endpoint);
@@ -1502,11 +1515,28 @@ namespace AtkBatteryTray {
             });
         }
 
+        bool SwitchPending {
+            get { return (pendingOperation != null && pendingOperation.Output != null)
+                || !String.IsNullOrEmpty(owner.GetFeedback().PendingOutput); }
+        }
+
+        static int SafeTopInsetPx() {
+            // The companion can be on another display. This is a host hint for the primary desktop.
+            var screen = Screen.PrimaryScreen;
+            return screen == null ? 0 : Math.Max(0, screen.WorkingArea.Top - screen.Bounds.Top);
+        }
+
         string BuildAudioJson() {
             var audio = owner.Audio;
             bool ready = audio != null && owner.AudioControlsAvailable;
+            string active = audio != null && (audio.ActiveOutput == "speaker" || audio.ActiveOutput == "headset")
+                ? audio.ActiveOutput : "other";
             Func<bool?, string> flag = delegate(bool? value) { return !value.HasValue ? "null" : value.Value ? "true" : "false"; };
             return "{\"available\":" + (ready && !String.IsNullOrEmpty(audio.ConsoleOutputId) ? "true" : "false")
+                + ",\"activeOutput\":\"" + active + "\""
+                + ",\"speakerAvailable\":" + flag(ready && audio.SpeakerAvailable && !String.IsNullOrEmpty(audio.SpeakerId))
+                + ",\"headsetAvailable\":" + flag(ready && audio.HeadsetAvailable && !String.IsNullOrEmpty(audio.HeadsetId))
+                + ",\"switchPending\":" + flag(SwitchPending)
                 + ",\"outputMuted\":" + flag(audio != null && AudioControl.SameId(audio.ConsoleOutputId, outputMutedEndpoint) ? outputMuted : null)
                 + ",\"volumePercent\":" + (audio != null && audio.OutputVolumePercent.HasValue ? audio.OutputVolumePercent.Value.ToString(CultureInfo.InvariantCulture) : "null")
                 + ",\"micAvailable\":" + (ready && audio.MicrophoneAvailable && audio.MicrophoneMuted.HasValue ? "true" : "false")
@@ -1897,9 +1927,11 @@ namespace AtkBatteryTray {
                 + ",\"audioAuthEpoch\":" + (activeServer != null ? activeServer.AudioPermissionEpoch : 0L).ToString(CultureInfo.InvariantCulture);
 
             string audioJson = BuildAudioJson();
+            string contract = "\"contractVersion\":6,\"capabilities\":[\"output_toggle\",\"mute_toggle\",\"mic_mute_toggle\",\"set_volume\"],"
+                + "\"safeTopInsetPx\":" + SafeTopInsetPx().ToString(CultureInfo.InvariantCulture);
             devicesJson = devSb.ToString();
             snapshotJson = "{"
-                + "\"schema\":1,"
+                + "\"schema\":1," + contract + ","
                 + "\"generatedAtUtc\":\"" + DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture) + "\","
                 + "\"appVersion\":\"" + LocalApiServer.EscapeJson(AppRuntime.Version) + "\","
                 + "\"deviceCount\":" + count.ToString(CultureInfo.InvariantCulture) + ","
@@ -1909,7 +1941,7 @@ namespace AtkBatteryTray {
                 + "\"audio\":" + audioJson + ","
                 + "\"devices\":" + devicesJson
                 + "}";
-            visualPrefsJson = visualPrefsJson + "|" + supporterKey + "|" + audioAuthJson + "|" + audioJson;
+            visualPrefsJson = visualPrefsJson + "|" + supporterKey + "|" + audioAuthJson + "|" + audioJson + "|" + contract;
         }
 
         public void Dispose() {

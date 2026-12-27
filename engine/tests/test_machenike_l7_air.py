@@ -41,6 +41,14 @@ def battery_frame(percent=42, state=0):
     return reply
 
 
+
+def _vendor_opt_out(*physicals):
+    """#3416: the per-device user override that restores the old stand-aside."""
+    import vendor_coexist
+    vendor_coexist.reset()
+    vendor_coexist.set_overrides({vendor_coexist.public_id(p): False for p in physicals})
+    return vendor_coexist
+
 class RecordingDevice(FakeDevice):
     def __init__(self, replies=(), *, short_write_at=0, write_error_at=0,
                  read_error_at=0, error_type=OSError):
@@ -268,6 +276,9 @@ class MachenikeL7AirTests(unittest.TestCase):
         ])
 
     def test_official_driver_active_sends_nothing(self):
+        # #3416: with the per-device opt-out the official driver still gets the receiver alone.
+        coexist = _vendor_opt_out(receiver()["physical_id"])
+        self.addCleanup(coexist.reset)
         provider = provider_module.FamiliesProvider(
             running=lambda names: "machenike l7 air 1k gaming mouse.exe" in names
         )

@@ -1809,6 +1809,7 @@ namespace AtkBatteryTray {
         readonly ToolStripMenuItem audioSettingsMenu=new ToolStripMenuItem("音源设置");
         readonly System.Windows.Forms.Timer deviceDebounce=new System.Windows.Forms.Timer();
         readonly System.Windows.Forms.Timer hotplugDebounce=new System.Windows.Forms.Timer();
+        readonly System.Windows.Forms.Timer settleRepoll=new System.Windows.Forms.Timer();
         readonly System.Windows.Forms.Timer expiryTimer=new System.Windows.Forms.Timer(),audioDebounce=new System.Windows.Forms.Timer(),operationTimer=new System.Windows.Forms.Timer();
         readonly SnapshotWriter fileWriter=new SnapshotWriter();
         const double StatusHeartbeatSeconds=60.0,CacheHeartbeatSeconds=300.0;
@@ -1964,7 +1965,10 @@ namespace AtkBatteryTray {
             foreach(var device in WirelessDevices)if(device!=null&&!Object.ReferenceEquals(device,keyboard)&&device.PhysicalId==source.PhysicalId)return false;
             return true;
         }
-        internal static string[] CollectIdleKeyboardPhysicalIds(WirelessDevice[] devices,Func<string,DateTime> perDeviceInputUtc,DateTime lastGlobalKeyboardInputUtc,DateTime now,double idleThresholdSeconds=15.0,double maxSkipSeconds=1800.0) {
+        // #4244: an idle keyboard is re-read at least every 4 minutes so a charging
+        // state change is not hidden behind a 30-minute skip.
+        internal const double IdleKeyboardMaxSkipSeconds=240.0;
+        internal static string[] CollectIdleKeyboardPhysicalIds(WirelessDevice[] devices,Func<string,DateTime> perDeviceInputUtc,DateTime lastGlobalKeyboardInputUtc,DateTime now,double idleThresholdSeconds=15.0,double maxSkipSeconds=IdleKeyboardMaxSkipSeconds) {
             if(devices==null||devices.Length==0)return null;
             int wirelessKbCount=0;
             HashSet<string> sharedWithNonKeyboard=null;
@@ -2218,6 +2222,7 @@ namespace AtkBatteryTray {
             feedbackChecks=new FeedbackReplyController(FeedbackReplies,dispatch,delegate(FeedbackBalloon balloon){balloonRoute.Set(TrayBalloonKind.Feedback,balloon.Number);ShowBalloonIfTrayVisible(5000,balloon.Title,balloon.Text,ToolTipIcon.Info);});
             deviceDebounce.Interval=1200;deviceDebounce.Tick+=delegate {if(disposed)return;deviceDebounce.Stop();RefreshBattery(false);};
             hotplugDebounce.Interval=HotplugDebouncePolicy.DefaultDebounceMs;hotplugDebounce.Tick+=delegate {if(disposed)return;hotplugDebounce.Stop();RefreshHotplug();};
+            settleRepoll.Tick+=delegate {if(disposed)return;settleRepoll.Stop();RequestWirelessRead(false,null,null,true);};
             deviceEvents=new DeviceEventsWindow(
                 delegate {if(!disposed&&!systemShuttingDown){ActivityTopologyChanged();deviceDebounce.Stop();deviceDebounce.Start();}},
                 HandleSystemAppearanceChanged,
@@ -4053,11 +4058,18 @@ namespace AtkBatteryTray {
                 try{dispatch.BeginInvoke((MethodInvoker)delegate {
                     if(disposed)return;genericBusy=0;genericTarget=null;genericPhysicalTarget=null;genericFullCompleted=DateTime.UtcNow;
                     if(epoch==historyGeneration&&currentFamilyEpoch==familyEpoch)ApplyWirelessRead(snapshot,true,false);
+                    int settleMs=WirelessSettleDelayMs(snapshot);
+                    if(settleMs>0){settleRepoll.Stop();settleRepoll.Interval=settleMs;settleRepoll.Start();}
                     UpdateIcon();ContinueWirelessQueue();
                 });}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("wireless_hotplug","complete_dispatch:"+ex.GetType().Name);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("wireless_hotplug","complete_dispatch:"+ex.GetType().Name);}
             });
         }
-        void RequestWirelessRead(bool force,string deviceId=null,string physicalId=null) {
+        // #4244: bounded PMIC settle delay from a hotplug snapshot; 0 = no re-poll.
+        internal static int WirelessSettleDelayMs(WirelessSnapshot snapshot){
+            if(snapshot==null||snapshot.SettleRepollMs<=0)return 0;
+            return Math.Max(500,Math.Min(10000,snapshot.SettleRepollMs));
+        }
+        void RequestWirelessRead(bool force,string deviceId=null,string physicalId=null,bool settle=false) {
             if(disposed||systemShuttingDown||SystemShutdown.IsShuttingDown||genericWorker==null)return;
             if(clearingHistory){genericQueued=true;genericQueuedTarget=null;return;}
             if(!genericWorker.Available){GenericError="请使用完整发行包以启用通用设备识别。";return;}
@@ -4069,10 +4081,10 @@ namespace AtkBatteryTray {
             }
             double minWirelessInterval=panelOpen?7.5:Math.Max(5.0,DeviceSettings.Current.BackgroundSeconds-5.0);
             DateTime cooldownRef=panelOpen?(genericFullCompleted!=DateTime.MinValue?genericFullCompleted:genericChecked):genericChecked;
-            if(!force&&WithinCooldown(DateTime.UtcNow,cooldownRef,minWirelessInterval))return;
+            if(!force&&!settle&&WithinCooldown(DateTime.UtcNow,cooldownRef,minWirelessInterval))return;
             if(!force&&!panelOpen&&fullPoll&&DeviceSettings.Current.PausePollingInFullscreen&&IsFullscreenBusy!=null&&IsFullscreenBusy()){wasFullscreenBusy=true;return;}
             SyncKeyboardActivityClock();
-            string[] skipIdle=(!force&&!panelOpen&&fullPoll)
+            string[] skipIdle=(!force&&!settle&&!panelOpen&&fullPoll)
                 ?CollectIdleKeyboardPhysicalIds(WirelessDevices,delegate(string pid){return LastActiveInputUtc(pid,"keyboard");},lastAnyKeyboardInputUtc,activityClock())
                 :null;
             if(fullPoll) {
@@ -4088,11 +4100,11 @@ namespace AtkBatteryTray {
             }else if(!String.IsNullOrEmpty(physicalId)){
                 idleSkippedKeyboardPhysicalIds.Remove(physicalId);
             }
-            genericBusy=1;genericTarget=deviceId;genericPhysicalTarget=physicalId;int epoch=historyGeneration;int currentFamilyEpoch=familyEpoch;bool parkEmptyReaders=!panelOpen;var activity=genericActivityInFlight;
+            genericBusy=1;genericTarget=deviceId;genericPhysicalTarget=physicalId;int epoch=historyGeneration;int currentFamilyEpoch=familyEpoch;bool parkEmptyReaders=!panelOpen;var activity=genericActivityInFlight;bool manualRead=manualRefresh&&force&&deviceId==null&&physicalId==null;
             ThreadPool.QueueUserWorkItem(delegate {
                 WirelessSnapshot snapshot;
                 try {
-                    snapshot=genericWorker.Poll(force,deviceId,delegate(WirelessSnapshot partial){if(disposed)return;try{dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed&&epoch==historyGeneration&&currentFamilyEpoch==familyEpoch)ApplyWirelessRead(partial,false,physicalId!=null);});}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("wireless_read","partial_dispatch:"+ex.GetType().Name);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("wireless_read","partial_dispatch:"+ex.GetType().Name);}},parkEmptyReaders,physicalId,skipIdle);
+                    snapshot=genericWorker.Poll(force,deviceId,delegate(WirelessSnapshot partial){if(disposed)return;try{dispatch.BeginInvoke((MethodInvoker)delegate{if(!disposed&&epoch==historyGeneration&&currentFamilyEpoch==familyEpoch)ApplyWirelessRead(partial,false,physicalId!=null);});}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("wireless_read","partial_dispatch:"+ex.GetType().Name);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("wireless_read","partial_dispatch:"+ex.GetType().Name);}},parkEmptyReaders,physicalId,skipIdle,manualRead);
                 } catch(Exception ex) {
                     SafeDiagnostic.Transition("wireless_read","poll:"+ex.GetType().Name);
                     snapshot=new WirelessSnapshot {Error="通用设备读取失败："+SafeDiagnostic.Clean(ex.Message)};
@@ -4197,20 +4209,40 @@ namespace AtkBatteryTray {
             pendingAutoAudioAtUtc=DateTime.MinValue;
             headsetAutoSwitch.Reset(IsHeadsetConnectedForAutoSwitch());
         }
-        static readonly HashSet<string> WirelessHeadsetProviders = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+        internal static readonly HashSet<string> WirelessHeadsetProviders = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
             "zhuaudio", "atk_headset", "mchose_headset", "hyperx_cloud3", "hyperx_cloud_flight",
             "hyperx_flight2", "hyperx_flight_s", "hyperx_stinger_core", "hecate_g5max",
             "darkrim_headset", "barracuda_x", "dareu_headset", "ikf_headset", "edifier_audio",
             "sony_inzone", "sony_inzone_h9", "razer_kraken_v3pro", "vgn_siren_v2",
-            "moondrop", "asus_headset"
+            "moondrop", "asus_headset", "vgn_zhou",
+            // #4241: readers that serve headsets AND mice/keyboards (see MixedKindHeadsetProviders).
+            "families", "logitech", "razer", "steelseries", "corsair"
         };
-        static bool IsWirelessHeadsetProviderHealth(ReaderHealth h) {
+        // These providers also read mice/keyboards, so their receiver health only stands for a
+        // headset when that receiver was seen carrying one; otherwise a sleeping mouse receiver
+        // would hide a real USB headset from the fallback below.
+        internal static readonly HashSet<string> MixedKindHeadsetProviders = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+            "families", "logitech", "razer", "steelseries", "corsair"
+        };
+        static bool IsWirelessHeadsetProviderHealth(ReaderHealth h, ICollection<string> knownHeadsetPhysicalIds) {
             if (h == null) return false;
             string provider = (h.Provider ?? "").Trim();
-            if (!String.IsNullOrEmpty(provider) && WirelessHeadsetProviders.Contains(provider)) return true;
+            if (!String.IsNullOrEmpty(provider) && WirelessHeadsetProviders.Contains(provider)) {
+                if (!MixedKindHeadsetProviders.Contains(provider)) return true;
+                if (!String.IsNullOrEmpty(h.PhysicalId) && knownHeadsetPhysicalIds != null && knownHeadsetPhysicalIds.Contains(h.PhysicalId)) return true;
+            }
             string err = h.ErrorCode ?? "";
             return err.IndexOf("headset", StringComparison.OrdinalIgnoreCase) >= 0 ||
                 err.IndexOf("ZG4", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+        // Reader states that prove the receiver is NOT carrying a reachable headset right now
+        // (as opposed to ok / no receiver / no matching model).
+        static bool IsOfflineReaderState(string state) {
+            return String.Equals(state, "unavailable", StringComparison.OrdinalIgnoreCase)
+                || String.Equals(state, "error", StringComparison.OrdinalIgnoreCase)
+                || String.Equals(state, "timeout", StringComparison.OrdinalIgnoreCase)
+                || String.Equals(state, "backoff", StringComparison.OrdinalIgnoreCase)
+                || String.Equals(state, "deferred", StringComparison.OrdinalIgnoreCase);
         }
         internal static bool IsTrackedHeadsetConnected(
             HeadsetReading headset,
@@ -4218,6 +4250,15 @@ namespace AtkBatteryTray {
             WirelessDevice[] wirelessDevices,
             ReaderHealth[] genericHealth,
             AudioReading audio) {
+            return IsTrackedHeadsetConnected(headset, nowUtc, wirelessDevices, genericHealth, audio, null);
+        }
+        internal static bool IsTrackedHeadsetConnected(
+            HeadsetReading headset,
+            DateTime nowUtc,
+            WirelessDevice[] wirelessDevices,
+            ReaderHealth[] genericHealth,
+            AudioReading audio,
+            ICollection<string> knownHeadsetPhysicalIds) {
             bool hasTrackedWirelessHeadset = false;
             bool wirelessHeadsetOnline = false;
             if (headset != null && headset.ReceiverPresent) {
@@ -4238,10 +4279,11 @@ namespace AtkBatteryTray {
             if (!hasTrackedWirelessHeadset && genericHealth != null) {
                 for (int i = 0; i < genericHealth.Length; i++) {
                     var h = genericHealth[i];
-                    if (h == null || h.DeviceCount <= 0) continue;
-                    if (String.Equals(h.State, "ok", StringComparison.OrdinalIgnoreCase) ||
-                        String.Equals(h.State, "no_devices", StringComparison.OrdinalIgnoreCase)) continue;
-                    if (IsWirelessHeadsetProviderHealth(h)) {
+                    // #4241: an offline 2.4G headset's receiver reports deviceCount=0 (no card), so the
+                    // old `DeviceCount <= 0` skip let the always-present dongle endpoint
+                    // (audio.HeadsetAvailable) masquerade as "headset connected".
+                    if (h == null || !IsOfflineReaderState(h.State)) continue;
+                    if (IsWirelessHeadsetProviderHealth(h, knownHeadsetPhysicalIds)) {
                         hasTrackedWirelessHeadset = true;
                         break;
                     }
@@ -4250,8 +4292,20 @@ namespace AtkBatteryTray {
             if (hasTrackedWirelessHeadset) return wirelessHeadsetOnline;
             return audio != null && audio.HeadsetAvailable && !String.IsNullOrEmpty(audio.HeadsetId);
         }
+        readonly HashSet<string> headsetPhysicalIds=new HashSet<string>(StringComparer.Ordinal);
+        // Opt-in: switch to a wireless headset that is already connected when the app starts.
+        // Off by default (the silent startup baseline never hijacks audio). Persistence lives in
+        // DeviceSettings (Wave 2); the policy and this hook are ready.
+        internal bool AutoSwitchConnectedHeadsetAtStartup{get{return headsetAutoSwitch.SwitchConnectedAtStartup;}set{headsetAutoSwitch.SwitchConnectedAtStartup=value;}}
         bool IsHeadsetConnectedForAutoSwitch(){
-            return IsTrackedHeadsetConnected(Headset, activityClock(), WirelessDevices, GenericHealth, Audio);
+            var devices=WirelessDevices;
+            if(devices!=null){
+                for(int i=0;i<devices.Length;i++){
+                    var d=devices[i];
+                    if(d!=null&&String.Equals(d.Kind,"headset",StringComparison.OrdinalIgnoreCase)&&!String.IsNullOrEmpty(d.PhysicalId)&&headsetPhysicalIds.Count<64)headsetPhysicalIds.Add(d.PhysicalId);
+                }
+            }
+            return IsTrackedHeadsetConnected(Headset, activityClock(), WirelessDevices, GenericHealth, Audio, headsetPhysicalIds);
         }
         void EvaluateHeadsetAutoSwitch(){
             if(disposed||systemShuttingDown||sessionLocked||clearingHistory||writeOutput==null)return;
@@ -4414,7 +4468,7 @@ namespace AtkBatteryTray {
                         }
                         if(!result.ReceiverPresent&&result.ReceiverPresenceVerified)lastKnownHeadset=null;
                     }
-                    Headset=result;UpdateIcon();if(pendingHeadsetRefresh){pendingHeadsetRefresh=false;RequestHeadsetRead(true);}
+                    Headset=result;UpdateIcon();EvaluateHeadsetAutoSwitch();if(pendingHeadsetRefresh){pendingHeadsetRefresh=false;RequestHeadsetRead(true);}
                 });}catch(ObjectDisposedException ex){SafeDiagnostic.Transition("headset_read","dispatch:"+ex.GetType().Name);}catch(InvalidOperationException ex){SafeDiagnostic.Transition("headset_read","dispatch:"+ex.GetType().Name);}
             });
         }
@@ -4886,7 +4940,7 @@ namespace AtkBatteryTray {
             systemShuttingDown=true;
             SystemShutdown.NotifySessionEnding();
             if(disposed)return;
-            activityTimer.Stop();refresh.Stop();liveSync.Stop();deviceDebounce.Stop();hotplugDebounce.Stop();audioDebounce.Stop();
+            activityTimer.Stop();refresh.Stop();liveSync.Stop();deviceDebounce.Stop();hotplugDebounce.Stop();settleRepoll.Stop();audioDebounce.Stop();
             if(genericWorker!=null){var worker=genericWorker;worker.MarkShuttingDown();ThreadPool.QueueUserWorkItem(delegate{worker.StopIfShuttingDown();});}
             if(persistStatus)AudioBrokerClient.BeginShutdown();
         }
@@ -4919,7 +4973,7 @@ namespace AtkBatteryTray {
             if(updatedPanelRequest!=null)updatedPanelRequest.Dispose();
             IDisposable audioListenerToDispose;
             lock(audioEventsGate){disposed=true;audioListenerToDispose=audioEvents;audioEvents=null;}
-            audioHotkeys.Dispose();SystemMonitorSampler.Shutdown();if(mouseActivity!=null)mouseActivity.Dispose();activityTimer.Stop();activityTimer.Dispose();activityRefresh.Dispose();refresh.Stop();refresh.Dispose();liveSync.Stop();liveSync.Dispose();deviceDebounce.Stop();deviceDebounce.Dispose();hotplugDebounce.Stop();hotplugDebounce.Dispose();expiryTimer.Stop();expiryTimer.Dispose();audioDebounce.Stop();audioDebounce.Dispose();operationTimer.Stop();operationTimer.Dispose();audioOperationClock.Stop();if(deviceEvents!=null)deviceEvents.Dispose();if(audioListenerToDispose!=null){var listener=audioListenerToDispose;ThreadPool.QueueUserWorkItem(delegate{listener.Dispose();});}tray.Visible=false;
+            audioHotkeys.Dispose();SystemMonitorSampler.Shutdown();if(mouseActivity!=null)mouseActivity.Dispose();activityTimer.Stop();activityTimer.Dispose();activityRefresh.Dispose();refresh.Stop();refresh.Dispose();liveSync.Stop();liveSync.Dispose();deviceDebounce.Stop();deviceDebounce.Dispose();hotplugDebounce.Stop();hotplugDebounce.Dispose();settleRepoll.Stop();settleRepoll.Dispose();expiryTimer.Stop();expiryTimer.Dispose();audioDebounce.Stop();audioDebounce.Dispose();operationTimer.Stop();operationTimer.Dispose();audioOperationClock.Stop();if(deviceEvents!=null)deviceEvents.Dispose();if(audioListenerToDispose!=null){var listener=audioListenerToDispose;ThreadPool.QueueUserWorkItem(delegate{listener.Dispose();});}tray.Visible=false;
             if(genericWorker!=null)genericWorker.Dispose();
             if(skinWatchdogTimer!=null){skinWatchdogTimer.Stop();skinWatchdogTimer.Dispose();skinWatchdogTimer=null;}
             if(sceneWatchTimer!=null){sceneWatchTimer.Stop();sceneWatchTimer.Dispose();sceneWatchTimer=null;}
@@ -4950,8 +5004,10 @@ namespace AtkBatteryTray {
     internal sealed class HeadsetAutoSwitchPolicy {
         internal const double CooldownSeconds = 3.0;
         bool initialized;
-        bool wasConnected;
+        bool wasConnected;   // the last connection state that was acted on (or deliberately ignored)
         DateTime lastSwitchUtc = DateTime.MinValue;
+        // Opt-in: a headset already connected at startup counts as a connect edge.
+        internal bool SwitchConnectedAtStartup;
 
         internal void Reset(bool currentlyConnected) {
             initialized = true;
@@ -4976,20 +5032,29 @@ namespace AtkBatteryTray {
             endpointMissingForConnect = false;
             string normalized = AudioBindings.NormalizeAutoSwitchHeadsetAudio(mode);
             if (!initialized) {
-                // Silent startup baseline: never hijack audio when the app launches.
+                // Silent startup baseline: never hijack audio when the app launches, unless the
+                // user explicitly opted in to switching to an already-connected headset.
                 initialized = true;
-                wasConnected = headsetConnected;
-                return null;
+                wasConnected = SwitchConnectedAtStartup && normalized != "off" ? false : headsetConnected;
+                if (wasConnected == headsetConnected) return null;
             }
             bool connectedEdge = !wasConnected && headsetConnected;
             bool disconnectedEdge = wasConnected && !headsetConnected;
-            wasConnected = headsetConnected;
+            if (!connectedEdge && !disconnectedEdge) return null;
 
-            if (normalized == "off" || sameEndpoint || userBusy) return null;
+            // Deliberately ignored edges are consumed; edges that are only postponed (user busy,
+            // cooldown, CoreAudio not ready yet) stay pending so the rising edge is never lost (#4241).
+            if (normalized == "off" || sameEndpoint) { wasConnected = headsetConnected; return null; }
+            // A disconnect is only acted on in connect_and_restore; elsewhere consume it at once so a
+            // quick reconnect still produces its own rising edge.
+            if (disconnectedEdge && normalized != "connect_and_restore") { wasConnected = false; return null; }
+            if (userBusy) return null;
             if (TrayContext.WithinCooldown(nowUtc, lastSwitchUtc, CooldownSeconds)) return null;
 
             if (connectedEdge) {
+                wasConnected = true;
                 if (!audioReady || !headsetEndpointAvailable) {
+                    // The caller queues a deferred retry (pendingAutoAudioTarget) for this edge.
                     endpointMissingForConnect = true;
                     return null;
                 }
@@ -4997,12 +5062,11 @@ namespace AtkBatteryTray {
                 lastSwitchUtc = nowUtc;
                 return "headset";
             }
-            if (disconnectedEdge && normalized == "connect_and_restore") {
-                if (!audioReady || !speakerEndpointAvailable || currentActiveOutput == "speaker") return null;
-                lastSwitchUtc = nowUtc;
-                return "speaker";
-            }
-            return null;
+            if (!audioReady) return null;
+            wasConnected = false;
+            if (!speakerEndpointAvailable || currentActiveOutput == "speaker") return null;
+            lastSwitchUtc = nowUtc;
+            return "speaker";
         }
     }
 

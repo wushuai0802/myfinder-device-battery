@@ -541,9 +541,20 @@ def _as_list(v):
     return [v] if isinstance(v, dict) else list(v)
 
 
+# Paired HID peripherals that drop their Bluetooth link to save power while idle (#3959).
+SLEEPING_KINDS = frozenset({"mouse", "keyboard"})
+
+
 def group_devices(data: dict, diag: List[str],
-                  last_levels: Optional[Dict[str, int]] = None) -> List[DeviceStatus]:
-    """last_levels - last known battery level per MAC (updated in place)."""
+                  last_levels: Optional[Dict[str, int]] = None,
+                  sleeping_macs: Optional[set] = None,
+                  connected_out: Optional[set] = None) -> List[DeviceStatus]:
+    """last_levels - last known battery level per MAC (updated in place).
+
+    sleeping_macs - MACs that may be shown as a sleeping card when Windows still lists the
+    paired device but reports it disconnected (a mouse/keyboard asleep, #3959). Only a
+    device that was seen connected earlier qualifies; None keeps the old hide-on-disconnect.
+    connected_out - filled with the MACs shown as connected in this snapshot."""
     if last_levels is None:
         last_levels = {}
     devs = _as_list(data.get("devs"))
@@ -643,11 +654,27 @@ def group_devices(data: dict, diag: List[str],
         else:
             shown, src = g["status_ok"], "status"
         kind = g["kind"] or ("headset" if g["audio"] else "")
+        sleeping = (not shown and sleeping_macs is not None and mac in sleeping_macs
+                    and kind in SLEEPING_KINDS
+                    and (g["aep_conn"] is False or g["aep_conn"] is None and g["pnp_conn"] is False))
+        if sleeping:
+            src = src + ", paired, asleep"
         diag.append(f"[Bluetooth] {name} ({mac}): {level}%{' (cached)' if cached else ''}"
                     f"{' [BLE GATT 0x180F]' if via else ''} "
                     f"connected: WinRT={g['aep_conn']} PnP={g['pnp_conn']} "
-                    f"-> {'shown' if shown else 'hidden'} [{src}], kind: {kind or 'unknown'}")
+                    f"-> {'shown' if shown else 'sleeping' if sleeping else 'hidden'} [{src}], kind: {kind or 'unknown'}")
+        if sleeping:
+            # Paired and asleep: keep the card, greyed, with the last level Windows holds.
+            # It is history, never a fresh reading, and input wakes it (wake_on_input).
+            shown_entries.append((
+                g["container"],
+                DeviceStatus(f"bt:{mac}", name, level, False, False, "bluetooth", kind=kind,
+                             via=via, cached=True, source_quality="system_property",
+                             connection_known=False, charging_known=False, wake_on_input=True),
+            ))
         if shown:
+            if connected_out is not None:
+                connected_out.add(mac)
             shown_entries.append((
                 g["container"],
                 DeviceStatus(f"bt:{mac}", name, level, False, True, "bluetooth", kind=kind,
@@ -725,6 +752,7 @@ class BluetoothProvider(Provider):
         self._misses: Dict[str, int] = {}
         self._levels: Dict[str, int] = {}           # MAC -> last known battery level
         self._observed_at: Dict[str, str] = {}      # property query time, NOT device measurement time
+        self._seen_connected: set = set()           # MACs shown connected this session (#3959)
 
     def _query(self) -> Optional[str]:
         """Raw JSON snapshot via fast cfgmgr32 + slim WinRT, falling back to full PowerShell."""
@@ -848,7 +876,8 @@ class BluetoothProvider(Provider):
 
     def merge(self, fresh: Optional[List[DeviceStatus]]) -> List[DeviceStatus]:
         """Smoothing: a missing device is kept for MISS_LIMIT-1 more polls."""
-        if fresh is None:
+        failed = fresh is None
+        if failed:
             self._diag.append("[Bluetooth] poll failed, keeping the previous icons")
             fresh = []
         now = {st.key: st for st in fresh}
@@ -858,6 +887,12 @@ class BluetoothProvider(Provider):
         out = list(now.values())
         for key in list(self._shown):
             if key in now:
+                continue
+            held = self._shown[key]
+            if failed and held.kind in SLEEPING_KINDS:
+                # A failed query is no evidence that a paired mouse/keyboard went away (#3959).
+                from dataclasses import replace
+                out.append(replace(held, cached=True, online=False, connection_known=False, wake_on_input=True))
                 continue
             self._misses[key] = self._misses.get(key, 0) + 1
             if self._misses[key] < MISS_LIMIT:
@@ -886,7 +921,10 @@ class BluetoothProvider(Provider):
             return None
         from datetime import datetime, timezone
         now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-        result = group_devices(data, self._diag, self._levels)
+        connected: set = set()
+        result = group_devices(data, self._diag, self._levels,
+                               sleeping_macs=self._seen_connected, connected_out=connected)
+        self._seen_connected.update(connected)
         for status in result:
             if not status.cached:
                 self._observed_at[status.key] = now

@@ -162,6 +162,49 @@ class AgentKitTests(unittest.TestCase):
         for term in ("usagePage", "productString", "excludeProductIds", "checksum", "simulate_family.py",
                      "family-template.json", "DFU", "factory reset", "只读", "不编造"):
             self.assertIn(term, text)
+        self.assertNotIn("planned for 2.2.0", text)
+
+    def test_two_stage_probe_and_cross_family_arbitration(self):
+        doc = {
+            **self.document,
+            "probeVendorIds": ["FFFF", "093A"],
+            "excludeProductIds": ["0DF0"],
+        }
+        path = self.write(doc)
+        # 1. Stage 1 exact row succeeds even without --probe.
+        exact_res = self.run_cli("--sample-hex", hex_of(frame()), *DESCRIPTOR, path=path)
+        self.assertTrue(exact_res["ok"], exact_res)
+
+        # 2. Listed VID:PID with mismatched productString NEVER falls back to stage-2 probe, even with --probe.
+        wrong_name = list(DESCRIPTOR)
+        wrong_name[wrong_name.index("--product-string") + 1] = "Different Product"
+        no_fallback = self.run_cli("--sample-hex", hex_of(frame()), "--probe", *wrong_name, path=path)
+        self.assertFalse(no_fallback["ok"])
+        self.assertIn("needs product string", no_fallback["descriptor"]["problems"][0])
+
+        # 3. Unlisted PID on probeVendorIds is rejected by default (probing off) and accepted only with --probe.
+        unlisted = list(DESCRIPTOR)
+        unlisted[unlisted.index("--pid") + 1] = "0099"
+        default_off = self.run_cli("--sample-hex", hex_of(frame()), *unlisted, path=path)
+        self.assertFalse(default_off["ok"])
+        self.assertIn("without --probe", default_off["descriptor"]["problems"][0])
+        probed_ok = self.run_cli("--sample-hex", hex_of(frame()), "--probe", *unlisted, path=path)
+        self.assertTrue(probed_ok["ok"], probed_ok)
+        self.assertTrue(any("stage-2 probeVendorIds" in n for n in probed_ok["notes"]))
+
+        # 4. Excluded bootloader/DFU PID is blocked even with --probe.
+        dfu_args = list(DESCRIPTOR)
+        dfu_args[dfu_args.index("--pid") + 1] = "0DF0"
+        dfu_res = self.run_cli("--sample-hex", hex_of(frame()), "--probe", *dfu_args, path=path)
+        self.assertFalse(dfu_res["ok"])
+        self.assertIn("is excluded", dfu_res["descriptor"]["problems"][0])
+
+        # 5. Cross-family arbitration: builtin exact pair (093A:EB02 Ninjutso Sora V3) yields and is never claimed by stage-2 probe.
+        sora_args = ["--vid", "093A", "--pid", "EB02", "--product-string", "Ninjutso Sora V3",
+                     "--usage-page", "FF00", "--usage", "0001", "--input-len", "16"]
+        sora_res = self.run_cli("--sample-hex", hex_of(frame()), "--probe", *sora_args, path=path)
+        self.assertFalse(sora_res["ok"])
+        self.assertIn("yields to an exact listed device", sora_res["descriptor"]["problems"][0])
 
 
 if __name__ == "__main__":

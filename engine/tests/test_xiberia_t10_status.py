@@ -284,6 +284,12 @@ class T10StatusTests(unittest.TestCase):
         self.assertEqual(dev.writes, [STATUS_REQUEST])
 
     def test_xiberia_hub_stands_aside(self):
+        # #3416: reading next to XIBERIA HUB is the default now; the per-device opt-out
+        # (allowReadWithVendorApp=false) restores the zero-I/O stand-aside asserted here.
+        import vendor_coexist
+        vendor_coexist.reset()
+        self.addCleanup(vendor_coexist.reset)
+        vendor_coexist.set_overrides({vendor_coexist.public_id(t10_collection()["physical_id"]): False})
         for process in ("xiberia hub.exe", "xiberia x hub.exe"):
             with self.subTest(process=process):
                 provider = provider_module.FamiliesProvider(running=lambda names: process in names)

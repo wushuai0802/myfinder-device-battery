@@ -114,6 +114,19 @@ internal static class DevicePackTests {
         Check(defaultReport.FullText.Contains("\r\n"+DevicePackManager.NotUsedDiagnostic+"\r\n"),"default feedback uses the shared no-pack wording");
     }
     static void SecurityAndLifecycle(string root,RSACryptoServiceProvider key,IDictionary<string,string> keys){
+        var v2Http=new Http();var v2Activation=new Activation();string v2Root=Path.Combine(root,"loader2");
+        var v2Manager=Manager(v2Root,v2Http,v2Activation,keys);
+        Feed(v2Http,key,1);v2Manager.Check(false,Now,CancellationToken.None);
+        byte[] v2=Bytes(Pack(2).Replace("\"loader\":1","\"loader\":2").Replace("\"entries\":[]","\"entries\":[],\"families\":[{\"familyRef\":\"xiberia\",\"familyRevision\":\"0123456789ab\",\"devices\":[]}]"));
+        string v2Pointer=Pointer(2,v2).Replace("\"loader\":1","\"loader\":2").Replace("device-pack-v1-","device-pack-v2-");
+        v2Http.Add(DevicePackTrust.CloudflareMirror+DevicePackTrust.PointerName,Bytes(v2Pointer));
+        v2Http.Add(DevicePackTrust.CloudflareMirror+"device-pack-v2-2.json",v2);
+        v2Http.Add(DevicePackTrust.CloudflareMirror+"device-pack-v2-2.json.sig",Sign(v2,key));
+        v2Manager.Check(false,Now.AddMinutes(1),CancellationToken.None);
+        v2Manager=Manager(v2Root,v2Http,v2Activation,keys);
+        using(var lease=v2Manager.OpenForStart())Check(lease.Document.Loader==2&&lease.Path.EndsWith("device-pack-v2-2.json"),"signed loader 2 survives restart");
+        v2Manager.StartupRejected(2,true);
+        using(var lease=v2Manager.OpenForStart())Check(lease.Document.Loader==1&&lease.Document.Version==1,"loader 2 rolls back to loader 1");
         var http=new Http();var activation=new Activation();string directory=Path.Combine(root,"normal");var manager=Manager(directory,http,activation,keys);
         manager.Check(true,Now.AddSeconds(19),CancellationToken.None);Check(http.Requests.Count==0,"startup check waits 20 seconds");
         Feed(http,key,1);manager.Check(true,Now.AddSeconds(20),CancellationToken.None);var state=manager.StateForTests;

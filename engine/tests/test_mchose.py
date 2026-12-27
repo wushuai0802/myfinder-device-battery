@@ -228,6 +228,11 @@ class PollTest(unittest.TestCase):
         M.hid.device = lambda: fake
         M.hidlist = types.SimpleNamespace(
             enumerate=lambda vid=0: [cfg] if vid == 0x5253 else [])
+        # #3416: opt-out by the device's public id restores the M HUB stand-aside.
+        import vendor_coexist
+        vendor_coexist.reset()
+        self.addCleanup(vendor_coexist.reset)
+        vendor_coexist.set_overrides({vendor_coexist.public_id(M.device_key(0x5253, 0x1020)): False})
         provider = M.MchoseProvider(running=lambda names: "m hub.exe" in names)
         self.assertEqual(provider.poll(), [])
         self.assertIsNone(fake.path)

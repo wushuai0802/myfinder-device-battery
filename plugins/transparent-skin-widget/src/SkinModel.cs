@@ -153,6 +153,17 @@ namespace MyFinderSkinWidget {
 
     [DataContract]
     internal sealed class ApiSnapshot {
+        [DataMember(Name = "contractVersion")] public int ContractVersion;
+        [DataMember(Name = "capabilities")] public string[] Capabilities;
+        [DataMember(Name = "safeTopInsetPx")] public int SafeTopInsetPx;
+        internal bool CanToggleOutput {
+            get {
+                return AudioControlAuthorized == true && ContractVersion >= 6 && Capabilities != null &&
+                    Array.IndexOf(Capabilities, "output_toggle") >= 0 && Audio != null && !Audio.SwitchPending &&
+                    ((Audio.ActiveOutput != "speaker" && Audio.SpeakerAvailable) ||
+                     (Audio.ActiveOutput != "headset" && Audio.HeadsetAvailable));
+            }
+        }
         [DataMember(Name = "schema")] public int Schema;
         [DataMember(Name = "generatedAtUtc")] public string GeneratedAtUtc;
         [DataMember(Name = "appVersion")] public string AppVersion;
@@ -171,6 +182,10 @@ namespace MyFinderSkinWidget {
 
     [DataContract]
     internal sealed class ApiAudioState {
+        [DataMember(Name = "activeOutput")] public string ActiveOutput;
+        [DataMember(Name = "speakerAvailable")] public bool SpeakerAvailable;
+        [DataMember(Name = "headsetAvailable")] public bool HeadsetAvailable;
+        [DataMember(Name = "switchPending")] public bool SwitchPending;
         [DataMember(Name = "available")] public bool Available;
         [DataMember(Name = "outputMuted")] public bool? OutputMuted;
         [DataMember(Name = "volumePercent")] public int? VolumePercent;

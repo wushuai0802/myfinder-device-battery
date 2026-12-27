@@ -145,6 +145,11 @@ def fixture(replies=(), infos=None, fail=None):
 
 class V3ProtocolTests(unittest.TestCase):
     def test_1018_mhub_avoids_both_collections(self):
+        import vendor_coexist
+        vendor_coexist.reset()
+        self.addCleanup(vendor_coexist.reset)
+        vendor_coexist.set_overrides({vendor_coexist.public_id(p["physical_id"]): False
+                                      for p in alternate_inventory() if p.get("physical_id")})
         with fixture([CHARGING], alternate_inventory()) as bus:
             provider = M.MchoseProvider(running=lambda names: True)
             self.assertEqual(provider.poll(), [])

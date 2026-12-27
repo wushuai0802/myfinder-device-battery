@@ -69,7 +69,7 @@ namespace AtkBattery {
         }
     }
     internal sealed class DevicePackDocument {
-        internal long Version;internal string KeyId;internal int Disabled;
+        internal long Version,Loader;internal string KeyId;internal int Disabled;
     }
     internal static class DevicePackValidation {
         static readonly Lazy<Dictionary<string,object>> Schema=new Lazy<Dictionary<string,object>>(delegate{
@@ -88,7 +88,7 @@ namespace AtkBattery {
             if(entries.Count+disabled.Count>2000)throw new InvalidDataException("pack_entry_limit");
             if(data.ContainsKey("families")&&PackJson.Integer(data["loader"])<2)throw new InvalidDataException("pack_families_loader");
             foreach(var item in entries){var row=PackJson.Object(item);if((string)row["provider"]=="razer"&&RazerProfiles.Contains((string)row["profile"])&&PackJson.Integer(row["profileRev"])!=1)throw new InvalidDataException("pack_profile_revision");}
-            return new DevicePackDocument {Version=PackJson.Integer(data["packVersion"]),KeyId=(string)data["keyId"],Disabled=disabled.Count};
+            return new DevicePackDocument {Loader=PackJson.Integer(data["loader"]),Version=PackJson.Integer(data["packVersion"]),KeyId=(string)data["keyId"],Disabled=disabled.Count};
         }
         static bool Equal(object a,object b){if(a is PackJson.Number&&b is PackJson.Number)return PackJson.Integer(a)==PackJson.Integer(b);return Object.Equals(a,b);}
         static void ValidateValue(object value,Dictionary<string,object> rule,Dictionary<string,object> root){
@@ -97,7 +97,7 @@ namespace AtkBattery {
             if(rule.TryGetValue("const",out field)&&!Equal(value,field))throw new InvalidDataException("pack_const");
             if(rule.TryGetValue("enum",out field)&&!PackJson.Array(field).Exists(delegate(object item){return Equal(value,item);}))throw new InvalidDataException("pack_enum");
             // Loader-2 family rows: the host only proves they are objects; the engine
-            // validates each one with families.spec.parse_family and rejects rows.
+            // checks builtin familyRef revisions or parses legacy family specs per row.
             if(type=="object"&&rule.TryGetValue("x-family-spec",out field)&&field is bool&&(bool)field){PackJson.Object(value);return;}
             if(type=="object"){
                 var obj=PackJson.Object(value);var properties=PackJson.Object(rule["properties"]);
@@ -124,17 +124,18 @@ namespace AtkBattery {
         }
     }
     internal sealed class DevicePackPointer {
-        internal long Version,Size;internal string FileName,Hash;
+        internal long Version,Size,Loader;internal string FileName,Hash;
         internal static DevicePackPointer Parse(byte[] bytes){
             if(bytes==null||bytes.Length==0||bytes.Length>DevicePackTrust.MaxMetadataBytes)throw new InvalidDataException("pointer_size");
             var data=PackJson.Object(PackJson.Parse(bytes));
             var fields=new HashSet<string>(new[]{"format","loader","packVersion","file","sha256","size"},StringComparer.Ordinal);
             if(data.Count!=fields.Count)throw new InvalidDataException("pointer_fields");foreach(string key in data.Keys)if(!fields.Contains(key))throw new InvalidDataException("pointer_fields");
             if(PackJson.String(data["format"])!="myfinder-device-pack-pointer")throw new InvalidDataException("pointer_format");
-            if(PackJson.Integer(data["loader"])!=1)throw new InvalidDataException("pointer_loader");
+            long loader=PackJson.Integer(data["loader"]);
+            if(loader!=1&&loader!=2)throw new InvalidDataException("pointer_loader");
             long version=PackJson.Integer(data["packVersion"]),size=PackJson.Integer(data["size"]);string name=PackJson.String(data["file"]),hash=PackJson.String(data["sha256"]);
-            if(version<1||version>9999999999L||name!="device-pack-v1-"+version.ToString(CultureInfo.InvariantCulture)+".json"||size<1||size>DevicePackTrust.MaxPackBytes||!Regex.IsMatch(hash,@"\A[a-fA-F0-9]{64}\z"))throw new InvalidDataException("pointer_value");
-            return new DevicePackPointer {Version=version,Size=size,FileName=name,Hash=hash.ToLowerInvariant()};
+            if(version<1||version>9999999999L||name!="device-pack-v"+loader.ToString(CultureInfo.InvariantCulture)+"-"+version.ToString(CultureInfo.InvariantCulture)+".json"||size<1||size>DevicePackTrust.MaxPackBytes||!Regex.IsMatch(hash,@"\A[a-fA-F0-9]{64}\z"))throw new InvalidDataException("pointer_value");
+            return new DevicePackPointer {Loader=loader,Version=version,Size=size,FileName=name,Hash=hash.ToLowerInvariant()};
         }
     }
 }

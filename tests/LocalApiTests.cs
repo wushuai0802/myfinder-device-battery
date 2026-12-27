@@ -602,6 +602,13 @@ static class LocalApiTests {
             PostAudio(port, token, mute, out status);
             Check(status == 403, "read-only token ALWAYS returns 403 on audio-action even when enabled");
 
+            const string toggle = "{\"action\":\"output_toggle\"}";
+            PostAudio(port, token, toggle, out status);
+            Check(status == 403, "output toggle needs dedicated permission");
+            PostAudio(port, audioToken, toggle, out status);
+            Check(status == 200, "authorized output toggle reaches handler");
+            PostAudio(port, audioToken, "{\"action\":\"output_toggle\",\"volume\":1}", out status);
+            Check(status == 400, "output toggle has no arguments");
             string reply = PostAudio(port, audioToken, mute, out status);
             Check(status == 200 && reply == "{\"ok\":true,\"action\":\"mute_toggle\"}", "valid audioToken returns 200");
             PostAudio(port, audioToken, "{\"action\":\"mic_mute_toggle\"}", out status, "", null, "application/json; charset=utf-8");
@@ -612,7 +619,7 @@ static class LocalApiTests {
             }
             PostAudio(port, audioToken, mute, out status, "", "[::1]:" + port);
             Check(status == 200, "IPv6 loopback Host accepted");
-            Check(String.Join(",", calls.ToArray()) == "mute_toggle,mic_mute_toggle,set_volume:0,set_volume:35,set_volume:100,mute_toggle", "handler receives exactly the whitelisted actions");
+            Check(String.Join(",", calls.ToArray()) == "output_toggle,mute_toggle,mic_mute_toggle,set_volume:0,set_volume:35,set_volume:100,mute_toggle", "handler receives exactly the whitelisted actions");
             int accepted = calls.Count;
 
             PostAudio(port, null, mute, out status);
@@ -718,7 +725,13 @@ static class LocalApiTests {
                 if (command.Operation == "volume") hostVolume = command.Percent;
                 if (command.Operation == "endpoint-mute") hostMute = command.Mute;
                 if (command.Operation == "mute") hostMic = command.Mute;
-                return FakeReading(hostVolume, hostMic);
+                var reading = FakeReading(hostVolume, hostMic);
+                reading.SpeakerAvailable = reading.HeadsetAvailable = true;
+                reading.SpeakerId = "out-1";
+                reading.HeadsetId = "out-2";
+                reading.ActiveOutput = command.Operation == "output" ? command.Target : "speaker";
+                if (reading.ActiveOutput == "headset") reading.ConsoleOutputId = "out-2";
+                return reading;
             }
         };
         LocalApiController.EndpointMuteReaderOverride = delegate(string endpoint) { return endpoint == "out-1" ? hostMute : (bool?)null; };
@@ -755,9 +768,16 @@ static class LocalApiTests {
                 PostAudio(port, audioToken, mute, out status);
                 PumpUntil(delegate { return audioState().Contains("\"outputMuted\":false"); }, "a second mute_toggle unmutes");
                 Check(String.Join(",", commands.ToArray()) == "endpoint-mute:out-1:True,mute:mic-1:True,volume:out-1:35,endpoint-mute:out-1:False", "actions reach the existing audio queue exactly once: " + String.Join(",", commands.ToArray()));
+                Check(audioState().Contains("\"contractVersion\":6") && audioState().Contains("\"safeTopInsetPx\":")
+                    && audioState().Contains("\"capabilities\":[\"output_toggle\"") && audioState().Contains("\"speakerAvailable\":true")
+                    && audioState().Contains("\"headsetAvailable\":true") && !audioState().Contains("out-2"), "P6 exposes roles without endpoint identifiers");
+                PostAudio(port, audioToken, "{\"action\":\"output_toggle\"}", out status);
+                Check(status == 200, "controller accepts authorized toggle");
+                PumpUntil(delegate { return audioState().Contains("\"activeOutput\":\"headset\"") && audioState().Contains("\"switchPending\":false"); }, "output switch is confirmed in snapshot");
+                Check(commands.Count == 5 && commands[4].StartsWith("output:out-2:"), "one queued switch to bound headset");
                 owner.Audio = null;
                 PostAudio(port, audioToken, mute, out status);
-                Check(status == 503 && commands.Count == 4, "without an audio reading the action is refused, not guessed");
+                Check(status == 503 && commands.Count == 5, "without an audio reading the action is refused, not guessed");
 
                 // P1-5: single-flight mute read throttling (hung read refuses overlapping tasks until completion)
                 var apiCtrl = (LocalApiController)Field(owner, "localApi");
