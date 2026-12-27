@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "id": "dareu_jm_24g_ext",
+  "name": "Dareu 2.4G 鼠标（匠盟协议扩展型号）",
+  "kind": "mouse",
+  "verificationLevel": "C",
+  "preferProductName": true,
+  "source": {
+    "project": "DAREU All in one WEB official web driver; BrimDeck",
+    "url": "https://github.com/MoFeng2223/BrimDeck/blob/main/src/BrimDeck.Core/DeviceProtocols.cs#L2439-L2447",
+    "revision": "2026-12-27-main",
+    "license": "Apache-2.0 (BrimDeck); proprietary dr.dareu.com protocol facts only, no code copied",
+    "origin": "Official DAREU web driver (dr.dareu.com jmdevice.js) corroborated by BrimDeck DeviceProtocols.cs L2439-2447 (sibling 260D CompX/JM 2.4G mouse receivers sharing identical FF02:0002 Report 0x08 17B protocol with dareu_jm_24g.json).",
+    "evidence": "260D:1108/1115/1135/1163/1219/1227/1238/1246/1258/1288/1333 FF02:0002 Report 0x08 17B: online gate 08 03..4A (sum=55, byte[6]=01/00), then read-only battery 08 04..49 (sum=55, percent@6, charging@7 in {01,02}). Kept separate from dareu_jm_24g.json to preserve existing strict test invariants. Grade C."
+  },
+  "devices": [
+    {"vendorId": "260D", "productId": "1108", "name": "Dareu 2.4G 鼠标"},
+    {"vendorId": "260D", "productId": "1115", "name": "Dareu 2.4G 鼠标"},
+    {"vendorId": "260D", "productId": "1135", "name": "Dareu 2.4G 鼠标"},
+    {"vendorId": "260D", "productId": "1163", "name": "Dareu 2.4G 鼠标"},
+    {"vendorId": "260D", "productId": "1219", "name": "Dareu 2.4G 鼠标"},
+    {"vendorId": "260D", "productId": "1227", "name": "Dareu 2.4G 鼠标"},
+    {"vendorId": "260D", "productId": "1238", "name": "Dareu 2.4G 鼠标"},
+    {"vendorId": "260D", "productId": "1246", "name": "Dareu 2.4G 鼠标"},
+    {"vendorId": "260D", "productId": "1258", "name": "Dareu 2.4G 鼠标"},
+    {"vendorId": "260D", "productId": "1288", "name": "Dareu 2.4G 鼠标"},
+    {"vendorId": "260D", "productId": "1333", "name": "Dareu 2.4G 鼠标"}
+  ],
+  "collections": [
+    {"usagePage": "FF02", "usage": "0002"}
+  ],
+  "reports": {
+    "input": {"id": "08", "length": 17},
+    "output": {"id": "08", "length": 17}
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "battery",
+      "transport": "output",
+      "request": "08 04 00 00 00 00 00 00 00 00 00 00 00 00 00 00 49",
+      "timeoutMs": 600,
+      "maxReads": 8,
+      "gate": {
+        "request": "08 03 00 00 00 00 00 00 00 00 00 00 00 00 00 00 4A",
+        "length": 17,
+        "match": [
+          {"at": 0, "eq": "08"},
+          {"at": 1, "eq": "03"}
+        ],
+        "checksum": {"sum": [0, 17], "equals": "55"},
+        "online": {"at": 6, "eq": "01"},
+        "offline": {"at": 6, "eq": "00"}
+      },
+      "reply": {
+        "length": 17,
+        "match": [
+          {"at": 0, "eq": "08"},
+          {"at": 1, "eq": "04"}
+        ],
+        "checksum": {"sum": [0, 17], "equals": "55"},
+        "variants": [
+          {
+            "when": {"at": 7, "eq": "01"},
+            "percent": {"at": 6, "min": 0, "max": 100},
+            "chargingAlways": true
+          },
+          {
+            "when": {"at": 7, "eq": "02"},
+            "percent": {"at": 6, "min": 0, "max": 100},
+            "chargingAlways": true
+          },
+          {
+            "when": {"at": 7, "eq": "00"},
+            "percent": {"at": 6, "min": 0, "max": 100},
+            "charging": {"at": 7, "eq": "01"}
+          }
+        ]
+      }
+    }
+  ]
+}

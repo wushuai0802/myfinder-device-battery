@@ -1,0 +1,60 @@
+{
+  "schema": 1,
+  "id": "rongyuan_mouse_402d",
+  "name": "容源 3151:402D 2.4G 鼠标接收器（AJAZZ / VK / LINGBAO）",
+  "kind": "mouse",
+  "verificationLevel": "C",
+  "preferProductName": true,
+  "source": {
+    "project": "BrimDeck; vigil-watt; OpenMouse GearHub",
+    "url": "https://github.com/MoFeng2223/BrimDeck/blob/main/src/BrimDeck.Core/DeviceProtocols.cs#L4368-L4385",
+    "revision": "2026-12-27-main",
+    "license": "Apache-2.0 (BrimDeck); MIT (vigil-watt); AGPL-3.0 (OpenMouse); protocol facts only, no code copied",
+    "origin": "BrimDeck DeviceProtocols.cs L4368-4385 (vigil-watt official driver capture on 3151:402D MI_02 FFFF:0002 Feature 65B); MyFinder user diagnostics #4280/#4243/#4240/#2432/#4281 (AJAZZ 2.4G 8K, VK M1s).",
+    "evidence": "3151:402D MI_02 FFFF:0002 unnumbered 65B Feature report: read-only SetFeature 00 F7 -> GetFeature 00 returns [00, ack, 00(status), percent@3(1..100, 0=asleep), 01(valid), charging@5(1=charging)]. Wired echo PID 3151:4026 excluded. Grade C pending real-hardware verification."
+  },
+  "devices": [
+    {
+      "vendorId": "3151",
+      "productId": "402D",
+      "name": "2.4G 鼠标接收器"
+    }
+  ],
+  "excludeProductIds": ["4026"],
+  "interface": 2,
+  "collections": [
+    {
+      "usagePage": "FFFF",
+      "usage": "0002"
+    }
+  ],
+  "reports": {
+    "feature": {
+      "id": "00",
+      "length": 65
+    }
+  },
+  "standAsideFor": [],
+  "reads": [
+    {
+      "name": "status-402d",
+      "transport": "feature",
+      "request": "00 F7",
+      "waitMs": 20,
+      "maxReads": 4,
+      "reply": {
+        "length": 65,
+        "match": [
+          {"at": 0, "eq": "00"},
+          {"at": 2, "eq": "00"},
+          {"at": 4, "eq": "01"}
+        ],
+        "asleep": [
+          {"at": 3, "eq": "00"}
+        ],
+        "percent": {"at": 3, "min": 1, "max": 100},
+        "charging": {"at": 5, "eq": "01"}
+      }
+    }
+  ]
+}

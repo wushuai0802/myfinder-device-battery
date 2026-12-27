@@ -1,0 +1,81 @@
+{
+  "schema": 1,
+  "id": "mchose_qhw_wired",
+  "name": "MCHOSE QHW 键盘（G98 V3 / K87 V3 有线）",
+  "kind": "keyboard",
+  "verificationLevel": "C",
+  "preferProductName": true,
+  "source": {
+    "project": "BrimDeck; MCHOSE M HUB QHW SDK",
+    "url": "https://github.com/MoFeng2223/BrimDeck/blob/main/src/BrimDeck.Core/DeviceProtocols.cs#L3866-L3950",
+    "revision": "2026-12-27-main",
+    "license": "Apache-2.0 (BrimDeck); protocol facts only (aligned with engine/providers/mchose_qhw_keyboard.py), no code copied",
+    "origin": "BrimDeck DeviceProtocols.cs L3866-3950 (mchose.com.cn/cizhou QHW channel 3837:2025/2023 and MchoseUpdateProducts bootloader/DFU exclusion list); MyFinder user diagnostic #4230 (3837:2025 MCHOSE G98 V3 (8K) MI_02 FF80:0001 Report 0x4D 64B).",
+    "evidence": "3837:2025/2023 FF80:0001 numbered 64B Report 0x4D: read-only QHW getBattery (cmd 0x0904, seq=01, xor=0F) 4D 01 03 00 04 09 00 01 0F -> 4D 01 03 02 04 09 00 01 <charge@8: 0=bat,1=chg,2=full> <percent@9: 0..100>. Excludes 16 M HUB 3837 bootloader/update PIDs plus 1012 (MagDock) & 6008 (WCH LED). Grade C."
+  },
+  "devices": [
+    {
+      "vendorId": "3837",
+      "productId": "2025",
+      "name": "MCHOSE G98 V3"
+    },
+    {
+      "vendorId": "3837",
+      "productId": "2023",
+      "name": "MCHOSE K87 V3"
+    }
+  ],
+  "excludeProductIds": [
+    "1012", "1017", "200F", "2010", "2019", "201F", "2022", "2024", "2026",
+    "3009", "300B", "3014", "301F", "3027", "3029", "3034", "303D", "6008"
+  ],
+  "collections": [
+    {
+      "usagePage": "FF80",
+      "usage": "0001"
+    }
+  ],
+  "reports": {
+    "input": {"id": "4D", "length": 64},
+    "output": {"id": "4D", "length": 64}
+  },
+  "standAsideFor": ["m hub.exe", "mhub.exe", "mchose hub.exe"],
+  "reads": [
+    {
+      "name": "qhw-battery",
+      "transport": "output",
+      "request": "4D 01 03 00 04 09 00 01 0F",
+      "timeoutMs": 600,
+      "maxReads": 8,
+      "reply": {
+        "match": [
+          {"at": 0, "eq": "4D"},
+          {"at": 1, "eq": "01"},
+          {"at": 2, "eq": "03"},
+          {"at": 3, "eq": "02"},
+          {"at": 4, "eq": "04"},
+          {"at": 5, "eq": "09"},
+          {"at": 6, "eq": "00"},
+          {"at": 7, "eq": "01"}
+        ],
+        "variants": [
+          {
+            "when": [{"at": 8, "eq": "00"}],
+            "percent": {"at": 9, "min": 0, "max": 100},
+            "charging": {"at": 8, "eq": "01"}
+          },
+          {
+            "when": [{"at": 8, "eq": "01"}],
+            "percent": {"at": 9, "min": 0, "max": 100},
+            "chargingAlways": true
+          },
+          {
+            "when": [{"at": 8, "eq": "02"}],
+            "percent": {"at": 9, "min": 0, "max": 100},
+            "charging": {"at": 8, "eq": "01"}
+          }
+        ]
+      }
+    }
+  ]
+}
