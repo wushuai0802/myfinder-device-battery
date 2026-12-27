@@ -41,6 +41,13 @@ WIRELESS_WORDS = ("hyperspeed", "wireless", "receiver", "dongle", "dock",
                   "blackshark", "barracuda", "nari")
 
 
+# PIDs read by a builtin families reader; this provider never sends them frames.
+FAMILIES_OWNED_PIDS = frozenset({
+    0x0576, 0x0577, 0x0579, 0x057A, 0x0A4E, 0x0A51, 0x0A55, 0x0A58, 0x101B,  # BlackShark V3 / V3 Pro
+    0x057D, 0x057C,                                                          # BlackShark V3 X HyperSpeed
+})
+
+
 def maybe_wireless(pid: int, name: str) -> bool:
     n = name.lower()
     return (pid in KNOWN or pid in blackshark.PA_PIDS or pid in blackshark2020.PIDS
@@ -830,9 +837,11 @@ class RazerProvider(Provider):
                 # providers/barracuda.py reads.
                 self._diag.append("  skipped: read by the barracuda provider (own PA protocol)")
                 continue
-            if pid in (0x0576, 0x0577, 0x0579, 0x057A, 0x0A4E, 0x0A51, 0x0A55, 0x0A58, 0x101B):
+            if pid in FAMILIES_OWNED_PIDS:
                 # BlackShark V3 / V3 Pro (PC / PS / Xbox, dongle & USB-C) use their own
-                # FF14:0001 protocol; never probe them with legacy Feature/PA frames.
+                # FF14:0001 protocol, and BlackShark V3 X HyperSpeed (057D/057C) its
+                # FF82:0001 report 07 (families/builtin/razer_blackshark_v3x.json);
+                # never probe them with legacy Feature/PA frames.
                 self._diag.append("  skipped: read by families BlackShark V3 reader")
                 continue
             is_headset = (pack_entry.kind == "headset" if pack_entry

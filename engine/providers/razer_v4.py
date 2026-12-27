@@ -30,10 +30,10 @@ def physical_id(info, pid):
     if not isinstance(value, str) or value != value.strip():
         return None
     value = value.lower()
-    sep = '\\'
-    lead = f'pnp:usb{sep}vid_1532&pid_{pid:04x}{sep}'
-    instance = value[len(lead):] if value.startswith(lead) else ''
-    if not instance or sep in instance or '&rev_' in value:
+    # Some hubs/drivers publish the parent with a "&rev_XXXX" revision suffix;
+    # it names the same physical device, so accept exactly that one form.
+    match = re.fullmatch(rf'pnp:usb\\vid_1532&pid_{pid:04x}(?:&rev_[0-9a-f]{{4}})?\\([^\\]+)', value)
+    if match is None or not match.group(1):
         return None
     return value
 
@@ -49,7 +49,9 @@ def device_path(info, pid):
 def usable(info):
     sizes = info.get('feature_report_sizes')
     length = info.get('feature_report_length')
-    return type(length) is int and length == 91 and isinstance(sizes, dict) and sizes == {'0': 91}
+    # Only report 0 is used; extra report IDs on the collection do not disqualify it.
+    return (type(length) is int and length == 91 and isinstance(sizes, dict)
+            and type(sizes.get('0')) is int and sizes.get('0') == 91)
 
 
 def report_value(reply):

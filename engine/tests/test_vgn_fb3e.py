@@ -67,7 +67,7 @@ class Fb3eTests(unittest.TestCase):
                      [receiver(), receiver(usage=1, physical_id="")],
                      [receiver(), receiver(physical_id=PARENT+"2")],
                      [receiver(input_report_sizes={})], [receiver(output_report_sizes={"8": 16})],
-                     [receiver(input_report_length=64)], [receiver(output_report_sizes={"8": 17, "9": 17})],
+                     [receiver(input_report_length=64)], [receiver(output_report_sizes={"9": 17})],
                      [receiver(interface_number=True)], [receiver(input_report_length=17.0)],
                      [receiver(input_report_sizes={"8": 17.0})]):
             with self.subTest(rows=rows):
@@ -75,6 +75,14 @@ class Fb3eTests(unittest.TestCase):
                 self.assertEqual(self.read(), [])
                 self.device.open_path.assert_not_called()
                 self.device.write.assert_not_called()
+
+    def test_extra_report_id_beside_proven_report8_still_reads(self):
+        # Only report 8 is used, so another report id on the collection is not a
+        # reason to refuse it (sizes.get("8") gate, not exact dict equality).
+        self.inventory = [receiver(output_report_sizes={"8": 17, "9": 17})]
+        result, = self.read(bytes.fromhex(CAPTURES[0][1]))
+        self.assertEqual(result.level, CAPTURES[0][0])
+        self.device.open_path.assert_called_once_with(PATH)
 
     def test_bad_echo_short_checksum_wrong_command_or_wrong_percentage_never_publish(self):
         frame = bytes.fromhex(CAPTURES[0][1])
