@@ -41,6 +41,22 @@ class ReleasePolicyTests(unittest.TestCase):
         self.assertNotRegex(script, r"(?i)<(?:D|P|Q|DP|DQ|InverseQ)>|BEGIN (?:RSA )?PRIVATE KEY")
         self.assertNotRegex(script, r"(?i)\[string\]\$(?:Password|AuthenticodePfxPassword)\b")
 
+    def test_sign_release_keeps_online_zip_clean_and_signs_root_launcher(self):
+        script = (ROOT / "scripts" / "Sign-Release.ps1").read_text(encoding="utf-8")
+        self.assertRegex(script, r"\[switch\]\$CreateOfflineSignedZip\b")
+        self.assertIn("Get-DeviceBatteryLauncherName", script)
+        self.assertIn("$launcherName,'AtkMouseBattery.exe'", script)
+        self.assertIn("'offline-signed'", script)
+        # The online ZIP must never receive an embedded signature (v2.0.x clients reject unlisted entries).
+        self.assertIn("if($relative -ieq 'package-manifest.json.sig'){continue}", script)
+        validation = (ROOT / "scripts" / "src" / "Updates" / "UpdateValidation.cs").read_text(encoding="utf-8")
+        self.assertIn("ReadVerifiedEmbeddedManifest", validation)
+
+    def test_package_zip_budget_is_decimal_ten_megabytes(self):
+        package_ps1 = (ROOT / "scripts" / "Package.ps1").read_text(encoding="utf-8")
+        self.assertIn("$maxZipBytes=10000000", package_ps1)
+        self.assertNotIn("10485760", package_ps1)
+
     def test_package_ps1_excludes_probe_exe_while_build_keeps_it(self):
         package_ps1 = (ROOT / "scripts" / "Package.ps1").read_text(encoding="utf-8")
         build_ps1 = (ROOT / "scripts" / "Build.ps1").read_text(encoding="utf-8")

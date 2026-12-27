@@ -6,7 +6,11 @@ param(
     [string]$AuthenticodePfxPath,
     [string]$AuthenticodePfxPasswordEnv,
     [string]$AuthenticodeThumbprint,
-    [string]$TimestampUrl='http://timestamp.digicert.com'
+    [string]$TimestampUrl='http://timestamp.digicert.com',
+    # Writes a separate offline ZIP (online ZIP + embedded package-manifest.json.sig) under
+    # <ReleaseDirectory>\offline-signed\. The online ZIP and SHA256SUMS.txt stay byte-identical,
+    # because v2.0.x online clients reject any unlisted entry such as an embedded signature.
+    [switch]$CreateOfflineSignedZip
 )
 $ErrorActionPreference='Stop'
 $release=[IO.Path]::GetFullPath($ReleaseDirectory)
@@ -16,6 +20,15 @@ if(-not (Test-Path -LiteralPath $PrivateKeyPath -PathType Leaf) -or (Get-Item -L
 $source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot 'src\Updates\UpdateValidation.cs'))
 $match=[regex]::Match($source,'internal const string PublicKeyXml = @"([^"]+)";')
 if(-not $match.Success){throw 'The application public key constant could not be read.'}
+# Same decimal budget as Package.ps1 (< 10.0 MB as shown by mirrors and the QQ group file list).
+$maxZipBytes=10000000
+# Root brand launcher; Manifest.Common.ps1 is the source of truth when it is available.
+$launcherName='MyFinder Device Battery.exe'
+$manifestCommon=Join-Path $PSScriptRoot 'Manifest.Common.ps1'
+if(Test-Path -LiteralPath $manifestCommon -PathType Leaf){
+    . $manifestCommon
+    $launcherName=Get-DeviceBatteryLauncherName
+}
 
 function Write-ReleaseSignature([string]$Destination,[byte[]]$Signature){
     $temporary=$Destination+'.'+[Guid]::NewGuid().ToString('N')+'.tmp'
@@ -24,13 +37,74 @@ function Write-ReleaseSignature([string]$Destination,[byte[]]$Signature){
         if(Test-Path -LiteralPath $Destination){[IO.File]::Replace($temporary,$Destination,[NullString]::Value)}else{[IO.File]::Move($temporary,$Destination)}
     }finally{if(Test-Path -LiteralPath $temporary){Remove-Item -LiteralPath $temporary -Force}}
 }
+function Read-ReleaseZipManifest([string]$ZipPath){
+    Add-Type -AssemblyName System.IO.Compression
+    $zipInput=$null;$zip=$null;$entryStream=$null;$memory=$null
+    try {
+        $zipInput=[IO.File]::OpenRead($ZipPath)
+        $zip=New-Object IO.Compression.ZipArchive($zipInput,[IO.Compression.ZipArchiveMode]::Read,$true)
+        $entries=@($zip.Entries | Where-Object {$_.FullName -ieq 'package-manifest.json'})
+        if($entries.Count -ne 1 -or $entries[0].Length -gt 2097152){throw 'The ZIP must contain one root package manifest within the size limit.'}
+        $entryStream=$entries[0].Open();$memory=New-Object IO.MemoryStream
+        $entryStream.CopyTo($memory);return ,$memory.ToArray()
+    }finally{
+        if($memory){$memory.Dispose()};if($entryStream){$entryStream.Dispose()};if($zip){$zip.Dispose()};if($zipInput){$zipInput.Dispose()}
+    }
+}
+function Test-ReleaseBytesEqual([byte[]]$Left,[byte[]]$Right){
+    if($null -eq $Left -or $null -eq $Right -or $Left.Length -ne $Right.Length){return $false}
+    for($i=0;$i -lt $Left.Length;$i++){if($Left[$i] -ne $Right[$i]){return $false}}
+    return $true
+}
+# Mirrors Package.ps1 archive layout. The root package-manifest.json.sig is never part of the online ZIP.
+function New-ReleaseZipFromDirectory([string]$Directory,[string]$Destination){
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    Add-Type -AssemblyName System.IO.Compression
+    $root=[IO.Path]::GetFullPath($Directory).TrimEnd([char]92,[char]47)
+    $archive=[IO.Compression.ZipFile]::Open($Destination,[IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach($item in (Get-ChildItem -LiteralPath $root -Recurse -Force)) {
+            $relative=$item.FullName.Substring($root.Length+1).Replace('\','/')
+            if($item.PSIsContainer) {
+                if(@(Get-ChildItem -LiteralPath $item.FullName -Force).Count -eq 0){$null=$archive.CreateEntry($relative+'/',[IO.Compression.CompressionLevel]::Optimal)}
+                continue
+            }
+            if($relative -ieq 'package-manifest.json.sig'){continue}
+            $null=[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$item.FullName,$relative,[IO.Compression.CompressionLevel]::Optimal)
+        }
+    } finally {$archive.Dispose()}
+}
+function Update-ReleaseChecksumLine([string]$SumsPath,[string]$ZipPath){
+    $name=[IO.Path]::GetFileName($ZipPath)
+    $hash=(Get-FileHash -LiteralPath $ZipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $lines=@([IO.File]::ReadAllText($SumsPath).Replace("`r",'').Split("`n") | Where-Object {$_.Length -gt 0})
+    $hits=@($lines | Where-Object {$_ -cmatch ('\A[a-fA-F0-9]{64}  '+[regex]::Escape($name)+'\z')})
+    if($hits.Count -ne 1){throw 'SHA256SUMS.txt must list the release ZIP exactly once before it can be refreshed.'}
+    $updated=@($lines | ForEach-Object {if($_ -cmatch ('\A[a-fA-F0-9]{64}  '+[regex]::Escape($name)+'\z')){$hash+'  '+$name}else{$_}})
+    $temporary=$SumsPath+'.'+[Guid]::NewGuid().ToString('N')+'.tmp'
+    try {
+        [IO.File]::WriteAllText($temporary,(($updated -join [Environment]::NewLine)+[Environment]::NewLine),(New-Object Text.UTF8Encoding($false)))
+        [IO.File]::Replace($temporary,$SumsPath,[NullString]::Value)
+    }finally{if(Test-Path -LiteralPath $temporary){Remove-Item -LiteralPath $temporary -Force}}
+}
 function Invoke-ReleaseAuthenticode([string]$Directory,[string]$ReleaseDir){
     if(-not $AuthenticodePfxPath -and -not $AuthenticodeThumbprint){return}
     if($AuthenticodePfxPath -and $AuthenticodeThumbprint){throw 'Specify either a PFX path or a certificate thumbprint.'}
     $existingZips=@(Get-ChildItem -LiteralPath $ReleaseDir -File -Filter '*.zip' -ErrorAction SilentlyContinue)
-    if($existingZips.Count -gt 0){throw 'Authenticode must run before Package.ps1 builds the release ZIP and SHA256SUMS.txt to avoid archive/unpacked divergence.'}
+    $separateUnpacked=$Directory.TrimEnd([char]92,[char]47) -ine $ReleaseDir.TrimEnd([char]92,[char]47)
+    $rebuildZip=$null
+    if($existingZips.Count -gt 0){
+        # Post-ZIP: only safe when the matching unpacked package is available, so the signed EXEs
+        # can be re-archived and SHA256SUMS.txt refreshed. Without it the ZIP would diverge.
+        if(-not $separateUnpacked -or $existingZips.Count -ne 1 -or -not (Test-Path -LiteralPath (Join-Path $Directory 'package-manifest.json') -PathType Leaf)){
+            throw 'Authenticode must run before Package.ps1 builds the release ZIP and SHA256SUMS.txt to avoid archive/unpacked divergence, or receive the matching unpacked package so the ZIP can be rebuilt.'
+        }
+        $rebuildZip=$existingZips[0].FullName
+        $zipManifest=Read-ReleaseZipManifest $rebuildZip
+        if(-not (Test-ReleaseBytesEqual $zipManifest ([IO.File]::ReadAllBytes((Join-Path $Directory 'package-manifest.json'))))){throw 'The unpacked package does not match the release ZIP; Authenticode was not applied.'}
+    }
     $targetFiles=New-Object 'System.Collections.Generic.List[object]'
-    foreach($relative in @('AtkMouseBattery.exe','MyFinderSkinWidget.exe','outputs/AtkMouseBattery.exe','outputs/MyFinderSkinWidget.exe','plugins/transparent-skin-widget/MyFinderSkinWidget.exe','outputs/plugins/transparent-skin-widget/MyFinderSkinWidget.exe')){
+    foreach($relative in @($launcherName,'AtkMouseBattery.exe','MyFinderSkinWidget.exe','outputs/AtkMouseBattery.exe','outputs/MyFinderSkinWidget.exe','plugins/transparent-skin-widget/MyFinderSkinWidget.exe','outputs/plugins/transparent-skin-widget/MyFinderSkinWidget.exe')){
         $file=Join-Path $Directory $relative
         if(Test-Path -LiteralPath $file -PathType Leaf){$targetFiles.Add(@{Relative=$relative;Full=$file})}
     }
@@ -69,7 +143,7 @@ function Invoke-ReleaseAuthenticode([string]$Directory,[string]$ReleaseDir){
         }
         if($signedFiles.Count -eq 0){throw 'Authenticode was requested, but no executable files were found to sign.'}
         if($signedFiles.Count -gt 0 -and (Test-Path -LiteralPath (Join-Path $Directory 'package-manifest.json'))){
-            . (Join-Path $PSScriptRoot 'Manifest.Common.ps1')
+            if(-not (Get-Command Get-DeviceBatteryFileHash -ErrorAction SilentlyContinue)){throw 'Manifest.Common.ps1 is required to refresh the package manifest.'}
             # Refresh only signed payload entries; release attachments are not package payload.
             $manifestPath=Join-Path $Directory 'package-manifest.json'
             $manifest=Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8|ConvertFrom-Json
@@ -83,6 +157,37 @@ function Invoke-ReleaseAuthenticode([string]$Directory,[string]$ReleaseDir){
             [IO.File]::WriteAllText($manifestPath,($manifest|ConvertTo-Json -Depth 8),(New-Object Text.UTF8Encoding($false)))
         }
     }finally{$password=$null;$signArgs=$null;$toolOutput=$null}
+    if($rebuildZip){
+        $temporaryZip=$rebuildZip+'.'+[Guid]::NewGuid().ToString('N')+'.tmp'
+        try {
+            New-ReleaseZipFromDirectory $Directory $temporaryZip
+            $zipBytes=(Get-Item -LiteralPath $temporaryZip).Length
+            if($zipBytes -ge $maxZipBytes){throw ('Re-signed package ZIP exceeds 10.0 MB size budget: '+$zipBytes+' bytes')}
+            [IO.File]::Replace($temporaryZip,$rebuildZip,[NullString]::Value)
+        }finally{if(Test-Path -LiteralPath $temporaryZip){Remove-Item -LiteralPath $temporaryZip -Force}}
+        Update-ReleaseChecksumLine (Join-Path $ReleaseDir 'SHA256SUMS.txt') $rebuildZip
+    }
+}
+function New-OfflineSignedZip([string]$OnlineZip,[byte[]]$ZipManifestBytes,[byte[]]$Signature,[string]$ReleaseDir){
+    Add-Type -AssemblyName System.IO.Compression
+    $offlineDir=Join-Path $ReleaseDir 'offline-signed'
+    New-Item -ItemType Directory -Path $offlineDir -Force|Out-Null
+    $destination=Join-Path $offlineDir ([IO.Path]::GetFileName($OnlineZip))
+    $temporary=$destination+'.'+[Guid]::NewGuid().ToString('N')+'.tmp'
+    try {
+        [IO.File]::Copy($OnlineZip,$temporary,$false)
+        $stream=$null;$zip=$null
+        try {
+            $stream=New-Object IO.FileStream($temporary,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+            $zip=New-Object IO.Compression.ZipArchive($stream,[IO.Compression.ZipArchiveMode]::Update,$true)
+            if(@($zip.Entries | Where-Object {$_.FullName.Replace('\','/') -ieq 'package-manifest.json.sig'}).Count -ne 0){throw 'The online ZIP already embeds a manifest signature.'}
+            $entry=$zip.CreateEntry('package-manifest.json.sig',[IO.Compression.CompressionLevel]::NoCompression)
+            $entryStream=$entry.Open();try{$entryStream.Write($Signature,0,$Signature.Length)}finally{$entryStream.Dispose()}
+        }finally{if($zip){$zip.Dispose()};if($stream){$stream.Dispose()}}
+        if(-not (Test-ReleaseBytesEqual (Read-ReleaseZipManifest $temporary) $ZipManifestBytes)){throw 'Offline ZIP manifest does not match the online ZIP.'}
+        if(Test-Path -LiteralPath $destination){[IO.File]::Replace($temporary,$destination,[NullString]::Value)}else{[IO.File]::Move($temporary,$destination)}
+    }finally{if(Test-Path -LiteralPath $temporary){Remove-Item -LiteralPath $temporary -Force}}
+    return $destination
 }
 $private=$null;$public=$null
 try {
@@ -90,12 +195,12 @@ try {
     $private.PersistKeyInCsp=$false
     try{$private.FromXmlString([IO.File]::ReadAllText($PrivateKeyPath))}catch{throw 'Unable to load the release signing key.'}
     if($private.PublicOnly){throw 'The supplied XML has no private key.'}
-    $bytes=[IO.File]::ReadAllBytes($sums)
     $oid=[Security.Cryptography.CryptoConfig]::MapNameToOID('SHA256')
-    $signature=$private.SignData($bytes,$oid)
     $public=New-Object Security.Cryptography.RSACryptoServiceProvider
     $public.PersistKeyInCsp=$false;$public.FromXmlString($match.Groups[1].Value)
-    if(-not $public.VerifyData($bytes,$oid,$signature)){throw 'The signing key does not match the application public key; no signature was written.'}
+    # Prove the key matches before any Authenticode or ZIP mutation happens.
+    $probe=[Text.Encoding]::UTF8.GetBytes('myfinder-release-key-probe')
+    if(-not $public.VerifyData($probe,$oid,$private.SignData($probe,$oid))){throw 'The signing key does not match the application public key; no signature was written.'}
     $unpacked=$null;$manifestBytes=$null
     if($UnpackedDirectory){
         $unpacked=[IO.Path]::GetFullPath($UnpackedDirectory)
@@ -108,23 +213,18 @@ try {
     }
     $authTarget=$release;if($unpacked){$authTarget=$unpacked}
     Invoke-ReleaseAuthenticode $authTarget $release
+    # Read checksums only after Authenticode, which may have rebuilt the ZIP and refreshed SHA256SUMS.txt.
+    $bytes=[IO.File]::ReadAllBytes($sums)
+    $signature=$private.SignData($bytes,$oid)
+    if(-not $public.VerifyData($bytes,$oid,$signature)){throw 'The signing key does not match the application public key; no signature was written.'}
+    $zips=@(Get-ChildItem -LiteralPath $release -File -Filter '*.zip')
     if($unpacked){$manifestBytes=[IO.File]::ReadAllBytes((Join-Path $unpacked 'package-manifest.json'))}
-    else {
-        $zips=@(Get-ChildItem -LiteralPath $release -File -Filter '*.zip')
-        if($zips.Count -eq 1){
-            Add-Type -AssemblyName System.IO.Compression
-            $zipInput=$null;$zip=$null;$entryStream=$null;$memory=$null
-            try {
-                $zipInput=[IO.File]::OpenRead($zips[0].FullName)
-                $zip=New-Object IO.Compression.ZipArchive($zipInput,[IO.Compression.ZipArchiveMode]::Read,$true)
-                $entries=@($zip.Entries | Where-Object {$_.FullName -ieq 'package-manifest.json'})
-                if($entries.Count -ne 1 -or $entries[0].Length -gt 2097152){throw 'The ZIP must contain one root package manifest within the size limit.'}
-                $entryStream=$entries[0].Open();$memory=New-Object IO.MemoryStream
-                $entryStream.CopyTo($memory);$manifestBytes=$memory.ToArray()
-            }finally{
-                if($memory){$memory.Dispose()};if($entryStream){$entryStream.Dispose()};if($zip){$zip.Dispose()};if($zipInput){$zipInput.Dispose()}
-            }
-        }
+    elseif($zips.Count -eq 1){$manifestBytes=Read-ReleaseZipManifest $zips[0].FullName}
+    $offlineZipManifest=$null
+    if($CreateOfflineSignedZip){
+        if($zips.Count -ne 1){throw 'CreateOfflineSignedZip requires exactly one online release ZIP.'}
+        $offlineZipManifest=Read-ReleaseZipManifest $zips[0].FullName
+        if($offlineZipManifest.Length -eq 0 -or $offlineZipManifest.Length -gt 2097152){throw 'The package manifest is empty or too large.'}
     }
     $checks=New-Object 'System.Collections.Generic.List[object]'
     Write-ReleaseSignature ($sums+'.sig') $signature
@@ -139,8 +239,15 @@ try {
             $checks.Add(@{Path=$destination;Bytes=$manifestBytes})
         }
     }
+    $offlineZip=$null
+    if($null -ne $offlineZipManifest){
+        $offlineSignature=$private.SignData($offlineZipManifest,$oid)
+        if(-not $public.VerifyData($offlineZipManifest,$oid,$offlineSignature)){throw 'Persisted release signature verification failed.'}
+        $offlineZip=New-OfflineSignedZip $zips[0].FullName $offlineZipManifest $offlineSignature $release
+    }
     foreach($check in $checks){
         if(-not $public.VerifyData($check.Bytes,$oid,[IO.File]::ReadAllBytes($check.Path))){throw 'Persisted release signature verification failed.'}
     }
     Write-Output 'SHA256SUMS.txt.sig and available package-manifest.json.sig files created and verified with the built-in public key.'
+    if($offlineZip){Write-Output ('Offline signed ZIP (embedded package-manifest.json.sig, not for online mirrors): '+$offlineZip)}
 }finally{if($private){$private.Dispose()};if($public){$public.Dispose()}}

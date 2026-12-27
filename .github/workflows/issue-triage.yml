@@ -131,6 +131,7 @@ jobs:
             triage:insufficient-evidence) color=FBCA04 ;;
             triage:new-vendor) color=5319E7 ;;
             triage:bug) color=D73A4A ;;
+            triage:supporter) color=C5DEF5 ;;
             *) exit 1 ;;
           esac
           # --force is idempotent when the label already exists. Retry once.

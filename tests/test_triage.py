@@ -256,6 +256,34 @@ class TriageTests(unittest.TestCase):
                               KNOWN, known_next=next_index)
         self.assertEqual(loose["label"], "triage:insufficient-evidence")
 
+    def test_private_supporter_claims_are_isolated_from_bug_triage(self):
+        claim_body = ("来自程序内反馈 · 版本 2.2.0\n\n**类型**：其他\n\n**登记暗号**：MF-4321\n\n"
+                      "> 为保护个人隐私，付款昵称、金额、时间与收款截图已转存至维护者私密核验区，不在公开页面展示。\n\n"
+                      "<!-- myfinder-claim-private:v1 claim=MF-4321 -->\n"
+                      "<!-- myfinder-reply:v1 sha256=" + "a" * 64 + " -->")
+        cases = (
+            ("marker", issue(claim_body, labels=("in-app-feedback",), title="[程序内反馈] 其他：[赞赏感谢码登记][MF-4321]")),
+            ("claim label", issue(in_app(category="其他", description="补差价"), labels=("in-app-feedback", "supporter:claim"))),
+            ("upgrade label", issue(in_app(category="界面或操作", description="升档"),
+                                    labels=("in-app-feedback", "supporter:upgrade", "triage:bug"))),
+        )
+        for name, item in cases:
+            with self.subTest(name=name):
+                result = triage.decide(item, KNOWN)
+                self.assertEqual(result["label"], "triage:supporter")
+                self.assertIsNone(result["reply"])
+                self.assertNotIn("triage:supporter", result["remove_labels"])
+        self.assertEqual(triage.decide(cases[2][1], KNOWN)["remove_labels"], ["triage:bug"])
+        # A plain "其他" report without the marker or labels still triages as a bug.
+        self.assertEqual(triage.decide(issue(in_app(category="其他", description="界面卡顿")), KNOWN)["label"], "triage:bug")
+
+    def test_triage_workflow_and_stale_close_know_the_supporter_label(self):
+        triage_yml = (ROOT / ".github/workflows/issue-triage.yml").read_text(encoding="utf-8")
+        self.assertIn("triage:supporter) color=", triage_yml)
+        stale = (ROOT / ".github/workflows/close-stale-needs-info.yml").read_text(encoding="utf-8")
+        self.assertIn('"triage:supporter"', stale)
+        self.assertIn('startswith("supporter:")', stale)
+
     def classify(self, body, label, **kwargs):
         result = triage.decide(issue(body, **kwargs), KNOWN)
         self.assertEqual(result["label"], "triage:" + label)

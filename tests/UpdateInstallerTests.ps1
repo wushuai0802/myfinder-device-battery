@@ -6,6 +6,7 @@ $updateCommon=Join-Path $project 'scripts\Update.Common.ps1'
 if(-not (Test-Path -LiteralPath $updateCommon)){throw 'FAIL signed update helper and stable-install rules are missing.'}
 . $updateCommon
 $script:realUpdateInstaller=${function:Invoke-DeviceBatteryUpdateInstaller}
+$script:realConfirmUpdatePackage=${function:Confirm-DeviceBatteryUpdatePackage}
 
 $script:passed=0
 function Assert([bool]$Value,[string]$Name){if(-not $Value){throw ('FAIL '+$Name)};$script:passed++}
@@ -143,11 +144,98 @@ function Test-ReleaseManifestSignatures {
         $authZeroRejected=$false
         try{& (Join-Path $scripts 'Sign-Release.ps1') -ReleaseDirectory $authZeroExeRelease -PrivateKeyPath $keyPath -AuthenticodeThumbprint '0123456789ABCDEF0123456789ABCDEF01234567'|Out-Null}catch{$authZeroRejected=($_.Exception.Message -like '*no executable files were found*')}
         Assert $authZeroRejected 'Authenticode rejects directories with zero matching executables'
+
+        # W0: post-ZIP Authenticode is allowed only with the matching unpacked package (ZIP gets rebuilt);
+        # a mismatched unpacked folder is refused before any EXE or ZIP is touched.
+        $authPostRelease=Join-Path $testRoot 'auth-post-zip';New-Item -ItemType Directory -Path $authPostRelease -Force|Out-Null
+        $authPostZip=Join-Path $authPostRelease 'myfinder-device-battery-v1.3.6-windows-x64.zip'
+        [IO.Compression.ZipFile]::CreateFromDirectory($candidate,$authPostZip)
+        $authPostHash=Get-DeviceBatteryFileHash $authPostZip
+        [IO.File]::WriteAllBytes((Join-Path $authPostRelease 'SHA256SUMS.txt'),([Text.Encoding]::UTF8.GetBytes($authPostHash.ToLowerInvariant()+'  myfinder-device-battery-v1.3.6-windows-x64.zip'+[Environment]::NewLine)))
+        $authPostUnpacked=Join-Path $authPostRelease 'myfinder-device-battery-v1.3.6'
+        Copy-Item -LiteralPath $candidate -Destination $authPostUnpacked -Recurse
+        $authPostMessage=$null
+        try{& (Join-Path $scripts 'Sign-Release.ps1') -ReleaseDirectory $authPostRelease -PrivateKeyPath $keyPath -AuthenticodeThumbprint 'C42A21953233D4068B4DC751FE9A26C6BBAC5618'|Out-Null}catch{$authPostMessage=$_.Exception.Message}
+        Assert ($null -ne $authPostMessage -and $authPostMessage -notlike '*before Package.ps1*' -and $authPostMessage -notlike '*does not match the release ZIP*') 'Authenticode with matching unpacked package is not refused by the pre-ZIP guard'
+        Assert ((Get-DeviceBatteryFileHash $authPostZip) -ceq $authPostHash) 'failed post-ZIP Authenticode leaves the ZIP untouched'
+        $authPostManifest=Join-Path $authPostUnpacked 'package-manifest.json'
+        [IO.File]::AppendAllText($authPostManifest,' ')
+        $authMismatch=$false
+        try{& (Join-Path $scripts 'Sign-Release.ps1') -ReleaseDirectory $authPostRelease -PrivateKeyPath $keyPath -AuthenticodeThumbprint 'C42A21953233D4068B4DC751FE9A26C6BBAC5618'|Out-Null}catch{$authMismatch=($_.Exception.Message -like '*does not match the release ZIP*')}
+        Assert $authMismatch 'post-ZIP Authenticode refuses an unpacked package that differs from the ZIP'
+        $signText=[IO.File]::ReadAllText((Join-Path $project 'scripts\Sign-Release.ps1'))
+        Assert ($signText.Contains('$launcherName,''AtkMouseBattery.exe''') -and $signText.Contains('Get-DeviceBatteryLauncherName')) 'Authenticode targets include the root brand launcher'
+
+        # W0: -CreateOfflineSignedZip writes a separate ZIP with an embedded signature; the online ZIP stays clean.
+        $offlineRelease=Join-Path $testRoot 'offline-signed-zip';New-Item -ItemType Directory -Path $offlineRelease -Force|Out-Null
+        $onlineZip=Join-Path $offlineRelease 'myfinder-device-battery-v1.3.6-windows-x64.zip'
+        [IO.Compression.ZipFile]::CreateFromDirectory($candidate,$onlineZip)
+        $onlineHash=Get-DeviceBatteryFileHash $onlineZip
+        $offlineSums=[Text.Encoding]::UTF8.GetBytes($onlineHash.ToLowerInvariant()+'  myfinder-device-battery-v1.3.6-windows-x64.zip'+[Environment]::NewLine)
+        [IO.File]::WriteAllBytes((Join-Path $offlineRelease 'SHA256SUMS.txt'),$offlineSums)
+        & (Join-Path $scripts 'Sign-Release.ps1') -ReleaseDirectory $offlineRelease -PrivateKeyPath $keyPath -CreateOfflineSignedZip|Out-Null
+        Assert ((Get-DeviceBatteryFileHash $onlineZip) -ceq $onlineHash) 'offline ZIP option leaves the online ZIP byte-identical'
+        Assert ($key.VerifyData([IO.File]::ReadAllBytes((Join-Path $offlineRelease 'SHA256SUMS.txt')),$oid,[IO.File]::ReadAllBytes((Join-Path $offlineRelease 'SHA256SUMS.txt.sig')))) 'offline ZIP option keeps online checksums signed'
+        $onlineArchive=[IO.Compression.ZipFile]::OpenRead($onlineZip)
+        try{$onlineEntryCount=$onlineArchive.Entries.Count;Assert (@($onlineArchive.Entries|Where-Object {$_.FullName -ieq 'package-manifest.json.sig'}).Count -eq 0) 'online ZIP carries no embedded manifest signature'}finally{$onlineArchive.Dispose()}
+        $offlineZip=Join-Path $offlineRelease 'offline-signed\myfinder-device-battery-v1.3.6-windows-x64.zip'
+        Assert (Test-Path -LiteralPath $offlineZip -PathType Leaf) 'offline signed ZIP is written to a separate folder'
+        $offlineArchive=[IO.Compression.ZipFile]::OpenRead($offlineZip)
+        try{
+            $readEntry={param($archive,$name)$e=@($archive.Entries|Where-Object {$_.FullName -ieq $name});if($e.Count -ne 1){return $null};$s=$e[0].Open();$m=New-Object IO.MemoryStream;try{$s.CopyTo($m);return ,$m.ToArray()}finally{$s.Dispose();$m.Dispose()}}
+            $embeddedManifest=& $readEntry $offlineArchive 'package-manifest.json'
+            $embeddedSig=& $readEntry $offlineArchive 'package-manifest.json.sig'
+            Assert ($null -ne $embeddedSig -and $key.VerifyData($embeddedManifest,$oid,$embeddedSig)) 'offline ZIP embeds a verifying package-manifest.json.sig'
+            Assert ($offlineArchive.Entries.Count -eq ($onlineEntryCount+1)) 'offline ZIP adds only the signature entry'
+        }finally{$offlineArchive.Dispose()}
+        $offlineNoZip=Join-Path $testRoot 'offline-no-zip';New-Item -ItemType Directory -Path $offlineNoZip -Force|Out-Null
+        [IO.File]::WriteAllBytes((Join-Path $offlineNoZip 'SHA256SUMS.txt'),$offlineSums)
+        $offlineRejected=$false
+        try{& (Join-Path $scripts 'Sign-Release.ps1') -ReleaseDirectory $offlineNoZip -PrivateKeyPath $keyPath -CreateOfflineSignedZip|Out-Null}catch{$offlineRejected=($_.Exception.Message -like '*exactly one online release ZIP*')}
+        Assert $offlineRejected 'offline ZIP option requires one online ZIP'
     }finally{
         $key.Dispose()
         if(Test-Path -LiteralPath $keyPath){Remove-Item -LiteralPath $keyPath -Force}
     }
 }
+function Test-PackageVerificationRouting {
+    # W0: an unpacked local folder hand-off has no ZIP; it must be re-verified with
+    # --verify-unpacked-package on the staged folder, never --verify-local-zip on a missing ZIP.
+    $root=Join-Path $fixture ('route-'+[Guid]::NewGuid().ToString('N'))
+    $ver='9.8.7'
+    $zipName='myfinder-device-battery-v'+$ver+'-windows-x64.zip'
+    try {
+        $w1=Join-Path $root 'online';New-Item -ItemType Directory -Force $w1|Out-Null
+        foreach($n in @($zipName,'SHA256SUMS.txt','SHA256SUMS.txt.sig')){[IO.File]::WriteAllText((Join-Path $w1 $n),'x')}
+        $p1=Get-DeviceBatteryPackageVerification $w1 $ver
+        Assert ($p1.Kind -eq 'update-package' -and $p1.Arguments[0] -eq '--verify-update-package' -and $p1.Package -eq (Join-Path $w1 'verified')) 'online/checksum ZIP routes to --verify-update-package'
+
+        $w2=Join-Path $root 'localzip';New-Item -ItemType Directory -Force $w2|Out-Null
+        foreach($n in @($zipName,'package-manifest.json.sig')){[IO.File]::WriteAllText((Join-Path $w2 $n),'x')}
+        $p2=Get-DeviceBatteryPackageVerification $w2 $ver
+        Assert ($p2.Kind -eq 'local-zip' -and $p2.Arguments[0] -eq '--verify-local-zip' -and $p2.Arguments[1] -eq (Join-Path $w2 $zipName) -and $p2.Arguments.Count -eq 5) 'manifest-signed local ZIP routes to --verify-local-zip'
+
+        $w3=Join-Path $root 'unpacked';New-Item -ItemType Directory -Force (Join-Path $w3 'package')|Out-Null
+        [IO.File]::WriteAllText((Join-Path $w3 'package-manifest.json.sig'),'x')
+        $p3=Get-DeviceBatteryPackageVerification $w3 $ver
+        Assert ($p3.Kind -eq 'unpacked' -and $p3.Arguments[0] -eq '--verify-unpacked-package' -and $p3.Arguments[1] -eq (Join-Path $w3 'package') -and $p3.Arguments[2] -eq $ver -and $p3.Arguments.Count -eq 4) 'unpacked folder routes to --verify-unpacked-package (3/4-arg CLI contract)'
+        Assert ($p3.Package -eq (Join-Path $w3 'package')) 'unpacked folder is installed from the verified staged package in place'
+
+        $w4=Join-Path $root 'unpacked-missing';New-Item -ItemType Directory -Force $w4|Out-Null
+        [IO.File]::WriteAllText((Join-Path $w4 'package-manifest.json.sig'),'x')
+        $threw=$false;try{Get-DeviceBatteryPackageVerification $w4 $ver|Out-Null}catch{$threw=$true}
+        Assert $threw 'unpacked hand-off without a staged package fails closed'
+
+        $fake=Join-Path $root 'fake-verifier.cmd'
+        [IO.File]::WriteAllText($fake,"@echo off`r`necho %*> `"%~dp0args.txt`"`r`nexit /b 0`r`n")
+        $pkg=& $script:realConfirmUpdatePackage $fake $w3 $ver
+        $seen=[IO.File]::ReadAllText((Join-Path $root 'args.txt'))
+        Assert ($pkg -eq (Join-Path $w3 'package') -and $seen -match '^"?--verify-unpacked-package"? ') 'Confirm-DeviceBatteryUpdatePackage invokes --verify-unpacked-package for unpacked hand-offs'
+    } finally {
+        if(Test-Path -LiteralPath $root){Remove-Item -LiteralPath $root -Recurse -Force}
+    }
+}
+
 function Test-ModuleIndependentHashes {
     Assert ([bool](Get-Command Get-DeviceBatteryFileHash -ErrorAction SilentlyContinue)) 'shared module-independent SHA256 function exists'
     foreach($name in @('empty.txt','ordinary.txt',(([string][char]0x4e2d)+[char]0x6587+'.txt'),'hash with spaces.txt')) {
@@ -742,6 +830,7 @@ function Install-DeviceBattery {
     $regressionFailures=@()
     foreach($regression in @(
         {Test-ModuleIndependentHashes},
+        {Test-PackageVerificationRouting},
         {Test-IsolatedHelperEnvironment},
         {Test-IsolatedHelperEnvironment -ValidationFailure},
         {Test-RecoveryRestart 'hash'},

@@ -315,99 +315,25 @@ namespace AtkBattery {
     }
     internal static class UpdateNetwork {
         static readonly HashSet<string> DownloadHosts=new HashSet<string>(StringComparer.OrdinalIgnoreCase){"github.com","objects.githubusercontent.com","release-assets.githubusercontent.com"};
-        static readonly object ghProxyGate=new object();
-        static string[] dynamicGhProxyPrefixes=new string[0];
-        internal static void RegisterDynamicGhProxies(string[] proxies){
-            if(proxies==null||proxies.Length==0)return;
-            lock(ghProxyGate){
-                var list=new List<string>();
-                var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                for(int i=0;i<proxies.Length&&list.Count<UpdateTrust.MaxGhProxies;i++){
-                    string clean=UpdateTrust.NormalizeGhProxyPrefix(proxies[i]);
-                    if(!String.IsNullOrEmpty(clean)&&seen.Add(clean))list.Add(clean);
-                }
-                dynamicGhProxyPrefixes=list.ToArray();
-            }
-        }
-        internal static void ResetDynamicGhProxiesForTests(){
-            lock(ghProxyGate){dynamicGhProxyPrefixes=new string[0];}
-        }
-        static string[] GetAllowedGhProxyPrefixes(){
-            var list=new List<string>();
-            var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            for(int i=0;i<UpdateTrust.DefaultGhProxyPrefixes.Length;i++){
-                string p=UpdateTrust.DefaultGhProxyPrefixes[i];
-                if(seen.Add(p))list.Add(p);
-            }
-            lock(ghProxyGate){
-                for(int i=0;i<dynamicGhProxyPrefixes.Length;i++){
-                    string p=dynamicGhProxyPrefixes[i];
-                    if(seen.Add(p))list.Add(p);
-                }
-            }
-            return list.ToArray();
-        }
-        internal static bool IsAllowedGhProxyAssetUri(Uri uri,bool redirect){
-            if(redirect||uri==null||!uri.IsAbsoluteUri||uri.Scheme!=Uri.UriSchemeHttps||uri.Port!=443||uri.UserInfo.Length!=0||uri.Fragment.Length!=0||uri.Query.Length!=0)return false;
-            string absolute=uri.AbsoluteUri;
-            if(absolute.IndexOf("..",StringComparison.Ordinal)>=0||absolute.IndexOf('\\')>=0||absolute.IndexOf('%')>=0)return false;
-            string[] prefixes=GetAllowedGhProxyPrefixes();
-            string matchedPrefix=null;
-            for(int i=0;i<prefixes.Length;i++){
-                if(absolute.StartsWith(prefixes[i],StringComparison.OrdinalIgnoreCase)){matchedPrefix=prefixes[i];break;}
-            }
-            if(matchedPrefix==null)return false;
-            string target=absolute.Substring(matchedPrefix.Length);
-            string expectedBase=UpdateTrust.Repository+"/releases/download/v";
-            if(!target.StartsWith(expectedBase,StringComparison.Ordinal))return false;
-            string rest=target.Substring(expectedBase.Length);
-            int slash=rest.IndexOf('/');
-            if(slash<=0||slash==rest.Length-1||rest.IndexOf('/',slash+1)>=0)return false;
-            string version=rest.Substring(0,slash);
-            string fileName=rest.Substring(slash+1);
-            UpdateVersion parsed;
-            if(!UpdateVersion.TryParse(version,out parsed)||!String.Equals(parsed.ToString(),version,StringComparison.Ordinal))return false;
-            return String.Equals(fileName,UpdateTrust.ZipName(version),StringComparison.Ordinal)
-                ||String.Equals(fileName,"SHA256SUMS.txt",StringComparison.Ordinal)
-                ||String.Equals(fileName,"SHA256SUMS.txt.sig",StringComparison.Ordinal);
-        }
-        internal static UpdateOriginRoute[] BuildCandidateOrigins(string version,string zipName,string[] customGhProxies,bool includeThirdPartyProxies,bool includeSponsorOrigins){
+        // Zero-GitHub-assets policy: the WP-14 probe/chunk engine only ever talks to our own
+        // authenticated Cloudflare origins (cf-main = Worker + R2, cf-pages = Pages -> same Worker).
+        // GitHub Releases and public gh-proxy mirrors are never candidates, even if a signed
+        // manifest still lists gh_proxies for older clients.
+        internal static UpdateOriginRoute[] BuildCandidateOrigins(string version,string zipName,bool includeSponsorOrigins){
             var routes=new List<UpdateOriginRoute>();
-            if(includeSponsorOrigins){
-                routes.Add(new UpdateOriginRoute(
-                    "cf-main",
-                    new Uri(UpdateTrust.SponsorAssetUrl(version,zipName)),
-                    new Uri(UpdateTrust.SponsorAssetUrl(version,"SHA256SUMS.txt")),
-                    new Uri(UpdateTrust.SponsorAssetUrl(version,"SHA256SUMS.txt.sig")),
-                    true,false));
-                routes.Add(new UpdateOriginRoute(
-                    "cf-pages",
-                    new Uri(UpdateTrust.SponsorAssetPagesUrl(version,zipName)),
-                    new Uri(UpdateTrust.SponsorAssetPagesUrl(version,"SHA256SUMS.txt")),
-                    new Uri(UpdateTrust.SponsorAssetPagesUrl(version,"SHA256SUMS.txt.sig")),
-                    true,false));
-            }
+            if(!includeSponsorOrigins)return routes.ToArray();
             routes.Add(new UpdateOriginRoute(
-                "gh-direct",
-                new Uri(UpdateTrust.GitHubAssetUrl(version,zipName)),
-                new Uri(UpdateTrust.GitHubAssetUrl(version,"SHA256SUMS.txt")),
-                new Uri(UpdateTrust.GitHubAssetUrl(version,"SHA256SUMS.txt.sig")),
-                false,false));
-            if(includeThirdPartyProxies){
-                string[] src=(customGhProxies!=null&&customGhProxies.Length>0)?customGhProxies:UpdateTrust.DefaultGhProxyPrefixes;
-                var seen=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                for(int i=0;i<src.Length&&routes.Count<12;i++){
-                    string clean=UpdateTrust.NormalizeGhProxyPrefix(src[i]);
-                    if(String.IsNullOrEmpty(clean)||!seen.Add(clean))continue;
-                    string host=new Uri(clean).IdnHost;
-                    routes.Add(new UpdateOriginRoute(
-                        "ghp-"+host,
-                        new Uri(UpdateTrust.GhProxyAssetUrl(clean,version,zipName)),
-                        new Uri(UpdateTrust.GhProxyAssetUrl(clean,version,"SHA256SUMS.txt")),
-                        new Uri(UpdateTrust.GhProxyAssetUrl(clean,version,"SHA256SUMS.txt.sig")),
-                        false,true));
-                }
-            }
+                "cf-main",
+                new Uri(UpdateTrust.SponsorAssetUrl(version,zipName)),
+                new Uri(UpdateTrust.SponsorAssetUrl(version,"SHA256SUMS.txt")),
+                new Uri(UpdateTrust.SponsorAssetUrl(version,"SHA256SUMS.txt.sig")),
+                true,false));
+            routes.Add(new UpdateOriginRoute(
+                "cf-pages",
+                new Uri(UpdateTrust.SponsorAssetPagesUrl(version,zipName)),
+                new Uri(UpdateTrust.SponsorAssetPagesUrl(version,"SHA256SUMS.txt")),
+                new Uri(UpdateTrust.SponsorAssetPagesUrl(version,"SHA256SUMS.txt.sig")),
+                true,false));
             return routes.ToArray();
         }
         static bool IsAllowedManifestEndpoint(Uri uri,bool redirect){
@@ -440,7 +366,7 @@ namespace AtkBattery {
                 ||String.Equals(fileName,"SHA256SUMS.txt.sig",StringComparison.Ordinal);
         }
         internal static void ValidateUri(Uri uri,bool redirect){
-            if(uri==null||!uri.IsAbsoluteUri||uri.Scheme!=Uri.UriSchemeHttps||uri.Port!=443||uri.UserInfo.Length!=0||uri.Fragment.Length!=0||!(DownloadHosts.Contains(uri.IdnHost)||(!redirect&&uri.AbsoluteUri.StartsWith(UpdateTrust.ApiUrl,StringComparison.Ordinal)&&uri.Host=="api.github.com")||IsAllowedManifestEndpoint(uri,redirect)||IsAllowedSponsorEndpoint(uri,redirect)||IsAllowedGhProxyAssetUri(uri,redirect)))throw new InvalidDataException("Update URL or redirect is not allowed.");
+            if(uri==null||!uri.IsAbsoluteUri||uri.Scheme!=Uri.UriSchemeHttps||uri.Port!=443||uri.UserInfo.Length!=0||uri.Fragment.Length!=0||!(DownloadHosts.Contains(uri.IdnHost)||(!redirect&&uri.AbsoluteUri.StartsWith(UpdateTrust.ApiUrl,StringComparison.Ordinal)&&uri.Host=="api.github.com")||IsAllowedManifestEndpoint(uri,redirect)||IsAllowedSponsorEndpoint(uri,redirect)))throw new InvalidDataException("Update URL or redirect is not allowed.");
         }
         internal static byte[] Fetch(IUpdateTransport transport,Uri uri,long limit,CancellationToken token,Action<long,long> progress,Func<TimeSpan> clock=null,string supporterToken=null){bool unusedNotModified;string unusedEtag;using(var output=new MemoryStream()){Transfer(transport,uri,output,limit,token,progress,false,clock,null,false,supporterToken,out unusedNotModified,out unusedEtag);return output.ToArray();}}
         internal static byte[] FetchConditional(IUpdateTransport transport,Uri uri,long limit,string ifNoneMatch,CancellationToken token,out bool notModified,out string etag,Func<TimeSpan> clock=null){using(var output=new MemoryStream()){Transfer(transport,uri,output,limit,token,null,false,clock,ifNoneMatch,true,null,out notModified,out etag);return notModified?null:output.ToArray();}}
@@ -1737,10 +1663,11 @@ namespace AtkBattery {
         [DataMember(EmitDefaultValue=false)] public string WebCatalogEndpoint;
         [DataMember(EmitDefaultValue=false)] public long ManifestSeq;
         [DataMember(EmitDefaultValue=false)] public string ManifestETag;
+        [DataMember(EmitDefaultValue=false)] public DateTime ManifestExpiresUtc;
         [DataMember(EmitDefaultValue=false)] public CloudMirrorLink[] CloudMirrors;
         [DataMember(EmitDefaultValue=false)] public string CloudNotice;
         [DataMember(EmitDefaultValue=false)] public string[] GhProxies;
-        [OnDeserializing] void Defaults(StreamingContext context){LastCheckUtc=NotBeforeUtc=CatalogNotBeforeUtc=AssetNotBeforeUtc=ApiNotBeforeUtc=DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);CatalogFailureCount=AssetFailureCount=0;ManifestSeq=0;CatalogBackoffSource=AssetBackoffSource=CatalogETag=CatalogEndpoint=WebCatalogETag=WebCatalogEndpoint=ManifestETag=CloudNotice=null;CloudMirrors=null;GhProxies=null;}
+        [OnDeserializing] void Defaults(StreamingContext context){LastCheckUtc=NotBeforeUtc=CatalogNotBeforeUtc=AssetNotBeforeUtc=ApiNotBeforeUtc=DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);CatalogFailureCount=AssetFailureCount=0;ManifestSeq=0;CatalogBackoffSource=AssetBackoffSource=CatalogETag=CatalogEndpoint=WebCatalogETag=WebCatalogEndpoint=ManifestETag=CloudNotice=null;CloudMirrors=null;GhProxies=null;ManifestExpiresUtc=DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc);}
     }
     internal static class UpdateSchedule {
         internal static readonly TimeSpan NormalInterval=TimeSpan.FromHours(6);
@@ -1787,6 +1714,18 @@ namespace AtkBattery {
             }
             return UpdateTrust.DefaultGhProxyPrefixes;
         }}}
+        internal static DateTime ParseManifestExpiry(string value){
+            DateTime parsed;
+            if(String.IsNullOrWhiteSpace(value)||!DateTime.TryParse(value.Trim(),CultureInfo.InvariantCulture,DateTimeStyles.AdjustToUniversal|DateTimeStyles.AssumeUniversal,out parsed))
+                throw new InvalidDataException("Invalid timestamp for expires_at_utc.");
+            return DateTime.SpecifyKind(parsed,DateTimeKind.Utc);
+        }
+        // A 304 only proves the bytes are unchanged; the cached manifest's own validity window
+        // must still be enforced, otherwise an expired manifest would be trusted indefinitely.
+        bool CachedManifestStillValid(DateTime now){
+            DateTime expires=Utc(state.ManifestExpiresUtc);
+            return expires>DateTime.SpecifyKind(DateTime.MinValue,DateTimeKind.Utc)&&expires>Utc(now);
+        }
         static bool IsBidiControl(char c){
             return c=='\u061C'||c=='\u200E'||c=='\u200F'||(c>='\u202A'&&c<='\u202E')||(c>='\u2066'&&c<='\u2069');
         }
@@ -2039,7 +1978,10 @@ namespace AtkBattery {
                 UpdateManifestV2 manifest=null;
                 string nextETag=null;
                 bool notModified=false;
+                DateTime checkNow=UtcNowOverride??now;
+                for(int pass=0;pass<2;pass++){
                 Exception lastFailoverEx=null;
+                manifest=null;notModified=false;nextETag=null;
                 for(int ep=0;ep<endpoints.Length;ep++){
                     try{
                         string epETag=ep==0?priorETag:null;
@@ -2063,6 +2005,20 @@ namespace AtkBattery {
                 }
                 if(lastFailoverEx!=null)throw lastFailoverEx;
                 if(notModified){
+                    bool cachedValid;
+                    lock(gate)cachedValid=CachedManifestStillValid(checkNow);
+                    if(!cachedValid&&pass==0){
+                        // Expired (or pre-upgrade state without an expiry): drop the ETag and refetch in full.
+                        SafeDiagnostic.Transition("updates","manifest_304_expired_refetch");
+                        lock(gate){state.ManifestETag=null;}
+                        priorETag=null;
+                        continue;
+                    }
+                    if(!cachedValid)throw new InvalidDataException("Cached update manifest has expired.");
+                }
+                break;
+                }
+                if(notModified){
                     lock(gate){
                         if(UpdateHttp.IsSafeETag(nextETag))state.ManifestETag=nextETag.Trim();
                         Clear(UpdateBackoffScope.Catalog);
@@ -2079,23 +2035,24 @@ namespace AtkBattery {
                 }
                 string cleanNotice=SanitizeCloudNotice(manifest.Notice);
                 string[] validGhProxies=UpdateManifestV2Validator.ValidateGhProxies(manifest.GhProxies);
-                if(validGhProxies.Length>0)UpdateNetwork.RegisterDynamicGhProxies(validGhProxies);
+                DateTime manifestExpiresUtc=ParseManifestExpiry(manifest.ExpiresAtUtc);
                 lock(gate){
                     if(candidate!=null&&String.Equals(candidate.Version,state.SkippedVersion,StringComparison.Ordinal)){
                         candidate=UpdateCatalog.Select(releases,current,state.SkippedVersion,betas);
                     }
                     var prevRelease=state.AvailableRelease;long prevSeq=state.ManifestSeq;string prevETag=state.ManifestETag;
-                    var prevMirrors=state.CloudMirrors;string prevNotice=state.CloudNotice;var prevGhProxies=state.GhProxies;
+                    var prevMirrors=state.CloudMirrors;string prevNotice=state.CloudNotice;var prevGhProxies=state.GhProxies;var prevExpires=state.ManifestExpiresUtc;
                     state.AvailableRelease=candidate;
                     state.ManifestSeq=Math.Max(state.ManifestSeq,manifest.Seq);
                     state.ManifestETag=UpdateHttp.IsSafeETag(nextETag)?nextETag.Trim():null;
+                    state.ManifestExpiresUtc=manifestExpiresUtc;
                     if(globalMirrors!=null&&globalMirrors.Length>0)state.CloudMirrors=globalMirrors;
                     state.CloudNotice=cleanNotice;
                     state.GhProxies=validGhProxies.Length>0?validGhProxies:null;
                     Clear(UpdateBackoffScope.Catalog);
                     try{Save();}catch{
                         state.AvailableRelease=prevRelease;state.ManifestSeq=prevSeq;state.ManifestETag=prevETag;
-                        state.CloudMirrors=prevMirrors;state.CloudNotice=prevNotice;state.GhProxies=prevGhProxies;
+                        state.CloudMirrors=prevMirrors;state.CloudNotice=prevNotice;state.GhProxies=prevGhProxies;state.ManifestExpiresUtc=prevExpires;
                         throw;
                     }
                 }
@@ -2656,6 +2613,7 @@ namespace AtkBattery {
         internal int TransientRetryDelayMs = 1200;
         internal UpdateWatchdogPolicy WatchdogPolicy;
         internal bool? EnableMultiOrigin;
+        // Legacy wiring from UpdateUi; ignored by the download engine (zero-GitHub-assets policy).
         internal string[] GhProxies;
         internal Action<UpdateTransferTelemetry> TelemetryProgress;
         internal Action<string> StatusNotice;
@@ -2860,13 +2818,9 @@ namespace AtkBattery {
             bool useMultiOrigin=EnableMultiOrigin??(transport is UpdateHttp);
             try {
                 byte[] sums=null;byte[] sig=null;UpdateOriginRoute[] rankedRoutes=null;
-                string[] activeProxies=release.GhProxies!=null&&release.GhProxies.Length>0?release.GhProxies:GhProxies;
-                if(activeProxies!=null&&activeProxies.Length>0){
-                    activeProxies=UpdateManifestV2Validator.ValidateGhProxies(activeProxies);
-                    UpdateNetwork.RegisterDynamicGhProxies(activeProxies);
-                }
-                if(useMultiOrigin){
-                    var candidates=UpdateNetwork.BuildCandidateOrigins(version,name,activeProxies,true,release.SponsorDirectAvailable);
+                // gh_proxies (release.GhProxies / GhProxies) are intentionally ignored for downloads.
+                var candidates=useMultiOrigin?UpdateNetwork.BuildCandidateOrigins(version,name,release.SponsorDirectAvailable):new UpdateOriginRoute[0];
+                if(candidates.Length>0){
                     var probe=UpdateMultiOriginProber.Probe(transport,candidates,name,key,activeSupporterToken,assets[name].Size,WatchdogPolicy,token);
                     if(probe!=null){
                         sums=probe.SumsBytes;sig=probe.SigBytes;rankedRoutes=probe.RankedRoutes;
@@ -2891,7 +2845,7 @@ namespace AtkBattery {
                     UpdatePackageVerifier.VerifyAndExtract(zip,sums,sig,key,package,version,token);
                 }catch(InvalidDataException verifyEx){
                     // Guard against rare corrupted resumed bytes or poisoned third-party proxy chunks:
-                    // wipe .part and retry strictly from trusted (own CF dual-origin + official GitHub) sources only.
+                    // wipe .part and retry strictly from trusted (own CF dual-origin) sources only.
                     UpdateNetwork.DeletePartFiles(partPath,metaPath);
                     if(StatusNotice!=null)StatusNotice("分片校验未通过，正在切回官方可信源重新完整下载…");
                     SafeDiagnostic.Transition("updates","part_verify_reset:"+verifyEx.Message);
