@@ -41,6 +41,75 @@ VERTICAL_CS_MODULES = frozenset({
     "Shared",
 })
 
+# CI ratchet (2026-12-27, v2.3.0-rc3): every background `_PollFloor` channel (write-capable provider
+# whose poll lane has no reviewed frame allowlist), frozen exactly. Removing an entry (a reviewed
+# allowlist landed) is allowed and should shrink this map; adding a provider or a channel fails CI.
+# Regenerate the current register with: python -B tools/check_code_hygiene.py --list-poll-floor
+# Baseline: 59 policies / 62 channels. TIER_2 explicit-control lanes are never floor channels.
+FROZEN_POLL_FLOOR_DEBT: dict[str, tuple[str, ...]] = {
+    "ajazz_aj179_nlp": ('output',),
+    "ajazz_ak980": ('output',),
+    "am_infinity": ('feature',),
+    "am_infinity_97": ('output',),
+    "astro": ('output',),
+    "asus_azoth": ('output',),
+    "asus_headset": ('output',),
+    "atk_headset": ('output',),
+    "atk_hechi": ('output',),
+    "atk_hfd_keyboard": ('output',),
+    "audeze": ('output',),
+    "aula_keyboard": ('output',),
+    "aula_mouse": ('output',),
+    "barracuda": ('output',),
+    "barracuda_x": ('output',),
+    "betop": ('output',),
+    "cherry": ('output',),
+    "cherry_mw5500": ('feature',),
+    "dareu": ('feature',),
+    "darkrim_headset": ('output',),
+    "darmoshark_m3": ('feature',),
+    "delux": ('output',),
+    "edifier_audio": ('output',),
+    "eweadn": ('output',),
+    "eweadn_s9pro": ('feature',),
+    "eweadn_x87": ('output',),
+    "g3m": ('output',),
+    "gamesir": ('output',),
+    "hyperx": ('output',),
+    "hyperx_alpha2": ('output',),
+    "hyperx_cloud3": ('output', 'feature'),
+    "hyperx_cloud3s": ('output',),
+    "hyperx_cloud_flight": ('output',),
+    "hyperx_stinger_core": ('feature',),
+    "ikf_headset": ('output',),
+    "keychron": ('output', 'feature'),
+    "lofree": ('output',),
+    "logitech_centurion": ('output',),
+    "lunafury": ('feature',),
+    "mchose_by_keyboard": ('output',),
+    "mchose_g3v2": ('output',),
+    "mchose_glw_keyboard": ('output',),
+    "mchose_headset": ('output', 'feature'),
+    "mchose_k99v3": ('output',),
+    "mchose_qhw_keyboard": ('output',),
+    "mchose_v9pro2": ('output',),
+    "moondrop": ('output',),
+    "nzxt": ('output',),
+    "pmo_keyboard": ('output',),
+    "sony_inzone": ('output',),
+    "vgn_beiying": ('output',),
+    "vgn_dragonfly3": ('output',),
+    "vgn_kc2": ('output',),
+    "vgn_keyboard": ('output',),
+    "vgn_keyboard_wired": ('output',),
+    "vgn_ry_ms": ('feature',),
+    "vgn_v4_keyboard": ('output',),
+    "xiaomi_mouse": ('output',),
+    "zhuaudio": ('output',),
+}
+FROZEN_POLL_FLOOR_POLICIES = 59
+FROZEN_POLL_FLOOR_CHANNELS = 62
+
 # Non-HID writer modules and delegated helper sub-modules registered under another capability key.
 NON_HID_WRITERS = frozenset({"atk_n9_serial"})
 HELPER_MODULE_STEMS = frozenset({
@@ -700,7 +769,54 @@ def check_ui_cjk_literals(errors: list[str]) -> int:
     return count
 
 
+def load_poll_floor_register() -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """Import engine/hid_guard.py read-only (no bytecode written) and return its gap register."""
+    engine_dir = str(ROOT / "engine")
+    added = engine_dir not in sys.path
+    if added:
+        sys.path.insert(0, engine_dir)
+    previous = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        import hid_guard  # noqa: PLC0415 - engine path is only valid here
+        return tuple(hid_guard.poll_floor_gap_register())
+    finally:
+        sys.dont_write_bytecode = previous
+        if added:
+            sys.path.remove(engine_dir)
+
+
+def check_poll_floor_ratchet(errors: list[str]) -> tuple[int, int]:
+    """Gate 5: no new `_PollFloor` gap (provider or channel) beyond FROZEN_POLL_FLOOR_DEBT."""
+    frozen_channels = sum(len(c) for c in FROZEN_POLL_FLOOR_DEBT.values())
+    if len(FROZEN_POLL_FLOOR_DEBT) > FROZEN_POLL_FLOOR_POLICIES or frozen_channels > FROZEN_POLL_FLOOR_CHANNELS:
+        errors.append("FROZEN_POLL_FLOOR_DEBT grew beyond its frozen 59/62 baseline; the ratchet only moves down")
+    try:
+        register = load_poll_floor_register()
+    except Exception as exc:  # report import failures as a gate failure, never silently
+        errors.append(f"poll floor ratchet: engine/hid_guard.py import failed ({type(exc).__name__})")
+        return 0, 0
+    for name, channels in register:
+        allowed = FROZEN_POLL_FLOOR_DEBT.get(name)
+        if allowed is None:
+            errors.append(
+                f"poll floor ratchet: new floor-only provider '{name}' ({'+'.join(channels)}); "
+                "add a reviewed _POLL_CHECKS / capability allowlist instead of relying on _PollFloor"
+            )
+            continue
+        extra = [c for c in channels if c not in allowed]
+        if extra:
+            errors.append(f"poll floor ratchet: '{name}' gained floor-only channel(s) {'+'.join(extra)}")
+    return len(register), sum(len(c) for _, c in register)
+
+
 def main() -> int:
+    if "--list-poll-floor" in sys.argv[1:]:
+        for name, channels in load_poll_floor_register():
+            print(f"{name}\t{'+'.join(channels)}")
+        register = load_poll_floor_register()
+        print(f"total\tpolicies={len(register)} channels={sum(len(c) for _, c in register)}")
+        return 0
     if "--list-cjk" in sys.argv[1:]:
         for rel_name, lineno, value in collect_ui_cjk_literals():
             print(f"{rel_name}:{lineno}: {value}")
@@ -716,6 +832,7 @@ def main() -> int:
     brand_tokens, brand_aliases = check_card_matcher_brand_floor(errors)
     lang_keys = check_localization_parity(errors)
     ui_cjk = check_ui_cjk_literals(errors)
+    floor_policies, floor_channels = check_poll_floor_ratchet(errors)
     if errors:
         for item in errors:
             print(f"HYGIENE FAIL: {item}", file=sys.stderr)
@@ -727,7 +844,9 @@ def main() -> int:
         f"third_party_notices={notices_ok}/{len(REQUIRED_THIRD_PARTY_ATTRIBUTIONS)}, "
         f"catalog_readers={catalog_readers}, docs_version={version}, builtin_skins={skins}, "
         f"card_brands={brand_tokens}/{MIN_CARD_MATCHER_BRAND_TOKENS}+aliases={brand_aliases}/{MIN_CARD_MATCHER_BRAND_ALIASES}, "
-        f"lang_keys={lang_keys}, ui_cjk_literals={ui_cjk}/{MAX_UI_CJK_LITERALS}, cs_modules={module_count}"
+        f"lang_keys={lang_keys}, ui_cjk_literals={ui_cjk}/{MAX_UI_CJK_LITERALS}, cs_modules={module_count}, "
+        f"poll_floor_debt={floor_policies}/{FROZEN_POLL_FLOOR_POLICIES} policies "
+        f"{floor_channels}/{FROZEN_POLL_FLOOR_CHANNELS} channels"
     )
     return 0
 

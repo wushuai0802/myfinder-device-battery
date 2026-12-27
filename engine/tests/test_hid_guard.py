@@ -846,7 +846,7 @@ class PollFloorTests(unittest.TestCase):
             self.assertEqual(dev.write(query), 64)
         sweep = [bytes((0xAA, i & 0xFF, i >> 8)) + bytes(61) for i in range(HG.POLL_FLOOR_MAX_DISTINCT_FRAMES)]
         with self.assertRaises(HG.HidWriteBlockedError):
-            for frame in sweep:                   # 1 + 40 distinct frames exceeds the floor
+            for frame in sweep:                   # 1 + cap distinct frames exceeds the floor
                 dev.write(frame)
         with self.assertRaises(HG.HidWriteBlockedError):
             dev.write(bytes(HG.POLL_FLOOR_MAX_FRAME_BYTES + 1))

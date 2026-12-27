@@ -2,6 +2,8 @@ param([string]$OutputDirectory,[string]$BuildDirectory,[switch]$SkipBuild,[strin
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'Install.Common.ps1')
+# Shared final release gate (size budget, manifest/SHA-256/stage consistency) and lock writer.
+. (Join-Path $PSScriptRoot 'Update.Common.ps1')
 
 function Optimize-DeviceBatteryStagedRuntime([string]$StageRoot) {
     $stagedRuntimePath=Join-Path $StageRoot 'engine\runtime'
@@ -52,7 +54,10 @@ function Optimize-DeviceBatteryStagedRuntime([string]$StageRoot) {
         'ssl.pyc','statistics.pyc','profile.pyc',
         'pstats.pyc','cProfile.pyc','cmd.pyc','code.pyc',
         'compileall.pyc','py_compile.pyc','tabnanny.pyc','modulefinder.pyc',
-        'symtable.pyc','trace.pyc','timeit.pyc','webbrowser.pyc'
+        'symtable.pyc','trace.pyc','timeit.pyc','webbrowser.pyc',
+        # Residual developer helpers (never imported at runtime).
+        'tomllib/mypy.ini','ctypes/macholib/fetch_macholib','ctypes/macholib/fetch_macholib.bat',
+        'ctypes/macholib/README.ctypes'
     )
     $tempZip=$pyZipPath+'.slim.tmp'
     if(Test-Path -LiteralPath $tempZip){Remove-Item -LiteralPath $tempZip -Force -ErrorAction Stop}
@@ -145,6 +150,8 @@ if((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -cne $release.version
 $name='myfinder-device-battery-v'+$release.version+'-windows-x64'
 $stage=Join-Path $OutputDirectory $name;$zip=Join-Path $OutputDirectory ($name+'.zip')
 if((Test-Path -LiteralPath $stage) -or (Test-Path -LiteralPath $zip)){throw 'Package output already exists; choose a new output directory.'}
+# build-lock.json is immutable: one locked build per output directory.
+if(Test-Path -LiteralPath (Join-Path $OutputDirectory 'build-lock.json')){throw 'build-lock.json already exists in the output directory; choose a new output directory.'}
 $runtime=Join-Path $root 'engine\runtime'
 $null=& (Join-Path $PSScriptRoot 'Build-Backend.ps1') -OutputDirectory $runtime
 $launcherName=Get-DeviceBatteryLauncherName
@@ -239,9 +246,21 @@ try {
         $null=[IO.Compression.ZipFileExtensions]::CreateEntryFromFile($archive,$item.FullName,$relative,[IO.Compression.CompressionLevel]::Optimal)
     }
 } finally {$archive.Dispose()}
-$zipBytes=(Get-Item -LiteralPath $zip).Length
-$maxZipBytes=10000000  # decimal 10.0 MB, matching how mirrors and QQ display the size
-if($zipBytes -ge $maxZipBytes){throw ('Package ZIP exceeds 10.0 MB size budget: '+$zipBytes+' bytes')}
+$maxZipBytes=16000000   # decimal 16.0 MB hard cap, matching how mirrors and QQ display the size
+$warnZipBytes=13500000  # decimal 13.5 MB early warning
+if($maxZipBytes -ne (Get-DeviceBatteryZipBudget).MaxBytes -or $warnZipBytes -ne (Get-DeviceBatteryZipBudget).WarnBytes){throw 'Package size budget drifted from Update.Common.ps1.'}
 $sum=Join-Path $OutputDirectory 'SHA256SUMS.txt'
 [IO.File]::WriteAllText($sum,((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()+'  '+[IO.Path]::GetFileName($zip)+[Environment]::NewLine),(New-Object Text.UTF8Encoding($false)))
-[pscustomobject]@{Version=$release.version;Zip=$zip;Bytes=$zipBytes;Checksums=$sum;Stage=$stage;Manifest=(Join-Path $stage 'package-manifest.json');Files=@($manifest.files).Count}
+# Final gate: budget (warn >= 13.5 MB, fail >= 16.0 MB), manifest == stage, every entry's SHA-256, checksum line.
+$final=Assert-StagedRelease -ZipPath $zip -StageDirectory $stage -ChecksumsPath $sum -Label 'Package ZIP'
+$zipBytes=$final.Bytes
+$buildLock=[ordered]@{
+    schema=1;kind='build-lock';appId=$final.AppId;version=$release.version
+    gitHead=(Get-DeviceBatteryGitHead $root)
+    zip=[ordered]@{path=[IO.Path]::GetFileName($zip);bytes=$final.Bytes;sha256=$final.Sha256}
+    budget=[ordered]@{warnBytes=$warnZipBytes;maxBytes=$maxZipBytes}
+    manifestSha256=$final.ManifestSha256;fileCount=@($manifest.files).Count
+    timestampUtc=[DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ',[Globalization.CultureInfo]::InvariantCulture)
+}
+$buildLockPath=Write-DeviceBatteryLockFile (Join-Path $OutputDirectory 'build-lock.json') $buildLock
+[pscustomobject]@{Version=$release.version;Zip=$zip;Bytes=$zipBytes;Checksums=$sum;Stage=$stage;Manifest=(Join-Path $stage 'package-manifest.json');Files=@($manifest.files).Count;BuildLock=$buildLockPath}

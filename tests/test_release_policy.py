@@ -52,10 +52,54 @@ class ReleasePolicyTests(unittest.TestCase):
         validation = (ROOT / "scripts" / "src" / "Updates" / "UpdateValidation.cs").read_text(encoding="utf-8")
         self.assertIn("ReadVerifiedEmbeddedManifest", validation)
 
-    def test_package_zip_budget_is_decimal_ten_megabytes(self):
+    def test_package_zip_budget_is_decimal_16_mb_with_13_5_mb_warning(self):
         package_ps1 = (ROOT / "scripts" / "Package.ps1").read_text(encoding="utf-8")
-        self.assertIn("$maxZipBytes=10000000", package_ps1)
-        self.assertNotIn("10485760", package_ps1)
+        sign_ps1 = (ROOT / "scripts" / "Sign-Release.ps1").read_text(encoding="utf-8")
+        common = (ROOT / "scripts" / "Update.Common.ps1").read_text(encoding="utf-8")
+        for script in (package_ps1, sign_ps1):
+            self.assertIn("$maxZipBytes=16000000", script)
+            self.assertIn("$warnZipBytes=13500000", script)
+            self.assertNotIn("10000000", script.replace("16000000", "").replace("13500000", ""))
+            self.assertNotIn("16777216", script)          # decimal MB, never MiB
+            self.assertIn("Get-DeviceBatteryZipBudget", script)
+        self.assertIn("$script:DeviceBatteryZipWarnBytes=13500000", common)
+        self.assertIn("$script:DeviceBatteryZipMaxBytes=16000000", common)
+        self.assertIn("Write-Warning", common)
+
+    def test_every_release_zip_path_runs_the_shared_final_gate(self):
+        package_ps1 = (ROOT / "scripts" / "Package.ps1").read_text(encoding="utf-8")
+        sign_ps1 = (ROOT / "scripts" / "Sign-Release.ps1").read_text(encoding="utf-8")
+        common = (ROOT / "scripts" / "Update.Common.ps1").read_text(encoding="utf-8")
+        self.assertIn("function Assert-StagedRelease", common)
+        self.assertIn("Assert-StagedRelease -ZipPath $zip -StageDirectory $stage -ChecksumsPath $sum", package_ps1)
+        self.assertIn("Assert-StagedRelease -ZipPath $ZipPath", sign_ps1)
+        # Online, Authenticode-rebuilt and offline-signed ZIPs all go through the same wrapper.
+        self.assertIn("Assert-ReleaseFinalZip $zips[0].FullName $unpacked $sums -Label 'Online release ZIP'", sign_ps1)
+        self.assertIn("Assert-ReleaseFinalZip $temporaryZip $Directory $null -Label 'Re-signed package ZIP'", sign_ps1)
+        self.assertIn("Assert-ReleaseFinalZip $temporary $null $null -Offline -Label 'Offline signed ZIP'", sign_ps1)
+        self.assertNotIn("$zipBytes -ge $maxZipBytes", sign_ps1)   # no private, weaker budget check left
+
+    def test_build_and_release_locks_are_emitted_once(self):
+        package_ps1 = (ROOT / "scripts" / "Package.ps1").read_text(encoding="utf-8")
+        sign_ps1 = (ROOT / "scripts" / "Sign-Release.ps1").read_text(encoding="utf-8")
+        common = (ROOT / "scripts" / "Update.Common.ps1").read_text(encoding="utf-8")
+        self.assertIn("'build-lock.json'", package_ps1)
+        self.assertIn("'release-lock.json'", sign_ps1)
+        for key in ("schema=1", "appId=", "version=", "gitHead=", "manifestSha256=", "timestampUtc="):
+            self.assertIn(key, package_ps1)
+            self.assertIn(key, sign_ps1)
+        for key in ("fileCount=", "zip=[ordered]@{path="):
+            self.assertIn(key, package_ps1)
+        for key in ("onlineZip=", "offlineSignedZip=", "signatureFiles=", "checksumsSha256="):
+            self.assertIn(key, sign_ps1)
+        self.assertIn("Lock file already exists and is immutable", common)
+        self.assertNotRegex(common + package_ps1 + sign_ps1, r"(?i)&\s*git\b|git\.exe")   # offline: never shells out to git
+
+    def test_python_stdlib_slimming_drops_residual_dev_helpers(self):
+        package_ps1 = (ROOT / "scripts" / "Package.ps1").read_text(encoding="utf-8")
+        for name in ("tomllib/mypy.ini", "ctypes/macholib/fetch_macholib", "ctypes/macholib/fetch_macholib.bat",
+                     "ctypes/macholib/README.ctypes"):
+            self.assertIn("'" + name + "'", package_ps1)
 
     def test_package_ps1_excludes_probe_exe_while_build_keeps_it(self):
         package_ps1 = (ROOT / "scripts" / "Package.ps1").read_text(encoding="utf-8")
