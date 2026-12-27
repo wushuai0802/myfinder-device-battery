@@ -294,8 +294,8 @@ class VgnZhouTests(unittest.TestCase):
             statuses = prov.poll()
         self.assertEqual(len(statuses), 1)
         st = statuses[0]
-        self.assertEqual((st.name, st.level, st.charging, st.charging_known, st.kind, st.verification_level),
-                         ("VGN ZHOU", 76, False, False, "headset", "C"))
+        self.assertEqual((st.name, st.level, st.charging, st.charging_known, st.kind, st.verification_level, st.unconfirmed),
+                         ("VGN ZHOU", 76, False, False, "headset", "A", False))
         self.assertEqual(len(sent), 1)
         self.assertEqual(sent[0][1], vgn_zhou.BATTERY_REQUEST)
         self.assertEqual(fake.writes, [])

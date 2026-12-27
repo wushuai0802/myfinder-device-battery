@@ -166,7 +166,7 @@ class GuardedHidBatch2Tests(unittest.TestCase):
             "input_report_sizes": {"85": 64},
             "output_report_sizes": {"85": 64},
         }
-        raw = _RecordingDevice(reads=[list(bytes.fromhex("55 65 00 42").ljust(64, b"\0"))])
+        raw = _RecordingDevice(reads=[list(bytes.fromhex("55 65 42 02").ljust(64, b"\0"))])
         calls = []
         real_open = hid_guard.open_device
 

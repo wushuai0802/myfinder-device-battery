@@ -51,12 +51,12 @@ class T10StatusTests(unittest.TestCase):
         return memory, key
 
     def test_legacy_read_keeps_its_index_name_and_semantics(self):
-        legacy = self.family.reads[0]
+        primary = self.family.reads[0]
         self.assertEqual(self.family.id, "xiberia")
-        self.assertEqual(legacy.name, "battery")
-        self.assertEqual(legacy.request, bytes.fromhex("55 65 00 00"))
-        self.assertEqual(runner.parse(legacy.reply, frame("55 65 00 00")).kind, "rejected")
-        self.assertEqual(runner.parse(legacy.reply, frame("55 65 00 64")).level, 100)
+        self.assertEqual(primary.name, "battery_556501")
+        self.assertEqual(primary.request, bytes.fromhex("55 65 01"))
+        self.assertEqual(runner.parse(primary.reply, frame("55 65 00 64")).kind, "rejected")
+        self.assertEqual(runner.parse(primary.reply, frame("55 65 4b 02")).level, 75)
 
     def test_unique_proved_collection_on_either_page_in_both_orders(self):
         for page, sibling_page in ((0xFF82, 0xFF90), (0xFF90, 0xFF82)):
@@ -236,18 +236,19 @@ class T10StatusTests(unittest.TestCase):
             (0xF016, "XIBERIA K03S"),
             (0xF002, "XIBERIA K06S Wireless"),
         )
+        index01_req = bytes(frame("55 65 01"))
         for product_id, product_string in devices:
             with self.subTest(product_id=product_id, product_string=product_string):
                 row = collection(product_id=product_id, product_string=product_string)
                 provider = provider_module.FamiliesProvider(running=lambda names: False)
-                dev = FakeDevice([frame("55 65 00 64")])
+                dev = FakeDevice([frame("55 65 4E 02")])
                 with patch.object(provider.memory, "plan", wraps=provider.memory.plan) as plan:
                     statuses, _ = poll([row], dev, provider)
                 self.assertEqual(len(statuses), 1)
-                self.assertEqual(dev.writes, [LEGACY_REQUEST])
-                expected_plan = ["battery", "battery_55_65_01"] if product_id == 0xF016 else ["battery"]
+                self.assertEqual(statuses[0].level, 78)
+                self.assertEqual(dev.writes, [index01_req])
                 plan.assert_called_once_with(
-                    "xiberia", families.memory_key(row["physical_id"]), expected_plan)
+                    "xiberia", families.memory_key(row["physical_id"]), ["battery_556501"])
 
     def test_io_anomalies_do_not_try_legacy(self):
         class ShortWrite(FakeDevice):

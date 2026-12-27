@@ -93,14 +93,14 @@ class SpecTests(unittest.TestCase):
         self.reject(lambda d: d["source"].pop("license"))
         self.reject(lambda d: d.pop("devices"))
         self.reject(lambda d: d["devices"].append(dict(d["devices"][0])))
-        self.reject(lambda d: d["reads"][0]["reply"]["percent"].update(max=101))
+        self.reject(lambda d: d["reads"][0]["reply"]["variants"][0]["percent"].update(max=101))
         self.reject(lambda d: d.update(standAsideFor=["C:\\hub.exe"]))
 
     def test_listen_reads_send_nothing_by_definition(self):
         document = copy.deepcopy(XIBERIA)
         document["reads"] = [{"name": "passive", "transport": "listen", "reply": XIBERIA["reads"][0]["reply"]}]
         family = spec.parse_family(document)
-        device = FakeDevice([frame("55 65 00 3c")])
+        device = FakeDevice([frame("55 65 3c 02")])
         outcome = runner.run(device, family, family.reads[0])
         self.assertEqual((outcome.kind, outcome.level), ("reading", 60))
         self.assertEqual(device.writes, [])
@@ -113,13 +113,13 @@ class RunnerTests(unittest.TestCase):
     family = families.load()["xiberia"]
 
     def test_xiberia_request_and_reply(self):
-        device = FakeDevice([frame("55 65 00 00"), frame("55 65 00 4b")])  # echo first, then 75%
+        device = FakeDevice([frame("55 65 01 00"), frame("55 65 4b 02")])  # echo first, then 75%
         outcome = runner.run(device, self.family, self.family.reads[0])
         self.assertEqual((outcome.kind, outcome.level, outcome.charging_known), ("reading", 75, False))
-        self.assertEqual(device.writes, [bytes.fromhex("55 65 00 00").ljust(64, b"\0")])
+        self.assertEqual(device.writes, [bytes.fromhex("55 65 01").ljust(64, b"\0")])
 
     def test_rejects_other_answers_and_out_of_range(self):
-        for raw in (frame("55 66 00 4b"), frame("55 65 01 4b"), frame("55 65 00 65"), frame("55 65 00 00"), frame("55 65 00 4b", 63)):
+        for raw in (frame("55 66 4b 02"), frame("55 65 00 64"), frame("55 65 65 02"), frame("55 65 00 02"), frame("55 65 4b 02", 63)):
             with self.subTest(raw=raw[:4]):
                 outcome = runner.run(FakeDevice([raw]), self.family, self.family.reads[0])
                 self.assertNotEqual(outcome.kind, "reading")
@@ -178,19 +178,19 @@ class ProviderTests(unittest.TestCase):
         for rows in ([ff90], [ff90, ff82], [ff82, ff90],
                      [dict(ff90, product_string="  xiberia k06s wireless  "), ff82]):
             with self.subTest(paths=[row["path"] for row in rows]):
-                device = FakeDevice([frame("55 65 00 64")])
+                device = FakeDevice([frame("55 65 48 02")])
                 statuses, provider = poll(rows, device)
                 status, = statuses
                 self.assertEqual(
                     (status.level, status.source, status.kind, status.verification_level),
-                    (100, "families", "headset", "C"),
+                    (72, "families", "headset", "C"),
                 )
                 self.assertFalse(status.charging_known)
                 self.assertEqual(status.model_source, "family:xiberia")
                 self.assertEqual(device.opened, [b"k06s-ff90"])
                 self.assertEqual(
                     device.writes,
-                    [bytes.fromhex("55 65 00 00").ljust(64, b"\0")],
+                    [bytes.fromhex("55 65 01").ljust(64, b"\0")],
                 )
                 self.assertEqual(device.closed, 1)
                 self.assertEqual(provider.candidate_count, 1)
@@ -260,14 +260,14 @@ class ProviderTests(unittest.TestCase):
             path=b"second-ff90",
             physical_id=r"pnp:usb\vid_36f9&pid_f002\second",
         )
-        device = FakeDevice([frame("55 65 00 64"), frame("55 65 00 64")])
+        device = FakeDevice([frame("55 65 48 02"), frame("55 65 48 02")])
         statuses, provider = poll([first, second], device)
         self.assertEqual(len(statuses), 2)
         self.assertCountEqual(device.opened, [first["path"], second["path"]])
         self.assertEqual(provider.candidate_count, 2)
 
     def test_f016_still_reads_ff82_alone(self):
-        device = FakeDevice([frame("55 65 00 3c")])
+        device = FakeDevice([frame("55 65 3c 02")])
         statuses, _ = poll(
             [collection(usage_page=0xFF82, path=b"f016-ff82")], device)
         status, = statuses
@@ -275,7 +275,7 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(device.opened, [b"f016-ff82"])
 
     def test_reads_one_proven_collection(self):
-        device = FakeDevice([frame("55 65 00 3c")])
+        device = FakeDevice([frame("55 65 3c 02")])
         statuses, provider = poll([collection(), collection(usage_page=0xFF82, path=b"ff82", input_report_sizes={"1": 64},
                                                            output_report_sizes={"1": 64})], device)
         status, = statuses
@@ -287,7 +287,7 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(provider.candidate_count, 1)
 
     def assert_nothing_sent(self, rows):
-        device = FakeDevice([frame("55 65 00 3c")])
+        device = FakeDevice([frame("55 65 3c 02")])
         statuses, _ = poll(rows, device)
         self.assertEqual(statuses, [])
         self.assertEqual((device.opened, device.writes), ([], []))
@@ -309,7 +309,7 @@ class ProviderTests(unittest.TestCase):
                 self.assert_nothing_sent(rows)
 
     def test_listed_device_without_product_string_rule(self):
-        device = FakeDevice([frame("55 65 00 14")])
+        device = FakeDevice([frame("55 65 14 02")])
         statuses, _ = poll([collection(product_id=0xF008, product_string="anything")], device)
         self.assertEqual(statuses[0].level, 20)
 
@@ -318,13 +318,13 @@ class ProviderTests(unittest.TestCase):
         import vendor_coexist
         vendor_coexist.reset()
         self.addCleanup(vendor_coexist.reset)
-        device = FakeDevice([frame("55 65 00 3c")])
+        device = FakeDevice([frame("55 65 3c 02")])
         provider = provider_module.FamiliesProvider(running=lambda names: "xiberia hub.exe" in names)
         statuses, _ = poll([collection()], device, provider)
         self.assertEqual(statuses[0].level, 60)
         # ... and still stands aside, sending nothing, when the user opts out for this device.
         vendor_coexist.set_overrides({vendor_coexist.public_id(collection()["physical_id"]): False})
-        device = FakeDevice([frame("55 65 00 3c")])
+        device = FakeDevice([frame("55 65 3c 02")])
         provider = provider_module.FamiliesProvider(running=lambda names: "xiberia hub.exe" in names)
         statuses, _ = poll([collection()], device, provider)
         self.assertEqual((statuses, device.opened), ([], []))
@@ -333,7 +333,7 @@ class ProviderTests(unittest.TestCase):
         provider = provider_module.FamiliesProvider(running=lambda names: False)
         for _ in range(3):
             poll([collection()], FakeDevice(fail=True), provider)
-        device = FakeDevice([frame("55 65 00 3c")])
+        device = FakeDevice([frame("55 65 3c 02")])
         statuses, _ = poll([collection()], device, provider)
         self.assertEqual((statuses, device.writes), ([], []))
 
@@ -350,7 +350,7 @@ class ProviderTests(unittest.TestCase):
                 self.assert_nothing_sent([collection(product_id=0xC002, product_string="")])
                 families.set_probe_enabled(True)
                 self.assertTrue(families.wants_caps(0x36F9, 0xC002, 0xFF90, 0x0001))
-                statuses, _ = poll([collection(product_id=0xC002, product_string="")], FakeDevice([frame("55 65 00 3c")]))
+                statuses, _ = poll([collection(product_id=0xC002, product_string="")], FakeDevice([frame("55 65 3c 02")]))
                 self.assertEqual(statuses[0].level, 60)
             finally:
                 families.set_probe_enabled(False)
@@ -389,7 +389,7 @@ class IntegrationTests(unittest.TestCase):
         # Runner directly checks battery_mchose variants (55 65 <pct> <state>) in dedicated family
         fam = families.load()["xiberia_k03s_c001"]
         self.assertEqual([r.name for r in families.load()["xiberia"].reads],
-                         ["battery", "t10_status", "battery_55_65_01"])
+                         ["battery_556501", "t10_status"])
         mchose_read = fam.reads[0]
         dev = FakeDevice([frame("55 65 01 00"), frame("55 65 57 02")])
         out = runner.run(dev, fam, mchose_read)
@@ -397,7 +397,11 @@ class IntegrationTests(unittest.TestCase):
         self.assertEqual(dev.writes, [bytes.fromhex("55 65 01").ljust(64, b"\0")])
 
         out_full = runner.run(FakeDevice([frame("55 65 64 04")]), fam, mchose_read)
-        self.assertEqual((out_full.kind, out_full.level), ("reading", 100))
+        self.assertEqual((out_full.kind, out_full.level, out_full.charging), ("reading", 100, True))
+        out_chg03 = runner.run(FakeDevice([frame("55 65 48 03")]), fam, mchose_read)
+        self.assertEqual((out_chg03.kind, out_chg03.level, out_chg03.charging), ("reading", 72, True))
+        out_chg00 = runner.run(FakeDevice([frame("55 65 50 00")]), fam, mchose_read)
+        self.assertEqual((out_chg00.kind, out_chg00.level, out_chg00.charging), ("reading", 80, True))
 
         out_asleep = runner.run(FakeDevice([frame("55 65 00 1A")]), fam, mchose_read)
         self.assertEqual(out_asleep.kind, "asleep")
@@ -539,7 +543,7 @@ class HostControlTests(unittest.TestCase):
         self.assertRegex(key, r"^unit-[0-9a-f]{24}$")
         self.assertEqual(key, families.memory_key(r"pnp:usb\vid_36f9&pid_f016\receiver"))
         provider = provider_module.FamiliesProvider(running=lambda names: False)
-        poll([collection()], FakeDevice([frame("55 65 00 3c")]), provider)
+        poll([collection()], FakeDevice([frame("55 65 3c 02")]), provider)
         self.assertEqual(list(provider.memory.snapshot()), ["xiberia|" + key])
 
     def test_probe_switch_defaults_on_and_rides_every_child_command(self):
@@ -594,13 +598,13 @@ class HostControlTests(unittest.TestCase):
         self.assertFalse(memory.snapshot()["xiberia|unit-x"]["disabled"])
         provider = provider_module.FamiliesProvider(running=lambda names: False)
         provider.memory.restore({"xiberia|" + families.memory_key(collection()["physical_id"]): {"working": "renamed"}})
-        statuses, _ = poll([collection()], FakeDevice([frame("55 65 00 3c")]), provider)
+        statuses, _ = poll([collection()], FakeDevice([frame("55 65 3c 02")]), provider)
         self.assertEqual(statuses[0].level, 60)
 
     def test_stale_relearn_survives_round_trips(self):
         # The manager hands memory to the child each poll; the silence counter must persist.
         provider = provider_module.FamiliesProvider(running=lambda names: False)
-        poll([collection()], FakeDevice([frame("55 65 00 3c")]), provider)
+        poll([collection()], FakeDevice([frame("55 65 3c 02")]), provider)
         state = provider.memory.snapshot()
         for _ in range(mem.STALE_POLLS):
             fresh = provider_module.FamiliesProvider(running=lambda names: False)
@@ -739,11 +743,11 @@ class PackFamilyTests(unittest.TestCase):
         self.assertEqual(len(parse_pack(self.document([row])).families), 1)
 
     def test_whole_pack_errors(self):
-        from device_pack import parse_pack
+        from device_pack import MAX_FAMILIES, parse_pack
         cases = {"loader 1 with families": self.document([self.family()], loader=1),
                  "loader 3": self.document([], loader=3),
                  "family not an object": self.document(["xiberia"]),
-                 "too many": self.document([self.family(f"f{i}", f"{0xE000 + i:04X}") for i in range(65)])}
+                 "too many": self.document([self.family(f"f{i}", f"{0xE000 + i:04X}") for i in range(MAX_FAMILIES + 1)])}
         for name, document in cases.items():
             with self.subTest(name):
                 self.assertFalse(parse_pack(document).loaded)
@@ -854,7 +858,7 @@ class DpiReadTests(unittest.TestCase):
             return poll([collection()], FakeDevice([frame(r) for r in replies]), provider)
 
     def test_provider_attaches_dpi_without_write_capability(self):
-        statuses, _ = self.poll_dpi(["55 65 00 3c", DPI_REPLY])
+        statuses, _ = self.poll_dpi(["55 65 3c 02", DPI_REPLY])
         status, = statuses
         self.assertEqual(status.level, 60)
         self.assertEqual((status.dpi["current"], status.dpi["stages"], status.dpi["canSet"], status.dpi["targetToken"]),
@@ -866,10 +870,10 @@ class DpiReadTests(unittest.TestCase):
     def test_dpi_failure_keeps_battery_and_backs_off(self):
         provider = provider_module.FamiliesProvider(running=lambda names: False)
         for _ in range(3):
-            statuses, _ = self.poll_dpi(["55 65 00 3c"], provider)
+            statuses, _ = self.poll_dpi(["55 65 3c 02"], provider)
             self.assertEqual((statuses[0].level, statuses[0].dpi), (60, None))
         family = spec.parse_family(dpi_family())
-        device = FakeDevice([frame("55 65 00 3c"), frame(DPI_REPLY)])
+        device = FakeDevice([frame("55 65 3c 02"), frame(DPI_REPLY)])
         with patch.object(families, "_families", {"dpi_test": family}):
             statuses, _ = poll([collection()], device, provider)
         self.assertIsNone(statuses[0].dpi)
@@ -1027,7 +1031,7 @@ class DpiAdapterTests(unittest.TestCase):
         self.assertEqual(device.writes, [])
 
     def test_provider_publishes_lease_and_engine_entry_matches_exact_collection(self):
-        statuses, _ = poll([collection()], FakeDevice([frame("55 65 00 3c"), frame(DPI_REPLY)]))
+        statuses, _ = poll([collection()], FakeDevice([frame("55 65 3c 02"), frame(DPI_REPLY)]))
         status, = statuses
         self.assertTrue(status.dpi["canSet"])
         self.assertEqual(status.dpi["targetToken"], self.framework.token(status.dpi_target))
@@ -1231,7 +1235,7 @@ class FamilyUiFixTests(unittest.TestCase):
                             for d in devices.values()))
 
     def test_provider_marks_probe_matches_but_not_exact_devices(self):
-        exact, _ = poll([collection()], FakeDevice([frame("55 65 00 3c")]))
+        exact, _ = poll([collection()], FakeDevice([frame("55 65 3c 02")]))
         self.assertEqual([s.family_probe for s in exact], [False])
 
         document = copy.deepcopy(XIBERIA)
@@ -1240,7 +1244,7 @@ class FamilyUiFixTests(unittest.TestCase):
         families.set_probe_enabled(True)
         row = collection(vendor_id=0xABCD, product_id=0x0001, product_string="Mystery",
                          physical_id=r"pnp:usb\vid_abcd&pid_0001\receiver", path=b"probe-ff90")
-        statuses, _ = poll([row], FakeDevice([frame("55 65 00 3c")]))
+        statuses, _ = poll([row], FakeDevice([frame("55 65 3c 02")]))
         self.assertEqual([(s.model_source, s.family_probe) for s in statuses], [("family:probe_test", True)])
 
 
@@ -1258,8 +1262,8 @@ class CooldownAndForceRetryTests(unittest.TestCase):
         engine = server.BatteryEngine(process_factory=FakePool().factory)
         self.addCleanup(engine.close)
         physical = collection()["physical_id"]
-        with patch.dict(provider_module._ACTIVE_COOLDOWN_SECONDS, {("xiberia", "battery"): 60.0}):
-            dev1 = FakeDevice([frame("55 65 00 52")])
+        with patch.dict(provider_module._ACTIVE_COOLDOWN_SECONDS, {("xiberia", "battery_556501"): 60.0}):
+            dev1 = FakeDevice([frame("55 65 52 02")])
             statuses1, _ = poll([collection()], dev1, provider)
             self.assertEqual(len(statuses1), 1)
             self.assertEqual((statuses1[0].level, len(dev1.writes)), (82, 1))
@@ -1273,7 +1277,7 @@ class CooldownAndForceRetryTests(unittest.TestCase):
 
             # Within 60s (e.g. popup open / liveSync at +8s): zero HID I/O, live card & original timestamp preserved.
             now[0] = 108.0
-            dev2 = FakeDevice([frame("55 65 00 10")])
+            dev2 = FakeDevice([frame("55 65 10 02")])
             statuses2, _ = poll([collection()], dev2, provider)
             self.assertEqual((dev2.opened, dev2.writes), ([], []))
             self.assertEqual(len(statuses2), 1)
@@ -1293,15 +1297,15 @@ class CooldownAndForceRetryTests(unittest.TestCase):
             statuses3, _ = poll([collection()], dev3, provider)
             self.assertEqual((statuses3, len(dev3.writes)), ([], 1))
             now[0] = 170.0
-            dev4 = FakeDevice([frame("55 65 00 52")])
+            dev4 = FakeDevice([frame("55 65 52 02")])
             statuses4, _ = poll([collection()], dev4, provider)
             self.assertEqual((statuses4, dev4.opened), ([], []))
 
     def test_cooldown_status_pruned_when_receiver_unplugged(self):
         now = [10.0]
         provider = provider_module.FamiliesProvider(running=lambda names: False, clock=lambda: now[0])
-        with patch.dict(provider_module._ACTIVE_COOLDOWN_SECONDS, {("xiberia", "battery"): 60.0}):
-            statuses, _ = poll([collection()], FakeDevice([frame("55 65 00 40")]), provider)
+        with patch.dict(provider_module._ACTIVE_COOLDOWN_SECONDS, {("xiberia", "battery_556501"): 60.0}):
+            statuses, _ = poll([collection()], FakeDevice([frame("55 65 40 02")]), provider)
             self.assertEqual(statuses[0].level, 64)
             self.assertTrue(provider._cooldown_status)
             empty, _ = poll([], FakeDevice([]), provider)
@@ -1311,7 +1315,7 @@ class CooldownAndForceRetryTests(unittest.TestCase):
         now = [100.0]
         provider = provider_module.FamiliesProvider(running=lambda names: False, clock=lambda: now[0])
         unit = families.memory_key(collection()["physical_id"])
-        with patch.dict(provider_module._ACTIVE_COOLDOWN_SECONDS, {("xiberia", "battery"): 60.0}):
+        with patch.dict(provider_module._ACTIVE_COOLDOWN_SECONDS, {("xiberia", "battery_556501"): 60.0}):
             # Round 1 silent: arms 60s cooldown, rounds == 1.
             poll([collection()], FakeDevice([]), provider)
             self.assertEqual(provider.memory.entry("xiberia", unit).rounds, 1)
@@ -1322,7 +1326,7 @@ class CooldownAndForceRetryTests(unittest.TestCase):
             self.assertEqual(provider.memory.entry("xiberia", unit).rounds, 1)
             # Round 2 runs once cooldown expires (>=60s) and succeeds!
             now[0] = 161.0
-            statuses, _ = poll([collection()], FakeDevice([frame("55 65 00 58")]), provider)
+            statuses, _ = poll([collection()], FakeDevice([frame("55 65 58 02")]), provider)
             self.assertEqual(statuses[0].level, 88)
 
         # Force unlock rate-limited to >=30s on non-cooldown families.
@@ -1336,7 +1340,7 @@ class CooldownAndForceRetryTests(unittest.TestCase):
         with patch.object(provider_module.hidlist, "enumerate", side_effect=lambda vid=0: [collection()] if vid == 0x36F9 else []), \
                 patch.object(provider_module.hid, "device", return_value=dev_f1):
             p2.poll(force=True)
-        self.assertEqual(len(dev_f1.writes), 2)
+        self.assertEqual(len(dev_f1.writes), 1)
         now2[0] = 210.0  # <30s since last force unlock: ignored
         dev_f2 = FakeDevice([])
         with patch.object(provider_module.hidlist, "enumerate", side_effect=lambda vid=0: [collection()] if vid == 0x36F9 else []), \
