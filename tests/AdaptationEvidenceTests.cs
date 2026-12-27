@@ -59,8 +59,8 @@ static class AdaptationEvidenceTests {
         string cleanField = FeedbackReport.CleanField("Device MFQQ-ABCD-1234 sk-abcdef123456");
         Check(!cleanField.Contains("MFQQ-ABCD-1234") && !cleanField.Contains("sk-abcdef123456"), "FeedbackReport.CleanField scrubs project codes and sk- keys");
         var report = new FeedbackReport("2.3.0", "11", null, null, null, null, null);
-        var browser = report.BrowserSubmission("bug", "Test MF2F-1234-5678 Cookie: sid=xyz123", true, "extra MF-LEASE1.lease_999");
-        Check(!browser.ClipboardText.Contains("MF2F-1234-5678") && !browser.ClipboardText.Contains("sid=xyz123") && !browser.ClipboardText.Contains("lease_999"), "BrowserSubmission clipboard scrubs secrets");
+        var browser = report.BrowserSubmission("other", "Test MF2F-1234-5678 Cookie: sid=xyz123", true, "extra MF-LEASE1.lease_999");
+        Check(!browser.Text.Contains("MF2F-1234-5678") && !browser.Text.Contains("sid=xyz123") && !browser.Text.Contains("lease_999"), "BrowserSubmission clipboard scrubs secrets");
         Check(!browser.Url.Contains("MF2F-1234-5678") && !browser.Url.Contains("sid%3Dxyz123") && !browser.Url.Contains("xyz123"), "BrowserSubmission URL scrubs secrets");
         string pemClean = SafeDiagnostic.Clean("-----BEGIN PRIVATE KEY-----\r\nFAKEKEYMATERIAL12345\r\n-----END PRIVATE KEY-----");
         Check(!pemClean.Contains("FAKEKEYMATERIAL12345") && !pemClean.Contains("BEGIN PRIVATE KEY"), "SafeDiagnostic scrubs PEM private key");

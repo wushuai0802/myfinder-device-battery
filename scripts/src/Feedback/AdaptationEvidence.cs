@@ -582,8 +582,8 @@ namespace AtkBattery {
                     credential + end, "[redacted-token]", RegexOptions.CultureInvariant, RedactRegexTimeout);
                 // URL-encoded Authorization%3A%20Bearer%20... and nested token%3D...
                 value = Regex.Replace(value, @"(?i)(Authorization%3A(?:%20|\+)*(?:(?:Bearer|Basic|Token)(?:%20|\+)+)?|token%3D)[A-Za-z0-9._~%\-]+", "[redacted-token]", RegexOptions.CultureInvariant, RedactRegexTimeout);
-                // Sensitive HTTP headers (Cookie, Set-Cookie, X-Api-Key).
-                value = Regex.Replace(value, @"(?im)^((?:Set-Cookie|Cookie|X-Api-Key)\s*[:=：]\s*)[^\r\n]+", "$1[redacted-token]", RegexOptions.CultureInvariant, RedactRegexTimeout);
+                // Sensitive HTTP headers (Cookie, Set-Cookie, X-Api-Key), at line start or inline.
+                value = Regex.Replace(value, @"(?i)(?<![A-Za-z0-9_-])((?:Set-Cookie|Cookie|X-Api-Key)\s*[:=：]\s*)[^\r\n]+", "$1[redacted-token]", RegexOptions.CultureInvariant, RedactRegexTimeout);
                 // Query/assignment secrets (presigned URLs, OAuth tokens, passwords, generic auth).
                 value = Regex.Replace(value, @"(?i)((?:^|[?&;\s])(?:X-Amz-(?:Signature|Credential|Security-Token)|X-Goog-Signature|sig|Signature|Key-Pair-Id|token|access_token|password|auth)=)[^&\s""'#]+", "$1[redacted-token]", RegexOptions.CultureInvariant, RedactRegexTimeout);
                 // Project codes (plain & URL-encoded dashes), GitHub tokens, sk- keys.
