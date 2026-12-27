@@ -2,7 +2,7 @@
 
 No GUI, socket, updater or persistent service. Vendor
 readers see only one proven physical instance at a time. Two lazy child slots
-are controlled by kill-on-close jobs, including nested Bluetooth PowerShell.
+are controlled by kill-on-close jobs, including nested Bluetooth helpers.
 Verified DPI edits and device controls share the same bounded, identity-scoped readers.
 """
 from __future__ import annotations
@@ -351,9 +351,11 @@ def _headset_guidance(lines):
 
 
 def _bluetooth_diagnostics(lines):
-    from providers.bluetooth import POWERSHELL_TIMEOUT_DIAGNOSTIC
-    if isinstance(lines, (list, tuple)) and POWERSHELL_TIMEOUT_DIAGNOSTIC in lines:
-        return [POWERSHELL_TIMEOUT_DIAGNOSTIC]
+    from providers.bluetooth import NATIVE_TIMEOUT_DIAGNOSTIC, POWERSHELL_TIMEOUT_DIAGNOSTIC
+    if isinstance(lines, (list, tuple)):
+        for message in (NATIVE_TIMEOUT_DIAGNOSTIC, POWERSHELL_TIMEOUT_DIAGNOSTIC):
+            if message in lines:
+                return [message]
     return []
 
 
@@ -1894,7 +1896,7 @@ class BatteryEngine:
         self._bluetooth_slot = None
         self._bluetooth_repoll = False        # a hotplug cancelled an in-flight Bluetooth query
         self._settle_repoll_at = None         # monotonic time of the #4244 PMIC settle re-poll
-        self._bt_watcher = None               # optional long-lived PowerShell watcher (#3959)
+        self._bt_watcher = None               # optional long-lived Bluetooth watcher (#3959)
         self._bt_watch_lock = threading.Lock()
         self._bt_watch_feed = None            # (statuses, diagnostics, monotonic time, sequence)
         self._bt_watch_consumed = 0

@@ -138,6 +138,8 @@ $info=Get-Content -LiteralPath $buildInfoPath -Raw -Encoding UTF8 | ConvertFrom-
 if($info.schema -ne 2 -or $info.version -cne $release.version -or
     $info.releaseSha256 -ine (Get-FileHash -LiteralPath (Join-Path $root 'release.json') -Algorithm SHA256).Hash) {throw 'Build metadata does not match this release.'}
 if(@($info.sources | Where-Object {$_.path -ceq 'assets/app-icon.ico'}).Count -ne 1){throw 'Build metadata does not include the application icon. Build again before packaging.'}
+if(@($info.files | Where-Object {$_.path -ceq 'MyFinderBtBridge.exe'}).Count -ne 1 -or
+   @($info.sources | Where-Object {$_.path -ceq 'scripts/bt-bridge/MyFinderBtBridge.cs'}).Count -ne 1){throw 'Build metadata is missing the Bluetooth bridge. Build again before packaging.'}
 foreach($entry in @($info.files)) {
     $file=Resolve-DeviceBatteryPayloadPath $BuildDirectory $entry.path
     if(-not (Test-Path -LiteralPath $file -PathType Leaf) -or (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ine $entry.sha256){throw 'Built binaries changed after validation.'}
@@ -159,6 +161,7 @@ $builtLauncher=Join-Path $BuildDirectory $launcherName
 if(-not (Test-Path -LiteralPath $builtLauncher -PathType Leaf)){throw ('Root brand launcher is missing from build output: '+$launcherName)}
 New-Item -ItemType Directory -Path (Join-Path $stage 'outputs'),(Join-Path $stage 'scripts') -Force|Out-Null
 Copy-Item -LiteralPath (Join-Path $BuildDirectory 'AtkMouseBattery.exe') -Destination (Join-Path $stage 'outputs')
+Copy-Item -LiteralPath (Join-Path $BuildDirectory 'MyFinderBtBridge.exe') -Destination (Join-Path $stage 'outputs')
 Copy-Item -LiteralPath $builtLauncher -Destination (Join-Path $stage $launcherName)
 $builtSkinPlugin=Join-Path $BuildDirectory 'plugins\transparent-skin-widget'
 if(Test-Path -LiteralPath (Join-Path $builtSkinPlugin 'MyFinderSkinWidget.exe') -PathType Leaf) {
@@ -262,6 +265,7 @@ Write-DeviceBatteryProviderCount $stage
 # Hash release.json only after adding the engine-derived count.
 $manifest=New-DeviceBatteryPackageManifest $stage
 if(@($manifest.files | Where-Object {$_.path -ceq $launcherName}).Count -ne 1){throw ('Root brand launcher is missing from package manifest: '+$launcherName)}
+if(@($manifest.files | Where-Object {$_.path -ceq 'outputs/MyFinderBtBridge.exe'}).Count -ne 1){throw 'Bluetooth bridge is missing from package manifest.'}
 if(@($manifest.files | Where-Object {$_.path -ceq 'THIRD_PARTY_NOTICES.md'}).Count -ne 1){throw 'THIRD_PARTY_NOTICES.md is missing from package manifest.'}
 if(@($manifest.files | Where-Object {$_.path -like 'assets/ui-v2/*'}).Count -ne $uiAssets.Count){throw 'UI asset payload is incomplete.'}
 # Package hygiene & size budget gate: keep internal research notes and README screenshots out of user releases.

@@ -11,7 +11,7 @@ Link:     WinRT BluetoothDevice.ConnectionStatus (BluetoothLEDevice for LE),
 One physical device is several PnP nodes in Windows: the root node
 (BTHENUM\\DEV_<MAC>, BTHLE\\DEV_<MAC>) and service nodes. Nodes of one device
 are matched by the MAC address found in every node's instance id.
-Everything is fetched with a SINGLE PowerShell call.
+Prefer cfgmgr32 and the local WinRT bridge. Older packages use PowerShell.
 Windows 10/11 only; on by default (toggle in the tray menu).
 """
 from __future__ import annotations
@@ -140,7 +140,7 @@ def _read_pnp_cfgmgr32(system_root: str) -> Optional[dict]:
     Returns None when not on Windows or cfgmgr32.dll cannot be loaded/queried,
     so callers cleanly fall back to PowerShell.
     """
-    if os.name != "nt" or not hasattr(ctypes, "WinDLL"):
+    if not system_root or os.name != "nt" or not hasattr(ctypes, "WinDLL"):
         return None
     dll_path = os.path.join(system_root, "System32", "cfgmgr32.dll")
     if not os.path.isfile(dll_path):
@@ -729,6 +729,31 @@ def group_devices(data: dict, diag: List[str],
 MISS_LIMIT = 2
 
 
+def bt_bridge_path() -> Optional[str]:
+    """Resolve only an explicit override or a package-local executable, never PATH."""
+    override = os.environ.get("MYFINDER_BT_BRIDGE")
+    if override:
+        return os.path.abspath(override) if os.path.isfile(override) else None
+    engine = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for folder in (os.path.join(os.path.dirname(engine), "outputs"), os.path.join(engine, "runtime")):
+        path = os.path.join(folder, "MyFinderBtBridge.exe")
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def _bridge_response(line: bytes) -> dict:
+    response = json.loads(line.decode("utf-8"))
+    if (not isinstance(response, dict) or response.get("aep_error") is not None
+            or not isinstance(response.get("aep"), list)
+            or any(not isinstance(row, dict) or not isinstance(row.get("addr"), str)
+                   or not isinstance(row.get("le"), bool)
+                   or (row.get("conn") is not None and not isinstance(row["conn"], bool))
+                   for row in response["aep"])):
+        raise ValueError("invalid bridge response")
+    return {"aep": response["aep"], "aep_error": None}
+
+
 def powershell_path() -> str:
     system_root = os.environ.get("SystemRoot")
     if not system_root:
@@ -737,6 +762,9 @@ def powershell_path() -> str:
 
 
 POWERSHELL_QUERY_TIMEOUT = 11
+NATIVE_TIMEOUT_DIAGNOSTIC = (
+    f"[Bluetooth] Native WinRT query timed out within {POWERSHELL_QUERY_TIMEOUT} s; keeping cached devices"
+)
 POWERSHELL_TIMEOUT_DIAGNOSTIC = (
     f"[Bluetooth] PowerShell query timed out within {POWERSHELL_QUERY_TIMEOUT} s; keeping cached devices"
 )
@@ -758,7 +786,6 @@ class BluetoothProvider(Provider):
         """Raw JSON snapshot via fast cfgmgr32 + slim WinRT, falling back to full PowerShell."""
         self._query_timed_out = False
         try:
-            ps_exe = powershell_path()
             system_root = os.environ.get("SystemRoot", "")
             pnp = _read_pnp_cfgmgr32(system_root)
             if pnp is not None:
@@ -791,12 +818,37 @@ class BluetoothProvider(Provider):
                 flags = 0x08000000  # CREATE_NO_WINDOW
                 env = dict(os.environ)
                 env["MYFINDER_BT_ROOTS"] = json.dumps(roots)
+                timeout = POWERSHELL_QUERY_TIMEOUT
+                bridge = bt_bridge_path()
+                if bridge:
+                    started = _monotonic_now()
+                    try:
+                        proc = subprocess.run(
+                            [bridge, "--once"], stdin=subprocess.DEVNULL, capture_output=True,
+                            timeout=timeout, creationflags=flags, env=env)
+                        if proc.returncode:
+                            raise ValueError("bridge exited")
+                        winrt = _bridge_response(proc.stdout)
+                        self._diag.append(f"[Bluetooth] cfgmgr32 ({len(pnp['devs'])} nodes) + native WinRT")
+                        return json.dumps({**pnp, **winrt})
+                    except subprocess.TimeoutExpired:
+                        self._query_timed_out = True
+                        self._diag.append(NATIVE_TIMEOUT_DIAGNOSTIC)
+                        return _cfgmgr_fallback("winrt_timeout")
+                    except (OSError, ValueError, subprocess.SubprocessError):
+                        # Do not spend a second full query slot after a slow bridge failure.
+                        timeout -= _monotonic_now() - started
+                        if timeout <= 0:
+                            self._query_timed_out = True
+                            self._diag.append(NATIVE_TIMEOUT_DIAGNOSTIC)
+                            return _cfgmgr_fallback("winrt_timeout")
+                        self._diag.append("[Bluetooth] Native bridge unavailable, trying PowerShell")
                 try:
                     proc = subprocess.run(
-                        [ps_exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                        [powershell_path(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                          "-Command", PS_WINRT_ONLY],
                         stdin=subprocess.DEVNULL,
-                        capture_output=True, timeout=POWERSHELL_QUERY_TIMEOUT, creationflags=flags, env=env)
+                        capture_output=True, timeout=timeout, creationflags=flags, env=env)
                 except subprocess.TimeoutExpired:
                     self._query_timed_out = True
                     self._diag.append(POWERSHELL_TIMEOUT_DIAGNOSTIC)
@@ -833,7 +885,7 @@ class BluetoothProvider(Provider):
 
             flags = 0x08000000  # CREATE_NO_WINDOW
             proc = subprocess.run(
-                [ps_exe, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                [powershell_path(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                  "-Command", PS_SCRIPT],
                 stdin=subprocess.DEVNULL,       # pythonw has no console: pass an explicit empty stdin
                 capture_output=True, timeout=POWERSHELL_QUERY_TIMEOUT, creationflags=flags)
@@ -937,12 +989,12 @@ class BluetoothProvider(Provider):
         return list(self._diag)
 
 
-# The PowerShell script emits a snapshot on start, on every change of the Bluetooth connection
+# Both modes emit a snapshot on start, on every change of the Bluetooth connection
 # key and otherwise on a 60 s timer, so a healthy child is never silent for much longer than a
-# minute. Silence beyond this is a wedged child: WinRT calls can block indefinitely, and the
-# script cannot report that it is stuck.
+# minute. Guard both modes against a blocked WinRT call or pipe.
 STALL_TIMEOUT = 180.0
 STALL_LIMIT = 2
+_BRIDGE_UNAVAILABLE = object()
 
 
 def _monotonic_now() -> float:
@@ -951,8 +1003,7 @@ def _monotonic_now() -> float:
 
 
 class BluetoothWatcher:
-    """Runs WATCH_SCRIPT in one long-lived PowerShell process and feeds every
-    snapshot it prints to the provider. Restarts the process if it dies; after
+    """Supervise one native bridge or the legacy WATCH_SCRIPT. Restart on exit. After
     three quick failures in a row it gives up (failed = True) and the app falls
     back to one-shot polls once a minute."""
 
@@ -995,13 +1046,6 @@ class BluetoothWatcher:
                 proc.terminate()
             except OSError:
                 pass
-        stdout = getattr(proc, "stdout", None)
-        close_fn = getattr(stdout, "close", None)
-        if callable(close_fn):
-            try:
-                close_fn()
-            except (OSError, ValueError):
-                pass
         try:
             proc.wait(timeout=3.0)
         except subprocess.TimeoutExpired:
@@ -1015,6 +1059,14 @@ class BluetoothWatcher:
                 pass
         except OSError:
             pass
+        # Terminate before closing buffered pipes: the pump may hold a lock in read/write.
+        for stream in (getattr(proc, "stdin", None), getattr(proc, "stdout", None)):
+            close_fn = getattr(stream, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except (OSError, ValueError):
+                    pass
 
     @staticmethod
     def _pump(stream, q: "queue.Queue") -> None:
@@ -1029,15 +1081,79 @@ class BluetoothWatcher:
         finally:
             q.put(None)
 
+    @staticmethod
+    def _request(proc, roots, allow_gatt):
+        payload = json.dumps({"roots": roots, "allowGatt": allow_gatt})
+        proc.stdin.writelines((payload.encode("utf-8"), b"\n"))
+        proc.stdin.flush()
+        line = proc.stdout.readline()
+        if not line:
+            raise EOFError
+        return _bridge_response(line)
+
+    @staticmethod
+    def _connection_key(response):
+        return {(row["addr"], row.get("le")): row.get("conn") for row in response["aep"]}
+
+    def _pump_native(self, proc, q, pnp):
+        """Run both sides of the blocking pipe exchange under the same watchdog as WATCH_SCRIPT."""
+        previous = None
+        followups = []
+        next_check = next_full = _monotonic_now()
+        try:
+            while not self._stop.is_set():
+                now = _monotonic_now()
+                if pnp is None:
+                    pnp = _read_pnp_cfgmgr32(os.environ.get("SystemRoot", ""))
+                    if pnp is None:
+                        q.put(_BRIDGE_UNAVAILABLE)
+                        return
+                full = now >= next_full or bool(followups and now >= followups[0])
+                response = self._request(proc, pnp["roots"], full)
+                key = self._connection_key(response)
+                if previous is not None and key != previous:
+                    followups = [now + offset for offset in (3, 8, 15)]
+                    if not full:
+                        response = self._request(proc, pnp["roots"], True)
+                        key = self._connection_key(response)
+                        full = True
+                previous = key
+                if full:
+                    q.put(json.dumps({**pnp, **response}).encode("utf-8"))
+                    next_full = now + 60
+                    followups = [due for due in followups if due > now]
+                if now >= next_check:
+                    next_check = now + 2
+                pnp = None
+                wake = min([next_check, next_full] + followups)
+                if self._stop.wait(max(0.0, wake - _monotonic_now())):
+                    break
+        except (EOFError, OSError):
+            log.debug("bluetooth watcher: native pipe closed")
+        except ValueError:
+            q.put(_BRIDGE_UNAVAILABLE)
+        finally:
+            q.put(None)
+
     def _run(self) -> None:
         quick_failures = 0
+        bridge = bt_bridge_path()
         while not self._stop.is_set():
             started = _monotonic_now()
+            if bridge:
+                pnp = _read_pnp_cfgmgr32(os.environ.get("SystemRoot", ""))
+                if pnp is None:
+                    bridge = None
             try:
                 proc = subprocess.Popen(
-                    self.command(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    [bridge, "--serve", "--ppid", str(os.getpid())] if bridge else self.command(),
+                    stdin=subprocess.PIPE if bridge else subprocess.DEVNULL, stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL, creationflags=0x08000000 if sys.platform == "win32" else 0)
             except Exception as e:
+                if bridge:
+                    log.warning("bluetooth watcher: cannot start bridge, trying PowerShell")
+                    bridge = None
+                    continue
                 log.warning("bluetooth watcher: cannot start PowerShell: %s", e)
                 self.failed = True
                 return
@@ -1053,9 +1169,13 @@ class BluetoothWatcher:
                 return
             got_output = False
             stalled = False
+            fallback = False
             try:
                 q: "queue.Queue" = queue.Queue()
-                reader = threading.Thread(target=self._pump, args=(proc.stdout, q), daemon=True)
+                if bridge:
+                    reader = threading.Thread(target=self._pump_native, args=(proc, q, pnp), daemon=True)
+                else:
+                    reader = threading.Thread(target=self._pump, args=(proc.stdout, q), daemon=True)
                 reader.start()
                 last = _monotonic_now()
                 while True:
@@ -1070,7 +1190,7 @@ class BluetoothWatcher:
                             # Reading `for line in proc.stdout` parked this thread for ever
                             # on a wedged child: no output, `failed` still False, running() still
                             # True, and the app never fell back to its once-a-minute polling.
-                            log.warning("bluetooth watcher: no output for %.0f s, killing PowerShell",
+                            log.warning("bluetooth watcher: no output for %.0f s, killing child",
                                         STALL_TIMEOUT)
                             try:
                                 proc.kill()
@@ -1079,7 +1199,10 @@ class BluetoothWatcher:
                             stalled = True
                             break
                         continue
-                    if line is None:              # end of the child's output
+                    if line is _BRIDGE_UNAVAILABLE:
+                        fallback = True
+                        break
+                    if line is None or self._stop.is_set():
                         break
                     last = _monotonic_now()
                     text = line.decode("utf-8", errors="replace").strip().lstrip("\ufeff")
@@ -1094,22 +1217,26 @@ class BluetoothWatcher:
                     self.snapshots += 1
                     self.on_update(devices)
             finally:
-                self._close_proc(proc, force_terminate=self._stop.is_set())
+                self._close_proc(proc, force_terminate=bool(bridge) or self._stop.is_set())
                 with self._proc_lock:
                     if self._proc is proc:
                         self._proc = None
             if self._stop.is_set():
                 return
+            if fallback:
+                log.warning("bluetooth watcher: native query unavailable, trying PowerShell")
+                bridge = None
+                continue
             if stalled:
                 self.stalls += 1
                 if self.stalls >= STALL_LIMIT:
-                    log.warning("bluetooth watcher: PowerShell stalled %d times, giving up - "
+                    log.warning("bluetooth watcher: child stalled %d times, giving up - "
                                 "falling back to polling once a minute", self.stalls)
                     self.failed = True
                     return
                 self._stop.wait(5)
                 continue
-            log.warning("bluetooth watcher: PowerShell exited with code %s", proc.returncode)
+            log.warning("bluetooth watcher: child exited with code %s", proc.returncode)
             quick = not got_output or _monotonic_now() - started < 30
             quick_failures = quick_failures + 1 if quick else 0
             if quick_failures >= 3:

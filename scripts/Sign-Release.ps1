@@ -127,7 +127,7 @@ function Invoke-ReleaseAuthenticode([string]$Directory,[string]$ReleaseDir){
         if(-not (Test-ReleaseBytesEqual $zipManifest ([IO.File]::ReadAllBytes((Join-Path $Directory 'package-manifest.json'))))){throw 'The unpacked package does not match the release ZIP; Authenticode was not applied.'}
     }
     $targetFiles=New-Object 'System.Collections.Generic.List[object]'
-    foreach($relative in @($launcherName,'AtkMouseBattery.exe','MyFinderSkinWidget.exe','outputs/AtkMouseBattery.exe','outputs/MyFinderSkinWidget.exe','plugins/transparent-skin-widget/MyFinderSkinWidget.exe','outputs/plugins/transparent-skin-widget/MyFinderSkinWidget.exe')){
+    foreach($relative in @($launcherName,'AtkMouseBattery.exe','MyFinderBtBridge.exe','MyFinderSkinWidget.exe','outputs/AtkMouseBattery.exe','outputs/MyFinderBtBridge.exe','outputs/MyFinderSkinWidget.exe','plugins/transparent-skin-widget/MyFinderSkinWidget.exe','outputs/plugins/transparent-skin-widget/MyFinderSkinWidget.exe')){
         $file=Join-Path $Directory $relative
         if(Test-Path -LiteralPath $file -PathType Leaf){$targetFiles.Add(@{Relative=$relative;Full=$file})}
     }

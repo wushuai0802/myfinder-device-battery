@@ -6,6 +6,18 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 class ReleasePolicyTests(unittest.TestCase):
+    def test_bluetooth_bridge_is_built_verified_packaged_and_signable(self):
+        build = (ROOT / "scripts" / "Build.ps1").read_text(encoding="utf-8")
+        package = (ROOT / "scripts" / "Package.ps1").read_text(encoding="utf-8")
+        sign = (ROOT / "scripts" / "Sign-Release.ps1").read_text(encoding="utf-8")
+        self.assertIn("& $bridge --self-test", build)
+        self.assertRegex(build, r"\$builtFiles = .*'MyFinderBtBridge.exe'")
+        for script in (build, package):
+            self.assertIn("scripts/bt-bridge/MyFinderBtBridge.cs", script)
+        self.assertIn("Copy-Item -LiteralPath (Join-Path $BuildDirectory 'MyFinderBtBridge.exe')", package)
+        for script in (package, sign):
+            self.assertIn("'outputs/MyFinderBtBridge.exe'", script)
+
     def test_release_sh_creates_text_only_github_release_without_binary_assets(self):
         path = ROOT / ".ai" / "release" / "release.sh"
         if not path.is_file():

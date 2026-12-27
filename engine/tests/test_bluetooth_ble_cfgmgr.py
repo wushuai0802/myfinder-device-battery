@@ -14,6 +14,12 @@ from providers import bluetooth as bt
 
 
 class BluetoothBleGattAndCfgmgrTests(unittest.TestCase):
+    def setUp(self):
+        # Exercise the legacy branch even after a local Build.ps1 populated outputs/.
+        bridge = patch.object(bt, "bt_bridge_path", return_value=None)
+        bridge.start()
+        self.addCleanup(bridge.stop)
+
     def test_powershell_timeout_honors_slot_and_ages_cached_readings(self):
         for pnp in (None, {"devs": [], "props": [], "roots": [{}]}):
             provider = bt.BluetoothProvider()

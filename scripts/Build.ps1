@@ -80,6 +80,13 @@ if (-not (Test-Path -LiteralPath $launcherSource -PathType Leaf)) { throw 'The r
 $launcherName = Get-DeviceBatteryLauncherName
 & $compiler /nologo /target:winexe /platform:x64 /optimize+ /debug:pdbonly "/win32icon:$iconPath" "/win32manifest:$manifestPath" /reference:System.Windows.Forms.dll /reference:System.Drawing.dll "/out:$(Join-Path $buildOutput $launcherName)" $launcherSource $assembly
 if ($LASTEXITCODE -ne 0) { throw 'Brand launcher build failed.' }
+$bridgeSource = Join-Path $PSScriptRoot 'bt-bridge\MyFinderBtBridge.cs'
+$bridge = Join-Path $buildOutput 'MyFinderBtBridge.exe'
+& $compiler /nologo /langversion:5 /target:exe /platform:x64 /optimize+ /reference:System.Runtime.WindowsRuntime.dll /reference:System.Runtime.Serialization.dll "/out:$bridge" $bridgeSource $assembly
+if ($LASTEXITCODE -ne 0) { throw 'Bluetooth bridge build failed.' }
+if ((Get-Item -LiteralPath $bridge).Length -ge 40000) { throw 'Bluetooth bridge exceeds the 40 KB budget.' }
+& $bridge --self-test
+if ($LASTEXITCODE -ne 0) { throw 'Bluetooth bridge offline self-test failed.' }
 & (Join-Path $buildOutput 'AtkBatteryProbe.exe') --self-test
 if ($LASTEXITCODE -ne 0) { throw 'Offline tests failed.' }
 & (Join-Path $buildOutput 'AtkMouseBattery.exe') --preview $buildOutput
@@ -94,10 +101,13 @@ if (-not $SkipTests) {
     & (Join-Path $projectRoot 'tests\Run.ps1') -OutputDirectory (Join-Path $buildOutput 'tests')
     if(-not $?){throw 'Regression checks failed.'}
 }
-$builtFiles = @('AtkMouseBattery.exe','AtkBatteryProbe.exe',$launcherName)
+$builtFiles = @('AtkMouseBattery.exe','AtkBatteryProbe.exe',$launcherName,'MyFinderBtBridge.exe')
 $extraSources = @($donateExtraSources) + @([pscustomobject]@{
     path = 'scripts/launcher/MyFinderLauncher.cs'
     sha256 = (Get-FileHash -LiteralPath $launcherSource -Algorithm SHA256).Hash.ToLowerInvariant()
+},[pscustomobject]@{
+    path = 'scripts/bt-bridge/MyFinderBtBridge.cs'
+    sha256 = (Get-FileHash -LiteralPath $bridgeSource -Algorithm SHA256).Hash.ToLowerInvariant()
 })
 if (Test-Path -LiteralPath (Join-Path $skinPluginOut 'MyFinderSkinWidget.exe') -PathType Leaf) {
     $builtFiles += 'plugins/transparent-skin-widget/MyFinderSkinWidget.exe'
